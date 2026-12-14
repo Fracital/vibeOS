@@ -168,6 +168,8 @@ pub mod taskbar_items_exact;
 pub mod taskbar_preview_exact;
 pub mod ui_dlls;
 pub mod unified_catalog_ntvdm;
+pub mod vbin_ipc;
+pub mod vbs2_snapshot;
 pub mod universal_boot_turbo;
 pub mod user32_hot;
 pub mod uxtheme_exact;

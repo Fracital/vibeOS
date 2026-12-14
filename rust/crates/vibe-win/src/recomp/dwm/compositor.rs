@@ -246,6 +246,411 @@ pub struct DwmEditionMetrics {
 }
 
 // ---------------------------------------------------------------------------
+// Per-Edition Titlebar, Border, Outline & DWM Spec + Auditor (win31..win11)
+// ---------------------------------------------------------------------------
+
+/// Canonical per-edition Windows titlebar, border, outline, caption button,
+/// and DWM composition specification covering Windows 3.1 through Windows 11.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditionTitlebarDwmSpec {
+    pub edition_id: u32,
+    pub edition_tag: &'static str,
+    pub titlebar_height_px: u32,
+    pub top_corner_radius_px: u32,
+    pub border_width_px: u32,
+    pub outer_outline_rgba: [u8; 4],
+    pub inner_bevel_rgba: [u8; 4],
+    pub active_title_start_rgba: [u8; 4],
+    pub active_title_end_rgba: [u8; 4],
+    pub inactive_title_rgba: [u8; 4],
+    pub caption_btn_w: u32,
+    pub caption_btn_h: u32,
+    pub close_btn_hover_rgba: [u8; 4],
+    pub dwm_glass_blur_radius: u32,
+    pub dwm_shadow_layers: u32,
+    pub dwm_snap_enabled: bool,
+    pub dwm_quarter_snap_enabled: bool,
+}
+
+impl EditionTitlebarDwmSpec {
+    /// Returns true when the active titlebar uses a horizontal or vertical color gradient.
+    pub const fn has_titlebar_gradient(self) -> bool {
+        self.active_title_start_rgba[0] != self.active_title_end_rgba[0]
+            || self.active_title_start_rgba[1] != self.active_title_end_rgba[1]
+            || self.active_title_start_rgba[2] != self.active_title_end_rgba[2]
+            || self.active_title_start_rgba[3] != self.active_title_end_rgba[3]
+    }
+}
+
+/// Returns the canonical [`EditionTitlebarDwmSpec`] for any Windows edition ID
+/// (sequential `0..=11`, shorthand aliases `31/95/98/40/2000/81`, or hex version codes
+/// `0x0310..=0x0b00`).
+pub const fn titlebar_dwm_spec_for_edition(edition_id: u32) -> EditionTitlebarDwmSpec {
+    match edition_id {
+        // Windows 3.1
+        0 | 31 | 0x0310 => EditionTitlebarDwmSpec {
+            edition_id: 0,
+            edition_tag: "win31",
+            titlebar_height_px: 19,
+            top_corner_radius_px: 0,
+            border_width_px: 3,
+            outer_outline_rgba: [0x00, 0x00, 0x00, 0xFF],
+            inner_bevel_rgba: [0xC0, 0xC0, 0xC0, 0xFF],
+            active_title_start_rgba: [0x00, 0x00, 0x80, 0xFF],
+            active_title_end_rgba: [0x00, 0x00, 0x80, 0xFF],
+            inactive_title_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
+            caption_btn_w: 18,
+            caption_btn_h: 19,
+            close_btn_hover_rgba: [0xC0, 0xC0, 0xC0, 0xFF],
+            dwm_glass_blur_radius: 0,
+            dwm_shadow_layers: 0,
+            dwm_snap_enabled: false,
+            dwm_quarter_snap_enabled: false,
+        },
+        // Windows 95 (solid navy titlebar, 4px 3D border)
+        1 | 95 | 0x0400 => EditionTitlebarDwmSpec {
+            edition_id: 1,
+            edition_tag: "win95",
+            titlebar_height_px: 19,
+            top_corner_radius_px: 0,
+            border_width_px: 4,
+            outer_outline_rgba: [0x00, 0x00, 0x00, 0xFF],
+            inner_bevel_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
+            active_title_start_rgba: [0x00, 0x00, 0x80, 0xFF],
+            active_title_end_rgba: [0x00, 0x00, 0x80, 0xFF],
+            inactive_title_rgba: [0x80, 0x80, 0x80, 0xFF],
+            caption_btn_w: 16,
+            caption_btn_h: 14,
+            close_btn_hover_rgba: [0xC0, 0xC0, 0xC0, 0xFF],
+            dwm_glass_blur_radius: 0,
+            dwm_shadow_layers: 0,
+            dwm_snap_enabled: false,
+            dwm_quarter_snap_enabled: false,
+        },
+        // Windows 98 (navy-to-cerulean horizontal gradient)
+        2 | 98 | 0x0410 => EditionTitlebarDwmSpec {
+            edition_id: 2,
+            edition_tag: "win98",
+            titlebar_height_px: 19,
+            top_corner_radius_px: 0,
+            border_width_px: 4,
+            outer_outline_rgba: [0x40, 0x40, 0x40, 0xFF],
+            inner_bevel_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
+            active_title_start_rgba: [0x00, 0x00, 0x80, 0xFF],
+            active_title_end_rgba: [0x10, 0x84, 0xD0, 0xFF],
+            inactive_title_rgba: [0x80, 0x80, 0x80, 0xFF],
+            caption_btn_w: 16,
+            caption_btn_h: 14,
+            close_btn_hover_rgba: [0xC0, 0xC0, 0xC0, 0xFF],
+            dwm_glass_blur_radius: 0,
+            dwm_shadow_layers: 0,
+            dwm_snap_enabled: false,
+            dwm_quarter_snap_enabled: false,
+        },
+        // Windows ME (steel-navy to ice-blue horizontal gradient, warm 3D face)
+        3 | 0x0490 => EditionTitlebarDwmSpec {
+            edition_id: 3,
+            edition_tag: "winme",
+            titlebar_height_px: 19,
+            top_corner_radius_px: 0,
+            border_width_px: 4,
+            outer_outline_rgba: [0x40, 0x40, 0x40, 0xFF],
+            inner_bevel_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
+            active_title_start_rgba: [0x0A, 0x24, 0x6A, 0xFF],
+            active_title_end_rgba: [0xA6, 0xCA, 0xF0, 0xFF],
+            inactive_title_rgba: [0x80, 0x80, 0x80, 0xFF],
+            caption_btn_w: 16,
+            caption_btn_h: 14,
+            close_btn_hover_rgba: [0xD4, 0xD0, 0xC8, 0xFF],
+            dwm_glass_blur_radius: 0,
+            dwm_shadow_layers: 0,
+            dwm_snap_enabled: false,
+            dwm_quarter_snap_enabled: false,
+        },
+        // Windows NT 4.0 (solid navy, classic workstation bevel)
+        4 | 40 | 0x0404 => EditionTitlebarDwmSpec {
+            edition_id: 4,
+            edition_tag: "winnt4",
+            titlebar_height_px: 19,
+            top_corner_radius_px: 0,
+            border_width_px: 4,
+            outer_outline_rgba: [0x00, 0x00, 0x00, 0xFF],
+            inner_bevel_rgba: [0xDF, 0xDF, 0xDF, 0xFF],
+            active_title_start_rgba: [0x00, 0x00, 0x80, 0xFF],
+            active_title_end_rgba: [0x00, 0x00, 0x80, 0xFF],
+            inactive_title_rgba: [0x80, 0x80, 0x80, 0xFF],
+            caption_btn_w: 16,
+            caption_btn_h: 14,
+            close_btn_hover_rgba: [0xC0, 0xC0, 0xC0, 0xFF],
+            dwm_glass_blur_radius: 0,
+            dwm_shadow_layers: 0,
+            dwm_snap_enabled: false,
+            dwm_quarter_snap_enabled: false,
+        },
+        // Windows 2000 (deep-navy to sky-blue horizontal gradient)
+        5 | 2000 | 0x0500 => EditionTitlebarDwmSpec {
+            edition_id: 5,
+            edition_tag: "win2000",
+            titlebar_height_px: 19,
+            top_corner_radius_px: 0,
+            border_width_px: 4,
+            outer_outline_rgba: [0x40, 0x40, 0x40, 0xFF],
+            inner_bevel_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
+            active_title_start_rgba: [0x0A, 0x24, 0x6A, 0xFF],
+            active_title_end_rgba: [0xA6, 0xCA, 0xF0, 0xFF],
+            inactive_title_rgba: [0x80, 0x80, 0x80, 0xFF],
+            caption_btn_w: 16,
+            caption_btn_h: 14,
+            close_btn_hover_rgba: [0xD4, 0xD0, 0xC8, 0xFF],
+            dwm_glass_blur_radius: 0,
+            dwm_shadow_layers: 0,
+            dwm_snap_enabled: false,
+            dwm_quarter_snap_enabled: false,
+        },
+        // Windows XP (Luna 30px glossy blue bar, 6px top radius, 3px border)
+        6 | 0x0501 => EditionTitlebarDwmSpec {
+            edition_id: 6,
+            edition_tag: "winxp",
+            titlebar_height_px: 30,
+            top_corner_radius_px: 6,
+            border_width_px: 3,
+            outer_outline_rgba: [0x00, 0x13, 0x8C, 0xFF],
+            inner_bevel_rgba: [0x3D, 0x95, 0xFF, 0xFF],
+            active_title_start_rgba: [0x00, 0x58, 0xEE, 0xFF],
+            active_title_end_rgba: [0x00, 0x46, 0xD5, 0xFF],
+            inactive_title_rgba: [0x7A, 0x96, 0xDF, 0xFF],
+            caption_btn_w: 21,
+            caption_btn_h: 21,
+            close_btn_hover_rgba: [0xD8, 0x49, 0x2A, 0xFF],
+            dwm_glass_blur_radius: 0,
+            dwm_shadow_layers: 0,
+            dwm_snap_enabled: false,
+            dwm_quarter_snap_enabled: false,
+        },
+        // Windows Vista (Aero glass, 7px border, no Aero Snap)
+        7 | 0x0600 => EditionTitlebarDwmSpec {
+            edition_id: 7,
+            edition_tag: "winvista",
+            titlebar_height_px: 30,
+            top_corner_radius_px: 6,
+            border_width_px: 7,
+            outer_outline_rgba: [0x24, 0x33, 0x42, 0xD8],
+            inner_bevel_rgba: [0xFF, 0xFF, 0xFF, 0x99],
+            active_title_start_rgba: [0x45, 0x80, 0xC4, 0xB8],
+            active_title_end_rgba: [0x2B, 0x5E, 0x96, 0xC8],
+            inactive_title_rgba: [0xA8, 0xC0, 0xD8, 0x88],
+            caption_btn_w: 34,
+            caption_btn_h: 20,
+            close_btn_hover_rgba: [0xE0, 0x43, 0x43, 0xFF],
+            dwm_glass_blur_radius: 14,
+            dwm_shadow_layers: 2,
+            dwm_snap_enabled: false,
+            dwm_quarter_snap_enabled: false,
+        },
+        // Windows 7 (Aero glass 30px bar, 6px top radius, 7px glass border, edge Aero Snap)
+        8 | 0x0601 => EditionTitlebarDwmSpec {
+            edition_id: 8,
+            edition_tag: "win7",
+            titlebar_height_px: 30,
+            top_corner_radius_px: 6,
+            border_width_px: 7,
+            outer_outline_rgba: [0x20, 0x34, 0x4A, 0xCC],
+            inner_bevel_rgba: [0xFF, 0xFF, 0xFF, 0xA8],
+            active_title_start_rgba: [0x74, 0xB8, 0xFC, 0xB0],
+            active_title_end_rgba: [0x48, 0x92, 0xDC, 0xC4],
+            inactive_title_rgba: [0xC2, 0xD6, 0xEB, 0x80],
+            caption_btn_w: 35,
+            caption_btn_h: 20,
+            close_btn_hover_rgba: [0xE0, 0x43, 0x43, 0xFF],
+            dwm_glass_blur_radius: 16,
+            dwm_shadow_layers: 2,
+            dwm_snap_enabled: true,
+            dwm_quarter_snap_enabled: false,
+        },
+        // Windows 8.1 (flat Metro 30px bar, 0px sharp corners, 1px border)
+        9 | 81 | 0x0602 | 0x0603 => EditionTitlebarDwmSpec {
+            edition_id: 9,
+            edition_tag: "win81",
+            titlebar_height_px: 30,
+            top_corner_radius_px: 0,
+            border_width_px: 1,
+            outer_outline_rgba: [0x2B, 0x57, 0x9A, 0xFF],
+            inner_bevel_rgba: [0x00, 0x00, 0x00, 0x00],
+            active_title_start_rgba: [0x46, 0x82, 0xB4, 0xFF],
+            active_title_end_rgba: [0x46, 0x82, 0xB4, 0xFF],
+            inactive_title_rgba: [0xEB, 0xEB, 0xEB, 0xFF],
+            caption_btn_w: 36,
+            caption_btn_h: 22,
+            close_btn_hover_rgba: [0xC7, 0x50, 0x50, 0xFF],
+            dwm_glass_blur_radius: 0,
+            dwm_shadow_layers: 1,
+            dwm_snap_enabled: true,
+            dwm_quarter_snap_enabled: false,
+        },
+        // Windows 10 (Fluent 32px bar, 0px sharp corners, 1px accent border, quarter snap)
+        10 | 0x0a00 => EditionTitlebarDwmSpec {
+            edition_id: 10,
+            edition_tag: "win10",
+            titlebar_height_px: 32,
+            top_corner_radius_px: 0,
+            border_width_px: 1,
+            outer_outline_rgba: [0x00, 0x78, 0xD7, 0xFF],
+            inner_bevel_rgba: [0x00, 0x00, 0x00, 0x00],
+            active_title_start_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
+            active_title_end_rgba: [0xFF, 0xFF, 0xFF, 0xFF],
+            inactive_title_rgba: [0xF2, 0xF2, 0xF2, 0xFF],
+            caption_btn_w: 46,
+            caption_btn_h: 32,
+            close_btn_hover_rgba: [0xE8, 0x11, 0x23, 0xFF],
+            dwm_glass_blur_radius: 0,
+            dwm_shadow_layers: 2,
+            dwm_snap_enabled: true,
+            dwm_quarter_snap_enabled: true,
+        },
+        // Windows 11 (WinUI 3 / Mica 32px bar, 8px rounded corners, 1px hairline border)
+        _ => EditionTitlebarDwmSpec {
+            edition_id: 11,
+            edition_tag: "win11",
+            titlebar_height_px: 32,
+            top_corner_radius_px: 8,
+            border_width_px: 1,
+            outer_outline_rgba: [0x00, 0x00, 0x00, 0x24],
+            inner_bevel_rgba: [0xFF, 0xFF, 0xFF, 0x33],
+            active_title_start_rgba: [0xF3, 0xF3, 0xF3, 0xEC],
+            active_title_end_rgba: [0xF3, 0xF3, 0xF3, 0xEC],
+            inactive_title_rgba: [0xFA, 0xFA, 0xFA, 0xF0],
+            caption_btn_w: 46,
+            caption_btn_h: 32,
+            close_btn_hover_rgba: [0xC4, 0x2B, 0x1C, 0xFF],
+            dwm_glass_blur_radius: 24,
+            dwm_shadow_layers: 3,
+            dwm_snap_enabled: true,
+            dwm_quarter_snap_enabled: true,
+        },
+    }
+}
+
+/// Audit report emitted by [`audit_edition_titlebar_dwm_spec`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TitlebarDwmAuditReport {
+    pub edition_id: u32,
+    pub edition_tag: &'static str,
+    pub violations: Vec<String>,
+}
+
+impl TitlebarDwmAuditReport {
+    pub fn is_valid(&self) -> bool {
+        self.violations.is_empty()
+    }
+}
+
+/// Audits an observed [`EditionTitlebarDwmSpec`] against the canonical spec for `edition_id`.
+pub fn audit_edition_titlebar_dwm_spec(
+    edition_id: u32,
+    observed: &EditionTitlebarDwmSpec,
+) -> TitlebarDwmAuditReport {
+    let expected = titlebar_dwm_spec_for_edition(edition_id);
+    let mut violations = Vec::new();
+
+    if observed.titlebar_height_px != expected.titlebar_height_px {
+        violations.push(format!(
+            "{}: titlebar_height_px mismatch: expected {}px, got {}px",
+            expected.edition_tag, expected.titlebar_height_px, observed.titlebar_height_px
+        ));
+    }
+    if observed.top_corner_radius_px != expected.top_corner_radius_px {
+        violations.push(format!(
+            "{}: top_corner_radius_px mismatch: expected {}px, got {}px",
+            expected.edition_tag, expected.top_corner_radius_px, observed.top_corner_radius_px
+        ));
+    }
+    if observed.border_width_px != expected.border_width_px {
+        violations.push(format!(
+            "{}: border_width_px mismatch: expected {}px, got {}px",
+            expected.edition_tag, expected.border_width_px, observed.border_width_px
+        ));
+    }
+    if observed.outer_outline_rgba != expected.outer_outline_rgba {
+        violations.push(format!(
+            "{}: outer_outline_rgba mismatch: expected {:?}, got {:?}",
+            expected.edition_tag, expected.outer_outline_rgba, observed.outer_outline_rgba
+        ));
+    }
+    if observed.inner_bevel_rgba != expected.inner_bevel_rgba {
+        violations.push(format!(
+            "{}: inner_bevel_rgba mismatch: expected {:?}, got {:?}",
+            expected.edition_tag, expected.inner_bevel_rgba, observed.inner_bevel_rgba
+        ));
+    }
+    if observed.active_title_start_rgba != expected.active_title_start_rgba
+        || observed.active_title_end_rgba != expected.active_title_end_rgba
+    {
+        violations.push(format!(
+            "{}: active titlebar color mismatch: expected {:?}..{:?}, got {:?}..{:?}",
+            expected.edition_tag,
+            expected.active_title_start_rgba,
+            expected.active_title_end_rgba,
+            observed.active_title_start_rgba,
+            observed.active_title_end_rgba
+        ));
+    }
+    if observed.inactive_title_rgba != expected.inactive_title_rgba {
+        violations.push(format!(
+            "{}: inactive_title_rgba mismatch: expected {:?}, got {:?}",
+            expected.edition_tag, expected.inactive_title_rgba, observed.inactive_title_rgba
+        ));
+    }
+    if observed.caption_btn_w != expected.caption_btn_w
+        || observed.caption_btn_h != expected.caption_btn_h
+    {
+        violations.push(format!(
+            "{}: caption button size mismatch: expected {}x{}, got {}x{}",
+            expected.edition_tag,
+            expected.caption_btn_w,
+            expected.caption_btn_h,
+            observed.caption_btn_w,
+            observed.caption_btn_h
+        ));
+    }
+    if observed.close_btn_hover_rgba != expected.close_btn_hover_rgba {
+        violations.push(format!(
+            "{}: close_btn_hover_rgba mismatch: expected {:?}, got {:?}",
+            expected.edition_tag, expected.close_btn_hover_rgba, observed.close_btn_hover_rgba
+        ));
+    }
+    if observed.dwm_glass_blur_radius != expected.dwm_glass_blur_radius {
+        violations.push(format!(
+            "{}: dwm_glass_blur_radius mismatch: expected {}, got {}",
+            expected.edition_tag, expected.dwm_glass_blur_radius, observed.dwm_glass_blur_radius
+        ));
+    }
+    if observed.dwm_shadow_layers != expected.dwm_shadow_layers {
+        violations.push(format!(
+            "{}: dwm_shadow_layers mismatch: expected {}, got {}",
+            expected.edition_tag, expected.dwm_shadow_layers, observed.dwm_shadow_layers
+        ));
+    }
+    if observed.dwm_snap_enabled != expected.dwm_snap_enabled
+        || observed.dwm_quarter_snap_enabled != expected.dwm_quarter_snap_enabled
+    {
+        violations.push(format!(
+            "{}: snap capability mismatch: expected (snap={}, quarter={}), got (snap={}, quarter={})",
+            expected.edition_tag,
+            expected.dwm_snap_enabled,
+            expected.dwm_quarter_snap_enabled,
+            observed.dwm_snap_enabled,
+            observed.dwm_quarter_snap_enabled
+        ));
+    }
+
+    TitlebarDwmAuditReport {
+        edition_id: expected.edition_id,
+        edition_tag: expected.edition_tag,
+        violations,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Win32 / DWMAPI geometry and attribute value types
 // ---------------------------------------------------------------------------
 
@@ -3374,5 +3779,114 @@ mod tests {
                 DwmApiName::AeroSnapCommit,
             ])
             .is_ok());
+    }
+
+    #[test]
+    fn edition_titlebar_dwm_specs_cover_all_11_editions_with_authentic_metrics() {
+        // Canonical 11 editions: win31, win95, win98, winme, winnt4, win2000,
+        // winxp, win7, win81, win10, win11.
+        let edition_ids: [u32; 11] = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11];
+        for id in edition_ids {
+            let spec = titlebar_dwm_spec_for_edition(id);
+            let report = audit_edition_titlebar_dwm_spec(id, &spec);
+            assert!(
+                report.is_valid(),
+                "canonical spec for edition {id} failed self-audit: {:?}",
+                report.violations
+            );
+        }
+
+        // Exact titlebar heights: 19 (3.1..2K), 30 (XP/7/8.1), 32 (10/11)
+        for id in [0, 1, 2, 3, 4, 5] {
+            assert_eq!(titlebar_dwm_spec_for_edition(id).titlebar_height_px, 19);
+        }
+        for id in [6, 8, 9] {
+            assert_eq!(titlebar_dwm_spec_for_edition(id).titlebar_height_px, 30);
+        }
+        for id in [10, 11] {
+            assert_eq!(titlebar_dwm_spec_for_edition(id).titlebar_height_px, 32);
+        }
+
+        // Top corner radii: 0 sharp (3.1..2K, 8.1, 10), 6 rounded (XP, 7), 8 rounded (11)
+        for id in [0, 1, 2, 3, 4, 5, 9, 10] {
+            assert_eq!(titlebar_dwm_spec_for_edition(id).top_corner_radius_px, 0);
+        }
+        assert_eq!(titlebar_dwm_spec_for_edition(6).top_corner_radius_px, 6);
+        assert_eq!(titlebar_dwm_spec_for_edition(8).top_corner_radius_px, 6);
+        assert_eq!(titlebar_dwm_spec_for_edition(11).top_corner_radius_px, 8);
+
+        // Border widths: 3 (3.1, XP), 4 (95..2K), 7 (Win 7 Aero), 1 (8.1, 10, 11)
+        assert_eq!(titlebar_dwm_spec_for_edition(0).border_width_px, 3);
+        for id in [1, 2, 3, 4, 5] {
+            assert_eq!(titlebar_dwm_spec_for_edition(id).border_width_px, 4);
+        }
+        assert_eq!(titlebar_dwm_spec_for_edition(6).border_width_px, 3);
+        assert_eq!(titlebar_dwm_spec_for_edition(8).border_width_px, 7);
+        for id in [9, 10, 11] {
+            assert_eq!(titlebar_dwm_spec_for_edition(id).border_width_px, 1);
+        }
+
+        // Win 95 / NT4 / 3.1 solid navy vs Win 98 / ME / 2000 horizontal gradients
+        assert!(!titlebar_dwm_spec_for_edition(0).has_titlebar_gradient());
+        assert!(!titlebar_dwm_spec_for_edition(1).has_titlebar_gradient());
+        assert!(!titlebar_dwm_spec_for_edition(4).has_titlebar_gradient());
+        assert!(titlebar_dwm_spec_for_edition(2).has_titlebar_gradient());
+        assert!(titlebar_dwm_spec_for_edition(3).has_titlebar_gradient());
+        assert!(titlebar_dwm_spec_for_edition(5).has_titlebar_gradient());
+
+        // Exact close button hover colors
+        assert_eq!(
+            titlebar_dwm_spec_for_edition(6).close_btn_hover_rgba,
+            [0xD8, 0x49, 0x2A, 0xFF]
+        );
+        assert_eq!(
+            titlebar_dwm_spec_for_edition(8).close_btn_hover_rgba,
+            [0xE0, 0x43, 0x43, 0xFF]
+        );
+        assert_eq!(
+            titlebar_dwm_spec_for_edition(9).close_btn_hover_rgba,
+            [0xC7, 0x50, 0x50, 0xFF]
+        );
+        assert_eq!(
+            titlebar_dwm_spec_for_edition(10).close_btn_hover_rgba,
+            [0xE8, 0x11, 0x23, 0xFF]
+        );
+        assert_eq!(
+            titlebar_dwm_spec_for_edition(11).close_btn_hover_rgba,
+            [0xC4, 0x2B, 0x1C, 0xFF]
+        );
+
+        // DWM glass blur, shadow layers, and snap evolution
+        assert!(titlebar_dwm_spec_for_edition(8).dwm_glass_blur_radius > 0);
+        assert_eq!(titlebar_dwm_spec_for_edition(9).dwm_glass_blur_radius, 0);
+        assert!(titlebar_dwm_spec_for_edition(11).dwm_glass_blur_radius > 0);
+        assert!(titlebar_dwm_spec_for_edition(8).dwm_snap_enabled);
+        assert!(!titlebar_dwm_spec_for_edition(8).dwm_quarter_snap_enabled);
+        assert!(titlebar_dwm_spec_for_edition(10).dwm_quarter_snap_enabled);
+        assert!(titlebar_dwm_spec_for_edition(11).dwm_quarter_snap_enabled);
+
+        // Hex aliases map identically to sequential IDs
+        assert_eq!(
+            titlebar_dwm_spec_for_edition(0x0310),
+            titlebar_dwm_spec_for_edition(0)
+        );
+        assert_eq!(
+            titlebar_dwm_spec_for_edition(0x0601),
+            titlebar_dwm_spec_for_edition(8)
+        );
+        assert_eq!(
+            titlebar_dwm_spec_for_edition(0x0b00),
+            titlebar_dwm_spec_for_edition(11)
+        );
+
+        // Auditor catches tampered specs (e.g. Win 10 given Win 11 8px corners or Win 7 7px border)
+        let mut tampered_w10 = titlebar_dwm_spec_for_edition(10);
+        tampered_w10.top_corner_radius_px = 8;
+        tampered_w10.border_width_px = 7;
+        let bad = audit_edition_titlebar_dwm_spec(10, &tampered_w10);
+        assert!(!bad.is_valid());
+        assert_eq!(bad.violations.len(), 2);
+        assert!(bad.violations[0].contains("top_corner_radius_px"));
+        assert!(bad.violations[1].contains("border_width_px"));
     }
 }

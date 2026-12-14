@@ -212,6 +212,41 @@ pub enum EraButtonId {
     Hamburger,
 }
 
+/// Sortable column identifier for all Task Manager table views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EraSortColumn {
+    Name,
+    Pid,
+    User,
+    Cpu,
+    Memory,
+    Disk,
+    Network,
+    Status,
+    Description,
+    Publisher,
+    Impact,
+}
+
+impl EraSortColumn {
+    /// Returns `true` when the first click on this column sorts descending (highest values first).
+    pub const fn default_descending(self) -> bool {
+        matches!(
+            self,
+            Self::Cpu | Self::Memory | Self::Disk | Self::Network | Self::Pid
+        )
+    }
+}
+
+/// Hit-testable column header cell with exact alignment metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EraColumnHit {
+    pub column: EraSortColumn,
+    pub label: &'static str,
+    pub rect: EraRect,
+    pub right_align: bool,
+}
+
 /// Action emitted by [`EraTaskMgrState::handle_click`] or [`EraTaskMgrState::handle_key`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EraTaskMgrAction {
@@ -234,6 +269,7 @@ pub enum EraTaskMgrAction {
     ToggleFewerDetails(bool),
     ToggleNavRail(bool),
     SearchChanged(String),
+    SortColumn(EraSortColumn, bool),
 }
 
 /// Axis-aligned rectangle in logical client pixels.
@@ -329,6 +365,7 @@ pub struct EraTaskMgrLayout {
     pub perf_sidebar_items: Vec<(PerfResource, EraRect)>,
     pub content_rect: EraRect,
     pub list_header_rect: Option<EraRect>,
+    pub header_columns: Vec<EraColumnHit>,
     pub row_rects: Vec<(usize, EraRect)>,
     pub buttons: Vec<EraButtonHit>,
     pub status_bar_rect: Option<EraRect>,
@@ -346,6 +383,8 @@ pub struct EraTaskMgrState {
     pub search_query: String,
     pub search_focused: bool,
     pub selected_perf: PerfResource,
+    pub sort_column: Option<EraSortColumn>,
+    pub sort_descending: bool,
     pub processes: Vec<EraProcessEntry>,
     pub services: Vec<EraServiceEntry>,
     pub startup_apps: Vec<EraStartupEntry>,
@@ -370,6 +409,8 @@ impl EraTaskMgrState {
             search_query: String::new(),
             search_focused: false,
             selected_perf: PerfResource::Cpu,
+            sort_column: None,
+            sort_descending: false,
             processes: Vec::new(),
             services: Vec::new(),
             startup_apps: Vec::new(),
@@ -528,14 +569,32 @@ impl EraTaskMgrState {
         };
     }
 
-    /// Returns indices into `self.processes` matching the current era, tab, user filter, and search query.
+    /// Returns the display label for a process in the current era/tab.
+    fn process_display_name<'a>(&self, p: &'a EraProcessEntry) -> &'a str {
+        if matches!(self.era, TaskMgrEra::Win31 | TaskMgrEra::Win9xMe)
+            || self.active_tab == EraTab::Applications
+            || self.fewer_details
+        {
+            if p.window_title.is_empty() {
+                p.name.as_str()
+            } else {
+                p.window_title.as_str()
+            }
+        } else {
+            p.name.as_str()
+        }
+    }
+
+    /// Returns indices into `self.processes` matching the current era, tab, user filter,
+    /// search query, and active sort column.
     pub fn filtered_process_indices(&self) -> Vec<usize> {
         let q = self.search_query.trim().to_ascii_lowercase();
         let apps_only = matches!(self.era, TaskMgrEra::Win31 | TaskMgrEra::Win9xMe)
             || (self.era == TaskMgrEra::Win81_10Fluent && self.fewer_details)
             || self.active_tab == EraTab::Applications;
 
-        self.processes
+        let mut indices: Vec<usize> = self
+            .processes
             .iter()
             .enumerate()
             .filter(|(_, p)| {
@@ -562,19 +621,295 @@ impl EraTaskMgrState {
                 true
             })
             .map(|(i, _)| i)
-            .collect()
+            .collect();
+
+        if let Some(col) = self.sort_column {
+            let desc = self.sort_descending;
+            indices.sort_by(|&ai, &bi| {
+                let a = &self.processes[ai];
+                let b = &self.processes[bi];
+                let ord = match col {
+                    EraSortColumn::Name => self
+                        .process_display_name(a)
+                        .to_ascii_lowercase()
+                        .cmp(&self.process_display_name(b).to_ascii_lowercase())
+                        .then_with(|| a.pid.cmp(&b.pid)),
+                    EraSortColumn::Pid => a.pid.cmp(&b.pid),
+                    EraSortColumn::User => a
+                        .user
+                        .to_ascii_lowercase()
+                        .cmp(&b.user.to_ascii_lowercase())
+                        .then_with(|| {
+                            a.name
+                                .to_ascii_lowercase()
+                                .cmp(&b.name.to_ascii_lowercase())
+                        }),
+                    EraSortColumn::Cpu => a
+                        .cpu_pct
+                        .cmp(&b.cpu_pct)
+                        .then_with(|| a.mem_mb.cmp(&b.mem_mb))
+                        .then_with(|| a.pid.cmp(&b.pid)),
+                    EraSortColumn::Memory => a
+                        .mem_mb
+                        .cmp(&b.mem_mb)
+                        .then_with(|| a.cpu_pct.cmp(&b.cpu_pct))
+                        .then_with(|| a.pid.cmp(&b.pid)),
+                    EraSortColumn::Disk => a
+                        .disk_mb_s
+                        .total_cmp(&b.disk_mb_s)
+                        .then_with(|| a.pid.cmp(&b.pid)),
+                    EraSortColumn::Network => a
+                        .net_mbps
+                        .total_cmp(&b.net_mbps)
+                        .then_with(|| a.pid.cmp(&b.pid)),
+                    EraSortColumn::Status => a
+                        .status
+                        .to_ascii_lowercase()
+                        .cmp(&b.status.to_ascii_lowercase())
+                        .then_with(|| a.pid.cmp(&b.pid)),
+                    EraSortColumn::Publisher => a
+                        .publisher
+                        .to_ascii_lowercase()
+                        .cmp(&b.publisher.to_ascii_lowercase())
+                        .then_with(|| a.pid.cmp(&b.pid)),
+                    EraSortColumn::Description | EraSortColumn::Impact => {
+                        std::cmp::Ordering::Equal
+                    }
+                };
+                if desc {
+                    ord.reverse()
+                } else {
+                    ord
+                }
+            });
+        }
+
+        indices
+    }
+
+    fn filtered_service_indices(&self) -> Vec<usize> {
+        let q = self.search_query.trim().to_ascii_lowercase();
+        let mut indices: Vec<usize> = self
+            .services
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                if q.is_empty() {
+                    return true;
+                }
+                s.name.to_ascii_lowercase().contains(&q)
+                    || s.description.to_ascii_lowercase().contains(&q)
+                    || s.status.to_ascii_lowercase().contains(&q)
+                    || s.pid.map(|p| p.to_string().contains(&q)).unwrap_or(false)
+            })
+            .map(|(i, _)| i)
+            .collect();
+
+        if let Some(col) = self.sort_column {
+            let desc = self.sort_descending;
+            indices.sort_by(|&ai, &bi| {
+                let a = &self.services[ai];
+                let b = &self.services[bi];
+                let ord = match col {
+                    EraSortColumn::Name => a
+                        .name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase()),
+                    EraSortColumn::Pid => a.pid.unwrap_or(0).cmp(&b.pid.unwrap_or(0)),
+                    EraSortColumn::Description => a
+                        .description
+                        .to_ascii_lowercase()
+                        .cmp(&b.description.to_ascii_lowercase()),
+                    EraSortColumn::Status => a
+                        .status
+                        .to_ascii_lowercase()
+                        .cmp(&b.status.to_ascii_lowercase()),
+                    _ => std::cmp::Ordering::Equal,
+                };
+                if desc {
+                    ord.reverse()
+                } else {
+                    ord
+                }
+            });
+        }
+
+        indices
+    }
+
+    fn filtered_startup_indices(&self) -> Vec<usize> {
+        let q = self.search_query.trim().to_ascii_lowercase();
+        let mut indices: Vec<usize> = self
+            .startup_apps
+            .iter()
+            .enumerate()
+            .filter(|(_, app)| {
+                if q.is_empty() {
+                    return true;
+                }
+                app.name.to_ascii_lowercase().contains(&q)
+                    || app.publisher.to_ascii_lowercase().contains(&q)
+                    || app.impact.to_ascii_lowercase().contains(&q)
+            })
+            .map(|(i, _)| i)
+            .collect();
+
+        if let Some(col) = self.sort_column {
+            let desc = self.sort_descending;
+            indices.sort_by(|&ai, &bi| {
+                let a = &self.startup_apps[ai];
+                let b = &self.startup_apps[bi];
+                let ord = match col {
+                    EraSortColumn::Name => a
+                        .name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase()),
+                    EraSortColumn::Publisher => a
+                        .publisher
+                        .to_ascii_lowercase()
+                        .cmp(&b.publisher.to_ascii_lowercase()),
+                    EraSortColumn::Status => a.enabled.cmp(&b.enabled),
+                    EraSortColumn::Impact => a
+                        .impact
+                        .to_ascii_lowercase()
+                        .cmp(&b.impact.to_ascii_lowercase()),
+                    _ => std::cmp::Ordering::Equal,
+                };
+                if desc {
+                    ord.reverse()
+                } else {
+                    ord
+                }
+            });
+        }
+
+        indices
+    }
+
+    fn aggregated_users(&self) -> Vec<(String, usize, u8, u32, &'static str)> {
+        let q = self.search_query.trim().to_ascii_lowercase();
+        let mut users: Vec<(String, usize, u32, u32)> = Vec::new();
+        for p in &self.processes {
+            let uname = if p.user.is_empty() {
+                "SYSTEM".to_string()
+            } else {
+                p.user.clone()
+            };
+            if let Some(entry) = users
+                .iter_mut()
+                .find(|(u, _, _, _)| u.eq_ignore_ascii_case(&uname))
+            {
+                entry.1 += 1;
+                entry.2 += p.cpu_pct as u32;
+                entry.3 += p.mem_mb;
+            } else {
+                users.push((uname, 1, p.cpu_pct as u32, p.mem_mb));
+            }
+        }
+        let mut rows: Vec<(String, usize, u8, u32, &'static str)> = users
+            .into_iter()
+            .filter(|(u, _, _, _)| q.is_empty() || u.to_ascii_lowercase().contains(&q))
+            .map(|(u, count, cpu, mem)| {
+                let status = if u.eq_ignore_ascii_case("SYSTEM") {
+                    "Service"
+                } else {
+                    "Active"
+                };
+                (u, count, cpu.min(100) as u8, mem, status)
+            })
+            .collect();
+
+        if let Some(col) = self.sort_column {
+            let desc = self.sort_descending;
+            rows.sort_by(|a, b| {
+                let ord = match col {
+                    EraSortColumn::User | EraSortColumn::Name => {
+                        a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase())
+                    }
+                    EraSortColumn::Status => a.4.cmp(b.4),
+                    EraSortColumn::Cpu => a.2.cmp(&b.2),
+                    EraSortColumn::Memory => a.3.cmp(&b.3),
+                    _ => std::cmp::Ordering::Equal,
+                };
+                if desc {
+                    ord.reverse()
+                } else {
+                    ord
+                }
+            });
+        }
+
+        rows
+    }
+
+    fn network_adapters(&self) -> Vec<(&'static str, u8, &'static str, &'static str)> {
+        let util = self.net_history.last().copied().unwrap_or(0);
+        let mut adapters = vec![
+            ("Local Area Connection", util, "1 Gbps", "Operational"),
+            ("Loopback Pseudo-Interface", 0, "10 Gbps", "Operational"),
+        ];
+        if let Some(col) = self.sort_column {
+            let desc = self.sort_descending;
+            adapters.sort_by(|a, b| {
+                let ord = match col {
+                    EraSortColumn::Name => a.0.cmp(b.0),
+                    EraSortColumn::Network => a.1.cmp(&b.1),
+                    EraSortColumn::Disk => a.2.cmp(b.2),
+                    EraSortColumn::Status => a.3.cmp(b.3),
+                    _ => std::cmp::Ordering::Equal,
+                };
+                if desc {
+                    ord.reverse()
+                } else {
+                    ord
+                }
+            });
+        }
+        adapters
+    }
+
+    /// Toggles or activates sorting on `column`, preserving the selected process row when possible.
+    pub fn sort_by_column(&mut self, column: EraSortColumn) -> EraTaskMgrAction {
+        let prev_pid = self.selected_pid();
+        if self.sort_column == Some(column) {
+            self.sort_descending = !self.sort_descending;
+        } else {
+            self.sort_column = Some(column);
+            self.sort_descending = column.default_descending();
+        }
+        if let Some(pid) = prev_pid {
+            let indices = self.filtered_process_indices();
+            if let Some(new_row) = indices.iter().position(|&idx| self.processes[idx].pid == pid) {
+                self.selected_row = Some(new_row);
+            }
+        }
+        let act = EraTaskMgrAction::SortColumn(column, self.sort_descending);
+        self.last_action = act.clone();
+        act
     }
 
     fn visible_row_count(&self) -> usize {
         match self.active_tab {
-            EraTab::Services => self.services.len(),
-            EraTab::Startup => self.startup_apps.len(),
+            EraTab::Services => self.filtered_service_indices().len(),
+            EraTab::Startup => self.filtered_startup_indices().len(),
+            EraTab::Users => self.aggregated_users().len(),
+            EraTab::Networking => self.network_adapters().len(),
             EraTab::Performance => 0,
             _ => self.filtered_process_indices().len(),
         }
     }
 
+    fn is_process_backed_tab(&self) -> bool {
+        matches!(
+            self.active_tab,
+            EraTab::Applications | EraTab::Processes | EraTab::Details | EraTab::AppHistory
+        )
+    }
+
     fn selected_pid(&self) -> Option<u32> {
+        if !self.is_process_backed_tab() {
+            return None;
+        }
         let row = self.selected_row?;
         let indices = self.filtered_process_indices();
         let proc_idx = *indices.get(row)?;
@@ -606,6 +941,15 @@ impl EraTaskMgrState {
         for tab_hit in &layout.tabs {
             if tab_hit.rect.contains(x, y) {
                 self.active_tab = tab_hit.tab;
+                if let Some(cur_sort) = self.sort_column {
+                    let valid = column_defs_for(self.era, self.active_tab)
+                        .iter()
+                        .any(|c| c.column == cur_sort);
+                    if !valid {
+                        self.sort_column = None;
+                        self.sort_descending = false;
+                    }
+                }
                 self.selected_row = if self.visible_row_count() > 0 {
                     Some(0)
                 } else {
@@ -623,6 +967,12 @@ impl EraTaskMgrState {
                 let act = EraTaskMgrAction::SelectPerfResource(res);
                 self.last_action = act.clone();
                 return act;
+            }
+        }
+
+        for col_hit in &layout.header_columns {
+            if col_hit.rect.contains(x, y) {
+                return self.sort_by_column(col_hit.column);
             }
         }
 
@@ -687,7 +1037,9 @@ impl EraTaskMgrState {
                 EraTaskMgrAction::ToggleFewerDetails(self.fewer_details)
             }
             EraButtonId::EfficiencyMode => {
-                if let Some(row) = self.selected_row {
+                if !self.is_process_backed_tab() {
+                    EraTaskMgrAction::None
+                } else if let Some(row) = self.selected_row {
                     let indices = self.filtered_process_indices();
                     if let Some(&proc_idx) = indices.get(row) {
                         let p = &mut self.processes[proc_idx];
@@ -787,6 +1139,157 @@ impl EraTaskMgrState {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ColDef {
+    column: EraSortColumn,
+    label: &'static str,
+    width: i32, // 0 = flex (absorbs remaining width)
+    right_align: bool,
+}
+
+fn column_defs_for(era: TaskMgrEra, tab: EraTab) -> &'static [ColDef] {
+    match tab {
+        EraTab::Applications => &[
+            ColDef { column: EraSortColumn::Name, label: "Task", width: 0, right_align: false },
+            ColDef { column: EraSortColumn::Status, label: "Status", width: 92, right_align: false },
+        ],
+        EraTab::Services => &[
+            ColDef { column: EraSortColumn::Name, label: "Name", width: 108, right_align: false },
+            ColDef { column: EraSortColumn::Pid, label: "PID", width: 56, right_align: true },
+            ColDef { column: EraSortColumn::Description, label: "Description", width: 0, right_align: false },
+            ColDef { column: EraSortColumn::Status, label: "Status", width: 80, right_align: false },
+        ],
+        EraTab::Startup => &[
+            ColDef { column: EraSortColumn::Name, label: "Name", width: 0, right_align: false },
+            ColDef { column: EraSortColumn::Publisher, label: "Publisher", width: 146, right_align: false },
+            ColDef { column: EraSortColumn::Status, label: "Status", width: 72, right_align: false },
+            ColDef { column: EraSortColumn::Impact, label: "Impact", width: 66, right_align: false },
+        ],
+        EraTab::Users => &[
+            ColDef { column: EraSortColumn::User, label: "User", width: 0, right_align: false },
+            ColDef { column: EraSortColumn::Status, label: "Status", width: 82, right_align: false },
+            ColDef { column: EraSortColumn::Cpu, label: "CPU", width: 60, right_align: true },
+            ColDef { column: EraSortColumn::Memory, label: "Memory", width: 84, right_align: true },
+        ],
+        EraTab::Networking => &[
+            ColDef { column: EraSortColumn::Name, label: "Adapter Name", width: 0, right_align: false },
+            ColDef { column: EraSortColumn::Network, label: "Utilization", width: 84, right_align: true },
+            ColDef { column: EraSortColumn::Disk, label: "Link Speed", width: 84, right_align: true },
+            ColDef { column: EraSortColumn::Status, label: "State", width: 92, right_align: false },
+        ],
+        EraTab::Details => &[
+            ColDef { column: EraSortColumn::Name, label: "Name", width: 0, right_align: false },
+            ColDef { column: EraSortColumn::Pid, label: "PID", width: 54, right_align: true },
+            ColDef { column: EraSortColumn::Status, label: "Status", width: 74, right_align: false },
+            ColDef { column: EraSortColumn::User, label: "User name", width: 84, right_align: false },
+            ColDef { column: EraSortColumn::Cpu, label: "CPU", width: 48, right_align: true },
+            ColDef { column: EraSortColumn::Memory, label: "Memory", width: 78, right_align: true },
+        ],
+        EraTab::AppHistory => &[
+            ColDef { column: EraSortColumn::Name, label: "Name", width: 0, right_align: false },
+            ColDef { column: EraSortColumn::Cpu, label: "CPU time", width: 86, right_align: true },
+            ColDef { column: EraSortColumn::Network, label: "Network", width: 86, right_align: true },
+        ],
+        EraTab::Performance => &[],
+        EraTab::Processes => {
+            if matches!(era, TaskMgrEra::Win81_10Fluent | TaskMgrEra::Win11WinUi3) {
+                &[
+                    ColDef { column: EraSortColumn::Name, label: "Name", width: 0, right_align: false },
+                    ColDef { column: EraSortColumn::Cpu, label: "CPU", width: 58, right_align: true },
+                    ColDef { column: EraSortColumn::Memory, label: "Memory", width: 76, right_align: true },
+                    ColDef { column: EraSortColumn::Disk, label: "Disk", width: 68, right_align: true },
+                    ColDef { column: EraSortColumn::Network, label: "Network", width: 72, right_align: true },
+                ]
+            } else {
+                &[
+                    ColDef { column: EraSortColumn::Name, label: "Image Name", width: 0, right_align: false },
+                    ColDef { column: EraSortColumn::User, label: "User Name", width: 100, right_align: false },
+                    ColDef { column: EraSortColumn::Cpu, label: "CPU", width: 52, right_align: true },
+                    ColDef { column: EraSortColumn::Memory, label: "Mem Usage", width: 92, right_align: true },
+                ]
+            }
+        }
+    }
+}
+
+fn compute_table_columns(era: TaskMgrEra, tab: EraTab, hdr: EraRect) -> Vec<EraColumnHit> {
+    let defs = column_defs_for(era, tab);
+    if defs.is_empty() || hdr.w <= 0 {
+        return Vec::new();
+    }
+    let total_w = hdr.w;
+    let fixed_sum: i32 = defs.iter().map(|d| d.width).sum();
+    let flex_count = defs.iter().filter(|d| d.width == 0).count() as i32;
+    let min_flex = (total_w / 3).clamp(64, 120);
+
+    let scale = if fixed_sum > 0 && fixed_sum + flex_count * min_flex > total_w {
+        let avail_fixed = (total_w - flex_count * min_flex).max(defs.len() as i32 * 24);
+        (avail_fixed as f32) / (fixed_sum as f32)
+    } else {
+        1.0
+    };
+
+    let mut widths: Vec<i32> = defs
+        .iter()
+        .map(|d| {
+            if d.width == 0 {
+                0
+            } else {
+                ((d.width as f32 * scale).round() as i32).max(28)
+            }
+        })
+        .collect();
+
+    let used_fixed: i32 = widths.iter().sum();
+    if flex_count > 0 {
+        let rem = (total_w - used_fixed).max(flex_count * 24);
+        let each = rem / flex_count;
+        for w_slot in &mut widths {
+            if *w_slot == 0 {
+                *w_slot = each;
+            }
+        }
+    }
+
+    // Guarantee exact total width with zero overflow even on very narrow viewports.
+    let mut sum: i32 = widths.iter().sum();
+    while sum > total_w {
+        if let Some((max_idx, &max_w)) = widths
+            .iter()
+            .enumerate()
+            .max_by_key(|&(_, &v)| v)
+        {
+            if max_w <= 1 {
+                break;
+            }
+            widths[max_idx] -= 1;
+            sum -= 1;
+        } else {
+            break;
+        }
+    }
+
+    let mut out = Vec::with_capacity(defs.len());
+    let mut cx = hdr.x;
+    for (idx, d) in defs.iter().enumerate() {
+        let remaining_cols = (defs.len() - 1 - idx) as i32;
+        let cw = if remaining_cols == 0 {
+            (hdr.right() - cx).max(1)
+        } else {
+            let max_allowed = (hdr.right() - cx - remaining_cols).max(1);
+            widths[idx].clamp(1, max_allowed)
+        };
+        out.push(EraColumnHit {
+            column: d.column,
+            label: d.label,
+            rect: EraRect::new(cx, hdr.y, cw, hdr.h),
+            right_align: d.right_align,
+        });
+        cx += cw;
+    }
+    out
+}
+
 /// Computes exact interactive geometry for any of the 7 Task Manager eras.
 pub fn compute_era_taskmgr_layout(
     state: &EraTaskMgrState,
@@ -858,6 +1361,7 @@ fn compute_win31_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrLa
         perf_sidebar_items: Vec::new(),
         content_rect,
         list_header_rect: None,
+        header_columns: Vec::new(),
         row_rects,
         buttons,
         status_bar_rect: None,
@@ -925,6 +1429,7 @@ fn compute_win9x_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrLa
         perf_sidebar_items: Vec::new(),
         content_rect,
         list_header_rect: None,
+        header_columns: Vec::new(),
         row_rects,
         buttons,
         status_bar_rect: None,
@@ -979,6 +1484,7 @@ fn compute_win10_fewer_details_layout(
         perf_sidebar_items: Vec::new(),
         content_rect,
         list_header_rect: None,
+        header_columns: Vec::new(),
         row_rects,
         buttons,
         status_bar_rect: None,
@@ -1003,16 +1509,37 @@ fn compute_tabbed_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrL
     let pad = 8;
     let tab_y = menubar_h + 6;
     let tab_h = 22;
-    let mut tabs = Vec::new();
-    let mut tx = pad;
+    let tab_list = state.era.tabs();
     let style = TextStyle::regular(11.0);
-    for &tab in state.era.tabs() {
-        let tw = (measure_text_px(tab.label(state.era), style) + 16).max(58);
+    let raw_widths: Vec<i32> = tab_list
+        .iter()
+        .map(|&tab| (measure_text_px(tab.label(state.era), style) + 16).max(56))
+        .collect();
+    let gap = 2;
+    let avail_tab_w = (w - pad * 2).max(60);
+    let raw_total: i32 = raw_widths.iter().sum::<i32>()
+        + gap * (tab_list.len().saturating_sub(1) as i32);
+    let tab_scale = if raw_total > avail_tab_w && raw_total > 0 {
+        (avail_tab_w - gap * (tab_list.len().saturating_sub(1) as i32)).max(tab_list.len() as i32 * 28)
+            as f32
+            / raw_widths.iter().sum::<i32>().max(1) as f32
+    } else {
+        1.0
+    };
+    let mut tabs = Vec::with_capacity(tab_list.len());
+    let mut tx = pad;
+    for (idx, &tab) in tab_list.iter().enumerate() {
+        let tw = ((raw_widths[idx] as f32 * tab_scale).floor() as i32).max(28);
+        let clamped_w = if idx + 1 == tab_list.len() {
+            tw.min((w - pad - tx).max(24))
+        } else {
+            tw
+        };
         tabs.push(EraTabHit {
             tab,
-            rect: EraRect::new(tx, tab_y, tw, tab_h),
+            rect: EraRect::new(tx, tab_y, clamped_w, tab_h),
         });
-        tx += tw + 2;
+        tx += clamped_w + gap;
     }
 
     let footer_h = 34;
@@ -1027,6 +1554,7 @@ fn compute_tabbed_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrL
 
     let mut perf_sidebar_items = Vec::new();
     let mut list_header_rect = None;
+    let mut header_columns = Vec::new();
     let mut row_rects = Vec::new();
 
     if state.active_tab == EraTab::Performance && state.era == TaskMgrEra::Win81_10Fluent {
@@ -1041,14 +1569,33 @@ fn compute_tabbed_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrL
                 ));
             }
         }
+    } else if state.active_tab == EraTab::Networking {
+        let graph_zone = ((content_rect.h - 12) * 52 / 100).max(52);
+        let hdr_h = 22;
+        let hdr_y = content_rect.y + 2 + graph_zone + 6;
+        if hdr_y + hdr_h < content_rect.bottom() {
+            let hdr = EraRect::new(content_rect.x + 2, hdr_y, content_rect.w - 4, hdr_h);
+            header_columns = compute_table_columns(state.era, state.active_tab, hdr);
+            list_header_rect = Some(hdr);
+            let row_h = 19;
+            let count = state.visible_row_count();
+            for i in 0..count {
+                let ry = hdr.bottom() + (i as i32) * row_h;
+                if ry + row_h <= content_rect.bottom() - 2 {
+                    row_rects.push((i, EraRect::new(content_rect.x + 2, ry, content_rect.w - 4, row_h)));
+                }
+            }
+        }
     } else if state.active_tab != EraTab::Performance {
         let hdr_h = 22;
-        list_header_rect = Some(EraRect::new(
+        let hdr = EraRect::new(
             content_rect.x + 2,
             content_rect.y + 2,
             content_rect.w - 4,
             hdr_h,
-        ));
+        );
+        header_columns = compute_table_columns(state.era, state.active_tab, hdr);
+        list_header_rect = Some(hdr);
         let row_h = if state.era == TaskMgrEra::Win81_10Fluent {
             22
         } else {
@@ -1056,7 +1603,7 @@ fn compute_tabbed_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrL
         };
         let count = state.visible_row_count();
         for i in 0..count {
-            let ry = content_rect.y + 2 + hdr_h + (i as i32) * row_h;
+            let ry = hdr.bottom() + (i as i32) * row_h;
             if ry + row_h <= content_rect.bottom() - 2 {
                 row_rects.push((i, EraRect::new(content_rect.x + 2, ry, content_rect.w - 4, row_h)));
             }
@@ -1176,6 +1723,7 @@ fn compute_tabbed_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrL
         perf_sidebar_items,
         content_rect,
         list_header_rect,
+        header_columns,
         row_rects,
         buttons,
         status_bar_rect,
@@ -1193,8 +1741,11 @@ fn compute_win11_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrLa
     let search_bar_rect = Some(EraRect::new(search_x, 8, search_w, 28));
 
     let mut tabs = Vec::new();
-    let item_h = 34;
-    for (idx, &tab) in state.era.tabs().iter().enumerate() {
+    let tab_list = state.era.tabs();
+    let tab_count = (tab_list.len() as i32).max(1);
+    let avail_rail_h = (h - top_h - 16).max(tab_count * 22);
+    let item_h = ((avail_rail_h / tab_count) - 2).clamp(20, 34);
+    for (idx, &tab) in tab_list.iter().enumerate() {
         let iy = top_h + 8 + (idx as i32) * (item_h + 2);
         tabs.push(EraTabHit {
             tab,
@@ -1239,6 +1790,7 @@ fn compute_win11_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrLa
 
     let mut perf_sidebar_items = Vec::new();
     let mut list_header_rect = None;
+    let mut header_columns = Vec::new();
     let mut row_rects = Vec::new();
 
     if state.active_tab == EraTab::Performance {
@@ -1255,16 +1807,18 @@ fn compute_win11_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrLa
         }
     } else {
         let hdr_h = 26;
-        list_header_rect = Some(EraRect::new(
+        let hdr = EraRect::new(
             content_rect.x + 1,
             content_rect.y + 1,
             content_rect.w - 2,
             hdr_h,
-        ));
+        );
+        header_columns = compute_table_columns(state.era, state.active_tab, hdr);
+        list_header_rect = Some(hdr);
         let row_h = 26;
         let count = state.visible_row_count();
         for i in 0..count {
-            let ry = content_rect.y + 1 + hdr_h + (i as i32) * row_h;
+            let ry = hdr.bottom() + (i as i32) * row_h;
             if ry + row_h <= content_rect.bottom() - 2 {
                 row_rects.push((i, EraRect::new(content_rect.x + 1, ry, content_rect.w - 2, row_h)));
             }
@@ -1283,9 +1837,65 @@ fn compute_win11_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrLa
         perf_sidebar_items,
         content_rect,
         list_header_rect,
+        header_columns,
         row_rects,
         buttons,
         status_bar_rect: None,
+    }
+}
+
+#[inline]
+fn text_line_height(style: TextStyle) -> i32 {
+    style.size_px.round().max(7.0) as i32
+}
+
+#[inline]
+fn center_text_y(rect: EraRect, style: TextStyle) -> i32 {
+    let lh = text_line_height(style);
+    rect.y + ((rect.h - lh) / 2).max(1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_cell_text(
+    buf: &mut [u8],
+    stride_px: usize,
+    cell: EraRect,
+    text: &str,
+    rgba: [u8; 4],
+    style: TextStyle,
+    right_align: bool,
+    pad_x: i32,
+) {
+    if cell.w <= 2 || text.is_empty() {
+        return;
+    }
+    let ty = center_text_y(cell, style);
+    let max_x = (cell.right() - pad_x).max(cell.x + 1);
+    let tx = if right_align {
+        let tw = measure_text_px(text, style);
+        (cell.right() - pad_x - tw).max(cell.x + pad_x)
+    } else {
+        cell.x + pad_x
+    };
+    draw_text_rgba32(buf, stride_px, tx, ty, text, rgba, style, max_x);
+}
+
+fn draw_sort_chevron(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    cy: i32,
+    descending: bool,
+    rgba: [u8; 4],
+) {
+    // 7x4 crisp pixel triangle pointing up (ascending) or down (descending).
+    for row in 0..4 {
+        let span = if descending { 3 - row } else { row };
+        let py = cy - 2 + row;
+        let x0 = cx - span;
+        let width = span * 2 + 1;
+        fill_rect(buf, w, h, EraRect::new(x0, py, width, 1), rgba);
     }
 }
 
@@ -1315,19 +1925,21 @@ pub fn render_era_taskmgr_rgba32(state: &EraTaskMgrState, width: u32, height: u3
         };
         fill_rect(&mut buf, w, h, mb, mb_bg);
         let items = ["File", "Options", "View", "Help"];
+        let mb_style = TextStyle::regular(11.0);
+        let mb_ty = center_text_y(mb, mb_style);
         let mut mx = 8;
         for item in items {
             draw_text_rgba32(
                 &mut buf,
                 w,
                 mx,
-                mb.y + 6,
+                mb_ty,
                 item,
                 [0x00, 0x00, 0x00, 0xFF],
-                TextStyle::regular(11.0),
-                w as i32,
+                mb_style,
+                w as i32 - 4,
             );
-            mx += measure_text_px(item, TextStyle::regular(11.0)) + 14;
+            mx += measure_text_px(item, mb_style) + 14;
         }
         fill_rect(
             &mut buf,
@@ -1339,15 +1951,17 @@ pub fn render_era_taskmgr_rgba32(state: &EraTaskMgrState, width: u32, height: u3
     }
 
     if state.era == TaskMgrEra::Win9xMe {
+        let prompt_rect = EraRect::new(12, 10, (w as i32 - 24).max(40), 34);
+        let style = TextStyle::regular(11.0);
         draw_text_rgba32(
             &mut buf,
             w,
-            12,
-            14,
+            prompt_rect.x,
+            center_text_y(prompt_rect, style),
             "If an application stops responding, select it and click End Task.",
             [0x00, 0x00, 0x00, 0xFF],
-            TextStyle::regular(11.0),
-            w as i32 - 12,
+            style,
+            prompt_rect.right(),
         );
     }
 
@@ -1411,15 +2025,30 @@ fn render_tabs(
                 [0x3C, 0x7F, 0xB1, 0xFF],
             );
         }
+        if active {
+            // Merge active tab bottom edge into the content pane.
+            fill_rect(
+                buf,
+                w,
+                h,
+                EraRect::new(r.x + 1, r.bottom() - 1, (r.w - 2).max(0), 1),
+                fill,
+            );
+        }
+        let label = tab_hit.tab.label(state.era);
+        let style = TextStyle::new(11.0, active, false, false);
+        let tw = measure_text_px(label, style);
+        let tx = r.x + ((r.w - tw) / 2).max(4);
+        let ty = center_text_y(r, style);
         draw_text_rgba32(
             buf,
             w,
-            r.x + 8,
-            r.y + 7,
-            tab_hit.tab.label(state.era),
+            tx,
+            ty,
+            label,
             [0x00, 0x00, 0x00, 0xFF],
-            TextStyle::new(11.0, active, false, false),
-            r.right() - 2,
+            style,
+            r.right() - 4,
         );
     }
 }
@@ -1433,12 +2062,14 @@ fn render_win11_chrome(
 ) {
     if let Some(hb) = layout.hamburger_rect {
         fill_rect(buf, w, h, hb, [0xE9, 0xE9, 0xE9, 0xFF]);
+        let left = hb.x + (hb.w - 16) / 2;
+        let top = hb.y + (hb.h - 12) / 2;
         for line in 0..3 {
             fill_rect(
                 buf,
                 w,
                 h,
-                EraRect::new(hb.x + 8, hb.y + 8 + line * 5, 16, 2),
+                EraRect::new(left, top + line * 5, 16, 2),
                 [0x20, 0x20, 0x20, 0xFF],
             );
         }
@@ -1458,14 +2089,15 @@ fn render_win11_chrome(
         } else {
             (state.search_query.as_str(), [0x1A, 0x1A, 0x1A, 0xFF])
         };
+        let style = TextStyle::regular(11.0);
         draw_text_rgba32(
             buf,
             w,
             sb.x + 12,
-            sb.y + 10,
+            center_text_y(sb, style),
             text,
             color,
-            TextStyle::regular(11.0),
+            style,
             sb.right() - 8,
         );
     }
@@ -1477,33 +2109,37 @@ fn render_win11_chrome(
             if active {
                 fill_rect(buf, w, h, tab_hit.rect, [0xE8, 0xE8, 0xE8, 0xFF]);
                 // WinUI 3 vertical accent pill.
+                let pill_h = (tab_hit.rect.h - 14).max(10);
+                let pill_y = tab_hit.rect.y + (tab_hit.rect.h - pill_h) / 2;
                 fill_rect(
                     buf,
                     w,
                     h,
-                    EraRect::new(tab_hit.rect.x, tab_hit.rect.y + 7, 3, tab_hit.rect.h - 14),
+                    EraRect::new(tab_hit.rect.x, pill_y, 3, pill_h),
                     [0x00, 0x67, 0xC0, 0xFF],
                 );
             }
+            let glyph_style = TextStyle::bold(11.0);
             draw_text_rgba32(
                 buf,
                 w,
                 tab_hit.rect.x + 10,
-                tab_hit.rect.y + 12,
+                center_text_y(tab_hit.rect, glyph_style),
                 tab_hit.tab.nav_glyph(),
                 [0x1A, 0x1A, 0x1A, 0xFF],
-                TextStyle::bold(11.0),
+                glyph_style,
                 tab_hit.rect.right() - 4,
             );
             if state.nav_expanded {
+                let lbl_style = TextStyle::new(11.0, active, false, false);
                 draw_text_rgba32(
                     buf,
                     w,
                     tab_hit.rect.x + 34,
-                    tab_hit.rect.y + 12,
+                    center_text_y(tab_hit.rect, lbl_style),
                     tab_hit.tab.label(state.era),
                     [0x1A, 0x1A, 0x1A, 0xFF],
-                    TextStyle::new(11.0, active, false, false),
+                    lbl_style,
                     tab_hit.rect.right() - 4,
                 );
             }
@@ -1537,12 +2173,81 @@ fn render_content_body(
         return;
     }
 
+    if state.active_tab == EraTab::Networking {
+        let c = layout.content_rect;
+        let graph_bottom = layout
+            .list_header_rect
+            .map(|hdr| hdr.y - 6)
+            .unwrap_or(c.bottom() - 8);
+        let graph_h = (graph_bottom - c.y - 22).max(32);
+        let label_rect = EraRect::new(c.x + 8, c.y + 4, (c.w - 16).max(40), 16);
+        let cur_net = state.net_history.last().copied().unwrap_or(0);
+        draw_cell_text(
+            buf,
+            w,
+            label_rect,
+            &format!("Local Area Connection ({}%)", cur_net),
+            [0x18, 0x18, 0x18, 0xFF],
+            TextStyle::bold(11.0),
+            false,
+            0,
+        );
+        let net_box = EraRect::new(c.x + 8, c.y + 22, (c.w - 16).max(40), graph_h);
+        draw_classic_perf_graph(buf, w, h, net_box, &state.net_history, [0x00, 0xFF, 0x00, 0xFF]);
+    }
+
     if let Some(hdr) = layout.list_header_rect {
         let hdr_bg = match state.era {
             TaskMgrEra::Win81_10Fluent | TaskMgrEra::Win11WinUi3 => [0xF8, 0xF8, 0xF8, 0xFF],
             _ => [0xEC, 0xE9, 0xD8, 0xFF],
         };
+        let hdr_active_bg = match state.era {
+            TaskMgrEra::Win81_10Fluent | TaskMgrEra::Win11WinUi3 => [0xEE, 0xF4, 0xFB, 0xFF],
+            _ => [0xE2, 0xDF, 0xCE, 0xFF],
+        };
         fill_rect(buf, w, h, hdr, hdr_bg);
+        let hdr_style = TextStyle::bold(11.0);
+        for (idx, col) in layout.header_columns.iter().enumerate() {
+            let is_sorted = state.sort_column == Some(col.column);
+            if is_sorted {
+                fill_rect(buf, w, h, col.rect, hdr_active_bg);
+            }
+            if idx > 0 {
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    EraRect::new(col.rect.x, col.rect.y + 3, 1, (col.rect.h - 6).max(1)),
+                    [0xD0, 0xD0, 0xD0, 0xFF],
+                );
+            }
+            let text_rect = if is_sorted && col.rect.w >= 26 {
+                EraRect::new(col.rect.x, col.rect.y, col.rect.w - 14, col.rect.h)
+            } else {
+                col.rect
+            };
+            draw_cell_text(
+                buf,
+                w,
+                text_rect,
+                col.label,
+                [0x22, 0x22, 0x22, 0xFF],
+                hdr_style,
+                col.right_align,
+                6,
+            );
+            if is_sorted && col.rect.w >= 20 {
+                draw_sort_chevron(
+                    buf,
+                    w,
+                    h,
+                    col.rect.right() - 8,
+                    col.rect.y + col.rect.h / 2,
+                    state.sort_descending,
+                    [0x22, 0x22, 0x22, 0xFF],
+                );
+            }
+        }
         fill_rect(
             buf,
             w,
@@ -1550,67 +2255,141 @@ fn render_content_body(
             EraRect::new(hdr.x, hdr.bottom() - 1, hdr.w, 1),
             [0xD0, 0xD0, 0xD0, 0xFF],
         );
-        let cols: &[(&str, i32)] = match state.active_tab {
-            EraTab::Applications => &[("Task", 8), ("Status", hdr.w - 90)],
-            EraTab::Services => &[("Name", 8), ("PID", 110), ("Description", 160), ("Status", hdr.w - 76)],
-            EraTab::Startup => &[("Name", 8), ("Publisher", 180), ("Status", hdr.w - 130), ("Impact", hdr.w - 64)],
-            _ if matches!(state.era, TaskMgrEra::Win81_10Fluent | TaskMgrEra::Win11WinUi3) => &[
-                ("Name", 8),
-                ("CPU", hdr.w - 220),
-                ("Memory", hdr.w - 165),
-                ("Disk", hdr.w - 105),
-                ("Network", hdr.w - 56),
-            ],
-            _ => &[("Image Name", 8), ("User Name", 150), ("CPU", hdr.w - 120), ("Mem Usage", hdr.w - 76)],
-        };
-        for &(label, offset_x) in cols {
-            draw_text_rgba32(
-                buf,
-                w,
-                hdr.x + offset_x,
-                hdr.y + 7,
-                label,
-                [0x22, 0x22, 0x22, 0xFF],
-                TextStyle::bold(11.0),
-                hdr.right() - 4,
-            );
-        }
     }
+
+    let row_style = TextStyle::regular(11.0);
+    let cols = &layout.header_columns;
 
     match state.active_tab {
         EraTab::Services => {
+            let indices = state.filtered_service_indices();
             for &(row_idx, r) in &layout.row_rects {
-                if let Some(svc) = state.services.get(row_idx) {
+                if let Some(&svc_idx) = indices.get(row_idx) {
+                    let svc = &state.services[svc_idx];
                     let sel = state.selected_row == Some(row_idx);
                     let (row_bg, fg) = row_colors(state.era, sel);
                     fill_rect(buf, w, h, r, row_bg);
-                    draw_text_rgba32(buf, w, r.x + 8, r.y + 6, &svc.name, fg, TextStyle::regular(11.0), r.x + 106);
-                    if let Some(pid) = svc.pid {
-                        draw_text_rgba32(buf, w, r.x + 110, r.y + 6, &pid.to_string(), fg, TextStyle::regular(11.0), r.x + 156);
+                    let pid_str = svc.pid.map(|p| p.to_string()).unwrap_or_default();
+                    let values: [&str; 4] = [&svc.name, &pid_str, &svc.description, &svc.status];
+                    for (ci, col) in cols.iter().enumerate() {
+                        if let Some(&val) = values.get(ci) {
+                            let cell = EraRect::new(col.rect.x, r.y, col.rect.w, r.h);
+                            draw_cell_text(buf, w, cell, val, fg, row_style, col.right_align, 6);
+                        }
                     }
-                    draw_text_rgba32(buf, w, r.x + 160, r.y + 6, &svc.description, fg, TextStyle::regular(11.0), r.right() - 80);
-                    draw_text_rgba32(buf, w, r.right() - 76, r.y + 6, &svc.status, fg, TextStyle::regular(11.0), r.right() - 4);
                 }
             }
         }
         EraTab::Startup => {
+            let indices = state.filtered_startup_indices();
             for &(row_idx, r) in &layout.row_rects {
-                if let Some(app) = state.startup_apps.get(row_idx) {
+                if let Some(&app_idx) = indices.get(row_idx) {
+                    let app = &state.startup_apps[app_idx];
                     let sel = state.selected_row == Some(row_idx);
                     let (row_bg, fg) = row_colors(state.era, sel);
                     fill_rect(buf, w, h, r, row_bg);
-                    draw_text_rgba32(buf, w, r.x + 8, r.y + 6, &app.name, fg, TextStyle::regular(11.0), r.x + 174);
-                    draw_text_rgba32(buf, w, r.x + 180, r.y + 6, &app.publisher, fg, TextStyle::regular(11.0), r.right() - 134);
                     let st = if app.enabled { "Enabled" } else { "Disabled" };
-                    draw_text_rgba32(buf, w, r.right() - 130, r.y + 6, st, fg, TextStyle::regular(11.0), r.right() - 68);
-                    draw_text_rgba32(buf, w, r.right() - 64, r.y + 6, &app.impact, fg, TextStyle::regular(11.0), r.right() - 4);
+                    let values: [&str; 4] = [&app.name, &app.publisher, st, &app.impact];
+                    for (ci, col) in cols.iter().enumerate() {
+                        if let Some(&val) = values.get(ci) {
+                            let cell = EraRect::new(col.rect.x, r.y, col.rect.w, r.h);
+                            draw_cell_text(buf, w, cell, val, fg, row_style, col.right_align, 6);
+                        }
+                    }
+                }
+            }
+        }
+        EraTab::Users => {
+            let users = state.aggregated_users();
+            for &(row_idx, r) in &layout.row_rects {
+                if let Some((uname, count, cpu, mem, status)) = users.get(row_idx) {
+                    let sel = state.selected_row == Some(row_idx);
+                    let (row_bg, fg) = row_colors(state.era, sel);
+                    fill_rect(buf, w, h, r, row_bg);
+                    let user_lbl = format!("{} ({})", uname, count);
+                    let cpu_lbl = format!("{}%", cpu);
+                    let mem_lbl = format!("{} MB", mem);
+                    let values: [&str; 4] = [&user_lbl, status, &cpu_lbl, &mem_lbl];
+                    for (ci, col) in cols.iter().enumerate() {
+                        if let Some(&val) = values.get(ci) {
+                            let cell = EraRect::new(col.rect.x, r.y, col.rect.w, r.h);
+                            draw_cell_text(buf, w, cell, val, fg, row_style, col.right_align, 6);
+                        }
+                    }
+                }
+            }
+        }
+        EraTab::Networking => {
+            let adapters = state.network_adapters();
+            for &(row_idx, r) in &layout.row_rects {
+                if let Some(&(name, util, speed, state_lbl)) = adapters.get(row_idx) {
+                    let sel = state.selected_row == Some(row_idx);
+                    let (row_bg, fg) = row_colors(state.era, sel);
+                    fill_rect(buf, w, h, r, row_bg);
+                    let util_lbl = format!("{}%", util);
+                    let values: [&str; 4] = [name, &util_lbl, speed, state_lbl];
+                    for (ci, col) in cols.iter().enumerate() {
+                        if let Some(&val) = values.get(ci) {
+                            let cell = EraRect::new(col.rect.x, r.y, col.rect.w, r.h);
+                            draw_cell_text(buf, w, cell, val, fg, row_style, col.right_align, 6);
+                        }
+                    }
+                }
+            }
+        }
+        EraTab::Details => {
+            let indices = state.filtered_process_indices();
+            for &(row_idx, r) in &layout.row_rects {
+                if let Some(&proc_idx) = indices.get(row_idx) {
+                    let p = &state.processes[proc_idx];
+                    let sel = state.selected_row == Some(row_idx);
+                    let (row_bg, fg) = row_colors(state.era, sel);
+                    fill_rect(buf, w, h, r, row_bg);
+                    let pid_lbl = p.pid.to_string();
+                    let cpu_lbl = format!("{:02}", p.cpu_pct);
+                    let mem_lbl = format!("{} K", p.mem_mb * 1024);
+                    let values: [&str; 6] = [
+                        &p.name,
+                        &pid_lbl,
+                        &p.status,
+                        &p.user,
+                        &cpu_lbl,
+                        &mem_lbl,
+                    ];
+                    for (ci, col) in cols.iter().enumerate() {
+                        if let Some(&val) = values.get(ci) {
+                            let cell = EraRect::new(col.rect.x, r.y, col.rect.w, r.h);
+                            draw_cell_text(buf, w, cell, val, fg, row_style, col.right_align, 6);
+                        }
+                    }
+                }
+            }
+        }
+        EraTab::AppHistory => {
+            let indices = state.filtered_process_indices();
+            for &(row_idx, r) in &layout.row_rects {
+                if let Some(&proc_idx) = indices.get(row_idx) {
+                    let p = &state.processes[proc_idx];
+                    let sel = state.selected_row == Some(row_idx);
+                    let (row_bg, fg) = row_colors(state.era, sel);
+                    fill_rect(buf, w, h, r, row_bg);
+                    let cpu_time = format!("0:{:02}:00", p.cpu_pct);
+                    let net_lbl = format!("{:.1} MB", p.net_mbps);
+                    let values: [&str; 3] = [&p.name, &cpu_time, &net_lbl];
+                    for (ci, col) in cols.iter().enumerate() {
+                        if let Some(&val) = values.get(ci) {
+                            let cell = EraRect::new(col.rect.x, r.y, col.rect.w, r.h);
+                            draw_cell_text(buf, w, cell, val, fg, row_style, col.right_align, 6);
+                        }
+                    }
                 }
             }
         }
         _ => {
             let indices = state.filtered_process_indices();
             let is_heatmap = matches!(state.era, TaskMgrEra::Win81_10Fluent | TaskMgrEra::Win11WinUi3)
-                && !state.fewer_details;
+                && !state.fewer_details
+                && state.active_tab == EraTab::Processes;
             for &(row_idx, r) in &layout.row_rects {
                 if let Some(&proc_idx) = indices.get(row_idx) {
                     let p = &state.processes[proc_idx];
@@ -1618,64 +2397,65 @@ fn render_content_body(
                     let (row_bg, fg) = row_colors(state.era, sel);
                     fill_rect(buf, w, h, r, row_bg);
 
-                    let display_name = if matches!(state.era, TaskMgrEra::Win31 | TaskMgrEra::Win9xMe)
-                        || state.active_tab == EraTab::Applications
-                        || state.fewer_details
-                    {
-                        if p.window_title.is_empty() {
-                            p.name.as_str()
-                        } else {
-                            p.window_title.as_str()
-                        }
-                    } else {
-                        p.name.as_str()
-                    };
+                    let display_name = state.process_display_name(p);
 
-                    draw_text_rgba32(
-                        buf,
-                        w,
-                        r.x + 8,
-                        r.y + 6,
-                        display_name,
-                        fg,
-                        TextStyle::regular(11.0),
-                        r.right() - 8,
-                    );
+                    if cols.is_empty() {
+                        draw_cell_text(buf, w, r, display_name, fg, row_style, false, 8);
+                        continue;
+                    }
 
-                    if state.era == TaskMgrEra::Win11WinUi3 && p.efficiency_mode {
-                        // Green leaf Efficiency Mode badge.
-                        let leaf_x = r.right() - 240;
+                    let name_col = cols[0].rect;
+                    let has_leaf = state.era == TaskMgrEra::Win11WinUi3 && p.efficiency_mode;
+                    let name_cell = if has_leaf && name_col.w > 24 {
+                        let leaf_x = name_col.right() - 16;
+                        let leaf_y = r.y + (r.h - 10) / 2;
                         fill_rect(
                             buf,
                             w,
                             h,
-                            EraRect::new(leaf_x, r.y + 7, 10, 10),
+                            EraRect::new(leaf_x, leaf_y, 10, 10),
                             [0x10, 0x7C, 0x10, 0xFF],
                         );
-                    }
+                        EraRect::new(name_col.x, r.y, (name_col.w - 20).max(8), r.h)
+                    } else {
+                        EraRect::new(name_col.x, r.y, name_col.w, r.h)
+                    };
+                    draw_cell_text(buf, w, name_cell, display_name, fg, row_style, false, 6);
 
-                    if is_heatmap {
-                        let cpu_rect = EraRect::new(r.right() - 224, r.y + 1, 52, r.h - 2);
-                        let mem_rect = EraRect::new(r.right() - 169, r.y + 1, 58, r.h - 2);
-                        let dsk_rect = EraRect::new(r.right() - 109, r.y + 1, 50, r.h - 2);
-                        let net_rect = EraRect::new(r.right() - 57, r.y + 1, 54, r.h - 2);
-                        if !sel {
-                            fill_rect(buf, w, h, cpu_rect, heatmap_color(p.cpu_pct));
-                            fill_rect(buf, w, h, mem_rect, heatmap_color((p.mem_mb / 8).min(100) as u8));
-                            fill_rect(buf, w, h, dsk_rect, heatmap_color((p.disk_mb_s * 10.0) as u8));
-                            fill_rect(buf, w, h, net_rect, heatmap_color((p.net_mbps * 4.0) as u8));
-                        }
+                    if is_heatmap && cols.len() >= 5 {
                         let cell_fg = if sel { fg } else { [0x18, 0x18, 0x18, 0xFF] };
-                        draw_text_rgba32(buf, w, cpu_rect.x + 4, r.y + 6, &format!("{}%", p.cpu_pct), cell_fg, TextStyle::regular(11.0), cpu_rect.right());
-                        draw_text_rgba32(buf, w, mem_rect.x + 4, r.y + 6, &format!("{} MB", p.mem_mb), cell_fg, TextStyle::regular(11.0), mem_rect.right());
-                        draw_text_rgba32(buf, w, dsk_rect.x + 4, r.y + 6, &format!("{:.1}", p.disk_mb_s), cell_fg, TextStyle::regular(11.0), dsk_rect.right());
-                        draw_text_rgba32(buf, w, net_rect.x + 4, r.y + 6, &format!("{:.1}", p.net_mbps), cell_fg, TextStyle::regular(11.0), net_rect.right());
-                    } else if state.active_tab == EraTab::Applications && layout.list_header_rect.is_some() {
-                        draw_text_rgba32(buf, w, r.right() - 90, r.y + 6, &p.status, fg, TextStyle::regular(11.0), r.right() - 4);
-                    } else if matches!(state.era, TaskMgrEra::WinNt4_2k | TaskMgrEra::WinXpLuna | TaskMgrEra::WinVista7Aero) {
-                        draw_text_rgba32(buf, w, r.x + 150, r.y + 6, &p.user, fg, TextStyle::regular(11.0), r.right() - 124);
-                        draw_text_rgba32(buf, w, r.right() - 120, r.y + 6, &format!("{:02}", p.cpu_pct), fg, TextStyle::regular(11.0), r.right() - 80);
-                        draw_text_rgba32(buf, w, r.right() - 76, r.y + 6, &format!("{} K", p.mem_mb * 1024), fg, TextStyle::regular(11.0), r.right() - 4);
+                        let metrics: [(usize, u8, String); 4] = [
+                            (1, p.cpu_pct, format!("{}%", p.cpu_pct)),
+                            (2, (p.mem_mb / 8).min(100) as u8, format!("{} MB", p.mem_mb)),
+                            (3, (p.disk_mb_s * 10.0) as u8, format!("{:.1} MB/s", p.disk_mb_s)),
+                            (4, (p.net_mbps * 4.0) as u8, format!("{:.1} Mbps", p.net_mbps)),
+                        ];
+                        for (ci, heat, text) in metrics {
+                            let c_rect = cols[ci].rect;
+                            let cell = EraRect::new(c_rect.x, r.y, c_rect.w, r.h);
+                            if !sel {
+                                let fill_r = EraRect::new(
+                                    c_rect.x + 1,
+                                    r.y + 1,
+                                    (c_rect.w - 2).max(1),
+                                    (r.h - 2).max(1),
+                                );
+                                fill_rect(buf, w, h, fill_r, heatmap_color(heat));
+                            }
+                            draw_cell_text(buf, w, cell, &text, cell_fg, row_style, true, 6);
+                        }
+                    } else if state.active_tab == EraTab::Applications && cols.len() >= 2 {
+                        let status_cell = EraRect::new(cols[1].rect.x, r.y, cols[1].rect.w, r.h);
+                        draw_cell_text(buf, w, status_cell, &p.status, fg, row_style, cols[1].right_align, 6);
+                    } else if cols.len() >= 4 {
+                        let cpu_lbl = format!("{:02}", p.cpu_pct);
+                        let mem_lbl = format!("{} K", p.mem_mb * 1024);
+                        let values: [&str; 3] = [&p.user, &cpu_lbl, &mem_lbl];
+                        for (offset, &val) in values.iter().enumerate() {
+                            let col = &cols[offset + 1];
+                            let cell = EraRect::new(col.rect.x, r.y, col.rect.w, r.h);
+                            draw_cell_text(buf, w, cell, val, fg, row_style, col.right_align, 6);
+                        }
                     }
                 }
             }
@@ -1695,11 +2475,38 @@ fn render_performance_tab(
         state.era,
         TaskMgrEra::WinNt4_2k | TaskMgrEra::WinXpLuna | TaskMgrEra::WinVista7Aero
     ) {
-        // Classic green-on-black CPU & Memory history grids.
-        let half_h = (c.h - 24) / 2;
-        let cpu_box = EraRect::new(c.x + 10, c.y + 10, c.w - 20, half_h.max(40));
-        let mem_box = EraRect::new(c.x + 10, cpu_box.bottom() + 10, c.w - 20, half_h.max(40));
+        // Classic green-on-black CPU & Memory history grids with crisp labels.
+        let lbl_h = 16;
+        let half_h = ((c.h - 28 - lbl_h * 2) / 2).max(32);
+        let cpu_last = state.cpu_history.last().copied().unwrap_or(0);
+        let mem_last = state.mem_history.last().copied().unwrap_or(0);
+
+        let cpu_lbl_rect = EraRect::new(c.x + 10, c.y + 6, (c.w - 20).max(40), lbl_h);
+        draw_cell_text(
+            buf,
+            w,
+            cpu_lbl_rect,
+            &format!("CPU Usage History ({}%)", cpu_last),
+            [0x18, 0x18, 0x18, 0xFF],
+            TextStyle::bold(11.0),
+            false,
+            0,
+        );
+        let cpu_box = EraRect::new(c.x + 10, cpu_lbl_rect.bottom() + 2, c.w - 20, half_h);
         draw_classic_perf_graph(buf, w, h, cpu_box, &state.cpu_history, [0x00, 0xFF, 0x00, 0xFF]);
+
+        let mem_lbl_rect = EraRect::new(c.x + 10, cpu_box.bottom() + 6, (c.w - 20).max(40), lbl_h);
+        draw_cell_text(
+            buf,
+            w,
+            mem_lbl_rect,
+            &format!("PF Usage History ({}%)", mem_last),
+            [0x18, 0x18, 0x18, 0xFF],
+            TextStyle::bold(11.0),
+            false,
+            0,
+        );
+        let mem_box = EraRect::new(c.x + 10, mem_lbl_rect.bottom() + 2, c.w - 20, half_h);
         draw_classic_perf_graph(buf, w, h, mem_box, &state.mem_history, [0xFF, 0xFF, 0x00, 0xFF]);
     } else {
         // Modern Win 8.1/10/11 sparkline sidebar + large right-hand graph.
@@ -1729,15 +2536,17 @@ fn render_performance_tab(
                     [0xE0, 0xE0, 0xE0, 0xFF]
                 },
             );
-            draw_text_rgba32(
+            let top_half = EraRect::new(rect.x, rect.y + 2, rect.w, rect.h / 2 - 2);
+            let bot_half = EraRect::new(rect.x, rect.y + rect.h / 2, rect.w, rect.h / 2 - 2);
+            draw_cell_text(
                 buf,
                 w,
-                rect.x + 8,
-                rect.y + 8,
+                top_half,
                 res.label(),
                 [0x1A, 0x1A, 0x1A, 0xFF],
                 TextStyle::bold(11.0),
-                rect.right() - 4,
+                false,
+                8,
             );
             let samples = match res {
                 PerfResource::Cpu => &state.cpu_history,
@@ -1747,36 +2556,25 @@ fn render_performance_tab(
                 PerfResource::Gpu => &state.gpu_history,
             };
             let last = samples.last().copied().unwrap_or(0);
-            draw_text_rgba32(
+            draw_cell_text(
                 buf,
                 w,
-                rect.x + 8,
-                rect.y + 24,
+                bot_half,
                 &format!("{}%", last),
                 [0x55, 0x55, 0x55, 0xFF],
                 TextStyle::regular(11.0),
-                rect.right() - 4,
+                false,
+                8,
             );
         }
 
         let main_graph = EraRect::new(
             graph_x,
-            c.y + 28,
+            c.y + 30,
             (c.right() - graph_x - 10).max(60),
             (c.h - 40).max(60),
         );
-        draw_text_rgba32(
-            buf,
-            w,
-            main_graph.x,
-            c.y + 10,
-            state.selected_perf.label(),
-            [0x11, 0x11, 0x11, 0xFF],
-            TextStyle::bold(13.0),
-            c.right() - 8,
-        );
-        fill_rect(buf, w, h, main_graph, [0xFA, 0xFC, 0xFF, 0xFF]);
-        stroke_rect(buf, w, h, main_graph, [0x11, 0x7D, 0xBB, 0xFF]);
+        let hdr_rect = EraRect::new(main_graph.x, c.y + 6, main_graph.w, 20);
         let samples = match state.selected_perf {
             PerfResource::Cpu => &state.cpu_history,
             PerfResource::Memory => &state.mem_history,
@@ -1784,6 +2582,29 @@ fn render_performance_tab(
             PerfResource::Ethernet => &state.net_history,
             PerfResource::Gpu => &state.gpu_history,
         };
+        let last = samples.last().copied().unwrap_or(0);
+        draw_cell_text(
+            buf,
+            w,
+            hdr_rect,
+            state.selected_perf.label(),
+            [0x11, 0x11, 0x11, 0xFF],
+            TextStyle::bold(13.0),
+            false,
+            0,
+        );
+        draw_cell_text(
+            buf,
+            w,
+            hdr_rect,
+            &format!("{}%", last),
+            [0x11, 0x7D, 0xBB, 0xFF],
+            TextStyle::bold(12.0),
+            true,
+            0,
+        );
+        fill_rect(buf, w, h, main_graph, [0xFA, 0xFC, 0xFF, 0xFF]);
+        stroke_rect(buf, w, h, main_graph, [0x11, 0x7D, 0xBB, 0xFF]);
         draw_modern_graph_bars(buf, w, h, main_graph, samples, [0x11, 0x7D, 0xBB, 0xFF]);
     }
 }
@@ -1860,10 +2681,11 @@ fn render_button(
     fill_rect(buf, w, h, r, bg);
     stroke_rect(buf, w, h, r, border);
 
+    let style = TextStyle::regular(11.0);
     let text_x = if btn.uac_shield {
         // 4-quadrant Windows Vista/7 UAC elevation shield.
         let sx = r.x + 6;
-        let sy = r.y + 6;
+        let sy = r.y + (r.h - 10) / 2;
         fill_rect(buf, w, h, EraRect::new(sx, sy, 5, 5), [0x1D, 0x70, 0xB8, 0xFF]);
         fill_rect(buf, w, h, EraRect::new(sx + 5, sy, 5, 5), [0xF2, 0xC8, 0x11, 0xFF]);
         fill_rect(buf, w, h, EraRect::new(sx, sy + 5, 5, 5), [0xF2, 0xC8, 0x11, 0xFF]);
@@ -1871,11 +2693,11 @@ fn render_button(
         sx + 14
     } else if btn.leaf_icon {
         let lx = r.x + 6;
-        let ly = r.y + 8;
+        let ly = r.y + (r.h - 9) / 2;
         fill_rect(buf, w, h, EraRect::new(lx, ly, 9, 9), [0x10, 0x7C, 0x10, 0xFF]);
         lx + 13
     } else {
-        let tw = measure_text_px(btn.label, TextStyle::regular(11.0));
+        let tw = measure_text_px(btn.label, style);
         r.x + ((r.w - tw) / 2).max(4)
     };
 
@@ -1883,10 +2705,10 @@ fn render_button(
         buf,
         w,
         text_x,
-        r.y + ((r.h - 7) / 2).max(4),
+        center_text_y(r, style),
         btn.label,
         [0x00, 0x00, 0x00, 0xFF],
-        TextStyle::regular(11.0),
+        style,
         r.right() - 4,
     );
 }
@@ -1912,9 +2734,15 @@ fn render_status_bar(
     let p2 = format!("CPU Usage: {}%", total_cpu);
     let p3 = format!("Mem Usage: {}K / 2097152K", total_mem_k);
     let third = sb.w / 3;
-    draw_text_rgba32(buf, w, sb.x + 6, sb.y + 6, &p1, [0, 0, 0, 255], TextStyle::regular(11.0), sb.x + third - 4);
-    draw_text_rgba32(buf, w, sb.x + third + 6, sb.y + 6, &p2, [0, 0, 0, 255], TextStyle::regular(11.0), sb.x + third * 2 - 4);
-    draw_text_rgba32(buf, w, sb.x + third * 2 + 6, sb.y + 6, &p3, [0, 0, 0, 255], TextStyle::regular(11.0), sb.right() - 4);
+    let sb_style = TextStyle::regular(11.0);
+    let pane1 = EraRect::new(sb.x, sb.y, third, sb.h);
+    let pane2 = EraRect::new(sb.x + third, sb.y, third, sb.h);
+    let pane3 = EraRect::new(sb.x + third * 2, sb.y, sb.w - third * 2, sb.h);
+    draw_cell_text(buf, w, pane1, &p1, [0, 0, 0, 255], sb_style, false, 6);
+    fill_rect(buf, w, h, EraRect::new(pane2.x, sb.y + 3, 1, (sb.h - 6).max(1)), [0xA0, 0xA0, 0xA0, 0xFF]);
+    draw_cell_text(buf, w, pane2, &p2, [0, 0, 0, 255], sb_style, false, 6);
+    fill_rect(buf, w, h, EraRect::new(pane3.x, sb.y + 3, 1, (sb.h - 6).max(1)), [0xA0, 0xA0, 0xA0, 0xFF]);
+    draw_cell_text(buf, w, pane3, &p3, [0, 0, 0, 255], sb_style, false, 6);
 }
 
 fn row_colors(era: TaskMgrEra, selected: bool) -> ([u8; 4], [u8; 4]) {
@@ -2063,6 +2891,220 @@ mod tests {
             assert_eq!(px.len(), 640 * 420 * 4);
             let non_uniform = px.chunks_exact(4).any(|p| p != &px[0..4]);
             assert!(non_uniform, "rendered frame for {:?} should contain drawn chrome", era);
+        }
+    }
+
+    #[test]
+    fn clickable_column_sorting_name_cpu_memory_disk_and_toggle() {
+        let mut s = EraTaskMgrState::with_sample_data(TaskMgrEra::Win11WinUi3);
+        let layout = compute_era_taskmgr_layout(&s, 720, 480);
+
+        let click_col = |st: &mut EraTaskMgrState, target: EraSortColumn| -> EraTaskMgrAction {
+            let lay = compute_era_taskmgr_layout(st, 720, 480);
+            let col = lay
+                .header_columns
+                .iter()
+                .find(|c| c.column == target)
+                .unwrap_or_else(|| panic!("missing column {:?}", target));
+            st.handle_click(col.rect.x + col.rect.w / 2, col.rect.y + col.rect.h / 2, 720, 480)
+        };
+
+        assert!(layout.header_columns.len() >= 5);
+
+        // First click on Name -> ascending A-Z (cmd.exe first).
+        let act = click_col(&mut s, EraSortColumn::Name);
+        assert_eq!(act, EraTaskMgrAction::SortColumn(EraSortColumn::Name, false));
+        let idx = s.filtered_process_indices();
+        assert_eq!(s.processes[idx[0]].name, "cmd.exe");
+        // Selection followed explorer.exe (pid 1204) after re-sort.
+        assert_eq!(s.selected_pid(), Some(1204));
+
+        // Second click on Name -> descending Z-A (System first).
+        let act = click_col(&mut s, EraSortColumn::Name);
+        assert_eq!(act, EraTaskMgrAction::SortColumn(EraSortColumn::Name, true));
+        let idx = s.filtered_process_indices();
+        assert_eq!(s.processes[idx[0]].name, "System");
+
+        // First click on CPU -> descending highest first (msedge.exe 28% first).
+        let act = click_col(&mut s, EraSortColumn::Cpu);
+        assert_eq!(act, EraTaskMgrAction::SortColumn(EraSortColumn::Cpu, true));
+        let idx = s.filtered_process_indices();
+        assert_eq!(s.processes[idx[0]].name, "msedge.exe");
+        assert_eq!(s.processes[idx[1]].name, "svchost.exe");
+
+        // Second click on CPU -> ascending lowest first (cmd.exe 0% first).
+        let act = click_col(&mut s, EraSortColumn::Cpu);
+        assert_eq!(act, EraTaskMgrAction::SortColumn(EraSortColumn::Cpu, false));
+        let idx = s.filtered_process_indices();
+        assert_eq!(s.processes[idx[0]].name, "cmd.exe");
+
+        // Click Memory -> descending highest first (msedge.exe 482 MB, explorer.exe 78 MB).
+        let act = click_col(&mut s, EraSortColumn::Memory);
+        assert_eq!(act, EraTaskMgrAction::SortColumn(EraSortColumn::Memory, true));
+        let idx = s.filtered_process_indices();
+        assert_eq!(s.processes[idx[0]].name, "msedge.exe");
+        assert_eq!(s.processes[idx[1]].name, "explorer.exe");
+
+        // Click Disk -> descending highest first (msedge.exe 4.5, System 2.1, svchost.exe 1.8).
+        let act = click_col(&mut s, EraSortColumn::Disk);
+        assert_eq!(act, EraTaskMgrAction::SortColumn(EraSortColumn::Disk, true));
+        let idx = s.filtered_process_indices();
+        assert_eq!(s.processes[idx[0]].name, "msedge.exe");
+        assert_eq!(s.processes[idx[1]].name, "System");
+        assert_eq!(s.processes[idx[2]].name, "svchost.exe");
+
+        // Render sorted frame to confirm sort chevron and cells render cleanly.
+        let px = render_era_taskmgr_rgba32(&s, 720, 480);
+        assert_eq!(px.len(), 720 * 480 * 4);
+    }
+
+    #[test]
+    fn crisp_column_alignment_and_narrow_viewport_non_overlap() {
+        for &(w, h) in &[(720, 480), (420, 320), (300, 240)] {
+            for era in TaskMgrEra::ALL {
+                let mut s = EraTaskMgrState::with_sample_data(era);
+                let tabs_to_check: Vec<EraTab> = if era.tabs().is_empty() {
+                    vec![era.default_tab()]
+                } else {
+                    era.tabs().to_vec()
+                };
+                for tab in tabs_to_check {
+                    s.active_tab = tab;
+                    let layout = compute_era_taskmgr_layout(&s, w, h);
+
+                    // All tabs must stay strictly inside viewport width without overlapping.
+                    if !era.has_left_nav_rail() {
+                        for pair in layout.tabs.windows(2) {
+                            assert!(
+                                pair[0].rect.right() <= pair[1].rect.x,
+                                "tabs overlap in {:?} at {}x{}",
+                                era,
+                                w,
+                                h
+                            );
+                        }
+                        if let Some(last_tab) = layout.tabs.last() {
+                            assert!(
+                                last_tab.rect.right() <= layout.width,
+                                "tab overflows right edge in {:?} at {}x{}: {} > {}",
+                                era,
+                                w,
+                                h,
+                                last_tab.rect.right(),
+                                layout.width
+                            );
+                        }
+                    }
+
+                    // Every table header must be partitioned into contiguous non-overlapping columns.
+                    if let Some(hdr) = layout.list_header_rect {
+                        assert!(
+                            !layout.header_columns.is_empty(),
+                            "expected header_columns for {:?} tab {:?}",
+                            era,
+                            tab
+                        );
+                        assert_eq!(layout.header_columns.first().unwrap().rect.x, hdr.x);
+                        assert_eq!(layout.header_columns.last().unwrap().rect.right(), hdr.right());
+                        for col in &layout.header_columns {
+                            assert!(col.rect.w > 0);
+                            assert_eq!(col.rect.y, hdr.y);
+                            assert_eq!(col.rect.h, hdr.h);
+                        }
+                        for pair in layout.header_columns.windows(2) {
+                            assert_eq!(pair[0].rect.right(), pair[1].rect.x);
+                        }
+                    }
+
+                    // Verify vertical centering places 11px text cleanly inside every row rect.
+                    let style = TextStyle::regular(11.0);
+                    for &(_, r) in &layout.row_rects {
+                        let ty = center_text_y(r, style);
+                        assert!(ty >= r.y + 1, "text top clipped in row {:?}", r);
+                        assert!(
+                            ty + text_line_height(style) <= r.bottom(),
+                            "text bottom clipped in row {:?} (ty={})",
+                            r,
+                            ty
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn live_end_task_respects_sorted_order_and_tab_guard() {
+        let mut s = EraTaskMgrState::with_sample_data(TaskMgrEra::Win11WinUi3);
+        // Sort by CPU descending -> row 0 is msedge.exe (2440), row 1 is svchost.exe (620).
+        s.sort_by_column(EraSortColumn::Cpu);
+        let layout = compute_era_taskmgr_layout(&s, 720, 480);
+
+        // Click row 0 explicitly, then click End task button.
+        let r0 = layout.row_rects[0].1;
+        s.handle_click(r0.x + 12, r0.y + r0.h / 2, 720, 480);
+        let end_btn = layout
+            .buttons
+            .iter()
+            .find(|b| b.id == EraButtonId::EndTask)
+            .unwrap();
+        let act = s.handle_click(
+            end_btn.rect.x + end_btn.rect.w / 2,
+            end_btn.rect.y + end_btn.rect.h / 2,
+            720,
+            480,
+        );
+        assert_eq!(act, EraTaskMgrAction::EndTask(2440));
+        assert!(!s.processes.iter().any(|p| p.pid == 2440));
+
+        // Now row 0 is svchost.exe (620); pressing Delete terminates it live.
+        assert_eq!(s.selected_pid(), Some(620));
+        let act_del = s.handle_key(0x2E, None);
+        assert_eq!(act_del, EraTaskMgrAction::EndTask(620));
+        assert!(!s.processes.iter().any(|p| p.pid == 620));
+
+        // On non-process tabs (Services, Users, Performance), End Task must not kill processes.
+        let remaining_before = s.processes.len();
+        for non_proc_tab in [EraTab::Services, EraTab::Users, EraTab::Performance] {
+            s.active_tab = non_proc_tab;
+            s.selected_row = Some(0);
+            let act_none = s.handle_key(0x2E, None);
+            assert_eq!(act_none, EraTaskMgrAction::None);
+            assert_eq!(s.processes.len(), remaining_before);
+        }
+    }
+
+    #[test]
+    fn tab_switching_all_tabs_and_rendering_every_tab() {
+        for era in [
+            TaskMgrEra::WinXpLuna,
+            TaskMgrEra::WinVista7Aero,
+            TaskMgrEra::Win81_10Fluent,
+            TaskMgrEra::Win11WinUi3,
+        ] {
+            let mut s = EraTaskMgrState::with_sample_data(era);
+            let expected_tabs = era.tabs();
+            for &target_tab in expected_tabs {
+                let layout = compute_era_taskmgr_layout(&s, 680, 440);
+                let hit = layout
+                    .tabs
+                    .iter()
+                    .find(|t| t.tab == target_tab)
+                    .unwrap_or_else(|| panic!("tab {:?} missing in {:?}", target_tab, era));
+                let act = s.handle_click(
+                    hit.rect.x + hit.rect.w / 2,
+                    hit.rect.y + hit.rect.h / 2,
+                    680,
+                    440,
+                );
+                assert_eq!(act, EraTaskMgrAction::SwitchTab(target_tab));
+                assert_eq!(s.active_tab, target_tab);
+
+                let px = render_era_taskmgr_rgba32(&s, 680, 440);
+                assert_eq!(px.len(), 680 * 440 * 4);
+                let non_uniform = px.chunks_exact(4).any(|p| p != &px[0..4]);
+                assert!(non_uniform, "rendered tab {:?} in {:?} should not be blank", target_tab, era);
+            }
         }
     }
 }

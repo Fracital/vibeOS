@@ -117,10 +117,14 @@ pub const FSHIFT: u16 = 0x0004;
 pub const FCONTROL: u16 = 0x0008;
 pub const FALT: u16 = 0x0010;
 
+pub const VK_BACK: u16 = 0x08;
 pub const VK_TAB: u16 = 0x09;
+pub const VK_RETURN: u16 = 0x0D;
 pub const VK_ESCAPE: u16 = 0x1B;
 pub const VK_LEFT: u16 = 0x25;
+pub const VK_UP: u16 = 0x26;
 pub const VK_RIGHT: u16 = 0x27;
+pub const VK_DOWN: u16 = 0x28;
 pub const VK_DELETE: u16 = 0x2E;
 pub const VK_F5: u16 = 0x74;
 pub const VK_F11: u16 = 0x7A;
@@ -1708,6 +1712,38 @@ pub struct HistoryRecord {
     pub visit_count: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SuggestionKind {
+    Favorite,
+    History,
+    InternalPage,
+    Search,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OmniboxSuggestion {
+    pub title: String,
+    pub url: String,
+    pub kind: SuggestionKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DevToolsTab {
+    Elements,
+    Console,
+    Network,
+}
+
+impl DevToolsTab {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Elements => "Elements",
+            Self::Console => "Console",
+            Self::Network => "Network",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OmniboxState {
     pub text: String,
@@ -1801,12 +1837,17 @@ pub const TAB_STRIP_HEIGHT: i32 = 40;
 pub const TOOLBAR_HEIGHT: i32 = 42;
 pub const FAVORITES_BAR_HEIGHT: i32 = 30;
 pub const SIDEBAR_WIDTH: i32 = 44;
+pub const VERTICAL_TABS_WIDTH: i32 = 196;
 pub const CAPTION_BTN_WIDTH: i32 = 46;
 pub const CAPTION_BTN_HEIGHT: i32 = 32;
 pub const DIALOG_HEADER_HEIGHT: i32 = 28;
 pub const MENU_FLYOUT_WIDTH: i32 = 236;
 pub const MENU_ITEM_HEIGHT: i32 = 26;
 pub const MENU_SEP_HEIGHT: i32 = 9;
+pub const OMNIBOX_SUGGESTION_HEIGHT: i32 = 28;
+pub const FIND_BAR_WIDTH: i32 = 264;
+pub const FIND_BAR_HEIGHT: i32 = 34;
+pub const DEVTOOLS_HEIGHT: i32 = 152;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TabLayout {
@@ -1838,8 +1879,17 @@ pub struct EdgeLayout {
     pub settings_menu_btn: PxRect,
     pub favorites_bar_rect: Option<PxRect>,
     pub favorite_items: Vec<(usize, PxRect)>,
+    pub vertical_tabs_rect: Option<PxRect>,
+    pub inprivate_badge_rect: Option<PxRect>,
     pub sidebar_rect: Option<PxRect>,
     pub content_rect: PxRect,
+    pub ntp_quick_links: Vec<(usize, PxRect)>,
+    pub omnibox_dropdown_rect: Option<PxRect>,
+    pub omnibox_suggestion_rects: Vec<(usize, PxRect)>,
+    pub find_bar_rect: Option<PxRect>,
+    pub find_bar_close_rect: Option<PxRect>,
+    pub devtools_rect: Option<PxRect>,
+    pub devtools_tab_rects: Vec<(DevToolsTab, PxRect)>,
     pub flyout_rect: Option<PxRect>,
     pub menu_items: Vec<(u32, PxRect)>,
 }
@@ -1858,12 +1908,16 @@ pub enum EdgeHitTarget {
     NavReload,
     NavHome,
     Omnibox,
+    OmniboxSuggestionItem(usize),
     FavoriteStar,
     DownloadsButton,
     HistoryButton,
     FavoritesButton,
     SettingsMenuButton,
     FavoriteBarItem(usize),
+    NewTabQuickLink(usize),
+    FindBarClose,
+    DevToolsTab(DevToolsTab),
     Sidebar,
     ContentArea,
     SettingsMenuItem(u32),
@@ -1906,6 +1960,18 @@ pub struct EdgeWin11Recomp {
     pub exit_requested: bool,
     pub window_count: u32,
     pub print_count: u32,
+    pub minimized: bool,
+    pub reload_count: u32,
+    pub omnibox_selected_suggestion: Option<usize>,
+    pub selected_download_index: usize,
+    pub downloads_filter: String,
+    pub selected_history_index: usize,
+    pub history_filter: String,
+    pub add_favorite_folder: String,
+    pub active_devtools_tab: DevToolsTab,
+    pub cookies_cleared_count: u32,
+    pub cache_cleared_count: u32,
+    settings_backup: Option<EdgeSettings>,
 }
 
 impl Default for EdgeWin11Recomp {
@@ -2031,6 +2097,18 @@ impl EdgeWin11Recomp {
             exit_requested: false,
             window_count: 1,
             print_count: 0,
+            minimized: false,
+            reload_count: 0,
+            omnibox_selected_suggestion: None,
+            selected_download_index: 0,
+            downloads_filter: String::new(),
+            selected_history_index: 0,
+            history_filter: String::new(),
+            add_favorite_folder: "Favorites bar".to_string(),
+            active_devtools_tab: DevToolsTab::Elements,
+            cookies_cleared_count: 0,
+            cache_cleared_count: 0,
+            settings_backup: None,
         }
     }
 
@@ -2182,14 +2260,331 @@ impl EdgeWin11Recomp {
         true
     }
 
+    pub fn move_tab(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return false;
+        }
+        let active_id = self.tabs.get(self.active_tab).map(|t| t.id);
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        if let Some(aid) = active_id {
+            if let Some(pos) = self.tabs.iter().position(|t| t.id == aid) {
+                self.active_tab = pos;
+            }
+        }
+        true
+    }
+
+    pub fn effective_tracking_prevention(&self) -> TrackingPrevention {
+        if self.in_private {
+            TrackingPrevention::Strict
+        } else {
+            self.settings.tracking_prevention
+        }
+    }
+
+    pub fn restore_window(&mut self) {
+        self.minimized = false;
+        self.status_message = "Window restored".to_string();
+    }
+
     // -----------------------------------------------------------------------
     // Navigation & Omnibox
     // -----------------------------------------------------------------------
 
     pub fn navigate_omnibox(&mut self, input: &str) -> String {
         let resolved = resolve_omnibox_input(input, self.settings.search_engine);
+        self.omnibox_selected_suggestion = None;
         self.navigate_active_tab(&resolved);
         resolved
+    }
+
+    pub fn omnibox_suggestions(&self) -> Vec<OmniboxSuggestion> {
+        let query = self.omnibox.text.trim();
+        let lower = query.to_ascii_lowercase();
+        let mut out = Vec::new();
+        let mut seen_urls: Vec<String> = Vec::new();
+
+        for fav in &self.favorites {
+            if lower.is_empty()
+                || fav.title.to_ascii_lowercase().contains(&lower)
+                || fav.url.to_ascii_lowercase().contains(&lower)
+            {
+                if !seen_urls.contains(&fav.url) {
+                    seen_urls.push(fav.url.clone());
+                    out.push(OmniboxSuggestion {
+                        title: fav.title.clone(),
+                        url: fav.url.clone(),
+                        kind: SuggestionKind::Favorite,
+                    });
+                }
+            }
+            if out.len() >= 4 {
+                break;
+            }
+        }
+
+        if !self.in_private {
+            for rec in &self.history {
+                if lower.is_empty()
+                    || rec.title.to_ascii_lowercase().contains(&lower)
+                    || rec.url.to_ascii_lowercase().contains(&lower)
+                {
+                    if !seen_urls.contains(&rec.url) {
+                        seen_urls.push(rec.url.clone());
+                        out.push(OmniboxSuggestion {
+                            title: rec.title.clone(),
+                            url: rec.url.clone(),
+                            kind: SuggestionKind::History,
+                        });
+                    }
+                }
+                if out.len() >= 6 {
+                    break;
+                }
+            }
+        }
+
+        let internal_pages = [
+            ("Settings", "edge://settings"),
+            ("Downloads", "edge://downloads"),
+            ("History", "edge://history"),
+            ("Extensions", "edge://extensions"),
+            ("About Microsoft Edge", "edge://version"),
+        ];
+        if lower.starts_with("edge") || lower.is_empty() {
+            for (title, url) in internal_pages {
+                if (lower.is_empty() || url.contains(&lower) || title.to_ascii_lowercase().contains(&lower))
+                    && !seen_urls.iter().any(|u| u == url)
+                    && out.len() < 7
+                {
+                    seen_urls.push(url.to_string());
+                    out.push(OmniboxSuggestion {
+                        title: title.to_string(),
+                        url: url.to_string(),
+                        kind: SuggestionKind::InternalPage,
+                    });
+                }
+            }
+        }
+
+        if !query.is_empty() {
+            let search_url = self.settings.search_engine.build_query_url(query);
+            out.push(OmniboxSuggestion {
+                title: format!("{} - {} Search", query, self.settings.search_engine.label()),
+                url: search_url,
+                kind: SuggestionKind::Search,
+            });
+        }
+
+        out.truncate(6);
+        out
+    }
+
+    pub fn omnibox_type_char(&mut self, ch: char) -> bool {
+        if !self.omnibox.focused || ch.is_control() {
+            return false;
+        }
+        if self.omnibox.selected_all {
+            self.omnibox.text.clear();
+            self.omnibox.selected_all = false;
+        }
+        self.omnibox.text.push(ch);
+        self.omnibox_selected_suggestion = None;
+        true
+    }
+
+    pub fn omnibox_backspace(&mut self) -> bool {
+        if !self.omnibox.focused {
+            return false;
+        }
+        if self.omnibox.selected_all {
+            self.omnibox.text.clear();
+            self.omnibox.selected_all = false;
+        } else {
+            self.omnibox.text.pop();
+        }
+        self.omnibox_selected_suggestion = None;
+        true
+    }
+
+    pub fn omnibox_select_next_suggestion(&mut self) -> bool {
+        if !self.omnibox.focused {
+            return false;
+        }
+        let count = self.omnibox_suggestions().len();
+        if count == 0 {
+            self.omnibox_selected_suggestion = None;
+            return false;
+        }
+        let next = match self.omnibox_selected_suggestion {
+            None => 0,
+            Some(i) => (i + 1) % count,
+        };
+        self.omnibox_selected_suggestion = Some(next);
+        true
+    }
+
+    pub fn omnibox_select_prev_suggestion(&mut self) -> bool {
+        if !self.omnibox.focused {
+            return false;
+        }
+        let count = self.omnibox_suggestions().len();
+        if count == 0 {
+            self.omnibox_selected_suggestion = None;
+            return false;
+        }
+        let prev = match self.omnibox_selected_suggestion {
+            None | Some(0) => count - 1,
+            Some(i) => i - 1,
+        };
+        self.omnibox_selected_suggestion = Some(prev);
+        true
+    }
+
+    pub fn omnibox_submit(&mut self) -> Option<String> {
+        if !self.omnibox.focused {
+            return None;
+        }
+        let suggestions = self.omnibox_suggestions();
+        if let Some(sel) = self.omnibox_selected_suggestion {
+            if let Some(s) = suggestions.get(sel) {
+                let target = s.url.clone();
+                self.omnibox_selected_suggestion = None;
+                self.navigate_active_tab(&target);
+                return Some(target);
+            }
+        }
+        let text = self.omnibox.text.clone();
+        Some(self.navigate_omnibox(&text))
+    }
+
+    pub fn handle_key_char(&mut self, ch: char) -> bool {
+        if ch.is_control() {
+            return false;
+        }
+        if self.omnibox.focused {
+            return self.omnibox_type_char(ch);
+        }
+        if self.find_bar_open {
+            self.find_query.push(ch);
+            self.status_message = format!("Find: {}", self.find_query);
+            return true;
+        }
+        match &self.active_flyout {
+            Some(ActiveFlyout::Downloads(_)) => {
+                let mut q = self.downloads_filter.clone();
+                q.push(ch);
+                self.set_downloads_filter(&q);
+                true
+            }
+            Some(ActiveFlyout::History(_)) => {
+                let mut q = self.history_filter.clone();
+                q.push(ch);
+                self.set_history_filter(&q);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn handle_key_down(&mut self, vk: u16, ctrl: bool, shift: bool, alt: bool) -> bool {
+        if ctrl || alt || matches!(vk, VK_F5 | VK_F11 | VK_F12 | VK_ESCAPE) {
+            let mut virt = FVIRTKEY;
+            if ctrl {
+                virt |= FCONTROL;
+            }
+            if shift {
+                virt |= FSHIFT;
+            }
+            if alt {
+                virt |= FALT;
+            }
+            if self.handle_accel(virt, vk) {
+                return true;
+            }
+        }
+        if self.omnibox.focused {
+            return match vk {
+                VK_RETURN => self.omnibox_submit().is_some(),
+                VK_BACK => self.omnibox_backspace(),
+                VK_DOWN => self.omnibox_select_next_suggestion(),
+                VK_UP => self.omnibox_select_prev_suggestion(),
+                _ => false,
+            };
+        }
+        if self.find_bar_open && vk == VK_BACK {
+            self.find_query.pop();
+            return true;
+        }
+        match &self.active_flyout {
+            Some(ActiveFlyout::Downloads(_)) => match vk {
+                VK_BACK => {
+                    let mut q = self.downloads_filter.clone();
+                    q.pop();
+                    self.set_downloads_filter(&q);
+                    true
+                }
+                VK_DOWN => {
+                    let len = self.filtered_downloads().len();
+                    if len > 0 {
+                        self.select_download((self.selected_download_index + 1) % len);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                VK_UP => {
+                    let len = self.filtered_downloads().len();
+                    if len > 0 {
+                        let prev = if self.selected_download_index == 0 {
+                            len - 1
+                        } else {
+                            self.selected_download_index - 1
+                        };
+                        self.select_download(prev);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            },
+            Some(ActiveFlyout::History(_)) => match vk {
+                VK_BACK => {
+                    let mut q = self.history_filter.clone();
+                    q.pop();
+                    self.set_history_filter(&q);
+                    true
+                }
+                VK_DOWN => {
+                    let len = self.filtered_history().len();
+                    if len > 0 {
+                        self.select_history_entry((self.selected_history_index + 1) % len);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                VK_UP => {
+                    let len = self.filtered_history().len();
+                    if len > 0 {
+                        let prev = if self.selected_history_index == 0 {
+                            len - 1
+                        } else {
+                            self.selected_history_index - 1
+                        };
+                        self.select_history_entry(prev);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                VK_RETURN => self.handle_dialog_control_click(IDC_HIST_OPEN_SELECTED),
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     pub fn navigate_active_tab(&mut self, url: &str) {
@@ -2274,6 +2669,120 @@ impl EdgeWin11Recomp {
         self.favorites.len() != before
     }
 
+    pub fn remove_favorite_by_id(&mut self, id: u32) -> bool {
+        let before = self.favorites.len();
+        self.favorites.retain(|f| f.id != id);
+        self.favorites.len() != before
+    }
+
+    pub fn edit_favorite(&mut self, id: u32, title: &str, url: &str, folder: &str) -> bool {
+        if let Some(fav) = self.favorites.iter_mut().find(|f| f.id == id) {
+            let (_, _, _, color) = classify_url(url);
+            fav.title = title.to_string();
+            fav.url = url.to_string();
+            fav.folder = folder.to_string();
+            fav.badge_color = color;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn filtered_downloads(&self) -> Vec<(usize, &DownloadItem)> {
+        let q = self.downloads_filter.trim().to_ascii_lowercase();
+        self.downloads
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| {
+                q.is_empty()
+                    || d.filename.to_ascii_lowercase().contains(&q)
+                    || d.source_url.to_ascii_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
+    pub fn set_downloads_filter(&mut self, query: &str) {
+        self.downloads_filter = query.to_string();
+        self.selected_download_index = 0;
+        self.sync_active_flyout_controls();
+    }
+
+    pub fn select_download(&mut self, index: usize) -> bool {
+        let len = self.filtered_downloads().len();
+        if index >= len {
+            return false;
+        }
+        self.selected_download_index = index;
+        self.sync_active_flyout_controls();
+        true
+    }
+
+    pub fn cancel_download(&mut self, id: u32) -> bool {
+        if let Some(dl) = self.downloads.iter_mut().find(|d| d.id == id) {
+            if matches!(dl.status, DownloadStatus::InProgress | DownloadStatus::Paused) {
+                dl.status = DownloadStatus::Canceled;
+                self.sync_active_flyout_controls();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn retry_download(&mut self, id: u32) -> bool {
+        if let Some(dl) = self.downloads.iter_mut().find(|d| d.id == id) {
+            if dl.status == DownloadStatus::Canceled {
+                dl.received_bytes = 0;
+                dl.status = DownloadStatus::InProgress;
+                self.sync_active_flyout_controls();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn filtered_history(&self) -> Vec<(usize, &HistoryRecord)> {
+        let q = self.history_filter.trim().to_ascii_lowercase();
+        self.history
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| {
+                q.is_empty()
+                    || h.title.to_ascii_lowercase().contains(&q)
+                    || h.url.to_ascii_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
+    pub fn set_history_filter(&mut self, query: &str) {
+        self.history_filter = query.to_string();
+        self.selected_history_index = 0;
+        self.sync_active_flyout_controls();
+    }
+
+    pub fn select_history_entry(&mut self, index: usize) -> bool {
+        let len = self.filtered_history().len();
+        if index >= len {
+            return false;
+        }
+        self.selected_history_index = index;
+        self.sync_active_flyout_controls();
+        true
+    }
+
+    pub fn delete_history_entry(&mut self, id: u32) -> bool {
+        let before = self.history.len();
+        self.history.retain(|h| h.id != id);
+        let removed = self.history.len() != before;
+        if removed {
+            let len = self.filtered_history().len();
+            if self.selected_history_index >= len {
+                self.selected_history_index = len.saturating_sub(1);
+            }
+            self.sync_active_flyout_controls();
+        }
+        removed
+    }
+
     pub fn start_download(&mut self, filename: &str, source_url: &str, total_bytes: u64) -> u32 {
         let id = self.next_dl_id;
         self.next_dl_id += 1;
@@ -2334,6 +2843,10 @@ impl EdgeWin11Recomp {
     // -----------------------------------------------------------------------
 
     pub fn open_downloads_flyout(&mut self) {
+        let len = self.filtered_downloads().len();
+        if self.selected_download_index >= len {
+            self.selected_download_index = 0;
+        }
         let tree = RecompDialogTree::from_spec(
             &DLG_DOWNLOADS_FLYOUT,
             0x5002_0000,
@@ -2344,6 +2857,10 @@ impl EdgeWin11Recomp {
     }
 
     pub fn open_history_flyout(&mut self) {
+        let len = self.filtered_history().len();
+        if self.selected_history_index >= len {
+            self.selected_history_index = 0;
+        }
         let tree = RecompDialogTree::from_spec(
             &DLG_HISTORY_FLYOUT,
             0x5003_0000,
@@ -2362,6 +2879,7 @@ impl EdgeWin11Recomp {
     }
 
     pub fn open_settings_dialog(&mut self) {
+        self.settings_backup = Some(self.settings.clone());
         let tree = RecompDialogTree::from_spec(
             &DLG_SETTINGS_FLYOUT,
             0x5004_0000,
@@ -2373,7 +2891,10 @@ impl EdgeWin11Recomp {
 
     pub fn open_add_favorite_flyout(&mut self) {
         if let Some(tab) = self.current_tab().cloned() {
-            if !self.favorites.iter().any(|f| f.url == tab.url) {
+            if let Some(existing) = self.favorites.iter().find(|f| f.url == tab.url) {
+                self.add_favorite_folder = existing.folder.clone();
+            } else {
+                self.add_favorite_folder = "Favorites bar".to_string();
                 self.add_or_update_favorite(&tab.title, &tab.url, "Favorites bar");
             }
         }
@@ -2421,32 +2942,70 @@ impl EdgeWin11Recomp {
             .map(|t| t.url.clone())
             .unwrap_or_else(|| "edge://newtab".to_string());
 
-        let dl_summary = if let Some(first) = self.downloads.first() {
+        let filtered_dl = self.filtered_downloads();
+        let selected_dl = filtered_dl
+            .get(self.selected_download_index)
+            .or_else(|| filtered_dl.first())
+            .map(|(_, d)| (*d).clone());
+        let dl_summary = if let Some(ref dl) = selected_dl {
             format!(
                 "{} ({}%, {})",
-                first.filename,
-                first.progress_pct(),
-                first.status.label()
+                dl.filename,
+                dl.progress_pct(),
+                dl.status.label()
             )
+        } else if !self.downloads_filter.is_empty() {
+            format!("No downloads matching '{}'", self.downloads_filter)
         } else {
             "No recent downloads".to_string()
         };
-        let dl_pause_label = self
-            .downloads
-            .first()
-            .map(|d| {
-                if d.status == DownloadStatus::Paused {
-                    "Resume"
-                } else {
-                    "Pause"
-                }
+        let dl_pause_label = selected_dl
+            .as_ref()
+            .map(|d| match d.status {
+                DownloadStatus::Paused => "Resume",
+                DownloadStatus::Canceled => "Retry",
+                _ => "Pause",
             })
             .unwrap_or("Pause");
+        let dl_filter = self.downloads_filter.clone();
 
-        let hist_summary = if let Some(first) = self.history.first() {
-            format!("{} ({})", first.title, first.timestamp)
+        let filtered_hist = self.filtered_history();
+        let selected_hist = filtered_hist
+            .get(self.selected_history_index)
+            .or_else(|| filtered_hist.first())
+            .map(|(_, h)| (*h).clone());
+        let hist_summary = if let Some(ref h) = selected_hist {
+            format!("{} ({})", h.title, h.timestamp)
+        } else if !self.history_filter.is_empty() {
+            format!("No history matching '{}'", self.history_filter)
         } else {
             "No browsing history".to_string()
+        };
+        let hist_filter = self.history_filter.clone();
+        let fav_folder = self.add_favorite_folder.clone();
+
+        let completed_dl_count = self
+            .downloads
+            .iter()
+            .filter(|d| d.status == DownloadStatus::Completed || d.status == DownloadStatus::Canceled)
+            .count();
+        let mut clr_parts = Vec::new();
+        if self.clear_history_flag {
+            clr_parts.push(format!("{} history", self.history.len()));
+        }
+        if self.clear_downloads_flag {
+            clr_parts.push(format!("{} downloads", completed_dl_count));
+        }
+        if self.clear_cookies_flag {
+            clr_parts.push("cookies".to_string());
+        }
+        if self.clear_cache_flag {
+            clr_parts.push("cache".to_string());
+        }
+        let clr_summary = if clr_parts.is_empty() {
+            "No categories selected.".to_string()
+        } else {
+            format!("Clear: {}", clr_parts.join(", "))
         };
 
         let settings = self.settings.clone();
@@ -2464,14 +3023,17 @@ impl EdgeWin11Recomp {
             ActiveFlyout::AddFavorite(tree) => {
                 tree.set_dlg_item_text(IDC_FAV_NAME_EDIT, current_title);
                 tree.set_dlg_item_text(IDC_FAV_URL_EDIT, current_url);
+                tree.set_dlg_item_text(IDC_FAV_FOLDER_COMBO, fav_folder);
                 set_checked(tree, IDC_FAV_SHOW_BAR, settings.show_favorites_bar);
             }
             ActiveFlyout::Downloads(tree) => {
+                tree.set_dlg_item_text(IDC_DL_SEARCH, dl_filter);
                 tree.set_dlg_item_text(IDC_DL_LIST, dl_summary.clone());
                 tree.set_dlg_item_text(IDC_DL_STATUS, dl_summary);
                 tree.set_dlg_item_text(IDC_DL_PAUSE_RESUME, dl_pause_label);
             }
             ActiveFlyout::History(tree) => {
+                tree.set_dlg_item_text(IDC_HIST_SEARCH, hist_filter);
                 tree.set_dlg_item_text(IDC_HIST_LIST, hist_summary);
             }
             ActiveFlyout::SettingsDialog(tree) => {
@@ -2489,6 +3051,7 @@ impl EdgeWin11Recomp {
             }
             ActiveFlyout::ClearData(tree) => {
                 tree.set_dlg_item_text(IDC_CLR_RANGE_COMBO, clear_range.label());
+                tree.set_dlg_item_text(IDC_CLR_SUMMARY, clr_summary);
                 set_checked(tree, IDC_CLR_HISTORY_CHECK, clr_h);
                 set_checked(tree, IDC_CLR_DOWNLOADS_CHECK, clr_d);
                 set_checked(tree, IDC_CLR_COOKIES_CHECK, clr_c);
@@ -2517,10 +3080,15 @@ impl EdgeWin11Recomp {
                 true
             }
             IDM_NEW_INPRIVATE => {
+                let was_in_private = self.in_private;
                 self.in_private = !self.in_private;
                 self.active_flyout = None;
+                self.omnibox_selected_suggestion = None;
+                if was_in_private && !self.in_private {
+                    self.closed_tabs.clear();
+                }
                 self.status_message = if self.in_private {
-                    "InPrivate browsing enabled".to_string()
+                    "InPrivate browsing enabled (Strict tracking prevention)".to_string()
                 } else {
                     "Standard profile active".to_string()
                 };
@@ -2562,10 +3130,18 @@ impl EdgeWin11Recomp {
             IDM_NAV_BACK => self.go_back(),
             IDM_NAV_FORWARD => self.go_forward(),
             IDM_NAV_RELOAD => {
-                if let Some(tab) = self.current_tab_mut() {
+                self.reload_count += 1;
+                let url = if let Some(tab) = self.current_tab_mut() {
                     tab.loading = false;
-                }
-                self.status_message = "Page refreshed".to_string();
+                    tab.url.clone()
+                } else {
+                    String::new()
+                };
+                self.status_message = if url.is_empty() {
+                    "Page refreshed".to_string()
+                } else {
+                    format!("Refreshed {url}")
+                };
                 true
             }
             IDM_NAV_STOP => {
@@ -2750,6 +3326,15 @@ impl EdgeWin11Recomp {
         };
         match (res_id, control_id) {
             // Add Favorite dialog
+            (IDD_ADD_FAVORITE, IDC_FAV_FOLDER_COMBO) => {
+                self.add_favorite_folder = if self.add_favorite_folder == "Favorites bar" {
+                    "Other favorites".to_string()
+                } else {
+                    "Favorites bar".to_string()
+                };
+                self.sync_active_flyout_controls();
+                true
+            }
             (IDD_ADD_FAVORITE, IDC_FAV_SHOW_BAR) => {
                 self.settings.show_favorites_bar = !self.settings.show_favorites_bar;
                 self.sync_active_flyout_controls();
@@ -2776,7 +3361,8 @@ impl EdgeWin11Recomp {
                 } else {
                     ("Favorite".to_string(), "edge://newtab".to_string())
                 };
-                self.add_or_update_favorite(&name, &url, "Favorites bar");
+                let folder = self.add_favorite_folder.clone();
+                self.add_or_update_favorite(&name, &url, &folder);
                 self.active_flyout = None;
                 true
             }
@@ -2786,7 +3372,51 @@ impl EdgeWin11Recomp {
             }
 
             // Downloads flyout
-            (IDD_DOWNLOADS_FLYOUT, IDC_DL_PAUSE_RESUME) => self.toggle_pause_first_download(),
+            (IDD_DOWNLOADS_FLYOUT, IDC_DL_SEARCH) => {
+                if !self.downloads_filter.is_empty() {
+                    self.set_downloads_filter("");
+                }
+                true
+            }
+            (IDD_DOWNLOADS_FLYOUT, IDC_DL_LIST) => {
+                let len = self.filtered_downloads().len();
+                if len > 0 {
+                    self.selected_download_index = (self.selected_download_index + 1) % len;
+                    self.sync_active_flyout_controls();
+                    true
+                } else {
+                    false
+                }
+            }
+            (IDD_DOWNLOADS_FLYOUT, IDC_DL_PAUSE_RESUME) => {
+                let target_idx = self
+                    .filtered_downloads()
+                    .get(self.selected_download_index)
+                    .map(|(orig_idx, _)| *orig_idx);
+                if let Some(idx) = target_idx {
+                    let changed = match self.downloads[idx].status {
+                        DownloadStatus::InProgress => {
+                            self.downloads[idx].status = DownloadStatus::Paused;
+                            true
+                        }
+                        DownloadStatus::Paused => {
+                            self.downloads[idx].status = DownloadStatus::InProgress;
+                            true
+                        }
+                        DownloadStatus::Canceled => {
+                            self.downloads[idx].received_bytes = 0;
+                            self.downloads[idx].status = DownloadStatus::InProgress;
+                            true
+                        }
+                        DownloadStatus::Completed => false,
+                    };
+                    if changed {
+                        self.sync_active_flyout_controls();
+                        return true;
+                    }
+                }
+                self.toggle_pause_first_download()
+            }
             (IDD_DOWNLOADS_FLYOUT, IDC_DL_OPEN_PAGE) => {
                 self.active_flyout = None;
                 self.new_tab("edge://downloads");
@@ -2794,6 +3424,11 @@ impl EdgeWin11Recomp {
             }
             (IDD_DOWNLOADS_FLYOUT, IDC_DL_CLEAR_ALL) => {
                 self.clear_completed_downloads();
+                let len = self.filtered_downloads().len();
+                if self.selected_download_index >= len {
+                    self.selected_download_index = 0;
+                }
+                self.sync_active_flyout_controls();
                 true
             }
             (IDD_DOWNLOADS_FLYOUT, IDCANCEL) => {
@@ -2802,10 +3437,31 @@ impl EdgeWin11Recomp {
             }
 
             // History flyout
+            (IDD_HISTORY_FLYOUT, IDC_HIST_SEARCH) => {
+                if !self.history_filter.is_empty() {
+                    self.set_history_filter("");
+                }
+                true
+            }
+            (IDD_HISTORY_FLYOUT, IDC_HIST_LIST) => {
+                let len = self.filtered_history().len();
+                if len > 0 {
+                    self.selected_history_index = (self.selected_history_index + 1) % len;
+                    self.sync_active_flyout_controls();
+                    true
+                } else {
+                    false
+                }
+            }
             (IDD_HISTORY_FLYOUT, IDC_HIST_OPEN_SELECTED) => {
-                if let Some(first) = self.history.first().cloned() {
+                let filtered = self.filtered_history();
+                let chosen = filtered
+                    .get(self.selected_history_index)
+                    .or_else(|| filtered.first())
+                    .map(|(_, h)| h.url.clone());
+                if let Some(url) = chosen {
                     self.active_flyout = None;
-                    self.new_tab(&first.url);
+                    self.new_tab(&url);
                     true
                 } else {
                     false
@@ -2862,12 +3518,31 @@ impl EdgeWin11Recomp {
                 true
             }
             (IDD_SETTINGS_FLYOUT, IDC_SET_OPEN_FULL_PAGE) => {
+                self.settings_backup = None;
                 self.active_flyout = None;
                 self.new_tab("edge://settings");
                 true
             }
-            (IDD_SETTINGS_FLYOUT, IDOK | IDCANCEL) => {
+            (IDD_SETTINGS_FLYOUT, IDOK) => {
+                if let Some(ActiveFlyout::SettingsDialog(tree)) = &self.active_flyout {
+                    if let Some(home) = tree.get_dlg_item_text(IDC_SET_HOME_EDIT) {
+                        let trimmed = home.trim();
+                        if !trimmed.is_empty() {
+                            self.settings.home_url = trimmed.to_string();
+                        }
+                    }
+                }
+                self.settings_backup = None;
                 self.active_flyout = None;
+                self.status_message = "Settings saved".to_string();
+                true
+            }
+            (IDD_SETTINGS_FLYOUT, IDCANCEL) => {
+                if let Some(prev) = self.settings_backup.take() {
+                    self.settings = prev;
+                }
+                self.active_flyout = None;
+                self.status_message = "Settings changes canceled".to_string();
                 true
             }
 
@@ -2900,9 +3575,17 @@ impl EdgeWin11Recomp {
             (IDD_CLEAR_DATA, IDOK) => {
                 if self.clear_history_flag {
                     self.history.clear();
+                    self.selected_history_index = 0;
                 }
                 if self.clear_downloads_flag {
                     self.clear_completed_downloads();
+                    self.selected_download_index = 0;
+                }
+                if self.clear_cookies_flag {
+                    self.cookies_cleared_count += 1;
+                }
+                if self.clear_cache_flag {
+                    self.cache_cleared_count += 1;
                 }
                 self.status_message = format!("Cleared data ({})", self.clear_range.label());
                 self.active_flyout = None;
@@ -2957,53 +3640,19 @@ impl EdgeWin11Recomp {
             h: CAPTION_BTN_HEIGHT,
         };
 
-        // Rounded Fluent tabs on the left of the tab strip.
-        let tabs_right_limit = (caption_min.x - 44).max(120);
-        let tab_count = self.tabs.len().max(1);
-        let pinned_count = self.tabs.iter().filter(|t| t.pinned).count();
-        let unpinned_count = tab_count.saturating_sub(pinned_count);
-        let pinned_total = (pinned_count as i32) * 44;
-        let avail_unpinned = (tabs_right_limit - 10 - pinned_total).max(60);
-        let normal_tab_w = if unpinned_count > 0 {
-            (avail_unpinned / (unpinned_count as i32)).clamp(72, 220)
+        // Optional InPrivate badge to the left of caption buttons.
+        let inprivate_badge_rect = if self.in_private && caption_min.x > 160 {
+            Some(PxRect {
+                x: (caption_min.x - 86).max(8),
+                y: 8,
+                w: 78,
+                h: 24,
+            })
         } else {
-            180
+            None
         };
 
-        let mut tabs = Vec::with_capacity(self.tabs.len());
-        let mut cursor_x = 8;
-        for (i, tab) in self.tabs.iter().enumerate() {
-            let tw = if tab.pinned { 40 } else { normal_tab_w };
-            let rect = PxRect {
-                x: cursor_x,
-                y: 6,
-                w: tw,
-                h: TAB_STRIP_HEIGHT - 6,
-            };
-            let close_rect = if !tab.pinned && tw >= 76 {
-                Some(PxRect {
-                    x: rect.x + rect.w - 22,
-                    y: rect.y + 8,
-                    w: 16,
-                    h: 16,
-                })
-            } else {
-                None
-            };
-            tabs.push(TabLayout {
-                index: i,
-                rect,
-                close_rect,
-            });
-            cursor_x += tw + 4;
-        }
-
-        let new_tab_btn = PxRect {
-            x: cursor_x.min(caption_min.x - 34).max(8),
-            y: 8,
-            w: 28,
-            h: 28,
-        };
+        let use_vertical_tabs = self.settings.vertical_tabs && w > VERTICAL_TABS_WIDTH + 240;
 
         // Toolbar below tab strip.
         let toolbar_y = TAB_STRIP_HEIGHT;
@@ -3060,7 +3709,7 @@ impl EdgeWin11Recomp {
             h: 24,
         };
 
-        // Favorites bar.
+        // Favorites bar (displays items in "Favorites bar" folder).
         let mut next_y = toolbar_y + TOOLBAR_HEIGHT;
         let mut favorite_items = Vec::new();
         let favorites_bar_rect = if self.settings.show_favorites_bar {
@@ -3072,6 +3721,9 @@ impl EdgeWin11Recomp {
             };
             let mut fx = 10;
             for (idx, fav) in self.favorites.iter().enumerate() {
+                if fav.folder != "Favorites bar" {
+                    continue;
+                }
                 let text_w = measure_text_px(&fav.title, TextStyle::regular(11.0)).max(36);
                 let chip_w = (text_w + 26).min(148);
                 if fx + chip_w > w - 12 {
@@ -3094,28 +3746,236 @@ impl EdgeWin11Recomp {
             None
         };
 
+        // Tab layout: horizontal Fluent rounded tabs OR left vertical tabs rail.
+        let mut tabs = Vec::with_capacity(self.tabs.len());
+        let (vertical_tabs_rect, new_tab_btn, content_x) = if use_vertical_tabs {
+            let vrect = PxRect {
+                x: 0,
+                y: next_y,
+                w: VERTICAL_TABS_WIDTH,
+                h: (h - next_y).max(0),
+            };
+            let mut ty = vrect.y + 8;
+            for (i, tab) in self.tabs.iter().enumerate() {
+                if ty + 32 > vrect.y + vrect.h - 40 {
+                    break;
+                }
+                let rect = PxRect {
+                    x: 8,
+                    y: ty,
+                    w: VERTICAL_TABS_WIDTH - 16,
+                    h: 32,
+                };
+                let close_rect = if !tab.pinned {
+                    Some(PxRect {
+                        x: rect.x + rect.w - 22,
+                        y: rect.y + 8,
+                        w: 16,
+                        h: 16,
+                    })
+                } else {
+                    None
+                };
+                tabs.push(TabLayout {
+                    index: i,
+                    rect,
+                    close_rect,
+                });
+                ty += 36;
+            }
+            let ntb = PxRect {
+                x: 8,
+                y: ty.min(vrect.y + vrect.h - 36).max(vrect.y + 8),
+                w: VERTICAL_TABS_WIDTH - 16,
+                h: 30,
+            };
+            (Some(vrect), ntb, VERTICAL_TABS_WIDTH)
+        } else {
+            let right_edge = inprivate_badge_rect
+                .map(|r| r.x - 8)
+                .unwrap_or(caption_min.x);
+            let tabs_right_limit = (right_edge - 40).max(120);
+            let tab_count = self.tabs.len().max(1);
+            let pinned_count = self.tabs.iter().filter(|t| t.pinned).count();
+            let unpinned_count = tab_count.saturating_sub(pinned_count);
+            let pinned_total = (pinned_count as i32) * 44;
+            let avail_unpinned = (tabs_right_limit - 10 - pinned_total).max(60);
+            let normal_tab_w = if unpinned_count > 0 {
+                (avail_unpinned / (unpinned_count as i32)).clamp(72, 220)
+            } else {
+                180
+            };
+
+            let mut cursor_x = 8;
+            for (i, tab) in self.tabs.iter().enumerate() {
+                let tw = if tab.pinned { 40 } else { normal_tab_w };
+                let rect = PxRect {
+                    x: cursor_x,
+                    y: 6,
+                    w: tw,
+                    h: TAB_STRIP_HEIGHT - 6,
+                };
+                let close_rect = if !tab.pinned && tw >= 76 {
+                    Some(PxRect {
+                        x: rect.x + rect.w - 22,
+                        y: rect.y + 8,
+                        w: 16,
+                        h: 16,
+                    })
+                } else {
+                    None
+                };
+                tabs.push(TabLayout {
+                    index: i,
+                    rect,
+                    close_rect,
+                });
+                cursor_x += tw + 4;
+            }
+
+            let ntb = PxRect {
+                x: cursor_x.min(right_edge - 34).max(8),
+                y: 8,
+                w: 28,
+                h: 28,
+            };
+            (None, ntb, 0)
+        };
+
         // Optional Edge right sidebar.
-        let content_h = (h - next_y).max(0);
-        let (sidebar_rect, content_w) = if self.settings.sidebar_visible && w > SIDEBAR_WIDTH + 200
+        let total_content_h = (h - next_y).max(0);
+        let avail_w = (w - content_x).max(0);
+        let (sidebar_rect, content_w) = if self.settings.sidebar_visible && avail_w > SIDEBAR_WIDTH + 200
         {
             (
                 Some(PxRect {
                     x: w - SIDEBAR_WIDTH,
                     y: next_y,
                     w: SIDEBAR_WIDTH,
-                    h: content_h,
+                    h: total_content_h,
                 }),
-                w - SIDEBAR_WIDTH,
+                avail_w - SIDEBAR_WIDTH,
             )
         } else {
-            (None, w)
+            (None, avail_w)
         };
 
+        // Optional docked DevTools panel at bottom of viewport.
+        let (devtools_rect, devtools_tab_rects, page_h) =
+            if self.devtools_open && total_content_h > DEVTOOLS_HEIGHT + 80 {
+                let drect = PxRect {
+                    x: content_x,
+                    y: next_y + total_content_h - DEVTOOLS_HEIGHT,
+                    w: content_w,
+                    h: DEVTOOLS_HEIGHT,
+                };
+                let tabs_list = [DevToolsTab::Elements, DevToolsTab::Console, DevToolsTab::Network];
+                let mut dtab_rects = Vec::with_capacity(3);
+                for (i, dt) in tabs_list.iter().enumerate() {
+                    dtab_rects.push((
+                        *dt,
+                        PxRect {
+                            x: drect.x + 8 + (i as i32) * 82,
+                            y: drect.y + 3,
+                            w: 76,
+                            h: 22,
+                        },
+                    ));
+                }
+                (Some(drect), dtab_rects, total_content_h - DEVTOOLS_HEIGHT)
+            } else {
+                (None, Vec::new(), total_content_h)
+            };
+
         let content_rect = PxRect {
-            x: 0,
+            x: content_x,
             y: next_y,
             w: content_w,
-            h: content_h,
+            h: page_h,
+        };
+
+        // New Tab Page quick links hit geometry.
+        let mut ntp_quick_links = Vec::new();
+        if self.current_tab().map(|t| t.kind) == Some(EdgePageKind::NewTab) {
+            let hero_w = (content_rect.w - 80).clamp(240, 540);
+            let hero_x = content_rect.x + (content_rect.w - hero_w) / 2;
+            let tile_y = content_rect.y + 44 + 36 + 56;
+            for (slot, (idx, _)) in self
+                .favorites
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.folder == "Favorites bar")
+                .take(5)
+                .enumerate()
+            {
+                let tx = hero_x + (slot as i32) * 96;
+                if tx + 84 > content_rect.x + content_rect.w - 16 {
+                    break;
+                }
+                if tile_y + 76 <= content_rect.y + content_rect.h {
+                    ntp_quick_links.push((
+                        idx,
+                        PxRect {
+                            x: tx,
+                            y: tile_y,
+                            w: 84,
+                            h: 76,
+                        },
+                    ));
+                }
+            }
+        }
+
+        // Floating Find-in-page bar.
+        let (find_bar_rect, find_bar_close_rect) =
+            if self.find_bar_open && content_rect.w >= FIND_BAR_WIDTH + 24 {
+                let fbr = PxRect {
+                    x: content_rect.x + content_rect.w - FIND_BAR_WIDTH - 14,
+                    y: content_rect.y + 10,
+                    w: FIND_BAR_WIDTH,
+                    h: FIND_BAR_HEIGHT,
+                };
+                let fbc = PxRect {
+                    x: fbr.x + fbr.w - 26,
+                    y: fbr.y + 6,
+                    w: 20,
+                    h: 22,
+                };
+                (Some(fbr), Some(fbc))
+            } else {
+                (None, None)
+            };
+
+        // Omnibox autocomplete dropdown when focused and no modal flyout is open.
+        let mut omnibox_suggestion_rects = Vec::new();
+        let omnibox_dropdown_rect = if self.omnibox.focused && self.active_flyout.is_none() {
+            let suggestions = self.omnibox_suggestions();
+            if !suggestions.is_empty() {
+                let dh = (suggestions.len() as i32) * OMNIBOX_SUGGESTION_HEIGHT + 8;
+                let dy = omnibox_rect.y + omnibox_rect.h + 2;
+                let drect = PxRect {
+                    x: omnibox_rect.x,
+                    y: dy,
+                    w: omnibox_rect.w,
+                    h: dh.min((h - dy - 8).max(32)),
+                };
+                for i in 0..suggestions.len() {
+                    let sr = PxRect {
+                        x: drect.x + 4,
+                        y: drect.y + 4 + (i as i32) * OMNIBOX_SUGGESTION_HEIGHT,
+                        w: drect.w - 8,
+                        h: OMNIBOX_SUGGESTION_HEIGHT,
+                    };
+                    if sr.y + sr.h <= drect.y + drect.h {
+                        omnibox_suggestion_rects.push((i, sr));
+                    }
+                }
+                Some(drect)
+            } else {
+                None
+            }
+        } else {
+            None
         };
 
         // Active flyout or modal dialog geometry.
@@ -3214,8 +4074,17 @@ impl EdgeWin11Recomp {
             settings_menu_btn,
             favorites_bar_rect,
             favorite_items,
+            vertical_tabs_rect,
+            inprivate_badge_rect,
             sidebar_rect,
             content_rect,
+            ntp_quick_links,
+            omnibox_dropdown_rect,
+            omnibox_suggestion_rects,
+            find_bar_rect,
+            find_bar_close_rect,
+            devtools_rect,
+            devtools_tab_rects,
             flyout_rect,
             menu_items,
         }
@@ -3250,6 +4119,32 @@ impl EdgeWin11Recomp {
                     }
                     None => {}
                 }
+            }
+        }
+
+        // 1b. Omnibox autocomplete dropdown suggestions.
+        if let Some(drect) = layout.omnibox_dropdown_rect {
+            if drect.contains(x, y) {
+                for (idx, sr) in &layout.omnibox_suggestion_rects {
+                    if sr.contains(x, y) {
+                        return EdgeHitTarget::OmniboxSuggestionItem(*idx);
+                    }
+                }
+                return EdgeHitTarget::Omnibox;
+            }
+        }
+
+        // 1c. Find bar close button.
+        if let Some(fbc) = layout.find_bar_close_rect {
+            if fbc.contains(x, y) {
+                return EdgeHitTarget::FindBarClose;
+            }
+        }
+
+        // 1d. DevTools tab strip.
+        for (dt, dr) in &layout.devtools_tab_rects {
+            if dr.contains(x, y) {
+                return EdgeHitTarget::DevToolsTab(*dt);
             }
         }
 
@@ -3318,6 +4213,13 @@ impl EdgeWin11Recomp {
             }
         }
 
+        // 5b. New Tab Page quick links.
+        for (idx, r) in &layout.ntp_quick_links {
+            if r.contains(x, y) {
+                return EdgeHitTarget::NewTabQuickLink(*idx);
+            }
+        }
+
         // 6. Sidebar and content area.
         if let Some(sr) = layout.sidebar_rect {
             if sr.contains(x, y) {
@@ -3350,7 +4252,15 @@ impl EdgeWin11Recomp {
             EdgeHitTarget::NewTabButton => self.handle_command(IDM_NEW_TAB),
             EdgeHitTarget::CaptionClose => self.handle_command(IDM_EXIT),
             EdgeHitTarget::CaptionMaximize => self.handle_command(IDM_TOGGLE_FULLSCREEN),
-            EdgeHitTarget::CaptionMinimize => true,
+            EdgeHitTarget::CaptionMinimize => {
+                self.minimized = !self.minimized;
+                self.status_message = if self.minimized {
+                    "Window minimized".to_string()
+                } else {
+                    "Window restored".to_string()
+                };
+                true
+            }
             EdgeHitTarget::NavBack => self.handle_command(IDM_NAV_BACK),
             EdgeHitTarget::NavForward => self.handle_command(IDM_NAV_FORWARD),
             EdgeHitTarget::NavReload => self.handle_command(IDM_NAV_RELOAD),
@@ -3359,12 +4269,23 @@ impl EdgeWin11Recomp {
                 self.active_flyout = None;
                 self.handle_command(IDM_FOCUS_OMNIBOX)
             }
+            EdgeHitTarget::OmniboxSuggestionItem(idx) => {
+                let suggestions = self.omnibox_suggestions();
+                if let Some(s) = suggestions.get(idx) {
+                    let url = s.url.clone();
+                    self.omnibox_selected_suggestion = None;
+                    self.navigate_active_tab(&url);
+                    true
+                } else {
+                    false
+                }
+            }
             EdgeHitTarget::FavoriteStar => self.handle_command(IDM_ADD_FAVORITE),
             EdgeHitTarget::FavoritesButton => self.handle_command(IDM_OPEN_FAVORITES_FLYOUT),
             EdgeHitTarget::HistoryButton => self.handle_command(IDM_OPEN_HISTORY),
             EdgeHitTarget::DownloadsButton => self.handle_command(IDM_OPEN_DOWNLOADS),
             EdgeHitTarget::SettingsMenuButton => self.handle_command(IDM_OPEN_SETTINGS_MENU),
-            EdgeHitTarget::FavoriteBarItem(idx) => {
+            EdgeHitTarget::FavoriteBarItem(idx) | EdgeHitTarget::NewTabQuickLink(idx) => {
                 self.active_flyout = None;
                 if let Some(fav) = self.favorites.get(idx).cloned() {
                     self.navigate_active_tab(&fav.url);
@@ -3373,6 +4294,15 @@ impl EdgeWin11Recomp {
                     false
                 }
             }
+            EdgeHitTarget::FindBarClose => {
+                self.find_bar_open = false;
+                true
+            }
+            EdgeHitTarget::DevToolsTab(dt) => {
+                self.active_devtools_tab = dt;
+                self.status_message = format!("DevTools: {}", dt.label());
+                true
+            }
             EdgeHitTarget::Sidebar => {
                 self.active_flyout = None;
                 self.open_settings_dialog();
@@ -3380,10 +4310,16 @@ impl EdgeWin11Recomp {
             }
             EdgeHitTarget::ContentArea => {
                 if self.active_flyout.is_some() {
+                    if matches!(self.active_flyout, Some(ActiveFlyout::SettingsDialog(_))) {
+                        if let Some(prev) = self.settings_backup.take() {
+                            self.settings = prev;
+                        }
+                    }
                     self.active_flyout = None;
                     return true;
                 }
                 self.omnibox.focused = false;
+                self.omnibox_selected_suggestion = None;
                 true
             }
             EdgeHitTarget::None => false,
@@ -3412,30 +4348,65 @@ impl EdgeWin11Recomp {
         // 1. Tab strip with Win11 Mica horizontal tint gradient.
         draw_mica_strip(&mut buf, w, h, layout.tab_strip_rect, pal.tab_strip_left, pal.tab_strip_right);
 
-        // 2. Rounded Fluent tabs.
-        for t in &layout.tabs {
-            let tab = &self.tabs[t.index];
-            let is_active = t.index == self.active_tab;
-            let fill = if is_active {
-                pal.active_tab_bg
-            } else {
-                pal.inactive_tab_bg
-            };
-            let radius = if self.settings.rounded_tabs { 8 } else { 0 };
-            fill_rounded_top_rect(&mut buf, w, h, t.rect, radius, fill);
-            if is_active {
-                stroke_rect_top_sides(&mut buf, w, h, t.rect, pal.border);
-            }
-            // Favicon dot.
-            let dot = PxRect {
-                x: t.rect.x + 10,
-                y: t.rect.y + 11,
-                w: 12,
-                h: 12,
-            };
-            fill_rounded_rect(&mut buf, w, h, dot, 4, tab.favicon_color);
+        // 2. Rounded Fluent tabs (horizontal in tab strip OR vertical in left rail).
+        if let Some(vrect) = layout.vertical_tabs_rect {
+            // Clean Mica title bar label when vertical tabs are enabled.
+            let title_text = self
+                .current_tab()
+                .map(|t| format!("{} - Microsoft Edge", t.title))
+                .unwrap_or_else(|| "Microsoft Edge".to_string());
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                14,
+                12,
+                &title_text,
+                pal.text_primary,
+                TextStyle::bold(12.0),
+                layout
+                    .inprivate_badge_rect
+                    .map(|r| r.x - 8)
+                    .unwrap_or(layout.caption_min.x - 8),
+            );
 
-            if !tab.pinned {
+            // Vertical tabs rail background + right border.
+            fill_rect_rgba(&mut buf, w, h, vrect, pal.tab_strip_left);
+            draw_vline(&mut buf, w, h, vrect.x + vrect.w - 1, vrect.y, vrect.h, pal.border);
+
+            for t in &layout.tabs {
+                let tab = &self.tabs[t.index];
+                let is_active = t.index == self.active_tab;
+                let fill = if is_active {
+                    pal.active_tab_bg
+                } else {
+                    pal.inactive_tab_bg
+                };
+                let radius = if self.settings.rounded_tabs { 6 } else { 0 };
+                fill_rounded_rect(&mut buf, w, h, t.rect, radius, fill);
+                if is_active {
+                    stroke_rounded_rect(&mut buf, w, h, t.rect, radius, pal.border);
+                    // Fluent active accent indicator bar on left edge.
+                    fill_rounded_rect(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: t.rect.x + 2,
+                            y: t.rect.y + 6,
+                            w: 3,
+                            h: t.rect.h - 12,
+                        },
+                        1,
+                        pal.accent,
+                    );
+                }
+                let dot = PxRect {
+                    x: t.rect.x + 10,
+                    y: t.rect.y + 10,
+                    w: 12,
+                    h: 12,
+                };
+                fill_rounded_rect(&mut buf, w, h, dot, 4, tab.favicon_color);
                 let text_max = t
                     .close_rect
                     .map(|c| c.x - 4)
@@ -3445,43 +4416,179 @@ impl EdgeWin11Recomp {
                 } else {
                     TextStyle::regular(11.0)
                 };
+                let label = if tab.muted {
+                    format!("[M] {}", tab.title)
+                } else if tab.pinned {
+                    format!("[P] {}", tab.title)
+                } else {
+                    tab.title.clone()
+                };
                 draw_text_rgba32(
                     &mut buf,
                     w,
                     t.rect.x + 28,
-                    t.rect.y + 10,
-                    &tab.title,
+                    t.rect.y + 9,
+                    &label,
                     pal.text_primary,
                     title_style,
                     text_max,
                 );
+                if let Some(cr) = t.close_rect {
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        cr.x + 4,
+                        cr.y + 2,
+                        "x",
+                        pal.text_muted,
+                        TextStyle::regular(11.0),
+                        cr.x + cr.w,
+                    );
+                }
             }
-            if let Some(cr) = t.close_rect {
-                draw_text_rgba32(
-                    &mut buf,
-                    w,
-                    cr.x + 4,
-                    cr.y + 2,
-                    "x",
-                    pal.text_muted,
-                    TextStyle::regular(11.0),
-                    cr.x + cr.w,
-                );
+
+            // '+ New tab' row in vertical rail.
+            fill_rounded_rect(&mut buf, w, h, layout.new_tab_btn, 6, pal.toolbar_btn_bg);
+            stroke_rounded_rect(&mut buf, w, h, layout.new_tab_btn, 6, pal.border);
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                layout.new_tab_btn.x + 12,
+                layout.new_tab_btn.y + 8,
+                "+ New tab",
+                pal.text_primary,
+                TextStyle::bold(11.0),
+                layout.new_tab_btn.x + layout.new_tab_btn.w - 8,
+            );
+        } else {
+            for (pos, t) in layout.tabs.iter().enumerate() {
+                let tab = &self.tabs[t.index];
+                let is_active = t.index == self.active_tab;
+                let fill = if is_active {
+                    pal.active_tab_bg
+                } else {
+                    pal.inactive_tab_bg
+                };
+                let radius = if self.settings.rounded_tabs { 8 } else { 0 };
+                fill_rounded_top_rect(&mut buf, w, h, t.rect, radius, fill);
+                if is_active {
+                    stroke_rounded_top_rect(&mut buf, w, h, t.rect, radius, pal.border);
+                } else if pos + 1 < layout.tabs.len() && (pos + 1) != self.active_tab {
+                    // Subtle vertical Fluent tab divider between inactive tabs.
+                    draw_vline(
+                        &mut buf,
+                        w,
+                        h,
+                        t.rect.x + t.rect.w + 2,
+                        t.rect.y + 8,
+                        (t.rect.h - 14).max(4),
+                        pal.border,
+                    );
+                }
+                // Favicon dot.
+                let dot = PxRect {
+                    x: t.rect.x + 10,
+                    y: t.rect.y + 11,
+                    w: 12,
+                    h: 12,
+                };
+                fill_rounded_rect(&mut buf, w, h, dot, 4, tab.favicon_color);
+
+                if tab.pinned {
+                    // Subtle accent underline for pinned tabs.
+                    draw_hline(
+                        &mut buf,
+                        w,
+                        h,
+                        t.rect.x + 10,
+                        t.rect.y + t.rect.h - 3,
+                        t.rect.w - 20,
+                        pal.accent,
+                    );
+                } else {
+                    let mut text_max = t
+                        .close_rect
+                        .map(|c| c.x - 4)
+                        .unwrap_or(t.rect.x + t.rect.w - 6);
+                    if tab.muted && text_max > t.rect.x + 48 {
+                        let mute_r = PxRect {
+                            x: text_max - 18,
+                            y: t.rect.y + 9,
+                            w: 16,
+                            h: 16,
+                        };
+                        fill_rounded_rect(&mut buf, w, h, mute_r, 4, pal.toolbar_btn_bg);
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            mute_r.x + 3,
+                            mute_r.y + 2,
+                            "M",
+                            pal.text_muted,
+                            TextStyle::bold(10.0),
+                            mute_r.x + mute_r.w,
+                        );
+                        text_max = mute_r.x - 3;
+                    }
+                    let title_style = if is_active {
+                        TextStyle::bold(11.0)
+                    } else {
+                        TextStyle::regular(11.0)
+                    };
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        t.rect.x + 28,
+                        t.rect.y + 10,
+                        &tab.title,
+                        pal.text_primary,
+                        title_style,
+                        text_max,
+                    );
+                }
+                if let Some(cr) = t.close_rect {
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        cr.x + 4,
+                        cr.y + 2,
+                        "x",
+                        pal.text_muted,
+                        TextStyle::regular(11.0),
+                        cr.x + cr.w,
+                    );
+                }
             }
+
+            // '+' New Tab button.
+            fill_rounded_rect(&mut buf, w, h, layout.new_tab_btn, 6, pal.toolbar_btn_bg);
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                layout.new_tab_btn.x + 10,
+                layout.new_tab_btn.y + 6,
+                "+",
+                pal.text_primary,
+                TextStyle::bold(13.0),
+                layout.new_tab_btn.x + layout.new_tab_btn.w,
+            );
         }
 
-        // '+' New Tab button.
-        fill_rounded_rect(&mut buf, w, h, layout.new_tab_btn, 6, pal.toolbar_btn_bg);
-        draw_text_rgba32(
-            &mut buf,
-            w,
-            layout.new_tab_btn.x + 10,
-            layout.new_tab_btn.y + 6,
-            "+",
-            pal.text_primary,
-            TextStyle::bold(13.0),
-            layout.new_tab_btn.x + layout.new_tab_btn.w,
-        );
+        // InPrivate Fluent pill badge in title strip.
+        if let Some(ipr) = layout.inprivate_badge_rect {
+            fill_rounded_rect(&mut buf, w, h, ipr, 12, [0x4B, 0x3F, 0x8A, 0xFF]);
+            stroke_rounded_rect(&mut buf, w, h, ipr, 12, [0x76, 0xB9, 0xED, 0xFF]);
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                ipr.x + 10,
+                ipr.y + 6,
+                "InPrivate",
+                [0xFF, 0xFF, 0xFF, 0xFF],
+                TextStyle::bold(11.0),
+                ipr.x + ipr.w - 4,
+            );
+        }
 
         // Win11 caption buttons.
         draw_caption_buttons(&mut buf, w, h, &layout, pal.text_primary);
@@ -3519,35 +4626,97 @@ impl EdgeWin11Recomp {
         } else {
             pal.border
         };
-        stroke_rect(&mut buf, w, h, layout.omnibox_rect, omni_border);
+        stroke_rounded_rect(&mut buf, w, h, layout.omnibox_rect, 15, omni_border);
 
         // Security badge inside omnibox left.
-        let is_secure = self.current_tab().map(|t| t.is_secure).unwrap_or(true);
-        let badge_color = if is_secure {
-            [0x10, 0x7C, 0x10, 0xFF]
+        let (sec_label, badge_color) = if let Some(tab) = self.current_tab() {
+            if tab.url.starts_with("edge://") {
+                ("EDGE", pal.accent)
+            } else if tab.is_secure {
+                ("HTTPS", [0x10, 0x7C, 0x10, 0xFF])
+            } else {
+                ("HTTP", [0xC4, 0x62, 0x00, 0xFF])
+            }
         } else {
-            pal.text_muted
+            ("EDGE", pal.accent)
         };
         draw_text_rgba32(
             &mut buf,
             w,
             layout.omnibox_rect.x + 12,
             layout.omnibox_rect.y + 8,
-            if is_secure { "HTTPS" } else { "EDGE" },
+            sec_label,
             badge_color,
             TextStyle::bold(10.0),
             layout.omnibox_rect.x + 56,
         );
+
+        // Optional zoom indicator pill inside omnibox right (left of star).
+        let mut omni_text_right = layout.favorite_star_btn.x - 6;
+        if self.zoom_percent != 100 && omni_text_right > layout.omnibox_rect.x + 110 {
+            let zlabel = format!("{}%", self.zoom_percent);
+            let zw = measure_text_px(&zlabel, TextStyle::bold(10.0)) + 10;
+            let zrect = PxRect {
+                x: omni_text_right - zw,
+                y: layout.omnibox_rect.y + 5,
+                w: zw,
+                h: 20,
+            };
+            fill_rounded_rect(&mut buf, w, h, zrect, 8, pal.chip_bg);
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                zrect.x + 5,
+                zrect.y + 4,
+                &zlabel,
+                pal.text_primary,
+                TextStyle::bold(10.0),
+                zrect.x + zrect.w - 2,
+            );
+            omni_text_right = zrect.x - 6;
+        }
+
+        // Omnibox text + selection highlight or typing caret.
+        let text_x = layout.omnibox_rect.x + 56;
+        let text_w = measure_text_px(&self.omnibox.text, TextStyle::regular(12.0));
+        if self.omnibox.focused && self.omnibox.selected_all && !self.omnibox.text.is_empty() {
+            let sel_w = text_w.min((omni_text_right - text_x).max(0));
+            fill_rounded_rect(
+                &mut buf,
+                w,
+                h,
+                PxRect {
+                    x: text_x - 2,
+                    y: layout.omnibox_rect.y + 5,
+                    w: sel_w + 4,
+                    h: 20,
+                },
+                3,
+                [pal.accent[0], pal.accent[1], pal.accent[2], 0x55],
+            );
+        }
         draw_text_rgba32(
             &mut buf,
             w,
-            layout.omnibox_rect.x + 56,
+            text_x,
             layout.omnibox_rect.y + 8,
             &self.omnibox.text,
             pal.text_primary,
             TextStyle::regular(12.0),
-            layout.favorite_star_btn.x - 6,
+            omni_text_right,
         );
+        if self.omnibox.focused && !self.omnibox.selected_all {
+            let caret_x = (text_x + text_w + 1).min(omni_text_right - 1);
+            draw_vline(
+                &mut buf,
+                w,
+                h,
+                caret_x,
+                layout.omnibox_rect.y + 6,
+                18,
+                pal.accent,
+            );
+        }
 
         // Inline Favorites star button inside omnibox.
         let star_color = if self.is_active_tab_favorited() {
@@ -3629,6 +4798,63 @@ impl EdgeWin11Recomp {
         // 5. Page viewport content.
         self.render_page_content(&mut buf, w, h, layout.content_rect, &pal);
 
+        // 5b. Docked DevTools panel.
+        if let Some(drect) = layout.devtools_rect {
+            self.render_devtools(&mut buf, w, h, drect, &layout, &pal);
+        }
+
+        // 5c. Floating Find-in-page bar.
+        if let Some(fbr) = layout.find_bar_rect {
+            fill_rounded_rect(
+                &mut buf,
+                w,
+                h,
+                PxRect {
+                    x: fbr.x + 2,
+                    y: fbr.y + 3,
+                    w: fbr.w,
+                    h: fbr.h,
+                },
+                8,
+                [0x00, 0x00, 0x00, 0x33],
+            );
+            fill_rounded_rect(&mut buf, w, h, fbr, 8, pal.card_bg);
+            stroke_rounded_rect(&mut buf, w, h, fbr, 8, pal.border);
+            let query_display = if self.find_query.is_empty() {
+                "Find on page...".to_string()
+            } else {
+                self.find_query.clone()
+            };
+            let qcolor = if self.find_query.is_empty() {
+                pal.text_muted
+            } else {
+                pal.text_primary
+            };
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                fbr.x + 12,
+                fbr.y + 10,
+                &query_display,
+                qcolor,
+                TextStyle::regular(11.0),
+                fbr.x + fbr.w - 32,
+            );
+            if let Some(fbc) = layout.find_bar_close_rect {
+                fill_rounded_rect(&mut buf, w, h, fbc, 4, pal.toolbar_btn_bg);
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    fbc.x + 6,
+                    fbc.y + 4,
+                    "x",
+                    pal.text_primary,
+                    TextStyle::bold(11.0),
+                    fbc.x + fbc.w,
+                );
+            }
+        }
+
         // 6. Optional Edge right sidebar.
         if let Some(sr) = layout.sidebar_rect {
             fill_rect_rgba(&mut buf, w, h, sr, pal.toolbar_bg);
@@ -3662,12 +4888,155 @@ impl EdgeWin11Recomp {
             }
         }
 
-        // 7. Active Flyout or Dialog overlay.
+        // 7. Omnibox autocomplete dropdown popup (when focused and no flyout).
+        if let Some(drect) = layout.omnibox_dropdown_rect {
+            let suggestions = self.omnibox_suggestions();
+            fill_rounded_rect(
+                &mut buf,
+                w,
+                h,
+                PxRect {
+                    x: drect.x + 2,
+                    y: drect.y + 3,
+                    w: drect.w,
+                    h: drect.h,
+                },
+                8,
+                [0x00, 0x00, 0x00, 0x3A],
+            );
+            fill_rounded_rect(&mut buf, w, h, drect, 8, pal.card_bg);
+            stroke_rounded_rect(&mut buf, w, h, drect, 8, pal.border);
+            for (idx, sr) in &layout.omnibox_suggestion_rects {
+                if let Some(sug) = suggestions.get(*idx) {
+                    let selected = self.omnibox_selected_suggestion == Some(*idx);
+                    if selected {
+                        fill_rounded_rect(
+                            &mut buf,
+                            w,
+                            h,
+                            *sr,
+                            6,
+                            [pal.accent[0], pal.accent[1], pal.accent[2], 0x38],
+                        );
+                    }
+                    let kind_tag = match sug.kind {
+                        SuggestionKind::Favorite => "FAV",
+                        SuggestionKind::History => "HIST",
+                        SuggestionKind::InternalPage => "EDGE",
+                        SuggestionKind::Search => "SRCH",
+                    };
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        sr.x + 8,
+                        sr.y + 8,
+                        kind_tag,
+                        pal.accent,
+                        TextStyle::bold(10.0),
+                        sr.x + 48,
+                    );
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        sr.x + 50,
+                        sr.y + 7,
+                        &format!("{}  {}", sug.title, sug.url),
+                        pal.text_primary,
+                        TextStyle::regular(11.0),
+                        sr.x + sr.w - 8,
+                    );
+                }
+            }
+        }
+
+        // 8. Active Flyout or Dialog overlay.
         if let Some(frect) = layout.flyout_rect {
             self.render_flyout(&mut buf, w, h, frect, &layout, &pal);
         }
 
         buf
+    }
+
+    fn render_devtools(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        rect: PxRect,
+        layout: &EdgeLayout,
+        pal: &EdgePalette,
+    ) {
+        fill_rect_rgba(buf, w, h, rect, pal.card_bg);
+        draw_hline(buf, w, h, rect.x, rect.y, rect.w, pal.border);
+        let tab_bar = PxRect {
+            x: rect.x,
+            y: rect.y + 1,
+            w: rect.w,
+            h: 27,
+        };
+        fill_rect_rgba(buf, w, h, tab_bar, pal.toolbar_bg);
+        draw_hline(buf, w, h, rect.x, rect.y + 28, rect.w, pal.border);
+
+        for (dt, dr) in &layout.devtools_tab_rects {
+            let active = *dt == self.active_devtools_tab;
+            if active {
+                fill_rounded_rect(buf, w, h, *dr, 4, pal.card_bg);
+                draw_hline(buf, w, h, dr.x + 4, dr.y + dr.h - 1, dr.w - 8, pal.accent);
+            }
+            draw_text_rgba32(
+                buf,
+                w,
+                dr.x + 10,
+                dr.y + 5,
+                dt.label(),
+                if active { pal.accent } else { pal.text_primary },
+                if active { TextStyle::bold(11.0) } else { TextStyle::regular(11.0) },
+                dr.x + dr.w - 4,
+            );
+        }
+
+        let current_url = self
+            .current_tab()
+            .map(|t| t.url.as_str())
+            .unwrap_or("edge://newtab");
+        let lines = match self.active_devtools_tab {
+            DevToolsTab::Elements => [
+                format!("<!DOCTYPE html> <!-- {} -->", current_url),
+                "<html><head><title>Microsoft Edge</title></head>".to_string(),
+                format!(
+                    "<body><main data-zoom=\"{}%\" data-inprivate=\"{}\"></main></body></html>",
+                    self.zoom_percent, self.in_private
+                ),
+            ],
+            DevToolsTab::Console => [
+                format!("[Edge] Active URL: {}", current_url),
+                format!(
+                    "[Privacy] Tracking prevention: {}",
+                    self.effective_tracking_prevention().label()
+                ),
+                format!("[Status] {}", self.status_message),
+            ],
+            DevToolsTab::Network => [
+                format!("GET {}  200 OK  document", current_url),
+                format!("Downloads tracked: {} | History entries: {}", self.downloads.len(), self.history.len()),
+                format!("Reload count: {} | Zoom: {}%", self.reload_count, self.zoom_percent),
+            ],
+        };
+        for (i, line) in lines.iter().enumerate() {
+            let ly = rect.y + 38 + (i as i32) * 20;
+            if ly + 14 < rect.y + rect.h {
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    rect.x + 12,
+                    ly,
+                    line,
+                    pal.text_primary,
+                    TextStyle::regular(11.0),
+                    rect.x + rect.w - 12,
+                );
+            }
+        }
     }
 
     fn render_page_content(
@@ -3714,7 +5083,7 @@ impl EdgeWin11Recomp {
                     h: 36,
                 };
                 fill_rounded_rect(buf, w, h, search_rect, 18, pal.card_bg);
-                stroke_rect(buf, w, h, search_rect, pal.border);
+                stroke_rounded_rect(buf, w, h, search_rect, 18, pal.border);
                 draw_text_rgba32(
                     buf,
                     w,
@@ -3728,7 +5097,13 @@ impl EdgeWin11Recomp {
 
                 // Quick Links tiles row.
                 let tile_y = search_rect.y + 56;
-                for (i, fav) in self.favorites.iter().take(5).enumerate() {
+                for (i, fav) in self
+                    .favorites
+                    .iter()
+                    .filter(|f| f.folder == "Favorites bar")
+                    .take(5)
+                    .enumerate()
+                {
                     let tx = hero_x + (i as i32) * 96;
                     if tx + 84 > rect.x + rect.w - 16 {
                         break;
@@ -3740,7 +5115,7 @@ impl EdgeWin11Recomp {
                         h: 76,
                     };
                     fill_rounded_rect(buf, w, h, tile, 10, pal.card_bg);
-                    stroke_rect(buf, w, h, tile, pal.border);
+                    stroke_rounded_rect(buf, w, h, tile, 10, pal.border);
                     fill_rounded_rect(
                         buf,
                         w,
@@ -3764,6 +5139,51 @@ impl EdgeWin11Recomp {
                         TextStyle::regular(11.0),
                         tile.x + tile.w - 6,
                     );
+                }
+
+                // InPrivate info card below quick links.
+                if self.in_private {
+                    let info_y = tile_y + 92;
+                    if info_y + 84 <= rect.y + rect.h - 12 {
+                        let card = PxRect {
+                            x: hero_x,
+                            y: info_y,
+                            w: hero_w,
+                            h: 82,
+                        };
+                        fill_rounded_rect(buf, w, h, card, 10, pal.card_bg);
+                        stroke_rounded_rect(buf, w, h, card, 10, [0x76, 0xB9, 0xED, 0xFF]);
+                        draw_text_rgba32(
+                            buf,
+                            w,
+                            card.x + 14,
+                            card.y + 12,
+                            "What InPrivate browsing does",
+                            pal.text_primary,
+                            TextStyle::bold(12.0),
+                            card.x + card.w - 14,
+                        );
+                        draw_text_rgba32(
+                            buf,
+                            w,
+                            card.x + 14,
+                            card.y + 34,
+                            "Deletes browsing history, cookies, and temporary files when closed.",
+                            pal.text_muted,
+                            TextStyle::regular(11.0),
+                            card.x + card.w - 14,
+                        );
+                        draw_text_rgba32(
+                            buf,
+                            w,
+                            card.x + 14,
+                            card.y + 54,
+                            "Tracking prevention: Strict | Favorites and downloads are kept.",
+                            pal.accent,
+                            TextStyle::regular(11.0),
+                            card.x + card.w - 14,
+                        );
+                    }
                 }
             }
             EdgePageKind::Settings => {
@@ -3941,28 +5361,78 @@ impl EdgeWin11Recomp {
         match &self.active_flyout {
             Some(ActiveFlyout::SettingsMenu) => {
                 fill_rounded_rect(buf, w, h, frect, 8, pal.card_bg);
-                stroke_rect(buf, w, h, frect, pal.border);
-                for (cmd_id, ir) in &layout.menu_items {
-                    if let Some(item) = MENU_SETTINGS_ELLIPSIS.iter().find(|m| m.id == *cmd_id) {
-                        let label = item.text.replace('\t', "  ");
-                        draw_theme_text_rgba32(
+                stroke_rounded_rect(buf, w, h, frect, 8, pal.border);
+                let mut iy = frect.y + 4;
+                for item in MENU_SETTINGS_ELLIPSIS {
+                    if (item.flags & MF_SEPARATOR) != 0 {
+                        let sep_y = iy + MENU_SEP_HEIGHT / 2;
+                        if sep_y < frect.y + frect.h - 2 {
+                            draw_hline(buf, w, h, frect.x + 10, sep_y, frect.w - 20, pal.border);
+                        }
+                        iy += MENU_SEP_HEIGHT;
+                        continue;
+                    }
+                    let ir = PxRect {
+                        x: frect.x + 4,
+                        y: iy,
+                        w: frect.w - 8,
+                        h: MENU_ITEM_HEIGHT,
+                    };
+                    if ir.y + ir.h > frect.y + frect.h {
+                        break;
+                    }
+                    let (label, shortcut) = match item.text.split_once('\t') {
+                        Some((l, s)) => (l, Some(s)),
+                        None => (item.text, None),
+                    };
+                    let display_label = if item.id == IDM_ZOOM_RESET {
+                        format!("{label} ({}%)", self.zoom_percent)
+                    } else {
+                        label.to_string()
+                    };
+                    draw_theme_text_rgba32(
+                        buf,
+                        w,
+                        ThemeEra::Win11WinUi3,
+                        ControlState::Normal,
+                        ir.x + 10,
+                        ir.y + 6,
+                        &display_label,
+                        Some(pal.text_primary),
+                        ir.x + ir.w - 76,
+                    );
+                    if let Some(sc) = shortcut {
+                        let sc_w = measure_text_px(sc, TextStyle::regular(10.0));
+                        draw_text_rgba32(
                             buf,
                             w,
-                            ThemeEra::Win11WinUi3,
-                            ControlState::Normal,
-                            ir.x + 10,
+                            (ir.x + ir.w - sc_w - 10).max(ir.x + 90),
+                            ir.y + 7,
+                            sc,
+                            pal.text_muted,
+                            TextStyle::regular(10.0),
+                            ir.x + ir.w - 6,
+                        );
+                    } else if (item.flags & MF_POPUP) != 0 {
+                        draw_text_rgba32(
+                            buf,
+                            w,
+                            ir.x + ir.w - 18,
                             ir.y + 6,
-                            &label,
-                            Some(pal.text_primary),
-                            ir.x + ir.w - 8,
+                            ">",
+                            pal.text_muted,
+                            TextStyle::bold(11.0),
+                            ir.x + ir.w - 4,
                         );
                     }
+                    iy += MENU_ITEM_HEIGHT;
                 }
+                let _ = layout;
             }
             Some(flyout) => {
                 if let Some(tree) = flyout.tree() {
                     fill_rounded_rect(buf, w, h, frect, 8, pal.card_bg);
-                    stroke_rect(buf, w, h, frect, pal.border);
+                    stroke_rounded_rect(buf, w, h, frect, 8, pal.border);
 
                     // Flyout/dialog header strip.
                     let header = PxRect {
@@ -3971,7 +5441,16 @@ impl EdgeWin11Recomp {
                         w: frect.w - 2,
                         h: DIALOG_HEADER_HEIGHT - 1,
                     };
-                    fill_rect_rgba(buf, w, h, header, pal.toolbar_bg);
+                    fill_rounded_top_rect(buf, w, h, header, 7, pal.toolbar_bg);
+                    draw_hline(
+                        buf,
+                        w,
+                        h,
+                        frect.x + 1,
+                        frect.y + DIALOG_HEADER_HEIGHT - 1,
+                        frect.w - 2,
+                        pal.border,
+                    );
                     draw_text_rgba32(
                         buf,
                         w,
@@ -3998,17 +5477,76 @@ impl EdgeWin11Recomp {
                         frect.y + DIALOG_HEADER_HEIGHT,
                     );
 
-                    // If Downloads flyout, also draw live progress fill via uxtheme ProgressBar.
+                    // Rich multi-row Downloads list + selected-item uxtheme ProgressBar.
                     if matches!(flyout, ActiveFlyout::Downloads(_)) {
+                        let filtered = self.filtered_downloads();
+                        if let Some(lv) = tree
+                            .children
+                            .iter()
+                            .find(|c| c.control_id == IDC_DL_LIST)
+                        {
+                            let list_r = PxRect {
+                                x: frect.x + 1 + lv.rect.x,
+                                y: frect.y + DIALOG_HEADER_HEIGHT + lv.rect.y,
+                                w: lv.rect.w,
+                                h: lv.rect.h,
+                            };
+                            fill_rect_rgba(buf, w, h, list_r, pal.card_bg);
+                            stroke_rect(buf, w, h, list_r, pal.border);
+                            let mut ry = list_r.y + 4;
+                            for (row_idx, (_, dl)) in filtered.iter().take(4).enumerate() {
+                                let row_h = 26;
+                                if ry + row_h > list_r.y + list_r.h - 2 {
+                                    break;
+                                }
+                                let row_r = PxRect {
+                                    x: list_r.x + 3,
+                                    y: ry,
+                                    w: list_r.w - 6,
+                                    h: row_h,
+                                };
+                                if row_idx == self.selected_download_index {
+                                    fill_rounded_rect(
+                                        buf,
+                                        w,
+                                        h,
+                                        row_r,
+                                        4,
+                                        [pal.accent[0], pal.accent[1], pal.accent[2], 0x36],
+                                    );
+                                }
+                                draw_text_rgba32(
+                                    buf,
+                                    w,
+                                    row_r.x + 6,
+                                    row_r.y + 3,
+                                    &dl.filename,
+                                    pal.text_primary,
+                                    TextStyle::bold(10.0),
+                                    row_r.x + row_r.w - 6,
+                                );
+                                draw_text_rgba32(
+                                    buf,
+                                    w,
+                                    row_r.x + 6,
+                                    row_r.y + 14,
+                                    &format!("{} ({}%)", dl.status.label(), dl.progress_pct()),
+                                    pal.text_muted,
+                                    TextStyle::regular(9.0),
+                                    row_r.x + row_r.w - 6,
+                                );
+                                ry += row_h + 2;
+                            }
+                        }
                         if let Some(pb) = tree
                             .children
                             .iter()
                             .find(|c| c.control_id == IDC_DL_PROGRESS)
                         {
-                            let pct = self
-                                .downloads
-                                .first()
-                                .map(|d| d.progress_pct())
+                            let pct = filtered
+                                .get(self.selected_download_index)
+                                .or_else(|| filtered.first())
+                                .map(|(_, d)| d.progress_pct())
                                 .unwrap_or(0);
                             draw_theme_background_rgba32(
                                 buf,
@@ -4026,6 +5564,69 @@ impl EdgeWin11Recomp {
                                 None,
                                 pct,
                             );
+                        }
+                    }
+
+                    // Rich multi-row History list overlay inside History flyout.
+                    if matches!(flyout, ActiveFlyout::History(_)) {
+                        let filtered = self.filtered_history();
+                        if let Some(lv) = tree
+                            .children
+                            .iter()
+                            .find(|c| c.control_id == IDC_HIST_LIST)
+                        {
+                            let list_r = PxRect {
+                                x: frect.x + 1 + lv.rect.x,
+                                y: frect.y + DIALOG_HEADER_HEIGHT + lv.rect.y,
+                                w: lv.rect.w,
+                                h: lv.rect.h,
+                            };
+                            fill_rect_rgba(buf, w, h, list_r, pal.card_bg);
+                            stroke_rect(buf, w, h, list_r, pal.border);
+                            let mut ry = list_r.y + 4;
+                            for (row_idx, (_, rec)) in filtered.iter().take(5).enumerate() {
+                                let row_h = 26;
+                                if ry + row_h > list_r.y + list_r.h - 2 {
+                                    break;
+                                }
+                                let row_r = PxRect {
+                                    x: list_r.x + 3,
+                                    y: ry,
+                                    w: list_r.w - 6,
+                                    h: row_h,
+                                };
+                                if row_idx == self.selected_history_index {
+                                    fill_rounded_rect(
+                                        buf,
+                                        w,
+                                        h,
+                                        row_r,
+                                        4,
+                                        [pal.accent[0], pal.accent[1], pal.accent[2], 0x36],
+                                    );
+                                }
+                                draw_text_rgba32(
+                                    buf,
+                                    w,
+                                    row_r.x + 6,
+                                    row_r.y + 3,
+                                    &rec.title,
+                                    pal.text_primary,
+                                    TextStyle::bold(10.0),
+                                    row_r.x + row_r.w - 6,
+                                );
+                                draw_text_rgba32(
+                                    buf,
+                                    w,
+                                    row_r.x + 6,
+                                    row_r.y + 14,
+                                    &format!("{} | {}", rec.timestamp, rec.url),
+                                    pal.text_muted,
+                                    TextStyle::regular(9.0),
+                                    row_r.x + row_r.w - 6,
+                                );
+                                ry += row_h + 2;
+                            }
                         }
                     }
                 }
@@ -4425,10 +6026,90 @@ fn stroke_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, color: [u8; 4]) {
     draw_vline(buf, w, h, r.x + r.w - 1, r.y, r.h, color);
 }
 
-fn stroke_rect_top_sides(buf: &mut [u8], w: usize, h: usize, r: PxRect, color: [u8; 4]) {
-    draw_hline(buf, w, h, r.x + 4, r.y, (r.w - 8).max(0), color);
-    draw_vline(buf, w, h, r.x, r.y + 4, (r.h - 4).max(0), color);
-    draw_vline(buf, w, h, r.x + r.w - 1, r.y + 4, (r.h - 4).max(0), color);
+fn stroke_rounded_rect(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    radius: i32,
+    color: [u8; 4],
+) {
+    let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
+    if rad == 0 {
+        stroke_rect(buf, w, h, r, color);
+        return;
+    }
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+    let outer_r2 = rad * rad;
+    let inner_rad = (rad - 1).max(0);
+    let inner_r2 = inner_rad * inner_rad;
+
+    for py in y0..y1 {
+        let dy_top = (r.y + rad - py).max(0);
+        let dy_bot = (py - (r.y + r.h - 1 - rad)).max(0);
+        let dy = dy_top.max(dy_bot);
+        let on_horiz_edge = py == r.y || py == r.y + r.h - 1;
+        let row = (py as usize) * w * 4;
+        for px in x0..x1 {
+            let dx_left = (r.x + rad - px).max(0);
+            let dx_right = (px - (r.x + r.w - 1 - rad)).max(0);
+            let dx = dx_left.max(dx_right);
+            if dy > 0 && dx > 0 {
+                let d2 = dx * dx + dy * dy;
+                if d2 <= outer_r2 && d2 >= inner_r2 {
+                    blend_pixel(buf, row + (px as usize) * 4, color);
+                }
+            } else if on_horiz_edge || px == r.x || px == r.x + r.w - 1 {
+                blend_pixel(buf, row + (px as usize) * 4, color);
+            }
+        }
+    }
+}
+
+fn stroke_rounded_top_rect(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    radius: i32,
+    color: [u8; 4],
+) {
+    let rad = radius.min(r.w / 2).min(r.h).max(0);
+    if rad == 0 {
+        draw_hline(buf, w, h, r.x, r.y, r.w, color);
+        draw_vline(buf, w, h, r.x, r.y, r.h, color);
+        draw_vline(buf, w, h, r.x + r.w - 1, r.y, r.h, color);
+        return;
+    }
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+    let outer_r2 = rad * rad;
+    let inner_rad = (rad - 1).max(0);
+    let inner_r2 = inner_rad * inner_rad;
+
+    for py in y0..y1 {
+        let dy = (r.y + rad - py).max(0);
+        let on_top = py == r.y;
+        let row = (py as usize) * w * 4;
+        for px in x0..x1 {
+            let dx_left = (r.x + rad - px).max(0);
+            let dx_right = (px - (r.x + r.w - 1 - rad)).max(0);
+            let dx = dx_left.max(dx_right);
+            if dy > 0 && dx > 0 {
+                let d2 = dx * dx + dy * dy;
+                if d2 <= outer_r2 && d2 >= inner_r2 {
+                    blend_pixel(buf, row + (px as usize) * 4, color);
+                }
+            } else if on_top || px == r.x || px == r.x + r.w - 1 {
+                blend_pixel(buf, row + (px as usize) * 4, color);
+            }
+        }
+    }
 }
 
 fn blit_rgba32(
@@ -4758,5 +6439,294 @@ mod tests {
         edge.navigate_active_tab("edge://settings");
         let fb_settings_page = edge.render_rgba32(w, h);
         assert_ne!(fb_light, fb_settings_page);
+    }
+
+    #[test]
+    fn omnibox_typing_autocomplete_and_keyboard_navigation() {
+        let mut edge = EdgeWin11Recomp::new();
+        let w = 1024;
+        let h = 640;
+
+        let fb_idle = edge.render_rgba32(w, h);
+        assert!(edge.handle_command(IDM_FOCUS_OMNIBOX));
+        assert!(edge.omnibox.focused);
+        assert!(edge.omnibox.selected_all);
+
+        // Typing replaces selected_all text and populates matching suggestions.
+        for ch in "git".chars() {
+            assert!(edge.handle_key_char(ch));
+        }
+        assert_eq!(edge.omnibox.text, "git");
+        let suggestions = edge.omnibox_suggestions();
+        assert!(suggestions.iter().any(|s| s.url == "https://github.com"));
+        assert!(suggestions.iter().any(|s| s.kind == SuggestionKind::Search));
+
+        // Dropdown layout and rendering differ from unfocused state.
+        let layout = edge.compute_layout(w, h);
+        assert!(layout.omnibox_dropdown_rect.is_some());
+        assert!(!layout.omnibox_suggestion_rects.is_empty());
+        let fb_focused = edge.render_rgba32(w, h);
+        assert_ne!(fb_idle, fb_focused);
+
+        // Down arrow selects first suggestion, Enter navigates to it.
+        assert!(edge.handle_key_down(VK_DOWN, false, false, false));
+        assert_eq!(edge.omnibox_selected_suggestion, Some(0));
+        assert!(edge.handle_key_down(VK_RETURN, false, false, false));
+        assert_eq!(edge.current_tab().unwrap().url, "https://github.com");
+        assert!(!edge.omnibox.focused);
+
+        // Clicking a suggestion item directly in the dropdown navigates to it.
+        assert!(edge.handle_command(IDM_FOCUS_OMNIBOX));
+        assert!(edge.handle_key_char('m'));
+        assert!(edge.handle_key_char('d'));
+        assert!(edge.handle_key_char('n'));
+        let layout2 = edge.compute_layout(w, h);
+        let (_, sr) = layout2.omnibox_suggestion_rects[0];
+        assert_eq!(
+            edge.hit_test(sr.x + 8, sr.y + 8, w, h),
+            EdgeHitTarget::OmniboxSuggestionItem(0)
+        );
+        assert!(edge.handle_click(sr.x + 8, sr.y + 8, w, h));
+        assert_eq!(
+            edge.current_tab().unwrap().url,
+            "https://developer.mozilla.org"
+        );
+    }
+
+    #[test]
+    fn vertical_tabs_reordering_muted_and_pinned_rendering() {
+        let mut edge = EdgeWin11Recomp::new();
+        let w = 1024;
+        let h = 640;
+
+        edge.new_tab("https://github.com");
+        edge.new_tab("https://www.bing.com");
+        assert_eq!(edge.active_tab, 2);
+
+        // Reorder active tab from index 2 to index 0; active_tab follows it.
+        assert!(edge.move_tab(2, 0));
+        assert_eq!(edge.active_tab, 0);
+        assert_eq!(edge.current_tab().unwrap().url, "https://www.bing.com");
+
+        let fb_horiz = edge.render_rgba32(w, h);
+        assert!(edge.toggle_mute_active_tab());
+        let fb_muted = edge.render_rgba32(w, h);
+        assert_ne!(fb_horiz, fb_muted);
+
+        // Toggle vertical tabs on and verify layout shifts content right.
+        assert!(edge.handle_command(IDM_TOGGLE_VERTICAL_TABS));
+        assert!(edge.settings.vertical_tabs);
+        let vlayout = edge.compute_layout(w, h);
+        assert!(vlayout.vertical_tabs_rect.is_some());
+        assert_eq!(vlayout.content_rect.x, VERTICAL_TABS_WIDTH);
+        assert_eq!(vlayout.tabs.len(), 3);
+
+        // Click tab 1 inside the vertical tab rail.
+        let t1 = vlayout.tabs[1].rect;
+        assert_eq!(
+            edge.hit_test(t1.x + 12, t1.y + 12, w, h),
+            EdgeHitTarget::Tab(1)
+        );
+        assert!(edge.handle_click(t1.x + 12, t1.y + 12, w, h));
+        assert_eq!(edge.active_tab, 1);
+
+        let fb_vert = edge.render_rgba32(w, h);
+        assert_ne!(fb_muted, fb_vert);
+    }
+
+    #[test]
+    fn favorites_folder_filtering_edit_and_ntp_quick_links() {
+        let mut edge = EdgeWin11Recomp::new();
+        let w = 1024;
+        let h = 640;
+
+        // Click first New Tab Page Quick Link tile.
+        let layout_ntp = edge.compute_layout(w, h);
+        assert!(!layout_ntp.ntp_quick_links.is_empty());
+        let (ql_idx, ql_rect) = layout_ntp.ntp_quick_links[0];
+        assert_eq!(
+            edge.hit_test(ql_rect.x + 10, ql_rect.y + 10, w, h),
+            EdgeHitTarget::NewTabQuickLink(ql_idx)
+        );
+        assert!(edge.handle_click(ql_rect.x + 10, ql_rect.y + 10, w, h));
+        assert_eq!(edge.current_tab().unwrap().url, edge.favorites[ql_idx].url);
+
+        // Add a new page and move it to "Other favorites" via the Add Favorite dialog.
+        edge.navigate_active_tab("https://docs.rs");
+        edge.open_add_favorite_flyout();
+        assert!(edge.handle_dialog_control_click(IDC_FAV_FOLDER_COMBO));
+        assert_eq!(edge.add_favorite_folder, "Other favorites");
+        assert!(edge.handle_dialog_control_click(IDOK));
+
+        // Items in "Other favorites" remain in favorites but do not clutter the Favorites bar.
+        let added = edge
+            .favorites
+            .iter()
+            .find(|f| f.url == "https://docs.rs")
+            .unwrap()
+            .clone();
+        assert_eq!(added.folder, "Other favorites");
+        let layout_after = edge.compute_layout(w, h);
+        assert!(layout_after
+            .favorite_items
+            .iter()
+            .all(|(idx, _)| edge.favorites[*idx].folder == "Favorites bar"));
+
+        // Edit and remove by ID.
+        assert!(edge.edit_favorite(added.id, "Docs.rs", "https://docs.rs", "Favorites bar"));
+        assert!(edge.remove_favorite_by_id(added.id));
+        assert!(!edge.favorites.iter().any(|f| f.id == added.id));
+    }
+
+    #[test]
+    fn downloads_and_history_flyout_search_selection_and_cancel_retry() {
+        let mut edge = EdgeWin11Recomp::new();
+
+        // Downloads flyout: cancel, retry, filter, select.
+        edge.open_downloads_flyout();
+        let first_id = edge.downloads[0].id;
+        assert!(edge.cancel_download(first_id));
+        assert_eq!(edge.downloads[0].status, DownloadStatus::Canceled);
+        assert!(edge.retry_download(first_id));
+        assert_eq!(edge.downloads[0].status, DownloadStatus::InProgress);
+
+        // Cycle selection through downloads list.
+        assert_eq!(edge.selected_download_index, 0);
+        assert!(edge.handle_dialog_control_click(IDC_DL_LIST));
+        assert_eq!(edge.selected_download_index, 1);
+
+        // Filter downloads via keyboard input.
+        assert!(edge.handle_key_char('s'));
+        assert!(edge.handle_key_char('d'));
+        assert!(edge.handle_key_char('k'));
+        assert_eq!(edge.filtered_downloads().len(), 1);
+        assert!(edge.handle_dialog_control_click(IDC_DL_SEARCH));
+        assert!(edge.downloads_filter.is_empty());
+
+        // History flyout: filter, select, open selected in new tab, delete entry.
+        edge.open_history_flyout();
+        assert!(edge.handle_dialog_control_click(IDC_HIST_LIST));
+        assert_eq!(edge.selected_history_index, 1);
+        let expected_url = edge.history[1].url.clone();
+        assert!(edge.handle_dialog_control_click(IDC_HIST_OPEN_SELECTED));
+        assert_eq!(edge.current_tab().unwrap().url, expected_url);
+
+        let del_id = edge.history[0].id;
+        assert!(edge.delete_history_entry(del_id));
+        assert!(!edge.history.iter().any(|h| h.id == del_id));
+    }
+
+    #[test]
+    fn settings_dialog_cancel_rollback_and_home_url_commit() {
+        let mut edge = EdgeWin11Recomp::new();
+        assert_eq!(edge.settings.theme, EdgeTheme::Light);
+        assert_eq!(edge.settings.search_engine, SearchEngine::Bing);
+
+        // Make changes and click Cancel -> must roll back.
+        edge.open_settings_dialog();
+        assert!(edge.handle_dialog_control_click(IDC_SET_THEME_COMBO));
+        assert!(edge.handle_dialog_control_click(IDC_SET_SEARCH_COMBO));
+        assert!(edge.handle_dialog_control_click(IDC_SET_VERTICAL_TABS));
+        assert_eq!(edge.settings.theme, EdgeTheme::Dark);
+        assert!(edge.handle_dialog_control_click(IDCANCEL));
+        assert_eq!(edge.settings.theme, EdgeTheme::Light);
+        assert_eq!(edge.settings.search_engine, SearchEngine::Bing);
+        assert!(!edge.settings.vertical_tabs);
+
+        // Reopen, edit home URL and theme, click OK -> must commit.
+        edge.open_settings_dialog();
+        assert!(edge.handle_dialog_control_click(IDC_SET_THEME_COMBO));
+        if let Some(ActiveFlyout::SettingsDialog(tree)) = edge.active_flyout.as_mut() {
+            tree.set_dlg_item_text(IDC_SET_HOME_EDIT, "https://learn.microsoft.com");
+        }
+        assert!(edge.handle_dialog_control_click(IDOK));
+        assert_eq!(edge.settings.theme, EdgeTheme::Dark);
+        assert_eq!(edge.settings.home_url, "https://learn.microsoft.com");
+    }
+
+    #[test]
+    fn inprivate_badge_strict_tracking_and_session_isolation() {
+        let mut edge = EdgeWin11Recomp::new();
+        let w = 1024;
+        let h = 640;
+
+        assert_eq!(
+            edge.effective_tracking_prevention(),
+            TrackingPrevention::Balanced
+        );
+        assert!(edge.compute_layout(w, h).inprivate_badge_rect.is_none());
+
+        assert!(edge.handle_command(IDM_NEW_INPRIVATE));
+        assert!(edge.in_private);
+        assert_eq!(
+            edge.effective_tracking_prevention(),
+            TrackingPrevention::Strict
+        );
+        assert!(edge.compute_layout(w, h).inprivate_badge_rect.is_some());
+
+        // Closed tabs accumulated in InPrivate are purged when leaving InPrivate.
+        edge.new_tab("https://private.test");
+        assert!(edge.close_tab(1));
+        assert!(!edge.closed_tabs.is_empty());
+        assert!(edge.handle_command(IDM_NEW_INPRIVATE));
+        assert!(!edge.in_private);
+        assert!(edge.closed_tabs.is_empty());
+    }
+
+    #[test]
+    fn find_bar_devtools_tabs_and_window_minimize_controls() {
+        let mut edge = EdgeWin11Recomp::new();
+        let w = 1024;
+        let h = 640;
+        let fb_base = edge.render_rgba32(w, h);
+
+        // Find-in-page bar: Ctrl+F, type query, click close button.
+        assert!(edge.handle_key_down(b'F' as u16, true, false, false));
+        assert!(edge.find_bar_open);
+        assert!(edge.handle_key_char('e'));
+        assert!(edge.handle_key_char('d'));
+        assert_eq!(edge.find_query, "ed");
+        let fb_find = edge.render_rgba32(w, h);
+        assert_ne!(fb_base, fb_find);
+
+        let fbc = edge.compute_layout(w, h).find_bar_close_rect.unwrap();
+        assert_eq!(
+            edge.hit_test(fbc.x + 5, fbc.y + 5, w, h),
+            EdgeHitTarget::FindBarClose
+        );
+        assert!(edge.handle_click(fbc.x + 5, fbc.y + 5, w, h));
+        assert!(!edge.find_bar_open);
+
+        // DevTools panel: F12, switch to Console and Network tabs.
+        assert!(edge.handle_key_down(VK_F12, false, false, false));
+        assert!(edge.devtools_open);
+        let dlayout = edge.compute_layout(w, h);
+        assert!(dlayout.devtools_rect.is_some());
+        let (_, console_rect) = dlayout
+            .devtools_tab_rects
+            .iter()
+            .copied()
+            .find(|(dt, _)| *dt == DevToolsTab::Console)
+            .unwrap();
+        assert!(edge.handle_click(console_rect.x + 10, console_rect.y + 8, w, h));
+        assert_eq!(edge.active_devtools_tab, DevToolsTab::Console);
+        let fb_devtools = edge.render_rgba32(w, h);
+        assert_ne!(fb_base, fb_devtools);
+
+        // Minimize button toggles minimized state, reload increments reload_count.
+        let min_r = dlayout.caption_min;
+        assert!(edge.handle_click(min_r.x + 10, min_r.y + 10, w, h));
+        assert!(edge.minimized);
+        edge.restore_window();
+        assert!(!edge.minimized);
+
+        assert!(edge.handle_command(IDM_NAV_RELOAD));
+        assert_eq!(edge.reload_count, 1);
+
+        // Clear Browsing Data tracks cookie and cache clears.
+        edge.open_clear_data_dialog();
+        assert!(edge.handle_dialog_control_click(IDOK));
+        assert_eq!(edge.cookies_cleared_count, 1);
+        assert_eq!(edge.cache_cleared_count, 1);
     }
 }

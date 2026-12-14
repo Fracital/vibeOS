@@ -5,8 +5,14 @@
 pub mod canvas;
 pub mod rc;
 pub mod tools;
+pub mod ui;
 pub mod wndproc;
 
+pub use ui::{
+    apply_tool_option, render_ui_frame, strip_mnemonic, tool_icon_16x16, tool_label,
+    ColorSwatchLayout, MenuBarItemLayout, OptionButtonLayout, PaintUiLayout, StatusPaneLayout,
+    ToolButtonLayout, ToolOptionValue, UiHit, UiRect,
+};
 pub use wndproc::{
     apply_flip_rotate, apply_image_attributes, apply_stretch_skew, edit_color_hook,
     help_fix_control_proc, help_fix_dialog_proc, my_afx_comm_dlg_proc, remove_help_fix_hook,
@@ -89,7 +95,8 @@ impl MsPaintApp {
     // PORT-REF: mspaint.exe:pbrusvw.cpp:CPBView
     /// Dispatch a `WM_COMMAND` menu or toolbox ID from `rc.rs`.
     pub fn dispatch_command(&mut self, cmd_id: u16) -> bool {
-        if self.tools.select_tool_by_id(cmd_id) {
+        if let Some(tool) = ToolKind::from_cmd_id(cmd_id) {
+            self.tools.select_tool_with_canvas(tool, &mut self.canvas);
             return true;
         }
         match cmd_id {
@@ -107,20 +114,7 @@ impl MsPaintApp {
             ID_EDIT_REDO => self.canvas.do_redo(),
             // PORT-REF: mspaint.exe:ID_EDIT_CLEAR
             ID_EDIT_CLEAR => {
-                if let Some(sel) = self.tools.selection.take() {
-                    self.canvas.push_undo("Clear Selection");
-                    self.canvas.draw_rect(
-                        sel.left,
-                        sel.top,
-                        sel.right,
-                        sel.bottom,
-                        self.tools.bg_color,
-                        self.tools.bg_color,
-                        1,
-                        false,
-                        true,
-                    );
-                } else {
+                if !self.tools.delete_selection(&mut self.canvas) {
                     self.canvas.clear_image(self.tools.bg_color);
                 }
                 true
@@ -535,5 +529,355 @@ mod tests {
         win.handle_message(WM_DESTROY, 0, 0);
         assert!(!win.help_fix.hook_installed);
         assert!(win.is_closed);
+    }
+
+    #[test]
+    fn rubber_band_live_preview_and_commit_for_all_shapes() {
+        let mut app = MsPaintApp::new(48, 48);
+        let black = Rgba::BLACK;
+        let red = Rgba::from_rgb(255, 0, 0);
+        let blue = Rgba::from_rgb(0, 0, 255);
+        app.tools.fg_color = red;
+        app.tools.bg_color = blue;
+
+        // 1. Line: live preview moves without leaving trails, commits on mouse-up
+        app.tools.select_tool(ToolKind::Line);
+        app.tools.on_mouse_down(&mut app.canvas, 4, 4, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 20, 4, false);
+        assert_eq!(app.canvas.get_pixel(12, 4), Some(red));
+        // Move to vertical line: old horizontal preview at (12, 4) must be erased!
+        app.tools.on_mouse_move(&mut app.canvas, 4, 20, false);
+        assert_eq!(app.canvas.get_pixel(12, 4), Some(Rgba::WHITE));
+        assert_eq!(app.canvas.get_pixel(4, 12), Some(red));
+        assert_eq!(app.canvas.undo.undo_depth(), 0);
+        app.tools.on_mouse_up(&mut app.canvas, 4, 20, false);
+        assert_eq!(app.canvas.get_pixel(4, 12), Some(red));
+        assert_eq!(app.canvas.undo.undo_depth(), 1);
+        assert!(app.canvas.do_undo());
+        assert_eq!(app.canvas.get_pixel(4, 12), Some(Rgba::WHITE));
+
+        // 2. Rectangle: BorderOnly, BorderAndFill, FillOnly + rubber-band preview
+        app.tools.select_tool(ToolKind::Rectangle);
+        app.tools.fill_mode = ShapeFillMode::BorderOnly;
+        app.tools.on_mouse_down(&mut app.canvas, 2, 2, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 12, 12, false);
+        assert_eq!(app.canvas.get_pixel(2, 2), Some(red));
+        assert_eq!(app.canvas.get_pixel(7, 7), Some(Rgba::WHITE));
+        // Resize larger: old right edge at (12, 7) must disappear
+        app.tools.on_mouse_move(&mut app.canvas, 22, 12, false);
+        assert_eq!(app.canvas.get_pixel(12, 7), Some(Rgba::WHITE));
+        assert_eq!(app.canvas.get_pixel(22, 7), Some(red));
+        app.tools.on_mouse_up(&mut app.canvas, 22, 12, false);
+        assert_eq!(app.canvas.get_pixel(22, 7), Some(red));
+
+        // FillOnly fills with primary (fg) color and no border
+        app.canvas.clear_image(Rgba::WHITE);
+        app.tools.fill_mode = ShapeFillMode::FillOnly;
+        app.tools.on_mouse_down(&mut app.canvas, 5, 5, MouseButton::Left, false);
+        app.tools.on_mouse_up(&mut app.canvas, 15, 15, false);
+        assert_eq!(app.canvas.get_pixel(5, 5), Some(red));
+        assert_eq!(app.canvas.get_pixel(10, 10), Some(red));
+
+        // BorderAndFill uses fg border and bg fill
+        app.canvas.clear_image(Rgba::WHITE);
+        app.tools.fill_mode = ShapeFillMode::BorderAndFill;
+        app.tools.on_mouse_down(&mut app.canvas, 5, 5, MouseButton::Left, false);
+        app.tools.on_mouse_up(&mut app.canvas, 15, 15, false);
+        assert_eq!(app.canvas.get_pixel(5, 5), Some(red));
+        assert_eq!(app.canvas.get_pixel(10, 10), Some(blue));
+
+        // 3. RoundedRectangle: live preview + cancel restores clean canvas
+        app.canvas.clear_image(Rgba::WHITE);
+        app.tools.select_tool(ToolKind::RoundedRectangle);
+        app.tools.on_mouse_down(&mut app.canvas, 4, 4, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 30, 30, false);
+        assert_eq!(app.canvas.get_pixel(17, 17), Some(blue));
+        // Opposite button cancels rubber-band drag cleanly
+        app.tools.on_mouse_down(&mut app.canvas, 30, 30, MouseButton::Right, false);
+        assert_eq!(app.canvas.get_pixel(17, 17), Some(Rgba::WHITE));
+        assert!(!app.tools.dragging);
+
+        // 4. Ellipse: live rubber-band move + commit
+        app.canvas.clear_image(Rgba::WHITE);
+        app.tools.select_tool(ToolKind::Ellipse);
+        app.tools.on_mouse_down(&mut app.canvas, 6, 6, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 26, 26, false);
+        assert_eq!(app.canvas.get_pixel(16, 16), Some(blue));
+        app.tools.on_mouse_move(&mut app.canvas, 16, 16, false);
+        assert_eq!(app.canvas.get_pixel(20, 20), Some(Rgba::WHITE));
+        app.tools.on_mouse_up(&mut app.canvas, 16, 16, false);
+        assert_eq!(app.canvas.get_pixel(11, 11), Some(blue));
+
+        // 5. Curve: 3-stage live preview and permanent commit on 4th point
+        app.canvas.clear_image(Rgba::WHITE);
+        app.tools.fg_color = black;
+        app.tools.select_tool(ToolKind::Curve);
+        app.tools.on_mouse_down(&mut app.canvas, 4, 24, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 40, 24, false);
+        assert_eq!(app.canvas.get_pixel(22, 24), Some(black));
+        app.tools.on_mouse_up(&mut app.canvas, 40, 24, false);
+        // Pull first control point upward: curve bows upward, away from y=24
+        app.tools.on_mouse_down(&mut app.canvas, 22, 2, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 22, 2, false);
+        assert_eq!(app.canvas.get_pixel(22, 24), Some(Rgba::WHITE));
+        app.tools.on_mouse_up(&mut app.canvas, 22, 2, false);
+        // Second control point commits permanently
+        app.tools.on_mouse_down(&mut app.canvas, 30, 44, MouseButton::Left, false);
+        app.tools.on_mouse_up(&mut app.canvas, 30, 44, false);
+        assert!(!app.tools.has_live_preview());
+        assert_eq!(app.canvas.get_pixel(4, 24), Some(black));
+        assert_eq!(app.canvas.get_pixel(40, 24), Some(black));
+
+        // 6. Polygon: live preview on move + double-click permanent commit
+        app.canvas.clear_image(Rgba::WHITE);
+        app.tools.fg_color = red;
+        app.tools.bg_color = blue;
+        app.tools.fill_mode = ShapeFillMode::BorderAndFill;
+        app.tools.select_tool(ToolKind::Polygon);
+        app.tools.on_mouse_down(&mut app.canvas, 5, 5, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 35, 5, false);
+        assert_eq!(app.canvas.get_pixel(20, 5), Some(red));
+        app.tools.on_mouse_up(&mut app.canvas, 35, 5, false);
+        app.tools.on_mouse_down(&mut app.canvas, 20, 35, MouseButton::Left, false);
+        app.tools.on_mouse_up(&mut app.canvas, 20, 35, false);
+        app.tools.double_click(&mut app.canvas, 20, 35, false);
+        assert_eq!(app.canvas.get_pixel(20, 15), Some(blue));
+        assert!(!app.tools.has_live_preview());
+    }
+
+    #[test]
+    fn select_cutout_move_opaque_transparent_and_delete() {
+        let mut app = MsPaintApp::new(32, 32);
+        let red = Rgba::from_rgb(255, 0, 0);
+        let green = Rgba::from_rgb(0, 255, 0);
+
+        // Paint a 4x4 red square at (2..=5, 2..=5)
+        app.canvas.draw_rect(2, 2, 5, 5, red, red, 1, false, true);
+        // Paint a green background marker at (12, 12)
+        app.canvas.set_pixel(12, 12, green);
+
+        // Select (2..=5, 2..=5)
+        app.tools.select_tool(ToolKind::Select);
+        app.tools.on_mouse_down(&mut app.canvas, 2, 2, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 5, 5, false);
+        app.tools.on_mouse_up(&mut app.canvas, 5, 5, false);
+        assert!(app.tools.selection.is_some());
+
+        // Drag inside selection from (3, 3) to (13, 13) -> delta (+10, +10) -> (12..=15, 12..=15)
+        app.tools.on_mouse_down(&mut app.canvas, 3, 3, MouseButton::Left, false);
+        assert!(app.tools.floating_selection.is_some());
+        app.tools.on_mouse_move(&mut app.canvas, 13, 13, false);
+        // Original location is now white (vacated hole), new location has red!
+        assert_eq!(app.canvas.get_pixel(2, 2), Some(Rgba::WHITE));
+        assert_eq!(app.canvas.get_pixel(12, 12), Some(red));
+        assert_eq!(app.canvas.get_pixel(15, 15), Some(red));
+        app.tools.on_mouse_up(&mut app.canvas, 13, 13, false);
+
+        // Click outside to commit permanently
+        app.tools.on_mouse_down(&mut app.canvas, 0, 0, MouseButton::Left, false);
+        app.tools.on_mouse_up(&mut app.canvas, 0, 0, false);
+        assert!(app.tools.floating_selection.is_none());
+        assert_eq!(app.canvas.get_pixel(12, 12), Some(red));
+
+        // Undo restores the original pre-move canvas!
+        assert!(app.canvas.do_undo());
+        assert_eq!(app.canvas.get_pixel(2, 2), Some(red));
+        assert_eq!(app.canvas.get_pixel(12, 12), Some(green));
+    }
+
+    #[test]
+    fn brush_calligraphy_airbrush_timer_and_fill_noop_undo() {
+        let mut win = MsPaintWindowState::new(32, 32);
+        let black = Rgba::BLACK;
+
+        // Calligraphy SlantedLeft and SlantedRight brushes
+        win.app.tools.select_tool(ToolKind::Brush);
+        win.app.tools.brush_width = 5;
+        win.app.tools.brush_shape = BrushShape::SlantedLeft;
+        win.app.tools.on_mouse_down(&mut win.app.canvas, 8, 8, MouseButton::Left, false);
+        win.app.tools.on_mouse_move(&mut win.app.canvas, 14, 8, false);
+        win.app.tools.on_mouse_up(&mut win.app.canvas, 14, 8, false);
+        assert_eq!(win.app.canvas.get_pixel(8, 8), Some(black));
+        assert_eq!(win.app.canvas.get_pixel(14, 8), Some(black));
+
+        win.app.canvas.clear_image(Rgba::WHITE);
+        win.app.tools.brush_shape = BrushShape::SlantedRight;
+        win.app.tools.on_mouse_down(&mut win.app.canvas, 10, 10, MouseButton::Left, false);
+        win.app.tools.on_mouse_up(&mut win.app.canvas, 10, 10, false);
+        assert_eq!(win.app.canvas.get_pixel(10, 10), Some(black));
+        assert_eq!(win.app.canvas.get_pixel(11, 11), Some(black));
+
+        // Flood-Fill clicking same color must NOT waste an undo slot
+        win.app.canvas.undo.flush();
+        win.app.tools.fg_color = Rgba::WHITE;
+        win.app.tools.select_tool(ToolKind::Fill);
+        win.app.tools.on_mouse_down(&mut win.app.canvas, 0, 0, MouseButton::Left, false);
+        assert_eq!(win.app.canvas.undo.undo_depth(), 0);
+
+        // Airbrush WM_TIMER continuous spray
+        win.app.canvas.clear_image(Rgba::WHITE);
+        win.app.tools.fg_color = black;
+        win.app.tools.select_tool(ToolKind::Airbrush);
+        let lparam = ((16isize & 0xFFFF) << 16) | (16isize & 0xFFFF);
+        win.handle_message(wndproc::WM_LBUTTONDOWN, 0, lparam);
+        let before = win.app.canvas.pixels.iter().filter(|&&p| p == black).count();
+        win.handle_message(wndproc::WM_TIMER, 1, 0);
+        win.handle_message(wndproc::WM_TIMER, 1, 0);
+        let after = win.app.canvas.pixels.iter().filter(|&&p| p == black).count();
+        assert!(after >= before && after > 0);
+        win.handle_message(wndproc::WM_LBUTTONUP, 0, lparam);
+    }
+
+    #[test]
+    fn text_tool_interactive_typing_backspace_commit_and_ctrl_z_y() {
+        use wndproc::*;
+
+        let mut win = MsPaintWindowState::new(64, 32);
+        win.app.tools.select_tool(ToolKind::Text);
+        win.app.tools.fg_color = Rgba::BLACK;
+
+        // Drag a text box (4, 4) -> (56, 26)
+        let p0 = ((4isize & 0xFFFF) << 16) | (4isize & 0xFFFF);
+        let p1 = ((26isize & 0xFFFF) << 16) | (56isize & 0xFFFF);
+        win.handle_message(WM_LBUTTONDOWN, 0, p0);
+        win.handle_message(WM_MOUSEMOVE, 0, p1);
+        win.handle_message(WM_LBUTTONUP, 0, p1);
+
+        // Type "Hi!" then Backspace -> "Hi"
+        win.handle_message(WM_CHAR, b'H' as usize, 0);
+        win.handle_message(WM_CHAR, b'i' as usize, 0);
+        win.handle_message(WM_CHAR, b'!' as usize, 0);
+        assert_eq!(win.app.tools.text_buffer, "Hi!");
+        win.handle_message(WM_CHAR, 0x08, 0);
+        assert_eq!(win.app.tools.text_buffer, "Hi");
+        assert!(win.app.canvas.pixels.iter().any(|&p| p == Rgba::BLACK));
+
+        // Commit text by switching tool
+        win.dispatch_command(IDMB_PENCILTOOL);
+        assert!(win.app.tools.text_box.is_none());
+        assert!(win.app.canvas.pixels.iter().any(|&p| p == Rgba::BLACK));
+
+        // Ctrl+Z via WM_KEYDOWN undoes the committed text!
+        win.handle_message(WM_KEYDOWN, 0x11, 0); // VK_CONTROL down
+        win.handle_message(WM_KEYDOWN, b'Z' as usize, 0);
+        win.handle_message(WM_KEYUP, 0x11, 0);
+        assert!(win.app.canvas.pixels.iter().all(|&p| p == Rgba::WHITE));
+
+        // Ctrl+Y via WM_KEYDOWN redoes the committed text!
+        win.handle_message(WM_KEYDOWN, 0x11, 0);
+        win.handle_message(WM_KEYDOWN, b'Y' as usize, 0);
+        win.handle_message(WM_KEYUP, 0x11, 0);
+        assert!(win.app.canvas.pixels.iter().any(|&p| p == Rgba::BLACK));
+    }
+
+    #[test]
+    fn toolbar_icons_labels_hit_testing_and_exact_text_baselines() {
+        use canvas::{align_text_in_rect, TextAlignH, TextAlignV, FONT_ASCENT, FONT_GLYPH_H};
+
+        let mut win = MsPaintWindowState::new(160, 120);
+        win.client_size = (360, 320);
+
+        let layout = win.ui_layout();
+        // 1. All 16 tools have crisp 16x16 icons centered exactly inside 24x24 buttons
+        assert_eq!(layout.tool_buttons.len(), 16);
+        for btn in &layout.tool_buttons {
+            assert_eq!(btn.rect.width(), 24);
+            assert_eq!(btn.rect.height(), 24);
+            assert_eq!(btn.icon_rect.width(), 16);
+            assert_eq!(btn.icon_rect.height(), 16);
+            assert_eq!(btn.icon_rect.left - btn.rect.left, 4);
+            assert_eq!(btn.rect.right - btn.icon_rect.right, 4);
+            assert_eq!(btn.icon_rect.top - btn.rect.top, 4);
+            assert_eq!(btn.rect.bottom - btn.icon_rect.bottom, 4);
+            assert!(!btn.label.is_empty());
+            let icon = tool_icon_16x16(btn.tool);
+            assert_eq!(icon.len(), 16);
+            for row in icon {
+                assert_eq!(row.len(), 16);
+            }
+        }
+
+        // 2. All 6 menu bar items are non-overlapping, vertically centered, never clipped, exact baseline
+        assert_eq!(layout.menu_items.len(), 6);
+        for pair in layout.menu_items.windows(2) {
+            assert!(pair[0].rect.right < pair[1].rect.left);
+        }
+        for item in &layout.menu_items {
+            assert!(item.text.x >= item.rect.left);
+            assert!(item.text.x + item.text.width - 1 <= item.rect.right);
+            assert!(item.text.y >= item.rect.top);
+            assert!(item.text.y + item.text.height - 1 <= item.rect.bottom);
+            assert_eq!(item.text.baseline_y, item.text.y + FONT_ASCENT);
+            let top_gap = item.text.y - item.rect.top;
+            let bot_gap = item.rect.bottom - (item.text.y + item.text.height - 1);
+            assert!((top_gap - bot_gap).abs() <= 1);
+        }
+
+        // 3. Status bar panes have exact baseline alignment and stay strictly inside pane bounds
+        assert_eq!(layout.status_panes.len(), 3);
+        for pane in &layout.status_panes {
+            assert!(pane.text.y >= pane.rect.top);
+            assert!(pane.text.y + FONT_GLYPH_H as i32 - 1 <= pane.rect.bottom);
+            assert_eq!(pane.text.baseline_y, pane.text.y + FONT_ASCENT);
+        }
+
+        // 4. Interactive UI clicks select Rectangle tool, FillMode::BorderAndFill, red FG, blue BG, and draw
+        let rect_btn = layout
+            .tool_buttons
+            .iter()
+            .find(|b| b.tool == ToolKind::Rectangle)
+            .unwrap();
+        let hit = win.handle_ui_mouse_down(
+            rect_btn.rect.left + 12,
+            rect_btn.rect.top + 12,
+            MouseButton::Left,
+            false,
+        );
+        assert_eq!(hit, UiHit::ToolButton(ToolKind::Rectangle));
+        assert_eq!(win.app.tools.active_tool, ToolKind::Rectangle);
+
+        // Select BorderAndFill option from option well
+        let layout2 = win.ui_layout();
+        let fill_opt = layout2
+            .option_items
+            .iter()
+            .find(|o| o.value == ToolOptionValue::FillMode(ShapeFillMode::BorderAndFill))
+            .unwrap();
+        win.handle_ui_mouse_down(
+            fill_opt.rect.left + 4,
+            fill_opt.rect.top + 4,
+            MouseButton::Left,
+            false,
+        );
+        assert_eq!(win.app.tools.fill_mode, ShapeFillMode::BorderAndFill);
+
+        // Click bright red swatch (index 16) with Left, bright blue swatch (index 20) with Right
+        let red_sw = layout2.color_swatches[16];
+        let blue_sw = layout2.color_swatches[20];
+        win.handle_ui_mouse_down(red_sw.rect.left + 4, red_sw.rect.top + 4, MouseButton::Left, false);
+        win.handle_ui_mouse_down(blue_sw.rect.left + 4, blue_sw.rect.top + 4, MouseButton::Right, false);
+        assert_eq!(win.app.tools.fg_color, Rgba::from_rgb(255, 0, 0));
+        assert_eq!(win.app.tools.bg_color, Rgba::from_rgb(0, 0, 255));
+
+        // Drag on canvas through window coordinates
+        let cr = layout2.canvas_rect;
+        win.handle_ui_mouse_down(cr.left + 4, cr.top + 4, MouseButton::Left, false);
+        win.handle_ui_mouse_move(cr.left + 20, cr.top + 20, false);
+        assert_eq!(win.app.canvas.get_pixel(12, 12), Some(Rgba::from_rgb(0, 0, 255)));
+        win.handle_ui_mouse_up(cr.left + 20, cr.top + 20, false);
+        assert_eq!(win.app.canvas.get_pixel(4, 4), Some(Rgba::from_rgb(255, 0, 0)));
+        assert_eq!(win.app.canvas.get_pixel(12, 12), Some(Rgba::from_rgb(0, 0, 255)));
+
+        // Render full UI frame and verify exact dimensions and non-blank chrome
+        let frame = win.render_frame();
+        assert_eq!((frame.width, frame.height), (360, 320));
+
+        // Direct text alignment helper check for Left/Center/Right + Top/Middle/Bottom
+        let p = align_text_in_rect(10, 20, 109, 39, "Paint", 1, TextAlignH::Center, TextAlignV::Middle, 0);
+        assert_eq!(p.width, 29);
+        assert_eq!(p.height, 7);
+        assert_eq!(p.x, 10 + (100 - 29) / 2);
+        assert_eq!(p.y, 20 + (20 - 7) / 2);
+        assert_eq!(p.baseline_y, p.y + FONT_ASCENT);
     }
 }

@@ -14,13 +14,14 @@
 pub mod engine;
 pub mod rc;
 pub mod stat_and_math;
+pub mod ui;
 pub mod wndproc;
 
 pub use engine::{AngleMode, CalcEngine, CalcInputObj, CalcNum, CalcView, NumFmt, WordWidth};
 pub use rc::{
     ControlKind, ControlTemplate, DialogTemplate, MenuItem, MenuPopup, MenuResource,
-    DIALOG_SCIENTIFIC, DIALOG_STANDARD, ERROR_STRINGS, MENU_SCIENTIFIC_DEC, MENU_SCIENTIFIC_HEX,
-    MENU_STANDARD,
+    DIALOG_PROGRAMMER, DIALOG_SCIENTIFIC, DIALOG_STANDARD, ERROR_STRINGS, MENU_PROGRAMMER,
+    MENU_SCIENTIFIC_DEC, MENU_SCIENTIFIC_HEX, MENU_STANDARD,
 };
 pub use stat_and_math::{
     add_subtract_date, base_or_precision_changed, convert_data, convert_length, convert_mass,
@@ -29,6 +30,10 @@ pub use stat_and_math::{
     switch_modes, time_calc, time_out_dlg_proc, time_out_message_box, watch_dog_thread_step,
     CalcHistory, CalcModeUi, CalendarDate, DataUnit, DateDiffResult, HistoryEntry, LengthUnit,
     MassUnit, StatBoxState, TemperatureUnit, WatchDogState,
+};
+pub use ui::{
+    compute_text_placement, native_pixel_size, render_calc_rgba32, text_height_px, BitCell,
+    CalcLayout, CalcRect, LaidOutControl, TextAlign, TextPlacement,
 };
 pub use wndproc::{AccelInput, CalcWindow, CustomDrawRequest, CustomDrawResult};
 
@@ -498,5 +503,342 @@ mod tests {
         assert!((convert_temperature(100.0, TemperatureUnit::Celsius, TemperatureUnit::Fahrenheit) - 212.0).abs() < 1e-9);
         assert!((convert_temperature(0.0, TemperatureUnit::Celsius, TemperatureUnit::Kelvin) - 273.15).abs() < 1e-9);
         assert!((convert_data(1.0, DataUnit::Kibibytes, DataUnit::Bytes) - 1024.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn button_hit_testing_and_mouse_interaction_across_all_modes() {
+        use super::ui::CalcLayout;
+
+        // 1. Standard mode: click 1, 2, +, 3, 4, = via actual pixel centers.
+        let mut win = CalcWindow::with_view(CalcView::Standard);
+        let click_at_id = |w: &mut CalcWindow, id: u16| {
+            let layout = w.layout();
+            let ctrl = layout.control_by_id(id).expect("control must be visible");
+            let (cx, cy) = ctrl.rect.center();
+            assert_eq!(w.hit_test(cx, cy), Some(id));
+            let lparam = ((cy as u16 as isize) << 16) | (cx as u16 as isize);
+            w.wnd_proc(WM_LBUTTONDOWN, 0, lparam);
+            assert_eq!(w.pressed_control, Some(id));
+            w.wnd_proc(WM_LBUTTONUP, 0, lparam);
+            assert_eq!(w.pressed_control, None);
+        };
+        for &id in &[IDC_1, IDC_2, IDC_ADD, IDC_3, IDC_4, IDC_EQU] {
+            click_at_id(&mut win, id);
+        }
+        assert_eq!(win.engine.display_trimmed(), "46.");
+
+        // Press on '5' then release outside on '9' must cancel click.
+        let layout = win.layout();
+        let (x5, y5) = layout.control_by_id(IDC_5).unwrap().rect.center();
+        let (x9, y9) = layout.control_by_id(IDC_9).unwrap().rect.center();
+        assert_eq!(win.mouse_down(x5, y5), Some(IDC_5));
+        assert_eq!(win.mouse_up(x9, y9), None);
+        assert_eq!(win.engine.display_trimmed(), "46.");
+
+        // Non-interactive display control must not hit-test as a button.
+        let (dx, dy) = layout.control_by_id(IDC_DISPLAY).unwrap().rect.center();
+        assert_eq!(win.hit_test(dx, dy), None);
+
+        // 2. Scientific mode: overlapping Deg/Rad/Grad vs Qword/Dword/Word/Byte respect radix,
+        // and disabled Hex digits A..F do not hit-test in Dec mode.
+        let mut sci = CalcWindow::with_view(CalcView::Scientific);
+        let sci_dec_layout = sci.layout();
+        let (rx, ry) = sci_dec_layout.control_by_id(IDC_RAD).unwrap().rect.center();
+        assert_eq!(sci.hit_test(rx, ry), Some(IDC_RAD));
+        assert!(sci_dec_layout.control_by_id(IDC_DWORD).is_none());
+        let (ax, ay) = sci_dec_layout.control_by_id(IDC_A).unwrap().rect.center();
+        assert_eq!(sci.hit_test(ax, ay), None);
+
+        // Switch to Hex by clicking the Hex radio button inside its GroupBox.
+        let (hx, hy) = sci_dec_layout.control_by_id(IDC_HEX).unwrap().rect.center();
+        assert_eq!(sci.mouse_down(hx, hy), Some(IDC_HEX));
+        assert_eq!(sci.mouse_up(hx, hy), Some(IDC_HEX));
+        assert_eq!(sci.engine.n_radix, 16);
+
+        let sci_hex_layout = CalcLayout::compute(&sci, sci.viewport_width, sci.viewport_height);
+        assert!(sci_hex_layout.control_by_id(IDC_RAD).is_none());
+        let (bx, by) = sci_hex_layout.control_by_id(IDC_BYTE).unwrap().rect.center();
+        assert_eq!(sci.hit_test(bx, by), Some(IDC_BYTE));
+        assert_eq!(sci.hit_test(ax, ay), Some(IDC_A));
+    }
+
+    #[test]
+    fn centered_button_label_alignment_never_clipped_or_off_center() {
+        let views = [
+            (CalcView::Standard, IDM_DEC),
+            (CalcView::Scientific, IDM_DEC),
+            (CalcView::Scientific, IDM_HEX),
+            (CalcView::Programmer, IDM_HEX),
+        ];
+
+        for &(view, radix_cmd) in &views {
+            let mut win = CalcWindow::with_view(view);
+            if view != CalcView::Standard {
+                win.click(radix_cmd);
+            }
+            let layout = win.layout();
+            let mut button_count = 0usize;
+
+            for ctrl in &layout.controls {
+                if !ctrl.visible || ctrl.kind != ControlKind::Button {
+                    continue;
+                }
+                button_count += 1;
+                let tp = ctrl
+                    .text_placement
+                    .expect("visible button must have text placement");
+                assert!(
+                    !tp.is_clipped(),
+                    "button '{}' (id={}) in {:?} clipped: {:?}",
+                    ctrl.label,
+                    ctrl.id,
+                    view,
+                    tp
+                );
+                assert!(
+                    tp.horizontal_center_error_px() <= 1,
+                    "button '{}' (id={}) in {:?} off-center horizontally: err={} tp={:?}",
+                    ctrl.label,
+                    ctrl.id,
+                    view,
+                    tp.horizontal_center_error_px(),
+                    tp
+                );
+                assert!(
+                    tp.vertical_center_error_px() <= 1,
+                    "button '{}' (id={}) in {:?} off-center vertically: err={} tp={:?}",
+                    ctrl.label,
+                    ctrl.id,
+                    view,
+                    tp.vertical_center_error_px(),
+                    tp
+                );
+            }
+            assert!(button_count >= 27);
+
+            // Verify actual rendered RGBA32 ink bounding box for every button is inside its inner box.
+            let w = layout.viewport_w as usize;
+            let h = layout.viewport_h as usize;
+            let mut fb = vec![0u8; w * h * 4];
+            win.render_rgba32(&mut fb, w, h);
+
+            let face = [212u8, 208, 200, 255];
+            for ctrl in &layout.controls {
+                if !ctrl.visible || ctrl.kind != ControlKind::Button || !ctrl.enabled {
+                    continue;
+                }
+                let inner = ctrl.rect.inset(2, 2);
+                let mut min_x = i32::MAX;
+                let mut max_x = i32::MIN;
+                let mut min_y = i32::MAX;
+                let mut max_y = i32::MIN;
+                for py in inner.y..inner.bottom() {
+                    for px in inner.x..inner.right() {
+                        let idx = (py as usize * w + px as usize) * 4;
+                        let px_rgba = [fb[idx], fb[idx + 1], fb[idx + 2], fb[idx + 3]];
+                        if px_rgba != face {
+                            min_x = min_x.min(px);
+                            max_x = max_x.max(px);
+                            min_y = min_y.min(py);
+                            max_y = max_y.max(py);
+                        }
+                    }
+                }
+                assert!(
+                    min_x <= max_x && min_y <= max_y,
+                    "button '{}' rendered no ink pixels",
+                    ctrl.label
+                );
+                assert!(
+                    min_x >= inner.x && max_x < inner.right() && min_y >= inner.y && max_y < inner.bottom(),
+                    "rendered ink for '{}' clipped outside inner box: ink=({}..{}, {}..{}) box=({}..{}, {}..{})",
+                    ctrl.label,
+                    min_x,
+                    max_x,
+                    min_y,
+                    max_y,
+                    inner.x,
+                    inner.right(),
+                    inner.y,
+                    inner.bottom()
+                );
+                let ink_cx_2x = min_x + max_x + 1;
+                let box_cx_2x = inner.x + inner.right();
+                let ink_cy_2x = min_y + max_y + 1;
+                let box_cy_2x = inner.y + inner.bottom();
+                assert!(
+                    (ink_cx_2x - box_cx_2x).abs() <= 4,
+                    "rendered ink for '{}' off-center X: ink=({}..{}) box=({}..{})",
+                    ctrl.label,
+                    min_x,
+                    max_x,
+                    inner.x,
+                    inner.right()
+                );
+                // Baseline-only punctuation ('.') intentionally sits on the text baseline
+                // within its vertically centered glyph cell.
+                if ctrl.label != "." {
+                    assert!(
+                        (ink_cy_2x - box_cy_2x).abs() <= 4,
+                        "rendered ink for '{}' off-center Y: ink=({}..{}) box=({}..{})",
+                        ctrl.label,
+                        min_y,
+                        max_y,
+                        inner.y,
+                        inner.bottom()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keyboard_input_digits_operators_enter_esc_backspace_and_numpad() {
+        let mut win = CalcWindow::with_view(CalcView::Standard);
+
+        // Top-row virtual keys: 1 2 3 Backspace + 4 5 Enter -> 12 + 45 = 57
+        assert!(win.key_down(b'1' as u16, false, false));
+        assert!(win.key_down(b'2' as u16, false, false));
+        assert!(win.key_down(b'3' as u16, false, false));
+        assert!(win.key_down(VK_BACK, false, false));
+        assert_eq!(win.engine.display_trimmed(), "12.");
+        assert!(win.key_down(VK_OEM_PLUS, false, true)); // Shift + '=' -> '+'
+        assert!(win.key_down(b'4' as u16, false, false));
+        assert!(win.key_down(b'5' as u16, false, false));
+        assert!(win.key_down(VK_RETURN, false, false));
+        assert_eq!(win.engine.display_trimmed(), "57.");
+
+        // Esc clears everything
+        assert!(win.key_down(VK_ESCAPE, false, false));
+        assert_eq!(win.engine.display_trimmed(), "0.");
+
+        // Numpad keys: 8 * 7 - 6 / 5 = -> ((8*7)-6)/5 = 10 in Standard mode
+        for &vk in &[
+            VK_NUMPAD8,
+            VK_MULTIPLY,
+            VK_NUMPAD7,
+            VK_SUBTRACT,
+            VK_NUMPAD6,
+            VK_DIVIDE,
+            VK_NUMPAD5,
+            VK_RETURN,
+        ] {
+            assert!(win.key_down(vk, false, false));
+        }
+        assert_eq!(win.engine.display_trimmed(), "10.");
+
+        // WM_CHAR path: Esc, then "9+1\r" -> 10, then Backspace & Esc
+        win.wnd_proc(WM_CHAR, 0x1B, 0);
+        for ch in "9+1\r".chars() {
+            win.wnd_proc(WM_CHAR, ch as usize, 0);
+        }
+        assert_eq!(win.engine.display_trimmed(), "10.");
+
+        win.wnd_proc(WM_CHAR, 0x1B, 0);
+        for ch in "456\x08".chars() {
+            win.wnd_proc(WM_CHAR, ch as usize, 0);
+        }
+        assert_eq!(win.engine.display_trimmed(), "45.");
+    }
+
+    #[test]
+    fn memory_mc_mr_ms_mplus_and_scientific_unclosed_parens() {
+        let mut win = CalcWindow::with_view(CalcView::Standard);
+
+        // 5 + MS should store 5 (displayed value), not 0
+        for ch in "5+".chars() {
+            win.key_char(ch);
+        }
+        win.click(IDC_STORE);
+        assert_eq!(win.engine.mem_text, " M");
+        win.click(IDC_CLEAR);
+        win.click(IDC_RECALL);
+        assert_eq!(win.engine.display_trimmed(), "5.");
+
+        // M+ adds 10 -> 15, then -15 M+ clears memory indicator
+        for ch in "10".chars() {
+            win.key_char(ch);
+        }
+        win.click(IDC_MPLUS);
+        win.click(IDC_CLEAR);
+        win.click(IDC_RECALL);
+        assert_eq!(win.engine.display_trimmed(), "15.");
+
+        win.click(IDC_SIGN);
+        win.click(IDC_MPLUS);
+        assert_eq!(win.engine.mem_text, "");
+        win.click(IDC_MCLEAR);
+        win.click(IDC_RECALL);
+        assert_eq!(win.engine.display_trimmed(), "0.");
+
+        // Scientific mode: unclosed paren auto-closes on '=': 2 * ( 3 + 4 = -> 14.
+        let mut sci = CalcWindow::with_view(CalcView::Scientific);
+        for ch in "2*(3+4=".chars() {
+            sci.key_char(ch);
+        }
+        assert_eq!(sci.engine.display_trimmed(), "14.");
+        assert_eq!(sci.engine.par_text, "");
+        assert_eq!(sci.engine.n_par_num, 0);
+    }
+
+    #[test]
+    fn programmer_mode_bases_word_widths_bitwise_and_bit_toggle_panel() {
+        let mut win = CalcWindow::with_view(CalcView::Standard);
+        win.click(IDM_PROGRAMMER);
+        assert_eq!(win.engine.n_calc, CalcView::Programmer);
+        assert_eq!(win.active_dialog_id, IDD_PROGRAMMER);
+        assert_eq!(win.active_menu_id, IDM_PROGCALCMENU);
+
+        // Byte mode signed decimal: 127 + 1 = -128, Hex = 80
+        win.click(IDC_BYTE);
+        for ch in "127+1=".chars() {
+            win.key_char(ch);
+        }
+        assert_eq!(win.engine.display_trimmed(), "-128");
+        win.click(IDC_HEX);
+        assert_eq!(win.engine.display_trimmed(), "80");
+
+        // Decimal point is disabled in Programmer mode
+        assert!(!win.engine.is_button_enabled(IDC_PNT));
+
+        // Interactive bit panel: toggle bit 0 and bit 2 on 0x80 -> 0x85
+        let layout = win.layout();
+        assert_eq!(layout.bit_cells.len(), 64);
+        let bit0 = layout.bit_cells.iter().find(|c| c.bit_index == 0).unwrap();
+        let bit2 = layout.bit_cells.iter().find(|c| c.bit_index == 2).unwrap();
+        let bit8 = layout.bit_cells.iter().find(|c| c.bit_index == 8).unwrap();
+        assert!(bit0.enabled);
+        assert!(bit2.enabled);
+        assert!(!bit8.enabled);
+        assert!(!bit0.text_placement.is_clipped());
+
+        // Clicking disabled bit 8 does nothing
+        let (x8, y8) = bit8.rect.center();
+        assert_eq!(win.hit_test_bit(x8, y8), None);
+        win.mouse_down(x8, y8);
+        win.mouse_up(x8, y8);
+        assert_eq!(win.engine.display_trimmed(), "80");
+
+        // Clicking bit 0 and bit 2 toggles them on -> 0x85
+        for cell in [bit0, bit2] {
+            let (cx, cy) = cell.rect.center();
+            assert_eq!(win.hit_test_bit(cx, cy), Some(cell.bit_index));
+            win.mouse_down(cx, cy);
+            win.mouse_up(cx, cy);
+        }
+        assert_eq!(win.engine.display_trimmed(), "85");
+
+        // Hex keyboard input + bitwise XOR: 85 ^ FF = 7A
+        assert!(win.key_char('^'));
+        assert!(win.key_char('f'));
+        assert!(win.key_char('F'));
+        assert!(win.key_char('\r'));
+        assert_eq!(win.engine.display_trimmed(), "7A");
+
+        // Switch to Octal and Binary
+        win.click(IDC_OCT);
+        assert_eq!(win.engine.display_trimmed(), "172");
+        win.click(IDC_BIN);
+        assert_eq!(win.engine.display_trimmed(), "1111010");
     }
 }

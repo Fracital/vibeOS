@@ -10,10 +10,11 @@
 //! PORT-REF: themeui.dll:themeui/previewsm.cpp:CSystemMetricsPreview::_Paint
 
 use super::state::{
-    AeroBottomLink, AeroSubPage, AeroTaskLink, ColorQuality, ColorSchemeSpec,
-    DisplayPersonalizationState, DisplayTab, FluentAppMode, FluentNavSection, HitRegion, HitTarget,
-    ScreenSaverKind, WallpaperPattern, WallpaperPosition, WallpaperSpec, AERO_GLASS_COLORS,
-    AERO_THEMES, CLASSIC_THEMES, COLOR_SCHEMES, FLUENT_ACCENT_SWATCHES, STANDARD_RESOLUTIONS,
+    AeroBottomLink, AeroSubPage, AeroTaskLink, ColorQuality, ColorSchemeSpec, DisplayEdition,
+    DisplayPersonalizationState, DisplayTab, FluentAppMode, FluentNavSection, FluentWallpaperFit,
+    HitRegion, HitTarget, ModernSettingsCategory, ScreenSaverKind, WallpaperPattern,
+    WallpaperPosition, WallpaperSpec, AERO_GLASS_COLORS, AERO_THEMES, CLASSIC_THEMES,
+    COLOR_SCHEMES, FLUENT_ACCENT_SWATCHES, FLUENT_RECENT_WALLPAPERS, STANDARD_RESOLUTIONS,
     WALLPAPERS,
 };
 use super::{Rect, Rgba};
@@ -63,6 +64,14 @@ pub enum DrawCall {
         bold: bool,
         underline: bool,
         align: TextAlign,
+    },
+    WallpaperTile {
+        rect: Rect,
+        pattern: WallpaperPattern,
+        primary: Rgba,
+        secondary: Rgba,
+        accent: Rgba,
+        dark_mode: bool,
     },
 }
 
@@ -119,6 +128,15 @@ pub fn render_display_personalization_rgba32(
     if w == 0 || h == 0 {
         return Vec::new();
     }
+    if state.edition.is_fluent_settings()
+        && state.settings_category != ModernSettingsCategory::Personalization
+    {
+        return if state.edition == DisplayEdition::Win10 {
+            state.win10_settings.render_fluent_rgba32(width, height)
+        } else {
+            state.win11_settings.render_rgba32(width, height)
+        };
+    }
     let mut buf = vec![0u8; w * h * 4];
     let calls = emit_draw_calls(state, width as i32, height as i32);
     for call in calls {
@@ -164,16 +182,36 @@ pub fn render_display_personalization_rgba32(
                 rect,
                 text,
                 color,
+                font_size,
+                bold,
                 underline,
                 align,
-                ..
             } => {
-                draw_text_5x7(&mut buf, w, h, rect, &text, color, align);
+                draw_text_crisp(&mut buf, w, h, rect, &text, color, font_size, bold, align);
                 if underline && !text.is_empty() {
-                    let line_w = ((text.chars().count() as i32) * 6).min(rect.w);
-                    let uy = rect.y + ((rect.h - 7) / 2).max(0) + 8;
+                    let style = if bold {
+                        crate::ported::text_render::TextStyle::bold(font_size.max(9) as f32)
+                    } else {
+                        crate::ported::text_render::TextStyle::regular(font_size.max(9) as f32)
+                    };
+                    let line_w =
+                        crate::ported::text_render::measure_text_px(&text, style).min(rect.w);
+                    let text_h = (font_size as i32).max(9);
+                    let uy = rect.y + ((rect.h - text_h) / 2).max(0) + text_h;
                     draw_line(&mut buf, w, h, rect.x, uy, rect.x + line_w, uy, color);
                 }
+            }
+            DrawCall::WallpaperTile {
+                rect,
+                pattern,
+                primary,
+                secondary,
+                accent,
+                dark_mode,
+            } => {
+                rasterize_wallpaper_tile(
+                    &mut buf, w, h, rect, pattern, primary, secondary, accent, dark_mode,
+                );
             }
         }
     }
@@ -363,6 +401,17 @@ fn emit_wallpaper_preview(
     position: WallpaperPosition,
     desktop_bg: Rgba,
 ) {
+    emit_wallpaper_preview_mode(calls, screen_rect, wallpaper, position, desktop_bg, false);
+}
+
+fn emit_wallpaper_preview_mode(
+    calls: &mut Vec<DrawCall>,
+    screen_rect: Rect,
+    wallpaper: &WallpaperSpec,
+    position: WallpaperPosition,
+    desktop_bg: Rgba,
+    dark_mode: bool,
+) {
     calls.push(DrawCall::FillRect {
         rect: screen_rect,
         color: desktop_bg,
@@ -373,7 +422,7 @@ fn emit_wallpaper_preview(
 
     match position {
         WallpaperPosition::Stretch => {
-            emit_wallpaper_tile(calls, screen_rect, wallpaper);
+            emit_wallpaper_tile_mode(calls, screen_rect, wallpaper, dark_mode);
         }
         WallpaperPosition::Center => {
             let cw = (screen_rect.w * 2 / 3).max(20);
@@ -381,7 +430,7 @@ fn emit_wallpaper_preview(
             let cx = screen_rect.x + (screen_rect.w - cw) / 2;
             let cy = screen_rect.y + (screen_rect.h - ch) / 2;
             let inner = Rect::new(cx, cy, cw, ch);
-            emit_wallpaper_tile(calls, inner, wallpaper);
+            emit_wallpaper_tile_mode(calls, inner, wallpaper, dark_mode);
             calls.push(DrawCall::StrokeRect {
                 rect: inner,
                 color: Rgba::from_hex(0x202020),
@@ -396,139 +445,85 @@ fn emit_wallpaper_preview(
             for r in 0..rows {
                 for c in 0..cols {
                     let tile = Rect::new(screen_rect.x + c * tw, screen_rect.y + r * th, tw, th);
-                    emit_wallpaper_tile(calls, tile, wallpaper);
+                    emit_wallpaper_tile_mode(calls, tile, wallpaper, dark_mode);
                 }
             }
         }
     }
 }
 
-fn emit_wallpaper_tile(calls: &mut Vec<DrawCall>, rect: Rect, wp: &WallpaperSpec) {
-    match wp.pattern {
-        WallpaperPattern::Solid => {
-            calls.push(DrawCall::VerticalGradient {
-                rect,
-                top: wp.primary,
-                bottom: wp.secondary,
-            });
-        }
-        WallpaperPattern::Clouds => {
-            calls.push(DrawCall::VerticalGradient {
-                rect,
-                top: wp.primary,
-                bottom: wp.secondary,
-            });
-            let c1 = Rect::new(
-                rect.x + rect.w / 6,
-                rect.y + rect.h / 4,
-                (rect.w / 3).max(6),
-                (rect.h / 5).max(4),
-            );
-            let c2 = Rect::new(
-                rect.x + rect.w / 2,
-                rect.y + rect.h / 2,
-                (rect.w / 3).max(6),
-                (rect.h / 5).max(4),
-            );
-            calls.push(DrawCall::FillRect {
-                rect: c1,
-                color: wp.accent,
-            });
-            calls.push(DrawCall::FillRect {
-                rect: c2,
-                color: wp.accent,
-            });
-        }
-        WallpaperPattern::BlissHills => {
-            let sky_h = (rect.h * 55 / 100).max(4);
-            calls.push(DrawCall::VerticalGradient {
-                rect: Rect::new(rect.x, rect.y, rect.w, sky_h),
-                top: wp.primary,
-                bottom: wp.accent,
-            });
-            calls.push(DrawCall::VerticalGradient {
-                rect: Rect::new(rect.x, rect.y + sky_h, rect.w, (rect.h - sky_h).max(1)),
-                top: wp.secondary.lerp(COLOR_WHITE, 40),
-                bottom: wp.secondary,
-            });
-        }
-        WallpaperPattern::AeroBloom => {
-            calls.push(DrawCall::VerticalGradient {
-                rect,
-                top: wp.primary,
-                bottom: wp.secondary,
-            });
-            let glow = Rect::new(
-                rect.x + rect.w / 4,
-                rect.y + rect.h / 4,
-                (rect.w / 2).max(6),
-                (rect.h / 2).max(6),
-            );
-            calls.push(DrawCall::HorizontalGradient {
-                rect: glow,
-                left: wp.secondary,
-                right: wp.accent,
-            });
-        }
-        WallpaperPattern::FluentHero => {
-            calls.push(DrawCall::VerticalGradient {
-                rect,
-                top: wp.primary,
-                bottom: wp.secondary,
-            });
-            let beam = Rect::new(
-                rect.x + rect.w * 2 / 5,
-                rect.y + rect.h / 5,
-                (rect.w / 3).max(6),
-                (rect.h * 3 / 5).max(6),
-            );
-            calls.push(DrawCall::HorizontalGradient {
-                rect: beam,
-                left: wp.secondary,
-                right: wp.accent,
-            });
-        }
-        WallpaperPattern::Win11Bloom => {
-            calls.push(DrawCall::VerticalGradient {
-                rect,
-                top: wp.primary,
-                bottom: wp.secondary,
-            });
-            let petal1 = Rect::new(
-                rect.x + rect.w / 4,
-                rect.y + rect.h / 4,
-                (rect.w / 2).max(8),
-                (rect.h / 2).max(8),
-            );
-            let petal2 = Rect::new(
-                rect.x + rect.w / 3,
-                rect.y + rect.h / 3,
-                (rect.w / 3).max(6),
-                (rect.h / 3).max(6),
-            );
-            calls.push(DrawCall::VerticalGradient {
-                rect: petal1,
-                top: wp.accent,
-                bottom: wp.secondary,
-            });
-            calls.push(DrawCall::FillRect {
-                rect: petal2,
-                color: wp.primary.lerp(wp.accent, 140),
-            });
-        }
-        WallpaperPattern::GeometricTiles | WallpaperPattern::SunsetHorizon => {
-            let top_h = (rect.h / 2).max(2);
-            calls.push(DrawCall::VerticalGradient {
-                rect: Rect::new(rect.x, rect.y, rect.w, top_h),
-                top: wp.primary,
-                bottom: wp.secondary,
-            });
-            calls.push(DrawCall::VerticalGradient {
-                rect: Rect::new(rect.x, rect.y + top_h, rect.w, (rect.h - top_h).max(1)),
-                top: wp.accent,
-                bottom: wp.primary,
-            });
-        }
+fn emit_wallpaper_tile_mode(
+    calls: &mut Vec<DrawCall>,
+    rect: Rect,
+    wp: &WallpaperSpec,
+    dark_mode: bool,
+) {
+    calls.push(DrawCall::WallpaperTile {
+        rect,
+        pattern: wp.pattern,
+        primary: wp.primary,
+        secondary: wp.secondary,
+        accent: wp.accent,
+        dark_mode,
+    });
+}
+
+/// Renders a miniature era taskbar at the bottom of the monitor preview.
+fn emit_mini_classic_taskbar(
+    calls: &mut Vec<DrawCall>,
+    screen: Rect,
+    scheme: &ColorSchemeSpec,
+    is_xp: bool,
+) {
+    if screen.w < 40 || screen.h < 24 {
+        return;
+    }
+    let bar_h = 10;
+    let bar = Rect::new(screen.x, screen.bottom() - bar_h, screen.w, bar_h);
+    if is_xp {
+        calls.push(DrawCall::VerticalGradient {
+            rect: bar,
+            top: Rgba::from_hex(0x3B80E8),
+            bottom: Rgba::from_hex(0x1E54C8),
+        });
+        // Green Luna Start button
+        calls.push(DrawCall::VerticalGradient {
+            rect: Rect::new(bar.x, bar.y, 26, bar_h),
+            top: Rgba::from_hex(0x52B848),
+            bottom: Rgba::from_hex(0x2F8828),
+        });
+        // System tray on right
+        calls.push(DrawCall::VerticalGradient {
+            rect: Rect::new(bar.right() - 22, bar.y, 22, bar_h),
+            top: Rgba::from_hex(0x1698EC),
+            bottom: Rgba::from_hex(0x0D74C8),
+        });
+    } else {
+        calls.push(DrawCall::FillRect {
+            rect: bar,
+            color: scheme.button_face,
+        });
+        calls.push(DrawCall::Line {
+            x0: bar.x,
+            y0: bar.y,
+            x1: bar.right() - 1,
+            y1: bar.y,
+            color: scheme.button_highlight,
+        });
+        // Classic Start button
+        push_3d_box(
+            calls,
+            Rect::new(bar.x + 2, bar.y + 1, 22, bar_h - 2),
+            scheme.button_face,
+            false,
+        );
+        // Classic clock tray
+        push_3d_box(
+            calls,
+            Rect::new(bar.right() - 22, bar.y + 1, 20, bar_h - 2),
+            scheme.button_face,
+            true,
+        );
     }
 }
 
@@ -978,7 +973,9 @@ fn build_tab_themes(
     let wp = state.current_wallpaper();
     let scheme = state.current_color_scheme();
     emit_wallpaper_preview(calls, screen, wp, state.draft.wallpaper_position, scheme.desktop_bg);
-    emit_mini_windows_preview(calls, screen, scheme);
+    let work_area = Rect::new(screen.x, screen.y, screen.w, (screen.h - 10).max(20));
+    emit_mini_windows_preview(calls, work_area, scheme);
+    emit_mini_classic_taskbar(calls, screen, scheme, is_xp);
 
     let y0 = inner.y + 138;
     calls.push(DrawCall::Text {
@@ -1040,6 +1037,7 @@ fn build_tab_desktop(
     let wp = state.current_wallpaper();
     let scheme = state.current_color_scheme();
     emit_wallpaper_preview(calls, screen, wp, state.draft.wallpaper_position, scheme.desktop_bg);
+    emit_mini_classic_taskbar(calls, screen, scheme, is_xp);
 
     let y0 = inner.y + 138;
     let right_col_w = 108;
@@ -1306,7 +1304,9 @@ fn build_tab_appearance(
     let wp = state.current_wallpaper();
     let scheme = state.current_color_scheme();
     emit_wallpaper_preview(calls, screen, wp, state.draft.wallpaper_position, scheme.desktop_bg);
-    emit_mini_windows_preview(calls, screen, scheme);
+    let work_area = Rect::new(screen.x, screen.y, screen.w, (screen.h - 10).max(20));
+    emit_mini_windows_preview(calls, work_area, scheme);
+    emit_mini_classic_taskbar(calls, screen, scheme, is_xp);
 
     let y0 = inner.y + 138;
     calls.push(DrawCall::Text {
@@ -1694,10 +1694,16 @@ fn build_aero_personalization(
         align: TextAlign::Left,
     });
 
-    // Aero Theme Card Gallery (7 authentic themes)
+    let is_win81 = state.edition == DisplayEdition::Win81;
+
+    // Aero / Metro Theme Card Gallery (7 authentic themes)
     calls.push(DrawCall::Text {
         rect: Rect::new(mx, 38, mw, 14),
-        text: "Aero Themes".to_string(),
+        text: if is_win81 {
+            "Windows Default Themes".to_string()
+        } else {
+            "Aero Themes".to_string()
+        },
         color: COLOR_AERO_HEADING,
         font_size: 11,
         bold: true,
@@ -1706,7 +1712,7 @@ fn build_aero_personalization(
     });
 
     let card_w = 104;
-    let card_h = 74;
+    let card_h = 76;
     let gap_x = 10;
     let gap_y = 10;
     let cols = ((mw + gap_x) / (card_w + gap_x)).max(1);
@@ -1740,28 +1746,71 @@ fn build_aero_personalization(
             });
         }
 
-        // Stacked thumbnail preview inside card
-        let thumb = Rect::new(card.x + 8, card.y + 6, card.w - 16, 44);
-        calls.push(DrawCall::VerticalGradient {
-            rect: thumb,
-            top: theme.preview_top,
-            bottom: theme.preview_bottom,
-        });
-        // Glass window strip preview
+        // Stacked thumbnail preview inside card with real procedural wallpaper
+        let wp_idx = if is_win81 && idx == 0 {
+            8 // Lines and Colors
+        } else {
+            theme.wallpaper_index.min(WALLPAPERS.len() - 1)
+        };
+        let wp = &WALLPAPERS[wp_idx];
+        let thumb = Rect::new(card.x + 8, card.y + 6, card.w - 16, 46);
+        if !is_win81 {
+            // Win 7 stacked photo back-edge
+            let back = Rect::new(thumb.x + 3, thumb.y - 2, thumb.w - 2, thumb.h);
+            calls.push(DrawCall::FillRect {
+                rect: back,
+                color: Rgba::from_hex(0xD8E2EE),
+            });
+            calls.push(DrawCall::StrokeRect {
+                rect: back,
+                color: COLOR_AERO_BORDER,
+                thickness: 1,
+            });
+        }
+        emit_wallpaper_tile_mode(calls, thumb, wp, false);
+
+        // Window color glass / flat Metro strip overlay inside thumbnail
         let glass_c = AERO_GLASS_COLORS[theme.glass_color_index].color;
-        calls.push(DrawCall::FillRect {
-            rect: Rect::new(thumb.x + 10, thumb.y + 16, thumb.w - 20, 18),
-            color: glass_c.lerp(COLOR_WHITE, 80),
-        });
+        let win_strip = Rect::new(thumb.x + 10, thumb.y + 18, thumb.w - 20, 20);
+        if is_win81 || theme.is_classic {
+            calls.push(DrawCall::FillRect {
+                rect: win_strip,
+                color: glass_c,
+            });
+            calls.push(DrawCall::FillRect {
+                rect: Rect::new(win_strip.x + 2, win_strip.y + 6, win_strip.w - 4, win_strip.h - 8),
+                color: COLOR_WHITE,
+            });
+        } else {
+            calls.push(DrawCall::VerticalGradient {
+                rect: win_strip,
+                top: glass_c.lerp(COLOR_WHITE, 120),
+                bottom: glass_c.lerp(COLOR_BLACK, 24),
+            });
+            calls.push(DrawCall::FillRect {
+                rect: Rect::new(win_strip.x + 2, win_strip.y + 7, win_strip.w - 4, win_strip.h - 9),
+                color: Rgba::from_hex(0xF6F9FC),
+            });
+            calls.push(DrawCall::StrokeRect {
+                rect: win_strip,
+                color: Rgba::from_hex(0xFFFFFF),
+                thickness: 1,
+            });
+        }
         calls.push(DrawCall::StrokeRect {
             rect: thumb,
             color: COLOR_WHITE,
             thickness: 1,
         });
 
+        let card_label = if is_win81 && idx == 0 {
+            "Lines and Colors"
+        } else {
+            theme.name
+        };
         calls.push(DrawCall::Text {
-            rect: Rect::new(card.x + 4, card.y + 54, card.w - 8, 16),
-            text: theme.name.to_string(),
+            rect: Rect::new(card.x + 4, card.y + 55, card.w - 8, 16),
+            text: card_label.to_string(),
             color: COLOR_BLACK,
             font_size: 10,
             bold: selected,
@@ -1899,7 +1948,8 @@ fn build_aero_personalization(
     }
 }
 
-/// Renders Windows 10 / 11 `Settings -> Personalization`.
+/// Renders Windows 10 / 11 `Settings -> Personalization -> Background` integrated
+/// with the authentic PE-reassembled Settings category navigation rail.
 fn build_fluent_settings(
     state: &DisplayPersonalizationState,
     width: i32,
@@ -1907,22 +1957,27 @@ fn build_fluent_settings(
     calls: &mut Vec<DrawCall>,
     hits: &mut Vec<HitRegion>,
 ) {
+    let is_win11 = state.edition == DisplayEdition::Win11;
     let dark = state.draft.fluent_mode == FluentAppMode::Dark;
     let accent = state.current_fluent_accent().color;
     let nav_bg = if dark {
         Rgba::from_hex(0x202020)
-    } else {
+    } else if is_win11 {
         Rgba::from_hex(0xF3F3F3)
+    } else {
+        Rgba::from_hex(0xE6E6E6)
     };
     let body_bg = if dark {
-        Rgba::from_hex(0x191919)
+        Rgba::from_hex(0x1C1C1C)
+    } else if is_win11 {
+        Rgba::from_hex(0xF9F9F9)
     } else {
         Rgba::from_hex(0xFFFFFF)
     };
     let card_bg = if dark {
         Rgba::from_hex(0x2B2B2B)
     } else {
-        Rgba::from_hex(0xF6F6F6)
+        Rgba::from_hex(0xFFFFFF)
     };
     let fg = if dark {
         Rgba::from_hex(0xF5F5F5)
@@ -1945,8 +2000,8 @@ fn build_fluent_settings(
         color: body_bg,
     });
 
-    // Left Fluent navigation rail
-    let nav_w = 176.min(width / 3).max(116);
+    // Left authentic Settings navigation rail (PE-reassembled category list)
+    let nav_w = 178.min(width / 3).max(132);
     calls.push(DrawCall::FillRect {
         rect: Rect::new(0, 0, nav_w, height),
         color: nav_bg,
@@ -1958,79 +2013,178 @@ fn build_fluent_settings(
         y1: height,
         color: border,
     });
-    calls.push(DrawCall::Text {
-        rect: Rect::new(14, 14, nav_w - 20, 18),
-        text: "Personalization".to_string(),
-        color: fg,
-        font_size: 13,
-        bold: true,
-        underline: false,
-        align: TextAlign::Left,
-    });
 
-    for (idx, section) in FluentNavSection::ALL.iter().enumerate() {
-        let item = Rect::new(8, 44 + (idx as i32) * 32, nav_w - 16, 28);
-        let active = state.fluent_section == *section;
+    let nav_list_y = if is_win11 {
+        // Win 11 Darcy Reed profile header in Mica rail
+        let avatar = Rect::new(12, 10, 26, 26);
+        calls.push(DrawCall::FillRect {
+            rect: avatar,
+            color: accent,
+        });
+        calls.push(DrawCall::Text {
+            rect: avatar,
+            text: "DR".to_string(),
+            color: COLOR_WHITE,
+            font_size: 10,
+            bold: true,
+            underline: false,
+            align: TextAlign::Center,
+        });
+        calls.push(DrawCall::Text {
+            rect: Rect::new(44, 10, nav_w - 50, 14),
+            text: "Darcy Reed".to_string(),
+            color: fg,
+            font_size: 11,
+            bold: true,
+            underline: false,
+            align: TextAlign::Left,
+        });
+        calls.push(DrawCall::Text {
+            rect: Rect::new(44, 24, nav_w - 50, 12),
+            text: "Local Account".to_string(),
+            color: muted,
+            font_size: 9,
+            bold: false,
+            underline: false,
+            align: TextAlign::Left,
+        });
+        46
+    } else {
+        calls.push(DrawCall::Text {
+            rect: Rect::new(14, 14, nav_w - 20, 18),
+            text: "Settings".to_string(),
+            color: fg,
+            font_size: 13,
+            bold: true,
+            underline: false,
+            align: TextAlign::Left,
+        });
+        42
+    };
+
+    let categories: &[ModernSettingsCategory] = if is_win11 {
+        &ModernSettingsCategory::ALL_WIN11
+    } else {
+        &ModernSettingsCategory::ALL_WIN10
+    };
+    let cat_row_h = if is_win11 { 26 } else { 30 };
+    for (idx, cat) in categories.iter().enumerate() {
+        let item = Rect::new(8, nav_list_y + (idx as i32) * cat_row_h, nav_w - 16, cat_row_h - 3);
+        if item.bottom() > height - 4 {
+            break;
+        }
+        let active = state.settings_category == *cat;
         if active {
             calls.push(DrawCall::FillRect {
                 rect: item,
                 color: card_bg,
             });
             calls.push(DrawCall::FillRect {
-                rect: Rect::new(item.x, item.y + 5, 3, item.h - 10),
+                rect: Rect::new(item.x, item.y + 4, 3, item.h - 8),
                 color: accent,
             });
         }
         calls.push(DrawCall::Text {
-            rect: Rect::new(item.x + 12, item.y + 6, item.w - 16, 16),
-            text: section.label().to_string(),
+            rect: Rect::new(item.x + 10, item.y + 4, item.w - 14, item.h - 8),
+            text: cat.label_for_edition(state.edition).to_string(),
             color: fg,
-            font_size: 11,
+            font_size: 10,
             bold: active,
             underline: false,
             align: TextAlign::Left,
         });
         hits.push(HitRegion {
             rect: item,
-            target: HitTarget::FluentNav(*section),
+            target: HitTarget::FluentSettingsCategory(*cat),
         });
     }
 
-    // Right content area
-    let cx = nav_w + 20;
-    let cw = (width - cx - 20).max(140);
+    // Right content area: Personalization > <section>
+    let cx = nav_w + 18;
+    let cw = (width - cx - 18).max(160);
 
     calls.push(DrawCall::Text {
-        rect: Rect::new(cx, 14, cw, 20),
-        text: state.fluent_section.label().to_string(),
+        rect: Rect::new(cx, 12, cw, 20),
+        text: format!("Personalization > {}", state.fluent_section.label()),
         color: fg,
-        font_size: 16,
+        font_size: 15,
         bold: true,
         underline: false,
         align: TextAlign::Left,
     });
 
-    // Live preview monitor card
-    let preview_w = 240.min(cw);
-    let preview_h = 126;
-    let preview = Rect::new(cx, 42, preview_w, preview_h);
+    // Personalization sub-section bar (Background | Colors | Lock screen | Themes | Fonts | Start | Taskbar)
+    let sub_y = 36;
+    let mut sx = cx;
+    for section in FluentNavSection::ALL {
+        let label = section.label();
+        let sw = ((label.len() as i32) * 6 + 14).max(46);
+        let srect = Rect::new(sx, sub_y, sw, 22);
+        let active = state.fluent_section == section;
+        calls.push(DrawCall::FillRect {
+            rect: srect,
+            color: if active { card_bg } else { nav_bg },
+        });
+        calls.push(DrawCall::StrokeRect {
+            rect: srect,
+            color: if active { accent } else { border },
+            thickness: 1,
+        });
+        if active {
+            calls.push(DrawCall::FillRect {
+                rect: Rect::new(srect.x + 2, srect.bottom() - 2, srect.w - 4, 2),
+                color: accent,
+            });
+        }
+        calls.push(DrawCall::Text {
+            rect: srect,
+            text: label.to_string(),
+            color: fg,
+            font_size: 10,
+            bold: active,
+            underline: false,
+            align: TextAlign::Center,
+        });
+        hits.push(HitRegion {
+            rect: srect,
+            target: HitTarget::FluentNav(section),
+        });
+        sx += sw + 4;
+    }
+
+    // Live Settings monitor preview card
+    let preview_y = 66;
+    let preview_w = 224.min(cw);
+    let preview_h = 122;
+    let preview = Rect::new(cx, preview_y, preview_w, preview_h);
     let wp = state.current_wallpaper();
-    emit_wallpaper_preview(calls, preview, wp, WallpaperPosition::Stretch, wp.primary);
+    emit_wallpaper_preview_mode(
+        calls,
+        preview,
+        wp,
+        state.draft.fluent_wallpaper_fit.to_wallpaper_position(),
+        if dark {
+            Rgba::from_hex(0x0A1633)
+        } else {
+            Rgba::from_hex(0xD8E7F9)
+        },
+        dark,
+    );
     calls.push(DrawCall::StrokeRect {
         rect: preview,
         color: border,
         thickness: 2,
     });
 
-    // Mini Fluent window inside preview card
-    let mini_win = Rect::new(preview.x + 28, preview.y + 18, 128, 72);
+    // Mini Fluent / Mica window inside Settings monitor preview
+    let mini_win = Rect::new(preview.x + 26, preview.y + 16, 122, 68);
     calls.push(DrawCall::FillRect {
         rect: mini_win,
         color: body_bg,
     });
     calls.push(DrawCall::FillRect {
-        rect: Rect::new(mini_win.x, mini_win.y, mini_win.w, 14),
-        color: accent,
+        rect: Rect::new(mini_win.x, mini_win.y, mini_win.w, 13),
+        color: if is_win11 { nav_bg } else { accent },
     });
     calls.push(DrawCall::StrokeRect {
         rect: mini_win,
@@ -2038,22 +2192,103 @@ fn build_fluent_settings(
         thickness: 1,
     });
     calls.push(DrawCall::FillRect {
-        rect: Rect::new(mini_win.x + 10, mini_win.y + 24, 54, 14),
+        rect: Rect::new(mini_win.x + 10, mini_win.y + 22, 52, 13),
         color: accent,
     });
-    // Mini taskbar at bottom of preview
-    calls.push(DrawCall::FillRect {
-        rect: Rect::new(preview.x + 2, preview.bottom() - 16, preview.w - 4, 14),
-        color: nav_bg,
-    });
 
-    // Light / Dark mode toggle
-    let mode_y = preview.bottom() + 14;
+    // Mini taskbar at bottom of preview (Win 11 centered icons vs Win 10 left Start + search)
+    let tb = Rect::new(preview.x + 2, preview.bottom() - 16, preview.w - 4, 14);
+    calls.push(DrawCall::FillRect {
+        rect: tb,
+        color: if dark {
+            Rgba::from_hex(0x181818)
+        } else {
+            Rgba::from_hex(0xE8EEF6)
+        },
+    });
+    if is_win11 {
+        let icon_start = tb.x + tb.w / 2 - 22;
+        for i in 0..5 {
+            calls.push(DrawCall::FillRect {
+                rect: Rect::new(icon_start + i * 10, tb.y + 4, 6, 6),
+                color: if i == 0 { accent } else { muted },
+            });
+        }
+    } else {
+        calls.push(DrawCall::FillRect {
+            rect: Rect::new(tb.x + 4, tb.y + 4, 6, 6),
+            color: accent,
+        });
+        calls.push(DrawCall::FillRect {
+            rect: Rect::new(tb.x + 14, tb.y + 3, 36, 8),
+            color: card_bg,
+        });
+    }
+
+    // Right of preview: Fit dropdown + Light / Dark mode toggle
+    let ctrl_x = preview.right() + 14;
+    let ctrl_w = (cx + cw - ctrl_x).max(120);
+    let fit_combo_rect = Rect::new(ctrl_x, preview_y + 18, ctrl_w.min(180), 24);
+    if ctrl_x + 120 <= cx + cw {
+        calls.push(DrawCall::Text {
+            rect: Rect::new(ctrl_x, preview_y, ctrl_w, 14),
+            text: "Choose a fit for your desktop image".to_string(),
+            color: muted,
+            font_size: 10,
+            bold: false,
+            underline: false,
+            align: TextAlign::Left,
+        });
+        calls.push(DrawCall::FillRect {
+            rect: fit_combo_rect,
+            color: card_bg,
+        });
+        calls.push(DrawCall::StrokeRect {
+            rect: fit_combo_rect,
+            color: if state.fit_dropdown_open { accent } else { border },
+            thickness: 1,
+        });
+        calls.push(DrawCall::Text {
+            rect: Rect::new(
+                fit_combo_rect.x + 8,
+                fit_combo_rect.y + 4,
+                fit_combo_rect.w - 24,
+                16,
+            ),
+            text: state.draft.fluent_wallpaper_fit.label().to_string(),
+            color: fg,
+            font_size: 11,
+            bold: false,
+            underline: false,
+            align: TextAlign::Left,
+        });
+        calls.push(DrawCall::Text {
+            rect: Rect::new(fit_combo_rect.right() - 18, fit_combo_rect.y + 4, 14, 16),
+            text: "v".to_string(),
+            color: muted,
+            font_size: 10,
+            bold: true,
+            underline: false,
+            align: TextAlign::Center,
+        });
+        hits.push(HitRegion {
+            rect: fit_combo_rect,
+            target: HitTarget::FluentFitToggle,
+        });
+    }
+
+    // Light / Dark mode toggle (right of preview below Fit, or stacked cleanly)
+    let mode_x = if ctrl_x + 160 <= cx + cw { ctrl_x } else { cx };
+    let mode_y = if ctrl_x + 160 <= cx + cw {
+        preview_y + 54
+    } else {
+        preview.bottom() + 12
+    };
     calls.push(DrawCall::Text {
-        rect: Rect::new(cx, mode_y, cw, 14),
+        rect: Rect::new(mode_x, mode_y, 170, 14),
         text: "Choose your mode".to_string(),
         color: muted,
-        font_size: 11,
+        font_size: 10,
         bold: false,
         underline: false,
         align: TextAlign::Left,
@@ -2062,7 +2297,7 @@ fn build_fluent_settings(
         .iter()
         .enumerate()
     {
-        let mrect = Rect::new(cx + (idx as i32) * 86, mode_y + 18, 78, 24);
+        let mrect = Rect::new(mode_x + (idx as i32) * 82, mode_y + 18, 76, 24);
         let active = state.draft.fluent_mode == *mode;
         calls.push(DrawCall::FillRect {
             rect: mrect,
@@ -2088,8 +2323,53 @@ fn build_fluent_settings(
         });
     }
 
+    // 5 clickable recent-wallpaper thumbnail tiles (Bloom, Hero, Harmony, Bliss, Clouds)
+    let wp_y = preview.bottom() + 14;
+    calls.push(DrawCall::Text {
+        rect: Rect::new(cx, wp_y, cw, 14),
+        text: "Recent images".to_string(),
+        color: muted,
+        font_size: 11,
+        bold: false,
+        underline: false,
+        align: TextAlign::Left,
+    });
+    let tw = 82;
+    let th = 48;
+    let tgap = 8;
+    for (slot, &wp_idx) in FLUENT_RECENT_WALLPAPERS.iter().enumerate() {
+        let Some(item) = WALLPAPERS.get(wp_idx) else {
+            continue;
+        };
+        let tx = cx + (slot as i32) * (tw + tgap);
+        if tx + tw > cx + cw + 4 {
+            break;
+        }
+        let trect = Rect::new(tx, wp_y + 18, tw, th);
+        emit_wallpaper_tile_mode(calls, trect, item, dark);
+        let selected = state.draft.wallpaper_index == wp_idx;
+        calls.push(DrawCall::StrokeRect {
+            rect: trect,
+            color: if selected { accent } else { border },
+            thickness: if selected { 2 } else { 1 },
+        });
+        calls.push(DrawCall::Text {
+            rect: Rect::new(tx, trect.bottom() + 2, tw, 13),
+            text: item.name.to_string(),
+            color: if selected { fg } else { muted },
+            font_size: 9,
+            bold: selected,
+            underline: false,
+            align: TextAlign::Center,
+        });
+        hits.push(HitRegion {
+            rect: Rect::new(tx, trect.y, tw, th + 15),
+            target: HitTarget::FluentWallpaperThumb(wp_idx),
+        });
+    }
+
     // Accent color swatch grid (2 rows x 6 cols)
-    let acc_y = mode_y + 52;
+    let acc_y = wp_y + th + 42;
     calls.push(DrawCall::Text {
         rect: Rect::new(cx, acc_y, cw, 14),
         text: format!("Accent color: {}", state.current_fluent_accent().name),
@@ -2128,38 +2408,48 @@ fn build_fluent_settings(
         });
     }
 
-    // Wallpaper thumbnail strip
-    let wp_y = acc_y + 84;
-    calls.push(DrawCall::Text {
-        rect: Rect::new(cx, wp_y, cw, 14),
-        text: "Recent images".to_string(),
-        color: muted,
-        font_size: 11,
-        bold: false,
-        underline: false,
-        align: TextAlign::Left,
-    });
-    let tw = 56;
-    let th = 36;
-    let tgap = 8;
-    for (idx, item) in WALLPAPERS.iter().skip(1).take(6).enumerate() {
-        let wp_idx = idx + 1;
-        let tx = cx + (idx as i32) * (tw + tgap);
-        if tx + tw > cx + cw {
-            break;
-        }
-        let trect = Rect::new(tx, wp_y + 18, tw, th);
-        emit_wallpaper_tile(calls, trect, item);
-        let selected = state.draft.wallpaper_index == wp_idx;
+    // Open Fit dropdown overlay rendered last so it stays on top and hit-tests first.
+    if state.fit_dropdown_open && ctrl_x + 120 <= cx + cw {
+        let item_h = 22;
+        let popup_h = (FluentWallpaperFit::ALL.len() as i32) * item_h + 4;
+        let popup = Rect::new(fit_combo_rect.x, fit_combo_rect.bottom() + 2, fit_combo_rect.w, popup_h);
+        calls.push(DrawCall::FillRect {
+            rect: popup,
+            color: card_bg,
+        });
         calls.push(DrawCall::StrokeRect {
-            rect: trect,
-            color: if selected { accent } else { border },
-            thickness: if selected { 2 } else { 1 },
+            rect: popup,
+            color: border,
+            thickness: 1,
         });
-        hits.push(HitRegion {
-            rect: trect,
-            target: HitTarget::FluentWallpaperThumb(wp_idx),
-        });
+        for (idx, fit) in FluentWallpaperFit::ALL.iter().enumerate() {
+            let row = Rect::new(
+                popup.x + 2,
+                popup.y + 2 + (idx as i32) * item_h,
+                popup.w - 4,
+                item_h,
+            );
+            let active = state.draft.fluent_wallpaper_fit == *fit;
+            if active {
+                calls.push(DrawCall::FillRect {
+                    rect: row,
+                    color: accent,
+                });
+            }
+            calls.push(DrawCall::Text {
+                rect: Rect::new(row.x + 8, row.y + 3, row.w - 16, item_h - 6),
+                text: fit.label().to_string(),
+                color: if active { COLOR_WHITE } else { fg },
+                font_size: 10,
+                bold: active,
+                underline: false,
+                align: TextAlign::Left,
+            });
+            hits.push(HitRegion {
+                rect: row,
+                target: HitTarget::FluentFitOption(*fit),
+            });
+        }
     }
 }
 
@@ -2260,26 +2550,414 @@ fn draw_line(buf: &mut [u8], w: usize, h: usize, x0: i32, y0: i32, x1: i32, y1: 
     }
 }
 
-fn draw_text_5x7(
+fn clamp01(v: f32) -> f32 {
+    if v < 0.0 {
+        0.0
+    } else if v > 1.0 {
+        1.0
+    } else {
+        v
+    }
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = clamp01((x - edge0) / (edge1 - edge0).max(1e-5));
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn lerp_rgb(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let t = clamp01(t);
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+fn rgb_from_hex(hex: u32) -> [f32; 3] {
+    [
+        ((hex >> 16) & 0xFF) as f32,
+        ((hex >> 8) & 0xFF) as f32,
+        (hex & 0xFF) as f32,
+    ]
+}
+
+fn blend_over(dst: [f32; 3], src: [f32; 3], alpha: f32) -> [f32; 3] {
+    lerp_rgb(dst, src, clamp01(alpha))
+}
+
+fn cloud_density(u: f32, v: f32, lobes: &[(f32, f32, f32, f32)]) -> f32 {
+    let mut acc = 0.0f32;
+    for &(cx, cy, rx, ry) in lobes {
+        let dx = (u - cx) / rx;
+        let dy = (v - cy) / ry;
+        let d2 = dx * dx + dy * dy;
+        if d2 < 2.2 {
+            acc += (-d2 * 1.9).exp();
+        }
+    }
+    smoothstep(0.32, 0.92, acc)
+}
+
+/// Rasterizes authentic miniature procedural Windows wallpapers pixel-by-pixel.
+#[allow(clippy::too_many_arguments)]
+fn rasterize_wallpaper_tile(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    rect: Rect,
+    pattern: WallpaperPattern,
+    primary: Rgba,
+    secondary: Rgba,
+    _accent: Rgba,
+    dark_mode: bool,
+) {
+    if rect.is_empty() {
+        return;
+    }
+    let x0 = rect.x.max(0).min(w as i32);
+    let y0 = rect.y.max(0).min(h as i32);
+    let x1 = rect.right().max(0).min(w as i32);
+    let y1 = rect.bottom().max(0).min(h as i32);
+    let rw = (rect.w.max(1)) as f32;
+    let rh = (rect.h.max(1)) as f32;
+
+    for py in y0..y1 {
+        let v = ((py - rect.y) as f32 + 0.5) / rh;
+        let row_off = (py as usize) * w * 4;
+        for px in x0..x1 {
+            let u = ((px - rect.x) as f32 + 0.5) / rw;
+            let rgb = match pattern {
+                WallpaperPattern::Solid => {
+                    let c0 = [primary.r as f32, primary.g as f32, primary.b as f32];
+                    let c1 = [secondary.r as f32, secondary.g as f32, secondary.b as f32];
+                    lerp_rgb(c0, c1, v * 0.25)
+                }
+                WallpaperPattern::Clouds => {
+                    // Classic Windows 95/98/ME sky blue + soft layered cumulus clouds
+                    let sky_top = rgb_from_hex(0x4E94E0);
+                    let sky_bot = rgb_from_hex(0x9BC9F6);
+                    let mut c = lerp_rgb(sky_top, sky_bot, v);
+                    const CLOUD_LOBES: [(f32, f32, f32, f32); 11] = [
+                        (0.22, 0.28, 0.14, 0.10),
+                        (0.32, 0.25, 0.12, 0.09),
+                        (0.15, 0.31, 0.10, 0.07),
+                        (0.66, 0.24, 0.16, 0.10),
+                        (0.76, 0.28, 0.12, 0.08),
+                        (0.57, 0.29, 0.11, 0.08),
+                        (0.42, 0.60, 0.17, 0.11),
+                        (0.54, 0.57, 0.14, 0.10),
+                        (0.31, 0.64, 0.12, 0.08),
+                        (0.84, 0.68, 0.14, 0.09),
+                        (0.12, 0.72, 0.13, 0.08),
+                    ];
+                    let dens = cloud_density(u, v, &CLOUD_LOBES);
+                    if dens > 0.001 {
+                        let shade = smoothstep(0.20, 0.80, v);
+                        let cloud_col = lerp_rgb(
+                            rgb_from_hex(0xFFFFFF),
+                            rgb_from_hex(0xD2E4F7),
+                            shade * 0.45,
+                        );
+                        c = blend_over(c, cloud_col, dens * 0.92);
+                    }
+                    c
+                }
+                WallpaperPattern::BlissHills => {
+                    // Windows XP Bliss: vibrant azure sky (#2B6FD6 -> #7AB4F5), cumulus clouds,
+                    // and rolling bright green hills (#4E9A2F -> #78BE20)
+                    let sky_top = rgb_from_hex(0x2B6FD6);
+                    let sky_mid = rgb_from_hex(0x5295EA);
+                    let sky_hor = rgb_from_hex(0x7AB4F5);
+                    let mut c = if v < 0.34 {
+                        lerp_rgb(sky_top, sky_mid, v / 0.34)
+                    } else {
+                        lerp_rgb(sky_mid, sky_hor, clamp01((v - 0.34) / 0.26))
+                    };
+                    const BLISS_CLOUDS: [(f32, f32, f32, f32); 8] = [
+                        (0.24, 0.22, 0.15, 0.075),
+                        (0.34, 0.20, 0.11, 0.065),
+                        (0.16, 0.25, 0.09, 0.055),
+                        (0.64, 0.18, 0.16, 0.070),
+                        (0.75, 0.22, 0.12, 0.060),
+                        (0.55, 0.23, 0.10, 0.055),
+                        (0.86, 0.30, 0.11, 0.050),
+                        (0.45, 0.33, 0.12, 0.045),
+                    ];
+                    if v < 0.56 {
+                        let cd = cloud_density(u, v, &BLISS_CLOUDS);
+                        if cd > 0.001 {
+                            let ccol = lerp_rgb(
+                                rgb_from_hex(0xFFFFFF),
+                                rgb_from_hex(0xDCEAF8),
+                                smoothstep(0.18, 0.40, v) * 0.5,
+                            );
+                            c = blend_over(c, ccol, cd * 0.88);
+                        }
+                    }
+                    // Far rolling hill
+                    let ridge_far = 0.51 - 0.065 * (u * 3.6 + 0.35).sin() - 0.02 * (u * 7.2).cos();
+                    let far_mask = smoothstep(ridge_far - 0.012, ridge_far + 0.012, v);
+                    if far_mask > 0.001 {
+                        let depth = clamp01((v - ridge_far) / 0.45);
+                        let far_green = lerp_rgb(
+                            rgb_from_hex(0x66B428),
+                            rgb_from_hex(0x4E9A2F),
+                            depth,
+                        );
+                        c = blend_over(c, far_green, far_mask);
+                    }
+                    // Foreground sweeping sunlit XP hill
+                    let dx = u - 0.32;
+                    let ridge_near = 0.57 + 0.06 * (u * 3.1 - 0.9).sin() + 0.05 * dx * dx;
+                    let near_mask = smoothstep(ridge_near - 0.014, ridge_near + 0.014, v);
+                    if near_mask > 0.001 {
+                        let depth = clamp01((v - ridge_near) / 0.42);
+                        let grass_wave = 0.5 + 0.5 * (u * 14.0 + v * 6.0).sin();
+                        let crest = rgb_from_hex(0x78BE20);
+                        let valley = rgb_from_hex(0x4E9A2F);
+                        let near_green = lerp_rgb(crest, valley, depth * 0.82 + grass_wave * 0.08);
+                        c = blend_over(c, near_green, near_mask);
+                    }
+                    c
+                }
+                WallpaperPattern::AeroBloom => {
+                    // Windows 7 Harmony: rich cyan-blue Aero gradient (#0B4F9C -> #33A6E8),
+                    // translucent sweeping glass ribbons, subtle 4-pane Windows glow in center
+                    let top_c = rgb_from_hex(0x0B4F9C);
+                    let bot_c = rgb_from_hex(0x33A6E8);
+                    let diag = clamp01(0.55 * v + 0.45 * (1.0 - (u - 0.5).abs() * 1.4));
+                    let mut c = lerp_rgb(top_c, bot_c, diag);
+
+                    // Radial Aero light aura at center
+                    let dcx = (u - 0.50) * 1.35;
+                    let dcy = (v - 0.46) * 1.65;
+                    let radial = (-(dcx * dcx + dcy * dcy) * 2.8).exp();
+                    c = blend_over(c, rgb_from_hex(0x7EE6FF), radial * 0.48);
+
+                    // Sweeping translucent glass ribbons
+                    let r1 = (v - (0.76 - 0.52 * u + 0.10 * (u * 5.2).sin())).abs();
+                    let r2 = (v - (0.64 - 0.36 * u - 0.08 * (u * 4.4 + 0.8).sin())).abs();
+                    let r3 = (v - (0.88 - 0.44 * u + 0.07 * (u * 6.0 + 1.4).sin())).abs();
+                    let rib1 = (-r1 * r1 * 140.0).exp();
+                    let rib2 = (-r2 * r2 * 180.0).exp();
+                    let rib3 = (-r3 * r3 * 220.0).exp();
+                    c = blend_over(c, rgb_from_hex(0xB8F2FF), rib1 * 0.42);
+                    c = blend_over(c, rgb_from_hex(0x6CD2FA), rib2 * 0.36);
+                    c = blend_over(c, rgb_from_hex(0xE0FAFF), rib3 * 0.28);
+
+                    // Subtle 4-pane Windows light glow in center
+                    let lx = u - 0.50;
+                    let ly = v - 0.46 - 0.018 * (lx * 18.0).sin();
+                    if lx.abs() < 0.14 && ly.abs() < 0.15 {
+                        let gap_x = smoothstep(0.008, 0.018, lx.abs());
+                        let gap_y = smoothstep(0.010, 0.020, ly.abs());
+                        let edge_x = 1.0 - smoothstep(0.10, 0.14, lx.abs());
+                        let edge_y = 1.0 - smoothstep(0.11, 0.15, ly.abs());
+                        let pane_alpha = gap_x * gap_y * edge_x * edge_y * 0.72;
+                        let pane_col = match (lx < 0.0, ly < 0.0) {
+                            (true, true) => rgb_from_hex(0xF25022),
+                            (false, true) => rgb_from_hex(0x7FBA00),
+                            (true, false) => rgb_from_hex(0x00A4EF),
+                            (false, false) => rgb_from_hex(0xFFB900),
+                        };
+                        c = blend_over(c, pane_col, pane_alpha);
+                    }
+                    c
+                }
+                WallpaperPattern::GeometricTiles => {
+                    // Windows 8.1 Lines and Colors: crisp Metro teal/blue/magenta/orange
+                    // overlapping angled geometric bands
+                    let mut c = lerp_rgb(rgb_from_hex(0x004B7A), rgb_from_hex(0x008272), u);
+
+                    // Wide diagonal Metro teal band
+                    let d_teal = (u * 0.65 + v * 0.76) - 0.48;
+                    let m_teal = smoothstep(-0.22, -0.20, d_teal) * (1.0 - smoothstep(0.14, 0.16, d_teal));
+                    c = blend_over(c, rgb_from_hex(0x00A89A), m_teal * 0.90);
+
+                    // Crossing electric Metro blue angled band
+                    let d_blue = (u * 0.80 - v * 0.60) - 0.08;
+                    let m_blue = smoothstep(-0.14, -0.12, d_blue) * (1.0 - smoothstep(0.18, 0.20, d_blue));
+                    c = blend_over(c, rgb_from_hex(0x0078D7), m_blue * 0.86);
+
+                    // Vibrant Metro magenta upper-right wedge
+                    let d_mag = (u * 0.55 + v * 0.84) - 0.86;
+                    let m_mag = smoothstep(-0.18, -0.16, d_mag) * (1.0 - smoothstep(0.08, 0.10, d_mag));
+                    c = blend_over(c, rgb_from_hex(0xD80073), m_mag * 0.88);
+
+                    // Warm Metro orange lower-right ribbon
+                    let d_org = (u * 0.72 - v * 0.69) - 0.16;
+                    let m_org = smoothstep(0.02, 0.04, d_org) * (1.0 - smoothstep(0.24, 0.26, d_org));
+                    c = blend_over(c, rgb_from_hex(0xF06418), m_org * 0.90);
+
+                    // Crisp luminous cyan accent stripe
+                    let d_hi = (u * 0.65 + v * 0.76) - 0.64;
+                    let m_hi = smoothstep(-0.02, -0.01, d_hi) * (1.0 - smoothstep(0.015, 0.025, d_hi));
+                    c = blend_over(c, rgb_from_hex(0x64E4F8), m_hi * 0.75);
+                    c
+                }
+                WallpaperPattern::FluentHero => {
+                    // Windows 10 Hero: deep navy #061A3A with volumetric diagonal cyan-blue
+                    // light beams radiating through a dark 4-pane perspective Windows logo on right
+                    let mut c = lerp_rgb(
+                        rgb_from_hex(0x030E24),
+                        rgb_from_hex(0x061A3A),
+                        clamp01(u * 0.8 + v * 0.2),
+                    );
+
+                    // Volumetric diagonal cyan-blue light beams from the right window origin
+                    let ox = 0.74;
+                    let oy = 0.48;
+                    let dx = u - ox;
+                    let dy = v - oy;
+                    if dx < 0.16 {
+                        let dist = (dx * dx + dy * dy).sqrt().max(0.01);
+                        let slope = dy / (-dx).max(0.04);
+                        let beam_upper = (-((slope + 0.34) * 3.6).powi(2)).exp();
+                        let beam_mid = (-((slope - 0.05) * 4.2).powi(2)).exp();
+                        let beam_lower = (-((slope - 0.44) * 3.4).powi(2)).exp();
+                        let falloff = (-dist * 1.9).exp();
+                        let intensity = (beam_upper * 0.75 + beam_mid * 0.95 + beam_lower * 0.70) * falloff;
+                        let beam_col = lerp_rgb(
+                            rgb_from_hex(0x0E68C8),
+                            rgb_from_hex(0x6CE0FF),
+                            clamp01(intensity * 1.15),
+                        );
+                        c = blend_over(c, beam_col, clamp01(intensity * 0.92));
+                    }
+
+                    // Bright atmospheric glow right behind the 4-pane logo
+                    let glow = (-(((u - 0.72) * 3.6).powi(2) + ((v - 0.48) * 3.2).powi(2))).exp();
+                    c = blend_over(c, rgb_from_hex(0x3DBBF8), glow * 0.65);
+
+                    // Dark 4-pane perspective Windows logo on the right (u in 0.54..0.88)
+                    if u >= 0.54 && u <= 0.88 {
+                        let t = (u - 0.54) / 0.34; // 0 left (narrower) -> 1 right (taller)
+                        let half_h = 0.16 + 0.14 * t;
+                        let top_e = 0.48 - half_h;
+                        let bot_e = 0.48 + half_h;
+                        if v >= top_e && v <= bot_e {
+                            let vm = (v - top_e) / (bot_e - top_e);
+                            let on_v_bar = (t - 0.46).abs() < 0.045;
+                            let on_h_bar = (vm - 0.50).abs() < 0.042;
+                            if on_v_bar || on_h_bar {
+                                c = blend_over(c, rgb_from_hex(0x98EEFF), 0.90);
+                            } else {
+                                let pane_c = lerp_rgb(
+                                    rgb_from_hex(0x04122B),
+                                    rgb_from_hex(0x0C3468),
+                                    t * 0.55,
+                                );
+                                c = blend_over(c, pane_c, 0.92);
+                            }
+                        }
+                    }
+                    c
+                }
+                WallpaperPattern::Win11Bloom => {
+                    // Windows 11 Bloom: soft light-blue #D8E7F9 or dark-mode #0A1633 backdrop
+                    // with layered translucent curved blue/indigo floral petals centered
+                    let mut c = if dark_mode {
+                        lerp_rgb(rgb_from_hex(0x0A1633), rgb_from_hex(0x050C1F), v)
+                    } else {
+                        lerp_rgb(rgb_from_hex(0xE8F1FC), rgb_from_hex(0xD8E7F9), v)
+                    };
+
+                    let px_n = u - 0.50;
+                    let py_n = v - 0.52;
+
+                    // Soft radial bloom glow behind petals
+                    let aura = (-(px_n * px_n * 8.0 + py_n * py_n * 10.0)).exp();
+                    let aura_col = if dark_mode {
+                        rgb_from_hex(0x16449E)
+                    } else {
+                        rgb_from_hex(0x98C6F8)
+                    };
+                    c = blend_over(c, aura_col, aura * 0.55);
+
+                    // 5 layered curved floral petals (offset rotated ellipses)
+                    let petals: [(f32, f32, f32, f32, f32, u32, f32); 5] = [
+                        (-0.11, -0.05, 0.22, 0.13, -0.45, 0x1648B8, 0.85),
+                        (0.11, -0.04, 0.22, 0.13, 0.42, 0x1E6AE8, 0.84),
+                        (-0.07, 0.08, 0.21, 0.12, 0.52, 0x263BA8, 0.86),
+                        (0.08, 0.07, 0.20, 0.12, -0.48, 0x368CF6, 0.86),
+                        (0.00, -0.01, 0.16, 0.11, 0.12, 0x74C4FF, 0.78),
+                    ];
+                    for &(ox, oy, rx, ry, ang, hex, alpha) in &petals {
+                        let ca = ang.cos();
+                        let sa = ang.sin();
+                        let lx = px_n - ox;
+                        let ly = py_n - oy;
+                        let rx_p = (lx * ca - ly * sa) / rx;
+                        let ry_p = (lx * sa + ly * ca) / ry;
+                        let d2 = rx_p * rx_p + ry_p * ry_p;
+                        if d2 < 1.35 {
+                            let mask = 1.0 - smoothstep(0.68, 1.05, d2);
+                            let rim = smoothstep(0.45, 0.92, d2) * mask;
+                            let base_col = rgb_from_hex(hex);
+                            let col = lerp_rgb(base_col, rgb_from_hex(0xB8E4FF), rim * 0.48);
+                            c = blend_over(c, col, mask * alpha);
+                        }
+                    }
+                    c
+                }
+                WallpaperPattern::SunsetHorizon => {
+                    // Autumn: warm amber sunset sky + glowing low sun + rolling russet hills
+                    let mut c = lerp_rgb(rgb_from_hex(0xB84A24), rgb_from_hex(0xF5D278), clamp01(v * 1.4));
+                    let sd2 = ((u - 0.62) * 2.8).powi(2) + ((v - 0.48) * 3.4).powi(2);
+                    let sun = (-sd2 * 5.0).exp();
+                    c = blend_over(c, rgb_from_hex(0xFFF3B8), sun * 0.85);
+                    let ridge = 0.56 - 0.05 * (u * 4.5).sin() + 0.03 * (u * 9.0).cos();
+                    let hill = smoothstep(ridge - 0.015, ridge + 0.015, v);
+                    if hill > 0.001 {
+                        let hcol = lerp_rgb(
+                            rgb_from_hex(0x9C3E1A),
+                            rgb_from_hex(0x4E2212),
+                            clamp01((v - ridge) / 0.42),
+                        );
+                        c = blend_over(c, hcol, hill);
+                    }
+                    c
+                }
+            };
+
+            let idx = row_off + (px as usize) * 4;
+            buf[idx] = rgb[0].clamp(0.0, 255.0) as u8;
+            buf[idx + 1] = rgb[1].clamp(0.0, 255.0) as u8;
+            buf[idx + 2] = rgb[2].clamp(0.0, 255.0) as u8;
+            buf[idx + 3] = 255;
+        }
+    }
+}
+
+fn draw_text_crisp(
     buf: &mut [u8],
     w: usize,
     _h: usize,
     rect: Rect,
     text: &str,
     color: Rgba,
+    font_size: u16,
+    bold: bool,
     align: TextAlign,
 ) {
     if rect.is_empty() || text.is_empty() {
         return;
     }
-    let style = crate::ported::text_render::TextStyle::regular(11.0);
+    let size = (font_size as f32).clamp(9.0, 22.0);
+    let style = if bold {
+        crate::ported::text_render::TextStyle::bold(size)
+    } else {
+        crate::ported::text_render::TextStyle::regular(size)
+    };
     let total_w = crate::ported::text_render::measure_text_px(text, style);
     let cx = match align {
         TextAlign::Left => rect.x,
         TextAlign::Center => rect.x + ((rect.w - total_w) / 2).max(0),
         TextAlign::Right => (rect.right() - total_w).max(rect.x),
     };
-    let cy = rect.y + ((rect.h - 7) / 2).max(0);
+    let line_h = (font_size as i32).max(9);
+    let cy = rect.y + ((rect.h - line_h) / 2).max(0);
     crate::ported::text_render::draw_text_rgba32(
         buf,
         w,

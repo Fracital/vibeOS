@@ -3,7 +3,7 @@
 //! Ported 1:1 from `NT/base/cmd/dir.c`, `display.c`, `cenv.c`, `cbatch.c`,
 //! `cfile.c`, `del.c`, `cinfo.c`, `cother.c`, `cclock.c`, and `cpath.c`.
 
-use super::dispatch::{cmd_table, dispatch};
+use super::dispatch::{cmd_table, dispatch, sys_cmd_table};
 use super::parser::{
     strip_quotes, CmpOp, IfCond, Node, CMDEXTVERSION, FOR_LOOP, FOR_MATCH_DIRONLY,
     FOR_MATCH_PARSE, FOR_MATCH_RECURSE,
@@ -2053,10 +2053,19 @@ pub fn e_help<F: CmdFs>(shell: &mut CmdShell<F>, args: &str) -> i32 {
         for entry in cmd_table::<F>() {
             shell.write_stdout(&format!("{:<14}{}\r\n", entry.name, entry.help));
         }
+        for entry in sys_cmd_table::<F>() {
+            shell.write_stdout(&format!("{:<14}{}\r\n", entry.name, entry.help));
+        }
         return 0;
     }
 
     for entry in cmd_table::<F>() {
+        if entry.name.eq_ignore_ascii_case(topic) {
+            shell.write_stdout(&format!("{}\r\n", entry.help));
+            return 0;
+        }
+    }
+    for entry in sys_cmd_table::<F>() {
         if entry.name.eq_ignore_ascii_case(topic) {
             shell.write_stdout(&format!("{}\r\n", entry.help));
             return 0;
@@ -2203,6 +2212,200 @@ pub fn e_pause<F: CmdFs>(shell: &mut CmdShell<F>, _args: &str) -> i32 {
 
 // PORT-REF: cmd.exe:cbatch.c:eBreak
 pub fn e_break<F: CmdFs>(_shell: &mut CmdShell<F>, _args: &str) -> i32 {
+    0
+}
+
+// ============================================================================
+// Built-in Windows system utilities (ipconfig, tasklist, whoami, hostname)
+// ============================================================================
+
+// PORT-REF: ipconfig.exe:ipconfig.c:DisplayInterfaceInfo
+pub fn e_ipconfig<F: CmdFs>(shell: &mut CmdShell<F>, args: &str) -> i32 {
+    let tokens = split_cmd_tokens(args);
+    let mut show_all = false;
+    for tok in &tokens {
+        if tok.eq_ignore_ascii_case("/all") {
+            show_all = true;
+        } else if tok.eq_ignore_ascii_case("/flushdns") {
+            shell.write_stdout(
+                "\r\nWindows IP Configuration\r\n\r\nSuccessfully flushed the DNS Resolver Cache.\r\n",
+            );
+            return 0;
+        } else if tok.eq_ignore_ascii_case("/release") {
+            shell.write_stdout(
+                "\r\nWindows IP Configuration\r\n\r\nEthernet adapter Local Area Connection:\r\n\r\n        Connection-specific DNS Suffix  . : \r\n        IP Address. . . . . . . . . . . . : 0.0.0.0\r\n        Subnet Mask . . . . . . . . . . . : 0.0.0.0\r\n        Default Gateway . . . . . . . . . : \r\n",
+            );
+            return 0;
+        } else if tok.eq_ignore_ascii_case("/renew") {
+            // Fall through to display renewed lease below.
+        } else {
+            shell.write_stderr(&format!(
+                "\r\nError: unrecognized or incomplete command line ({tok}).\r\n"
+            ));
+            return 1;
+        }
+    }
+
+    let host = shell
+        .get_env_raw("COMPUTERNAME")
+        .unwrap_or_else(|| "VIBEOS-PC".to_string());
+
+    shell.write_stdout("\r\nWindows IP Configuration\r\n\r\n");
+    if show_all {
+        shell.write_stdout(&format!(
+            "        Host Name . . . . . . . . . . . . : {host}\r\n\
+             \x20       Primary Dns Suffix  . . . . . . . : \r\n\
+             \x20       Node Type . . . . . . . . . . . . : Hybrid\r\n\
+             \x20       IP Routing Enabled. . . . . . . . : No\r\n\
+             \x20       WINS Proxy Enabled. . . . . . . . : No\r\n\r\n\
+             Ethernet adapter Local Area Connection:\r\n\r\n\
+             \x20       Connection-specific DNS Suffix  . : localdomain\r\n\
+             \x20       Description . . . . . . . . . . . : Intel(R) PRO/1000 MT Network Connection\r\n\
+             \x20       Physical Address. . . . . . . . . : 00-15-5D-01-02-03\r\n\
+             \x20       Dhcp Enabled. . . . . . . . . . . : Yes\r\n\
+             \x20       Autoconfiguration Enabled . . . . : Yes\r\n\
+             \x20       IP Address. . . . . . . . . . . . : 10.0.2.15\r\n\
+             \x20       Subnet Mask . . . . . . . . . . . : 255.255.255.0\r\n\
+             \x20       Default Gateway . . . . . . . . . : 10.0.2.2\r\n\
+             \x20       DHCP Server . . . . . . . . . . . : 10.0.2.2\r\n\
+             \x20       DNS Servers . . . . . . . . . . . : 10.0.2.3\r\n"
+        ));
+    } else {
+        shell.write_stdout(
+            "Ethernet adapter Local Area Connection:\r\n\r\n\
+             \x20       Connection-specific DNS Suffix  . : localdomain\r\n\
+             \x20       IP Address. . . . . . . . . . . . : 10.0.2.15\r\n\
+             \x20       Subnet Mask . . . . . . . . . . . : 255.255.255.0\r\n\
+             \x20       Default Gateway . . . . . . . . . : 10.0.2.2\r\n",
+        );
+    }
+    0
+}
+
+// PORT-REF: tasklist.exe:tasklist.cpp:DisplayTasks
+pub fn e_tasklist<F: CmdFs>(shell: &mut CmdShell<F>, args: &str) -> i32 {
+    const PROCS: [(&str, u32, &str, u32, u64); 10] = [
+        ("System Idle Process", 0, "Console", 0, 16),
+        ("System", 4, "Console", 0, 236),
+        ("smss.exe", 368, "Console", 0, 384),
+        ("csrss.exe", 424, "Console", 0, 3_412),
+        ("winlogon.exe", 448, "Console", 0, 4_280),
+        ("services.exe", 492, "Console", 0, 3_120),
+        ("lsass.exe", 504, "Console", 0, 5_640),
+        ("svchost.exe", 668, "Console", 0, 4_892),
+        ("explorer.exe", 1024, "Console", 0, 18_432),
+        ("cmd.exe", 1420, "Console", 0, 2_148),
+    ];
+
+    let tokens = split_cmd_tokens(args);
+    let mut no_header = false;
+    let mut format_mode = "TABLE";
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        if tok.eq_ignore_ascii_case("/NH") {
+            no_header = true;
+        } else if tok.eq_ignore_ascii_case("/FO") && i + 1 < tokens.len() {
+            i += 1;
+            let fmt = tokens[i].to_ascii_uppercase();
+            format_mode = match fmt.as_str() {
+                "CSV" => "CSV",
+                "LIST" => "LIST",
+                "TABLE" => "TABLE",
+                _ => {
+                    shell.write_stderr(&format!(
+                        "ERROR: Invalid argument/option - '{}'.\r\n",
+                        tokens[i]
+                    ));
+                    return 1;
+                }
+            };
+        }
+        i += 1;
+    }
+
+    match format_mode {
+        "CSV" => {
+            if !no_header {
+                shell.write_stdout(
+                    "\"Image Name\",\"PID\",\"Session Name\",\"Session#\",\"Mem Usage\"\r\n",
+                );
+            }
+            for (name, pid, sess, snum, mem_k) in PROCS {
+                let mem = format!("{} K", format_thousands(mem_k));
+                shell.write_stdout(&format!(
+                    "\"{name}\",\"{pid}\",\"{sess}\",\"{snum}\",\"{mem}\"\r\n"
+                ));
+            }
+        }
+        "LIST" => {
+            for (name, pid, sess, snum, mem_k) in PROCS {
+                let mem = format!("{} K", format_thousands(mem_k));
+                shell.write_stdout(&format!(
+                    "\r\nImage Name:   {name}\r\n\
+                     PID:          {pid}\r\n\
+                     Session Name: {sess}\r\n\
+                     Session#:     {snum}\r\n\
+                     Mem Usage:    {mem}\r\n"
+                ));
+            }
+        }
+        _ => {
+            if !no_header {
+                shell.write_stdout(
+                    "\r\nImage Name                   PID Session Name     Session#    Mem Usage\r\n\
+                     ========================= ====== ================ ======== ============\r\n",
+                );
+            }
+            for (name, pid, sess, snum, mem_k) in PROCS {
+                let mem = format!("{} K", format_thousands(mem_k));
+                shell.write_stdout(&format!(
+                    "{name:<25} {pid:>6} {sess:<16} {snum:>8} {mem:>12}\r\n"
+                ));
+            }
+        }
+    }
+    0
+}
+
+// PORT-REF: whoami.exe:whoami.c:wmain
+pub fn e_whoami<F: CmdFs>(shell: &mut CmdShell<F>, args: &str) -> i32 {
+    let domain = shell
+        .get_env_raw("USERDOMAIN")
+        .or_else(|| shell.get_env_raw("COMPUTERNAME"))
+        .unwrap_or_else(|| "VIBEOS-PC".to_string());
+    let user = shell
+        .get_env_raw("USERNAME")
+        .unwrap_or_else(|| "Administrator".to_string());
+    let qualified = format!(
+        "{}\\{}",
+        domain.to_ascii_lowercase(),
+        user.to_ascii_lowercase()
+    );
+
+    let tokens = split_cmd_tokens(args);
+    if tokens.iter().any(|t| t.eq_ignore_ascii_case("/USER") || t.eq_ignore_ascii_case("/ALL")) {
+        shell.write_stdout(
+            "\r\nUSER INFORMATION\r\n----------------\r\n\r\n\
+             User Name                    SID\r\n\
+             ============================ ============================================\r\n",
+        );
+        shell.write_stdout(&format!(
+            "{qualified:<28} S-1-5-21-1234567890-1234567890-1234567890-500\r\n"
+        ));
+        return 0;
+    }
+
+    shell.write_stdout(&format!("{qualified}\r\n"));
+    0
+}
+
+// PORT-REF: hostname.exe:hostname.c:main
+pub fn e_hostname<F: CmdFs>(shell: &mut CmdShell<F>, _args: &str) -> i32 {
+    let host = shell
+        .get_env_raw("COMPUTERNAME")
+        .unwrap_or_else(|| "VIBEOS-PC".to_string());
+    shell.write_stdout(&format!("{host}\r\n"));
     0
 }
 

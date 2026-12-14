@@ -142,12 +142,15 @@ pub const IDC_EULER: u32 = 149;
 pub const IDC_ABS: u32 = 152;
 pub const IDC_TEN_POW: u32 = 153;
 
-// Programmer UWP live radix rows and word-width toggle.
+// Programmer UWP live radix rows, bit-toggling keypad toggle, and word-width toggle.
 pub const IDC_PROG_HEX_ROW: u32 = 1200;
 pub const IDC_PROG_DEC_ROW: u32 = 1201;
 pub const IDC_PROG_OCT_ROW: u32 = 1202;
 pub const IDC_PROG_BIN_ROW: u32 = 1203;
 pub const IDC_WORD_WIDTH_CYCLE: u32 = 1204;
+pub const IDC_PROG_BIT_KEYPAD: u32 = 1205;
+/// Base virtual control ID for interactive 64-bit Programmer bit-toggling cells (`bit 0..=63`).
+pub const IDC_PROG_BIT_BASE: u32 = 1220;
 
 // Date Calculation mode controls.
 pub const IDC_DATE_SUBMODE: u32 = 1300;
@@ -323,7 +326,8 @@ const DIALOG_SCIENTIFIC_CONTROLS: &[RecompControlSpec] = &[
 const DIALOG_PROGRAMMER_CONTROLS: &[RecompControlSpec] = &[
     // Top bar.
     RecompControlSpec { id: IDC_NAV_TOGGLE, class_name: "BUTTON", text: "=", style: WS_VISIBLE_BTN, ex_style: 0, x: 4, y: 4, cx: 18, cy: 14 },
-    RecompControlSpec { id: IDC_MODE_TITLE, class_name: "STATIC", text: "Programmer", style: WS_VISIBLE_STATIC, ex_style: 0, x: 26, y: 6, cx: 120, cy: 12 },
+    RecompControlSpec { id: IDC_MODE_TITLE, class_name: "STATIC", text: "Programmer", style: WS_VISIBLE_STATIC, ex_style: 0, x: 26, y: 6, cx: 90, cy: 12 },
+    RecompControlSpec { id: IDC_PROG_BIT_KEYPAD, class_name: "BUTTON", text: "Bits", style: WS_VISIBLE_BTN, ex_style: 0, x: 118, y: 4, cx: 32, cy: 14 },
     RecompControlSpec { id: IDC_WORD_WIDTH_CYCLE, class_name: "BUTTON", text: "QWORD", style: WS_VISIBLE_BTN, ex_style: 0, x: 152, y: 4, cx: 42, cy: 14 },
     // Main display + live multi-radix readout rows (click any row to switch active radix).
     RecompControlSpec { id: IDC_RESULT_DISPLAY, class_name: "EDIT", text: "0", style: WS_VISIBLE_EDIT, ex_style: 0, x: 6, y: 20, cx: 188, cy: 18 },
@@ -902,6 +906,69 @@ impl SimpleDate {
     pub fn format_iso(self) -> String {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
+
+    /// Parses a strict `YYYY-MM-DD` calendar date string.
+    pub fn parse_iso(s: &str) -> Option<Self> {
+        let mut parts = s.trim().split('-');
+        let year: i32 = parts.next()?.parse().ok()?;
+        let month: u8 = parts.next()?.parse().ok()?;
+        let day: u8 = parts.next()?.parse().ok()?;
+        if parts.next().is_some() || !(1..=12).contains(&month) {
+            return None;
+        }
+        let max_d = days_in_month(year, month);
+        if day < 1 || day > max_d {
+            return None;
+        }
+        Some(Self { year, month, day })
+    }
+
+    /// Returns day of week index (`0 = Sunday`, `1 = Monday`, ..., `6 = Saturday`).
+    pub const fn weekday_index(self) -> u8 {
+        // 1970-01-01 was a Thursday (4).
+        let z = self.to_days_since_epoch();
+        let rem = (z + 4).rem_euclid(7);
+        rem as u8
+    }
+
+    pub const fn weekday_name(self) -> &'static str {
+        match self.weekday_index() {
+            0 => "Sunday",
+            1 => "Monday",
+            2 => "Tuesday",
+            3 => "Wednesday",
+            4 => "Thursday",
+            5 => "Friday",
+            _ => "Saturday",
+        }
+    }
+
+    pub const fn month_name(self) -> &'static str {
+        match self.month {
+            1 => "January",
+            2 => "February",
+            3 => "March",
+            4 => "April",
+            5 => "May",
+            6 => "June",
+            7 => "July",
+            8 => "August",
+            9 => "September",
+            10 => "October",
+            11 => "November",
+            _ => "December",
+        }
+    }
+
+    pub fn format_long(self) -> String {
+        format!(
+            "{}, {} {}, {}",
+            self.weekday_name(),
+            self.month_name(),
+            self.day,
+            self.year
+        )
+    }
 }
 
 pub const fn is_leap_year(year: i32) -> bool {
@@ -1053,6 +1120,10 @@ impl CurrencyUnit {
     pub const fn next(self) -> Self {
         Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
+
+    pub const fn prev(self) -> Self {
+        Self::ALL[(self as usize + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
 }
 
 /// Length units supported by the Length converter.
@@ -1121,6 +1192,10 @@ impl LengthUnit {
     pub const fn next(self) -> Self {
         Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
+
+    pub const fn prev(self) -> Self {
+        Self::ALL[(self as usize + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
 }
 
 /// Temperature units supported by the Temperature converter.
@@ -1144,6 +1219,10 @@ impl TemperatureUnit {
 
     pub const fn next(self) -> Self {
         Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+
+    pub const fn prev(self) -> Self {
+        Self::ALL[(self as usize + Self::ALL.len() - 1) % Self::ALL.len()]
     }
 }
 
@@ -1253,6 +1332,35 @@ impl ConverterState {
         }
     }
 
+    /// Converts `input_value()` from `to` unit back to `from` unit (used when the bottom field is active).
+    pub fn convert_reverse(&self, mode: UwpCalcMode) -> f64 {
+        let v = self.input_value();
+        match mode {
+            UwpCalcMode::Currency => {
+                let from_rate = self.rates_per_usd[self.currency_from as usize];
+                let to_rate = self.rates_per_usd[self.currency_to as usize].max(1e-12);
+                (v / to_rate) * from_rate
+            }
+            UwpCalcMode::Length => {
+                let meters = v * self.length_to.meters_per_unit();
+                meters / self.length_from.meters_per_unit()
+            }
+            UwpCalcMode::Temperature => {
+                let celsius = match self.temp_to {
+                    TemperatureUnit::Celsius => v,
+                    TemperatureUnit::Fahrenheit => (v - 32.0) * 5.0 / 9.0,
+                    TemperatureUnit::Kelvin => v - 273.15,
+                };
+                match self.temp_from {
+                    TemperatureUnit::Celsius => celsius,
+                    TemperatureUnit::Fahrenheit => celsius * 9.0 / 5.0 + 32.0,
+                    TemperatureUnit::Kelvin => celsius + 273.15,
+                }
+            }
+            _ => v,
+        }
+    }
+
     pub fn info_text(&self, mode: UwpCalcMode) -> String {
         match mode {
             UwpCalcMode::Currency => {
@@ -1276,7 +1384,27 @@ impl ConverterState {
                 )
             }
             UwpCalcMode::Temperature => {
-                format!("{} -> {}", self.temp_from.label(), self.temp_to.label())
+                // Show the supplementary third temperature scale like real Windows UWP Calculator.
+                let v = self.input_value();
+                let celsius = match self.temp_from {
+                    TemperatureUnit::Celsius => v,
+                    TemperatureUnit::Fahrenheit => (v - 32.0) * 5.0 / 9.0,
+                    TemperatureUnit::Kelvin => v - 273.15,
+                };
+                let third = TemperatureUnit::ALL
+                    .iter()
+                    .copied()
+                    .find(|&u| u != self.temp_from && u != self.temp_to);
+                if let Some(u) = third {
+                    let val = match u {
+                        TemperatureUnit::Celsius => celsius,
+                        TemperatureUnit::Fahrenheit => celsius * 9.0 / 5.0 + 32.0,
+                        TemperatureUnit::Kelvin => celsius + 273.15,
+                    };
+                    format!("About {} {}", format_converter_number(val), u.label())
+                } else {
+                    format!("{} -> {}", self.temp_from.label(), self.temp_to.label())
+                }
             }
             _ => String::new(),
         }
@@ -1322,6 +1450,10 @@ pub struct Win10UwpCalcRecomp {
     pub clipboard: String,
     pub second_fn: bool,
     pub focused_control: Option<u32>,
+    pub prog_bit_keypad: bool,
+    pub nav_selected_index: usize,
+    pub conv_edit_bottom: bool,
+    pub pending_yroot: bool,
 }
 
 impl Default for Win10UwpCalcRecomp {
@@ -1369,6 +1501,13 @@ impl Win10UwpCalcRecomp {
             clipboard: String::new(),
             second_fn: false,
             focused_control: None,
+            prog_bit_keypad: false,
+            nav_selected_index: UwpCalcMode::ALL
+                .iter()
+                .position(|&m| m == mode)
+                .unwrap_or(0),
+            conv_edit_bottom: false,
+            pending_yroot: false,
         };
         app.sync_controls();
         app
@@ -1378,9 +1517,16 @@ impl Win10UwpCalcRecomp {
     pub fn set_mode(&mut self, mode: UwpCalcMode) {
         self.mode = mode;
         self.nav_pane_open = false;
+        self.nav_selected_index = UwpCalcMode::ALL
+            .iter()
+            .position(|&m| m == mode)
+            .unwrap_or(0);
         if mode != UwpCalcMode::Programmer {
             self.engine.set_radix(Radix::Dec);
+            self.prog_bit_keypad = false;
         }
+        self.conv_edit_bottom = false;
+        self.pending_yroot = false;
         self.tree = RecompDialogTree::from_spec(
             mode.dialog_spec(),
             0x1000,
@@ -1406,6 +1552,10 @@ impl Win10UwpCalcRecomp {
         self.nav_pane_open = !self.nav_pane_open;
         if self.nav_pane_open {
             self.side_panel_open = false;
+            self.nav_selected_index = UwpCalcMode::ALL
+                .iter()
+                .position(|&m| m == self.mode)
+                .unwrap_or(0);
         }
         self.sync_controls();
     }
@@ -1445,7 +1595,14 @@ impl Win10UwpCalcRecomp {
                     self.date_state.add_or_sub_result().format_iso()
                 }
             },
-            m if m.is_converter() => format_converter_number(self.converter.convert(m)),
+            m if m.is_converter() => {
+                let val = if self.conv_edit_bottom {
+                    self.converter.convert_reverse(m)
+                } else {
+                    self.converter.convert(m)
+                };
+                format_converter_number(val)
+            }
             _ => self.engine.display_text(),
         }
     }
@@ -1505,14 +1662,121 @@ impl Win10UwpCalcRecomp {
         (hex, dec, oct, bin)
     }
 
-    /// Toggles a single bit (0..63, masked by active `WordWidth`) in Programmer mode.
-    pub fn toggle_bit(&mut self, bit_index: u32) -> bool {
-        let max_bits = match self.engine.word_width {
+    /// Returns grouped `(HEX, DEC, OCT, BIN)` strings for display in Programmer mode radix rows.
+    pub fn programmer_radix_strings_grouped(&self) -> (String, String, String, String) {
+        let (hex, dec, oct, bin) = self.programmer_radix_strings();
+        (
+            group_radix_digits(&hex, 4, ' '),
+            if self.engine.digit_grouping {
+                group_decimal_str(&dec)
+            } else {
+                dec
+            },
+            group_radix_digits(&oct, 3, ' '),
+            group_radix_digits(&bin, 4, ' '),
+        )
+    }
+
+    /// Toggles between the standard Programmer keypad and the 64-bit interactive Bit-Toggling Keypad.
+    pub fn toggle_programmer_bit_keypad(&mut self) {
+        if self.mode == UwpCalcMode::Programmer {
+            self.prog_bit_keypad = !self.prog_bit_keypad;
+            self.sync_controls();
+        }
+    }
+
+    /// Returns the bit width (64, 32, 16, or 8) for the active Programmer `WordWidth`.
+    pub const fn programmer_bit_width(&self) -> u32 {
+        match self.engine.word_width {
             WordWidth::Qword => 64,
             WordWidth::Dword => 32,
             WordWidth::Word => 16,
             WordWidth::Byte => 8,
-        };
+        }
+    }
+
+    /// Returns whether bit `bit_index` (`0..64`) is currently set in the Programmer value.
+    pub fn programmer_bit_value(&self, bit_index: u32) -> bool {
+        if bit_index >= self.programmer_bit_width() {
+            return false;
+        }
+        let cur = (self.engine.current_value().trunc() as i64 as u64) & self.engine.word_width.mask();
+        ((cur >> bit_index) & 1) != 0
+    }
+
+    /// Returns the client pixel rectangle for a bit cell (`0..64`) in the Programmer Bit-Toggling Keypad.
+    pub fn programmer_bit_rect(&self, bit_index: u32) -> Option<PxRect> {
+        if self.mode != UwpCalcMode::Programmer || bit_index >= 64 {
+            return None;
+        }
+        let area = self.programmer_bit_grid_rect();
+        if area.w <= 0 || area.h <= 0 {
+            return None;
+        }
+        // 4 rows x 4 nibbles = 16 nibbles (64 bits), MSB (63) at top-left, LSB (0) at bottom-right.
+        let nibble_from_lsb = bit_index / 4; // 0..15
+        let nibble_from_msb = 15 - nibble_from_lsb; // 0..15
+        let row = (nibble_from_msb / 4) as i32; // 0..3
+        let nibble_col = (nibble_from_msb % 4) as i32; // 0..3
+        let bit_in_nibble = (3 - (bit_index % 4)) as i32; // 0 (MSB of nibble) .. 3 (LSB)
+
+        let row_h = (area.h / 4).max(24);
+        let nibble_gap = 6;
+        let nibble_w = ((area.w - nibble_gap * 3) / 4).max(16);
+        let bit_w = (nibble_w / 4).max(4);
+        let bit_h = (row_h - 14).max(12);
+
+        let nx = area.x + nibble_col * (nibble_w + nibble_gap);
+        let ny = area.y + row * row_h;
+        Some(PxRect {
+            x: nx + bit_in_nibble * bit_w,
+            y: ny,
+            w: (bit_w - 1).max(3),
+            h: bit_h,
+        })
+    }
+
+    fn programmer_bit_grid_rect(&self) -> PxRect {
+        let top = self
+            .tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_AND)
+            .map(|c| c.rect.y)
+            .unwrap_or(176);
+        let left = 6;
+        let w = (self.tree.client_size.w - 12).max(120);
+        let h = (self.tree.client_size.h - top - 8).max(96);
+        PxRect { x: left, y: top, w, h }
+    }
+
+    /// Circularly rotates the Programmer value left by 1 bit within the active `WordWidth`.
+    pub fn programmer_rotate_left(&mut self) {
+        let bits = self.programmer_bit_width();
+        let mask = self.engine.word_width.mask();
+        let cur = (self.engine.current_value().trunc() as i64 as u64) & mask;
+        let rotated = ((cur << 1) | (cur >> (bits - 1))) & mask;
+        let signed = sign_extend_word(rotated, self.engine.word_width);
+        self.engine.set_value(signed as f64);
+        self.engine.entering_number = false;
+        self.sync_controls();
+    }
+
+    /// Circularly rotates the Programmer value right by 1 bit within the active `WordWidth`.
+    pub fn programmer_rotate_right(&mut self) {
+        let bits = self.programmer_bit_width();
+        let mask = self.engine.word_width.mask();
+        let cur = (self.engine.current_value().trunc() as i64 as u64) & mask;
+        let rotated = ((cur >> 1) | (cur << (bits - 1))) & mask;
+        let signed = sign_extend_word(rotated, self.engine.word_width);
+        self.engine.set_value(signed as f64);
+        self.engine.entering_number = false;
+        self.sync_controls();
+    }
+
+    /// Toggles a single bit (0..63, masked by active `WordWidth`) in Programmer mode.
+    pub fn toggle_bit(&mut self, bit_index: u32) -> bool {
+        let max_bits = self.programmer_bit_width();
         if bit_index >= max_bits {
             return false;
         }
@@ -1553,7 +1817,11 @@ impl Win10UwpCalcRecomp {
     }
 
     pub fn converter_output_value(&self) -> f64 {
-        self.converter.convert(self.mode)
+        if self.conv_edit_bottom {
+            self.converter.convert_reverse(self.mode)
+        } else {
+            self.converter.convert(self.mode)
+        }
     }
 
     pub fn set_date_from(&mut self, date: SimpleDate) {
@@ -1564,6 +1832,37 @@ impl Win10UwpCalcRecomp {
     pub fn set_date_to(&mut self, date: SimpleDate) {
         self.date_state.to_date = date;
         self.sync_controls();
+    }
+
+    /// Parses and applies an ISO `YYYY-MM-DD` date string to the `From` date.
+    pub fn set_date_from_str(&mut self, iso: &str) -> bool {
+        let Some(d) = SimpleDate::parse_iso(iso) else {
+            return false;
+        };
+        self.set_date_from(d);
+        true
+    }
+
+    /// Parses and applies an ISO `YYYY-MM-DD` date string to the `To` date.
+    pub fn set_date_to_str(&mut self, iso: &str) -> bool {
+        let Some(d) = SimpleDate::parse_iso(iso) else {
+            return false;
+        };
+        self.set_date_to(d);
+        true
+    }
+
+    /// Sets Date Calculation add/subtract offsets directly (clamped to non-negative).
+    pub fn set_date_offsets(&mut self, years: i32, months: i32, days: i32) {
+        self.date_state.offset_years = years.max(0);
+        self.date_state.offset_months = months.max(0);
+        self.date_state.offset_days = days.max(0);
+        self.sync_controls();
+    }
+
+    /// Resets Date Calculation add/subtract offsets to `0y 0m 0d`.
+    pub fn reset_date_offsets(&mut self) {
+        self.set_date_offsets(0, 0, 0);
     }
 
     /// Dispatches a keyboard accelerator from `UWP_CALC_ACCELERATORS`.
@@ -1577,21 +1876,138 @@ impl Win10UwpCalcRecomp {
         false
     }
 
-    /// Hit-tests `(x, y)` in client pixel coordinates, respecting overlay Z-order.
+    /// Handles a virtual key-down event (`VK_*` code + modifiers), including overlay dismissal,
+    /// Hamburger drawer keyboard navigation, and standard Windows Calculator shortcuts.
+    pub fn handle_key_down(&mut self, vk: u16, ctrl: bool, alt: bool) -> bool {
+        // Escape dismisses open overlays first, then clears the calculator.
+        if vk == 0x1B && !ctrl && !alt {
+            if self.about_open {
+                self.about_open = false;
+                self.sync_controls();
+                return true;
+            }
+            if self.nav_pane_open {
+                self.nav_pane_open = false;
+                self.sync_controls();
+                return true;
+            }
+            if self.side_panel_open {
+                self.side_panel_open = false;
+                self.sync_controls();
+                return true;
+            }
+            return self.command(IDC_CLEAR);
+        }
+
+        // Keyboard navigation inside the open Hamburger NavigationView drawer.
+        if self.nav_pane_open && !ctrl && !alt {
+            match vk {
+                0x26 => {
+                    // VK_UP
+                    let n = UwpCalcMode::ALL.len();
+                    self.nav_selected_index = (self.nav_selected_index + n - 1) % n;
+                    self.focused_control = Some(UwpCalcMode::ALL[self.nav_selected_index].nav_control_id());
+                    self.sync_controls();
+                    return true;
+                }
+                0x28 => {
+                    // VK_DOWN
+                    let n = UwpCalcMode::ALL.len();
+                    self.nav_selected_index = (self.nav_selected_index + 1) % n;
+                    self.focused_control = Some(UwpCalcMode::ALL[self.nav_selected_index].nav_control_id());
+                    self.sync_controls();
+                    return true;
+                }
+                0x0D => {
+                    // VK_RETURN
+                    let mode = UwpCalcMode::ALL[self.nav_selected_index % UwpCalcMode::ALL.len()];
+                    self.set_mode(mode);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        let mut virt = FVIRTKEY;
+        if ctrl {
+            virt |= FCONTROL;
+        }
+        if alt {
+            virt |= FALT;
+        }
+        if self.accelerator(virt, vk) {
+            return true;
+        }
+        if !ctrl && !alt && vk == 0x0D {
+            return self.command(IDC_EQU);
+        }
+        false
+    }
+
+    /// Handles a printable character input (`'0'..='9'`, `'a'..='f'`, operators, Enter, Backspace).
+    pub fn handle_char(&mut self, ch: char) -> bool {
+        if self.about_open || self.nav_pane_open {
+            return false;
+        }
+        let id = match ch {
+            '0'..='9' => IDC_0 + (ch as u32 - '0' as u32),
+            'a'..='f' => IDC_A + (ch as u32 - 'a' as u32),
+            'A'..='F' => IDC_A + (ch as u32 - 'A' as u32),
+            '.' => IDC_DECIMAL,
+            '+' => IDC_ADD,
+            '-' => IDC_SUB,
+            '*' => IDC_MUL,
+            '/' => IDC_DIV,
+            '%' => IDC_PERCENT,
+            '=' | '\r' | '\n' => IDC_EQU,
+            '(' => IDC_OPENP,
+            ')' => IDC_CLOSEP,
+            '^' => IDC_PWR,
+            '&' => IDC_AND,
+            '|' => IDC_OR,
+            '~' => IDC_NOT,
+            '\x08' => IDC_BACKSPACE,
+            _ => return false,
+        };
+        self.command(id)
+    }
+
+    /// Hit-tests `(x, y)` in client pixel coordinates, respecting overlay Z-order and
+    /// Programmer Bit-Toggling Keypad geometry.
     pub fn hit_test(&self, x: i32, y: i32) -> Option<u32> {
         if self.about_open {
             let (ox, oy) = self.about_origin_px();
             return self.about_tree.hit_test_control(x - ox, y - oy);
         }
         if self.nav_pane_open {
-            if let Some(id) = self.nav_tree.hit_test_control(x, y) {
-                return Some(id);
+            if x >= 0 && x < self.nav_tree.client_size.w && y >= 0 && y < self.nav_tree.client_size.h {
+                return self.nav_tree.hit_test_control(x, y);
             }
+            return None;
         }
         if self.side_panel_open {
             let (ox, oy) = self.side_origin_px();
-            if let Some(id) = self.side_tree.hit_test_control(x - ox, y - oy) {
-                return Some(id);
+            if x >= ox
+                && x < ox + self.side_tree.client_size.w
+                && y >= oy
+                && y < oy + self.side_tree.client_size.h
+            {
+                return self.side_tree.hit_test_control(x - ox, y - oy);
+            }
+            return None;
+        }
+        if self.mode == UwpCalcMode::Programmer && self.prog_bit_keypad {
+            let area = self.programmer_bit_grid_rect();
+            if y >= area.y {
+                let max_bits = self.programmer_bit_width();
+                for bit in 0..max_bits {
+                    if let Some(r) = self.programmer_bit_rect(bit) {
+                        if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h {
+                            return Some(IDC_PROG_BIT_BASE + bit);
+                        }
+                    }
+                }
+                return None;
             }
         }
         self.tree.hit_test_control(x, y)
@@ -1599,8 +2015,55 @@ impl Win10UwpCalcRecomp {
 
     /// Clicks at client pixel `(x, y)` and dispatches the hit control command.
     pub fn click_at(&mut self, x: i32, y: i32) -> Option<u32> {
+        // Light-dismiss open Nav drawer or History/Memory flyout when clicking outside.
+        if !self.about_open {
+            if self.nav_pane_open && x >= self.nav_tree.client_size.w {
+                self.nav_pane_open = false;
+                self.sync_controls();
+                return None;
+            }
+            if self.side_panel_open {
+                let (ox, _oy) = self.side_origin_px();
+                if x < ox {
+                    self.side_panel_open = false;
+                    self.sync_controls();
+                    return None;
+                }
+            }
+        }
+
         let hit = self.hit_test(x, y)?;
         self.focused_control = Some(hit);
+
+        // Clicking an item row inside History / Memory list box recalls that entry directly.
+        if self.side_panel_open && hit == IDC_SIDE_LIST {
+            let (_ox, oy) = self.side_origin_px();
+            if let Some(list_rect) = self
+                .side_tree
+                .children
+                .iter()
+                .find(|c| c.control_id == IDC_SIDE_LIST)
+                .map(|c| c.rect)
+            {
+                let rel_y = y - oy - list_rect.y - 4;
+                if rel_y >= 0 {
+                    let row = (rel_y / 16) as usize;
+                    match self.side_panel_tab {
+                        SidePanelTab::History => {
+                            let _ = self.recall_history(row);
+                        }
+                        SidePanelTab::Memory => {
+                            if self.recall_memory(row) {
+                                self.side_panel_open = false;
+                                self.sync_controls();
+                            }
+                        }
+                    }
+                }
+            }
+            return Some(hit);
+        }
+
         self.command(hit);
         Some(hit)
     }
@@ -1816,6 +2279,12 @@ impl Win10UwpCalcRecomp {
                 self.date_state.offset_years += 1;
                 true
             }
+            IDC_DATE_OFFSET_LABEL => {
+                self.date_state.offset_years = 0;
+                self.date_state.offset_months = 0;
+                self.date_state.offset_days = 0;
+                true
+            }
             _ => false,
         };
         if handled {
@@ -1845,6 +2314,22 @@ impl Win10UwpCalcRecomp {
             IDC_SIGN => {
                 if self.mode == UwpCalcMode::Temperature {
                     self.converter.toggle_sign();
+                }
+                true
+            }
+            IDC_CONV_INPUT => {
+                if self.conv_edit_bottom {
+                    let top_val = self.converter.convert_reverse(self.mode);
+                    self.converter.input_text = format_converter_number(top_val);
+                    self.conv_edit_bottom = false;
+                }
+                true
+            }
+            IDC_CONV_OUTPUT => {
+                if !self.conv_edit_bottom {
+                    let bot_val = self.converter.convert(self.mode);
+                    self.converter.input_text = format_converter_number(bot_val);
+                    self.conv_edit_bottom = true;
                 }
                 true
             }
@@ -1939,34 +2424,58 @@ impl Win10UwpCalcRecomp {
             IDC_CLEAR => {
                 self.engine.clear_all();
                 self.second_fn = false;
+                self.pending_yroot = false;
                 true
             }
             IDC_SIGN => {
-                self.engine.negate();
+                if self.mode == UwpCalcMode::Programmer {
+                    let mask = self.engine.word_width.mask();
+                    let cur = (self.engine.current_value().trunc() as i64 as u64) & mask;
+                    let neg = (0u64.wrapping_sub(cur)) & mask;
+                    let signed = sign_extend_word(neg, self.engine.word_width);
+                    self.engine.set_value(signed as f64);
+                } else {
+                    self.engine.negate();
+                }
                 true
             }
             IDC_ADD => {
+                self.pending_yroot = false;
                 self.engine.set_binary_op(BinaryOp::Add);
                 true
             }
             IDC_SUB => {
+                self.pending_yroot = false;
                 self.engine.set_binary_op(BinaryOp::Sub);
                 true
             }
             IDC_MUL => {
+                self.pending_yroot = false;
                 self.engine.set_binary_op(BinaryOp::Mul);
                 true
             }
             IDC_DIV => {
+                self.pending_yroot = false;
                 self.engine.set_binary_op(BinaryOp::Div);
                 true
             }
             IDC_MOD => {
+                self.pending_yroot = false;
                 self.engine.set_binary_op(BinaryOp::Mod);
                 true
             }
             IDC_PWR => {
-                self.engine.set_binary_op(BinaryOp::Pow);
+                if self.second_fn && self.mode == UwpCalcMode::Scientific {
+                    let cur = self.engine.current_value();
+                    self.engine.accumulator = cur;
+                    self.engine.pending_op = Some(BinaryOp::Pow);
+                    self.engine.entering_number = false;
+                    self.engine.history_expr = format!("{} yroot ", self.engine.display_text());
+                    self.pending_yroot = true;
+                } else {
+                    self.pending_yroot = false;
+                    self.engine.set_binary_op(BinaryOp::Pow);
+                }
                 true
             }
             IDC_AND => {
@@ -2002,6 +2511,36 @@ impl Win10UwpCalcRecomp {
                 true
             }
             IDC_EQU => {
+                if self.pending_yroot {
+                    self.pending_yroot = false;
+                    let base = self.engine.accumulator;
+                    let root = self.engine.current_value();
+                    self.engine.pending_op = None;
+                    if root == 0.0 || (base < 0.0 && root.fract() != 0.0) {
+                        self.engine.error = Some("Invalid input for function.");
+                    } else {
+                        let res = if base < 0.0 {
+                            -((-base).powf(1.0 / root))
+                        } else {
+                            base.powf(1.0 / root)
+                        };
+                        let expr = format!("{base} yroot {root} =");
+                        self.engine.set_value(res);
+                        self.engine.history_expr.clear();
+                        self.engine.entering_number = false;
+                        let result_text = self.engine.display_text();
+                        let value = self.engine.current_value();
+                        self.history_entries.insert(
+                            0,
+                            HistoryEntry {
+                                expression: expr,
+                                result_text,
+                                value,
+                            },
+                        );
+                    }
+                    return true;
+                }
                 let prev_tape_len = self.engine.history_tape.len();
                 self.engine.equals();
                 if self.engine.error.is_none() {
@@ -2028,26 +2567,35 @@ impl Win10UwpCalcRecomp {
                 true
             }
             IDC_SQRT => {
+                let raw_text = self.engine.display_text();
                 if self.second_fn {
                     let v = self.engine.current_value();
+                    self.engine.history_expr = format!("cuberoot({raw_text})");
                     self.engine.set_value(v.cbrt());
                     self.engine.entering_number = false;
                 } else {
+                    self.engine.history_expr = format!("sqrt({raw_text})");
                     self.engine.sqrt();
                 }
                 true
             }
             IDC_SQR => {
+                let raw_text = self.engine.display_text();
                 if self.second_fn {
                     let v = self.engine.current_value();
+                    self.engine.history_expr = format!("cube({raw_text})");
                     self.engine.set_value(v * v * v);
                     self.engine.entering_number = false;
                 } else {
+                    self.engine.inv = false;
+                    self.engine.history_expr = format!("sqr({raw_text})");
                     self.engine.square();
                 }
                 true
             }
             IDC_REC => {
+                let raw_text = self.engine.display_text();
+                self.engine.history_expr = format!("1/({raw_text})");
                 self.engine.reciprocal();
                 true
             }
@@ -2056,10 +2604,13 @@ impl Win10UwpCalcRecomp {
                 true
             }
             IDC_FAC => {
+                let raw_text = self.engine.display_text();
+                self.engine.history_expr = format!("fact({raw_text})");
                 self.engine.factorial();
                 true
             }
             IDC_PI => {
+                self.engine.inv = self.second_fn;
                 self.engine.pi();
                 true
             }
@@ -2069,16 +2620,21 @@ impl Win10UwpCalcRecomp {
                 true
             }
             IDC_ABS => {
+                let raw_text = self.engine.display_text();
                 let v = self.engine.current_value().abs();
+                self.engine.history_expr = format!("abs({raw_text})");
                 self.engine.set_value(v);
                 self.engine.entering_number = false;
                 true
             }
             IDC_TEN_POW => {
+                let raw_text = self.engine.display_text();
                 let v = self.engine.current_value();
                 let res = if self.second_fn {
+                    self.engine.history_expr = format!("2^({raw_text})");
                     2.0_f64.powf(v)
                 } else {
+                    self.engine.history_expr = format!("10^({raw_text})");
                     10.0_f64.powf(v)
                 };
                 self.engine.set_value(res);
@@ -2086,26 +2642,47 @@ impl Win10UwpCalcRecomp {
                 true
             }
             IDC_LOG => {
+                let raw_text = self.engine.display_text();
                 self.engine.inv = self.second_fn;
+                self.engine.history_expr = if self.second_fn {
+                    format!("10^({raw_text})")
+                } else {
+                    format!("log({raw_text})")
+                };
                 self.engine.log10();
                 true
             }
             IDC_LN => {
+                let raw_text = self.engine.display_text();
                 self.engine.inv = self.second_fn;
+                self.engine.history_expr = if self.second_fn {
+                    format!("e^({raw_text})")
+                } else {
+                    format!("ln({raw_text})")
+                };
                 self.engine.ln();
                 true
             }
             IDC_SIN => {
+                let raw_text = self.engine.display_text();
+                let fn_name = trig_label("sin", self.second_fn, self.engine.hyp);
+                self.engine.history_expr = format!("{fn_name}({raw_text})");
                 self.engine.inv = self.second_fn;
                 self.engine.trig_sin();
                 true
             }
             IDC_COS => {
+                let raw_text = self.engine.display_text();
+                let fn_name = trig_label("cos", self.second_fn, self.engine.hyp);
+                self.engine.history_expr = format!("{fn_name}({raw_text})");
                 self.engine.inv = self.second_fn;
                 self.engine.trig_cos();
                 true
             }
             IDC_TAN => {
+                let raw_text = self.engine.display_text();
+                let fn_name = trig_label("tan", self.second_fn, self.engine.hyp);
+                self.engine.history_expr = format!("{fn_name}({raw_text})");
                 self.engine.inv = self.second_fn;
                 self.engine.trig_tan();
                 true
@@ -2199,6 +2776,14 @@ impl Win10UwpCalcRecomp {
                 self.engine.set_word_width(next);
                 true
             }
+            IDC_PROG_BIT_KEYPAD => {
+                self.prog_bit_keypad = !self.prog_bit_keypad;
+                true
+            }
+            IDC_PROG_BIT_BASE..=1283 => {
+                let bit = id - IDC_PROG_BIT_BASE;
+                self.toggle_bit(bit)
+            }
             _ => false,
         }
     }
@@ -2228,11 +2813,31 @@ impl Win10UwpCalcRecomp {
                     self.tree
                         .set_dlg_item_text(IDC_TEN_POW, if self.second_fn { "2^x" } else { "10^x" });
                     self.tree
-                        .set_dlg_item_text(IDC_SIN, if self.second_fn { "asin" } else { "sin" });
+                        .set_dlg_item_text(IDC_LOG, if self.second_fn { "10^x" } else { "log" });
                     self.tree
-                        .set_dlg_item_text(IDC_COS, if self.second_fn { "acos" } else { "cos" });
+                        .set_dlg_item_text(IDC_LN, if self.second_fn { "e^x" } else { "ln" });
                     self.tree
-                        .set_dlg_item_text(IDC_TAN, if self.second_fn { "atan" } else { "tan" });
+                        .set_dlg_item_text(IDC_PI, if self.second_fn { "2pi" } else { "pi" });
+                    self.tree
+                        .set_dlg_item_text(IDC_PWR, if self.second_fn { "yroot" } else { "x^y" });
+                    self.tree.set_dlg_item_text(
+                        IDC_SIN,
+                        trig_label("sin", self.second_fn, self.engine.hyp),
+                    );
+                    self.tree.set_dlg_item_text(
+                        IDC_COS,
+                        trig_label("cos", self.second_fn, self.engine.hyp),
+                    );
+                    self.tree.set_dlg_item_text(
+                        IDC_TAN,
+                        trig_label("tan", self.second_fn, self.engine.hyp),
+                    );
+                    let open_p = if self.engine.paren_stack.is_empty() {
+                        "(".to_string()
+                    } else {
+                        format!("( {}", self.engine.paren_stack.len())
+                    };
+                    self.tree.set_dlg_item_text(IDC_OPENP, open_p);
                 }
                 let has_mem = !self.memory_slots.is_empty();
                 for c in &mut self.tree.children {
@@ -2247,7 +2852,7 @@ impl Win10UwpCalcRecomp {
                 }
             }
             UwpCalcMode::Programmer => {
-                let (hex, dec, oct, bin) = self.programmer_radix_strings();
+                let (hex, dec, oct, bin) = self.programmer_radix_strings_grouped();
                 self.tree
                     .set_dlg_item_text(IDC_RESULT_DISPLAY, self.engine.display_text());
                 self.tree
@@ -2258,6 +2863,10 @@ impl Win10UwpCalcRecomp {
                     .set_dlg_item_text(IDC_PROG_OCT_ROW, format!("OCT  {oct}"));
                 self.tree
                     .set_dlg_item_text(IDC_PROG_BIN_ROW, format!("BIN  {bin}"));
+                self.tree.set_dlg_item_text(
+                    IDC_PROG_BIT_KEYPAD,
+                    if self.prog_bit_keypad { "Keys" } else { "Bits" },
+                );
                 let width_label = match self.engine.word_width {
                     WordWidth::Qword => "QWORD",
                     WordWidth::Dword => "DWORD",
@@ -2275,6 +2884,7 @@ impl Win10UwpCalcRecomp {
                         }
                         IDC_A..=IDC_F => c.enabled = self.engine.radix == Radix::Hex,
                         IDC_MR => c.enabled = has_mem,
+                        IDC_PROG_BIT_KEYPAD => c.checked = self.prog_bit_keypad,
                         IDC_PROG_HEX_ROW => c.checked = self.engine.radix == Radix::Hex,
                         IDC_PROG_DEC_ROW => c.checked = self.engine.radix == Radix::Dec,
                         IDC_PROG_OCT_ROW => c.checked = self.engine.radix == Radix::Oct,
@@ -2313,20 +2923,33 @@ impl Win10UwpCalcRecomp {
                         let res = self.date_state.add_or_sub_result();
                         self.tree.set_dlg_item_text(IDC_DATE_RESULT_LABEL, "Date");
                         self.tree.set_dlg_item_text(IDC_DATE_RESULT, res.format_iso());
+                        let mode_prefix = if self.date_state.add_mode {
+                            "Add"
+                        } else {
+                            "Subtract"
+                        };
                         self.tree.set_dlg_item_text(
                             IDC_DATE_TOTAL_DAYS,
-                            if self.date_state.add_mode {
-                                "Mode: Add"
-                            } else {
-                                "Mode: Subtract"
-                            },
+                            format!("{mode_prefix}: {}", res.format_long()),
                         );
                     }
                 }
+                let is_diff = self.date_state.submode == DateCalcSubmode::DifferenceBetweenDates;
                 for c in &mut self.tree.children {
                     match c.control_id {
-                        IDC_DATE_OP_ADD => c.checked = self.date_state.add_mode,
-                        IDC_DATE_OP_SUB => c.checked = !self.date_state.add_mode,
+                        IDC_DATE_TO | IDC_DATE_TO_PREV | IDC_DATE_TO_NEXT => c.enabled = is_diff,
+                        IDC_DATE_OP_ADD => {
+                            c.enabled = !is_diff;
+                            c.checked = self.date_state.add_mode;
+                        }
+                        IDC_DATE_OP_SUB => {
+                            c.enabled = !is_diff;
+                            c.checked = !self.date_state.add_mode;
+                        }
+                        IDC_DATE_DAYS_MINUS
+                        | IDC_DATE_DAYS_PLUS
+                        | IDC_DATE_MONTHS_PLUS
+                        | IDC_DATE_YEARS_PLUS => c.enabled = !is_diff,
                         _ => {}
                     }
                 }
@@ -2347,17 +2970,29 @@ impl Win10UwpCalcRecomp {
                     ),
                     _ => ("", ""),
                 };
-                let out_text = format_converter_number(self.converter.convert(self.mode));
-                self.tree
-                    .set_dlg_item_text(IDC_CONV_INPUT, self.converter.input_text.clone());
+                let (top_text, bot_text) = if self.conv_edit_bottom {
+                    (
+                        format_converter_number(self.converter.convert_reverse(self.mode)),
+                        self.converter.input_text.clone(),
+                    )
+                } else {
+                    (
+                        self.converter.input_text.clone(),
+                        format_converter_number(self.converter.convert(self.mode)),
+                    )
+                };
+                self.tree.set_dlg_item_text(IDC_CONV_INPUT, top_text);
                 self.tree.set_dlg_item_text(IDC_CONV_FROM_UNIT, from_label);
-                self.tree.set_dlg_item_text(IDC_CONV_OUTPUT, out_text);
+                self.tree.set_dlg_item_text(IDC_CONV_OUTPUT, bot_text);
                 self.tree.set_dlg_item_text(IDC_CONV_TO_UNIT, to_label);
                 self.tree
                     .set_dlg_item_text(IDC_CONV_INFO, self.converter.info_text(self.mode));
                 for c in &mut self.tree.children {
-                    if c.control_id == IDC_SIGN {
-                        c.enabled = self.mode == UwpCalcMode::Temperature;
+                    match c.control_id {
+                        IDC_SIGN => c.enabled = self.mode == UwpCalcMode::Temperature,
+                        IDC_CONV_INPUT => c.checked = !self.conv_edit_bottom,
+                        IDC_CONV_OUTPUT => c.checked = self.conv_edit_bottom,
+                        _ => {}
                     }
                 }
             }
@@ -2447,8 +3082,14 @@ impl Win10UwpCalcRecomp {
         // Render primary dialog tree with uxtheme Fluent / WinUI 3 styling.
         self.render_tree_themed(&mut buf, w, h, &self.tree, 0, 0, false);
 
+        // Render 64-bit Programmer Bit-Toggling Keypad over the keypad area when active.
+        if self.mode == UwpCalcMode::Programmer && self.prog_bit_keypad {
+            self.render_programmer_bit_keypad(&mut buf, w, h);
+        }
+
         // Render Hamburger Navigation overlay pane when open.
         if self.nav_pane_open {
+            blend_scrim(&mut buf, w, h, 0x38);
             let nav_rect = PxRect {
                 x: 0,
                 y: 0,
@@ -2467,6 +3108,7 @@ impl Win10UwpCalcRecomp {
 
         // Render History / Memory side flyout when open.
         if self.side_panel_open {
+            blend_scrim(&mut buf, w, h, 0x28);
             let (ox, oy) = self.side_origin_px();
             let side_rect = PxRect {
                 x: ox,
@@ -2482,6 +3124,7 @@ impl Win10UwpCalcRecomp {
 
         // Render About / Settings modal overlay when open.
         if self.about_open {
+            blend_scrim(&mut buf, w, h, 0x48);
             let (ox, oy) = self.about_origin_px();
             let about_rect = PxRect {
                 x: ox,
@@ -2497,6 +3140,83 @@ impl Win10UwpCalcRecomp {
         buf
     }
 
+    fn render_programmer_bit_keypad(&self, buf: &mut [u8], w: usize, h: usize) {
+        let pal = self.theme_era.palette();
+        let area = self.programmer_bit_grid_rect();
+        fill_rect(buf, w, h, area, pal.window_bg);
+
+        let max_bits = self.programmer_bit_width();
+        let raw = (self.engine.current_value().trunc() as i64 as u64) & self.engine.word_width.mask();
+
+        for bit in 0..64u32 {
+            let Some(r) = self.programmer_bit_rect(bit) else {
+                continue;
+            };
+            let active = bit < max_bits;
+            let is_set = active && (((raw >> bit) & 1) != 0);
+            let cell_bg = if !active {
+                [0xEC, 0xEC, 0xEC, 0xFF]
+            } else if is_set {
+                pal.accent
+            } else {
+                [0xFB, 0xFB, 0xFB, 0xFF]
+            };
+            fill_rect(buf, w, h, r, cell_bg);
+            draw_border(
+                buf,
+                w,
+                h,
+                r,
+                if !active {
+                    [0xDC, 0xDC, 0xDC, 0xFF]
+                } else if is_set {
+                    pal.accent
+                } else {
+                    pal.border
+                },
+            );
+            let fg = if !active {
+                [0xA0, 0xA0, 0xA0, 0xFF]
+            } else if is_set {
+                pal.accent_text
+            } else {
+                pal.control_text
+            };
+            let glyph = if is_set { "1" } else { "0" };
+            let tx = r.x + ((r.w - 6) / 2).max(1);
+            let ty = r.y + ((r.h - 11) / 2).max(1);
+            draw_text_rgba32(
+                buf,
+                w,
+                tx,
+                ty,
+                glyph,
+                fg,
+                if is_set {
+                    TextStyle::bold(10.0)
+                } else {
+                    TextStyle::regular(10.0)
+                },
+                r.x + r.w - 1,
+            );
+
+            // Draw nibble bit-index caption (60, 56, ..., 4, 0) underneath LSB of each nibble.
+            if bit % 4 == 0 {
+                let label = format!("{bit}");
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    r.x,
+                    r.y + r.h + 1,
+                    &label,
+                    [0x70, 0x70, 0x70, 0xFF],
+                    TextStyle::regular(8.5),
+                    r.x + 24,
+                );
+            }
+        }
+    }
+
     fn render_tree_themed(
         &self,
         buf: &mut [u8],
@@ -2508,9 +3228,19 @@ impl Win10UwpCalcRecomp {
         is_overlay: bool,
     ) {
         let pal = self.theme_era.palette();
+        let bit_grid_top = if !is_overlay && self.mode == UwpCalcMode::Programmer && self.prog_bit_keypad {
+            Some(self.programmer_bit_grid_rect().y)
+        } else {
+            None
+        };
         for c in &tree.children {
             if !c.visible {
                 continue;
+            }
+            if let Some(top_y) = bit_grid_top {
+                if c.rect.y >= top_y {
+                    continue;
+                }
             }
             let r = PxRect {
                 x: c.rect.x + ox,
@@ -2549,6 +3279,20 @@ impl Win10UwpCalcRecomp {
                             Some(&c.text),
                             0,
                         );
+                    } else if matches!(c.control_id, IDC_NAV_TOGGLE | IDC_NAV_CLOSE) {
+                        // Crisp 3-bar UWP Hamburger navigation icon.
+                        draw_theme_background_rgba32(
+                            buf,
+                            w,
+                            h,
+                            self.theme_era,
+                            ThemePart::Button,
+                            state,
+                            tr,
+                            None,
+                            0,
+                        );
+                        draw_hamburger_icon(buf, w, h, r, pal.control_text);
                     } else if c.control_id == IDC_EQU {
                         // Authentic Fluent / WinUI 3 accent-colored '=' button.
                         fill_rect(buf, w, h, r, pal.accent);
@@ -2614,17 +3358,65 @@ impl Win10UwpCalcRecomp {
                     );
                 }
                 "EDIT" => {
-                    draw_theme_background_rgba32(
-                        buf,
-                        w,
-                        h,
-                        self.theme_era,
-                        ThemePart::Edit,
-                        state,
-                        tr,
-                        Some(&c.text),
-                        0,
-                    );
+                    if c.control_id == IDC_RESULT_DISPLAY {
+                        // Authentic flat Fluent / WinUI 3 main readout with right-aligned bold numerals.
+                        let surface = if self.theme_era == ThemeEra::Win11WinUi3 {
+                            [0xF3, 0xF3, 0xF3, 0xFF]
+                        } else {
+                            pal.window_bg
+                        };
+                        fill_rect(buf, w, h, r, surface);
+                        let font_sz = if r.h >= 34 { 20.0 } else { 16.0 };
+                        let est_w = (c.text.len() as i32) * (font_sz as i32 * 6 / 10);
+                        let tx = (r.x + r.w - est_w - 6).max(r.x + 4);
+                        let ty = r.y + ((r.h - font_sz as i32) / 2).max(1);
+                        draw_text_rgba32(
+                            buf,
+                            w,
+                            tx,
+                            ty,
+                            &c.text,
+                            pal.control_text,
+                            TextStyle::bold(font_sz),
+                            r.x + r.w - 4,
+                        );
+                    } else if matches!(c.control_id, IDC_CONV_INPUT | IDC_CONV_OUTPUT) {
+                        fill_rect(buf, w, h, r, [0xFA, 0xFA, 0xFA, 0xFF]);
+                        draw_border(
+                            buf,
+                            w,
+                            h,
+                            r,
+                            if c.checked { pal.accent } else { pal.border },
+                        );
+                        let style = if c.checked {
+                            TextStyle::bold(15.0)
+                        } else {
+                            TextStyle::regular(14.0)
+                        };
+                        draw_text_rgba32(
+                            buf,
+                            w,
+                            r.x + 6,
+                            r.y + ((r.h - 15) / 2).max(1),
+                            &c.text,
+                            pal.control_text,
+                            style,
+                            r.x + r.w - 6,
+                        );
+                    } else {
+                        draw_theme_background_rgba32(
+                            buf,
+                            w,
+                            h,
+                            self.theme_era,
+                            ThemePart::Edit,
+                            state,
+                            tr,
+                            Some(&c.text),
+                            0,
+                        );
+                    }
                 }
                 "LISTBOX" => {
                     draw_theme_background_rgba32(
@@ -2659,18 +3451,22 @@ impl Win10UwpCalcRecomp {
                 }
                 "STATIC" => {
                     if !c.text.is_empty() {
-                        let style = if c.control_id == IDC_MODE_TITLE {
-                            TextStyle::bold(13.0)
+                        let (style, fg, tx) = if c.control_id == IDC_MODE_TITLE {
+                            (TextStyle::bold(13.0), pal.control_text, r.x)
+                        } else if c.control_id == IDC_EXPR_DISPLAY {
+                            let est_w = (c.text.len() as i32) * 6;
+                            let rx = (r.x + r.w - est_w - 6).max(r.x);
+                            (TextStyle::regular(10.0), [0x60, 0x60, 0x60, 0xFF], rx)
                         } else {
-                            self.theme_era.default_text_style()
+                            (self.theme_era.default_text_style(), pal.control_text, r.x)
                         };
                         draw_text_rgba32(
                             buf,
                             w,
-                            r.x,
+                            tx,
                             r.y + 1,
                             &c.text,
-                            pal.control_text,
+                            fg,
                             style,
                             r.x + r.w,
                         );
@@ -2703,6 +3499,77 @@ fn sign_extend_word(raw: u64, width: WordWidth) -> i64 {
         WordWidth::Dword => (masked as u32) as i32 as i64,
         WordWidth::Word => (masked as u16) as i16 as i64,
         WordWidth::Byte => (masked as u8) as i8 as i64,
+    }
+}
+
+fn trig_label(base: &str, inv: bool, hyp: bool) -> &'static str {
+    match (base, inv, hyp) {
+        ("sin", false, false) => "sin",
+        ("sin", true, false) => "asin",
+        ("sin", false, true) => "sinh",
+        ("sin", true, true) => "asinh",
+        ("cos", false, false) => "cos",
+        ("cos", true, false) => "acos",
+        ("cos", false, true) => "cosh",
+        ("cos", true, true) => "acosh",
+        ("tan", false, false) => "tan",
+        ("tan", true, false) => "atan",
+        ("tan", false, true) => "tanh",
+        ("tan", true, true) => "atanh",
+        _ => "sin",
+    }
+}
+
+fn group_radix_digits(s: &str, group_size: usize, sep: char) -> String {
+    if s.len() <= group_size || group_size == 0 {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len() + s.len() / group_size);
+    let rem = s.len() % group_size;
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (i >= rem && (i - rem) % group_size == 0) {
+            out.push(sep);
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn group_decimal_str(s: &str) -> String {
+    let (neg, digits) = if let Some(rest) = s.strip_prefix('-') {
+        (true, rest)
+    } else {
+        (false, s)
+    };
+    let grouped = group_radix_digits(digits, 3, ',');
+    if neg {
+        format!("-{grouped}")
+    } else {
+        grouped
+    }
+}
+
+fn draw_hamburger_icon(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
+    let bar_w = (r.w - 10).clamp(8, 16);
+    let bx = r.x + (r.w - bar_w) / 2;
+    let cy = r.y + r.h / 2;
+    for dy in [-4, 0, 4] {
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect { x: bx, y: cy + dy, w: bar_w, h: 1 },
+            col,
+        );
+    }
+}
+
+fn blend_scrim(buf: &mut [u8], w: usize, h: usize, alpha: u8) {
+    let inv = 255u32.saturating_sub(alpha as u32);
+    for px in buf.chunks_exact_mut(4).take(w * h) {
+        px[0] = ((px[0] as u32 * inv) / 255) as u8;
+        px[1] = ((px[1] as u32 * inv) / 255) as u8;
+        px[2] = ((px[2] as u32 * inv) / 255) as u8;
     }
 }
 
@@ -3101,5 +3968,260 @@ mod tests {
             assert!(mw > 200 && mh > 300);
             assert_eq!(mbuf.len(), (mw * mh * 4) as usize);
         }
+    }
+
+    #[test]
+    fn hamburger_nav_keyboard_navigation_and_light_dismiss() {
+        let mut calc = Win10UwpCalcRecomp::new();
+        calc.toggle_nav_pane();
+        assert!(calc.nav_pane_open);
+        assert_eq!(calc.nav_selected_index, 0);
+
+        // Down twice: Standard (0) -> Scientific (1) -> Programmer (2), then Enter activates it.
+        assert!(calc.handle_key_down(0x28, false, false));
+        assert!(calc.handle_key_down(0x28, false, false));
+        assert_eq!(calc.nav_selected_index, 2);
+        assert!(calc.handle_key_down(0x0D, false, false));
+        assert_eq!(calc.mode(), UwpCalcMode::Programmer);
+        assert!(!calc.nav_pane_open);
+
+        // Light-dismiss when clicking outside the open Nav drawer (no click-through).
+        calc.toggle_nav_pane();
+        let outside_x = calc.nav_tree.client_size.w + 20;
+        assert_eq!(calc.hit_test(outside_x, 120), None);
+        assert_eq!(calc.click_at(outside_x, 120), None);
+        assert!(!calc.nav_pane_open);
+
+        // Escape dismisses About modal, then Nav pane, then Side panel before clearing.
+        calc.set_mode(UwpCalcMode::Standard);
+        calc.command(IDC_9);
+        calc.command(IDC_NAV_ABOUT);
+        assert!(calc.about_open);
+        assert!(calc.handle_key_down(0x1B, false, false));
+        assert!(!calc.about_open);
+        assert_eq!(calc.display_text(), "9");
+
+        // History list click-to-recall via click_at on IDC_SIDE_LIST.
+        calc.command(IDC_ADD);
+        calc.command(IDC_6);
+        calc.command(IDC_EQU);
+        assert_eq!(calc.display_text(), "15");
+        calc.command(IDC_CLEAR);
+        assert_eq!(calc.display_text(), "0");
+
+        calc.open_history();
+        let (ox, oy) = calc.side_origin_px();
+        let list_rect = calc
+            .side_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_SIDE_LIST)
+            .unwrap()
+            .rect;
+        let hit = calc.click_at(ox + list_rect.x + 12, oy + list_rect.y + 8);
+        assert_eq!(hit, Some(IDC_SIDE_LIST));
+        assert_eq!(calc.display_text(), "15");
+        assert!(!calc.side_panel_open);
+    }
+
+    #[test]
+    fn programmer_bit_toggling_keypad_clicks_and_rotations() {
+        let mut calc = Win10UwpCalcRecomp::with_mode(UwpCalcMode::Programmer);
+        let (_, _, buf_keys) = calc.render_rgba32();
+
+        // Toggle Bit-Toggling Keypad on via IDC_PROG_BIT_KEYPAD.
+        assert!(calc.command(IDC_PROG_BIT_KEYPAD));
+        assert!(calc.prog_bit_keypad);
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_PROG_BIT_KEYPAD), Some("Keys"));
+
+        // Click bit 0 and bit 7 directly via client pixel coordinates.
+        let r0 = calc.programmer_bit_rect(0).unwrap();
+        let r7 = calc.programmer_bit_rect(7).unwrap();
+        assert_eq!(
+            calc.click_at(r0.x + r0.w / 2, r0.y + r0.h / 2),
+            Some(IDC_PROG_BIT_BASE)
+        );
+        assert_eq!(
+            calc.click_at(r7.x + r7.w / 2, r7.y + r7.h / 2),
+            Some(IDC_PROG_BIT_BASE + 7)
+        );
+        assert!(calc.programmer_bit_value(0));
+        assert!(calc.programmer_bit_value(7));
+        let (hex, dec, oct, bin) = calc.programmer_radix_strings();
+        assert_eq!(hex, "81");
+        assert_eq!(dec, "129");
+        assert_eq!(oct, "201");
+        assert_eq!(bin, "10000001");
+        let (_, _, _, bin_grouped) = calc.programmer_radix_strings_grouped();
+        assert_eq!(bin_grouped, "1000 0001");
+
+        // Bit-toggling keypad renders a distinct RGBA32 frame.
+        let (_, _, buf_bits) = calc.render_rgba32();
+        assert_ne!(buf_keys, buf_bits);
+
+        // Switch to BYTE width: bit 8 is outside active width and rejected by hit_test.
+        calc.engine.set_word_width(WordWidth::Byte);
+        calc.sync_controls();
+        let r8 = calc.programmer_bit_rect(8).unwrap();
+        assert_eq!(calc.hit_test(r8.x + r8.w / 2, r8.y + r8.h / 2), None);
+
+        // Rotate left in BYTE width: 0x81 (1000_0001) -> 0x03 (0000_0011).
+        calc.programmer_rotate_left();
+        let (hex_rol, _, _, _) = calc.programmer_radix_strings();
+        assert_eq!(hex_rol, "3");
+
+        // Rotate right back to 0x81.
+        calc.programmer_rotate_right();
+        let (hex_ror, _, _, _) = calc.programmer_radix_strings();
+        assert_eq!(hex_ror, "81");
+
+        // Two's complement negation in BYTE width: -0x01 == 0xFF (-1).
+        calc.engine.set_value(1.0);
+        calc.command(IDC_SIGN);
+        let (hex_neg, dec_neg, _, _) = calc.programmer_radix_strings();
+        assert_eq!(hex_neg, "FF");
+        assert_eq!(dec_neg, "-1");
+    }
+
+    #[test]
+    fn scientific_hyp_second_fn_yroot_parens_and_expr_display() {
+        let mut calc = Win10UwpCalcRecomp::with_mode(UwpCalcMode::Scientific);
+
+        // HYP + 2nd dynamic button labels.
+        calc.command(IDC_HYP);
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_SIN), Some("sinh"));
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_COS), Some("cosh"));
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_TAN), Some("tanh"));
+        calc.command(IDC_SECOND_FN);
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_SIN), Some("asinh"));
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_COS), Some("acosh"));
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_TAN), Some("atanh"));
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_LOG), Some("10^x"));
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_LN), Some("e^x"));
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_PI), Some("2pi"));
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_PWR), Some("yroot"));
+
+        // 27 yroot 3 = 3.
+        calc.command(IDC_HYP); // turn off hyp
+        calc.command(IDC_2);
+        calc.command(IDC_7);
+        calc.command(IDC_PWR);
+        calc.command(IDC_3);
+        calc.command(IDC_EQU);
+        assert!((calc.engine.current_value() - 3.0).abs() < 1e-9);
+        assert_eq!(calc.display_text(), "3");
+
+        // Parentheses depth label on '('.
+        calc.command(IDC_CLEAR);
+        calc.command(IDC_OPENP);
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_OPENP), Some("( 1"));
+        calc.command(IDC_OPENP);
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_OPENP), Some("( 2"));
+        calc.command(IDC_5);
+        calc.command(IDC_CLOSEP);
+        calc.command(IDC_CLOSEP);
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_OPENP), Some("("));
+
+        // Expression display updated by unary scientific ops.
+        calc.command(IDC_CLEAR);
+        calc.command(IDC_5);
+        calc.command(IDC_FAC);
+        assert_eq!(calc.display_text(), "120");
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_EXPR_DISPLAY), Some("fact(5)"));
+    }
+
+    #[test]
+    fn date_calc_iso_parsing_weekday_submode_enabling_and_reset() {
+        let mut calc = Win10UwpCalcRecomp::with_mode(UwpCalcMode::DateCalculation);
+        assert_eq!(SimpleDate::parse_iso("2024-02-29"), Some(SimpleDate::new(2024, 2, 29)));
+        assert_eq!(SimpleDate::parse_iso("2023-02-29"), None);
+        assert_eq!(SimpleDate::parse_iso("bad-date"), None);
+
+        let d = SimpleDate::new(2026, 12, 14);
+        assert_eq!(d.weekday_name(), "Monday");
+        assert_eq!(d.format_long(), "Monday, December 14, 2026");
+
+        // Difference submode enables To date controls and disables Add/Subtract controls.
+        assert!(calc.tree.children.iter().find(|c| c.control_id == IDC_DATE_TO).unwrap().enabled);
+        assert!(!calc.tree.children.iter().find(|c| c.control_id == IDC_DATE_OP_ADD).unwrap().enabled);
+
+        assert!(calc.set_date_from_str("2026-01-01"));
+        assert!(calc.set_date_to_str("2026-01-15"));
+        assert_eq!(calc.display_text(), "2 weeks");
+
+        // Switch to Add/Subtract submode: To controls disabled, Add/Subtract enabled.
+        calc.command(IDC_DATE_SUBMODE);
+        assert!(!calc.tree.children.iter().find(|c| c.control_id == IDC_DATE_TO).unwrap().enabled);
+        assert!(calc.tree.children.iter().find(|c| c.control_id == IDC_DATE_OP_ADD).unwrap().enabled);
+
+        calc.set_date_offsets(0, 1, 5);
+        assert_eq!(calc.display_text(), "2026-02-06");
+        let long_info = calc.tree.get_dlg_item_text(IDC_DATE_TOTAL_DAYS).unwrap();
+        assert!(long_info.contains("Friday, February 6, 2026"));
+
+        // Clicking offset label resets offsets to 0.
+        calc.command(IDC_DATE_OFFSET_LABEL);
+        assert_eq!(calc.display_text(), "2026-01-01");
+    }
+
+    #[test]
+    fn converter_bidirectional_editing_prev_units_and_temp_third_scale() {
+        // Unit prev() wraps around cleanly.
+        assert_eq!(CurrencyUnit::Usd.prev(), CurrencyUnit::Cny);
+        assert_eq!(LengthUnit::Nanometers.prev(), LengthUnit::NauticalMiles);
+        assert_eq!(TemperatureUnit::Celsius.prev(), TemperatureUnit::Kelvin);
+
+        // Temperature converter shows third scale equivalent and supports bottom-field editing.
+        let mut calc = Win10UwpCalcRecomp::with_mode(UwpCalcMode::Temperature);
+        calc.set_temperature_units(TemperatureUnit::Celsius, TemperatureUnit::Fahrenheit);
+        calc.command(IDC_1);
+        calc.command(IDC_0);
+        calc.command(IDC_0);
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_CONV_OUTPUT), Some("212"));
+        assert_eq!(
+            calc.tree.get_dlg_item_text(IDC_CONV_INFO),
+            Some("About 373.15 Kelvin")
+        );
+
+        // Click bottom output field (Fahrenheit) and enter 32 F -> 0 C on top!
+        calc.command(IDC_CONV_OUTPUT);
+        assert!(calc.conv_edit_bottom);
+        calc.command(IDC_CE);
+        calc.command(IDC_3);
+        calc.command(IDC_2);
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_CONV_OUTPUT), Some("32"));
+        assert_eq!(calc.tree.get_dlg_item_text(IDC_CONV_INPUT), Some("0"));
+        assert!((calc.converter_output_value() - 0.0).abs() < 1e-9);
+
+        // Click top input field back to resume top-down editing.
+        calc.command(IDC_CONV_INPUT);
+        assert!(!calc.conv_edit_bottom);
+    }
+
+    #[test]
+    fn keyboard_char_typing_across_modes() {
+        let mut calc = Win10UwpCalcRecomp::new();
+        for ch in "12+34=".chars() {
+            assert!(calc.handle_char(ch));
+        }
+        assert_eq!(calc.display_text(), "46");
+
+        // Programmer HEX typing via keyboard.
+        calc.set_mode(UwpCalcMode::Programmer);
+        calc.command(IDC_PROG_HEX_ROW);
+        for ch in "ff".chars() {
+            assert!(calc.handle_char(ch));
+        }
+        let (hex, dec, _, _) = calc.programmer_radix_strings();
+        assert_eq!(hex, "FF");
+        assert_eq!(dec, "255");
+
+        // Converter typing via keyboard.
+        calc.set_mode(UwpCalcMode::Length);
+        calc.set_length_units(LengthUnit::Kilometers, LengthUnit::Meters);
+        for ch in "2.5".chars() {
+            assert!(calc.handle_char(ch));
+        }
+        assert_eq!(calc.display_text(), "2500");
     }
 }

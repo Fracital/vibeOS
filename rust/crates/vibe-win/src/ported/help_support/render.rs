@@ -254,19 +254,44 @@ fn push_bevel_sunken(calls: &mut Vec<DrawCall>, rect: Rect) {
     });
 }
 
-fn wrap_lines(text: &str, max_chars: usize) -> Vec<String> {
-    let limit = max_chars.max(12);
+fn text_style_for(font_size: u16, bold: bool) -> crate::ported::text_render::TextStyle {
+    crate::ported::text_render::TextStyle::new((font_size.max(8)) as f32, bold, false, false)
+}
+
+fn effective_text_height(style: crate::ported::text_render::TextStyle) -> i32 {
+    if crate::ported::text_render::has_host_text_renderer() {
+        style.size_px.round().max(8.0) as i32
+    } else {
+        let scale = if style.size_px <= 14.0 {
+            1
+        } else if style.size_px <= 22.0 {
+            2
+        } else {
+            ((style.size_px / 9.0).round() as i32).max(1)
+        };
+        7 * scale
+    }
+}
+
+fn wrap_lines_px(text: &str, max_w: i32, font_size: u16, bold: bool) -> Vec<String> {
+    let style = text_style_for(font_size, bold);
+    let limit = max_w.max(48);
     let mut lines = Vec::new();
     let mut current = String::new();
     for word in text.split_whitespace() {
         if current.is_empty() {
             current.push_str(word);
-        } else if current.len() + 1 + word.len() <= limit {
-            current.push(' ');
-            current.push_str(word);
         } else {
-            lines.push(current);
-            current = word.to_string();
+            let mut candidate = String::with_capacity(current.len() + 1 + word.len());
+            candidate.push_str(&current);
+            candidate.push(' ');
+            candidate.push_str(word);
+            if crate::ported::text_render::measure_text_px(&candidate, style) <= limit {
+                current = candidate;
+            } else {
+                lines.push(current);
+                current = word.to_string();
+            }
         }
     }
     if !current.is_empty() {
@@ -276,6 +301,76 @@ fn wrap_lines(text: &str, max_chars: usize) -> Vec<String> {
         lines.push(String::new());
     }
     lines
+}
+
+fn fit_trailing_input_text(text: &str, max_w: i32, font_size: u16) -> String {
+    let style = text_style_for(font_size, false);
+    if text.is_empty() || crate::ported::text_render::measure_text_px(text, style) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut start = chars.len();
+    let mut out = String::new();
+    while start > 0 {
+        start -= 1;
+        let candidate: String = chars[start..].iter().collect();
+        if crate::ported::text_render::measure_text_px(&candidate, style) > max_w {
+            break;
+        }
+        out = candidate;
+    }
+    out
+}
+
+fn push_input_text_with_caret(
+    calls: &mut Vec<DrawCall>,
+    rect: Rect,
+    text: &str,
+    placeholder: &str,
+    focused: bool,
+    font_size: u16,
+) {
+    let inner_w = (rect.w - 4).max(8);
+    let is_empty = text.is_empty();
+    let visible = if is_empty {
+        placeholder.to_string()
+    } else {
+        fit_trailing_input_text(text, inner_w, font_size)
+    };
+    if !visible.is_empty() {
+        calls.push(DrawCall::Text {
+            rect,
+            text: visible.clone(),
+            color: if is_empty {
+                COLOR_MUTED_TEXT
+            } else {
+                COLOR_BLACK
+            },
+            font_size,
+            bold: false,
+            underline: false,
+            align: TextAlign::Left,
+        });
+    }
+    if focused {
+        let style = text_style_for(font_size, false);
+        let text_w = if is_empty {
+            0
+        } else {
+            crate::ported::text_render::measure_text_px(&visible, style)
+        };
+        let cx = (rect.x + text_w + 1).min(rect.right() - 2).max(rect.x);
+        let line_h = effective_text_height(style);
+        let top = (rect.y + ((rect.h - line_h) / 2).max(0)).max(rect.y + 1);
+        let bot = (top + line_h).min(rect.bottom() - 2).max(top);
+        calls.push(DrawCall::Line {
+            x0: cx,
+            y0: top,
+            x1: cx,
+            y1: bot,
+            color: COLOR_BLACK,
+        });
+    }
 }
 
 fn render_article_pane(
@@ -294,7 +389,7 @@ fn render_article_pane(
 
     let Some(topic) = find_topic(state.current_topic) else {
         calls.push(DrawCall::Text {
-            rect: Rect::new(rect.x + 14, rect.y + 16, rect.w - 28, 16),
+            rect: Rect::new(rect.x + 14, rect.y + 16, rect.w - 28, 18),
             text: "Topic not found.".to_string(),
             color: COLOR_BLACK,
             font_size: 12,
@@ -305,70 +400,89 @@ fn render_article_pane(
         return;
     };
 
+    let scale_delta = state.font_scale_step.clamp(-1, 1) as i32 * 2;
+    let cat_px = (10 + scale_delta).clamp(8, 12) as u16;
+    let heading_px = (14 + scale_delta).clamp(12, 16) as u16;
+    let body_px = (11 + scale_delta).clamp(9, 14) as u16;
+
+    let cat_row_h = cat_px as i32 + 6;
+    let heading_row_h = heading_px as i32 + 6;
+    let body_row_h = body_px as i32 + 5;
+    let link_row_h = body_px as i32 + 7;
+
     let pad = 14;
     let content_w = (rect.w - pad * 2).max(80);
-    let max_chars = ((content_w / 6).max(20)) as usize;
     let mut y = rect.y + 12 - state.scroll_y;
 
     let cat_title = find_category(topic.category_id)
         .map(|c| c.title)
         .unwrap_or("Windows Help");
 
-    if y + 14 >= rect.y && y < rect.bottom() {
+    if y >= rect.y && y + cat_row_h <= rect.bottom() {
+        let cat_w = if show_fav_button && content_w > 160 {
+            content_w - 112
+        } else {
+            content_w
+        };
         calls.push(DrawCall::Text {
-            rect: Rect::new(rect.x + pad, y, content_w - 110, 12),
+            rect: Rect::new(rect.x + pad, y, cat_w, cat_row_h),
             text: cat_title.to_string(),
             color: COLOR_MUTED_TEXT,
-            font_size: 10,
+            font_size: cat_px,
             bold: false,
             underline: false,
             align: TextAlign::Left,
         });
         if show_fav_button && content_w > 160 {
             let is_fav = state.favorites.contains(&topic.id);
-            let fav_rect = Rect::new(rect.right() - pad - 104, y - 2, 104, 18);
-            calls.push(DrawCall::FillRect {
-                rect: fav_rect,
-                color: COLOR_XP_TOPPANE_BG,
-            });
-            calls.push(DrawCall::StrokeRect {
-                rect: fav_rect,
-                color: COLOR_XP_TOPPANE_BORDER,
-                thickness: 1,
-            });
-            calls.push(DrawCall::Text {
-                rect: fav_rect,
-                text: if is_fav {
-                    "In Favorites".to_string()
-                } else {
-                    "+ Add Favorite".to_string()
-                },
-                color: COLOR_XP_LINK_BLUE,
-                font_size: 10,
-                bold: false,
-                underline: false,
-                align: TextAlign::Center,
-            });
-            hits.push(HitRegion {
-                rect: fav_rect,
-                target: HitTarget::FavoriteToggle(topic.id),
-            });
+            let fav_rect = Rect::new(rect.right() - pad - 104, y - 1, 104, 18);
+            if fav_rect.y >= rect.y && fav_rect.bottom() <= rect.bottom() {
+                calls.push(DrawCall::FillRect {
+                    rect: fav_rect,
+                    color: COLOR_XP_TOPPANE_BG,
+                });
+                calls.push(DrawCall::StrokeRect {
+                    rect: fav_rect,
+                    color: COLOR_XP_TOPPANE_BORDER,
+                    thickness: 1,
+                });
+                calls.push(DrawCall::Text {
+                    rect: fav_rect,
+                    text: if is_fav {
+                        "In Favorites".to_string()
+                    } else {
+                        "+ Add Favorite".to_string()
+                    },
+                    color: COLOR_XP_LINK_BLUE,
+                    font_size: 10,
+                    bold: false,
+                    underline: false,
+                    align: TextAlign::Center,
+                });
+                hits.push(HitRegion {
+                    rect: fav_rect,
+                    target: HitTarget::FavoriteToggle(topic.id),
+                });
+            }
         }
     }
-    y += 18;
+    y += cat_row_h + 4;
 
-    if y + 18 >= rect.y && y < rect.bottom() {
-        calls.push(DrawCall::Text {
-            rect: Rect::new(rect.x + pad, y, content_w, 18),
-            text: topic.title.to_string(),
-            color: heading_color,
-            font_size: 14,
-            bold: true,
-            underline: false,
-            align: TextAlign::Left,
-        });
+    for title_line in wrap_lines_px(topic.title, content_w, heading_px, true) {
+        if y >= rect.y && y + heading_row_h <= rect.bottom() {
+            calls.push(DrawCall::Text {
+                rect: Rect::new(rect.x + pad, y, content_w, heading_row_h),
+                text: title_line,
+                color: heading_color,
+                font_size: heading_px,
+                bold: true,
+                underline: false,
+                align: TextAlign::Left,
+            });
+        }
+        y += heading_row_h + 2;
     }
-    y += 22;
+    y += 2;
 
     if y >= rect.y && y < rect.bottom() {
         calls.push(DrawCall::Line {
@@ -381,64 +495,64 @@ fn render_article_pane(
     }
     y += 10;
 
-    for line in wrap_lines(topic.summary, max_chars) {
-        if y + 12 >= rect.y && y < rect.bottom() - 8 {
+    for line in wrap_lines_px(topic.summary, content_w, body_px, false) {
+        if y >= rect.y && y + body_row_h <= rect.bottom() - 4 {
             calls.push(DrawCall::Text {
-                rect: Rect::new(rect.x + pad, y, content_w, 12),
+                rect: Rect::new(rect.x + pad, y, content_w, body_row_h),
                 text: line,
                 color: COLOR_MUTED_TEXT,
-                font_size: 11,
+                font_size: body_px,
                 bold: false,
                 underline: false,
                 align: TextAlign::Left,
             });
         }
-        y += 14;
+        y += body_row_h;
     }
     y += 6;
 
     for para in topic.paragraphs {
-        for line in wrap_lines(para, max_chars) {
-            if y + 12 >= rect.y && y < rect.bottom() - 8 {
+        for line in wrap_lines_px(para, content_w, body_px, false) {
+            if y >= rect.y && y + body_row_h <= rect.bottom() - 4 {
                 calls.push(DrawCall::Text {
-                    rect: Rect::new(rect.x + pad, y, content_w, 12),
+                    rect: Rect::new(rect.x + pad, y, content_w, body_row_h),
                     text: line,
                     color: COLOR_BLACK,
-                    font_size: 11,
+                    font_size: body_px,
                     bold: false,
                     underline: false,
                     align: TextAlign::Left,
                 });
             }
-            y += 14;
+            y += body_row_h;
         }
         y += 8;
     }
 
     if !topic.see_also.is_empty() {
         y += 4;
-        if y + 14 >= rect.y && y < rect.bottom() - 8 {
+        if y >= rect.y && y + body_row_h <= rect.bottom() - 4 {
             calls.push(DrawCall::Text {
-                rect: Rect::new(rect.x + pad, y, content_w, 14),
+                rect: Rect::new(rect.x + pad, y, content_w, body_row_h),
                 text: "Related Topics".to_string(),
                 color: heading_color,
-                font_size: 11,
+                font_size: body_px,
                 bold: true,
                 underline: false,
                 align: TextAlign::Left,
             });
         }
-        y += 18;
+        y += body_row_h + 4;
 
         for &target_id in topic.see_also {
             if let Some(linked) = find_topic(target_id) {
-                let link_rect = Rect::new(rect.x + pad + 8, y, content_w - 8, 16);
-                if link_rect.bottom() >= rect.y && link_rect.y < rect.bottom() - 6 {
+                let link_rect = Rect::new(rect.x + pad + 8, y, content_w - 8, link_row_h);
+                if link_rect.y >= rect.y && link_rect.bottom() <= rect.bottom() - 4 {
                     calls.push(DrawCall::Text {
                         rect: link_rect,
                         text: format!("> {}", linked.title),
                         color: link_color,
-                        font_size: 11,
+                        font_size: body_px,
                         bold: false,
                         underline: true,
                         align: TextAlign::Left,
@@ -448,7 +562,7 @@ fn render_article_pane(
                         target: HitTarget::TopicLink(linked.id),
                     });
                 }
-                y += 18;
+                y += link_row_h + 2;
             }
         }
     }
@@ -505,13 +619,21 @@ fn build_classic_layout(
     ];
 
     let mut bx = 6;
+    let mut options_btn_x = 6;
     for (label, bw, enabled, target) in buttons {
         let btn_rect = Rect::new(bx, 4, bw, 24);
+        if target == HitTarget::ToolbarOptions {
+            options_btn_x = bx;
+        }
         calls.push(DrawCall::FillRect {
             rect: btn_rect,
             color: COLOR_CLASSIC_FACE,
         });
-        push_bevel_raised(calls, btn_rect);
+        if target == HitTarget::ToolbarOptions && state.options_open {
+            push_bevel_sunken(calls, btn_rect);
+        } else {
+            push_bevel_raised(calls, btn_rect);
+        }
         calls.push(DrawCall::Text {
             rect: btn_rect,
             text: label.to_string(),
@@ -633,10 +755,10 @@ fn build_classic_layout(
 
                     if expanded {
                         for topic in topics_in_category(cat.id) {
-                            if ry + 15 > inner.bottom() {
+                            if ry + 16 > inner.bottom() {
                                 break;
                             }
-                            let trow = Rect::new(inner.x + 14, ry, inner.w - 18, 15);
+                            let trow = Rect::new(inner.x + 14, ry, inner.w - 18, 16);
                             let selected = state.current_topic == topic.id;
                             if selected {
                                 calls.push(DrawCall::FillRect {
@@ -657,14 +779,14 @@ fn build_classic_layout(
                                 rect: trow,
                                 target: HitTarget::TopicLink(topic.id),
                             });
-                            ry += 16;
+                            ry += 17;
                         }
                     }
                 }
             }
             ClassicNavTab::Index => {
                 calls.push(DrawCall::Text {
-                    rect: Rect::new(inner.x, inner.y, inner.w, 12),
+                    rect: Rect::new(inner.x, inner.y, inner.w, 14),
                     text: "Type in the keyword to find:".to_string(),
                     color: COLOR_BLACK,
                     font_size: 10,
@@ -672,21 +794,20 @@ fn build_classic_layout(
                     underline: false,
                     align: TextAlign::Left,
                 });
-                let input_rect = Rect::new(inner.x, inner.y + 15, inner.w, 20);
+                let input_rect = Rect::new(inner.x, inner.y + 16, inner.w, 20);
                 calls.push(DrawCall::FillRect {
                     rect: input_rect,
                     color: COLOR_WHITE,
                 });
                 push_bevel_sunken(calls, input_rect);
-                calls.push(DrawCall::Text {
-                    rect: Rect::new(input_rect.x + 4, input_rect.y + 2, input_rect.w - 8, 16),
-                    text: state.index_filter.clone(),
-                    color: COLOR_BLACK,
-                    font_size: 10,
-                    bold: false,
-                    underline: false,
-                    align: TextAlign::Left,
-                });
+                push_input_text_with_caret(
+                    calls,
+                    Rect::new(input_rect.x + 4, input_rect.y + 2, input_rect.w - 8, 16),
+                    &state.index_filter,
+                    "",
+                    state.search_focused,
+                    10,
+                );
                 hits.push(HitRegion {
                     rect: input_rect,
                     target: HitTarget::SearchInput,
@@ -694,9 +815,9 @@ fn build_classic_layout(
 
                 let list_rect = Rect::new(
                     inner.x,
-                    inner.y + 40,
+                    inner.y + 42,
                     inner.w,
-                    (inner.h - 40).max(30),
+                    (inner.h - 42).max(30),
                 );
                 calls.push(DrawCall::FillRect {
                     rect: list_rect,
@@ -704,38 +825,51 @@ fn build_classic_layout(
                 });
                 push_bevel_sunken(calls, list_rect);
 
+                let entries = filter_index_entries(&state.index_filter);
                 let mut ry = list_rect.y + 4;
-                for entry in filter_index_entries(&state.index_filter) {
-                    if ry + 15 > list_rect.bottom() {
-                        break;
-                    }
-                    let row = Rect::new(list_rect.x + 4, ry, list_rect.w - 8, 15);
-                    let selected = state.current_topic == entry.topic_id;
-                    if selected {
-                        calls.push(DrawCall::FillRect {
-                            rect: row,
-                            color: COLOR_CLASSIC_SELECTION,
-                        });
-                    }
+                if entries.is_empty() {
                     calls.push(DrawCall::Text {
-                        rect: Rect::new(row.x + 2, row.y, row.w - 4, row.h),
-                        text: entry.keyword.to_string(),
-                        color: if selected { COLOR_WHITE } else { COLOR_BLACK },
+                        rect: Rect::new(list_rect.x + 4, ry, list_rect.w - 8, 16),
+                        text: "No matching keywords.".to_string(),
+                        color: COLOR_MUTED_TEXT,
                         font_size: 10,
                         bold: false,
                         underline: false,
                         align: TextAlign::Left,
                     });
-                    hits.push(HitRegion {
-                        rect: row,
-                        target: HitTarget::TopicLink(entry.topic_id),
-                    });
-                    ry += 16;
+                } else {
+                    for entry in entries {
+                        if ry + 16 > list_rect.bottom() {
+                            break;
+                        }
+                        let row = Rect::new(list_rect.x + 4, ry, list_rect.w - 8, 16);
+                        let selected = state.current_topic == entry.topic_id;
+                        if selected {
+                            calls.push(DrawCall::FillRect {
+                                rect: row,
+                                color: COLOR_CLASSIC_SELECTION,
+                            });
+                        }
+                        calls.push(DrawCall::Text {
+                            rect: Rect::new(row.x + 2, row.y, row.w - 4, row.h),
+                            text: entry.keyword.to_string(),
+                            color: if selected { COLOR_WHITE } else { COLOR_BLACK },
+                            font_size: 10,
+                            bold: false,
+                            underline: false,
+                            align: TextAlign::Left,
+                        });
+                        hits.push(HitRegion {
+                            rect: row,
+                            target: HitTarget::TopicLink(entry.topic_id),
+                        });
+                        ry += 17;
+                    }
                 }
             }
             ClassicNavTab::Search => {
                 calls.push(DrawCall::Text {
-                    rect: Rect::new(inner.x, inner.y, inner.w, 12),
+                    rect: Rect::new(inner.x, inner.y, inner.w, 14),
                     text: "Type in the keyword to find:".to_string(),
                     color: COLOR_BLACK,
                     font_size: 10,
@@ -743,27 +877,26 @@ fn build_classic_layout(
                     underline: false,
                     align: TextAlign::Left,
                 });
-                let input_rect = Rect::new(inner.x, inner.y + 15, inner.w, 20);
+                let input_rect = Rect::new(inner.x, inner.y + 16, inner.w, 20);
                 calls.push(DrawCall::FillRect {
                     rect: input_rect,
                     color: COLOR_WHITE,
                 });
                 push_bevel_sunken(calls, input_rect);
-                calls.push(DrawCall::Text {
-                    rect: Rect::new(input_rect.x + 4, input_rect.y + 2, input_rect.w - 8, 16),
-                    text: state.search_query.clone(),
-                    color: COLOR_BLACK,
-                    font_size: 10,
-                    bold: false,
-                    underline: false,
-                    align: TextAlign::Left,
-                });
+                push_input_text_with_caret(
+                    calls,
+                    Rect::new(input_rect.x + 4, input_rect.y + 2, input_rect.w - 8, 16),
+                    &state.search_query,
+                    "",
+                    state.search_focused,
+                    10,
+                );
                 hits.push(HitRegion {
                     rect: input_rect,
                     target: HitTarget::SearchInput,
                 });
 
-                let go_rect = Rect::new(inner.x, inner.y + 39, 86, 20);
+                let go_rect = Rect::new(inner.x, inner.y + 40, 86, 20);
                 calls.push(DrawCall::FillRect {
                     rect: go_rect,
                     color: COLOR_CLASSIC_FACE,
@@ -785,9 +918,9 @@ fn build_classic_layout(
 
                 let list_rect = Rect::new(
                     inner.x,
-                    inner.y + 64,
+                    inner.y + 66,
                     inner.w,
-                    (inner.h - 64).max(30),
+                    (inner.h - 66).max(30),
                 );
                 calls.push(DrawCall::FillRect {
                     rect: list_rect,
@@ -798,7 +931,7 @@ fn build_classic_layout(
                 let mut ry = list_rect.y + 4;
                 if state.search_results.is_empty() {
                     calls.push(DrawCall::Text {
-                        rect: Rect::new(list_rect.x + 4, ry, list_rect.w - 8, 15),
+                        rect: Rect::new(list_rect.x + 4, ry, list_rect.w - 8, 16),
                         text: if state.search_query.trim().is_empty() {
                             "Enter keywords above.".to_string()
                         } else {
@@ -812,10 +945,10 @@ fn build_classic_layout(
                     });
                 } else {
                     for hit in &state.search_results {
-                        if ry + 15 > list_rect.bottom() {
+                        if ry + 16 > list_rect.bottom() {
                             break;
                         }
-                        let row = Rect::new(list_rect.x + 4, ry, list_rect.w - 8, 15);
+                        let row = Rect::new(list_rect.x + 4, ry, list_rect.w - 8, 16);
                         let selected = state.current_topic == hit.topic_id;
                         if selected {
                             calls.push(DrawCall::FillRect {
@@ -836,7 +969,7 @@ fn build_classic_layout(
                             rect: row,
                             target: HitTarget::TopicLink(hit.topic_id),
                         });
-                        ry += 16;
+                        ry += 17;
                     }
                 }
             }
@@ -868,9 +1001,10 @@ fn build_classic_layout(
         rect: sb,
         color: COLOR_CLASSIC_FACE,
     });
-    push_bevel_sunken(calls, Rect::new(2, h - status_h + 2, w - 4, status_h - 4));
+    let sb_inner = Rect::new(2, h - status_h + 2, w - 4, status_h - 4);
+    push_bevel_sunken(calls, sb_inner);
     calls.push(DrawCall::Text {
-        rect: Rect::new(8, h - status_h + 4, w - 16, 12),
+        rect: Rect::new(sb_inner.x + 6, sb_inner.y, sb_inner.w - 12, sb_inner.h),
         text: state.status_message.clone(),
         color: COLOR_BLACK,
         font_size: 10,
@@ -878,6 +1012,90 @@ fn build_classic_layout(
         underline: false,
         align: TextAlign::Left,
     });
+
+    // Classic Options dropdown popup (drawn last so it sits above panes and intercepts clicks)
+    if state.options_open {
+        let menu_w = 136;
+        let menu_x = options_btn_x.min((w - menu_w - 4).max(4));
+        let menu_y = toolbar_h - 4;
+        let menu_h = 114;
+        let menu_rect = Rect::new(menu_x, menu_y, menu_w, menu_h);
+        calls.push(DrawCall::FillRect {
+            rect: menu_rect,
+            color: COLOR_CLASSIC_FACE,
+        });
+        push_bevel_raised(calls, menu_rect);
+
+        let items: [(String, HitTarget, bool); 5] = [
+            (
+                if state.nav_pane_visible {
+                    "Hide Tabs".to_string()
+                } else {
+                    "Show Tabs".to_string()
+                },
+                HitTarget::ToolbarHideShow,
+                false,
+            ),
+            ("Home".to_string(), HitTarget::ToolbarHome, false),
+            (
+                format!(
+                    "{} Font: Small",
+                    if state.font_scale_step == -1 { "*" } else { " " }
+                ),
+                HitTarget::OptionFontStep(-1),
+                state.font_scale_step == -1,
+            ),
+            (
+                format!(
+                    "{} Font: Medium",
+                    if state.font_scale_step == 0 { "*" } else { " " }
+                ),
+                HitTarget::OptionFontStep(0),
+                state.font_scale_step == 0,
+            ),
+            (
+                format!(
+                    "{} Font: Large",
+                    if state.font_scale_step == 1 { "*" } else { " " }
+                ),
+                HitTarget::OptionFontStep(1),
+                state.font_scale_step == 1,
+            ),
+        ];
+
+        let mut my = menu_rect.y + 4;
+        for (idx, (label, target, bold)) in items.into_iter().enumerate() {
+            if idx == 2 {
+                calls.push(DrawCall::Line {
+                    x0: menu_rect.x + 4,
+                    y0: my + 2,
+                    x1: menu_rect.right() - 5,
+                    y1: my + 2,
+                    color: COLOR_CLASSIC_SHADOW,
+                });
+                calls.push(DrawCall::Line {
+                    x0: menu_rect.x + 4,
+                    y0: my + 3,
+                    x1: menu_rect.right() - 5,
+                    y1: my + 3,
+                    color: COLOR_CLASSIC_LIGHT,
+                });
+                my += 6;
+            }
+            let row = Rect::new(menu_rect.x + 4, my, menu_rect.w - 8, 20);
+            calls.push(DrawCall::Text {
+                rect: Rect::new(row.x + 6, row.y, row.w - 10, row.h),
+                text: label,
+                color: COLOR_BLACK,
+                font_size: 10,
+                bold,
+                underline: false,
+                align: TextAlign::Left,
+            });
+            hits.push(HitRegion { rect: row, target });
+            my += 20;
+        }
+    }
 }
 
 fn build_xp_layout(
@@ -971,7 +1189,7 @@ fn build_xp_layout(
         color: COLOR_XP_HEADER_BG,
     });
     calls.push(DrawCall::Text {
-        rect: Rect::new(10, nav_bar_h + 10, 48, 16),
+        rect: Rect::new(10, nav_bar_h, 50, search_bar_h),
         text: "Search".to_string(),
         color: COLOR_XP_HEADER_TEXT,
         font_size: 12,
@@ -988,18 +1206,21 @@ fn build_xp_layout(
     });
     calls.push(DrawCall::StrokeRect {
         rect: input_rect,
-        color: COLOR_BLACK,
+        color: if state.search_focused {
+            COLOR_XP_GREEN_BTN_TOP
+        } else {
+            COLOR_BLACK
+        },
         thickness: 1,
     });
-    calls.push(DrawCall::Text {
-        rect: Rect::new(input_rect.x + 5, input_rect.y + 4, input_rect.w - 10, 14),
-        text: state.search_query.clone(),
-        color: COLOR_BLACK,
-        font_size: 10,
-        bold: false,
-        underline: false,
-        align: TextAlign::Left,
-    });
+    push_input_text_with_caret(
+        calls,
+        Rect::new(input_rect.x + 6, input_rect.y + 1, input_rect.w - 12, input_rect.h - 2),
+        &state.search_query,
+        "",
+        state.search_focused,
+        10,
+    );
     hits.push(HitRegion {
         rect: input_rect,
         target: HitTarget::SearchInput,
@@ -1033,7 +1254,7 @@ fn build_xp_layout(
 
     if w > 440 {
         calls.push(DrawCall::Text {
-            rect: Rect::new(go_rect.right() + 12, nav_bar_h + 10, w - go_rect.right() - 22, 16),
+            rect: Rect::new(go_rect.right() + 12, nav_bar_h, w - go_rect.right() - 22, search_bar_h),
             text: "Windows XP Help and Support Center".to_string(),
             color: COLOR_WHITE,
             font_size: 12,
@@ -1134,7 +1355,7 @@ fn build_xp_layout(
                 right: COLOR_XP_TOPPANE_RIGHT,
             });
             calls.push(DrawCall::Text {
-                rect: Rect::new(right_x + 16, ry + 3, right_w - 32, 14),
+                rect: Rect::new(right_x + 16, ry, right_w - 32, 20),
                 text: "Ask for assistance".to_string(),
                 color: COLOR_WHITE,
                 font_size: 11,
@@ -1145,27 +1366,34 @@ fn build_xp_layout(
             ry += 26;
 
             for item in XP_ASSISTANCE_TASKS {
-                if ry + 18 > h - 8 {
+                let text = format!("> {}", item.label);
+                let wrapped = wrap_lines_px(&text, (right_w - 24).max(80), 10, false);
+                let line_count = wrapped.len().min(2) as i32;
+                let block_h = line_count * 14 + 2;
+                if ry + block_h > h - 8 {
                     break;
                 }
-                let row = Rect::new(right_x + 14, ry, right_w - 24, 16);
-                calls.push(DrawCall::Text {
-                    rect: row,
-                    text: format!("> {}", item.label),
-                    color: COLOR_XP_LINK_BLUE,
-                    font_size: 10,
-                    bold: false,
-                    underline: false,
-                    align: TextAlign::Left,
-                });
+                let hit_rect = Rect::new(right_x + 14, ry, right_w - 24, block_h);
+                for (li, line) in wrapped.into_iter().take(2).enumerate() {
+                    let row = Rect::new(right_x + 14, ry + li as i32 * 14, right_w - 24, 14);
+                    calls.push(DrawCall::Text {
+                        rect: row,
+                        text: line,
+                        color: COLOR_XP_LINK_BLUE,
+                        font_size: 10,
+                        bold: false,
+                        underline: false,
+                        align: TextAlign::Left,
+                    });
+                }
                 hits.push(HitRegion {
-                    rect: row,
+                    rect: hit_rect,
                     target: HitTarget::TopicLink(item.topic_id),
                 });
-                ry += 20;
+                ry += block_h + 4;
             }
 
-            ry += 10;
+            ry += 8;
             if ry + 24 < h {
                 calls.push(DrawCall::HorizontalGradient {
                     rect: Rect::new(right_x + 10, ry, right_w - 20, 20),
@@ -1173,7 +1401,7 @@ fn build_xp_layout(
                     right: COLOR_XP_TOPPANE_RIGHT,
                 });
                 calls.push(DrawCall::Text {
-                    rect: Rect::new(right_x + 16, ry + 3, right_w - 32, 14),
+                    rect: Rect::new(right_x + 16, ry, right_w - 32, 20),
                     text: "Pick a task".to_string(),
                     color: COLOR_WHITE,
                     font_size: 11,
@@ -1184,24 +1412,31 @@ fn build_xp_layout(
                 ry += 26;
 
                 for item in XP_PICK_A_TASK_ITEMS {
-                    if ry + 18 > h - 8 {
+                    let text = format!("> {}", item.label);
+                    let wrapped = wrap_lines_px(&text, (right_w - 24).max(80), 10, false);
+                    let line_count = wrapped.len().min(2) as i32;
+                    let block_h = line_count * 14 + 2;
+                    if ry + block_h > h - 8 {
                         break;
                     }
-                    let row = Rect::new(right_x + 14, ry, right_w - 24, 16);
-                    calls.push(DrawCall::Text {
-                        rect: row,
-                        text: format!("> {}", item.label),
-                        color: COLOR_XP_LINK_BLUE,
-                        font_size: 10,
-                        bold: false,
-                        underline: false,
-                        align: TextAlign::Left,
-                    });
+                    let hit_rect = Rect::new(right_x + 14, ry, right_w - 24, block_h);
+                    for (li, line) in wrapped.into_iter().take(2).enumerate() {
+                        let row = Rect::new(right_x + 14, ry + li as i32 * 14, right_w - 24, 14);
+                        calls.push(DrawCall::Text {
+                            rect: row,
+                            text: line,
+                            color: COLOR_XP_LINK_BLUE,
+                            font_size: 10,
+                            bold: false,
+                            underline: false,
+                            align: TextAlign::Left,
+                        });
+                    }
                     hits.push(HitRegion {
-                        rect: row,
+                        rect: hit_rect,
                         target: HitTarget::TopicLink(item.topic_id),
                     });
-                    ry += 20;
+                    ry += block_h + 4;
                 }
             }
         }
@@ -1241,7 +1476,7 @@ fn build_xp_layout(
                 _ => "Help Topics",
             };
             calls.push(DrawCall::Text {
-                rect: Rect::new(card.x + 8, card.y + 4, card.w - 16, 14),
+                rect: Rect::new(card.x + 8, card.y, card.w - 16, 22),
                 text: pane_title.to_string(),
                 color: COLOR_WHITE,
                 font_size: 11,
@@ -1315,12 +1550,19 @@ fn build_xp_layout(
                         if cy + 16 > card.bottom() - 4 {
                             break;
                         }
-                        let label = entry
-                            .topic_id
-                            .and_then(find_topic)
-                            .map(|t| t.title)
-                            .unwrap_or("Home");
-                        let row = Rect::new(card.x + 6, cy, card.w - 12, 15);
+                        let label = match entry.xp_view {
+                            XpViewMode::Home => "Home",
+                            XpViewMode::SearchResults => "Search Results",
+                            XpViewMode::Index => "Index",
+                            XpViewMode::Favorites => "Favorites",
+                            XpViewMode::History => "History",
+                            XpViewMode::Support => "Support",
+                            XpViewMode::Options => "Options",
+                            XpViewMode::Topic(id) => {
+                                find_topic(id).map(|t| t.title).unwrap_or("Help Topic")
+                            }
+                        };
+                        let row = Rect::new(card.x + 6, cy, card.w - 12, 16);
                         calls.push(DrawCall::Text {
                             rect: row,
                             text: format!("{}. {}", idx + 1, label),
@@ -1344,7 +1586,7 @@ fn build_xp_layout(
                 XpViewMode::SearchResults => {
                     if state.search_results.is_empty() {
                         calls.push(DrawCall::Text {
-                            rect: Rect::new(card.x + 8, cy, card.w - 16, 14),
+                            rect: Rect::new(card.x + 8, cy, card.w - 16, 16),
                             text: "No matching topics.".to_string(),
                             color: COLOR_MUTED_TEXT,
                             font_size: 10,
@@ -1357,13 +1599,18 @@ fn build_xp_layout(
                             if cy + 16 > card.bottom() - 4 {
                                 break;
                             }
-                            let row = Rect::new(card.x + 6, cy, card.w - 12, 15);
+                            let selected = state.current_topic == hit.topic_id;
+                            let row = Rect::new(card.x + 6, cy, card.w - 12, 16);
                             calls.push(DrawCall::Text {
                                 rect: row,
                                 text: format!("> {}", hit.title),
-                                color: COLOR_XP_LINK_BLUE,
+                                color: if selected {
+                                    COLOR_BLACK
+                                } else {
+                                    COLOR_XP_LINK_BLUE
+                                },
                                 font_size: 10,
-                                bold: false,
+                                bold: selected,
                                 underline: false,
                                 align: TextAlign::Left,
                             });
@@ -1377,24 +1624,31 @@ fn build_xp_layout(
                 }
                 XpViewMode::Support => {
                     for item in XP_ASSISTANCE_TASKS {
-                        if cy + 16 > card.bottom() - 4 {
+                        let text = format!("> {}", item.label);
+                        let wrapped = wrap_lines_px(&text, (card.w - 12).max(60), 10, false);
+                        let line_count = wrapped.len().min(3) as i32;
+                        let block_h = line_count * 14 + 2;
+                        if cy + block_h > card.bottom() - 4 {
                             break;
                         }
-                        let row = Rect::new(card.x + 6, cy, card.w - 12, 15);
-                        calls.push(DrawCall::Text {
-                            rect: row,
-                            text: format!("> {}", item.label),
-                            color: COLOR_XP_LINK_BLUE,
-                            font_size: 10,
-                            bold: false,
-                            underline: false,
-                            align: TextAlign::Left,
-                        });
+                        let hit_rect = Rect::new(card.x + 6, cy, card.w - 12, block_h);
+                        for (li, line) in wrapped.into_iter().take(3).enumerate() {
+                            let row = Rect::new(card.x + 6, cy + li as i32 * 14, card.w - 12, 14);
+                            calls.push(DrawCall::Text {
+                                rect: row,
+                                text: line,
+                                color: COLOR_XP_LINK_BLUE,
+                                font_size: 10,
+                                bold: false,
+                                underline: false,
+                                align: TextAlign::Left,
+                            });
+                        }
                         hits.push(HitRegion {
-                            rect: row,
+                            rect: hit_rect,
                             target: HitTarget::TopicLink(item.topic_id),
                         });
-                        cy += 18;
+                        cy += block_h + 4;
                     }
                 }
                 XpViewMode::Options => {
@@ -1566,25 +1820,36 @@ fn build_modern_layout(
     let mut bx = 10;
     for (label, bw, enabled, target) in buttons {
         let rect = Rect::new(bx, 7, bw, 24);
+        let active = match target {
+            HitTarget::ToolbarHome => state.modern_view == ModernViewMode::Home,
+            HitTarget::ToolbarBrowse => state.modern_view == ModernViewMode::BrowseCategories,
+            _ => false,
+        };
         calls.push(DrawCall::FillRect {
             rect,
-            color: COLOR_WHITE,
+            color: if active {
+                COLOR_MODERN_CARD_BG
+            } else {
+                COLOR_WHITE
+            },
         });
         calls.push(DrawCall::StrokeRect {
             rect,
-            color: border,
+            color: if active { accent } else { border },
             thickness: 1,
         });
         calls.push(DrawCall::Text {
             rect,
             text: label.to_string(),
-            color: if enabled {
-                COLOR_BLACK
-            } else {
+            color: if !enabled {
                 COLOR_CLASSIC_DISABLED
+            } else if active {
+                accent
+            } else {
+                COLOR_BLACK
             },
             font_size: 10,
-            bold: false,
+            bold: active,
             underline: false,
             align: TextAlign::Center,
         });
@@ -1621,24 +1886,14 @@ fn build_modern_layout(
         color: if state.search_focused { accent } else { border },
         thickness: 1,
     });
-    let display_query = if state.search_query.is_empty() {
-        "Search Help".to_string()
-    } else {
-        state.search_query.clone()
-    };
-    calls.push(DrawCall::Text {
-        rect: Rect::new(pill_rect.x + 8, pill_rect.y + 4, pill_rect.w - 16, 16),
-        text: display_query,
-        color: if state.search_query.is_empty() {
-            COLOR_MUTED_TEXT
-        } else {
-            COLOR_BLACK
-        },
-        font_size: 10,
-        bold: false,
-        underline: false,
-        align: TextAlign::Left,
-    });
+    push_input_text_with_caret(
+        calls,
+        Rect::new(pill_rect.x + 8, pill_rect.y + 1, pill_rect.w - 16, pill_rect.h - 2),
+        &state.search_query,
+        "Search Help",
+        state.search_focused,
+        10,
+    );
     hits.push(HitRegion {
         rect: pill_rect,
         target: HitTarget::SearchInput,
@@ -1672,29 +1927,32 @@ fn build_modern_layout(
             } else {
                 state.edition.window_title()
             };
-            calls.push(DrawCall::Text {
-                rect: Rect::new(16, body_rect.y + 12, w - 32, 18),
-                text: heading.to_string(),
-                color: accent,
-                font_size: 14,
-                bold: true,
-                underline: false,
-                align: TextAlign::Left,
-            });
+            let heading_y = body_rect.y + 12 - state.scroll_y;
+            if heading_y >= body_rect.y && heading_y + 20 <= h {
+                calls.push(DrawCall::Text {
+                    rect: Rect::new(16, heading_y, w - 32, 20),
+                    text: heading.to_string(),
+                    color: accent,
+                    font_size: 14,
+                    bold: true,
+                    underline: false,
+                    align: TextAlign::Left,
+                });
+            }
 
             let cols = if w >= 520 { 2 } else { 1 };
             let gap = 12;
             let card_w = (w - 32 - gap * (cols - 1)) / cols;
-            let card_h = 64;
-            let start_y = body_rect.y + 38;
+            let card_h = 68;
+            let start_y = body_rect.y + 40 - state.scroll_y;
 
             for (idx, cat) in HELP_CATEGORIES.iter().enumerate() {
                 let col = (idx as i32) % cols;
                 let row = (idx as i32) / cols;
                 let cx = 16 + col * (card_w + gap);
                 let cy = start_y + row * (card_h + gap);
-                if cy + card_h > h - 6 {
-                    break;
+                if cy < body_rect.y || cy + card_h > h - 6 {
+                    continue;
                 }
                 let card = Rect::new(cx, cy, card_w, card_h);
                 calls.push(DrawCall::FillRect {
@@ -1707,7 +1965,7 @@ fn build_modern_layout(
                     thickness: 1,
                 });
                 calls.push(DrawCall::Text {
-                    rect: Rect::new(card.x + 10, card.y + 8, card.w - 20, 16),
+                    rect: Rect::new(card.x + 10, card.y + 8, card.w - 20, 18),
                     text: cat.modern_title.to_string(),
                     color: accent,
                     font_size: 11,
@@ -1715,15 +1973,18 @@ fn build_modern_layout(
                     underline: false,
                     align: TextAlign::Left,
                 });
-                calls.push(DrawCall::Text {
-                    rect: Rect::new(card.x + 10, card.y + 28, card.w - 20, 26),
-                    text: cat.short_desc.to_string(),
-                    color: COLOR_MUTED_TEXT,
-                    font_size: 9,
-                    bold: false,
-                    underline: false,
-                    align: TextAlign::Left,
-                });
+                let desc_lines = wrap_lines_px(cat.short_desc, (card.w - 20).max(60), 9, false);
+                for (li, line) in desc_lines.into_iter().take(2).enumerate() {
+                    calls.push(DrawCall::Text {
+                        rect: Rect::new(card.x + 10, card.y + 30 + li as i32 * 14, card.w - 20, 14),
+                        text: line,
+                        color: COLOR_MUTED_TEXT,
+                        font_size: 9,
+                        bold: false,
+                        underline: false,
+                        align: TextAlign::Left,
+                    });
+                }
                 hits.push(HitRegion {
                     rect: card,
                     target: HitTarget::CategoryOpen(cat.id),
@@ -1734,100 +1995,116 @@ fn build_modern_layout(
             let cat_title = find_category(cat_id)
                 .map(|c| c.modern_title)
                 .unwrap_or("Help Topics");
-            calls.push(DrawCall::Text {
-                rect: Rect::new(16, body_rect.y + 12, w - 32, 18),
-                text: cat_title.to_string(),
-                color: accent,
-                font_size: 14,
-                bold: true,
-                underline: false,
-                align: TextAlign::Left,
-            });
-            let mut y = body_rect.y + 40;
-            for topic in topics_in_category(cat_id) {
-                if y + 34 > h - 8 {
-                    break;
-                }
-                let row = Rect::new(16, y, w - 32, 16);
+            let mut y = body_rect.y + 12 - state.scroll_y;
+            if y >= body_rect.y && y + 20 <= h {
                 calls.push(DrawCall::Text {
-                    rect: row,
-                    text: format!("> {}", topic.title),
+                    rect: Rect::new(16, y, w - 32, 20),
+                    text: cat_title.to_string(),
                     color: accent,
-                    font_size: 11,
+                    font_size: 14,
                     bold: true,
-                    underline: true,
-                    align: TextAlign::Left,
-                });
-                hits.push(HitRegion {
-                    rect: row,
-                    target: HitTarget::TopicLink(topic.id),
-                });
-                calls.push(DrawCall::Text {
-                    rect: Rect::new(28, y + 17, w - 44, 14),
-                    text: topic.summary.to_string(),
-                    color: COLOR_MUTED_TEXT,
-                    font_size: 10,
-                    bold: false,
                     underline: false,
                     align: TextAlign::Left,
                 });
-                y += 38;
             }
-        }
-        ModernViewMode::SearchResults => {
-            calls.push(DrawCall::Text {
-                rect: Rect::new(16, body_rect.y + 12, w - 32, 18),
-                text: format!(
-                    "Search results for \"{}\" ({})",
-                    state.search_query.trim(),
-                    state.search_results.len()
-                ),
-                color: accent,
-                font_size: 13,
-                bold: true,
-                underline: false,
-                align: TextAlign::Left,
-            });
-            let mut y = body_rect.y + 40;
-            if state.search_results.is_empty() {
-                calls.push(DrawCall::Text {
-                    rect: Rect::new(16, y, w - 32, 16),
-                    text: "No help articles matched your search query.".to_string(),
-                    color: COLOR_MUTED_TEXT,
-                    font_size: 11,
-                    bold: false,
-                    underline: false,
-                    align: TextAlign::Left,
-                });
-            } else {
-                for hit in &state.search_results {
-                    if y + 34 > h - 8 {
-                        break;
-                    }
-                    let row = Rect::new(16, y, w - 32, 16);
+            y += 28;
+            for topic in topics_in_category(cat_id) {
+                let summary_lines = wrap_lines_px(topic.summary, (w - 44).max(80), 10, false);
+                let line_count = summary_lines.len().min(2) as i32;
+                let block_h = 18 + line_count * 15;
+                if y >= body_rect.y && y + block_h <= h - 6 {
+                    let title_row = Rect::new(16, y, w - 32, 18);
                     calls.push(DrawCall::Text {
-                        rect: row,
-                        text: format!("> {} [{}]", hit.title, hit.category_title),
+                        rect: title_row,
+                        text: format!("> {}", topic.title),
                         color: accent,
                         font_size: 11,
                         bold: true,
                         underline: true,
                         align: TextAlign::Left,
                     });
+                    for (li, line) in summary_lines.into_iter().take(2).enumerate() {
+                        calls.push(DrawCall::Text {
+                            rect: Rect::new(28, y + 19 + li as i32 * 15, w - 44, 15),
+                            text: line,
+                            color: COLOR_MUTED_TEXT,
+                            font_size: 10,
+                            bold: false,
+                            underline: false,
+                            align: TextAlign::Left,
+                        });
+                    }
                     hits.push(HitRegion {
-                        rect: row,
-                        target: HitTarget::TopicLink(hit.topic_id),
+                        rect: Rect::new(16, y, w - 32, block_h),
+                        target: HitTarget::TopicLink(topic.id),
                     });
+                }
+                y += block_h + 10;
+            }
+        }
+        ModernViewMode::SearchResults => {
+            let mut y = body_rect.y + 12 - state.scroll_y;
+            if y >= body_rect.y && y + 20 <= h {
+                calls.push(DrawCall::Text {
+                    rect: Rect::new(16, y, w - 32, 20),
+                    text: format!(
+                        "Search results for \"{}\" ({})",
+                        state.search_query.trim(),
+                        state.search_results.len()
+                    ),
+                    color: accent,
+                    font_size: 13,
+                    bold: true,
+                    underline: false,
+                    align: TextAlign::Left,
+                });
+            }
+            y += 28;
+            if state.search_results.is_empty() {
+                if y >= body_rect.y && y + 18 <= h {
                     calls.push(DrawCall::Text {
-                        rect: Rect::new(28, y + 17, w - 44, 14),
-                        text: hit.snippet.to_string(),
+                        rect: Rect::new(16, y, w - 32, 18),
+                        text: "No help articles matched your search query.".to_string(),
                         color: COLOR_MUTED_TEXT,
-                        font_size: 10,
+                        font_size: 11,
                         bold: false,
                         underline: false,
                         align: TextAlign::Left,
                     });
-                    y += 38;
+                }
+            } else {
+                for hit in &state.search_results {
+                    let snippet_lines = wrap_lines_px(hit.snippet, (w - 44).max(80), 10, false);
+                    let line_count = snippet_lines.len().min(2) as i32;
+                    let block_h = 18 + line_count * 15;
+                    if y >= body_rect.y && y + block_h <= h - 6 {
+                        let title_row = Rect::new(16, y, w - 32, 18);
+                        calls.push(DrawCall::Text {
+                            rect: title_row,
+                            text: format!("> {} [{}]", hit.title, hit.category_title),
+                            color: accent,
+                            font_size: 11,
+                            bold: true,
+                            underline: true,
+                            align: TextAlign::Left,
+                        });
+                        for (li, line) in snippet_lines.into_iter().take(2).enumerate() {
+                            calls.push(DrawCall::Text {
+                                rect: Rect::new(28, y + 19 + li as i32 * 15, w - 44, 15),
+                                text: line,
+                                color: COLOR_MUTED_TEXT,
+                                font_size: 10,
+                                bold: false,
+                                underline: false,
+                                align: TextAlign::Left,
+                            });
+                        }
+                        hits.push(HitRegion {
+                            rect: Rect::new(16, y, w - 32, block_h),
+                            target: HitTarget::TopicLink(hit.topic_id),
+                        });
+                    }
+                    y += block_h + 10;
                 }
             }
         }
@@ -1872,10 +2149,22 @@ pub fn render_help_support_rgba32(state: &HelpSupportState, width: u32, height: 
                 rect,
                 text,
                 color,
+                font_size,
+                bold,
                 underline,
                 align,
-                ..
-            } => draw_text_5x7(&mut buf, w, h, *rect, text, *color, *underline, *align),
+            } => draw_text_aligned(
+                &mut buf,
+                w,
+                h,
+                *rect,
+                text,
+                *color,
+                *font_size,
+                *bold,
+                *underline,
+                *align,
+            ),
         }
     }
 
@@ -2017,27 +2306,30 @@ fn draw_line(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_text_5x7(
+fn draw_text_aligned(
     buf: &mut [u8],
     w: usize,
     h: usize,
     rect: Rect,
     text: &str,
     color: Rgba,
+    font_size: u16,
+    bold: bool,
     underline: bool,
     align: TextAlign,
 ) {
     if rect.is_empty() || text.is_empty() {
         return;
     }
-    let style = crate::ported::text_render::TextStyle::regular(11.0);
+    let style = text_style_for(font_size, bold);
     let total_w = crate::ported::text_render::measure_text_px(text, style);
     let start_x = match align {
         TextAlign::Left => rect.x,
         TextAlign::Center => rect.x + ((rect.w - total_w) / 2).max(0),
         TextAlign::Right => (rect.right() - total_w).max(rect.x),
     };
-    let cy = rect.y + ((rect.h - 7) / 2).max(0);
+    let line_h = effective_text_height(style);
+    let cy = rect.y + ((rect.h - line_h) / 2).max(0);
     crate::ported::text_render::draw_text_rgba32(
         buf,
         w,
@@ -2049,9 +2341,14 @@ fn draw_text_5x7(
         rect.right(),
     );
     if underline && total_w > 0 {
-        let end_x = (start_x + total_w - 2).min(rect.right());
-        if end_x > start_x {
-            draw_line(buf, w, h, start_x, cy + 8, end_x, cy + 8, color);
+        let end_x = (start_x + total_w).min(rect.right() - 1);
+        let uy = if crate::ported::text_render::has_host_text_renderer() {
+            (cy + line_h).min(rect.bottom() - 1)
+        } else {
+            (cy + line_h + 1).min(rect.bottom() - 1)
+        };
+        if end_x > start_x && uy >= rect.y && uy < h as i32 {
+            draw_line(buf, w, h, start_x, uy, end_x, uy, color);
         }
     }
 }

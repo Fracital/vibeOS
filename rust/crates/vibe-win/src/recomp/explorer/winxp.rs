@@ -21,6 +21,10 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ported::text_render::{
+    draw_text_rgba32, install_font_smoothing_mode, measure_text_px, TextStyle,
+    WindowsFontSmoothingMode,
+};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompHwnd, RecompMenuItem,
@@ -2707,10 +2711,2535 @@ impl WinXpExplorerRecomp {
         true
     }
 
+    /// Renders the active dialog if one is open; otherwise renders the Windows XP
+    /// Luna desktop (Bliss wallpaper, Luna Explorer window with 30px 12-stop royal-blue
+    /// titlebar and 21x21 glossy buttons, 30px Luna taskbar, and 2-column Start Menu
+    /// when open).
+    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        if let Some(dlg_buf) = self.render_active_dialog_rgba32(width, height) {
+            return dlg_buf;
+        }
+        self.render_desktop_rgba32(width, height)
+    }
+
+    /// Renders the active Windows XP dialog (`IDD_TASKBAR_OPTIONS`,
+    /// `IDD_CUSTOMIZE_NOTIFICATIONS`, `IDD_CLASSIC_START_MENU`, `IDD_FILE_NAME_WARNING`,
+    /// `IDD_START_MENU`, `IDD_START_PANEL_ADVANCED`, or `IDD_START_PANEL_GENERAL`)
+    /// with authentic 30px 12-stop royal-blue Luna titlebar, 21x21 glossy caption
+    /// buttons, Luna Blue controls, live Bliss taskbar/Start Menu previews, and
+    /// ClearType GDI typography.
     pub fn render_active_dialog_rgba32(&self, width: u32, height: u32) -> Option<Vec<u8>> {
-        self.active_dialog
-            .as_ref()
-            .map(|d| d.render_rgba32(width, height, [0xEC, 0xE9, 0xD8, 0xFF]))
+        let dlg = self.active_dialog.as_ref()?;
+        let _guard = install_font_smoothing_mode(WindowsFontSmoothingMode::ClearTypeGdiRgb);
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        if w == 0 || h == 0 {
+            return Some(buf);
+        }
+        render_winxp_dialog(&mut buf, w, h, self, dlg);
+        Some(buf)
+    }
+
+    /// Renders the full Windows XP Luna desktop: Bliss wallpaper, Explorer window
+    /// with 30px 12-stop royal-blue titlebar and 21x21 glossy Min/Max/Close buttons,
+    /// 30px glossy Luna taskbar, and the 2-column Luna Start Menu (or classic Start
+    /// Menu when `start_panel_on` is `false`) if `start_menu_open` is `true`.
+    pub fn render_desktop_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let _guard = install_font_smoothing_mode(WindowsFontSmoothingMode::ClearTypeGdiRgb);
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        if w == 0 || h == 0 {
+            return buf;
+        }
+
+        let full = PxRect {
+            x: 0,
+            y: 0,
+            w: width as i32,
+            h: height as i32,
+        };
+
+        // Pure taskbar strip mode for compact height <= 36px.
+        if height <= 36 {
+            draw_winxp_taskbar(&mut buf, w, h, self, 0, true);
+            return buf;
+        }
+
+        let taskbar_h = WINXP_LUNA_TASKBAR_HEIGHT.min(height as i32);
+        let taskbar_y = height as i32 - taskbar_h;
+
+        // Authentic Bliss wallpaper across the desktop area.
+        draw_bliss_wallpaper(&mut buf, w, h, full);
+
+        // Explorer window positioned cleanly above the taskbar when desktop is not raised.
+        if !self.desktop_raised && width >= 220 && taskbar_y >= 120 {
+            let win_x = 18;
+            let win_y = 14;
+            let win_w = (width as i32 - win_x * 2).min(560).max(180);
+            let win_h = (taskbar_y - win_y - 16).min(360).max(100);
+            let win_r = PxRect {
+                x: win_x,
+                y: win_y,
+                w: win_w,
+                h: win_h,
+            };
+            draw_winxp_explorer_window(&mut buf, w, h, self, win_r);
+        }
+
+        // 30px glossy Luna Blue taskbar with green Start button and light-blue tray.
+        draw_winxp_taskbar(&mut buf, w, h, self, taskbar_y, !self.desktop_raised);
+
+        // 2-column XP Luna Start Menu (or classic fallback) when open.
+        if self.start_menu_open {
+            if self.start_panel_on && !self.restrictions.no_start_panel {
+                draw_winxp_start_panel_2col(&mut buf, w, h, self, taskbar_y);
+            } else {
+                draw_winxp_classic_start_menu(&mut buf, w, h, taskbar_y);
+            }
+        }
+
+        buf
+    }
+
+    /// Renders a standalone Windows XP Explorer window with 30px 12-stop royal-blue
+    /// Luna titlebar, 21x21 glossy Min/Max/Close buttons, Luna menu/toolbar, and
+    /// XP blue left Common Tasks pane.
+    pub fn render_explorer_window_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let _guard = install_font_smoothing_mode(WindowsFontSmoothingMode::ClearTypeGdiRgb);
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        if w == 0 || h == 0 {
+            return buf;
+        }
+        let win_r = PxRect {
+            x: 0,
+            y: 0,
+            w: width as i32,
+            h: height as i32,
+        };
+        draw_winxp_explorer_window(&mut buf, w, h, self, win_r);
+        buf
+    }
+
+    /// Renders a standalone Windows XP Bliss wallpaper preview at `(width, height)`.
+    pub fn render_bliss_wallpaper_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        if w == 0 || h == 0 {
+            return buf;
+        }
+        draw_bliss_wallpaper(
+            &mut buf,
+            w,
+            h,
+            PxRect {
+                x: 0,
+                y: 0,
+                w: width as i32,
+                h: height as i32,
+            },
+        );
+        buf
+    }
+
+    /// Renders the standalone 2-column Windows XP Luna Start Menu (`DV2ControlHost`)
+    /// into a `(width, height)` RGBA32 buffer.
+    pub fn render_start_menu_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let _guard = install_font_smoothing_mode(WindowsFontSmoothingMode::ClearTypeGdiRgb);
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        if w == 0 || h == 0 {
+            return buf;
+        }
+        if self.start_panel_on && !self.restrictions.no_start_panel {
+            draw_winxp_start_panel_2col(&mut buf, w, h, self, height as i32);
+        } else {
+            draw_winxp_classic_start_menu(&mut buf, w, h, height as i32);
+        }
+        buf
+    }
+}
+
+// ============================================================================
+// Windows XP Luna Blue (NormalColor) Chrome & Pixel-Perfect Renderer
+// ============================================================================
+
+/// Exact Windows XP Luna titlebar height (30px including top rounded edge).
+pub const WINXP_LUNA_TITLEBAR_HEIGHT: i32 = 30;
+/// Exact Windows XP Luna caption button width and height (21x21).
+pub const WINXP_LUNA_CAPTION_BTN_SIZE: i32 = 21;
+/// Horizontal gap between adjacent 21x21 Luna caption buttons (2px).
+pub const WINXP_LUNA_CAPTION_BTN_GAP: i32 = 2;
+/// Vertical offset of 21x21 caption buttons from the top of the 30px titlebar (5px).
+pub const WINXP_LUNA_CAPTION_BTN_TOP: i32 = 5;
+/// Exact Windows XP Luna glossy side/bottom window frame thickness (`SM_CXSIZEFRAME = 4px`).
+pub const WINXP_LUNA_FRAME_BORDER: i32 = 4;
+/// Exact Windows XP Luna taskbar height (30px).
+pub const WINXP_LUNA_TASKBAR_HEIGHT: i32 = 30;
+/// Exact Windows XP Luna green Start button width (98px).
+pub const WINXP_LUNA_START_BTN_WIDTH: i32 = 98;
+/// Exact Windows XP Luna 2-column Start Menu (`DV2ControlHost`) width (380px).
+pub const WINXP_LUNA_START_PANEL_WIDTH: i32 = 380;
+/// Exact Windows XP Luna 2-column Start Menu header height (54px).
+pub const WINXP_LUNA_START_HEADER_HEIGHT: i32 = 54;
+/// Exact Windows XP Luna 2-column Start Menu footer height (42px).
+pub const WINXP_LUNA_START_FOOTER_HEIGHT: i32 = 42;
+/// Exact Windows XP Luna 2-column Start Menu user avatar tile size (48x48).
+pub const WINXP_LUNA_START_AVATAR_SIZE: i32 = 48;
+
+/// Authentic 12-stop royal-blue vertical gradient for the 30px Windows XP Luna
+/// active titlebar (`BlueFrameCaption.bmp`, rows `0..=29`).
+pub const WINXP_LUNA_TITLEBAR_STOPS: [(u8, [u8; 4]); 12] = [
+    (0, [0x00, 0x58, 0xEE, 0xFF]),
+    (1, [0x3D, 0x95, 0xFF, 0xFF]),
+    (2, [0x2B, 0x83, 0xFB, 0xFF]),
+    (4, [0x17, 0x6F, 0xF3, 0xFF]),
+    (7, [0x0A, 0x5C, 0xE8, 0xFF]),
+    (10, [0x00, 0x54, 0xE3, 0xFF]),
+    (13, [0x00, 0x50, 0xDD, 0xFF]),
+    (17, [0x00, 0x49, 0xD5, 0xFF]),
+    (21, [0x00, 0x42, 0xCC, 0xFF]),
+    (24, [0x00, 0x3E, 0xC6, 0xFF]),
+    (27, [0x04, 0x44, 0xCE, 0xFF]),
+    (29, [0x00, 0x30, 0xA8, 0xFF]),
+];
+
+// Authentic Windows XP Luna Blue (NormalColor) SysColors & Chrome Palette.
+pub const WINXP_COLOR_3DFACE: [u8; 4] = [0xEC, 0xE9, 0xD8, 0xFF];
+pub const WINXP_COLOR_WINDOW: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
+pub const WINXP_COLOR_WINDOW_TEXT: [u8; 4] = [0x00, 0x00, 0x00, 0xFF];
+pub const WINXP_COLOR_CAPTION_TEXT: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
+pub const WINXP_COLOR_CAPTION_SHADOW: [u8; 4] = [0x0A, 0x18, 0x83, 0xFF];
+pub const WINXP_COLOR_FRAME_OUTER: [u8; 4] = [0x00, 0x13, 0x8C, 0xFF];
+pub const WINXP_COLOR_FRAME_MID: [u8; 4] = [0x00, 0x54, 0xE3, 0xFF];
+pub const WINXP_COLOR_FRAME_INNER: [u8; 4] = [0x3D, 0x95, 0xFF, 0xFF];
+pub const WINXP_COLOR_CTRL_BORDER: [u8; 4] = [0x7F, 0x9D, 0xB9, 0xFF];
+pub const WINXP_COLOR_BTN_BORDER: [u8; 4] = [0x00, 0x3C, 0x74, 0xFF];
+pub const WINXP_COLOR_GROUPBOX_BORDER: [u8; 4] = [0xD0, 0xD0, 0xBF, 0xFF];
+pub const WINXP_COLOR_GROUPBOX_TEXT: [u8; 4] = [0x00, 0x46, 0xD5, 0xFF];
+pub const WINXP_COLOR_GRAY_TEXT: [u8; 4] = [0xAC, 0xA8, 0x99, 0xFF];
+pub const WINXP_COLOR_CHECK_BORDER: [u8; 4] = [0x1C, 0x51, 0x80, 0xFF];
+pub const WINXP_COLOR_CHECK_MARK: [u8; 4] = [0x21, 0xA1, 0x21, 0xFF];
+pub const WINXP_COLOR_START_LEFT_BG: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
+pub const WINXP_COLOR_START_LEFT_TEXT: [u8; 4] = [0x37, 0x37, 0x38, 0xFF];
+pub const WINXP_COLOR_START_RIGHT_BG: [u8; 4] = [0xD3, 0xE5, 0xFA, 0xFF];
+pub const WINXP_COLOR_START_RIGHT_BORDER: [u8; 4] = [0x95, 0xBD, 0xEE, 0xFF];
+pub const WINXP_COLOR_START_RIGHT_TEXT: [u8; 4] = [0x0A, 0x24, 0x6A, 0xFF];
+pub const WINXP_COLOR_START_OUTER_FRAME: [u8; 4] = [0x0A, 0x24, 0x6A, 0xFF];
+pub const WINXP_COLOR_START_HEADER_TOP: [u8; 4] = [0x1D, 0x56, 0xC8, 0xFF];
+pub const WINXP_COLOR_START_HEADER_BOT: [u8; 4] = [0x42, 0x82, 0xE6, 0xFF];
+pub const WINXP_COLOR_START_ORANGE_ACCENT: [u8; 4] = [0xE5, 0x97, 0x00, 0xFF];
+pub const WINXP_COLOR_START_ALL_PROGS_ARROW: [u8; 4] = [0x3C, 0x9F, 0x3C, 0xFF];
+pub const WINXP_COLOR_TASKBAR_TOP_EDGE: [u8; 4] = [0x31, 0x68, 0xD5, 0xFF];
+pub const WINXP_COLOR_TASKBAR_HIGHLIGHT: [u8; 4] = [0x49, 0x93, 0xE6, 0xFF];
+pub const WINXP_COLOR_TASKBAR_BODY_TOP: [u8; 4] = [0x24, 0x5E, 0xDC, 0xFF];
+pub const WINXP_COLOR_TASKBAR_BODY_MID: [u8; 4] = [0x20, 0x56, 0xCF, 0xFF];
+pub const WINXP_COLOR_TASKBAR_SHADOW: [u8; 4] = [0x19, 0x41, 0xA5, 0xFF];
+pub const WINXP_COLOR_TRAY_TOP: [u8; 4] = [0x52, 0xB5, 0xFA, 0xFF];
+pub const WINXP_COLOR_TRAY_BODY_TOP: [u8; 4] = [0x0F, 0x8F, 0xEF, 0xFF];
+pub const WINXP_COLOR_TRAY_BODY_BOT: [u8; 4] = [0x12, 0x90, 0xE9, 0xFF];
+pub const WINXP_COLOR_TRAY_DIVIDER: [u8; 4] = [0x09, 0x5B, 0xC9, 0xFF];
+pub const WINXP_COLOR_CLOSE_BTN_FILL: [u8; 4] = [0xE4, 0x5D, 0x3D, 0xFF];
+pub const WINXP_COLOR_CAPTION_BTN_FILL: [u8; 4] = [0x4A, 0x79, 0xF6, 0xFF];
+pub const WINXP_COLOR_HIGHLIGHT: [u8; 4] = [0x31, 0x6A, 0xC5, 0xFF];
+
+/// Evaluates the exact 12-stop royal-blue Luna titlebar color for row `row` in `0..30`.
+pub fn luna_titlebar_row_color(row: i32) -> [u8; 4] {
+    let r = row.clamp(0, WINXP_LUNA_TITLEBAR_HEIGHT - 1) as u8;
+    for pair in WINXP_LUNA_TITLEBAR_STOPS.windows(2) {
+        let (r0, c0) = pair[0];
+        let (r1, c1) = pair[1];
+        if r >= r0 && r <= r1 {
+            if r1 == r0 {
+                return c0;
+            }
+            let t = (r - r0) as f32 / (r1 - r0) as f32;
+            return lerp_rgba(c0, c1, t);
+        }
+    }
+    WINXP_LUNA_TITLEBAR_STOPS[WINXP_LUNA_TITLEBAR_STOPS.len() - 1].1
+}
+
+#[inline]
+fn put_px(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rgba: [u8; 4]) {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+        return;
+    }
+    let idx = ((y as usize) * w + (x as usize)) * 4;
+    if idx + 3 >= buf.len() {
+        return;
+    }
+    if rgba[3] == 255 {
+        buf[idx] = rgba[0];
+        buf[idx + 1] = rgba[1];
+        buf[idx + 2] = rgba[2];
+        buf[idx + 3] = 255;
+    } else if rgba[3] > 0 {
+        let a = rgba[3] as u32;
+        let inv = 255 - a;
+        buf[idx] = ((rgba[0] as u32 * a + buf[idx] as u32 * inv + 127) / 255) as u8;
+        buf[idx + 1] = ((rgba[1] as u32 * a + buf[idx + 1] as u32 * inv + 127) / 255) as u8;
+        buf[idx + 2] = ((rgba[2] as u32 * a + buf[idx + 2] as u32 * inv + 127) / 255) as u8;
+        buf[idx + 3] = (a + ((buf[idx + 3] as u32 * inv + 127) / 255)).min(255) as u8;
+    }
+}
+
+#[inline]
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    let t = t.clamp(0.0, 1.0);
+    (a as f32 + (b as f32 - a as f32) * t + 0.5) as u8
+}
+
+#[inline]
+fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
+    [
+        lerp_u8(a[0], b[0], t),
+        lerp_u8(a[1], b[1], t),
+        lerp_u8(a[2], b[2], t),
+        lerp_u8(a[3], b[3], t),
+    ]
+}
+
+#[inline]
+fn blend_rgb(bg: [u8; 3], fg: [u8; 3], alpha: f32) -> [u8; 3] {
+    let a = alpha.clamp(0.0, 1.0);
+    [
+        lerp_u8(bg[0], fg[0], a),
+        lerp_u8(bg[1], fg[1], a),
+        lerp_u8(bg[2], fg[2], a),
+    ]
+}
+
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn fill_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+    for py in y0..y1 {
+        for px in x0..x1 {
+            put_px(buf, w, h, px, py, rgba);
+        }
+    }
+}
+
+fn fill_vgrad(buf: &mut [u8], w: usize, h: usize, r: PxRect, top: [u8; 4], bot: [u8; 4]) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    let denom = (r.h - 1).max(1) as f32;
+    for dy in 0..r.h {
+        let col = lerp_rgba(top, bot, dy as f32 / denom);
+        hline(buf, w, h, r.x, r.y + dy, r.w, col);
+    }
+}
+
+fn hline(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, len: i32, rgba: [u8; 4]) {
+    if len <= 0 || y < 0 || y >= h as i32 {
+        return;
+    }
+    let x0 = x.max(0);
+    let x1 = (x + len).min(w as i32);
+    for px in x0..x1 {
+        put_px(buf, w, h, px, y, rgba);
+    }
+}
+
+fn vline(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, len: i32, rgba: [u8; 4]) {
+    if len <= 0 || x < 0 || x >= w as i32 {
+        return;
+    }
+    let y0 = y.max(0);
+    let y1 = (y + len).min(h as i32);
+    for py in y0..y1 {
+        put_px(buf, w, h, x, py, rgba);
+    }
+}
+
+fn draw_rect_1px(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    hline(buf, w, h, r.x, r.y, r.w, rgba);
+    hline(buf, w, h, r.x, r.y + r.h - 1, r.w, rgba);
+    vline(buf, w, h, r.x, r.y, r.h, rgba);
+    vline(buf, w, h, r.x + r.w - 1, r.y, r.h, rgba);
+}
+
+#[inline]
+fn luna_top_corner_inset(row: i32) -> i32 {
+    match row {
+        0 => 4,
+        1 => 2,
+        2 | 3 => 1,
+        _ => 0,
+    }
+}
+
+/// Evaluates an authentic Windows XP Bliss pixel at normalized `(u, v)` in `[0, 1]`.
+///
+/// Renders clear azure sky (`#2B6FD6 -> #5295EA -> #7AB4F5`), fluffy cumulus
+/// clouds, a far rolling green hill (`#66B428 -> #4E9A2F`), and the sweeping
+/// foreground sunlit XP hill (`#78BE20 -> #4E9A2F`).
+fn sample_bliss_pixel(u: f32, v: f32) -> [u8; 4] {
+    let sky_top = [0x2Bu8, 0x6F, 0xD6];
+    let sky_mid = [0x52u8, 0x95, 0xEA];
+    let sky_hor = [0x7Au8, 0xB4, 0xF5];
+
+    let mut c = if v < 0.34 {
+        blend_rgb(sky_top, sky_mid, v / 0.34)
+    } else {
+        blend_rgb(sky_mid, sky_hor, ((v - 0.34) / 0.26).clamp(0.0, 1.0))
+    };
+
+    const BLISS_CLOUDS: [(f32, f32, f32, f32); 8] = [
+        (0.24, 0.22, 0.15, 0.075),
+        (0.34, 0.20, 0.11, 0.065),
+        (0.16, 0.25, 0.09, 0.055),
+        (0.64, 0.18, 0.16, 0.070),
+        (0.75, 0.22, 0.12, 0.060),
+        (0.55, 0.23, 0.10, 0.055),
+        (0.86, 0.30, 0.11, 0.050),
+        (0.45, 0.33, 0.12, 0.045),
+    ];
+
+    if v < 0.56 {
+        let mut cd = 0.0f32;
+        for &(cx, cy, rx, ry) in &BLISS_CLOUDS {
+            let dx = (u - cx) / rx;
+            let dy = (v - cy) / ry;
+            let d2 = dx * dx + dy * dy;
+            if d2 < 1.0 {
+                let puff = (1.0 - d2) * (1.0 - d2);
+                cd = (cd + puff * 0.75).min(1.0);
+            }
+        }
+        if cd > 0.001 {
+            let ccol = blend_rgb(
+                [0xFF, 0xFF, 0xFF],
+                [0xDC, 0xEA, 0xF8],
+                smoothstep(0.18, 0.40, v) * 0.5,
+            );
+            c = blend_rgb(c, ccol, cd * 0.88);
+        }
+    }
+
+    // Far rolling hill.
+    let ridge_far = 0.51 - 0.065 * (u * 3.6 + 0.35).sin() - 0.02 * (u * 7.2).cos();
+    let far_mask = smoothstep(ridge_far - 0.012, ridge_far + 0.012, v);
+    if far_mask > 0.001 {
+        let depth = ((v - ridge_far) / 0.45).clamp(0.0, 1.0);
+        let far_green = blend_rgb([0x66, 0xB4, 0x28], [0x4E, 0x9A, 0x2F], depth);
+        c = blend_rgb(c, far_green, far_mask);
+    }
+
+    // Foreground sweeping sunlit XP hill.
+    let dx = u - 0.32;
+    let ridge_near = 0.57 + 0.06 * (u * 3.1 - 0.9).sin() + 0.05 * dx * dx;
+    let near_mask = smoothstep(ridge_near - 0.014, ridge_near + 0.014, v);
+    if near_mask > 0.001 {
+        let depth = ((v - ridge_near) / 0.42).clamp(0.0, 1.0);
+        let grass_wave = 0.5 + 0.5 * (u * 14.0 + v * 6.0).sin();
+        let near_green = blend_rgb(
+            [0x78, 0xBE, 0x20],
+            [0x4E, 0x9A, 0x2F],
+            (depth * 0.82 + grass_wave * 0.08).clamp(0.0, 1.0),
+        );
+        c = blend_rgb(c, near_green, near_mask);
+    }
+
+    [c[0], c[1], c[2], 0xFF]
+}
+
+/// Fills `rect` with the procedural Windows XP Bliss wallpaper.
+fn draw_bliss_wallpaper(buf: &mut [u8], w: usize, h: usize, rect: PxRect) {
+    if rect.w <= 0 || rect.h <= 0 {
+        return;
+    }
+    let denom_x = (rect.w - 1).max(1) as f32;
+    let denom_y = (rect.h - 1).max(1) as f32;
+    for dy in 0..rect.h {
+        let py = rect.y + dy;
+        if py < 0 || py >= h as i32 {
+            continue;
+        }
+        let v = dy as f32 / denom_y;
+        for dx in 0..rect.w {
+            let px = rect.x + dx;
+            if px < 0 || px >= w as i32 {
+                continue;
+            }
+            let u = dx as f32 / denom_x;
+            put_px(buf, w, h, px, py, sample_bliss_pixel(u, v));
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LunaCaptionButtonKind {
+    Minimize,
+    Maximize,
+    Close,
+    Help,
+}
+
+/// Draws an authentic 21x21 Windows XP Luna glossy caption button (blue gloss for
+/// Minimize/Maximize/Help, crimson-red gloss for Close) with a 1px white rim,
+/// upper specular dome, and crisp white glyph with 1px drop shadow.
+fn draw_luna_caption_button_21x21(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    kind: LunaCaptionButtonKind,
+) {
+    let size = WINXP_LUNA_CAPTION_BTN_SIZE;
+    let is_close = kind == LunaCaptionButtonKind::Close;
+    let (tl, mid, br, gloss, corner_rim, shadow_col) = if is_close {
+        (
+            [0xF7, 0x9B, 0x82, 0xFF],
+            WINXP_COLOR_CLOSE_BTN_FILL,
+            [0x9D, 0x1E, 0x08, 0xFF],
+            [0xFF, 0xC6, 0xB4, 0xFF],
+            [0xF9, 0xC9, 0xBC, 0xFF],
+            [0x7C, 0x1B, 0x0D, 0xFF],
+        )
+    } else {
+        (
+            [0x89, 0xB5, 0xFF, 0xFF],
+            WINXP_COLOR_CAPTION_BTN_FILL,
+            [0x0E, 0x37, 0xB5, 0xFF],
+            [0xB2, 0xD2, 0xFF, 0xFF],
+            [0xD4, 0xE4, 0xFF, 0xFF],
+            WINXP_COLOR_CAPTION_SHADOW,
+        )
+    };
+
+    for dy in 0..size {
+        for dx in 0..size {
+            // Rounded 21x21 corners: skip the 4 outer corner pixels.
+            let at_x_edge = dx == 0 || dx == size - 1;
+            let at_y_edge = dy == 0 || dy == size - 1;
+            if at_x_edge && at_y_edge {
+                continue;
+            }
+            let at_x_inner = dx == 1 || dx == size - 2;
+            let at_y_inner = dy == 1 || dy == size - 2;
+            let col = if at_x_edge || at_y_edge {
+                WINXP_COLOR_CAPTION_TEXT
+            } else if at_x_inner && at_y_inner {
+                corner_rim
+            } else {
+                // Smooth diagonal glossy dome across interior 19x19.
+                let fx = (dx - 1) as f32 / (size - 3) as f32;
+                let fy = (dy - 1) as f32 / (size - 3) as f32;
+                let diag = (fx * 0.35 + fy * 0.65).clamp(0.0, 1.0);
+                let mut base = if diag < 0.45 {
+                    lerp_rgba(tl, mid, diag / 0.45)
+                } else {
+                    lerp_rgba(mid, br, (diag - 0.45) / 0.55)
+                };
+                if dy <= 6 {
+                    let g = (1.0 - (dy - 1) as f32 / 6.0) * 0.42;
+                    base = lerp_rgba(base, gloss, g);
+                }
+                base
+            };
+            put_px(buf, w, h, x + dx, y + dy, col);
+        }
+    }
+
+    // Crisp white glyph + 1px drop shadow.
+    let draw_glyph = |buf: &mut [u8], ox: i32, oy: i32, col: [u8; 4]| match kind {
+        LunaCaptionButtonKind::Minimize => {
+            for gx in 5..=12 {
+                put_px(buf, w, h, ox + gx, oy + 13, col);
+                put_px(buf, w, h, ox + gx, oy + 14, col);
+            }
+        }
+        LunaCaptionButtonKind::Maximize => {
+            for gx in 5..=14 {
+                put_px(buf, w, h, ox + gx, oy + 5, col);
+                put_px(buf, w, h, ox + gx, oy + 6, col);
+                put_px(buf, w, h, ox + gx, oy + 14, col);
+            }
+            for gy in 7..=13 {
+                put_px(buf, w, h, ox + 5, oy + gy, col);
+                put_px(buf, w, h, ox + 14, oy + gy, col);
+            }
+        }
+        LunaCaptionButtonKind::Close => {
+            for i in 0..9 {
+                put_px(buf, w, h, ox + 6 + i, oy + 6 + i, col);
+                put_px(buf, w, h, ox + 6 + i, oy + 7 + i, col);
+                put_px(buf, w, h, ox + 14 - i, oy + 6 + i, col);
+                put_px(buf, w, h, ox + 14 - i, oy + 7 + i, col);
+            }
+        }
+        LunaCaptionButtonKind::Help => {
+            for &(gx, gy) in &[
+                (8, 5),
+                (9, 5),
+                (10, 5),
+                (11, 5),
+                (7, 6),
+                (8, 6),
+                (11, 6),
+                (12, 6),
+                (12, 7),
+                (11, 8),
+                (10, 9),
+                (10, 10),
+                (10, 11),
+                (10, 13),
+                (10, 14),
+            ] {
+                put_px(buf, w, h, ox + gx, oy + gy, col);
+            }
+        }
+    };
+
+    draw_glyph(buf, x + 1, y + 1, shadow_col);
+    draw_glyph(buf, x, y, WINXP_COLOR_CAPTION_TEXT);
+}
+
+/// Draws a 16x16 Windows XP Explorer folder icon with golden gradient tabs and outline.
+fn draw_xp_folder_icon_16(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32) {
+    let outline = [0x9C, 0x6F, 0x16, 0xFF];
+    let tab_top = [0xFF, 0xE6, 0x8E, 0xFF];
+    let body_top = [0xFF, 0xDC, 0x6E, 0xFF];
+    let body_bot = [0xE6, 0xA8, 0x2E, 0xFF];
+    // Folder tab
+    hline(buf, w, h, x + 2, y + 2, 5, outline);
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + 2,
+            y: y + 3,
+            w: 5,
+            h: 2,
+        },
+        tab_top,
+    );
+    // Folder body
+    fill_vgrad(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + 2,
+            y: y + 5,
+            w: 12,
+            h: 8,
+        },
+        body_top,
+        body_bot,
+    );
+    draw_rect_1px(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + 1,
+            y: y + 4,
+            w: 14,
+            h: 10,
+        },
+        outline,
+    );
+    hline(buf, w, h, x + 2, y + 5, 12, [0xFF, 0xF5, 0xC2, 0xFF]);
+}
+
+/// Draws the 4-pane Windows XP flag logo inside a `size x size` square.
+fn draw_xp_flag_icon(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, size: i32) {
+    let half = (size / 2).max(2);
+    let gap = 1;
+    let red = [0xF2, 0x50, 0x22, 0xFF];
+    let green = [0x7F, 0xBA, 0x00, 0xFF];
+    let blue = [0x00, 0xA4, 0xEF, 0xFF];
+    let yellow = [0xFF, 0xB9, 0x00, 0xFF];
+    let p = (half - gap).max(2);
+    // Slight wave skew characteristic of the XP flag.
+    fill_rect(buf, w, h, PxRect { x, y, w: p, h: p }, red);
+    fill_rect(buf, w, h, PxRect { x: x + p + gap, y: y + 1, w: p, h: p }, green);
+    fill_rect(buf, w, h, PxRect { x, y: y + p + gap, w: p, h: p }, blue);
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + p + gap,
+            y: y + p + gap + 1,
+            w: p,
+            h: p,
+        },
+        yellow,
+    );
+}
+
+/// Draws an authentic Windows XP Luna window frame: 30px 12-stop royal-blue titlebar
+/// with 6px rounded top corners, 4px glossy royal-blue side/bottom borders, 16x16 icon,
+/// bold drop-shadowed white caption text, and 21x21 glossy caption buttons.
+#[allow(clippy::too_many_arguments)]
+fn draw_winxp_luna_window_frame(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    win_r: PxRect,
+    title: &str,
+    show_min_max: bool,
+    show_help: bool,
+) {
+    if win_r.w < 16 || win_r.h < WINXP_LUNA_TITLEBAR_HEIGHT + 4 {
+        return;
+    }
+
+    // 30px 12-stop royal-blue Luna titlebar with 6px rounded top corners.
+    for row in 0..WINXP_LUNA_TITLEBAR_HEIGHT {
+        let inset = luna_top_corner_inset(row);
+        let row_x = win_r.x + inset;
+        let row_w = (win_r.w - inset * 2).max(0);
+        let row_col = luna_titlebar_row_color(row);
+        let py = win_r.y + row;
+        if row == 0 {
+            hline(buf, w, h, row_x, py, row_w, WINXP_COLOR_FRAME_OUTER);
+        } else {
+            hline(buf, w, h, row_x, py, row_w, row_col);
+            // 1px dark outer rim along curved top corners and vertical sides.
+            put_px(buf, w, h, row_x, py, WINXP_COLOR_FRAME_OUTER);
+            if row_w > 1 {
+                put_px(buf, w, h, row_x + row_w - 1, py, WINXP_COLOR_FRAME_OUTER);
+            }
+            if row == 1 && row_w > 4 {
+                put_px(buf, w, h, row_x + 1, py, WINXP_COLOR_FRAME_OUTER);
+                put_px(buf, w, h, row_x + row_w - 2, py, WINXP_COLOR_FRAME_OUTER);
+            }
+        }
+    }
+
+    // 4px glossy royal-blue left, right, and bottom window borders.
+    let body_y = win_r.y + WINXP_LUNA_TITLEBAR_HEIGHT;
+    let body_h = (win_r.h - WINXP_LUNA_TITLEBAR_HEIGHT).max(0);
+    // Left 4px: outer #00138C, mid #0054E3 (2px), inner bevel #3D95FF
+    vline(buf, w, h, win_r.x, body_y, body_h, WINXP_COLOR_FRAME_OUTER);
+    vline(buf, w, h, win_r.x + 1, body_y, body_h, WINXP_COLOR_FRAME_MID);
+    vline(buf, w, h, win_r.x + 2, body_y, body_h, WINXP_COLOR_FRAME_MID);
+    vline(buf, w, h, win_r.x + 3, body_y, body_h, WINXP_COLOR_FRAME_INNER);
+    // Right 4px: inner bevel #3D95FF, mid #0054E3 (2px), outer #00138C
+    let rx = win_r.x + win_r.w - 1;
+    vline(buf, w, h, rx, body_y, body_h, WINXP_COLOR_FRAME_OUTER);
+    vline(buf, w, h, rx - 1, body_y, body_h, WINXP_COLOR_FRAME_MID);
+    vline(buf, w, h, rx - 2, body_y, body_h, WINXP_COLOR_FRAME_MID);
+    vline(buf, w, h, rx - 3, body_y, body_h, WINXP_COLOR_FRAME_INNER);
+    // Bottom 4px: inner bevel #3D95FF, mid #0054E3 (2px), outer #00138C
+    let by = win_r.y + win_r.h - 1;
+    hline(buf, w, h, win_r.x, by, win_r.w, WINXP_COLOR_FRAME_OUTER);
+    hline(buf, w, h, win_r.x + 1, by - 1, win_r.w - 2, WINXP_COLOR_FRAME_MID);
+    hline(buf, w, h, win_r.x + 2, by - 2, win_r.w - 4, WINXP_COLOR_FRAME_MID);
+    hline(buf, w, h, win_r.x + 3, by - 3, win_r.w - 6, WINXP_COLOR_FRAME_INNER);
+
+    // 16x16 icon at (border_left + 4, 7) = (8, 7).
+    let icon_x = win_r.x + WINXP_LUNA_FRAME_BORDER + 4;
+    let icon_y = win_r.y + (WINXP_LUNA_TITLEBAR_HEIGHT - 16) / 2;
+    draw_xp_folder_icon_16(buf, w, h, icon_x, icon_y);
+
+    // Right-aligned 21x21 glossy caption buttons at y = 5, 2px gap.
+    let btn_y = win_r.y + WINXP_LUNA_CAPTION_BTN_TOP;
+    let close_x = win_r.x + win_r.w - 6 - WINXP_LUNA_CAPTION_BTN_SIZE;
+    let mut left_of_buttons = close_x - 4;
+    if close_x > win_r.x + 40 {
+        draw_luna_caption_button_21x21(buf, w, h, close_x, btn_y, LunaCaptionButtonKind::Close);
+    }
+    if show_min_max {
+        let max_x = close_x - WINXP_LUNA_CAPTION_BTN_GAP - WINXP_LUNA_CAPTION_BTN_SIZE;
+        let min_x = max_x - WINXP_LUNA_CAPTION_BTN_GAP - WINXP_LUNA_CAPTION_BTN_SIZE;
+        if max_x > win_r.x + 40 {
+            draw_luna_caption_button_21x21(buf, w, h, max_x, btn_y, LunaCaptionButtonKind::Maximize);
+            left_of_buttons = max_x - 4;
+        }
+        if min_x > win_r.x + 40 {
+            draw_luna_caption_button_21x21(buf, w, h, min_x, btn_y, LunaCaptionButtonKind::Minimize);
+            left_of_buttons = min_x - 4;
+        }
+    } else if show_help {
+        let help_x = close_x - WINXP_LUNA_CAPTION_BTN_GAP - WINXP_LUNA_CAPTION_BTN_SIZE;
+        if help_x > win_r.x + 40 {
+            draw_luna_caption_button_21x21(buf, w, h, help_x, btn_y, LunaCaptionButtonKind::Help);
+            left_of_buttons = help_x - 4;
+        }
+    }
+
+    // Bold Trebuchet-era white caption text with 1px #0A1883 drop shadow.
+    let title_x = win_r.x + WINXP_LUNA_FRAME_BORDER + 24;
+    let title_y = win_r.y + 9;
+    let title_style = TextStyle::bold(12.0);
+    if left_of_buttons > title_x + 8 {
+        draw_text_rgba32(
+            buf,
+            w,
+            title_x + 1,
+            title_y + 1,
+            title,
+            WINXP_COLOR_CAPTION_SHADOW,
+            title_style,
+            left_of_buttons,
+        );
+        draw_text_rgba32(
+            buf,
+            w,
+            title_x,
+            title_y,
+            title,
+            WINXP_COLOR_CAPTION_TEXT,
+            title_style,
+            left_of_buttons,
+        );
+    }
+}
+
+/// Draws a full Windows XP Luna Explorer window (30px 12-stop royal-blue titlebar,
+/// 21x21 glossy Min/Max/Close buttons, Luna menu bar, XP toolbar, Address bar,
+/// left blue Common Tasks pane, and white folder view).
+fn draw_winxp_explorer_window(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    _exp: &WinXpExplorerRecomp,
+    win_r: PxRect,
+) {
+    let client_r = PxRect {
+        x: win_r.x + WINXP_LUNA_FRAME_BORDER,
+        y: win_r.y + WINXP_LUNA_TITLEBAR_HEIGHT,
+        w: (win_r.w - WINXP_LUNA_FRAME_BORDER * 2).max(0),
+        h: (win_r.h - WINXP_LUNA_TITLEBAR_HEIGHT - WINXP_LUNA_FRAME_BORDER).max(0),
+    };
+    fill_rect(buf, w, h, client_r, WINXP_COLOR_3DFACE);
+    let title = load_string(509).unwrap_or("Windows Explorer");
+    draw_winxp_luna_window_frame(buf, w, h, win_r, title, true, false);
+
+    if client_r.w < 40 || client_r.h < 40 {
+        return;
+    }
+
+    // Luna Menu Bar (20px)
+    let menu_r = PxRect {
+        x: client_r.x,
+        y: client_r.y,
+        w: client_r.w,
+        h: 20,
+    };
+    fill_rect(buf, w, h, menu_r, WINXP_COLOR_3DFACE);
+    hline(buf, w, h, menu_r.x, menu_r.y + menu_r.h - 1, menu_r.w, [0xD8, 0xD2, 0xBD, 0xFF]);
+    let mut mx = menu_r.x + 8;
+    let menu_style = TextStyle::regular(11.0);
+    for label in ["File", "Edit", "View", "Favorites", "Tools", "Help"] {
+        let tw = measure_text_px(label, menu_style);
+        if mx + tw + 6 > menu_r.x + menu_r.w - 4 {
+            break;
+        }
+        draw_text_rgba32(
+            buf,
+            w,
+            mx,
+            menu_r.y + 5,
+            label,
+            WINXP_COLOR_WINDOW_TEXT,
+            menu_style,
+            menu_r.x + menu_r.w - 4,
+        );
+        mx += tw + 14;
+    }
+
+    // Standard Buttons Toolbar (28px)
+    let tb_r = PxRect {
+        x: client_r.x,
+        y: menu_r.y + menu_r.h,
+        w: client_r.w,
+        h: 28,
+    };
+    if tb_r.y + tb_r.h <= client_r.y + client_r.h {
+        fill_vgrad(
+            buf,
+            w,
+            h,
+            tb_r,
+            [0xF9, 0xF8, 0xF3, 0xFF],
+            [0xE6, 0xE3, 0xD4, 0xFF],
+        );
+        hline(buf, w, h, tb_r.x, tb_r.y + tb_r.h - 1, tb_r.w, [0xD0, 0xCC, 0xB8, 0xFF]);
+        // Green glossy Back button circle
+        let bx = tb_r.x + 10;
+        let by = tb_r.y + 5;
+        fill_vgrad(
+            buf,
+            w,
+            h,
+            PxRect { x: bx, y: by, w: 18, h: 18 },
+            [0x65, 0xC8, 0x45, 0xFF],
+            [0x26, 0x8A, 0x26, 0xFF],
+        );
+        draw_rect_1px(buf, w, h, PxRect { x: bx, y: by, w: 18, h: 18 }, [0x1C, 0x6B, 0x1C, 0xFF]);
+        draw_text_rgba32(
+            buf,
+            w,
+            bx + 24,
+            tb_r.y + 9,
+            "Back   Search   Folders",
+            WINXP_COLOR_WINDOW_TEXT,
+            menu_style,
+            tb_r.x + tb_r.w - 6,
+        );
+    }
+
+    // Explorer content area: left Luna Blue Common Tasks pane + right white file list.
+    let body_top = tb_r.y + tb_r.h;
+    let body_h = (client_r.y + client_r.h - body_top - 18).max(0);
+    if body_h > 20 {
+        let task_w = (client_r.w / 3).clamp(110, 170).min(client_r.w / 2);
+        let task_r = PxRect {
+            x: client_r.x,
+            y: body_top,
+            w: task_w,
+            h: body_h,
+        };
+        fill_vgrad(
+            buf,
+            w,
+            h,
+            task_r,
+            [0x7B, 0xA2, 0xE7, 0xFF],
+            [0x63, 0x75, 0xD6, 0xFF],
+        );
+        // Rounded task card inside left pane
+        if task_r.w > 24 && task_r.h > 56 {
+            let card_r = PxRect {
+                x: task_r.x + 10,
+                y: task_r.y + 10,
+                w: task_r.w - 20,
+                h: (task_r.h - 20).min(88),
+            };
+            let hdr_r = PxRect {
+                x: card_r.x,
+                y: card_r.y,
+                w: card_r.w,
+                h: 20,
+            };
+            fill_vgrad(
+                buf,
+                w,
+                h,
+                hdr_r,
+                [0xFF, 0xFF, 0xFF, 0xFF],
+                [0xC6, 0xD3, 0xF7, 0xFF],
+            );
+            draw_text_rgba32(
+                buf,
+                w,
+                hdr_r.x + 8,
+                hdr_r.y + 5,
+                "System Tasks",
+                [0x21, 0x5D, 0xC6, 0xFF],
+                TextStyle::bold(10.0),
+                hdr_r.x + hdr_r.w - 4,
+            );
+            let card_body = PxRect {
+                x: card_r.x,
+                y: card_r.y + 20,
+                w: card_r.w,
+                h: (card_r.h - 20).max(0),
+            };
+            fill_rect(buf, w, h, card_body, [0xD6, 0xDF, 0xF7, 0xFF]);
+            draw_rect_1px(buf, w, h, card_r, WINXP_COLOR_WINDOW);
+            if card_body.h >= 24 {
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    card_body.x + 8,
+                    card_body.y + 8,
+                    "View system info",
+                    [0x21, 0x5D, 0xC6, 0xFF],
+                    TextStyle::regular(10.0),
+                    card_body.x + card_body.w - 4,
+                );
+            }
+        }
+
+        // Right white file list view.
+        let list_r = PxRect {
+            x: client_r.x + task_w,
+            y: body_top,
+            w: (client_r.w - task_w).max(0),
+            h: body_h,
+        };
+        fill_rect(buf, w, h, list_r, WINXP_COLOR_WINDOW);
+        vline(buf, w, h, list_r.x, list_r.y, list_r.h, WINXP_COLOR_CTRL_BORDER);
+        if list_r.w > 60 && list_r.h > 40 {
+            draw_xp_folder_icon_16(buf, w, h, list_r.x + 14, list_r.y + 14);
+            draw_text_rgba32(
+                buf,
+                w,
+                list_r.x + 36,
+                list_r.y + 17,
+                "Local Disk (C:)",
+                WINXP_COLOR_WINDOW_TEXT,
+                menu_style,
+                list_r.x + list_r.w - 8,
+            );
+        }
+    }
+
+    // Status bar (18px) at bottom of client area.
+    let status_r = PxRect {
+        x: client_r.x,
+        y: client_r.y + client_r.h - 18,
+        w: client_r.w,
+        h: 18,
+    };
+    fill_rect(buf, w, h, status_r, WINXP_COLOR_3DFACE);
+    hline(buf, w, h, status_r.x, status_r.y, status_r.w, [0xD0, 0xCC, 0xB8, 0xFF]);
+    draw_text_rgba32(
+        buf,
+        w,
+        status_r.x + 6,
+        status_r.y + 4,
+        "My Computer",
+        WINXP_COLOR_WINDOW_TEXT,
+        TextStyle::regular(10.0),
+        status_r.x + status_r.w - 6,
+    );
+}
+
+/// Draws the authentic 30px Windows XP Luna Blue taskbar with glossy royal-blue
+/// vertical gradient, green rounded Start button (`98x30`), optional Quick Launch
+/// band, Luna taskband button, and light-blue notification area with clock.
+fn draw_winxp_taskbar(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    exp: &WinXpExplorerRecomp,
+    taskbar_y: i32,
+    show_task_button: bool,
+) {
+    let wi = w as i32;
+    let tb_h = WINXP_LUNA_TASKBAR_HEIGHT.min((h as i32 - taskbar_y).max(0));
+    if tb_h <= 0 || wi <= 0 {
+        return;
+    }
+
+    // 5-stop glossy royal-blue taskbar vertical gradient.
+    let tb_stops: [(f32, [u8; 4]); 5] = [
+        (0.0, WINXP_COLOR_TASKBAR_TOP_EDGE),
+        (0.10, WINXP_COLOR_TASKBAR_HIGHLIGHT),
+        (0.26, WINXP_COLOR_TASKBAR_BODY_TOP),
+        (0.83, WINXP_COLOR_TASKBAR_BODY_MID),
+        (1.0, WINXP_COLOR_TASKBAR_SHADOW),
+    ];
+    let denom = (tb_h - 1).max(1) as f32;
+    for row in 0..tb_h {
+        let t = row as f32 / denom;
+        let mut col = tb_stops[4].1;
+        for pair in tb_stops.windows(2) {
+            if t >= pair[0].0 && t <= pair[1].0 {
+                let local = (t - pair[0].0) / (pair[1].0 - pair[0].0).max(0.0001);
+                col = lerp_rgba(pair[0].1, pair[1].1, local);
+                break;
+            }
+        }
+        hline(buf, w, h, 0, taskbar_y + row, wi, col);
+    }
+
+    // Authentic green glossy Start button (98x30, rounded right edge).
+    let start_w = WINXP_LUNA_START_BTN_WIDTH.min(wi);
+    let pressed = exp.start_menu_open;
+    let (s_top_spec, s_top, s_mid, s_bot, s_bevel) = if pressed {
+        (
+            [0x3E, 0x8F, 0x3E, 0xFF],
+            [0x24, 0x73, 0x24, 0xFF],
+            [0x1E, 0x6A, 0x1E, 0xFF],
+            [0x15, 0x5E, 0x15, 0xFF],
+            [0x0F, 0x45, 0x0F, 0xFF],
+        )
+    } else {
+        (
+            [0x7A, 0xD6, 0x7A, 0xFF],
+            [0x3C, 0x9F, 0x3C, 0xFF],
+            [0x2B, 0x8A, 0x2B, 0xFF],
+            [0x1D, 0x7E, 0x1D, 0xFF],
+            [0x13, 0x59, 0x13, 0xFF],
+        )
+    };
+    for row in 0..tb_h {
+        let t = row as f32 / denom;
+        // Rounded right-hand curve on the XP green Start pill.
+        let dist_mid = ((row as f32 - tb_h as f32 * 0.5).abs() / (tb_h as f32 * 0.5)).min(1.0);
+        let right_trim = (dist_mid * dist_mid * 9.0).round() as i32;
+        let span = (start_w - right_trim).max(0);
+        let col = if row == 0 {
+            s_bevel
+        } else if row <= 2 {
+            s_top_spec
+        } else if row == tb_h - 1 {
+            s_bevel
+        } else if t < 0.5 {
+            lerp_rgba(s_top, s_mid, (t - 0.1).max(0.0) / 0.4)
+        } else {
+            lerp_rgba(s_mid, s_bot, (t - 0.5) / 0.5)
+        };
+        hline(buf, w, h, 0, taskbar_y + row, span, col);
+        if span > 1 {
+            put_px(buf, w, h, span - 1, taskbar_y + row, s_bevel);
+        }
+    }
+    let shift = i32::from(pressed);
+    if start_w >= 64 {
+        draw_xp_flag_icon(
+            buf,
+            w,
+            h,
+            10 + shift,
+            taskbar_y + ((tb_h - 14) / 2).max(2) + shift,
+            14,
+        );
+        let start_label = load_string(578).unwrap_or("start");
+        let start_style = TextStyle::new(14.0, true, true, false);
+        let tx = 30 + shift;
+        let ty = taskbar_y + ((tb_h - 12) / 2).max(3) + shift;
+        draw_text_rgba32(
+            buf,
+            w,
+            tx + 1,
+            ty + 1,
+            start_label,
+            [0x1E, 0x4A, 0x10, 0xFF],
+            start_style,
+            start_w - 8,
+        );
+        draw_text_rgba32(
+            buf,
+            w,
+            tx,
+            ty,
+            start_label,
+            WINXP_COLOR_CAPTION_TEXT,
+            start_style,
+            start_w - 8,
+        );
+    }
+
+    // Light-blue glossy Notification Area / System Tray on the right.
+    let clock_visible = exp.show_clock() && exp.tray_clock_hwnd.visible;
+    let clock_text = exp.tray_clock_hwnd.text.as_str();
+    let clock_style = TextStyle::regular(11.0);
+    let clock_w = if clock_visible {
+        measure_text_px(clock_text, clock_style)
+    } else {
+        0
+    };
+    let chevron_extra = if exp.hide_inactive_icons { 14 } else { 0 };
+    let tray_w = (if clock_visible {
+        (clock_w + 30 + chevron_extra).max(76)
+    } else {
+        28 + chevron_extra
+    })
+    .min((wi - start_w - 6).max(0));
+    let tray_x = wi - tray_w;
+
+    if tray_w >= 20 {
+        for row in 0..tb_h {
+            let col = if row == 0 {
+                WINXP_COLOR_TRAY_DIVIDER
+            } else if row == 1 {
+                WINXP_COLOR_TRAY_TOP
+            } else {
+                lerp_rgba(
+                    WINXP_COLOR_TRAY_BODY_TOP,
+                    WINXP_COLOR_TRAY_BODY_BOT,
+                    row as f32 / denom,
+                )
+            };
+            hline(buf, w, h, tray_x, taskbar_y + row, tray_w, col);
+        }
+        vline(buf, w, h, tray_x, taskbar_y, tb_h, WINXP_COLOR_TRAY_DIVIDER);
+        vline(buf, w, h, tray_x + 1, taskbar_y + 1, tb_h - 1, WINXP_COLOR_TRAY_TOP);
+
+        // Inactive-icon chevron when hide_inactive_icons is enabled.
+        let mut cursor_x = tray_x + 5;
+        if exp.hide_inactive_icons && tray_w >= 36 {
+            let cy = taskbar_y + tb_h / 2;
+            for i in 0..4 {
+                put_px(buf, w, h, cursor_x + i, cy - i, WINXP_COLOR_CAPTION_TEXT);
+                put_px(buf, w, h, cursor_x + i, cy + i, WINXP_COLOR_CAPTION_TEXT);
+            }
+            cursor_x += 12;
+        }
+        // Mini tray volume speaker glyph.
+        let sy = taskbar_y + (tb_h - 8) / 2;
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: cursor_x,
+                y: sy + 2,
+                w: 3,
+                h: 4,
+            },
+            [0xE6, 0xF2, 0xFF, 0xFF],
+        );
+        vline(buf, w, h, cursor_x + 3, sy + 1, 6, [0xE6, 0xF2, 0xFF, 0xFF]);
+        vline(buf, w, h, cursor_x + 4, sy, 8, [0xE6, 0xF2, 0xFF, 0xFF]);
+        cursor_x += 10;
+
+        if clock_visible && tray_w >= 46 {
+            draw_text_rgba32(
+                buf,
+                w,
+                cursor_x + 2,
+                taskbar_y + ((tb_h - 10) / 2).max(4),
+                clock_text,
+                WINXP_COLOR_CAPTION_TEXT,
+                clock_style,
+                wi - 4,
+            );
+        }
+    }
+
+    // Optional Quick Launch bar between Start button and TaskBand.
+    let mut task_x = start_w + 6;
+    if exp.show_quick_launch && tray_x - task_x > 64 {
+        // Etched gripper dots
+        for gy in (taskbar_y + 6..taskbar_y + tb_h - 6).step_by(3) {
+            put_px(buf, w, h, task_x, gy, [0x17, 0x44, 0xA4, 0xFF]);
+            put_px(buf, w, h, task_x + 1, gy + 1, [0x6D, 0xA8, 0xF5, 0xFF]);
+        }
+        draw_xp_folder_icon_16(buf, w, h, task_x + 6, taskbar_y + (tb_h - 16) / 2);
+        task_x += 28;
+    }
+
+    // Active Luna Blue taskband button.
+    let task_max_w = tray_x - task_x - 6;
+    if show_task_button && task_max_w >= 80 {
+        let btn_r = PxRect {
+            x: task_x,
+            y: taskbar_y + 3,
+            w: task_max_w.min(168),
+            h: (tb_h - 6).max(16),
+        };
+        let active = !exp.start_menu_open;
+        let (b_top, b_bot) = if active {
+            ([0x1B, 0x4E, 0xB5, 0xFF], [0x24, 0x5E, 0xDC, 0xFF])
+        } else {
+            ([0x4C, 0x90, 0xF8, 0xFF], [0x2B, 0x6F, 0xE2, 0xFF])
+        };
+        fill_vgrad(buf, w, h, btn_r, b_top, b_bot);
+        draw_rect_1px(buf, w, h, btn_r, [0x17, 0x44, 0xA4, 0xFF]);
+        hline(
+            buf,
+            w,
+            h,
+            btn_r.x + 1,
+            btn_r.y + 1,
+            btn_r.w - 2,
+            if active {
+                [0x15, 0x3D, 0x96, 0xFF]
+            } else {
+                [0x76, 0xB0, 0xFF, 0xFF]
+            },
+        );
+        draw_xp_folder_icon_16(buf, w, h, btn_r.x + 5, btn_r.y + (btn_r.h - 16) / 2);
+        let title = load_string(509).unwrap_or("Windows Explorer");
+        draw_text_rgba32(
+            buf,
+            w,
+            btn_r.x + 24,
+            btn_r.y + ((btn_r.h - 10) / 2).max(2),
+            title,
+            WINXP_COLOR_CAPTION_TEXT,
+            TextStyle::regular(11.0),
+            btn_r.x + btn_r.w - 5,
+        );
+    }
+}
+
+/// Draws the authentic 2-column Windows XP Luna Start Menu (`DV2ControlHost`,
+/// `380x440`):
+/// - 54px glossy royal-blue user header with 48x48 framed avatar and drop-shadowed username
+/// - Left white (`#FFFFFF`) column: pinned Internet/E-mail, MFU program list, and
+///   "All Programs" strip with green triangular arrow
+/// - Right light-blue (`#D3E5FA`) column with 1px `#95BDEE` divider: My Documents,
+///   My Recent Documents, My Pictures, My Music, My Computer, Control Panel,
+///   Connect To, Printers and Faxes, Help and Support, Search, Run
+/// - 42px glossy royal-blue footer with Log Off and Turn Off Computer buttons
+fn draw_winxp_start_panel_2col(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    exp: &WinXpExplorerRecomp,
+    taskbar_y: i32,
+) {
+    let wi = w as i32;
+    let panel_w = WINXP_LUNA_START_PANEL_WIDTH.min(wi.max(1));
+    let panel_h = 440.min(taskbar_y.max(140));
+    let panel_r = PxRect {
+        x: 0,
+        y: (taskbar_y - panel_h).max(0),
+        w: panel_w,
+        h: panel_h,
+    };
+
+    let header_h = WINXP_LUNA_START_HEADER_HEIGHT.min((panel_r.h / 3).max(28));
+    let footer_h = WINXP_LUNA_START_FOOTER_HEIGHT.min((panel_r.h / 4).max(24));
+    let body_y = panel_r.y + header_h;
+    let body_h = (panel_r.h - header_h - footer_h).max(0);
+    let left_w = panel_r.w / 2;
+    let right_w = panel_r.w - left_w;
+
+    // 1. Glossy royal-blue user header (54px) with 6px rounded top corners.
+    for row in 0..header_h {
+        let inset = luna_top_corner_inset(row);
+        let rx = panel_r.x + inset;
+        let rw = (panel_r.w - inset * 2).max(0);
+        let py = panel_r.y + row;
+        if row == 0 {
+            hline(buf, w, h, rx, py, rw, WINXP_COLOR_START_OUTER_FRAME);
+        } else {
+            let t = row as f32 / (header_h - 1).max(1) as f32;
+            let mut col = lerp_rgba(
+                WINXP_COLOR_START_HEADER_TOP,
+                WINXP_COLOR_START_HEADER_BOT,
+                t,
+            );
+            if row <= 3 {
+                col = lerp_rgba(col, [0x76, 0xB2, 0xFF, 0xFF], 0.55 - row as f32 * 0.12);
+            }
+            hline(buf, w, h, rx, py, rw, col);
+            put_px(buf, w, h, rx, py, WINXP_COLOR_START_OUTER_FRAME);
+            if rw > 1 {
+                put_px(buf, w, h, rx + rw - 1, py, WINXP_COLOR_START_OUTER_FRAME);
+            }
+        }
+    }
+
+    // Warm XP Luna orange accent line at the bottom of the user header.
+    if panel_r.w > 8 {
+        let accent_y = panel_r.y + header_h - 1;
+        for dx in 2..(panel_r.w - 2) {
+            let u = dx as f32 / (panel_r.w - 4).max(1) as f32;
+            let edge_fade = (1.0 - (u * 2.0 - 1.0).abs()).clamp(0.0, 1.0);
+            let col = lerp_rgba(
+                WINXP_COLOR_START_HEADER_BOT,
+                WINXP_COLOR_START_ORANGE_ACCENT,
+                edge_fade,
+            );
+            put_px(buf, w, h, panel_r.x + dx, accent_y, col);
+        }
+    }
+
+    // 48x48 user avatar tile with 2px white frame + user name.
+    let av_size = WINXP_LUNA_START_AVATAR_SIZE.min((header_h - 6).max(16));
+    let av_r = PxRect {
+        x: panel_r.x + 6,
+        y: panel_r.y + (header_h - av_size) / 2,
+        w: av_size,
+        h: av_size,
+    };
+    fill_vgrad(
+        buf,
+        w,
+        h,
+        av_r,
+        [0x8D, 0xC4, 0xF7, 0xFF],
+        [0x3E, 0x7A, 0xC6, 0xFF],
+    );
+    // Stylized XP user silhouette inside avatar tile
+    if av_r.w >= 24 {
+        let cx = av_r.x + av_r.w / 2;
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: cx - 6,
+                y: av_r.y + 8,
+                w: 12,
+                h: 12,
+            },
+            [0xF6, 0xD2, 0xA8, 0xFF],
+        );
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: cx - 12,
+                y: av_r.y + 22,
+                w: 24,
+                h: (av_r.h - 26).max(6),
+            },
+            [0xE8, 0x6C, 0x24, 0xFF],
+        );
+    }
+    draw_rect_1px(buf, w, h, av_r, WINXP_COLOR_START_OUTER_FRAME);
+    draw_rect_1px(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: av_r.x + 1,
+            y: av_r.y + 1,
+            w: av_r.w - 2,
+            h: av_r.h - 2,
+        },
+        WINXP_COLOR_CAPTION_TEXT,
+    );
+    draw_rect_1px(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: av_r.x + 2,
+            y: av_r.y + 2,
+            w: av_r.w - 4,
+            h: av_r.h - 4,
+        },
+        WINXP_COLOR_CAPTION_TEXT,
+    );
+
+    let uname_x = av_r.x + av_r.w + 10;
+    let uname_y = panel_r.y + (header_h - 14) / 2;
+    let uname_style = TextStyle::bold(14.0);
+    draw_text_rgba32(
+        buf,
+        w,
+        uname_x + 1,
+        uname_y + 1,
+        "Administrator",
+        [0x09, 0x42, 0x8B, 0xFF],
+        uname_style,
+        panel_r.x + panel_r.w - 8,
+    );
+    draw_text_rgba32(
+        buf,
+        w,
+        uname_x,
+        uname_y,
+        "Administrator",
+        WINXP_COLOR_CAPTION_TEXT,
+        uname_style,
+        panel_r.x + panel_r.w - 8,
+    );
+
+    // 2. Two-column body: Left white (#FFFFFF) + Right Luna light-blue (#D3E5FA).
+    let left_col = PxRect {
+        x: panel_r.x + 2,
+        y: body_y,
+        w: (left_w - 2).max(0),
+        h: body_h,
+    };
+    let right_col = PxRect {
+        x: panel_r.x + left_w,
+        y: body_y,
+        w: (right_w - 2).max(0),
+        h: body_h,
+    };
+    fill_rect(buf, w, h, left_col, WINXP_COLOR_START_LEFT_BG);
+    fill_rect(buf, w, h, right_col, WINXP_COLOR_START_RIGHT_BG);
+    // 1px #95BDEE vertical column divider between left white and right light-blue panes.
+    vline(
+        buf,
+        w,
+        h,
+        right_col.x,
+        body_y,
+        body_h,
+        WINXP_COLOR_START_RIGHT_BORDER,
+    );
+
+    // Left column items: Pinned Internet & E-mail + MFU list + All Programs bar.
+    let all_progs_h = 30.min(body_h);
+    let left_limit_y = body_y + body_h - all_progs_h;
+    let mut ly = body_y + 8;
+    let row_h = if exp.start_large_mfu_icons { 32 } else { 22 };
+
+    if exp.show_internet_on_start && ly + 28 <= left_limit_y {
+        // Blue Internet Explorer globe icon
+        fill_vgrad(
+            buf,
+            w,
+            h,
+            PxRect { x: left_col.x + 8, y: ly + 4, w: 18, h: 18 },
+            [0x4A, 0xB3, 0xFF, 0xFF],
+            [0x15, 0x5E, 0xC8, 0xFF],
+        );
+        draw_text_rgba32(
+            buf,
+            w,
+            left_col.x + 32,
+            ly + 3,
+            load_string(7024).unwrap_or("Internet"),
+            WINXP_COLOR_START_LEFT_TEXT,
+            TextStyle::bold(11.0),
+            left_col.x + left_col.w - 6,
+        );
+        draw_text_rgba32(
+            buf,
+            w,
+            left_col.x + 32,
+            ly + 15,
+            "Internet Explorer",
+            [0x80, 0x80, 0x80, 0xFF],
+            TextStyle::regular(10.0),
+            left_col.x + left_col.w - 6,
+        );
+        ly += 30;
+    }
+
+    if exp.show_email_on_start && ly + 28 <= left_limit_y {
+        // Envelope icon for Outlook Express
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect { x: left_col.x + 8, y: ly + 6, w: 18, h: 13 },
+            [0xF7, 0xF5, 0xE6, 0xFF],
+        );
+        draw_rect_1px(
+            buf,
+            w,
+            h,
+            PxRect { x: left_col.x + 8, y: ly + 6, w: 18, h: 13 },
+            [0x31, 0x6A, 0xC5, 0xFF],
+        );
+        draw_text_rgba32(
+            buf,
+            w,
+            left_col.x + 32,
+            ly + 3,
+            load_string(7025).unwrap_or("E-mail"),
+            WINXP_COLOR_START_LEFT_TEXT,
+            TextStyle::bold(11.0),
+            left_col.x + left_col.w - 6,
+        );
+        draw_text_rgba32(
+            buf,
+            w,
+            left_col.x + 32,
+            ly + 15,
+            "Outlook Express",
+            [0x80, 0x80, 0x80, 0xFF],
+            TextStyle::regular(10.0),
+            left_col.x + left_col.w - 6,
+        );
+        ly += 30;
+    }
+
+    // Horizontal separator between pinned items and MFU list.
+    if ly + 6 < left_limit_y {
+        hline(
+            buf,
+            w,
+            h,
+            left_col.x + 10,
+            ly + 2,
+            (left_col.w - 20).max(0),
+            [0xD3, 0xD3, 0xD3, 0xFF],
+        );
+        ly += 8;
+    }
+
+    for prog in exp.mfu_programs.iter().take(exp.start_min_mfu as usize) {
+        if ly + row_h > left_limit_y {
+            break;
+        }
+        draw_xp_folder_icon_16(buf, w, h, left_col.x + 9, ly + ((row_h - 16) / 2).max(1));
+        draw_text_rgba32(
+            buf,
+            w,
+            left_col.x + 32,
+            ly + ((row_h - 10) / 2).max(2),
+            prog,
+            WINXP_COLOR_START_LEFT_TEXT,
+            TextStyle::regular(11.0),
+            left_col.x + left_col.w - 6,
+        );
+        ly += row_h;
+    }
+
+    // "All Programs" footer strip at the bottom of the left white column.
+    if all_progs_h >= 18 {
+        hline(
+            buf,
+            w,
+            h,
+            left_col.x + 10,
+            left_limit_y,
+            (left_col.w - 20).max(0),
+            [0xD3, 0xD3, 0xD3, 0xFF],
+        );
+        let all_label = load_string(8226)
+            .unwrap_or("All Programs")
+            .replace('&', "");
+        let all_style = TextStyle::bold(11.0);
+        let tw = measure_text_px(&all_label, all_style);
+        let ax = left_col.x + ((left_col.w - tw - 16) / 2).max(10);
+        let ay = left_limit_y + ((all_progs_h - 10) / 2).max(3);
+        draw_text_rgba32(
+            buf,
+            w,
+            ax,
+            ay,
+            &all_label,
+            WINXP_COLOR_START_LEFT_TEXT,
+            all_style,
+            left_col.x + left_col.w - 18,
+        );
+        // Authentic green triangular All Programs arrow (#3C9F3C).
+        let arrow_x = (ax + tw + 6).min(left_col.x + left_col.w - 14);
+        let arrow_cy = left_limit_y + all_progs_h / 2;
+        for col_i in 0..6 {
+            let half = 5 - col_i;
+            for dy in -half..=half {
+                put_px(
+                    buf,
+                    w,
+                    h,
+                    arrow_x + col_i,
+                    arrow_cy + dy,
+                    WINXP_COLOR_START_ALL_PROGS_ARROW,
+                );
+            }
+        }
+    }
+
+    // Right column (#D3E5FA): shell folders + system places + utilities.
+    let mut ry = body_y + 8;
+    let right_limit_y = body_y + body_h - 6;
+    let mut places: Vec<(&str, bool)> = vec![("My Documents", true)];
+    if exp.start_show_recent_docs {
+        places.push(("My Recent Documents", true));
+    }
+    places.extend_from_slice(&[
+        ("My Pictures", true),
+        ("My Music", true),
+        ("My Computer", true),
+        ("---", false),
+        ("Control Panel", false),
+        ("Connect To", false),
+        ("Printers and Faxes", false),
+        ("---", false),
+        ("Help and Support", false),
+        ("Search", false),
+        ("Run...", false),
+    ]);
+
+    for (label, bold) in places {
+        if label == "---" {
+            if ry + 6 < right_limit_y {
+                hline(
+                    buf,
+                    w,
+                    h,
+                    right_col.x + 10,
+                    ry + 2,
+                    (right_col.w - 20).max(0),
+                    WINXP_COLOR_START_RIGHT_BORDER,
+                );
+                ry += 7;
+            }
+            continue;
+        }
+        if ry + 22 > right_limit_y {
+            break;
+        }
+        draw_xp_folder_icon_16(buf, w, h, right_col.x + 8, ry + 3);
+        draw_text_rgba32(
+            buf,
+            w,
+            right_col.x + 28,
+            ry + 6,
+            label,
+            WINXP_COLOR_START_RIGHT_TEXT,
+            if bold {
+                TextStyle::bold(11.0)
+            } else {
+                TextStyle::regular(11.0)
+            },
+            right_col.x + right_col.w - 6,
+        );
+        ry += 22;
+    }
+
+    // 3. Glossy royal-blue Log Off / Turn Off Computer footer (42px).
+    let footer_r = PxRect {
+        x: panel_r.x,
+        y: panel_r.y + panel_r.h - footer_h,
+        w: panel_r.w,
+        h: footer_h,
+    };
+    fill_vgrad(
+        buf,
+        w,
+        h,
+        footer_r,
+        WINXP_COLOR_START_HEADER_BOT,
+        WINXP_COLOR_START_HEADER_TOP,
+    );
+    hline(
+        buf,
+        w,
+        h,
+        footer_r.x + 1,
+        footer_r.y,
+        footer_r.w - 2,
+        [0x6A, 0xA2, 0xF5, 0xFF],
+    );
+
+    if footer_r.w >= 200 {
+        let fy = footer_r.y + (footer_r.h - 18) / 2;
+        // Turn Off Computer (crimson button) on the right
+        let shut_x = footer_r.x + footer_r.w - 134;
+        fill_vgrad(
+            buf,
+            w,
+            h,
+            PxRect { x: shut_x, y: fy, w: 18, h: 18 },
+            [0xF4, 0x7A, 0x5B, 0xFF],
+            [0xC2, 0x2F, 0x16, 0xFF],
+        );
+        draw_rect_1px(buf, w, h, PxRect { x: shut_x, y: fy, w: 18, h: 18 }, WINXP_COLOR_CAPTION_TEXT);
+        draw_text_rgba32(
+            buf,
+            w,
+            shut_x + 23,
+            fy + 4,
+            "Turn Off Computer",
+            WINXP_COLOR_CAPTION_TEXT,
+            TextStyle::regular(11.0),
+            footer_r.x + footer_r.w - 6,
+        );
+
+        // Log Off (amber key button) to the left of Turn Off Computer
+        let log_x = shut_x - 74;
+        if log_x > footer_r.x + 8 {
+            fill_vgrad(
+                buf,
+                w,
+                h,
+                PxRect { x: log_x, y: fy, w: 18, h: 18 },
+                [0xFF, 0xCE, 0x45, 0xFF],
+                [0xD8, 0x8C, 0x10, 0xFF],
+            );
+            draw_rect_1px(
+                buf,
+                w,
+                h,
+                PxRect { x: log_x, y: fy, w: 18, h: 18 },
+                WINXP_COLOR_CAPTION_TEXT,
+            );
+            draw_text_rgba32(
+                buf,
+                w,
+                log_x + 23,
+                fy + 4,
+                "Log Off",
+                WINXP_COLOR_CAPTION_TEXT,
+                TextStyle::regular(11.0),
+                shut_x - 4,
+            );
+        }
+    }
+
+    // Crisp outer 2px Luna frame on left, right, and bottom of Start Panel.
+    vline(buf, w, h, panel_r.x, body_y, body_h + footer_h, WINXP_COLOR_START_OUTER_FRAME);
+    vline(buf, w, h, panel_r.x + 1, body_y, body_h + footer_h, WINXP_COLOR_TASKBAR_BODY_TOP);
+    vline(
+        buf,
+        w,
+        h,
+        panel_r.x + panel_r.w - 1,
+        body_y,
+        body_h + footer_h,
+        WINXP_COLOR_START_OUTER_FRAME,
+    );
+    vline(
+        buf,
+        w,
+        h,
+        panel_r.x + panel_r.w - 2,
+        body_y,
+        body_h + footer_h,
+        WINXP_COLOR_TASKBAR_BODY_TOP,
+    );
+    hline(
+        buf,
+        w,
+        h,
+        panel_r.x,
+        panel_r.y + panel_r.h - 1,
+        panel_r.w,
+        WINXP_COLOR_START_OUTER_FRAME,
+    );
+}
+
+/// Draws the classic single-column Windows XP Start Menu when `start_panel_on == false`.
+fn draw_winxp_classic_start_menu(buf: &mut [u8], w: usize, h: usize, taskbar_y: i32) {
+    let items: Vec<&RecompMenuItem> = MENU_START[0]
+        .children
+        .iter()
+        .skip_while(|m| (m.flags & 0x0800) != 0)
+        .collect();
+    let item_h = 22;
+    let sep_h = 6;
+    let mut content_h = 6;
+    for it in &items {
+        content_h += if (it.flags & 0x0800) != 0 { sep_h } else { item_h };
+    }
+    let menu_w = 196.min((w as i32 - 4).max(80));
+    let menu_h = content_h.min(taskbar_y.max(40));
+    let menu_r = PxRect {
+        x: 2,
+        y: (taskbar_y - menu_h).max(0),
+        w: menu_w,
+        h: menu_h,
+    };
+    fill_rect(buf, w, h, menu_r, WINXP_COLOR_3DFACE);
+    draw_rect_1px(buf, w, h, menu_r, WINXP_COLOR_FRAME_OUTER);
+
+    // 21px vertical blue XP sidebar banner
+    let banner_r = PxRect {
+        x: menu_r.x + 2,
+        y: menu_r.y + 2,
+        w: 21,
+        h: (menu_r.h - 4).max(0),
+    };
+    fill_vgrad(
+        buf,
+        w,
+        h,
+        banner_r,
+        WINXP_COLOR_START_HEADER_BOT,
+        WINXP_COLOR_START_HEADER_TOP,
+    );
+
+    let list_x = banner_r.x + banner_r.w + 4;
+    let mut cy = menu_r.y + 4;
+    for it in items {
+        let is_sep = (it.flags & 0x0800) != 0;
+        let rh = if is_sep { sep_h } else { item_h };
+        if cy + rh > menu_r.y + menu_r.h - 2 {
+            break;
+        }
+        if is_sep {
+            hline(
+                buf,
+                w,
+                h,
+                list_x,
+                cy + 2,
+                (menu_r.x + menu_r.w - list_x - 4).max(0),
+                WINXP_COLOR_GRAY_TEXT,
+            );
+        } else {
+            let clean = it.text.replace('&', "").replace(" %s", "");
+            draw_text_rgba32(
+                buf,
+                w,
+                list_x + 4,
+                cy + 5,
+                &clean,
+                WINXP_COLOR_WINDOW_TEXT,
+                TextStyle::regular(11.0),
+                menu_r.x + menu_r.w - 6,
+            );
+        }
+        cy += rh;
+    }
+}
+
+/// Draws a rounded Windows XP Luna PushButton with `#003C74` border, vertical warm
+/// cream gradient, and orange `#F3B753` inner highlight on default pushbuttons.
+fn draw_luna_button(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    text: &str,
+    enabled: bool,
+    is_default: bool,
+) {
+    if r.w < 6 || r.h < 6 {
+        return;
+    }
+    fill_vgrad(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: r.x + 1,
+            y: r.y + 1,
+            w: r.w - 2,
+            h: r.h - 2,
+        },
+        [0xFF, 0xFF, 0xFF, 0xFF],
+        [0xE2, 0xDF, 0xD5, 0xFF],
+    );
+    let border_col = if enabled {
+        WINXP_COLOR_BTN_BORDER
+    } else {
+        [0xC9, 0xC7, 0xBA, 0xFF]
+    };
+    draw_rect_1px(buf, w, h, r, border_col);
+    if is_default && enabled && r.w > 6 && r.h > 6 {
+        draw_rect_1px(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: r.x + 1,
+                y: r.y + 1,
+                w: r.w - 2,
+                h: r.h - 2,
+            },
+            [0x6A, 0xA2, 0xF5, 0xFF],
+        );
+    }
+
+    let clean = text.replace('&', "");
+    let style = TextStyle::regular(11.0);
+    let tw = measure_text_px(&clean, style);
+    let tx = r.x + ((r.w - tw) / 2).max(4);
+    let ty = r.y + ((r.h - 10) / 2).max(2);
+    draw_text_rgba32(
+        buf,
+        w,
+        tx,
+        ty,
+        &clean,
+        if enabled {
+            WINXP_COLOR_WINDOW_TEXT
+        } else {
+            WINXP_COLOR_GRAY_TEXT
+        },
+        style,
+        r.x + r.w - 3,
+    );
+}
+
+/// Draws a Windows XP Luna GroupBox with `#D0D0BF` 1px border and `#0046D5` royal-blue header.
+fn draw_luna_groupbox(buf: &mut [u8], w: usize, h: usize, r: PxRect, text: &str) {
+    if r.w < 10 || r.h < 12 {
+        return;
+    }
+    let box_r = PxRect {
+        x: r.x,
+        y: r.y + 5,
+        w: r.w,
+        h: r.h - 5,
+    };
+    draw_rect_1px(buf, w, h, box_r, WINXP_COLOR_GROUPBOX_BORDER);
+    if !text.is_empty() {
+        let clean = text.trim().replace('&', "");
+        let style = TextStyle::regular(11.0);
+        let tw = measure_text_px(&clean, style);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: r.x + 7,
+                y: r.y,
+                w: (tw + 6).min((r.w - 14).max(0)),
+                h: 12,
+            },
+            WINXP_COLOR_3DFACE,
+        );
+        draw_text_rgba32(
+            buf,
+            w,
+            r.x + 10,
+            r.y + 1,
+            &clean,
+            WINXP_COLOR_GROUPBOX_TEXT,
+            style,
+            r.x + r.w - 6,
+        );
+    }
+}
+
+/// Draws an authentic 13x13 Windows XP Luna checkbox (`#1C5180` border, `#21A121` green check).
+fn draw_luna_checkbox(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    text: &str,
+    checked: bool,
+    enabled: bool,
+) {
+    let box_r = PxRect {
+        x: r.x,
+        y: r.y + ((r.h - 13) / 2).max(0),
+        w: 13,
+        h: 13,
+    };
+    fill_vgrad(
+        buf,
+        w,
+        h,
+        box_r,
+        if enabled {
+            [0xDC, 0xDC, 0xD6, 0xFF]
+        } else {
+            WINXP_COLOR_3DFACE
+        },
+        WINXP_COLOR_WINDOW,
+    );
+    draw_rect_1px(
+        buf,
+        w,
+        h,
+        box_r,
+        if enabled {
+            WINXP_COLOR_CHECK_BORDER
+        } else {
+            WINXP_COLOR_GRAY_TEXT
+        },
+    );
+    if checked {
+        let chk = if enabled {
+            WINXP_COLOR_CHECK_MARK
+        } else {
+            WINXP_COLOR_GRAY_TEXT
+        };
+        let ox = box_r.x + 3;
+        let oy = box_r.y + 3;
+        for &(dx, dy) in &[
+            (0, 2),
+            (0, 3),
+            (0, 4),
+            (1, 3),
+            (1, 4),
+            (1, 5),
+            (2, 4),
+            (2, 5),
+            (2, 6),
+            (3, 3),
+            (3, 4),
+            (3, 5),
+            (4, 2),
+            (4, 3),
+            (4, 4),
+            (5, 1),
+            (5, 2),
+            (5, 3),
+            (6, 0),
+            (6, 1),
+            (6, 2),
+        ] {
+            put_px(buf, w, h, ox + dx, oy + dy, chk);
+        }
+    }
+    if !text.is_empty() {
+        let clean = text.replace('&', "");
+        draw_text_rgba32(
+            buf,
+            w,
+            box_r.x + 18,
+            r.y + ((r.h - 10) / 2).max(1),
+            &clean,
+            if enabled {
+                WINXP_COLOR_WINDOW_TEXT
+            } else {
+                WINXP_COLOR_GRAY_TEXT
+            },
+            TextStyle::regular(11.0),
+            r.x + r.w,
+        );
+    }
+}
+
+/// Draws an authentic 13x13 Windows XP Luna radio button with `#21A121` green dot.
+fn draw_luna_radio(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    text: &str,
+    checked: bool,
+    enabled: bool,
+) {
+    let cx = r.x + 6;
+    let cy = r.y + (r.h / 2).max(6);
+    let border = if enabled {
+        WINXP_COLOR_CHECK_BORDER
+    } else {
+        WINXP_COLOR_GRAY_TEXT
+    };
+    for dy in -6..=6 {
+        for dx in -6..=6 {
+            let d2 = dx * dx + dy * dy;
+            if d2 <= 36 {
+                let col = if d2 >= 25 {
+                    border
+                } else if checked && d2 <= 6 {
+                    if enabled {
+                        WINXP_COLOR_CHECK_MARK
+                    } else {
+                        WINXP_COLOR_GRAY_TEXT
+                    }
+                } else {
+                    WINXP_COLOR_WINDOW
+                };
+                put_px(buf, w, h, cx + dx, cy + dy, col);
+            }
+        }
+    }
+    if !text.is_empty() {
+        let clean = text.replace('&', "");
+        draw_text_rgba32(
+            buf,
+            w,
+            r.x + 18,
+            r.y + ((r.h - 10) / 2).max(1),
+            &clean,
+            if enabled {
+                WINXP_COLOR_WINDOW_TEXT
+            } else {
+                WINXP_COLOR_GRAY_TEXT
+            },
+            TextStyle::regular(11.0),
+            r.x + r.w,
+        );
+    }
+}
+
+/// Draws a live mini Bliss + Luna Taskbar / Start Menu preview inside Dialog 6
+/// (`IDC_TASKBAR_PREVIEW`, `IDC_NOTIFY_PREVIEW`) or Dialog 205 (`IDC_STARTMENU_PREVIEW`).
+fn draw_luna_dialog_bliss_preview(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    dlg_res_id: u32,
+    ctrl_id: u32,
+    xp_start_selected: bool,
+    show_clock: bool,
+    auto_hide: bool,
+) {
+    if r.w < 16 || r.h < 16 {
+        return;
+    }
+    let inner = PxRect {
+        x: r.x + 1,
+        y: r.y + 1,
+        w: r.w - 2,
+        h: r.h - 2,
+    };
+    draw_bliss_wallpaper(buf, w, h, inner);
+    draw_rect_1px(buf, w, h, r, WINXP_COLOR_CTRL_BORDER);
+
+    if dlg_res_id == IDD_START_MENU && ctrl_id == IDC_STARTMENU_PREVIEW {
+        // Mini Luna taskbar at bottom of preview
+        let tb_h = 14.min(inner.h / 4);
+        let tb_y = inner.y + inner.h - tb_h;
+        fill_vgrad(
+            buf,
+            w,
+            h,
+            PxRect { x: inner.x, y: tb_y, w: inner.w, h: tb_h },
+            WINXP_COLOR_TASKBAR_BODY_TOP,
+            WINXP_COLOR_TASKBAR_SHADOW,
+        );
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect { x: inner.x, y: tb_y, w: 34.min(inner.w), h: tb_h },
+            [0x2B, 0x8A, 0x2B, 0xFF],
+        );
+
+        // Mini 2-column Luna Start Menu (or classic single-column) above the mini taskbar.
+        let sm_h = (inner.h - tb_h - 10).max(24);
+        let sm_y = tb_y - sm_h;
+        if xp_start_selected {
+            let sm_w = (inner.w * 2 / 3).clamp(80, 150).min(inner.w - 6);
+            let sm_r = PxRect { x: inner.x + 2, y: sm_y, w: sm_w, h: sm_h };
+            let hdr_h = 16.min(sm_h / 4);
+            let ftr_h = 12.min(sm_h / 5);
+            fill_vgrad(
+                buf,
+                w,
+                h,
+                PxRect { x: sm_r.x, y: sm_r.y, w: sm_r.w, h: hdr_h },
+                WINXP_COLOR_START_HEADER_TOP,
+                WINXP_COLOR_START_HEADER_BOT,
+            );
+            let body_h = (sm_r.h - hdr_h - ftr_h).max(0);
+            let lw = sm_r.w / 2;
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect { x: sm_r.x, y: sm_r.y + hdr_h, w: lw, h: body_h },
+                WINXP_COLOR_START_LEFT_BG,
+            );
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect { x: sm_r.x + lw, y: sm_r.y + hdr_h, w: sm_r.w - lw, h: body_h },
+                WINXP_COLOR_START_RIGHT_BG,
+            );
+            fill_vgrad(
+                buf,
+                w,
+                h,
+                PxRect { x: sm_r.x, y: sm_r.y + sm_r.h - ftr_h, w: sm_r.w, h: ftr_h },
+                WINXP_COLOR_START_HEADER_BOT,
+                WINXP_COLOR_START_HEADER_TOP,
+            );
+            draw_rect_1px(buf, w, h, sm_r, WINXP_COLOR_START_OUTER_FRAME);
+        } else {
+            let sm_w = (inner.w / 3).clamp(48, 90).min(inner.w - 6);
+            let sm_r = PxRect { x: inner.x + 2, y: sm_y, w: sm_w, h: sm_h };
+            fill_rect(buf, w, h, sm_r, WINXP_COLOR_3DFACE);
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect { x: sm_r.x + 1, y: sm_r.y + 1, w: 10, h: sm_r.h - 2 },
+                WINXP_COLOR_START_HEADER_TOP,
+            );
+            draw_rect_1px(buf, w, h, sm_r, WINXP_COLOR_FRAME_OUTER);
+        }
+    } else if dlg_res_id == IDD_TASKBAR_OPTIONS && !auto_hide {
+        let tb_h = 16.min(inner.h / 2);
+        let tb_y = inner.y + inner.h - tb_h;
+        fill_vgrad(
+            buf,
+            w,
+            h,
+            PxRect { x: inner.x, y: tb_y, w: inner.w, h: tb_h },
+            WINXP_COLOR_TASKBAR_BODY_TOP,
+            WINXP_COLOR_TASKBAR_SHADOW,
+        );
+        if ctrl_id == IDC_TASKBAR_PREVIEW {
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect { x: inner.x, y: tb_y, w: 38.min(inner.w), h: tb_h },
+                [0x2B, 0x8A, 0x2B, 0xFF],
+            );
+        } else if ctrl_id == IDC_NOTIFY_PREVIEW && show_clock && inner.w > 48 {
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: inner.x + inner.w - 46,
+                    y: tb_y,
+                    w: 46,
+                    h: tb_h,
+                },
+                WINXP_COLOR_TRAY_BODY_TOP,
+            );
+        }
+    }
+}
+
+/// Renders an active Windows XP dialog inside an authentic Luna Blue window frame
+/// (30px 12-stop royal-blue titlebar, 21x21 glossy Close / Help buttons, `#ECE9D8`
+/// surface, Luna controls, and live Bliss previews).
+fn render_winxp_dialog(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    _exp: &WinXpExplorerRecomp,
+    dlg: &RecompDialogTree,
+) {
+    let win_r = PxRect {
+        x: 0,
+        y: 0,
+        w: w as i32,
+        h: h as i32,
+    };
+    let client_r = PxRect {
+        x: WINXP_LUNA_FRAME_BORDER,
+        y: WINXP_LUNA_TITLEBAR_HEIGHT,
+        w: (w as i32 - WINXP_LUNA_FRAME_BORDER * 2).max(0),
+        h: (h as i32 - WINXP_LUNA_TITLEBAR_HEIGHT - WINXP_LUNA_FRAME_BORDER).max(0),
+    };
+    fill_rect(buf, w, h, client_r, WINXP_COLOR_3DFACE);
+    let has_context_help = ALL_DIALOGS
+        .iter()
+        .find(|spec| spec.res_id == dlg.dialog_res_id)
+        .is_some_and(|spec| (spec.ex_style & 0x0000_0400) != 0);
+    draw_winxp_luna_window_frame(buf, w, h, win_r, &dlg.title, false, has_context_help);
+
+    let off_x = WINXP_LUNA_FRAME_BORDER;
+    let off_y = WINXP_LUNA_TITLEBAR_HEIGHT + 2;
+
+    // Pass 1: GroupBoxes first so child controls draw cleanly on top.
+    for c in &dlg.children {
+        if !c.visible || !c.class_name.eq_ignore_ascii_case("BUTTON") {
+            continue;
+        }
+        if (c.style & 0x0F) != 0x07 {
+            continue;
+        }
+        draw_luna_groupbox(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: c.rect.x + off_x,
+                y: c.rect.y + off_y,
+                w: c.rect.w,
+                h: c.rect.h,
+            },
+            &c.text,
+        );
+    }
+
+    let preview_xp_start = dlg
+        .children
+        .iter()
+        .find(|c| c.control_id == IDC_STARTMENU_XP_RADIO)
+        .is_none_or(|c| c.checked);
+    let preview_show_clock = dlg
+        .children
+        .iter()
+        .find(|c| c.control_id == IDC_TRAYOPTSHOWCLOCK)
+        .is_none_or(|c| c.checked);
+    let preview_auto_hide = dlg
+        .children
+        .iter()
+        .find(|c| c.control_id == IDC_TRAYOPTAUTOHIDE)
+        .is_some_and(|c| c.checked);
+
+    // Pass 2: Remaining controls in exact DLGTEMPLATE Z-order.
+    for c in &dlg.children {
+        if !c.visible {
+            continue;
+        }
+        let r = PxRect {
+            x: c.rect.x + off_x,
+            y: c.rect.y + off_y,
+            w: c.rect.w,
+            h: c.rect.h,
+        };
+        if c.class_name.eq_ignore_ascii_case("BUTTON") {
+            let bs_type = c.style & 0x0F;
+            if bs_type == 0x07 {
+                continue;
+            }
+            if matches!(bs_type, 0x02 | 0x03 | 0x05 | 0x06) {
+                draw_luna_checkbox(buf, w, h, r, &c.text, c.checked, c.enabled);
+            } else if matches!(bs_type, 0x04 | 0x09) {
+                draw_luna_radio(buf, w, h, r, &c.text, c.checked, c.enabled);
+            } else {
+                draw_luna_button(buf, w, h, r, &c.text, c.enabled, bs_type == 0x01);
+            }
+        } else if c.class_name.eq_ignore_ascii_case("EDIT") {
+            fill_rect(buf, w, h, r, WINXP_COLOR_WINDOW);
+            draw_rect_1px(buf, w, h, r, WINXP_COLOR_CTRL_BORDER);
+            if !c.text.is_empty() {
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    r.x + 4,
+                    r.y + ((r.h - 10) / 2).max(2),
+                    &c.text,
+                    WINXP_COLOR_WINDOW_TEXT,
+                    TextStyle::regular(11.0),
+                    r.x + r.w - 3,
+                );
+            }
+        } else if c.class_name.eq_ignore_ascii_case("COMBOBOX") {
+            let cb_r = PxRect {
+                x: r.x,
+                y: r.y,
+                w: r.w,
+                h: r.h.min(21),
+            };
+            fill_rect(
+                buf,
+                w,
+                h,
+                cb_r,
+                if c.enabled {
+                    WINXP_COLOR_WINDOW
+                } else {
+                    WINXP_COLOR_3DFACE
+                },
+            );
+            draw_rect_1px(buf, w, h, cb_r, WINXP_COLOR_CTRL_BORDER);
+            if cb_r.w > 18 {
+                let drop_r = PxRect {
+                    x: cb_r.x + cb_r.w - 17,
+                    y: cb_r.y + 1,
+                    w: 16,
+                    h: (cb_r.h - 2).max(1),
+                };
+                fill_vgrad(
+                    buf,
+                    w,
+                    h,
+                    drop_r,
+                    [0xC6, 0xD8, 0xFA, 0xFF],
+                    [0x98, 0xB8, 0xF2, 0xFF],
+                );
+                // Downward chevron
+                let cx = drop_r.x + 8;
+                let cy = drop_r.y + drop_r.h / 2;
+                for i in 0..3 {
+                    hline(
+                        buf,
+                        w,
+                        h,
+                        cx - (2 - i),
+                        cy - 1 + i,
+                        (2 - i) * 2 + 1,
+                        [0x4D, 0x61, 0x85, 0xFF],
+                    );
+                }
+            }
+            if !c.text.is_empty() {
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    cb_r.x + 4,
+                    cb_r.y + 5,
+                    &c.text,
+                    if c.enabled {
+                        WINXP_COLOR_WINDOW_TEXT
+                    } else {
+                        WINXP_COLOR_GRAY_TEXT
+                    },
+                    TextStyle::regular(11.0),
+                    cb_r.x + cb_r.w - 20,
+                );
+            }
+        } else if c.class_name.eq_ignore_ascii_case("SysListView32")
+            || c.class_name.eq_ignore_ascii_case("SysTreeView32")
+        {
+            fill_rect(buf, w, h, r, WINXP_COLOR_WINDOW);
+            draw_rect_1px(buf, w, h, r, WINXP_COLOR_CTRL_BORDER);
+            if c.class_name.eq_ignore_ascii_case("SysListView32") && r.w > 12 && r.h > 22 {
+                let hdr_r = PxRect {
+                    x: r.x + 1,
+                    y: r.y + 1,
+                    w: r.w - 2,
+                    h: 18,
+                };
+                fill_vgrad(
+                    buf,
+                    w,
+                    h,
+                    hdr_r,
+                    [0xFB, 0xFA, 0xF6, 0xFF],
+                    [0xE2, 0xDE, 0xCD, 0xFF],
+                );
+                hline(
+                    buf,
+                    w,
+                    h,
+                    hdr_r.x,
+                    hdr_r.y + hdr_r.h - 1,
+                    hdr_r.w,
+                    [0xCB, 0xC7, 0xB8, 0xFF],
+                );
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    hdr_r.x + 6,
+                    hdr_r.y + 4,
+                    load_string(1000).unwrap_or("Name"),
+                    WINXP_COLOR_WINDOW_TEXT,
+                    TextStyle::regular(11.0),
+                    hdr_r.x + hdr_r.w - 6,
+                );
+            }
+            if !c.text.is_empty() && c.text != "List1" && c.text != "StartMenuSe&ttings" {
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    r.x + 6,
+                    r.y + 24,
+                    &c.text,
+                    WINXP_COLOR_WINDOW_TEXT,
+                    TextStyle::regular(11.0),
+                    r.x + r.w - 6,
+                );
+            }
+        } else if c.class_name.eq_ignore_ascii_case("msctls_updown32") {
+            fill_vgrad(
+                buf,
+                w,
+                h,
+                r,
+                [0xC6, 0xD8, 0xFA, 0xFF],
+                [0x98, 0xB8, 0xF2, 0xFF],
+            );
+            draw_rect_1px(buf, w, h, r, WINXP_COLOR_CTRL_BORDER);
+            hline(buf, w, h, r.x, r.y + r.h / 2, r.w, WINXP_COLOR_CTRL_BORDER);
+        } else if c.class_name.eq_ignore_ascii_case("STATIC") {
+            if (dlg.dialog_res_id == IDD_TASKBAR_OPTIONS
+                && (c.control_id == IDC_TASKBAR_PREVIEW || c.control_id == IDC_NOTIFY_PREVIEW))
+                || (dlg.dialog_res_id == IDD_START_MENU && c.control_id == IDC_STARTMENU_PREVIEW)
+            {
+                draw_luna_dialog_bliss_preview(
+                    buf,
+                    w,
+                    h,
+                    r,
+                    dlg.dialog_res_id,
+                    c.control_id,
+                    preview_xp_start,
+                    preview_show_clock,
+                    preview_auto_hide,
+                );
+            } else if c.text.starts_with('#') || c.control_id == 1300 || c.control_id == 1301 {
+                draw_xp_folder_icon_16(
+                    buf,
+                    w,
+                    h,
+                    r.x + ((r.w - 16) / 2).max(0),
+                    r.y + ((r.h - 16) / 2).max(0),
+                );
+            } else if r.h <= 2 && c.text.is_empty() {
+                hline(buf, w, h, r.x, r.y, r.w, WINXP_COLOR_GROUPBOX_BORDER);
+            } else if !c.text.is_empty() {
+                let clean = c.text.replace('&', "");
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    r.x,
+                    r.y + 1,
+                    &clean,
+                    WINXP_COLOR_WINDOW_TEXT,
+                    TextStyle::regular(11.0),
+                    r.x + r.w,
+                );
+            }
+        }
     }
 }
 
@@ -2986,5 +5515,262 @@ mod tests {
         );
         assert_eq!(exp.last_dialog_result, Some(IDC_RENAME));
         assert!(exp.active_dialog().is_none());
+    }
+
+    fn px_at(buf: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
+        let idx = ((y as usize) * (w as usize) + (x as usize)) * 4;
+        [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]
+    }
+
+    #[test]
+    fn winxp_luna_30px_12stop_titlebar_and_21x21_glossy_buttons() {
+        assert_eq!(WINXP_LUNA_TITLEBAR_HEIGHT, 30);
+        assert_eq!(WINXP_LUNA_TITLEBAR_STOPS.len(), 12);
+        assert_eq!(WINXP_LUNA_CAPTION_BTN_SIZE, 21);
+
+        let exp = WinXpExplorerRecomp::default();
+        let (w, h) = (480u32, 320u32);
+        let buf = exp.render_explorer_window_rgba32(w, h);
+        assert_eq!(buf.len(), (w * h * 4) as usize);
+
+        // Rounded top-left corner leaves (0, 0) transparent and starts outer rim at x = 4.
+        assert_eq!(px_at(&buf, w, 0, 0), [0, 0, 0, 0]);
+        assert_eq!(px_at(&buf, w, 4, 0), WINXP_COLOR_FRAME_OUTER);
+
+        // Verify all 12 gradient stops along the 30px royal-blue Luna titlebar at x = 220
+        // (past title text, well before right-aligned 21x21 buttons).
+        for &(row, expected_col) in &WINXP_LUNA_TITLEBAR_STOPS {
+            if row == 0 {
+                assert_eq!(px_at(&buf, w, 220, 0), WINXP_COLOR_FRAME_OUTER);
+            } else {
+                assert_eq!(
+                    px_at(&buf, w, 220, row as u32),
+                    expected_col,
+                    "12-stop Luna titlebar mismatch at row {row}"
+                );
+            }
+        }
+        // Row 30 transitions cleanly into the #ECE9D8 Luna menu bar below the 30px titlebar.
+        assert_eq!(
+            px_at(&buf, w, 220, WINXP_LUNA_TITLEBAR_HEIGHT as u32),
+            WINXP_COLOR_3DFACE
+        );
+
+        // 4px glossy royal-blue left frame border (#00138C, #0054E3, #0054E3, #3D95FF).
+        assert_eq!(px_at(&buf, w, 0, 80), WINXP_COLOR_FRAME_OUTER);
+        assert_eq!(px_at(&buf, w, 1, 80), WINXP_COLOR_FRAME_MID);
+        assert_eq!(px_at(&buf, w, 2, 80), WINXP_COLOR_FRAME_MID);
+        assert_eq!(px_at(&buf, w, 3, 80), WINXP_COLOR_FRAME_INNER);
+
+        // 21x21 glossy caption buttons at y = 5..26, right-aligned with 2px gaps:
+        // Close at w - 27, Max at w - 50, Min at w - 73.
+        let btn_y = WINXP_LUNA_CAPTION_BTN_TOP as u32;
+        let close_x = w - 27;
+        let max_x = w - 50;
+        let min_x = w - 73;
+
+        for &bx in &[min_x, max_x, close_x] {
+            // 1px crisp white border on top and bottom edges of each 21x21 button.
+            assert_eq!(px_at(&buf, w, bx + 10, btn_y), WINXP_COLOR_CAPTION_TEXT);
+            assert_eq!(
+                px_at(&buf, w, bx + 10, btn_y + WINXP_LUNA_CAPTION_BTN_SIZE as u32 - 1),
+                WINXP_COLOR_CAPTION_TEXT
+            );
+        }
+
+        // Close button has crimson-red glossy fill and white X glyph at center.
+        let close_fill = px_at(&buf, w, close_x + 3, btn_y + 10);
+        assert!(
+            close_fill[0] > close_fill[2].saturating_add(60),
+            "expected crimson Close button fill, got {close_fill:?}"
+        );
+        assert_eq!(
+            px_at(&buf, w, close_x + 10, btn_y + 10),
+            WINXP_COLOR_CAPTION_TEXT
+        );
+
+        // Maximize and Minimize buttons have royal-blue glossy fill + white glyphs.
+        let max_fill = px_at(&buf, w, max_x + 3, btn_y + 10);
+        assert!(
+            max_fill[2] > max_fill[0].saturating_add(40),
+            "expected glossy blue Maximize button fill, got {max_fill:?}"
+        );
+        assert_eq!(
+            px_at(&buf, w, min_x + 8, btn_y + 13),
+            WINXP_COLOR_CAPTION_TEXT
+        );
+        assert_eq!(
+            px_at(&buf, w, min_x + 9, btn_y + 15),
+            WINXP_COLOR_CAPTION_SHADOW
+        );
+
+        // White bold caption text pixels appear in the titlebar.
+        let mut white_title_px = 0usize;
+        for y in 7..23 {
+            for x in 28..180 {
+                if px_at(&buf, w, x, y) == WINXP_COLOR_CAPTION_TEXT {
+                    white_title_px += 1;
+                }
+            }
+        }
+        assert!(white_title_px > 20, "expected white bold Luna titlebar text");
+    }
+
+    #[test]
+    fn winxp_bliss_wallpaper_preview_desktop_and_dialogs() {
+        let mut exp = WinXpExplorerRecomp::default();
+        let (w, h) = (320u32, 200u32);
+        let bliss = exp.render_bliss_wallpaper_rgba32(w, h);
+        assert_eq!(bliss.len(), (w * h * 4) as usize);
+
+        // Upper sky is clear azure blue.
+        let sky = px_at(&bliss, w, 10, 10);
+        assert!(
+            sky[2] > sky[0].saturating_add(60),
+            "expected azure Bliss sky at top-left, got {sky:?}"
+        );
+
+        // Cumulus cloud bright pixels exist in upper-middle sky.
+        let mut cloud_px = 0usize;
+        for y in 20..80 {
+            for x in 40..280 {
+                let p = px_at(&bliss, w, x, y);
+                if p[0] > 210 && p[1] > 220 && p[2] > 235 {
+                    cloud_px += 1;
+                }
+            }
+        }
+        assert!(cloud_px > 100, "expected Bliss cumulus clouds in sky");
+
+        // Rolling sunlit green hills in bottom third.
+        let hill = px_at(&bliss, w, 160, 175);
+        assert!(
+            hill[1] > hill[0].saturating_add(20) && hill[1] > hill[2].saturating_add(40),
+            "expected lush green Bliss hill in lower third, got {hill:?}"
+        );
+
+        // Dialog 205 (Start Menu) IDC_STARTMENU_PREVIEW renders live Bliss preview and
+        // responds to switching between XP 2-column Start Menu and Classic Start Menu.
+        exp.open_dialog(IDD_START_MENU);
+        let dlg_xp = exp.render_active_dialog_rgba32(420, 420).unwrap();
+        assert!(exp.dialog_start_menu_command(IDC_STARTMENU_CLASSIC_RADIO));
+        let dlg_classic = exp.render_active_dialog_rgba32(420, 420).unwrap();
+        assert_ne!(
+            dlg_xp, dlg_classic,
+            "Dialog 205 Bliss Start Menu preview must update when toggling XP vs Classic"
+        );
+    }
+
+    #[test]
+    fn winxp_two_column_start_menu_and_classic_fallback() {
+        let mut exp = WinXpExplorerRecomp::default();
+        assert!(exp.wm_command(TRAYCMD_START_BUTTON));
+        assert!(exp.start_menu_open);
+
+        let (w, h) = (640u32, 500u32);
+        let buf = exp.render_desktop_rgba32(w, h);
+        assert_eq!(buf.len(), (w * h * 4) as usize);
+
+        let taskbar_y = h - WINXP_LUNA_TASKBAR_HEIGHT as u32;
+        let panel_y = taskbar_y - 440;
+        let mid_body_y = panel_y + 180;
+
+        // 54px glossy blue header at top of Start Panel.
+        let hdr_px = px_at(&buf, w, 200, panel_y + 16);
+        assert!(
+            hdr_px[2] > hdr_px[0].saturating_add(60),
+            "expected glossy royal-blue Start Panel header, got {hdr_px:?}"
+        );
+
+        // Two-column split: left white (#FFFFFF), 1px #95BDEE divider at x = 190,
+        // right light Luna blue (#D3E5FA).
+        let divider_x = (WINXP_LUNA_START_PANEL_WIDTH / 2) as u32;
+        assert_eq!(
+            px_at(&buf, w, 160, mid_body_y),
+            WINXP_COLOR_START_LEFT_BG
+        );
+        assert_eq!(
+            px_at(&buf, w, divider_x, mid_body_y),
+            WINXP_COLOR_START_RIGHT_BORDER
+        );
+        assert_eq!(
+            px_at(&buf, w, divider_x + 140, mid_body_y),
+            WINXP_COLOR_START_RIGHT_BG
+        );
+
+        // Green triangular "All Programs" arrow in left column footer.
+        let mut arrow_green = 0usize;
+        for y in (taskbar_y - 76)..(taskbar_y - 42) {
+            for x in 10..divider_x {
+                if px_at(&buf, w, x, y) == WINXP_COLOR_START_ALL_PROGS_ARROW {
+                    arrow_green += 1;
+                }
+            }
+        }
+        assert!(arrow_green > 15, "expected green All Programs arrow");
+
+        // 42px glossy blue footer at bottom of Start Panel.
+        let ftr_px = px_at(&buf, w, 40, taskbar_y - 16);
+        assert!(
+            ftr_px[2] > ftr_px[0].saturating_add(60),
+            "expected glossy royal-blue Start Panel footer, got {ftr_px:?}"
+        );
+
+        // Classic fallback when start_panel_on is false renders single-column #ECE9D8 menu.
+        exp.start_panel_on = false;
+        let classic = exp.render_start_menu_rgba32(380, 440);
+        let luna = {
+            exp.start_panel_on = true;
+            exp.render_start_menu_rgba32(380, 440)
+        };
+        assert_ne!(classic, luna);
+    }
+
+    #[test]
+    fn winxp_luna_30px_taskbar_and_all_dialogs_zero_dim_safety() {
+        let mut exp = WinXpExplorerRecomp::default();
+        assert!(exp.render_rgba32(0, 0).is_empty());
+        assert!(exp.render_explorer_window_rgba32(0, 100).is_empty());
+        assert!(exp.render_bliss_wallpaper_rgba32(100, 0).is_empty());
+        assert!(exp.render_start_menu_rgba32(0, 0).is_empty());
+
+        // Compact 30px taskbar strip renders green Start button on left and light-blue tray on right.
+        let (w, h) = (640u32, 30u32);
+        let tb_with_clock = exp.render_desktop_rgba32(w, h);
+        let start_px = px_at(&tb_with_clock, w, 6, 15);
+        assert!(
+            start_px[1] > start_px[0].saturating_add(30)
+                && start_px[1] > start_px[2].saturating_add(30),
+            "expected green glossy Luna Start button, got {start_px:?}"
+        );
+        let tray_px = px_at(&tb_with_clock, w, w - 4, 15);
+        assert!(
+            tray_px[2] > tray_px[0].saturating_add(100),
+            "expected light-blue Luna notification area, got {tray_px:?}"
+        );
+
+        // Hiding clock updates taskbar rendering.
+        exp.tray_notify_message(TNM_HIDECLOCK, 1);
+        let tb_no_clock = exp.render_desktop_rgba32(w, h);
+        assert_ne!(tb_with_clock, tb_no_clock);
+
+        // All 7 embedded dialogs render with 30px 12-stop Luna titlebar and 21x21 Close button.
+        for spec in ALL_DIALOGS {
+            exp.open_dialog(spec.res_id).expect("dialog opens");
+            let buf = exp.render_active_dialog_rgba32(420, 380).unwrap();
+            assert_eq!(buf.len(), 420 * 380 * 4);
+            assert_eq!(
+                px_at(&buf, 420, 220, 10),
+                luna_titlebar_row_color(10),
+                "dialog {} missing 12-stop Luna titlebar",
+                spec.res_id
+            );
+            assert_eq!(
+                px_at(&buf, 420, 420 - 27 + 10, 5),
+                WINXP_COLOR_CAPTION_TEXT,
+                "dialog {} missing 21x21 white-bordered Close button",
+                spec.res_id
+            );
+        }
     }
 }

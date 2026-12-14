@@ -4,6 +4,10 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ported::text_render::{
+    draw_text_rgba32, has_host_text_renderer, measure_text_px, TextStyle,
+};
+
 // PORT-REF: wordpad.exe:shell/osshell/accesory/wordpad/resource.h:ID_FILE_NEW
 pub const ID_FILE_NEW: u16 = 0xE100;
 pub const ID_FILE_OPEN: u16 = 0xE101;
@@ -84,6 +88,101 @@ impl UiRect {
     pub const fn bottom(self) -> i32 {
         self.y + self.h
     }
+
+    pub const fn contains(self, px: i32, py: i32) -> bool {
+        self.w > 0
+            && self.h > 0
+            && px >= self.x
+            && px < self.x + self.w
+            && py >= self.y
+            && py < self.y + self.h
+    }
+
+    pub const fn inset(self, dx: i32, dy: i32) -> Self {
+        let nw = self.w - dx * 2;
+        let nh = self.h - dy * 2;
+        Self {
+            x: self.x + dx,
+            y: self.y + dy,
+            w: if nw > 0 { nw } else { 0 },
+            h: if nh > 0 { nh } else { 0 },
+        }
+    }
+}
+
+/// Effective rendered glyph height in logical pixels for a `TextStyle`.
+pub fn effective_glyph_height(style: TextStyle) -> i32 {
+    if has_host_text_renderer() {
+        (style.size_px.round() as i32).max(8)
+    } else {
+        let scale = if style.size_px <= 14.0 {
+            1
+        } else if style.size_px <= 22.0 {
+            2
+        } else {
+            ((style.size_px / 9.0).round() as i32).max(1)
+        };
+        7 * scale
+    }
+}
+
+/// Baseline distance from the top of a glyph cell (80% ascent, 20% descent).
+pub fn font_baseline_offset(style: TextStyle) -> i32 {
+    let h = effective_glyph_height(style);
+    ((h * 4 + 2) / 5).max(1)
+}
+
+/// Exact top-of-text Y coordinate to vertically center single-line text inside `[box_y, box_y + box_h)`.
+/// Never clips above `box_y`.
+pub fn centered_text_y(box_y: i32, box_h: i32, style: TextStyle) -> i32 {
+    let gh = effective_glyph_height(style);
+    box_y + ((box_h - gh) / 2).max(0)
+}
+
+/// Exact left-edge X coordinate for horizontally aligning text inside `[box_x, box_x + box_w)`.
+/// Never clips to the left of `box_x + pad_x`.
+pub fn aligned_text_x(
+    box_x: i32,
+    box_w: i32,
+    text_w: i32,
+    align: ParagraphAlignment,
+    pad_x: i32,
+) -> i32 {
+    let inner_x = box_x + pad_x;
+    let inner_w = (box_w - pad_x * 2).max(0);
+    match align {
+        ParagraphAlignment::Left => inner_x,
+        ParagraphAlignment::Center => inner_x + ((inner_w - text_w) / 2).max(0),
+        ParagraphAlignment::Right => inner_x + (inner_w - text_w).max(0),
+    }
+}
+
+/// Strip Win32 `&` mnemonic markers from menu titles (`"F&ormat"` -> `"Format"`, `"&&"` -> `"&"`).
+pub fn strip_mnemonic_ampersands(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut chars = label.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '&' {
+            if let Some(&next) = chars.peek() {
+                if next == '&' {
+                    out.push('&');
+                    chars.next();
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Convert WordPad character formatting into a `TextStyle` for measurement and rendering.
+pub fn char_format_to_text_style(fmt: &CharFormat) -> TextStyle {
+    let size_px = ((fmt.font_pt as f32) * 96.0 / 72.0).clamp(8.0, 96.0);
+    let mono = fmt.font_family.eq_ignore_ascii_case("Courier New")
+        || fmt.font_family.eq_ignore_ascii_case("Consolas")
+        || fmt.font_family.eq_ignore_ascii_case("Lucida Console");
+    TextStyle::new(size_px, fmt.bold, fmt.italic, mono)
 }
 
 /// Top-level chrome edition for WordPad.
@@ -865,6 +964,7 @@ impl WordPadState {
     pub fn select_all(&mut self) {
         let max = self.total_char_len();
         self.selection = SelectionRange { start: 0, end: max };
+        self.sync_active_format_from_caret();
     }
 
     /// Map a flat character offset to `(paragraph_index, offset_in_paragraph)`.
@@ -882,14 +982,37 @@ impl WordPadState {
         (last, len)
     }
 
+    fn flat_offset_of(&self, para_index: usize, col: usize) -> usize {
+        let mut acc = 0usize;
+        for (idx, p) in self.paragraphs.iter().enumerate() {
+            if idx == para_index {
+                return acc + col.min(p.char_len());
+            }
+            acc += p.char_len() + 1;
+        }
+        self.total_char_len()
+    }
+
     fn sync_active_format_from_caret(&mut self) {
-        let pos = self.selection.normalized().start;
-        let (p_idx, p_off) = self.locate_offset(pos);
+        let sel = self.selection.normalized();
+        let (p_idx, p_off) = self.locate_offset(sel.start);
         if let Some(p) = self.paragraphs.get(p_idx) {
             let mut acc = 0usize;
             for run in &p.runs {
                 let rlen = run.text.chars().count();
-                if p_off <= acc + rlen && rlen > 0 {
+                if rlen == 0 {
+                    continue;
+                }
+                let matches = if sel.is_empty() {
+                    if p_off == 0 {
+                        true
+                    } else {
+                        p_off <= acc + rlen
+                    }
+                } else {
+                    p_off < acc + rlen
+                };
+                if matches {
                     self.active_format = run.format();
                     return;
                 }
@@ -971,6 +1094,25 @@ impl WordPadState {
         }
         self.push_undo();
         self.delete_selection_internal();
+        self.sync_active_format_from_caret();
+        self.dirty = true;
+    }
+
+    /// Delete the current selection, or one character backward if collapsed (`Backspace`).
+    pub fn backspace(&mut self) {
+        let sel = self.selection.normalized();
+        if sel.is_empty() {
+            if sel.start == 0 {
+                return;
+            }
+            self.selection = SelectionRange {
+                start: sel.start - 1,
+                end: sel.start,
+            };
+        }
+        self.push_undo();
+        self.delete_selection_internal();
+        self.sync_active_format_from_caret();
         self.dirty = true;
     }
 
@@ -1360,6 +1502,14 @@ impl WordPadState {
                 self.toggle_underline();
                 true
             }
+            ID_CHAR_COLOR => {
+                self.cycle_text_color();
+                true
+            }
+            ID_FORMAT_FONT => {
+                self.cycle_font_family();
+                true
+            }
             ID_PARA_LEFT => {
                 self.set_alignment(ParagraphAlignment::Left);
                 true
@@ -1479,6 +1629,1135 @@ impl WordPadState {
         self.undo_stack.clear();
         Ok(())
     }
+
+    /// Whether the Bold toolbar button should appear pressed for the current caret/selection.
+    pub fn is_bold_active(&self) -> bool {
+        if self.selection.is_empty() {
+            self.active_format.bold
+        } else {
+            self.selection_all_match(|r| r.bold)
+        }
+    }
+
+    /// Whether the Italic toolbar button should appear pressed for the current caret/selection.
+    pub fn is_italic_active(&self) -> bool {
+        if self.selection.is_empty() {
+            self.active_format.italic
+        } else {
+            self.selection_all_match(|r| r.italic)
+        }
+    }
+
+    /// Whether the Underline toolbar button should appear pressed for the current caret/selection.
+    pub fn is_underline_active(&self) -> bool {
+        if self.selection.is_empty() {
+            self.active_format.underline
+        } else {
+            self.selection_all_match(|r| r.underline)
+        }
+    }
+
+    /// Cycle the font family through `WORDPAD_FONT_FAMILIES` and apply to caret/selection.
+    pub fn cycle_font_family(&mut self) -> &'static str {
+        let idx = WORDPAD_FONT_FAMILIES
+            .iter()
+            .position(|f| f.eq_ignore_ascii_case(&self.active_format.font_family))
+            .map_or(0, |i| (i + 1) % WORDPAD_FONT_FAMILIES.len());
+        let next = WORDPAD_FONT_FAMILIES[idx];
+        self.set_font_family(next);
+        next
+    }
+
+    /// Cycle the font size through `WORDPAD_FONT_SIZES` and apply to caret/selection.
+    pub fn cycle_font_size(&mut self) -> u16 {
+        let idx = WORDPAD_FONT_SIZES
+            .iter()
+            .position(|&pt| pt == self.active_format.font_pt)
+            .map_or(0, |i| (i + 1) % WORDPAD_FONT_SIZES.len());
+        let next = WORDPAD_FONT_SIZES[idx];
+        self.set_font_size(next);
+        next
+    }
+
+    /// Step font size up (`delta > 0`) or down (`delta < 0`) along `WORDPAD_FONT_SIZES`.
+    pub fn step_font_size(&mut self, delta: i32) -> u16 {
+        let cur = self.active_format.font_pt;
+        let next = if delta > 0 {
+            WORDPAD_FONT_SIZES
+                .iter()
+                .copied()
+                .find(|&pt| pt > cur)
+                .unwrap_or(*WORDPAD_FONT_SIZES.last().unwrap_or(&72))
+        } else if delta < 0 {
+            WORDPAD_FONT_SIZES
+                .iter()
+                .rev()
+                .copied()
+                .find(|&pt| pt < cur)
+                .unwrap_or(*WORDPAD_FONT_SIZES.first().unwrap_or(&8))
+        } else {
+            cur
+        };
+        self.set_font_size(next);
+        next
+    }
+
+    /// Cycle text color through `WORDPAD_COLOR_PALETTE` and apply to caret/selection.
+    pub fn cycle_text_color(&mut self) -> u32 {
+        let idx = WORDPAD_COLOR_PALETTE
+            .iter()
+            .position(|(_, rgb)| *rgb == self.active_format.color)
+            .map_or(0, |i| (i + 1) % WORDPAD_COLOR_PALETTE.len());
+        let next = WORDPAD_COLOR_PALETTE[idx].1;
+        self.set_text_color(next);
+        next
+    }
+
+    /// Compute exact geometry and centered text placement for the classic menu bar items.
+    pub fn menu_bar_item_layouts(&self, width: i32, height: i32) -> Vec<WordPadMenuItemLayout> {
+        if self.chrome_mode != WordPadChromeMode::ClassicMenuBar {
+            return Vec::new();
+        }
+        let layout = self.compute_layout(width, height);
+        let bar = layout.menu_or_ribbon;
+        let style = TextStyle::regular(11.0);
+        let text_y = centered_text_y(bar.y, bar.h, style);
+        let mut x = bar.x + 4;
+        let mut out = Vec::with_capacity(WORDPAD_CLASSIC_MENUBAR.len());
+        for (index, popup) in WORDPAD_CLASSIC_MENUBAR.iter().enumerate() {
+            let label = strip_mnemonic_ampersands(popup.title);
+            let tw = measure_text_px(&label, style);
+            let bw = (tw + 12).max(28);
+            let rect = UiRect::new(x, bar.y + 1, bw, (bar.h - 2).max(1));
+            let text_x = aligned_text_x(rect.x, rect.w, tw, ParagraphAlignment::Center, 4);
+            out.push(WordPadMenuItemLayout {
+                index,
+                label,
+                rect,
+                text_x,
+                text_y,
+            });
+            x += bw + 2;
+        }
+        out
+    }
+
+    /// Compute exact geometry and centered text placement for Ribbon tabs (`File | Home | View`).
+    pub fn ribbon_tab_layouts(&self, width: i32, height: i32) -> Vec<WordPadRibbonTabLayout> {
+        if self.chrome_mode != WordPadChromeMode::Ribbon {
+            return Vec::new();
+        }
+        let layout = self.compute_layout(width, height);
+        let ribbon = layout.menu_or_ribbon;
+        let tab_h = 24.min(ribbon.h);
+        let style = TextStyle::regular(11.0);
+        let mut x = ribbon.x + 8;
+        let mut out = Vec::with_capacity(WORDPAD_RIBBON_TABS.len());
+        for spec in WORDPAD_RIBBON_TABS {
+            let tw = measure_text_px(spec.label, style);
+            let bw = (tw + 24).max(56);
+            let rect = UiRect::new(x, ribbon.y + 2, bw, (tab_h - 2).max(1));
+            let text_x = aligned_text_x(rect.x, rect.w, tw, ParagraphAlignment::Center, 4);
+            let text_y = centered_text_y(rect.y, rect.h, style);
+            out.push(WordPadRibbonTabLayout {
+                tab: spec.tab,
+                label: spec.label,
+                rect,
+                text_x,
+                text_y,
+                active: self.active_ribbon_tab == spec.tab,
+            });
+            x += bw + 4;
+        }
+        out
+    }
+
+    /// Compute exact geometry and centered text placement for every Standard Toolbar button.
+    pub fn standard_toolbar_layouts(&self, width: i32, height: i32) -> Vec<WordPadToolbarButtonLayout> {
+        let layout = self.compute_layout(width, height);
+        let Some(bar) = layout.standard_toolbar else {
+            return Vec::new();
+        };
+        let style = TextStyle::regular(11.0);
+        let btn_h = (bar.h - 6).max(16);
+        let btn_y = bar.y + (bar.h - btn_h) / 2;
+        let mut x = bar.x + 6;
+        let mut out = Vec::with_capacity(STANDARD_TOOLBAR_BUTTONS.len());
+        for btn in STANDARD_TOOLBAR_BUTTONS {
+            let tw = measure_text_px(btn.label, style);
+            let bw = (tw + 12).max(30);
+            if x + bw > bar.right() - 4 {
+                break;
+            }
+            let rect = UiRect::new(x, btn_y, bw, btn_h);
+            let text_x = aligned_text_x(rect.x, rect.w, tw, ParagraphAlignment::Center, 4);
+            let text_y = centered_text_y(rect.y, rect.h, style);
+            out.push(WordPadToolbarButtonLayout {
+                action: btn.action,
+                command_id: btn.command_id,
+                label: btn.label,
+                rect,
+                text_x,
+                text_y,
+            });
+            x += bw + 3;
+            if btn.separator_after {
+                x += 6;
+            }
+        }
+        out
+    }
+
+    /// Compute exact geometry and centered text placement for all 10 Formatting Toolbar controls.
+    ///
+    /// Works in both `ClassicMenuBar` (inside `layout.format_toolbar`) and `Ribbon`
+    /// (inside the Home ribbon strip in `layout.menu_or_ribbon`).
+    pub fn format_toolbar_layouts(&self, width: i32, height: i32) -> Vec<WordPadFormatControlLayout> {
+        let layout = self.compute_layout(width, height);
+        let strip = match self.chrome_mode {
+            WordPadChromeMode::ClassicMenuBar => match layout.format_toolbar {
+                Some(r) => r,
+                None => return Vec::new(),
+            },
+            WordPadChromeMode::Ribbon => {
+                if self.active_ribbon_tab != WordPadRibbonTab::Home {
+                    return Vec::new();
+                }
+                let r = layout.menu_or_ribbon;
+                UiRect::new(r.x, r.y + 28, r.w, 28.min((r.h - 28).max(0)))
+            }
+        };
+
+        let btn_h = (strip.h - 6).max(16);
+        let btn_y = strip.y + (strip.h - btn_h) / 2;
+        let align = self.current_alignment();
+        let bulleted = self.current_bulleted();
+        let bold_on = self.is_bold_active();
+        let italic_on = self.is_italic_active();
+        let underline_on = self.is_underline_active();
+
+        let mut x = strip.x + 6;
+        let mut out = Vec::with_capacity(FORMAT_TOOLBAR_CONTROLS.len());
+
+        for &control in FORMAT_TOOLBAR_CONTROLS {
+            let (bw, label, style, halign, pressed, gap_after) = match control {
+                FormatToolbarControl::FontFamilyCombo => (
+                    132,
+                    self.active_format.font_family.clone(),
+                    TextStyle::regular(11.0),
+                    ParagraphAlignment::Left,
+                    false,
+                    4,
+                ),
+                FormatToolbarControl::FontSizeCombo => (
+                    42,
+                    self.active_format.font_pt.to_string(),
+                    TextStyle::regular(11.0),
+                    ParagraphAlignment::Center,
+                    false,
+                    8,
+                ),
+                FormatToolbarControl::Bold => (
+                    24,
+                    "B".to_string(),
+                    TextStyle::bold(11.0),
+                    ParagraphAlignment::Center,
+                    bold_on,
+                    2,
+                ),
+                FormatToolbarControl::Italic => (
+                    24,
+                    "I".to_string(),
+                    TextStyle::new(11.0, false, true, false),
+                    ParagraphAlignment::Center,
+                    italic_on,
+                    2,
+                ),
+                FormatToolbarControl::Underline => (
+                    24,
+                    "U".to_string(),
+                    TextStyle::regular(11.0),
+                    ParagraphAlignment::Center,
+                    underline_on,
+                    2,
+                ),
+                FormatToolbarControl::TextColor => (
+                    26,
+                    "A".to_string(),
+                    TextStyle::bold(11.0),
+                    ParagraphAlignment::Center,
+                    false,
+                    8,
+                ),
+                FormatToolbarControl::AlignLeft => (
+                    24,
+                    "L".to_string(),
+                    TextStyle::regular(11.0),
+                    ParagraphAlignment::Center,
+                    align == ParagraphAlignment::Left,
+                    2,
+                ),
+                FormatToolbarControl::AlignCenter => (
+                    24,
+                    "C".to_string(),
+                    TextStyle::regular(11.0),
+                    ParagraphAlignment::Center,
+                    align == ParagraphAlignment::Center,
+                    2,
+                ),
+                FormatToolbarControl::AlignRight => (
+                    24,
+                    "R".to_string(),
+                    TextStyle::regular(11.0),
+                    ParagraphAlignment::Center,
+                    align == ParagraphAlignment::Right,
+                    8,
+                ),
+                FormatToolbarControl::Bullets => (
+                    26,
+                    "*".to_string(),
+                    TextStyle::bold(11.0),
+                    ParagraphAlignment::Center,
+                    bulleted,
+                    2,
+                ),
+            };
+
+            if x + bw > strip.right() - 4 {
+                break;
+            }
+            let rect = UiRect::new(x, btn_y, bw, btn_h);
+            let tw = measure_text_px(&label, style);
+            let pad = if control == FormatToolbarControl::FontFamilyCombo { 6 } else { 2 };
+            let text_x = aligned_text_x(rect.x, rect.w, tw, halign, pad);
+            let text_y = centered_text_y(rect.y, rect.h, style);
+            out.push(WordPadFormatControlLayout {
+                control,
+                rect,
+                label,
+                text_x,
+                text_y,
+                pressed,
+            });
+            x += bw + gap_after;
+        }
+        out
+    }
+
+    /// Execute the interactive action associated with a Formatting Toolbar control.
+    pub fn activate_format_control(&mut self, control: FormatToolbarControl) -> bool {
+        match control {
+            FormatToolbarControl::FontFamilyCombo => {
+                self.cycle_font_family();
+                true
+            }
+            FormatToolbarControl::FontSizeCombo => {
+                self.cycle_font_size();
+                true
+            }
+            FormatToolbarControl::Bold => self.execute_command(ID_CHAR_BOLD),
+            FormatToolbarControl::Italic => self.execute_command(ID_CHAR_ITALIC),
+            FormatToolbarControl::Underline => self.execute_command(ID_CHAR_UNDERLINE),
+            FormatToolbarControl::TextColor => self.execute_command(ID_CHAR_COLOR),
+            FormatToolbarControl::AlignLeft => self.execute_command(ID_PARA_LEFT),
+            FormatToolbarControl::AlignCenter => self.execute_command(ID_PARA_CENTER),
+            FormatToolbarControl::AlignRight => self.execute_command(ID_PARA_RIGHT),
+            FormatToolbarControl::Bullets => self.execute_command(ID_FORMAT_BULLET),
+        }
+    }
+
+    /// Compute exact per-paragraph line and run geometry with shared baselines and
+    /// exact Left/Center/Right horizontal alignment inside `layout.editor`.
+    pub fn layout_document_lines(&self, width: i32, height: i32) -> Vec<WordPadLineLayout> {
+        let layout = self.compute_layout(width, height);
+        let editor = layout.editor;
+        let pad_x = 12;
+        let pad_y = 8;
+        let mut cur_y = editor.y + pad_y;
+        let mut flat_cursor = 0usize;
+        let mut lines = Vec::with_capacity(self.paragraphs.len());
+
+        let default_style = char_format_to_text_style(&self.active_format);
+
+        for (p_idx, para) in self.paragraphs.iter().enumerate() {
+            let p_char_len = para.char_len();
+            let indent_px = if para.bulleted {
+                24
+            } else {
+                ((para.left_indent_twips.max(0) * 96) / TWIPS_PER_INCH).min((editor.w / 3).max(0))
+            };
+
+            let mut max_ascent = font_baseline_offset(default_style);
+            let mut max_descent = (effective_glyph_height(default_style) - max_ascent).max(2);
+            let mut total_w = 0i32;
+
+            let mut measured_runs: Vec<(usize, usize, i32, i32, i32, TextStyle, bool, u32, String)> =
+                Vec::with_capacity(para.runs.len());
+            let mut run_flat = flat_cursor;
+            for run in &para.runs {
+                let rlen = run.text.chars().count();
+                let style = char_format_to_text_style(&run.format());
+                let gh = effective_glyph_height(style);
+                let asc = font_baseline_offset(style);
+                let desc = (gh - asc).max(2);
+                let rw = measure_text_px(&run.text, style);
+                if asc > max_ascent {
+                    max_ascent = asc;
+                }
+                if desc > max_descent {
+                    max_descent = desc;
+                }
+                total_w += rw;
+                measured_runs.push((
+                    run_flat,
+                    run_flat + rlen,
+                    rw,
+                    gh,
+                    asc,
+                    style,
+                    run.underline,
+                    run.color,
+                    run.text.clone(),
+                ));
+                run_flat += rlen;
+            }
+
+            let line_h = (max_ascent + max_descent + 4).max(16);
+            let baseline_y = cur_y + 2 + max_ascent;
+            let content_left = editor.x + pad_x + indent_px;
+            let content_w = (editor.w - pad_x * 2 - indent_px).max(0);
+            let text_x = match para.alignment {
+                ParagraphAlignment::Left => content_left,
+                ParagraphAlignment::Center => content_left + ((content_w - total_w) / 2).max(0),
+                ParagraphAlignment::Right => content_left + (content_w - total_w).max(0),
+            };
+
+            let mut rx = text_x;
+            let mut run_layouts = Vec::with_capacity(measured_runs.len());
+            for (c_start, c_end, rw, gh, asc, style, underline, color, text) in measured_runs {
+                let ry = (baseline_y - asc).max(cur_y);
+                let ul_y = (baseline_y + 1).min(cur_y + line_h - 1);
+                run_layouts.push(WordPadRunLayout {
+                    para_index: p_idx,
+                    char_start: c_start,
+                    char_end: c_end,
+                    x: rx,
+                    y: ry,
+                    w: rw,
+                    h: gh,
+                    baseline_y,
+                    underline_y: ul_y,
+                    style,
+                    underline,
+                    color,
+                    text,
+                });
+                rx += rw;
+            }
+
+            let bullet_pos = if para.bulleted {
+                let bx = (text_x - 12).max(editor.x + 6);
+                let by = baseline_y - (max_ascent / 2).max(3);
+                Some((bx, by))
+            } else {
+                None
+            };
+
+            lines.push(WordPadLineLayout {
+                para_index: p_idx,
+                char_start: flat_cursor,
+                char_end: flat_cursor + p_char_len,
+                rect: UiRect::new(editor.x, cur_y, editor.w, line_h),
+                text_x,
+                text_w: total_w,
+                baseline_y,
+                ascent: max_ascent,
+                descent: max_descent,
+                bullet_pos,
+                runs: run_layouts,
+            });
+
+            cur_y += line_h;
+            flat_cursor += p_char_len + 1;
+        }
+
+        lines
+    }
+
+    /// Compute exact pixel rectangle and baseline metrics for the active editing caret.
+    pub fn caret_metrics(&self, width: i32, height: i32) -> WordPadCaretMetrics {
+        let max_off = self.total_char_len();
+        let caret_off = self.selection.end.min(max_off);
+        let (p_idx, col) = self.locate_offset(caret_off);
+        let lines = self.layout_document_lines(width, height);
+        let active_style = char_format_to_text_style(&self.active_format);
+        let default_gh = effective_glyph_height(active_style);
+        let default_asc = font_baseline_offset(active_style);
+
+        let Some(line) = lines.get(p_idx) else {
+            let layout = self.compute_layout(width, height);
+            let x = layout.editor.x + 12;
+            let y = layout.editor.y + 8;
+            return WordPadCaretMetrics {
+                rect: UiRect::new(x, y, 2, default_gh.max(12)),
+                baseline_y: y + default_asc,
+                para_index: 0,
+                column: 0,
+                char_offset: 0,
+            };
+        };
+
+        let mut caret_x = line.text_x;
+        let mut caret_style = active_style;
+        let mut remaining = col;
+
+        for run in &line.runs {
+            let rlen = run.char_end.saturating_sub(run.char_start);
+            if remaining == 0 {
+                caret_x = run.x;
+                break;
+            }
+            if remaining <= rlen {
+                let prefix: String = run.text.chars().take(remaining).collect();
+                caret_x = run.x + measure_text_px(&prefix, run.style);
+                caret_style = run.style;
+                remaining = 0;
+                break;
+            }
+            caret_x = run.x + run.w;
+            caret_style = run.style;
+            remaining -= rlen;
+        }
+
+        let _ = remaining;
+        let caret_h = effective_glyph_height(caret_style).max(12).min(line.rect.h);
+        let caret_asc = font_baseline_offset(caret_style);
+        let caret_y = (line.baseline_y - caret_asc)
+            .clamp(line.rect.y, (line.rect.bottom() - caret_h).max(line.rect.y));
+
+        WordPadCaretMetrics {
+            rect: UiRect::new(caret_x, caret_y, 2, caret_h),
+            baseline_y: line.baseline_y,
+            para_index: p_idx,
+            column: col,
+            char_offset: caret_off,
+        }
+    }
+
+    /// Map a client pixel coordinate `(px, py)` inside the editor to the nearest flat char offset.
+    pub fn char_offset_from_point(&self, width: i32, height: i32, px: i32, py: i32) -> usize {
+        let lines = self.layout_document_lines(width, height);
+        if lines.is_empty() {
+            return 0;
+        }
+        let line = if py < lines[0].rect.y {
+            &lines[0]
+        } else if let Some(found) = lines.iter().find(|l| py >= l.rect.y && py < l.rect.bottom()) {
+            found
+        } else {
+            lines.last().unwrap()
+        };
+
+        if px <= line.text_x || line.runs.is_empty() {
+            return line.char_start;
+        }
+        if px >= line.text_x + line.text_w {
+            return line.char_end;
+        }
+
+        for run in &line.runs {
+            if px <= run.x {
+                return run.char_start;
+            }
+            if px < run.x + run.w {
+                let mut prefix = String::new();
+                let mut prev_x = run.x;
+                for (i, ch) in run.text.chars().enumerate() {
+                    prefix.push(ch);
+                    let next_x = run.x + measure_text_px(&prefix, run.style);
+                    let mid_x = prev_x + (next_x - prev_x) / 2;
+                    if px < mid_x {
+                        return run.char_start + i;
+                    }
+                    prev_x = next_x;
+                }
+                return run.char_end;
+            }
+        }
+        line.char_end
+    }
+
+    /// Hit-test a client coordinate `(px, py)` against menus, ribbon, toolbars, ruler, editor, and status bar.
+    pub fn hit_test(&self, width: i32, height: i32, px: i32, py: i32) -> WordPadHitTarget {
+        for tab in self.ribbon_tab_layouts(width, height) {
+            if tab.rect.contains(px, py) {
+                return WordPadHitTarget::RibbonTab(tab.tab);
+            }
+        }
+        for item in self.menu_bar_item_layouts(width, height) {
+            if item.rect.contains(px, py) {
+                return WordPadHitTarget::MenuItem(item.index);
+            }
+        }
+        for btn in self.standard_toolbar_layouts(width, height) {
+            if btn.rect.contains(px, py) {
+                return WordPadHitTarget::StandardButton(btn.action, btn.command_id);
+            }
+        }
+        for ctrl in self.format_toolbar_layouts(width, height) {
+            if ctrl.rect.contains(px, py) {
+                return WordPadHitTarget::FormatControl(ctrl.control);
+            }
+        }
+        let layout = self.compute_layout(width, height);
+        if let Some(ruler_r) = layout.ruler {
+            if ruler_r.contains(px, py) {
+                let track_x = ruler_r.x + 12;
+                let track_w = (ruler_r.w - 24).clamp(120, 576);
+                let max_twips = (self.ruler.width_inches as i32) * TWIPS_PER_INCH;
+                let rel = (px - track_x).clamp(0, track_w);
+                let twips = if track_w > 0 {
+                    (rel * max_twips) / track_w
+                } else {
+                    0
+                };
+                return WordPadHitTarget::Ruler(twips);
+            }
+        }
+        if layout.editor.contains(px, py) {
+            let offset = self.char_offset_from_point(width, height, px, py);
+            return WordPadHitTarget::Editor(offset);
+        }
+        if let Some(sb) = layout.status_bar {
+            if sb.contains(px, py) {
+                return WordPadHitTarget::StatusBar;
+            }
+        }
+        WordPadHitTarget::None
+    }
+
+    /// Handle a primary mouse button press at `(px, py)` and apply the corresponding action.
+    pub fn handle_mouse_down(
+        &mut self,
+        width: i32,
+        height: i32,
+        px: i32,
+        py: i32,
+        shift: bool,
+    ) -> WordPadHitTarget {
+        let hit = self.hit_test(width, height, px, py);
+        match hit {
+            WordPadHitTarget::RibbonTab(tab) => {
+                self.active_ribbon_tab = tab;
+            }
+            WordPadHitTarget::StandardButton(_, cmd_id) => {
+                let _ = self.execute_command(cmd_id);
+            }
+            WordPadHitTarget::FormatControl(control) => {
+                let _ = self.activate_format_control(control);
+            }
+            WordPadHitTarget::Ruler(twips) => {
+                let snapped = ((twips + 90) / 180) * 180;
+                self.ruler.add_tab_stop(snapped);
+            }
+            WordPadHitTarget::Editor(offset) => {
+                if shift {
+                    let anchor = self.selection.start;
+                    self.selection = SelectionRange {
+                        start: anchor,
+                        end: offset,
+                    };
+                    self.sync_active_format_from_caret();
+                } else {
+                    self.select(offset, offset);
+                }
+            }
+            WordPadHitTarget::MenuItem(_) | WordPadHitTarget::StatusBar | WordPadHitTarget::None => {}
+        }
+        hit
+    }
+
+    /// Move the caret with arrow/Home/End keys, optionally extending the selection (`shift`).
+    pub fn move_caret(&mut self, vk: u16, extend_selection: bool) -> bool {
+        const VK_END: u16 = 0x23;
+        const VK_HOME: u16 = 0x24;
+        const VK_LEFT: u16 = 0x25;
+        const VK_UP: u16 = 0x26;
+        const VK_RIGHT: u16 = 0x27;
+        const VK_DOWN: u16 = 0x28;
+
+        let max_off = self.total_char_len();
+        let cur = self.selection.end.min(max_off);
+        let (p_idx, col) = self.locate_offset(cur);
+
+        let next = match vk {
+            VK_LEFT => cur.saturating_sub(1),
+            VK_RIGHT => (cur + 1).min(max_off),
+            VK_HOME => self.flat_offset_of(p_idx, 0),
+            VK_END => {
+                let len = self.paragraphs.get(p_idx).map_or(0, Paragraph::char_len);
+                self.flat_offset_of(p_idx, len)
+            }
+            VK_UP => {
+                if p_idx > 0 {
+                    self.flat_offset_of(p_idx - 1, col)
+                } else {
+                    0
+                }
+            }
+            VK_DOWN => {
+                if p_idx + 1 < self.paragraphs.len() {
+                    self.flat_offset_of(p_idx + 1, col)
+                } else {
+                    max_off
+                }
+            }
+            _ => return false,
+        };
+
+        if extend_selection {
+            self.selection.end = next;
+        } else {
+            self.selection = SelectionRange::collapsed(next);
+        }
+        self.sync_active_format_from_caret();
+        true
+    }
+
+    /// Handle a key-down event (accelerators, Backspace, Enter, and caret navigation).
+    pub fn handle_key_down(&mut self, vk: u16, ctrl: bool, shift: bool, alt: bool) -> bool {
+        const VK_BACK: u16 = 0x08;
+        const VK_RETURN: u16 = 0x0D;
+
+        if let Some(cmd) = translate_wordpad_accelerator(vk, ctrl, shift, alt) {
+            return self.execute_command(cmd);
+        }
+        if !ctrl && !alt {
+            match vk {
+                VK_BACK => {
+                    self.backspace();
+                    return true;
+                }
+                VK_RETURN => {
+                    self.insert_text("\n");
+                    return true;
+                }
+                0x23..=0x28 => return self.move_caret(vk, shift),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Render the full WordPad window into a straight-alpha RGBA32 framebuffer.
+    pub fn render_rgba32(&self, buf: &mut [u8], width: usize, height: usize) {
+        if width == 0 || height == 0 || buf.len() < width * height * 4 {
+            return;
+        }
+        let w = width as i32;
+        let h = height as i32;
+        let layout = self.compute_layout(w, h);
+
+        fill_rect_rgba32(buf, width, UiRect::new(0, 0, w, h), [0xFF, 0xFF, 0xFF, 0xFF]);
+
+        let ui_style = TextStyle::regular(11.0);
+
+        match self.chrome_mode {
+            WordPadChromeMode::ClassicMenuBar => {
+                fill_rect_rgba32(buf, width, layout.menu_or_ribbon, [0xEC, 0xE9, 0xD8, 0xFF]);
+                fill_rect_rgba32(
+                    buf,
+                    width,
+                    UiRect::new(0, layout.menu_or_ribbon.bottom() - 1, w, 1),
+                    [0xC0, 0xBC, 0xAE, 0xFF],
+                );
+                for item in self.menu_bar_item_layouts(w, h) {
+                    draw_text_rgba32(
+                        buf,
+                        width,
+                        item.text_x,
+                        item.text_y,
+                        &item.label,
+                        [0x10, 0x10, 0x10, 0xFF],
+                        ui_style,
+                        item.rect.right() - 2,
+                    );
+                }
+            }
+            WordPadChromeMode::Ribbon => {
+                let r = layout.menu_or_ribbon;
+                fill_rect_rgba32(buf, width, UiRect::new(r.x, r.y, r.w, 24), [0xE8, 0xEE, 0xF6, 0xFF]);
+                fill_rect_rgba32(
+                    buf,
+                    width,
+                    UiRect::new(r.x, r.y + 24, r.w, (r.h - 24).max(0)),
+                    [0xF5, 0xF8, 0xFC, 0xFF],
+                );
+                fill_rect_rgba32(
+                    buf,
+                    width,
+                    UiRect::new(r.x, r.bottom() - 1, r.w, 1),
+                    [0xC4, 0xCE, 0xDC, 0xFF],
+                );
+                for tab in self.ribbon_tab_layouts(w, h) {
+                    let is_file = tab.tab == WordPadRibbonTab::File;
+                    let (bg, fg) = if is_file {
+                        ([0x19, 0x67, 0xB8, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF])
+                    } else if tab.active {
+                        ([0xF5, 0xF8, 0xFC, 0xFF], [0x14, 0x24, 0x3C, 0xFF])
+                    } else {
+                        ([0xE8, 0xEE, 0xF6, 0xFF], [0x28, 0x34, 0x48, 0xFF])
+                    };
+                    fill_rect_rgba32(buf, width, tab.rect, bg);
+                    if tab.active && !is_file {
+                        stroke_rect_rgba32(buf, width, tab.rect, [0xB8, 0xC6, 0xD8, 0xFF]);
+                    }
+                    draw_text_rgba32(
+                        buf,
+                        width,
+                        tab.text_x,
+                        tab.text_y,
+                        tab.label,
+                        fg,
+                        ui_style,
+                        tab.rect.right() - 2,
+                    );
+                }
+            }
+        }
+
+        if let Some(std_tb) = layout.standard_toolbar {
+            fill_rect_rgba32(buf, width, std_tb, [0xEC, 0xE9, 0xD8, 0xFF]);
+            fill_rect_rgba32(
+                buf,
+                width,
+                UiRect::new(std_tb.x, std_tb.bottom() - 1, std_tb.w, 1),
+                [0xC4, 0xC0, 0xB4, 0xFF],
+            );
+            for btn in self.standard_toolbar_layouts(w, h) {
+                fill_rect_rgba32(buf, width, btn.rect, [0xF8, 0xF8, 0xF4, 0xFF]);
+                stroke_rect_rgba32(buf, width, btn.rect, [0xAC, 0xA8, 0x99, 0xFF]);
+                draw_text_rgba32(
+                    buf,
+                    width,
+                    btn.text_x,
+                    btn.text_y,
+                    btn.label,
+                    [0x18, 0x18, 0x18, 0xFF],
+                    ui_style,
+                    btn.rect.right() - 2,
+                );
+            }
+        }
+
+        if let Some(fmt_tb) = layout.format_toolbar {
+            fill_rect_rgba32(buf, width, fmt_tb, [0xEC, 0xE9, 0xD8, 0xFF]);
+            fill_rect_rgba32(
+                buf,
+                width,
+                UiRect::new(fmt_tb.x, fmt_tb.bottom() - 1, fmt_tb.w, 1),
+                [0xC4, 0xC0, 0xB4, 0xFF],
+            );
+        }
+
+        for ctrl in self.format_toolbar_layouts(w, h) {
+            let bg = if ctrl.pressed {
+                [0xB8, 0xD4, 0xF4, 0xFF]
+            } else if matches!(
+                ctrl.control,
+                FormatToolbarControl::FontFamilyCombo | FormatToolbarControl::FontSizeCombo
+            ) {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            } else {
+                [0xF8, 0xFA, 0xFC, 0xFF]
+            };
+            fill_rect_rgba32(buf, width, ctrl.rect, bg);
+            stroke_rect_rgba32(buf, width, ctrl.rect, [0x9C, 0xA8, 0xBC, 0xFF]);
+            let style = match ctrl.control {
+                FormatToolbarControl::Bold | FormatToolbarControl::TextColor | FormatToolbarControl::Bullets => {
+                    TextStyle::bold(11.0)
+                }
+                FormatToolbarControl::Italic => TextStyle::new(11.0, false, true, false),
+                _ => ui_style,
+            };
+            draw_text_rgba32(
+                buf,
+                width,
+                ctrl.text_x,
+                ctrl.text_y,
+                &ctrl.label,
+                [0x14, 0x20, 0x30, 0xFF],
+                style,
+                ctrl.rect.right() - 3,
+            );
+            if ctrl.control == FormatToolbarControl::TextColor {
+                let c = self.active_format.color;
+                let swatch = [
+                    ((c >> 16) & 0xFF) as u8,
+                    ((c >> 8) & 0xFF) as u8,
+                    (c & 0xFF) as u8,
+                    0xFF,
+                ];
+                fill_rect_rgba32(
+                    buf,
+                    width,
+                    UiRect::new(ctrl.rect.x + 4, ctrl.rect.bottom() - 4, (ctrl.rect.w - 8).max(2), 2),
+                    swatch,
+                );
+            }
+        }
+
+        if let Some(rr) = layout.ruler {
+            fill_rect_rgba32(buf, width, rr, [0xE8, 0xE6, 0xDF, 0xFF]);
+            let track_w = (rr.w - 24).clamp(120, 576);
+            let track = UiRect::new(rr.x + 12, rr.y + 4, track_w, (rr.h - 8).max(12));
+            fill_rect_rgba32(buf, width, track, [0xFF, 0xFF, 0xFF, 0xFF]);
+            stroke_rect_rgba32(buf, width, track, [0xA8, 0xA8, 0xA0, 0xFF]);
+            let ticks = self.ruler.ticks();
+            let total = ticks.len().saturating_sub(1).max(1) as i32;
+            let num_style = TextStyle::regular(9.0);
+            let num_y = centered_text_y(track.y, track.h, num_style);
+            for (ti, tick) in ticks.iter().enumerate() {
+                let tx = track.x + (ti as i32) * (track.w - 1) / total;
+                match tick.kind {
+                    RulerTickKind::InchNumber(n) => {
+                        let s = n.to_string();
+                        let sw = measure_text_px(&s, num_style);
+                        let nx = (tx - sw / 2).clamp(track.x + 1, (track.right() - sw - 1).max(track.x + 1));
+                        draw_text_rgba32(buf, width, nx, num_y, &s, [0x28, 0x28, 0x28, 0xFF], num_style, track.right());
+                    }
+                    RulerTickKind::HalfInch => {
+                        fill_rect_rgba32(buf, width, UiRect::new(tx, track.y + 3, 1, 7), [0x50, 0x50, 0x50, 0xFF]);
+                    }
+                    RulerTickKind::QuarterInch => {
+                        fill_rect_rgba32(buf, width, UiRect::new(tx, track.y + 5, 1, 5), [0x70, 0x70, 0x70, 0xFF]);
+                    }
+                    RulerTickKind::EighthInch => {
+                        fill_rect_rgba32(buf, width, UiRect::new(tx, track.y + 7, 1, 3), [0x90, 0x90, 0x90, 0xFF]);
+                    }
+                }
+            }
+            fill_rect_rgba32(buf, width, UiRect::new(rr.x, rr.bottom() - 1, rr.w, 1), [0xC0, 0xC0, 0xB8, 0xFF]);
+        }
+
+        // Document viewport with exact shared baselines, selection highlight, and aligned caret.
+        let editor = layout.editor;
+        fill_rect_rgba32(buf, width, editor, [0xFF, 0xFF, 0xFF, 0xFF]);
+        let sel = self.selection.normalized();
+        let lines = self.layout_document_lines(w, h);
+        for line in &lines {
+            if line.rect.y >= editor.bottom() {
+                break;
+            }
+            if let Some((bx, by)) = line.bullet_pos {
+                fill_rect_rgba32(buf, width, UiRect::new(bx, by - 2, 4, 4), [0x20, 0x20, 0x20, 0xFF]);
+            }
+            for run in &line.runs {
+                let overlap_start = sel.start.max(run.char_start);
+                let overlap_end = sel.end.min(run.char_end);
+                let is_selected = overlap_start < overlap_end;
+                let mut fg = [
+                    ((run.color >> 16) & 0xFF) as u8,
+                    ((run.color >> 8) & 0xFF) as u8,
+                    (run.color & 0xFF) as u8,
+                    0xFF,
+                ];
+                if is_selected {
+                    let pre: String = run.text.chars().take(overlap_start - run.char_start).collect();
+                    let mid: String = run
+                        .text
+                        .chars()
+                        .skip(overlap_start - run.char_start)
+                        .take(overlap_end - overlap_start)
+                        .collect();
+                    let sx = run.x + measure_text_px(&pre, run.style);
+                    let sw = measure_text_px(&mid, run.style).max(2);
+                    fill_rect_rgba32(
+                        buf,
+                        width,
+                        UiRect::new(sx, line.rect.y, sw, line.rect.h),
+                        [0x31, 0x6A, 0xC5, 0xFF],
+                    );
+                    if overlap_start == run.char_start && overlap_end == run.char_end {
+                        fg = [0xFF, 0xFF, 0xFF, 0xFF];
+                    }
+                }
+                draw_text_rgba32(
+                    buf,
+                    width,
+                    run.x,
+                    run.y,
+                    &run.text,
+                    fg,
+                    run.style,
+                    editor.right() - 4,
+                );
+                if run.underline && run.w > 0 {
+                    fill_rect_rgba32(
+                        buf,
+                        width,
+                        UiRect::new(run.x, run.underline_y, run.w.min((editor.right() - 4 - run.x).max(0)), 1),
+                        fg,
+                    );
+                }
+            }
+        }
+
+        // Draw active caret aligned to the exact line baseline and glyph advance.
+        let caret = self.caret_metrics(w, h);
+        if caret.rect.y < editor.bottom() {
+            fill_rect_rgba32(buf, width, caret.rect, [0x00, 0x00, 0x00, 0xFF]);
+        }
+
+        if let Some(sb) = layout.status_bar {
+            fill_rect_rgba32(buf, width, sb, [0xEC, 0xE9, 0xD8, 0xFF]);
+            fill_rect_rgba32(buf, width, UiRect::new(sb.x, sb.y, sb.w, 1), [0xC0, 0xBC, 0xAE, 0xFF]);
+            let sy = centered_text_y(sb.y, sb.h, ui_style);
+            draw_text_rgba32(
+                buf,
+                width,
+                sb.x + 8,
+                sy,
+                &self.status_text,
+                [0x20, 0x20, 0x20, 0xFF],
+                ui_style,
+                sb.right() - 6,
+            );
+        }
+    }
+}
+
+/// Computed layout for a classic WordPad menu bar item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordPadMenuItemLayout {
+    pub index: usize,
+    pub label: String,
+    pub rect: UiRect,
+    pub text_x: i32,
+    pub text_y: i32,
+}
+
+/// Computed layout for a WordPad Ribbon tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WordPadRibbonTabLayout {
+    pub tab: WordPadRibbonTab,
+    pub label: &'static str,
+    pub rect: UiRect,
+    pub text_x: i32,
+    pub text_y: i32,
+    pub active: bool,
+}
+
+/// Computed layout for a WordPad Standard Toolbar button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WordPadToolbarButtonLayout {
+    pub action: StandardToolbarAction,
+    pub command_id: u16,
+    pub label: &'static str,
+    pub rect: UiRect,
+    pub text_x: i32,
+    pub text_y: i32,
+}
+
+/// Computed layout for a WordPad Formatting Toolbar control.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordPadFormatControlLayout {
+    pub control: FormatToolbarControl,
+    pub rect: UiRect,
+    pub label: String,
+    pub text_x: i32,
+    pub text_y: i32,
+    pub pressed: bool,
+}
+
+/// Computed layout for a single styled run with shared baseline alignment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WordPadRunLayout {
+    pub para_index: usize,
+    pub char_start: usize,
+    pub char_end: usize,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub baseline_y: i32,
+    pub underline_y: i32,
+    pub style: TextStyle,
+    pub underline: bool,
+    pub color: u32,
+    pub text: String,
+}
+
+/// Computed layout for a single WordPad paragraph line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WordPadLineLayout {
+    pub para_index: usize,
+    pub char_start: usize,
+    pub char_end: usize,
+    pub rect: UiRect,
+    pub text_x: i32,
+    pub text_w: i32,
+    pub baseline_y: i32,
+    pub ascent: i32,
+    pub descent: i32,
+    pub bullet_pos: Option<(i32, i32)>,
+    pub runs: Vec<WordPadRunLayout>,
+}
+
+/// Exact pixel metrics of the active WordPad caret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WordPadCaretMetrics {
+    pub rect: UiRect,
+    pub baseline_y: i32,
+    pub para_index: usize,
+    pub column: usize,
+    pub char_offset: usize,
+}
+
+/// Hit-test target returned by `WordPadState::hit_test` and `handle_mouse_down`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordPadHitTarget {
+    MenuItem(usize),
+    RibbonTab(WordPadRibbonTab),
+    StandardButton(StandardToolbarAction, u16),
+    FormatControl(FormatToolbarControl),
+    Ruler(i32),
+    Editor(usize),
+    StatusBar,
+    None,
+}
+
+pub(crate) fn fill_rect_rgba32(buf: &mut [u8], stride_px: usize, rect: UiRect, rgba: [u8; 4]) {
+    if stride_px == 0 || rect.w <= 0 || rect.h <= 0 || rgba[3] == 0 {
+        return;
+    }
+    let fb_h = (buf.len() / (stride_px * 4)) as i32;
+    let x0 = rect.x.max(0);
+    let y0 = rect.y.max(0);
+    let x1 = rect.right().min(stride_px as i32);
+    let y1 = rect.bottom().min(fb_h);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    for y in y0..y1 {
+        let row = (y as usize) * stride_px;
+        for x in x0..x1 {
+            let idx = (row + x as usize) * 4;
+            if idx + 3 < buf.len() {
+                buf[idx..idx + 4].copy_from_slice(&rgba);
+            }
+        }
+    }
+}
+
+pub(crate) fn stroke_rect_rgba32(buf: &mut [u8], stride_px: usize, rect: UiRect, rgba: [u8; 4]) {
+    if rect.w <= 0 || rect.h <= 0 {
+        return;
+    }
+    fill_rect_rgba32(buf, stride_px, UiRect::new(rect.x, rect.y, rect.w, 1), rgba);
+    fill_rect_rgba32(buf, stride_px, UiRect::new(rect.x, rect.bottom() - 1, rect.w, 1), rgba);
+    fill_rect_rgba32(buf, stride_px, UiRect::new(rect.x, rect.y, 1, rect.h), rgba);
+    fill_rect_rgba32(buf, stride_px, UiRect::new(rect.right() - 1, rect.y, 1, rect.h), rgba);
 }
 
 fn split_paragraph_runs(runs: &[StyledRun], char_offset: usize) -> (Vec<StyledRun>, Vec<StyledRun>) {

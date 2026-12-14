@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! RGBA32 software renderer and WCAG contrast verifier for modern (Win10/Win11)
-//! and legacy (Classic/XP/Win7) context menus.
+//! RGBA32 software renderer and WCAG contrast verifier for modern
+//! (Win8.1/Win10/Win11) and legacy (Classic/XP/Win7) context menus.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -215,6 +215,45 @@ impl<'a> Canvas<'a> {
             radii,
             to_sdf_rgba(color),
         );
+    }
+
+    /// Vertical gradient rounded rectangle fill (used by Win 7 Aero glossy hover pills).
+    fn fill_vertical_gradient_rounded_rect(
+        &mut self,
+        rect: Rect,
+        radius: i32,
+        top: Rgba,
+        bottom: Rgba,
+    ) {
+        if rect.w <= 0 || rect.h <= 0 || self.width <= 0 || self.height <= 0 {
+            return;
+        }
+        let x0 = rect.x.max(0);
+        let y0 = rect.y.max(0);
+        let x1 = rect.right().min(self.width);
+        let y1 = rect.bottom().min(self.height);
+        let h_denom = (rect.h - 1).max(1) as f32;
+        let r = radius.max(0) as f32;
+
+        for py in y0..y1 {
+            let t = ((py - rect.y) as f32 / h_denom).clamp(0.0, 1.0);
+            let cr = (top.r as f32 + (bottom.r as f32 - top.r as f32) * t + 0.5) as u8;
+            let cg = (top.g as f32 + (bottom.g as f32 - top.g as f32) * t + 0.5) as u8;
+            let cb = (top.b as f32 + (bottom.b as f32 - top.b as f32) * t + 0.5) as u8;
+            let ca = (top.a as f32 + (bottom.a as f32 - top.a as f32) * t + 0.5) as u8;
+            let ly = (py - rect.y) as f32 + 0.5;
+            for px in x0..x1 {
+                let lx = (px - rect.x) as f32 + 0.5;
+                let dist = sd_rounded_box(lx, ly, 0.0, 0.0, rect.w as f32, rect.h as f32, r);
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let a = ((ca as f32) * cov + 0.5) as u8;
+                    if a > 0 {
+                        self.blend_pixel(px, py, Rgba::new(cr, cg, cb, a));
+                    }
+                }
+            }
+        }
     }
 
     /// Single-pass anti-aliased 1px rounded rectangle border stroke via the shared DWM SDF primitive.
@@ -512,6 +551,9 @@ fn render_level(
                 theme.inner_border,
             );
         }
+        MenuEra::Win81Metro => {
+            canvas.stroke_rect(rect, theme.border);
+        }
         _ => {
             canvas.stroke_rounded_rect(rect, metrics.corner_radius, theme.border);
         }
@@ -603,11 +645,23 @@ fn render_level(
         );
 
         if is_active {
-            canvas.fill_rounded_rect(pill, metrics.row_pill_radius, theme.hover_fill);
+            if theme.era == MenuEra::Win7 {
+                // Glossy Aero blue hover pill (#EDF5FC -> #D8ECFA) with crisp #A8D8EB border.
+                canvas.fill_vertical_gradient_rounded_rect(
+                    pill,
+                    metrics.row_pill_radius,
+                    Rgba::from_hex(0xEDF5FC),
+                    Rgba::from_hex(0xD8ECFA),
+                );
+            } else {
+                canvas.fill_rounded_rect(pill, metrics.row_pill_radius, theme.hover_fill);
+            }
             if theme.hover_border.a > 0 {
                 canvas.stroke_rounded_rect(pill, metrics.row_pill_radius, theme.hover_border);
             }
-            if level.keyboard_focus && (theme.era.is_win10() || theme.era.is_win11()) {
+            if level.keyboard_focus
+                && (theme.era.is_win81() || theme.era.is_win10() || theme.era.is_win11())
+            {
                 canvas.stroke_rounded_rect(pill, metrics.row_pill_radius, theme.focus_ring);
             }
         }
@@ -1084,5 +1138,117 @@ mod tests {
             opaque,
             partial
         );
+    }
+
+    #[test]
+    fn all_six_eras_render_distinct_visuals_and_exact_corner_radii() {
+        let eras = [
+            MenuEra::Classic,
+            MenuEra::Xp,
+            MenuEra::Win7,
+            MenuEra::Win81Metro,
+            MenuEra::Win10Light,
+            MenuEra::Win11Light,
+        ];
+        let bg = Rgba::rgb(0x28, 0x58, 0x88);
+        let mut rendered: Vec<(MenuEra, Vec<u8>, Rect)> = Vec::new();
+
+        for era in eras {
+            let model = ContextMenuModel::for_shell_item(era, ContextTarget::File);
+            let mut state = ContextMenuState::new(era, model);
+            state.open_at(32, 32, 480, 480);
+            state.on_key_down(MenuKey::Down);
+            let r = state.levels[0].rect;
+            let buf = render_context_menu_to_vec(&state, 480, 480, bg);
+
+            // Verify non-empty rendering over background.
+            let changed = buf
+                .chunks_exact(4)
+                .filter(|px| px[0] != bg.r || px[1] != bg.g || px[2] != bg.b)
+                .count();
+            assert!(
+                changed > 5000,
+                "expected non-empty visual for {:?}, got {} changed pixels",
+                era,
+                changed
+            );
+
+            // Verify sharp 0px corners on Classic and Win 8.1 Metro vs 8px rounded corners on Win 11.
+            let top_left = pixel_rgb(&buf, 480, r.x, r.y);
+            match era {
+                MenuEra::Classic => {
+                    assert_eq!(MenuMetrics::for_era(era).corner_radius, 0);
+                    assert_eq!(
+                        top_left,
+                        [0xDF, 0xDF, 0xDF],
+                        "Classic top-left corner must be sharp 0px raised bevel"
+                    );
+                    // Hovered first row uses solid #000080 navy bar.
+                    let first_row = state.levels[0].layout.rows[0].pill_rect;
+                    let hover_px = pixel_rgb(
+                        &buf,
+                        480,
+                        r.x + first_row.x + first_row.w - 4,
+                        r.y + first_row.y + first_row.h / 2,
+                    );
+                    assert_eq!(
+                        hover_px,
+                        [0x00, 0x00, 0x80],
+                        "Classic hover bar must be solid #000080 navy"
+                    );
+                }
+                MenuEra::Win81Metro => {
+                    assert_eq!(MenuMetrics::for_era(era).corner_radius, 0);
+                    assert_eq!(MenuMetrics::for_era(era).row_height, 32);
+                    assert_eq!(
+                        top_left,
+                        [0xCC, 0xCC, 0xCC],
+                        "Win 8.1 Metro top-left corner must be sharp 0px #CCCCCC border"
+                    );
+                }
+                MenuEra::Win7 => {
+                    assert_eq!(MenuMetrics::for_era(era).corner_radius, 0);
+                    assert_eq!(
+                        top_left,
+                        [0x97, 0x97, 0x97],
+                        "Win 7 Aero top-left corner must be sharp 1px #979797 border"
+                    );
+                    // Glossy vertical gradient on hovered pill: top pixel lighter than bottom pixel.
+                    let first_row = state.levels[0].layout.rows[0].pill_rect;
+                    let sample_x = r.x + first_row.x + first_row.w - 6;
+                    let top_pill = pixel_rgb(&buf, 480, sample_x, r.y + first_row.y + 2);
+                    let bot_pill =
+                        pixel_rgb(&buf, 480, sample_x, r.y + first_row.y + first_row.h - 3);
+                    assert!(
+                        top_pill[0] > bot_pill[0],
+                        "Win 7 Aero hover pill must have glossy top-to-bottom gradient: top={:?} bot={:?}",
+                        top_pill,
+                        bot_pill
+                    );
+                }
+                MenuEra::Win11Light => {
+                    assert_eq!(MenuMetrics::for_era(era).corner_radius, 8);
+                    assert!(
+                        top_left[0] < 0xA0,
+                        "Win 11 top-left corner must be outside the 8px SDF rounded arc, got {:?}",
+                        top_left
+                    );
+                }
+                _ => {}
+            }
+
+            rendered.push((era, buf, r));
+        }
+
+        // Every pair of eras must produce distinct RGBA32 visuals.
+        for i in 0..rendered.len() {
+            for j in (i + 1)..rendered.len() {
+                assert_ne!(
+                    rendered[i].1, rendered[j].1,
+                    "expected distinct RGBA32 buffers for {:?} vs {:?}",
+                    rendered[i].0, rendered[j].0
+                );
+            }
+        }
     }
 }

@@ -8,22 +8,30 @@ pub mod regedit;
 pub mod wordpad;
 
 pub use regedit::{
-    translate_regedit_accelerator, DwordBase, InlineRenameTarget, ListValueRow, RegEditFocusPane,
-    RegEditLayout, RegEditMenuItem, RegEditMenuPopup, RegEditState, RegFavorite, RegFindMatch,
-    RegFindQuery, RegValueData, RegValueKind, RegistryKeyNode, TreeVisibleRow, ValueEditorModal,
-    COMPUTER_ROOT, DEFAULT_VALUE_DISPLAY, ID_ABOUT, ID_ADDTOFAVORITES, ID_CONNECT, ID_COPYKEYNAME,
-    ID_DELETE, ID_DISCONNECT, ID_DISPLAYBINARY, ID_EXIT, ID_EXPORTREGFILE, ID_FIND, ID_FINDNEXT,
+    translate_regedit_accelerator, DwordBase, InlineRenameTarget, ListValueRow,
+    RegEditColumnHeaderLayout, RegEditFocusPane, RegEditHitTarget, RegEditLayout,
+    RegEditListCellLayout, RegEditListRowLayout, RegEditMenuItem, RegEditMenuItemLayout,
+    RegEditMenuPopup, RegEditState, RegEditTreeRowLayout, RegFavorite, RegFindMatch, RegFindQuery,
+    RegValueData, RegValueKind, RegistryKeyNode, TreeVisibleRow, ValueEditorModal, COMPUTER_ROOT,
+    DEFAULT_VALUE_DISPLAY, ID_ABOUT, ID_ADDTOFAVORITES, ID_CONNECT, ID_COPYKEYNAME, ID_DELETE,
+    ID_DISCONNECT, ID_DISPLAYBINARY, ID_EXIT, ID_EXPORTREGFILE, ID_FIND, ID_FINDNEXT,
     ID_HELPTOPICS, ID_IMPORTREGFILE, ID_LOADHIVE, ID_MODIFY, ID_MODIFYBINARY, ID_NEWBINARYVALUE,
     ID_NEWDWORDVALUE, ID_NEWEXPANDSTRINGVALUE, ID_NEWKEY, ID_NEWMULTISTRINGVALUE,
     ID_NEWSTRINGVALUE, ID_PRINT, ID_REFRESH, ID_REMOVEFAVORITE, ID_RENAME, ID_SPLIT, ID_STATUSBAR,
-    ID_UNLOADHIVE, REGEDIT_HAS_TOOLBAR, REGEDIT_LIST_COLUMNS, REGEDIT_MENUBAR, ROOT_HIVES,
+    ID_UNLOADHIVE, REGEDIT_CELL_PAD_X, REGEDIT_HAS_TOOLBAR, REGEDIT_LIST_COLUMNS,
+    REGEDIT_LIST_ROW_HEIGHT, REGEDIT_MENUBAR, REGEDIT_TREE_INDENT_PX, REGEDIT_TREE_ROW_HEIGHT,
+    ROOT_HIVES,
 };
 pub use wordpad::{
-    format_date_time, translate_wordpad_accelerator, CharFormat, DateTimeFormat,
-    FormatToolbarControl, Paragraph, ParagraphAlignment, RulerState, RulerTick, RulerTickKind,
-    SelectionRange, StandardToolbarAction, StandardToolbarButton, StyledRun, UiRect,
-    WordPadChromeMode, WordPadFindOptions, WordPadLayout, WordPadMenuItem, WordPadMenuPopup,
-    WordPadRibbonTab, WordPadRibbonTabSpec, WordPadState, DEFAULT_FONT_FAMILY, DEFAULT_FONT_PT,
+    aligned_text_x, centered_text_y, char_format_to_text_style, effective_glyph_height,
+    font_baseline_offset, format_date_time, strip_mnemonic_ampersands,
+    translate_wordpad_accelerator, CharFormat, DateTimeFormat, FormatToolbarControl, Paragraph,
+    ParagraphAlignment, RulerState, RulerTick, RulerTickKind, SelectionRange,
+    StandardToolbarAction, StandardToolbarButton, StyledRun, UiRect, WordPadCaretMetrics,
+    WordPadChromeMode, WordPadFindOptions, WordPadFormatControlLayout, WordPadHitTarget,
+    WordPadLayout, WordPadLineLayout, WordPadMenuItem, WordPadMenuItemLayout, WordPadMenuPopup,
+    WordPadRibbonTab, WordPadRibbonTabLayout, WordPadRibbonTabSpec, WordPadRunLayout,
+    WordPadState, WordPadToolbarButtonLayout, DEFAULT_FONT_FAMILY, DEFAULT_FONT_PT,
     DEFAULT_RULER_INCHES, DEFAULT_TEXT_COLOR, FORMAT_TOOLBAR_CONTROLS, ID_APP_ABOUT, ID_APP_EXIT,
     ID_CHAR_BOLD, ID_CHAR_COLOR, ID_CHAR_ITALIC, ID_CHAR_UNDERLINE, ID_EDIT_CLEAR, ID_EDIT_COPY,
     ID_EDIT_CUT, ID_EDIT_FIND, ID_EDIT_PASTE, ID_EDIT_PASTE_SPECIAL, ID_EDIT_REPEAT,
@@ -353,5 +361,249 @@ mod tests {
         assert!(reg.execute_command(ID_DELETE));
         assert!(reg.get_key("HKEY_CURRENT_USER\\Software\\vibeOS").is_none());
         assert_eq!(reg.status_bar_text(), "Computer\\HKEY_CURRENT_USER\\Software");
+    }
+
+    #[test]
+    fn wordpad_interactive_toolbar_bold_italic_underline_font_and_alignment() {
+        let mut wp = WordPadState::new(WordPadChromeMode::ClassicMenuBar);
+        wp.insert_text("Hello WordPad");
+        wp.select(6, 13); // "WordPad"
+
+        let controls = wp.format_toolbar_layouts(800, 600);
+        assert_eq!(controls.len(), 10);
+
+        // Verify every toolbar control's text is vertically centered and inside its rect.
+        for ctrl in &controls {
+            assert!(ctrl.text_x >= ctrl.rect.x);
+            assert!(ctrl.text_x < ctrl.rect.right());
+            assert!(ctrl.text_y >= ctrl.rect.y);
+            assert!(ctrl.text_y < ctrl.rect.bottom());
+        }
+
+        // Click Bold, Italic, Underline, FontFamilyCombo, FontSizeCombo, AlignCenter, AlignRight.
+        let click_ctrl = |wp: &mut WordPadState, kind: FormatToolbarControl| {
+            let layout = wp
+                .format_toolbar_layouts(800, 600)
+                .into_iter()
+                .find(|c| c.control == kind)
+                .expect("control present");
+            let cx = layout.rect.x + layout.rect.w / 2;
+            let cy = layout.rect.y + layout.rect.h / 2;
+            let hit = wp.handle_mouse_down(800, 600, cx, cy, false);
+            assert_eq!(hit, WordPadHitTarget::FormatControl(kind));
+        };
+
+        click_ctrl(&mut wp, FormatToolbarControl::Bold);
+        click_ctrl(&mut wp, FormatToolbarControl::Italic);
+        click_ctrl(&mut wp, FormatToolbarControl::Underline);
+        click_ctrl(&mut wp, FormatToolbarControl::FontFamilyCombo);
+        click_ctrl(&mut wp, FormatToolbarControl::FontSizeCombo);
+        click_ctrl(&mut wp, FormatToolbarControl::AlignCenter);
+
+        let run = &wp.paragraphs[0].runs[1];
+        assert_eq!(run.text, "WordPad");
+        assert!(run.bold && run.italic && run.underline);
+        assert_eq!(run.font_family, "Arial");
+        assert_eq!(run.font_pt, 11);
+        assert_eq!(wp.current_alignment(), ParagraphAlignment::Center);
+
+        // Toolbar pressed states reflect the active selection formatting.
+        let after = wp.format_toolbar_layouts(800, 600);
+        assert!(after.iter().find(|c| c.control == FormatToolbarControl::Bold).unwrap().pressed);
+        assert!(after.iter().find(|c| c.control == FormatToolbarControl::Italic).unwrap().pressed);
+        assert!(after.iter().find(|c| c.control == FormatToolbarControl::Underline).unwrap().pressed);
+        assert!(after.iter().find(|c| c.control == FormatToolbarControl::AlignCenter).unwrap().pressed);
+        assert!(!after.iter().find(|c| c.control == FormatToolbarControl::AlignLeft).unwrap().pressed);
+
+        // Selecting "WordPad" again syncs active_format to the selected run, not the preceding "Hello " run.
+        wp.select(0, 0);
+        assert!(!wp.active_format.bold);
+        wp.select(6, 13);
+        assert!(wp.active_format.bold);
+        assert_eq!(wp.active_format.font_family, "Arial");
+
+        // Ribbon mode also exposes interactive format controls on the Home tab and switches tabs on click.
+        let mut ribbon = WordPadState::new(WordPadChromeMode::Ribbon);
+        assert_eq!(ribbon.format_toolbar_layouts(800, 600).len(), 10);
+        let view_tab = ribbon
+            .ribbon_tab_layouts(800, 600)
+            .into_iter()
+            .find(|t| t.tab == WordPadRibbonTab::View)
+            .unwrap();
+        let hit = ribbon.handle_mouse_down(
+            800,
+            600,
+            view_tab.rect.x + view_tab.rect.w / 2,
+            view_tab.rect.y + view_tab.rect.h / 2,
+            false,
+        );
+        assert_eq!(hit, WordPadHitTarget::RibbonTab(WordPadRibbonTab::View));
+        assert_eq!(ribbon.active_ribbon_tab, WordPadRibbonTab::View);
+    }
+
+    #[test]
+    fn wordpad_mixed_font_baseline_and_caret_alignment_and_render() {
+        let mut wp = WordPadState::new(WordPadChromeMode::ClassicMenuBar);
+        wp.insert_text("Small Big\nCentered\nRight");
+        wp.select(6, 9); // "Big"
+        wp.set_font_size(24);
+
+        wp.select(10, 18); // "Centered"
+        wp.set_alignment(ParagraphAlignment::Center);
+
+        wp.select(19, 24); // "Right"
+        wp.set_alignment(ParagraphAlignment::Right);
+
+        let lines = wp.layout_document_lines(800, 600);
+        assert_eq!(lines.len(), 3);
+
+        // Mixed font runs on line 0 share the exact same baseline and stay inside line rect.
+        let l0 = &lines[0];
+        assert_eq!(l0.runs.len(), 2);
+        assert_eq!(l0.runs[0].baseline_y, l0.baseline_y);
+        assert_eq!(l0.runs[1].baseline_y, l0.baseline_y);
+        assert!(l0.runs[0].y >= l0.rect.y && l0.runs[0].y + l0.runs[0].h <= l0.rect.bottom());
+        assert!(l0.runs[1].y >= l0.rect.y && l0.runs[1].y + l0.runs[1].h <= l0.rect.bottom());
+        // Smaller run must sit lower (larger y) than the 24pt run so baselines match.
+        assert!(l0.runs[0].y > l0.runs[1].y);
+
+        // Horizontal alignment: Left < Center < Right.
+        assert!(lines[0].text_x < lines[1].text_x);
+        assert!(lines[1].text_x < lines[2].text_x);
+
+        // Caret alignment at start and end of Centered line matches run start/end exactly.
+        wp.select(10, 10);
+        let c_start = wp.caret_metrics(800, 600);
+        assert_eq!(c_start.rect.x, lines[1].text_x);
+        assert_eq!(c_start.baseline_y, lines[1].baseline_y);
+
+        wp.select(18, 18);
+        let c_end = wp.caret_metrics(800, 600);
+        assert_eq!(c_end.rect.x, lines[1].text_x + lines[1].text_w);
+
+        // Clicking near the end of the Right-aligned line places the caret at offset 24.
+        let click_x = lines[2].text_x + lines[2].text_w + 2;
+        let click_y = lines[2].rect.y + lines[2].rect.h / 2;
+        let hit = wp.handle_mouse_down(800, 600, click_x, click_y, false);
+        assert_eq!(hit, WordPadHitTarget::Editor(24));
+        assert_eq!(wp.selection, SelectionRange::collapsed(24));
+
+        // Keyboard Backspace and Left/Home navigation work end-to-end.
+        assert!(wp.handle_key_down(0x08, false, false, false)); // Backspace removes 't' from "Right"
+        assert_eq!(wp.paragraphs[2].plain_text(), "Righ");
+        assert!(wp.handle_key_down(0x24, false, false, false)); // Home
+        assert_eq!(wp.selection, SelectionRange::collapsed(19));
+
+        // Software RGBA32 render produces non-blank output without panicking.
+        let mut fb = vec![0u8; 640 * 480 * 4];
+        wp.render_rgba32(&mut fb, 640, 480);
+        assert!(fb.iter().any(|&b| b != 0 && b != 0xFF));
+    }
+
+    #[test]
+    fn regedit_interactive_expandable_tree_value_editing_and_row_column_alignment() {
+        let mut reg = RegEditState::new();
+        let w = 900;
+        let h = 600;
+
+        // Initially 6 visible rows: Computer + 5 hives.
+        let rows = reg.tree_row_layouts(w, h);
+        assert_eq!(rows.len(), 6);
+        let hklm = rows
+            .iter()
+            .find(|r| r.label == "HKEY_LOCAL_MACHINE")
+            .expect("HKLM row");
+        assert!(hklm.has_children && !hklm.expanded);
+
+        // Click the [+] toggle box on HKEY_LOCAL_MACHINE to expand it.
+        let tog = hklm.toggle_rect.expect("toggle rect");
+        let hit = reg.handle_mouse_down(w, h, tog.x + 4, tog.y + 4);
+        assert_eq!(
+            hit,
+            RegEditHitTarget::TreeToggle("Computer\\HKEY_LOCAL_MACHINE".to_string())
+        );
+        let expanded_rows = reg.tree_row_layouts(w, h);
+        assert!(expanded_rows.len() > 6);
+        assert!(expanded_rows.iter().any(|r| r.label == "SOFTWARE"));
+
+        // Select a deep descendant, then collapse HKLM: selection must move up to HKLM.
+        assert!(reg.select_key("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"));
+        assert!(reg.status_bar_text().ends_with("CurrentVersion"));
+        reg.collapse_path("HKEY_LOCAL_MACHINE");
+        assert_eq!(reg.status_bar_text(), "Computer\\HKEY_LOCAL_MACHINE");
+
+        // Re-select CurrentVersion and verify crisp 3-column header & row text alignment.
+        assert!(reg.select_key("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"));
+        let headers = reg.list_header_layouts(w, h);
+        assert_eq!(headers.len(), 3);
+        assert_eq!(headers[0].title, "Name");
+        assert_eq!(headers[1].title, "Type");
+        assert_eq!(headers[2].title, "Data");
+        // All 3 header titles share the exact same vertical baseline.
+        assert_eq!(headers[0].text_y, headers[1].text_y);
+        assert_eq!(headers[1].text_y, headers[2].text_y);
+
+        let list_rows = reg.list_row_layouts(w, h);
+        assert!(list_rows.len() >= 5);
+        for row in &list_rows {
+            // All 3 cells on the row share the exact same text_y and fit vertically inside row_rect.
+            assert_eq!(row.name_cell.text_y, row.type_cell.text_y);
+            assert_eq!(row.type_cell.text_y, row.data_cell.text_y);
+            assert!(row.name_cell.text_y >= row.row_rect.y);
+            assert!(row.name_cell.text_y < row.row_rect.bottom());
+
+            // Column boundaries align pixel-for-pixel with headers and clip strictly before next column.
+            assert_eq!(row.name_cell.rect.x, headers[0].rect.x);
+            assert_eq!(row.type_cell.rect.x, headers[1].rect.x);
+            assert_eq!(row.data_cell.rect.x, headers[2].rect.x);
+            assert!(row.name_cell.clip_right <= row.type_cell.rect.x);
+            assert!(row.type_cell.clip_right <= row.data_cell.rect.x);
+        }
+
+        // Double-click "ProductName" row to open the Edit String modal, edit, and commit via Enter key.
+        let prod_row = list_rows
+            .iter()
+            .find(|r| r.name_col == "ProductName")
+            .expect("ProductName row");
+        let dbl = reg.handle_double_click(
+            w,
+            h,
+            prod_row.name_cell.text_x + 4,
+            prod_row.row_rect.y + prod_row.row_rect.h / 2,
+        );
+        assert_eq!(dbl, RegEditHitTarget::ListRow("ProductName".to_string()));
+        if let Some(ValueEditorModal::EditString { text, .. }) = reg.active_modal.as_mut() {
+            *text = "vibeOS NT 5.1".to_string();
+        } else {
+            panic!("expected EditString modal");
+        }
+        assert!(reg.handle_key_down(0x0D, false, false, false)); // Enter commits
+        assert!(reg.active_modal.is_none());
+        let updated = reg.visible_list_rows();
+        let prod_after = updated.iter().find(|r| r.name_col == "ProductName").unwrap();
+        assert_eq!(prod_after.data_col, "vibeOS NT 5.1");
+
+        // Modify Binary Data on (Default) updates default_value without creating duplicate empty key.
+        assert!(reg.select_value(""));
+        assert!(reg.open_value_editor(true));
+        if let Some(ValueEditorModal::EditBinary { hex_text, .. }) = reg.active_modal.as_mut() {
+            *hex_text = "4f 4b".to_string(); // "OK"
+        }
+        reg.commit_value_editor().expect("commit default binary");
+        let after_def = reg.visible_list_rows();
+        assert_eq!(after_def.iter().filter(|r| r.raw_name.is_empty()).count(), 1);
+        assert_eq!(after_def[0].data_col, "OK");
+
+        // Keyboard Tab + ArrowRight/ArrowLeft navigation works cleanly.
+        assert!(reg.handle_key_down(0x09, false, false, false)); // Tab -> Tree
+        assert_eq!(reg.focus_pane, RegEditFocusPane::Tree);
+
+        // Software RGBA32 render succeeds with and without an active modal.
+        let mut fb = vec![0u8; 800 * 500 * 4];
+        reg.render_rgba32(&mut fb, 800, 500);
+        assert!(fb.iter().any(|&b| b != 0 && b != 0xFF));
+        assert!(reg.select_value("ProductName"));
+        assert!(reg.open_value_editor(false));
+        reg.render_rgba32(&mut fb, 800, 500);
     }
 }

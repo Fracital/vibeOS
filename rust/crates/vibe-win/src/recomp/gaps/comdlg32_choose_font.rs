@@ -9,8 +9,10 @@
 #![forbid(unsafe_code)]
 
 use crate::ported::text_render::{TextStyle, draw_text_rgba32, measure_text_px};
+use crate::recomp::uxtheme::{self, ControlState, ThemeEra, ThemePart, ThemeRect};
 use crate::recomp::{
-    DialogBaseUnits, PxRect, RecompControlSpec, RecompDialogSpec, RecompDialogTree, mul_div,
+    DialogBaseUnits, PxRect, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
+    dialog_bg_for_era, mul_div,
 };
 
 // ============================================================================
@@ -2000,107 +2002,138 @@ impl ChooseFontDialog {
     }
 
     /// Renders the complete `FORMATDLGORD31` dialog into a straight-alpha RGBA32 framebuffer,
-    /// including interactive controls and the live `AaBbYyZz` font sample preview in `stc5`.
+    /// delegating to [`Self::render_rgba32_themed`] with [`ThemeEra::Classic9x2k`].
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let mut buf = vec![0u8; (width as usize).saturating_mul(height as usize).saturating_mul(4)];
+        self.render_rgba32_themed(&mut buf, width, height, ThemeEra::Classic9x2k);
+        buf
+    }
+
+    /// Renders the complete `FORMATDLGORD31` dialog into `buf` (`width * height * 4` RGBA32 bytes)
+    /// using `RecompDialogTree::render_rgba32_themed_into` for authentic per-era controls, plus
+    /// crisp themed Font/Style/Size simple combobox lists, Color swatch dropdown, Script dropdown,
+    /// and a live clipped `AaBbYyZz` Sample preview box.
+    pub fn render_rgba32_themed(&self, buf: &mut [u8], width: u32, height: u32, era: ThemeEra) {
         let w = width as usize;
         let h = height as usize;
-        let mut buf = vec![0u8; w * h * 4];
-        let bg = [0xD4, 0xD0, 0xC8, 0xFF]; // Classic Win32 COLOR_BTNFACE
-        for px in buf.chunks_exact_mut(4) {
-            px.copy_from_slice(&bg);
+        let needed = w.saturating_mul(h).saturating_mul(4);
+        if needed == 0 || buf.len() < needed {
+            return;
         }
 
-        // 1. Groupboxes first so inner controls draw cleanly on top.
+        // 1. Base dialog background, groupboxes, pushbuttons, checkboxes, and static labels.
+        self.tree.render_rgba32_themed_into(buf, width, height, era);
+        let bg = dialog_bg_for_era(era);
+
+        // 2. Specialized comdlg32 Font controls + live Sample preview in exact DLGTEMPLATE order.
         for c in &self.tree.children {
             if !c.visible {
                 continue;
             }
-            if c.control_id == GRP1 || c.control_id == GRP2 {
-                draw_groupbox(&mut buf, w, h, c.rect, &c.text, bg);
-            }
-        }
-
-        // 2. Remaining controls in exact PE DLGTEMPLATE order.
-        for c in &self.tree.children {
-            if !c.visible || c.control_id == GRP1 || c.control_id == GRP2 {
-                continue;
-            }
             match c.control_id {
-                IDOK => draw_push_button(&mut buf, w, h, c.rect, &c.text, true, c.enabled),
-                IDCANCEL | PSH3 | PSH_HELP => {
-                    draw_push_button(&mut buf, w, h, c.rect, &c.text, false, c.enabled)
-                }
-                CHX1 | CHX2 => {
-                    draw_checkbox(&mut buf, w, h, c.rect, &c.text, c.checked, c.enabled)
-                }
-                CMB1 => self.draw_font_combo(&mut buf, w, h, c.rect),
-                CMB2 => self.draw_style_combo(&mut buf, w, h, c.rect),
-                CMB3 => self.draw_size_combo(&mut buf, w, h, c.rect),
-                CMB4 => self.draw_color_dropdown(&mut buf, w, h, c.rect, c.enabled),
-                CMB5 => self.draw_script_dropdown(&mut buf, w, h, c.rect, c.enabled),
-                STC5 => self.draw_sample_preview(&mut buf, w, h, c.rect),
-                STC6 => draw_wrapped_static(&mut buf, w, h, c.rect, &c.text),
-                STC1 | STC2 | STC3 | STC4 | STC7 => {
-                    let clean = c.text.replace('&', "");
-                    draw_text_rgba32(
-                        &mut buf,
-                        w,
-                        c.rect.x,
-                        c.rect.y + 1,
-                        &clean,
-                        [0x00, 0x00, 0x00, 0xFF],
-                        TextStyle::regular(11.0),
-                        c.rect.x + c.rect.w,
-                    );
+                CMB1 => self.draw_font_combo_themed(buf, w, h, c.rect, era),
+                CMB2 => self.draw_style_combo_themed(buf, w, h, c.rect, era),
+                CMB3 => self.draw_size_combo_themed(buf, w, h, c.rect, era),
+                CMB4 => self.draw_color_dropdown_themed(buf, w, h, c.rect, c.enabled, era),
+                CMB5 => self.draw_script_dropdown_themed(buf, w, h, c.rect, c.enabled, era),
+                STC5 => self.draw_sample_preview_themed(buf, w, h, c.rect, era),
+                STC6 => {
+                    fill_rect(buf, w, h, c.rect, bg);
+                    draw_wrapped_static(buf, w, h, c.rect, &c.text, era.palette().control_text);
                 }
                 _ => {}
             }
         }
-
-        buf
     }
 
-    fn draw_font_combo(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect) {
-        let edit_r = PxRect {
-            x: r.x,
-            y: r.y,
-            w: r.w,
-            h: SIMPLE_COMBO_EDIT_H,
-        };
+    fn draw_simple_combo_chrome(
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        r: PxRect,
+        edit_text: &str,
+        era: ThemeEra,
+    ) -> PxRect {
+        let edit_r = ThemeRect::new(r.x, r.y, r.w, SIMPLE_COMBO_EDIT_H);
         let list_r = PxRect {
             x: r.x,
             y: r.y + SIMPLE_COMBO_EDIT_H + 1,
             w: r.w,
             h: (r.h - SIMPLE_COMBO_EDIT_H - 1).max(16),
         };
-        draw_edit_box(buf, w, h, edit_r, &self.font_edit_text);
-        draw_listbox_frame(buf, w, h, list_r, true);
+        uxtheme::draw_theme_background_rgba32(
+            buf,
+            w,
+            h,
+            era,
+            ThemePart::Edit,
+            ControlState::Normal,
+            edit_r,
+            Some(edit_text),
+            0,
+        );
+        let list_tr = ThemeRect::new(list_r.x, list_r.y, list_r.w, list_r.h);
+        uxtheme::draw_theme_background_rgba32(
+            buf,
+            w,
+            h,
+            era,
+            ThemePart::Edit,
+            ControlState::Normal,
+            list_tr,
+            None,
+            0,
+        );
+        let inset = if era == ThemeEra::Classic9x2k { 2 } else { 1 };
+        if list_r.w > SCROLLBAR_W + inset * 2 && list_r.h > inset * 2 + 4 {
+            let sb_tr = ThemeRect::new(
+                list_r.x + list_r.w - SCROLLBAR_W - inset,
+                list_r.y + inset,
+                SCROLLBAR_W,
+                list_r.h - inset * 2,
+            );
+            uxtheme::draw_theme_background_rgba32(
+                buf,
+                w,
+                h,
+                era,
+                ThemePart::ScrollBar,
+                ControlState::Normal,
+                sb_tr,
+                None,
+                20,
+            );
+        }
+        list_r
+    }
 
-        let inner_w = (list_r.w - SCROLLBAR_W - 4).max(8);
-        let max_rows = ((list_r.h - 4) / LIST_ROW_H).max(1) as usize;
+    fn draw_font_combo_themed(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect, era: ThemeEra) {
+        let list_r = Self::draw_simple_combo_chrome(buf, w, h, r, &self.font_edit_text, era);
+        let inset = if era == ThemeEra::Classic9x2k { 2 } else { 1 };
+        let (sel_bg, sel_fg) = selection_colors_for_era(era);
+        let pal = era.palette();
+
+        let inner_w = (list_r.w - SCROLLBAR_W - inset * 2 - 1).max(8);
+        let max_rows = ((list_r.h - inset * 2) / LIST_ROW_H).max(1) as usize;
         for row in 0..max_rows {
             let idx = self.font_scroll_top + row;
             let Some(entry) = self.fonts.get(idx) else {
                 break;
             };
             let row_r = PxRect {
-                x: list_r.x + 2,
-                y: list_r.y + 2 + (row as i32) * LIST_ROW_H,
+                x: list_r.x + inset,
+                y: list_r.y + inset + (row as i32) * LIST_ROW_H,
                 w: inner_w,
                 h: LIST_ROW_H,
             };
             let selected = self.selected_font_idx == Some(idx);
             if selected {
-                fill_rect(buf, w, h, row_r, [0x0A, 0x24, 0x6A, 0xFF]);
+                fill_rect(buf, w, h, row_r, sel_bg);
             }
-            let fg = if selected {
-                [0xFF, 0xFF, 0xFF, 0xFF]
-            } else {
-                [0x00, 0x00, 0x00, 0xFF]
-            };
+            let fg = if selected { sel_fg } else { pal.control_text };
             let text_x = if entry.is_truetype {
                 let tt_col = if selected {
-                    [0xC0, 0xD8, 0xFF, 0xFF]
+                    sel_fg
                 } else {
                     [0x00, 0x40, 0x80, 0xFF]
                 };
@@ -2131,40 +2164,33 @@ impl ChooseFontDialog {
         }
     }
 
-    fn draw_style_combo(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect) {
-        let edit_r = PxRect {
-            x: r.x,
-            y: r.y,
-            w: r.w,
-            h: SIMPLE_COMBO_EDIT_H,
-        };
-        let list_r = PxRect {
-            x: r.x,
-            y: r.y + SIMPLE_COMBO_EDIT_H + 1,
-            w: r.w,
-            h: (r.h - SIMPLE_COMBO_EDIT_H - 1).max(16),
-        };
-        draw_edit_box(buf, w, h, edit_r, &self.style_edit_text);
-        draw_listbox_frame(buf, w, h, list_r, true);
+    fn draw_style_combo_themed(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        r: PxRect,
+        era: ThemeEra,
+    ) {
+        let list_r = Self::draw_simple_combo_chrome(buf, w, h, r, &self.style_edit_text, era);
+        let inset = if era == ThemeEra::Classic9x2k { 2 } else { 1 };
+        let (sel_bg, sel_fg) = selection_colors_for_era(era);
+        let pal = era.palette();
 
-        let inner_w = (list_r.w - SCROLLBAR_W - 4).max(8);
-        let max_rows = ((list_r.h - 4) / LIST_ROW_H).max(1) as usize;
+        let inner_w = (list_r.w - SCROLLBAR_W - inset * 2 - 1).max(8);
+        let max_rows = ((list_r.h - inset * 2) / LIST_ROW_H).max(1) as usize;
         for (row, style) in self.styles.iter().take(max_rows).enumerate() {
             let row_r = PxRect {
-                x: list_r.x + 2,
-                y: list_r.y + 2 + (row as i32) * LIST_ROW_H,
+                x: list_r.x + inset,
+                y: list_r.y + inset + (row as i32) * LIST_ROW_H,
                 w: inner_w,
                 h: LIST_ROW_H,
             };
             let selected = self.selected_style_idx == Some(row);
             if selected {
-                fill_rect(buf, w, h, row_r, [0x0A, 0x24, 0x6A, 0xFF]);
+                fill_rect(buf, w, h, row_r, sel_bg);
             }
-            let fg = if selected {
-                [0xFF, 0xFF, 0xFF, 0xFF]
-            } else {
-                [0x00, 0x00, 0x00, 0xFF]
-            };
+            let fg = if selected { sel_fg } else { pal.control_text };
             draw_text_rgba32(
                 buf,
                 w,
@@ -2178,44 +2204,30 @@ impl ChooseFontDialog {
         }
     }
 
-    fn draw_size_combo(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect) {
-        let edit_r = PxRect {
-            x: r.x,
-            y: r.y,
-            w: r.w,
-            h: SIMPLE_COMBO_EDIT_H,
-        };
-        let list_r = PxRect {
-            x: r.x,
-            y: r.y + SIMPLE_COMBO_EDIT_H + 1,
-            w: r.w,
-            h: (r.h - SIMPLE_COMBO_EDIT_H - 1).max(16),
-        };
-        draw_edit_box(buf, w, h, edit_r, &self.size_edit_text);
-        draw_listbox_frame(buf, w, h, list_r, true);
+    fn draw_size_combo_themed(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect, era: ThemeEra) {
+        let list_r = Self::draw_simple_combo_chrome(buf, w, h, r, &self.size_edit_text, era);
+        let inset = if era == ThemeEra::Classic9x2k { 2 } else { 1 };
+        let (sel_bg, sel_fg) = selection_colors_for_era(era);
+        let pal = era.palette();
 
-        let inner_w = (list_r.w - SCROLLBAR_W - 4).max(8);
-        let max_rows = ((list_r.h - 4) / LIST_ROW_H).max(1) as usize;
+        let inner_w = (list_r.w - SCROLLBAR_W - inset * 2 - 1).max(8);
+        let max_rows = ((list_r.h - inset * 2) / LIST_ROW_H).max(1) as usize;
         for row in 0..max_rows {
             let idx = self.size_scroll_top + row;
             let Some(&pt) = self.sizes.get(idx) else {
                 break;
             };
             let row_r = PxRect {
-                x: list_r.x + 2,
-                y: list_r.y + 2 + (row as i32) * LIST_ROW_H,
+                x: list_r.x + inset,
+                y: list_r.y + inset + (row as i32) * LIST_ROW_H,
                 w: inner_w,
                 h: LIST_ROW_H,
             };
             let selected = self.selected_size_idx == Some(idx);
             if selected {
-                fill_rect(buf, w, h, row_r, [0x0A, 0x24, 0x6A, 0xFF]);
+                fill_rect(buf, w, h, row_r, sel_bg);
             }
-            let fg = if selected {
-                [0xFF, 0xFF, 0xFF, 0xFF]
-            } else {
-                [0x00, 0x00, 0x00, 0xFF]
-            };
+            let fg = if selected { sel_fg } else { pal.control_text };
             let label = pt.to_string();
             draw_text_rgba32(
                 buf,
@@ -2230,14 +2242,37 @@ impl ChooseFontDialog {
         }
     }
 
-    fn draw_color_dropdown(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect, enabled: bool) {
+    fn draw_color_dropdown_themed(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        r: PxRect,
+        enabled: bool,
+        era: ThemeEra,
+    ) {
         let box_r = PxRect {
             x: r.x,
             y: r.y,
             w: r.w,
             h: DROPDOWN_CLOSED_H,
         };
-        draw_dropdown_shell(buf, w, h, box_r, enabled);
+        let st = if enabled {
+            ControlState::Normal
+        } else {
+            ControlState::Disabled
+        };
+        uxtheme::draw_theme_background_rgba32(
+            buf,
+            w,
+            h,
+            era,
+            ThemePart::ComboBox,
+            st,
+            ThemeRect::new(box_r.x, box_r.y, box_r.w, box_r.h),
+            None,
+            0,
+        );
 
         let entry = STANDARD_FONT_COLORS[self.selected_color_idx];
         let swatch_r = PxRect {
@@ -2249,10 +2284,11 @@ impl ChooseFontDialog {
         fill_rect(buf, w, h, swatch_r, colorref_to_rgba(entry.colorref));
         draw_rect_outline(buf, w, h, swatch_r, [0x00, 0x00, 0x00, 0xFF]);
 
+        let pal = era.palette();
         let fg = if enabled {
-            [0x00, 0x00, 0x00, 0xFF]
+            pal.control_text
         } else {
-            [0x80, 0x80, 0x80, 0xFF]
+            pal.disabled_text
         };
         draw_text_rgba32(
             buf,
@@ -2266,39 +2302,54 @@ impl ChooseFontDialog {
         );
     }
 
-    fn draw_script_dropdown(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect, enabled: bool) {
+    fn draw_script_dropdown_themed(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        r: PxRect,
+        enabled: bool,
+        era: ThemeEra,
+    ) {
         let box_r = PxRect {
             x: r.x,
             y: r.y,
             w: r.w,
             h: DROPDOWN_CLOSED_H,
         };
-        draw_dropdown_shell(buf, w, h, box_r, enabled);
+        let st = if enabled {
+            ControlState::Normal
+        } else {
+            ControlState::Disabled
+        };
         let name = self
             .scripts
             .get(self.selected_script_idx)
             .map(|s| s.name)
             .unwrap_or("Western");
-        let fg = if enabled {
-            [0x00, 0x00, 0x00, 0xFF]
-        } else {
-            [0x80, 0x80, 0x80, 0xFF]
-        };
-        draw_text_rgba32(
+        uxtheme::draw_theme_background_rgba32(
             buf,
             w,
-            box_r.x + 4,
-            box_r.y + 4,
-            name,
-            fg,
-            TextStyle::regular(11.0),
-            box_r.x + box_r.w - SCROLLBAR_W - 2,
+            h,
+            era,
+            ThemePart::ComboBox,
+            st,
+            ThemeRect::new(box_r.x, box_r.y, box_r.w, box_r.h),
+            Some(name),
+            0,
         );
     }
 
     /// Renders the live `AaBbYyZz` preview inside `stc5`, clipped strictly to `stc5` bounds,
     /// with active weight, italic, monospace, point size, color, underline, and strikeout.
-    fn draw_sample_preview(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect) {
+    fn draw_sample_preview_themed(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        r: PxRect,
+        era: ThemeEra,
+    ) {
         if r.w <= 2 || r.h <= 2 {
             return;
         }
@@ -2321,7 +2372,7 @@ impl ChooseFontDialog {
         let sw = r.w as usize;
         let sh = r.h as usize;
         let mut scratch = vec![0u8; sw * sh * 4];
-        let bg = [0xD4, 0xD0, 0xC8, 0xFF];
+        let bg = dialog_bg_for_era(era);
         for px in scratch.chunks_exact_mut(4) {
             px.copy_from_slice(&bg);
         }
@@ -2520,245 +2571,19 @@ fn draw_rect_outline(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]
     fill_rect(buf, w, h, PxRect { x: r.x + r.w - 1, y: r.y, w: 1, h: r.h }, col);
 }
 
-fn draw_bevel_3d(buf: &mut [u8], w: usize, h: usize, r: PxRect, raised: bool) {
-    let (tl, br) = if raised {
-        ([0xFF, 0xFF, 0xFF, 0xFF], [0x40, 0x40, 0x40, 0xFF])
-    } else {
-        ([0x80, 0x80, 0x80, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF])
-    };
-    fill_rect(buf, w, h, PxRect { x: r.x, y: r.y, w: r.w, h: 1 }, tl);
-    fill_rect(buf, w, h, PxRect { x: r.x, y: r.y, w: 1, h: r.h }, tl);
-    fill_rect(buf, w, h, PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 }, br);
-    fill_rect(buf, w, h, PxRect { x: r.x + r.w - 1, y: r.y, w: 1, h: r.h }, br);
-}
-
-fn draw_groupbox(buf: &mut [u8], w: usize, h: usize, r: PxRect, title: &str, bg: [u8; 4]) {
-    let top_y = r.y + 6;
-    let outer = PxRect {
-        x: r.x,
-        y: top_y,
-        w: r.w,
-        h: (r.h - 6).max(4),
-    };
-    draw_rect_outline(buf, w, h, outer, [0x80, 0x80, 0x80, 0xFF]);
-    let inner = PxRect {
-        x: outer.x + 1,
-        y: outer.y + 1,
-        w: (outer.w - 2).max(1),
-        h: (outer.h - 2).max(1),
-    };
-    draw_rect_outline(buf, w, h, inner, [0xFF, 0xFF, 0xFF, 0xFF]);
-
-    let clean = title.replace('&', "");
-    if !clean.is_empty() {
-        let tw = measure_text_px(&clean, TextStyle::regular(11.0)) + 6;
-        fill_rect(
-            buf,
-            w,
-            h,
-            PxRect {
-                x: r.x + 8,
-                y: r.y,
-                w: tw,
-                h: 12,
-            },
-            bg,
-        );
-        draw_text_rgba32(
-            buf,
-            w,
-            r.x + 11,
-            r.y + 1,
-            &clean,
-            [0x00, 0x00, 0x00, 0xFF],
-            TextStyle::regular(11.0),
-            r.x + r.w - 4,
-        );
-    }
-}
-
-fn draw_push_button(
-    buf: &mut [u8],
-    w: usize,
-    h: usize,
-    r: PxRect,
-    text: &str,
-    is_default: bool,
-    enabled: bool,
-) {
-    fill_rect(buf, w, h, r, [0xD4, 0xD0, 0xC8, 0xFF]);
-    if is_default {
-        draw_rect_outline(buf, w, h, r, [0x00, 0x00, 0x00, 0xFF]);
-        let inner = PxRect {
-            x: r.x + 1,
-            y: r.y + 1,
-            w: (r.w - 2).max(1),
-            h: (r.h - 2).max(1),
-        };
-        draw_bevel_3d(buf, w, h, inner, true);
-    } else {
-        draw_bevel_3d(buf, w, h, r, true);
-    }
-    let clean = text.replace('&', "");
-    let tw = measure_text_px(&clean, TextStyle::regular(11.0));
-    let tx = r.x + ((r.w - tw) / 2).max(2);
-    let ty = r.y + ((r.h - 11) / 2).max(1);
-    let fg = if enabled {
-        [0x00, 0x00, 0x00, 0xFF]
-    } else {
-        [0x80, 0x80, 0x80, 0xFF]
-    };
-    draw_text_rgba32(buf, w, tx, ty, &clean, fg, TextStyle::regular(11.0), r.x + r.w - 2);
-}
-
-fn draw_checkbox(
-    buf: &mut [u8],
-    w: usize,
-    h: usize,
-    r: PxRect,
-    text: &str,
-    checked: bool,
-    enabled: bool,
-) {
-    let box_r = PxRect {
-        x: r.x,
-        y: r.y + ((r.h - 13) / 2).max(0),
-        w: 13,
-        h: 13,
-    };
-    fill_rect(buf, w, h, box_r, [0xFF, 0xFF, 0xFF, 0xFF]);
-    draw_bevel_3d(buf, w, h, box_r, false);
-    if checked {
-        let fg = if enabled {
-            [0x00, 0x00, 0x00, 0xFF]
-        } else {
-            [0x80, 0x80, 0x80, 0xFF]
-        };
-        // Classic 7px checkmark inside the 13x13 box.
-        let pts = [(3, 6), (4, 7), (5, 8), (6, 7), (7, 6), (8, 5), (9, 4)];
-        for (ox, oy) in pts {
-            fill_rect(
-                buf,
-                w,
-                h,
-                PxRect {
-                    x: box_r.x + ox,
-                    y: box_r.y + oy,
-                    w: 1,
-                    h: 2,
-                },
-                fg,
-            );
+fn selection_colors_for_era(era: ThemeEra) -> ([u8; 4], [u8; 4]) {
+    match era {
+        ThemeEra::Win31 => ([0x00, 0x00, 0x80, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF]),
+        ThemeEra::Classic9x2k => ([0x0A, 0x24, 0x6A, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF]),
+        ThemeEra::WinXpLuna => ([0x31, 0x6A, 0xC5, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF]),
+        ThemeEra::Win7Aero => ([0xCB, 0xE8, 0xF6, 0xFF], [0x00, 0x00, 0x00, 0xFF]),
+        ThemeEra::Win81Metro | ThemeEra::Win10Fluent | ThemeEra::Win11WinUi3 => {
+            ([0xCC, 0xE8, 0xFF, 0xFF], [0x00, 0x00, 0x00, 0xFF])
         }
     }
-    let clean = text.replace('&', "");
-    let fg = if enabled {
-        [0x00, 0x00, 0x00, 0xFF]
-    } else {
-        [0x80, 0x80, 0x80, 0xFF]
-    };
-    draw_text_rgba32(
-        buf,
-        w,
-        box_r.x + 17,
-        r.y + 1,
-        &clean,
-        fg,
-        TextStyle::regular(11.0),
-        r.x + r.w + 16,
-    );
 }
 
-fn draw_edit_box(buf: &mut [u8], w: usize, h: usize, r: PxRect, text: &str) {
-    fill_rect(buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
-    draw_bevel_3d(buf, w, h, r, false);
-    if !text.is_empty() {
-        draw_text_rgba32(
-            buf,
-            w,
-            r.x + 4,
-            r.y + 4,
-            text,
-            [0x00, 0x00, 0x00, 0xFF],
-            TextStyle::regular(11.0),
-            r.x + r.w - 3,
-        );
-    }
-}
-
-fn draw_listbox_frame(buf: &mut [u8], w: usize, h: usize, r: PxRect, with_scrollbar: bool) {
-    fill_rect(buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
-    draw_bevel_3d(buf, w, h, r, false);
-    if with_scrollbar && r.w > SCROLLBAR_W + 4 {
-        let sb = PxRect {
-            x: r.x + r.w - SCROLLBAR_W - 1,
-            y: r.y + 1,
-            w: SCROLLBAR_W,
-            h: (r.h - 2).max(2),
-        };
-        fill_rect(buf, w, h, sb, [0xE4, 0xE0, 0xD8, 0xFF]);
-        let btn_h = SCROLLBAR_W.min(sb.h / 2).max(6);
-        let top_btn = PxRect {
-            x: sb.x,
-            y: sb.y,
-            w: sb.w,
-            h: btn_h,
-        };
-        let bot_btn = PxRect {
-            x: sb.x,
-            y: sb.y + sb.h - btn_h,
-            w: sb.w,
-            h: btn_h,
-        };
-        fill_rect(buf, w, h, top_btn, [0xD4, 0xD0, 0xC8, 0xFF]);
-        draw_bevel_3d(buf, w, h, top_btn, true);
-        fill_rect(buf, w, h, bot_btn, [0xD4, 0xD0, 0xC8, 0xFF]);
-        draw_bevel_3d(buf, w, h, bot_btn, true);
-    }
-}
-
-fn draw_dropdown_shell(buf: &mut [u8], w: usize, h: usize, r: PxRect, enabled: bool) {
-    let bg = if enabled {
-        [0xFF, 0xFF, 0xFF, 0xFF]
-    } else {
-        [0xD4, 0xD0, 0xC8, 0xFF]
-    };
-    fill_rect(buf, w, h, r, bg);
-    draw_bevel_3d(buf, w, h, r, false);
-    let btn = PxRect {
-        x: r.x + r.w - SCROLLBAR_W - 1,
-        y: r.y + 1,
-        w: SCROLLBAR_W,
-        h: (r.h - 2).max(4),
-    };
-    fill_rect(buf, w, h, btn, [0xD4, 0xD0, 0xC8, 0xFF]);
-    draw_bevel_3d(buf, w, h, btn, true);
-    // Down-pointing triangle arrow.
-    let cx = btn.x + btn.w / 2;
-    let cy = btn.y + btn.h / 2 - 1;
-    let arrow_col = if enabled {
-        [0x00, 0x00, 0x00, 0xFF]
-    } else {
-        [0x80, 0x80, 0x80, 0xFF]
-    };
-    for row in 0..4 {
-        let span = 7 - row * 2;
-        fill_rect(
-            buf,
-            w,
-            h,
-            PxRect {
-                x: cx - span / 2,
-                y: cy + row,
-                w: span,
-                h: 1,
-            },
-            arrow_col,
-        );
-    }
-}
-
-fn draw_wrapped_static(buf: &mut [u8], w: usize, h: usize, r: PxRect, text: &str) {
+fn draw_wrapped_static(buf: &mut [u8], w: usize, h: usize, r: PxRect, text: &str, fg: [u8; 4]) {
     if text.is_empty() || r.w <= 4 {
         return;
     }
@@ -2779,7 +2604,7 @@ fn draw_wrapped_static(buf: &mut [u8], w: usize, h: usize, r: PxRect, text: &str
                 r.x,
                 y,
                 &line,
-                [0x00, 0x00, 0x00, 0xFF],
+                fg,
                 style,
                 r.x + r.w,
             );
@@ -2799,7 +2624,7 @@ fn draw_wrapped_static(buf: &mut [u8], w: usize, h: usize, r: PxRect, text: &str
             r.x,
             y,
             &line,
-            [0x00, 0x00, 0x00, 0xFF],
+            fg,
             style,
             r.x + r.w,
         );
@@ -3184,5 +3009,30 @@ mod tests {
             count_color_in_stc5(&styled_img, [0xFF, 0x00, 0x00, 0xFF]) > 20,
             "red AaBbYyZz sample with underline and strikeout should render red pixels in stc5"
         );
+    }
+
+    #[test]
+    fn render_rgba32_themed_renders_distinct_frames_across_all_eras() {
+        let cf = ChooseFontW::default();
+        let dlg = ChooseFontDialog::new(cf, 0x9100, DialogBaseUnits::TAHOMA_8).unwrap();
+        let (w, h) = dlg.client_dimensions();
+        let mut frames = Vec::new();
+        for era in ThemeEra::ALL {
+            let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
+            dlg.render_rgba32_themed(&mut buf, w, h, era);
+            let bg = dialog_bg_for_era(era);
+            let non_bg = buf.chunks_exact(4).filter(|px| *px != bg).count();
+            assert!(non_bg > 2000, "era {:?} should render ChooseFont controls", era);
+            frames.push((era, buf));
+        }
+        for i in 0..frames.len() {
+            for j in (i + 1)..frames.len() {
+                assert_ne!(
+                    frames[i].1, frames[j].1,
+                    "eras {:?} and {:?} should render distinct ChooseFont dialogs",
+                    frames[i].0, frames[j].0
+                );
+            }
+        }
     }
 }

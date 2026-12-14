@@ -263,6 +263,19 @@ fn classify_fast_op(ins: &Instruction) -> FastOp {
 						}
 					}
 				}
+				(OpKind::Memory, k) if is_imm(k) => {
+					if let Some((seg, base, idx, scale, disp)) = mem_fast(ins) {
+						let bits = (ins.memory_size().size() as u8).wrapping_mul(8);
+						if matches!(bits, 8 | 16 | 32 | 64) && (seg as usize != CS || op == 2 || op == 6) {
+							let m = mask(bits as u32);
+							let imm64 = ins.immediate(1) & m;
+							let imm = imm64 as i32;
+							if ((imm as i64 as u64) & m) == imm64 {
+								return FastOp::AluMI { op, bits, seg, base, idx, scale, disp, imm };
+							}
+						}
+					}
+				}
 				_ => {}
 			}
 			FastOp::Generic
@@ -306,10 +319,47 @@ fn classify_fast_op(ins: &Instruction) -> FastOp {
 						}
 					}
 				}
+				(OpKind::Memory, k) if is_imm(k) => {
+					if let Some((seg, base, idx, scale, disp)) = mem_fast(ins) {
+						let bits = (ins.memory_size().size() as u8).wrapping_mul(8);
+						if seg as usize != CS && matches!(bits, 8 | 16 | 32 | 64) {
+							let m = mask(bits as u32);
+							let imm64 = ins.immediate(1) & m;
+							let imm = imm64 as i32;
+							if ((imm as i64 as u64) & m) == imm64 {
+								return FastOp::MovMI { bits, seg, base, idx, scale, disp, imm };
+							}
+						}
+					}
+				}
 				_ => {}
 			}
 			FastOp::Generic
 		}
+		Movzx => {
+			if ins.op_kind(0) == OpKind::Register {
+				if let Some((dst, dst_bits)) = gpr_fast(ins.op_register(0)) {
+					match ins.op_kind(1) {
+						OpKind::Register => {
+							if let Some((src, src_bits)) = gpr_fast(ins.op_register(1)) {
+								return FastOp::MovzxRR { dst, src, dst_bits, src_bits };
+							}
+						}
+						OpKind::Memory => {
+							if let Some((seg, base, idx, scale, disp)) = mem_fast(ins) {
+								let src_bits = (ins.memory_size().size() as u8).wrapping_mul(8);
+								if matches!(src_bits, 8 | 16) {
+									return FastOp::MovzxRM { dst, dst_bits, src_bits, seg, base, idx, scale, disp };
+								}
+							}
+						}
+						_ => {}
+					}
+				}
+			}
+			FastOp::Generic
+		}
+		Nop | Pause | Endbr32 | Endbr64 => FastOp::Nop,
 		Lea => {
 			if ins.op_kind(0) == OpKind::Register {
 				if let (Some((dst, bits)), Some((_, base, idx, scale, disp))) = (gpr_fast(ins.op_register(0)), mem_fast(ins)) {
@@ -638,6 +688,21 @@ fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u
 			cpu.rip = next;
 			Ok(())
 		}
+		FastOp::AluMI { op, bits, seg, base, idx, scale, disp, imm } => {
+			let bits = bits as u32;
+			let size = (bits >> 3) as usize;
+			let off = ea_fast(cpu, base, idx, scale, disp, asz);
+			let lin = linear_fast(cpu, seg as usize, off, size as u64)?;
+			let a = read_mem_fast(cpu, bus, lin, size)?;
+			let b = (imm as i64 as u64) & mask(bits);
+			let (r, f) = alu_compute(op, a, b, bits);
+			if op != 2 && op != 6 {
+				write_mem_fast(cpu, bus, lin, size, r)?;
+			}
+			cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+			cpu.rip = next;
+			Ok(())
+		}
 		FastOp::IncDecR { inc, dst, bits } => {
 			let bits = bits as u32;
 			let a = gget_cpu(cpu, dst as usize, bits);
@@ -677,6 +742,31 @@ fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u
 			let lin = linear_fast(cpu, seg as usize, off, size as u64)?;
 			let v = gget_cpu(cpu, src as usize, bits);
 			write_mem_fast(cpu, bus, lin, size, v)?;
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::MovMI { bits, seg, base, idx, scale, disp, imm } => {
+			let bits = bits as u32;
+			let size = (bits >> 3) as usize;
+			let off = ea_fast(cpu, base, idx, scale, disp, asz);
+			let lin = linear_fast(cpu, seg as usize, off, size as u64)?;
+			let v = (imm as i64 as u64) & mask(bits);
+			write_mem_fast(cpu, bus, lin, size, v)?;
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::MovzxRR { dst, src, dst_bits, src_bits } => {
+			let v = gget_cpu(cpu, src as usize, src_bits as u32);
+			gset_cpu(cpu, dst as usize, dst_bits as u32, v);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::MovzxRM { dst, dst_bits, src_bits, seg, base, idx, scale, disp } => {
+			let size = (src_bits >> 3) as usize;
+			let off = ea_fast(cpu, base, idx, scale, disp, asz);
+			let lin = linear_fast(cpu, seg as usize, off, size as u64)?;
+			let v = read_mem_fast(cpu, bus, lin, size)?;
+			gset_cpu(cpu, dst as usize, dst_bits as u32, v);
 			cpu.rip = next;
 			Ok(())
 		}
@@ -738,6 +828,10 @@ fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u
 			let v = read_mem_fast(cpu, bus, lin, size as usize)?;
 			gset_cpu(cpu, RSP, sb, sp.wrapping_add(size as u64) & mask(sb));
 			gset_cpu(cpu, dst as usize, size as u32 * 8, v);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::Nop => {
 			cpu.rip = next;
 			Ok(())
 		}
@@ -863,7 +957,7 @@ pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
 			let lo = u64::from_le_bytes([buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7]]);
 			let hi = u64::from_le_bytes([buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], 0]);
 			let mode_amd = (cpu.mode as u8) | ((cpu.amd as u8) << 2) | 0x80;
-			let slot = ((ip as usize) ^ ((ip as usize) >> 9)) & (ICACHE_SIZE - 1);
+			let slot = ((ip as usize) ^ ((ip as usize) >> 11)) & (ICACHE_SIZE - 1);
 			let e = &cpu.icache[slot];
 			let (mlo, mhi) = LEN_MASK[(e.len as usize) & 15];
 			if e.mode_amd == mode_amd

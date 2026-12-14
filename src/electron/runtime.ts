@@ -251,6 +251,7 @@ export interface ElectronRuntimeMeta {
 	version?: string;
 	appPath?: string;
 	icon?: string;
+	platform?: 'linux' | 'win32';
 	asar?: AsarArchive;
 	fs?: FsShim;
 	deferReady?: boolean;
@@ -674,14 +675,44 @@ function isDarkGtkTheme(): boolean {
 	return true;
 }
 
+function isWindowsDarkTheme(): boolean {
+	try {
+		const winTheme = (
+			globalThis as unknown as {
+				__vibeosWinTheme?: { AppsUseLightTheme?: number | boolean; SystemUsesLightTheme?: number | boolean };
+			}
+		).__vibeosWinTheme;
+		if (winTheme && winTheme.AppsUseLightTheme !== undefined) {
+			return !Boolean(winTheme.AppsUseLightTheme);
+		}
+		if (winTheme && winTheme.SystemUsesLightTheme !== undefined) {
+			return !Boolean(winTheme.SystemUsesLightTheme);
+		}
+		if (typeof document !== 'undefined' && document.documentElement?.dataset?.winAppsUseLightTheme !== undefined) {
+			const raw = document.documentElement.dataset.winAppsUseLightTheme.toLowerCase();
+			return raw === '0' || raw === 'false' || raw === 'dark';
+		}
+	} catch {
+		// Fall back to host preference.
+	}
+	return isDarkGtkTheme();
+}
+
 function notifySystrayChanged(): void {
 	if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') {
 		window.dispatchEvent(new CustomEvent('vibeos:systray-changed'));
 	}
 }
 
-function findPanelTrayContainer(): HTMLElement | null {
+function findPanelTrayContainer(preferWindowsTaskbar = false): HTMLElement | null {
 	if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null;
+
+	if (preferWindowsTaskbar) {
+		const winTray = (document.querySelector('[data-win-taskbar-tray="true"], .vbe-tray') as HTMLElement | null);
+		if (winTray && winTray.isConnected) {
+			return winTray;
+		}
+	}
 
 	// Prefer the real XFCE Panel Status Tray plugin (SnPluginView) right next to the clock.
 	const xfceSystray = document.querySelector('[data-xfce-systray="true"]') as HTMLElement | null;
@@ -1051,12 +1082,35 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		setIcon: () => undefined,
 	};
 
+	const runtimeCleanupFns: Array<() => void> = [];
+	const isWindowsHost = (): boolean => {
+		if (meta.platform === 'win32') return true;
+		if (meta.platform === 'linux') return false;
+		const g = globalThis as unknown as {
+			__vibeosActiveWindowsHost?: unknown;
+			process?: { platform?: string; env?: Record<string, string | undefined> };
+		};
+		if (g.__vibeosActiveWindowsHost) return true;
+		if (g.process?.platform === 'win32' || Boolean(g.process?.env?.USERPROFILE)) return true;
+		if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+			if (document.querySelector('[data-electron-windows-overlay="true"]')) return true;
+		}
+		return false;
+	};
+
 	const cleanupAppResources = (): void => {
 		closeActivePopupMenu();
 		for (const tray of [...ownedTrays]) {
 			tray.destroy();
 		}
 		ownedTrays.clear();
+		for (const cleanup of runtimeCleanupFns.splice(0, runtimeCleanupFns.length)) {
+			try {
+				cleanup();
+			} catch {
+				// Ignore cleanup errors during runtime teardown.
+			}
+		}
 	};
 
 	const appEmitter = new EventEmitterShim();
@@ -1100,38 +1154,84 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		getPath: (name: ElectronAppPathName): string => {
 			const override = pathOverrides.get(name);
 			if (override) return override;
+			if (isWindowsHost()) {
+				const dynUser =
+					(typeof globalThis !== 'undefined' &&
+						typeof (globalThis as unknown as { __vibeosVmUsername?: unknown }).__vibeosVmUsername === 'string' &&
+						(globalThis as unknown as { __vibeosVmUsername: string }).__vibeosVmUsername.trim()) ||
+					'user';
+				const winHome = `C:\\Users\\${dynUser}`;
+				const winAppData = `${winHome}\\AppData\\Roaming`;
+				const winLocalAppData = `${winHome}\\AppData\\Local`;
+				switch (name) {
+					case 'home':
+						return winHome;
+					case 'appData':
+						return winAppData;
+					case 'userData':
+					case 'sessionData':
+						return `${winAppData}\\${appSlug}`;
+					case 'cache':
+						return `${winLocalAppData}\\${appSlug}\\Cache`;
+					case 'temp':
+						return `${winLocalAppData}\\Temp`;
+					case 'exe':
+					case 'module':
+						return `C:\\Program Files\\${appSlug}\\${appSlug}.exe`;
+					case 'desktop':
+						return `${winHome}\\Desktop`;
+					case 'documents':
+						return `${winHome}\\Documents`;
+					case 'downloads':
+						return `${winHome}\\Downloads`;
+					case 'music':
+						return `${winHome}\\Music`;
+					case 'pictures':
+						return `${winHome}\\Pictures`;
+					case 'videos':
+						return `${winHome}\\Videos`;
+					case 'recent':
+						return `${winAppData}\\Microsoft\\Windows\\Recent`;
+					case 'logs':
+					case 'crashDumps':
+						return `${winAppData}\\${appSlug}\\logs`;
+					default:
+						return `${winAppData}\\${appSlug}\\${name}`;
+				}
+			}
+			const linuxHome = '/home/user';
 			switch (name) {
 				case 'home':
-					return '/home/user';
+					return linuxHome;
 				case 'appData':
-					return '/home/user/.config';
+					return `${linuxHome}/.config`;
 				case 'userData':
 				case 'sessionData':
-					return `/home/user/.config/${appSlug}`;
+					return `${linuxHome}/.config/${appSlug}`;
 				case 'cache':
-					return `/home/user/.cache/${appSlug}`;
+					return `${linuxHome}/.cache/${appSlug}`;
 				case 'temp':
 					return '/tmp';
 				case 'exe':
 				case 'module':
 					return `/opt/${appSlug}/${appSlug}`;
 				case 'desktop':
-					return '/home/user/Desktop';
+					return `${linuxHome}/Desktop`;
 				case 'documents':
-					return '/home/user/Documents';
+					return `${linuxHome}/Documents`;
 				case 'downloads':
-					return '/home/user/Downloads';
+					return `${linuxHome}/Downloads`;
 				case 'music':
-					return '/home/user/Music';
+					return `${linuxHome}/Music`;
 				case 'pictures':
-					return '/home/user/Pictures';
+					return `${linuxHome}/Pictures`;
 				case 'videos':
-					return '/home/user/Videos';
+					return `${linuxHome}/Videos`;
 				case 'logs':
 				case 'crashDumps':
-					return `/home/user/.config/${appSlug}/logs`;
+					return `${linuxHome}/.config/${appSlug}/logs`;
 				default:
-					return `/home/user/.config/${appSlug}/${name}`;
+					return `${linuxHome}/.config/${appSlug}/${name}`;
 			}
 		},
 		setPath: (name: ElectronAppPathName, value: string): void => {
@@ -1286,6 +1386,60 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		},
 	};
 
+	const dispatchWindowsShellRequest = (
+		action: 'openPath' | 'showItemInFolder' | 'trashItem',
+		targetPath: string
+	): Promise<string> => {
+		const cleanPath = String(targetPath ?? '').trim();
+		if (!cleanPath) {
+			return Promise.resolve('Path is required');
+		}
+		const payload = {
+			action,
+			path: cleanPath,
+			appId: appSlug,
+			platform: isWindowsHost() ? 'win32' : 'linux',
+		};
+		const globalShellHandler = (
+			globalThis as unknown as {
+				__vibeosWinShellRequest?: (req: typeof payload) => Promise<string | void> | string | void;
+			}
+		).__vibeosWinShellRequest;
+		if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') {
+			window.dispatchEvent(new CustomEvent('vibeos:win-shell-request', { detail: payload }));
+		}
+		if (typeof globalShellHandler === 'function') {
+			return Promise.resolve(globalShellHandler(payload)).then((res) => (typeof res === 'string' ? res : ''));
+		}
+		return Promise.resolve('');
+	};
+
+	const playFallbackSystemBeep = (): void => {
+		try {
+			const g = globalThis as unknown as {
+				AudioContext?: typeof AudioContext;
+				webkitAudioContext?: typeof AudioContext;
+			};
+			const AudioCtx = g.AudioContext ?? g.webkitAudioContext;
+			if (typeof AudioCtx !== 'function') return;
+			const ctx = new AudioCtx();
+			const osc = ctx.createOscillator();
+			const gain = ctx.createGain();
+			osc.type = 'sine';
+			osc.frequency.value = 800;
+			gain.gain.value = 0.06;
+			osc.connect(gain);
+			gain.connect(ctx.destination);
+			osc.start();
+			osc.stop(ctx.currentTime + 0.08);
+			osc.onended = () => {
+				void ctx.close().catch(() => {});
+			};
+		} catch {
+			// Ignore audio context restrictions in headless or muted environments.
+		}
+	};
+
 	const shell: ElectronShell = {
 		async openExternal(url: string): Promise<void> {
 			if (typeof api.openBrowser === 'function') {
@@ -1294,35 +1448,107 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 				api.openWebApp(url, url);
 			}
 		},
-		async openPath(): Promise<string> {
-			return '';
+		async openPath(targetPath: string): Promise<string> {
+			return dispatchWindowsShellRequest('openPath', targetPath);
 		},
-		showItemInFolder(): void {},
-		async trashItem(): Promise<void> {},
-		beep(): void {},
+		showItemInFolder(fullPath: string): void {
+			void dispatchWindowsShellRequest('showItemInFolder', fullPath);
+		},
+		async trashItem(targetPath: string): Promise<void> {
+			await dispatchWindowsShellRequest('trashItem', targetPath);
+		},
+		beep(): void {
+			const hostBeep = (
+				globalThis as unknown as {
+					__vibeosWinSystemAudioBeep?: () => void;
+				}
+			).__vibeosWinSystemAudioBeep;
+			if (typeof hostBeep === 'function') {
+				try {
+					hostBeep();
+					return;
+				} catch {
+					// Fall through to Web Audio fallback.
+				}
+			}
+			playFallbackSystemBeep();
+		},
 	};
+
+	interface GuestClipboardBridge {
+		readText?: () => string;
+		writeText?: (text: string) => void;
+		readHTML?: () => string;
+		writeHTML?: (markup: string) => void;
+		clear?: () => void;
+	}
+
+	const getGuestClipboard = (): GuestClipboardBridge | undefined =>
+		(globalThis as unknown as { __vibeosGuestClipboard?: GuestClipboardBridge }).__vibeosGuestClipboard;
 
 	const clipboardBuffers = new Map<string, Uint8Array>();
 	let clipboardFindText = '';
 	const clipboard: ElectronClipboard = {
 		readText(): string {
+			try {
+				const guest = getGuestClipboard();
+				if (guest && typeof guest.readText === 'function') {
+					const guestText = guest.readText();
+					if (typeof guestText === 'string') {
+						clipboardFallback = guestText;
+						return guestText;
+					}
+				}
+			} catch {
+				// Fall back to local clipboard state.
+			}
 			return clipboardFallback;
 		},
 		writeText(text: string): void {
-			clipboardFallback = text;
+			const normalized = String(text ?? '');
+			clipboardFallback = normalized;
+			try {
+				const guest = getGuestClipboard();
+				if (guest && typeof guest.writeText === 'function') {
+					guest.writeText(normalized);
+				}
+			} catch {
+				// Ignore guest clipboard bridge failures.
+			}
 			try {
 				if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-					void navigator.clipboard.writeText(text);
+					void navigator.clipboard.writeText(normalized);
 				}
 			} catch {
 				// Ignore clipboard permission denials.
 			}
 		},
 		readHTML(): string {
+			try {
+				const guest = getGuestClipboard();
+				if (guest && typeof guest.readHTML === 'function') {
+					const guestHtml = guest.readHTML();
+					if (typeof guestHtml === 'string') {
+						clipboardHtmlFallback = guestHtml;
+						return guestHtml;
+					}
+				}
+			} catch {
+				// Fall back to local HTML clipboard state.
+			}
 			return clipboardHtmlFallback;
 		},
 		writeHTML(markup: string): void {
-			clipboardHtmlFallback = markup;
+			const normalized = String(markup ?? '');
+			clipboardHtmlFallback = normalized;
+			try {
+				const guest = getGuestClipboard();
+				if (guest && typeof guest.writeHTML === 'function') {
+					guest.writeHTML(normalized);
+				}
+			} catch {
+				// Ignore guest clipboard bridge failures.
+			}
 		},
 		readImage(): ElectronNativeImage {
 			return clipboardImageFallback ?? nativeImageMod.createEmpty();
@@ -1339,11 +1565,13 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		readBuffer(format: string): Uint8Array {
 			const hit = clipboardBuffers.get(format);
 			if (hit) return new Uint8Array(hit);
-			if (format === 'text/plain' && clipboardFallback) {
-				return new TextEncoder().encode(clipboardFallback);
+			if (format === 'text/plain') {
+				const text = clipboard.readText();
+				if (text) return new TextEncoder().encode(text);
 			}
-			if (format === 'text/html' && clipboardHtmlFallback) {
-				return new TextEncoder().encode(clipboardHtmlFallback);
+			if (format === 'text/html') {
+				const html = clipboard.readHTML();
+				if (html) return new TextEncoder().encode(html);
 			}
 			return new Uint8Array(0);
 		},
@@ -1354,15 +1582,15 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		},
 		has(format: string): boolean {
 			if (clipboardBuffers.has(format)) return true;
-			if (format === 'text/plain') return clipboardFallback.length > 0;
-			if (format === 'text/html') return clipboardHtmlFallback.length > 0;
+			if (format === 'text/plain') return clipboard.readText().length > 0;
+			if (format === 'text/html') return clipboard.readHTML().length > 0;
 			if (format === 'image/png') return Boolean(clipboardImageFallback && !clipboardImageFallback.isEmpty());
 			return false;
 		},
 		availableFormats(): string[] {
 			const formats = new Set<string>(clipboardBuffers.keys());
-			if (clipboardFallback) formats.add('text/plain');
-			if (clipboardHtmlFallback) formats.add('text/html');
+			if (clipboard.readText()) formats.add('text/plain');
+			if (clipboard.readHTML()) formats.add('text/html');
 			if (clipboardImageFallback && !clipboardImageFallback.isEmpty()) formats.add('image/png');
 			return [...formats];
 		},
@@ -1371,6 +1599,11 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 			clipboardHtmlFallback = '';
 			clipboardImageFallback = null;
 			clipboardBuffers.clear();
+			try {
+				getGuestClipboard()?.clear?.();
+			} catch {
+				// Ignore guest clipboard clear failures.
+			}
 		},
 	};
 
@@ -1850,7 +2083,21 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		}
 
 		private _mountDom(image: unknown): void {
-			const container = findPanelTrayContainer();
+			const onWindows = isWindowsHost();
+			if (onWindows && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') {
+				window.dispatchEvent(
+					new CustomEvent('vibeos:win-tray-notify', {
+						detail: {
+							op: 'Shell_NotifyIconW',
+							message: 'NIM_ADD',
+							appId: appSlug,
+							tooltip: this.tooltip,
+							iconUrl: this._resolveImageUrl(image),
+						},
+					})
+				);
+			}
+			const container = findPanelTrayContainer(onWindows);
 			if (!container || typeof document === 'undefined' || typeof document.createElement !== 'function') {
 				return;
 			}
@@ -2000,15 +2247,15 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 	}
 
 	const lastCursorPoint = { x: 0, y: 0 };
+	const onWindowPointerMove = (ev: PointerEvent): void => {
+		lastCursorPoint.x = Math.round(ev.clientX);
+		lastCursorPoint.y = Math.round(ev.clientY);
+	};
 	if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-		window.addEventListener(
-			'pointermove',
-			(ev) => {
-				lastCursorPoint.x = Math.round(ev.clientX);
-				lastCursorPoint.y = Math.round(ev.clientY);
-			},
-			{ passive: true }
-		);
+		window.addEventListener('pointermove', onWindowPointerMove, { passive: true });
+		runtimeCleanupFns.push(() => {
+			window.removeEventListener('pointermove', onWindowPointerMove);
+		});
 	}
 
 	const getDisplay = (): ElectronDisplay => {
@@ -2028,9 +2275,13 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 	};
 
 	const screenEmitter = new EventEmitterShim();
+	const onWindowResize = (): void => {
+		screenEmitter.emit('display-metrics-changed', {}, getDisplay(), ['bounds', 'workArea']);
+	};
 	if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-		window.addEventListener('resize', () => {
-			screenEmitter.emit('display-metrics-changed', {}, getDisplay(), ['bounds', 'workArea']);
+		window.addEventListener('resize', onWindowResize);
+		runtimeCleanupFns.push(() => {
+			window.removeEventListener('resize', onWindowResize);
 		});
 	}
 	const screenMod = Object.assign(screenEmitter, {
@@ -2052,7 +2303,10 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 			});
 			observer.observe(document.documentElement, {
 				attributes: true,
-				attributeFilter: ['data-gtk-theme'],
+				attributeFilter: ['data-gtk-theme', 'data-win-apps-use-light-theme'],
+			});
+			runtimeCleanupFns.push(() => {
+				observer.disconnect();
 			});
 		} catch {
 			// Ignore observer failures in mock DOM environments.
@@ -2063,7 +2317,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		get shouldUseDarkColors(): boolean {
 			if (themeSource === 'dark') return true;
 			if (themeSource === 'light') return false;
-			return isDarkGtkTheme();
+			return isWindowsHost() ? isWindowsDarkTheme() : isDarkGtkTheme();
 		},
 		shouldUseHighContrastColors: false,
 		shouldUseInvertedColorScheme: false,
@@ -2146,6 +2400,16 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		return { currentFolder: dir, currentName: base || undefined };
 	};
 
+	interface Win32Comdlg32Bridge {
+		GetOpenFileName?: (options: Record<string, unknown>) => Promise<{ canceled: boolean; filePaths: string[] }>;
+		GetSaveFileName?: (options: Record<string, unknown>) => Promise<{ canceled: boolean; filePath?: string }>;
+		GetOpenFileNameSync?: (options: Record<string, unknown>) => string[] | undefined;
+		GetSaveFileNameSync?: (options: Record<string, unknown>) => string | undefined;
+	}
+
+	const getComdlg32Bridge = (): Win32Comdlg32Bridge | undefined =>
+		(globalThis as unknown as { __vibeosComdlg32?: Win32Comdlg32Bridge }).__vibeosComdlg32;
+
 	const dialogMod = {
 		showMessageBox: async (winOrOpts: unknown, opts?: unknown) => {
 			const cfg = parseDialogOptions<ElectronMessageBoxOptions>(winOrOpts, opts);
@@ -2194,7 +2458,10 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 			}
 			const props = Array.isArray(cfg.properties) ? cfg.properties : [];
 			const isDir = props.includes('openDirectory') && !props.includes('openFile');
-			const { currentFolder } = splitDefaultPath(cfg.defaultPath, true);
+			const { currentFolder } = splitDefaultPath(
+				cfg.defaultPath ?? (isWindowsHost() ? app.getPath('documents') : undefined),
+				true
+			);
 			const openOpts = {
 				mode: isDir ? 'select-folder' : 'open',
 				title: cfg.title || (isDir ? 'Open Folder' : 'Open File'),
@@ -2205,6 +2472,10 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 				createDirectory: props.includes('createDirectory') || isDir,
 				filters: toPortalFilters(cfg.filters),
 			} as const;
+			const comdlg32 = isWindowsHost() ? getComdlg32Bridge() : undefined;
+			if (comdlg32 && typeof comdlg32.GetOpenFileName === 'function') {
+				return comdlg32.GetOpenFileName(openOpts as unknown as Record<string, unknown>);
+			}
 			const hostBridge = (globalThis as unknown as {
 				__vibeosIdeHostBridge?: {
 					showFileChooser: (options: Record<string, unknown>) => Promise<{ canceled: boolean; filePaths: string[] }>;
@@ -2239,14 +2510,29 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 			portal.registerPortalDesktopApi(api);
 			return portal.showPortalFileChooser(openOpts);
 		},
-		showOpenDialogSync: (_winOrOpts?: unknown, _opts?: unknown) => undefined,
+		showOpenDialogSync: (winOrOpts?: unknown, opts?: unknown): string[] | undefined => {
+			const cfg = parseDialogOptions<ElectronOpenDialogOptions>(winOrOpts, opts);
+			const comdlg32 = isWindowsHost() ? getComdlg32Bridge() : undefined;
+			if (comdlg32 && typeof comdlg32.GetOpenFileNameSync === 'function') {
+				return comdlg32.GetOpenFileNameSync({
+					title: cfg.title || 'Open File',
+					defaultPath: cfg.defaultPath ?? app.getPath('documents'),
+					filters: toPortalFilters(cfg.filters),
+					properties: cfg.properties,
+				});
+			}
+			return undefined;
+		},
 		showSaveDialog: async (winOrOpts: unknown, opts?: unknown) => {
 			const cfg = parseDialogOptions<ElectronSaveDialogOptions>(winOrOpts, opts);
 			if (typeof document === 'undefined') {
 				return { canceled: true, filePath: undefined };
 			}
 			const props = Array.isArray(cfg.properties) ? cfg.properties : [];
-			const { currentFolder, currentName } = splitDefaultPath(cfg.defaultPath, false);
+			const { currentFolder, currentName } = splitDefaultPath(
+				cfg.defaultPath ?? (isWindowsHost() ? app.getPath('documents') : undefined),
+				false
+			);
 			const saveOpts = {
 				mode: 'save',
 				title: cfg.title || 'Save File',
@@ -2257,6 +2543,10 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 				createDirectory: true,
 				filters: toPortalFilters(cfg.filters),
 			} as const;
+			const comdlg32 = isWindowsHost() ? getComdlg32Bridge() : undefined;
+			if (comdlg32 && typeof comdlg32.GetSaveFileName === 'function') {
+				return comdlg32.GetSaveFileName(saveOpts as unknown as Record<string, unknown>);
+			}
 			const hostBridge = (globalThis as unknown as {
 				__vibeosIdeHostBridge?: {
 					showFileChooser: (options: Record<string, unknown>) => Promise<{ canceled: boolean; filePaths: string[] }>;
@@ -2274,7 +2564,19 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 				filePath: result.canceled ? undefined : result.filePaths[0],
 			};
 		},
-		showSaveDialogSync: (_winOrOpts?: unknown, _opts?: unknown) => undefined,
+		showSaveDialogSync: (winOrOpts?: unknown, opts?: unknown): string | undefined => {
+			const cfg = parseDialogOptions<ElectronSaveDialogOptions>(winOrOpts, opts);
+			const comdlg32 = isWindowsHost() ? getComdlg32Bridge() : undefined;
+			if (comdlg32 && typeof comdlg32.GetSaveFileNameSync === 'function') {
+				return comdlg32.GetSaveFileNameSync({
+					title: cfg.title || 'Save File',
+					defaultPath: cfg.defaultPath ?? app.getPath('documents'),
+					filters: toPortalFilters(cfg.filters),
+					properties: cfg.properties,
+				});
+			}
+			return undefined;
+		},
 		showErrorBox: (title: string, content: string) => {
 			console.error(`[electron/dialog] ${title}: ${content}`);
 			if (typeof document !== 'undefined') {

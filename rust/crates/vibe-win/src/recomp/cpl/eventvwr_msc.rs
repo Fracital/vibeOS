@@ -2315,52 +2315,68 @@ pub fn format_event_data(data: &[u8], mode: EventDataDisplayMode) -> String {
         return String::new();
     }
     let mut out = String::new();
+    for (row_idx, (offset, hex_part, ascii_part)) in
+        format_event_data_rows(data, mode).into_iter().enumerate()
+    {
+        if row_idx > 0 {
+            out.push_str("\r\n");
+        }
+        out.push_str(&offset);
+        out.push_str(&hex_part);
+        out.push_str(&ascii_part);
+    }
+    out
+}
+
+/// Splits binary event payload into `(offset_prefix, hex_columns, ascii_column)` rows
+/// for both text formatting and crisp color-coded RGBA32 rendering.
+fn format_event_data_rows(data: &[u8], mode: EventDataDisplayMode) -> Vec<(String, String, String)> {
+    let mut rows = Vec::new();
     match mode {
         EventDataDisplayMode::Bytes => {
             for (row_idx, chunk) in data.chunks(8).enumerate() {
-                if row_idx > 0 {
-                    out.push_str("\r\n");
-                }
-                out.push_str(&format!("{:04x}: ", row_idx * 8));
+                let offset = format!("{:04x}: ", row_idx * 8);
+                let mut hex_part = String::with_capacity(24);
                 for b in chunk {
-                    out.push_str(&format!("{:02x} ", b));
+                    hex_part.push_str(&format!("{:02x} ", b));
                 }
                 for _ in chunk.len()..8 {
-                    out.push_str("   ");
+                    hex_part.push_str("   ");
                 }
+                let mut ascii_part = String::with_capacity(8);
                 for &b in chunk {
                     let ch = if (0x20..=0x7E).contains(&b) {
                         b as char
                     } else {
                         '.'
                     };
-                    out.push(ch);
+                    ascii_part.push(ch);
                 }
+                rows.push((offset, hex_part, ascii_part));
             }
         }
         EventDataDisplayMode::Words => {
             for (row_idx, chunk) in data.chunks(16).enumerate() {
-                if row_idx > 0 {
-                    out.push_str("\r\n");
-                }
-                out.push_str(&format!("{:04x}: ", row_idx * 16));
-                let mut offset = 0;
-                while offset < chunk.len() {
-                    let b0 = chunk[offset] as u32;
-                    let b1 = *chunk.get(offset + 1).unwrap_or(&0) as u32;
-                    let b2 = *chunk.get(offset + 2).unwrap_or(&0) as u32;
-                    let b3 = *chunk.get(offset + 3).unwrap_or(&0) as u32;
+                let offset = format!("{:04x}: ", row_idx * 16);
+                let mut hex_part = String::with_capacity(36);
+                let mut byte_off = 0;
+                while byte_off < chunk.len() {
+                    let b0 = chunk[byte_off] as u32;
+                    let b1 = *chunk.get(byte_off + 1).unwrap_or(&0) as u32;
+                    let b2 = *chunk.get(byte_off + 2).unwrap_or(&0) as u32;
+                    let b3 = *chunk.get(byte_off + 3).unwrap_or(&0) as u32;
                     let dword = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
-                    if offset > 0 {
-                        out.push(' ');
+                    if byte_off > 0 {
+                        hex_part.push(' ');
                     }
-                    out.push_str(&format!("{:08x}", dword));
-                    offset += 4;
+                    hex_part.push_str(&format!("{:08x}", dword));
+                    byte_off += 4;
                 }
+                rows.push((offset, hex_part, String::new()));
             }
         }
     }
-    out
+    rows
 }
 
 fn seed_application_events() -> Vec<EventRecord> {
@@ -2819,6 +2835,150 @@ impl EventvwrMscRecomp {
             }
         }
         cats
+    }
+
+    /// Appends a live event record to the target log, enforcing `max_size_kb` and
+    /// `OverwritePolicy`. Returns the assigned record number, or 0 if the log is full
+    /// under `OverwritePolicy::DoNotOverwrite`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_event(
+        &mut self,
+        kind: EventLogKind,
+        event_type: EventType,
+        source: impl Into<String>,
+        category: impl Into<String>,
+        event_id: u32,
+        user: impl Into<String>,
+        description: impl Into<String>,
+        data: Vec<u8>,
+    ) -> u32 {
+        let idx = kind.scope_index();
+        let max_bytes = (self.logs[idx].settings.max_size_kb as usize).saturating_mul(1024);
+        if self.logs[idx].estimated_bytes() >= max_bytes {
+            match self.logs[idx].settings.overwrite_policy {
+                OverwritePolicy::DoNotOverwrite => {
+                    self.last_error = format!(
+                        "The {} event log file is full.",
+                        self.logs[idx].settings.display_name
+                    );
+                    return 0;
+                }
+                OverwritePolicy::OverwriteAsNeeded | OverwritePolicy::OverwriteOlderThanDays(_) => {
+                    while self.logs[idx].estimated_bytes() >= max_bytes
+                        && !self.logs[idx].records.is_empty()
+                    {
+                        self.logs[idx].records.remove(0);
+                    }
+                }
+            }
+        }
+        let rec_no = self.logs[idx].next_record_number;
+        self.logs[idx].next_record_number += 1;
+        let mins = (rec_no % 60) as u32;
+        let secs = ((rec_no * 7) % 60) as u32;
+        let time = format!("02:{:02}:{:02} PM", mins, secs);
+        let date = "12/14/2026".to_string();
+        self.logs[idx].settings.modified = format!("{} {}", date, time);
+        self.logs[idx].records.push(EventRecord {
+            record_number: rec_no,
+            event_type,
+            date,
+            time,
+            source: source.into(),
+            category: category.into(),
+            event_id,
+            user: user.into(),
+            computer: "VIBEOS-XP".to_string(),
+            description: description.into(),
+            data,
+        });
+        self.last_error.clear();
+        if kind == self.active_log {
+            self.sync_active_dialog_controls();
+        }
+        rec_no
+    }
+
+    /// Returns `[Information, Warning, Error, SuccessAudit, FailureAudit]` counts for a log.
+    pub fn log_level_counts(&self, kind: EventLogKind) -> [usize; 5] {
+        let mut counts = [0usize; 5];
+        for ev in &self.logs[kind.scope_index()].records {
+            match ev.event_type {
+                EventType::Information => counts[0] += 1,
+                EventType::Warning => counts[1] += 1,
+                EventType::Error => counts[2] += 1,
+                EventType::SuccessAudit => counts[3] += 1,
+                EventType::FailureAudit => counts[4] += 1,
+            }
+        }
+        counts
+    }
+
+    /// Returns how many records in the active log match the current `draft_filter`.
+    pub fn draft_filter_match_count(&self) -> usize {
+        self.current_log()
+            .records
+            .iter()
+            .filter(|ev| self.draft_filter.matches(ev))
+            .count()
+    }
+
+    /// Updates event level checkboxes in the active log filter and refreshes the view.
+    pub fn set_filter_levels(
+        &mut self,
+        information: bool,
+        warning: bool,
+        error: bool,
+        success_audit: bool,
+        failure_audit: bool,
+    ) {
+        self.draft_filter.information = information;
+        self.draft_filter.warning = warning;
+        self.draft_filter.error = error;
+        self.draft_filter.success_audit = success_audit;
+        self.draft_filter.failure_audit = failure_audit;
+        self.current_log_mut().filter = self.draft_filter.clone();
+        self.selected_visible_index = 0;
+        self.sync_active_dialog_controls();
+    }
+
+    /// Filters the active log by event source (pass `"(All)"` to match all sources).
+    pub fn set_filter_source(&mut self, source: &str) {
+        let normalized = if source.trim().is_empty() {
+            "(All)".to_string()
+        } else {
+            source.trim().to_string()
+        };
+        self.draft_filter.source = normalized;
+        self.current_log_mut().filter = self.draft_filter.clone();
+        self.selected_visible_index = 0;
+        self.sync_active_dialog_controls();
+    }
+
+    /// Filters the active log by event category (pass `"(All)"` to match all categories).
+    pub fn set_filter_category(&mut self, category: &str) {
+        let normalized = if category.trim().is_empty() {
+            "(All)".to_string()
+        } else {
+            category.trim().to_string()
+        };
+        self.draft_filter.category = normalized;
+        self.current_log_mut().filter = self.draft_filter.clone();
+        self.selected_visible_index = 0;
+        self.sync_active_dialog_controls();
+    }
+
+    /// Applies a full `EventFilter` to the active log immediately.
+    pub fn apply_filter(&mut self, filter: EventFilter) {
+        self.draft_filter = filter.clone();
+        self.current_log_mut().filter = filter;
+        self.selected_visible_index = 0;
+        self.sync_active_dialog_controls();
+    }
+
+    /// Resets the active log filter to show all records.
+    pub fn clear_filter(&mut self) {
+        self.apply_filter(EventFilter::default());
     }
 
     pub fn open_dialog(&mut self, dlg: EventvwrActiveDialog) {
@@ -3371,8 +3531,73 @@ impl EventvwrMscRecomp {
                 self.export_visible_list();
                 return WndProcResult::Handled;
             }
-            IDM_FILE_OPTIONS | IDM_ACTION_OPEN_LOG | IDM_ACTION_NEW_VIEW | IDM_HELP_TOPICS
-            | IDM_HELP_ABOUT => {
+            IDM_FILE_OPTIONS => {
+                self.status_message =
+                    "Console Options: User mode (full access), Event Viewer (Local)".to_string();
+                self.dialog_tree
+                    .set_dlg_item_text(IDC_EV_STATUSBAR, self.status_message.clone());
+                return WndProcResult::Handled;
+            }
+            IDM_ACTION_OPEN_LOG => {
+                if let Some(latest) = self.saved_archives.last().cloned() {
+                    self.status_message = format!("Opened archived log: {}", latest);
+                } else {
+                    self.status_message = format!(
+                        "Open Log File: {}",
+                        self.current_log().settings.file_path
+                    );
+                }
+                self.dialog_tree
+                    .set_dlg_item_text(IDC_EV_STATUSBAR, self.status_message.clone());
+                return WndProcResult::Handled;
+            }
+            IDM_ACTION_NEW_VIEW => {
+                let log_name = self.current_log().settings.display_name.clone();
+                let count = self.visible_record_indices().len();
+                self.status_message = format!("New Log View: {} ({} event(s))", log_name, count);
+                self.dialog_tree
+                    .set_dlg_item_text(IDC_EV_STATUSBAR, self.status_message.clone());
+                return WndProcResult::Handled;
+            }
+            IDM_HELP_TOPICS => {
+                self.status_message = match self.active_dialog {
+                    EventvwrActiveDialog::MainConsole => format!(
+                        "Help: Event Viewer (els.dll) viewing {} log",
+                        self.current_log().settings.display_name
+                    ),
+                    EventvwrActiveDialog::EventProperties => {
+                        "Help: Event Properties - use Up/Down to browse, Bytes/Words for hex data"
+                            .to_string()
+                    }
+                    EventvwrActiveDialog::LogPropertiesGeneral => {
+                        "Help: Log Properties - configure maximum log size and overwrite policy"
+                            .to_string()
+                    }
+                    EventvwrActiveDialog::LogPropertiesFilter => {
+                        "Help: Filter - restrict displayed events by type, source, category, or ID"
+                            .to_string()
+                    }
+                    EventvwrActiveDialog::FindEvent => {
+                        "Help: Find - search events by type, source, ID, or description text"
+                            .to_string()
+                    }
+                    EventvwrActiveDialog::ClearLogConfirm => {
+                        "Help: Save an archive (.evt) before clearing the active event log"
+                            .to_string()
+                    }
+                };
+                if self.active_dialog == EventvwrActiveDialog::MainConsole {
+                    self.dialog_tree
+                        .set_dlg_item_text(IDC_EV_STATUSBAR, self.status_message.clone());
+                }
+                return WndProcResult::Handled;
+            }
+            IDM_HELP_ABOUT => {
+                self.status_message =
+                    "Microsoft Management Console 2.0: Event Viewer Snap-In (els.dll 5.1.2600.5512)"
+                        .to_string();
+                self.dialog_tree
+                    .set_dlg_item_text(IDC_EV_STATUSBAR, self.status_message.clone());
                 return WndProcResult::Handled;
             }
             _ => {}
@@ -3414,18 +3639,38 @@ impl EventvwrMscRecomp {
                     self.open_dialog(EventvwrActiveDialog::MainConsole);
                     WndProcResult::Handled
                 }
-                IDHELP => WndProcResult::Handled,
+                IDHELP => {
+                    self.status_message =
+                        "Help: Event Properties - use Up/Down to browse, Bytes/Words for hex data"
+                            .to_string();
+                    WndProcResult::Handled
+                }
                 _ => WndProcResult::Unhandled,
             },
             EventvwrActiveDialog::LogPropertiesGeneral => match id {
+                IDC_LOG_DISPLAY_NAME if notify == EN_CHANGE => {
+                    if let Some(txt) = self.dialog_tree.get_dlg_item_text(IDC_LOG_DISPLAY_NAME) {
+                        let trimmed = txt.trim();
+                        if !trimmed.is_empty() {
+                            self.draft_settings.display_name = trimmed.to_string();
+                            self.dialog_tree.title =
+                                format!("{} Properties", self.draft_settings.display_name);
+                        }
+                    }
+                    WndProcResult::Handled
+                }
                 IDC_LOG_OVERWRITE_AS_NEEDED => {
                     self.draft_settings.overwrite_policy = OverwritePolicy::OverwriteAsNeeded;
                     self.sync_active_dialog_controls();
                     WndProcResult::Handled
                 }
                 IDC_LOG_OVERWRITE_OLDER => {
+                    let days = match self.draft_settings.overwrite_policy {
+                        OverwritePolicy::OverwriteOlderThanDays(d) => d,
+                        _ => 7,
+                    };
                     self.draft_settings.overwrite_policy =
-                        OverwritePolicy::OverwriteOlderThanDays(7);
+                        OverwritePolicy::OverwriteOlderThanDays(days);
                     self.sync_active_dialog_controls();
                     WndProcResult::Handled
                 }
@@ -3506,10 +3751,36 @@ impl EventvwrMscRecomp {
                     }
                     WndProcResult::Handled
                 }
+                IDC_FLT_SOURCE if notify == BN_CLICKED => {
+                    let sources = self.distinct_sources();
+                    if !sources.is_empty() {
+                        let cur = sources
+                            .iter()
+                            .position(|s| s.eq_ignore_ascii_case(&self.draft_filter.source))
+                            .unwrap_or(0);
+                        let next = (cur + 1) % sources.len();
+                        self.draft_filter.source = sources[next].clone();
+                        self.sync_active_dialog_controls();
+                    }
+                    WndProcResult::Handled
+                }
                 IDC_FLT_CATEGORY if notify == CBN_SELCHANGE => {
                     let cats = self.distinct_categories();
                     if let Some(cat) = cats.get(lparam as usize) {
                         self.draft_filter.category = cat.clone();
+                        self.sync_active_dialog_controls();
+                    }
+                    WndProcResult::Handled
+                }
+                IDC_FLT_CATEGORY if notify == BN_CLICKED => {
+                    let cats = self.distinct_categories();
+                    if !cats.is_empty() {
+                        let cur = cats
+                            .iter()
+                            .position(|c| c.eq_ignore_ascii_case(&self.draft_filter.category))
+                            .unwrap_or(0);
+                        let next = (cur + 1) % cats.len();
+                        self.draft_filter.category = cats[next].clone();
                         self.sync_active_dialog_controls();
                     }
                     WndProcResult::Handled
@@ -3521,6 +3792,47 @@ impl EventvwrMscRecomp {
                         Some(lparam as u32)
                     };
                     self.sync_active_dialog_controls();
+                    WndProcResult::Handled
+                }
+                IDC_FLT_USER if notify == EN_CHANGE => {
+                    if let Some(txt) = self.dialog_tree.get_dlg_item_text(IDC_FLT_USER) {
+                        self.draft_filter.user = txt.trim().to_string();
+                    }
+                    WndProcResult::Handled
+                }
+                IDC_FLT_COMPUTER if notify == EN_CHANGE => {
+                    if let Some(txt) = self.dialog_tree.get_dlg_item_text(IDC_FLT_COMPUTER) {
+                        self.draft_filter.computer = txt.trim().to_string();
+                    }
+                    WndProcResult::Handled
+                }
+                IDC_FLT_FROM_MODE if notify == CBN_SELCHANGE || notify == BN_CLICKED => {
+                    let mode_text = if lparam == 1 {
+                        "Events on"
+                    } else if notify == BN_CLICKED
+                        && self.dialog_tree.get_dlg_item_text(IDC_FLT_FROM_MODE)
+                            == Some("First event")
+                    {
+                        "Events on"
+                    } else {
+                        "First event"
+                    };
+                    self.dialog_tree
+                        .set_dlg_item_text(IDC_FLT_FROM_MODE, mode_text.to_string());
+                    WndProcResult::Handled
+                }
+                IDC_FLT_TO_MODE if notify == CBN_SELCHANGE || notify == BN_CLICKED => {
+                    let mode_text = if lparam == 1 {
+                        "Events on"
+                    } else if notify == BN_CLICKED
+                        && self.dialog_tree.get_dlg_item_text(IDC_FLT_TO_MODE) == Some("Last event")
+                    {
+                        "Events on"
+                    } else {
+                        "Last event"
+                    };
+                    self.dialog_tree
+                        .set_dlg_item_text(IDC_FLT_TO_MODE, mode_text.to_string());
                     WndProcResult::Handled
                 }
                 IDC_FLT_RESTORE_DEFAULTS => {
@@ -3568,6 +3880,79 @@ impl EventvwrMscRecomp {
                     self.sync_active_dialog_controls();
                     WndProcResult::Handled
                 }
+                IDC_FIND_SOURCE if notify == CBN_SELCHANGE => {
+                    let sources = self.distinct_sources();
+                    if let Some(src) = sources.get(lparam as usize) {
+                        self.find_criteria.filter.source = src.clone();
+                        self.sync_active_dialog_controls();
+                    }
+                    WndProcResult::Handled
+                }
+                IDC_FIND_SOURCE if notify == BN_CLICKED => {
+                    let sources = self.distinct_sources();
+                    if !sources.is_empty() {
+                        let cur = sources
+                            .iter()
+                            .position(|s| {
+                                s.eq_ignore_ascii_case(&self.find_criteria.filter.source)
+                            })
+                            .unwrap_or(0);
+                        let next = (cur + 1) % sources.len();
+                        self.find_criteria.filter.source = sources[next].clone();
+                        self.sync_active_dialog_controls();
+                    }
+                    WndProcResult::Handled
+                }
+                IDC_FIND_CATEGORY if notify == CBN_SELCHANGE => {
+                    let cats = self.distinct_categories();
+                    if let Some(cat) = cats.get(lparam as usize) {
+                        self.find_criteria.filter.category = cat.clone();
+                        self.sync_active_dialog_controls();
+                    }
+                    WndProcResult::Handled
+                }
+                IDC_FIND_CATEGORY if notify == BN_CLICKED => {
+                    let cats = self.distinct_categories();
+                    if !cats.is_empty() {
+                        let cur = cats
+                            .iter()
+                            .position(|c| {
+                                c.eq_ignore_ascii_case(&self.find_criteria.filter.category)
+                            })
+                            .unwrap_or(0);
+                        let next = (cur + 1) % cats.len();
+                        self.find_criteria.filter.category = cats[next].clone();
+                        self.sync_active_dialog_controls();
+                    }
+                    WndProcResult::Handled
+                }
+                IDC_FIND_EVENT_ID if notify == EN_CHANGE || notify == BN_CLICKED => {
+                    self.find_criteria.filter.event_id = if lparam <= 0 {
+                        None
+                    } else {
+                        Some(lparam as u32)
+                    };
+                    self.sync_active_dialog_controls();
+                    WndProcResult::Handled
+                }
+                IDC_FIND_USER if notify == EN_CHANGE => {
+                    if let Some(txt) = self.dialog_tree.get_dlg_item_text(IDC_FIND_USER) {
+                        self.find_criteria.filter.user = txt.trim().to_string();
+                    }
+                    WndProcResult::Handled
+                }
+                IDC_FIND_COMPUTER if notify == EN_CHANGE => {
+                    if let Some(txt) = self.dialog_tree.get_dlg_item_text(IDC_FIND_COMPUTER) {
+                        self.find_criteria.filter.computer = txt.trim().to_string();
+                    }
+                    WndProcResult::Handled
+                }
+                IDC_FIND_DESCRIPTION if notify == EN_CHANGE => {
+                    if let Some(txt) = self.dialog_tree.get_dlg_item_text(IDC_FIND_DESCRIPTION) {
+                        self.find_criteria.description_substring = txt.to_string();
+                    }
+                    WndProcResult::Handled
+                }
                 IDC_FIND_DIR_UP => {
                     self.find_criteria.search_down = false;
                     self.sync_active_dialog_controls();
@@ -3612,16 +3997,10 @@ impl EventvwrMscRecomp {
         }
     }
 
-    /// Renders the active Event Viewer dialog tree and live log panes to RGBA32.
-    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
-        let mut buf = self
-            .dialog_tree
-            .render_rgba32(width, height, XP_DIALOG_BG_RGBA);
-        let w = width as usize;
-        let h = height as usize;
-
+    /// Dispatches a pointer click (or double click) at client pixel `(x, y)` against
+    /// the active dialog's controls, scope tree, and event list.
+    pub fn hit_test_click(&mut self, x: i32, y: i32, double_click: bool) -> WndProcResult {
         if self.active_dialog == EventvwrActiveDialog::MainConsole {
-            // Render scope tree nodes inside IDC_EV_SCOPE_TREE
             if let Some(tree) = self
                 .dialog_tree
                 .children
@@ -3629,56 +4008,21 @@ impl EventvwrMscRecomp {
                 .find(|c| c.control_id == IDC_EV_SCOPE_TREE)
             {
                 let r = tree.rect;
-                fill_rect_rgba(&mut buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
-                draw_text_rgba32(
-                    &mut buf,
-                    w,
-                    r.x + 6,
-                    r.y + 6,
-                    "Event Viewer (Local)",
-                    [0x00, 0x00, 0x00, 0xFF],
-                    TextStyle::regular(11.0),
-                    r.x + r.w - 4,
-                );
-                for (i, kind) in EventLogKind::ALL.iter().enumerate() {
-                    let row_y = r.y + 24 + (i as i32) * 18;
-                    if row_y + 16 >= r.y + r.h {
-                        break;
+                if rect_contains(r, x, y) {
+                    for (i, _) in EventLogKind::ALL.iter().enumerate() {
+                        let row_y = r.y + 24 + (i as i32) * 18;
+                        if y >= row_y - 1 && y < row_y + 16 {
+                            return self.wnd_proc(
+                                WM_NOTIFY,
+                                IDC_EV_SCOPE_TREE as usize,
+                                make_notify_lparam(TVN_SELCHANGED, i as u16),
+                            );
+                        }
                     }
-                    let selected = *kind == self.active_log;
-                    if selected {
-                        fill_rect_rgba(
-                            &mut buf,
-                            w,
-                            h,
-                            PxRect {
-                                x: r.x + 14,
-                                y: row_y - 1,
-                                w: (r.w - 18).max(0),
-                                h: 16,
-                            },
-                            [0x31, 0x6A, 0xC5, 0xFF],
-                        );
-                    }
-                    let fg = if selected {
-                        [0xFF, 0xFF, 0xFF, 0xFF]
-                    } else {
-                        [0x00, 0x00, 0x00, 0xFF]
-                    };
-                    draw_text_rgba32(
-                        &mut buf,
-                        w,
-                        r.x + 18,
-                        row_y + 1,
-                        kind.as_str(),
-                        fg,
-                        TextStyle::regular(11.0),
-                        r.x + r.w - 4,
-                    );
+                    return WndProcResult::Handled;
                 }
             }
 
-            // Render event list header and rows inside IDC_EV_EVENT_LIST
             if let Some(list) = self
                 .dialog_tree
                 .children
@@ -3686,91 +4030,448 @@ impl EventvwrMscRecomp {
                 .find(|c| c.control_id == IDC_EV_EVENT_LIST)
             {
                 let r = list.rect;
-                fill_rect_rgba(&mut buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
-                fill_rect_rgba(
-                    &mut buf,
-                    w,
-                    h,
-                    PxRect {
-                        x: r.x + 1,
-                        y: r.y + 1,
-                        w: (r.w - 2).max(0),
-                        h: 18,
-                    },
-                    [0xEB, 0xEA, 0xDB, 0xFF],
-                );
-                draw_text_rgba32(
-                    &mut buf,
-                    w,
-                    r.x + 6,
-                    r.y + 4,
-                    "Type        Date        Time         Source              Event",
-                    [0x00, 0x00, 0x00, 0xFF],
-                    TextStyle::regular(11.0),
-                    r.x + r.w - 4,
-                );
-                let visible = self.visible_events();
-                for (row_idx, ev) in visible.iter().enumerate() {
-                    let row_y = r.y + 21 + (row_idx as i32) * 17;
-                    if row_y + 16 >= r.y + r.h {
-                        break;
+                if rect_contains(r, x, y) {
+                    if y < r.y + 20 {
+                        let cmd = match self.sort_order {
+                            EventSortOrder::NewestFirst => IDM_VIEW_OLDEST_FIRST,
+                            EventSortOrder::OldestFirst => IDM_VIEW_NEWEST_FIRST,
+                        };
+                        return self.wnd_proc(WM_COMMAND, cmd as usize, 0);
                     }
-                    let selected = row_idx == self.selected_visible_index;
-                    if selected {
+                    let row_idx = ((y - (r.y + 21)) / 17).max(0) as usize;
+                    let count = self.visible_record_indices().len();
+                    if row_idx < count {
+                        let code = if double_click {
+                            NM_DBLCLK
+                        } else {
+                            LVN_ITEMCHANGED
+                        };
+                        return self.wnd_proc(
+                            WM_NOTIFY,
+                            IDC_EV_EVENT_LIST as usize,
+                            make_notify_lparam(code, row_idx as u16),
+                        );
+                    }
+                    return WndProcResult::Handled;
+                }
+            }
+        }
+
+        let hit = self.dialog_tree.children.iter().find_map(|c| {
+            if c.enabled
+                && c.control_id != IDC_STATIC
+                && matches!(c.class_name, "BUTTON" | "COMBOBOX")
+                && rect_contains(c.rect, x, y)
+            {
+                Some(c.control_id)
+            } else {
+                None
+            }
+        });
+        if let Some(ctrl_id) = hit {
+            return self.wnd_proc(
+                WM_COMMAND,
+                make_wparam(ctrl_id as u16, BN_CLICKED),
+                0,
+            );
+        }
+        WndProcResult::Unhandled
+    }
+
+    /// Renders the active Event Viewer dialog tree and live log panes to RGBA32.
+    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let mut buf = self
+            .dialog_tree
+            .render_rgba32(width, height, XP_DIALOG_BG_RGBA);
+        let w = width as usize;
+        let h = height as usize;
+        let xp_border = [0x7F, 0x9D, 0xB9, 0xFF];
+
+        match self.active_dialog {
+            EventvwrActiveDialog::MainConsole => {
+                // Render scope tree nodes inside IDC_EV_SCOPE_TREE
+                if let Some(tree) = self
+                    .dialog_tree
+                    .children
+                    .iter()
+                    .find(|c| c.control_id == IDC_EV_SCOPE_TREE)
+                {
+                    let r = tree.rect;
+                    fill_rect_rgba(&mut buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
+                    stroke_rect_rgba(&mut buf, w, h, r, xp_border);
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        r.x + 6,
+                        r.y + 6,
+                        "Event Viewer (Local)",
+                        [0x00, 0x00, 0x00, 0xFF],
+                        TextStyle::regular(11.0),
+                        r.x + r.w - 4,
+                    );
+                    for (i, kind) in EventLogKind::ALL.iter().enumerate() {
+                        let row_y = r.y + 24 + (i as i32) * 18;
+                        if row_y + 16 >= r.y + r.h {
+                            break;
+                        }
+                        // Tree connector lines
                         fill_rect_rgba(
                             &mut buf,
                             w,
                             h,
                             PxRect {
-                                x: r.x + 1,
-                                y: row_y,
-                                w: (r.w - 2).max(0),
-                                h: 16,
+                                x: r.x + 10,
+                                y: row_y - 6,
+                                w: 1,
+                                h: 14,
                             },
-                            [0x31, 0x6A, 0xC5, 0xFF],
+                            [0x99, 0x99, 0x99, 0xFF],
+                        );
+                        fill_rect_rgba(
+                            &mut buf,
+                            w,
+                            h,
+                            PxRect {
+                                x: r.x + 10,
+                                y: row_y + 7,
+                                w: 6,
+                                h: 1,
+                            },
+                            [0x99, 0x99, 0x99, 0xFF],
+                        );
+                        let selected = *kind == self.active_log;
+                        if selected {
+                            fill_rect_rgba(
+                                &mut buf,
+                                w,
+                                h,
+                                PxRect {
+                                    x: r.x + 16,
+                                    y: row_y - 1,
+                                    w: (r.w - 20).max(0),
+                                    h: 16,
+                                },
+                                [0x31, 0x6A, 0xC5, 0xFF],
+                            );
+                        }
+                        // Miniature log icon
+                        fill_rect_rgba(
+                            &mut buf,
+                            w,
+                            h,
+                            PxRect {
+                                x: r.x + 19,
+                                y: row_y + 2,
+                                w: 8,
+                                h: 10,
+                            },
+                            [0xF2, 0xF5, 0xFA, 0xFF],
+                        );
+                        stroke_rect_rgba(
+                            &mut buf,
+                            w,
+                            h,
+                            PxRect {
+                                x: r.x + 19,
+                                y: row_y + 2,
+                                w: 8,
+                                h: 10,
+                            },
+                            [0x4A, 0x6B, 0x9A, 0xFF],
+                        );
+                        let fg = if selected {
+                            [0xFF, 0xFF, 0xFF, 0xFF]
+                        } else {
+                            [0x00, 0x00, 0x00, 0xFF]
+                        };
+                        let store = self.log_store(*kind);
+                        let label = format!("{} ({})", store.settings.display_name, store.records.len());
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            r.x + 31,
+                            row_y + 1,
+                            &label,
+                            fg,
+                            TextStyle::regular(11.0),
+                            r.x + r.w - 4,
                         );
                     }
+                }
+
+                // Render event list header and rows inside IDC_EV_EVENT_LIST
+                if let Some(list) = self
+                    .dialog_tree
+                    .children
+                    .iter()
+                    .find(|c| c.control_id == IDC_EV_EVENT_LIST)
+                {
+                    let r = list.rect;
+                    fill_rect_rgba(&mut buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
+                    stroke_rect_rgba(&mut buf, w, h, r, xp_border);
                     fill_rect_rgba(
                         &mut buf,
                         w,
                         h,
                         PxRect {
-                            x: r.x + 5,
-                            y: row_y + 4,
-                            w: 8,
-                            h: 8,
+                            x: r.x + 1,
+                            y: r.y + 1,
+                            w: (r.w - 2).max(0),
+                            h: 18,
                         },
-                        ev.event_type.badge_rgba(),
+                        [0xEB, 0xEA, 0xDB, 0xFF],
                     );
-                    let fg = if selected {
-                        [0xFF, 0xFF, 0xFF, 0xFF]
-                    } else {
-                        [0x00, 0x00, 0x00, 0xFF]
+                    fill_rect_rgba(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: r.x + 1,
+                            y: r.y + 19,
+                            w: (r.w - 2).max(0),
+                            h: 1,
+                        },
+                        [0xCB, 0xC7, 0xB8, 0xFF],
+                    );
+                    let sort_mark = match self.sort_order {
+                        EventSortOrder::NewestFirst => "v",
+                        EventSortOrder::OldestFirst => "^",
                     };
-                    let line = format!(
-                        "{:<11} {} {} {:<18} {}",
-                        ev.event_type.as_str(),
-                        ev.date,
-                        ev.time,
-                        ev.source,
-                        ev.event_id
+                    let header_text = format!(
+                        "Type        Date {}      Time         Source              Event",
+                        sort_mark
                     );
                     draw_text_rgba32(
                         &mut buf,
                         w,
-                        r.x + 18,
-                        row_y + 2,
-                        &line,
-                        fg,
+                        r.x + 6,
+                        r.y + 4,
+                        &header_text,
+                        [0x00, 0x00, 0x00, 0xFF],
                         TextStyle::regular(11.0),
                         r.x + r.w - 4,
                     );
+                    let visible = self.visible_events();
+                    if visible.is_empty() {
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            r.x + 16,
+                            r.y + 32,
+                            "(No events match the current filter)",
+                            [0x66, 0x66, 0x66, 0xFF],
+                            TextStyle::regular(11.0),
+                            r.x + r.w - 8,
+                        );
+                    } else {
+                        for (row_idx, ev) in visible.iter().enumerate() {
+                            let row_y = r.y + 21 + (row_idx as i32) * 17;
+                            if row_y + 16 >= r.y + r.h {
+                                break;
+                            }
+                            let selected = row_idx == self.selected_visible_index;
+                            if selected {
+                                fill_rect_rgba(
+                                    &mut buf,
+                                    w,
+                                    h,
+                                    PxRect {
+                                        x: r.x + 1,
+                                        y: row_y,
+                                        w: (r.w - 2).max(0),
+                                        h: 16,
+                                    },
+                                    [0x31, 0x6A, 0xC5, 0xFF],
+                                );
+                            } else if row_idx % 2 == 1 {
+                                fill_rect_rgba(
+                                    &mut buf,
+                                    w,
+                                    h,
+                                    PxRect {
+                                        x: r.x + 1,
+                                        y: row_y,
+                                        w: (r.w - 2).max(0),
+                                        h: 16,
+                                    },
+                                    [0xF7, 0xF7, 0xF5, 0xFF],
+                                );
+                            }
+                            draw_event_type_badge(&mut buf, w, h, r.x + 4, row_y + 3, ev.event_type);
+                            let fg = if selected {
+                                [0xFF, 0xFF, 0xFF, 0xFF]
+                            } else {
+                                [0x00, 0x00, 0x00, 0xFF]
+                            };
+                            let line = format!(
+                                "{:<11} {} {} {:<18} {}",
+                                ev.event_type.as_str(),
+                                ev.date,
+                                ev.time,
+                                ev.source,
+                                ev.event_id
+                            );
+                            draw_text_rgba32(
+                                &mut buf,
+                                w,
+                                r.x + 18,
+                                row_y + 2,
+                                &line,
+                                fg,
+                                TextStyle::regular(11.0),
+                                r.x + r.w - 4,
+                            );
+                        }
+                    }
                 }
             }
+            EventvwrActiveDialog::EventProperties => {
+                if let Some(ev) = self.selected_event() {
+                    // Draw crisp event type badge next to Type field
+                    if let Some(type_ctrl) = self
+                        .dialog_tree
+                        .children
+                        .iter()
+                        .find(|c| c.control_id == IDC_EV_PROP_TYPE)
+                    {
+                        draw_event_type_badge(
+                            &mut buf,
+                            w,
+                            h,
+                            type_ctrl.rect.x + type_ctrl.rect.w - 13,
+                            type_ctrl.rect.y + 2,
+                            ev.event_type,
+                        );
+                    }
+
+                    // Render wrapped Description inside IDC_EV_PROP_DESCRIPTION
+                    if let Some(desc_ctrl) = self
+                        .dialog_tree
+                        .children
+                        .iter()
+                        .find(|c| c.control_id == IDC_EV_PROP_DESCRIPTION)
+                    {
+                        let r = desc_ctrl.rect;
+                        fill_rect_rgba(&mut buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
+                        stroke_rect_rgba(&mut buf, w, h, r, xp_border);
+                        let max_chars = ((r.w - 12) / 6).max(16) as usize;
+                        for (line_idx, line) in
+                            wrap_text_lines(&ev.description, max_chars).iter().enumerate()
+                        {
+                            let ly = r.y + 4 + (line_idx as i32) * 13;
+                            if ly + 12 >= r.y + r.h {
+                                break;
+                            }
+                            draw_text_rgba32(
+                                &mut buf,
+                                w,
+                                r.x + 5,
+                                ly,
+                                line,
+                                [0x10, 0x10, 0x10, 0xFF],
+                                TextStyle::regular(10.5),
+                                r.x + r.w - 4,
+                            );
+                        }
+                    }
+
+                    // Render color-coded Bytes / Words hex view inside IDC_EV_PROP_DATA
+                    if let Some(data_ctrl) = self
+                        .dialog_tree
+                        .children
+                        .iter()
+                        .find(|c| c.control_id == IDC_EV_PROP_DATA)
+                    {
+                        let r = data_ctrl.rect;
+                        fill_rect_rgba(&mut buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
+                        stroke_rect_rgba(&mut buf, w, h, r, xp_border);
+                        if ev.data.is_empty() {
+                            draw_text_rgba32(
+                                &mut buf,
+                                w,
+                                r.x + 6,
+                                r.y + 6,
+                                "(No binary data)",
+                                [0x70, 0x70, 0x70, 0xFF],
+                                TextStyle::regular(10.5),
+                                r.x + r.w - 4,
+                            );
+                        } else {
+                            let rows = format_event_data_rows(&ev.data, self.data_display_mode);
+                            for (row_idx, (offset, hex_part, ascii_part)) in
+                                rows.iter().enumerate()
+                            {
+                                let ly = r.y + 4 + (row_idx as i32) * 13;
+                                if ly + 12 >= r.y + r.h {
+                                    break;
+                                }
+                                draw_text_rgba32(
+                                    &mut buf,
+                                    w,
+                                    r.x + 5,
+                                    ly,
+                                    offset,
+                                    [0x4A, 0x5A, 0x7A, 0xFF],
+                                    TextStyle::regular(10.0),
+                                    r.x + r.w - 4,
+                                );
+                                let hex_x = r.x + 42;
+                                draw_text_rgba32(
+                                    &mut buf,
+                                    w,
+                                    hex_x,
+                                    ly,
+                                    hex_part,
+                                    [0x10, 0x10, 0x10, 0xFF],
+                                    TextStyle::regular(10.0),
+                                    r.x + r.w - 4,
+                                );
+                                if !ascii_part.is_empty() {
+                                    let ascii_x = hex_x + 150;
+                                    if ascii_x < r.x + r.w - 8 {
+                                        draw_text_rgba32(
+                                            &mut buf,
+                                            w,
+                                            ascii_x,
+                                            ly,
+                                            ascii_part,
+                                            [0x00, 0x4E, 0x98, 0xFF],
+                                            TextStyle::regular(10.0),
+                                            r.x + r.w - 4,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            EventvwrActiveDialog::LogPropertiesFilter => {
+                let matched = self.draft_filter_match_count();
+                let total = self.current_log().records.len();
+                let preview = format!("Matching events: {} of {}", matched, total);
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    12,
+                    (height as i32 - 38).max(8),
+                    &preview,
+                    [0x1F, 0x4E, 0x79, 0xFF],
+                    TextStyle::regular(10.5),
+                    (width as i32 - 12).max(40),
+                );
+            }
+            EventvwrActiveDialog::LogPropertiesGeneral
+            | EventvwrActiveDialog::FindEvent
+            | EventvwrActiveDialog::ClearLogConfirm => {}
         }
 
         buf
     }
+}
+
+fn rect_contains(rect: PxRect, x: i32, y: i32) -> bool {
+    x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h
 }
 
 fn fill_rect_rgba(buf: &mut [u8], width: usize, height: usize, rect: PxRect, color: [u8; 4]) {
@@ -3787,6 +4488,129 @@ fn fill_rect_rgba(buf: &mut [u8], width: usize, height: usize, rect: PxRect, col
             }
         }
     }
+}
+
+fn stroke_rect_rgba(buf: &mut [u8], width: usize, height: usize, rect: PxRect, color: [u8; 4]) {
+    if rect.w <= 0 || rect.h <= 0 {
+        return;
+    }
+    fill_rect_rgba(
+        buf,
+        width,
+        height,
+        PxRect {
+            x: rect.x,
+            y: rect.y,
+            w: rect.w,
+            h: 1,
+        },
+        color,
+    );
+    fill_rect_rgba(
+        buf,
+        width,
+        height,
+        PxRect {
+            x: rect.x,
+            y: rect.y + rect.h - 1,
+            w: rect.w,
+            h: 1,
+        },
+        color,
+    );
+    fill_rect_rgba(
+        buf,
+        width,
+        height,
+        PxRect {
+            x: rect.x,
+            y: rect.y,
+            w: 1,
+            h: rect.h,
+        },
+        color,
+    );
+    fill_rect_rgba(
+        buf,
+        width,
+        height,
+        PxRect {
+            x: rect.x + rect.w - 1,
+            y: rect.y,
+            w: 1,
+            h: rect.h,
+        },
+        color,
+    );
+}
+
+fn draw_event_type_badge(
+    buf: &mut [u8],
+    width: usize,
+    height: usize,
+    x: i32,
+    y: i32,
+    event_type: EventType,
+) {
+    let bg = event_type.badge_rgba();
+    let white = [0xFF, 0xFF, 0xFF, 0xFF];
+    fill_rect_rgba(buf, width, height, PxRect { x, y, w: 10, h: 10 }, bg);
+    match event_type {
+        EventType::Information => {
+            fill_rect_rgba(buf, width, height, PxRect { x: x + 4, y: y + 2, w: 2, h: 2 }, white);
+            fill_rect_rgba(buf, width, height, PxRect { x: x + 4, y: y + 5, w: 2, h: 3 }, white);
+        }
+        EventType::Warning => {
+            fill_rect_rgba(buf, width, height, PxRect { x: x + 4, y: y + 2, w: 2, h: 4 }, white);
+            fill_rect_rgba(buf, width, height, PxRect { x: x + 4, y: y + 7, w: 2, h: 1 }, white);
+        }
+        EventType::Error => {
+            for d in 0..6 {
+                fill_rect_rgba(
+                    buf,
+                    width,
+                    height,
+                    PxRect { x: x + 2 + d, y: y + 2 + d, w: 1, h: 1 },
+                    white,
+                );
+                fill_rect_rgba(
+                    buf,
+                    width,
+                    height,
+                    PxRect { x: x + 7 - d, y: y + 2 + d, w: 1, h: 1 },
+                    white,
+                );
+            }
+        }
+        EventType::SuccessAudit => {
+            fill_rect_rgba(buf, width, height, PxRect { x: x + 2, y: y + 4, w: 3, h: 3 }, white);
+            fill_rect_rgba(buf, width, height, PxRect { x: x + 5, y: y + 5, w: 3, h: 1 }, white);
+        }
+        EventType::FailureAudit => {
+            fill_rect_rgba(buf, width, height, PxRect { x: x + 3, y: y + 4, w: 4, h: 4 }, white);
+            fill_rect_rgba(buf, width, height, PxRect { x: x + 4, y: y + 2, w: 2, h: 2 }, white);
+        }
+    }
+}
+
+fn wrap_text_lines(text: &str, max_chars: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if current.is_empty() {
+            current.push_str(word);
+        } else if current.len() + 1 + word.len() <= max_chars {
+            current.push(' ');
+            current.push_str(word);
+        } else {
+            lines.push(std::mem::take(&mut current));
+            current.push_str(word);
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
 }
 
 // ============================================================================
@@ -4105,5 +4929,261 @@ mod tests {
             WndProcResult::Handled
         );
         assert_eq!(ev.refresh_count, 1);
+    }
+
+    #[test]
+    fn live_append_event_across_logs_and_retention_policies() {
+        let mut ev = EventvwrMscRecomp::new();
+        let app_rec = ev.append_event(
+            EventLogKind::Application,
+            EventType::Error,
+            "MyApp",
+            "Runtime",
+            4242,
+            "Administrator",
+            "Unhandled exception in worker thread.",
+            vec![0xDE, 0xAD, 0xBE, 0xEF, 0x41, 0x42, 0x43, 0x44],
+        );
+        assert_eq!(app_rec, 9);
+        assert_eq!(ev.visible_events().len(), 9);
+        assert_eq!(ev.visible_events()[0].event_id, 4242);
+
+        let sec_rec = ev.append_event(
+            EventLogKind::Security,
+            EventType::FailureAudit,
+            "Security",
+            "Logon/Logoff",
+            529,
+            "Guest",
+            "Interactive logon failure.",
+            Vec::new(),
+        );
+        assert_eq!(sec_rec, 7);
+        let sec_counts = ev.log_level_counts(EventLogKind::Security);
+        assert_eq!(sec_counts[3], 5); // SuccessAudit
+        assert_eq!(sec_counts[4], 2); // FailureAudit
+
+        let sys_rec = ev.append_event(
+            EventLogKind::System,
+            EventType::Warning,
+            "Service Control Manager",
+            "None",
+            7031,
+            "SYSTEM",
+            "Spooler service terminated unexpectedly.",
+            vec![0x01, 0x02, 0x03, 0x04],
+        );
+        assert_eq!(sys_rec, 9);
+        assert_eq!(ev.log_store(EventLogKind::System).records.len(), 9);
+
+        // Enforce DoNotOverwrite when log exceeds max_size_kb (64 KB = 65536 bytes)
+        ev.current_log_mut().settings.max_size_kb = 64;
+        ev.current_log_mut().settings.overwrite_policy = OverwritePolicy::DoNotOverwrite;
+        let blocked = ev.append_event(
+            EventLogKind::Application,
+            EventType::Information,
+            "MyApp",
+            "None",
+            101,
+            "N/A",
+            "Should be rejected when full.",
+            Vec::new(),
+        );
+        assert_eq!(blocked, 0);
+        assert!(ev.last_error.contains("full"));
+
+        // OverwriteAsNeeded evicts oldest records and accepts the new entry
+        ev.current_log_mut().settings.overwrite_policy = OverwritePolicy::OverwriteAsNeeded;
+        let accepted = ev.append_event(
+            EventLogKind::Application,
+            EventType::Information,
+            "MyApp",
+            "None",
+            102,
+            "N/A",
+            "Accepted after eviction.",
+            Vec::new(),
+        );
+        assert_eq!(accepted, 10);
+        assert!(ev.last_error.is_empty());
+    }
+
+    #[test]
+    fn filter_by_level_source_category_and_dialog_controls() {
+        let mut ev = EventvwrMscRecomp::new();
+        ev.select_log(EventLogKind::System);
+
+        // Filter by source "Service Control Manager"
+        ev.set_filter_source("Service Control Manager");
+        assert_eq!(ev.visible_events().len(), 2);
+        assert!(ev
+            .visible_events()
+            .iter()
+            .all(|r| r.source == "Service Control Manager"));
+
+        // Narrow by level to Error only (no SCM errors)
+        ev.set_filter_levels(false, false, true, false, false);
+        assert_eq!(ev.visible_events().len(), 0);
+
+        // Clear source to match System Error ("Disk", Event 11)
+        ev.set_filter_source("(All)");
+        assert_eq!(ev.visible_events().len(), 1);
+        assert_eq!(ev.visible_events()[0].source, "Disk");
+        assert_eq!(ev.visible_events()[0].event_id, 11);
+
+        // Reset filter
+        ev.clear_filter();
+        assert_eq!(ev.visible_events().len(), 8);
+
+        // Open Filter dialog and cycle source/category + From/To + User/Computer
+        ev.open_dialog(EventvwrActiveDialog::LogPropertiesFilter);
+        assert_eq!(ev.draft_filter_match_count(), 8);
+        assert_eq!(
+            ev.wnd_proc(WM_COMMAND, make_wparam(IDC_FLT_SOURCE as u16, BN_CLICKED), 0),
+            WndProcResult::Handled
+        );
+        assert_ne!(ev.draft_filter.source, "(All)");
+        assert!(ev.draft_filter_match_count() < 8);
+
+        assert_eq!(
+            ev.wnd_proc(
+                WM_COMMAND,
+                make_wparam(IDC_FLT_FROM_MODE as u16, CBN_SELCHANGE),
+                1,
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(
+            ev.dialog_tree.get_dlg_item_text(IDC_FLT_FROM_MODE),
+            Some("Events on")
+        );
+        assert_eq!(
+            ev.wnd_proc(
+                WM_COMMAND,
+                make_wparam(IDC_FLT_TO_MODE as u16, CBN_SELCHANGE),
+                1,
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(
+            ev.dialog_tree.get_dlg_item_text(IDC_FLT_TO_MODE),
+            Some("Events on")
+        );
+
+        let filter_frame = ev.render_rgba32(420, 380);
+        assert_eq!(filter_frame.len(), 420 * 380 * 4);
+        assert!(filter_frame
+            .chunks_exact(4)
+            .any(|px| px != XP_DIALOG_BG_RGBA));
+
+        // Find dialog source and event ID dispatch
+        ev.open_dialog(EventvwrActiveDialog::FindEvent);
+        assert_eq!(
+            ev.wnd_proc(
+                WM_COMMAND,
+                make_wparam(IDC_FIND_EVENT_ID as u16, EN_CHANGE),
+                7036,
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(ev.find_criteria.filter.event_id, Some(7036));
+        assert_eq!(
+            ev.wnd_proc(WM_COMMAND, IDC_FIND_NEXT as usize, 0),
+            WndProcResult::Handled
+        );
+        assert_eq!(ev.selected_event().unwrap().event_id, 7036);
+    }
+
+    #[test]
+    fn menu_commands_update_status_and_hit_test_hex_view() {
+        let mut ev = EventvwrMscRecomp::new();
+
+        // Previously no-op menu commands now update real status text
+        assert_eq!(
+            ev.wnd_proc(WM_COMMAND, IDM_FILE_OPTIONS as usize, 0),
+            WndProcResult::Handled
+        );
+        assert!(ev.status_message.contains("Console Options"));
+
+        assert_eq!(
+            ev.wnd_proc(WM_COMMAND, IDM_ACTION_NEW_VIEW as usize, 0),
+            WndProcResult::Handled
+        );
+        assert!(ev.status_message.contains("New Log View"));
+
+        assert_eq!(
+            ev.wnd_proc(WM_COMMAND, IDM_HELP_ABOUT as usize, 0),
+            WndProcResult::Handled
+        );
+        assert!(ev.status_message.contains("els.dll"));
+
+        assert_eq!(
+            ev.wnd_proc(WM_COMMAND, IDM_ACTION_SAVE_LOG as usize, 0),
+            WndProcResult::Handled
+        );
+        assert_eq!(
+            ev.wnd_proc(WM_COMMAND, IDM_ACTION_OPEN_LOG as usize, 0),
+            WndProcResult::Handled
+        );
+        assert!(ev.status_message.contains("Opened archived log"));
+
+        // Resize console and hit-test scope tree + list sort + double-click Event Properties
+        assert_eq!(
+            ev.wnd_proc(WM_SIZE, 0, make_lparam(760, 460)),
+            WndProcResult::Handled
+        );
+        let list_rect = ev
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_EV_EVENT_LIST)
+            .unwrap()
+            .rect;
+
+        // Click list header to toggle sort order
+        assert_eq!(
+            ev.hit_test_click(list_rect.x + 20, list_rect.y + 8, false),
+            WndProcResult::Handled
+        );
+        assert_eq!(ev.sort_order, EventSortOrder::OldestFirst);
+
+        // Toggle back to NewestFirst
+        assert_eq!(
+            ev.hit_test_click(list_rect.x + 20, list_rect.y + 8, false),
+            WndProcResult::Handled
+        );
+        assert_eq!(ev.sort_order, EventSortOrder::NewestFirst);
+
+        // Double-click row 2 (Event 1000, has 16-byte ASCII payload "Application Fail")
+        assert_eq!(
+            ev.hit_test_click(list_rect.x + 30, list_rect.y + 21 + 2 * 17 + 4, true),
+            WndProcResult::Handled
+        );
+        assert_eq!(ev.active_dialog, EventvwrActiveDialog::EventProperties);
+        assert_eq!(ev.selected_event().unwrap().event_id, 1000);
+
+        let bytes_frame = ev.render_rgba32(420, 420);
+        // Click Words radio via hit_test_click
+        let words_rect = ev
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_EV_PROP_WORDS_RADIO)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            ev.hit_test_click(words_rect.x + 4, words_rect.y + 4, false),
+            WndProcResult::Handled
+        );
+        assert_eq!(ev.data_display_mode, EventDataDisplayMode::Words);
+        let words_frame = ev.render_rgba32(420, 420);
+        assert_ne!(bytes_frame, words_frame);
+
+        // Help button inside Event Properties updates status_message
+        assert_eq!(
+            ev.wnd_proc(WM_COMMAND, IDHELP as usize, 0),
+            WndProcResult::Handled
+        );
+        assert!(ev.status_message.contains("Bytes/Words"));
     }
 }

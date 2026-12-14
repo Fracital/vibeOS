@@ -207,6 +207,93 @@ pub const IDC_RENAME_CURRENT_LABEL: u32 = 1600;
 pub const IDC_RENAME_EDIT: u32 = 1601;
 pub const IDC_RENAME_HINT: u32 = 1602;
 
+// System > Sound and System > About interactive control IDs.
+pub const IDC_SOUND_MUTE_TOGGLE: u32 = 1700;
+pub const IDC_SOUND_VOL_DEC: u32 = 1701;
+pub const IDC_SOUND_VOL_INC: u32 = 1702;
+pub const IDC_SOUND_OUTPUT_DEVICE: u32 = 1703;
+pub const IDC_SOUND_ENHANCEMENTS: u32 = 1704;
+pub const IDC_SOUND_SPATIAL: u32 = 1705;
+pub const IDC_SOUND_INPUT_MUTE: u32 = 1706;
+
+pub const IDC_ABOUT_COPY_SPECS: u32 = 1710;
+pub const IDC_ABOUT_BITLOCKER: u32 = 1711;
+
+// Personalization sub-page interactive control IDs.
+pub const IDC_PERS_BG_MODE: u32 = 1720;
+pub const IDC_PERS_BG_FIT: u32 = 1721;
+pub const IDC_PERS_ACCENT_START: u32 = 1722;
+pub const IDC_PERS_ACCENT_TITLEBAR: u32 = 1723;
+pub const IDC_PERS_TASKBAR_ALIGN: u32 = 1724;
+pub const IDC_PERS_TASKBAR_WIDGETS: u32 = 1725;
+pub const IDC_PERS_TASKBAR_TASKVIEW: u32 = 1726;
+pub const IDC_PERS_TASKBAR_AUTOHIDE: u32 = 1727;
+
+// Bluetooth & devices control IDs.
+pub const IDC_BT_MASTER_TOGGLE: u32 = 1740;
+pub const IDC_BT_DEVICE_0: u32 = 1741;
+pub const IDC_BT_DEVICE_1: u32 = 1742;
+pub const IDC_BT_DEVICE_2: u32 = 1743;
+pub const IDC_BT_TOUCHPAD_TOGGLE: u32 = 1744;
+pub const IDC_BT_PRINTER_CARD: u32 = 1745;
+
+// Network & internet control IDs.
+pub const IDC_NET_WIFI_TOGGLE: u32 = 1750;
+pub const IDC_NET_AIRPLANE_TOGGLE: u32 = 1751;
+pub const IDC_NET_VPN_TOGGLE: u32 = 1752;
+pub const IDC_NET_HOTSPOT_TOGGLE: u32 = 1753;
+pub const IDC_NET_METERED_TOGGLE: u32 = 1754;
+pub const IDC_NET_PROXY_TOGGLE: u32 = 1755;
+
+// Apps category control IDs.
+pub const IDC_APPS_SORT_CYCLE: u32 = 1760;
+pub const IDC_APPS_STORE_ONLY: u32 = 1761;
+pub const IDC_APPS_ITEM_BASE: u32 = 1762;
+
+// Accounts (Darcy Reed) extended control IDs.
+pub const IDC_ACCT_MSA_TOGGLE: u32 = 1780;
+pub const IDC_ACCT_AVATAR_CYCLE: u32 = 1781;
+pub const IDC_ACCT_LOCK_BTN: u32 = 1782;
+pub const IDC_ACCT_FAMILY_TOGGLE: u32 = 1783;
+pub const IDC_ACCT_OTHER_USERS_ADD: u32 = 1784;
+
+// Time & language control IDs.
+pub const IDC_TIME_AUTO_TIME: u32 = 1790;
+pub const IDC_TIME_AUTO_TZ: u32 = 1791;
+pub const IDC_TIME_TZ_CYCLE: u32 = 1792;
+pub const IDC_TIME_24H_TOGGLE: u32 = 1793;
+pub const IDC_TIME_LANG_CYCLE: u32 = 1794;
+
+// Gaming control IDs.
+pub const IDC_GAME_BAR_TOGGLE: u32 = 1800;
+pub const IDC_GAME_CAPTURES_TOGGLE: u32 = 1801;
+pub const IDC_GAME_MODE_TOGGLE: u32 = 1802;
+pub const IDC_GAME_HAGS_TOGGLE: u32 = 1803;
+
+// Accessibility control IDs.
+pub const IDC_ACC_TEXT_SIZE_CYCLE: u32 = 1810;
+pub const IDC_ACC_CONTRAST_TOGGLE: u32 = 1811;
+pub const IDC_ACC_NARRATOR_TOGGLE: u32 = 1812;
+pub const IDC_ACC_MAGNIFIER_TOGGLE: u32 = 1813;
+pub const IDC_ACC_CAPTIONS_TOGGLE: u32 = 1814;
+pub const IDC_ACC_MONO_AUDIO_TOGGLE: u32 = 1815;
+
+// Privacy & security control IDs.
+pub const IDC_PRIV_DEFENDER_TOGGLE: u32 = 1820;
+pub const IDC_PRIV_FIREWALL_TOGGLE: u32 = 1821;
+pub const IDC_PRIV_FIND_DEVICE_TOGGLE: u32 = 1822;
+pub const IDC_PRIV_LOCATION_TOGGLE: u32 = 1823;
+pub const IDC_PRIV_CAMERA_TOGGLE: u32 = 1824;
+pub const IDC_PRIV_MIC_TOGGLE: u32 = 1825;
+pub const IDC_PRIV_DIAGNOSTICS_TOGGLE: u32 = 1826;
+
+// Windows Update control IDs.
+pub const IDC_WU_CHECK_BTN: u32 = 1830;
+pub const IDC_WU_PAUSE_TOGGLE: u32 = 1831;
+pub const IDC_WU_GET_LATEST_TOGGLE: u32 = 1832;
+pub const IDC_WU_ACTIVE_HOURS_TOGGLE: u32 = 1833;
+pub const IDC_WU_HISTORY_CARD: u32 = 1834;
+
 // Menu command IDs.
 pub const IDM_ACCT_MANAGE: u32 = 40001;
 pub const IDM_ACCT_CHANGE_SETTINGS: u32 = 40002;
@@ -1905,6 +1992,418 @@ impl PersonalizationState {
     }
 }
 
+pub const SOUND_OUTPUT_DEVICES: [&str; 3] = [
+    "Speakers (vibeOS HD Audio)",
+    "Headphones (WH-1000XM5 Stereo)",
+    "Digital Output (HDMI Display 1)",
+];
+
+pub const WALLPAPER_MODES: [&str; 3] = ["Picture", "Solid color", "Slideshow"];
+
+pub const WALLPAPER_FITS: [&str; 6] = ["Fill", "Fit", "Stretch", "Tile", "Center", "Span"];
+
+pub const TIMEZONES: [&str; 5] = [
+    "(UTC-05:00) Eastern Time (US & Canada)",
+    "(UTC-08:00) Pacific Time (US & Canada)",
+    "(UTC+00:00) Dublin, Edinburgh, Lisbon, London",
+    "(UTC+01:00) Amsterdam, Berlin, Rome, Vienna",
+    "(UTC+09:00) Osaka, Sapporo, Tokyo",
+];
+
+pub const DISPLAY_LANGUAGES: [&str; 4] = [
+    "English (United States)",
+    "English (United Kingdom)",
+    "Japanese (Japan)",
+    "German (Germany)",
+];
+
+pub const ACCESSIBILITY_TEXT_SCALES: [u16; 4] = [100, 115, 125, 150];
+
+/// Paired Bluetooth device entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BluetoothDevice {
+    pub name: String,
+    pub kind: String,
+    pub connected: bool,
+    pub battery_pct: u8,
+}
+
+/// Bluetooth & devices category state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BluetoothState {
+    pub enabled: bool,
+    pub touchpad_enabled: bool,
+    pub default_printer: String,
+    pub devices: Vec<BluetoothDevice>,
+}
+
+impl Default for BluetoothState {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            touchpad_enabled: true,
+            default_printer: "Microsoft Print to PDF".to_string(),
+            devices: vec![
+                BluetoothDevice {
+                    name: "Surface Precision Mouse".to_string(),
+                    kind: "Mouse".to_string(),
+                    connected: true,
+                    battery_pct: 84,
+                },
+                BluetoothDevice {
+                    name: "WH-1000XM5 Headphones".to_string(),
+                    kind: "Audio".to_string(),
+                    connected: true,
+                    battery_pct: 92,
+                },
+                BluetoothDevice {
+                    name: "Keychron K2 Keyboard".to_string(),
+                    kind: "Keyboard".to_string(),
+                    connected: false,
+                    battery_pct: 61,
+                },
+            ],
+        }
+    }
+}
+
+impl BluetoothState {
+    pub fn connected_count(&self) -> usize {
+        if !self.enabled {
+            return 0;
+        }
+        self.devices.iter().filter(|d| d.connected).count()
+    }
+}
+
+/// Network & internet category state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkState {
+    pub wifi_enabled: bool,
+    pub wifi_ssid: String,
+    pub signal_bars: u8,
+    pub airplane_mode: bool,
+    pub vpn_connected: bool,
+    pub hotspot_enabled: bool,
+    pub metered_connection: bool,
+    pub proxy_enabled: bool,
+    saved_wifi_before_airplane: bool,
+}
+
+impl Default for NetworkState {
+    fn default() -> Self {
+        Self {
+            wifi_enabled: true,
+            wifi_ssid: "vibeOS-5G".to_string(),
+            signal_bars: 4,
+            airplane_mode: false,
+            vpn_connected: false,
+            hotspot_enabled: false,
+            metered_connection: false,
+            proxy_enabled: false,
+            saved_wifi_before_airplane: true,
+        }
+    }
+}
+
+impl NetworkState {
+    pub fn connection_summary(&self) -> String {
+        if self.airplane_mode {
+            "Airplane mode enabled".to_string()
+        } else if self.wifi_enabled {
+            if self.vpn_connected {
+                format!("{} (Connected, VPN active)", self.wifi_ssid)
+            } else {
+                format!("{} (Connected, secured)", self.wifi_ssid)
+            }
+        } else {
+            "Not connected".to_string()
+        }
+    }
+}
+
+/// Sort order for Installed apps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppsSortMode {
+    NameAsc,
+    SizeDesc,
+    PublisherAsc,
+}
+
+impl AppsSortMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NameAsc => "Name (A to Z)",
+            Self::SizeDesc => "Size (Large to small)",
+            Self::PublisherAsc => "Publisher (A to Z)",
+        }
+    }
+}
+
+/// Installed app record in Apps > Installed apps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledAppEntry {
+    pub id: u32,
+    pub name: String,
+    pub publisher: String,
+    pub version: String,
+    pub size_mb: u32,
+    pub installed: bool,
+}
+
+/// Apps category state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppsState {
+    pub sort_mode: AppsSortMode,
+    pub store_only_mode: bool,
+    pub installed_apps: Vec<InstalledAppEntry>,
+}
+
+impl Default for AppsState {
+    fn default() -> Self {
+        Self {
+            sort_mode: AppsSortMode::NameAsc,
+            store_only_mode: false,
+            installed_apps: vec![
+                InstalledAppEntry {
+                    id: IDC_APPS_ITEM_BASE,
+                    name: "Microsoft Edge".to_string(),
+                    publisher: "Microsoft Corporation".to_string(),
+                    version: "131.0.2903.51".to_string(),
+                    size_mb: 612,
+                    installed: true,
+                },
+                InstalledAppEntry {
+                    id: IDC_APPS_ITEM_BASE + 1,
+                    name: "Windows Terminal".to_string(),
+                    publisher: "Microsoft Corporation".to_string(),
+                    version: "1.21.2911.0".to_string(),
+                    size_mb: 48,
+                    installed: true,
+                },
+                InstalledAppEntry {
+                    id: IDC_APPS_ITEM_BASE + 2,
+                    name: "Notepad".to_string(),
+                    publisher: "Microsoft Corporation".to_string(),
+                    version: "11.2409.9.0".to_string(),
+                    size_mb: 24,
+                    installed: true,
+                },
+                InstalledAppEntry {
+                    id: IDC_APPS_ITEM_BASE + 3,
+                    name: "Paint".to_string(),
+                    publisher: "Microsoft Corporation".to_string(),
+                    version: "11.2408.30.0".to_string(),
+                    size_mb: 62,
+                    installed: true,
+                },
+                InstalledAppEntry {
+                    id: IDC_APPS_ITEM_BASE + 4,
+                    name: "Calculator".to_string(),
+                    publisher: "Microsoft Corporation".to_string(),
+                    version: "11.2405.2.0".to_string(),
+                    size_mb: 19,
+                    installed: true,
+                },
+                InstalledAppEntry {
+                    id: IDC_APPS_ITEM_BASE + 5,
+                    name: "Snipping Tool".to_string(),
+                    publisher: "Microsoft Corporation".to_string(),
+                    version: "11.2408.15.0".to_string(),
+                    size_mb: 41,
+                    installed: true,
+                },
+            ],
+        }
+    }
+}
+
+impl AppsState {
+    pub fn installed_count(&self) -> usize {
+        self.installed_apps.iter().filter(|a| a.installed).count()
+    }
+
+    pub fn installed_total_mb(&self) -> u32 {
+        self.installed_apps
+            .iter()
+            .filter(|a| a.installed)
+            .map(|a| a.size_mb)
+            .sum()
+    }
+}
+
+/// Time & language category state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimeLanguageState {
+    pub auto_time: bool,
+    pub auto_timezone: bool,
+    pub timezone_index: usize,
+    pub use_24h_clock: bool,
+    pub language_index: usize,
+}
+
+impl Default for TimeLanguageState {
+    fn default() -> Self {
+        Self {
+            auto_time: true,
+            auto_timezone: true,
+            timezone_index: 0,
+            use_24h_clock: false,
+            language_index: 0,
+        }
+    }
+}
+
+impl TimeLanguageState {
+    pub fn current_timezone(&self) -> &'static str {
+        TIMEZONES[self.timezone_index % TIMEZONES.len()]
+    }
+
+    pub fn current_language(&self) -> &'static str {
+        DISPLAY_LANGUAGES[self.language_index % DISPLAY_LANGUAGES.len()]
+    }
+}
+
+/// Gaming category state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GamingState {
+    pub game_bar_enabled: bool,
+    pub background_recording: bool,
+    pub game_mode_enabled: bool,
+    pub hardware_gpu_scheduling: bool,
+}
+
+impl Default for GamingState {
+    fn default() -> Self {
+        Self {
+            game_bar_enabled: true,
+            background_recording: false,
+            game_mode_enabled: true,
+            hardware_gpu_scheduling: true,
+        }
+    }
+}
+
+/// Accessibility category state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessibilityState {
+    pub text_scale_index: usize,
+    pub high_contrast: bool,
+    pub narrator_enabled: bool,
+    pub magnifier_enabled: bool,
+    pub live_captions: bool,
+    pub mono_audio: bool,
+}
+
+impl Default for AccessibilityState {
+    fn default() -> Self {
+        Self {
+            text_scale_index: 0,
+            high_contrast: false,
+            narrator_enabled: false,
+            magnifier_enabled: false,
+            live_captions: false,
+            mono_audio: false,
+        }
+    }
+}
+
+impl AccessibilityState {
+    pub fn current_text_scale_pct(&self) -> u16 {
+        ACCESSIBILITY_TEXT_SCALES[self.text_scale_index % ACCESSIBILITY_TEXT_SCALES.len()]
+    }
+}
+
+/// Privacy & security category state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivacySecurityState {
+    pub realtime_protection: bool,
+    pub firewall_enabled: bool,
+    pub find_my_device: bool,
+    pub location_enabled: bool,
+    pub camera_access: bool,
+    pub microphone_access: bool,
+    pub optional_diagnostics: bool,
+}
+
+impl Default for PrivacySecurityState {
+    fn default() -> Self {
+        Self {
+            realtime_protection: true,
+            firewall_enabled: true,
+            find_my_device: true,
+            location_enabled: true,
+            camera_access: true,
+            microphone_access: true,
+            optional_diagnostics: false,
+        }
+    }
+}
+
+/// Windows Update lifecycle state machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowsUpdateStatus {
+    UpToDate,
+    Checking,
+    UpdateAvailable,
+    Downloading(u8),
+    RestartRequired,
+    Paused,
+}
+
+/// Windows Update category state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowsUpdateState {
+    pub status: WindowsUpdateStatus,
+    pub paused: bool,
+    pub get_latest_updates: bool,
+    pub auto_active_hours: bool,
+    pub last_checked: String,
+    pub pending_kb: Option<String>,
+    pub installed_history: Vec<String>,
+}
+
+impl Default for WindowsUpdateState {
+    fn default() -> Self {
+        Self {
+            status: WindowsUpdateStatus::UpToDate,
+            paused: false,
+            get_latest_updates: true,
+            auto_active_hours: true,
+            last_checked: "Today, 4:15 PM".to_string(),
+            pending_kb: None,
+            installed_history: vec![
+                "2026-11 Cumulative Update for Windows 11 23H2 (KB5044285)".to_string(),
+                "Security Intelligence Update for Microsoft Defender (KB2267602)".to_string(),
+            ],
+        }
+    }
+}
+
+impl WindowsUpdateState {
+    pub fn heading(&self) -> String {
+        match self.status {
+            WindowsUpdateStatus::UpToDate => "You're up to date".to_string(),
+            WindowsUpdateStatus::Checking => "Checking for updates...".to_string(),
+            WindowsUpdateStatus::UpdateAvailable => "Updates are available".to_string(),
+            WindowsUpdateStatus::Downloading(pct) => format!("Downloading updates ({pct}%)"),
+            WindowsUpdateStatus::RestartRequired => "Restart required".to_string(),
+            WindowsUpdateStatus::Paused => "Updates paused for 7 days".to_string(),
+        }
+    }
+
+    pub fn action_label(&self) -> &'static str {
+        match self.status {
+            WindowsUpdateStatus::UpToDate => "Check for updates",
+            WindowsUpdateStatus::Checking => "Cancel check",
+            WindowsUpdateStatus::UpdateAvailable => "Download & install",
+            WindowsUpdateStatus::Downloading(_) => "Finish install",
+            WindowsUpdateStatus::RestartRequired => "Restart now",
+            WindowsUpdateStatus::Paused => "Resume updates",
+        }
+    }
+}
+
 /// Describes a rendered WinUI 3 settings card in the active content pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsCardDescriptor {
@@ -1951,6 +2450,16 @@ const SEARCH_INDEX: &[SettingsSearchResult] = &[
         target_page: SettingsPage::SystemAbout,
     },
     SettingsSearchResult {
+        title: "Bluetooth & devices",
+        subtitle: "Mouse, headphones, keyboard, touchpad, printers",
+        target_page: SettingsPage::Category(SettingsCategory::Bluetooth),
+    },
+    SettingsSearchResult {
+        title: "Network & internet",
+        subtitle: "Wi-Fi, airplane mode, VPN, mobile hotspot, proxy",
+        target_page: SettingsPage::Category(SettingsCategory::Network),
+    },
+    SettingsSearchResult {
         title: "Personalization",
         subtitle: "Themes, background, colors, Mica transparency",
         target_page: SettingsPage::Category(SettingsCategory::Personalization),
@@ -1962,13 +2471,18 @@ const SEARCH_INDEX: &[SettingsSearchResult] = &[
     },
     SettingsSearchResult {
         title: "Background & wallpaper",
-        subtitle: "Background image, color, slideshow",
+        subtitle: "Background image, color, slideshow, wallpaper fit",
         target_page: SettingsPage::PersonalizationBackground,
     },
     SettingsSearchResult {
         title: "Taskbar",
-        subtitle: "Taskbar behaviors, center alignment, widgets",
+        subtitle: "Taskbar behaviors, center alignment, widgets, auto-hide",
         target_page: SettingsPage::PersonalizationTaskbar,
+    },
+    SettingsSearchResult {
+        title: "Apps & installed apps",
+        subtitle: "Uninstall, repair, sort installed apps, Store settings",
+        target_page: SettingsPage::Category(SettingsCategory::Apps),
     },
     SettingsSearchResult {
         title: "Accounts (Darcy Reed)",
@@ -1981,8 +2495,28 @@ const SEARCH_INDEX: &[SettingsSearchResult] = &[
         target_page: SettingsPage::AccountsYourInfo,
     },
     SettingsSearchResult {
+        title: "Time & language",
+        subtitle: "Date, time zone, 24-hour clock, display language",
+        target_page: SettingsPage::Category(SettingsCategory::TimeLanguage),
+    },
+    SettingsSearchResult {
+        title: "Gaming",
+        subtitle: "Game Bar, captures, Game Mode, GPU scheduling",
+        target_page: SettingsPage::Category(SettingsCategory::Gaming),
+    },
+    SettingsSearchResult {
+        title: "Accessibility",
+        subtitle: "Text size, high contrast, Narrator, Magnifier, captions",
+        target_page: SettingsPage::Category(SettingsCategory::Accessibility),
+    },
+    SettingsSearchResult {
+        title: "Privacy & security",
+        subtitle: "Windows Security, firewall, location, camera, microphone",
+        target_page: SettingsPage::Category(SettingsCategory::PrivacySecurity),
+    },
+    SettingsSearchResult {
         title: "Windows Update",
-        subtitle: "Check for updates, update history",
+        subtitle: "Check for updates, pause updates, update history",
         target_page: SettingsPage::Category(SettingsCategory::WindowsUpdate),
     },
 ];
@@ -1996,12 +2530,18 @@ pub enum SettingsHitTarget {
     BackButton,
     AccountHeader,
     SearchBox,
+    SearchResult(usize),
     NavCategory(SettingsCategory),
     BreadcrumbParent,
     RenamePcButton,
     IdentifyDisplayButton,
+    DisplayKeepChanges,
+    DisplayRevertChanges,
     BrightnessDecrease,
     BrightnessIncrease,
+    SoundVolumeDecrease,
+    SoundVolumeIncrease,
+    WindowsUpdateAction,
     ThemePreset(usize),
     AccentSwatch(usize),
     Card(u32),
@@ -2018,15 +2558,22 @@ pub struct SettingsLayout {
     pub nav_rail: PxRect,
     pub account_header: PxRect,
     pub search_box: PxRect,
+    pub search_results: Vec<(usize, PxRect)>,
     pub nav_items: Vec<(SettingsCategory, PxRect)>,
     pub content_pane: PxRect,
     pub breadcrumb: PxRect,
     pub hero_rect: Option<PxRect>,
     pub rename_button: Option<PxRect>,
     pub identify_button: Option<PxRect>,
+    pub display_keep_button: Option<PxRect>,
+    pub display_revert_button: Option<PxRect>,
     pub brightness_dec: Option<PxRect>,
     pub brightness_inc: Option<PxRect>,
     pub brightness_bar: Option<PxRect>,
+    pub sound_vol_dec: Option<PxRect>,
+    pub sound_vol_inc: Option<PxRect>,
+    pub sound_vol_bar: Option<PxRect>,
+    pub wu_action_button: Option<PxRect>,
     pub theme_swatches: Vec<(usize, PxRect)>,
     pub accent_swatches: Vec<(usize, PxRect)>,
     pub cards: Vec<(u32, PxRect, Option<PxRect>)>,
@@ -2048,6 +2595,31 @@ pub struct Win11SettingsRecomp {
     pub system: SystemState,
     pub display: DisplayState,
     pub personalization: PersonalizationState,
+    pub bluetooth: BluetoothState,
+    pub network: NetworkState,
+    pub apps: AppsState,
+    pub time_language: TimeLanguageState,
+    pub gaming: GamingState,
+    pub accessibility: AccessibilityState,
+    pub privacy: PrivacySecurityState,
+    pub windows_update: WindowsUpdateState,
+    pub sound_output_index: usize,
+    pub sound_enhancements: bool,
+    pub sound_spatial_audio: bool,
+    pub sound_input_muted: bool,
+    pub focus_assist_enabled: bool,
+    pub storage_sense_enabled: bool,
+    pub bitlocker_enabled: bool,
+    pub wallpaper_mode_index: usize,
+    pub wallpaper_fit_index: usize,
+    pub accent_on_taskbar: bool,
+    pub accent_on_titlebar: bool,
+    pub taskbar_autohide: bool,
+    pub account_avatar_color_index: usize,
+    pub account_session_locked: bool,
+    pub family_safety_enabled: bool,
+    pub guest_account_enabled: bool,
+    pub pinned_to_start: Vec<SettingsCategory>,
     pub search_query: String,
     pub search_focused: bool,
     pub hovered_target: Option<SettingsHitTarget>,
@@ -2083,6 +2655,31 @@ impl Win11SettingsRecomp {
             system: SystemState::default(),
             display: DisplayState::default(),
             personalization: PersonalizationState::default(),
+            bluetooth: BluetoothState::default(),
+            network: NetworkState::default(),
+            apps: AppsState::default(),
+            time_language: TimeLanguageState::default(),
+            gaming: GamingState::default(),
+            accessibility: AccessibilityState::default(),
+            privacy: PrivacySecurityState::default(),
+            windows_update: WindowsUpdateState::default(),
+            sound_output_index: 0,
+            sound_enhancements: true,
+            sound_spatial_audio: false,
+            sound_input_muted: false,
+            focus_assist_enabled: false,
+            storage_sense_enabled: true,
+            bitlocker_enabled: true,
+            wallpaper_mode_index: 0,
+            wallpaper_fit_index: 0,
+            accent_on_taskbar: false,
+            accent_on_titlebar: false,
+            taskbar_autohide: false,
+            account_avatar_color_index: 0,
+            account_session_locked: false,
+            family_safety_enabled: false,
+            guest_account_enabled: false,
+            pinned_to_start: Vec::new(),
             search_query: String::new(),
             search_focused: false,
             hovered_target: None,
@@ -2347,6 +2944,209 @@ impl Win11SettingsRecomp {
         self.modal_tree = None;
     }
 
+    /// Adjusts System > Sound volume percentage (clamped 0 to 100) and unmutes on positive delta.
+    pub fn adjust_sound_volume(&mut self, delta: i16) {
+        let next = (self.system.sound_volume_pct as i16 + delta).clamp(0, 100) as u8;
+        self.system.sound_volume_pct = next;
+        if delta > 0 && next > 0 {
+            self.system.sound_muted = false;
+        }
+        self.last_status_message = format!("Volume set to {}%", self.system.sound_volume_pct);
+        self.sync_dialog_trees();
+    }
+
+    pub fn toggle_sound_mute(&mut self) {
+        self.system.sound_muted = !self.system.sound_muted;
+        self.last_status_message = if self.system.sound_muted {
+            "Audio muted".to_string()
+        } else {
+            format!("Audio unmuted ({}%)", self.system.sound_volume_pct)
+        };
+        self.sync_dialog_trees();
+    }
+
+    pub fn current_sound_output(&self) -> &'static str {
+        SOUND_OUTPUT_DEVICES[self.sound_output_index % SOUND_OUTPUT_DEVICES.len()]
+    }
+
+    pub fn cycle_sound_output(&mut self) {
+        self.sound_output_index = (self.sound_output_index + 1) % SOUND_OUTPUT_DEVICES.len();
+        self.last_status_message = format!("Output device: {}", self.current_sound_output());
+    }
+
+    pub fn current_wallpaper_mode(&self) -> &'static str {
+        WALLPAPER_MODES[self.wallpaper_mode_index % WALLPAPER_MODES.len()]
+    }
+
+    pub fn current_wallpaper_fit(&self) -> &'static str {
+        WALLPAPER_FITS[self.wallpaper_fit_index % WALLPAPER_FITS.len()]
+    }
+
+    pub fn cycle_wallpaper_mode(&mut self) {
+        self.wallpaper_mode_index = (self.wallpaper_mode_index + 1) % WALLPAPER_MODES.len();
+        self.last_status_message = format!("Background mode: {}", self.current_wallpaper_mode());
+    }
+
+    pub fn cycle_wallpaper_fit(&mut self) {
+        self.wallpaper_fit_index = (self.wallpaper_fit_index + 1) % WALLPAPER_FITS.len();
+        self.last_status_message = format!("Wallpaper fit: {}", self.current_wallpaper_fit());
+    }
+
+    pub fn toggle_bluetooth(&mut self) {
+        self.bluetooth.enabled = !self.bluetooth.enabled;
+        self.last_status_message = if self.bluetooth.enabled {
+            format!(
+                "Bluetooth enabled ({} connected)",
+                self.bluetooth.connected_count()
+            )
+        } else {
+            "Bluetooth turned off".to_string()
+        };
+    }
+
+    pub fn toggle_bluetooth_device(&mut self, index: usize) -> bool {
+        let Some(dev) = self.bluetooth.devices.get_mut(index) else {
+            return false;
+        };
+        if !self.bluetooth.enabled {
+            self.bluetooth.enabled = true;
+        }
+        dev.connected = !dev.connected;
+        let state = if dev.connected {
+            "Connected"
+        } else {
+            "Disconnected"
+        };
+        self.last_status_message = format!("{}: {}", dev.name, state);
+        true
+    }
+
+    pub fn toggle_wifi(&mut self) {
+        if self.network.airplane_mode && !self.network.wifi_enabled {
+            self.network.airplane_mode = false;
+        }
+        self.network.wifi_enabled = !self.network.wifi_enabled;
+        if !self.network.wifi_enabled {
+            self.network.vpn_connected = false;
+            self.network.hotspot_enabled = false;
+        }
+        self.last_status_message = self.network.connection_summary();
+    }
+
+    pub fn toggle_airplane_mode(&mut self) {
+        self.network.airplane_mode = !self.network.airplane_mode;
+        if self.network.airplane_mode {
+            self.network.saved_wifi_before_airplane = self.network.wifi_enabled;
+            self.network.wifi_enabled = false;
+            self.network.vpn_connected = false;
+            self.network.hotspot_enabled = false;
+            self.bluetooth.enabled = false;
+        } else {
+            self.network.wifi_enabled = self.network.saved_wifi_before_airplane;
+            self.bluetooth.enabled = true;
+        }
+        self.last_status_message = self.network.connection_summary();
+    }
+
+    pub fn cycle_apps_sort(&mut self) {
+        self.apps.sort_mode = match self.apps.sort_mode {
+            AppsSortMode::NameAsc => AppsSortMode::SizeDesc,
+            AppsSortMode::SizeDesc => AppsSortMode::PublisherAsc,
+            AppsSortMode::PublisherAsc => AppsSortMode::NameAsc,
+        };
+        match self.apps.sort_mode {
+            AppsSortMode::NameAsc => self.apps.installed_apps.sort_by(|a, b| a.name.cmp(&b.name)),
+            AppsSortMode::SizeDesc => self
+                .apps
+                .installed_apps
+                .sort_by(|a, b| b.size_mb.cmp(&a.size_mb).then_with(|| a.name.cmp(&b.name))),
+            AppsSortMode::PublisherAsc => self
+                .apps
+                .installed_apps
+                .sort_by(|a, b| a.publisher.cmp(&b.publisher).then_with(|| a.name.cmp(&b.name))),
+        }
+        self.last_status_message = format!("Sorted apps by {}", self.apps.sort_mode.label());
+    }
+
+    pub fn toggle_app_installed(&mut self, app_id: u32) -> bool {
+        let Some(entry) = self.apps.installed_apps.iter_mut().find(|a| a.id == app_id) else {
+            return false;
+        };
+        entry.installed = !entry.installed;
+        self.last_status_message = if entry.installed {
+            format!("Reinstalled {} ({})", entry.name, entry.version)
+        } else {
+            format!("Uninstalled {}", entry.name)
+        };
+        true
+    }
+
+    /// Advances the Windows Update state machine through Check -> Available -> Downloading -> Restart -> UpToDate.
+    pub fn advance_windows_update(&mut self) {
+        match self.windows_update.status {
+            WindowsUpdateStatus::Paused => {
+                self.windows_update.paused = false;
+                self.windows_update.status = WindowsUpdateStatus::UpToDate;
+                self.last_status_message = "Resumed Windows Update".to_string();
+            }
+            WindowsUpdateStatus::UpToDate => {
+                self.windows_update.status = WindowsUpdateStatus::UpdateAvailable;
+                self.windows_update.last_checked = "Just now".to_string();
+                self.windows_update.pending_kb =
+                    Some("2026-12 Cumulative Update for Windows 11 23H2 (KB5046633)".to_string());
+                self.last_status_message = "Found update KB5046633".to_string();
+            }
+            WindowsUpdateStatus::Checking => {
+                self.windows_update.status = WindowsUpdateStatus::UpToDate;
+                self.last_status_message = "Update check cancelled".to_string();
+            }
+            WindowsUpdateStatus::UpdateAvailable => {
+                self.windows_update.status = WindowsUpdateStatus::Downloading(65);
+                self.last_status_message = "Downloading KB5046633 (65%)".to_string();
+            }
+            WindowsUpdateStatus::Downloading(_) => {
+                self.windows_update.status = WindowsUpdateStatus::RestartRequired;
+                self.last_status_message = "KB5046633 installed; restart required".to_string();
+            }
+            WindowsUpdateStatus::RestartRequired => {
+                if let Some(kb) = self.windows_update.pending_kb.take() {
+                    self.windows_update.installed_history.insert(0, kb);
+                }
+                self.system.os_build = "22631.4460".to_string();
+                self.windows_update.status = WindowsUpdateStatus::UpToDate;
+                self.windows_update.last_checked = "Just now".to_string();
+                self.last_status_message =
+                    format!("Restart complete; OS Build {}", self.system.os_build);
+            }
+        }
+        self.sync_dialog_trees();
+    }
+
+    pub fn toggle_pause_updates(&mut self) {
+        self.windows_update.paused = !self.windows_update.paused;
+        if self.windows_update.paused {
+            self.windows_update.status = WindowsUpdateStatus::Paused;
+            self.last_status_message = "Windows Update paused for 1 week".to_string();
+        } else {
+            self.windows_update.status = if self.windows_update.pending_kb.is_some() {
+                WindowsUpdateStatus::UpdateAvailable
+            } else {
+                WindowsUpdateStatus::UpToDate
+            };
+            self.last_status_message = "Windows Update resumed".to_string();
+        }
+    }
+
+    pub fn avatar_rgba(&self) -> [u8; 4] {
+        let swatch =
+            WIN11_ACCENT_SWATCHES[self.account_avatar_color_index % WIN11_ACCENT_SWATCHES.len()];
+        if self.personalization.dark_mode {
+            swatch.2
+        } else {
+            swatch.1
+        }
+    }
+
     /// Dispatches a Win32 `WM_SIZE` resize event.
     pub fn handle_wm_size(&mut self, width: u32, height: u32) {
         self.viewport_w = width.max(320);
@@ -2358,6 +3158,11 @@ impl Win11SettingsRecomp {
         if let Some(cat) = SettingsCategory::from_control_id(cmd_id) {
             self.navigate_to(SettingsPage::Category(cat));
             return true;
+        }
+        if cmd_id >= IDC_APPS_ITEM_BASE
+            && cmd_id < IDC_APPS_ITEM_BASE + self.apps.installed_apps.len() as u32
+        {
+            return self.toggle_app_installed(cmd_id);
         }
         match cmd_id {
             IDC_NAV_BACK => self.go_back(),
@@ -2371,12 +3176,90 @@ impl Win11SettingsRecomp {
                 true
             }
             IDC_SYS_CARD_SOUND => {
-                self.navigate_to(SettingsPage::SystemSound);
+                if self.active_page == SettingsPage::SystemSound {
+                    self.toggle_sound_mute();
+                } else {
+                    self.navigate_to(SettingsPage::SystemSound);
+                }
+                true
+            }
+            IDC_SOUND_MUTE_TOGGLE => {
+                self.toggle_sound_mute();
+                true
+            }
+            IDC_SOUND_VOL_DEC => {
+                self.adjust_sound_volume(-10);
+                true
+            }
+            IDC_SOUND_VOL_INC => {
+                self.adjust_sound_volume(10);
+                true
+            }
+            IDC_SOUND_OUTPUT_DEVICE => {
+                self.cycle_sound_output();
+                true
+            }
+            IDC_SOUND_ENHANCEMENTS => {
+                self.sound_enhancements = !self.sound_enhancements;
+                self.last_status_message = format!(
+                    "Audio enhancements: {}",
+                    if self.sound_enhancements { "On" } else { "Off" }
+                );
+                true
+            }
+            IDC_SOUND_SPATIAL => {
+                self.sound_spatial_audio = !self.sound_spatial_audio;
+                self.last_status_message = format!(
+                    "Spatial sound (Windows Sonic): {}",
+                    if self.sound_spatial_audio { "On" } else { "Off" }
+                );
+                true
+            }
+            IDC_SOUND_INPUT_MUTE => {
+                self.sound_input_muted = !self.sound_input_muted;
+                self.last_status_message = if self.sound_input_muted {
+                    "Microphone input muted".to_string()
+                } else {
+                    "Microphone input active".to_string()
+                };
                 true
             }
             IDC_SYS_CARD_NOTIFICATIONS => {
                 self.system.notifications_enabled = !self.system.notifications_enabled;
+                self.last_status_message = format!(
+                    "Notifications {}",
+                    if self.system.notifications_enabled {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                );
                 self.sync_dialog_trees();
+                true
+            }
+            IDC_SYS_CARD_FOCUS => {
+                self.focus_assist_enabled = !self.focus_assist_enabled;
+                self.last_status_message = format!(
+                    "Focus session {}",
+                    if self.focus_assist_enabled {
+                        "active"
+                    } else {
+                        "ended"
+                    }
+                );
+                true
+            }
+            IDC_SYS_CARD_STORAGE => {
+                self.storage_sense_enabled = !self.storage_sense_enabled;
+                if self.storage_sense_enabled && self.system.storage_used_gb > 58 {
+                    self.system.storage_used_gb -= 2;
+                }
+                self.last_status_message = format!(
+                    "Storage Sense {} ({} GB used of {} GB)",
+                    if self.storage_sense_enabled { "On" } else { "Off" },
+                    self.system.storage_used_gb,
+                    self.system.storage_total_gb
+                );
                 true
             }
             IDC_SYS_CARD_NEARBY => {
@@ -2389,22 +3272,93 @@ impl Win11SettingsRecomp {
                 self.sync_dialog_trees();
                 true
             }
+            IDC_SYS_CARD_ACTIVATION => {
+                self.last_status_message =
+                    "Windows 11 Pro is activated with a digital license".to_string();
+                true
+            }
+            IDC_SYS_CARD_TROUBLESHOOT => {
+                self.last_status_message =
+                    "Troubleshooter completed: no issues detected".to_string();
+                true
+            }
+            IDC_SYS_CARD_RECOVERY => {
+                self.last_status_message =
+                    "Recovery options ready (Reset this PC / Advanced startup)".to_string();
+                true
+            }
             IDC_SYS_CARD_POWER => {
                 self.system.power_mode = match self.system.power_mode {
                     PowerMode::BestPowerEfficiency => PowerMode::Balanced,
                     PowerMode::Balanced => PowerMode::BestPerformance,
                     PowerMode::BestPerformance => PowerMode::BestPowerEfficiency,
                 };
+                self.last_status_message =
+                    format!("Power mode: {}", self.system.power_mode.label());
                 self.sync_dialog_trees();
                 true
             }
             IDC_SYS_CARD_ABOUT => {
-                self.navigate_to(SettingsPage::SystemAbout);
+                if self.active_page == SettingsPage::SystemAbout {
+                    self.last_status_message = format!(
+                        "{} | {} {} (Build {})",
+                        self.system.pc_name,
+                        self.system.os_edition,
+                        self.system.os_version,
+                        self.system.os_build
+                    );
+                } else {
+                    self.navigate_to(SettingsPage::SystemAbout);
+                }
+                true
+            }
+            IDC_ABOUT_COPY_SPECS => {
+                self.last_status_message = format!(
+                    "Copied device specs: {} / {} {} ({})",
+                    self.system.pc_name,
+                    self.system.os_edition,
+                    self.system.os_version,
+                    self.system.os_build
+                );
+                true
+            }
+            IDC_ABOUT_BITLOCKER => {
+                self.bitlocker_enabled = !self.bitlocker_enabled;
+                self.last_status_message = format!(
+                    "Device encryption (BitLocker): {}",
+                    if self.bitlocker_enabled { "On" } else { "Off" }
+                );
                 true
             }
             IDC_DISP_IDENTIFY_BTN | IDM_DISP_IDENTIFY => {
                 self.display.identify_banner_visible = !self.display.identify_banner_visible;
                 self.last_status_message = "Identified Display 1".to_string();
+                true
+            }
+            IDM_DISP_DETECT => {
+                self.last_status_message = "Detected 1 active display (Display 1)".to_string();
+                true
+            }
+            IDM_DISP_ADVANCED => {
+                self.display.refresh_rate_hz = match self.display.refresh_rate_hz {
+                    60 => 120,
+                    120 => 144,
+                    _ => 60,
+                };
+                self.last_status_message =
+                    format!("Refresh rate set to {} Hz", self.display.refresh_rate_hz);
+                true
+            }
+            IDM_DISP_GRAPHICS => {
+                self.gaming.hardware_gpu_scheduling = !self.gaming.hardware_gpu_scheduling;
+                self.last_status_message = format!(
+                    "Hardware-accelerated GPU scheduling: {}",
+                    if self.gaming.hardware_gpu_scheduling {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
                 true
             }
             IDC_DISP_BRIGHTNESS_DEC => {
@@ -2472,6 +3426,22 @@ impl Win11SettingsRecomp {
                 self.apply_theme_preset(5);
                 true
             }
+            IDM_THEME_APPLY => {
+                self.apply_theme_preset(self.personalization.selected_theme_index);
+                true
+            }
+            IDM_THEME_SAVE => {
+                self.last_status_message = format!(
+                    "Saved custom theme based on {}",
+                    self.personalization.active_theme().name
+                );
+                true
+            }
+            IDM_THEME_DELETE => {
+                self.apply_theme_preset(0);
+                self.last_status_message = "Reset to Windows (light) default theme".to_string();
+                true
+            }
             IDC_PERS_DARK_MODE_CHK => {
                 self.set_dark_mode(!self.personalization.dark_mode);
                 true
@@ -2481,44 +3451,637 @@ impl Win11SettingsRecomp {
                 true
             }
             IDC_PERS_CARD_BACKGROUND => {
-                self.navigate_to(SettingsPage::PersonalizationBackground);
+                if self.active_page == SettingsPage::PersonalizationBackground {
+                    self.cycle_wallpaper_mode();
+                } else {
+                    self.navigate_to(SettingsPage::PersonalizationBackground);
+                }
+                true
+            }
+            IDC_PERS_BG_MODE => {
+                self.cycle_wallpaper_mode();
+                true
+            }
+            IDC_PERS_BG_FIT => {
+                self.cycle_wallpaper_fit();
                 true
             }
             IDC_PERS_CARD_COLORS | IDM_THEME_CUSTOMIZE => {
                 self.navigate_to(SettingsPage::PersonalizationColors);
                 true
             }
-            IDC_PERS_CARD_TASKBAR => {
-                self.navigate_to(SettingsPage::PersonalizationTaskbar);
+            IDC_PERS_ACCENT_START => {
+                self.accent_on_taskbar = !self.accent_on_taskbar;
+                self.last_status_message = format!(
+                    "Accent color on Start and taskbar: {}",
+                    if self.accent_on_taskbar { "On" } else { "Off" }
+                );
                 true
             }
+            IDC_PERS_ACCENT_TITLEBAR => {
+                self.accent_on_titlebar = !self.accent_on_titlebar;
+                self.last_status_message = format!(
+                    "Accent color on title bars: {}",
+                    if self.accent_on_titlebar { "On" } else { "Off" }
+                );
+                true
+            }
+            IDC_PERS_CARD_THEMES => {
+                self.navigate_to(SettingsPage::Category(SettingsCategory::Personalization));
+                true
+            }
+            IDC_PERS_CARD_LOCKSCREEN => {
+                self.last_status_message = "Lock screen: Windows Spotlight active".to_string();
+                true
+            }
+            IDC_PERS_CARD_START => {
+                self.last_status_message = "Start layout: Default (More pins)".to_string();
+                true
+            }
+            IDC_PERS_CARD_TASKBAR => {
+                if self.active_page == SettingsPage::PersonalizationTaskbar {
+                    self.personalization.taskbar_alignment =
+                        match self.personalization.taskbar_alignment {
+                            TaskbarAlignment::Center => TaskbarAlignment::Left,
+                            TaskbarAlignment::Left => TaskbarAlignment::Center,
+                        };
+                    self.last_status_message = format!(
+                        "Taskbar alignment: {}",
+                        self.personalization.taskbar_alignment.label()
+                    );
+                } else {
+                    self.navigate_to(SettingsPage::PersonalizationTaskbar);
+                }
+                true
+            }
+            IDC_PERS_TASKBAR_ALIGN => {
+                self.personalization.taskbar_alignment =
+                    match self.personalization.taskbar_alignment {
+                        TaskbarAlignment::Center => TaskbarAlignment::Left,
+                        TaskbarAlignment::Left => TaskbarAlignment::Center,
+                    };
+                self.last_status_message = format!(
+                    "Taskbar alignment: {}",
+                    self.personalization.taskbar_alignment.label()
+                );
+                true
+            }
+            IDC_PERS_TASKBAR_WIDGETS => {
+                self.personalization.show_widgets = !self.personalization.show_widgets;
+                self.last_status_message = format!(
+                    "Taskbar Widgets: {}",
+                    if self.personalization.show_widgets {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_PERS_TASKBAR_TASKVIEW => {
+                self.personalization.show_task_view = !self.personalization.show_task_view;
+                self.last_status_message = format!(
+                    "Task View button: {}",
+                    if self.personalization.show_task_view {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_PERS_TASKBAR_AUTOHIDE => {
+                self.taskbar_autohide = !self.taskbar_autohide;
+                self.last_status_message = format!(
+                    "Auto-hide taskbar: {}",
+                    if self.taskbar_autohide { "On" } else { "Off" }
+                );
+                true
+            }
+            // Bluetooth & devices.
+            IDC_BT_MASTER_TOGGLE => {
+                self.toggle_bluetooth();
+                true
+            }
+            IDC_BT_DEVICE_0 => self.toggle_bluetooth_device(0),
+            IDC_BT_DEVICE_1 => self.toggle_bluetooth_device(1),
+            IDC_BT_DEVICE_2 => self.toggle_bluetooth_device(2),
+            IDC_BT_TOUCHPAD_TOGGLE => {
+                self.bluetooth.touchpad_enabled = !self.bluetooth.touchpad_enabled;
+                self.last_status_message = format!(
+                    "Touchpad: {}",
+                    if self.bluetooth.touchpad_enabled {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_BT_PRINTER_CARD => {
+                self.last_status_message =
+                    format!("Default printer: {}", self.bluetooth.default_printer);
+                true
+            }
+            // Network & internet.
+            IDC_NET_WIFI_TOGGLE => {
+                self.toggle_wifi();
+                true
+            }
+            IDC_NET_AIRPLANE_TOGGLE => {
+                self.toggle_airplane_mode();
+                true
+            }
+            IDC_NET_VPN_TOGGLE => {
+                if self.network.wifi_enabled && !self.network.airplane_mode {
+                    self.network.vpn_connected = !self.network.vpn_connected;
+                    self.last_status_message = if self.network.vpn_connected {
+                        "VPN connected (vibeOS WireGuard)".to_string()
+                    } else {
+                        "VPN disconnected".to_string()
+                    };
+                } else {
+                    self.last_status_message = "Connect Wi-Fi before enabling VPN".to_string();
+                }
+                true
+            }
+            IDC_NET_HOTSPOT_TOGGLE => {
+                if self.network.wifi_enabled && !self.network.airplane_mode {
+                    self.network.hotspot_enabled = !self.network.hotspot_enabled;
+                    self.last_status_message = format!(
+                        "Mobile hotspot: {}",
+                        if self.network.hotspot_enabled {
+                            "On"
+                        } else {
+                            "Off"
+                        }
+                    );
+                } else {
+                    self.last_status_message = "Mobile hotspot requires active Wi-Fi".to_string();
+                }
+                true
+            }
+            IDC_NET_METERED_TOGGLE => {
+                self.network.metered_connection = !self.network.metered_connection;
+                self.last_status_message = format!(
+                    "Metered connection: {}",
+                    if self.network.metered_connection {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_NET_PROXY_TOGGLE => {
+                self.network.proxy_enabled = !self.network.proxy_enabled;
+                self.last_status_message = format!(
+                    "Automatic proxy setup: {}",
+                    if self.network.proxy_enabled {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            // Apps.
+            IDC_APPS_SORT_CYCLE => {
+                self.cycle_apps_sort();
+                true
+            }
+            IDC_APPS_STORE_ONLY => {
+                self.apps.store_only_mode = !self.apps.store_only_mode;
+                self.last_status_message = if self.apps.store_only_mode {
+                    "App installs restricted to Microsoft Store only".to_string()
+                } else {
+                    "App installs allowed from anywhere".to_string()
+                };
+                true
+            }
+            // Accounts (Darcy Reed).
             IDC_ACCT_CARD_YOUR_INFO | IDM_ACCT_CHANGE_SETTINGS => {
                 self.navigate_to(SettingsPage::AccountsYourInfo);
                 true
             }
             IDC_ACCT_CARD_BACKUP => {
                 self.account.windows_backup_enabled = !self.account.windows_backup_enabled;
+                self.last_status_message = format!(
+                    "Windows backup for {}: {}",
+                    self.account.display_name,
+                    if self.account.windows_backup_enabled {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
                 self.sync_dialog_trees();
                 true
             }
             IDC_ACCT_CARD_SIGNIN => {
                 self.account.sign_in_pin_enabled = !self.account.sign_in_pin_enabled;
+                self.last_status_message = format!(
+                    "Windows Hello PIN for {}: {}",
+                    self.account.display_name,
+                    if self.account.sign_in_pin_enabled {
+                        "Enabled"
+                    } else {
+                        "Disabled"
+                    }
+                );
                 self.sync_dialog_trees();
                 true
             }
+            IDC_ACCT_MSA_TOGGLE => {
+                self.account.microsoft_account_linked = !self.account.microsoft_account_linked;
+                self.last_status_message = if self.account.microsoft_account_linked {
+                    format!("Linked Microsoft account ({})", self.account.email)
+                } else {
+                    format!("Switched {} to local account", self.account.display_name)
+                };
+                true
+            }
+            IDC_ACCT_AVATAR_CYCLE => {
+                self.account_avatar_color_index =
+                    (self.account_avatar_color_index + 1) % WIN11_ACCENT_SWATCHES.len();
+                self.last_status_message = format!(
+                    "{} avatar tint: {}",
+                    self.account.display_name,
+                    WIN11_ACCENT_SWATCHES[self.account_avatar_color_index].0
+                );
+                true
+            }
+            IDC_ACCT_LOCK_BTN => {
+                self.account_session_locked = !self.account_session_locked;
+                self.last_status_message = if self.account_session_locked {
+                    format!("Session locked for {}", self.account.display_name)
+                } else {
+                    format!("Session active for {}", self.account.display_name)
+                };
+                true
+            }
+            IDC_ACCT_CARD_EMAIL => {
+                self.last_status_message = format!(
+                    "Primary account: {} ({})",
+                    self.account.email,
+                    if self.account.microsoft_account_linked {
+                        "Microsoft account"
+                    } else {
+                        "Local account"
+                    }
+                );
+                true
+            }
+            IDC_ACCT_CARD_FAMILY | IDC_ACCT_FAMILY_TOGGLE => {
+                self.family_safety_enabled = !self.family_safety_enabled;
+                self.last_status_message = format!(
+                    "Family safety reporting: {}",
+                    if self.family_safety_enabled {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_ACCT_CARD_OTHER_USERS | IDC_ACCT_OTHER_USERS_ADD => {
+                self.guest_account_enabled = !self.guest_account_enabled;
+                self.last_status_message = if self.guest_account_enabled {
+                    "Added local Guest account".to_string()
+                } else {
+                    "Removed local Guest account".to_string()
+                };
+                true
+            }
+            // Time & language.
+            IDC_TIME_AUTO_TIME => {
+                self.time_language.auto_time = !self.time_language.auto_time;
+                self.last_status_message = format!(
+                    "Set time automatically: {}",
+                    if self.time_language.auto_time {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_TIME_AUTO_TZ => {
+                self.time_language.auto_timezone = !self.time_language.auto_timezone;
+                self.last_status_message = format!(
+                    "Set time zone automatically: {}",
+                    if self.time_language.auto_timezone {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_TIME_TZ_CYCLE => {
+                self.time_language.timezone_index =
+                    (self.time_language.timezone_index + 1) % TIMEZONES.len();
+                self.last_status_message =
+                    format!("Time zone: {}", self.time_language.current_timezone());
+                true
+            }
+            IDC_TIME_24H_TOGGLE => {
+                self.time_language.use_24h_clock = !self.time_language.use_24h_clock;
+                self.last_status_message = if self.time_language.use_24h_clock {
+                    "Clock format: 24-hour".to_string()
+                } else {
+                    "Clock format: 12-hour (AM/PM)".to_string()
+                };
+                true
+            }
+            IDC_TIME_LANG_CYCLE => {
+                self.time_language.language_index =
+                    (self.time_language.language_index + 1) % DISPLAY_LANGUAGES.len();
+                self.last_status_message = format!(
+                    "Windows display language: {}",
+                    self.time_language.current_language()
+                );
+                true
+            }
+            // Gaming.
+            IDC_GAME_BAR_TOGGLE => {
+                self.gaming.game_bar_enabled = !self.gaming.game_bar_enabled;
+                self.last_status_message = format!(
+                    "Game Bar: {}",
+                    if self.gaming.game_bar_enabled {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_GAME_CAPTURES_TOGGLE => {
+                self.gaming.background_recording = !self.gaming.background_recording;
+                self.last_status_message = format!(
+                    "Background recording: {}",
+                    if self.gaming.background_recording {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_GAME_MODE_TOGGLE => {
+                self.gaming.game_mode_enabled = !self.gaming.game_mode_enabled;
+                self.last_status_message = format!(
+                    "Game Mode: {}",
+                    if self.gaming.game_mode_enabled {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_GAME_HAGS_TOGGLE => {
+                self.gaming.hardware_gpu_scheduling = !self.gaming.hardware_gpu_scheduling;
+                self.last_status_message = format!(
+                    "Hardware-accelerated GPU scheduling: {}",
+                    if self.gaming.hardware_gpu_scheduling {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            // Accessibility.
+            IDC_ACC_TEXT_SIZE_CYCLE => {
+                self.accessibility.text_scale_index =
+                    (self.accessibility.text_scale_index + 1) % ACCESSIBILITY_TEXT_SCALES.len();
+                self.last_status_message = format!(
+                    "Text size: {}%",
+                    self.accessibility.current_text_scale_pct()
+                );
+                true
+            }
+            IDC_ACC_CONTRAST_TOGGLE => {
+                self.accessibility.high_contrast = !self.accessibility.high_contrast;
+                self.last_status_message = format!(
+                    "High contrast theme: {}",
+                    if self.accessibility.high_contrast {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_ACC_NARRATOR_TOGGLE => {
+                self.accessibility.narrator_enabled = !self.accessibility.narrator_enabled;
+                self.last_status_message = format!(
+                    "Narrator: {}",
+                    if self.accessibility.narrator_enabled {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_ACC_MAGNIFIER_TOGGLE => {
+                self.accessibility.magnifier_enabled = !self.accessibility.magnifier_enabled;
+                self.last_status_message = format!(
+                    "Magnifier: {}",
+                    if self.accessibility.magnifier_enabled {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_ACC_CAPTIONS_TOGGLE => {
+                self.accessibility.live_captions = !self.accessibility.live_captions;
+                self.last_status_message = format!(
+                    "Live captions: {}",
+                    if self.accessibility.live_captions {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_ACC_MONO_AUDIO_TOGGLE => {
+                self.accessibility.mono_audio = !self.accessibility.mono_audio;
+                self.last_status_message = format!(
+                    "Mono audio: {}",
+                    if self.accessibility.mono_audio {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            // Privacy & security.
+            IDC_PRIV_DEFENDER_TOGGLE => {
+                self.privacy.realtime_protection = !self.privacy.realtime_protection;
+                self.last_status_message = format!(
+                    "Windows Security real-time protection: {}",
+                    if self.privacy.realtime_protection {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_PRIV_FIREWALL_TOGGLE => {
+                self.privacy.firewall_enabled = !self.privacy.firewall_enabled;
+                self.last_status_message = format!(
+                    "Windows Defender Firewall: {}",
+                    if self.privacy.firewall_enabled {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_PRIV_FIND_DEVICE_TOGGLE => {
+                self.privacy.find_my_device = !self.privacy.find_my_device;
+                self.last_status_message = format!(
+                    "Find my device: {}",
+                    if self.privacy.find_my_device {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_PRIV_LOCATION_TOGGLE => {
+                self.privacy.location_enabled = !self.privacy.location_enabled;
+                self.last_status_message = format!(
+                    "Location services: {}",
+                    if self.privacy.location_enabled {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_PRIV_CAMERA_TOGGLE => {
+                self.privacy.camera_access = !self.privacy.camera_access;
+                self.last_status_message = format!(
+                    "Camera access: {}",
+                    if self.privacy.camera_access {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_PRIV_MIC_TOGGLE => {
+                self.privacy.microphone_access = !self.privacy.microphone_access;
+                self.last_status_message = format!(
+                    "Microphone access: {}",
+                    if self.privacy.microphone_access {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_PRIV_DIAGNOSTICS_TOGGLE => {
+                self.privacy.optional_diagnostics = !self.privacy.optional_diagnostics;
+                self.last_status_message = format!(
+                    "Optional diagnostic data: {}",
+                    if self.privacy.optional_diagnostics {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            // Windows Update.
+            IDC_WU_CHECK_BTN => {
+                self.advance_windows_update();
+                true
+            }
+            IDC_WU_PAUSE_TOGGLE => {
+                self.toggle_pause_updates();
+                true
+            }
+            IDC_WU_GET_LATEST_TOGGLE => {
+                self.windows_update.get_latest_updates = !self.windows_update.get_latest_updates;
+                self.last_status_message = format!(
+                    "Get latest updates early: {}",
+                    if self.windows_update.get_latest_updates {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_WU_ACTIVE_HOURS_TOGGLE => {
+                self.windows_update.auto_active_hours = !self.windows_update.auto_active_hours;
+                self.last_status_message = format!(
+                    "Automatic active hours: {}",
+                    if self.windows_update.auto_active_hours {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                );
+                true
+            }
+            IDC_WU_HISTORY_CARD => {
+                self.last_status_message = format!(
+                    "Update history: {} installed ({})",
+                    self.windows_update.installed_history.len(),
+                    self.windows_update
+                        .installed_history
+                        .first()
+                        .map(String::as_str)
+                        .unwrap_or("None")
+                );
+                true
+            }
+            // Account flyout & Nav rail context menu commands.
             IDM_ACCT_MANAGE => {
+                self.navigate_to(SettingsPage::AccountsYourInfo);
                 self.last_status_message = "Opened Darcy Reed account management".to_string();
                 self.account_flyout_open = false;
                 true
             }
             IDM_ACCT_LOCK => {
+                self.account_session_locked = true;
                 self.last_status_message = "Session locked for Darcy Reed".to_string();
                 self.account_flyout_open = false;
                 true
             }
             IDM_ACCT_SIGN_OUT => {
+                self.account_session_locked = true;
                 self.last_status_message = "Sign out requested for Darcy Reed".to_string();
                 self.account_flyout_open = false;
+                true
+            }
+            IDM_NAV_PIN_START => {
+                let cat = self.active_page.parent_category();
+                if !self.pinned_to_start.contains(&cat) {
+                    self.pinned_to_start.push(cat);
+                }
+                self.last_status_message = format!("Pinned {} to Start", cat.label());
+                true
+            }
+            IDM_NAV_NEW_WINDOW => {
+                self.last_status_message =
+                    format!("Opened {} in new window", self.active_page.breadcrumb());
                 true
             }
             IDM_NAV_COPY_URI => {
@@ -2646,7 +4209,7 @@ impl Win11SettingsRecomp {
                         "{} {} (OS Build {})",
                         self.system.os_edition, self.system.os_version, self.system.os_build
                     ),
-                    value_badge: Some("Up to date".to_string()),
+                    value_badge: Some(self.windows_update.heading()),
                     toggle_state: None,
                     chevron: true,
                 },
@@ -2681,6 +4244,14 @@ impl Win11SettingsRecomp {
                     chevron: false,
                 },
                 SettingsCardDescriptor {
+                    id: IDC_SYS_CARD_FOCUS,
+                    title: "Focus".to_string(),
+                    subtitle: "Reduce distractions with timed focus sessions".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.focus_assist_enabled),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
                     id: IDC_SYS_CARD_POWER,
                     title: "Power & battery".to_string(),
                     subtitle: "Sleep, battery usage, power mode".to_string(),
@@ -2692,12 +4263,12 @@ impl Win11SettingsRecomp {
                     id: IDC_SYS_CARD_STORAGE,
                     title: "Storage".to_string(),
                     subtitle: format!(
-                        "{} GB used of {} GB on Local Disk (C:)",
+                        "{} GB used of {} GB on Local Disk (C:) (Storage Sense)",
                         self.system.storage_used_gb, self.system.storage_total_gb
                     ),
                     value_badge: None,
-                    toggle_state: None,
-                    chevron: true,
+                    toggle_state: Some(self.storage_sense_enabled),
+                    chevron: false,
                 },
                 SettingsCardDescriptor {
                     id: IDC_SYS_CARD_NEARBY,
@@ -2769,14 +4340,52 @@ impl Win11SettingsRecomp {
                     chevron: true,
                 },
             ],
-            SettingsPage::SystemSound => vec![SettingsCardDescriptor {
-                id: IDC_SYS_CARD_SOUND,
-                title: "Speakers (vibeOS HD Audio)".to_string(),
-                subtitle: "Output volume and audio enhancements".to_string(),
-                value_badge: Some(format!("{}%", self.system.sound_volume_pct)),
-                toggle_state: Some(!self.system.sound_muted),
-                chevron: false,
-            }],
+            SettingsPage::SystemSound => vec![
+                SettingsCardDescriptor {
+                    id: IDC_SOUND_OUTPUT_DEVICE,
+                    title: "Choose where to play sound".to_string(),
+                    subtitle: self.current_sound_output().to_string(),
+                    value_badge: Some("Switch".to_string()),
+                    toggle_state: None,
+                    chevron: true,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_SOUND_MUTE_TOGGLE,
+                    title: "Output audio".to_string(),
+                    subtitle: if self.system.sound_muted {
+                        "Audio output is currently muted".to_string()
+                    } else {
+                        format!("Playing at {}% volume", self.system.sound_volume_pct)
+                    },
+                    value_badge: None,
+                    toggle_state: Some(!self.system.sound_muted),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_SOUND_ENHANCEMENTS,
+                    title: "Audio enhancements".to_string(),
+                    subtitle: "Device default effects for clearer playback".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.sound_enhancements),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_SOUND_SPATIAL,
+                    title: "Spatial audio".to_string(),
+                    subtitle: "Windows Sonic for Headphones".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.sound_spatial_audio),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_SOUND_INPUT_MUTE,
+                    title: "Microphone array (vibeOS Audio)".to_string(),
+                    subtitle: "Input device active state".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(!self.sound_input_muted),
+                    chevron: false,
+                },
+            ],
             SettingsPage::SystemAbout => vec![
                 SettingsCardDescriptor {
                     id: IDC_SYS_RENAME_BTN,
@@ -2787,14 +4396,138 @@ impl Win11SettingsRecomp {
                     chevron: true,
                 },
                 SettingsCardDescriptor {
+                    id: IDC_ABOUT_COPY_SPECS,
+                    title: "Device specifications".to_string(),
+                    subtitle: "AMD Ryzen 9 7950X 16-Core | 32.0 GB RAM | 64-bit OS".to_string(),
+                    value_badge: Some("Copy".to_string()),
+                    toggle_state: None,
+                    chevron: true,
+                },
+                SettingsCardDescriptor {
                     id: IDC_SYS_CARD_ABOUT,
                     title: "Windows specifications".to_string(),
                     subtitle: format!(
                         "{}, Version {}, OS build {}",
                         self.system.os_edition, self.system.os_version, self.system.os_build
                     ),
-                    value_badge: None,
+                    value_badge: Some("Activated".to_string()),
                     toggle_state: None,
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_ABOUT_BITLOCKER,
+                    title: "Device encryption (BitLocker)".to_string(),
+                    subtitle: "Protect Local Disk (C:) with hardware encryption".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.bitlocker_enabled),
+                    chevron: false,
+                },
+            ],
+            SettingsPage::Category(SettingsCategory::Bluetooth) => {
+                let mut cards = vec![SettingsCardDescriptor {
+                    id: IDC_BT_MASTER_TOGGLE,
+                    title: "Bluetooth".to_string(),
+                    subtitle: if self.bluetooth.enabled {
+                        format!(
+                            "Discoverable as {} ({} connected)",
+                            self.system.pc_name,
+                            self.bluetooth.connected_count()
+                        )
+                    } else {
+                        "Bluetooth is turned off".to_string()
+                    },
+                    value_badge: None,
+                    toggle_state: Some(self.bluetooth.enabled),
+                    chevron: false,
+                }];
+                let dev_ids = [IDC_BT_DEVICE_0, IDC_BT_DEVICE_1, IDC_BT_DEVICE_2];
+                for (idx, dev) in self.bluetooth.devices.iter().enumerate() {
+                    if let Some(&cid) = dev_ids.get(idx) {
+                        let is_conn = self.bluetooth.enabled && dev.connected;
+                        cards.push(SettingsCardDescriptor {
+                            id: cid,
+                            title: dev.name.clone(),
+                            subtitle: format!(
+                                "{} | {} | Battery {}%",
+                                dev.kind,
+                                if is_conn { "Connected" } else { "Paired" },
+                                dev.battery_pct
+                            ),
+                            value_badge: None,
+                            toggle_state: Some(is_conn),
+                            chevron: false,
+                        });
+                    }
+                }
+                cards.push(SettingsCardDescriptor {
+                    id: IDC_BT_TOUCHPAD_TOGGLE,
+                    title: "Touchpad".to_string(),
+                    subtitle: "Taps, gestures, scrolling, and sensitivity".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.bluetooth.touchpad_enabled),
+                    chevron: false,
+                });
+                cards.push(SettingsCardDescriptor {
+                    id: IDC_BT_PRINTER_CARD,
+                    title: "Printers & scanners".to_string(),
+                    subtitle: format!("Default: {}", self.bluetooth.default_printer),
+                    value_badge: Some("Ready".to_string()),
+                    toggle_state: None,
+                    chevron: true,
+                });
+                cards
+            }
+            SettingsPage::Category(SettingsCategory::Network) => vec![
+                SettingsCardDescriptor {
+                    id: IDC_NET_WIFI_TOGGLE,
+                    title: "Wi-Fi".to_string(),
+                    subtitle: if self.network.wifi_enabled {
+                        format!("Connected to {}", self.network.wifi_ssid)
+                    } else {
+                        "Connect, manage known networks, metered network".to_string()
+                    },
+                    value_badge: None,
+                    toggle_state: Some(self.network.wifi_enabled),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_NET_AIRPLANE_TOGGLE,
+                    title: "Airplane mode".to_string(),
+                    subtitle: "Stop all wireless communication (Wi-Fi and Bluetooth)".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.network.airplane_mode),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_NET_VPN_TOGGLE,
+                    title: "VPN".to_string(),
+                    subtitle: "vibeOS WireGuard tunnel".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.network.vpn_connected),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_NET_HOTSPOT_TOGGLE,
+                    title: "Mobile hotspot".to_string(),
+                    subtitle: "Share your internet connection with other devices".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.network.hotspot_enabled),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_NET_METERED_TOGGLE,
+                    title: "Metered connection".to_string(),
+                    subtitle: "Limit background downloads on this network".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.network.metered_connection),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_NET_PROXY_TOGGLE,
+                    title: "Proxy".to_string(),
+                    subtitle: "Automatically detect proxy server settings".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.network.proxy_enabled),
                     chevron: false,
                 },
             ],
@@ -2818,8 +4551,13 @@ impl Win11SettingsRecomp {
                 SettingsCardDescriptor {
                     id: IDC_PERS_CARD_BACKGROUND,
                     title: "Background".to_string(),
-                    subtitle: "Background image, color, slideshow".to_string(),
-                    value_badge: Some(self.personalization.active_theme().name.to_string()),
+                    subtitle: format!(
+                        "{} ({}) | {}",
+                        self.current_wallpaper_mode(),
+                        self.current_wallpaper_fit(),
+                        self.personalization.active_theme().name
+                    ),
+                    value_badge: Some(self.current_wallpaper_mode().to_string()),
                     toggle_state: None,
                     chevron: true,
                 },
@@ -2857,70 +4595,475 @@ impl Win11SettingsRecomp {
                     toggle_state: Some(self.personalization.mica_transparency),
                     chevron: false,
                 },
+                SettingsCardDescriptor {
+                    id: IDC_PERS_ACCENT_START,
+                    title: "Show accent color on Start and taskbar".to_string(),
+                    subtitle: format!("Current accent: {}", self.personalization.accent_name()),
+                    value_badge: None,
+                    toggle_state: Some(self.accent_on_taskbar),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_PERS_ACCENT_TITLEBAR,
+                    title: "Show accent color on title bars and window borders".to_string(),
+                    subtitle: "Apply accent tint to active window chrome".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.accent_on_titlebar),
+                    chevron: false,
+                },
             ],
-            SettingsPage::PersonalizationBackground => vec![SettingsCardDescriptor {
-                id: IDC_PERS_CARD_BACKGROUND,
-                title: "Personalize your background".to_string(),
-                subtitle: format!("Active theme: {}", self.personalization.active_theme().name),
-                value_badge: Some("Picture".to_string()),
-                toggle_state: None,
-                chevron: false,
-            }],
-            SettingsPage::PersonalizationTaskbar => vec![SettingsCardDescriptor {
-                id: IDC_PERS_CARD_TASKBAR,
-                title: "Taskbar alignment".to_string(),
-                subtitle: "Align Start and pinned icons on the taskbar".to_string(),
-                value_badge: Some(self.personalization.taskbar_alignment.label().to_string()),
-                toggle_state: Some(self.personalization.taskbar_alignment == TaskbarAlignment::Center),
-                chevron: false,
-            }],
-            SettingsPage::Category(SettingsCategory::Accounts) | SettingsPage::AccountsYourInfo => {
-                vec![
+            SettingsPage::PersonalizationBackground => vec![
+                SettingsCardDescriptor {
+                    id: IDC_PERS_BG_MODE,
+                    title: "Personalize your background".to_string(),
+                    subtitle: format!(
+                        "Active wallpaper: {}",
+                        self.personalization.active_theme().name
+                    ),
+                    value_badge: Some(self.current_wallpaper_mode().to_string()),
+                    toggle_state: None,
+                    chevron: true,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_PERS_BG_FIT,
+                    title: "Choose a fit for your desktop image".to_string(),
+                    subtitle: "How the wallpaper scales across your monitor".to_string(),
+                    value_badge: Some(self.current_wallpaper_fit().to_string()),
+                    toggle_state: None,
+                    chevron: true,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_PERS_DARK_MODE_CHK,
+                    title: "Dark mode".to_string(),
+                    subtitle: "Match system chrome to dark wallpaper".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.personalization.dark_mode),
+                    chevron: false,
+                },
+            ],
+            SettingsPage::PersonalizationTaskbar => vec![
+                SettingsCardDescriptor {
+                    id: IDC_PERS_TASKBAR_ALIGN,
+                    title: "Taskbar alignment".to_string(),
+                    subtitle: format!(
+                        "Current: {} (toggle between Center and Left)",
+                        self.personalization.taskbar_alignment.label()
+                    ),
+                    value_badge: None,
+                    toggle_state: Some(
+                        self.personalization.taskbar_alignment == TaskbarAlignment::Center,
+                    ),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_PERS_TASKBAR_WIDGETS,
+                    title: "Widgets".to_string(),
+                    subtitle: "Show the Widgets entry point on the taskbar".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.personalization.show_widgets),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_PERS_TASKBAR_TASKVIEW,
+                    title: "Task view".to_string(),
+                    subtitle: "Show the virtual desktops switcher button".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.personalization.show_task_view),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_PERS_TASKBAR_AUTOHIDE,
+                    title: "Automatically hide the taskbar".to_string(),
+                    subtitle: "Slide taskbar out of view until pointer reaches bottom".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.taskbar_autohide),
+                    chevron: false,
+                },
+            ],
+            SettingsPage::Category(SettingsCategory::Apps) => {
+                let mut cards = vec![
                     SettingsCardDescriptor {
-                        id: IDC_ACCT_CARD_YOUR_INFO,
-                        title: "Your info".to_string(),
+                        id: IDC_APPS_SORT_CYCLE,
+                        title: "Sort installed apps".to_string(),
                         subtitle: format!(
-                            "{} ({}) - {}",
-                            self.account.display_name, self.account.role, self.account.email
+                            "{} installed ({} MB total)",
+                            self.apps.installed_count(),
+                            self.apps.installed_total_mb()
                         ),
-                        value_badge: None,
+                        value_badge: Some(self.apps.sort_mode.label().to_string()),
                         toggle_state: None,
                         chevron: true,
                     },
                     SettingsCardDescriptor {
-                        id: IDC_ACCT_CARD_SIGNIN,
-                        title: "Sign-in options".to_string(),
-                        subtitle: "Windows Hello PIN, security key, password".to_string(),
+                        id: IDC_APPS_STORE_ONLY,
+                        title: "Choose where to get apps".to_string(),
+                        subtitle: if self.apps.store_only_mode {
+                            "The Microsoft Store only (Recommended)"
+                        } else {
+                            "Anywhere (allow Win32 and Store apps)"
+                        }
+                        .to_string(),
                         value_badge: None,
-                        toggle_state: Some(self.account.sign_in_pin_enabled),
+                        toggle_state: Some(self.apps.store_only_mode),
                         chevron: false,
                     },
-                    SettingsCardDescriptor {
-                        id: IDC_ACCT_CARD_BACKUP,
-                        title: "Windows backup".to_string(),
-                        subtitle: "Sync Darcy Reed settings, apps, and preferences".to_string(),
+                ];
+                for app in &self.apps.installed_apps {
+                    cards.push(SettingsCardDescriptor {
+                        id: app.id,
+                        title: app.name.clone(),
+                        subtitle: format!("{} | v{} | {} MB", app.publisher, app.version, app.size_mb),
                         value_badge: None,
-                        toggle_state: Some(self.account.windows_backup_enabled),
+                        toggle_state: Some(app.installed),
                         chevron: false,
-                    },
-                    SettingsCardDescriptor {
-                        id: IDC_ACCT_CARD_EMAIL,
-                        title: "Email & accounts".to_string(),
-                        subtitle: "Accounts used by email, calendar, and contacts".to_string(),
-                        value_badge: Some("1 account".to_string()),
-                        toggle_state: None,
-                        chevron: true,
-                    },
-                ]
+                    });
+                }
+                cards
             }
-            SettingsPage::Category(cat) => vec![SettingsCardDescriptor {
-                id: cat.control_id(),
-                title: cat.label().to_string(),
-                subtitle: format!("Configure {} preferences ({})", cat.label(), cat.uri()),
-                value_badge: Some("Ready".to_string()),
-                toggle_state: None,
-                chevron: true,
-            }],
+            SettingsPage::Category(SettingsCategory::Accounts) => vec![
+                SettingsCardDescriptor {
+                    id: IDC_ACCT_CARD_YOUR_INFO,
+                    title: "Your info".to_string(),
+                    subtitle: format!(
+                        "{} ({}) | {}",
+                        self.account.display_name, self.account.role, self.account.email
+                    ),
+                    value_badge: None,
+                    toggle_state: None,
+                    chevron: true,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_ACCT_CARD_SIGNIN,
+                    title: "Sign-in options".to_string(),
+                    subtitle: "Windows Hello PIN, security key, password".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.account.sign_in_pin_enabled),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_ACCT_CARD_BACKUP,
+                    title: "Windows backup".to_string(),
+                    subtitle: format!(
+                        "Sync {} settings, apps, and preferences",
+                        self.account.display_name
+                    ),
+                    value_badge: None,
+                    toggle_state: Some(self.account.windows_backup_enabled),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_ACCT_CARD_EMAIL,
+                    title: "Email & accounts".to_string(),
+                    subtitle: format!("Primary: {}", self.account.email),
+                    value_badge: Some("1 account".to_string()),
+                    toggle_state: None,
+                    chevron: true,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_ACCT_CARD_FAMILY,
+                    title: "Family".to_string(),
+                    subtitle: "Manage family group safety and activity reporting".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.family_safety_enabled),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_ACCT_CARD_OTHER_USERS,
+                    title: "Other users".to_string(),
+                    subtitle: if self.guest_account_enabled {
+                        "Local Guest account enabled".to_string()
+                    } else {
+                        "Only Darcy Reed has an account on this PC".to_string()
+                    },
+                    value_badge: None,
+                    toggle_state: Some(self.guest_account_enabled),
+                    chevron: false,
+                },
+            ],
+            SettingsPage::AccountsYourInfo => vec![
+                SettingsCardDescriptor {
+                    id: IDC_ACCT_MSA_TOGGLE,
+                    title: "Microsoft account link".to_string(),
+                    subtitle: if self.account.microsoft_account_linked {
+                        format!("Signed in as {}", self.account.email)
+                    } else {
+                        "Using a local Administrator account".to_string()
+                    },
+                    value_badge: None,
+                    toggle_state: Some(self.account.microsoft_account_linked),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_ACCT_AVATAR_CYCLE,
+                    title: "Profile avatar badge color".to_string(),
+                    subtitle: format!(
+                        "Initials {} | Tint: {}",
+                        self.account.avatar_initials,
+                        WIN11_ACCENT_SWATCHES[self.account_avatar_color_index].0
+                    ),
+                    value_badge: Some("Cycle".to_string()),
+                    toggle_state: None,
+                    chevron: true,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_ACCT_CARD_SIGNIN,
+                    title: "Windows Hello PIN".to_string(),
+                    subtitle: "Fast sign-in for Darcy Reed".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.account.sign_in_pin_enabled),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_ACCT_LOCK_BTN,
+                    title: "Session lock status".to_string(),
+                    subtitle: if self.account_session_locked {
+                        "Session locked (click to unlock)".to_string()
+                    } else {
+                        "Signed in and active (Administrator)".to_string()
+                    },
+                    value_badge: None,
+                    toggle_state: Some(self.account_session_locked),
+                    chevron: false,
+                },
+            ],
+            SettingsPage::Category(SettingsCategory::TimeLanguage) => vec![
+                SettingsCardDescriptor {
+                    id: IDC_TIME_AUTO_TIME,
+                    title: "Set time automatically".to_string(),
+                    subtitle: "Synchronize system clock with time.windows.com".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.time_language.auto_time),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_TIME_AUTO_TZ,
+                    title: "Set time zone automatically".to_string(),
+                    subtitle: "Adjust time zone based on network location".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.time_language.auto_timezone),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_TIME_TZ_CYCLE,
+                    title: "Time zone".to_string(),
+                    subtitle: self.time_language.current_timezone().to_string(),
+                    value_badge: Some("Change".to_string()),
+                    toggle_state: None,
+                    chevron: true,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_TIME_24H_TOGGLE,
+                    title: "24-hour clock format".to_string(),
+                    subtitle: if self.time_language.use_24h_clock {
+                        "Taskbar clock displays 16:35".to_string()
+                    } else {
+                        "Taskbar clock displays 4:35 PM".to_string()
+                    },
+                    value_badge: None,
+                    toggle_state: Some(self.time_language.use_24h_clock),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_TIME_LANG_CYCLE,
+                    title: "Windows display language".to_string(),
+                    subtitle: self.time_language.current_language().to_string(),
+                    value_badge: Some("Switch".to_string()),
+                    toggle_state: None,
+                    chevron: true,
+                },
+            ],
+            SettingsPage::Category(SettingsCategory::Gaming) => vec![
+                SettingsCardDescriptor {
+                    id: IDC_GAME_BAR_TOGGLE,
+                    title: "Game Bar".to_string(),
+                    subtitle: "Open Game Bar with Win+G for performance overlay and clips"
+                        .to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.gaming.game_bar_enabled),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_GAME_CAPTURES_TOGGLE,
+                    title: "Captures (background recording)".to_string(),
+                    subtitle: "Record what happened in the last 30 seconds of gameplay".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.gaming.background_recording),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_GAME_MODE_TOGGLE,
+                    title: "Game Mode".to_string(),
+                    subtitle: "Optimize your PC for play by turning background tasks off"
+                        .to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.gaming.game_mode_enabled),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_GAME_HAGS_TOGGLE,
+                    title: "Hardware-accelerated GPU scheduling".to_string(),
+                    subtitle: "Reduce frame latency and improve graphics throughput".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.gaming.hardware_gpu_scheduling),
+                    chevron: false,
+                },
+            ],
+            SettingsPage::Category(SettingsCategory::Accessibility) => vec![
+                SettingsCardDescriptor {
+                    id: IDC_ACC_TEXT_SIZE_CYCLE,
+                    title: "Text size".to_string(),
+                    subtitle: "Make text larger across Windows and WinUI apps".to_string(),
+                    value_badge: Some(format!("{}%", self.accessibility.current_text_scale_pct())),
+                    toggle_state: None,
+                    chevron: true,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_ACC_CONTRAST_TOGGLE,
+                    title: "Contrast themes".to_string(),
+                    subtitle: "High contrast color palette for clearer visual legibility"
+                        .to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.accessibility.high_contrast),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_ACC_NARRATOR_TOGGLE,
+                    title: "Narrator".to_string(),
+                    subtitle: "Screen reader that describes text and controls aloud".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.accessibility.narrator_enabled),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_ACC_MAGNIFIER_TOGGLE,
+                    title: "Magnifier".to_string(),
+                    subtitle: "Enlarge part or all of your screen".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.accessibility.magnifier_enabled),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_ACC_CAPTIONS_TOGGLE,
+                    title: "Live captions".to_string(),
+                    subtitle: "Automatically transcribe spoken audio on screen".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.accessibility.live_captions),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_ACC_MONO_AUDIO_TOGGLE,
+                    title: "Mono audio".to_string(),
+                    subtitle: "Combine left and right audio channels into one".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.accessibility.mono_audio),
+                    chevron: false,
+                },
+            ],
+            SettingsPage::Category(SettingsCategory::PrivacySecurity) => vec![
+                SettingsCardDescriptor {
+                    id: IDC_PRIV_DEFENDER_TOGGLE,
+                    title: "Windows Security real-time protection".to_string(),
+                    subtitle: "Locate and stop malware from installing or running".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.privacy.realtime_protection),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_PRIV_FIREWALL_TOGGLE,
+                    title: "Firewall & network protection".to_string(),
+                    subtitle: "Block unauthorized inbound network traffic".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.privacy.firewall_enabled),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_PRIV_FIND_DEVICE_TOGGLE,
+                    title: "Find my device".to_string(),
+                    subtitle: "Track this PC if it is lost or stolen".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.privacy.find_my_device),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_PRIV_LOCATION_TOGGLE,
+                    title: "Location services".to_string(),
+                    subtitle: "Allow Windows and apps to access device location".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.privacy.location_enabled),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_PRIV_CAMERA_TOGGLE,
+                    title: "Camera access".to_string(),
+                    subtitle: "Allow apps to access your camera".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.privacy.camera_access),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_PRIV_MIC_TOGGLE,
+                    title: "Microphone access".to_string(),
+                    subtitle: "Allow apps to access your microphone".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.privacy.microphone_access),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_PRIV_DIAGNOSTICS_TOGGLE,
+                    title: "Send optional diagnostic data".to_string(),
+                    subtitle: "Share browsing and app usage diagnostics".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.privacy.optional_diagnostics),
+                    chevron: false,
+                },
+            ],
+            SettingsPage::Category(SettingsCategory::WindowsUpdate) => vec![
+                SettingsCardDescriptor {
+                    id: IDC_WU_GET_LATEST_TOGGLE,
+                    title: "Get the latest updates as soon as they're available".to_string(),
+                    subtitle: "Receive non-security updates and fixes early".to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.windows_update.get_latest_updates),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_WU_PAUSE_TOGGLE,
+                    title: "Pause updates".to_string(),
+                    subtitle: if self.windows_update.paused {
+                        "Updates are paused for 1 week".to_string()
+                    } else {
+                        "Temporarily pause updates for 1 week".to_string()
+                    },
+                    value_badge: None,
+                    toggle_state: Some(self.windows_update.paused),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_WU_ACTIVE_HOURS_TOGGLE,
+                    title: "Active hours".to_string(),
+                    subtitle: "Automatically adjust active hours based on device activity"
+                        .to_string(),
+                    value_badge: None,
+                    toggle_state: Some(self.windows_update.auto_active_hours),
+                    chevron: false,
+                },
+                SettingsCardDescriptor {
+                    id: IDC_WU_HISTORY_CARD,
+                    title: "Update history".to_string(),
+                    subtitle: self
+                        .windows_update
+                        .installed_history
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "No updates installed yet".to_string()),
+                    value_badge: Some(format!(
+                        "{} installed",
+                        self.windows_update.installed_history.len()
+                    )),
+                    toggle_state: None,
+                    chevron: true,
+                },
+            ],
         }
     }
 
@@ -2963,6 +5106,22 @@ impl Win11SettingsRecomp {
             h: 32,
         };
 
+        let mut search_results = Vec::new();
+        if self.search_focused && !self.search_query.trim().is_empty() {
+            let matches = self.filtered_search_results();
+            for (idx, _) in matches.iter().take(6).enumerate() {
+                search_results.push((
+                    idx,
+                    PxRect {
+                        x: search_box.x,
+                        y: search_box.y + search_box.h + 4 + (idx as i32) * 34,
+                        w: search_box.w,
+                        h: 32,
+                    },
+                ));
+            }
+        }
+
         let mut nav_items = Vec::with_capacity(SettingsCategory::ALL.len());
         let mut ny = search_box.y + search_box.h + 14;
         for &cat in &SettingsCategory::ALL {
@@ -2997,9 +5156,15 @@ impl Win11SettingsRecomp {
         let mut hero_rect = None;
         let mut rename_button = None;
         let mut identify_button = None;
+        let mut display_keep_button = None;
+        let mut display_revert_button = None;
         let mut brightness_dec = None;
         let mut brightness_inc = None;
         let mut brightness_bar = None;
+        let mut sound_vol_dec = None;
+        let mut sound_vol_inc = None;
+        let mut sound_vol_bar = None;
+        let mut wu_action_button = None;
         let mut theme_swatches = Vec::new();
         let mut accent_swatches = Vec::new();
 
@@ -3033,6 +5198,20 @@ impl Win11SettingsRecomp {
                     w: 82,
                     h: 28,
                 });
+                if self.display.pending_changes {
+                    display_keep_button = Some(PxRect {
+                        x: hero.x + 14,
+                        y: hero.y + hero.h - 38,
+                        w: 102,
+                        h: 28,
+                    });
+                    display_revert_button = Some(PxRect {
+                        x: hero.x + 124,
+                        y: hero.y + hero.h - 38,
+                        w: 74,
+                        h: 28,
+                    });
+                }
                 hero_rect = Some(hero);
                 cursor_y += hero.h + 12;
 
@@ -3058,7 +5237,48 @@ impl Win11SettingsRecomp {
                 });
                 cursor_y += 50;
             }
-            SettingsPage::Category(SettingsCategory::Personalization) => {
+            SettingsPage::SystemSound => {
+                let hero = PxRect {
+                    x: inner_x,
+                    y: cursor_y,
+                    w: inner_w,
+                    h: 64,
+                };
+                sound_vol_dec = Some(PxRect {
+                    x: hero.x + hero.w - 82,
+                    y: hero.y + 19,
+                    w: 30,
+                    h: 26,
+                });
+                sound_vol_inc = Some(PxRect {
+                    x: hero.x + hero.w - 46,
+                    y: hero.y + 19,
+                    w: 30,
+                    h: 26,
+                });
+                sound_vol_bar = Some(PxRect {
+                    x: hero.x + 132,
+                    y: hero.y + 24,
+                    w: (hero.w - 228).max(60),
+                    h: 16,
+                });
+                hero_rect = Some(hero);
+                cursor_y += hero.h + 14;
+            }
+            SettingsPage::Category(SettingsCategory::Bluetooth)
+            | SettingsPage::Category(SettingsCategory::Network)
+            | SettingsPage::Category(SettingsCategory::Apps) => {
+                let hero = PxRect {
+                    x: inner_x,
+                    y: cursor_y,
+                    w: inner_w,
+                    h: 70,
+                };
+                hero_rect = Some(hero);
+                cursor_y += hero.h + 14;
+            }
+            SettingsPage::Category(SettingsCategory::Personalization)
+            | SettingsPage::PersonalizationBackground => {
                 let hero = PxRect {
                     x: inner_x,
                     y: cursor_y,
@@ -3111,6 +5331,22 @@ impl Win11SettingsRecomp {
                     w: inner_w,
                     h: 76,
                 };
+                hero_rect = Some(hero);
+                cursor_y += hero.h + 14;
+            }
+            SettingsPage::Category(SettingsCategory::WindowsUpdate) => {
+                let hero = PxRect {
+                    x: inner_x,
+                    y: cursor_y,
+                    w: inner_w,
+                    h: 88,
+                };
+                wu_action_button = Some(PxRect {
+                    x: hero.x + hero.w - 148,
+                    y: hero.y + 26,
+                    w: 132,
+                    h: 34,
+                });
                 hero_rect = Some(hero);
                 cursor_y += hero.h + 14;
             }
@@ -3169,15 +5405,22 @@ impl Win11SettingsRecomp {
             nav_rail,
             account_header,
             search_box,
+            search_results,
             nav_items,
             content_pane,
             breadcrumb,
             hero_rect,
             rename_button,
             identify_button,
+            display_keep_button,
+            display_revert_button,
             brightness_dec,
             brightness_inc,
             brightness_bar,
+            sound_vol_dec,
+            sound_vol_inc,
+            sound_vol_bar,
+            wu_action_button,
             theme_swatches,
             accent_swatches,
             cards,
@@ -3202,6 +5445,12 @@ impl Win11SettingsRecomp {
                 }
             }
             return None;
+        }
+        // Floating search dropdown sits above the nav rail when open.
+        for (idx, rect) in &layout.search_results {
+            if rect.contains(x, y) {
+                return Some(SettingsHitTarget::SearchResult(*idx));
+            }
         }
         if layout.back_button.contains(x, y) {
             return Some(SettingsHitTarget::BackButton);
@@ -3232,6 +5481,16 @@ impl Win11SettingsRecomp {
                 return Some(SettingsHitTarget::IdentifyDisplayButton);
             }
         }
+        if let Some(r) = layout.display_keep_button {
+            if r.contains(x, y) {
+                return Some(SettingsHitTarget::DisplayKeepChanges);
+            }
+        }
+        if let Some(r) = layout.display_revert_button {
+            if r.contains(x, y) {
+                return Some(SettingsHitTarget::DisplayRevertChanges);
+            }
+        }
         if let Some(r) = layout.brightness_dec {
             if r.contains(x, y) {
                 return Some(SettingsHitTarget::BrightnessDecrease);
@@ -3240,6 +5499,21 @@ impl Win11SettingsRecomp {
         if let Some(r) = layout.brightness_inc {
             if r.contains(x, y) {
                 return Some(SettingsHitTarget::BrightnessIncrease);
+            }
+        }
+        if let Some(r) = layout.sound_vol_dec {
+            if r.contains(x, y) {
+                return Some(SettingsHitTarget::SoundVolumeDecrease);
+            }
+        }
+        if let Some(r) = layout.sound_vol_inc {
+            if r.contains(x, y) {
+                return Some(SettingsHitTarget::SoundVolumeIncrease);
+            }
+        }
+        if let Some(r) = layout.wu_action_button {
+            if r.contains(x, y) {
+                return Some(SettingsHitTarget::WindowsUpdateAction);
             }
         }
         for (idx, rect) in &layout.theme_swatches {
@@ -3286,6 +5560,18 @@ impl Win11SettingsRecomp {
                 self.search_focused = true;
                 true
             }
+            SettingsHitTarget::SearchResult(idx) => {
+                let results = self.filtered_search_results();
+                if let Some(item) = results.get(idx) {
+                    let page = item.target_page;
+                    self.search_focused = false;
+                    self.navigate_to(page);
+                    self.last_status_message = format!("Navigated to {}", item.title);
+                    true
+                } else {
+                    false
+                }
+            }
             SettingsHitTarget::NavCategory(cat) => {
                 self.search_focused = false;
                 self.navigate_to(SettingsPage::Category(cat));
@@ -3303,12 +5589,17 @@ impl Win11SettingsRecomp {
             SettingsHitTarget::IdentifyDisplayButton => {
                 self.handle_wm_command(IDC_DISP_IDENTIFY_BTN)
             }
+            SettingsHitTarget::DisplayKeepChanges => self.handle_wm_command(IDC_DISP_APPLY_BTN),
+            SettingsHitTarget::DisplayRevertChanges => self.handle_wm_command(IDC_DISP_REVERT_BTN),
             SettingsHitTarget::BrightnessDecrease => {
                 self.handle_wm_command(IDC_DISP_BRIGHTNESS_DEC)
             }
             SettingsHitTarget::BrightnessIncrease => {
                 self.handle_wm_command(IDC_DISP_BRIGHTNESS_INC)
             }
+            SettingsHitTarget::SoundVolumeDecrease => self.handle_wm_command(IDC_SOUND_VOL_DEC),
+            SettingsHitTarget::SoundVolumeIncrease => self.handle_wm_command(IDC_SOUND_VOL_INC),
+            SettingsHitTarget::WindowsUpdateAction => self.handle_wm_command(IDC_WU_CHECK_BTN),
             SettingsHitTarget::ThemePreset(idx) => {
                 self.apply_theme_preset(idx);
                 true
@@ -3507,7 +5798,7 @@ impl Win11SettingsRecomp {
         }
         let avatar_cx = layout.account_header.x + 26;
         let avatar_cy = layout.account_header.y + 29;
-        fill_circle(&mut buf, w, h, avatar_cx, avatar_cy, 20, accent);
+        fill_circle(&mut buf, w, h, avatar_cx, avatar_cy, 20, self.avatar_rgba());
         draw_text_rgba32(
             &mut buf,
             w,
@@ -3697,6 +5988,54 @@ impl Win11SettingsRecomp {
                         TextStyle::bold(18.0),
                         monitor.x + monitor.w - 6,
                     );
+                    if self.display.identify_banner_visible {
+                        let badge = PxRect {
+                            x: hero.x + 14,
+                            y: hero.y + 14,
+                            w: 152,
+                            h: 24,
+                        };
+                        fill_rounded_rect(&mut buf, w, h, badge, accent, 4);
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            badge.x + 8,
+                            badge.y + 6,
+                            &format!(
+                                "Display 1 ({} Hz)",
+                                self.display.refresh_rate_hz
+                            ),
+                            [0xFF, 0xFF, 0xFF, 0xFF],
+                            TextStyle::bold(11.0),
+                            badge.x + badge.w - 6,
+                        );
+                    }
+                    if let Some(btn) = layout.display_keep_button {
+                        draw_theme_background_rgba32(
+                            &mut buf,
+                            w,
+                            h,
+                            ThemeEra::Win11WinUi3,
+                            ThemePart::Button,
+                            ControlState::Defaulted,
+                            to_theme_rect(btn),
+                            Some("Keep changes"),
+                            0,
+                        );
+                    }
+                    if let Some(btn) = layout.display_revert_button {
+                        draw_theme_background_rgba32(
+                            &mut buf,
+                            w,
+                            h,
+                            ThemeEra::Win11WinUi3,
+                            ThemePart::Button,
+                            ControlState::Normal,
+                            to_theme_rect(btn),
+                            Some("Revert"),
+                            0,
+                        );
+                    }
                     if let Some(btn) = layout.identify_button {
                         draw_theme_background_rgba32(
                             &mut buf,
@@ -3760,7 +6099,188 @@ impl Win11SettingsRecomp {
                         );
                     }
                 }
-                SettingsPage::Category(SettingsCategory::Personalization) => {
+                SettingsPage::SystemSound => {
+                    let vol_label = if self.system.sound_muted {
+                        "Volume: Muted".to_string()
+                    } else {
+                        format!("Volume: {}%", self.system.sound_volume_pct)
+                    };
+                    if let Some(bar) = layout.sound_vol_bar {
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            hero.x + 16,
+                            bar.y,
+                            &vol_label,
+                            text_primary,
+                            TextStyle::bold(12.0),
+                            bar.x - 8,
+                        );
+                        draw_theme_background_rgba32(
+                            &mut buf,
+                            w,
+                            h,
+                            ThemeEra::Win11WinUi3,
+                            ThemePart::ProgressBar,
+                            ControlState::Normal,
+                            to_theme_rect(bar),
+                            None,
+                            if self.system.sound_muted {
+                                0
+                            } else {
+                                self.system.sound_volume_pct
+                            },
+                        );
+                    }
+                    if let Some(dec) = layout.sound_vol_dec {
+                        draw_theme_background_rgba32(
+                            &mut buf,
+                            w,
+                            h,
+                            ThemeEra::Win11WinUi3,
+                            ThemePart::Button,
+                            ControlState::Normal,
+                            to_theme_rect(dec),
+                            Some("-"),
+                            0,
+                        );
+                    }
+                    if let Some(inc) = layout.sound_vol_inc {
+                        draw_theme_background_rgba32(
+                            &mut buf,
+                            w,
+                            h,
+                            ThemeEra::Win11WinUi3,
+                            ThemePart::Button,
+                            ControlState::Normal,
+                            to_theme_rect(inc),
+                            Some("+"),
+                            0,
+                        );
+                    }
+                }
+                SettingsPage::Category(SettingsCategory::Bluetooth) => {
+                    let status_col = if self.bluetooth.enabled {
+                        accent
+                    } else {
+                        card_border
+                    };
+                    fill_circle(&mut buf, w, h, hero.x + 32, hero.y + 35, 18, status_col);
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        hero.x + 28,
+                        hero.y + 29,
+                        "B",
+                        [0xFF, 0xFF, 0xFF, 0xFF],
+                        TextStyle::bold(13.0),
+                        hero.x + 50,
+                    );
+                    let heading = if self.bluetooth.enabled {
+                        format!(
+                            "Bluetooth is on ({} devices connected)",
+                            self.bluetooth.connected_count()
+                        )
+                    } else {
+                        "Bluetooth is turned off".to_string()
+                    };
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        hero.x + 62,
+                        hero.y + 16,
+                        &heading,
+                        text_primary,
+                        TextStyle::bold(14.0),
+                        hero.x + hero.w - 16,
+                    );
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        hero.x + 62,
+                        hero.y + 38,
+                        &format!("Discoverable as {}", self.system.pc_name),
+                        text_secondary,
+                        TextStyle::regular(11.0),
+                        hero.x + hero.w - 16,
+                    );
+                }
+                SettingsPage::Category(SettingsCategory::Network) => {
+                    // Draw 4 signal strength bars for Wi-Fi status.
+                    let connected = self.network.wifi_enabled && !self.network.airplane_mode;
+                    for bar_idx in 0..4i32 {
+                        let bh = 8 + bar_idx * 5;
+                        let br = PxRect {
+                            x: hero.x + 18 + bar_idx * 8,
+                            y: hero.y + 46 - bh,
+                            w: 5,
+                            h: bh,
+                        };
+                        let col = if connected && (bar_idx as u8) < self.network.signal_bars {
+                            accent
+                        } else {
+                            card_border
+                        };
+                        fill_rect(&mut buf, w, h, br, col);
+                    }
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        hero.x + 64,
+                        hero.y + 16,
+                        &self.network.connection_summary(),
+                        text_primary,
+                        TextStyle::bold(14.0),
+                        hero.x + hero.w - 16,
+                    );
+                    let sub = if self.network.metered_connection {
+                        "Private network | Metered connection"
+                    } else {
+                        "Private network | IPv4 & IPv6 connectivity"
+                    };
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        hero.x + 64,
+                        hero.y + 38,
+                        sub,
+                        text_secondary,
+                        TextStyle::regular(11.0),
+                        hero.x + hero.w - 16,
+                    );
+                }
+                SettingsPage::Category(SettingsCategory::Apps) => {
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        hero.x + 18,
+                        hero.y + 16,
+                        &format!(
+                            "Installed apps ({} of {})",
+                            self.apps.installed_count(),
+                            self.apps.installed_apps.len()
+                        ),
+                        text_primary,
+                        TextStyle::bold(14.0),
+                        hero.x + hero.w - 16,
+                    );
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        hero.x + 18,
+                        hero.y + 38,
+                        &format!(
+                            "Total footprint: {} MB | Sort: {}",
+                            self.apps.installed_total_mb(),
+                            self.apps.sort_mode.label()
+                        ),
+                        text_secondary,
+                        TextStyle::regular(11.0),
+                        hero.x + hero.w - 16,
+                    );
+                }
+                SettingsPage::Category(SettingsCategory::Personalization)
+                | SettingsPage::PersonalizationBackground => {
                     let preview = PxRect {
                         x: hero.x + 12,
                         y: hero.y + 12,
@@ -3806,7 +6326,8 @@ impl Win11SettingsRecomp {
                 }
                 SettingsPage::Category(SettingsCategory::Accounts)
                 | SettingsPage::AccountsYourInfo => {
-                    fill_circle(&mut buf, w, h, hero.x + 38, hero.y + 38, 24, accent);
+                    let avatar_col = self.avatar_rgba();
+                    fill_circle(&mut buf, w, h, hero.x + 38, hero.y + 38, 24, avatar_col);
                     draw_text_rgba32(
                         &mut buf,
                         w,
@@ -3827,16 +6348,101 @@ impl Win11SettingsRecomp {
                         TextStyle::bold(15.0),
                         hero.x + hero.w - 16,
                     );
+                    let role_line = if self.account_session_locked {
+                        format!("{} | {} (Locked)", self.account.email, self.account.role)
+                    } else {
+                        format!("{} | {}", self.account.email, self.account.role)
+                    };
                     draw_text_rgba32(
                         &mut buf,
                         w,
                         hero.x + 76,
                         hero.y + 40,
-                        &format!("{} | {}", self.account.email, self.account.role),
+                        &role_line,
                         text_secondary,
                         TextStyle::regular(12.0),
                         hero.x + hero.w - 16,
                     );
+                }
+                SettingsPage::Category(SettingsCategory::WindowsUpdate) => {
+                    let (badge_col, glyph) = match self.windows_update.status {
+                        WindowsUpdateStatus::UpToDate => ([0x10, 0x7C, 0x10, 0xFF], "OK"),
+                        WindowsUpdateStatus::Paused | WindowsUpdateStatus::RestartRequired => {
+                            ([0xCA, 0x50, 0x10, 0xFF], "!")
+                        }
+                        _ => (accent, "WU"),
+                    };
+                    fill_circle(&mut buf, w, h, hero.x + 34, hero.y + 42, 20, badge_col);
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        hero.x + 25,
+                        hero.y + 36,
+                        glyph,
+                        [0xFF, 0xFF, 0xFF, 0xFF],
+                        TextStyle::bold(11.0),
+                        hero.x + 54,
+                    );
+                    let heading = self.windows_update.heading();
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        hero.x + 66,
+                        hero.y + 16,
+                        &heading,
+                        text_primary,
+                        TextStyle::bold(15.0),
+                        hero.x + hero.w - 160,
+                    );
+                    let detail = if let Some(kb) = &self.windows_update.pending_kb {
+                        kb.clone()
+                    } else {
+                        format!("Last checked: {}", self.windows_update.last_checked)
+                    };
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        hero.x + 66,
+                        hero.y + 40,
+                        &detail,
+                        text_secondary,
+                        TextStyle::regular(11.0),
+                        hero.x + hero.w - 160,
+                    );
+                    if let WindowsUpdateStatus::Downloading(pct) = self.windows_update.status {
+                        let pbar = PxRect {
+                            x: hero.x + 66,
+                            y: hero.y + 62,
+                            w: (hero.w - 230).max(80),
+                            h: 12,
+                        };
+                        draw_theme_background_rgba32(
+                            &mut buf,
+                            w,
+                            h,
+                            ThemeEra::Win11WinUi3,
+                            ThemePart::ProgressBar,
+                            ControlState::Normal,
+                            to_theme_rect(pbar),
+                            None,
+                            pct,
+                        );
+                    }
+                    if let Some(btn) = layout.wu_action_button {
+                        fill_rounded_rect(&mut buf, w, h, btn, accent, 5);
+                        let label = self.windows_update.action_label();
+                        let lw = measure_text_px(label, TextStyle::bold(11.0));
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            btn.x + ((btn.w - lw) / 2).max(6),
+                            btn.y + 10,
+                            label,
+                            [0xFF, 0xFF, 0xFF, 0xFF],
+                            TextStyle::bold(11.0),
+                            btn.x + btn.w - 4,
+                        );
+                    }
                 }
                 _ => {}
             }
@@ -3910,6 +6516,39 @@ impl Win11SettingsRecomp {
                     TextStyle::regular(12.0),
                     rect.x + rect.w - 6,
                 );
+            }
+        }
+
+        // 8b. Floating search results dropdown when the search box is focused with a query.
+        if !layout.search_results.is_empty() {
+            let matches = self.filtered_search_results();
+            let first = layout.search_results[0].1;
+            let last = layout.search_results[layout.search_results.len() - 1].1;
+            let panel = PxRect {
+                x: first.x - 2,
+                y: first.y - 2,
+                w: first.w + 4,
+                h: (last.y + last.h - first.y) + 4,
+            };
+            fill_rounded_rect(&mut buf, w, h, panel, card_bg, 6);
+            stroke_rect(&mut buf, w, h, panel, card_border);
+            for (idx, rect) in &layout.search_results {
+                if let Some(item) = matches.get(*idx) {
+                    let hovered = self.hovered_target == Some(SettingsHitTarget::SearchResult(*idx));
+                    if hovered {
+                        fill_rounded_rect(&mut buf, w, h, *rect, card_hover, 4);
+                    }
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        rect.x + 10,
+                        rect.y + 9,
+                        item.title,
+                        text_primary,
+                        TextStyle::regular(12.0),
+                        rect.x + rect.w - 8,
+                    );
+                }
             }
         }
 
@@ -4537,5 +7176,306 @@ mod tests {
         // Raw RecompDialogTree rendering works too.
         let tree_buf = app.render_dialog_tree_rgba32(640, 480);
         assert_eq!(tree_buf.len(), 640 * 480 * 4);
+    }
+
+    #[test]
+    fn all_eleven_categories_have_interactive_cards_and_state_transitions() {
+        let mut app = Win11SettingsRecomp::new();
+        let eleven = [
+            SettingsCategory::System,
+            SettingsCategory::Bluetooth,
+            SettingsCategory::Network,
+            SettingsCategory::Personalization,
+            SettingsCategory::Apps,
+            SettingsCategory::Accounts,
+            SettingsCategory::TimeLanguage,
+            SettingsCategory::Gaming,
+            SettingsCategory::Accessibility,
+            SettingsCategory::PrivacySecurity,
+            SettingsCategory::WindowsUpdate,
+        ];
+        for cat in eleven {
+            app.navigate_to(SettingsPage::Category(cat));
+            let cards = app.active_cards();
+            assert!(
+                cards.len() >= 4,
+                "Category {:?} should expose at least 4 interactive cards",
+                cat
+            );
+            // Every card on the category page must dispatch a non-stub WM_COMMAND.
+            for card in &cards {
+                assert!(
+                    app.handle_wm_command(card.id),
+                    "Card id {} on {:?} returned false",
+                    card.id,
+                    cat
+                );
+                // Re-navigate back to cat in case the card drilled into a sub-page.
+                app.navigate_to(SettingsPage::Category(cat));
+            }
+        }
+    }
+
+    #[test]
+    fn system_sound_about_and_display_interactions() {
+        let mut app = Win11SettingsRecomp::new();
+        app.handle_wm_size(1024, 680);
+
+        // Sound sub-page: volume +/- buttons, mute toggle, output device cycle, enhancements.
+        app.navigate_to(SettingsPage::SystemSound);
+        let initial_vol = app.system.sound_volume_pct;
+        let layout = app.compute_layout(1024, 680);
+        let dec = layout.sound_vol_dec.expect("sound vol dec");
+        let inc = layout.sound_vol_inc.expect("sound vol inc");
+        assert!(app.handle_mouse_click(dec.x + 5, dec.y + 5));
+        assert_eq!(app.system.sound_volume_pct, initial_vol - 10);
+        assert!(app.handle_wm_command(IDC_SOUND_MUTE_TOGGLE));
+        assert!(app.system.sound_muted);
+        assert!(app.handle_mouse_click(inc.x + 5, inc.y + 5));
+        assert!(!app.system.sound_muted);
+        assert_eq!(app.system.sound_volume_pct, initial_vol);
+
+        let first_out = app.current_sound_output();
+        assert!(app.handle_wm_command(IDC_SOUND_OUTPUT_DEVICE));
+        assert_ne!(app.current_sound_output(), first_out);
+        assert!(app.handle_wm_command(IDC_SOUND_SPATIAL));
+        assert!(app.sound_spatial_audio);
+
+        // About sub-page: copy specs and BitLocker toggle.
+        app.navigate_to(SettingsPage::SystemAbout);
+        assert!(app.handle_wm_command(IDC_ABOUT_COPY_SPECS));
+        assert!(app.last_status_message.contains(&app.system.pc_name));
+        let bl = app.bitlocker_enabled;
+        assert!(app.handle_wm_command(IDC_ABOUT_BITLOCKER));
+        assert_eq!(app.bitlocker_enabled, !bl);
+
+        // Display sub-page: pending changes expose clickable Keep changes / Revert buttons.
+        app.navigate_to(SettingsPage::SystemDisplay);
+        app.set_display_resolution(1);
+        let disp_layout = app.compute_layout(1024, 680);
+        let keep = disp_layout.display_keep_button.expect("Keep changes button");
+        assert_eq!(
+            app.hit_test(keep.x + 5, keep.y + 5),
+            Some(SettingsHitTarget::DisplayKeepChanges)
+        );
+        assert!(app.handle_mouse_click(keep.x + 5, keep.y + 5));
+        assert!(!app.display.pending_changes);
+        assert_eq!(app.display.current_resolution().0, 2560);
+    }
+
+    #[test]
+    fn personalization_wallpaper_accent_and_taskbar_behaviors() {
+        let mut app = Win11SettingsRecomp::new();
+        app.handle_wm_size(1024, 680);
+
+        // Wallpaper (Background) sub-page exposes all 6 clickable wallpaper swatches + mode/fit.
+        app.navigate_to(SettingsPage::PersonalizationBackground);
+        let bg_layout = app.compute_layout(1024, 680);
+        assert_eq!(bg_layout.theme_swatches.len(), WIN11_THEME_PRESETS.len());
+        let (_, swatch4) = bg_layout.theme_swatches[4];
+        assert!(app.handle_mouse_click(swatch4.x + 6, swatch4.y + 6));
+        assert_eq!(app.personalization.active_theme().name, "Sunrise");
+
+        assert_eq!(app.current_wallpaper_mode(), "Picture");
+        assert!(app.handle_wm_command(IDC_PERS_BG_MODE));
+        assert_eq!(app.current_wallpaper_mode(), "Solid color");
+        assert_eq!(app.current_wallpaper_fit(), "Fill");
+        assert!(app.handle_wm_command(IDC_PERS_BG_FIT));
+        assert_eq!(app.current_wallpaper_fit(), "Fit");
+
+        // Colors sub-page: accent swatch + Start/taskbar & title bar accent toggles.
+        app.navigate_to(SettingsPage::PersonalizationColors);
+        assert!(app.handle_wm_command(IDC_PERS_ACCENT_START));
+        assert!(app.accent_on_taskbar);
+        assert!(app.handle_wm_command(IDC_PERS_ACCENT_TITLEBAR));
+        assert!(app.accent_on_titlebar);
+
+        // Taskbar sub-page: Center <-> Left alignment, Widgets, Task View, Auto-hide.
+        app.navigate_to(SettingsPage::PersonalizationTaskbar);
+        assert_eq!(
+            app.personalization.taskbar_alignment,
+            TaskbarAlignment::Center
+        );
+        assert!(app.handle_wm_command(IDC_PERS_TASKBAR_ALIGN));
+        assert_eq!(app.personalization.taskbar_alignment, TaskbarAlignment::Left);
+        assert!(app.handle_wm_command(IDC_PERS_TASKBAR_WIDGETS));
+        assert!(!app.personalization.show_widgets);
+        assert!(app.handle_wm_command(IDC_PERS_TASKBAR_AUTOHIDE));
+        assert!(app.taskbar_autohide);
+    }
+
+    #[test]
+    fn apps_category_sort_and_install_toggles() {
+        let mut app = Win11SettingsRecomp::new();
+        app.navigate_to(SettingsPage::Category(SettingsCategory::Apps));
+        let initial_count = app.apps.installed_count();
+        let initial_mb = app.apps.installed_total_mb();
+        assert_eq!(initial_count, 6);
+
+        // Uninstall Microsoft Edge (IDC_APPS_ITEM_BASE).
+        assert!(app.handle_wm_command(IDC_APPS_ITEM_BASE));
+        assert_eq!(app.apps.installed_count(), initial_count - 1);
+        assert!(app.apps.installed_total_mb() < initial_mb);
+
+        // Reinstall Microsoft Edge.
+        assert!(app.handle_wm_command(IDC_APPS_ITEM_BASE));
+        assert_eq!(app.apps.installed_count(), initial_count);
+        assert_eq!(app.apps.installed_total_mb(), initial_mb);
+
+        // Cycle sort order to Size (Large to small).
+        assert!(app.handle_wm_command(IDC_APPS_SORT_CYCLE));
+        assert_eq!(app.apps.sort_mode, AppsSortMode::SizeDesc);
+        assert!(app.apps.installed_apps[0].size_mb >= app.apps.installed_apps[1].size_mb);
+
+        // Toggle Store-only mode.
+        assert!(app.handle_wm_command(IDC_APPS_STORE_ONLY));
+        assert!(app.apps.store_only_mode);
+    }
+
+    #[test]
+    fn accounts_darcy_reed_profile_and_menu_commands() {
+        let mut app = Win11SettingsRecomp::new();
+        app.navigate_to(SettingsPage::AccountsYourInfo);
+        assert_eq!(app.account.display_name, "Darcy Reed");
+        assert_eq!(app.account.email, "darcy.reed@vibeos.local");
+        assert!(app.account.microsoft_account_linked);
+
+        // Toggle Microsoft account link -> local account.
+        assert!(app.handle_wm_command(IDC_ACCT_MSA_TOGGLE));
+        assert!(!app.account.microsoft_account_linked);
+
+        // Cycle Darcy Reed avatar tint color.
+        let prev_idx = app.account_avatar_color_index;
+        assert!(app.handle_wm_command(IDC_ACCT_AVATAR_CYCLE));
+        assert_eq!(app.account_avatar_color_index, prev_idx + 1);
+
+        // Lock session via menu command, then unlock via Your info toggle.
+        assert!(app.handle_wm_command(IDM_ACCT_LOCK));
+        assert!(app.account_session_locked);
+        assert!(app.handle_wm_command(IDC_ACCT_LOCK_BTN));
+        assert!(!app.account_session_locked);
+
+        // Family safety and Other users (Guest account) toggles.
+        assert!(app.handle_wm_command(IDC_ACCT_CARD_FAMILY));
+        assert!(app.family_safety_enabled);
+        assert!(app.handle_wm_command(IDC_ACCT_CARD_OTHER_USERS));
+        assert!(app.guest_account_enabled);
+    }
+
+    #[test]
+    fn windows_update_lifecycle_and_pause_resume() {
+        let mut app = Win11SettingsRecomp::new();
+        app.handle_wm_size(1024, 680);
+        app.navigate_to(SettingsPage::Category(SettingsCategory::WindowsUpdate));
+        assert_eq!(app.windows_update.status, WindowsUpdateStatus::UpToDate);
+
+        let layout = app.compute_layout(1024, 680);
+        let btn = layout.wu_action_button.expect("Windows Update action button");
+        assert_eq!(
+            app.hit_test(btn.x + 10, btn.y + 10),
+            Some(SettingsHitTarget::WindowsUpdateAction)
+        );
+
+        // Step 1: Check for updates -> UpdateAvailable.
+        assert!(app.handle_mouse_click(btn.x + 10, btn.y + 10));
+        assert_eq!(
+            app.windows_update.status,
+            WindowsUpdateStatus::UpdateAvailable
+        );
+        assert!(app.windows_update.pending_kb.is_some());
+
+        // Step 2: Download & install -> Downloading(65).
+        assert!(app.handle_mouse_click(btn.x + 10, btn.y + 10));
+        assert_eq!(
+            app.windows_update.status,
+            WindowsUpdateStatus::Downloading(65)
+        );
+
+        // Step 3: Finish install -> RestartRequired.
+        assert!(app.handle_mouse_click(btn.x + 10, btn.y + 10));
+        assert_eq!(
+            app.windows_update.status,
+            WindowsUpdateStatus::RestartRequired
+        );
+
+        // Step 4: Restart now -> UpToDate with bumped OS build and history entry.
+        let prev_hist = app.windows_update.installed_history.len();
+        assert!(app.handle_mouse_click(btn.x + 10, btn.y + 10));
+        assert_eq!(app.windows_update.status, WindowsUpdateStatus::UpToDate);
+        assert_eq!(app.system.os_build, "22631.4460");
+        assert_eq!(app.windows_update.installed_history.len(), prev_hist + 1);
+
+        // Pause and resume updates.
+        assert!(app.handle_wm_command(IDC_WU_PAUSE_TOGGLE));
+        assert!(app.windows_update.paused);
+        assert_eq!(app.windows_update.status, WindowsUpdateStatus::Paused);
+        assert!(app.handle_wm_command(IDC_WU_CHECK_BTN));
+        assert!(!app.windows_update.paused);
+        assert_eq!(app.windows_update.status, WindowsUpdateStatus::UpToDate);
+    }
+
+    #[test]
+    fn bluetooth_network_time_gaming_accessibility_privacy_and_search_dropdown() {
+        let mut app = Win11SettingsRecomp::new();
+        app.handle_wm_size(1024, 680);
+
+        // Bluetooth: disconnect device 0, toggle master off/on.
+        app.navigate_to(SettingsPage::Category(SettingsCategory::Bluetooth));
+        assert_eq!(app.bluetooth.connected_count(), 2);
+        assert!(app.handle_wm_command(IDC_BT_DEVICE_0));
+        assert_eq!(app.bluetooth.connected_count(), 1);
+        assert!(app.handle_wm_command(IDC_BT_MASTER_TOGGLE));
+        assert_eq!(app.bluetooth.connected_count(), 0);
+
+        // Network: airplane mode suspends Wi-Fi and Bluetooth, toggling off restores Wi-Fi.
+        app.navigate_to(SettingsPage::Category(SettingsCategory::Network));
+        assert!(app.network.wifi_enabled);
+        assert!(app.handle_wm_command(IDC_NET_AIRPLANE_TOGGLE));
+        assert!(app.network.airplane_mode);
+        assert!(!app.network.wifi_enabled);
+        assert!(app.handle_wm_command(IDC_NET_AIRPLANE_TOGGLE));
+        assert!(!app.network.airplane_mode);
+        assert!(app.network.wifi_enabled);
+        assert!(app.handle_wm_command(IDC_NET_VPN_TOGGLE));
+        assert!(app.network.vpn_connected);
+
+        // Time & language, Gaming, Accessibility, Privacy.
+        assert!(app.handle_wm_command(IDC_TIME_24H_TOGGLE));
+        assert!(app.time_language.use_24h_clock);
+        assert!(app.handle_wm_command(IDC_GAME_CAPTURES_TOGGLE));
+        assert!(app.gaming.background_recording);
+        assert!(app.handle_wm_command(IDC_ACC_TEXT_SIZE_CYCLE));
+        assert_eq!(app.accessibility.current_text_scale_pct(), 115);
+        assert!(app.handle_wm_command(IDC_PRIV_DIAGNOSTICS_TOGGLE));
+        assert!(app.privacy.optional_diagnostics);
+
+        // Search dropdown: focus search box, type "bluetooth", click first result.
+        let layout = app.compute_layout(1024, 680);
+        assert!(app.handle_mouse_click(layout.search_box.x + 8, layout.search_box.y + 8));
+        app.set_search_query("bluetooth");
+        let sr_layout = app.compute_layout(1024, 680);
+        assert!(!sr_layout.search_results.is_empty());
+        let (_, first_r) = sr_layout.search_results[0];
+        assert_eq!(
+            app.hit_test(first_r.x + 8, first_r.y + 8),
+            Some(SettingsHitTarget::SearchResult(0))
+        );
+        assert!(app.handle_mouse_click(first_r.x + 8, first_r.y + 8));
+        assert_eq!(
+            app.active_page,
+            SettingsPage::Category(SettingsCategory::Bluetooth)
+        );
+
+        // Render all 11 categories to RGBA32 and verify distinct non-empty output.
+        let mut prev_buf = Vec::new();
+        for cat in SettingsCategory::ALL {
+            app.navigate_to(SettingsPage::Category(cat));
+            let buf = app.render_rgba32(960, 640);
+            assert_eq!(buf.len(), 960 * 640 * 4);
+            if !prev_buf.is_empty() {
+                assert_ne!(buf, prev_buf, "Category {:?} matched previous render", cat);
+            }
+            prev_buf = buf;
+        }
     }
 }

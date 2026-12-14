@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompHwnd, RecompMenuItem,
@@ -3643,6 +3644,105 @@ pub enum MessageTab {
     FindResults = 4,
 }
 
+/// Syntax token classification for C/C++ SynEdit highlighting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CppTokenKind {
+    Plain,
+    Keyword,
+    TypeName,
+    Preprocessor,
+    StringLit,
+    Comment,
+    Number,
+    Operator,
+}
+
+/// Byte-offset span for a single C/C++ syntax token within a source line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyntaxSpan {
+    pub start: usize,
+    pub end: usize,
+    pub kind: CppTokenKind,
+}
+
+/// Symbol kind displayed in the `Classes` browser and `Go to function` dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SymbolKind {
+    Class,
+    Struct,
+    Enum,
+    Function,
+}
+
+/// Parsed C/C++ symbol extracted from open project buffers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeSymbol {
+    pub name: String,
+    pub kind: SymbolKind,
+    pub file: String,
+    pub line: usize,
+}
+
+/// Single hit in the `Find Results` bottom pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindResultEntry {
+    pub file: String,
+    pub line: usize,
+    pub preview: String,
+}
+
+/// Icon glyph painted inside a `TControlBar` toolbar button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolbarIcon {
+    NewFile,
+    Save,
+    SaveAll,
+    Undo,
+    Redo,
+    Find,
+    Compile,
+    Run,
+    CompileRun,
+    Rebuild,
+    Clean,
+    Debug,
+    StepOver,
+    Stop,
+    Breakpoint,
+}
+
+/// Clickable toolbar button laid out inside `control_bar_hwnd`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolbarButton {
+    pub cmd_id: u32,
+    pub label: &'static str,
+    pub tooltip: &'static str,
+    pub rect: PxRect,
+    pub enabled: bool,
+    pub active: bool,
+    pub icon: ToolbarIcon,
+}
+
+/// Flattened visible row inside the `Project` tree view (`project_tree_hwnd`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProjectTreeRow {
+    ProjectRoot {
+        name: String,
+        expanded: bool,
+    },
+    Folder {
+        name: &'static str,
+        expanded: bool,
+        folder_idx: usize,
+    },
+    File {
+        buffer_index: usize,
+        filename: String,
+        modified: bool,
+        active: bool,
+    },
+}
+
 /// Live Win32 state machine for Bloodshed Dev-C++ 4.9.9.2 (`devcpp.exe`).
 #[derive(Clone, Debug)]
 pub struct DevCppRecomp {
@@ -3671,11 +3771,29 @@ pub struct DevCppRecomp {
     pub show_project_manager: bool,
     pub show_compiler_output: bool,
     pub show_status_bar: bool,
+    pub show_toolbars: bool,
     pub left_tab: LeftBrowserTab,
     pub message_tab: MessageTab,
     pub tip_index: usize,
     pub exit_requested: bool,
     pub last_status: String,
+
+    // Interactive workspace state for project tree, editor, and output panes.
+    pub project_tree_expanded: bool,
+    pub sources_folder_expanded: bool,
+    pub headers_folder_expanded: bool,
+    pub resources_folder_expanded: bool,
+    pub editor_scroll_line: usize,
+    pub output_scroll_line: usize,
+    pub selected_diagnostic: Option<usize>,
+    pub selected_find_result: Option<usize>,
+    pub overwrite_mode: bool,
+    pub find_results: Vec<FindResultEntry>,
+    pub debug_log: Vec<String>,
+    pub resource_log: Vec<String>,
+    pub last_run_output: Vec<String>,
+    pub compiler_warnings: usize,
+    pub unit_counter: u32,
 
     // Main window child HWNDs (TMainForm layout).
     pub control_bar_hwnd: RecompHwnd,
@@ -3737,11 +3855,27 @@ impl DevCppRecomp {
             show_project_manager: true,
             show_compiler_output: true,
             show_status_bar: true,
+            show_toolbars: true,
             left_tab: LeftBrowserTab::Project,
             message_tab: MessageTab::Compiler,
             tip_index: 0,
             exit_requested: false,
             last_status: "Ready".to_string(),
+            project_tree_expanded: true,
+            sources_folder_expanded: true,
+            headers_folder_expanded: true,
+            resources_folder_expanded: true,
+            editor_scroll_line: 0,
+            output_scroll_line: 0,
+            selected_diagnostic: None,
+            selected_find_result: None,
+            overwrite_mode: false,
+            find_results: Vec::new(),
+            debug_log: Vec::new(),
+            resource_log: Vec::new(),
+            last_run_output: Vec::new(),
+            compiler_warnings: 0,
+            unit_counter: 0,
             control_bar_hwnd: RecompHwnd {
                 hwnd: root_hwnd + 1,
                 control_id: ID_CONTROL_BAR,
@@ -3895,6 +4029,16 @@ impl DevCppRecomp {
                     .join("\n");
                 tree.set_dlg_item_text(IDC_WINDOW_LIST_BOX, list);
             }
+            IDD_GOTO_FUNCTION => {
+                let funcs = self
+                    .extract_symbols()
+                    .into_iter()
+                    .filter(|s| s.kind == SymbolKind::Function)
+                    .map(|s| format!("{} ({}:{})", s.name, s.file, s.line))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                tree.set_dlg_item_text(IDC_GOTO_FUNC_LIST, funcs);
+            }
             _ => {}
         }
         self.active_dialog = Some(tree);
@@ -3943,7 +4087,7 @@ impl DevCppRecomp {
         let h = height.max(240);
         self.client_size = PxRect { x: 0, y: 0, w, h };
 
-        let toolbar_h = if self.full_screen { 0 } else { 52 };
+        let toolbar_h = if self.full_screen || !self.show_toolbars { 0 } else { 52 };
         let status_h = if self.show_status_bar && !self.full_screen { 19 } else { 0 };
         let msg_h = if self.show_compiler_output && !self.full_screen { 113 } else { 0 };
         let left_w = if self.show_project_manager && !self.full_screen { 169 } else { 0 };
@@ -4041,6 +4185,7 @@ impl DevCppRecomp {
             }
             (ID_COMPILER_LIST, NM_DBLCLK) => {
                 if let Some(diag) = self.diagnostics.get(param).cloned() {
+                    self.selected_diagnostic = Some(param);
                     if let Some(idx) = self.buffers.iter().position(|b| b.filename == diag.file) {
                         self.active_buffer = idx;
                     }
@@ -4048,6 +4193,7 @@ impl DevCppRecomp {
                         buf.caret_line = diag.line.max(1);
                         buf.caret_col = 1;
                     }
+                    self.ensure_caret_visible();
                     self.last_status = format!("Line {}: {}", diag.line, diag.message);
                     self.sync_views();
                     true
@@ -4067,12 +4213,28 @@ impl DevCppRecomp {
                 let name = format!("Untitled{}", self.untitled_counter);
                 self.buffers.push(SourceBuffer::new(name, ""));
                 self.active_buffer = self.buffers.len() - 1;
+                self.editor_scroll_line = 0;
                 self.last_status = "Created new source file".to_string();
                 self.sync_views();
                 true
             }
             IDM_FILE_NEW_PROJECT => {
                 self.open_dialog(IDD_NEW_PROJECT);
+                true
+            }
+            IDM_FILE_NEW_RESOURCE => {
+                let rc_name = if self.buffers.iter().any(|b| b.filename == "resource.rc") {
+                    self.untitled_counter += 1;
+                    format!("resource{}.rc", self.untitled_counter)
+                } else {
+                    "resource.rc".to_string()
+                };
+                let template = "#include <windows.h>\n\n// Application resource script\n";
+                self.buffers.push(SourceBuffer::new(rc_name.clone(), template));
+                self.active_buffer = self.buffers.len() - 1;
+                self.resource_log.push(format!("Created resource script {}", rc_name));
+                self.last_status = format!("Created {}", rc_name);
+                self.sync_views();
                 true
             }
             IDM_FILE_SAVE => {
@@ -4092,20 +4254,7 @@ impl DevCppRecomp {
                 true
             }
             IDM_FILE_CLOSE => {
-                if !self.buffers.is_empty() {
-                    self.buffers.remove(self.active_buffer);
-                    if self.buffers.is_empty() {
-                        self.untitled_counter += 1;
-                        self.buffers.push(SourceBuffer::new(
-                            format!("Untitled{}", self.untitled_counter),
-                            "",
-                        ));
-                    }
-                    if self.active_buffer >= self.buffers.len() {
-                        self.active_buffer = self.buffers.len() - 1;
-                    }
-                }
-                self.sync_views();
+                self.close_buffer_at(self.active_buffer);
                 true
             }
             IDM_FILE_CLOSE_ALL => {
@@ -4116,6 +4265,25 @@ impl DevCppRecomp {
                     "",
                 ));
                 self.active_buffer = 0;
+                self.editor_scroll_line = 0;
+                self.sync_views();
+                true
+            }
+            IDM_FILE_CLOSE_PROJECT => {
+                self.project_name = None;
+                self.compiled = false;
+                self.debugging = false;
+                self.diagnostics.clear();
+                self.compile_log.clear();
+                self.buffers.clear();
+                self.untitled_counter += 1;
+                self.buffers.push(SourceBuffer::new(
+                    format!("Untitled{}", self.untitled_counter),
+                    "",
+                ));
+                self.active_buffer = 0;
+                self.editor_scroll_line = 0;
+                self.last_status = "Project closed".to_string();
                 self.sync_views();
                 true
             }
@@ -4125,6 +4293,33 @@ impl DevCppRecomp {
             }
             IDM_FILE_EXIT => {
                 self.exit_requested = true;
+                true
+            }
+            IDM_PROJECT_NEW_UNIT | IDM_PROJECT_ADD => {
+                self.unit_counter += 1;
+                let ext = match self.project_kind {
+                    ProjectKind::C => "c",
+                    ProjectKind::Cpp => "cpp",
+                };
+                let name = format!("unit{}.{}", self.unit_counter, ext);
+                let header = format!("// {}\n\n", name);
+                self.buffers.push(SourceBuffer::new(name.clone(), header));
+                self.active_buffer = self.buffers.len() - 1;
+                self.editor_scroll_line = 0;
+                self.compiled = false;
+                self.last_status = format!("Added {} to project", name);
+                self.sync_views();
+                true
+            }
+            IDM_PROJECT_REMOVE => {
+                let removed_name = self
+                    .current_buffer()
+                    .map(|b| b.filename.clone())
+                    .unwrap_or_default();
+                self.close_buffer_at(self.active_buffer);
+                self.compiled = false;
+                self.last_status = format!("Removed {} from project", removed_name);
+                self.sync_views();
                 true
             }
             IDM_EDIT_UNDO => {
@@ -4182,6 +4377,45 @@ impl DevCppRecomp {
                         buf.sel_start += clip.len();
                         buf.sel_end = buf.sel_start;
                     }
+                }
+                self.sync_views();
+                true
+            }
+            IDM_EDIT_SWAP_HEADER_SOURCE => {
+                let current_name = match self.current_buffer() {
+                    Some(b) => b.filename.clone(),
+                    None => return false,
+                };
+                let (stem, ext) = match current_name.rsplit_once('.') {
+                    Some((s, e)) => (s, e.to_ascii_lowercase()),
+                    None => return false,
+                };
+                let candidates: Vec<String> = match ext.as_str() {
+                    "c" | "cpp" | "cc" | "cxx" => vec![format!("{}.h", stem), format!("{}.hpp", stem)],
+                    "h" | "hpp" | "hh" => match self.project_kind {
+                        ProjectKind::C => vec![format!("{}.c", stem), format!("{}.cpp", stem)],
+                        ProjectKind::Cpp => vec![format!("{}.cpp", stem), format!("{}.c", stem)],
+                    },
+                    _ => return false,
+                };
+                if let Some(idx) = self
+                    .buffers
+                    .iter()
+                    .position(|b| candidates.iter().any(|c| b.filename.eq_ignore_ascii_case(c)))
+                {
+                    self.active_buffer = idx;
+                    self.last_status = format!("Switched to {}", self.buffers[idx].filename);
+                } else {
+                    let target = candidates[0].clone();
+                    let template = if target.ends_with(".h") || target.ends_with(".hpp") {
+                        let guard = format!("{}_H", stem.to_ascii_uppercase());
+                        format!("#ifndef {guard}\n#define {guard}\n\n#endif\n")
+                    } else {
+                        format!("#include \"{}.h\"\n\n", stem)
+                    };
+                    self.buffers.push(SourceBuffer::new(target.clone(), template));
+                    self.active_buffer = self.buffers.len() - 1;
+                    self.last_status = format!("Created {}", target);
                 }
                 self.sync_views();
                 true
@@ -4256,8 +4490,37 @@ impl DevCppRecomp {
                 self.sync_views();
                 true
             }
+            IDM_EDIT_ADD_TODO => {
+                if let Some(buf) = self.current_buffer_mut() {
+                    buf.push_undo();
+                    let todo = "/* TODO (#1#): */";
+                    buf.text.replace_range(buf.sel_start..buf.sel_end, todo);
+                    buf.sel_start += todo.len();
+                    buf.sel_end = buf.sel_start;
+                }
+                self.last_status = "Inserted To-Do comment".to_string();
+                self.sync_views();
+                true
+            }
+            IDM_EDIT_COMMENT_HEADER => {
+                if let Some(buf) = self.current_buffer_mut() {
+                    buf.push_undo();
+                    let header = format!(
+                        "/*\n  Name: {}\n  Author: Dev-C++\n  Date: 2005-02-22\n  Description: \n*/\n",
+                        buf.filename
+                    );
+                    buf.text.insert_str(0, &header);
+                }
+                self.last_status = "Inserted file header comment".to_string();
+                self.sync_views();
+                true
+            }
             IDM_SEARCH_FIND => {
                 self.open_dialog(IDD_FIND);
+                true
+            }
+            IDM_SEARCH_FIND_IN_FILES => {
+                self.find_in_open_files();
                 true
             }
             IDM_SEARCH_REPLACE => {
@@ -4274,6 +4537,15 @@ impl DevCppRecomp {
             }
             IDM_SEARCH_GOTO_FUNCTION => {
                 self.open_dialog(IDD_GOTO_FUNCTION);
+                true
+            }
+            IDM_VIEW_TODO_LIST => {
+                self.collect_todo_items();
+                true
+            }
+            IDM_VIEW_SHOW_TOOLBARS => {
+                self.show_toolbars = !self.show_toolbars;
+                self.wm_size(self.client_size.w, self.client_size.h);
                 true
             }
             IDM_VIEW_PROJECT_MANAGER => {
@@ -4296,7 +4568,7 @@ impl DevCppRecomp {
             }
             IDM_EXEC_RUN => {
                 if self.compiled {
-                    self.last_status = format!("Executing {}", self.project_name.as_deref().unwrap_or("output.exe"));
+                    self.execute_compiled_target(false);
                 } else {
                     self.last_status = "Source file not compiled".to_string();
                 }
@@ -4306,10 +4578,7 @@ impl DevCppRecomp {
             IDM_EXEC_COMPILE_RUN => {
                 self.run_compile(false);
                 if self.compiled {
-                    self.last_status = format!(
-                        "Compilation successful; executing {}",
-                        self.project_name.as_deref().unwrap_or("output.exe")
-                    );
+                    self.execute_compiled_target(true);
                     self.sync_views();
                 }
                 true
@@ -4318,6 +4587,9 @@ impl DevCppRecomp {
                 self.compiled = false;
                 self.diagnostics.clear();
                 self.compile_log.clear();
+                self.last_run_output.clear();
+                self.selected_diagnostic = None;
+                self.compiler_warnings = 0;
                 self.last_status = "Clean complete".to_string();
                 self.sync_views();
                 true
@@ -4336,7 +4608,14 @@ impl DevCppRecomp {
                         .current_buffer()
                         .and_then(|b| b.breakpoints.first().copied())
                         .unwrap_or(1);
+                    if let Some(buf) = self.buffers.get_mut(self.active_buffer) {
+                        buf.caret_line = self.debug_line;
+                    }
                     self.message_tab = MessageTab::Debug;
+                    let exe = self.output_exe_name();
+                    self.debug_log.clear();
+                    self.debug_log.push(format!("GNU gdb 5.2.1 (MinGW) - loaded {}", exe));
+                    self.debug_log.push(format!("Breakpoint hit at line {}", self.debug_line));
                     self.last_status = format!("GDB paused at line {}", self.debug_line);
                     self.sync_views();
                 }
@@ -4347,15 +4626,17 @@ impl DevCppRecomp {
                     let line = buf.caret_line;
                     if let Some(pos) = buf.breakpoints.iter().position(|&l| l == line) {
                         buf.breakpoints.remove(pos);
+                        self.last_status = format!("Cleared breakpoint at line {}", line);
                     } else {
                         buf.breakpoints.push(line);
                         buf.breakpoints.sort_unstable();
+                        self.last_status = format!("Set breakpoint at line {}", line);
                     }
                 }
                 self.sync_views();
                 true
             }
-            IDM_DEBUG_NEXT_STEP | IDM_DEBUG_STEP_OVER => {
+            IDM_DEBUG_NEXT_STEP | IDM_DEBUG_STEP_OVER | IDM_DEBUG_STEP_INTO => {
                 if self.debugging {
                     let max_line = self.current_buffer().map(|b| b.line_count()).unwrap_or(1);
                     let next_line = (self.debug_line + 1).min(max_line);
@@ -4363,13 +4644,27 @@ impl DevCppRecomp {
                     if let Some(buf) = self.buffers.get_mut(self.active_buffer) {
                         buf.caret_line = next_line;
                     }
+                    let kind = if cmd_id == IDM_DEBUG_STEP_INTO { "step" } else { "next" };
+                    self.debug_log.push(format!("(gdb) {} -> line {}", kind, self.debug_line));
                     self.last_status = format!("GDB stepped to line {}", self.debug_line);
+                    self.ensure_caret_visible();
+                    self.sync_views();
+                }
+                true
+            }
+            IDM_DEBUG_RUN_TO_CURSOR => {
+                if self.debugging {
+                    let target = self.current_buffer().map(|b| b.caret_line).unwrap_or(1);
+                    self.debug_line = target.max(1);
+                    self.debug_log.push(format!("(gdb) until {} -> paused at line {}", target, self.debug_line));
+                    self.last_status = format!("GDB paused at line {}", self.debug_line);
                     self.sync_views();
                 }
                 true
             }
             IDM_DEBUG_STOP | IDM_EXEC_PROGRAM_RESET => {
                 self.debugging = false;
+                self.debug_log.push("(gdb) kill - Inferior process terminated".to_string());
                 self.last_status = "Execution terminated".to_string();
                 self.sync_views();
                 true
@@ -4390,6 +4685,7 @@ impl DevCppRecomp {
             IDM_WINDOW_NEXT => {
                 if !self.buffers.is_empty() {
                     self.active_buffer = (self.active_buffer + 1) % self.buffers.len();
+                    self.editor_scroll_line = 0;
                     self.sync_views();
                 }
                 true
@@ -4397,6 +4693,7 @@ impl DevCppRecomp {
             IDM_WINDOW_PREV => {
                 if !self.buffers.is_empty() {
                     self.active_buffer = (self.active_buffer + self.buffers.len() - 1) % self.buffers.len();
+                    self.editor_scroll_line = 0;
                     self.sync_views();
                 }
                 true
@@ -4417,9 +4714,74 @@ impl DevCppRecomp {
         }
     }
 
+    fn output_exe_name(&self) -> String {
+        match &self.project_name {
+            Some(proj) => {
+                if proj.ends_with(".exe") {
+                    proj.clone()
+                } else {
+                    format!("{}.exe", proj)
+                }
+            }
+            None => "output.exe".to_string(),
+        }
+    }
+
+    fn close_buffer_at(&mut self, idx: usize) {
+        if idx >= self.buffers.len() {
+            return;
+        }
+        self.buffers.remove(idx);
+        if self.buffers.is_empty() {
+            self.untitled_counter += 1;
+            self.buffers.push(SourceBuffer::new(
+                format!("Untitled{}", self.untitled_counter),
+                "",
+            ));
+            self.active_buffer = 0;
+        } else if self.active_buffer >= self.buffers.len() {
+            self.active_buffer = self.buffers.len() - 1;
+        } else if idx < self.active_buffer {
+            self.active_buffer -= 1;
+        }
+        self.editor_scroll_line = 0;
+        self.sync_views();
+    }
+
+    fn execute_compiled_target(&mut self, from_compile_run: bool) {
+        let exe_display = self.project_name.as_deref().unwrap_or("output.exe").to_string();
+        self.last_run_output.clear();
+        if self.run_params.is_empty() {
+            self.last_run_output.push(format!("Executing {}...", self.output_exe_name()));
+        } else {
+            self.last_run_output.push(format!("Executing {} {}...", self.output_exe_name(), self.run_params));
+        }
+        if let Some(buf) = self.buffers.get(self.active_buffer) {
+            for line in buf.text.lines() {
+                if let Some(lit) = extract_stdout_literal(line) {
+                    self.last_run_output.push(lit);
+                }
+            }
+        }
+        self.last_run_output.push("Process exited with return value 0".to_string());
+        for line in &self.last_run_output {
+            self.compile_log.push(line.clone());
+        }
+        self.last_status = if from_compile_run {
+            format!("Compilation successful; executing {}", exe_display)
+        } else {
+            format!("Executing {}", exe_display)
+        };
+    }
+
     fn run_compile(&mut self, syntax_only: bool) {
         self.diagnostics.clear();
         self.compile_log.clear();
+        self.resource_log.clear();
+        self.selected_diagnostic = None;
+        self.compiler_warnings = 0;
+        self.output_scroll_line = 0;
+
         let (filename, text) = match self.current_buffer() {
             Some(b) => (b.filename.clone(), b.text.clone()),
             None => return,
@@ -4428,48 +4790,161 @@ impl DevCppRecomp {
             ProjectKind::C => "gcc.exe",
             ProjectKind::Cpp => "g++.exe",
         };
+        let exe_name = self.output_exe_name();
         self.compile_log.push(format!("Compiler: Default compiler ({})", compiler));
         self.compile_log.push(format!(
             "Executing {} {} {}",
             compiler,
-            if syntax_only { "-fsyntax-only" } else { "-o output.exe" },
+            if syntax_only {
+                "-fsyntax-only".to_string()
+            } else {
+                format!("-o {}", exe_name)
+            },
             filename
         ));
+
+        // Compile any .rc resource files into the Resources pane log.
+        for buf in &self.buffers {
+            if buf.filename.to_ascii_lowercase().ends_with(".rc") {
+                self.resource_log.push(format!("windres.exe -i {} --input-format=rc -o {}.res -O coff", buf.filename, buf.filename));
+            }
+        }
+        if !self.resource_log.is_empty() {
+            self.resource_log.push("Resource compilation succeeded".to_string());
+        }
+
         let mut brace_depth: i32 = 0;
+        let mut paren_depth: i32 = 0;
+        let mut in_block_comment = false;
+
         for (idx, line) in text.lines().enumerate() {
             let line_no = idx + 1;
-            for ch in line.chars() {
-                if ch == '{' {
-                    brace_depth += 1;
-                } else if ch == '}' {
-                    brace_depth -= 1;
-                    if brace_depth < 0 {
-                        self.diagnostics.push(CompilerDiagnostic {
-                            file: filename.clone(),
-                            line: line_no,
-                            message: "error: extraneous closing brace '}'".to_string(),
-                        });
-                        brace_depth = 0;
-                    }
-                }
-            }
-            if line.contains("#error") {
+            let trimmed = line.trim();
+            if !in_block_comment && trimmed.starts_with("#error") {
                 self.diagnostics.push(CompilerDiagnostic {
                     file: filename.clone(),
                     line: line_no,
-                    message: line.trim().to_string(),
+                    message: trimmed.to_string(),
+                });
+                continue;
+            }
+            if !in_block_comment && trimmed.starts_with("#warning") {
+                self.compiler_warnings += 1;
+                self.compile_log.push(format!("{}:{}: warning: {}", filename, line_no, trimmed));
+                continue;
+            }
+
+            let bytes = line.as_bytes();
+            let mut i = 0;
+            let mut in_string = false;
+            let mut in_char = false;
+            while i < bytes.len() {
+                if in_block_comment {
+                    if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        in_block_comment = false;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                    continue;
+                }
+                if in_string {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        in_string = false;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if in_char {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'\'' {
+                        in_char = false;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                    break;
+                }
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    in_block_comment = true;
+                    i += 2;
+                    continue;
+                }
+                match bytes[i] {
+                    b'"' => in_string = true,
+                    b'\'' => in_char = true,
+                    b'{' => brace_depth += 1,
+                    b'}' => {
+                        brace_depth -= 1;
+                        if brace_depth < 0 {
+                            self.diagnostics.push(CompilerDiagnostic {
+                                file: filename.clone(),
+                                line: line_no,
+                                message: "error: extraneous closing brace '}'".to_string(),
+                            });
+                            brace_depth = 0;
+                        }
+                    }
+                    b'(' => paren_depth += 1,
+                    b')' => {
+                        paren_depth -= 1;
+                        if paren_depth < 0 {
+                            self.diagnostics.push(CompilerDiagnostic {
+                                file: filename.clone(),
+                                line: line_no,
+                                message: "error: extraneous closing parenthesis ')'".to_string(),
+                            });
+                            paren_depth = 0;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            if in_string {
+                self.diagnostics.push(CompilerDiagnostic {
+                    file: filename.clone(),
+                    line: line_no,
+                    message: "error: missing terminating '\"' character".to_string(),
                 });
             }
+        }
+        let last_line = text.lines().count().max(1);
+        if in_block_comment {
+            self.diagnostics.push(CompilerDiagnostic {
+                file: filename.clone(),
+                line: last_line,
+                message: "error: unterminated /* comment".to_string(),
+            });
+        }
+        if paren_depth > 0 {
+            self.diagnostics.push(CompilerDiagnostic {
+                file: filename.clone(),
+                line: last_line,
+                message: "error: expected ')' before end of input".to_string(),
+            });
         }
         if brace_depth > 0 {
             self.diagnostics.push(CompilerDiagnostic {
                 file: filename.clone(),
-                line: text.lines().count().max(1),
+                line: last_line,
                 message: "error: expected '}' at end of input".to_string(),
             });
         }
         if self.diagnostics.is_empty() {
             self.compiled = !syntax_only;
+            self.compile_log.push(format!(
+                "Execution terminated (0 errors, {} warning(s))",
+                self.compiler_warnings
+            ));
             self.compile_log.push("Compilation successful".to_string());
             self.last_status = "Compilation successful".to_string();
         } else {
@@ -4613,6 +5088,923 @@ impl DevCppRecomp {
         true
     }
 
+    pub fn confirm_goto_function(&mut self, func_name: &str) -> bool {
+        let needle = func_name.trim();
+        if needle.is_empty() {
+            return false;
+        }
+        let target = self
+            .extract_symbols()
+            .into_iter()
+            .find(|s| s.kind == SymbolKind::Function && s.name.eq_ignore_ascii_case(needle));
+        if let Some(sym) = target {
+            if let Some(idx) = self.buffers.iter().position(|b| b.filename == sym.file) {
+                self.active_buffer = idx;
+            }
+            if let Some(buf) = self.current_buffer_mut() {
+                buf.caret_line = sym.line.max(1);
+                buf.caret_col = 1;
+            }
+            self.ensure_caret_visible();
+            self.last_status = format!("Jumped to function {} ({}:{})", sym.name, sym.file, sym.line);
+            self.close_dialog();
+            self.sync_views();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn confirm_add_watch(&mut self) -> bool {
+        let Some(d) = self
+            .active_dialog
+            .as_ref()
+            .filter(|d| d.dialog_res_id == IDD_MODIFY_VAR)
+        else {
+            return false;
+        };
+        let name = d.get_dlg_item_text(IDC_MODIFY_VAR_NAME).unwrap_or("").trim().to_string();
+        if name.is_empty() {
+            return false;
+        }
+        let raw_val = d.get_dlg_item_text(IDC_MODIFY_VAR_VALUE).unwrap_or("").trim().to_string();
+        let val = if raw_val.is_empty() {
+            if self.debugging {
+                "0".to_string()
+            } else {
+                "(not running)".to_string()
+            }
+        } else {
+            raw_val
+        };
+        if let Some(existing) = self.watch_vars.iter_mut().find(|(k, _)| k == &name) {
+            existing.1 = val.clone();
+        } else {
+            self.watch_vars.push((name.clone(), val.clone()));
+        }
+        self.debug_log.push(format!("Watch: {} = {}", name, val));
+        self.last_status = format!("Added watch '{}'", name);
+        self.close_dialog();
+        self.sync_views();
+        true
+    }
+
+    pub fn confirm_window_list(&mut self, index: usize) -> bool {
+        if index < self.buffers.len() {
+            self.active_buffer = index;
+            self.editor_scroll_line = 0;
+            self.close_dialog();
+            self.sync_views();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn next_tip(&mut self) {
+        self.tip_index = (self.tip_index + 1) % DEFAULT_TIPS.len();
+        if let Some(dlg) = self.active_dialog.as_mut().filter(|d| d.dialog_res_id == IDD_TIP_OF_THE_DAY) {
+            dlg.set_dlg_item_text(IDC_TIP_TEXT, DEFAULT_TIPS[self.tip_index]);
+        }
+    }
+
+    pub fn prev_tip(&mut self) {
+        self.tip_index = (self.tip_index + DEFAULT_TIPS.len() - 1) % DEFAULT_TIPS.len();
+        if let Some(dlg) = self.active_dialog.as_mut().filter(|d| d.dialog_res_id == IDD_TIP_OF_THE_DAY) {
+            dlg.set_dlg_item_text(IDC_TIP_TEXT, DEFAULT_TIPS[self.tip_index]);
+        }
+    }
+
+    /// Searches all open buffers for `self.search_query` and populates the Find Results pane.
+    pub fn find_in_open_files(&mut self) -> usize {
+        self.find_results.clear();
+        self.selected_find_result = None;
+        if self.search_query.is_empty() {
+            return 0;
+        }
+        let needle_lower = self.search_query.to_ascii_lowercase();
+        for buf in &self.buffers {
+            for (idx, line) in buf.text.lines().enumerate() {
+                let matched = if self.match_case {
+                    line.contains(&self.search_query)
+                } else {
+                    line.to_ascii_lowercase().contains(&needle_lower)
+                };
+                if matched {
+                    self.find_results.push(FindResultEntry {
+                        file: buf.filename.clone(),
+                        line: idx + 1,
+                        preview: line.trim().to_string(),
+                    });
+                }
+            }
+        }
+        self.message_tab = MessageTab::FindResults;
+        self.last_status = format!("Find in files: {} match(es)", self.find_results.len());
+        self.sync_views();
+        self.find_results.len()
+    }
+
+    /// Scans all open buffers for `TODO` comments and lists them in the Find Results pane.
+    pub fn collect_todo_items(&mut self) -> usize {
+        self.find_results.clear();
+        self.selected_find_result = None;
+        for buf in &self.buffers {
+            for (idx, line) in buf.text.lines().enumerate() {
+                if line.to_ascii_uppercase().contains("TODO") {
+                    self.find_results.push(FindResultEntry {
+                        file: buf.filename.clone(),
+                        line: idx + 1,
+                        preview: line.trim().to_string(),
+                    });
+                }
+            }
+        }
+        self.message_tab = MessageTab::FindResults;
+        self.last_status = format!("To-Do List: {} item(s)", self.find_results.len());
+        self.sync_views();
+        self.find_results.len()
+    }
+
+    /// Jumps to a row in `self.find_results` (switching buffer and moving caret).
+    pub fn jump_to_find_result(&mut self, index: usize) -> bool {
+        let Some(entry) = self.find_results.get(index).cloned() else {
+            return false;
+        };
+        self.selected_find_result = Some(index);
+        if let Some(idx) = self.buffers.iter().position(|b| b.filename == entry.file) {
+            self.active_buffer = idx;
+        }
+        if let Some(buf) = self.current_buffer_mut() {
+            buf.caret_line = entry.line.max(1);
+            buf.caret_col = 1;
+        }
+        self.ensure_caret_visible();
+        self.last_status = format!("{}:{}: {}", entry.file, entry.line, entry.preview);
+        self.sync_views();
+        true
+    }
+
+    /// Inserts a string at the current caret/selection position in the active buffer.
+    pub fn insert_text(&mut self, s: &str) -> bool {
+        if s.is_empty() {
+            return false;
+        }
+        let overwrite = self.overwrite_mode;
+        if let Some(buf) = self.current_buffer_mut() {
+            buf.push_undo();
+            let off = if buf.sel_end > buf.sel_start {
+                let start = buf.sel_start.min(buf.text.len());
+                let end = buf.sel_end.min(buf.text.len()).max(start);
+                buf.text.replace_range(start..end, s);
+                start + s.len()
+            } else {
+                let cur = line_col_to_byte_offset(&buf.text, buf.caret_line, buf.caret_col);
+                if overwrite && cur < buf.text.len() && !s.contains('\n') {
+                    let mut end = cur;
+                    for _ in s.chars() {
+                        if end >= buf.text.len() || buf.text.as_bytes()[end] == b'\n' {
+                            break;
+                        }
+                        let ch_len = buf.text[end..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                        end += ch_len;
+                    }
+                    buf.text.replace_range(cur..end, s);
+                } else {
+                    buf.text.insert_str(cur, s);
+                }
+                cur + s.len()
+            };
+            buf.sel_start = off;
+            buf.sel_end = off;
+            let (ln, col) = byte_offset_to_line_col(&buf.text, off);
+            buf.caret_line = ln;
+            buf.caret_col = col;
+            self.compiled = false;
+            self.ensure_caret_visible();
+            self.sync_views();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Inserts a single character at the caret in the active buffer.
+    pub fn insert_char(&mut self, ch: char) -> bool {
+        let mut tmp = [0u8; 4];
+        let s = ch.encode_utf8(&mut tmp);
+        self.insert_text(s)
+    }
+
+    /// Deletes the active selection or the character before the caret.
+    pub fn backspace(&mut self) -> bool {
+        if let Some(buf) = self.current_buffer_mut() {
+            if buf.sel_end > buf.sel_start {
+                let start = buf.sel_start.min(buf.text.len());
+                let end = buf.sel_end.min(buf.text.len()).max(start);
+                buf.push_undo();
+                buf.text.replace_range(start..end, "");
+                buf.sel_start = start;
+                buf.sel_end = start;
+                let (ln, col) = byte_offset_to_line_col(&buf.text, start);
+                buf.caret_line = ln;
+                buf.caret_col = col;
+            } else {
+                let cur = line_col_to_byte_offset(&buf.text, buf.caret_line, buf.caret_col);
+                if cur == 0 {
+                    return false;
+                }
+                let prev = buf.text[..cur]
+                    .char_indices()
+                    .next_back()
+                    .map(|(i, _)| i)
+                    .unwrap_or(0);
+                buf.push_undo();
+                buf.text.replace_range(prev..cur, "");
+                buf.sel_start = prev;
+                buf.sel_end = prev;
+                let (ln, col) = byte_offset_to_line_col(&buf.text, prev);
+                buf.caret_line = ln;
+                buf.caret_col = col;
+            }
+            self.compiled = false;
+            self.ensure_caret_visible();
+            self.sync_views();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Deletes the active selection or the character at the caret.
+    pub fn delete_forward(&mut self) -> bool {
+        if let Some(buf) = self.current_buffer_mut() {
+            if buf.sel_end > buf.sel_start {
+                let start = buf.sel_start.min(buf.text.len());
+                let end = buf.sel_end.min(buf.text.len()).max(start);
+                buf.push_undo();
+                buf.text.replace_range(start..end, "");
+                buf.sel_start = start;
+                buf.sel_end = start;
+                let (ln, col) = byte_offset_to_line_col(&buf.text, start);
+                buf.caret_line = ln;
+                buf.caret_col = col;
+            } else {
+                let cur = line_col_to_byte_offset(&buf.text, buf.caret_line, buf.caret_col);
+                if cur >= buf.text.len() {
+                    return false;
+                }
+                let ch_len = buf.text[cur..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                buf.push_undo();
+                buf.text.replace_range(cur..(cur + ch_len), "");
+                buf.sel_start = cur;
+                buf.sel_end = cur;
+                let (ln, col) = byte_offset_to_line_col(&buf.text, cur);
+                buf.caret_line = ln;
+                buf.caret_col = col;
+            }
+            self.compiled = false;
+            self.sync_views();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Moves the caret to a 1-based `(line, col)` clamped to buffer bounds.
+    pub fn move_caret(&mut self, line: usize, col: usize) {
+        if let Some(buf) = self.current_buffer_mut() {
+            let max_line = buf.line_count();
+            let clamped_line = line.clamp(1, max_line);
+            let line_len = buf
+                .text
+                .split('\n')
+                .nth(clamped_line - 1)
+                .map(|l| l.chars().count())
+                .unwrap_or(0);
+            let clamped_col = col.clamp(1, line_len + 1);
+            buf.caret_line = clamped_line;
+            buf.caret_col = clamped_col;
+            let off = line_col_to_byte_offset(&buf.text, clamped_line, clamped_col);
+            buf.sel_start = off;
+            buf.sel_end = off;
+        }
+        self.ensure_caret_visible();
+        self.sync_views();
+    }
+
+    /// Scrolls the editor vertically by `delta_lines` (positive scrolls down).
+    pub fn scroll_editor(&mut self, delta_lines: i32) {
+        let max_scroll = self
+            .current_buffer()
+            .map(|b| b.line_count().saturating_sub(1))
+            .unwrap_or(0);
+        let next = (self.editor_scroll_line as i32 + delta_lines).clamp(0, max_scroll as i32);
+        self.editor_scroll_line = next as usize;
+    }
+
+    /// Scrolls the bottom message output pane vertically.
+    pub fn scroll_output(&mut self, delta_lines: i32) {
+        let count = match self.message_tab {
+            MessageTab::Compiler => self.diagnostics.len(),
+            MessageTab::Resources => self.resource_log.len(),
+            MessageTab::CompileLog => self.compile_log.len(),
+            MessageTab::Debug => self.debug_log.len(),
+            MessageTab::FindResults => self.find_results.len(),
+        };
+        let max_scroll = count.saturating_sub(1);
+        let next = (self.output_scroll_line as i32 + delta_lines).clamp(0, max_scroll as i32);
+        self.output_scroll_line = next as usize;
+    }
+
+    fn ensure_caret_visible(&mut self) {
+        let caret_0 = self
+            .current_buffer()
+            .map(|b| b.caret_line.saturating_sub(1))
+            .unwrap_or(0);
+        let visible_rows = ((self.editor_hwnd.rect.h - 6).max(15) / 15) as usize;
+        if caret_0 < self.editor_scroll_line {
+            self.editor_scroll_line = caret_0;
+        } else if visible_rows > 0 && caret_0 >= self.editor_scroll_line + visible_rows {
+            self.editor_scroll_line = caret_0 + 1 - visible_rows;
+        }
+    }
+
+    /// Parses C/C++ classes, structs, enums, and functions across all open buffers.
+    pub fn extract_symbols(&self) -> Vec<CodeSymbol> {
+        let mut out = Vec::new();
+        for buf in &self.buffers {
+            for (idx, raw_line) in buf.text.lines().enumerate() {
+                let line_no = idx + 1;
+                let trimmed = raw_line.trim();
+                if trimmed.is_empty()
+                    || trimmed.starts_with("//")
+                    || trimmed.starts_with("/*")
+                    || trimmed.starts_with('*')
+                    || trimmed.starts_with('#')
+                {
+                    continue;
+                }
+                if let Some(rest) = trimmed.strip_prefix("class ") {
+                    if let Some(name) = extract_ident(rest) {
+                        out.push(CodeSymbol {
+                            name,
+                            kind: SymbolKind::Class,
+                            file: buf.filename.clone(),
+                            line: line_no,
+                        });
+                    }
+                    continue;
+                }
+                if let Some(rest) = trimmed.strip_prefix("struct ") {
+                    if let Some(name) = extract_ident(rest) {
+                        out.push(CodeSymbol {
+                            name,
+                            kind: SymbolKind::Struct,
+                            file: buf.filename.clone(),
+                            line: line_no,
+                        });
+                    }
+                    continue;
+                }
+                if let Some(rest) = trimmed.strip_prefix("enum ") {
+                    let rest = rest.strip_prefix("class ").unwrap_or(rest);
+                    if let Some(name) = extract_ident(rest) {
+                        out.push(CodeSymbol {
+                            name,
+                            kind: SymbolKind::Enum,
+                            file: buf.filename.clone(),
+                            line: line_no,
+                        });
+                    }
+                    continue;
+                }
+                if let Some(lparen) = trimmed.find('(') {
+                    if trimmed.contains(')') && !trimmed.ends_with(';') {
+                        let before = trimmed[..lparen].trim();
+                        let mut parts = before.split_whitespace().collect::<Vec<_>>();
+                        if parts.len() >= 2 {
+                            let first = parts[0];
+                            if !matches!(first, "if" | "for" | "while" | "switch" | "catch" | "return") {
+                                if let Some(raw_fn) = parts.pop() {
+                                    let clean = raw_fn.trim_start_matches(['*', '&']);
+                                    if !clean.is_empty()
+                                        && clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+                                    {
+                                        out.push(CodeSymbol {
+                                            name: clean.to_string(),
+                                            kind: SymbolKind::Function,
+                                            file: buf.filename.clone(),
+                                            line: line_no,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Computes the flattened visible rows of the `Project` tree view.
+    pub fn project_tree_rows(&self) -> Vec<ProjectTreeRow> {
+        let root_name = match &self.project_name {
+            Some(p) => format!("{}.dev", p),
+            None => "Workspace".to_string(),
+        };
+        let mut rows = vec![ProjectTreeRow::ProjectRoot {
+            name: root_name,
+            expanded: self.project_tree_expanded,
+        }];
+        if !self.project_tree_expanded {
+            return rows;
+        }
+
+        let mut sources = Vec::new();
+        let mut headers = Vec::new();
+        let mut resources = Vec::new();
+        for (idx, buf) in self.buffers.iter().enumerate() {
+            let lower = buf.filename.to_ascii_lowercase();
+            if lower.ends_with(".h") || lower.ends_with(".hpp") || lower.ends_with(".hh") {
+                headers.push(idx);
+            } else if lower.ends_with(".rc") {
+                resources.push(idx);
+            } else {
+                sources.push(idx);
+            }
+        }
+
+        let use_folders = !headers.is_empty() || !resources.is_empty() || self.project_name.is_some();
+        if !use_folders {
+            for idx in sources {
+                let buf = &self.buffers[idx];
+                rows.push(ProjectTreeRow::File {
+                    buffer_index: idx,
+                    filename: buf.filename.clone(),
+                    modified: buf.modified,
+                    active: idx == self.active_buffer,
+                });
+            }
+            return rows;
+        }
+
+        rows.push(ProjectTreeRow::Folder {
+            name: "Sources",
+            expanded: self.sources_folder_expanded,
+            folder_idx: 0,
+        });
+        if self.sources_folder_expanded {
+            for idx in sources {
+                let buf = &self.buffers[idx];
+                rows.push(ProjectTreeRow::File {
+                    buffer_index: idx,
+                    filename: buf.filename.clone(),
+                    modified: buf.modified,
+                    active: idx == self.active_buffer,
+                });
+            }
+        }
+
+        if !headers.is_empty() {
+            rows.push(ProjectTreeRow::Folder {
+                name: "Headers",
+                expanded: self.headers_folder_expanded,
+                folder_idx: 1,
+            });
+            if self.headers_folder_expanded {
+                for idx in headers {
+                    let buf = &self.buffers[idx];
+                    rows.push(ProjectTreeRow::File {
+                        buffer_index: idx,
+                        filename: buf.filename.clone(),
+                        modified: buf.modified,
+                        active: idx == self.active_buffer,
+                    });
+                }
+            }
+        }
+
+        if !resources.is_empty() {
+            rows.push(ProjectTreeRow::Folder {
+                name: "Resources",
+                expanded: self.resources_folder_expanded,
+                folder_idx: 2,
+            });
+            if self.resources_folder_expanded {
+                for idx in resources {
+                    let buf = &self.buffers[idx];
+                    rows.push(ProjectTreeRow::File {
+                        buffer_index: idx,
+                        filename: buf.filename.clone(),
+                        modified: buf.modified,
+                        active: idx == self.active_buffer,
+                    });
+                }
+            }
+        }
+
+        rows
+    }
+
+    /// Computes the clickable toolbar buttons inside `control_bar_hwnd`.
+    pub fn toolbar_buttons(&self) -> Vec<ToolbarButton> {
+        if !self.control_bar_hwnd.visible {
+            return Vec::new();
+        }
+        let r = self.control_bar_hwnd.rect;
+        let can_undo = self
+            .current_buffer()
+            .map(|b| !b.undo_stack.is_empty())
+            .unwrap_or(false);
+        let can_redo = self
+            .current_buffer()
+            .map(|b| !b.redo_stack.is_empty())
+            .unwrap_or(false);
+        let has_bp = self
+            .current_buffer()
+            .map(|b| b.breakpoints.contains(&b.caret_line))
+            .unwrap_or(false);
+
+        let row1_specs: &[(u32, &'static str, &'static str, i32, bool, bool, ToolbarIcon)] = &[
+            (IDM_FILE_NEW_SOURCE, "New", "New Source File (Ctrl+N)", 50, true, false, ToolbarIcon::NewFile),
+            (IDM_FILE_SAVE, "Save", "Save (Ctrl+S)", 54, true, false, ToolbarIcon::Save),
+            (IDM_FILE_SAVE_ALL, "SaveAll", "Save All", 68, true, false, ToolbarIcon::SaveAll),
+            (IDM_EDIT_UNDO, "Undo", "Undo (Ctrl+Z)", 54, can_undo, false, ToolbarIcon::Undo),
+            (IDM_EDIT_REDO, "Redo", "Redo (Ctrl+Shift+Z)", 54, can_redo, false, ToolbarIcon::Redo),
+            (IDM_SEARCH_FIND, "Find", "Find (Ctrl+F)", 52, true, false, ToolbarIcon::Find),
+        ];
+
+        let row2_specs: &[(u32, &'static str, &'static str, i32, bool, bool, ToolbarIcon)] = &[
+            (IDM_EXEC_COMPILE, "Compile", "Compile (Ctrl+F9)", 70, true, false, ToolbarIcon::Compile),
+            (IDM_EXEC_RUN, "Run", "Run (Ctrl+F10)", 50, self.compiled, false, ToolbarIcon::Run),
+            (IDM_EXEC_COMPILE_RUN, "Comp&Run", "Compile & Run (F9)", 82, true, false, ToolbarIcon::CompileRun),
+            (IDM_EXEC_REBUILD, "Rebuild", "Rebuild All (Ctrl+F11)", 68, true, false, ToolbarIcon::Rebuild),
+            (IDM_EXEC_CLEAN, "Clean", "Clean Build", 56, true, false, ToolbarIcon::Clean),
+            (IDM_DEBUG_START, "Debug", "Debug (F8)", 62, true, self.debugging, ToolbarIcon::Debug),
+            (IDM_DEBUG_STEP_OVER, "Step", "Next Step (F7)", 54, self.debugging, false, ToolbarIcon::StepOver),
+            (IDM_DEBUG_STOP, "Stop", "Stop Execution", 54, self.debugging, false, ToolbarIcon::Stop),
+            (IDM_DEBUG_TOGGLE_BREAKPOINT, "BP", "Toggle Breakpoint (Ctrl+F5)", 42, true, has_bp, ToolbarIcon::Breakpoint),
+        ];
+
+        let mut out = Vec::with_capacity(row1_specs.len() + row2_specs.len());
+        let mut x = r.x + 6;
+        for &(cmd_id, label, tooltip, bw, enabled, active, icon) in row1_specs {
+            if x + bw <= r.x + r.w - 4 {
+                out.push(ToolbarButton {
+                    cmd_id,
+                    label,
+                    tooltip,
+                    rect: PxRect { x, y: r.y + 3, w: bw, h: 21 },
+                    enabled,
+                    active,
+                    icon,
+                });
+            }
+            x += bw + 3;
+        }
+        let mut x2 = r.x + 6;
+        for &(cmd_id, label, tooltip, bw, enabled, active, icon) in row2_specs {
+            if x2 + bw <= r.x + r.w - 4 {
+                out.push(ToolbarButton {
+                    cmd_id,
+                    label,
+                    tooltip,
+                    rect: PxRect { x: x2, y: r.y + 27, w: bw, h: 21 },
+                    enabled,
+                    active,
+                    icon,
+                });
+            }
+            x2 += bw + 3;
+        }
+        out
+    }
+
+    /// Computes `(buffer_index, tab_rect, close_button_rect)` for every open editor tab.
+    pub fn editor_tab_rects(&self) -> Vec<(usize, PxRect, PxRect)> {
+        let r = self.editor_tabs_hwnd.rect;
+        let mut out = Vec::with_capacity(self.buffers.len());
+        let mut tx = r.x + 3;
+        for (idx, buf) in self.buffers.iter().enumerate() {
+            let label = if buf.modified {
+                format!("{}*", buf.filename)
+            } else {
+                buf.filename.clone()
+            };
+            let text_w = measure_text_px(&label, TextStyle::regular(11.0));
+            let tab_w = (text_w + 28).max(70);
+            if tx >= r.x + r.w - 6 {
+                break;
+            }
+            let clamped_w = tab_w.min(r.x + r.w - tx - 2).max(24);
+            let tab_rect = PxRect {
+                x: tx,
+                y: r.y + 3,
+                w: clamped_w,
+                h: r.h - 3,
+            };
+            let close_rect = PxRect {
+                x: tx + clamped_w - 15,
+                y: r.y + 7,
+                w: 11,
+                h: 11,
+            };
+            out.push((idx, tab_rect, close_rect));
+            tx += clamped_w + 2;
+        }
+        out
+    }
+
+    fn left_tab_rects(&self) -> [(LeftBrowserTab, &'static str, PxRect); 3] {
+        let r = self.left_tabs_hwnd.rect;
+        let tab_w = ((r.w - 6) / 3).max(40);
+        [
+            (LeftBrowserTab::Project, "Project", PxRect { x: r.x + 3, y: r.y + 3, w: tab_w, h: 20 }),
+            (LeftBrowserTab::Classes, "Classes", PxRect { x: r.x + 3 + tab_w, y: r.y + 3, w: tab_w, h: 20 }),
+            (LeftBrowserTab::Debug, "Debug", PxRect { x: r.x + 3 + tab_w * 2, y: r.y + 3, w: r.w - 6 - tab_w * 2, h: 20 }),
+        ]
+    }
+
+    fn message_tab_rects(&self) -> [(MessageTab, &'static str, PxRect); 5] {
+        let r = self.message_tabs_hwnd.rect;
+        let specs: [(MessageTab, &'static str, i32); 5] = [
+            (MessageTab::Compiler, "Compiler", 68),
+            (MessageTab::Resources, "Resources", 74),
+            (MessageTab::CompileLog, "Compile Log", 86),
+            (MessageTab::Debug, "Debug", 56),
+            (MessageTab::FindResults, "Find Results", 86),
+        ];
+        let mut x = r.x + 4;
+        let mut out = [
+            (MessageTab::Compiler, "Compiler", PxRect { x: 0, y: 0, w: 0, h: 0 }),
+            (MessageTab::Resources, "Resources", PxRect { x: 0, y: 0, w: 0, h: 0 }),
+            (MessageTab::CompileLog, "Compile Log", PxRect { x: 0, y: 0, w: 0, h: 0 }),
+            (MessageTab::Debug, "Debug", PxRect { x: 0, y: 0, w: 0, h: 0 }),
+            (MessageTab::FindResults, "Find Results", PxRect { x: 0, y: 0, w: 0, h: 0 }),
+        ];
+        for (i, &(tab, label, w)) in specs.iter().enumerate() {
+            out[i] = (tab, label, PxRect { x, y: r.y + 2, w, h: r.h - 2 });
+            x += w + 2;
+        }
+        out
+    }
+
+    /// Dispatches a left mouse click at client coordinates `(x, y)` to the active IDE chrome.
+    pub fn handle_mouse_click(&mut self, x: i32, y: i32) -> bool {
+        // 1. Toolbar buttons (Main + Compile/Run/Debug).
+        if self.control_bar_hwnd.visible && point_in_rect(x, y, self.control_bar_hwnd.rect) {
+            for btn in self.toolbar_buttons() {
+                if point_in_rect(x, y, btn.rect) {
+                    if btn.enabled {
+                        return self.wm_command(btn.cmd_id);
+                    }
+                    return true;
+                }
+            }
+            return true;
+        }
+
+        // 2. Left browser tabs (Project / Classes / Debug).
+        if self.left_tabs_hwnd.visible && point_in_rect(x, y, self.left_tabs_hwnd.rect) {
+            for (idx, (_tab, _label, rect)) in self.left_tab_rects().iter().enumerate() {
+                if point_in_rect(x, y, *rect) {
+                    return self.wm_notify(ID_LEFT_PAGE_CONTROL, TCN_SELCHANGE, idx);
+                }
+            }
+        }
+
+        // 3. Left pane content (Project tree / Classes symbol list / Debug watches & breakpoints).
+        if self.project_tree_hwnd.visible && point_in_rect(x, y, self.project_tree_hwnd.rect) {
+            let pr = self.project_tree_hwnd.rect;
+            let row = ((y - pr.y - 4).max(0) / 16) as usize;
+            match self.left_tab {
+                LeftBrowserTab::Project => {
+                    let rows = self.project_tree_rows();
+                    if let Some(item) = rows.get(row) {
+                        match item {
+                            ProjectTreeRow::ProjectRoot { .. } => {
+                                self.project_tree_expanded = !self.project_tree_expanded;
+                                return true;
+                            }
+                            ProjectTreeRow::Folder { folder_idx, .. } => {
+                                match folder_idx {
+                                    0 => self.sources_folder_expanded = !self.sources_folder_expanded,
+                                    1 => self.headers_folder_expanded = !self.headers_folder_expanded,
+                                    _ => self.resources_folder_expanded = !self.resources_folder_expanded,
+                                }
+                                return true;
+                            }
+                            ProjectTreeRow::File { buffer_index, .. } => {
+                                return self.wm_notify(ID_PROJECT_TREE, TVN_SELCHANGED, *buffer_index);
+                            }
+                        }
+                    }
+                }
+                LeftBrowserTab::Classes => {
+                    let syms = self.extract_symbols();
+                    if let Some(sym) = syms.get(row) {
+                        if let Some(idx) = self.buffers.iter().position(|b| b.filename == sym.file) {
+                            self.active_buffer = idx;
+                        }
+                        if let Some(buf) = self.current_buffer_mut() {
+                            buf.caret_line = sym.line.max(1);
+                            buf.caret_col = 1;
+                        }
+                        self.ensure_caret_visible();
+                        self.last_status = format!("Symbol {} ({}:{})", sym.name, sym.file, sym.line);
+                        self.sync_views();
+                        return true;
+                    }
+                }
+                LeftBrowserTab::Debug => {
+                    let mut bp_entries = Vec::new();
+                    for (b_idx, buf) in self.buffers.iter().enumerate() {
+                        for &ln in &buf.breakpoints {
+                            bp_entries.push((b_idx, ln));
+                        }
+                    }
+                    let bp_start = self.watch_vars.len() + 1;
+                    if row >= bp_start {
+                        if let Some(&(b_idx, ln)) = bp_entries.get(row - bp_start) {
+                            self.active_buffer = b_idx;
+                            if let Some(buf) = self.current_buffer_mut() {
+                                buf.caret_line = ln;
+                                buf.caret_col = 1;
+                            }
+                            self.ensure_caret_visible();
+                            self.sync_views();
+                            return true;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
+        // 4. Editor tabs (switch tab or click [x] close button).
+        if point_in_rect(x, y, self.editor_tabs_hwnd.rect) {
+            for (idx, tab_rect, close_rect) in self.editor_tab_rects() {
+                if point_in_rect(x, y, tab_rect) {
+                    if point_in_rect(x, y, close_rect) {
+                        self.close_buffer_at(idx);
+                    } else {
+                        self.wm_notify(ID_EDITOR_TABS, TCN_SELCHANGE, idx);
+                    }
+                    return true;
+                }
+            }
+            return true;
+        }
+
+        // 5. SynEdit editor area (gutter breakpoint click vs caret placement).
+        if point_in_rect(x, y, self.editor_hwnd.rect) {
+            let er = self.editor_hwnd.rect;
+            let gutter_w = 42;
+            let clicked_line = self.editor_scroll_line + ((y - er.y - 4).max(0) / 15) as usize + 1;
+            let max_line = self.current_buffer().map(|b| b.line_count()).unwrap_or(1);
+            let target_line = clicked_line.min(max_line);
+            if x < er.x + gutter_w {
+                if let Some(buf) = self.current_buffer_mut() {
+                    buf.caret_line = target_line;
+                }
+                return self.wm_command(IDM_DEBUG_TOGGLE_BREAKPOINT);
+            } else {
+                let col_px = (x - (er.x + gutter_w + 6)).max(0);
+                let col = (col_px / 7) as usize + 1;
+                self.move_caret(target_line, col);
+                return true;
+            }
+        }
+
+        // 6. Message output tabs (Compiler / Resources / Compile Log / Debug / Find Results).
+        if self.message_tabs_hwnd.visible && point_in_rect(x, y, self.message_tabs_hwnd.rect) {
+            for (idx, (_tab, _label, rect)) in self.message_tab_rects().iter().enumerate() {
+                if point_in_rect(x, y, *rect) {
+                    return self.wm_notify(ID_MESSAGE_CONTROL, TCN_SELCHANGE, idx);
+                }
+            }
+            return true;
+        }
+
+        // 7. Compiler / Output list rows.
+        if self.compiler_list_hwnd.visible && point_in_rect(x, y, self.compiler_list_hwnd.rect) {
+            let cr = self.compiler_list_hwnd.rect;
+            let header_h = if matches!(self.message_tab, MessageTab::Compiler | MessageTab::FindResults) {
+                18
+            } else {
+                4
+            };
+            if y >= cr.y + header_h {
+                let row = self.output_scroll_line + ((y - cr.y - header_h) / 15) as usize;
+                match self.message_tab {
+                    MessageTab::Compiler => {
+                        if row < self.diagnostics.len() {
+                            return self.wm_notify(ID_COMPILER_LIST, NM_DBLCLK, row);
+                        }
+                    }
+                    MessageTab::FindResults => {
+                        if row < self.find_results.len() {
+                            return self.jump_to_find_result(row);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return true;
+        }
+
+        // 8. Status bar (click Insert/Overwrite pane to toggle mode).
+        if self.status_bar_hwnd.visible && point_in_rect(x, y, self.status_bar_hwnd.rect) {
+            let sr = self.status_bar_hwnd.rect;
+            let ins_pane = PxRect { x: sr.x + 88, y: sr.y, w: 72, h: sr.h };
+            if point_in_rect(x, y, ins_pane) {
+                self.overwrite_mode = !self.overwrite_mode;
+                self.sync_views();
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// Dispatches a left mouse double-click at client coordinates `(x, y)`.
+    pub fn handle_mouse_double_click(&mut self, x: i32, y: i32) -> bool {
+        self.handle_mouse_click(x, y)
+    }
+
+    /// Dispatches a Win32 `WM_KEYDOWN` virtual key event (accelerators + editor navigation).
+    pub fn handle_key_down(&mut self, vk: u16, ctrl: bool, shift: bool, alt: bool) -> bool {
+        let mut virt: u16 = 0x01; // FVIRTKEY
+        if shift {
+            virt |= 0x04;
+        }
+        if ctrl {
+            virt |= 0x08;
+        }
+        if alt {
+            virt |= 0x10;
+        }
+        if let Some(cmd) = self.translate_accelerator(virt, vk) {
+            if self.wm_command(cmd as u32) {
+                return true;
+            }
+        }
+        let (cur_line, cur_col) = self
+            .current_buffer()
+            .map(|b| (b.caret_line, b.caret_col))
+            .unwrap_or((1, 1));
+        match vk {
+            0x08 => self.backspace(),              // VK_BACK
+            0x2E => self.delete_forward(),         // VK_DELETE
+            0x0D => self.insert_char('\n'),        // VK_RETURN
+            0x09 => self.insert_text("    "),      // VK_TAB
+            0x2D => {                              // VK_INSERT
+                self.overwrite_mode = !self.overwrite_mode;
+                self.sync_views();
+                true
+            }
+            0x26 => {                              // VK_UP
+                self.move_caret(cur_line.saturating_sub(1).max(1), cur_col);
+                true
+            }
+            0x28 => {                              // VK_DOWN
+                self.move_caret(cur_line + 1, cur_col);
+                true
+            }
+            0x25 => {                              // VK_LEFT
+                if cur_col > 1 {
+                    self.move_caret(cur_line, cur_col - 1);
+                } else if cur_line > 1 {
+                    self.move_caret(cur_line - 1, usize::MAX);
+                }
+                true
+            }
+            0x27 => {                              // VK_RIGHT
+                self.move_caret(cur_line, cur_col + 1);
+                true
+            }
+            0x24 => {                              // VK_HOME
+                self.move_caret(cur_line, 1);
+                true
+            }
+            0x23 => {                              // VK_END
+                self.move_caret(cur_line, usize::MAX);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Dispatches a Win32 `WM_CHAR` printable character into the active editor buffer.
+    pub fn handle_char(&mut self, ch: char) -> bool {
+        if ch.is_control() && ch != '\t' && ch != '\n' {
+            return false;
+        }
+        self.insert_char(ch)
+    }
+
     /// Translates a Win32 accelerator key using `ACCEL_MAIN`.
     pub fn translate_accelerator(&self, virt: u16, key: u16) -> Option<u16> {
         let mask = virt & 0x7F;
@@ -4623,6 +6015,7 @@ impl DevCppRecomp {
     }
 
     fn sync_views(&mut self) {
+        let mode_label = if self.overwrite_mode { "Overwrite" } else { "Insert" };
         if let Some(buf) = self.buffers.get(self.active_buffer) {
             let mod_suffix = if buf.modified { " [*]" } else { "" };
             let filename = buf.filename.clone();
@@ -4636,8 +6029,8 @@ impl DevCppRecomp {
             self.editor_tabs_hwnd.text = format!("{}{}", filename, mod_suffix);
             self.editor_hwnd.text = text;
             self.status_bar_hwnd.text = format!(
-                "{}:{} | Insert | {}",
-                caret_line, caret_col, self.last_status
+                "{}:{} | {} | {}",
+                caret_line, caret_col, mode_label, self.last_status
             );
         }
         self.left_tabs_hwnd.text = match self.left_tab {
@@ -4658,14 +6051,27 @@ impl DevCppRecomp {
             MessageTab::Debug => "Debug".to_string(),
             MessageTab::FindResults => "Find Results".to_string(),
         };
-        self.compiler_list_hwnd.text = if !self.diagnostics.is_empty() {
-            self.diagnostics
+        self.compiler_list_hwnd.text = match self.message_tab {
+            MessageTab::Compiler => {
+                if !self.diagnostics.is_empty() {
+                    self.diagnostics
+                        .iter()
+                        .map(|d| format!("{}:{}: {}", d.file, d.line, d.message))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    self.compile_log.join("\n")
+                }
+            }
+            MessageTab::Resources => self.resource_log.join("\n"),
+            MessageTab::CompileLog => self.compile_log.join("\n"),
+            MessageTab::Debug => self.debug_log.join("\n"),
+            MessageTab::FindResults => self
+                .find_results
                 .iter()
-                .map(|d| format!("{}:{}: {}", d.file, d.line, d.message))
+                .map(|f| format!("{}:{}: {}", f.file, f.line, f.preview))
                 .collect::<Vec<_>>()
-                .join("\n")
-        } else {
-            self.compile_log.join("\n")
+                .join("\n"),
         };
     }
 
@@ -4674,37 +6080,908 @@ impl DevCppRecomp {
         if let Some(dlg) = &self.active_dialog {
             return dlg.render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]);
         }
-        let mut children = Vec::with_capacity(8);
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w * h * 4];
+        let face = [0xD4, 0xD0, 0xC8, 0xFF];
+        let white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let black = [0x00, 0x00, 0x00, 0xFF];
+        let shadow = [0x80, 0x80, 0x80, 0xFF];
+        let navy = [0x0A, 0x24, 0x6A, 0xFF];
+
+        fill_rect_rgba(
+            &mut buf,
+            w,
+            h,
+            PxRect { x: 0, y: 0, w: w as i32, h: h as i32 },
+            face,
+        );
+
+        // 1. Compile / Run / Debug & Main Toolbar (control_bar_hwnd).
         if self.control_bar_hwnd.visible {
-            children.push(self.control_bar_hwnd.clone());
+            let r = self.control_bar_hwnd.rect;
+            fill_rect_rgba(&mut buf, w, h, r, face);
+            // Row divider etched line.
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: r.x + 2, y: r.y + 25, w: r.w - 4, h: 1 },
+                shadow,
+            );
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: r.x + 2, y: r.y + 26, w: r.w - 4, h: 1 },
+                white,
+            );
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 },
+                shadow,
+            );
+            for btn in self.toolbar_buttons() {
+                let bg = if btn.active {
+                    [0xE6, 0xE2, 0xDA, 0xFF]
+                } else {
+                    face
+                };
+                fill_rect_rgba(&mut buf, w, h, btn.rect, bg);
+                draw_bevel_3d(&mut buf, w, h, btn.rect, !btn.active);
+                draw_toolbar_icon(
+                    &mut buf,
+                    w,
+                    h,
+                    btn.rect.x + 4,
+                    btn.rect.y + 4,
+                    btn.icon,
+                    btn.enabled,
+                );
+                let text_col = if btn.enabled { black } else { shadow };
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    btn.rect.x + 17,
+                    btn.rect.y + 5,
+                    btn.label,
+                    text_col,
+                    TextStyle::regular(10.0),
+                    btn.rect.x + btn.rect.w - 2,
+                );
+            }
         }
+
+        // 2. Left Project / Classes / Debug Browser (left_tabs_hwnd + project_tree_hwnd).
         if self.left_tabs_hwnd.visible {
-            children.push(self.left_tabs_hwnd.clone());
-            children.push(self.project_tree_hwnd.clone());
+            let lr = self.left_tabs_hwnd.rect;
+            fill_rect_rgba(&mut buf, w, h, lr, face);
+            for (tab, label, rect) in self.left_tab_rects() {
+                let is_active = tab == self.left_tab;
+                let tab_bg = if is_active { [0xEC, 0xE9, 0xD8, 0xFF] } else { [0xC8, 0xC4, 0xBC, 0xFF] };
+                fill_rect_rgba(&mut buf, w, h, rect, tab_bg);
+                draw_bevel_3d(&mut buf, w, h, rect, true);
+                if is_active {
+                    fill_rect_rgba(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect { x: rect.x + 1, y: rect.y + 1, w: rect.w - 2, h: 2 },
+                        navy,
+                    );
+                }
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    rect.x + 5,
+                    rect.y + 5,
+                    label,
+                    black,
+                    if is_active { TextStyle::bold(10.0) } else { TextStyle::regular(10.0) },
+                    rect.x + rect.w - 2,
+                );
+            }
+
+            let pr = self.project_tree_hwnd.rect;
+            fill_rect_rgba(&mut buf, w, h, pr, white);
+            draw_bevel_3d(&mut buf, w, h, pr, false);
+            let max_rows = ((pr.h - 6).max(0) / 16) as usize;
+
+            match self.left_tab {
+                LeftBrowserTab::Project => {
+                    let rows = self.project_tree_rows();
+                    for (idx, row) in rows.iter().take(max_rows).enumerate() {
+                        let ry = pr.y + 4 + (idx as i32) * 16;
+                        match row {
+                            ProjectTreeRow::ProjectRoot { name, expanded } => {
+                                let box_r = PxRect { x: pr.x + 6, y: ry + 3, w: 9, h: 9 };
+                                fill_rect_rgba(&mut buf, w, h, box_r, white);
+                                draw_rect_outline(&mut buf, w, h, box_r, shadow);
+                                fill_rect_rgba(&mut buf, w, h, PxRect { x: box_r.x + 2, y: box_r.y + 4, w: 5, h: 1 }, black);
+                                if !expanded {
+                                    fill_rect_rgba(&mut buf, w, h, PxRect { x: box_r.x + 4, y: box_r.y + 2, w: 1, h: 5 }, black);
+                                }
+                                // Project badge icon.
+                                fill_rect_rgba(&mut buf, w, h, PxRect { x: pr.x + 19, y: ry + 3, w: 9, h: 9 }, [0x2B, 0x62, 0xB8, 0xFF]);
+                                draw_text_rgba32(
+                                    &mut buf,
+                                    w,
+                                    pr.x + 31,
+                                    ry + 2,
+                                    name,
+                                    black,
+                                    TextStyle::bold(10.0),
+                                    pr.x + pr.w - 3,
+                                );
+                            }
+                            ProjectTreeRow::Folder { name, expanded, .. } => {
+                                let box_r = PxRect { x: pr.x + 16, y: ry + 3, w: 9, h: 9 };
+                                fill_rect_rgba(&mut buf, w, h, box_r, white);
+                                draw_rect_outline(&mut buf, w, h, box_r, shadow);
+                                fill_rect_rgba(&mut buf, w, h, PxRect { x: box_r.x + 2, y: box_r.y + 4, w: 5, h: 1 }, black);
+                                if !expanded {
+                                    fill_rect_rgba(&mut buf, w, h, PxRect { x: box_r.x + 4, y: box_r.y + 2, w: 1, h: 5 }, black);
+                                }
+                                // Classic yellow folder icon.
+                                fill_rect_rgba(&mut buf, w, h, PxRect { x: pr.x + 29, y: ry + 4, w: 10, h: 8 }, [0xE8, 0xC4, 0x48, 0xFF]);
+                                draw_rect_outline(&mut buf, w, h, PxRect { x: pr.x + 29, y: ry + 4, w: 10, h: 8 }, [0x9C, 0x7A, 0x20, 0xFF]);
+                                draw_text_rgba32(
+                                    &mut buf,
+                                    w,
+                                    pr.x + 42,
+                                    ry + 2,
+                                    name,
+                                    black,
+                                    TextStyle::regular(10.0),
+                                    pr.x + pr.w - 3,
+                                );
+                            }
+                            ProjectTreeRow::File { filename, modified, active, .. } => {
+                                if *active {
+                                    fill_rect_rgba(
+                                        &mut buf,
+                                        w,
+                                        h,
+                                        PxRect { x: pr.x + 2, y: ry, w: pr.w - 4, h: 15 },
+                                        navy,
+                                    );
+                                }
+                                let icon_col = if filename.ends_with(".h") || filename.ends_with(".hpp") {
+                                    [0x70, 0x30, 0xA0, 0xFF]
+                                } else if filename.ends_with(".rc") {
+                                    [0x20, 0x80, 0x40, 0xFF]
+                                } else {
+                                    [0x20, 0x60, 0xC0, 0xFF]
+                                };
+                                fill_rect_rgba(&mut buf, w, h, PxRect { x: pr.x + 28, y: ry + 3, w: 8, h: 10 }, icon_col);
+                                let label = if *modified {
+                                    format!("{}*", filename)
+                                } else {
+                                    filename.clone()
+                                };
+                                draw_text_rgba32(
+                                    &mut buf,
+                                    w,
+                                    pr.x + 40,
+                                    ry + 2,
+                                    &label,
+                                    if *active { white } else { black },
+                                    TextStyle::regular(10.0),
+                                    pr.x + pr.w - 3,
+                                );
+                            }
+                        }
+                    }
+                }
+                LeftBrowserTab::Classes => {
+                    let syms = self.extract_symbols();
+                    for (idx, sym) in syms.iter().take(max_rows).enumerate() {
+                        let ry = pr.y + 4 + (idx as i32) * 16;
+                        let badge = match sym.kind {
+                            SymbolKind::Class => [0xC0, 0x60, 0x10, 0xFF],
+                            SymbolKind::Struct => [0x80, 0x40, 0xA0, 0xFF],
+                            SymbolKind::Enum => [0x20, 0x80, 0x80, 0xFF],
+                            SymbolKind::Function => [0x20, 0x70, 0x20, 0xFF],
+                        };
+                        fill_rect_rgba(&mut buf, w, h, PxRect { x: pr.x + 8, y: ry + 4, w: 7, h: 7 }, badge);
+                        let label = format!("{} :{}", sym.name, sym.line);
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            pr.x + 20,
+                            ry + 2,
+                            &label,
+                            black,
+                            TextStyle::regular(10.0),
+                            pr.x + pr.w - 3,
+                        );
+                    }
+                }
+                LeftBrowserTab::Debug => {
+                    let mut row_idx = 0usize;
+                    if row_idx < max_rows {
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            pr.x + 6,
+                            pr.y + 4,
+                            "Watches:",
+                            navy,
+                            TextStyle::bold(10.0),
+                            pr.x + pr.w - 3,
+                        );
+                        row_idx += 1;
+                    }
+                    for (name, val) in &self.watch_vars {
+                        if row_idx >= max_rows {
+                            break;
+                        }
+                        let ry = pr.y + 4 + (row_idx as i32) * 16;
+                        let line = format!("{} = {}", name, val);
+                        draw_text_rgba32(&mut buf, w, pr.x + 10, ry + 2, &line, black, TextStyle::mono(10.0), pr.x + pr.w - 3);
+                        row_idx += 1;
+                    }
+                    for b in &self.buffers {
+                        for &ln in &b.breakpoints {
+                            if row_idx >= max_rows {
+                                break;
+                            }
+                            let ry = pr.y + 4 + (row_idx as i32) * 16;
+                            fill_rect_rgba(&mut buf, w, h, PxRect { x: pr.x + 8, y: ry + 4, w: 7, h: 7 }, [0xD8, 0x20, 0x20, 0xFF]);
+                            let bp_txt = format!("{}:{}", b.filename, ln);
+                            draw_text_rgba32(&mut buf, w, pr.x + 20, ry + 2, &bp_txt, black, TextStyle::regular(10.0), pr.x + pr.w - 3);
+                            row_idx += 1;
+                        }
+                    }
+                }
+            }
         }
-        children.push(self.editor_tabs_hwnd.clone());
-        children.push(self.editor_hwnd.clone());
+
+        // 3. C/C++ Editor Tabs (editor_tabs_hwnd).
+        {
+            let tr = self.editor_tabs_hwnd.rect;
+            fill_rect_rgba(&mut buf, w, h, tr, face);
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: tr.x, y: tr.y + tr.h - 1, w: tr.w, h: 1 },
+                shadow,
+            );
+            for (idx, tab_rect, close_rect) in self.editor_tab_rects() {
+                let is_active = idx == self.active_buffer;
+                let bg = if is_active { white } else { [0xDC, 0xD8, 0xD0, 0xFF] };
+                fill_rect_rgba(&mut buf, w, h, tab_rect, bg);
+                draw_bevel_3d(&mut buf, w, h, tab_rect, true);
+                if is_active {
+                    fill_rect_rgba(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect { x: tab_rect.x + 1, y: tab_rect.y + 1, w: tab_rect.w - 2, h: 2 },
+                        [0x1E, 0x62, 0xC8, 0xFF],
+                    );
+                }
+                let src_buf = &self.buffers[idx];
+                let label = if src_buf.modified {
+                    format!("{}*", src_buf.filename)
+                } else {
+                    src_buf.filename.clone()
+                };
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    tab_rect.x + 6,
+                    tab_rect.y + 5,
+                    &label,
+                    black,
+                    if is_active { TextStyle::bold(10.0) } else { TextStyle::regular(10.0) },
+                    close_rect.x - 2,
+                );
+                // Tab [x] close glyph.
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    close_rect.x + 2,
+                    close_rect.y,
+                    "x",
+                    [0x50, 0x50, 0x50, 0xFF],
+                    TextStyle::bold(10.0),
+                    close_rect.x + close_rect.w,
+                );
+            }
+        }
+
+        // 4. SynEdit C/C++ Editor Pane (editor_hwnd) with Gutter, Breakpoints & Syntax Highlighting.
+        {
+            let er = self.editor_hwnd.rect;
+            let gutter_w = 42;
+            fill_rect_rgba(&mut buf, w, h, er, white);
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: er.x + 2, y: er.y + 2, w: gutter_w - 2, h: (er.h - 4).max(0) },
+                [0xEC, 0xEA, 0xE2, 0xFF],
+            );
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: er.x + gutter_w, y: er.y + 2, w: 1, h: (er.h - 4).max(0) },
+                [0xC0, 0xC0, 0xC0, 0xFF],
+            );
+            draw_bevel_3d(&mut buf, w, h, er, false);
+
+            if let Some(src_buf) = self.current_buffer() {
+                let visible_rows = ((er.h - 8).max(0) / 15) as usize;
+                let lines: Vec<&str> = if src_buf.text.is_empty() {
+                    vec![""]
+                } else {
+                    src_buf.text.split('\n').collect()
+                };
+                let max_x = er.x + er.w - 4;
+
+                for row in 0..visible_rows {
+                    let line_idx = self.editor_scroll_line + row;
+                    if line_idx >= lines.len() {
+                        break;
+                    }
+                    let line_no = line_idx + 1;
+                    let ry = er.y + 4 + (row as i32) * 15;
+                    let is_debug_line = self.debugging && self.debug_line == line_no;
+                    let has_error = self
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.file == src_buf.filename && d.line == line_no);
+                    let is_caret_line = src_buf.caret_line == line_no;
+
+                    // Line background highlight.
+                    if is_debug_line {
+                        fill_rect_rgba(
+                            &mut buf,
+                            w,
+                            h,
+                            PxRect { x: er.x + gutter_w + 1, y: ry, w: (er.w - gutter_w - 3).max(0), h: 15 },
+                            [0xCC, 0xE2, 0xFF, 0xFF],
+                        );
+                    } else if has_error {
+                        fill_rect_rgba(
+                            &mut buf,
+                            w,
+                            h,
+                            PxRect { x: er.x + gutter_w + 1, y: ry, w: (er.w - gutter_w - 3).max(0), h: 15 },
+                            [0xFF, 0xE6, 0xE6, 0xFF],
+                        );
+                    } else if is_caret_line {
+                        fill_rect_rgba(
+                            &mut buf,
+                            w,
+                            h,
+                            PxRect { x: er.x + gutter_w + 1, y: ry, w: (er.w - gutter_w - 3).max(0), h: 15 },
+                            [0xF7, 0xF8, 0xFC, 0xFF],
+                        );
+                    }
+
+                    // Breakpoint marker in left gutter margin.
+                    if src_buf.breakpoints.contains(&line_no) {
+                        fill_rect_rgba(
+                            &mut buf,
+                            w,
+                            h,
+                            PxRect { x: er.x + 5, y: ry + 3, w: 8, h: 8 },
+                            [0xD8, 0x20, 0x20, 0xFF],
+                        );
+                    }
+                    // Active GDB execution arrow.
+                    if is_debug_line {
+                        fill_rect_rgba(
+                            &mut buf,
+                            w,
+                            h,
+                            PxRect { x: er.x + 6, y: ry + 5, w: 6, h: 4 },
+                            [0x10, 0x50, 0xD0, 0xFF],
+                        );
+                    }
+
+                    // Right-aligned line number in gutter.
+                    let num_s = format!("{:>3}", line_no);
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        er.x + 15,
+                        ry + 2,
+                        &num_s,
+                        [0x60, 0x60, 0x60, 0xFF],
+                        TextStyle::mono(10.0),
+                        er.x + gutter_w - 2,
+                    );
+
+                    // Syntax-highlighted C/C++ source text.
+                    let line_str = lines[line_idx];
+                    let mut cx = er.x + gutter_w + 6;
+                    for span in tokenize_cpp_line(line_str) {
+                        if cx >= max_x {
+                            break;
+                        }
+                        let tok = &line_str[span.start..span.end];
+                        let (col, style) = match span.kind {
+                            CppTokenKind::Keyword => ([0x00, 0x00, 0xA8, 0xFF], TextStyle::new(11.0, true, false, true)),
+                            CppTokenKind::TypeName => ([0x00, 0x48, 0x80, 0xFF], TextStyle::new(11.0, true, false, true)),
+                            CppTokenKind::Preprocessor => ([0x00, 0x80, 0x00, 0xFF], TextStyle::mono(11.0)),
+                            CppTokenKind::StringLit => ([0xA3, 0x15, 0x15, 0xFF], TextStyle::mono(11.0)),
+                            CppTokenKind::Comment => ([0x00, 0x70, 0xB8, 0xFF], TextStyle::new(11.0, false, true, true)),
+                            CppTokenKind::Number => ([0x80, 0x00, 0x80, 0xFF], TextStyle::mono(11.0)),
+                            CppTokenKind::Operator => ([0x40, 0x40, 0x40, 0xFF], TextStyle::mono(11.0)),
+                            CppTokenKind::Plain => (black, TextStyle::mono(11.0)),
+                        };
+                        draw_text_rgba32(&mut buf, w, cx, ry + 2, tok, col, style, max_x);
+                        cx += measure_text_px(tok, style);
+                    }
+
+                    // Caret bar.
+                    if is_caret_line {
+                        let prefix_chars = src_buf.caret_col.saturating_sub(1);
+                        let prefix: String = line_str.chars().take(prefix_chars).collect();
+                        let caret_x = er.x + gutter_w + 6 + measure_text_px(&prefix, TextStyle::mono(11.0));
+                        if caret_x < max_x {
+                            fill_rect_rgba(
+                                &mut buf,
+                                w,
+                                h,
+                                PxRect { x: caret_x, y: ry + 1, w: 2, h: 13 },
+                                black,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Bottom Compiler Output / Log Pane (message_tabs_hwnd + compiler_list_hwnd).
         if self.message_tabs_hwnd.visible {
-            children.push(self.message_tabs_hwnd.clone());
-            children.push(self.compiler_list_hwnd.clone());
+            let mr = self.message_tabs_hwnd.rect;
+            fill_rect_rgba(&mut buf, w, h, mr, face);
+            for (tab, label, rect) in self.message_tab_rects() {
+                let is_active = tab == self.message_tab;
+                let bg = if is_active { white } else { [0xCC, 0xC8, 0xC0, 0xFF] };
+                fill_rect_rgba(&mut buf, w, h, rect, bg);
+                draw_bevel_3d(&mut buf, w, h, rect, true);
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    rect.x + 6,
+                    rect.y + 4,
+                    label,
+                    black,
+                    if is_active { TextStyle::bold(10.0) } else { TextStyle::regular(10.0) },
+                    rect.x + rect.w - 2,
+                );
+            }
+
+            let cr = self.compiler_list_hwnd.rect;
+            fill_rect_rgba(&mut buf, w, h, cr, white);
+            draw_bevel_3d(&mut buf, w, h, cr, false);
+
+            match self.message_tab {
+                MessageTab::Compiler => {
+                    // Column header bar: Line | File | Message.
+                    let hdr = PxRect { x: cr.x + 2, y: cr.y + 2, w: (cr.w - 4).max(0), h: 16 };
+                    fill_rect_rgba(&mut buf, w, h, hdr, face);
+                    draw_bevel_3d(&mut buf, w, h, hdr, true);
+                    draw_text_rgba32(&mut buf, w, cr.x + 6, cr.y + 4, "Line", black, TextStyle::bold(10.0), cr.x + 48);
+                    draw_text_rgba32(&mut buf, w, cr.x + 52, cr.y + 4, "File", black, TextStyle::bold(10.0), cr.x + 170);
+                    draw_text_rgba32(&mut buf, w, cr.x + 176, cr.y + 4, "Message", black, TextStyle::bold(10.0), cr.x + cr.w - 4);
+
+                    let vis_rows = ((cr.h - 20).max(0) / 15) as usize;
+                    for row in 0..vis_rows {
+                        let idx = self.output_scroll_line + row;
+                        let Some(diag) = self.diagnostics.get(idx) else {
+                            break;
+                        };
+                        let ry = cr.y + 19 + (row as i32) * 15;
+                        let is_sel = self.selected_diagnostic == Some(idx);
+                        if is_sel {
+                            fill_rect_rgba(
+                                &mut buf,
+                                w,
+                                h,
+                                PxRect { x: cr.x + 2, y: ry, w: (cr.w - 4).max(0), h: 15 },
+                                navy,
+                            );
+                        }
+                        let fg = if is_sel { white } else { [0xB0, 0x10, 0x10, 0xFF] };
+                        draw_text_rgba32(&mut buf, w, cr.x + 6, ry + 2, &diag.line.to_string(), fg, TextStyle::mono(10.0), cr.x + 48);
+                        draw_text_rgba32(&mut buf, w, cr.x + 52, ry + 2, &diag.file, fg, TextStyle::regular(10.0), cr.x + 170);
+                        draw_text_rgba32(&mut buf, w, cr.x + 176, ry + 2, &diag.message, fg, TextStyle::regular(10.0), cr.x + cr.w - 4);
+                    }
+                }
+                MessageTab::FindResults => {
+                    let hdr = PxRect { x: cr.x + 2, y: cr.y + 2, w: (cr.w - 4).max(0), h: 16 };
+                    fill_rect_rgba(&mut buf, w, h, hdr, face);
+                    draw_bevel_3d(&mut buf, w, h, hdr, true);
+                    draw_text_rgba32(&mut buf, w, cr.x + 6, cr.y + 4, "Line", black, TextStyle::bold(10.0), cr.x + 48);
+                    draw_text_rgba32(&mut buf, w, cr.x + 52, cr.y + 4, "File", black, TextStyle::bold(10.0), cr.x + 170);
+                    draw_text_rgba32(&mut buf, w, cr.x + 176, cr.y + 4, "Match", black, TextStyle::bold(10.0), cr.x + cr.w - 4);
+
+                    let vis_rows = ((cr.h - 20).max(0) / 15) as usize;
+                    for row in 0..vis_rows {
+                        let idx = self.output_scroll_line + row;
+                        let Some(hit) = self.find_results.get(idx) else {
+                            break;
+                        };
+                        let ry = cr.y + 19 + (row as i32) * 15;
+                        let is_sel = self.selected_find_result == Some(idx);
+                        if is_sel {
+                            fill_rect_rgba(
+                                &mut buf,
+                                w,
+                                h,
+                                PxRect { x: cr.x + 2, y: ry, w: (cr.w - 4).max(0), h: 15 },
+                                navy,
+                            );
+                        }
+                        let fg = if is_sel { white } else { black };
+                        draw_text_rgba32(&mut buf, w, cr.x + 6, ry + 2, &hit.line.to_string(), fg, TextStyle::mono(10.0), cr.x + 48);
+                        draw_text_rgba32(&mut buf, w, cr.x + 52, ry + 2, &hit.file, fg, TextStyle::regular(10.0), cr.x + 170);
+                        draw_text_rgba32(&mut buf, w, cr.x + 176, ry + 2, &hit.preview, fg, TextStyle::mono(10.0), cr.x + cr.w - 4);
+                    }
+                }
+                MessageTab::CompileLog | MessageTab::Resources | MessageTab::Debug => {
+                    let lines: &[String] = match self.message_tab {
+                        MessageTab::CompileLog => &self.compile_log,
+                        MessageTab::Resources => &self.resource_log,
+                        MessageTab::Debug => &self.debug_log,
+                        _ => &[],
+                    };
+                    let vis_rows = ((cr.h - 8).max(0) / 15) as usize;
+                    for row in 0..vis_rows {
+                        let idx = self.output_scroll_line + row;
+                        let Some(line) = lines.get(idx) else {
+                            break;
+                        };
+                        let ry = cr.y + 4 + (row as i32) * 15;
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            cr.x + 6,
+                            ry + 2,
+                            line,
+                            black,
+                            TextStyle::mono(10.0),
+                            cr.x + cr.w - 4,
+                        );
+                    }
+                }
+            }
         }
+
+        // 6. Status Bar (status_bar_hwnd) with 3 sunken Win32 panes.
         if self.status_bar_hwnd.visible {
-            children.push(self.status_bar_hwnd.clone());
+            let sr = self.status_bar_hwnd.rect;
+            fill_rect_rgba(&mut buf, w, h, sr, face);
+            fill_rect_rgba(&mut buf, w, h, PxRect { x: sr.x, y: sr.y, w: sr.w, h: 1 }, white);
+
+            let (ln, col) = self
+                .current_buffer()
+                .map(|b| (b.caret_line, b.caret_col))
+                .unwrap_or((1, 1));
+            let pane1 = PxRect { x: sr.x + 2, y: sr.y + 2, w: 84, h: sr.h - 3 };
+            let pane2 = PxRect { x: sr.x + 88, y: sr.y + 2, w: 72, h: sr.h - 3 };
+            let pane3 = PxRect { x: sr.x + 162, y: sr.y + 2, w: (sr.w - 164).max(40), h: sr.h - 3 };
+            draw_bevel_3d(&mut buf, w, h, pane1, false);
+            draw_bevel_3d(&mut buf, w, h, pane2, false);
+            draw_bevel_3d(&mut buf, w, h, pane3, false);
+
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                pane1.x + 6,
+                pane1.y + 3,
+                &format!("Ln {}, Col {}", ln, col),
+                black,
+                TextStyle::regular(10.0),
+                pane1.x + pane1.w - 3,
+            );
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                pane2.x + 8,
+                pane2.y + 3,
+                if self.overwrite_mode { "Overwrite" } else { "Insert" },
+                black,
+                TextStyle::regular(10.0),
+                pane2.x + pane2.w - 3,
+            );
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                pane3.x + 6,
+                pane3.y + 3,
+                &self.last_status,
+                black,
+                TextStyle::regular(10.0),
+                pane3.x + pane3.w - 4,
+            );
         }
-        let tree = RecompDialogTree {
-            dialog_res_id: 0,
-            root_hwnd: self.root_hwnd,
-            title: self.title.clone(),
-            client_size: PxRect {
-                x: 0,
-                y: 0,
-                w: width as i32,
-                h: height as i32,
-            },
-            base_units: DialogBaseUnits::MS_SHELL_DLG_8,
-            children,
-        };
-        tree.render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF])
+
+        buf
+    }
+}
+
+/// Tokenizes a single line of C/C++ source into syntax-highlight spans.
+pub fn tokenize_cpp_line(line: &str) -> Vec<SyntaxSpan> {
+    let mut spans = Vec::new();
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    let trimmed_start = line.len() - line.trim_start().len();
+    if trimmed_start < len && bytes[trimmed_start] == b'#' {
+        if trimmed_start > 0 {
+            spans.push(SyntaxSpan { start: 0, end: trimmed_start, kind: CppTokenKind::Plain });
+        }
+        spans.push(SyntaxSpan { start: trimmed_start, end: len, kind: CppTokenKind::Preprocessor });
+        return spans;
+    }
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            spans.push(SyntaxSpan { start: i, end: len, kind: CppTokenKind::Comment });
+            break;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            let start = i;
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            spans.push(SyntaxSpan { start, end: i, kind: CppTokenKind::Comment });
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            spans.push(SyntaxSpan { start, end: i, kind: CppTokenKind::StringLit });
+            continue;
+        }
+        if b.is_ascii_digit() {
+            let start = i;
+            i += 1;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_') {
+                i += 1;
+            }
+            spans.push(SyntaxSpan { start, end: i, kind: CppTokenKind::Number });
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &line[start..i];
+            let kind = if is_cpp_keyword(word) {
+                CppTokenKind::Keyword
+            } else if is_cpp_type(word) {
+                CppTokenKind::TypeName
+            } else {
+                CppTokenKind::Plain
+            };
+            spans.push(SyntaxSpan { start, end: i, kind });
+            continue;
+        }
+        if matches!(
+            b,
+            b'+' | b'-' | b'*' | b'/' | b'%' | b'=' | b'<' | b'>' | b'!' | b'&' | b'|' | b'^' | b'~' | b'?' | b':' | b';' | b',' | b'(' | b')' | b'{' | b'}' | b'[' | b']'
+        ) {
+            spans.push(SyntaxSpan { start: i, end: i + 1, kind: CppTokenKind::Operator });
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        spans.push(SyntaxSpan { start, end: i, kind: CppTokenKind::Plain });
+    }
+    spans
+}
+
+fn is_cpp_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "auto" | "break" | "case" | "catch" | "class" | "const" | "continue" | "default"
+            | "delete" | "do" | "else" | "enum" | "extern" | "false" | "for" | "goto" | "if"
+            | "inline" | "namespace" | "new" | "nullptr" | "operator" | "private" | "protected"
+            | "public" | "register" | "return" | "sizeof" | "static" | "struct" | "switch"
+            | "template" | "this" | "throw" | "true" | "try" | "typedef" | "typename" | "union"
+            | "using" | "virtual" | "volatile" | "while"
+    )
+}
+
+fn is_cpp_type(word: &str) -> bool {
+    matches!(
+        word,
+        "void" | "bool" | "char" | "short" | "int" | "long" | "float" | "double" | "signed"
+            | "unsigned" | "size_t" | "int32_t" | "uint32_t" | "int64_t" | "uint64_t" | "std"
+            | "string" | "vector" | "FILE" | "HWND" | "DWORD" | "BOOL" | "LRESULT"
+    )
+}
+
+fn extract_ident(s: &str) -> Option<String> {
+    let trimmed = s.trim_start();
+    let end = trimmed
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(trimmed.len());
+    if end == 0 {
+        None
+    } else {
+        Some(trimmed[..end].to_string())
+    }
+}
+
+fn extract_stdout_literal(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if !(trimmed.contains("printf") || trimmed.contains("puts") || trimmed.contains("cout")) {
+        return None;
+    }
+    let start = trimmed.find('"')? + 1;
+    let rest = &trimmed[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].replace("\\n", ""))
+}
+
+fn line_col_to_byte_offset(text: &str, line: usize, col: usize) -> usize {
+    let target_line = line.max(1);
+    let target_col = col.max(1);
+    let mut cur_line = 1usize;
+    let mut cur_col = 1usize;
+    for (idx, ch) in text.char_indices() {
+        if cur_line == target_line && cur_col >= target_col {
+            return idx;
+        }
+        if ch == '\n' {
+            if cur_line == target_line {
+                return idx;
+            }
+            cur_line += 1;
+            cur_col = 1;
+        } else {
+            cur_col += 1;
+        }
+    }
+    text.len()
+}
+
+fn byte_offset_to_line_col(text: &str, offset: usize) -> (usize, usize) {
+    let clamped = offset.min(text.len());
+    let mut line = 1usize;
+    let mut col = 1usize;
+    for (idx, ch) in text.char_indices() {
+        if idx >= clamped {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
+fn point_in_rect(x: i32, y: i32, r: PxRect) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+fn fill_rect_rgba(buf: &mut [u8], w: usize, h: usize, rect: PxRect, rgba: [u8; 4]) {
+    let x0 = rect.x.max(0) as usize;
+    let y0 = rect.y.max(0) as usize;
+    let x1 = (rect.x + rect.w).clamp(0, w as i32) as usize;
+    let y1 = (rect.y + rect.h).clamp(0, h as i32) as usize;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    for py in y0..y1 {
+        let row_base = py * w * 4;
+        for px in x0..x1 {
+            let off = row_base + px * 4;
+            buf[off..off + 4].copy_from_slice(&rgba);
+        }
+    }
+}
+
+fn draw_rect_outline(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
+    fill_rect_rgba(buf, w, h, PxRect { x: r.x, y: r.y, w: r.w, h: 1 }, rgba);
+    fill_rect_rgba(buf, w, h, PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 }, rgba);
+    fill_rect_rgba(buf, w, h, PxRect { x: r.x, y: r.y, w: 1, h: r.h }, rgba);
+    fill_rect_rgba(buf, w, h, PxRect { x: r.x + r.w - 1, y: r.y, w: 1, h: r.h }, rgba);
+}
+
+fn draw_bevel_3d(buf: &mut [u8], w: usize, h: usize, r: PxRect, raised: bool) {
+    if r.w < 2 || r.h < 2 {
+        return;
+    }
+    let tl = if raised { [0xFF, 0xFF, 0xFF, 0xFF] } else { [0x80, 0x80, 0x80, 0xFF] };
+    let br = if raised { [0x80, 0x80, 0x80, 0xFF] } else { [0xFF, 0xFF, 0xFF, 0xFF] };
+    fill_rect_rgba(buf, w, h, PxRect { x: r.x, y: r.y, w: r.w, h: 1 }, tl);
+    fill_rect_rgba(buf, w, h, PxRect { x: r.x, y: r.y, w: 1, h: r.h }, tl);
+    fill_rect_rgba(buf, w, h, PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 }, br);
+    fill_rect_rgba(buf, w, h, PxRect { x: r.x + r.w - 1, y: r.y, w: 1, h: r.h }, br);
+}
+
+fn draw_toolbar_icon(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, icon: ToolbarIcon, enabled: bool) {
+    let gray = [0x90, 0x90, 0x90, 0xFF];
+    let col = |c: [u8; 4]| if enabled { c } else { gray };
+    match icon {
+        ToolbarIcon::NewFile => {
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 1, y, w: 8, h: 11 }, col([0xFF, 0xFF, 0xFF, 0xFF]));
+            draw_rect_outline(buf, w, h, PxRect { x: x + 1, y, w: 8, h: 11 }, col([0x40, 0x40, 0x40, 0xFF]));
+        }
+        ToolbarIcon::Save | ToolbarIcon::SaveAll => {
+            fill_rect_rgba(buf, w, h, PxRect { x, y, w: 10, h: 11 }, col([0x28, 0x58, 0xB8, 0xFF]));
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 2, y: y + 1, w: 6, h: 4 }, col([0xF0, 0xF0, 0xF0, 0xFF]));
+        }
+        ToolbarIcon::Undo => {
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 1, y: y + 4, w: 8, h: 2 }, col([0x20, 0x60, 0xC0, 0xFF]));
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 2, y: y + 2, w: 2, h: 6 }, col([0x20, 0x60, 0xC0, 0xFF]));
+        }
+        ToolbarIcon::Redo => {
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 1, y: y + 4, w: 8, h: 2 }, col([0x20, 0x60, 0xC0, 0xFF]));
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 6, y: y + 2, w: 2, h: 6 }, col([0x20, 0x60, 0xC0, 0xFF]));
+        }
+        ToolbarIcon::Find => {
+            draw_rect_outline(buf, w, h, PxRect { x: x + 1, y: y + 1, w: 6, h: 6 }, col([0x20, 0x50, 0x90, 0xFF]));
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 6, y: y + 6, w: 4, h: 3 }, col([0x40, 0x40, 0x40, 0xFF]));
+        }
+        ToolbarIcon::Compile | ToolbarIcon::Rebuild => {
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 1, y: y + 1, w: 4, h: 4 }, col([0x20, 0x60, 0xC0, 0xFF]));
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 5, y: y + 5, w: 4, h: 4 }, col([0xD0, 0x70, 0x10, 0xFF]));
+        }
+        ToolbarIcon::Run => {
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 2, y: y + 1, w: 2, h: 9 }, col([0x18, 0x98, 0x30, 0xFF]));
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 4, y: y + 3, w: 3, h: 5 }, col([0x18, 0x98, 0x30, 0xFF]));
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 7, y: y + 4, w: 2, h: 3 }, col([0x18, 0x98, 0x30, 0xFF]));
+        }
+        ToolbarIcon::CompileRun => {
+            fill_rect_rgba(buf, w, h, PxRect { x, y: y + 1, w: 4, h: 4 }, col([0x20, 0x60, 0xC0, 0xFF]));
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 5, y: y + 2, w: 4, h: 7 }, col([0x18, 0x98, 0x30, 0xFF]));
+        }
+        ToolbarIcon::Clean => {
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 1, y: y + 2, w: 8, h: 7 }, col([0xD0, 0xA0, 0x30, 0xFF]));
+        }
+        ToolbarIcon::Debug => {
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 2, y: y + 2, w: 6, h: 7 }, col([0xC8, 0x20, 0x20, 0xFF]));
+        }
+        ToolbarIcon::StepOver => {
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 1, y: y + 4, w: 7, h: 3 }, col([0x18, 0x68, 0xD0, 0xFF]));
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 7, y: y + 2, w: 2, h: 7 }, col([0x18, 0x68, 0xD0, 0xFF]));
+        }
+        ToolbarIcon::Stop => {
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 2, y: y + 2, w: 7, h: 7 }, col([0xD0, 0x20, 0x20, 0xFF]));
+        }
+        ToolbarIcon::Breakpoint => {
+            fill_rect_rgba(buf, w, h, PxRect { x: x + 2, y: y + 2, w: 7, h: 7 }, col([0xD8, 0x20, 0x20, 0xFF]));
+        }
     }
 }
 
@@ -4883,5 +7160,227 @@ mod tests {
         assert!(ide.wm_command(IDM_HELP_ABOUT));
         let dlg_fb = ide.render_rgba32(320, 240);
         assert_eq!(dlg_fb.len(), 320 * 240 * 4);
+    }
+
+    #[test]
+    fn project_tree_folders_units_header_swap_and_clicks() {
+        let mut ide = DevCppRecomp::default();
+        ide.wm_size(900, 650);
+
+        // Create a C++ project, add a unit, swap to its header, and add a .rc script.
+        assert!(ide.wm_command(IDM_FILE_NEW_PROJECT));
+        ide.active_dialog_mut()
+            .unwrap()
+            .set_dlg_item_text(IDC_NEW_PROJECT_NAME, "DemoProj");
+        assert_eq!(ide.confirm_new_project(ProjectKind::Cpp), Some("DemoProj".to_string()));
+        assert!(ide.wm_command(IDM_PROJECT_NEW_UNIT));
+        assert_eq!(ide.current_buffer().unwrap().filename, "unit1.cpp");
+        assert!(ide.wm_command(IDM_EDIT_SWAP_HEADER_SOURCE));
+        assert_eq!(ide.current_buffer().unwrap().filename, "unit1.h");
+        assert!(ide.current_buffer().unwrap().text.contains("#ifndef UNIT1_H"));
+        assert!(ide.wm_command(IDM_FILE_NEW_RESOURCE));
+        assert_eq!(ide.current_buffer().unwrap().filename, "resource.rc");
+
+        // Project tree rows include root + Sources/Headers/Resources folders + files.
+        let rows = ide.project_tree_rows();
+        assert!(matches!(&rows[0], ProjectTreeRow::ProjectRoot { name, expanded: true } if name == "DemoProj.dev"));
+        assert!(rows.iter().any(|r| matches!(r, ProjectTreeRow::Folder { name: "Sources", .. })));
+        assert!(rows.iter().any(|r| matches!(r, ProjectTreeRow::Folder { name: "Headers", .. })));
+        assert!(rows.iter().any(|r| matches!(r, ProjectTreeRow::Folder { name: "Resources", .. })));
+
+        // Click on the main.cpp row in the project tree to activate it.
+        let main_row = rows
+            .iter()
+            .position(|r| matches!(r, ProjectTreeRow::File { filename, .. } if filename == "main.cpp"))
+            .unwrap();
+        let pr = ide.project_tree_hwnd.rect;
+        assert!(ide.handle_mouse_click(pr.x + 40, pr.y + 4 + (main_row as i32) * 16 + 4));
+        assert_eq!(ide.current_buffer().unwrap().filename, "main.cpp");
+
+        // Click on the root row to collapse and expand the tree.
+        assert!(ide.handle_mouse_click(pr.x + 10, pr.y + 8));
+        assert!(!ide.project_tree_expanded);
+        assert_eq!(ide.project_tree_rows().len(), 1);
+        assert!(ide.handle_mouse_click(pr.x + 10, pr.y + 8));
+        assert!(ide.project_tree_expanded);
+
+        // Close project resets workspace.
+        assert!(ide.wm_command(IDM_FILE_CLOSE_PROJECT));
+        assert!(ide.project_name.is_none());
+        assert_eq!(ide.buffers.len(), 1);
+    }
+
+    #[test]
+    fn editor_tabs_live_typing_syntax_tokens_and_gutter_breakpoints() {
+        let mut ide = DevCppRecomp::default();
+        ide.wm_size(900, 650);
+        ide.open_source_file(
+            "calc.cpp",
+            "#include <stdio.h>\nint add(int a, int b) {\n    // sum\n    return a + b;\n}\n",
+        );
+        assert_eq!(ide.buffers.len(), 2);
+
+        // Switch tabs via mouse click on tab 0, then back to tab 1.
+        let tabs = ide.editor_tab_rects();
+        assert_eq!(tabs.len(), 2);
+        let (_, tab0_rect, _) = tabs[0];
+        assert!(ide.handle_mouse_click(tab0_rect.x + 8, tab0_rect.y + 8));
+        assert_eq!(ide.active_buffer, 0);
+        let (_, tab1_rect, _) = tabs[1];
+        assert!(ide.handle_mouse_click(tab1_rect.x + 8, tab1_rect.y + 8));
+        assert_eq!(ide.active_buffer, 1);
+
+        // Syntax tokenizer classifies preprocessor, keyword, type, comment, number, string.
+        let pre = tokenize_cpp_line("#include <stdio.h>");
+        assert_eq!(pre[0].kind, CppTokenKind::Preprocessor);
+        let ret = tokenize_cpp_line("    return 42; // ok");
+        assert!(ret.iter().any(|s| s.kind == CppTokenKind::Keyword));
+        assert!(ret.iter().any(|s| s.kind == CppTokenKind::Number));
+        assert!(ret.iter().any(|s| s.kind == CppTokenKind::Comment));
+
+        // Live typing, backspace, overwrite mode toggle via status bar click.
+        ide.move_caret(1, 1);
+        assert!(ide.handle_char('/'));
+        assert!(ide.handle_char('/'));
+        assert!(ide.current_buffer().unwrap().text.starts_with("//#include"));
+        assert!(ide.handle_key_down(0x08, false, false, false)); // Backspace
+        assert!(ide.handle_key_down(0x08, false, false, false)); // Backspace
+        assert!(ide.current_buffer().unwrap().text.starts_with("#include"));
+
+        let sr = ide.status_bar_hwnd.rect;
+        assert!(ide.handle_mouse_click(sr.x + 100, sr.y + 6));
+        assert!(ide.overwrite_mode);
+        assert!(ide.status_bar_hwnd.text.contains("Overwrite"));
+
+        // Click editor gutter on line 4 to toggle breakpoint.
+        let er = ide.editor_hwnd.rect;
+        assert!(ide.handle_mouse_click(er.x + 10, er.y + 4 + 3 * 15 + 4));
+        assert_eq!(ide.current_buffer().unwrap().breakpoints, vec![4]);
+
+        // Click [x] close button on tab 0 to close Untitled1.
+        let (_, _, close0) = ide.editor_tab_rects()[0];
+        assert!(ide.handle_mouse_click(close0.x + 3, close0.y + 3));
+        assert_eq!(ide.buffers.len(), 1);
+        assert_eq!(ide.current_buffer().unwrap().filename, "calc.cpp");
+    }
+
+    #[test]
+    fn compile_run_debug_toolbar_and_output_log_pane() {
+        let mut ide = DevCppRecomp::default();
+        ide.wm_size(900, 650);
+        ide.open_source_file(
+            "hello.cpp",
+            "#include <iostream>\n// brace in comment { should be ignored\nint main() {\n    printf(\"Hello Dev-C++!\\n\");\n    return 0;\n}\n",
+        );
+
+        // Click Compile button in toolbar.
+        let compile_btn = ide
+            .toolbar_buttons()
+            .into_iter()
+            .find(|b| b.cmd_id == IDM_EXEC_COMPILE)
+            .unwrap();
+        assert!(ide.handle_mouse_click(compile_btn.rect.x + 5, compile_btn.rect.y + 5));
+        assert!(ide.compiled);
+        assert!(ide.diagnostics.is_empty());
+
+        // Click Run button in toolbar and verify simulated stdout capture.
+        let run_btn = ide
+            .toolbar_buttons()
+            .into_iter()
+            .find(|b| b.cmd_id == IDM_EXEC_RUN)
+            .unwrap();
+        assert!(run_btn.enabled);
+        assert!(ide.handle_mouse_click(run_btn.rect.x + 5, run_btn.rect.y + 5));
+        assert!(ide.last_run_output.iter().any(|l| l.contains("Hello Dev-C++!")));
+
+        // Switch bottom pane to Compile Log tab via mouse click.
+        let log_tab = ide.message_tab_rects()[2].2;
+        assert!(ide.handle_mouse_click(log_tab.x + 8, log_tab.y + 6));
+        assert_eq!(ide.message_tab, MessageTab::CompileLog);
+        assert!(ide.compiler_list_hwnd.text.contains("Compilation successful"));
+
+        // Introduce unclosed string and #warning, recompile, and click error row to jump.
+        ide.set_editor_text("#warning test warn\nint main() {\n    const char* s = \"unterminated;\n}\n");
+        assert!(ide.wm_command(IDM_EXEC_COMPILE));
+        assert!(!ide.compiled);
+        assert_eq!(ide.compiler_warnings, 1);
+        assert_eq!(ide.diagnostics.len(), 1);
+        assert_eq!(ide.diagnostics[0].line, 3);
+        let cr = ide.compiler_list_hwnd.rect;
+        assert!(ide.handle_mouse_click(cr.x + 20, cr.y + 22));
+        assert_eq!(ide.selected_diagnostic, Some(0));
+        assert_eq!(ide.current_buffer().unwrap().caret_line, 3);
+
+        // Start debug via toolbar, add watch, step, and stop.
+        ide.set_editor_text("int main() {\n    int v = 7;\n    return v;\n}\n");
+        let debug_btn = ide
+            .toolbar_buttons()
+            .into_iter()
+            .find(|b| b.cmd_id == IDM_DEBUG_START)
+            .unwrap();
+        assert!(ide.handle_mouse_click(debug_btn.rect.x + 5, debug_btn.rect.y + 5));
+        assert!(ide.debugging);
+        assert!(ide.wm_command(IDM_DEBUG_ADD_WATCH));
+        ide.active_dialog_mut()
+            .unwrap()
+            .set_dlg_item_text(IDC_MODIFY_VAR_NAME, "v");
+        ide.active_dialog_mut()
+            .unwrap()
+            .set_dlg_item_text(IDC_MODIFY_VAR_VALUE, "7");
+        assert!(ide.confirm_add_watch());
+        assert_eq!(ide.watch_vars, vec![("v".to_string(), "7".to_string())]);
+
+        let step_btn = ide
+            .toolbar_buttons()
+            .into_iter()
+            .find(|b| b.cmd_id == IDM_DEBUG_STEP_OVER)
+            .unwrap();
+        assert!(step_btn.enabled);
+        assert!(ide.handle_mouse_click(step_btn.rect.x + 5, step_btn.rect.y + 5));
+        assert_eq!(ide.debug_line, 2);
+
+        let stop_btn = ide
+            .toolbar_buttons()
+            .into_iter()
+            .find(|b| b.cmd_id == IDM_DEBUG_STOP)
+            .unwrap();
+        assert!(ide.handle_mouse_click(stop_btn.rect.x + 5, stop_btn.rect.y + 5));
+        assert!(!ide.debugging);
+    }
+
+    #[test]
+    fn classes_browser_find_in_files_and_crisp_rgba32_render() {
+        let mut ide = DevCppRecomp::default();
+        ide.wm_size(800, 600);
+        ide.open_source_file(
+            "engine.cpp",
+            "class Engine {\n};\nstruct Vec2 {\n};\nint render_frame() {\n    // TODO: optimize\n    return 0;\n}\n",
+        );
+
+        let syms = ide.extract_symbols();
+        assert!(syms.iter().any(|s| s.kind == SymbolKind::Class && s.name == "Engine"));
+        assert!(syms.iter().any(|s| s.kind == SymbolKind::Struct && s.name == "Vec2"));
+        assert!(syms.iter().any(|s| s.kind == SymbolKind::Function && s.name == "render_frame"));
+
+        // Go to function dialog jumps directly to render_frame.
+        assert!(ide.wm_command(IDM_SEARCH_GOTO_FUNCTION));
+        assert!(ide.confirm_goto_function("render_frame"));
+        assert_eq!(ide.current_buffer().unwrap().caret_line, 5);
+
+        // To-Do list + Find in files populate Find Results and click jumps to match.
+        assert!(ide.wm_command(IDM_VIEW_TODO_LIST));
+        assert_eq!(ide.message_tab, MessageTab::FindResults);
+        assert_eq!(ide.find_results.len(), 1);
+        assert!(ide.jump_to_find_result(0));
+        assert_eq!(ide.current_buffer().unwrap().caret_line, 6);
+
+        // Crisp RGBA32 rendering draws distinct toolbar, tree, editor, output, and status pixels.
+        ide.current_buffer_mut().unwrap().breakpoints.push(5);
+        let fb = ide.render_rgba32(800, 600);
+        assert_eq!(fb.len(), 800 * 600 * 4);
+        let has_red_bp = fb.chunks_exact(4).any(|px| px == [0xD8, 0x20, 0x20, 0xFF]);
+        let has_keyword_blue = fb.chunks_exact(4).any(|px| px[2] > 0x90 && px[0] < 0x30);
+        assert!(has_red_bp, "expected breakpoint crimson pixel in gutter");
+        assert!(has_keyword_blue, "expected C/C++ syntax highlight pixels in editor");
     }
 }

@@ -13,6 +13,11 @@
 
 use std::collections::BTreeMap;
 
+use crate::ported::text_render::{TextStyle, draw_text_rgba32};
+
+/// Default Windows console caret blink interval in milliseconds (`GetCaretBlinkTime`).
+pub const CURSOR_BLINK_INTERVAL_MS: u32 = 530;
+
 /// Authentic PE metadata extracted from `win11-cmd_win11/cmd.exe` and `win11-cmd_win11.rsrc.json`.
 pub const PE_FILE_NAME: &str = "cmd.exe";
 pub const PE_IMAGE_BYTES: usize = 245_248;
@@ -779,6 +784,124 @@ struct LocalScope {
     delayed_expansion: bool,
 }
 
+/// Zero-based `(row, col)` position inside the interactive console text buffer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ConsoleCellPos {
+    pub row: usize,
+    pub col: usize,
+}
+
+/// Active text selection spanning from `anchor` to `focus` in console cell coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSelection {
+    pub anchor: ConsoleCellPos,
+    pub focus: ConsoleCellPos,
+    pub dragging: bool,
+}
+
+impl TextSelection {
+    /// Returns `(start, end)` in ascending buffer order.
+    pub fn ordered(&self) -> (ConsoleCellPos, ConsoleCellPos) {
+        if self.anchor <= self.focus {
+            (self.anchor, self.focus)
+        } else {
+            (self.focus, self.anchor)
+        }
+    }
+
+    /// Returns `true` when the selection covers zero characters.
+    pub fn is_empty(&self) -> bool {
+        self.anchor == self.focus
+    }
+}
+
+/// Running process entry reported by `TASKLIST` and updated by `START` / `TASKKILL`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessEntry {
+    pub image_name: String,
+    pub pid: u32,
+    pub session_name: String,
+    pub session_num: u32,
+    pub mem_usage_kb: u64,
+}
+
+/// Virtual network adapter state inspected and mutated by `IPCONFIG`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkAdapterState {
+    pub name: String,
+    pub description: String,
+    pub dns_suffix: String,
+    pub mac_address: String,
+    pub dhcp_enabled: bool,
+    pub ipv6_link_local: String,
+    pub ipv4_address: String,
+    pub subnet_mask: String,
+    pub default_gateway: String,
+    pub dhcp_server: String,
+    pub dns_servers: Vec<String>,
+    pub ipv4_released: bool,
+    pub dns_cache_flushes: u32,
+}
+
+impl Default for NetworkAdapterState {
+    fn default() -> Self {
+        Self {
+            name: "Ethernet".to_string(),
+            description: "Intel(R) PRO/1000 MT Desktop Adapter".to_string(),
+            dns_suffix: "localdomain".to_string(),
+            mac_address: "00-15-5D-01-23-45".to_string(),
+            dhcp_enabled: true,
+            ipv6_link_local: "fe80::215:5dff:fe01:2345%4".to_string(),
+            ipv4_address: "192.168.1.100".to_string(),
+            subnet_mask: "255.255.255.0".to_string(),
+            default_gateway: "192.168.1.1".to_string(),
+            dhcp_server: "192.168.1.1".to_string(),
+            dns_servers: vec!["8.8.8.8".to_string(), "1.1.1.1".to_string()],
+            ipv4_released: false,
+            dns_cache_flushes: 0,
+        }
+    }
+}
+
+/// Interactive console key events for `CmdWin11::handle_key`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsoleKey {
+    Char(char),
+    Enter,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    Tab,
+    ShiftTab,
+    Escape,
+    Insert,
+    PageUp,
+    PageDown,
+    ShiftLeft,
+    ShiftRight,
+    ShiftHome,
+    ShiftEnd,
+    CtrlC,
+    CtrlV,
+    CtrlA,
+    CtrlL,
+    CtrlLeft,
+    CtrlRight,
+}
+
+#[derive(Clone, Debug)]
+struct TabCompletionState {
+    prefix_before_token: String,
+    suffix_after_token: String,
+    candidates: Vec<String>,
+    index: usize,
+}
+
 /// Live Windows 11 `cmd.exe` (`10.0.22621.608`) command processor state machine.
 #[derive(Clone, Debug)]
 pub struct CmdWin11 {
@@ -804,6 +927,24 @@ pub struct CmdWin11 {
     date_str: String,
     time_str: String,
     cmd_cmdline: String,
+    console_lines: Vec<String>,
+    input_line: String,
+    input_cursor: usize,
+    insert_mode: bool,
+    cursor_visible: bool,
+    cursor_blink_ms: u32,
+    scroll_offset: usize,
+    selection: Option<TextSelection>,
+    clipboard: String,
+    command_history: Vec<String>,
+    history_index: Option<usize>,
+    history_draft: String,
+    tab_state: Option<TabCompletionState>,
+    processes: Vec<ProcessEntry>,
+    next_pid: u32,
+    adapter: NetworkAdapterState,
+    break_on: bool,
+    keys_on: bool,
 }
 
 impl Default for CmdWin11 {
@@ -836,6 +977,28 @@ impl CmdWin11 {
             date_str: "Mon 12/14/2026".to_string(),
             time_str: "12:00:00.00".to_string(),
             cmd_cmdline: "\"C:\\Windows\\System32\\cmd.exe\"".to_string(),
+            console_lines: vec![
+                VERSION_BANNER.to_string(),
+                COPYRIGHT_BANNER.to_string(),
+                String::new(),
+            ],
+            input_line: String::new(),
+            input_cursor: 0,
+            insert_mode: true,
+            cursor_visible: true,
+            cursor_blink_ms: 0,
+            scroll_offset: 0,
+            selection: None,
+            clipboard: String::new(),
+            command_history: Vec::new(),
+            history_index: None,
+            history_draft: String::new(),
+            tab_state: None,
+            processes: default_win11_processes(),
+            next_pid: 4200,
+            adapter: NetworkAdapterState::default(),
+            break_on: false,
+            keys_on: false,
         };
         for (k, v) in [
             ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
@@ -1328,6 +1491,9 @@ impl CmdWin11 {
                 19 => self.cmd_path(rest, out),
                 22 => {
                     out.stdout.push_str("\x1b[2J\x1b[H");
+                    self.console_lines.clear();
+                    self.scroll_offset = 0;
+                    self.selection = None;
                     self.last_ret_code = 0;
                 }
                 23 => {
@@ -1349,18 +1515,14 @@ impl CmdWin11 {
                     self.title = rest.trim().to_string();
                     self.last_ret_code = 0;
                 }
-                31 => {
-                    // START: non-blocking launch stub.
-                    self.last_ret_code = 0;
-                }
+                31 => self.cmd_start(rest, out),
+                33 => self.cmd_keys(rest, out),
                 34 => self.cmd_move(rest, out),
                 35 => self.cmd_pushd(rest, out),
                 36 => self.cmd_popd(out),
                 37 => self.cmd_assoc(rest, out),
                 38 => self.cmd_ftype(rest, out),
-                39 => {
-                    self.last_ret_code = 0;
-                }
+                39 => self.cmd_break(rest, out),
                 40 => self.cmd_color(rest, out),
                 41 => self.cmd_mklink(rest, out),
                 43 => self.exec_for(trimmed, stdin, out),
@@ -1373,21 +1535,62 @@ impl CmdWin11 {
             return;
         }
 
-        // Standard console pipeline filters (`FIND`, `SORT`, `MORE`) for pipeline interoperability.
+        // Standard Windows console utilities and pipeline filters.
         match verb_upper.as_str() {
-            "FIND" => {
+            "FIND" | "FIND.EXE" => {
                 self.cmd_find(rest, stdin, out);
                 return;
             }
-            "SORT" => {
+            "SORT" | "SORT.EXE" => {
                 self.cmd_sort(rest, stdin, out);
                 return;
             }
-            "MORE" => {
+            "MORE" | "MORE.COM" => {
                 if let Some(s) = stdin {
                     out.stdout.push_str(s);
                 }
                 self.last_ret_code = 0;
+                return;
+            }
+            "IPCONFIG" | "IPCONFIG.EXE" => {
+                self.cmd_ipconfig(rest, out);
+                return;
+            }
+            "TASKLIST" | "TASKLIST.EXE" => {
+                self.cmd_tasklist(rest, out);
+                return;
+            }
+            "TASKKILL" | "TASKKILL.EXE" => {
+                self.cmd_taskkill(rest, out);
+                return;
+            }
+            "DOSKEY" | "DOSKEY.EXE" => {
+                self.cmd_doskey(rest, out);
+                return;
+            }
+            "WHOAMI" | "WHOAMI.EXE" => {
+                let host = self
+                    .get_env("COMPUTERNAME")
+                    .unwrap_or_else(|| "DESKTOP-WIN11".to_string())
+                    .to_ascii_lowercase();
+                let user = self
+                    .get_env("USERNAME")
+                    .unwrap_or_else(|| "user".to_string())
+                    .to_ascii_lowercase();
+                out.stdout.push_str(&format!("{}\\{}\r\n", host, user));
+                self.last_ret_code = 0;
+                return;
+            }
+            "HOSTNAME" | "HOSTNAME.EXE" => {
+                let host = self
+                    .get_env("COMPUTERNAME")
+                    .unwrap_or_else(|| "DESKTOP-WIN11".to_string());
+                out.stdout.push_str(&format!("{}\r\n", host));
+                self.last_ret_code = 0;
+                return;
+            }
+            "HELP" | "HELP.EXE" => {
+                self.cmd_help(out);
                 return;
             }
             _ => {}
@@ -2686,6 +2889,1637 @@ impl CmdWin11 {
         let val = p.parse_comma()?;
         Ok(val)
     }
+
+    fn cmd_start(&mut self, rest: &str, _out: &mut CmdOutput) {
+        let trimmed = rest.trim();
+        let mut remainder = trimmed;
+        if remainder.starts_with('"') {
+            if let Some(end_q) = remainder[1..].find('"') {
+                let win_title = &remainder[1..1 + end_q];
+                if !win_title.is_empty() {
+                    self.title = win_title.to_string();
+                }
+                remainder = remainder[2 + end_q..].trim_start();
+            }
+        }
+        let tokens: Vec<String> = tokenize_args(remainder)
+            .into_iter()
+            .filter(|t| !t.starts_with('/'))
+            .collect();
+        let image = if let Some(first) = tokens.first() {
+            let base = file_name(first);
+            if base.contains('.') {
+                base.to_string()
+            } else {
+                format!("{}.exe", base)
+            }
+        } else {
+            "cmd.exe".to_string()
+        };
+        let pid = self.next_pid;
+        self.next_pid = self.next_pid.wrapping_add(4);
+        self.processes.push(ProcessEntry {
+            image_name: image,
+            pid,
+            session_name: "Console".to_string(),
+            session_num: 1,
+            mem_usage_kb: 8_192,
+        });
+        self.last_ret_code = 0;
+    }
+
+    fn cmd_keys(&mut self, rest: &str, out: &mut CmdOutput) {
+        let t = rest.trim();
+        if t.is_empty() {
+            out.stdout.push_str(if self.keys_on {
+                "KEYS is on.\r\n"
+            } else {
+                "KEYS is off.\r\n"
+            });
+            self.last_ret_code = 0;
+        } else if t.eq_ignore_ascii_case("ON") {
+            self.keys_on = true;
+            self.last_ret_code = 0;
+        } else if t.eq_ignore_ascii_case("OFF") {
+            self.keys_on = false;
+            self.last_ret_code = 0;
+        } else {
+            out.stderr.push_str("Must specify ON or OFF.\r\n");
+            self.last_ret_code = 1;
+        }
+    }
+
+    fn cmd_break(&mut self, rest: &str, out: &mut CmdOutput) {
+        let t = rest.trim();
+        if t.is_empty() {
+            out.stdout.push_str(if self.break_on {
+                "BREAK is on.\r\n"
+            } else {
+                "BREAK is off.\r\n"
+            });
+            self.last_ret_code = 0;
+        } else if t.eq_ignore_ascii_case("ON") {
+            self.break_on = true;
+            self.last_ret_code = 0;
+        } else if t.eq_ignore_ascii_case("OFF") {
+            self.break_on = false;
+            self.last_ret_code = 0;
+        } else {
+            out.stderr.push_str("Must specify ON or OFF.\r\n");
+            self.last_ret_code = 1;
+        }
+    }
+
+    fn cmd_ipconfig(&mut self, rest: &str, out: &mut CmdOutput) {
+        let args = tokenize_args(rest);
+        let mut show_all = false;
+        let mut flush_dns = false;
+        let mut release = false;
+        let mut renew = false;
+        let mut show_help = false;
+
+        for tok in &args {
+            match tok.to_ascii_uppercase().as_str() {
+                "/ALL" => show_all = true,
+                "/FLUSHDNS" => flush_dns = true,
+                "/RELEASE" => release = true,
+                "/RENEW" => renew = true,
+                "/?" | "-?" | "/HELP" => show_help = true,
+                other => {
+                    out.stderr
+                        .push_str(&format!("Error: unrecognized or incomplete command line: {}\r\n", other));
+                    self.last_ret_code = 1;
+                    return;
+                }
+            }
+        }
+
+        if show_help {
+            out.stdout.push_str(
+                "\r\nUSAGE:\r\n    ipconfig [/all | /release | /renew | /flushdns]\r\n",
+            );
+            self.last_ret_code = 0;
+            return;
+        }
+
+        out.stdout.push_str("\r\nWindows IP Configuration\r\n\r\n");
+
+        if flush_dns {
+            self.adapter.dns_cache_flushes = self.adapter.dns_cache_flushes.saturating_add(1);
+            out.stdout
+                .push_str("Successfully flushed the DNS Resolver Cache.\r\n");
+            self.last_ret_code = 0;
+            return;
+        }
+
+        if release {
+            self.adapter.ipv4_released = true;
+        } else if renew {
+            self.adapter.ipv4_released = false;
+        }
+
+        let host = self
+            .get_env("COMPUTERNAME")
+            .unwrap_or_else(|| "DESKTOP-WIN11".to_string());
+
+        if show_all {
+            out.stdout
+                .push_str(&format!("   Host Name . . . . . . . . . . . . : {}\r\n", host));
+            out.stdout
+                .push_str("   Primary Dns Suffix  . . . . . . . : \r\n");
+            out.stdout
+                .push_str("   Node Type . . . . . . . . . . . . : Hybrid\r\n");
+            out.stdout
+                .push_str("   IP Routing Enabled. . . . . . . . : No\r\n");
+            out.stdout
+                .push_str("   WINS Proxy Enabled. . . . . . . . : No\r\n\r\n");
+        }
+
+        out.stdout.push_str(&format!(
+            "Ethernet adapter {}:\r\n\r\n",
+            self.adapter.name
+        ));
+        out.stdout.push_str(&format!(
+            "   Connection-specific DNS Suffix  . : {}\r\n",
+            self.adapter.dns_suffix
+        ));
+        if show_all {
+            out.stdout.push_str(&format!(
+                "   Description . . . . . . . . . . . : {}\r\n",
+                self.adapter.description
+            ));
+            out.stdout.push_str(&format!(
+                "   Physical Address. . . . . . . . . : {}\r\n",
+                self.adapter.mac_address
+            ));
+            out.stdout.push_str(&format!(
+                "   DHCP Enabled. . . . . . . . . . . : {}\r\n",
+                if self.adapter.dhcp_enabled { "Yes" } else { "No" }
+            ));
+        }
+        out.stdout.push_str(&format!(
+            "   Link-local IPv6 Address . . . . . : {}\r\n",
+            self.adapter.ipv6_link_local
+        ));
+        if !self.adapter.ipv4_released {
+            out.stdout.push_str(&format!(
+                "   IPv4 Address. . . . . . . . . . . : {}\r\n",
+                self.adapter.ipv4_address
+            ));
+            out.stdout.push_str(&format!(
+                "   Subnet Mask . . . . . . . . . . . : {}\r\n",
+                self.adapter.subnet_mask
+            ));
+            out.stdout.push_str(&format!(
+                "   Default Gateway . . . . . . . . . : {}\r\n",
+                self.adapter.default_gateway
+            ));
+        } else {
+            out.stdout
+                .push_str("   Default Gateway . . . . . . . . . : \r\n");
+        }
+        if show_all {
+            if !self.adapter.ipv4_released {
+                out.stdout.push_str(&format!(
+                    "   DHCP Server . . . . . . . . . . . : {}\r\n",
+                    self.adapter.dhcp_server
+                ));
+            }
+            for (idx, dns) in self.adapter.dns_servers.iter().enumerate() {
+                if idx == 0 {
+                    out.stdout
+                        .push_str(&format!("   DNS Servers . . . . . . . . . . . : {}\r\n", dns));
+                } else {
+                    out.stdout
+                        .push_str(&format!("                                       {}\r\n", dns));
+                }
+            }
+        }
+        self.last_ret_code = 0;
+    }
+
+    fn cmd_tasklist(&mut self, rest: &str, out: &mut CmdOutput) {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum OutputFmt {
+            Table,
+            List,
+            Csv,
+        }
+
+        let args = tokenize_args(rest);
+        let mut fmt = OutputFmt::Table;
+        let mut no_header = false;
+        let mut filter_image: Option<String> = None;
+        let mut filter_pid: Option<u32> = None;
+        let mut i = 0usize;
+
+        while i < args.len() {
+            let up = args[i].to_ascii_uppercase();
+            match up.as_str() {
+                "/?" => {
+                    out.stdout.push_str(
+                        "TASKLIST [/FO format] [/NH] [/FI filter]\r\n  /FO   TABLE | LIST | CSV\r\n",
+                    );
+                    self.last_ret_code = 0;
+                    return;
+                }
+                "/NH" => {
+                    no_header = true;
+                    i += 1;
+                }
+                "/FO" => {
+                    if i + 1 >= args.len() {
+                        out.stderr.push_str("ERROR: Invalid syntax. Value expected for '/FO'.\r\n");
+                        self.last_ret_code = 1;
+                        return;
+                    }
+                    match args[i + 1].to_ascii_uppercase().as_str() {
+                        "TABLE" => fmt = OutputFmt::Table,
+                        "LIST" => fmt = OutputFmt::List,
+                        "CSV" => fmt = OutputFmt::Csv,
+                        other => {
+                            out.stderr.push_str(&format!(
+                                "ERROR: Invalid argument/option - '{}'.\r\n",
+                                other
+                            ));
+                            self.last_ret_code = 1;
+                            return;
+                        }
+                    }
+                    i += 2;
+                }
+                "/FI" => {
+                    if i + 1 >= args.len() {
+                        out.stderr.push_str("ERROR: Invalid syntax. Value expected for '/FI'.\r\n");
+                        self.last_ret_code = 1;
+                        return;
+                    }
+                    let expr = args[i + 1].trim();
+                    let parts: Vec<&str> = expr.split_whitespace().collect();
+                    if parts.len() >= 3 && parts[1].eq_ignore_ascii_case("EQ") {
+                        let key = parts[0].to_ascii_uppercase();
+                        let val = parts[2..].join(" ");
+                        if key == "IMAGENAME" {
+                            filter_image = Some(val);
+                        } else if key == "PID" {
+                            filter_pid = val.parse::<u32>().ok();
+                        }
+                    }
+                    i += 2;
+                }
+                _ => {
+                    i += 1;
+                }
+            }
+        }
+
+        let matched: Vec<&ProcessEntry> = self
+            .processes
+            .iter()
+            .filter(|p| {
+                if let Some(ref img) = filter_image {
+                    if !wildcard_match(img, &p.image_name) {
+                        return false;
+                    }
+                }
+                if let Some(pid) = filter_pid {
+                    if p.pid != pid {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+
+        if matched.is_empty() {
+            out.stdout.push_str(
+                "INFO: No tasks are running which match the specified criteria.\r\n",
+            );
+            self.last_ret_code = 0;
+            return;
+        }
+
+        match fmt {
+            OutputFmt::Table => {
+                if !no_header {
+                    out.stdout.push_str("\r\nImage Name                     PID Session Name        Session#    Mem Usage\r\n");
+                    out.stdout.push_str("========================= ======== ================ =========== ============\r\n");
+                }
+                for p in matched {
+                    let mem = format!("{} K", format_thousands(p.mem_usage_kb));
+                    out.stdout.push_str(&format!(
+                        "{:<25} {:>8} {:<16} {:>11} {:>12}\r\n",
+                        p.image_name, p.pid, p.session_name, p.session_num, mem
+                    ));
+                }
+            }
+            OutputFmt::Csv => {
+                if !no_header {
+                    out.stdout.push_str(
+                        "\"Image Name\",\"PID\",\"Session Name\",\"Session#\",\"Mem Usage\"\r\n",
+                    );
+                }
+                for p in matched {
+                    let mem = format!("{} K", format_thousands(p.mem_usage_kb));
+                    out.stdout.push_str(&format!(
+                        "\"{}\",\"{}\",\"{}\",\"{}\",\"{}\"\r\n",
+                        p.image_name, p.pid, p.session_name, p.session_num, mem
+                    ));
+                }
+            }
+            OutputFmt::List => {
+                for p in matched {
+                    let mem = format!("{} K", format_thousands(p.mem_usage_kb));
+                    out.stdout.push_str(&format!(
+                        "\r\nImage Name:   {}\r\nPID:          {}\r\nSession Name: {}\r\nSession#:     {}\r\nMem Usage:    {}\r\n",
+                        p.image_name, p.pid, p.session_name, p.session_num, mem
+                    ));
+                }
+            }
+        }
+        self.last_ret_code = 0;
+    }
+
+    fn cmd_taskkill(&mut self, rest: &str, out: &mut CmdOutput) {
+        let args = tokenize_args(rest);
+        let mut target_pid: Option<u32> = None;
+        let mut target_im: Option<String> = None;
+        let mut i = 0usize;
+        while i < args.len() {
+            let up = args[i].to_ascii_uppercase();
+            if up == "/PID" && i + 1 < args.len() {
+                target_pid = args[i + 1].parse::<u32>().ok();
+                i += 2;
+            } else if up == "/IM" && i + 1 < args.len() {
+                target_im = Some(args[i + 1].clone());
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        if target_pid.is_none() && target_im.is_none() {
+            out.stderr.push_str("ERROR: Invalid syntax. Specify /PID or /IM.\r\n");
+            self.last_ret_code = 1;
+            return;
+        }
+        let mut killed = Vec::new();
+        let mut denied = false;
+        self.processes.retain(|p| {
+            let hit = target_pid.map(|pid| p.pid == pid).unwrap_or(false)
+                || target_im
+                    .as_ref()
+                    .map(|im| wildcard_match(im, &p.image_name))
+                    .unwrap_or(false);
+            if hit {
+                if p.pid <= 4 {
+                    denied = true;
+                    true
+                } else {
+                    killed.push((p.image_name.clone(), p.pid));
+                    false
+                }
+            } else {
+                true
+            }
+        });
+        if denied {
+            out.stderr.push_str("ERROR: Access is denied.\r\n");
+            self.last_ret_code = 1;
+            return;
+        }
+        if killed.is_empty() {
+            out.stderr
+                .push_str("ERROR: The process was not found.\r\n");
+            self.last_ret_code = 128;
+            return;
+        }
+        for (name, pid) in killed {
+            out.stdout.push_str(&format!(
+                "SUCCESS: Terminated process \"{}\" with PID {}.\r\n",
+                name, pid
+            ));
+        }
+        self.last_ret_code = 0;
+    }
+
+    fn cmd_doskey(&mut self, rest: &str, out: &mut CmdOutput) {
+        let up = rest.trim().to_ascii_uppercase();
+        if up == "/HISTORY" || up == "/H" {
+            for entry in &self.command_history {
+                out.stdout.push_str(entry);
+                out.stdout.push_str("\r\n");
+            }
+            self.last_ret_code = 0;
+        } else {
+            out.stdout
+                .push_str("DOSKEY [/HISTORY]\r\n");
+            self.last_ret_code = 0;
+        }
+    }
+
+    fn cmd_help(&mut self, out: &mut CmdOutput) {
+        out.stdout.push_str(
+            "For more information on a specific command, type HELP command-name\r\n\
+             ASSOC          Displays or modifies file extension associations.\r\n\
+             BREAK          Sets or clears extended CTRL+C checking.\r\n\
+             CD             Displays the name of or changes the current directory.\r\n\
+             CLS            Clears the screen.\r\n\
+             COLOR          Sets the default console foreground and background colors.\r\n\
+             COPY           Copies one or more files to another location.\r\n\
+             DATE           Displays or sets the date.\r\n\
+             DEL            Deletes one or more files.\r\n\
+             DIR            Displays a list of files and subdirectories in a directory.\r\n\
+             ECHO           Displays messages, or turns command echoing on or off.\r\n\
+             EXIT           Quits the CMD.EXE program (command interpreter).\r\n\
+             FIND           Searches for a text string in a file or files.\r\n\
+             IPCONFIG       Displays Windows IP network configuration.\r\n\
+             MKDIR          Creates a directory.\r\n\
+             MOVE           Moves one or more files from one directory to another.\r\n\
+             POPD           Restores the previous value of the current directory.\r\n\
+             PROMPT         Changes the Windows command prompt.\r\n\
+             PUSHD          Saves the current directory then changes it.\r\n\
+             REN            Renames a file or files.\r\n\
+             RMDIR          Removes a directory.\r\n\
+             SET            Displays, sets, or removes Windows environment variables.\r\n\
+             SORT           Sorts input.\r\n\
+             START          Starts a separate window to run a specified program or command.\r\n\
+             TASKKILL       Terminates tasks by process id (PID) or image name.\r\n\
+             TASKLIST       Displays all currently running tasks.\r\n\
+             TIME           Displays or sets the system time.\r\n\
+             TITLE          Sets the window title for a CMD.EXE session.\r\n\
+             TYPE           Displays the contents of a text file.\r\n\
+             VER            Displays the Windows version.\r\n\
+             VOL            Displays a disk volume label and serial number.\r\n",
+        );
+        self.last_ret_code = 0;
+    }
+
+    // -----------------------------------------------------------------------
+    // Interactive Console State, History, Tab Completion, Selection & Cursor
+    // -----------------------------------------------------------------------
+
+    /// Returns the scrollback lines currently in the console buffer.
+    pub fn console_lines(&self) -> &[String] {
+        &self.console_lines
+    }
+
+    /// Returns the current unsent command line text.
+    pub fn input_line(&self) -> &str {
+        &self.input_line
+    }
+
+    /// Returns the character cursor index inside `input_line()`.
+    pub fn input_cursor(&self) -> usize {
+        self.input_cursor
+    }
+
+    /// Returns `true` when typing inserts characters rather than overwriting.
+    pub fn insert_mode(&self) -> bool {
+        self.insert_mode
+    }
+
+    /// Returns `true` when the blinking cursor is currently visible.
+    pub fn cursor_visible(&self) -> bool {
+        self.cursor_visible
+    }
+
+    /// Returns the current upward scroll offset in lines (0 = pinned to bottom).
+    pub fn scroll_offset(&self) -> usize {
+        self.scroll_offset
+    }
+
+    /// Returns the active text selection, if any.
+    pub fn selection(&self) -> Option<TextSelection> {
+        self.selection
+    }
+
+    /// Returns the current console clipboard text.
+    pub fn clipboard(&self) -> &str {
+        &self.clipboard
+    }
+
+    /// Returns the command history in execution order (oldest first).
+    pub fn history(&self) -> &[String] {
+        &self.command_history
+    }
+
+    /// Returns the live process table used by `TASKLIST` / `START` / `TASKKILL`.
+    pub fn processes(&self) -> &[ProcessEntry] {
+        &self.processes
+    }
+
+    /// Returns the virtual network adapter state used by `IPCONFIG`.
+    pub fn adapter(&self) -> &NetworkAdapterState {
+        &self.adapter
+    }
+
+    /// Advances the console caret blink timer by `dt_ms` milliseconds.
+    /// Returns `true` if `cursor_visible` changed state.
+    pub fn tick_ms(&mut self, dt_ms: u32) -> bool {
+        self.cursor_blink_ms = self.cursor_blink_ms.saturating_add(dt_ms);
+        let mut toggled = false;
+        while self.cursor_blink_ms >= CURSOR_BLINK_INTERVAL_MS {
+            self.cursor_blink_ms -= CURSOR_BLINK_INTERVAL_MS;
+            self.cursor_visible = !self.cursor_visible;
+            toggled = true;
+        }
+        toggled
+    }
+
+    /// Forces the caret visible and resets its blink timer (called on user input).
+    pub fn reset_cursor_blink(&mut self) {
+        self.cursor_visible = true;
+        self.cursor_blink_ms = 0;
+    }
+
+    /// Pushes a command into the command history ring (deduplicating consecutive identical entries).
+    pub fn push_history(&mut self, cmd: &str) {
+        let trimmed = cmd.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.command_history.last().map(|s| s.as_str()) != Some(trimmed) {
+            self.command_history.push(trimmed.to_string());
+            if self.command_history.len() > 256 {
+                self.command_history.remove(0);
+            }
+        }
+        self.history_index = None;
+        self.history_draft.clear();
+    }
+
+    /// Navigates to the previous (older) command in history (`Up` arrow).
+    pub fn history_up(&mut self) -> bool {
+        if self.command_history.is_empty() {
+            return false;
+        }
+        let next_idx = match self.history_index {
+            None => {
+                self.history_draft = self.input_line.clone();
+                self.command_history.len() - 1
+            }
+            Some(0) => 0,
+            Some(idx) => idx - 1,
+        };
+        self.history_index = Some(next_idx);
+        self.input_line = self.command_history[next_idx].clone();
+        self.input_cursor = self.input_line.chars().count();
+        self.tab_state = None;
+        self.selection = None;
+        self.scroll_offset = 0;
+        self.reset_cursor_blink();
+        true
+    }
+
+    /// Navigates to the next (newer) command in history (`Down` arrow), restoring the draft at the end.
+    pub fn history_down(&mut self) -> bool {
+        let Some(idx) = self.history_index else {
+            return false;
+        };
+        if idx + 1 < self.command_history.len() {
+            let next_idx = idx + 1;
+            self.history_index = Some(next_idx);
+            self.input_line = self.command_history[next_idx].clone();
+        } else {
+            self.history_index = None;
+            self.input_line = std::mem::take(&mut self.history_draft);
+        }
+        self.input_cursor = self.input_line.chars().count();
+        self.tab_state = None;
+        self.selection = None;
+        self.scroll_offset = 0;
+        self.reset_cursor_blink();
+        true
+    }
+
+    /// Performs Windows `cmd.exe` tab completion at the current cursor position.
+    /// Pass `reverse = true` for `Shift+Tab` reverse cycling.
+    pub fn tab_complete(&mut self, reverse: bool) -> bool {
+        if let Some(ref mut ts) = self.tab_state {
+            if ts.candidates.is_empty() {
+                return false;
+            }
+            let n = ts.candidates.len();
+            ts.index = if reverse {
+                (ts.index + n - 1) % n
+            } else {
+                (ts.index + 1) % n
+            };
+            let chosen = &ts.candidates[ts.index];
+            self.input_line = format!(
+                "{}{}{}",
+                ts.prefix_before_token, chosen, ts.suffix_after_token
+            );
+            self.input_cursor =
+                ts.prefix_before_token.chars().count() + chosen.chars().count();
+            self.selection = None;
+            self.scroll_offset = 0;
+            self.reset_cursor_blink();
+            return true;
+        }
+
+        let cursor_byte = char_to_byte_idx(&self.input_line, self.input_cursor);
+        let before_cursor = self.input_line[..cursor_byte].to_string();
+        let after_cursor = self.input_line[cursor_byte..].to_string();
+
+        // Locate start of the active token respecting quotes.
+        let mut in_quotes = false;
+        let mut tok_start = 0usize;
+        for (idx, ch) in before_cursor.char_indices() {
+            if ch == '"' {
+                in_quotes = !in_quotes;
+            } else if ch.is_ascii_whitespace() && !in_quotes {
+                tok_start = idx + ch.len_utf8();
+            }
+        }
+
+        let prefix_before_token = before_cursor[..tok_start].to_string();
+        let raw_token = &before_cursor[tok_start..];
+        let had_quote = raw_token.starts_with('"');
+        let token = raw_token.trim_start_matches('"');
+        let is_first_token = prefix_before_token.trim().is_empty();
+
+        let (dir_display, dir_abs, name_prefix) =
+            if let Some(sep_pos) = token.rfind(['\\', '/']) {
+                let dir_part = &token[..sep_pos];
+                let resolve_dir = if dir_part.is_empty() {
+                    "\\"
+                } else if dir_part.len() == 2 && dir_part.as_bytes()[1] == b':' {
+                    // Drive root like `C:` -> `C:\`
+                    ""
+                } else {
+                    dir_part
+                };
+                let abs = if resolve_dir.is_empty() {
+                    format!("{}\\", dir_part)
+                } else {
+                    self.fs.resolve(&self.cwd, resolve_dir)
+                };
+                (
+                    format!("{}\\", dir_part),
+                    abs,
+                    &token[sep_pos + 1..],
+                )
+            } else {
+                (String::new(), self.cwd.clone(), token)
+            };
+
+        let prefix_low = name_prefix.to_ascii_lowercase();
+        let mut candidates: Vec<String> = Vec::new();
+
+        // Files and directories in the resolved target directory.
+        for entry in self.fs.list_direct_children(&dir_abs) {
+            let name = file_name(&entry.path);
+            if name.to_ascii_lowercase().starts_with(&prefix_low) {
+                let full = format!("{}{}", dir_display, name);
+                if had_quote || full.contains(' ') {
+                    candidates.push(format!("\"{}\"", full));
+                } else {
+                    candidates.push(full);
+                }
+            }
+        }
+
+        // Internal & built-in external command names when completing the first token.
+        if is_first_token && dir_display.is_empty() && !had_quote && !prefix_low.is_empty() {
+            for entry in &JUMP_TABLE[..=LAST_INTERNAL_CMD_INDEX] {
+                if (entry.flags & CMD_FLAG_EXTCMD) != 0 && !self.enable_extensions {
+                    continue;
+                }
+                if let Some(cmd_name) = entry.name {
+                    let lower = cmd_name.to_ascii_lowercase();
+                    if lower.starts_with(&prefix_low)
+                        && !candidates.iter().any(|c| c.eq_ignore_ascii_case(&lower))
+                    {
+                        candidates.push(lower);
+                    }
+                }
+            }
+            for ext in [
+                "doskey", "find", "help", "hostname", "ipconfig", "more", "sort", "taskkill",
+                "tasklist", "whoami",
+            ] {
+                if ext.starts_with(&prefix_low)
+                    && !candidates.iter().any(|c| c.eq_ignore_ascii_case(ext))
+                {
+                    candidates.push(ext.to_string());
+                }
+            }
+        }
+
+        candidates.sort_by(|a, b| {
+            a.trim_matches('"')
+                .to_ascii_lowercase()
+                .cmp(&b.trim_matches('"').to_ascii_lowercase())
+        });
+
+        if candidates.is_empty() {
+            return false;
+        }
+
+        let start_idx = if reverse { candidates.len() - 1 } else { 0 };
+        let chosen = candidates[start_idx].clone();
+        self.input_line = format!("{}{}{}", prefix_before_token, chosen, after_cursor);
+        self.input_cursor = prefix_before_token.chars().count() + chosen.chars().count();
+        self.tab_state = Some(TabCompletionState {
+            prefix_before_token,
+            suffix_after_token: after_cursor.to_string(),
+            candidates,
+            index: start_idx,
+        });
+        self.selection = None;
+        self.scroll_offset = 0;
+        self.reset_cursor_blink();
+        true
+    }
+
+    /// Submits the current `input_line`, executes it, records history, and appends output to `console_lines`.
+    pub fn submit_input(&mut self) -> CmdOutput {
+        let cmd = std::mem::take(&mut self.input_line);
+        self.input_cursor = 0;
+        self.tab_state = None;
+        self.selection = None;
+        self.scroll_offset = 0;
+        self.reset_cursor_blink();
+
+        let prompt = self.render_prompt();
+        self.console_lines.push(format!("{}{}", prompt, cmd));
+        self.push_history(&cmd);
+
+        let res = self.execute_line(&cmd);
+        let stdout_body = if let Some(pos) = res.stdout.rfind("\x1b[2J\x1b[H") {
+            self.console_lines.clear();
+            self.scroll_offset = 0;
+            self.selection = None;
+            &res.stdout[pos + "\x1b[2J\x1b[H".len()..]
+        } else {
+            res.stdout.as_str()
+        };
+
+        for line in stdout_body.lines() {
+            self.console_lines
+                .push(line.trim_end_matches('\r').to_string());
+        }
+        for line in res.stderr.lines() {
+            self.console_lines
+                .push(line.trim_end_matches('\r').to_string());
+        }
+        const MAX_SCROLLBACK: usize = 2000;
+        if self.console_lines.len() > MAX_SCROLLBACK {
+            let drain = self.console_lines.len() - MAX_SCROLLBACK;
+            self.console_lines.drain(0..drain);
+        }
+        res
+    }
+
+    /// Handles an interactive console key event. Returns `true` if state changed and requires repaint.
+    pub fn handle_key(&mut self, key: ConsoleKey) -> bool {
+        match key {
+            ConsoleKey::Enter => {
+                self.submit_input();
+                true
+            }
+            ConsoleKey::Tab => self.tab_complete(false),
+            ConsoleKey::ShiftTab => self.tab_complete(true),
+            ConsoleKey::Up => self.history_up(),
+            ConsoleKey::Down => self.history_down(),
+            ConsoleKey::Escape => {
+                let had_text = !self.input_line.is_empty() || self.selection.is_some();
+                self.input_line.clear();
+                self.input_cursor = 0;
+                self.history_index = None;
+                self.history_draft.clear();
+                self.tab_state = None;
+                self.selection = None;
+                self.reset_cursor_blink();
+                had_text
+            }
+            ConsoleKey::Insert => {
+                self.insert_mode = !self.insert_mode;
+                self.reset_cursor_blink();
+                true
+            }
+            ConsoleKey::Backspace => {
+                self.tab_state = None;
+                self.selection = None;
+                if self.input_cursor == 0 {
+                    return false;
+                }
+                let end_b = char_to_byte_idx(&self.input_line, self.input_cursor);
+                let start_b = char_to_byte_idx(&self.input_line, self.input_cursor - 1);
+                self.input_line.replace_range(start_b..end_b, "");
+                self.input_cursor -= 1;
+                self.scroll_offset = 0;
+                self.reset_cursor_blink();
+                true
+            }
+            ConsoleKey::Delete => {
+                self.tab_state = None;
+                self.selection = None;
+                let total_chars = self.input_line.chars().count();
+                if self.input_cursor >= total_chars {
+                    return false;
+                }
+                let start_b = char_to_byte_idx(&self.input_line, self.input_cursor);
+                let end_b = char_to_byte_idx(&self.input_line, self.input_cursor + 1);
+                self.input_line.replace_range(start_b..end_b, "");
+                self.scroll_offset = 0;
+                self.reset_cursor_blink();
+                true
+            }
+            ConsoleKey::Left => {
+                self.tab_state = None;
+                self.selection = None;
+                if self.input_cursor > 0 {
+                    self.input_cursor -= 1;
+                    self.reset_cursor_blink();
+                    true
+                } else {
+                    false
+                }
+            }
+            ConsoleKey::Right => {
+                self.tab_state = None;
+                self.selection = None;
+                let total = self.input_line.chars().count();
+                if self.input_cursor < total {
+                    self.input_cursor += 1;
+                    self.reset_cursor_blink();
+                    true
+                } else {
+                    false
+                }
+            }
+            ConsoleKey::CtrlLeft => {
+                self.tab_state = None;
+                self.selection = None;
+                if self.input_cursor == 0 {
+                    return false;
+                }
+                let chars: Vec<char> = self.input_line.chars().collect();
+                let mut pos = self.input_cursor;
+                while pos > 0 && chars[pos - 1].is_ascii_whitespace() {
+                    pos -= 1;
+                }
+                while pos > 0 && !chars[pos - 1].is_ascii_whitespace() {
+                    pos -= 1;
+                }
+                self.input_cursor = pos;
+                self.reset_cursor_blink();
+                true
+            }
+            ConsoleKey::CtrlRight => {
+                self.tab_state = None;
+                self.selection = None;
+                let chars: Vec<char> = self.input_line.chars().collect();
+                let total = chars.len();
+                if self.input_cursor >= total {
+                    return false;
+                }
+                let mut pos = self.input_cursor;
+                while pos < total && !chars[pos].is_ascii_whitespace() {
+                    pos += 1;
+                }
+                while pos < total && chars[pos].is_ascii_whitespace() {
+                    pos += 1;
+                }
+                self.input_cursor = pos;
+                self.reset_cursor_blink();
+                true
+            }
+            ConsoleKey::Home => {
+                self.tab_state = None;
+                self.selection = None;
+                if self.input_cursor != 0 {
+                    self.input_cursor = 0;
+                    self.reset_cursor_blink();
+                    true
+                } else {
+                    false
+                }
+            }
+            ConsoleKey::End => {
+                self.tab_state = None;
+                self.selection = None;
+                let total = self.input_line.chars().count();
+                if self.input_cursor != total {
+                    self.input_cursor = total;
+                    self.reset_cursor_blink();
+                    true
+                } else {
+                    false
+                }
+            }
+            ConsoleKey::ShiftLeft => self.extend_input_selection(-1),
+            ConsoleKey::ShiftRight => self.extend_input_selection(1),
+            ConsoleKey::ShiftHome => {
+                let delta = -(self.input_cursor as isize);
+                self.extend_input_selection(delta)
+            }
+            ConsoleKey::ShiftEnd => {
+                let total = self.input_line.chars().count();
+                let delta = total.saturating_sub(self.input_cursor) as isize;
+                self.extend_input_selection(delta)
+            }
+            ConsoleKey::CtrlC => {
+                if self.copy_selection().is_some() {
+                    return true;
+                }
+                let prompt = self.render_prompt();
+                let cancelled = std::mem::take(&mut self.input_line);
+                self.console_lines.push(format!("{}{}^C", prompt, cancelled));
+                self.input_cursor = 0;
+                self.tab_state = None;
+                self.history_index = None;
+                self.scroll_offset = 0;
+                self.reset_cursor_blink();
+                true
+            }
+            ConsoleKey::CtrlV => {
+                let clip = self.clipboard.clone();
+                self.paste(&clip)
+            }
+            ConsoleKey::CtrlA => {
+                self.select_all();
+                true
+            }
+            ConsoleKey::CtrlL => {
+                self.console_lines.clear();
+                self.scroll_offset = 0;
+                self.selection = None;
+                self.reset_cursor_blink();
+                true
+            }
+            ConsoleKey::PageUp => self.scroll_lines(10),
+            ConsoleKey::PageDown => self.scroll_lines(-10),
+            ConsoleKey::Char(ch) => {
+                if ch.is_control() {
+                    return false;
+                }
+                self.tab_state = None;
+                self.selection = None;
+                let total = self.input_line.chars().count();
+                if !self.insert_mode && self.input_cursor < total {
+                    let start_b = char_to_byte_idx(&self.input_line, self.input_cursor);
+                    let end_b = char_to_byte_idx(&self.input_line, self.input_cursor + 1);
+                    let mut s = [0u8; 4];
+                    self.input_line
+                        .replace_range(start_b..end_b, ch.encode_utf8(&mut s));
+                } else {
+                    let byte_idx = char_to_byte_idx(&self.input_line, self.input_cursor);
+                    self.input_line.insert(byte_idx, ch);
+                }
+                self.input_cursor += 1;
+                self.scroll_offset = 0;
+                self.reset_cursor_blink();
+                true
+            }
+        }
+    }
+
+    /// Win32 Virtual-Key adapter forwarding `VK_*` codes to `handle_key`.
+    pub fn handle_vk(&mut self, vk: u16, ch: Option<char>, shift: bool, ctrl: bool) -> bool {
+        let key = match vk {
+            0x0D => ConsoleKey::Enter,
+            0x08 => ConsoleKey::Backspace,
+            0x2E => ConsoleKey::Delete,
+            0x09 => {
+                if shift {
+                    ConsoleKey::ShiftTab
+                } else {
+                    ConsoleKey::Tab
+                }
+            }
+            0x1B => ConsoleKey::Escape,
+            0x2D => ConsoleKey::Insert,
+            0x21 => ConsoleKey::PageUp,
+            0x22 => ConsoleKey::PageDown,
+            0x26 => ConsoleKey::Up,
+            0x28 => ConsoleKey::Down,
+            0x25 => {
+                if ctrl {
+                    ConsoleKey::CtrlLeft
+                } else if shift {
+                    ConsoleKey::ShiftLeft
+                } else {
+                    ConsoleKey::Left
+                }
+            }
+            0x27 => {
+                if ctrl {
+                    ConsoleKey::CtrlRight
+                } else if shift {
+                    ConsoleKey::ShiftRight
+                } else {
+                    ConsoleKey::Right
+                }
+            }
+            0x24 => {
+                if shift {
+                    ConsoleKey::ShiftHome
+                } else {
+                    ConsoleKey::Home
+                }
+            }
+            0x23 => {
+                if shift {
+                    ConsoleKey::ShiftEnd
+                } else {
+                    ConsoleKey::End
+                }
+            }
+            0x43 if ctrl => ConsoleKey::CtrlC,
+            0x56 if ctrl => ConsoleKey::CtrlV,
+            0x41 if ctrl => ConsoleKey::CtrlA,
+            0x4C if ctrl => ConsoleKey::CtrlL,
+            _ => match ch {
+                Some(c) if !c.is_control() => ConsoleKey::Char(c),
+                _ => return false,
+            },
+        };
+        self.handle_key(key)
+    }
+
+    fn extend_input_selection(&mut self, delta: isize) -> bool {
+        self.tab_state = None;
+        let prompt_len = self.render_prompt().chars().count();
+        let row = self.console_lines.len();
+        let total = self.input_line.chars().count();
+        let old_cursor = self.input_cursor;
+        let new_cursor = (old_cursor as isize + delta).clamp(0, total as isize) as usize;
+        if new_cursor == old_cursor {
+            return false;
+        }
+        let anchor = match self.selection {
+            Some(sel) if sel.anchor.row == row => sel.anchor,
+            _ => ConsoleCellPos {
+                row,
+                col: prompt_len + old_cursor,
+            },
+        };
+        let focus = ConsoleCellPos {
+            row,
+            col: prompt_len + new_cursor,
+        };
+        self.input_cursor = new_cursor;
+        if anchor == focus {
+            self.selection = None;
+        } else {
+            self.selection = Some(TextSelection {
+                anchor,
+                focus,
+                dragging: false,
+            });
+        }
+        self.reset_cursor_blink();
+        true
+    }
+
+    /// Total number of display rows (scrollback lines plus the active prompt/input row).
+    pub fn display_row_count(&self) -> usize {
+        self.console_lines.len() + 1
+    }
+
+    /// Returns the text of display row `row` (0-based across scrollback + active input line).
+    pub fn display_row_text(&self, row: usize) -> Option<String> {
+        if row < self.console_lines.len() {
+            Some(self.console_lines[row].clone())
+        } else if row == self.console_lines.len() {
+            Some(format!("{}{}", self.render_prompt(), self.input_line))
+        } else {
+            None
+        }
+    }
+
+    fn clamp_cell(&self, row: usize, col: usize) -> ConsoleCellPos {
+        let max_row = self.console_lines.len();
+        let clamped_row = row.min(max_row);
+        let line_len = self
+            .display_row_text(clamped_row)
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        ConsoleCellPos {
+            row: clamped_row,
+            col: col.min(line_len),
+        }
+    }
+
+    /// Starts a new text selection at buffer cell `(row, col)`.
+    pub fn begin_selection(&mut self, row: usize, col: usize) {
+        let pos = self.clamp_cell(row, col);
+        self.selection = Some(TextSelection {
+            anchor: pos,
+            focus: pos,
+            dragging: true,
+        });
+    }
+
+    /// Extends the active text selection focus to buffer cell `(row, col)`.
+    pub fn update_selection(&mut self, row: usize, col: usize) {
+        let pos = self.clamp_cell(row, col);
+        if let Some(ref mut sel) = self.selection {
+            sel.focus = pos;
+        } else {
+            self.selection = Some(TextSelection {
+                anchor: pos,
+                focus: pos,
+                dragging: true,
+            });
+        }
+    }
+
+    /// Finishes an active drag selection (clearing it if zero characters are selected).
+    pub fn end_selection(&mut self) {
+        if let Some(ref mut sel) = self.selection {
+            sel.dragging = false;
+            if sel.is_empty() {
+                self.selection = None;
+            }
+        }
+    }
+
+    /// Clears any active text selection.
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+    }
+
+    /// Selects the entire console buffer from `(0, 0)` through the end of the active input line.
+    pub fn select_all(&mut self) {
+        let last_row = self.console_lines.len();
+        let last_col = self
+            .display_row_text(last_row)
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        if last_row == 0 && last_col == 0 {
+            self.selection = None;
+            return;
+        }
+        self.selection = Some(TextSelection {
+            anchor: ConsoleCellPos { row: 0, col: 0 },
+            focus: ConsoleCellPos {
+                row: last_row,
+                col: last_col,
+            },
+            dragging: false,
+        });
+    }
+
+    /// Extracts the currently selected text across one or more console lines.
+    pub fn selected_text(&self) -> Option<String> {
+        let sel = self.selection?;
+        if sel.is_empty() {
+            return None;
+        }
+        let (start, end) = sel.ordered();
+        let mut parts = Vec::new();
+        for r in start.row..=end.row {
+            let line = self.display_row_text(r).unwrap_or_default();
+            let chars: Vec<char> = line.chars().collect();
+            let c0 = if r == start.row {
+                start.col.min(chars.len())
+            } else {
+                0
+            };
+            let c1 = if r == end.row {
+                end.col.min(chars.len())
+            } else {
+                chars.len()
+            };
+            if c0 <= c1 {
+                parts.push(chars[c0..c1].iter().collect::<String>());
+            }
+        }
+        Some(parts.join("\r\n"))
+    }
+
+    /// Copies the active selection into the console clipboard, clears the selection, and returns it.
+    pub fn copy_selection(&mut self) -> Option<String> {
+        let text = self.selected_text()?;
+        self.clipboard = text.clone();
+        self.selection = None;
+        Some(text)
+    }
+
+    /// Pastes text into the current input line at `input_cursor` (stripping control chars).
+    pub fn paste(&mut self, text: &str) -> bool {
+        let clean: String = text
+            .chars()
+            .take_while(|&c| c != '\r' && c != '\n')
+            .filter(|c| !c.is_control())
+            .collect();
+        if clean.is_empty() {
+            return false;
+        }
+        self.tab_state = None;
+        self.selection = None;
+        let byte_idx = char_to_byte_idx(&self.input_line, self.input_cursor);
+        self.input_line.insert_str(byte_idx, &clean);
+        self.input_cursor += clean.chars().count();
+        self.scroll_offset = 0;
+        self.reset_cursor_blink();
+        true
+    }
+
+    /// Scrolls the console viewport up (`delta > 0`) or down (`delta < 0`) by `delta` lines.
+    pub fn scroll_lines(&mut self, delta: i32) -> bool {
+        let max_scroll = self.console_lines.len();
+        let next = if delta >= 0 {
+            self.scroll_offset
+                .saturating_add(delta as usize)
+                .min(max_scroll)
+        } else {
+            self.scroll_offset.saturating_sub((-delta) as usize)
+        };
+        let changed = next != self.scroll_offset;
+        self.scroll_offset = next;
+        changed
+    }
+
+    /// Maps a viewport pixel `(x, y)` to a console buffer `(row, col)` cell.
+    pub fn pixel_to_cell(&self, x: i32, y: i32, width: u32, height: u32) -> ConsoleCellPos {
+        let _ = width;
+        let vis_rows = visible_console_rows(height);
+        let total_rows = self.display_row_count();
+        let max_first = total_rows.saturating_sub(vis_rows);
+        let first_row = max_first.saturating_sub(self.scroll_offset.min(max_first));
+        let rel_row = ((y - CONSOLE_PAD_Y).max(0) / CONSOLE_CELL_H) as usize;
+        let rel_col = ((x - CONSOLE_PAD_X).max(0) / CONSOLE_CELL_W) as usize;
+        self.clamp_cell(first_row + rel_row, rel_col)
+    }
+
+    /// Begins mouse drag text selection at viewport pixel `(x, y)`.
+    pub fn mouse_down(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        let pos = self.pixel_to_cell(x, y, width, height);
+        self.begin_selection(pos.row, pos.col);
+        true
+    }
+
+    /// Extends mouse drag text selection while dragging.
+    pub fn mouse_move(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        let Some(sel) = self.selection else {
+            return false;
+        };
+        if !sel.dragging {
+            return false;
+        }
+        let pos = self.pixel_to_cell(x, y, width, height);
+        self.update_selection(pos.row, pos.col);
+        true
+    }
+
+    /// Finishes mouse drag text selection.
+    pub fn mouse_up(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        let Some(sel) = self.selection else {
+            return false;
+        };
+        if !sel.dragging {
+            return false;
+        }
+        let pos = self.pixel_to_cell(x, y, width, height);
+        self.update_selection(pos.row, pos.col);
+        self.end_selection();
+        true
+    }
+
+    // -----------------------------------------------------------------------
+    // Crisp RGBA32 Software Console Renderer (Windows 11 Campbell Palette)
+    // -----------------------------------------------------------------------
+
+    /// Renders the interactive Windows 11 Command Prompt console into a fresh RGBA32 buffer.
+    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let w = width as usize;
+        let h = height as usize;
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; w * h * 4];
+        self.render_rgba32_into(&mut buf, width, height);
+        buf
+    }
+
+    /// Renders the interactive Windows 11 Command Prompt console into an existing RGBA32 buffer.
+    pub fn render_rgba32_into(&self, buf: &mut [u8], width: u32, height: u32) {
+        let w = width as usize;
+        let h = height as usize;
+        if w == 0 || h == 0 || buf.len() < w * h * 4 {
+            return;
+        }
+
+        let bg = campbell_rgba((self.color >> 4) & 0x0F);
+        let fg = campbell_rgba(self.color & 0x0F);
+        let prompt_fg = if (self.color & 0x0F) == 0x07 {
+            [0xF2, 0xF2, 0xF2, 0xFF]
+        } else {
+            fg
+        };
+        let sel_bg = [0x26, 0x4F, 0x78, 0xFF];
+        let sel_fg = [0xFF, 0xFF, 0xFF, 0xFF];
+
+        // 1. Fill console background.
+        fill_rect_rgba32(buf, w, h, 0, 0, w as i32, h as i32, bg);
+
+        let vis_rows = visible_console_rows(height);
+        let total_rows = self.display_row_count();
+        let max_first = total_rows.saturating_sub(vis_rows);
+        let first_row = max_first.saturating_sub(self.scroll_offset.min(max_first));
+        let has_scrollbar = total_rows > vis_rows;
+        let text_max_x = if has_scrollbar {
+            (w as i32 - CONSOLE_SCROLLBAR_W - 6).max(CONSOLE_PAD_X)
+        } else {
+            (w as i32 - CONSOLE_PAD_X).max(CONSOLE_PAD_X)
+        };
+
+        let style = TextStyle::mono(13.0);
+        let active_row = self.console_lines.len();
+        let prompt_str = self.render_prompt();
+        let prompt_chars = prompt_str.chars().count();
+
+        // 2. Render visible console lines, selection highlights, and blinking caret.
+        for vis_i in 0..vis_rows {
+            let row = first_row + vis_i;
+            let Some(line) = self.display_row_text(row) else {
+                break;
+            };
+            let y = CONSOLE_PAD_Y + (vis_i as i32) * CONSOLE_CELL_H;
+            if y + CONSOLE_CELL_H > h as i32 {
+                break;
+            }
+
+            let line_chars: Vec<char> = line.chars().collect();
+            let sel_range = self.selection.and_then(|sel| {
+                if sel.is_empty() {
+                    return None;
+                }
+                let (s, e) = sel.ordered();
+                if row < s.row || row > e.row {
+                    return None;
+                }
+                let c0 = if row == s.row {
+                    s.col.min(line_chars.len())
+                } else {
+                    0
+                };
+                let c1 = if row == e.row {
+                    e.col.min(line_chars.len())
+                } else {
+                    line_chars.len()
+                };
+                if c0 < c1 { Some((c0, c1)) } else { None }
+            });
+
+            if let Some((c0, c1)) = sel_range {
+                let sx0 = CONSOLE_PAD_X + (c0 as i32) * CONSOLE_CELL_W;
+                let sx1 = (CONSOLE_PAD_X + (c1 as i32) * CONSOLE_CELL_W).min(text_max_x);
+                if sx1 > sx0 {
+                    fill_rect_rgba32(buf, w, h, sx0, y, sx1 - sx0, CONSOLE_CELL_H, sel_bg);
+                }
+            }
+
+            let row_fg = if row == active_row { prompt_fg } else { fg };
+            if let Some((c0, c1)) = sel_range {
+                let pre: String = line_chars[..c0].iter().collect();
+                let mid: String = line_chars[c0..c1].iter().collect();
+                let post: String = line_chars[c1..].iter().collect();
+                if !pre.is_empty() {
+                    draw_text_rgba32(buf, w, CONSOLE_PAD_X, y + 2, &pre, row_fg, style, text_max_x);
+                }
+                if !mid.is_empty() {
+                    let mx = CONSOLE_PAD_X + (c0 as i32) * CONSOLE_CELL_W;
+                    draw_text_rgba32(buf, w, mx, y + 2, &mid, sel_fg, style, text_max_x);
+                }
+                if !post.is_empty() {
+                    let px = CONSOLE_PAD_X + (c1 as i32) * CONSOLE_CELL_W;
+                    draw_text_rgba32(buf, w, px, y + 2, &post, row_fg, style, text_max_x);
+                }
+            } else if !line.is_empty() {
+                draw_text_rgba32(buf, w, CONSOLE_PAD_X, y + 2, &line, row_fg, style, text_max_x);
+            }
+
+            // 3. Draw blinking cursor on the active input row.
+            if row == active_row && self.cursor_visible {
+                let cx = CONSOLE_PAD_X + ((prompt_chars + self.input_cursor) as i32) * CONSOLE_CELL_W;
+                if cx + 2 <= text_max_x {
+                    let cw = CONSOLE_CELL_W.min(text_max_x - cx).max(2);
+                    if self.insert_mode {
+                        // Crisp Windows 11 underline/bar caret.
+                        fill_rect_rgba32(buf, w, h, cx, y + CONSOLE_CELL_H - 3, cw, 2, prompt_fg);
+                    } else {
+                        // Overwrite block caret.
+                        fill_rect_rgba32(buf, w, h, cx, y + 1, cw, CONSOLE_CELL_H - 2, prompt_fg);
+                    }
+                }
+            }
+        }
+
+        // 4. Draw subtle dark-mode Windows 11 scrollbar when scrollback exceeds viewport.
+        if has_scrollbar && w as i32 > CONSOLE_SCROLLBAR_W + 4 {
+            let track_x = w as i32 - CONSOLE_SCROLLBAR_W - 2;
+            let track_y = 4;
+            let track_h = (h as i32 - 8).max(16);
+            fill_rect_rgba32(
+                buf,
+                w,
+                h,
+                track_x,
+                track_y,
+                CONSOLE_SCROLLBAR_W,
+                track_h,
+                [0x1E, 0x1E, 0x1E, 0xFF],
+            );
+            let thumb_h = ((vis_rows as i64 * track_h as i64) / (total_rows as i64))
+                .clamp(20, track_h as i64) as i32;
+            let travel = (track_h - thumb_h).max(0);
+            let thumb_y = if max_first == 0 {
+                track_y + travel
+            } else {
+                track_y + ((first_row as i64 * travel as i64) / (max_first as i64)) as i32
+            };
+            fill_rect_rgba32(
+                buf,
+                w,
+                h,
+                track_x + 2,
+                thumb_y,
+                CONSOLE_SCROLLBAR_W - 4,
+                thumb_h,
+                [0x66, 0x66, 0x66, 0xFF],
+            );
+        }
+    }
+}
+
+const CONSOLE_PAD_X: i32 = 10;
+const CONSOLE_PAD_Y: i32 = 8;
+const CONSOLE_CELL_W: i32 = 8;
+const CONSOLE_CELL_H: i32 = 16;
+const CONSOLE_SCROLLBAR_W: i32 = 10;
+
+fn visible_console_rows(height: u32) -> usize {
+    let usable = (height as i32 - CONSOLE_PAD_Y * 2).max(CONSOLE_CELL_H);
+    (usable / CONSOLE_CELL_H).max(1) as usize
+}
+
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(b, _)| b)
+        .unwrap_or(s.len())
+}
+
+fn format_thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    let len = digits.len();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn default_win11_processes() -> Vec<ProcessEntry> {
+    vec![
+        ProcessEntry {
+            image_name: "System Idle Process".to_string(),
+            pid: 0,
+            session_name: "Services".to_string(),
+            session_num: 0,
+            mem_usage_kb: 8,
+        },
+        ProcessEntry {
+            image_name: "System".to_string(),
+            pid: 4,
+            session_name: "Services".to_string(),
+            session_num: 0,
+            mem_usage_kb: 144,
+        },
+        ProcessEntry {
+            image_name: "Registry".to_string(),
+            pid: 108,
+            session_name: "Services".to_string(),
+            session_num: 0,
+            mem_usage_kb: 42_120,
+        },
+        ProcessEntry {
+            image_name: "smss.exe".to_string(),
+            pid: 384,
+            session_name: "Services".to_string(),
+            session_num: 0,
+            mem_usage_kb: 1_120,
+        },
+        ProcessEntry {
+            image_name: "csrss.exe".to_string(),
+            pid: 512,
+            session_name: "Services".to_string(),
+            session_num: 0,
+            mem_usage_kb: 5_480,
+        },
+        ProcessEntry {
+            image_name: "wininit.exe".to_string(),
+            pid: 604,
+            session_name: "Services".to_string(),
+            session_num: 0,
+            mem_usage_kb: 6_240,
+        },
+        ProcessEntry {
+            image_name: "services.exe".to_string(),
+            pid: 716,
+            session_name: "Services".to_string(),
+            session_num: 0,
+            mem_usage_kb: 10_840,
+        },
+        ProcessEntry {
+            image_name: "lsass.exe".to_string(),
+            pid: 740,
+            session_name: "Services".to_string(),
+            session_num: 0,
+            mem_usage_kb: 18_432,
+        },
+        ProcessEntry {
+            image_name: "svchost.exe".to_string(),
+            pid: 928,
+            session_name: "Services".to_string(),
+            session_num: 0,
+            mem_usage_kb: 24_960,
+        },
+        ProcessEntry {
+            image_name: "dwm.exe".to_string(),
+            pid: 1244,
+            session_name: "Console".to_string(),
+            session_num: 1,
+            mem_usage_kb: 68_400,
+        },
+        ProcessEntry {
+            image_name: "explorer.exe".to_string(),
+            pid: 2480,
+            session_name: "Console".to_string(),
+            session_num: 1,
+            mem_usage_kb: 94_208,
+        },
+        ProcessEntry {
+            image_name: "conhost.exe".to_string(),
+            pid: 3820,
+            session_name: "Console".to_string(),
+            session_num: 1,
+            mem_usage_kb: 12_288,
+        },
+        ProcessEntry {
+            image_name: "cmd.exe".to_string(),
+            pid: 3844,
+            session_name: "Console".to_string(),
+            session_num: 1,
+            mem_usage_kb: 5_120,
+        },
+    ]
+}
+
+fn campbell_rgba(nibble: u8) -> [u8; 4] {
+    match nibble & 0x0F {
+        0x0 => [0x0C, 0x0C, 0x0C, 0xFF],
+        0x1 => [0x00, 0x37, 0xDA, 0xFF],
+        0x2 => [0x13, 0xA1, 0x0E, 0xFF],
+        0x3 => [0x3A, 0x96, 0xDD, 0xFF],
+        0x4 => [0xC5, 0x0F, 0x1F, 0xFF],
+        0x5 => [0x88, 0x17, 0x98, 0xFF],
+        0x6 => [0xC1, 0x9C, 0x00, 0xFF],
+        0x7 => [0xCC, 0xCC, 0xCC, 0xFF],
+        0x8 => [0x76, 0x76, 0x76, 0xFF],
+        0x9 => [0x3B, 0x78, 0xFF, 0xFF],
+        0xA => [0x16, 0xC6, 0x0C, 0xFF],
+        0xB => [0x61, 0xD6, 0xD6, 0xFF],
+        0xC => [0xE7, 0x48, 0x56, 0xFF],
+        0xD => [0xB4, 0x00, 0x9E, 0xFF],
+        0xE => [0xF9, 0xF1, 0xA5, 0xFF],
+        _ => [0xF2, 0xF2, 0xF2, 0xFF],
+    }
+}
+
+fn fill_rect_rgba32(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    rgba: [u8; 4],
+) {
+    if rw <= 0 || rh <= 0 {
+        return;
+    }
+    let x0 = x.max(0) as usize;
+    let y0 = y.max(0) as usize;
+    let x1 = (x + rw).clamp(0, stride_px as i32) as usize;
+    let y1 = (y + rh).clamp(0, height_px as i32) as usize;
+    for py in y0..y1 {
+        let row_base = py * stride_px * 4;
+        for px in x0..x1 {
+            let off = row_base + px * 4;
+            buf[off..off + 4].copy_from_slice(&rgba);
+        }
+    }
 }
 
 fn slice_var(base: &str, spec: &str) -> String {
@@ -3913,5 +5747,298 @@ exit /b 7
 
         let bad_cd = cmd.execute_line("cd C:\\NoSuchDirWin11");
         assert_eq!(bad_cd.exit_code, 1);
+    }
+
+    #[test]
+    fn ipconfig_default_all_release_renew_and_flushdns() {
+        let mut cmd = CmdWin11::new();
+        let basic = cmd.execute_line("ipconfig");
+        assert_eq!(basic.exit_code, 0);
+        assert!(basic.stdout.contains("Windows IP Configuration"));
+        assert!(basic.stdout.contains("192.168.1.100"));
+        assert!(basic.stdout.contains("255.255.255.0"));
+        assert!(basic.stdout.contains("192.168.1.1"));
+
+        let all = cmd.execute_line("ipconfig /all");
+        assert_eq!(all.exit_code, 0);
+        assert!(all.stdout.contains("Physical Address"));
+        assert!(all.stdout.contains("00-15-5D-01-23-45"));
+        assert!(all.stdout.contains("DNS Servers"));
+        assert!(all.stdout.contains("8.8.8.8"));
+
+        let rel = cmd.execute_line("ipconfig /release");
+        assert_eq!(rel.exit_code, 0);
+        assert!(cmd.adapter().ipv4_released);
+        assert!(!rel.stdout.contains("192.168.1.100"));
+
+        let ren = cmd.execute_line("ipconfig /renew");
+        assert_eq!(ren.exit_code, 0);
+        assert!(!cmd.adapter().ipv4_released);
+        assert!(ren.stdout.contains("192.168.1.100"));
+
+        let flush = cmd.execute_line("ipconfig /flushdns");
+        assert_eq!(flush.exit_code, 0);
+        assert!(flush.stdout.contains("Successfully flushed the DNS Resolver Cache."));
+        assert_eq!(cmd.adapter().dns_cache_flushes, 1);
+    }
+
+    #[test]
+    fn tasklist_formats_filters_start_and_taskkill() {
+        let mut cmd = CmdWin11::new();
+        let tbl = cmd.execute_line("tasklist");
+        assert_eq!(tbl.exit_code, 0);
+        assert!(tbl.stdout.contains("Image Name"));
+        assert!(tbl.stdout.contains("explorer.exe"));
+        assert!(tbl.stdout.contains("cmd.exe"));
+
+        let csv = cmd.execute_line("tasklist /fo csv /nh /fi \"IMAGENAME eq cmd.exe\"");
+        assert_eq!(csv.exit_code, 0);
+        assert!(!csv.stdout.contains("\"Image Name\""));
+        assert!(csv.stdout.contains("\"cmd.exe\""));
+
+        let list = cmd.execute_line("tasklist /fo list /fi \"PID eq 4\"");
+        assert_eq!(list.exit_code, 0);
+        assert!(list.stdout.contains("Image Name:   System"));
+        assert!(list.stdout.contains("PID:          4"));
+
+        // START replaces stub: spawns a real tracked process and updates title.
+        let before = cmd.processes().len();
+        let st = cmd.execute_line("start \"Editor\" notepad");
+        assert_eq!(st.exit_code, 0);
+        assert_eq!(cmd.title, "Editor");
+        assert_eq!(cmd.processes().len(), before + 1);
+        let after_start = cmd.execute_line("tasklist /fi \"IMAGENAME eq notepad.exe\"");
+        assert!(after_start.stdout.contains("notepad.exe"));
+
+        // TASKKILL terminates user process and rejects protected System PID 4.
+        let deny = cmd.execute_line("taskkill /pid 4");
+        assert_eq!(deny.exit_code, 1);
+        assert!(deny.stderr.contains("Access is denied"));
+
+        let kill = cmd.execute_line("taskkill /im notepad.exe");
+        assert_eq!(kill.exit_code, 0);
+        assert!(kill.stdout.contains("SUCCESS: Terminated process \"notepad.exe\""));
+        assert_eq!(cmd.processes().len(), before);
+    }
+
+    #[test]
+    fn command_history_up_down_draft_and_doskey() {
+        let mut cmd = CmdWin11::new();
+        for ch in "ver".chars() {
+            assert!(cmd.handle_key(ConsoleKey::Char(ch)));
+        }
+        assert!(cmd.handle_key(ConsoleKey::Enter));
+
+        for ch in "dir".chars() {
+            assert!(cmd.handle_key(ConsoleKey::Char(ch)));
+        }
+        assert!(cmd.handle_key(ConsoleKey::Enter));
+
+        // Start typing a draft, then browse up through history and back down to restore draft.
+        for ch in "ec".chars() {
+            cmd.handle_key(ConsoleKey::Char(ch));
+        }
+        assert_eq!(cmd.input_line(), "ec");
+
+        assert!(cmd.handle_key(ConsoleKey::Up));
+        assert_eq!(cmd.input_line(), "dir");
+        assert_eq!(cmd.input_cursor(), 3);
+
+        assert!(cmd.handle_key(ConsoleKey::Up));
+        assert_eq!(cmd.input_line(), "ver");
+
+        // Pressing Up at oldest entry stays at oldest.
+        assert!(cmd.handle_key(ConsoleKey::Up));
+        assert_eq!(cmd.input_line(), "ver");
+
+        assert!(cmd.handle_key(ConsoleKey::Down));
+        assert_eq!(cmd.input_line(), "dir");
+
+        assert!(cmd.handle_key(ConsoleKey::Down));
+        assert_eq!(cmd.input_line(), "ec");
+
+        // Down past draft returns false.
+        assert!(!cmd.handle_key(ConsoleKey::Down));
+
+        let doskey = cmd.execute_line("doskey /history");
+        assert_eq!(doskey.exit_code, 0);
+        assert_eq!(doskey.stdout, "ver\r\ndir\r\n");
+    }
+
+    #[test]
+    fn tab_completion_files_dirs_commands_and_cycling() {
+        let mut cmd = CmdWin11::new();
+        cmd.fs.insert_file("C:\\Users\\User\\alpha.txt", "a");
+        cmd.fs.insert_file("C:\\Users\\User\\alpine.log", "b");
+        cmd.fs.insert_dir("C:\\Users\\User\\My Docs");
+
+        // Argument file completion + Tab / Shift+Tab cycling.
+        for ch in "type al".chars() {
+            cmd.handle_key(ConsoleKey::Char(ch));
+        }
+        assert!(cmd.handle_key(ConsoleKey::Tab));
+        assert_eq!(cmd.input_line(), "type alpha.txt");
+
+        assert!(cmd.handle_key(ConsoleKey::Tab));
+        assert_eq!(cmd.input_line(), "type alpine.log");
+
+        assert!(cmd.handle_key(ConsoleKey::ShiftTab));
+        assert_eq!(cmd.input_line(), "type alpha.txt");
+
+        // Quoting directories with spaces.
+        cmd.handle_key(ConsoleKey::Escape);
+        for ch in "cd My".chars() {
+            cmd.handle_key(ConsoleKey::Char(ch));
+        }
+        assert!(cmd.handle_key(ConsoleKey::Tab));
+        assert_eq!(cmd.input_line(), "cd \"My Docs\"");
+
+        // Command name completion on first token.
+        cmd.handle_key(ConsoleKey::Escape);
+        for ch in "ipco".chars() {
+            cmd.handle_key(ConsoleKey::Char(ch));
+        }
+        assert!(cmd.handle_key(ConsoleKey::Tab));
+        assert_eq!(cmd.input_line(), "ipconfig");
+    }
+
+    #[test]
+    fn real_text_selection_mouse_keyboard_copy_and_paste() {
+        let mut cmd = CmdWin11::new();
+        // Banner line 0 is "Microsoft Windows [Version 10.0.22621.608]"
+        cmd.begin_selection(0, 0);
+        cmd.update_selection(0, 17);
+        cmd.end_selection();
+        assert_eq!(cmd.selected_text().as_deref(), Some("Microsoft Windows"));
+
+        // Reverse drag across multiple rows.
+        cmd.begin_selection(1, 13);
+        cmd.update_selection(0, 10);
+        cmd.end_selection();
+        let multi = cmd.selected_text().expect("multi-line selection");
+        assert!(multi.contains("Windows [Version 10.0.22621.608]\r\n(c) Microsoft"));
+
+        // Mouse pixel drag selection on row 0.
+        assert!(cmd.mouse_down(CONSOLE_PAD_X, CONSOLE_PAD_Y, 640, 400));
+        assert!(cmd.mouse_move(CONSOLE_PAD_X + 9 * CONSOLE_CELL_W, CONSOLE_PAD_Y, 640, 400));
+        assert!(cmd.mouse_up(CONSOLE_PAD_X + 9 * CONSOLE_CELL_W, CONSOLE_PAD_Y, 640, 400));
+        assert_eq!(cmd.selected_text().as_deref(), Some("Microsoft"));
+
+        // Ctrl+C copies active selection and clears selection; Ctrl+V pastes into input.
+        assert!(cmd.handle_key(ConsoleKey::CtrlC));
+        assert_eq!(cmd.clipboard(), "Microsoft");
+        assert!(cmd.selection().is_none());
+        assert!(cmd.handle_key(ConsoleKey::CtrlV));
+        assert_eq!(cmd.input_line(), "Microsoft");
+
+        // Shift+Left selects input characters; Ctrl+C copies them.
+        assert!(cmd.handle_key(ConsoleKey::ShiftLeft));
+        assert!(cmd.handle_key(ConsoleKey::ShiftLeft));
+        assert!(cmd.handle_key(ConsoleKey::ShiftLeft));
+        assert!(cmd.handle_key(ConsoleKey::ShiftLeft));
+        assert_eq!(cmd.selected_text().as_deref(), Some("soft"));
+
+        // Ctrl+C with no selection cancels input line with ^C.
+        cmd.clear_selection();
+        assert!(cmd.handle_key(ConsoleKey::CtrlC));
+        assert!(cmd.input_line().is_empty());
+        assert!(cmd.console_lines().last().unwrap().ends_with("Microsoft^C"));
+    }
+
+    #[test]
+    fn cls_clears_console_buffer_and_interactive_fs_commands() {
+        let mut cmd = CmdWin11::new();
+        assert!(!cmd.console_lines().is_empty());
+
+        for line in [
+            "mkdir lab",
+            "cd lab",
+            "echo hello win11 > note.txt",
+            "type note.txt",
+            "dir /b",
+            "del note.txt",
+            "ver",
+        ] {
+            for ch in line.chars() {
+                cmd.handle_key(ConsoleKey::Char(ch));
+            }
+            let out = cmd.submit_input();
+            assert_eq!(out.exit_code, 0, "command failed: {}", line);
+        }
+        assert!(cmd.console_lines().iter().any(|l| l.contains("hello win11")));
+        assert!(cmd.console_lines().iter().any(|l| l.contains("10.0.22621.608")));
+        assert!(!cmd.fs.exists("C:\\Users\\User\\lab\\note.txt"));
+
+        // CLS clears the interactive console scrollback buffer completely.
+        for ch in "cls".chars() {
+            cmd.handle_key(ConsoleKey::Char(ch));
+        }
+        let cls_out = cmd.submit_input();
+        assert_eq!(cls_out.exit_code, 0);
+        assert!(cmd.console_lines().is_empty());
+        assert_eq!(cmd.scroll_offset(), 0);
+    }
+
+    #[test]
+    fn blinking_cursor_and_crisp_rgba32_rendering() {
+        let mut cmd = CmdWin11::new();
+        assert!(cmd.cursor_visible());
+
+        // Blink toggles after CURSOR_BLINK_INTERVAL_MS (530 ms).
+        assert!(!cmd.tick_ms(200));
+        assert!(cmd.cursor_visible());
+        assert!(cmd.tick_ms(330));
+        assert!(!cmd.cursor_visible());
+
+        let frame_hidden = cmd.render_rgba32(640, 320);
+        assert_eq!(frame_hidden.len(), 640 * 320 * 4);
+
+        // Typing resets cursor visibility to true immediately.
+        cmd.handle_key(ConsoleKey::Char('a'));
+        assert!(cmd.cursor_visible());
+        let frame_with_cursor = cmd.render_rgba32(640, 320);
+
+        // Toggle cursor off without changing text to verify cursor pixels actually render.
+        assert!(cmd.tick_ms(CURSOR_BLINK_INTERVAL_MS));
+        assert!(!cmd.cursor_visible());
+        let frame_no_cursor = cmd.render_rgba32(640, 320);
+        assert_ne!(frame_with_cursor, frame_no_cursor);
+
+        // Selection highlight visibly changes pixels.
+        cmd.begin_selection(0, 0);
+        cmd.update_selection(0, 10);
+        cmd.end_selection();
+        let frame_selected = cmd.render_rgba32(640, 320);
+        assert_ne!(frame_no_cursor, frame_selected);
+
+        // COLOR 1F changes background to Campbell blue [0x00, 0x37, 0xDA, 0xFF].
+        cmd.execute_line("color 1F");
+        let frame_blue = cmd.render_rgba32(320, 200);
+        assert_eq!(&frame_blue[0..4], &[0x00, 0x37, 0xDA, 0xFF]);
+    }
+
+    #[test]
+    fn break_keys_whoami_hostname_and_help() {
+        let mut cmd = CmdWin11::new();
+        assert_eq!(cmd.execute_line("break").stdout, "BREAK is off.\r\n");
+        cmd.execute_line("break on");
+        assert_eq!(cmd.execute_line("break").stdout, "BREAK is on.\r\n");
+
+        assert_eq!(cmd.execute_line("keys").stdout, "KEYS is off.\r\n");
+        cmd.execute_line("keys on");
+        assert_eq!(cmd.execute_line("keys").stdout, "KEYS is on.\r\n");
+
+        let who = cmd.execute_line("whoami");
+        assert_eq!(who.exit_code, 0);
+        assert!(who.stdout.contains("\\user"));
+
+        let host = cmd.execute_line("hostname");
+        assert_eq!(host.exit_code, 0);
+        assert!(!host.stdout.trim().is_empty());
+
+        let help = cmd.execute_line("help");
+        assert_eq!(help.exit_code, 0);
+        assert!(help.stdout.contains("IPCONFIG"));
+        assert!(help.stdout.contains("TASKLIST"));
     }
 }

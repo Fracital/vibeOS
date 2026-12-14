@@ -1,9 +1,11 @@
 //! Windows System Sound Schemes (`HKCU\AppEvents\Schemes\...`), `mmsys.cpl`
 //! Sounds property sheet dialog, `winmm.dll` (`PlaySoundW`, `PlaySoundA`,
-//! `sndPlaySoundW`, `sndPlaySoundA`), and `user32.dll` (`MessageBeep`) with
-//! deterministic 48 kHz stereo procedural PCM/WAV synthesis.
+//! `sndPlaySoundW`, `sndPlaySoundA`), and `user32.dll` (`MessageBeep`) backed
+//! by the authentic extracted Windows `.wav` catalog in
+//! `public/sounds/windows-real/manifest.json`, plus an 800 Hz PC speaker tone
+//! reserved strictly for `MessageBeep(0xFFFFFFFF)`.
 //!
-//! Routes all synthesized and decoded audio through
+//! Routes all decoded audio through
 //! `crate::win_media_net_full::audio_mixer::AudioEngine` and bridges status
 //! codes to `crate::multimedia::mf_winmm::MmResult`.
 
@@ -11,6 +13,9 @@
 #![allow(non_snake_case)]
 
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::multimedia::mf_winmm::MmResult;
 use crate::recomp::{
@@ -19,7 +24,7 @@ use crate::recomp::{
 use crate::win32k::WindowsEra;
 use crate::win_media_net_full::audio_mixer::{
     AudioEngine, AudioError, MIXER_CHANNELS, MIXER_SAMPLE_RATE, VoiceId, WaveFormatEx,
-    encode_wav_pcm16, midi_note_to_hz, parse_wav, pow2_f32, sin_f32,
+    encode_wav_pcm16, parse_wav, resample_to_48k_stereo, sin_f32,
 };
 
 // ============================================================================
@@ -408,6 +413,19 @@ impl SoundSchemeProfile {
         matches!(self, Self::NoSounds)
     }
 
+    /// Maps this profile to its edition key in `public/sounds/windows-real/manifest.json`.
+    pub const fn manifest_edition(self) -> Option<&'static str> {
+        match self {
+            Self::Win95 => Some("win95"),
+            Self::Win98 => Some("win98"),
+            Self::WinXp => Some("winxp"),
+            Self::WinVista | Self::Win7 => Some("win7"),
+            Self::Win10 => Some("win10"),
+            Self::Win11 => Some("win11"),
+            Self::NoSounds => None,
+        }
+    }
+
     /// Parses a scheme key or display name (case-insensitive).
     pub fn from_scheme_key(key: &str) -> Option<Self> {
         let norm = key.trim().to_ascii_lowercase();
@@ -428,6 +446,24 @@ impl SoundSchemeProfile {
 impl From<WindowsEra> for SoundSchemeProfile {
     fn from(era: WindowsEra) -> Self {
         Self::from_era(era)
+    }
+}
+
+/// Maps any `WindowsEra` to its exact edition key in
+/// `public/sounds/windows-real/manifest.json`.
+pub const fn era_manifest_edition(era: WindowsEra) -> &'static str {
+    match era {
+        WindowsEra::Win31 => "win31",
+        WindowsEra::Win95 => "win95",
+        WindowsEra::WinNt4 => "winnt4",
+        WindowsEra::Win98 => "win98",
+        WindowsEra::WinMe => "winme",
+        WindowsEra::Win2000 => "win2k",
+        WindowsEra::WinXp => "winxp",
+        WindowsEra::WinVista | WindowsEra::Win7 => "win7",
+        WindowsEra::Win81 => "win81",
+        WindowsEra::Win10 => "win10",
+        WindowsEra::Win11 => "win11",
     }
 }
 
@@ -601,8 +637,46 @@ impl SystemSoundEvent {
         }
     }
 
-    /// Authentic Windows `%SystemRoot%\Media\<file>.wav` path for each era profile.
-    /// Returns `""` for `SoundSchemeProfile::NoSounds`.
+    /// Returns the event key used in `public/sounds/windows-real/manifest.json`.
+    pub const fn manifest_event_key(self) -> Option<&'static str> {
+        match self {
+            Self::SystemDefault => Some("default"),
+            Self::SystemAsterisk => Some("asterisk"),
+            Self::SystemExclamation => Some("exclamation"),
+            Self::SystemHand => Some("critical"),
+            Self::SystemQuestion => Some("exclamation"),
+            Self::SystemStart => Some("startup"),
+            Self::SystemExit => Some("shutdown"),
+            Self::WindowsLogon => Some("logon"),
+            Self::WindowsLogoff => Some("logoff"),
+            Self::Minimize => Some("minimize"),
+            Self::Maximize => Some("maximize"),
+            Self::MenuPopup => Some("menuPopup"),
+            Self::MenuCommand => Some("menuPopup"),
+            Self::SystemNotification => Some("notify"),
+            Self::DeviceConnect => Some("deviceConnect"),
+            Self::DeviceDisconnect => Some("deviceDisconnect"),
+            Self::EmptyRecycleBin => Some("recycle"),
+            Self::Open => Some("navClick"),
+            Self::Close => None,
+        }
+    }
+
+    /// Looks up the `/sounds/windows-real/...` URL for `(profile, self)` in
+    /// the embedded manifest. Returns `None` when silent or unmapped.
+    pub fn manifest_wav_url(self, profile: SoundSchemeProfile) -> Option<&'static str> {
+        WindowsSoundManifest::embedded().url_for_profile_event(profile, self)
+    }
+
+    /// Looks up the `/sounds/windows-real/...` URL for `(era, self)` in
+    /// the embedded manifest. Returns `None` when unmapped.
+    pub fn manifest_wav_url_for_era(self, era: WindowsEra) -> Option<&'static str> {
+        WindowsSoundManifest::embedded().url_for_era_event(era, self)
+    }
+
+    /// Authentic Windows `%SystemRoot%\Media\<file>.wav` path for each era profile,
+    /// aligned with `public/sounds/windows-real/manifest.json`.
+    /// Returns `""` for `SoundSchemeProfile::NoSounds` and for events unassigned in that era.
     pub const fn default_media_path(self, profile: SoundSchemeProfile) -> &'static str {
         match profile {
             SoundSchemeProfile::NoSounds => "",
@@ -615,62 +689,60 @@ impl SystemSoundEvent {
                 Self::SystemStart => r"C:\Windows\Media\The Microsoft Sound.wav",
                 Self::SystemExit => r"C:\Windows\Media\chimes.wav",
                 Self::WindowsLogon => r"C:\Windows\Media\The Microsoft Sound.wav",
-                Self::WindowsLogoff => r"C:\Windows\Media\tada.wav",
-                Self::Minimize => r"C:\Windows\Media\win95_minimize.wav",
-                Self::Maximize => r"C:\Windows\Media\win95_maximize.wav",
-                Self::MenuPopup => r"C:\Windows\Media\win95_menupopup.wav",
-                Self::MenuCommand => r"C:\Windows\Media\win95_menucommand.wav",
-                Self::SystemNotification => r"C:\Windows\Media\notify.wav",
-                Self::DeviceConnect => r"C:\Windows\Media\win95_devconnect.wav",
-                Self::DeviceDisconnect => r"C:\Windows\Media\win95_devdisconnect.wav",
+                Self::WindowsLogoff => r"C:\Windows\Media\chimes.wav",
+                Self::SystemNotification => r"C:\Windows\Media\tada.wav",
                 Self::EmptyRecycleBin => r"C:\Windows\Media\recycle.wav",
-                Self::Open => r"C:\Windows\Media\win95_open.wav",
-                Self::Close => r"C:\Windows\Media\win95_close.wav",
+                Self::Minimize
+                | Self::Maximize
+                | Self::MenuPopup
+                | Self::MenuCommand
+                | Self::DeviceConnect
+                | Self::DeviceDisconnect
+                | Self::Open
+                | Self::Close => "",
             },
             SoundSchemeProfile::Win98 => match self {
                 Self::SystemDefault => r"C:\Windows\Media\ding.wav",
                 Self::SystemAsterisk => r"C:\Windows\Media\chord.wav",
-                Self::SystemExclamation => r"C:\Windows\Media\chimes.wav",
+                Self::SystemExclamation => r"C:\Windows\Media\chord.wav",
                 Self::SystemHand => r"C:\Windows\Media\chord.wav",
                 Self::SystemQuestion => r"C:\Windows\Media\chord.wav",
-                Self::SystemStart => r"C:\Windows\Media\logon98.wav",
-                Self::SystemExit => r"C:\Windows\Media\logoff98.wav",
-                Self::WindowsLogon => r"C:\Windows\Media\logon98.wav",
-                Self::WindowsLogoff => r"C:\Windows\Media\logoff98.wav",
-                Self::Minimize => r"C:\Windows\Media\win98_minimize.wav",
-                Self::Maximize => r"C:\Windows\Media\win98_maximize.wav",
-                Self::MenuPopup => r"C:\Windows\Media\win98_menupopup.wav",
-                Self::MenuCommand => r"C:\Windows\Media\win98_menucommand.wav",
+                Self::SystemStart => r"C:\Windows\Media\The Microsoft Sound.wav",
+                Self::SystemExit => r"C:\Windows\Media\logoff.wav",
+                Self::WindowsLogon => r"C:\Windows\Media\The Microsoft Sound.wav",
+                Self::WindowsLogoff => r"C:\Windows\Media\logoff.wav",
+                Self::MenuPopup => r"C:\Windows\Media\start.wav",
+                Self::MenuCommand => r"C:\Windows\Media\start.wav",
                 Self::SystemNotification => r"C:\Windows\Media\notify.wav",
-                Self::DeviceConnect => r"C:\Windows\Media\win98_devconnect.wav",
-                Self::DeviceDisconnect => r"C:\Windows\Media\win98_devdisconnect.wav",
                 Self::EmptyRecycleBin => r"C:\Windows\Media\recycle.wav",
-                Self::Open => r"C:\Windows\Media\win98_open.wav",
-                Self::Close => r"C:\Windows\Media\win98_close.wav",
+                Self::Open => r"C:\Windows\Media\start.wav",
+                Self::Minimize
+                | Self::Maximize
+                | Self::DeviceConnect
+                | Self::DeviceDisconnect
+                | Self::Close => "",
             },
             SoundSchemeProfile::WinXp => match self {
-                Self::SystemDefault => r"C:\Windows\Media\Windows XP Ding.wav",
-                Self::SystemAsterisk => r"C:\Windows\Media\Windows XP Error.wav",
-                Self::SystemExclamation => r"C:\Windows\Media\Windows XP Exclamation.wav",
-                Self::SystemHand => r"C:\Windows\Media\Windows XP Critical Stop.wav",
-                Self::SystemQuestion => r"C:\Windows\Media\Windows XP Exclamation.wav",
-                Self::SystemStart => r"C:\Windows\Media\Windows XP Startup.wav",
-                Self::SystemExit => r"C:\Windows\Media\Windows XP Shutdown.wav",
-                Self::WindowsLogon => r"C:\Windows\Media\Windows XP Logon Sound.wav",
-                Self::WindowsLogoff => r"C:\Windows\Media\Windows XP Logoff Sound.wav",
-                Self::Minimize => r"C:\Windows\Media\Windows XP Minimize.wav",
-                Self::Maximize => r"C:\Windows\Media\Windows XP Restore.wav",
-                Self::MenuPopup => r"C:\Windows\Media\Windows XP Pop-up Blocked.wav",
-                Self::MenuCommand => r"C:\Windows\Media\Windows XP Menu Command.wav",
-                Self::SystemNotification => r"C:\Windows\Media\Windows XP Balloon.wav",
-                Self::DeviceConnect => r"C:\Windows\Media\Windows XP Hardware Insert.wav",
-                Self::DeviceDisconnect => r"C:\Windows\Media\Windows XP Hardware Remove.wav",
-                Self::EmptyRecycleBin => r"C:\Windows\Media\Windows XP Recycle.wav",
-                Self::Open => r"C:\Windows\Media\Windows XP Start.wav",
-                Self::Close => r"C:\Windows\Media\Windows XP Battery Low.wav",
+                Self::SystemDefault => r"C:\Windows\Media\ding.wav",
+                Self::SystemAsterisk => r"C:\Windows\Media\chord.wav",
+                Self::SystemExclamation => r"C:\Windows\Media\chord.wav",
+                Self::SystemHand => r"C:\Windows\Media\chord.wav",
+                Self::SystemQuestion => r"C:\Windows\Media\chord.wav",
+                Self::SystemStart => r"C:\Windows\Media\Windows Logon Sound.wav",
+                Self::SystemExit => r"C:\Windows\Media\Windows Logoff Sound.wav",
+                Self::WindowsLogon => r"C:\Windows\Media\Windows Logon Sound.wav",
+                Self::WindowsLogoff => r"C:\Windows\Media\Windows Logoff Sound.wav",
+                Self::MenuPopup => r"C:\Windows\Media\start.wav",
+                Self::MenuCommand => r"C:\Windows\Media\start.wav",
+                Self::SystemNotification => r"C:\Windows\Media\notify.wav",
+                Self::DeviceConnect => r"C:\Windows\Media\ir_begin.wav",
+                Self::DeviceDisconnect => r"C:\Windows\Media\ir_end.wav",
+                Self::EmptyRecycleBin => r"C:\Windows\Media\recycle.wav",
+                Self::Open => r"C:\Windows\Media\start.wav",
+                Self::Minimize | Self::Maximize | Self::Close => "",
             },
             SoundSchemeProfile::WinVista | SoundSchemeProfile::Win7 => match self {
-                Self::SystemDefault => r"C:\Windows\Media\Windows Ding.wav",
+                Self::SystemDefault => r"C:\Windows\Media\Windows Default.wav",
                 Self::SystemAsterisk => r"C:\Windows\Media\Windows Error.wav",
                 Self::SystemExclamation => r"C:\Windows\Media\Windows Exclamation.wav",
                 Self::SystemHand => r"C:\Windows\Media\Windows Critical Stop.wav",
@@ -681,25 +753,25 @@ impl SystemSoundEvent {
                 Self::WindowsLogoff => r"C:\Windows\Media\Windows Logoff Sound.wav",
                 Self::Minimize => r"C:\Windows\Media\Windows Minimize.wav",
                 Self::Maximize => r"C:\Windows\Media\Windows Restore.wav",
-                Self::MenuPopup => r"C:\Windows\Media\Windows Navigation Start.wav",
+                Self::MenuPopup => r"C:\Windows\Media\Windows Menu Command.wav",
                 Self::MenuCommand => r"C:\Windows\Media\Windows Menu Command.wav",
-                Self::SystemNotification => r"C:\Windows\Media\Windows Balloon.wav",
+                Self::SystemNotification => r"C:\Windows\Media\Windows Notify.wav",
                 Self::DeviceConnect => r"C:\Windows\Media\Windows Hardware Insert.wav",
                 Self::DeviceDisconnect => r"C:\Windows\Media\Windows Hardware Remove.wav",
                 Self::EmptyRecycleBin => r"C:\Windows\Media\Windows Recycle.wav",
                 Self::Open => r"C:\Windows\Media\Windows Navigation Start.wav",
-                Self::Close => r"C:\Windows\Media\Windows Pop-up Blocked.wav",
+                Self::Close => "",
             },
             SoundSchemeProfile::Win10 | SoundSchemeProfile::Win11 => match self {
                 Self::SystemDefault => r"C:\Windows\Media\Windows Background.wav",
                 Self::SystemAsterisk => r"C:\Windows\Media\Windows Background.wav",
-                Self::SystemExclamation => r"C:\Windows\Media\Windows Foreground.wav",
-                Self::SystemHand => r"C:\Windows\Media\Windows Critical Stop.wav",
-                Self::SystemQuestion => r"C:\Windows\Media\Windows Foreground.wav",
+                Self::SystemExclamation => r"C:\Windows\Media\Windows Background.wav",
+                Self::SystemHand => r"C:\Windows\Media\Windows Foreground.wav",
+                Self::SystemQuestion => r"C:\Windows\Media\Windows Background.wav",
                 Self::SystemStart => r"C:\Windows\Media\Windows Startup.wav",
                 Self::SystemExit => r"C:\Windows\Media\Windows Shutdown.wav",
                 Self::WindowsLogon => r"C:\Windows\Media\Windows Logon.wav",
-                Self::WindowsLogoff => r"C:\Windows\Media\Windows Logoff.wav",
+                Self::WindowsLogoff => r"C:\Windows\Media\Windows Logoff Sound.wav",
                 Self::Minimize => r"C:\Windows\Media\Windows Minimize.wav",
                 Self::Maximize => r"C:\Windows\Media\Windows Restore.wav",
                 Self::MenuPopup => r"C:\Windows\Media\Windows Menu Command.wav",
@@ -709,13 +781,13 @@ impl SystemSoundEvent {
                 Self::DeviceDisconnect => r"C:\Windows\Media\Windows Hardware Remove.wav",
                 Self::EmptyRecycleBin => r"C:\Windows\Media\Windows Recycle.wav",
                 Self::Open => r"C:\Windows\Media\Windows Navigation Start.wav",
-                Self::Close => r"C:\Windows\Media\Windows Pop-up Blocked.wav",
+                Self::Close => "",
             },
         }
     }
 
     /// Maps a well-known Windows media filename (case-insensitive basename) back
-    /// to its canonical `SystemSoundEvent` for `SND_FILENAME` fallback synthesis.
+    /// to its canonical `SystemSoundEvent` for `SND_FILENAME` manifest lookup.
     pub fn from_media_filename(path: &str) -> Option<Self> {
         let base = path
             .rsplit(|c| c == '\\' || c == '/')
@@ -724,68 +796,81 @@ impl SystemSoundEvent {
             .trim()
             .to_ascii_lowercase();
         match base.as_str() {
-            "ding.wav" | "windows xp ding.wav" | "windows ding.wav" | "windows background.wav" => {
-                Some(Self::SystemDefault)
+            "ding.wav"
+            | "default.wav"
+            | "windows default.wav"
+            | "windows xp ding.wav"
+            | "windows ding.wav"
+            | "windows background.wav"
+            | "background.wav" => Some(Self::SystemDefault),
+            "error.wav" | "windows xp error.wav" | "windows error.wav" => {
+                Some(Self::SystemAsterisk)
             }
-            "windows xp error.wav" | "windows error.wav" => Some(Self::SystemAsterisk),
             "chord.wav"
+            | "exclamation.wav"
             | "windows xp exclamation.wav"
             | "windows exclamation.wav"
-            | "windows foreground.wav" => Some(Self::SystemExclamation),
-            "windows xp critical stop.wav" | "windows critical stop.wav" => Some(Self::SystemHand),
+            | "windows foreground.wav"
+            | "foreground.wav" => Some(Self::SystemExclamation),
+            "critical.wav"
+            | "windows xp critical stop.wav"
+            | "windows critical stop.wav"
+            | "uac.wav"
+            | "windows user account control.wav" => Some(Self::SystemHand),
             "the microsoft sound.wav"
-            | "logon98.wav"
+            | "startup.wav"
             | "windows xp startup.wav"
             | "windows startup.wav" => Some(Self::SystemStart),
             "chimes.wav"
-            | "logoff98.wav"
+            | "shutdown.wav"
             | "windows xp shutdown.wav"
             | "windows shutdown.wav" => Some(Self::SystemExit),
-            "windows xp logon sound.wav" | "windows logon sound.wav" | "windows logon.wav" => {
-                Some(Self::WindowsLogon)
-            }
+            "logon.wav"
+            | "windows nt logon sound.wav"
+            | "windows xp logon sound.wav"
+            | "windows logon sound.wav"
+            | "windows logon.wav"
+            | "unlock.wav"
+            | "windows unlock.wav" => Some(Self::WindowsLogon),
             "tada.wav"
+            | "logoff.wav"
+            | "windows nt logoff sound.wav"
             | "windows xp logoff sound.wav"
             | "windows logoff sound.wav"
             | "windows logoff.wav" => Some(Self::WindowsLogoff),
-            "win95_minimize.wav"
-            | "win98_minimize.wav"
-            | "windows xp minimize.wav"
-            | "windows minimize.wav" => Some(Self::Minimize),
-            "win95_maximize.wav"
-            | "win98_maximize.wav"
-            | "windows xp restore.wav"
-            | "windows restore.wav" => Some(Self::Maximize),
-            "win95_menupopup.wav"
-            | "win98_menupopup.wav"
+            "minimize.wav" | "windows xp minimize.wav" | "windows minimize.wav" => {
+                Some(Self::Minimize)
+            }
+            "restore.wav" | "windows xp restore.wav" | "windows restore.wav" => {
+                Some(Self::Maximize)
+            }
+            "menu.wav"
             | "windows xp pop-up blocked.wav"
-            | "windows pop-up blocked.wav" => Some(Self::MenuPopup),
-            "win95_menucommand.wav"
-            | "win98_menucommand.wav"
+            | "windows pop-up blocked.wav"
             | "windows xp menu command.wav"
             | "windows menu command.wav" => Some(Self::MenuCommand),
             "notify.wav"
+            | "balloon.wav"
+            | "windows notify.wav"
             | "windows xp balloon.wav"
             | "windows balloon.wav"
             | "windows notify system generic.wav" => Some(Self::SystemNotification),
-            "win95_devconnect.wav"
-            | "win98_devconnect.wav"
+            "ir_begin.wav"
+            | "hardware-insert.wav"
             | "windows xp hardware insert.wav"
             | "windows hardware insert.wav" => Some(Self::DeviceConnect),
-            "win95_devdisconnect.wav"
-            | "win98_devdisconnect.wav"
+            "ir_end.wav"
+            | "hardware-remove.wav"
             | "windows xp hardware remove.wav"
             | "windows hardware remove.wav" => Some(Self::DeviceDisconnect),
             "recycle.wav" | "windows xp recycle.wav" | "windows recycle.wav" => {
                 Some(Self::EmptyRecycleBin)
             }
-            "win95_open.wav"
-            | "win98_open.wav"
+            "start.wav"
+            | "nav-click.wav"
             | "windows xp start.wav"
             | "windows navigation start.wav" => Some(Self::Open),
-            "win95_close.wav" | "win98_close.wav" | "windows xp battery low.wav" => {
-                Some(Self::Close)
-            }
+            "windows xp battery low.wav" => Some(Self::Close),
             _ => None,
         }
     }
@@ -1200,848 +1285,820 @@ fn normalize_app_events_path(path: &str) -> Option<&str> {
 }
 
 // ============================================================================
-// Deterministic 48 kHz Stereo Procedural PCM / WAV Synthesizer
+// Manifest-Backed Real Windows .WAV Sound Catalog & MS-ADPCM Decoder
 // ============================================================================
 
 const TAU: f32 = core::f32::consts::TAU;
 
-#[derive(Debug, Clone, Copy)]
-enum SynthOsc {
-    Sine,
-    Triangle,
-    SoftSquare,
-    FmBell { ratio: f32, mod_index: f32 },
-    WarmPad { detune_ratio: f32 },
-    GlassyMarimba,
-    NoiseBurst { seed: u32 },
+/// Base URL prefix used by `public/sounds/windows-real/manifest.json`.
+pub const WINDOWS_REAL_SOUNDS_BASE_URL: &str = "/sounds/windows-real";
+
+/// Embedded copy of `public/sounds/windows-real/manifest.json`.
+pub const WINDOWS_REAL_SOUNDS_MANIFEST_JSON: &str =
+    include_str!("../../../../../../public/sounds/windows-real/manifest.json");
+
+/// Metadata for a single extracted Microsoft `.wav` file from
+/// `public/sounds/windows-real/manifest.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestFileMetadata {
+    /// Relative path under `public/sounds/windows-real/`, e.g. `"win7/ding.wav"`.
+    pub rel_path: String,
+    /// Root-relative asset URL, e.g. `"/sounds/windows-real/win7/ding.wav"`.
+    pub url: String,
+    /// Edition directory the file was extracted from (e.g. `"win7"`).
+    pub source_edition: String,
+    /// Authentic Windows installation path or PE resource path inside the guest OS.
+    pub source_path: String,
+    /// Original byte length in the Windows installation image.
+    pub raw_bytes: u64,
+    /// Byte length of the extracted `.wav` file in `public/sounds/windows-real/`.
+    pub bytes: u64,
+    /// Whether the extracted file was downsampled for web distribution.
+    pub downsampled: bool,
+    /// Lowercase hex SHA-256 digest of the extracted `.wav` file.
+    pub sha256: String,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct AdsrEnvelope {
-    attack_s: f32,
-    decay_s: f32,
-    sustain_level: f32,
-    release_s: f32,
+/// Parsed representation of `public/sounds/windows-real/manifest.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsSoundManifest {
+    pub schema_version: u32,
+    pub total_files: usize,
+    pub total_bytes: u64,
+    pub files_by_directory: BTreeMap<String, usize>,
+    /// `edition -> (event_key -> "/sounds/windows-real/<dir>/<file>.wav")`.
+    pub editions: BTreeMap<String, BTreeMap<String, String>>,
+    /// `rel_path` (e.g. `"win7/ding.wav"`) -> metadata.
+    pub files: BTreeMap<String, ManifestFileMetadata>,
 }
 
-impl AdsrEnvelope {
-    fn sample(self, t: f32, duration_s: f32) -> f32 {
-        if t < 0.0 || t >= duration_s {
-            return 0.0;
+static EMBEDDED_MANIFEST: OnceLock<WindowsSoundManifest> = OnceLock::new();
+
+impl WindowsSoundManifest {
+    /// Returns the embedded manifest parsed from `public/sounds/windows-real/manifest.json`.
+    pub fn embedded() -> &'static Self {
+        EMBEDDED_MANIFEST.get_or_init(|| {
+            Self::from_json(WINDOWS_REAL_SOUNDS_MANIFEST_JSON)
+                .expect("embedded public/sounds/windows-real/manifest.json must be valid")
+        })
+    }
+
+    /// Parses a `public/sounds/windows-real/manifest.json` document.
+    pub fn from_json(json: &str) -> Result<Self, String> {
+        let mut p = JsonParser::new(json);
+        let root = p.parse_value()?;
+        p.skip_ws();
+        if !p.is_eof() {
+            return Err("trailing characters after JSON root".to_string());
         }
-        let release_start = (duration_s - self.release_s).max(0.0);
-        let env = if t < self.attack_s && self.attack_s > 0.0 {
-            t / self.attack_s
-        } else if t < self.attack_s + self.decay_s && self.decay_s > 0.0 {
-            let dt = (t - self.attack_s) / self.decay_s;
-            1.0 - (1.0 - self.sustain_level) * dt
-        } else {
-            self.sustain_level
+        let JsonValue::Object(root_map) = root else {
+            return Err("manifest root must be a JSON object".to_string());
         };
 
-        if t >= release_start && self.release_s > 0.0 {
-            let rt = (t - release_start) / self.release_s;
-            env * (1.0 - rt).clamp(0.0, 1.0)
-        } else {
-            env
-        }
-    }
-}
+        let schema_version = root_map
+            .get("schemaVersion")
+            .and_then(JsonValue::as_u64)
+            .ok_or_else(|| "missing schemaVersion".to_string())? as u32;
+        let total_files = root_map
+            .get("totalFiles")
+            .and_then(JsonValue::as_u64)
+            .ok_or_else(|| "missing totalFiles".to_string())? as usize;
+        let total_bytes = root_map
+            .get("totalBytes")
+            .and_then(JsonValue::as_u64)
+            .ok_or_else(|| "missing totalBytes".to_string())?;
 
-#[derive(Debug, Clone, Copy)]
-struct SynthNote {
-    start_s: f32,
-    duration_s: f32,
-    freq_hz: f32,
-    end_freq_hz: f32,
-    gain: f32,
-    pan: f32,
-    osc: SynthOsc,
-    env: AdsrEnvelope,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct EraTimbre {
-    transpose_semitones: f32,
-    primary_osc: SynthOsc,
-    chime_osc: SynthOsc,
-    pad_osc: SynthOsc,
-    stereo_width: f32,
-    reverb_mix: f32,
-    decay_scale: f32,
-}
-
-fn era_timbre(profile: SoundSchemeProfile) -> EraTimbre {
-    match profile {
-        SoundSchemeProfile::Win95 => EraTimbre {
-            transpose_semitones: -2.0,
-            primary_osc: SynthOsc::FmBell {
-                ratio: 2.0,
-                mod_index: 1.6,
-            },
-            chime_osc: SynthOsc::WarmPad {
-                detune_ratio: 1.006,
-            },
-            pad_osc: SynthOsc::WarmPad {
-                detune_ratio: 1.008,
-            },
-            stereo_width: 0.35,
-            reverb_mix: 0.24,
-            decay_scale: 1.15,
-        },
-        SoundSchemeProfile::Win98 => EraTimbre {
-            transpose_semitones: -1.0,
-            primary_osc: SynthOsc::FmBell {
-                ratio: 3.0,
-                mod_index: 1.4,
-            },
-            chime_osc: SynthOsc::FmBell {
-                ratio: 2.0,
-                mod_index: 1.2,
-            },
-            pad_osc: SynthOsc::WarmPad {
-                detune_ratio: 1.005,
-            },
-            stereo_width: 0.40,
-            reverb_mix: 0.22,
-            decay_scale: 1.08,
-        },
-        SoundSchemeProfile::WinXp => EraTimbre {
-            transpose_semitones: 0.0,
-            primary_osc: SynthOsc::FmBell {
-                ratio: 2.0,
-                mod_index: 0.95,
-            },
-            chime_osc: SynthOsc::GlassyMarimba,
-            pad_osc: SynthOsc::WarmPad {
-                detune_ratio: 1.004,
-            },
-            stereo_width: 0.45,
-            reverb_mix: 0.20,
-            decay_scale: 1.0,
-        },
-        SoundSchemeProfile::WinVista => EraTimbre {
-            transpose_semitones: 1.0,
-            primary_osc: SynthOsc::GlassyMarimba,
-            chime_osc: SynthOsc::FmBell {
-                ratio: 2.756,
-                mod_index: 0.75,
-            },
-            pad_osc: SynthOsc::WarmPad {
-                detune_ratio: 1.003,
-            },
-            stereo_width: 0.55,
-            reverb_mix: 0.28,
-            decay_scale: 1.12,
-        },
-        SoundSchemeProfile::Win7 => EraTimbre {
-            transpose_semitones: 2.0,
-            primary_osc: SynthOsc::GlassyMarimba,
-            chime_osc: SynthOsc::GlassyMarimba,
-            pad_osc: SynthOsc::WarmPad {
-                detune_ratio: 1.0025,
-            },
-            stereo_width: 0.50,
-            reverb_mix: 0.22,
-            decay_scale: 0.96,
-        },
-        SoundSchemeProfile::Win10 => EraTimbre {
-            transpose_semitones: 0.0,
-            primary_osc: SynthOsc::Triangle,
-            chime_osc: SynthOsc::Sine,
-            pad_osc: SynthOsc::Triangle,
-            stereo_width: 0.30,
-            reverb_mix: 0.14,
-            decay_scale: 0.85,
-        },
-        SoundSchemeProfile::Win11 => EraTimbre {
-            transpose_semitones: 3.0,
-            primary_osc: SynthOsc::Sine,
-            chime_osc: SynthOsc::GlassyMarimba,
-            pad_osc: SynthOsc::WarmPad {
-                detune_ratio: 1.002,
-            },
-            stereo_width: 0.42,
-            reverb_mix: 0.18,
-            decay_scale: 0.92,
-        },
-        SoundSchemeProfile::NoSounds => EraTimbre {
-            transpose_semitones: 0.0,
-            primary_osc: SynthOsc::Sine,
-            chime_osc: SynthOsc::Sine,
-            pad_osc: SynthOsc::Sine,
-            stereo_width: 0.0,
-            reverb_mix: 0.0,
-            decay_scale: 1.0,
-        },
-    }
-}
-
-#[inline]
-fn shifted_midi_hz(midi_note: u8, semitone_shift: f32) -> f32 {
-    midi_note_to_hz(midi_note) * pow2_f32(semitone_shift / 12.0)
-}
-
-#[inline]
-fn xorshift32(state: &mut u32) -> f32 {
-    let mut x = *state;
-    if x == 0 {
-        x = 0x6D2B_79F5;
-    }
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    *state = x;
-    ((x as f32) / (u32::MAX as f32)) * 2.0 - 1.0
-}
-
-fn eval_osc(osc: SynthOsc, phase: f32, t: f32, noise_state: &mut u32) -> f32 {
-    match osc {
-        SynthOsc::Sine => sin_f32(phase),
-        SynthOsc::Triangle => {
-            let p = (phase / TAU) - ((phase / TAU) as i32 as f32);
-            let frac = if p < 0.0 { p + 1.0 } else { p };
-            if frac < 0.25 {
-                frac * 4.0
-            } else if frac < 0.75 {
-                2.0 - frac * 4.0
-            } else {
-                frac * 4.0 - 4.0
+        let mut files_by_directory = BTreeMap::new();
+        if let Some(JsonValue::Object(dir_map)) = root_map.get("filesByDirectory") {
+            for (dir, count) in dir_map {
+                let n = count
+                    .as_u64()
+                    .ok_or_else(|| format!("invalid filesByDirectory count for {dir}"))?;
+                files_by_directory.insert(dir.clone(), n as usize);
             }
         }
-        SynthOsc::SoftSquare => {
-            let s1 = sin_f32(phase);
-            let s3 = sin_f32(phase * 3.0) * 0.28;
-            let s5 = sin_f32(phase * 5.0) * 0.12;
-            (s1 + s3 + s5) * 0.78
-        }
-        SynthOsc::FmBell { ratio, mod_index } => {
-            let mod_decay = pow2_f32(-t * 5.5);
-            let modulator = sin_f32(phase * ratio) * mod_index * mod_decay;
-            sin_f32(phase + modulator) * 0.82 + sin_f32(phase * 2.0) * 0.18 * mod_decay
-        }
-        SynthOsc::WarmPad { detune_ratio } => {
-            let a = sin_f32(phase);
-            let b = sin_f32(phase * detune_ratio);
-            let c = sin_f32(phase * 2.0) * 0.24;
-            let d = sin_f32(phase * 0.5) * 0.22;
-            (a + b + c + d) * 0.42
-        }
-        SynthOsc::GlassyMarimba => {
-            let overtone_decay = pow2_f32(-t * 8.0);
-            let fundamental = sin_f32(phase);
-            let fourth = sin_f32(phase * 4.0) * 0.22 * overtone_decay;
-            let second = sin_f32(phase * 2.0) * 0.15 * overtone_decay;
-            (fundamental + second + fourth) * 0.85
-        }
-        SynthOsc::NoiseBurst { .. } => {
-            let white = xorshift32(noise_state);
-            let mod_env = 0.55 + 0.45 * sin_f32(phase * 0.25);
-            white * mod_env
-        }
-    }
-}
 
-fn render_notes(notes: &[SynthNote], total_s: f32, reverb_mix: f32) -> Vec<f32> {
-    let sr = MIXER_SAMPLE_RATE as f32;
-    let total_frames = ((total_s * sr) as usize).max(1);
-    let mut stereo = vec![0.0f32; total_frames * MIXER_CHANNELS];
-
-    for note in notes {
-        let start_frame = ((note.start_s * sr) as usize).min(total_frames);
-        let dur_frames = ((note.duration_s * sr) as usize).max(1);
-        let end_frame = (start_frame + dur_frames).min(total_frames);
-
-        let pan = note.pan.clamp(-1.0, 1.0);
-        let gain_l = note.gain * (0.5 * (1.0 - pan)).sqrt();
-        let gain_r = note.gain * (0.5 * (1.0 + pan)).sqrt();
-
-        let mut phase = 0.0f32;
-        let mut noise_state = match note.osc {
-            SynthOsc::NoiseBurst { seed } => seed,
-            _ => 0x1234_5678,
+        let mut editions = BTreeMap::new();
+        let Some(JsonValue::Object(ed_map)) = root_map.get("editions") else {
+            return Err("missing editions object".to_string());
         };
-        let mut lp_state = 0.0f32;
-
-        for frame in start_frame..end_frame {
-            let local_frame = frame - start_frame;
-            let t = (local_frame as f32) / sr;
-            let frac = (t / note.duration_s).clamp(0.0, 1.0);
-            let freq = note.freq_hz + (note.end_freq_hz - note.freq_hz) * frac;
-            phase += TAU * freq / sr;
-
-            let env = note.env.sample(t, note.duration_s);
-            let mut raw = eval_osc(note.osc, phase, t, &mut noise_state);
-            if matches!(note.osc, SynthOsc::NoiseBurst { .. }) {
-                // Simple 1-pole low-pass + high-pass shaping for paper crumple texture.
-                lp_state += 0.22 * (raw - lp_state);
-                raw = lp_state * 0.85 + raw * 0.15;
+        for (edition, ev_val) in ed_map {
+            let JsonValue::Object(ev_obj) = ev_val else {
+                return Err(format!("edition {edition} must be an object"));
+            };
+            let mut ev_map = BTreeMap::new();
+            for (ev_key, url_val) in ev_obj {
+                let Some(url) = url_val.as_str() else {
+                    return Err(format!("edition {edition} event {ev_key} must be a string"));
+                };
+                ev_map.insert(ev_key.clone(), url.to_string());
             }
-            let sample = raw * env;
-            stereo[frame * 2] += sample * gain_l;
-            stereo[frame * 2 + 1] += sample * gain_r;
+            editions.insert(edition.clone(), ev_map);
+        }
+
+        let mut files = BTreeMap::new();
+        let Some(JsonValue::Object(files_map)) = root_map.get("files") else {
+            return Err("missing files object".to_string());
+        };
+        for (rel_path, meta_val) in files_map {
+            let JsonValue::Object(meta_obj) = meta_val else {
+                return Err(format!("file entry {rel_path} must be an object"));
+            };
+            let source_edition = meta_obj
+                .get("sourceEdition")
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| format!("missing sourceEdition for {rel_path}"))?
+                .to_string();
+            let source_path = meta_obj
+                .get("sourcePath")
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| format!("missing sourcePath for {rel_path}"))?
+                .to_string();
+            let raw_bytes = meta_obj
+                .get("rawBytes")
+                .and_then(JsonValue::as_u64)
+                .ok_or_else(|| format!("missing rawBytes for {rel_path}"))?;
+            let bytes = meta_obj
+                .get("bytes")
+                .and_then(JsonValue::as_u64)
+                .ok_or_else(|| format!("missing bytes for {rel_path}"))?;
+            let downsampled = meta_obj
+                .get("downsampled")
+                .and_then(JsonValue::as_bool)
+                .ok_or_else(|| format!("missing downsampled for {rel_path}"))?;
+            let sha256 = meta_obj
+                .get("sha256")
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| format!("missing sha256 for {rel_path}"))?
+                .to_string();
+            let url = format!("{WINDOWS_REAL_SOUNDS_BASE_URL}/{rel_path}");
+            files.insert(
+                rel_path.clone(),
+                ManifestFileMetadata {
+                    rel_path: rel_path.clone(),
+                    url,
+                    source_edition,
+                    source_path,
+                    raw_bytes,
+                    bytes,
+                    downsampled,
+                    sha256,
+                },
+            );
+        }
+
+        Ok(Self {
+            schema_version,
+            total_files,
+            total_bytes,
+            files_by_directory,
+            editions,
+            files,
+        })
+    }
+
+    /// Strips `/sounds/windows-real/` (if present) and normalizes slashes to `/`.
+    pub fn normalize_rel_path(path_or_url: &str) -> String {
+        let trimmed = path_or_url.trim().replace('\\', "/");
+        if let Some(rest) = trimmed.strip_prefix("/sounds/windows-real/") {
+            rest.to_string()
+        } else if let Some(rest) = trimmed.strip_prefix("sounds/windows-real/") {
+            rest.to_string()
+        } else {
+            trimmed.trim_start_matches('/').to_string()
         }
     }
 
-    // Deterministic short stereo diffuser for chimes and fanfares.
-    if reverb_mix > 0.001 && total_frames > 2400 {
-        let tap_l = 1392usize; // 29 ms at 48 kHz
-        let tap_r = 1776usize; // 37 ms at 48 kHz
-        let mut wet = vec![0.0f32; stereo.len()];
-        for f in 0..total_frames {
-            let mut wl = 0.0f32;
-            let mut wr = 0.0f32;
-            if f >= tap_l {
-                wl += stereo[(f - tap_l) * 2 + 1] * 0.55;
-            }
-            if f >= tap_r {
-                wr += stereo[(f - tap_r) * 2] * 0.55;
-            }
-            wet[f * 2] = wl;
-            wet[f * 2 + 1] = wr;
+    /// Looks up the `/sounds/windows-real/...` URL for an edition and manifest event key.
+    pub fn url_for_edition_event(&self, edition: &str, event_key: &str) -> Option<&str> {
+        let ev_map = self.editions.get(edition)?;
+        if let Some(url) = ev_map.get(event_key) {
+            return Some(url.as_str());
         }
-        for i in 0..stereo.len() {
-            stereo[i] = (stereo[i] + wet[i] * reverb_mix).clamp(-1.0, 1.0);
-        }
-    } else {
-        for s in &mut stereo {
-            *s = s.clamp(-1.0, 1.0);
-        }
-    }
-
-    stereo
-}
-
-fn build_event_notes(profile: SoundSchemeProfile, event: SystemSoundEvent) -> (Vec<SynthNote>, f32) {
-    let t = era_timbre(profile);
-    let ds = t.decay_scale;
-    let sw = t.stereo_width;
-    let shift = t.transpose_semitones;
-
-    let mut notes = Vec::new();
-    let total_s: f32;
-
-    match event {
-        SystemSoundEvent::SystemDefault => {
-            let f0 = shifted_midi_hz(81, shift); // A5
-            let dur = 0.24 * ds;
-            notes.push(SynthNote {
-                start_s: 0.0,
-                duration_s: dur,
-                freq_hz: f0,
-                end_freq_hz: f0,
-                gain: 0.52,
-                pan: 0.0,
-                osc: t.primary_osc,
-                env: AdsrEnvelope {
-                    attack_s: 0.004,
-                    decay_s: dur * 0.72,
-                    sustain_level: 0.08,
-                    release_s: dur * 0.24,
-                },
-            });
-            total_s = dur + 0.04;
-        }
-        SystemSoundEvent::SystemAsterisk => {
-            let f1 = shifted_midi_hz(76, shift); // E5
-            let f2 = shifted_midi_hz(83, shift); // B5
-            let dur = 0.22 * ds;
-            notes.push(SynthNote {
-                start_s: 0.0,
-                duration_s: dur,
-                freq_hz: f1,
-                end_freq_hz: f1,
-                gain: 0.44,
-                pan: -sw * 0.5,
-                osc: t.chime_osc,
-                env: AdsrEnvelope {
-                    attack_s: 0.004,
-                    decay_s: dur * 0.65,
-                    sustain_level: 0.12,
-                    release_s: dur * 0.30,
-                },
-            });
-            notes.push(SynthNote {
-                start_s: 0.09,
-                duration_s: dur * 1.15,
-                freq_hz: f2,
-                end_freq_hz: f2,
-                gain: 0.46,
-                pan: sw * 0.5,
-                osc: t.chime_osc,
-                env: AdsrEnvelope {
-                    attack_s: 0.004,
-                    decay_s: dur * 0.75,
-                    sustain_level: 0.10,
-                    release_s: dur * 0.30,
-                },
-            });
-            total_s = 0.09 + dur * 1.15 + 0.05;
-        }
-        SystemSoundEvent::SystemExclamation => {
-            // Iconic alert chord / attention triad.
-            let chord = [69u8, 73, 76]; // A4, C#5, E5
-            let dur = 0.36 * ds;
-            for (idx, &midi) in chord.iter().enumerate() {
-                let f = shifted_midi_hz(midi, shift);
-                let pan = ((idx as f32) - 1.0) * sw * 0.6;
-                notes.push(SynthNote {
-                    start_s: (idx as f32) * 0.018,
-                    duration_s: dur,
-                    freq_hz: f,
-                    end_freq_hz: f,
-                    gain: 0.34,
-                    pan,
-                    osc: t.primary_osc,
-                    env: AdsrEnvelope {
-                        attack_s: 0.003,
-                        decay_s: dur * 0.68,
-                        sustain_level: 0.14,
-                        release_s: dur * 0.25,
-                    },
-                });
-            }
-            total_s = dur + 0.08;
-        }
-        SystemSoundEvent::SystemHand => {
-            // Critical Stop: unmistakable low dissonant double-thud.
-            let dur = 0.32 * ds;
-            let low_a = shifted_midi_hz(45, shift * 0.5); // A2
-            let low_b = shifted_midi_hz(51, shift * 0.5); // Eb3 (tritone)
-            let mid = shifted_midi_hz(57, shift * 0.5); // A3
-            for &(f, g, p, start) in &[
-                (low_a, 0.48, -sw * 0.3, 0.0),
-                (low_b, 0.36, sw * 0.3, 0.0),
-                (mid, 0.28, 0.0, 0.012),
-            ] {
-                notes.push(SynthNote {
-                    start_s: start,
-                    duration_s: dur,
-                    freq_hz: f,
-                    end_freq_hz: f * 0.96,
-                    gain: g,
-                    pan: p,
-                    osc: SynthOsc::SoftSquare,
-                    env: AdsrEnvelope {
-                        attack_s: 0.003,
-                        decay_s: dur * 0.60,
-                        sustain_level: 0.10,
-                        release_s: dur * 0.30,
-                    },
-                });
-            }
-            total_s = dur + 0.06;
-        }
-        SystemSoundEvent::SystemQuestion => {
-            // Rising interrogative interval (C5 -> G5).
-            let f1 = shifted_midi_hz(72, shift);
-            let f2 = shifted_midi_hz(79, shift);
-            let dur = 0.20 * ds;
-            notes.push(SynthNote {
-                start_s: 0.0,
-                duration_s: dur,
-                freq_hz: f1,
-                end_freq_hz: f1 * 1.01,
-                gain: 0.42,
-                pan: -sw * 0.4,
-                osc: t.primary_osc,
-                env: AdsrEnvelope {
-                    attack_s: 0.005,
-                    decay_s: dur * 0.65,
-                    sustain_level: 0.15,
-                    release_s: dur * 0.25,
-                },
-            });
-            notes.push(SynthNote {
-                start_s: 0.11,
-                duration_s: dur * 1.15,
-                freq_hz: f2,
-                end_freq_hz: f2 * 1.02,
-                gain: 0.45,
-                pan: sw * 0.4,
-                osc: t.chime_osc,
-                env: AdsrEnvelope {
-                    attack_s: 0.005,
-                    decay_s: dur * 0.75,
-                    sustain_level: 0.12,
-                    release_s: dur * 0.25,
-                },
-            });
-            total_s = 0.11 + dur * 1.15 + 0.05;
-        }
-        SystemSoundEvent::SystemStart | SystemSoundEvent::WindowsLogon => {
-            // Era-specific iconic startup / logon chime progression.
-            let is_logon = matches!(event, SystemSoundEvent::WindowsLogon);
-            let progression: &[(u8, f32, f32)] = match profile {
-                SoundSchemeProfile::Win95 => &[
-                    (58, 0.00, 0.72),
-                    (65, 0.08, 0.68),
-                    (70, 0.18, 0.64),
-                    (74, 0.30, 0.58),
-                    (77, 0.42, 0.52),
-                ],
-                SoundSchemeProfile::Win98 => &[
-                    (60, 0.00, 0.45),
-                    (67, 0.12, 0.45),
-                    (72, 0.24, 0.50),
-                    (76, 0.36, 0.52),
-                ],
-                SoundSchemeProfile::WinXp => &[
-                    (75, 0.00, 0.32), // Eb5
-                    (70, 0.16, 0.28), // Bb4
-                    (65, 0.32, 0.30), // F4
-                    (70, 0.48, 0.44), // Bb4
-                    (75, 0.52, 0.44), // Eb5 shimmer
-                ],
-                SoundSchemeProfile::WinVista | SoundSchemeProfile::Win7 => &[
-                    (66, 0.00, 0.34), // F#4
-                    (71, 0.14, 0.34), // B4
-                    (73, 0.28, 0.36), // C#5
-                    (78, 0.42, 0.48), // F#5
-                ],
-                SoundSchemeProfile::Win10 | SoundSchemeProfile::Win11 => &[
-                    (65, 0.00, 0.36), // F4
-                    (69, 0.12, 0.36), // A4
-                    (72, 0.24, 0.38), // C5
-                    (76, 0.36, 0.46), // E5
-                ],
-                SoundSchemeProfile::NoSounds => &[],
-            };
-
-            let extra_shift = if is_logon { 2.0 } else { 0.0 };
-            let mut max_end = 0.2f32;
-            for (idx, &(midi, start, dur_base)) in progression.iter().enumerate() {
-                let dur = dur_base * ds;
-                let f = shifted_midi_hz(midi, shift * 0.5 + extra_shift);
-                let pan = if idx % 2 == 0 { -sw * 0.55 } else { sw * 0.55 };
-                notes.push(SynthNote {
-                    start_s: start,
-                    duration_s: dur,
-                    freq_hz: f,
-                    end_freq_hz: f,
-                    gain: 0.32,
-                    pan,
-                    osc: if idx == 0 { t.pad_osc } else { t.chime_osc },
-                    env: AdsrEnvelope {
-                        attack_s: 0.014,
-                        decay_s: dur * 0.55,
-                        sustain_level: 0.26,
-                        release_s: dur * 0.35,
-                    },
-                });
-                max_end = max_end.max(start + dur);
-            }
-            total_s = max_end + 0.08;
-        }
-        SystemSoundEvent::SystemExit | SystemSoundEvent::WindowsLogoff => {
-            // Descending resolution cadence.
-            let seq: &[(u8, f32)] = if matches!(event, SystemSoundEvent::WindowsLogoff) {
-                &[(79, 0.00), (74, 0.13), (71, 0.26), (67, 0.39)]
-            } else {
-                &[(76, 0.00), (72, 0.14), (67, 0.28), (60, 0.42)]
-            };
-            let dur = 0.28 * ds;
-            for (idx, &(midi, start)) in seq.iter().enumerate() {
-                let f = shifted_midi_hz(midi, shift * 0.5);
-                let pan = ((1.5 - idx as f32) / 1.5) * sw * 0.5;
-                notes.push(SynthNote {
-                    start_s: start,
-                    duration_s: dur,
-                    freq_hz: f,
-                    end_freq_hz: f,
-                    gain: 0.34,
-                    pan,
-                    osc: t.chime_osc,
-                    env: AdsrEnvelope {
-                        attack_s: 0.008,
-                        decay_s: dur * 0.60,
-                        sustain_level: 0.18,
-                        release_s: dur * 0.32,
-                    },
-                });
-            }
-            total_s = 0.42 + dur + 0.06;
-        }
-        SystemSoundEvent::Minimize => {
-            let f_hi = shifted_midi_hz(84, shift);
-            let f_lo = shifted_midi_hz(67, shift);
-            let dur = 0.12 * ds;
-            notes.push(SynthNote {
-                start_s: 0.0,
-                duration_s: dur,
-                freq_hz: f_hi,
-                end_freq_hz: f_lo,
-                gain: 0.36,
-                pan: 0.0,
-                osc: SynthOsc::Sine,
-                env: AdsrEnvelope {
-                    attack_s: 0.004,
-                    decay_s: dur * 0.65,
-                    sustain_level: 0.15,
-                    release_s: dur * 0.25,
-                },
-            });
-            total_s = dur + 0.02;
-        }
-        SystemSoundEvent::Maximize => {
-            let f_lo = shifted_midi_hz(67, shift);
-            let f_hi = shifted_midi_hz(84, shift);
-            let dur = 0.12 * ds;
-            notes.push(SynthNote {
-                start_s: 0.0,
-                duration_s: dur,
-                freq_hz: f_lo,
-                end_freq_hz: f_hi,
-                gain: 0.36,
-                pan: 0.0,
-                osc: SynthOsc::Sine,
-                env: AdsrEnvelope {
-                    attack_s: 0.004,
-                    decay_s: dur * 0.65,
-                    sustain_level: 0.15,
-                    release_s: dur * 0.25,
-                },
-            });
-            total_s = dur + 0.02;
-        }
-        SystemSoundEvent::MenuPopup => {
-            let f = shifted_midi_hz(88, shift);
-            let dur = 0.032;
-            notes.push(SynthNote {
-                start_s: 0.0,
-                duration_s: dur,
-                freq_hz: f,
-                end_freq_hz: f * 0.88,
-                gain: 0.30,
-                pan: 0.0,
-                osc: SynthOsc::Triangle,
-                env: AdsrEnvelope {
-                    attack_s: 0.002,
-                    decay_s: 0.020,
-                    sustain_level: 0.05,
-                    release_s: 0.008,
-                },
-            });
-            total_s = 0.04;
-        }
-        SystemSoundEvent::MenuCommand => {
-            let f = shifted_midi_hz(84, shift);
-            let dur = 0.042;
-            notes.push(SynthNote {
-                start_s: 0.0,
-                duration_s: dur,
-                freq_hz: f,
-                end_freq_hz: f * 1.06,
-                gain: 0.34,
-                pan: 0.0,
-                osc: t.primary_osc,
-                env: AdsrEnvelope {
-                    attack_s: 0.002,
-                    decay_s: 0.028,
-                    sustain_level: 0.06,
-                    release_s: 0.010,
-                },
-            });
-            total_s = 0.05;
-        }
-        SystemSoundEvent::SystemNotification => {
-            // Pleasant 3-note toast notification chime.
-            let seq = [(74u8, 0.00f32), (79, 0.08), (86, 0.16)];
-            let dur = 0.22 * ds;
-            for (idx, &(midi, start)) in seq.iter().enumerate() {
-                let f = shifted_midi_hz(midi, shift);
-                let pan = ((idx as f32) - 1.0) * sw * 0.45;
-                notes.push(SynthNote {
-                    start_s: start,
-                    duration_s: dur,
-                    freq_hz: f,
-                    end_freq_hz: f,
-                    gain: 0.36,
-                    pan,
-                    osc: t.chime_osc,
-                    env: AdsrEnvelope {
-                        attack_s: 0.004,
-                        decay_s: dur * 0.65,
-                        sustain_level: 0.12,
-                        release_s: dur * 0.28,
-                    },
-                });
-            }
-            total_s = 0.16 + dur + 0.05;
-        }
-        SystemSoundEvent::DeviceConnect => {
-            // Iconic rising USB connect chime (G4 -> C5 -> E5).
-            let seq = [(67u8, 0.00f32), (72, 0.085), (76, 0.17)];
-            let dur = 0.18 * ds;
-            for (idx, &(midi, start)) in seq.iter().enumerate() {
-                let f = shifted_midi_hz(midi, shift);
-                let pan = ((idx as f32) - 1.0) * sw * 0.4;
-                notes.push(SynthNote {
-                    start_s: start,
-                    duration_s: dur,
-                    freq_hz: f,
-                    end_freq_hz: f,
-                    gain: 0.42,
-                    pan,
-                    osc: t.primary_osc,
-                    env: AdsrEnvelope {
-                        attack_s: 0.003,
-                        decay_s: dur * 0.65,
-                        sustain_level: 0.14,
-                        release_s: dur * 0.25,
-                    },
-                });
-            }
-            total_s = 0.17 + dur + 0.05;
-        }
-        SystemSoundEvent::DeviceDisconnect => {
-            // Iconic falling USB disconnect chime (E5 -> C5 -> G4).
-            let seq = [(76u8, 0.00f32), (72, 0.085), (67, 0.17)];
-            let dur = 0.18 * ds;
-            for (idx, &(midi, start)) in seq.iter().enumerate() {
-                let f = shifted_midi_hz(midi, shift);
-                let pan = ((1.0 - idx as f32)) * sw * 0.4;
-                notes.push(SynthNote {
-                    start_s: start,
-                    duration_s: dur,
-                    freq_hz: f,
-                    end_freq_hz: f,
-                    gain: 0.42,
-                    pan,
-                    osc: t.primary_osc,
-                    env: AdsrEnvelope {
-                        attack_s: 0.003,
-                        decay_s: dur * 0.65,
-                        sustain_level: 0.14,
-                        release_s: dur * 0.25,
-                    },
-                });
-            }
-            total_s = 0.17 + dur + 0.05;
-        }
-        SystemSoundEvent::EmptyRecycleBin => {
-            // Deterministic procedural paper-crumple noise burst (3 staggered crinkles).
-            let base_seed = 0xC001_5EEDu32 ^ ((profile as u32) << 8);
-            for (idx, &(start, dur, pan)) in [
-                (0.00f32, 0.09f32, -0.30f32),
-                (0.06, 0.11, 0.25),
-                (0.14, 0.12, -0.10),
-            ]
+        ev_map
             .iter()
-            .enumerate()
-            {
-                notes.push(SynthNote {
-                    start_s: start,
-                    duration_s: dur,
-                    freq_hz: 180.0 + (idx as f32) * 65.0,
-                    end_freq_hz: 260.0 + (idx as f32) * 50.0,
-                    gain: 0.42,
-                    pan,
-                    osc: SynthOsc::NoiseBurst {
-                        seed: base_seed
-                            .wrapping_add((idx as u32 + 1).wrapping_mul(0x9E37_79B9)),
-                    },
-                    env: AdsrEnvelope {
-                        attack_s: 0.006,
-                        decay_s: dur * 0.55,
-                        sustain_level: 0.25,
-                        release_s: dur * 0.35,
-                    },
-                });
+            .find(|(k, _)| k.eq_ignore_ascii_case(event_key))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Looks up the relative `.wav` path (e.g. `"win7/ding.wav"`) for `(edition, event_key)`.
+    pub fn rel_path_for_edition_event(&self, edition: &str, event_key: &str) -> Option<&str> {
+        let url = self.url_for_edition_event(edition, event_key)?;
+        url.strip_prefix("/sounds/windows-real/").or(Some(url))
+    }
+
+    /// Looks up the `/sounds/windows-real/...` URL for `(profile, event)`.
+    pub fn url_for_profile_event(
+        &self,
+        profile: SoundSchemeProfile,
+        event: SystemSoundEvent,
+    ) -> Option<&str> {
+        let edition = profile.manifest_edition()?;
+        let event_key = event.manifest_event_key()?;
+        self.url_for_edition_event(edition, event_key)
+    }
+
+    /// Looks up the relative `.wav` path for `(profile, event)`.
+    pub fn rel_path_for_profile_event(
+        &self,
+        profile: SoundSchemeProfile,
+        event: SystemSoundEvent,
+    ) -> Option<&str> {
+        let url = self.url_for_profile_event(profile, event)?;
+        url.strip_prefix("/sounds/windows-real/").or(Some(url))
+    }
+
+    /// Looks up the `/sounds/windows-real/...` URL for `(era, event)`.
+    pub fn url_for_era_event(&self, era: WindowsEra, event: SystemSoundEvent) -> Option<&str> {
+        let edition = era_manifest_edition(era);
+        let event_key = event.manifest_event_key()?;
+        self.url_for_edition_event(edition, event_key)
+    }
+
+    /// Looks up metadata for a manifest relative path or `/sounds/windows-real/...` URL.
+    pub fn file_metadata(&self, rel_or_url: &str) -> Option<&ManifestFileMetadata> {
+        let norm = Self::normalize_rel_path(rel_or_url);
+        self.files.get(&norm)
+    }
+
+    /// Matches a Windows path or filename against manifest `sourcePath` entries,
+    /// preferring files referenced by `preferred_edition` when provided.
+    pub fn lookup_by_source_filename(
+        &self,
+        preferred_edition: Option<&str>,
+        path_or_name: &str,
+    ) -> Option<&ManifestFileMetadata> {
+        let norm = Self::normalize_rel_path(path_or_name);
+        if let Some(meta) = self.files.get(&norm) {
+            return Some(meta);
+        }
+
+        let target_base = path_or_name
+            .rsplit(|c| c == '\\' || c == '/')
+            .next()
+            .unwrap_or(path_or_name)
+            .trim()
+            .to_ascii_lowercase();
+        if target_base.is_empty() {
+            return None;
+        }
+
+        if let Some(edition) = preferred_edition {
+            if let Some(ev_map) = self.editions.get(edition) {
+                for url in ev_map.values() {
+                    let rel = Self::normalize_rel_path(url);
+                    if let Some(meta) = self.files.get(&rel) {
+                        let src_base = meta
+                            .source_path
+                            .rsplit(|c| c == '\\' || c == '/')
+                            .next()
+                            .unwrap_or(&meta.source_path)
+                            .to_ascii_lowercase();
+                        let rel_base = meta
+                            .rel_path
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(&meta.rel_path)
+                            .to_ascii_lowercase();
+                        if src_base == target_base || rel_base == target_base {
+                            return Some(meta);
+                        }
+                    }
+                }
             }
-            total_s = 0.30;
         }
-        SystemSoundEvent::Open => {
-            let f1 = shifted_midi_hz(72, shift);
-            let f2 = shifted_midi_hz(77, shift);
-            let dur = 0.11 * ds;
-            notes.push(SynthNote {
-                start_s: 0.0,
-                duration_s: dur,
-                freq_hz: f1,
-                end_freq_hz: f2,
-                gain: 0.34,
-                pan: -sw * 0.2,
-                osc: t.primary_osc,
-                env: AdsrEnvelope {
-                    attack_s: 0.003,
-                    decay_s: dur * 0.65,
-                    sustain_level: 0.12,
-                    release_s: dur * 0.25,
-                },
-            });
-            total_s = dur + 0.02;
-        }
-        SystemSoundEvent::Close => {
-            let f1 = shifted_midi_hz(77, shift);
-            let f2 = shifted_midi_hz(70, shift);
-            let dur = 0.11 * ds;
-            notes.push(SynthNote {
-                start_s: 0.0,
-                duration_s: dur,
-                freq_hz: f1,
-                end_freq_hz: f2,
-                gain: 0.34,
-                pan: sw * 0.2,
-                osc: t.primary_osc,
-                env: AdsrEnvelope {
-                    attack_s: 0.003,
-                    decay_s: dur * 0.65,
-                    sustain_level: 0.12,
-                    release_s: dur * 0.25,
-                },
-            });
-            total_s = dur + 0.02;
+
+        self.files.values().find(|meta| {
+            let src_base = meta
+                .source_path
+                .rsplit(|c| c == '\\' || c == '/')
+                .next()
+                .unwrap_or(&meta.source_path)
+                .to_ascii_lowercase();
+            let rel_base = meta
+                .rel_path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&meta.rel_path)
+                .to_ascii_lowercase();
+            src_base == target_base || rel_base == target_base
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+enum JsonValue {
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(String),
+    Array,
+    Object(BTreeMap<String, JsonValue>),
+}
+
+impl JsonValue {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(s) => Some(s.as_str()),
+            _ => None,
         }
     }
 
-    (notes, total_s)
+    fn as_u64(&self) -> Option<u64> {
+        match self {
+            Self::Number(n) if *n >= 0.0 && n.is_finite() => Some(*n as u64),
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
 }
 
-/// Synthesizes deterministic 48 kHz stereo `f32` PCM for a `(profile, event)` pair.
-/// Returns an empty vector for `SoundSchemeProfile::NoSounds`.
-pub fn synthesize_event_pcm(profile: SoundSchemeProfile, event: SystemSoundEvent) -> Vec<f32> {
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            bytes: input.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn is_eof(&self) -> bool {
+        self.pos >= self.bytes.len()
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(b) = self.peek() {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn parse_value(&mut self) -> Result<JsonValue, String> {
+        self.skip_ws();
+        let Some(b) = self.peek() else {
+            return Err("unexpected end of JSON".to_string());
+        };
+        match b {
+            b'{' => self.parse_object(),
+            b'[' => self.parse_array(),
+            b'"' => self.parse_string().map(JsonValue::String),
+            b't' => self.expect_literal(b"true", JsonValue::Bool(true)),
+            b'f' => self.expect_literal(b"false", JsonValue::Bool(false)),
+            b'n' => self.expect_literal(b"null", JsonValue::Null),
+            b'-' | b'0'..=b'9' => self.parse_number(),
+            _ => Err(format!("unexpected JSON byte 0x{b:02X} at {}", self.pos)),
+        }
+    }
+
+    fn expect_literal(&mut self, lit: &[u8], val: JsonValue) -> Result<JsonValue, String> {
+        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+            self.pos += lit.len();
+            Ok(val)
+        } else {
+            Err(format!("invalid JSON literal at {}", self.pos))
+        }
+    }
+
+    fn parse_object(&mut self) -> Result<JsonValue, String> {
+        self.pos += 1; // '{'
+        let mut map = BTreeMap::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(JsonValue::Object(map));
+        }
+        loop {
+            self.skip_ws();
+            if self.peek() != Some(b'"') {
+                return Err(format!("expected object key string at {}", self.pos));
+            }
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err(format!("expected ':' after key at {}", self.pos));
+            }
+            self.pos += 1;
+            let val = self.parse_value()?;
+            map.insert(key, val);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(JsonValue::Object(map));
+                }
+                _ => return Err(format!("expected ',' or '}}' at {}", self.pos)),
+            }
+        }
+    }
+
+    fn parse_array(&mut self) -> Result<JsonValue, String> {
+        self.pos += 1; // '['
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(JsonValue::Array);
+        }
+        loop {
+            let _ = self.parse_value()?;
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(JsonValue::Array);
+                }
+                _ => return Err(format!("expected ',' or ']' at {}", self.pos)),
+            }
+        }
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        self.pos += 1; // '"'
+        let mut out = String::new();
+        while let Some(b) = self.peek() {
+            self.pos += 1;
+            match b {
+                b'"' => return Ok(out),
+                b'\\' => {
+                    let Some(esc) = self.peek() else {
+                        return Err("unterminated escape sequence".to_string());
+                    };
+                    self.pos += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000C}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            if self.pos + 4 > self.bytes.len() {
+                                return Err("truncated \\u escape".to_string());
+                            }
+                            let hex = core::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
+                                .map_err(|_| "invalid UTF-8 in \\u escape".to_string())?;
+                            let code = u32::from_str_radix(hex, 16)
+                                .map_err(|_| "invalid hex in \\u escape".to_string())?;
+                            self.pos += 4;
+                            if let Some(ch) = char::from_u32(code) {
+                                out.push(ch);
+                            }
+                        }
+                        _ => return Err(format!("unsupported escape \\{}", esc as char)),
+                    }
+                }
+                _ => {
+                    let start = self.pos - 1;
+                    if b < 0x80 {
+                        out.push(b as char);
+                    } else {
+                        while self.pos < self.bytes.len() && (self.bytes[self.pos] & 0xC0) == 0x80 {
+                            self.pos += 1;
+                        }
+                        let s = core::str::from_utf8(&self.bytes[start..self.pos])
+                            .map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
+                        out.push_str(s);
+                    }
+                }
+            }
+        }
+        Err("unterminated JSON string".to_string())
+    }
+
+    fn parse_number(&mut self) -> Result<JsonValue, String> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        while let Some(b) = self.peek() {
+            if b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        let s = core::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| "invalid UTF-8 in number".to_string())?;
+        let n = s
+            .parse::<f64>()
+            .map_err(|_| format!("invalid JSON number '{s}'"))?;
+        Ok(JsonValue::Number(n))
+    }
+}
+
+/// Microsoft ADPCM (`WAVE_FORMAT_ADPCM = 0x0002`) step adaptation table.
+const MS_ADPCM_ADAPTATION_TABLE: [i32; 16] = [
+    230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230,
+];
+
+/// Standard Microsoft ADPCM predictor coefficient pairs.
+const MS_ADPCM_DEFAULT_COEFS: [(i16, i16); 7] = [
+    (256, 0),
+    (512, -256),
+    (0, 0),
+    (192, 64),
+    (240, 0),
+    (460, -208),
+    (392, -232),
+];
+
+/// Decodes a Microsoft ADPCM (format tag `0x0002`) RIFF/WAV file into a
+/// standard 16-bit PCM RIFF/WAV file so `audio_mixer::parse_wav` and
+/// `AudioEngine::play_sound` can play authentic Win98/Win2K ADPCM assets.
+/// Non-ADPCM WAV buffers are returned unchanged.
+pub fn normalize_wav_to_pcm16(wav_bytes: &[u8]) -> Result<Vec<u8>, AudioError> {
+    if wav_bytes.len() < 12 || &wav_bytes[0..4] != b"RIFF" || &wav_bytes[8..12] != b"WAVE" {
+        return Err(AudioError::InvalidWavHeader);
+    }
+
+    let mut pos = 12usize;
+    let mut fmt_chunk: Option<&[u8]> = None;
+    let mut data_chunk: Option<&[u8]> = None;
+
+    while pos + 8 <= wav_bytes.len() {
+        let id = &wav_bytes[pos..pos + 4];
+        let size = u32::from_le_bytes([
+            wav_bytes[pos + 4],
+            wav_bytes[pos + 5],
+            wav_bytes[pos + 6],
+            wav_bytes[pos + 7],
+        ]) as usize;
+        pos += 8;
+        if pos + size > wav_bytes.len() {
+            return Err(AudioError::InvalidWavHeader);
+        }
+        let chunk = &wav_bytes[pos..pos + size];
+        if id == b"fmt " {
+            fmt_chunk = Some(chunk);
+        } else if id == b"data" {
+            data_chunk = Some(chunk);
+        }
+        pos += size + (size & 1);
+    }
+
+    let fmt = fmt_chunk.ok_or(AudioError::InvalidWavHeader)?;
+    if fmt.len() < 16 {
+        return Err(AudioError::InvalidWavHeader);
+    }
+    let format_tag = u16::from_le_bytes([fmt[0], fmt[1]]);
+    if format_tag != 0x0002 {
+        // PCM / IEEE float: pass through unchanged.
+        return Ok(wav_bytes.to_vec());
+    }
+
+    let channels = u16::from_le_bytes([fmt[2], fmt[3]]) as usize;
+    let sample_rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]);
+    let block_align = u16::from_le_bytes([fmt[12], fmt[13]]) as usize;
+    let bits_per_sample = u16::from_le_bytes([fmt[14], fmt[15]]);
+    if channels == 0 || channels > 2 || block_align == 0 || bits_per_sample != 4 {
+        return Err(AudioError::UnsupportedWavFormat(format_tag, bits_per_sample));
+    }
+
+    let samples_per_block = if fmt.len() >= 20 {
+        u16::from_le_bytes([fmt[18], fmt[19]]) as usize
+    } else {
+        0
+    };
+    let mut coefs: Vec<(i16, i16)> = Vec::new();
+    if fmt.len() >= 22 {
+        let num_coef = u16::from_le_bytes([fmt[20], fmt[21]]) as usize;
+        let mut cpos = 22usize;
+        for _ in 0..num_coef {
+            if cpos + 4 > fmt.len() {
+                break;
+            }
+            let c1 = i16::from_le_bytes([fmt[cpos], fmt[cpos + 1]]);
+            let c2 = i16::from_le_bytes([fmt[cpos + 2], fmt[cpos + 3]]);
+            coefs.push((c1, c2));
+            cpos += 4;
+        }
+    }
+    if coefs.is_empty() {
+        coefs.extend_from_slice(&MS_ADPCM_DEFAULT_COEFS);
+    }
+
+    let data = data_chunk.ok_or(AudioError::InvalidWavHeader)?;
+    let header_bytes = 7 * channels;
+    let mut pcm_f32: Vec<f32> = Vec::new();
+
+    for block in data.chunks(block_align) {
+        if block.len() < header_bytes {
+            break;
+        }
+        let mut pred = [0usize; 2];
+        let mut delta = [16i32; 2];
+        let mut samp1 = [0i32; 2];
+        let mut samp2 = [0i32; 2];
+
+        let mut off = 0usize;
+        for c in 0..channels {
+            pred[c] = (block[off] as usize).min(coefs.len() - 1);
+            off += 1;
+        }
+        for c in 0..channels {
+            delta[c] = i16::from_le_bytes([block[off], block[off + 1]]) as i32;
+            off += 2;
+        }
+        for c in 0..channels {
+            samp1[c] = i16::from_le_bytes([block[off], block[off + 1]]) as i32;
+            off += 2;
+        }
+        for c in 0..channels {
+            samp2[c] = i16::from_le_bytes([block[off], block[off + 1]]) as i32;
+            off += 2;
+        }
+
+        // Emit the two preamble frames (older sample first, then newer sample).
+        for c in 0..channels {
+            pcm_f32.push((samp2[c] as f32) / 32768.0);
+        }
+        for c in 0..channels {
+            pcm_f32.push((samp1[c] as f32) / 32768.0);
+        }
+
+        let mut frames_in_block = 2usize;
+        let max_frames = if samples_per_block > 0 {
+            samples_per_block
+        } else {
+            usize::MAX
+        };
+
+        let mut ch = 0usize;
+        for &byte in &block[off..] {
+            for nibble_idx in 0..2 {
+                if frames_in_block >= max_frames {
+                    break;
+                }
+                let nibble = if nibble_idx == 0 {
+                    (byte >> 4) & 0x0F
+                } else {
+                    byte & 0x0F
+                } as usize;
+                let signed_nib = if nibble >= 8 {
+                    (nibble as i32) - 16
+                } else {
+                    nibble as i32
+                };
+                let (c1, c2) = coefs[pred[ch]];
+                let predicted = ((samp1[ch] * (c1 as i32)) + (samp2[ch] * (c2 as i32))) / 256
+                    + signed_nib * delta[ch];
+                let clamped = predicted.clamp(-32768, 32767);
+                samp2[ch] = samp1[ch];
+                samp1[ch] = clamped;
+                delta[ch] = ((MS_ADPCM_ADAPTATION_TABLE[nibble] * delta[ch]) / 256).max(16);
+                pcm_f32.push((clamped as f32) / 32768.0);
+
+                ch += 1;
+                if ch == channels {
+                    ch = 0;
+                    frames_in_block += 1;
+                }
+            }
+            if frames_in_block >= max_frames {
+                break;
+            }
+        }
+    }
+
+    Ok(encode_wav_pcm16(sample_rate, channels as u16, &pcm_f32))
+}
+
+/// Auto-discovers the `public/sounds/windows-real` directory on native hosts.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn default_sound_pack_root() -> Option<PathBuf> {
+    if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
+        let base = Path::new(manifest_dir);
+        for rel in [
+            "../../../public/sounds/windows-real",
+            "../../public/sounds/windows-real",
+            "public/sounds/windows-real",
+        ] {
+            let candidate = base.join(rel);
+            if candidate.join("manifest.json").is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Ok(mut cwd) = std::env::current_dir() {
+        for _ in 0..6 {
+            let candidate = cwd.join("public/sounds/windows-real");
+            if candidate.join("manifest.json").is_file() {
+                return Some(candidate);
+            }
+            if !cwd.pop() {
+                break;
+            }
+        }
+    }
+    None
+}
+
+/// Loads a manifest `.wav` file from `public/sounds/windows-real/` on native hosts
+/// and normalizes MS-ADPCM files into PCM16 WAV bytes.
+#[cfg(not(target_arch = "wasm32"))]
+fn load_manifest_wav_from_root(root: &Path, rel_path: &str) -> Option<Vec<u8>> {
+    let clean = WindowsSoundManifest::normalize_rel_path(rel_path);
+    if clean.is_empty() || clean.contains("..") {
+        return None;
+    }
+    let raw = std::fs::read(root.join(&clean)).ok()?;
+    normalize_wav_to_pcm16(&raw).ok()
+}
+
+/// Loads the authentic manifest-backed RIFF/WAV buffer for `(profile, event)`.
+/// Returns an empty vector for `SoundSchemeProfile::NoSounds`, for events not
+/// mapped in `public/sounds/windows-real/manifest.json`, or when no sound pack
+/// directory is present on the host (e.g. `wasm32` without preloaded VFS assets).
+pub fn synthesize_event_wav(profile: SoundSchemeProfile, event: SystemSoundEvent) -> Vec<u8> {
     if profile.is_silent() {
         return Vec::new();
     }
-    let timbre = era_timbre(profile);
-    let (notes, total_s) = build_event_notes(profile, event);
-    render_notes(&notes, total_s, timbre.reverb_mix)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let manifest = WindowsSoundManifest::embedded();
+        let Some(rel_path) = manifest.rel_path_for_profile_event(profile, event) else {
+            return Vec::new();
+        };
+        let Some(root) = default_sound_pack_root() else {
+            return Vec::new();
+        };
+        load_manifest_wav_from_root(&root, rel_path).unwrap_or_default()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (profile, event);
+        Vec::new()
+    }
 }
 
-/// Synthesizes a deterministic 48 kHz stereo 16-bit RIFF/WAV buffer for `(profile, event)`.
-/// Returns an empty vector for `SoundSchemeProfile::NoSounds`.
-pub fn synthesize_event_wav(profile: SoundSchemeProfile, event: SystemSoundEvent) -> Vec<u8> {
-    let pcm = synthesize_event_pcm(profile, event);
-    if pcm.is_empty() {
+/// Decodes and resamples the authentic manifest-backed `.wav` for `(profile, event)`
+/// into 48 kHz interleaved stereo `f32` PCM.
+/// Returns an empty vector for `SoundSchemeProfile::NoSounds` or unmapped events.
+pub fn synthesize_event_pcm(profile: SoundSchemeProfile, event: SystemSoundEvent) -> Vec<f32> {
+    let wav = synthesize_event_wav(profile, event);
+    if wav.is_empty() {
         return Vec::new();
     }
-    encode_wav_pcm16(MIXER_SAMPLE_RATE, MIXER_CHANNELS as u16, &pcm)
+    let Ok(parsed) = parse_wav(&wav) else {
+        return Vec::new();
+    };
+    resample_to_48k_stereo(
+        &parsed.samples,
+        parsed.format.samples_per_sec,
+        parsed.format.channels,
+    )
 }
 
-/// Synthesizes a deterministic 48 kHz stereo `f32` PCM simple beep tone
+/// Generates a 48 kHz stereo `f32` PCM IBM PC Speaker hardware tone
 /// (default 800 Hz, 150 ms for `MessageBeep(0xFFFFFFFF)`).
 pub fn synthesize_simple_beep_pcm(freq_hz: f32, duration_ms: u32) -> Vec<f32> {
+    let sr = MIXER_SAMPLE_RATE as f32;
     let dur_s = (duration_ms.max(10) as f32) / 1000.0;
-    let note = SynthNote {
-        start_s: 0.0,
-        duration_s: dur_s,
-        freq_hz: freq_hz.clamp(37.0, 20_000.0),
-        end_freq_hz: freq_hz.clamp(37.0, 20_000.0),
-        gain: 0.45,
-        pan: 0.0,
-        osc: SynthOsc::Sine,
-        env: AdsrEnvelope {
-            attack_s: 0.005,
-            decay_s: 0.010,
-            sustain_level: 1.0,
-            release_s: 0.008,
-        },
-    };
-    render_notes(&[note], dur_s, 0.0)
+    let total_frames = ((dur_s * sr) as usize).max(1);
+    let freq = freq_hz.clamp(37.0, 20_000.0);
+    let ramp_frames = ((0.005 * sr) as usize).max(1).min(total_frames / 2);
+    let mut stereo = Vec::with_capacity(total_frames * MIXER_CHANNELS);
+    for frame in 0..total_frames {
+        let phase = TAU * freq * (frame as f32) / sr;
+        let env = if frame < ramp_frames {
+            (frame as f32) / (ramp_frames as f32)
+        } else if frame + ramp_frames >= total_frames {
+            ((total_frames - 1 - frame) as f32) / (ramp_frames as f32)
+        } else {
+            1.0
+        };
+        let sample = sin_f32(phase) * 0.45 * env;
+        stereo.push(sample);
+        stereo.push(sample);
+    }
+    stereo
 }
 
-/// Synthesizes the canonical 800 Hz 150 ms RIFF/WAV buffer for `MessageBeep(0xFFFFFFFF)`.
+/// Generates the canonical 800 Hz 150 ms RIFF/WAV buffer for `MessageBeep(0xFFFFFFFF)`.
 pub fn synthesize_simple_beep_wav() -> Vec<u8> {
     let pcm = synthesize_simple_beep_pcm(800.0, 150);
     encode_wav_pcm16(MIXER_SAMPLE_RATE, MIXER_CHANNELS as u16, &pcm)
@@ -2089,6 +2146,12 @@ pub enum PlaybackResolution {
     MemoryWav,
     ResourceWav { hmod: u32, key: String },
     FileWav(String),
+    ManifestWav {
+        edition: String,
+        rel_path: String,
+        url: String,
+        event: SystemSoundEvent,
+    },
     SynthesizedEvent {
         profile: SoundSchemeProfile,
         event: SystemSoundEvent,
@@ -2113,7 +2176,7 @@ pub struct PlaybackRecord {
 }
 
 /// Full `winmm.dll` `PlaySound` + `user32.dll` `MessageBeep` + system sound
-/// schemes runtime backed by `AudioEngine`.
+/// schemes runtime backed by `AudioEngine` and `public/sounds/windows-real/manifest.json`.
 #[derive(Debug, Clone)]
 pub struct WinmmSoundSystem {
     pub engine: AudioEngine,
@@ -2122,10 +2185,13 @@ pub struct WinmmSoundSystem {
     pub beep_enabled: bool,
     pub system_sounds_volume: f32,
     pub system_sounds_muted: bool,
+    manifest: WindowsSoundManifest,
+    #[cfg(not(target_arch = "wasm32"))]
+    sound_pack_root: Option<PathBuf>,
     vfs_wav_files: BTreeMap<String, Vec<u8>>,
     module_resources_by_id: BTreeMap<(u32, u32), Vec<u8>>,
     module_resources_by_name: BTreeMap<(u32, String), Vec<u8>>,
-    synth_cache: BTreeMap<(SoundSchemeProfile, SystemSoundEvent), Vec<u8>>,
+    manifest_wav_cache: BTreeMap<String, Vec<u8>>,
     simple_beep_wav: Option<Vec<u8>>,
     active_async_voice: Option<VoiceId>,
     pub last_playback: Option<PlaybackRecord>,
@@ -2139,7 +2205,8 @@ impl Default for WinmmSoundSystem {
 }
 
 impl WinmmSoundSystem {
-    /// Creates a new sound system initialized to `profile` with a fresh `AudioEngine`.
+    /// Creates a new sound system initialized to `profile` with a fresh `AudioEngine`
+    /// and the embedded `public/sounds/windows-real/manifest.json` catalog.
     pub fn new(profile: SoundSchemeProfile) -> Self {
         Self {
             engine: AudioEngine::new(),
@@ -2148,10 +2215,13 @@ impl WinmmSoundSystem {
             beep_enabled: true,
             system_sounds_volume: 1.0,
             system_sounds_muted: false,
+            manifest: WindowsSoundManifest::embedded().clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            sound_pack_root: default_sound_pack_root(),
             vfs_wav_files: BTreeMap::new(),
             module_resources_by_id: BTreeMap::new(),
             module_resources_by_name: BTreeMap::new(),
-            synth_cache: BTreeMap::new(),
+            manifest_wav_cache: BTreeMap::new(),
             simple_beep_wav: None,
             active_async_voice: None,
             last_playback: None,
@@ -2162,6 +2232,68 @@ impl WinmmSoundSystem {
     /// Creates a new sound system initialized for a `WindowsEra`.
     pub fn for_era(era: WindowsEra) -> Self {
         Self::new(SoundSchemeProfile::from_era(era))
+    }
+
+    /// Returns the active sound manifest catalog.
+    pub fn manifest(&self) -> &WindowsSoundManifest {
+        &self.manifest
+    }
+
+    /// Replaces the active sound manifest catalog and clears the decoded WAV cache.
+    pub fn set_manifest(&mut self, manifest: WindowsSoundManifest) {
+        self.manifest = manifest;
+        self.manifest_wav_cache.clear();
+    }
+
+    /// Configures the filesystem root directory containing the extracted
+    /// `public/sounds/windows-real/` `.wav` files (native hosts only).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_sound_pack_root(&mut self, root: Option<PathBuf>) {
+        self.sound_pack_root = root;
+        self.manifest_wav_cache.clear();
+    }
+
+    /// Preloads or registers a manifest `.wav` buffer by relative path
+    /// (e.g. `"win7/ding.wav"`) or URL (`"/sounds/windows-real/win7/ding.wav"`).
+    /// Useful on `wasm32` hosts that fetch `.wav` files over HTTP.
+    pub fn register_manifest_wav(&mut self, rel_or_url: &str, wav_bytes: Vec<u8>) {
+        let rel = WindowsSoundManifest::normalize_rel_path(rel_or_url);
+        let normalized = normalize_wav_to_pcm16(&wav_bytes).unwrap_or(wav_bytes);
+        self.manifest_wav_cache.insert(rel, normalized);
+    }
+
+    /// Resolves the `/sounds/windows-real/...` URL for `event` under the active scheme profile.
+    pub fn resolve_manifest_url(&self, event: SystemSoundEvent) -> Option<&str> {
+        self.manifest
+            .url_for_profile_event(self.catalog.active_profile, event)
+    }
+
+    /// Loads (with caching) the PCM16-normalized `.wav` bytes for a manifest
+    /// relative path such as `"win7/ding.wav"`.
+    pub fn load_manifest_wav(&mut self, rel_or_url: &str) -> Option<Vec<u8>> {
+        let rel = WindowsSoundManifest::normalize_rel_path(rel_or_url);
+        if rel.is_empty() {
+            return None;
+        }
+        if let Some(cached) = self.manifest_wav_cache.get(&rel) {
+            return Some(cached.clone());
+        }
+        let url_key = normalize_win_path(&format!("{WINDOWS_REAL_SOUNDS_BASE_URL}/{rel}"));
+        if let Some(bytes) = self.vfs_wav_files.get(&url_key) {
+            let norm = normalize_wav_to_pcm16(bytes).ok()?;
+            self.manifest_wav_cache.insert(rel, norm.clone());
+            return Some(norm);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(ref root) = self.sound_pack_root {
+                if let Some(wav) = load_manifest_wav_from_root(root, &rel) {
+                    self.manifest_wav_cache.insert(rel, wav.clone());
+                    return Some(wav);
+                }
+            }
+        }
+        None
     }
 
     /// Registers a WAV file in the virtual filesystem for `SND_FILENAME` lookup.
@@ -2219,7 +2351,7 @@ impl WinmmSoundSystem {
         out
     }
 
-    /// Returns cached or freshly synthesized RIFF/WAV bytes for `(profile, event)`.
+    /// Returns the cached or freshly loaded manifest RIFF/WAV bytes for `(profile, event)`.
     pub fn get_or_synth_event_wav(
         &mut self,
         profile: SoundSchemeProfile,
@@ -2228,12 +2360,14 @@ impl WinmmSoundSystem {
         if profile.is_silent() {
             return Vec::new();
         }
-        if let Some(cached) = self.synth_cache.get(&(profile, event)) {
-            return cached.clone();
-        }
-        let wav = synthesize_event_wav(profile, event);
-        self.synth_cache.insert((profile, event), wav.clone());
-        wav
+        let Some(rel_path) = self
+            .manifest
+            .rel_path_for_profile_event(profile, event)
+            .map(str::to_string)
+        else {
+            return Vec::new();
+        };
+        self.load_manifest_wav(&rel_path).unwrap_or_default()
     }
 
     fn get_or_synth_simple_beep_wav(&mut self) -> Vec<u8> {
@@ -2527,33 +2661,77 @@ impl WinmmSoundSystem {
             );
         }
 
-        // Otherwise synthesize deterministically for the active era profile.
-        if let Some(ev) = resolved.canonical_event {
-            let profile = self.catalog.active_profile;
-            if profile.is_silent() {
-                return ResolveOutcome::IntentionallySilent(resolved.event_key);
-            }
-            let wav = self.get_or_synth_event_wav(profile, ev);
-            return ResolveOutcome::Wav(
-                wav,
-                PlaybackResolution::SynthesizedEvent { profile, event: ev },
-            );
+        // Resolve via the authentic Windows manifest for the active era profile.
+        let profile = self.catalog.active_profile;
+        if profile.is_silent() {
+            return ResolveOutcome::IntentionallySilent(resolved.event_key);
         }
 
-        // Non-canonical event pointing to a known media filename.
+        if let Some(ev) = resolved.canonical_event {
+            return self.resolve_manifest_event(profile, ev, &resolved.event_key);
+        }
+
+        // Non-canonical event pointing to a known manifest or Windows media filename.
         if let Some(ev) = SystemSoundEvent::from_media_filename(&resolved.sound_path) {
-            let profile = self.catalog.active_profile;
-            if profile.is_silent() {
-                return ResolveOutcome::IntentionallySilent(resolved.event_key);
+            return self.resolve_manifest_event(profile, ev, &resolved.event_key);
+        }
+
+        if let Some(meta) = self
+            .manifest
+            .lookup_by_source_filename(profile.manifest_edition(), &resolved.sound_path)
+            .cloned()
+        {
+            if let Some(wav) = self.load_manifest_wav(&meta.rel_path) {
+                let edition = profile
+                    .manifest_edition()
+                    .unwrap_or(&meta.source_edition)
+                    .to_string();
+                let event = SystemSoundEvent::from_media_filename(&meta.source_path)
+                    .unwrap_or(SystemSoundEvent::SystemDefault);
+                return ResolveOutcome::Wav(
+                    wav,
+                    PlaybackResolution::ManifestWav {
+                        edition,
+                        rel_path: meta.rel_path,
+                        url: meta.url,
+                        event,
+                    },
+                );
             }
-            let wav = self.get_or_synth_event_wav(profile, ev);
-            return ResolveOutcome::Wav(
-                wav,
-                PlaybackResolution::SynthesizedEvent { profile, event: ev },
-            );
         }
 
         ResolveOutcome::NotFound
+    }
+
+    fn resolve_manifest_event(
+        &mut self,
+        profile: SoundSchemeProfile,
+        event: SystemSoundEvent,
+        event_key: &str,
+    ) -> ResolveOutcome {
+        let Some(edition) = profile.manifest_edition() else {
+            return ResolveOutcome::IntentionallySilent(event_key.to_string());
+        };
+        let Some(url) = self
+            .manifest
+            .url_for_profile_event(profile, event)
+            .map(str::to_string)
+        else {
+            return ResolveOutcome::IntentionallySilent(event_key.to_string());
+        };
+        let rel_path = WindowsSoundManifest::normalize_rel_path(&url);
+        let Some(wav) = self.load_manifest_wav(&rel_path) else {
+            return ResolveOutcome::NotFound;
+        };
+        ResolveOutcome::Wav(
+            wav,
+            PlaybackResolution::ManifestWav {
+                edition: edition.to_string(),
+                rel_path,
+                url,
+                event,
+            },
+        )
     }
 
     fn resolve_filename(&mut self, path: &str) -> ResolveOutcome {
@@ -2568,17 +2746,50 @@ impl WinmmSoundSystem {
                 PlaybackResolution::FileWav(trimmed.to_string()),
             );
         }
+
+        let effective_profile = if self.catalog.active_profile.is_silent() {
+            SoundSchemeProfile::WinXp
+        } else {
+            self.catalog.active_profile
+        };
+        let preferred_edition = effective_profile.manifest_edition();
+
+        // Direct manifest URL, relative path, or authentic Windows sourcePath lookup.
+        if let Some(meta) = self
+            .manifest
+            .lookup_by_source_filename(preferred_edition, trimmed)
+            .cloned()
+        {
+            if let Some(wav) = self.load_manifest_wav(&meta.rel_path) {
+                let edition = preferred_edition
+                    .unwrap_or(&meta.source_edition)
+                    .to_string();
+                let event = SystemSoundEvent::from_media_filename(trimmed)
+                    .or_else(|| SystemSoundEvent::from_media_filename(&meta.source_path))
+                    .unwrap_or(SystemSoundEvent::SystemDefault);
+                return ResolveOutcome::Wav(
+                    wav,
+                    PlaybackResolution::ManifestWav {
+                        edition,
+                        rel_path: meta.rel_path,
+                        url: meta.url,
+                        event,
+                    },
+                );
+            }
+        }
+
         if let Some(ev) = SystemSoundEvent::from_media_filename(trimmed) {
-            let profile = if self.catalog.active_profile.is_silent() {
-                SoundSchemeProfile::WinXp
-            } else {
-                self.catalog.active_profile
-            };
-            let wav = self.get_or_synth_event_wav(profile, ev);
-            return ResolveOutcome::Wav(
-                wav,
-                PlaybackResolution::SynthesizedEvent { profile, event: ev },
-            );
+            let outcome = self.resolve_manifest_event(effective_profile, ev, ev.alias_name());
+            if !matches!(outcome, ResolveOutcome::IntentionallySilent(_)) {
+                return outcome;
+            }
+            // Fallback to Win7 manifest if the active edition did not map that legacy filename.
+            let win7_outcome =
+                self.resolve_manifest_event(SoundSchemeProfile::Win7, ev, ev.alias_name());
+            if !matches!(win7_outcome, ResolveOutcome::IntentionallySilent(_)) {
+                return win7_outcome;
+            }
         }
         ResolveOutcome::NotFound
     }
@@ -2623,7 +2834,8 @@ impl WinmmSoundSystem {
         fdw_sound: u32,
         resolution: PlaybackResolution,
     ) -> Result<(), AudioError> {
-        let parsed = parse_wav(wav_bytes)?;
+        let normalized = normalize_wav_to_pcm16(wav_bytes)?;
+        let parsed = parse_wav(&normalized)?;
         let channels = parsed.format.channels.max(1) as usize;
         let src_frames = parsed.samples.len() / channels;
         let duration_ms = if parsed.format.samples_per_sec > 0 {
@@ -2643,7 +2855,7 @@ impl WinmmSoundSystem {
         let is_loop = (fdw_sound & SND_LOOP) != 0;
         let is_system = (fdw_sound & SND_SYSTEM) != 0;
         let engine_flags = SND_PURGE | if is_loop { SND_LOOP } else { 0 };
-        let voice_id = self.engine.play_sound(Some(wav_bytes), engine_flags)?;
+        let voice_id = self.engine.play_sound(Some(&normalized), engine_flags)?;
 
         if is_system {
             if let Some(vid) = voice_id {
@@ -2959,11 +3171,19 @@ mod tests {
             let val = catalog
                 .get_registry_value(&cur_path)
                 .expect("every canonical event must have a .Current registry value");
-            assert!(
-                !val.is_empty(),
-                "WinXP event {} must map to a non-empty WAV path",
-                ev.alias_name()
-            );
+            if ev.manifest_wav_url(SoundSchemeProfile::WinXp).is_some() {
+                assert!(
+                    !val.is_empty(),
+                    "WinXP manifest-mapped event {} must map to a non-empty WAV path",
+                    ev.alias_name()
+                );
+            } else {
+                assert!(
+                    val.is_empty(),
+                    "WinXP unmapped event {} must be empty",
+                    ev.alias_name()
+                );
+            }
 
             let label_path = format!(r"HKCU\AppEvents\EventLabels\{}", ev.alias_name());
             assert_eq!(
@@ -2975,6 +3195,65 @@ mod tests {
         let exported = catalog.export_registry_entries();
         assert!(exported.contains_key(r"HKCU\AppEvents\Schemes\Apps\.Default\DeviceConnect\.Current"));
         assert!(exported.contains_key(r"HKCU\AppEvents\Schemes\Apps\.Default\EmptyRecycleBin\.Current"));
+    }
+
+    #[test]
+    fn embedded_manifest_matches_all_47_real_wav_files() {
+        let manifest = WindowsSoundManifest::embedded();
+        assert_eq!(manifest.schema_version, 1);
+        assert_eq!(manifest.total_files, 47);
+        assert_eq!(manifest.total_bytes, 5_266_696);
+        assert_eq!(manifest.files.len(), 47);
+        assert_eq!(manifest.editions.len(), 11);
+
+        for edition in [
+            "win31", "win95", "win98", "winme", "winnt4", "win2k", "winxp", "win7", "win81",
+            "win10", "win11",
+        ] {
+            let ev_map = manifest
+                .editions
+                .get(edition)
+                .unwrap_or_else(|| panic!("missing edition {edition}"));
+            assert!(
+                !ev_map.is_empty(),
+                "edition {edition} must have sound mappings"
+            );
+            for (ev_key, url) in ev_map {
+                let rel = WindowsSoundManifest::normalize_rel_path(url);
+                assert!(
+                    manifest.files.contains_key(&rel),
+                    "edition {edition} event {ev_key} points to missing file {rel}"
+                );
+            }
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let root = default_sound_pack_root()
+                .expect("public/sounds/windows-real directory must be discoverable");
+            for (rel_path, meta) in &manifest.files {
+                let full_path = root.join(rel_path);
+                let raw = std::fs::read(&full_path)
+                    .unwrap_or_else(|e| panic!("failed to read {}: {e}", full_path.display()));
+                assert_eq!(
+                    raw.len() as u64,
+                    meta.bytes,
+                    "byte size mismatch for {rel_path}"
+                );
+                let normalized = normalize_wav_to_pcm16(&raw)
+                    .unwrap_or_else(|e| panic!("failed to normalize {rel_path}: {e:?}"));
+                let parsed = parse_wav(&normalized)
+                    .unwrap_or_else(|e| panic!("failed to parse {rel_path}: {e:?}"));
+                assert!(
+                    !parsed.samples.is_empty(),
+                    "decoded PCM for {rel_path} must be non-empty"
+                );
+                assert!(
+                    pcm_rms(&parsed.samples) > 0.001,
+                    "decoded PCM for {rel_path} must be audible"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3028,7 +3307,7 @@ mod tests {
     }
 
     #[test]
-    fn procedural_synth_deterministic_and_distinct_across_eras_and_events() {
+    fn manifest_wav_loading_deterministic_and_distinct_across_eras() {
         for &prof in SoundSchemeProfile::ALL {
             if prof.is_silent() {
                 assert!(synthesize_event_pcm(prof, SystemSoundEvent::SystemDefault).is_empty());
@@ -3036,37 +3315,56 @@ mod tests {
                 continue;
             }
             for &ev in SystemSoundEvent::ALL {
+                let mapped = ev.manifest_wav_url(prof).is_some();
                 let pcm_a = synthesize_event_pcm(prof, ev);
                 let pcm_b = synthesize_event_pcm(prof, ev);
-                assert_eq!(pcm_a, pcm_b, "synthesis must be 100% deterministic");
-                assert!(!pcm_a.is_empty());
-                assert_eq!(pcm_a.len() % MIXER_CHANNELS, 0);
-                let rms = pcm_rms(&pcm_a);
-                assert!(
-                    rms > 0.01 && rms < 0.95,
-                    "event {:?}/{:?} RMS out of audible bounds: {}",
-                    prof,
-                    ev,
-                    rms
-                );
+                assert_eq!(pcm_a, pcm_b, "manifest WAV decode must be deterministic");
+                if mapped {
+                    assert!(
+                        !pcm_a.is_empty(),
+                        "mapped event {:?}/{:?} must decode to non-empty PCM",
+                        prof,
+                        ev
+                    );
+                    assert_eq!(pcm_a.len() % MIXER_CHANNELS, 0);
+                    let rms = pcm_rms(&pcm_a);
+                    assert!(
+                        rms > 0.001 && rms < 1.0,
+                        "event {:?}/{:?} RMS out of audible bounds: {}",
+                        prof,
+                        ev,
+                        rms
+                    );
+                } else {
+                    assert!(
+                        pcm_a.is_empty(),
+                        "unmapped event {:?}/{:?} must be silent",
+                        prof,
+                        ev
+                    );
+                }
             }
         }
 
-        // Distinct eras produce distinct waveforms for the same event.
-        let xp_start = synthesize_event_wav(SoundSchemeProfile::WinXp, SystemSoundEvent::SystemStart);
+        // Distinct eras load distinct authentic Microsoft startup WAV assets.
         let w95_start =
             synthesize_event_wav(SoundSchemeProfile::Win95, SystemSoundEvent::SystemStart);
+        let w98_start =
+            synthesize_event_wav(SoundSchemeProfile::Win98, SystemSoundEvent::SystemStart);
+        let xp_start =
+            synthesize_event_wav(SoundSchemeProfile::WinXp, SystemSoundEvent::SystemStart);
+        let w7_start =
+            synthesize_event_wav(SoundSchemeProfile::Win7, SystemSoundEvent::SystemStart);
         let w11_start =
             synthesize_event_wav(SoundSchemeProfile::Win11, SystemSoundEvent::SystemStart);
-        assert_ne!(xp_start, w95_start);
-        assert_ne!(xp_start, w11_start);
-        assert_ne!(w95_start, w11_start);
+        assert_ne!(w95_start, w98_start);
+        assert_ne!(w98_start, xp_start);
+        assert_ne!(xp_start, w7_start);
+        assert_ne!(w7_start, w11_start);
 
-        // Verify valid 48 kHz stereo PCM16 RIFF/WAV header.
-        let parsed = parse_wav(&xp_start).expect("synthesized WAV must parse cleanly");
-        assert_eq!(parsed.format.samples_per_sec, MIXER_SAMPLE_RATE);
-        assert_eq!(parsed.format.channels, 2);
-        assert_eq!(parsed.format.bits_per_sample, 16);
+        let parsed = parse_wav(&w11_start).expect("manifest WAV must parse cleanly");
+        assert!(parsed.format.samples_per_sec >= 11_025);
+        assert!(parsed.format.channels >= 1);
     }
 
     #[test]
@@ -3081,9 +3379,18 @@ mod tests {
             SND_ALIAS | SND_ASYNC
         ));
         assert!(sys.is_async_playing());
+        assert_eq!(
+            sys.last_playback.as_ref().map(|r| &r.resolution),
+            Some(&PlaybackResolution::ManifestWav {
+                edition: "win11".to_string(),
+                rel_path: "win11/hardware-insert.wav".to_string(),
+                url: "/sounds/windows-real/win11/hardware-insert.wav".to_string(),
+                event: SystemSoundEvent::DeviceConnect,
+            })
+        );
 
-        let mix = sys.mix_frames(2048);
-        assert!(pcm_rms(&mix) > 0.01, "AudioEngine must output audible PCM");
+        let mix = sys.mix_frames(4096);
+        assert!(pcm_rms(&mix) > 0.001, "AudioEngine must output audible PCM");
 
         // PlaySoundW with SND_ALIAS_ID.
         assert!(sys.PlaySoundW(
@@ -3093,14 +3400,17 @@ mod tests {
         ));
         assert_eq!(
             sys.last_playback.as_ref().map(|r| &r.resolution),
-            Some(&PlaybackResolution::SynthesizedEvent {
-                profile: SoundSchemeProfile::Win11,
+            Some(&PlaybackResolution::ManifestWav {
+                edition: "win11".to_string(),
+                rel_path: "win11/foreground.wav".to_string(),
+                url: "/sounds/windows-real/win11/foreground.wav".to_string(),
                 event: SystemSoundEvent::SystemHand,
             })
         );
         assert!(sys.last_playback.as_ref().unwrap().synchronous);
-        let hand_mix = sys.mix_frames(2048);
-        assert!(pcm_rms(&hand_mix) > 0.01);
+        let hand_frames = sys.last_playback.as_ref().unwrap().frame_count.min(48_000);
+        let hand_mix = sys.mix_frames(hand_frames.max(4096));
+        assert!(pcm_rms(&hand_mix) > 0.001);
     }
 
     #[test]
@@ -3264,25 +3574,43 @@ mod tests {
     fn message_beep_all_types_and_no_sounds_scheme() {
         let mut sys = WinmmSoundSystem::new(SoundSchemeProfile::Win7);
 
-        for &(u_type, expected_event) in &[
-            (MB_OK, SystemSoundEvent::SystemDefault),
-            (MB_ICONHAND, SystemSoundEvent::SystemHand),
-            (MB_ICONQUESTION, SystemSoundEvent::SystemQuestion),
-            (MB_ICONEXCLAMATION, SystemSoundEvent::SystemExclamation),
-            (MB_ICONASTERISK, SystemSoundEvent::SystemAsterisk),
+        for &(u_type, expected_event, expected_rel) in &[
+            (MB_OK, SystemSoundEvent::SystemDefault, "win7/default.wav"),
+            (
+                MB_ICONHAND,
+                SystemSoundEvent::SystemHand,
+                "win7/critical.wav",
+            ),
+            (
+                MB_ICONQUESTION,
+                SystemSoundEvent::SystemQuestion,
+                "win7/exclamation.wav",
+            ),
+            (
+                MB_ICONEXCLAMATION,
+                SystemSoundEvent::SystemExclamation,
+                "win7/exclamation.wav",
+            ),
+            (
+                MB_ICONASTERISK,
+                SystemSoundEvent::SystemAsterisk,
+                "win7/error.wav",
+            ),
         ] {
             assert!(sys.MessageBeep(u_type));
             assert_eq!(
                 sys.last_playback.as_ref().map(|r| &r.resolution),
-                Some(&PlaybackResolution::SynthesizedEvent {
-                    profile: SoundSchemeProfile::Win7,
+                Some(&PlaybackResolution::ManifestWav {
+                    edition: "win7".to_string(),
+                    rel_path: expected_rel.to_string(),
+                    url: format!("/sounds/windows-real/{expected_rel}"),
                     event: expected_event,
                 })
             );
-            assert!(pcm_rms(&sys.mix_frames(1024)) > 0.01);
+            assert!(pcm_rms(&sys.mix_frames(4096)) > 0.001);
         }
 
-        // 0xFFFFFFFF simple 800 Hz beep
+        // 0xFFFFFFFF simple 800 Hz PC speaker beep
         assert!(sys.MessageBeep(MB_SIMPLE_BEEP));
         assert_eq!(
             sys.last_playback.as_ref().map(|r| &r.resolution),
@@ -3321,7 +3649,7 @@ mod tests {
         assert_eq!(dlg.tree.children.len(), MMSYS_SOUNDS_CONTROLS.len());
         assert!(dlg.dispatch_message(WM_INITDIALOG, 0, &mut sys));
 
-        // Select DeviceDisconnect and press Test.
+        // Select DeviceDisconnect and press Test (loads win2k/hardware-remove.wav).
         dlg.select_event(SystemSoundEvent::DeviceDisconnect);
         assert!(dlg.dispatch_message(
             WM_COMMAND,
@@ -3371,9 +3699,9 @@ mod tests {
 
     #[test]
     fn async_voice_drains_and_allows_subsequent_nostop_and_i16_mix() {
-        let mut sys = WinmmSoundSystem::new(SoundSchemeProfile::Win95);
+        let mut sys = WinmmSoundSystem::new(SoundSchemeProfile::Win98);
 
-        // MenuPopup is a short (~40 ms = 1920 frames) sound.
+        // Win98 MenuPopup is win98/nav-click.wav (authentic MS-ADPCM short click, ~44 ms).
         assert!(sys.PlaySoundW(
             PlaySoundSource::Str("MenuPopup"),
             0,
@@ -3425,17 +3753,43 @@ mod tests {
             })
         );
 
-        // %SystemRoot%\Media\<known file> resolves via procedural synthesis.
+        // %SystemRoot%\Media\<known file> resolves via the real manifest catalog.
         assert!(sys.sndPlaySoundA(
             Some(b"%SystemRoot%\\Media\\Windows Hardware Insert.wav\0"),
             SND_ASYNC | SND_NODEFAULT
         ));
+        assert!(matches!(
+            sys.last_playback.as_ref().map(|r| &r.resolution),
+            Some(PlaybackResolution::ManifestWav {
+                event: SystemSoundEvent::DeviceConnect,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn preloaded_manifest_wav_works_without_disk_sound_pack() {
+        let mut sys = WinmmSoundSystem::new(SoundSchemeProfile::Win7);
+        #[cfg(not(target_arch = "wasm32"))]
+        sys.set_sound_pack_root(None);
+
+        let custom_wav = build_test_tone_wav(523.25, 80);
+        sys.register_manifest_wav("/sounds/windows-real/win7/default.wav", custom_wav);
+
+        assert!(sys.PlaySoundW(
+            PlaySoundSource::Str("SystemDefault"),
+            0,
+            SND_ALIAS | SND_ASYNC | SND_NODEFAULT
+        ));
         assert_eq!(
             sys.last_playback.as_ref().map(|r| &r.resolution),
-            Some(&PlaybackResolution::SynthesizedEvent {
-                profile: SoundSchemeProfile::Win98,
-                event: SystemSoundEvent::DeviceConnect,
+            Some(&PlaybackResolution::ManifestWav {
+                edition: "win7".to_string(),
+                rel_path: "win7/default.wav".to_string(),
+                url: "/sounds/windows-real/win7/default.wav".to_string(),
+                event: SystemSoundEvent::SystemDefault,
             })
         );
+        assert!(pcm_rms(&sys.mix_frames(1024)) > 0.05);
     }
 }

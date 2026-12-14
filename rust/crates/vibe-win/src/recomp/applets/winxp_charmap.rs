@@ -497,6 +497,256 @@ pub fn load_string(id: u32) -> Option<&'static str> {
         .map(|(_, s)| *s)
 }
 
+// Win32 virtual key codes used by keyboard navigation and shortcuts.
+pub const VK_RETURN: u16 = 0x0D;
+pub const VK_ESCAPE: u16 = 0x1B;
+pub const VK_SPACE: u16 = 0x20;
+pub const VK_PRIOR: u16 = 0x21;
+pub const VK_NEXT: u16 = 0x22;
+pub const VK_END: u16 = 0x23;
+pub const VK_HOME: u16 = 0x24;
+pub const VK_LEFT: u16 = 0x25;
+pub const VK_UP: u16 = 0x26;
+pub const VK_RIGHT: u16 = 0x27;
+pub const VK_DOWN: u16 = 0x28;
+pub const VK_C: u16 = 0x43;
+
+// Grid pixel geometry aligned to DialogBaseUnits::MS_SHELL_DLG_8 on DLG_UCE.
+pub const GRID_X: i32 = 11;
+pub const GRID_Y: i32 = 40;
+pub const GRID_CELL_W: i32 = 20;
+pub const GRID_CELL_H: i32 = 26;
+pub const GRID_W: i32 = (GRID_COLS as i32) * GRID_CELL_W + 1;
+pub const GRID_H: i32 = (GRID_VISIBLE_ROWS as i32) * GRID_CELL_H + 1;
+pub const SCROLLBAR_W: i32 = 16;
+pub const SCROLLBAR_ARROW_H: i32 = 16;
+pub const FONT_DROPDOWN_ITEM_H: i32 = 16;
+pub const FONT_DROPDOWN_VISIBLE_ITEMS: usize = 8;
+
+/// Descriptor for an installed Windows XP font in the Character Map font selector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FontEntry {
+    pub face_name: &'static str,
+    pub is_symbol: bool,
+    pub is_truetype: bool,
+    pub is_monospace: bool,
+    pub unicode_ranges: &'static [(u16, u16)],
+}
+
+const RANGES_WIDE_UNICODE: &[(u16, u16)] = &[
+    (0x0021, 0x00FF),
+    (0x0391, 0x03A9),
+    (0x03B1, 0x03C9),
+    (0x0410, 0x044F),
+    (0x2010, 0x2026),
+    (0x20AC, 0x20AC),
+    (0x2122, 0x2122),
+    (0x2190, 0x2195),
+    (0x2200, 0x221E),
+    (0x2248, 0x2265),
+    (0x2500, 0x251C),
+    (0x2580, 0x2593),
+    (0x25A0, 0x25CF),
+    (0x2600, 0x266B),
+];
+
+const RANGES_LATIN_GREEK_CYRILLIC: &[(u16, u16)] = &[
+    (0x0021, 0x00FF),
+    (0x0391, 0x03A9),
+    (0x03B1, 0x03C9),
+    (0x0410, 0x044F),
+    (0x20AC, 0x20AC),
+    (0x2122, 0x2122),
+];
+
+const RANGES_LATIN_EXT: &[(u16, u16)] = &[
+    (0x0021, 0x00FF),
+    (0x2010, 0x2026),
+    (0x20AC, 0x20AC),
+    (0x2122, 0x2122),
+];
+
+const RANGES_CONSOLE_BOX: &[(u16, u16)] = &[
+    (0x0021, 0x00FF),
+    (0x0391, 0x03A9),
+    (0x03B1, 0x03C9),
+    (0x0410, 0x044F),
+    (0x2500, 0x251C),
+    (0x2580, 0x2593),
+    (0x25A0, 0x25CF),
+];
+
+const RANGES_SYMBOL: &[(u16, u16)] = &[(0x0021, 0x00FF)];
+const RANGES_MARLETT: &[(u16, u16)] = &[(0x0021, 0x007E)];
+
+/// Authentic Windows XP font catalog shown in `IDC_FONT`.
+pub const SYSTEM_FONTS: &[FontEntry] = &[
+    FontEntry {
+        face_name: "Arial",
+        is_symbol: false,
+        is_truetype: true,
+        is_monospace: false,
+        unicode_ranges: RANGES_WIDE_UNICODE,
+    },
+    FontEntry {
+        face_name: "Courier New",
+        is_symbol: false,
+        is_truetype: true,
+        is_monospace: true,
+        unicode_ranges: RANGES_WIDE_UNICODE,
+    },
+    FontEntry {
+        face_name: "Georgia",
+        is_symbol: false,
+        is_truetype: true,
+        is_monospace: false,
+        unicode_ranges: RANGES_LATIN_EXT,
+    },
+    FontEntry {
+        face_name: "Lucida Console",
+        is_symbol: false,
+        is_truetype: true,
+        is_monospace: true,
+        unicode_ranges: RANGES_CONSOLE_BOX,
+    },
+    FontEntry {
+        face_name: "Lucida Sans Unicode",
+        is_symbol: false,
+        is_truetype: true,
+        is_monospace: false,
+        unicode_ranges: RANGES_WIDE_UNICODE,
+    },
+    FontEntry {
+        face_name: "Marlett",
+        is_symbol: true,
+        is_truetype: true,
+        is_monospace: false,
+        unicode_ranges: RANGES_MARLETT,
+    },
+    FontEntry {
+        face_name: "Microsoft Sans Serif",
+        is_symbol: false,
+        is_truetype: true,
+        is_monospace: false,
+        unicode_ranges: RANGES_LATIN_GREEK_CYRILLIC,
+    },
+    FontEntry {
+        face_name: "Symbol",
+        is_symbol: true,
+        is_truetype: true,
+        is_monospace: false,
+        unicode_ranges: RANGES_SYMBOL,
+    },
+    FontEntry {
+        face_name: "Tahoma",
+        is_symbol: false,
+        is_truetype: true,
+        is_monospace: false,
+        unicode_ranges: RANGES_WIDE_UNICODE,
+    },
+    FontEntry {
+        face_name: "Times New Roman",
+        is_symbol: false,
+        is_truetype: true,
+        is_monospace: false,
+        unicode_ranges: RANGES_WIDE_UNICODE,
+    },
+    FontEntry {
+        face_name: "Trebuchet MS",
+        is_symbol: false,
+        is_truetype: true,
+        is_monospace: false,
+        unicode_ranges: RANGES_LATIN_EXT,
+    },
+    FontEntry {
+        face_name: "Verdana",
+        is_symbol: false,
+        is_truetype: true,
+        is_monospace: false,
+        unicode_ranges: RANGES_LATIN_GREEK_CYRILLIC,
+    },
+    FontEntry {
+        face_name: "Webdings",
+        is_symbol: true,
+        is_truetype: true,
+        is_monospace: false,
+        unicode_ranges: RANGES_SYMBOL,
+    },
+    FontEntry {
+        face_name: "Wingdings",
+        is_symbol: true,
+        is_truetype: true,
+        is_monospace: false,
+        unicode_ranges: RANGES_SYMBOL,
+    },
+];
+
+/// Unicode Subrange entry corresponding to `STRING_TABLE` IDs `10101..=10145`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnicodeSubrange {
+    pub string_id: u32,
+    pub name: &'static str,
+    pub ranges: &'static [(u16, u16)],
+}
+
+pub const UNICODE_SUBRANGES: &[UnicodeSubrange] = &[
+    UnicodeSubrange {
+        string_id: 10101,
+        name: "Latin",
+        ranges: &[(0x0021, 0x00FF)],
+    },
+    UnicodeSubrange {
+        string_id: 10102,
+        name: "General Punctuation",
+        ranges: &[(0x2010, 0x2026)],
+    },
+    UnicodeSubrange {
+        string_id: 10103,
+        name: "Currency",
+        ranges: &[(0x0024, 0x0024), (0x00A2, 0x00A5), (0x20AC, 0x20AC)],
+    },
+    UnicodeSubrange {
+        string_id: 10105,
+        name: "Letterlike Symbols",
+        ranges: &[(0x2122, 0x2122)],
+    },
+    UnicodeSubrange {
+        string_id: 10107,
+        name: "Arrows",
+        ranges: &[(0x2190, 0x2195)],
+    },
+    UnicodeSubrange {
+        string_id: 10108,
+        name: "Mathematical Operators",
+        ranges: &[(0x2200, 0x221E), (0x2248, 0x2265)],
+    },
+    UnicodeSubrange {
+        string_id: 10112,
+        name: "Box Drawings",
+        ranges: &[(0x2500, 0x251C)],
+    },
+    UnicodeSubrange {
+        string_id: 10113,
+        name: "Block Elements & Geometric Shapes",
+        ranges: &[(0x2580, 0x2593), (0x25A0, 0x25CF)],
+    },
+    UnicodeSubrange {
+        string_id: 10114,
+        name: "Symbols & Dingbats",
+        ranges: &[(0x2600, 0x266B)],
+    },
+    UnicodeSubrange {
+        string_id: 10117,
+        name: "Greek",
+        ranges: &[(0x0391, 0x03A9), (0x03B1, 0x03C9)],
+    },
+    UnicodeSubrange {
+        string_id: 10118,
+        name: "Cyrillic",
+        ranges: &[(0x0410, 0x044F)],
+    },
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CharmapAction {
     OpenHelp(&'static str),
@@ -533,6 +783,17 @@ pub struct WinXpCharmap {
     pub status_text: String,
     pub closed: bool,
     pub pending_actions: Vec<CharmapAction>,
+    pub keystroke_text: String,
+    pub clipboard_rtf: String,
+    pub zoom_popup_active: bool,
+    pub zoom_locked_by_keyboard: bool,
+    pub dragging_grid: bool,
+    pub scrollbar_dragging: bool,
+    pub font_dropdown_open: bool,
+    pub font_dropdown_scroll: usize,
+    pub font_dropdown_hover: Option<usize>,
+    pub pending_font_change: Option<(String, bool)>,
+    pub selected_subrange: Option<u32>,
 }
 
 impl Default for WinXpCharmap {
@@ -547,6 +808,7 @@ impl WinXpCharmap {
         let dialog_tree =
             RecompDialogTree::from_spec(&DLG_UCE, 0x0001_0000, DialogBaseUnits::MS_SHELL_DLG_8);
         let base_dynamic = 0x0001_0000 + 1 + DLG_UCE.controls.len() as u32;
+        let initial_chars = build_chars_for_font_and_codepage("Arial", false, 1200);
         let mut app = Self {
             dialog_tree,
             font_warning_dialog: None,
@@ -560,7 +822,7 @@ impl WinXpCharmap {
             search_active: false,
             search_reset_pending: false,
             suppress_font_warning: false,
-            chars: build_default_charset(0x0021, 0x00FF),
+            chars: initial_chars,
             selected_index: 0,
             scroll_row: 0,
             unicode_min: 0x0021,
@@ -569,6 +831,17 @@ impl WinXpCharmap {
             status_text: String::new(),
             closed: false,
             pending_actions: Vec::new(),
+            keystroke_text: String::new(),
+            clipboard_rtf: String::new(),
+            zoom_popup_active: false,
+            zoom_locked_by_keyboard: false,
+            dragging_grid: false,
+            scrollbar_dragging: false,
+            font_dropdown_open: false,
+            font_dropdown_scroll: 0,
+            font_dropdown_hover: None,
+            pending_font_change: None,
+            selected_subrange: None,
         };
         app.wm_init_dialog();
         app
@@ -673,23 +946,158 @@ impl WinXpCharmap {
         self.chars.get(self.selected_index).copied()
     }
 
+    /// Returns the catalog of installed Windows XP fonts for the font combobox.
+    pub fn available_fonts(&self) -> &'static [FontEntry] {
+        SYSTEM_FONTS
+    }
+
+    /// Returns the metadata entry for the currently selected font, if listed in `SYSTEM_FONTS`.
+    pub fn active_font_entry(&self) -> Option<&'static FontEntry> {
+        SYSTEM_FONTS
+            .iter()
+            .find(|f| f.face_name.eq_ignore_ascii_case(&self.font_name))
+    }
+
+    /// Returns the current text inside `Characters to copy` (`IDC_STRING`).
+    pub fn characters_to_copy(&self) -> &str {
+        self.dialog_tree.get_dlg_item_text(IDC_STRING).unwrap_or("")
+    }
+
+    /// Clears `Characters to copy` (`IDC_STRING`) and disables `IDC_COPY`.
+    pub fn clear_characters_to_copy(&mut self) {
+        self.set_characters_to_copy("");
+    }
+
+    /// Appends the currently selected grid character to `Characters to copy` (`IDC_SELECT`).
+    pub fn select_current_char(&mut self) -> bool {
+        self.wm_command(IDC_SELECT, BN_CLICKED)
+    }
+
+    /// Copies `Characters to copy` to the clipboard (`IDC_COPY`).
+    pub fn copy_to_clipboard(&mut self) -> bool {
+        self.wm_command(IDC_COPY, BN_CLICKED)
+    }
+
+    /// Returns the Rich Text Format (`CF_RTF`) payload corresponding to the last clipboard copy.
+    pub fn clipboard_rtf(&self) -> &str {
+        &self.clipboard_rtf
+    }
+
+    /// Returns the Windows-1252 `Alt+0NNN` keystroke hint for `ch`, if one exists.
+    pub fn keystroke_hint(ch: char) -> Option<String> {
+        win1252_keystroke_code(ch).map(|code| format!("Keystroke: Alt+0{:03}", code))
+    }
+
     fn update_status_text(&mut self) {
         if let Some(ch) = self.selected_char() {
             let cp = ch as u32;
             self.status_text = format!("U+{:04X}: {}", cp, unicode_char_name(ch));
+            self.keystroke_text = Self::keystroke_hint(ch).unwrap_or_default();
         } else {
             self.status_text = load_string(400)
                 .unwrap_or("No Character Available")
                 .to_string();
+            self.keystroke_text.clear();
         }
+    }
+
+    fn ensure_selection_visible(&mut self) {
+        if self.chars.is_empty() {
+            self.scroll_row = 0;
+            return;
+        }
+        let sel_row = self.selected_index / GRID_COLS;
+        if sel_row < self.scroll_row {
+            self.scroll_row = sel_row;
+        } else if sel_row >= self.scroll_row + GRID_VISIBLE_ROWS {
+            self.scroll_row = sel_row + 1 - GRID_VISIBLE_ROWS;
+        }
+    }
+
+    fn rebuild_chars(&mut self) {
+        if let Some(sub_id) = self.selected_subrange {
+            if let Some(sub) = UNICODE_SUBRANGES.iter().find(|s| s.string_id == sub_id) {
+                self.chars = build_chars_from_ranges(sub.ranges);
+            } else {
+                self.chars =
+                    build_chars_for_font_and_codepage(&self.font_name, self.is_symbol_font, self.code_page);
+            }
+        } else {
+            self.chars =
+                build_chars_for_font_and_codepage(&self.font_name, self.is_symbol_font, self.code_page);
+        }
+        self.selected_index = 0;
+        self.scroll_row = 0;
+        self.zoom_popup_active = false;
+        self.zoom_locked_by_keyboard = false;
     }
 
     /// Selects a font by name (then dispatches `IDC_FONT` / `CBN_SELCHANGE`).
     pub fn select_font(&mut self, face_name: &str, is_symbol: bool) -> bool {
         self.font_name = face_name.to_string();
         self.is_symbol_font = is_symbol;
+        self.font_dropdown_open = false;
+        self.font_dropdown_hover = None;
         self.dialog_tree.set_dlg_item_text(IDC_FONT, face_name);
         self.wm_command(IDC_FONT, CBN_SELCHANGE)
+    }
+
+    /// Requests a font change through the authentic XP flow: if `Characters to copy`
+    /// is non-empty and `suppress_font_warning` is false, opens Dialog `102` ("Message")
+    /// and waits for `IDOK` or `IDCANCEL`. Otherwise applies immediately.
+    pub fn request_font_change(&mut self, face_name: &str, is_symbol: bool) -> bool {
+        self.font_dropdown_open = false;
+        self.font_dropdown_hover = None;
+        if self.font_name.eq_ignore_ascii_case(face_name) && self.is_symbol_font == is_symbol {
+            return true;
+        }
+        if !self.characters_to_copy().is_empty() && !self.suppress_font_warning {
+            self.pending_font_change = Some((face_name.to_string(), is_symbol));
+            self.open_font_warning_dialog();
+            return true;
+        }
+        self.select_font(face_name, is_symbol)
+    }
+
+    /// Selects a font from `SYSTEM_FONTS` by index (respecting the font-change warning).
+    pub fn select_font_by_index(&mut self, idx: usize) -> bool {
+        if let Some(entry) = SYSTEM_FONTS.get(idx) {
+            self.request_font_change(entry.face_name, entry.is_symbol)
+        } else {
+            false
+        }
+    }
+
+    /// Opens the font combobox dropdown list.
+    pub fn open_font_dropdown(&mut self) {
+        self.font_dropdown_open = true;
+        self.zoom_popup_active = false;
+        self.zoom_locked_by_keyboard = false;
+        let current_idx = SYSTEM_FONTS
+            .iter()
+            .position(|f| f.face_name.eq_ignore_ascii_case(&self.font_name))
+            .unwrap_or(0);
+        self.font_dropdown_hover = Some(current_idx);
+        if current_idx < self.font_dropdown_scroll {
+            self.font_dropdown_scroll = current_idx;
+        } else if current_idx >= self.font_dropdown_scroll + FONT_DROPDOWN_VISIBLE_ITEMS {
+            self.font_dropdown_scroll = current_idx + 1 - FONT_DROPDOWN_VISIBLE_ITEMS;
+        }
+    }
+
+    /// Closes the font combobox dropdown list.
+    pub fn close_font_dropdown(&mut self) {
+        self.font_dropdown_open = false;
+        self.font_dropdown_hover = None;
+    }
+
+    /// Toggles the font combobox dropdown list open or closed.
+    pub fn toggle_font_dropdown(&mut self) {
+        if self.font_dropdown_open {
+            self.close_font_dropdown();
+        } else {
+            self.open_font_dropdown();
+        }
     }
 
     /// Selects a character set code page (then dispatches `IDC_CHARSET` / `CBN_SELCHANGE`).
@@ -707,8 +1115,36 @@ impl WinXpCharmap {
     /// Selects a "Group by" index (0 = All, 1 = Unicode Subrange, ...) and dispatches `IDC_GROUPBY`.
     pub fn select_group_by(&mut self, index: usize, label: &str) -> bool {
         self.group_by_index = index;
+        if index == 0 {
+            self.selected_subrange = None;
+        }
         self.dialog_tree.set_dlg_item_text(IDC_GROUPBY, label);
         self.wm_command(IDC_GROUPBY, CBN_SELCHANGE)
+    }
+
+    /// Filters the character grid to a specific Unicode Subrange (`10101..=10118`).
+    pub fn select_unicode_subrange(&mut self, string_id: u32) -> bool {
+        let Some(sub) = UNICODE_SUBRANGES.iter().find(|s| s.string_id == string_id) else {
+            return false;
+        };
+        self.selected_subrange = Some(sub.string_id);
+        self.group_by_index = 1;
+        self.dialog_tree.set_dlg_item_text(
+            IDC_GROUPBY,
+            load_string(10100).unwrap_or("Unicode Subrange"),
+        );
+        self.search_active = false;
+        self.search_reset_pending = false;
+        self.chars = build_chars_from_ranges(sub.ranges);
+        self.selected_index = 0;
+        self.scroll_row = 0;
+        self.zoom_popup_active = false;
+        self.zoom_locked_by_keyboard = false;
+        self.update_goto_unicode_state(false);
+        self.pending_actions
+            .push(CharmapAction::GroupByChanged(self.group_by_index));
+        self.update_status_text();
+        true
     }
 
     /// Updates the `Characters to copy` edit box (`104`) and fires `EN_CHANGE`.
@@ -729,6 +1165,453 @@ impl WinXpCharmap {
         self.dialog_tree
             .set_dlg_item_text(IDC_GOTOUNICODE, clamped);
         self.wm_command(IDC_GOTOUNICODE, EN_CHANGE)
+    }
+
+    /// Returns `(x, y, w, h)` of the 20x10 `CharGridWClass` client area in pixels.
+    pub fn grid_rect(&self) -> (i32, i32, i32, i32) {
+        (GRID_X, GRID_Y, GRID_W, GRID_H)
+    }
+
+    /// Returns `(x, y, w, h)` of the vertical scrollbar beside `CharGridWClass`.
+    pub fn scrollbar_rect(&self) -> (i32, i32, i32, i32) {
+        (GRID_X + GRID_W + 2, GRID_Y, SCROLLBAR_W, GRID_H)
+    }
+
+    /// Returns `(x, y, w, h)` of the visible grid cell at `(col, row)`.
+    pub fn cell_rect(&self, col: usize, row: usize) -> Option<(i32, i32, i32, i32)> {
+        if col >= GRID_COLS || row >= GRID_VISIBLE_ROWS {
+            return None;
+        }
+        Some((
+            GRID_X + (col as i32) * GRID_CELL_W + 1,
+            GRID_Y + (row as i32) * GRID_CELL_H + 1,
+            GRID_CELL_W - 1,
+            GRID_CELL_H - 1,
+        ))
+    }
+
+    /// Returns `(x, y, w, h)` of the magnified zoom popup if currently active.
+    pub fn zoom_popup_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        if !self.zoom_popup_active || self.selected_index >= self.chars.len() {
+            return None;
+        }
+        let abs_row = self.selected_index / GRID_COLS;
+        if abs_row < self.scroll_row || abs_row >= self.scroll_row + GRID_VISIBLE_ROWS {
+            return None;
+        }
+        let vis_row = abs_row - self.scroll_row;
+        let col = self.selected_index % GRID_COLS;
+        let (cx, cy, cw, ch) = self.cell_rect(col, vis_row)?;
+        let zw = GRID_CELL_W * 2 + 4;
+        let zh = GRID_CELL_H * 2 + 2;
+        let zx = (cx + cw / 2 - zw / 2).max(2);
+        let zy = (cy + ch / 2 - zh / 2).max(2);
+        Some((zx, zy, zw, zh))
+    }
+
+    /// Returns `(x, y, w, h)` of the open font combobox dropdown menu.
+    pub fn font_dropdown_rect(&self) -> (i32, i32, i32, i32) {
+        let base = self
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_FONT)
+            .map(|c| c.rect);
+        let (x, y, w) = match base {
+            Some(r) => (r.x, r.y + 21, r.w),
+            None => (46, 32, 303),
+        };
+        let visible = SYSTEM_FONTS.len().min(FONT_DROPDOWN_VISIBLE_ITEMS) as i32;
+        (x, y, w, visible * FONT_DROPDOWN_ITEM_H + 2)
+    }
+
+    /// Returns `(x, y, w, h)` of the bottom status bar for a surface of `(width, height)`.
+    pub fn status_bar_rect(&self, width: u32, height: u32) -> (i32, i32, i32, i32) {
+        let bar_h = 20;
+        let y = (height as i32 - bar_h).max(0);
+        (0, y, width as i32, bar_h)
+    }
+
+    /// Hit-tests `(x, y)` against the visible 20x10 character grid, returning the character index.
+    pub fn hit_test_grid(&self, x: i32, y: i32) -> Option<usize> {
+        let (gx, gy, gw, gh) = self.grid_rect();
+        if x < gx || y < gy || x >= gx + gw || y >= gy + gh {
+            return None;
+        }
+        let col = ((x - gx) / GRID_CELL_W) as usize;
+        let vis_row = ((y - gy) / GRID_CELL_H) as usize;
+        if col >= GRID_COLS || vis_row >= GRID_VISIBLE_ROWS {
+            return None;
+        }
+        let idx = (self.scroll_row + vis_row) * GRID_COLS + col;
+        if idx < self.chars.len() {
+            Some(idx)
+        } else {
+            None
+        }
+    }
+
+    /// Clicks a visible `(col, row)` cell in the grid, selecting it and opening the zoom popup.
+    pub fn click_grid_cell(&mut self, col: usize, row: usize) -> bool {
+        if col >= GRID_COLS || row >= GRID_VISIBLE_ROWS {
+            return false;
+        }
+        let idx = (self.scroll_row + row) * GRID_COLS + col;
+        if idx >= self.chars.len() {
+            return false;
+        }
+        self.font_dropdown_open = false;
+        self.selected_index = idx;
+        self.zoom_popup_active = true;
+        self.zoom_locked_by_keyboard = false;
+        self.update_status_text();
+        true
+    }
+
+    /// Double-clicks a visible `(col, row)` cell, appending its character to `Characters to copy`.
+    pub fn double_click_grid_cell(&mut self, col: usize, row: usize) -> bool {
+        if !self.click_grid_cell(col, row) {
+            return false;
+        }
+        self.zoom_popup_active = false;
+        self.wm_command(IDC_SELECT, BN_CLICKED)
+    }
+
+    /// Dismisses the magnified character zoom popup.
+    pub fn dismiss_zoom(&mut self) {
+        self.zoom_popup_active = false;
+        self.zoom_locked_by_keyboard = false;
+        self.dragging_grid = false;
+    }
+
+    /// Dispatches `WM_LBUTTONDOWN` at client pixel `(x, y)`.
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32) -> bool {
+        // 1. Modal font-change warning dialog takes priority when open.
+        if let Some(dlg) = &self.font_warning_dialog {
+            let mut hit_id = None;
+            for child in &dlg.children {
+                if child.visible && child.enabled && child.rect.contains(x, y) {
+                    hit_id = Some(child.control_id);
+                    break;
+                }
+            }
+            if let Some(id) = hit_id {
+                self.font_warning_command(id);
+                return true;
+            }
+            return false;
+        }
+
+        // 2. Open font dropdown list captures clicks.
+        if self.font_dropdown_open {
+            let (dx, dy, dw, dh) = self.font_dropdown_rect();
+            if x >= dx && y >= dy && x < dx + dw && y < dy + dh {
+                let rel_y = (y - dy - 1).max(0) as usize;
+                let item_idx = self.font_dropdown_scroll + rel_y / (FONT_DROPDOWN_ITEM_H as usize);
+                if item_idx < SYSTEM_FONTS.len() {
+                    return self.select_font_by_index(item_idx);
+                }
+            }
+            self.close_font_dropdown();
+            // Fall through if the user clicked directly on another control.
+        }
+
+        // 3. Character grid click -> select cell and show magnified zoom popup.
+        if let Some(idx) = self.hit_test_grid(x, y) {
+            self.selected_index = idx;
+            self.zoom_popup_active = true;
+            self.zoom_locked_by_keyboard = false;
+            self.dragging_grid = true;
+            self.update_status_text();
+            return true;
+        }
+
+        // 4. Vertical scrollbar click.
+        let (sx, sy, sw, sh) = self.scrollbar_rect();
+        if x >= sx && y >= sy && x < sx + sw && y < sy + sh {
+            self.zoom_popup_active = false;
+            self.zoom_locked_by_keyboard = false;
+            if y < sy + SCROLLBAR_ARROW_H {
+                return self.wm_vscroll(SB_LINEUP, 0);
+            }
+            if y >= sy + sh - SCROLLBAR_ARROW_H {
+                return self.wm_vscroll(SB_LINEDOWN, 0);
+            }
+            let (thumb_y, thumb_h) = self.scrollbar_thumb_span();
+            if y < thumb_y {
+                return self.wm_vscroll(SB_PAGEUP, 0);
+            }
+            if y >= thumb_y + thumb_h {
+                return self.wm_vscroll(SB_PAGEDOWN, 0);
+            }
+            self.scrollbar_dragging = true;
+            return true;
+        }
+
+        // 5. Dialog controls hit-testing.
+        let mut hit_control = None;
+        for child in &self.dialog_tree.children {
+            if !child.visible || !child.enabled {
+                continue;
+            }
+            let r = if child.class_name == "COMBOBOX" {
+                // Combobox closed header is ~21px tall even though DLGTEMPLATE cy includes drop list.
+                crate::recomp::PxRect {
+                    x: child.rect.x,
+                    y: child.rect.y,
+                    w: child.rect.w,
+                    h: 21,
+                }
+            } else {
+                child.rect
+            };
+            if r.contains(x, y) {
+                hit_control = Some(child.control_id);
+                break;
+            }
+        }
+
+        if let Some(ctrl_id) = hit_control {
+            self.zoom_popup_active = false;
+            self.zoom_locked_by_keyboard = false;
+            return match ctrl_id {
+                IDC_FONT => {
+                    self.toggle_font_dropdown();
+                    true
+                }
+                IDC_SELECT | IDC_COPY | IDC_HELP | IDC_ADVANCED | IDC_SEARCH => {
+                    self.wm_command(ctrl_id, BN_CLICKED)
+                }
+                IDC_CHARSET => {
+                    let cycle = [1200u32, 1252, 1251, 1253, 437];
+                    let pos = cycle.iter().position(|&cp| cp == self.code_page).unwrap_or(0);
+                    let next_cp = cycle[(pos + 1) % cycle.len()];
+                    self.select_charset(next_cp)
+                }
+                IDC_GROUPBY => {
+                    if self.group_by_index == 0 {
+                        self.select_unicode_subrange(10101)
+                    } else {
+                        self.select_group_by(0, load_string(IDS_ALL).unwrap_or("All"))
+                    }
+                }
+                _ => false,
+            };
+        }
+
+        self.dismiss_zoom();
+        false
+    }
+
+    /// Dispatches `WM_MOUSEMOVE` at client pixel `(x, y)` for live drag-zoom and dropdown hover.
+    pub fn wm_mousemove(&mut self, x: i32, y: i32) -> bool {
+        if self.dragging_grid {
+            if let Some(idx) = self.hit_test_grid(x, y) {
+                if idx != self.selected_index || !self.zoom_popup_active {
+                    self.selected_index = idx;
+                    self.zoom_popup_active = true;
+                    self.update_status_text();
+                }
+                return true;
+            }
+            return false;
+        }
+        if self.scrollbar_dragging {
+            let (_, sy, _, sh) = self.scrollbar_rect();
+            let track_top = sy + SCROLLBAR_ARROW_H;
+            let track_h = (sh - SCROLLBAR_ARROW_H * 2).max(1);
+            let max_row = self.max_scroll_row();
+            let rel = (y - track_top).clamp(0, track_h);
+            let target_row = ((rel as usize) * max_row) / (track_h as usize);
+            return self.wm_vscroll(SB_THUMBTRACK, target_row as u16);
+        }
+        if self.font_dropdown_open {
+            let (dx, dy, dw, dh) = self.font_dropdown_rect();
+            if x >= dx && y >= dy && x < dx + dw && y < dy + dh {
+                let rel_y = (y - dy - 1).max(0) as usize;
+                let item_idx = self.font_dropdown_scroll + rel_y / (FONT_DROPDOWN_ITEM_H as usize);
+                if item_idx < SYSTEM_FONTS.len() {
+                    self.font_dropdown_hover = Some(item_idx);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Dispatches `WM_LBUTTONUP` at client pixel `(x, y)`.
+    pub fn wm_lbuttonup(&mut self, _x: i32, _y: i32) -> bool {
+        let mut handled = false;
+        if self.dragging_grid {
+            self.dragging_grid = false;
+            if !self.zoom_locked_by_keyboard {
+                self.zoom_popup_active = false;
+            }
+            handled = true;
+        }
+        if self.scrollbar_dragging {
+            self.scrollbar_dragging = false;
+            handled = true;
+        }
+        handled
+    }
+
+    /// Dispatches `WM_LBUTTONDBLCLK` at client pixel `(x, y)` (double-click grid cell to Select).
+    pub fn wm_lbuttondblclk(&mut self, x: i32, y: i32) -> bool {
+        if self.font_warning_dialog.is_some() || self.font_dropdown_open {
+            return false;
+        }
+        if let Some(idx) = self.hit_test_grid(x, y) {
+            self.selected_index = idx;
+            self.zoom_popup_active = false;
+            self.zoom_locked_by_keyboard = false;
+            self.update_status_text();
+            return self.wm_command(IDC_SELECT, BN_CLICKED);
+        }
+        false
+    }
+
+    /// Dispatches `WM_MOUSEWHEEL` (`delta > 0` scrolls up, `delta < 0` scrolls down).
+    pub fn wm_mousewheel(&mut self, delta: i32) -> bool {
+        if self.font_dropdown_open {
+            let max_scroll = SYSTEM_FONTS
+                .len()
+                .saturating_sub(FONT_DROPDOWN_VISIBLE_ITEMS);
+            if delta > 0 {
+                self.font_dropdown_scroll = self.font_dropdown_scroll.saturating_sub(1);
+            } else if delta < 0 {
+                self.font_dropdown_scroll = (self.font_dropdown_scroll + 1).min(max_scroll);
+            }
+            return true;
+        }
+        if self.chars.is_empty() || delta == 0 {
+            return false;
+        }
+        let steps = (delta.abs() / 120).max(1) as usize * 3;
+        let max_row = self.max_scroll_row();
+        if delta > 0 {
+            self.scroll_row = self.scroll_row.saturating_sub(steps);
+        } else {
+            self.scroll_row = (self.scroll_row + steps).min(max_row);
+        }
+        let col = self.selected_index % GRID_COLS;
+        self.selected_index = (self.scroll_row * GRID_COLS + col).min(self.chars.len() - 1);
+        self.update_status_text();
+        true
+    }
+
+    /// Dispatches `WM_KEYDOWN` for grid navigation, Space zoom toggle, Enter select, Esc dismiss, and Ctrl+C copy.
+    pub fn wm_keydown(&mut self, vk: u16, ctrl: bool) -> bool {
+        if self.font_warning_dialog.is_some() {
+            return match vk {
+                VK_RETURN => {
+                    self.font_warning_command(IDOK);
+                    true
+                }
+                VK_ESCAPE => {
+                    self.font_warning_command(IDCANCEL);
+                    true
+                }
+                _ => false,
+            };
+        }
+
+        if self.font_dropdown_open {
+            let cur = self.font_dropdown_hover.unwrap_or(0);
+            match vk {
+                VK_UP => {
+                    let next = cur.saturating_sub(1);
+                    self.font_dropdown_hover = Some(next);
+                    if next < self.font_dropdown_scroll {
+                        self.font_dropdown_scroll = next;
+                    }
+                    return true;
+                }
+                VK_DOWN => {
+                    let next = (cur + 1).min(SYSTEM_FONTS.len().saturating_sub(1));
+                    self.font_dropdown_hover = Some(next);
+                    if next >= self.font_dropdown_scroll + FONT_DROPDOWN_VISIBLE_ITEMS {
+                        self.font_dropdown_scroll = next + 1 - FONT_DROPDOWN_VISIBLE_ITEMS;
+                    }
+                    return true;
+                }
+                VK_RETURN => return self.select_font_by_index(cur),
+                VK_ESCAPE => {
+                    self.close_font_dropdown();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        if ctrl && vk == VK_C {
+            if self.characters_to_copy().is_empty() {
+                if let Some(ch) = self.selected_char() {
+                    let s = ch.to_string();
+                    self.clipboard_rtf = build_rtf_payload(&s, &self.font_name);
+                    self.clipboard = s.clone();
+                    self.pending_actions.push(CharmapAction::CopyToClipboard(s));
+                    return true;
+                }
+                return false;
+            }
+            return self.wm_command(IDC_COPY, BN_CLICKED);
+        }
+
+        match vk {
+            VK_HOME => self.wm_accel(IDM_GRID_HOME),
+            VK_END => self.wm_accel(IDM_GRID_END),
+            VK_LEFT => self.wm_accel(IDM_GRID_LEFT),
+            VK_RIGHT => self.wm_accel(IDM_GRID_RIGHT),
+            VK_UP => self.wm_accel(IDM_GRID_UP),
+            VK_DOWN => self.wm_accel(IDM_GRID_DOWN),
+            VK_PRIOR => self.wm_accel(IDM_GRID_PAGEUP),
+            VK_NEXT => self.wm_accel(IDM_GRID_PAGEDOWN),
+            VK_SPACE => {
+                if !self.chars.is_empty() {
+                    let next = !self.zoom_popup_active;
+                    self.zoom_popup_active = next;
+                    self.zoom_locked_by_keyboard = next;
+                    true
+                } else {
+                    false
+                }
+            }
+            VK_RETURN => self.wm_command(IDC_SELECT, BN_CLICKED),
+            VK_ESCAPE => {
+                if self.zoom_popup_active {
+                    self.dismiss_zoom();
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn max_scroll_row(&self) -> usize {
+        let total_rows = self.chars.len().div_ceil(GRID_COLS);
+        total_rows.saturating_sub(GRID_VISIBLE_ROWS).max(
+            (self.chars.len().saturating_sub(1)) / GRID_COLS,
+        )
+    }
+
+    fn scrollbar_thumb_span(&self) -> (i32, i32) {
+        let (_, sy, _, sh) = self.scrollbar_rect();
+        let track_top = sy + SCROLLBAR_ARROW_H;
+        let track_h = (sh - SCROLLBAR_ARROW_H * 2).max(1);
+        let total_rows = self.chars.len().div_ceil(GRID_COLS).max(1);
+        let thumb_h = ((track_h as usize * GRID_VISIBLE_ROWS) / total_rows)
+            .clamp(16, track_h as usize) as i32;
+        let max_row = self.max_scroll_row();
+        let travel = (track_h - thumb_h).max(0);
+        let thumb_y = if max_row == 0 {
+            track_top
+        } else {
+            track_top + ((self.scroll_row.min(max_row) * travel as usize) / max_row) as i32
+        };
+        (thumb_y, thumb_h)
     }
 
     /// Dispatches `WM_COMMAND` matching `DialogFunc` (`0x100595E`..`0x1006316`).
@@ -783,8 +1666,7 @@ impl WinXpCharmap {
                 if notify_code != CBN_SELCHANGE {
                     return false;
                 }
-                self.selected_index = 0;
-                self.scroll_row = 0;
+                self.selected_subrange = None;
                 if self.is_symbol_font {
                     if self.code_page != 1200 {
                         self.code_page = 1200;
@@ -804,6 +1686,7 @@ impl WinXpCharmap {
                     let goto_ok = self.code_page == 1200 && self.group_by_index == 0;
                     self.set_control_enabled(IDC_GOTOUNICODE, goto_ok);
                 }
+                self.rebuild_chars();
                 self.pending_actions.push(CharmapAction::FontChanged {
                     face_name: self.font_name.clone(),
                     is_symbol: self.is_symbol_font,
@@ -819,6 +1702,7 @@ impl WinXpCharmap {
                 self.advanced_view = !self.advanced_view;
                 self.set_control_checked(IDC_ADVANCED, self.advanced_view);
                 self.group_by_index = 0;
+                self.selected_subrange = None;
                 self.dialog_tree
                     .set_dlg_item_text(IDC_GROUPBY, load_string(IDS_ALL).unwrap_or("All"));
                 if self.advanced_view {
@@ -843,9 +1727,7 @@ impl WinXpCharmap {
                 if self.search_active || self.search_reset_pending {
                     self.search_active = false;
                     self.search_reset_pending = false;
-                    self.chars = build_default_charset(0x0021, 0x00FF);
-                    self.selected_index = 0;
-                    self.scroll_row = 0;
+                    self.rebuild_chars();
                 }
                 self.update_status_text();
                 true
@@ -855,9 +1737,8 @@ impl WinXpCharmap {
                 if notify_code != CBN_SELCHANGE {
                     return false;
                 }
-                self.selected_index = 0;
-                self.scroll_row = 0;
-                self.chars = build_default_charset(0x0021, 0x00FF);
+                self.selected_subrange = None;
+                self.rebuild_chars();
                 self.update_goto_unicode_state(false);
                 self.pending_actions
                     .push(CharmapAction::CharsetChanged(self.code_page));
@@ -912,16 +1793,19 @@ impl WinXpCharmap {
                         .unwrap_or("")
                         .to_string();
                     let tokens = tokenize_search_query(&query);
-                    let base = build_default_charset(0x0021, 0x00FF);
+                    let base = build_chars_for_font_and_codepage(
+                        &self.font_name,
+                        self.is_symbol_font,
+                        self.code_page,
+                    );
                     self.chars = base
                         .into_iter()
-                        .filter(|&ch| {
-                            let name = unicode_char_name(ch).to_ascii_uppercase();
-                            tokens.iter().all(|tok| name.contains(tok.as_str()))
-                        })
+                        .filter(|&ch| matches_search_tokens(ch, &tokens))
                         .collect();
                     self.selected_index = 0;
                     self.scroll_row = 0;
+                    self.zoom_popup_active = false;
+                    self.zoom_locked_by_keyboard = false;
                     self.search_active = true;
                     self.search_reset_pending = true;
                     self.dialog_tree.set_dlg_item_text(
@@ -948,8 +1832,6 @@ impl WinXpCharmap {
                 if notify_code != CBN_SELCHANGE {
                     return false;
                 }
-                self.selected_index = 0;
-                self.scroll_row = 0;
                 self.search_active = false;
                 self.search_reset_pending = false;
                 self.dialog_tree.set_dlg_item_text(IDC_SEARCH_EDIT, "");
@@ -958,6 +1840,10 @@ impl WinXpCharmap {
                     load_string(IDS_SEARCH).unwrap_or("Sea&rch"),
                 );
                 self.set_control_enabled(IDC_SEARCH, false);
+                if self.group_by_index == 0 {
+                    self.selected_subrange = None;
+                }
+                self.rebuild_chars();
                 self.update_goto_unicode_state(false);
                 self.pending_actions
                     .push(CharmapAction::GroupByChanged(self.group_by_index));
@@ -990,6 +1876,8 @@ impl WinXpCharmap {
                     self.chars = build_default_charset(target, end);
                     self.selected_index = 0;
                     self.scroll_row = 0;
+                    self.zoom_popup_active = false;
+                    self.zoom_locked_by_keyboard = false;
                     self.dialog_tree.set_dlg_item_text(
                         IDC_SEARCH,
                         load_string(IDS_RESET).unwrap_or("&Reset"),
@@ -1032,7 +1920,7 @@ impl WinXpCharmap {
             }
             _ => return false,
         }
-        self.scroll_row = self.selected_index / GRID_COLS;
+        self.ensure_selection_visible();
         self.update_status_text();
         true
     }
@@ -1110,10 +1998,14 @@ impl WinXpCharmap {
                     }
                 }
                 self.font_warning_dialog = None;
+                if let Some((face_name, is_symbol)) = self.pending_font_change.take() {
+                    self.select_font(&face_name, is_symbol);
+                }
                 Some(IDOK)
             }
             IDCANCEL => {
                 self.font_warning_dialog = None;
+                self.pending_font_change = None;
                 Some(IDCANCEL)
             }
             _ => None,
@@ -1126,14 +2018,167 @@ impl WinXpCharmap {
             .get_dlg_item_text(IDC_STRING)
             .unwrap_or("")
             .to_string();
+        self.clipboard_rtf = build_rtf_payload(&text, &self.font_name);
         self.clipboard = text.clone();
         self.pending_actions
             .push(CharmapAction::CopyToClipboard(text));
     }
 
+    /// Renders the live Character Map window to RGBA32, including the 20x10 `CharGridWClass`,
+    /// vertical scrollbar, magnified click-zoom popup, open font dropdown, status bar, and
+    /// modal font-change warning dialog when active.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
-        self.dialog_tree
-            .render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF])
+        let mut buf = self
+            .dialog_tree
+            .render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]);
+        if width == 0 || height == 0 {
+            return buf;
+        }
+        let mut canvas = CharmapCanvas::new(&mut buf, width as i32, height as i32);
+
+        let c_face = [0xD4, 0xD0, 0xC8, 0xFF];
+        let c_white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let c_black = [0x00, 0x00, 0x00, 0xFF];
+        let c_grid = [0x80, 0x80, 0x80, 0xFF];
+        let c_shadow = [0x40, 0x40, 0x40, 0xFF];
+        let c_sel_bg = [0x0A, 0x24, 0x6A, 0xFF];
+        let c_track = [0xEC, 0xE9, 0xD8, 0xFF];
+
+        // 1. Sunken 20x10 character grid (CharGridWClass).
+        let (gx, gy, gw, gh) = self.grid_rect();
+        canvas.draw_sunken_frame(gx - 2, gy - 2, gw + 4, gh + 4);
+        canvas.fill_rect(gx, gy, gw, gh, c_white);
+
+        // Draw cells, gridlines, and crisp glyphs.
+        for vis_row in 0..GRID_VISIBLE_ROWS {
+            let cy = gy + (vis_row as i32) * GRID_CELL_H;
+            canvas.hline(gx, cy, gw, c_grid);
+            for col in 0..GRID_COLS {
+                let cx = gx + (col as i32) * GRID_CELL_W;
+                if vis_row == 0 {
+                    canvas.vline(cx, gy, gh, c_grid);
+                }
+                let idx = (self.scroll_row + vis_row) * GRID_COLS + col;
+                let Some(&ch) = self.chars.get(idx) else {
+                    continue;
+                };
+                let is_selected = idx == self.selected_index;
+                let cell_x = cx + 1;
+                let cell_y = cy + 1;
+                let cell_w = GRID_CELL_W - 1;
+                let cell_h = GRID_CELL_H - 1;
+
+                if is_selected {
+                    canvas.fill_rect(cell_x, cell_y, cell_w, cell_h, c_sel_bg);
+                    canvas.draw_dotted_rect(cell_x + 1, cell_y + 1, cell_w - 2, cell_h - 2, c_white);
+                }
+
+                let fg = if is_selected { c_white } else { c_black };
+                canvas.draw_glyph_scaled(
+                    ch,
+                    cell_x + (cell_w - 10) / 2,
+                    cell_y + (cell_h - 14) / 2,
+                    2,
+                    fg,
+                    self.is_symbol_font,
+                );
+            }
+        }
+        canvas.hline(gx, gy + gh - 1, gw, c_grid);
+        canvas.vline(gx + gw - 1, gy, gh, c_grid);
+
+        // 2. Vertical scrollbar beside the character grid.
+        let (sx, sy, sw, sh) = self.scrollbar_rect();
+        canvas.fill_rect(sx, sy, sw, sh, c_track);
+        // Up arrow button
+        canvas.draw_raised_button(sx, sy, sw, SCROLLBAR_ARROW_H, c_face);
+        canvas.draw_triangle_up(sx + sw / 2, sy + 6, c_black);
+        // Down arrow button
+        canvas.draw_raised_button(sx, sy + sh - SCROLLBAR_ARROW_H, sw, SCROLLBAR_ARROW_H, c_face);
+        canvas.draw_triangle_down(sx + sw / 2, sy + sh - 10, c_black);
+        // Thumb
+        let (thumb_y, thumb_h) = self.scrollbar_thumb_span();
+        canvas.draw_raised_button(sx, thumb_y, sw, thumb_h, c_face);
+
+        // 3. Magnified click-zoom popup centered over the active cell.
+        if let Some((zx, zy, zw, zh)) = self.zoom_popup_rect() {
+            if let Some(ch) = self.selected_char() {
+                // Drop shadow
+                canvas.fill_rect(zx + 2, zy + 2, zw, zh, c_shadow);
+                // Crisp white popup box with 1px black frame
+                canvas.fill_rect(zx, zy, zw, zh, c_white);
+                canvas.stroke_rect(zx, zy, zw, zh, c_black);
+                // Large 4x scaled glyph (20x28 px) centered inside popup
+                canvas.draw_glyph_scaled(
+                    ch,
+                    zx + (zw - 20) / 2,
+                    zy + (zh - 28) / 2,
+                    4,
+                    c_black,
+                    self.is_symbol_font,
+                );
+            }
+        }
+
+        // 4. Open font combobox dropdown overlay.
+        if self.font_dropdown_open {
+            let (dx, dy, dw, dh) = self.font_dropdown_rect();
+            canvas.fill_rect(dx + 2, dy + 2, dw, dh, c_shadow);
+            canvas.fill_rect(dx, dy, dw, dh, c_white);
+            canvas.stroke_rect(dx, dy, dw, dh, c_black);
+            let visible = SYSTEM_FONTS.len().min(FONT_DROPDOWN_VISIBLE_ITEMS);
+            for row in 0..visible {
+                let idx = self.font_dropdown_scroll + row;
+                let Some(entry) = SYSTEM_FONTS.get(idx) else {
+                    break;
+                };
+                let iy = dy + 1 + (row as i32) * FONT_DROPDOWN_ITEM_H;
+                let is_hi = self.font_dropdown_hover == Some(idx)
+                    || (self.font_dropdown_hover.is_none()
+                        && entry.face_name.eq_ignore_ascii_case(&self.font_name));
+                if is_hi {
+                    canvas.fill_rect(dx + 1, iy, dw - 2, FONT_DROPDOWN_ITEM_H, c_sel_bg);
+                }
+                let fg = if is_hi { c_white } else { c_black };
+                if entry.is_truetype {
+                    let tt_col = if is_hi { c_white } else { [0x00, 0x40, 0x80, 0xFF] };
+                    canvas.draw_text(dx + 4, iy + 4, "TT", tt_col);
+                }
+                canvas.draw_text(dx + 22, iy + 4, entry.face_name, fg);
+            }
+        }
+
+        // 5. Bottom Win32 status bar (left: U+XXXX name, right: Keystroke: Alt+0NNN).
+        let (bx, by, bw, bh) = self.status_bar_rect(width, height);
+        if by > 0 {
+            canvas.fill_rect(bx, by, bw, bh, c_face);
+            canvas.hline(bx, by, bw, c_white);
+            let right_w = 148.min(bw / 2);
+            let left_w = (bw - right_w - 6).max(16);
+            canvas.draw_sunken_frame(bx + 2, by + 2, left_w, bh - 4);
+            canvas.draw_text_clipped(bx + 6, by + 6, &self.status_text, left_w - 8, c_black);
+            if right_w > 24 {
+                let rx = bx + left_w + 4;
+                canvas.draw_sunken_frame(rx, by + 2, right_w, bh - 4);
+                canvas.draw_text_clipped(rx + 4, by + 6, &self.keystroke_text, right_w - 8, c_black);
+            }
+        }
+
+        // 6. Modal font-change warning dialog overlay (Dialog 102 "Message").
+        if let Some(dlg) = &self.font_warning_dialog {
+            let dw = 360.min(width as i32 - 8).max(40);
+            let dh = 132.min(height as i32 - 8).max(40);
+            let dx = ((width as i32) - dw) / 2;
+            let dy = ((height as i32) - dh) / 2;
+            canvas.fill_rect(dx + 3, dy + 3, dw, dh, c_shadow);
+            canvas.draw_raised_button(dx, dy, dw, dh, c_face);
+            canvas.fill_rect(dx + 3, dy + 3, dw - 6, 18, c_sel_bg);
+            canvas.draw_text(dx + 8, dy + 8, &dlg.title, c_white);
+            let sub = dlg.render_rgba32((dw - 6) as u32, (dh - 24) as u32, c_face);
+            canvas.blit_rgba32(dx + 3, dy + 21, dw - 6, dh - 24, &sub);
+        }
+
+        buf
     }
 }
 
@@ -1148,6 +2193,138 @@ fn build_default_charset(start: u16, end: u16) -> Vec<char> {
         }
     }
     out
+}
+
+fn build_chars_from_ranges(ranges: &[(u16, u16)]) -> Vec<char> {
+    let mut out = Vec::new();
+    for &(start, end) in ranges {
+        for cp in start..=end {
+            if (0x007F..=0x009F).contains(&cp) {
+                continue;
+            }
+            if let Some(ch) = char::from_u32(cp as u32) {
+                if !out.contains(&ch) {
+                    out.push(ch);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn build_chars_for_font_and_codepage(face_name: &str, is_symbol: bool, code_page: u32) -> Vec<char> {
+    if is_symbol {
+        if face_name.eq_ignore_ascii_case("Marlett") {
+            return build_default_charset(0x0021, 0x007E);
+        }
+        return build_default_charset(0x0021, 0x00FF);
+    }
+    match code_page {
+        1200 => {
+            if let Some(entry) = SYSTEM_FONTS
+                .iter()
+                .find(|f| f.face_name.eq_ignore_ascii_case(face_name))
+            {
+                build_chars_from_ranges(entry.unicode_ranges)
+            } else {
+                build_default_charset(0x0021, 0x00FF)
+            }
+        }
+        1252 => {
+            let mut out = build_default_charset(0x0021, 0x007E);
+            for ch in [
+                '\u{20AC}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}',
+                '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}',
+                '\u{017D}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}',
+                '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}',
+                '\u{0153}', '\u{017E}', '\u{0178}',
+            ] {
+                out.push(ch);
+            }
+            out.extend(build_default_charset(0x00A0, 0x00FF));
+            out
+        }
+        1251 => build_chars_from_ranges(&[(0x0021, 0x007E), (0x0410, 0x044F)]),
+        1253 => build_chars_from_ranges(&[(0x0021, 0x007E), (0x0391, 0x03A9), (0x03B1, 0x03C9)]),
+        437 => build_chars_from_ranges(&[(0x0021, 0x007E), (0x2500, 0x251C), (0x2580, 0x2593)]),
+        _ => build_default_charset(0x0021, 0x00FF),
+    }
+}
+
+fn build_rtf_payload(text: &str, font_name: &str) -> String {
+    let mut rtf = format!(
+        "{{\\rtf1\\ansi\\deff0{{\\fonttbl{{\\f0 {};}}}}\\f0\\fs24 ",
+        font_name
+    );
+    for ch in text.chars() {
+        match ch {
+            '\\' => rtf.push_str("\\\\"),
+            '{' => rtf.push_str("\\{"),
+            '}' => rtf.push_str("\\}"),
+            c if (c as u32) < 0x80 => rtf.push(c),
+            c => {
+                let code = c as u32;
+                let signed = if code <= 0x7FFF {
+                    code as i32
+                } else {
+                    (code as i32) - 0x10000
+                };
+                rtf.push_str(&format!("\\u{}?", signed));
+            }
+        }
+    }
+    rtf.push('}');
+    rtf
+}
+
+fn win1252_keystroke_code(ch: char) -> Option<u16> {
+    let cp = ch as u32;
+    if (0x00A0..=0x00FF).contains(&cp) {
+        return Some(cp as u16);
+    }
+    match ch {
+        '\u{20AC}' => Some(128),
+        '\u{201A}' => Some(130),
+        '\u{0192}' => Some(131),
+        '\u{201E}' => Some(132),
+        '\u{2026}' => Some(133),
+        '\u{2020}' => Some(134),
+        '\u{2021}' => Some(135),
+        '\u{02C6}' => Some(136),
+        '\u{2030}' => Some(137),
+        '\u{0160}' => Some(138),
+        '\u{2039}' => Some(139),
+        '\u{0152}' => Some(140),
+        '\u{017D}' => Some(142),
+        '\u{2018}' => Some(145),
+        '\u{2019}' => Some(146),
+        '\u{201C}' => Some(147),
+        '\u{201D}' => Some(148),
+        '\u{2022}' => Some(149),
+        '\u{2013}' => Some(150),
+        '\u{2014}' => Some(151),
+        '\u{02DC}' => Some(152),
+        '\u{2122}' => Some(153),
+        '\u{0161}' => Some(154),
+        '\u{203A}' => Some(155),
+        '\u{0153}' => Some(156),
+        '\u{017E}' => Some(158),
+        '\u{0178}' => Some(159),
+        _ => None,
+    }
+}
+
+fn matches_search_tokens(ch: char, tokens: &[String]) -> bool {
+    if tokens.is_empty() {
+        return true;
+    }
+    let name = unicode_char_name(ch).to_ascii_uppercase();
+    let hex4 = format!("{:04X}", ch as u32);
+    let u_hex4 = format!("U+{:04X}", ch as u32);
+    tokens.iter().all(|tok| {
+        let t = tok.as_str();
+        name.contains(t) || hex4 == t || u_hex4 == t
+    })
 }
 
 /// Tokenizes the `Search for` query matching `0x1005F1A`..`0x1005FA4` (quoted phrases + words, uppercased).
@@ -1185,7 +2362,12 @@ fn tokenize_search_query(query: &str) -> Vec<String> {
     tokens
 }
 
-/// Lightweight ASCII/Latin-1 Unicode name table standing in for `GetUName.dll!GetUName`.
+/// Public lookup for the Unicode character name used by Character Map (`GetUName.dll!GetUName`).
+pub fn lookup_unicode_name(ch: char) -> String {
+    unicode_char_name(ch)
+}
+
+/// Comprehensive Unicode character name table standing in for `GetUName.dll!GetUName`.
 fn unicode_char_name(ch: char) -> String {
     match ch {
         '!' => "EXCLAMATION MARK".to_string(),
@@ -1204,11 +2386,565 @@ fn unicode_char_name(ch: char) -> String {
         '.' => "FULL STOP".to_string(),
         '/' => "SOLIDUS".to_string(),
         '0'..='9' => format!("DIGIT {}", ch),
+        ':' => "COLON".to_string(),
+        ';' => "SEMICOLON".to_string(),
+        '<' => "LESS-THAN SIGN".to_string(),
+        '=' => "EQUALS SIGN".to_string(),
+        '>' => "GREATER-THAN SIGN".to_string(),
+        '?' => "QUESTION MARK".to_string(),
+        '@' => "COMMERCIAL AT".to_string(),
         'A'..='Z' => format!("LATIN CAPITAL LETTER {}", ch),
+        '[' => "LEFT SQUARE BRACKET".to_string(),
+        '\\' => "REVERSE SOLIDUS".to_string(),
+        ']' => "RIGHT SQUARE BRACKET".to_string(),
+        '^' => "CIRCUMFLEX ACCENT".to_string(),
+        '_' => "LOW LINE".to_string(),
+        '`' => "GRAVE ACCENT".to_string(),
         'a'..='z' => format!("LATIN SMALL LETTER {}", ch.to_ascii_uppercase()),
+        '{' => "LEFT CURLY BRACKET".to_string(),
+        '|' => "VERTICAL LINE".to_string(),
+        '}' => "RIGHT CURLY BRACKET".to_string(),
+        '~' => "TILDE".to_string(),
+        // Latin-1 Supplement
+        '\u{00A0}' => "NO-BREAK SPACE".to_string(),
+        '\u{00A1}' => "INVERTED EXCLAMATION MARK".to_string(),
+        '\u{00A2}' => "CENT SIGN".to_string(),
+        '\u{00A3}' => "POUND SIGN".to_string(),
+        '\u{00A4}' => "CURRENCY SIGN".to_string(),
+        '\u{00A5}' => "YEN SIGN".to_string(),
+        '\u{00A6}' => "BROKEN BAR".to_string(),
+        '\u{00A7}' => "SECTION SIGN".to_string(),
+        '\u{00A8}' => "DIAERESIS".to_string(),
         '\u{00A9}' => "COPYRIGHT SIGN".to_string(),
+        '\u{00AA}' => "FEMININE ORDINAL INDICATOR".to_string(),
+        '\u{00AB}' => "LEFT-POINTING DOUBLE ANGLE QUOTATION MARK".to_string(),
+        '\u{00AC}' => "NOT SIGN".to_string(),
+        '\u{00AD}' => "SOFT HYPHEN".to_string(),
         '\u{00AE}' => "REGISTERED SIGN".to_string(),
+        '\u{00AF}' => "MACRON".to_string(),
+        '\u{00B0}' => "DEGREE SIGN".to_string(),
+        '\u{00B1}' => "PLUS-MINUS SIGN".to_string(),
+        '\u{00B2}' => "SUPERSCRIPT TWO".to_string(),
+        '\u{00B3}' => "SUPERSCRIPT THREE".to_string(),
+        '\u{00B4}' => "ACUTE ACCENT".to_string(),
+        '\u{00B5}' => "MICRO SIGN".to_string(),
+        '\u{00B6}' => "PILCROW SIGN".to_string(),
+        '\u{00B7}' => "MIDDLE DOT".to_string(),
+        '\u{00B8}' => "CEDILLA".to_string(),
+        '\u{00B9}' => "SUPERSCRIPT ONE".to_string(),
+        '\u{00BA}' => "MASCULINE ORDINAL INDICATOR".to_string(),
+        '\u{00BB}' => "RIGHT-POINTING DOUBLE ANGLE QUOTATION MARK".to_string(),
+        '\u{00BC}' => "VULGAR FRACTION ONE QUARTER".to_string(),
+        '\u{00BD}' => "VULGAR FRACTION ONE HALF".to_string(),
+        '\u{00BE}' => "VULGAR FRACTION THREE QUARTERS".to_string(),
+        '\u{00BF}' => "INVERTED QUESTION MARK".to_string(),
+        '\u{00C0}' => "LATIN CAPITAL LETTER A WITH GRAVE".to_string(),
+        '\u{00C1}' => "LATIN CAPITAL LETTER A WITH ACUTE".to_string(),
+        '\u{00C2}' => "LATIN CAPITAL LETTER A WITH CIRCUMFLEX".to_string(),
+        '\u{00C3}' => "LATIN CAPITAL LETTER A WITH TILDE".to_string(),
+        '\u{00C4}' => "LATIN CAPITAL LETTER A WITH DIAERESIS".to_string(),
+        '\u{00C5}' => "LATIN CAPITAL LETTER A WITH RING ABOVE".to_string(),
+        '\u{00C6}' => "LATIN CAPITAL LETTER AE".to_string(),
+        '\u{00C7}' => "LATIN CAPITAL LETTER C WITH CEDILLA".to_string(),
+        '\u{00C8}' => "LATIN CAPITAL LETTER E WITH GRAVE".to_string(),
+        '\u{00C9}' => "LATIN CAPITAL LETTER E WITH ACUTE".to_string(),
+        '\u{00CA}' => "LATIN CAPITAL LETTER E WITH CIRCUMFLEX".to_string(),
+        '\u{00CB}' => "LATIN CAPITAL LETTER E WITH DIAERESIS".to_string(),
+        '\u{00CC}' => "LATIN CAPITAL LETTER I WITH GRAVE".to_string(),
+        '\u{00CD}' => "LATIN CAPITAL LETTER I WITH ACUTE".to_string(),
+        '\u{00CE}' => "LATIN CAPITAL LETTER I WITH CIRCUMFLEX".to_string(),
+        '\u{00CF}' => "LATIN CAPITAL LETTER I WITH DIAERESIS".to_string(),
+        '\u{00D0}' => "LATIN CAPITAL LETTER ETH".to_string(),
+        '\u{00D1}' => "LATIN CAPITAL LETTER N WITH TILDE".to_string(),
+        '\u{00D2}' => "LATIN CAPITAL LETTER O WITH GRAVE".to_string(),
+        '\u{00D3}' => "LATIN CAPITAL LETTER O WITH ACUTE".to_string(),
+        '\u{00D4}' => "LATIN CAPITAL LETTER O WITH CIRCUMFLEX".to_string(),
+        '\u{00D5}' => "LATIN CAPITAL LETTER O WITH TILDE".to_string(),
+        '\u{00D6}' => "LATIN CAPITAL LETTER O WITH DIAERESIS".to_string(),
+        '\u{00D7}' => "MULTIPLICATION SIGN".to_string(),
+        '\u{00D8}' => "LATIN CAPITAL LETTER O WITH STROKE".to_string(),
+        '\u{00D9}' => "LATIN CAPITAL LETTER U WITH GRAVE".to_string(),
+        '\u{00DA}' => "LATIN CAPITAL LETTER U WITH ACUTE".to_string(),
+        '\u{00DB}' => "LATIN CAPITAL LETTER U WITH CIRCUMFLEX".to_string(),
+        '\u{00DC}' => "LATIN CAPITAL LETTER U WITH DIAERESIS".to_string(),
+        '\u{00DD}' => "LATIN CAPITAL LETTER Y WITH ACUTE".to_string(),
+        '\u{00DE}' => "LATIN CAPITAL LETTER THORN".to_string(),
+        '\u{00DF}' => "LATIN SMALL LETTER SHARP S".to_string(),
+        '\u{00E0}' => "LATIN SMALL LETTER A WITH GRAVE".to_string(),
+        '\u{00E1}' => "LATIN SMALL LETTER A WITH ACUTE".to_string(),
+        '\u{00E2}' => "LATIN SMALL LETTER A WITH CIRCUMFLEX".to_string(),
+        '\u{00E3}' => "LATIN SMALL LETTER A WITH TILDE".to_string(),
+        '\u{00E4}' => "LATIN SMALL LETTER A WITH DIAERESIS".to_string(),
+        '\u{00E5}' => "LATIN SMALL LETTER A WITH RING ABOVE".to_string(),
+        '\u{00E6}' => "LATIN SMALL LETTER AE".to_string(),
+        '\u{00E7}' => "LATIN SMALL LETTER C WITH CEDILLA".to_string(),
+        '\u{00E8}' => "LATIN SMALL LETTER E WITH GRAVE".to_string(),
+        '\u{00E9}' => "LATIN SMALL LETTER E WITH ACUTE".to_string(),
+        '\u{00EA}' => "LATIN SMALL LETTER E WITH CIRCUMFLEX".to_string(),
+        '\u{00EB}' => "LATIN SMALL LETTER E WITH DIAERESIS".to_string(),
+        '\u{00EC}' => "LATIN SMALL LETTER I WITH GRAVE".to_string(),
+        '\u{00ED}' => "LATIN SMALL LETTER I WITH ACUTE".to_string(),
+        '\u{00EE}' => "LATIN SMALL LETTER I WITH CIRCUMFLEX".to_string(),
+        '\u{00EF}' => "LATIN SMALL LETTER I WITH DIAERESIS".to_string(),
+        '\u{00F0}' => "LATIN SMALL LETTER ETH".to_string(),
+        '\u{00F1}' => "LATIN SMALL LETTER N WITH TILDE".to_string(),
+        '\u{00F2}' => "LATIN SMALL LETTER O WITH GRAVE".to_string(),
+        '\u{00F3}' => "LATIN SMALL LETTER O WITH ACUTE".to_string(),
+        '\u{00F4}' => "LATIN SMALL LETTER O WITH CIRCUMFLEX".to_string(),
+        '\u{00F5}' => "LATIN SMALL LETTER O WITH TILDE".to_string(),
+        '\u{00F6}' => "LATIN SMALL LETTER O WITH DIAERESIS".to_string(),
+        '\u{00F7}' => "DIVISION SIGN".to_string(),
+        '\u{00F8}' => "LATIN SMALL LETTER O WITH STROKE".to_string(),
+        '\u{00F9}' => "LATIN SMALL LETTER U WITH GRAVE".to_string(),
+        '\u{00FA}' => "LATIN SMALL LETTER U WITH ACUTE".to_string(),
+        '\u{00FB}' => "LATIN SMALL LETTER U WITH CIRCUMFLEX".to_string(),
+        '\u{00FC}' => "LATIN SMALL LETTER U WITH DIAERESIS".to_string(),
+        '\u{00FD}' => "LATIN SMALL LETTER Y WITH ACUTE".to_string(),
+        '\u{00FE}' => "LATIN SMALL LETTER THORN".to_string(),
+        '\u{00FF}' => "LATIN SMALL LETTER Y WITH DIAERESIS".to_string(),
+        // Greek
+        '\u{0391}' => "GREEK CAPITAL LETTER ALPHA".to_string(),
+        '\u{0392}' => "GREEK CAPITAL LETTER BETA".to_string(),
+        '\u{0393}' => "GREEK CAPITAL LETTER GAMMA".to_string(),
+        '\u{0394}' => "GREEK CAPITAL LETTER DELTA".to_string(),
+        '\u{0395}' => "GREEK CAPITAL LETTER EPSILON".to_string(),
+        '\u{0396}' => "GREEK CAPITAL LETTER ZETA".to_string(),
+        '\u{0397}' => "GREEK CAPITAL LETTER ETA".to_string(),
+        '\u{0398}' => "GREEK CAPITAL LETTER THETA".to_string(),
+        '\u{0399}' => "GREEK CAPITAL LETTER IOTA".to_string(),
+        '\u{039A}' => "GREEK CAPITAL LETTER KAPPA".to_string(),
+        '\u{039B}' => "GREEK CAPITAL LETTER LAMDA".to_string(),
+        '\u{039C}' => "GREEK CAPITAL LETTER MU".to_string(),
+        '\u{039D}' => "GREEK CAPITAL LETTER NU".to_string(),
+        '\u{039E}' => "GREEK CAPITAL LETTER XI".to_string(),
+        '\u{039F}' => "GREEK CAPITAL LETTER OMICRON".to_string(),
+        '\u{03A0}' => "GREEK CAPITAL LETTER PI".to_string(),
+        '\u{03A1}' => "GREEK CAPITAL LETTER RHO".to_string(),
+        '\u{03A3}' => "GREEK CAPITAL LETTER SIGMA".to_string(),
+        '\u{03A4}' => "GREEK CAPITAL LETTER TAU".to_string(),
+        '\u{03A5}' => "GREEK CAPITAL LETTER UPSILON".to_string(),
+        '\u{03A6}' => "GREEK CAPITAL LETTER PHI".to_string(),
+        '\u{03A7}' => "GREEK CAPITAL LETTER CHI".to_string(),
+        '\u{03A8}' => "GREEK CAPITAL LETTER PSI".to_string(),
+        '\u{03A9}' => "GREEK CAPITAL LETTER OMEGA".to_string(),
+        '\u{03B1}' => "GREEK SMALL LETTER ALPHA".to_string(),
+        '\u{03B2}' => "GREEK SMALL LETTER BETA".to_string(),
+        '\u{03B3}' => "GREEK SMALL LETTER GAMMA".to_string(),
+        '\u{03B4}' => "GREEK SMALL LETTER DELTA".to_string(),
+        '\u{03B5}' => "GREEK SMALL LETTER EPSILON".to_string(),
+        '\u{03B6}' => "GREEK SMALL LETTER ZETA".to_string(),
+        '\u{03B7}' => "GREEK SMALL LETTER ETA".to_string(),
+        '\u{03B8}' => "GREEK SMALL LETTER THETA".to_string(),
+        '\u{03B9}' => "GREEK SMALL LETTER IOTA".to_string(),
+        '\u{03BA}' => "GREEK SMALL LETTER KAPPA".to_string(),
+        '\u{03BB}' => "GREEK SMALL LETTER LAMDA".to_string(),
+        '\u{03BC}' => "GREEK SMALL LETTER MU".to_string(),
+        '\u{03BD}' => "GREEK SMALL LETTER NU".to_string(),
+        '\u{03BE}' => "GREEK SMALL LETTER XI".to_string(),
+        '\u{03BF}' => "GREEK SMALL LETTER OMICRON".to_string(),
+        '\u{03C0}' => "GREEK SMALL LETTER PI".to_string(),
+        '\u{03C1}' => "GREEK SMALL LETTER RHO".to_string(),
+        '\u{03C2}' => "GREEK SMALL LETTER FINAL SIGMA".to_string(),
+        '\u{03C3}' => "GREEK SMALL LETTER SIGMA".to_string(),
+        '\u{03C4}' => "GREEK SMALL LETTER TAU".to_string(),
+        '\u{03C5}' => "GREEK SMALL LETTER UPSILON".to_string(),
+        '\u{03C6}' => "GREEK SMALL LETTER PHI".to_string(),
+        '\u{03C7}' => "GREEK SMALL LETTER CHI".to_string(),
+        '\u{03C8}' => "GREEK SMALL LETTER PSI".to_string(),
+        '\u{03C9}' => "GREEK SMALL LETTER OMEGA".to_string(),
+        // Cyrillic
+        '\u{0410}'..='\u{042F}' => {
+            const NAMES: [&str; 32] = [
+                "A", "BE", "VE", "GHE", "DE", "IE", "ZHE", "ZE", "I", "SHORT I", "KA", "EL", "EM",
+                "EN", "O", "PE", "ER", "ES", "TE", "U", "EF", "HA", "TSE", "CHE", "SHA", "SHCHA",
+                "HARD SIGN", "YERU", "SOFT SIGN", "E", "YU", "YA",
+            ];
+            format!("CYRILLIC CAPITAL LETTER {}", NAMES[(ch as usize) - 0x0410])
+        }
+        '\u{0430}'..='\u{044F}' => {
+            const NAMES: [&str; 32] = [
+                "A", "BE", "VE", "GHE", "DE", "IE", "ZHE", "ZE", "I", "SHORT I", "KA", "EL", "EM",
+                "EN", "O", "PE", "ER", "ES", "TE", "U", "EF", "HA", "TSE", "CHE", "SHA", "SHCHA",
+                "HARD SIGN", "YERU", "SOFT SIGN", "E", "YU", "YA",
+            ];
+            format!("CYRILLIC SMALL LETTER {}", NAMES[(ch as usize) - 0x0430])
+        }
+        // Punctuation, Currency, Letterlike
+        '\u{2013}' => "EN DASH".to_string(),
+        '\u{2014}' => "EM DASH".to_string(),
+        '\u{2018}' => "LEFT SINGLE QUOTATION MARK".to_string(),
+        '\u{2019}' => "RIGHT SINGLE QUOTATION MARK".to_string(),
+        '\u{201C}' => "LEFT DOUBLE QUOTATION MARK".to_string(),
+        '\u{201D}' => "RIGHT DOUBLE QUOTATION MARK".to_string(),
+        '\u{2020}' => "DAGGER".to_string(),
+        '\u{2021}' => "DOUBLE DAGGER".to_string(),
+        '\u{2022}' => "BULLET".to_string(),
+        '\u{2026}' => "HORIZONTAL ELLIPSIS".to_string(),
+        '\u{2030}' => "PER MILLE SIGN".to_string(),
+        '\u{20AC}' => "EURO SIGN".to_string(),
+        '\u{2122}' => "TRADE MARK SIGN".to_string(),
+        // Arrows
+        '\u{2190}' => "LEFTWARDS ARROW".to_string(),
+        '\u{2191}' => "UPWARDS ARROW".to_string(),
+        '\u{2192}' => "RIGHTWARDS ARROW".to_string(),
+        '\u{2193}' => "DOWNWARDS ARROW".to_string(),
+        '\u{2194}' => "LEFT RIGHT ARROW".to_string(),
+        '\u{2195}' => "UP DOWN ARROW".to_string(),
+        // Mathematical Operators
+        '\u{2200}' => "FOR ALL".to_string(),
+        '\u{2202}' => "PARTIAL DIFFERENTIAL".to_string(),
+        '\u{2203}' => "THERE EXISTS".to_string(),
+        '\u{2205}' => "EMPTY SET".to_string(),
+        '\u{2208}' => "ELEMENT OF".to_string(),
+        '\u{220F}' => "N-ARY PRODUCT".to_string(),
+        '\u{2211}' => "N-ARY SUMMATION".to_string(),
+        '\u{2212}' => "MINUS SIGN".to_string(),
+        '\u{221A}' => "SQUARE ROOT".to_string(),
+        '\u{221E}' => "INFINITY".to_string(),
+        '\u{2248}' => "ALMOST EQUAL TO".to_string(),
+        '\u{2260}' => "NOT EQUAL TO".to_string(),
+        '\u{2261}' => "IDENTICAL TO".to_string(),
+        '\u{2264}' => "LESS-THAN OR EQUAL TO".to_string(),
+        '\u{2265}' => "GREATER-THAN OR EQUAL TO".to_string(),
+        // Box Drawings & Block Elements
+        '\u{2500}' => "BOX DRAWINGS LIGHT HORIZONTAL".to_string(),
+        '\u{2502}' => "BOX DRAWINGS LIGHT VERTICAL".to_string(),
+        '\u{250C}' => "BOX DRAWINGS LIGHT DOWN AND RIGHT".to_string(),
+        '\u{2510}' => "BOX DRAWINGS LIGHT DOWN AND LEFT".to_string(),
+        '\u{2514}' => "BOX DRAWINGS LIGHT UP AND RIGHT".to_string(),
+        '\u{2518}' => "BOX DRAWINGS LIGHT UP AND LEFT".to_string(),
+        '\u{2580}' => "UPPER HALF BLOCK".to_string(),
+        '\u{2584}' => "LOWER HALF BLOCK".to_string(),
+        '\u{2588}' => "FULL BLOCK".to_string(),
+        '\u{2591}' => "LIGHT SHADE".to_string(),
+        '\u{2592}' => "MEDIUM SHADE".to_string(),
+        '\u{2593}' => "DARK SHADE".to_string(),
+        // Geometric Shapes & Miscellaneous Symbols
+        '\u{25A0}' => "BLACK SQUARE".to_string(),
+        '\u{25A1}' => "WHITE SQUARE".to_string(),
+        '\u{25B2}' => "BLACK UP-POINTING TRIANGLE".to_string(),
+        '\u{25BC}' => "BLACK DOWN-POINTING TRIANGLE".to_string(),
+        '\u{25C6}' => "BLACK DIAMOND".to_string(),
+        '\u{25CB}' => "WHITE CIRCLE".to_string(),
+        '\u{25CF}' => "BLACK CIRCLE".to_string(),
+        '\u{2600}' => "BLACK SUN WITH RAYS".to_string(),
+        '\u{2605}' => "BLACK STAR".to_string(),
+        '\u{2606}' => "WHITE STAR".to_string(),
+        '\u{263A}' => "WHITE SMILING FACE".to_string(),
+        '\u{263B}' => "BLACK SMILING FACE".to_string(),
+        '\u{2660}' => "BLACK SPADE SUIT".to_string(),
+        '\u{2663}' => "BLACK CLUB SUIT".to_string(),
+        '\u{2665}' => "BLACK HEART SUIT".to_string(),
+        '\u{2666}' => "BLACK DIAMOND SUIT".to_string(),
+        '\u{266A}' => "EIGHTH NOTE".to_string(),
+        '\u{266B}' => "BEAMED EIGHTH NOTES".to_string(),
         _ => format!("UNICODE CHARACTER {:04X}", ch as u32),
+    }
+}
+
+/// Safe RGBA32 pixel canvas used to render `CharGridWClass`, scrollbar, zoom popup, dropdown, and status bar.
+struct CharmapCanvas<'a> {
+    buf: &'a mut [u8],
+    w: i32,
+    h: i32,
+}
+
+impl<'a> CharmapCanvas<'a> {
+    fn new(buf: &'a mut [u8], w: i32, h: i32) -> Self {
+        Self { buf, w, h }
+    }
+
+    fn put_px(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return;
+        }
+        let off = ((y as usize) * (self.w as usize) + (x as usize)) * 4;
+        if off + 4 <= self.buf.len() {
+            self.buf[off..off + 4].copy_from_slice(&rgba);
+        }
+    }
+
+    fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, rgba: [u8; 4]) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + w).min(self.w);
+        let y1 = (y + h).min(self.h);
+        for py in y0..y1 {
+            for px in x0..x1 {
+                self.put_px(px, py, rgba);
+            }
+        }
+    }
+
+    fn hline(&mut self, x: i32, y: i32, len: i32, rgba: [u8; 4]) {
+        self.fill_rect(x, y, len, 1, rgba);
+    }
+
+    fn vline(&mut self, x: i32, y: i32, len: i32, rgba: [u8; 4]) {
+        self.fill_rect(x, y, 1, len, rgba);
+    }
+
+    fn stroke_rect(&mut self, x: i32, y: i32, w: i32, h: i32, rgba: [u8; 4]) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        self.hline(x, y, w, rgba);
+        self.hline(x, y + h - 1, w, rgba);
+        self.vline(x, y, h, rgba);
+        self.vline(x + w - 1, y, h, rgba);
+    }
+
+    fn draw_dotted_rect(&mut self, x: i32, y: i32, w: i32, h: i32, rgba: [u8; 4]) {
+        if w <= 1 || h <= 1 {
+            return;
+        }
+        for i in (0..w).step_by(2) {
+            self.put_px(x + i, y, rgba);
+            self.put_px(x + i, y + h - 1, rgba);
+        }
+        for i in (0..h).step_by(2) {
+            self.put_px(x, y + i, rgba);
+            self.put_px(x + w - 1, y + i, rgba);
+        }
+    }
+
+    fn draw_sunken_frame(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        let dark = [0x80, 0x80, 0x80, 0xFF];
+        let darker = [0x40, 0x40, 0x40, 0xFF];
+        let light = [0xFF, 0xFF, 0xFF, 0xFF];
+        let mid = [0xD4, 0xD0, 0xC8, 0xFF];
+        self.hline(x, y, w, dark);
+        self.vline(x, y, h, dark);
+        self.hline(x, y + h - 1, w, light);
+        self.vline(x + w - 1, y, h, light);
+        if w > 2 && h > 2 {
+            self.hline(x + 1, y + 1, w - 2, darker);
+            self.vline(x + 1, y + 1, h - 2, darker);
+            self.hline(x + 1, y + h - 2, w - 2, mid);
+            self.vline(x + w - 2, y + 1, h - 2, mid);
+        }
+    }
+
+    fn draw_raised_button(&mut self, x: i32, y: i32, w: i32, h: i32, face: [u8; 4]) {
+        let light = [0xFF, 0xFF, 0xFF, 0xFF];
+        let dark = [0x80, 0x80, 0x80, 0xFF];
+        let darker = [0x40, 0x40, 0x40, 0xFF];
+        self.fill_rect(x, y, w, h, face);
+        self.hline(x, y, w, light);
+        self.vline(x, y, h, light);
+        self.hline(x, y + h - 1, w, darker);
+        self.vline(x + w - 1, y, h, darker);
+        if w > 2 && h > 2 {
+            self.hline(x + 1, y + h - 2, w - 2, dark);
+            self.vline(x + w - 2, y + 1, h - 2, dark);
+        }
+    }
+
+    fn draw_triangle_up(&mut self, cx: i32, top_y: i32, rgba: [u8; 4]) {
+        for r in 0..4 {
+            self.hline(cx - r, top_y + r, r * 2 + 1, rgba);
+        }
+    }
+
+    fn draw_triangle_down(&mut self, cx: i32, top_y: i32, rgba: [u8; 4]) {
+        for r in 0..4 {
+            let span = 3 - r;
+            self.hline(cx - span, top_y + r, span * 2 + 1, rgba);
+        }
+    }
+
+    fn blit_rgba32(&mut self, dx: i32, dy: i32, sw: i32, sh: i32, src: &[u8]) {
+        for sy in 0..sh {
+            for sx in 0..sw {
+                let off = ((sy as usize) * (sw as usize) + (sx as usize)) * 4;
+                if off + 4 <= src.len() {
+                    let px = [src[off], src[off + 1], src[off + 2], src[off + 3]];
+                    self.put_px(dx + sx, dy + sy, px);
+                }
+            }
+        }
+    }
+
+    fn draw_text(&mut self, x: i32, y: i32, text: &str, rgba: [u8; 4]) {
+        let mut cx = x;
+        for ch in text.chars() {
+            self.draw_glyph_scaled(ch, cx, y, 1, rgba, false);
+            cx += 6;
+        }
+    }
+
+    fn draw_text_clipped(&mut self, x: i32, y: i32, text: &str, max_w: i32, rgba: [u8; 4]) {
+        let mut cx = x;
+        for ch in text.chars() {
+            if cx + 5 > x + max_w {
+                break;
+            }
+            self.draw_glyph_scaled(ch, cx, y, 1, rgba, false);
+            cx += 6;
+        }
+    }
+
+    fn draw_glyph_scaled(
+        &mut self,
+        ch: char,
+        x: i32,
+        y: i32,
+        scale: i32,
+        rgba: [u8; 4],
+        is_symbol: bool,
+    ) {
+        let rows = glyph_5x7(ch, is_symbol);
+        for (ry, &bits) in rows.iter().enumerate() {
+            for rx in 0..5 {
+                if (bits & (1 << (4 - rx))) != 0 {
+                    self.fill_rect(x + rx * scale, y + (ry as i32) * scale, scale, scale, rgba);
+                }
+            }
+        }
+    }
+}
+
+/// Crisp 5x7 bitmap glyph lookup supporting ASCII, Latin-1, Greek, Arrows, Math, Box/Block, and Symbols.
+fn glyph_5x7(ch: char, is_symbol: bool) -> [u8; 7] {
+    if is_symbol {
+        // Distinct geometric/symbolic glyph pattern for Symbol / Wingdings / Webdings fonts.
+        let code = ch as u32;
+        return match code % 8 {
+            0 => [0x0E, 0x1F, 0x1F, 0x1F, 0x1F, 0x0E, 0x00], // filled circle
+            1 => [0x04, 0x0E, 0x1F, 0x0E, 0x04, 0x00, 0x00], // diamond
+            2 => [0x04, 0x04, 0x1F, 0x04, 0x04, 0x00, 0x00], // cross
+            3 => [0x04, 0x0E, 0x1F, 0x04, 0x04, 0x04, 0x00], // up arrow
+            4 => [0x1F, 0x11, 0x11, 0x11, 0x1F, 0x00, 0x00], // box
+            5 => [0x0A, 0x1F, 0x1F, 0x0E, 0x04, 0x00, 0x00], // heart
+            6 => [0x04, 0x15, 0x0E, 0x1F, 0x0E, 0x15, 0x04], // star
+            _ => [0x11, 0x0A, 0x04, 0x0A, 0x11, 0x00, 0x00], // saltire
+        };
+    }
+    match ch {
+        ' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+        '"' => [0x0A, 0x0A, 0x0A, 0x00, 0x00, 0x00, 0x00],
+        '#' => [0x0A, 0x1F, 0x0A, 0x0A, 0x1F, 0x0A, 0x00],
+        '$' => [0x04, 0x0F, 0x14, 0x0E, 0x05, 0x1E, 0x04],
+        '%' => [0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03],
+        '&' => [0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D],
+        '\'' => [0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
+        '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
+        ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
+        '*' => [0x00, 0x0A, 0x04, 0x1F, 0x04, 0x0A, 0x00],
+        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        ',' => [0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
+        '3' => [0x1F, 0x02, 0x04, 0x06, 0x01, 0x11, 0x0E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
+        ';' => [0x00, 0x0C, 0x0C, 0x00, 0x04, 0x04, 0x08],
+        '<' => [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
+        '=' => [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
+        '>' => [0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08],
+        '?' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
+        '@' => [0x0E, 0x11, 0x17, 0x15, 0x17, 0x10, 0x0E],
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'J' => [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        '[' => [0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E],
+        '\\' => [0x10, 0x08, 0x08, 0x04, 0x02, 0x02, 0x01],
+        ']' => [0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E],
+        '^' => [0x04, 0x0A, 0x11, 0x00, 0x00, 0x00, 0x00],
+        '_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
+        '`' => [0x08, 0x04, 0x02, 0x00, 0x00, 0x00, 0x00],
+        'a' => [0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F],
+        'b' => [0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x1E],
+        'c' => [0x00, 0x00, 0x0E, 0x10, 0x10, 0x11, 0x0E],
+        'd' => [0x01, 0x01, 0x0F, 0x11, 0x11, 0x11, 0x0F],
+        'e' => [0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E],
+        'f' => [0x06, 0x08, 0x1E, 0x08, 0x08, 0x08, 0x08],
+        'g' => [0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x0E],
+        'h' => [0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x11],
+        'i' => [0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E],
+        'j' => [0x02, 0x00, 0x06, 0x02, 0x02, 0x12, 0x0C],
+        'k' => [0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12],
+        'l' => [0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'm' => [0x00, 0x00, 0x1A, 0x15, 0x15, 0x15, 0x15],
+        'n' => [0x00, 0x00, 0x1E, 0x11, 0x11, 0x11, 0x11],
+        'o' => [0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E],
+        'p' => [0x00, 0x00, 0x1E, 0x11, 0x1E, 0x10, 0x10],
+        'q' => [0x00, 0x00, 0x0F, 0x11, 0x0F, 0x01, 0x01],
+        'r' => [0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10],
+        's' => [0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E],
+        't' => [0x08, 0x08, 0x1E, 0x08, 0x08, 0x09, 0x06],
+        'u' => [0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0D],
+        'v' => [0x00, 0x00, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'w' => [0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0A],
+        'x' => [0x00, 0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11],
+        'y' => [0x00, 0x00, 0x11, 0x11, 0x0F, 0x01, 0x0E],
+        'z' => [0x00, 0x00, 0x1F, 0x02, 0x04, 0x08, 0x1F],
+        '{' => [0x02, 0x04, 0x04, 0x08, 0x04, 0x04, 0x02],
+        '|' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        '}' => [0x08, 0x04, 0x04, 0x02, 0x04, 0x04, 0x08],
+        '~' => [0x00, 0x00, 0x08, 0x15, 0x02, 0x00, 0x00],
+        // Notable Unicode glyphs
+        '\u{00A9}' => [0x0E, 0x11, 0x16, 0x14, 0x16, 0x11, 0x0E], // copyright
+        '\u{00AE}' => [0x0E, 0x11, 0x16, 0x15, 0x16, 0x11, 0x0E], // registered
+        '\u{00B0}' => [0x06, 0x09, 0x09, 0x06, 0x00, 0x00, 0x00], // degree
+        '\u{00B1}' => [0x04, 0x04, 0x1F, 0x04, 0x04, 0x00, 0x1F], // plus-minus
+        '\u{00D7}' => [0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x00], // multiply
+        '\u{00F7}' => [0x00, 0x04, 0x00, 0x1F, 0x00, 0x04, 0x00], // divide
+        '\u{20AC}' => [0x06, 0x09, 0x1E, 0x08, 0x1E, 0x09, 0x06], // euro
+        '\u{2190}' => [0x00, 0x04, 0x08, 0x1F, 0x08, 0x04, 0x00], // left arrow
+        '\u{2191}' => [0x04, 0x0E, 0x15, 0x04, 0x04, 0x04, 0x00], // up arrow
+        '\u{2192}' => [0x00, 0x04, 0x02, 0x1F, 0x02, 0x04, 0x00], // right arrow
+        '\u{2193}' => [0x04, 0x04, 0x04, 0x15, 0x0E, 0x04, 0x00], // down arrow
+        '\u{221E}' => [0x00, 0x00, 0x0A, 0x15, 0x0A, 0x00, 0x00], // infinity
+        '\u{2588}' => [0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F], // full block
+        '\u{25A0}' => [0x00, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x00], // black square
+        '\u{25CF}' => [0x00, 0x0E, 0x1F, 0x1F, 0x1F, 0x0E, 0x00], // black circle
+        '\u{2605}' => [0x04, 0x04, 0x1F, 0x0E, 0x0E, 0x1B, 0x11], // black star
+        '\u{2665}' => [0x00, 0x0A, 0x1F, 0x1F, 0x0E, 0x04, 0x00], // heart
+        _ => {
+            // Deterministic crisp mini-glyph fallback for extended Unicode codepoints.
+            let cp = ch as u32;
+            let b0 = ((cp >> 8) as u8 & 0x0E) | 0x11;
+            let b1 = ((cp >> 4) as u8 & 0x0E) | 0x11;
+            let b2 = ((cp) as u8 & 0x0E) | 0x11;
+            [0x1F, b0, b1, b2, b0, 0x11, 0x1F]
+        }
     }
 }
 
@@ -1408,5 +3144,208 @@ mod tests {
         assert!(app
             .pending_actions
             .contains(&CharmapAction::PostQuitMessage(0)));
+    }
+
+    #[test]
+    fn font_selector_dropdown_and_warning_dialog_flow() {
+        let mut app = WinXpCharmap::new();
+        assert!(app.available_fonts().len() >= 10);
+        assert_eq!(app.active_font_entry().map(|f| f.face_name), Some("Arial"));
+
+        // Click on IDC_FONT header opens the font dropdown.
+        let font_ctrl = app
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_FONT)
+            .expect("IDC_FONT present")
+            .rect;
+        assert!(app.wm_lbuttondown(font_ctrl.x + 8, font_ctrl.y + 6));
+        assert!(app.font_dropdown_open);
+
+        // Navigate down in dropdown with keyboard and confirm with Enter.
+        assert!(app.wm_keydown(VK_DOWN, false));
+        assert!(app.wm_keydown(VK_RETURN, false));
+        assert!(!app.font_dropdown_open);
+        assert_eq!(app.font_name, "Courier New");
+
+        // Add a character to Characters to copy, then request font change -> opens warning dialog.
+        assert!(app.select_current_char());
+        assert!(!app.characters_to_copy().is_empty());
+        assert!(app.request_font_change("Tahoma", false));
+        assert!(app.font_warning_dialog.is_some());
+        assert_eq!(app.font_name, "Courier New");
+
+        // Cancel keeps the previous font.
+        assert_eq!(app.font_warning_command(IDCANCEL), Some(IDCANCEL));
+        assert!(app.font_warning_dialog.is_none());
+        assert_eq!(app.font_name, "Courier New");
+
+        // Request again, check "Do not display this message any more." and click OK -> applies font.
+        assert!(app.request_font_change("Tahoma", false));
+        assert!(app.font_warning_dialog.is_some());
+        assert_eq!(app.font_warning_command(IDC_DONT_SHOW_AGAIN), None);
+        assert_eq!(app.font_warning_command(IDOK), Some(IDOK));
+        assert!(app.suppress_font_warning);
+        assert_eq!(app.font_name, "Tahoma");
+
+        // Subsequent font change applies immediately without opening warning dialog.
+        assert!(app.request_font_change("Verdana", false));
+        assert!(app.font_warning_dialog.is_none());
+        assert_eq!(app.font_name, "Verdana");
+    }
+
+    #[test]
+    fn unicode_grid_click_zoom_drag_and_double_click() {
+        let mut app = WinXpCharmap::new();
+        let (c2x, c2y, _, _) = app.cell_rect(2, 0).expect("cell (2,0)");
+        let (c5x, c5y, _, _) = app.cell_rect(5, 1).expect("cell (5,1)");
+
+        // Mouse down on cell (2, 0) selects '#' (0x0023) and opens magnified zoom popup.
+        assert!(app.wm_lbuttondown(c2x + 4, c2y + 4));
+        assert_eq!(app.selected_index, 2);
+        assert_eq!(app.selected_char(), Some('#'));
+        assert!(app.zoom_popup_active);
+        assert!(app.zoom_popup_rect().is_some());
+        assert!(app.status_text.contains("U+0023"));
+        assert!(app.status_text.contains("NUMBER SIGN"));
+
+        // Dragging to cell (5, 1) smoothly moves selection and keeps zoom active.
+        assert!(app.wm_mousemove(c5x + 4, c5y + 4));
+        assert_eq!(app.selected_index, GRID_COLS + 5);
+        assert!(app.zoom_popup_active);
+
+        // Mouse up dismisses pointer zoom popup.
+        assert!(app.wm_lbuttonup(c5x + 4, c5y + 4));
+        assert!(!app.zoom_popup_active);
+        assert!(app.zoom_popup_rect().is_none());
+
+        // Space toggles keyboard sticky zoom; Escape dismisses it.
+        assert!(app.wm_keydown(VK_SPACE, false));
+        assert!(app.zoom_popup_active);
+        assert!(app.zoom_locked_by_keyboard);
+        assert!(app.wm_keydown(VK_ESCAPE, false));
+        assert!(!app.zoom_popup_active);
+
+        // Double-clicking cell (2, 0) appends '#' to Characters to copy and copies to clipboard.
+        assert!(app.wm_lbuttondblclk(c2x + 4, c2y + 4));
+        assert_eq!(app.characters_to_copy(), "#");
+        assert_eq!(app.clipboard, "#");
+        assert!(app.is_control_enabled(IDC_COPY));
+    }
+
+    #[test]
+    fn select_copy_clipboard_rtf_and_ctrl_c() {
+        let mut app = WinXpCharmap::new();
+        // Select '!' then jump to Euro sign and select it too.
+        assert!(app.select_current_char());
+        let euro_idx = app
+            .chars
+            .iter()
+            .position(|&c| c == '\u{20AC}')
+            .expect("Arial includes Euro sign");
+        app.selected_index = euro_idx;
+        app.update_status_text();
+        assert_eq!(app.keystroke_text, "Keystroke: Alt+0128");
+        assert!(app.select_current_char());
+
+        assert_eq!(app.characters_to_copy(), "!\u{20AC}");
+        assert_eq!(app.clipboard, "!\u{20AC}");
+        assert!(app.clipboard_rtf().contains("Arial"));
+        assert!(app.clipboard_rtf().contains("\\u8364?"));
+
+        // Clearing disables Copy; Ctrl+C copies currently selected char directly.
+        app.clear_characters_to_copy();
+        assert!(!app.is_control_enabled(IDC_COPY));
+        assert!(app.wm_keydown(VK_C, true));
+        assert_eq!(app.clipboard, "\u{20AC}");
+    }
+
+    #[test]
+    fn search_by_character_name_codepoint_and_subranges() {
+        let mut app = WinXpCharmap::new();
+        assert!(app.wm_command(IDC_ADVANCED, BN_CLICKED));
+
+        // Search by Unicode character name across extended repertoire.
+        assert!(app.set_search_query("euro"));
+        assert!(app.wm_command(IDC_SEARCH, BN_CLICKED));
+        assert_eq!(app.chars, vec!['\u{20AC}']);
+
+        // Reset and search multi-word query ("greek omega").
+        assert!(app.wm_command(IDC_SEARCH, BN_CLICKED));
+        assert!(app.set_search_query("greek omega"));
+        assert!(app.wm_command(IDC_SEARCH, BN_CLICKED));
+        assert_eq!(app.chars, vec!['\u{03A9}', '\u{03C9}']);
+
+        // Reset and search by 4-digit hex codepoint ("221E" -> infinity).
+        assert!(app.wm_command(IDC_SEARCH, BN_CLICKED));
+        assert!(app.set_search_query("221E"));
+        assert!(app.wm_command(IDC_SEARCH, BN_CLICKED));
+        assert_eq!(app.chars, vec!['\u{221E}']);
+        assert_eq!(lookup_unicode_name('\u{221E}'), "INFINITY");
+
+        // Reset and filter by Unicode Subrange (Greek = 10117).
+        assert!(app.wm_command(IDC_SEARCH, BN_CLICKED));
+        assert!(app.select_unicode_subrange(10117));
+        assert_eq!(app.selected_char(), Some('\u{0391}'));
+        assert!(app.chars.contains(&'\u{03C0}'));
+
+        // Switch charset to Windows-1252 and verify Euro and Latin-1 keystrokes.
+        assert!(app.select_charset(1252));
+        assert!(app.chars.contains(&'\u{20AC}'));
+        assert_eq!(
+            WinXpCharmap::keystroke_hint('\u{00A9}'),
+            Some("Keystroke: Alt+0169".to_string())
+        );
+    }
+
+    #[test]
+    fn scrollbar_and_mousewheel_navigation() {
+        let mut app = WinXpCharmap::new();
+        assert_eq!(app.scroll_row, 0);
+        assert!(app.wm_mousewheel(-120));
+        assert_eq!(app.scroll_row, 3);
+        assert!(app.wm_mousewheel(120));
+        assert_eq!(app.scroll_row, 0);
+
+        let (sx, sy, _, sh) = app.scrollbar_rect();
+        // Click down arrow on scrollbar.
+        assert!(app.wm_lbuttondown(sx + 4, sy + sh - 4));
+        assert_eq!(app.scroll_row, 1);
+        // Click up arrow on scrollbar.
+        assert!(app.wm_lbuttondown(sx + 4, sy + 4));
+        assert_eq!(app.scroll_row, 0);
+    }
+
+    #[test]
+    fn render_rgba32_grid_zoom_dropdown_and_status_bar() {
+        let mut app = WinXpCharmap::new();
+        let (w, h) = (460u32, 480u32);
+        let base = app.render_rgba32(w, h);
+        assert_eq!(base.len(), (w * h * 4) as usize);
+
+        // Selected cell (0,0) has white dotted focus pixel at (+1,+1) and Win32 selection blue (#0A246A) at (+2,+2).
+        let (cx, cy, _, _) = app.cell_rect(0, 0).expect("cell (0,0)");
+        let focus_off = (((cy + 1) as usize) * (w as usize) + ((cx + 1) as usize)) * 4;
+        assert_eq!(&base[focus_off..focus_off + 4], &[0xFF, 0xFF, 0xFF, 0xFF]);
+        let off = (((cy + 2) as usize) * (w as usize) + ((cx + 2) as usize)) * 4;
+        assert_eq!(&base[off..off + 4], &[0x0A, 0x24, 0x6A, 0xFF]);
+
+        // Activating click-zoom renders white popup with black border over the selected cell.
+        assert!(app.click_grid_cell(3, 2));
+        let zoomed = app.render_rgba32(w, h);
+        assert_ne!(base, zoomed);
+        let (zx, zy, _, _) = app.zoom_popup_rect().expect("zoom rect");
+        let zoff = ((zy as usize) * (w as usize) + (zx as usize)) * 4;
+        assert_eq!(&zoomed[zoff..zoff + 4], &[0x00, 0x00, 0x00, 0xFF]);
+
+        // Opening font dropdown renders dropdown overlay.
+        app.open_font_dropdown();
+        let with_dd = app.render_rgba32(w, h);
+        assert_ne!(zoomed, with_dd);
+
+        // Small and zero viewports never panic.
+        assert!(app.render_rgba32(0, 0).is_empty());
+        assert_eq!(app.render_rgba32(64, 64).len(), 64 * 64 * 4);
     }
 }

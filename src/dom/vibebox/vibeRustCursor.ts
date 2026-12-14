@@ -366,13 +366,23 @@ const SCHEME_FILE_CANDIDATES: Readonly<Record<string, Readonly<Partial<Record<Cu
 
 const sets = new Map<string, Promise<Record<string, CursorEntry> | null>>();
 const fileSets = new Map<string, Promise<Record<string, CursorEntry> | null>>();
+const loadedSets = new Map<string, Record<string, CursorEntry> | null>();
+const loadedFileSets = new Map<string, Record<string, CursorEntry> | null>();
 
 function loadSet(set: string): Promise<Record<string, CursorEntry> | null> {
 	let p = sets.get(set);
 	if (!p) {
+		if (typeof fetch !== 'function') {
+			loadedSets.set(set, null);
+			return Promise.resolve(null);
+		}
 		p = fetch(`/vibedos-boot/cursors-${encodeURIComponent(set)}/cursors.json`)
 			.then((r) => (r.ok ? (r.json() as Promise<Record<string, CursorEntry>>) : null))
-			.catch(() => null);
+			.catch(() => null)
+			.then((entries) => {
+				loadedSets.set(set, entries);
+				return entries;
+			});
 		sets.set(set, p);
 	}
 	return p;
@@ -381,9 +391,17 @@ function loadSet(set: string): Promise<Record<string, CursorEntry> | null> {
 export function loadCursorFiles(set: string): Promise<Record<string, CursorEntry> | null> {
 	let p = fileSets.get(set);
 	if (!p) {
+		if (typeof fetch !== 'function') {
+			loadedFileSets.set(set, null);
+			return Promise.resolve(null);
+		}
 		p = fetch(`/vibedos-boot/cursors-${encodeURIComponent(set)}/files.json`)
 			.then((r) => (r.ok ? (r.json() as Promise<Record<string, CursorEntry>>) : null))
-			.catch(() => null);
+			.catch(() => null)
+			.then((entries) => {
+				loadedFileSets.set(set, entries);
+				return entries;
+			});
 		fileSets.set(set, p);
 	}
 	return p;
@@ -556,6 +574,238 @@ export function resolveSystemCursorCss(
 	return pending;
 }
 
+const ARROW_RESTORE_SELECTOR = [
+	'.vo-titlebar',
+	'.vo-window-header',
+	'.vbe-titlebar',
+	'.vbe-caption-buttons',
+	'.vbe-titlebar-btn',
+	'.vo-menu',
+	'.vo-menubar',
+	'.vo-gtk-menu',
+	'.vo-gtk-menubar',
+	'.vo-gtk-menuitem',
+	'.vo-gtk-menubar-item',
+	'.vo-gtk-menubar-grab',
+	'.vibebox-ctx-menu',
+	'.vibebox-runtime-menubar',
+	'.vibebox-mini-menubar',
+	'.vibebox-mini-menu-host',
+	'.vibebox-bootmenu',
+	'[role="menu"]',
+	'[role="menubar"]',
+	'[role="menuitem"]',
+	'[role="menuitemcheckbox"]',
+	'[role="menuitemradio"]',
+	'[data-vibe-cursor-arrow]',
+].join(', ');
+
+const MENU_RESTORE_SELECTOR = [
+	'.vo-menu',
+	'.vo-menubar',
+	'.vo-gtk-menu',
+	'.vo-gtk-menubar',
+	'.vo-gtk-menuitem',
+	'.vo-gtk-menubar-item',
+	'.vo-gtk-menubar-grab',
+	'.vibebox-ctx-menu',
+	'.vibebox-runtime-menubar',
+	'.vibebox-mini-menubar',
+	'.vibebox-mini-menu-host',
+	'.vibebox-bootmenu',
+	'[role="menu"]',
+	'[role="menubar"]',
+	'[role="menuitem"]',
+	'[role="menuitemcheckbox"]',
+	'[role="menuitemradio"]',
+].join(', ');
+
+const RESIZE_SHAPES = new Set(['sizenwse', 'sizenesw', 'sizewe', 'sizens', 'sizeall']);
+
+function matchesClosest(target: EventTarget | null, selector: string): boolean {
+	if (!target || typeof target !== 'object') return false;
+	const el = target as Partial<HTMLElement>;
+	if (typeof el.closest !== 'function') return false;
+	try {
+		return Boolean(el.closest(selector));
+	} catch {
+		return false;
+	}
+}
+
+export function isArrowRestoreTarget(target: EventTarget | null): boolean {
+	return matchesClosest(target, ARROW_RESTORE_SELECTOR);
+}
+
+export function isIframeTarget(target: EventTarget | null): boolean {
+	if (!target || typeof target !== 'object') return false;
+	const el = target as Partial<HTMLElement>;
+	const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+	if (tag === 'IFRAME') return true;
+	return matchesClosest(target, 'iframe, .vbe-iframe');
+}
+
+function isResizeHandleTarget(target: EventTarget | null): boolean {
+	if (!target || typeof target !== 'object') return false;
+	const el = target as Partial<HTMLElement>;
+	if (el.dataset?.resizeDir) return true;
+	return matchesClosest(target, '.vbe-resize, .vo-resize');
+}
+
+function fallbackKeywordForCursorName(name: string | null | undefined): string {
+	switch (name?.trim().toLowerCase()) {
+		case 'ibeam':
+			return 'text';
+		case 'hand':
+			return 'pointer';
+		case 'sizens':
+			return 'ns-resize';
+		case 'sizewe':
+			return 'ew-resize';
+		case 'sizenwse':
+			return 'nwse-resize';
+		case 'sizenesw':
+			return 'nesw-resize';
+		case 'sizeall':
+			return 'move';
+		case 'wait':
+			return 'wait';
+		case 'appstarting':
+			return 'progress';
+		case 'cross':
+			return 'crosshair';
+		case 'no':
+			return 'not-allowed';
+		case 'help':
+			return 'help';
+		default:
+			return 'default';
+	}
+}
+
+function clearStyleCursor(el: HTMLElement): void {
+	if (!el.style) return;
+	if (typeof el.style.removeProperty === 'function') {
+		el.style.removeProperty('cursor');
+	} else {
+		el.style.cursor = '';
+	}
+}
+
+interface DocumentCursorGuard {
+	readonly cursors: Set<RustCursor>;
+	readonly onPointerOver: (ev: Event) => void;
+	readonly onPointerUp: (ev: Event) => void;
+	readonly onPointerLeaveDoc: () => void;
+	readonly onWindowBlur: () => void;
+	readonly onVisibilityChange: () => void;
+	readonly win: Window | null;
+}
+
+const documentGuards = new WeakMap<Document, DocumentCursorGuard>();
+
+function attachDocumentGuard(el: HTMLElement, cursor: RustCursor): Document | null {
+	const doc = (el as Partial<HTMLElement>).ownerDocument;
+	if (!doc || typeof doc.addEventListener !== 'function') return null;
+	let guard = documentGuards.get(doc);
+	if (!guard) {
+		const cursors = new Set<RustCursor>();
+		const restoreAll = (onlyResize: boolean): void => {
+			for (const c of cursors) {
+				if (c.isDisposed()) {
+					cursors.delete(c);
+					continue;
+				}
+				c.restoreArrowIfStuck(onlyResize);
+			}
+		};
+		const onPointerOver = (ev: Event): void => {
+			const target = ev.target;
+			const isMenu = matchesClosest(target, MENU_RESTORE_SELECTOR);
+			const isArrowTarget = isMenu || isArrowRestoreTarget(target);
+			const isIframe = !isArrowTarget && isIframeTarget(target);
+			if (!isArrowTarget && !isIframe) return;
+			const buttons = typeof (ev as PointerEvent).buttons === 'number' ? (ev as PointerEvent).buttons : 0;
+			// Do not clobber an active resize drag mid-gesture unless the pointer enters a menu.
+			if (!isMenu && (buttons & 1) !== 0) {
+				for (const c of cursors) {
+					if (c.isDisposed()) {
+						cursors.delete(c);
+						continue;
+					}
+					if (!c.isResizeShapeActive()) {
+						c.restoreArrowIfStuck(false);
+					}
+				}
+				return;
+			}
+			restoreAll(false);
+		};
+		const onPointerUp = (ev: Event): void => {
+			const target = ev.target;
+			if (isArrowRestoreTarget(target) || isIframeTarget(target)) {
+				restoreAll(false);
+				return;
+			}
+			if (!isResizeHandleTarget(target)) {
+				restoreAll(true);
+			}
+		};
+		const onPointerLeaveDoc = (): void => {
+			restoreAll(false);
+		};
+		const onWindowBlur = (): void => {
+			restoreAll(false);
+		};
+		const onVisibilityChange = (): void => {
+			if (doc.hidden) restoreAll(false);
+		};
+		const win = doc.defaultView ?? null;
+		doc.addEventListener('pointerover', onPointerOver, true);
+		doc.addEventListener('pointerup', onPointerUp, true);
+		doc.addEventListener('pointercancel', onPointerUp, true);
+		doc.addEventListener('visibilitychange', onVisibilityChange);
+		if (doc.documentElement && typeof doc.documentElement.addEventListener === 'function') {
+			doc.documentElement.addEventListener('pointerleave', onPointerLeaveDoc);
+		}
+		if (win && typeof win.addEventListener === 'function') {
+			win.addEventListener('blur', onWindowBlur);
+		}
+		guard = {
+			cursors,
+			onPointerOver,
+			onPointerUp,
+			onPointerLeaveDoc,
+			onWindowBlur,
+			onVisibilityChange,
+			win,
+		};
+		documentGuards.set(doc, guard);
+	}
+	guard.cursors.add(cursor);
+	return doc;
+}
+
+function detachDocumentGuard(doc: Document | null, cursor: RustCursor): void {
+	if (!doc) return;
+	const guard = documentGuards.get(doc);
+	if (!guard) return;
+	guard.cursors.delete(cursor);
+	if (guard.cursors.size === 0) {
+		doc.removeEventListener('pointerover', guard.onPointerOver, true);
+		doc.removeEventListener('pointerup', guard.onPointerUp, true);
+		doc.removeEventListener('pointercancel', guard.onPointerUp, true);
+		doc.removeEventListener('visibilitychange', guard.onVisibilityChange);
+		if (doc.documentElement && typeof doc.documentElement.removeEventListener === 'function') {
+			doc.documentElement.removeEventListener('pointerleave', guard.onPointerLeaveDoc);
+		}
+		if (guard.win && typeof guard.win.removeEventListener === 'function') {
+			guard.win.removeEventListener('blur', guard.onWindowBlur);
+		}
+		documentGuards.delete(doc);
+	}
+}
+
 export class RustCursor {
 	private current: CursorBitmap | null = null;
 	private era: string | null = null;
@@ -565,6 +815,7 @@ export class RustCursor {
 	private hidden = false;
 	private known = false;
 	private guestDrawsCursor = false;
+	private disposed = false;
 	private readonly target: () => HTMLElement | null;
 	private readonly fallback: CursorBitmap | null;
 	private readonly images = new Map<string, string>();
@@ -572,6 +823,10 @@ export class RustCursor {
 	private seq = 0;
 	private scale = 1;
 	private lastAppliedCss = 'default';
+	private appliedShapeKey: string | null = null;
+	private pendingShapeKey: string | null = null;
+	private lastTargetEl: HTMLElement | null = null;
+	private guardedDoc: Document | null = null;
 
 	// `windows`: the guest is a Windows that draws an arrow (DOS keeps the browser's own pointer
 	// until the guest's cursor is known); `aero`: Windows 7 or later; `guestDrawsCursor`: the
@@ -601,7 +856,25 @@ export class RustCursor {
 		return this.guestDrawsCursor;
 	}
 
+	isDisposed(): boolean {
+		return this.disposed;
+	}
+
+	dispose(): void {
+		this.disposed = true;
+		++this.seq;
+		this.pendingShapeKey = null;
+		this.appliedShapeKey = null;
+		detachDocumentGuard(this.guardedDoc, this);
+		this.guardedDoc = null;
+		if (this.lastTargetEl) {
+			clearStyleCursor(this.lastTargetEl);
+			this.lastTargetEl = null;
+		}
+	}
+
 	refresh(): void {
+		if (this.disposed) return;
 		this.apply();
 	}
 
@@ -617,6 +890,8 @@ export class RustCursor {
 	setScheme(scheme: CursorScheme): void {
 		if (this.scheme === scheme) return;
 		this.scheme = scheme;
+		this.appliedShapeKey = null;
+		this.pendingShapeKey = null;
 		if (this.lastSet && this.lastName) {
 			this.shape(this.lastSet, this.lastName, this.hidden);
 		}
@@ -626,43 +901,140 @@ export class RustCursor {
 		return this.scheme;
 	}
 
+	isResizeShapeActive(): boolean {
+		return this.lastName !== null && RESIZE_SHAPES.has(this.lastName);
+	}
+
+	private isArrowActive(): boolean {
+		if (this.hidden) return false;
+		if (this.lastAppliedCss === 'none') return false;
+		if (this.lastName === null) {
+			return this.current === null;
+		}
+		return this.lastName === 'arrow';
+	}
+
+	restoreArrow(): void {
+		if (this.disposed || this.guestDrawsCursor) return;
+		const set = this.lastSet ?? this.era;
+		if (set) {
+			this.shape(set, 'arrow', false);
+			return;
+		}
+		++this.seq;
+		this.hidden = false;
+		this.known = false;
+		this.current = null;
+		this.lastName = null;
+		this.appliedShapeKey = null;
+		this.pendingShapeKey = null;
+		this.apply();
+	}
+
+	restoreArrowIfStuck(onlyResize = false): void {
+		if (this.disposed || this.guestDrawsCursor) return;
+		const el = this.target();
+		if (!el) return;
+		if ('isConnected' in el && el.isConnected === false) return;
+		if (onlyResize) {
+			if (!this.isResizeShapeActive()) return;
+		} else if (this.isArrowActive()) {
+			return;
+		}
+		this.restoreArrow();
+	}
+
 	shape(set: string, name: string | null, hidden: boolean): void {
-		const seq = ++this.seq;
-		this.era = set.trim().toLowerCase() || null;
-		this.lastSet = set;
-		this.lastName = name;
-		this.hidden = hidden;
-		if (!name) {
-			// an application's own cursor the host has no image for: the era arrow stays
-			this.known = false;
-			this.current = null;
+		if (this.disposed) return;
+		const normSet = set.trim().toLowerCase();
+		const normName = name ? name.trim().toLowerCase() : null;
+		const activeScheme = this.scheme;
+		const shapeKey = `${normSet}|${activeScheme}|${normName ?? ''}|${hidden ? 1 : 0}`;
+		if (shapeKey === this.appliedShapeKey) {
 			this.apply();
 			return;
 		}
-		const activeScheme = this.scheme;
-		void Promise.all([loadSet(set), activeScheme === 'normal' ? Promise.resolve(null) : loadCursorFiles(set)]).then(
-			([entries, files]) => {
-				if (seq !== this.seq) return;
-				const e = resolveCursorVariant(name, activeScheme, entries, files);
+		if (shapeKey === this.pendingShapeKey) {
+			return;
+		}
+		const seq = ++this.seq;
+		this.era = normSet || null;
+		this.lastSet = set;
+		this.lastName = normName;
+		this.hidden = hidden;
+		this.appliedShapeKey = null;
+		this.pendingShapeKey = null;
+		if (!normName) {
+			// an application's own cursor the host has no image for: the era arrow stays
+			this.known = false;
+			this.current = null;
+			this.appliedShapeKey = shapeKey;
+			this.apply();
+			return;
+		}
+		const hasSyncBase = loadedSets.has(set);
+		const hasSyncFiles = activeScheme === 'normal' || loadedFileSets.has(set);
+		if (hasSyncBase && hasSyncFiles) {
+			const entries = loadedSets.get(set) ?? null;
+			const files = activeScheme === 'normal' ? null : (loadedFileSets.get(set) ?? null);
+			const e = resolveCursorVariant(normName, activeScheme, entries, files);
+			this.known = Boolean(e);
+			this.current = e
+				? {
+						url: `/vibedos-boot/cursors-${set}/${e.file ?? `${normName}.png`}`,
+						width: e.width,
+						height: e.height,
+						hotX: e.hotX,
+						hotY: e.hotY,
+						name: normName,
+					}
+				: null;
+			this.appliedShapeKey = shapeKey;
+			this.apply();
+			return;
+		}
+		this.pendingShapeKey = shapeKey;
+		// Never leave a previous resize, ibeam, wait, or hidden cursor stuck while restoring arrow.
+		if (!hidden && normName === 'arrow') {
+			this.known = false;
+			this.current = null;
+			this.apply();
+		}
+		void Promise.all([loadSet(set), activeScheme === 'normal' ? Promise.resolve(null) : loadCursorFiles(set)])
+			.then(([entries, files]) => {
+				if (seq !== this.seq || this.disposed) return;
+				this.pendingShapeKey = null;
+				const e = resolveCursorVariant(normName, activeScheme, entries, files);
 				this.known = Boolean(e);
 				this.current = e
 					? {
-							url: `/vibedos-boot/cursors-${set}/${e.file ?? `${name}.png`}`,
+							url: `/vibedos-boot/cursors-${set}/${e.file ?? `${normName}.png`}`,
 							width: e.width,
 							height: e.height,
 							hotX: e.hotX,
 							hotY: e.hotY,
-							name,
+							name: normName,
 						}
 					: null;
+				this.appliedShapeKey = shapeKey;
 				this.apply();
-			}
-		);
+			})
+			.catch(() => {
+				if (seq !== this.seq || this.disposed) return;
+				this.pendingShapeKey = null;
+				this.known = false;
+				this.current = null;
+				this.apply();
+			});
 	}
 
 	image(id: number, width: number, height: number, hotX: number, hotY: number, rgba: Uint8Array | null): void {
+		if (this.disposed) return;
 		++this.seq;
 		this.hidden = false;
+		this.lastName = null;
+		this.appliedShapeKey = null;
+		this.pendingShapeKey = null;
 		if (!rgba || width <= 0 || height <= 0 || rgba.byteLength !== width * height * 4) {
 			this.known = false;
 			this.current = null;
@@ -709,6 +1081,15 @@ export class RustCursor {
 
 	private setElementCursor(el: HTMLElement, value: string): void {
 		this.lastAppliedCss = value;
+		if (this.lastTargetEl && this.lastTargetEl !== el) {
+			clearStyleCursor(this.lastTargetEl);
+		}
+		this.lastTargetEl = el;
+		const doc = attachDocumentGuard(el, this);
+		if (doc && this.guardedDoc && this.guardedDoc !== doc) {
+			detachDocumentGuard(this.guardedDoc, this);
+		}
+		if (doc) this.guardedDoc = doc;
 		// Use inline !important on the canvas and enclosing VM viewport containers so
 		// stylesheet rules or 1px bottom letterbox gaps never revert to the host vibeOS cursor.
 		this.applyStyleCursor(el, value);
@@ -723,6 +1104,7 @@ export class RustCursor {
 	}
 
 	private apply(): void {
+		if (this.disposed) return;
 		const el = this.target();
 		if (!el) return;
 		if (this.guestDrawsCursor || (this.hidden && this.known)) {
@@ -766,6 +1148,7 @@ export class RustCursor {
 		}
 		const seq = this.seq;
 		const appliedScale = this.scale;
+		const immediateCss = `url("${bmp.url}") ${hx} ${hy}, ${fallbackKeywordForCursorName(bmp.name)}`;
 		if (typeof Image === 'undefined') {
 			const value = `url("${bmp.url}") ${hx} ${hy}, default`;
 			if (this.css.size > 64) this.css.clear();
@@ -773,69 +1156,75 @@ export class RustCursor {
 			this.setElementCursor(el, value);
 			return;
 		}
+		// Apply the raw cursor immediately so the previous cursor never stays stuck during decode.
+		this.setElementCursor(el, immediateCss);
 		const img = new Image();
 		img.onload = () => {
-			let source: CanvasImageSource = img;
-			if (wantsHalo) {
-				const nw = Math.max(1, bmp.width);
-				const nh = Math.max(1, bmp.height);
-				const hc = document.createElement('canvas');
-				hc.width = nw;
-				hc.height = nh;
-				const hcx = hc.getContext('2d');
-				if (hcx) {
-					hcx.drawImage(img, 0, 0, nw, nh);
-					try {
-						const imgData = hcx.getImageData(0, 0, nw, nh);
-						const haloed = applyWhiteCursorHalo(imgData.data, nw, nh);
-						hcx.putImageData(new ImageData(haloed, nw, nh), 0, 0);
-						source = hc;
-					} catch {
-						// Ignore pixel read errors and fall back to the original image.
-					}
-				}
-			}
-			const c = document.createElement('canvas');
-			c.width = w;
-			c.height = h;
-			const cx = c.getContext('2d');
 			let value: string | null = null;
-			if (cx) {
-				// Use high-quality smoothing when downscaling so 1px Win3.1 cursor outlines and
-				// I-beam stems stay intact; keep square nearest-neighbor pixels when upscaling.
-				cx.imageSmoothingEnabled = effScale < 1;
-				if (effScale < 1 && 'imageSmoothingQuality' in cx) {
-					cx.imageSmoothingQuality = 'high';
-				}
-				cx.drawImage(source, 0, 0, w, h);
-				if (wantsShadow) {
-					let alreadyShadowed = false;
-					try {
-						const data = cx.getImageData(0, 0, w, h).data;
-						alreadyShadowed = hasBakedCursorShadow(data);
-					} catch {
-						alreadyShadowed = false;
-					}
-					if (!alreadyShadowed) {
-						cx.clearRect(0, 0, w, h);
-						cx.save();
-						cx.shadowColor = 'rgba(0, 0, 0, 0.30)';
-						cx.shadowOffsetX = 2 * effScale;
-						cx.shadowOffsetY = 3 * effScale;
-						cx.shadowBlur = 2 * effScale;
-						cx.drawImage(source, 0, 0, w, h);
-						cx.restore();
+			try {
+				let source: CanvasImageSource = img;
+				if (wantsHalo) {
+					const nw = Math.max(1, bmp.width);
+					const nh = Math.max(1, bmp.height);
+					const hc = document.createElement('canvas');
+					hc.width = nw;
+					hc.height = nh;
+					const hcx = hc.getContext('2d');
+					if (hcx) {
+						hcx.drawImage(img, 0, 0, nw, nh);
+						try {
+							const imgData = hcx.getImageData(0, 0, nw, nh);
+							const haloed = applyWhiteCursorHalo(imgData.data, nw, nh);
+							hcx.putImageData(new ImageData(haloed, nw, nh), 0, 0);
+							source = hc;
+						} catch {
+							// Ignore pixel read errors and fall back to the original image.
+						}
 					}
 				}
-				value = `url("${c.toDataURL('image/png')}") ${hx} ${hy}, default`;
+				const c = document.createElement('canvas');
+				c.width = w;
+				c.height = h;
+				const cx = c.getContext('2d');
+				if (cx) {
+					// Use high-quality smoothing when downscaling so 1px Win3.1 cursor outlines and
+					// I-beam stems stay intact; keep square nearest-neighbor pixels when upscaling.
+					cx.imageSmoothingEnabled = effScale < 1;
+					if (effScale < 1 && 'imageSmoothingQuality' in cx) {
+						cx.imageSmoothingQuality = 'high';
+					}
+					cx.drawImage(source, 0, 0, w, h);
+					if (wantsShadow) {
+						let alreadyShadowed = false;
+						try {
+							const data = cx.getImageData(0, 0, w, h).data;
+							alreadyShadowed = hasBakedCursorShadow(data);
+						} catch {
+							alreadyShadowed = false;
+						}
+						if (!alreadyShadowed) {
+							cx.clearRect(0, 0, w, h);
+							cx.save();
+							cx.shadowColor = 'rgba(0, 0, 0, 0.30)';
+							cx.shadowOffsetX = 2 * effScale;
+							cx.shadowOffsetY = 3 * effScale;
+							cx.shadowBlur = 2 * effScale;
+							cx.drawImage(source, 0, 0, w, h);
+							cx.restore();
+						}
+					}
+					value = `url("${c.toDataURL('image/png')}") ${hx} ${hy}, default`;
+				}
+			} catch {
+				value = `url("${bmp.url}") ${hx} ${hy}, default`;
 			}
 			if (this.css.size > 64) this.css.clear();
 			this.css.set(key, value);
-			if (seq === this.seq && appliedScale === this.scale) this.apply();
+			if (!this.disposed && seq === this.seq && appliedScale === this.scale) this.apply();
 		};
 		img.onerror = () => {
 			this.css.set(key, null);
-			if (seq === this.seq && appliedScale === this.scale) this.apply();
+			if (!this.disposed && seq === this.seq && appliedScale === this.scale) this.apply();
 		};
 		img.src = bmp.url;
 	}

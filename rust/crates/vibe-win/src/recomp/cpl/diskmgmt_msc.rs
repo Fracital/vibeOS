@@ -153,8 +153,13 @@ pub const IDM_HELP_ABOUT: u32 = 42041;
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_NOTIFY: u32 = 0x004E;
+pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_CHAR: u32 = 0x0102;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
+pub const WM_RBUTTONDOWN: u32 = 0x0204;
 
 // Win32 Notification codes
 pub const BN_CLICKED: u16 = 0;
@@ -214,7 +219,17 @@ pub const FCONTROL: u16 = 0x0008;
 pub const FALT: u16 = 0x0010;
 
 // Virtual key codes
+pub const VK_BACK: u16 = 0x08;
+pub const VK_TAB: u16 = 0x09;
 pub const VK_RETURN: u16 = 0x0D;
+pub const VK_ESCAPE: u16 = 0x1B;
+pub const VK_SPACE: u16 = 0x20;
+pub const VK_END: u16 = 0x23;
+pub const VK_HOME: u16 = 0x24;
+pub const VK_LEFT: u16 = 0x25;
+pub const VK_UP: u16 = 0x26;
+pub const VK_RIGHT: u16 = 0x27;
+pub const VK_DOWN: u16 = 0x28;
 pub const VK_DELETE: u16 = 0x2E;
 pub const VK_F1: u16 = 0x70;
 pub const VK_F5: u16 = 0x74;
@@ -228,6 +243,8 @@ pub const COLOR_LOGICAL_DRIVE: [u8; 4] = [0x00, 0x80, 0x80, 0xFF];
 pub const COLOR_EXTENDED_BORDER: [u8; 4] = [0x00, 0x80, 0x00, 0xFF];
 pub const COLOR_UNALLOCATED: [u8; 4] = [0x00, 0x00, 0x00, 0xFF];
 pub const COLOR_SELECTION_BLUE: [u8; 4] = [0x31, 0x6A, 0xC5, 0xFF];
+pub const COLOR_USED_BLUE: [u8; 4] = [0x00, 0x00, 0xFF, 0xFF];
+pub const COLOR_FREE_MAGENTA: [u8; 4] = [0xFF, 0x00, 0xFF, 0xFF];
 
 // ============================================================================
 // Authentic Win32 RT_DIALOG Templates (Exact DLU Geometry)
@@ -1681,6 +1698,22 @@ impl FileSystemKind {
             _ => Self::Raw,
         }
     }
+
+    pub const fn next_format_combo_index(self) -> usize {
+        match self {
+            Self::Ntfs => 1,
+            Self::Fat32 => 2,
+            Self::Fat | Self::Raw => 0,
+        }
+    }
+
+    pub const fn next_new_partition_combo_index(self) -> usize {
+        match self {
+            Self::Ntfs => 1,
+            Self::Fat32 => 2,
+            Self::Fat | Self::Raw => 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1722,6 +1755,20 @@ impl AllocationUnitSize {
             6 => Self::Kb16,
             7 => Self::Kb32,
             _ => Self::Kb64,
+        }
+    }
+
+    pub const fn next_combo_index(self) -> usize {
+        match self {
+            Self::Default => 1,
+            Self::Bytes512 => 2,
+            Self::Bytes1024 => 3,
+            Self::Bytes2048 => 4,
+            Self::Bytes4096 => 5,
+            Self::Bytes8192 => 6,
+            Self::Kb16 => 7,
+            Self::Kb32 => 8,
+            Self::Kb64 => 0,
         }
     }
 }
@@ -1892,6 +1939,10 @@ pub struct DiskMgmtMscRecomp {
     pub open_requests: Vec<String>,
     pub closed: bool,
     next_region_id: u32,
+    focused_edit_id: Option<u32>,
+    selected_cdl_item: usize,
+    active_context_menu: Option<(u32, i32, i32)>,
+    equal_bar_scaling: bool,
 }
 
 impl Default for DiskMgmtMscRecomp {
@@ -2013,6 +2064,10 @@ impl DiskMgmtMscRecomp {
             open_requests: Vec::new(),
             closed: false,
             next_region_id: 4,
+            focused_edit_id: None,
+            selected_cdl_item: 0,
+            active_context_menu: None,
+            equal_bar_scaling: false,
         };
         app.sync_active_dialog_controls();
         app
@@ -2032,6 +2087,23 @@ impl DiskMgmtMscRecomp {
 
     pub fn open_dialog(&mut self, dialog: DiskMgmtActiveDialog) {
         self.active_dialog = dialog;
+        self.active_context_menu = None;
+        self.focused_edit_id = match dialog {
+            DiskMgmtActiveDialog::FormatVolume => Some(IDC_FMT_LABEL),
+            DiskMgmtActiveDialog::AssignDriveLetter => {
+                if self.pending_assign.use_letter {
+                    None
+                } else {
+                    Some(IDC_ADL_EDIT_MOUNT)
+                }
+            }
+            DiskMgmtActiveDialog::NewPartition => Some(IDC_NP_EDIT_SIZE_MB),
+            DiskMgmtActiveDialog::VolumeProperties => Some(IDC_VP_EDIT_LABEL),
+            _ => None,
+        };
+        if dialog == DiskMgmtActiveDialog::ChangeDriveLetter {
+            self.selected_cdl_item = 0;
+        }
         let base_hwnd = match dialog {
             DiskMgmtActiveDialog::MainConsole => 0x0003_0000,
             DiskMgmtActiveDialog::FormatVolume => 0x0003_1000,
@@ -2047,6 +2119,233 @@ impl DiskMgmtMscRecomp {
             DialogBaseUnits::MS_SHELL_DLG_8,
         );
         self.sync_active_dialog_controls();
+    }
+
+    pub fn active_context_menu(&self) -> Option<(u32, i32, i32)> {
+        self.active_context_menu
+    }
+
+    pub fn focused_edit_id(&self) -> Option<u32> {
+        self.focused_edit_id
+    }
+
+    pub fn selected_cdl_item(&self) -> usize {
+        self.selected_cdl_item
+    }
+
+    /// Computes exact pixel rectangles for every partition/unallocated bar in the
+    /// graphical view, shared between `render_graphical_disks` and mouse hit-testing.
+    pub fn partition_bar_rects(&self) -> Vec<(usize, usize, PxRect)> {
+        let mut out = Vec::new();
+        if self.active_dialog != DiskMgmtActiveDialog::MainConsole {
+            return out;
+        }
+        let Some(pane) = self
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_DM_GRAPHICAL_VIEW && c.visible)
+        else {
+            return out;
+        };
+        let r = pane.rect;
+        let header_w = 104;
+        let row_h = 68;
+        let mut cur_y = r.y + 8;
+
+        for (di, disk) in self.disks.iter().enumerate() {
+            if cur_y + row_h > r.y + r.h - 4 {
+                break;
+            }
+            let bars_x = r.x + 8 + header_w + 6;
+            let bars_w = (r.x + r.w - 8 - bars_x).max(60);
+            let total_mb = disk.total_mb.max(1) as i64;
+            let count = disk.regions.len().max(1) as i32;
+            let mut cursor_x = bars_x;
+
+            for (ri, reg) in disk.regions.iter().enumerate() {
+                let remaining_w = (bars_x + bars_w - cursor_x).max(0);
+                let seg_w = if ri + 1 == disk.regions.len() {
+                    remaining_w
+                } else if self.equal_bar_scaling {
+                    (bars_w / count).max(48).min(remaining_w)
+                } else {
+                    (((reg.capacity_mb as i64) * (bars_w as i64)) / total_mb)
+                        .max(48)
+                        .min(remaining_w as i64) as i32
+                };
+                if seg_w <= 4 {
+                    continue;
+                }
+                let seg_rect = PxRect {
+                    x: cursor_x,
+                    y: cur_y,
+                    w: seg_w - 2,
+                    h: row_h,
+                };
+                out.push((di, ri, seg_rect));
+                cursor_x += seg_w;
+            }
+            cur_y += row_h + 10;
+        }
+        out
+    }
+
+    /// Computes exact pixel rectangles for the left Disk header cards in the graphical view.
+    pub fn disk_header_rects(&self) -> Vec<(usize, PxRect)> {
+        let mut out = Vec::new();
+        if self.active_dialog != DiskMgmtActiveDialog::MainConsole {
+            return out;
+        }
+        let Some(pane) = self
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_DM_GRAPHICAL_VIEW && c.visible)
+        else {
+            return out;
+        };
+        let r = pane.rect;
+        let header_w = 104;
+        let row_h = 68;
+        let mut cur_y = r.y + 8;
+
+        for (di, _disk) in self.disks.iter().enumerate() {
+            if cur_y + row_h > r.y + r.h - 4 {
+                break;
+            }
+            out.push((
+                di,
+                PxRect {
+                    x: r.x + 8,
+                    y: cur_y,
+                    w: header_w,
+                    h: row_h,
+                },
+            ));
+            cur_y += row_h + 10;
+        }
+        out
+    }
+
+    /// Computes exact pixel rectangles for each row in the top Volume List.
+    pub fn volume_list_row_rects(&self) -> Vec<(usize, usize, PxRect)> {
+        let mut out = Vec::new();
+        if self.active_dialog != DiskMgmtActiveDialog::MainConsole
+            || self.top_pane_view != DiskMgmtPaneView::VolumeList
+        {
+            return out;
+        }
+        let Some(list) = self
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_DM_VOLUME_LIST && c.visible)
+        else {
+            return out;
+        };
+        let r = list.rect;
+        let row_h = 16;
+        let max_rows = ((r.h - 22) / row_h).max(0) as usize;
+        for (idx, (di, ri, _)) in self.volumes().into_iter().take(max_rows).enumerate() {
+            let ry = r.y + 22 + (idx as i32) * row_h;
+            out.push((
+                di,
+                ri,
+                PxRect {
+                    x: r.x + 2,
+                    y: ry,
+                    w: (r.w - 4).max(0),
+                    h: row_h,
+                },
+            ));
+        }
+        out
+    }
+
+    fn update_selection_status(&mut self) {
+        let reg = self.current_region();
+        let disk_num = self.disks[self.selected_disk_idx].disk_number;
+        self.status_text = if reg.is_volume() {
+            let fs = reg
+                .file_system
+                .map(FileSystemKind::as_str)
+                .unwrap_or("RAW");
+            format!(
+                "Disk {}: {} - {} {} ({})",
+                disk_num,
+                reg.display_volume_name(),
+                format_mb_gb(reg.capacity_mb),
+                fs,
+                reg.status_text()
+            )
+        } else {
+            format!(
+                "Disk {}: Unallocated - {}",
+                disk_num,
+                format_mb_gb(reg.capacity_mb)
+            )
+        };
+    }
+
+    fn current_cdl_entries(&self) -> Vec<String> {
+        let reg = self.current_region();
+        let mut entries = Vec::new();
+        if let Some(letter) = reg.drive_letter {
+            entries.push(format!("{}:", letter));
+        }
+        for p in &reg.mount_paths {
+            entries.push(p.clone());
+        }
+        entries
+    }
+
+    fn context_menu_item_rects(&self) -> Vec<(u32, bool, PxRect)> {
+        let mut out = Vec::new();
+        let Some((menu_id, mx, my)) = self.active_context_menu else {
+            return out;
+        };
+        let items = if menu_id == IDR_UNALLOCATED_CONTEXT_MENU {
+            MENU_UNALLOCATED_CONTEXT
+        } else {
+            MENU_VOLUME_CONTEXT
+        };
+        let menu_w = 192;
+        let mut cy = my + 3;
+        let reg = self.current_region();
+        for item in items {
+            if item.flags == MF_SEPARATOR {
+                cy += 6;
+                continue;
+            }
+            let enabled = self.is_menu_command_enabled(item.id, reg);
+            out.push((
+                item.id,
+                enabled,
+                PxRect {
+                    x: mx + 2,
+                    y: cy,
+                    w: menu_w - 4,
+                    h: 18,
+                },
+            ));
+            cy += 18;
+        }
+        out
+    }
+
+    fn is_menu_command_enabled(&self, cmd_id: u32, reg: &DiskRegion) -> bool {
+        let is_vol = reg.is_volume();
+        let can_mutate = is_vol && !reg.is_system && !reg.is_boot;
+        match cmd_id {
+            IDM_TASK_OPEN | IDM_TASK_EXPLORE => reg.drive_letter.is_some(),
+            IDM_TASK_MARK_ACTIVE => reg.kind == PartitionKind::Primary && !reg.is_active,
+            IDM_TASK_CHANGE_DRIVE_LETTER => is_vol,
+            IDM_TASK_FORMAT | IDM_TASK_DELETE_PARTITION => can_mutate,
+            IDM_TASK_NEW_PARTITION => reg.kind == PartitionKind::Unallocated,
+            IDM_TASK_PROPERTIES => is_vol,
+            _ => true,
+        }
     }
 
     /// Returns all allocated volumes across all disks as `(disk_idx, region_idx, &DiskRegion)`.
@@ -2155,7 +2454,563 @@ impl DiskMgmtMscRecomp {
                 let height = ((lparam >> 16) & 0xFFFF) as i32;
                 self.wm_size(width, height)
             }
+            WM_KEYDOWN => self.wm_keydown((wparam & 0xFFFF) as u16),
+            WM_CHAR => self.wm_char((wparam & 0xFFFF) as u16),
+            WM_LBUTTONDOWN => {
+                let x = (lparam as u32 & 0xFFFF) as i16 as i32;
+                let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_lbuttondown(x, y)
+            }
+            WM_LBUTTONDBLCLK => {
+                let x = (lparam as u32 & 0xFFFF) as i16 as i32;
+                let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_lbuttondblclk(x, y)
+            }
+            WM_RBUTTONDOWN => {
+                let x = (lparam as u32 & 0xFFFF) as i16 as i32;
+                let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_rbuttondown(x, y)
+            }
             WM_CLOSE => self.wm_close(),
+            _ => WndProcResult::Ignored,
+        }
+    }
+
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32) -> WndProcResult {
+        // Handle open context menu first on MainConsole
+        if self.active_dialog == DiskMgmtActiveDialog::MainConsole
+            && self.active_context_menu.is_some()
+        {
+            let items = self.context_menu_item_rects();
+            for (cmd_id, enabled, rect) in items {
+                if rect.contains(x, y) {
+                    self.active_context_menu = None;
+                    if enabled {
+                        return self.handle_main_command(cmd_id);
+                    }
+                    return WndProcResult::Handled;
+                }
+            }
+            self.active_context_menu = None;
+        }
+
+        match self.active_dialog {
+            DiskMgmtActiveDialog::MainConsole => self.click_main_console(x, y),
+            DiskMgmtActiveDialog::FormatVolume => self.click_format_dialog(x, y),
+            DiskMgmtActiveDialog::ChangeDriveLetter => self.click_change_letter_dialog(x, y),
+            DiskMgmtActiveDialog::AssignDriveLetter => self.click_assign_letter_dialog(x, y),
+            DiskMgmtActiveDialog::NewPartition => self.click_new_partition_dialog(x, y),
+            DiskMgmtActiveDialog::VolumeProperties => self.click_properties_dialog(x, y),
+            DiskMgmtActiveDialog::ConfirmDeletePartition => {
+                if let Some(ctrl_id) = self.dialog_tree.hit_test_control(x, y) {
+                    self.handle_delete_confirm(ctrl_id)
+                } else {
+                    WndProcResult::Ignored
+                }
+            }
+        }
+    }
+
+    pub fn wm_lbuttondblclk(&mut self, x: i32, y: i32) -> WndProcResult {
+        if self.active_dialog != DiskMgmtActiveDialog::MainConsole {
+            return self.wm_lbuttondown(x, y);
+        }
+        self.active_context_menu = None;
+
+        // Double-clicking a Disk 0 graphical partition bar opens Properties (volume) or New Partition (unallocated)
+        for (di, ri, rect) in self.partition_bar_rects() {
+            if rect.contains(x, y) {
+                self.select_region(di, ri);
+                if self.current_region().is_volume() {
+                    self.begin_volume_properties();
+                } else {
+                    self.begin_new_partition();
+                }
+                return WndProcResult::Handled;
+            }
+        }
+
+        // Double-clicking a row in the top Volume List opens Volume Properties
+        for (di, ri, rect) in self.volume_list_row_rects() {
+            if rect.contains(x, y) {
+                self.select_region(di, ri);
+                self.begin_volume_properties();
+                return WndProcResult::Handled;
+            }
+        }
+
+        WndProcResult::Ignored
+    }
+
+    pub fn wm_rbuttondown(&mut self, x: i32, y: i32) -> WndProcResult {
+        if self.active_dialog != DiskMgmtActiveDialog::MainConsole {
+            return WndProcResult::Ignored;
+        }
+
+        // Right-clicking a Disk 0 graphical partition bar selects it and opens its context menu
+        for (di, ri, rect) in self.partition_bar_rects() {
+            if rect.contains(x, y) {
+                self.select_region(di, ri);
+                self.update_selection_status();
+                let menu_id = if self.current_region().is_volume() {
+                    IDR_VOLUME_CONTEXT_MENU
+                } else {
+                    IDR_UNALLOCATED_CONTEXT_MENU
+                };
+                self.active_context_menu = Some((menu_id, x, y));
+                self.sync_active_dialog_controls();
+                return WndProcResult::Handled;
+            }
+        }
+
+        // Right-clicking a Volume List row selects it and opens the volume context menu
+        for (di, ri, rect) in self.volume_list_row_rects() {
+            if rect.contains(x, y) {
+                self.select_region(di, ri);
+                self.update_selection_status();
+                self.active_context_menu = Some((IDR_VOLUME_CONTEXT_MENU, x, y));
+                self.sync_active_dialog_controls();
+                return WndProcResult::Handled;
+            }
+        }
+
+        self.active_context_menu = None;
+        WndProcResult::Ignored
+    }
+
+    fn click_main_console(&mut self, x: i32, y: i32) -> WndProcResult {
+        // 1. Disk 0 graphical partition bars
+        for (di, ri, rect) in self.partition_bar_rects() {
+            if rect.contains(x, y) {
+                self.select_region(di, ri);
+                self.update_selection_status();
+                self.sync_active_dialog_controls();
+                return WndProcResult::Handled;
+            }
+        }
+
+        // 2. Left Disk header cards
+        for (di, rect) in self.disk_header_rects() {
+            if rect.contains(x, y) {
+                self.select_region(di, 0);
+                self.update_selection_status();
+                self.sync_active_dialog_controls();
+                return WndProcResult::Handled;
+            }
+        }
+
+        // 3. Top Volume List rows
+        for (di, ri, rect) in self.volume_list_row_rects() {
+            if rect.contains(x, y) {
+                self.select_region(di, ri);
+                self.update_selection_status();
+                self.sync_active_dialog_controls();
+                return WndProcResult::Handled;
+            }
+        }
+
+        // 4. Toolbar buttons
+        if let Some(ctrl_id) = self.dialog_tree.hit_test_control(x, y) {
+            return match ctrl_id {
+                IDC_DM_BTN_RESCAN
+                | IDC_DM_BTN_REFRESH
+                | IDC_DM_BTN_FORMAT
+                | IDC_DM_BTN_DRIVE_LETTER
+                | IDC_DM_BTN_NEW_PART
+                | IDC_DM_BTN_DELETE
+                | IDC_DM_BTN_MARK_ACTIVE
+                | IDC_DM_BTN_PROPERTIES => self.handle_main_command(ctrl_id),
+                _ => WndProcResult::Ignored,
+            };
+        }
+
+        WndProcResult::Ignored
+    }
+
+    fn hit_test_dialog_control(&self, x: i32, y: i32) -> Option<u32> {
+        for c in self.dialog_tree.children.iter().rev() {
+            if !c.visible || !c.enabled {
+                continue;
+            }
+            // Win32 COMBOBOX template cy includes the dropdown list height;
+            // the collapsed box occupies only the top ~22 px.
+            let hit_rect = if c.class_name == "COMBOBOX" {
+                PxRect {
+                    x: c.rect.x,
+                    y: c.rect.y,
+                    w: c.rect.w,
+                    h: c.rect.h.min(22),
+                }
+            } else {
+                c.rect
+            };
+            if hit_rect.contains(x, y) {
+                return Some(c.control_id);
+            }
+        }
+        None
+    }
+
+    fn click_format_dialog(&mut self, x: i32, y: i32) -> WndProcResult {
+        let Some(ctrl_id) = self.hit_test_dialog_control(x, y) else {
+            return WndProcResult::Ignored;
+        };
+        match ctrl_id {
+            IDC_FMT_LABEL => {
+                self.focused_edit_id = Some(IDC_FMT_LABEL);
+                WndProcResult::Handled
+            }
+            IDC_FMT_FILESYSTEM => {
+                let next_idx = self.pending_format.file_system.next_format_combo_index();
+                self.handle_format_command(IDC_FMT_FILESYSTEM, CBN_SELCHANGE, next_idx as isize)
+            }
+            IDC_FMT_ALLOC_SIZE => {
+                let next_idx = self.pending_format.alloc_size.next_combo_index();
+                self.handle_format_command(IDC_FMT_ALLOC_SIZE, CBN_SELCHANGE, next_idx as isize)
+            }
+            IDC_FMT_QUICK | IDC_FMT_COMPRESS | IDOK | IDCANCEL => {
+                self.handle_format_command(ctrl_id, BN_CLICKED, 0)
+            }
+            _ => WndProcResult::Ignored,
+        }
+    }
+
+    fn click_change_letter_dialog(&mut self, x: i32, y: i32) -> WndProcResult {
+        let Some(ctrl_id) = self.hit_test_dialog_control(x, y) else {
+            return WndProcResult::Ignored;
+        };
+        match ctrl_id {
+            IDC_CDL_LIST => {
+                if let Some(list) = self
+                    .dialog_tree
+                    .children
+                    .iter()
+                    .find(|c| c.control_id == IDC_CDL_LIST)
+                {
+                    let entries = self.current_cdl_entries();
+                    if !entries.is_empty() {
+                        let rel_y = (y - list.rect.y - 4).max(0);
+                        let row = (rel_y / 16) as usize;
+                        self.selected_cdl_item = row.min(entries.len() - 1);
+                        self.sync_active_dialog_controls();
+                    }
+                }
+                WndProcResult::Handled
+            }
+            IDC_CDL_BTN_ADD | IDC_CDL_BTN_CHANGE | IDC_CDL_BTN_REMOVE | IDOK | IDCANCEL => {
+                self.handle_change_letter_command(ctrl_id)
+            }
+            _ => WndProcResult::Ignored,
+        }
+    }
+
+    fn click_assign_letter_dialog(&mut self, x: i32, y: i32) -> WndProcResult {
+        let Some(ctrl_id) = self.hit_test_dialog_control(x, y) else {
+            return WndProcResult::Ignored;
+        };
+        match ctrl_id {
+            IDC_ADL_RADIO_LETTER => {
+                self.focused_edit_id = None;
+                self.handle_assign_letter_command(IDC_ADL_RADIO_LETTER, BN_CLICKED, 0)
+            }
+            IDC_ADL_RADIO_MOUNT => {
+                self.focused_edit_id = Some(IDC_ADL_EDIT_MOUNT);
+                self.handle_assign_letter_command(IDC_ADL_RADIO_MOUNT, BN_CLICKED, 0)
+            }
+            IDC_ADL_COMBO_LETTER => {
+                let avail = self.available_drive_letters();
+                if !avail.is_empty() {
+                    let cur_idx = avail
+                        .iter()
+                        .position(|&c| c == self.pending_assign.selected_letter)
+                        .unwrap_or(0);
+                    let next_idx = (cur_idx + 1) % avail.len();
+                    self.handle_assign_letter_command(
+                        IDC_ADL_COMBO_LETTER,
+                        CBN_SELCHANGE,
+                        next_idx as isize,
+                    )
+                } else {
+                    WndProcResult::Handled
+                }
+            }
+            IDC_ADL_EDIT_MOUNT => {
+                self.focused_edit_id = Some(IDC_ADL_EDIT_MOUNT);
+                WndProcResult::Handled
+            }
+            IDC_ADL_BTN_BROWSE | IDOK | IDCANCEL => {
+                self.handle_assign_letter_command(ctrl_id, BN_CLICKED, 0)
+            }
+            _ => WndProcResult::Ignored,
+        }
+    }
+
+    fn click_new_partition_dialog(&mut self, x: i32, y: i32) -> WndProcResult {
+        let Some(ctrl_id) = self.hit_test_dialog_control(x, y) else {
+            return WndProcResult::Ignored;
+        };
+        match ctrl_id {
+            IDC_NP_EDIT_SIZE_MB => {
+                self.focused_edit_id = Some(IDC_NP_EDIT_SIZE_MB);
+                WndProcResult::Handled
+            }
+            IDC_NP_EDIT_LABEL => {
+                self.focused_edit_id = Some(IDC_NP_EDIT_LABEL);
+                WndProcResult::Handled
+            }
+            IDC_NP_COMBO_LETTER => {
+                let avail = self.available_drive_letters();
+                if avail.is_empty() {
+                    self.pending_new_part.drive_letter = None;
+                    self.sync_active_dialog_controls();
+                    return WndProcResult::Handled;
+                }
+                let next_idx = match self.pending_new_part.drive_letter {
+                    Some(ch) => {
+                        let pos = avail.iter().position(|&c| c == ch).unwrap_or(0);
+                        pos + 1
+                    }
+                    None => 0,
+                };
+                self.handle_new_partition_command(
+                    IDC_NP_COMBO_LETTER,
+                    CBN_SELCHANGE,
+                    next_idx as isize,
+                )
+            }
+            IDC_NP_COMBO_FS => {
+                let next_idx = self.pending_new_part.file_system.next_new_partition_combo_index();
+                self.handle_new_partition_command(IDC_NP_COMBO_FS, CBN_SELCHANGE, next_idx as isize)
+            }
+            IDC_NP_RADIO_PRIMARY
+            | IDC_NP_RADIO_EXTENDED
+            | IDC_NP_RADIO_LOGICAL
+            | IDC_NP_CHECK_QUICK
+            | IDOK
+            | IDCANCEL => self.handle_new_partition_command(ctrl_id, BN_CLICKED, 0),
+            _ => WndProcResult::Ignored,
+        }
+    }
+
+    fn click_properties_dialog(&mut self, x: i32, y: i32) -> WndProcResult {
+        let Some(ctrl_id) = self.hit_test_dialog_control(x, y) else {
+            return WndProcResult::Ignored;
+        };
+        match ctrl_id {
+            IDC_VP_EDIT_LABEL => {
+                self.focused_edit_id = Some(IDC_VP_EDIT_LABEL);
+                WndProcResult::Handled
+            }
+            IDC_VP_CHECK_COMPRESS
+            | IDC_VP_CHECK_INDEX
+            | IDC_VP_BTN_CLEANUP
+            | IDAPPLY
+            | IDOK
+            | IDCANCEL => self.handle_properties_command(ctrl_id),
+            _ => WndProcResult::Ignored,
+        }
+    }
+
+    pub fn wm_keydown(&mut self, vk: u16) -> WndProcResult {
+        match self.active_dialog {
+            DiskMgmtActiveDialog::MainConsole => {
+                if vk == VK_ESCAPE && self.active_context_menu.is_some() {
+                    self.active_context_menu = None;
+                    return WndProcResult::Handled;
+                }
+                let region_count = self.disks[self.selected_disk_idx].regions.len();
+                match vk {
+                    VK_LEFT | VK_UP => {
+                        if self.selected_region_idx > 0 {
+                            self.selected_region_idx -= 1;
+                            self.update_selection_status();
+                            self.sync_active_dialog_controls();
+                        }
+                        WndProcResult::Handled
+                    }
+                    VK_RIGHT | VK_DOWN => {
+                        if self.selected_region_idx + 1 < region_count {
+                            self.selected_region_idx += 1;
+                            self.update_selection_status();
+                            self.sync_active_dialog_controls();
+                        }
+                        WndProcResult::Handled
+                    }
+                    VK_HOME => {
+                        self.selected_region_idx = 0;
+                        self.update_selection_status();
+                        self.sync_active_dialog_controls();
+                        WndProcResult::Handled
+                    }
+                    VK_END => {
+                        if region_count > 0 {
+                            self.selected_region_idx = region_count - 1;
+                            self.update_selection_status();
+                            self.sync_active_dialog_controls();
+                        }
+                        WndProcResult::Handled
+                    }
+                    VK_RETURN => {
+                        if self.current_region().is_volume() {
+                            self.begin_volume_properties();
+                        } else {
+                            self.begin_new_partition();
+                        }
+                        WndProcResult::Handled
+                    }
+                    VK_DELETE => {
+                        self.begin_delete_partition();
+                        WndProcResult::Handled
+                    }
+                    VK_F5 => self.handle_main_command(IDC_DM_BTN_REFRESH),
+                    VK_F1 => self.handle_main_command(IDM_HELP_TOPICS),
+                    _ => WndProcResult::Ignored,
+                }
+            }
+            DiskMgmtActiveDialog::FormatVolume => match vk {
+                VK_ESCAPE => self.handle_format_command(IDCANCEL, BN_CLICKED, 0),
+                VK_RETURN => self.handle_format_command(IDOK, BN_CLICKED, 0),
+                VK_BACK => self.backspace_focused_edit(),
+                _ => WndProcResult::Ignored,
+            },
+            DiskMgmtActiveDialog::ChangeDriveLetter => match vk {
+                VK_ESCAPE | VK_RETURN => self.handle_change_letter_command(IDCANCEL),
+                VK_UP => {
+                    if self.selected_cdl_item > 0 {
+                        self.selected_cdl_item -= 1;
+                        self.sync_active_dialog_controls();
+                    }
+                    WndProcResult::Handled
+                }
+                VK_DOWN => {
+                    let count = self.current_cdl_entries().len();
+                    if self.selected_cdl_item + 1 < count {
+                        self.selected_cdl_item += 1;
+                        self.sync_active_dialog_controls();
+                    }
+                    WndProcResult::Handled
+                }
+                VK_DELETE => self.handle_change_letter_command(IDC_CDL_BTN_REMOVE),
+                _ => WndProcResult::Ignored,
+            },
+            DiskMgmtActiveDialog::AssignDriveLetter => match vk {
+                VK_ESCAPE => self.handle_assign_letter_command(IDCANCEL, BN_CLICKED, 0),
+                VK_RETURN => self.handle_assign_letter_command(IDOK, BN_CLICKED, 0),
+                VK_BACK => self.backspace_focused_edit(),
+                _ => WndProcResult::Ignored,
+            },
+            DiskMgmtActiveDialog::NewPartition => match vk {
+                VK_ESCAPE => self.handle_new_partition_command(IDCANCEL, BN_CLICKED, 0),
+                VK_RETURN => self.handle_new_partition_command(IDOK, BN_CLICKED, 0),
+                VK_TAB => {
+                    self.focused_edit_id = match self.focused_edit_id {
+                        Some(IDC_NP_EDIT_SIZE_MB) => Some(IDC_NP_EDIT_LABEL),
+                        _ => Some(IDC_NP_EDIT_SIZE_MB),
+                    };
+                    WndProcResult::Handled
+                }
+                VK_BACK => self.backspace_focused_edit(),
+                _ => WndProcResult::Ignored,
+            },
+            DiskMgmtActiveDialog::VolumeProperties => match vk {
+                VK_ESCAPE => self.handle_properties_command(IDCANCEL),
+                VK_RETURN => self.handle_properties_command(IDOK),
+                VK_BACK => self.backspace_focused_edit(),
+                _ => WndProcResult::Ignored,
+            },
+            DiskMgmtActiveDialog::ConfirmDeletePartition => match vk {
+                VK_ESCAPE | VK_RETURN => self.handle_delete_confirm(IDNO),
+                _ => WndProcResult::Ignored,
+            },
+        }
+    }
+
+    pub fn wm_char(&mut self, ch_code: u16) -> WndProcResult {
+        if ch_code == VK_BACK {
+            return self.backspace_focused_edit();
+        }
+        let Some(ch) = char::from_u32(ch_code as u32) else {
+            return WndProcResult::Ignored;
+        };
+        if !ch.is_ascii() || ch.is_ascii_control() {
+            return WndProcResult::Ignored;
+        }
+        match (self.active_dialog, self.focused_edit_id) {
+            (DiskMgmtActiveDialog::FormatVolume, Some(IDC_FMT_LABEL)) => {
+                if self.pending_format.label.len() < 32 {
+                    self.pending_format.label.push(ch);
+                    self.sync_active_dialog_controls();
+                }
+                WndProcResult::Handled
+            }
+            (DiskMgmtActiveDialog::AssignDriveLetter, Some(IDC_ADL_EDIT_MOUNT)) => {
+                if !self.pending_assign.use_letter && self.pending_assign.mount_path.len() < 128 {
+                    self.pending_assign.mount_path.push(ch);
+                    self.sync_active_dialog_controls();
+                }
+                WndProcResult::Handled
+            }
+            (DiskMgmtActiveDialog::NewPartition, Some(IDC_NP_EDIT_SIZE_MB)) => {
+                if ch.is_ascii_digit() {
+                    let digit = (ch as u8 - b'0') as u32;
+                    let next = self
+                        .pending_new_part
+                        .size_mb
+                        .saturating_mul(10)
+                        .saturating_add(digit)
+                        .min(self.pending_new_part.max_mb.max(8));
+                    self.pending_new_part.size_mb = next;
+                    self.sync_active_dialog_controls();
+                }
+                WndProcResult::Handled
+            }
+            (DiskMgmtActiveDialog::NewPartition, Some(IDC_NP_EDIT_LABEL)) => {
+                if self.pending_new_part.label.len() < 32 {
+                    self.pending_new_part.label.push(ch);
+                    self.sync_active_dialog_controls();
+                }
+                WndProcResult::Handled
+            }
+            (DiskMgmtActiveDialog::VolumeProperties, Some(IDC_VP_EDIT_LABEL)) => {
+                if self.pending_props.label.len() < 32 {
+                    self.pending_props.label.push(ch);
+                    self.sync_active_dialog_controls();
+                }
+                WndProcResult::Handled
+            }
+            _ => WndProcResult::Ignored,
+        }
+    }
+
+    fn backspace_focused_edit(&mut self) -> WndProcResult {
+        match (self.active_dialog, self.focused_edit_id) {
+            (DiskMgmtActiveDialog::FormatVolume, Some(IDC_FMT_LABEL)) => {
+                self.pending_format.label.pop();
+                self.sync_active_dialog_controls();
+                WndProcResult::Handled
+            }
+            (DiskMgmtActiveDialog::AssignDriveLetter, Some(IDC_ADL_EDIT_MOUNT)) => {
+                if !self.pending_assign.use_letter {
+                    self.pending_assign.mount_path.pop();
+                    self.sync_active_dialog_controls();
+                }
+                WndProcResult::Handled
+            }
+            (DiskMgmtActiveDialog::NewPartition, Some(IDC_NP_EDIT_SIZE_MB)) => {
+                self.pending_new_part.size_mb /= 10;
+                self.sync_active_dialog_controls();
+                WndProcResult::Handled
+            }
+            (DiskMgmtActiveDialog::NewPartition, Some(IDC_NP_EDIT_LABEL)) => {
+                self.pending_new_part.label.pop();
+                self.sync_active_dialog_controls();
+                WndProcResult::Handled
+            }
+            (DiskMgmtActiveDialog::VolumeProperties, Some(IDC_VP_EDIT_LABEL)) => {
+                self.pending_props.label.pop();
+                self.sync_active_dialog_controls();
+                WndProcResult::Handled
+            }
             _ => WndProcResult::Ignored,
         }
     }
@@ -2281,6 +3136,22 @@ impl DiskMgmtMscRecomp {
                 self.sync_active_dialog_controls();
                 WndProcResult::Handled
             }
+            IDM_VIEW_SETTINGS => {
+                self.equal_bar_scaling = !self.equal_bar_scaling;
+                self.status_text = if self.equal_bar_scaling {
+                    "Disk Management scaling: Equal-width partition bars.".to_string()
+                } else {
+                    "Disk Management scaling: Proportional capacity bars.".to_string()
+                };
+                self.sync_active_dialog_controls();
+                WndProcResult::Handled
+            }
+            IDM_FILE_OPTIONS => {
+                self.status_text =
+                    "Console options: Local Computer Disk Management (dmdskmgr.dll)".to_string();
+                self.sync_active_dialog_controls();
+                WndProcResult::Handled
+            }
             IDM_HELP_TOPICS | IDM_HELP_ABOUT => {
                 self.status_text = "Disk Management Snap-In (dmdskmgr.dll)".to_string();
                 self.sync_active_dialog_controls();
@@ -2371,22 +3242,44 @@ impl DiskMgmtMscRecomp {
                 WndProcResult::Handled
             }
             IDC_CDL_BTN_REMOVE => {
-                if self.current_region().is_system || self.current_region().is_boot {
-                    self.last_error =
-                        "Windows cannot modify the drive letter of your system volume or boot volume."
-                            .to_string();
-                    self.status_text = self.last_error.clone();
-                    return WndProcResult::Handled;
-                }
-                let reg = self.current_region_mut();
-                if reg.drive_letter.is_some() {
-                    reg.drive_letter = None;
+                let has_letter = self.current_region().drive_letter.is_some();
+                let is_protected =
+                    self.current_region().is_system || self.current_region().is_boot;
+                let selected_idx = self.selected_cdl_item;
+
+                if has_letter && selected_idx == 0 {
+                    if is_protected {
+                        self.last_error =
+                            "Windows cannot modify the drive letter of your system volume or boot volume."
+                                .to_string();
+                        self.status_text = self.last_error.clone();
+                        return WndProcResult::Handled;
+                    }
+                    self.current_region_mut().drive_letter = None;
                     self.drive_letter_changes += 1;
                     self.status_text = "Drive letter removed.".to_string();
-                } else if !reg.mount_paths.is_empty() {
-                    reg.mount_paths.pop();
-                    self.drive_letter_changes += 1;
-                    self.status_text = "Mount path removed.".to_string();
+                } else {
+                    let mount_idx = if has_letter {
+                        selected_idx.saturating_sub(1)
+                    } else {
+                        selected_idx
+                    };
+                    let reg = self.current_region_mut();
+                    if mount_idx < reg.mount_paths.len() {
+                        let removed = reg.mount_paths.remove(mount_idx);
+                        self.drive_letter_changes += 1;
+                        self.status_text = format!("Removed mount path {}.", removed);
+                    } else if !reg.mount_paths.is_empty() {
+                        let removed = reg.mount_paths.pop().unwrap_or_default();
+                        self.drive_letter_changes += 1;
+                        self.status_text = format!("Removed mount path {}.", removed);
+                    }
+                }
+                let remaining = self.current_cdl_entries().len();
+                if remaining == 0 {
+                    self.selected_cdl_item = 0;
+                } else if self.selected_cdl_item >= remaining {
+                    self.selected_cdl_item = remaining - 1;
                 }
                 self.sync_active_dialog_controls();
                 WndProcResult::Handled
@@ -2422,6 +3315,16 @@ impl DiskMgmtMscRecomp {
                 if let Some(&ch) = avail.get(idx) {
                     self.pending_assign.selected_letter = ch;
                 }
+                self.sync_active_dialog_controls();
+                WndProcResult::Handled
+            }
+            IDC_ADL_BTN_BROWSE => {
+                let reg_id = self.current_region().id;
+                let suffix = self.current_region().mount_paths.len() + 1;
+                self.pending_assign.use_letter = false;
+                self.pending_assign.mount_path =
+                    format!("C:\\Mounts\\Volume{}_{}", reg_id, suffix);
+                self.focused_edit_id = Some(IDC_ADL_EDIT_MOUNT);
                 self.sync_active_dialog_controls();
                 WndProcResult::Handled
             }
@@ -2505,7 +3408,9 @@ impl DiskMgmtMscRecomp {
     fn handle_properties_command(&mut self, cmd_id: u32) -> WndProcResult {
         match cmd_id {
             IDC_VP_CHECK_COMPRESS => {
-                self.pending_props.compressed = !self.pending_props.compressed;
+                if self.current_region().file_system == Some(FileSystemKind::Ntfs) {
+                    self.pending_props.compressed = !self.pending_props.compressed;
+                }
                 self.sync_active_dialog_controls();
                 WndProcResult::Handled
             }
@@ -3087,10 +3992,14 @@ impl DiskMgmtMscRecomp {
             DiskMgmtActiveDialog::VolumeProperties => {
                 let reg = self.current_region().clone();
                 self.dialog_tree.title = format!("{} Properties", reg.display_volume_name());
+                let is_ntfs = reg.file_system == Some(FileSystemKind::Ntfs);
                 let fs_name = reg
                     .file_system
                     .map(FileSystemKind::as_str)
                     .unwrap_or("RAW");
+                let dirty = self.pending_props.label.trim() != reg.label
+                    || (is_ntfs && self.pending_props.compressed != reg.compressed)
+                    || self.pending_props.indexed != reg.indexed;
                 for child in &mut self.dialog_tree.children {
                     match child.control_id {
                         IDC_VP_EDIT_LABEL => child.text = self.pending_props.label.clone(),
@@ -3099,8 +4008,12 @@ impl DiskMgmtMscRecomp {
                         IDC_VP_STATIC_USED => child.text = format_mb_gb(reg.used_mb()),
                         IDC_VP_STATIC_FREE => child.text = format_mb_gb(reg.free_mb),
                         IDC_VP_STATIC_CAPACITY => child.text = format_mb_gb(reg.capacity_mb),
-                        IDC_VP_CHECK_COMPRESS => child.checked = self.pending_props.compressed,
+                        IDC_VP_CHECK_COMPRESS => {
+                            child.enabled = is_ntfs;
+                            child.checked = is_ntfs && self.pending_props.compressed;
+                        }
                         IDC_VP_CHECK_INDEX => child.checked = self.pending_props.indexed,
+                        IDAPPLY => child.enabled = dirty,
                         _ => {}
                     }
                 }
@@ -3138,11 +4051,22 @@ impl DiskMgmtMscRecomp {
                 self.render_volume_list(&mut buf, w, h);
                 self.render_graphical_disks(&mut buf, w, h);
                 self.render_legend(&mut buf, w, h);
+                self.render_context_menu(&mut buf, w, h);
+            }
+            DiskMgmtActiveDialog::FormatVolume => {
+                self.render_modal_control_overlays(&mut buf, w, h);
+            }
+            DiskMgmtActiveDialog::ChangeDriveLetter => {
+                self.render_cdl_listbox(&mut buf, w, h);
+            }
+            DiskMgmtActiveDialog::AssignDriveLetter | DiskMgmtActiveDialog::NewPartition => {
+                self.render_modal_control_overlays(&mut buf, w, h);
             }
             DiskMgmtActiveDialog::VolumeProperties => {
                 self.render_properties_bar(&mut buf, w, h);
+                self.render_modal_control_overlays(&mut buf, w, h);
             }
-            _ => {}
+            DiskMgmtActiveDialog::ConfirmDeletePartition => {}
         }
 
         buf
@@ -3166,10 +4090,100 @@ impl DiskMgmtMscRecomp {
                 x: r.x + 2,
                 y: r.y + 2,
                 w: (r.w - 4).max(0),
+                h: (r.h - 4).max(0),
+            },
+            [0xFF, 0xFF, 0xFF, 0xFF],
+        );
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: r.x + 2,
+                y: r.y + 2,
+                w: (r.w - 4).max(0),
                 h: 18,
             },
             [0xE4, 0xE2, 0xD8, 0xFF],
         );
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: r.x + 2,
+                y: r.y + 20,
+                w: (r.w - 4).max(0),
+                h: 1,
+            },
+            [0xAC, 0xA8, 0x99, 0xFF],
+        );
+
+        if self.top_pane_view == DiskMgmtPaneView::DiskList {
+            let c_disk = r.x + 6;
+            let c_type = r.x + (r.w * 20 / 100).max(80);
+            let c_cap = r.x + (r.w * 38 / 100).max(160);
+            let c_unalloc = r.x + (r.w * 58 / 100).max(250);
+            let c_status = r.x + (r.w * 78 / 100).max(340);
+            let headers = [
+                (c_disk, "Disk", c_type - 4),
+                (c_type, "Type", c_cap - 4),
+                (c_cap, "Capacity", c_unalloc - 4),
+                (c_unalloc, "Unallocated Space", c_status - 4),
+                (c_status, "Status", r.x + r.w - 4),
+            ];
+            for (hx, label, max_x) in headers {
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    hx,
+                    r.y + 5,
+                    label,
+                    [0x00, 0x00, 0x00, 0xFF],
+                    TextStyle::regular(11.0),
+                    max_x,
+                );
+            }
+            let row_h = 16;
+            let max_rows = ((r.h - 22) / row_h).max(0) as usize;
+            for (di, disk) in self.disks.iter().take(max_rows).enumerate() {
+                let ry = r.y + 22 + (di as i32) * row_h;
+                let selected = di == self.selected_disk_idx;
+                let fg = if selected {
+                    fill_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: r.x + 2,
+                            y: ry,
+                            w: (r.w - 4).max(0),
+                            h: row_h,
+                        },
+                        COLOR_SELECTION_BLUE,
+                    );
+                    [0xFF, 0xFF, 0xFF, 0xFF]
+                } else {
+                    [0x00, 0x00, 0x00, 0xFF]
+                };
+                let title = format!("Disk {}", disk.disk_number);
+                let cap = format_mb_gb(disk.total_mb);
+                let unalloc_mb: u32 = disk
+                    .regions
+                    .iter()
+                    .filter(|reg| reg.kind == PartitionKind::Unallocated)
+                    .map(|reg| reg.capacity_mb)
+                    .sum();
+                let unalloc = format_mb_gb(unalloc_mb);
+                let state = if disk.online { "Online" } else { "Offline" };
+                draw_text_rgba32(buf, w, c_disk, ry + 2, &title, fg, TextStyle::regular(11.0), c_type - 4);
+                draw_text_rgba32(buf, w, c_type, ry + 2, disk.disk_type, fg, TextStyle::regular(11.0), c_cap - 4);
+                draw_text_rgba32(buf, w, c_cap, ry + 2, &cap, fg, TextStyle::regular(11.0), c_unalloc - 4);
+                draw_text_rgba32(buf, w, c_unalloc, ry + 2, &unalloc, fg, TextStyle::regular(11.0), c_status - 4);
+                draw_text_rgba32(buf, w, c_status, ry + 2, state, fg, TextStyle::regular(11.0), r.x + r.w - 4);
+            }
+            return;
+        }
 
         let c_vol = r.x + 6;
         let c_layout = r.x + (r.w * 20 / 100).max(95);
@@ -3190,16 +4204,30 @@ impl DiskMgmtMscRecomp {
             (c_free, "Free Space", c_pct - 4),
             (c_pct, "% Free", r.x + r.w - 4),
         ];
-        for (hx, label, max_x) in headers {
+        for (idx, (hx, label, max_x)) in headers.iter().enumerate() {
+            if idx > 0 {
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: *hx - 4,
+                        y: r.y + 4,
+                        w: 1,
+                        h: 14,
+                    },
+                    [0xAC, 0xA8, 0x99, 0xFF],
+                );
+            }
             draw_text_rgba32(
                 buf,
                 w,
-                hx,
+                *hx,
                 r.y + 5,
                 label,
                 [0x00, 0x00, 0x00, 0xFF],
                 TextStyle::regular(11.0),
-                max_x,
+                *max_x,
             );
         }
 
@@ -3296,6 +4324,7 @@ impl DiskMgmtMscRecomp {
         let header_w = 104;
         let row_h = 68;
         let mut cur_y = r.y + 8;
+        let bar_rects = self.partition_bar_rects();
 
         for (di, disk) in self.disks.iter().enumerate() {
             if cur_y + row_h > r.y + r.h - 4 {
@@ -3355,33 +4384,25 @@ impl DiskMgmtMscRecomp {
                 hdr_rect.x + hdr_rect.w - 4,
             );
 
-            // Right graphical partition bars proportional to capacity_mb
-            let bars_x = hdr_rect.x + hdr_rect.w + 6;
-            let bars_w = (r.x + r.w - 8 - bars_x).max(60);
-            let total_mb = disk.total_mb.max(1) as i64;
-            let mut cursor_x = bars_x;
-
-            for (ri, reg) in disk.regions.iter().enumerate() {
-                let remaining_w = (bars_x + bars_w - cursor_x).max(0);
-                let seg_w = if ri + 1 == disk.regions.len() {
-                    remaining_w
-                } else {
-                    (((reg.capacity_mb as i64) * (bars_w as i64)) / total_mb)
-                        .max(48)
-                        .min(remaining_w as i64) as i32
-                };
-                if seg_w <= 4 {
+            // Right graphical partition bars using shared hit-test geometry
+            for &(bdi, ri, seg_rect) in &bar_rects {
+                if bdi != di {
                     continue;
                 }
-                let seg_rect = PxRect {
-                    x: cursor_x,
-                    y: cur_y,
-                    w: seg_w - 2,
-                    h: row_h,
-                };
+                let reg = &disk.regions[ri];
                 let selected = di == self.selected_disk_idx && ri == self.selected_region_idx;
 
-                fill_rect(buf, w, h, seg_rect, [0xFA, 0xFA, 0xFA, 0xFF]);
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    seg_rect,
+                    if selected {
+                        [0xF0, 0xF5, 0xFF, 0xFF]
+                    } else {
+                        [0xFA, 0xFA, 0xFA, 0xFF]
+                    },
+                );
                 // Top legend color stripe (12px tall)
                 fill_rect(
                     buf,
@@ -3412,17 +4433,25 @@ impl DiskMgmtMscRecomp {
                     );
                 }
 
-                // Selection highlight inner frame
+                // Classic XP Disk Management diagonal hatch + 2px blue frame on selected bar
                 if selected {
+                    let body_rect = PxRect {
+                        x: seg_rect.x + 1,
+                        y: seg_rect.y + 13,
+                        w: (seg_rect.w - 2).max(0),
+                        h: (seg_rect.h - 14).max(0),
+                    };
+                    draw_diagonal_hatch(buf, w, h, body_rect, [0xD6, 0xE2, 0xF5, 0xFF]);
+                    stroke_rect(buf, w, h, body_rect, COLOR_SELECTION_BLUE);
                     stroke_rect(
                         buf,
                         w,
                         h,
                         PxRect {
-                            x: seg_rect.x + 1,
-                            y: seg_rect.y + 13,
-                            w: (seg_rect.w - 2).max(0),
-                            h: (seg_rect.h - 14).max(0),
+                            x: body_rect.x + 1,
+                            y: body_rect.y + 1,
+                            w: (body_rect.w - 2).max(0),
+                            h: (body_rect.h - 2).max(0),
                         },
                         COLOR_SELECTION_BLUE,
                     );
@@ -3467,8 +4496,6 @@ impl DiskMgmtMscRecomp {
                     TextStyle::regular(10.0),
                     max_x,
                 );
-
-                cursor_x += seg_w;
             }
 
             cur_y += row_h + 10;
@@ -3524,7 +4551,263 @@ impl DiskMgmtMscRecomp {
                 TextStyle::regular(10.0),
                 hdr_rect.x + hdr_rect.w - 4,
             );
+
+            // Right optical media bar
+            let bar_x = hdr_rect.x + hdr_rect.w + 6;
+            let bar_w = (r.x + r.w - 10 - bar_x).max(40);
+            let media_rect = PxRect {
+                x: bar_x,
+                y: cur_y,
+                w: bar_w,
+                h: opt_h,
+            };
+            fill_rect(buf, w, h, media_rect, [0xE8, 0xE8, 0xE8, 0xFF]);
+            stroke_rect(buf, w, h, media_rect, [0x90, 0x90, 0x90, 0xFF]);
+            draw_text_rgba32(
+                buf,
+                w,
+                media_rect.x + 8,
+                media_rect.y + 16,
+                media,
+                [0x50, 0x50, 0x50, 0xFF],
+                TextStyle::regular(10.0),
+                media_rect.x + media_rect.w - 4,
+            );
+
             cur_y += opt_h + 8;
+        }
+    }
+
+    fn render_context_menu(&self, buf: &mut [u8], w: usize, h: usize) {
+        let Some((menu_id, mx, my)) = self.active_context_menu else {
+            return;
+        };
+        let items = if menu_id == IDR_UNALLOCATED_CONTEXT_MENU {
+            MENU_UNALLOCATED_CONTEXT
+        } else {
+            MENU_VOLUME_CONTEXT
+        };
+        let menu_w = 192;
+        let mut menu_h = 6;
+        for item in items {
+            menu_h += if item.flags == MF_SEPARATOR { 6 } else { 18 };
+        }
+        let menu_rect = PxRect {
+            x: mx,
+            y: my,
+            w: menu_w,
+            h: menu_h,
+        };
+        fill_rect(buf, w, h, menu_rect, [0xF4, 0xF2, 0xEB, 0xFF]);
+        stroke_rect(buf, w, h, menu_rect, [0x71, 0x6F, 0x64, 0xFF]);
+
+        let mut cy = my + 3;
+        let reg = self.current_region();
+        for item in items {
+            if item.flags == MF_SEPARATOR {
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: mx + 4,
+                        y: cy + 2,
+                        w: menu_w - 8,
+                        h: 1,
+                    },
+                    [0xAC, 0xA8, 0x99, 0xFF],
+                );
+                cy += 6;
+                continue;
+            }
+            let enabled = self.is_menu_command_enabled(item.id, reg);
+            let fg = if enabled {
+                [0x00, 0x00, 0x00, 0xFF]
+            } else {
+                [0x80, 0x80, 0x80, 0xFF]
+            };
+            let clean = item.text.replace('&', "");
+            draw_text_rgba32(
+                buf,
+                w,
+                mx + 12,
+                cy + 3,
+                &clean,
+                fg,
+                TextStyle::regular(11.0),
+                mx + menu_w - 6,
+            );
+            cy += 18;
+        }
+    }
+
+    fn render_cdl_listbox(&self, buf: &mut [u8], w: usize, h: usize) {
+        let Some(list) = self
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_CDL_LIST && c.visible)
+        else {
+            return;
+        };
+        let r = list.rect;
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: r.x + 2,
+                y: r.y + 2,
+                w: (r.w - 4).max(0),
+                h: (r.h - 4).max(0),
+            },
+            [0xFF, 0xFF, 0xFF, 0xFF],
+        );
+        stroke_rect(buf, w, h, r, [0x7F, 0x9D, 0xB9, 0xFF]);
+        let entries = self.current_cdl_entries();
+        let row_h = 16;
+        for (idx, entry) in entries.iter().enumerate() {
+            let ry = r.y + 4 + (idx as i32) * row_h;
+            if ry + row_h > r.y + r.h - 2 {
+                break;
+            }
+            let selected = idx == self.selected_cdl_item;
+            let fg = if selected {
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: r.x + 3,
+                        y: ry,
+                        w: (r.w - 6).max(0),
+                        h: row_h,
+                    },
+                    COLOR_SELECTION_BLUE,
+                );
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            } else {
+                [0x00, 0x00, 0x00, 0xFF]
+            };
+            draw_text_rgba32(
+                buf,
+                w,
+                r.x + 8,
+                ry + 2,
+                entry,
+                fg,
+                TextStyle::regular(11.0),
+                r.x + r.w - 6,
+            );
+        }
+    }
+
+    fn render_modal_control_overlays(&self, buf: &mut [u8], w: usize, h: usize) {
+        for child in &self.dialog_tree.children {
+            if !child.visible {
+                continue;
+            }
+            let r = child.rect;
+            if child.class_name == "EDIT" && self.focused_edit_id == Some(child.control_id) {
+                stroke_rect(buf, w, h, r, COLOR_SELECTION_BLUE);
+            } else if child.class_name == "COMBOBOX" {
+                // Crisp Win32 dropdown button on the right edge of the combo box
+                let box_h = 20.min(r.h.max(18));
+                let btn = PxRect {
+                    x: r.x + r.w - 16,
+                    y: r.y + 1,
+                    w: 15,
+                    h: (box_h - 2).max(12),
+                };
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    btn,
+                    if child.enabled {
+                        [0xD4, 0xD0, 0xC8, 0xFF]
+                    } else {
+                        [0xE4, 0xE2, 0xD8, 0xFF]
+                    },
+                );
+                stroke_rect(buf, w, h, btn, [0x7F, 0x9D, 0xB9, 0xFF]);
+                // Small downward chevron
+                let cx = btn.x + btn.w / 2;
+                let cy = btn.y + btn.h / 2 - 1;
+                let arrow_col = if child.enabled {
+                    [0x00, 0x00, 0x00, 0xFF]
+                } else {
+                    [0x80, 0x80, 0x80, 0xFF]
+                };
+                fill_rect(buf, w, h, PxRect { x: cx - 3, y: cy, w: 7, h: 1 }, arrow_col);
+                fill_rect(buf, w, h, PxRect { x: cx - 2, y: cy + 1, w: 5, h: 1 }, arrow_col);
+                fill_rect(buf, w, h, PxRect { x: cx - 1, y: cy + 2, w: 3, h: 1 }, arrow_col);
+                fill_rect(buf, w, h, PxRect { x: cx, y: cy + 3, w: 1, h: 1 }, arrow_col);
+            } else if child.class_name == "BUTTON"
+                && (child.style & 0x0F) == BS_AUTOCHECKBOX
+            {
+                let box_r = PxRect {
+                    x: r.x + 2,
+                    y: r.y + ((r.h - 12) / 2).max(0),
+                    w: 12,
+                    h: 12,
+                };
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    box_r,
+                    if child.enabled {
+                        [0xFF, 0xFF, 0xFF, 0xFF]
+                    } else {
+                        [0xE4, 0xE2, 0xD8, 0xFF]
+                    },
+                );
+                stroke_rect(buf, w, h, box_r, [0x1C, 0x51, 0x80, 0xFF]);
+                if child.checked {
+                    fill_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: box_r.x + 3,
+                            y: box_r.y + 3,
+                            w: 6,
+                            h: 6,
+                        },
+                        if child.enabled {
+                            [0x21, 0xA1, 0x21, 0xFF]
+                        } else {
+                            [0x80, 0x80, 0x80, 0xFF]
+                        },
+                    );
+                }
+            } else if child.class_name == "BUTTON"
+                && (child.style & 0x0F) == BS_AUTORADIOBUTTON
+            {
+                let box_r = PxRect {
+                    x: r.x + 2,
+                    y: r.y + ((r.h - 12) / 2).max(0),
+                    w: 12,
+                    h: 12,
+                };
+                fill_rect(buf, w, h, box_r, [0xFF, 0xFF, 0xFF, 0xFF]);
+                stroke_rect(buf, w, h, box_r, [0x1C, 0x51, 0x80, 0xFF]);
+                if child.checked {
+                    fill_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: box_r.x + 4,
+                            y: box_r.y + 4,
+                            w: 4,
+                            h: 4,
+                        },
+                        [0x21, 0xA1, 0x21, 0xFF],
+                    );
+                }
+            }
         }
     }
 
@@ -3583,33 +4866,97 @@ impl DiskMgmtMscRecomp {
             return;
         };
         let r = chart.rect;
+        fill_rect(buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
+        stroke_rect(buf, w, h, r, [0x80, 0x80, 0x80, 0xFF]);
+
         let reg = self.current_region();
         let cap = reg.capacity_mb.max(1);
-        let used_w = (((r.w - 4).max(0) as u64) * (reg.used_mb() as u64) / (cap as u64)) as i32;
+        let bar_h = (r.h - 20).max(12);
+        let bar_w = (r.w - 8).max(0);
+        let used_w = ((bar_w as u64) * (reg.used_mb() as u64) / (cap as u64)) as i32;
+
         fill_rect(
             buf,
             w,
             h,
             PxRect {
-                x: r.x + 2,
-                y: r.y + 2,
+                x: r.x + 4,
+                y: r.y + 4,
                 w: used_w,
-                h: (r.h - 4).max(0),
+                h: bar_h,
             },
-            [0x00, 0x00, 0xFF, 0xFF],
+            COLOR_USED_BLUE,
         );
         fill_rect(
             buf,
             w,
             h,
             PxRect {
-                x: r.x + 2 + used_w,
-                y: r.y + 2,
-                w: (r.w - 4 - used_w).max(0),
-                h: (r.h - 4).max(0),
+                x: r.x + 4 + used_w,
+                y: r.y + 4,
+                w: (bar_w - used_w).max(0),
+                h: bar_h,
             },
-            [0xFF, 0x00, 0xFF, 0xFF],
+            COLOR_FREE_MAGENTA,
         );
+        stroke_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: r.x + 4,
+                y: r.y + 4,
+                w: bar_w,
+                h: bar_h,
+            },
+            [0x40, 0x40, 0x40, 0xFF],
+        );
+
+        let ly = r.y + 6 + bar_h;
+        let used_pct = 100u32.saturating_sub(reg.free_percent());
+        fill_rect(buf, w, h, PxRect { x: r.x + 4, y: ly + 2, w: 8, h: 8 }, COLOR_USED_BLUE);
+        let used_lbl = format!("Used {}%", used_pct);
+        draw_text_rgba32(
+            buf,
+            w,
+            r.x + 15,
+            ly,
+            &used_lbl,
+            [0x00, 0x00, 0x00, 0xFF],
+            TextStyle::regular(10.0),
+            r.x + r.w / 2,
+        );
+        let fx = r.x + (r.w / 2).max(74);
+        fill_rect(buf, w, h, PxRect { x: fx, y: ly + 2, w: 8, h: 8 }, COLOR_FREE_MAGENTA);
+        let free_lbl = format!("Free {}%", reg.free_percent());
+        draw_text_rgba32(
+            buf,
+            w,
+            fx + 11,
+            ly,
+            &free_lbl,
+            [0x00, 0x00, 0x00, 0xFF],
+            TextStyle::regular(10.0),
+            r.x + r.w - 4,
+        );
+    }
+}
+
+fn draw_diagonal_hatch(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
+    let x0 = r.x.max(0) as usize;
+    let y0 = r.y.max(0) as usize;
+    let x1 = (r.x + r.w).max(0).min(w as i32) as usize;
+    let y1 = (r.y + r.h).max(0).min(h as i32) as usize;
+    for y in y0..y1 {
+        let row = y * w;
+        for x in x0..x1 {
+            if (x + y) % 8 == 0 {
+                let off = (row + x) * 4;
+                if off + 4 <= buf.len() {
+                    buf[off..off + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
     }
 }
 
@@ -3974,5 +5321,334 @@ mod tests {
         );
         assert_eq!(dm.refresh_count, 1);
         assert_eq!(dm.rescan_count, 1);
+    }
+
+    fn ctrl_center(dm: &DiskMgmtMscRecomp, ctrl_id: u32) -> (i32, i32) {
+        let c = dm
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == ctrl_id)
+            .expect("control must exist");
+        let h = if c.class_name == "COMBOBOX" {
+            c.rect.h.min(22)
+        } else {
+            c.rect.h
+        };
+        (c.rect.x + c.rect.w / 2, c.rect.y + h / 2)
+    }
+
+    #[test]
+    fn interactive_disk0_partition_bar_selection_and_double_click() {
+        let mut dm = DiskMgmtMscRecomp::new();
+        assert_eq!(
+            dm.wnd_proc(WM_SIZE, 0, make_lparam(760, 480)),
+            WndProcResult::Handled
+        );
+
+        let bars = dm.partition_bar_rects();
+        assert_eq!(bars.len(), 3);
+        let frame_c = dm.render_rgba32(760, 480);
+
+        // Click Disk 0 partition bar 1 (Data D:)
+        let (_, _, d_rect) = bars[1];
+        assert_eq!(
+            dm.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam(d_rect.x + d_rect.w / 2, d_rect.y + d_rect.h / 2),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(dm.selected_region_idx, 1);
+        assert_eq!(dm.current_region().drive_letter, Some('D'));
+        assert!(dm.status_text.contains("Data (D:)"));
+
+        let frame_d = dm.render_rgba32(760, 480);
+        assert_ne!(frame_c, frame_d);
+
+        // Format and Delete toolbar buttons must now be enabled for D:
+        let fmt_btn = dm
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_DM_BTN_FORMAT)
+            .unwrap();
+        assert!(fmt_btn.enabled);
+
+        // Click Disk 0 partition bar 2 (Unallocated)
+        let (_, _, unalloc_rect) = bars[2];
+        assert_eq!(
+            dm.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam(
+                    unalloc_rect.x + unalloc_rect.w / 2,
+                    unalloc_rect.y + unalloc_rect.h / 2,
+                ),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(dm.selected_region_idx, 2);
+        assert_eq!(dm.current_region().kind, PartitionKind::Unallocated);
+        assert!(dm.status_text.contains("Unallocated"));
+
+        // Double-click Unallocated bar opens New Partition Wizard
+        assert_eq!(
+            dm.wnd_proc(
+                WM_LBUTTONDBLCLK,
+                1,
+                make_lparam(
+                    unalloc_rect.x + unalloc_rect.w / 2,
+                    unalloc_rect.y + unalloc_rect.h / 2,
+                ),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::NewPartition);
+
+        // Escape cancels back to MainConsole
+        assert_eq!(
+            dm.wnd_proc(WM_KEYDOWN, VK_ESCAPE as usize, 0),
+            WndProcResult::Handled
+        );
+        assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::MainConsole);
+
+        // Double-click D: bar opens Volume Properties
+        assert_eq!(
+            dm.wnd_proc(
+                WM_LBUTTONDBLCLK,
+                1,
+                make_lparam(d_rect.x + d_rect.w / 2, d_rect.y + d_rect.h / 2),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::VolumeProperties);
+    }
+
+    #[test]
+    fn interactive_context_menu_on_disk0_bars() {
+        let mut dm = DiskMgmtMscRecomp::new();
+        dm.wnd_proc(WM_SIZE, 0, make_lparam(760, 480));
+        let bars = dm.partition_bar_rects();
+        let (_, _, d_rect) = bars[1];
+
+        // Right-click D: partition bar opens volume context menu
+        let rx = d_rect.x + 12;
+        let ry = d_rect.y + 12;
+        assert_eq!(
+            dm.wnd_proc(WM_RBUTTONDOWN, 2, make_lparam(rx, ry)),
+            WndProcResult::Handled
+        );
+        assert_eq!(dm.selected_region_idx, 1);
+        assert_eq!(dm.active_context_menu(), Some((IDR_VOLUME_CONTEXT_MENU, rx, ry)));
+
+        let popup_frame = dm.render_rgba32(760, 480);
+        assert_eq!(popup_frame.len(), 760 * 480 * 4);
+
+        // Click Format item in context menu
+        let (_, _, fmt_item_rect) = dm
+            .context_menu_item_rects()
+            .into_iter()
+            .find(|(id, _, _)| *id == IDM_TASK_FORMAT)
+            .expect("Format item in volume context menu");
+        assert_eq!(
+            dm.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam(
+                    fmt_item_rect.x + fmt_item_rect.w / 2,
+                    fmt_item_rect.y + fmt_item_rect.h / 2,
+                ),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::FormatVolume);
+        assert_eq!(dm.active_context_menu(), None);
+    }
+
+    #[test]
+    fn interactive_format_dialog_clicks_and_keyboard_editing() {
+        let mut dm = DiskMgmtMscRecomp::new();
+        dm.wnd_proc(WM_SIZE, 0, make_lparam(760, 480));
+
+        // Select D: via partition bar click, then click Format toolbar button
+        let (_, _, d_rect) = dm.partition_bar_rects()[1];
+        dm.wnd_proc(
+            WM_LBUTTONDOWN,
+            1,
+            make_lparam(d_rect.x + 10, d_rect.y + 20),
+        );
+        let (fx, fy) = ctrl_center(&dm, IDC_DM_BTN_FORMAT);
+        assert_eq!(
+            dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(fx, fy)),
+            WndProcResult::Handled
+        );
+        assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::FormatVolume);
+
+        // Edit label via keyboard backspace and WM_CHAR
+        for _ in 0..4 {
+            dm.wnd_proc(WM_KEYDOWN, VK_BACK as usize, 0);
+        }
+        for ch in "Scratch".bytes() {
+            dm.wnd_proc(WM_CHAR, ch as usize, 0);
+        }
+        assert_eq!(dm.pending_format.label, "Scratch");
+
+        // Click allocation unit size combo -> cycles from Default to Bytes512
+        let (ax, ay) = ctrl_center(&dm, IDC_FMT_ALLOC_SIZE);
+        dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(ax, ay));
+        assert_eq!(dm.pending_format.alloc_size, AllocationUnitSize::Bytes512);
+
+        // Click compression checkbox while NTFS -> enables compression
+        let (cx, cy) = ctrl_center(&dm, IDC_FMT_COMPRESS);
+        dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(cx, cy));
+        assert!(dm.pending_format.enable_compression);
+
+        // Click filesystem combo -> cycles NTFS -> FAT32 and clears compression
+        let (fsx, fsy) = ctrl_center(&dm, IDC_FMT_FILESYSTEM);
+        dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(fsx, fsy));
+        assert_eq!(dm.pending_format.file_system, FileSystemKind::Fat32);
+        assert!(!dm.pending_format.enable_compression);
+
+        // Render Format dialog RGBA32
+        let fmt_frame = dm.render_rgba32(420, 300);
+        assert_eq!(fmt_frame.len(), 420 * 300 * 4);
+        assert!(fmt_frame.chunks_exact(4).any(|px| px == COLOR_SELECTION_BLUE));
+
+        // Click OK button to commit
+        let (ox, oy) = ctrl_center(&dm, IDOK);
+        dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(ox, oy));
+        assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::MainConsole);
+        assert_eq!(dm.current_region().label, "Scratch");
+        assert_eq!(dm.current_region().file_system, Some(FileSystemKind::Fat32));
+        assert_eq!(dm.format_count, 1);
+    }
+
+    #[test]
+    fn interactive_change_drive_letter_mount_paths_and_removal() {
+        let mut dm = DiskMgmtMscRecomp::new();
+        assert!(dm.select_volume_by_letter('D'));
+        dm.begin_change_drive_letter();
+        assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::ChangeDriveLetter);
+
+        // Click Add... button
+        let (ax, ay) = ctrl_center(&dm, IDC_CDL_BTN_ADD);
+        dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(ax, ay));
+        assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::AssignDriveLetter);
+
+        // Click Browse... populates an NTFS mount path and selects mount mode
+        let (bx, by) = ctrl_center(&dm, IDC_ADL_BTN_BROWSE);
+        dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(bx, by));
+        assert!(!dm.pending_assign.use_letter);
+        assert!(dm.pending_assign.mount_path.starts_with("C:\\Mounts\\Volume"));
+
+        // Click OK -> returns to ChangeDriveLetter with both D: and mount path
+        let (ox, oy) = ctrl_center(&dm, IDOK);
+        dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(ox, oy));
+        assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::ChangeDriveLetter);
+        assert_eq!(dm.current_region().drive_letter, Some('D'));
+        assert_eq!(dm.current_region().mount_paths.len(), 1);
+
+        // Render ChangeDriveLetter dialog with listbox highlight
+        let cdl_frame = dm.render_rgba32(420, 300);
+        assert!(cdl_frame.chunks_exact(4).any(|px| px == COLOR_SELECTION_BLUE));
+
+        // Select second listbox row (the mount path) via VK_DOWN and remove only the mount path
+        dm.wnd_proc(WM_KEYDOWN, VK_DOWN as usize, 0);
+        assert_eq!(dm.selected_cdl_item(), 1);
+        let (rx, ry) = ctrl_center(&dm, IDC_CDL_BTN_REMOVE);
+        dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(rx, ry));
+        assert_eq!(dm.current_region().drive_letter, Some('D'));
+        assert!(dm.current_region().mount_paths.is_empty());
+
+        // Click Change... and cycle available drive letter via combo click
+        let (cx, cy) = ctrl_center(&dm, IDC_CDL_BTN_CHANGE);
+        dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(cx, cy));
+        assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::AssignDriveLetter);
+        assert_eq!(dm.pending_assign.selected_letter, 'F');
+        let (lx, ly) = ctrl_center(&dm, IDC_ADL_COMBO_LETTER);
+        dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(lx, ly));
+        assert_eq!(dm.pending_assign.selected_letter, 'G');
+        let (ox2, oy2) = ctrl_center(&dm, IDOK);
+        dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(ox2, oy2));
+        assert_eq!(dm.current_region().drive_letter, Some('G'));
+    }
+
+    #[test]
+    fn interactive_properties_dialog_cleanup_apply_and_keyboard_navigation() {
+        let mut dm = DiskMgmtMscRecomp::new();
+        dm.wnd_proc(WM_SIZE, 0, make_lparam(760, 480));
+
+        // Keyboard navigation on MainConsole: VK_RIGHT moves C: -> D:
+        assert_eq!(dm.selected_region_idx, 0);
+        dm.wnd_proc(WM_KEYDOWN, VK_RIGHT as usize, 0);
+        assert_eq!(dm.selected_region_idx, 1);
+        assert_eq!(dm.current_region().drive_letter, Some('D'));
+
+        // VK_RETURN opens Volume Properties for D:
+        dm.wnd_proc(WM_KEYDOWN, VK_RETURN as usize, 0);
+        assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::VolumeProperties);
+
+        // Apply button starts disabled until a property changes
+        let apply_before = dm
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDAPPLY)
+            .unwrap()
+            .enabled;
+        assert!(!apply_before);
+
+        // Click Disk Cleanup -> frees 128 MB
+        let free_before = dm.current_region().free_mb;
+        let (clx, cly) = ctrl_center(&dm, IDC_VP_BTN_CLEANUP);
+        dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(clx, cly));
+        assert_eq!(dm.current_region().free_mb, free_before + 128);
+
+        // Click Compress checkbox -> marks dirty and enables Apply
+        let (cpx, cpy) = ctrl_center(&dm, IDC_VP_CHECK_COMPRESS);
+        dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(cpx, cpy));
+        let apply_after = dm
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDAPPLY)
+            .unwrap()
+            .enabled;
+        assert!(apply_after);
+
+        // Render Properties dialog and verify used/free chart colors
+        let prop_frame = dm.render_rgba32(420, 360);
+        assert!(prop_frame.chunks_exact(4).any(|px| px == COLOR_USED_BLUE));
+        assert!(prop_frame.chunks_exact(4).any(|px| px == COLOR_FREE_MAGENTA));
+
+        // Click Apply -> commits compression while staying in VolumeProperties
+        let (apx, apy) = ctrl_center(&dm, IDAPPLY);
+        dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(apx, apy));
+        assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::VolumeProperties);
+        assert!(dm.current_region().compressed);
+
+        // Type suffix into volume label and commit with VK_RETURN
+        dm.wnd_proc(WM_CHAR, b'2' as usize, 0);
+        dm.wnd_proc(WM_KEYDOWN, VK_RETURN as usize, 0);
+        assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::MainConsole);
+        assert_eq!(dm.current_region().label, "Data2");
+
+        // View settings & Disk List view render cleanly
+        assert_eq!(
+            dm.wnd_proc(WM_COMMAND, IDM_VIEW_SETTINGS as usize, 0),
+            WndProcResult::Handled
+        );
+        assert_eq!(
+            dm.wnd_proc(WM_COMMAND, IDM_FILE_OPTIONS as usize, 0),
+            WndProcResult::Handled
+        );
+        assert_eq!(
+            dm.wnd_proc(WM_COMMAND, IDM_VIEW_TOP_DISK_LIST as usize, 0),
+            WndProcResult::Handled
+        );
+        let disk_list_frame = dm.render_rgba32(760, 480);
+        assert_eq!(disk_list_frame.len(), 760 * 480 * 4);
     }
 }

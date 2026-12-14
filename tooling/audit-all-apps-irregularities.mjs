@@ -5,6 +5,7 @@
 //   1. Bitmap and cross-era icon irregularities across public/icons/windows-real/{win31..win11} and apps/
 //   2. Canonical taskbar icons and no invented idle button backgrounds on rendered taskbars
 //   3. Anti-fake-shortcut and real boot guards (verify-real-boot-and-menu-cache.mjs + verify-port.mjs)
+//   4. Windows real sound manifest coverage across all 11 editions and RIFF WAVE integrity
 //
 // Usage:
 //   node tooling/audit-all-apps-irregularities.mjs [--out=/tmp/all-apps-irregularity-report.json] [--cached-taskbars] [--json]
@@ -22,6 +23,8 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 const ICONS_ROOT = path.join(REPO_ROOT, 'public', 'icons', 'windows-real');
+const SOUNDS_ROOT = path.join(REPO_ROOT, 'public', 'sounds', 'windows-real');
+const SOUNDS_MANIFEST_PATH = path.join(SOUNDS_ROOT, 'manifest.json');
 const ERA_DIRS = [
 	'win31',
 	'win95',
@@ -1003,10 +1006,358 @@ function runSubAudits() {
 }
 
 // ---------------------------------------------------------------------------
+// Section 4: Windows Real Sound Manifest & RIFF WAVE Integrity
+// ---------------------------------------------------------------------------
+
+function validateRiffWave(buf) {
+	if (!Buffer.isBuffer(buf) || buf.length < 12) {
+		return { ok: false, error: 'File too small to contain RIFF WAVE header (< 12 bytes)' };
+	}
+	const riffId = buf.toString('ascii', 0, 4);
+	if (riffId !== 'RIFF') {
+		return { ok: false, error: `Invalid RIFF magic "${riffId}" (expected "RIFF")` };
+	}
+	const riffSize = buf.readUInt32LE(4);
+	if (riffSize < 4) {
+		return { ok: false, error: `Invalid RIFF chunk size ${riffSize}` };
+	}
+	const formatId = buf.toString('ascii', 8, 12);
+	if (formatId !== 'WAVE') {
+		return { ok: false, error: `Invalid RIFF format "${formatId}" (expected "WAVE")` };
+	}
+
+	let offset = 12;
+	let hasFmt = false;
+	let hasData = false;
+	let audioFormat = 0;
+	let channels = 0;
+	let sampleRate = 0;
+	let bitsPerSample = 0;
+	let dataBytes = 0;
+
+	while (offset + 8 <= buf.length) {
+		const chunkId = buf.toString('ascii', offset, offset + 4);
+		const chunkSize = buf.readUInt32LE(offset + 4);
+		const dataStart = offset + 8;
+		const dataEnd = dataStart + chunkSize;
+		if (dataEnd > buf.length) {
+			return {
+				ok: false,
+				error: `Truncated WAVE chunk "${chunkId}" at offset ${offset} (needs ${dataEnd}, file is ${buf.length} bytes)`,
+			};
+		}
+
+		if (chunkId === 'fmt ') {
+			if (chunkSize < 16) {
+				return { ok: false, error: `Invalid fmt chunk size ${chunkSize} (< 16)` };
+			}
+			audioFormat = buf.readUInt16LE(dataStart);
+			channels = buf.readUInt16LE(dataStart + 2);
+			sampleRate = buf.readUInt32LE(dataStart + 4);
+			bitsPerSample = buf.readUInt16LE(dataStart + 14);
+			if (channels < 1 || sampleRate === 0) {
+				return {
+					ok: false,
+					error: `Invalid fmt parameters (channels=${channels}, sampleRate=${sampleRate})`,
+				};
+			}
+			hasFmt = true;
+		} else if (chunkId === 'data') {
+			hasData = true;
+			dataBytes = chunkSize;
+		}
+
+		offset = dataEnd + (chunkSize & 1);
+	}
+
+	if (!hasFmt) {
+		return { ok: false, error: 'Missing required "fmt " chunk in RIFF WAVE' };
+	}
+	if (!hasData || dataBytes === 0) {
+		return { ok: false, error: 'Missing or empty "data" chunk in RIFF WAVE' };
+	}
+
+	return {
+		ok: true,
+		audioFormat,
+		channels,
+		sampleRate,
+		bitsPerSample,
+		dataBytes,
+	};
+}
+
+function auditWindowsRealSounds() {
+	const manifestRel = path.relative(REPO_ROOT, SOUNDS_MANIFEST_PATH);
+	const issues = [];
+	const missingEditions = [];
+	const emptyEditions = [];
+	const missingFiles = [];
+	const invalidWaveFiles = [];
+	const manifestMismatches = [];
+	const editionStats = [];
+
+	if (!fs.existsSync(SOUNDS_MANIFEST_PATH)) {
+		issues.push({
+			kind: 'missing_sound_manifest',
+			severity: 'critical',
+			target: manifestRel,
+			message: `Sound manifest not found at ${manifestRel}`,
+		});
+		return {
+			manifestPath: manifestRel,
+			manifestOk: false,
+			expectedEditions: ERA_DIRS.length,
+			coveredEditions: 0,
+			missingEditions: [...ERA_DIRS],
+			emptyEditions,
+			totalEventMappings: 0,
+			uniqueFilesChecked: 0,
+			validWaveFiles: 0,
+			missingFiles,
+			invalidWaveFiles,
+			manifestMismatches,
+			editions: editionStats,
+			issues,
+		};
+	}
+
+	let manifest = null;
+	try {
+		manifest = JSON.parse(fs.readFileSync(SOUNDS_MANIFEST_PATH, 'utf8'));
+	} catch (err) {
+		issues.push({
+			kind: 'invalid_sound_manifest_json',
+			severity: 'critical',
+			target: manifestRel,
+			message: `Failed to parse ${manifestRel}: ${err.message}`,
+		});
+		return {
+			manifestPath: manifestRel,
+			manifestOk: false,
+			expectedEditions: ERA_DIRS.length,
+			coveredEditions: 0,
+			missingEditions: [...ERA_DIRS],
+			emptyEditions,
+			totalEventMappings: 0,
+			uniqueFilesChecked: 0,
+			validWaveFiles: 0,
+			missingFiles,
+			invalidWaveFiles,
+			manifestMismatches,
+			editions: editionStats,
+			issues,
+		};
+	}
+
+	const manifestEditions = manifest && typeof manifest.editions === 'object' && manifest.editions !== null
+		? manifest.editions
+		: {};
+	const manifestFiles = manifest && typeof manifest.files === 'object' && manifest.files !== null
+		? manifest.files
+		: {};
+
+	const publicRoot = path.join(REPO_ROOT, 'public');
+	const fileCheckCache = new Map(); // resolved fullPath -> { ok, relPath, bytes, sha256, error }
+
+	function checkSoundFile(fullPath, contextLabel) {
+		const resolved = path.resolve(fullPath);
+		const relPath = path.relative(REPO_ROOT, resolved);
+		if (fileCheckCache.has(resolved)) {
+			return fileCheckCache.get(resolved);
+		}
+		if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+			const result = { ok: false, missing: true, relPath, error: 'File not found on disk' };
+			fileCheckCache.set(resolved, result);
+			missingFiles.push({ relPath, context: contextLabel });
+			issues.push({
+				kind: 'missing_sound_file',
+				severity: 'critical',
+				target: relPath,
+				message: `Missing sound file referenced by ${contextLabel}: ${relPath}`,
+			});
+			return result;
+		}
+
+		const buf = fs.readFileSync(resolved);
+		const parsed = validateRiffWave(buf);
+		const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+		if (!parsed.ok) {
+			const result = { ok: false, missing: false, relPath, bytes: buf.length, sha256, error: parsed.error };
+			fileCheckCache.set(resolved, result);
+			invalidWaveFiles.push({ relPath, bytes: buf.length, error: parsed.error, context: contextLabel });
+			issues.push({
+				kind: 'invalid_riff_wave',
+				severity: 'critical',
+				target: relPath,
+				message: `Invalid RIFF WAVE (${buf.length} B): ${parsed.error}`,
+			});
+			return result;
+		}
+
+		const result = {
+			ok: true,
+			missing: false,
+			relPath,
+			bytes: buf.length,
+			sha256,
+			sampleRate: parsed.sampleRate,
+			channels: parsed.channels,
+			bitsPerSample: parsed.bitsPerSample,
+		};
+		fileCheckCache.set(resolved, result);
+		return result;
+	}
+
+	let coveredEditions = 0;
+	let totalEventMappings = 0;
+
+	for (const edition of ERA_DIRS) {
+		const mapping = manifestEditions[edition];
+		if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) {
+			missingEditions.push(edition);
+			issues.push({
+				kind: 'missing_sound_edition',
+				severity: 'critical',
+				target: `${manifestRel}#editions.${edition}`,
+				message: `Edition "${edition}" is missing from ${manifestRel}`,
+			});
+			editionStats.push({
+				edition,
+				covered: false,
+				eventCount: 0,
+				uniqueFiles: 0,
+				validFiles: 0,
+			});
+			continue;
+		}
+
+		const entries = Object.entries(mapping);
+		if (entries.length === 0) {
+			emptyEditions.push(edition);
+			issues.push({
+				kind: 'empty_sound_edition',
+				severity: 'critical',
+				target: `${manifestRel}#editions.${edition}`,
+				message: `Edition "${edition}" has 0 sound event mappings in ${manifestRel}`,
+			});
+			editionStats.push({
+				edition,
+				covered: false,
+				eventCount: 0,
+				uniqueFiles: 0,
+				validFiles: 0,
+			});
+			continue;
+		}
+
+		const editionFiles = new Set();
+		let editionValidFiles = 0;
+		for (const [eventName, urlPath] of entries) {
+			totalEventMappings++;
+			if (typeof urlPath !== 'string' || !urlPath.trim()) {
+				issues.push({
+					kind: 'invalid_sound_mapping',
+					severity: 'critical',
+					target: `${manifestRel}#editions.${edition}.${eventName}`,
+					message: `Edition "${edition}" event "${eventName}" has an invalid sound path`,
+				});
+				continue;
+			}
+			const cleanRel = urlPath.replace(/^\/+/, '');
+			const fullPath = path.resolve(publicRoot, cleanRel);
+			if (!fullPath.startsWith(publicRoot + path.sep)) {
+				issues.push({
+					kind: 'invalid_sound_mapping',
+					severity: 'critical',
+					target: `${manifestRel}#editions.${edition}.${eventName}`,
+					message: `Sound path "${urlPath}" escapes public/ directory`,
+				});
+				continue;
+			}
+			const res = checkSoundFile(fullPath, `editions.${edition}.${eventName}`);
+			if (!editionFiles.has(res.relPath)) {
+				editionFiles.add(res.relPath);
+				if (res.ok) editionValidFiles++;
+			}
+		}
+
+		const editionOk = editionValidFiles === editionFiles.size && editionFiles.size > 0;
+		if (editionOk) coveredEditions++;
+		editionStats.push({
+			edition,
+			covered: editionOk,
+			eventCount: entries.length,
+			uniqueFiles: editionFiles.size,
+			validFiles: editionValidFiles,
+		});
+	}
+
+	// Verify all files listed in manifest.files as well, including byte size and SHA-256
+	for (const [relFile, meta] of Object.entries(manifestFiles)) {
+		const fullPath = path.resolve(SOUNDS_ROOT, relFile);
+		const res = checkSoundFile(fullPath, `files.${relFile}`);
+		if (!res.ok || !meta || typeof meta !== 'object') continue;
+
+		if (typeof meta.bytes === 'number' && meta.bytes !== res.bytes) {
+			manifestMismatches.push({
+				relPath: res.relPath,
+				field: 'bytes',
+				expected: meta.bytes,
+				actual: res.bytes,
+			});
+			issues.push({
+				kind: 'sound_manifest_mismatch',
+				severity: 'high',
+				target: res.relPath,
+				message: `Manifest bytes mismatch for ${res.relPath}: expected ${meta.bytes}, actual ${res.bytes}`,
+			});
+		}
+		if (typeof meta.sha256 === 'string' && meta.sha256 !== res.sha256) {
+			manifestMismatches.push({
+				relPath: res.relPath,
+				field: 'sha256',
+				expected: meta.sha256,
+				actual: res.sha256,
+			});
+			issues.push({
+				kind: 'sound_manifest_mismatch',
+				severity: 'high',
+				target: res.relPath,
+				message: `Manifest sha256 mismatch for ${res.relPath}`,
+			});
+		}
+	}
+
+	const uniqueFilesChecked = fileCheckCache.size;
+	let validWaveFiles = 0;
+	for (const res of fileCheckCache.values()) {
+		if (res.ok) validWaveFiles++;
+	}
+
+	return {
+		manifestPath: manifestRel,
+		manifestOk: issues.length === 0,
+		expectedEditions: ERA_DIRS.length,
+		coveredEditions,
+		missingEditions,
+		emptyEditions,
+		totalEventMappings,
+		uniqueFilesChecked,
+		validWaveFiles,
+		missingFiles,
+		invalidWaveFiles,
+		manifestMismatches,
+		editions: editionStats,
+		issues,
+	};
+}
+
+// ---------------------------------------------------------------------------
 // Scorecard aggregation & loud CLI output
 // ---------------------------------------------------------------------------
 
-function buildUnifiedFindings(bitmaps, taskbars, guards) {
+function buildUnifiedFindings(bitmaps, taskbars, guards, sounds) {
 	const findings = [];
 
 	for (const x of bitmaps.corruptPngs) {
@@ -1102,6 +1453,16 @@ function buildUnifiedFindings(bitmaps, taskbars, guards) {
 				message: f.message || 'Anti-fake-shortcut finding',
 			});
 		}
+	}
+
+	for (const iss of sounds.issues) {
+		findings.push({
+			section: 'sounds',
+			kind: iss.kind,
+			severity: iss.severity,
+			target: iss.target,
+			message: iss.message,
+		});
 	}
 
 	return findings;
@@ -1222,6 +1583,28 @@ function printScorecard(report, outPath) {
 		`(anti-fake-shortcut findings=${g.portVerification.antiFakeShortcutFindingsCount})`
 	);
 	console.log('');
+
+	// Section 4
+	const s = report.sections.sounds;
+	console.log('[4] WINDOWS REAL SOUND MANIFEST & RIFF WAVE INTEGRITY');
+	console.log(sub);
+	console.log(`Manifest:                    ${s.manifestPath} (${s.manifestOk ? 'PASS' : 'FAIL'})`);
+	console.log(`Editions Covered:            ${s.coveredEditions}/${s.expectedEditions}`);
+	console.log(`Sound Event Mappings:        ${s.totalEventMappings}`);
+	console.log(`Valid RIFF WAVE Files:       ${s.validWaveFiles}/${s.uniqueFilesChecked}`);
+	console.log(`Missing Sound Files:         ${s.missingFiles.length}`);
+	console.log(`Invalid RIFF WAVE Files:     ${s.invalidWaveFiles.length}`);
+	console.log(`Manifest Metadata Mismatch:  ${s.manifestMismatches.length}`);
+	if (s.issues.length > 0) {
+		console.log('  Sound Issues:');
+		for (const iss of s.issues.slice(0, 20)) {
+			console.log(`    [${iss.severity.toUpperCase()}] ${iss.message}`);
+		}
+		if (s.issues.length > 20) {
+			console.log(`    ... and ${s.issues.length - 20} more in JSON report`);
+		}
+	}
+	console.log('');
 	console.log(bar);
 	console.log(`Full JSON report written to: ${outPath}`);
 	console.log(bar);
@@ -1232,7 +1615,8 @@ function main() {
 	const bitmaps = auditBitmaps();
 	const taskbars = auditTaskbars(opts);
 	const guards = runSubAudits();
-	const findings = buildUnifiedFindings(bitmaps, taskbars, guards);
+	const sounds = auditWindowsRealSounds();
+	const findings = buildUnifiedFindings(bitmaps, taskbars, guards, sounds);
 
 	const bySeverity = { critical: 0, high: 0, medium: 0, low: 0 };
 	for (const f of findings) {
@@ -1253,6 +1637,7 @@ function main() {
 			bitmaps,
 			taskbars,
 			guards,
+			sounds,
 		},
 		findings,
 	};

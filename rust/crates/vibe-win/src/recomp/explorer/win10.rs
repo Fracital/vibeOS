@@ -9,10 +9,44 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
+use crate::recomp::uxtheme::ThemeEra;
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
 };
+
+// Windows 10 Fluent File Explorer (10.0.19041 / 19045) chrome metrics and palette.
+const WIN10_BORDER_PX: i32 = 1;
+const WIN10_TITLEBAR_H: i32 = 32;
+const WIN10_CAPTION_BTN_W: i32 = 46;
+const WIN10_CAPTION_BTN_H: i32 = 32;
+const WIN10_TABSTRIP_H: i32 = 24;
+const WIN10_RIBBON_H: i32 = 92;
+const WIN10_ADDRBAR_H: i32 = 36;
+const WIN10_ADDR_INPUT_H: i32 = 26;
+const WIN10_STATUSBAR_H: i32 = 24;
+
+const WIN10_ACTIVE_BORDER: [u8; 4] = [0x00, 0x78, 0xD7, 0xFF];
+const WIN10_TITLEBAR_BG: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
+const WIN10_RIBBON_BG: [u8; 4] = [0xF5, 0xF6, 0xF7, 0xFF];
+const WIN10_RIBBON_BORDER: [u8; 4] = [0xDA, 0xDB, 0xDC, 0xFF];
+const WIN10_RIBBON_SEP: [u8; 4] = [0xE0, 0xE1, 0xE2, 0xFF];
+const WIN10_FILE_BTN_BG: [u8; 4] = [0x00, 0x78, 0xD7, 0xFF];
+const WIN10_FILE_BTN_OPEN: [u8; 4] = [0x00, 0x5A, 0x9E, 0xFF];
+const WIN10_SURFACE_BG: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
+const WIN10_CONTROL_BORDER: [u8; 4] = [0xD9, 0xD9, 0xD9, 0xFF];
+const WIN10_DIVIDER: [u8; 4] = [0xE5, 0xE5, 0xE5, 0xFF];
+const WIN10_TEXT_PRIMARY: [u8; 4] = [0x00, 0x00, 0x00, 0xFF];
+const WIN10_TEXT_SECONDARY: [u8; 4] = [0x59, 0x59, 0x59, 0xFF];
+const WIN10_TEXT_MUTED: [u8; 4] = [0x66, 0x66, 0x66, 0xFF];
+const WIN10_TEXT_DISABLED: [u8; 4] = [0xB3, 0xB3, 0xB3, 0xFF];
+const WIN10_COL_HEADER_TEXT: [u8; 4] = [0x4C, 0x60, 0x7A, 0xFF];
+const WIN10_SEL_FILL: [u8; 4] = [0xCC, 0xE8, 0xFF, 0xFF];
+const WIN10_SEL_BORDER: [u8; 4] = [0x99, 0xD1, 0xFF, 0xFF];
+const WIN10_FOLDER_FILL: [u8; 4] = [0xF2, 0xC8, 0x5B, 0xFF];
+const WIN10_FOLDER_TAB: [u8; 4] = [0xD4, 0xA1, 0x2A, 0xFF];
+const WIN10_FOLDER_EDGE: [u8; 4] = [0xC2, 0x8F, 0x1F, 0xFF];
 
 pub const PE_FILE_NAME: &str = "explorer.exe";
 pub const PE_EDITION_TAG: &str = "Windows 10 (10.0.19041 Ribbon)";
@@ -2665,21 +2699,63 @@ impl Win10ExplorerRecomp {
         }
     }
 
-    /// Recomputes `CabinetWClass` child HWND rects on `WM_SIZE` (accounting for Ribbon collapse,
-    /// Navigation pane toggle, and Preview/Details pane toggle).
+    /// Recomputes `CabinetWClass` child HWND rects on `WM_SIZE` (accounting for 32px Win10
+    /// titlebar, Ribbon collapse, Navigation pane toggle, and Preview/Details pane toggle).
     pub fn wm_size(&mut self, width: i32, height: i32) {
+        let layout = self.compute_layout(width, height);
+        self.main_window.client_size = PxRect {
+            x: 0,
+            y: 0,
+            w: layout.w,
+            h: layout.h,
+        };
+
+        for c in &mut self.main_window.children {
+            match c.control_id {
+                IDC_QAT_BAR => c.rect = layout.titlebar_rect,
+                IDC_RIBBON_TABSTRIP => c.rect = layout.tabstrip_rect,
+                IDC_RIBBON_WORKPANE => {
+                    c.visible = !self.ribbon_minimized;
+                    c.rect = layout.ribbon_rect;
+                }
+                IDC_NAV_BACK => c.rect = layout.nav_back_rect,
+                IDC_NAV_FORWARD => c.rect = layout.nav_forward_rect,
+                IDC_NAV_UP => c.rect = layout.nav_up_rect,
+                IDC_ADDRESS_BAR => c.rect = layout.address_rect,
+                IDC_SEARCH_BOX => c.rect = layout.search_rect,
+                IDC_NAV_TREE => {
+                    c.visible = self.nav_pane_visible;
+                    c.rect = layout.nav_tree_rect;
+                }
+                IDC_SHELL_LISTVIEW => c.rect = layout.listview_rect,
+                IDC_DETAILS_PREVIEW_PANE => {
+                    c.visible = layout.right_pane_visible;
+                    c.rect = layout.right_pane_rect;
+                }
+                IDC_STATUS_BAR => c.rect = layout.status_rect,
+                _ => {}
+            }
+        }
+    }
+
+    fn compute_layout(&self, width: i32, height: i32) -> Win10ExplorerLayout {
         let w = width.max(320);
         let h = height.max(240);
-        self.main_window.client_size = PxRect { x: 0, y: 0, w, h };
 
-        let qat_h = 24;
-        let tab_h = 24;
-        let ribbon_h = if self.ribbon_minimized { 0 } else { 92 };
-        let addr_y = qat_h + tab_h + ribbon_h;
-        let addr_h = 28;
-        let status_h = 24;
+        let titlebar_h = WIN10_TITLEBAR_H;
+        let tab_h = WIN10_TABSTRIP_H;
+        let ribbon_h = if self.ribbon_minimized {
+            0
+        } else {
+            WIN10_RIBBON_H
+        };
+        let addr_y = titlebar_h + tab_h + ribbon_h;
+        let addr_h = WIN10_ADDRBAR_H;
+        let input_h = WIN10_ADDR_INPUT_H;
+        let input_y = addr_y + (addr_h - input_h) / 2;
+        let status_h = WIN10_STATUSBAR_H;
         let body_y = addr_y + addr_h;
-        let body_h = (h - body_y - status_h).max(40);
+        let body_h = (h - body_y - status_h - WIN10_BORDER_PX).max(40);
 
         let nav_w = if self.nav_pane_visible {
             (w / 4).clamp(140, 240)
@@ -2692,91 +2768,1121 @@ impl Win10ExplorerRecomp {
         } else {
             0
         };
-        let list_x = if self.nav_pane_visible { nav_w + 2 } else { 0 };
-        let list_w = (w - list_x - right_w).max(80);
-        let search_w = (w / 4).clamp(140, 220);
-        let addr_x = 92;
-        let addr_w = (w - addr_x - search_w - 12).max(100);
+        let list_x = if self.nav_pane_visible {
+            nav_w + 1
+        } else {
+            WIN10_BORDER_PX
+        };
+        let list_w = (w - WIN10_BORDER_PX - list_x - right_w).max(80);
+        let search_w = (w / 4).clamp(160, 240);
+        let addr_x = 104;
+        let addr_w = (w - addr_x - search_w - 16).max(100);
+        let search_x = addr_x + addr_w + 8;
 
-        for c in &mut self.main_window.children {
-            match c.control_id {
-                IDC_QAT_BAR => c.rect = PxRect { x: 0, y: 0, w, h: qat_h },
-                IDC_RIBBON_TABSTRIP => c.rect = PxRect { x: 0, y: qat_h, w, h: tab_h },
-                IDC_RIBBON_WORKPANE => {
-                    c.visible = !self.ribbon_minimized;
-                    c.rect = PxRect {
-                        x: 0,
-                        y: qat_h + tab_h,
-                        w,
-                        h: ribbon_h,
-                    };
+        let close_rect = PxRect {
+            x: (w - WIN10_CAPTION_BTN_W).max(0),
+            y: 0,
+            w: WIN10_CAPTION_BTN_W,
+            h: WIN10_CAPTION_BTN_H,
+        };
+        let max_rect = PxRect {
+            x: (w - WIN10_CAPTION_BTN_W * 2).max(0),
+            y: 0,
+            w: WIN10_CAPTION_BTN_W,
+            h: WIN10_CAPTION_BTN_H,
+        };
+        let min_rect = PxRect {
+            x: (w - WIN10_CAPTION_BTN_W * 3).max(0),
+            y: 0,
+            w: WIN10_CAPTION_BTN_W,
+            h: WIN10_CAPTION_BTN_H,
+        };
+
+        Win10ExplorerLayout {
+            w,
+            h,
+            titlebar_rect: PxRect {
+                x: 0,
+                y: 0,
+                w,
+                h: titlebar_h,
+            },
+            min_btn_rect: min_rect,
+            max_btn_rect: max_rect,
+            close_btn_rect: close_rect,
+            tabstrip_rect: PxRect {
+                x: 0,
+                y: titlebar_h,
+                w,
+                h: tab_h,
+            },
+            ribbon_rect: PxRect {
+                x: 0,
+                y: titlebar_h + tab_h,
+                w,
+                h: ribbon_h,
+            },
+            addr_strip_rect: PxRect {
+                x: 0,
+                y: addr_y,
+                w,
+                h: addr_h,
+            },
+            nav_back_rect: PxRect {
+                x: 8,
+                y: input_y,
+                w: 26,
+                h: input_h,
+            },
+            nav_forward_rect: PxRect {
+                x: 36,
+                y: input_y,
+                w: 26,
+                h: input_h,
+            },
+            nav_up_rect: PxRect {
+                x: 72,
+                y: input_y,
+                w: 26,
+                h: input_h,
+            },
+            address_rect: PxRect {
+                x: addr_x,
+                y: input_y,
+                w: addr_w,
+                h: input_h,
+            },
+            search_rect: PxRect {
+                x: search_x,
+                y: input_y,
+                w: search_w,
+                h: input_h,
+            },
+            nav_tree_rect: PxRect {
+                x: WIN10_BORDER_PX,
+                y: body_y,
+                w: (nav_w - WIN10_BORDER_PX).max(0),
+                h: body_h,
+            },
+            listview_rect: PxRect {
+                x: list_x,
+                y: body_y,
+                w: list_w,
+                h: body_h,
+            },
+            right_pane_visible,
+            right_pane_rect: PxRect {
+                x: list_x + list_w,
+                y: body_y,
+                w: right_w,
+                h: body_h,
+            },
+            status_rect: PxRect {
+                x: WIN10_BORDER_PX,
+                y: h - status_h - WIN10_BORDER_PX,
+                w: (w - WIN10_BORDER_PX * 2).max(0),
+                h: status_h,
+            },
+        }
+    }
+
+    /// Renders either the active modal dialog or the main Windows 10 Fluent File Explorer window.
+    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let w = width as usize;
+        let h = height as usize;
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        if let Some(dlg) = &self.active_dialog {
+            return render_win10_modal_dialog(dlg, width, height);
+        }
+
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        fill_rect(
+            &mut buf,
+            w,
+            h,
+            PxRect {
+                x: 0,
+                y: 0,
+                w: width as i32,
+                h: height as i32,
+            },
+            WIN10_SURFACE_BG,
+        );
+
+        let layout = self.compute_layout(width as i32, height as i32);
+        self.render_titlebar(&mut buf, w, h, &layout);
+        self.render_ribbon_tabstrip(&mut buf, w, h, &layout);
+        if !self.ribbon_minimized && layout.ribbon_rect.h > 0 {
+            self.render_ribbon_workpane(&mut buf, w, h, &layout);
+        }
+        self.render_address_and_search_strip(&mut buf, w, h, &layout);
+        if self.nav_pane_visible && layout.nav_tree_rect.w > 0 {
+            self.render_navigation_pane(&mut buf, w, h, &layout);
+        }
+        self.render_shell_listview(&mut buf, w, h, &layout);
+        if layout.right_pane_visible && layout.right_pane_rect.w > 0 {
+            self.render_right_pane(&mut buf, w, h, &layout);
+        }
+        self.render_status_bar(&mut buf, w, h, &layout);
+
+        // Crisp 1px #0078D7 active window border around the outer perimeter.
+        draw_rect_outline(
+            &mut buf,
+            w,
+            h,
+            PxRect {
+                x: 0,
+                y: 0,
+                w: width as i32,
+                h: height as i32,
+            },
+            WIN10_ACTIVE_BORDER,
+        );
+
+        buf
+    }
+
+    fn render_titlebar(&self, buf: &mut [u8], w: usize, h: usize, layout: &Win10ExplorerLayout) {
+        fill_rect(buf, w, h, layout.titlebar_rect, WIN10_TITLEBAR_BG);
+
+        // 16x16 Win10 File Explorer folder icon at left of titlebar.
+        draw_win10_folder_icon(buf, w, h, 8, 8);
+
+        // Quick Access Toolbar miniature icons (Properties, New folder, Undo, Redo).
+        let qat_y = 10;
+        // Properties icon (small document with blue accent header).
+        draw_rect_outline(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: 32,
+                y: qat_y,
+                w: 10,
+                h: 12,
+            },
+            WIN10_TEXT_SECONDARY,
+        );
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: 34,
+                y: qat_y + 2,
+                w: 6,
+                h: 2,
+            },
+            WIN10_ACTIVE_BORDER,
+        );
+        // New folder miniature icon.
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: 49,
+                y: qat_y + 1,
+                w: 5,
+                h: 2,
+            },
+            WIN10_FOLDER_TAB,
+        );
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: 48,
+                y: qat_y + 3,
+                w: 12,
+                h: 8,
+            },
+            WIN10_FOLDER_FILL,
+        );
+        draw_rect_outline(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: 48,
+                y: qat_y + 3,
+                w: 12,
+                h: 8,
+            },
+            WIN10_FOLDER_EDGE,
+        );
+        // Customize QAT down chevron.
+        draw_chevron_down(buf, w, h, 68, 14, WIN10_TEXT_SECONDARY);
+
+        // Vertical 1px QAT separator.
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: 80,
+                y: 9,
+                w: 1,
+                h: 14,
+            },
+            WIN10_CONTROL_BORDER,
+        );
+
+        // Window title in Segoe UI 12px, vertically centered in 32px titlebar.
+        let title_x = 89;
+        let title_max_x = (layout.min_btn_rect.x - 8).max(title_x);
+        let title_style = TextStyle::regular(12.0);
+        let title_y = (WIN10_TITLEBAR_H - 12) / 2;
+        draw_text_rgba32(
+            buf,
+            w,
+            title_x,
+            title_y,
+            &self.main_window.title,
+            WIN10_TEXT_PRIMARY,
+            title_style,
+            title_max_x,
+        );
+
+        // 46x32px Segoe MDL2 caption buttons (Minimize, Maximize, Close).
+        draw_mdl2_caption_glyph(buf, w, h, layout.min_btn_rect, 0, WIN10_TEXT_PRIMARY);
+        draw_mdl2_caption_glyph(buf, w, h, layout.max_btn_rect, 1, WIN10_TEXT_PRIMARY);
+        draw_mdl2_caption_glyph(buf, w, h, layout.close_btn_rect, 2, WIN10_TEXT_PRIMARY);
+    }
+
+    fn render_ribbon_tabstrip(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        layout: &Win10ExplorerLayout,
+    ) {
+        let tr = layout.tabstrip_rect;
+        fill_rect(buf, w, h, tr, WIN10_TITLEBAR_BG);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: tr.x,
+                y: tr.y + tr.h - 1,
+                w: tr.w,
+                h: 1,
+            },
+            WIN10_RIBBON_BORDER,
+        );
+
+        // "File" accent button (56px wide).
+        let file_rect = PxRect {
+            x: WIN10_BORDER_PX,
+            y: tr.y,
+            w: 56,
+            h: tr.h - 1,
+        };
+        let file_bg = if self.backstage_open || self.active_tab == RibbonTabId::File {
+            WIN10_FILE_BTN_OPEN
+        } else {
+            WIN10_FILE_BTN_BG
+        };
+        fill_rect(buf, w, h, file_rect, file_bg);
+        draw_centered_text(
+            buf,
+            w,
+            file_rect,
+            "File",
+            [0xFF, 0xFF, 0xFF, 0xFF],
+            TextStyle::regular(12.0),
+        );
+
+        // Standard Ribbon tabs: Home, Share, View.
+        let tabs = [
+            (RibbonTabId::Home, "Home"),
+            (RibbonTabId::Share, "Share"),
+            (RibbonTabId::View, "View"),
+        ];
+        let mut tx = file_rect.x + file_rect.w;
+        for (tab_id, label) in tabs {
+            let tab_rect = PxRect {
+                x: tx,
+                y: tr.y,
+                w: 56,
+                h: tr.h,
+            };
+            let is_active = self.active_tab == tab_id && !self.ribbon_minimized;
+            if is_active {
+                fill_rect(buf, w, h, tab_rect, WIN10_RIBBON_BG);
+                // Top, left, right crisp 1px borders; bottom merges seamlessly into workpane.
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: tab_rect.x,
+                        y: tab_rect.y,
+                        w: tab_rect.w,
+                        h: 1,
+                    },
+                    WIN10_RIBBON_BORDER,
+                );
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: tab_rect.x,
+                        y: tab_rect.y,
+                        w: 1,
+                        h: tab_rect.h,
+                    },
+                    WIN10_RIBBON_BORDER,
+                );
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: tab_rect.x + tab_rect.w - 1,
+                        y: tab_rect.y,
+                        w: 1,
+                        h: tab_rect.h,
+                    },
+                    WIN10_RIBBON_BORDER,
+                );
+            }
+            draw_centered_text(
+                buf,
+                w,
+                PxRect {
+                    x: tab_rect.x,
+                    y: tab_rect.y,
+                    w: tab_rect.w,
+                    h: tab_rect.h - 1,
+                },
+                label,
+                WIN10_TEXT_PRIMARY,
+                TextStyle::regular(12.0),
+            );
+            tx += tab_rect.w;
+        }
+
+        // Right-side ribbon collapse chevron and Help badge.
+        let collapse_x = (tr.w - 42).max(tx + 8);
+        if self.ribbon_minimized {
+            draw_chevron_down(buf, w, h, collapse_x, tr.y + 10, WIN10_TEXT_SECONDARY);
+        } else {
+            draw_chevron_up(buf, w, h, collapse_x, tr.y + 10, WIN10_TEXT_SECONDARY);
+        }
+        let help_x = (tr.w - 22).max(collapse_x + 14);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: help_x,
+                y: tr.y + 5,
+                w: 14,
+                h: 14,
+            },
+            WIN10_ACTIVE_BORDER,
+        );
+        draw_centered_text(
+            buf,
+            w,
+            PxRect {
+                x: help_x,
+                y: tr.y + 5,
+                w: 14,
+                h: 14,
+            },
+            "?",
+            [0xFF, 0xFF, 0xFF, 0xFF],
+            TextStyle::bold(10.0),
+        );
+    }
+
+    fn render_ribbon_workpane(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        layout: &Win10ExplorerLayout,
+    ) {
+        let rr = layout.ribbon_rect;
+        fill_rect(buf, w, h, rr, WIN10_RIBBON_BG);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: rr.x,
+                y: rr.y + rr.h - 1,
+                w: rr.w,
+                h: 1,
+            },
+            WIN10_RIBBON_BORDER,
+        );
+
+        let groups: &[(&str, &[(&str, bool)])] = match self.active_tab {
+            RibbonTabId::Home => &[
+                (
+                    "Clipboard",
+                    &[("Pin", false), ("Copy", false), ("Paste", false)],
+                ),
+                (
+                    "Organize",
+                    &[("Move", false), ("Delete", false), ("Rename", false)],
+                ),
+                ("New", &[("New folder", false), ("New item", false)]),
+                ("Open", &[("Properties", false), ("Open", false)]),
+                ("Select", &[("Select all", false), ("Invert", false)]),
+            ],
+            RibbonTabId::Share => &[
+                ("Send", &[("Share", false), ("Email", false), ("Zip", false)]),
+                ("Share with", &[("Specific people", false)]),
+            ],
+            RibbonTabId::View => &[
+                (
+                    "Panes",
+                    &[
+                        ("Nav pane", self.nav_pane_visible),
+                        ("Preview", self.preview_pane_visible),
+                        ("Details", self.details_pane_visible),
+                    ],
+                ),
+                (
+                    "Layout",
+                    &[
+                        ("Details", self.view_mode == ExplorerViewMode::Details),
+                        ("Tiles", self.view_mode == ExplorerViewMode::Tiles),
+                        ("Icons", self.view_mode == ExplorerViewMode::LargeIcons),
+                    ],
+                ),
+                (
+                    "Show/hide",
+                    &[
+                        ("Check boxes", self.item_check_boxes),
+                        ("Extensions", self.file_name_extensions),
+                        ("Hidden", self.hidden_items),
+                    ],
+                ),
+                ("Options", &[("Options", false)]),
+            ],
+            RibbonTabId::File => &[(
+                "Backstage",
+                &[
+                    ("New window", false),
+                    ("PowerShell", false),
+                    ("Options", false),
+                ],
+            )],
+            RibbonTabId::DriveTools => &[(
+                "Manage",
+                &[("Optimize", false), ("Cleanup", false), ("Format", false)],
+            )],
+            RibbonTabId::PictureTools => &[(
+                "Manage",
+                &[
+                    ("Rotate left", false),
+                    ("Rotate right", false),
+                    ("Wallpaper", false),
+                ],
+            )],
+            RibbonTabId::RecycleBinTools => &[(
+                "Manage",
+                &[("Empty Bin", false), ("Restore all", false)],
+            )],
+        };
+
+        let mut gx = rr.x + 8;
+        let max_x = rr.x + rr.w - 8;
+        for (idx, (group_name, items)) in groups.iter().enumerate() {
+            let item_w = 58;
+            let group_w = (items.len() as i32 * item_w + 8).max(74);
+            if gx + 40 > max_x {
+                break;
+            }
+            let draw_w = group_w.min(max_x - gx);
+
+            // Command tiles inside group.
+            let mut ix = gx + 4;
+            for (cmd_label, active) in *items {
+                if ix + item_w - 4 > gx + draw_w {
+                    break;
                 }
-                IDC_NAV_BACK => c.rect = PxRect { x: 6, y: addr_y + 3, w: 24, h: 22 },
-                IDC_NAV_FORWARD => c.rect = PxRect { x: 34, y: addr_y + 3, w: 24, h: 22 },
-                IDC_NAV_UP => c.rect = PxRect { x: 62, y: addr_y + 3, w: 24, h: 22 },
-                IDC_ADDRESS_BAR => {
-                    c.rect = PxRect {
-                        x: addr_x,
-                        y: addr_y + 3,
-                        w: addr_w,
-                        h: 22,
-                    }
+                let tile = PxRect {
+                    x: ix,
+                    y: rr.y + 6,
+                    w: item_w - 4,
+                    h: rr.h - 26,
+                };
+                if *active {
+                    fill_rect(buf, w, h, tile, WIN10_SEL_FILL);
+                    draw_rect_outline(buf, w, h, tile, WIN10_SEL_BORDER);
                 }
-                IDC_SEARCH_BOX => {
-                    c.rect = PxRect {
-                        x: addr_x + addr_w + 6,
-                        y: addr_y + 3,
-                        w: search_w,
-                        h: 22,
-                    }
+                // Miniature command icon box centered in upper half of tile.
+                let icon_x = tile.x + (tile.w - 16) / 2;
+                let icon_y = tile.y + 8;
+                if cmd_label.contains("folder") || cmd_label.contains("Move") {
+                    draw_win10_folder_icon(buf, w, h, icon_x, icon_y);
+                } else {
+                    draw_ribbon_command_glyph(buf, w, h, icon_x, icon_y, *active);
                 }
-                IDC_NAV_TREE => {
-                    c.visible = self.nav_pane_visible;
-                    c.rect = PxRect {
-                        x: 0,
-                        y: body_y,
-                        w: nav_w,
-                        h: body_h,
-                    };
-                }
-                IDC_SHELL_LISTVIEW => {
-                    c.rect = PxRect {
-                        x: list_x,
-                        y: body_y,
-                        w: list_w,
-                        h: body_h,
-                    };
-                }
-                IDC_DETAILS_PREVIEW_PANE => {
-                    c.visible = right_pane_visible;
-                    c.rect = PxRect {
-                        x: list_x + list_w,
-                        y: body_y,
-                        w: right_w,
-                        h: body_h,
-                    };
-                }
-                IDC_STATUS_BAR => {
-                    c.rect = PxRect {
-                        x: 0,
-                        y: h - status_h,
-                        w,
-                        h: status_h,
-                    };
-                }
-                _ => {}
+                draw_centered_text(
+                    buf,
+                    w,
+                    PxRect {
+                        x: tile.x,
+                        y: tile.y + tile.h - 18,
+                        w: tile.w,
+                        h: 14,
+                    },
+                    cmd_label,
+                    WIN10_TEXT_PRIMARY,
+                    TextStyle::regular(10.0),
+                );
+                ix += item_w;
+            }
+
+            // Group label centered at bottom of workpane.
+            draw_centered_text(
+                buf,
+                w,
+                PxRect {
+                    x: gx,
+                    y: rr.y + rr.h - 16,
+                    w: draw_w,
+                    h: 13,
+                },
+                group_name,
+                WIN10_TEXT_SECONDARY,
+                TextStyle::regular(10.0),
+            );
+
+            gx += draw_w + 4;
+            if idx + 1 < groups.len() && gx < max_x {
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: gx,
+                        y: rr.y + 6,
+                        w: 1,
+                        h: rr.h - 12,
+                    },
+                    WIN10_RIBBON_SEP,
+                );
+                gx += 5;
             }
         }
     }
 
-    /// Renders either the active modal dialog or the main Windows 10 File Explorer Ribbon window.
-    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
-        let win10_bg = [0xF5, 0xF6, 0xF7, 0xFF];
-        if let Some(dlg) = &self.active_dialog {
-            dlg.render_rgba32(width, height, win10_bg)
+    fn render_address_and_search_strip(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        layout: &Win10ExplorerLayout,
+    ) {
+        let strip = layout.addr_strip_rect;
+        fill_rect(buf, w, h, strip, WIN10_SURFACE_BG);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: strip.x,
+                y: strip.y + strip.h - 1,
+                w: strip.w,
+                h: 1,
+            },
+            WIN10_DIVIDER,
+        );
+
+        // Navigation arrows (Back, Forward, Up).
+        let back_fg = if self.back_history.is_empty() {
+            WIN10_TEXT_DISABLED
         } else {
-            self.main_window.render_rgba32(width, height, win10_bg)
+            WIN10_TEXT_PRIMARY
+        };
+        let fwd_fg = if self.forward_history.is_empty() {
+            WIN10_TEXT_DISABLED
+        } else {
+            WIN10_TEXT_PRIMARY
+        };
+        let up_fg = if parent_path_of(&self.current_path) != self.current_path {
+            WIN10_TEXT_PRIMARY
+        } else {
+            WIN10_TEXT_DISABLED
+        };
+        draw_nav_arrow(buf, w, h, layout.nav_back_rect, NavArrowDir::Left, back_fg);
+        draw_nav_arrow(
+            buf,
+            w,
+            h,
+            layout.nav_forward_rect,
+            NavArrowDir::Right,
+            fwd_fg,
+        );
+        draw_nav_arrow(buf, w, h, layout.nav_up_rect, NavArrowDir::Up, up_fg);
+
+        // Address bar with crisp 1px #D9D9D9 border, folder icon, breadcrumbs, and refresh glyph.
+        let addr = layout.address_rect;
+        fill_rect(buf, w, h, addr, WIN10_SURFACE_BG);
+        draw_rect_outline(buf, w, h, addr, WIN10_CONTROL_BORDER);
+        draw_win10_folder_icon(buf, w, h, addr.x + 5, addr.y + (addr.h - 16) / 2);
+
+        let refresh_x = addr.x + addr.w - 24;
+        let crumb_max_x = (refresh_x - 4).max(addr.x + 26);
+        let mut cx = addr.x + 26;
+        let text_y = addr.y + (addr.h - 12) / 2;
+        let style = TextStyle::regular(12.0);
+        for (i, seg) in self.current_path.split('\\').enumerate() {
+            if i > 0 {
+                if cx + 10 >= crumb_max_x {
+                    break;
+                }
+                draw_chevron_right(buf, w, h, cx + 2, addr.y + addr.h / 2 - 3, WIN10_TEXT_MUTED);
+                cx += 12;
+            }
+            if cx >= crumb_max_x {
+                break;
+            }
+            draw_text_rgba32(
+                buf,
+                w,
+                cx,
+                text_y,
+                seg,
+                WIN10_TEXT_PRIMARY,
+                style,
+                crumb_max_x,
+            );
+            cx += measure_text_px(seg, style) + 6;
         }
+
+        // Refresh button separator and glyph at right of Address bar.
+        if refresh_x > addr.x + 28 {
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: refresh_x,
+                    y: addr.y + 4,
+                    w: 1,
+                    h: addr.h - 8,
+                },
+                WIN10_DIVIDER,
+            );
+            draw_refresh_glyph(
+                buf,
+                w,
+                h,
+                refresh_x + 7,
+                addr.y + (addr.h - 10) / 2,
+                WIN10_TEXT_MUTED,
+            );
+        }
+
+        // Centered Search Box: vertically centered in toolbar strip, with magnifying glass icon
+        // and search placeholder text centered both horizontally and vertically inside the box.
+        let sr = layout.search_rect;
+        fill_rect(buf, w, h, sr, WIN10_SURFACE_BG);
+        draw_rect_outline(buf, w, h, sr, WIN10_CONTROL_BORDER);
+
+        let search_text = self
+            .main_window
+            .get_dlg_item_text(IDC_SEARCH_BOX)
+            .unwrap_or("Search");
+        let search_style = TextStyle::regular(12.0);
+        let icon_w = 12;
+        let icon_gap = 6;
+        let text_w = measure_text_px(search_text, search_style);
+        let content_w = icon_w + icon_gap + text_w;
+        let inner_w = (sr.w - 16).max(16);
+        let start_x = if content_w <= inner_w {
+            sr.x + (sr.w - content_w) / 2
+        } else {
+            sr.x + 8
+        };
+        let icon_y = sr.y + (sr.h - 12) / 2;
+        draw_search_magnifier(buf, w, h, start_x, icon_y, WIN10_TEXT_MUTED);
+        draw_text_rgba32(
+            buf,
+            w,
+            start_x + icon_w + icon_gap,
+            sr.y + (sr.h - 12) / 2,
+            search_text,
+            WIN10_TEXT_MUTED,
+            search_style,
+            sr.x + sr.w - 8,
+        );
+    }
+
+    fn render_navigation_pane(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        layout: &Win10ExplorerLayout,
+    ) {
+        let nr = layout.nav_tree_rect;
+        fill_rect(buf, w, h, nr, WIN10_SURFACE_BG);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: nr.x + nr.w,
+                y: nr.y,
+                w: 1,
+                h: nr.h,
+            },
+            WIN10_DIVIDER,
+        );
+
+        let row_h = 24;
+        let style = TextStyle::regular(12.0);
+        for (idx, root) in self.nav_roots.iter().enumerate() {
+            let ry = nr.y + 6 + idx as i32 * row_h;
+            if ry + row_h > nr.y + nr.h {
+                break;
+            }
+            let row_rect = PxRect {
+                x: nr.x + 2,
+                y: ry,
+                w: (nr.w - 4).max(0),
+                h: row_h - 2,
+            };
+            let is_current = self.current_path == *root
+                || self
+                    .current_path
+                    .starts_with(&format!("{root}\\"));
+            if is_current {
+                fill_rect(buf, w, h, row_rect, WIN10_SEL_FILL);
+                draw_rect_outline(buf, w, h, row_rect, WIN10_SEL_BORDER);
+            }
+            draw_chevron_right(buf, w, h, nr.x + 8, ry + 8, WIN10_TEXT_MUTED);
+            draw_win10_folder_icon(buf, w, h, nr.x + 20, ry + 3);
+            draw_text_rgba32(
+                buf,
+                w,
+                nr.x + 40,
+                ry + 5,
+                root,
+                WIN10_TEXT_PRIMARY,
+                style,
+                nr.x + nr.w - 6,
+            );
+        }
+    }
+
+    fn render_shell_listview(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        layout: &Win10ExplorerLayout,
+    ) {
+        let lr = layout.listview_rect;
+        fill_rect(buf, w, h, lr, WIN10_SURFACE_BG);
+
+        // Column header bar (24px).
+        let hdr_h = 24;
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: lr.x,
+                y: lr.y + hdr_h - 1,
+                w: lr.w,
+                h: 1,
+            },
+            WIN10_DIVIDER,
+        );
+
+        let name_w = (lr.w * 46 / 100).max(110);
+        let date_w = (lr.w * 20 / 100).max(70);
+        let type_w = (lr.w * 20 / 100).max(70);
+        let cols = [
+            (SortField::Name, "Name", lr.x, name_w),
+            (
+                SortField::DateModified,
+                "Date modified",
+                lr.x + name_w,
+                date_w,
+            ),
+            (SortField::Type, "Type", lr.x + name_w + date_w, type_w),
+            (
+                SortField::Size,
+                "Size",
+                lr.x + name_w + date_w + type_w,
+                (lr.w - name_w - date_w - type_w).max(40),
+            ),
+        ];
+
+        let hdr_style = TextStyle::regular(11.0);
+        for (idx, (field, label, cx, cw)) in cols.iter().enumerate() {
+            if *cx >= lr.x + lr.w {
+                break;
+            }
+            let max_x = (*cx + *cw - 6).min(lr.x + lr.w - 2);
+            draw_text_rgba32(
+                buf,
+                w,
+                *cx + 8,
+                lr.y + 6,
+                label,
+                WIN10_COL_HEADER_TEXT,
+                hdr_style,
+                max_x,
+            );
+            if *field == self.sort_field {
+                let chev_x = (*cx + *cw / 2 - 3).min(lr.x + lr.w - 10);
+                if self.sort_ascending {
+                    draw_chevron_up(buf, w, h, chev_x, lr.y + 2, WIN10_COL_HEADER_TEXT);
+                } else {
+                    draw_chevron_down(buf, w, h, chev_x, lr.y + 2, WIN10_COL_HEADER_TEXT);
+                }
+            }
+            if idx > 0 {
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: *cx,
+                        y: lr.y + 3,
+                        w: 1,
+                        h: hdr_h - 6,
+                    },
+                    WIN10_DIVIDER,
+                );
+            }
+        }
+
+        // File and folder rows.
+        let row_h = 22;
+        let row_style = TextStyle::regular(12.0);
+        let mut visible_row = 0i32;
+        for (idx, item) in self.items.iter().enumerate() {
+            if item.hidden && !self.hidden_items {
+                continue;
+            }
+            let ry = lr.y + hdr_h + 2 + visible_row * row_h;
+            if ry + row_h > lr.y + lr.h {
+                break;
+            }
+            let selected = self.selected_indices.contains(&idx);
+            if selected {
+                let sel_rect = PxRect {
+                    x: lr.x + 4,
+                    y: ry,
+                    w: (lr.w - 8).max(0),
+                    h: row_h - 1,
+                };
+                fill_rect(buf, w, h, sel_rect, WIN10_SEL_FILL);
+                draw_rect_outline(buf, w, h, sel_rect, WIN10_SEL_BORDER);
+            }
+
+            let mut item_x = lr.x + 10;
+            if self.item_check_boxes {
+                let cb = PxRect {
+                    x: item_x,
+                    y: ry + 5,
+                    w: 12,
+                    h: 12,
+                };
+                if selected {
+                    fill_rect(buf, w, h, cb, WIN10_ACTIVE_BORDER);
+                } else {
+                    fill_rect(buf, w, h, cb, WIN10_SURFACE_BG);
+                    draw_rect_outline(buf, w, h, cb, WIN10_TEXT_MUTED);
+                }
+                item_x += 18;
+            }
+
+            if item.is_folder {
+                draw_win10_folder_icon(buf, w, h, item_x, ry + 3);
+            } else {
+                draw_win10_file_icon(buf, w, h, item_x, ry + 3);
+            }
+
+            let name_max = (lr.x + name_w - 6).min(lr.x + lr.w - 4);
+            draw_text_rgba32(
+                buf,
+                w,
+                item_x + 20,
+                ry + 4,
+                &item.name,
+                WIN10_TEXT_PRIMARY,
+                row_style,
+                name_max,
+            );
+
+            let type_x = lr.x + name_w + date_w + 8;
+            if type_x < lr.x + lr.w - 20 {
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    type_x,
+                    ry + 4,
+                    &item.item_type,
+                    WIN10_TEXT_SECONDARY,
+                    row_style,
+                    (lr.x + name_w + date_w + type_w - 6).min(lr.x + lr.w - 4),
+                );
+            }
+
+            if !item.is_folder {
+                let size_x = lr.x + name_w + date_w + type_w + 8;
+                if size_x < lr.x + lr.w - 10 {
+                    let size_kb = item.size_bytes.div_ceil(1024).max(1);
+                    let size_str = format!("{size_kb} KB");
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        size_x,
+                        ry + 4,
+                        &size_str,
+                        WIN10_TEXT_SECONDARY,
+                        row_style,
+                        lr.x + lr.w - 6,
+                    );
+                }
+            }
+            visible_row += 1;
+        }
+    }
+
+    fn render_right_pane(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        layout: &Win10ExplorerLayout,
+    ) {
+        let pr = layout.right_pane_rect;
+        fill_rect(buf, w, h, pr, WIN10_SURFACE_BG);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: pr.x,
+                y: pr.y,
+                w: 1,
+                h: pr.h,
+            },
+            WIN10_DIVIDER,
+        );
+
+        let text = self
+            .main_window
+            .get_dlg_item_text(IDC_DETAILS_PREVIEW_PANE)
+            .unwrap_or("Select a file to preview.");
+        draw_text_rgba32(
+            buf,
+            w,
+            pr.x + 12,
+            pr.y + 16,
+            text,
+            WIN10_TEXT_SECONDARY,
+            TextStyle::regular(12.0),
+            pr.x + pr.w - 8,
+        );
+    }
+
+    fn render_status_bar(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        layout: &Win10ExplorerLayout,
+    ) {
+        let sr = layout.status_rect;
+        fill_rect(buf, w, h, sr, WIN10_SURFACE_BG);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: sr.x,
+                y: sr.y,
+                w: sr.w,
+                h: 1,
+            },
+            WIN10_DIVIDER,
+        );
+
+        let status = self
+            .main_window
+            .get_dlg_item_text(IDC_STATUS_BAR)
+            .unwrap_or("0 items");
+        draw_text_rgba32(
+            buf,
+            w,
+            sr.x + 10,
+            sr.y + (sr.h - 11) / 2,
+            status,
+            WIN10_TEXT_PRIMARY,
+            TextStyle::regular(11.0),
+            sr.x + sr.w - 56,
+        );
+
+        // Compact view mode toggle buttons at right of status bar (Details / Large icons).
+        let details_btn = PxRect {
+            x: sr.x + sr.w - 46,
+            y: sr.y + 3,
+            w: 18,
+            h: 18,
+        };
+        let thumb_btn = PxRect {
+            x: sr.x + sr.w - 24,
+            y: sr.y + 3,
+            w: 18,
+            h: 18,
+        };
+        if self.view_mode == ExplorerViewMode::Details {
+            fill_rect(buf, w, h, details_btn, WIN10_SEL_FILL);
+            draw_rect_outline(buf, w, h, details_btn, WIN10_SEL_BORDER);
+        } else {
+            fill_rect(buf, w, h, thumb_btn, WIN10_SEL_FILL);
+            draw_rect_outline(buf, w, h, thumb_btn, WIN10_SEL_BORDER);
+        }
+        // Horizontal detail lines glyph.
+        for row in 0..3 {
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: details_btn.x + 4,
+                    y: details_btn.y + 5 + row * 4,
+                    w: 10,
+                    h: 1,
+                },
+                WIN10_TEXT_SECONDARY,
+            );
+        }
+        // Thumbnail square glyph.
+        draw_rect_outline(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: thumb_btn.x + 4,
+                y: thumb_btn.y + 4,
+                w: 10,
+                h: 10,
+            },
+            WIN10_TEXT_SECONDARY,
+        );
     }
 
     fn dispatch_active_dialog_command(&mut self, control_id: u32) -> bool {
@@ -3063,6 +4169,518 @@ impl Win10ExplorerRecomp {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Win10ExplorerLayout {
+    w: i32,
+    h: i32,
+    titlebar_rect: PxRect,
+    min_btn_rect: PxRect,
+    max_btn_rect: PxRect,
+    close_btn_rect: PxRect,
+    tabstrip_rect: PxRect,
+    ribbon_rect: PxRect,
+    addr_strip_rect: PxRect,
+    nav_back_rect: PxRect,
+    nav_forward_rect: PxRect,
+    nav_up_rect: PxRect,
+    address_rect: PxRect,
+    search_rect: PxRect,
+    nav_tree_rect: PxRect,
+    listview_rect: PxRect,
+    right_pane_visible: bool,
+    right_pane_rect: PxRect,
+    status_rect: PxRect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NavArrowDir {
+    Left,
+    Right,
+    Up,
+}
+
+fn render_win10_modal_dialog(dlg: &RecompDialogTree, width: u32, height: u32) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+    fill_rect(
+        &mut buf,
+        w,
+        h,
+        PxRect {
+            x: 0,
+            y: 0,
+            w: width as i32,
+            h: height as i32,
+        },
+        WIN10_RIBBON_BG,
+    );
+
+    // 32px #FFFFFF Fluent dialog titlebar with 46x32 Segoe MDL2 Close button.
+    let tb_h = WIN10_TITLEBAR_H.min(height as i32);
+    fill_rect(
+        &mut buf,
+        w,
+        h,
+        PxRect {
+            x: 0,
+            y: 0,
+            w: width as i32,
+            h: tb_h,
+        },
+        WIN10_TITLEBAR_BG,
+    );
+    let close_rect = PxRect {
+        x: (width as i32 - WIN10_CAPTION_BTN_W).max(0),
+        y: 0,
+        w: WIN10_CAPTION_BTN_W,
+        h: tb_h,
+    };
+    draw_text_rgba32(
+        &mut buf,
+        w,
+        12,
+        (tb_h - 12).max(0) / 2,
+        &dlg.title,
+        WIN10_TEXT_PRIMARY,
+        TextStyle::regular(12.0),
+        (close_rect.x - 8).max(12),
+    );
+    draw_mdl2_caption_glyph(&mut buf, w, h, close_rect, 2, WIN10_TEXT_PRIMARY);
+
+    // Render themed Win10 Fluent dialog controls into the client region below the titlebar.
+    let client_h = (height as i32 - tb_h - WIN10_BORDER_PX).max(0) as u32;
+    let client_w = (width as i32 - WIN10_BORDER_PX * 2).max(0) as u32;
+    if client_w > 0 && client_h > 0 {
+        let client_rgba = dlg.render_rgba32_themed(client_w, client_h, ThemeEra::Win10Fluent);
+        let cw = client_w as usize;
+        for row in 0..client_h as usize {
+            let dst_y = tb_h as usize + row;
+            if dst_y >= h {
+                break;
+            }
+            let src_start = row * cw * 4;
+            let dst_start = (dst_y * w + WIN10_BORDER_PX as usize) * 4;
+            let copy_len = (cw * 4).min(buf.len().saturating_sub(dst_start));
+            if src_start + copy_len <= client_rgba.len() {
+                buf[dst_start..dst_start + copy_len]
+                    .copy_from_slice(&client_rgba[src_start..src_start + copy_len]);
+            }
+        }
+    }
+
+    // Crisp 1px #0078D7 active dialog border.
+    draw_rect_outline(
+        &mut buf,
+        w,
+        h,
+        PxRect {
+            x: 0,
+            y: 0,
+            w: width as i32,
+            h: height as i32,
+        },
+        WIN10_ACTIVE_BORDER,
+    );
+    buf
+}
+
+fn put_pixel(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rgba: [u8; 4]) {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+        return;
+    }
+    let idx = (y as usize * w + x as usize) * 4;
+    if idx + 4 <= buf.len() {
+        buf[idx..idx + 4].copy_from_slice(&rgba);
+    }
+}
+
+fn blend_pixel(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rgba: [u8; 4]) {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+        return;
+    }
+    let a = rgba[3] as u32;
+    if a == 0 {
+        return;
+    }
+    let idx = (y as usize * w + x as usize) * 4;
+    if idx + 4 > buf.len() {
+        return;
+    }
+    if a == 255 {
+        buf[idx..idx + 4].copy_from_slice(&rgba);
+        return;
+    }
+    let inv = 255 - a;
+    for ch in 0..3 {
+        let out = (rgba[ch] as u32 * a + buf[idx + ch] as u32 * inv + 127) / 255;
+        buf[idx + ch] = out as u8;
+    }
+    buf[idx + 3] = 0xFF;
+}
+
+fn fill_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    let x0 = r.x.max(0).min(w as i32);
+    let y0 = r.y.max(0).min(h as i32);
+    let x1 = (r.x + r.w).max(0).min(w as i32);
+    let y1 = (r.y + r.h).max(0).min(h as i32);
+    for y in y0..y1 {
+        let row_off = y as usize * w;
+        for x in x0..x1 {
+            let idx = (row_off + x as usize) * 4;
+            buf[idx..idx + 4].copy_from_slice(&rgba);
+        }
+    }
+}
+
+fn draw_rect_outline(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    let x1 = r.x + r.w - 1;
+    let y1 = r.y + r.h - 1;
+    for x in r.x..=x1 {
+        put_pixel(buf, w, h, x, r.y, rgba);
+        put_pixel(buf, w, h, x, y1, rgba);
+    }
+    for y in r.y..=y1 {
+        put_pixel(buf, w, h, r.x, y, rgba);
+        put_pixel(buf, w, h, x1, y, rgba);
+    }
+}
+
+fn draw_centered_text(
+    buf: &mut [u8],
+    w: usize,
+    r: PxRect,
+    text: &str,
+    rgba: [u8; 4],
+    style: TextStyle,
+) {
+    if r.w <= 2 || r.h <= 2 || text.is_empty() {
+        return;
+    }
+    let tw = measure_text_px(text, style);
+    let tx = if tw < r.w - 4 {
+        r.x + (r.w - tw) / 2
+    } else {
+        r.x + 2
+    };
+    let ty = r.y + (r.h - style.size_px.round() as i32) / 2;
+    draw_text_rgba32(buf, w, tx, ty, text, rgba, style, r.x + r.w - 2);
+}
+
+/// Draws crisp 10x10 1px Segoe MDL2 Assets caption glyphs centered inside a 46x32px button
+/// (`kind`: 0 = Minimize U+E921, 1 = Maximize U+E922, 2 = Close U+E8BB).
+fn draw_mdl2_caption_glyph(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    btn: PxRect,
+    kind: u8,
+    fg: [u8; 4],
+) {
+    let x0 = btn.x + (btn.w - 10) / 2;
+    let y0 = btn.y + (btn.h - 10) / 2;
+    match kind {
+        0 => {
+            // Minimize: 10x1 horizontal stroke centered vertically.
+            for dx in 0..10 {
+                put_pixel(buf, w, h, x0 + dx, y0 + 5, fg);
+            }
+        }
+        1 => {
+            // Maximize: 10x10 1px hollow square.
+            for dx in 0..10 {
+                put_pixel(buf, w, h, x0 + dx, y0, fg);
+                put_pixel(buf, w, h, x0 + dx, y0 + 9, fg);
+            }
+            for dy in 1..9 {
+                put_pixel(buf, w, h, x0, y0 + dy, fg);
+                put_pixel(buf, w, h, x0 + 9, y0 + dy, fg);
+            }
+        }
+        _ => {
+            // Close: 10x10 1px anti-aliased diagonal X.
+            let fringe = [fg[0], fg[1], fg[2], 62];
+            for d in 0..10 {
+                let x1 = x0 + d;
+                let x2 = x0 + 9 - d;
+                let y = y0 + d;
+                put_pixel(buf, w, h, x1, y, fg);
+                put_pixel(buf, w, h, x2, y, fg);
+                if d + 1 < 10 {
+                    blend_pixel(buf, w, h, x1 + 1, y, fringe);
+                    blend_pixel(buf, w, h, x2 - 1, y, fringe);
+                }
+                if d > 0 {
+                    blend_pixel(buf, w, h, x1 - 1, y, fringe);
+                    blend_pixel(buf, w, h, x2 + 1, y, fringe);
+                }
+            }
+        }
+    }
+}
+
+fn draw_win10_folder_icon(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32) {
+    // Back tab.
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + 1,
+            y: y + 2,
+            w: 6,
+            h: 2,
+        },
+        WIN10_FOLDER_TAB,
+    );
+    // Main golden folder body.
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + 1,
+            y: y + 4,
+            w: 14,
+            h: 10,
+        },
+        WIN10_FOLDER_FILL,
+    );
+    draw_rect_outline(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + 1,
+            y: y + 4,
+            w: 14,
+            h: 10,
+        },
+        WIN10_FOLDER_EDGE,
+    );
+    // Win10 File Explorer blue stand/band accent at bottom center.
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + 4,
+            y: y + 12,
+            w: 8,
+            h: 2,
+        },
+        WIN10_ACTIVE_BORDER,
+    );
+}
+
+fn draw_win10_file_icon(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32) {
+    let sheet = PxRect {
+        x: x + 2,
+        y: y + 1,
+        w: 11,
+        h: 14,
+    };
+    fill_rect(buf, w, h, sheet, WIN10_SURFACE_BG);
+    draw_rect_outline(buf, w, h, sheet, [0x8A, 0x8A, 0x8A, 0xFF]);
+    // Folded top-right corner and text lines.
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + 9,
+            y: y + 2,
+            w: 3,
+            h: 3,
+        },
+        WIN10_DIVIDER,
+    );
+    for line in 0..3 {
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: x + 4,
+                y: y + 6 + line * 3,
+                w: 7,
+                h: 1,
+            },
+            WIN10_CONTROL_BORDER,
+        );
+    }
+}
+
+fn draw_ribbon_command_glyph(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, active: bool) {
+    let accent = if active {
+        WIN10_ACTIVE_BORDER
+    } else {
+        [0x4C, 0x60, 0x7A, 0xFF]
+    };
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + 2,
+            y: y + 1,
+            w: 12,
+            h: 14,
+        },
+        WIN10_SURFACE_BG,
+    );
+    draw_rect_outline(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + 2,
+            y: y + 1,
+            w: 12,
+            h: 14,
+        },
+        accent,
+    );
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + 4,
+            y: y + 4,
+            w: 8,
+            h: 2,
+        },
+        accent,
+    );
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + 4,
+            y: y + 8,
+            w: 8,
+            h: 1,
+        },
+        WIN10_CONTROL_BORDER,
+    );
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + 4,
+            y: y + 11,
+            w: 6,
+            h: 1,
+        },
+        WIN10_CONTROL_BORDER,
+    );
+}
+
+fn draw_nav_arrow(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    dir: NavArrowDir,
+    fg: [u8; 4],
+) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    match dir {
+        NavArrowDir::Left => {
+            for dx in -4..=4 {
+                put_pixel(buf, w, h, cx + dx, cy, fg);
+            }
+            for d in 1..=4 {
+                put_pixel(buf, w, h, cx - 4 + d, cy - d, fg);
+                put_pixel(buf, w, h, cx - 4 + d, cy + d, fg);
+            }
+        }
+        NavArrowDir::Right => {
+            for dx in -4..=4 {
+                put_pixel(buf, w, h, cx + dx, cy, fg);
+            }
+            for d in 1..=4 {
+                put_pixel(buf, w, h, cx + 4 - d, cy - d, fg);
+                put_pixel(buf, w, h, cx + 4 - d, cy + d, fg);
+            }
+        }
+        NavArrowDir::Up => {
+            for dy in -4..=4 {
+                put_pixel(buf, w, h, cx, cy + dy, fg);
+            }
+            for d in 1..=4 {
+                put_pixel(buf, w, h, cx - d, cy - 4 + d, fg);
+                put_pixel(buf, w, h, cx + d, cy - 4 + d, fg);
+            }
+        }
+    }
+}
+
+fn draw_chevron_down(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, fg: [u8; 4]) {
+    for d in 0..=3 {
+        put_pixel(buf, w, h, x + d, y + d, fg);
+        put_pixel(buf, w, h, x + 6 - d, y + d, fg);
+    }
+}
+
+fn draw_chevron_up(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, fg: [u8; 4]) {
+    for d in 0..=3 {
+        put_pixel(buf, w, h, x + d, y + 3 - d, fg);
+        put_pixel(buf, w, h, x + 6 - d, y + 3 - d, fg);
+    }
+}
+
+fn draw_chevron_right(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, fg: [u8; 4]) {
+    for d in 0..=3 {
+        put_pixel(buf, w, h, x + d, y + d, fg);
+        put_pixel(buf, w, h, x + d, y + 6 - d, fg);
+    }
+}
+
+fn draw_refresh_glyph(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, fg: [u8; 4]) {
+    // Open circular arrow (10x10).
+    for dx in 2..=7 {
+        put_pixel(buf, w, h, x + dx, y + 1, fg);
+        put_pixel(buf, w, h, x + dx, y + 8, fg);
+    }
+    for dy in 2..=7 {
+        put_pixel(buf, w, h, x + 1, y + dy, fg);
+    }
+    for dy in 5..=7 {
+        put_pixel(buf, w, h, x + 8, y + dy, fg);
+    }
+    // Arrowhead at top-right.
+    put_pixel(buf, w, h, x + 7, y + 2, fg);
+    put_pixel(buf, w, h, x + 8, y + 1, fg);
+    put_pixel(buf, w, h, x + 8, y + 2, fg);
+    put_pixel(buf, w, h, x + 8, y + 3, fg);
+}
+
+fn draw_search_magnifier(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, fg: [u8; 4]) {
+    // Crisp 7x7 lens circle + 4px diagonal handle (12x12 total).
+    for dx in 2..=5 {
+        put_pixel(buf, w, h, x + dx, y + 1, fg);
+        put_pixel(buf, w, h, x + dx, y + 6, fg);
+    }
+    for dy in 2..=5 {
+        put_pixel(buf, w, h, x + 1, y + dy, fg);
+        put_pixel(buf, w, h, x + 6, y + dy, fg);
+    }
+    for d in 0..4 {
+        put_pixel(buf, w, h, x + 6 + d, y + 6 + d, fg);
+    }
+}
+
 fn parent_path_of(path: &str) -> String {
     if let Some(pos) = path.rfind('\\') {
         if pos > 0 {
@@ -3280,5 +4898,182 @@ mod tests {
         exp.wm_size(960, 640);
         let frame_rgba = exp.render_rgba32(960, 640);
         assert_eq!(frame_rgba.len(), 960 * 640 * 4);
+    }
+
+    fn pixel_at(rgba: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
+        let idx = (y * width + x) * 4;
+        [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
+    }
+
+    #[test]
+    fn win10_fluent_titlebar_and_1px_accent_border_pixels() {
+        let mut exp = Win10ExplorerRecomp::new();
+        let w = 960usize;
+        let h = 640usize;
+        exp.wm_size(w as i32, h as i32);
+        let rgba = exp.render_rgba32(w as u32, h as u32);
+
+        // Crisp 1px #0078D7 active border on all four outer edges.
+        assert_eq!(pixel_at(&rgba, w, 0, 0), WIN10_ACTIVE_BORDER);
+        assert_eq!(pixel_at(&rgba, w, w / 2, 0), WIN10_ACTIVE_BORDER);
+        assert_eq!(pixel_at(&rgba, w, w - 1, 0), WIN10_ACTIVE_BORDER);
+        assert_eq!(pixel_at(&rgba, w, 0, h / 2), WIN10_ACTIVE_BORDER);
+        assert_eq!(pixel_at(&rgba, w, w - 1, h / 2), WIN10_ACTIVE_BORDER);
+        assert_eq!(pixel_at(&rgba, w, w / 2, h - 1), WIN10_ACTIVE_BORDER);
+
+        // 32px #FFFFFF active titlebar interior (y = 1..32).
+        let qat = exp
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_QAT_BAR)
+            .expect("IDC_QAT_BAR present");
+        assert_eq!(qat.rect.y, 0);
+        assert_eq!(qat.rect.h, 32);
+        // White background pixels in top and bottom rows of the 32px titlebar.
+        assert_eq!(pixel_at(&rgba, w, w / 2, 2), WIN10_TITLEBAR_BG);
+        assert_eq!(pixel_at(&rgba, w, w / 2, 30), WIN10_TITLEBAR_BG);
+
+        // File tab directly below the 32px titlebar is #0078D7 accent blue.
+        assert_eq!(pixel_at(&rgba, w, 10, 40), WIN10_FILE_BTN_BG);
+    }
+
+    #[test]
+    fn win10_fluent_46x32_mdl2_caption_buttons_geometry_and_glyphs() {
+        let mut exp = Win10ExplorerRecomp::new();
+        let w = 960usize;
+        let h = 640usize;
+        exp.wm_size(w as i32, h as i32);
+        let layout = exp.compute_layout(w as i32, h as i32);
+
+        assert_eq!(
+            layout.min_btn_rect,
+            PxRect {
+                x: (w as i32) - 46 * 3,
+                y: 0,
+                w: 46,
+                h: 32
+            }
+        );
+        assert_eq!(
+            layout.max_btn_rect,
+            PxRect {
+                x: (w as i32) - 46 * 2,
+                y: 0,
+                w: 46,
+                h: 32
+            }
+        );
+        assert_eq!(
+            layout.close_btn_rect,
+            PxRect {
+                x: (w as i32) - 46,
+                y: 0,
+                w: 46,
+                h: 32
+            }
+        );
+
+        let rgba = exp.render_rgba32(w as u32, h as u32);
+
+        // Minimize glyph: 10px horizontal black bar centered at y0 + 5 = 16.
+        let min_x0 = (layout.min_btn_rect.x + (46 - 10) / 2) as usize;
+        let min_y = (layout.min_btn_rect.y + (32 - 10) / 2 + 5) as usize;
+        for dx in 0..10 {
+            assert_eq!(pixel_at(&rgba, w, min_x0 + dx, min_y), WIN10_TEXT_PRIMARY);
+        }
+        assert_eq!(pixel_at(&rgba, w, min_x0 + 5, min_y - 3), WIN10_TITLEBAR_BG);
+
+        // Maximize glyph: 10x10 hollow black square (perimeter black, center white).
+        let max_x0 = (layout.max_btn_rect.x + (46 - 10) / 2) as usize;
+        let max_y0 = (layout.max_btn_rect.y + (32 - 10) / 2) as usize;
+        assert_eq!(pixel_at(&rgba, w, max_x0, max_y0), WIN10_TEXT_PRIMARY);
+        assert_eq!(pixel_at(&rgba, w, max_x0 + 9, max_y0 + 9), WIN10_TEXT_PRIMARY);
+        assert_eq!(pixel_at(&rgba, w, max_x0 + 5, max_y0 + 5), WIN10_TITLEBAR_BG);
+
+        // Close glyph: 10x10 diagonal X (both diagonals black at corners and center).
+        let cls_x0 = (layout.close_btn_rect.x + (46 - 10) / 2) as usize;
+        let cls_y0 = (layout.close_btn_rect.y + (32 - 10) / 2) as usize;
+        assert_eq!(pixel_at(&rgba, w, cls_x0, cls_y0), WIN10_TEXT_PRIMARY);
+        assert_eq!(pixel_at(&rgba, w, cls_x0 + 9, cls_y0), WIN10_TEXT_PRIMARY);
+        assert_eq!(pixel_at(&rgba, w, cls_x0, cls_y0 + 9), WIN10_TEXT_PRIMARY);
+        assert_eq!(pixel_at(&rgba, w, cls_x0 + 9, cls_y0 + 9), WIN10_TEXT_PRIMARY);
+        assert_eq!(pixel_at(&rgba, w, cls_x0 + 4, cls_y0 + 4), WIN10_TEXT_PRIMARY);
+    }
+
+    #[test]
+    fn win10_fluent_centered_search_box_geometry_and_rendering() {
+        let mut exp = Win10ExplorerRecomp::new();
+        let w = 960usize;
+        let h = 640usize;
+        exp.wm_size(w as i32, h as i32);
+        let layout = exp.compute_layout(w as i32, h as i32);
+
+        // Search box is vertically centered inside the 36px address/search toolbar strip.
+        let top_pad = layout.search_rect.y - layout.addr_strip_rect.y;
+        let bottom_pad = (layout.addr_strip_rect.y + layout.addr_strip_rect.h)
+            - (layout.search_rect.y + layout.search_rect.h);
+        assert_eq!(top_pad, bottom_pad);
+        assert_eq!(layout.search_rect.h, WIN10_ADDR_INPUT_H);
+
+        // Search box HWND rect matches computed layout.
+        let search_ctrl = exp
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_SEARCH_BOX)
+            .expect("IDC_SEARCH_BOX present");
+        assert_eq!(search_ctrl.rect, layout.search_rect);
+
+        // Verify 1px crisp #D9D9D9 border and centered magnifier/text ink inside Search box.
+        let rgba = exp.render_rgba32(w as u32, h as u32);
+        let sr = layout.search_rect;
+        assert_eq!(
+            pixel_at(&rgba, w, (sr.x + sr.w / 2) as usize, sr.y as usize),
+            WIN10_CONTROL_BORDER
+        );
+        assert_eq!(
+            pixel_at(
+                &rgba,
+                w,
+                (sr.x + sr.w / 2) as usize,
+                (sr.y + sr.h - 1) as usize
+            ),
+            WIN10_CONTROL_BORDER
+        );
+
+        let mut ink_xs = Vec::new();
+        for y in (sr.y + 1)..(sr.y + sr.h - 1) {
+            for x in (sr.x + 1)..(sr.x + sr.w - 1) {
+                if pixel_at(&rgba, w, x as usize, y as usize) != WIN10_SURFACE_BG {
+                    ink_xs.push(x);
+                }
+            }
+        }
+        assert!(
+            !ink_xs.is_empty(),
+            "search box must render centered magnifier and placeholder text"
+        );
+        let min_x = *ink_xs.iter().min().unwrap();
+        let max_x = *ink_xs.iter().max().unwrap();
+        let left_margin = min_x - sr.x;
+        let right_margin = (sr.x + sr.w - 1) - max_x;
+        assert!(
+            (left_margin - right_margin).abs() <= 14,
+            "search box content should be horizontally centered (left={left_margin}, right={right_margin})"
+        );
+    }
+
+    #[test]
+    fn win10_fluent_modal_dialog_has_32px_titlebar_and_accent_border() {
+        let mut exp = Win10ExplorerRecomp::new();
+        assert!(exp.wm_command(CMD_FOLDER_OPTIONS));
+        let w = 460usize;
+        let h = 420usize;
+        let rgba = exp.render_rgba32(w as u32, h as u32);
+        assert_eq!(rgba.len(), w * h * 4);
+        assert_eq!(pixel_at(&rgba, w, 0, 0), WIN10_ACTIVE_BORDER);
+        assert_eq!(pixel_at(&rgba, w, w - 1, h - 1), WIN10_ACTIVE_BORDER);
+        assert_eq!(pixel_at(&rgba, w, w / 2, 4), WIN10_TITLEBAR_BG);
     }
 }

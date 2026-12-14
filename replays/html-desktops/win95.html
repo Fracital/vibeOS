@@ -1,0 +1,168 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+	width: 1024px;
+	height: 768px;
+	overflow: hidden;
+	background: #008080;
+	font-family: "Liberation Sans", sans-serif;
+	position: relative;
+}
+.desktop-icon {
+	position: absolute;
+	width: 75px;
+	height: 75px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	text-align: center;
+	padding-top: 4px;
+}
+.icon-img {
+	width: 32px;
+	height: 32px;
+	image-rendering: pixelated;
+	margin-bottom: 4px;
+}
+.icon-label {
+	font-size: 11px;
+	line-height: 13px;
+	color: #ffffff;
+	max-width: 72px;
+}
+.taskbar {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	height: 28px;
+	background: #c0c0c0;
+	border-top: 1px solid #c0c0c0;
+	box-shadow: inset 0 1px 0 #ffffff;
+	display: flex;
+	align-items: center;
+	padding: 3px 2px 2px 2px;
+	justify-content: space-between;
+}
+.tb-left {
+	display: flex;
+	align-items: center;
+	gap: 3px;
+	height: 100%;
+}
+.start-btn {
+	width: 54px;
+	height: 22px;
+	padding: 0 4px 0 3px;
+	background: #c0c0c0;
+	border: 1px solid #000000;
+	border-top-color: #ffffff;
+	border-left-color: #ffffff;
+	box-shadow: inset 1px 1px 0 #dfdfdf, inset -1px -1px 0 #808080;
+	display: flex;
+	align-items: center;
+	gap: 3px;
+	font-size: 11px;
+	font-weight: 700;
+	color: #000000;
+}
+.start-btn img {
+	width: 16px;
+	height: 16px;
+	image-rendering: pixelated;
+}
+.tb-sep {
+	width: 2px;
+	height: 22px;
+	border-left: 1px solid #868a8e;
+	border-right: 1px solid #ffffff;
+	margin-left: 1px;
+}
+.tb-grip {
+	width: 3px;
+	height: 18px;
+	background: #c0c0c0;
+	border-top: 1px solid #ffffff;
+	border-left: 1px solid #ffffff;
+	border-right: 1px solid #868a8e;
+	border-bottom: 1px solid #868a8e;
+	margin: 0 2px;
+}
+.ql-bar {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	padding: 0 4px;
+}
+.ql-bar img {
+	width: 16px;
+	height: 16px;
+	image-rendering: pixelated;
+}
+.tray {
+	height: 22px;
+	min-width: 114px;
+	padding: 0 8px 0 6px;
+	border: 1px solid #808080;
+	border-right-color: #ffffff;
+	border-bottom-color: #ffffff;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 5px;
+	font-size: 11px;
+	color: #000000;
+}
+.tray-icons {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+.tray-icons img {
+	width: 16px;
+	height: 16px;
+	image-rendering: pixelated;
+}
+</style>
+</head>
+<body>
+<div class="desktop-icon" style="left:12px;top:10px;">
+				<img class="icon-img" src="windows-real/win95/computer-32.png" width="32" height="32" alt="" />
+				<div class="icon-label">My Computer</div>
+			</div>
+<div class="desktop-icon" style="left:12px;top:96px;">
+				<img class="icon-img" src="windows-real/win95/folder-32.png" width="32" height="32" alt="" />
+				<div class="icon-label">My Documents</div>
+			</div>
+<div class="desktop-icon" style="left:12px;top:182px;">
+				<img class="icon-img" src="windows-real/win95/recycle-bin-32.png" width="32" height="32" alt="" />
+				<div class="icon-label">Recycle Bin</div>
+			</div>
+<div class="desktop-icon" style="left:12px;top:268px;">
+				<img class="icon-img" src="windows-real/win95/iexplore-32.png" width="32" height="32" alt="" />
+				<div class="icon-label">Internet Explorer</div>
+			</div>
+<div class="taskbar">
+	<div class="tb-left">
+		<div class="start-btn">
+			<img src="windows-real/win95/start-flag.png" width="16" height="16" alt="" />
+			<span>Start</span>
+		</div>
+		<div class="tb-sep"></div>
+		<div class="tb-grip"></div>
+		
+	</div>
+	<div class="tray">
+		<div class="tray-icons">
+			<img src="windows-real/win95/network-16.png" width="16" height="16" alt="" />
+			<img src="windows-real/win95/volume-16.png" width="16" height="16" alt="" />
+		</div>
+		<span>8:55 PM</span>
+	</div>
+</div>
+</body>
+</html>

@@ -16,10 +16,7 @@
 #![forbid(unsafe_code)]
 
 use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
-use crate::recomp::uxtheme::{
-    draw_theme_background_rgba32, draw_theme_text_rgba32, ControlState, ThemeEra, ThemePart,
-    ThemeRect,
-};
+use crate::recomp::uxtheme::{draw_theme_text_rgba32, ControlState, ThemeEra};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
@@ -3570,8 +3567,95 @@ impl Win11QuickSettingsRecomp {
         if let Some(nc) = nc_opt {
             self.render_notif_panel(&mut buf, w, h, &nc, &pal);
         }
+        if let Some(ref menu) = self.active_context_menu {
+            self.render_context_menu(&mut buf, w, h, menu, &pal);
+        }
 
         buf
+    }
+
+    fn render_context_menu(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        menu: &ActiveContextMenu,
+        pal: &Win11FlyoutPalette,
+    ) {
+        let items: &[RecompMenuItem] = match menu.kind {
+            ContextMenuKind::Tile(_) => MENU_TILE_CONTEXT,
+            ContextMenuKind::Notification(_) => MENU_NOTIFICATION_CONTEXT,
+            ContextMenuKind::Volume => MENU_VOLUME_CONTEXT,
+            ContextMenuKind::Calendar => MENU_CALENDAR_CONTEXT,
+        };
+        let row_h = 26;
+        let sep_h = 9;
+        let pad_y = 5;
+        let mut menu_w = 186i32;
+        let mut menu_h = pad_y * 2;
+        for item in items {
+            if item.flags & MF_SEPARATOR != 0 {
+                menu_h += sep_h;
+            } else {
+                let tw = measure_text_px(item.text, TextStyle::regular(11.0));
+                menu_w = menu_w.max(tw + 38);
+                menu_h += row_h;
+            }
+        }
+        let max_x = (w as i32 - menu_w - 6).max(4);
+        let max_y = (h as i32 - menu_h - 6).max(4);
+        let rect = PxRect {
+            x: menu.anchor_x.clamp(4, max_x),
+            y: menu.anchor_y.clamp(4, max_y),
+            w: menu_w,
+            h: menu_h,
+        };
+
+        draw_flyout_shadow(buf, w, h, rect, 8);
+        fill_rounded_rect_gradient(buf, w, h, rect, 8, pal.surface_top, pal.surface_bot);
+        stroke_rounded_rect(buf, w, h, rect, 8, pal.border);
+
+        let mut cy = rect.y + pad_y;
+        for item in items {
+            if item.flags & MF_SEPARATOR != 0 {
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: rect.x + 8,
+                        y: cy + sep_h / 2,
+                        w: rect.w - 16,
+                        h: 1,
+                    },
+                    pal.divider,
+                );
+                cy += sep_h;
+            } else {
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    rect.x + 12,
+                    cy + 7,
+                    item.text,
+                    pal.text_primary,
+                    TextStyle::regular(11.0),
+                    rect.x + rect.w - 22,
+                );
+                if item.flags & MF_POPUP != 0 {
+                    draw_chevron_right(
+                        buf,
+                        w,
+                        h,
+                        rect.x + rect.w - 13,
+                        cy + row_h / 2,
+                        3,
+                        pal.text_secondary,
+                    );
+                }
+                cy += row_h;
+            }
+        }
     }
 
     fn render_qs_panel(
@@ -3582,24 +3666,34 @@ impl Win11QuickSettingsRecomp {
         qs: &QuickSettingsLayout,
         pal: &Win11FlyoutPalette,
     ) {
-        // Outer rounded Acrylic card + border.
-        fill_rounded_rect(buf, w, h, qs.panel, 12, pal.surface);
-        stroke_rounded_rect(buf, w, h, qs.panel, 12, pal.border);
+        // Win11 elevation shadow + Acrylic rounded card + top specular highlight.
+        draw_flyout_shadow(buf, w, h, qs.panel, 12);
+        fill_rounded_rect_gradient(buf, w, h, qs.panel, 12, pal.surface_top, pal.surface_bot);
+        draw_top_specular(buf, w, h, qs.panel, 12, pal.specular_top);
 
-        // Footer shaded strip.
-        fill_rect(buf, w, h, qs.footer, pal.footer_bg);
+        // Footer shaded strip (bottom-rounded inside outer 1px border so corners stay crisp).
+        let footer_inner = PxRect {
+            x: qs.footer.x + 1,
+            y: qs.footer.y,
+            w: qs.footer.w - 2,
+            h: qs.footer.h - 1,
+        };
+        fill_bottom_rounded_rect(buf, w, h, footer_inner, 11, pal.footer_bg);
         fill_rect(
             buf,
             w,
             h,
             PxRect {
-                x: qs.footer.x,
+                x: qs.footer.x + 1,
                 y: qs.footer.y,
-                w: qs.footer.w,
+                w: qs.footer.w - 2,
                 h: 1,
             },
             pal.divider,
         );
+
+        // Crisp 1px rounded outer border drawn over panel and footer seam.
+        stroke_rounded_rect(buf, w, h, qs.panel, 12, pal.border);
 
         match self.subpage {
             QuickSettingsSubPage::Main => {
@@ -3607,6 +3701,7 @@ impl Win11QuickSettingsRecomp {
                 for &(kind, main_r, chev_opt) in &qs.tiles {
                     let active = self.tile_is_active(kind);
                     let is_hot = self.hovered == Some(HitTarget::TileToggle(kind));
+                    let chev_hot = self.hovered == Some(HitTarget::TileChevron(kind));
                     let tile_bg = if active {
                         if is_hot {
                             pal.accent_hover
@@ -3632,39 +3727,78 @@ impl Win11QuickSettingsRecomp {
                     };
 
                     fill_rounded_rect(buf, w, h, full_r, 6, tile_bg);
-                    stroke_rounded_rect(buf, w, h, full_r, 6, pal.tile_border);
 
                     if let Some(cr) = chev_opt {
-                        let chev_hot = self.hovered == Some(HitTarget::TileChevron(kind));
                         if chev_hot {
-                            fill_rect(buf, w, h, cr, pal.tile_hover);
+                            let chev_bg = if active {
+                                pal.accent_hover
+                            } else {
+                                pal.tile_hover
+                            };
+                            fill_right_rounded_rect(buf, w, h, cr, 6, chev_bg);
                         }
+                        let split_div = if active {
+                            if self.dark_mode {
+                                [0x00, 0x00, 0x00, 0x38]
+                            } else {
+                                [0xFF, 0xFF, 0xFF, 0x48]
+                            }
+                        } else {
+                            pal.divider
+                        };
+                        for y in (cr.y + 8)..(cr.y + cr.h - 8) {
+                            blend_pixel(buf, w, h, cr.x, y, split_div);
+                        }
+                        draw_chevron_right(
+                            buf,
+                            w,
+                            h,
+                            cr.x + cr.w / 2,
+                            cr.y + cr.h / 2,
+                            3,
+                            glyph_fg,
+                        );
+                    }
+
+                    // Subtle top elevation sheen + crisp 1px rounded tile border.
+                    if !active {
+                        draw_top_specular(buf, w, h, full_r, 6, pal.specular_top);
+                    }
+                    let tile_outline = if self.editing_tiles {
+                        pal.accent
+                    } else if active {
+                        pal.accent_border
+                    } else {
+                        pal.tile_border
+                    };
+                    stroke_rounded_rect(buf, w, h, full_r, 6, tile_outline);
+
+                    // Edit mode pin-remove badge in top-right corner of each tile.
+                    if self.editing_tiles {
+                        let badge = PxRect {
+                            x: full_r.x + full_r.w - 13,
+                            y: full_r.y + 3,
+                            w: 10,
+                            h: 10,
+                        };
+                        fill_rounded_rect(buf, w, h, badge, 5, pal.surface_top);
+                        stroke_rounded_rect(buf, w, h, badge, 5, pal.border);
                         fill_rect(
                             buf,
                             w,
                             h,
                             PxRect {
-                                x: cr.x,
-                                y: cr.y + 8,
-                                w: 1,
-                                h: cr.h - 16,
+                                x: badge.x + 2,
+                                y: badge.y + 5,
+                                w: 6,
+                                h: 1,
                             },
-                            pal.divider,
-                        );
-                        draw_text_rgba32(
-                            buf,
-                            w,
-                            cr.x + 8,
-                            cr.y + (cr.h - 12) / 2,
-                            ">",
-                            glyph_fg,
-                            TextStyle::regular(11.0),
-                            cr.x + cr.w - 2,
+                            pal.text_primary,
                         );
                     }
 
-                    // Tile glyph inside box.
-                    draw_tile_glyph(buf, w, main_r, kind, glyph_fg);
+                    // Authentic Win11 Fluent vector glyph centered inside tile pill.
+                    draw_tile_glyph(buf, w, h, main_r, kind, glyph_fg, active);
 
                     // Caption under tile (Win11 places label below the 56px pill).
                     let label = kind.label();
@@ -3685,13 +3819,23 @@ impl Win11QuickSettingsRecomp {
 
                 // Brightness slider row.
                 draw_sun_glyph(buf, w, h, qs.brightness_icon, pal.text_primary);
-                draw_win11_slider(buf, w, h, qs.brightness_track, self.brightness, pal);
+                draw_win11_slider(
+                    buf,
+                    w,
+                    h,
+                    qs.brightness_track,
+                    self.brightness,
+                    self.hovered == Some(HitTarget::BrightnessTrack),
+                    self.dragging_slider == Some(HitTarget::BrightnessTrack),
+                    pal,
+                );
                 let bright_txt = format!("{}%", self.brightness);
+                let bw = measure_text_px(&bright_txt, TextStyle::regular(11.0));
                 draw_text_rgba32(
                     buf,
                     w,
-                    qs.brightness_label.x,
-                    qs.brightness_label.y + 2,
+                    qs.brightness_label.x + (qs.brightness_label.w - bw).max(0),
+                    qs.brightness_label.y + 3,
                     &bright_txt,
                     pal.text_secondary,
                     TextStyle::regular(11.0),
@@ -3699,69 +3843,69 @@ impl Win11QuickSettingsRecomp {
                 );
 
                 // Volume slider row.
-                let mute_state = if self.hovered == Some(HitTarget::VolumeMute) {
-                    ControlState::Hot
-                } else if self.muted {
-                    ControlState::Pressed
-                } else {
-                    ControlState::Normal
-                };
-                draw_theme_background_rgba32(
+                let mute_hot = self.hovered == Some(HitTarget::VolumeMute);
+                draw_fluent_icon_btn(buf, w, h, qs.volume_mute, mute_hot, self.muted, pal);
+                draw_speaker_glyph(
                     buf,
                     w,
                     h,
-                    ThemeEra::Win11WinUi3,
-                    ThemePart::Button,
-                    mute_state,
-                    ThemeRect::new(
-                        qs.volume_mute.x,
-                        qs.volume_mute.y,
-                        qs.volume_mute.w,
-                        qs.volume_mute.h,
-                    ),
-                    Some(if self.muted { "X" } else { "V" }),
-                    0,
+                    qs.volume_mute,
+                    self.volume,
+                    self.muted,
+                    if self.muted {
+                        pal.text_secondary
+                    } else {
+                        pal.text_primary
+                    },
                 );
-                draw_win11_slider(buf, w, h, qs.volume_track, self.effective_volume(), pal);
+
+                draw_win11_slider(
+                    buf,
+                    w,
+                    h,
+                    qs.volume_track,
+                    self.effective_volume(),
+                    self.hovered == Some(HitTarget::VolumeTrack),
+                    self.dragging_slider == Some(HitTarget::VolumeTrack),
+                    pal,
+                );
                 let vol_txt = if self.muted {
                     "Mute".to_string()
                 } else {
                     format!("{}%", self.volume)
                 };
+                let vw = measure_text_px(&vol_txt, TextStyle::regular(11.0));
                 draw_text_rgba32(
                     buf,
                     w,
-                    qs.volume_label.x,
-                    qs.volume_label.y + 2,
+                    qs.volume_label.x + (qs.volume_label.w - vw).max(0),
+                    qs.volume_label.y + 3,
                     &vol_txt,
                     pal.text_secondary,
                     TextStyle::regular(11.0),
                     qs.volume_label.x + qs.volume_label.w,
                 );
-                draw_theme_background_rgba32(
-                    buf,
-                    w,
-                    h,
-                    ThemeEra::Win11WinUi3,
-                    ThemePart::Button,
-                    ControlState::Normal,
-                    ThemeRect::new(
-                        qs.volume_output.x,
-                        qs.volume_output.y,
-                        qs.volume_output.w,
-                        qs.volume_output.h,
-                    ),
-                    Some(">"),
-                    0,
-                );
+
+                let out_hot = self.hovered == Some(HitTarget::VolumeOutputChevron);
+                draw_fluent_icon_btn(buf, w, h, qs.volume_output, out_hot, false, pal);
+                draw_audio_output_glyph(buf, w, h, qs.volume_output, pal.text_primary);
 
                 // Media transport strip.
-                fill_rounded_rect(buf, w, h, qs.media_strip, 6, pal.card_bg);
-                stroke_rounded_rect(buf, w, h, qs.media_strip, 6, pal.tile_border);
+                fill_rounded_rect(buf, w, h, qs.media_strip, 8, pal.card_bg);
+                stroke_rounded_rect(buf, w, h, qs.media_strip, 8, pal.tile_border);
+                let art_r = PxRect {
+                    x: qs.media_strip.x + 8,
+                    y: qs.media_strip.y + 8,
+                    w: 28,
+                    h: 28,
+                };
+                fill_rounded_rect(buf, w, h, art_r, 6, pal.accent);
+                draw_music_note_glyph(buf, w, h, art_r, pal.accent_fg);
+
                 draw_text_rgba32(
                     buf,
                     w,
-                    qs.media_strip.x + 10,
+                    art_r.x + art_r.w + 8,
                     qs.media_strip.y + 8,
                     &self.media.title,
                     pal.text_primary,
@@ -3771,80 +3915,80 @@ impl Win11QuickSettingsRecomp {
                 draw_text_rgba32(
                     buf,
                     w,
-                    qs.media_strip.x + 10,
+                    art_r.x + art_r.w + 8,
                     qs.media_strip.y + 24,
                     &self.media.artist,
                     pal.text_secondary,
                     TextStyle::regular(10.0),
                     qs.media_prev.x - 6,
                 );
-                for (r, label) in [
-                    (qs.media_prev, "<<"),
-                    (qs.media_play, if self.media.playing { "||" } else { ">" }),
-                    (qs.media_next, ">>"),
-                ] {
-                    draw_theme_background_rgba32(
-                        buf,
-                        w,
-                        h,
-                        ThemeEra::Win11WinUi3,
-                        ThemePart::Button,
-                        ControlState::Normal,
-                        ThemeRect::new(r.x, r.y, r.w, r.h),
-                        Some(label),
-                        0,
-                    );
-                }
 
-                // Footer battery + edit + settings buttons.
+                let prev_hot = self.hovered == Some(HitTarget::MediaPrev);
+                draw_fluent_icon_btn(buf, w, h, qs.media_prev, prev_hot, false, pal);
+                draw_media_prev_glyph(buf, w, h, qs.media_prev, pal.text_primary);
+
+                let play_hot = self.hovered == Some(HitTarget::MediaPlayPause);
+                draw_fluent_icon_btn(buf, w, h, qs.media_play, play_hot, self.media.playing, pal);
+                draw_media_play_pause_glyph(
+                    buf,
+                    w,
+                    h,
+                    qs.media_play,
+                    self.media.playing,
+                    pal.text_primary,
+                );
+
+                let next_hot = self.hovered == Some(HitTarget::MediaNext);
+                draw_fluent_icon_btn(buf, w, h, qs.media_next, next_hot, false, pal);
+                draw_media_next_glyph(buf, w, h, qs.media_next, pal.text_primary);
+
+                // Footer battery icon + percentage + edit (pencil) + settings (gear).
+                let bat_icon = PxRect {
+                    x: qs.footer.x + 16,
+                    y: qs.footer.y + 17,
+                    w: 22,
+                    h: 13,
+                };
+                draw_battery_glyph(
+                    buf,
+                    w,
+                    h,
+                    bat_icon,
+                    self.battery_pct,
+                    self.battery_charging,
+                    self.energy_saver,
+                    pal,
+                );
                 let bat_str = format!("{}%", self.battery_pct);
                 draw_theme_text_rgba32(
                     buf,
                     w,
                     ThemeEra::Win11WinUi3,
                     ControlState::Normal,
-                    qs.footer.x + 16,
+                    bat_icon.x + bat_icon.w + 8,
                     qs.footer.y + 17,
                     &bat_str,
                     Some(pal.text_primary),
                     qs.footer_edit.x - 8,
                 );
-                draw_theme_background_rgba32(
+
+                let edit_hot = self.hovered == Some(HitTarget::FooterEditTiles);
+                draw_fluent_icon_btn(buf, w, h, qs.footer_edit, edit_hot, self.editing_tiles, pal);
+                draw_pencil_glyph(
                     buf,
                     w,
                     h,
-                    ThemeEra::Win11WinUi3,
-                    ThemePart::Button,
+                    qs.footer_edit,
                     if self.editing_tiles {
-                        ControlState::Pressed
+                        pal.accent
                     } else {
-                        ControlState::Normal
+                        pal.text_primary
                     },
-                    ThemeRect::new(
-                        qs.footer_edit.x,
-                        qs.footer_edit.y,
-                        qs.footer_edit.w,
-                        qs.footer_edit.h,
-                    ),
-                    Some("Ed"),
-                    0,
                 );
-                draw_theme_background_rgba32(
-                    buf,
-                    w,
-                    h,
-                    ThemeEra::Win11WinUi3,
-                    ThemePart::Button,
-                    ControlState::Normal,
-                    ThemeRect::new(
-                        qs.footer_settings.x,
-                        qs.footer_settings.y,
-                        qs.footer_settings.w,
-                        qs.footer_settings.h,
-                    ),
-                    Some("Set"),
-                    0,
-                );
+
+                let set_hot = self.hovered == Some(HitTarget::FooterAllSettings);
+                draw_fluent_icon_btn(buf, w, h, qs.footer_settings, set_hot, false, pal);
+                draw_gear_glyph(buf, w, h, qs.footer_settings, pal.text_primary);
             }
             QuickSettingsSubPage::Wifi
             | QuickSettingsSubPage::Bluetooth
@@ -3862,22 +4006,9 @@ impl Win11QuickSettingsRecomp {
         qs: &QuickSettingsLayout,
         pal: &Win11FlyoutPalette,
     ) {
-        draw_theme_background_rgba32(
-            buf,
-            w,
-            h,
-            ThemeEra::Win11WinUi3,
-            ThemePart::Button,
-            ControlState::Normal,
-            ThemeRect::new(
-                qs.subpage_back.x,
-                qs.subpage_back.y,
-                qs.subpage_back.w,
-                qs.subpage_back.h,
-            ),
-            Some("<"),
-            0,
-        );
+        let back_hot = self.hovered == Some(HitTarget::SubPageBack);
+        draw_fluent_icon_btn(buf, w, h, qs.subpage_back, back_hot, false, pal);
+        draw_back_arrow_glyph(buf, w, h, qs.subpage_back, pal.text_primary);
 
         let title = match self.subpage {
             QuickSettingsSubPage::Wifi => "Wi-Fi",
@@ -3896,48 +4027,56 @@ impl Win11QuickSettingsRecomp {
             qs.subpage_master.x - 8,
         );
 
+        // Header divider under back/title bar.
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: qs.panel.x + 1,
+                y: qs.panel.y + 48,
+                w: qs.panel.w - 2,
+                h: 1,
+            },
+            pal.divider,
+        );
+
+        // Authentic WinUI 3 ToggleSwitch pill with circular knob for Wi-Fi / Bluetooth.
         if self.subpage != QuickSettingsSubPage::AudioOutput {
             let master_on = match self.subpage {
                 QuickSettingsSubPage::Wifi => self.wifi_enabled,
                 QuickSettingsSubPage::Bluetooth => self.bluetooth_enabled,
                 _ => false,
             };
-            fill_rounded_rect(
-                buf,
-                w,
-                h,
-                qs.subpage_master,
-                12,
-                if master_on { pal.accent } else { pal.tile_idle },
-            );
-            draw_text_rgba32(
-                buf,
-                w,
-                qs.subpage_master.x + 12,
-                qs.subpage_master.y + 8,
-                if master_on { "On" } else { "Off" },
-                if master_on {
-                    pal.accent_fg
-                } else {
-                    pal.text_primary
-                },
-                TextStyle::regular(11.0),
-                qs.subpage_master.x + qs.subpage_master.w - 4,
-            );
+            let master_hot = self.hovered == Some(HitTarget::SubPageMasterToggle);
+            let switch_r = PxRect {
+                x: qs.subpage_master.x + 4,
+                y: qs.subpage_master.y + 4,
+                w: 40,
+                h: 20,
+            };
+            draw_win11_toggle_switch(buf, w, h, switch_r, master_on, master_hot, pal);
         }
 
         for (idx, row_r) in qs.subpage_rows.iter().enumerate() {
-            let (name, sub, active) = match self.subpage {
+            let row_hot = self.hovered == Some(HitTarget::SubPageListRow(idx));
+            let (name, sub, active, right_badge) = match self.subpage {
                 QuickSettingsSubPage::Wifi => {
                     let net = &self.wifi_networks[idx];
-                    (
-                        net.ssid.as_str(),
-                        if net.connected { "Connected" } else { net.band },
-                        net.connected,
-                    )
+                    let sub_txt = if net.connected {
+                        if net.secured {
+                            "Connected, secured"
+                        } else {
+                            "Connected, open"
+                        }
+                    } else {
+                        net.band
+                    };
+                    (net.ssid.as_str(), sub_txt, net.connected, None)
                 }
                 QuickSettingsSubPage::Bluetooth => {
                     let dev = &self.bt_devices[idx];
+                    let badge = dev.battery_pct.map(|p| format!("{}%", p));
                     (
                         dev.name.as_str(),
                         if dev.connected {
@@ -3946,6 +4085,7 @@ impl Win11QuickSettingsRecomp {
                             dev.category
                         },
                         dev.connected,
+                        badge,
                     )
                 }
                 QuickSettingsSubPage::AudioOutput => {
@@ -3954,21 +4094,29 @@ impl Win11QuickSettingsRecomp {
                         dev.name.as_str(),
                         if dev.active { "Active" } else { dev.kind },
                         dev.active,
+                        None,
                     )
                 }
-                QuickSettingsSubPage::Main => ("", "", false),
+                QuickSettingsSubPage::Main => ("", "", false, None),
             };
 
-            fill_rounded_rect(
+            let row_bg = if active || row_hot {
+                pal.tile_hover
+            } else {
+                pal.card_bg
+            };
+            fill_rounded_rect(buf, w, h, *row_r, 6, row_bg);
+            stroke_rounded_rect(
                 buf,
                 w,
                 h,
                 *row_r,
                 6,
-                if active { pal.tile_hover } else { pal.card_bg },
+                if active { pal.accent_border } else { pal.tile_border },
             );
+
             if active {
-                fill_rect(
+                fill_rounded_rect(
                     buf,
                     w,
                     h,
@@ -3978,32 +4126,92 @@ impl Win11QuickSettingsRecomp {
                         w: 3,
                         h: row_r.h - 20,
                     },
+                    2,
                     pal.accent,
                 );
             }
+
+            // Leading icon column (24px).
+            let icon_r = PxRect {
+                x: row_r.x + 10,
+                y: row_r.y + (row_r.h - 20) / 2,
+                w: 20,
+                h: 20,
+            };
+            let icon_fg = if active { pal.accent } else { pal.text_primary };
+            match self.subpage {
+                QuickSettingsSubPage::Wifi => {
+                    let net = &self.wifi_networks[idx];
+                    draw_wifi_signal_bars(
+                        buf,
+                        w,
+                        h,
+                        icon_r,
+                        net.signal_bars,
+                        net.secured,
+                        icon_fg,
+                        pal.text_muted,
+                    );
+                }
+                QuickSettingsSubPage::Bluetooth => {
+                    draw_tile_glyph(buf, w, h, icon_r, QuickTileKind::Bluetooth, icon_fg, active);
+                }
+                QuickSettingsSubPage::AudioOutput => {
+                    draw_speaker_glyph(buf, w, h, icon_r, 80, false, icon_fg);
+                }
+                QuickSettingsSubPage::Main => {}
+            }
+
+            let text_right = if right_badge.is_some() {
+                row_r.x + row_r.w - 48
+            } else {
+                row_r.x + row_r.w - 10
+            };
             draw_text_rgba32(
                 buf,
                 w,
-                row_r.x + 14,
+                row_r.x + 36,
                 row_r.y + 8,
                 name,
                 pal.text_primary,
                 TextStyle::bold(11.0),
-                row_r.x + row_r.w - 8,
+                text_right,
             );
             draw_text_rgba32(
                 buf,
                 w,
-                row_r.x + 14,
+                row_r.x + 36,
                 row_r.y + 24,
                 sub,
                 pal.text_secondary,
                 TextStyle::regular(10.0),
-                row_r.x + row_r.w - 8,
+                text_right,
             );
+
+            if let Some(badge) = right_badge {
+                let bw = measure_text_px(&badge, TextStyle::regular(10.0));
+                let badge_r = PxRect {
+                    x: row_r.x + row_r.w - bw - 18,
+                    y: row_r.y + 13,
+                    w: bw + 10,
+                    h: 18,
+                };
+                fill_rounded_rect(buf, w, h, badge_r, 4, pal.tile_idle);
+                stroke_rounded_rect(buf, w, h, badge_r, 4, pal.tile_border);
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    badge_r.x + 5,
+                    badge_r.y + 4,
+                    &badge,
+                    pal.text_secondary,
+                    TextStyle::regular(10.0),
+                    badge_r.x + badge_r.w - 2,
+                );
+            }
         }
 
-        // Sub-page footer buttons.
+        // Sub-page footer buttons with crisp Win11 pill styling and hover state.
         let primary_lbl = match self.subpage {
             QuickSettingsSubPage::AudioOutput => {
                 if self.spatial_audio == SpatialAudioMode::WindowsSonic {
@@ -4014,55 +4222,42 @@ impl Win11QuickSettingsRecomp {
             }
             _ => "Connect",
         };
-        draw_theme_background_rgba32(
+        draw_fluent_pill_btn(
             buf,
             w,
             h,
-            ThemeEra::Win11WinUi3,
-            ThemePart::Button,
-            ControlState::Defaulted,
-            ThemeRect::new(
-                qs.subpage_primary_btn.x,
-                qs.subpage_primary_btn.y,
-                qs.subpage_primary_btn.w,
-                qs.subpage_primary_btn.h,
-            ),
-            Some(primary_lbl),
-            0,
+            qs.subpage_primary_btn,
+            primary_lbl,
+            true,
+            self.hovered == Some(HitTarget::SubPagePrimaryBtn),
+            pal,
         );
         if self.subpage != QuickSettingsSubPage::AudioOutput {
-            draw_theme_background_rgba32(
+            let sec_lbl = if self.subpage == QuickSettingsSubPage::Bluetooth {
+                "Scan"
+            } else {
+                "Refresh"
+            };
+            draw_fluent_pill_btn(
                 buf,
                 w,
                 h,
-                ThemeEra::Win11WinUi3,
-                ThemePart::Button,
-                ControlState::Normal,
-                ThemeRect::new(
-                    qs.subpage_secondary_btn.x,
-                    qs.subpage_secondary_btn.y,
-                    qs.subpage_secondary_btn.w,
-                    qs.subpage_secondary_btn.h,
-                ),
-                Some("Refresh"),
-                0,
+                qs.subpage_secondary_btn,
+                sec_lbl,
+                false,
+                self.hovered == Some(HitTarget::SubPageSecondaryBtn),
+                pal,
             );
         }
-        draw_theme_background_rgba32(
+        draw_fluent_pill_btn(
             buf,
             w,
             h,
-            ThemeEra::Win11WinUi3,
-            ThemePart::Button,
-            ControlState::Normal,
-            ThemeRect::new(
-                qs.subpage_more_btn.x,
-                qs.subpage_more_btn.y,
-                qs.subpage_more_btn.w,
-                qs.subpage_more_btn.h,
-            ),
-            Some("More settings"),
-            0,
+            qs.subpage_more_btn,
+            "More settings",
+            false,
+            self.hovered == Some(HitTarget::SubPageMoreSettings),
+            pal,
         );
     }
 
@@ -4074,8 +4269,18 @@ impl Win11QuickSettingsRecomp {
         nc: &NotificationCenterLayout,
         pal: &Win11FlyoutPalette,
     ) {
-        // Notification panel surface.
-        fill_rounded_rect(buf, w, h, nc.notif_panel, 12, pal.surface);
+        // Notification panel surface with elevation shadow and Acrylic gradient.
+        draw_flyout_shadow(buf, w, h, nc.notif_panel, 12);
+        fill_rounded_rect_gradient(
+            buf,
+            w,
+            h,
+            nc.notif_panel,
+            12,
+            pal.surface_top,
+            pal.surface_bot,
+        );
+        draw_top_specular(buf, w, h, nc.notif_panel, 12, pal.specular_top);
         stroke_rounded_rect(buf, w, h, nc.notif_panel, 12, pal.border);
 
         draw_text_rgba32(
@@ -4089,58 +4294,60 @@ impl Win11QuickSettingsRecomp {
             nc.dnd_btn.x - 8,
         );
 
-        // DND button + Clear all button.
-        fill_rounded_rect(
+        // DND pill button (crescent moon / Zzz) + Clear all Fluent pill button.
+        let dnd_hot = self.hovered == Some(HitTarget::NotifDndToggle);
+        let dnd_bg = if self.do_not_disturb {
+            if dnd_hot {
+                pal.accent_hover
+            } else {
+                pal.accent
+            }
+        } else if dnd_hot {
+            pal.tile_hover
+        } else {
+            pal.tile_idle
+        };
+        let dnd_fg = if self.do_not_disturb {
+            pal.accent_fg
+        } else {
+            pal.text_primary
+        };
+        fill_rounded_rect(buf, w, h, nc.dnd_btn, 6, dnd_bg);
+        stroke_rounded_rect(
             buf,
             w,
             h,
             nc.dnd_btn,
             6,
             if self.do_not_disturb {
-                pal.accent
+                pal.accent_border
             } else {
-                pal.tile_idle
+                pal.tile_border
             },
         );
-        draw_text_rgba32(
-            buf,
-            w,
-            nc.dnd_btn.x + 6,
-            nc.dnd_btn.y + 7,
-            "DND",
-            if self.do_not_disturb {
-                pal.accent_fg
-            } else {
-                pal.text_primary
-            },
-            TextStyle::regular(10.0),
-            nc.dnd_btn.x + nc.dnd_btn.w - 2,
-        );
+        draw_dnd_glyph(buf, w, h, nc.dnd_btn, dnd_fg, self.do_not_disturb);
 
-        draw_theme_background_rgba32(
+        draw_fluent_pill_btn(
             buf,
             w,
             h,
-            ThemeEra::Win11WinUi3,
-            ThemePart::Button,
-            ControlState::Normal,
-            ThemeRect::new(
-                nc.clear_all_btn.x,
-                nc.clear_all_btn.y,
-                nc.clear_all_btn.w,
-                nc.clear_all_btn.h,
-            ),
-            Some("Clear all"),
-            0,
+            nc.clear_all_btn,
+            "Clear all",
+            false,
+            self.hovered == Some(HitTarget::NotifClearAll),
+            pal,
         );
 
         if self.notifications.is_empty() {
+            let empty_txt = "No new notifications";
+            let ew = measure_text_px(empty_txt, TextStyle::regular(12.0));
+            let ex = nc.notif_panel.x + (nc.notif_panel.w - ew) / 2;
             draw_text_rgba32(
                 buf,
                 w,
-                nc.notif_panel.x + 96,
-                nc.notif_panel.y + 104,
-                "No new notifications",
+                ex,
+                nc.notif_panel.y + 108,
+                empty_txt,
                 pal.text_secondary,
                 TextStyle::regular(12.0),
                 nc.notif_panel.x + nc.notif_panel.w - 16,
@@ -4149,29 +4356,90 @@ impl Win11QuickSettingsRecomp {
             for &(id, card_r, dismiss_r) in &nc.notif_cards {
                 if let Some(item) = self.notifications.iter().find(|n| n.id == id) {
                     let selected = self.selected_notification_id == Some(id);
-                    fill_rounded_rect(
+                    let card_hot = self.hovered == Some(HitTarget::NotifCard(id));
+                    let card_bg = if selected || card_hot {
+                        pal.tile_hover
+                    } else {
+                        pal.card_bg
+                    };
+                    fill_rounded_rect(buf, w, h, card_r, 8, card_bg);
+                    stroke_rounded_rect(
                         buf,
                         w,
                         h,
                         card_r,
                         8,
-                        if selected { pal.tile_hover } else { pal.card_bg },
+                        if selected {
+                            pal.accent_border
+                        } else {
+                            pal.tile_border
+                        },
                     );
-                    stroke_rounded_rect(buf, w, h, card_r, 8, pal.tile_border);
+
+                    // Left priority accent indicator for High / Urgent notifications.
+                    match item.priority {
+                        NotificationPriority::Urgent => {
+                            fill_rounded_rect(
+                                buf,
+                                w,
+                                h,
+                                PxRect {
+                                    x: card_r.x + 3,
+                                    y: card_r.y + 10,
+                                    w: 3,
+                                    h: card_r.h - 20,
+                                },
+                                2,
+                                pal.battery_low,
+                            );
+                        }
+                        NotificationPriority::High => {
+                            fill_rounded_rect(
+                                buf,
+                                w,
+                                h,
+                                PxRect {
+                                    x: card_r.x + 3,
+                                    y: card_r.y + 10,
+                                    w: 3,
+                                    h: card_r.h - 20,
+                                },
+                                2,
+                                pal.accent,
+                            );
+                        }
+                        NotificationPriority::Normal => {}
+                    }
+
+                    // Small app badge dot + app name + right-aligned timestamp.
+                    fill_circle(buf, w, h, card_r.x + 14, card_r.y + 13, 3, pal.accent);
+                    let ts_w = measure_text_px(&item.timestamp, TextStyle::regular(9.0));
+                    let ts_x = dismiss_r.x - ts_w - 8;
                     draw_text_rgba32(
                         buf,
                         w,
-                        card_r.x + 10,
+                        card_r.x + 22,
                         card_r.y + 8,
                         &item.app_name,
                         pal.text_secondary,
                         TextStyle::regular(10.0),
-                        dismiss_r.x - 6,
+                        ts_x - 4,
                     );
                     draw_text_rgba32(
                         buf,
                         w,
-                        card_r.x + 10,
+                        ts_x,
+                        card_r.y + 9,
+                        &item.timestamp,
+                        pal.text_muted,
+                        TextStyle::regular(9.0),
+                        dismiss_r.x - 4,
+                    );
+
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        card_r.x + 12,
                         card_r.y + 24,
                         &item.title,
                         pal.text_primary,
@@ -4181,29 +4449,61 @@ impl Win11QuickSettingsRecomp {
                     draw_text_rgba32(
                         buf,
                         w,
-                        card_r.x + 10,
+                        card_r.x + 12,
                         card_r.y + 42,
                         &item.body,
                         pal.text_secondary,
                         TextStyle::regular(10.0),
                         card_r.x + card_r.w - 10,
                     );
-                    draw_text_rgba32(
+
+                    let dis_hot = self.hovered == Some(HitTarget::NotifDismissBtn(id));
+                    if dis_hot {
+                        fill_rounded_rect(buf, w, h, dismiss_r, 4, pal.tile_idle);
+                        stroke_rounded_rect(buf, w, h, dismiss_r, 4, pal.tile_border);
+                    }
+                    draw_close_x_glyph(
                         buf,
                         w,
-                        dismiss_r.x + 6,
-                        dismiss_r.y + 4,
-                        "x",
-                        pal.text_secondary,
-                        TextStyle::regular(11.0),
-                        dismiss_r.x + dismiss_r.w,
+                        h,
+                        dismiss_r,
+                        if dis_hot {
+                            pal.text_primary
+                        } else {
+                            pal.text_secondary
+                        },
                     );
                 }
             }
         }
 
-        // Calendar + Focus panel surface.
-        fill_rounded_rect(buf, w, h, nc.cal_panel, 12, pal.surface);
+        // Calendar + Focus panel surface with elevation shadow and Acrylic gradient.
+        draw_flyout_shadow(buf, w, h, nc.cal_panel, 12);
+        fill_rounded_rect_gradient(buf, w, h, nc.cal_panel, 12, pal.surface_top, pal.surface_bot);
+        draw_top_specular(buf, w, h, nc.cal_panel, 12, pal.specular_top);
+
+        // Focus session bottom-rounded footer strip (inset inside outer 1px border).
+        let focus_inner = PxRect {
+            x: nc.focus_bar.x + 1,
+            y: nc.focus_bar.y,
+            w: nc.focus_bar.w - 2,
+            h: nc.focus_bar.h - 1,
+        };
+        fill_bottom_rounded_rect(buf, w, h, focus_inner, 11, pal.footer_bg);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: nc.focus_bar.x + 1,
+                y: nc.focus_bar.y,
+                w: nc.focus_bar.w - 2,
+                h: 1,
+            },
+            pal.divider,
+        );
+
+        // Crisp 1px outer border over Calendar + Focus panel.
         stroke_rounded_rect(buf, w, h, nc.cal_panel, 12, pal.border);
 
         let full_date = self.calendar.header_full_date();
@@ -4217,24 +4517,34 @@ impl Win11QuickSettingsRecomp {
             TextStyle::bold(13.0),
             nc.cal_collapse_btn.x - 8,
         );
-        draw_theme_background_rgba32(
+        let col_hot = self.hovered == Some(HitTarget::CalCollapseToggle);
+        draw_fluent_icon_btn(buf, w, h, nc.cal_collapse_btn, col_hot, false, pal);
+        draw_chevron_vertical(
             buf,
             w,
             h,
-            ThemeEra::Win11WinUi3,
-            ThemePart::Button,
-            ControlState::Normal,
-            ThemeRect::new(
-                nc.cal_collapse_btn.x,
-                nc.cal_collapse_btn.y,
-                nc.cal_collapse_btn.w,
-                nc.cal_collapse_btn.h,
-            ),
-            Some(if self.calendar.collapsed { "^" } else { "v" }),
-            0,
+            nc.cal_collapse_btn.x + nc.cal_collapse_btn.w / 2,
+            nc.cal_collapse_btn.y + nc.cal_collapse_btn.h / 2,
+            3,
+            self.calendar.collapsed,
+            pal.text_primary,
         );
 
         if !self.calendar.collapsed {
+            // 1px header divider below full date row (Win11 Calendar flyout chrome).
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: nc.cal_panel.x + 1,
+                    y: nc.cal_panel.y + 42,
+                    w: nc.cal_panel.w - 2,
+                    h: 1,
+                },
+                pal.divider,
+            );
+
             let month_lbl = self.calendar.month_year_label();
             draw_text_rgba32(
                 buf,
@@ -4246,48 +4556,104 @@ impl Win11QuickSettingsRecomp {
                 TextStyle::bold(12.0),
                 nc.cal_today_btn.x - 8,
             );
-            for (r, txt) in [
-                (nc.cal_today_btn, "Today"),
-                (nc.cal_prev_btn, "^"),
-                (nc.cal_next_btn, "v"),
-            ] {
-                draw_theme_background_rgba32(
-                    buf,
-                    w,
-                    h,
-                    ThemeEra::Win11WinUi3,
-                    ThemePart::Button,
-                    ControlState::Normal,
-                    ThemeRect::new(r.x, r.y, r.w, r.h),
-                    Some(txt),
-                    0,
-                );
-            }
 
-            // Day-of-week header row.
+            draw_fluent_pill_btn(
+                buf,
+                w,
+                h,
+                nc.cal_today_btn,
+                "Today",
+                false,
+                self.hovered == Some(HitTarget::CalToday),
+                pal,
+            );
+
+            let prev_hot = self.hovered == Some(HitTarget::CalPrevMonth);
+            draw_fluent_icon_btn(buf, w, h, nc.cal_prev_btn, prev_hot, false, pal);
+            draw_chevron_vertical(
+                buf,
+                w,
+                h,
+                nc.cal_prev_btn.x + nc.cal_prev_btn.w / 2,
+                nc.cal_prev_btn.y + nc.cal_prev_btn.h / 2,
+                3,
+                true,
+                pal.text_primary,
+            );
+
+            let next_hot = self.hovered == Some(HitTarget::CalNextMonth);
+            draw_fluent_icon_btn(buf, w, h, nc.cal_next_btn, next_hot, false, pal);
+            draw_chevron_vertical(
+                buf,
+                w,
+                h,
+                nc.cal_next_btn.x + nc.cal_next_btn.w / 2,
+                nc.cal_next_btn.y + nc.cal_next_btn.h / 2,
+                3,
+                false,
+                pal.text_primary,
+            );
+
+            // Day-of-week header row, centered per column.
             const DOW: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
             let cell_w = (nc.cal_panel.w - 32) / 7;
             for (i, d) in DOW.iter().enumerate() {
+                let dw = measure_text_px(d, TextStyle::bold(10.0));
+                let col_x = nc.cal_panel.x + 16 + (i as i32) * cell_w;
                 draw_text_rgba32(
                     buf,
                     w,
-                    nc.cal_panel.x + 16 + (i as i32) * cell_w + 10,
+                    col_x + ((cell_w - dw) / 2).max(0),
                     nc.cal_panel.y + 78,
                     d,
                     pal.text_secondary,
-                    TextStyle::regular(10.0),
-                    nc.cal_panel.x + nc.cal_panel.w - 16,
+                    TextStyle::bold(10.0),
+                    col_x + cell_w,
                 );
             }
 
             let grid = self.calendar.build_grid();
             for ((_, r), cell) in nc.cal_cells.iter().zip(grid.iter()) {
+                let cx = r.x + r.w / 2;
+                let cy = r.y + r.h / 2;
+                let dia = (r.h - 2).min(r.w - 4).max(18);
+                let pill_r = PxRect {
+                    x: cx - dia / 2,
+                    y: cy - dia / 2,
+                    w: dia,
+                    h: dia,
+                };
+                let is_hot = self.hovered == Some(HitTarget::CalDayCell(cell.date));
                 if cell.is_today {
-                    fill_rounded_rect(buf, w, h, *r, 12, pal.accent);
-                } else if cell.is_selected {
-                    stroke_rounded_rect(buf, w, h, *r, 12, pal.accent);
+                    fill_rounded_rect(
+                        buf,
+                        w,
+                        h,
+                        pill_r,
+                        dia / 2,
+                        if is_hot { pal.accent_hover } else { pal.accent },
+                    );
+                } else if is_hot {
+                    fill_rounded_rect(buf, w, h, pill_r, dia / 2, pal.tile_hover);
                 }
+                if cell.is_selected && !cell.is_today {
+                    stroke_rounded_rect(buf, w, h, pill_r, dia / 2, pal.accent);
+                } else if cell.is_selected && cell.is_today {
+                    let inner_ring = PxRect {
+                        x: pill_r.x + 2,
+                        y: pill_r.y + 2,
+                        w: pill_r.w - 4,
+                        h: pill_r.h - 4,
+                    };
+                    stroke_rounded_rect(buf, w, h, inner_ring, (dia - 4) / 2, pal.accent_fg);
+                }
+
                 let day_txt = format!("{}", cell.date.day);
+                let style = if cell.is_today {
+                    TextStyle::bold(11.0)
+                } else {
+                    TextStyle::regular(11.0)
+                };
                 let fg = if cell.is_today {
                     pal.accent_fg
                 } else if cell.in_current_month {
@@ -4295,103 +4661,120 @@ impl Win11QuickSettingsRecomp {
                 } else {
                     pal.text_muted
                 };
-                let tw = measure_text_px(&day_txt, TextStyle::regular(11.0));
+                let tw = measure_text_px(&day_txt, style);
                 draw_text_rgba32(
                     buf,
                     w,
-                    r.x + ((r.w - tw) / 2).max(2),
+                    cx - tw / 2,
                     r.y + 7,
                     &day_txt,
                     fg,
-                    TextStyle::regular(11.0),
+                    style,
                     r.x + r.w - 2,
                 );
             }
         }
 
-        // Focus session footer strip.
-        fill_rect(buf, w, h, nc.focus_bar, pal.footer_bg);
+        // Focus session footer controls.
+        let dec_hot = self.hovered == Some(HitTarget::FocusDec);
+        draw_fluent_icon_btn(buf, w, h, nc.focus_dec, dec_hot, false, pal);
         fill_rect(
             buf,
             w,
             h,
             PxRect {
-                x: nc.focus_bar.x,
-                y: nc.focus_bar.y,
-                w: nc.focus_bar.w,
-                h: 1,
+                x: nc.focus_dec.x + 9,
+                y: nc.focus_dec.y + nc.focus_dec.h / 2,
+                w: 10,
+                h: 2,
             },
-            pal.divider,
+            pal.text_primary,
         );
-        for (r, lbl) in [(nc.focus_dec, "-"), (nc.focus_inc, "+")] {
-            draw_theme_background_rgba32(
-                buf,
-                w,
-                h,
-                ThemeEra::Win11WinUi3,
-                ThemePart::Button,
-                ControlState::Normal,
-                ThemeRect::new(r.x, r.y, r.w, r.h),
-                Some(lbl),
-                0,
-            );
-        }
+
+        let inc_hot = self.hovered == Some(HitTarget::FocusInc);
+        draw_fluent_icon_btn(buf, w, h, nc.focus_inc, inc_hot, false, pal);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: nc.focus_inc.x + 9,
+                y: nc.focus_inc.y + nc.focus_inc.h / 2,
+                w: 10,
+                h: 2,
+            },
+            pal.text_primary,
+        );
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: nc.focus_inc.x + nc.focus_inc.w / 2,
+                y: nc.focus_inc.y + 9,
+                w: 2,
+                h: 10,
+            },
+            pal.text_primary,
+        );
+
         let focus_lbl = self.focus.status_label();
+        let fw = measure_text_px(&focus_lbl, TextStyle::regular(11.0));
+        let gap_x0 = nc.focus_dec.x + nc.focus_dec.w;
+        let gap_w = (nc.focus_inc.x - gap_x0).max(0);
         draw_text_rgba32(
             buf,
             w,
-            nc.focus_dec.x + nc.focus_dec.w + 10,
+            gap_x0 + ((gap_w - fw) / 2).max(2),
             nc.focus_bar.y + 16,
             &focus_lbl,
             pal.text_primary,
             TextStyle::regular(11.0),
-            nc.focus_inc.x - 4,
+            nc.focus_inc.x - 2,
         );
-        draw_theme_background_rgba32(
+
+        draw_fluent_pill_btn(
             buf,
             w,
             h,
-            ThemeEra::Win11WinUi3,
-            ThemePart::Button,
-            if self.focus.active {
-                ControlState::Pressed
-            } else {
-                ControlState::Defaulted
-            },
-            ThemeRect::new(
-                nc.focus_start_btn.x,
-                nc.focus_start_btn.y,
-                nc.focus_start_btn.w,
-                nc.focus_start_btn.h,
-            ),
-            Some(if self.focus.active { "End" } else { "Focus" }),
-            0,
+            nc.focus_start_btn,
+            if self.focus.active { "End" } else { "Focus" },
+            !self.focus.active,
+            self.hovered == Some(HitTarget::FocusStartStop),
+            pal,
         );
     }
 }
 
 // ---------------------------------------------------------------------------
-// Palette and low-level RGBA32 drawing helpers
+// Palette and low-level RGBA32 WinUI 3 Fluent drawing helpers
 // ---------------------------------------------------------------------------
 
 struct Win11FlyoutPalette {
     backdrop: [u8; 4],
-    surface: [u8; 4],
+    surface_top: [u8; 4],
+    surface_bot: [u8; 4],
     footer_bg: [u8; 4],
     card_bg: [u8; 4],
     tile_idle: [u8; 4],
     tile_hover: [u8; 4],
     tile_border: [u8; 4],
     border: [u8; 4],
+    specular_top: [u8; 4],
     divider: [u8; 4],
     accent: [u8; 4],
     accent_hover: [u8; 4],
+    accent_border: [u8; 4],
     accent_fg: [u8; 4],
     text_primary: [u8; 4],
     text_secondary: [u8; 4],
     text_muted: [u8; 4],
     slider_track: [u8; 4],
     slider_thumb: [u8; 4],
+    slider_thumb_border: [u8; 4],
+    battery_good: [u8; 4],
+    battery_warn: [u8; 4],
+    battery_low: [u8; 4],
 }
 
 impl Win11FlyoutPalette {
@@ -4399,50 +4782,66 @@ impl Win11FlyoutPalette {
         let mut pal = if dark {
             Self {
                 backdrop: [0x14, 0x18, 0x20, 0xFF],
-                surface: [0x24, 0x24, 0x24, 0xFF],
-                footer_bg: [0x1D, 0x1D, 0x1D, 0xFF],
-                card_bg: [0x2D, 0x2D, 0x2D, 0xFF],
-                tile_idle: [0x32, 0x32, 0x32, 0xFF],
-                tile_hover: [0x3D, 0x3D, 0x3D, 0xFF],
-                tile_border: [0x45, 0x45, 0x45, 0xFF],
-                border: [0x48, 0x48, 0x48, 0xFF],
-                divider: [0x3A, 0x3A, 0x3A, 0xFF],
+                surface_top: [0x29, 0x29, 0x29, 0xFF],
+                surface_bot: [0x21, 0x21, 0x21, 0xFF],
+                footer_bg: [0x1C, 0x1C, 0x1C, 0xFF],
+                card_bg: [0x2C, 0x2C, 0x2C, 0xFF],
+                tile_idle: [0x33, 0x33, 0x33, 0xFF],
+                tile_hover: [0x3F, 0x3F, 0x3F, 0xFF],
+                tile_border: [0x44, 0x44, 0x44, 0xFF],
+                border: [0x4A, 0x4A, 0x4A, 0xFF],
+                specular_top: [0xFF, 0xFF, 0xFF, 0x16],
+                divider: [0x38, 0x38, 0x38, 0xFF],
                 accent: [0x60, 0xCD, 0xFF, 0xFF],
-                accent_hover: [0x76, 0xD6, 0xFF, 0xFF],
+                accent_hover: [0x78, 0xD7, 0xFF, 0xFF],
+                accent_border: [0x89, 0xDD, 0xFF, 0xFF],
                 accent_fg: [0x00, 0x00, 0x00, 0xFF],
                 text_primary: [0xFF, 0xFF, 0xFF, 0xFF],
                 text_secondary: [0xC5, 0xC5, 0xC5, 0xFF],
-                text_muted: [0x7A, 0x7A, 0x7A, 0xFF],
-                slider_track: [0x58, 0x58, 0x58, 0xFF],
-                slider_thumb: [0xFF, 0xFF, 0xFF, 0xFF],
+                text_muted: [0x7E, 0x7E, 0x7E, 0xFF],
+                slider_track: [0x5E, 0x5E, 0x5E, 0xFF],
+                slider_thumb: [0x45, 0x45, 0x45, 0xFF],
+                slider_thumb_border: [0x60, 0x60, 0x60, 0xFF],
+                battery_good: [0x6C, 0xCB, 0x5F, 0xFF],
+                battery_warn: [0xFC, 0xE1, 0x00, 0xFF],
+                battery_low: [0xFF, 0x99, 0xA4, 0xFF],
             }
         } else {
             Self {
                 backdrop: [0xDC, 0xE6, 0xF2, 0xFF],
-                surface: [0xF3, 0xF3, 0xF3, 0xFF],
-                footer_bg: [0xEA, 0xEA, 0xEA, 0xFF],
-                card_bg: [0xFB, 0xFB, 0xFB, 0xFF],
-                tile_idle: [0xFB, 0xFB, 0xFB, 0xFF],
-                tile_hover: [0xEE, 0xEE, 0xEE, 0xFF],
-                tile_border: [0xD6, 0xD6, 0xD6, 0xFF],
-                border: [0xC8, 0xC8, 0xC8, 0xFF],
-                divider: [0xDD, 0xDD, 0xDD, 0xFF],
+                surface_top: [0xF7, 0xF7, 0xF7, 0xFF],
+                surface_bot: [0xEE, 0xEE, 0xEE, 0xFF],
+                footer_bg: [0xE7, 0xE7, 0xE7, 0xFF],
+                card_bg: [0xFC, 0xFC, 0xFC, 0xFF],
+                tile_idle: [0xFC, 0xFC, 0xFC, 0xFF],
+                tile_hover: [0xF0, 0xF0, 0xF0, 0xFF],
+                tile_border: [0xD4, 0xD4, 0xD4, 0xFF],
+                border: [0xC4, 0xC4, 0xC4, 0xFF],
+                specular_top: [0xFF, 0xFF, 0xFF, 0x80],
+                divider: [0xDC, 0xDC, 0xDC, 0xFF],
                 accent: [0x00, 0x67, 0xC0, 0xFF],
                 accent_hover: [0x19, 0x75, 0xC5, 0xFF],
+                accent_border: [0x00, 0x54, 0x9E, 0xFF],
                 accent_fg: [0xFF, 0xFF, 0xFF, 0xFF],
                 text_primary: [0x1A, 0x1A, 0x1A, 0xFF],
                 text_secondary: [0x5C, 0x5C, 0x5C, 0xFF],
                 text_muted: [0x9A, 0x9A, 0x9A, 0xFF],
-                slider_track: [0xBC, 0xBC, 0xBC, 0xFF],
+                slider_track: [0xB4, 0xB4, 0xB4, 0xFF],
                 slider_thumb: [0xFF, 0xFF, 0xFF, 0xFF],
+                slider_thumb_border: [0xBD, 0xBD, 0xBD, 0xFF],
+                battery_good: [0x0F, 0x7B, 0x0F, 0xFF],
+                battery_warn: [0x9D, 0x5D, 0x00, 0xFF],
+                battery_low: [0xC4, 0x2B, 0x1C, 0xFF],
             }
         };
 
         if night_light {
             // Subtle warm amber shift when Night Light is enabled.
-            pal.surface = warm_tint(pal.surface);
+            pal.surface_top = warm_tint(pal.surface_top);
+            pal.surface_bot = warm_tint(pal.surface_bot);
             pal.footer_bg = warm_tint(pal.footer_bg);
             pal.card_bg = warm_tint(pal.card_bg);
+            pal.tile_idle = warm_tint(pal.tile_idle);
         }
         pal
     }
@@ -4457,6 +4856,14 @@ fn warm_tint(c: [u8; 4]) -> [u8; 4] {
     ]
 }
 
+fn lerp_u8(a: u8, b: u8, num: i32, den: i32) -> u8 {
+    if den <= 0 {
+        return a;
+    }
+    let v = (a as i32) * (den - num) + (b as i32) * num;
+    (v / den).clamp(0, 255) as u8
+}
+
 fn put_pixel(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rgba: [u8; 4]) {
     if x < 0 || y < 0 || (x as usize) >= w || (y as usize) >= h {
         return;
@@ -4464,6 +4871,31 @@ fn put_pixel(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rgba: [u8; 4]) 
     let idx = ((y as usize) * w + (x as usize)) * 4;
     if idx + 4 <= buf.len() {
         buf[idx..idx + 4].copy_from_slice(&rgba);
+    }
+}
+
+fn blend_pixel(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rgba: [u8; 4]) {
+    if x < 0 || y < 0 || (x as usize) >= w || (y as usize) >= h {
+        return;
+    }
+    let alpha = rgba[3] as u32;
+    if alpha == 0 {
+        return;
+    }
+    if alpha == 255 {
+        put_pixel(buf, w, h, x, y, rgba);
+        return;
+    }
+    let idx = ((y as usize) * w + (x as usize)) * 4;
+    if idx + 4 <= buf.len() {
+        let inv = 255 - alpha;
+        let r = ((rgba[0] as u32 * alpha + buf[idx] as u32 * inv) / 255) as u8;
+        let g = ((rgba[1] as u32 * alpha + buf[idx + 1] as u32 * inv) / 255) as u8;
+        let b = ((rgba[2] as u32 * alpha + buf[idx + 2] as u32 * inv) / 255) as u8;
+        buf[idx] = r;
+        buf[idx + 1] = g;
+        buf[idx + 2] = b;
+        buf[idx + 3] = 0xFF;
     }
 }
 
@@ -4479,6 +4911,24 @@ fn fill_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
     }
 }
 
+fn inside_rounded_rect(r: PxRect, rad: i32, x: i32, y: i32) -> bool {
+    let dx = if x < r.x + rad {
+        r.x + rad - x
+    } else if x >= r.x + r.w - rad {
+        x - (r.x + r.w - rad - 1)
+    } else {
+        0
+    };
+    let dy = if y < r.y + rad {
+        r.y + rad - y
+    } else if y >= r.y + r.h - rad {
+        y - (r.y + r.h - rad - 1)
+    } else {
+        0
+    };
+    dx * dx + dy * dy <= rad * rad
+}
+
 fn fill_rounded_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, radius: i32, rgba: [u8; 4]) {
     let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
     let x0 = r.x.max(0);
@@ -4487,17 +4937,72 @@ fn fill_rounded_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, radius: i32,
     let y1 = (r.y + r.h).min(h as i32);
     for y in y0..y1 {
         for x in x0..x1 {
-            let dx = if x < r.x + rad {
-                r.x + rad - x
-            } else if x >= r.x + r.w - rad {
-                x - (r.x + r.w - rad - 1)
+            if inside_rounded_rect(r, rad, x, y) {
+                blend_pixel(buf, w, h, x, y, rgba);
+            }
+        }
+    }
+}
+
+fn fill_rounded_rect_gradient(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    radius: i32,
+    top: [u8; 4],
+    bot: [u8; 4],
+) {
+    let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+    let span = (r.h - 1).max(1);
+    for y in y0..y1 {
+        let t = (y - r.y).clamp(0, span);
+        let row_rgba = [
+            lerp_u8(top[0], bot[0], t, span),
+            lerp_u8(top[1], bot[1], t, span),
+            lerp_u8(top[2], bot[2], t, span),
+            0xFF,
+        ];
+        for x in x0..x1 {
+            if inside_rounded_rect(r, rad, x, y) {
+                put_pixel(buf, w, h, x, y, row_rgba);
+            }
+        }
+    }
+}
+
+fn fill_bottom_rounded_rect(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    radius: i32,
+    rgba: [u8; 4],
+) {
+    let rad = radius.min(r.w / 2).min(r.h).max(0);
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let dy = if y >= r.y + r.h - rad {
+                y - (r.y + r.h - rad - 1)
             } else {
                 0
             };
-            let dy = if y < r.y + rad {
-                r.y + rad - y
-            } else if y >= r.y + r.h - rad {
-                y - (r.y + r.h - rad - 1)
+            let dx = if dy > 0 {
+                if x < r.x + rad {
+                    r.x + rad - x
+                } else if x >= r.x + r.w - rad {
+                    x - (r.x + r.w - rad - 1)
+                } else {
+                    0
+                }
             } else {
                 0
             };
@@ -4508,15 +5013,273 @@ fn fill_rounded_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, radius: i32,
     }
 }
 
-fn stroke_rounded_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, radius: i32, rgba: [u8; 4]) {
-    let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
-    for x in (r.x + rad)..(r.x + r.w - rad) {
-        put_pixel(buf, w, h, x, r.y, rgba);
-        put_pixel(buf, w, h, x, r.y + r.h - 1, rgba);
+fn fill_right_rounded_rect(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    radius: i32,
+    rgba: [u8; 4],
+) {
+    let rad = radius.min(r.w).min(r.h / 2).max(0);
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let dx = if x >= r.x + r.w - rad {
+                x - (r.x + r.w - rad - 1)
+            } else {
+                0
+            };
+            let dy = if dx > 0 {
+                if y < r.y + rad {
+                    r.y + rad - y
+                } else if y >= r.y + r.h - rad {
+                    y - (r.y + r.h - rad - 1)
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            if dx * dx + dy * dy <= rad * rad {
+                put_pixel(buf, w, h, x, y, rgba);
+            }
+        }
     }
-    for y in (r.y + rad)..(r.y + r.h - rad) {
-        put_pixel(buf, w, h, r.x, y, rgba);
-        put_pixel(buf, w, h, r.x + r.w - 1, y, rgba);
+}
+
+/// Draws a continuous 1px crisp rounded border including all 4 rounded corner arcs.
+fn stroke_rounded_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, radius: i32, rgba: [u8; 4]) {
+    if r.w <= 1 || r.h <= 1 {
+        return;
+    }
+    let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+    let inner_r = PxRect {
+        x: r.x + 1,
+        y: r.y + 1,
+        w: (r.w - 2).max(0),
+        h: (r.h - 2).max(0),
+    };
+    let inner_rad = (rad - 1).max(0);
+
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if inside_rounded_rect(r, rad, x, y) {
+                let in_inner = x >= inner_r.x
+                    && x < inner_r.x + inner_r.w
+                    && y >= inner_r.y
+                    && y < inner_r.y + inner_r.h
+                    && inside_rounded_rect(inner_r, inner_rad, x, y);
+                if !in_inner {
+                    blend_pixel(buf, w, h, x, y, rgba);
+                }
+            }
+        }
+    }
+}
+
+fn draw_top_specular(buf: &mut [u8], w: usize, h: usize, r: PxRect, radius: i32, rgba: [u8; 4]) {
+    let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
+    let y = r.y + 1;
+    for x in (r.x + rad)..(r.x + r.w - rad) {
+        blend_pixel(buf, w, h, x, y, rgba);
+    }
+}
+
+fn draw_flyout_shadow(buf: &mut [u8], w: usize, h: usize, r: PxRect, radius: i32) {
+    for (expand, dy, alpha) in [(5, 6, 12u8), (3, 4, 22u8), (1, 2, 34u8)] {
+        let sr = PxRect {
+            x: r.x - expand,
+            y: r.y - expand + dy,
+            w: r.w + expand * 2,
+            h: r.h + expand * 2,
+        };
+        fill_rounded_rect(buf, w, h, sr, radius + expand, [0x00, 0x00, 0x00, alpha]);
+    }
+}
+
+fn draw_line(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    mut x0: i32,
+    mut y0: i32,
+    x1: i32,
+    y1: i32,
+    rgba: [u8; 4],
+) {
+    let dx = (x1 - x0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let dy = -(y1 - y0).abs();
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut err = dx + dy;
+    loop {
+        blend_pixel(buf, w, h, x0, y0, rgba);
+        if x0 == x1 && y0 == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x0 += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
+
+fn fill_circle(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, rad: i32, rgba: [u8; 4]) {
+    let r2 = rad * rad;
+    for dy in -rad..=rad {
+        for dx in -rad..=rad {
+            if dx * dx + dy * dy <= r2 {
+                blend_pixel(buf, w, h, cx + dx, cy + dy, rgba);
+            }
+        }
+    }
+}
+
+fn draw_circle_outline(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    cy: i32,
+    rad: i32,
+    rgba: [u8; 4],
+) {
+    let r_out = rad * rad;
+    let r_in = (rad - 1).max(0) * (rad - 1).max(0);
+    for dy in -rad..=rad {
+        for dx in -rad..=rad {
+            let d2 = dx * dx + dy * dy;
+            if d2 <= r_out && d2 >= r_in {
+                blend_pixel(buf, w, h, cx + dx, cy + dy, rgba);
+            }
+        }
+    }
+}
+
+fn draw_fluent_icon_btn(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    hovered: bool,
+    active: bool,
+    pal: &Win11FlyoutPalette,
+) {
+    if active {
+        fill_rounded_rect(buf, w, h, r, 6, pal.tile_hover);
+        stroke_rounded_rect(buf, w, h, r, 6, pal.tile_border);
+    } else if hovered {
+        fill_rounded_rect(buf, w, h, r, 6, pal.tile_hover);
+    }
+}
+
+fn draw_fluent_pill_btn(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    label: &str,
+    accent: bool,
+    hovered: bool,
+    pal: &Win11FlyoutPalette,
+) {
+    let bg = if accent {
+        if hovered {
+            pal.accent_hover
+        } else {
+            pal.accent
+        }
+    } else if hovered {
+        pal.tile_hover
+    } else {
+        pal.tile_idle
+    };
+    let border = if accent {
+        pal.accent_border
+    } else {
+        pal.tile_border
+    };
+    let fg = if accent {
+        pal.accent_fg
+    } else {
+        pal.text_primary
+    };
+    fill_rounded_rect(buf, w, h, r, 5, bg);
+    stroke_rounded_rect(buf, w, h, r, 5, border);
+    let style = if accent {
+        TextStyle::bold(11.0)
+    } else {
+        TextStyle::regular(11.0)
+    };
+    let tw = measure_text_px(label, style);
+    draw_text_rgba32(
+        buf,
+        w,
+        r.x + ((r.w - tw) / 2).max(2),
+        r.y + ((r.h - 12) / 2).max(2),
+        label,
+        fg,
+        style,
+        r.x + r.w - 2,
+    );
+}
+
+fn draw_win11_toggle_switch(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    on: bool,
+    hovered: bool,
+    pal: &Win11FlyoutPalette,
+) {
+    let rad = r.h / 2;
+    if on {
+        fill_rounded_rect(
+            buf,
+            w,
+            h,
+            r,
+            rad,
+            if hovered { pal.accent_hover } else { pal.accent },
+        );
+        let knob_cx = r.x + r.w - rad;
+        let knob_cy = r.y + rad;
+        fill_circle(buf, w, h, knob_cx, knob_cy, (rad - 4).max(4), pal.accent_fg);
+    } else {
+        fill_rounded_rect(
+            buf,
+            w,
+            h,
+            r,
+            rad,
+            if hovered { pal.tile_hover } else { pal.tile_idle },
+        );
+        stroke_rounded_rect(buf, w, h, r, rad, pal.text_secondary);
+        let knob_cx = r.x + rad;
+        let knob_cy = r.y + rad;
+        fill_circle(
+            buf,
+            w,
+            h,
+            knob_cx,
+            knob_cy,
+            (rad - 4).max(4),
+            pal.text_secondary,
+        );
     }
 }
 
@@ -4526,6 +5289,8 @@ fn draw_win11_slider(
     h: usize,
     track: PxRect,
     value_pct: u8,
+    hovered: bool,
+    dragging: bool,
     pal: &Win11FlyoutPalette,
 ) {
     let bar_h = 4;
@@ -4559,76 +5324,546 @@ fn draw_win11_slider(
             pal.accent,
         );
     }
-    let thumb_cx = track.x + fill_w;
-    let thumb_r = PxRect {
-        x: thumb_cx - 7,
-        y: track.y + (track.h - 14) / 2,
-        w: 14,
-        h: 14,
+    let thumb_cx = (track.x + fill_w).clamp(track.x + 8, track.x + track.w - 8);
+    let thumb_cy = track.y + track.h / 2;
+    // Outer circular thumb with crisp 1px border.
+    fill_circle(buf, w, h, thumb_cx, thumb_cy, 9, pal.slider_thumb);
+    draw_circle_outline(buf, w, h, thumb_cx, thumb_cy, 9, pal.slider_thumb_border);
+    // WinUI 3 inner accent dot scales on hover / drag.
+    let dot_rad = if dragging {
+        3
+    } else if hovered {
+        5
+    } else {
+        4
     };
-    fill_rounded_rect(buf, w, h, thumb_r, 7, pal.slider_thumb);
-    let inner_dot = PxRect {
-        x: thumb_cx - 3,
-        y: track.y + (track.h - 6) / 2,
-        w: 6,
-        h: 6,
-    };
-    fill_rounded_rect(buf, w, h, inner_dot, 3, pal.accent);
+    fill_circle(buf, w, h, thumb_cx, thumb_cy, dot_rad, pal.accent);
+}
+
+fn draw_chevron_right(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    cy: i32,
+    size: i32,
+    fg: [u8; 4],
+) {
+    draw_line(buf, w, h, cx - 1, cy - size, cx + size - 1, cy, fg);
+    draw_line(buf, w, h, cx + size - 1, cy, cx - 1, cy + size, fg);
+}
+
+fn draw_chevron_vertical(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    cy: i32,
+    size: i32,
+    up: bool,
+    fg: [u8; 4],
+) {
+    if up {
+        draw_line(buf, w, h, cx - size, cy + 1, cx, cy - size + 1, fg);
+        draw_line(buf, w, h, cx, cy - size + 1, cx + size, cy + 1, fg);
+    } else {
+        draw_line(buf, w, h, cx - size, cy - 1, cx, cy + size - 1, fg);
+        draw_line(buf, w, h, cx, cy + size - 1, cx + size, cy - 1, fg);
+    }
+}
+
+fn draw_back_arrow_glyph(buf: &mut [u8], w: usize, h: usize, r: PxRect, fg: [u8; 4]) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    draw_line(buf, w, h, cx - 5, cy, cx + 5, cy, fg);
+    draw_line(buf, w, h, cx - 5, cy, cx - 1, cy - 4, fg);
+    draw_line(buf, w, h, cx - 5, cy, cx - 1, cy + 4, fg);
+}
+
+fn draw_close_x_glyph(buf: &mut [u8], w: usize, h: usize, r: PxRect, fg: [u8; 4]) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    draw_line(buf, w, h, cx - 3, cy - 3, cx + 3, cy + 3, fg);
+    draw_line(buf, w, h, cx + 3, cy - 3, cx - 3, cy + 3, fg);
 }
 
 fn draw_sun_glyph(buf: &mut [u8], w: usize, h: usize, r: PxRect, fg: [u8; 4]) {
     let cx = r.x + r.w / 2;
     let cy = r.y + r.h / 2;
-    fill_rounded_rect(
+    draw_circle_outline(buf, w, h, cx, cy, 4, fg);
+    // 8 crisp radial rays around the sun ring.
+    draw_line(buf, w, h, cx, cy - 8, cx, cy - 6, fg);
+    draw_line(buf, w, h, cx, cy + 6, cx, cy + 8, fg);
+    draw_line(buf, w, h, cx - 8, cy, cx - 6, cy, fg);
+    draw_line(buf, w, h, cx + 6, cy, cx + 8, cy, fg);
+    draw_line(buf, w, h, cx - 6, cy - 6, cx - 4, cy - 4, fg);
+    draw_line(buf, w, h, cx + 4, cy - 4, cx + 6, cy - 6, fg);
+    draw_line(buf, w, h, cx - 6, cy + 6, cx - 4, cy + 4, fg);
+    draw_line(buf, w, h, cx + 4, cy + 4, cx + 6, cy + 6, fg);
+}
+
+fn draw_speaker_glyph(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    volume: u8,
+    muted: bool,
+    fg: [u8; 4],
+) {
+    let cx = r.x + r.w / 2 - 2;
+    let cy = r.y + r.h / 2;
+    // Speaker body + cone.
+    fill_rect(
         buf,
         w,
         h,
         PxRect {
-            x: cx - 4,
-            y: cy - 4,
-            w: 8,
-            h: 8,
+            x: cx - 6,
+            y: cy - 3,
+            w: 4,
+            h: 6,
         },
-        4,
         fg,
     );
-    for (dx, dy) in [
-        (0, -8),
-        (0, 8),
-        (-8, 0),
-        (8, 0),
-        (-6, -6),
-        (6, -6),
-        (-6, 6),
-        (6, 6),
-    ] {
-        put_pixel(buf, w, h, cx + dx, cy + dy, fg);
+    draw_line(buf, w, h, cx - 2, cy - 3, cx + 2, cy - 6, fg);
+    draw_line(buf, w, h, cx - 2, cy + 3, cx + 2, cy + 6, fg);
+    draw_line(buf, w, h, cx + 2, cy - 6, cx + 2, cy + 6, fg);
+
+    if muted || volume == 0 {
+        draw_line(buf, w, h, cx + 5, cy - 3, cx + 10, cy + 3, fg);
+        draw_line(buf, w, h, cx + 10, cy - 3, cx + 5, cy + 3, fg);
+    } else {
+        // 1 to 3 dynamic sound wave arcs.
+        let waves = if volume >= 66 {
+            3
+        } else if volume >= 30 {
+            2
+        } else {
+            1
+        };
+        for i in 0..waves {
+            let off: i32 = 4 + i * 2;
+            let span: i32 = 2 + i * 2;
+            for dy in -span..=span {
+                let curve = if dy.abs() == span { -1 } else { 0 };
+                blend_pixel(buf, w, h, cx + off + curve, cy + dy, fg);
+            }
+        }
     }
 }
 
-fn draw_tile_glyph(buf: &mut [u8], w: usize, r: PxRect, kind: QuickTileKind, fg: [u8; 4]) {
-    let sym = match kind {
-        QuickTileKind::Wifi => "Wi",
-        QuickTileKind::Bluetooth => "BT",
-        QuickTileKind::AirplaneMode => "Air",
-        QuickTileKind::EnergySaver => "Eco",
-        QuickTileKind::NightLight => "NL",
-        QuickTileKind::Accessibility => "Acc",
-        QuickTileKind::Cast => "Cst",
-        QuickTileKind::MobileHotspot => "Hot",
-        QuickTileKind::NearbySharing => "Shr",
-    };
-    let tw = measure_text_px(sym, TextStyle::bold(12.0));
-    draw_text_rgba32(
+fn draw_audio_output_glyph(buf: &mut [u8], w: usize, h: usize, r: PxRect, fg: [u8; 4]) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    // Small sound waves on left + crisp chevron on right.
+    for dy in -3..=3 {
+        blend_pixel(buf, w, h, cx - 5, cy + dy, fg);
+    }
+    for dy in -5i32..=5i32 {
+        if dy.abs() != 5 {
+            blend_pixel(buf, w, h, cx - 2, cy + dy, fg);
+        }
+    }
+    draw_chevron_right(buf, w, h, cx + 3, cy, 3, fg);
+}
+
+fn draw_music_note_glyph(buf: &mut [u8], w: usize, h: usize, r: PxRect, fg: [u8; 4]) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    draw_line(buf, w, h, cx - 2, cy + 4, cx - 2, cy - 5, fg);
+    draw_line(buf, w, h, cx + 4, cy + 2, cx + 4, cy - 6, fg);
+    draw_line(buf, w, h, cx - 2, cy - 5, cx + 4, cy - 6, fg);
+    fill_circle(buf, w, h, cx - 4, cy + 4, 2, fg);
+    fill_circle(buf, w, h, cx + 2, cy + 2, 2, fg);
+}
+
+fn draw_media_prev_glyph(buf: &mut [u8], w: usize, h: usize, r: PxRect, fg: [u8; 4]) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    fill_rect(
         buf,
         w,
-        r.x + ((r.w - tw) / 2).max(2),
-        r.y + (r.h - 14) / 2,
-        sym,
+        h,
+        PxRect {
+            x: cx - 5,
+            y: cy - 4,
+            w: 2,
+            h: 9,
+        },
         fg,
-        TextStyle::bold(12.0),
-        r.x + r.w - 2,
     );
+    for dx in 0..=5 {
+        let half = dx;
+        for dy in -half.min(4)..=half.min(4) {
+            blend_pixel(buf, w, h, cx - 2 + dx, cy + dy, fg);
+        }
+    }
+}
+
+fn draw_media_next_glyph(buf: &mut [u8], w: usize, h: usize, r: PxRect, fg: [u8; 4]) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    for dx in 0..=5 {
+        let half = 5 - dx;
+        for dy in -half.min(4)..=half.min(4) {
+            blend_pixel(buf, w, h, cx - 4 + dx, cy + dy, fg);
+        }
+    }
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: cx + 3,
+            y: cy - 4,
+            w: 2,
+            h: 9,
+        },
+        fg,
+    );
+}
+
+fn draw_media_play_pause_glyph(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    playing: bool,
+    fg: [u8; 4],
+) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    if playing {
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: cx - 4,
+                y: cy - 5,
+                w: 3,
+                h: 10,
+            },
+            fg,
+        );
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: cx + 1,
+                y: cy - 5,
+                w: 3,
+                h: 10,
+            },
+            fg,
+        );
+    } else {
+        for dx in 0..=6 {
+            let half = (6 - dx).min(5);
+            for dy in -half..=half {
+                blend_pixel(buf, w, h, cx - 3 + dx, cy + dy, fg);
+            }
+        }
+    }
+}
+
+fn draw_battery_glyph(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    pct: u8,
+    charging: bool,
+    energy_saver: bool,
+    pal: &Win11FlyoutPalette,
+) {
+    let body = PxRect {
+        x: r.x,
+        y: r.y,
+        w: r.w - 3,
+        h: r.h,
+    };
+    stroke_rounded_rect(buf, w, h, body, 2, pal.text_primary);
+    // Positive terminal nub on right.
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: body.x + body.w,
+            y: body.y + 3,
+            w: 2,
+            h: body.h - 6,
+        },
+        pal.text_primary,
+    );
+    let inner_max_w = (body.w - 4).max(1);
+    let fill_w = ((inner_max_w * (pct.min(100) as i32)) / 100).max(1);
+    let fill_col = if charging {
+        pal.battery_good
+    } else if energy_saver {
+        pal.battery_warn
+    } else if pct <= 20 {
+        pal.battery_low
+    } else {
+        pal.text_primary
+    };
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: body.x + 2,
+            y: body.y + 2,
+            w: fill_w,
+            h: body.h - 4,
+        },
+        fill_col,
+    );
+    if charging {
+        let cx = body.x + body.w / 2;
+        let cy = body.y + body.h / 2;
+        draw_line(buf, w, h, cx + 1, cy - 4, cx - 2, cy, pal.surface_top);
+        draw_line(buf, w, h, cx - 2, cy, cx + 2, cy, pal.surface_top);
+        draw_line(buf, w, h, cx + 2, cy, cx - 1, cy + 4, pal.surface_top);
+    }
+}
+
+fn draw_pencil_glyph(buf: &mut [u8], w: usize, h: usize, r: PxRect, fg: [u8; 4]) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    draw_line(buf, w, h, cx - 5, cy + 5, cx + 4, cy - 4, fg);
+    draw_line(buf, w, h, cx - 4, cy + 5, cx + 5, cy - 4, fg);
+    draw_line(buf, w, h, cx + 2, cy - 5, cx + 5, cy - 2, fg);
+    blend_pixel(buf, w, h, cx - 5, cy + 5, fg);
+}
+
+fn draw_gear_glyph(buf: &mut [u8], w: usize, h: usize, r: PxRect, fg: [u8; 4]) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    draw_circle_outline(buf, w, h, cx, cy, 5, fg);
+    draw_circle_outline(buf, w, h, cx, cy, 2, fg);
+    for (dx, dy) in [
+        (0, -7),
+        (0, 7),
+        (-7, 0),
+        (7, 0),
+        (-5, -5),
+        (5, -5),
+        (-5, 5),
+        (5, 5),
+    ] {
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: cx + dx - 1,
+                y: cy + dy - 1,
+                w: 2,
+                h: 2,
+            },
+            fg,
+        );
+    }
+}
+
+fn draw_dnd_glyph(buf: &mut [u8], w: usize, h: usize, r: PxRect, fg: [u8; 4], active: bool) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    // Crescent moon glyph for Do Not Disturb.
+    for dy in -5..=5 {
+        for dx in -5..=5 {
+            let d_outer = dx * dx + dy * dy;
+            let d_cut = (dx - 3) * (dx - 3) + (dy + 1) * (dy + 1);
+            if d_outer <= 25 && d_cut >= 16 {
+                blend_pixel(buf, w, h, cx + dx, cy + dy, fg);
+            }
+        }
+    }
+    if active {
+        // Tiny Z indicator on upper-right.
+        draw_line(buf, w, h, cx + 3, cy - 5, cx + 6, cy - 5, fg);
+        draw_line(buf, w, h, cx + 6, cy - 5, cx + 3, cy - 2, fg);
+        draw_line(buf, w, h, cx + 3, cy - 2, cx + 6, cy - 2, fg);
+    }
+}
+
+fn draw_wifi_signal_bars(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    bars: u8,
+    secured: bool,
+    fg_on: [u8; 4],
+    fg_off: [u8; 4],
+) {
+    let cx = r.x + r.w / 2;
+    let by = r.y + r.h - 4;
+    fill_circle(buf, w, h, cx, by, 1, if bars >= 1 { fg_on } else { fg_off });
+    for (ring, rad) in [(2u8, 4i32), (3u8, 7i32), (4u8, 10i32)] {
+        let col = if bars >= ring { fg_on } else { fg_off };
+        for dx in -rad..=rad {
+            let y2 = rad * rad - dx * dx;
+            if y2 >= 0 {
+                let dy = (y2 as f32).sqrt().round() as i32;
+                if dy >= dx.abs() {
+                    blend_pixel(buf, w, h, cx + dx, by - dy, col);
+                }
+            }
+        }
+    }
+    if secured {
+        // Tiny padlock badge at bottom-right.
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: r.x + r.w - 6,
+                y: r.y + r.h - 6,
+                w: 5,
+                h: 4,
+            },
+            fg_on,
+        );
+        draw_line(
+            buf,
+            w,
+            h,
+            r.x + r.w - 5,
+            r.y + r.h - 8,
+            r.x + r.w - 3,
+            r.y + r.h - 8,
+            fg_on,
+        );
+    }
+}
+
+fn draw_tile_glyph(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    kind: QuickTileKind,
+    fg: [u8; 4],
+    active: bool,
+) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    match kind {
+        QuickTileKind::Wifi => {
+            let by = cy + 6;
+            fill_circle(buf, w, h, cx, by, 1, fg);
+            for rad in [4i32, 8i32, 12i32] {
+                for dx in -rad..=rad {
+                    let y2 = rad * rad - dx * dx;
+                    if y2 >= 0 {
+                        let dy = (y2 as f32).sqrt().round() as i32;
+                        if dy >= dx.abs() {
+                            blend_pixel(buf, w, h, cx + dx, by - dy, fg);
+                        }
+                    }
+                }
+            }
+            if !active {
+                draw_line(buf, w, h, cx - 7, cy - 6, cx + 7, cy + 6, fg);
+            }
+        }
+        QuickTileKind::Bluetooth => {
+            // Classic angular Bluetooth rune.
+            draw_line(buf, w, h, cx, cy - 8, cx, cy + 8, fg);
+            draw_line(buf, w, h, cx, cy - 8, cx + 5, cy - 3, fg);
+            draw_line(buf, w, h, cx + 5, cy - 3, cx - 4, cy + 4, fg);
+            draw_line(buf, w, h, cx - 4, cy - 4, cx + 5, cy + 3, fg);
+            draw_line(buf, w, h, cx + 5, cy + 3, cx, cy + 8, fg);
+        }
+        QuickTileKind::AirplaneMode => {
+            // Crisp airplane silhouette.
+            draw_line(buf, w, h, cx, cy - 8, cx, cy + 8, fg);
+            draw_line(buf, w, h, cx - 1, cy - 6, cx - 1, cy + 6, fg);
+            draw_line(buf, w, h, cx + 1, cy - 6, cx + 1, cy + 6, fg);
+            // Swept wings.
+            draw_line(buf, w, h, cx - 8, cy + 1, cx, cy - 3, fg);
+            draw_line(buf, w, h, cx - 8, cy + 2, cx, cy - 1, fg);
+            draw_line(buf, w, h, cx + 8, cy + 1, cx, cy - 3, fg);
+            draw_line(buf, w, h, cx + 8, cy + 2, cx, cy - 1, fg);
+            // Tail stabilizer.
+            draw_line(buf, w, h, cx - 4, cy + 7, cx + 4, cy + 7, fg);
+            draw_line(buf, w, h, cx - 3, cy + 6, cx + 3, cy + 6, fg);
+        }
+        QuickTileKind::EnergySaver => {
+            // Leaf silhouette for Energy Saver.
+            for dy in -6i32..=6i32 {
+                let half: i32 = (6 - dy.abs()).max(1);
+                for dx in -half..=half {
+                    if dx.abs() == half || dy.abs() == 6 {
+                        blend_pixel(buf, w, h, cx + dx, cy + dy, fg);
+                    }
+                }
+            }
+            draw_line(buf, w, h, cx - 5, cy + 6, cx + 5, cy - 5, fg);
+        }
+        QuickTileKind::NightLight => {
+            // Crescent moon + small star.
+            for dy in -6..=6 {
+                for dx in -6..=6 {
+                    let d_outer = dx * dx + dy * dy;
+                    let d_cut = (dx - 3) * (dx - 3) + (dy + 2) * (dy + 2);
+                    if d_outer <= 36 && d_cut >= 20 {
+                        blend_pixel(buf, w, h, cx + dx, cy + dy, fg);
+                    }
+                }
+            }
+            draw_line(buf, w, h, cx + 5, cy - 6, cx + 5, cy - 2, fg);
+            draw_line(buf, w, h, cx + 3, cy - 4, cx + 7, cy - 4, fg);
+        }
+        QuickTileKind::Accessibility => {
+            // Vitruvian person silhouette.
+            fill_circle(buf, w, h, cx, cy - 6, 2, fg);
+            draw_line(buf, w, h, cx - 7, cy - 2, cx + 7, cy - 2, fg);
+            draw_line(buf, w, h, cx, cy - 2, cx, cy + 3, fg);
+            draw_line(buf, w, h, cx, cy + 3, cx - 4, cy + 8, fg);
+            draw_line(buf, w, h, cx, cy + 3, cx + 4, cy + 8, fg);
+        }
+        QuickTileKind::Cast => {
+            // Monitor frame with broadcast arcs in bottom-left.
+            let screen = PxRect {
+                x: cx - 8,
+                y: cy - 6,
+                w: 16,
+                h: 12,
+            };
+            stroke_rounded_rect(buf, w, h, screen, 2, fg);
+            fill_circle(buf, w, h, cx - 6, cy + 4, 1, fg);
+            draw_line(buf, w, h, cx - 6, cy + 1, cx - 3, cy + 4, fg);
+            draw_line(buf, w, h, cx - 6, cy - 2, cx, cy + 4, fg);
+        }
+        QuickTileKind::MobileHotspot => {
+            // Antenna stem + symmetrical radio arcs.
+            fill_circle(buf, w, h, cx, cy - 1, 2, fg);
+            draw_line(buf, w, h, cx, cy + 1, cx, cy + 8, fg);
+            for off in [4i32, 7i32] {
+                for dy in -(off - 1)..=(off - 1) {
+                    let curve = if dy.abs() == off - 1 { 1 } else { 0 };
+                    blend_pixel(buf, w, h, cx - off + curve, cy - 1 + dy, fg);
+                    blend_pixel(buf, w, h, cx + off - curve, cy - 1 + dy, fg);
+                }
+            }
+        }
+        QuickTileKind::NearbySharing => {
+            // Rounded box + upward-right share arrow.
+            draw_line(buf, w, h, cx - 6, cy - 2, cx - 6, cy + 6, fg);
+            draw_line(buf, w, h, cx - 6, cy + 6, cx + 4, cy + 6, fg);
+            draw_line(buf, w, h, cx + 4, cy + 6, cx + 4, cy + 1, fg);
+            draw_line(buf, w, h, cx - 1, cy + 2, cx + 6, cy - 5, fg);
+            draw_line(buf, w, h, cx + 2, cy - 5, cx + 6, cy - 5, fg);
+            draw_line(buf, w, h, cx + 6, cy - 5, cx + 6, cy - 1, fg);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4954,5 +6189,157 @@ mod tests {
         let dlg_buf = app.render_active_dialog_tree_rgba32();
         assert!(!dlg_buf.is_empty());
         assert_eq!(dlg_buf.len() % 4, 0);
+    }
+
+    #[test]
+    fn rounded_border_and_footer_preserve_outer_corners() {
+        let mut app = Win11QuickSettingsRecomp::new();
+        app.dispatch_wm_size(400, 500);
+        let (qs_opt, _) = app.layouts_for_viewport();
+        let qs = qs_opt.expect("quick settings layout");
+        let buf = app.render_rgba32();
+        let w = app.viewport_w as usize;
+        let pal = Win11FlyoutPalette::for_mode(app.dark_mode, app.night_light);
+
+        // Top-left and bottom-left outer bounding-box corners lie outside the 12px arc,
+        // so they must NOT be painted with the opaque footer or panel fill color.
+        let px_at = |x: i32, y: i32| -> [u8; 4] {
+            let idx = ((y as usize) * w + (x as usize)) * 4;
+            [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]
+        };
+        let bl_corner = px_at(qs.panel.x, qs.panel.y + qs.panel.h - 1);
+        assert_ne!(
+            bl_corner, pal.footer_bg,
+            "bottom-left 12px rounded corner must not be overwritten by square footer"
+        );
+        // Top straight edge and rounded corner arc pixels must carry the crisp 1px border color.
+        let top_mid = px_at(qs.panel.x + qs.panel.w / 2, qs.panel.y);
+        assert_eq!(top_mid, pal.border);
+        let tl_corner_arc = px_at(qs.panel.x + 4, qs.panel.y + 4);
+        assert_eq!(tl_corner_arc, pal.border);
+        let br_corner_arc = px_at(qs.panel.x + qs.panel.w - 5, qs.panel.y + qs.panel.h - 5);
+        assert_eq!(br_corner_arc, pal.border);
+    }
+
+    #[test]
+    fn slider_hover_and_drag_visual_feedback() {
+        let mut app = Win11QuickSettingsRecomp::new();
+        app.dispatch_wm_size(384, 460);
+        let (qs_opt, _) = app.layouts_for_viewport();
+        let qs = qs_opt.expect("quick settings layout");
+
+        let idle = app.render_rgba32();
+
+        // Hover brightness track -> expands WinUI 3 inner accent dot.
+        let bx = qs.brightness_track.x + qs.brightness_track.w / 2;
+        let by = qs.brightness_track.y + qs.brightness_track.h / 2;
+        app.handle_mouse_move(bx, by);
+        assert_eq!(app.hovered, Some(HitTarget::BrightnessTrack));
+        let hovered = app.render_rgba32();
+        assert_ne!(idle, hovered);
+
+        // Click & drag volume slider -> contracts inner accent dot and moves thumb.
+        let vx = qs.volume_track.x + qs.volume_track.w / 4;
+        let vy = qs.volume_track.y + qs.volume_track.h / 2;
+        assert_eq!(app.handle_click(vx, vy), Some(HitTarget::VolumeTrack));
+        assert_eq!(app.dragging_slider, Some(HitTarget::VolumeTrack));
+        let dragged = app.render_rgba32();
+        assert_ne!(hovered, dragged);
+        assert!(dragged.chunks_exact(4).all(|px| px[3] == 0xFF));
+        app.handle_mouse_up();
+    }
+
+    #[test]
+    fn subpage_rendering_wifi_bluetooth_audio_and_toggle_switch() {
+        let mut app = Win11QuickSettingsRecomp::new();
+        app.dispatch_wm_size(384, 460);
+
+        let main_buf = app.render_rgba32();
+
+        app.subpage = QuickSettingsSubPage::Wifi;
+        let wifi_on = app.render_rgba32();
+        assert_ne!(main_buf, wifi_on);
+        assert!(wifi_on.chunks_exact(4).all(|px| px[3] == 0xFF));
+
+        app.toggle_tile(QuickTileKind::Wifi);
+        let wifi_off = app.render_rgba32();
+        assert_ne!(wifi_on, wifi_off);
+
+        app.subpage = QuickSettingsSubPage::Bluetooth;
+        let bt_buf = app.render_rgba32();
+        assert_ne!(wifi_off, bt_buf);
+
+        app.subpage = QuickSettingsSubPage::AudioOutput;
+        let audio_buf = app.render_rgba32();
+        assert_ne!(bt_buf, audio_buf);
+        assert!(audio_buf.chunks_exact(4).all(|px| px[3] == 0xFF));
+    }
+
+    #[test]
+    fn context_menu_overlay_renders_over_flyout() {
+        let mut app = Win11QuickSettingsRecomp::new();
+        app.dispatch_wm_size(384, 460);
+        let (qs_opt, _) = app.layouts_for_viewport();
+        let qs = qs_opt.expect("quick settings layout");
+
+        let before = app.render_rgba32();
+        let (_, wifi_r, _) = qs.tiles[0];
+        let kind = app.handle_right_click(wifi_r.x + 12, wifi_r.y + 12);
+        assert_eq!(kind, Some(ContextMenuKind::Tile(QuickTileKind::Wifi)));
+
+        let with_menu = app.render_rgba32();
+        assert_ne!(before, with_menu);
+        assert!(with_menu.chunks_exact(4).all(|px| px[3] == 0xFF));
+    }
+
+    #[test]
+    fn tile_glyphs_edit_mode_and_battery_visual_states() {
+        let mut app = Win11QuickSettingsRecomp::new();
+        app.dispatch_wm_size(384, 460);
+
+        let base = app.render_rgba32();
+
+        app.dispatch_wm_command(IDC_QS_BTN_EDIT_TILES);
+        assert!(app.editing_tiles);
+        let edit_mode = app.render_rgba32();
+        assert_ne!(base, edit_mode);
+
+        app.dispatch_wm_command(IDC_QS_BTN_EDIT_TILES);
+        app.battery_charging = true;
+        let charging = app.render_rgba32();
+        assert_ne!(base, charging);
+
+        app.toggle_tile(QuickTileKind::AirplaneMode);
+        let airplane = app.render_rgba32();
+        assert_ne!(charging, airplane);
+        assert!(airplane.chunks_exact(4).all(|px| px[3] == 0xFF));
+    }
+
+    #[test]
+    fn calendar_hover_selection_and_focus_bar_rendering() {
+        let mut app = Win11QuickSettingsRecomp::new();
+        app.surface = ShellFlyoutSurface::NotificationCenter;
+        app.dispatch_wm_size(400, 560);
+        let (_, nc_opt) = app.layouts_for_viewport();
+        let nc = nc_opt.expect("notification center layout");
+
+        let base = app.render_rgba32();
+
+        // Hover and select a non-today calendar cell.
+        let (target_date, cell_r) = nc.cal_cells[10];
+        app.handle_mouse_move(cell_r.x + cell_r.w / 2, cell_r.y + cell_r.h / 2);
+        assert_eq!(app.hovered, Some(HitTarget::CalDayCell(target_date)));
+        let hovered = app.render_rgba32();
+        assert_ne!(base, hovered);
+
+        app.handle_click(cell_r.x + cell_r.w / 2, cell_r.y + cell_r.h / 2);
+        let selected = app.render_rgba32();
+        assert_ne!(hovered, selected);
+
+        // Start Focus session -> DND activates and Focus button changes to End.
+        app.dispatch_wm_command(IDC_FOCUS_START_BTN);
+        let focus_active = app.render_rgba32();
+        assert_ne!(selected, focus_active);
+        assert!(focus_active.chunks_exact(4).all(|px| px[3] == 0xFF));
     }
 }

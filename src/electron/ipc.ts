@@ -44,6 +44,7 @@ export interface IpcRenderer {
 export interface ContextBridge {
 	exposeInMainWorld(apiKey: string, api: unknown): void;
 	getExposed(apiKey: string): unknown;
+	clearExposed?(apiKey?: string): void;
 }
 
 export interface IpcBus {
@@ -64,7 +65,11 @@ export function createIpcBus(): IpcBus {
 		if (!listeners || listeners.size === 0) return;
 		const event: IpcRendererEvent = { sender: renderer };
 		for (const listener of [...listeners]) {
-			listener(event, ...args);
+			try {
+				listener(event, ...args);
+			} catch (err) {
+				console.error(`[electron/ipc] renderer listener error on '${channel}':`, err);
+			}
 		}
 	};
 
@@ -153,7 +158,11 @@ export function createIpcBus(): IpcBus {
 			},
 		};
 		for (const listener of [...set]) {
-			listener(event, ...args);
+			try {
+				listener(event, ...args);
+			} catch (err) {
+				console.error(`[electron/ipc] main listener error on '${channel}':`, err);
+			}
 		}
 	};
 
@@ -199,6 +208,24 @@ export function createIpcBus(): IpcBus {
 	};
 }
 
+function freezeExposedValue<T>(value: T): T {
+	if (value === null || typeof value !== 'object') {
+		return value;
+	}
+	try {
+		if (Array.isArray(value)) {
+			return Object.freeze([...value]) as unknown as T;
+		}
+		const proto = Object.getPrototypeOf(value);
+		if (proto === Object.prototype || proto === null) {
+			return Object.freeze({ ...(value as Record<string, unknown>) }) as unknown as T;
+		}
+		return Object.freeze(value);
+	} catch {
+		return value;
+	}
+}
+
 const exposedApis = new Map<string, unknown>();
 
 export const contextBridge: ContextBridge = {
@@ -206,15 +233,18 @@ export const contextBridge: ContextBridge = {
 		if (!apiKey || typeof apiKey !== 'string') {
 			throw new TypeError('contextBridge.exposeInMainWorld requires a non-empty string key');
 		}
-		exposedApis.set(apiKey, api);
-		try {
-			(globalThis as Record<string, unknown>)[apiKey] = api;
-		} catch {
-			// Ignore if globalThis is frozen or non-extensible in a restricted host.
-		}
+		const frozen = freezeExposedValue(api);
+		exposedApis.set(apiKey, frozen);
 	},
 	getExposed(apiKey: string): unknown {
 		return exposedApis.get(apiKey);
+	},
+	clearExposed(apiKey?: string): void {
+		if (apiKey === undefined) {
+			exposedApis.clear();
+		} else {
+			exposedApis.delete(apiKey);
+		}
 	},
 };
 

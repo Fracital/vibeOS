@@ -11,6 +11,7 @@ pub const IDD_SCIENTIFIC: u16 = 101;
 pub const IDD_STANDARD: u16 = 102;
 pub const IDD_SB: u16 = 103;
 pub const IDD_TIMEOUT: u16 = 104;
+pub const IDD_PROGRAMMER: u16 = 110;
 
 // Accelerator table (resource.h)
 // PORT-REF: calc.exe:resource.h:IDA_ACCELTABLE
@@ -22,6 +23,7 @@ pub const IDM_CALCMENU: u16 = 106;
 pub const IDM_DECCALCMENU: u16 = 107;
 pub const IDM_HEXCALCMENU: u16 = 108;
 pub const IDM_HELPPOPUP: u16 = 109;
+pub const IDM_PROGCALCMENU: u16 = 111;
 
 // Menu command IDs (resource.h, consecutive block 300..=317)
 // PORT-REF: calc.exe:resource.h:IDM_COPY
@@ -44,7 +46,8 @@ pub const IDM_DEG: u16 = 314;
 pub const IDM_RAD: u16 = 315;
 pub const IDM_GRAD: u16 = 316;
 pub const IDM_HELPTOPICS: u16 = 317;
-pub const IDM_LASTMENU: u16 = IDM_HELPTOPICS;
+pub const IDM_PROGRAMMER: u16 = 318;
+pub const IDM_LASTMENU: u16 = IDM_PROGRAMMER;
 
 // Radix / Angle / Word-width radio button aliases (resource.h)
 // PORT-REF: calc.exe:resource.h:IDC_HEX
@@ -516,6 +519,78 @@ pub const MENU_SCIENTIFIC_HEX: MenuResource = MenuResource {
     ],
 };
 
+const VIEW_PROG_ITEMS: &[MenuItem] = &[
+    MenuItem::Command {
+        id: IDM_SSC,
+        text: "S&tandard",
+    },
+    MenuItem::Command {
+        id: IDM_SC,
+        text: "&Scientific",
+    },
+    MenuItem::Command {
+        id: IDM_PROGRAMMER,
+        text: "&Programmer",
+    },
+    MenuItem::Separator,
+    MenuItem::Command {
+        id: IDM_HEX,
+        text: "&Hex\tF5",
+    },
+    MenuItem::Command {
+        id: IDM_DEC,
+        text: "&Decimal\tF6",
+    },
+    MenuItem::Command {
+        id: IDM_OCT,
+        text: "&Octal\tF7",
+    },
+    MenuItem::Command {
+        id: IDM_BIN,
+        text: "&Binary\tF8",
+    },
+    MenuItem::Separator,
+    MenuItem::Command {
+        id: IDM_QWORD,
+        text: "&Qword\tF12",
+    },
+    MenuItem::Command {
+        id: IDM_DWORD,
+        text: "Dwo&rd\tF2",
+    },
+    MenuItem::Command {
+        id: IDM_WORD,
+        text: "&Word\tF3",
+    },
+    MenuItem::Command {
+        id: IDM_BYTE,
+        text: "B&yte\tF4",
+    },
+    MenuItem::Separator,
+    MenuItem::Command {
+        id: IDM_USE_SEPARATOR,
+        text: "D&igit grouping",
+    },
+];
+
+pub const MENU_PROGRAMMER: MenuResource = MenuResource {
+    id: IDM_PROGCALCMENU,
+    popups: &[
+        MenuPopup {
+            title: "&Edit",
+            items: EDIT_MENU_ITEMS,
+        },
+        MenuPopup {
+            title: "&View",
+            items: VIEW_PROG_ITEMS,
+        },
+        MenuPopup {
+            title: "&Help",
+            items: HELP_MENU_ITEMS,
+        },
+    ],
+};
+
 /// Control kind in `IDD_STANDARD` and `IDD_SCIENTIFIC`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlKind {
@@ -686,6 +761,76 @@ pub const DIALOG_SCIENTIFIC: DialogTemplate = DialogTemplate {
     class_name: "SciCalc",
     menu_id: IDM_DECCALCMENU,
     controls: SCIENTIFIC_CONTROLS,
+};
+
+pub const PROGRAMMER_CONTROLS: &[ControlTemplate] = &[
+    ControlTemplate { id: IDC_DISPLAY, kind: ControlKind::Edit, text: "", x: 5, y: 2, w: 306, h: 15 },
+    ControlTemplate { id: IDC_STATIC, kind: ControlKind::GroupBox, text: "", x: 5, y: 52, w: 141, h: 20 },
+    ControlTemplate { id: IDC_HEX, kind: ControlKind::RadioButton, text: "Hex", x: 8, y: 58, w: 30, h: 10 },
+    ControlTemplate { id: IDC_DEC, kind: ControlKind::RadioButton, text: "Dec", x: 41, y: 58, w: 30, h: 10 },
+    ControlTemplate { id: IDC_OCT, kind: ControlKind::RadioButton, text: "Oct", x: 74, y: 58, w: 30, h: 10 },
+    ControlTemplate { id: IDC_BIN, kind: ControlKind::RadioButton, text: "Bin", x: 107, y: 58, w: 30, h: 10 },
+    ControlTemplate { id: IDC_STATIC, kind: ControlKind::GroupBox, text: "", x: 148, y: 52, w: 163, h: 20 },
+    ControlTemplate { id: IDC_QWORD, kind: ControlKind::RadioButton, text: "Qword", x: 151, y: 58, w: 38, h: 10 },
+    ControlTemplate { id: IDC_DWORD, kind: ControlKind::RadioButton, text: "Dword", x: 191, y: 58, w: 38, h: 10 },
+    ControlTemplate { id: IDC_WORD, kind: ControlKind::RadioButton, text: "Word", x: 231, y: 58, w: 38, h: 10 },
+    ControlTemplate { id: IDC_BYTE, kind: ControlKind::RadioButton, text: "Byte", x: 271, y: 58, w: 38, h: 10 },
+    ControlTemplate { id: IDC_PARTEXT, kind: ControlKind::CText, text: "", x: 5, y: 77, w: 24, h: 16 },
+    ControlTemplate { id: IDC_MEMTEXT, kind: ControlKind::CText, text: "", x: 33, y: 77, w: 24, h: 16 },
+    ControlTemplate { id: IDC_BACK, kind: ControlKind::Button, text: "Backspace", x: 177, y: 76, w: 43, h: 18 },
+    ControlTemplate { id: IDC_CENTR, kind: ControlKind::Button, text: "CE", x: 222, y: 76, w: 43, h: 18 },
+    ControlTemplate { id: IDC_CLEAR, kind: ControlKind::Button, text: "C", x: 267, y: 76, w: 43, h: 18 },
+    // Row 0 (y: 98)
+    ControlTemplate { id: IDC_OPENP, kind: ControlKind::Button, text: "(", x: 5, y: 98, w: 41, h: 18 },
+    ControlTemplate { id: IDC_CLOSEP, kind: ControlKind::Button, text: ")", x: 49, y: 98, w: 41, h: 18 },
+    ControlTemplate { id: IDC_MCLEAR, kind: ControlKind::Button, text: "MC", x: 93, y: 98, w: 41, h: 18 },
+    ControlTemplate { id: IDC_7, kind: ControlKind::Button, text: "7", x: 137, y: 98, w: 41, h: 18 },
+    ControlTemplate { id: IDC_8, kind: ControlKind::Button, text: "8", x: 181, y: 98, w: 41, h: 18 },
+    ControlTemplate { id: IDC_9, kind: ControlKind::Button, text: "9", x: 225, y: 98, w: 41, h: 18 },
+    ControlTemplate { id: IDC_DIV, kind: ControlKind::Button, text: "/", x: 269, y: 98, w: 41, h: 18 },
+    // Row 1 (y: 118)
+    ControlTemplate { id: IDC_AND, kind: ControlKind::Button, text: "And", x: 5, y: 118, w: 41, h: 18 },
+    ControlTemplate { id: IDC_OR, kind: ControlKind::Button, text: "Or", x: 49, y: 118, w: 41, h: 18 },
+    ControlTemplate { id: IDC_RECALL, kind: ControlKind::Button, text: "MR", x: 93, y: 118, w: 41, h: 18 },
+    ControlTemplate { id: IDC_4, kind: ControlKind::Button, text: "4", x: 137, y: 118, w: 41, h: 18 },
+    ControlTemplate { id: IDC_5, kind: ControlKind::Button, text: "5", x: 181, y: 118, w: 41, h: 18 },
+    ControlTemplate { id: IDC_6, kind: ControlKind::Button, text: "6", x: 225, y: 118, w: 41, h: 18 },
+    ControlTemplate { id: IDC_MUL, kind: ControlKind::Button, text: "*", x: 269, y: 118, w: 41, h: 18 },
+    // Row 2 (y: 138)
+    ControlTemplate { id: IDC_XOR, kind: ControlKind::Button, text: "Xor", x: 5, y: 138, w: 41, h: 18 },
+    ControlTemplate { id: IDC_COM, kind: ControlKind::Button, text: "Not", x: 49, y: 138, w: 41, h: 18 },
+    ControlTemplate { id: IDC_STORE, kind: ControlKind::Button, text: "MS", x: 93, y: 138, w: 41, h: 18 },
+    ControlTemplate { id: IDC_1, kind: ControlKind::Button, text: "1", x: 137, y: 138, w: 41, h: 18 },
+    ControlTemplate { id: IDC_2, kind: ControlKind::Button, text: "2", x: 181, y: 138, w: 41, h: 18 },
+    ControlTemplate { id: IDC_3, kind: ControlKind::Button, text: "3", x: 225, y: 138, w: 41, h: 18 },
+    ControlTemplate { id: IDC_SUB, kind: ControlKind::Button, text: "-", x: 269, y: 138, w: 41, h: 18 },
+    // Row 3 (y: 158)
+    ControlTemplate { id: IDC_LSHF, kind: ControlKind::Button, text: "Lsh", x: 5, y: 158, w: 41, h: 18 },
+    ControlTemplate { id: IDC_MOD, kind: ControlKind::Button, text: "Mod", x: 49, y: 158, w: 41, h: 18 },
+    ControlTemplate { id: IDC_MPLUS, kind: ControlKind::Button, text: "M+", x: 93, y: 158, w: 41, h: 18 },
+    ControlTemplate { id: IDC_0, kind: ControlKind::Button, text: "0", x: 137, y: 158, w: 41, h: 18 },
+    ControlTemplate { id: IDC_SIGN, kind: ControlKind::Button, text: "+/-", x: 181, y: 158, w: 41, h: 18 },
+    ControlTemplate { id: IDC_EQU, kind: ControlKind::Button, text: "=", x: 225, y: 158, w: 41, h: 18 },
+    ControlTemplate { id: IDC_ADD, kind: ControlKind::Button, text: "+", x: 269, y: 158, w: 41, h: 18 },
+    // Row 4 (y: 178)
+    ControlTemplate { id: IDC_A, kind: ControlKind::Button, text: "A", x: 5, y: 178, w: 41, h: 18 },
+    ControlTemplate { id: IDC_B, kind: ControlKind::Button, text: "B", x: 49, y: 178, w: 41, h: 18 },
+    ControlTemplate { id: IDC_C, kind: ControlKind::Button, text: "C", x: 93, y: 178, w: 41, h: 18 },
+    ControlTemplate { id: IDC_D, kind: ControlKind::Button, text: "D", x: 137, y: 178, w: 41, h: 18 },
+    ControlTemplate { id: IDC_E, kind: ControlKind::Button, text: "E", x: 181, y: 178, w: 41, h: 18 },
+    ControlTemplate { id: IDC_F, kind: ControlKind::Button, text: "F", x: 225, y: 178, w: 41, h: 18 },
+    ControlTemplate { id: IDC_INV, kind: ControlKind::CheckBox, text: "Inv", x: 271, y: 182, w: 38, h: 10 },
+    ControlTemplate { id: IDC_SIZERCONTROL, kind: ControlKind::LText, text: "", x: 0, y: 199, w: 1, h: 1 },
+];
+
+pub const DIALOG_PROGRAMMER: DialogTemplate = DialogTemplate {
+    id: IDD_PROGRAMMER,
+    width: 316,
+    height: 201,
+    caption: "Calculator",
+    class_name: "SciCalc",
+    menu_id: IDM_PROGCALCMENU,
+    controls: PROGRAMMER_CONTROLS,
 };
 
 // Key colors from scikeys.c (RGB packed as 0x00BBGGRR Win32 COLORREF)

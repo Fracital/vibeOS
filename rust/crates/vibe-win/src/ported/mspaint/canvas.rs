@@ -548,11 +548,22 @@ impl PaintCanvas {
             }
         }
         if border {
-            let sw = stroke_width.max(1);
-            self.draw_line_bresenham(left, top, right, top, border_color, sw);
-            self.draw_line_bresenham(right, top, right, bottom, border_color, sw);
-            self.draw_line_bresenham(right, bottom, left, bottom, border_color, sw);
-            self.draw_line_bresenham(left, bottom, left, top, border_color, sw);
+            let sw = stroke_width.max(1) as i32;
+            if sw == 1 {
+                self.draw_line_bresenham(left, top, right, top, border_color, 1);
+                self.draw_line_bresenham(right, top, right, bottom, border_color, 1);
+                self.draw_line_bresenham(right, bottom, left, bottom, border_color, 1);
+                self.draw_line_bresenham(left, bottom, left, top, border_color, 1);
+            } else {
+                for y in top..=bottom {
+                    let on_top_or_bot = y < top + sw || y > bottom - sw;
+                    for x in left..=right {
+                        if on_top_or_bot || x < left + sw || x > right - sw {
+                            self.set_pixel(x, y, border_color);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1003,5 +1014,510 @@ impl PaintCanvas {
         self.height = nh;
         self.pixels = out;
         self.dirty = true;
+    }
+
+    /// Copy a rectangular region `(left..=right, top..=bottom)` clamped to canvas bounds.
+    /// Returns `(width, height, pixels)` or `None` if empty.
+    pub fn copy_region(
+        &self,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    ) -> Option<(usize, usize, Vec<Rgba>)> {
+        let l = left.min(right).max(0) as usize;
+        let t = top.min(bottom).max(0) as usize;
+        let r = left.max(right).min(self.width as i32 - 1);
+        let b = top.max(bottom).min(self.height as i32 - 1);
+        if r < l as i32 || b < t as i32 {
+            return None;
+        }
+        let ru = r as usize;
+        let bu = b as usize;
+        let cw = ru - l + 1;
+        let ch = bu - t + 1;
+        let mut buf = Vec::with_capacity(cw * ch);
+        for y in t..=bu {
+            for x in l..=ru {
+                buf.push(self.pixels[y * self.width + x]);
+            }
+        }
+        Some((cw, ch, buf))
+    }
+
+    /// Blit a pixel buffer onto the canvas at `(dst_x, dst_y)`.
+    /// When `opaque` is false, pixels equal to `transparent_color` are skipped.
+    pub fn blit_region(
+        &mut self,
+        dst_x: i32,
+        dst_y: i32,
+        src_w: usize,
+        src_h: usize,
+        src_pixels: &[Rgba],
+        opaque: bool,
+        transparent_color: Rgba,
+    ) {
+        if src_w == 0 || src_h == 0 || src_pixels.len() < src_w * src_h {
+            return;
+        }
+        for sy in 0..src_h {
+            let dy = dst_y + sy as i32;
+            if dy < 0 || dy >= self.height as i32 {
+                continue;
+            }
+            for sx in 0..src_w {
+                let dx = dst_x + sx as i32;
+                if dx < 0 || dx >= self.width as i32 {
+                    continue;
+                }
+                let px = src_pixels[sy * src_w + sx];
+                if opaque || px != transparent_color {
+                    self.set_pixel(dx, dy, px);
+                }
+            }
+        }
+    }
+
+    /// Draw a 1px alternating dashed rectangle (used for selection / text box marquee).
+    pub fn draw_dashed_rect(
+        &mut self,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+        color_a: Rgba,
+        color_b: Rgba,
+        dash_len: i32,
+    ) {
+        let left = x0.min(x1);
+        let right = x0.max(x1);
+        let top = y0.min(y1);
+        let bottom = y0.max(y1);
+        let step = dash_len.max(1);
+        for x in left..=right {
+            let c = if ((x - left) / step) % 2 == 0 { color_a } else { color_b };
+            self.set_pixel(x, top, c);
+            self.set_pixel(x, bottom, c);
+        }
+        for y in top..=bottom {
+            let c = if ((y - top) / step) % 2 == 0 { color_a } else { color_b };
+            self.set_pixel(left, y, c);
+            self.set_pixel(right, y, c);
+        }
+    }
+
+    /// Draw text at `(x, y)` (top-left of first glyph cell) using the built-in
+    /// crisp 5x7 bitmap font. Returns `(width, height)` in pixels.
+    pub fn draw_text(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        style: TextStyle,
+    ) -> (i32, i32) {
+        self.draw_text_clipped(x, y, text, style, None)
+    }
+
+    /// Draw text aligned horizontally and vertically inside `(left, top, right, bottom)`
+    /// with exact baseline metrics, clipped to the container rectangle.
+    /// Returns the computed `TextPlacement` (origin + baseline).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_in_rect(
+        &mut self,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        text: &str,
+        style: TextStyle,
+        h_align: TextAlignH,
+        v_align: TextAlignV,
+        padding_x: i32,
+    ) -> TextPlacement {
+        let placement = align_text_in_rect(
+            left,
+            top,
+            right,
+            bottom,
+            text,
+            style.scale,
+            h_align,
+            v_align,
+            padding_x,
+        );
+        self.draw_text_clipped(
+            placement.x,
+            placement.y,
+            text,
+            style,
+            Some((left, top, right, bottom)),
+        );
+        placement
+    }
+
+    /// Internal text rasterizer with optional clip rectangle `(left, top, right, bottom)`.
+    pub fn draw_text_clipped(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        style: TextStyle,
+        clip: Option<(i32, i32, i32, i32)>,
+    ) -> (i32, i32) {
+        let scale = style.scale.max(1) as i32;
+        let metrics = TextMetrics::for_scale(style.scale);
+        let (measured_w, measured_h) = measure_text(text, style.scale);
+
+        if style.opaque_bg {
+            let bg_left = x;
+            let bg_top = y;
+            let bg_right = x + measured_w.saturating_sub(1);
+            let bg_bottom = y + measured_h.saturating_sub(1);
+            for py in bg_top..=bg_bottom {
+                for px in bg_left..=bg_right {
+                    if let Some((cl, ct, cr, cb)) = clip {
+                        if px < cl || px > cr || py < ct || py > cb {
+                            continue;
+                        }
+                    }
+                    self.set_pixel(px, py, style.bg_color);
+                }
+            }
+        }
+
+        let mut cursor_x = x;
+        let mut cursor_y = y;
+
+        for ch in text.chars() {
+            if ch == '\n' {
+                cursor_x = x;
+                cursor_y += metrics.line_height;
+                continue;
+            }
+            if ch == '\r' {
+                continue;
+            }
+            let glyph = glyph_5x7(ch);
+            for (row_idx, &row_bits) in glyph.iter().enumerate() {
+                let shear = if style.italic {
+                    ((FONT_GLYPH_H as i32 - 1 - row_idx as i32) / 3) * scale
+                } else {
+                    0
+                };
+                for col in 0..FONT_GLYPH_W {
+                    if (row_bits >> (FONT_GLYPH_W - 1 - col)) & 1 != 0 {
+                        let gx = cursor_x + col as i32 * scale + shear;
+                        let gy = cursor_y + row_idx as i32 * scale;
+                        for sy in 0..scale {
+                            for sx in 0..scale {
+                                let px = gx + sx;
+                                let py = gy + sy;
+                                if let Some((cl, ct, cr, cb)) = clip {
+                                    if px < cl || px > cr || py < ct || py > cb {
+                                        continue;
+                                    }
+                                }
+                                self.set_pixel(px, py, style.fg_color);
+                                if style.bold {
+                                    let bpx = px + scale;
+                                    let in_clip = match clip {
+                                        Some((cl, ct, cr, cb)) => {
+                                            bpx >= cl && bpx <= cr && py >= ct && py <= cb
+                                        }
+                                        None => true,
+                                    };
+                                    if in_clip {
+                                        self.set_pixel(bpx, py, style.fg_color);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if style.underline {
+                let uy = cursor_y + metrics.ascent;
+                for ux in cursor_x..(cursor_x + metrics.advance_x) {
+                    for sy in 0..scale {
+                        let py = uy + sy;
+                        if let Some((cl, ct, cr, cb)) = clip {
+                            if ux < cl || ux > cr || py < ct || py > cb {
+                                continue;
+                            }
+                        }
+                        self.set_pixel(ux, py, style.fg_color);
+                    }
+                }
+            }
+            cursor_x += metrics.advance_x;
+        }
+        (measured_w, measured_h)
+    }
+}
+
+/// Base bitmap glyph width in pixels (5x7 pixel font).
+pub const FONT_GLYPH_W: usize = 5;
+/// Base bitmap glyph height in pixels (5x7 pixel font).
+pub const FONT_GLYPH_H: usize = 7;
+/// Base horizontal advance per character (5px glyph + 1px gap).
+pub const FONT_ADVANCE_X: i32 = 6;
+/// Base baseline offset from top of glyph cell (ascent = 6, descent = 1).
+pub const FONT_ASCENT: i32 = 6;
+/// Base line height including vertical leading.
+pub const FONT_LINE_HEIGHT: i32 = 9;
+
+/// Horizontal text alignment inside a container rectangle.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TextAlignH {
+    Left,
+    Center,
+    Right,
+}
+
+/// Vertical text alignment inside a container rectangle.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TextAlignV {
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// Exact integer font metrics for a given integer scale factor.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TextMetrics {
+    pub scale: u32,
+    pub glyph_w: i32,
+    pub glyph_h: i32,
+    pub advance_x: i32,
+    pub ascent: i32,
+    pub descent: i32,
+    pub line_height: i32,
+}
+
+impl TextMetrics {
+    pub const fn for_scale(scale: u32) -> Self {
+        let s = if scale == 0 { 1 } else { scale } as i32;
+        Self {
+            scale: s as u32,
+            glyph_w: FONT_GLYPH_W as i32 * s,
+            glyph_h: FONT_GLYPH_H as i32 * s,
+            advance_x: FONT_ADVANCE_X * s,
+            ascent: FONT_ASCENT * s,
+            descent: (FONT_GLYPH_H as i32 - FONT_ASCENT) * s,
+            line_height: FONT_LINE_HEIGHT * s,
+        }
+    }
+}
+
+/// Rendering style for bitmap text rasterization.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TextStyle {
+    pub fg_color: Rgba,
+    pub bg_color: Rgba,
+    pub scale: u32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub opaque_bg: bool,
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        Self {
+            fg_color: Rgba::BLACK,
+            bg_color: Rgba::WHITE,
+            scale: 1,
+            bold: false,
+            italic: false,
+            underline: false,
+            opaque_bg: false,
+        }
+    }
+}
+
+/// Computed text origin, dimensions, and exact baseline coordinate.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TextPlacement {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub baseline_y: i32,
+}
+
+/// Measure pixel `(width, height)` of single-line or multi-line text at integer scale.
+pub fn measure_text(text: &str, scale: u32) -> (i32, i32) {
+    let m = TextMetrics::for_scale(scale);
+    if text.is_empty() {
+        return (0, m.glyph_h);
+    }
+    let mut max_cols: i32 = 0;
+    let mut cur_cols: i32 = 0;
+    let mut lines: i32 = 1;
+    for ch in text.chars() {
+        if ch == '\n' {
+            if cur_cols > max_cols {
+                max_cols = cur_cols;
+            }
+            cur_cols = 0;
+            lines += 1;
+        } else if ch != '\r' {
+            cur_cols += 1;
+        }
+    }
+    if cur_cols > max_cols {
+        max_cols = cur_cols;
+    }
+    let width = if max_cols == 0 {
+        0
+    } else {
+        (max_cols - 1) * m.advance_x + m.glyph_w
+    };
+    let height = if lines <= 1 {
+        m.glyph_h
+    } else {
+        (lines - 1) * m.line_height + m.glyph_h
+    };
+    (width, height)
+}
+
+/// Compute exact horizontally and vertically aligned origin and baseline for `text`
+/// inside rectangle `(left, top, right, bottom)` (inclusive coordinates).
+#[allow(clippy::too_many_arguments)]
+pub fn align_text_in_rect(
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    text: &str,
+    scale: u32,
+    h_align: TextAlignH,
+    v_align: TextAlignV,
+    padding_x: i32,
+) -> TextPlacement {
+    let m = TextMetrics::for_scale(scale);
+    let (tw, th) = measure_text(text, scale);
+    let rect_w = (right - left + 1).max(0);
+    let rect_h = (bottom - top + 1).max(0);
+
+    let x = match h_align {
+        TextAlignH::Left => left + padding_x,
+        TextAlignH::Center => left + (rect_w - tw) / 2,
+        TextAlignH::Right => right - padding_x - tw + 1,
+    };
+    let y = match v_align {
+        TextAlignV::Top => top,
+        TextAlignV::Middle => top + (rect_h - th) / 2,
+        TextAlignV::Bottom => bottom - th + 1,
+    };
+    TextPlacement {
+        x,
+        y,
+        width: tw,
+        height: th,
+        baseline_y: y + m.ascent,
+    }
+}
+
+/// Built-in crisp 5x7 monochrome bitmap glyphs for ASCII `0x20..=0x7E`.
+/// Each `[u8; 7]` stores 7 rows, MSB-aligned in the lower 5 bits (`0b10000` = leftmost pixel).
+pub fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch {
+        ' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+        '"' => [0x0A, 0x0A, 0x0A, 0x00, 0x00, 0x00, 0x00],
+        '#' => [0x0A, 0x0A, 0x1F, 0x0A, 0x1F, 0x0A, 0x0A],
+        '$' => [0x04, 0x0F, 0x14, 0x0E, 0x05, 0x1E, 0x04],
+        '%' => [0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03],
+        '&' => [0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D],
+        '\'' => [0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
+        '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
+        ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
+        '*' => [0x00, 0x04, 0x15, 0x0E, 0x15, 0x04, 0x00],
+        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        ',' => [0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        '/' => [0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x00],
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+        '3' => [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
+        ';' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x04, 0x08],
+        '<' => [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
+        '=' => [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
+        '>' => [0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08],
+        '?' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
+        '@' => [0x0E, 0x11, 0x01, 0x0D, 0x15, 0x15, 0x0E],
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'J' => [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        'Y' => [0x11, 0x11, 0x11, 0x0A, 0x04, 0x04, 0x04],
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        '[' => [0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E],
+        '\\' => [0x00, 0x10, 0x08, 0x04, 0x02, 0x01, 0x00],
+        ']' => [0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E],
+        '^' => [0x04, 0x0A, 0x11, 0x00, 0x00, 0x00, 0x00],
+        '_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
+        '`' => [0x08, 0x04, 0x02, 0x00, 0x00, 0x00, 0x00],
+        'a' => [0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F],
+        'b' => [0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x1E],
+        'c' => [0x00, 0x00, 0x0E, 0x10, 0x10, 0x11, 0x0E],
+        'd' => [0x01, 0x01, 0x0D, 0x13, 0x11, 0x11, 0x0F],
+        'e' => [0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E],
+        'f' => [0x06, 0x09, 0x08, 0x1C, 0x08, 0x08, 0x08],
+        'g' => [0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x0E],
+        'h' => [0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x11],
+        'i' => [0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E],
+        'j' => [0x02, 0x00, 0x06, 0x02, 0x02, 0x12, 0x0C],
+        'k' => [0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12],
+        'l' => [0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'm' => [0x00, 0x00, 0x1A, 0x15, 0x15, 0x11, 0x11],
+        'n' => [0x00, 0x00, 0x16, 0x19, 0x11, 0x11, 0x11],
+        'o' => [0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E],
+        'p' => [0x00, 0x00, 0x1E, 0x11, 0x1E, 0x10, 0x10],
+        'q' => [0x00, 0x00, 0x0D, 0x13, 0x0F, 0x01, 0x01],
+        'r' => [0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10],
+        's' => [0x00, 0x00, 0x0E, 0x10, 0x0E, 0x01, 0x1E],
+        't' => [0x08, 0x08, 0x1C, 0x08, 0x08, 0x09, 0x06],
+        'u' => [0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0D],
+        'v' => [0x00, 0x00, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'w' => [0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0A],
+        'x' => [0x00, 0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11],
+        'y' => [0x00, 0x00, 0x11, 0x11, 0x0F, 0x01, 0x0E],
+        'z' => [0x00, 0x00, 0x1F, 0x02, 0x04, 0x08, 0x1F],
+        '{' => [0x02, 0x04, 0x04, 0x08, 0x04, 0x04, 0x02],
+        '|' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        '}' => [0x08, 0x04, 0x04, 0x02, 0x04, 0x04, 0x08],
+        '~' => [0x00, 0x00, 0x08, 0x15, 0x02, 0x00, 0x00],
+        _ => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
     }
 }

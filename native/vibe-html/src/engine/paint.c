@@ -734,6 +734,36 @@ static void paint_box_shadow(Painter *p, const Box *b, DlRect rect, DlRadii radi
         paint_one_box_shadow(p, b, box_shadow_at(s, i), rect, radii, inset);
 }
 
+/* Crisp 0-blur rectangular inset bevels (classic Windows 3D raised/sunken
+ * borders and 1px taskbar highlights): emit up to 4 non-overlapping DL_RECT
+ * strips covering `box \ hole` so 1px bevels avoid SDF AA bleed and translucent
+ * corners never double-blend. */
+static void paint_inset_bevel_strips(Painter *p, DlRect box, float dx, float dy, float spread, CssColor c)
+{
+    if (box.w <= 0.0f || box.h <= 0.0f) return;
+    const float hw = box.w - 2.0f * spread;
+    const float hh = box.h - 2.0f * spread;
+    if (hw <= 0.0f || hh <= 0.0f) {
+        emit_rect(p, box, c);
+        return;
+    }
+    const float hx0 = box.x + dx + spread;
+    const float hy0 = box.y + dy + spread;
+    const float hx1 = hx0 + hw;
+    const float hy1 = hy0 + hh;
+    const float bx0 = box.x, by0 = box.y, bx1 = box.x + box.w, by1 = box.y + box.h;
+    const float cx0 = fmaxf(hx0, bx0), cy0 = fmaxf(hy0, by0);
+    const float cx1 = fminf(hx1, bx1), cy1 = fminf(hy1, by1);
+    if (cx1 <= cx0 || cy1 <= cy0) {
+        emit_rect(p, box, c);
+        return;
+    }
+    if (cy0 > by0) emit_rect(p, dl_rect(bx0, by0, box.w, cy0 - by0), c);
+    if (cy1 < by1) emit_rect(p, dl_rect(bx0, cy1, box.w, by1 - cy1), c);
+    if (cx0 > bx0) emit_rect(p, dl_rect(bx0, cy0, cx0 - bx0, cy1 - cy0), c);
+    if (cx1 < bx1) emit_rect(p, dl_rect(cx1, cy0, bx1 - cx1, cy1 - cy0), c);
+}
+
 static void paint_one_box_shadow(Painter *p, const Box *b, const CssShadow *sh, DlRect rect, DlRadii radii, int inset)
 {
     const CssComputed *s = b->style;
@@ -742,6 +772,10 @@ static void paint_one_box_shadow(Painter *p, const Box *b, const CssShadow *sh, 
     if (!inset && sh->spread >= PAINT_CUTOUT_SPREAD && !box_is_inline(b)) rect = cutout_rect(p, b, rect);
     CssColor c = paint_resolve_color(sh->color, s);
     if (c.a == 0) return;
+    if (inset && sh->blur <= 0.0f && radii_zero(inner_radii(radii, b->border))) {
+        paint_inset_bevel_strips(p, padding_rect_of(rect, b), sh->x, sh->y, sh->spread, c);
+        return;
+    }
     memset(&it, 0, sizeof it);
     it.op = DL_BOX_SHADOW;
     it.u.box_shadow.rect = rect;
@@ -883,7 +917,7 @@ static void paint_border(Painter *p, const Box *b, DlRect rect, DlRadii radii, u
 {
     const CssComputed *s = b->style;
     DlItem it;
-    int any = 0, two_tone = 0;
+    int any = 0, two_tone = 0, has_double = 0;
     if (!s) return;
     if (edge_mask == 0xfu && text_field_themed(b)) {
         memset(&it, 0, sizeof it);
@@ -906,29 +940,62 @@ static void paint_border(Painter *p, const Box *b, DlRect rect, DlRadii radii, u
         const uint8_t st = border_style_to_dl(s->border_style[i]);
         float w = (st == DL_BORDER_NONE || !(edge_mask & (1u << i))) ? 0 : b->border[i];
         CssColor c = border_edge_color(s, i, 1);
-        if (w > 0 && border_is_two_tone(s->border_style[i]) && w >= 2) { w = floorf(w * 0.5f + 0.5f); two_tone = 1; }
+        if (w > 0 && border_is_two_tone(s->border_style[i]) && w >= 2.0f) {
+            w = floorf(w * 0.5f + 0.5f);
+            two_tone = 1;
+        } else if (w > 0 && s->border_style[i] == CSS_BORDER_STYLE_DOUBLE && w >= 3.0f) {
+            w = floorf((w + 1.0f) / 3.0f);
+            has_double = 1;
+        }
         it.u.border.width[i] = w;
         it.u.border.style[i] = w > 0 ? st : DL_BORDER_NONE;
         it.u.border.color[i] = c;
         if (w > 0 && c.a > 0) any = 1;
     }
     if (any) emit(p, &it);
-    if (!two_tone) return;
-    /* inner halves */
-    DlItem in = it;
-    const float *ow = it.u.border.width;
-    in.u.border.rect = dl_rect(rect.x + ow[CSS_LEFT], rect.y + ow[CSS_TOP],
-                               rect.w - ow[CSS_LEFT] - ow[CSS_RIGHT], rect.h - ow[CSS_TOP] - ow[CSS_BOTTOM]);
-    memset(&in.u.border.radii, 0, sizeof in.u.border.radii);
-    any = 0;
-    for (int i = 0; i < 4; i++) {
-        const int tt = border_is_two_tone(s->border_style[i]) && ow[i] > 0;
-        in.u.border.width[i] = tt ? b->border[i] - ow[i] : 0;
-        in.u.border.style[i] = in.u.border.width[i] > 0 ? DL_BORDER_SOLID : DL_BORDER_NONE;
-        in.u.border.color[i] = border_edge_color(s, i, 0);
-        if (in.u.border.width[i] > 0 && in.u.border.color[i].a > 0) any = 1;
+    if (two_tone) {
+        /* inner halves of groove / ridge borders, preserving rounded corners */
+        DlItem in = it;
+        const float *ow = it.u.border.width;
+        in.u.border.rect = dl_rect(rect.x + ow[CSS_LEFT], rect.y + ow[CSS_TOP],
+                                   rect.w - ow[CSS_LEFT] - ow[CSS_RIGHT], rect.h - ow[CSS_TOP] - ow[CSS_BOTTOM]);
+        if (in.u.border.rect.w > 0.0f && in.u.border.rect.h > 0.0f) {
+            in.u.border.radii = inner_radii(radii, ow);
+            any = 0;
+            for (int i = 0; i < 4; i++) {
+                const int tt = border_is_two_tone(s->border_style[i]) && ow[i] > 0.0f;
+                in.u.border.width[i] = tt ? b->border[i] - ow[i] : 0.0f;
+                in.u.border.style[i] = in.u.border.width[i] > 0.0f ? DL_BORDER_SOLID : DL_BORDER_NONE;
+                in.u.border.color[i] = border_edge_color(s, i, 0);
+                if (in.u.border.width[i] > 0.0f && in.u.border.color[i].a > 0) any = 1;
+            }
+            if (any) emit(p, &in);
+        }
     }
-    if (any) emit(p, &in);
+    if (has_double) {
+        /* inner stripe of double borders (width >= 3px): inset by total width minus stripe */
+        DlItem dbl;
+        float inset_w[4];
+        memset(&dbl, 0, sizeof dbl);
+        dbl.op = DL_BORDER;
+        any = 0;
+        for (int i = 0; i < 4; i++) {
+            const int is_dbl = s->border_style[i] == CSS_BORDER_STYLE_DOUBLE && (edge_mask & (1u << i)) && b->border[i] >= 3.0f;
+            const float stripe = is_dbl ? floorf((b->border[i] + 1.0f) / 3.0f) : 0.0f;
+            inset_w[i] = is_dbl ? b->border[i] - stripe : b->border[i];
+            dbl.u.border.width[i] = stripe;
+            dbl.u.border.style[i] = stripe > 0.0f ? DL_BORDER_SOLID : DL_BORDER_NONE;
+            dbl.u.border.color[i] = border_edge_color(s, i, 1);
+            if (stripe > 0.0f && dbl.u.border.color[i].a > 0) any = 1;
+        }
+        dbl.u.border.rect = dl_rect(rect.x + inset_w[CSS_LEFT], rect.y + inset_w[CSS_TOP],
+                                    rect.w - inset_w[CSS_LEFT] - inset_w[CSS_RIGHT],
+                                    rect.h - inset_w[CSS_TOP] - inset_w[CSS_BOTTOM]);
+        if (any && dbl.u.border.rect.w > 0.0f && dbl.u.border.rect.h > 0.0f) {
+            dbl.u.border.radii = inner_radii(radii, inset_w);
+            emit(p, &dbl);
+        }
+    }
 }
 
 typedef struct PbImage {
@@ -1062,16 +1129,38 @@ static void paint_bg_layer(Painter *p, const CssComputed *s, const CssBgLayer *L
                 const DlRect dst = snap_rect(p, dl_rect(t.x0 + i * t.tw, t.y0 + j * t.th, t.tw, t.th));
                 if (dst.x >= paint.x + paint.w || dst.y >= paint.y + paint.h ||
                     dst.x + dst.w <= paint.x || dst.y + dst.h <= paint.y) continue;
+                DlRect emit_dst = dst;
+                float uv[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+                /* Crop raster sprite tiles directly to the paint rect via sub-UVs so
+                 * multi-state Start orb / Start button sprite strips emit only the visible
+                 * region; vector (SVG) layers keep full UVs for device-size rasterization. */
+                if (!img.vector && dst.w > 0.0f && dst.h > 0.0f) {
+                    const float cx0 = fmaxf(dst.x, paint.x);
+                    const float cy0 = fmaxf(dst.y, paint.y);
+                    const float cx1 = fminf(dst.x + dst.w, paint.x + paint.w);
+                    const float cy1 = fminf(dst.y + dst.h, paint.y + paint.h);
+                    if (cx1 <= cx0 || cy1 <= cy0) continue;
+                    if (cx0 > dst.x || cy0 > dst.y || cx1 < dst.x + dst.w || cy1 < dst.y + dst.h) {
+                        uv[0] = (cx0 - dst.x) / dst.w;
+                        uv[1] = (cy0 - dst.y) / dst.h;
+                        uv[2] = (cx1 - dst.x) / dst.w;
+                        uv[3] = (cy1 - dst.y) / dst.h;
+                        emit_dst = dl_rect(cx0, cy0, cx1 - cx0, cy1 - cy0);
+                    }
+                }
                 memset(&it, 0, sizeof it);
                 it.op = DL_IMAGE;
                 it.u.image.tex = img.tex;
-                it.u.image.uv[0] = 0; it.u.image.uv[1] = 0;
-                it.u.image.uv[2] = 1; it.u.image.uv[3] = 1;
-                it.u.image.dst = dst;
+                memcpy(it.u.image.uv, uv, sizeof uv);
+                it.u.image.dst = emit_dst;
                 it.u.image.opacity = 1;
                 it.u.image.nearest = (uint8_t) nearest;
                 it.u.image.premultiplied = img.premultiplied;
                 it.u.image.vector = img.vector;
+                if (img.vector && (fabsf(t.tw - emit_dst.w) > 1e-3f || fabsf(t.th - emit_dst.h) > 1e-3f)) {
+                    it.u.image.fit_w = t.tw;
+                    it.u.image.fit_h = t.th;
+                }
                 it.u.image.lazy = img.lazy;
                 emit(p, &it);
             }
@@ -1164,12 +1253,13 @@ static void paint_background(Painter *p, const Box *b, DlRect border_rect, DlRad
 static void paint_background_layers(Painter *p, const Box *b, DlRect border_rect, DlRadii radii)
 {
     const CssComputed *s = b->style;
+    const DlRect orig_border = border_rect;
     /* background-clip: padding-box / content-box cut the painting area in to that box with
      * the radii shrunk to match (GTK theme scrollbar sliders: a 4px transparent border with
      * background-clip: padding-box) */
     if (s->background_clip == CSS_BG_BOX_PADDING || s->background_clip == CSS_BG_BOX_CONTENT) {
         float in[4] = { b->border[CSS_TOP], b->border[CSS_RIGHT], b->border[CSS_BOTTOM], b->border[CSS_LEFT] };
-        DlRect r = padding_rect_of(border_rect, b);
+        DlRect r = padding_rect_of(orig_border, b);
         if (s->background_clip == CSS_BG_BOX_CONTENT) {
             r = rect_inset(r, b->padding[CSS_TOP], b->padding[CSS_RIGHT], b->padding[CSS_BOTTOM], b->padding[CSS_LEFT]);
             for (int k = 0; k < 4; k++) in[k] += b->padding[k];
@@ -1181,7 +1271,10 @@ static void paint_background_layers(Painter *p, const Box *b, DlRect border_rect
     if (b != p->ctx->canvas_bg) emit_rrect(p, border_rect, radii, paint_resolve_color(s->background_color, s));
     if (!s->bg_layer_count) return;
 
-    const DlRect area = padding_rect_of(border_rect, b);  /* background-origin: padding-box */
+    DlRect area;
+    if (s->background_origin == CSS_BG_BOX_BORDER) area = orig_border;
+    else if (s->background_origin == CSS_BG_BOX_CONTENT) area = content_rect_of(orig_border, b);
+    else area = padding_rect_of(orig_border, b);
     const int nearest = s->image_rendering == CSS_IMAGE_RENDERING_PIXELATED ||
                         s->image_rendering == CSS_IMAGE_RENDERING_CRISP_EDGES;
     int need_clip = !radii_zero(radii);
@@ -1673,7 +1766,11 @@ static void paint_replaced_content(Painter *p, const Box *b)
     }
     const DlRadii radii = radii_for_rect(s, border.w, border.h);
     const int clip = !radii_zero(radii);
-    if (clip) emit_push_clip(p, padding_rect_of(border, b), inner_radii(radii, b->border));
+    if (clip) {
+        float in[4];
+        for (int k = 0; k < 4; k++) in[k] = b->border[k] + b->padding[k];
+        emit_push_clip(p, content, inner_radii(radii, in));
+    }
     memset(&it, 0, sizeof it);
     it.op = DL_IMAGE;
     it.u.image.tex = img.tex;
@@ -2294,9 +2391,20 @@ static void item_scale_alpha(DlItem *it, float k)
     }
 }
 
+static int item_is_clip(const DlItem *it)
+{
+    switch (it->op) {
+    case DL_PUSH_CLIP_RECT: case DL_PUSH_CLIP_RRECT: case DL_PUSH_CLIP_POLY: case DL_POP_CLIP:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 /* Closes the group opened at list index `start` (the DL_PUSH_GROUP item).
- * Fast path: a pure-opacity group whose content is exactly one primitive
- * (and no nested context) becomes that primitive with scaled alpha. */
+ * Fast path: a pure-opacity group whose content is empty or a single primitive
+ * (optionally wrapped in clips, e.g. a circular Start orb sprite) folds its
+ * opacity directly into that primitive without allocating an offscreen target. */
 static void pop_group(Painter *p, int start, int children_before)
 {
     DisplayList *dl = p->dl;
@@ -2308,9 +2416,13 @@ static void pop_group(Painter *p, int start, int children_before)
             if (item_is_primitive(&dl->items[i])) {
                 prims++;
                 prim_index = i;
-            } else {
+            } else if (!item_is_clip(&dl->items[i])) {
                 other++;
             }
+        }
+        if (prims == 0 && other == 0) {
+            dl->n = start;
+            return;
         }
         if (prims == 1 && other == 0) {
             item_scale_alpha(&dl->items[prim_index], g->u.group.opacity);

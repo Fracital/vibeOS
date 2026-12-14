@@ -1,11 +1,15 @@
 //! `msi.dll` Relational SQL Database Engine.
 //!
 //! Implements the Windows Installer SQL dialect (`SELECT`, `INSERT INTO`,
-//! `UPDATE`, `DELETE FROM`, `CREATE TABLE`, `DROP TABLE`) with `WHERE`,
-//! `ORDER BY`, `DISTINCT`, multi-table joins, `?` parameter placeholders,
-//! 1-based `MsiRecord` field access, and the standard MSI schema tables
-//! (`Property`, `Feature`, `Component`, `File`, `Directory`, `Registry`,
-//! `InstallExecuteSequence`, `FeatureComponents`).
+//! `UPDATE`, `DELETE FROM`, `CREATE TABLE`, `ALTER TABLE`, `DROP TABLE`)
+//! with `WHERE`, `ORDER BY`, `DISTINCT`, multi-table joins, `?` parameter
+//! placeholders, virtual `_Tables` / `_Columns` catalog queries, 1-based
+//! `MsiRecord` field access, formatted string expansion, and standard MSI
+//! schema tables (`Property`, `Feature`, `Component`, `File`, `Directory`,
+//! `Shortcut`, `Registry`, `Media`, `InstallExecuteSequence`,
+//! `FeatureComponents`).
+
+#![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -367,26 +371,112 @@ impl MsiRecord {
     }
 
     /// Equivalent to `MsiFormatRecord`: expands `[1]`, `[2]`, ... placeholders
-    /// using field 0 as template, and optionally `[PropertyName]` from `db`.
+    /// using field 0 as template, plus `[PropertyName]`, `[#FileKey]`,
+    /// `[!FileKey]`, `[$ComponentKey]`, `[\x]` escapes, `[~]`, and `{...}`
+    /// conditional groups when `db` is provided.
     pub fn format_record(&self, db: Option<&MsiDatabase>) -> String {
         let template = match self.get_string(0) {
             Some(t) => t,
             None => return String::new(),
         };
+        self.format_template(&template, db)
+    }
+
+    fn format_template(&self, template: &str, db: Option<&MsiDatabase>) -> String {
+        let (out, _) = self.format_segment(template, db);
+        out
+    }
+
+    /// Formats a template segment and returns `(rendered, had_nonempty_ref)`.
+    fn format_segment(&self, template: &str, db: Option<&MsiDatabase>) -> (String, bool) {
         let mut out = String::with_capacity(template.len());
         let bytes = template.as_bytes();
         let mut i = 0;
+        let mut saw_ref = false;
+        let mut any_nonempty_ref = false;
+
         while i < bytes.len() {
+            if bytes[i] == b'{' {
+                if let Some(close_rel) = find_matching_brace(&template[i + 1..]) {
+                    let inner = &template[i + 1..i + 1 + close_rel];
+                    let (inner_out, inner_kept) = self.format_segment(inner, db);
+                    if inner_kept {
+                        out.push_str(&inner_out);
+                        any_nonempty_ref = true;
+                    }
+                    i += close_rel + 2;
+                    continue;
+                }
+            }
             if bytes[i] == b'[' {
+                // MSI escape sequence `[\x]` (including `[\]]`, `[\[]`, `[\{]`, `[\}]`).
+                if i + 2 < bytes.len() && bytes[i + 1] == b'\\' {
+                    if let Some(esc_ch) = template[i + 2..].chars().next() {
+                        let after = i + 2 + esc_ch.len_utf8();
+                        if after < bytes.len() && bytes[after] == b']' {
+                            out.push(esc_ch);
+                            i = after + 1;
+                            continue;
+                        }
+                    }
+                }
                 if let Some(end) = template[i + 1..].find(']') {
                     let key = &template[i + 1..i + 1 + end];
-                    if let Ok(idx) = key.parse::<usize>() {
+                    if key == "~" {
+                        out.push('\0');
+                    } else if let Ok(idx) = key.parse::<usize>() {
+                        saw_ref = true;
                         if let Some(s) = self.get_string(idx) {
+                            if !s.is_empty() {
+                                any_nonempty_ref = true;
+                            }
                             out.push_str(&s);
                         }
-                    } else if let Some(database) = db {
-                        if let Some(prop) = database.get_property(key) {
-                            out.push_str(&prop);
+                    } else if let Some(file_key) = key.strip_prefix('#') {
+                        saw_ref = true;
+                        if let Some(database) = db {
+                            if let Some(path) = database.resolve_file_path(file_key) {
+                                if !path.is_empty() {
+                                    any_nonempty_ref = true;
+                                }
+                                out.push_str(&path);
+                            }
+                        }
+                    } else if let Some(file_key) = key.strip_prefix('!') {
+                        saw_ref = true;
+                        if let Some(database) = db {
+                            if let Some(path) = database.resolve_file_short_path(file_key) {
+                                if !path.is_empty() {
+                                    any_nonempty_ref = true;
+                                }
+                                out.push_str(&path);
+                            }
+                        }
+                    } else if let Some(comp_key) = key.strip_prefix('$') {
+                        saw_ref = true;
+                        if let Some(database) = db {
+                            if let Some(dir) = database.resolve_component_directory(comp_key) {
+                                if !dir.is_empty() {
+                                    any_nonempty_ref = true;
+                                }
+                                out.push_str(&dir);
+                            }
+                        }
+                    } else {
+                        saw_ref = true;
+                        if let Some(database) = db {
+                            if let Some(prop) = database.get_property(key) {
+                                if !prop.is_empty() {
+                                    any_nonempty_ref = true;
+                                }
+                                out.push_str(&prop);
+                            } else if let Some(dir) = database.resolve_directory(key) {
+                                any_nonempty_ref = true;
+                                out.push_str(&dir);
+                                if !dir.ends_with('\\') {
+                                    out.push('\\');
+                                }
+                            }
                         }
                     }
                     i += end + 2;
@@ -397,8 +487,121 @@ impl MsiRecord {
             out.push(ch);
             i += ch.len_utf8();
         }
-        out
+
+        let keep = !saw_ref || any_nonempty_ref;
+        (out, keep)
     }
+}
+
+/// Find the byte offset of the matching `}` for an opening `{`, skipping `[\}]`.
+fn find_matching_brace(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut depth = 1usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            if i + 2 < bytes.len() && bytes[i + 1] == b'\\' {
+                if let Some(esc_ch) = s[i + 2..].chars().next() {
+                    let after = i + 2 + esc_ch.len_utf8();
+                    if after < bytes.len() && bytes[after] == b']' {
+                        i = after + 1;
+                        continue;
+                    }
+                }
+            }
+            if let Some(end) = s[i + 1..].find(']') {
+                i += end + 2;
+                continue;
+            }
+        }
+        if bytes[i] == b'{' {
+            depth += 1;
+        } else if bytes[i] == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Split an MSI `Filename` or `DefaultDir` target segment (`short|long`) into `(short, long)`.
+pub fn parse_msi_filename(raw: &str) -> (String, String) {
+    let target = raw.split(':').next().unwrap_or(raw);
+    if let Some((short, long)) = target.split_once('|') {
+        (short.to_string(), long.to_string())
+    } else {
+        (target.to_string(), target.to_string())
+    }
+}
+
+/// Standard Windows Installer system folder property defaults.
+fn standard_folder_path(id: &str) -> Option<&'static str> {
+    match id {
+        "TARGETDIR" | "WindowsVolume" => Some("C:"),
+        "WindowsFolder" => Some("C:\\Windows"),
+        "SystemFolder" | "System64Folder" => Some("C:\\Windows\\System32"),
+        "System16Folder" => Some("C:\\Windows\\System"),
+        "ProgramFilesFolder" | "ProgramFiles64Folder" => Some("C:\\Program Files"),
+        "CommonFilesFolder" | "CommonFiles64Folder" => Some("C:\\Program Files\\Common Files"),
+        "ProgramMenuFolder" => Some("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs"),
+        "StartMenuFolder" => Some("C:\\ProgramData\\Microsoft\\Windows\\Start Menu"),
+        "StartupFolder" => {
+            Some("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp")
+        }
+        "DesktopFolder" => Some("C:\\Users\\Public\\Desktop"),
+        "AppDataFolder" => Some("C:\\Users\\Default\\AppData\\Roaming"),
+        "LocalAppDataFolder" => Some("C:\\Users\\Default\\AppData\\Local"),
+        "CommonAppDataFolder" => Some("C:\\ProgramData"),
+        "TempFolder" => Some("C:\\Windows\\Temp"),
+        "FontsFolder" => Some("C:\\Windows\\Fonts"),
+        "PersonalFolder" => Some("C:\\Users\\Default\\Documents"),
+        "FavoritesFolder" => Some("C:\\Users\\Default\\Favorites"),
+        "SendToFolder" => Some("C:\\Users\\Default\\AppData\\Roaming\\Microsoft\\Windows\\SendTo"),
+        "TemplateFolder" => Some("C:\\ProgramData\\Microsoft\\Windows\\Templates"),
+        "AdminToolsFolder" => {
+            Some("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Administrative Tools")
+        }
+        _ => None,
+    }
+}
+
+/// Resolved file row produced by joining `File`, `Component`, and `Directory`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MsiFileEntry {
+    pub file_key: String,
+    pub component: String,
+    pub directory_id: String,
+    pub short_name: String,
+    pub long_name: String,
+    pub target_path: String,
+    pub file_size: i32,
+    pub version: Option<String>,
+    pub language: Option<String>,
+    pub attributes: i32,
+    pub sequence: i32,
+}
+
+/// Resolved shortcut row produced from the `Shortcut`, `Directory`, `Component`, and `File` tables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MsiShortcutEntry {
+    pub shortcut_key: String,
+    pub directory_id: String,
+    pub directory_path: String,
+    pub short_name: String,
+    pub long_name: String,
+    pub lnk_path: String,
+    pub component: String,
+    pub target: String,
+    pub arguments: Option<String>,
+    pub description: Option<String>,
+    pub hotkey: Option<i32>,
+    pub icon: Option<String>,
+    pub icon_index: Option<i32>,
+    pub show_cmd: Option<i32>,
+    pub working_dir: Option<String>,
 }
 
 /// Relational table inside an [`MsiDatabase`].
@@ -483,8 +686,8 @@ impl MsiDatabase {
     }
 
     /// Create an MSI database pre-populated with standard Windows Installer tables:
-    /// `Property`, `Feature`, `Component`, `File`, `Directory`, `Registry`,
-    /// `InstallExecuteSequence`, and `FeatureComponents`.
+    /// `Property`, `Feature`, `Component`, `File`, `Directory`, `Shortcut`,
+    /// `Registry`, `Media`, `InstallExecuteSequence`, and `FeatureComponents`.
     pub fn with_standard_schema() -> Self {
         let mut db = Self::new();
 
@@ -582,6 +785,40 @@ impl MsiDatabase {
         ))
         .unwrap();
 
+        db.create_table(MsiTable::new(
+            "Shortcut",
+            vec![
+                MsiColumnDef::new("Shortcut", MsiColumnType::String(Some(72))).primary_key(),
+                MsiColumnDef::new("Directory_", MsiColumnType::String(Some(72))).not_null(),
+                MsiColumnDef::new("Name", MsiColumnType::String(Some(128)))
+                    .not_null()
+                    .localizable(),
+                MsiColumnDef::new("Component_", MsiColumnType::String(Some(72))).not_null(),
+                MsiColumnDef::new("Target", MsiColumnType::String(Some(72))).not_null(),
+                MsiColumnDef::new("Arguments", MsiColumnType::String(Some(255))),
+                MsiColumnDef::new("Description", MsiColumnType::String(Some(255))).localizable(),
+                MsiColumnDef::new("Hotkey", MsiColumnType::Short),
+                MsiColumnDef::new("Icon_", MsiColumnType::String(Some(72))),
+                MsiColumnDef::new("IconIndex", MsiColumnType::Short),
+                MsiColumnDef::new("ShowCmd", MsiColumnType::Short),
+                MsiColumnDef::new("WkDir", MsiColumnType::String(Some(72))),
+            ],
+        ))
+        .unwrap();
+
+        db.create_table(MsiTable::new(
+            "Media",
+            vec![
+                MsiColumnDef::new("DiskId", MsiColumnType::Short).primary_key(),
+                MsiColumnDef::new("LastSequence", MsiColumnType::Short).not_null(),
+                MsiColumnDef::new("DiskPrompt", MsiColumnType::String(Some(64))).localizable(),
+                MsiColumnDef::new("Cabinet", MsiColumnType::String(Some(255))),
+                MsiColumnDef::new("VolumeLabel", MsiColumnType::String(Some(32))),
+                MsiColumnDef::new("Source", MsiColumnType::String(Some(72))),
+            ],
+        ))
+        .unwrap();
+
         db
     }
 
@@ -649,43 +886,97 @@ impl MsiDatabase {
         ])
     }
 
-    /// Resolve a `Directory` table entry to a Windows path by walking `Directory_Parent`.
+    /// Remove a property from the standard `Property` table. Returns `true` if a row was deleted.
+    pub fn delete_property(&mut self, name: &str) -> MsiResult<bool> {
+        let mut params = MsiRecord::new(1);
+        params.set_string(1, name)?;
+        let mut view = self.open_view("DELETE FROM `Property` WHERE `Property` = ?")?;
+        let deleted = view.execute(self, Some(&params))?;
+        Ok(deleted > 0)
+    }
+
+    /// Query all entries in the `Property` table via SQL, sorted by property name.
+    pub fn list_properties(&self) -> MsiResult<BTreeMap<String, String>> {
+        let rows = self.query_sql(
+            "SELECT `Property`, `Value` FROM `Property` ORDER BY `Property` ASC",
+            None,
+        )?;
+        let mut props = BTreeMap::new();
+        for rec in rows {
+            if let Some(key) = rec.get_string(1) {
+                props.insert(key, rec.get_string(2).unwrap_or_default());
+            }
+        }
+        Ok(props)
+    }
+
+    /// Expand an MSI Formatted string (`[Property]`, `[#File]`, `[!File]`, `[$Comp]`, `{...}`).
+    pub fn format_string(&self, template: &str) -> String {
+        let mut rec = MsiRecord::new(0);
+        let _ = rec.set_string(0, template);
+        rec.format_record(Some(self))
+    }
+
+    /// Resolve a `Directory` table entry to a Windows path by walking `Directory_Parent`,
+    /// applying `Property` overrides (such as command-line `INSTALLDIR=...`) and standard
+    /// Windows Installer system folder properties.
     pub fn resolve_directory(&self, dir_id: &str) -> Option<String> {
         let table = self.tables.get("Directory")?;
         let id_idx = table.column_index("Directory")?;
         let parent_idx = table.column_index("Directory_Parent")?;
         let def_idx = table.column_index("DefaultDir")?;
 
-        let mut parts = Vec::new();
+        let mut parts: Vec<String> = Vec::new();
+        let mut visited: Vec<String> = Vec::new();
         let mut current = dir_id.to_string();
-        let mut depth = 0;
 
-        while depth < 64 {
-            depth += 1;
+        while visited.len() < 64 {
+            if visited.iter().any(|v| v == &current) {
+                break;
+            }
+            visited.push(current.clone());
+
             let row = table
                 .rows
                 .iter()
                 .find(|r| r[id_idx].as_str() == Some(current.as_str()))?;
-            let default_dir = row[def_idx].as_str().unwrap_or(".");
-            // MSI DefaultDir syntax: `target:source`, each side can be `short|long`.
-            let target_part = default_dir.split(':').next().unwrap_or(default_dir);
-            let long_name = target_part.rsplit('|').next().unwrap_or(target_part);
-            if long_name != "." && !long_name.is_empty() && long_name != "SourceDir" {
-                parts.push(long_name.to_string());
+
+            // Explicit Property override (e.g. INSTALLDIR=D:\Apps) terminates the parent walk.
+            if let Some(prop_val) = self.get_property(&current) {
+                let trimmed = prop_val.trim_end_matches('\\');
+                if !trimmed.is_empty() {
+                    parts.push(trimmed.to_string());
+                    break;
+                }
             }
-            match row[parent_idx].as_str() {
-                Some(parent) if !parent.is_empty() && parent != current => {
+
+            let parent_opt = row[parent_idx].as_str().filter(|p| !p.is_empty());
+
+            // Standard Windows Installer folder properties (ProgramFilesFolder, DesktopFolder,
+            // ProgramMenuFolder, SystemFolder, etc.) resolve directly when anchored at
+            // TARGETDIR or root, matching CostFinalize.
+            if current != "TARGETDIR"
+                && matches!(parent_opt, None | Some("TARGETDIR"))
+            {
+                if let Some(std_path) = standard_folder_path(&current) {
+                    parts.push(std_path.to_string());
+                    break;
+                }
+            }
+
+            let default_dir = row[def_idx].as_str().unwrap_or(".");
+            let (_, long_name) = parse_msi_filename(default_dir);
+            if long_name != "." && !long_name.is_empty() && long_name != "SourceDir" {
+                parts.push(long_name);
+            }
+
+            match parent_opt {
+                Some(parent) if parent != current => {
                     current = parent.to_string();
                 }
                 _ => {
-                    if let Some(root) = self.get_property(&current) {
-                        parts.push(root.trim_end_matches('\\').to_string());
-                    } else if current == "TARGETDIR" {
-                        parts.push("C:".to_string());
-                    } else if current == "ProgramFilesFolder" {
-                        parts.push("C:\\Program Files".to_string());
-                    } else if current == "SystemFolder" {
-                        parts.push("C:\\Windows\\System32".to_string());
+                    if let Some(std_path) = standard_folder_path(&current) {
+                        parts.push(std_path.to_string());
                     }
                     break;
                 }
@@ -696,7 +987,303 @@ impl MsiDatabase {
         if parts.is_empty() {
             Some("C:\\".to_string())
         } else {
-            Some(parts.join("\\"))
+            let joined = parts.join("\\");
+            if joined.len() == 2 && joined.as_bytes()[1] == b':' {
+                Some(format!("{joined}\\"))
+            } else {
+                Some(joined)
+            }
+        }
+    }
+
+    /// Query every row of the `Directory` table via SQL and resolve each directory ID
+    /// to its full Windows path.
+    pub fn resolve_all_directories(&self) -> MsiResult<BTreeMap<String, String>> {
+        let rows = self.query_sql(
+            "SELECT `Directory` FROM `Directory` ORDER BY `Directory` ASC",
+            None,
+        )?;
+        let mut out = BTreeMap::new();
+        for rec in rows {
+            if let Some(dir_id) = rec.get_string(1) {
+                if let Some(path) = self.resolve_directory(&dir_id) {
+                    out.insert(dir_id, path);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Resolve a `Component` primary key to its target directory path via SQL.
+    pub fn resolve_component_directory(&self, component: &str) -> Option<String> {
+        let mut params = MsiRecord::new(1);
+        params.set_string(1, component).ok()?;
+        let rows = self
+            .query_sql(
+                "SELECT `Directory_` FROM `Component` WHERE `Component` = ?",
+                Some(&params),
+            )
+            .ok()?;
+        let dir_id = rows.first()?.get_string(1)?;
+        self.resolve_directory(&dir_id)
+    }
+
+    /// Resolve a `File` primary key to its full installed Windows path (`dir\long_name`).
+    pub fn resolve_file_path(&self, file_key: &str) -> Option<String> {
+        let (dir_path, _, long_name) = self.resolve_file_parts(file_key)?;
+        Some(join_win_path(&dir_path, &long_name))
+    }
+
+    /// Resolve a `File` primary key to its short (8.3) installed Windows path (`dir\short_name`).
+    pub fn resolve_file_short_path(&self, file_key: &str) -> Option<String> {
+        let (dir_path, short_name, _) = self.resolve_file_parts(file_key)?;
+        Some(join_win_path(&dir_path, &short_name))
+    }
+
+    fn resolve_file_parts(&self, file_key: &str) -> Option<(String, String, String)> {
+        let mut params = MsiRecord::new(1);
+        params.set_string(1, file_key).ok()?;
+        let rows = self
+            .query_sql(
+                "SELECT File.FileName, Component.Directory_ FROM File, Component \
+                 WHERE File.Component_ = Component.Component AND File.File = ?",
+                Some(&params),
+            )
+            .ok()?;
+        let rec = rows.first()?;
+        let raw_name = rec.get_string(1)?;
+        let dir_id = rec.get_string(2)?;
+        let dir_path = self.resolve_directory(&dir_id)?;
+        let (short_name, long_name) = parse_msi_filename(&raw_name);
+        Some((dir_path, short_name, long_name))
+    }
+
+    /// Query all installable files by joining `File` and `Component` ordered by `Sequence`.
+    pub fn query_files(&self) -> MsiResult<Vec<MsiFileEntry>> {
+        let rows = self.query_sql(
+            "SELECT File.File, File.Component_, File.FileName, File.FileSize, \
+                    File.Version, File.Language, File.Attributes, File.Sequence, \
+                    Component.Directory_ \
+             FROM File, Component \
+             WHERE File.Component_ = Component.Component \
+             ORDER BY File.Sequence ASC",
+            None,
+        )?;
+        Ok(self.hydrate_file_entries(rows))
+    }
+
+    /// Query all files belonging to a specific `Component` ordered by `Sequence`.
+    pub fn query_files_for_component(&self, component: &str) -> MsiResult<Vec<MsiFileEntry>> {
+        let mut params = MsiRecord::new(1);
+        params.set_string(1, component)?;
+        let rows = self.query_sql(
+            "SELECT File.File, File.Component_, File.FileName, File.FileSize, \
+                    File.Version, File.Language, File.Attributes, File.Sequence, \
+                    Component.Directory_ \
+             FROM File, Component \
+             WHERE File.Component_ = Component.Component AND File.Component_ = ? \
+             ORDER BY File.Sequence ASC",
+            Some(&params),
+        )?;
+        Ok(self.hydrate_file_entries(rows))
+    }
+
+    /// Query all files belonging to a specific `Feature` via a 3-way join across
+    /// `FeatureComponents`, `Component`, and `File`, ordered by `Sequence`.
+    pub fn query_files_for_feature(&self, feature: &str) -> MsiResult<Vec<MsiFileEntry>> {
+        let mut params = MsiRecord::new(1);
+        params.set_string(1, feature)?;
+        let rows = self.query_sql(
+            "SELECT File.File, File.Component_, File.FileName, File.FileSize, \
+                    File.Version, File.Language, File.Attributes, File.Sequence, \
+                    Component.Directory_ \
+             FROM FeatureComponents, Component, File \
+             WHERE FeatureComponents.Component_ = Component.Component \
+               AND File.Component_ = Component.Component \
+               AND FeatureComponents.Feature_ = ? \
+             ORDER BY File.Sequence ASC",
+            Some(&params),
+        )?;
+        Ok(self.hydrate_file_entries(rows))
+    }
+
+    fn hydrate_file_entries(&self, rows: Vec<MsiRecord>) -> Vec<MsiFileEntry> {
+        let mut out = Vec::with_capacity(rows.len());
+        for rec in rows {
+            let file_key = rec.get_string(1).unwrap_or_default();
+            let component = rec.get_string(2).unwrap_or_default();
+            let raw_name = rec.get_string(3).unwrap_or_default();
+            let file_size = rec.get_integer(4).unwrap_or(0);
+            let version = rec.get_string(5);
+            let language = rec.get_string(6);
+            let attributes = rec.get_integer(7).unwrap_or(0);
+            let sequence = rec.get_integer(8).unwrap_or(0);
+            let directory_id = rec.get_string(9).unwrap_or_default();
+
+            let (short_name, long_name) = parse_msi_filename(&raw_name);
+            let dir_path = self
+                .resolve_directory(&directory_id)
+                .unwrap_or_else(|| "C:\\".to_string());
+            let target_path = join_win_path(&dir_path, &long_name);
+
+            out.push(MsiFileEntry {
+                file_key,
+                component,
+                directory_id,
+                short_name,
+                long_name,
+                target_path,
+                file_size,
+                version,
+                language,
+                attributes,
+                sequence,
+            });
+        }
+        out
+    }
+
+    /// Query all rows from the `Shortcut` table, resolving directories, `.lnk` paths,
+    /// targets (`[#FileKey]`, formatted paths, or advertised feature keypaths), arguments,
+    /// descriptions, and working directories.
+    pub fn query_shortcuts(&self) -> MsiResult<Vec<MsiShortcutEntry>> {
+        let rows = self.query_sql(
+            "SELECT `Shortcut`, `Directory_`, `Name`, `Component_`, `Target`, \
+                    `Arguments`, `Description`, `Hotkey`, `Icon_`, `IconIndex`, \
+                    `ShowCmd`, `WkDir` \
+             FROM `Shortcut` \
+             ORDER BY `Shortcut` ASC",
+            None,
+        )?;
+        Ok(self.hydrate_shortcut_entries(rows))
+    }
+
+    /// Query all shortcuts belonging to a specific `Component`.
+    pub fn query_shortcuts_for_component(
+        &self,
+        component: &str,
+    ) -> MsiResult<Vec<MsiShortcutEntry>> {
+        let mut params = MsiRecord::new(1);
+        params.set_string(1, component)?;
+        let rows = self.query_sql(
+            "SELECT `Shortcut`, `Directory_`, `Name`, `Component_`, `Target`, \
+                    `Arguments`, `Description`, `Hotkey`, `Icon_`, `IconIndex`, \
+                    `ShowCmd`, `WkDir` \
+             FROM `Shortcut` \
+             WHERE `Component_` = ? \
+             ORDER BY `Shortcut` ASC",
+            Some(&params),
+        )?;
+        Ok(self.hydrate_shortcut_entries(rows))
+    }
+
+    fn hydrate_shortcut_entries(&self, rows: Vec<MsiRecord>) -> Vec<MsiShortcutEntry> {
+        let mut out = Vec::with_capacity(rows.len());
+        for rec in rows {
+            let shortcut_key = rec.get_string(1).unwrap_or_default();
+            let directory_id = rec.get_string(2).unwrap_or_default();
+            let raw_name = rec.get_string(3).unwrap_or_default();
+            let component = rec.get_string(4).unwrap_or_default();
+            let raw_target = rec.get_string(5).unwrap_or_default();
+            let arguments = rec.get_string(6).map(|a| self.format_string(&a));
+            let description = rec.get_string(7).map(|d| self.format_string(&d));
+            let hotkey = rec.get_integer(8);
+            let icon = rec.get_string(9);
+            let icon_index = rec.get_integer(10);
+            let show_cmd = rec.get_integer(11);
+            let raw_wkdir = rec.get_string(12);
+
+            let (short_name, long_name) = parse_msi_filename(&raw_name);
+            let directory_path = self
+                .resolve_directory(&directory_id)
+                .unwrap_or_else(|| "C:\\".to_string());
+            let lnk_filename = if long_name.to_ascii_lowercase().ends_with(".lnk") {
+                long_name.clone()
+            } else {
+                format!("{long_name}.lnk")
+            };
+            let lnk_path = join_win_path(&directory_path, &lnk_filename);
+
+            let target = self.resolve_shortcut_target(&raw_target, &component);
+            let working_dir = raw_wkdir.map(|wk| {
+                self.resolve_directory(&wk)
+                    .unwrap_or_else(|| self.format_string(&wk))
+            });
+
+            out.push(MsiShortcutEntry {
+                shortcut_key,
+                directory_id,
+                directory_path,
+                short_name,
+                long_name,
+                lnk_path,
+                component,
+                target,
+                arguments,
+                description,
+                hotkey,
+                icon,
+                icon_index,
+                show_cmd,
+                working_dir,
+            });
+        }
+        out
+    }
+
+    /// Resolve a `Shortcut.Target` value.
+    ///
+    /// In Windows Installer, non-advertised shortcuts use Formatted syntax (`[#FileKey]`,
+    /// `[INSTALLDIR]app.exe`), while advertised shortcuts name a `Feature` and launch the
+    /// `KeyPath` file of the shortcut's owning `Component`.
+    fn resolve_shortcut_target(&self, raw_target: &str, component: &str) -> String {
+        if raw_target.contains('[') {
+            return self.format_string(raw_target);
+        }
+        // Check if `raw_target` matches a Feature name and resolve the Component's KeyPath.
+        let mut fparams = MsiRecord::new(1);
+        if fparams.set_string(1, raw_target).is_ok() {
+            if let Ok(frows) = self.query_sql(
+                "SELECT `Feature` FROM `Feature` WHERE `Feature` = ?",
+                Some(&fparams),
+            ) {
+                if !frows.is_empty() {
+                    let mut cparams = MsiRecord::new(1);
+                    if cparams.set_string(1, component).is_ok() {
+                        if let Ok(crows) = self.query_sql(
+                            "SELECT `KeyPath` FROM `Component` WHERE `Component` = ?",
+                            Some(&cparams),
+                        ) {
+                            if let Some(keypath) = crows.first().and_then(|r| r.get_string(1)) {
+                                if let Some(path) = self.resolve_file_path(&keypath) {
+                                    return path;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.format_string(raw_target)
+    }
+
+    /// Execute a read-only `SELECT` SQL query without requiring mutable access to the database.
+    pub fn query_sql(
+        &self,
+        sql: &str,
+        params: Option<&MsiRecord>,
+    ) -> MsiResult<Vec<MsiRecord>> {
+        let tokens = tokenize(sql)?;
+        let stmt = Parser::new(tokens).parse_statement()?;
+        match stmt {
+            SqlStatement::Select(sel) => {
+                let mut param_cursor = 1usize;
+                let (_, rows) = exec_select(self, &sel, params, &mut param_cursor)?;
+                Ok(rows)
+            }
+            _ => Err(MsiError::InvalidParameter(
+                "query_sql only accepts SELECT statements".to_string(),
+            )),
         }
     }
 
@@ -722,6 +1309,15 @@ impl MsiDatabase {
         let mut view = self.open_view(sql)?;
         view.execute(self, params)?;
         Ok(view.fetch_all())
+    }
+}
+
+fn join_win_path(dir: &str, name: &str) -> String {
+    let trimmed = dir.trim_end_matches('\\');
+    if trimmed.is_empty() {
+        name.to_string()
+    } else {
+        format!("{trimmed}\\{name}")
     }
 }
 
@@ -764,6 +1360,7 @@ impl MsiView {
                 db.create_table(table)?;
                 0
             }
+            SqlStatement::AlterTable(alt) => exec_alter_table(db, alt)?,
             SqlStatement::DropTable(name) => {
                 db.drop_table(name)?;
                 0
@@ -820,12 +1417,27 @@ enum SqlStatement {
     Update(UpdateStmt),
     Delete(DeleteStmt),
     CreateTable(CreateTableStmt),
+    AlterTable(AlterTableStmt),
     DropTable(String),
+}
+
+#[derive(Debug, Clone)]
+enum AlterAction {
+    AddColumn(MsiColumnDef),
+    Hold,
+    Free,
+}
+
+#[derive(Debug, Clone)]
+struct AlterTableStmt {
+    name: String,
+    action: AlterAction,
 }
 
 #[derive(Debug, Clone)]
 enum SelectItem {
     Wildcard,
+    TableWildcard(String),
     Column(ColumnRef),
 }
 
@@ -1177,6 +1789,8 @@ impl Parser {
             SqlStatement::Delete(self.parse_delete()?)
         } else if self.eat_keyword("CREATE") {
             SqlStatement::CreateTable(self.parse_create_table()?)
+        } else if self.eat_keyword("ALTER") {
+            SqlStatement::AlterTable(self.parse_alter_table()?)
         } else if self.eat_keyword("DROP") {
             self.expect_keyword("TABLE")?;
             let name = self.expect_ident()?;
@@ -1208,7 +1822,25 @@ impl Parser {
                 self.next();
                 items.push(SelectItem::Wildcard);
             } else {
-                items.push(SelectItem::Column(self.parse_column_ref()?));
+                let first = self.expect_ident()?;
+                if matches!(self.peek(), Some(Token::Dot)) {
+                    self.next();
+                    if matches!(self.peek(), Some(Token::Star)) {
+                        self.next();
+                        items.push(SelectItem::TableWildcard(first));
+                    } else {
+                        let col = self.expect_ident()?;
+                        items.push(SelectItem::Column(ColumnRef {
+                            table: Some(first),
+                            column: col,
+                        }));
+                    }
+                } else {
+                    items.push(SelectItem::Column(ColumnRef {
+                        table: None,
+                        column: first,
+                    }));
+                }
             }
             if matches!(self.peek(), Some(Token::Comma)) {
                 self.next();
@@ -1219,24 +1851,36 @@ impl Parser {
 
         self.expect_keyword("FROM")?;
         let mut from = Vec::new();
+        let mut where_clause: Option<Expr> = None;
+        from.push(self.expect_ident()?);
         loop {
-            from.push(self.expect_ident()?);
             if matches!(self.peek(), Some(Token::Comma)) {
                 self.next();
+                from.push(self.expect_ident()?);
             } else if self.eat_keyword("INNER") {
                 self.expect_keyword("JOIN")?;
+                from.push(self.expect_ident()?);
+                if self.eat_keyword("ON") {
+                    let on_expr = self.parse_expr()?;
+                    where_clause = Some(match where_clause {
+                        Some(prev) => Expr::And(Box::new(prev), Box::new(on_expr)),
+                        None => on_expr,
+                    });
+                }
             } else if self.eat_keyword("JOIN") {
-                // Allow bare JOIN followed by table name.
+                from.push(self.expect_ident()?);
+                if self.eat_keyword("ON") {
+                    let on_expr = self.parse_expr()?;
+                    where_clause = Some(match where_clause {
+                        Some(prev) => Expr::And(Box::new(prev), Box::new(on_expr)),
+                        None => on_expr,
+                    });
+                }
             } else {
                 break;
             }
         }
 
-        let mut where_clause = None;
-        if self.eat_keyword("ON") {
-            let on_expr = self.parse_expr()?;
-            where_clause = Some(on_expr);
-        }
         if self.eat_keyword("WHERE") {
             let w = self.parse_expr()?;
             where_clause = Some(match where_clause {
@@ -1429,6 +2073,47 @@ impl Parser {
             columns,
             temporary,
         })
+    }
+
+    fn parse_alter_table(&mut self) -> MsiResult<AlterTableStmt> {
+        self.expect_keyword("TABLE")?;
+        let name = self.expect_ident()?;
+        if self.eat_keyword("ADD") {
+            let col_name = self.expect_ident()?;
+            let col_type = self.parse_column_type()?;
+            let mut def = MsiColumnDef::new(&col_name, col_type);
+            loop {
+                if self.eat_keyword("NOT") {
+                    self.expect_keyword("NULL")?;
+                    def.nullable = false;
+                } else if self.eat_keyword("LOCALIZABLE") {
+                    def.localizable = true;
+                } else if self.eat_keyword("TEMPORARY") {
+                    def.temporary = true;
+                } else {
+                    break;
+                }
+            }
+            Ok(AlterTableStmt {
+                name,
+                action: AlterAction::AddColumn(def),
+            })
+        } else if self.eat_keyword("HOLD") {
+            Ok(AlterTableStmt {
+                name,
+                action: AlterAction::Hold,
+            })
+        } else if self.eat_keyword("FREE") {
+            Ok(AlterTableStmt {
+                name,
+                action: AlterAction::Free,
+            })
+        } else {
+            Err(MsiError::SqlSyntax(format!(
+                "expected ADD, HOLD, or FREE in ALTER TABLE, found {:?}",
+                self.peek()
+            )))
+        }
     }
 
     fn parse_column_type(&mut self) -> MsiResult<MsiColumnType> {
@@ -1674,19 +2359,132 @@ fn eval_expr(expr: &Expr, ctx: &RowContext<'_>) -> MsiResult<bool> {
     }
 }
 
+/// Encode an `MsiColumnDef` into the Windows Installer `_Columns.Type` 16-bit bitmask.
+fn encode_msi_column_type(col: &MsiColumnDef) -> i32 {
+    let mut bits: i32 = match &col.col_type {
+        MsiColumnType::Short => 0x0502,
+        MsiColumnType::Long => 0x0504,
+        MsiColumnType::String(len) => 0x0100 | (len.unwrap_or(0).min(255) as i32),
+        MsiColumnType::Binary => 0x0900,
+    };
+    if col.nullable {
+        bits |= 0x1000;
+    }
+    if col.localizable {
+        bits |= 0x0200;
+    }
+    if col.primary_key {
+        bits |= 0x2000;
+    }
+    bits
+}
+
+/// Build the virtual Windows Installer `_Tables` or `_Columns` system catalog table.
+fn build_catalog_table(db: &MsiDatabase, name: &str) -> Option<MsiTable> {
+    match name {
+        "_Tables" => {
+            let mut tbl = MsiTable::new(
+                "_Tables",
+                vec![MsiColumnDef::new("Name", MsiColumnType::String(Some(64))).primary_key()],
+            );
+            for tname in db.table_names() {
+                let _ = tbl.insert_row(vec![MsiValue::String(tname.to_string())]);
+            }
+            Some(tbl)
+        }
+        "_Columns" => {
+            let mut tbl = MsiTable::new(
+                "_Columns",
+                vec![
+                    MsiColumnDef::new("Table", MsiColumnType::String(Some(64))).primary_key(),
+                    MsiColumnDef::new("Number", MsiColumnType::Short).primary_key(),
+                    MsiColumnDef::new("Name", MsiColumnType::String(Some(64))).not_null(),
+                    MsiColumnDef::new("Type", MsiColumnType::Short).not_null(),
+                ],
+            );
+            for tname in db.table_names() {
+                if let Some(table) = db.get_table(tname) {
+                    for (idx, col) in table.columns.iter().enumerate() {
+                        let _ = tbl.insert_row(vec![
+                            MsiValue::String(tname.to_string()),
+                            MsiValue::Integer((idx + 1) as i32),
+                            MsiValue::String(col.name.clone()),
+                            MsiValue::Integer(encode_msi_column_type(col)),
+                        ]);
+                    }
+                }
+            }
+            Some(tbl)
+        }
+        _ => None,
+    }
+}
+
+fn exec_alter_table(db: &mut MsiDatabase, alt: &AlterTableStmt) -> MsiResult<usize> {
+    let table = db
+        .get_table_mut(&alt.name)
+        .ok_or_else(|| MsiError::TableNotFound(alt.name.clone()))?;
+    match &alt.action {
+        AlterAction::AddColumn(col) => {
+            if table.column_index(&col.name).is_some() {
+                return Err(MsiError::ConstraintViolation(format!(
+                    "column '{}' already exists in table '{}'",
+                    col.name, table.name
+                )));
+            }
+            if !col.nullable && !table.rows.is_empty() {
+                return Err(MsiError::ConstraintViolation(format!(
+                    "cannot add NOT NULL column '{}' to non-empty table '{}'",
+                    col.name, table.name
+                )));
+            }
+            table.columns.push(col.clone());
+            for row in &mut table.rows {
+                row.push(MsiValue::Null);
+            }
+            Ok(0)
+        }
+        AlterAction::Hold => {
+            table.temporary = true;
+            Ok(0)
+        }
+        AlterAction::Free => {
+            table.temporary = false;
+            Ok(0)
+        }
+    }
+}
+
 fn exec_select(
     db: &MsiDatabase,
     sel: &SelectStmt,
     params: Option<&MsiRecord>,
     param_cursor: &mut usize,
 ) -> MsiResult<(Vec<MsiColumnDef>, Vec<MsiRecord>)> {
-    let mut source_tables: Vec<&MsiTable> = Vec::with_capacity(sel.from.len());
-    for name in &sel.from {
-        let t = db
-            .get_table(name)
-            .ok_or_else(|| MsiError::TableNotFound(name.clone()))?;
-        source_tables.push(t);
+    enum TableSource<'a> {
+        Borrowed(&'a MsiTable),
+        Virtual(MsiTable),
     }
+    impl<'a> TableSource<'a> {
+        fn as_table(&self) -> &MsiTable {
+            match self {
+                Self::Borrowed(t) => t,
+                Self::Virtual(t) => t,
+            }
+        }
+    }
+
+    let mut source_holders: Vec<TableSource<'_>> = Vec::with_capacity(sel.from.len());
+    for name in &sel.from {
+        if let Some(t) = db.get_table(name) {
+            source_holders.push(TableSource::Borrowed(t));
+        } else if let Some(vt) = build_catalog_table(db, name) {
+            source_holders.push(TableSource::Virtual(vt));
+        } else {
+            return Err(MsiError::TableNotFound(name.clone()));
+        }
+    }
+    let source_tables: Vec<&MsiTable> = source_holders.iter().map(TableSource::as_table).collect();
 
     let table_meta: Vec<(&str, &[MsiColumnDef])> = source_tables
         .iter()
@@ -1772,6 +2570,24 @@ fn exec_select(
                             column: c.name.clone(),
                         });
                     }
+                }
+            }
+            SelectItem::TableWildcard(target_table) => {
+                let mut found = false;
+                for &(tname, cols) in &table_meta {
+                    if tname == target_table {
+                        found = true;
+                        for c in cols {
+                            out_cols.push(c.clone());
+                            projection.push(ColumnRef {
+                                table: Some(tname.to_string()),
+                                column: c.name.clone(),
+                            });
+                        }
+                    }
+                }
+                if !found {
+                    return Err(MsiError::TableNotFound(target_table.clone()));
                 }
             }
             SelectItem::Column(cref) => {
@@ -1884,11 +2700,13 @@ fn exec_update(
     }
 
     let cols_snapshot = table.columns.clone();
+    let pk_indices = table.primary_key_indices();
     let tname = table.name.clone();
     let table_meta = [(tname.as_str(), cols_snapshot.as_slice())];
 
+    let mut next_rows = table.rows.clone();
     let mut updated = 0usize;
-    for row in &mut table.rows {
+    for row in &mut next_rows {
         let ctx = RowContext {
             tables: &table_meta,
             values: row.clone(),
@@ -1905,6 +2723,27 @@ fn exec_update(
             updated += 1;
         }
     }
+
+    // Verify primary key uniqueness across all rows before committing the update.
+    if !pk_indices.is_empty() && updated > 0 {
+        for i in 0..next_rows.len() {
+            for j in (i + 1)..next_rows.len() {
+                if pk_indices.iter().all(|&idx| next_rows[i][idx] == next_rows[j][idx]) {
+                    let key_desc: Vec<String> = pk_indices
+                        .iter()
+                        .map(|&idx| next_rows[j][idx].to_display_string())
+                        .collect();
+                    return Err(MsiError::DuplicatePrimaryKey(format!(
+                        "table '{}' key ({})",
+                        tname,
+                        key_desc.join(", ")
+                    )));
+                }
+            }
+        }
+    }
+
+    table.rows = next_rows;
     Ok(updated)
 }
 
@@ -2087,5 +2926,370 @@ mod tests {
             rec.format_record(Some(&db)),
             "Installing vibeApp file app.exe (4096 bytes)"
         );
+    }
+
+    fn build_sample_installer_db() -> MsiDatabase {
+        let mut db = MsiDatabase::with_standard_schema();
+        db.set_property("ProductName", "Acme Studio").unwrap();
+        db.set_property("ProductVersion", "3.2.1").unwrap();
+        db.set_property("Manufacturer", "Acme Corp").unwrap();
+
+        // Standard MSI Directory tree.
+        for (id, parent, def) in [
+            ("TARGETDIR", None, "SourceDir"),
+            ("ProgramFilesFolder", Some("TARGETDIR"), "PFiles|Program Files"),
+            ("INSTALLDIR", Some("ProgramFilesFolder"), "ACME~1|Acme Studio:src"),
+            ("BinDir", Some("INSTALLDIR"), "bin"),
+            ("ProgramMenuFolder", Some("TARGETDIR"), "Programs"),
+            ("AppMenuDir", Some("ProgramMenuFolder"), "ACME~1|Acme Studio"),
+            ("DesktopFolder", Some("TARGETDIR"), "Desktop"),
+            ("SystemFolder", Some("TARGETDIR"), "System32"),
+        ] {
+            let mut rec = MsiRecord::new(3);
+            rec.set_string(1, id).unwrap();
+            if let Some(p) = parent {
+                rec.set_string(2, p).unwrap();
+            }
+            rec.set_string(3, def).unwrap();
+            db.execute_sql(
+                "INSERT INTO Directory (Directory, Directory_Parent, DefaultDir) VALUES (?, ?, ?)",
+                Some(&rec),
+            )
+            .unwrap();
+        }
+
+        // Features.
+        db.execute_sql(
+            "INSERT INTO Feature (Feature, Feature_Parent, Title, Description, Display, Level, Directory_, Attributes) \
+             VALUES ('MainFeature', NULL, 'Main Application', 'Core binaries', 1, 1, 'INSTALLDIR', 0)",
+            None,
+        )
+        .unwrap();
+        db.execute_sql(
+            "INSERT INTO Feature (Feature, Feature_Parent, Title, Description, Display, Level, Directory_, Attributes) \
+             VALUES ('DocsFeature', 'MainFeature', 'Documentation', 'User guide', 2, 1, 'INSTALLDIR', 0)",
+            None,
+        )
+        .unwrap();
+
+        // Components.
+        db.execute_sql(
+            "INSERT INTO Component (Component, ComponentId, Directory_, Attributes, Condition, KeyPath) \
+             VALUES ('CoreBinComp', '{AAAAAAAA-1111-2222-3333-444444444444}', 'BinDir', 0, NULL, 'AcmeExe')",
+            None,
+        )
+        .unwrap();
+        db.execute_sql(
+            "INSERT INTO Component (Component, ComponentId, Directory_, Attributes, Condition, KeyPath) \
+             VALUES ('DocsComp', '{BBBBBBBB-1111-2222-3333-444444444444}', 'INSTALLDIR', 0, NULL, 'ManualPdf')",
+            None,
+        )
+        .unwrap();
+
+        // FeatureComponents.
+        db.execute_sql(
+            "INSERT INTO FeatureComponents (Feature_, Component_) VALUES ('MainFeature', 'CoreBinComp')",
+            None,
+        )
+        .unwrap();
+        db.execute_sql(
+            "INSERT INTO FeatureComponents (Feature_, Component_) VALUES ('DocsFeature', 'DocsComp')",
+            None,
+        )
+        .unwrap();
+
+        // Files.
+        db.execute_sql(
+            "INSERT INTO File (File, Component_, FileName, FileSize, Version, Language, Attributes, Sequence) \
+             VALUES ('AcmeExe', 'CoreBinComp', 'ACME~1.EXE|AcmeStudio.exe', 1048576, '3.2.1.0', '1033', 512, 2)",
+            None,
+        )
+        .unwrap();
+        db.execute_sql(
+            "INSERT INTO File (File, Component_, FileName, FileSize, Version, Language, Attributes, Sequence) \
+             VALUES ('CoreDll', 'CoreBinComp', 'acmecore.dll', 262144, '3.2.1.0', '1033', 512, 1)",
+            None,
+        )
+        .unwrap();
+        db.execute_sql(
+            "INSERT INTO File (File, Component_, FileName, FileSize, Version, Language, Attributes, Sequence) \
+             VALUES ('ManualPdf', 'DocsComp', 'USERGU~1.PDF|User Guide.pdf', 524288, NULL, NULL, 512, 3)",
+            None,
+        )
+        .unwrap();
+
+        // Shortcuts: one non-advertised ([#FileKey]), one advertised (Feature -> Component KeyPath).
+        db.execute_sql(
+            "INSERT INTO Shortcut (Shortcut, Directory_, Name, Component_, Target, Arguments, Description, Hotkey, Icon_, IconIndex, ShowCmd, WkDir) \
+             VALUES ('DesktopShortcut', 'DesktopFolder', 'ACME~1|Acme Studio', 'CoreBinComp', '[#AcmeExe]', '--mode [ProductVersion]', 'Launch [ProductName]', 0, 'AppIcon', 0, 1, 'BinDir')",
+            None,
+        )
+        .unwrap();
+        db.execute_sql(
+            "INSERT INTO Shortcut (Shortcut, Directory_, Name, Component_, Target, Arguments, Description, Hotkey, Icon_, IconIndex, ShowCmd, WkDir) \
+             VALUES ('StartMenuShortcut', 'AppMenuDir', 'ACME~1.LNK|Acme Studio.lnk', 'CoreBinComp', 'MainFeature', NULL, 'Start Menu entry for [ProductName]', NULL, NULL, NULL, 1, 'INSTALLDIR')",
+            None,
+        )
+        .unwrap();
+
+        db
+    }
+
+    #[test]
+    fn property_table_queries_and_deletion() {
+        let mut db = build_sample_installer_db();
+        let props = db.list_properties().unwrap();
+        assert_eq!(props.len(), 3);
+        assert_eq!(props.get("Manufacturer").map(String::as_str), Some("Acme Corp"));
+        assert_eq!(props.get("ProductName").map(String::as_str), Some("Acme Studio"));
+        assert_eq!(props.get("ProductVersion").map(String::as_str), Some("3.2.1"));
+
+        assert!(db.delete_property("Manufacturer").unwrap());
+        assert!(!db.delete_property("Manufacturer").unwrap());
+        assert!(db.get_property("Manufacturer").is_none());
+        assert_eq!(db.list_properties().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn directory_table_standard_folders_overrides_and_cycles() {
+        let mut db = build_sample_installer_db();
+        let all = db.resolve_all_directories().unwrap();
+        assert_eq!(all.get("TARGETDIR").map(String::as_str), Some("C:\\"));
+        assert_eq!(
+            all.get("ProgramFilesFolder").map(String::as_str),
+            Some("C:\\Program Files")
+        );
+        assert_eq!(
+            all.get("INSTALLDIR").map(String::as_str),
+            Some("C:\\Program Files\\Acme Studio")
+        );
+        assert_eq!(
+            all.get("BinDir").map(String::as_str),
+            Some("C:\\Program Files\\Acme Studio\\bin")
+        );
+        assert_eq!(
+            all.get("DesktopFolder").map(String::as_str),
+            Some("C:\\Users\\Public\\Desktop")
+        );
+        assert_eq!(
+            all.get("AppMenuDir").map(String::as_str),
+            Some("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Acme Studio")
+        );
+        assert_eq!(
+            all.get("SystemFolder").map(String::as_str),
+            Some("C:\\Windows\\System32")
+        );
+
+        // Command-line property override for INSTALLDIR propagates to child directories.
+        db.set_property("INSTALLDIR", "D:\\CustomApps\\Acme\\").unwrap();
+        assert_eq!(
+            db.resolve_directory("INSTALLDIR").as_deref(),
+            Some("D:\\CustomApps\\Acme")
+        );
+        assert_eq!(
+            db.resolve_directory("BinDir").as_deref(),
+            Some("D:\\CustomApps\\Acme\\bin")
+        );
+
+        // Missing directory returns None.
+        assert_eq!(db.resolve_directory("NoSuchDir"), None);
+
+        // Cyclic Directory_Parent terminates cleanly.
+        db.execute_sql(
+            "INSERT INTO Directory (Directory, Directory_Parent, DefaultDir) VALUES ('CycleA', 'CycleB', 'a')",
+            None,
+        )
+        .unwrap();
+        db.execute_sql(
+            "INSERT INTO Directory (Directory, Directory_Parent, DefaultDir) VALUES ('CycleB', 'CycleA', 'b')",
+            None,
+        )
+        .unwrap();
+        assert!(db.resolve_directory("CycleA").is_some());
+    }
+
+    #[test]
+    fn file_table_queries_and_multi_table_joins() {
+        let db = build_sample_installer_db();
+
+        // All files ordered by Sequence.
+        let files = db.query_files().unwrap();
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].file_key, "CoreDll");
+        assert_eq!(files[0].sequence, 1);
+        assert_eq!(
+            files[0].target_path,
+            "C:\\Program Files\\Acme Studio\\bin\\acmecore.dll"
+        );
+        assert_eq!(files[1].file_key, "AcmeExe");
+        assert_eq!(files[1].short_name, "ACME~1.EXE");
+        assert_eq!(files[1].long_name, "AcmeStudio.exe");
+        assert_eq!(
+            files[1].target_path,
+            "C:\\Program Files\\Acme Studio\\bin\\AcmeStudio.exe"
+        );
+        assert_eq!(files[2].file_key, "ManualPdf");
+        assert_eq!(
+            files[2].target_path,
+            "C:\\Program Files\\Acme Studio\\User Guide.pdf"
+        );
+
+        // Filter by component and by feature.
+        let comp_files = db.query_files_for_component("CoreBinComp").unwrap();
+        assert_eq!(comp_files.len(), 2);
+        let feat_files = db.query_files_for_feature("DocsFeature").unwrap();
+        assert_eq!(feat_files.len(), 1);
+        assert_eq!(feat_files[0].file_key, "ManualPdf");
+
+        // Direct path resolution helpers.
+        assert_eq!(
+            db.resolve_file_path("AcmeExe").as_deref(),
+            Some("C:\\Program Files\\Acme Studio\\bin\\AcmeStudio.exe")
+        );
+        assert_eq!(
+            db.resolve_file_short_path("AcmeExe").as_deref(),
+            Some("C:\\Program Files\\Acme Studio\\bin\\ACME~1.EXE")
+        );
+
+        // 3-table INNER JOIN ... ON ... INNER JOIN ... ON ... with Table.* projection.
+        let rows = db
+            .query_sql(
+                "SELECT File.File, Directory.Directory FROM File \
+                 INNER JOIN Component ON File.Component_ = Component.Component \
+                 INNER JOIN Directory ON Component.Directory_ = Directory.Directory \
+                 WHERE File.FileSize >= 500000 ORDER BY File.Sequence ASC",
+                None,
+            )
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].get_string(1).as_deref(), Some("AcmeExe"));
+        assert_eq!(rows[0].get_string(2).as_deref(), Some("BinDir"));
+        assert_eq!(rows[1].get_string(1).as_deref(), Some("ManualPdf"));
+        assert_eq!(rows[1].get_string(2).as_deref(), Some("INSTALLDIR"));
+
+        let star_rows = db
+            .query_sql(
+                "SELECT File.* FROM File INNER JOIN Component ON File.Component_ = Component.Component WHERE Component.Component = 'DocsComp'",
+                None,
+            )
+            .unwrap();
+        assert_eq!(star_rows.len(), 1);
+        assert_eq!(star_rows[0].field_count(), 8);
+        assert_eq!(star_rows[0].get_string(1).as_deref(), Some("ManualPdf"));
+    }
+
+    #[test]
+    fn shortcut_table_queries_and_target_resolution() {
+        let db = build_sample_installer_db();
+        let shortcuts = db.query_shortcuts().unwrap();
+        assert_eq!(shortcuts.len(), 2);
+
+        // Sorted by Shortcut key: DesktopShortcut, StartMenuShortcut.
+        let desktop = &shortcuts[0];
+        assert_eq!(desktop.shortcut_key, "DesktopShortcut");
+        assert_eq!(desktop.directory_path, "C:\\Users\\Public\\Desktop");
+        assert_eq!(desktop.short_name, "ACME~1");
+        assert_eq!(desktop.long_name, "Acme Studio");
+        assert_eq!(
+            desktop.lnk_path,
+            "C:\\Users\\Public\\Desktop\\Acme Studio.lnk"
+        );
+        assert_eq!(
+            desktop.target,
+            "C:\\Program Files\\Acme Studio\\bin\\AcmeStudio.exe"
+        );
+        assert_eq!(desktop.arguments.as_deref(), Some("--mode 3.2.1"));
+        assert_eq!(desktop.description.as_deref(), Some("Launch Acme Studio"));
+        assert_eq!(
+            desktop.working_dir.as_deref(),
+            Some("C:\\Program Files\\Acme Studio\\bin")
+        );
+        assert_eq!(desktop.show_cmd, Some(1));
+
+        // Advertised shortcut targets Feature -> resolves Component's KeyPath file.
+        let start_menu = &shortcuts[1];
+        assert_eq!(start_menu.shortcut_key, "StartMenuShortcut");
+        assert_eq!(
+            start_menu.lnk_path,
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Acme Studio\\Acme Studio.lnk"
+        );
+        assert_eq!(
+            start_menu.target,
+            "C:\\Program Files\\Acme Studio\\bin\\AcmeStudio.exe"
+        );
+        assert_eq!(
+            start_menu.working_dir.as_deref(),
+            Some("C:\\Program Files\\Acme Studio")
+        );
+
+        assert_eq!(db.query_shortcuts_for_component("CoreBinComp").unwrap().len(), 2);
+        assert_eq!(db.query_shortcuts_for_component("DocsComp").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn formatted_strings_catalog_tables_alter_and_update_pk() {
+        let mut db = build_sample_installer_db();
+
+        // Formatted string expansion: [#File], [!File], [$Comp], [Dir], escapes, {conditional}.
+        assert_eq!(
+            db.format_string("[#AcmeExe] / [!AcmeExe]"),
+            "C:\\Program Files\\Acme Studio\\bin\\AcmeStudio.exe / C:\\Program Files\\Acme Studio\\bin\\ACME~1.EXE"
+        );
+        assert_eq!(
+            db.format_string("[$CoreBinComp]"),
+            "C:\\Program Files\\Acme Studio\\bin"
+        );
+        assert_eq!(
+            db.format_string("[INSTALLDIR]readme.txt"),
+            "C:\\Program Files\\Acme Studio\\readme.txt"
+        );
+        assert_eq!(
+            db.format_string("[\\[]ProductName[\\]] = [ProductName]{ (missing: [NoSuchProp])}{ v[ProductVersion]}"),
+            "[ProductName] = Acme Studio v3.2.1"
+        );
+        assert_eq!(db.format_string("a[~]b"), "a\0b");
+
+        // Virtual _Tables and _Columns catalog queries.
+        let tables = db
+            .query_sql("SELECT Name FROM _Tables ORDER BY Name ASC", None)
+            .unwrap();
+        let table_names: Vec<String> = tables
+            .iter()
+            .filter_map(|r| r.get_string(1))
+            .collect();
+        assert!(table_names.contains(&"Shortcut".to_string()));
+        assert!(table_names.contains(&"Property".to_string()));
+        assert!(table_names.contains(&"File".to_string()));
+        assert!(table_names.contains(&"Directory".to_string()));
+
+        let cols = db
+            .query_sql(
+                "SELECT Number, Name, Type FROM _Columns WHERE Table = 'Shortcut' ORDER BY Number ASC",
+                None,
+            )
+            .unwrap();
+        assert_eq!(cols.len(), 12);
+        assert_eq!(cols[0].get_integer(1), Some(1));
+        assert_eq!(cols[0].get_string(2).as_deref(), Some("Shortcut"));
+
+        // ALTER TABLE ADD column.
+        db.execute_sql("ALTER TABLE `Property` ADD `Comment` CHAR(64)", None)
+            .unwrap();
+        let altered = db
+            .query_sql(
+                "SELECT Name FROM _Columns WHERE Table = 'Property' ORDER BY Number ASC",
+                None,
+            )
+            .unwrap();
+        assert_eq!(altered.len(), 3);
+        assert_eq!(altered[2].get_string(1).as_deref(), Some("Comment"));
+
+        // UPDATE violating primary key uniqueness must fail atomically.
+        let err = db.execute_sql(
+            "UPDATE `Property` SET `Property` = 'ProductName' WHERE `Property` = 'ProductVersion'",
+            None,
+        );
+        assert!(matches!(err, Err(MsiError::DuplicatePrimaryKey(_))));
+        assert_eq!(db.get_property("ProductVersion").as_deref(), Some("3.2.1"));
     }
 }

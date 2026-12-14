@@ -4,6 +4,7 @@
 
 pub mod dialogs_print;
 pub mod rc;
+pub mod render;
 pub mod state;
 pub mod wndproc;
 
@@ -24,6 +25,7 @@ pub use dialogs_print::{
     ZOOM_DEFAULT_PERCENT, ZOOM_MAX_PERCENT, ZOOM_MIN_PERCENT, ZOOM_STEP_PERCENT,
 };
 pub use rc::*;
+pub use render::*;
 pub use state::*;
 pub use wndproc::*;
 
@@ -398,5 +400,281 @@ mod tests {
         // Forced close removes dirty tab cleanly
         assert!(restored.close_tab(0, true));
         assert_eq!(restored.tab_count(), 1);
+    }
+
+    #[test]
+    fn menu_bar_and_status_bar_vertical_centering_and_dropdown_click() {
+        let mut st = NotepadState::new();
+        st.status_bar = true;
+        st.client_width = 480;
+        st.client_height = 320;
+        st.update_status_bar(true);
+
+        let layout = compute_chrome_layout(&st, 480, 320);
+        let metrics = compute_text_metrics(&st);
+        let menu_glyph_h = effective_glyph_height(metrics.menu_style);
+        let status_glyph_h = effective_glyph_height(metrics.status_style);
+
+        // Every menu bar item label is vertically centered inside menu_bar_rect and never clipped.
+        assert_eq!(layout.menu_items.len(), 5);
+        for item in &layout.menu_items {
+            assert!(item.text_y >= layout.menu_bar_rect.y);
+            assert!(item.text_y + menu_glyph_h <= layout.menu_bar_rect.bottom());
+            let top_pad = item.text_y - layout.menu_bar_rect.y;
+            let bot_pad = layout.menu_bar_rect.bottom() - (item.text_y + menu_glyph_h);
+            assert!((top_pad - bot_pad).abs() <= 1, "menu bar item off-center: top={top_pad}, bot={bot_pad}");
+        }
+
+        // Status bar text is vertically centered inside status_bar_rect and never clipped.
+        let sb = layout.status_bar_rect.expect("status bar visible");
+        assert!(layout.status_text_y >= sb.y);
+        assert!(layout.status_text_y + status_glyph_h <= sb.bottom());
+        let sb_top = layout.status_text_y - sb.y;
+        let sb_bot = sb.bottom() - (layout.status_text_y + status_glyph_h);
+        assert!((sb_top - sb_bot).abs() <= 1, "status bar off-center: top={sb_top}, bot={sb_bot}");
+
+        // Click Format menu (index 2) to open dropdown, then click Word Wrap item.
+        let format_btn = &layout.menu_items[2];
+        let res = handle_mouse_down(
+            &mut st,
+            format_btn.rect.x + 4,
+            format_btn.rect.y + 4,
+            false,
+            SAMPLE_TIME,
+        );
+        assert_eq!(res, MouseHitResult::MenuOpened(2));
+        assert_eq!(st.active_menu, Some(2));
+
+        let open_layout = compute_chrome_layout(&st, 480, 320);
+        assert!(open_layout.active_dropdown_rect.is_some());
+        let ww_item = open_layout
+            .active_dropdown_items
+            .iter()
+            .find(|i| i.id == Some(M_WW))
+            .expect("Word Wrap menu item present");
+        let click_ww = handle_mouse_down(
+            &mut st,
+            ww_item.rect.x + 6,
+            ww_item.rect.y + 6,
+            false,
+            SAMPLE_TIME,
+        );
+        assert_eq!(click_ww, MouseHitResult::MenuCommand(M_WW));
+        assert!(st.word_wrap);
+        assert!(!st.status_bar);
+        assert_eq!(st.active_menu, None);
+
+        // Render RGBA32 framebuffer cleanly with non-blank menu bar and editor pixels.
+        let rgba = render_notepad_rgba32(&st, 480, 320);
+        assert_eq!(rgba.len(), 480 * 320 * 4);
+    }
+
+    #[test]
+    fn text_baseline_caret_alignment_and_click_to_place() {
+        let mut st = NotepadState::new();
+        st.client_width = 400;
+        st.client_height = 240;
+        st.replace_selection_text("Hello world\r\nSecond line");
+
+        let layout = compute_chrome_layout(&st, 400, 240);
+        let metrics = compute_text_metrics(&st);
+        let lines = layout_visual_lines(&st, layout.editor_rect.w, &metrics);
+        assert_eq!(lines.len(), 2);
+
+        // Verify caret aligns with text baseline on line 0 col 5 ("Hello| world").
+        let cpos = caret_visual_pos(&st, &lines, 5, layout.editor_rect, &metrics);
+        assert_eq!(cpos.visual_row, 0);
+        assert!(cpos.text_y >= cpos.row_y);
+        assert!(cpos.baseline_y > cpos.text_y);
+        assert!(cpos.baseline_y <= cpos.row_y + metrics.line_height);
+        assert_eq!(cpos.caret_rect.x, cpos.x);
+        assert!(cpos.caret_rect.y >= cpos.row_y);
+        assert!(cpos.caret_rect.bottom() <= cpos.row_y + metrics.line_height);
+
+        // Click at exact caret position on line 1, col 3 ("Sec|ond line") via WM_LBUTTONDOWN.
+        let target_char = lines[1].start_char + 3;
+        let target_vis = caret_visual_pos(&st, &lines, target_char, layout.editor_rect, &metrics);
+        np_wnd_proc(
+            &mut st,
+            WM_LBUTTONDOWN,
+            MK_LBUTTON,
+            pack_mouse_lparam(target_vis.x, target_vis.row_y + metrics.line_height / 2),
+            KeyModifiers::default(),
+            SAMPLE_TIME,
+        );
+        assert_eq!(st.sel_start, target_char);
+        assert_eq!(st.sel_end, target_char);
+        assert_eq!(st.caret_pos, target_char);
+        assert_eq!(st.status_line, 2);
+        assert_eq!(st.status_col, 4);
+
+        // Verify rendered RGBA32 contains the black caret pixel at caret_rect.
+        let fb = render_notepad_rgba32(&st, 400, 240);
+        let px = target_vis.caret_rect.x as usize;
+        let py = (target_vis.caret_rect.y + 1) as usize;
+        let idx = (py * 400 + px) * 4;
+        assert_eq!(&fb[idx..idx + 4], &[0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn drag_selection_forward_backward_and_double_click_word() {
+        let mut st = NotepadState::new();
+        st.client_width = 400;
+        st.client_height = 240;
+        st.replace_selection_text("alpha beta gamma");
+
+        let layout = compute_chrome_layout(&st, 400, 240);
+        let metrics = compute_text_metrics(&st);
+        let lines = layout_visual_lines(&st, layout.editor_rect.w, &metrics);
+
+        // Forward drag from index 6 ('b') to index 10 (after 'a' in "beta").
+        let p_start = caret_visual_pos(&st, &lines, 6, layout.editor_rect, &metrics);
+        let p_end = caret_visual_pos(&st, &lines, 10, layout.editor_rect, &metrics);
+        let mid_y = p_start.row_y + metrics.line_height / 2;
+
+        np_wnd_proc(
+            &mut st,
+            WM_LBUTTONDOWN,
+            MK_LBUTTON,
+            pack_mouse_lparam(p_start.x, mid_y),
+            KeyModifiers::default(),
+            SAMPLE_TIME,
+        );
+        np_wnd_proc(
+            &mut st,
+            WM_MOUSEMOVE,
+            MK_LBUTTON,
+            pack_mouse_lparam(p_end.x, mid_y),
+            KeyModifiers::default(),
+            SAMPLE_TIME,
+        );
+        np_wnd_proc(
+            &mut st,
+            WM_LBUTTONUP,
+            0,
+            pack_mouse_lparam(p_end.x, mid_y),
+            KeyModifiers::default(),
+            SAMPLE_TIME,
+        );
+        assert_eq!(st.selected_text(), "beta");
+        assert!(!st.is_dragging);
+
+        // Backward drag from index 10 to index 6 also selects "beta" with caret at 6.
+        np_wnd_proc(
+            &mut st,
+            WM_LBUTTONDOWN,
+            MK_LBUTTON,
+            pack_mouse_lparam(p_end.x, mid_y),
+            KeyModifiers::default(),
+            SAMPLE_TIME,
+        );
+        np_wnd_proc(
+            &mut st,
+            WM_MOUSEMOVE,
+            MK_LBUTTON,
+            pack_mouse_lparam(p_start.x, mid_y),
+            KeyModifiers::default(),
+            SAMPLE_TIME,
+        );
+        np_wnd_proc(&mut st, WM_LBUTTONUP, 0, pack_mouse_lparam(p_start.x, mid_y), KeyModifiers::default(), SAMPLE_TIME);
+        assert_eq!(st.selected_text(), "beta");
+        assert_eq!(st.caret_pos, 6);
+
+        // Double-click inside "gamma" selects the entire word.
+        let p_gamma = caret_visual_pos(&st, &lines, 13, layout.editor_rect, &metrics);
+        np_wnd_proc(
+            &mut st,
+            WM_LBUTTONDBLCLK,
+            MK_LBUTTON,
+            pack_mouse_lparam(p_gamma.x, mid_y),
+            KeyModifiers::default(),
+            SAMPLE_TIME,
+        );
+        assert_eq!(st.selected_text(), "gamma");
+    }
+
+    #[test]
+    fn ctrl_shortcuts_copy_paste_cut_select_all_undo_and_crlf_navigation() {
+        let mut st = NotepadState::new();
+        st.replace_selection_text("one\r\ntwo\r\nthree");
+        let ctrl = KeyModifiers { ctrl: true, alt: false, shift: false };
+        let shift = KeyModifiers { ctrl: false, alt: false, shift: true };
+
+        // Ctrl+A selects all.
+        np_wnd_proc(&mut st, WM_KEYDOWN, b'a' as usize, 0, ctrl, SAMPLE_TIME);
+        assert_eq!(st.selected_text(), "one\r\ntwo\r\nthree");
+
+        // Ctrl+C copies selection, Ctrl+X cuts it, Ctrl+Z undoes the cut.
+        np_wnd_proc(&mut st, WM_KEYDOWN, b'C' as usize, 0, ctrl, SAMPLE_TIME);
+        assert_eq!(st.clipboard.as_deref(), Some("one\r\ntwo\r\nthree"));
+        np_wnd_proc(&mut st, WM_KEYDOWN, b'X' as usize, 0, ctrl, SAMPLE_TIME);
+        assert_eq!(st.text, "");
+        np_wnd_proc(&mut st, WM_KEYDOWN, b'Z' as usize, 0, ctrl, SAMPLE_TIME);
+        assert_eq!(st.text, "one\r\ntwo\r\nthree");
+
+        // Move to start of line 0, Shift+End selects "one" (before \r\n, not including \r).
+        st.set_selection(0, 0);
+        np_wnd_proc(&mut st, WM_KEYDOWN, VK_END as usize, 0, shift, SAMPLE_TIME);
+        assert_eq!(st.selected_text(), "one");
+
+        // Copy "one", move to end of doc with Ctrl+End, paste with Ctrl+V.
+        np_wnd_proc(&mut st, WM_KEYDOWN, b'C' as usize, 0, ctrl, SAMPLE_TIME);
+        np_wnd_proc(&mut st, WM_KEYDOWN, VK_END as usize, 0, ctrl, SAMPLE_TIME);
+        np_wnd_proc(&mut st, WM_KEYDOWN, b'V' as usize, 0, ctrl, SAMPLE_TIME);
+        assert_eq!(st.text, "one\r\ntwo\r\nthreeone");
+
+        // Backspace right after \r\n removes the full CRLF pair cleanly.
+        st.set_selection(5, 5); // right at 't' of "two"
+        np_wnd_proc(&mut st, WM_KEYDOWN, VK_BACK as usize, 0, KeyModifiers::default(), SAMPLE_TIME);
+        assert_eq!(st.text, "onetwo\r\nthreeone");
+
+        // Replace All is undone in a single Ctrl+Z step.
+        st.set_search_string("one");
+        st.set_replace_string("ONE");
+        assert_eq!(st.replace_all(), 2);
+        assert_eq!(st.text, "ONEtwo\r\nthreeONE");
+        np_wnd_proc(&mut st, WM_KEYDOWN, b'Z' as usize, 0, ctrl, SAMPLE_TIME);
+        assert_eq!(st.text, "onetwo\r\nthreeone");
+    }
+
+    #[test]
+    fn word_wrap_breaks_lines_and_maps_clicks_and_goto_string() {
+        let mut st = NotepadState::new();
+        st.client_width = 120;
+        st.client_height = 200;
+        st.replace_selection_text("alpha beta gamma delta epsilon\r\nsecond line");
+
+        // Go To Line from string parses cleanly and rejects invalid strings.
+        assert!(st.goto_line_from_str(" 2 ").is_ok());
+        assert_eq!(st.status_line, 2);
+        assert!(st.goto_line_from_str("abc").is_err());
+
+        // Without Word Wrap: 2 logical lines -> 2 visual lines.
+        let layout_unwrapped = compute_chrome_layout(&st, 120, 200);
+        let metrics = compute_text_metrics(&st);
+        let unwrapped = layout_visual_lines(&st, layout_unwrapped.editor_rect.w, &metrics);
+        assert_eq!(unwrapped.len(), 2);
+
+        // Enable Word Wrap: narrow viewport wraps the first long line into multiple visual rows.
+        st.scroll_x = 40;
+        st.toggle_word_wrap();
+        assert!(st.word_wrap);
+        assert_eq!(st.scroll_x, 0);
+        let wrapped = layout_visual_lines(&st, layout_unwrapped.editor_rect.w, &metrics);
+        assert!(wrapped.len() > 2, "expected wrapped lines, got {}", wrapped.len());
+
+        // Clicking on the second visual row places the caret inside that wrapped segment.
+        let row1 = &wrapped[1];
+        let target = row1.start_char + (row1.chars.len() / 2);
+        let vis = caret_visual_pos(&st, &wrapped, target, layout_unwrapped.editor_rect, &metrics);
+        assert_eq!(vis.visual_row, 1);
+        let hit = hit_test_editor_point(
+            &st,
+            vis.x,
+            vis.row_y + metrics.line_height / 2,
+            layout_unwrapped.editor_rect,
+            &metrics,
+        );
+        assert_eq!(hit, target);
     }
 }

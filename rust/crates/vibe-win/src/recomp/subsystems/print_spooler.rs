@@ -8,9 +8,13 @@
 //! Implements:
 //! - Print Queue columns: `Document Name | Status | Owner | Pages | Size | Submitted`
 //! - Pre-installed virtual printers: `Microsoft Print to PDF` and `Microsoft XPS Document Writer`
-//! - Job control (`Pause`, `Resume`, `Cancel`, `Restart`) and printer control
-//!   (`Pause Printing`, `Cancel All Documents`, `Use Printer Offline`, `Set as Default Printer`,
-//!   `Print Test Page`)
+//! - Dynamic printer management (`AddPrinter`, `DeletePrinter`, `EnumPrinters`, `OpenPrinter`, `ClosePrinter`)
+//! - Streaming Win32 spooler sessions (`StartDocPrinter`, `StartPagePrinter`, `WritePrinter`,
+//!   `EndPagePrinter`, `EndDocPrinter`, `AbortPrinter`)
+//! - Priority-based job scheduling (`Priority 1..=99`), job control (`Pause`, `Resume`, `Cancel`,
+//!   `Restart`), and printer control (`Pause Printing`, `Cancel All Documents`,
+//!   `Use Printer Offline`, `Set as Default Printer`, `Print Test Page`)
+//! - Real PDF 1.4 and OpenXPS (OPC ZIP) print-to-file output buffer generation on job completion
 //! - Win32 `WM_COMMAND`, `WM_TIMER`, `WM_KEYDOWN`, and `WM_CLOSE` message dispatch
 //! - Self-contained RGBA32 software renderer with classic Win32 chrome, ListView headers,
 //!   selection highlight, status bar, and modal property sheets
@@ -190,10 +194,23 @@ pub const PRINTER_STATUS_ERROR: u32 = 0x0000_0002;
 pub const PRINTER_STATUS_OFFLINE: u32 = 0x0000_0080;
 pub const PRINTER_STATUS_PRINTING: u32 = 0x0000_0400;
 
+// Win32 Spooler Priority & Enumeration Constants
+pub const DEF_PRIORITY: u32 = 1;
+pub const MIN_PRIORITY: u32 = 1;
+pub const MAX_PRIORITY: u32 = 99;
+
+pub const PRINTER_ENUM_DEFAULT: u32 = 0x0000_0001;
+pub const PRINTER_ENUM_LOCAL: u32 = 0x0000_0002;
+
 // Win32 Spooler Error Codes
 pub const ERROR_SUCCESS: u32 = 0;
-pub const ERROR_INVALID_PRINTER_NAME: u32 = 1801;
+pub const ERROR_INVALID_HANDLE: u32 = 6;
 pub const ERROR_INVALID_PARAMETER: u32 = 87;
+pub const ERROR_SERVICE_NOT_ACTIVE: u32 = 1062;
+pub const ERROR_INVALID_PRINTER_NAME: u32 = 1801;
+pub const ERROR_PRINTER_ALREADY_EXISTS: u32 = 1802;
+pub const ERROR_INVALID_DATATYPE: u32 = 1804;
+pub const ERROR_PRINTER_HAS_JOBS_QUEUED: u32 = 3009;
 pub const ERROR_PRINTER_NOT_FOUND: u32 = 3012;
 pub const ERROR_JOB_NOT_FOUND: u32 = 3013;
 
@@ -1091,6 +1108,58 @@ impl PrinterInfo {
     }
 }
 
+/// Output document container format produced by a virtual print-to-file driver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrintOutputFormat {
+    Pdf,
+    Xps,
+    Raw,
+}
+
+impl PrintOutputFormat {
+    pub fn from_extension(ext: &str) -> Self {
+        if ext.eq_ignore_ascii_case("pdf") {
+            Self::Pdf
+        } else if ext.eq_ignore_ascii_case("xps") || ext.eq_ignore_ascii_case("oxps") {
+            Self::Xps
+        } else {
+            Self::Raw
+        }
+    }
+
+    pub const fn mime_type(self) -> &'static str {
+        match self {
+            Self::Pdf => "application/pdf",
+            Self::Xps => "application/oxps",
+            Self::Raw => "application/octet-stream",
+        }
+    }
+}
+
+/// Rendered print-to-file output buffer produced when a virtual printer finishes a job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrintOutputFile {
+    pub job_id: u32,
+    pub printer_name: String,
+    pub document_name: String,
+    pub owner: String,
+    pub output_path: String,
+    pub format: PrintOutputFormat,
+    pub pages: u32,
+    pub bytes: Vec<u8>,
+    pub completed_tick: u64,
+}
+
+/// Active `winspool.drv` `OpenPrinterW` handle session for streaming spooler writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrinterHandleSession {
+    pub handle: u32,
+    pub printer_name: String,
+    pub active_job_id: Option<u32>,
+    pub page_open: bool,
+    pub current_page_buf: Vec<u8>,
+}
+
 /// Individual print job entry in the spooler queue (maps to Win32 `JOB_INFO_2W`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrintJob {
@@ -1108,6 +1177,8 @@ pub struct PrintJob {
     pub priority: u32,
     pub datatype: String,
     pub output_path: Option<String>,
+    pub spool_pages: Vec<Vec<u8>>,
+    pub spooling_open: bool,
 }
 
 impl PrintJob {
@@ -1138,10 +1209,17 @@ impl PrintJob {
             size_bytes: size_bytes.max(1),
             bytes_spooled: 0,
             submitted: submitted.into(),
-            priority: 1,
+            priority: DEF_PRIORITY,
             datatype,
             output_path: None,
+            spool_pages: Vec::new(),
+            spooling_open: false,
         }
+    }
+
+    /// Total raw payload bytes currently buffered in `spool_pages`.
+    pub fn spooled_payload_bytes(&self) -> usize {
+        self.spool_pages.iter().map(Vec::len).sum()
     }
 
     /// Format the `Pages` column as `"printed/total"` while printing or `"total"` otherwise.
@@ -1294,6 +1372,10 @@ pub struct PrintSpoolerState {
     pub tick_count: u64,
     pub default_timestamp: String,
     pub dialog_spec: &'static RecompDialogSpec,
+    pub handles: Vec<PrinterHandleSession>,
+    pub next_handle: u32,
+    pub completed_outputs: Vec<PrintOutputFile>,
+    pub completed_jobs: Vec<PrintJob>,
 }
 
 impl Default for PrintSpoolerState {
@@ -1325,6 +1407,10 @@ impl PrintSpoolerState {
             tick_count: 0,
             default_timestamp: "1:59:19 PM 12/14/2026".to_string(),
             dialog_spec: &DLG_PRINT_QUEUE,
+            handles: Vec::new(),
+            next_handle: 1,
+            completed_outputs: Vec::new(),
+            completed_jobs: Vec::new(),
         }
     }
 
@@ -1478,6 +1564,10 @@ impl PrintSpoolerState {
         size_bytes: u64,
         submitted: impl Into<String>,
     ) -> u32 {
+        if !self.spooler_running {
+            self.last_error = ERROR_SERVICE_NOT_ACTIVE;
+            return 0;
+        }
         let pname = printer_name.into();
         let Some(printer) = self.printers.iter().find(|p| p.name == pname) else {
             self.last_error = ERROR_INVALID_PRINTER_NAME;
@@ -1498,11 +1588,7 @@ impl PrintSpoolerState {
             size_bytes,
             submitted,
         );
-        let sanitized: String = doc
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
-        job.output_path = Some(format!("C:\\Users\\Public\\Documents\\{}.{}", sanitized, ext));
+        job.output_path = Some(default_output_path(&doc, &ext));
         if offline {
             job.status = JobStatus::Offline;
             job.status_flags = JOB_STATUS_OFFLINE;
@@ -1515,11 +1601,441 @@ impl PrintSpoolerState {
         job_id
     }
 
-    /// Submit a Windows Printer Test Page to the currently active printer.
+    /// Submit a print job with explicit page content buffers for print-to-file rendering.
+    pub fn submit_job_with_pages(
+        &mut self,
+        printer_name: impl Into<String>,
+        document_name: impl Into<String>,
+        owner: impl Into<String>,
+        pages: Vec<Vec<u8>>,
+        submitted: impl Into<String>,
+    ) -> u32 {
+        let total_pages = pages.len().max(1) as u32;
+        let payload_bytes: u64 = pages.iter().map(|p| p.len() as u64).sum::<u64>().max(1);
+        let job_id = self.submit_job(
+            printer_name,
+            document_name,
+            owner,
+            total_pages,
+            payload_bytes,
+            submitted,
+        );
+        if job_id != 0 {
+            if let Some(job) = self.job_mut(job_id) {
+                job.spool_pages = pages;
+                job.bytes_spooled = payload_bytes;
+            }
+        }
+        job_id
+    }
+
+    /// Submit a Windows Printer Test Page with authentic printer metadata to the active printer.
     pub fn print_test_page(&mut self) -> u32 {
-        let printer_name = self.active_printer().name.clone();
+        let printer = self.active_printer().clone();
         let ts = self.default_timestamp.clone();
-        self.submit_job(printer_name, "Test Page", "SYSTEM", 1, 65_536, ts)
+        let test_page = build_test_page_content(&printer, &ts);
+        let job_id = self.submit_job(printer.name, "Test Page", "SYSTEM", 1, test_page.len().max(1) as u64, ts);
+        if job_id != 0 {
+            if let Some(job) = self.job_mut(job_id) {
+                job.spool_pages = vec![test_page];
+            }
+        }
+        job_id
+    }
+
+    // ========================================================================
+    // Win32 winspool.drv Printer & Streaming Spooler API
+    // ========================================================================
+
+    /// Open a handle to an installed printer (`OpenPrinterW`).
+    pub fn open_printer(&mut self, printer_name: &str) -> Option<u32> {
+        if !self.spooler_running {
+            self.last_error = ERROR_SERVICE_NOT_ACTIVE;
+            return None;
+        }
+        if !self.printers.iter().any(|p| p.name == printer_name) {
+            self.last_error = ERROR_INVALID_PRINTER_NAME;
+            return None;
+        }
+        let handle = self.next_handle;
+        self.next_handle = self.next_handle.wrapping_add(1).max(1);
+        self.handles.push(PrinterHandleSession {
+            handle,
+            printer_name: printer_name.to_string(),
+            active_job_id: None,
+            page_open: false,
+            current_page_buf: Vec::new(),
+        });
+        self.last_error = ERROR_SUCCESS;
+        Some(handle)
+    }
+
+    /// Close an open printer handle (`ClosePrinter`), finalizing any open document if needed.
+    pub fn close_printer(&mut self, handle: u32) -> bool {
+        let Some(pos) = self.handles.iter().position(|h| h.handle == handle) else {
+            self.last_error = ERROR_INVALID_HANDLE;
+            return false;
+        };
+        if self.handles[pos].active_job_id.is_some() {
+            let _ = self.end_doc_printer(handle);
+        }
+        if let Some(pos) = self.handles.iter().position(|h| h.handle == handle) {
+            self.handles.remove(pos);
+        }
+        self.last_error = ERROR_SUCCESS;
+        true
+    }
+
+    /// Begin a streaming print job on an open printer handle (`StartDocPrinterW`).
+    pub fn start_doc_printer(
+        &mut self,
+        handle: u32,
+        document_name: impl Into<String>,
+        owner: impl Into<String>,
+        output_path: Option<String>,
+        datatype: Option<String>,
+    ) -> Option<u32> {
+        if !self.spooler_running {
+            self.last_error = ERROR_SERVICE_NOT_ACTIVE;
+            return None;
+        }
+        let Some(h_idx) = self.handles.iter().position(|h| h.handle == handle) else {
+            self.last_error = ERROR_INVALID_HANDLE;
+            return None;
+        };
+        if self.handles[h_idx].active_job_id.is_some() {
+            self.last_error = ERROR_INVALID_PARAMETER;
+            return None;
+        }
+        let pname = self.handles[h_idx].printer_name.clone();
+        let Some(printer) = self.printers.iter().find(|p| p.name == pname) else {
+            self.last_error = ERROR_PRINTER_NOT_FOUND;
+            return None;
+        };
+        let ext = printer.output_extension.clone();
+        let offline = printer.offline;
+        let doc = document_name.into();
+        let ts = self.default_timestamp.clone();
+        let job_id = self.next_job_id;
+        self.next_job_id = self.next_job_id.wrapping_add(1).max(1);
+
+        let mut job = PrintJob::new(job_id, pname.clone(), doc.clone(), owner, 1, 1, ts);
+        job.spooling_open = true;
+        job.output_path = Some(output_path.unwrap_or_else(|| default_output_path(&doc, &ext)));
+        if let Some(dt) = datatype {
+            if dt.is_empty() {
+                self.last_error = ERROR_INVALID_DATATYPE;
+                return None;
+            }
+            job.datatype = dt;
+        }
+        if offline {
+            job.status = JobStatus::Offline;
+            job.status_flags = JOB_STATUS_OFFLINE;
+        }
+
+        self.jobs.push(job);
+        if self.selected_job_id.is_none() && self.active_printer().name == pname {
+            self.selected_job_id = Some(job_id);
+        }
+        self.handles[h_idx].active_job_id = Some(job_id);
+        self.handles[h_idx].page_open = false;
+        self.handles[h_idx].current_page_buf.clear();
+        self.last_error = ERROR_SUCCESS;
+        Some(job_id)
+    }
+
+    /// Begin a new page within an active `StartDocPrinterW` session (`StartPagePrinter`).
+    pub fn start_page_printer(&mut self, handle: u32) -> bool {
+        let Some(session) = self.handles.iter_mut().find(|h| h.handle == handle) else {
+            self.last_error = ERROR_INVALID_HANDLE;
+            return false;
+        };
+        if session.active_job_id.is_none() || session.page_open {
+            self.last_error = ERROR_INVALID_PARAMETER;
+            return false;
+        }
+        session.page_open = true;
+        session.current_page_buf.clear();
+        self.last_error = ERROR_SUCCESS;
+        true
+    }
+
+    /// Write raw page or document bytes to an active spooling session (`WritePrinter`).
+    pub fn write_printer(&mut self, handle: u32, data: &[u8]) -> Option<usize> {
+        let Some(h_idx) = self.handles.iter().position(|h| h.handle == handle) else {
+            self.last_error = ERROR_INVALID_HANDLE;
+            return None;
+        };
+        let Some(job_id) = self.handles[h_idx].active_job_id else {
+            self.last_error = ERROR_INVALID_PARAMETER;
+            return None;
+        };
+        if !self.handles[h_idx].page_open {
+            self.handles[h_idx].page_open = true;
+        }
+        self.handles[h_idx].current_page_buf.extend_from_slice(data);
+        let written = data.len();
+        if let Some(job) = self.job_mut(job_id) {
+            job.bytes_spooled = job.bytes_spooled.saturating_add(written as u64);
+            job.size_bytes = job.bytes_spooled.max(1);
+        }
+        self.last_error = ERROR_SUCCESS;
+        Some(written)
+    }
+
+    /// Complete the current page and commit its bytes to the job spool buffer (`EndPagePrinter`).
+    pub fn end_page_printer(&mut self, handle: u32) -> bool {
+        let Some(h_idx) = self.handles.iter().position(|h| h.handle == handle) else {
+            self.last_error = ERROR_INVALID_HANDLE;
+            return false;
+        };
+        let Some(job_id) = self.handles[h_idx].active_job_id else {
+            self.last_error = ERROR_INVALID_PARAMETER;
+            return false;
+        };
+        if !self.handles[h_idx].page_open {
+            self.last_error = ERROR_INVALID_PARAMETER;
+            return false;
+        }
+        let page_bytes = std::mem::take(&mut self.handles[h_idx].current_page_buf);
+        self.handles[h_idx].page_open = false;
+        if let Some(job) = self.job_mut(job_id) {
+            job.spool_pages.push(page_bytes);
+            job.total_pages = job.spool_pages.len().max(1) as u32;
+            let total_bytes = job.spooled_payload_bytes() as u64;
+            job.bytes_spooled = total_bytes;
+            job.size_bytes = total_bytes.max(1);
+        }
+        self.last_error = ERROR_SUCCESS;
+        true
+    }
+
+    /// Finish spooling the active document and release it for scheduling (`EndDocPrinter`).
+    pub fn end_doc_printer(&mut self, handle: u32) -> bool {
+        let Some(h_idx) = self.handles.iter().position(|h| h.handle == handle) else {
+            self.last_error = ERROR_INVALID_HANDLE;
+            return false;
+        };
+        let Some(job_id) = self.handles[h_idx].active_job_id else {
+            self.last_error = ERROR_INVALID_PARAMETER;
+            return false;
+        };
+        if self.handles[h_idx].page_open {
+            let page_bytes = std::mem::take(&mut self.handles[h_idx].current_page_buf);
+            self.handles[h_idx].page_open = false;
+            if let Some(job) = self.job_mut(job_id) {
+                job.spool_pages.push(page_bytes);
+            }
+        }
+        self.handles[h_idx].active_job_id = None;
+        if let Some(job) = self.job_mut(job_id) {
+            job.spooling_open = false;
+            if !job.spool_pages.is_empty() {
+                job.total_pages = job.spool_pages.len() as u32;
+                let total_bytes = job.spooled_payload_bytes() as u64;
+                job.bytes_spooled = total_bytes;
+                job.size_bytes = total_bytes.max(1);
+            }
+        }
+        self.last_error = ERROR_SUCCESS;
+        true
+    }
+
+    /// Abort and remove the currently spooling job on an open handle (`AbortPrinter`).
+    pub fn abort_printer(&mut self, handle: u32) -> bool {
+        let Some(h_idx) = self.handles.iter().position(|h| h.handle == handle) else {
+            self.last_error = ERROR_INVALID_HANDLE;
+            return false;
+        };
+        let Some(job_id) = self.handles[h_idx].active_job_id.take() else {
+            self.last_error = ERROR_INVALID_PARAMETER;
+            return false;
+        };
+        self.handles[h_idx].page_open = false;
+        self.handles[h_idx].current_page_buf.clear();
+        self.cancel_job(job_id)
+    }
+
+    /// Install a new printer into the spooler (`AddPrinterW`).
+    pub fn add_printer(&mut self, mut printer: PrinterInfo) -> bool {
+        if printer.name.trim().is_empty() {
+            self.last_error = ERROR_INVALID_PRINTER_NAME;
+            return false;
+        }
+        if self.printers.iter().any(|p| p.name == printer.name) {
+            self.last_error = ERROR_PRINTER_ALREADY_EXISTS;
+            return false;
+        }
+        if printer.is_default {
+            for p in &mut self.printers {
+                p.is_default = false;
+            }
+        } else if self.printers.is_empty() {
+            printer.is_default = true;
+        }
+        self.printers.push(printer);
+        self.last_error = ERROR_SUCCESS;
+        true
+    }
+
+    /// Remove an installed printer when it has no queued jobs (`DeletePrinter`).
+    pub fn delete_printer(&mut self, name: &str) -> bool {
+        let Some(idx) = self.printers.iter().position(|p| p.name == name) else {
+            self.last_error = ERROR_PRINTER_NOT_FOUND;
+            return false;
+        };
+        if self.printers.len() <= 1 {
+            self.last_error = ERROR_INVALID_PARAMETER;
+            return false;
+        }
+        if self.jobs.iter().any(|j| j.printer_name == name) {
+            self.last_error = ERROR_PRINTER_HAS_JOBS_QUEUED;
+            return false;
+        }
+        let was_default = self.printers[idx].is_default;
+        self.printers.remove(idx);
+        self.handles.retain(|h| h.printer_name != name);
+        if self.active_printer_idx >= self.printers.len() {
+            self.active_printer_idx = self.printers.len() - 1;
+        }
+        if was_default {
+            if let Some(first) = self.printers.first_mut() {
+                first.is_default = true;
+            }
+        }
+        self.last_error = ERROR_SUCCESS;
+        true
+    }
+
+    /// Enumerate installed printers matching `PRINTER_ENUM_*` flags (`EnumPrintersW`).
+    pub fn enum_printers(&self, flags: u32) -> Vec<&PrinterInfo> {
+        if flags & PRINTER_ENUM_DEFAULT != 0 {
+            self.printers.iter().filter(|p| p.is_default).collect()
+        } else {
+            self.printers.iter().collect()
+        }
+    }
+
+    /// Enumerate jobs for a named printer in Windows scheduling order (highest priority first,
+    /// then FIFO by `job_id`).
+    pub fn enum_jobs(&self, printer_name: &str) -> Vec<&PrintJob> {
+        let mut list: Vec<&PrintJob> = self
+            .jobs
+            .iter()
+            .filter(|j| j.printer_name == printer_name)
+            .collect();
+        list.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.job_id.cmp(&b.job_id)));
+        list
+    }
+
+    /// Return the current Windows default printer (`GetDefaultPrinterW`).
+    pub fn default_printer(&self) -> Option<&PrinterInfo> {
+        self.printers.iter().find(|p| p.is_default)
+    }
+
+    /// Set a job's scheduling priority (`MIN_PRIORITY..=MAX_PRIORITY`, 1..=99).
+    pub fn set_job_priority(&mut self, job_id: u32, priority: u32) -> bool {
+        if !(MIN_PRIORITY..=MAX_PRIORITY).contains(&priority) {
+            self.last_error = ERROR_INVALID_PARAMETER;
+            return false;
+        }
+        if let Some(job) = self.job_mut(job_id) {
+            job.priority = priority;
+            self.last_error = ERROR_SUCCESS;
+            true
+        } else {
+            self.last_error = ERROR_JOB_NOT_FOUND;
+            false
+        }
+    }
+
+    /// Set or override the print-to-file destination path for a queued job.
+    pub fn set_job_output_path(&mut self, job_id: u32, path: impl Into<String>) -> bool {
+        if let Some(job) = self.job_mut(job_id) {
+            job.output_path = Some(path.into());
+            self.last_error = ERROR_SUCCESS;
+            true
+        } else {
+            self.last_error = ERROR_JOB_NOT_FOUND;
+            false
+        }
+    }
+
+    /// Start the `spoolsv.exe` Print Spooler service.
+    pub fn start_spooler(&mut self) {
+        self.spooler_running = true;
+        self.last_error = ERROR_SUCCESS;
+    }
+
+    /// Stop the `spoolsv.exe` Print Spooler service.
+    pub fn stop_spooler(&mut self) {
+        self.spooler_running = false;
+        self.last_error = ERROR_SUCCESS;
+    }
+
+    /// Advance the spooler until all runnable jobs complete or `max_ticks` is reached.
+    /// Returns the number of newly completed print-to-file outputs produced.
+    pub fn flush_printer_queue(&mut self, max_ticks: u32) -> usize {
+        let before = self.completed_outputs.len();
+        for _ in 0..max_ticks {
+            let has_runnable = self.jobs.iter().any(|j| {
+                let ready = self
+                    .printers
+                    .iter()
+                    .find(|p| p.name == j.printer_name)
+                    .map(|p| !p.paused && !p.offline)
+                    .unwrap_or(false);
+                ready
+                    && !j.spooling_open
+                    && matches!(
+                        j.status,
+                        JobStatus::Restarting
+                            | JobStatus::Spooling
+                            | JobStatus::Queued
+                            | JobStatus::Printing
+                            | JobStatus::Deleting
+                    )
+            });
+            if !has_runnable || !self.spooler_running {
+                break;
+            }
+            self.advance_spooler_tick();
+        }
+        self.completed_outputs.len() - before
+    }
+
+    /// All completed PDF/XPS/Raw print-to-file output buffers.
+    pub fn completed_outputs(&self) -> &[PrintOutputFile] {
+        &self.completed_outputs
+    }
+
+    /// Look up a completed print-to-file output buffer by `job_id`.
+    pub fn output_for_job(&self, job_id: u32) -> Option<&PrintOutputFile> {
+        self.completed_outputs.iter().find(|o| o.job_id == job_id)
+    }
+
+    /// Remove and return a completed print-to-file output buffer by `job_id`.
+    pub fn take_output_for_job(&mut self, job_id: u32) -> Option<PrintOutputFile> {
+        self.completed_outputs
+            .iter()
+            .position(|o| o.job_id == job_id)
+            .map(|pos| self.completed_outputs.remove(pos))
+    }
+
+    /// Most recently generated print-to-file output buffer.
+    pub fn latest_output(&self) -> Option<&PrintOutputFile> {
+        self.completed_outputs.last()
+    }
+
+    /// Clear retained print-to-file output buffers.
+    pub fn clear_completed_outputs(&mut self) {
+        self.completed_outputs.clear();
+    }
+
+    /// Archived metadata snapshots of completed jobs.
+    pub fn completed_jobs(&self) -> &[PrintJob] {
+        &self.completed_jobs
     }
 
     /// Select an installed printer by exact name.
@@ -1567,6 +2083,13 @@ impl PrintSpoolerState {
         if control == JOB_CONTROL_CANCEL || control == JOB_CONTROL_DELETE {
             if let Some(pos) = self.jobs.iter().position(|j| j.job_id == job_id) {
                 self.jobs.remove(pos);
+                for session in &mut self.handles {
+                    if session.active_job_id == Some(job_id) {
+                        session.active_job_id = None;
+                        session.page_open = false;
+                        session.current_page_buf.clear();
+                    }
+                }
                 if self.selected_job_id == Some(job_id) {
                     let active_name = self.active_printer().name.clone();
                     self.selected_job_id = self
@@ -1669,6 +2192,13 @@ impl PrintSpoolerState {
         let active_name = self.active_printer().name.clone();
         let before = self.jobs.len();
         self.jobs.retain(|j| j.printer_name != active_name);
+        for session in &mut self.handles {
+            if session.printer_name == active_name {
+                session.active_job_id = None;
+                session.page_open = false;
+                session.current_page_buf.clear();
+            }
+        }
         let removed = before - self.jobs.len();
         self.selected_job_id = None;
         if let ActiveDialog::JobProperties(id) = self.active_dialog {
@@ -1682,10 +2212,12 @@ impl PrintSpoolerState {
     /// Advance the print spooler by one timer tick (`spoolsv.exe` scheduler loop).
     ///
     /// - Paused or offline printers do not advance printing.
-    /// - Restarting jobs reset to Spooling.
-    /// - Spooling jobs finish spooling into Queued / Printing.
-    /// - The front-most active job on each ready printer advances 1 page per tick
-    ///   and completes when `pages_printed >= total_pages`.
+    /// - Open streaming jobs (`spooling_open == true`) remain in Spooling until `end_doc_printer`.
+    /// - Already-printing jobs advance 1 page per tick; otherwise the highest-priority Queued job
+    ///   (FIFO tie-break by `job_id`) starts printing and advances 1 page.
+    /// - Restarting jobs reset to Spooling, and closed Spooling jobs transition to Queued.
+    /// - When a job reaches `pages_printed >= total_pages`, its PDF/XPS/Raw print-to-file output
+    ///   buffer is generated and stored in `completed_outputs`.
     pub fn advance_spooler_tick(&mut self) {
         self.tick_count = self.tick_count.wrapping_add(1);
         if !self.spooler_running {
@@ -1693,19 +2225,68 @@ impl PrintSpoolerState {
         }
 
         let mut completed_ids: Vec<u32> = Vec::new();
-        let printer_states: Vec<(String, bool, bool)> = self
+        let mut newly_completed_outputs: Vec<PrintOutputFile> = Vec::new();
+        let mut newly_completed_jobs: Vec<PrintJob> = Vec::new();
+        let tick = self.tick_count;
+
+        let printer_states: Vec<(String, bool, bool, String)> = self
             .printers
             .iter()
-            .map(|p| (p.name.clone(), p.paused, p.offline))
+            .map(|p| {
+                (
+                    p.name.clone(),
+                    p.paused,
+                    p.offline,
+                    p.output_extension.clone(),
+                )
+            })
             .collect();
 
-        for (pname, paused, offline) in printer_states {
+        for (pname, paused, offline, output_ext) in printer_states {
             if paused || offline {
                 continue;
             }
-            let mut printed_one_this_tick = false;
-            for job in &mut self.jobs {
-                if job.printer_name != pname {
+
+            // Pick the active job to advance on this printer: an existing Printing job first,
+            // otherwise the highest-priority Queued job (lowest job_id breaks ties).
+            let target_idx = self
+                .jobs
+                .iter()
+                .enumerate()
+                .find(|(_, j)| j.printer_name == pname && j.status == JobStatus::Printing)
+                .map(|(idx, _)| idx)
+                .or_else(|| {
+                    self.jobs
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, j)| j.printer_name == pname && j.status == JobStatus::Queued)
+                        .max_by(|(_, a), (_, b)| {
+                            a.priority
+                                .cmp(&b.priority)
+                                .then_with(|| b.job_id.cmp(&a.job_id))
+                        })
+                        .map(|(idx, _)| idx)
+                });
+
+            if let Some(idx) = target_idx {
+                let job = &mut self.jobs[idx];
+                job.status = JobStatus::Printing;
+                job.status_flags = JOB_STATUS_PRINTING;
+                job.pages_printed = (job.pages_printed + 1).min(job.total_pages);
+                if job.pages_printed >= job.total_pages {
+                    job.status = JobStatus::Printed;
+                    job.status_flags = JOB_STATUS_PRINTED | JOB_STATUS_COMPLETE;
+                    let output = render_job_output_file(job, &output_ext, tick);
+                    newly_completed_outputs.push(output);
+                    newly_completed_jobs.push(job.clone());
+                    completed_ids.push(job.job_id);
+                }
+            }
+
+            // Advance non-printing lifecycle states (Restarting -> Spooling, Spooling -> Queued,
+            // Deleting -> removed).
+            for (idx, job) in self.jobs.iter_mut().enumerate() {
+                if job.printer_name != pname || Some(idx) == target_idx {
                     continue;
                 }
                 match job.status {
@@ -1716,44 +2297,27 @@ impl PrintSpoolerState {
                         job.status_flags = JOB_STATUS_SPOOLING;
                     }
                     JobStatus::Spooling => {
-                        job.bytes_spooled = job.size_bytes;
-                        job.status = JobStatus::Queued;
-                        job.status_flags = 0;
-                    }
-                    JobStatus::Queued => {
-                        if !printed_one_this_tick {
-                            job.status = JobStatus::Printing;
-                            job.status_flags = JOB_STATUS_PRINTING;
-                            job.pages_printed = (job.pages_printed + 1).min(job.total_pages);
-                            printed_one_this_tick = true;
-                            if job.pages_printed >= job.total_pages {
-                                job.status = JobStatus::Printed;
-                                job.status_flags = JOB_STATUS_PRINTED | JOB_STATUS_COMPLETE;
-                                completed_ids.push(job.job_id);
-                            }
-                        }
-                    }
-                    JobStatus::Printing => {
-                        if !printed_one_this_tick {
-                            job.pages_printed = (job.pages_printed + 1).min(job.total_pages);
-                            printed_one_this_tick = true;
-                            if job.pages_printed >= job.total_pages {
-                                job.status = JobStatus::Printed;
-                                job.status_flags = JOB_STATUS_PRINTED | JOB_STATUS_COMPLETE;
-                                completed_ids.push(job.job_id);
-                            }
+                        if !job.spooling_open {
+                            job.bytes_spooled = job.size_bytes;
+                            job.status = JobStatus::Queued;
+                            job.status_flags = 0;
                         }
                     }
                     JobStatus::Deleting => {
                         completed_ids.push(job.job_id);
                     }
-                    JobStatus::Paused
+                    JobStatus::Queued
+                    | JobStatus::Printing
+                    | JobStatus::Paused
                     | JobStatus::Printed
                     | JobStatus::Error
                     | JobStatus::Offline => {}
                 }
             }
         }
+
+        self.completed_outputs.extend(newly_completed_outputs);
+        self.completed_jobs.extend(newly_completed_jobs);
 
         if !completed_ids.is_empty() {
             self.jobs.retain(|j| !completed_ids.contains(&j.job_id));
@@ -1944,6 +2508,10 @@ impl PrintSpoolerState {
                 DispatchResult::handled(format!("Switched to {}", PRINTER_NAME_XPS))
             }
             IDM_PRINTER_CONNECT => {
+                if self.active_printer().offline {
+                    self.toggle_offline_printer();
+                }
+                self.last_error = ERROR_SUCCESS;
                 DispatchResult::handled(format!("Connected to {}", self.active_printer().name))
             }
             IDM_PRINTER_CLOSE => {
@@ -2011,8 +2579,28 @@ impl PrintSpoolerState {
             return DispatchResult::unhandled();
         }
 
-        // If modal is open, clicking OK/Cancel dismisses it.
+        // Title bar close caption button (X).
+        if w >= 120 && (w - 22..w - 6).contains(&px) && (4..20).contains(&py) {
+            return self.dispatch_message(WM_CLOSE, 0, 0);
+        }
+
+        // If modal is open, handle Printer Properties Test Page button or dismiss modal.
         if self.active_dialog != ActiveDialog::Queue {
+            if self.active_dialog == ActiveDialog::PrinterProperties {
+                let mw = 340.min(w - 20).max(160);
+                let mh = 186.min(h - 20).max(110);
+                let mx = (w - mw) / 2;
+                let my = (h - mh) / 2;
+                let test_btn = PxRect {
+                    x: mx + 12,
+                    y: my + mh - 28,
+                    w: 112,
+                    h: 20,
+                };
+                if test_btn.contains(px, py) {
+                    return self.dispatch_wm_command(IDC_PRNPROP_TEST_PAGE as usize, 0);
+                }
+            }
             self.active_dialog = ActiveDialog::Queue;
             return DispatchResult::handled("Dismissed modal dialog");
         }
@@ -2228,8 +2816,8 @@ impl PrintSpoolerState {
     }
 
     fn render_job_properties_modal(&self, fb: &mut Framebuffer, job_id: u32) {
-        let mw = 320.min(fb.width as i32 - 20).max(160);
-        let mh = 180.min(fb.height as i32 - 20).max(110);
+        let mw = 340.min(fb.width as i32 - 20).max(160);
+        let mh = 196.min(fb.height as i32 - 20).max(110);
         let mx = ((fb.width as i32) - mw) / 2;
         let my = ((fb.height as i32) - mh) / 2;
 
@@ -2240,6 +2828,7 @@ impl PrintSpoolerState {
         fb.draw_text_clipped(mx + 8, my + 7, mw - 16, "Document Properties", COLOR_WHITE);
 
         if let Some(job) = self.job(job_id) {
+            let output_label = job.output_path.as_deref().unwrap_or("(default port)");
             let lines = [
                 format!("Document: {}", job.document_name),
                 format!("Owner: {}", job.owner),
@@ -2248,6 +2837,7 @@ impl PrintSpoolerState {
                 format!("Size: {}", job.format_size()),
                 format!("Submitted: {}", job.submitted),
                 format!("Datatype: {}  Priority: {}", job.datatype, job.priority),
+                format!("Output: {}", output_label),
             ];
             for (i, line) in lines.iter().enumerate() {
                 fb.draw_text_clipped(mx + 12, my + 30 + (i as i32) * 16, mw - 24, line, COLOR_BLACK);
@@ -2259,7 +2849,7 @@ impl PrintSpoolerState {
 
     fn render_printer_properties_modal(&self, fb: &mut Framebuffer) {
         let mw = 340.min(fb.width as i32 - 20).max(160);
-        let mh = 170.min(fb.height as i32 - 20).max(110);
+        let mh = 186.min(fb.height as i32 - 20).max(110);
         let mx = ((fb.width as i32) - mw) / 2;
         let my = ((fb.height as i32) - mh) / 2;
 
@@ -2270,19 +2860,428 @@ impl PrintSpoolerState {
         fb.draw_text_clipped(mx + 8, my + 7, mw - 16, "Printer Properties", COLOR_WHITE);
 
         let p = self.active_printer();
+        let completed_count = self
+            .completed_outputs
+            .iter()
+            .filter(|o| o.printer_name == p.name)
+            .count();
         let lines = [
             format!("Printer: {}", p.name),
             format!("Driver: {}", p.driver_name),
             format!("Port: {}", p.port_name),
             format!("Location: {}", p.location),
             format!("Resolution: {} DPI  Default: {}", p.dpi, p.is_default),
+            format!("Printed Files: {}", completed_count),
         ];
         for (i, line) in lines.iter().enumerate() {
-            fb.draw_text_clipped(mx + 12, my + 32 + (i as i32) * 18, mw - 24, line, COLOR_BLACK);
+            fb.draw_text_clipped(mx + 12, my + 30 + (i as i32) * 18, mw - 24, line, COLOR_BLACK);
         }
 
+        draw_toolbar_button(fb, mx + 12, my + mh - 28, 112, 20, "Print Test Page", false, true);
         draw_toolbar_button(fb, mx + mw - 72, my + mh - 28, 60, 20, "OK", true, true);
     }
+}
+
+// ============================================================================
+// PDF 1.4 & OpenXPS (OPC ZIP) Print-to-File Output Encoders
+// ============================================================================
+
+fn default_output_path(doc: &str, ext: &str) -> String {
+    let sanitized: String = doc
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let stem = if sanitized.is_empty() {
+        "Document".to_string()
+    } else {
+        sanitized
+    };
+    format!("C:\\Users\\Public\\Documents\\{}.{}", stem, ext)
+}
+
+fn build_test_page_content(printer: &PrinterInfo, timestamp: &str) -> Vec<u8> {
+    let color_str = if printer.color_capable { "Yes" } else { "No" };
+    format!(
+        "Windows Printer Test Page\n\
+         You have correctly installed your {} on vibeOS.\n\
+         \n\
+         Submitted: {}\n\
+         Printer name: {}\n\
+         Driver name: {}\n\
+         Port name: {}\n\
+         Location: {}\n\
+         Resolution: {} DPI\n\
+         Color support: {}\n\
+         Print spooler: {} ({})\n",
+        printer.name,
+        timestamp,
+        printer.name,
+        printer.driver_name,
+        printer.port_name,
+        printer.location,
+        printer.dpi,
+        color_str,
+        PE_SPOOLSV_NAME,
+        PE_WINSPOOL_NAME
+    )
+    .into_bytes()
+}
+
+fn effective_job_pages(job: &PrintJob) -> Vec<Vec<u8>> {
+    if !job.spool_pages.is_empty() {
+        return job.spool_pages.clone();
+    }
+    let page_count = job.total_pages.max(1);
+    (1..=page_count)
+        .map(|page_num| {
+            format!(
+                "Document: {}\nOwner: {}\nPrinter: {}\nDatatype: {}\nSubmitted: {}\nPage {} of {}\n",
+                job.document_name,
+                job.owner,
+                job.printer_name,
+                job.datatype,
+                job.submitted,
+                page_num,
+                page_count
+            )
+            .into_bytes()
+        })
+        .collect()
+}
+
+fn render_job_output_file(job: &PrintJob, output_ext: &str, completed_tick: u64) -> PrintOutputFile {
+    let format = PrintOutputFormat::from_extension(output_ext);
+    let pages = effective_job_pages(job);
+    let output_path = job
+        .output_path
+        .clone()
+        .unwrap_or_else(|| default_output_path(&job.document_name, output_ext));
+
+    let bytes = match format {
+        PrintOutputFormat::Pdf => encode_pdf_document(&job.document_name, &job.owner, &pages),
+        PrintOutputFormat::Xps => encode_xps_document(&job.document_name, &job.owner, &pages),
+        PrintOutputFormat::Raw => {
+            let mut raw = Vec::new();
+            for (idx, page) in pages.iter().enumerate() {
+                if idx > 0 {
+                    raw.push(0x0C); // ASCII form feed between raw pages
+                }
+                raw.extend_from_slice(page);
+            }
+            raw
+        }
+    };
+
+    PrintOutputFile {
+        job_id: job.job_id,
+        printer_name: job.printer_name.clone(),
+        document_name: job.document_name.clone(),
+        owner: job.owner.clone(),
+        output_path,
+        format,
+        pages: pages.len().max(1) as u32,
+        bytes,
+        completed_tick,
+    }
+}
+
+fn escape_pdf_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            c if (0x20..=0x7E).contains(&(c as u32)) => out.push(c),
+            _ => out.push('?'),
+        }
+    }
+    out
+}
+
+fn extract_page_lines(raw: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(raw);
+    let lines: Vec<String> = text
+        .lines()
+        .map(|l| l.trim_end_matches('\r').to_string())
+        .collect();
+    if lines.is_empty() {
+        vec![String::new()]
+    } else {
+        lines
+    }
+}
+
+/// Encode spooled pages into a standards-compliant PDF 1.4 document with exact `xref` offsets.
+pub fn encode_pdf_document(title: &str, author: &str, pages: &[Vec<u8>]) -> Vec<u8> {
+    let fallback = [Vec::new()];
+    let page_slice: &[Vec<u8>] = if pages.is_empty() { &fallback } else { pages };
+    let page_count = page_slice.len();
+
+    let mut buf: Vec<u8> = Vec::new();
+    buf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+
+    // Object numbering:
+    // 1: Catalog
+    // 2: Pages
+    // 3: Font (Helvetica Type1)
+    // 4: Info dictionary
+    // 5 + 2*i: Page object i
+    // 6 + 2*i: Content stream object i
+    let total_objects = 4 + page_count * 2;
+    let mut offsets: Vec<usize> = vec![0; total_objects + 1];
+
+    // Object 1: Catalog
+    offsets[1] = buf.len();
+    buf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+
+    // Object 2: Pages
+    offsets[2] = buf.len();
+    let mut kids = String::new();
+    for i in 0..page_count {
+        if i > 0 {
+            kids.push(' ');
+        }
+        let page_obj_id = 5 + i * 2;
+        kids.push_str(&format!("{} 0 R", page_obj_id));
+    }
+    let pages_obj = format!(
+        "2 0 obj\n<< /Type /Pages /Kids [{}] /Count {} >>\nendobj\n",
+        kids, page_count
+    );
+    buf.extend_from_slice(pages_obj.as_bytes());
+
+    // Object 3: Standard Type1 Helvetica Font
+    offsets[3] = buf.len();
+    buf.extend_from_slice(
+        b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    );
+
+    // Object 4: Document Info
+    offsets[4] = buf.len();
+    let info_obj = format!(
+        "4 0 obj\n<< /Title ({}) /Author ({}) /Creator (vibeOS winspool.drv) /Producer (Microsoft Print To PDF) >>\nendobj\n",
+        escape_pdf_literal(title),
+        escape_pdf_literal(author)
+    );
+    buf.extend_from_slice(info_obj.as_bytes());
+
+    // Page & content stream objects
+    for (i, raw_page) in page_slice.iter().enumerate() {
+        let page_obj_id = 5 + i * 2;
+        let stream_obj_id = 6 + i * 2;
+
+        let mut content = String::from("BT\n/F1 11 Tf\n50 742 Td\n14 TL\n");
+        for line in extract_page_lines(raw_page) {
+            content.push_str(&format!("({}) Tj\nT*\n", escape_pdf_literal(&line)));
+        }
+        content.push_str("ET\n");
+
+        offsets[page_obj_id] = buf.len();
+        let page_obj = format!(
+            "{} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>\nendobj\n",
+            page_obj_id, stream_obj_id
+        );
+        buf.extend_from_slice(page_obj.as_bytes());
+
+        offsets[stream_obj_id] = buf.len();
+        let stream_header = format!(
+            "{} 0 obj\n<< /Length {} >>\nstream\n",
+            stream_obj_id,
+            content.len()
+        );
+        buf.extend_from_slice(stream_header.as_bytes());
+        buf.extend_from_slice(content.as_bytes());
+        buf.extend_from_slice(b"endstream\nendobj\n");
+    }
+
+    // Cross-reference table
+    let xref_offset = buf.len();
+    buf.extend_from_slice(format!("xref\n0 {}\n", total_objects + 1).as_bytes());
+    buf.extend_from_slice(b"0000000000 65535 f \n");
+    for offset in &offsets[1..=total_objects] {
+        buf.extend_from_slice(format!("{:010} 00000 n \n", offset).as_bytes());
+    }
+
+    let trailer = format!(
+        "trailer\n<< /Size {} /Root 1 0 R /Info 4 0 R >>\nstartxref\n{}\n%%EOF\n",
+        total_objects + 1,
+        xref_offset
+    );
+    buf.extend_from_slice(trailer.as_bytes());
+    buf
+}
+
+fn escape_xml(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c if c.is_control() && c != '\t' && c != '\n' && c != '\r' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Encode spooled pages into an OpenXPS (OPC PKZIP) container buffer with IEEE CRC-32 checksums.
+pub fn encode_xps_document(title: &str, author: &str, pages: &[Vec<u8>]) -> Vec<u8> {
+    let fallback = [Vec::new()];
+    let page_slice: &[Vec<u8>] = if pages.is_empty() { &fallback } else { pages };
+
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+
+    let content_types = concat!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n",
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n",
+        "  <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n",
+        "  <Default Extension=\"fdseq\" ContentType=\"application/vnd.ms-package.xps-fixeddocumentsequence+xml\"/>\n",
+        "  <Default Extension=\"fdoc\" ContentType=\"application/vnd.ms-package.xps-fixeddocument+xml\"/>\n",
+        "  <Default Extension=\"fpage\" ContentType=\"application/vnd.ms-package.xps-fixedpage+xml\"/>\n",
+        "  <Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>\n",
+        "</Types>\n"
+    );
+    entries.push(("[Content_Types].xml".to_string(), content_types.as_bytes().to_vec()));
+
+    let root_rels = concat!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n",
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n",
+        "  <Relationship Type=\"http://schemas.microsoft.com/xps/2005/06/fixedrepresentation\" Target=\"/FixedDocumentSequence.fdseq\" Id=\"R1\"/>\n",
+        "  <Relationship Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"/docProps/core.xml\" Id=\"R2\"/>\n",
+        "</Relationships>\n"
+    );
+    entries.push(("_rels/.rels".to_string(), root_rels.as_bytes().to_vec()));
+
+    let core_props = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+         <cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n\
+           <dc:title>{}</dc:title>\n\
+           <dc:creator>{}</dc:creator>\n\
+         </cp:coreProperties>\n",
+        escape_xml(title),
+        escape_xml(author)
+    );
+    entries.push(("docProps/core.xml".to_string(), core_props.into_bytes()));
+
+    let fdseq = concat!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n",
+        "<FixedDocumentSequence xmlns=\"http://schemas.microsoft.com/xps/2005/06\">\n",
+        "  <DocumentReference Source=\"/Documents/1/FixedDocument.fdoc\"/>\n",
+        "</FixedDocumentSequence>\n"
+    );
+    entries.push(("FixedDocumentSequence.fdseq".to_string(), fdseq.as_bytes().to_vec()));
+
+    let mut fdoc = String::from(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<FixedDocument xmlns=\"http://schemas.microsoft.com/xps/2005/06\">\n",
+    );
+    for i in 1..=page_slice.len() {
+        fdoc.push_str(&format!(
+            "  <PageContent Source=\"Pages/{}.fpage\"/>\n",
+            i
+        ));
+    }
+    fdoc.push_str("</FixedDocument>\n");
+    entries.push(("Documents/1/FixedDocument.fdoc".to_string(), fdoc.into_bytes()));
+
+    for (idx, raw_page) in page_slice.iter().enumerate() {
+        let mut fpage = String::from(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<FixedPage Width=\"816\" Height=\"1056\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/xps/2005/06\">\n",
+        );
+        for (line_idx, line) in extract_page_lines(raw_page).iter().enumerate() {
+            let origin_y = 64 + (line_idx as u32) * 18;
+            fpage.push_str(&format!(
+                "  <Glyphs Fill=\"#FF000000\" FontRenderingEmSize=\"12\" OriginX=\"56\" OriginY=\"{}\" UnicodeString=\"{}\"/>\n",
+                origin_y,
+                escape_xml(line)
+            ));
+        }
+        fpage.push_str("</FixedPage>\n");
+        entries.push((format!("Documents/1/Pages/{}.fpage", idx + 1), fpage.into_bytes()));
+    }
+
+    build_stored_zip(&entries)
+}
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in data {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+fn build_stored_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central_dir = Vec::new();
+
+    for (name, data) in entries {
+        let name_bytes = name.as_bytes();
+        let crc = crc32_ieee(data);
+        let size = data.len() as u32;
+        let local_offset = out.len() as u32;
+
+        // Local file header (PK\x03\x04)
+        out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed: 2.0
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // compression: stored (0)
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        // Central directory header (PK\x01\x02)
+        central_dir.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        central_dir.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        central_dir.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        central_dir.extend_from_slice(&0u16.to_le_bytes()); // flags
+        central_dir.extend_from_slice(&0u16.to_le_bytes()); // compression: stored
+        central_dir.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        central_dir.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        central_dir.extend_from_slice(&crc.to_le_bytes());
+        central_dir.extend_from_slice(&size.to_le_bytes());
+        central_dir.extend_from_slice(&size.to_le_bytes());
+        central_dir.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central_dir.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        central_dir.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        central_dir.extend_from_slice(&0u16.to_le_bytes()); // disk number
+        central_dir.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        central_dir.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central_dir.extend_from_slice(&local_offset.to_le_bytes());
+        central_dir.extend_from_slice(name_bytes);
+    }
+
+    let cd_offset = out.len() as u32;
+    let cd_size = central_dir.len() as u32;
+    let entry_count = entries.len() as u16;
+    out.extend_from_slice(&central_dir);
+
+    // End of Central Directory record (PK\x05\x06)
+    out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk number
+    out.extend_from_slice(&0u16.to_le_bytes()); // cd start disk
+    out.extend_from_slice(&entry_count.to_le_bytes());
+    out.extend_from_slice(&entry_count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    out
 }
 
 // ============================================================================
@@ -2837,5 +3836,370 @@ mod tests {
         // Zero and tiny viewports must not panic.
         assert!(state.render_rgba32(0, 0).is_empty());
         assert_eq!(state.render_rgba32(32, 32).len(), 32 * 32 * 4);
+    }
+
+    fn parse_stored_zip_entries(zip: &[u8]) -> Vec<(String, Vec<u8>)> {
+        // Locate End of Central Directory (PK\x05\x06).
+        let eocd_sig = 0x0605_4B50u32.to_le_bytes();
+        let eocd_pos = zip
+            .windows(4)
+            .rposition(|w| w == eocd_sig)
+            .expect("missing ZIP EOCD signature");
+        let entry_count = u16::from_le_bytes([zip[eocd_pos + 10], zip[eocd_pos + 11]]) as usize;
+        let cd_offset = u32::from_le_bytes([
+            zip[eocd_pos + 16],
+            zip[eocd_pos + 17],
+            zip[eocd_pos + 18],
+            zip[eocd_pos + 19],
+        ]) as usize;
+
+        let mut cursor = cd_offset;
+        let mut out = Vec::with_capacity(entry_count);
+        for _ in 0..entry_count {
+            assert_eq!(&zip[cursor..cursor + 4], &0x0201_4B50u32.to_le_bytes());
+            let crc = u32::from_le_bytes([
+                zip[cursor + 16],
+                zip[cursor + 17],
+                zip[cursor + 18],
+                zip[cursor + 19],
+            ]);
+            let size = u32::from_le_bytes([
+                zip[cursor + 20],
+                zip[cursor + 21],
+                zip[cursor + 22],
+                zip[cursor + 23],
+            ]) as usize;
+            let name_len = u16::from_le_bytes([zip[cursor + 28], zip[cursor + 29]]) as usize;
+            let extra_len = u16::from_le_bytes([zip[cursor + 30], zip[cursor + 31]]) as usize;
+            let comment_len = u16::from_le_bytes([zip[cursor + 32], zip[cursor + 33]]) as usize;
+            let local_off = u32::from_le_bytes([
+                zip[cursor + 42],
+                zip[cursor + 43],
+                zip[cursor + 44],
+                zip[cursor + 45],
+            ]) as usize;
+            let name = String::from_utf8(zip[cursor + 46..cursor + 46 + name_len].to_vec())
+                .expect("valid UTF-8 ZIP entry name");
+            cursor += 46 + name_len + extra_len + comment_len;
+
+            // Validate local file header and payload CRC-32.
+            assert_eq!(&zip[local_off..local_off + 4], &0x0403_4B50u32.to_le_bytes());
+            let l_name_len =
+                u16::from_le_bytes([zip[local_off + 26], zip[local_off + 27]]) as usize;
+            let l_extra_len =
+                u16::from_le_bytes([zip[local_off + 28], zip[local_off + 29]]) as usize;
+            let data_start = local_off + 30 + l_name_len + l_extra_len;
+            let payload = zip[data_start..data_start + size].to_vec();
+            assert_eq!(crc32_ieee(&payload), crc, "CRC-32 mismatch for {}", name);
+            out.push((name, payload));
+        }
+        out
+    }
+
+    #[test]
+    fn streaming_pdf_print_to_file_produces_valid_pdf_1_4_with_exact_xref() {
+        let mut state = PrintSpoolerState::new();
+        let h = state.open_printer(PRINTER_NAME_PDF).expect("open PDF printer");
+        let job_id = state
+            .start_doc_printer(
+                h,
+                "Release Notes (v1)",
+                "vida",
+                Some("C:\\Users\\vida\\Desktop\\release_notes.pdf".to_string()),
+                None,
+            )
+            .expect("start doc");
+
+        // Page 1
+        assert!(state.start_page_printer(h));
+        assert_eq!(
+            state.write_printer(h, b"Line 1: Hello (PDF) \\ World\nLine 2: Spooler OK"),
+            Some(46)
+        );
+        assert!(state.end_page_printer(h));
+
+        // While spooling_open is true, advancing ticks must NOT prematurely move job out of Spooling.
+        state.advance_spooler_tick();
+        assert_eq!(state.job(job_id).unwrap().status, JobStatus::Spooling);
+
+        // Page 2
+        assert!(state.start_page_printer(h));
+        assert_eq!(state.write_printer(h, b"Second Page Content"), Some(19));
+        assert!(state.end_page_printer(h));
+
+        assert!(state.end_doc_printer(h));
+        assert!(state.close_printer(h));
+
+        // Flush queue to print both pages and generate PDF output buffer.
+        let produced = state.flush_printer_queue(16);
+        assert_eq!(produced, 1);
+        assert!(state.job(job_id).is_none());
+        assert_eq!(state.completed_jobs().len(), 1);
+
+        let output = state.output_for_job(job_id).expect("PDF output buffer");
+        assert_eq!(output.format, PrintOutputFormat::Pdf);
+        assert_eq!(output.format.mime_type(), "application/pdf");
+        assert_eq!(output.pages, 2);
+        assert_eq!(output.output_path, "C:\\Users\\vida\\Desktop\\release_notes.pdf");
+
+        let pdf_text = String::from_utf8_lossy(&output.bytes);
+        assert!(pdf_text.starts_with("%PDF-1.4\n"));
+        assert!(pdf_text.ends_with("%%EOF\n"));
+        assert!(pdf_text.contains("/Count 2"));
+        assert!(pdf_text.contains("/Title (Release Notes \\(v1\\))"));
+        assert!(pdf_text.contains("/Author (vida)"));
+        assert!(pdf_text.contains("(Line 1: Hello \\(PDF\\) \\\\ World) Tj"));
+        assert!(pdf_text.contains("(Second Page Content) Tj"));
+
+        // Verify startxref points directly to the "xref\n" header and every object offset is exact.
+        let startxref_marker = b"startxref\n";
+        let startxref_pos = output
+            .bytes
+            .windows(startxref_marker.len())
+            .rposition(|w| w == startxref_marker)
+            .expect("startxref");
+        let after = std::str::from_utf8(&output.bytes[startxref_pos + startxref_marker.len()..])
+            .expect("ASCII trailer");
+        let xref_off: usize = after.lines().next().unwrap().parse().expect("xref offset");
+        assert_eq!(&output.bytes[xref_off..xref_off + 5], b"xref\n");
+
+        let xref_section =
+            std::str::from_utf8(&output.bytes[xref_off..startxref_pos]).expect("ASCII xref");
+        let mut obj_num = 0usize;
+        for line in xref_section.lines().skip(2) {
+            if line.starts_with("trailer") {
+                break;
+            }
+            if obj_num > 0 {
+                let offset: usize = line[0..10].parse().expect("10-digit xref offset");
+                let expected_prefix = format!("{} 0 obj\n", obj_num);
+                assert_eq!(
+                    &output.bytes[offset..offset + expected_prefix.len()],
+                    expected_prefix.as_bytes(),
+                    "exact byte offset mismatch for object {}",
+                    obj_num
+                );
+            }
+            obj_num += 1;
+        }
+        assert_eq!(obj_num, 9); // 0 + 4 base objects + 2 pages * 2 objects
+    }
+
+    #[test]
+    fn streaming_xps_print_to_file_produces_valid_openxps_opc_zip() {
+        let mut state = PrintSpoolerState::new();
+        let h = state.open_printer(PRINTER_NAME_XPS).expect("open XPS printer");
+        let job_id = state
+            .start_doc_printer(h, "Diagram <A&B>", "vida", None, Some("XPS_PASS".to_string()))
+            .expect("start XPS doc");
+
+        assert!(state.start_page_printer(h));
+        assert!(state.write_printer(h, b"XPS Page 1: <tag> & \"quotes\"").is_some());
+        assert!(state.end_page_printer(h));
+
+        assert!(state.start_page_printer(h));
+        assert!(state.write_printer(h, b"XPS Page 2: Vector Output").is_some());
+        assert!(state.end_page_printer(h));
+
+        assert!(state.end_doc_printer(h));
+        assert!(state.close_printer(h));
+
+        assert_eq!(state.flush_printer_queue(16), 1);
+        let output = state.take_output_for_job(job_id).expect("XPS output buffer");
+        assert_eq!(output.format, PrintOutputFormat::Xps);
+        assert_eq!(output.format.mime_type(), "application/oxps");
+        assert_eq!(output.pages, 2);
+        assert!(output.output_path.ends_with(".oxps"));
+
+        let entries = parse_stored_zip_entries(&output.bytes);
+        let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "[Content_Types].xml",
+                "_rels/.rels",
+                "docProps/core.xml",
+                "FixedDocumentSequence.fdseq",
+                "Documents/1/FixedDocument.fdoc",
+                "Documents/1/Pages/1.fpage",
+                "Documents/1/Pages/2.fpage",
+            ]
+        );
+
+        let core_xml = String::from_utf8(entries[2].1.clone()).unwrap();
+        assert!(core_xml.contains("<dc:title>Diagram &lt;A&amp;B&gt;</dc:title>"));
+        assert!(core_xml.contains("<dc:creator>vida</dc:creator>"));
+
+        let page1_xml = String::from_utf8(entries[5].1.clone()).unwrap();
+        assert!(page1_xml.contains("<FixedPage"));
+        assert!(page1_xml.contains("UnicodeString=\"XPS Page 1: &lt;tag&gt; &amp; &quot;quotes&quot;\""));
+
+        let page2_xml = String::from_utf8(entries[6].1.clone()).unwrap();
+        assert!(page2_xml.contains("UnicodeString=\"XPS Page 2: Vector Output\""));
+    }
+
+    #[test]
+    fn priority_queue_schedules_highest_priority_jobs_first() {
+        let mut state = PrintSpoolerState::new();
+        let low = state.submit_job_with_pages(
+            PRINTER_NAME_PDF,
+            "Low_Priority.txt",
+            "vida",
+            vec![b"Low priority page".to_vec()],
+            "2:05:00 PM 12/14/2026",
+        );
+        let high = state.submit_job_with_pages(
+            PRINTER_NAME_PDF,
+            "High_Priority.txt",
+            "vida",
+            vec![b"High priority page".to_vec()],
+            "2:05:01 PM 12/14/2026",
+        );
+        let mid = state.submit_job_with_pages(
+            PRINTER_NAME_PDF,
+            "Mid_Priority.txt",
+            "vida",
+            vec![b"Mid priority page".to_vec()],
+            "2:05:02 PM 12/14/2026",
+        );
+
+        assert!(!state.set_job_priority(high, 0));
+        assert_eq!(state.last_error, ERROR_INVALID_PARAMETER);
+        assert!(!state.set_job_priority(high, 100));
+        assert_eq!(state.last_error, ERROR_INVALID_PARAMETER);
+
+        assert!(state.set_job_priority(high, 80));
+        assert!(state.set_job_priority(mid, 50));
+
+        // enum_jobs returns jobs in priority scheduling order.
+        let ordered_ids: Vec<u32> = state
+            .enum_jobs(PRINTER_NAME_PDF)
+            .iter()
+            .map(|j| j.job_id)
+            .collect();
+        assert_eq!(ordered_ids, vec![high, mid, low]);
+
+        // Flush queue and verify completion order matches priority order.
+        assert_eq!(state.flush_printer_queue(16), 3);
+        let completed_order: Vec<u32> = state
+            .completed_outputs()
+            .iter()
+            .map(|o| o.job_id)
+            .collect();
+        assert_eq!(completed_order, vec![high, mid, low]);
+    }
+
+    #[test]
+    fn dynamic_printer_management_and_raw_output_buffer() {
+        let mut state = PrintSpoolerState::new();
+        let raw_printer = PrinterInfo {
+            name: "Generic / Text Only".to_string(),
+            driver_name: "Generic / Text Only".to_string(),
+            port_name: "FILE:".to_string(),
+            location: "Local Raw Port".to_string(),
+            comment: "Plain text print-to-file".to_string(),
+            output_extension: "prn".to_string(),
+            is_default: false,
+            paused: false,
+            offline: false,
+            dpi: 180,
+            color_capable: false,
+        };
+
+        assert!(state.add_printer(raw_printer.clone()));
+        assert!(!state.add_printer(raw_printer));
+        assert_eq!(state.last_error, ERROR_PRINTER_ALREADY_EXISTS);
+
+        assert_eq!(state.enum_printers(PRINTER_ENUM_LOCAL).len(), 3);
+        assert_eq!(state.enum_printers(PRINTER_ENUM_DEFAULT).len(), 1);
+        assert_eq!(state.default_printer().unwrap().name, PRINTER_NAME_PDF);
+
+        let jid = state.submit_job_with_pages(
+            "Generic / Text Only",
+            "Receipt.txt",
+            "vida",
+            vec![b"Page One".to_vec(), b"Page Two".to_vec()],
+            "2:10:00 PM 12/14/2026",
+        );
+        assert!(state.set_job_output_path(jid, "C:\\Temp\\receipt.prn"));
+
+        // Cannot delete a printer with queued jobs.
+        assert!(!state.delete_printer("Generic / Text Only"));
+        assert_eq!(state.last_error, ERROR_PRINTER_HAS_JOBS_QUEUED);
+
+        assert_eq!(state.flush_printer_queue(16), 1);
+        let out = state.output_for_job(jid).expect("raw output");
+        assert_eq!(out.format, PrintOutputFormat::Raw);
+        assert_eq!(out.output_path, "C:\\Temp\\receipt.prn");
+        assert_eq!(out.bytes, b"Page One\x0CPage Two");
+
+        // Now deletion succeeds.
+        assert!(state.delete_printer("Generic / Text Only"));
+        assert_eq!(state.printers.len(), 2);
+    }
+
+    #[test]
+    fn spooler_service_stop_start_and_abort_printer() {
+        let mut state = PrintSpoolerState::new();
+        let h = state.open_printer(PRINTER_NAME_PDF).unwrap();
+        let aborted_id = state
+            .start_doc_printer(h, "Aborted.docx", "vida", None, None)
+            .unwrap();
+        assert!(state.write_printer(h, b"partial data").is_some());
+        assert!(state.abort_printer(h));
+        assert!(state.job(aborted_id).is_none());
+        assert!(state.close_printer(h));
+
+        state.stop_spooler();
+        assert_eq!(
+            state.submit_job(PRINTER_NAME_PDF, "Blocked.pdf", "vida", 1, 1024, "2:12 PM"),
+            0
+        );
+        assert_eq!(state.last_error, ERROR_SERVICE_NOT_ACTIVE);
+        assert!(state.open_printer(PRINTER_NAME_PDF).is_none());
+        assert_eq!(state.last_error, ERROR_SERVICE_NOT_ACTIVE);
+
+        state.start_spooler();
+        let ok_id = state.print_test_page();
+        assert_ne!(ok_id, 0);
+        assert_eq!(state.flush_printer_queue(8), 1);
+        let pdf = String::from_utf8_lossy(&state.latest_output().unwrap().bytes);
+        assert!(pdf.contains("Windows Printer Test Page"));
+        assert!(pdf.contains("Microsoft Print To PDF"));
+    }
+
+    #[test]
+    fn modal_test_page_click_connect_and_close_button_work() {
+        let mut state = PrintSpoolerState::new();
+        // Set offline then reconnect via IDM_PRINTER_CONNECT.
+        state.toggle_offline_printer();
+        assert!(state.active_printer().offline);
+        let r = state.dispatch_message(WM_COMMAND, IDM_PRINTER_CONNECT as usize, 0);
+        assert!(r.handled);
+        assert!(!state.active_printer().offline);
+
+        // Open Printer Properties modal and click "Print Test Page" button inside it.
+        state.dispatch_message(WM_COMMAND, IDM_PRINTER_PROPERTIES as usize, 0);
+        assert_eq!(state.active_dialog, ActiveDialog::PrinterProperties);
+        let w = 720u32;
+        let h = 420u32;
+        let mw = 340i32;
+        let mh = 186i32;
+        let mx = (w as i32 - mw) / 2;
+        let my = (h as i32 - mh) / 2;
+        let r = state.handle_click(mx + 20, my + mh - 20, w, h);
+        assert!(r.handled);
+        assert_eq!(state.visible_jobs().len(), 1);
+        assert_eq!(state.active_dialog, ActiveDialog::PrinterProperties);
+
+        // Click OK to dismiss modal.
+        let r = state.handle_click(mx + mw - 40, my + mh - 20, w, h);
+        assert!(r.handled);
+        assert_eq!(state.active_dialog, ActiveDialog::Queue);
+
+        // Click title bar X close button.
+        let r = state.handle_click(w as i32 - 14, 10, w, h);
+        assert!(r.closed);
+        assert!(!state.window_open);
     }
 }

@@ -665,6 +665,12 @@ pub struct Win2kWinmineRecomp {
     pending_best_times_after_name: bool,
     rng_state: u32,
     next_dialog_hwnd: u32,
+    left_down: bool,
+    right_down: bool,
+    middle_down: bool,
+    pressing_smiley: bool,
+    chording: bool,
+    hover_cell: Option<(usize, usize)>,
 }
 
 impl Default for Win2kWinmineRecomp {
@@ -709,6 +715,12 @@ impl Win2kWinmineRecomp {
             pending_best_times_after_name: false,
             rng_state: if seed == 0 { 1 } else { seed },
             next_dialog_hwnd: 0x0002_0000,
+            left_down: false,
+            right_down: false,
+            middle_down: false,
+            pressing_smiley: false,
+            chording: false,
+            hover_cell: None,
         };
         inst.start_game();
         inst
@@ -795,6 +807,250 @@ impl Win2kWinmineRecomp {
         self.safe_cells_total = self.width * self.height - target;
         self.status = GameStatus::Playing;
         self.smiley = SmileyState::Normal;
+        self.left_down = false;
+        self.right_down = false;
+        self.middle_down = false;
+        self.pressing_smiley = false;
+        self.chording = false;
+    }
+
+    /// Switches difficulty preset (`Beginner`, `Intermediate`, `Expert`) and restarts.
+    pub fn set_difficulty(&mut self, difficulty: Difficulty) {
+        self.difficulty = difficulty;
+        if let Some((mines, height, width)) = difficulty.preset() {
+            self.mine_count = mines;
+            self.height = height;
+            self.width = width;
+        }
+        self.dirty_prefs = true;
+        self.start_game();
+    }
+
+    /// Configures a custom field with authentic `winmine.exe` clamps and restarts.
+    pub fn set_custom(&mut self, width: u32, height: u32, mines: u32) {
+        let h = height.clamp(9, 24);
+        let w = width.clamp(9, 30);
+        let max_mines = ((h - 1) * (w - 1)).min(999);
+        let m = mines.clamp(10, max_mines);
+        self.height = h;
+        self.width = w;
+        self.mine_count = m;
+        self.difficulty = Difficulty::Custom;
+        self.dirty_prefs = true;
+        self.start_game();
+    }
+
+    fn idle_smiley(&self) -> SmileyState {
+        match self.status {
+            GameStatus::Playing => SmileyState::Normal,
+            GameStatus::Won => SmileyState::Cool,
+            GameStatus::Lost => SmileyState::Dead,
+        }
+    }
+
+    /// Returns true when client pixel `(px, py)` falls inside the smiley reset button.
+    pub fn is_point_in_smiley(&self, px: i32, py: i32) -> bool {
+        let r = self.smiley_rect();
+        px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h
+    }
+
+    /// Returns the currently hovered 1-based `(col, row)` board cell, if any.
+    pub fn hover_cell(&self) -> Option<(usize, usize)> {
+        self.hover_cell
+    }
+
+    /// Returns true while a chord (left+right or middle button) is being held on the board.
+    pub fn is_chording(&self) -> bool {
+        self.chording
+    }
+
+    /// Returns true while the smiley button is actively captured by a left-button press.
+    pub fn is_pressing_smiley(&self) -> bool {
+        self.pressing_smiley
+    }
+
+    /// Returns true if `(col, row)` is currently visually depressed by a mouse press or chord.
+    pub fn is_cell_depressed(&self, col: usize, row: usize) -> bool {
+        if self.status != GameStatus::Playing || !self.in_bounds(col, row) {
+            return false;
+        }
+        let Some((hc, hr)) = self.hover_cell else {
+            return false;
+        };
+        let cell = self.board[32 * row + col];
+        if (cell & CELL_VISITED_BIT) != 0 || (cell & CELL_TILE_MASK) == TILE_FLAG {
+            return false;
+        }
+        if self.chording {
+            col.abs_diff(hc) <= 1 && row.abs_diff(hr) <= 1
+        } else if self.left_down && !self.pressing_smiley {
+            col == hc && row == hr
+        } else {
+            false
+        }
+    }
+
+    /// Handles `WM_LBUTTONDOWN` in client coordinates (`sub_1001BC9`).
+    pub fn wm_lbuttondown(&mut self, px: i32, py: i32) -> bool {
+        self.left_down = true;
+        if self.is_point_in_smiley(px, py) {
+            self.pressing_smiley = true;
+            self.smiley = SmileyState::Pressed;
+            return true;
+        }
+        if self.status != GameStatus::Playing {
+            return false;
+        }
+        self.hover_cell = self.pixel_to_cell(px, py);
+        if self.right_down {
+            self.chording = true;
+            self.smiley = SmileyState::Surprised;
+            return true;
+        }
+        if self.hover_cell.is_some() {
+            self.smiley = SmileyState::Surprised;
+            return true;
+        }
+        false
+    }
+
+    /// Handles `WM_LBUTTONUP` in client coordinates (`sub_1001BC9`).
+    pub fn wm_lbuttonup(&mut self, px: i32, py: i32) -> bool {
+        let was_left = self.left_down;
+        self.left_down = false;
+
+        if self.pressing_smiley {
+            self.pressing_smiley = false;
+            if self.is_point_in_smiley(px, py) {
+                self.click_smiley();
+            } else {
+                self.smiley = self.idle_smiley();
+            }
+            return true;
+        }
+
+        if self.chording {
+            self.chording = false;
+            self.right_down = false;
+            if self.status == GameStatus::Playing {
+                if let Some((col, row)) = self.pixel_to_cell(px, py) {
+                    self.hover_cell = Some((col, row));
+                    self.chord_cell(col, row);
+                }
+                if self.status == GameStatus::Playing {
+                    self.smiley = SmileyState::Normal;
+                }
+            }
+            return true;
+        }
+
+        if was_left && self.status == GameStatus::Playing {
+            let cell = self.pixel_to_cell(px, py);
+            self.hover_cell = cell;
+            if let Some((col, row)) = cell {
+                self.left_click_cell(col, row);
+            }
+            if self.status == GameStatus::Playing {
+                self.smiley = SmileyState::Normal;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Handles `WM_RBUTTONDOWN` in client coordinates (`sub_1001BC9`).
+    pub fn wm_rbuttondown(&mut self, px: i32, py: i32) -> bool {
+        self.right_down = true;
+        if self.status != GameStatus::Playing {
+            return false;
+        }
+        self.hover_cell = self.pixel_to_cell(px, py);
+        if self.left_down && !self.pressing_smiley {
+            self.chording = true;
+            self.smiley = SmileyState::Surprised;
+            return true;
+        }
+        if let Some((col, row)) = self.hover_cell {
+            self.right_click_cell(col, row);
+            return true;
+        }
+        false
+    }
+
+    /// Handles `WM_RBUTTONUP` in client coordinates (`sub_1001BC9`).
+    pub fn wm_rbuttonup(&mut self, px: i32, py: i32) -> bool {
+        self.right_down = false;
+        if self.chording {
+            self.chording = false;
+            self.left_down = false;
+            if self.status == GameStatus::Playing {
+                if let Some((col, row)) = self.pixel_to_cell(px, py) {
+                    self.hover_cell = Some((col, row));
+                    self.chord_cell(col, row);
+                }
+                if self.status == GameStatus::Playing {
+                    self.smiley = SmileyState::Normal;
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Handles `WM_MBUTTONDOWN` in client coordinates (middle-click chord).
+    pub fn wm_mbuttondown(&mut self, px: i32, py: i32) -> bool {
+        self.middle_down = true;
+        if self.status != GameStatus::Playing {
+            return false;
+        }
+        self.hover_cell = self.pixel_to_cell(px, py);
+        self.chording = true;
+        self.smiley = SmileyState::Surprised;
+        true
+    }
+
+    /// Handles `WM_MBUTTONUP` in client coordinates (middle-click chord release).
+    pub fn wm_mbuttonup(&mut self, px: i32, py: i32) -> bool {
+        let was_mid = self.middle_down;
+        self.middle_down = false;
+        if was_mid && self.chording {
+            self.chording = false;
+            if self.status == GameStatus::Playing {
+                if let Some((col, row)) = self.pixel_to_cell(px, py) {
+                    self.hover_cell = Some((col, row));
+                    self.chord_cell(col, row);
+                }
+                if self.status == GameStatus::Playing {
+                    self.smiley = SmileyState::Normal;
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Handles `WM_MOUSEMOVE` in client coordinates (`sub_1001BC9`).
+    pub fn wm_mousemove(&mut self, px: i32, py: i32) {
+        self.hover_cell = self.pixel_to_cell(px, py);
+        if self.pressing_smiley {
+            self.smiley = if self.is_point_in_smiley(px, py) {
+                SmileyState::Pressed
+            } else {
+                self.idle_smiley()
+            };
+        } else if self.status == GameStatus::Playing && (self.left_down || self.chording) {
+            self.smiley = SmileyState::Surprised;
+        }
+    }
+
+    /// Handles `WM_CAPTURECHANGED` / window focus loss by cancelling active presses.
+    pub fn wm_capturechanged(&mut self) {
+        self.left_down = false;
+        self.right_down = false;
+        self.middle_down = false;
+        self.pressing_smiley = false;
+        self.chording = false;
+        self.smiley = self.idle_smiley();
     }
 
     /// Reassembled `MainWndProc` `WM_COMMAND` dispatch (`sub_1001BC9`).
@@ -1041,8 +1297,16 @@ impl Win2kWinmineRecomp {
         }
     }
 
-    /// Reassembled `WM_KEYDOWN` cheat handler (`sub_1001BC9`).
+    /// Reassembled `WM_KEYDOWN` handler (`sub_1001BC9`): F1/F2 accelerators and XYZZY cheat.
     pub fn wm_keydown(&mut self, vk: u16) {
+        if vk == 0x0071 {
+            self.wm_command(IDM_NEW);
+            return;
+        }
+        if vk == 0x0070 {
+            self.wm_command(IDM_HELP_CONTENTS);
+            return;
+        }
         if vk == 0x0010 {
             // VK_SHIFT toggles cheat mode once "XYZZY" has been entered.
             if self.cheat_progress >= CHEAT_XYZZY.len() {
@@ -1312,6 +1576,8 @@ impl Win2kWinmineRecomp {
         } else {
             SmileyState::Dead
         };
+        self.pressing_smiley = false;
+        self.chording = false;
 
         // Reveal mines/wrong flags on loss or flag all mines on win (sub_1002F80).
         for r in 1..=(self.height as usize) {
@@ -1350,15 +1616,571 @@ impl Win2kWinmineRecomp {
         if let Some(dlg) = &self.active_dialog {
             return dlg.render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]);
         }
-        let tree = RecompDialogTree {
-            dialog_res_id: 0,
-            root_hwnd: self.root_hwnd,
-            title: self.title.clone(),
-            client_size: self.client_size(),
-            base_units: DialogBaseUnits::MS_SHELL_DLG_8,
-            children: Vec::new(),
+        let mut buf = vec![0u8; (width as usize) * (height as usize) * 4];
+        self.render_board_rgba32_into(&mut buf, width, height);
+        buf
+    }
+
+    /// Renders the Minesweeper playfield directly into a caller-supplied RGBA32 buffer.
+    pub fn render_board_rgba32_into(&self, buf: &mut [u8], width: u32, height: u32) {
+        let mut canvas = WinmineCanvas::new(buf, width as i32, height as i32);
+        let c_silver = [0xC0, 0xC0, 0xC0, 0xFF];
+        let c_white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let c_dark = [0x80, 0x80, 0x80, 0xFF];
+
+        let client = self.client_size();
+        let board_w = client.w;
+        let board_h = client.h;
+
+        canvas.fill_rect(0, 0, width as i32, height as i32, c_silver);
+
+        // Outer raised 3px classic window frame around the Minesweeper client area.
+        canvas.draw_bevel(0, 0, board_w, board_h, 3, c_white, c_dark);
+
+        // Top sunken header panel housing the mine counter, smiley button, and timer.
+        let hdr_w = (board_w - 18).max(0);
+        canvas.draw_bevel(9, 9, hdr_w, 37, 2, c_dark, c_white);
+
+        // Left 3-digit LED: mines remaining (-99..=999).
+        canvas.draw_led_3digit(16, 15, self.mines_remaining, self.color_enabled);
+        // Right 3-digit LED: elapsed seconds (0..=999).
+        canvas.draw_led_3digit(board_w - 57, 15, self.elapsed_seconds as i32, self.color_enabled);
+
+        // Center 24x24 smiley reset button.
+        let sr = self.smiley_rect();
+        canvas.draw_smiley(sr.x, sr.y, self.smiley, self.color_enabled);
+
+        // Sunken 3px bezel around the 16x16 minefield grid (origin 12, 55).
+        let grid_w = (self.width as i32) * 16;
+        let grid_h = (self.height as i32) * 16;
+        canvas.draw_bevel(9, 52, grid_w + 6, grid_h + 6, 3, c_dark, c_white);
+
+        for row in 1..=(self.height as usize) {
+            let cy = 55 + ((row - 1) as i32) * 16;
+            for col in 1..=(self.width as usize) {
+                let cx = 12 + ((col - 1) as i32) * 16;
+                let raw = self.board[32 * row + col];
+                let depressed = self.is_cell_depressed(col, row);
+                canvas.draw_cell(cx, cy, raw, depressed, self.color_enabled);
+            }
+        }
+
+        // Authentic XYZZY cheat pixel at (0, 0): black for mine, white for safe.
+        if self.cheat_active {
+            if let Some((hc, hr)) = self.hover_cell {
+                if let Some(is_mine) = self.cheat_pixel_is_mine(hc, hr) {
+                    let color = if is_mine {
+                        [0x00, 0x00, 0x00, 0xFF]
+                    } else {
+                        c_white
+                    };
+                    canvas.put_px(0, 0, color);
+                }
+            }
+        }
+    }
+}
+
+struct WinmineCanvas<'a> {
+    buf: &'a mut [u8],
+    w: i32,
+    h: i32,
+}
+
+impl<'a> WinmineCanvas<'a> {
+    fn new(buf: &'a mut [u8], w: i32, h: i32) -> Self {
+        Self { buf, w, h }
+    }
+
+    #[inline]
+    fn put_px(&mut self, x: i32, y: i32, color: [u8; 4]) {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return;
+        }
+        let idx = ((y as usize) * (self.w as usize) + (x as usize)) * 4;
+        if idx + 4 <= self.buf.len() {
+            self.buf[idx..idx + 4].copy_from_slice(&color);
+        }
+    }
+
+    fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: [u8; 4]) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + w).min(self.w);
+        let y1 = (y + h).min(self.h);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for py in y0..y1 {
+            let row_start = (py as usize) * (self.w as usize);
+            for px in x0..x1 {
+                let idx = (row_start + (px as usize)) * 4;
+                if idx + 4 <= self.buf.len() {
+                    self.buf[idx..idx + 4].copy_from_slice(&color);
+                }
+            }
+        }
+    }
+
+    fn draw_bevel(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        thickness: i32,
+        tl: [u8; 4],
+        br: [u8; 4],
+    ) {
+        if w <= 0 || h <= 0 || thickness <= 0 {
+            return;
+        }
+        for t in 0..thickness {
+            // Top edge (excluding bottom-right mitered pixels).
+            self.fill_rect(x + t, y + t, (w - 2 * t - 1).max(0), 1, tl);
+            // Left edge.
+            self.fill_rect(x + t, y + t, 1, (h - 2 * t - 1).max(0), tl);
+            // Bottom edge.
+            self.fill_rect(x + t + 1, y + h - 1 - t, (w - 2 * t - 1).max(0), 1, br);
+            // Right edge.
+            self.fill_rect(x + w - 1 - t, y + t + 1, 1, (h - 2 * t - 1).max(0), br);
+        }
+    }
+
+    fn draw_led_3digit(&mut self, x: i32, y: i32, value: i32, color_enabled: bool) {
+        let c_dark = [0x80, 0x80, 0x80, 0xFF];
+        let c_white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let c_black = [0x00, 0x00, 0x00, 0xFF];
+        let c_lit = if color_enabled {
+            [0xFF, 0x00, 0x00, 0xFF]
+        } else {
+            [0xFF, 0xFF, 0xFF, 0xFF]
         };
-        tree.render_rgba32(width, height, [0xC0, 0xC0, 0xC0, 0xFF])
+        let c_dim = if color_enabled {
+            [0x40, 0x00, 0x00, 0xFF]
+        } else {
+            [0x40, 0x40, 0x40, 0xFF]
+        };
+
+        self.draw_bevel(x, y, 41, 25, 1, c_dark, c_white);
+        self.fill_rect(x + 1, y + 1, 39, 23, c_black);
+
+        let clamped = value.clamp(-99, 999);
+        let glyphs: [u8; 3] = if clamped < 0 {
+            let abs = (-clamped) as u8;
+            [10, abs / 10, abs % 10]
+        } else {
+            let v = clamped as u32;
+            [((v / 100) % 10) as u8, ((v / 10) % 10) as u8, (v % 10) as u8]
+        };
+
+        for (i, &g) in glyphs.iter().enumerate() {
+            self.draw_led_digit(x + 2 + (i as i32) * 13, y + 2, g, c_lit, c_dim);
+        }
+    }
+
+    fn draw_led_digit(&mut self, x: i32, y: i32, glyph: u8, lit: [u8; 4], dim: [u8; 4]) {
+        // 7-segment bitmask: bit0=A(top), bit1=B(tr), bit2=C(br), bit3=D(bot),
+        // bit4=E(bl), bit5=F(tl), bit6=G(mid).
+        const MASKS: [u8; 11] = [
+            0b011_1111, // 0
+            0b000_0110, // 1
+            0b101_1011, // 2
+            0b100_1111, // 3
+            0b110_0110, // 4
+            0b110_1101, // 5
+            0b111_1101, // 6
+            0b000_0111, // 7
+            0b111_1111, // 8
+            0b110_1111, // 9
+            0b100_0000, // '-'
+        ];
+        let mask = MASKS.get(glyph as usize).copied().unwrap_or(0);
+        let col = |bit: u8| if (mask & (1 << bit)) != 0 { lit } else { dim };
+
+        // Segment A (top horizontal, 11x21 digit box).
+        let ca = col(0);
+        self.fill_rect(x + 1, y, 9, 1, ca);
+        self.fill_rect(x + 2, y + 1, 7, 1, ca);
+        self.fill_rect(x + 3, y + 2, 5, 1, ca);
+
+        // Segment D (bottom horizontal).
+        let cd = col(3);
+        self.fill_rect(x + 3, y + 18, 5, 1, cd);
+        self.fill_rect(x + 2, y + 19, 7, 1, cd);
+        self.fill_rect(x + 1, y + 20, 9, 1, cd);
+
+        // Segment G (middle horizontal).
+        let cg = col(6);
+        self.fill_rect(x + 2, y + 9, 7, 1, cg);
+        self.fill_rect(x + 1, y + 10, 9, 1, cg);
+        self.fill_rect(x + 2, y + 11, 7, 1, cg);
+
+        // Segment F (top-left vertical).
+        let cf = col(5);
+        self.fill_rect(x, y + 1, 1, 9, cf);
+        self.fill_rect(x + 1, y + 2, 1, 7, cf);
+        self.fill_rect(x + 2, y + 3, 1, 5, cf);
+
+        // Segment B (top-right vertical).
+        let cb = col(1);
+        self.fill_rect(x + 8, y + 3, 1, 5, cb);
+        self.fill_rect(x + 9, y + 2, 1, 7, cb);
+        self.fill_rect(x + 10, y + 1, 1, 9, cb);
+
+        // Segment E (bottom-left vertical).
+        let ce = col(4);
+        self.fill_rect(x, y + 11, 1, 9, ce);
+        self.fill_rect(x + 1, y + 12, 1, 7, ce);
+        self.fill_rect(x + 2, y + 13, 1, 5, ce);
+
+        // Segment C (bottom-right vertical).
+        let cc = col(2);
+        self.fill_rect(x + 8, y + 13, 1, 5, cc);
+        self.fill_rect(x + 9, y + 12, 1, 7, cc);
+        self.fill_rect(x + 10, y + 11, 1, 9, cc);
+    }
+
+    fn draw_smiley(&mut self, x: i32, y: i32, state: SmileyState, color_enabled: bool) {
+        let c_silver = [0xC0, 0xC0, 0xC0, 0xFF];
+        let c_white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let c_dark = [0x80, 0x80, 0x80, 0xFF];
+        let c_black = [0x00, 0x00, 0x00, 0xFF];
+        let c_face = if color_enabled {
+            [0xFF, 0xFF, 0x00, 0xFF]
+        } else {
+            c_white
+        };
+
+        // 24x24 button frame with 1px dark outer outline.
+        self.fill_rect(x, y, 24, 24, c_dark);
+        self.fill_rect(x + 1, y + 1, 22, 22, c_silver);
+        let shift = if state == SmileyState::Pressed {
+            self.fill_rect(x + 1, y + 1, 22, 1, c_dark);
+            self.fill_rect(x + 1, y + 1, 1, 22, c_dark);
+            1
+        } else {
+            self.draw_bevel(x + 1, y + 1, 22, 22, 2, c_white, c_dark);
+            0
+        };
+
+        // 17x17 yellow circle centered in the button.
+        let cx = x + 12 + shift;
+        let cy = y + 12 + shift;
+        for dy in -8i32..=8 {
+            for dx in -8i32..=8 {
+                let d2 = dx * dx + dy * dy;
+                if d2 <= 68 {
+                    let color = if d2 >= 50 { c_black } else { c_face };
+                    self.put_px(cx + dx, cy + dy, color);
+                }
+            }
+        }
+
+        match state {
+            SmileyState::Normal | SmileyState::Pressed => {
+                self.fill_rect(cx - 3, cy - 3, 2, 2, c_black);
+                self.fill_rect(cx + 2, cy - 3, 2, 2, c_black);
+                self.put_px(cx - 4, cy + 2, c_black);
+                self.put_px(cx - 3, cy + 3, c_black);
+                self.fill_rect(cx - 2, cy + 4, 5, 1, c_black);
+                self.put_px(cx + 3, cy + 3, c_black);
+                self.put_px(cx + 4, cy + 2, c_black);
+            }
+            SmileyState::Surprised => {
+                self.fill_rect(cx - 3, cy - 3, 2, 2, c_black);
+                self.fill_rect(cx + 2, cy - 3, 2, 2, c_black);
+                self.fill_rect(cx - 1, cy + 1, 3, 1, c_black);
+                self.fill_rect(cx - 1, cy + 5, 3, 1, c_black);
+                self.fill_rect(cx - 2, cy + 2, 1, 3, c_black);
+                self.fill_rect(cx + 2, cy + 2, 1, 3, c_black);
+            }
+            SmileyState::Dead => {
+                // Two 3x3 X-eyes.
+                for i in 0..3 {
+                    self.put_px(cx - 4 + i, cy - 4 + i, c_black);
+                    self.put_px(cx - 2 - i, cy - 4 + i, c_black);
+                    self.put_px(cx + 2 + i, cy - 4 + i, c_black);
+                    self.put_px(cx + 4 - i, cy - 4 + i, c_black);
+                }
+                // Frown.
+                self.put_px(cx - 4, cy + 4, c_black);
+                self.put_px(cx - 3, cy + 3, c_black);
+                self.fill_rect(cx - 2, cy + 2, 5, 1, c_black);
+                self.put_px(cx + 3, cy + 3, c_black);
+                self.put_px(cx + 4, cy + 4, c_black);
+            }
+            SmileyState::Cool => {
+                // Sunglasses bar + lenses.
+                self.fill_rect(cx - 6, cy - 3, 13, 1, c_black);
+                self.fill_rect(cx - 5, cy - 2, 4, 3, c_black);
+                self.fill_rect(cx + 2, cy - 2, 4, 3, c_black);
+                self.put_px(cx - 4, cy + 1, c_black);
+                self.put_px(cx - 3, cy + 1, c_black);
+                self.put_px(cx + 3, cy + 1, c_black);
+                self.put_px(cx + 4, cy + 1, c_black);
+                // Smile.
+                self.put_px(cx - 4, cy + 2, c_black);
+                self.put_px(cx - 3, cy + 3, c_black);
+                self.fill_rect(cx - 2, cy + 4, 5, 1, c_black);
+                self.put_px(cx + 3, cy + 3, c_black);
+                self.put_px(cx + 4, cy + 2, c_black);
+            }
+        }
+    }
+
+    fn draw_cell(&mut self, x: i32, y: i32, raw: u8, depressed: bool, color_enabled: bool) {
+        let c_silver = [0xC0, 0xC0, 0xC0, 0xFF];
+        let c_white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let c_dark = [0x80, 0x80, 0x80, 0xFF];
+        let c_black = [0x00, 0x00, 0x00, 0xFF];
+        let c_red = if color_enabled {
+            [0xFF, 0x00, 0x00, 0xFF]
+        } else {
+            c_black
+        };
+
+        let tile = raw & CELL_TILE_MASK;
+        let revealed = (raw & CELL_VISITED_BIT) != 0;
+
+        if !revealed {
+            if depressed && tile != TILE_FLAG {
+                self.fill_rect(x, y, 16, 16, c_silver);
+                self.fill_rect(x, y, 16, 1, c_dark);
+                self.fill_rect(x, y, 1, 16, c_dark);
+                if tile == TILE_QUESTION {
+                    self.draw_question_mark(x + 6, y + 4, c_black);
+                }
+            } else {
+                self.fill_rect(x, y, 16, 16, c_silver);
+                self.draw_bevel(x, y, 16, 16, 2, c_white, c_dark);
+                if tile == TILE_FLAG {
+                    // Red pennant pointing left + black pole + stepped base.
+                    self.fill_rect(x + 8, y + 3, 1, 8, c_black);
+                    self.fill_rect(x + 6, y + 10, 5, 1, c_black);
+                    self.fill_rect(x + 4, y + 11, 9, 2, c_black);
+                    self.fill_rect(x + 7, y + 3, 2, 5, c_red);
+                    self.fill_rect(x + 5, y + 4, 2, 3, c_red);
+                    self.put_px(x + 4, y + 5, c_red);
+                } else if tile == TILE_QUESTION {
+                    self.draw_question_mark(x + 5, y + 3, c_black);
+                }
+            }
+            return;
+        }
+
+        let bg = if tile == TILE_BLAST_MINE {
+            if color_enabled {
+                [0xFF, 0x00, 0x00, 0xFF]
+            } else {
+                c_black
+            }
+        } else {
+            c_silver
+        };
+        self.fill_rect(x, y, 16, 16, bg);
+        self.fill_rect(x, y, 16, 1, c_dark);
+        self.fill_rect(x, y, 1, 16, c_dark);
+
+        match tile {
+            1..=8 => {
+                let fg = Self::number_color(tile, color_enabled);
+                self.draw_cell_digit(x + 4, y + 3, tile, fg);
+            }
+            TILE_MINE | TILE_BLAST_MINE => {
+                let mine_fg = if tile == TILE_BLAST_MINE && !color_enabled {
+                    c_white
+                } else {
+                    c_black
+                };
+                self.draw_mine_icon(x, y, mine_fg, c_white);
+            }
+            TILE_WRONG_FLAG => {
+                self.draw_mine_icon(x, y, c_black, c_white);
+                for i in 2..14 {
+                    self.put_px(x + i, y + i, c_red);
+                    self.put_px(x + i, y + i + 1, c_red);
+                    self.put_px(x + 15 - i, y + i, c_red);
+                    self.put_px(x + 15 - i, y + i + 1, c_red);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn number_color(n: u8, color_enabled: bool) -> [u8; 4] {
+        if !color_enabled {
+            return [0x00, 0x00, 0x00, 0xFF];
+        }
+        match n {
+            1 => [0x00, 0x00, 0xFF, 0xFF],
+            2 => [0x00, 0x80, 0x00, 0xFF],
+            3 => [0xFF, 0x00, 0x00, 0xFF],
+            4 => [0x00, 0x00, 0x80, 0xFF],
+            5 => [0x80, 0x00, 0x00, 0xFF],
+            6 => [0x00, 0x80, 0x80, 0xFF],
+            7 => [0x00, 0x00, 0x00, 0xFF],
+            _ => [0x80, 0x80, 0x80, 0xFF],
+        }
+    }
+
+    fn draw_mine_icon(&mut self, x: i32, y: i32, fg: [u8; 4], shine: [u8; 4]) {
+        // Cardinal spikes.
+        self.fill_rect(x + 8, y + 2, 1, 13, fg);
+        self.fill_rect(x + 2, y + 8, 13, 1, fg);
+        // Diagonal spikes.
+        for d in -4i32..=4 {
+            self.put_px(x + 8 + d, y + 8 + d, fg);
+            self.put_px(x + 8 + d, y + 8 - d, fg);
+        }
+        // Central body.
+        self.fill_rect(x + 5, y + 5, 7, 7, fg);
+        self.fill_rect(x + 6, y + 4, 5, 9, fg);
+        self.fill_rect(x + 4, y + 6, 9, 5, fg);
+        // Top-left specular highlight.
+        self.fill_rect(x + 6, y + 6, 2, 2, shine);
+    }
+
+    fn draw_question_mark(&mut self, x: i32, y: i32, fg: [u8; 4]) {
+        const GLYPH: [&str; 9] = [
+            ".####.",
+            "##..##",
+            "....##",
+            "...##.",
+            "..##..",
+            "..##..",
+            "......",
+            "..##..",
+            "..##..",
+        ];
+        for (ry, row) in GLYPH.iter().enumerate() {
+            for (rx, ch) in row.bytes().enumerate() {
+                if ch == b'#' {
+                    self.put_px(x + rx as i32, y + ry as i32, fg);
+                }
+            }
+        }
+    }
+
+    fn draw_cell_digit(&mut self, x: i32, y: i32, digit: u8, fg: [u8; 4]) {
+        const DIGITS: [[&str; 10]; 8] = [
+            // 1
+            [
+                "...###..",
+                "..####..",
+                ".#####..",
+                "...###..",
+                "...###..",
+                "...###..",
+                "...###..",
+                "...###..",
+                ".#######",
+                ".#######",
+            ],
+            // 2
+            [
+                ".######.",
+                "########",
+                "##....##",
+                ".....###",
+                "...####.",
+                "..####..",
+                ".####...",
+                "####....",
+                "########",
+                "########",
+            ],
+            // 3
+            [
+                ".######.",
+                "########",
+                "##....##",
+                ".....###",
+                "..#####.",
+                "..#####.",
+                ".....###",
+                "##....##",
+                "########",
+                ".######.",
+            ],
+            // 4
+            [
+                "....###.",
+                "...####.",
+                "..#####.",
+                ".###.##.",
+                "###..##.",
+                "########",
+                "########",
+                ".....##.",
+                ".....##.",
+                ".....##.",
+            ],
+            // 5
+            [
+                "########",
+                "########",
+                "##......",
+                "#######.",
+                "########",
+                "......##",
+                "......##",
+                "##....##",
+                "########",
+                ".######.",
+            ],
+            // 6
+            [
+                "..#####.",
+                ".######.",
+                "##......",
+                "#######.",
+                "########",
+                "##....##",
+                "##....##",
+                "##....##",
+                "########",
+                ".######.",
+            ],
+            // 7
+            [
+                "########",
+                "########",
+                "......##",
+                ".....##.",
+                "....##..",
+                "...##...",
+                "...##...",
+                "..##....",
+                "..##....",
+                "..##....",
+            ],
+            // 8
+            [
+                ".######.",
+                "########",
+                "##....##",
+                "##....##",
+                ".######.",
+                ".######.",
+                "##....##",
+                "##....##",
+                "########",
+                ".######.",
+            ],
+        ];
+        if let Some(bitmap) = DIGITS.get((digit.saturating_sub(1)) as usize) {
+            for (ry, row) in bitmap.iter().enumerate() {
+                for (rx, ch) in row.bytes().enumerate() {
+                    if ch == b'#' {
+                        self.put_px(x + rx as i32, y + ry as i32, fg);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1578,5 +2400,316 @@ mod tests {
         game.wm_keydown(0x0010);
         assert!(game.cheat_active);
         assert_eq!(game.cheat_pixel_is_mine(1, 1), Some(game.cell_has_mine(1, 1)));
+    }
+
+    fn cell_center_px(col: usize, row: usize) -> (i32, i32) {
+        (12 + ((col - 1) as i32) * 16 + 8, 55 + ((row - 1) as i32) * 16 + 8)
+    }
+
+    fn make_deterministic_board(width: u32, height: u32, mines: &[(usize, usize)]) -> Win2kWinmineRecomp {
+        let mut game = Win2kWinmineRecomp::default();
+        game.width = width;
+        game.height = height;
+        game.mine_count = mines.len() as u32;
+        game.start_game();
+        // Clear randomized mines and place exact layout.
+        for r in 1..=(height as usize) {
+            for c in 1..=(width as usize) {
+                game.board[32 * r + c] = TILE_BLANK;
+            }
+        }
+        for &(c, r) in mines {
+            game.board[32 * r + c] |= CELL_MINE_BIT;
+        }
+        game.mines_remaining = mines.len() as i32;
+        game.safe_cells_total = width * height - mines.len() as u32;
+        game
+    }
+
+    #[test]
+    fn difficulty_presets_and_custom_clamping() {
+        let mut game = Win2kWinmineRecomp::default();
+        game.set_difficulty(Difficulty::Beginner);
+        assert_eq!((game.width, game.height, game.mine_count), (9, 9, 10));
+        assert_eq!(game.mines_remaining, 10);
+        assert_eq!(game.safe_cells_total, 71);
+
+        game.set_difficulty(Difficulty::Intermediate);
+        assert_eq!((game.width, game.height, game.mine_count), (16, 16, 40));
+        assert_eq!(game.mines_remaining, 40);
+        assert_eq!(game.safe_cells_total, 216);
+
+        game.set_difficulty(Difficulty::Expert);
+        assert_eq!((game.width, game.height, game.mine_count), (30, 16, 99));
+        assert_eq!(game.mines_remaining, 99);
+        assert_eq!(game.safe_cells_total, 381);
+
+        // Verify exact mine count placed on board for Expert.
+        let mut actual_mines = 0u32;
+        for r in 1..=(game.height as usize) {
+            for c in 1..=(game.width as usize) {
+                if game.cell_has_mine(c, r) {
+                    actual_mines += 1;
+                }
+            }
+        }
+        assert_eq!(actual_mines, 99);
+
+        // Custom clamping: min 9x9, max 30x24, mines 10..=(h-1)*(w-1).
+        game.set_custom(2, 50, 9999);
+        assert_eq!(game.difficulty, Difficulty::Custom);
+        assert_eq!((game.width, game.height, game.mine_count), (9, 24, 184));
+
+        game.set_custom(12, 12, 1);
+        assert_eq!((game.width, game.height, game.mine_count), (12, 12, 10));
+    }
+
+    #[test]
+    fn flood_fill_reveals_zero_region_and_respects_flags() {
+        // Place a single mine at (9, 9) so (1, 1) flood-fills almost the entire 9x9 board.
+        let mut game = make_deterministic_board(9, 9, &[(9, 9)]);
+        // Flag a safe cell inside the zero region; flood-fill must leave it flagged and unrevealed.
+        game.right_click_cell(3, 3);
+        assert_eq!(game.cell_tile(3, 3), TILE_FLAG);
+
+        game.left_click_cell(1, 1);
+        assert_eq!(game.status, GameStatus::Playing);
+        assert!(game.cell_is_revealed(1, 1));
+        assert_eq!(game.cell_tile(1, 1), 0);
+        assert!(game.cell_is_revealed(8, 8));
+        assert_eq!(game.cell_tile(8, 8), 1);
+        assert!(game.cell_is_revealed(8, 9));
+        assert_eq!(game.cell_tile(8, 9), 1);
+        assert!(game.cell_is_revealed(9, 8));
+        assert_eq!(game.cell_tile(9, 8), 1);
+        assert!(!game.cell_is_revealed(9, 9));
+        // Flagged cell at (3, 3) stayed unrevealed.
+        assert!(!game.cell_is_revealed(3, 3));
+        assert_eq!(game.cell_tile(3, 3), TILE_FLAG);
+        // 81 total - 1 mine - 1 flagged safe cell = 79 revealed.
+        assert_eq!(game.revealed_count, 79);
+
+        // Unflag (3, 3) and reveal it to win.
+        game.wm_command(IDM_MARKS); // disable '?' marks
+        game.right_click_cell(3, 3);
+        assert_eq!(game.cell_tile(3, 3), TILE_BLANK);
+        game.left_click_cell(3, 3);
+        assert_eq!(game.status, GameStatus::Won);
+        assert_eq!(game.smiley, SmileyState::Cool);
+        assert_eq!(game.cell_tile(9, 9), TILE_FLAG);
+        assert_eq!(game.mines_remaining, 0);
+    }
+
+    #[test]
+    fn chord_click_safe_ignored_and_lethal_paths() {
+        // Mines at (1, 1) and (3, 1); cell (2, 2) has adjacent count 2.
+        let mut game = make_deterministic_board(9, 9, &[(1, 1), (3, 1)]);
+        game.left_click_cell(2, 2);
+        assert_eq!(game.cell_tile(2, 2), 2);
+        let revealed_before = game.revealed_count;
+
+        // Chording with only 1 flag does nothing.
+        game.right_click_cell(1, 1);
+        game.chord_cell(2, 2);
+        assert_eq!(game.revealed_count, revealed_before);
+
+        // Flag the second mine at (3, 1); chording now reveals all other neighbors of (2, 2).
+        game.right_click_cell(3, 1);
+        game.chord_cell(2, 2);
+        assert_eq!(game.status, GameStatus::Won);
+        assert_eq!(game.smiley, SmileyState::Cool);
+        assert!(game.cell_is_revealed(2, 1));
+        assert!(game.cell_is_revealed(1, 2));
+        assert!(game.cell_is_revealed(3, 2));
+
+        // Lethal chord: place 1 wrong flag on a safe neighbor of a "1" cell, leaving the real mine unflagged.
+        let mut game2 = make_deterministic_board(9, 9, &[(1, 1), (9, 9)]);
+        game2.left_click_cell(2, 2);
+        assert_eq!(game2.cell_tile(2, 2), 1);
+        game2.right_click_cell(2, 1); // wrong flag
+        game2.chord_cell(2, 2);
+        assert_eq!(game2.status, GameStatus::Lost);
+        assert_eq!(game2.smiley, SmileyState::Dead);
+        assert!(!game2.timer_running);
+        assert_eq!(game2.cell_tile(1, 1), TILE_BLAST_MINE);
+        assert_eq!(game2.cell_tile(2, 1), TILE_WRONG_FLAG);
+        assert_eq!(game2.cell_tile(9, 9), TILE_MINE);
+    }
+
+    #[test]
+    fn mouse_chord_smiley_states_and_capture_cancel() {
+        // Place mine at (1, 1) and a ring at row 4 / col 4 so chording (2, 2) stays Playing.
+        let mut game = make_deterministic_board(
+            9,
+            9,
+            &[(1, 1), (4, 1), (4, 2), (4, 3), (4, 4), (3, 4), (2, 4), (1, 4)],
+        );
+        let (x22, y22) = cell_center_px(2, 2);
+        let (x11, y11) = cell_center_px(1, 1);
+
+        // Left press on board sets SmileyState::Surprised and depresses the hovered cell.
+        assert!(game.wm_lbuttondown(x22, y22));
+        assert_eq!(game.smiley, SmileyState::Surprised);
+        assert!(game.is_cell_depressed(2, 2));
+        assert!(!game.is_cell_depressed(2, 3));
+
+        // Release reveals (2, 2) and restores SmileyState::Normal.
+        assert!(game.wm_lbuttonup(x22, y22));
+        assert_eq!(game.smiley, SmileyState::Normal);
+        assert!(game.cell_is_revealed(2, 2));
+        assert_eq!(game.cell_tile(2, 2), 1);
+
+        // Right-button down flags (1, 1).
+        assert!(game.wm_rbuttondown(x11, y11));
+        assert_eq!(game.cell_tile(1, 1), TILE_FLAG);
+        assert!(!game.wm_rbuttonup(x11, y11));
+
+        // L+R chord on (2, 2) sets chording=true, SmileyState::Surprised, and depresses unflagged 3x3 neighbors.
+        assert!(game.wm_lbuttondown(x22, y22));
+        assert!(game.wm_rbuttondown(x22, y22));
+        assert!(game.is_chording());
+        assert_eq!(game.smiley, SmileyState::Surprised);
+        assert!(game.is_cell_depressed(2, 1));
+        assert!(game.is_cell_depressed(1, 2));
+        // Flagged cell (1, 1) and revealed cell (2, 2) are never depressed.
+        assert!(!game.is_cell_depressed(1, 1));
+        assert!(!game.is_cell_depressed(2, 2));
+
+        // Releasing right button executes the chord and clears left_down so releasing left is a no-op.
+        assert!(game.wm_rbuttonup(x22, y22));
+        assert!(!game.is_chording());
+        assert_eq!(game.status, GameStatus::Playing);
+        assert!(game.cell_is_revealed(2, 1));
+        assert!(game.cell_is_revealed(1, 2));
+        assert!(!game.wm_lbuttonup(x22, y22));
+
+        // Middle-button chord and wm_capturechanged cancellation.
+        let (x33, y33) = cell_center_px(3, 3);
+        assert!(game.wm_mbuttondown(x33, y33));
+        assert!(game.is_chording());
+        assert_eq!(game.smiley, SmileyState::Surprised);
+        game.wm_capturechanged();
+        assert!(!game.is_chording());
+        assert_eq!(game.smiley, SmileyState::Normal);
+
+        // Smiley button press -> drag off cancels -> press & release on smiley restarts.
+        let sr = game.smiley_rect();
+        let sx = sr.x + sr.w / 2;
+        let sy = sr.y + sr.h / 2;
+        assert!(game.wm_lbuttondown(sx, sy));
+        assert!(game.is_pressing_smiley());
+        assert_eq!(game.smiley, SmileyState::Pressed);
+        game.wm_mousemove(0, 0);
+        assert_eq!(game.smiley, SmileyState::Normal);
+        assert!(game.wm_lbuttonup(0, 0));
+        assert!(game.revealed_count > 0); // did NOT restart
+
+        assert!(game.wm_lbuttondown(sx, sy));
+        assert_eq!(game.smiley, SmileyState::Pressed);
+        assert!(game.wm_lbuttonup(sx, sy));
+        assert_eq!(game.revealed_count, 0);
+        assert_eq!(game.elapsed_seconds, 0);
+        assert_eq!(game.smiley, SmileyState::Normal);
+    }
+
+    #[test]
+    fn timer_clamps_at_999_and_f2_starts_new_game() {
+        let mut game = make_deterministic_board(9, 9, &[(9, 9)]);
+        assert_eq!(game.elapsed_seconds, 0);
+        assert!(!game.timer_running);
+
+        // Timer does not tick before first click.
+        game.wm_timer();
+        assert_eq!(game.elapsed_seconds, 0);
+
+        game.left_click_cell(8, 8);
+        assert_eq!(game.elapsed_seconds, 1);
+        assert!(game.timer_running);
+
+        for _ in 0..1500 {
+            game.wm_timer();
+        }
+        assert_eq!(game.elapsed_seconds, 999);
+
+        // F2 (VK_F2 = 0x71) resets the board and timer.
+        game.wm_keydown(0x0071);
+        assert_eq!(game.elapsed_seconds, 0);
+        assert!(!game.timer_running);
+        assert_eq!(game.revealed_count, 0);
+
+        // F1 (VK_F1 = 0x70) opens Help Contents.
+        game.wm_keydown(0x0070);
+        assert_eq!(game.last_help_topic, Some(HelpTopic::Contents));
+    }
+
+    #[test]
+    fn render_rgba32_draws_leds_smiley_cells_and_cheat_pixel() {
+        let mut game = make_deterministic_board(9, 9, &[(1, 1), (9, 9)]);
+        let sz = game.client_size();
+        let w = sz.w as u32;
+        let h = sz.h as u32;
+
+        // Initial board render has exact size, LED red pixels, and yellow smiley pixels.
+        let img_normal = game.render_rgba32(w, h);
+        assert_eq!(img_normal.len(), (w * h * 4) as usize);
+
+        let count_color = |buf: &[u8], target: [u8; 4]| -> usize {
+            buf.chunks_exact(4).filter(|px| *px == target).count()
+        };
+
+        // Bright red LED segments present in counters.
+        assert!(count_color(&img_normal, [0xFF, 0x00, 0x00, 0xFF]) > 20);
+        // Yellow smiley face pixels present.
+        assert!(count_color(&img_normal, [0xFF, 0xFF, 0x00, 0xFF]) > 80);
+
+        // Surprised smiley render differs from Normal.
+        let (x22, y22) = cell_center_px(2, 2);
+        game.wm_lbuttondown(x22, y22);
+        let img_surprised = game.render_rgba32(w, h);
+        assert_ne!(img_normal, img_surprised);
+
+        // Reveal (2, 2) -> digit '1' renders authentic blue [0x00, 0x00, 0xFF, 0xFF] pixels.
+        game.wm_lbuttonup(x22, y22);
+        let img_revealed = game.render_rgba32(w, h);
+        assert!(count_color(&img_revealed, [0x00, 0x00, 0xFF, 0xFF]) > 15);
+
+        // Flag (1, 1) adds red flag pixels; over-flagging renders negative LED counter.
+        let red_before = count_color(&img_revealed, [0xFF, 0x00, 0x00, 0xFF]);
+        game.right_click_cell(1, 1);
+        game.right_click_cell(1, 2);
+        game.right_click_cell(1, 3); // mines_remaining == -1
+        assert_eq!(game.mines_remaining, -1);
+        let img_flagged = game.render_rgba32(w, h);
+        assert_ne!(img_flagged, img_revealed);
+        assert!(count_color(&img_flagged, [0xFF, 0x00, 0x00, 0xFF]) != red_before);
+
+        // XYZZY cheat pixel at (0, 0): black over mine (9, 9), white over safe (5, 5).
+        for vk in CHEAT_XYZZY {
+            game.wm_keydown(vk);
+        }
+        game.wm_keydown(0x0010);
+        let (x99, y99) = cell_center_px(9, 9);
+        game.wm_mousemove(x99, y99);
+        let img_cheat_mine = game.render_rgba32(w, h);
+        assert_eq!(&img_cheat_mine[0..4], &[0x00, 0x00, 0x00, 0xFF]);
+
+        let (x55, y55) = cell_center_px(5, 5);
+        game.wm_mousemove(x55, y55);
+        let img_cheat_safe = game.render_rgba32(w, h);
+        assert_eq!(&img_cheat_safe[0..4], &[0xFF, 0xFF, 0xFF, 0xFF]);
+
+        // Clicking mine (9, 9) produces red blast mine background and Dead smiley.
+        game.left_click_cell(9, 9);
+        assert_eq!(game.status, GameStatus::Lost);
+        assert_eq!(game.smiley, SmileyState::Dead);
+        let img_lost = game.render_rgba32(w, h);
+        assert!(count_color(&img_lost, [0xFF, 0x00, 0x00, 0xFF]) > 80);
+
+        // Monochrome mode removes yellow and blue pixels.
+        game.wm_command(IDM_COLOR);
+        assert!(!game.color_enabled);
+        let img_mono = game.render_rgba32(w, h);
+        assert_eq!(count_color(&img_mono, [0xFF, 0xFF, 0x00, 0xFF]), 0);
+        assert_eq!(count_color(&img_mono, [0x00, 0x00, 0xFF, 0xFF]), 0);
     }
 }

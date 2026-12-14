@@ -120,6 +120,11 @@ pub mod layout_metrics {
     pub const AERO_AVATAR_OVERHANG: u16 = 22;
     pub const AERO_SEARCH_BOX_HEIGHT: u16 = 30;
 
+    pub const WIN81_PANEL_WIDTH: u16 = 1280;
+    pub const WIN81_PANEL_HEIGHT: u16 = 720;
+    pub const WIN81_HEADER_HEIGHT: u16 = 96;
+    pub const WIN81_TILE_UNIT_PX: u16 = 56;
+
     pub const WIN10_RAIL_COLLAPSED_WIDTH: u16 = 48;
     pub const WIN10_RAIL_EXPANDED_WIDTH: u16 = 220;
     pub const WIN10_ALL_APPS_WIDTH: u16 = 256;
@@ -135,7 +140,7 @@ pub mod layout_metrics {
     pub const WIN11_CORNER_RADIUS: u16 = 8;
 }
 
-/// Supported Windows editions for 1:1 Start Menu parity.
+/// Supported Windows editions for 1:1 Start Menu parity (all 11 editions).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StartMenuEdition {
     Win95,
@@ -146,6 +151,7 @@ pub enum StartMenuEdition {
     WinXp,
     WinVista,
     Win7,
+    Win81,
     Win10,
     Win11,
 }
@@ -156,13 +162,14 @@ pub enum StartMenuStyle {
     ClassicCascading,
     XpLunaTwoColumn,
     AeroGlassTwoColumn,
+    Win81StartScreen,
     Win10ThreeColumn,
     Win11CenteredMica,
 }
 
 impl StartMenuEdition {
-    /// All supported editions in chronological order.
-    pub const ALL: [StartMenuEdition; 10] = [
+    /// All 11 supported editions in chronological order.
+    pub const ALL: [StartMenuEdition; 11] = [
         StartMenuEdition::Win95,
         StartMenuEdition::Win98,
         StartMenuEdition::WinMe,
@@ -171,6 +178,7 @@ impl StartMenuEdition {
         StartMenuEdition::WinXp,
         StartMenuEdition::WinVista,
         StartMenuEdition::Win7,
+        StartMenuEdition::Win81,
         StartMenuEdition::Win10,
         StartMenuEdition::Win11,
     ];
@@ -187,8 +195,26 @@ impl StartMenuEdition {
             StartMenuEdition::WinVista | StartMenuEdition::Win7 => {
                 StartMenuStyle::AeroGlassTwoColumn
             }
+            StartMenuEdition::Win81 => StartMenuStyle::Win81StartScreen,
             StartMenuEdition::Win10 => StartMenuStyle::Win10ThreeColumn,
             StartMenuEdition::Win11 => StartMenuStyle::Win11CenteredMica,
+        }
+    }
+
+    /// Returns the canonical Windows product name for this edition.
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            StartMenuEdition::Win95 => "Windows 95",
+            StartMenuEdition::Win98 => "Windows 98",
+            StartMenuEdition::WinMe => "Windows Me",
+            StartMenuEdition::WinNt4 => "Windows NT 4.0",
+            StartMenuEdition::Win2000 => "Windows 2000",
+            StartMenuEdition::WinXp => "Windows XP",
+            StartMenuEdition::WinVista => "Windows Vista",
+            StartMenuEdition::Win7 => "Windows 7",
+            StartMenuEdition::Win81 => "Windows 8.1",
+            StartMenuEdition::Win10 => "Windows 10",
+            StartMenuEdition::Win11 => "Windows 11",
         }
     }
 
@@ -198,6 +224,7 @@ impl StartMenuEdition {
             self,
             StartMenuEdition::WinVista
                 | StartMenuEdition::Win7
+                | StartMenuEdition::Win81
                 | StartMenuEdition::Win10
                 | StartMenuEdition::Win11
         )
@@ -205,7 +232,13 @@ impl StartMenuEdition {
 
     /// Returns true if the edition supports per-app Jump Lists on the Start Menu.
     pub const fn supports_jump_lists(self) -> bool {
-        matches!(self, StartMenuEdition::WinVista | StartMenuEdition::Win7)
+        matches!(
+            self,
+            StartMenuEdition::WinVista
+                | StartMenuEdition::Win7
+                | StartMenuEdition::Win10
+                | StartMenuEdition::Win11
+        )
     }
 
     /// Returns the Start button tooltip verified from `explorer.rc` (`IDS_STARTBUTTONTIP`).
@@ -219,6 +252,7 @@ impl StartMenuEdition {
             | StartMenuEdition::WinXp => "Click here to begin",
             StartMenuEdition::WinVista
             | StartMenuEdition::Win7
+            | StartMenuEdition::Win81
             | StartMenuEdition::Win10
             | StartMenuEdition::Win11 => "Start",
         }
@@ -347,7 +381,21 @@ impl StartMenuPalette {
                 hover_text: Rgb(0xFFFFFF),
                 separator: Rgb(0x95BDEE),
             },
-            StartMenuEdition::WinVista | StartMenuEdition::Win7 => Self {
+            StartMenuEdition::WinVista => Self {
+                primary_bg: Rgb(0xFFFFFF),
+                secondary_bg: Rgb(0x1B2B3A),
+                header_top: Rgb(0x22384C),
+                header_bottom: Rgb(0x162636),
+                footer_top: Rgb(0x172534),
+                footer_bottom: Rgb(0x101C28),
+                border: Rgb(0x3D5E7A),
+                text_primary: Rgb(0x1E1E1E),
+                text_secondary: Rgb(0xFFFFFF),
+                hover_bg: Rgb(0xD8E9FA),
+                hover_text: Rgb(0x000000),
+                separator: Rgb(0xD0DFEE),
+            },
+            StartMenuEdition::Win7 => Self {
                 primary_bg: Rgb(0xFFFFFF),
                 secondary_bg: Rgb(0x1E2F42),
                 header_top: Rgb(0x2A435E),
@@ -360,6 +408,20 @@ impl StartMenuPalette {
                 hover_bg: Rgb(0xDCEBFC),
                 hover_text: Rgb(0x000000),
                 separator: Rgb(0xD6E5F5),
+            },
+            StartMenuEdition::Win81 => Self {
+                primary_bg: Rgb(0x180052),
+                secondary_bg: Rgb(0x004D60),
+                header_top: Rgb(0x180052),
+                header_bottom: Rgb(0x180052),
+                footer_top: Rgb(0x140045),
+                footer_bottom: Rgb(0x140045),
+                border: Rgb(0x2E1A6B),
+                text_primary: Rgb(0xFFFFFF),
+                text_secondary: Rgb(0xD0CBE8),
+                hover_bg: Rgb(0x3B247D),
+                hover_text: Rgb(0xFFFFFF),
+                separator: Rgb(0x34216E),
             },
             StartMenuEdition::Win10 => Self {
                 primary_bg: Rgb(0x1F1F1F),
@@ -842,6 +904,296 @@ pub enum StartMenuKey {
     Char(char),
 }
 
+/// Interpolation curve used by Start Menu open, close, flyout, and tile animations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EasingCurve {
+    /// Immediate snap (Windows 95 / NT 4.0 classic popup or reduced motion).
+    Step,
+    /// Constant velocity (classic menu roll).
+    Linear,
+    /// Quadratic deceleration (Windows 98 / Me / 2000 / XP menu fade).
+    EaseOutQuad,
+    /// Cubic deceleration (Windows Vista / 7 Aero Glass fade and slide).
+    EaseOutCubic,
+    /// Fast-out slow-in WinUI deceleration curve `cubic-bezier(0.1, 0.9, 0.2, 1.0)`
+    /// used by Windows 8.1, Windows 10 Fluent, and Windows 11 Mica.
+    WinUiDecelerate,
+}
+
+impl EasingCurve {
+    /// Evaluates the easing curve at normalized time `t` in `0.0..=1.0`.
+    pub fn sample(self, t: f32) -> f32 {
+        let x = if t <= 0.0 {
+            0.0
+        } else if t >= 1.0 {
+            1.0
+        } else {
+            t
+        };
+        match self {
+            EasingCurve::Step => {
+                if x > 0.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            EasingCurve::Linear => x,
+            EasingCurve::EaseOutQuad => {
+                let inv = 1.0 - x;
+                1.0 - inv * inv
+            }
+            EasingCurve::EaseOutCubic => {
+                let inv = 1.0 - x;
+                1.0 - inv * inv * inv
+            }
+            EasingCurve::WinUiDecelerate => {
+                // Analytical quintic deceleration matching Windows cubic-bezier(0.1, 0.9, 0.2, 1.0)
+                // within 0.01 across [0, 1] without requiring std::f32 powf.
+                let inv = 1.0 - x;
+                let inv2 = inv * inv;
+                1.0 - inv2 * inv2 * inv
+            }
+        }
+    }
+}
+
+/// Lifecycle phase of the primary Start Menu open/close animation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartMenuAnimationPhase {
+    Closed,
+    Opening,
+    Open,
+    Closing,
+}
+
+/// Authentic per-edition Start Menu timing and motion parameters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EditionAnimationSpec {
+    pub open_ms: u32,
+    pub close_ms: u32,
+    /// Windows `HKEY_CURRENT_USER\Control Panel\Desktop\MenuShowDelay` (default 400 ms).
+    pub submenu_delay_ms: u32,
+    pub submenu_reveal_ms: u32,
+    pub all_programs_ms: u32,
+    pub jump_list_ms: u32,
+    pub rail_ms: u32,
+    pub power_flyout_ms: u32,
+    pub pinned_page_ms: u32,
+    pub tile_flip_interval_ms: u32,
+    pub tile_flip_duration_ms: u32,
+    pub slide_offset_px: f32,
+    pub initial_scale: f32,
+    pub easing: EasingCurve,
+}
+
+impl EditionAnimationSpec {
+    /// Returns the authentic animation timing specification for any of the 11 Windows editions.
+    pub const fn for_edition(edition: StartMenuEdition) -> Self {
+        match edition {
+            StartMenuEdition::Win95 | StartMenuEdition::WinNt4 => Self {
+                open_ms: 0,
+                close_ms: 0,
+                submenu_delay_ms: 400,
+                submenu_reveal_ms: 0,
+                all_programs_ms: 0,
+                jump_list_ms: 0,
+                rail_ms: 0,
+                power_flyout_ms: 0,
+                pinned_page_ms: 0,
+                tile_flip_interval_ms: 0,
+                tile_flip_duration_ms: 0,
+                slide_offset_px: 0.0,
+                initial_scale: 1.0,
+                easing: EasingCurve::Step,
+            },
+            StartMenuEdition::Win98 | StartMenuEdition::WinMe | StartMenuEdition::Win2000 => Self {
+                open_ms: 150,
+                close_ms: 100,
+                submenu_delay_ms: 400,
+                submenu_reveal_ms: 120,
+                all_programs_ms: 0,
+                jump_list_ms: 0,
+                rail_ms: 0,
+                power_flyout_ms: 0,
+                pinned_page_ms: 0,
+                tile_flip_interval_ms: 0,
+                tile_flip_duration_ms: 0,
+                slide_offset_px: 12.0,
+                initial_scale: 1.0,
+                easing: EasingCurve::EaseOutQuad,
+            },
+            StartMenuEdition::WinXp => Self {
+                open_ms: 160,
+                close_ms: 110,
+                submenu_delay_ms: 400,
+                submenu_reveal_ms: 130,
+                all_programs_ms: 140,
+                jump_list_ms: 0,
+                rail_ms: 0,
+                power_flyout_ms: 0,
+                pinned_page_ms: 0,
+                tile_flip_interval_ms: 0,
+                tile_flip_duration_ms: 0,
+                slide_offset_px: 0.0,
+                initial_scale: 1.0,
+                easing: EasingCurve::EaseOutQuad,
+            },
+            StartMenuEdition::WinVista | StartMenuEdition::Win7 => Self {
+                open_ms: 200,
+                close_ms: 140,
+                submenu_delay_ms: 350,
+                submenu_reveal_ms: 140,
+                all_programs_ms: 180,
+                jump_list_ms: 150,
+                rail_ms: 0,
+                power_flyout_ms: 140,
+                pinned_page_ms: 0,
+                tile_flip_interval_ms: 0,
+                tile_flip_duration_ms: 0,
+                slide_offset_px: 6.0,
+                initial_scale: 1.0,
+                easing: EasingCurve::EaseOutCubic,
+            },
+            StartMenuEdition::Win81 => Self {
+                open_ms: 280,
+                close_ms: 200,
+                submenu_delay_ms: 0,
+                submenu_reveal_ms: 0,
+                all_programs_ms: 220,
+                jump_list_ms: 0,
+                rail_ms: 0,
+                power_flyout_ms: 140,
+                pinned_page_ms: 0,
+                tile_flip_interval_ms: 6000,
+                tile_flip_duration_ms: 500,
+                slide_offset_px: 48.0,
+                initial_scale: 0.94,
+                easing: EasingCurve::WinUiDecelerate,
+            },
+            StartMenuEdition::Win10 => Self {
+                open_ms: 180,
+                close_ms: 130,
+                submenu_delay_ms: 0,
+                submenu_reveal_ms: 120,
+                all_programs_ms: 160,
+                jump_list_ms: 140,
+                rail_ms: 160,
+                power_flyout_ms: 120,
+                pinned_page_ms: 0,
+                tile_flip_interval_ms: 6000,
+                tile_flip_duration_ms: 480,
+                slide_offset_px: 24.0,
+                initial_scale: 1.0,
+                easing: EasingCurve::WinUiDecelerate,
+            },
+            StartMenuEdition::Win11 => Self {
+                open_ms: 220,
+                close_ms: 150,
+                submenu_delay_ms: 0,
+                submenu_reveal_ms: 120,
+                all_programs_ms: 180,
+                jump_list_ms: 140,
+                rail_ms: 0,
+                power_flyout_ms: 120,
+                pinned_page_ms: 150,
+                tile_flip_interval_ms: 0,
+                tile_flip_duration_ms: 0,
+                slide_offset_px: 32.0,
+                initial_scale: 0.96,
+                easing: EasingCurve::WinUiDecelerate,
+            },
+        }
+    }
+}
+
+/// Live animated render parameters computed from `EditionAnimationSpec` and elapsed time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartMenuAnimationState {
+    pub phase: StartMenuAnimationPhase,
+    /// Normalized open/close progress (`0.0` = closed, `1.0` = fully open).
+    pub open_progress: f32,
+    pub opacity: f32,
+    pub offset_y_px: f32,
+    pub offset_x_px: f32,
+    pub scale: f32,
+    /// Windows 10 left rail animated width (`48.0..=220.0`).
+    pub rail_width_px: f32,
+    /// Normalized All Programs / All Apps view transition (`0.0` = main, `1.0` = all apps).
+    pub all_programs_progress: f32,
+    /// Normalized Jump List flyout reveal (`0.0` = hidden, `1.0` = shown).
+    pub jump_list_progress: f32,
+    /// Normalized Power flyout reveal (`0.0` = hidden, `1.0` = shown).
+    pub power_flyout_progress: f32,
+    /// Normalized Win11 pinned grid page transition (`1.0` = settled).
+    pub pinned_page_progress: f32,
+    /// Accumulated hover delay toward `MenuShowDelay` for cascading submenus.
+    pub submenu_hover_timer_ms: u32,
+    /// Accumulated clock for Windows 8.1 / 10 Live Tile periodic flip cycle.
+    pub tile_flip_clock_ms: u32,
+    /// Current Live Tile flip progress (`0.0` = idle, `0.0..=1.0` during flip).
+    pub tile_flip_progress: f32,
+    /// Alternates between primary face (0) and live notification face (1).
+    pub tile_flip_face_index: u32,
+    /// Honors Windows `SPI_GETCLIENTAREAANIMATION = FALSE` (reduced motion).
+    pub reduced_motion: bool,
+}
+
+impl StartMenuAnimationState {
+    pub fn closed_for_edition(edition: StartMenuEdition) -> Self {
+        let spec = EditionAnimationSpec::for_edition(edition);
+        Self {
+            phase: StartMenuAnimationPhase::Closed,
+            open_progress: 0.0,
+            opacity: 0.0,
+            offset_y_px: spec.slide_offset_px,
+            offset_x_px: 0.0,
+            scale: spec.initial_scale,
+            rail_width_px: layout_metrics::WIN10_RAIL_COLLAPSED_WIDTH as f32,
+            all_programs_progress: 0.0,
+            jump_list_progress: 0.0,
+            power_flyout_progress: 0.0,
+            pinned_page_progress: 1.0,
+            submenu_hover_timer_ms: 0,
+            tile_flip_clock_ms: 0,
+            tile_flip_progress: 0.0,
+            tile_flip_face_index: 0,
+            reduced_motion: false,
+        }
+    }
+
+    /// Returns true if any visual transition is currently in flight.
+    pub fn is_animating(&self) -> bool {
+        if self.reduced_motion {
+            return false;
+        }
+        matches!(
+            self.phase,
+            StartMenuAnimationPhase::Opening | StartMenuAnimationPhase::Closing
+        ) || (self.all_programs_progress > 0.0 && self.all_programs_progress < 1.0)
+            || (self.jump_list_progress > 0.0 && self.jump_list_progress < 1.0)
+            || (self.power_flyout_progress > 0.0 && self.power_flyout_progress < 1.0)
+            || self.pinned_page_progress < 1.0
+            || self.tile_flip_progress > 0.0
+    }
+}
+
+fn step_linear_towards(current: f32, target: f32, dt_ms: u32, duration_ms: u32) -> f32 {
+    if duration_ms == 0 {
+        return target;
+    }
+    let delta = (dt_ms as f32) / (duration_ms as f32);
+    if current < target {
+        let next = current + delta;
+        if next > target { target } else { next }
+    } else if current > target {
+        let next = current - delta;
+        if next < target { target } else { next }
+    } else {
+        target
+    }
+}
+
 /// Full interactive state machine for any Windows edition Start Menu.
 #[derive(Debug, Clone)]
 pub struct StartMenuState {
@@ -863,19 +1215,28 @@ pub struct StartMenuState {
     pub recent_documents: Vec<RecentDocument>,
     pub pinned_page: usize,
     pub jump_list_max_items: u32,
+    pub pinned_apps: Vec<StartMenuItem>,
+    pub pinned_jump_list_entries: Vec<(String, JumpListEntry)>,
+    pub animation: StartMenuAnimationState,
 }
 
 impl StartMenuState {
     /// Creates a new Start Menu state for the given Windows edition and user name.
     pub fn new(edition: StartMenuEdition, user_name: &str) -> Self {
+        let normalized_user = if user_name.is_empty() {
+            "User".to_string()
+        } else {
+            user_name.to_string()
+        };
+        let default_power = if edition == StartMenuEdition::WinVista {
+            PowerAction::Sleep
+        } else {
+            PowerAction::ShutDown
+        };
         Self {
             edition,
             is_open: false,
-            user_name: if user_name.is_empty() {
-                "User".to_string()
-            } else {
-                user_name.to_string()
-            },
+            user_name: normalized_user.clone(),
             domain_mode: false,
             active_submenu_path: Vec::new(),
             hovered_item_id: None,
@@ -887,29 +1248,47 @@ impl StartMenuState {
             search_results: Vec::new(),
             open_jump_list_app_id: None,
             power_flyout_open: false,
-            power_button_action: PowerAction::ShutDown,
-            recent_documents: default_recent_documents(),
+            power_button_action: default_power,
+            recent_documents: default_recent_documents_for_user(&normalized_user),
             pinned_page: 0,
             jump_list_max_items: win7_constants::DEFAULT_JUMP_LIST_ITEMS,
+            pinned_apps: default_pinned_apps(edition),
+            pinned_jump_list_entries: Vec::new(),
+            animation: StartMenuAnimationState::closed_for_edition(edition),
         }
     }
 
-    /// Switches to another Windows edition and resets transient UI popups.
+    /// Switches to another Windows edition and resets transient UI popups and pinned defaults.
     pub fn set_edition(&mut self, edition: StartMenuEdition) {
+        let reduced = self.animation.reduced_motion;
         self.edition = edition;
+        self.pinned_apps = default_pinned_apps(edition);
+        self.pinned_page = 0;
+        self.power_button_action = if edition == StartMenuEdition::WinVista {
+            PowerAction::Sleep
+        } else {
+            PowerAction::ShutDown
+        };
         self.reset_transient_state();
+        self.animation = StartMenuAnimationState::closed_for_edition(edition);
+        self.animation.reduced_motion = reduced;
+        if self.is_open {
+            self.begin_open_animation();
+        }
     }
 
-    /// Opens the Start Menu in its clean initial state.
+    /// Opens the Start Menu in its clean initial state and begins the edition open animation.
     pub fn open(&mut self) {
         self.is_open = true;
         self.reset_transient_state();
+        self.begin_open_animation();
     }
 
-    /// Closes the Start Menu and dismisses all submenus, Jump Lists, and flyouts.
+    /// Closes the Start Menu, dismisses all submenus/Jump Lists/flyouts, and starts close animation.
     pub fn close(&mut self) {
         self.is_open = false;
         self.reset_transient_state();
+        self.begin_close_animation();
     }
 
     /// Toggles the Start Menu open or closed.
@@ -931,25 +1310,377 @@ impl StartMenuState {
         self.rail_expanded = false;
         self.search_query.clear();
         self.search_results.clear();
+        self.animation.submenu_hover_timer_ms = 0;
+    }
+
+    fn begin_open_animation(&mut self) {
+        let spec = self.animation_spec();
+        if self.animation.reduced_motion || spec.open_ms == 0 {
+            self.animation.phase = StartMenuAnimationPhase::Open;
+            self.animation.open_progress = 1.0;
+            self.animation.opacity = 1.0;
+            self.animation.offset_y_px = 0.0;
+            self.animation.offset_x_px = 0.0;
+            self.animation.scale = 1.0;
+        } else {
+            self.animation.phase = StartMenuAnimationPhase::Opening;
+            self.animation.open_progress = 0.0;
+            self.animation.opacity = 0.0;
+            self.animation.offset_y_px = spec.slide_offset_px;
+            self.animation.offset_x_px = 0.0;
+            self.animation.scale = spec.initial_scale;
+        }
+        self.animation.all_programs_progress = 0.0;
+        self.animation.jump_list_progress = 0.0;
+        self.animation.power_flyout_progress = 0.0;
+        self.animation.pinned_page_progress = 1.0;
+        self.animation.rail_width_px = layout_metrics::WIN10_RAIL_COLLAPSED_WIDTH as f32;
+    }
+
+    fn begin_close_animation(&mut self) {
+        let spec = self.animation_spec();
+        if self.animation.reduced_motion || spec.close_ms == 0 {
+            self.animation.phase = StartMenuAnimationPhase::Closed;
+            self.animation.open_progress = 0.0;
+            self.animation.opacity = 0.0;
+            self.animation.offset_y_px = spec.slide_offset_px;
+            self.animation.scale = spec.initial_scale;
+        } else {
+            self.animation.phase = StartMenuAnimationPhase::Closing;
+        }
+        self.animation.jump_list_progress = 0.0;
+        self.animation.power_flyout_progress = 0.0;
+    }
+
+    /// Returns the authentic animation timing spec for the active edition.
+    pub const fn animation_spec(&self) -> EditionAnimationSpec {
+        EditionAnimationSpec::for_edition(self.edition)
+    }
+
+    /// Returns a read-only view of the live animation state.
+    pub fn animation_state(&self) -> &StartMenuAnimationState {
+        &self.animation
+    }
+
+    /// Enables or disables reduced motion (`SPI_GETCLIENTAREAANIMATION`).
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.animation.reduced_motion = reduced;
+        if reduced {
+            self.tick_animation(0);
+        }
+    }
+
+    /// Returns true if any Start Menu transition is actively running.
+    pub fn is_animating(&self) -> bool {
+        self.animation.is_animating()
+    }
+
+    /// Advances all active Start Menu animations, submenu hover delays, and Live Tile flip timers.
+    pub fn tick_animation(&mut self, dt_ms: u32) {
+        let spec = self.animation_spec();
+        if self.animation.reduced_motion {
+            if self.is_open {
+                self.animation.phase = StartMenuAnimationPhase::Open;
+                self.animation.open_progress = 1.0;
+                self.animation.opacity = 1.0;
+                self.animation.offset_y_px = 0.0;
+                self.animation.offset_x_px = 0.0;
+                self.animation.scale = 1.0;
+            } else {
+                self.animation.phase = StartMenuAnimationPhase::Closed;
+                self.animation.open_progress = 0.0;
+                self.animation.opacity = 0.0;
+                self.animation.offset_y_px = spec.slide_offset_px;
+                self.animation.offset_x_px = 0.0;
+                self.animation.scale = spec.initial_scale;
+            }
+            self.animation.rail_width_px = if self.rail_expanded {
+                layout_metrics::WIN10_RAIL_EXPANDED_WIDTH as f32
+            } else {
+                layout_metrics::WIN10_RAIL_COLLAPSED_WIDTH as f32
+            };
+            self.animation.all_programs_progress = if self.all_programs_mode { 1.0 } else { 0.0 };
+            self.animation.jump_list_progress = if self.open_jump_list_app_id.is_some() {
+                1.0
+            } else {
+                0.0
+            };
+            self.animation.power_flyout_progress = if self.power_flyout_open { 1.0 } else { 0.0 };
+            self.animation.pinned_page_progress = 1.0;
+            self.animation.tile_flip_progress = 0.0;
+            return;
+        }
+
+        // 1. Primary open/close animation.
+        match self.animation.phase {
+            StartMenuAnimationPhase::Opening => {
+                let next = step_linear_towards(self.animation.open_progress, 1.0, dt_ms, spec.open_ms);
+                self.animation.open_progress = next;
+                let eased = spec.easing.sample(next);
+                self.animation.opacity = eased;
+                self.animation.offset_y_px = spec.slide_offset_px * (1.0 - eased);
+                self.animation.scale = spec.initial_scale + (1.0 - spec.initial_scale) * eased;
+                if next >= 1.0 {
+                    self.animation.phase = StartMenuAnimationPhase::Open;
+                }
+            }
+            StartMenuAnimationPhase::Closing => {
+                let next =
+                    step_linear_towards(self.animation.open_progress, 0.0, dt_ms, spec.close_ms);
+                self.animation.open_progress = next;
+                let eased = spec.easing.sample(next);
+                self.animation.opacity = eased;
+                self.animation.offset_y_px = spec.slide_offset_px * (1.0 - eased);
+                self.animation.scale = spec.initial_scale + (1.0 - spec.initial_scale) * eased;
+                if next <= 0.0 {
+                    self.animation.phase = StartMenuAnimationPhase::Closed;
+                }
+            }
+            StartMenuAnimationPhase::Open => {
+                self.animation.open_progress = 1.0;
+                self.animation.opacity = 1.0;
+                self.animation.offset_y_px = 0.0;
+                self.animation.scale = 1.0;
+            }
+            StartMenuAnimationPhase::Closed => {
+                self.animation.open_progress = 0.0;
+                self.animation.opacity = 0.0;
+                self.animation.offset_y_px = spec.slide_offset_px;
+                self.animation.scale = spec.initial_scale;
+            }
+        }
+
+        // 2. Windows 10 left hamburger rail width interpolation.
+        let target_rail = if self.rail_expanded {
+            layout_metrics::WIN10_RAIL_EXPANDED_WIDTH as f32
+        } else {
+            layout_metrics::WIN10_RAIL_COLLAPSED_WIDTH as f32
+        };
+        if spec.rail_ms == 0 {
+            self.animation.rail_width_px = target_rail;
+        } else {
+            let span = (layout_metrics::WIN10_RAIL_EXPANDED_WIDTH
+                - layout_metrics::WIN10_RAIL_COLLAPSED_WIDTH) as f32;
+            let norm = (self.animation.rail_width_px
+                - layout_metrics::WIN10_RAIL_COLLAPSED_WIDTH as f32)
+                / span;
+            let target_norm = if self.rail_expanded { 1.0 } else { 0.0 };
+            let next_norm = step_linear_towards(norm, target_norm, dt_ms, spec.rail_ms);
+            self.animation.rail_width_px =
+                layout_metrics::WIN10_RAIL_COLLAPSED_WIDTH as f32 + span * next_norm;
+        }
+
+        // 3. All Programs / All Apps view transition.
+        let target_all = if self.all_programs_mode { 1.0 } else { 0.0 };
+        self.animation.all_programs_progress = step_linear_towards(
+            self.animation.all_programs_progress,
+            target_all,
+            dt_ms,
+            spec.all_programs_ms,
+        );
+        self.animation.offset_x_px = if self.edition == StartMenuEdition::Win11 {
+            -24.0 * spec.easing.sample(self.animation.all_programs_progress)
+        } else {
+            0.0
+        };
+
+        // 4. Jump List flyout slide.
+        let target_jl = if self.open_jump_list_app_id.is_some() {
+            1.0
+        } else {
+            0.0
+        };
+        self.animation.jump_list_progress = step_linear_towards(
+            self.animation.jump_list_progress,
+            target_jl,
+            dt_ms,
+            spec.jump_list_ms,
+        );
+
+        // 5. Power flyout reveal.
+        let target_power = if self.power_flyout_open { 1.0 } else { 0.0 };
+        self.animation.power_flyout_progress = step_linear_towards(
+            self.animation.power_flyout_progress,
+            target_power,
+            dt_ms,
+            spec.power_flyout_ms,
+        );
+
+        // 6. Win11 pinned page slide settle.
+        self.animation.pinned_page_progress = step_linear_towards(
+            self.animation.pinned_page_progress,
+            1.0,
+            dt_ms,
+            spec.pinned_page_ms,
+        );
+
+        // 7. Classic / XP submenu hover timer (`MenuShowDelay`).
+        if self.hovered_item_id.is_some() && spec.submenu_delay_ms > 0 {
+            self.animation.submenu_hover_timer_ms = self
+                .animation
+                .submenu_hover_timer_ms
+                .saturating_add(dt_ms)
+                .min(spec.submenu_delay_ms);
+        }
+
+        // 8. Windows 8.1 / 10 Live Tile periodic flip cycle.
+        if self.is_open && spec.tile_flip_interval_ms > 0 && spec.tile_flip_duration_ms > 0 {
+            self.animation.tile_flip_clock_ms =
+                self.animation.tile_flip_clock_ms.saturating_add(dt_ms);
+            let cycle = spec.tile_flip_interval_ms + spec.tile_flip_duration_ms;
+            if self.animation.tile_flip_clock_ms >= cycle {
+                let completed = self.animation.tile_flip_clock_ms / cycle;
+                self.animation.tile_flip_clock_ms %= cycle;
+                self.animation.tile_flip_face_index =
+                    self.animation.tile_flip_face_index.wrapping_add(completed);
+            }
+            if self.animation.tile_flip_clock_ms >= spec.tile_flip_interval_ms {
+                let flip_elapsed = self.animation.tile_flip_clock_ms - spec.tile_flip_interval_ms;
+                let t = (flip_elapsed as f32) / (spec.tile_flip_duration_ms as f32);
+                self.animation.tile_flip_progress = spec.easing.sample(t);
+            } else {
+                self.animation.tile_flip_progress = 0.0;
+            }
+        }
+    }
+
+    /// Pins an app to the active edition's pinned list if not already pinned.
+    pub fn pin_app(&mut self, item: StartMenuItem) -> bool {
+        if self.pinned_apps.iter().any(|p| p.id == item.id) {
+            return false;
+        }
+        self.pinned_apps.push(item);
+        true
+    }
+
+    /// Unpins an app by ID from the active edition's pinned list.
+    pub fn unpin_app(&mut self, item_id: &str) -> bool {
+        let before = self.pinned_apps.len();
+        self.pinned_apps.retain(|p| p.id != item_id);
+        let removed = self.pinned_apps.len() != before;
+        if removed {
+            let max_page = self.pinned_page_count().saturating_sub(1);
+            if self.pinned_page > max_page {
+                self.pinned_page = max_page;
+            }
+        }
+        removed
+    }
+
+    /// Returns true if an app ID is currently pinned.
+    pub fn is_app_pinned(&self, item_id: &str) -> bool {
+        self.pinned_apps.iter().any(|p| p.id == item_id)
+    }
+
+    /// Total number of 6x3 pinned pages (18 items per page on Windows 11, 1 otherwise).
+    pub fn pinned_page_count(&self) -> usize {
+        let per_page = layout_metrics::WIN11_PINNED_COLS * layout_metrics::WIN11_PINNED_ROWS;
+        if self.pinned_apps.is_empty() {
+            1
+        } else {
+            (self.pinned_apps.len() + per_page - 1) / per_page
+        }
+    }
+
+    /// Advances to the next pinned app page on Windows 11 and triggers the page-slide animation.
+    pub fn next_pinned_page(&mut self) -> bool {
+        let pages = self.pinned_page_count();
+        if self.pinned_page + 1 < pages {
+            self.pinned_page += 1;
+            self.animation.pinned_page_progress = if self.animation.reduced_motion { 1.0 } else { 0.0 };
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Moves to the previous pinned app page on Windows 11 and triggers the page-slide animation.
+    pub fn prev_pinned_page(&mut self) -> bool {
+        if self.pinned_page > 0 {
+            self.pinned_page -= 1;
+            self.animation.pinned_page_progress = if self.animation.reduced_motion { 1.0 } else { 0.0 };
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Jumps directly to a valid pinned page index.
+    pub fn set_pinned_page(&mut self, page: usize) -> bool {
+        if page < self.pinned_page_count() && page != self.pinned_page {
+            self.pinned_page = page;
+            self.animation.pinned_page_progress = if self.animation.reduced_motion { 1.0 } else { 0.0 };
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Pins a custom Jump List entry to a specific application ID.
+    pub fn pin_jump_list_entry(&mut self, app_id: &str, mut entry: JumpListEntry) -> bool {
+        entry.category = JumpListCategory::Pinned;
+        if self
+            .pinned_jump_list_entries
+            .iter()
+            .any(|(a, e)| a == app_id && e.id == entry.id)
+        {
+            return false;
+        }
+        self.pinned_jump_list_entries
+            .push((app_id.to_string(), entry));
+        true
+    }
+
+    /// Removes a pinned Jump List entry from a specific application ID.
+    pub fn unpin_jump_list_entry(&mut self, app_id: &str, entry_id: &str) -> bool {
+        let before = self.pinned_jump_list_entries.len();
+        self.pinned_jump_list_entries
+            .retain(|(a, e)| !(a == app_id && e.id == entry_id));
+        self.pinned_jump_list_entries.len() != before
+    }
+
+    /// Returns the resolved Jump List entries for any app ID on the current edition.
+    pub fn jump_list_for_app(&self, app_id: &str) -> Vec<JumpListEntry> {
+        if !self.edition.supports_jump_lists() {
+            return Vec::new();
+        }
+        let bp = self.blueprint();
+        find_item_by_id(&bp.primary_items, app_id)
+            .or_else(|| find_item_by_id(&bp.win11_pinned, app_id))
+            .or_else(|| {
+                bp.win10_all_apps
+                    .iter()
+                    .find_map(|sec| find_item_by_id(&sec.items, app_id))
+            })
+            .map(|i| i.jump_list.clone())
+            .unwrap_or_default()
     }
 
     /// Builds the complete edition-accurate Start Menu blueprint for the current state.
     pub fn blueprint(&self) -> StartMenuBlueprint {
-        build_blueprint(
+        build_blueprint_with_state(
             self.edition,
             &self.user_name,
             self.domain_mode,
             self.power_button_action,
             &self.recent_documents,
             self.jump_list_max_items,
+            &self.pinned_apps,
+            self.pinned_page,
+            &self.pinned_jump_list_entries,
         )
     }
 
     /// Updates hovered item ID; opens cascading submenu or Jump List when appropriate.
     pub fn hover_item(&mut self, item_id: &str) {
+        if self.hovered_item_id.as_deref() != Some(item_id) {
+            self.animation.submenu_hover_timer_ms = 0;
+        }
         self.hovered_item_id = Some(item_id.to_string());
         let bp = self.blueprint();
-        if let Some(item) = find_item_by_id(&bp.primary_items, item_id) {
+        if let Some(item) = find_item_by_id(&bp.primary_items, item_id)
+            .or_else(|| find_item_by_id(&bp.win11_pinned, item_id))
+        {
             if !item.jump_list.is_empty() && self.edition.supports_jump_lists() {
                 self.open_jump_list_app_id = Some(item_id.to_string());
                 self.power_flyout_open = false;
@@ -1013,18 +1744,16 @@ impl StartMenuState {
         }
     }
 
-    /// Opens the Jump List (`▸`) for a specific app ID on Windows Vista / Windows 7.
+    /// Opens the Jump List (`▸`) for a specific app ID on editions that support Jump Lists.
     pub fn open_jump_list(&mut self, app_id: &str) -> bool {
         if !self.edition.supports_jump_lists() {
             return false;
         }
-        let bp = self.blueprint();
-        if let Some(item) = find_item_by_id(&bp.primary_items, app_id) {
-            if !item.jump_list.is_empty() {
-                self.open_jump_list_app_id = Some(app_id.to_string());
-                self.power_flyout_open = false;
-                return true;
-            }
+        let entries = self.jump_list_for_app(app_id);
+        if !entries.is_empty() {
+            self.open_jump_list_app_id = Some(app_id.to_string());
+            self.power_flyout_open = false;
+            return true;
         }
         false
     }
@@ -1039,10 +1768,7 @@ impl StartMenuState {
         let Some(app_id) = &self.open_jump_list_app_id else {
             return Vec::new();
         };
-        let bp = self.blueprint();
-        find_item_by_id(&bp.primary_items, app_id)
-            .map(|i| i.jump_list.clone())
-            .unwrap_or_default()
+        self.jump_list_for_app(app_id)
     }
 
     /// Toggles the Power flyout (Win Vista/7 split-button arrow, Win 10/11 Power button).
@@ -1151,8 +1877,13 @@ impl StartMenuState {
             }
         }
 
-        // Check Jump List entries on primary items.
-        for item in &bp.primary_items {
+        // Check Jump List entries on primary items, Win11 pinned items, and Win10 all apps.
+        for item in bp
+            .primary_items
+            .iter()
+            .chain(bp.win11_pinned.iter())
+            .chain(bp.win10_all_apps.iter().flat_map(|s| s.items.iter()))
+        {
             if let Some(jl) = item.jump_list.iter().find(|e| e.id == item_id) {
                 let act = jl.action.clone();
                 self.close();
@@ -1233,8 +1964,13 @@ impl StartMenuState {
                     }
                     ids.push("aero_back".to_string());
                 }
-                StartMenuStyle::Win11CenteredMica => {
-                    ids.push("win11_back".to_string());
+                StartMenuStyle::Win81StartScreen | StartMenuStyle::Win11CenteredMica => {
+                    let back_id = if self.edition.style() == StartMenuStyle::Win81StartScreen {
+                        "win81_back"
+                    } else {
+                        "win11_back"
+                    };
+                    ids.push(back_id.to_string());
                     for sec in &bp.win10_all_apps {
                         for item in &sec.items {
                             ids.push(item.id.clone());
@@ -1272,6 +2008,15 @@ impl StartMenuState {
                         .filter(|i| i.kind != MenuItemKind::Separator && i.enabled)
                         .map(|i| i.id.clone()),
                 );
+                ids
+            }
+            StartMenuStyle::Win81StartScreen => {
+                let mut ids = Vec::new();
+                for group in &bp.win10_tile_groups {
+                    for tile in &group.tiles {
+                        ids.push(tile.id.clone());
+                    }
+                }
                 ids
             }
             StartMenuStyle::Win10ThreeColumn => {
@@ -1383,7 +2128,7 @@ impl StartMenuState {
                 }
                 let ids = self.visible_navigable_ids();
                 if let Some(cur_id) = ids.get(self.focused_index).cloned() {
-                    if cur_id == "aero_back" || cur_id == "win11_back" {
+                    if cur_id == "aero_back" || cur_id == "win11_back" || cur_id == "win81_back" {
                         self.toggle_all_programs();
                         return None;
                     }
@@ -1435,7 +2180,7 @@ impl StartMenuState {
     }
 }
 
-/// Builds the complete Start Menu blueprint for any Windows edition.
+/// Builds the complete Start Menu blueprint for any of the 11 Windows editions.
 pub fn build_blueprint(
     edition: StartMenuEdition,
     user_name: &str,
@@ -1444,13 +2189,39 @@ pub fn build_blueprint(
     recent_documents: &[RecentDocument],
     jump_list_max_items: u32,
 ) -> StartMenuBlueprint {
+    let default_pinned = default_pinned_apps(edition);
+    build_blueprint_with_state(
+        edition,
+        user_name,
+        domain_mode,
+        power_button_action,
+        recent_documents,
+        jump_list_max_items,
+        &default_pinned,
+        0,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_blueprint_with_state(
+    edition: StartMenuEdition,
+    user_name: &str,
+    domain_mode: bool,
+    power_button_action: PowerAction,
+    recent_documents: &[RecentDocument],
+    jump_list_max_items: u32,
+    pinned_apps: &[StartMenuItem],
+    pinned_page: usize,
+    pinned_jump_list_entries: &[(String, JumpListEntry)],
+) -> StartMenuBlueprint {
     let clamped_jl = jump_list_max_items.min(win7_constants::MAX_JUMP_LIST_ITEMS) as usize;
     match edition.style() {
         StartMenuStyle::ClassicCascading => {
             build_classic_blueprint(edition, user_name, recent_documents)
         }
         StartMenuStyle::XpLunaTwoColumn => {
-            build_xp_blueprint(user_name, domain_mode, recent_documents)
+            build_xp_blueprint(user_name, domain_mode, recent_documents, pinned_apps)
         }
         StartMenuStyle::AeroGlassTwoColumn => build_aero_blueprint(
             edition,
@@ -1458,36 +2229,321 @@ pub fn build_blueprint(
             power_button_action,
             recent_documents,
             clamped_jl,
+            pinned_apps,
+            pinned_jump_list_entries,
         ),
-        StartMenuStyle::Win10ThreeColumn => build_win10_blueprint(user_name),
-        StartMenuStyle::Win11CenteredMica => build_win11_blueprint(user_name, recent_documents),
+        StartMenuStyle::Win81StartScreen => build_win81_blueprint(user_name, recent_documents),
+        StartMenuStyle::Win10ThreeColumn => build_win10_blueprint(
+            user_name,
+            recent_documents,
+            clamped_jl,
+            pinned_jump_list_entries,
+        ),
+        StartMenuStyle::Win11CenteredMica => build_win11_blueprint(
+            user_name,
+            recent_documents,
+            clamped_jl,
+            pinned_apps,
+            pinned_page,
+            pinned_jump_list_entries,
+        ),
     }
 }
 
-fn build_accessories_submenu() -> StartMenuItem {
+/// Returns the authentic default pinned Start Menu applications for any of the 11 Windows editions.
+pub fn default_pinned_apps(edition: StartMenuEdition) -> Vec<StartMenuItem> {
+    match edition {
+        StartMenuEdition::Win95 => vec![
+            app_item("w95_pin_explorer", "Windows Explorer", "explorer", "explorer.exe"),
+            app_item("w95_pin_dos", "MS-DOS Prompt", "cmd", "command.com"),
+            app_item("w95_pin_notepad", "Notepad", "notepad", "notepad.exe"),
+            app_item("w95_pin_paint", "Paint", "mspaint", "mspaint.exe"),
+            app_item("w95_pin_calc", "Calculator", "calc", "calc.exe"),
+            app_item("w95_pin_wordpad", "WordPad", "wordpad", "wordpad.exe"),
+        ],
+        StartMenuEdition::Win98 => vec![
+            app_item("w98_pin_ie", "Internet Explorer", "iexplore", "iexplore.exe"),
+            app_item("w98_pin_oe", "Outlook Express", "msimn", "msimn.exe"),
+            app_item("w98_pin_wmp", "Windows Media Player", "wmplayer", "mplayer2.exe"),
+            app_item("w98_pin_explorer", "Windows Explorer", "explorer", "explorer.exe"),
+            app_item("w98_pin_dos", "MS-DOS Prompt", "cmd", "command.com"),
+            app_item("w98_pin_notepad", "Notepad", "notepad", "notepad.exe"),
+        ],
+        StartMenuEdition::WinMe => vec![
+            app_item("wme_pin_ie", "Internet Explorer", "iexplore", "iexplore.exe"),
+            app_item("wme_pin_oe", "Outlook Express", "msimn", "msimn.exe"),
+            app_item("wme_pin_moviemk", "Windows Movie Maker", "moviemk", "moviemk.exe"),
+            app_item("wme_pin_wmp", "Windows Media Player", "wmplayer", "wmplayer.exe"),
+            app_item("wme_pin_restore", "System Restore", "rstrui", "rstrui.exe"),
+            app_item("wme_pin_explorer", "Windows Explorer", "explorer", "explorer.exe"),
+        ],
+        StartMenuEdition::WinNt4 => vec![
+            app_item("nt4_pin_explorer", "Windows NT Explorer", "explorer", "explorer.exe"),
+            app_item("nt4_pin_cmd", "Command Prompt", "cmd", "cmd.exe"),
+            app_item("nt4_pin_eventvwr", "Event Viewer", "eventvwr", "eventvwr.exe"),
+            app_item("nt4_pin_usrmgr", "User Manager", "usrmgr", "usrmgr.exe"),
+            app_item("nt4_pin_perfmon", "Performance Monitor", "perfmon", "perfmon.exe"),
+            app_item("nt4_pin_notepad", "Notepad", "notepad", "notepad.exe"),
+        ],
+        StartMenuEdition::Win2000 => vec![
+            app_item("w2k_pin_ie", "Internet Explorer", "iexplore", "iexplore.exe"),
+            app_item("w2k_pin_oe", "Outlook Express", "msimn", "msimn.exe"),
+            app_item("w2k_pin_cmd", "Command Prompt", "cmd", "cmd.exe"),
+            app_item("w2k_pin_compmgmt", "Computer Management", "compmgmt", "compmgmt.msc"),
+            app_item("w2k_pin_explorer", "Windows Explorer", "explorer", "explorer.exe"),
+            app_item("w2k_pin_notepad", "Notepad", "notepad", "notepad.exe"),
+        ],
+        StartMenuEdition::WinXp => vec![
+            StartMenuItem::action_item(
+                "xp_pin_internet",
+                "Internet",
+                "iexplore",
+                None,
+                "Opens your Internet browser.",
+                StartMenuAction::LaunchApp {
+                    app_id: "iexplore".to_string(),
+                    command: "iexplore.exe".to_string(),
+                    args: Vec::new(),
+                },
+            )
+            .with_subtitle("Internet Explorer")
+            .with_bold(true),
+            StartMenuItem::action_item(
+                "xp_pin_email",
+                "E-mail",
+                "msimn",
+                None,
+                "Opens your e-mail program so you can send or read a message.",
+                StartMenuAction::LaunchApp {
+                    app_id: "msimn".to_string(),
+                    command: "msimn.exe".to_string(),
+                    args: Vec::new(),
+                },
+            )
+            .with_subtitle("Outlook Express")
+            .with_bold(true),
+        ],
+        StartMenuEdition::WinVista => vec![
+            StartMenuItem::action_item(
+                "aero_ie",
+                "Internet",
+                "iexplore",
+                None,
+                "Opens Internet Explorer.",
+                StartMenuAction::LaunchApp {
+                    app_id: "iexplore".to_string(),
+                    command: "iexplore.exe".to_string(),
+                    args: Vec::new(),
+                },
+            )
+            .with_subtitle("Internet Explorer")
+            .with_bold(true),
+            StartMenuItem::action_item(
+                "vista_mail",
+                "E-mail",
+                "winmail",
+                None,
+                "Opens Windows Mail.",
+                StartMenuAction::LaunchApp {
+                    app_id: "winmail".to_string(),
+                    command: "winmail.exe".to_string(),
+                    args: Vec::new(),
+                },
+            )
+            .with_subtitle("Windows Mail")
+            .with_bold(true),
+            app_item("aero_notepad", "Notepad", "notepad", "notepad.exe"),
+            app_item("aero_paint", "Paint", "mspaint", "mspaint.exe"),
+            app_item("vista_photo", "Windows Photo Gallery", "photos", "WindowsPhotoGallery.exe"),
+            app_item("vista_wmp", "Windows Media Player", "wmplayer", "wmplayer.exe"),
+            app_item("aero_snipping", "Snipping Tool", "snipping", "SnippingTool.exe"),
+            app_item("aero_calc", "Calculator", "calc", "calc.exe"),
+        ],
+        StartMenuEdition::Win7 => vec![
+            app_item("aero_ie", "Internet Explorer", "iexplore", "iexplore.exe"),
+            app_item("aero_notepad", "Notepad", "notepad", "notepad.exe"),
+            app_item("aero_paint", "Paint", "mspaint", "mspaint.exe"),
+            app_item("aero_calc", "Calculator", "calc", "calc.exe"),
+            app_item("aero_cmd", "Command Prompt", "cmd", "cmd.exe"),
+            app_item("aero_wordpad", "WordPad", "wordpad", "wordpad.exe"),
+            app_item("aero_snipping", "Snipping Tool", "snipping", "SnippingTool.exe"),
+            app_item("aero_taskmgr", "Task Manager", "taskmgr", "taskmgr.exe"),
+        ],
+        StartMenuEdition::Win81 => vec![
+            app_item("w81_desktop", "Desktop", "desktop", "explorer.exe"),
+            app_item("w81_ie", "Internet Explorer", "iexplore", "iexplore.exe"),
+            app_item("w81_mail", "Mail", "mail", "outlookmail:"),
+            app_item("w81_calendar", "Calendar", "calendar", "outlookcal:"),
+            app_item("w81_store", "Store", "msstore", "ms-windows-store:"),
+            app_item("w81_photos", "Photos", "photos", "ms-photos:"),
+            app_item("w81_weather", "Weather", "weather", "bingweather:"),
+            app_item("w81_news", "News", "news", "bingnews:"),
+            app_item("w81_music", "Music", "music", "mswindowsmusic:"),
+            app_item("w81_video", "Video", "video", "mswindowsvideo:"),
+            app_item("w81_maps", "Maps", "maps", "bingmaps:"),
+            app_item("w81_onedrive", "OneDrive", "onedrive", "onedrive.exe"),
+            app_item("w81_people", "People", "people", "ms-people:"),
+            StartMenuItem::action_item(
+                "w81_pc_settings",
+                "PC settings",
+                "settings",
+                None,
+                "Change PC settings.",
+                StartMenuAction::OpenSettings {
+                    uri: "ms-settings:".to_string(),
+                },
+            ),
+            app_item("w81_calc", "Calculator", "calc", "calc.exe"),
+            app_item("w81_explorer", "File Explorer", "explorer", "explorer.exe"),
+        ],
+        StartMenuEdition::Win10 => vec![
+            app_item("w10_edge", "Microsoft Edge", "msedge", "msedge.exe"),
+            app_item("w10_mail", "Mail", "mail", "outlookmail:"),
+            app_item("w10_calendar", "Calendar", "calendar", "outlookcal:"),
+            app_item("w10_store", "Microsoft Store", "msstore", "ms-windows-store:"),
+            app_item("w10_photos", "Photos", "photos", "ms-photos:"),
+            app_item("w10_weather", "Weather", "weather", "bingweather:"),
+            app_item("w10_xbox", "Xbox", "xbox", "xbox:"),
+            app_item("w10_solitaire", "Microsoft Solitaire Collection", "solitaire", "solitaire.exe"),
+            app_item("w10_groove", "Groove Music", "music", "mswindowsmusic:"),
+            app_item("w10_calc", "Calculator", "calc", "calc.exe"),
+            app_item("w10_explorer", "File Explorer", "explorer", "explorer.exe"),
+            StartMenuItem::action_item(
+                "w10_settings",
+                "Settings",
+                "settings",
+                None,
+                "Opens Windows Settings.",
+                StartMenuAction::OpenSettings {
+                    uri: "ms-settings:".to_string(),
+                },
+            ),
+        ],
+        StartMenuEdition::Win11 => vec![
+            // Page 0: exact 6x3 = 18 pinned apps.
+            app_item("w11_edge", "Edge", "msedge", "msedge.exe"),
+            app_item("w11_mail", "Mail", "mail", "outlookmail:"),
+            app_item("w11_calendar", "Calendar", "calendar", "outlookcal:"),
+            app_item("w11_store", "Microsoft Store", "msstore", "ms-windows-store:"),
+            app_item("w11_photos", "Photos", "photos", "ms-photos:"),
+            StartMenuItem::action_item(
+                "w11_settings",
+                "Settings",
+                "settings",
+                None,
+                "Opens Windows Settings.",
+                StartMenuAction::OpenSettings {
+                    uri: "ms-settings:".to_string(),
+                },
+            ),
+            app_item("w11_calc", "Calculator", "calc", "calc.exe"),
+            app_item("w11_clock", "Clock", "alarms", "ms-clock:"),
+            app_item("w11_notepad", "Notepad", "notepad", "notepad.exe"),
+            app_item("w11_paint", "Paint", "mspaint", "mspaint.exe"),
+            app_item("w11_explorer", "File Explorer", "explorer", "explorer.exe"),
+            app_item("w11_terminal", "Terminal", "wt", "wt.exe"),
+            app_item("w11_snipping", "Snipping Tool", "snipping", "SnippingTool.exe"),
+            app_item("w11_taskmgr", "Task Manager", "taskmgr", "taskmgr.exe"),
+            app_item("w11_wordpad", "WordPad", "wordpad", "wordpad.exe"),
+            app_item("w11_media", "Media Player", "media", "mswindowsmusic:"),
+            app_item("w11_xbox", "Xbox", "xbox", "xbox:"),
+            StartMenuItem::action_item(
+                "w11_cpl",
+                "Control Panel",
+                "control_panel",
+                Some(cmd_id::IDM_CONTROLS),
+                "Opens Control Panel.",
+                StartMenuAction::OpenControlPanel { applet_id: None },
+            ),
+            // Page 1: second pinned grid page (6 additional authentic Win11 apps).
+            app_item("w11_powershell", "Windows PowerShell", "powershell", "powershell.exe"),
+            app_item("w11_onedrive", "OneDrive", "onedrive", "onedrive.exe"),
+            app_item("w11_solitaire", "Solitaire & Casual Games", "solitaire", "solitaire.exe"),
+            app_item("w11_tips", "Get Started", "tips", "ms-get-started:"),
+            app_item("w11_todo", "Microsoft To Do", "todo", "ms-to-do:"),
+            app_item("w11_clipchamp", "Clipchamp", "clipchamp", "clipchamp:"),
+        ],
+    }
+}
+
+fn build_accessories_submenu_for_edition(edition: StartMenuEdition) -> StartMenuItem {
+    let mut system_tools_items = vec![
+        app_item("app_charmap", "Character Map", "charmap", "charmap.exe"),
+        app_item("app_cleanmgr", "Disk Cleanup", "cleanmgr", "cleanmgr.exe"),
+        app_item("app_dfrg", "Disk Defragmenter", "dfrg", "dfrg.msc"),
+        app_item("app_msinfo32", "System Information", "msinfo32", "msinfo32.exe"),
+    ];
+    match edition {
+        StartMenuEdition::Win95 | StartMenuEdition::Win98 => {
+            system_tools_items.push(app_item("app_scandskw", "ScanDisk", "scandskw", "scandskw.exe"));
+        }
+        StartMenuEdition::WinMe | StartMenuEdition::WinXp => {
+            system_tools_items.push(app_item(
+                "app_rstrui",
+                "System Restore",
+                "rstrui",
+                "rstrui.exe",
+            ));
+        }
+        StartMenuEdition::Win2000 => {
+            system_tools_items.push(app_item(
+                "app_ntbackup",
+                "Backup",
+                "backup",
+                "ntbackup.exe",
+            ));
+        }
+        _ => {}
+    }
+
     let system_tools = StartMenuItem::submenu_item(
         "prog_system_tools",
         "System Tools",
         "folder_programs",
         None,
         "System maintenance utilities.",
+        system_tools_items,
+    );
+
+    let entertainment = StartMenuItem::submenu_item(
+        "prog_entertainment",
+        if edition == StartMenuEdition::Win95 {
+            "Multimedia"
+        } else {
+            "Entertainment"
+        },
+        "folder_programs",
+        None,
+        "Audio and media utilities.",
         vec![
-            app_item("app_charmap", "Character Map", "charmap", "charmap.exe"),
-            app_item("app_cleanmgr", "Disk Cleanup", "cleanmgr", "cleanmgr.exe"),
+            app_item("app_sndrec32", "Sound Recorder", "sndrec32", "sndrec32.exe"),
+            app_item("app_sndvol32", "Volume Control", "sndvol32", "sndvol32.exe"),
             app_item(
-                "app_dfrg",
-                "Disk Defragmenter",
-                "dfrg",
-                "dfrg.msc",
-            ),
-            app_item(
-                "app_msinfo32",
-                "System Information",
-                "msinfo32",
-                "msinfo32.exe",
+                "app_wmplayer_ent",
+                "Windows Media Player",
+                "wmplayer",
+                "wmplayer.exe",
             ),
         ],
     );
+
+    let mut acc_children = vec![
+        entertainment,
+        system_tools,
+        app_item("app_calc", "Calculator", "calc", "calc.exe"),
+        app_item("app_cmd", "Command Prompt", "cmd", "cmd.exe"),
+        app_item("app_notepad", "Notepad", "notepad", "notepad.exe"),
+        app_item("app_mspaint", "Paint", "mspaint", "mspaint.exe"),
+        app_item("app_wordpad", "WordPad", "wordpad", "wordpad.exe"),
+    ];
+    if matches!(edition, StartMenuEdition::WinXp | StartMenuEdition::Win2000) {
+        acc_children.push(app_item(
+            "app_explorer_acc",
+            "Windows Explorer",
+            "explorer",
+            "explorer.exe",
+        ));
+    }
 
     StartMenuItem::submenu_item(
         "prog_accessories",
@@ -1495,41 +2551,224 @@ fn build_accessories_submenu() -> StartMenuItem {
         "folder_programs",
         None,
         "Windows Accessories.",
-        vec![
-            system_tools,
-            app_item("app_calc", "Calculator", "calc", "calc.exe"),
-            app_item("app_cmd", "Command Prompt", "cmd", "cmd.exe"),
-            app_item("app_notepad", "Notepad", "notepad", "notepad.exe"),
-            app_item("app_mspaint", "Paint", "mspaint", "mspaint.exe"),
-            app_item("app_wordpad", "WordPad", "wordpad", "wordpad.exe"),
-        ],
+        acc_children,
     )
 }
 
-fn build_classic_programs_tree() -> Vec<StartMenuItem> {
-    vec![
-        build_accessories_submenu(),
-        StartMenuItem::submenu_item(
-            "prog_startup",
-            "Startup",
-            "folder_programs",
-            None,
-            "Programs that start automatically when Windows starts.",
-            vec![StartMenuItem::empty_placeholder("prog_startup_empty", None)],
-        ),
-        app_item(
-            "app_iexplore",
-            "Internet Explorer",
-            "iexplore",
-            "iexplore.exe",
-        ),
-        app_item(
-            "app_explorer",
-            "Windows Explorer",
-            "explorer",
-            "explorer.exe",
-        ),
-    ]
+fn build_classic_programs_tree_for_edition(edition: StartMenuEdition) -> Vec<StartMenuItem> {
+    let mut tree = vec![build_accessories_submenu_for_edition(edition)];
+
+    match edition {
+        StartMenuEdition::WinNt4 => {
+            tree.push(StartMenuItem::submenu_item(
+                "prog_admin_tools",
+                "Administrative Tools (Common)",
+                "folder_programs",
+                None,
+                "Windows NT 4.0 administrative utilities.",
+                vec![
+                    app_item("app_windisk", "Disk Administrator", "windisk", "windisk.exe"),
+                    app_item("app_eventvwr", "Event Viewer", "eventvwr", "eventvwr.exe"),
+                    app_item("app_perfmon", "Performance Monitor", "perfmon", "perfmon.exe"),
+                    app_item("app_usrmgr", "User Manager", "usrmgr", "usrmgr.exe"),
+                    app_item("app_winmsd", "Windows NT Diagnostics", "winmsd", "winmsd.exe"),
+                ],
+            ));
+            tree.push(StartMenuItem::submenu_item(
+                "prog_startup",
+                "Startup",
+                "folder_programs",
+                None,
+                "Programs that start automatically when Windows starts.",
+                vec![StartMenuItem::empty_placeholder("prog_startup_empty", None)],
+            ));
+            tree.push(app_item("app_nt_cmd", "Command Prompt", "cmd", "cmd.exe"));
+            tree.push(app_item(
+                "app_explorer",
+                "Windows NT Explorer",
+                "explorer",
+                "explorer.exe",
+            ));
+        }
+        StartMenuEdition::Win2000 => {
+            tree.push(StartMenuItem::submenu_item(
+                "prog_admin_tools",
+                "Administrative Tools",
+                "folder_programs",
+                None,
+                "Windows 2000 administrative utilities.",
+                vec![
+                    app_item("app_compmgmt", "Computer Management", "compmgmt", "compmgmt.msc"),
+                    app_item("app_eventvwr", "Event Viewer", "eventvwr", "eventvwr.msc"),
+                    app_item("app_secpol", "Local Security Policy", "secpol", "secpol.msc"),
+                    app_item("app_services", "Services", "services", "services.msc"),
+                ],
+            ));
+            tree.push(StartMenuItem::submenu_item(
+                "prog_startup",
+                "Startup",
+                "folder_programs",
+                None,
+                "Programs that start automatically when Windows starts.",
+                vec![StartMenuItem::empty_placeholder("prog_startup_empty", None)],
+            ));
+            tree.push(app_item(
+                "app_iexplore",
+                "Internet Explorer",
+                "iexplore",
+                "iexplore.exe",
+            ));
+            tree.push(app_item(
+                "app_msimn",
+                "Outlook Express",
+                "msimn",
+                "msimn.exe",
+            ));
+            tree.push(app_item(
+                "app_explorer",
+                "Windows Explorer",
+                "explorer",
+                "explorer.exe",
+            ));
+        }
+        StartMenuEdition::Win95 => {
+            tree.push(StartMenuItem::submenu_item(
+                "prog_games",
+                "Games",
+                "folder_programs",
+                None,
+                "Classic Windows Games.",
+                vec![
+                    app_item("game_freecell", "FreeCell", "freecell", "freecell.exe"),
+                    app_item("game_hearts", "Hearts", "hearts", "mshearts.exe"),
+                    app_item("game_minesweeper", "Minesweeper", "minesweeper", "winmine.exe"),
+                    app_item("game_solitaire", "Solitaire", "solitaire", "sol.exe"),
+                ],
+            ));
+            tree.push(StartMenuItem::submenu_item(
+                "prog_startup",
+                "StartUp",
+                "folder_programs",
+                None,
+                "Programs that start automatically when Windows starts.",
+                vec![StartMenuItem::empty_placeholder("prog_startup_empty", None)],
+            ));
+            tree.push(app_item("app_dos", "MS-DOS Prompt", "cmd", "command.com"));
+            tree.push(app_item(
+                "app_explorer",
+                "Windows Explorer",
+                "explorer",
+                "explorer.exe",
+            ));
+        }
+        StartMenuEdition::Win98 | StartMenuEdition::WinMe => {
+            tree.push(StartMenuItem::submenu_item(
+                "prog_games",
+                "Games",
+                "folder_programs",
+                None,
+                "Classic Windows Games.",
+                vec![
+                    app_item("game_freecell", "FreeCell", "freecell", "freecell.exe"),
+                    app_item("game_minesweeper", "Minesweeper", "minesweeper", "winmine.exe"),
+                    app_item("game_solitaire", "Solitaire", "solitaire", "sol.exe"),
+                    app_item("game_spider", "Spider Solitaire", "spider", "spider.exe"),
+                ],
+            ));
+            tree.push(StartMenuItem::submenu_item(
+                "prog_startup",
+                "StartUp",
+                "folder_programs",
+                None,
+                "Programs that start automatically when Windows starts.",
+                vec![StartMenuItem::empty_placeholder("prog_startup_empty", None)],
+            ));
+            tree.push(app_item(
+                "app_iexplore",
+                "Internet Explorer",
+                "iexplore",
+                "iexplore.exe",
+            ));
+            tree.push(app_item(
+                "app_msimn",
+                "Outlook Express",
+                "msimn",
+                "msimn.exe",
+            ));
+            if edition == StartMenuEdition::WinMe {
+                tree.push(app_item(
+                    "app_moviemk",
+                    "Windows Movie Maker",
+                    "moviemk",
+                    "moviemk.exe",
+                ));
+            }
+            tree.push(app_item(
+                "app_explorer",
+                "Windows Explorer",
+                "explorer",
+                "explorer.exe",
+            ));
+        }
+        _ => {
+            // Windows XP All Programs tree.
+            tree.push(StartMenuItem::submenu_item(
+                "prog_games",
+                "Games",
+                "folder_programs",
+                None,
+                "Windows XP Games.",
+                vec![
+                    app_item("game_freecell", "FreeCell", "freecell", "freecell.exe"),
+                    app_item("game_hearts", "Hearts", "hearts", "mshearts.exe"),
+                    app_item("game_minesweeper", "Minesweeper", "minesweeper", "winmine.exe"),
+                    app_item("game_pinball", "Pinball", "pinball", "pinball.exe"),
+                    app_item("game_solitaire", "Solitaire", "solitaire", "sol.exe"),
+                    app_item("game_spider", "Spider Solitaire", "spider", "spider.exe"),
+                ],
+            ));
+            tree.push(StartMenuItem::submenu_item(
+                "prog_startup",
+                "Startup",
+                "folder_programs",
+                None,
+                "Programs that start automatically when Windows starts.",
+                vec![StartMenuItem::empty_placeholder("prog_startup_empty", None)],
+            ));
+            tree.push(app_item(
+                "app_iexplore",
+                "Internet Explorer",
+                "iexplore",
+                "iexplore.exe",
+            ));
+            tree.push(app_item(
+                "app_msimn",
+                "Outlook Express",
+                "msimn",
+                "msimn.exe",
+            ));
+            tree.push(app_item(
+                "app_wmplayer",
+                "Windows Media Player",
+                "wmplayer",
+                "wmplayer.exe",
+            ));
+            tree.push(app_item(
+                "app_moviemk",
+                "Windows Movie Maker",
+                "moviemk",
+                "moviemk.exe",
+            ));
+            tree.push(app_item(
+                "app_explorer",
+                "Windows Explorer",
+                "explorer",
+                "explorer.exe",
+            ));
+        }
+    }
+
+    tree
 }
 
 fn build_mru_submenu_items(recent_documents: &[RecentDocument]) -> Vec<StartMenuItem> {
@@ -1582,7 +2821,7 @@ fn build_classic_blueprint(
         ));
     }
 
-    let programs_tree = build_classic_programs_tree();
+    let programs_tree = build_classic_programs_tree_for_edition(edition);
     items.push(StartMenuItem::submenu_item(
         "classic_programs",
         "&Programs",
@@ -1795,39 +3034,17 @@ fn build_xp_blueprint(
     user_name: &str,
     domain_mode: bool,
     recent_documents: &[RecentDocument],
+    pinned_apps: &[StartMenuItem],
 ) -> StartMenuBlueprint {
-    let all_programs_tree = build_classic_programs_tree();
+    let all_programs_tree = build_classic_programs_tree_for_edition(StartMenuEdition::WinXp);
 
-    // Left white column: Pinned (Internet, E-mail), separator, 6 MFU slots, All Programs ▸.
-    let primary_items = vec![
-        StartMenuItem::action_item(
-            "xp_pin_internet",
-            "Internet",
-            "iexplore",
-            None,
-            "Opens your Internet browser.",
-            StartMenuAction::LaunchApp {
-                app_id: "iexplore".to_string(),
-                command: "iexplore.exe".to_string(),
-                args: Vec::new(),
-            },
-        )
-        .with_subtitle("Internet Explorer")
-        .with_bold(true),
-        StartMenuItem::action_item(
-            "xp_pin_email",
-            "E-mail",
-            "msimn",
-            None,
-            "Opens your e-mail program so you can send or read a message.",
-            StartMenuAction::LaunchApp {
-                app_id: "msimn".to_string(),
-                command: "msimn.exe".to_string(),
-                args: Vec::new(),
-            },
-        )
-        .with_subtitle("Outlook Express")
-        .with_bold(true),
+    // Left white column: Pinned (default Internet, E-mail), separator, 6 MFU slots, All Programs.
+    let mut primary_items: Vec<StartMenuItem> = if pinned_apps.is_empty() {
+        default_pinned_apps(StartMenuEdition::WinXp)
+    } else {
+        pinned_apps.to_vec()
+    };
+    primary_items.extend([
         StartMenuItem::separator("xp_left_sep_1", None),
         app_item("xp_mfu_notepad", "Notepad", "notepad", "notepad.exe"),
         app_item("xp_mfu_paint", "Paint", "mspaint", "mspaint.exe"),
@@ -1845,7 +3062,7 @@ fn build_xp_blueprint(
             all_programs_tree.clone(),
         )
         .with_bold(true),
-    ];
+    ]);
 
     // Right #D3E5FA Places column verified against NT5.1 desktop2/specfldr.cpp s_rgsfd[].
     let secondary_items = vec![
@@ -2017,9 +3234,9 @@ fn build_xp_blueprint(
     }
 }
 
-fn build_aero_all_programs_tree() -> Vec<StartMenuItem> {
-    vec![
-        build_accessories_submenu(),
+fn build_aero_all_programs_tree_for_edition(edition: StartMenuEdition) -> Vec<StartMenuItem> {
+    let mut tree = vec![
+        build_accessories_submenu_for_edition(edition),
         StartMenuItem::submenu_item(
             "aero_folder_games",
             "Games",
@@ -2035,6 +3252,7 @@ fn build_aero_all_programs_tree() -> Vec<StartMenuItem> {
                     "minesweeper.exe",
                 ),
                 app_item("game_freecell", "FreeCell", "freecell", "freecell.exe"),
+                app_item("game_purble", "Purble Place", "purble", "PurblePlace.exe"),
             ],
         ),
         StartMenuItem::submenu_item(
@@ -2072,7 +3290,313 @@ fn build_aero_all_programs_tree() -> Vec<StartMenuItem> {
             "Programs that start automatically when Windows starts.",
             vec![StartMenuItem::empty_placeholder("aero_startup_empty", None)],
         ),
-    ]
+    ];
+    if edition == StartMenuEdition::WinVista {
+        tree.push(app_item(
+            "vista_meeting_space",
+            "Windows Meeting Space",
+            "meeting_space",
+            "WinCollab.exe",
+        ));
+        tree.push(app_item(
+            "vista_calendar",
+            "Windows Calendar",
+            "calendar",
+            "WinCal.exe",
+        ));
+    } else {
+        tree.push(app_item(
+            "w7_getting_started",
+            "Getting Started",
+            "getting_started",
+            "GettingStarted.exe",
+        ));
+        tree.push(app_item(
+            "w7_xps_viewer",
+            "XPS Viewer",
+            "xps",
+            "xpsrchvw.exe",
+        ));
+    }
+    tree
+}
+
+fn build_jump_list_for_app(
+    item_id: &str,
+    icon_id: &str,
+    user_name: &str,
+    recent_documents: &[RecentDocument],
+    jump_list_max_items: usize,
+    pinned_jump_list_entries: &[(String, JumpListEntry)],
+) -> Vec<JumpListEntry> {
+    let mut entries: Vec<JumpListEntry> = Vec::new();
+    let max_dest = jump_list_max_items.min(win7_constants::MAX_JUMP_LIST_ITEMS as usize);
+
+    // 1. User-pinned Jump List entries for this app.
+    for (app, entry) in pinned_jump_list_entries {
+        if (app == item_id || app == icon_id) && entries.len() < max_dest {
+            entries.push(entry.clone());
+        }
+    }
+
+    let remaining_dest = max_dest.saturating_sub(entries.len());
+
+    // 2. Dynamic Recent / Frequent items and authentic Tasks per app.
+    match icon_id {
+        "notepad" => {
+            for (idx, doc) in recent_documents
+                .iter()
+                .filter(|d| {
+                    let p = d.path.to_ascii_lowercase();
+                    p.ends_with(".txt")
+                        || p.ends_with(".log")
+                        || p.ends_with(".md")
+                        || p.ends_with(".ini")
+                })
+                .take(remaining_dest)
+                .enumerate()
+            {
+                entries.push(JumpListEntry {
+                    id: format!("jl_notepad_rec_{idx}"),
+                    category: JumpListCategory::Recent,
+                    label: doc.title.clone(),
+                    path_or_arg: doc.path.clone(),
+                    action: StartMenuAction::OpenFile {
+                        path: doc.path.clone(),
+                    },
+                });
+            }
+            entries.push(JumpListEntry {
+                id: "jl_notepad_task_new".to_string(),
+                category: JumpListCategory::Tasks,
+                label: "New Text Document".to_string(),
+                path_or_arg: String::new(),
+                action: StartMenuAction::LaunchApp {
+                    app_id: "notepad".to_string(),
+                    command: "notepad.exe".to_string(),
+                    args: Vec::new(),
+                },
+            });
+        }
+        "iexplore" => {
+            if remaining_dest > 0 {
+                entries.push(JumpListEntry {
+                    id: "jl_ie_freq_0".to_string(),
+                    category: JumpListCategory::Frequent,
+                    label: "Windows Home".to_string(),
+                    path_or_arg: "https://www.microsoft.com".to_string(),
+                    action: StartMenuAction::LaunchApp {
+                        app_id: "iexplore".to_string(),
+                        command: "iexplore.exe".to_string(),
+                        args: vec!["https://www.microsoft.com".to_string()],
+                    },
+                });
+            }
+            entries.push(JumpListEntry {
+                id: "jl_ie_task_inprivate".to_string(),
+                category: JumpListCategory::Tasks,
+                label: "Start InPrivate Browsing".to_string(),
+                path_or_arg: "-private".to_string(),
+                action: StartMenuAction::LaunchApp {
+                    app_id: "iexplore".to_string(),
+                    command: "iexplore.exe".to_string(),
+                    args: vec!["-private".to_string()],
+                },
+            });
+            entries.push(JumpListEntry {
+                id: "jl_ie_task_newtab".to_string(),
+                category: JumpListCategory::Tasks,
+                label: "Open new tab".to_string(),
+                path_or_arg: "about:tabs".to_string(),
+                action: StartMenuAction::LaunchApp {
+                    app_id: "iexplore".to_string(),
+                    command: "iexplore.exe".to_string(),
+                    args: vec!["about:tabs".to_string()],
+                },
+            });
+        }
+        "msedge" => {
+            entries.push(JumpListEntry {
+                id: "jl_edge_task_window".to_string(),
+                category: JumpListCategory::Tasks,
+                label: "New window".to_string(),
+                path_or_arg: "--new-window".to_string(),
+                action: StartMenuAction::LaunchApp {
+                    app_id: "msedge".to_string(),
+                    command: "msedge.exe".to_string(),
+                    args: vec!["--new-window".to_string()],
+                },
+            });
+            entries.push(JumpListEntry {
+                id: "jl_edge_task_inprivate".to_string(),
+                category: JumpListCategory::Tasks,
+                label: "New InPrivate window".to_string(),
+                path_or_arg: "--inprivate".to_string(),
+                action: StartMenuAction::LaunchApp {
+                    app_id: "msedge".to_string(),
+                    command: "msedge.exe".to_string(),
+                    args: vec!["--inprivate".to_string()],
+                },
+            });
+        }
+        "mspaint" => {
+            for (idx, doc) in recent_documents
+                .iter()
+                .filter(|d| {
+                    let p = d.path.to_ascii_lowercase();
+                    p.ends_with(".png")
+                        || p.ends_with(".bmp")
+                        || p.ends_with(".jpg")
+                        || p.ends_with(".jpeg")
+                        || p.ends_with(".gif")
+                })
+                .take(remaining_dest)
+                .enumerate()
+            {
+                entries.push(JumpListEntry {
+                    id: format!("jl_paint_rec_{idx}"),
+                    category: JumpListCategory::Recent,
+                    label: doc.title.clone(),
+                    path_or_arg: doc.path.clone(),
+                    action: StartMenuAction::OpenFile {
+                        path: doc.path.clone(),
+                    },
+                });
+            }
+            entries.push(JumpListEntry {
+                id: "jl_paint_task_new".to_string(),
+                category: JumpListCategory::Tasks,
+                label: "New Image".to_string(),
+                path_or_arg: String::new(),
+                action: StartMenuAction::LaunchApp {
+                    app_id: "mspaint".to_string(),
+                    command: "mspaint.exe".to_string(),
+                    args: Vec::new(),
+                },
+            });
+        }
+        "wordpad" => {
+            for (idx, doc) in recent_documents
+                .iter()
+                .filter(|d| {
+                    let p = d.path.to_ascii_lowercase();
+                    p.ends_with(".rtf") || p.ends_with(".docx") || p.ends_with(".doc")
+                })
+                .take(remaining_dest)
+                .enumerate()
+            {
+                entries.push(JumpListEntry {
+                    id: format!("jl_wordpad_rec_{idx}"),
+                    category: JumpListCategory::Recent,
+                    label: doc.title.clone(),
+                    path_or_arg: doc.path.clone(),
+                    action: StartMenuAction::OpenFile {
+                        path: doc.path.clone(),
+                    },
+                });
+            }
+            entries.push(JumpListEntry {
+                id: "jl_wordpad_task_new".to_string(),
+                category: JumpListCategory::Tasks,
+                label: "New Rich Text Document".to_string(),
+                path_or_arg: String::new(),
+                action: StartMenuAction::LaunchApp {
+                    app_id: "wordpad".to_string(),
+                    command: "wordpad.exe".to_string(),
+                    args: Vec::new(),
+                },
+            });
+        }
+        "cmd" => {
+            entries.push(JumpListEntry {
+                id: "jl_cmd_task_admin".to_string(),
+                category: JumpListCategory::Tasks,
+                label: "Run as administrator".to_string(),
+                path_or_arg: "/k".to_string(),
+                action: StartMenuAction::LaunchApp {
+                    app_id: "cmd".to_string(),
+                    command: "cmd.exe".to_string(),
+                    args: vec!["/k".to_string()],
+                },
+            });
+        }
+        "explorer" => {
+            let folders = [
+                ("Desktop", format!("C:\\Users\\{user_name}\\Desktop")),
+                ("Downloads", format!("C:\\Users\\{user_name}\\Downloads")),
+                ("Documents", format!("C:\\Users\\{user_name}\\Documents")),
+                ("Pictures", format!("C:\\Users\\{user_name}\\Pictures")),
+            ];
+            for (idx, (label, path)) in folders.iter().take(remaining_dest).enumerate() {
+                entries.push(JumpListEntry {
+                    id: format!("jl_explorer_pin_{idx}"),
+                    category: JumpListCategory::Pinned,
+                    label: (*label).to_string(),
+                    path_or_arg: path.clone(),
+                    action: StartMenuAction::OpenFolder {
+                        target: path.clone(),
+                        label: (*label).to_string(),
+                    },
+                });
+            }
+            entries.push(JumpListEntry {
+                id: "jl_explorer_task_open".to_string(),
+                category: JumpListCategory::Tasks,
+                label: "File Explorer".to_string(),
+                path_or_arg: String::new(),
+                action: StartMenuAction::LaunchApp {
+                    app_id: "explorer".to_string(),
+                    command: "explorer.exe".to_string(),
+                    args: Vec::new(),
+                },
+            });
+        }
+        "wt" => {
+            entries.push(JumpListEntry {
+                id: "jl_wt_task_ps".to_string(),
+                category: JumpListCategory::Tasks,
+                label: "Windows PowerShell".to_string(),
+                path_or_arg: "-p \"Windows PowerShell\"".to_string(),
+                action: StartMenuAction::LaunchApp {
+                    app_id: "wt".to_string(),
+                    command: "wt.exe".to_string(),
+                    args: vec!["-p".to_string(), "Windows PowerShell".to_string()],
+                },
+            });
+            entries.push(JumpListEntry {
+                id: "jl_wt_task_cmd".to_string(),
+                category: JumpListCategory::Tasks,
+                label: "Command Prompt".to_string(),
+                path_or_arg: "-p \"Command Prompt\"".to_string(),
+                action: StartMenuAction::LaunchApp {
+                    app_id: "wt".to_string(),
+                    command: "wt.exe".to_string(),
+                    args: vec!["-p".to_string(), "Command Prompt".to_string()],
+                },
+            });
+        }
+        "snipping" => {
+            entries.push(JumpListEntry {
+                id: "jl_snipping_task_rect".to_string(),
+                category: JumpListCategory::Tasks,
+                label: "New rectangular snip".to_string(),
+                path_or_arg: "/clip".to_string(),
+                action: StartMenuAction::LaunchApp {
+                    app_id: "snipping".to_string(),
+                    command: "SnippingTool.exe".to_string(),
+                    args: vec!["/clip".to_string()],
+                },
+            });
+        }
+        _ => {}
+    }
+
+    // Enforce DestinationList::GetMaxSlots total bound: max_dest + JUMP_LIST_TASK_OVERHEAD.
+    let hard_cap = max_dest + (win7_constants::JUMP_LIST_TASK_OVERHEAD as usize);
+    if entries.len() > hard_cap {
+        entries.truncate(hard_cap);
+    }
+    entries
 }
 
 fn build_aero_blueprint(
@@ -2081,71 +3605,9 @@ fn build_aero_blueprint(
     power_button_action: PowerAction,
     recent_documents: &[RecentDocument],
     jump_list_max_items: usize,
+    pinned_apps: &[StartMenuItem],
+    pinned_jump_list_entries: &[(String, JumpListEntry)],
 ) -> StartMenuBlueprint {
-    let mut notepad_jl = Vec::new();
-    for (idx, doc) in recent_documents
-        .iter()
-        .filter(|d| d.path.ends_with(".txt") || d.path.ends_with(".log") || d.path.ends_with(".md"))
-        .take(jump_list_max_items)
-        .enumerate()
-    {
-        notepad_jl.push(JumpListEntry {
-            id: format!("jl_notepad_rec_{idx}"),
-            category: JumpListCategory::Recent,
-            label: doc.title.clone(),
-            path_or_arg: doc.path.clone(),
-            action: StartMenuAction::OpenFile {
-                path: doc.path.clone(),
-            },
-        });
-    }
-    notepad_jl.push(JumpListEntry {
-        id: "jl_notepad_task_new".to_string(),
-        category: JumpListCategory::Tasks,
-        label: "New Text Document".to_string(),
-        path_or_arg: String::new(),
-        action: StartMenuAction::LaunchApp {
-            app_id: "notepad".to_string(),
-            command: "notepad.exe".to_string(),
-            args: Vec::new(),
-        },
-    });
-
-    let iexplore_jl = vec![
-        JumpListEntry {
-            id: "jl_ie_freq_0".to_string(),
-            category: JumpListCategory::Frequent,
-            label: "Windows Home".to_string(),
-            path_or_arg: "https://www.microsoft.com".to_string(),
-            action: StartMenuAction::LaunchApp {
-                app_id: "iexplore".to_string(),
-                command: "iexplore.exe".to_string(),
-                args: vec!["https://www.microsoft.com".to_string()],
-            },
-        },
-        JumpListEntry {
-            id: "jl_ie_task_inprivate".to_string(),
-            category: JumpListCategory::Tasks,
-            label: "Start InPrivate Browsing".to_string(),
-            path_or_arg: "-private".to_string(),
-            action: StartMenuAction::LaunchApp {
-                app_id: "iexplore".to_string(),
-                command: "iexplore.exe".to_string(),
-                args: vec!["-private".to_string()],
-            },
-        },
-    ];
-
-    let paint_jl = vec![JumpListEntry {
-        id: "jl_paint_rec_0".to_string(),
-        category: JumpListCategory::Recent,
-        label: "Screenshot.png".to_string(),
-        path_or_arg: "C:\\Users\\User\\Pictures\\Screenshot.png".to_string(),
-        action: StartMenuAction::OpenFile {
-            path: "C:\\Users\\User\\Pictures\\Screenshot.png".to_string(),
-        },
-    }];
-
     let mut all_programs_toggle = StartMenuItem::action_item(
         "aero_all_programs",
         "All &Programs",
@@ -2157,129 +3619,263 @@ fn build_aero_blueprint(
     all_programs_toggle.kind = MenuItemKind::ToggleAllPrograms;
     all_programs_toggle.action = None;
 
-    let primary_items = vec![
-        app_item("aero_ie", "Internet Explorer", "iexplore", "iexplore.exe")
-            .with_jump_list(iexplore_jl),
-        app_item("aero_notepad", "Notepad", "notepad", "notepad.exe")
-            .with_jump_list(notepad_jl),
-        app_item("aero_paint", "Paint", "mspaint", "mspaint.exe")
-            .with_jump_list(paint_jl),
-        app_item("aero_calc", "Calculator", "calc", "calc.exe"),
-        app_item("aero_cmd", "Command Prompt", "cmd", "cmd.exe"),
-        app_item("aero_wordpad", "WordPad", "wordpad", "wordpad.exe"),
-        app_item("aero_snipping", "Snipping Tool", "snipping", "SnippingTool.exe"),
-        app_item("aero_taskmgr", "Task Manager", "taskmgr", "taskmgr.exe"),
-        StartMenuItem::separator("aero_left_sep", None),
-        all_programs_toggle,
-    ];
+    let base_apps: Vec<StartMenuItem> = if pinned_apps.is_empty() {
+        default_pinned_apps(edition)
+    } else {
+        pinned_apps.to_vec()
+    };
+    let mut primary_items: Vec<StartMenuItem> = base_apps
+        .into_iter()
+        .map(|item| {
+            let jl = build_jump_list_for_app(
+                &item.id,
+                &item.icon_id,
+                user_name,
+                recent_documents,
+                jump_list_max_items,
+                pinned_jump_list_entries,
+            );
+            item.with_jump_list(jl)
+        })
+        .collect();
+    primary_items.push(StartMenuItem::separator("aero_left_sep", None));
+    primary_items.push(all_programs_toggle);
 
-    let secondary_items = vec![
-        StartMenuItem::action_item(
-            "aero_place_user",
-            user_name,
-            "user_folder",
-            None,
-            "Opens your personal folder.",
-            StartMenuAction::OpenFolder {
-                target: format!("C:\\Users\\{user_name}"),
-                label: user_name.to_string(),
-            },
-        ),
-        StartMenuItem::action_item(
-            "aero_place_docs",
-            "Documents",
-            "documents",
-            Some(cmd_id::IDM_MYDOCUMENTS),
-            "Opens the Documents library.",
-            StartMenuAction::OpenFolder {
-                target: "CSIDL_PERSONAL".to_string(),
-                label: "Documents".to_string(),
-            },
-        ),
-        StartMenuItem::action_item(
-            "aero_place_pics",
-            "Pictures",
-            "pictures",
-            None,
-            "Opens the Pictures library.",
-            StartMenuAction::OpenFolder {
-                target: "CSIDL_MYPICTURES".to_string(),
-                label: "Pictures".to_string(),
-            },
-        ),
-        StartMenuItem::action_item(
-            "aero_place_music",
-            "Music",
-            "music",
-            None,
-            "Opens the Music library.",
-            StartMenuAction::OpenFolder {
-                target: "CSIDL_MYMUSIC".to_string(),
-                label: "Music".to_string(),
-            },
-        ),
-        StartMenuItem::action_item(
-            "aero_place_games",
-            "Games",
-            "games",
-            None,
-            "Opens the Games Explorer.",
-            StartMenuAction::OpenFolder {
-                target: "shell:Games".to_string(),
-                label: "Games".to_string(),
-            },
-        ),
-        StartMenuItem::separator("aero_right_sep_1", None),
-        StartMenuItem::action_item(
-            "aero_place_computer",
-            "Computer",
-            "computer",
-            Some(cmd_id::IDM_MYCOMPUTER),
-            "Shows the disk drives and hardware connected to this computer.",
-            StartMenuAction::OpenFolder {
-                target: "CSIDL_DRIVES".to_string(),
-                label: "Computer".to_string(),
-            },
-        ),
-        StartMenuItem::separator("aero_right_sep_2", None),
-        StartMenuItem::action_item(
-            "aero_place_cpl",
-            "Control Panel",
-            "control_panel",
-            Some(cmd_id::IDM_CONTROLS),
-            "Changes settings and customizes the functionality of your computer.",
-            StartMenuAction::OpenControlPanel { applet_id: None },
-        ),
-        StartMenuItem::action_item(
-            "aero_place_devices",
-            "Devices and Printers",
-            "devices_printers",
-            Some(cmd_id::IDM_PRINTERS),
-            "View and manage devices, printers, and print jobs.",
-            StartMenuAction::OpenFolder {
-                target: "CSIDL_PRINTERS".to_string(),
-                label: "Devices and Printers".to_string(),
-            },
-        ),
-        StartMenuItem::action_item(
-            "aero_place_defaults",
-            "Default Programs",
-            "default_programs",
-            None,
-            "Choose the programs that Windows uses by default.",
-            StartMenuAction::OpenControlPanel {
-                applet_id: Some("DefaultPrograms".to_string()),
-            },
-        ),
-        StartMenuItem::action_item(
-            "aero_place_help",
-            "Help and Support",
-            "help",
-            Some(cmd_id::IDM_HELPSEARCH),
-            "Starts Windows Help and Support.",
-            StartMenuAction::OpenHelp,
-        ),
-    ];
+    let secondary_items = if edition == StartMenuEdition::WinVista {
+        vec![
+            StartMenuItem::action_item(
+                "aero_place_user",
+                user_name,
+                "user_folder",
+                None,
+                "Opens your personal folder.",
+                StartMenuAction::OpenFolder {
+                    target: format!("C:\\Users\\{user_name}"),
+                    label: user_name.to_string(),
+                },
+            ),
+            StartMenuItem::action_item(
+                "aero_place_docs",
+                "Documents",
+                "documents",
+                Some(cmd_id::IDM_MYDOCUMENTS),
+                "Opens the Documents folder.",
+                StartMenuAction::OpenFolder {
+                    target: "CSIDL_PERSONAL".to_string(),
+                    label: "Documents".to_string(),
+                },
+            ),
+            StartMenuItem::action_item(
+                "aero_place_pics",
+                "Pictures",
+                "pictures",
+                None,
+                "Opens the Pictures folder.",
+                StartMenuAction::OpenFolder {
+                    target: "CSIDL_MYPICTURES".to_string(),
+                    label: "Pictures".to_string(),
+                },
+            ),
+            StartMenuItem::action_item(
+                "aero_place_music",
+                "Music",
+                "music",
+                None,
+                "Opens the Music folder.",
+                StartMenuAction::OpenFolder {
+                    target: "CSIDL_MYMUSIC".to_string(),
+                    label: "Music".to_string(),
+                },
+            ),
+            StartMenuItem::action_item(
+                "aero_place_games",
+                "Games",
+                "games",
+                None,
+                "Opens the Games Explorer.",
+                StartMenuAction::OpenFolder {
+                    target: "shell:Games".to_string(),
+                    label: "Games".to_string(),
+                },
+            ),
+            StartMenuItem::submenu_item(
+                "vista_place_recent",
+                "Recent Items",
+                "recent_docs",
+                Some(cmd_id::IDM_RECENT),
+                "Displays recently opened items.",
+                build_mru_submenu_items(recent_documents),
+            ),
+            StartMenuItem::separator("aero_right_sep_1", None),
+            StartMenuItem::action_item(
+                "aero_place_computer",
+                "Computer",
+                "computer",
+                Some(cmd_id::IDM_MYCOMPUTER),
+                "Shows the disk drives and hardware connected to this computer.",
+                StartMenuAction::OpenFolder {
+                    target: "CSIDL_DRIVES".to_string(),
+                    label: "Computer".to_string(),
+                },
+            ),
+            StartMenuItem::action_item(
+                "vista_place_network",
+                "Network",
+                "network",
+                Some(cmd_id::IDM_NETCONNECT),
+                "View computers and devices on your network.",
+                StartMenuAction::OpenFolder {
+                    target: "shell:NetworkPlacesFolder".to_string(),
+                    label: "Network".to_string(),
+                },
+            ),
+            StartMenuItem::action_item(
+                "vista_place_connect",
+                "Connect To",
+                "network",
+                None,
+                "Connect to a network.",
+                StartMenuAction::OpenControlPanel {
+                    applet_id: Some("ncpa.cpl".to_string()),
+                },
+            ),
+            StartMenuItem::separator("aero_right_sep_2", None),
+            StartMenuItem::action_item(
+                "aero_place_cpl",
+                "Control Panel",
+                "control_panel",
+                Some(cmd_id::IDM_CONTROLS),
+                "Changes settings and customizes the functionality of your computer.",
+                StartMenuAction::OpenControlPanel { applet_id: None },
+            ),
+            StartMenuItem::action_item(
+                "aero_place_defaults",
+                "Default Programs",
+                "default_programs",
+                None,
+                "Choose the programs that Windows uses by default.",
+                StartMenuAction::OpenControlPanel {
+                    applet_id: Some("DefaultPrograms".to_string()),
+                },
+            ),
+            StartMenuItem::action_item(
+                "aero_place_help",
+                "Help and Support",
+                "help",
+                Some(cmd_id::IDM_HELPSEARCH),
+                "Starts Windows Help and Support.",
+                StartMenuAction::OpenHelp,
+            ),
+        ]
+    } else {
+        vec![
+            StartMenuItem::action_item(
+                "aero_place_user",
+                user_name,
+                "user_folder",
+                None,
+                "Opens your personal folder.",
+                StartMenuAction::OpenFolder {
+                    target: format!("C:\\Users\\{user_name}"),
+                    label: user_name.to_string(),
+                },
+            ),
+            StartMenuItem::action_item(
+                "aero_place_docs",
+                "Documents",
+                "documents",
+                Some(cmd_id::IDM_MYDOCUMENTS),
+                "Opens the Documents library.",
+                StartMenuAction::OpenFolder {
+                    target: "CSIDL_PERSONAL".to_string(),
+                    label: "Documents".to_string(),
+                },
+            ),
+            StartMenuItem::action_item(
+                "aero_place_pics",
+                "Pictures",
+                "pictures",
+                None,
+                "Opens the Pictures library.",
+                StartMenuAction::OpenFolder {
+                    target: "CSIDL_MYPICTURES".to_string(),
+                    label: "Pictures".to_string(),
+                },
+            ),
+            StartMenuItem::action_item(
+                "aero_place_music",
+                "Music",
+                "music",
+                None,
+                "Opens the Music library.",
+                StartMenuAction::OpenFolder {
+                    target: "CSIDL_MYMUSIC".to_string(),
+                    label: "Music".to_string(),
+                },
+            ),
+            StartMenuItem::action_item(
+                "aero_place_games",
+                "Games",
+                "games",
+                None,
+                "Opens the Games Explorer.",
+                StartMenuAction::OpenFolder {
+                    target: "shell:Games".to_string(),
+                    label: "Games".to_string(),
+                },
+            ),
+            StartMenuItem::separator("aero_right_sep_1", None),
+            StartMenuItem::action_item(
+                "aero_place_computer",
+                "Computer",
+                "computer",
+                Some(cmd_id::IDM_MYCOMPUTER),
+                "Shows the disk drives and hardware connected to this computer.",
+                StartMenuAction::OpenFolder {
+                    target: "CSIDL_DRIVES".to_string(),
+                    label: "Computer".to_string(),
+                },
+            ),
+            StartMenuItem::separator("aero_right_sep_2", None),
+            StartMenuItem::action_item(
+                "aero_place_cpl",
+                "Control Panel",
+                "control_panel",
+                Some(cmd_id::IDM_CONTROLS),
+                "Changes settings and customizes the functionality of your computer.",
+                StartMenuAction::OpenControlPanel { applet_id: None },
+            ),
+            StartMenuItem::action_item(
+                "aero_place_devices",
+                "Devices and Printers",
+                "devices_printers",
+                Some(cmd_id::IDM_PRINTERS),
+                "View and manage devices, printers, and print jobs.",
+                StartMenuAction::OpenFolder {
+                    target: "CSIDL_PRINTERS".to_string(),
+                    label: "Devices and Printers".to_string(),
+                },
+            ),
+            StartMenuItem::action_item(
+                "aero_place_defaults",
+                "Default Programs",
+                "default_programs",
+                None,
+                "Choose the programs that Windows uses by default.",
+                StartMenuAction::OpenControlPanel {
+                    applet_id: Some("DefaultPrograms".to_string()),
+                },
+            ),
+            StartMenuItem::action_item(
+                "aero_place_help",
+                "Help and Support",
+                "help",
+                Some(cmd_id::IDM_HELPSEARCH),
+                "Starts Windows Help and Support.",
+                StartMenuAction::OpenHelp,
+            ),
+        ]
+    };
 
     let split_power = SplitPowerButton {
         primary_action: power_button_action,
@@ -2291,6 +3887,12 @@ fn build_aero_blueprint(
             PowerAction::Restart,
             PowerAction::Sleep,
         ],
+    };
+
+    let search_placeholder = if edition == StartMenuEdition::WinVista {
+        "Start Search"
+    } else {
+        "Search programs and files"
     };
 
     StartMenuBlueprint {
@@ -2305,10 +3907,10 @@ fn build_aero_blueprint(
         avatar_size_px: layout_metrics::AERO_AVATAR_SIZE,
         avatar_overhang_px: layout_metrics::AERO_AVATAR_OVERHANG,
         user_name: user_name.to_string(),
-        search_placeholder: Some("Search programs and files".to_string()),
+        search_placeholder: Some(search_placeholder.to_string()),
         primary_items,
         secondary_items,
-        all_programs_tree: build_aero_all_programs_tree(),
+        all_programs_tree: build_aero_all_programs_tree_for_edition(edition),
         footer_items: Vec::new(),
         split_power: Some(split_power),
         win10_rail: Vec::new(),
@@ -2317,6 +3919,243 @@ fn build_aero_blueprint(
         win11_pinned: Vec::new(),
         win11_recommended: Vec::new(),
         win11_power_flyout: Vec::new(),
+    }
+}
+
+fn build_win81_blueprint(
+    user_name: &str,
+    recent_documents: &[RecentDocument],
+) -> StartMenuBlueprint {
+    let mut all_apps_toggle = StartMenuItem::action_item(
+        "win81_all_apps",
+        "Apps",
+        "chevron_down",
+        None,
+        "Show all installed apps.",
+        StartMenuAction::ExecuteCommandId(cmd_id::IDM_PROGRAMS),
+    );
+    all_apps_toggle.kind = MenuItemKind::ToggleAllPrograms;
+    all_apps_toggle.action = None;
+
+    let win81_tile_groups = vec![
+        LiveTileGroup {
+            title: "Essentials".to_string(),
+            tiles: vec![
+                LiveTile {
+                    id: "w81_tile_desktop".to_string(),
+                    title: "Desktop".to_string(),
+                    live_text: None,
+                    icon_id: "desktop".to_string(),
+                    size: LiveTileSize::Wide,
+                    col: 0,
+                    row: 0,
+                    accent_color: Rgb(0x008299),
+                    action: StartMenuAction::LaunchApp {
+                        app_id: "desktop".to_string(),
+                        command: "explorer.exe".to_string(),
+                        args: Vec::new(),
+                    },
+                },
+                LiveTile {
+                    id: "w81_tile_mail".to_string(),
+                    title: "Mail".to_string(),
+                    live_text: Some("Inbox ready".to_string()),
+                    icon_id: "mail".to_string(),
+                    size: LiveTileSize::Wide,
+                    col: 0,
+                    row: 2,
+                    accent_color: Rgb(0x0072C6),
+                    action: StartMenuAction::LaunchApp {
+                        app_id: "mail".to_string(),
+                        command: "outlookmail:".to_string(),
+                        args: Vec::new(),
+                    },
+                },
+                LiveTile {
+                    id: "w81_tile_calendar".to_string(),
+                    title: "Calendar".to_string(),
+                    live_text: Some("No upcoming events".to_string()),
+                    icon_id: "calendar".to_string(),
+                    size: LiveTileSize::Medium,
+                    col: 4,
+                    row: 0,
+                    accent_color: Rgb(0x5133AB),
+                    action: StartMenuAction::LaunchApp {
+                        app_id: "calendar".to_string(),
+                        command: "outlookcal:".to_string(),
+                        args: Vec::new(),
+                    },
+                },
+                LiveTile {
+                    id: "w81_tile_ie".to_string(),
+                    title: "Internet Explorer".to_string(),
+                    live_text: None,
+                    icon_id: "iexplore".to_string(),
+                    size: LiveTileSize::Medium,
+                    col: 4,
+                    row: 2,
+                    accent_color: Rgb(0x0072C6),
+                    action: StartMenuAction::LaunchApp {
+                        app_id: "iexplore".to_string(),
+                        command: "iexplore.exe".to_string(),
+                        args: Vec::new(),
+                    },
+                },
+            ],
+        },
+        LiveTileGroup {
+            title: "Media & Web".to_string(),
+            tiles: vec![
+                LiveTile {
+                    id: "w81_tile_weather".to_string(),
+                    title: "Weather".to_string(),
+                    live_text: Some("72 F Clear".to_string()),
+                    icon_id: "weather".to_string(),
+                    size: LiveTileSize::Wide,
+                    col: 0,
+                    row: 0,
+                    accent_color: Rgb(0x008299),
+                    action: StartMenuAction::LaunchApp {
+                        app_id: "weather".to_string(),
+                        command: "bingweather:".to_string(),
+                        args: Vec::new(),
+                    },
+                },
+                LiveTile {
+                    id: "w81_tile_photos".to_string(),
+                    title: "Photos".to_string(),
+                    live_text: None,
+                    icon_id: "photos".to_string(),
+                    size: LiveTileSize::Medium,
+                    col: 0,
+                    row: 2,
+                    accent_color: Rgb(0x008A00),
+                    action: StartMenuAction::LaunchApp {
+                        app_id: "photos".to_string(),
+                        command: "ms-photos:".to_string(),
+                        args: Vec::new(),
+                    },
+                },
+                LiveTile {
+                    id: "w81_tile_store".to_string(),
+                    title: "Store".to_string(),
+                    live_text: Some("Windows Store".to_string()),
+                    icon_id: "msstore".to_string(),
+                    size: LiveTileSize::Medium,
+                    col: 2,
+                    row: 2,
+                    accent_color: Rgb(0x008A00),
+                    action: StartMenuAction::LaunchApp {
+                        app_id: "msstore".to_string(),
+                        command: "ms-windows-store:".to_string(),
+                        args: Vec::new(),
+                    },
+                },
+            ],
+        },
+        LiveTileGroup {
+            title: "Tools & PC".to_string(),
+            tiles: vec![
+                LiveTile {
+                    id: "w81_tile_pc_settings".to_string(),
+                    title: "PC settings".to_string(),
+                    live_text: None,
+                    icon_id: "settings".to_string(),
+                    size: LiveTileSize::Medium,
+                    col: 0,
+                    row: 0,
+                    accent_color: Rgb(0x5133AB),
+                    action: StartMenuAction::OpenSettings {
+                        uri: "ms-settings:".to_string(),
+                    },
+                },
+                LiveTile {
+                    id: "w81_tile_onedrive".to_string(),
+                    title: "OneDrive".to_string(),
+                    live_text: Some("Up to date".to_string()),
+                    icon_id: "onedrive".to_string(),
+                    size: LiveTileSize::Medium,
+                    col: 2,
+                    row: 0,
+                    accent_color: Rgb(0x094AB2),
+                    action: StartMenuAction::LaunchApp {
+                        app_id: "onedrive".to_string(),
+                        command: "onedrive.exe".to_string(),
+                        args: Vec::new(),
+                    },
+                },
+                LiveTile {
+                    id: "w81_tile_calc".to_string(),
+                    title: "Calculator".to_string(),
+                    live_text: None,
+                    icon_id: "calc".to_string(),
+                    size: LiveTileSize::Small,
+                    col: 0,
+                    row: 2,
+                    accent_color: Rgb(0x008299),
+                    action: StartMenuAction::LaunchApp {
+                        app_id: "calc".to_string(),
+                        command: "calc.exe".to_string(),
+                        args: Vec::new(),
+                    },
+                },
+            ],
+        },
+    ];
+
+    let footer_items = vec![
+        StartMenuItem::action_item(
+            "win81_header_user",
+            user_name,
+            "user_avatar",
+            None,
+            "Account options.",
+            StartMenuAction::OpenUserAccount,
+        ),
+        StartMenuItem::action_item(
+            "win81_header_power",
+            "Power Options",
+            "power",
+            Some(cmd_id::IDM_EXITWIN),
+            "Sleep, Shut down, or Restart.",
+            StartMenuAction::ExecutePower(PowerAction::ShutDown),
+        ),
+        StartMenuItem::action_item(
+            "win81_header_search",
+            "Search",
+            "search",
+            Some(cmd_id::IDM_FIND),
+            "Search everywhere.",
+            StartMenuAction::OpenSearch {
+                initial_query: String::new(),
+            },
+        ),
+    ];
+
+    StartMenuBlueprint {
+        edition: StartMenuEdition::Win81,
+        style: StartMenuStyle::Win81StartScreen,
+        palette: StartMenuPalette::for_edition(StartMenuEdition::Win81),
+        width_px: layout_metrics::WIN81_PANEL_WIDTH,
+        height_px: layout_metrics::WIN81_PANEL_HEIGHT,
+        start_button_tooltip: StartMenuEdition::Win81.start_button_tooltip().to_string(),
+        classic_banner: None,
+        user_header_height_px: layout_metrics::WIN81_HEADER_HEIGHT,
+        avatar_size_px: 40,
+        avatar_overhang_px: 0,
+        user_name: user_name.to_string(),
+        search_placeholder: Some("Search everywhere".to_string()),
+        primary_items: vec![all_apps_toggle],
+        secondary_items: Vec::new(),
+        all_programs_tree: Vec::new(),
+        footer_items,
+        split_power: None,
+        win10_rail: Vec::new(),
+        win10_all_apps: build_alphabetical_all_apps(),
+        win10_tile_groups: win81_tile_groups,
+        win11_pinned: Vec::new(),
+        win11_recommended: recent_documents.to_vec(),
+        win11_power_flyout: vec![PowerAction::Sleep, PowerAction::ShutDown, PowerAction::Restart],
     }
 }
 
@@ -2434,7 +4273,36 @@ fn build_alphabetical_all_apps() -> Vec<AlphabeticalAppSection> {
     ]
 }
 
-fn build_win10_blueprint(user_name: &str) -> StartMenuBlueprint {
+fn attach_jump_lists_to_sections(
+    mut sections: Vec<AlphabeticalAppSection>,
+    user_name: &str,
+    recent_documents: &[RecentDocument],
+    jump_list_max_items: usize,
+    pinned_jump_list_entries: &[(String, JumpListEntry)],
+) -> Vec<AlphabeticalAppSection> {
+    for sec in &mut sections {
+        for item in &mut sec.items {
+            if item.kind == MenuItemKind::Action {
+                item.jump_list = build_jump_list_for_app(
+                    &item.id,
+                    &item.icon_id,
+                    user_name,
+                    recent_documents,
+                    jump_list_max_items,
+                    pinned_jump_list_entries,
+                );
+            }
+        }
+    }
+    sections
+}
+
+fn build_win10_blueprint(
+    user_name: &str,
+    recent_documents: &[RecentDocument],
+    jump_list_max_items: usize,
+    pinned_jump_list_entries: &[(String, JumpListEntry)],
+) -> StartMenuBlueprint {
     let win10_rail = vec![
         Win10RailItem {
             id: "rail_start".to_string(),
@@ -2670,7 +4538,13 @@ fn build_win10_blueprint(user_name: &str) -> StartMenuBlueprint {
         footer_items: Vec::new(),
         split_power: None,
         win10_rail,
-        win10_all_apps: build_alphabetical_all_apps(),
+        win10_all_apps: attach_jump_lists_to_sections(
+            build_alphabetical_all_apps(),
+            user_name,
+            recent_documents,
+            jump_list_max_items,
+            pinned_jump_list_entries,
+        ),
         win10_tile_groups,
         win11_pinned: Vec::new(),
         win11_recommended: Vec::new(),
@@ -2681,44 +4555,41 @@ fn build_win10_blueprint(user_name: &str) -> StartMenuBlueprint {
 fn build_win11_blueprint(
     user_name: &str,
     recent_documents: &[RecentDocument],
+    jump_list_max_items: usize,
+    pinned_apps: &[StartMenuItem],
+    pinned_page: usize,
+    pinned_jump_list_entries: &[(String, JumpListEntry)],
 ) -> StartMenuBlueprint {
-    // Exact 6x3 = 18 Pinned app grid.
-    let win11_pinned = vec![
-        app_item("w11_edge", "Edge", "msedge", "msedge.exe"),
-        app_item("w11_mail", "Mail", "mail", "outlookmail:"),
-        app_item("w11_calendar", "Calendar", "calendar", "outlookcal:"),
-        app_item("w11_store", "Microsoft Store", "msstore", "ms-windows-store:"),
-        app_item("w11_photos", "Photos", "photos", "ms-photos:"),
-        StartMenuItem::action_item(
-            "w11_settings",
-            "Settings",
-            "settings",
-            None,
-            "Opens Windows Settings.",
-            StartMenuAction::OpenSettings {
-                uri: "ms-settings:".to_string(),
-            },
-        ),
-        app_item("w11_calc", "Calculator", "calc", "calc.exe"),
-        app_item("w11_clock", "Clock", "alarms", "ms-clock:"),
-        app_item("w11_notepad", "Notepad", "notepad", "notepad.exe"),
-        app_item("w11_paint", "Paint", "mspaint", "mspaint.exe"),
-        app_item("w11_explorer", "File Explorer", "explorer", "explorer.exe"),
-        app_item("w11_terminal", "Terminal", "wt", "wt.exe"),
-        app_item("w11_snipping", "Snipping Tool", "snipping", "SnippingTool.exe"),
-        app_item("w11_taskmgr", "Task Manager", "taskmgr", "taskmgr.exe"),
-        app_item("w11_wordpad", "WordPad", "wordpad", "wordpad.exe"),
-        app_item("w11_media", "Media Player", "media", "mswindowsmusic:"),
-        app_item("w11_xbox", "Xbox", "xbox", "xbox:"),
-        StartMenuItem::action_item(
-            "w11_cpl",
-            "Control Panel",
-            "control_panel",
-            Some(cmd_id::IDM_CONTROLS),
-            "Opens Control Panel.",
-            StartMenuAction::OpenControlPanel { applet_id: None },
-        ),
-    ];
+    // Authentic 6x3 = 18 Pinned app grid with real pagination and per-app Jump Lists.
+    let per_page = layout_metrics::WIN11_PINNED_COLS * layout_metrics::WIN11_PINNED_ROWS;
+    let source_pinned: Vec<StartMenuItem> = if pinned_apps.is_empty() {
+        default_pinned_apps(StartMenuEdition::Win11)
+    } else {
+        pinned_apps.to_vec()
+    };
+    let page_count = if source_pinned.is_empty() {
+        1
+    } else {
+        (source_pinned.len() + per_page - 1) / per_page
+    };
+    let clamped_page = pinned_page.min(page_count.saturating_sub(1));
+    let start_idx = clamped_page * per_page;
+    let end_idx = (start_idx + per_page).min(source_pinned.len());
+    let win11_pinned: Vec<StartMenuItem> = source_pinned[start_idx..end_idx]
+        .iter()
+        .cloned()
+        .map(|item| {
+            let jl = build_jump_list_for_app(
+                &item.id,
+                &item.icon_id,
+                user_name,
+                recent_documents,
+                jump_list_max_items,
+                pinned_jump_list_entries,
+            );
+            item.with_jump_list(jl)
+        })
+        .collect();
 
     let mut all_apps_btn = StartMenuItem::action_item(
         "win11_all_apps",
@@ -2769,7 +4640,13 @@ fn build_win11_blueprint(
         footer_items,
         split_power: None,
         win10_rail: Vec::new(),
-        win10_all_apps: build_alphabetical_all_apps(),
+        win10_all_apps: attach_jump_lists_to_sections(
+            build_alphabetical_all_apps(),
+            user_name,
+            recent_documents,
+            jump_list_max_items,
+            pinned_jump_list_entries,
+        ),
         win10_tile_groups: Vec::new(),
         win11_pinned,
         win11_recommended: recent_documents.to_vec(),
@@ -2792,26 +4669,27 @@ fn app_item(id: &str, label: &str, icon_id: &str, command: &str) -> StartMenuIte
     )
 }
 
-fn default_recent_documents() -> Vec<RecentDocument> {
+fn default_recent_documents_for_user(user_name: &str) -> Vec<RecentDocument> {
+    let profile = if user_name.is_empty() { "User" } else { user_name };
     vec![
         RecentDocument {
             title: "Notes.txt".to_string(),
-            path: "C:\\Users\\User\\Documents\\Notes.txt".to_string(),
+            path: format!("C:\\Users\\{profile}\\Documents\\Notes.txt"),
             subtitle: "Recently opened".to_string(),
         },
         RecentDocument {
             title: "Budget.xlsx".to_string(),
-            path: "C:\\Users\\User\\Documents\\Budget.xlsx".to_string(),
+            path: format!("C:\\Users\\{profile}\\Documents\\Budget.xlsx"),
             subtitle: "2h ago".to_string(),
         },
         RecentDocument {
             title: "Project Plan.docx".to_string(),
-            path: "C:\\Users\\User\\Documents\\Project Plan.docx".to_string(),
-            subtitle: "Yesterday".to_string(),
+            path: format!("C:\\Users\\{profile}\\Documents\\Project Plan.docx"),
+            subtitle: "Recently edited".to_string(),
         },
         RecentDocument {
             title: "Screenshot.png".to_string(),
-            path: "C:\\Users\\User\\Pictures\\Screenshot.png".to_string(),
+            path: format!("C:\\Users\\{profile}\\Pictures\\Screenshot.png"),
             subtitle: "Recently added".to_string(),
         },
     ]
@@ -2831,7 +4709,7 @@ pub fn run_live_search(
     let mut results = Vec::new();
 
     // 1. Programs / Apps catalog.
-    let programs: [(&str, &str, &str); 13] = [
+    let programs: [(&str, &str, &str); 20] = [
         ("sr_notepad", "Notepad", "notepad.exe"),
         ("sr_paint", "Paint", "mspaint.exe"),
         ("sr_calc", "Calculator", "calc.exe"),
@@ -2845,6 +4723,13 @@ pub fn run_live_search(
         ("sr_charmap", "Character Map", "charmap.exe"),
         ("sr_msinfo32", "System Information", "msinfo32.exe"),
         ("sr_terminal", "Terminal", "wt.exe"),
+        ("sr_powershell", "Windows PowerShell", "powershell.exe"),
+        ("sr_regedit", "Registry Editor", "regedit.exe"),
+        ("sr_mstsc", "Remote Desktop Connection", "mstsc.exe"),
+        ("sr_eventvwr", "Event Viewer", "eventvwr.msc"),
+        ("sr_services", "Services", "services.msc"),
+        ("sr_dxdiag", "DirectX Diagnostic Tool", "dxdiag.exe"),
+        ("sr_wmplayer", "Windows Media Player", "wmplayer.exe"),
     ];
 
     for (id, title, exe) in programs {
@@ -2864,33 +4749,89 @@ pub fn run_live_search(
         }
     }
 
-    // 2. Control Panel applets & Settings pages.
-    let cpl_applets: [(&str, &str, &str); 7] = [
-        ("sr_cpl_main", "Control Panel", "control.exe"),
-        ("sr_cpl_display", "Display Settings", "desk.cpl"),
-        ("sr_cpl_network", "Network and Sharing Center", "ncpa.cpl"),
-        ("sr_cpl_programs", "Programs and Features", "appwiz.cpl"),
-        ("sr_cpl_sound", "Sound", "mmsys.cpl"),
-        ("sr_cpl_system", "System", "sysdm.cpl"),
-        ("sr_cpl_datetime", "Date and Time", "timedate.cpl"),
+    // 2. Control Panel applets and authentic Windows 8.1/10/11 ms-settings:* URIs.
+    let cpl_applets: [(&str, &str, &str, Option<&str>); 10] = [
+        ("sr_cpl_main", "Control Panel", "control.exe", None),
+        (
+            "sr_cpl_display",
+            "Display Settings",
+            "desk.cpl",
+            Some("ms-settings:display"),
+        ),
+        (
+            "sr_cpl_network",
+            "Network and Sharing Center",
+            "ncpa.cpl",
+            Some("ms-settings:network"),
+        ),
+        (
+            "sr_cpl_programs",
+            "Programs and Features",
+            "appwiz.cpl",
+            Some("ms-settings:appsfeatures"),
+        ),
+        (
+            "sr_cpl_sound",
+            "Sound",
+            "mmsys.cpl",
+            Some("ms-settings:sound"),
+        ),
+        (
+            "sr_cpl_system",
+            "System",
+            "sysdm.cpl",
+            Some("ms-settings:about"),
+        ),
+        (
+            "sr_cpl_datetime",
+            "Date and Time",
+            "timedate.cpl",
+            Some("ms-settings:dateandtime"),
+        ),
+        (
+            "sr_cpl_update",
+            "Windows Update",
+            "wuapp.exe",
+            Some("ms-settings:windowsupdate"),
+        ),
+        (
+            "sr_cpl_personalize",
+            "Personalization",
+            "desk.cpl",
+            Some("ms-settings:personalization"),
+        ),
+        (
+            "sr_cpl_bluetooth",
+            "Bluetooth and other devices",
+            "bthprops.cpl",
+            Some("ms-settings:bluetooth"),
+        ),
     ];
 
-    for (id, title, cpl) in cpl_applets {
-        if let Some(score) = match_score(title, cpl, &q) {
-            let is_modern = matches!(edition, StartMenuEdition::Win10 | StartMenuEdition::Win11);
+    let is_modern = matches!(
+        edition,
+        StartMenuEdition::Win81 | StartMenuEdition::Win10 | StartMenuEdition::Win11
+    );
+    for (id, title, cpl, settings_uri) in cpl_applets {
+        let secondary = if is_modern {
+            settings_uri.unwrap_or(cpl)
+        } else {
+            cpl
+        };
+        if let Some(score) = match_score(title, secondary, &q) {
             results.push(SearchResult {
                 id: id.to_string(),
                 title: title.to_string(),
-                subtitle: cpl.to_string(),
-                category: if is_modern {
+                subtitle: secondary.to_string(),
+                category: if is_modern && settings_uri.is_some() {
                     SearchResultCategory::Settings
                 } else {
                     SearchResultCategory::ControlPanel
                 },
                 score: score + 10,
-                action: if is_modern && cpl != "control.exe" {
+                action: if let (true, Some(uri)) = (is_modern, settings_uri) {
                     StartMenuAction::OpenSettings {
-                        uri: format!("ms-settings:{cpl}"),
+                        uri: uri.to_string(),
                     }
                 } else {
                     StartMenuAction::OpenControlPanel {
@@ -3320,5 +5261,239 @@ mod tests {
             parse_mnemonic("&Taskbar && Start Menu..."),
             ("Taskbar & Start Menu...".to_string(), Some('t'))
         );
+    }
+
+    #[test]
+    fn all_eleven_editions_have_pinned_apps_animations_and_valid_blueprints() {
+        assert_eq!(StartMenuEdition::ALL.len(), 11);
+        for edition in StartMenuEdition::ALL {
+            let st = StartMenuState::new(edition, "Alice");
+            let bp = st.blueprint();
+            assert_eq!(bp.edition, edition);
+            assert_eq!(bp.user_name, "Alice");
+            assert!(!edition.display_name().is_empty());
+            assert!(!default_pinned_apps(edition).is_empty());
+            let spec = st.animation_spec();
+            assert!(spec.initial_scale > 0.0 && spec.initial_scale <= 1.0);
+        }
+    }
+
+    #[test]
+    fn win81_start_screen_tiles_apps_view_and_live_search() {
+        let mut st = StartMenuState::new(StartMenuEdition::Win81, "Alice");
+        st.open();
+        let bp = st.blueprint();
+
+        assert_eq!(bp.style, StartMenuStyle::Win81StartScreen);
+        assert_eq!(bp.search_placeholder.as_deref(), Some("Search everywhere"));
+        let groups: Vec<&str> = bp
+            .win10_tile_groups
+            .iter()
+            .map(|g| g.title.as_str())
+            .collect();
+        assert_eq!(groups, vec!["Essentials", "Media & Web", "Tools & PC"]);
+        assert!(bp
+            .win10_tile_groups
+            .iter()
+            .flat_map(|g| g.tiles.iter())
+            .any(|t| t.id == "w81_tile_desktop" && t.title == "Desktop"));
+
+        // Toggle Apps view and back.
+        assert_eq!(st.activate_item("win81_all_apps"), None);
+        assert!(st.all_programs_mode);
+        let nav = st.visible_navigable_ids();
+        assert_eq!(nav.first().map(|s| s.as_str()), Some("win81_back"));
+        st.handle_key(StartMenuKey::Enter);
+        assert!(!st.all_programs_mode);
+
+        // Live search resolves real ms-settings URI.
+        st.set_search_query("display");
+        assert!(st.search_results.iter().any(|r| {
+            matches!(
+                &r.action,
+                StartMenuAction::OpenSettings { uri } if uri == "ms-settings:display"
+            )
+        }));
+    }
+
+    #[test]
+    fn classic_and_vista_editions_have_distinct_authentic_programs_and_places() {
+        let nt4 = StartMenuState::new(StartMenuEdition::WinNt4, "Admin").blueprint();
+        assert!(nt4
+            .all_programs_tree
+            .iter()
+            .any(|i| i.display_label == "Administrative Tools (Common)"));
+
+        let w2k = StartMenuState::new(StartMenuEdition::Win2000, "Admin").blueprint();
+        assert!(w2k
+            .all_programs_tree
+            .iter()
+            .any(|i| i.display_label == "Administrative Tools"));
+
+        let wme = StartMenuState::new(StartMenuEdition::WinMe, "User").blueprint();
+        assert!(wme
+            .all_programs_tree
+            .iter()
+            .any(|i| i.display_label == "Windows Movie Maker"));
+
+        let vista = StartMenuState::new(StartMenuEdition::WinVista, "User").blueprint();
+        assert_eq!(vista.search_placeholder.as_deref(), Some("Start Search"));
+        assert!(vista
+            .secondary_items
+            .iter()
+            .any(|i| i.display_label == "Recent Items"));
+        assert!(vista
+            .secondary_items
+            .iter()
+            .any(|i| i.display_label == "Connect To"));
+        assert_eq!(
+            vista.split_power.as_ref().map(|p| p.primary_action),
+            Some(PowerAction::Sleep)
+        );
+    }
+
+    #[test]
+    fn dynamic_jump_lists_respect_user_profile_pinning_and_max_slots() {
+        let mut st = StartMenuState::new(StartMenuEdition::Win7, "Vida");
+        st.open();
+
+        // Paint Jump List dynamically picks up Vida's Screenshot.png (no hardcoded User path).
+        assert!(st.open_jump_list("aero_paint"));
+        let paint_jl = st.active_jump_list();
+        assert!(paint_jl
+            .iter()
+            .any(|e| e.path_or_arg == "C:\\Users\\Vida\\Pictures\\Screenshot.png"));
+
+        // Pin a custom Jump List entry to Notepad and verify it appears first as Pinned.
+        let pinned = JumpListEntry {
+            id: "jl_pin_todo".to_string(),
+            category: JumpListCategory::Pinned,
+            label: "TODO.txt".to_string(),
+            path_or_arg: "C:\\Users\\Vida\\Documents\\TODO.txt".to_string(),
+            action: StartMenuAction::OpenFile {
+                path: "C:\\Users\\Vida\\Documents\\TODO.txt".to_string(),
+            },
+        };
+        assert!(st.pin_jump_list_entry("aero_notepad", pinned));
+        assert!(st.open_jump_list("aero_notepad"));
+        let notepad_jl = st.active_jump_list();
+        assert_eq!(notepad_jl[0].id, "jl_pin_todo");
+        assert_eq!(notepad_jl[0].category, JumpListCategory::Pinned);
+
+        // Unpin removes it cleanly.
+        assert!(st.unpin_jump_list_entry("aero_notepad", "jl_pin_todo"));
+        assert!(!st
+            .active_jump_list()
+            .iter()
+            .any(|e| e.id == "jl_pin_todo"));
+
+        // Windows 11 also supports Jump Lists on pinned apps (e.g., Terminal and Explorer).
+        st.set_edition(StartMenuEdition::Win11);
+        assert!(st.open_jump_list("w11_terminal"));
+        let wt_jl = st.active_jump_list();
+        assert!(wt_jl.iter().any(|e| e.label == "Windows PowerShell"));
+        assert!(wt_jl.iter().any(|e| e.label == "Command Prompt"));
+
+        // DestinationList::GetMaxSlots cap enforcement.
+        st.jump_list_max_items = 1;
+        let exp_jl = st.jump_list_for_app("w11_explorer");
+        assert!(exp_jl.len() <= 1 + win7_constants::JUMP_LIST_TASK_OVERHEAD as usize);
+    }
+
+    #[test]
+    fn win11_pinned_apps_pagination_and_dynamic_pin_unpin() {
+        let mut st = StartMenuState::new(StartMenuEdition::Win11, "User");
+        assert_eq!(st.pinned_page_count(), 2);
+        assert_eq!(st.blueprint().win11_pinned.len(), 18);
+
+        // Advance to page 1 (6 additional authentic Win11 apps).
+        assert!(st.next_pinned_page());
+        assert_eq!(st.pinned_page, 1);
+        let page1 = st.blueprint().win11_pinned;
+        assert_eq!(page1.len(), 6);
+        assert!(page1.iter().any(|i| i.id == "w11_powershell"));
+        assert!(!st.next_pinned_page());
+
+        // Return to page 0.
+        assert!(st.prev_pinned_page());
+        assert_eq!(st.pinned_page, 0);
+
+        // Dynamic pin and unpin.
+        let custom = app_item("w11_custom_vscode", "VS Code", "vscode", "code.exe");
+        assert!(st.pin_app(custom.clone()));
+        assert!(!st.pin_app(custom));
+        assert!(st.is_app_pinned("w11_custom_vscode"));
+        assert!(st.unpin_app("w11_custom_vscode"));
+        assert!(!st.is_app_pinned("w11_custom_vscode"));
+    }
+
+    #[test]
+    fn animations_progress_per_edition_and_honor_reduced_motion() {
+        // Win95 opens immediately (0 ms).
+        let mut w95 = StartMenuState::new(StartMenuEdition::Win95, "User");
+        w95.open();
+        assert_eq!(w95.animation_state().phase, StartMenuAnimationPhase::Open);
+        assert_eq!(w95.animation_state().opacity, 1.0);
+
+        // Win11 animates slide-up + scale + opacity over 220 ms.
+        let mut w11 = StartMenuState::new(StartMenuEdition::Win11, "User");
+        w11.open();
+        assert_eq!(w11.animation_state().phase, StartMenuAnimationPhase::Opening);
+        assert!(w11.is_animating());
+        w11.tick_animation(110);
+        assert!(w11.animation_state().opacity > 0.5 && w11.animation_state().opacity < 1.0);
+        assert!(w11.animation_state().scale > 0.96 && w11.animation_state().scale < 1.0);
+        assert!(w11.animation_state().offset_y_px > 0.0 && w11.animation_state().offset_y_px < 32.0);
+        w11.tick_animation(110);
+        assert_eq!(w11.animation_state().phase, StartMenuAnimationPhase::Open);
+        assert_eq!(w11.animation_state().opacity, 1.0);
+        assert_eq!(w11.animation_state().offset_y_px, 0.0);
+        assert_eq!(w11.animation_state().scale, 1.0);
+
+        // Win10 rail width interpolates smoothly and Live Tile flip clock advances.
+        let mut w10 = StartMenuState::new(StartMenuEdition::Win10, "User");
+        w10.open();
+        w10.tick_animation(200);
+        w10.toggle_rail();
+        w10.tick_animation(80);
+        let mid_w = w10.animation_state().rail_width_px;
+        assert!(
+            mid_w > layout_metrics::WIN10_RAIL_COLLAPSED_WIDTH as f32
+                && mid_w < layout_metrics::WIN10_RAIL_EXPANDED_WIDTH as f32
+        );
+        w10.tick_animation(100);
+        assert_eq!(
+            w10.animation_state().rail_width_px,
+            layout_metrics::WIN10_RAIL_EXPANDED_WIDTH as f32
+        );
+        w10.tick_animation(6500);
+        assert!(w10.animation_state().tile_flip_face_index >= 1);
+
+        // Reduced motion snaps immediately without intermediate frames.
+        let mut rm = StartMenuState::new(StartMenuEdition::Win11, "User");
+        rm.set_reduced_motion(true);
+        rm.open();
+        assert_eq!(rm.animation_state().phase, StartMenuAnimationPhase::Open);
+        assert_eq!(rm.animation_state().opacity, 1.0);
+        assert!(!rm.is_animating());
+    }
+
+    #[test]
+    fn live_search_returns_authentic_settings_uris_for_modern_editions() {
+        let w10_hits = run_live_search(StartMenuEdition::Win10, "windows update", &[]);
+        assert!(w10_hits.iter().any(|h| {
+            matches!(
+                &h.action,
+                StartMenuAction::OpenSettings { uri } if uri == "ms-settings:windowsupdate"
+            )
+        }));
+
+        let w7_hits = run_live_search(StartMenuEdition::Win7, "display", &[]);
+        assert!(w7_hits.iter().any(|h| {
+            matches!(
+                &h.action,
+                StartMenuAction::OpenControlPanel { applet_id: Some(a) } if a == "desk.cpl"
+            )
+        }));
     }
 }

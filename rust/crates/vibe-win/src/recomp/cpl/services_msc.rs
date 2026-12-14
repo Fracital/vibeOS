@@ -151,13 +151,17 @@ pub const IDM_HELP_ABOUT: u32 = 41031;
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_NOTIFY: u32 = 0x004E;
+pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_TIMER: u32 = 0x0113;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 
 // Win32 Notification codes
 pub const BN_CLICKED: u16 = 0;
 pub const CBN_SELCHANGE: u16 = 1;
+pub const EN_CHANGE: u16 = 0x0300;
 pub const NM_DBLCLK: i32 = -3;
 pub const LVN_ITEMCHANGED: i32 = -101;
 pub const PSN_APPLY: i32 = -202;
@@ -224,6 +228,14 @@ pub const FALT: u16 = 0x0010;
 
 // Virtual key codes
 pub const VK_RETURN: u16 = 0x0D;
+pub const VK_ESCAPE: u16 = 0x1B;
+pub const VK_SPACE: u16 = 0x20;
+pub const VK_END: u16 = 0x23;
+pub const VK_HOME: u16 = 0x24;
+pub const VK_LEFT: u16 = 0x25;
+pub const VK_UP: u16 = 0x26;
+pub const VK_RIGHT: u16 = 0x27;
+pub const VK_DOWN: u16 = 0x28;
 pub const VK_F1: u16 = 0x70;
 pub const VK_F5: u16 = 0x74;
 
@@ -1983,6 +1995,35 @@ pub struct PendingServiceEdits {
     pub dirty: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceSortColumn {
+    None,
+    Name,
+    Status,
+    StartupType,
+    LogOnAs,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceStateTransition {
+    pub service_name: String,
+    pub from: ServiceStatus,
+    pub to: ServiceStatus,
+    pub op: ControlOperation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DependencyTreeNode {
+    pub service_name: String,
+    pub display_name: String,
+    pub status: ServiceStatus,
+    pub startup_type: StartupType,
+    pub depth: usize,
+    pub has_children: bool,
+    pub expanded: bool,
+    pub is_last_sibling: bool,
+}
+
 // ============================================================================
 // Helper: Packing Win32 wParam / lParam
 // ============================================================================
@@ -2360,6 +2401,16 @@ pub struct ServicesMscRecomp {
     pub export_count: u32,
     pub restart_count: u32,
     pub close_requested: bool,
+    pub startup_dropdown_open: bool,
+    pub sort_column: ServiceSortColumn,
+    pub sort_ascending: bool,
+    pub status_notice: String,
+    pub last_export_tsv: String,
+    pub transition_log: Vec<ServiceStateTransition>,
+    pub collapsed_upstream: Vec<String>,
+    pub collapsed_downstream: Vec<String>,
+    pub selected_dep_upstream: Option<usize>,
+    pub selected_dep_downstream: Option<usize>,
 }
 
 impl Default for ServicesMscRecomp {
@@ -2392,6 +2443,16 @@ impl ServicesMscRecomp {
             export_count: 0,
             restart_count: 0,
             close_requested: false,
+            startup_dropdown_open: false,
+            sort_column: ServiceSortColumn::None,
+            sort_ascending: true,
+            status_notice: String::new(),
+            last_export_tsv: String::new(),
+            transition_log: Vec::new(),
+            collapsed_upstream: Vec::new(),
+            collapsed_downstream: Vec::new(),
+            selected_dep_upstream: None,
+            selected_dep_downstream: None,
         };
         this.sync_active_dialog_controls();
         this
@@ -2487,6 +2548,240 @@ impl ServicesMscRecomp {
             .collect()
     }
 
+    pub fn is_dependency_node_expanded(&self, upstream: bool, service_name: &str) -> bool {
+        let collapsed = if upstream {
+            &self.collapsed_upstream
+        } else {
+            &self.collapsed_downstream
+        };
+        !collapsed
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(service_name))
+    }
+
+    /// Toggles expand/collapse state of a node in the upstream or downstream dependency tree.
+    /// Returns the new expanded state (`true` if expanded, `false` if collapsed).
+    pub fn toggle_dependency_node(&mut self, upstream: bool, service_name: &str) -> bool {
+        let collapsed = if upstream {
+            &mut self.collapsed_upstream
+        } else {
+            &mut self.collapsed_downstream
+        };
+        let now_expanded = if let Some(pos) = collapsed
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(service_name))
+        {
+            collapsed.remove(pos);
+            true
+        } else {
+            collapsed.push(service_name.to_string());
+            false
+        };
+        self.sync_active_dialog_controls();
+        now_expanded
+    }
+
+    /// Builds a flattened hierarchical tree of upstream dependencies (services `service_name`
+    /// depends on), respecting expand/collapse state and preventing cycles.
+    pub fn build_upstream_tree(&self, service_name: &str) -> Vec<DependencyTreeNode> {
+        let mut out = Vec::new();
+        let Some(root_idx) = self.find_service_index(service_name) else {
+            return out;
+        };
+        let mut ancestors = vec![self.services[root_idx].service_name.clone()];
+        let direct = self.services[root_idx].depends_on.clone();
+        self.collect_upstream_nodes(&direct, 0, &mut ancestors, &mut out);
+        out
+    }
+
+    fn collect_upstream_nodes(
+        &self,
+        deps: &[String],
+        depth: usize,
+        ancestors: &mut Vec<String>,
+        out: &mut Vec<DependencyTreeNode>,
+    ) {
+        let filtered: Vec<&String> = deps
+            .iter()
+            .filter(|d| !ancestors.iter().any(|a| a.eq_ignore_ascii_case(d)))
+            .collect();
+        let count = filtered.len();
+        for (i, dep_name) in filtered.into_iter().enumerate() {
+            let is_last = i + 1 == count;
+            if let Some(idx) = self.find_service_index(dep_name) {
+                let svc = &self.services[idx];
+                let child_deps: Vec<String> = svc
+                    .depends_on
+                    .iter()
+                    .filter(|c| {
+                        !ancestors.iter().any(|a| a.eq_ignore_ascii_case(c))
+                            && !c.eq_ignore_ascii_case(&svc.service_name)
+                    })
+                    .cloned()
+                    .collect();
+                let has_children = !child_deps.is_empty();
+                let expanded = !has_children || self.is_dependency_node_expanded(true, &svc.service_name);
+                out.push(DependencyTreeNode {
+                    service_name: svc.service_name.clone(),
+                    display_name: svc.display_name.clone(),
+                    status: svc.status,
+                    startup_type: svc.startup_type,
+                    depth,
+                    has_children,
+                    expanded,
+                    is_last_sibling: is_last,
+                });
+                if has_children && expanded {
+                    ancestors.push(svc.service_name.clone());
+                    self.collect_upstream_nodes(&child_deps, depth + 1, ancestors, out);
+                    ancestors.pop();
+                }
+            } else {
+                out.push(DependencyTreeNode {
+                    service_name: dep_name.clone(),
+                    display_name: dep_name.clone(),
+                    status: ServiceStatus::Stopped,
+                    startup_type: StartupType::Manual,
+                    depth,
+                    has_children: false,
+                    expanded: true,
+                    is_last_sibling: is_last,
+                });
+            }
+        }
+    }
+
+    /// Builds a flattened hierarchical tree of downstream dependents (services that depend on
+    /// `service_name`), respecting expand/collapse state and preventing cycles.
+    pub fn build_downstream_tree(&self, service_name: &str) -> Vec<DependencyTreeNode> {
+        let mut out = Vec::new();
+        let mut ancestors = vec![service_name.to_string()];
+        self.collect_downstream_nodes(service_name, 0, &mut ancestors, &mut out);
+        out
+    }
+
+    fn direct_dependents(&self, target: &str, ancestors: &[String]) -> Vec<usize> {
+        self.services
+            .iter()
+            .enumerate()
+            .filter(|(_, svc)| {
+                svc.depends_on.iter().any(|d| d.eq_ignore_ascii_case(target))
+                    && !ancestors
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(&svc.service_name))
+            })
+            .map(|(idx, _)| idx)
+            .collect()
+    }
+
+    fn collect_downstream_nodes(
+        &self,
+        target: &str,
+        depth: usize,
+        ancestors: &mut Vec<String>,
+        out: &mut Vec<DependencyTreeNode>,
+    ) {
+        let direct = self.direct_dependents(target, ancestors);
+        let count = direct.len();
+        for (i, idx) in direct.into_iter().enumerate() {
+            let is_last = i + 1 == count;
+            let svc = &self.services[idx];
+            ancestors.push(svc.service_name.clone());
+            let has_children = !self.direct_dependents(&svc.service_name, ancestors).is_empty();
+            let expanded =
+                !has_children || self.is_dependency_node_expanded(false, &svc.service_name);
+            out.push(DependencyTreeNode {
+                service_name: svc.service_name.clone(),
+                display_name: svc.display_name.clone(),
+                status: svc.status,
+                startup_type: svc.startup_type,
+                depth,
+                has_children,
+                expanded,
+                is_last_sibling: is_last,
+            });
+            if has_children && expanded {
+                self.collect_downstream_nodes(&svc.service_name, depth + 1, ancestors, out);
+            }
+            ancestors.pop();
+        }
+    }
+
+    /// Exports the current service list in Windows MMC tab-separated format.
+    pub fn export_services_tsv(&self) -> String {
+        let mut out = String::from("Name\tDescription\tStatus\tStartup Type\tLog On As\n");
+        for svc in &self.services {
+            out.push_str(&svc.display_name);
+            out.push('\t');
+            out.push_str(&svc.description);
+            out.push('\t');
+            out.push_str(svc.status.as_column_str());
+            out.push('\t');
+            out.push_str(svc.startup_type.as_str());
+            out.push('\t');
+            out.push_str(svc.log_on.display_account());
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Sorts the service list by `column`, toggling direction when clicking the active column.
+    pub fn sort_by_column(&mut self, column: ServiceSortColumn) {
+        if column == ServiceSortColumn::None {
+            return;
+        }
+        let selected_name = self.current_service().service_name.clone();
+        if self.sort_column == column {
+            self.sort_ascending = !self.sort_ascending;
+        } else {
+            self.sort_column = column;
+            self.sort_ascending = true;
+        }
+        let asc = self.sort_ascending;
+        self.services.sort_by(|a, b| {
+            let ord = match column {
+                ServiceSortColumn::None => std::cmp::Ordering::Equal,
+                ServiceSortColumn::Name => a
+                    .display_name
+                    .to_ascii_lowercase()
+                    .cmp(&b.display_name.to_ascii_lowercase()),
+                ServiceSortColumn::Status => a
+                    .status
+                    .as_column_str()
+                    .cmp(b.status.as_column_str())
+                    .then_with(|| {
+                        a.display_name
+                            .to_ascii_lowercase()
+                            .cmp(&b.display_name.to_ascii_lowercase())
+                    }),
+                ServiceSortColumn::StartupType => a
+                    .startup_type
+                    .as_str()
+                    .cmp(b.startup_type.as_str())
+                    .then_with(|| {
+                        a.display_name
+                            .to_ascii_lowercase()
+                            .cmp(&b.display_name.to_ascii_lowercase())
+                    }),
+                ServiceSortColumn::LogOnAs => a
+                    .log_on
+                    .display_account()
+                    .to_ascii_lowercase()
+                    .cmp(&b.log_on.display_account().to_ascii_lowercase())
+                    .then_with(|| {
+                        a.display_name
+                            .to_ascii_lowercase()
+                            .cmp(&b.display_name.to_ascii_lowercase())
+                    }),
+            };
+            if asc { ord } else { ord.reverse() }
+        });
+        if let Some(new_idx) = self.find_service_index(&selected_name) {
+            self.selected_index = new_idx;
+        }
+        self.sync_active_dialog_controls();
+    }
+
     pub fn spec_for_dialog(dialog: ServicesActiveDialog) -> &'static RecompDialogSpec {
         match dialog {
             ServicesActiveDialog::MainConsole => &DLG_SERVICES_CONSOLE,
@@ -2530,6 +2825,11 @@ impl ServicesMscRecomp {
         if dialog == ServicesActiveDialog::MainConsole {
             self.pending_edits = None;
         }
+        self.startup_dropdown_open = false;
+        if dialog == ServicesActiveDialog::PropertiesDependencies {
+            self.selected_dep_upstream = None;
+            self.selected_dep_downstream = None;
+        }
         let spec = Self::spec_for_dialog(dialog);
         self.dialog_tree = RecompDialogTree::from_spec(spec, base_hwnd, self.base_units);
         self.active_dialog = dialog;
@@ -2537,7 +2837,8 @@ impl ServicesMscRecomp {
     }
 
     /// Dispatches a Win32 message (`WM_COMMAND`, `WM_NOTIFY`, `WM_SIZE`, `WM_TIMER`,
-    /// `WM_INITDIALOG`, `WM_CLOSE`) to the active dialog procedure.
+    /// `WM_KEYDOWN`, `WM_LBUTTONDOWN`, `WM_LBUTTONDBLCLK`, `WM_INITDIALOG`, `WM_CLOSE`)
+    /// to the active dialog procedure.
     pub fn wnd_proc(&mut self, msg: u32, wparam: usize, lparam: isize) -> WndProcResult {
         match msg {
             WM_INITDIALOG => {
@@ -2554,6 +2855,17 @@ impl ServicesMscRecomp {
                 let width = (lparam as u32 & 0xFFFF) as i32;
                 let height = ((lparam as u32 >> 16) & 0xFFFF) as i32;
                 self.wm_size(width, height)
+            }
+            WM_KEYDOWN => self.wm_keydown((wparam & 0xFFFF) as u16),
+            WM_LBUTTONDOWN => {
+                let x = (lparam as u32 & 0xFFFF) as i16 as i32;
+                let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_lbuttondown(x, y)
+            }
+            WM_LBUTTONDBLCLK => {
+                let x = (lparam as u32 & 0xFFFF) as i16 as i32;
+                let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_lbuttondblclk(x, y)
             }
             WM_TIMER => self.wm_timer(wparam as u32),
             WM_CLOSE => self.wm_close(),
@@ -2579,32 +2891,59 @@ impl ServicesMscRecomp {
                 self.close_requested = true;
                 return WndProcResult::CloseRequested;
             }
-            IDM_FILE_OPTIONS | IDM_HELP_TOPICS | IDM_HELP_ABOUT => {
+            IDM_FILE_OPTIONS => {
+                self.status_notice =
+                    "Console options: Local Computer Service Control Manager".to_string();
+                self.sync_active_dialog_controls();
+                return WndProcResult::Handled;
+            }
+            IDM_HELP_TOPICS => {
+                self.status_notice =
+                    "Services Help: Use Action menu or toolbar to control Windows services."
+                        .to_string();
+                self.sync_active_dialog_controls();
+                return WndProcResult::Handled;
+            }
+            IDM_HELP_ABOUT => {
+                self.status_notice =
+                    "Microsoft Management Console 2.0 - Services Snap-In (filemgmt.dll)"
+                        .to_string();
+                self.sync_active_dialog_controls();
                 return WndProcResult::Handled;
             }
             IDM_VIEW_REFRESH | IDC_SVC_BTN_REFRESH => {
                 self.refresh_count = self.refresh_count.saturating_add(1);
+                self.status_notice.clear();
+                self.last_error.clear();
                 self.sync_active_dialog_controls();
                 return WndProcResult::Handled;
             }
             IDM_ACTION_EXPORT_LIST => {
                 self.export_count = self.export_count.saturating_add(1);
+                self.last_export_tsv = self.export_services_tsv();
+                self.status_notice =
+                    format!("Exported {} service(s) to tab-delimited list", self.services.len());
+                self.sync_active_dialog_controls();
                 return WndProcResult::Handled;
             }
             IDM_VIEW_LARGE_ICONS => {
                 self.list_style = ServicesListStyle::LargeIcons;
+                self.sync_active_dialog_controls();
                 return WndProcResult::Handled;
             }
             IDM_VIEW_SMALL_ICONS => {
                 self.list_style = ServicesListStyle::SmallIcons;
+                self.sync_active_dialog_controls();
                 return WndProcResult::Handled;
             }
             IDM_VIEW_LIST => {
                 self.list_style = ServicesListStyle::List;
+                self.sync_active_dialog_controls();
                 return WndProcResult::Handled;
             }
             IDM_VIEW_DETAIL => {
                 self.list_style = ServicesListStyle::Detail;
+                self.sync_active_dialog_controls();
                 return WndProcResult::Handled;
             }
             IDM_VIEW_EXTENDED => {
@@ -2696,8 +3035,14 @@ impl ServicesMscRecomp {
                         edits.startup_type = st;
                         edits.dirty = true;
                     }
+                    self.startup_dropdown_open = false;
                     self.sync_active_dialog_controls();
                 }
+                WndProcResult::Handled
+            }
+            IDC_COMBO_STARTUP_TYPE if notify_code == BN_CLICKED => {
+                self.startup_dropdown_open = !self.startup_dropdown_open;
+                self.sync_active_dialog_controls();
                 WndProcResult::Handled
             }
             IDC_TAB_LOGON => {
@@ -2747,6 +3092,25 @@ impl ServicesMscRecomp {
                     if edits.log_on.account_name.is_empty() {
                         edits.log_on.account_name = r".\Administrator".to_string();
                     }
+                    edits.dirty = true;
+                }
+                self.sync_active_dialog_controls();
+                WndProcResult::Handled
+            }
+            IDC_BUTTON_CHOOSE_USER => {
+                const BUILTIN_ACCOUNTS: &[&str] = &[
+                    r"NT AUTHORITY\LocalService",
+                    r"NT AUTHORITY\NetworkService",
+                    r".\Administrator",
+                ];
+                if let Some(edits) = self.pending_edits.as_mut() {
+                    edits.log_on.local_system = false;
+                    let next = BUILTIN_ACCOUNTS
+                        .iter()
+                        .position(|a| a.eq_ignore_ascii_case(&edits.log_on.account_name))
+                        .map(|i| BUILTIN_ACCOUNTS[(i + 1) % BUILTIN_ACCOUNTS.len()])
+                        .unwrap_or(BUILTIN_ACCOUNTS[0]);
+                    edits.log_on.account_name = next.to_string();
                     edits.dirty = true;
                 }
                 self.sync_active_dialog_controls();
@@ -2834,6 +3198,16 @@ impl ServicesMscRecomp {
                     }
                     self.sync_active_dialog_controls();
                 }
+                WndProcResult::Handled
+            }
+            IDC_BUTTON_BROWSE_PROGRAM => {
+                if let Some(edits) = self.pending_edits.as_mut() {
+                    if edits.recovery.run_program.is_empty() {
+                        edits.recovery.run_program = r"C:\WINDOWS\system32\cmd.exe".to_string();
+                    }
+                    edits.dirty = true;
+                }
+                self.sync_active_dialog_controls();
                 WndProcResult::Handled
             }
             IDC_CHECK_APPEND_ABENDNO => {
@@ -3001,9 +3375,421 @@ impl ServicesMscRecomp {
         WndProcResult::Handled
     }
 
+    pub fn wm_keydown(&mut self, vk: u16) -> WndProcResult {
+        match self.active_dialog {
+            ServicesActiveDialog::MainConsole => match vk {
+                VK_UP => {
+                    if self.selected_index > 0 {
+                        self.selected_index -= 1;
+                        self.sync_active_dialog_controls();
+                    }
+                    WndProcResult::Handled
+                }
+                VK_DOWN => {
+                    if self.selected_index + 1 < self.services.len() {
+                        self.selected_index += 1;
+                        self.sync_active_dialog_controls();
+                    }
+                    WndProcResult::Handled
+                }
+                VK_HOME => {
+                    self.selected_index = 0;
+                    self.sync_active_dialog_controls();
+                    WndProcResult::Handled
+                }
+                VK_END => {
+                    self.selected_index = self.services.len().saturating_sub(1);
+                    self.sync_active_dialog_controls();
+                    WndProcResult::Handled
+                }
+                VK_RETURN => {
+                    self.open_dialog(ServicesActiveDialog::PropertiesGeneral);
+                    WndProcResult::Handled
+                }
+                VK_F5 => self.wm_command(IDM_VIEW_REFRESH as usize, 0),
+                _ => WndProcResult::Unhandled,
+            },
+            ServicesActiveDialog::PropertiesGeneral => {
+                if self.startup_dropdown_open {
+                    let cur = self
+                        .pending_edits
+                        .as_ref()
+                        .map(|e| e.startup_type)
+                        .unwrap_or_else(|| self.current_service().startup_type)
+                        .to_combo_index();
+                    match vk {
+                        VK_UP => {
+                            let next = cur.saturating_sub(1);
+                            if let Some(st) = StartupType::from_combo_index(next) {
+                                self.set_pending_startup_type(st);
+                            }
+                            return WndProcResult::Handled;
+                        }
+                        VK_DOWN => {
+                            let next = (cur + 1).min(2);
+                            if let Some(st) = StartupType::from_combo_index(next) {
+                                self.set_pending_startup_type(st);
+                            }
+                            return WndProcResult::Handled;
+                        }
+                        VK_RETURN | VK_ESCAPE => {
+                            self.startup_dropdown_open = false;
+                            self.sync_active_dialog_controls();
+                            return WndProcResult::Handled;
+                        }
+                        _ => {}
+                    }
+                }
+                match vk {
+                    VK_RETURN => self.wm_command(IDOK as usize, 0),
+                    VK_ESCAPE => self.wm_command(IDCANCEL as usize, 0),
+                    _ => WndProcResult::Unhandled,
+                }
+            }
+            ServicesActiveDialog::PropertiesLogOn
+            | ServicesActiveDialog::PropertiesRecovery
+            | ServicesActiveDialog::PropertiesDependencies => match vk {
+                VK_RETURN => self.wm_command(IDOK as usize, 0),
+                VK_ESCAPE => self.wm_command(IDCANCEL as usize, 0),
+                _ => WndProcResult::Unhandled,
+            },
+            ServicesActiveDialog::StopDependencies => match vk {
+                VK_RETURN => self.wm_command(IDYES as usize, 0),
+                VK_ESCAPE => self.wm_command(IDNO as usize, 0),
+                _ => WndProcResult::Unhandled,
+            },
+            ServicesActiveDialog::ControlProgress => match vk {
+                VK_RETURN | VK_ESCAPE => self.wm_command(IDCANCEL as usize, 0),
+                _ => WndProcResult::Unhandled,
+            },
+        }
+    }
+
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32) -> WndProcResult {
+        // Handle open Startup Type dropdown popup first so it overlays controls beneath it.
+        if self.active_dialog == ServicesActiveDialog::PropertiesGeneral
+            && self.startup_dropdown_open
+        {
+            if let Some(combo) = self
+                .dialog_tree
+                .children
+                .iter()
+                .find(|c| c.control_id == IDC_COMBO_STARTUP_TYPE)
+            {
+                let drop_rect = PxRect {
+                    x: combo.rect.x,
+                    y: combo.rect.y + 20,
+                    w: combo.rect.w,
+                    h: 52,
+                };
+                if point_in_rect(x, y, drop_rect) {
+                    let idx = ((y - (drop_rect.y + 2)) / 16).clamp(0, 2) as usize;
+                    if let Some(st) = StartupType::from_combo_index(idx) {
+                        self.set_pending_startup_type(st);
+                    }
+                    self.startup_dropdown_open = false;
+                    self.sync_active_dialog_controls();
+                    return WndProcResult::Handled;
+                }
+            }
+            self.startup_dropdown_open = false;
+        }
+
+        // Hit-test controls in reverse order (topmost first).
+        let hit = self.dialog_tree.children.iter().rev().find_map(|c| {
+            if !c.visible || !c.enabled {
+                return None;
+            }
+            let rect = if c.class_name == "COMBOBOX" {
+                PxRect {
+                    x: c.rect.x,
+                    y: c.rect.y,
+                    w: c.rect.w,
+                    h: c.rect.h.min(22),
+                }
+            } else {
+                c.rect
+            };
+            if point_in_rect(x, y, rect) {
+                Some((c.control_id, c.class_name, rect))
+            } else {
+                None
+            }
+        });
+
+        let Some((control_id, class_name, rect)) = hit else {
+            return WndProcResult::Unhandled;
+        };
+
+        match self.active_dialog {
+            ServicesActiveDialog::MainConsole => match control_id {
+                IDC_SVC_BTN_START
+                | IDC_SVC_BTN_STOP
+                | IDC_SVC_BTN_PAUSE
+                | IDC_SVC_BTN_RESUME
+                | IDC_SVC_BTN_RESTART
+                | IDC_SVC_BTN_PROPERTIES
+                | IDC_SVC_BTN_REFRESH => self.wm_command(control_id as usize, 0),
+                IDC_SVC_DESC_LINKS => self.handle_desc_links_click(x, rect),
+                IDC_SVC_LISTVIEW => self.handle_listview_click(x, y, rect, false),
+                IDC_SVC_VIEW_TABS => {
+                    let tab_item = if x < rect.x + rect.w / 2 { 0 } else { 1 };
+                    self.wm_notify(IDC_SVC_VIEW_TABS, TCN_SELCHANGE, tab_item)
+                }
+                _ => WndProcResult::Unhandled,
+            },
+            ServicesActiveDialog::PropertiesGeneral => match control_id {
+                IDC_COMBO_STARTUP_TYPE => {
+                    self.startup_dropdown_open = !self.startup_dropdown_open;
+                    self.sync_active_dialog_controls();
+                    WndProcResult::Handled
+                }
+                IDC_BUTTON_START
+                | IDC_BUTTON_STOP
+                | IDC_BUTTON_PAUSE
+                | IDC_BUTTON_RESUME
+                | IDC_TAB_LOGON
+                | IDC_TAB_RECOVERY
+                | IDC_TAB_DEPENDENCIES
+                | IDOK
+                | IDCANCEL
+                | IDAPPLY => self.wm_command(control_id as usize, 0),
+                _ => WndProcResult::Unhandled,
+            },
+            ServicesActiveDialog::PropertiesLogOn => {
+                if class_name == "BUTTON" {
+                    self.wm_command(control_id as usize, 0)
+                } else {
+                    WndProcResult::Unhandled
+                }
+            }
+            ServicesActiveDialog::PropertiesRecovery => match control_id {
+                IDC_COMBO_FIRST_ATTEMPT => {
+                    let next = self
+                        .pending_edits
+                        .as_ref()
+                        .map(|e| e.recovery.first_failure)
+                        .unwrap_or_else(|| self.current_service().recovery.first_failure);
+                    let next_idx = (recovery_to_combo_index(next) + 1) % 4;
+                    self.wm_command(
+                        make_wparam(IDC_COMBO_FIRST_ATTEMPT as u16, CBN_SELCHANGE),
+                        next_idx as isize,
+                    )
+                }
+                IDC_COMBO_SECOND_ATTEMPT => {
+                    let next = self
+                        .pending_edits
+                        .as_ref()
+                        .map(|e| e.recovery.second_failure)
+                        .unwrap_or_else(|| self.current_service().recovery.second_failure);
+                    let next_idx = (recovery_to_combo_index(next) + 1) % 4;
+                    self.wm_command(
+                        make_wparam(IDC_COMBO_SECOND_ATTEMPT as u16, CBN_SELCHANGE),
+                        next_idx as isize,
+                    )
+                }
+                IDC_COMBO_SUBSEQUENT_ATTEMPTS => {
+                    let next = self
+                        .pending_edits
+                        .as_ref()
+                        .map(|e| e.recovery.subsequent_failures)
+                        .unwrap_or_else(|| self.current_service().recovery.subsequent_failures);
+                    let next_idx = (recovery_to_combo_index(next) + 1) % 4;
+                    self.wm_command(
+                        make_wparam(IDC_COMBO_SUBSEQUENT_ATTEMPTS as u16, CBN_SELCHANGE),
+                        next_idx as isize,
+                    )
+                }
+                _ if class_name == "BUTTON" => self.wm_command(control_id as usize, 0),
+                _ => WndProcResult::Unhandled,
+            },
+            ServicesActiveDialog::PropertiesDependencies => match control_id {
+                IDC_TREE_DEPENDS_ON => self.handle_dep_tree_click(true, y, rect),
+                IDC_TREE_DEPENDED_BY => self.handle_dep_tree_click(false, y, rect),
+                IDC_TAB_GENERAL | IDOK | IDCANCEL => self.wm_command(control_id as usize, 0),
+                _ => WndProcResult::Unhandled,
+            },
+            ServicesActiveDialog::ControlProgress => {
+                if control_id == IDCANCEL {
+                    self.wm_command(IDCANCEL as usize, 0)
+                } else {
+                    WndProcResult::Unhandled
+                }
+            }
+            ServicesActiveDialog::StopDependencies => {
+                if control_id == IDYES || control_id == IDNO {
+                    self.wm_command(control_id as usize, 0)
+                } else {
+                    WndProcResult::Unhandled
+                }
+            }
+        }
+    }
+
+    pub fn wm_lbuttondblclk(&mut self, x: i32, y: i32) -> WndProcResult {
+        if self.active_dialog == ServicesActiveDialog::MainConsole {
+            if let Some(list) = self
+                .dialog_tree
+                .children
+                .iter()
+                .find(|c| c.control_id == IDC_SVC_LISTVIEW && c.visible)
+            {
+                let rect = list.rect;
+                if point_in_rect(x, y, rect) {
+                    return self.handle_listview_click(x, y, rect, true);
+                }
+            }
+        }
+        self.wm_lbuttondown(x, y)
+    }
+
+    fn handle_desc_links_click(&mut self, x: i32, rect: PxRect) -> WndProcResult {
+        let svc = self.current_service().clone();
+        if svc.status == ServiceStatus::Stopped {
+            if svc.startup_type != StartupType::Disabled {
+                self.request_start_selected();
+                return WndProcResult::Handled;
+            }
+            return WndProcResult::Handled;
+        }
+        let rel_x = (x - rect.x).max(0);
+        let third = (rect.w / 3).max(1);
+        if svc.status == ServiceStatus::Paused {
+            if rel_x < third {
+                self.request_stop_selected(false);
+            } else if rel_x < third * 2 {
+                self.request_resume_selected();
+            } else {
+                self.request_restart_selected();
+            }
+            return WndProcResult::Handled;
+        }
+        if svc.can_pause {
+            if rel_x < third {
+                self.request_stop_selected(false);
+            } else if rel_x < third * 2 {
+                self.request_pause_selected();
+            } else {
+                self.request_restart_selected();
+            }
+            return WndProcResult::Handled;
+        }
+        if svc.can_stop {
+            if rel_x < rect.w / 2 {
+                self.request_stop_selected(false);
+            } else {
+                self.request_restart_selected();
+            }
+            return WndProcResult::Handled;
+        }
+        WndProcResult::Handled
+    }
+
+    fn handle_listview_click(
+        &mut self,
+        x: i32,
+        y: i32,
+        r: PxRect,
+        double_click: bool,
+    ) -> WndProcResult {
+        if self.list_style == ServicesListStyle::Detail && y < r.y + 22 {
+            let col_status = r.x + (r.w * 48 / 100).max(110);
+            let col_startup = r.x + (r.w * 64 / 100).max(160);
+            let col_logon = r.x + (r.w * 80 / 100).max(210);
+            let col = if x < col_status {
+                ServiceSortColumn::Name
+            } else if x < col_startup {
+                ServiceSortColumn::Status
+            } else if x < col_logon {
+                ServiceSortColumn::StartupType
+            } else {
+                ServiceSortColumn::LogOnAs
+            };
+            self.sort_by_column(col);
+            return WndProcResult::Handled;
+        }
+
+        let row_idx = match self.list_style {
+            ServicesListStyle::Detail => {
+                let row_h = 16;
+                let rel_y = y - (r.y + 22);
+                if rel_y < 0 {
+                    return WndProcResult::Handled;
+                }
+                (rel_y / row_h) as usize
+            }
+            ServicesListStyle::List | ServicesListStyle::SmallIcons => {
+                let row_h = 16;
+                let rel_y = y - (r.y + 4);
+                if rel_y < 0 {
+                    return WndProcResult::Handled;
+                }
+                (rel_y / row_h) as usize
+            }
+            ServicesListStyle::LargeIcons => {
+                let cell_w = 110;
+                let cell_h = 44;
+                let cols = ((r.w - 8) / cell_w).max(1);
+                let col = ((x - (r.x + 4)).max(0) / cell_w).min(cols - 1);
+                let row = (y - (r.y + 4)).max(0) / cell_h;
+                (row * cols + col) as usize
+            }
+        };
+
+        if row_idx < self.services.len() {
+            if double_click {
+                return self.wm_notify(IDC_SVC_LISTVIEW, NM_DBLCLK, row_idx as i32);
+            }
+            return self.wm_notify(IDC_SVC_LISTVIEW, LVN_ITEMCHANGED, row_idx as i32);
+        }
+        WndProcResult::Handled
+    }
+
+    fn handle_dep_tree_click(&mut self, upstream: bool, y: i32, r: PxRect) -> WndProcResult {
+        let svc_name = self.current_service().service_name.clone();
+        let nodes = if upstream {
+            self.build_upstream_tree(&svc_name)
+        } else {
+            self.build_downstream_tree(&svc_name)
+        };
+        let row_h = 14;
+        let rel_y = y - (r.y + 3);
+        if rel_y < 0 {
+            return WndProcResult::Handled;
+        }
+        let idx = (rel_y / row_h) as usize;
+        if let Some(node) = nodes.get(idx) {
+            if upstream {
+                self.selected_dep_upstream = Some(idx);
+            } else {
+                self.selected_dep_downstream = Some(idx);
+            }
+            if node.has_children {
+                self.toggle_dependency_node(upstream, &node.service_name);
+            } else {
+                self.sync_active_dialog_controls();
+            }
+        }
+        WndProcResult::Handled
+    }
+
     pub fn wm_timer(&mut self, _timer_id: u32) -> WndProcResult {
         if self.active_dialog == ServicesActiveDialog::ControlProgress {
             self.control_progress_pct = self.control_progress_pct.saturating_add(25).min(100);
+            if self.active_control_op == Some(ControlOperation::Restart)
+                && self.control_progress_pct >= 50
+                && self.control_progress_pct < 100
+                && self.current_service().status == ServiceStatus::StopPending
+            {
+                let svc_name = self.current_service().service_name.clone();
+                self.record_transition(
+                    &svc_name,
+                    ServiceStatus::StopPending,
+                    ServiceStatus::StartPending,
+                    ControlOperation::Restart,
+                );
+                self.current_service_mut().status = ServiceStatus::StartPending;
+            }
             if self.control_progress_pct >= 100 {
                 self.finish_control_progress();
                 let back = self.return_dialog;
@@ -3033,21 +3819,78 @@ impl ServicesMscRecomp {
     // Service Control Operations (Start / Stop / Pause / Resume / Restart)
     // ------------------------------------------------------------------------
 
-    pub fn set_pending_startup_type(&mut self, startup_type: StartupType) {
+    fn ensure_pending_edits(&mut self) -> &mut PendingServiceEdits {
         if self.pending_edits.is_none() {
             let svc = self.current_service().clone();
             self.pending_edits = Some(PendingServiceEdits {
                 display_name: svc.display_name,
-                startup_type,
+                startup_type: svc.startup_type,
                 start_parameters: svc.start_parameters,
                 log_on: svc.log_on,
                 recovery: svc.recovery,
-                dirty: true,
+                dirty: false,
             });
-        } else if let Some(edits) = self.pending_edits.as_mut() {
-            edits.startup_type = startup_type;
-            edits.dirty = true;
         }
+        self.pending_edits.as_mut().unwrap()
+    }
+
+    pub fn set_pending_startup_type(&mut self, startup_type: StartupType) {
+        let edits = self.ensure_pending_edits();
+        edits.startup_type = startup_type;
+        edits.dirty = true;
+        self.sync_active_dialog_controls();
+    }
+
+    pub fn set_pending_display_name(&mut self, display_name: impl Into<String>) {
+        let edits = self.ensure_pending_edits();
+        edits.display_name = display_name.into();
+        edits.dirty = true;
+        self.sync_active_dialog_controls();
+    }
+
+    pub fn set_pending_start_parameters(&mut self, params: impl Into<String>) {
+        let edits = self.ensure_pending_edits();
+        edits.start_parameters = params.into();
+        edits.dirty = true;
+        self.sync_active_dialog_controls();
+    }
+
+    pub fn set_pending_logon_account(
+        &mut self,
+        account_name: impl Into<String>,
+        password: &str,
+        confirm_password: &str,
+    ) -> bool {
+        if password != confirm_password {
+            self.last_error = "The passwords entered do not match.".to_string();
+            return false;
+        }
+        self.last_error.clear();
+        let edits = self.ensure_pending_edits();
+        edits.log_on.local_system = false;
+        edits.log_on.account_name = account_name.into();
+        edits.dirty = true;
+        self.sync_active_dialog_controls();
+        true
+    }
+
+    pub fn set_pending_recovery_delays(&mut self, reset_days: u32, restart_minutes: u32) {
+        let edits = self.ensure_pending_edits();
+        edits.recovery.reset_fail_count_days = reset_days;
+        edits.recovery.restart_delay_minutes = restart_minutes;
+        edits.dirty = true;
+        self.sync_active_dialog_controls();
+    }
+
+    pub fn set_pending_recovery_program(
+        &mut self,
+        program: impl Into<String>,
+        parameters: impl Into<String>,
+    ) {
+        let edits = self.ensure_pending_edits();
+        edits.recovery.run_program = program.into();
+        edits.recovery.run_parameters = parameters.into();
+        edits.dirty = true;
         self.sync_active_dialog_controls();
     }
 
@@ -3058,6 +3901,23 @@ impl ServicesMscRecomp {
             true
         } else {
             false
+        }
+    }
+
+    fn record_transition(
+        &mut self,
+        service_name: &str,
+        from: ServiceStatus,
+        to: ServiceStatus,
+        op: ControlOperation,
+    ) {
+        if from != to {
+            self.transition_log.push(ServiceStateTransition {
+                service_name: service_name.to_string(),
+                from,
+                to,
+                op,
+            });
         }
     }
 
@@ -3084,9 +3944,16 @@ impl ServicesMscRecomp {
                 "Error 1058: The {} service cannot be started because it is disabled.",
                 self.current_service().display_name
             );
+            self.sync_active_dialog_controls();
             return false;
         }
-        if self.current_service().status != ServiceStatus::Stopped {
+        let cur_status = self.current_service().status;
+        if !matches!(cur_status, ServiceStatus::Stopped | ServiceStatus::StartPending) {
+            self.last_error = format!(
+                "Error 1056: An instance of the {} service is already running.",
+                self.current_service().display_name
+            );
+            self.sync_active_dialog_controls();
             return false;
         }
 
@@ -3099,6 +3966,7 @@ impl ServicesMscRecomp {
                         "Error 1068: The dependency service {} failed to start because it is disabled.",
                         self.services[idx].display_name
                     );
+                    self.sync_active_dialog_controls();
                     return false;
                 }
             }
@@ -3107,15 +3975,30 @@ impl ServicesMscRecomp {
         // Start stopped upstream dependencies in reverse discovery order (deepest first).
         for dep_name in upstream.iter().rev() {
             if let Some(idx) = self.find_service_index(dep_name) {
-                if self.services[idx].status == ServiceStatus::Stopped {
+                let prev = self.services[idx].status;
+                if matches!(prev, ServiceStatus::Stopped | ServiceStatus::StartPending) {
                     self.services[idx].status = ServiceStatus::Running;
+                    let dep_svc = self.services[idx].service_name.clone();
+                    self.record_transition(
+                        &dep_svc,
+                        prev,
+                        ServiceStatus::Running,
+                        ControlOperation::Start,
+                    );
                 }
             }
         }
 
         self.current_service_mut().status = ServiceStatus::Running;
+        self.record_transition(
+            &svc_name,
+            cur_status,
+            ServiceStatus::Running,
+            ControlOperation::Start,
+        );
         self.active_control_op = Some(ControlOperation::Start);
         self.control_progress_pct = 100;
+        self.status_notice.clear();
         self.sync_active_dialog_controls();
         true
     }
@@ -3128,10 +4011,24 @@ impl ServicesMscRecomp {
                 "The {} service cannot be stopped.",
                 svc.display_name
             );
+            self.sync_active_dialog_controls();
             return false;
         }
 
         let active_deps = self.active_downstream_dependents(&svc.service_name);
+        for dep_name in &active_deps {
+            if let Some(idx) = self.find_service_index(dep_name) {
+                if !self.services[idx].can_stop {
+                    self.last_error = format!(
+                        "Error 1051: Cannot stop {} because dependent service {} cannot be stopped.",
+                        svc.display_name, self.services[idx].display_name
+                    );
+                    self.sync_active_dialog_controls();
+                    return false;
+                }
+            }
+        }
+
         if !active_deps.is_empty() {
             self.return_dialog = self.active_dialog;
             self.pending_stop_dependents = active_deps;
@@ -3140,15 +4037,35 @@ impl ServicesMscRecomp {
             return true;
         }
 
+        let prev = svc.status;
         self.current_service_mut().status = ServiceStatus::Stopped;
         if restart_after {
+            self.record_transition(
+                &svc.service_name,
+                prev,
+                ServiceStatus::Stopped,
+                ControlOperation::Restart,
+            );
             self.current_service_mut().status = ServiceStatus::Running;
+            self.record_transition(
+                &svc.service_name,
+                ServiceStatus::Stopped,
+                ServiceStatus::Running,
+                ControlOperation::Restart,
+            );
             self.restart_count = self.restart_count.saturating_add(1);
             self.active_control_op = Some(ControlOperation::Restart);
         } else {
+            self.record_transition(
+                &svc.service_name,
+                prev,
+                ServiceStatus::Stopped,
+                ControlOperation::Stop,
+            );
             self.active_control_op = Some(ControlOperation::Stop);
         }
         self.control_progress_pct = 100;
+        self.status_notice.clear();
         self.sync_active_dialog_controls();
         true
     }
@@ -3157,21 +4074,45 @@ impl ServicesMscRecomp {
         let deps = std::mem::take(&mut self.pending_stop_dependents);
         let restart_after = self.pending_restart_after_stop;
         self.pending_restart_after_stop = false;
+        let op = if restart_after {
+            ControlOperation::Restart
+        } else {
+            ControlOperation::Stop
+        };
 
         // Stop dependents first (reverse topological order).
         for dep_name in deps.iter().rev() {
             if let Some(idx) = self.find_service_index(dep_name) {
+                let prev = self.services[idx].status;
                 self.services[idx].status = ServiceStatus::Stopped;
+                let name = self.services[idx].service_name.clone();
+                self.record_transition(&name, prev, ServiceStatus::Stopped, op);
             }
         }
+        let target_name = self.current_service().service_name.clone();
+        let target_prev = self.current_service().status;
         self.current_service_mut().status = ServiceStatus::Stopped;
+        self.record_transition(&target_name, target_prev, ServiceStatus::Stopped, op);
 
         if restart_after {
             self.current_service_mut().status = ServiceStatus::Running;
+            self.record_transition(
+                &target_name,
+                ServiceStatus::Stopped,
+                ServiceStatus::Running,
+                ControlOperation::Restart,
+            );
             for dep_name in &deps {
                 if let Some(idx) = self.find_service_index(dep_name) {
                     if self.services[idx].startup_type != StartupType::Disabled {
                         self.services[idx].status = ServiceStatus::Running;
+                        let name = self.services[idx].service_name.clone();
+                        self.record_transition(
+                            &name,
+                            ServiceStatus::Stopped,
+                            ServiceStatus::Running,
+                            ControlOperation::Restart,
+                        );
                     }
                 }
             }
@@ -3187,28 +4128,47 @@ impl ServicesMscRecomp {
 
     pub fn request_pause_selected(&mut self) -> bool {
         self.last_error.clear();
-        if !self.current_service().can_pause_now() {
+        let svc = self.current_service().clone();
+        if !svc.can_pause
+            || !matches!(svc.status, ServiceStatus::Running | ServiceStatus::PausePending)
+        {
             self.last_error = format!(
                 "The {} service does not support Pause.",
-                self.current_service().display_name
+                svc.display_name
             );
+            self.sync_active_dialog_controls();
             return false;
         }
         self.current_service_mut().status = ServiceStatus::Paused;
+        self.record_transition(
+            &svc.service_name,
+            svc.status,
+            ServiceStatus::Paused,
+            ControlOperation::Pause,
+        );
         self.active_control_op = Some(ControlOperation::Pause);
         self.control_progress_pct = 100;
+        self.status_notice.clear();
         self.sync_active_dialog_controls();
         true
     }
 
     pub fn request_resume_selected(&mut self) -> bool {
         self.last_error.clear();
-        if !self.current_service().can_resume_now() {
+        let svc = self.current_service().clone();
+        if !matches!(svc.status, ServiceStatus::Paused | ServiceStatus::StartPending) {
             return false;
         }
         self.current_service_mut().status = ServiceStatus::Running;
+        self.record_transition(
+            &svc.service_name,
+            svc.status,
+            ServiceStatus::Running,
+            ControlOperation::Resume,
+        );
         self.active_control_op = Some(ControlOperation::Resume);
         self.control_progress_pct = 100;
+        self.status_notice.clear();
         self.sync_active_dialog_controls();
         true
     }
@@ -3220,6 +4180,7 @@ impl ServicesMscRecomp {
                 "The {} service cannot be restarted.",
                 self.current_service().display_name
             );
+            self.sync_active_dialog_controls();
             return false;
         }
         self.request_stop_selected(true)
@@ -3229,19 +4190,94 @@ impl ServicesMscRecomp {
         self.return_dialog = self.active_dialog;
         self.active_control_op = Some(op);
         self.control_progress_pct = 25;
+        let svc = self.current_service().clone();
+        match op {
+            ControlOperation::Start if svc.can_start() => {
+                self.current_service_mut().status = ServiceStatus::StartPending;
+                self.record_transition(
+                    &svc.service_name,
+                    svc.status,
+                    ServiceStatus::StartPending,
+                    op,
+                );
+            }
+            ControlOperation::Stop if svc.can_stop_now() => {
+                self.current_service_mut().status = ServiceStatus::StopPending;
+                self.record_transition(
+                    &svc.service_name,
+                    svc.status,
+                    ServiceStatus::StopPending,
+                    op,
+                );
+            }
+            ControlOperation::Pause if svc.can_pause_now() => {
+                self.current_service_mut().status = ServiceStatus::PausePending;
+                self.record_transition(
+                    &svc.service_name,
+                    svc.status,
+                    ServiceStatus::PausePending,
+                    op,
+                );
+            }
+            ControlOperation::Resume if svc.can_resume_now() => {
+                self.current_service_mut().status = ServiceStatus::StartPending;
+                self.record_transition(
+                    &svc.service_name,
+                    svc.status,
+                    ServiceStatus::StartPending,
+                    op,
+                );
+            }
+            ControlOperation::Restart if svc.can_restart_now() => {
+                self.current_service_mut().status = ServiceStatus::StopPending;
+                self.record_transition(
+                    &svc.service_name,
+                    svc.status,
+                    ServiceStatus::StopPending,
+                    op,
+                );
+            }
+            _ => {}
+        }
         self.open_dialog(ServicesActiveDialog::ControlProgress);
     }
 
     pub fn finish_control_progress(&mut self) {
         if let Some(op) = self.active_control_op.take() {
             self.control_progress_pct = 100;
+            let svc = self.current_service().clone();
             match op {
                 ControlOperation::Start => {
                     let _ = self.request_start_selected();
                 }
                 ControlOperation::Stop => {
-                    if self.current_service().can_stop_now() {
+                    if svc.can_stop
+                        && matches!(
+                            svc.status,
+                            ServiceStatus::Running | ServiceStatus::Paused | ServiceStatus::StopPending
+                        )
+                    {
+                        let active_deps = self.active_downstream_dependents(&svc.service_name);
+                        for dep_name in active_deps.iter().rev() {
+                            if let Some(idx) = self.find_service_index(dep_name) {
+                                let prev = self.services[idx].status;
+                                self.services[idx].status = ServiceStatus::Stopped;
+                                let name = self.services[idx].service_name.clone();
+                                self.record_transition(
+                                    &name,
+                                    prev,
+                                    ServiceStatus::Stopped,
+                                    ControlOperation::Stop,
+                                );
+                            }
+                        }
                         self.current_service_mut().status = ServiceStatus::Stopped;
+                        self.record_transition(
+                            &svc.service_name,
+                            svc.status,
+                            ServiceStatus::Stopped,
+                            ControlOperation::Stop,
+                        );
                     }
                 }
                 ControlOperation::Pause => {
@@ -3251,8 +4287,23 @@ impl ServicesMscRecomp {
                     let _ = self.request_resume_selected();
                 }
                 ControlOperation::Restart => {
-                    if self.current_service().can_restart_now() {
+                    if svc.can_stop
+                        && svc.startup_type != StartupType::Disabled
+                        && matches!(
+                            svc.status,
+                            ServiceStatus::Running
+                                | ServiceStatus::Paused
+                                | ServiceStatus::StopPending
+                                | ServiceStatus::StartPending
+                        )
+                    {
                         self.current_service_mut().status = ServiceStatus::Running;
+                        self.record_transition(
+                            &svc.service_name,
+                            svc.status,
+                            ServiceStatus::Running,
+                            ControlOperation::Restart,
+                        );
                         self.restart_count = self.restart_count.saturating_add(1);
                     }
                 }
@@ -3339,15 +4390,20 @@ impl ServicesMscRecomp {
                     .iter()
                     .filter(|s| s.status == ServiceStatus::Running)
                     .count();
-                self.dialog_tree.set_dlg_item_text(
-                    IDC_SVC_STATUSBAR,
+                let status_text = if !self.last_error.is_empty() {
+                    self.last_error.clone()
+                } else if !self.status_notice.is_empty() {
+                    self.status_notice.clone()
+                } else {
                     format!(
                         "{} service(s) ({} started) | Selected: {}",
                         self.services.len(),
                         running_count,
                         svc.display_name
-                    ),
-                );
+                    )
+                };
+                self.dialog_tree
+                    .set_dlg_item_text(IDC_SVC_STATUSBAR, status_text);
             }
             ServicesActiveDialog::PropertiesGeneral => {
                 let edits = self.pending_edits.clone();
@@ -3385,6 +4441,7 @@ impl ServicesMscRecomp {
                 self.set_control_enabled(IDC_BUTTON_STOP, svc.can_stop_now());
                 self.set_control_enabled(IDC_BUTTON_PAUSE, svc.can_pause_now());
                 self.set_control_enabled(IDC_BUTTON_RESUME, svc.can_resume_now());
+                self.set_control_enabled(IDC_EDIT_STARTUP_PARAMETERS, svc.can_start());
                 self.set_control_enabled(IDAPPLY, dirty);
             }
             ServicesActiveDialog::PropertiesLogOn => {
@@ -3467,27 +4524,14 @@ impl ServicesMscRecomp {
             }
             ServicesActiveDialog::PropertiesDependencies => {
                 self.dialog_tree.title = format!("{} Properties - Dependencies", svc.display_name);
-                let upstream = self.upstream_dependencies(&svc.service_name);
-                let downstream = self.downstream_dependents(&svc.service_name);
+                let upstream_all = self.upstream_dependencies(&svc.service_name);
+                let downstream_all = self.downstream_dependents(&svc.service_name);
+                let up_nodes = self.build_upstream_tree(&svc.service_name);
+                let down_nodes = self.build_downstream_tree(&svc.service_name);
 
-                let up_text = if upstream.is_empty() {
-                    "<No Dependencies>".to_string()
-                } else {
-                    upstream
-                        .iter()
-                        .map(|name| self.display_name_for(name))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
-                let down_text = if downstream.is_empty() {
-                    "<No Dependencies>".to_string()
-                } else {
-                    downstream
-                        .iter()
-                        .map(|name| self.display_name_for(name))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
+                let up_text = format_dependency_tree_text(&up_nodes);
+                let down_text = format_dependency_tree_text(&down_nodes);
+
                 self.dialog_tree
                     .set_dlg_item_text(IDC_TREE_DEPENDS_ON, up_text);
                 self.dialog_tree
@@ -3496,8 +4540,8 @@ impl ServicesMscRecomp {
                     IDC_STATIC_DEPENDENCY_SUMMARY,
                     format!(
                         "{} upstream dependency(ies), {} dependent service(s)",
-                        upstream.len(),
-                        downstream.len()
+                        upstream_all.len(),
+                        downstream_all.len()
                     ),
                 );
             }
@@ -3559,129 +4603,255 @@ impl ServicesMscRecomp {
 
         match self.active_dialog {
             ServicesActiveDialog::MainConsole => {
+                if self.view_mode == ServicesViewMode::Extended {
+                    if let (Some(title), Some(links), Some(body)) = (
+                        self.dialog_tree
+                            .children
+                            .iter()
+                            .find(|c| c.control_id == IDC_SVC_DESC_TITLE),
+                        self.dialog_tree
+                            .children
+                            .iter()
+                            .find(|c| c.control_id == IDC_SVC_DESC_LINKS),
+                        self.dialog_tree
+                            .children
+                            .iter()
+                            .find(|c| c.control_id == IDC_SVC_DESC_BODY),
+                    ) {
+                        let pane = PxRect {
+                            x: title.rect.x - 2,
+                            y: title.rect.y - 2,
+                            w: title.rect.w + 4,
+                            h: (body.rect.y + body.rect.h - title.rect.y + 4).max(0),
+                        };
+                        fill_rect(&mut buf, w, h, pane, [0xF7, 0xF9, 0xFD, 0xFF]);
+                        stroke_rect(&mut buf, w, h, pane, [0xA0, 0xB4, 0xCC, 0xFF]);
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            title.rect.x + 2,
+                            title.rect.y + 2,
+                            &title.text,
+                            [0x15, 0x3D, 0x7A, 0xFF],
+                            TextStyle::regular(11.0),
+                            title.rect.x + title.rect.w - 2,
+                        );
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            links.rect.x + 2,
+                            links.rect.y + 2,
+                            &links.text,
+                            [0x00, 0x4E, 0x98, 0xFF],
+                            TextStyle::regular(10.0),
+                            links.rect.x + links.rect.w - 2,
+                        );
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            body.rect.x + 2,
+                            body.rect.y + 2,
+                            &body.text,
+                            [0x22, 0x22, 0x22, 0xFF],
+                            TextStyle::regular(10.0),
+                            body.rect.x + body.rect.w - 2,
+                        );
+                    }
+                }
+
                 if let Some(list) = self
                     .dialog_tree
                     .children
                     .iter()
                     .find(|c| c.control_id == IDC_SVC_LISTVIEW)
                 {
-                    let r = list.rect;
-                    // Column header bar
-                    let header_rect = PxRect {
-                        x: r.x + 2,
-                        y: r.y + 2,
-                        w: (r.w - 4).max(0),
-                        h: 18,
+                    self.render_listview_main(&mut buf, w, h, list.rect);
+                }
+            }
+            ServicesActiveDialog::PropertiesGeneral => {
+                if let Some(st) = self
+                    .dialog_tree
+                    .children
+                    .iter()
+                    .find(|c| c.control_id == IDC_STATIC_CURRENT_STATUS)
+                {
+                    let dot_color = service_status_color(
+                        self.current_service().status,
+                        self.current_service().startup_type,
+                    );
+                    fill_rect(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: st.rect.x - 10,
+                            y: st.rect.y + 3,
+                            w: 7,
+                            h: 7,
+                        },
+                        dot_color,
+                    );
+                }
+
+                if let Some(combo) = self
+                    .dialog_tree
+                    .children
+                    .iter()
+                    .find(|c| c.control_id == IDC_COMBO_STARTUP_TYPE)
+                {
+                    let r = PxRect {
+                        x: combo.rect.x,
+                        y: combo.rect.y,
+                        w: combo.rect.w,
+                        h: 20,
                     };
-                    fill_rect(&mut buf, w, h, header_rect, [0xE4, 0xE2, 0xD8, 0xFF]);
-                    let col_name = r.x + 6;
-                    let col_status = r.x + (r.w * 48 / 100).max(110);
-                    let col_startup = r.x + (r.w * 64 / 100).max(160);
-                    let col_logon = r.x + (r.w * 80 / 100).max(210);
-
+                    fill_rect(&mut buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
+                    stroke_rect(&mut buf, w, h, r, [0x7F, 0x9D, 0xB9, 0xFF]);
+                    let btn = PxRect {
+                        x: r.x + r.w - 17,
+                        y: r.y + 1,
+                        w: 16,
+                        h: r.h - 2,
+                    };
+                    fill_rect(&mut buf, w, h, btn, [0xD4, 0xE2, 0xF4, 0xFF]);
+                    stroke_rect(&mut buf, w, h, btn, [0x7F, 0x9D, 0xB9, 0xFF]);
                     draw_text_rgba32(
                         &mut buf,
                         w,
-                        col_name,
-                        r.y + 5,
-                        "Name",
+                        r.x + 5,
+                        r.y + 4,
+                        &combo.text,
                         [0x00, 0x00, 0x00, 0xFF],
                         TextStyle::regular(11.0),
-                        col_status - 4,
+                        btn.x - 2,
                     );
                     draw_text_rgba32(
                         &mut buf,
                         w,
-                        col_status,
-                        r.y + 5,
-                        "Status",
-                        [0x00, 0x00, 0x00, 0xFF],
-                        TextStyle::regular(11.0),
-                        col_startup - 4,
-                    );
-                    draw_text_rgba32(
-                        &mut buf,
-                        w,
-                        col_startup,
-                        r.y + 5,
-                        "Startup Type",
-                        [0x00, 0x00, 0x00, 0xFF],
-                        TextStyle::regular(11.0),
-                        col_logon - 4,
-                    );
-                    draw_text_rgba32(
-                        &mut buf,
-                        w,
-                        col_logon,
-                        r.y + 5,
-                        "Log On As",
-                        [0x00, 0x00, 0x00, 0xFF],
-                        TextStyle::regular(11.0),
-                        r.x + r.w - 4,
+                        btn.x + 4,
+                        btn.y + 3,
+                        "v",
+                        [0x20, 0x38, 0x64, 0xFF],
+                        TextStyle::regular(10.0),
+                        btn.x + btn.w,
                     );
 
-                    // Service rows
-                    let row_h = 16;
-                    let max_rows = ((r.h - 22) / row_h).max(0) as usize;
-                    for (idx, svc) in self.services.iter().take(max_rows).enumerate() {
-                        let ry = r.y + 22 + (idx as i32) * row_h;
-                        let selected = idx == self.selected_index;
-                        let fg = if selected {
-                            fill_rect(
+                    if self.startup_dropdown_open {
+                        let selected = self
+                            .pending_edits
+                            .as_ref()
+                            .map(|e| e.startup_type)
+                            .unwrap_or_else(|| self.current_service().startup_type);
+                        let drop_rect = PxRect {
+                            x: r.x,
+                            y: r.y + 20,
+                            w: r.w,
+                            h: 52,
+                        };
+                        fill_rect(&mut buf, w, h, drop_rect, [0xFF, 0xFF, 0xFF, 0xFF]);
+                        stroke_rect(&mut buf, w, h, drop_rect, [0x50, 0x6A, 0x8A, 0xFF]);
+                        for (idx, st_opt) in [
+                            StartupType::Automatic,
+                            StartupType::Manual,
+                            StartupType::Disabled,
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            let iy = drop_rect.y + 2 + (idx as i32) * 16;
+                            let is_sel = *st_opt == selected;
+                            let fg = if is_sel {
+                                fill_rect(
+                                    &mut buf,
+                                    w,
+                                    h,
+                                    PxRect {
+                                        x: drop_rect.x + 1,
+                                        y: iy,
+                                        w: (drop_rect.w - 2).max(0),
+                                        h: 16,
+                                    },
+                                    [0x31, 0x6A, 0xC5, 0xFF],
+                                );
+                                [0xFF, 0xFF, 0xFF, 0xFF]
+                            } else {
+                                [0x00, 0x00, 0x00, 0xFF]
+                            };
+                            draw_text_rgba32(
                                 &mut buf,
                                 w,
-                                h,
-                                PxRect {
-                                    x: r.x + 2,
-                                    y: ry,
-                                    w: (r.w - 4).max(0),
-                                    h: row_h,
-                                },
-                                [0x31, 0x6A, 0xC5, 0xFF],
+                                drop_rect.x + 6,
+                                iy + 2,
+                                st_opt.as_str(),
+                                fg,
+                                TextStyle::regular(11.0),
+                                drop_rect.x + drop_rect.w - 4,
                             );
-                            [0xFF, 0xFF, 0xFF, 0xFF]
-                        } else {
-                            [0x00, 0x00, 0x00, 0xFF]
-                        };
+                        }
+                    }
+                }
+            }
+            ServicesActiveDialog::PropertiesDependencies => {
+                let svc_name = self.current_service().service_name.clone();
+                if let Some(tree_up) = self
+                    .dialog_tree
+                    .children
+                    .iter()
+                    .find(|c| c.control_id == IDC_TREE_DEPENDS_ON)
+                {
+                    let nodes = self.build_upstream_tree(&svc_name);
+                    render_dependency_tree(
+                        &mut buf,
+                        w,
+                        h,
+                        tree_up.rect,
+                        &nodes,
+                        self.selected_dep_upstream,
+                    );
+                }
+                if let Some(tree_down) = self
+                    .dialog_tree
+                    .children
+                    .iter()
+                    .find(|c| c.control_id == IDC_TREE_DEPENDED_BY)
+                {
+                    let nodes = self.build_downstream_tree(&svc_name);
+                    render_dependency_tree(
+                        &mut buf,
+                        w,
+                        h,
+                        tree_down.rect,
+                        &nodes,
+                        self.selected_dep_downstream,
+                    );
+                }
+            }
+            ServicesActiveDialog::StopDependencies => {
+                if let Some(list) = self
+                    .dialog_tree
+                    .children
+                    .iter()
+                    .find(|c| c.control_id == IDC_STOP_DEP_LIST)
+                {
+                    let r = list.rect;
+                    fill_rect(&mut buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
+                    stroke_rect(&mut buf, w, h, r, [0x7F, 0x9D, 0xB9, 0xFF]);
+                    let row_h = 15;
+                    for (idx, dep_name) in self.pending_stop_dependents.iter().enumerate() {
+                        let ry = r.y + 4 + (idx as i32) * row_h;
+                        if ry + row_h > r.y + r.h - 2 {
+                            break;
+                        }
+                        let label = self.display_name_for(dep_name);
                         draw_text_rgba32(
                             &mut buf,
                             w,
-                            col_name,
-                            ry + 2,
-                            &svc.display_name,
-                            fg,
+                            r.x + 6,
+                            ry,
+                            &label,
+                            [0x00, 0x00, 0x00, 0xFF],
                             TextStyle::regular(11.0),
-                            col_status - 4,
-                        );
-                        draw_text_rgba32(
-                            &mut buf,
-                            w,
-                            col_status,
-                            ry + 2,
-                            svc.status.as_column_str(),
-                            fg,
-                            TextStyle::regular(11.0),
-                            col_startup - 4,
-                        );
-                        draw_text_rgba32(
-                            &mut buf,
-                            w,
-                            col_startup,
-                            ry + 2,
-                            svc.startup_type.as_str(),
-                            fg,
-                            TextStyle::regular(11.0),
-                            col_logon - 4,
-                        );
-                        draw_text_rgba32(
-                            &mut buf,
-                            w,
-                            col_logon,
-                            ry + 2,
-                            svc.log_on.display_account(),
-                            fg,
-                            TextStyle::regular(11.0),
-                            r.x + r.w - 4,
+                            r.x + r.w - 6,
                         );
                     }
                 }
@@ -3693,20 +4863,28 @@ impl ServicesMscRecomp {
                     .iter()
                     .find(|c| c.control_id == IDC_SVC_CTRL_PROGRESS)
                 {
-                    let fill_w =
-                        ((bar.rect.w - 4).max(0) * (self.control_progress_pct as i32)) / 100;
-                    fill_rect(
-                        &mut buf,
-                        w,
-                        h,
-                        PxRect {
-                            x: bar.rect.x + 2,
-                            y: bar.rect.y + 2,
-                            w: fill_w,
-                            h: (bar.rect.h - 4).max(0),
-                        },
-                        [0x28, 0xB4, 0x46, 0xFF],
-                    );
+                    fill_rect(&mut buf, w, h, bar.rect, [0xFF, 0xFF, 0xFF, 0xFF]);
+                    stroke_rect(&mut buf, w, h, bar.rect, [0x68, 0x7A, 0x90, 0xFF]);
+                    let inner_w = (bar.rect.w - 4).max(0);
+                    let fill_w = (inner_w * (self.control_progress_pct as i32)) / 100;
+                    let mut seg_x = bar.rect.x + 2;
+                    let seg_end = bar.rect.x + 2 + fill_w;
+                    while seg_x < seg_end {
+                        let sw = (seg_end - seg_x).min(8);
+                        fill_rect(
+                            &mut buf,
+                            w,
+                            h,
+                            PxRect {
+                                x: seg_x,
+                                y: bar.rect.y + 2,
+                                w: sw,
+                                h: (bar.rect.h - 4).max(0),
+                            },
+                            [0x28, 0xB4, 0x46, 0xFF],
+                        );
+                        seg_x += 10;
+                    }
                 }
             }
             _ => {}
@@ -3714,6 +4892,528 @@ impl ServicesMscRecomp {
 
         buf
     }
+
+    fn render_listview_main(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect) {
+        fill_rect(buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
+        stroke_rect(buf, w, h, r, [0x7F, 0x9D, 0xB9, 0xFF]);
+
+        match self.list_style {
+            ServicesListStyle::Detail => {
+                let header_rect = PxRect {
+                    x: r.x + 2,
+                    y: r.y + 2,
+                    w: (r.w - 4).max(0),
+                    h: 18,
+                };
+                fill_rect(buf, w, h, header_rect, [0xE4, 0xE2, 0xD8, 0xFF]);
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: r.x + 2,
+                        y: r.y + 20,
+                        w: (r.w - 4).max(0),
+                        h: 1,
+                    },
+                    [0xB5, 0xB2, 0xA6, 0xFF],
+                );
+                let col_name = r.x + 16;
+                let col_status = r.x + (r.w * 48 / 100).max(110);
+                let col_startup = r.x + (r.w * 64 / 100).max(160);
+                let col_logon = r.x + (r.w * 80 / 100).max(210);
+
+                for divider_x in [col_status - 4, col_startup - 4, col_logon - 4] {
+                    fill_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: divider_x,
+                            y: r.y + 3,
+                            w: 1,
+                            h: 16,
+                        },
+                        [0xB5, 0xB2, 0xA6, 0xFF],
+                    );
+                }
+
+                let sort_suffix = if self.sort_ascending { " ^" } else { " v" };
+                let name_hdr = if self.sort_column == ServiceSortColumn::Name {
+                    format!("Name{sort_suffix}")
+                } else {
+                    "Name".to_string()
+                };
+                let status_hdr = if self.sort_column == ServiceSortColumn::Status {
+                    format!("Status{sort_suffix}")
+                } else {
+                    "Status".to_string()
+                };
+                let startup_hdr = if self.sort_column == ServiceSortColumn::StartupType {
+                    format!("Startup Type{sort_suffix}")
+                } else {
+                    "Startup Type".to_string()
+                };
+                let logon_hdr = if self.sort_column == ServiceSortColumn::LogOnAs {
+                    format!("Log On As{sort_suffix}")
+                } else {
+                    "Log On As".to_string()
+                };
+
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    r.x + 6,
+                    r.y + 5,
+                    &name_hdr,
+                    [0x00, 0x00, 0x00, 0xFF],
+                    TextStyle::regular(11.0),
+                    col_status - 6,
+                );
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    col_status,
+                    r.y + 5,
+                    &status_hdr,
+                    [0x00, 0x00, 0x00, 0xFF],
+                    TextStyle::regular(11.0),
+                    col_startup - 6,
+                );
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    col_startup,
+                    r.y + 5,
+                    &startup_hdr,
+                    [0x00, 0x00, 0x00, 0xFF],
+                    TextStyle::regular(11.0),
+                    col_logon - 6,
+                );
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    col_logon,
+                    r.y + 5,
+                    &logon_hdr,
+                    [0x00, 0x00, 0x00, 0xFF],
+                    TextStyle::regular(11.0),
+                    r.x + r.w - 4,
+                );
+
+                let row_h = 16;
+                let max_rows = ((r.h - 22) / row_h).max(0) as usize;
+                for (idx, svc) in self.services.iter().take(max_rows).enumerate() {
+                    let ry = r.y + 22 + (idx as i32) * row_h;
+                    let selected = idx == self.selected_index;
+                    let fg = if selected {
+                        fill_rect(
+                            buf,
+                            w,
+                            h,
+                            PxRect {
+                                x: r.x + 2,
+                                y: ry,
+                                w: (r.w - 4).max(0),
+                                h: row_h,
+                            },
+                            [0x31, 0x6A, 0xC5, 0xFF],
+                        );
+                        [0xFF, 0xFF, 0xFF, 0xFF]
+                    } else {
+                        [0x00, 0x00, 0x00, 0xFF]
+                    };
+                    fill_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: r.x + 6,
+                            y: ry + 5,
+                            w: 6,
+                            h: 6,
+                        },
+                        service_status_color(svc.status, svc.startup_type),
+                    );
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        col_name,
+                        ry + 2,
+                        &svc.display_name,
+                        fg,
+                        TextStyle::regular(11.0),
+                        col_status - 4,
+                    );
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        col_status,
+                        ry + 2,
+                        svc.status.as_column_str(),
+                        fg,
+                        TextStyle::regular(11.0),
+                        col_startup - 4,
+                    );
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        col_startup,
+                        ry + 2,
+                        svc.startup_type.as_str(),
+                        fg,
+                        TextStyle::regular(11.0),
+                        col_logon - 4,
+                    );
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        col_logon,
+                        ry + 2,
+                        svc.log_on.display_account(),
+                        fg,
+                        TextStyle::regular(11.0),
+                        r.x + r.w - 4,
+                    );
+                }
+            }
+            ServicesListStyle::List | ServicesListStyle::SmallIcons => {
+                let row_h = 16;
+                let max_rows = ((r.h - 6) / row_h).max(0) as usize;
+                for (idx, svc) in self.services.iter().take(max_rows).enumerate() {
+                    let ry = r.y + 4 + (idx as i32) * row_h;
+                    let selected = idx == self.selected_index;
+                    let fg = if selected {
+                        fill_rect(
+                            buf,
+                            w,
+                            h,
+                            PxRect {
+                                x: r.x + 2,
+                                y: ry,
+                                w: (r.w - 4).max(0),
+                                h: row_h,
+                            },
+                            [0x31, 0x6A, 0xC5, 0xFF],
+                        );
+                        [0xFF, 0xFF, 0xFF, 0xFF]
+                    } else {
+                        [0x00, 0x00, 0x00, 0xFF]
+                    };
+                    fill_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: r.x + 6,
+                            y: ry + 4,
+                            w: 8,
+                            h: 8,
+                        },
+                        service_status_color(svc.status, svc.startup_type),
+                    );
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        r.x + 18,
+                        ry + 2,
+                        &svc.display_name,
+                        fg,
+                        TextStyle::regular(11.0),
+                        r.x + r.w - 4,
+                    );
+                }
+            }
+            ServicesListStyle::LargeIcons => {
+                let cell_w = 110;
+                let cell_h = 44;
+                let cols = ((r.w - 8) / cell_w).max(1) as usize;
+                let max_rows = ((r.h - 8) / cell_h).max(1) as usize;
+                for (idx, svc) in self.services.iter().take(cols * max_rows).enumerate() {
+                    let col = (idx % cols) as i32;
+                    let row = (idx / cols) as i32;
+                    let cx = r.x + 4 + col * cell_w;
+                    let cy = r.y + 4 + row * cell_h;
+                    let selected = idx == self.selected_index;
+                    let fg = if selected {
+                        fill_rect(
+                            buf,
+                            w,
+                            h,
+                            PxRect {
+                                x: cx,
+                                y: cy,
+                                w: cell_w - 4,
+                                h: cell_h - 4,
+                            },
+                            [0x31, 0x6A, 0xC5, 0xFF],
+                        );
+                        [0xFF, 0xFF, 0xFF, 0xFF]
+                    } else {
+                        [0x00, 0x00, 0x00, 0xFF]
+                    };
+                    fill_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: cx + cell_w / 2 - 10,
+                            y: cy + 4,
+                            w: 18,
+                            h: 18,
+                        },
+                        service_status_color(svc.status, svc.startup_type),
+                    );
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        cx + 4,
+                        cy + 25,
+                        &svc.display_name,
+                        fg,
+                        TextStyle::regular(10.0),
+                        cx + cell_w - 6,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn point_in_rect(x: i32, y: i32, r: PxRect) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+fn recovery_to_combo_index(act: RecoveryAction) -> usize {
+    match act {
+        RecoveryAction::TakeNoAction => 0,
+        RecoveryAction::RestartService => 1,
+        RecoveryAction::RunProgram => 2,
+        RecoveryAction::RestartComputer => 3,
+    }
+}
+
+fn format_dependency_tree_text(nodes: &[DependencyTreeNode]) -> String {
+    if nodes.is_empty() {
+        return "<No Dependencies>".to_string();
+    }
+    nodes
+        .iter()
+        .map(|node| {
+            let indent = "  ".repeat(node.depth);
+            let glyph = if node.has_children {
+                if node.expanded { "[-] " } else { "[+] " }
+            } else {
+                "    "
+            };
+            format!(
+                "{}{}{} ({})",
+                indent,
+                glyph,
+                node.display_name,
+                node.status.as_detail_str()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn service_status_color(status: ServiceStatus, startup: StartupType) -> [u8; 4] {
+    match status {
+        ServiceStatus::Running => [0x28, 0x9E, 0x42, 0xFF],
+        ServiceStatus::StartPending | ServiceStatus::StopPending | ServiceStatus::PausePending => {
+            [0x33, 0x7A, 0xB7, 0xFF]
+        }
+        ServiceStatus::Paused => [0xD9, 0x9B, 0x1E, 0xFF],
+        ServiceStatus::Stopped => {
+            if startup == StartupType::Disabled {
+                [0xC0, 0x39, 0x2B, 0xFF]
+            } else {
+                [0x88, 0x88, 0x88, 0xFF]
+            }
+        }
+    }
+}
+
+fn render_dependency_tree(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    nodes: &[DependencyTreeNode],
+    selected: Option<usize>,
+) {
+    fill_rect(buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
+    stroke_rect(buf, w, h, r, [0x7F, 0x9D, 0xB9, 0xFF]);
+    if nodes.is_empty() {
+        draw_text_rgba32(
+            buf,
+            w,
+            r.x + 6,
+            r.y + 6,
+            "<No Dependencies>",
+            [0x66, 0x66, 0x66, 0xFF],
+            TextStyle::regular(11.0),
+            r.x + r.w - 6,
+        );
+        return;
+    }
+
+    let row_h = 14;
+    let max_rows = ((r.h - 6) / row_h).max(0) as usize;
+    for (idx, node) in nodes.iter().take(max_rows).enumerate() {
+        let ry = r.y + 3 + (idx as i32) * row_h;
+        let indent_px = (node.depth as i32) * 16;
+        let gx = r.x + 6 + indent_px;
+        let mid_y = ry + row_h / 2;
+
+        // Tree connector line from parent level
+        if node.depth > 0 {
+            let parent_x = gx - 12;
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: parent_x,
+                    y: ry,
+                    w: 1,
+                    h: if node.is_last_sibling { row_h / 2 + 1 } else { row_h },
+                },
+                [0x99, 0x99, 0x99, 0xFF],
+            );
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: parent_x,
+                    y: mid_y,
+                    w: 10,
+                    h: 1,
+                },
+                [0x99, 0x99, 0x99, 0xFF],
+            );
+        }
+
+        // Expand/collapse [+] / [-] box
+        if node.has_children {
+            let box_rect = PxRect {
+                x: gx,
+                y: mid_y - 4,
+                w: 9,
+                h: 9,
+            };
+            fill_rect(buf, w, h, box_rect, [0xFF, 0xFF, 0xFF, 0xFF]);
+            stroke_rect(buf, w, h, box_rect, [0x66, 0x66, 0x66, 0xFF]);
+            // Minus bar
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: gx + 2,
+                    y: mid_y,
+                    w: 5,
+                    h: 1,
+                },
+                [0x22, 0x22, 0x22, 0xFF],
+            );
+            if !node.expanded {
+                // Vertical bar for plus
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: gx + 4,
+                        y: mid_y - 2,
+                        w: 1,
+                        h: 5,
+                    },
+                    [0x22, 0x22, 0x22, 0xFF],
+                );
+            }
+        }
+
+        let is_sel = selected == Some(idx);
+        let text_x = gx + 20;
+        let fg = if is_sel {
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: text_x - 2,
+                    y: ry,
+                    w: (r.x + r.w - text_x).max(0),
+                    h: row_h,
+                },
+                [0x31, 0x6A, 0xC5, 0xFF],
+            );
+            [0xFF, 0xFF, 0xFF, 0xFF]
+        } else {
+            [0x00, 0x00, 0x00, 0xFF]
+        };
+
+        // Status indicator square
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: gx + 12,
+                y: ry + 4,
+                w: 6,
+                h: 6,
+            },
+            service_status_color(node.status, node.startup_type),
+        );
+
+        let label = format!("{} [{}]", node.display_name, node.status.as_detail_str());
+        draw_text_rgba32(
+            buf,
+            w,
+            text_x,
+            ry + 1,
+            &label,
+            fg,
+            TextStyle::regular(10.0),
+            r.x + r.w - 4,
+        );
+    }
+}
+
+fn stroke_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    fill_rect(buf, w, h, PxRect { x: r.x, y: r.y, w: r.w, h: 1 }, rgba);
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: r.x,
+            y: r.y + r.h - 1,
+            w: r.w,
+            h: 1,
+        },
+        rgba,
+    );
+    fill_rect(buf, w, h, PxRect { x: r.x, y: r.y, w: 1, h: r.h }, rgba);
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: r.x + r.w - 1,
+            y: r.y,
+            w: 1,
+            h: r.h,
+        },
+        rgba,
+    );
 }
 
 fn fill_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
@@ -4046,5 +5746,325 @@ mod tests {
             WndProcResult::Handled
         );
         assert_eq!(msc.refresh_count, 1);
+    }
+
+    #[test]
+    fn live_pending_state_transitions_and_audit_log() {
+        let mut msc = ServicesMscRecomp::new();
+        assert!(msc.select_service_by_name("Schedule"));
+
+        // Restart through ControlProgress steps StopPending -> StartPending -> Running
+        msc.open_control_progress(ControlOperation::Restart);
+        assert_eq!(msc.current_service().status, ServiceStatus::StopPending);
+        assert_eq!(msc.wnd_proc(WM_TIMER, 1, 0), WndProcResult::Handled);
+        assert_eq!(msc.current_service().status, ServiceStatus::StartPending);
+        let mid_frame = msc.render_rgba32(420, 160);
+        assert_eq!(mid_frame.len(), 420 * 160 * 4);
+        assert_eq!(msc.wnd_proc(WM_TIMER, 1, 0), WndProcResult::Handled);
+        assert_eq!(msc.current_service().status, ServiceStatus::StartPending);
+        assert_eq!(msc.wnd_proc(WM_TIMER, 1, 0), WndProcResult::Handled);
+        assert_eq!(msc.active_dialog, ServicesActiveDialog::MainConsole);
+        assert_eq!(msc.current_service().status, ServiceStatus::Running);
+        assert_eq!(msc.restart_count, 1);
+
+        // Pause -> PausePending -> Paused, then Resume -> StartPending -> Running
+        msc.open_control_progress(ControlOperation::Pause);
+        assert_eq!(msc.current_service().status, ServiceStatus::PausePending);
+        for _ in 0..3 {
+            assert_eq!(msc.wnd_proc(WM_TIMER, 1, 0), WndProcResult::Handled);
+        }
+        assert_eq!(msc.current_service().status, ServiceStatus::Paused);
+
+        msc.open_control_progress(ControlOperation::Resume);
+        assert_eq!(msc.current_service().status, ServiceStatus::StartPending);
+        for _ in 0..3 {
+            assert_eq!(msc.wnd_proc(WM_TIMER, 1, 0), WndProcResult::Handled);
+        }
+        assert_eq!(msc.current_service().status, ServiceStatus::Running);
+
+        // Starting an already-running service fails with Error 1056
+        assert!(!msc.request_start_selected());
+        assert!(msc.last_error.contains("1056"));
+
+        // Stop -> StopPending -> Stopped, then Start -> StartPending -> Running
+        msc.open_control_progress(ControlOperation::Stop);
+        assert_eq!(msc.current_service().status, ServiceStatus::StopPending);
+        for _ in 0..3 {
+            assert_eq!(msc.wnd_proc(WM_TIMER, 1, 0), WndProcResult::Handled);
+        }
+        assert_eq!(msc.current_service().status, ServiceStatus::Stopped);
+
+        msc.open_control_progress(ControlOperation::Start);
+        assert_eq!(msc.current_service().status, ServiceStatus::StartPending);
+        for _ in 0..3 {
+            assert_eq!(msc.wnd_proc(WM_TIMER, 1, 0), WndProcResult::Handled);
+        }
+        assert_eq!(msc.current_service().status, ServiceStatus::Running);
+        assert!(msc.transition_log.len() >= 10);
+
+        // Disabled upstream dependency blocks start with Error 1068
+        assert!(msc.select_service_by_name("Dhcp"));
+        assert!(msc.request_stop_selected(false));
+        assert!(msc.set_startup_type_immediate("Tcpip", StartupType::Disabled));
+        assert!(!msc.request_start_selected());
+        assert!(msc.last_error.contains("1068"));
+    }
+
+    #[test]
+    fn startup_type_dropdown_mouse_and_keyboard_dialog_flow() {
+        let mut msc = ServicesMscRecomp::new();
+        assert!(msc.select_service_by_name("Themes"));
+        msc.open_dialog(ServicesActiveDialog::PropertiesGeneral);
+
+        // While Running, Start Parameters edit box is disabled
+        let params_enabled_running = msc
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_EDIT_STARTUP_PARAMETERS)
+            .unwrap()
+            .enabled;
+        assert!(!params_enabled_running);
+
+        let closed_frame = msc.render_rgba32(420, 380);
+
+        // Click Startup Type combobox to open dropdown
+        let combo_rect = msc
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_COMBO_STARTUP_TYPE)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            msc.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((combo_rect.x + 10) as u16, (combo_rect.y + 8) as u16),
+            ),
+            WndProcResult::Handled
+        );
+        assert!(msc.startup_dropdown_open);
+
+        let open_frame = msc.render_rgba32(420, 380);
+        assert_ne!(closed_frame, open_frame);
+
+        // Click the 3rd option (Disabled) inside the dropdown popup
+        assert_eq!(
+            msc.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((combo_rect.x + 12) as u16, (combo_rect.y + 20 + 38) as u16),
+            ),
+            WndProcResult::Handled
+        );
+        assert!(!msc.startup_dropdown_open);
+        assert_eq!(
+            msc.dialog_tree.get_dlg_item_text(IDC_COMBO_STARTUP_TYPE),
+            Some("Disabled")
+        );
+        assert!(
+            msc.dialog_tree
+                .children
+                .iter()
+                .find(|c| c.control_id == IDAPPLY)
+                .unwrap()
+                .enabled
+        );
+
+        // Apply commits Startup Type and clears dirty flag
+        assert_eq!(
+            msc.wnd_proc(WM_COMMAND, IDAPPLY as usize, 0),
+            WndProcResult::Handled
+        );
+        assert_eq!(msc.current_service().startup_type, StartupType::Disabled);
+        assert!(
+            !msc.dialog_tree
+                .children
+                .iter()
+                .find(|c| c.control_id == IDAPPLY)
+                .unwrap()
+                .enabled
+        );
+
+        // Reopen dropdown via BN_CLICKED, navigate with VK_UP to Manual, cancel discards
+        assert_eq!(
+            msc.wnd_proc(
+                WM_COMMAND,
+                make_wparam(IDC_COMBO_STARTUP_TYPE as u16, BN_CLICKED),
+                0,
+            ),
+            WndProcResult::Handled
+        );
+        assert!(msc.startup_dropdown_open);
+        assert_eq!(
+            msc.wnd_proc(WM_KEYDOWN, VK_UP as usize, 0),
+            WndProcResult::Handled
+        );
+        assert_eq!(
+            msc.dialog_tree.get_dlg_item_text(IDC_COMBO_STARTUP_TYPE),
+            Some("Manual")
+        );
+        assert_eq!(
+            msc.wnd_proc(WM_KEYDOWN, VK_ESCAPE as usize, 0),
+            WndProcResult::Handled
+        );
+        assert!(!msc.startup_dropdown_open);
+        assert_eq!(
+            msc.wnd_proc(WM_KEYDOWN, VK_ESCAPE as usize, 0),
+            WndProcResult::Handled
+        );
+        assert_eq!(msc.active_dialog, ServicesActiveDialog::MainConsole);
+        assert_eq!(msc.current_service().startup_type, StartupType::Disabled);
+    }
+
+    #[test]
+    fn hierarchical_dependency_tree_expand_collapse_and_render() {
+        let mut msc = ServicesMscRecomp::new();
+        assert!(msc.select_service_by_name("Browser"));
+        msc.open_dialog(ServicesActiveDialog::PropertiesDependencies);
+
+        // Browser depends on LanmanWorkstation (which depends on RpcSs, Tcpip) and LanmanServer (RpcSs)
+        let up_expanded = msc.build_upstream_tree("Browser");
+        assert_eq!(up_expanded.len(), 5);
+        assert_eq!(up_expanded[0].service_name, "LanmanWorkstation");
+        assert_eq!(up_expanded[0].depth, 0);
+        assert!(up_expanded[0].has_children);
+        assert!(up_expanded[0].expanded);
+        assert_eq!(up_expanded[1].depth, 1);
+
+        let expanded_frame = msc.render_rgba32(420, 380);
+        assert_eq!(expanded_frame.len(), 420 * 380 * 4);
+
+        // Click first node in IDC_TREE_DEPENDS_ON to collapse LanmanWorkstation
+        let tree_rect = msc
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_TREE_DEPENDS_ON)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            msc.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((tree_rect.x + 12) as u16, (tree_rect.y + 8) as u16),
+            ),
+            WndProcResult::Handled
+        );
+        let up_collapsed = msc.build_upstream_tree("Browser");
+        assert_eq!(up_collapsed.len(), 3);
+        assert!(!up_collapsed[0].expanded);
+        let up_text = msc
+            .dialog_tree
+            .get_dlg_item_text(IDC_TREE_DEPENDS_ON)
+            .unwrap();
+        assert!(up_text.contains("[+] Workstation"));
+
+        let collapsed_frame = msc.render_rgba32(420, 380);
+        assert_ne!(expanded_frame, collapsed_frame);
+
+        // Downstream tree for Tcpip has 2 levels (LanmanWorkstation -> Browser, Netlogon, Messenger)
+        let down_tcpip = msc.build_downstream_tree("Tcpip");
+        assert!(down_tcpip.iter().any(|n| n.service_name == "LanmanWorkstation" && n.depth == 0 && n.has_children));
+        assert!(down_tcpip.iter().any(|n| n.service_name == "Browser" && n.depth == 1));
+    }
+
+    #[test]
+    fn interactive_mouse_keyboard_sorting_export_and_view_styles() {
+        let mut msc = ServicesMscRecomp::new();
+        assert_eq!(msc.wnd_proc(WM_SIZE, 0, make_lparam(720, 460)), WndProcResult::Handled);
+
+        // Keyboard navigation in MainConsole
+        assert_eq!(msc.wnd_proc(WM_KEYDOWN, VK_DOWN as usize, 0), WndProcResult::Handled);
+        assert_eq!(msc.selected_index, 1);
+        assert_eq!(msc.wnd_proc(WM_KEYDOWN, VK_END as usize, 0), WndProcResult::Handled);
+        assert_eq!(msc.selected_index, msc.services.len() - 1);
+        assert_eq!(msc.wnd_proc(WM_KEYDOWN, VK_HOME as usize, 0), WndProcResult::Handled);
+        assert_eq!(msc.selected_index, 0);
+
+        // Click Name column header to sort ascending while keeping RpcSs selected
+        let list_rect = msc
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_SVC_LISTVIEW)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            msc.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((list_rect.x + 20) as u16, (list_rect.y + 10) as u16),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(msc.sort_column, ServiceSortColumn::Name);
+        assert!(msc.sort_ascending);
+        assert_eq!(msc.current_service().service_name, "RpcSs");
+        assert_eq!(msc.services[0].display_name, "Automatic Updates");
+
+        // Export list produces TSV with header and all services
+        assert_eq!(
+            msc.wnd_proc(WM_COMMAND, IDM_ACTION_EXPORT_LIST as usize, 0),
+            WndProcResult::Handled
+        );
+        assert_eq!(msc.export_count, 1);
+        assert!(msc.last_export_tsv.starts_with("Name\tDescription\tStatus\tStartup Type\tLog On As\n"));
+        assert!(msc.last_export_tsv.contains("Remote Procedure Call (RPC)"));
+
+        // Help / Options update status bar notice instead of no-op
+        assert_eq!(
+            msc.wnd_proc(WM_COMMAND, IDM_HELP_ABOUT as usize, 0),
+            WndProcResult::Handled
+        );
+        assert!(
+            msc.dialog_tree
+                .get_dlg_item_text(IDC_SVC_STATUSBAR)
+                .unwrap()
+                .contains("Microsoft Management Console")
+        );
+
+        // All 4 list styles render cleanly
+        for cmd in [
+            IDM_VIEW_LARGE_ICONS,
+            IDM_VIEW_SMALL_ICONS,
+            IDM_VIEW_LIST,
+            IDM_VIEW_DETAIL,
+        ] {
+            assert_eq!(msc.wnd_proc(WM_COMMAND, cmd as usize, 0), WndProcResult::Handled);
+            let frame = msc.render_rgba32(720, 460);
+            assert_eq!(frame.len(), 720 * 460 * 4);
+        }
+
+        // Log On account browse + password validation + Recovery browse program
+        msc.open_dialog(ServicesActiveDialog::PropertiesLogOn);
+        assert!(!msc.set_pending_logon_account(r".\Admin", "secret1", "secret2"));
+        assert!(msc.last_error.contains("do not match"));
+        assert_eq!(
+            msc.wnd_proc(WM_COMMAND, IDC_BUTTON_CHOOSE_USER as usize, 0),
+            WndProcResult::Handled
+        );
+        assert_eq!(
+            msc.dialog_tree.get_dlg_item_text(IDC_EDIT_ACCOUNTNAME),
+            Some(r".\Administrator")
+        );
+        assert_eq!(
+            msc.wnd_proc(WM_COMMAND, IDC_BUTTON_CHOOSE_USER as usize, 0),
+            WndProcResult::Handled
+        );
+        assert_eq!(
+            msc.dialog_tree.get_dlg_item_text(IDC_EDIT_ACCOUNTNAME),
+            Some(r"NT AUTHORITY\LocalService")
+        );
+        msc.open_dialog(ServicesActiveDialog::PropertiesRecovery);
+        assert_eq!(
+            msc.wnd_proc(WM_COMMAND, IDC_BUTTON_BROWSE_PROGRAM as usize, 0),
+            WndProcResult::Handled
+        );
+        assert_eq!(
+            msc.dialog_tree.get_dlg_item_text(IDC_EDIT_RUNFILE_FILENAME),
+            Some(r"C:\WINDOWS\system32\cmd.exe")
+        );
     }
 }

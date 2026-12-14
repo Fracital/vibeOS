@@ -35,9 +35,23 @@ pub const DWMSBT_TABBEDWINDOW: u32 = 4; // Mica Alt
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_NOTIFY: u32 = 0x004E;
+pub const WM_CONTEXTMENU: u32 = 0x007B;
+pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_CHAR: u32 = 0x0102;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_TIMER: u32 = 0x0113;
+pub const WM_MOUSEMOVE: u32 = 0x0200;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_RBUTTONDOWN: u32 = 0x0204;
+
+// Virtual key codes used by interactive dispatch
+const VK_RETURN: u32 = 0x0D;
+const VK_ESCAPE: u32 = 0x1B;
+const VK_UP: u32 = 0x26;
+const VK_DOWN: u32 = 0x28;
+const VK_DELETE: u32 = 0x2E;
+const VK_F5: u32 = 0x74;
 
 // Notification codes
 pub const LBN_SELCHANGE: u32 = 1;
@@ -2800,6 +2814,59 @@ pub enum ProcessPriority {
     Low,
 }
 
+impl ProcessPriority {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Realtime => "Realtime",
+            Self::High => "High",
+            Self::AboveNormal => "Above normal",
+            Self::Normal => "Normal",
+            Self::BelowNormal => "Below normal",
+            Self::Low => "Low",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessSortColumn {
+    Name,
+    Cpu,
+    Memory,
+    Disk,
+    Network,
+    Gpu,
+    Pid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextMenuTarget {
+    ProcessRow { pid: u32, row_index: usize },
+    DetailsRow { pid: u32, row_index: usize },
+    StartupRow { row_index: usize },
+    ServiceRow { row_index: usize },
+    PerfGraph,
+    Background,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextMenuItemEntry {
+    pub cmd_id: u16,
+    pub label: String,
+    pub enabled: bool,
+    pub checked: bool,
+    pub is_separator: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Win11ContextMenuState {
+    pub menu_res_id: u32,
+    pub target: ContextMenuTarget,
+    pub x: i32,
+    pub y: i32,
+    pub hovered_index: Option<usize>,
+    pub items: Vec<ContextMenuItemEntry>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PerfResource {
     Cpu,
@@ -2826,6 +2893,41 @@ impl PerfResource {
             3 => Some(Self::Network),
             4 => Some(Self::Gpu),
             _ => None,
+        }
+    }
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Cpu => 0,
+            Self::Memory => 1,
+            Self::Disk => 2,
+            Self::Network => 3,
+            Self::Gpu => 4,
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Cpu => "CPU",
+            Self::Memory => "Memory",
+            Self::Disk => "Disk 0 (C:)",
+            Self::Network => "Wi-Fi",
+            Self::Gpu => "GPU 0",
+        }
+    }
+
+    pub const fn accent_color(self, dark: bool) -> [u8; 4] {
+        match (self, dark) {
+            (Self::Cpu, false) => [0x11, 0x7D, 0xBB, 0xFF],
+            (Self::Cpu, true) => [0x60, 0xCD, 0xFF, 0xFF],
+            (Self::Memory, false) => [0x8B, 0x12, 0xAE, 0xFF],
+            (Self::Memory, true) => [0xC5, 0x8A, 0xF9, 0xFF],
+            (Self::Disk, false) => [0x4D, 0xA6, 0x0C, 0xFF],
+            (Self::Disk, true) => [0x6C, 0xCB, 0x5F, 0xFF],
+            (Self::Network, false) => [0xA7, 0x4F, 0x01, 0xFF],
+            (Self::Network, true) => [0xFF, 0xB9, 0x00, 0xFF],
+            (Self::Gpu, false) => [0x00, 0x78, 0xD4, 0xFF],
+            (Self::Gpu, true) => [0x4C, 0xC2, 0xFF, 0xFF],
         }
     }
 
@@ -2977,6 +3079,18 @@ pub struct Win11TaskMgrRecomp {
     pub refresh_count: u32,
     pub cpu_history: Vec<u8>,
     pub mem_history: Vec<u8>,
+    pub disk_history: Vec<u8>,
+    pub net_history: Vec<u8>,
+    pub gpu_history: Vec<u8>,
+    pub sort_column: ProcessSortColumn,
+    pub sort_ascending: bool,
+    pub context_menu: Option<Win11ContextMenuState>,
+    pub hovered_row: Option<usize>,
+    pub run_task_input: String,
+    pub run_task_admin: bool,
+    pub affinity_draft_mask: u32,
+    pub next_spawn_pid: u32,
+    pub last_copied_perf: Option<String>,
     pub processes: Vec<Win11ProcessEntry>,
     pub startup_apps: Vec<StartupAppEntry>,
     pub services: Vec<ServiceEntry>,
@@ -3239,6 +3353,18 @@ impl Win11TaskMgrRecomp {
             refresh_count: 0,
             cpu_history: vec![10, 12, 16, 15, 13, 14, 18, 15, 14, 14],
             mem_history: vec![41, 41, 42, 42, 42, 43, 42, 42, 42, 42],
+            disk_history: vec![1, 2, 4, 3, 2, 1, 5, 3, 2, 2],
+            net_history: vec![0, 1, 0, 2, 1, 0, 1, 0, 0, 0],
+            gpu_history: vec![8, 10, 14, 12, 11, 13, 15, 12, 11, 12],
+            sort_column: ProcessSortColumn::Name,
+            sort_ascending: true,
+            context_menu: None,
+            hovered_row: None,
+            run_task_input: String::new(),
+            run_task_admin: false,
+            affinity_draft_mask: 0xFF,
+            next_spawn_pid: 7000,
+            last_copied_perf: None,
             processes,
             startup_apps,
             services,
@@ -3274,12 +3400,208 @@ impl Win11TaskMgrRecomp {
             .collect()
     }
 
+    pub fn selected_process(&self) -> Option<&Win11ProcessEntry> {
+        self.selected_process_index
+            .and_then(|idx| self.processes.get(idx))
+    }
+
+    pub fn select_process_by_pid(&mut self, pid: u32) -> bool {
+        if let Some(pos) = self.processes.iter().position(|p| p.pid == pid) {
+            self.selected_process_index = Some(pos);
+            self.sync_active_page_state();
+            return true;
+        }
+        false
+    }
+
+    pub fn select_filtered_process(&mut self, filtered_idx: usize) -> bool {
+        let pid = self.filtered_processes().get(filtered_idx).map(|p| p.pid);
+        if let Some(pid) = pid {
+            return self.select_process_by_pid(pid);
+        }
+        false
+    }
+
+    /// Returns the 60-sample utilization history buffer for the given Performance resource.
+    pub fn history_for_resource(&self, resource: PerfResource) -> &[u8] {
+        match resource {
+            PerfResource::Cpu => &self.cpu_history,
+            PerfResource::Memory => &self.mem_history,
+            PerfResource::Disk => &self.disk_history,
+            PerfResource::Network => &self.net_history,
+            PerfResource::Gpu => &self.gpu_history,
+        }
+    }
+
+    /// Replaces the live process table from an external host or kernel snapshot,
+    /// preserving selection by PID, re-applying the active sort order, and updating
+    /// aggregate CPU, Memory, Disk, Network, and GPU telemetry and sparklines.
+    pub fn sync_live_processes(&mut self, live: Vec<Win11ProcessEntry>) {
+        let selected_pid = self.selected_process().map(|p| p.pid);
+        self.processes = live;
+        self.apply_process_sort_preserving_pid(selected_pid);
+        self.recompute_perf_from_processes(true);
+        self.refresh_count = self.refresh_count.saturating_add(1);
+        self.sync_active_page_state();
+    }
+
+    /// Inserts or updates a single live process entry by PID and refreshes telemetry.
+    pub fn upsert_process(&mut self, entry: Win11ProcessEntry) {
+        let selected_pid = self.selected_process().map(|p| p.pid);
+        if let Some(existing) = self.processes.iter_mut().find(|p| p.pid == entry.pid) {
+            *existing = entry;
+        } else {
+            self.processes.push(entry);
+        }
+        self.apply_process_sort_preserving_pid(selected_pid);
+        self.recompute_perf_from_processes(false);
+        self.sync_active_page_state();
+    }
+
+    /// Removes a process by PID without emitting an EndTask user action event.
+    pub fn remove_process_by_pid(&mut self, pid: u32) -> bool {
+        let Some(pos) = self.processes.iter().position(|p| p.pid == pid) else {
+            return false;
+        };
+        let prev_selected_pid = self.selected_process().map(|p| p.pid);
+        self.processes.remove(pos);
+        self.restore_selection_after_removal(prev_selected_pid, pos);
+        self.recompute_perf_from_processes(false);
+        self.sync_active_page_state();
+        true
+    }
+
+    /// Sorts the process table by the given column (toggling direction if already active)
+    /// while keeping the currently selected PID focused.
+    pub fn sort_processes_by(&mut self, column: ProcessSortColumn) {
+        if self.sort_column == column {
+            self.sort_ascending = !self.sort_ascending;
+        } else {
+            self.sort_column = column;
+            self.sort_ascending = matches!(column, ProcessSortColumn::Name | ProcessSortColumn::Pid);
+        }
+        let selected_pid = self.selected_process().map(|p| p.pid);
+        self.apply_process_sort_preserving_pid(selected_pid);
+        self.sync_active_page_state();
+    }
+
+    fn apply_process_sort_preserving_pid(&mut self, selected_pid: Option<u32>) {
+        let col = self.sort_column;
+        let asc = self.sort_ascending;
+        self.processes.sort_by(|a, b| {
+            let ord = match col {
+                ProcessSortColumn::Name => a
+                    .name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase()),
+                ProcessSortColumn::Cpu => a.cpu_tenths.cmp(&b.cpu_tenths),
+                ProcessSortColumn::Memory => a.memory_mb.cmp(&b.memory_mb),
+                ProcessSortColumn::Disk => a.disk_mb_s_tenths.cmp(&b.disk_mb_s_tenths),
+                ProcessSortColumn::Network => a.net_mbps_tenths.cmp(&b.net_mbps_tenths),
+                ProcessSortColumn::Gpu => a.gpu_percent.cmp(&b.gpu_percent),
+                ProcessSortColumn::Pid => a.pid.cmp(&b.pid),
+            };
+            let ordered = if asc { ord } else { ord.reverse() };
+            ordered.then_with(|| a.pid.cmp(&b.pid))
+        });
+
+        self.selected_process_index = if self.processes.is_empty() {
+            None
+        } else if let Some(pid) = selected_pid {
+            self.processes
+                .iter()
+                .position(|p| p.pid == pid)
+                .or(Some(0))
+        } else {
+            self.selected_process_index
+                .map(|i| i.min(self.processes.len() - 1))
+        };
+    }
+
+    fn restore_selection_after_removal(&mut self, prev_selected_pid: Option<u32>, removed_idx: usize) {
+        if self.processes.is_empty() {
+            self.selected_process_index = None;
+            return;
+        }
+        if let Some(pid) = prev_selected_pid {
+            if let Some(pos) = self.processes.iter().position(|p| p.pid == pid) {
+                self.selected_process_index = Some(pos);
+                return;
+            }
+        }
+        self.selected_process_index = Some(removed_idx.min(self.processes.len() - 1));
+    }
+
+    fn push_history_sample(buf: &mut Vec<u8>, sample: u8) {
+        buf.push(sample.min(100));
+        if buf.len() > 60 {
+            buf.remove(0);
+        }
+    }
+
+    fn recompute_perf_from_processes(&mut self, push_history: bool) {
+        self.perf.processes = self.processes.len() as u32;
+        let total_cpu_tenths: u32 = self.processes.iter().map(|p| p.cpu_tenths as u32).sum();
+        let total_mem_mb: u32 = self.processes.iter().map(|p| p.memory_mb).sum();
+        let total_disk_tenths: u32 = self.processes.iter().map(|p| p.disk_mb_s_tenths as u32).sum();
+        let total_net_tenths: u32 = self.processes.iter().map(|p| p.net_mbps_tenths as u32).sum();
+        let total_gpu: u32 = self.processes.iter().map(|p| p.gpu_percent as u32).sum();
+
+        self.perf.cpu_percent = if self.processes.is_empty() {
+            0
+        } else {
+            ((total_cpu_tenths + 5) / 10).clamp(1, 100) as u8
+        };
+        const BASE_OS_MEM_MB: u32 = 5740;
+        self.perf.mem_in_use_mb = BASE_OS_MEM_MB
+            .saturating_add(total_mem_mb)
+            .min(self.perf.mem_total_mb);
+        self.perf.disk_percent = ((total_disk_tenths + 1) / 2).min(100) as u8;
+        self.perf.net_percent = ((total_net_tenths + 1) / 2).min(100) as u8;
+        self.perf.gpu_percent = total_gpu.min(100) as u8;
+
+        for user in &mut self.users {
+            let user_mem: u32 = self
+                .processes
+                .iter()
+                .filter(|p| p.user.eq_ignore_ascii_case(&user.user_name))
+                .map(|p| p.memory_mb)
+                .sum();
+            let user_cpu_tenths: u32 = self
+                .processes
+                .iter()
+                .filter(|p| p.user.eq_ignore_ascii_case(&user.user_name))
+                .map(|p| p.cpu_tenths as u32)
+                .sum();
+            user.memory_mb = user_mem;
+            user.cpu_percent = ((user_cpu_tenths + 5) / 10).min(100) as u8;
+        }
+
+        if push_history {
+            let mem_pct =
+                ((self.perf.mem_in_use_mb * 100) / self.perf.mem_total_mb.max(1)).min(100) as u8;
+            Self::push_history_sample(&mut self.cpu_history, self.perf.cpu_percent);
+            Self::push_history_sample(&mut self.mem_history, mem_pct);
+            Self::push_history_sample(&mut self.disk_history, self.perf.disk_percent);
+            Self::push_history_sample(&mut self.net_history, self.perf.net_percent);
+            Self::push_history_sample(&mut self.gpu_history, self.perf.gpu_percent);
+        }
+    }
+
     pub fn navigate_to(&mut self, page: Win11NavPage) -> bool {
+        self.context_menu = None;
+        self.hovered_row = None;
         self.nav_page = page;
         self.active_context_menu_id = page.context_menu_id();
         let spec = dialog_by_id(page.dialog_id()).expect("valid page dialog");
         self.active_page =
             RecompDialogTree::from_spec(spec, page.base_hwnd(), DialogBaseUnits::SEGOE_UI_9);
+        self.active_page.client_size = PxRect {
+            x: 0,
+            y: 0,
+            w: self.page_host_rect.w,
+            h: self.page_host_rect.h,
+        };
         self.sync_active_page_state();
         true
     }
@@ -3288,12 +3610,54 @@ impl Win11TaskMgrRecomp {
         let Some(spec) = dialog_by_id(dialog_res_id) else {
             return false;
         };
-        self.active_modal = Some(RecompDialogTree::from_spec(
+        self.context_menu = None;
+        let mut tree = RecompDialogTree::from_spec(
             spec,
             Self::MODAL_BASE_HWND,
             DialogBaseUnits::SEGOE_UI_9,
-        ));
+        );
+        match dialog_res_id {
+            IDD_RUN_NEW_TASK => {
+                tree.set_dlg_item_text(IDC_RUN_OPEN_EDIT, self.run_task_input.clone());
+                for child in &mut tree.children {
+                    if child.control_id == IDC_RUN_ADMIN_CHK {
+                        child.checked = self.run_task_admin;
+                    }
+                }
+            }
+            IDD_AFFINITY => {
+                let mask = self
+                    .selected_process()
+                    .map(|p| p.affinity_mask)
+                    .unwrap_or(0xFF);
+                self.affinity_draft_mask = mask;
+                Self::sync_affinity_modal_checks(&mut tree, mask);
+            }
+            IDD_EFFICIENCY_CONFIRM => {
+                for child in &mut tree.children {
+                    if child.control_id == IDC_EFF_DONTASK {
+                        child.checked = !self.confirm_efficiency_mode;
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.active_modal = Some(tree);
         true
+    }
+
+    fn sync_affinity_modal_checks(modal: &mut RecompDialogTree, mask: u32) {
+        let all_set = (mask & 0xFF) == 0xFF;
+        for child in &mut modal.children {
+            match child.control_id {
+                IDC_AFF_ALL => child.checked = all_set,
+                IDC_AFF_CPU0..=IDC_AFF_CPU7 => {
+                    let bit = child.control_id - IDC_AFF_CPU0;
+                    child.checked = (mask & (1u32 << bit)) != 0;
+                }
+                _ => {}
+            }
+        }
     }
 
     pub fn close_modal(&mut self) -> bool {
@@ -3334,16 +3698,43 @@ impl Win11TaskMgrRecomp {
                         "Collapse all"
                     },
                 );
+                let has_sel = self.selected_process().is_some();
+                for child in &mut self.active_page.children {
+                    if matches!(child.control_id, IDC_PROC_END_TASK | IDC_PROC_EFFICIENCY) {
+                        child.enabled = has_sel;
+                    }
+                }
+            }
+            Win11NavPage::Details => {
+                let has_sel = self.selected_process().is_some();
+                for child in &mut self.active_page.children {
+                    if matches!(
+                        child.control_id,
+                        IDC_DETAILS_END_TASK
+                            | IDC_DETAILS_END_TREE
+                            | IDC_DETAILS_EFFICIENCY
+                            | IDC_DETAILS_AFFINITY
+                    ) {
+                        child.enabled = has_sel;
+                    }
+                }
             }
             Win11NavPage::Performance => {
                 self.active_page.set_dlg_item_text(
                     IDC_PERF_DEVICE_TITLE,
                     self.selected_perf_resource.title(),
                 );
-                self.active_page.set_dlg_item_text(
-                    IDC_PERF_UTIL_VAL,
-                    format!("{}%", self.perf.cpu_percent),
-                );
+                let mem_pct =
+                    ((self.perf.mem_in_use_mb * 100) / self.perf.mem_total_mb.max(1)).min(100);
+                let util_text = match self.selected_perf_resource {
+                    PerfResource::Cpu => format!("{}%", self.perf.cpu_percent),
+                    PerfResource::Memory => format!("{mem_pct}%"),
+                    PerfResource::Disk => format!("{}%", self.perf.disk_percent),
+                    PerfResource::Network => format!("{}%", self.perf.net_percent),
+                    PerfResource::Gpu => format!("{}%", self.perf.gpu_percent),
+                };
+                self.active_page
+                    .set_dlg_item_text(IDC_PERF_UTIL_VAL, util_text);
                 self.active_page.set_dlg_item_text(
                     IDC_PERF_SPEED_VAL,
                     format!(
@@ -3497,46 +3888,89 @@ impl Win11TaskMgrRecomp {
             return;
         }
         self.perf.uptime_seconds += 1;
-        let delta = ((self.refresh_count % 5) as i16) - 2;
+        let tick = self.refresh_count;
+        for (i, proc_entry) in self.processes.iter_mut().enumerate() {
+            let phase = ((tick as usize + i * 3) % 7) as i32 - 3;
+            let max_cpu = if proc_entry.efficiency_mode { 15 } else { 280 };
+            proc_entry.cpu_tenths =
+                ((proc_entry.cpu_tenths as i32 + phase * 2).clamp(1, max_cpu)) as u16;
+            let disk_wave = if (tick as usize + i) % 4 == 0 { 2 } else { -1 };
+            proc_entry.disk_mb_s_tenths =
+                ((proc_entry.disk_mb_s_tenths as i32 + disk_wave).clamp(0, 60)) as u16;
+        }
+
+        let delta = ((tick % 5) as i16) - 2;
         let next_cpu = (self.perf.cpu_percent as i16 + delta).clamp(2, 98) as u8;
         self.perf.cpu_percent = next_cpu;
-        self.cpu_history.push(next_cpu);
-        if self.cpu_history.len() > 60 {
-            self.cpu_history.remove(0);
-        }
-        let mem_pct = ((self.perf.mem_in_use_mb * 100) / self.perf.mem_total_mb.max(1)) as u8;
-        self.mem_history.push(mem_pct);
-        if self.mem_history.len() > 60 {
-            self.mem_history.remove(0);
-        }
+        let disk_delta = (((tick.wrapping_mul(3) + 1) % 5) as i16) - 2;
+        self.perf.disk_percent = (self.perf.disk_percent as i16 + disk_delta).clamp(0, 95) as u8;
+        let net_delta = (((tick + 2) % 3) as i16) - 1;
+        self.perf.net_percent = (self.perf.net_percent as i16 + net_delta).clamp(0, 90) as u8;
+        let gpu_delta = (((tick + 1) % 5) as i16) - 2;
+        self.perf.gpu_percent = (self.perf.gpu_percent as i16 + gpu_delta).clamp(1, 95) as u8;
+        self.perf.processes = self.processes.len() as u32;
+
+        let mem_pct =
+            ((self.perf.mem_in_use_mb * 100) / self.perf.mem_total_mb.max(1)).min(100) as u8;
+        Self::push_history_sample(&mut self.cpu_history, self.perf.cpu_percent);
+        Self::push_history_sample(&mut self.mem_history, mem_pct);
+        Self::push_history_sample(&mut self.disk_history, self.perf.disk_percent);
+        Self::push_history_sample(&mut self.net_history, self.perf.net_percent);
+        Self::push_history_sample(&mut self.gpu_history, self.perf.gpu_percent);
+
         self.refresh_count += 1;
         self.sync_active_page_state();
     }
 
-    fn end_selected_process(&mut self, include_tree: bool) -> bool {
-        let Some(idx) = self.selected_process_index else {
+    /// Ends a single process by PID, updating selection, telemetry, and emitting `EndTask`.
+    pub fn end_task_by_pid(&mut self, pid: u32) -> bool {
+        let Some(idx) = self.processes.iter().position(|p| p.pid == pid) else {
             return false;
         };
-        if idx >= self.processes.len() {
-            return false;
-        }
-        let pid = self.processes[idx].pid;
-        if include_tree {
-            self.processes
-                .retain(|p| p.pid != pid && p.parent_pid != pid);
-            self.events.push(Win11TaskMgrEvent::EndProcessTree(pid));
-        } else {
-            self.processes.remove(idx);
-            self.events.push(Win11TaskMgrEvent::EndTask(pid));
-        }
-        self.selected_process_index = if self.processes.is_empty() {
-            None
-        } else {
-            Some(idx.min(self.processes.len() - 1))
-        };
-        self.perf.processes = self.processes.len() as u32;
+        let prev_selected_pid = self.selected_process().map(|p| p.pid);
+        self.processes.remove(idx);
+        self.events.push(Win11TaskMgrEvent::EndTask(pid));
+        self.restore_selection_after_removal(prev_selected_pid, idx);
+        self.recompute_perf_from_processes(false);
         self.sync_active_page_state();
         true
+    }
+
+    /// Ends a process and all of its recursive descendants by `parent_pid`.
+    pub fn end_process_tree_by_pid(&mut self, root_pid: u32) -> bool {
+        let Some(root_idx) = self.processes.iter().position(|p| p.pid == root_pid) else {
+            return false;
+        };
+        let prev_selected_pid = self.selected_process().map(|p| p.pid);
+        let mut to_kill = vec![root_pid];
+        loop {
+            let before = to_kill.len();
+            for p in &self.processes {
+                if to_kill.contains(&p.parent_pid) && !to_kill.contains(&p.pid) {
+                    to_kill.push(p.pid);
+                }
+            }
+            if to_kill.len() == before {
+                break;
+            }
+        }
+        self.processes.retain(|p| !to_kill.contains(&p.pid));
+        self.events.push(Win11TaskMgrEvent::EndProcessTree(root_pid));
+        self.restore_selection_after_removal(prev_selected_pid, root_idx);
+        self.recompute_perf_from_processes(false);
+        self.sync_active_page_state();
+        true
+    }
+
+    fn end_selected_process(&mut self, include_tree: bool) -> bool {
+        let Some(pid) = self.selected_process().map(|p| p.pid) else {
+            return false;
+        };
+        if include_tree {
+            self.end_process_tree_by_pid(pid)
+        } else {
+            self.end_task_by_pid(pid)
+        }
     }
 
     fn toggle_efficiency_mode(&mut self) -> bool {
@@ -3578,27 +4012,1103 @@ impl Win11TaskMgrRecomp {
         true
     }
 
+    /// Opens the appropriate per-row or background context menu at client coordinates `(x, y)`.
+    pub fn open_context_menu_at(&mut self, x: i32, y: i32) -> bool {
+        if self.active_modal.is_some() {
+            return false;
+        }
+        let pr = self.page_host_rect;
+        let (menu_res_id, target, items) = match self.nav_page {
+            Win11NavPage::Processes => {
+                if let Some(row_idx) = self.hit_test_list_row(IDC_PROC_LIST, x, y, pr) {
+                    let filtered_pid = self.filtered_processes().get(row_idx).map(|p| p.pid);
+                    if let Some(pid) = filtered_pid {
+                        self.select_process_by_pid(pid);
+                        let eff = self
+                            .selected_process()
+                            .map(|p| p.efficiency_mode)
+                            .unwrap_or(false);
+                        (
+                            IDR_PROC_CONTEXT,
+                            ContextMenuTarget::ProcessRow {
+                                pid,
+                                row_index: row_idx,
+                            },
+                            self.build_process_row_context_items(eff),
+                        )
+                    } else {
+                        (
+                            IDR_VIEW_SPEED_MENU,
+                            ContextMenuTarget::Background,
+                            self.build_background_context_items(),
+                        )
+                    }
+                } else {
+                    (
+                        IDR_VIEW_SPEED_MENU,
+                        ContextMenuTarget::Background,
+                        self.build_background_context_items(),
+                    )
+                }
+            }
+            Win11NavPage::Details => {
+                if let Some(row_idx) = self.hit_test_list_row(IDC_DETAILS_LIST, x, y, pr) {
+                    let filtered_pid = self.filtered_processes().get(row_idx).map(|p| p.pid);
+                    if let Some(pid) = filtered_pid {
+                        self.select_process_by_pid(pid);
+                        let eff = self
+                            .selected_process()
+                            .map(|p| p.efficiency_mode)
+                            .unwrap_or(false);
+                        (
+                            IDR_DETAILS_CONTEXT,
+                            ContextMenuTarget::DetailsRow {
+                                pid,
+                                row_index: row_idx,
+                            },
+                            self.build_details_row_context_items(eff),
+                        )
+                    } else {
+                        (
+                            IDR_VIEW_SPEED_MENU,
+                            ContextMenuTarget::Background,
+                            self.build_background_context_items(),
+                        )
+                    }
+                } else {
+                    (
+                        IDR_VIEW_SPEED_MENU,
+                        ContextMenuTarget::Background,
+                        self.build_background_context_items(),
+                    )
+                }
+            }
+            Win11NavPage::Performance => {
+                let in_graph = self
+                    .page_control_screen_rect(IDC_PERF_GRAPH)
+                    .map(|r| point_in_rect(x, y, r))
+                    .unwrap_or(false);
+                if in_graph {
+                    (
+                        IDR_PERF_CONTEXT,
+                        ContextMenuTarget::PerfGraph,
+                        self.build_perf_graph_context_items(),
+                    )
+                } else {
+                    (
+                        IDR_VIEW_SPEED_MENU,
+                        ContextMenuTarget::Background,
+                        self.build_background_context_items(),
+                    )
+                }
+            }
+            Win11NavPage::StartupApps => {
+                if let Some(row_idx) = self.hit_test_list_row(IDC_STARTUP_LIST, x, y, pr) {
+                    if row_idx < self.startup_apps.len() {
+                        self.selected_startup_index = Some(row_idx);
+                        let enabled = self.startup_apps[row_idx].enabled;
+                        (
+                            IDR_STARTUP_CONTEXT,
+                            ContextMenuTarget::StartupRow { row_index: row_idx },
+                            self.build_startup_row_context_items(enabled),
+                        )
+                    } else {
+                        (
+                            IDR_VIEW_SPEED_MENU,
+                            ContextMenuTarget::Background,
+                            self.build_background_context_items(),
+                        )
+                    }
+                } else {
+                    (
+                        IDR_VIEW_SPEED_MENU,
+                        ContextMenuTarget::Background,
+                        self.build_background_context_items(),
+                    )
+                }
+            }
+            Win11NavPage::Services => {
+                if let Some(row_idx) = self.hit_test_list_row(IDC_SVC_LIST, x, y, pr) {
+                    if row_idx < self.services.len() {
+                        self.selected_service_index = Some(row_idx);
+                        let running = self.services[row_idx].running;
+                        (
+                            IDR_SERVICES_CONTEXT,
+                            ContextMenuTarget::ServiceRow { row_index: row_idx },
+                            self.build_service_row_context_items(running),
+                        )
+                    } else {
+                        (
+                            IDR_VIEW_SPEED_MENU,
+                            ContextMenuTarget::Background,
+                            self.build_background_context_items(),
+                        )
+                    }
+                } else {
+                    (
+                        IDR_VIEW_SPEED_MENU,
+                        ContextMenuTarget::Background,
+                        self.build_background_context_items(),
+                    )
+                }
+            }
+            _ => (
+                IDR_VIEW_SPEED_MENU,
+                ContextMenuTarget::Background,
+                self.build_background_context_items(),
+            ),
+        };
+
+        self.active_context_menu_id = menu_res_id;
+        self.context_menu = Some(Win11ContextMenuState {
+            menu_res_id,
+            target,
+            x,
+            y,
+            hovered_index: None,
+            items,
+        });
+        true
+    }
+
+    pub fn close_context_menu(&mut self) -> bool {
+        self.context_menu.take().is_some()
+    }
+
+    pub fn activate_context_menu_item(&mut self, item_index: usize) -> bool {
+        let Some(menu) = &self.context_menu else {
+            return false;
+        };
+        let Some(item) = menu.items.get(item_index) else {
+            return false;
+        };
+        if item.is_separator || !item.enabled {
+            return false;
+        }
+        let cmd_id = item.cmd_id;
+        self.context_menu = None;
+        self.wm_command(cmd_id)
+    }
+
+    pub fn context_menu_rect(&self, menu: &Win11ContextMenuState) -> PxRect {
+        let menu_w = 224;
+        let mut menu_h = 8;
+        for item in &menu.items {
+            menu_h += if item.is_separator { 9 } else { 26 };
+        }
+        let max_x = (self.main_dialog.client_size.w - menu_w - 4).max(4);
+        let max_y = (self.main_dialog.client_size.h - menu_h - 4).max(4);
+        PxRect {
+            x: menu.x.clamp(4, max_x),
+            y: menu.y.clamp(4, max_y),
+            w: menu_w,
+            h: menu_h,
+        }
+    }
+
+    fn build_process_row_context_items(&self, efficiency_mode: bool) -> Vec<ContextMenuItemEntry> {
+        vec![
+            ContextMenuItemEntry {
+                cmd_id: IDM_EXPAND_GROUP,
+                label: if self.collapsed_groups {
+                    "Expand".to_string()
+                } else {
+                    "Collapse".to_string()
+                },
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: 0,
+                label: String::new(),
+                enabled: false,
+                checked: false,
+                is_separator: true,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_END_TASK,
+                label: "End task".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_EFFICIENCY_MODE,
+                label: "Efficiency mode".to_string(),
+                enabled: true,
+                checked: efficiency_mode,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: 0,
+                label: String::new(),
+                enabled: false,
+                checked: false,
+                is_separator: true,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_CREATE_DUMP,
+                label: "Create memory dump file".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_GO_TO_DETAILS,
+                label: "Go to details".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_OPEN_FILE_LOCATION,
+                label: "Open file location".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_PROPERTIES,
+                label: "Properties".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+        ]
+    }
+
+    fn build_details_row_context_items(&self, efficiency_mode: bool) -> Vec<ContextMenuItemEntry> {
+        vec![
+            ContextMenuItemEntry {
+                cmd_id: IDM_END_TASK,
+                label: "End task".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_END_PROCESS_TREE,
+                label: "End process tree".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: 0,
+                label: String::new(),
+                enabled: false,
+                checked: false,
+                is_separator: true,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_PRIO_HIGH,
+                label: "Set priority: High".to_string(),
+                enabled: true,
+                checked: self
+                    .selected_process()
+                    .map(|p| p.priority == ProcessPriority::High)
+                    .unwrap_or(false),
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_PRIO_NORMAL,
+                label: "Set priority: Normal".to_string(),
+                enabled: true,
+                checked: self
+                    .selected_process()
+                    .map(|p| p.priority == ProcessPriority::Normal)
+                    .unwrap_or(false),
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_SET_AFFINITY,
+                label: "Set affinity".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_EFFICIENCY_MODE,
+                label: "Efficiency mode".to_string(),
+                enabled: true,
+                checked: efficiency_mode,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: 0,
+                label: String::new(),
+                enabled: false,
+                checked: false,
+                is_separator: true,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_CREATE_DUMP,
+                label: "Create memory dump file".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+        ]
+    }
+
+    fn build_perf_graph_context_items(&self) -> Vec<ContextMenuItemEntry> {
+        vec![
+            ContextMenuItemEntry {
+                cmd_id: IDM_GRAPH_OVERALL,
+                label: "Overall utilization".to_string(),
+                enabled: true,
+                checked: self.cpu_graph_mode == CpuGraphMode::Overall,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_GRAPH_LOGICAL,
+                label: "Logical processors".to_string(),
+                enabled: true,
+                checked: self.cpu_graph_mode == CpuGraphMode::LogicalProcessors,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_GRAPH_NUMA,
+                label: "NUMA nodes".to_string(),
+                enabled: true,
+                checked: self.cpu_graph_mode == CpuGraphMode::NumaNodes,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: 0,
+                label: String::new(),
+                enabled: false,
+                checked: false,
+                is_separator: true,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_KERNEL_TIMES,
+                label: "Show kernel times".to_string(),
+                enabled: true,
+                checked: self.show_kernel_times,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_VIEW_SUMMARY,
+                label: "Summary view".to_string(),
+                enabled: true,
+                checked: self.summary_view,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: 0,
+                label: String::new(),
+                enabled: false,
+                checked: false,
+                is_separator: true,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_COPY_PERF,
+                label: "Copy".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+        ]
+    }
+
+    fn build_startup_row_context_items(&self, enabled: bool) -> Vec<ContextMenuItemEntry> {
+        vec![
+            ContextMenuItemEntry {
+                cmd_id: IDM_STARTUP_ENABLE,
+                label: "Enable".to_string(),
+                enabled: !enabled,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_STARTUP_DISABLE,
+                label: "Disable".to_string(),
+                enabled,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: 0,
+                label: String::new(),
+                enabled: false,
+                checked: false,
+                is_separator: true,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_OPEN_FILE_LOCATION,
+                label: "Open file location".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_PROPERTIES,
+                label: "Properties".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+        ]
+    }
+
+    fn build_service_row_context_items(&self, running: bool) -> Vec<ContextMenuItemEntry> {
+        vec![
+            ContextMenuItemEntry {
+                cmd_id: IDM_SVC_START,
+                label: "Start".to_string(),
+                enabled: !running,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_SVC_STOP,
+                label: "Stop".to_string(),
+                enabled: running,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_SVC_RESTART,
+                label: "Restart".to_string(),
+                enabled: running,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: 0,
+                label: String::new(),
+                enabled: false,
+                checked: false,
+                is_separator: true,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_GO_TO_DETAILS,
+                label: "Go to details".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_SVC_OPEN_MMC,
+                label: "Open Services".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+        ]
+    }
+
+    fn build_background_context_items(&self) -> Vec<ContextMenuItemEntry> {
+        let mut items = vec![
+            ContextMenuItemEntry {
+                cmd_id: IDM_RUN_NEW_TASK,
+                label: "Run new task".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_REFRESH,
+                label: "Refresh now".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: 0,
+                label: String::new(),
+                enabled: false,
+                checked: false,
+                is_separator: true,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_SPEED_HIGH,
+                label: "Update speed: High".to_string(),
+                enabled: true,
+                checked: self.update_speed == Win11UpdateSpeed::High,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_SPEED_NORMAL,
+                label: "Update speed: Normal".to_string(),
+                enabled: true,
+                checked: self.update_speed == Win11UpdateSpeed::Normal,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_SPEED_LOW,
+                label: "Update speed: Low".to_string(),
+                enabled: true,
+                checked: self.update_speed == Win11UpdateSpeed::Low,
+                is_separator: false,
+            },
+            ContextMenuItemEntry {
+                cmd_id: IDM_SPEED_PAUSED,
+                label: "Update speed: Paused".to_string(),
+                enabled: true,
+                checked: self.update_speed == Win11UpdateSpeed::Paused,
+                is_separator: false,
+            },
+        ];
+        if self.nav_page == Win11NavPage::Processes {
+            items.push(ContextMenuItemEntry {
+                cmd_id: 0,
+                label: String::new(),
+                enabled: false,
+                checked: false,
+                is_separator: true,
+            });
+            items.push(ContextMenuItemEntry {
+                cmd_id: IDM_EXPAND_GROUP,
+                label: if self.collapsed_groups {
+                    "Expand all".to_string()
+                } else {
+                    "Collapse all".to_string()
+                },
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            });
+        } else if self.nav_page == Win11NavPage::Details {
+            items.push(ContextMenuItemEntry {
+                cmd_id: 0,
+                label: String::new(),
+                enabled: false,
+                checked: false,
+                is_separator: true,
+            });
+            items.push(ContextMenuItemEntry {
+                cmd_id: IDM_SELECT_COLUMNS,
+                label: "Select columns...".to_string(),
+                enabled: true,
+                checked: false,
+                is_separator: false,
+            });
+        }
+        items
+    }
+
+    fn page_control_screen_rect(&self, control_id: u32) -> Option<PxRect> {
+        let pr = self.page_host_rect;
+        self.active_page
+            .children
+            .iter()
+            .find(|c| c.control_id == control_id)
+            .map(|c| PxRect {
+                x: pr.x + c.rect.x,
+                y: pr.y + c.rect.y,
+                w: c.rect.w,
+                h: c.rect.h,
+            })
+    }
+
+    fn hit_test_list_row(&self, list_ctrl_id: u32, x: i32, y: i32, pr: PxRect) -> Option<usize> {
+        let ctrl = self
+            .active_page
+            .children
+            .iter()
+            .find(|c| c.control_id == list_ctrl_id)?;
+        let lr = PxRect {
+            x: pr.x + ctrl.rect.x,
+            y: pr.y + ctrl.rect.y,
+            w: ctrl.rect.w,
+            h: ctrl.rect.h,
+        };
+        if !point_in_rect(x, y, lr) {
+            return None;
+        }
+        let header_h = 24;
+        let row_h = 24;
+        let rel_y = y - lr.y - header_h;
+        if rel_y < 0 {
+            return None;
+        }
+        Some((rel_y / row_h) as usize)
+    }
+
+    fn hit_test_context_menu_item(&self, menu: &Win11ContextMenuState, x: i32, y: i32) -> Option<usize> {
+        let mr = self.context_menu_rect(menu);
+        if !point_in_rect(x, y, mr) {
+            return None;
+        }
+        let mut cy = mr.y + 4;
+        for (idx, item) in menu.items.iter().enumerate() {
+            let ih = if item.is_separator { 9 } else { 26 };
+            if y >= cy && y < cy + ih {
+                return if item.is_separator { None } else { Some(idx) };
+            }
+            cy += ih;
+        }
+        None
+    }
+
+    fn modal_screen_origin(&self, modal: &RecompDialogTree) -> (i32, i32) {
+        let cw = self.main_dialog.client_size.w;
+        let ch = self.main_dialog.client_size.h;
+        let mx = ((cw - modal.client_size.w) / 2).max(8);
+        let my = ((ch - modal.client_size.h) / 2).max(8);
+        (mx, my)
+    }
+
+    fn handle_left_click(&mut self, x: i32, y: i32) -> bool {
+        // 1. Active context menu captures clicks first
+        if let Some(menu) = self.context_menu.clone() {
+            if let Some(item_idx) = self.hit_test_context_menu_item(&menu, x, y) {
+                return self.activate_context_menu_item(item_idx);
+            }
+            self.context_menu = None;
+            return true;
+        }
+
+        // 2. Active modal captures clicks next
+        if let Some(modal) = &self.active_modal {
+            let (mx, my) = self.modal_screen_origin(modal);
+            let mut clicked_id = None;
+            for child in &modal.children {
+                let r = PxRect {
+                    x: mx + child.rect.x,
+                    y: my + child.rect.y,
+                    w: child.rect.w,
+                    h: child.rect.h,
+                };
+                if point_in_rect(x, y, r) {
+                    clicked_id = Some(child.control_id);
+                    break;
+                }
+            }
+            if let Some(cid) = clicked_id {
+                return self.handle_modal_control_click(cid);
+            }
+            return true;
+        }
+
+        // 3. Top shell controls (nav toggle & search box)
+        if let Some(toggle) = self
+            .main_dialog
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_NAV_TOGGLE)
+        {
+            if point_in_rect(x, y, toggle.rect) {
+                return self.wm_command(IDC_NAV_TOGGLE as u16);
+            }
+        }
+        if let Some(sb) = self
+            .main_dialog
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_SEARCH_BOX)
+        {
+            if point_in_rect(x, y, sb.rect) {
+                self.search_focused = true;
+                return true;
+            }
+        }
+        self.search_focused = false;
+
+        // 4. Left NavigationView rail items
+        let nav_w = if self.nav_pane_expanded { 176 } else { 48 };
+        let h = self.main_dialog.client_size.h;
+        for (i, page) in Win11NavPage::ALL.iter().enumerate() {
+            let is_settings = *page == Win11NavPage::Settings;
+            let iy = if is_settings {
+                (h - 38).max(44)
+            } else {
+                48 + (i as i32) * 34
+            };
+            let item_rect = PxRect {
+                x: 6,
+                y: iy,
+                w: nav_w - 12,
+                h: 30,
+            };
+            if point_in_rect(x, y, item_rect) {
+                return self.navigate_to(*page);
+            }
+        }
+
+        // 5. Active page controls
+        let pr = self.page_host_rect;
+        if !point_in_rect(x, y, pr) {
+            return false;
+        }
+
+        // Page-specific rich list / sidebar hit-testing
+        match self.nav_page {
+            Win11NavPage::Processes => {
+                if let Some(lr) = self.page_control_screen_rect(IDC_PROC_LIST) {
+                    if point_in_rect(x, y, lr) {
+                        if y < lr.y + 24 {
+                            let rel_x = x - lr.x;
+                            let col = if rel_x < (lr.w * 46) / 100 {
+                                ProcessSortColumn::Name
+                            } else if rel_x < (lr.w * 60) / 100 {
+                                ProcessSortColumn::Cpu
+                            } else if rel_x < (lr.w * 74) / 100 {
+                                ProcessSortColumn::Memory
+                            } else if rel_x < (lr.w * 87) / 100 {
+                                ProcessSortColumn::Disk
+                            } else {
+                                ProcessSortColumn::Network
+                            };
+                            self.sort_processes_by(col);
+                            return true;
+                        }
+                        let row_idx = ((y - lr.y - 24) / 24) as usize;
+                        return self.select_filtered_process(row_idx);
+                    }
+                }
+            }
+            Win11NavPage::Details => {
+                if let Some(lr) = self.page_control_screen_rect(IDC_DETAILS_LIST) {
+                    if point_in_rect(x, y, lr) {
+                        if y < lr.y + 24 {
+                            let rel_x = x - lr.x;
+                            let col = if rel_x < (lr.w * 32) / 100 {
+                                ProcessSortColumn::Name
+                            } else if rel_x < (lr.w * 46) / 100 {
+                                ProcessSortColumn::Pid
+                            } else if rel_x < (lr.w * 72) / 100 {
+                                ProcessSortColumn::Cpu
+                            } else {
+                                ProcessSortColumn::Memory
+                            };
+                            self.sort_processes_by(col);
+                            return true;
+                        }
+                        let row_idx = ((y - lr.y - 24) / 24) as usize;
+                        return self.select_filtered_process(row_idx);
+                    }
+                }
+            }
+            Win11NavPage::Performance => {
+                if let Some(sr) = self.page_control_screen_rect(IDC_PERF_SIDEBAR) {
+                    if point_in_rect(x, y, sr) {
+                        let card_h = 46;
+                        let idx = ((y - sr.y - 4).max(0) / card_h) as usize;
+                        if let Some(res) = PerfResource::from_index(idx) {
+                            self.selected_perf_resource = res;
+                            self.sync_active_page_state();
+                            return true;
+                        }
+                    }
+                }
+            }
+            Win11NavPage::StartupApps => {
+                if let Some(row_idx) = self.hit_test_list_row(IDC_STARTUP_LIST, x, y, pr) {
+                    if row_idx < self.startup_apps.len() {
+                        self.selected_startup_index = Some(row_idx);
+                        return true;
+                    }
+                }
+            }
+            Win11NavPage::Services => {
+                if let Some(row_idx) = self.hit_test_list_row(IDC_SVC_LIST, x, y, pr) {
+                    if row_idx < self.services.len() {
+                        self.selected_service_index = Some(row_idx);
+                        return true;
+                    }
+                }
+            }
+            Win11NavPage::Users => {
+                if let Some(row_idx) = self.hit_test_list_row(IDC_USERS_LIST, x, y, pr) {
+                    if row_idx < self.users.len() {
+                        self.selected_user_index = Some(row_idx);
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // Toolbar buttons, checkboxes, and radios on the active page
+        let mut clicked_ctrl = None;
+        for child in &self.active_page.children {
+            if child.class_name != "BUTTON" {
+                continue;
+            }
+            let r = PxRect {
+                x: pr.x + child.rect.x,
+                y: pr.y + child.rect.y,
+                w: child.rect.w,
+                h: child.rect.h,
+            };
+            if point_in_rect(x, y, r) && child.enabled {
+                clicked_ctrl = Some(child.control_id);
+                break;
+            }
+        }
+        if let Some(cid) = clicked_ctrl {
+            return self.wm_command(cid as u16);
+        }
+        false
+    }
+
+    fn handle_modal_control_click(&mut self, control_id: u32) -> bool {
+        let Some(modal_id) = self.active_modal.as_ref().map(|m| m.dialog_res_id) else {
+            return false;
+        };
+        if control_id == IDOK || control_id == IDCANCEL {
+            return self.wm_command(control_id as u16);
+        }
+        match (modal_id, control_id) {
+            (IDD_RUN_NEW_TASK, IDC_RUN_ADMIN_CHK) => {
+                self.run_task_admin = !self.run_task_admin;
+                if let Some(modal) = &mut self.active_modal {
+                    for child in &mut modal.children {
+                        if child.control_id == IDC_RUN_ADMIN_CHK {
+                            child.checked = self.run_task_admin;
+                        }
+                    }
+                }
+                true
+            }
+            (IDD_EFFICIENCY_CONFIRM, IDC_EFF_DONTASK) => {
+                if let Some(modal) = &mut self.active_modal {
+                    for child in &mut modal.children {
+                        if child.control_id == IDC_EFF_DONTASK {
+                            child.checked = !child.checked;
+                        }
+                    }
+                }
+                true
+            }
+            (IDD_AFFINITY, IDC_AFF_ALL) => {
+                self.affinity_draft_mask = if (self.affinity_draft_mask & 0xFF) == 0xFF {
+                    0x01
+                } else {
+                    0xFF
+                };
+                if let Some(modal) = &mut self.active_modal {
+                    Self::sync_affinity_modal_checks(modal, self.affinity_draft_mask);
+                }
+                true
+            }
+            (IDD_AFFINITY, IDC_AFF_CPU0..=IDC_AFF_CPU7) => {
+                let bit = control_id - IDC_AFF_CPU0;
+                let toggled = self.affinity_draft_mask ^ (1u32 << bit);
+                if (toggled & 0xFF) != 0 {
+                    self.affinity_draft_mask = toggled;
+                    if let Some(modal) = &mut self.active_modal {
+                        Self::sync_affinity_modal_checks(modal, self.affinity_draft_mask);
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_mouse_move(&mut self, x: i32, y: i32) -> bool {
+        if let Some(menu) = self.context_menu.clone() {
+            let hovered = self.hit_test_context_menu_item(&menu, x, y);
+            if let Some(m) = &mut self.context_menu {
+                if m.hovered_index != hovered {
+                    m.hovered_index = hovered;
+                    return true;
+                }
+            }
+            return false;
+        }
+        let pr = self.page_host_rect;
+        let list_id = match self.nav_page {
+            Win11NavPage::Processes => Some(IDC_PROC_LIST),
+            Win11NavPage::Details => Some(IDC_DETAILS_LIST),
+            Win11NavPage::StartupApps => Some(IDC_STARTUP_LIST),
+            Win11NavPage::Services => Some(IDC_SVC_LIST),
+            _ => None,
+        };
+        let next_hover = list_id.and_then(|id| self.hit_test_list_row(id, x, y, pr));
+        if self.hovered_row != next_hover {
+            self.hovered_row = next_hover;
+            return true;
+        }
+        false
+    }
+
+    fn handle_key_down(&mut self, vk: u32) -> bool {
+        match vk {
+            VK_ESCAPE => {
+                if self.close_context_menu() {
+                    return true;
+                }
+                if self.close_modal() {
+                    return true;
+                }
+                self.wm_command(IDM_CLEAR_SEARCH)
+            }
+            VK_RETURN => {
+                if self.active_modal.is_some() {
+                    return self.wm_command(IDOK as u16);
+                }
+                false
+            }
+            VK_DELETE => self.wm_command(IDM_END_TASK),
+            VK_F5 => self.wm_command(IDM_REFRESH),
+            VK_UP => self.step_selection(-1),
+            VK_DOWN => self.step_selection(1),
+            _ => false,
+        }
+    }
+
+    fn step_selection(&mut self, delta: isize) -> bool {
+        match self.nav_page {
+            Win11NavPage::Processes | Win11NavPage::Details => {
+                let len = self.processes.len();
+                if len == 0 {
+                    return false;
+                }
+                let cur = self.selected_process_index.unwrap_or(0) as isize;
+                let next = (cur + delta).clamp(0, (len - 1) as isize) as usize;
+                self.selected_process_index = Some(next);
+                self.sync_active_page_state();
+                true
+            }
+            Win11NavPage::Performance => {
+                let cur = self.selected_perf_resource.index() as isize;
+                let next = (cur + delta).clamp(0, (PerfResource::ALL.len() - 1) as isize) as usize;
+                if let Some(res) = PerfResource::from_index(next) {
+                    self.selected_perf_resource = res;
+                    self.sync_active_page_state();
+                    return true;
+                }
+                false
+            }
+            Win11NavPage::StartupApps => {
+                let len = self.startup_apps.len();
+                if len == 0 {
+                    return false;
+                }
+                let cur = self.selected_startup_index.unwrap_or(0) as isize;
+                self.selected_startup_index =
+                    Some((cur + delta).clamp(0, (len - 1) as isize) as usize);
+                true
+            }
+            Win11NavPage::Services => {
+                let len = self.services.len();
+                if len == 0 {
+                    return false;
+                }
+                let cur = self.selected_service_index.unwrap_or(0) as isize;
+                self.selected_service_index =
+                    Some((cur + delta).clamp(0, (len - 1) as isize) as usize);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_char(&mut self, ch_code: u32) -> bool {
+        let Some(ch) = char::from_u32(ch_code) else {
+            return false;
+        };
+        if let Some(modal) = &mut self.active_modal {
+            if modal.dialog_res_id == IDD_RUN_NEW_TASK {
+                if ch_code == 0x08 {
+                    self.run_task_input.pop();
+                } else if !ch.is_control() {
+                    self.run_task_input.push(ch);
+                } else {
+                    return false;
+                }
+                modal.set_dlg_item_text(IDC_RUN_OPEN_EDIT, self.run_task_input.clone());
+                return true;
+            }
+        }
+        if self.search_focused {
+            let mut next = self.search_query.clone();
+            if ch_code == 0x08 {
+                next.pop();
+            } else if !ch.is_control() {
+                next.push(ch);
+            } else {
+                return false;
+            }
+            self.set_search_query(next);
+            return true;
+        }
+        false
+    }
+
     pub fn wm_command(&mut self, cmd_id: u16) -> bool {
         // Modal confirmation dialog OK/Cancel dispatch
         if let Some(modal) = &self.active_modal {
             let modal_id = modal.dialog_res_id;
             if cmd_id == IDOK as u16 {
-                if modal_id == IDD_EFFICIENCY_CONFIRM {
-                    self.active_modal = None;
-                    if let Some(idx) = self.selected_process_index {
-                        if let Some(p) = self.processes.get_mut(idx) {
-                            p.efficiency_mode = true;
-                            p.priority = ProcessPriority::Low;
-                            self.events.push(Win11TaskMgrEvent::EfficiencyModeToggled {
-                                pid: p.pid,
-                                enabled: true,
-                            });
+                match modal_id {
+                    IDD_EFFICIENCY_CONFIRM => {
+                        let dont_ask = modal
+                            .children
+                            .iter()
+                            .find(|c| c.control_id == IDC_EFF_DONTASK)
+                            .map(|c| c.checked)
+                            .unwrap_or(false);
+                        if dont_ask {
+                            self.confirm_efficiency_mode = false;
                         }
+                        self.active_modal = None;
+                        if let Some(idx) = self.selected_process_index {
+                            if let Some(p) = self.processes.get_mut(idx) {
+                                p.efficiency_mode = true;
+                                p.priority = ProcessPriority::Low;
+                                self.events.push(Win11TaskMgrEvent::EfficiencyModeToggled {
+                                    pid: p.pid,
+                                    enabled: true,
+                                });
+                            }
+                        }
+                        return true;
                     }
-                    return true;
+                    IDD_RUN_NEW_TASK => {
+                        let cmd_name = self.run_task_input.trim().to_string();
+                        self.active_modal = None;
+                        if !cmd_name.is_empty() {
+                            let pid = self.next_spawn_pid;
+                            self.next_spawn_pid += 4;
+                            self.upsert_process(Win11ProcessEntry {
+                                pid,
+                                parent_pid: 1024,
+                                name: cmd_name,
+                                publisher: "Local Application".to_string(),
+                                user: if self.run_task_admin {
+                                    "Administrator".to_string()
+                                } else {
+                                    "vida".to_string()
+                                },
+                                group: ProcessGroup::Apps,
+                                cpu_tenths: 6,
+                                memory_mb: 36,
+                                disk_mb_s_tenths: 2,
+                                net_mbps_tenths: 0,
+                                gpu_percent: 0,
+                                efficiency_mode: false,
+                                priority: ProcessPriority::Normal,
+                                affinity_mask: 0xFF,
+                            });
+                            self.select_process_by_pid(pid);
+                            self.run_task_input.clear();
+                        }
+                        return true;
+                    }
+                    IDD_AFFINITY => {
+                        let mask = self.affinity_draft_mask;
+                        self.active_modal = None;
+                        if mask != 0 {
+                            if let Some(idx) = self.selected_process_index {
+                                if let Some(p) = self.processes.get_mut(idx) {
+                                    p.affinity_mask = mask;
+                                }
+                            }
+                        }
+                        return true;
+                    }
+                    _ => {
+                        self.active_modal = None;
+                        return true;
+                    }
                 }
-                self.active_modal = None;
-                return true;
             }
             if cmd_id == IDCANCEL as u16 {
                 self.active_modal = None;
@@ -3631,6 +5141,9 @@ impl Win11TaskMgrRecomp {
                 true
             }
             IDM_CLEAR_SEARCH => {
+                if self.close_context_menu() {
+                    return true;
+                }
                 if self.active_modal.is_some() {
                     return self.close_modal();
                 }
@@ -3729,6 +5242,24 @@ impl Win11TaskMgrRecomp {
                 true
             }
             c if c == IDM_COPY_PERF || c == IDC_PERF_COPY as u16 => {
+                let mem_pct =
+                    ((self.perf.mem_in_use_mb * 100) / self.perf.mem_total_mb.max(1)).min(100);
+                self.last_copied_perf = Some(format!(
+                    "{}\nCPU: {}% ({}.{:02} GHz)\nMemory: {:.1}/{:.1} GB ({}%)\nDisk: {}%  Network: {}%  GPU: {}%\nProcesses: {}  Threads: {}  Handles: {}",
+                    self.selected_perf_resource.title(),
+                    self.perf.cpu_percent,
+                    self.perf.speed_ghz_hundredths / 100,
+                    self.perf.speed_ghz_hundredths % 100,
+                    self.perf.mem_in_use_mb as f32 / 1024.0,
+                    self.perf.mem_total_mb as f32 / 1024.0,
+                    mem_pct,
+                    self.perf.disk_percent,
+                    self.perf.net_percent,
+                    self.perf.gpu_percent,
+                    self.perf.processes,
+                    self.perf.threads,
+                    self.perf.handles
+                ));
                 self.events.push(Win11TaskMgrEvent::CopiedPerfSummary);
                 true
             }
@@ -3848,7 +5379,7 @@ impl Win11TaskMgrRecomp {
             }
             IDM_REFRESH => {
                 self.refresh_count += 1;
-                self.perf.processes = self.processes.len() as u32;
+                self.recompute_perf_from_processes(true);
                 self.sync_active_page_state();
                 self.events.push(Win11TaskMgrEvent::RefreshRequested);
                 true
@@ -3934,6 +5465,7 @@ impl Win11TaskMgrRecomp {
             (IDC_PROC_LIST, LVN_ITEMCHANGED) | (IDC_DETAILS_LIST, LVN_ITEMCHANGED) => {
                 if index < self.processes.len() {
                     self.selected_process_index = Some(index);
+                    self.sync_active_page_state();
                     return true;
                 }
                 false
@@ -3988,6 +5520,23 @@ impl Win11TaskMgrRecomp {
                 self.on_timer_tick();
                 true
             }
+            WM_LBUTTONDOWN => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.handle_left_click(x, y)
+            }
+            WM_RBUTTONDOWN | WM_CONTEXTMENU => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.open_context_menu_at(x, y)
+            }
+            WM_MOUSEMOVE => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.handle_mouse_move(x, y)
+            }
+            WM_KEYDOWN => self.handle_key_down(wparam),
+            WM_CHAR => self.handle_char(wparam),
             WM_CLOSE => self.wm_command(IDM_EXIT),
             _ => false,
         }
@@ -4067,7 +5616,17 @@ impl Win11TaskMgrRecomp {
             .find(|c| c.control_id == IDC_SEARCH_BOX)
         {
             blit_fill(&mut frame, w, h, sb.rect, card_bg);
-            stroke_rect(&mut frame, w, h, sb.rect, card_border);
+            stroke_rect(
+                &mut frame,
+                w,
+                h,
+                sb.rect,
+                if self.search_focused {
+                    accent
+                } else {
+                    card_border
+                },
+            );
             draw_text_rgba32(
                 &mut frame,
                 w,
@@ -4150,44 +5709,1039 @@ impl Win11TaskMgrRecomp {
                 }
             }
 
-            // Draw live Performance utilization sparkline inside IDC_PERF_GRAPH
-            if self.nav_page == Win11NavPage::Performance {
-                if let Some(graph) = self
-                    .active_page
-                    .children
-                    .iter()
-                    .find(|c| c.control_id == IDC_PERF_GRAPH)
-                {
-                    let gr = PxRect {
-                        x: pr.x + graph.rect.x + 2,
-                        y: pr.y + graph.rect.y + 2,
-                        w: (graph.rect.w - 4).max(16),
-                        h: (graph.rect.h - 4).max(16),
-                    };
-                    let samples = &self.cpu_history;
-                    let n = samples.len().max(2);
-                    for (idx, &val) in samples.iter().enumerate() {
-                        let sx = gr.x + (idx as i32 * gr.w) / (n as i32);
-                        let bar_h = ((val as i32) * gr.h) / 100;
-                        let sy = gr.y + gr.h - bar_h;
-                        blit_fill(
-                            &mut frame,
-                            w,
-                            h,
-                            PxRect {
-                                x: sx,
-                                y: sy,
-                                w: (gr.w / n as i32).max(2),
-                                h: bar_h.max(1),
-                            },
-                            accent,
-                        );
-                    }
+            match self.nav_page {
+                Win11NavPage::Processes => {
+                    self.render_processes_table(&mut frame, w, h, pr, dark, accent, text_col);
                 }
+                Win11NavPage::Details => {
+                    self.render_details_table(&mut frame, w, h, pr, dark, accent, text_col);
+                }
+                Win11NavPage::Performance => {
+                    self.render_performance_sparklines(&mut frame, w, h, pr, dark, text_col);
+                }
+                _ => {}
             }
         }
 
+        // Modal dialog overlay if open
+        if let Some(modal) = &self.active_modal {
+            self.render_modal_overlay(&mut frame, w, h, modal, dark, card_bg, card_border);
+        }
+
+        // Per-row or background context menu popup on top
+        if let Some(menu) = &self.context_menu {
+            self.render_context_menu_popup(&mut frame, w, h, menu, dark, accent, text_col);
+        }
+
         frame
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_processes_table(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        pr: PxRect,
+        dark: bool,
+        accent: [u8; 4],
+        text_col: [u8; 4],
+    ) {
+        let Some(ctrl) = self
+            .active_page
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_PROC_LIST)
+        else {
+            return;
+        };
+        let lr = PxRect {
+            x: pr.x + ctrl.rect.x,
+            y: pr.y + ctrl.rect.y,
+            w: ctrl.rect.w,
+            h: ctrl.rect.h,
+        };
+        let table_bg = if dark {
+            [0x24, 0x24, 0x24, 0xFF]
+        } else {
+            [0xFF, 0xFF, 0xFF, 0xFF]
+        };
+        let header_bg = if dark {
+            [0x2E, 0x2E, 0x2E, 0xFF]
+        } else {
+            [0xF3, 0xF3, 0xF3, 0xFF]
+        };
+        let border_col = if dark {
+            [0x3E, 0x3E, 0x3E, 0xFF]
+        } else {
+            [0xDC, 0xDC, 0xDC, 0xFF]
+        };
+        let sel_bg = if dark {
+            [0x1D, 0x3C, 0x56, 0xFF]
+        } else {
+            [0xE5, 0xF3, 0xFF, 0xFF]
+        };
+        let hover_bg = if dark {
+            [0x30, 0x30, 0x30, 0xFF]
+        } else {
+            [0xF5, 0xF7, 0xFA, 0xFF]
+        };
+
+        blit_fill(buf, w, h, lr, table_bg);
+        stroke_rect(buf, w, h, lr, border_col);
+
+        let header_h = 24;
+        let header_rect = PxRect {
+            x: lr.x + 1,
+            y: lr.y + 1,
+            w: (lr.w - 2).max(0),
+            h: header_h - 1,
+        };
+        blit_fill(buf, w, h, header_rect, header_bg);
+
+        let col_cpu = lr.x + (lr.w * 46) / 100;
+        let col_mem = lr.x + (lr.w * 60) / 100;
+        let col_disk = lr.x + (lr.w * 74) / 100;
+        let col_net = lr.x + (lr.w * 87) / 100;
+        let mem_pct = ((self.perf.mem_in_use_mb * 100) / self.perf.mem_total_mb.max(1)).min(100);
+        let arrow = |c: ProcessSortColumn| {
+            if self.sort_column == c {
+                if self.sort_ascending { " ^" } else { " v" }
+            } else {
+                ""
+            }
+        };
+
+        draw_text_rgba32(
+            buf,
+            w,
+            lr.x + 8,
+            lr.y + 6,
+            &format!("Name{}", arrow(ProcessSortColumn::Name)),
+            text_col,
+            TextStyle::regular(11.0),
+            col_cpu - 4,
+        );
+        draw_text_rgba32(
+            buf,
+            w,
+            col_cpu + 4,
+            lr.y + 6,
+            &format!("CPU {}%{}", self.perf.cpu_percent, arrow(ProcessSortColumn::Cpu)),
+            text_col,
+            TextStyle::regular(10.0),
+            col_mem - 2,
+        );
+        draw_text_rgba32(
+            buf,
+            w,
+            col_mem + 4,
+            lr.y + 6,
+            &format!("Mem {}%{}", mem_pct, arrow(ProcessSortColumn::Memory)),
+            text_col,
+            TextStyle::regular(10.0),
+            col_disk - 2,
+        );
+        draw_text_rgba32(
+            buf,
+            w,
+            col_disk + 4,
+            lr.y + 6,
+            &format!("Disk {}%{}", self.perf.disk_percent, arrow(ProcessSortColumn::Disk)),
+            text_col,
+            TextStyle::regular(10.0),
+            col_net - 2,
+        );
+        draw_text_rgba32(
+            buf,
+            w,
+            col_net + 4,
+            lr.y + 6,
+            &format!("Net {}%", self.perf.net_percent),
+            text_col,
+            TextStyle::regular(10.0),
+            lr.x + lr.w - 4,
+        );
+
+        let selected_pid = self.selected_process().map(|p| p.pid);
+        let filtered = self.filtered_processes();
+        let row_h = 24;
+        let mut ry = lr.y + header_h;
+        for (row_idx, proc_entry) in filtered.iter().enumerate() {
+            if ry + row_h > lr.y + lr.h - 2 {
+                break;
+            }
+            let is_sel = selected_pid == Some(proc_entry.pid);
+            let is_hover = self.hovered_row == Some(row_idx);
+            let row_rect = PxRect {
+                x: lr.x + 1,
+                y: ry,
+                w: (lr.w - 2).max(0),
+                h: row_h,
+            };
+            if is_sel {
+                blit_fill(buf, w, h, row_rect, sel_bg);
+                blit_fill(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: lr.x + 2,
+                        y: ry + 4,
+                        w: 3,
+                        h: row_h - 8,
+                    },
+                    accent,
+                );
+            } else if is_hover {
+                blit_fill(buf, w, h, row_rect, hover_bg);
+            }
+
+            // Subtle Win11 heatmap cells for CPU, Memory, Disk
+            let cpu_heat = heatmap_tint(proc_entry.cpu_tenths as u32 / 2, dark);
+            let mem_heat = heatmap_tint(proc_entry.memory_mb / 12, dark);
+            let disk_heat = heatmap_tint(proc_entry.disk_mb_s_tenths as u32 * 4, dark);
+            if !is_sel {
+                if let Some(col) = cpu_heat {
+                    blit_fill(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: col_cpu,
+                            y: ry + 1,
+                            w: col_mem - col_cpu - 1,
+                            h: row_h - 2,
+                        },
+                        col,
+                    );
+                }
+                if let Some(col) = mem_heat {
+                    blit_fill(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: col_mem,
+                            y: ry + 1,
+                            w: col_disk - col_mem - 1,
+                            h: row_h - 2,
+                        },
+                        col,
+                    );
+                }
+                if let Some(col) = disk_heat {
+                    blit_fill(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: col_disk,
+                            y: ry + 1,
+                            w: col_net - col_disk - 1,
+                            h: row_h - 2,
+                        },
+                        col,
+                    );
+                }
+            }
+
+            let name_label = if proc_entry.efficiency_mode {
+                format!("{} [Eco]", proc_entry.name)
+            } else {
+                proc_entry.name.clone()
+            };
+            draw_text_rgba32(
+                buf,
+                w,
+                lr.x + 10,
+                ry + 6,
+                &name_label,
+                text_col,
+                TextStyle::regular(11.0),
+                col_cpu - 4,
+            );
+            draw_text_rgba32(
+                buf,
+                w,
+                col_cpu + 4,
+                ry + 6,
+                &format!(
+                    "{}.{}%",
+                    proc_entry.cpu_tenths / 10,
+                    proc_entry.cpu_tenths % 10
+                ),
+                text_col,
+                TextStyle::regular(10.0),
+                col_mem - 2,
+            );
+            draw_text_rgba32(
+                buf,
+                w,
+                col_mem + 4,
+                ry + 6,
+                &format!("{} MB", proc_entry.memory_mb),
+                text_col,
+                TextStyle::regular(10.0),
+                col_disk - 2,
+            );
+            draw_text_rgba32(
+                buf,
+                w,
+                col_disk + 4,
+                ry + 6,
+                &format!(
+                    "{}.{} MB/s",
+                    proc_entry.disk_mb_s_tenths / 10,
+                    proc_entry.disk_mb_s_tenths % 10
+                ),
+                text_col,
+                TextStyle::regular(10.0),
+                col_net - 2,
+            );
+            draw_text_rgba32(
+                buf,
+                w,
+                col_net + 4,
+                ry + 6,
+                &format!(
+                    "{}.{} Mbps",
+                    proc_entry.net_mbps_tenths / 10,
+                    proc_entry.net_mbps_tenths % 10
+                ),
+                text_col,
+                TextStyle::regular(10.0),
+                lr.x + lr.w - 4,
+            );
+
+            ry += row_h;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_details_table(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        pr: PxRect,
+        dark: bool,
+        accent: [u8; 4],
+        text_col: [u8; 4],
+    ) {
+        let Some(ctrl) = self
+            .active_page
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_DETAILS_LIST)
+        else {
+            return;
+        };
+        let lr = PxRect {
+            x: pr.x + ctrl.rect.x,
+            y: pr.y + ctrl.rect.y,
+            w: ctrl.rect.w,
+            h: ctrl.rect.h,
+        };
+        let table_bg = if dark {
+            [0x24, 0x24, 0x24, 0xFF]
+        } else {
+            [0xFF, 0xFF, 0xFF, 0xFF]
+        };
+        let header_bg = if dark {
+            [0x2E, 0x2E, 0x2E, 0xFF]
+        } else {
+            [0xF3, 0xF3, 0xF3, 0xFF]
+        };
+        let border_col = if dark {
+            [0x3E, 0x3E, 0x3E, 0xFF]
+        } else {
+            [0xDC, 0xDC, 0xDC, 0xFF]
+        };
+        let sel_bg = if dark {
+            [0x1D, 0x3C, 0x56, 0xFF]
+        } else {
+            [0xE5, 0xF3, 0xFF, 0xFF]
+        };
+
+        blit_fill(buf, w, h, lr, table_bg);
+        stroke_rect(buf, w, h, lr, border_col);
+        blit_fill(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: lr.x + 1,
+                y: lr.y + 1,
+                w: (lr.w - 2).max(0),
+                h: 23,
+            },
+            header_bg,
+        );
+
+        let col_pid = lr.x + (lr.w * 32) / 100;
+        let col_user = lr.x + (lr.w * 46) / 100;
+        let col_cpu = lr.x + (lr.w * 64) / 100;
+        let col_mem = lr.x + (lr.w * 76) / 100;
+        draw_text_rgba32(buf, w, lr.x + 8, lr.y + 6, "Name", text_col, TextStyle::regular(11.0), col_pid - 4);
+        draw_text_rgba32(buf, w, col_pid + 4, lr.y + 6, "PID", text_col, TextStyle::regular(10.0), col_user - 4);
+        draw_text_rgba32(buf, w, col_user + 4, lr.y + 6, "User", text_col, TextStyle::regular(10.0), col_cpu - 4);
+        draw_text_rgba32(buf, w, col_cpu + 4, lr.y + 6, "CPU", text_col, TextStyle::regular(10.0), col_mem - 4);
+        draw_text_rgba32(buf, w, col_mem + 4, lr.y + 6, "Memory / Prio", text_col, TextStyle::regular(10.0), lr.x + lr.w - 4);
+
+        let selected_pid = self.selected_process().map(|p| p.pid);
+        let mut ry = lr.y + 24;
+        for proc_entry in self.filtered_processes() {
+            if ry + 24 > lr.y + lr.h - 2 {
+                break;
+            }
+            if selected_pid == Some(proc_entry.pid) {
+                blit_fill(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: lr.x + 1,
+                        y: ry,
+                        w: (lr.w - 2).max(0),
+                        h: 24,
+                    },
+                    sel_bg,
+                );
+                blit_fill(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: lr.x + 2,
+                        y: ry + 4,
+                        w: 3,
+                        h: 16,
+                    },
+                    accent,
+                );
+            }
+            draw_text_rgba32(buf, w, lr.x + 10, ry + 6, &proc_entry.name, text_col, TextStyle::regular(10.0), col_pid - 4);
+            draw_text_rgba32(buf, w, col_pid + 4, ry + 6, &proc_entry.pid.to_string(), text_col, TextStyle::regular(10.0), col_user - 4);
+            draw_text_rgba32(buf, w, col_user + 4, ry + 6, &proc_entry.user, text_col, TextStyle::regular(10.0), col_cpu - 4);
+            draw_text_rgba32(
+                buf,
+                w,
+                col_cpu + 4,
+                ry + 6,
+                &format!("{}.{}%", proc_entry.cpu_tenths / 10, proc_entry.cpu_tenths % 10),
+                text_col,
+                TextStyle::regular(10.0),
+                col_mem - 4,
+            );
+            draw_text_rgba32(
+                buf,
+                w,
+                col_mem + 4,
+                ry + 6,
+                &format!("{} MB ({})", proc_entry.memory_mb, proc_entry.priority.label()),
+                text_col,
+                TextStyle::regular(10.0),
+                lr.x + lr.w - 4,
+            );
+            ry += 24;
+        }
+    }
+
+    fn render_performance_sparklines(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        pr: PxRect,
+        dark: bool,
+        text_col: [u8; 4],
+    ) {
+        let sub_text = if dark {
+            [0xB8, 0xB8, 0xB8, 0xFF]
+        } else {
+            [0x55, 0x55, 0x55, 0xFF]
+        };
+        let graph_bg = if dark {
+            [0x1E, 0x1E, 0x1E, 0xFF]
+        } else {
+            [0xFF, 0xFF, 0xFF, 0xFF]
+        };
+        let grid_col = if dark {
+            [0x2F, 0x2F, 0x2F, 0xFF]
+        } else {
+            [0xE6, 0xEE, 0xF5, 0xFF]
+        };
+
+        // 1. Left Performance sidebar with live CPU, Memory, Disk, Network, GPU mini-sparklines
+        if let Some(sidebar) = self
+            .active_page
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_PERF_SIDEBAR)
+        {
+            let sr = PxRect {
+                x: pr.x + sidebar.rect.x,
+                y: pr.y + sidebar.rect.y,
+                w: sidebar.rect.w,
+                h: sidebar.rect.h,
+            };
+            let sidebar_bg = if dark {
+                [0x24, 0x24, 0x24, 0xFF]
+            } else {
+                [0xF6, 0xF6, 0xF6, 0xFF]
+            };
+            blit_fill(buf, w, h, sr, sidebar_bg);
+
+            let mem_pct =
+                ((self.perf.mem_in_use_mb * 100) / self.perf.mem_total_mb.max(1)).min(100);
+            let card_h = 46;
+            for (idx, res) in PerfResource::ALL.iter().enumerate() {
+                let cy = sr.y + 4 + (idx as i32) * card_h;
+                if cy + card_h - 4 > sr.y + sr.h {
+                    break;
+                }
+                let card = PxRect {
+                    x: sr.x + 4,
+                    y: cy,
+                    w: (sr.w - 8).max(20),
+                    h: card_h - 4,
+                };
+                let is_sel = *res == self.selected_perf_resource;
+                let res_accent = res.accent_color(dark);
+                let bg = if is_sel {
+                    if dark {
+                        [0x33, 0x33, 0x33, 0xFF]
+                    } else {
+                        [0xE5, 0xF3, 0xFF, 0xFF]
+                    }
+                } else if dark {
+                    [0x29, 0x29, 0x29, 0xFF]
+                } else {
+                    [0xFA, 0xFA, 0xFA, 0xFF]
+                };
+                blit_fill(buf, w, h, card, bg);
+                if is_sel {
+                    blit_fill(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: card.x + 1,
+                            y: card.y + 6,
+                            w: 3,
+                            h: card.h - 12,
+                        },
+                        res_accent,
+                    );
+                }
+
+                // Mini sparkline box
+                let spark = PxRect {
+                    x: card.x + 8,
+                    y: card.y + 6,
+                    w: 44.min(card.w / 3).max(16),
+                    h: card.h - 12,
+                };
+                draw_sparkline_graph(
+                    buf,
+                    w,
+                    h,
+                    spark,
+                    self.history_for_resource(*res),
+                    graph_bg,
+                    grid_col,
+                    res_accent,
+                    false,
+                );
+
+                let headline = match res {
+                    PerfResource::Cpu => format!(
+                        "{}% {}.{:02} GHz",
+                        self.perf.cpu_percent,
+                        self.perf.speed_ghz_hundredths / 100,
+                        self.perf.speed_ghz_hundredths % 100
+                    ),
+                    PerfResource::Memory => format!(
+                        "{:.1}/{:.0} GB ({}%)",
+                        self.perf.mem_in_use_mb as f32 / 1024.0,
+                        self.perf.mem_total_mb as f32 / 1024.0,
+                        mem_pct
+                    ),
+                    PerfResource::Disk => format!("{}%", self.perf.disk_percent),
+                    PerfResource::Network => format!("{}%", self.perf.net_percent),
+                    PerfResource::Gpu => format!("{}%", self.perf.gpu_percent),
+                };
+                let tx = spark.x + spark.w + 6;
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    tx,
+                    card.y + 6,
+                    res.short_label(),
+                    text_col,
+                    TextStyle::regular(11.0),
+                    card.x + card.w - 4,
+                );
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    tx,
+                    card.y + 22,
+                    &headline,
+                    sub_text,
+                    TextStyle::regular(9.5),
+                    card.x + card.w - 4,
+                );
+            }
+        }
+
+        // 2. Main utilization sparkline graph inside IDC_PERF_GRAPH
+        if let Some(graph) = self
+            .active_page
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_PERF_GRAPH)
+        {
+            let gr = PxRect {
+                x: pr.x + graph.rect.x + 2,
+                y: pr.y + graph.rect.y + 2,
+                w: (graph.rect.w - 4).max(16),
+                h: (graph.rect.h - 4).max(16),
+            };
+            let res_accent = self.selected_perf_resource.accent_color(dark);
+            let samples = self.history_for_resource(self.selected_perf_resource);
+
+            if self.selected_perf_resource == PerfResource::Cpu
+                && self.cpu_graph_mode == CpuGraphMode::LogicalProcessors
+            {
+                let cols = 4;
+                let rows = 2;
+                let gap = 4;
+                let cell_w = ((gr.w - gap * (cols - 1)) / cols).max(8);
+                let cell_h = ((gr.h - gap * (rows - 1)) / rows).max(8);
+                for r in 0..rows {
+                    for c in 0..cols {
+                        let core_idx = (r * cols + c) as u8;
+                        let cell = PxRect {
+                            x: gr.x + c * (cell_w + gap),
+                            y: gr.y + r * (cell_h + gap),
+                            w: cell_w,
+                            h: cell_h,
+                        };
+                        let core_samples: Vec<u8> = samples
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &v)| {
+                                let jitter = ((i as u8).wrapping_add(core_idx * 5) % 9) as i16 - 4;
+                                (v as i16 + jitter).clamp(1, 100) as u8
+                            })
+                            .collect();
+                        draw_sparkline_graph(
+                            buf,
+                            w,
+                            h,
+                            cell,
+                            &core_samples,
+                            graph_bg,
+                            grid_col,
+                            res_accent,
+                            true,
+                        );
+                    }
+                }
+            } else {
+                draw_sparkline_graph(
+                    buf, w, h, gr, samples, graph_bg, grid_col, res_accent, true,
+                );
+                if self.selected_perf_resource == PerfResource::Cpu && self.show_kernel_times {
+                    let kernel_samples: Vec<u8> =
+                        samples.iter().map(|&v| (v / 3).min(100)).collect();
+                    let kernel_col = if dark {
+                        [0xFF, 0x8C, 0x00, 0xFF]
+                    } else {
+                        [0xC4, 0x2B, 0x1C, 0xFF]
+                    };
+                    draw_sparkline_overlay(buf, w, h, gr, &kernel_samples, kernel_col);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_modal_overlay(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        modal: &RecompDialogTree,
+        dark: bool,
+        card_bg: [u8; 4],
+        card_border: [u8; 4],
+    ) {
+        // Subtle scrim
+        blit_blend(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: 0,
+                y: 0,
+                w: w as i32,
+                h: h as i32,
+            },
+            [0x00, 0x00, 0x00, 0x55],
+        );
+        let (mx, my) = self.modal_screen_origin(modal);
+        let mw = modal.client_size.w.max(120) as u32;
+        let mh = modal.client_size.h.max(80) as u32;
+        let modal_buf = modal.render_rgba32(mw, mh, card_bg);
+        let mpw = mw as usize;
+        let mph = mh as usize;
+        for py in 0..mph {
+            let dy = my + py as i32;
+            if dy < 0 || dy >= h as i32 {
+                continue;
+            }
+            for px in 0..mpw {
+                let dx = mx + px as i32;
+                if dx < 0 || dx >= w as i32 {
+                    continue;
+                }
+                let src = (py * mpw + px) * 4;
+                let dst = (dy as usize * w + dx as usize) * 4;
+                buf[dst..dst + 4].copy_from_slice(&modal_buf[src..src + 4]);
+            }
+        }
+        stroke_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: mx,
+                y: my,
+                w: mw as i32,
+                h: mh as i32,
+            },
+            if dark {
+                [0x55, 0x55, 0x55, 0xFF]
+            } else {
+                card_border
+            },
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_context_menu_popup(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        menu: &Win11ContextMenuState,
+        dark: bool,
+        accent: [u8; 4],
+        text_col: [u8; 4],
+    ) {
+        let mr = self.context_menu_rect(menu);
+        // Drop shadow
+        blit_blend(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: mr.x + 3,
+                y: mr.y + 3,
+                w: mr.w,
+                h: mr.h,
+            },
+            [0x00, 0x00, 0x00, 0x48],
+        );
+        let menu_bg = if dark {
+            [0x2C, 0x2C, 0x2C, 0xFF]
+        } else {
+            [0xF9, 0xF9, 0xF9, 0xFF]
+        };
+        let menu_border = if dark {
+            [0x46, 0x46, 0x46, 0xFF]
+        } else {
+            [0xD2, 0xD2, 0xD2, 0xFF]
+        };
+        let hover_bg = if dark {
+            [0x3A, 0x3A, 0x3A, 0xFF]
+        } else {
+            [0xEA, 0xEA, 0xEA, 0xFF]
+        };
+        let disabled_col = if dark {
+            [0x77, 0x77, 0x77, 0xFF]
+        } else {
+            [0x9A, 0x9A, 0x9A, 0xFF]
+        };
+        let sep_col = if dark {
+            [0x40, 0x40, 0x40, 0xFF]
+        } else {
+            [0xE0, 0xE0, 0xE0, 0xFF]
+        };
+
+        blit_fill(buf, w, h, mr, menu_bg);
+        stroke_rect(buf, w, h, mr, menu_border);
+
+        let mut cy = mr.y + 4;
+        for (idx, item) in menu.items.iter().enumerate() {
+            if item.is_separator {
+                blit_fill(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: mr.x + 8,
+                        y: cy + 4,
+                        w: (mr.w - 16).max(0),
+                        h: 1,
+                    },
+                    sep_col,
+                );
+                cy += 9;
+                continue;
+            }
+            if menu.hovered_index == Some(idx) && item.enabled {
+                blit_fill(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: mr.x + 4,
+                        y: cy + 1,
+                        w: (mr.w - 8).max(0),
+                        h: 24,
+                    },
+                    hover_bg,
+                );
+            }
+            if item.checked {
+                blit_fill(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: mr.x + 10,
+                        y: cy + 9,
+                        w: 6,
+                        h: 6,
+                    },
+                    accent,
+                );
+            }
+            let fg = if item.enabled { text_col } else { disabled_col };
+            draw_text_rgba32(
+                buf,
+                w,
+                mr.x + 24,
+                cy + 7,
+                &item.label,
+                fg,
+                TextStyle::regular(11.0),
+                mr.x + mr.w - 8,
+            );
+            cy += 26;
+        }
+    }
+}
+
+fn point_in_rect(x: i32, y: i32, r: PxRect) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+fn heatmap_tint(intensity: u32, dark: bool) -> Option<[u8; 4]> {
+    if intensity < 5 {
+        return None;
+    }
+    if dark {
+        if intensity > 40 {
+            Some([0x5A, 0x42, 0x16, 0xFF])
+        } else if intensity > 18 {
+            Some([0x46, 0x36, 0x18, 0xFF])
+        } else {
+            Some([0x33, 0x2C, 0x1D, 0xFF])
+        }
+    } else if intensity > 40 {
+        Some([0xFF, 0xDC, 0x91, 0xFF])
+    } else if intensity > 18 {
+        Some([0xFF, 0xEA, 0xB8, 0xFF])
+    } else {
+        Some([0xFF, 0xF5, 0xDA, 0xFF])
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_sparkline_graph(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    samples: &[u8],
+    bg: [u8; 4],
+    grid: [u8; 4],
+    accent: [u8; 4],
+    draw_grid: bool,
+) {
+    blit_fill(buf, w, h, r, bg);
+    if draw_grid && r.w >= 24 && r.h >= 24 {
+        for gx in 1..4 {
+            let x = r.x + (r.w * gx) / 4;
+            blit_fill(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x,
+                    y: r.y + 1,
+                    w: 1,
+                    h: (r.h - 2).max(0),
+                },
+                grid,
+            );
+        }
+        for gy in 1..4 {
+            let y = r.y + (r.h * gy) / 4;
+            blit_fill(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: r.x + 1,
+                    y,
+                    w: (r.w - 2).max(0),
+                    h: 1,
+                },
+                grid,
+            );
+        }
+    }
+
+    if !samples.is_empty() && r.w > 2 && r.h > 2 {
+        let fill_col = [accent[0], accent[1], accent[2], 0x38];
+        let n = samples.len().max(2);
+        let mut prev_pt: Option<(i32, i32)> = None;
+        for (idx, &val) in samples.iter().enumerate() {
+            let clamped = val.min(100) as i32;
+            let sx = r.x + 1 + (idx as i32 * (r.w - 2)) / ((n - 1).max(1) as i32);
+            let sy = r.y + r.h - 2 - (clamped * (r.h - 3)) / 100;
+            let col_w = ((r.w - 2) / n as i32).max(1);
+            let fill_h = (r.y + r.h - 1 - sy).max(1);
+            blit_blend(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: sx,
+                    y: sy,
+                    w: col_w,
+                    h: fill_h,
+                },
+                fill_col,
+            );
+            if let Some((px, py)) = prev_pt {
+                draw_line_rgba32(buf, w, h, px, py, sx, sy, accent);
+            } else {
+                blit_fill(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: sx,
+                        y: sy,
+                        w: 2,
+                        h: 2,
+                    },
+                    accent,
+                );
+            }
+            prev_pt = Some((sx, sy));
+        }
+    }
+
+    stroke_rect(buf, w, h, r, accent);
+}
+
+fn draw_sparkline_overlay(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    samples: &[u8],
+    col: [u8; 4],
+) {
+    if samples.len() < 2 || r.w <= 2 || r.h <= 2 {
+        return;
+    }
+    let n = samples.len();
+    let mut prev_pt: Option<(i32, i32)> = None;
+    for (idx, &val) in samples.iter().enumerate() {
+        let clamped = val.min(100) as i32;
+        let sx = r.x + 1 + (idx as i32 * (r.w - 2)) / ((n - 1).max(1) as i32);
+        let sy = r.y + r.h - 2 - (clamped * (r.h - 3)) / 100;
+        if let Some((px, py)) = prev_pt {
+            draw_line_rgba32(buf, w, h, px, py, sx, sy, col);
+        }
+        prev_pt = Some((sx, sy));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_line_rgba32(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    col: [u8; 4],
+) {
+    let dx = (x1 - x0).abs();
+    let dy = (y1 - y0).abs();
+    let steps = dx.max(dy).max(1);
+    for s in 0..=steps {
+        let x = x0 + ((x1 - x0) * s) / steps;
+        let y = y0 + ((y1 - y0) * s) / steps;
+        blit_fill(
+            buf,
+            w,
+            h,
+            PxRect {
+                x,
+                y,
+                w: 1,
+                h: 2,
+            },
+            col,
+        );
+    }
+}
+
+fn blit_blend(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
+    let alpha = col[3] as u32;
+    if alpha == 0 {
+        return;
+    }
+    if alpha == 255 {
+        blit_fill(buf, w, h, r, col);
+        return;
+    }
+    let inv = 255 - alpha;
+    let x0 = r.x.max(0) as usize;
+    let y0 = r.y.max(0) as usize;
+    let x1 = (r.x + r.w).max(0).min(w as i32) as usize;
+    let y1 = (r.y + r.h).max(0).min(h as i32) as usize;
+    for y in y0..y1 {
+        let row = y * w * 4;
+        for x in x0..x1 {
+            let i = row + x * 4;
+            buf[i] = ((col[0] as u32 * alpha + buf[i] as u32 * inv) / 255) as u8;
+            buf[i + 1] = ((col[1] as u32 * alpha + buf[i + 1] as u32 * inv) / 255) as u8;
+            buf[i + 2] = ((col[2] as u32 * alpha + buf[i + 2] as u32 * inv) / 255) as u8;
+            buf[i + 3] = 0xFF;
+        }
     }
 }
 
@@ -4476,5 +7030,270 @@ mod tests {
         assert!(mgr.wm_command(IDM_EXIT));
         assert!(mgr.closed);
         assert!(mgr.events.contains(&Win11TaskMgrEvent::ExitRequested));
+    }
+
+    fn make_proc(pid: u32, parent_pid: u32, name: &str, cpu_tenths: u16, memory_mb: u32, disk: u16) -> Win11ProcessEntry {
+        Win11ProcessEntry {
+            pid,
+            parent_pid,
+            name: name.to_string(),
+            publisher: "Test Publisher".to_string(),
+            user: "vida".to_string(),
+            group: ProcessGroup::Apps,
+            cpu_tenths,
+            memory_mb,
+            disk_mb_s_tenths: disk,
+            net_mbps_tenths: 4,
+            gpu_percent: 2,
+            efficiency_mode: false,
+            priority: ProcessPriority::Normal,
+            affinity_mask: 0xFF,
+        }
+    }
+
+    #[test]
+    fn live_process_list_sync_preserves_selected_pid_and_updates_telemetry() {
+        let mut mgr = Win11TaskMgrRecomp::new();
+        assert!(mgr.select_process_by_pid(5184));
+        assert_eq!(mgr.selected_process().map(|p| p.pid), Some(5184));
+
+        let cpu_hist_before = mgr.cpu_history.len();
+        let mem_hist_before = mgr.mem_history.len();
+        let disk_hist_before = mgr.disk_history.len();
+
+        // Sync a new live process snapshot where PID 5184 moved to a different position
+        mgr.sync_live_processes(vec![
+            make_proc(9001, 1024, "AlphaApp", 120, 400, 14),
+            make_proc(5184, 1024, "Windows Terminal", 35, 120, 6),
+            make_proc(9002, 1024, "ZetaWorker", 80, 900, 20),
+        ]);
+
+        // Selection tracks PID 5184 even after sync and sort
+        assert_eq!(mgr.selected_process().map(|p| p.pid), Some(5184));
+        assert_eq!(mgr.perf.processes, 3);
+        assert_eq!(mgr.perf.cpu_percent, 24);
+        assert_eq!(mgr.perf.disk_percent, 20);
+        assert_eq!(mgr.perf.mem_in_use_mb, 5740 + 400 + 120 + 900);
+        assert_eq!(mgr.cpu_history.len(), cpu_hist_before + 1);
+        assert_eq!(mgr.mem_history.len(), mem_hist_before + 1);
+        assert_eq!(mgr.disk_history.len(), disk_hist_before + 1);
+
+        // Sort by Memory (defaults descending) while preserving selected PID 5184
+        mgr.sort_processes_by(ProcessSortColumn::Memory);
+        assert_eq!(mgr.processes[0].pid, 9002);
+        assert_eq!(mgr.selected_process().map(|p| p.pid), Some(5184));
+
+        // Upsert updates existing PID in place and inserts new PIDs
+        mgr.upsert_process(make_proc(5184, 1024, "Windows Terminal", 50, 1200, 8));
+        assert_eq!(mgr.processes.len(), 3);
+        assert_eq!(mgr.processes[0].pid, 5184);
+
+        // Removing a non-selected PID keeps selection on 5184
+        assert!(mgr.remove_process_by_pid(9001));
+        assert_eq!(mgr.processes.len(), 2);
+        assert_eq!(mgr.selected_process().map(|p| p.pid), Some(5184));
+    }
+
+    #[test]
+    fn end_task_and_recursive_process_tree_action() {
+        let mut mgr = Win11TaskMgrRecomp::new();
+        mgr.sync_live_processes(vec![
+            make_proc(100, 4, "ParentHost", 50, 300, 4),
+            make_proc(200, 100, "ChildWorker", 40, 200, 2),
+            make_proc(300, 200, "GrandchildHelper", 30, 100, 2),
+            make_proc(400, 4, "IndependentApp", 20, 250, 0),
+        ]);
+
+        let mem_before = mgr.perf.mem_in_use_mb;
+        assert!(mgr.select_process_by_pid(400));
+        // Delete key ends selected task and lowers memory in use
+        assert!(mgr.dispatch_message(WM_KEYDOWN, VK_DELETE, 0));
+        assert!(mgr.processes.iter().all(|p| p.pid != 400));
+        assert!(mgr.perf.mem_in_use_mb < mem_before);
+        assert!(mgr.events.contains(&Win11TaskMgrEvent::EndTask(400)));
+
+        // End process tree recursively terminates ParentHost + ChildWorker + GrandchildHelper
+        assert!(mgr.select_process_by_pid(100));
+        assert!(mgr.wm_command(IDM_END_PROCESS_TREE));
+        assert!(mgr.processes.is_empty());
+        assert_eq!(mgr.selected_process_index, None);
+        assert!(mgr.events.contains(&Win11TaskMgrEvent::EndProcessTree(100)));
+
+        // Run new task modal spawns a live process when confirmed
+        assert!(mgr.wm_command(IDM_RUN_NEW_TASK));
+        assert_eq!(
+            mgr.active_modal.as_ref().map(|m| m.dialog_res_id),
+            Some(IDD_RUN_NEW_TASK)
+        );
+        for ch in "notepad.exe".chars() {
+            assert!(mgr.dispatch_message(WM_CHAR, ch as u32, 0));
+        }
+        assert!(mgr.wm_command(IDOK as u16));
+        assert!(mgr.active_modal.is_none());
+        assert_eq!(mgr.processes.len(), 1);
+        assert_eq!(mgr.processes[0].name, "notepad.exe");
+    }
+
+    #[test]
+    fn cpu_mem_disk_sparklines_and_performance_sidebar_interaction() {
+        let mut mgr = Win11TaskMgrRecomp::new();
+        mgr.size_layout(960, 640);
+        assert!(mgr.navigate_to(Win11NavPage::Performance));
+
+        // 70 timer ticks verify 60-sample ring buffer cap across CPU, Memory, Disk, Network, GPU
+        for _ in 0..70 {
+            mgr.on_timer_tick();
+        }
+        assert_eq!(mgr.cpu_history.len(), 60);
+        assert_eq!(mgr.mem_history.len(), 60);
+        assert_eq!(mgr.disk_history.len(), 60);
+        assert_eq!(mgr.net_history.len(), 60);
+        assert_eq!(mgr.gpu_history.len(), 60);
+
+        // Select Memory resource via WM_NOTIFY and check accent color in RGBA32 frame
+        assert!(mgr.wm_notify(
+            IDC_PERF_SIDEBAR,
+            LBN_SELCHANGE,
+            PerfResource::Memory.index()
+        ));
+        assert_eq!(mgr.selected_perf_resource, PerfResource::Memory);
+        let mem_frame = mgr.render_rgba32(960, 640);
+        assert!(mem_frame
+            .chunks_exact(4)
+            .any(|px| px == PerfResource::Memory.accent_color(false)));
+
+        // Click Disk card in sidebar directly via WM_LBUTTONDOWN
+        let sr = mgr
+            .page_control_screen_rect(IDC_PERF_SIDEBAR)
+            .expect("sidebar rect");
+        let disk_x = sr.x + 20;
+        let disk_y = sr.y + 4 + (PerfResource::Disk.index() as i32) * 46 + 12;
+        let lparam = (((disk_y as u16) as u32) << 16) | ((disk_x as u16) as u32);
+        assert!(mgr.dispatch_message(WM_LBUTTONDOWN, 1, lparam));
+        assert_eq!(mgr.selected_perf_resource, PerfResource::Disk);
+        assert_eq!(
+            mgr.active_page.get_dlg_item_text(IDC_PERF_UTIL_VAL),
+            Some(format!("{}%", mgr.perf.disk_percent).as_str())
+        );
+
+        let disk_frame = mgr.render_rgba32(960, 640);
+        assert!(disk_frame
+            .chunks_exact(4)
+            .any(|px| px == PerfResource::Disk.accent_color(false)));
+
+        // Logical processors + kernel times mode renders cleanly and Copy populates summary
+        assert!(mgr.wm_notify(
+            IDC_PERF_SIDEBAR,
+            LBN_SELCHANGE,
+            PerfResource::Cpu.index()
+        ));
+        assert!(mgr.wm_command(IDM_KERNEL_TIMES));
+        assert!(mgr.wm_command(IDM_GRAPH_LOGICAL));
+        let logical_frame = mgr.render_rgba32(960, 640);
+        assert_eq!(logical_frame.len(), 960 * 640 * 4);
+        assert!(mgr.wm_command(IDM_COPY_PERF));
+        assert!(mgr
+            .last_copied_perf
+            .as_deref()
+            .unwrap_or_default()
+            .contains("CPU:"));
+    }
+
+    #[test]
+    fn per_row_vs_background_context_menu_and_click_activation() {
+        let mut mgr = Win11TaskMgrRecomp::new();
+        mgr.size_layout(960, 640);
+
+        let lr = mgr
+            .page_control_screen_rect(IDC_PROC_LIST)
+            .expect("process list rect");
+
+        // 1. Right-click on row 1 (Windows Terminal, PID 5184) -> per-row context menu
+        let row1_x = lr.x + 40;
+        let row1_y = lr.y + 24 + 24 + 10;
+        let row1_lp = (((row1_y as u16) as u32) << 16) | ((row1_x as u16) as u32);
+        assert!(mgr.dispatch_message(WM_RBUTTONDOWN, 0, row1_lp));
+        let row_menu = mgr.context_menu.clone().expect("row context menu open");
+        assert_eq!(row_menu.menu_res_id, IDR_PROC_CONTEXT);
+        assert_eq!(
+            row_menu.target,
+            ContextMenuTarget::ProcessRow {
+                pid: 5184,
+                row_index: 1
+            }
+        );
+        assert!(row_menu.items.iter().any(|i| i.cmd_id == IDM_END_TASK));
+
+        // Render with popup open to verify RGBA32 path
+        let popup_frame = mgr.render_rgba32(960, 640);
+        assert_eq!(popup_frame.len(), 960 * 640 * 4);
+
+        // Activate "End task" from the per-row context menu
+        let end_idx = row_menu
+            .items
+            .iter()
+            .position(|i| i.cmd_id == IDM_END_TASK)
+            .expect("End task item present");
+        assert!(mgr.activate_context_menu_item(end_idx));
+        assert!(mgr.context_menu.is_none());
+        assert!(mgr.processes.iter().all(|p| p.pid != 5184));
+
+        // 2. Right-click empty background below the process rows -> background context menu
+        let bg_x = lr.x + 40;
+        let bg_y = lr.y + lr.h - 20;
+        let bg_lp = (((bg_y as u16) as u32) << 16) | ((bg_x as u16) as u32);
+        assert!(mgr.dispatch_message(WM_RBUTTONDOWN, 0, bg_lp));
+        let bg_menu = mgr.context_menu.clone().expect("background context menu open");
+        assert_eq!(bg_menu.menu_res_id, IDR_VIEW_SPEED_MENU);
+        assert_eq!(bg_menu.target, ContextMenuTarget::Background);
+        assert!(!bg_menu.items.iter().any(|i| i.cmd_id == IDM_END_TASK));
+        assert!(bg_menu.items.iter().any(|i| i.cmd_id == IDM_SPEED_HIGH));
+
+        // Activate "Update speed: High" from the background context menu
+        let high_idx = bg_menu
+            .items
+            .iter()
+            .position(|i| i.cmd_id == IDM_SPEED_HIGH)
+            .expect("High speed item present");
+        assert!(mgr.activate_context_menu_item(high_idx));
+        assert_eq!(mgr.update_speed, Win11UpdateSpeed::High);
+
+        // 3. Right-click inside Performance graph -> PerfGraph context menu, dismissed by Escape
+        assert!(mgr.navigate_to(Win11NavPage::Performance));
+        let gr = mgr
+            .page_control_screen_rect(IDC_PERF_GRAPH)
+            .expect("perf graph rect");
+        let gx = gr.x + 20;
+        let gy = gr.y + 20;
+        let glp = (((gy as u16) as u32) << 16) | ((gx as u16) as u32);
+        assert!(mgr.dispatch_message(WM_CONTEXTMENU, 0, glp));
+        assert_eq!(
+            mgr.context_menu.as_ref().map(|m| m.target),
+            Some(ContextMenuTarget::PerfGraph)
+        );
+        assert!(mgr.dispatch_message(WM_KEYDOWN, VK_ESCAPE, 0));
+        assert!(mgr.context_menu.is_none());
+    }
+
+    #[test]
+    fn affinity_modal_updates_mask_and_keyboard_navigation_works() {
+        let mut mgr = Win11TaskMgrRecomp::new();
+        mgr.size_layout(960, 640);
+        assert!(mgr.select_process_by_pid(4120));
+        assert!(mgr.wm_command(IDM_SET_AFFINITY));
+        assert_eq!(
+            mgr.active_modal.as_ref().map(|m| m.dialog_res_id),
+            Some(IDD_AFFINITY)
+        );
+        // Toggle CPU 0 off and confirm
+        assert!(mgr.handle_modal_control_click(IDC_AFF_CPU0));
+        assert!(mgr.wm_command(IDOK as u16));
+        assert!(mgr.active_modal.is_none());
+        assert_eq!(mgr.selected_process().map(|p| p.affinity_mask), Some(0xFE));
+
+        // Arrow down steps selection to the next process
+        let first_idx = mgr.selected_process_index.unwrap();
+        assert!(mgr.dispatch_message(WM_KEYDOWN, VK_DOWN, 0));
+        assert_eq!(mgr.selected_process_index, Some(first_idx + 1));
     }
 }

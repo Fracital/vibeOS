@@ -19,8 +19,9 @@ pub use dialogs_extra::{
 
 pub use editions::{
     compute_era_taskmgr_layout, render_era_taskmgr_rgba32, EraButtonHit, EraButtonId,
-    EraProcessEntry, EraRect, EraServiceEntry, EraStartupEntry, EraTab, EraTabHit,
-    EraTaskMgrAction, EraTaskMgrLayout, EraTaskMgrState, PerfResource, TaskMgrEra,
+    EraColumnHit, EraProcessEntry, EraRect, EraServiceEntry, EraSortColumn, EraStartupEntry,
+    EraTab, EraTabHit, EraTaskMgrAction, EraTaskMgrLayout, EraTaskMgrState, PerfResource,
+    TaskMgrEra,
 };
 pub use pages_full::{
     affinity_dlg_proc, apply_affinity_dialog, col_select_dlg_proc, compute_net_auto_scale,

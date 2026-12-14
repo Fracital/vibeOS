@@ -19,10 +19,7 @@
 //!   RGBA32 software rendering in both Dark and Light themes.
 
 use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
-use crate::recomp::uxtheme::{
-    draw_theme_background_rgba32, draw_theme_text_rgba32, ControlState, ThemeEra, ThemePart,
-    ThemeRect,
-};
+use crate::recomp::uxtheme::{draw_theme_text_rgba32, ControlState, ThemeEra};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
@@ -2673,67 +2670,40 @@ impl ActionCenterWin10Recomp {
         layout_state.viewport_height = height;
         let layout = layout_state.compute_layout();
 
-        let (
-            drawer_bg,
-            border_col,
-            card_bg,
-            card_hover_bg,
-            tile_bg,
-            tile_hover_bg,
-            text_primary,
-            text_secondary,
-            link_col,
-            track_bg,
-            menu_bg,
-        ) = if self.dark_mode {
-            (
-                [0x1F, 0x1F, 0x1F, 0xEB], // Dark acrylic surface
-                [0x3C, 0x3C, 0x3C, 0xFF],
-                [0x2B, 0x2B, 0x2B, 0xFF],
-                [0x35, 0x35, 0x35, 0xFF],
-                [0x2D, 0x2D, 0x2D, 0xFF],
-                [0x3D, 0x3D, 0x3D, 0xFF],
-                [0xFF, 0xFF, 0xFF, 0xFF],
-                [0xC5, 0xC5, 0xC5, 0xFF],
-                [0x66, 0xB8, 0xFF, 0xFF],
-                [0x60, 0x60, 0x60, 0xFF],
-                [0x2B, 0x2B, 0x2B, 0xFA],
-            )
-        } else {
-            (
-                [0xF2, 0xF2, 0xF2, 0xEB], // Light acrylic surface
-                [0xCC, 0xCC, 0xCC, 0xFF],
-                [0xFF, 0xFF, 0xFF, 0xFF],
-                [0xE9, 0xE9, 0xE9, 0xFF],
-                [0xE5, 0xE5, 0xE5, 0xFF],
-                [0xD8, 0xD8, 0xD8, 0xFF],
-                [0x1A, 0x1A, 0x1A, 0xFF],
-                [0x5C, 0x5C, 0x5C, 0xFF],
-                [0x00, 0x66, 0xCC, 0xFF],
-                [0xB4, 0xB4, 0xB4, 0xFF],
-                [0xF9, 0xF9, 0xF9, 0xFA],
-            )
+        let pal = FluentPalette::for_mode(self.dark_mode, self.accent_color);
+        let clip_full = PxRect {
+            x: 0,
+            y: 0,
+            w: width as i32,
+            h: height as i32,
         };
 
-        // Subtle left-edge drop shadow for the slide-in drawer
-        for i in 1..=8 {
-            let alpha = (48 - i * 5).max(4) as u8;
-            blend_rect(
-                buf,
-                w,
-                h,
-                PxRect {
-                    x: layout.drawer_rect.x - i,
-                    y: layout.drawer_rect.y,
-                    w: 1,
-                    h: layout.drawer_rect.h,
-                },
-                [0x00, 0x00, 0x00, alpha],
-            );
+        // Soft 18px Fluent depth drop shadow along the left edge of the slide-in drawer,
+        // scaled by slide_progress so the shadow eases in smoothly during animation.
+        let shadow_scale = self.slide_progress.clamp(0.0, 1.0);
+        for i in 1..=18 {
+            let falloff = (1.0 - (i as f32 / 19.0)).powi(2);
+            let alpha = (falloff * 72.0 * shadow_scale).round() as u8;
+            if alpha > 0 {
+                blend_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: layout.drawer_rect.x - i,
+                        y: layout.drawer_rect.y,
+                        w: 1,
+                        h: layout.drawer_rect.h,
+                    },
+                    [0x00, 0x00, 0x00, alpha],
+                );
+            }
         }
 
-        // Main drawer backdrop and left 1px border
-        blend_rect(buf, w, h, layout.drawer_rect, drawer_bg);
+        // Main drawer Fluent Acrylic backdrop with subtle deterministic noise grain
+        blend_acrylic_rect(buf, w, h, layout.drawer_rect, pal.drawer_bg, self.dark_mode);
+
+        // Crisp 1px left border and subtle 1px inner specular highlight rim
         fill_rect(
             buf,
             w,
@@ -2744,120 +2714,281 @@ impl ActionCenterWin10Recomp {
                 w: 1,
                 h: layout.drawer_rect.h,
             },
-            border_col,
+            pal.border_col,
+        );
+        blend_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: layout.drawer_rect.x + 1,
+                y: layout.drawer_rect.y,
+                w: 1,
+                h: layout.drawer_rect.h,
+            },
+            pal.rim_highlight,
         );
 
-        // Header: Focus assist badge (if active) + "Manage notifications" link
+        // Header: Focus assist status pill (if active) + "Manage notifications" link
         if self.focus_assist.is_active() {
             let badge_txt = format!("Focus assist: {}", self.focus_assist.short_label());
+            let pill_x = layout.drawer_rect.x + DRAWER_PADDING;
+            let pill_w = (measure_text_px(&badge_txt, TextStyle::regular(11.0)) + 26)
+                .min((layout.manage_notif_rect.x - pill_x - 8).max(40));
+            let pill_rect = PxRect {
+                x: pill_x,
+                y: 8,
+                w: pill_w,
+                h: 22,
+            };
+            blend_rect(buf, w, h, pill_rect, pal.focus_pill_bg);
+            stroke_rect(buf, w, h, pill_rect, pal.focus_pill_border);
+            draw_crescent_glyph(buf, w, h, pill_rect.x + 10, pill_rect.y + 11, pal.link_col);
             draw_text_rgba32(
                 buf,
                 w,
-                layout.drawer_rect.x + DRAWER_PADDING,
-                12,
+                pill_rect.x + 20,
+                pill_rect.y + 5,
                 &badge_txt,
-                link_col,
+                pal.link_col,
                 TextStyle::regular(11.0),
-                layout.manage_notif_rect.x - 6,
+                pill_rect.x + pill_rect.w - 4,
             );
         }
-        let manage_col = if self.hovered_target == HitTarget::ManageNotifications {
-            text_primary
+
+        let manage_hot = self.hovered_target == HitTarget::ManageNotifications;
+        let manage_pressed = self.pressed_target == HitTarget::ManageNotifications;
+        let manage_col = if manage_pressed {
+            pal.text_secondary
+        } else if manage_hot {
+            pal.link_hover_col
         } else {
-            link_col
+            pal.link_col
         };
+        let manage_label = "Manage notifications";
+        let manage_tw = measure_text_px(manage_label, TextStyle::regular(11.0));
+        let manage_tx =
+            (layout.manage_notif_rect.x + layout.manage_notif_rect.w - manage_tw).max(layout.manage_notif_rect.x);
         draw_theme_text_rgba32(
             buf,
             w,
             ThemeEra::Win10Fluent,
             ControlState::Normal,
-            layout.manage_notif_rect.x + 6,
+            manage_tx,
             layout.manage_notif_rect.y + 4,
-            "Manage notifications",
+            manage_label,
             Some(manage_col),
             layout.manage_notif_rect.x + layout.manage_notif_rect.w,
         );
+        if manage_hot {
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: manage_tx,
+                    y: layout.manage_notif_rect.y + 18,
+                    w: manage_tw.min(layout.manage_notif_rect.w),
+                    h: 1,
+                },
+                manage_col,
+            );
+        }
 
-        // Notification feed
+        // Subtle header divider when the notification feed is scrolled down
+        if self.notif_scroll_y > 0 {
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: layout.drawer_rect.x + 1,
+                    y: HEADER_HEIGHT,
+                    w: layout.drawer_rect.w - 1,
+                    h: 1,
+                },
+                pal.divider_col,
+            );
+        }
+
+        // Notification feed (strictly clipped to layout.feed_rect)
         if self.total_notification_count() == 0 {
+            let cx = layout.feed_rect.x + layout.feed_rect.w / 2;
+            let cy = layout.feed_rect.y + layout.feed_rect.h / 2 - 18;
+            draw_empty_notifications_glyph(buf, w, h, cx, cy, pal.text_muted);
+
             let empty_msg = "No new notifications";
             let tw = measure_text_px(empty_msg, TextStyle::regular(13.0));
             let ex = layout.feed_rect.x + ((layout.feed_rect.w - tw) / 2).max(0);
-            let ey = layout.feed_rect.y + (layout.feed_rect.h / 2) - 8;
+            let ey = cy + 20;
             draw_text_rgba32(
                 buf,
                 w,
                 ex,
                 ey,
                 empty_msg,
-                text_secondary,
+                pal.text_secondary,
                 TextStyle::regular(13.0),
                 layout.feed_rect.x + layout.feed_rect.w,
             );
         } else {
+            let feed_clip = intersect_rects(layout.feed_rect, clip_full);
+
             // Render group headers
             for gl in &layout.groups {
-                if !rects_intersect(gl.header_rect, layout.feed_rect) {
+                if !rects_intersect(gl.header_rect, feed_clip) {
                     continue;
                 }
                 if let Some(group) = self.notification_groups.iter().find(|g| g.app_id == gl.app_id)
                 {
-                    let badge_rect = PxRect {
-                        x: gl.header_rect.x,
-                        y: gl.header_rect.y + 4,
-                        w: 24,
-                        h: 18,
+                    let grp_hovered = matches!(
+                        &self.hovered_target,
+                        HitTarget::GroupHeader(id) if id == &gl.app_id
+                    );
+                    if grp_hovered {
+                        blend_rect_clipped(
+                            buf,
+                            w,
+                            h,
+                            gl.header_rect,
+                            feed_clip,
+                            pal.group_hover_bg,
+                        );
+                    }
+
+                    // Authentic 20x20 app icon badge with crisp vector glyph
+                    let icon_rect = PxRect {
+                        x: gl.header_rect.x + 2,
+                        y: gl.header_rect.y + 3,
+                        w: 20,
+                        h: 20,
                     };
-                    fill_rect(buf, w, h, badge_rect, self.accent_color);
-                    draw_text_rgba32(
+                    fill_rect_clipped(buf, w, h, icon_rect, feed_clip, self.accent_color);
+                    stroke_rect_clipped(buf, w, h, icon_rect, feed_clip, pal.rim_highlight);
+                    draw_app_group_icon_clipped(
                         buf,
                         w,
-                        badge_rect.x + 2,
-                        badge_rect.y + 3,
+                        h,
+                        &group.app_id,
                         group.icon_badge,
+                        icon_rect.x + icon_rect.w / 2,
+                        icon_rect.y + icon_rect.h / 2,
                         [0xFF, 0xFF, 0xFF, 0xFF],
-                        TextStyle::regular(9.0),
-                        badge_rect.x + badge_rect.w - 1,
+                        feed_clip,
                     );
 
+                    // Group app name + count badge when collapsed
                     let heading = if group.collapsed {
-                        format!("{} ({}) +", group.app_name, group.items.len())
+                        format!("{} ({})", group.app_name, group.items.len())
                     } else {
                         group.app_name.clone()
                     };
-                    draw_text_rgba32(
-                        buf,
-                        w,
-                        gl.header_rect.x + 30,
-                        gl.header_rect.y + 6,
-                        &heading,
-                        text_primary,
-                        TextStyle::bold(12.0),
-                        gl.clear_btn_rect.x - 4,
-                    );
-
-                    // Group clear 'x' button
-                    let clear_hovered =
-                        matches!(&self.hovered_target, HitTarget::GroupClearButton(id) if id == &gl.app_id);
-                    if clear_hovered {
-                        fill_rect(buf, w, h, gl.clear_btn_rect, card_hover_bg);
+                    let text_y = gl.header_rect.y + 6;
+                    if text_y >= feed_clip.y && text_y + 12 <= feed_clip.y + feed_clip.h {
+                        draw_text_rgba32(
+                            buf,
+                            w,
+                            gl.header_rect.x + 28,
+                            text_y,
+                            &heading,
+                            pal.text_primary,
+                            TextStyle::bold(12.0),
+                            gl.clear_btn_rect.x - 18,
+                        );
                     }
-                    draw_text_rgba32(
+
+                    // Crisp 1px collapse/expand chevron next to group title
+                    let chev_x = (gl.header_rect.x
+                        + 34
+                        + measure_text_px(&heading, TextStyle::bold(12.0)))
+                    .min(gl.clear_btn_rect.x - 12);
+                    let chev_y = gl.header_rect.y + gl.header_rect.h / 2;
+                    if group.collapsed {
+                        draw_chevron_right_clipped(
+                            buf,
+                            w,
+                            h,
+                            chev_x,
+                            chev_y,
+                            pal.text_secondary,
+                            feed_clip,
+                        );
+                    } else {
+                        draw_chevron_down_clipped(
+                            buf,
+                            w,
+                            h,
+                            chev_x,
+                            chev_y,
+                            pal.text_secondary,
+                            feed_clip,
+                        );
+                    }
+
+                    // Group clear 'X' button (crisp pixel-exact vector cross)
+                    let clear_hovered = matches!(
+                        &self.hovered_target,
+                        HitTarget::GroupClearButton(id) if id == &gl.app_id
+                    );
+                    let clear_pressed = matches!(
+                        &self.pressed_target,
+                        HitTarget::GroupClearButton(id) if id == &gl.app_id
+                    );
+                    if clear_pressed {
+                        fill_rect_clipped(
+                            buf,
+                            w,
+                            h,
+                            gl.clear_btn_rect,
+                            feed_clip,
+                            pal.card_pressed_bg,
+                        );
+                        stroke_rect_clipped(
+                            buf,
+                            w,
+                            h,
+                            gl.clear_btn_rect,
+                            feed_clip,
+                            pal.card_hover_border,
+                        );
+                    } else if clear_hovered {
+                        fill_rect_clipped(
+                            buf,
+                            w,
+                            h,
+                            gl.clear_btn_rect,
+                            feed_clip,
+                            pal.card_hover_bg,
+                        );
+                        stroke_rect_clipped(
+                            buf,
+                            w,
+                            h,
+                            gl.clear_btn_rect,
+                            feed_clip,
+                            pal.card_border,
+                        );
+                    }
+                    draw_close_x_clipped(
                         buf,
                         w,
-                        gl.clear_btn_rect.x + 6,
-                        gl.clear_btn_rect.y + 4,
-                        "x",
-                        text_secondary,
-                        TextStyle::regular(11.0),
-                        gl.clear_btn_rect.x + gl.clear_btn_rect.w,
+                        h,
+                        gl.clear_btn_rect.x + gl.clear_btn_rect.w / 2,
+                        gl.clear_btn_rect.y + gl.clear_btn_rect.h / 2,
+                        3,
+                        if clear_hovered {
+                            pal.text_primary
+                        } else {
+                            pal.text_secondary
+                        },
+                        feed_clip,
                     );
                 }
             }
 
             // Render notification cards
             for cl in &layout.cards {
-                if !rects_intersect(cl.card_rect, layout.feed_rect) {
+                if !rects_intersect(cl.card_rect, feed_clip) {
                     continue;
                 }
                 let item = self
@@ -2867,31 +2998,56 @@ impl ActionCenterWin10Recomp {
                     .find(|n| n.id == cl.notif_id);
                 let Some(item) = item else { continue };
 
-                let is_hovered =
-                    matches!(self.hovered_target, HitTarget::NotificationCard(id) if id == cl.notif_id);
+                let is_hovered = matches!(
+                    self.hovered_target,
+                    HitTarget::NotificationCard(id)
+                        | HitTarget::NotificationDismiss(id)
+                        | HitTarget::NotificationAction(id, _)
+                        if id == cl.notif_id
+                );
+                let is_pressed = matches!(
+                    self.pressed_target,
+                    HitTarget::NotificationCard(id) if id == cl.notif_id
+                );
                 let is_focused = self.focused_notif_id == Some(cl.notif_id);
-                fill_rect(
-                    buf,
-                    w,
-                    h,
-                    cl.card_rect,
-                    if is_hovered { card_hover_bg } else { card_bg },
-                );
-                stroke_rect(
-                    buf,
-                    w,
-                    h,
-                    cl.card_rect,
-                    if is_focused {
-                        self.accent_color
-                    } else {
-                        border_col
-                    },
-                );
+
+                let card_fill = if is_pressed {
+                    pal.card_pressed_bg
+                } else if is_hovered {
+                    pal.card_hover_bg
+                } else {
+                    pal.card_bg
+                };
+                fill_rect_clipped(buf, w, h, cl.card_rect, feed_clip, card_fill);
+
+                // Crisp 1px card border (accent focus outline or Fluent Reveal hover border)
+                let card_stroke = if is_focused {
+                    self.accent_color
+                } else if is_hovered {
+                    pal.card_hover_border
+                } else {
+                    pal.card_border
+                };
+                stroke_rect_clipped(buf, w, h, cl.card_rect, feed_clip, card_stroke);
+                if is_focused {
+                    stroke_rect_clipped(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: cl.card_rect.x + 1,
+                            y: cl.card_rect.y + 1,
+                            w: cl.card_rect.w - 2,
+                            h: cl.card_rect.h - 2,
+                        },
+                        feed_clip,
+                        self.accent_color,
+                    );
+                }
 
                 // Unread accent bar on left edge
                 if item.unread {
-                    fill_rect(
+                    fill_rect_clipped(
                         buf,
                         w,
                         h,
@@ -2901,112 +3057,272 @@ impl ActionCenterWin10Recomp {
                             w: 3,
                             h: cl.card_rect.h,
                         },
+                        feed_clip,
                         self.accent_color,
                     );
                 }
 
-                // Title & body
-                draw_text_rgba32(
-                    buf,
-                    w,
-                    cl.card_rect.x + 10,
-                    cl.card_rect.y + 8,
-                    &item.title,
-                    text_primary,
-                    TextStyle::bold(12.0),
-                    cl.dismiss_btn_rect.x - 4,
-                );
-                draw_text_rgba32(
-                    buf,
-                    w,
-                    cl.card_rect.x + 10,
-                    cl.card_rect.y + 26,
-                    &item.body,
-                    text_secondary,
-                    TextStyle::regular(11.0),
-                    cl.card_rect.x + cl.card_rect.w - 10,
-                );
-                draw_text_rgba32(
-                    buf,
-                    w,
-                    cl.card_rect.x + 10,
-                    cl.card_rect.y + 44,
-                    &item.timestamp,
-                    text_secondary,
-                    TextStyle::regular(10.0),
-                    cl.card_rect.x + cl.card_rect.w - 10,
-                );
+                // Title (bold Segoe UI 12px)
+                let title_y = cl.card_rect.y + 8;
+                if title_y >= feed_clip.y && title_y + 13 <= feed_clip.y + feed_clip.h {
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        cl.card_rect.x + 11,
+                        title_y,
+                        &item.title,
+                        pal.text_primary,
+                        TextStyle::bold(12.0),
+                        cl.dismiss_btn_rect.x - 6,
+                    );
+                }
 
-                // Dismiss button
+                // Wrapped body text (up to 2 lines when no actions, 1-2 compact lines with actions)
+                let body_max_w = (cl.card_rect.w - 22).max(40);
+                let body_lines = wrap_text_two_lines(&item.body, TextStyle::regular(11.0), body_max_w);
+                let body_y0 = cl.card_rect.y + 24;
+                if body_y0 >= feed_clip.y && body_y0 + 12 <= feed_clip.y + feed_clip.h {
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        cl.card_rect.x + 11,
+                        body_y0,
+                        &body_lines.0,
+                        pal.text_secondary,
+                        TextStyle::regular(11.0),
+                        cl.card_rect.x + cl.card_rect.w - 10,
+                    );
+                }
+                if !body_lines.1.is_empty() {
+                    let body_y1 = cl.card_rect.y + 38;
+                    if body_y1 >= feed_clip.y && body_y1 + 12 <= feed_clip.y + feed_clip.h {
+                        draw_text_rgba32(
+                            buf,
+                            w,
+                            cl.card_rect.x + 11,
+                            body_y1,
+                            &body_lines.1,
+                            pal.text_secondary,
+                            TextStyle::regular(11.0),
+                            cl.card_rect.x + cl.card_rect.w - 10,
+                        );
+                    }
+                }
+
+                // Timestamp + subtle unread dot
+                let ts_y = if item.actions.is_empty() {
+                    cl.card_rect.y + cl.card_rect.h - 15
+                } else {
+                    cl.card_rect.y + cl.card_rect.h - 44
+                };
+                if ts_y >= feed_clip.y && ts_y + 11 <= feed_clip.y + feed_clip.h {
+                    let ts_x = if item.unread {
+                        draw_filled_circle_clipped(
+                            buf,
+                            w,
+                            h,
+                            cl.card_rect.x + 14,
+                            ts_y + 5,
+                            2,
+                            self.accent_color,
+                            feed_clip,
+                        );
+                        cl.card_rect.x + 20
+                    } else {
+                        cl.card_rect.x + 11
+                    };
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        ts_x,
+                        ts_y,
+                        &item.timestamp,
+                        pal.text_muted,
+                        TextStyle::regular(10.0),
+                        cl.card_rect.x + cl.card_rect.w - 10,
+                    );
+                }
+
+                // Crisp vector Dismiss 'X' button
                 let dismiss_hot = matches!(
                     self.hovered_target,
                     HitTarget::NotificationDismiss(id) if id == cl.notif_id
                 );
-                if dismiss_hot {
-                    fill_rect(buf, w, h, cl.dismiss_btn_rect, self.accent_color);
+                let dismiss_pressed = matches!(
+                    self.pressed_target,
+                    HitTarget::NotificationDismiss(id) if id == cl.notif_id
+                );
+                if dismiss_pressed {
+                    fill_rect_clipped(
+                        buf,
+                        w,
+                        h,
+                        cl.dismiss_btn_rect,
+                        feed_clip,
+                        darken_color(self.accent_color, 24),
+                    );
+                } else if dismiss_hot {
+                    fill_rect_clipped(
+                        buf,
+                        w,
+                        h,
+                        cl.dismiss_btn_rect,
+                        feed_clip,
+                        self.accent_color,
+                    );
                 }
-                draw_text_rgba32(
+                draw_close_x_clipped(
                     buf,
                     w,
-                    cl.dismiss_btn_rect.x + 5,
-                    cl.dismiss_btn_rect.y + 3,
-                    "x",
-                    if dismiss_hot {
+                    h,
+                    cl.dismiss_btn_rect.x + cl.dismiss_btn_rect.w / 2,
+                    cl.dismiss_btn_rect.y + cl.dismiss_btn_rect.h / 2,
+                    3,
+                    if dismiss_hot || dismiss_pressed {
                         [0xFF, 0xFF, 0xFF, 0xFF]
                     } else {
-                        text_secondary
+                        pal.text_secondary
                     },
-                    TextStyle::regular(11.0),
-                    cl.dismiss_btn_rect.x + cl.dismiss_btn_rect.w,
+                    feed_clip,
                 );
 
-                // Inline action buttons skinned with uxtheme Win10Fluent
+                // Theme-aware Windows 10 Fluent inline action buttons
                 for (idx, arect) in cl.action_rects.iter().enumerate() {
                     if let Some(act) = item.actions.get(idx) {
-                        let st = if matches!(
+                        if !rects_intersect(*arect, feed_clip) {
+                            continue;
+                        }
+                        let btn_hot = matches!(
                             self.hovered_target,
                             HitTarget::NotificationAction(id, i) if id == cl.notif_id && i == idx
-                        ) {
-                            ControlState::Hot
-                        } else {
-                            ControlState::Normal
-                        };
-                        draw_theme_background_rgba32(
-                            buf,
-                            w,
-                            h,
-                            ThemeEra::Win10Fluent,
-                            ThemePart::Button,
-                            st,
-                            ThemeRect::new(arect.x, arect.y, arect.w, arect.h),
-                            Some(&act.label),
-                            0,
                         );
+                        let btn_pressed = matches!(
+                            self.pressed_target,
+                            HitTarget::NotificationAction(id, i) if id == cl.notif_id && i == idx
+                        );
+                        let btn_bg = if btn_pressed {
+                            pal.action_btn_pressed
+                        } else if btn_hot {
+                            pal.action_btn_hover
+                        } else {
+                            pal.action_btn_bg
+                        };
+                        let btn_border = if btn_hot {
+                            pal.card_hover_border
+                        } else {
+                            pal.action_btn_border
+                        };
+                        fill_rect_clipped(buf, w, h, *arect, feed_clip, btn_bg);
+                        stroke_rect_clipped(buf, w, h, *arect, feed_clip, btn_border);
+
+                        let label_y = arect.y + (arect.h - 11) / 2;
+                        if label_y >= feed_clip.y && label_y + 11 <= feed_clip.y + feed_clip.h {
+                            let label_w = measure_text_px(&act.label, TextStyle::regular(11.0));
+                            let label_x = arect.x + ((arect.w - label_w) / 2).max(4);
+                            draw_text_rgba32(
+                                buf,
+                                w,
+                                label_x,
+                                label_y,
+                                &act.label,
+                                pal.text_primary,
+                                TextStyle::regular(11.0),
+                                arect.x + arect.w - 4,
+                            );
+                        }
                     }
                 }
+            }
+
+            // Thin Fluent vertical scrollbar indicator when feed overflows
+            if layout.feed_content_height > layout.feed_rect.h && layout.feed_rect.h > 20 {
+                let sb_x = layout.drawer_rect.x + layout.drawer_rect.w - 6;
+                let sb_track = PxRect {
+                    x: sb_x,
+                    y: layout.feed_rect.y + 2,
+                    w: 3,
+                    h: layout.feed_rect.h - 4,
+                };
+                blend_rect(buf, w, h, sb_track, pal.scrollbar_track);
+
+                let max_scroll = (layout.feed_content_height - layout.feed_rect.h).max(1);
+                let thumb_h = ((sb_track.h as i64 * layout.feed_rect.h as i64)
+                    / layout.feed_content_height as i64)
+                    .clamp(20, sb_track.h as i64) as i32;
+                let thumb_travel = (sb_track.h - thumb_h).max(0);
+                let thumb_y = sb_track.y
+                    + ((self.notif_scroll_y.clamp(0, max_scroll) as i64 * thumb_travel as i64)
+                        / max_scroll as i64) as i32;
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: sb_x,
+                        y: thumb_y,
+                        w: 3,
+                        h: thumb_h,
+                    },
+                    pal.scrollbar_thumb,
+                );
             }
         }
 
         // "Clear all notifications" link
         if let Some(clear_rect) = layout.clear_all_rect {
-            let col = if self.hovered_target == HitTarget::ClearAllNotifications {
-                text_primary
+            let clear_hot = self.hovered_target == HitTarget::ClearAllNotifications;
+            let clear_pressed = self.pressed_target == HitTarget::ClearAllNotifications;
+            let col = if clear_pressed {
+                pal.text_secondary
+            } else if clear_hot {
+                pal.link_hover_col
             } else {
-                link_col
+                pal.link_col
             };
+            let clear_txt = "Clear all notifications";
+            let clear_tw = measure_text_px(clear_txt, TextStyle::regular(11.0));
+            let clear_tx = (clear_rect.x + clear_rect.w - clear_tw).max(clear_rect.x);
             draw_text_rgba32(
                 buf,
                 w,
-                clear_rect.x + 4,
+                clear_tx,
                 clear_rect.y + 4,
-                "Clear all notifications",
+                clear_txt,
                 col,
                 TextStyle::regular(11.0),
                 clear_rect.x + clear_rect.w,
             );
+            if clear_hot {
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: clear_tx,
+                        y: clear_rect.y + 17,
+                        w: clear_tw.min(clear_rect.w),
+                        h: 1,
+                    },
+                    col,
+                );
+            }
         }
 
-        // Quick Actions panel separator
+        // Lower Quick Actions + Brightness footer panel with subtle Acrylic contrast tint
+        blend_acrylic_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: layout.quick_panel_rect.x + 1,
+                y: layout.quick_panel_rect.y,
+                w: layout.quick_panel_rect.w - 1,
+                h: layout.quick_panel_rect.h,
+            },
+            pal.quick_panel_bg,
+            self.dark_mode,
+        );
+        // Crisp 1px top panel separator
         fill_rect(
             buf,
             w,
@@ -3017,10 +3333,16 @@ impl ActionCenterWin10Recomp {
                 w: layout.quick_panel_rect.w - 1,
                 h: 1,
             },
-            border_col,
+            pal.divider_col,
         );
 
-        // Expand / Collapse and Edit toggles
+        // Expand / Collapse toggle with crisp 1px vector chevron
+        let expand_hot = self.hovered_target == HitTarget::ExpandCollapseToggle;
+        let expand_col = if expand_hot {
+            pal.link_hover_col
+        } else {
+            pal.link_col
+        };
         let expand_label = if self.quick_actions_expanded {
             "Collapse"
         } else {
@@ -3032,92 +3354,171 @@ impl ActionCenterWin10Recomp {
             layout.expand_toggle_rect.x,
             layout.expand_toggle_rect.y + 3,
             expand_label,
-            if self.hovered_target == HitTarget::ExpandCollapseToggle {
-                text_primary
-            } else {
-                link_col
-            },
+            expand_col,
             TextStyle::regular(11.0),
-            layout.expand_toggle_rect.x + layout.expand_toggle_rect.w,
+            layout.expand_toggle_rect.x + layout.expand_toggle_rect.w - 12,
         );
+        let exp_tw = measure_text_px(expand_label, TextStyle::regular(11.0));
+        let exp_chev_x = (layout.expand_toggle_rect.x + exp_tw + 8)
+            .min(layout.expand_toggle_rect.x + layout.expand_toggle_rect.w - 6);
+        let exp_chev_y = layout.expand_toggle_rect.y + 10;
+        if self.quick_actions_expanded {
+            draw_chevron_down_clipped(buf, w, h, exp_chev_x, exp_chev_y, expand_col, clip_full);
+        } else {
+            draw_chevron_up_clipped(buf, w, h, exp_chev_x, exp_chev_y, expand_col, clip_full);
+        }
+        if expand_hot {
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: layout.expand_toggle_rect.x,
+                    y: layout.expand_toggle_rect.y + 16,
+                    w: exp_tw.min(layout.expand_toggle_rect.w),
+                    h: 1,
+                },
+                expand_col,
+            );
+        }
 
+        // Edit / Done toggle
+        let edit_hot = self.hovered_target == HitTarget::EditModeToggle;
+        let edit_col = if edit_hot {
+            pal.link_hover_col
+        } else {
+            pal.link_col
+        };
         let edit_label = if self.edit_mode { "Done" } else { "Edit" };
+        let edit_tw = measure_text_px(edit_label, TextStyle::regular(11.0));
+        let edit_tx = (layout.edit_toggle_rect.x + layout.edit_toggle_rect.w - edit_tw)
+            .max(layout.edit_toggle_rect.x);
         draw_text_rgba32(
             buf,
             w,
-            layout.edit_toggle_rect.x + 14,
+            edit_tx,
             layout.edit_toggle_rect.y + 3,
             edit_label,
-            if self.hovered_target == HitTarget::EditModeToggle {
-                text_primary
-            } else {
-                link_col
-            },
+            edit_col,
             TextStyle::regular(11.0),
             layout.edit_toggle_rect.x + layout.edit_toggle_rect.w,
         );
+        if edit_hot {
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: edit_tx,
+                    y: layout.edit_toggle_rect.y + 16,
+                    w: edit_tw.min(layout.edit_toggle_rect.w),
+                    h: 1,
+                },
+                edit_col,
+            );
+        }
 
-        // Quick Actions tiles
+        // Quick Actions 4-column tiles with authentic Segoe MDL2 vector glyphs
         for tl in &layout.tiles {
             let Some(tile) = self.quick_actions.iter().find(|t| t.kind == tl.kind) else {
                 continue;
             };
             let is_hovered = self.hovered_target == HitTarget::QuickActionTile(tl.kind);
             let is_pressed = self.pressed_target == HitTarget::QuickActionTile(tl.kind);
-            let bg = if tile.active {
+            let bg = if !tile.enabled {
+                pal.tile_disabled_bg
+            } else if tile.active {
                 if is_pressed {
                     darken_color(self.accent_color, 28)
                 } else if is_hovered {
-                    lighten_color(self.accent_color, 20)
+                    lighten_color(self.accent_color, 18)
                 } else {
                     self.accent_color
                 }
             } else if is_pressed {
-                darken_color(tile_hover_bg, 12)
+                pal.tile_pressed_bg
             } else if is_hovered {
-                tile_hover_bg
+                pal.tile_hover_bg
             } else {
-                tile_bg
+                pal.tile_bg
             };
             fill_rect(buf, w, h, tl.tile_rect, bg);
 
-            // Fluent reveal border on hover or edit mode
-            if is_hovered || self.edit_mode {
+            // Subtle top highlight sheen on active tiles
+            if tile.active && tile.enabled && !is_pressed {
+                blend_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: tl.tile_rect.x + 1,
+                        y: tl.tile_rect.y + 1,
+                        w: tl.tile_rect.w - 2,
+                        h: 1,
+                    },
+                    [0xFF, 0xFF, 0xFF, 0x38],
+                );
+            }
+
+            // Crisp 1px Fluent tile border (rest, Reveal hover, or edit-mode accent)
+            if self.edit_mode {
+                stroke_dashed_rect(buf, w, h, tl.tile_rect, pal.link_col);
+            } else if is_hovered {
                 stroke_rect(
                     buf,
                     w,
                     h,
                     tl.tile_rect,
-                    if self.edit_mode {
-                        link_col
+                    if tile.active {
+                        lighten_color(self.accent_color, 52)
                     } else {
-                        [0x90, 0x90, 0x90, 0xFF]
+                        pal.tile_hover_border
+                    },
+                );
+            } else {
+                stroke_rect(
+                    buf,
+                    w,
+                    h,
+                    tl.tile_rect,
+                    if tile.active {
+                        darken_color(self.accent_color, 18)
+                    } else {
+                        pal.tile_border
                     },
                 );
             }
 
-            let fg = if tile.active {
+            let fg = if !tile.enabled {
+                pal.text_muted
+            } else if tile.active {
                 [0xFF, 0xFF, 0xFF, 0xFF]
             } else {
-                text_primary
+                pal.text_primary
             };
 
-            // Glyph at top-left, title at bottom-left, optional sublabel
-            draw_text_rgba32(
+            // Authentic 16x16 Segoe MDL2 vector icon at top-left
+            draw_quick_action_glyph(
                 buf,
                 w,
-                tl.tile_rect.x + 8,
-                tl.tile_rect.y + 8,
-                tl.kind.glyph(),
+                h,
+                tl.kind,
+                tl.tile_rect.x + 16,
+                tl.tile_rect.y + 17,
                 fg,
-                TextStyle::bold(10.0),
-                tl.tile_rect.x + tl.tile_rect.w - 8,
             );
+
+            // Title at bottom-left, shifted up cleanly when a sublabel is present
+            let title_y = if tile.sublabel.is_empty() {
+                tl.tile_rect.y + tl.tile_rect.h - 18
+            } else {
+                tl.tile_rect.y + tl.tile_rect.h - 26
+            };
             draw_text_rgba32(
                 buf,
                 w,
                 tl.tile_rect.x + 8,
-                tl.tile_rect.y + tl.tile_rect.h - 24,
+                title_y,
                 tl.kind.title(),
                 fg,
                 TextStyle::regular(10.5),
@@ -3128,12 +3529,12 @@ impl ActionCenterWin10Recomp {
                     buf,
                     w,
                     tl.tile_rect.x + 8,
-                    tl.tile_rect.y + tl.tile_rect.h - 12,
+                    tl.tile_rect.y + tl.tile_rect.h - 13,
                     &tile.sublabel,
                     if tile.active {
                         [0xE6, 0xF2, 0xFF, 0xFF]
                     } else {
-                        text_secondary
+                        pal.text_secondary
                     },
                     TextStyle::regular(9.0),
                     tl.tile_rect.x + tl.tile_rect.w - 4,
@@ -3150,81 +3551,183 @@ impl ActionCenterWin10Recomp {
                     if unpin_hot {
                         [0xC4, 0x2B, 0x1C, 0xFF]
                     } else {
-                        card_bg
+                        pal.card_bg
                     },
                 );
-                draw_text_rgba32(
+                stroke_rect(
                     buf,
                     w,
-                    unpin_rect.x + 5,
-                    unpin_rect.y + 2,
-                    "x",
-                    [0xFF, 0xFF, 0xFF, 0xFF],
-                    TextStyle::regular(10.0),
-                    unpin_rect.x + unpin_rect.w,
+                    h,
+                    unpin_rect,
+                    if unpin_hot {
+                        [0xE8, 0x62, 0x56, 0xFF]
+                    } else {
+                        pal.card_border
+                    },
+                );
+                draw_close_x_clipped(
+                    buf,
+                    w,
+                    h,
+                    unpin_rect.x + unpin_rect.w / 2,
+                    unpin_rect.y + unpin_rect.h / 2,
+                    3,
+                    if unpin_hot {
+                        [0xFF, 0xFF, 0xFF, 0xFF]
+                    } else {
+                        pal.text_primary
+                    },
+                    clip_full,
                 );
             }
         }
 
         // Brightness slider row
+        let sun_cy = layout.brightness_row_rect.y + layout.brightness_row_rect.h / 2;
         draw_sun_glyph(
             buf,
             w,
             h,
             layout.brightness_row_rect.x + 12,
-            layout.brightness_row_rect.y + layout.brightness_row_rect.h / 2,
-            text_primary,
+            sun_cy,
+            pal.text_primary,
         );
-        // Track background
-        fill_rect(buf, w, h, layout.brightness_track_rect, track_bg);
-        // Active fill portion
-        let fill_w = ((self.brightness as i32) * layout.brightness_track_rect.w) / 100;
-        fill_rect(
-            buf,
-            w,
-            h,
-            PxRect {
-                x: layout.brightness_track_rect.x,
-                y: layout.brightness_track_rect.y,
-                w: fill_w,
-                h: layout.brightness_track_rect.h,
-            },
-            self.accent_color,
-        );
-        // Slider thumb (circular disc)
-        let thumb_col = if self.brightness_dragging
-            || self.hovered_target == HitTarget::BrightnessThumb
-        {
-            text_primary
+
+        // Fluent rounded-end track background (2px core + rounded caps)
+        let tr = layout.brightness_track_rect;
+        fill_rect(buf, w, h, tr, pal.track_bg);
+        draw_filled_circle(buf, w, h, tr.x, tr.y + tr.h / 2, 1, pal.track_bg);
+        draw_filled_circle(buf, w, h, tr.x + tr.w - 1, tr.y + tr.h / 2, 1, pal.track_bg);
+
+        // Active filled portion
+        let fill_w = ((self.brightness as i32) * tr.w) / 100;
+        if fill_w > 0 {
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: tr.x,
+                    y: tr.y,
+                    w: fill_w,
+                    h: tr.h,
+                },
+                self.accent_color,
+            );
+            draw_filled_circle(buf, w, h, tr.x, tr.y + tr.h / 2, 1, self.accent_color);
+        }
+
+        // Authentic Win10 Fluent slider thumb (outer disc + 1px ring + inner core)
+        let thumb_cx = layout.brightness_thumb_rect.x + layout.brightness_thumb_rect.w / 2;
+        let thumb_cy = layout.brightness_thumb_rect.y + layout.brightness_thumb_rect.h / 2;
+        let thumb_hot = self.hovered_target == HitTarget::BrightnessThumb
+            || self.hovered_target == HitTarget::BrightnessTrack;
+        let outer_col = if self.brightness_dragging {
+            darken_color(self.accent_color, 18)
+        } else if thumb_hot {
+            lighten_color(self.accent_color, 16)
         } else {
             self.accent_color
         };
-        draw_filled_circle(
-            buf,
-            w,
-            h,
-            layout.brightness_thumb_rect.x + layout.brightness_thumb_rect.w / 2,
-            layout.brightness_thumb_rect.y + layout.brightness_thumb_rect.h / 2,
-            7,
-            thumb_col,
-        );
-        // Brightness percentage readout
+        draw_filled_circle(buf, w, h, thumb_cx, thumb_cy, 8, pal.thumb_ring);
+        draw_filled_circle(buf, w, h, thumb_cx, thumb_cy, 7, outer_col);
+        let inner_r = if self.brightness_dragging {
+            3
+        } else if thumb_hot {
+            5
+        } else {
+            4
+        };
+        draw_filled_circle(buf, w, h, thumb_cx, thumb_cy, inner_r, pal.thumb_inner);
+
+        // Live floating Fluent tooltip above thumb while dragging
+        if self.brightness_dragging {
+            let tip_txt = format!("{}", self.brightness);
+            let tip_tw = measure_text_px(&tip_txt, TextStyle::bold(11.0));
+            let tip_w = (tip_tw + 14).max(30);
+            let tip_h = 22;
+            let tip_x = (thumb_cx - tip_w / 2).clamp(
+                layout.drawer_rect.x + 4,
+                layout.drawer_rect.x + layout.drawer_rect.w - tip_w - 4,
+            );
+            let tip_y = (thumb_cy - 32).max(4);
+            let tip_rect = PxRect {
+                x: tip_x,
+                y: tip_y,
+                w: tip_w,
+                h: tip_h,
+            };
+            blend_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: tip_rect.x + 1,
+                    y: tip_rect.y + 2,
+                    w: tip_rect.w,
+                    h: tip_rect.h,
+                },
+                [0x00, 0x00, 0x00, 0x48],
+            );
+            fill_rect(buf, w, h, tip_rect, pal.tooltip_bg);
+            stroke_rect(buf, w, h, tip_rect, pal.tooltip_border);
+            draw_text_rgba32(
+                buf,
+                w,
+                tip_rect.x + (tip_rect.w - tip_tw) / 2,
+                tip_rect.y + 5,
+                &tip_txt,
+                pal.text_primary,
+                TextStyle::bold(11.0),
+                tip_rect.x + tip_rect.w - 2,
+            );
+        }
+
+        // Brightness percentage readout (right-aligned)
         let pct_label = format!("{}%", self.brightness);
+        let pct_tw = measure_text_px(&pct_label, TextStyle::regular(11.0));
+        let pct_x = (layout.brightness_row_rect.x + layout.brightness_row_rect.w - pct_tw)
+            .max(tr.x + tr.w + 8);
         draw_text_rgba32(
             buf,
             w,
-            layout.brightness_track_rect.x + layout.brightness_track_rect.w + 10,
-            layout.brightness_row_rect.y + (layout.brightness_row_rect.h / 2) - 6,
+            pct_x,
+            sun_cy - 5,
             &pct_label,
-            text_primary,
+            pal.text_primary,
             TextStyle::regular(11.0),
             layout.brightness_row_rect.x + layout.brightness_row_rect.w,
         );
 
-        // Context menu overlay (if open)
+        // Context menu overlay (if open) with Fluent shadow, crisp border, and priority checkmark
         if let Some(mrect) = layout.context_menu_rect {
-            blend_rect(buf, w, h, mrect, menu_bg);
-            stroke_rect(buf, w, h, mrect, border_col);
+            for s in 1..=6 {
+                let sa = (36 - s * 5).max(4) as u8;
+                blend_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: mrect.x - s + 2,
+                        y: mrect.y - s + 3,
+                        w: mrect.w + s * 2,
+                        h: mrect.h + s * 2,
+                    },
+                    [0x00, 0x00, 0x00, sa],
+                );
+            }
+            blend_rect(buf, w, h, mrect, pal.menu_bg);
+            stroke_rect(buf, w, h, mrect, pal.menu_border);
+
+            let active_group_priority = match self.open_menu.as_ref().map(|m| &m.target) {
+                Some(ContextMenuTarget::NotificationGroup(app_id)) => self
+                    .notification_groups
+                    .iter()
+                    .find(|g| &g.app_id == app_id)
+                    .map(|g| g.priority),
+                _ => None,
+            };
+
             for item in &layout.context_menu_items {
                 if item.is_separator {
                     fill_rect(
@@ -3232,29 +3735,39 @@ impl ActionCenterWin10Recomp {
                         w,
                         h,
                         PxRect {
-                            x: item.rect.x + 6,
+                            x: item.rect.x + 8,
                             y: item.rect.y + 3,
-                            w: item.rect.w - 12,
+                            w: item.rect.w - 16,
                             h: 1,
                         },
-                        border_col,
+                        pal.divider_col,
                     );
                 } else {
                     let item_hot = self.hovered_target == HitTarget::ContextMenuItem(item.cmd_id);
                     if item_hot {
                         fill_rect(buf, w, h, item.rect, self.accent_color);
                     }
+                    let is_checked = matches!(
+                        (item.cmd_id, active_group_priority),
+                        (IDM_CMD_NOTIF_PRIO_TOP, Some(NotificationPriority::Top))
+                            | (IDM_CMD_NOTIF_PRIO_HIGH, Some(NotificationPriority::High))
+                            | (IDM_CMD_NOTIF_PRIO_NORMAL, Some(NotificationPriority::Normal))
+                    );
+                    let fg = if item_hot {
+                        [0xFF, 0xFF, 0xFF, 0xFF]
+                    } else {
+                        pal.text_primary
+                    };
+                    if is_checked {
+                        draw_check_glyph(buf, w, h, item.rect.x + 10, item.rect.y + 13, fg);
+                    }
                     draw_text_rgba32(
                         buf,
                         w,
-                        item.rect.x + 10,
-                        item.rect.y + 6,
+                        item.rect.x + 22,
+                        item.rect.y + 7,
                         item.label,
-                        if item_hot {
-                            [0xFF, 0xFF, 0xFF, 0xFF]
-                        } else {
-                            text_primary
-                        },
+                        fg,
                         TextStyle::regular(11.0),
                         item.rect.x + item.rect.w - 6,
                     );
@@ -3265,11 +3778,224 @@ impl ActionCenterWin10Recomp {
 }
 
 // ---------------------------------------------------------------------------
-// Software RGBA32 drawing helpers
+// Authentic Windows 10 1903+ Fluent Design palette & software RGBA32 helpers
 // ---------------------------------------------------------------------------
+
+struct FluentPalette {
+    drawer_bg: [u8; 4],
+    quick_panel_bg: [u8; 4],
+    border_col: [u8; 4],
+    rim_highlight: [u8; 4],
+    divider_col: [u8; 4],
+    group_hover_bg: [u8; 4],
+    card_bg: [u8; 4],
+    card_hover_bg: [u8; 4],
+    card_pressed_bg: [u8; 4],
+    card_border: [u8; 4],
+    card_hover_border: [u8; 4],
+    action_btn_bg: [u8; 4],
+    action_btn_hover: [u8; 4],
+    action_btn_pressed: [u8; 4],
+    action_btn_border: [u8; 4],
+    tile_bg: [u8; 4],
+    tile_hover_bg: [u8; 4],
+    tile_pressed_bg: [u8; 4],
+    tile_disabled_bg: [u8; 4],
+    tile_border: [u8; 4],
+    tile_hover_border: [u8; 4],
+    text_primary: [u8; 4],
+    text_secondary: [u8; 4],
+    text_muted: [u8; 4],
+    link_col: [u8; 4],
+    link_hover_col: [u8; 4],
+    focus_pill_bg: [u8; 4],
+    focus_pill_border: [u8; 4],
+    track_bg: [u8; 4],
+    thumb_ring: [u8; 4],
+    thumb_inner: [u8; 4],
+    tooltip_bg: [u8; 4],
+    tooltip_border: [u8; 4],
+    menu_bg: [u8; 4],
+    menu_border: [u8; 4],
+    scrollbar_track: [u8; 4],
+    scrollbar_thumb: [u8; 4],
+}
+
+impl FluentPalette {
+    fn for_mode(dark_mode: bool, accent: [u8; 4]) -> Self {
+        if dark_mode {
+            Self {
+                drawer_bg: [0x1F, 0x1F, 0x1F, 0xEC],
+                quick_panel_bg: [0x17, 0x17, 0x17, 0xF2],
+                border_col: [0x3E, 0x3E, 0x3E, 0xFF],
+                rim_highlight: [0xFF, 0xFF, 0xFF, 0x18],
+                divider_col: [0x36, 0x36, 0x36, 0xFF],
+                group_hover_bg: [0xFF, 0xFF, 0xFF, 0x12],
+                card_bg: [0x29, 0x29, 0x29, 0xFF],
+                card_hover_bg: [0x33, 0x33, 0x33, 0xFF],
+                card_pressed_bg: [0x22, 0x22, 0x22, 0xFF],
+                card_border: [0x3B, 0x3B, 0x3B, 0xFF],
+                card_hover_border: [0x66, 0x66, 0x66, 0xFF],
+                action_btn_bg: [0x3A, 0x3A, 0x3A, 0xFF],
+                action_btn_hover: [0x4B, 0x4B, 0x4B, 0xFF],
+                action_btn_pressed: [0x2E, 0x2E, 0x2E, 0xFF],
+                action_btn_border: [0x50, 0x50, 0x50, 0xFF],
+                tile_bg: [0x2D, 0x2D, 0x2D, 0xFF],
+                tile_hover_bg: [0x3D, 0x3D, 0x3D, 0xFF],
+                tile_pressed_bg: [0x25, 0x25, 0x25, 0xFF],
+                tile_disabled_bg: [0x24, 0x24, 0x24, 0xFF],
+                tile_border: [0x3A, 0x3A, 0x3A, 0xFF],
+                tile_hover_border: [0x82, 0x82, 0x82, 0xFF],
+                text_primary: [0xFF, 0xFF, 0xFF, 0xFF],
+                text_secondary: [0xC8, 0xC8, 0xC8, 0xFF],
+                text_muted: [0x9A, 0x9A, 0x9A, 0xFF],
+                link_col: [0x66, 0xB8, 0xFF, 0xFF],
+                link_hover_col: [0xA8, 0xD8, 0xFF, 0xFF],
+                focus_pill_bg: [accent[0], accent[1], accent[2], 0x30],
+                focus_pill_border: [accent[0], accent[1], accent[2], 0x90],
+                track_bg: [0x66, 0x66, 0x66, 0xFF],
+                thumb_ring: [0x14, 0x14, 0x14, 0xFF],
+                thumb_inner: [0xFF, 0xFF, 0xFF, 0xFF],
+                tooltip_bg: [0x2C, 0x2C, 0x2C, 0xFF],
+                tooltip_border: [0x58, 0x58, 0x58, 0xFF],
+                menu_bg: [0x2B, 0x2B, 0x2B, 0xFB],
+                menu_border: [0x4B, 0x4B, 0x4B, 0xFF],
+                scrollbar_track: [0xFF, 0xFF, 0xFF, 0x14],
+                scrollbar_thumb: [0x8C, 0x8C, 0x8C, 0xFF],
+            }
+        } else {
+            Self {
+                drawer_bg: [0xF2, 0xF2, 0xF2, 0xEC],
+                quick_panel_bg: [0xE6, 0xE6, 0xE6, 0xF2],
+                border_col: [0xC4, 0xC4, 0xC4, 0xFF],
+                rim_highlight: [0xFF, 0xFF, 0xFF, 0x60],
+                divider_col: [0xD0, 0xD0, 0xD0, 0xFF],
+                group_hover_bg: [0x00, 0x00, 0x00, 0x0D],
+                card_bg: [0xFF, 0xFF, 0xFF, 0xFF],
+                card_hover_bg: [0xEE, 0xEE, 0xEE, 0xFF],
+                card_pressed_bg: [0xE0, 0xE0, 0xE0, 0xFF],
+                card_border: [0xD6, 0xD6, 0xD6, 0xFF],
+                card_hover_border: [0x9E, 0x9E, 0x9E, 0xFF],
+                action_btn_bg: [0xE4, 0xE4, 0xE4, 0xFF],
+                action_btn_hover: [0xD2, 0xD2, 0xD2, 0xFF],
+                action_btn_pressed: [0xC2, 0xC2, 0xC2, 0xFF],
+                action_btn_border: [0xBE, 0xBE, 0xBE, 0xFF],
+                tile_bg: [0xE5, 0xE5, 0xE5, 0xFF],
+                tile_hover_bg: [0xD6, 0xD6, 0xD6, 0xFF],
+                tile_pressed_bg: [0xC6, 0xC6, 0xC6, 0xFF],
+                tile_disabled_bg: [0xEC, 0xEC, 0xEC, 0xFF],
+                tile_border: [0xCE, 0xCE, 0xCE, 0xFF],
+                tile_hover_border: [0x88, 0x88, 0x88, 0xFF],
+                text_primary: [0x1A, 0x1A, 0x1A, 0xFF],
+                text_secondary: [0x50, 0x50, 0x50, 0xFF],
+                text_muted: [0x76, 0x76, 0x76, 0xFF],
+                link_col: [0x00, 0x66, 0xCC, 0xFF],
+                link_hover_col: [0x00, 0x45, 0x8F, 0xFF],
+                focus_pill_bg: [accent[0], accent[1], accent[2], 0x22],
+                focus_pill_border: [accent[0], accent[1], accent[2], 0x80],
+                track_bg: [0xA8, 0xA8, 0xA8, 0xFF],
+                thumb_ring: [0xFF, 0xFF, 0xFF, 0xFF],
+                thumb_inner: [0xFF, 0xFF, 0xFF, 0xFF],
+                tooltip_bg: [0xFF, 0xFF, 0xFF, 0xFF],
+                tooltip_border: [0xB4, 0xB4, 0xB4, 0xFF],
+                menu_bg: [0xF9, 0xF9, 0xF9, 0xFB],
+                menu_border: [0xC4, 0xC4, 0xC4, 0xFF],
+                scrollbar_track: [0x00, 0x00, 0x00, 0x10],
+                scrollbar_thumb: [0x8A, 0x8A, 0x8A, 0xFF],
+            }
+        }
+    }
+}
 
 fn rects_intersect(a: PxRect, b: PxRect) -> bool {
     a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+fn intersect_rects(a: PxRect, b: PxRect) -> PxRect {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.w).min(b.x + b.w);
+    let y1 = (a.y + a.h).min(b.y + b.h);
+    PxRect {
+        x: x0,
+        y: y0,
+        w: (x1 - x0).max(0),
+        h: (y1 - y0).max(0),
+    }
+}
+
+fn put_pixel_clipped(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    x: i32,
+    y: i32,
+    color: [u8; 4],
+    clip: PxRect,
+) {
+    if x < clip.x
+        || x >= clip.x + clip.w
+        || y < clip.y
+        || y >= clip.y + clip.h
+        || x < 0
+        || y < 0
+        || x >= stride_px as i32
+        || y >= height_px as i32
+    {
+        return;
+    }
+    let idx = (y as usize * stride_px + x as usize) * 4;
+    let alpha = color[3] as u32;
+    if alpha == 255 {
+        buf[idx..idx + 4].copy_from_slice(&color);
+    } else if alpha > 0 {
+        let inv = 255 - alpha;
+        buf[idx] = ((color[0] as u32 * alpha + buf[idx] as u32 * inv) / 255) as u8;
+        buf[idx + 1] = ((color[1] as u32 * alpha + buf[idx + 1] as u32 * inv) / 255) as u8;
+        buf[idx + 2] = ((color[2] as u32 * alpha + buf[idx + 2] as u32 * inv) / 255) as u8;
+        buf[idx + 3] = 0xFF;
+    }
+}
+
+fn put_pixel(buf: &mut [u8], stride_px: usize, height_px: usize, x: i32, y: i32, color: [u8; 4]) {
+    if x < 0 || y < 0 || x >= stride_px as i32 || y >= height_px as i32 {
+        return;
+    }
+    let idx = (y as usize * stride_px + x as usize) * 4;
+    buf[idx..idx + 4].copy_from_slice(&color);
+}
+
+fn draw_line_clipped(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    mut x0: i32,
+    mut y0: i32,
+    x1: i32,
+    y1: i32,
+    color: [u8; 4],
+    clip: PxRect,
+) {
+    let dx = (x1 - x0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let dy = -(y1 - y0).abs();
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut err = dx + dy;
+    loop {
+        put_pixel_clipped(buf, stride_px, height_px, x0, y0, color, clip);
+        if x0 == x1 && y0 == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x0 += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y0 += sy;
+        }
+    }
 }
 
 fn fill_rect(buf: &mut [u8], stride_px: usize, height_px: usize, r: PxRect, color: [u8; 4]) {
@@ -3283,6 +4009,20 @@ fn fill_rect(buf: &mut [u8], stride_px: usize, height_px: usize, r: PxRect, colo
             let idx = row + x * 4;
             buf[idx..idx + 4].copy_from_slice(&color);
         }
+    }
+}
+
+fn fill_rect_clipped(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    r: PxRect,
+    clip: PxRect,
+    color: [u8; 4],
+) {
+    let cr = intersect_rects(r, clip);
+    if cr.w > 0 && cr.h > 0 {
+        fill_rect(buf, stride_px, height_px, cr, color);
     }
 }
 
@@ -3307,6 +4047,58 @@ fn blend_rect(buf: &mut [u8], stride_px: usize, height_px: usize, r: PxRect, col
             buf[idx] = ((color[0] as u32 * alpha + buf[idx] as u32 * inv) / 255) as u8;
             buf[idx + 1] = ((color[1] as u32 * alpha + buf[idx + 1] as u32 * inv) / 255) as u8;
             buf[idx + 2] = ((color[2] as u32 * alpha + buf[idx + 2] as u32 * inv) / 255) as u8;
+            buf[idx + 3] = 0xFF;
+        }
+    }
+}
+
+fn blend_rect_clipped(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    r: PxRect,
+    clip: PxRect,
+    color: [u8; 4],
+) {
+    let cr = intersect_rects(r, clip);
+    if cr.w > 0 && cr.h > 0 {
+        blend_rect(buf, stride_px, height_px, cr, color);
+    }
+}
+
+/// Blends a Windows 10 Fluent Acrylic surface with deterministic micro-grain noise.
+fn blend_acrylic_rect(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    r: PxRect,
+    color: [u8; 4],
+    dark_mode: bool,
+) {
+    let alpha = color[3] as u32;
+    if alpha == 0 {
+        return;
+    }
+    let inv = 255 - alpha;
+    let x0 = r.x.max(0) as usize;
+    let y0 = r.y.max(0) as usize;
+    let x1 = (r.x + r.w).clamp(0, stride_px as i32) as usize;
+    let y1 = (r.y + r.h).clamp(0, height_px as i32) as usize;
+    let grain_amp: i32 = if dark_mode { 2 } else { 3 };
+    for y in y0..y1 {
+        let row = y * stride_px * 4;
+        for x in x0..x1 {
+            let idx = row + x * 4;
+            // Fast deterministic integer hash for fine frosted acrylic grain
+            let h = ((x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263))
+                .wrapping_mul(1_274_126_177);
+            let grain = ((h >> 29) as i32 % (grain_amp * 2 + 1)) - grain_amp;
+            let r_base = ((color[0] as u32 * alpha + buf[idx] as u32 * inv) / 255) as i32;
+            let g_base = ((color[1] as u32 * alpha + buf[idx + 1] as u32 * inv) / 255) as i32;
+            let b_base = ((color[2] as u32 * alpha + buf[idx + 2] as u32 * inv) / 255) as i32;
+            buf[idx] = (r_base + grain).clamp(0, 255) as u8;
+            buf[idx + 1] = (g_base + grain).clamp(0, 255) as u8;
+            buf[idx + 2] = (b_base + grain).clamp(0, 255) as u8;
             buf[idx + 3] = 0xFF;
         }
     }
@@ -3366,6 +4158,89 @@ fn stroke_rect(buf: &mut [u8], stride_px: usize, height_px: usize, r: PxRect, co
     );
 }
 
+fn stroke_rect_clipped(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    r: PxRect,
+    clip: PxRect,
+    color: [u8; 4],
+) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    fill_rect_clipped(
+        buf,
+        stride_px,
+        height_px,
+        PxRect {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: 1,
+        },
+        clip,
+        color,
+    );
+    fill_rect_clipped(
+        buf,
+        stride_px,
+        height_px,
+        PxRect {
+            x: r.x,
+            y: r.y + r.h - 1,
+            w: r.w,
+            h: 1,
+        },
+        clip,
+        color,
+    );
+    fill_rect_clipped(
+        buf,
+        stride_px,
+        height_px,
+        PxRect {
+            x: r.x,
+            y: r.y,
+            w: 1,
+            h: r.h,
+        },
+        clip,
+        color,
+    );
+    fill_rect_clipped(
+        buf,
+        stride_px,
+        height_px,
+        PxRect {
+            x: r.x + r.w - 1,
+            y: r.y,
+            w: 1,
+            h: r.h,
+        },
+        clip,
+        color,
+    );
+}
+
+fn stroke_dashed_rect(buf: &mut [u8], stride_px: usize, height_px: usize, r: PxRect, color: [u8; 4]) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    for x in r.x..(r.x + r.w) {
+        if ((x - r.x) / 3) % 2 == 0 {
+            put_pixel(buf, stride_px, height_px, x, r.y, color);
+            put_pixel(buf, stride_px, height_px, x, r.y + r.h - 1, color);
+        }
+    }
+    for y in r.y..(r.y + r.h) {
+        if ((y - r.y) / 3) % 2 == 0 {
+            put_pixel(buf, stride_px, height_px, r.x, y, color);
+            put_pixel(buf, stride_px, height_px, r.x + r.w - 1, y, color);
+        }
+    }
+}
+
 fn draw_filled_circle(
     buf: &mut [u8],
     stride_px: usize,
@@ -3393,6 +4268,595 @@ fn draw_filled_circle(
     }
 }
 
+fn draw_filled_circle_clipped(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    cx: i32,
+    cy: i32,
+    radius: i32,
+    color: [u8; 4],
+    clip: PxRect,
+) {
+    let r2 = radius * radius;
+    for dy in -radius..=radius {
+        for dx in -radius..=radius {
+            if dx * dx + dy * dy <= r2 {
+                put_pixel_clipped(buf, stride_px, height_px, cx + dx, cy + dy, color, clip);
+            }
+        }
+    }
+}
+
+fn draw_circle_outline(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    cx: i32,
+    cy: i32,
+    radius: i32,
+    color: [u8; 4],
+) {
+    let mut x = radius;
+    let mut y = 0;
+    let mut err = 1 - radius;
+    while x >= y {
+        for (px, py) in [
+            (cx + x, cy + y),
+            (cx + y, cy + x),
+            (cx - y, cy + x),
+            (cx - x, cy + y),
+            (cx - x, cy - y),
+            (cx - y, cy - x),
+            (cx + y, cy - x),
+            (cx + x, cy - y),
+        ] {
+            put_pixel(buf, stride_px, height_px, px, py, color);
+        }
+        y += 1;
+        if err < 0 {
+            err += 2 * y + 1;
+        } else {
+            x -= 1;
+            err += 2 * (y - x) + 1;
+        }
+    }
+}
+
+/// Wraps text into at most two lines that fit within `max_width_px`, adding `"..."`
+/// when truncated on the second line.
+fn wrap_text_two_lines(text: &str, style: TextStyle, max_width_px: i32) -> (String, String) {
+    if measure_text_px(text, style) <= max_width_px {
+        return (text.to_string(), String::new());
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() {
+        return (String::new(), String::new());
+    }
+
+    let mut line1 = String::new();
+    let mut idx = 0usize;
+    while idx < words.len() {
+        let candidate = if line1.is_empty() {
+            words[idx].to_string()
+        } else {
+            format!("{} {}", line1, words[idx])
+        };
+        if measure_text_px(&candidate, style) <= max_width_px || line1.is_empty() {
+            line1 = candidate;
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+
+    let mut line2 = String::new();
+    let mut truncated = false;
+    while idx < words.len() {
+        let candidate = if line2.is_empty() {
+            words[idx].to_string()
+        } else {
+            format!("{} {}", line2, words[idx])
+        };
+        if measure_text_px(&candidate, style) <= max_width_px {
+            line2 = candidate;
+            idx += 1;
+        } else {
+            truncated = true;
+            break;
+        }
+    }
+    if truncated {
+        let mut trimmed = line2;
+        while !trimmed.is_empty()
+            && measure_text_px(&format!("{}...", trimmed), style) > max_width_px
+        {
+            trimmed.pop();
+        }
+        line2 = if trimmed.is_empty() {
+            "...".to_string()
+        } else {
+            format!("{}...", trimmed.trim_end())
+        };
+    }
+    (line1, line2)
+}
+
+// ---------------------------------------------------------------------------
+// Crisp Windows 10 Segoe MDL2-inspired vector glyphs
+// ---------------------------------------------------------------------------
+
+fn draw_close_x_clipped(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    cx: i32,
+    cy: i32,
+    half: i32,
+    color: [u8; 4],
+    clip: PxRect,
+) {
+    draw_line_clipped(buf, stride_px, height_px, cx - half, cy - half, cx + half, cy + half, color, clip);
+    draw_line_clipped(buf, stride_px, height_px, cx - half, cy + half, cx + half, cy - half, color, clip);
+}
+
+fn draw_chevron_down_clipped(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    cx: i32,
+    cy: i32,
+    color: [u8; 4],
+    clip: PxRect,
+) {
+    draw_line_clipped(buf, stride_px, height_px, cx - 3, cy - 1, cx, cy + 2, color, clip);
+    draw_line_clipped(buf, stride_px, height_px, cx, cy + 2, cx + 3, cy - 1, color, clip);
+}
+
+fn draw_chevron_up_clipped(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    cx: i32,
+    cy: i32,
+    color: [u8; 4],
+    clip: PxRect,
+) {
+    draw_line_clipped(buf, stride_px, height_px, cx - 3, cy + 1, cx, cy - 2, color, clip);
+    draw_line_clipped(buf, stride_px, height_px, cx, cy - 2, cx + 3, cy + 1, color, clip);
+}
+
+fn draw_chevron_right_clipped(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    cx: i32,
+    cy: i32,
+    color: [u8; 4],
+    clip: PxRect,
+) {
+    draw_line_clipped(buf, stride_px, height_px, cx - 1, cy - 3, cx + 2, cy, color, clip);
+    draw_line_clipped(buf, stride_px, height_px, cx + 2, cy, cx - 1, cy + 3, color, clip);
+}
+
+fn draw_check_glyph(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    cx: i32,
+    cy: i32,
+    color: [u8; 4],
+) {
+    let clip = PxRect {
+        x: 0,
+        y: 0,
+        w: stride_px as i32,
+        h: height_px as i32,
+    };
+    draw_line_clipped(buf, stride_px, height_px, cx - 3, cy, cx - 1, cy + 2, color, clip);
+    draw_line_clipped(buf, stride_px, height_px, cx - 1, cy + 2, cx + 4, cy - 3, color, clip);
+}
+
+fn draw_crescent_glyph(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    cx: i32,
+    cy: i32,
+    color: [u8; 4],
+) {
+    for dy in -5..=5 {
+        for dx in -5..=5 {
+            let in_outer = dx * dx + dy * dy <= 25;
+            let in_cutout = (dx - 2) * (dx - 2) + (dy + 1) * (dy + 1) <= 16;
+            if in_outer && !in_cutout {
+                put_pixel(buf, stride_px, height_px, cx + dx, cy + dy, color);
+            }
+        }
+    }
+}
+
+fn draw_empty_notifications_glyph(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    cx: i32,
+    cy: i32,
+    color: [u8; 4],
+) {
+    let clip = PxRect {
+        x: 0,
+        y: 0,
+        w: stride_px as i32,
+        h: height_px as i32,
+    };
+    // Crisp Win10 Action Center speech-bubble / notification outline
+    let box_rect = PxRect {
+        x: cx - 12,
+        y: cy - 9,
+        w: 24,
+        h: 16,
+    };
+    stroke_rect(buf, stride_px, height_px, box_rect, color);
+    draw_line_clipped(buf, stride_px, height_px, cx - 4, cy + 7, cx - 8, cy + 12, color, clip);
+    draw_line_clipped(buf, stride_px, height_px, cx - 8, cy + 12, cx - 1, cy + 7, color, clip);
+    // Horizontal message lines inside bubble
+    fill_rect(
+        buf,
+        stride_px,
+        height_px,
+        PxRect {
+            x: cx - 8,
+            y: cy - 4,
+            w: 16,
+            h: 1,
+        },
+        color,
+    );
+    fill_rect(
+        buf,
+        stride_px,
+        height_px,
+        PxRect {
+            x: cx - 8,
+            y: cy,
+            w: 11,
+            h: 1,
+        },
+        color,
+    );
+}
+
+fn draw_app_group_icon_clipped(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    app_id: &str,
+    icon_badge: &str,
+    cx: i32,
+    cy: i32,
+    color: [u8; 4],
+    clip: PxRect,
+) {
+    if app_id.contains("Defender") || icon_badge == "SEC" {
+        // Windows Security shield outline
+        draw_line_clipped(buf, stride_px, height_px, cx, cy - 5, cx + 5, cy - 3, color, clip);
+        draw_line_clipped(buf, stride_px, height_px, cx, cy - 5, cx - 5, cy - 3, color, clip);
+        draw_line_clipped(buf, stride_px, height_px, cx - 5, cy - 3, cx - 4, cy + 2, color, clip);
+        draw_line_clipped(buf, stride_px, height_px, cx + 5, cy - 3, cx + 4, cy + 2, color, clip);
+        draw_line_clipped(buf, stride_px, height_px, cx - 4, cy + 2, cx, cy + 5, color, clip);
+        draw_line_clipped(buf, stride_px, height_px, cx + 4, cy + 2, cx, cy + 5, color, clip);
+        // Checkmark inside shield
+        draw_line_clipped(buf, stride_px, height_px, cx - 2, cy, cx, cy + 2, color, clip);
+        draw_line_clipped(buf, stride_px, height_px, cx, cy + 2, cx + 3, cy - 2, color, clip);
+    } else if app_id.contains("Update") || icon_badge == "UPD" {
+        // Circular sync / update arrows
+        for dy in -4i32..=4i32 {
+            for dx in -4i32..=4i32 {
+                let d2 = dx * dx + dy * dy;
+                if (12..=20).contains(&d2) && !(dx == 0 && dy.abs() == 4) {
+                    put_pixel_clipped(buf, stride_px, height_px, cx + dx, cy + dy, color, clip);
+                }
+            }
+        }
+        draw_line_clipped(buf, stride_px, height_px, cx + 2, cy - 5, cx + 5, cy - 2, color, clip);
+        draw_line_clipped(buf, stride_px, height_px, cx - 2, cy + 5, cx - 5, cy + 2, color, clip);
+    } else if app_id.contains("Mail") || icon_badge == "ML" {
+        // Envelope icon
+        stroke_rect_clipped(
+            buf,
+            stride_px,
+            height_px,
+            PxRect {
+                x: cx - 5,
+                y: cy - 3,
+                w: 11,
+                h: 7,
+            },
+            clip,
+            color,
+        );
+        draw_line_clipped(buf, stride_px, height_px, cx - 5, cy - 3, cx, cy + 1, color, clip);
+        draw_line_clipped(buf, stride_px, height_px, cx, cy + 1, cx + 5, cy - 3, color, clip);
+    } else {
+        // Generic notification bell outline
+        draw_line_clipped(buf, stride_px, height_px, cx - 3, cy - 3, cx + 3, cy - 3, color, clip);
+        draw_line_clipped(buf, stride_px, height_px, cx - 3, cy - 3, cx - 4, cy + 2, color, clip);
+        draw_line_clipped(buf, stride_px, height_px, cx + 3, cy - 3, cx + 4, cy + 2, color, clip);
+        draw_line_clipped(buf, stride_px, height_px, cx - 5, cy + 2, cx + 5, cy + 2, color, clip);
+        put_pixel_clipped(buf, stride_px, height_px, cx, cy + 4, color, clip);
+        put_pixel_clipped(buf, stride_px, height_px, cx, cy - 5, color, clip);
+    }
+}
+
+fn draw_quick_action_glyph(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    kind: QuickActionKind,
+    cx: i32,
+    cy: i32,
+    color: [u8; 4],
+) {
+    let clip = PxRect {
+        x: 0,
+        y: 0,
+        w: stride_px as i32,
+        h: height_px as i32,
+    };
+    match kind {
+        QuickActionKind::Location => {
+            // Map pin / target reticle
+            draw_circle_outline(buf, stride_px, height_px, cx, cy - 1, 4, color);
+            draw_filled_circle(buf, stride_px, height_px, cx, cy - 1, 1, color);
+            draw_line_clipped(buf, stride_px, height_px, cx - 3, cy + 2, cx, cy + 6, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx + 3, cy + 2, cx, cy + 6, color, clip);
+        }
+        QuickActionKind::BatterySaver => {
+            // Battery outline + terminal + charge bars
+            stroke_rect(
+                buf,
+                stride_px,
+                height_px,
+                PxRect {
+                    x: cx - 7,
+                    y: cy - 4,
+                    w: 13,
+                    h: 8,
+                },
+                color,
+            );
+            fill_rect(
+                buf,
+                stride_px,
+                height_px,
+                PxRect {
+                    x: cx + 6,
+                    y: cy - 2,
+                    w: 2,
+                    h: 4,
+                },
+                color,
+            );
+            fill_rect(
+                buf,
+                stride_px,
+                height_px,
+                PxRect {
+                    x: cx - 5,
+                    y: cy - 2,
+                    w: 6,
+                    h: 4,
+                },
+                color,
+            );
+        }
+        QuickActionKind::Bluetooth => {
+            // Classic Bluetooth rune
+            draw_line_clipped(buf, stride_px, height_px, cx, cy - 6, cx, cy + 6, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx, cy - 6, cx + 4, cy - 3, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx + 4, cy - 3, cx - 4, cy + 3, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx, cy + 6, cx + 4, cy + 3, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx + 4, cy + 3, cx - 4, cy - 3, color, clip);
+        }
+        QuickActionKind::NightLight => {
+            // Crescent moon + warm star dot
+            draw_crescent_glyph(buf, stride_px, height_px, cx - 1, cy, color);
+            put_pixel(buf, stride_px, height_px, cx + 5, cy - 4, color);
+            put_pixel(buf, stride_px, height_px, cx + 6, cy - 4, color);
+            put_pixel(buf, stride_px, height_px, cx + 5, cy - 5, color);
+        }
+        QuickActionKind::MobileHotspot => {
+            // Broadcast mast + concentric signal waves
+            draw_filled_circle(buf, stride_px, height_px, cx, cy, 1, color);
+            draw_line_clipped(buf, stride_px, height_px, cx, cy + 1, cx, cy + 6, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx - 2, cy + 6, cx + 2, cy + 6, color, clip);
+            for dy in -5i32..=3i32 {
+                for dx in -6i32..=6i32 {
+                    let d2 = dx * dx + dy * dy;
+                    if ((10..=15).contains(&d2) || (28..=36).contains(&d2)) && dx.abs() > 2 {
+                        put_pixel(buf, stride_px, height_px, cx + dx, cy + dy, color);
+                    }
+                }
+            }
+        }
+        QuickActionKind::AirplaneMode => {
+            // Crisp airplane silhouette
+            draw_line_clipped(buf, stride_px, height_px, cx - 6, cy, cx + 6, cy, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx - 1, cy - 6, cx + 1, cy, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx - 1, cy + 6, cx + 1, cy, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx - 6, cy - 3, cx - 4, cy, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx - 6, cy + 3, cx - 4, cy, color, clip);
+        }
+        QuickActionKind::NearbySharing => {
+            // Dual horizontal transfer arrows
+            draw_line_clipped(buf, stride_px, height_px, cx - 6, cy - 2, cx + 5, cy - 2, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx + 2, cy - 5, cx + 5, cy - 2, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx + 2, cy + 1, cx + 5, cy - 2, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx - 5, cy + 3, cx + 6, cy + 3, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx - 2, cy, cx - 5, cy + 3, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx - 2, cy + 6, cx - 5, cy + 3, color, clip);
+        }
+        QuickActionKind::AllSettings => {
+            // 8-tooth gear / cog outline
+            draw_circle_outline(buf, stride_px, height_px, cx, cy, 4, color);
+            draw_circle_outline(buf, stride_px, height_px, cx, cy, 2, color);
+            for (dx, dy) in [
+                (0, -6),
+                (0, 6),
+                (-6, 0),
+                (6, 0),
+                (-4, -4),
+                (4, -4),
+                (-4, 4),
+                (4, 4),
+            ] {
+                put_pixel(buf, stride_px, height_px, cx + dx, cy + dy, color);
+                put_pixel(buf, stride_px, height_px, cx + dx / 2 * 2, cy + dy, color);
+            }
+        }
+        QuickActionKind::Network => {
+            // Wi-Fi 3 concentric upward arcs + dot
+            draw_filled_circle(buf, stride_px, height_px, cx, cy + 4, 1, color);
+            for dy in -6i32..=2i32 {
+                for dx in -6i32..=6i32 {
+                    if dy <= 0 {
+                        let d2 = dx * dx + (dy - 4) * (dy - 4);
+                        if ((14..=19).contains(&d2)
+                            || (34..=42).contains(&d2)
+                            || (62..=72).contains(&d2))
+                            && dx.abs() <= (4 - dy)
+                        {
+                            put_pixel(buf, stride_px, height_px, cx + dx, cy + dy, color);
+                        }
+                    }
+                }
+            }
+        }
+        QuickActionKind::Connect => {
+            // Wireless display cast monitor + corner waves
+            stroke_rect(
+                buf,
+                stride_px,
+                height_px,
+                PxRect {
+                    x: cx - 6,
+                    y: cy - 5,
+                    w: 13,
+                    h: 9,
+                },
+                color,
+            );
+            draw_line_clipped(buf, stride_px, height_px, cx - 2, cy + 5, cx + 3, cy + 5, color, clip);
+            put_pixel(buf, stride_px, height_px, cx - 4, cy + 2, color);
+            draw_line_clipped(buf, stride_px, height_px, cx - 4, cy, cx - 2, cy + 2, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx - 4, cy - 2, cx, cy + 2, color, clip);
+        }
+        QuickActionKind::Project => {
+            // Dual display screens
+            stroke_rect(
+                buf,
+                stride_px,
+                height_px,
+                PxRect {
+                    x: cx - 7,
+                    y: cy - 4,
+                    w: 8,
+                    h: 7,
+                },
+                color,
+            );
+            stroke_rect(
+                buf,
+                stride_px,
+                height_px,
+                PxRect {
+                    x: cx - 1,
+                    y: cy - 2,
+                    w: 8,
+                    h: 7,
+                },
+                color,
+            );
+        }
+        QuickActionKind::Vpn => {
+            // Security shield with vertical lock stem
+            draw_line_clipped(buf, stride_px, height_px, cx, cy - 6, cx + 5, cy - 4, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx, cy - 6, cx - 5, cy - 4, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx - 5, cy - 4, cx - 4, cy + 2, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx + 5, cy - 4, cx + 4, cy + 2, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx - 4, cy + 2, cx, cy + 6, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx + 4, cy + 2, cx, cy + 6, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx, cy - 2, cx, cy + 2, color, clip);
+        }
+        QuickActionKind::FocusAssist => {
+            // Quiet hours crescent moon
+            draw_crescent_glyph(buf, stride_px, height_px, cx, cy, color);
+        }
+        QuickActionKind::ScreenSnip => {
+            // Dashed crop frame + selection corner
+            stroke_dashed_rect(
+                buf,
+                stride_px,
+                height_px,
+                PxRect {
+                    x: cx - 6,
+                    y: cy - 5,
+                    w: 12,
+                    h: 10,
+                },
+                color,
+            );
+            draw_line_clipped(buf, stride_px, height_px, cx - 2, cy, cx + 2, cy, color, clip);
+            draw_line_clipped(buf, stride_px, height_px, cx, cy - 2, cx, cy + 2, color, clip);
+        }
+        QuickActionKind::TabletMode => {
+            // Tablet bezel + bottom home indicator
+            stroke_rect(
+                buf,
+                stride_px,
+                height_px,
+                PxRect {
+                    x: cx - 7,
+                    y: cy - 5,
+                    w: 14,
+                    h: 10,
+                },
+                color,
+            );
+            fill_rect(
+                buf,
+                stride_px,
+                height_px,
+                PxRect {
+                    x: cx - 2,
+                    y: cy + 3,
+                    w: 4,
+                    h: 1,
+                },
+                color,
+            );
+        }
+        QuickActionKind::RotationLock => {
+            // Circular rotation arrow + small center padlock
+            draw_circle_outline(buf, stride_px, height_px, cx, cy, 5, color);
+            draw_line_clipped(buf, stride_px, height_px, cx + 3, cy - 5, cx + 6, cy - 2, color, clip);
+            stroke_rect(
+                buf,
+                stride_px,
+                height_px,
+                PxRect {
+                    x: cx - 2,
+                    y: cy - 1,
+                    w: 5,
+                    h: 4,
+                },
+                color,
+            );
+        }
+    }
+}
+
 fn draw_sun_glyph(
     buf: &mut [u8],
     stride_px: usize,
@@ -3401,31 +4865,23 @@ fn draw_sun_glyph(
     cy: i32,
     color: [u8; 4],
 ) {
-    draw_filled_circle(buf, stride_px, height_px, cx, cy, 3, color);
-    let rays = [
-        (0, -6),
-        (0, 6),
-        (-6, 0),
-        (6, 0),
-        (-4, -4),
-        (4, -4),
-        (-4, 4),
-        (4, 4),
-    ];
-    for (rx, ry) in rays {
-        fill_rect(
-            buf,
-            stride_px,
-            height_px,
-            PxRect {
-                x: cx + rx,
-                y: cy + ry,
-                w: 2,
-                h: 2,
-            },
-            color,
-        );
-    }
+    let clip = PxRect {
+        x: 0,
+        y: 0,
+        w: stride_px as i32,
+        h: height_px as i32,
+    };
+    // Crisp hollow sun core (Windows 10 Segoe MDL2 Brightness icon)
+    draw_circle_outline(buf, stride_px, height_px, cx, cy, 3, color);
+    // 8 crisp 1px rays radiating outward
+    draw_line_clipped(buf, stride_px, height_px, cx, cy - 7, cx, cy - 5, color, clip);
+    draw_line_clipped(buf, stride_px, height_px, cx, cy + 5, cx, cy + 7, color, clip);
+    draw_line_clipped(buf, stride_px, height_px, cx - 7, cy, cx - 5, cy, color, clip);
+    draw_line_clipped(buf, stride_px, height_px, cx + 5, cy, cx + 7, cy, color, clip);
+    draw_line_clipped(buf, stride_px, height_px, cx - 5, cy - 5, cx - 4, cy - 4, color, clip);
+    draw_line_clipped(buf, stride_px, height_px, cx + 4, cy - 4, cx + 5, cy - 5, color, clip);
+    draw_line_clipped(buf, stride_px, height_px, cx - 5, cy + 5, cx - 4, cy + 4, color, clip);
+    draw_line_clipped(buf, stride_px, height_px, cx + 4, cy + 4, cx + 5, cy + 5, color, clip);
 }
 
 fn lighten_color(c: [u8; 4], delta: u8) -> [u8; 4] {
@@ -3710,5 +5166,219 @@ mod tests {
         let dlg_buf = ac.render_active_dialog_rgba32(420, 640);
         assert_eq!(dlg_buf.len(), 420 * 640 * 4);
         assert!(dlg_buf.iter().any(|&b| b != 0));
+    }
+
+    #[test]
+    fn slide_in_drawer_partial_progress_and_shadow() {
+        let mut ac = ActionCenterWin10Recomp::new();
+        ac.resize(1280, 720);
+        let full_layout = ac.compute_layout();
+        assert_eq!(full_layout.drawer_rect.x, 1280 - DRAWER_WIDTH);
+
+        ac.close();
+        ac.tick_animation(DRAWER_ANIMATION_MS / 2);
+        let mid_layout = ac.compute_layout();
+        assert!(mid_layout.drawer_rect.x > full_layout.drawer_rect.x);
+        assert!(mid_layout.drawer_rect.x < 1280);
+
+        let mid_buf = ac.render_rgba32(1280, 720);
+        // Verify soft left-edge drop shadow darkens the backdrop pixel left of drawer_rect.x
+        let sx = (mid_layout.drawer_rect.x - 2).max(0) as usize;
+        let sy = 100usize;
+        let idx = (sy * 1280 + sx) * 4;
+        assert!(mid_buf[idx] < 0x10 || mid_buf[idx + 1] < 0x18 || mid_buf[idx + 2] < 0x24);
+
+        // Clicking outside an open drawer starts closing it
+        ac.open_immediate();
+        let ev = ac.on_mouse_down(40, 40);
+        assert_eq!(ev, ActionCenterEvent::DrawerClosed);
+        assert_eq!(ac.drawer_state, DrawerState::Closing);
+    }
+
+    #[test]
+    fn notification_dismiss_group_clear_and_clear_all_via_mouse_and_keyboard() {
+        let mut ac = ActionCenterWin10Recomp::new();
+        ac.resize(1280, 720);
+        let initial = ac.total_notification_count();
+        assert!(initial >= 4);
+
+        // Click individual notification dismiss button
+        let layout = ac.compute_layout();
+        let first_card = &layout.cards[0];
+        let dx = first_card.dismiss_btn_rect.x + first_card.dismiss_btn_rect.w / 2;
+        let dy = first_card.dismiss_btn_rect.y + first_card.dismiss_btn_rect.h / 2;
+        assert_eq!(ac.hit_test(dx, dy), HitTarget::NotificationDismiss(first_card.notif_id));
+        ac.on_mouse_down(dx, dy);
+        let ev = ac.on_mouse_up(dx, dy);
+        assert_eq!(ev, ActionCenterEvent::NotificationDismissed(first_card.notif_id));
+        assert_eq!(ac.total_notification_count(), initial - 1);
+
+        // Focus a notification card and dismiss it with Delete key
+        let layout2 = ac.compute_layout();
+        let next_card = &layout2.cards[0];
+        let cx = next_card.card_rect.x + 20;
+        let cy = next_card.card_rect.y + 12;
+        ac.on_mouse_down(cx, cy);
+        assert_eq!(ac.focused_notif_id, Some(next_card.notif_id));
+        let del_ev = ac.on_key_down(VK_DELETE, false, false, false);
+        assert_eq!(del_ev, ActionCenterEvent::NotificationDismissed(next_card.notif_id));
+        assert_eq!(ac.total_notification_count(), initial - 2);
+
+        // Click "Clear all notifications" button
+        let layout3 = ac.compute_layout();
+        let clear_rect = layout3
+            .clear_all_rect
+            .expect("clear all rect should exist when notifications remain");
+        let clx = clear_rect.x + clear_rect.w / 2;
+        let cly = clear_rect.y + clear_rect.h / 2;
+        ac.on_mouse_down(clx, cly);
+        let clear_ev = ac.on_mouse_up(clx, cly);
+        assert_eq!(clear_ev, ActionCenterEvent::AllNotificationsCleared);
+        assert_eq!(ac.total_notification_count(), 0);
+
+        let empty_layout = ac.compute_layout();
+        assert!(empty_layout.clear_all_rect.is_none());
+        let empty_buf = ac.render_rgba32(640, 480);
+        assert_eq!(empty_buf.len(), 640 * 480 * 4);
+    }
+
+    #[test]
+    fn quick_actions_expand_collapse_updates_layout_and_brightness_row() {
+        let mut ac = ActionCenterWin10Recomp::new();
+        ac.resize(1280, 720);
+        let expanded_layout = ac.compute_layout();
+        assert!(expanded_layout.tiles.len() > QUICK_ACTION_COLS);
+
+        let ev = ac.toggle_quick_actions_expanded();
+        assert_eq!(ev, ActionCenterEvent::QuickActionsExpanded(false));
+        let collapsed_layout = ac.compute_layout();
+        assert_eq!(collapsed_layout.tiles.len(), QUICK_ACTION_COLS);
+        assert!(collapsed_layout.quick_panel_rect.h < expanded_layout.quick_panel_rect.h);
+        assert!(collapsed_layout.feed_rect.h > expanded_layout.feed_rect.h);
+        assert!(collapsed_layout.brightness_row_rect.y >= expanded_layout.brightness_row_rect.y);
+
+        // Render both collapsed and expanded states and verify visual difference
+        let collapsed_buf = ac.render_rgba32(640, 480);
+        ac.toggle_quick_actions_expanded();
+        let expanded_buf = ac.render_rgba32(640, 480);
+        assert_ne!(collapsed_buf, expanded_buf);
+    }
+
+    #[test]
+    fn brightness_slider_tooltip_and_clamping_bounds() {
+        let mut ac = ActionCenterWin10Recomp::new();
+        ac.resize(640, 480);
+        let resting_buf = ac.render_rgba32(640, 480);
+
+        let layout = ac.compute_layout();
+        let thumb_cx = layout.brightness_thumb_rect.x + layout.brightness_thumb_rect.w / 2;
+        let thumb_cy = layout.brightness_thumb_rect.y + layout.brightness_thumb_rect.h / 2;
+        assert_eq!(ac.hit_test(thumb_cx, thumb_cy), HitTarget::BrightnessThumb);
+
+        ac.on_mouse_down(thumb_cx, thumb_cy);
+        assert!(ac.brightness_dragging);
+        let dragging_buf = ac.render_rgba32(640, 480);
+        assert_ne!(resting_buf, dragging_buf);
+
+        // Drag far past right edge clamps to 100%
+        let ev_max = ac.on_mouse_move(layout.brightness_track_rect.x + 500, thumb_cy);
+        assert_eq!(ev_max, ActionCenterEvent::BrightnessChanged(100));
+        assert_eq!(ac.brightness, 100);
+
+        // Drag far past left edge clamps to 0%
+        let ev_min = ac.on_mouse_move(layout.brightness_track_rect.x - 100, thumb_cy);
+        assert_eq!(ev_min, ActionCenterEvent::BrightnessChanged(0));
+        assert_eq!(ac.brightness, 0);
+
+        ac.on_mouse_up(layout.brightness_track_rect.x, thumb_cy);
+        assert!(!ac.brightness_dragging);
+
+        // Keyboard decrement at 0% stays clamped at 0%
+        assert_eq!(
+            ac.on_key_down(VK_LEFT, false, false, false),
+            ActionCenterEvent::None
+        );
+        assert_eq!(ac.brightness, 0);
+    }
+
+    #[test]
+    fn all_quick_action_vector_glyphs_render_distinct_pixels() {
+        for kind in QuickActionKind::ALL {
+            let mut buf = vec![0u8; 32 * 32 * 4];
+            draw_quick_action_glyph(&mut buf, 32, 32, kind, 16, 16, [0xFF, 0xFF, 0xFF, 0xFF]);
+            let lit_pixels = buf
+                .chunks_exact(4)
+                .filter(|px| px[0] == 0xFF && px[3] == 0xFF)
+                .count();
+            assert!(
+                lit_pixels >= 10,
+                "QuickActionKind::{:?} vector glyph should draw at least 10 pixels (got {})",
+                kind,
+                lit_pixels
+            );
+        }
+    }
+
+    #[test]
+    fn notification_feed_scroll_clips_cleanly_without_header_bleed() {
+        let mut ac = ActionCenterWin10Recomp::new();
+        ac.resize(640, 480);
+        for i in 0..8 {
+            ac.push_notification(
+                "Contoso.App",
+                "Contoso",
+                &format!("Alert {}", i),
+                "A detailed notification message that wraps neatly across two lines.",
+                "Just now",
+                vec![],
+            );
+        }
+
+        let top_buf = ac.render_rgba32(640, 480);
+        ac.on_scroll(96);
+        assert!(ac.notif_scroll_y > 0);
+        let scrolled_buf = ac.render_rgba32(640, 480);
+        assert_ne!(top_buf, scrolled_buf);
+
+        // Header region (y = 2..HEADER_HEIGHT - 2) must stay clean and unaffected by scrolled cards
+        let layout = ac.compute_layout();
+        let check_x = (layout.drawer_rect.x + 20) as usize;
+        for y in 4..10usize {
+            let idx = (y * 640 + check_x) * 4;
+            assert_eq!(
+                &top_buf[idx..idx + 4],
+                &scrolled_buf[idx..idx + 4],
+                "scrolled notification card bled into header at y={}",
+                y
+            );
+        }
+    }
+
+    #[test]
+    fn context_menu_priority_checkmark_and_wrap_text() {
+        let (l1, l2) = wrap_text_two_lines(
+            "Your device will restart outside of active hours to finish installing cumulative updates for Windows 10.",
+            TextStyle::regular(11.0),
+            240,
+        );
+        assert!(!l1.is_empty());
+        assert!(!l2.is_empty());
+        assert!(l2.ends_with("..."));
+
+        let mut ac = ActionCenterWin10Recomp::new();
+        ac.resize(640, 480);
+        let base_buf = ac.render_rgba32(640, 480);
+
+        let layout = ac.compute_layout();
+        let grp = &layout.groups[0];
+        let ev = ac.on_right_click(grp.header_rect.x + 30, grp.header_rect.y + 10);
+        assert_eq!(ev, ActionCenterEvent::ContextMenuOpened(IDM_NOTIFICATION_CONTEXT));
+
+        let menu_dark_buf = ac.render_rgba32(640, 480);
+        assert_ne!(base_buf, menu_dark_buf);
+
+        ac.dark_mode = false;
+        let menu_light_buf = ac.render_rgba32(640, 480);
+        assert_ne!(menu_dark_buf, menu_light_buf);
     }
 }

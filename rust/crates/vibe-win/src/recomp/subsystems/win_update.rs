@@ -562,6 +562,22 @@ pub struct WinUpdateRecomp {
     pub layout_height: u32,
     hit_regions: Vec<HitRegion>,
     accum_ms: u32,
+    batch_progress_ppm: u32,
+    active_batch_kbs: Vec<String>,
+    last_error_hresult: Option<u32>,
+}
+
+/// Map a Windows Update HRESULT to its authentic user-facing error message.
+pub const fn hresult_message(hresult: u32) -> &'static str {
+    match hresult {
+        S_OK => "The operation completed successfully",
+        WU_S_ALREADY_INSTALLED => "The update is already installed on this device",
+        WU_E_NO_SERVICE => "Windows Update service is not running",
+        WU_E_NETWORK_UNAVAILABLE => "Unable to reach Windows Update service",
+        WU_E_REBOOT_REQUIRED => "A restart is required before installing more updates",
+        WU_E_POLICY_BLOCKED => "Automatic updating is turned off by policy",
+        _ => "Windows Update encountered an unexpected error",
+    }
 }
 
 impl WinUpdateRecomp {
@@ -593,6 +609,9 @@ impl WinUpdateRecomp {
             layout_height: 620,
             hit_regions: Vec::new(),
             accum_ms: 0,
+            batch_progress_ppm: 0,
+            active_batch_kbs: Vec::new(),
+            last_error_hresult: None,
         };
         instance.rebuild_hit_regions(instance.layout_width, instance.layout_height);
         instance
@@ -610,6 +629,82 @@ impl WinUpdateRecomp {
     /// Returns true if an automatic reboot should be deferred because of active hours.
     pub fn is_restart_deferred_by_active_hours(&self) -> bool {
         self.active_hours.is_within_active_hours(self.current_hour)
+    }
+
+    /// Returns true if a pending restart can proceed automatically at `current_hour`.
+    pub fn can_auto_restart(&self) -> bool {
+        matches!(self.phase, UpdateCheckPhase::PendingRestart)
+            && !self.is_restart_deferred_by_active_hours()
+    }
+
+    /// Returns true if `kb_id` has an `Installed` record in `update_history`.
+    pub fn is_kb_installed(&self, kb_id: &str) -> bool {
+        self.update_history
+            .iter()
+            .any(|e| e.kb_id == kb_id && e.status == UpdateInstallStatus::Installed)
+    }
+
+    /// Returns the package currently downloading or installing, if any.
+    pub fn active_package(&self) -> Option<&UpdateEntry> {
+        self.pending_updates.iter().find(|u| {
+            matches!(
+                u.status,
+                UpdateInstallStatus::Downloading | UpdateInstallStatus::Installing
+            )
+        })
+    }
+
+    /// Total download size (MB) of selected non-hidden pending updates eligible for install.
+    pub fn total_selected_download_mb(&self) -> u32 {
+        self.pending_updates
+            .iter()
+            .filter(|u| {
+                u.selected
+                    && matches!(
+                        u.status,
+                        UpdateInstallStatus::Available | UpdateInstallStatus::Failed(_)
+                    )
+            })
+            .map(|u| u.size_mb)
+            .sum()
+    }
+
+    /// Count of successfully installed entries in `update_history`.
+    pub fn installed_history_count(&self) -> usize {
+        self.update_history
+            .iter()
+            .filter(|e| e.status == UpdateInstallStatus::Installed)
+            .count()
+    }
+
+    /// Count of failed installation entries in `update_history`.
+    pub fn failed_history_count(&self) -> usize {
+        self.update_history
+            .iter()
+            .filter(|e| matches!(e.status, UpdateInstallStatus::Failed(_)))
+            .count()
+    }
+
+    /// Reset any failed pending updates and immediately retry downloading and installing them.
+    pub fn retry_failed_updates(&mut self) -> UpdateActionResult {
+        if self.phase.is_busy() {
+            return UpdateActionResult::unchanged();
+        }
+        let mut reset_count = 0usize;
+        for u in &mut self.pending_updates {
+            if matches!(u.status, UpdateInstallStatus::Failed(_)) {
+                u.status = UpdateInstallStatus::Available;
+                u.progress_pct = 0;
+                u.selected = true;
+                reset_count += 1;
+            }
+        }
+        if reset_count == 0 {
+            return UpdateActionResult::unchanged();
+        }
+        self.last_error_hresult = None;
+        self.phase = UpdateCheckPhase::UpdatesAvailable;
+        self.start_download_and_install()
     }
 
     /// Returns the primary headline text for the current edition and phase.
@@ -732,7 +827,9 @@ impl WinUpdateRecomp {
                     1
                 };
                 let clamped = weeks.clamp(1, max_w);
+                self.abort_in_flight_batch();
                 self.phase = UpdateCheckPhase::Paused { weeks: clamped };
+                self.rebuild_hit_regions(self.layout_width, self.layout_height);
                 UpdateActionResult::changed(format!("Paused updates for {clamped} week(s)"))
             }
             UpdateEvent::ResumeUpdates => {
@@ -941,10 +1038,13 @@ impl WinUpdateRecomp {
                 UpdateActionResult::changed(format!("Current hour set to {}", self.current_hour))
             }
             UpdateEvent::InjectNetworkError(hresult) => {
+                self.last_error_hresult = Some(hresult);
+                self.fail_in_flight_batch(hresult);
                 self.phase = UpdateCheckPhase::Error {
                     hresult,
-                    message: "Unable to reach Windows Update service".to_string(),
+                    message: hresult_message(hresult).to_string(),
                 };
+                self.rebuild_hit_regions(self.layout_width, self.layout_height);
                 UpdateActionResult::changed(format!("Error 0x{hresult:08X}"))
             }
             UpdateEvent::Tick { delta_ms } => self.tick(delta_ms),
@@ -1067,8 +1167,14 @@ impl WinUpdateRecomp {
             VK_F5 => self.start_check(),
             VK_ESCAPE => self.dispatch(UpdateEvent::NavigateBack),
             VK_RETURN => self.activate_control(ControlId::PrimaryAction),
+            VK_SPACE if self.view == UpdateView::Main => {
+                self.activate_control(ControlId::PrimaryAction)
+            }
             VK_UP if self.view == UpdateView::UpdateHistory => {
                 let next = self.selected_history_idx.saturating_sub(1);
+                if next < self.history_scroll {
+                    self.history_scroll = next;
+                }
                 self.dispatch(UpdateEvent::SelectHistoryRow(next))
             }
             VK_DOWN if self.view == UpdateView::UpdateHistory => {
@@ -1079,22 +1185,77 @@ impl WinUpdateRecomp {
         }
     }
 
+    fn abort_in_flight_batch(&mut self) {
+        for u in &mut self.pending_updates {
+            if matches!(
+                u.status,
+                UpdateInstallStatus::PendingDownload
+                    | UpdateInstallStatus::Downloading
+                    | UpdateInstallStatus::PendingInstall
+                    | UpdateInstallStatus::Installing
+            ) {
+                u.status = UpdateInstallStatus::Available;
+                u.progress_pct = 0;
+            }
+        }
+        self.active_batch_kbs.clear();
+        self.batch_progress_ppm = 0;
+    }
+
+    fn fail_in_flight_batch(&mut self, hresult: u32) {
+        let mut failed_history = Vec::new();
+        for u in &mut self.pending_updates {
+            match u.status {
+                UpdateInstallStatus::Downloading | UpdateInstallStatus::Installing => {
+                    u.status = UpdateInstallStatus::Failed(hresult);
+                    let mut hist_entry = u.clone();
+                    hist_entry.status = UpdateInstallStatus::Failed(hresult);
+                    hist_entry.date_label = "Today".to_string();
+                    hist_entry.selected = false;
+                    failed_history.push(hist_entry);
+                }
+                UpdateInstallStatus::PendingDownload | UpdateInstallStatus::PendingInstall => {
+                    u.status = UpdateInstallStatus::Available;
+                    u.progress_pct = 0;
+                }
+                _ => {}
+            }
+        }
+        for entry in failed_history.into_iter().rev() {
+            self.update_history.insert(0, entry);
+        }
+        self.active_batch_kbs.clear();
+        self.batch_progress_ppm = 0;
+    }
+
     fn start_check(&mut self) -> UpdateActionResult {
-        if self.phase.is_busy() {
+        if self.phase.is_busy() || matches!(self.phase, UpdateCheckPhase::PendingRestart) {
             return UpdateActionResult::unchanged();
         }
+        self.last_error_hresult = None;
         self.phase = UpdateCheckPhase::Checking { progress_pct: 0 };
         self.accum_ms = 0;
+        self.batch_progress_ppm = 0;
         self.rebuild_hit_regions(self.layout_width, self.layout_height);
         UpdateActionResult::changed("Started checking for updates")
     }
 
     fn start_download_and_install(&mut self) -> UpdateActionResult {
-        let selected_count = self
-            .pending_updates
-            .iter()
-            .filter(|u| u.selected && u.status != UpdateInstallStatus::Hidden)
-            .count();
+        if self.phase.is_busy() || matches!(self.phase, UpdateCheckPhase::PendingRestart) {
+            return UpdateActionResult::unchanged();
+        }
+        let mut batch_kbs = Vec::new();
+        for u in &self.pending_updates {
+            if u.selected
+                && matches!(
+                    u.status,
+                    UpdateInstallStatus::Available | UpdateInstallStatus::Failed(_)
+                )
+            {
+                batch_kbs.push(u.kb_id.clone());
+            }
+        }
+        let selected_count = batch_kbs.len();
         if selected_count == 0 {
             return UpdateActionResult {
                 handled: true,
@@ -1103,14 +1264,23 @@ impl WinUpdateRecomp {
                 status_note: Some("No updates selected".to_string()),
             };
         }
+        let mut first = true;
         for u in &mut self.pending_updates {
-            if u.selected && u.status != UpdateInstallStatus::Hidden {
-                u.status = UpdateInstallStatus::Downloading;
+            if batch_kbs.iter().any(|kb| kb == &u.kb_id) {
+                u.status = if first {
+                    first = false;
+                    UpdateInstallStatus::Downloading
+                } else {
+                    UpdateInstallStatus::PendingDownload
+                };
                 u.progress_pct = 0;
             }
         }
-        self.phase = UpdateCheckPhase::Downloading { overall_pct: 0 };
+        self.active_batch_kbs = batch_kbs;
+        self.batch_progress_ppm = 0;
         self.accum_ms = 0;
+        self.last_error_hresult = None;
+        self.phase = UpdateCheckPhase::Downloading { overall_pct: 0 };
         UpdateActionResult::changed(format!("Downloading {selected_count} update(s)"))
     }
 
@@ -1127,6 +1297,7 @@ impl WinUpdateRecomp {
                 u.status = UpdateInstallStatus::Installed;
                 u.progress_pct = 100;
                 u.date_label = "Today".to_string();
+                u.selected = false;
                 self.update_history.insert(0, u);
                 installed_count += 1;
             } else {
@@ -1134,6 +1305,8 @@ impl WinUpdateRecomp {
             }
         }
         self.pending_updates = remaining;
+        self.active_batch_kbs.clear();
+        self.batch_progress_ppm = 0;
         self.last_installed_label = "Just now".to_string();
         self.phase = if self.visible_pending_count() > 0 {
             UpdateCheckPhase::UpdatesAvailable
@@ -1149,6 +1322,16 @@ impl WinUpdateRecomp {
         }
     }
 
+    fn batch_total_weight(&self) -> u64 {
+        let mut total = 0u64;
+        for kb in &self.active_batch_kbs {
+            if let Some(u) = self.pending_updates.iter().find(|p| &p.kb_id == kb) {
+                total += u.size_mb.max(10) as u64;
+            }
+        }
+        total.max(1)
+    }
+
     fn tick(&mut self, delta_ms: u32) -> UpdateActionResult {
         if delta_ms == 0 {
             return UpdateActionResult::unchanged();
@@ -1157,17 +1340,32 @@ impl WinUpdateRecomp {
         self.accum_ms = self.accum_ms.saturating_add(delta_ms);
 
         match self.phase.clone() {
-            UpdateCheckPhase::Checking { progress_pct } => {
-                let step = (delta_ms / 25).max(5).min(100) as u8;
-                let next = progress_pct.saturating_add(step);
-                if next >= 100 {
+            UpdateCheckPhase::Checking { .. } => {
+                let delta_ppm = ((delta_ms as u64 * 1_000_000) / 2500).max(1) as u32;
+                self.batch_progress_ppm = self.batch_progress_ppm.saturating_add(delta_ppm);
+                if self.batch_progress_ppm >= 1_000_000 {
+                    self.batch_progress_ppm = 0;
                     self.last_checked_label = "Just now".to_string();
+                    let mut skipped_installed = 0usize;
                     if !self.catalog_updates.is_empty() {
                         let staged = std::mem::take(&mut self.catalog_updates);
-                        for u in staged {
-                            if !self.pending_updates.iter().any(|p| p.kb_id == u.kb_id) {
-                                self.pending_updates.push(u);
+                        for mut u in staged {
+                            if self.pending_updates.iter().any(|p| p.kb_id == u.kb_id) {
+                                continue;
                             }
+                            if u.category != UpdateCategory::Definition
+                                && self.is_kb_installed(&u.kb_id)
+                            {
+                                skipped_installed += 1;
+                                continue;
+                            }
+                            if self.edition == UpdateEdition::Win11
+                                && self.get_latest_updates
+                                && u.category == UpdateCategory::Optional
+                            {
+                                u.selected = true;
+                            }
+                            self.pending_updates.push(u);
                         }
                     }
                     if self.visible_pending_count() > 0 {
@@ -1180,10 +1378,18 @@ impl WinUpdateRecomp {
                     } else {
                         self.phase = UpdateCheckPhase::UpToDate;
                         self.rebuild_hit_regions(self.layout_width, self.layout_height);
-                        UpdateActionResult::changed("Device is up to date")
+                        let note = if skipped_installed > 0 {
+                            format!(
+                                "Device is up to date ({skipped_installed} update(s) already installed)"
+                            )
+                        } else {
+                            "Device is up to date".to_string()
+                        };
+                        UpdateActionResult::changed(note)
                     }
                 } else {
-                    self.phase = UpdateCheckPhase::Checking { progress_pct: next };
+                    let pct = (self.batch_progress_ppm / 10_000).min(99) as u8;
+                    self.phase = UpdateCheckPhase::Checking { progress_pct: pct };
                     UpdateActionResult {
                         handled: true,
                         needs_repaint: true,
@@ -1192,25 +1398,48 @@ impl WinUpdateRecomp {
                     }
                 }
             }
-            UpdateCheckPhase::Downloading { overall_pct } => {
-                let step = (delta_ms / 30).max(5).min(100) as u8;
-                let next = overall_pct.saturating_add(step);
-                if next >= 100 {
-                    for u in &mut self.pending_updates {
-                        if u.status == UpdateInstallStatus::Downloading {
-                            u.status = UpdateInstallStatus::Installing;
+            UpdateCheckPhase::Downloading { .. } => {
+                let delta_ppm = ((delta_ms as u64 * 1_000_000) / 3000).max(1) as u32;
+                self.batch_progress_ppm = self.batch_progress_ppm.saturating_add(delta_ppm);
+                if self.batch_progress_ppm >= 1_000_000 {
+                    self.batch_progress_ppm = 0;
+                    let mut first = true;
+                    for kb in &self.active_batch_kbs {
+                        if let Some(u) = self.pending_updates.iter_mut().find(|p| &p.kb_id == kb) {
+                            u.status = if first {
+                                first = false;
+                                UpdateInstallStatus::Installing
+                            } else {
+                                UpdateInstallStatus::PendingInstall
+                            };
                             u.progress_pct = 0;
                         }
                     }
                     self.phase = UpdateCheckPhase::Installing { overall_pct: 0 };
                     UpdateActionResult::changed("Download complete; installing updates")
                 } else {
-                    for u in &mut self.pending_updates {
-                        if u.status == UpdateInstallStatus::Downloading {
-                            u.progress_pct = next;
+                    let total_w = self.batch_total_weight();
+                    let completed_w = (total_w * self.batch_progress_ppm as u64) / 1_000_000;
+                    let mut acc = 0u64;
+                    let batch_kbs = self.active_batch_kbs.clone();
+                    for kb in &batch_kbs {
+                        if let Some(u) = self.pending_updates.iter_mut().find(|p| &p.kb_id == kb) {
+                            let w = u.size_mb.max(10) as u64;
+                            if completed_w >= acc + w {
+                                u.status = UpdateInstallStatus::PendingInstall;
+                                u.progress_pct = 100;
+                            } else if completed_w >= acc {
+                                u.status = UpdateInstallStatus::Downloading;
+                                u.progress_pct = (((completed_w - acc) * 100) / w).min(99) as u8;
+                            } else {
+                                u.status = UpdateInstallStatus::PendingDownload;
+                                u.progress_pct = 0;
+                            }
+                            acc += w;
                         }
                     }
-                    self.phase = UpdateCheckPhase::Downloading { overall_pct: next };
+                    let overall_pct = (self.batch_progress_ppm / 10_000).min(99) as u8;
+                    self.phase = UpdateCheckPhase::Downloading { overall_pct };
                     UpdateActionResult {
                         handled: true,
                         needs_repaint: true,
@@ -1219,15 +1448,17 @@ impl WinUpdateRecomp {
                     }
                 }
             }
-            UpdateCheckPhase::Installing { overall_pct } => {
-                let step = (delta_ms / 35).max(5).min(100) as u8;
-                let next = overall_pct.saturating_add(step);
-                if next >= 100 {
+            UpdateCheckPhase::Installing { .. } => {
+                let delta_ppm = ((delta_ms as u64 * 1_000_000) / 3500).max(1) as u32;
+                self.batch_progress_ppm = self.batch_progress_ppm.saturating_add(delta_ppm);
+                if self.batch_progress_ppm >= 1_000_000 {
+                    self.batch_progress_ppm = 0;
+                    let batch_kbs = std::mem::take(&mut self.active_batch_kbs);
                     let mut needs_restart = false;
                     let mut finished_no_restart = Vec::new();
                     let mut remaining = Vec::new();
                     for mut u in self.pending_updates.drain(..) {
-                        if u.status == UpdateInstallStatus::Installing {
+                        if batch_kbs.iter().any(|kb| kb == &u.kb_id) {
                             u.progress_pct = 100;
                             if u.requires_restart {
                                 u.status = UpdateInstallStatus::PendingRestart;
@@ -1236,9 +1467,13 @@ impl WinUpdateRecomp {
                             } else {
                                 u.status = UpdateInstallStatus::Installed;
                                 u.date_label = "Today".to_string();
+                                u.selected = false;
                                 finished_no_restart.push(u);
                             }
                         } else {
+                            if u.status == UpdateInstallStatus::PendingRestart {
+                                needs_restart = true;
+                            }
                             remaining.push(u);
                         }
                     }
@@ -1266,12 +1501,32 @@ impl WinUpdateRecomp {
                         UpdateActionResult::changed("All updates installed; up to date")
                     }
                 } else {
-                    for u in &mut self.pending_updates {
-                        if u.status == UpdateInstallStatus::Installing {
-                            u.progress_pct = next;
+                    let total_w = self.batch_total_weight();
+                    let completed_w = (total_w * self.batch_progress_ppm as u64) / 1_000_000;
+                    let mut acc = 0u64;
+                    let batch_kbs = self.active_batch_kbs.clone();
+                    for kb in &batch_kbs {
+                        if let Some(u) = self.pending_updates.iter_mut().find(|p| &p.kb_id == kb) {
+                            let w = u.size_mb.max(10) as u64;
+                            if completed_w >= acc + w {
+                                u.progress_pct = 100;
+                                u.status = if u.requires_restart {
+                                    UpdateInstallStatus::PendingRestart
+                                } else {
+                                    UpdateInstallStatus::Installed
+                                };
+                            } else if completed_w >= acc {
+                                u.status = UpdateInstallStatus::Installing;
+                                u.progress_pct = (((completed_w - acc) * 100) / w).min(99) as u8;
+                            } else {
+                                u.status = UpdateInstallStatus::PendingInstall;
+                                u.progress_pct = 0;
+                            }
+                            acc += w;
                         }
                     }
-                    self.phase = UpdateCheckPhase::Installing { overall_pct: next };
+                    let overall_pct = (self.batch_progress_ppm / 10_000).min(99) as u8;
+                    self.phase = UpdateCheckPhase::Installing { overall_pct };
                     UpdateActionResult {
                         handled: true,
                         needs_repaint: true,
@@ -1365,18 +1620,20 @@ impl WinUpdateRecomp {
                     ControlId::PrimaryAction,
                     Rect::new(content_x + 88, 132, 168, 28),
                 );
-                // Pending update checkboxes
+                // Pending update checkboxes (gap-free for hidden updates)
+                let mut visible_idx = 0i32;
                 for i in 0..self.pending_updates.len() {
                     if self.pending_updates[i].status == UpdateInstallStatus::Hidden {
                         continue;
                     }
-                    let row_y = 224 + (i as i32) * 28;
+                    let row_y = 224 + visible_idx * 28;
                     if row_y + 24 < h - 16 {
                         self.push_hit(
                             ControlId::PendingUpdateCheck(i),
                             Rect::new(content_x, row_y, content_w, 24),
                         );
                     }
+                    visible_idx += 1;
                 }
             }
             UpdateView::UpdateHistory => {
@@ -1499,18 +1756,28 @@ impl WinUpdateRecomp {
                 // Headline and sub-details
                 let headline = self.status_headline();
                 c.draw_text(content_x + 88, 70, &headline, Rgba::rgb(0, 51, 153));
-                c.draw_text(
-                    content_x + 88,
-                    92,
-                    &format!("Most recent check for updates: {}", self.last_checked_label),
-                    Rgba::rgb(40, 40, 40),
-                );
-                c.draw_text(
-                    content_x + 88,
-                    108,
-                    &format!("Updates were installed: {}", self.last_installed_label),
-                    Rgba::rgb(40, 40, 40),
-                );
+                if let UpdateCheckPhase::Error { message, .. } = &self.phase {
+                    c.draw_text(content_x + 88, 92, message, Rgba::rgb(176, 30, 30));
+                    c.draw_text(
+                        content_x + 88,
+                        108,
+                        &format!("Most recent check for updates: {}", self.last_checked_label),
+                        Rgba::rgb(40, 40, 40),
+                    );
+                } else {
+                    c.draw_text(
+                        content_x + 88,
+                        92,
+                        &format!("Most recent check for updates: {}", self.last_checked_label),
+                        Rgba::rgb(40, 40, 40),
+                    );
+                    c.draw_text(
+                        content_x + 88,
+                        108,
+                        &format!("Updates were installed: {}", self.last_installed_label),
+                        Rgba::rgb(40, 40, 40),
+                    );
+                }
 
                 // Aero beveled primary button
                 let btn_rect = Rect::new(content_x + 88, 132, 168, 28);
@@ -1569,11 +1836,13 @@ impl WinUpdateRecomp {
                     Rgba::rgb(70, 70, 70),
                 );
 
-                for (i, u) in self.pending_updates.iter().enumerate() {
+                let mut visible_idx = 0i32;
+                for u in &self.pending_updates {
                     if u.status == UpdateInstallStatus::Hidden {
                         continue;
                     }
-                    let row_y = 224 + (i as i32) * 28;
+                    let row_y = 224 + visible_idx * 28;
+                    visible_idx += 1;
                     if row_y + 24 >= h - 16 {
                         break;
                     }
@@ -1586,7 +1855,15 @@ impl WinUpdateRecomp {
                             Rgba::rgb(46, 139, 34),
                         );
                     }
-                    let row_label = format!("{} ({} MB) - {}", u.kb_id, u.size_mb, u.title);
+                    let status_suffix = format_pending_status_suffix(u);
+                    let row_label = if status_suffix.is_empty() {
+                        format!("{} ({} MB) - {}", u.kb_id, u.size_mb, u.title)
+                    } else {
+                        format!(
+                            "{} ({} MB) [{}] - {}",
+                            u.kb_id, u.size_mb, status_suffix, u.title
+                        )
+                    };
                     c.draw_text(content_x + 22, row_y + 8, &row_label, Rgba::rgb(20, 20, 20));
                 }
             }
@@ -1736,12 +2013,11 @@ impl WinUpdateRecomp {
 
                 let headline = self.status_headline();
                 c.draw_text(cx + 54, 72, &headline, fg);
-                c.draw_text(
-                    cx + 54,
-                    92,
-                    &format!("Last checked: {}", self.last_checked_label),
-                    muted,
-                );
+                let sub_status = match &self.phase {
+                    UpdateCheckPhase::Error { message, .. } => message.clone(),
+                    _ => format!("Last checked: {}", self.last_checked_label),
+                };
+                c.draw_text(cx + 54, 92, &sub_status, muted);
 
                 // Primary Fluent accent button
                 let btn = Rect::new(cx, 138, 176, 34);
@@ -1789,6 +2065,24 @@ impl WinUpdateRecomp {
                     }
                     c.draw_text(row.x + 8, row.y + 8, title, fg);
                     c.draw_text(row.x + 8, row.y + 24, sub, muted);
+                }
+
+                // Active / pending update queue below the Fluent option rows
+                let mut py = 416;
+                for u in &self.pending_updates {
+                    if u.status == UpdateInstallStatus::Hidden || py + 30 > h - 12 {
+                        continue;
+                    }
+                    let line = format!("{} - {}", u.kb_id, u.title);
+                    let st = format_pending_status_suffix(u);
+                    let meta = if st.is_empty() {
+                        format!("{} ({} MB)", u.status.label(), u.size_mb)
+                    } else {
+                        format!("{} ({} MB)", st, u.size_mb)
+                    };
+                    c.draw_text(cx + 8, py, &line, fg);
+                    c.draw_text(cx + 8, py + 14, &meta, muted);
+                    py += 34;
                 }
             }
             UpdateView::UpdateHistory => {
@@ -1942,12 +2236,11 @@ impl WinUpdateRecomp {
 
                 let headline = self.status_headline();
                 c.draw_text(cx + 62, 70, &headline, fg);
-                c.draw_text(
-                    cx + 62,
-                    90,
-                    &format!("Last checked: {}", self.last_checked_label),
-                    muted,
-                );
+                let sub_status = match &self.phase {
+                    UpdateCheckPhase::Error { message, .. } => message.clone(),
+                    _ => format!("Last checked: {}", self.last_checked_label),
+                };
+                c.draw_text(cx + 62, 90, &sub_status, muted);
 
                 // WinUI 3 rounded pill primary button on the right
                 let btn_w = 164;
@@ -1998,10 +2291,14 @@ impl WinUpdateRecomp {
                 );
 
                 // Cards 2..5: Pause, Update history, Active hours, Advanced options
-                let pause_title = if matches!(self.phase, UpdateCheckPhase::Paused { .. }) {
-                    "Resume updates"
-                } else {
-                    "Pause updates"
+                let (pause_title, pause_desc) = match self.phase {
+                    UpdateCheckPhase::Paused { weeks: 1 } => {
+                        ("Resume updates", "Paused for 1 week".to_string())
+                    }
+                    UpdateCheckPhase::Paused { weeks } => {
+                        ("Resume updates", format!("Paused for {weeks} weeks"))
+                    }
+                    _ => ("Pause updates", "Pause updates for 1 week".to_string()),
                 };
                 let ah_desc = format!(
                     "{} ({})",
@@ -2011,9 +2308,9 @@ impl WinUpdateRecomp {
                         ActiveHoursMode::Manual => "Manual",
                     }
                 );
-                let hist_desc = format!("{} installed updates recorded", self.update_history.len());
+                let hist_desc = format!("{} updates recorded in history", self.update_history.len());
                 let cards = [
-                    (ControlId::PauseToggle, pause_title, "Pause updates for 1 week"),
+                    (ControlId::PauseToggle, pause_title, pause_desc.as_str()),
                     (ControlId::OpenHistory, "Update history", hist_desc.as_str()),
                     (ControlId::OpenActiveHours, "Active hours", ah_desc.as_str()),
                     (
@@ -2037,6 +2334,25 @@ impl WinUpdateRecomp {
                     c.draw_text(card.x + 16, card.y + 14, title, fg);
                     c.draw_text(card.x + 16, card.y + 32, sub, muted);
                     c.draw_text(card.x + card.w - 22, card.y + 24, ">", muted);
+                }
+
+                // Active / pending update queue below the WinUI 3 cards
+                let mut py = 484;
+                for u in &self.pending_updates {
+                    if u.status == UpdateInstallStatus::Hidden || py + 32 > h - 10 {
+                        continue;
+                    }
+                    let qcard = Rect::new(cx, py, cw, 32);
+                    c.fill_rounded_rect(qcard, 6, card_bg);
+                    c.stroke_rounded_rect(qcard, 6, card_border);
+                    let st = format_pending_status_suffix(u);
+                    let line = if st.is_empty() {
+                        format!("{} - {}", u.kb_id, u.title)
+                    } else {
+                        format!("{} [{}] - {}", u.kb_id, st, u.title)
+                    };
+                    c.draw_text(qcard.x + 12, qcard.y + 12, &line, fg);
+                    py += 38;
                 }
             }
             UpdateView::UpdateHistory => {
@@ -2161,7 +2477,12 @@ impl WinUpdateRecomp {
             c.fill_rounded_rect(row, 4, bg);
             let line = format!("{} - {}", entry.kb_id, entry.title);
             c.draw_text(row.x + 10, row.y + 6, &line, fg);
-            let meta = format!("{} | {}", entry.status.label(), entry.date_label);
+            let meta = match entry.status {
+                UpdateInstallStatus::Failed(hr) => {
+                    format!("{} (0x{:08X}) | {}", entry.status.label(), hr, entry.date_label)
+                }
+                _ => format!("{} | {}", entry.status.label(), entry.date_label),
+            };
             c.draw_text(row.x + 10, row.y + 18, &meta, muted);
         }
     }
@@ -2223,6 +2544,18 @@ impl WinUpdateRecomp {
             self.active_hours.span_hours()
         );
         c.draw_text(x + 8, y + 152, &span_msg, muted);
+        let deferral_msg = if self.is_restart_deferred_by_active_hours() {
+            format!(
+                "Automatic restarts at {}: Deferred (within active hours)",
+                ActiveHoursConfig::format_hour(self.current_hour)
+            )
+        } else {
+            format!(
+                "Automatic restarts at {}: Allowed (outside active hours)",
+                ActiveHoursConfig::format_hour(self.current_hour)
+            )
+        };
+        c.draw_text(x + 8, y + 172, &deferral_msg, muted);
     }
 
     fn draw_back_link(&self, c: &mut Canvas<'_>, x: i32, y: i32, color: Rgba) {
@@ -2267,6 +2600,20 @@ impl WinUpdateRecomp {
             UpdateCheckPhase::Installing { overall_pct } => Some(overall_pct),
             _ => None,
         }
+    }
+}
+
+fn format_pending_status_suffix(entry: &UpdateEntry) -> String {
+    match entry.status {
+        UpdateInstallStatus::Available => String::new(),
+        UpdateInstallStatus::PendingDownload => "Pending download".to_string(),
+        UpdateInstallStatus::Downloading => format!("Downloading {}%", entry.progress_pct),
+        UpdateInstallStatus::PendingInstall => "Pending install".to_string(),
+        UpdateInstallStatus::Installing => format!("Installing {}%", entry.progress_pct),
+        UpdateInstallStatus::PendingRestart => "Pending restart".to_string(),
+        UpdateInstallStatus::Installed => "Installed".to_string(),
+        UpdateInstallStatus::Failed(hr) => format!("Failed 0x{hr:08X}"),
+        UpdateInstallStatus::Hidden => "Hidden".to_string(),
     }
 }
 
@@ -3240,5 +3587,301 @@ mod tests {
         let mut tiny = [0u8; 16];
         wu.render_rgba32(&mut tiny, 64, 64);
         assert_eq!(tiny, [0u8; 16]);
+    }
+
+    #[test]
+    fn sequential_per_package_download_and_install_state_transitions() {
+        let mut wu = WinUpdateRecomp::new(UpdateEdition::Win11);
+        let init_installed = wu.installed_history_count();
+
+        wu.dispatch(UpdateEvent::ClickCheckForUpdates);
+        for _ in 0..30 {
+            wu.dispatch(UpdateEvent::Tick { delta_ms: 100 });
+        }
+        assert_eq!(wu.phase, UpdateCheckPhase::UpdatesAvailable);
+        assert_eq!(wu.total_selected_download_mb(), 744 + 46);
+
+        // Start download: pkg 0 is Downloading, pkg 1 is PendingDownload
+        wu.dispatch(UpdateEvent::ClickDownloadAndInstall);
+        assert_eq!(wu.pending_updates[0].status, UpdateInstallStatus::Downloading);
+        assert_eq!(
+            wu.pending_updates[1].status,
+            UpdateInstallStatus::PendingDownload
+        );
+        assert_eq!(wu.active_package().unwrap().kb_id, "KB5034765");
+
+        // Advance with 100ms ticks until pkg 1 becomes actively Downloading
+        let mut saw_pkg1_downloading = false;
+        let mut saw_pkg0_pending_install = false;
+        for _ in 0..35 {
+            wu.dispatch(UpdateEvent::Tick { delta_ms: 100 });
+            if wu.pending_updates.len() == 2 {
+                if wu.pending_updates[0].status == UpdateInstallStatus::PendingInstall
+                    && wu.pending_updates[1].status == UpdateInstallStatus::Downloading
+                {
+                    saw_pkg0_pending_install = true;
+                    saw_pkg1_downloading = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_pkg0_pending_install && saw_pkg1_downloading);
+
+        // Finish download phase -> enter Installing with pkg 0 Installing and pkg 1 PendingInstall
+        while matches!(wu.phase, UpdateCheckPhase::Downloading { .. }) {
+            wu.dispatch(UpdateEvent::Tick { delta_ms: 100 });
+        }
+        assert!(matches!(wu.phase, UpdateCheckPhase::Installing { .. }));
+        assert_eq!(wu.pending_updates[0].status, UpdateInstallStatus::Installing);
+        assert_eq!(
+            wu.pending_updates[1].status,
+            UpdateInstallStatus::PendingInstall
+        );
+
+        // Advance installing until pkg 0 reaches PendingRestart and pkg 1 enters Installing
+        let mut saw_pkg1_installing = false;
+        for _ in 0..40 {
+            wu.dispatch(UpdateEvent::Tick { delta_ms: 100 });
+            if wu.pending_updates.len() == 2
+                && wu.pending_updates[0].status == UpdateInstallStatus::PendingRestart
+                && wu.pending_updates[1].status == UpdateInstallStatus::Installing
+            {
+                saw_pkg1_installing = true;
+                break;
+            }
+        }
+        assert!(saw_pkg1_installing);
+
+        while matches!(wu.phase, UpdateCheckPhase::Installing { .. }) {
+            wu.dispatch(UpdateEvent::Tick { delta_ms: 100 });
+        }
+        assert_eq!(wu.phase, UpdateCheckPhase::PendingRestart);
+        assert_eq!(wu.installed_history_count(), init_installed + 1);
+        assert!(wu.is_kb_installed("KB2267602"));
+
+        let res = wu.dispatch(UpdateEvent::ClickRestartNow);
+        assert!(res.restart_requested);
+        assert_eq!(wu.phase, UpdateCheckPhase::UpToDate);
+        assert_eq!(wu.installed_history_count(), init_installed + 2);
+        assert!(wu.is_kb_installed("KB5034765"));
+    }
+
+    #[test]
+    fn network_error_records_failed_history_and_retry_recovers() {
+        let mut wu = WinUpdateRecomp::new(UpdateEdition::Win10);
+        wu.dispatch(UpdateEvent::ClickCheckForUpdates);
+        for _ in 0..10 {
+            wu.dispatch(UpdateEvent::Tick { delta_ms: 400 });
+        }
+        assert_eq!(wu.phase, UpdateCheckPhase::UpdatesAvailable);
+
+        wu.dispatch(UpdateEvent::ClickDownloadAndInstall);
+        wu.dispatch(UpdateEvent::Tick { delta_ms: 400 });
+        assert_eq!(wu.pending_updates[0].status, UpdateInstallStatus::Downloading);
+
+        // Inject network failure mid-download
+        wu.dispatch(UpdateEvent::InjectNetworkError(WU_E_NETWORK_UNAVAILABLE));
+        assert_eq!(
+            wu.phase,
+            UpdateCheckPhase::Error {
+                hresult: WU_E_NETWORK_UNAVAILABLE,
+                message: hresult_message(WU_E_NETWORK_UNAVAILABLE).to_string(),
+            }
+        );
+        assert_eq!(
+            wu.pending_updates[0].status,
+            UpdateInstallStatus::Failed(WU_E_NETWORK_UNAVAILABLE)
+        );
+        assert_eq!(wu.pending_updates[1].status, UpdateInstallStatus::Available);
+        assert_eq!(wu.failed_history_count(), 1);
+        assert_eq!(
+            wu.update_history[0].status,
+            UpdateInstallStatus::Failed(WU_E_NETWORK_UNAVAILABLE)
+        );
+
+        // Retry recovers and completes installation
+        let retry = wu.retry_failed_updates();
+        assert!(retry.handled);
+        assert!(matches!(wu.phase, UpdateCheckPhase::Downloading { .. }));
+        for _ in 0..25 {
+            wu.dispatch(UpdateEvent::Tick { delta_ms: 400 });
+        }
+        assert_eq!(wu.phase, UpdateCheckPhase::PendingRestart);
+        wu.dispatch(UpdateEvent::ClickRestartNow);
+        assert_eq!(wu.phase, UpdateCheckPhase::UpToDate);
+        assert!(wu.is_kb_installed("KB5034763"));
+    }
+
+    #[test]
+    fn already_installed_kb_deduplication_and_definition_recurrence() {
+        let mut wu = WinUpdateRecomp::new(UpdateEdition::Win11);
+        assert!(wu.is_kb_installed("KB5034123"));
+
+        // Stage an already-installed Quality update and a recurring Definition update
+        wu.set_catalog_updates(vec![
+            UpdateEntry {
+                kb_id: "KB5034123".to_string(),
+                title: "2024-01 Cumulative Update for Windows 11 Version 23H2".to_string(),
+                category: UpdateCategory::Quality,
+                size_mb: 728,
+                important: true,
+                requires_restart: true,
+                status: UpdateInstallStatus::Available,
+                progress_pct: 0,
+                date_label: "Pending".to_string(),
+                selected: true,
+            },
+            UpdateEntry {
+                kb_id: "KB2267602".to_string(),
+                title: "Security Intelligence Update for Microsoft Defender Antivirus".to_string(),
+                category: UpdateCategory::Definition,
+                size_mb: 46,
+                important: true,
+                requires_restart: false,
+                status: UpdateInstallStatus::Available,
+                progress_pct: 0,
+                date_label: "Pending".to_string(),
+                selected: true,
+            },
+        ]);
+
+        wu.dispatch(UpdateEvent::ClickCheckForUpdates);
+        for _ in 0..10 {
+            wu.dispatch(UpdateEvent::Tick { delta_ms: 400 });
+        }
+        assert_eq!(wu.phase, UpdateCheckPhase::UpdatesAvailable);
+        assert_eq!(wu.visible_pending_count(), 1);
+        assert_eq!(wu.pending_updates[0].kb_id, "KB2267602");
+
+        // Now stage ONLY an already-installed Quality KB on a clean instance
+        let mut wu2 = WinUpdateRecomp::new(UpdateEdition::Win11);
+        wu2.set_catalog_updates(vec![UpdateEntry {
+            kb_id: "KB5034123".to_string(),
+            title: "Already installed cumulative update".to_string(),
+            category: UpdateCategory::Quality,
+            size_mb: 728,
+            important: true,
+            requires_restart: true,
+            status: UpdateInstallStatus::Available,
+            progress_pct: 0,
+            date_label: "Pending".to_string(),
+            selected: true,
+        }]);
+        wu2.dispatch(UpdateEvent::ClickCheckForUpdates);
+        let mut final_note = None;
+        for _ in 0..10 {
+            let r = wu2.dispatch(UpdateEvent::Tick { delta_ms: 400 });
+            if r.status_note.is_some() {
+                final_note = r.status_note;
+            }
+        }
+        assert_eq!(wu2.phase, UpdateCheckPhase::UpToDate);
+        assert!(final_note
+            .as_deref()
+            .unwrap_or("")
+            .contains("already installed"));
+    }
+
+    #[test]
+    fn pause_aborts_in_flight_download_and_preserves_available_packages() {
+        let mut wu = WinUpdateRecomp::new(UpdateEdition::Win11);
+        wu.dispatch(UpdateEvent::ClickCheckForUpdates);
+        for _ in 0..10 {
+            wu.dispatch(UpdateEvent::Tick { delta_ms: 400 });
+        }
+        wu.dispatch(UpdateEvent::ClickDownloadAndInstall);
+        wu.dispatch(UpdateEvent::Tick { delta_ms: 400 });
+        assert!(wu.active_package().is_some());
+
+        wu.dispatch(UpdateEvent::PauseWeeks(2));
+        assert_eq!(wu.phase, UpdateCheckPhase::Paused { weeks: 2 });
+        assert!(wu.active_package().is_none());
+        assert!(wu
+            .pending_updates
+            .iter()
+            .all(|u| u.status == UpdateInstallStatus::Available && u.progress_pct == 0));
+
+        wu.dispatch(UpdateEvent::ResumeUpdates);
+        assert!(matches!(wu.phase, UpdateCheckPhase::Checking { .. }));
+    }
+
+    #[test]
+    fn active_hours_can_auto_restart_and_manual_override() {
+        let mut wu = WinUpdateRecomp::new(UpdateEdition::Win11);
+        wu.dispatch(UpdateEvent::ClickCheckForUpdates);
+        for _ in 0..10 {
+            wu.dispatch(UpdateEvent::Tick { delta_ms: 400 });
+        }
+        wu.dispatch(UpdateEvent::ClickDownloadAndInstall);
+        for _ in 0..25 {
+            wu.dispatch(UpdateEvent::Tick { delta_ms: 400 });
+        }
+        assert_eq!(wu.phase, UpdateCheckPhase::PendingRestart);
+
+        wu.dispatch(UpdateEvent::SetCurrentHour(12));
+        assert!(!wu.can_auto_restart());
+
+        wu.dispatch(UpdateEvent::SetCurrentHour(2));
+        assert!(wu.can_auto_restart());
+
+        // Manual Restart Now still succeeds even during active hours
+        wu.dispatch(UpdateEvent::SetCurrentHour(12));
+        let res = wu.dispatch(UpdateEvent::ClickRestartNow);
+        assert!(res.restart_requested);
+        assert_eq!(wu.phase, UpdateCheckPhase::UpToDate);
+    }
+
+    #[test]
+    fn win7_hidden_update_gap_free_hit_regions_and_space_key() {
+        let mut wu = WinUpdateRecomp::new(UpdateEdition::Win7);
+        wu.dispatch(UpdateEvent::KeyDown { vk: VK_SPACE });
+        assert!(matches!(wu.phase, UpdateCheckPhase::Checking { .. }));
+        for _ in 0..10 {
+            wu.dispatch(UpdateEvent::Tick { delta_ms: 400 });
+        }
+        assert_eq!(wu.phase, UpdateCheckPhase::UpdatesAvailable);
+        let first_y = wu.control_rect(ControlId::PendingUpdateCheck(0)).unwrap().y;
+        wu.dispatch(UpdateEvent::HideUpdate(0));
+        let moved_y = wu.control_rect(ControlId::PendingUpdateCheck(1)).unwrap().y;
+        assert_eq!(moved_y, first_y);
+    }
+
+    #[test]
+    fn win11_get_latest_auto_selects_optional_and_renders_queue_and_error() {
+        let mut wu = WinUpdateRecomp::new(UpdateEdition::Win11);
+        assert!(wu.get_latest_updates);
+        wu.set_catalog_updates(vec![UpdateEntry {
+            kb_id: "KB5035942".to_string(),
+            title: "2024-03 Cumulative Update Preview for Windows 11 23H2".to_string(),
+            category: UpdateCategory::Optional,
+            size_mb: 610,
+            important: false,
+            requires_restart: true,
+            status: UpdateInstallStatus::Available,
+            progress_pct: 0,
+            date_label: "Pending".to_string(),
+            selected: false,
+        }]);
+        wu.dispatch(UpdateEvent::ClickCheckForUpdates);
+        for _ in 0..10 {
+            wu.dispatch(UpdateEvent::Tick { delta_ms: 400 });
+        }
+        assert_eq!(wu.pending_updates.len(), 1);
+        assert!(wu.pending_updates[0].selected);
+        assert_eq!(wu.total_selected_download_mb(), 610);
+
+        let s_avail = wu.render_to_surface(900, 620);
+        wu.dispatch(UpdateEvent::ClickDownloadAndInstall);
+        wu.dispatch(UpdateEvent::Tick { delta_ms: 400 });
+        let s_dl = wu.render_to_surface(900, 620);
+        assert_ne!(s_avail.pixels, s_dl.pixels);
+
+        wu.dispatch(UpdateEvent::InjectNetworkError(WU_E_NO_SERVICE));
+        let s_err = wu.render_to_surface(900, 620);
+        assert_ne!(s_dl.pixels, s_err.pixels);
+
+        wu.dispatch(UpdateEvent::OpenView(UpdateView::UpdateHistory));
+        let s_hist = wu.render_to_surface(900, 620);
+        assert_ne!(s_err.pixels, s_hist.pixels);
     }
 }

@@ -7,7 +7,7 @@
 
 #![forbid(unsafe_code)]
 
-use crate::ported::text_render::{draw_text_rgba32, TextStyle};
+use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompHwnd, RecompMenuItem,
@@ -229,8 +229,17 @@ pub const IDC_REPLACE_ALL_BTN: u32 = 1609;
 pub const IDC_DIR_UP: u32 = 1612;
 pub const IDC_DIR_DOWN: u32 = 1613;
 pub const IDC_COUNT_BTN: u32 = 1614;
+pub const IDC_MARK_ALL_BTN: u32 = 1615;
 pub const IDC_MODE_NORMAL: u32 = 1625;
 pub const IDC_MODE_EXTENDED: u32 = 1626;
+pub const IDC_CLEAR_MARKS_BTN: u32 = 1633;
+pub const IDC_REPLACE_ALL_OPEN_DOCS_BTN: u32 = 1635;
+pub const IDC_FIND_ALL_OPEN_DOCS_BTN: u32 = 1636;
+pub const IDC_FIND_ALL_CURRENT_DOC_BTN: u32 = 1641;
+pub const IDC_FIND_FILTERS: u32 = 1652;
+pub const IDC_FIND_DIR: u32 = 1653;
+pub const IDC_FIND_IN_FILES_BTN: u32 = 1656;
+pub const IDC_REPLACE_IN_FILES_BTN: u32 = 1660;
 
 // Go To dialog (2000) control IDs.
 pub const IDC_GOTO_EDIT: u32 = 2001;
@@ -8729,6 +8738,32 @@ impl EolFormat {
             Self::OldMacCr => "Mac",
         }
     }
+
+    pub const fn marker(self) -> &'static str {
+        match self {
+            Self::WindowsCrLf => "CRLF",
+            Self::UnixLf => "LF",
+            Self::OldMacCr => "CR",
+        }
+    }
+
+    pub const fn next_cycle(self) -> Self {
+        match self {
+            Self::WindowsCrLf => Self::UnixLf,
+            Self::UnixLf => Self::OldMacCr,
+            Self::OldMacCr => Self::WindowsCrLf,
+        }
+    }
+
+    /// Serialize `\n`-delimited editor text with this EOL convention.
+    pub fn serialize(self, text: &str) -> String {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        match self {
+            Self::WindowsCrLf => normalized.replace('\n', "\r\n"),
+            Self::UnixLf => normalized,
+            Self::OldMacCr => normalized.replace('\n', "\r"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8750,6 +8785,38 @@ impl NppEncoding {
             Self::Ucs2Le => "UCS-2 Little Endian",
         }
     }
+
+    pub const fn bom_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Ansi | Self::Utf8WithoutBom => &[],
+            Self::Utf8 => &[0xEF, 0xBB, 0xBF],
+            Self::Ucs2Be => &[0xFE, 0xFF],
+            Self::Ucs2Le => &[0xFF, 0xFE],
+        }
+    }
+
+    pub const fn next_cycle(self) -> Self {
+        match self {
+            Self::Ansi => Self::Utf8WithoutBom,
+            Self::Utf8WithoutBom => Self::Utf8,
+            Self::Utf8 => Self::Ucs2Be,
+            Self::Ucs2Be => Self::Ucs2Le,
+            Self::Ucs2Le => Self::Ansi,
+        }
+    }
+
+    /// Compute the serialized byte length of `text` under this encoding and EOL format.
+    pub fn encoded_byte_len(self, text: &str, eol: EolFormat) -> usize {
+        let serialized = eol.serialize(text);
+        match self {
+            Self::Ansi => serialized.chars().count(),
+            Self::Utf8WithoutBom => serialized.len(),
+            Self::Utf8 => self.bom_bytes().len() + serialized.len(),
+            Self::Ucs2Be | Self::Ucs2Le => {
+                self.bom_bytes().len() + serialized.encode_utf16().count() * 2
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8757,6 +8824,100 @@ pub enum FindMode {
     Normal,
     Extended,
     Regex,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FindDialogTab {
+    Find,
+    Replace,
+    FindInFiles,
+    Mark,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindInFilesMatch {
+    pub doc_index: usize,
+    pub file_name: String,
+    pub file_path: String,
+    pub line_number: usize,
+    pub col_start: usize,
+    pub col_end: usize,
+    pub line_text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyntaxTokenKind {
+    Plain,
+    Keyword,
+    TypeName,
+    StringLit,
+    Comment,
+    Number,
+    Preprocessor,
+    Operator,
+    Tag,
+    Attribute,
+}
+
+impl SyntaxTokenKind {
+    pub const fn color_rgba(self) -> [u8; 4] {
+        match self {
+            Self::Plain => [0x00, 0x00, 0x00, 0xFF],
+            Self::Keyword => [0x00, 0x00, 0xFF, 0xFF],
+            Self::TypeName => [0x80, 0x00, 0xFF, 0xFF],
+            Self::StringLit => [0xA3, 0x15, 0x15, 0xFF],
+            Self::Comment => [0x00, 0x80, 0x00, 0xFF],
+            Self::Number => [0xFF, 0x80, 0x00, 0xFF],
+            Self::Preprocessor => [0x80, 0x40, 0x00, 0xFF],
+            Self::Operator => [0x00, 0x00, 0x80, 0xFF],
+            Self::Tag => [0x00, 0x00, 0xFF, 0xFF],
+            Self::Attribute => [0xFF, 0x00, 0x00, 0xFF],
+        }
+    }
+
+    pub const fn text_style(self, size_px: f32) -> TextStyle {
+        match self {
+            Self::Keyword | Self::TypeName | Self::Operator => {
+                TextStyle::new(size_px, true, false, true)
+            }
+            Self::Comment => TextStyle::new(size_px, false, true, true),
+            _ => TextStyle::mono(size_px),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyntaxSpan {
+    pub start: usize,
+    pub end: usize,
+    pub kind: SyntaxTokenKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FoldRegion {
+    pub start_line: usize,
+    pub end_line: usize,
+    pub level: usize,
+}
+
+/// Detect a Notepad++ language ID from a filename extension.
+pub fn detect_language_from_filename(name: &str) -> u32 {
+    let ext = name
+        .rsplit('.')
+        .next()
+        .filter(|e| *e != name)
+        .map(|e| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("c" | "h") => IDM_LANG_C,
+        Some("cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx") => IDM_LANG_CPP,
+        Some("java") => IDM_LANG_JAVA,
+        Some("html" | "htm" | "xhtml") => IDM_LANG_HTML,
+        Some("xml" | "svg" | "xaml" | "csproj") => IDM_LANG_XML,
+        Some("js" | "mjs" | "cjs" | "ts" | "jsx" | "tsx") => IDM_LANG_JS,
+        Some("py" | "pyw") => IDM_LANG_PYTHON,
+        Some("rs") => IDM_LANG_USER,
+        _ => IDM_LANG_TEXT,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -8772,6 +8933,9 @@ pub struct NppDocument {
     pub encoding: NppEncoding,
     pub language_id: u32,
     pub bookmarks: Vec<usize>,
+    pub folded_lines: Vec<usize>,
+    pub scroll_line: usize,
+    pub overwrite_mode: bool,
     pub undo_stack: Vec<String>,
     pub redo_stack: Vec<String>,
     pub last_saved_text: Option<String>,
@@ -8791,6 +8955,9 @@ impl NppDocument {
             encoding: NppEncoding::Utf8WithoutBom,
             language_id: IDM_LANG_TEXT,
             bookmarks: Vec::new(),
+            folded_lines: Vec::new(),
+            scroll_line: 0,
+            overwrite_mode: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             last_saved_text: None,
@@ -8824,6 +8991,51 @@ impl NppDocument {
             IDM_LANG_USER => "User Defined language file",
             _ => "Normal text file",
         }
+    }
+
+    pub fn encoded_byte_len(&self) -> usize {
+        self.encoding.encoded_byte_len(&self.text, self.eol)
+    }
+
+    pub fn fold_regions(&self) -> Vec<FoldRegion> {
+        compute_fold_regions(&self.text, self.language_id)
+    }
+
+    pub fn is_line_hidden_by_fold(&self, line: usize) -> bool {
+        if self.folded_lines.is_empty() {
+            return false;
+        }
+        let regions = self.fold_regions();
+        regions.iter().any(|r| {
+            self.folded_lines.contains(&r.start_line) && line > r.start_line && line <= r.end_line
+        })
+    }
+
+    pub fn visible_lines(&self) -> Vec<usize> {
+        let total = self.line_count();
+        let regions = self.fold_regions();
+        (1..=total)
+            .filter(|&line| {
+                !regions.iter().any(|r| {
+                    self.folded_lines.contains(&r.start_line)
+                        && line > r.start_line
+                        && line <= r.end_line
+                })
+            })
+            .collect()
+    }
+
+    pub fn syntax_tokens_for_line(&self, line_index: usize) -> Vec<SyntaxSpan> {
+        let mut in_block_comment = false;
+        for (idx, line) in self.text.split('\n').enumerate() {
+            let (spans, next_comment) =
+                tokenize_line_with_state(line, self.language_id, in_block_comment);
+            if idx == line_index {
+                return spans;
+            }
+            in_block_comment = next_comment;
+        }
+        Vec::new()
     }
 
     fn push_undo(&mut self) {
@@ -8860,13 +9072,24 @@ pub struct NotepadPpRecomp {
     pub search_query: String,
     pub replace_text: String,
     pub search_match_case: bool,
+    pub search_whole_word: bool,
     pub search_wrap_around: bool,
+    pub search_direction_up: bool,
     pub search_mode: FindMode,
+    pub find_dialog_tab: FindDialogTab,
+    pub find_in_files_filter: String,
+    pub find_in_files_dir: String,
+    pub find_in_files_results: Vec<FindInFilesMatch>,
+    pub show_find_results_panel: bool,
+    pub selected_find_result: Option<usize>,
+    pub marked_lines: Vec<usize>,
     pub last_find_count: usize,
     pub word_wrap: bool,
     pub show_whitespace: bool,
     pub show_eol: bool,
     pub show_indent_guide: bool,
+    pub show_line_numbers: bool,
+    pub show_folding_margin: bool,
     pub zoom_level: i32,
     pub full_screen: bool,
     pub post_it_mode: bool,
@@ -8960,13 +9183,24 @@ impl NotepadPpRecomp {
             search_query: String::new(),
             replace_text: String::new(),
             search_match_case: false,
+            search_whole_word: false,
             search_wrap_around: true,
+            search_direction_up: false,
             search_mode: FindMode::Normal,
+            find_dialog_tab: FindDialogTab::Find,
+            find_in_files_filter: "*.*".to_string(),
+            find_in_files_dir: String::new(),
+            find_in_files_results: Vec::new(),
+            show_find_results_panel: false,
+            selected_find_result: None,
+            marked_lines: Vec::new(),
             last_find_count: 0,
             word_wrap: false,
             show_whitespace: false,
             show_eol: false,
             show_indent_guide: true,
+            show_line_numbers: true,
+            show_folding_margin: true,
             zoom_level: 0,
             full_screen: false,
             post_it_mode: false,
@@ -9004,21 +9238,25 @@ impl NotepadPpRecomp {
     pub fn open_document(&mut self, name: impl Into<String>, path: Option<String>, content: impl Into<String>) {
         let name = name.into();
         let content = content.into();
+        let language_id = detect_language_from_filename(&name);
         let doc = NppDocument {
             name,
             path,
-            text: content,
+            text: content.clone(),
             sel_start: 0,
             sel_end: 0,
             modified: false,
             read_only: false,
             eol: EolFormat::WindowsCrLf,
             encoding: NppEncoding::Utf8WithoutBom,
-            language_id: IDM_LANG_TEXT,
+            language_id,
             bookmarks: Vec::new(),
+            folded_lines: Vec::new(),
+            scroll_line: 0,
+            overwrite_mode: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
-            last_saved_text: None,
+            last_saved_text: Some(content),
         };
         if self.documents.len() == 1
             && self.documents[0].path.is_none()
@@ -9075,6 +9313,8 @@ impl NotepadPpRecomp {
             IDD_FIND_REPLACE => {
                 tree.set_dlg_item_text(IDC_FIND_WHAT, self.search_query.clone());
                 tree.set_dlg_item_text(IDC_REPLACE_WITH, self.replace_text.clone());
+                tree.set_dlg_item_text(IDC_FIND_FILTERS, self.find_in_files_filter.clone());
+                tree.set_dlg_item_text(IDC_FIND_DIR, self.find_in_files_dir.clone());
             }
             IDD_RUN => {
                 tree.set_dlg_item_text(IDC_RUN_COMBO, self.last_run_command.clone());
@@ -9092,7 +9332,8 @@ impl NotepadPpRecomp {
         self.active_dialog = None;
     }
 
-    /// Win32 `WM_SIZE` handler: reflows toolbar, tab bar, Scintilla editor, and status bar.
+    /// Win32 `WM_SIZE` handler: reflows toolbar, tab bar, Scintilla editor, Find Results panel,
+    /// and status bar.
     pub fn wm_size(&mut self, width: u32, height: u32) {
         self.client_width = width;
         self.client_height = height;
@@ -9102,6 +9343,11 @@ impl NotepadPpRecomp {
         let toolbar_h = if show_bars { 28 } else { 0 };
         let tab_h = if !self.post_it_mode { 24 } else { 0 };
         let status_h = if show_bars { 22 } else { 0 };
+        let find_panel_h = if self.show_find_results_panel && !self.post_it_mode {
+            112.min(((h - toolbar_h - tab_h - status_h) / 2).max(0))
+        } else {
+            0
+        };
 
         self.toolbar_hwnd.visible = show_bars;
         self.toolbar_hwnd.rect = PxRect { x: 0, y: 0, w, h: toolbar_h };
@@ -9110,7 +9356,7 @@ impl NotepadPpRecomp {
         self.tabbar_hwnd.rect = PxRect { x: 0, y: toolbar_h, w, h: tab_h };
 
         let edit_y = toolbar_h + tab_h;
-        let edit_h = (h - edit_y - status_h).max(16);
+        let edit_h = (h - edit_y - status_h - find_panel_h).max(16);
         self.scintilla_hwnd.visible = true;
         self.scintilla_hwnd.rect = PxRect { x: 0, y: edit_y, w, h: edit_h };
 
@@ -9250,6 +9496,17 @@ impl NotepadPpRecomp {
             }
             IDM_FILE_RENAME => {
                 self.open_dialog(IDD_RENAME_PATH).is_some()
+            }
+            IDM_FILE_RELOAD => {
+                let doc = self.active_doc_mut();
+                if let Some(saved) = doc.last_saved_text.clone() {
+                    doc.push_undo();
+                    doc.text = saved;
+                    doc.modified = false;
+                    doc.clamp_selection();
+                    self.sync_chrome();
+                }
+                true
             }
             IDM_FILE_EXIT | IDM_SYSTRAYPOPUP_CLOSE => {
                 self.exit_requested = true;
@@ -9405,6 +9662,144 @@ impl NotepadPpRecomp {
                 self.sync_chrome();
                 true
             }
+            IDM_EDIT_INS_TAB => {
+                let doc = self.active_doc_mut();
+                if doc.read_only {
+                    return true;
+                }
+                doc.clamp_selection();
+                let line_start = doc.text[..doc.sel_start].rfind('\n').map_or(0, |i| i + 1);
+                doc.push_undo();
+                doc.text.insert_str(line_start, "    ");
+                doc.sel_start += 4;
+                doc.sel_end += 4;
+                doc.modified = true;
+                self.sync_chrome();
+                true
+            }
+            IDM_EDIT_RMV_TAB => {
+                let doc = self.active_doc_mut();
+                if doc.read_only {
+                    return true;
+                }
+                doc.clamp_selection();
+                let line_start = doc.text[..doc.sel_start].rfind('\n').map_or(0, |i| i + 1);
+                let line_rest = &doc.text[line_start..];
+                let rm = if line_rest.starts_with('\t') {
+                    1
+                } else {
+                    line_rest.bytes().take(4).take_while(|&b| b == b' ').count()
+                };
+                if rm > 0 {
+                    doc.push_undo();
+                    doc.text.replace_range(line_start..line_start + rm, "");
+                    doc.sel_start = doc.sel_start.saturating_sub(rm).max(line_start);
+                    doc.sel_end = doc.sel_end.saturating_sub(rm).max(line_start);
+                    doc.modified = true;
+                    self.sync_chrome();
+                }
+                true
+            }
+            IDM_EDIT_BLOCK_COMMENT => {
+                let prefix = match self.active_doc().language_id {
+                    IDM_LANG_PYTHON => "# ",
+                    _ => "// ",
+                };
+                let doc = self.active_doc_mut();
+                if doc.read_only {
+                    return true;
+                }
+                doc.clamp_selection();
+                let line_start = doc.text[..doc.sel_start].rfind('\n').map_or(0, |i| i + 1);
+                let line_end = doc.text[doc.sel_end..]
+                    .find('\n')
+                    .map_or(doc.text.len(), |i| doc.sel_end + i);
+                let block = doc.text[line_start..line_end].to_string();
+                let toggled = block
+                    .split('\n')
+                    .map(|l| {
+                        if let Some(stripped) = l.strip_prefix(prefix) {
+                            stripped.to_string()
+                        } else {
+                            format!("{prefix}{l}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                doc.push_undo();
+                doc.text.replace_range(line_start..line_end, &toggled);
+                doc.clamp_selection();
+                doc.modified = true;
+                self.sync_chrome();
+                true
+            }
+            IDM_EDIT_LINE_UP => {
+                let (cur_line, _) = self.active_doc().caret_line_col();
+                if cur_line > 1 && !self.active_doc().read_only {
+                    let doc = self.active_doc_mut();
+                    let mut lines: Vec<String> = doc.text.split('\n').map(String::from).collect();
+                    let idx = cur_line - 1;
+                    if idx < lines.len() {
+                        doc.push_undo();
+                        lines.swap(idx - 1, idx);
+                        doc.text = lines.join("\n");
+                        doc.modified = true;
+                        self.goto_line(cur_line - 1);
+                    }
+                }
+                true
+            }
+            IDM_EDIT_LINE_DOWN => {
+                let (cur_line, _) = self.active_doc().caret_line_col();
+                let total = self.active_doc().line_count();
+                if cur_line < total && !self.active_doc().read_only {
+                    let doc = self.active_doc_mut();
+                    let mut lines: Vec<String> = doc.text.split('\n').map(String::from).collect();
+                    let idx = cur_line - 1;
+                    if idx + 1 < lines.len() {
+                        doc.push_undo();
+                        lines.swap(idx, idx + 1);
+                        doc.text = lines.join("\n");
+                        doc.modified = true;
+                        self.goto_line(cur_line + 1);
+                    }
+                }
+                true
+            }
+            IDM_EDIT_REMOVEEMPTYLINES => {
+                let doc = self.active_doc_mut();
+                if doc.read_only {
+                    return true;
+                }
+                doc.push_undo();
+                doc.text = doc
+                    .text
+                    .split('\n')
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                doc.clamp_selection();
+                doc.modified = true;
+                self.sync_chrome();
+                true
+            }
+            IDM_EDIT_REMOVEEMPTYLINESWITHBLANK => {
+                let doc = self.active_doc_mut();
+                if doc.read_only {
+                    return true;
+                }
+                doc.push_undo();
+                doc.text = doc
+                    .text
+                    .split('\n')
+                    .filter(|l| !l.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                doc.clamp_selection();
+                doc.modified = true;
+                self.sync_chrome();
+                true
+            }
             IDM_EDIT_SETREADONLY => {
                 self.active_doc_mut().read_only = true;
                 self.sync_chrome();
@@ -9433,13 +9828,34 @@ impl NotepadPpRecomp {
             IDM_EDIT_CLIPBOARDHISTORY_PANEL => self.open_dialog(IDD_CLIPBOARD_HISTORY).is_some(),
 
             // Search commands.
-            IDM_SEARCH_FIND | IDM_SEARCH_REPLACE | IDM_SEARCH_FINDINFILES => {
+            IDM_SEARCH_FIND => {
+                self.find_dialog_tab = FindDialogTab::Find;
+                self.open_dialog(IDD_FIND_REPLACE).is_some()
+            }
+            IDM_SEARCH_REPLACE => {
+                self.find_dialog_tab = FindDialogTab::Replace;
+                self.open_dialog(IDD_FIND_REPLACE).is_some()
+            }
+            IDM_SEARCH_FINDINFILES => {
+                self.find_dialog_tab = FindDialogTab::FindInFiles;
                 self.open_dialog(IDD_FIND_REPLACE).is_some()
             }
             IDM_SEARCH_FINDINCREMENT => self.open_dialog(IDD_FIND_INCREMENT).is_some(),
             IDM_SEARCH_FINDCHARINRANGE => self.open_dialog(IDD_FIND_CHARS_IN_RANGE).is_some(),
             IDM_SEARCH_FINDNEXT => {
-                self.find_next_in_active();
+                if self.search_direction_up {
+                    self.find_prev_in_active();
+                } else {
+                    self.find_next_in_active();
+                }
+                true
+            }
+            IDM_SEARCH_FINDPREV => {
+                self.find_prev_in_active();
+                true
+            }
+            IDM_SEARCH_GOTOMATCHINGBRACE => {
+                self.goto_matching_brace();
                 true
             }
             IDM_SEARCH_GOTOLINE => self.open_dialog(IDD_GOTO).is_some(),
@@ -9489,6 +9905,14 @@ impl NotepadPpRecomp {
             }
 
             // View commands.
+            IDM_VIEW_FOLDALL => {
+                self.fold_all();
+                true
+            }
+            IDM_VIEW_UNFOLDALL => {
+                self.unfold_all();
+                true
+            }
             IDM_VIEW_WRAP => {
                 self.word_wrap = !self.word_wrap;
                 true
@@ -9643,7 +10067,11 @@ impl NotepadPpRecomp {
             }
             (IDD_FIND_REPLACE, IDOK) => {
                 self.sync_find_fields_from_dialog();
-                self.find_next_in_active();
+                if self.search_direction_up {
+                    self.find_prev_in_active();
+                } else {
+                    self.find_next_in_active();
+                }
                 true
             }
             (IDD_FIND_REPLACE, IDC_COUNT_BTN) => {
@@ -9659,6 +10087,72 @@ impl NotepadPpRecomp {
             (IDD_FIND_REPLACE, IDC_REPLACE_ALL_BTN) => {
                 self.sync_find_fields_from_dialog();
                 self.replace_all_in_active();
+                true
+            }
+            (IDD_FIND_REPLACE, IDC_REPLACE_ALL_OPEN_DOCS_BTN) => {
+                self.sync_find_fields_from_dialog();
+                self.replace_all_in_open_documents();
+                true
+            }
+            (IDD_FIND_REPLACE, IDC_FIND_ALL_OPEN_DOCS_BTN) => {
+                self.sync_find_fields_from_dialog();
+                self.find_all_in_open_documents();
+                true
+            }
+            (IDD_FIND_REPLACE, IDC_FIND_ALL_CURRENT_DOC_BTN) => {
+                self.sync_find_fields_from_dialog();
+                self.find_all_in_current_document();
+                true
+            }
+            (IDD_FIND_REPLACE, IDC_FIND_IN_FILES_BTN) => {
+                self.sync_find_fields_from_dialog();
+                self.find_in_files();
+                true
+            }
+            (IDD_FIND_REPLACE, IDC_REPLACE_IN_FILES_BTN) => {
+                self.sync_find_fields_from_dialog();
+                self.replace_in_files();
+                true
+            }
+            (IDD_FIND_REPLACE, IDC_MARK_ALL_BTN) => {
+                self.sync_find_fields_from_dialog();
+                self.mark_all_in_active();
+                true
+            }
+            (IDD_FIND_REPLACE, IDC_CLEAR_MARKS_BTN) => {
+                self.clear_all_marks();
+                true
+            }
+            (IDD_FIND_REPLACE, IDC_MATCH_CASE) => {
+                self.search_match_case = !self.search_match_case;
+                true
+            }
+            (IDD_FIND_REPLACE, IDC_MATCH_WHOLE_WORD) => {
+                self.search_whole_word = !self.search_whole_word;
+                true
+            }
+            (IDD_FIND_REPLACE, IDC_WRAP_AROUND) => {
+                self.search_wrap_around = !self.search_wrap_around;
+                true
+            }
+            (IDD_FIND_REPLACE, IDC_DIR_UP) => {
+                self.search_direction_up = true;
+                true
+            }
+            (IDD_FIND_REPLACE, IDC_DIR_DOWN) => {
+                self.search_direction_up = false;
+                true
+            }
+            (IDD_FIND_REPLACE, IDC_MODE_NORMAL) => {
+                self.search_mode = FindMode::Normal;
+                true
+            }
+            (IDD_FIND_REPLACE, IDC_MODE_EXTENDED) => {
+                self.search_mode = FindMode::Extended;
+                true
+            }
+            (IDD_FIND_REPLACE, IDC_MODE_REGEX) => {
+                self.search_mode = FindMode::Regex;
                 true
             }
             (IDD_RUN, IDOK) => {
@@ -9713,59 +10207,136 @@ impl NotepadPpRecomp {
             if let Some(r) = dlg.get_dlg_item_text(IDC_REPLACE_WITH) {
                 self.replace_text = r.to_string();
             }
+            if let Some(f) = dlg.get_dlg_item_text(IDC_FIND_FILTERS) {
+                self.find_in_files_filter = f.to_string();
+            }
+            if let Some(dir) = dlg.get_dlg_item_text(IDC_FIND_DIR) {
+                self.find_in_files_dir = dir.to_string();
+            }
         }
     }
 
     pub fn goto_line(&mut self, line: usize) {
-        let doc = self.active_doc_mut();
         let target_line = line.max(1);
-        let mut cur = 1usize;
-        let mut offset = 0usize;
-        for (idx, b) in doc.text.bytes().enumerate() {
-            if cur == target_line {
-                offset = idx;
-                break;
-            }
-            if b == b'\n' {
-                cur += 1;
-                offset = idx + 1;
-            }
-        }
-        if target_line > cur {
-            offset = doc.text.len();
-        }
+        self.unfold_enclosing_regions(target_line);
+        let doc = self.active_doc_mut();
+        let offset = line_start_offset(&doc.text, target_line);
         doc.sel_start = offset;
         doc.sel_end = offset;
         self.sync_chrome();
+    }
+
+    pub fn goto_matching_brace(&mut self) -> bool {
+        let doc = self.active_doc();
+        let bytes = doc.text.as_bytes();
+        if bytes.is_empty() {
+            return false;
+        }
+        let pos = doc.sel_end.min(bytes.len().saturating_sub(1));
+        let (open, close, forward) = match bytes[pos] {
+            b'(' => (b'(', b')', true),
+            b'{' => (b'{', b'}', true),
+            b'[' => (b'[', b']', true),
+            b')' => (b'(', b')', false),
+            b'}' => (b'{', b'}', false),
+            b']' => (b'[', b']', false),
+            _ => return false,
+        };
+        let mut depth = 0i32;
+        if forward {
+            for (idx, &b) in bytes.iter().enumerate().skip(pos) {
+                if b == open {
+                    depth += 1;
+                } else if b == close {
+                    depth -= 1;
+                    if depth == 0 {
+                        let d = self.active_doc_mut();
+                        d.sel_start = idx;
+                        d.sel_end = idx;
+                        self.sync_chrome();
+                        return true;
+                    }
+                }
+            }
+        } else {
+            for idx in (0..=pos).rev() {
+                if bytes[idx] == close {
+                    depth += 1;
+                } else if bytes[idx] == open {
+                    depth -= 1;
+                    if depth == 0 {
+                        let d = self.active_doc_mut();
+                        d.sel_start = idx;
+                        d.sel_end = idx;
+                        self.sync_chrome();
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     pub fn find_next_in_active(&mut self) -> bool {
         if self.search_query.is_empty() {
             return false;
         }
-        let query = self.search_query.clone();
-        let match_case = self.search_match_case;
-        let wrap = self.search_wrap_around;
-        let doc = self.active_doc_mut();
-        doc.clamp_selection();
-        let hay = if match_case {
-            doc.text.clone()
+        let matches = find_matches_in_text(
+            &self.active_doc().text,
+            &self.search_query,
+            self.search_match_case,
+            self.search_whole_word,
+            self.search_mode,
+        );
+        if matches.is_empty() {
+            return false;
+        }
+        let start = self.active_doc().sel_end;
+        let found = matches
+            .iter()
+            .copied()
+            .find(|&(s, _)| s >= start)
+            .or_else(|| if self.search_wrap_around { matches.first().copied() } else { None });
+        if let Some((s, e)) = found {
+            let line = self.active_doc().text[..s].bytes().filter(|&b| b == b'\n').count() + 1;
+            self.unfold_enclosing_regions(line);
+            let doc = self.active_doc_mut();
+            doc.sel_start = s;
+            doc.sel_end = e;
+            self.sync_chrome();
+            true
         } else {
-            doc.text.to_lowercase()
-        };
-        let needle = if match_case {
-            query
-        } else {
-            query.to_lowercase()
-        };
-        let start = doc.sel_end.min(hay.len());
-        let found = hay[start..]
-            .find(&needle)
-            .map(|rel| start + rel)
-            .or_else(|| if wrap { hay[..start].find(&needle) } else { None });
-        if let Some(pos) = found {
-            doc.sel_start = pos;
-            doc.sel_end = pos + needle.len();
+            false
+        }
+    }
+
+    pub fn find_prev_in_active(&mut self) -> bool {
+        if self.search_query.is_empty() {
+            return false;
+        }
+        let matches = find_matches_in_text(
+            &self.active_doc().text,
+            &self.search_query,
+            self.search_match_case,
+            self.search_whole_word,
+            self.search_mode,
+        );
+        if matches.is_empty() {
+            return false;
+        }
+        let limit = self.active_doc().sel_start;
+        let found = matches
+            .iter()
+            .rev()
+            .copied()
+            .find(|&(_, e)| e <= limit)
+            .or_else(|| if self.search_wrap_around { matches.last().copied() } else { None });
+        if let Some((s, e)) = found {
+            let line = self.active_doc().text[..s].bytes().filter(|&b| b == b'\n').count() + 1;
+            self.unfold_enclosing_regions(line);
+            let doc = self.active_doc_mut();
+            doc.sel_start = s;
+            doc.sel_end = e;
             self.sync_chrome();
             true
         } else {
@@ -9774,32 +10345,29 @@ impl NotepadPpRecomp {
     }
 
     pub fn count_matches_in_active(&self) -> usize {
-        if self.search_query.is_empty() {
-            return 0;
-        }
-        let doc = self.active_doc();
-        if self.search_match_case {
-            doc.text.matches(&self.search_query).count()
-        } else {
-            doc.text
-                .to_lowercase()
-                .matches(&self.search_query.to_lowercase())
-                .count()
-        }
+        find_matches_in_text(
+            &self.active_doc().text,
+            &self.search_query,
+            self.search_match_case,
+            self.search_whole_word,
+            self.search_mode,
+        )
+        .len()
     }
 
     fn replace_current_or_next(&mut self) -> bool {
         if self.search_query.is_empty() || self.active_doc().read_only {
             return false;
         }
+        let effective_query = expand_search_pattern(&self.search_query, self.search_mode);
         let selected_matches = {
             let doc = self.active_doc();
             if doc.sel_start < doc.sel_end && doc.sel_end <= doc.text.len() {
                 let sel = &doc.text[doc.sel_start..doc.sel_end];
                 if self.search_match_case {
-                    sel == self.search_query
+                    sel == effective_query
                 } else {
-                    sel.eq_ignore_ascii_case(&self.search_query)
+                    sel.eq_ignore_ascii_case(&effective_query)
                 }
             } else {
                 false
@@ -9808,7 +10376,7 @@ impl NotepadPpRecomp {
         if !selected_matches && !self.find_next_in_active() {
             return false;
         }
-        let repl = self.replace_text.clone();
+        let repl = expand_search_pattern(&self.replace_text, self.search_mode);
         self.insert_text(&repl)
     }
 
@@ -9816,19 +10384,509 @@ impl NotepadPpRecomp {
         if self.search_query.is_empty() || self.active_doc().read_only {
             return 0;
         }
-        let count = self.count_matches_in_active();
-        if count == 0 {
+        let repl = expand_search_pattern(&self.replace_text, self.search_mode);
+        let spans = find_matches_in_text(
+            &self.active_doc().text,
+            &self.search_query,
+            self.search_match_case,
+            self.search_whole_word,
+            self.search_mode,
+        );
+        if spans.is_empty() {
             return 0;
         }
-        let query = self.search_query.clone();
-        let repl = self.replace_text.clone();
+        let count = spans.len();
         let doc = self.active_doc_mut();
         doc.push_undo();
-        doc.text = doc.text.replace(&query, &repl);
+        let mut out = String::with_capacity(doc.text.len());
+        let mut last = 0usize;
+        for (s, e) in spans {
+            out.push_str(&doc.text[last..s]);
+            out.push_str(&repl);
+            last = e;
+        }
+        out.push_str(&doc.text[last..]);
+        doc.text = out;
         doc.clamp_selection();
         doc.modified = true;
+        self.last_find_count = count;
         self.sync_chrome();
         count
+    }
+
+    /// Run Find in Files across all open documents matching `find_in_files_filter` and
+    /// `find_in_files_dir`, populating `find_in_files_results` and opening the results panel.
+    pub fn find_in_files(&mut self) -> usize {
+        let mut results = Vec::new();
+        if !self.search_query.is_empty() {
+            let filter = self.find_in_files_filter.clone();
+            let dir_filter = self.find_in_files_dir.trim().to_ascii_lowercase();
+            for (doc_idx, doc) in self.documents.iter().enumerate() {
+                if !glob_matches_filter(&doc.name, &filter) {
+                    continue;
+                }
+                if !dir_filter.is_empty() {
+                    let path_lower = doc
+                        .path
+                        .as_deref()
+                        .unwrap_or(&doc.name)
+                        .to_ascii_lowercase();
+                    if !path_lower.starts_with(&dir_filter) {
+                        continue;
+                    }
+                }
+                collect_doc_matches(
+                    doc_idx,
+                    doc,
+                    &self.search_query,
+                    self.search_match_case,
+                    self.search_whole_word,
+                    self.search_mode,
+                    &mut results,
+                );
+            }
+        }
+        let count = results.len();
+        self.find_in_files_results = results;
+        self.last_find_count = count;
+        self.show_find_results_panel = true;
+        self.selected_find_result = if count > 0 { Some(0) } else { None };
+        self.wm_size(self.client_width, self.client_height);
+        count
+    }
+
+    /// Replace all matches across all non-read-only open documents matching
+    /// `find_in_files_filter` and `find_in_files_dir`.
+    pub fn replace_in_files(&mut self) -> usize {
+        if self.search_query.is_empty() {
+            return 0;
+        }
+        let filter = self.find_in_files_filter.clone();
+        let dir_filter = self.find_in_files_dir.trim().to_ascii_lowercase();
+        let repl = expand_search_pattern(&self.replace_text, self.search_mode);
+        let mut total = 0usize;
+        for doc in &mut self.documents {
+            if doc.read_only || !glob_matches_filter(&doc.name, &filter) {
+                continue;
+            }
+            if !dir_filter.is_empty() {
+                let path_lower = doc
+                    .path
+                    .as_deref()
+                    .unwrap_or(&doc.name)
+                    .to_ascii_lowercase();
+                if !path_lower.starts_with(&dir_filter) {
+                    continue;
+                }
+            }
+            let spans = find_matches_in_text(
+                &doc.text,
+                &self.search_query,
+                self.search_match_case,
+                self.search_whole_word,
+                self.search_mode,
+            );
+            if spans.is_empty() {
+                continue;
+            }
+            total += spans.len();
+            doc.push_undo();
+            let mut out = String::with_capacity(doc.text.len());
+            let mut last = 0usize;
+            for (s, e) in spans {
+                out.push_str(&doc.text[last..s]);
+                out.push_str(&repl);
+                last = e;
+            }
+            out.push_str(&doc.text[last..]);
+            doc.text = out;
+            doc.clamp_selection();
+            doc.modified = true;
+        }
+        self.last_find_count = total;
+        self.sync_chrome();
+        total
+    }
+
+    /// Find all occurrences of `search_query` across every open document tab.
+    pub fn find_all_in_open_documents(&mut self) -> usize {
+        let mut results = Vec::new();
+        if !self.search_query.is_empty() {
+            for (doc_idx, doc) in self.documents.iter().enumerate() {
+                collect_doc_matches(
+                    doc_idx,
+                    doc,
+                    &self.search_query,
+                    self.search_match_case,
+                    self.search_whole_word,
+                    self.search_mode,
+                    &mut results,
+                );
+            }
+        }
+        let count = results.len();
+        self.find_in_files_results = results;
+        self.last_find_count = count;
+        self.show_find_results_panel = true;
+        self.selected_find_result = if count > 0 { Some(0) } else { None };
+        self.wm_size(self.client_width, self.client_height);
+        count
+    }
+
+    /// Find all occurrences of `search_query` in the currently active document.
+    pub fn find_all_in_current_document(&mut self) -> usize {
+        let mut results = Vec::new();
+        if !self.search_query.is_empty() {
+            collect_doc_matches(
+                self.active_tab,
+                &self.documents[self.active_tab],
+                &self.search_query,
+                self.search_match_case,
+                self.search_whole_word,
+                self.search_mode,
+                &mut results,
+            );
+        }
+        let count = results.len();
+        self.find_in_files_results = results;
+        self.last_find_count = count;
+        self.show_find_results_panel = true;
+        self.selected_find_result = if count > 0 { Some(0) } else { None };
+        self.wm_size(self.client_width, self.client_height);
+        count
+    }
+
+    /// Replace all occurrences across every non-read-only open document.
+    pub fn replace_all_in_open_documents(&mut self) -> usize {
+        if self.search_query.is_empty() {
+            return 0;
+        }
+        let repl = expand_search_pattern(&self.replace_text, self.search_mode);
+        let mut total = 0usize;
+        for doc in &mut self.documents {
+            if doc.read_only {
+                continue;
+            }
+            let spans = find_matches_in_text(
+                &doc.text,
+                &self.search_query,
+                self.search_match_case,
+                self.search_whole_word,
+                self.search_mode,
+            );
+            if spans.is_empty() {
+                continue;
+            }
+            total += spans.len();
+            doc.push_undo();
+            let mut out = String::with_capacity(doc.text.len());
+            let mut last = 0usize;
+            for (s, e) in spans {
+                out.push_str(&doc.text[last..s]);
+                out.push_str(&repl);
+                last = e;
+            }
+            out.push_str(&doc.text[last..]);
+            doc.text = out;
+            doc.clamp_selection();
+            doc.modified = true;
+        }
+        self.last_find_count = total;
+        self.sync_chrome();
+        total
+    }
+
+    /// Jump to a match in `find_in_files_results` by index, activating its tab and selecting the hit.
+    pub fn jump_to_find_result(&mut self, index: usize) -> bool {
+        let Some(hit) = self.find_in_files_results.get(index).cloned() else {
+            return false;
+        };
+        if hit.doc_index >= self.documents.len() {
+            return false;
+        }
+        self.active_tab = hit.doc_index;
+        self.selected_find_result = Some(index);
+        self.unfold_enclosing_regions(hit.line_number);
+        let doc = self.active_doc_mut();
+        let line_off = line_start_offset(&doc.text, hit.line_number);
+        doc.sel_start = (line_off + hit.col_start).min(doc.text.len());
+        doc.sel_end = (line_off + hit.col_end).min(doc.text.len());
+        self.sync_chrome();
+        true
+    }
+
+    pub fn close_find_results_panel(&mut self) {
+        self.show_find_results_panel = false;
+        self.wm_size(self.client_width, self.client_height);
+    }
+
+    pub fn mark_all_in_active(&mut self) -> usize {
+        self.marked_lines.clear();
+        if self.search_query.is_empty() {
+            return 0;
+        }
+        let spans = find_matches_in_text(
+            &self.active_doc().text,
+            &self.search_query,
+            self.search_match_case,
+            self.search_whole_word,
+            self.search_mode,
+        );
+        for (s, _) in &spans {
+            let line = self.active_doc().text[..*s].bytes().filter(|&b| b == b'\n').count() + 1;
+            if !self.marked_lines.contains(&line) {
+                self.marked_lines.push(line);
+            }
+        }
+        self.last_find_count = spans.len();
+        spans.len()
+    }
+
+    pub fn clear_all_marks(&mut self) {
+        self.marked_lines.clear();
+    }
+
+    /// Compute code folding regions for the active document.
+    pub fn fold_regions_for_active(&self) -> Vec<FoldRegion> {
+        self.active_doc().fold_regions()
+    }
+
+    /// Toggle folded state on a 1-based header line in the active document.
+    pub fn toggle_fold_at_line(&mut self, line: usize) -> bool {
+        let regions = self.active_doc().fold_regions();
+        if !regions.iter().any(|r| r.start_line == line) {
+            return false;
+        }
+        let doc = self.active_doc_mut();
+        if let Some(pos) = doc.folded_lines.iter().position(|&l| l == line) {
+            doc.folded_lines.remove(pos);
+        } else {
+            doc.folded_lines.push(line);
+            doc.folded_lines.sort_unstable();
+        }
+        true
+    }
+
+    pub fn fold_all(&mut self) {
+        let headers: Vec<usize> = self
+            .active_doc()
+            .fold_regions()
+            .into_iter()
+            .map(|r| r.start_line)
+            .collect();
+        let doc = self.active_doc_mut();
+        doc.folded_lines = headers;
+        doc.folded_lines.sort_unstable();
+        doc.folded_lines.dedup();
+    }
+
+    pub fn unfold_all(&mut self) {
+        self.active_doc_mut().folded_lines.clear();
+    }
+
+    pub fn is_line_hidden_by_fold(&self, line: usize) -> bool {
+        self.active_doc().is_line_hidden_by_fold(line)
+    }
+
+    pub fn visible_lines_for_active(&self) -> Vec<usize> {
+        self.active_doc().visible_lines()
+    }
+
+    fn unfold_enclosing_regions(&mut self, line: usize) {
+        let regions = self.active_doc().fold_regions();
+        let doc = self.active_doc_mut();
+        doc.folded_lines.retain(|&start| {
+            !regions
+                .iter()
+                .any(|r| r.start_line == start && line > r.start_line && line <= r.end_line)
+        });
+    }
+
+    /// Return the 6 classic Notepad++ status bar panes:
+    /// `[language, length/lines, Ln/Col/Sel, EOL, encoding, INS/OVR/RO]`.
+    pub fn status_bar_segments(&self) -> [String; 6] {
+        let doc = self.active_doc();
+        let (ln, col) = doc.caret_line_col();
+        let sel_len = doc.sel_end.saturating_sub(doc.sel_start);
+        let mode = if doc.read_only {
+            "RO"
+        } else if doc.overwrite_mode {
+            "OVR"
+        } else {
+            "INS"
+        };
+        [
+            doc.language_label().to_string(),
+            format!("length : {}   lines : {}", doc.encoded_byte_len(), doc.line_count()),
+            format!("Ln : {}   Col : {}   Sel : {}", ln, col, sel_len),
+            doc.eol.label().to_string(),
+            doc.encoding.label().to_string(),
+            mode.to_string(),
+        ]
+    }
+
+    fn editor_margin_widths(&self) -> (i32, i32, i32) {
+        let line_num_w = if self.show_line_numbers {
+            let digits = self.active_doc().line_count().to_string().len() as i32;
+            (digits * 8 + 14).max(36)
+        } else {
+            0
+        };
+        let bookmark_w = 12;
+        let fold_w = if self.show_folding_margin { 14 } else { 0 };
+        (line_num_w, bookmark_w, fold_w)
+    }
+
+    fn editor_line_height(&self) -> i32 {
+        (15 + self.zoom_level).clamp(11, 28)
+    }
+
+    fn editor_font_px(&self) -> f32 {
+        (11.0 + self.zoom_level as f32).clamp(8.0, 22.0)
+    }
+
+    fn find_results_panel_rect(&self) -> Option<PxRect> {
+        if !self.show_find_results_panel || self.post_it_mode {
+            return None;
+        }
+        let status_h = if self.statusbar_hwnd.visible {
+            self.statusbar_hwnd.rect.h
+        } else {
+            0
+        };
+        let y = self.scintilla_hwnd.rect.y + self.scintilla_hwnd.rect.h;
+        let h = (self.client_height as i32 - status_h - y).max(0);
+        if h < 20 {
+            return None;
+        }
+        Some(PxRect { x: 0, y, w: self.client_width as i32, h })
+    }
+
+    fn status_bar_pane_rects(&self) -> [PxRect; 6] {
+        let sr = self.statusbar_hwnd.rect;
+        let mode_w = 36;
+        let enc_w = 128;
+        let eol_w = 88;
+        let pos_w = 158;
+        let len_w = 148;
+        let fixed = mode_w + enc_w + eol_w + pos_w + len_w;
+        let lang_w = (sr.w - fixed).max(80);
+        let x0 = sr.x;
+        let x1 = x0 + lang_w;
+        let x2 = x1 + len_w;
+        let x3 = x2 + pos_w;
+        let x4 = x3 + eol_w;
+        let x5 = x4 + enc_w;
+        [
+            PxRect { x: x0, y: sr.y + 2, w: lang_w, h: sr.h - 3 },
+            PxRect { x: x1, y: sr.y + 2, w: len_w, h: sr.h - 3 },
+            PxRect { x: x2, y: sr.y + 2, w: pos_w, h: sr.h - 3 },
+            PxRect { x: x3, y: sr.y + 2, w: eol_w, h: sr.h - 3 },
+            PxRect { x: x4, y: sr.y + 2, w: enc_w, h: sr.h - 3 },
+            PxRect { x: x5, y: sr.y + 2, w: (sr.x + sr.w - x5).max(mode_w), h: sr.h - 3 },
+        ]
+    }
+
+    /// Interactive Win32 left-click dispatcher for tabs (switch / close), folding margin,
+    /// bookmark/line-number gutter, editor caret placement, Find Results rows, and status bar
+    /// EOL/Encoding panes.
+    pub fn handle_mouse_click(&mut self, x: i32, y: i32) -> bool {
+        // 1. Tab bar clicks (switch tab or close tab via [x]).
+        if self.tabbar_hwnd.visible && point_in_rect(x, y, self.tabbar_hwnd.rect) {
+            let r = self.tabbar_hwnd.rect;
+            let mut tx = r.x + 4;
+            for idx in 0..self.documents.len() {
+                let tab_w = ((self.documents[idx].name.len() as i32) * 7 + 34).max(74);
+                let tab_rect = PxRect { x: tx, y: r.y + 3, w: tab_w, h: r.h - 3 };
+                if point_in_rect(x, y, tab_rect) {
+                    let close_rect = PxRect {
+                        x: tx + tab_w - 15,
+                        y: r.y + 6,
+                        w: 12,
+                        h: 12,
+                    };
+                    if point_in_rect(x, y, close_rect) {
+                        self.active_tab = idx;
+                        self.wm_command(IDM_FILE_CLOSE);
+                    } else {
+                        self.wm_notify(ID_TABBAR, TCN_SELCHANGE, idx);
+                    }
+                    return true;
+                }
+                tx += tab_w + 2;
+            }
+        }
+
+        // 2. Scintilla editor area clicks (line-number / bookmark gutter, folding margin, text).
+        if self.scintilla_hwnd.visible && point_in_rect(x, y, self.scintilla_hwnd.rect) {
+            let er = self.scintilla_hwnd.rect;
+            let line_h = self.editor_line_height();
+            let vis_row = ((y - er.y - 4).max(0) / line_h) as usize;
+            let visible = self.visible_lines_for_active();
+            if let Some(&line_num) = visible.get(vis_row + self.active_doc().scroll_line) {
+                let (line_num_w, bookmark_w, fold_w) = self.editor_margin_widths();
+                let gutter_end = er.x + line_num_w + bookmark_w;
+                let fold_end = gutter_end + fold_w;
+                if x < gutter_end {
+                    let doc = self.active_doc_mut();
+                    if let Some(pos) = doc.bookmarks.iter().position(|&l| l == line_num) {
+                        doc.bookmarks.remove(pos);
+                    } else {
+                        doc.bookmarks.push(line_num);
+                        doc.bookmarks.sort_unstable();
+                    }
+                    return true;
+                } else if x < fold_end {
+                    return self.toggle_fold_at_line(line_num);
+                } else {
+                    self.goto_line(line_num);
+                    return true;
+                }
+            }
+        }
+
+        // 3. Docked Find Results panel clicks (close button or jump to match).
+        if let Some(pr) = self.find_results_panel_rect() {
+            if point_in_rect(x, y, pr) {
+                let close_btn = PxRect { x: pr.x + pr.w - 18, y: pr.y + 2, w: 14, h: 14 };
+                if point_in_rect(x, y, close_btn) {
+                    self.close_find_results_panel();
+                    return true;
+                }
+                if y >= pr.y + 20 {
+                    let row = ((y - pr.y - 20) / 15) as usize;
+                    if row < self.find_in_files_results.len() {
+                        return self.jump_to_find_result(row);
+                    }
+                }
+                return true;
+            }
+        }
+
+        // 4. Status bar clicks (cycle EOL, Encoding, or INS/OVR).
+        if self.statusbar_hwnd.visible && point_in_rect(x, y, self.statusbar_hwnd.rect) {
+            let panes = self.status_bar_pane_rects();
+            if point_in_rect(x, y, panes[3]) {
+                let next = self.active_doc().eol.next_cycle();
+                self.active_doc_mut().eol = next;
+                self.sync_chrome();
+                return true;
+            }
+            if point_in_rect(x, y, panes[4]) {
+                let next = self.active_doc().encoding.next_cycle();
+                self.active_doc_mut().encoding = next;
+                self.sync_chrome();
+                return true;
+            }
+            if point_in_rect(x, y, panes[5]) && !self.active_doc().read_only {
+                let doc = self.active_doc_mut();
+                doc.overwrite_mode = !doc.overwrite_mode;
+                self.sync_chrome();
+                return true;
+            }
+        }
+
+        false
     }
 
     fn sync_chrome(&mut self) {
@@ -9858,19 +10916,32 @@ impl NotepadPpRecomp {
         );
     }
 
-    /// Renders the live Notepad++ v6.2.3 window (toolbar, tab bar, Scintilla editor with
-    /// line-number gutter, status bar) and composites any open `RecompDialogTree` on top.
+    /// Renders the live Notepad++ v6.2.3 window (toolbar, multi-tab bar, syntax-highlighted
+    /// Scintilla editor with line-number/bookmark/folding margins, docked Find Results panel,
+    /// 6-pane status bar with encoding) and composites any open `RecompDialogTree` on top.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
         let w = width as usize;
         let h = height as usize;
         let mut buf = vec![0u8; w * h * 4];
-        fill_rect_rgba(&mut buf, w, h, PxRect { x: 0, y: 0, w: w as i32, h: h as i32 }, [0xFF, 0xFF, 0xFF, 0xFF]);
+        fill_rect_rgba(
+            &mut buf,
+            w,
+            h,
+            PxRect { x: 0, y: 0, w: w as i32, h: h as i32 },
+            [0xFF, 0xFF, 0xFF, 0xFF],
+        );
 
-        // Toolbar strip.
+        // Toolbar / Menu strip.
         if self.toolbar_hwnd.visible {
             let r = self.toolbar_hwnd.rect;
             fill_rect_rgba(&mut buf, w, h, r, [0xEC, 0xE9, 0xD8, 0xFF]);
-            fill_rect_rgba(&mut buf, w, h, PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 }, [0xA0, 0xA0, 0xA0, 0xFF]);
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 },
+                [0xA0, 0xA0, 0xA0, 0xFF],
+            );
             draw_text_rgba32(
                 &mut buf,
                 w,
@@ -9883,94 +10954,508 @@ impl NotepadPpRecomp {
             );
         }
 
-        // Document tab bar.
+        // Document multi-tab bar with modified state icons and [x] close buttons.
         if self.tabbar_hwnd.visible {
             let r = self.tabbar_hwnd.rect;
             fill_rect_rgba(&mut buf, w, h, r, [0xD4, 0xD0, 0xC8, 0xFF]);
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 },
+                [0x9C, 0x98, 0x90, 0xFF],
+            );
             let mut tx = r.x + 4;
             for (idx, doc) in self.documents.iter().enumerate() {
-                let tab_w = ((doc.name.len() as i32) * 7 + 20).max(60);
-                let bg = if idx == self.active_tab {
+                let tab_w = ((doc.name.len() as i32) * 7 + 34).max(74);
+                let is_active = idx == self.active_tab;
+                let bg = if is_active {
                     [0xFF, 0xFF, 0xFF, 0xFF]
                 } else {
                     [0xE4, 0xE0, 0xD8, 0xFF]
                 };
                 let tab_rect = PxRect { x: tx, y: r.y + 3, w: tab_w, h: r.h - 3 };
                 fill_rect_rgba(&mut buf, w, h, tab_rect, bg);
-                if idx == self.active_tab {
-                    fill_rect_rgba(&mut buf, w, h, PxRect { x: tx, y: r.y + 3, w: tab_w, h: 3 }, [0xF2, 0x7A, 0x24, 0xFF]);
+                // Tab borders.
+                fill_rect_rgba(&mut buf, w, h, PxRect { x: tx, y: r.y + 3, w: 1, h: r.h - 3 }, [0x9C, 0x98, 0x90, 0xFF]);
+                fill_rect_rgba(&mut buf, w, h, PxRect { x: tx + tab_w - 1, y: r.y + 3, w: 1, h: r.h - 3 }, [0x9C, 0x98, 0x90, 0xFF]);
+                if is_active {
+                    fill_rect_rgba(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect { x: tx, y: r.y + 3, w: tab_w, h: 3 },
+                        [0xF2, 0x7A, 0x24, 0xFF],
+                    );
+                } else {
+                    fill_rect_rgba(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect { x: tx, y: r.y + 3, w: tab_w, h: 1 },
+                        [0x9C, 0x98, 0x90, 0xFF],
+                    );
                 }
+                // Floppy/save state badge (red = modified, gray = read-only, blue = clean).
+                let badge_col = if doc.read_only {
+                    [0x80, 0x80, 0x80, 0xFF]
+                } else if doc.modified {
+                    [0xDC, 0x30, 0x30, 0xFF]
+                } else {
+                    [0x30, 0x70, 0xD0, 0xFF]
+                };
+                fill_rect_rgba(
+                    &mut buf,
+                    w,
+                    h,
+                    PxRect { x: tx + 5, y: r.y + 10, w: 7, h: 7 },
+                    badge_col,
+                );
                 draw_text_rgba32(
                     &mut buf,
                     w,
-                    tx + 6,
+                    tx + 15,
                     r.y + 8,
                     &doc.name,
                     [0x00, 0x00, 0x00, 0xFF],
-                    TextStyle::regular(11.0),
-                    tx + tab_w - 4,
+                    if is_active {
+                        TextStyle::bold(11.0)
+                    } else {
+                        TextStyle::regular(11.0)
+                    },
+                    tx + tab_w - 16,
+                );
+                // Tab close button "x".
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    tx + tab_w - 12,
+                    r.y + 8,
+                    "x",
+                    [0x70, 0x70, 0x70, 0xFF],
+                    TextStyle::regular(10.0),
+                    tx + tab_w - 2,
                 );
                 tx += tab_w + 2;
             }
         }
 
-        // Scintilla gutter + editor surface.
+        // Scintilla editor: line numbers + bookmark margin + folding margin + syntax-highlighted text.
         let er = self.scintilla_hwnd.rect;
-        let gutter_w = 42;
-        fill_rect_rgba(&mut buf, w, h, PxRect { x: er.x, y: er.y, w: gutter_w, h: er.h }, [0xE4, 0xE4, 0xE4, 0xFF]);
+        let (line_num_w, bookmark_w, fold_w) = self.editor_margin_widths();
+        let gutter_total = line_num_w + bookmark_w + fold_w;
+        if line_num_w > 0 {
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: er.x, y: er.y, w: line_num_w, h: er.h },
+                [0xE4, 0xE4, 0xE4, 0xFF],
+            );
+        }
+        fill_rect_rgba(
+            &mut buf,
+            w,
+            h,
+            PxRect { x: er.x + line_num_w, y: er.y, w: bookmark_w, h: er.h },
+            [0xEC, 0xEC, 0xEC, 0xFF],
+        );
+        if fold_w > 0 {
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: er.x + line_num_w + bookmark_w, y: er.y, w: fold_w, h: er.h },
+                [0xF3, 0xF3, 0xF3, 0xFF],
+            );
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: er.x + gutter_total - 1, y: er.y, w: 1, h: er.h },
+                [0xD0, 0xD0, 0xD0, 0xFF],
+            );
+        }
+
         let doc = self.active_doc();
-        for (line_idx, line_text) in doc.text.split('\n').enumerate() {
-            let ly = er.y + 4 + (line_idx as i32) * 15;
-            if ly + 14 > er.y + er.h {
+        let (caret_line, caret_col) = doc.caret_line_col();
+        let regions = doc.fold_regions();
+        let line_h = self.editor_line_height();
+        let font_px = self.editor_font_px();
+        let mono_style = TextStyle::mono(font_px);
+        let space_w = measure_text_px(" ", mono_style).max(6);
+
+        let lines: Vec<&str> = doc.text.split('\n').collect();
+        let mut line_tokens: Vec<Vec<SyntaxSpan>> = Vec::with_capacity(lines.len());
+        let mut in_block_comment = false;
+        for line in &lines {
+            let (spans, next_comment) =
+                tokenize_line_with_state(line, doc.language_id, in_block_comment);
+            line_tokens.push(spans);
+            in_block_comment = next_comment;
+        }
+
+        let visible_lines = doc.visible_lines();
+        let text_x0 = er.x + gutter_total + 6;
+        let max_text_x = er.x + er.w - 6;
+
+        for (vis_idx, &line_num) in visible_lines.iter().skip(doc.scroll_line).enumerate() {
+            let ly = er.y + 4 + (vis_idx as i32) * line_h;
+            if ly + line_h > er.y + er.h {
                 break;
             }
-            let line_num = line_idx + 1;
-            if doc.bookmarks.contains(&line_num) {
+            let line_idx = line_num - 1;
+            let line_text = lines.get(line_idx).copied().unwrap_or("");
+
+            // Active line or marked line background highlight.
+            if line_num == caret_line {
                 fill_rect_rgba(
                     &mut buf,
                     w,
                     h,
-                    PxRect { x: er.x + 2, y: ly + 2, w: 8, h: 8 },
-                    [0x40, 0x80, 0xE0, 0xFF],
+                    PxRect { x: er.x + gutter_total, y: ly - 1, w: er.w - gutter_total, h: line_h },
+                    [0xE8, 0xE8, 0xFF, 0xFF],
+                );
+            } else if self.marked_lines.contains(&line_num) {
+                fill_rect_rgba(
+                    &mut buf,
+                    w,
+                    h,
+                    PxRect { x: er.x + gutter_total, y: ly - 1, w: er.w - gutter_total, h: line_h },
+                    [0xFF, 0xE8, 0xC8, 0xFF],
                 );
             }
-            draw_text_rgba32(
-                &mut buf,
-                w,
-                er.x + 12,
-                ly,
-                &line_num.to_string(),
-                [0x60, 0x60, 0x60, 0xFF],
-                TextStyle::regular(11.0),
-                er.x + gutter_w - 2,
-            );
-            draw_text_rgba32(
-                &mut buf,
-                w,
-                er.x + gutter_w + 6,
-                ly,
-                line_text,
-                [0x00, 0x00, 0x00, 0xFF],
-                TextStyle::regular(11.0),
-                er.x + er.w - 6,
-            );
+
+            // Selection highlight on this line.
+            if doc.sel_start < doc.sel_end {
+                let line_byte_start = line_start_offset(&doc.text, line_num);
+                let line_byte_end = line_byte_start + line_text.len();
+                let ov_start = doc.sel_start.max(line_byte_start);
+                let ov_end = doc.sel_end.min(line_byte_end);
+                if ov_start < ov_end {
+                    let pre = &line_text[..(ov_start - line_byte_start)];
+                    let sel = &line_text[(ov_start - line_byte_start)..(ov_end - line_byte_start)];
+                    let sx = text_x0 + measure_text_px(pre, mono_style);
+                    let sw = measure_text_px(sel, mono_style).max(4);
+                    fill_rect_rgba(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect { x: sx, y: ly - 1, w: sw, h: line_h },
+                        [0xAD, 0xD6, 0xFF, 0xFF],
+                    );
+                }
+            }
+
+            // Line number margin.
+            if line_num_w > 0 {
+                let num_str = line_num.to_string();
+                let num_style = if line_num == caret_line {
+                    TextStyle::bold(font_px)
+                } else {
+                    TextStyle::regular(font_px)
+                };
+                let num_w = measure_text_px(&num_str, num_style);
+                let nx = (er.x + line_num_w - num_w - 4).max(er.x + 2);
+                let num_col = if line_num == caret_line {
+                    [0x10, 0x10, 0x10, 0xFF]
+                } else {
+                    [0x60, 0x60, 0x60, 0xFF]
+                };
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    nx,
+                    ly,
+                    &num_str,
+                    num_col,
+                    num_style,
+                    er.x + line_num_w - 2,
+                );
+            }
+
+            // Bookmark margin indicator.
+            if doc.bookmarks.contains(&line_num) {
+                let bx = er.x + line_num_w + 2;
+                let by = ly + 2;
+                fill_rect_rgba(&mut buf, w, h, PxRect { x: bx, y: by, w: 8, h: 8 }, [0x1A, 0x4A, 0x9E, 0xFF]);
+                fill_rect_rgba(&mut buf, w, h, PxRect { x: bx + 1, y: by + 1, w: 6, h: 6 }, [0x40, 0x80, 0xE0, 0xFF]);
+            }
+
+            // Folding margin indicators ([-] / [+] / vertical tree line / end corner).
+            if fold_w > 0 {
+                let fx = er.x + line_num_w + bookmark_w;
+                let mid_x = fx + fold_w / 2;
+                let mid_y = ly + line_h / 2 - 1;
+                let is_header = regions.iter().any(|r| r.start_line == line_num);
+                let is_folded = is_header && doc.folded_lines.contains(&line_num);
+                let is_end = regions
+                    .iter()
+                    .any(|r| r.end_line == line_num && !doc.folded_lines.contains(&r.start_line));
+                let is_inside = regions.iter().any(|r| {
+                    line_num > r.start_line
+                        && line_num < r.end_line
+                        && !doc.folded_lines.contains(&r.start_line)
+                });
+                let tree_col = [0x80, 0x80, 0x80, 0xFF];
+                if is_header {
+                    // Draw 9x9 box with - or +.
+                    let bx = mid_x - 4;
+                    let by = mid_y - 4;
+                    fill_rect_rgba(&mut buf, w, h, PxRect { x: bx, y: by, w: 9, h: 9 }, tree_col);
+                    fill_rect_rgba(&mut buf, w, h, PxRect { x: bx + 1, y: by + 1, w: 7, h: 7 }, [0xFF, 0xFF, 0xFF, 0xFF]);
+                    fill_rect_rgba(&mut buf, w, h, PxRect { x: bx + 2, y: mid_y, w: 5, h: 1 }, [0x30, 0x30, 0x30, 0xFF]);
+                    if is_folded {
+                        fill_rect_rgba(&mut buf, w, h, PxRect { x: mid_x, y: by + 2, w: 1, h: 5 }, [0x30, 0x30, 0x30, 0xFF]);
+                    } else {
+                        fill_rect_rgba(&mut buf, w, h, PxRect { x: mid_x, y: by + 9, w: 1, h: (ly + line_h - (by + 9)).max(0) }, tree_col);
+                    }
+                } else if is_end {
+                    fill_rect_rgba(&mut buf, w, h, PxRect { x: mid_x, y: ly - 1, w: 1, h: (mid_y - ly + 2).max(1) }, tree_col);
+                    fill_rect_rgba(&mut buf, w, h, PxRect { x: mid_x, y: mid_y, w: 5, h: 1 }, tree_col);
+                } else if is_inside {
+                    fill_rect_rgba(&mut buf, w, h, PxRect { x: mid_x, y: ly - 1, w: 1, h: line_h }, tree_col);
+                }
+            }
+
+            // Vertical indentation guides.
+            if self.show_indent_guide {
+                let leading_spaces = line_text.bytes().take_while(|&b| b == b' ').count();
+                let mut indent = 4usize;
+                while indent <= leading_spaces {
+                    let gx = text_x0 + (indent as i32) * space_w;
+                    if gx < max_text_x {
+                        fill_rect_rgba(
+                            &mut buf,
+                            w,
+                            h,
+                            PxRect { x: gx, y: ly, w: 1, h: line_h - 2 },
+                            [0xD8, 0xD8, 0xD8, 0xFF],
+                        );
+                    }
+                    indent += 4;
+                }
+            }
+
+            // Syntax-highlighted spans.
+            let mut cur_x = text_x0;
+            if let Some(spans) = line_tokens.get(line_idx) {
+                for span in spans {
+                    if cur_x >= max_text_x {
+                        break;
+                    }
+                    let slice = &line_text[span.start..span.end];
+                    let style = span.kind.text_style(font_px);
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        cur_x,
+                        ly,
+                        slice,
+                        span.kind.color_rgba(),
+                        style,
+                        max_text_x,
+                    );
+                    cur_x += measure_text_px(slice, style);
+                }
+            }
+
+            // Folded block "..." indicator badge + subtle fold underline.
+            if doc.folded_lines.contains(&line_num) && cur_x + 28 < max_text_x {
+                fill_rect_rgba(
+                    &mut buf,
+                    w,
+                    h,
+                    PxRect { x: cur_x + 4, y: ly, w: 24, h: line_h - 3 },
+                    [0xE8, 0xE8, 0xE8, 0xFF],
+                );
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    cur_x + 7,
+                    ly,
+                    "...",
+                    [0x50, 0x50, 0x50, 0xFF],
+                    TextStyle::mono(font_px),
+                    max_text_x,
+                );
+                fill_rect_rgba(
+                    &mut buf,
+                    w,
+                    h,
+                    PxRect { x: er.x + gutter_total, y: ly + line_h - 2, w: er.w - gutter_total, h: 1 },
+                    [0xB0, 0xB0, 0xD0, 0xFF],
+                );
+                cur_x += 30;
+            }
+
+            // Optional EOL pill marker.
+            if self.show_eol && cur_x + 30 < max_text_x {
+                let tag = doc.eol.marker();
+                let tag_w = measure_text_px(tag, TextStyle::mono(9.0)) + 6;
+                fill_rect_rgba(
+                    &mut buf,
+                    w,
+                    h,
+                    PxRect { x: cur_x + 3, y: ly + 1, w: tag_w, h: line_h - 4 },
+                    [0x30, 0x30, 0x30, 0xFF],
+                );
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    cur_x + 6,
+                    ly + 1,
+                    tag,
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    TextStyle::mono(9.0),
+                    max_text_x,
+                );
+            }
+
+            // Caret bar on active line.
+            if line_num == caret_line {
+                let col_bytes = caret_col.saturating_sub(1).min(line_text.len());
+                let safe_col = floor_char_boundary(line_text, col_bytes);
+                let cx = text_x0 + measure_text_px(&line_text[..safe_col], mono_style);
+                if cx < max_text_x {
+                    fill_rect_rgba(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect { x: cx, y: ly, w: 1, h: line_h - 2 },
+                        [0x00, 0x00, 0x00, 0xFF],
+                    );
+                }
+            }
         }
 
-        // Status bar.
+        // Docked Find Results panel (when open).
+        if let Some(pr) = self.find_results_panel_rect() {
+            fill_rect_rgba(&mut buf, w, h, pr, [0xFF, 0xFF, 0xFF, 0xFF]);
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: pr.x, y: pr.y, w: pr.w, h: 18 },
+                [0xD4, 0xD0, 0xC8, 0xFF],
+            );
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: pr.x, y: pr.y, w: pr.w, h: 1 },
+                [0x80, 0x80, 0x80, 0xFF],
+            );
+            let mut unique_files: Vec<usize> = self
+                .find_in_files_results
+                .iter()
+                .map(|m| m.doc_index)
+                .collect();
+            unique_files.sort_unstable();
+            unique_files.dedup();
+            let header = format!(
+                "Search \"{}\" ({} hits in {} files)",
+                self.search_query,
+                self.find_in_files_results.len(),
+                unique_files.len()
+            );
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                pr.x + 6,
+                pr.y + 3,
+                &header,
+                [0x10, 0x10, 0x10, 0xFF],
+                TextStyle::bold(10.0),
+                pr.x + pr.w - 22,
+            );
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                pr.x + pr.w - 14,
+                pr.y + 3,
+                "x",
+                [0x40, 0x40, 0x40, 0xFF],
+                TextStyle::bold(10.0),
+                pr.x + pr.w - 2,
+            );
+            for (idx, m) in self.find_in_files_results.iter().enumerate() {
+                let ry = pr.y + 20 + (idx as i32) * 15;
+                if ry + 14 > pr.y + pr.h {
+                    break;
+                }
+                if self.selected_find_result == Some(idx) {
+                    fill_rect_rgba(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect { x: pr.x, y: ry, w: pr.w, h: 15 },
+                        [0xE4, 0xEE, 0xFF, 0xFF],
+                    );
+                } else if idx % 2 == 0 {
+                    fill_rect_rgba(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect { x: pr.x, y: ry, w: pr.w, h: 15 },
+                        [0xF8, 0xFC, 0xF8, 0xFF],
+                    );
+                }
+                let row_text = format!(
+                    "  {} (Line {}): {}",
+                    m.file_name,
+                    m.line_number,
+                    m.line_text.trim()
+                );
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    pr.x + 6,
+                    ry + 1,
+                    &row_text,
+                    [0x18, 0x38, 0x70, 0xFF],
+                    TextStyle::mono(10.0),
+                    pr.x + pr.w - 6,
+                );
+            }
+        }
+
+        // 6-pane Win32 status bar with encoding, EOL, and size grip.
         if self.statusbar_hwnd.visible {
             let sr = self.statusbar_hwnd.rect;
             fill_rect_rgba(&mut buf, w, h, sr, [0xEC, 0xE9, 0xD8, 0xFF]);
-            fill_rect_rgba(&mut buf, w, h, PxRect { x: sr.x, y: sr.y, w: sr.w, h: 1 }, [0xA0, 0xA0, 0xA0, 0xFF]);
-            draw_text_rgba32(
+            fill_rect_rgba(
                 &mut buf,
                 w,
-                sr.x + 6,
-                sr.y + 5,
-                &self.statusbar_hwnd.text,
-                [0x00, 0x00, 0x00, 0xFF],
-                TextStyle::regular(11.0),
-                sr.x + sr.w - 6,
+                h,
+                PxRect { x: sr.x, y: sr.y, w: sr.w, h: 1 },
+                [0xA0, 0xA0, 0xA0, 0xFF],
             );
+            let segments = self.status_bar_segments();
+            let panes = self.status_bar_pane_rects();
+            for (seg, pr) in segments.iter().zip(panes.iter()) {
+                // Recessed 3D status pane bevel.
+                fill_rect_rgba(&mut buf, w, h, PxRect { x: pr.x, y: pr.y, w: pr.w - 1, h: 1 }, [0xAC, 0xA8, 0x99, 0xFF]);
+                fill_rect_rgba(&mut buf, w, h, PxRect { x: pr.x, y: pr.y, w: 1, h: pr.h - 1 }, [0xAC, 0xA8, 0x99, 0xFF]);
+                fill_rect_rgba(&mut buf, w, h, PxRect { x: pr.x, y: pr.y + pr.h - 1, w: pr.w, h: 1 }, [0xFF, 0xFF, 0xFF, 0xFF]);
+                fill_rect_rgba(&mut buf, w, h, PxRect { x: pr.x + pr.w - 1, y: pr.y, w: 1, h: pr.h }, [0xFF, 0xFF, 0xFF, 0xFF]);
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    pr.x + 5,
+                    pr.y + 3,
+                    seg,
+                    [0x10, 0x10, 0x10, 0xFF],
+                    TextStyle::regular(10.5),
+                    pr.x + pr.w - 4,
+                );
+            }
+            // Win32 SBARS_SIZEGRIP diagonal dots in bottom-right corner.
+            for d in 0..3 {
+                let gx = sr.x + sr.w - 4 - d * 3;
+                let gy = sr.y + sr.h - 4;
+                fill_rect_rgba(&mut buf, w, h, PxRect { x: gx, y: gy, w: 2, h: 2 }, [0x90, 0x8C, 0x80, 0xFF]);
+            }
         }
 
         // Active dialog overlay rendered via RecompDialogTree::render_rgba32.
@@ -9999,6 +11484,660 @@ impl NotepadPpRecomp {
 
         buf
     }
+}
+
+fn point_in_rect(x: i32, y: i32, r: PxRect) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn line_start_offset(text: &str, target_line: usize) -> usize {
+    let target = target_line.max(1);
+    let mut cur = 1usize;
+    let mut offset = 0usize;
+    for (idx, b) in text.bytes().enumerate() {
+        if cur == target {
+            return idx;
+        }
+        if b == b'\n' {
+            cur += 1;
+            offset = idx + 1;
+        }
+    }
+    if target > cur {
+        text.len()
+    } else {
+        offset
+    }
+}
+
+fn expand_search_pattern(raw: &str, mode: FindMode) -> String {
+    if mode != FindMode::Extended {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn find_matches_in_text(
+    text: &str,
+    query: &str,
+    match_case: bool,
+    whole_word: bool,
+    mode: FindMode,
+) -> Vec<(usize, usize)> {
+    let needle_raw = expand_search_pattern(query, mode);
+    if needle_raw.is_empty() {
+        return Vec::new();
+    }
+    let (hay, needle) = if match_case {
+        (text.to_string(), needle_raw)
+    } else {
+        (text.to_lowercase(), needle_raw.to_lowercase())
+    };
+    let bytes = hay.as_bytes();
+    let mut spans = Vec::new();
+    let mut offset = 0usize;
+    while offset <= hay.len() {
+        let Some(rel) = hay[offset..].find(&needle) else {
+            break;
+        };
+        let start = offset + rel;
+        let end = start + needle.len();
+        let word_ok = if whole_word {
+            let left_ok = start == 0 || !is_word_byte(bytes[start - 1]);
+            let right_ok = end >= bytes.len() || !is_word_byte(bytes[end]);
+            left_ok && right_ok
+        } else {
+            true
+        };
+        if word_ok {
+            spans.push((start, end));
+        }
+        offset = if end > start { end } else { start + 1 };
+    }
+    spans
+}
+
+fn collect_doc_matches(
+    doc_index: usize,
+    doc: &NppDocument,
+    query: &str,
+    match_case: bool,
+    whole_word: bool,
+    mode: FindMode,
+    out: &mut Vec<FindInFilesMatch>,
+) {
+    let file_path = doc.path.clone().unwrap_or_else(|| doc.name.clone());
+    for (line_idx, line) in doc.text.split('\n').enumerate() {
+        let hits = find_matches_in_text(line, query, match_case, whole_word, mode);
+        for (col_start, col_end) in hits {
+            out.push(FindInFilesMatch {
+                doc_index,
+                file_name: doc.name.clone(),
+                file_path: file_path.clone(),
+                line_number: line_idx + 1,
+                col_start,
+                col_end,
+                line_text: line.to_string(),
+            });
+        }
+    }
+}
+
+fn glob_matches_filter(file_name: &str, filter: &str) -> bool {
+    let trimmed = filter.trim();
+    if trimmed.is_empty() || trimmed == "*" || trimmed == "*.*" {
+        return true;
+    }
+    let name_lower = file_name.to_ascii_lowercase();
+    for pat in trimmed.split([';', ' ', ',']).filter(|p| !p.is_empty()) {
+        if wildcard_match(&pat.to_ascii_lowercase(), &name_lower) {
+            return true;
+        }
+    }
+    false
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_idx = Some(pi);
+            match_idx = ti;
+            pi += 1;
+        } else if let Some(si) = star_idx {
+            pi = si + 1;
+            match_idx += 1;
+            ti = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn compute_fold_regions(text: &str, language_id: u32) -> Vec<FoldRegion> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut regions = Vec::new();
+    match language_id {
+        IDM_LANG_PYTHON => {
+            for (idx, line) in lines.iter().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') || !trimmed.ends_with(':') {
+                    continue;
+                }
+                let base_indent = line.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
+                let mut last_body = idx;
+                for (j, next_line) in lines.iter().enumerate().skip(idx + 1) {
+                    if next_line.trim().is_empty() {
+                        continue;
+                    }
+                    let ind = next_line.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
+                    if ind > base_indent {
+                        last_body = j;
+                    } else {
+                        break;
+                    }
+                }
+                if last_body > idx {
+                    regions.push(FoldRegion {
+                        start_line: idx + 1,
+                        end_line: last_body + 1,
+                        level: base_indent / 4,
+                    });
+                }
+            }
+        }
+        IDM_LANG_HTML | IDM_LANG_XML => {
+            let mut stack: Vec<(String, usize)> = Vec::new();
+            for (idx, line) in lines.iter().enumerate() {
+                let bytes = line.as_bytes();
+                let mut i = 0usize;
+                while i < bytes.len() {
+                    if bytes[i] == b'<' {
+                        if let Some(rel_end) = line[i..].find('>') {
+                            let tag_inner = line[i + 1..i + rel_end].trim();
+                            if tag_inner.starts_with('/') {
+                                let close_name = tag_inner[1..]
+                                    .split_whitespace()
+                                    .next()
+                                    .unwrap_or("")
+                                    .to_ascii_lowercase();
+                                if let Some(pos) = stack.iter().rposition(|(n, _)| *n == close_name)
+                                {
+                                    let (_, start_line) = stack.remove(pos);
+                                    let end_line = idx + 1;
+                                    if end_line > start_line {
+                                        regions.push(FoldRegion {
+                                            start_line,
+                                            end_line,
+                                            level: stack.len(),
+                                        });
+                                    }
+                                }
+                            } else if !tag_inner.starts_with('!')
+                                && !tag_inner.starts_with('?')
+                                && !tag_inner.ends_with('/')
+                            {
+                                let open_name = tag_inner
+                                    .split_whitespace()
+                                    .next()
+                                    .unwrap_or("")
+                                    .to_ascii_lowercase();
+                                if !open_name.is_empty()
+                                    && !matches!(
+                                        open_name.as_str(),
+                                        "br" | "hr" | "img" | "meta" | "link" | "input"
+                                    )
+                                {
+                                    stack.push((open_name, idx + 1));
+                                }
+                            }
+                            i += rel_end + 1;
+                            continue;
+                        }
+                    }
+                    i += 1;
+                }
+            }
+        }
+        IDM_LANG_C | IDM_LANG_CPP | IDM_LANG_JAVA | IDM_LANG_JS | IDM_LANG_USER => {
+            let mut stack: Vec<usize> = Vec::new();
+            let mut in_block_comment = false;
+            for (idx, line) in lines.iter().enumerate() {
+                let bytes = line.as_bytes();
+                let mut i = 0usize;
+                let mut in_str: Option<u8> = None;
+                while i < bytes.len() {
+                    if in_block_comment {
+                        if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                            in_block_comment = false;
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    if let Some(q) = in_str {
+                        if bytes[i] == b'\\' {
+                            i = (i + 2).min(bytes.len());
+                            continue;
+                        }
+                        if bytes[i] == q {
+                            in_str = None;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                        break;
+                    }
+                    if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        in_block_comment = true;
+                        i += 2;
+                        continue;
+                    }
+                    match bytes[i] {
+                        b'"' | b'\'' => in_str = Some(bytes[i]),
+                        b'{' => stack.push(idx + 1),
+                        b'}' => {
+                            if let Some(start_line) = stack.pop() {
+                                let end_line = idx + 1;
+                                if end_line > start_line {
+                                    regions.push(FoldRegion {
+                                        start_line,
+                                        end_line,
+                                        level: stack.len(),
+                                    });
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+        }
+        _ => {}
+    }
+    regions.sort_by_key(|r| (r.start_line, r.end_line));
+    regions
+}
+
+fn tokenize_line_with_state(
+    line: &str,
+    language_id: u32,
+    in_block_comment: bool,
+) -> (Vec<SyntaxSpan>, bool) {
+    if line.is_empty() {
+        return (Vec::new(), in_block_comment);
+    }
+    match language_id {
+        IDM_LANG_C | IDM_LANG_CPP | IDM_LANG_JAVA | IDM_LANG_JS | IDM_LANG_USER => {
+            tokenize_c_family_line(line, language_id, in_block_comment)
+        }
+        IDM_LANG_PYTHON => (tokenize_python_line(line), false),
+        IDM_LANG_HTML | IDM_LANG_XML => tokenize_markup_line(line, in_block_comment),
+        _ => (
+            vec![SyntaxSpan { start: 0, end: line.len(), kind: SyntaxTokenKind::Plain }],
+            false,
+        ),
+    }
+}
+
+fn tokenize_c_family_line(
+    line: &str,
+    language_id: u32,
+    mut in_block_comment: bool,
+) -> (Vec<SyntaxSpan>, bool) {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+
+    // C/C++ preprocessor directives.
+    if !in_block_comment && matches!(language_id, IDM_LANG_C | IDM_LANG_CPP) {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') {
+            return (
+                vec![SyntaxSpan { start: 0, end: len, kind: SyntaxTokenKind::Preprocessor }],
+                false,
+            );
+        }
+    }
+
+    while i < len {
+        if in_block_comment {
+            let start = i;
+            if let Some(rel) = line[i..].find("*/") {
+                i += rel + 2;
+                in_block_comment = false;
+            } else {
+                i = len;
+            }
+            spans.push(SyntaxSpan { start, end: i, kind: SyntaxTokenKind::Comment });
+            continue;
+        }
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            let start = i;
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            spans.push(SyntaxSpan { start, end: i, kind: SyntaxTokenKind::Plain });
+        } else if i + 1 < len && b == b'/' && bytes[i + 1] == b'/' {
+            spans.push(SyntaxSpan { start: i, end: len, kind: SyntaxTokenKind::Comment });
+            break;
+        } else if i + 1 < len && b == b'/' && bytes[i + 1] == b'*' {
+            let start = i;
+            i += 2;
+            if let Some(rel) = line[i..].find("*/") {
+                i += rel + 2;
+            } else {
+                i = len;
+                in_block_comment = true;
+            }
+            spans.push(SyntaxSpan { start, end: i, kind: SyntaxTokenKind::Comment });
+        } else if b == b'"' || b == b'\'' {
+            let quote = b;
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            spans.push(SyntaxSpan { start, end: i, kind: SyntaxTokenKind::StringLit });
+        } else if b.is_ascii_digit() {
+            let start = i;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            spans.push(SyntaxSpan { start, end: i, kind: SyntaxTokenKind::Number });
+        } else if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let ident = &line[start..i];
+            let kind = classify_c_family_ident(ident, language_id);
+            spans.push(SyntaxSpan { start, end: i, kind });
+        } else if b.is_ascii_punctuation() {
+            let start = i;
+            i += 1;
+            spans.push(SyntaxSpan { start, end: i, kind: SyntaxTokenKind::Operator });
+        } else {
+            let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
+            spans.push(SyntaxSpan { start: i, end: i + ch_len, kind: SyntaxTokenKind::Plain });
+            i += ch_len;
+        }
+    }
+    (spans, in_block_comment)
+}
+
+fn classify_c_family_ident(ident: &str, language_id: u32) -> SyntaxTokenKind {
+    match language_id {
+        IDM_LANG_C | IDM_LANG_CPP => match ident {
+            "if" | "else" | "for" | "while" | "do" | "switch" | "case" | "default" | "break"
+            | "continue" | "return" | "goto" | "sizeof" | "typedef" | "struct" | "union"
+            | "enum" | "const" | "static" | "extern" | "volatile" | "inline" | "class"
+            | "public" | "private" | "protected" | "virtual" | "namespace" | "using"
+            | "template" | "typename" | "new" | "delete" | "this" | "nullptr" | "true"
+            | "false" | "auto" | "try" | "catch" | "throw" => SyntaxTokenKind::Keyword,
+            "void" | "bool" | "char" | "short" | "int" | "long" | "float" | "double"
+            | "signed" | "unsigned" | "size_t" | "uint8_t" | "uint16_t" | "uint32_t"
+            | "uint64_t" | "int32_t" | "int64_t" | "string" | "vector" => SyntaxTokenKind::TypeName,
+            _ => SyntaxTokenKind::Plain,
+        },
+        IDM_LANG_JAVA => match ident {
+            "package" | "import" | "public" | "private" | "protected" | "class" | "interface"
+            | "extends" | "implements" | "static" | "final" | "abstract" | "if" | "else"
+            | "for" | "while" | "do" | "switch" | "case" | "default" | "break" | "continue"
+            | "return" | "new" | "this" | "super" | "try" | "catch" | "finally" | "throw"
+            | "throws" | "true" | "false" | "null" => SyntaxTokenKind::Keyword,
+            "void" | "boolean" | "byte" | "short" | "int" | "long" | "float" | "double"
+            | "char" | "String" | "Object" | "List" | "Map" => SyntaxTokenKind::TypeName,
+            _ => SyntaxTokenKind::Plain,
+        },
+        IDM_LANG_JS => match ident {
+            "function" | "const" | "let" | "var" | "if" | "else" | "for" | "while" | "do"
+            | "switch" | "case" | "default" | "break" | "continue" | "return" | "class"
+            | "extends" | "new" | "this" | "super" | "import" | "export" | "from" | "async"
+            | "await" | "try" | "catch" | "finally" | "throw" | "typeof" | "instanceof"
+            | "true" | "false" | "null" | "undefined" => SyntaxTokenKind::Keyword,
+            "Array" | "Object" | "String" | "Number" | "Boolean" | "Promise" | "Map" | "Set" => {
+                SyntaxTokenKind::TypeName
+            }
+            _ => SyntaxTokenKind::Plain,
+        },
+        IDM_LANG_USER => match ident {
+            "fn" | "let" | "mut" | "pub" | "struct" | "enum" | "impl" | "trait" | "for"
+            | "while" | "loop" | "if" | "else" | "match" | "return" | "break" | "continue"
+            | "use" | "mod" | "const" | "static" | "type" | "where" | "as" | "in" | "ref"
+            | "self" | "Self" | "true" | "false" | "unsafe" | "async" | "await" => {
+                SyntaxTokenKind::Keyword
+            }
+            "bool" | "char" | "str" | "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16"
+            | "i32" | "i64" | "isize" | "f32" | "f64" | "String" | "Vec" | "Option" | "Result" => {
+                SyntaxTokenKind::TypeName
+            }
+            _ => SyntaxTokenKind::Plain,
+        },
+        _ => SyntaxTokenKind::Plain,
+    }
+}
+
+fn tokenize_python_line(line: &str) -> Vec<SyntaxSpan> {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+    while i < len {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            let start = i;
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            spans.push(SyntaxSpan { start, end: i, kind: SyntaxTokenKind::Plain });
+        } else if b == b'#' {
+            spans.push(SyntaxSpan { start: i, end: len, kind: SyntaxTokenKind::Comment });
+            break;
+        } else if b == b'"' || b == b'\'' {
+            let quote = b;
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            spans.push(SyntaxSpan { start, end: i, kind: SyntaxTokenKind::StringLit });
+        } else if b.is_ascii_digit() {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_') {
+                i += 1;
+            }
+            spans.push(SyntaxSpan { start, end: i, kind: SyntaxTokenKind::Number });
+        } else if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let ident = &line[start..i];
+            let kind = match ident {
+                "def" | "class" | "import" | "from" | "return" | "if" | "elif" | "else" | "for"
+                | "while" | "in" | "try" | "except" | "finally" | "with" | "as" | "pass"
+                | "break" | "continue" | "lambda" | "yield" | "async" | "await" | "and" | "or"
+                | "not" | "is" | "None" | "True" | "False" | "raise" | "del" | "assert" => {
+                    SyntaxTokenKind::Keyword
+                }
+                "int" | "str" | "float" | "bool" | "list" | "dict" | "set" | "tuple" | "bytes"
+                | "print" | "len" | "range" | "self" => SyntaxTokenKind::TypeName,
+                _ => SyntaxTokenKind::Plain,
+            };
+            spans.push(SyntaxSpan { start, end: i, kind });
+        } else if b.is_ascii_punctuation() {
+            spans.push(SyntaxSpan { start: i, end: i + 1, kind: SyntaxTokenKind::Operator });
+            i += 1;
+        } else {
+            let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
+            spans.push(SyntaxSpan { start: i, end: i + ch_len, kind: SyntaxTokenKind::Plain });
+            i += ch_len;
+        }
+    }
+    spans
+}
+
+fn tokenize_markup_line(line: &str, mut in_comment: bool) -> (Vec<SyntaxSpan>, bool) {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+    let mut in_tag = false;
+    let mut expect_tag_name = false;
+
+    while i < len {
+        if in_comment {
+            let start = i;
+            if let Some(rel) = line[i..].find("-->") {
+                i += rel + 3;
+                in_comment = false;
+            } else {
+                i = len;
+            }
+            spans.push(SyntaxSpan { start, end: i, kind: SyntaxTokenKind::Comment });
+            continue;
+        }
+        if line[i..].starts_with("<!--") {
+            let start = i;
+            i += 4;
+            if let Some(rel) = line[i..].find("-->") {
+                i += rel + 3;
+            } else {
+                i = len;
+                in_comment = true;
+            }
+            spans.push(SyntaxSpan { start, end: i, kind: SyntaxTokenKind::Comment });
+            continue;
+        }
+        let b = bytes[i];
+        if !in_tag {
+            if b == b'<' {
+                spans.push(SyntaxSpan { start: i, end: i + 1, kind: SyntaxTokenKind::Operator });
+                i += 1;
+                in_tag = true;
+                expect_tag_name = true;
+            } else {
+                let start = i;
+                while i < len && bytes[i] != b'<' {
+                    i += 1;
+                }
+                spans.push(SyntaxSpan { start, end: i, kind: SyntaxTokenKind::Plain });
+            }
+        } else if b == b'>' {
+            spans.push(SyntaxSpan { start: i, end: i + 1, kind: SyntaxTokenKind::Operator });
+            i += 1;
+            in_tag = false;
+            expect_tag_name = false;
+        } else if b == b'/' || b == b'=' {
+            spans.push(SyntaxSpan { start: i, end: i + 1, kind: SyntaxTokenKind::Operator });
+            i += 1;
+        } else if b == b'"' || b == b'\'' {
+            let quote = b;
+            let start = i;
+            i += 1;
+            while i < len && bytes[i] != quote {
+                i += 1;
+            }
+            if i < len {
+                i += 1;
+            }
+            spans.push(SyntaxSpan { start, end: i, kind: SyntaxTokenKind::StringLit });
+        } else if b.is_ascii_whitespace() {
+            let start = i;
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            spans.push(SyntaxSpan { start, end: i, kind: SyntaxTokenKind::Plain });
+        } else if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b':' {
+            let start = i;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric()
+                    || bytes[i] == b'_'
+                    || bytes[i] == b'-'
+                    || bytes[i] == b':')
+            {
+                i += 1;
+            }
+            let kind = if expect_tag_name {
+                expect_tag_name = false;
+                SyntaxTokenKind::Tag
+            } else {
+                SyntaxTokenKind::Attribute
+            };
+            spans.push(SyntaxSpan { start, end: i, kind });
+        } else {
+            let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
+            spans.push(SyntaxSpan { start: i, end: i + ch_len, kind: SyntaxTokenKind::Plain });
+            i += ch_len;
+        }
+    }
+    (spans, in_comment)
 }
 
 fn fill_rect_rgba(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
@@ -10175,5 +12314,247 @@ mod tests {
         let dlg_frame = npp.render_rgba32(480, 320);
         assert_eq!(dlg_frame.len(), 480 * 320 * 4);
         assert_ne!(base_frame, dlg_frame);
+    }
+
+    #[test]
+    fn syntax_highlighting_lexes_c_python_html_and_multiline_comments() {
+        let mut npp = NotepadPpRecomp::new(800, 600);
+        npp.open_document(
+            "engine.cpp",
+            Some("C:\\src\\engine.cpp".into()),
+            "#include <stdio.h>\n/* block\nstill comment */\nint main() {\n    return 42; // ok\n}\n",
+        );
+        assert_eq!(npp.active_doc().language_id, IDM_LANG_CPP);
+
+        let l0 = npp.active_doc().syntax_tokens_for_line(0);
+        assert_eq!(l0.len(), 1);
+        assert_eq!(l0[0].kind, SyntaxTokenKind::Preprocessor);
+
+        // Multi-line block comment spans line 1 into line 2.
+        let l1 = npp.active_doc().syntax_tokens_for_line(1);
+        assert_eq!(l1[0].kind, SyntaxTokenKind::Comment);
+        let l2 = npp.active_doc().syntax_tokens_for_line(2);
+        assert_eq!(l2[0].kind, SyntaxTokenKind::Comment);
+
+        // Line 3: `int` is TypeName.
+        let l3 = npp.active_doc().syntax_tokens_for_line(3);
+        assert!(l3.iter().any(|s| s.kind == SyntaxTokenKind::TypeName));
+
+        // Line 4: `return` Keyword, `42` Number, `// ok` Comment.
+        let l4 = npp.active_doc().syntax_tokens_for_line(4);
+        assert!(l4.iter().any(|s| s.kind == SyntaxTokenKind::Keyword));
+        assert!(l4.iter().any(|s| s.kind == SyntaxTokenKind::Number));
+        assert!(l4.iter().any(|s| s.kind == SyntaxTokenKind::Comment));
+
+        // Python syntax highlighting.
+        npp.open_document(
+            "tool.py",
+            Some("C:\\src\\tool.py".into()),
+            "def greet(name):\n    # hello\n    return \"hi\"\n",
+        );
+        assert_eq!(npp.active_doc().language_id, IDM_LANG_PYTHON);
+        assert!(npp.active_doc().syntax_tokens_for_line(0).iter().any(|s| s.kind == SyntaxTokenKind::Keyword));
+        assert!(npp.active_doc().syntax_tokens_for_line(1).iter().any(|s| s.kind == SyntaxTokenKind::Comment));
+        assert!(npp.active_doc().syntax_tokens_for_line(2).iter().any(|s| s.kind == SyntaxTokenKind::StringLit));
+
+        // HTML markup highlighting.
+        npp.open_document("index.html", None, "<div class=\"app\">\n  <!-- note -->\n</div>");
+        assert_eq!(npp.active_doc().language_id, IDM_LANG_HTML);
+        let html_l0 = npp.active_doc().syntax_tokens_for_line(0);
+        assert!(html_l0.iter().any(|s| s.kind == SyntaxTokenKind::Tag));
+        assert!(html_l0.iter().any(|s| s.kind == SyntaxTokenKind::Attribute));
+        assert!(html_l0.iter().any(|s| s.kind == SyntaxTokenKind::StringLit));
+        let html_l1 = npp.active_doc().syntax_tokens_for_line(1);
+        assert!(html_l1.iter().any(|s| s.kind == SyntaxTokenKind::Comment));
+    }
+
+    #[test]
+    fn code_folding_regions_toggle_fold_all_and_render_changes() {
+        let mut npp = NotepadPpRecomp::new(800, 600);
+        npp.open_document(
+            "demo.c",
+            Some("C:\\src\\demo.c".into()),
+            "int main() {\n    if (1) {\n        return 0;\n    }\n}\n",
+        );
+        let regions = npp.fold_regions_for_active();
+        assert_eq!(regions.len(), 2);
+        assert_eq!(regions[0], FoldRegion { start_line: 1, end_line: 5, level: 0 });
+        assert_eq!(regions[1], FoldRegion { start_line: 2, end_line: 4, level: 1 });
+
+        let expanded_frame = npp.render_rgba32(800, 600);
+
+        // Collapse inner block on line 2.
+        assert!(npp.toggle_fold_at_line(2));
+        assert!(!npp.is_line_hidden_by_fold(2));
+        assert!(npp.is_line_hidden_by_fold(3));
+        assert!(npp.is_line_hidden_by_fold(4));
+        assert!(!npp.is_line_hidden_by_fold(5));
+        assert_eq!(npp.visible_lines_for_active(), vec![1, 2, 5, 6]);
+
+        let collapsed_frame = npp.render_rgba32(800, 600);
+        assert_ne!(expanded_frame, collapsed_frame);
+
+        // Jumping to a hidden line unfolds its enclosing region automatically.
+        npp.goto_line(3);
+        assert!(!npp.is_line_hidden_by_fold(3));
+        assert_eq!(npp.active_doc().caret_line_col().0, 3);
+
+        // Fold all / unfold all via WM_COMMAND.
+        assert!(npp.wm_command(IDM_VIEW_FOLDALL));
+        assert_eq!(npp.visible_lines_for_active(), vec![1, 6]);
+        assert!(npp.wm_command(IDM_VIEW_UNFOLDALL));
+        assert_eq!(npp.visible_lines_for_active(), vec![1, 2, 3, 4, 5, 6]);
+
+        // Python indentation-based folding.
+        npp.open_document(
+            "calc.py",
+            None,
+            "def add(a, b):\n    total = a + b\n    return total\n\nprint(add(1, 2))",
+        );
+        let py_regions = npp.fold_regions_for_active();
+        assert_eq!(py_regions, vec![FoldRegion { start_line: 1, end_line: 3, level: 0 }]);
+    }
+
+    #[test]
+    fn find_in_files_filters_replaces_jumps_and_renders_panel() {
+        let mut npp = NotepadPpRecomp::new(800, 600);
+        npp.open_document(
+            "alpha.c",
+            Some("C:\\src\\alpha.c".into()),
+            "int alpha() {\n    int token = 1;\n    return token;\n}",
+        );
+        npp.open_document(
+            "beta.h",
+            Some("C:\\src\\beta.h".into()),
+            "extern int token;\nint beta_token = 2;",
+        );
+        npp.open_document(
+            "readme.txt",
+            Some("C:\\docs\\readme.txt".into()),
+            "token mentioned in docs",
+        );
+
+        // Open Find in Files via WM_COMMAND and configure dialog fields.
+        assert!(npp.wm_command(IDM_SEARCH_FINDINFILES));
+        assert_eq!(npp.find_dialog_tab, FindDialogTab::FindInFiles);
+        {
+            let dlg = npp.active_dialog_mut().unwrap();
+            dlg.set_dlg_item_text(IDC_FIND_WHAT, "token");
+            dlg.set_dlg_item_text(IDC_FIND_FILTERS, "*.c;*.h");
+            dlg.set_dlg_item_text(IDC_FIND_DIR, "C:\\src");
+        }
+        // Enable whole-word matching so `beta_token` is excluded.
+        assert!(npp.wm_command(IDC_MATCH_WHOLE_WORD));
+        assert!(npp.search_whole_word);
+        assert!(npp.wm_command(IDC_FIND_IN_FILES_BTN));
+
+        assert!(npp.show_find_results_panel);
+        assert_eq!(npp.find_in_files_results.len(), 3);
+        assert_eq!(npp.find_in_files_results[0].file_name, "alpha.c");
+        assert_eq!(npp.find_in_files_results[0].line_number, 2);
+        assert_eq!(npp.find_in_files_results[2].file_name, "beta.h");
+        assert_eq!(npp.find_in_files_results[2].line_number, 1);
+
+        // Fold alpha.c, then jump to hit 0 in alpha.c: switches tab, unfolds, selects "token".
+        npp.wm_notify(ID_TABBAR, TCN_SELCHANGE, 0);
+        assert!(npp.toggle_fold_at_line(1));
+        assert!(npp.is_line_hidden_by_fold(2));
+        npp.wm_notify(ID_TABBAR, TCN_SELCHANGE, 2);
+        assert!(npp.jump_to_find_result(0));
+        assert_eq!(npp.active_tab, 0);
+        assert!(!npp.is_line_hidden_by_fold(2));
+        let doc = npp.active_doc();
+        assert_eq!(&doc.text[doc.sel_start..doc.sel_end], "token");
+
+        // Replace in Files across *.c;*.h under C:\src only (readme.txt untouched).
+        {
+            let dlg = npp.active_dialog_mut().unwrap();
+            dlg.set_dlg_item_text(IDC_REPLACE_WITH, "sym");
+        }
+        assert!(npp.wm_command(IDC_REPLACE_IN_FILES_BTN));
+        assert_eq!(npp.last_find_count, 3);
+        assert!(npp.documents[0].text.contains("int sym = 1;"));
+        assert!(npp.documents[1].text.contains("extern int sym;"));
+        assert!(npp.documents[1].text.contains("beta_token"));
+        assert_eq!(npp.documents[2].text, "token mentioned in docs");
+        assert!(!npp.documents[2].modified);
+
+        // Panel renders visibly and changes pixels compared to closed panel.
+        assert!(npp.wm_command(IDCANCEL));
+        let with_panel = npp.render_rgba32(800, 600);
+        npp.close_find_results_panel();
+        assert!(!npp.show_find_results_panel);
+        let without_panel = npp.render_rgba32(800, 600);
+        assert_ne!(with_panel, without_panel);
+    }
+
+    #[test]
+    fn status_bar_encoding_eol_and_mouse_interactions() {
+        let mut npp = NotepadPpRecomp::new(800, 600);
+        npp.open_document("a.c", None, "int x() {\n    return 1;\n}");
+        npp.open_document("b.txt", None, "hello\nworld");
+        assert_eq!(npp.active_tab, 1);
+
+        // Verify encoding BOM & byte lengths across encodings and EOLs.
+        assert_eq!(NppEncoding::Ansi.bom_bytes(), &[]);
+        assert_eq!(NppEncoding::Utf8.bom_bytes(), &[0xEF, 0xBB, 0xBF]);
+        assert_eq!(NppEncoding::Ucs2Be.bom_bytes(), &[0xFE, 0xFF]);
+        assert_eq!(NppEncoding::Ucs2Le.bom_bytes(), &[0xFF, 0xFE]);
+
+        assert_eq!(npp.active_doc().eol, EolFormat::WindowsCrLf);
+        assert_eq!(npp.active_doc().encoded_byte_len(), 12); // "hello\r\nworld"
+        assert!(npp.wm_command(IDM_FORMAT_TOUNIX));
+        assert_eq!(npp.active_doc().encoded_byte_len(), 11); // "hello\nworld"
+        assert!(npp.wm_command(IDM_FORMAT_UTF_8));
+        assert_eq!(npp.active_doc().encoded_byte_len(), 14); // 3-byte BOM + 11
+        assert!(npp.wm_command(IDM_FORMAT_UCS_2LE));
+        assert_eq!(npp.active_doc().encoded_byte_len(), 24); // 2-byte BOM + 11 * 2
+
+        let segs = npp.status_bar_segments();
+        assert_eq!(segs[0], "Normal text file");
+        assert_eq!(segs[1], "length : 24   lines : 2");
+        assert_eq!(segs[3], "UNIX");
+        assert_eq!(segs[4], "UCS-2 Little Endian");
+        assert_eq!(segs[5], "INS");
+
+        // Click EOL and Encoding panes in the status bar to cycle them.
+        let panes = npp.status_bar_pane_rects();
+        assert!(npp.handle_mouse_click(panes[3].x + 5, panes[3].y + 5));
+        assert_eq!(npp.active_doc().eol, EolFormat::OldMacCr);
+        assert!(npp.handle_mouse_click(panes[4].x + 5, panes[4].y + 5));
+        assert_eq!(npp.active_doc().encoding, NppEncoding::Ansi);
+        assert!(npp.handle_mouse_click(panes[5].x + 5, panes[5].y + 5));
+        assert_eq!(npp.status_bar_segments()[5], "OVR");
+
+        // Click tab 0 in tab bar to switch back to a.c.
+        let tab_y = npp.tabbar_hwnd.rect.y + 10;
+        assert!(npp.handle_mouse_click(20, tab_y));
+        assert_eq!(npp.active_tab, 0);
+        assert_eq!(npp.active_doc().name, "a.c");
+
+        // Click folding margin on line 1 of a.c to collapse it.
+        let (ln_w, bm_w, _) = npp.editor_margin_widths();
+        let fold_x = npp.scintilla_hwnd.rect.x + ln_w + bm_w + 5;
+        let line1_y = npp.scintilla_hwnd.rect.y + 8;
+        assert!(npp.handle_mouse_click(fold_x, line1_y));
+        assert!(npp.is_line_hidden_by_fold(2));
+
+        // Click line-number gutter on line 1 to toggle bookmark.
+        assert!(npp.handle_mouse_click(npp.scintilla_hwnd.rect.x + 10, line1_y));
+        assert_eq!(npp.active_doc().bookmarks, vec![1]);
+
+        // Test block comment, line move, brace matching, and find prev.
+        assert!(npp.wm_command(IDM_VIEW_UNFOLDALL));
+        npp.goto_line(2);
+        assert!(npp.wm_command(IDM_EDIT_BLOCK_COMMENT));
+        assert!(npp.active_doc().text.contains("//     return 1;"));
+        assert!(npp.wm_command(IDM_EDIT_BLOCK_COMMENT));
+        assert!(!npp.active_doc().text.contains("//     return 1;"));
+
+        // Brace match from '{' on line 1 to '}' on line 3.
+        let brace_pos = npp.active_doc().text.find('{').unwrap();
+        npp.set_selection(brace_pos, brace_pos);
+        assert!(npp.wm_command(IDM_SEARCH_GOTOMATCHINGBRACE));
+        assert_eq!(npp.active_doc().caret_line_col().0, 3);
     }
 }

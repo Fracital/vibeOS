@@ -4,7 +4,11 @@ use super::rc::{
     translate_accelerator, M_ABOUT, M_CLEAR, M_COPY, M_CUT, M_DATETIME, M_EXIT, M_FIND,
     M_FINDNEXT, M_GOTO, M_HELP, M_NEW, M_OPEN, M_PAGESETUP, M_PASTE, M_PRINT, M_REPLACE, M_SAVE,
     M_SAVEAS, M_SELECTALL, M_SETFONT, M_STATUSBAR, M_UNDO, M_WW, VK_BACK, VK_DELETE, VK_DOWN,
-    VK_END, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
+    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
+};
+use super::render::{
+    ensure_caret_visible, handle_mouse_double_click, handle_mouse_down, handle_mouse_move,
+    handle_mouse_up, handle_mouse_wheel,
 };
 use super::state::{DialogRequest, NotepadState, PendingAction};
 
@@ -16,7 +20,27 @@ pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_CHAR: u32 = 0x0102;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_INITMENU: u32 = 0x0116;
+pub const WM_MOUSEMOVE: u32 = 0x0200;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_LBUTTONUP: u32 = 0x0202;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
+pub const WM_MOUSEWHEEL: u32 = 0x020A;
 pub const WM_FINDREPLACE: u32 = 0xC000;
+
+/// Win32 mouse button mask (`MK_LBUTTON`).
+pub const MK_LBUTTON: usize = 0x0001;
+
+/// Packs signed `(x, y)` client coordinates into a Win32 mouse `lParam`.
+pub const fn pack_mouse_lparam(x: i32, y: i32) -> isize {
+    (((y as i16 as u16) as usize) << 16 | ((x as i16 as u16) as usize)) as isize
+}
+
+/// Unpacks signed `(x, y)` client coordinates from a Win32 mouse `lParam`.
+pub const fn unpack_mouse_lparam(lparam: isize) -> (i32, i32) {
+    let x = (lparam & 0xFFFF) as i16 as i32;
+    let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+    (x, y)
+}
 
 // WM_SIZE wParam values.
 pub const SIZE_RESTORED: usize = 0;
@@ -215,10 +239,23 @@ pub fn np_wnd_proc(
                 } else {
                     np_command(state, cmd_id, formatted_time_date);
                 }
+                ensure_caret_visible(state);
                 return 0;
             }
 
+            let move_caret = |st: &mut NotepadState, target: usize, extend: bool| {
+                if extend {
+                    st.extend_selection_to(target);
+                } else {
+                    st.set_selection(target, target);
+                }
+            };
+
             match vk {
+                VK_ESCAPE => {
+                    state.active_menu = None;
+                    state.find_replace.dialog_open = false;
+                }
                 VK_BACK => {
                     state.backspace();
                 }
@@ -232,54 +269,76 @@ pub fn np_wnd_proc(
                     state.replace_selection_text("\t");
                 }
                 VK_LEFT => {
-                    let pos = state.sel_start.saturating_sub(1);
-                    state.set_selection(pos, pos);
+                    let target = if mods.ctrl {
+                        state.prev_word_boundary(state.caret_pos)
+                    } else if !mods.shift && state.sel_start != state.sel_end {
+                        state.sel_start
+                    } else {
+                        state.prev_char_boundary(state.caret_pos)
+                    };
+                    move_caret(state, target, mods.shift);
                 }
                 VK_RIGHT => {
-                    let pos = (state.sel_end + 1).min(state.char_len());
-                    state.set_selection(pos, pos);
+                    let target = if mods.ctrl {
+                        state.next_word_boundary(state.caret_pos)
+                    } else if !mods.shift && state.sel_start != state.sel_end {
+                        state.sel_end
+                    } else {
+                        state.next_char_boundary(state.caret_pos)
+                    };
+                    move_caret(state, target, mods.shift);
                 }
                 VK_HOME => {
-                    let line = state.line_from_char(state.sel_start);
-                    let start = state.line_index(line).unwrap_or(0);
-                    state.set_selection(start, start);
+                    let target = if mods.ctrl {
+                        0
+                    } else {
+                        let line = state.line_from_char(state.caret_pos);
+                        state.line_index(line).unwrap_or(0)
+                    };
+                    move_caret(state, target, mods.shift);
                 }
                 VK_END => {
-                    let line = state.line_from_char(state.sel_start);
-                    let end = state
-                        .line_index(line + 1)
-                        .map_or(state.char_len(), |next_start| next_start.saturating_sub(1));
-                    state.set_selection(end, end);
+                    let target = if mods.ctrl {
+                        state.char_len()
+                    } else {
+                        let line = state.line_from_char(state.caret_pos);
+                        state.line_content_end(line)
+                    };
+                    move_caret(state, target, mods.shift);
                 }
                 VK_UP => {
-                    let line = state.line_from_char(state.sel_start);
+                    let line = state.line_from_char(state.caret_pos);
                     if line > 0 {
                         let col = state
-                            .sel_start
+                            .caret_pos
                             .saturating_sub(state.line_index(line).unwrap_or(0));
                         let prev_start = state.line_index(line - 1).unwrap_or(0);
-                        let prev_end = state
-                            .line_index(line)
-                            .map_or(state.char_len(), |s| s.saturating_sub(1));
+                        let prev_end = state.line_content_end(line - 1);
                         let target = (prev_start + col).min(prev_end);
-                        state.set_selection(target, target);
+                        move_caret(state, target, mods.shift);
+                    } else if !mods.shift {
+                        state.set_selection(0, 0);
+                    } else {
+                        state.extend_selection_to(0);
                     }
                 }
                 VK_DOWN => {
-                    let line = state.line_from_char(state.sel_start);
+                    let line = state.line_from_char(state.caret_pos);
                     if let Some(next_start) = state.line_index(line + 1) {
                         let col = state
-                            .sel_start
+                            .caret_pos
                             .saturating_sub(state.line_index(line).unwrap_or(0));
-                        let next_end = state
-                            .line_index(line + 2)
-                            .map_or(state.char_len(), |s| s.saturating_sub(1));
+                        let next_end = state.line_content_end(line + 1);
                         let target = (next_start + col).min(next_end);
-                        state.set_selection(target, target);
+                        move_caret(state, target, mods.shift);
+                    } else {
+                        let end = state.char_len();
+                        move_caret(state, end, mods.shift);
                     }
                 }
                 _ => {}
             }
+            ensure_caret_visible(state);
             0
         }
         WM_CHAR => {
@@ -295,7 +354,33 @@ pub fn np_wnd_proc(
                     }
                     _ => {}
                 }
+                ensure_caret_visible(state);
             }
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = unpack_mouse_lparam(lparam);
+            let _ = handle_mouse_down(state, x, y, mods.shift, formatted_time_date);
+            0
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = unpack_mouse_lparam(lparam);
+            let lbtn = (wparam & MK_LBUTTON) != 0;
+            let _ = handle_mouse_move(state, x, y, lbtn);
+            0
+        }
+        WM_LBUTTONUP => {
+            handle_mouse_up(state);
+            0
+        }
+        WM_LBUTTONDBLCLK => {
+            let (x, y) = unpack_mouse_lparam(lparam);
+            let _ = handle_mouse_double_click(state, x, y);
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16;
+            handle_mouse_wheel(state, delta);
             0
         }
         WM_FINDREPLACE => {

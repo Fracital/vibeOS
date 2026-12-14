@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ported::text_render::{draw_text_rgba32, TextStyle};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
@@ -2464,6 +2465,125 @@ pub fn find_dialog_spec(res_id: u32) -> Option<&'static RecompDialogSpec> {
     ALL_DIALOGS.iter().copied().find(|d| d.res_id == res_id)
 }
 
+/// Entry in the IDA Free Functions window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdaFunction {
+    pub name: String,
+    pub segment: &'static str,
+    pub start_ea: u32,
+    pub end_ea: u32,
+    pub flags: &'static str,
+    pub frame_size: u32,
+    pub xrefs_in: usize,
+}
+
+impl IdaFunction {
+    /// Length of the function in bytes.
+    pub fn length(&self) -> u32 {
+        self.end_ea.saturating_sub(self.start_ea)
+    }
+
+    /// Returns true if `ea` falls within `[start_ea, end_ea)`.
+    pub fn contains_ea(&self, ea: u32) -> bool {
+        ea >= self.start_ea && ea < self.end_ea
+    }
+}
+
+/// Single disassembled line in IDA View-A.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdaDisasmLine {
+    pub ea: u32,
+    pub segment: &'static str,
+    pub bytes: Vec<u8>,
+    pub label: Option<String>,
+    pub mnemonic: String,
+    pub operands: String,
+    pub comment: String,
+    pub target_ea: Option<u32>,
+    pub block_id: usize,
+    pub is_data: bool,
+}
+
+/// Control-flow edge type in IDA View-A Graph mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdaEdgeKind {
+    TrueBranch,
+    FalseBranch,
+    Unconditional,
+}
+
+/// Basic block node laid out for IDA View-A Graph mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdaGraphNode {
+    pub block_id: usize,
+    pub title: String,
+    pub start_ea: u32,
+    pub end_ea: u32,
+    pub line_indices: Vec<usize>,
+    pub rect: PxRect,
+}
+
+/// Directed control-flow edge between two basic block nodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdaGraphEdge {
+    pub from_block: usize,
+    pub to_block: usize,
+    pub kind: IdaEdgeKind,
+}
+
+/// Entry in the IDA Free Imports tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdaImportEntry {
+    pub ea: u32,
+    pub ordinal: u16,
+    pub name: String,
+    pub library: String,
+}
+
+/// Entry in the IDA Free Exports tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdaExportEntry {
+    pub ea: u32,
+    pub ordinal: u16,
+    pub name: String,
+}
+
+/// Entry in the IDA Free Strings tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdaStringEntry {
+    pub ea: u32,
+    pub length: usize,
+    pub str_type: &'static str,
+    pub value: String,
+}
+
+/// Entry in the IDA Free Structures tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdaStructEntry {
+    pub name: String,
+    pub size: u32,
+    pub fields: Vec<(u32, &'static str, &'static str)>,
+}
+
+/// Entry in the IDA Free Enums tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdaEnumEntry {
+    pub name: String,
+    pub members: Vec<(&'static str, u32)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct IdaLayoutMetrics {
+    menu_rect: PxRect,
+    toolbar_rect: PxRect,
+    navband_rect: PxRect,
+    sidebar_rect: Option<PxRect>,
+    tab_rect: PxRect,
+    workspace_rect: PxRect,
+    output_rect: PxRect,
+    status_rect: PxRect,
+}
+
 /// Live reassembled state machine for IDA Free 5.0 (`idag.exe`).
 #[derive(Clone, Debug)]
 pub struct IdaFreeRecomp {
@@ -2487,6 +2607,31 @@ pub struct IdaFreeRecomp {
     pub dirty: bool,
     pub closed: bool,
     pub pending_actions: Vec<IdaAction>,
+    // Deepened interactive database and view state.
+    pub functions: Vec<IdaFunction>,
+    pub disasm_lines: Vec<IdaDisasmLine>,
+    pub imports: Vec<IdaImportEntry>,
+    pub exports: Vec<IdaExportEntry>,
+    pub strings: Vec<IdaStringEntry>,
+    pub structures: Vec<IdaStructEntry>,
+    pub enums: Vec<IdaEnumEntry>,
+    pub hex_base_ea: u32,
+    pub hex_bytes: Vec<u8>,
+    pub hex_sync_with_disasm: bool,
+    pub selected_function_idx: usize,
+    pub selected_import_idx: usize,
+    pub selected_export_idx: usize,
+    pub selected_string_idx: usize,
+    pub selected_identifier: Option<String>,
+    pub disasm_scroll_line: usize,
+    pub hex_scroll_row: usize,
+    pub list_scroll_row: usize,
+    pub graph_pan_x: i32,
+    pub graph_pan_y: i32,
+    pub graph_zoom_pct: u32,
+    pub show_functions_sidebar: bool,
+    pub search_query: String,
+    pub clipboard_text: String,
 }
 
 impl Default for IdaFreeRecomp {
@@ -2526,15 +2671,1194 @@ impl IdaFreeRecomp {
             analysis_status: "AU: idle",
             output_log: vec![
                 "IDA Free 5.0 (The Interactive Disassembler) initialized.".to_string(),
+                "Autoanalysis has been finished.".to_string(),
             ],
             client_width,
             client_height,
             dirty: false,
             closed: false,
             pending_actions: Vec::new(),
+            functions: Vec::new(),
+            disasm_lines: Vec::new(),
+            imports: Vec::new(),
+            exports: Vec::new(),
+            strings: Vec::new(),
+            structures: Vec::new(),
+            enums: Vec::new(),
+            hex_base_ea: Self::DEFAULT_ENTRY_EA & !0xF,
+            hex_bytes: Vec::new(),
+            hex_sync_with_disasm: true,
+            selected_function_idx: 0,
+            selected_import_idx: 0,
+            selected_export_idx: 0,
+            selected_string_idx: 0,
+            selected_identifier: None,
+            disasm_scroll_line: 0,
+            hex_scroll_row: 0,
+            list_scroll_row: 0,
+            graph_pan_x: 0,
+            graph_pan_y: 0,
+            graph_zoom_pct: 100,
+            show_functions_sidebar: true,
+            search_query: String::new(),
+            clipboard_text: String::new(),
         };
+        app.populate_database_for_entry(Self::DEFAULT_ENTRY_EA);
         app.sync_status_bar();
         app
+    }
+
+    fn populate_database_for_entry(&mut self, entry_ea: u32) {
+        let base = entry_ea;
+        let iat_base = PE_IMAGE_BASE + 0x4000;
+        let rdata_base = PE_IMAGE_BASE + 0x3000;
+
+        self.imports = vec![
+            IdaImportEntry {
+                ea: iat_base,
+                ordinal: 0x012B,
+                name: "GetModuleHandleA".to_string(),
+                library: "KERNEL32".to_string(),
+            },
+            IdaImportEntry {
+                ea: iat_base + 0x04,
+                ordinal: 0x00A1,
+                name: "LoadLibraryA".to_string(),
+                library: "KERNEL32".to_string(),
+            },
+            IdaImportEntry {
+                ea: iat_base + 0x08,
+                ordinal: 0x0134,
+                name: "GetProcAddress".to_string(),
+                library: "KERNEL32".to_string(),
+            },
+            IdaImportEntry {
+                ea: iat_base + 0x0C,
+                ordinal: 0x011A,
+                name: "GetMessageA".to_string(),
+                library: "USER32".to_string(),
+            },
+            IdaImportEntry {
+                ea: iat_base + 0x10,
+                ordinal: 0x009C,
+                name: "DispatchMessageA".to_string(),
+                library: "USER32".to_string(),
+            },
+            IdaImportEntry {
+                ea: iat_base + 0x14,
+                ordinal: 0x007E,
+                name: "DefWindowProcA".to_string(),
+                library: "USER32".to_string(),
+            },
+            IdaImportEntry {
+                ea: iat_base + 0x18,
+                ordinal: 0x0054,
+                name: "CreateWindowExA".to_string(),
+                library: "USER32".to_string(),
+            },
+            IdaImportEntry {
+                ea: iat_base + 0x1C,
+                ordinal: 0x01BA,
+                name: "MessageBoxA".to_string(),
+                library: "USER32".to_string(),
+            },
+            IdaImportEntry {
+                ea: iat_base + 0x20,
+                ordinal: 0x00B7,
+                name: "ExitProcess".to_string(),
+                library: "KERNEL32".to_string(),
+            },
+            IdaImportEntry {
+                ea: iat_base + 0x24,
+                ordinal: 0x0212,
+                name: "VirtualAlloc".to_string(),
+                library: "KERNEL32".to_string(),
+            },
+            IdaImportEntry {
+                ea: iat_base + 0x28,
+                ordinal: 0x0195,
+                name: "RegisterClassA".to_string(),
+                library: "USER32".to_string(),
+            },
+            IdaImportEntry {
+                ea: iat_base + 0x2C,
+                ordinal: 0x0033,
+                name: "BeginPaint".to_string(),
+                library: "USER32".to_string(),
+            },
+        ];
+
+        self.functions = vec![
+            IdaFunction {
+                name: "start".to_string(),
+                segment: ".text",
+                start_ea: base,
+                end_ea: base + 0x2A,
+                flags: "R . . . . T .",
+                frame_size: 0x00,
+                xrefs_in: 0,
+            },
+            IdaFunction {
+                name: "WinMain".to_string(),
+                segment: ".text",
+                start_ea: base + 0x30,
+                end_ea: base + 0x6F,
+                flags: "R . . . . . .",
+                frame_size: 0x20,
+                xrefs_in: 1,
+            },
+            IdaFunction {
+                name: "init_window_class".to_string(),
+                segment: ".text",
+                start_ea: base + 0x70,
+                end_ea: base + 0x8E,
+                flags: "R . . . . . .",
+                frame_size: 0x28,
+                xrefs_in: 1,
+            },
+            IdaFunction {
+                name: "WndProc".to_string(),
+                segment: ".text",
+                start_ea: base + 0x90,
+                end_ea: base + 0xC4,
+                flags: "R . . . . . .",
+                frame_size: 0x40,
+                xrefs_in: 2,
+            },
+            IdaFunction {
+                name: "check_license".to_string(),
+                segment: ".text",
+                start_ea: base + 0xD0,
+                end_ea: base + 0xFC,
+                flags: "R . . . . . .",
+                frame_size: 0x10,
+                xrefs_in: 1,
+            },
+            IdaFunction {
+                name: "crc32_block".to_string(),
+                segment: ".text",
+                start_ea: base + 0x100,
+                end_ea: base + 0x124,
+                flags: "R . . . L . .",
+                frame_size: 0x08,
+                xrefs_in: 1,
+            },
+        ];
+
+        self.exports = vec![
+            IdaExportEntry {
+                ea: base,
+                ordinal: 1,
+                name: "start".to_string(),
+            },
+            IdaExportEntry {
+                ea: base + 0x30,
+                ordinal: 2,
+                name: "WinMain".to_string(),
+            },
+            IdaExportEntry {
+                ea: base + 0x90,
+                ordinal: 3,
+                name: "WndProc".to_string(),
+            },
+            IdaExportEntry {
+                ea: base + 0xD0,
+                ordinal: 4,
+                name: "check_license".to_string(),
+            },
+            IdaExportEntry {
+                ea: base + 0x100,
+                ordinal: 5,
+                name: "crc32_block".to_string(),
+            },
+        ];
+
+        self.strings = vec![
+            IdaStringEntry {
+                ea: rdata_base,
+                length: 28,
+                str_type: "C",
+                value: "The Interactive Disassembler".to_string(),
+            },
+            IdaStringEntry {
+                ea: rdata_base + 0x20,
+                length: 17,
+                str_type: "C",
+                value: "SampleAppWndClass".to_string(),
+            },
+            IdaStringEntry {
+                ea: rdata_base + 0x40,
+                length: 22,
+                str_type: "C",
+                value: "Registration key valid".to_string(),
+            },
+            IdaStringEntry {
+                ea: rdata_base + 0x60,
+                length: 19,
+                str_type: "C",
+                value: "Invalid license key".to_string(),
+            },
+            IdaStringEntry {
+                ea: rdata_base + 0x80,
+                length: 12,
+                str_type: "C",
+                value: "kernel32.dll".to_string(),
+            },
+            IdaStringEntry {
+                ea: rdata_base + 0xA0,
+                length: 26,
+                str_type: "C",
+                value: "ERROR: failed to open file".to_string(),
+            },
+            IdaStringEntry {
+                ea: rdata_base + 0xC0,
+                length: 19,
+                str_type: "Unicode",
+                value: "C:\\Windows\\System32".to_string(),
+            },
+        ];
+
+        self.structures = vec![
+            IdaStructEntry {
+                name: "IMAGE_DOS_HEADER".to_string(),
+                size: 0x40,
+                fields: vec![
+                    (0x00, "dw", "e_magic"),
+                    (0x02, "dw", "e_cblp"),
+                    (0x04, "dw", "e_cp"),
+                    (0x3C, "dd", "e_lfanew"),
+                ],
+            },
+            IdaStructEntry {
+                name: "WNDCLASSA".to_string(),
+                size: 0x28,
+                fields: vec![
+                    (0x00, "dd", "style"),
+                    (0x04, "dd", "lpfnWndProc"),
+                    (0x10, "dd", "hInstance"),
+                    (0x24, "dd", "lpszClassName"),
+                ],
+            },
+            IdaStructEntry {
+                name: "MSG".to_string(),
+                size: 0x1C,
+                fields: vec![
+                    (0x00, "dd", "hwnd"),
+                    (0x04, "dd", "message"),
+                    (0x08, "dd", "wParam"),
+                    (0x0C, "dd", "lParam"),
+                ],
+            },
+        ];
+
+        self.enums = vec![
+            IdaEnumEntry {
+                name: "WM_MESSAGE".to_string(),
+                members: vec![
+                    ("WM_DESTROY", 0x0002),
+                    ("WM_SIZE", 0x0005),
+                    ("WM_PAINT", 0x000F),
+                    ("WM_COMMAND", 0x0111),
+                ],
+            },
+            IdaEnumEntry {
+                name: "MB_FLAGS".to_string(),
+                members: vec![
+                    ("MB_OK", 0x0000),
+                    ("MB_OKCANCEL", 0x0001),
+                    ("MB_ICONERROR", 0x0010),
+                    ("MB_ICONINFORMATION", 0x0040),
+                ],
+            },
+        ];
+
+        self.disasm_lines = vec![
+            // Function: start (3 basic blocks)
+            IdaDisasmLine {
+                ea: base,
+                segment: ".text",
+                bytes: vec![0x55],
+                label: Some("start".to_string()),
+                mnemonic: "push".to_string(),
+                operands: "ebp".to_string(),
+                comment: "; Entry point".to_string(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x01,
+                segment: ".text",
+                bytes: vec![0x8B, 0xEC],
+                label: None,
+                mnemonic: "mov".to_string(),
+                operands: "ebp, esp".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x03,
+                segment: ".text",
+                bytes: vec![0x6A, 0x00],
+                label: None,
+                mnemonic: "push".to_string(),
+                operands: "0".to_string(),
+                comment: "; lpModuleName".to_string(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x05,
+                segment: ".text",
+                bytes: vec![0xFF, 0x15, 0x00, 0x40, 0x40, 0x00],
+                label: None,
+                mnemonic: "call".to_string(),
+                operands: "ds:GetModuleHandleA".to_string(),
+                comment: "; KERNEL32".to_string(),
+                target_ea: Some(iat_base),
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x0B,
+                segment: ".text",
+                bytes: vec![0x85, 0xC0],
+                label: None,
+                mnemonic: "test".to_string(),
+                operands: "eax, eax".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x0D,
+                segment: ".text",
+                bytes: vec![0x74, 0x11],
+                label: None,
+                mnemonic: "jz".to_string(),
+                operands: format!("short loc_{:08X}", base + 0x20),
+                comment: "; branch on null module".to_string(),
+                target_ea: Some(base + 0x20),
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x0F,
+                segment: ".text",
+                bytes: vec![0x6A, 0x0A],
+                label: Some(format!("loc_{:08X}", base + 0x0F)),
+                mnemonic: "push".to_string(),
+                operands: "0Ah".to_string(),
+                comment: "; SW_SHOWDEFAULT".to_string(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x11,
+                segment: ".text",
+                bytes: vec![0x6A, 0x00],
+                label: None,
+                mnemonic: "push".to_string(),
+                operands: "0".to_string(),
+                comment: "; lpCmdLine".to_string(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x13,
+                segment: ".text",
+                bytes: vec![0x6A, 0x00],
+                label: None,
+                mnemonic: "push".to_string(),
+                operands: "0".to_string(),
+                comment: "; hPrevInstance".to_string(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x15,
+                segment: ".text",
+                bytes: vec![0x50],
+                label: None,
+                mnemonic: "push".to_string(),
+                operands: "eax".to_string(),
+                comment: "; hInstance".to_string(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x16,
+                segment: ".text",
+                bytes: vec![0xE8, 0x15, 0x00, 0x00, 0x00],
+                label: None,
+                mnemonic: "call".to_string(),
+                operands: "WinMain".to_string(),
+                comment: "; main window loop".to_string(),
+                target_ea: Some(base + 0x30),
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x1B,
+                segment: ".text",
+                bytes: vec![0x50],
+                label: None,
+                mnemonic: "push".to_string(),
+                operands: "eax".to_string(),
+                comment: "; uExitCode".to_string(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x1C,
+                segment: ".text",
+                bytes: vec![0xEB, 0x04],
+                label: None,
+                mnemonic: "jmp".to_string(),
+                operands: format!("short loc_{:08X}", base + 0x22),
+                comment: String::new(),
+                target_ea: Some(base + 0x22),
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x20,
+                segment: ".text",
+                bytes: vec![0x6A, 0x01],
+                label: Some(format!("loc_{:08X}", base + 0x20)),
+                mnemonic: "push".to_string(),
+                operands: "1".to_string(),
+                comment: "; CODE XREF: start+0Dj".to_string(),
+                target_ea: None,
+                block_id: 2,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x22,
+                segment: ".text",
+                bytes: vec![0xFF, 0x15, 0x20, 0x40, 0x40, 0x00],
+                label: Some(format!("loc_{:08X}", base + 0x22)),
+                mnemonic: "call".to_string(),
+                operands: "ds:ExitProcess".to_string(),
+                comment: "; KERNEL32".to_string(),
+                target_ea: Some(iat_base + 0x20),
+                block_id: 2,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x28,
+                segment: ".text",
+                bytes: vec![0x5D],
+                label: None,
+                mnemonic: "pop".to_string(),
+                operands: "ebp".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 2,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x29,
+                segment: ".text",
+                bytes: vec![0xC3],
+                label: None,
+                mnemonic: "retn".to_string(),
+                operands: String::new(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 2,
+                is_data: false,
+            },
+            // Function: WinMain (3 basic blocks)
+            IdaDisasmLine {
+                ea: base + 0x30,
+                segment: ".text",
+                bytes: vec![0x55],
+                label: Some("WinMain".to_string()),
+                mnemonic: "push".to_string(),
+                operands: "ebp".to_string(),
+                comment: "; CODE XREF: start+16p".to_string(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x31,
+                segment: ".text",
+                bytes: vec![0x8B, 0xEC],
+                label: None,
+                mnemonic: "mov".to_string(),
+                operands: "ebp, esp".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x33,
+                segment: ".text",
+                bytes: vec![0x83, 0xEC, 0x20],
+                label: None,
+                mnemonic: "sub".to_string(),
+                operands: "esp, 20h".to_string(),
+                comment: "; MSG msg".to_string(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x36,
+                segment: ".text",
+                bytes: vec![0xE8, 0x35, 0x00, 0x00, 0x00],
+                label: None,
+                mnemonic: "call".to_string(),
+                operands: "init_window_class".to_string(),
+                comment: String::new(),
+                target_ea: Some(base + 0x70),
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x3B,
+                segment: ".text",
+                bytes: vec![0x85, 0xC0],
+                label: None,
+                mnemonic: "test".to_string(),
+                operands: "eax, eax".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x3D,
+                segment: ".text",
+                bytes: vec![0x74, 0x22],
+                label: None,
+                mnemonic: "jz".to_string(),
+                operands: format!("short loc_{:08X}", base + 0x61),
+                comment: "; registration failed".to_string(),
+                target_ea: Some(base + 0x61),
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x3F,
+                segment: ".text",
+                bytes: vec![0x8D, 0x45, 0xE0],
+                label: Some(format!("loc_{:08X}", base + 0x3F)),
+                mnemonic: "lea".to_string(),
+                operands: "eax, [ebp-20h]".to_string(),
+                comment: "; lpMsg".to_string(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x42,
+                segment: ".text",
+                bytes: vec![0x50],
+                label: None,
+                mnemonic: "push".to_string(),
+                operands: "eax".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x43,
+                segment: ".text",
+                bytes: vec![0xFF, 0x15, 0x0C, 0x40, 0x40, 0x00],
+                label: None,
+                mnemonic: "call".to_string(),
+                operands: "ds:GetMessageA".to_string(),
+                comment: "; USER32".to_string(),
+                target_ea: Some(iat_base + 0x0C),
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x49,
+                segment: ".text",
+                bytes: vec![0x85, 0xC0],
+                label: None,
+                mnemonic: "test".to_string(),
+                operands: "eax, eax".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x4B,
+                segment: ".text",
+                bytes: vec![0x74, 0x1A],
+                label: None,
+                mnemonic: "jz".to_string(),
+                operands: format!("short loc_{:08X}", base + 0x67),
+                comment: "; WM_QUIT received".to_string(),
+                target_ea: Some(base + 0x67),
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x4D,
+                segment: ".text",
+                bytes: vec![0xFF, 0x15, 0x10, 0x40, 0x40, 0x00],
+                label: None,
+                mnemonic: "call".to_string(),
+                operands: "ds:DispatchMessageA".to_string(),
+                comment: "; USER32".to_string(),
+                target_ea: Some(iat_base + 0x10),
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x53,
+                segment: ".text",
+                bytes: vec![0xEB, 0xEA],
+                label: None,
+                mnemonic: "jmp".to_string(),
+                operands: format!("short loc_{:08X}", base + 0x3F),
+                comment: "; next message".to_string(),
+                target_ea: Some(base + 0x3F),
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x61,
+                segment: ".text",
+                bytes: vec![0xB8, 0x01, 0x00, 0x00, 0x00],
+                label: Some(format!("loc_{:08X}", base + 0x61)),
+                mnemonic: "mov".to_string(),
+                operands: "eax, 1".to_string(),
+                comment: "; error return".to_string(),
+                target_ea: None,
+                block_id: 2,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x67,
+                segment: ".text",
+                bytes: vec![0x33, 0xC0],
+                label: Some(format!("loc_{:08X}", base + 0x67)),
+                mnemonic: "xor".to_string(),
+                operands: "eax, eax".to_string(),
+                comment: "; S_OK".to_string(),
+                target_ea: None,
+                block_id: 2,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x69,
+                segment: ".text",
+                bytes: vec![0x8B, 0xE5],
+                label: None,
+                mnemonic: "mov".to_string(),
+                operands: "esp, ebp".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 2,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x6B,
+                segment: ".text",
+                bytes: vec![0x5D],
+                label: None,
+                mnemonic: "pop".to_string(),
+                operands: "ebp".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 2,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x6C,
+                segment: ".text",
+                bytes: vec![0xC2, 0x10, 0x00],
+                label: None,
+                mnemonic: "retn".to_string(),
+                operands: "10h".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 2,
+                is_data: false,
+            },
+            // Function: init_window_class (1 basic block)
+            IdaDisasmLine {
+                ea: base + 0x70,
+                segment: ".text",
+                bytes: vec![0x55],
+                label: Some("init_window_class".to_string()),
+                mnemonic: "push".to_string(),
+                operands: "ebp".to_string(),
+                comment: "; CODE XREF: WinMain+6p".to_string(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x71,
+                segment: ".text",
+                bytes: vec![0x8B, 0xEC],
+                label: None,
+                mnemonic: "mov".to_string(),
+                operands: "ebp, esp".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x73,
+                segment: ".text",
+                bytes: vec![0x68, 0x20, 0x30, 0x40, 0x00],
+                label: None,
+                mnemonic: "push".to_string(),
+                operands: "offset aSampleAppWndClass".to_string(),
+                comment: "; \"SampleAppWndClass\"".to_string(),
+                target_ea: Some(rdata_base + 0x20),
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x78,
+                segment: ".text",
+                bytes: vec![0xFF, 0x15, 0x28, 0x40, 0x40, 0x00],
+                label: None,
+                mnemonic: "call".to_string(),
+                operands: "ds:RegisterClassA".to_string(),
+                comment: "; USER32".to_string(),
+                target_ea: Some(iat_base + 0x28),
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x7E,
+                segment: ".text",
+                bytes: vec![0x5D],
+                label: None,
+                mnemonic: "pop".to_string(),
+                operands: "ebp".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x7F,
+                segment: ".text",
+                bytes: vec![0xC3],
+                label: None,
+                mnemonic: "retn".to_string(),
+                operands: String::new(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            // Function: WndProc (3 basic blocks)
+            IdaDisasmLine {
+                ea: base + 0x90,
+                segment: ".text",
+                bytes: vec![0x55],
+                label: Some("WndProc".to_string()),
+                mnemonic: "push".to_string(),
+                operands: "ebp".to_string(),
+                comment: "; LRESULT CALLBACK WndProc(...)".to_string(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x91,
+                segment: ".text",
+                bytes: vec![0x8B, 0xEC],
+                label: None,
+                mnemonic: "mov".to_string(),
+                operands: "ebp, esp".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x93,
+                segment: ".text",
+                bytes: vec![0x83, 0x7D, 0x0C, 0x0F],
+                label: None,
+                mnemonic: "cmp".to_string(),
+                operands: "dword ptr [ebp+0Ch], 0Fh".to_string(),
+                comment: "; WM_PAINT".to_string(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x97,
+                segment: ".text",
+                bytes: vec![0x75, 0x17],
+                label: None,
+                mnemonic: "jnz".to_string(),
+                operands: format!("short loc_{:08X}", base + 0xB0),
+                comment: String::new(),
+                target_ea: Some(base + 0xB0),
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x99,
+                segment: ".text",
+                bytes: vec![0xFF, 0x15, 0x2C, 0x40, 0x40, 0x00],
+                label: Some(format!("loc_{:08X}", base + 0x99)),
+                mnemonic: "call".to_string(),
+                operands: "ds:BeginPaint".to_string(),
+                comment: "; USER32".to_string(),
+                target_ea: Some(iat_base + 0x2C),
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x9F,
+                segment: ".text",
+                bytes: vec![0x33, 0xC0],
+                label: None,
+                mnemonic: "xor".to_string(),
+                operands: "eax, eax".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0xA1,
+                segment: ".text",
+                bytes: vec![0x5D],
+                label: None,
+                mnemonic: "pop".to_string(),
+                operands: "ebp".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0xA2,
+                segment: ".text",
+                bytes: vec![0xC2, 0x10, 0x00],
+                label: None,
+                mnemonic: "retn".to_string(),
+                operands: "10h".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0xB0,
+                segment: ".text",
+                bytes: vec![0xFF, 0x15, 0x14, 0x40, 0x40, 0x00],
+                label: Some(format!("loc_{:08X}", base + 0xB0)),
+                mnemonic: "call".to_string(),
+                operands: "ds:DefWindowProcA".to_string(),
+                comment: "; USER32".to_string(),
+                target_ea: Some(iat_base + 0x14),
+                block_id: 2,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0xB6,
+                segment: ".text",
+                bytes: vec![0x5D],
+                label: None,
+                mnemonic: "pop".to_string(),
+                operands: "ebp".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 2,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0xB7,
+                segment: ".text",
+                bytes: vec![0xC2, 0x10, 0x00],
+                label: None,
+                mnemonic: "retn".to_string(),
+                operands: "10h".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 2,
+                is_data: false,
+            },
+            // Function: check_license (3 basic blocks)
+            IdaDisasmLine {
+                ea: base + 0xD0,
+                segment: ".text",
+                bytes: vec![0x55],
+                label: Some("check_license".to_string()),
+                mnemonic: "push".to_string(),
+                operands: "ebp".to_string(),
+                comment: "; bool __cdecl check_license(const char *key)".to_string(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0xD1,
+                segment: ".text",
+                bytes: vec![0x8B, 0xEC],
+                label: None,
+                mnemonic: "mov".to_string(),
+                operands: "ebp, esp".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0xD3,
+                segment: ".text",
+                bytes: vec![0xE8, 0x28, 0x00, 0x00, 0x00],
+                label: None,
+                mnemonic: "call".to_string(),
+                operands: "crc32_block".to_string(),
+                comment: "; compute checksum".to_string(),
+                target_ea: Some(base + 0x100),
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0xD8,
+                segment: ".text",
+                bytes: vec![0x3D, 0x37, 0x13, 0x00, 0x00],
+                label: None,
+                mnemonic: "cmp".to_string(),
+                operands: "eax, 1337h".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0xDD,
+                segment: ".text",
+                bytes: vec![0x75, 0x0D],
+                label: None,
+                mnemonic: "jnz".to_string(),
+                operands: format!("short loc_{:08X}", base + 0xEC),
+                comment: "; mismatch -> invalid".to_string(),
+                target_ea: Some(base + 0xEC),
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0xDF,
+                segment: ".text",
+                bytes: vec![0x68, 0x40, 0x30, 0x40, 0x00],
+                label: Some(format!("loc_{:08X}", base + 0xDF)),
+                mnemonic: "push".to_string(),
+                operands: "offset aRegistrationKeyValid".to_string(),
+                comment: "; \"Registration key valid\"".to_string(),
+                target_ea: Some(rdata_base + 0x40),
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0xE4,
+                segment: ".text",
+                bytes: vec![0xB8, 0x01, 0x00, 0x00, 0x00],
+                label: None,
+                mnemonic: "mov".to_string(),
+                operands: "eax, 1".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0xE9,
+                segment: ".text",
+                bytes: vec![0x5D, 0xC3],
+                label: None,
+                mnemonic: "retn".to_string(),
+                operands: String::new(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0xEC,
+                segment: ".text",
+                bytes: vec![0x68, 0x60, 0x30, 0x40, 0x00],
+                label: Some(format!("loc_{:08X}", base + 0xEC)),
+                mnemonic: "push".to_string(),
+                operands: "offset aInvalidLicenseKey".to_string(),
+                comment: "; \"Invalid license key\"".to_string(),
+                target_ea: Some(rdata_base + 0x60),
+                block_id: 2,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0xF1,
+                segment: ".text",
+                bytes: vec![0x33, 0xC0],
+                label: None,
+                mnemonic: "xor".to_string(),
+                operands: "eax, eax".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 2,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0xF3,
+                segment: ".text",
+                bytes: vec![0x5D, 0xC3],
+                label: None,
+                mnemonic: "retn".to_string(),
+                operands: String::new(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 2,
+                is_data: false,
+            },
+            // Function: crc32_block (2 basic blocks)
+            IdaDisasmLine {
+                ea: base + 0x100,
+                segment: ".text",
+                bytes: vec![0x33, 0xC0],
+                label: Some("crc32_block".to_string()),
+                mnemonic: "xor".to_string(),
+                operands: "eax, eax".to_string(),
+                comment: "; CODE XREF: check_license+3p".to_string(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x102,
+                segment: ".text",
+                bytes: vec![0x33, 0xC9],
+                label: None,
+                mnemonic: "xor".to_string(),
+                operands: "ecx, ecx".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 0,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x104,
+                segment: ".text",
+                bytes: vec![0x33, 0x04, 0x0A],
+                label: Some(format!("loc_{:08X}", base + 0x104)),
+                mnemonic: "xor".to_string(),
+                operands: "eax, [edx+ecx]".to_string(),
+                comment: "; hash fold".to_string(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x107,
+                segment: ".text",
+                bytes: vec![0x41],
+                label: None,
+                mnemonic: "inc".to_string(),
+                operands: "ecx".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x108,
+                segment: ".text",
+                bytes: vec![0x83, 0xF9, 0x10],
+                label: None,
+                mnemonic: "cmp".to_string(),
+                operands: "ecx, 10h".to_string(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x10B,
+                segment: ".text",
+                bytes: vec![0x72, 0xF7],
+                label: None,
+                mnemonic: "jb".to_string(),
+                operands: format!("short loc_{:08X}", base + 0x104),
+                comment: "; loop 16 bytes".to_string(),
+                target_ea: Some(base + 0x104),
+                block_id: 1,
+                is_data: false,
+            },
+            IdaDisasmLine {
+                ea: base + 0x10D,
+                segment: ".text",
+                bytes: vec![0xC3],
+                label: None,
+                mnemonic: "retn".to_string(),
+                operands: String::new(),
+                comment: String::new(),
+                target_ea: None,
+                block_id: 1,
+                is_data: false,
+            },
+        ];
+
+        // Build contiguous Hex View-1 buffer anchored at entry_ea aligned down to 16 bytes.
+        self.hex_base_ea = base & !0xF;
+        let hex_len = 0x200usize;
+        let mut bytes = vec![0xCCu8; hex_len];
+        for line in &self.disasm_lines {
+            if line.ea >= self.hex_base_ea {
+                let off = (line.ea - self.hex_base_ea) as usize;
+                for (i, &b) in line.bytes.iter().enumerate() {
+                    if off + i < hex_len {
+                        bytes[off + i] = b;
+                    }
+                }
+            }
+        }
+        // Place readable ASCII preview strings in the tail of the hex buffer.
+        let mut str_cursor = 0x140usize;
+        for s in &self.strings {
+            for &b in s.value.as_bytes() {
+                if str_cursor < hex_len {
+                    bytes[str_cursor] = b;
+                    str_cursor += 1;
+                }
+            }
+            if str_cursor < hex_len {
+                bytes[str_cursor] = 0x00;
+                str_cursor += 1;
+            }
+        }
+        self.hex_bytes = bytes;
+        self.selected_function_idx = 0;
+        self.selected_import_idx = 0;
+        self.selected_export_idx = 0;
+        self.selected_string_idx = 0;
+        self.disasm_scroll_line = 0;
+        self.hex_scroll_row = 0;
+        self.list_scroll_row = 0;
+        self.graph_pan_x = 0;
+        self.graph_pan_y = 0;
     }
 
     /// Instantiates any of the 35 authentic `idag.exe` dialogs via `RecompDialogTree::from_spec`.
@@ -2566,6 +3890,7 @@ impl IdaFreeRecomp {
         self.nav_back.clear();
         self.nav_forward.clear();
         self.dirty = false;
+        self.populate_database_for_entry(entry_ea);
         self.dialog_tree.title = format!("IDA - {}", path_str);
         self.dialog_tree.set_dlg_item_text(
             IDC_IDA_DRAGFILE,
@@ -2584,17 +3909,377 @@ impl IdaFreeRecomp {
             self.nav_forward.clear();
             self.cursor_ea = ea;
         }
+        self.sync_selection_to_cursor();
         self.pending_actions.push(IdaAction::JumpTo(ea));
         self.sync_status_bar();
     }
 
+    fn sync_selection_to_cursor(&mut self) {
+        if let Some(idx) = self.functions.iter().position(|f| f.contains_ea(self.cursor_ea)) {
+            self.selected_function_idx = idx;
+        }
+        if let Some(line_idx) = self.disasm_lines.iter().position(|l| l.ea == self.cursor_ea) {
+            if line_idx < self.disasm_scroll_line {
+                self.disasm_scroll_line = line_idx;
+            } else if line_idx >= self.disasm_scroll_line + 16 {
+                self.disasm_scroll_line = line_idx.saturating_sub(8);
+            }
+        }
+        if self.hex_sync_with_disasm && self.cursor_ea >= self.hex_base_ea {
+            let off = (self.cursor_ea - self.hex_base_ea) as usize;
+            if off < self.hex_bytes.len() {
+                let row = off / 16;
+                if row < self.hex_scroll_row || row >= self.hex_scroll_row + 16 {
+                    self.hex_scroll_row = row.saturating_sub(4);
+                }
+            }
+        }
+    }
+
+    /// Returns the function containing `cursor_ea`, if any.
+    pub fn current_function(&self) -> Option<&IdaFunction> {
+        self.functions
+            .iter()
+            .find(|f| f.contains_ea(self.cursor_ea))
+            .or_else(|| self.functions.get(self.selected_function_idx))
+    }
+
+    /// Selects a function by index, jumps to its start EA, and activates IDA View-A.
+    pub fn select_function(&mut self, idx: usize) -> bool {
+        let Some(func) = self.functions.get(idx) else {
+            return false;
+        };
+        let ea = func.start_ea;
+        let name = func.name.clone();
+        self.selected_function_idx = idx;
+        self.switch_tab(IdaViewTab::Disassembly);
+        self.jump_to(ea);
+        self.output_log
+            .push(format!("Jumped to function {} (0x{:08X})", name, ea));
+        true
+    }
+
+    /// Selects an import entry by index and jumps to its IAT address.
+    pub fn select_import(&mut self, idx: usize) -> bool {
+        let Some(imp) = self.imports.get(idx) else {
+            return false;
+        };
+        let ea = imp.ea;
+        let label = format!("{}!{}", imp.library, imp.name);
+        self.selected_import_idx = idx;
+        self.jump_to(ea);
+        self.output_log
+            .push(format!("Selected import {} at 0x{:08X}", label, ea));
+        true
+    }
+
+    /// Selects an export entry by index, jumps to its address, and activates IDA View-A.
+    pub fn select_export(&mut self, idx: usize) -> bool {
+        let Some(exp) = self.exports.get(idx) else {
+            return false;
+        };
+        let ea = exp.ea;
+        let name = exp.name.clone();
+        self.selected_export_idx = idx;
+        self.switch_tab(IdaViewTab::Disassembly);
+        self.jump_to(ea);
+        self.output_log
+            .push(format!("Jumped to export {} (0x{:08X})", name, ea));
+        true
+    }
+
+    /// Selects a string entry by index and jumps to its address.
+    pub fn select_string(&mut self, idx: usize) -> bool {
+        let Some(entry) = self.strings.get(idx) else {
+            return false;
+        };
+        let ea = entry.ea;
+        let preview = entry.value.clone();
+        self.selected_string_idx = idx;
+        self.jump_to(ea);
+        self.output_log
+            .push(format!("Selected string \"{}\" at 0x{:08X}", preview, ea));
+        true
+    }
+
+    /// Toggles IDA View-A between Text disassembly and Basic-Block Graph view.
+    pub fn toggle_graph_mode(&mut self) -> bool {
+        self.graph_mode = !self.graph_mode;
+        self.pending_actions
+            .push(IdaAction::ToggleGraphMode(self.graph_mode));
+        self.sync_status_bar();
+        self.graph_mode
+    }
+
+    /// Patches a single byte in Hex View-1 and synchronizes matching disassembly bytes.
+    pub fn hex_edit_byte(&mut self, ea: u32, value: u8) -> bool {
+        if ea < self.hex_base_ea {
+            return false;
+        }
+        let off = (ea - self.hex_base_ea) as usize;
+        if off >= self.hex_bytes.len() {
+            return false;
+        }
+        let old = self.hex_bytes[off];
+        self.hex_bytes[off] = value;
+        for line in &mut self.disasm_lines {
+            if ea >= line.ea && ((ea - line.ea) as usize) < line.bytes.len() {
+                let idx = (ea - line.ea) as usize;
+                line.bytes[idx] = value;
+            }
+        }
+        self.dirty = true;
+        self.output_log.push(format!(
+            "Patched byte at 0x{:08X}: {:02X} -> {:02X}",
+            ea, old, value
+        ));
+        self.sync_status_bar();
+        true
+    }
+
+    /// Renames the label/function at `cursor_ea`.
+    pub fn rename_at_cursor(&mut self, new_name: impl Into<String>) -> bool {
+        let name = new_name.into();
+        if name.trim().is_empty() {
+            return false;
+        }
+        let ea = self.cursor_ea;
+        let mut renamed = false;
+        for func in &mut self.functions {
+            if func.start_ea == ea {
+                func.name = name.clone();
+                renamed = true;
+            }
+        }
+        for line in &mut self.disasm_lines {
+            if line.ea == ea {
+                line.label = Some(name.clone());
+                renamed = true;
+            }
+        }
+        if renamed {
+            self.dirty = true;
+            self.output_log
+                .push(format!("Renamed 0x{:08X} to {}", ea, name));
+            self.sync_status_bar();
+        }
+        renamed
+    }
+
+    /// Sets or updates the disassembly comment at `cursor_ea`.
+    pub fn set_comment_at_cursor(&mut self, comment: impl Into<String>) -> bool {
+        let raw = comment.into();
+        let formatted = if raw.starts_with(';') || raw.is_empty() {
+            raw
+        } else {
+            format!("; {}", raw)
+        };
+        let ea = self.cursor_ea;
+        if let Some(line) = self.disasm_lines.iter_mut().find(|l| l.ea == ea) {
+            line.comment = formatted;
+            self.dirty = true;
+            self.output_log
+                .push(format!("Updated comment at 0x{:08X}", ea));
+            return true;
+        }
+        false
+    }
+
+    /// Case-insensitive text search across disassembly, functions, imports, exports, and strings.
+    pub fn search_text(&mut self, query: &str) -> Option<u32> {
+        let needle = query.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return None;
+        }
+        self.search_query = query.trim().to_string();
+
+        let mut candidates: Vec<(u32, IdaViewTab)> = Vec::new();
+        for l in &self.disasm_lines {
+            let label_match = l
+                .label
+                .as_deref()
+                .map(|s| s.to_ascii_lowercase().contains(&needle))
+                .unwrap_or(false);
+            if label_match
+                || l.mnemonic.to_ascii_lowercase().contains(&needle)
+                || l.operands.to_ascii_lowercase().contains(&needle)
+                || l.comment.to_ascii_lowercase().contains(&needle)
+            {
+                candidates.push((l.ea, IdaViewTab::Disassembly));
+            }
+        }
+        for f in &self.functions {
+            if f.name.to_ascii_lowercase().contains(&needle) {
+                candidates.push((f.start_ea, IdaViewTab::Disassembly));
+            }
+        }
+        for imp in &self.imports {
+            if imp.name.to_ascii_lowercase().contains(&needle)
+                || imp.library.to_ascii_lowercase().contains(&needle)
+            {
+                candidates.push((imp.ea, IdaViewTab::Imports));
+            }
+        }
+        for exp in &self.exports {
+            if exp.name.to_ascii_lowercase().contains(&needle) {
+                candidates.push((exp.ea, IdaViewTab::Exports));
+            }
+        }
+        for s in &self.strings {
+            if s.value.to_ascii_lowercase().contains(&needle) {
+                candidates.push((s.ea, IdaViewTab::Strings));
+            }
+        }
+
+        let hit = candidates
+            .iter()
+            .find(|(ea, _)| *ea > self.cursor_ea)
+            .or_else(|| candidates.first())
+            .copied();
+
+        if let Some((ea, _)) = hit {
+            self.jump_to(ea);
+            self.output_log
+                .push(format!("Search \"{}\" matched at 0x{:08X}", self.search_query, ea));
+            Some(ea)
+        } else {
+            self.output_log
+                .push(format!("Search \"{}\": not found", self.search_query));
+            None
+        }
+    }
+
+    /// Builds the basic-block control flow graph for the current function.
+    pub fn current_function_graph(&self) -> (Vec<IdaGraphNode>, Vec<IdaGraphEdge>) {
+        let Some(func) = self.current_function() else {
+            return (Vec::new(), Vec::new());
+        };
+        let func_line_indices: Vec<usize> = self
+            .disasm_lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| func.contains_ea(l.ea))
+            .map(|(idx, _)| idx)
+            .collect();
+        if func_line_indices.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+
+        let mut block_ids: Vec<usize> = Vec::new();
+        for &idx in &func_line_indices {
+            let bid = self.disasm_lines[idx].block_id;
+            if !block_ids.contains(&bid) {
+                block_ids.push(bid);
+            }
+        }
+
+        let mut nodes: Vec<IdaGraphNode> = Vec::new();
+        for (slot, &bid) in block_ids.iter().enumerate() {
+            let lines: Vec<usize> = func_line_indices
+                .iter()
+                .copied()
+                .filter(|&idx| self.disasm_lines[idx].block_id == bid)
+                .collect();
+            let first = &self.disasm_lines[lines[0]];
+            let last = &self.disasm_lines[*lines.last().unwrap_or(&lines[0])];
+            let title = first
+                .label
+                .clone()
+                .unwrap_or_else(|| format!("loc_{:08X}", first.ea));
+
+            // Deterministic hierarchical layout: entry block centered on row 0,
+            // branch targets side-by-side below.
+            let node_w = 210;
+            let node_h = 20 + (lines.len() as i32) * 14 + 6;
+            let (gx, gy) = match slot {
+                0 => (120, 14),
+                1 => (14, 150),
+                2 => (240, 150),
+                n => (14 + ((n as i32 - 1) % 2) * 226, 150 + ((n as i32 - 1) / 2) * 130),
+            };
+            nodes.push(IdaGraphNode {
+                block_id: bid,
+                title,
+                start_ea: first.ea,
+                end_ea: last.ea.wrapping_add(last.bytes.len().max(1) as u32),
+                line_indices: lines,
+                rect: PxRect {
+                    x: gx + self.graph_pan_x,
+                    y: gy + self.graph_pan_y,
+                    w: node_w,
+                    h: node_h,
+                },
+            });
+        }
+
+        let mut edges: Vec<IdaGraphEdge> = Vec::new();
+        for (i, node) in nodes.iter().enumerate() {
+            let Some(&last_idx) = node.line_indices.last() else {
+                continue;
+            };
+            let last = &self.disasm_lines[last_idx];
+            let mnem = last.mnemonic.as_str();
+            let is_cond = matches!(mnem, "jz" | "jnz" | "je" | "jne" | "jb" | "ja" | "jl" | "jg");
+            let is_uncond = mnem == "jmp";
+            if is_cond {
+                if let Some(target) = last.target_ea {
+                    if let Some(dst) = nodes.iter().find(|n| target >= n.start_ea && target < n.end_ea) {
+                        edges.push(IdaGraphEdge {
+                            from_block: node.block_id,
+                            to_block: dst.block_id,
+                            kind: IdaEdgeKind::TrueBranch,
+                        });
+                    }
+                }
+                if let Some(fallthrough) = nodes.get(i + 1) {
+                    edges.push(IdaGraphEdge {
+                        from_block: node.block_id,
+                        to_block: fallthrough.block_id,
+                        kind: IdaEdgeKind::FalseBranch,
+                    });
+                }
+            } else if is_uncond {
+                if let Some(target) = last.target_ea {
+                    if let Some(dst) = nodes.iter().find(|n| target >= n.start_ea && target < n.end_ea) {
+                        edges.push(IdaGraphEdge {
+                            from_block: node.block_id,
+                            to_block: dst.block_id,
+                            kind: IdaEdgeKind::Unconditional,
+                        });
+                    }
+                }
+            } else if !mnem.starts_with("ret") {
+                if let Some(next_node) = nodes.get(i + 1) {
+                    edges.push(IdaGraphEdge {
+                        from_block: node.block_id,
+                        to_block: next_node.block_id,
+                        kind: IdaEdgeKind::Unconditional,
+                    });
+                }
+            }
+        }
+
+        (nodes, edges)
+    }
+
     fn sync_status_bar(&mut self) {
         let mode = if self.graph_mode { "Graph" } else { "Text" };
+        let loc = if let Some(func) = self.functions.iter().find(|f| f.contains_ea(self.cursor_ea)) {
+            let delta = self.cursor_ea - func.start_ea;
+            if delta == 0 {
+                func.name.clone()
+            } else {
+                format!("{}+{:X}", func.name, delta)
+            }
+        } else {
+            format!("0x{:08X}", self.cursor_ea)
+        };
         let text = format!(
-            "{} | {} | 0x{:08X} | {}",
+            "{} | {} | 0x{:08X} ({}) | {}",
             self.analysis_status,
             self.active_tab.title(),
             self.cursor_ea,
+            loc,
             mode
         );
         self.dialog_tree.set_dlg_item_text(IDC_IDA_STATUSBAR1, text);
@@ -2625,10 +4310,19 @@ impl IdaFreeRecomp {
                 self.open_dialog(IDD_TFLOAD);
                 true
             }
-            IDM_SAVE | IDM_SAVE_AS => {
+            IDM_RELOAD => {
+                let entry = self.entry_ea;
+                self.populate_database_for_entry(entry);
+                self.cursor_ea = entry;
                 self.dirty = false;
                 self.output_log
-                    .push("Database saved.".to_string());
+                    .push(format!("Reloaded database at entry 0x{:08X}", entry));
+                self.sync_status_bar();
+                true
+            }
+            IDM_SAVE | IDM_SAVE_AS => {
+                self.dirty = false;
+                self.output_log.push("Database saved.".to_string());
                 self.pending_actions.push(IdaAction::SaveDatabase);
                 self.sync_status_bar();
                 true
@@ -2648,6 +4342,18 @@ impl IdaFreeRecomp {
                 self.pending_actions.push(IdaAction::PostQuitMessage(0));
                 true
             }
+            IDM_EDIT_COPY1 => {
+                let copied = if let Some(line) =
+                    self.disasm_lines.iter().find(|l| l.ea == self.cursor_ea)
+                {
+                    format!("{:08X}  {} {}", line.ea, line.mnemonic, line.operands)
+                } else {
+                    format!("0x{:08X}", self.cursor_ea)
+                };
+                self.clipboard_text = copied.clone();
+                self.output_log.push(format!("Copied: {}", copied));
+                true
+            }
             IDM_ANCHOR => {
                 self.anchor_ea = if self.anchor_ea.is_some() {
                     None
@@ -2657,16 +4363,106 @@ impl IdaFreeRecomp {
                 self.sync_status_bar();
                 true
             }
-            IDM_DOCODE | IDM_DODATA | IDM_DOASCII | IDM_DOUNK | IDM_DONAME | IDM_DOFUNC
-            | IDM_DOCOMM => {
+            IDM_SELECT_IDENTIFIER => {
+                self.selected_identifier = self
+                    .disasm_lines
+                    .iter()
+                    .find(|l| l.ea == self.cursor_ea)
+                    .map(|l| {
+                        l.label
+                            .clone()
+                            .unwrap_or_else(|| l.operands.clone())
+                    });
+                true
+            }
+            IDM_DOCODE => {
+                if let Some(line) = self.disasm_lines.iter_mut().find(|l| l.ea == self.cursor_ea) {
+                    line.is_data = false;
+                    if line.mnemonic == "db" {
+                        line.mnemonic = "nop".to_string();
+                        line.operands.clear();
+                    }
+                }
                 self.dirty = true;
                 self.output_log
-                    .push(format!("Applied edit cmd {} at 0x{:08X}", cmd_id, self.cursor_ea));
+                    .push(format!("Converted 0x{:08X} to code", self.cursor_ea));
                 self.sync_status_bar();
                 true
             }
-            IDM_JUMP => {
-                let next = self.cursor_ea.wrapping_add(4);
+            IDM_DODATA | IDM_DOUNK => {
+                if let Some(line) = self.disasm_lines.iter_mut().find(|l| l.ea == self.cursor_ea) {
+                    line.is_data = true;
+                    line.mnemonic = "db".to_string();
+                    let first = line.bytes.first().copied().unwrap_or(0x90);
+                    line.operands = format!("{:02X}h", first);
+                }
+                self.dirty = true;
+                self.output_log
+                    .push(format!("Converted 0x{:08X} to data", self.cursor_ea));
+                self.sync_status_bar();
+                true
+            }
+            IDM_DOASCII => {
+                let ea = self.cursor_ea;
+                if let Some(line) = self.disasm_lines.iter_mut().find(|l| l.ea == ea) {
+                    line.is_data = true;
+                    line.mnemonic = "db".to_string();
+                }
+                if !self.strings.iter().any(|s| s.ea == ea) {
+                    self.strings.push(IdaStringEntry {
+                        ea,
+                        length: 4,
+                        str_type: "C",
+                        value: format!("str_{:08X}", ea),
+                    });
+                }
+                self.dirty = true;
+                self.output_log
+                    .push(format!("Defined ASCII string at 0x{:08X}", ea));
+                self.sync_status_bar();
+                true
+            }
+            IDM_DONAME => {
+                let ea = self.cursor_ea;
+                let default_name = format!("loc_{:08X}", ea);
+                self.rename_at_cursor(default_name);
+                self.dirty = true;
+                self.sync_status_bar();
+                true
+            }
+            IDM_DOFUNC => {
+                let ea = self.cursor_ea;
+                if !self.functions.iter().any(|f| f.start_ea == ea) {
+                    self.functions.push(IdaFunction {
+                        name: format!("sub_{:08X}", ea),
+                        segment: ".text",
+                        start_ea: ea,
+                        end_ea: ea.wrapping_add(0x10),
+                        flags: "R . . . . . .",
+                        frame_size: 0,
+                        xrefs_in: 0,
+                    });
+                    self.functions.sort_by_key(|f| f.start_ea);
+                }
+                self.dirty = true;
+                self.output_log
+                    .push(format!("Created function sub_{:08X}", ea));
+                self.sync_status_bar();
+                true
+            }
+            IDM_DOCOMM => {
+                self.set_comment_at_cursor("user comment");
+                self.dirty = true;
+                self.sync_status_bar();
+                true
+            }
+            IDM_JUMP | IDM_JUMP_NEW => {
+                let target = self
+                    .disasm_lines
+                    .iter()
+                    .find(|l| l.ea == self.cursor_ea)
+                    .and_then(|l| l.target_ea);
+                let next = target.unwrap_or_else(|| self.cursor_ea.wrapping_add(4));
                 self.jump_to(next);
                 true
             }
@@ -2684,6 +4480,7 @@ impl IdaFreeRecomp {
                 if let Some(prev) = self.nav_back.pop() {
                     self.nav_forward.push(self.cursor_ea);
                     self.cursor_ea = prev;
+                    self.sync_selection_to_cursor();
                     self.pending_actions.push(IdaAction::JumpTo(prev));
                     self.sync_status_bar();
                 }
@@ -2693,6 +4490,7 @@ impl IdaFreeRecomp {
                 if let Some(next) = self.nav_forward.pop() {
                     self.nav_back.push(self.cursor_ea);
                     self.cursor_ea = next;
+                    self.sync_selection_to_cursor();
                     self.pending_actions.push(IdaAction::JumpTo(next));
                     self.sync_status_bar();
                 }
@@ -2715,11 +4513,22 @@ impl IdaFreeRecomp {
                 }
                 true
             }
+            IDM_SEARCH_AGAIN | IDM_BTEXT => {
+                if !self.search_query.is_empty() {
+                    let q = self.search_query.clone();
+                    self.search_text(&q);
+                }
+                true
+            }
+            IDM_CALC => {
+                self.output_log.push(format!(
+                    "Calc: 0x{:08X} = {} (dec)",
+                    self.cursor_ea, self.cursor_ea
+                ));
+                true
+            }
             IDM_VIEW_GRAPH => {
-                self.graph_mode = !self.graph_mode;
-                self.pending_actions
-                    .push(IdaAction::ToggleGraphMode(self.graph_mode));
-                self.sync_status_bar();
+                self.toggle_graph_mode();
                 true
             }
             IDM_OPEN_DISASM => self.switch_tab(IdaViewTab::Disassembly),
@@ -2739,24 +4548,33 @@ impl IdaFreeRecomp {
                     self.breakpoints.push(ea);
                     true
                 };
+                self.output_log.push(if added {
+                    format!("Breakpoint set at 0x{:08X}", ea)
+                } else {
+                    format!("Breakpoint cleared at 0x{:08X}", ea)
+                });
                 self.pending_actions
                     .push(IdaAction::ToggleBreakpoint(ea, added));
                 true
             }
             IDM_PROCESS_START => {
                 self.debugger_state = DebuggerState::Running;
+                self.output_log.push("Debugger: process started.".to_string());
                 self.pending_actions
                     .push(IdaAction::DebuggerTransition(DebuggerState::Running));
                 true
             }
             IDM_PROCESS_PAUSE => {
                 self.debugger_state = DebuggerState::Paused;
+                self.output_log
+                    .push(format!("Debugger: paused at 0x{:08X}", self.cursor_ea));
                 self.pending_actions
                     .push(IdaAction::DebuggerTransition(DebuggerState::Paused));
                 true
             }
             IDM_PROCESS_EXIT => {
                 self.debugger_state = DebuggerState::Idle;
+                self.output_log.push("Debugger: process terminated.".to_string());
                 self.pending_actions
                     .push(IdaAction::DebuggerTransition(DebuggerState::Idle));
                 true
@@ -2765,6 +4583,28 @@ impl IdaFreeRecomp {
                 self.debugger_state = DebuggerState::Paused;
                 let next = self.cursor_ea.wrapping_add(2);
                 self.jump_to(next);
+                self.pending_actions
+                    .push(IdaAction::DebuggerTransition(DebuggerState::Paused));
+                true
+            }
+            IDM_THREAD_RUN_UNTIL_RETURN => {
+                self.debugger_state = DebuggerState::Paused;
+                if let Some(ret_ea) = self
+                    .disasm_lines
+                    .iter()
+                    .find(|l| l.ea >= self.cursor_ea && l.mnemonic.starts_with("ret"))
+                    .map(|l| l.ea)
+                {
+                    self.jump_to(ret_ea);
+                }
+                self.pending_actions
+                    .push(IdaAction::DebuggerTransition(DebuggerState::Paused));
+                true
+            }
+            IDM_THREAD_RUN_TO_CURSOR => {
+                self.debugger_state = DebuggerState::Paused;
+                self.output_log
+                    .push(format!("Debugger: reached cursor 0x{:08X}", self.cursor_ea));
                 self.pending_actions
                     .push(IdaAction::DebuggerTransition(DebuggerState::Paused));
                 true
@@ -2799,6 +4639,7 @@ impl IdaFreeRecomp {
 
     fn switch_tab(&mut self, tab: IdaViewTab) -> bool {
         self.active_tab = tab;
+        self.list_scroll_row = 0;
         self.dialog_tree
             .set_dlg_item_text(IDC_IDA_TABCONTROL1, tab.title());
         self.pending_actions.push(IdaAction::SwitchTab(tab));
@@ -2827,12 +4668,434 @@ impl IdaFreeRecomp {
                 false
             }
             (_, NM_DBLCLK) | (_, LVN_ITEMACTIVATE) => {
+                match self.active_tab {
+                    IdaViewTab::Functions if param < self.functions.len() => {
+                        return self.select_function(param);
+                    }
+                    IdaViewTab::Imports if param < self.imports.len() => {
+                        return self.select_import(param);
+                    }
+                    IdaViewTab::Exports if param < self.exports.len() => {
+                        return self.select_export(param);
+                    }
+                    IdaViewTab::Strings if param < self.strings.len() => {
+                        return self.select_string(param);
+                    }
+                    _ => {}
+                }
                 let target_ea = PE_IMAGE_BASE.wrapping_add((param as u32).wrapping_mul(0x10));
                 self.jump_to(target_ea);
                 true
             }
             _ => false,
         }
+    }
+
+    /// Handles keyboard navigation (arrow keys, PageUp/Down, Tab switching, Space graph toggle, Enter).
+    pub fn wm_keydown(&mut self, vk: u16, shift: bool, ctrl: bool, alt: bool) -> bool {
+        let mut virt = FVIRTKEY;
+        if shift {
+            virt |= FSHIFT;
+        }
+        if ctrl {
+            virt |= FCONTROL;
+        }
+        if alt {
+            virt |= FALT;
+        }
+        if self.wm_accel(virt, vk) {
+            return true;
+        }
+
+        const VK_LEFT: u16 = 0x25;
+        const VK_UP: u16 = 0x26;
+        const VK_RIGHT: u16 = 0x27;
+        const VK_DOWN: u16 = 0x28;
+        const VK_PRIOR: u16 = 0x21;
+        const VK_NEXT: u16 = 0x22;
+
+        match self.active_tab {
+            IdaViewTab::Disassembly => match vk {
+                VK_UP => self.step_disasm_cursor(-1),
+                VK_DOWN => self.step_disasm_cursor(1),
+                VK_PRIOR => self.step_disasm_cursor(-8),
+                VK_NEXT => self.step_disasm_cursor(8),
+                _ => false,
+            },
+            IdaViewTab::HexView => match vk {
+                VK_LEFT => {
+                    if self.cursor_ea > self.hex_base_ea {
+                        self.jump_to(self.cursor_ea - 1);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                VK_RIGHT => {
+                    let max_ea = self.hex_base_ea + self.hex_bytes.len().saturating_sub(1) as u32;
+                    if self.cursor_ea < max_ea {
+                        self.jump_to(self.cursor_ea + 1);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                VK_UP => {
+                    if self.cursor_ea >= self.hex_base_ea + 16 {
+                        self.jump_to(self.cursor_ea - 16);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                VK_DOWN => {
+                    let max_ea = self.hex_base_ea + self.hex_bytes.len().saturating_sub(1) as u32;
+                    if self.cursor_ea + 16 <= max_ea {
+                        self.jump_to(self.cursor_ea + 16);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            },
+            IdaViewTab::Functions => match vk {
+                VK_UP if self.selected_function_idx > 0 => {
+                    self.selected_function_idx -= 1;
+                    true
+                }
+                VK_DOWN if self.selected_function_idx + 1 < self.functions.len() => {
+                    self.selected_function_idx += 1;
+                    true
+                }
+                _ => false,
+            },
+            IdaViewTab::Imports => match vk {
+                VK_UP if self.selected_import_idx > 0 => {
+                    self.selected_import_idx -= 1;
+                    true
+                }
+                VK_DOWN if self.selected_import_idx + 1 < self.imports.len() => {
+                    self.selected_import_idx += 1;
+                    true
+                }
+                _ => false,
+            },
+            IdaViewTab::Exports => match vk {
+                VK_UP if self.selected_export_idx > 0 => {
+                    self.selected_export_idx -= 1;
+                    true
+                }
+                VK_DOWN if self.selected_export_idx + 1 < self.exports.len() => {
+                    self.selected_export_idx += 1;
+                    true
+                }
+                _ => false,
+            },
+            IdaViewTab::Strings => match vk {
+                VK_UP if self.selected_string_idx > 0 => {
+                    self.selected_string_idx -= 1;
+                    true
+                }
+                VK_DOWN if self.selected_string_idx + 1 < self.strings.len() => {
+                    self.selected_string_idx += 1;
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn step_disasm_cursor(&mut self, delta: isize) -> bool {
+        if self.disasm_lines.is_empty() {
+            return false;
+        }
+        let cur = self
+            .disasm_lines
+            .iter()
+            .position(|l| l.ea == self.cursor_ea)
+            .unwrap_or(0);
+        let next = (cur as isize + delta).clamp(0, (self.disasm_lines.len() - 1) as isize) as usize;
+        let ea = self.disasm_lines[next].ea;
+        self.cursor_ea = ea;
+        self.sync_selection_to_cursor();
+        self.sync_status_bar();
+        true
+    }
+
+    /// Scrolls the active view vertically by wheel delta (positive = up, negative = down).
+    pub fn wm_mousewheel(&mut self, delta: i32) -> bool {
+        let step = if delta > 0 { -3isize } else { 3isize };
+        match self.active_tab {
+            IdaViewTab::Disassembly => {
+                if self.graph_mode {
+                    self.graph_pan_y = (self.graph_pan_y - step as i32 * 10).clamp(-400, 200);
+                } else {
+                    let max_scroll = self.disasm_lines.len().saturating_sub(1);
+                    self.disasm_scroll_line =
+                        (self.disasm_scroll_line as isize + step).clamp(0, max_scroll as isize)
+                            as usize;
+                }
+                true
+            }
+            IdaViewTab::HexView => {
+                let total_rows = (self.hex_bytes.len() + 15) / 16;
+                let max_scroll = total_rows.saturating_sub(1);
+                self.hex_scroll_row =
+                    (self.hex_scroll_row as isize + step).clamp(0, max_scroll as isize) as usize;
+                true
+            }
+            _ => {
+                self.list_scroll_row =
+                    (self.list_scroll_row as isize + step).max(0) as usize;
+                true
+            }
+        }
+    }
+
+    fn compute_layout(&self, width: u32, height: u32) -> IdaLayoutMetrics {
+        let w = width.max(1) as i32;
+        let h = height.max(1) as i32;
+        let menu_h = 19;
+        let toolbar_h = 26;
+        let navband_h = 16;
+        let status_h = 20;
+        let top_y = menu_h + toolbar_h + navband_h;
+        let avail_h = (h - top_y - status_h).max(40);
+        let output_h = if avail_h >= 180 { 68 } else { 36 };
+        let main_h = (avail_h - output_h).max(32);
+
+        let sidebar_w = if self.show_functions_sidebar && w >= 480 {
+            168
+        } else {
+            0
+        };
+        let sidebar_rect = if sidebar_w > 0 {
+            Some(PxRect {
+                x: 0,
+                y: top_y,
+                w: sidebar_w,
+                h: main_h,
+            })
+        } else {
+            None
+        };
+        let right_x = sidebar_w;
+        let right_w = (w - right_x).max(40);
+        let tab_h = 22;
+        let workspace_rect = PxRect {
+            x: right_x,
+            y: top_y + tab_h,
+            w: right_w,
+            h: (main_h - tab_h).max(20),
+        };
+        IdaLayoutMetrics {
+            menu_rect: PxRect { x: 0, y: 0, w, h: menu_h },
+            toolbar_rect: PxRect { x: 0, y: menu_h, w, h: toolbar_h },
+            navband_rect: PxRect { x: 0, y: menu_h + toolbar_h, w, h: navband_h },
+            sidebar_rect,
+            tab_rect: PxRect { x: right_x, y: top_y, w: right_w, h: tab_h },
+            workspace_rect,
+            output_rect: PxRect { x: 0, y: top_y + main_h, w, h: output_h },
+            status_rect: PxRect { x: 0, y: (h - status_h).max(0), w, h: status_h },
+        }
+    }
+
+    fn tab_button_rect(&self, layout: &IdaLayoutMetrics, idx: usize) -> PxRect {
+        let count = IdaViewTab::ALL.len() as i32;
+        let tab_w = (layout.tab_rect.w / count).clamp(52, 88);
+        PxRect {
+            x: layout.tab_rect.x + idx as i32 * tab_w,
+            y: layout.tab_rect.y + 2,
+            w: tab_w - 2,
+            h: layout.tab_rect.h - 2,
+        }
+    }
+
+    /// Handles left mouse click in client pixel coordinates.
+    pub fn wm_lbutton_down(&mut self, x: i32, y: i32) -> bool {
+        if let Some(modal) = &self.active_modal {
+            let mw = (modal.client_size.w.max(1) as u32).min(self.client_width);
+            let mh = (modal.client_size.h.max(1) as u32).min(self.client_height);
+            let ox = ((self.client_width.saturating_sub(mw)) / 2) as i32;
+            let oy = ((self.client_height.saturating_sub(mh)) / 2) as i32;
+            if let Some(ctrl_id) = modal.hit_test_control(x - ox, y - oy) {
+                return self.wm_command(ctrl_id, BN_CLICKED);
+            }
+            return false;
+        }
+
+        let layout = self.compute_layout(self.client_width, self.client_height);
+
+        // Toolbar quick actions.
+        if layout.toolbar_rect.contains(x, y) {
+            let btn_idx = (x - 4) / 56;
+            return match btn_idx {
+                0 => self.wm_command(IDM_RET, 0),
+                1 => self.wm_command(IDM_UNDO_RET, 0),
+                2 => self.wm_command(IDM_VIEW_GRAPH, 0),
+                3 => self.wm_command(IDM_TOGGLE_BPT, 0),
+                4 => self.wm_command(IDM_OPEN_HEX, 0),
+                5 => self.wm_command(IDM_OPEN_IMPORTS, 0),
+                6 => self.wm_command(IDM_OPEN_EXPORTS, 0),
+                7 => self.wm_command(IDM_OPEN_STRINGS, 0),
+                8 => {
+                    self.show_functions_sidebar = !self.show_functions_sidebar;
+                    true
+                }
+                _ => false,
+            };
+        }
+
+        // Navigation band jump.
+        if layout.navband_rect.contains(x, y) && !self.hex_bytes.is_empty() {
+            let rel = ((x - layout.navband_rect.x).max(0) as u64)
+                * (self.hex_bytes.len() as u64)
+                / (layout.navband_rect.w.max(1) as u64);
+            let target = self.hex_base_ea.wrapping_add(rel as u32);
+            self.jump_to(target);
+            return true;
+        }
+
+        // Docked Functions sidebar click.
+        if let Some(sb) = layout.sidebar_rect {
+            if sb.contains(x, y) {
+                let row_y = y - (sb.y + 34);
+                if row_y >= 0 {
+                    let idx = (row_y / 16) as usize;
+                    if idx < self.functions.len() {
+                        return self.select_function(idx);
+                    }
+                }
+                return true;
+            }
+        }
+
+        // Tab strip click.
+        if layout.tab_rect.contains(x, y) {
+            for (idx, tab) in IdaViewTab::ALL.iter().copied().enumerate() {
+                if self.tab_button_rect(&layout, idx).contains(x, y) {
+                    return self.switch_tab(tab);
+                }
+            }
+        }
+
+        // Workspace click.
+        if layout.workspace_rect.contains(x, y) {
+            let wy = y - layout.workspace_rect.y;
+            let wx = x - layout.workspace_rect.x;
+            match self.active_tab {
+                IdaViewTab::Disassembly => {
+                    if self.graph_mode {
+                        let (nodes, _) = self.current_function_graph();
+                        for node in nodes {
+                            if node.rect.contains(wx, wy) {
+                                self.jump_to(node.start_ea);
+                                return true;
+                            }
+                        }
+                    } else if wy >= 18 {
+                        let idx = self.disasm_scroll_line + ((wy - 18) / 15) as usize;
+                        if let Some(line) = self.disasm_lines.get(idx) {
+                            let ea = line.ea;
+                            self.cursor_ea = ea;
+                            self.sync_selection_to_cursor();
+                            self.sync_status_bar();
+                            return true;
+                        }
+                    }
+                }
+                IdaViewTab::HexView => {
+                    if wy >= 20 {
+                        let row = self.hex_scroll_row + ((wy - 20) / 15) as usize;
+                        let col = if wx >= 78 {
+                            ((wx - 78) / 18).clamp(0, 15) as usize
+                        } else {
+                            0
+                        };
+                        let off = row * 16 + col;
+                        if off < self.hex_bytes.len() {
+                            self.jump_to(self.hex_base_ea + off as u32);
+                            return true;
+                        }
+                    }
+                }
+                IdaViewTab::Functions => {
+                    if wy >= 20 {
+                        let idx = self.list_scroll_row + ((wy - 20) / 16) as usize;
+                        if idx < self.functions.len() {
+                            self.selected_function_idx = idx;
+                            return true;
+                        }
+                    }
+                }
+                IdaViewTab::Imports => {
+                    if wy >= 20 {
+                        let idx = self.list_scroll_row + ((wy - 20) / 16) as usize;
+                        if idx < self.imports.len() {
+                            self.selected_import_idx = idx;
+                            return true;
+                        }
+                    }
+                }
+                IdaViewTab::Exports => {
+                    if wy >= 20 {
+                        let idx = self.list_scroll_row + ((wy - 20) / 16) as usize;
+                        if idx < self.exports.len() {
+                            self.selected_export_idx = idx;
+                            return true;
+                        }
+                    }
+                }
+                IdaViewTab::Strings => {
+                    if wy >= 20 {
+                        let idx = self.list_scroll_row + ((wy - 20) / 16) as usize;
+                        if idx < self.strings.len() {
+                            self.selected_string_idx = idx;
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Handles left double-click to follow jump targets or open selected Functions/Imports/Exports/Strings.
+    pub fn wm_lbutton_dblclk(&mut self, x: i32, y: i32) -> bool {
+        let layout = self.compute_layout(self.client_width, self.client_height);
+        if layout.workspace_rect.contains(x, y) {
+            let wy = y - layout.workspace_rect.y;
+            match self.active_tab {
+                IdaViewTab::Disassembly if !self.graph_mode && wy >= 18 => {
+                    let idx = self.disasm_scroll_line + ((wy - 18) / 15) as usize;
+                    if let Some(target) = self.disasm_lines.get(idx).and_then(|l| l.target_ea) {
+                        self.jump_to(target);
+                        return true;
+                    }
+                }
+                IdaViewTab::Functions if wy >= 20 => {
+                    let idx = self.list_scroll_row + ((wy - 20) / 16) as usize;
+                    return self.select_function(idx);
+                }
+                IdaViewTab::Imports if wy >= 20 => {
+                    let idx = self.list_scroll_row + ((wy - 20) / 16) as usize;
+                    return self.select_import(idx);
+                }
+                IdaViewTab::Exports if wy >= 20 => {
+                    let idx = self.list_scroll_row + ((wy - 20) / 16) as usize;
+                    return self.select_export(idx);
+                }
+                IdaViewTab::Strings if wy >= 20 => {
+                    let idx = self.list_scroll_row + ((wy - 20) / 16) as usize;
+                    return self.select_string(idx);
+                }
+                _ => {}
+            }
+        }
+        self.wm_lbutton_down(x, y)
     }
 
     /// Reflows the `TIDAWINDOW` client layout (`ToolBar`, `TabControl1`, `DragFile`, `Splitter1`, `Panel1`, `StatusBar1`).
@@ -2908,22 +5171,328 @@ impl IdaFreeRecomp {
         }
     }
 
-    /// Renders the live `RecompDialogTree` (plus any active modal dialog) into an RGBA32 framebuffer.
+    /// Renders the live IDA Free 5.0 workspace (plus any active modal dialog) into an RGBA32 framebuffer.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
-        let mut buf = self
-            .dialog_tree
-            .render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]);
+        let w = width.max(1) as usize;
+        let h = height.max(1) as usize;
+        let mut buf = vec![0u8; w * h * 4];
+        let win_bg = [0xD4, 0xD0, 0xC8, 0xFF];
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&win_bg);
+        }
 
+        let layout = self.compute_layout(width.max(1), height.max(1));
+
+        // 1. Classic Win32 menu bar.
+        ida_fill_rect(&mut buf, w, h, layout.menu_rect, [0xD4, 0xD0, 0xC8, 0xFF]);
+        ida_hline(&mut buf, w, h, 0, layout.menu_rect.w, layout.menu_rect.h - 1, [0x80, 0x80, 0x80, 0xFF]);
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            6,
+            4,
+            "File   Edit   Jump   Search   View   Debugger   Options   Windows   Help",
+            [0x00, 0x00, 0x00, 0xFF],
+            TextStyle::regular(11.0),
+            layout.menu_rect.w - 4,
+        );
+
+        // 2. Toolbar with interactive action buttons.
+        ida_fill_rect(&mut buf, w, h, layout.toolbar_rect, [0xD4, 0xD0, 0xC8, 0xFF]);
+        ida_hline(
+            &mut buf,
+            w,
+            h,
+            0,
+            layout.toolbar_rect.w,
+            layout.toolbar_rect.y + layout.toolbar_rect.h - 1,
+            [0x80, 0x80, 0x80, 0xFF],
+        );
+        let graph_label = if self.graph_mode { "Text" } else { "Graph" };
+        let tb_items = [
+            "Back",
+            "Fwd",
+            graph_label,
+            "Bpt",
+            "Hex",
+            "Imps",
+            "Exps",
+            "Strs",
+            "Funcs",
+        ];
+        for (i, label) in tb_items.iter().enumerate() {
+            let bx = 4 + (i as i32) * 56;
+            if bx + 52 > layout.toolbar_rect.w {
+                break;
+            }
+            let r = PxRect {
+                x: bx,
+                y: layout.toolbar_rect.y + 3,
+                w: 52,
+                h: layout.toolbar_rect.h - 6,
+            };
+            let pressed = (i == 2 && self.graph_mode)
+                || (i == 4 && self.active_tab == IdaViewTab::HexView)
+                || (i == 5 && self.active_tab == IdaViewTab::Imports)
+                || (i == 6 && self.active_tab == IdaViewTab::Exports)
+                || (i == 7 && self.active_tab == IdaViewTab::Strings)
+                || (i == 8 && self.show_functions_sidebar);
+            ida_fill_rect(
+                &mut buf,
+                w,
+                h,
+                r,
+                if pressed {
+                    [0xE6, 0xE2, 0xDA, 0xFF]
+                } else {
+                    [0xD4, 0xD0, 0xC8, 0xFF]
+                },
+            );
+            ida_bevel(&mut buf, w, h, r, !pressed);
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                r.x + 8,
+                r.y + 4,
+                label,
+                [0x00, 0x00, 0x00, 0xFF],
+                TextStyle::regular(11.0),
+                r.x + r.w - 2,
+            );
+        }
+
+        // 3. IDA Navigation Band (segment color map + current EA marker).
+        let nb = layout.navband_rect;
+        ida_fill_rect(&mut buf, w, h, nb, [0xA0, 0xA0, 0xA0, 0xFF]);
+        let code_w = (nb.w * 55) / 100;
+        let lib_w = (nb.w * 15) / 100;
+        let data_w = (nb.w * 20) / 100;
+        ida_fill_rect(
+            &mut buf,
+            w,
+            h,
+            PxRect { x: nb.x + 1, y: nb.y + 2, w: code_w, h: nb.h - 4 },
+            [0x33, 0x66, 0xCC, 0xFF],
+        );
+        ida_fill_rect(
+            &mut buf,
+            w,
+            h,
+            PxRect { x: nb.x + 1 + code_w, y: nb.y + 2, w: lib_w, h: nb.h - 4 },
+            [0x33, 0xAA, 0xCC, 0xFF],
+        );
+        ida_fill_rect(
+            &mut buf,
+            w,
+            h,
+            PxRect { x: nb.x + 1 + code_w + lib_w, y: nb.y + 2, w: data_w, h: nb.h - 4 },
+            [0xB8, 0x9C, 0x48, 0xFF],
+        );
+        if !self.hex_bytes.is_empty() {
+            let off = self.cursor_ea.saturating_sub(self.hex_base_ea) as u64;
+            let clamped = off.min(self.hex_bytes.len() as u64);
+            let mx = nb.x + 1 + ((clamped * (nb.w.saturating_sub(2) as u64)) / (self.hex_bytes.len() as u64)) as i32;
+            ida_fill_rect(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: mx - 1, y: nb.y + 1, w: 3, h: nb.h - 2 },
+                [0xFF, 0xEE, 0x00, 0xFF],
+            );
+        }
+        ida_bevel(&mut buf, w, h, nb, false);
+
+        // 4. Docked Functions Window sidebar.
+        if let Some(sb) = layout.sidebar_rect {
+            ida_fill_rect(&mut buf, w, h, sb, [0xFF, 0xFF, 0xFF, 0xFF]);
+            ida_bevel(&mut buf, w, h, sb, false);
+            let cap = PxRect { x: sb.x + 2, y: sb.y + 2, w: sb.w - 4, h: 16 };
+            ida_fill_rect(&mut buf, w, h, cap, [0x0A, 0x24, 0x6A, 0xFF]);
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                cap.x + 4,
+                cap.y + 2,
+                "Functions window",
+                [0xFF, 0xFF, 0xFF, 0xFF],
+                TextStyle::bold(11.0),
+                cap.x + cap.w - 2,
+            );
+            let hdr = PxRect { x: sb.x + 2, y: sb.y + 18, w: sb.w - 4, h: 16 };
+            ida_fill_rect(&mut buf, w, h, hdr, [0xD4, 0xD0, 0xC8, 0xFF]);
+            ida_bevel(&mut buf, w, h, hdr, true);
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                hdr.x + 4,
+                hdr.y + 2,
+                "Function       Start",
+                [0x00, 0x00, 0x00, 0xFF],
+                TextStyle::regular(10.0),
+                hdr.x + hdr.w - 2,
+            );
+            for (idx, func) in self.functions.iter().enumerate() {
+                let ry = sb.y + 34 + (idx as i32) * 16;
+                if ry + 15 > sb.y + sb.h - 2 {
+                    break;
+                }
+                let row_rect = PxRect { x: sb.x + 2, y: ry, w: sb.w - 4, h: 15 };
+                let selected = idx == self.selected_function_idx;
+                if selected {
+                    ida_fill_rect(&mut buf, w, h, row_rect, [0x0A, 0x24, 0x6A, 0xFF]);
+                }
+                let fg = if selected {
+                    [0xFF, 0xFF, 0xFF, 0xFF]
+                } else {
+                    [0x00, 0x00, 0x80, 0xFF]
+                };
+                let line = format!("{:<13} {:06X}", func.name, func.start_ea & 0xFF_FFFF);
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    row_rect.x + 3,
+                    row_rect.y + 2,
+                    &line,
+                    fg,
+                    TextStyle::mono(10.0),
+                    row_rect.x + row_rect.w - 2,
+                );
+            }
+        }
+
+        // 5. Tab Strip.
+        ida_fill_rect(&mut buf, w, h, layout.tab_rect, [0xD4, 0xD0, 0xC8, 0xFF]);
+        for (idx, tab) in IdaViewTab::ALL.iter().copied().enumerate() {
+            let tr = self.tab_button_rect(&layout, idx);
+            let active = tab == self.active_tab;
+            ida_fill_rect(
+                &mut buf,
+                w,
+                h,
+                tr,
+                if active {
+                    [0xFF, 0xFF, 0xFF, 0xFF]
+                } else {
+                    [0xC8, 0xC4, 0xBC, 0xFF]
+                },
+            );
+            ida_bevel(&mut buf, w, h, tr, true);
+            let tab_label = match tab {
+                IdaViewTab::HexView => "Hex View-1",
+                other => other.title(),
+            };
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                tr.x + 4,
+                tr.y + 4,
+                tab_label,
+                if active {
+                    [0x0A, 0x24, 0x6A, 0xFF]
+                } else {
+                    [0x20, 0x20, 0x20, 0xFF]
+                },
+                if active {
+                    TextStyle::bold(10.0)
+                } else {
+                    TextStyle::regular(10.0)
+                },
+                tr.x + tr.w - 2,
+            );
+        }
+
+        // 6. Active Workspace Pane.
+        let ws = layout.workspace_rect;
+        ida_fill_rect(&mut buf, w, h, ws, [0xFF, 0xFF, 0xFF, 0xFF]);
+        ida_bevel(&mut buf, w, h, ws, false);
+        match self.active_tab {
+            IdaViewTab::Disassembly => {
+                if self.graph_mode {
+                    self.render_graph_view(&mut buf, w, h, ws);
+                } else {
+                    self.render_disasm_text_view(&mut buf, w, h, ws);
+                }
+            }
+            IdaViewTab::HexView => self.render_hex_view(&mut buf, w, h, ws),
+            IdaViewTab::Functions => self.render_functions_tab(&mut buf, w, h, ws),
+            IdaViewTab::Imports => self.render_imports_tab(&mut buf, w, h, ws),
+            IdaViewTab::Exports => self.render_exports_tab(&mut buf, w, h, ws),
+            IdaViewTab::Strings => self.render_strings_tab(&mut buf, w, h, ws),
+            IdaViewTab::Structures => self.render_structures_tab(&mut buf, w, h, ws),
+            IdaViewTab::Enums => self.render_enums_tab(&mut buf, w, h, ws),
+        }
+
+        // 7. Output Window panel.
+        let out = layout.output_rect;
+        ida_fill_rect(&mut buf, w, h, out, [0xFF, 0xFF, 0xFF, 0xFF]);
+        ida_bevel(&mut buf, w, h, out, false);
+        let out_hdr = PxRect { x: out.x + 2, y: out.y + 2, w: out.w - 4, h: 14 };
+        ida_fill_rect(&mut buf, w, h, out_hdr, [0xD4, 0xD0, 0xC8, 0xFF]);
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            out_hdr.x + 4,
+            out_hdr.y + 1,
+            "Output window",
+            [0x00, 0x00, 0x00, 0xFF],
+            TextStyle::bold(10.0),
+            out_hdr.x + out_hdr.w - 2,
+        );
+        let max_lines = ((out.h - 18) / 13).max(1) as usize;
+        let start_log = self.output_log.len().saturating_sub(max_lines);
+        for (i, msg) in self.output_log[start_log..].iter().enumerate() {
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                out.x + 6,
+                out.y + 18 + (i as i32) * 13,
+                msg,
+                [0x10, 0x10, 0x10, 0xFF],
+                TextStyle::mono(10.0),
+                out.x + out.w - 4,
+            );
+        }
+
+        // 8. Status Bar.
+        let st = layout.status_rect;
+        ida_fill_rect(&mut buf, w, h, st, [0xD4, 0xD0, 0xC8, 0xFF]);
+        ida_bevel(&mut buf, w, h, st, false);
+        let status_text = self
+            .dialog_tree
+            .get_dlg_item_text(IDC_IDA_STATUSBAR1)
+            .unwrap_or("AU: idle");
+        let dbg_str = match self.debugger_state {
+            DebuggerState::Idle => "DBG: idle",
+            DebuggerState::Running => "DBG: running",
+            DebuggerState::Paused => "DBG: paused",
+        };
+        let full_status = format!(
+            "{} | {} | BPT: {}",
+            status_text,
+            dbg_str,
+            self.breakpoints.len()
+        );
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            st.x + 6,
+            st.y + 4,
+            &full_status,
+            [0x00, 0x00, 0x00, 0xFF],
+            TextStyle::regular(11.0),
+            st.x + st.w - 6,
+        );
+
+        // 9. Active modal dialog overlay.
         if let Some(modal) = &self.active_modal {
-            let mw = (modal.client_size.w.max(1) as u32).min(width);
-            let mh = (modal.client_size.h.max(1) as u32).min(height);
+            let mw = (modal.client_size.w.max(1) as u32).min(width.max(1));
+            let mh = (modal.client_size.h.max(1) as u32).min(height.max(1));
             let modal_buf = modal.render_rgba32(mw, mh, [0xEC, 0xE9, 0xD8, 0xFF]);
-            let ox = ((width - mw) / 2) as usize;
-            let oy = ((height - mh) / 2) as usize;
-            let stride = width as usize;
+            let ox = ((width.max(1) - mw) / 2) as usize;
+            let oy = ((height.max(1) - mh) / 2) as usize;
             let mstride = mw as usize;
             for y in 0..mh as usize {
-                let dst_row = (oy + y) * stride * 4;
+                let dst_row = (oy + y) * w * 4;
                 let src_row = y * mstride * 4;
                 let dst_start = dst_row + ox * 4;
                 let len = mstride * 4;
@@ -2932,6 +5501,756 @@ impl IdaFreeRecomp {
             }
         }
         buf
+    }
+
+    fn render_disasm_text_view(&self, buf: &mut [u8], w: usize, h: usize, ws: PxRect) {
+        let hdr = PxRect { x: ws.x + 2, y: ws.y + 2, w: ws.w - 4, h: 16 };
+        ida_fill_rect(buf, w, h, hdr, [0xEC, 0xE9, 0xD8, 0xFF]);
+        let func_name = self
+            .current_function()
+            .map(|f| f.name.as_str())
+            .unwrap_or("unknown");
+        let banner = format!("IDA View-A [Text] - {} (Space: Graph View)", func_name);
+        draw_text_rgba32(
+            buf,
+            w,
+            hdr.x + 4,
+            hdr.y + 2,
+            &banner,
+            [0x00, 0x00, 0x80, 0xFF],
+            TextStyle::bold(10.0),
+            hdr.x + hdr.w - 4,
+        );
+
+        let visible_rows = ((ws.h - 20) / 15).max(1) as usize;
+        for (slot, line) in self
+            .disasm_lines
+            .iter()
+            .skip(self.disasm_scroll_line)
+            .take(visible_rows)
+            .enumerate()
+        {
+            let ry = ws.y + 19 + (slot as i32) * 15;
+            let is_cur = line.ea == self.cursor_ea;
+            let has_bpt = self.breakpoints.contains(&line.ea);
+            if has_bpt {
+                ida_fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect { x: ws.x + 2, y: ry, w: ws.w - 4, h: 14 },
+                    [0xFF, 0xD6, 0xD6, 0xFF],
+                );
+                ida_fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect { x: ws.x + 4, y: ry + 3, w: 8, h: 8 },
+                    [0xCC, 0x00, 0x00, 0xFF],
+                );
+            } else if is_cur {
+                ida_fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect { x: ws.x + 2, y: ry, w: ws.w - 4, h: 14 },
+                    [0xFF, 0xFF, 0xC4, 0xFF],
+                );
+            }
+
+            let addr_str = format!("{}:{:08X}", line.segment, line.ea);
+            draw_text_rgba32(
+                buf,
+                w,
+                ws.x + 16,
+                ry + 2,
+                &addr_str,
+                [0x00, 0x00, 0x80, 0xFF],
+                TextStyle::mono(10.0),
+                ws.x + ws.w - 4,
+            );
+
+            let mnem_col = if line.is_data {
+                [0x80, 0x40, 0x00, 0xFF]
+            } else if line.target_ea.is_some() {
+                [0x00, 0x00, 0xCC, 0xFF]
+            } else {
+                [0x00, 0x00, 0x80, 0xFF]
+            };
+            let inst_str = if let Some(lbl) = &line.label {
+                format!("{:<10} {:<6} {}", lbl, line.mnemonic, line.operands)
+            } else {
+                format!("           {:<6} {}", line.mnemonic, line.operands)
+            };
+            draw_text_rgba32(
+                buf,
+                w,
+                ws.x + 112,
+                ry + 2,
+                &inst_str,
+                mnem_col,
+                TextStyle::mono(10.0),
+                ws.x + ws.w - 4,
+            );
+
+            if !line.comment.is_empty() && ws.w > 340 {
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    ws.x + 310,
+                    ry + 2,
+                    &line.comment,
+                    [0x00, 0x64, 0x00, 0xFF],
+                    TextStyle::mono(10.0),
+                    ws.x + ws.w - 4,
+                );
+            }
+        }
+    }
+
+    fn render_graph_view(&self, buf: &mut [u8], w: usize, h: usize, ws: PxRect) {
+        ida_fill_rect(
+            buf,
+            w,
+            h,
+            PxRect { x: ws.x + 2, y: ws.y + 2, w: ws.w - 4, h: ws.h - 4 },
+            [0xE8, 0xEC, 0xF2, 0xFF],
+        );
+        let hdr = PxRect { x: ws.x + 2, y: ws.y + 2, w: ws.w - 4, h: 16 };
+        ida_fill_rect(buf, w, h, hdr, [0xD8, 0xE2, 0xEE, 0xFF]);
+        let func_name = self
+            .current_function()
+            .map(|f| f.name.as_str())
+            .unwrap_or("unknown");
+        let banner = format!(
+            "IDA View-A [Graph {}%] - {} (Space: Text View)",
+            self.graph_zoom_pct, func_name
+        );
+        draw_text_rgba32(
+            buf,
+            w,
+            hdr.x + 4,
+            hdr.y + 2,
+            &banner,
+            [0x0A, 0x24, 0x6A, 0xFF],
+            TextStyle::bold(10.0),
+            hdr.x + hdr.w - 4,
+        );
+
+        let (nodes, edges) = self.current_function_graph();
+        // Draw CFG edges first so nodes sit cleanly on top.
+        for edge in &edges {
+            let Some(src) = nodes.iter().find(|n| n.block_id == edge.from_block) else {
+                continue;
+            };
+            let Some(dst) = nodes.iter().find(|n| n.block_id == edge.to_block) else {
+                continue;
+            };
+            let col = match edge.kind {
+                IdaEdgeKind::TrueBranch => [0x00, 0x88, 0x00, 0xFF],
+                IdaEdgeKind::FalseBranch => [0xCC, 0x00, 0x00, 0xFF],
+                IdaEdgeKind::Unconditional => [0x00, 0x00, 0xCC, 0xFF],
+            };
+            let sx = ws.x + src.rect.x + src.rect.w / 2;
+            let sy = ws.y + 18 + src.rect.y + src.rect.h;
+            let dx = ws.x + dst.rect.x + dst.rect.w / 2;
+            let dy = ws.y + 18 + dst.rect.y;
+            let mid_y = (sy + dy) / 2;
+            ida_vline_clipped(buf, w, h, ws, sx, sy, mid_y, col);
+            ida_hline_clipped(buf, w, h, ws, sx.min(dx), sx.max(dx), mid_y, col);
+            ida_vline_clipped(buf, w, h, ws, dx, mid_y, dy, col);
+        }
+
+        // Draw basic block boxes.
+        for node in &nodes {
+            let nr = PxRect {
+                x: ws.x + node.rect.x,
+                y: ws.y + 18 + node.rect.y,
+                w: node.rect.w,
+                h: node.rect.h,
+            };
+            if nr.x + nr.w < ws.x || nr.y + nr.h < ws.y || nr.x >= ws.x + ws.w || nr.y >= ws.y + ws.h {
+                continue;
+            }
+            // Drop shadow.
+            ida_fill_rect_clipped(
+                buf,
+                w,
+                h,
+                ws,
+                PxRect { x: nr.x + 3, y: nr.y + 3, w: nr.w, h: nr.h },
+                [0xB0, 0xB8, 0xC4, 0xFF],
+            );
+            // Node body.
+            ida_fill_rect_clipped(buf, w, h, ws, nr, [0xFF, 0xFF, 0xFF, 0xFF]);
+            let contains_cur = self.cursor_ea >= node.start_ea && self.cursor_ea < node.end_ea;
+            let title_bg = if contains_cur {
+                [0x2B, 0x5B, 0x84, 0xFF]
+            } else {
+                [0xB8, 0xC8, 0xDC, 0xFF]
+            };
+            let title_fg = if contains_cur {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            } else {
+                [0x00, 0x00, 0x40, 0xFF]
+            };
+            ida_fill_rect_clipped(
+                buf,
+                w,
+                h,
+                ws,
+                PxRect { x: nr.x + 1, y: nr.y + 1, w: nr.w - 2, h: 16 },
+                title_bg,
+            );
+            draw_text_rgba32(
+                buf,
+                w,
+                nr.x + 5,
+                nr.y + 3,
+                &node.title,
+                title_fg,
+                TextStyle::bold(10.0),
+                (nr.x + nr.w - 4).min(ws.x + ws.w - 4),
+            );
+            for (slot, &line_idx) in node.line_indices.iter().enumerate() {
+                let line = &self.disasm_lines[line_idx];
+                let ly = nr.y + 20 + (slot as i32) * 14;
+                if ly + 12 >= ws.y + ws.h - 2 {
+                    break;
+                }
+                if line.ea == self.cursor_ea {
+                    ida_fill_rect_clipped(
+                        buf,
+                        w,
+                        h,
+                        ws,
+                        PxRect { x: nr.x + 2, y: ly - 1, w: nr.w - 4, h: 13 },
+                        [0xFF, 0xFF, 0xB0, 0xFF],
+                    );
+                }
+                let text = format!("{:<5} {}", line.mnemonic, line.operands);
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    nr.x + 6,
+                    ly,
+                    &text,
+                    [0x00, 0x00, 0x80, 0xFF],
+                    TextStyle::mono(10.0),
+                    (nr.x + nr.w - 4).min(ws.x + ws.w - 4),
+                );
+            }
+        }
+    }
+
+    fn render_hex_view(&self, buf: &mut [u8], w: usize, h: usize, ws: PxRect) {
+        let hdr = PxRect { x: ws.x + 2, y: ws.y + 2, w: ws.w - 4, h: 18 };
+        ida_fill_rect(buf, w, h, hdr, [0xEC, 0xE9, 0xD8, 0xFF]);
+        let title = format!(
+            "Hex View-1  Cursor: 0x{:08X}  {}",
+            self.cursor_ea,
+            if self.hex_sync_with_disasm {
+                "[Synced with IDA View-A]"
+            } else {
+                "[Unsynced]"
+            }
+        );
+        draw_text_rgba32(
+            buf,
+            w,
+            hdr.x + 4,
+            hdr.y + 3,
+            &title,
+            [0x00, 0x00, 0x80, 0xFF],
+            TextStyle::bold(10.0),
+            hdr.x + hdr.w - 4,
+        );
+
+        let total_rows = (self.hex_bytes.len() + 15) / 16;
+        let visible_rows = ((ws.h - 22) / 15).max(1) as usize;
+        for slot in 0..visible_rows {
+            let row = self.hex_scroll_row + slot;
+            if row >= total_rows {
+                break;
+            }
+            let row_ea = self.hex_base_ea + (row as u32) * 16;
+            let ry = ws.y + 22 + (slot as i32) * 15;
+            let addr = format!("{:08X}", row_ea);
+            draw_text_rgba32(
+                buf,
+                w,
+                ws.x + 6,
+                ry + 2,
+                &addr,
+                [0x00, 0x00, 0x80, 0xFF],
+                TextStyle::mono(10.0),
+                ws.x + 70,
+            );
+
+            let mut ascii = String::with_capacity(16);
+            for col in 0..16 {
+                let off = row * 16 + col;
+                if off >= self.hex_bytes.len() {
+                    break;
+                }
+                let b = self.hex_bytes[off];
+                let byte_ea = self.hex_base_ea + off as u32;
+                let bx = ws.x + 74 + (col as i32) * 18 + if col >= 8 { 6 } else { 0 };
+                let is_cur = byte_ea == self.cursor_ea;
+                if is_cur {
+                    ida_fill_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect { x: bx - 1, y: ry, w: 16, h: 14 },
+                        [0x0A, 0x24, 0x6A, 0xFF],
+                    );
+                }
+                let hex_str = format!("{:02X}", b);
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    bx,
+                    ry + 2,
+                    &hex_str,
+                    if is_cur {
+                        [0xFF, 0xFF, 0xFF, 0xFF]
+                    } else {
+                        [0x10, 0x10, 0x10, 0xFF]
+                    },
+                    TextStyle::mono(10.0),
+                    ws.x + ws.w - 4,
+                );
+                let ch = if (0x20..=0x7E).contains(&b) {
+                    b as char
+                } else {
+                    '.'
+                };
+                ascii.push(ch);
+            }
+            let ascii_x = ws.x + 374;
+            if ascii_x < ws.x + ws.w - 20 {
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    ascii_x,
+                    ry + 2,
+                    &ascii,
+                    [0x00, 0x64, 0x00, 0xFF],
+                    TextStyle::mono(10.0),
+                    ws.x + ws.w - 4,
+                );
+            }
+        }
+    }
+
+    fn render_table_header(&self, buf: &mut [u8], w: usize, h: usize, ws: PxRect, cols: &str) {
+        let hdr = PxRect { x: ws.x + 2, y: ws.y + 2, w: ws.w - 4, h: 18 };
+        ida_fill_rect(buf, w, h, hdr, [0xD4, 0xD0, 0xC8, 0xFF]);
+        ida_bevel(buf, w, h, hdr, true);
+        draw_text_rgba32(
+            buf,
+            w,
+            hdr.x + 6,
+            hdr.y + 3,
+            cols,
+            [0x00, 0x00, 0x00, 0xFF],
+            TextStyle::bold(10.0),
+            hdr.x + hdr.w - 4,
+        );
+    }
+
+    fn render_functions_tab(&self, buf: &mut [u8], w: usize, h: usize, ws: PxRect) {
+        self.render_table_header(
+            buf,
+            w,
+            h,
+            ws,
+            "Function name          Segment   Start      End        Length  Flags",
+        );
+        let visible = ((ws.h - 22) / 16).max(1) as usize;
+        for (slot, func) in self
+            .functions
+            .iter()
+            .skip(self.list_scroll_row)
+            .take(visible)
+            .enumerate()
+        {
+            let idx = self.list_scroll_row + slot;
+            let ry = ws.y + 22 + (slot as i32) * 16;
+            let sel = idx == self.selected_function_idx;
+            if sel {
+                ida_fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect { x: ws.x + 2, y: ry, w: ws.w - 4, h: 15 },
+                    [0x0A, 0x24, 0x6A, 0xFF],
+                );
+            } else if idx % 2 == 1 {
+                ida_fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect { x: ws.x + 2, y: ry, w: ws.w - 4, h: 15 },
+                    [0xF6, 0xF8, 0xFC, 0xFF],
+                );
+            }
+            let row = format!(
+                "{:<22} {:<9} {:08X}   {:08X}   {:04X}    {}",
+                func.name,
+                func.segment,
+                func.start_ea,
+                func.end_ea,
+                func.length(),
+                func.flags
+            );
+            draw_text_rgba32(
+                buf,
+                w,
+                ws.x + 6,
+                ry + 2,
+                &row,
+                if sel {
+                    [0xFF, 0xFF, 0xFF, 0xFF]
+                } else {
+                    [0x00, 0x00, 0x80, 0xFF]
+                },
+                TextStyle::mono(10.0),
+                ws.x + ws.w - 4,
+            );
+        }
+    }
+
+    fn render_imports_tab(&self, buf: &mut [u8], w: usize, h: usize, ws: PxRect) {
+        self.render_table_header(
+            buf,
+            w,
+            h,
+            ws,
+            "Address    Ordinal  Name                      Library",
+        );
+        let visible = ((ws.h - 22) / 16).max(1) as usize;
+        for (slot, imp) in self
+            .imports
+            .iter()
+            .skip(self.list_scroll_row)
+            .take(visible)
+            .enumerate()
+        {
+            let idx = self.list_scroll_row + slot;
+            let ry = ws.y + 22 + (slot as i32) * 16;
+            let sel = idx == self.selected_import_idx;
+            if sel {
+                ida_fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect { x: ws.x + 2, y: ry, w: ws.w - 4, h: 15 },
+                    [0x0A, 0x24, 0x6A, 0xFF],
+                );
+            }
+            let row = format!(
+                "{:08X}   {:04X}     {:<25} {}",
+                imp.ea, imp.ordinal, imp.name, imp.library
+            );
+            draw_text_rgba32(
+                buf,
+                w,
+                ws.x + 6,
+                ry + 2,
+                &row,
+                if sel {
+                    [0xFF, 0xFF, 0xFF, 0xFF]
+                } else {
+                    [0x80, 0x00, 0x80, 0xFF]
+                },
+                TextStyle::mono(10.0),
+                ws.x + ws.w - 4,
+            );
+        }
+    }
+
+    fn render_exports_tab(&self, buf: &mut [u8], w: usize, h: usize, ws: PxRect) {
+        self.render_table_header(buf, w, h, ws, "Name                      Address    Ordinal");
+        let visible = ((ws.h - 22) / 16).max(1) as usize;
+        for (slot, exp) in self
+            .exports
+            .iter()
+            .skip(self.list_scroll_row)
+            .take(visible)
+            .enumerate()
+        {
+            let idx = self.list_scroll_row + slot;
+            let ry = ws.y + 22 + (slot as i32) * 16;
+            let sel = idx == self.selected_export_idx;
+            if sel {
+                ida_fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect { x: ws.x + 2, y: ry, w: ws.w - 4, h: 15 },
+                    [0x0A, 0x24, 0x6A, 0xFF],
+                );
+            }
+            let row = format!("{:<25} {:08X}   {}", exp.name, exp.ea, exp.ordinal);
+            draw_text_rgba32(
+                buf,
+                w,
+                ws.x + 6,
+                ry + 2,
+                &row,
+                if sel {
+                    [0xFF, 0xFF, 0xFF, 0xFF]
+                } else {
+                    [0x00, 0x64, 0x00, 0xFF]
+                },
+                TextStyle::mono(10.0),
+                ws.x + ws.w - 4,
+            );
+        }
+    }
+
+    fn render_strings_tab(&self, buf: &mut [u8], w: usize, h: usize, ws: PxRect) {
+        self.render_table_header(
+            buf,
+            w,
+            h,
+            ws,
+            "Address    Length  Type     String",
+        );
+        let visible = ((ws.h - 22) / 16).max(1) as usize;
+        for (slot, entry) in self
+            .strings
+            .iter()
+            .skip(self.list_scroll_row)
+            .take(visible)
+            .enumerate()
+        {
+            let idx = self.list_scroll_row + slot;
+            let ry = ws.y + 22 + (slot as i32) * 16;
+            let sel = idx == self.selected_string_idx;
+            if sel {
+                ida_fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect { x: ws.x + 2, y: ry, w: ws.w - 4, h: 15 },
+                    [0x0A, 0x24, 0x6A, 0xFF],
+                );
+            }
+            let row = format!(
+                "{:08X}   {:04X}    {:<8} \"{}\"",
+                entry.ea, entry.length, entry.str_type, entry.value
+            );
+            draw_text_rgba32(
+                buf,
+                w,
+                ws.x + 6,
+                ry + 2,
+                &row,
+                if sel {
+                    [0xFF, 0xFF, 0xFF, 0xFF]
+                } else {
+                    [0x00, 0x60, 0x00, 0xFF]
+                },
+                TextStyle::mono(10.0),
+                ws.x + ws.w - 4,
+            );
+        }
+    }
+
+    fn render_structures_tab(&self, buf: &mut [u8], w: usize, h: usize, ws: PxRect) {
+        self.render_table_header(buf, w, h, ws, "Structures (Insert to add, D to define field)");
+        let mut y = ws.y + 24;
+        for st in &self.structures {
+            if y + 14 >= ws.y + ws.h - 2 {
+                break;
+            }
+            let header = format!("{} struc ; (sizeof=0x{:X})", st.name, st.size);
+            draw_text_rgba32(
+                buf,
+                w,
+                ws.x + 8,
+                y,
+                &header,
+                [0x00, 0x00, 0x80, 0xFF],
+                TextStyle::mono(10.0),
+                ws.x + ws.w - 4,
+            );
+            y += 14;
+            for (off, ty, name) in &st.fields {
+                if y + 14 >= ws.y + ws.h - 2 {
+                    break;
+                }
+                let line = format!("  +{:02X}  {:<4} {}", off, ty, name);
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    ws.x + 12,
+                    y,
+                    &line,
+                    [0x20, 0x20, 0x20, 0xFF],
+                    TextStyle::mono(10.0),
+                    ws.x + ws.w - 4,
+                );
+                y += 14;
+            }
+            y += 4;
+        }
+    }
+
+    fn render_enums_tab(&self, buf: &mut [u8], w: usize, h: usize, ws: PxRect) {
+        self.render_table_header(buf, w, h, ws, "Enums (Insert to add enum)");
+        let mut y = ws.y + 24;
+        for en in &self.enums {
+            if y + 14 >= ws.y + ws.h - 2 {
+                break;
+            }
+            let header = format!("enum {}", en.name);
+            draw_text_rgba32(
+                buf,
+                w,
+                ws.x + 8,
+                y,
+                &header,
+                [0x00, 0x00, 0x80, 0xFF],
+                TextStyle::mono(10.0),
+                ws.x + ws.w - 4,
+            );
+            y += 14;
+            for (name, val) in &en.members {
+                if y + 14 >= ws.y + ws.h - 2 {
+                    break;
+                }
+                let line = format!("  {:<20} = 0x{:04X}", name, val);
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    ws.x + 12,
+                    y,
+                    &line,
+                    [0x00, 0x64, 0x00, 0xFF],
+                    TextStyle::mono(10.0),
+                    ws.x + ws.w - 4,
+                );
+                y += 14;
+            }
+            y += 4;
+        }
+    }
+}
+
+fn ida_put_px(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rgba: [u8; 4]) {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+        return;
+    }
+    let off = ((y as usize) * w + (x as usize)) * 4;
+    buf[off..off + 4].copy_from_slice(&rgba);
+}
+
+fn ida_fill_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
+    let x0 = r.x.max(0).min(w as i32);
+    let y0 = r.y.max(0).min(h as i32);
+    let x1 = (r.x + r.w).max(0).min(w as i32);
+    let y1 = (r.y + r.h).max(0).min(h as i32);
+    for y in y0..y1 {
+        let row = (y as usize) * w * 4;
+        for x in x0..x1 {
+            let off = row + (x as usize) * 4;
+            buf[off..off + 4].copy_from_slice(&rgba);
+        }
+    }
+}
+
+fn ida_fill_rect_clipped(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    clip: PxRect,
+    r: PxRect,
+    rgba: [u8; 4],
+) {
+    let x0 = r.x.max(clip.x + 2).max(0).min(w as i32);
+    let y0 = r.y.max(clip.y + 18).max(0).min(h as i32);
+    let x1 = (r.x + r.w).min(clip.x + clip.w - 2).max(0).min(w as i32);
+    let y1 = (r.y + r.h).min(clip.y + clip.h - 2).max(0).min(h as i32);
+    for y in y0..y1 {
+        let row = (y as usize) * w * 4;
+        for x in x0..x1 {
+            let off = row + (x as usize) * 4;
+            buf[off..off + 4].copy_from_slice(&rgba);
+        }
+    }
+}
+
+fn ida_hline(buf: &mut [u8], w: usize, h: usize, x0: i32, x1: i32, y: i32, rgba: [u8; 4]) {
+    for x in x0..x1 {
+        ida_put_px(buf, w, h, x, y, rgba);
+    }
+}
+
+fn ida_hline_clipped(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    clip: PxRect,
+    x0: i32,
+    x1: i32,
+    y: i32,
+    rgba: [u8; 4],
+) {
+    if y < clip.y + 18 || y >= clip.y + clip.h - 2 {
+        return;
+    }
+    let sx0 = x0.max(clip.x + 2);
+    let sx1 = x1.min(clip.x + clip.w - 2);
+    for x in sx0..=sx1 {
+        ida_put_px(buf, w, h, x, y, rgba);
+    }
+}
+
+fn ida_vline_clipped(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    clip: PxRect,
+    x: i32,
+    y0: i32,
+    y1: i32,
+    rgba: [u8; 4],
+) {
+    if x < clip.x + 2 || x >= clip.x + clip.w - 2 {
+        return;
+    }
+    let sy0 = y0.min(y1).max(clip.y + 18);
+    let sy1 = y0.max(y1).min(clip.y + clip.h - 2);
+    for y in sy0..=sy1 {
+        ida_put_px(buf, w, h, x, y, rgba);
+    }
+}
+
+fn ida_bevel(buf: &mut [u8], w: usize, h: usize, r: PxRect, raised: bool) {
+    if r.w < 2 || r.h < 2 {
+        return;
+    }
+    let tl = if raised {
+        [0xFF, 0xFF, 0xFF, 0xFF]
+    } else {
+        [0x80, 0x80, 0x80, 0xFF]
+    };
+    let br = if raised {
+        [0x80, 0x80, 0x80, 0xFF]
+    } else {
+        [0xFF, 0xFF, 0xFF, 0xFF]
+    };
+    for x in r.x..r.x + r.w {
+        ida_put_px(buf, w, h, x, r.y, tl);
+        ida_put_px(buf, w, h, x, r.y + r.h - 1, br);
+    }
+    for y in r.y..r.y + r.h {
+        ida_put_px(buf, w, h, r.x, y, tl);
+        ida_put_px(buf, w, h, r.x + r.w - 1, y, br);
     }
 }
 
@@ -3095,5 +6414,138 @@ mod tests {
         let fb_modal = app.render_rgba32(640, 480);
         assert_eq!(fb_modal.len(), 640 * 480 * 4);
         assert_ne!(fb, fb_modal);
+    }
+
+    #[test]
+    fn functions_list_and_disasm_graph_toggle() {
+        let mut app = IdaFreeRecomp::new();
+        app.load_database("target.exe", 0x0040_1000);
+        assert!(app.functions.len() >= 6);
+        assert_eq!(app.functions[0].name, "start");
+        assert_eq!(app.functions[1].name, "WinMain");
+
+        // Select WinMain from the Functions list and verify CFG basic blocks and edges.
+        assert!(app.select_function(1));
+        assert_eq!(app.active_tab, IdaViewTab::Disassembly);
+        assert_eq!(app.cursor_ea, 0x0040_1030);
+        assert_eq!(app.current_function().map(|f| f.name.as_str()), Some("WinMain"));
+
+        let (nodes, edges) = app.current_function_graph();
+        assert_eq!(nodes.len(), 3);
+        assert!(edges.iter().any(|e| e.kind == IdaEdgeKind::TrueBranch));
+        assert!(edges.iter().any(|e| e.kind == IdaEdgeKind::FalseBranch));
+
+        // Render Text mode vs Graph mode and verify distinct framebuffers.
+        app.wm_size(800, 600);
+        let text_fb = app.render_rgba32(800, 600);
+        assert!(app.toggle_graph_mode());
+        let graph_fb = app.render_rgba32(800, 600);
+        assert_ne!(text_fb, graph_fb);
+
+        // Follow call instruction target via IDM_JUMP (Enter) and return via IDM_RET (Esc).
+        app.jump_to(0x0040_1036); // call init_window_class
+        assert!(app.wm_command(IDM_JUMP, 0));
+        assert_eq!(app.cursor_ea, 0x0040_1070);
+        assert_eq!(
+            app.current_function().map(|f| f.name.as_str()),
+            Some("init_window_class")
+        );
+        assert!(app.wm_command(IDM_RET, 0));
+        assert_eq!(app.cursor_ea, 0x0040_1036);
+    }
+
+    #[test]
+    fn hex_view_sync_edit_and_rendering() {
+        let mut app = IdaFreeRecomp::new();
+        app.load_database("target.exe", 0x0040_1000);
+        assert!(app.wm_command(IDM_OPEN_HEX, 0));
+        assert_eq!(app.active_tab, IdaViewTab::HexView);
+        assert_eq!(app.hex_bytes[0], 0x55); // push ebp
+
+        // Patch first opcode byte in Hex View-1 and verify sync to disassembly bytes.
+        assert!(app.hex_edit_byte(0x0040_1000, 0x90));
+        assert!(app.dirty);
+        assert_eq!(app.hex_bytes[0], 0x90);
+        assert_eq!(app.disasm_lines[0].bytes[0], 0x90);
+
+        // Arrow navigation inside Hex View-1 moves cursor by 1 byte / 16 bytes.
+        assert!(app.wm_keydown(0x27, false, false, false)); // VK_RIGHT
+        assert_eq!(app.cursor_ea, 0x0040_1001);
+        assert!(app.wm_keydown(0x28, false, false, false)); // VK_DOWN
+        assert_eq!(app.cursor_ea, 0x0040_1011);
+
+        let fb_hex = app.render_rgba32(800, 600);
+        assert_eq!(fb_hex.len(), 800 * 600 * 4);
+    }
+
+    #[test]
+    fn imports_exports_strings_tabs_and_search() {
+        let mut app = IdaFreeRecomp::new();
+        app.load_database("target.exe", 0x0040_1000);
+        app.wm_size(800, 600);
+
+        // Imports tab + double-click via WM_NOTIFY.
+        assert!(app.wm_command(IDM_OPEN_IMPORTS, 0));
+        assert_eq!(app.active_tab, IdaViewTab::Imports);
+        let fb_imports = app.render_rgba32(800, 600);
+        assert!(app.wm_notify(IDC_IDA_DRAGFILE, NM_DBLCLK, 3));
+        assert_eq!(app.cursor_ea, app.imports[3].ea);
+
+        // Exports tab + double-click jumps to export and switches to Disassembly.
+        assert!(app.wm_command(IDM_OPEN_EXPORTS, 0));
+        assert_eq!(app.active_tab, IdaViewTab::Exports);
+        let fb_exports = app.render_rgba32(800, 600);
+        assert_ne!(fb_imports, fb_exports);
+        assert!(app.wm_notify(IDC_IDA_DRAGFILE, NM_DBLCLK, 3));
+        assert_eq!(app.active_tab, IdaViewTab::Disassembly);
+        assert_eq!(app.cursor_ea, app.exports[3].ea);
+
+        // Strings tab via Shift+F12 accelerator.
+        assert!(app.wm_accel(FVIRTKEY | FSHIFT, 0x7B));
+        assert_eq!(app.active_tab, IdaViewTab::Strings);
+        let fb_strings = app.render_rgba32(800, 600);
+        assert_ne!(fb_exports, fb_strings);
+        assert!(app.select_string(2));
+        assert_eq!(app.cursor_ea, app.strings[2].ea);
+
+        // Search across symbols and strings: first hit is `call crc32_block`,
+        // then Search Again advances to the `crc32_block` function definition.
+        let found = app.search_text("crc32_block");
+        assert_eq!(found, Some(0x0040_10D3));
+        assert_eq!(app.cursor_ea, 0x0040_10D3);
+        assert!(app.wm_command(IDM_SEARCH_AGAIN, 0));
+        assert_eq!(app.cursor_ea, 0x0040_1100);
+
+        // Rename, comment, and make data/code transitions.
+        assert!(app.rename_at_cursor("hash_block"));
+        assert_eq!(app.functions.iter().find(|f| f.start_ea == 0x0040_1100).unwrap().name, "hash_block");
+        assert!(app.set_comment_at_cursor("CRC32 loop"));
+        assert!(app.wm_command(IDM_DODATA, 0));
+        assert!(app.disasm_lines.iter().find(|l| l.ea == 0x0040_1100).unwrap().is_data);
+        assert!(app.wm_command(IDM_DOCODE, 0));
+        assert!(!app.disasm_lines.iter().find(|l| l.ea == 0x0040_1100).unwrap().is_data);
+    }
+
+    #[test]
+    fn mouse_clicks_switch_tabs_and_sidebar_functions() {
+        let mut app = IdaFreeRecomp::new();
+        app.load_database("target.exe", 0x0040_1000);
+        app.wm_size(800, 600);
+
+        // Click docked Functions sidebar row 3 (WndProc).
+        let layout = app.compute_layout(800, 600);
+        let sb = layout.sidebar_rect.expect("sidebar visible at 800px width");
+        assert!(app.wm_lbutton_down(sb.x + 20, sb.y + 34 + 3 * 16 + 4));
+        assert_eq!(app.selected_function_idx, 3);
+        assert_eq!(app.cursor_ea, 0x0040_1090);
+
+        // Click Hex View-1 tab button.
+        let hex_tab_rect = app.tab_button_rect(&layout, 1);
+        assert!(app.wm_lbutton_down(hex_tab_rect.x + 10, hex_tab_rect.y + 6));
+        assert_eq!(app.active_tab, IdaViewTab::HexView);
+
+        // Click toolbar Graph/Text button.
+        assert!(app.wm_lbutton_down(4 + 2 * 56 + 10, layout.toolbar_rect.y + 10));
+        assert!(app.graph_mode);
     }
 }

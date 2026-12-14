@@ -17,8 +17,10 @@
 #![forbid(unsafe_code)]
 
 use crate::ported::text_render::{TextStyle, draw_text_rgba32};
+use crate::recomp::uxtheme::{self, ControlState, ThemeEra, ThemePart, ThemeRect};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
+    dialog_bg_for_era,
 };
 
 // ============================================================================
@@ -2328,125 +2330,186 @@ impl ExplorerFileDialog {
     }
 
     /// Renders the Explorer Open/Save dialog to an RGBA32 framebuffer (`width * height * 4` bytes)
-    /// using the `RecompDialogTree` layout computed via `DialogBaseUnits` plus authentic XP Places
-    /// Bar, `SysListView32` file list, toolbar buttons, checkboxes, and modal prompt overlays.
+    /// using the default Windows XP Luna theme era.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
-        let bg = [0xEC, 0xE9, 0xD8, 0xFF]; // Windows XP Luna dialog face
-        let mut buf = self.tree.render_rgba32(width, height, bg);
+        let mut buf = vec![0u8; (width as usize).saturating_mul(height as usize).saturating_mul(4)];
+        self.render_rgba32_themed(&mut buf, width, height, ThemeEra::WinXpLuna);
+        buf
+    }
+
+    /// Renders the Explorer Open/Save dialog into `buf` (`w * h * 4` RGBA32 bytes) using
+    /// `RecompDialogTree::render_rgba32_themed_into` for authentic per-era controls, plus
+    /// razor-crisp Places Bar with 16x16 icons, Look in / Save in toolbar with 1px vector icons,
+    /// white File List with 16x16 folder/file icons and per-era selection highlights, and modal
+    /// confirmation overlays.
+    pub fn render_rgba32_themed(&self, buf: &mut [u8], width: u32, height: u32, era: ThemeEra) {
         let w = width as usize;
         let h = height as usize;
+        let needed = w.saturating_mul(h).saturating_mul(4);
+        if needed == 0 || buf.len() < needed {
+            return;
+        }
 
-        // Render ComboBoxEx32 (cmb2, cmb13) and COMBOBOX (cmb1) with dropdown arrow buttons
-        for &cid in &[CMB2, CMB13, CMB1] {
-            if let Some(child) = self.tree.children.iter().find(|c| c.control_id == cid && c.visible)
+        // 1. Base dialog face + all standard controls via themed RecompDialogTree.
+        self.tree.render_rgba32_themed_into(buf, width, height, era);
+        let bg = dialog_bg_for_era(era);
+        let pal = era.palette();
+        let text_style = era.default_text_style();
+        let inset = if era == ThemeEra::Classic9x2k { 2 } else { 1 };
+
+        // 2. Crisp Look in / Save in ComboBoxEx32 (cmb2) with 16x16 folder icon.
+        if let Some(child) = self
+            .tree
+            .children
+            .iter()
+            .find(|c| c.control_id == CMB2 && c.visible)
+        {
+            let combo_h = 20.min(child.rect.h.max(18));
+            let tr = ThemeRect::new(child.rect.x, child.rect.y, child.rect.w, combo_h);
+            let st = if child.enabled {
+                ControlState::Normal
+            } else {
+                ControlState::Disabled
+            };
+            uxtheme::draw_theme_background_rgba32(
+                buf,
+                w,
+                h,
+                era,
+                ThemePart::ComboBox,
+                st,
+                tr,
+                None,
+                0,
+            );
+            draw_icon_folder_16(buf, w, h, tr.x + 3, tr.y + ((tr.h - 16) / 2).max(1));
+            let drop_w = (tr.h - 2).clamp(14, 20).min(tr.w / 2);
+            let th = (text_style.size_px.round() as i32).max(9);
+            let ty = tr.y + ((tr.h - th) / 2).max(1);
+            uxtheme::draw_theme_text_rgba32(
+                buf,
+                w,
+                era,
+                st,
+                tr.x + 22,
+                ty,
+                &child.text,
+                None,
+                tr.right() - drop_w - 3,
+            );
+        }
+
+        // 3. Crisp top navigation toolbar buttons (Back, Up One Level, New Folder, View Menu)
+        // with pixel-aligned 1px vector icons instead of ASCII placeholders.
+        for &tb_id in &[IDTB_BACK, IDTB_UP, IDTB_NEWFOLDER, IDTB_VIEWMENU] {
+            if let Some(child) = self
+                .tree
+                .children
+                .iter()
+                .find(|c| c.control_id == tb_id && c.visible)
             {
-                let combo_h = 20.min(child.rect.h.max(18));
-                let box_rect = PxRect {
-                    x: child.rect.x,
-                    y: child.rect.y,
-                    w: child.rect.w,
-                    h: combo_h,
+                let tr = ThemeRect::new(child.rect.x, child.rect.y, child.rect.w, child.rect.h);
+                let enabled = match tb_id {
+                    IDTB_BACK => !self.history_back.is_empty(),
+                    _ => child.enabled,
                 };
-                fill_rect(&mut buf, w, h, box_rect, [0xFF, 0xFF, 0xFF, 0xFF]);
-                draw_bevel(&mut buf, w, h, box_rect, false);
-
-                // Dropdown arrow button on right edge
-                let arrow_rect = PxRect {
-                    x: box_rect.x + box_rect.w - 17,
-                    y: box_rect.y + 1,
-                    w: 16,
-                    h: combo_h - 2,
-                };
-                fill_rect(&mut buf, w, h, arrow_rect, [0xD4, 0xD0, 0xC8, 0xFF]);
-                draw_bevel(&mut buf, w, h, arrow_rect, true);
-                draw_text_rgba32(
-                    &mut buf,
-                    w,
-                    arrow_rect.x + 5,
-                    arrow_rect.y + 3,
-                    "v",
-                    [0x00, 0x00, 0x00, 0xFF],
-                    TextStyle::regular(10.0),
-                    arrow_rect.x + arrow_rect.w,
-                );
-
-                // Current text inside combo
-                let text_x = if cid == CMB2 {
-                    // Folder icon swatch for Look in / Save in
-                    fill_rect(
-                        &mut buf,
-                        w,
-                        h,
-                        PxRect {
-                            x: box_rect.x + 4,
-                            y: box_rect.y + 4,
-                            w: 12,
-                            h: 10,
-                        },
-                        [0xF2, 0xC9, 0x4C, 0xFF],
-                    );
-                    box_rect.x + 20
+                let st = if enabled {
+                    ControlState::Normal
                 } else {
-                    box_rect.x + 4
+                    ControlState::Disabled
                 };
-                draw_text_rgba32(
-                    &mut buf,
+                uxtheme::draw_theme_background_rgba32(
+                    buf,
                     w,
-                    text_x,
-                    box_rect.y + 4,
-                    &child.text,
-                    [0x00, 0x00, 0x00, 0xFF],
-                    TextStyle::regular(11.0),
-                    arrow_rect.x - 2,
+                    h,
+                    era,
+                    ThemePart::Button,
+                    st,
+                    tr,
+                    None,
+                    0,
                 );
+                let fg = if enabled {
+                    pal.control_text
+                } else {
+                    pal.disabled_text
+                };
+                let cx = tr.x + tr.w / 2;
+                let cy = tr.y + tr.h / 2;
+                match tb_id {
+                    IDTB_BACK => draw_vec_arrow_left(buf, w, h, cx, cy, fg),
+                    IDTB_UP => draw_vec_up_folder(buf, w, h, cx, cy, enabled),
+                    IDTB_NEWFOLDER => draw_vec_new_folder(buf, w, h, cx, cy, enabled),
+                    IDTB_VIEWMENU => draw_vec_view_menu(buf, w, h, cx, cy, fg),
+                    _ => {}
+                }
             }
         }
 
-        // Render 5-item XP Places Bar (ctl1)
+        // 4. Crisp 5-item left Places Bar (ctl1) with 16x16 icons and active highlight.
         if self.places_bar_visible {
             if let Some(rect) = self.control_rect(CTL1) {
-                fill_rect(&mut buf, w, h, rect, [0x80, 0x80, 0x80, 0xFF]);
-                draw_bevel(&mut buf, w, h, rect, false);
-                let slot_h = (rect.h / 5).max(1);
+                let (bar_bg, item_fg, sel_bg, sel_border, sel_fg) = match era {
+                    ThemeEra::Win31 | ThemeEra::Classic9x2k => (
+                        [0x80, 0x80, 0x80, 0xFF],
+                        [0xFF, 0xFF, 0xFF, 0xFF],
+                        [0xA4, 0xA4, 0xA4, 0xFF],
+                        [0xFF, 0xFF, 0xFF, 0xFF],
+                        [0xFF, 0xFF, 0xFF, 0xFF],
+                    ),
+                    ThemeEra::WinXpLuna => (
+                        [0xE6, 0xE2, 0xD3, 0xFF],
+                        [0x1A, 0x1A, 0x1A, 0xFF],
+                        [0xC1, 0xD2, 0xEE, 0xFF],
+                        [0x31, 0x6A, 0xC5, 0xFF],
+                        [0x00, 0x00, 0x00, 0xFF],
+                    ),
+                    ThemeEra::Win7Aero => (
+                        [0xF5, 0xF7, 0xFA, 0xFF],
+                        [0x1A, 0x1A, 0x1A, 0xFF],
+                        [0xCB, 0xE8, 0xF6, 0xFF],
+                        [0x26, 0xA0, 0xDA, 0xFF],
+                        [0x00, 0x00, 0x00, 0xFF],
+                    ),
+                    _ => (
+                        [0xF8, 0xF8, 0xF8, 0xFF],
+                        [0x1B, 0x1B, 0x1B, 0xFF],
+                        [0xCC, 0xE8, 0xFF, 0xFF],
+                        [0x99, 0xD1, 0xFF, 0xFF],
+                        [0x00, 0x00, 0x00, 0xFF],
+                    ),
+                };
+                fill_rect(buf, w, h, rect, bar_bg);
+                if matches!(era, ThemeEra::Classic9x2k) {
+                    draw_bevel(buf, w, h, rect, false);
+                } else {
+                    draw_outline_1px(buf, w, h, rect, pal.border);
+                }
+                let inner_h = (rect.h - inset * 2).max(5);
+                let slot_h = (inner_h / 5).max(1);
                 for (i, place) in XP_PLACES_BAR.iter().enumerate() {
                     let slot = PxRect {
-                        x: rect.x + 2,
-                        y: rect.y + 2 + (i as i32) * slot_h,
-                        w: rect.w - 4,
-                        h: slot_h - 4,
+                        x: rect.x + inset + 2,
+                        y: rect.y + inset + 1 + (i as i32) * slot_h,
+                        w: (rect.w - inset * 2 - 4).max(1),
+                        h: (slot_h - 2).max(1),
                     };
-                    if self.active_place_index == Some(i) {
-                        fill_rect(&mut buf, w, h, slot, [0xA0, 0xA0, 0xA0, 0xFF]);
-                        draw_bevel(&mut buf, w, h, slot, false);
+                    let is_active = self.active_place_index == Some(i);
+                    if is_active {
+                        fill_rect(buf, w, h, slot, sel_bg);
+                        draw_outline_1px(buf, w, h, slot, sel_border);
                     }
-                    // Icon glyph box
-                    let icon_col = match i {
-                        0 => [0xF2, 0xD0, 0x6B, 0xFF],
-                        1 => [0x56, 0x9C, 0xD6, 0xFF],
-                        2 => [0xF2, 0xC9, 0x4C, 0xFF],
-                        3 => [0xC0, 0xC8, 0xD8, 0xFF],
-                        _ => [0x70, 0xB8, 0xE8, 0xFF],
-                    };
-                    let icon_x = slot.x + (slot.w - 20).max(0) / 2;
-                    fill_rect(
-                        &mut buf,
-                        w,
-                        h,
-                        PxRect {
-                            x: icon_x,
-                            y: slot.y + 4,
-                            w: 20,
-                            h: 16,
-                        },
-                        icon_col,
-                    );
+                    let icon_x = slot.x + ((slot.w - 16) / 2).max(0);
+                    let icon_y = slot.y + 4;
+                    draw_place_icon_16(buf, w, h, i, icon_x, icon_y);
+                    let label_fg = if is_active { sel_fg } else { item_fg };
                     draw_text_rgba32(
-                        &mut buf,
+                        buf,
                         w,
                         slot.x + 2,
-                        slot.y + 24,
+                        icon_y + 18,
                         place.label,
-                        [0xFF, 0xFF, 0xFF, 0xFF],
+                        label_fg,
                         TextStyle::regular(9.0),
                         slot.x + slot.w - 2,
                     );
@@ -2454,149 +2517,188 @@ impl ExplorerFileDialog {
             }
         }
 
-        // Render SysListView32 (lst1) contents
+        // 5. Crisp white File List (SysListView32 lst1) with 16x16 icons and era selection.
         if let Some(rect) = self.control_rect(LST1) {
-            fill_rect(&mut buf, w, h, rect, [0xFF, 0xFF, 0xFF, 0xFF]);
-            draw_bevel(&mut buf, w, h, rect, false);
+            let tr = ThemeRect::new(rect.x, rect.y, rect.w, rect.h);
+            uxtheme::draw_theme_background_rgba32(
+                buf,
+                w,
+                h,
+                era,
+                ThemePart::Edit,
+                ControlState::Normal,
+                tr,
+                None,
+                0,
+            );
 
-            let mut cur_y = rect.y + 2;
-            if self.view_mode == FileListViewMode::Details {
-                let hdr = PxRect {
-                    x: rect.x + 1,
-                    y: rect.y + 1,
-                    w: rect.w - 2,
-                    h: 16,
+            let inner_x = rect.x + inset;
+            let inner_w = (rect.w - inset * 2).max(1);
+            let mut cur_y = rect.y + inset;
+
+            if self.view_mode == FileListViewMode::Details && rect.h > 22 {
+                let hdr_h = 18;
+                let hdr_tr = ThemeRect::new(inner_x, cur_y, inner_w, hdr_h);
+                uxtheme::draw_theme_background_rgba32(
+                    buf,
+                    w,
+                    h,
+                    era,
+                    ThemePart::ListViewHeader,
+                    ControlState::Normal,
+                    hdr_tr,
+                    None,
+                    0,
+                );
+                let col_size_x = inner_x + (inner_w * 56) / 100;
+                let col_type_x = inner_x + (inner_w * 76) / 100;
+                let div_col = match era {
+                    ThemeEra::Win31 => [0x00, 0x00, 0x00, 0xFF],
+                    ThemeEra::Classic9x2k => [0x80, 0x80, 0x80, 0xFF],
+                    ThemeEra::WinXpLuna => [0xC7, 0xC5, 0xB2, 0xFF],
+                    _ => [0xD5, 0xD5, 0xD5, 0xFF],
                 };
-                fill_rect(&mut buf, w, h, hdr, [0xEB, 0xE9, 0xED, 0xFF]);
-                draw_bevel(&mut buf, w, h, hdr, true);
-                draw_text_rgba32(
-                    &mut buf,
+                fill_rect(
+                    buf,
                     w,
-                    hdr.x + 4,
-                    hdr.y + 3,
+                    h,
+                    PxRect { x: col_size_x, y: cur_y + 2, w: 1, h: hdr_h - 4 },
+                    div_col,
+                );
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect { x: col_type_x, y: cur_y + 2, w: 1, h: hdr_h - 4 },
+                    div_col,
+                );
+                let hdr_ty = cur_y + 3;
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    inner_x + 5,
+                    hdr_ty,
                     "Name",
-                    [0x00, 0x00, 0x00, 0xFF],
+                    pal.control_text,
                     TextStyle::regular(10.0),
-                    hdr.x + 160,
+                    col_size_x - 3,
                 );
                 draw_text_rgba32(
-                    &mut buf,
+                    buf,
                     w,
-                    hdr.x + 170,
-                    hdr.y + 3,
+                    col_size_x + 5,
+                    hdr_ty,
                     "Size",
-                    [0x00, 0x00, 0x00, 0xFF],
+                    pal.control_text,
                     TextStyle::regular(10.0),
-                    hdr.x + 230,
+                    col_type_x - 3,
                 );
                 draw_text_rgba32(
-                    &mut buf,
+                    buf,
                     w,
-                    hdr.x + 236,
-                    hdr.y + 3,
+                    col_type_x + 5,
+                    hdr_ty,
                     "Type",
-                    [0x00, 0x00, 0x00, 0xFF],
+                    pal.control_text,
                     TextStyle::regular(10.0),
-                    hdr.x + hdr.w - 4,
+                    inner_x + inner_w - 4,
                 );
-                cur_y = rect.y + 18;
+                cur_y += hdr_h;
             }
 
-            let row_h = 16;
+            let (sel_bg, sel_border, sel_fg) = match era {
+                ThemeEra::Win31 => ([0x00, 0x00, 0x80, 0xFF], None, [0xFF, 0xFF, 0xFF, 0xFF]),
+                ThemeEra::Classic9x2k => ([0x0A, 0x24, 0x6A, 0xFF], None, [0xFF, 0xFF, 0xFF, 0xFF]),
+                ThemeEra::WinXpLuna => ([0x31, 0x6A, 0xC5, 0xFF], None, [0xFF, 0xFF, 0xFF, 0xFF]),
+                ThemeEra::Win7Aero => (
+                    [0xCB, 0xE8, 0xF6, 0xFF],
+                    Some([0x26, 0xA0, 0xDA, 0xFF]),
+                    [0x00, 0x00, 0x00, 0xFF],
+                ),
+                ThemeEra::Win81Metro | ThemeEra::Win10Fluent | ThemeEra::Win11WinUi3 => (
+                    [0xCC, 0xE8, 0xFF, 0xFF],
+                    Some([0x99, 0xD1, 0xFF, 0xFF]),
+                    [0x00, 0x00, 0x00, 0xFF],
+                ),
+            };
+
+            let row_h = 18;
+            let col_size_x = inner_x + (inner_w * 56) / 100;
+            let col_type_x = inner_x + (inner_w * 76) / 100;
             for (idx, item) in self.visible_items.iter().enumerate() {
-                if cur_y + row_h > rect.y + rect.h - 2 {
+                if cur_y + row_h > rect.y + rect.h - inset {
                     break;
                 }
                 let selected = self.selected_indices.contains(&idx);
                 let row_rect = PxRect {
-                    x: rect.x + 2,
+                    x: inner_x + 1,
                     y: cur_y,
-                    w: rect.w - 4,
+                    w: (inner_w - 2).max(1),
                     h: row_h,
                 };
                 if selected {
-                    fill_rect(&mut buf, w, h, row_rect, [0x31, 0x6A, 0xC5, 0xFF]);
+                    fill_rect(buf, w, h, row_rect, sel_bg);
+                    if let Some(sb) = sel_border {
+                        draw_outline_1px(buf, w, h, row_rect, sb);
+                    }
                 }
-                let icon_col = if item.is_dir {
-                    [0xF2, 0xC9, 0x4C, 0xFF]
+                if item.is_dir {
+                    draw_icon_folder_16(buf, w, h, row_rect.x + 2, cur_y + 1);
                 } else {
-                    [0xD8, 0xE2, 0xEC, 0xFF]
-                };
-                fill_rect(
-                    &mut buf,
-                    w,
-                    h,
-                    PxRect {
-                        x: row_rect.x + 3,
-                        y: cur_y + 3,
-                        w: 11,
-                        h: 10,
-                    },
-                    icon_col,
-                );
-                let text_col = if selected {
-                    [0xFF, 0xFF, 0xFF, 0xFF]
+                    draw_icon_file_16(buf, w, h, row_rect.x + 2, cur_y + 1);
+                }
+                let text_col = if selected { sel_fg } else { pal.control_text };
+                let max_name_x = if self.view_mode == FileListViewMode::Details {
+                    col_size_x - 4
                 } else {
-                    [0x00, 0x00, 0x00, 0xFF]
+                    row_rect.x + row_rect.w - 4
                 };
                 draw_text_rgba32(
-                    &mut buf,
+                    buf,
                     w,
-                    row_rect.x + 18,
-                    cur_y + 2,
+                    row_rect.x + 21,
+                    cur_y + 3,
                     &item.name,
                     text_col,
                     TextStyle::regular(11.0),
-                    row_rect.x + row_rect.w - 4,
+                    max_name_x,
                 );
+                if self.view_mode == FileListViewMode::Details {
+                    if !item.is_dir {
+                        let kb = ((item.size_bytes + 1023) / 1024).max(1);
+                        let sz = format!("{kb} KB");
+                        draw_text_rgba32(
+                            buf,
+                            w,
+                            col_size_x + 5,
+                            cur_y + 3,
+                            &sz,
+                            text_col,
+                            TextStyle::regular(10.0),
+                            col_type_x - 4,
+                        );
+                    }
+                    let kind_label = if item.type_desc.is_empty() {
+                        if item.is_dir { "File Folder" } else { "File" }
+                    } else {
+                        item.type_desc.as_str()
+                    };
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        col_type_x + 5,
+                        cur_y + 3,
+                        kind_label,
+                        text_col,
+                        TextStyle::regular(10.0),
+                        row_rect.x + row_rect.w - 4,
+                    );
+                }
                 cur_y += row_h;
             }
         }
 
-        // Render Open as read-only checkbox (chx1) as authentic Win32 checkbox
-        if let Some(child) = self
-            .tree
-            .children
-            .iter()
-            .find(|c| c.control_id == CHX1 && c.visible)
-        {
-            fill_rect(&mut buf, w, h, child.rect, bg);
-            let box_r = PxRect {
-                x: child.rect.x,
-                y: child.rect.y + 1,
-                w: 13,
-                h: 13,
-            };
-            fill_rect(&mut buf, w, h, box_r, [0xFF, 0xFF, 0xFF, 0xFF]);
-            draw_bevel(&mut buf, w, h, box_r, false);
-            if child.checked {
-                fill_rect(
-                    &mut buf,
-                    w,
-                    h,
-                    PxRect {
-                        x: box_r.x + 3,
-                        y: box_r.y + 3,
-                        w: 7,
-                        h: 7,
-                    },
-                    [0x21, 0x7A, 0x21, 0xFF],
-                );
-            }
-            let clean = child.text.replace('&', "");
-            draw_text_rgba32(
-                &mut buf,
-                w,
-                box_r.x + 17,
-                child.rect.y + 2,
-                &clean,
-                [0x00, 0x00, 0x00, 0xFF],
-                TextStyle::regular(11.0),
-                child.rect.x + child.rect.w,
-            );
-        }
-
-        // Render modal confirmation / error prompt overlay if active
+        // 6. Modal confirmation / error prompt overlay if active.
         if let Some(ref prompt) = self.pending_prompt {
             let msg = match prompt {
                 FileDialogPrompt::OverwriteConfirm { message, .. }
@@ -2609,10 +2711,14 @@ impl ExplorerFileDialog {
                 w: 280.min(width as i32 - 16),
                 h: 96,
             };
-            fill_rect(&mut buf, w, h, modal, bg);
-            draw_bevel(&mut buf, w, h, modal, true);
+            fill_rect(buf, w, h, modal, bg);
+            if matches!(era, ThemeEra::Classic9x2k) {
+                draw_bevel(buf, w, h, modal, true);
+            } else {
+                draw_outline_1px(buf, w, h, modal, pal.border);
+            }
             fill_rect(
-                &mut buf,
+                buf,
                 w,
                 h,
                 PxRect {
@@ -2621,32 +2727,30 @@ impl ExplorerFileDialog {
                     w: modal.w - 4,
                     h: 18,
                 },
-                [0x0A, 0x24, 0x6A, 0xFF],
+                pal.accent,
             );
             draw_text_rgba32(
-                &mut buf,
+                buf,
                 w,
                 modal.x + 6,
                 modal.y + 5,
                 &self.tree.title,
-                [0xFF, 0xFF, 0xFF, 0xFF],
+                pal.accent_text,
                 TextStyle::regular(11.0),
                 modal.x + modal.w - 6,
             );
             let first_line = msg.lines().next().unwrap_or(msg);
             draw_text_rgba32(
-                &mut buf,
+                buf,
                 w,
                 modal.x + 12,
                 modal.y + 30,
                 first_line,
-                [0x00, 0x00, 0x00, 0xFF],
+                pal.control_text,
                 TextStyle::regular(11.0),
                 modal.x + modal.w - 12,
             );
         }
-
-        buf
     }
 }
 
@@ -2980,6 +3084,141 @@ fn draw_bevel(buf: &mut [u8], w: usize, h: usize, r: PxRect, raised: bool) {
     fill_rect(buf, w, h, PxRect { x: r.x, y: r.y, w: 1, h: r.h }, tl);
     fill_rect(buf, w, h, PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 }, br);
     fill_rect(buf, w, h, PxRect { x: r.x + r.w - 1, y: r.y, w: 1, h: r.h }, br);
+}
+
+fn draw_outline_1px(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    fill_rect(buf, w, h, PxRect { x: r.x, y: r.y, w: r.w, h: 1 }, col);
+    fill_rect(buf, w, h, PxRect { x: r.x, y: r.y, w: 1, h: r.h }, col);
+    fill_rect(buf, w, h, PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 }, col);
+    fill_rect(buf, w, h, PxRect { x: r.x + r.w - 1, y: r.y, w: 1, h: r.h }, col);
+}
+
+fn put_px(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, col: [u8; 4]) {
+    if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+        let i = (y as usize * w + x as usize) * 4;
+        buf[i..i + 4].copy_from_slice(&col);
+    }
+}
+
+/// Crisp 16x16 classic/XP manila folder icon with tab, highlight, and 1px outline.
+fn draw_icon_folder_16(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32) {
+    let border = [0x9C, 0x7A, 0x1A, 0xFF];
+    let tab = [0xF6, 0xD5, 0x6A, 0xFF];
+    let body = [0xF2, 0xC9, 0x4C, 0xFF];
+    let hi = [0xFF, 0xEC, 0xA2, 0xFF];
+    // Tab
+    fill_rect(buf, w, h, PxRect { x: x + 1, y: y + 2, w: 6, h: 3 }, tab);
+    draw_outline_1px(buf, w, h, PxRect { x: x + 1, y: y + 2, w: 6, h: 3 }, border);
+    // Main folder body
+    fill_rect(buf, w, h, PxRect { x: x + 1, y: y + 4, w: 14, h: 10 }, body);
+    draw_outline_1px(buf, w, h, PxRect { x: x + 1, y: y + 4, w: 14, h: 10 }, border);
+    fill_rect(buf, w, h, PxRect { x: x + 2, y: y + 5, w: 12, h: 1 }, hi);
+}
+
+/// Crisp 16x16 white document icon with dog-ear corner and text lines.
+fn draw_icon_file_16(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32) {
+    let border = [0x6E, 0x7A, 0x8A, 0xFF];
+    let paper = [0xFF, 0xFF, 0xFF, 0xFF];
+    let fold = [0xD6, 0xDF, 0xEA, 0xFF];
+    let line = [0x90, 0xA0, 0xB4, 0xFF];
+    fill_rect(buf, w, h, PxRect { x: x + 2, y: y + 1, w: 11, h: 14 }, paper);
+    draw_outline_1px(buf, w, h, PxRect { x: x + 2, y: y + 1, w: 11, h: 14 }, border);
+    fill_rect(buf, w, h, PxRect { x: x + 9, y: y + 1, w: 4, h: 4 }, fold);
+    draw_outline_1px(buf, w, h, PxRect { x: x + 9, y: y + 1, w: 4, h: 4 }, border);
+    fill_rect(buf, w, h, PxRect { x: x + 4, y: y + 6, w: 7, h: 1 }, line);
+    fill_rect(buf, w, h, PxRect { x: x + 4, y: y + 9, w: 7, h: 1 }, line);
+    fill_rect(buf, w, h, PxRect { x: x + 4, y: y + 12, w: 5, h: 1 }, line);
+}
+
+/// Crisp 16x16 pixel-aligned icon for each of the 5 XP Places Bar shortcuts.
+fn draw_place_icon_16(buf: &mut [u8], w: usize, h: usize, index: usize, x: i32, y: i32) {
+    match index {
+        0 => {
+            // My Recent Documents: file + mini clock badge
+            draw_icon_file_16(buf, w, h, x, y);
+            fill_rect(buf, w, h, PxRect { x: x + 8, y: y + 8, w: 7, h: 7 }, [0xFF, 0xFF, 0xFF, 0xFF]);
+            draw_outline_1px(buf, w, h, PxRect { x: x + 8, y: y + 8, w: 7, h: 7 }, [0x2A, 0x5C, 0xA8, 0xFF]);
+            fill_rect(buf, w, h, PxRect { x: x + 11, y: y + 9, w: 1, h: 3 }, [0x2A, 0x5C, 0xA8, 0xFF]);
+            fill_rect(buf, w, h, PxRect { x: x + 11, y: y + 11, w: 3, h: 1 }, [0x2A, 0x5C, 0xA8, 0xFF]);
+        }
+        1 => {
+            // Desktop: blue screen + taskbar + blotter
+            fill_rect(buf, w, h, PxRect { x: x + 1, y: y + 2, w: 14, h: 11 }, [0x3A, 0x7E, 0xC6, 0xFF]);
+            draw_outline_1px(buf, w, h, PxRect { x: x + 1, y: y + 2, w: 14, h: 11 }, [0x1B, 0x45, 0x78, 0xFF]);
+            fill_rect(buf, w, h, PxRect { x: x + 2, y: y + 10, w: 12, h: 2 }, [0xD4, 0xD0, 0xC8, 0xFF]);
+            fill_rect(buf, w, h, PxRect { x: x + 3, y: y + 4, w: 3, h: 3 }, [0xF6, 0xD5, 0x6A, 0xFF]);
+        }
+        2 => {
+            // My Documents: manila folder with blue doc tab
+            draw_icon_folder_16(buf, w, h, x, y);
+            fill_rect(buf, w, h, PxRect { x: x + 5, y: y + 7, w: 6, h: 5 }, [0xFF, 0xFF, 0xFF, 0xFF]);
+            fill_rect(buf, w, h, PxRect { x: x + 6, y: y + 9, w: 4, h: 1 }, [0x31, 0x6A, 0xC5, 0xFF]);
+        }
+        3 => {
+            // My Computer: CRT monitor + base stand
+            fill_rect(buf, w, h, PxRect { x: x + 2, y: y + 1, w: 12, h: 9 }, [0xD8, 0xDC, 0xE4, 0xFF]);
+            draw_outline_1px(buf, w, h, PxRect { x: x + 2, y: y + 1, w: 12, h: 9 }, [0x4A, 0x56, 0x68, 0xFF]);
+            fill_rect(buf, w, h, PxRect { x: x + 4, y: y + 3, w: 8, h: 5 }, [0x2F, 0x7A, 0xC4, 0xFF]);
+            fill_rect(buf, w, h, PxRect { x: x + 6, y: y + 10, w: 4, h: 2 }, [0x88, 0x92, 0xA0, 0xFF]);
+            fill_rect(buf, w, h, PxRect { x: x + 4, y: y + 12, w: 8, h: 2 }, [0xB0, 0xB8, 0xC4, 0xFF]);
+        }
+        _ => {
+            // My Network Places: cyan globe + network cable bar
+            fill_rect(buf, w, h, PxRect { x: x + 3, y: y + 1, w: 10, h: 10 }, [0x4B, 0xA3, 0xE3, 0xFF]);
+            draw_outline_1px(buf, w, h, PxRect { x: x + 3, y: y + 1, w: 10, h: 10 }, [0x1C, 0x5B, 0x8F, 0xFF]);
+            fill_rect(buf, w, h, PxRect { x: x + 5, y: y + 3, w: 3, h: 4 }, [0x6C, 0xBD, 0x67, 0xFF]);
+            fill_rect(buf, w, h, PxRect { x: x + 9, y: y + 5, w: 3, h: 3 }, [0x6C, 0xBD, 0x67, 0xFF]);
+            fill_rect(buf, w, h, PxRect { x: x + 7, y: y + 11, w: 2, h: 2 }, [0x4A, 0x56, 0x68, 0xFF]);
+            fill_rect(buf, w, h, PxRect { x: x + 2, y: y + 13, w: 12, h: 1 }, [0x4A, 0x56, 0x68, 0xFF]);
+        }
+    }
+}
+
+/// Crisp 1px left-pointing navigation arrow for `IDTB_BACK`.
+fn draw_vec_arrow_left(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, col: [u8; 4]) {
+    fill_rect(buf, w, h, PxRect { x: cx - 3, y: cy, w: 7, h: 1 }, col);
+    put_px(buf, w, h, cx - 2, cy - 1, col);
+    put_px(buf, w, h, cx - 1, cy - 2, col);
+    put_px(buf, w, h, cx - 2, cy + 1, col);
+    put_px(buf, w, h, cx - 1, cy + 2, col);
+}
+
+/// Crisp 1px folder with upward bent arrow for `IDTB_UP`.
+fn draw_vec_up_folder(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, enabled: bool) {
+    let fcol = if enabled { [0xE6, 0xBA, 0x3C, 0xFF] } else { [0xB0, 0xB0, 0xB0, 0xFF] };
+    let border = if enabled { [0x88, 0x68, 0x18, 0xFF] } else { [0x80, 0x80, 0x80, 0xFF] };
+    let arrow = if enabled { [0x1D, 0x7A, 0x2A, 0xFF] } else { [0x80, 0x80, 0x80, 0xFF] };
+    fill_rect(buf, w, h, PxRect { x: cx - 5, y: cy - 2, w: 10, h: 7 }, fcol);
+    draw_outline_1px(buf, w, h, PxRect { x: cx - 5, y: cy - 2, w: 10, h: 7 }, border);
+    // Up arrow inside/above
+    fill_rect(buf, w, h, PxRect { x: cx, y: cy - 4, w: 1, h: 6 }, arrow);
+    put_px(buf, w, h, cx - 1, cy - 3, arrow);
+    put_px(buf, w, h, cx + 1, cy - 3, arrow);
+    fill_rect(buf, w, h, PxRect { x: cx, y: cy + 1, w: 3, h: 1 }, arrow);
+}
+
+/// Crisp 1px folder with green plus badge for `IDTB_NEWFOLDER`.
+fn draw_vec_new_folder(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, enabled: bool) {
+    let fcol = if enabled { [0xE6, 0xBA, 0x3C, 0xFF] } else { [0xB0, 0xB0, 0xB0, 0xFF] };
+    let border = if enabled { [0x88, 0x68, 0x18, 0xFF] } else { [0x80, 0x80, 0x80, 0xFF] };
+    let plus = if enabled { [0x1D, 0x7A, 0x2A, 0xFF] } else { [0x80, 0x80, 0x80, 0xFF] };
+    fill_rect(buf, w, h, PxRect { x: cx - 5, y: cy - 2, w: 9, h: 7 }, fcol);
+    draw_outline_1px(buf, w, h, PxRect { x: cx - 5, y: cy - 2, w: 9, h: 7 }, border);
+    fill_rect(buf, w, h, PxRect { x: cx + 1, y: cy - 4, w: 5, h: 1 }, plus);
+    fill_rect(buf, w, h, PxRect { x: cx + 3, y: cy - 6, w: 1, h: 5 }, plus);
+}
+
+/// Crisp 1px list-lines + dropdown chevron icon for `IDTB_VIEWMENU`.
+fn draw_vec_view_menu(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, col: [u8; 4]) {
+    fill_rect(buf, w, h, PxRect { x: cx - 5, y: cy - 3, w: 6, h: 1 }, col);
+    fill_rect(buf, w, h, PxRect { x: cx - 5, y: cy, w: 6, h: 1 }, col);
+    fill_rect(buf, w, h, PxRect { x: cx - 5, y: cy + 3, w: 6, h: 1 }, col);
+    // Tiny dropdown triangle on right
+    fill_rect(buf, w, h, PxRect { x: cx + 3, y: cy - 1, w: 3, h: 1 }, col);
+    put_px(buf, w, h, cx + 4, cy, col);
 }
 
 // ============================================================================
@@ -3504,5 +3743,43 @@ mod tests {
         });
         let frame = dlg.render_rgba32(560, 400);
         assert_eq!(frame.len(), 560 * 400 * 4);
+    }
+
+    #[test]
+    fn render_rgba32_themed_produces_distinct_frames_across_all_eras() {
+        let vfs = FileDialogVfs::with_default_xp_layout();
+        let ofn = OpenFileNameW::default();
+        let mut dlg = ExplorerFileDialog::new(
+            FileDialogKind::Open,
+            ofn,
+            &vfs,
+            0x7100,
+            DialogBaseUnits::TAHOMA_8,
+        )
+        .unwrap();
+        dlg.view_mode = FileListViewMode::Details;
+        if !dlg.visible_items.is_empty() {
+            dlg.selected_indices = vec![0];
+        }
+        let w = 560u32;
+        let h = 400u32;
+        let mut frames = Vec::new();
+        for era in ThemeEra::ALL {
+            let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
+            dlg.render_rgba32_themed(&mut buf, w, h, era);
+            let bg = dialog_bg_for_era(era);
+            let non_bg = buf.chunks_exact(4).filter(|px| *px != bg).count();
+            assert!(non_bg > 5000, "era {:?} should render rich controls", era);
+            frames.push((era, buf));
+        }
+        for i in 0..frames.len() {
+            for j in (i + 1)..frames.len() {
+                assert_ne!(
+                    frames[i].1, frames[j].1,
+                    "eras {:?} and {:?} should render distinct file dialogs",
+                    frames[i].0, frames[j].0
+                );
+            }
+        }
     }
 }

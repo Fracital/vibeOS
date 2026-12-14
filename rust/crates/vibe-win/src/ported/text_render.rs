@@ -14,6 +14,75 @@
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
+use std::sync::OnceLock;
+
+/// Windows era-authentic font smoothing mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum WindowsFontSmoothingMode {
+    /// Win 3.1, 95, 98, ME, NT 4, 2000: crisp 1-bit bi-level pixels, zero gray halo.
+    Aliased1Bit,
+    /// Win XP, Vista, 7: 3x horizontal RGB subpixel oversampling + Microsoft 5-tap FIR
+    /// filter `[0x1C, 0x38, 0x55, 0x38, 0x1C] / 253` + sRGB gamma 1.8 contrast-enhanced
+    /// per-channel blending + integer Y snapping.
+    ClearTypeGdiRgb,
+    /// Win 8.1, 10, 11: DirectWrite Natural Symmetric ClearType with 3x RGB subpixel
+    /// 5-tap FIR + symmetric gamma 1.8 contrast enhancement for both dark-on-light and
+    /// light-on-dark text.
+    #[default]
+    DirectWriteClearType,
+}
+
+impl WindowsFontSmoothingMode {
+    /// Maps a Windows edition ID to its native font smoothing pipeline.
+    ///
+    /// - `0..=5` (Win 3.1 through Win 2000): [`Self::Aliased1Bit`]
+    /// - `6..=7` (Win XP, Vista): [`Self::ClearTypeGdiRgb`]
+    /// - `8..=13` (Win 7 through Win 11): [`Self::DirectWriteClearType`]
+    pub const fn from_edition_id(edition_id: u32) -> Self {
+        match edition_id {
+            0..=5 => Self::Aliased1Bit,
+            6..=7 => Self::ClearTypeGdiRgb,
+            8..=13 => Self::DirectWriteClearType,
+            _ => Self::DirectWriteClearType,
+        }
+    }
+}
+
+/// Microsoft ClearType 5-tap horizontal FIR filter weights (`[0x1C, 0x38, 0x55, 0x38, 0x1C]`).
+const CLEARTYPE_FIR_WEIGHTS: [u32; 5] = [28, 56, 85, 56, 28];
+const CLEARTYPE_FIR_SUM: u32 = 253;
+const CLEARTYPE_GAMMA: f32 = 1.8;
+const CLEARTYPE_ENHANCED_CONTRAST: f32 = 0.35;
+
+fn srgb_to_linear_lut() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut table = [0.0f32; 256];
+        let mut i = 0usize;
+        while i < 256 {
+            table[i] = (i as f32 / 255.0).powf(CLEARTYPE_GAMMA);
+            i += 1;
+        }
+        table
+    })
+}
+
+fn linear_to_srgb_lut() -> &'static [u8; 256] {
+    static LUT: OnceLock<[u8; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut table = [0u8; 256];
+        let inv_gamma = 1.0 / CLEARTYPE_GAMMA;
+        let mut i = 0usize;
+        while i < 256 {
+            let v = ((i as f32 / 255.0).powf(inv_gamma) * 255.0)
+                .round()
+                .clamp(0.0, 255.0);
+            table[i] = v as u8;
+            i += 1;
+        }
+        table
+    })
+}
 
 /// Typography parameters passed from `ported/*` renderers to the host text bridge.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,6 +147,211 @@ struct HostTextRenderer {
 
 thread_local! {
     static HOST_TEXT_RENDERER: RefCell<Option<HostTextRenderer>> = const { RefCell::new(None) };
+    static FONT_SMOOTHING_MODE: RefCell<WindowsFontSmoothingMode> =
+        const { RefCell::new(WindowsFontSmoothingMode::DirectWriteClearType) };
+}
+
+/// RAII guard returned by [`install_font_smoothing_mode`].
+///
+/// Restores the previous [`WindowsFontSmoothingMode`] on drop so nested render
+/// passes can switch editions without leaking smoothing state.
+pub struct FontSmoothingModeGuard {
+    previous: WindowsFontSmoothingMode,
+}
+
+impl Drop for FontSmoothingModeGuard {
+    fn drop(&mut self) {
+        FONT_SMOOTHING_MODE.with(|slot| {
+            *slot.borrow_mut() = self.previous;
+        });
+    }
+}
+
+/// Installs the active thread-local [`WindowsFontSmoothingMode`] until the
+/// returned [`FontSmoothingModeGuard`] is dropped.
+pub fn install_font_smoothing_mode(mode: WindowsFontSmoothingMode) -> FontSmoothingModeGuard {
+    let previous = FONT_SMOOTHING_MODE.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let prev = *guard;
+        *guard = mode;
+        prev
+    });
+    FontSmoothingModeGuard { previous }
+}
+
+/// Returns the currently active thread-local [`WindowsFontSmoothingMode`].
+pub fn current_font_smoothing_mode() -> WindowsFontSmoothingMode {
+    FONT_SMOOTHING_MODE.with(|slot| *slot.borrow())
+}
+
+/// Applies the Microsoft ClearType 5-tap horizontal FIR filter
+/// (`[28, 56, 85, 56, 28] / 253`) across a 3x horizontally oversampled subpixel
+/// coverage stream (`subpixels_3x.len() >= width_px * 3`), writing per-pixel
+/// `(R, G, B)` coverages into `out_rgb`.
+pub fn apply_cleartype_5tap_fir(subpixels_3x: &[u8], width_px: usize, out_rgb: &mut [[u8; 3]]) {
+    let count = width_px.min(out_rgb.len());
+    if count == 0 {
+        return;
+    }
+    let total_sub = (width_px * 3).min(subpixels_3x.len());
+    for (px, dst_rgb) in out_rgb.iter_mut().enumerate().take(count) {
+        let base = px * 3;
+        for (ch, dst_ch) in dst_rgb.iter_mut().enumerate() {
+            let center = (base + ch) as isize;
+            let mut acc = 0u32;
+            for (tap_idx, &w) in CLEARTYPE_FIR_WEIGHTS.iter().enumerate() {
+                let offset = tap_idx as isize - 2;
+                let k = center + offset;
+                if k >= 0 && (k as usize) < total_sub {
+                    acc += w * subpixels_3x[k as usize] as u32;
+                }
+            }
+            *dst_ch = ((acc + (CLEARTYPE_FIR_SUM / 2)) / CLEARTYPE_FIR_SUM).min(255) as u8;
+        }
+    }
+}
+
+/// Blends a single pixel using the requested [`WindowsFontSmoothingMode`].
+///
+/// - [`WindowsFontSmoothingMode::Aliased1Bit`]: snaps average RGB coverage to
+///   bi-level 0% or 100% (`>= 128`) with zero intermediate gray fringe.
+/// - [`WindowsFontSmoothingMode::ClearTypeGdiRgb`]: gamma 1.8 sRGB per-channel
+///   blending with enhanced contrast (`+0.35`) for dark-on-light text.
+/// - [`WindowsFontSmoothingMode::DirectWriteClearType`]: gamma 1.8 sRGB
+///   per-channel blending with symmetric enhanced contrast (`+0.35`) for both
+///   dark-on-light and light-on-dark text.
+pub fn blend_cleartype_rgb_pixel(
+    dst: &mut [u8],
+    fg: [u8; 4],
+    cov_rgb: [u8; 3],
+    mode: WindowsFontSmoothingMode,
+) {
+    if dst.len() < 4 || fg[3] == 0 {
+        return;
+    }
+
+    if mode == WindowsFontSmoothingMode::Aliased1Bit {
+        let lum = (cov_rgb[0] as u16 + cov_rgb[1] as u16 + cov_rgb[2] as u16) / 3;
+        if lum >= 128 {
+            if fg[3] == 255 {
+                dst[0] = fg[0];
+                dst[1] = fg[1];
+                dst[2] = fg[2];
+                dst[3] = 255;
+            } else {
+                let sa = fg[3] as u32;
+                let inv = 255 - sa;
+                dst[0] = ((fg[0] as u32 * sa + dst[0] as u32 * inv + 127) / 255) as u8;
+                dst[1] = ((fg[1] as u32 * sa + dst[1] as u32 * inv + 127) / 255) as u8;
+                dst[2] = ((fg[2] as u32 * sa + dst[2] as u32 * inv + 127) / 255) as u8;
+                dst[3] = (sa + ((dst[3] as u32 * inv + 127) / 255)).min(255) as u8;
+            }
+        }
+        return;
+    }
+
+    if cov_rgb == [0, 0, 0] {
+        return;
+    }
+
+    let srgb_to_lin = srgb_to_linear_lut();
+    let lin_to_srgb = linear_to_srgb_lut();
+    let fg_alpha = fg[3] as f32 / 255.0;
+
+    let fg_lum = (0.299 * fg[0] as f32 + 0.587 * fg[1] as f32 + 0.114 * fg[2] as f32) / 255.0;
+    let bg_lum = (0.299 * dst[0] as f32 + 0.587 * dst[1] as f32 + 0.114 * dst[2] as f32) / 255.0;
+    let contrast_k = match mode {
+        WindowsFontSmoothingMode::ClearTypeGdiRgb => {
+            CLEARTYPE_ENHANCED_CONTRAST * (bg_lum - fg_lum).max(0.0)
+        }
+        WindowsFontSmoothingMode::DirectWriteClearType => {
+            CLEARTYPE_ENHANCED_CONTRAST * (bg_lum - fg_lum).abs()
+        }
+        WindowsFontSmoothingMode::Aliased1Bit => 0.0,
+    };
+
+    for ch in 0..3 {
+        let cov = cov_rgb[ch];
+        if cov == 0 {
+            continue;
+        }
+        if cov == 255 && fg[3] == 255 {
+            dst[ch] = fg[ch];
+            continue;
+        }
+        let a = (cov as f32 / 255.0) * fg_alpha;
+        let a_eff = if contrast_k > 0.0 {
+            (a * (contrast_k + 1.0)) / (a * contrast_k + 1.0)
+        } else {
+            a
+        };
+        let dst_lin = srgb_to_lin[dst[ch] as usize];
+        let fg_lin = srgb_to_lin[fg[ch] as usize];
+        let out_lin = fg_lin * a_eff + dst_lin * (1.0 - a_eff);
+        let lut_idx = (out_lin.clamp(0.0, 1.0) * 255.0 + 0.5) as usize;
+        dst[ch] = lin_to_srgb[lut_idx.min(255)];
+    }
+
+    let max_cov = cov_rgb[0].max(cov_rgb[1]).max(cov_rgb[2]) as u32;
+    let sa = (max_cov * fg[3] as u32 + 127) / 255;
+    let inv = 255 - sa;
+    dst[3] = (sa + ((dst[3] as u32 * inv + 127) / 255)).min(255) as u8;
+}
+
+/// Blits a pre-filtered RGBA glyph cell (where `R=covR, G=covG, B=covB, A=maxCov`)
+/// into an RGBA32 framebuffer using [`blend_cleartype_rgb_pixel`], clipping
+/// horizontally at `max_x`.
+#[allow(clippy::too_many_arguments)]
+pub fn blit_subpixel_rgb_glyph_rgba32(
+    buf: &mut [u8],
+    stride_px: usize,
+    dst_x: i32,
+    dst_y: i32,
+    glyph_w: usize,
+    glyph_h: usize,
+    cov_rgba: &[u8],
+    fg: [u8; 4],
+    max_x: i32,
+    mode: WindowsFontSmoothingMode,
+) {
+    if stride_px == 0 || glyph_w == 0 || glyph_h == 0 || fg[3] == 0 {
+        return;
+    }
+    let fb_h = (buf.len() / (stride_px * 4)) as i32;
+    let clip_right = max_x.min(stride_px as i32);
+    if fb_h <= 0 || clip_right <= 0 {
+        return;
+    }
+
+    for gy in 0..glyph_h {
+        let py = dst_y + gy as i32;
+        if py < 0 || py >= fb_h {
+            continue;
+        }
+        for gx in 0..glyph_w {
+            let px = dst_x + gx as i32;
+            if px < 0 || px >= clip_right {
+                continue;
+            }
+            let src_idx = (gy * glyph_w + gx) * 4;
+            if src_idx + 3 >= cov_rgba.len() {
+                continue;
+            }
+            let cov_rgb = [
+                cov_rgba[src_idx],
+                cov_rgba[src_idx + 1],
+                cov_rgba[src_idx + 2],
+            ];
+            if cov_rgb == [0, 0, 0] {
+                continue;
+            }
+            let dst_idx = (py as usize * stride_px + px as usize) * 4;
+            if dst_idx + 3 >= buf.len() {
+                continue;
+            }
+            blend_cleartype_rgb_pixel(&mut buf[dst_idx..dst_idx + 4], fg, cov_rgb, mode);
+        }
+    }
 }
 
 /// RAII guard returned by [`install_host_text_renderer`].
@@ -455,5 +729,185 @@ mod tests {
         assert!(!has_host_text_renderer());
         assert_eq!(MOCK_DRAW_CALLS.load(Ordering::SeqCst), 1);
         assert_eq!(MOCK_MEASURE_CALLS.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn smoothing_mode_edition_mapping_and_raii_guard() {
+        for ed in 0..=5 {
+            assert_eq!(
+                WindowsFontSmoothingMode::from_edition_id(ed),
+                WindowsFontSmoothingMode::Aliased1Bit
+            );
+        }
+        for ed in 6..=7 {
+            assert_eq!(
+                WindowsFontSmoothingMode::from_edition_id(ed),
+                WindowsFontSmoothingMode::ClearTypeGdiRgb
+            );
+        }
+        for ed in 8..=13 {
+            assert_eq!(
+                WindowsFontSmoothingMode::from_edition_id(ed),
+                WindowsFontSmoothingMode::DirectWriteClearType
+            );
+        }
+
+        let initial = current_font_smoothing_mode();
+        {
+            let _g1 = install_font_smoothing_mode(WindowsFontSmoothingMode::Aliased1Bit);
+            assert_eq!(
+                current_font_smoothing_mode(),
+                WindowsFontSmoothingMode::Aliased1Bit
+            );
+            {
+                let _g2 = install_font_smoothing_mode(WindowsFontSmoothingMode::ClearTypeGdiRgb);
+                assert_eq!(
+                    current_font_smoothing_mode(),
+                    WindowsFontSmoothingMode::ClearTypeGdiRgb
+                );
+            }
+            assert_eq!(
+                current_font_smoothing_mode(),
+                WindowsFontSmoothingMode::Aliased1Bit
+            );
+        }
+        assert_eq!(current_font_smoothing_mode(), initial);
+    }
+
+    #[test]
+    fn aliased_1bit_produces_strictly_binary_pixels_without_gray_halo() {
+        let bg = [240u8, 240, 240, 255];
+        let fg = [10u8, 20, 30, 255];
+
+        for cov in 0u8..=255 {
+            let mut dst = bg;
+            blend_cleartype_rgb_pixel(
+                &mut dst,
+                fg,
+                [cov, cov, cov],
+                WindowsFontSmoothingMode::Aliased1Bit,
+            );
+            if cov < 128 {
+                assert_eq!(dst, bg, "below threshold cov={cov} must stay pure bg");
+            } else {
+                assert_eq!(dst, fg, "at/above threshold cov={cov} must snap to pure fg");
+            }
+        }
+    }
+
+    #[test]
+    fn cleartype_5tap_fir_preserves_energy_and_suppresses_color_fringing() {
+        // Constant full-coverage run preserves 100% energy in the interior.
+        let solid = vec![255u8; 6 * 3];
+        let mut out_solid = vec![[0u8; 3]; 6];
+        apply_cleartype_5tap_fir(&solid, 6, &mut out_solid);
+        for px in &out_solid[1..5] {
+            assert_eq!(*px, [255, 255, 255]);
+        }
+
+        // Single-subpixel impulse spreads across 5 subpixels (suppressing raw R/G/B spike)
+        // while preserving total energy within rounding tolerance.
+        let mut impulse = vec![0u8; 5 * 3];
+        impulse[2 * 3 + 1] = 255; // middle pixel, green subpixel
+        let mut out_imp = vec![[0u8; 3]; 5];
+        apply_cleartype_5tap_fir(&impulse, 5, &mut out_imp);
+
+        let peak = out_imp[2][1];
+        assert!(
+            peak > 70 && peak < 100,
+            "5-tap FIR must suppress raw 255 single-subpixel spike, got {peak}"
+        );
+        assert!(
+            out_imp[2][0] > 40 && out_imp[2][2] > 40,
+            "5-tap FIR must distribute energy to neighboring R and B subpixels: {:?}",
+            out_imp[2]
+        );
+        let total_energy: u32 = out_imp
+            .iter()
+            .flat_map(|rgb| rgb.iter())
+            .map(|&v| v as u32)
+            .sum();
+        assert!(
+            (252..=256).contains(&total_energy),
+            "5-tap FIR must conserve impulse energy near 255, got {total_energy}"
+        );
+    }
+
+    #[test]
+    fn cleartype_rgb_blend_produces_asymmetric_subpixel_channels_and_gamma18_contrast() {
+        let fg = [0u8, 0, 0, 255];
+        let cov = [220u8, 128, 36];
+
+        let mut dst_gdi = [255u8, 255, 255, 255];
+        blend_cleartype_rgb_pixel(
+            &mut dst_gdi,
+            fg,
+            cov,
+            WindowsFontSmoothingMode::ClearTypeGdiRgb,
+        );
+        // R has highest coverage -> darkest channel; B has lowest -> brightest channel.
+        assert!(
+            dst_gdi[0] < dst_gdi[1] && dst_gdi[1] < dst_gdi[2],
+            "expected asymmetric RGB channels R < G < B, got {dst_gdi:?}"
+        );
+
+        // Naive linear alpha on G (cov=128) would be 255 - 128 = 127.
+        // Gamma 1.8 with enhanced contrast produces a distinct sRGB value.
+        let naive_g = ((255u32 * (255 - 128) + 127) / 255) as u8;
+        assert_ne!(
+            dst_gdi[1], naive_g,
+            "gamma 1.8 ClearType blend must differ from naive linear alpha"
+        );
+
+        // DirectWrite applies symmetric contrast enhancement to light-on-dark text,
+        // making mid-coverage white-on-black brighter than GDI ClearType.
+        let mut lod_gdi = [0u8, 0, 0, 255];
+        let mut lod_dw = [0u8, 0, 0, 255];
+        blend_cleartype_rgb_pixel(
+            &mut lod_gdi,
+            [255, 255, 255, 255],
+            [128, 128, 128],
+            WindowsFontSmoothingMode::ClearTypeGdiRgb,
+        );
+        blend_cleartype_rgb_pixel(
+            &mut lod_dw,
+            [255, 255, 255, 255],
+            [128, 128, 128],
+            WindowsFontSmoothingMode::DirectWriteClearType,
+        );
+        assert!(
+            lod_dw[1] > lod_gdi[1],
+            "DirectWrite symmetric contrast should boost light-on-dark text: dw={} vs gdi={}",
+            lod_dw[1],
+            lod_gdi[1]
+        );
+    }
+
+    #[test]
+    fn blit_subpixel_rgb_glyph_blends_and_clips_at_max_x() {
+        let mut fb = vec![255u8; 8 * 4 * 4];
+        let glyph = [
+            200, 128, 40, 200, // (0, 0)
+            40, 128, 200, 200, // (1, 0)
+            255, 255, 255, 255, // (2, 0) - clipped when dst_x=2, max_x=4
+        ];
+        blit_subpixel_rgb_glyph_rgba32(
+            &mut fb,
+            8,
+            2,
+            1,
+            3,
+            1,
+            &glyph,
+            [0, 0, 0, 255],
+            4,
+            WindowsFontSmoothingMode::DirectWriteClearType,
+        );
+        let p0 = &fb[(1 * 8 + 2) * 4..(1 * 8 + 2) * 4 + 4];
+        let p1 = &fb[(1 * 8 + 3) * 4..(1 * 8 + 3) * 4 + 4];
+        let p2 = &fb[(1 * 8 + 4) * 4..(1 * 8 + 4) * 4 + 4];
+        assert!(p0[0] < p0[2], "left edge should darken R more than B: {p0:?}");
+        assert!(p1[2] < p1[0], "right edge should darken B more than R: {p1:?}");
+        assert_eq!(p2, &[255, 255, 255, 255], "pixel at max_x must be clipped");
     }
 }

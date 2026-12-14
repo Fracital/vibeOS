@@ -26,6 +26,7 @@
 //!   reports [`Exit::Unsupported`] so the caller can run its interpreter for one step.
 
 pub mod aot;
+pub mod box86_parity;
 mod compile;
 #[cfg(feature = "machine")]
 pub mod machine;
@@ -1966,10 +1967,19 @@ impl Jit {
 				continue;
 			};
 			if let (Some(p), Some(r)) = (&d.page, st.phys_read) {
-				let mut now = vec![0u8; p.bytes.len()];
-				unsafe { r(st.bus_ctx, p.page + p.off as u64, now.as_mut_ptr(), now.len() as u32) };
-				if now != p.bytes {
-					continue;
+				let n = p.bytes.len();
+				if n <= 4096 {
+					let mut now = [0u8; 4096];
+					unsafe { r(st.bus_ctx, p.page + p.off as u64, now.as_mut_ptr(), n as u32) };
+					if now[..n] != p.bytes[..] {
+						continue;
+					}
+				} else {
+					let mut now = vec![0u8; n];
+					unsafe { r(st.bus_ctx, p.page + p.off as u64, now.as_mut_ptr(), n as u32) };
+					if now != p.bytes {
+						continue;
+					}
 				}
 			}
 			self.stats.codegen_ns += d.codegen_ns;
@@ -2114,6 +2124,37 @@ impl Jit {
 			if st.budget <= 0 {
 				st.ic_slot = 0;
 				break Exit::Budget;
+			}
+			// Direct-mapped block dispatch fast path: avoids code_xlate, Key::of, and HashMap lookup
+			// when the target block is already cached for the active architectural epoch.
+			if has_jmp_cache && self.in_flight == 0 && st.jmp_gen != 0 {
+				let idx = ((st.rip ^ (st.rip >> JMP_CACHE_BITS)) & JMP_CACHE_MASK) as usize;
+				let ent = unsafe { *st.jmp_cache.add(idx) };
+				if ent.rip == st.rip && ent.epoch == st.jmp_gen {
+					if ent.len as i64 > st.budget {
+						self.cold = false;
+						self.was_queued = false;
+						st.ic_slot = 0;
+						break Exit::Budget;
+					}
+					let f = ent.f as BlockFn;
+					if st.ic_slot != 0 {
+						let s = st.ic_slot as *const Slot;
+						unsafe {
+							(*s).len.store(u64::MAX, Ordering::Release);
+							(*s).rip.store(st.rip, Ordering::Release);
+							(*s).fill(f, ent.len);
+						}
+						st.ic_slot = 0;
+					}
+					self.stats.dispatches += 1;
+					let code = unsafe { tramp(st, f) };
+					if code == 1 {
+						st.ic_slot = 0;
+						break Exit::Fault(st.fault as u8);
+					}
+					continue;
+				}
 			}
 			if let Some(x) = st.code_xlate {
 				let mut lin = st.seg_base[CS].wrapping_add(st.rip);

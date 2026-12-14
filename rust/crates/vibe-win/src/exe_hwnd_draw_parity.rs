@@ -572,11 +572,7 @@ pub fn exe_edition_spec(exe: ExeKind, edition: NtEdition) -> ExeEditionSpec {
             forbidden_child_classes: &["SysTabControl32", "Internet Explorer_Server"],
             required_style_mask: WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             required_ex_style_mask: WS_EX_WINDOWEDGE,
-            required_draw_apis: if edition.uses_dwm() {
-                &["FillRect", "ExtTextOutW", "CreateFontIndirectW"]
-            } else {
-                &["FillRect", "ExtTextOutW", "CreateFontIndirectW"]
-            },
+            required_draw_apis: &["FillRect", "ExtTextOutW", "CreateFontIndirectW"],
             expected_font_face: match edition {
                 NtEdition::Win2000 | NtEdition::WinXp => "Terminal",
                 NtEdition::Win7 | NtEdition::Win81 | NtEdition::Win10 => "Consolas",
@@ -1166,6 +1162,428 @@ impl CapturedHwnd {
         out.extend(self.descendant_classes());
         out
     }
+
+    /// Collects `(hwnd, class_name)` pairs in pre-order (root before descendants).
+    pub fn preorder_hwnds(&self) -> Vec<(u64, &str)> {
+        let mut out = vec![(self.hwnd, self.class_name.as_str())];
+        for child in &self.children {
+            out.extend(child.preorder_hwnds());
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Strict Monotonic HWND & Replay Index Ground-Truth Assertions
+// ---------------------------------------------------------------------------
+
+/// First Win32 USER handle allocated during NT boot in `replays/index.json`
+/// and `public/replays/<edition>.snapshot.json`.
+pub const REPLAY_HWND_BASE: u64 = 0x0001_0002;
+/// Even step between consecutive allocated Win32 USER handles.
+pub const REPLAY_HWND_STEP: u64 = 2;
+/// Maximum valid even 32-bit HWND value.
+pub const REPLAY_HWND_MAX_32BIT: u64 = 0xFFFF_FFFE;
+/// Canonical shell HWND assignments from `public/replays/<edition>.snapshot.json`.
+pub const REPLAY_TRAY_HWND: u64 = 0x0001_0006;
+pub const REPLAY_START_BTN_HWND: u64 = 0x0001_0008;
+pub const REPLAY_TASK_BAND_HWND: u64 = 0x0001_000A;
+pub const REPLAY_TRAY_NOTIFY_HWND: u64 = 0x0001_000C;
+pub const REPLAY_TRAY_CLOCK_HWND: u64 = 0x0001_000E;
+pub const REPLAY_PROGMAN_HWND: u64 = 0x0001_0010;
+pub const REPLAY_DEFVIEW_HWND: u64 = 0x0001_0012;
+pub const REPLAY_LISTVIEW_HWND: u64 = 0x0001_0014;
+/// Next free HWND after the 10-window boot sequence in `public/replays/index.json`.
+pub const REPLAY_BOOT_NEXT_HWND: u64 = 0x0001_0016;
+/// Base HWND for synthesized interactive app captures (strictly above shell HWNDs).
+pub const REPLAY_APP_HWND_BASE: u64 = 0x0001_0100;
+/// Disjoint per-EXE HWND stride (32 even handles per EXE across all 26 EXEs).
+pub const REPLAY_APP_HWND_STRIDE: u64 = 0x40;
+/// Boot and interactive counts recorded in `replays/index.json`.
+pub const REPLAY_BOOT_WINDOW_COUNT: usize = 10;
+pub const REPLAY_BOOT_API_CALL_COUNT: usize = 54;
+pub const REPLAY_INTERACTIVE_WINDOW_COUNT: usize = 26;
+pub const REPLAY_INTERACTIVE_API_CALL_COUNT: usize = 203;
+
+/// Per-edition ground-truth expectations matching `replays/index.json` and
+/// `public/replays/index.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayEditionExpectation {
+    pub edition: NtEdition,
+    pub slug: &'static str,
+    pub name: &'static str,
+    pub family: &'static str,
+    pub version: &'static str,
+    pub build: u32,
+    pub theme_name: &'static str,
+    pub dwm_enabled: bool,
+    pub font_smoothing_mode: &'static str,
+    pub boot_window_count: usize,
+    pub boot_api_call_count: usize,
+    pub interactive_window_count: usize,
+    pub interactive_api_call_count: usize,
+    pub next_hwnd: u64,
+    pub shell_tray_hwnd: u64,
+    pub start_btn_hwnd: u64,
+    pub task_band_hwnd: u64,
+    pub tray_notify_hwnd: u64,
+    pub tray_clock_hwnd: u64,
+    pub progman_hwnd: u64,
+    pub def_view_hwnd: u64,
+    pub list_view_hwnd: u64,
+}
+
+/// Returns the `replays/index.json` ground-truth expectation for an NT edition.
+pub const fn replay_edition_expectation(edition: NtEdition) -> ReplayEditionExpectation {
+    let (family, version, build, theme_name, font_smoothing_mode) = match edition {
+        NtEdition::Win2000 => ("nt5", "5.0.2195", 2195, "win2k-classic", "Aliased1Bit"),
+        NtEdition::WinXp => ("nt51", "5.1.2600", 2600, "luna-blue", "ClearTypeGdiRgb"),
+        NtEdition::Win7 => ("nt61", "6.1.7601", 7601, "aero-glass", "ClearTypeGdiRgb"),
+        NtEdition::Win81 => (
+            "nt63",
+            "6.3.9600",
+            9600,
+            "aero-lite-flat",
+            "DirectWriteClearType",
+        ),
+        NtEdition::Win10 => (
+            "nt10",
+            "10.0.19045",
+            19045,
+            "fluent-light",
+            "DirectWriteClearType",
+        ),
+        NtEdition::Win11 => (
+            "nt10",
+            "10.0.22631",
+            22631,
+            "mica-fluent",
+            "DirectWriteClearType",
+        ),
+    };
+    ReplayEditionExpectation {
+        edition,
+        slug: edition.slug(),
+        name: edition.display_name(),
+        family,
+        version,
+        build,
+        theme_name,
+        dwm_enabled: edition.uses_dwm(),
+        font_smoothing_mode,
+        boot_window_count: REPLAY_BOOT_WINDOW_COUNT,
+        boot_api_call_count: REPLAY_BOOT_API_CALL_COUNT,
+        interactive_window_count: REPLAY_INTERACTIVE_WINDOW_COUNT,
+        interactive_api_call_count: REPLAY_INTERACTIVE_API_CALL_COUNT,
+        next_hwnd: REPLAY_BOOT_NEXT_HWND,
+        shell_tray_hwnd: REPLAY_TRAY_HWND,
+        start_btn_hwnd: REPLAY_START_BTN_HWND,
+        task_band_hwnd: REPLAY_TASK_BAND_HWND,
+        tray_notify_hwnd: REPLAY_TRAY_NOTIFY_HWND,
+        tray_clock_hwnd: REPLAY_TRAY_CLOCK_HWND,
+        progman_hwnd: REPLAY_PROGMAN_HWND,
+        def_view_hwnd: REPLAY_DEFVIEW_HWND,
+        list_view_hwnd: REPLAY_LISTVIEW_HWND,
+    }
+}
+
+/// Classification of a monotonic HWND invariant violation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HwndViolationKind {
+    NullHwnd,
+    BelowReplayBase,
+    UnalignedHwnd,
+    OutOfRange32Bit,
+    NonMonotonicOrder,
+    DuplicateHwnd,
+    ParentChildOrderViolation,
+    BelowBootNextHwnd,
+    NextHwndMismatch,
+}
+
+/// A single detected monotonic HWND violation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonotonicHwndViolation {
+    pub kind: HwndViolationKind,
+    pub hwnd: u64,
+    pub previous_hwnd: u64,
+    pub class_name: String,
+    pub detail: String,
+}
+
+/// Summary report returned by strict monotonic HWND validators.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonotonicHwndReport {
+    pub passed: bool,
+    pub hwnd_count: usize,
+    pub min_hwnd: Option<u64>,
+    pub max_hwnd: Option<u64>,
+    pub next_hwnd: u64,
+    pub violations: Vec<MonotonicHwndViolation>,
+}
+
+fn check_single_hwnd_value(
+    hwnd: u64,
+    class_name: &str,
+    prev_hwnd: u64,
+    seen: &mut Vec<u64>,
+    violations: &mut Vec<MonotonicHwndViolation>,
+) {
+    if hwnd == 0 {
+        violations.push(MonotonicHwndViolation {
+            kind: HwndViolationKind::NullHwnd,
+            hwnd,
+            previous_hwnd: prev_hwnd,
+            class_name: class_name.to_string(),
+            detail: format!("HWND 0x{hwnd:08X} ({class_name}) is null"),
+        });
+        return;
+    }
+    if hwnd < REPLAY_HWND_BASE {
+        violations.push(MonotonicHwndViolation {
+            kind: HwndViolationKind::BelowReplayBase,
+            hwnd,
+            previous_hwnd: prev_hwnd,
+            class_name: class_name.to_string(),
+            detail: format!(
+                "HWND 0x{hwnd:08X} ({class_name}) is below replay base 0x{REPLAY_HWND_BASE:08X}"
+            ),
+        });
+    }
+    if hwnd > REPLAY_HWND_MAX_32BIT {
+        violations.push(MonotonicHwndViolation {
+            kind: HwndViolationKind::OutOfRange32Bit,
+            hwnd,
+            previous_hwnd: prev_hwnd,
+            class_name: class_name.to_string(),
+            detail: format!(
+                "HWND 0x{hwnd:08X} ({class_name}) exceeds 32-bit Win32 handle limit"
+            ),
+        });
+    }
+    if (hwnd & 1) != 0 {
+        violations.push(MonotonicHwndViolation {
+            kind: HwndViolationKind::UnalignedHwnd,
+            hwnd,
+            previous_hwnd: prev_hwnd,
+            class_name: class_name.to_string(),
+            detail: format!(
+                "HWND 0x{hwnd:08X} ({class_name}) is not 2-byte aligned (step={REPLAY_HWND_STEP})"
+            ),
+        });
+    }
+    if seen.contains(&hwnd) {
+        violations.push(MonotonicHwndViolation {
+            kind: HwndViolationKind::DuplicateHwnd,
+            hwnd,
+            previous_hwnd: prev_hwnd,
+            class_name: class_name.to_string(),
+            detail: format!("duplicate HWND 0x{hwnd:08X} ({class_name})"),
+        });
+    } else {
+        seen.push(hwnd);
+    }
+    if prev_hwnd != 0 && hwnd <= prev_hwnd {
+        violations.push(MonotonicHwndViolation {
+            kind: HwndViolationKind::NonMonotonicOrder,
+            hwnd,
+            previous_hwnd: prev_hwnd,
+            class_name: class_name.to_string(),
+            detail: format!(
+                "non-monotonic HWND 0x{hwnd:08X} ({class_name}) after 0x{prev_hwnd:08X}"
+            ),
+        });
+    }
+}
+
+fn walk_monotonic_node(
+    node: &CapturedHwnd,
+    parent_hwnd: Option<u64>,
+    prev_hwnd: &mut u64,
+    min_hwnd: &mut Option<u64>,
+    max_hwnd: &mut Option<u64>,
+    count: &mut usize,
+    seen: &mut Vec<u64>,
+    violations: &mut Vec<MonotonicHwndViolation>,
+) {
+    *count += 1;
+    check_single_hwnd_value(node.hwnd, &node.class_name, *prev_hwnd, seen, violations);
+    if let Some(parent) = parent_hwnd {
+        if node.hwnd <= parent {
+            violations.push(MonotonicHwndViolation {
+                kind: HwndViolationKind::ParentChildOrderViolation,
+                hwnd: node.hwnd,
+                previous_hwnd: parent,
+                class_name: node.class_name.clone(),
+                detail: format!(
+                    "child HWND 0x{:08X} ({}) is not greater than parent HWND 0x{:08X}",
+                    node.hwnd, node.class_name, parent
+                ),
+            });
+        }
+    }
+    if node.hwnd != 0 {
+        *min_hwnd = Some(min_hwnd.map_or(node.hwnd, |m| m.min(node.hwnd)));
+        *max_hwnd = Some(max_hwnd.map_or(node.hwnd, |m| m.max(node.hwnd)));
+        *prev_hwnd = node.hwnd;
+    }
+    for child in &node.children {
+        walk_monotonic_node(
+            child,
+            Some(node.hwnd),
+            prev_hwnd,
+            min_hwnd,
+            max_hwnd,
+            count,
+            seen,
+            violations,
+        );
+    }
+}
+
+/// Validates strict pre-order HWND monotonicity, 2-byte USER handle alignment,
+/// replay base floor (`>= 0x00010002`), uniqueness, and parent < child order.
+pub fn validate_monotonic_hwnd_tree(roots: &[CapturedHwnd]) -> MonotonicHwndReport {
+    let mut prev_hwnd: u64 = 0;
+    let mut min_hwnd: Option<u64> = None;
+    let mut max_hwnd: Option<u64> = None;
+    let mut count: usize = 0;
+    let mut seen: Vec<u64> = Vec::new();
+    let mut violations: Vec<MonotonicHwndViolation> = Vec::new();
+
+    for root in roots {
+        walk_monotonic_node(
+            root,
+            None,
+            &mut prev_hwnd,
+            &mut min_hwnd,
+            &mut max_hwnd,
+            &mut count,
+            &mut seen,
+            &mut violations,
+        );
+    }
+
+    let next_hwnd = max_hwnd.map_or(REPLAY_HWND_BASE, |m| m.saturating_add(REPLAY_HWND_STEP));
+    MonotonicHwndReport {
+        passed: violations.is_empty(),
+        hwnd_count: count,
+        min_hwnd,
+        max_hwnd,
+        next_hwnd,
+        violations,
+    }
+}
+
+/// Validates strict monotonic HWND allocation across an entire session (shell
+/// HWNDs followed by interactive EXE captures), rejecting handle collisions
+/// and any interactive EXE HWND below `REPLAY_BOOT_NEXT_HWND`.
+pub fn validate_session_monotonic_hwnds(
+    shell_hwnds: &[CapturedHwnd],
+    exe_captures: &[ExeWindowCapture],
+) -> MonotonicHwndReport {
+    let mut prev_hwnd: u64 = 0;
+    let mut min_hwnd: Option<u64> = None;
+    let mut max_hwnd: Option<u64> = None;
+    let mut count: usize = 0;
+    let mut seen: Vec<u64> = Vec::new();
+    let mut violations: Vec<MonotonicHwndViolation> = Vec::new();
+
+    for root in shell_hwnds {
+        walk_monotonic_node(
+            root,
+            None,
+            &mut prev_hwnd,
+            &mut min_hwnd,
+            &mut max_hwnd,
+            &mut count,
+            &mut seen,
+            &mut violations,
+        );
+    }
+
+    for cap in exe_captures {
+        if cap.root_hwnd.hwnd < REPLAY_BOOT_NEXT_HWND {
+            violations.push(MonotonicHwndViolation {
+                kind: HwndViolationKind::BelowBootNextHwnd,
+                hwnd: cap.root_hwnd.hwnd,
+                previous_hwnd: prev_hwnd,
+                class_name: cap.root_hwnd.class_name.clone(),
+                detail: format!(
+                    "EXE {} root HWND 0x{:08X} is below boot nextHwnd 0x{:08X}",
+                    cap.exe.exe_name(),
+                    cap.root_hwnd.hwnd,
+                    REPLAY_BOOT_NEXT_HWND
+                ),
+            });
+        }
+        walk_monotonic_node(
+            &cap.root_hwnd,
+            None,
+            &mut prev_hwnd,
+            &mut min_hwnd,
+            &mut max_hwnd,
+            &mut count,
+            &mut seen,
+            &mut violations,
+        );
+    }
+
+    let next_hwnd = max_hwnd.map_or(REPLAY_HWND_BASE, |m| m.saturating_add(REPLAY_HWND_STEP));
+    MonotonicHwndReport {
+        passed: violations.is_empty(),
+        hwnd_count: count,
+        min_hwnd,
+        max_hwnd,
+        next_hwnd,
+        violations,
+    }
+}
+
+/// Validates a flat replay HWND sequence (such as `windows[].hwnd` from
+/// `public/replays/<edition>.snapshot.json`) against strict monotonicity,
+/// alignment, uniqueness, and the recorded `nextHwnd`.
+pub fn validate_replay_hwnd_sequence(
+    hwnds: &[u64],
+    expected_next_hwnd: u64,
+) -> MonotonicHwndReport {
+    let mut prev_hwnd: u64 = 0;
+    let mut min_hwnd: Option<u64> = None;
+    let mut max_hwnd: Option<u64> = None;
+    let mut seen: Vec<u64> = Vec::with_capacity(hwnds.len());
+    let mut violations: Vec<MonotonicHwndViolation> = Vec::new();
+
+    for (idx, &hwnd) in hwnds.iter().enumerate() {
+        let label = format!("replay_window[{idx}]");
+        check_single_hwnd_value(hwnd, &label, prev_hwnd, &mut seen, &mut violations);
+        if hwnd != 0 {
+            min_hwnd = Some(min_hwnd.map_or(hwnd, |m| m.min(hwnd)));
+            max_hwnd = Some(max_hwnd.map_or(hwnd, |m| m.max(hwnd)));
+            prev_hwnd = hwnd;
+        }
+    }
+
+    let computed_next = max_hwnd.map_or(REPLAY_HWND_BASE, |m| m.saturating_add(REPLAY_HWND_STEP));
+    if expected_next_hwnd != computed_next {
+        violations.push(MonotonicHwndViolation {
+            kind: HwndViolationKind::NextHwndMismatch,
+            hwnd: expected_next_hwnd,
+            previous_hwnd: max_hwnd.unwrap_or(0),
+            class_name: "nextHwnd".to_string(),
+            detail: format!(
+                "expected nextHwnd 0x{expected_next_hwnd:08X} does not match computed nextHwnd 0x{computed_next:08X}"
+            ),
+        });
+    }
+
+    MonotonicHwndReport {
+        passed: violations.is_empty(),
+        hwnd_count: hwnds.len(),
+        min_hwnd,
+        max_hwnd,
+        next_hwnd: computed_next,
+        violations,
+    }
 }
 
 /// A single captured draw call for lockstep comparison.
@@ -1732,21 +2150,26 @@ fn check_shell_hwnds(
         }
     }
 
-    let matched = required.len().saturating_sub(missing.len());
-    let score_pct = if required.is_empty() {
-        100.0
-    } else {
-        (matched as f64 / required.len() as f64) * 100.0
-    };
+    let monotonic = validate_monotonic_hwnd_tree(vibe_roots);
+    let style_mismatches: Vec<String> = monotonic
+        .violations
+        .iter()
+        .map(|v| v.detail.clone())
+        .collect();
+
+    let total_checks = required.len() + 1;
+    let matched =
+        required.len().saturating_sub(missing.len()) + usize::from(style_mismatches.is_empty());
+    let score_pct = (matched as f64 / total_checks as f64) * 100.0;
 
     HwndTreeCheckResult {
-        passed: missing.is_empty(),
+        passed: missing.is_empty() && style_mismatches.is_empty(),
         score_pct,
         missing_classes: missing,
         extra_classes: extra,
         wrong_top_level_class: None,
         forbidden_classes_present: Vec::new(),
-        style_mismatches: Vec::new(),
+        style_mismatches,
     }
 }
 
@@ -1835,6 +2258,16 @@ fn check_exe_parity(
             vibe.root_hwnd.ex_style,
             spec.required_ex_style_mask & !vibe.root_hwnd.ex_style
         ));
+    }
+    if vibe.root_hwnd.hwnd < REPLAY_BOOT_NEXT_HWND {
+        style_mismatches.push(format!(
+            "root HWND 0x{:08X} is below boot nextHwnd 0x{:08X}",
+            vibe.root_hwnd.hwnd, REPLAY_BOOT_NEXT_HWND
+        ));
+    }
+    let monotonic = validate_monotonic_hwnd_tree(core::slice::from_ref(&vibe.root_hwnd));
+    for violation in monotonic.violations {
+        style_mismatches.push(violation.detail);
     }
 
     let total_hwnd_checks = 1 + spec.required_child_classes.len() + 2;
@@ -1999,7 +2432,18 @@ pub fn compare_nt_vs_vibedos(
     pixel_regions: &[ComparisonRegion],
 ) -> ParityReport {
     let edition = nt.edition;
-    let shell_hwnd_result = check_shell_hwnds(edition, &nt.shell_hwnds, &vibedos.shell_hwnds);
+    let mut shell_hwnd_result = check_shell_hwnds(edition, &nt.shell_hwnds, &vibedos.shell_hwnds);
+    let session_monotonic =
+        validate_session_monotonic_hwnds(&vibedos.shell_hwnds, &vibedos.exe_captures);
+    if !session_monotonic.passed {
+        for v in session_monotonic.violations {
+            if !shell_hwnd_result.style_mismatches.contains(&v.detail) {
+                shell_hwnd_result.style_mismatches.push(v.detail);
+            }
+        }
+        shell_hwnd_result.passed = false;
+        shell_hwnd_result.score_pct = (shell_hwnd_result.score_pct * 0.5).min(99.0);
+    }
 
     // Evaluate every EXE present in either snapshot.
     let mut exes_to_check: Vec<CoreWindowsExe> = Vec::new();
@@ -4484,25 +4928,39 @@ pub fn all_menu_specs() -> Vec<MenuSubmenuParitySpec> {
     specs
 }
 
-/// Builds a synthetic conforming `ExeWindowCapture` from the ground-truth spec
-/// for lockstep self-checks and differential baselines.
+fn exe_kind_ordinal(exe: ExeKind) -> usize {
+    ExeKind::ALL
+        .iter()
+        .position(|&candidate| candidate == exe)
+        .unwrap_or(0)
+}
+
+/// Builds a conforming `ExeWindowCapture` from the ground-truth spec using
+/// strictly monotonic, disjoint, 2-byte-aligned Win32 USER handles above
+/// `REPLAY_BOOT_NEXT_HWND` for lockstep self-checks and differential baselines.
 pub fn synthesize_conforming_exe_capture(
     exe: ExeKind,
     edition: NtEdition,
 ) -> ExeWindowCapture {
     let spec = exe_edition_spec(exe, edition);
+    let root_hwnd_val =
+        REPLAY_APP_HWND_BASE + (exe_kind_ordinal(exe) as u64) * REPLAY_APP_HWND_STRIDE;
+    let mut next_child_hwnd = root_hwnd_val + REPLAY_HWND_STEP;
     let children = spec
         .required_child_classes
         .iter()
-        .enumerate()
-        .map(|(i, cls)| CapturedHwnd {
-            hwnd: 0x1000 + (i as u64) + 1,
-            class_name: (*cls).to_string(),
-            title: String::new(),
-            style: WS_CHILD | WS_VISIBLE,
-            ex_style: 0,
-            rect: [0, 0, 640, 480],
-            children: Vec::new(),
+        .map(|cls| {
+            let hwnd = next_child_hwnd;
+            next_child_hwnd += REPLAY_HWND_STEP;
+            CapturedHwnd {
+                hwnd,
+                class_name: (*cls).to_string(),
+                title: String::new(),
+                style: WS_CHILD | WS_VISIBLE,
+                ex_style: 0,
+                rect: [0, 0, 640, 480],
+                children: Vec::new(),
+            }
         })
         .collect();
     let draw_calls = spec
@@ -4518,7 +4976,7 @@ pub fn synthesize_conforming_exe_capture(
     ExeWindowCapture {
         exe,
         root_hwnd: CapturedHwnd {
-            hwnd: 0x1000,
+            hwnd: root_hwnd_val,
             class_name: spec.top_level_class.to_string(),
             title: exe.exe_name().to_string(),
             style: spec.required_style_mask,
@@ -4530,40 +4988,35 @@ pub fn synthesize_conforming_exe_capture(
     }
 }
 
-/// Builds a conforming shell HWND tree for an edition.
+/// Builds a conforming shell HWND tree for an edition with strictly monotonic
+/// Win32 USER handles matching the boot creation order in `replays/index.json`
+/// (`Shell_TrayWnd` -> Start -> task bands -> `TrayNotifyWnd` -> `TrayClockWClass`
+/// -> `Progman` -> `SHELLDLL_DefView` -> `SysListView32`).
 pub fn synthesize_conforming_shell_hwnds(edition: NtEdition) -> Vec<CapturedHwnd> {
     let spec = shell_hwnd_spec(edition);
-    let mut tray_children = vec![
-        CapturedHwnd {
-            hwnd: 0x102,
-            class_name: spec.start_button_class.to_string(),
-            title: "Start".to_string(),
-            style: WS_CHILD | WS_VISIBLE,
-            ex_style: 0,
-            rect: [0, 720, 48, 768],
-            children: Vec::new(),
-        },
-        CapturedHwnd {
-            hwnd: 0x103,
-            class_name: spec.tray_notify_class.to_string(),
-            title: String::new(),
-            style: WS_CHILD | WS_VISIBLE,
-            ex_style: 0,
-            rect: [900, 720, 1024, 768],
-            children: vec![CapturedHwnd {
-                hwnd: 0x104,
-                class_name: spec.tray_clock_class.to_string(),
-                title: "12:00 PM".to_string(),
-                style: WS_CHILD | WS_VISIBLE,
-                ex_style: 0,
-                rect: [954, 722, 1002, 766],
-                children: Vec::new(),
-            }],
-        },
-    ];
-    for (idx, &band) in spec.task_band_classes.iter().enumerate() {
+    let mut alloc_hwnd = REPLAY_TRAY_HWND;
+    let mut next_hwnd = || {
+        let h = alloc_hwnd;
+        alloc_hwnd += REPLAY_HWND_STEP;
+        h
+    };
+
+    let tray_hwnd = next_hwnd();
+    let start_hwnd = next_hwnd();
+
+    let mut tray_children = Vec::with_capacity(2 + spec.task_band_classes.len());
+    tray_children.push(CapturedHwnd {
+        hwnd: start_hwnd,
+        class_name: spec.start_button_class.to_string(),
+        title: "Start".to_string(),
+        style: WS_CHILD | WS_VISIBLE,
+        ex_style: 0,
+        rect: [0, 720, 48, 768],
+        children: Vec::new(),
+    });
+    for &band in spec.task_band_classes {
         tray_children.push(CapturedHwnd {
-            hwnd: 0x110 + idx as u64,
+            hwnd: next_hwnd(),
             class_name: band.to_string(),
             title: String::new(),
             style: WS_CHILD | WS_VISIBLE,
@@ -4572,10 +5025,33 @@ pub fn synthesize_conforming_shell_hwnds(edition: NtEdition) -> Vec<CapturedHwnd
             children: Vec::new(),
         });
     }
+    let notify_hwnd = next_hwnd();
+    let clock_hwnd = next_hwnd();
+    tray_children.push(CapturedHwnd {
+        hwnd: notify_hwnd,
+        class_name: spec.tray_notify_class.to_string(),
+        title: String::new(),
+        style: WS_CHILD | WS_VISIBLE,
+        ex_style: 0,
+        rect: [900, 720, 1024, 768],
+        children: vec![CapturedHwnd {
+            hwnd: clock_hwnd,
+            class_name: spec.tray_clock_class.to_string(),
+            title: "12:00 PM".to_string(),
+            style: WS_CHILD | WS_VISIBLE,
+            ex_style: 0,
+            rect: [954, 722, 1002, 766],
+            children: Vec::new(),
+        }],
+    });
+
+    let progman_hwnd = next_hwnd();
+    let defview_hwnd = next_hwnd();
+    let listview_hwnd = next_hwnd();
 
     vec![
         CapturedHwnd {
-            hwnd: 0x101,
+            hwnd: tray_hwnd,
             class_name: spec.tray_class.to_string(),
             title: String::new(),
             style: WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
@@ -4584,21 +5060,21 @@ pub fn synthesize_conforming_shell_hwnds(edition: NtEdition) -> Vec<CapturedHwnd
             children: tray_children,
         },
         CapturedHwnd {
-            hwnd: 0x201,
+            hwnd: progman_hwnd,
             class_name: spec.desktop_root_class.to_string(),
             title: "Program Manager".to_string(),
             style: WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
             ex_style: 0,
             rect: [0, 0, 1024, 768],
             children: vec![CapturedHwnd {
-                hwnd: 0x202,
+                hwnd: defview_hwnd,
                 class_name: spec.desktop_view_class.to_string(),
                 title: String::new(),
                 style: WS_CHILD | WS_VISIBLE,
                 ex_style: 0,
                 rect: [0, 0, 1024, 768],
                 children: vec![CapturedHwnd {
-                    hwnd: 0x203,
+                    hwnd: listview_hwnd,
                     class_name: spec.desktop_list_class.to_string(),
                     title: "FolderView".to_string(),
                     style: WS_CHILD | WS_VISIBLE,
@@ -4840,7 +5316,7 @@ mod tests {
                 cursor_name: "ew-resize".to_string(),
                 buttons: 1,
                 drag: Some("resize_right".to_string()),
-                capture: Some(0x1000),
+                capture: Some(REPLAY_APP_HWND_BASE),
             },
             PointerTransition {
                 step_index: 2,
@@ -4851,7 +5327,7 @@ mod tests {
                 cursor_name: "ew-resize".to_string(),
                 buttons: 1,
                 drag: Some("resize_right".to_string()),
-                capture: Some(0x1000),
+                capture: Some(REPLAY_APP_HWND_BASE),
             },
             PointerTransition {
                 step_index: 3,
@@ -4902,7 +5378,7 @@ mod tests {
                 cursor_name: "ew-resize".to_string(),
                 buttons: 0,
                 drag: Some("resize_right".to_string()),
-                capture: Some(0x1000),
+                capture: Some(REPLAY_APP_HWND_BASE),
             },
             PointerTransition {
                 step_index: 1,
@@ -5338,5 +5814,306 @@ mod tests {
         let bad_sub_res = validate_menu_and_submenus(&tm_view, &bad_sub);
         assert!(!bad_sub_res.passed);
         assert!(!bad_sub_res.submenu_target_mismatches.is_empty());
+    }
+
+    #[test]
+    fn monotonic_hwnd_validator_enforces_strict_order_alignment_uniqueness_and_bounds() {
+        for &edition in &NtEdition::ALL {
+            let shell = synthesize_conforming_shell_hwnds(edition);
+            let shell_rep = validate_monotonic_hwnd_tree(&shell);
+            assert!(
+                shell_rep.passed,
+                "shell HWNDs for {:?} must be strictly monotonic: {:?}",
+                edition, shell_rep.violations
+            );
+            assert_eq!(shell_rep.min_hwnd, Some(REPLAY_TRAY_HWND));
+            assert!(shell_rep.max_hwnd.unwrap() < REPLAY_APP_HWND_BASE);
+
+            let exes: Vec<ExeWindowCapture> = ExeKind::ALL
+                .iter()
+                .map(|&exe| synthesize_conforming_exe_capture(exe, edition))
+                .collect();
+            let session_rep = validate_session_monotonic_hwnds(&shell, &exes);
+            assert!(
+                session_rep.passed,
+                "full session HWNDs for {:?} must be strictly monotonic and unique: {:?}",
+                edition, session_rep.violations
+            );
+            assert!(session_rep.hwnd_count > 100);
+        }
+
+        // Null HWND must fail.
+        let null_node = CapturedHwnd {
+            hwnd: 0,
+            class_name: "Shell_TrayWnd".to_string(),
+            title: String::new(),
+            style: WS_POPUP | WS_VISIBLE,
+            ex_style: 0,
+            rect: [0, 0, 100, 30],
+            children: Vec::new(),
+        };
+        let null_rep = validate_monotonic_hwnd_tree(&[null_node]);
+        assert!(!null_rep.passed);
+        assert!(null_rep
+            .violations
+            .iter()
+            .any(|v| v.kind == HwndViolationKind::NullHwnd));
+
+        // Legacy placeholder HWND (0x101, below REPLAY_HWND_BASE and odd) must fail.
+        let low_odd = CapturedHwnd {
+            hwnd: 0x101,
+            class_name: "Shell_TrayWnd".to_string(),
+            title: String::new(),
+            style: WS_POPUP | WS_VISIBLE,
+            ex_style: 0,
+            rect: [0, 0, 100, 30],
+            children: Vec::new(),
+        };
+        let low_rep = validate_monotonic_hwnd_tree(&[low_odd]);
+        assert!(!low_rep.passed);
+        assert!(low_rep
+            .violations
+            .iter()
+            .any(|v| v.kind == HwndViolationKind::BelowReplayBase));
+        assert!(low_rep
+            .violations
+            .iter()
+            .any(|v| v.kind == HwndViolationKind::UnalignedHwnd));
+
+        // Non-monotonic child (child HWND < parent HWND) must fail.
+        let inverted = CapturedHwnd {
+            hwnd: 0x0001_0020,
+            class_name: "CabinetWClass".to_string(),
+            title: String::new(),
+            style: WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            ex_style: 0,
+            rect: [0, 0, 640, 480],
+            children: vec![CapturedHwnd {
+                hwnd: 0x0001_0018,
+                class_name: "WorkerW".to_string(),
+                title: String::new(),
+                style: WS_CHILD | WS_VISIBLE,
+                ex_style: 0,
+                rect: [0, 0, 640, 480],
+                children: Vec::new(),
+            }],
+        };
+        let inv_rep = validate_monotonic_hwnd_tree(&[inverted]);
+        assert!(!inv_rep.passed);
+        assert!(inv_rep
+            .violations
+            .iter()
+            .any(|v| v.kind == HwndViolationKind::NonMonotonicOrder));
+        assert!(inv_rep
+            .violations
+            .iter()
+            .any(|v| v.kind == HwndViolationKind::ParentChildOrderViolation));
+
+        // Duplicate HWND across siblings must fail.
+        let dup_a = CapturedHwnd {
+            hwnd: 0x0001_0020,
+            class_name: "Shell_TrayWnd".to_string(),
+            title: String::new(),
+            style: WS_POPUP | WS_VISIBLE,
+            ex_style: 0,
+            rect: [0, 0, 1024, 30],
+            children: Vec::new(),
+        };
+        let dup_b = CapturedHwnd {
+            hwnd: 0x0001_0020,
+            class_name: "Progman".to_string(),
+            title: String::new(),
+            style: WS_POPUP | WS_VISIBLE,
+            ex_style: 0,
+            rect: [0, 0, 1024, 768],
+            children: Vec::new(),
+        };
+        let dup_rep = validate_monotonic_hwnd_tree(&[dup_a, dup_b]);
+        assert!(!dup_rep.passed);
+        assert!(dup_rep
+            .violations
+            .iter()
+            .any(|v| v.kind == HwndViolationKind::DuplicateHwnd));
+    }
+
+    #[test]
+    fn session_monotonic_hwnd_parity_rejects_duplicate_or_low_exe_handles() {
+        let edition = NtEdition::WinXp;
+        let w = 64;
+        let h = 64;
+        let fb = make_solid_fb(w, h, edition.taskbar_default_bg_rgb());
+        let shell = synthesize_conforming_shell_hwnds(edition);
+        let notepad = synthesize_conforming_exe_capture(ExeKind::Notepad, edition);
+        let mut calc_colliding = synthesize_conforming_exe_capture(ExeKind::Calculator, edition);
+        // Force a duplicate root HWND collision between Notepad and Calculator.
+        calc_colliding.root_hwnd.hwnd = notepad.root_hwnd.hwnd;
+
+        let nt = NtSessionSnapshot {
+            edition,
+            width: w,
+            height: h,
+            framebuffer_rgba: fb.clone(),
+            shell_hwnds: shell.clone(),
+            shell_draw_calls: Vec::new(),
+            exe_captures: vec![
+                notepad.clone(),
+                synthesize_conforming_exe_capture(ExeKind::Calculator, edition),
+            ],
+            pointer_trace: Vec::new(),
+        };
+        let vibedos = VibeDosSessionSnapshot {
+            edition,
+            width: w,
+            height: h,
+            framebuffer_rgba: fb,
+            shell_hwnds: shell,
+            shell_draw_calls: Vec::new(),
+            exe_captures: vec![notepad, calc_colliding],
+            pointer_trace: Vec::new(),
+        };
+
+        let report = compare_nt_vs_vibedos(&nt, &vibedos, &[], &[]);
+        assert!(!report.passed);
+        assert!(!report.shell_hwnd_result.passed);
+        assert!(report
+            .shell_hwnd_result
+            .style_mismatches
+            .iter()
+            .any(|m| m.contains("duplicate HWND")));
+
+        // An EXE using a low placeholder HWND below REPLAY_BOOT_NEXT_HWND must fail.
+        let mut low_notepad = synthesize_conforming_exe_capture(ExeKind::Notepad, edition);
+        low_notepad.root_hwnd.hwnd = 0x1000;
+        let exe_rep = check_exe_parity(edition, None, Some(&low_notepad), ExeKind::Notepad);
+        assert!(!exe_rep.passed);
+        assert!(exe_rep
+            .hwnd_result
+            .style_mismatches
+            .iter()
+            .any(|m| m.contains("below boot nextHwnd")));
+    }
+
+    #[test]
+    fn replay_index_expectations_match_replays_index_json_and_boot_hwnds() {
+        // Canonical 10-window boot sequence from public/replays/<edition>.snapshot.json.
+        let boot_hwnds: [u64; REPLAY_BOOT_WINDOW_COUNT] = [
+            0x0001_0002,
+            0x0001_0004,
+            REPLAY_TRAY_HWND,
+            REPLAY_START_BTN_HWND,
+            REPLAY_TASK_BAND_HWND,
+            REPLAY_TRAY_NOTIFY_HWND,
+            REPLAY_TRAY_CLOCK_HWND,
+            REPLAY_PROGMAN_HWND,
+            REPLAY_DEFVIEW_HWND,
+            REPLAY_LISTVIEW_HWND,
+        ];
+        let seq_ok = validate_replay_hwnd_sequence(&boot_hwnds, REPLAY_BOOT_NEXT_HWND);
+        assert!(seq_ok.passed, "boot sequence failed: {:?}", seq_ok.violations);
+        assert_eq!(seq_ok.hwnd_count, REPLAY_BOOT_WINDOW_COUNT);
+        assert_eq!(seq_ok.next_hwnd, REPLAY_BOOT_NEXT_HWND);
+
+        // Wrong nextHwnd must fail.
+        let seq_bad = validate_replay_hwnd_sequence(&boot_hwnds, REPLAY_BOOT_NEXT_HWND + 2);
+        assert!(!seq_bad.passed);
+        assert!(seq_bad
+            .violations
+            .iter()
+            .any(|v| v.kind == HwndViolationKind::NextHwndMismatch));
+
+        // Cross-check every NtEdition expectation against replays/index.json and
+        // public/replays/index.json when running from the repository tree.
+        let candidates = [
+            option_env!("CARGO_MANIFEST_DIR")
+                .map(|m| format!("{m}/../../.."))
+                .unwrap_or_else(|| ".".to_string()),
+            ".".to_string(),
+        ];
+        let mut checked_replays_index = false;
+        let mut checked_public_index = false;
+
+        for root in &candidates {
+            let replays_path = format!("{root}/replays/index.json");
+            if let Ok(text) = std::fs::read_to_string(&replays_path) {
+                checked_replays_index = true;
+                for &edition in &NtEdition::ALL {
+                    let exp = replay_edition_expectation(edition);
+                    assert!(
+                        text.contains(&format!("\"edition\": \"{}\"", exp.slug)),
+                        "missing edition {} in replays/index.json",
+                        exp.slug
+                    );
+                    assert!(
+                        text.contains(&format!("\"version\": \"{}\"", exp.version)),
+                        "missing version {} for {} in replays/index.json",
+                        exp.version,
+                        exp.slug
+                    );
+                    assert!(
+                        text.contains(&format!("\"build\": {}", exp.build)),
+                        "missing build {} for {} in replays/index.json",
+                        exp.build,
+                        exp.slug
+                    );
+                    assert!(
+                        text.contains(&format!("\"themeName\": \"{}\"", exp.theme_name)),
+                        "missing themeName {} for {} in replays/index.json",
+                        exp.theme_name,
+                        exp.slug
+                    );
+                    assert!(
+                        text.contains(&format!(
+                            "\"fontSmoothingMode\": \"{}\"",
+                            exp.font_smoothing_mode
+                        )),
+                        "missing fontSmoothingMode {} for {} in replays/index.json",
+                        exp.font_smoothing_mode,
+                        exp.slug
+                    );
+                    assert!(text.contains(&format!("\"windowCount\": {}", exp.boot_window_count)));
+                    assert!(text.contains(&format!(
+                        "\"apiCallCount\": {}",
+                        exp.boot_api_call_count
+                    )));
+                    assert!(text.contains(&format!(
+                        "\"windowCount\": {}",
+                        exp.interactive_window_count
+                    )));
+                    assert!(text.contains(&format!(
+                        "\"apiCallCount\": {}",
+                        exp.interactive_api_call_count
+                    )));
+                }
+            }
+            let public_path = format!("{root}/public/replays/index.json");
+            if let Ok(text) = std::fs::read_to_string(&public_path) {
+                checked_public_index = true;
+                for &edition in &NtEdition::ALL {
+                    let exp = replay_edition_expectation(edition);
+                    assert!(
+                        text.contains(&format!("\"id\": \"{}\"", exp.slug)),
+                        "missing id {} in public/replays/index.json",
+                        exp.slug
+                    );
+                    assert!(
+                        text.contains(&format!("\"nextHwnd\": \"0x{:08x}\"", exp.next_hwnd)),
+                        "missing nextHwnd 0x{:08x} for {} in public/replays/index.json",
+                        exp.next_hwnd,
+                        exp.slug
+                    );
+                }
+            }
+            if checked_replays_index && checked_public_index {
+                break;
+            }
+        }
+        assert!(
+            checked_replays_index,
+            "expected to locate and verify replays/index.json"
+        );
+        assert!(
+            checked_public_index,
+            "expected to locate and verify public/replays/index.json"
+        );
     }
 }

@@ -579,47 +579,111 @@ impl ClipboardBitmap {
 
     /// Decode a `CF_DIB` (`BITMAPINFOHEADER`) or `CF_DIBV5` (`BITMAPV5HEADER`) payload
     /// into a top-down 32-bit BGRA `ClipboardBitmap`.
+    ///
+    /// Supports 8-bit palettized (`BI_RGB`), 16-bit (`BI_RGB` RGB555 and `BI_BITFIELDS`),
+    /// 24-bit (`BI_RGB`), and 32-bit (`BI_RGB` and `BI_BITFIELDS` with arbitrary channel masks).
     pub fn from_dib_bytes(bytes: &[u8]) -> Result<Self, ClipboardError> {
         let hdr = BitmapInfoHeader::from_bytes(bytes)?;
-        if hdr.bi_width <= 0 || hdr.bi_height == 0 {
+        if hdr.bi_width <= 0 || hdr.bi_height == 0 || hdr.bi_planes != 1 {
             return Err(ClipboardError::MalformedData("invalid DIB dimensions"));
         }
         let width = hdr.bi_width as u32;
         let top_down = hdr.bi_height < 0;
         let height = hdr.bi_height.unsigned_abs();
         let bpp = hdr.bi_bit_count;
-        if bpp != 24 && bpp != 32 {
+        if !matches!(bpp, 8 | 16 | 24 | 32) {
             return Err(ClipboardError::MalformedData("unsupported DIB bit depth"));
         }
         if hdr.bi_compression != BI_RGB && hdr.bi_compression != BI_BITFIELDS {
             return Err(ClipboardError::MalformedData("unsupported DIB compression"));
         }
+        if hdr.bi_compression == BI_BITFIELDS && !matches!(bpp, 16 | 32) {
+            return Err(ClipboardError::MalformedData(
+                "BI_BITFIELDS requires 16-bit or 32-bit DIB",
+            ));
+        }
+
+        let header_size = hdr.bi_size as usize;
+        if header_size > bytes.len() {
+            return Err(ClipboardError::MalformedData("DIB header exceeds buffer"));
+        }
 
         // For 40-byte BITMAPINFOHEADER with BI_BITFIELDS, 3 DWORD color masks follow the header.
-        // For BITMAPV4/V5 (>= 108 bytes), the masks are embedded inside the header itself.
-        let extra_masks = if hdr.bi_size as usize == BITMAPINFOHEADER_SIZE
+        // For BITMAPV2/V3/V4/V5 (>= 52 bytes), the masks are embedded inside the header itself.
+        let extra_masks = if header_size == BITMAPINFOHEADER_SIZE
             && hdr.bi_compression == BI_BITFIELDS
         {
             12usize
         } else {
             0usize
         };
-        let palette_bytes = (hdr.bi_clr_used as usize) * 4;
-        let pixel_offset = (hdr.bi_size as usize)
+
+        let masks = if hdr.bi_compression == BI_BITFIELDS {
+            let mask_base = if extra_masks > 0 {
+                header_size
+            } else {
+                BITMAPINFOHEADER_SIZE
+            };
+            if bytes.len() < mask_base + 12 {
+                return Err(ClipboardError::MalformedData("DIB bitfield masks truncated"));
+            }
+            let r_mask = read_u32_le(bytes, mask_base);
+            let g_mask = read_u32_le(bytes, mask_base + 4);
+            let b_mask = read_u32_le(bytes, mask_base + 8);
+            let a_mask = if extra_masks == 0 && header_size >= 56 {
+                read_u32_le(bytes, mask_base + 12)
+            } else {
+                0
+            };
+            Some((r_mask, g_mask, b_mask, a_mask))
+        } else {
+            None
+        };
+
+        let palette_entries = if bpp == 8 {
+            if hdr.bi_clr_used == 0 {
+                256usize
+            } else {
+                hdr.bi_clr_used as usize
+            }
+        } else {
+            hdr.bi_clr_used as usize
+        };
+        let palette_bytes = palette_entries
+            .checked_mul(4)
+            .ok_or(ClipboardError::MalformedData("DIB palette size overflow"))?;
+        let palette_offset = header_size
             .checked_add(extra_masks)
-            .and_then(|v| v.checked_add(palette_bytes))
+            .ok_or(ClipboardError::MalformedData("DIB offset overflow"))?;
+        let pixel_offset = palette_offset
+            .checked_add(palette_bytes)
             .ok_or(ClipboardError::MalformedData("DIB offset overflow"))?;
 
-        let src_stride = (((width as usize) * (bpp as usize) + 31) / 32) * 4;
+        let row_bits = (width as usize)
+            .checked_mul(bpp as usize)
+            .and_then(|v| v.checked_add(31))
+            .ok_or(ClipboardError::MalformedData("DIB stride overflow"))?;
+        let src_stride = (row_bits / 32)
+            .checked_mul(4)
+            .ok_or(ClipboardError::MalformedData("DIB stride overflow"))?;
         let required_pixels = src_stride
             .checked_mul(height as usize)
             .ok_or(ClipboardError::MalformedData("DIB pixel size overflow"))?;
-        if bytes.len() < pixel_offset + required_pixels {
+        let end_offset = pixel_offset
+            .checked_add(required_pixels)
+            .ok_or(ClipboardError::MalformedData("DIB buffer size overflow"))?;
+        if bytes.len() < end_offset {
             return Err(ClipboardError::MalformedData("DIB pixel buffer truncated"));
         }
 
-        let pixels = &bytes[pixel_offset..pixel_offset + required_pixels];
-        let mut bgra = vec![0u8; (width as usize) * (height as usize) * 4];
+        let dst_len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or(ClipboardError::MalformedData("bitmap dimensions overflow"))?;
+
+        let palette = &bytes[palette_offset..pixel_offset];
+        let pixels = &bytes[pixel_offset..end_offset];
+        let mut bgra = vec![0u8; dst_len];
         for dst_y in 0..(height as usize) {
             let src_y = if top_down {
                 dst_y
@@ -627,16 +691,73 @@ impl ClipboardBitmap {
                 (height as usize) - 1 - dst_y
             };
             let src_row = &pixels[src_y * src_stride..(src_y + 1) * src_stride];
-            let dst_row = &mut bgra[dst_y * (width as usize) * 4..(dst_y + 1) * (width as usize) * 4];
-            if bpp == 32 {
-                dst_row.copy_from_slice(&src_row[..(width as usize) * 4]);
-            } else {
-                for x in 0..(width as usize) {
-                    dst_row[x * 4] = src_row[x * 3];
-                    dst_row[x * 4 + 1] = src_row[x * 3 + 1];
-                    dst_row[x * 4 + 2] = src_row[x * 3 + 2];
-                    dst_row[x * 4 + 3] = 0xFF;
+            let dst_row =
+                &mut bgra[dst_y * (width as usize) * 4..(dst_y + 1) * (width as usize) * 4];
+            match bpp {
+                32 => {
+                    if let Some((r_mask, g_mask, b_mask, a_mask)) = masks {
+                        if r_mask == 0x00FF_0000
+                            && g_mask == 0x0000_FF00
+                            && b_mask == 0x0000_00FF
+                            && a_mask == 0xFF00_0000
+                        {
+                            dst_row.copy_from_slice(&src_row[..(width as usize) * 4]);
+                        } else {
+                            for x in 0..(width as usize) {
+                                let px = read_u32_le(src_row, x * 4);
+                                dst_row[x * 4] = extract_masked_channel(px, b_mask);
+                                dst_row[x * 4 + 1] = extract_masked_channel(px, g_mask);
+                                dst_row[x * 4 + 2] = extract_masked_channel(px, r_mask);
+                                dst_row[x * 4 + 3] = if a_mask != 0 {
+                                    extract_masked_channel(px, a_mask)
+                                } else {
+                                    0xFF
+                                };
+                            }
+                        }
+                    } else {
+                        dst_row.copy_from_slice(&src_row[..(width as usize) * 4]);
+                    }
                 }
+                24 => {
+                    for x in 0..(width as usize) {
+                        dst_row[x * 4] = src_row[x * 3];
+                        dst_row[x * 4 + 1] = src_row[x * 3 + 1];
+                        dst_row[x * 4 + 2] = src_row[x * 3 + 2];
+                        dst_row[x * 4 + 3] = 0xFF;
+                    }
+                }
+                16 => {
+                    let (r_mask, g_mask, b_mask, a_mask) =
+                        masks.unwrap_or((0x7C00, 0x03E0, 0x001F, 0));
+                    for x in 0..(width as usize) {
+                        let px = read_u16_le(src_row, x * 2) as u32;
+                        dst_row[x * 4] = extract_masked_channel(px, b_mask);
+                        dst_row[x * 4 + 1] = extract_masked_channel(px, g_mask);
+                        dst_row[x * 4 + 2] = extract_masked_channel(px, r_mask);
+                        dst_row[x * 4 + 3] = if a_mask != 0 {
+                            extract_masked_channel(px, a_mask)
+                        } else {
+                            0xFF
+                        };
+                    }
+                }
+                8 => {
+                    for x in 0..(width as usize) {
+                        let idx = (src_row[x] as usize) * 4;
+                        if idx + 3 <= palette.len() {
+                            dst_row[x * 4] = palette[idx];
+                            dst_row[x * 4 + 1] = palette[idx + 1];
+                            dst_row[x * 4 + 2] = palette[idx + 2];
+                        } else {
+                            dst_row[x * 4] = 0;
+                            dst_row[x * 4 + 1] = 0;
+                            dst_row[x * 4 + 2] = 0;
+                        }
+                        dst_row[x * 4 + 3] = 0xFF;
+                    }
+                }
+                _ => unreachable!(),
             }
         }
         Self::new(width, height, bgra)
@@ -730,13 +851,17 @@ pub fn build_hdrop_unicode(paths: &[&str], pt_x: i32, pt_y: i32, f_nc: bool) -> 
     let mut out = Vec::new();
     out.extend_from_slice(&hdr.to_bytes());
     for path in paths {
-        if path.is_empty() {
-            continue;
-        }
+        let mut wrote_any = false;
         for unit in path.encode_utf16() {
+            if unit == 0 {
+                continue;
+            }
             out.extend_from_slice(&unit.to_le_bytes());
+            wrote_any = true;
         }
-        out.extend_from_slice(&0u16.to_le_bytes());
+        if wrote_any {
+            out.extend_from_slice(&0u16.to_le_bytes());
+        }
     }
     out.extend_from_slice(&0u16.to_le_bytes());
     out
@@ -755,13 +880,17 @@ pub fn build_hdrop_ansi(paths: &[&str], pt_x: i32, pt_y: i32, f_nc: bool) -> Vec
     let mut out = Vec::new();
     out.extend_from_slice(&hdr.to_bytes());
     for path in paths {
-        if path.is_empty() {
-            continue;
-        }
+        let mut wrote_any = false;
         for c in path.chars() {
+            if c == '\0' {
+                continue;
+            }
             out.push(char_to_cp1252_byte(c));
+            wrote_any = true;
         }
-        out.push(0);
+        if wrote_any {
+            out.push(0);
+        }
     }
     out.push(0);
     out
@@ -882,6 +1011,7 @@ pub fn rtf_to_plain_text(rtf: &[u8]) -> String {
     let mut out = String::new();
     let mut i = 0usize;
     let mut skip_chars: usize = 0;
+    let mut pending_high_surrogate: Option<u16> = None;
 
     while i < rtf.len() {
         let b = rtf[i];
@@ -1051,8 +1181,22 @@ pub fn rtf_to_plain_text(rtf: &[u8]) -> String {
                                     } else {
                                         n as u32
                                     };
-                                    if let Some(ch) = char::from_u32(code_unit) {
-                                        out.push(ch);
+                                    if (0xD800..=0xDBFF).contains(&code_unit) {
+                                        pending_high_surrogate = Some(code_unit as u16);
+                                    } else if (0xDC00..=0xDFFF).contains(&code_unit) {
+                                        if let Some(hi) = pending_high_surrogate.take() {
+                                            let pair = [hi, code_unit as u16];
+                                            for decoded in char::decode_utf16(pair) {
+                                                if let Ok(ch) = decoded {
+                                                    out.push(ch);
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        pending_high_surrogate = None;
+                                        if let Some(ch) = char::from_u32(code_unit) {
+                                            out.push(ch);
+                                        }
                                     }
                                     skip_chars = stack.last().map(|s| s.uc).unwrap_or(1);
                                 }
@@ -1155,7 +1299,13 @@ pub fn build_cf_html(html_fragment: &str, source_url: Option<&str>) -> Vec<u8> {
     let prefix = "<html>\r\n<body>\r\n<!--StartFragment-->";
     let suffix = "<!--EndFragment-->\r\n</body>\r\n</html>";
     let source_line = match source_url {
-        Some(url) => format!("SourceURL:{}\r\n", url),
+        Some(url) => {
+            let clean: String = url
+                .chars()
+                .filter(|&c| c != '\r' && c != '\n' && c != '\0')
+                .collect();
+            format!("SourceURL:{}\r\n", clean)
+        }
         None => String::new(),
     };
     let header_template = format!(
@@ -1176,22 +1326,26 @@ pub fn build_cf_html(html_fragment: &str, source_url: Option<&str>) -> Vec<u8> {
 
 /// Parse a Win32 `"HTML Format"` (`CF_HTML`) clipboard payload.
 pub fn parse_cf_html(data: &[u8]) -> Result<CfHtmlDocument, ClipboardError> {
-    let text = std::str::from_utf8(data)
+    let trimmed_bytes = match data.iter().position(|&b| b == 0) {
+        Some(nul_pos) => &data[..nul_pos],
+        None => data,
+    };
+    let text = std::str::from_utf8(trimmed_bytes)
         .map_err(|_| ClipboardError::MalformedData("CF_HTML is not valid UTF-8"))?;
     let mut version = String::new();
-    let mut start_html = None;
-    let mut end_html = None;
-    let mut start_fragment = None;
-    let mut end_fragment = None;
+    let mut start_html: Option<isize> = None;
+    let mut end_html: Option<isize> = None;
+    let mut start_fragment: Option<usize> = None;
+    let mut end_fragment: Option<usize> = None;
     let mut source_url = None;
 
     for line in text.lines() {
         if let Some(v) = line.strip_prefix("Version:") {
             version = v.trim().to_string();
         } else if let Some(v) = line.strip_prefix("StartHTML:") {
-            start_html = v.trim().parse::<usize>().ok();
+            start_html = v.trim().parse::<isize>().ok();
         } else if let Some(v) = line.strip_prefix("EndHTML:") {
-            end_html = v.trim().parse::<usize>().ok();
+            end_html = v.trim().parse::<isize>().ok();
         } else if let Some(v) = line.strip_prefix("StartFragment:") {
             start_fragment = v.trim().parse::<usize>().ok();
         } else if let Some(v) = line.strip_prefix("EndFragment:") {
@@ -1203,16 +1357,35 @@ pub fn parse_cf_html(data: &[u8]) -> Result<CfHtmlDocument, ClipboardError> {
         }
     }
 
-    let sh = start_html.ok_or(ClipboardError::MalformedData("missing StartHTML"))?;
-    let eh = end_html.ok_or(ClipboardError::MalformedData("missing EndHTML"))?;
     let sf = start_fragment.ok_or(ClipboardError::MalformedData("missing StartFragment"))?;
     let ef = end_fragment.ok_or(ClipboardError::MalformedData("missing EndFragment"))?;
+    let raw_sh = start_html.ok_or(ClipboardError::MalformedData("missing StartHTML"))?;
+    let raw_eh = end_html.ok_or(ClipboardError::MalformedData("missing EndHTML"))?;
 
-    if sh > eh || sf > ef || eh > data.len() || ef > data.len() {
+    // Per the CF_HTML specification, StartHTML:-1 / EndHTML:-1 indicates fragment-only data.
+    let (sh, eh) = if raw_sh == -1 && raw_eh == -1 {
+        (sf, ef)
+    } else if raw_sh < 0 || raw_eh < 0 {
+        return Err(ClipboardError::MalformedData("negative CF_HTML offset"));
+    } else {
+        (raw_sh as usize, raw_eh as usize)
+    };
+
+    if sh > eh
+        || sf > ef
+        || sf < sh
+        || ef > eh
+        || eh > trimmed_bytes.len()
+        || ef > trimmed_bytes.len()
+        || !text.is_char_boundary(sh)
+        || !text.is_char_boundary(eh)
+        || !text.is_char_boundary(sf)
+        || !text.is_char_boundary(ef)
+    {
         return Err(ClipboardError::MalformedData("CF_HTML offsets out of bounds"));
     }
-    let html = String::from_utf8_lossy(&data[sh..eh]).into_owned();
-    let fragment = String::from_utf8_lossy(&data[sf..ef]).into_owned();
+    let html = text[sh..eh].to_string();
+    let fragment = text[sf..ef].to_string();
     Ok(CfHtmlDocument {
         version,
         start_html: sh,
@@ -2638,10 +2811,21 @@ impl ClipboardViewerApp {
         }
 
         let cf_rtf = clipboard.cf_rtf();
+        let cf_html = clipboard.cf_html();
         let chosen = match self.selected_format {
             Some(fmt) if clipboard.is_clipboard_format_available(fmt) => Some(fmt),
             _ => {
-                let priority = [CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT, cf_rtf, CF_HDROP, CF_DIB, CF_DIBV5, CF_BITMAP];
+                let priority = [
+                    CF_UNICODETEXT,
+                    CF_TEXT,
+                    CF_OEMTEXT,
+                    cf_rtf,
+                    cf_html,
+                    CF_HDROP,
+                    CF_DIB,
+                    CF_DIBV5,
+                    CF_BITMAP,
+                ];
                 let picked = clipboard.get_priority_clipboard_format(&priority);
                 if picked > 0 {
                     Some(picked as u32)
@@ -2669,13 +2853,18 @@ impl ClipboardViewerApp {
                 .get_clipboard_data(cf_rtf)
                 .map(|b| rtf_to_plain_text(&b))
                 .unwrap_or_default(),
+            Some(fmt) if fmt == cf_html => clipboard
+                .get_clipboard_data(cf_html)
+                .and_then(|b| parse_cf_html(&b))
+                .map(|doc| doc.fragment)
+                .unwrap_or_default(),
             Some(CF_HDROP) => clipboard
                 .get_clipboard_data(CF_HDROP)
                 .and_then(|b| parse_hdrop(&b))
                 .map(|p| p.files.join("\r\n"))
                 .unwrap_or_default(),
-            Some(CF_DIB) | Some(CF_DIBV5) => clipboard
-                .get_clipboard_data(CF_DIB)
+            Some(fmt @ (CF_DIB | CF_DIBV5)) => clipboard
+                .get_clipboard_data(fmt)
                 .and_then(|b| ClipboardBitmap::from_dib_bytes(&b))
                 .map(|bmp| format!("DIB {}x{} (32-bit BGRA)", bmp.width, bmp.height))
                 .unwrap_or_default(),
@@ -2737,6 +2926,25 @@ fn read_u32_le(bytes: &[u8], off: usize) -> u32 {
 #[inline]
 fn read_i32_le(bytes: &[u8], off: usize) -> i32 {
     i32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+}
+
+#[inline]
+fn extract_masked_channel(pixel: u32, mask: u32) -> u8 {
+    if mask == 0 {
+        return 0;
+    }
+    let shift = mask.trailing_zeros();
+    let shifted_mask = mask >> shift;
+    let bits = shifted_mask.count_ones();
+    if bits == 0 {
+        return 0;
+    }
+    let val = (pixel & mask) >> shift;
+    if bits >= 8 {
+        (val >> (bits - 8)) as u8
+    } else {
+        ((val * 255 + (shifted_mask / 2)) / shifted_mask) as u8
+    }
 }
 
 #[inline]
@@ -3302,5 +3510,297 @@ mod tests {
             .unwrap());
         assert!(viewer.preview_text.is_empty());
         assert_eq!(cb.count_clipboard_formats(), 0);
+    }
+
+    #[test]
+    fn cf_unicodetext_roundtrip_surrogates_cjk_crlf_and_empty() {
+        let mut cb = Win32Clipboard::new();
+        let text = "Hello \u{4E16}\u{754C}!\r\nEmoji: \u{1F600}\u{1F680}\r\nCaf\u{00E9} \u{20AC}";
+
+        cb.open_clipboard(0xC01).unwrap();
+        cb.empty_clipboard().unwrap();
+        cb.set_clipboard_data(CF_UNICODETEXT, Some(encode_utf16le_nul(text)))
+            .unwrap();
+        cb.close_clipboard().unwrap();
+
+        cb.open_clipboard(0xC02).unwrap();
+        let raw = cb.get_clipboard_data(CF_UNICODETEXT).unwrap();
+        assert_eq!(raw.len() % 2, 0);
+        assert_eq!(&raw[raw.len() - 2..], &[0, 0]);
+        assert_eq!(decode_utf16le_nul(&raw), text);
+
+        // Synthesized CF_TEXT replaces unrepresentable CJK/emoji with '?' while preserving CP1252.
+        let ansi = cb.get_clipboard_data(CF_TEXT).unwrap();
+        assert_eq!(
+            decode_cp1252_nul(&ansi),
+            "Hello ??!\r\nEmoji: ??\r\nCaf\u{00E9} \u{20AC}"
+        );
+        cb.close_clipboard().unwrap();
+
+        // Empty string round-trip produces a 2-byte NUL UTF-16LE buffer.
+        cb.open_clipboard(0xC01).unwrap();
+        cb.empty_clipboard().unwrap();
+        cb.set_clipboard_data(CF_UNICODETEXT, Some(encode_utf16le_nul("")))
+            .unwrap();
+        let empty_raw = cb.get_clipboard_data(CF_UNICODETEXT).unwrap();
+        assert_eq!(empty_raw, vec![0, 0]);
+        assert_eq!(decode_utf16le_nul(&empty_raw), "");
+        cb.close_clipboard().unwrap();
+    }
+
+    #[test]
+    fn cf_dib_bitfields_rgba_rgb565_rgb555_and_8bpp_palette() {
+        // 1. 32-bit BI_BITFIELDS (40-byte BITMAPINFOHEADER + 3 RGBA masks, no alpha mask -> alpha 0xFF).
+        let hdr32 = BitmapInfoHeader {
+            bi_size: BITMAPINFOHEADER_SIZE as u32,
+            bi_width: 2,
+            bi_height: -1, // top-down
+            bi_planes: 1,
+            bi_bit_count: 32,
+            bi_compression: BI_BITFIELDS,
+            bi_size_image: 8,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: 0,
+            bi_clr_important: 0,
+        };
+        let mut dib32 = Vec::new();
+        dib32.extend_from_slice(&hdr32.to_bytes());
+        // Red in low byte (RGBA order) instead of BGRA.
+        dib32.extend_from_slice(&0x0000_00FFu32.to_le_bytes()); // R mask
+        dib32.extend_from_slice(&0x0000_FF00u32.to_le_bytes()); // G mask
+        dib32.extend_from_slice(&0x00FF_0000u32.to_le_bytes()); // B mask
+        // Pixel 0: R=0xAA, G=0xBB, B=0xCC -> 0x00CC_BBAA
+        dib32.extend_from_slice(&0x00CC_BBAAu32.to_le_bytes());
+        // Pixel 1: R=0x10, G=0x20, B=0x30 -> 0x0030_2010
+        dib32.extend_from_slice(&0x0030_2010u32.to_le_bytes());
+
+        let mut cb = Win32Clipboard::new();
+        cb.open_clipboard(0xD01).unwrap();
+        cb.empty_clipboard().unwrap();
+        cb.set_clipboard_data(CF_DIB, Some(dib32)).unwrap();
+        let synthesized_bmp =
+            ClipboardBitmap::from_cf_bitmap_bytes(&cb.get_clipboard_data(CF_BITMAP).unwrap())
+                .unwrap();
+        assert_eq!(
+            synthesized_bmp.bgra_pixels,
+            vec![0xCC, 0xBB, 0xAA, 0xFF, 0x30, 0x20, 0x10, 0xFF]
+        );
+        cb.close_clipboard().unwrap();
+
+        // 2. 16-bit BI_BITFIELDS (RGB565: R=0xF800, G=0x07E0, B=0x001F).
+        let hdr565 = BitmapInfoHeader {
+            bi_size: BITMAPINFOHEADER_SIZE as u32,
+            bi_width: 2,
+            bi_height: -1,
+            bi_planes: 1,
+            bi_bit_count: 16,
+            bi_compression: BI_BITFIELDS,
+            bi_size_image: 4,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: 0,
+            bi_clr_important: 0,
+        };
+        let mut dib565 = Vec::new();
+        dib565.extend_from_slice(&hdr565.to_bytes());
+        dib565.extend_from_slice(&0x0000_F800u32.to_le_bytes());
+        dib565.extend_from_slice(&0x0000_07E0u32.to_le_bytes());
+        dib565.extend_from_slice(&0x0000_001Fu32.to_le_bytes());
+        dib565.extend_from_slice(&0xF800u16.to_le_bytes()); // pure red
+        dib565.extend_from_slice(&0x07E0u16.to_le_bytes()); // pure green
+        let bmp565 = ClipboardBitmap::from_dib_bytes(&dib565).unwrap();
+        assert_eq!(
+            bmp565.bgra_pixels,
+            vec![0x00, 0x00, 0xFF, 0xFF, 0x00, 0xFF, 0x00, 0xFF]
+        );
+
+        // 3. 16-bit BI_RGB (RGB555).
+        let hdr555 = BitmapInfoHeader {
+            bi_size: BITMAPINFOHEADER_SIZE as u32,
+            bi_width: 1,
+            bi_height: -1,
+            bi_planes: 1,
+            bi_bit_count: 16,
+            bi_compression: BI_RGB,
+            bi_size_image: 4,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: 0,
+            bi_clr_important: 0,
+        };
+        let mut dib555 = Vec::new();
+        dib555.extend_from_slice(&hdr555.to_bytes());
+        dib555.extend_from_slice(&0x001Fu16.to_le_bytes()); // pure blue + 2 pad bytes
+        dib555.extend_from_slice(&[0, 0]);
+        let bmp555 = ClipboardBitmap::from_dib_bytes(&dib555).unwrap();
+        assert_eq!(bmp555.bgra_pixels, vec![0xFF, 0x00, 0x00, 0xFF]);
+
+        // 4. 8-bit palettized BI_RGB with 2 palette entries.
+        let hdr8 = BitmapInfoHeader {
+            bi_size: BITMAPINFOHEADER_SIZE as u32,
+            bi_width: 2,
+            bi_height: -1,
+            bi_planes: 1,
+            bi_bit_count: 8,
+            bi_compression: BI_RGB,
+            bi_size_image: 4,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: 2,
+            bi_clr_important: 2,
+        };
+        let mut dib8 = Vec::new();
+        dib8.extend_from_slice(&hdr8.to_bytes());
+        dib8.extend_from_slice(&[0x00, 0x00, 0xFF, 0x00]); // idx 0: red
+        dib8.extend_from_slice(&[0xFF, 0x00, 0x00, 0x00]); // idx 1: blue
+        dib8.extend_from_slice(&[0, 1, 0, 0]); // row (2 pixels + 2 pad)
+        let bmp8 = ClipboardBitmap::from_dib_bytes(&dib8).unwrap();
+        assert_eq!(
+            bmp8.bgra_pixels,
+            vec![0x00, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0xFF]
+        );
+
+        // 5. Malformed DIB with overflowed biClrUsed is rejected without panic.
+        let bad_hdr = BitmapInfoHeader {
+            bi_size: BITMAPINFOHEADER_SIZE as u32,
+            bi_width: 1,
+            bi_height: 1,
+            bi_planes: 1,
+            bi_bit_count: 32,
+            bi_compression: BI_RGB,
+            bi_size_image: 4,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: u32::MAX,
+            bi_clr_important: 0,
+        };
+        assert!(ClipboardBitmap::from_dib_bytes(&bad_hdr.to_bytes()).is_err());
+    }
+
+    #[test]
+    fn cf_hdrop_clipboard_roundtrip_unicode_ansi_empty_and_embedded_nul() {
+        let mut cb = Win32Clipboard::new();
+        let paths = [
+            "C:\\Users\\vida\\My Docs\\\u{65E5}\u{672C}\u{8A9E}.txt",
+            "C:\\Program Files\\vibeOS\\app\0name.exe",
+        ];
+        let payload = build_hdrop_unicode(&paths, -16, 48, false);
+
+        cb.open_clipboard(0xE01).unwrap();
+        cb.empty_clipboard().unwrap();
+        cb.set_clipboard_data(CF_HDROP, Some(payload)).unwrap();
+        cb.close_clipboard().unwrap();
+
+        cb.open_clipboard(0xE02).unwrap();
+        let fetched = cb.get_clipboard_data(CF_HDROP).unwrap();
+        cb.close_clipboard().unwrap();
+
+        let parsed = parse_hdrop(&fetched).unwrap();
+        assert_eq!(parsed.header.pt_x, -16);
+        assert_eq!(parsed.header.pt_y, 48);
+        assert_eq!(parsed.files.len(), 2);
+        assert_eq!(parsed.files[0], paths[0]);
+        assert_eq!(parsed.files[1], "C:\\Program Files\\vibeOS\\appname.exe");
+
+        // DragQueryFileW edge cases: max_chars == 1 (only room for NUL) and out-of-range index.
+        assert_eq!(
+            drag_query_file_w(&fetched, 0, 1).unwrap(),
+            DragQueryResult::Path {
+                text: String::new(),
+                chars_copied: 0,
+            }
+        );
+        assert!(drag_query_file_w(&fetched, 2, 260).is_err());
+
+        // Empty HDROP list round-trips cleanly.
+        let empty_hdrop = build_hdrop_unicode(&[], 0, 0, true);
+        assert_eq!(
+            drag_query_file_w(&empty_hdrop, DRAG_QUERY_FILE_COUNT, 0).unwrap(),
+            DragQueryResult::Count(0)
+        );
+        assert_eq!(drag_query_point(&empty_hdrop).unwrap(), (0, 0, false));
+
+        // Truncated or out-of-bounds pFiles header is rejected.
+        assert!(parse_hdrop(&[0u8; 10]).is_err());
+        let bad_hdr = DropFilesHeader {
+            p_files: 99,
+            pt_x: 0,
+            pt_y: 0,
+            f_nc: 0,
+            f_wide: 1,
+        };
+        assert!(parse_hdrop(&bad_hdr.to_bytes()).is_err());
+    }
+
+    #[test]
+    fn cf_html_clipboard_roundtrip_utf8_trailing_nul_and_malformed_rejection() {
+        let mut cb = Win32Clipboard::new();
+        let cf_html = cb.cf_html();
+        let fragment = "<p>Caf\u{00E9} \u{20AC}100 \u{1F600}</p>";
+        let mut raw = build_cf_html(fragment, Some("https://example.test/a\r\nInjected:1"));
+        // Simulate real Windows browsers appending a trailing NUL byte.
+        raw.push(0);
+
+        cb.open_clipboard(0xF01).unwrap();
+        cb.empty_clipboard().unwrap();
+        cb.set_clipboard_data(cf_html, Some(raw)).unwrap();
+        cb.close_clipboard().unwrap();
+
+        cb.open_clipboard(0xF02).unwrap();
+        let fetched = cb.get_clipboard_data(cf_html).unwrap();
+        cb.close_clipboard().unwrap();
+
+        let doc = parse_cf_html(&fetched).unwrap();
+        assert_eq!(doc.version, "0.9");
+        assert_eq!(doc.fragment, fragment);
+        assert_eq!(
+            doc.source_url.as_deref(),
+            Some("https://example.test/aInjected:1")
+        );
+        assert!(doc.start_html <= doc.start_fragment);
+        assert!(doc.end_fragment <= doc.end_html);
+
+        // ClipboardViewerApp previews CF_HTML fragment when it is the active format.
+        let mut viewer = ClipboardViewerApp::new(0xF03);
+        viewer.refresh(&mut cb).unwrap();
+        assert_eq!(viewer.preview_text, fragment);
+
+        // Fragment-only CF_HTML (StartHTML:-1 / EndHTML:-1) parses cleanly.
+        let frag_body = "<b>Hello</b>";
+        let frag_hdr_template = format!(
+            "Version:0.9\r\nStartHTML:-1\r\nEndHTML:-1\r\nStartFragment:{:010}\r\nEndFragment:{:010}\r\n",
+            0, 0
+        );
+        let sf = frag_hdr_template.len();
+        let ef = sf + frag_body.len();
+        let frag_only = format!(
+            "Version:0.9\r\nStartHTML:-1\r\nEndHTML:-1\r\nStartFragment:{:010}\r\nEndFragment:{:010}\r\n{}",
+            sf, ef, frag_body
+        );
+        let parsed_frag_only = parse_cf_html(frag_only.as_bytes()).unwrap();
+        assert_eq!(parsed_frag_only.fragment, frag_body);
+        assert_eq!(parsed_frag_only.html, frag_body);
+
+        // Malformed CF_HTML: fragment outside HTML range or mid-UTF-8 char offset is rejected.
+        let bad_bounds = b"Version:0.9\r\nStartHTML:0000000105\r\nEndHTML:0000000108\r\nStartFragment:0000000100\r\nEndFragment:0000000110\r\n<html></html>";
+        assert!(parse_cf_html(bad_bounds).is_err());
+
+        // Mid-UTF-8 boundary: '\u{20AC}' is 3 bytes at the start of fragment.
+        let utf8_raw = build_cf_html("\u{20AC}", None);
+        let mut s = String::from_utf8(utf8_raw).unwrap();
+        let valid_doc = parse_cf_html(s.as_bytes()).unwrap();
+        let bad_sf = format!("StartFragment:{:010}", valid_doc.start_fragment + 1);
+        let good_sf = format!("StartFragment:{:010}", valid_doc.start_fragment);
+        s = s.replacen(&good_sf, &bad_sf, 1);
+        assert!(parse_cf_html(s.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn rtf_roundtrip_with_unicode_surrogate_pairs() {
+        let text = "Hello \u{1F600} Caf\u{00E9}\r\nLine 2";
+        let rtf = plain_text_to_rtf(text);
+        assert!(is_valid_rtf(&rtf));
+        assert_eq!(rtf_to_plain_text(&rtf), text);
     }
 }

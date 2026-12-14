@@ -1538,6 +1538,90 @@ pub enum BrushKind {
     Watercolor,
 }
 
+impl BrushKind {
+    pub const ALL: [BrushKind; 8] = [
+        Self::Brush,
+        Self::Calligraphy,
+        Self::Airbrush,
+        Self::Oil,
+        Self::Crayon,
+        Self::Marker,
+        Self::NaturalPencil,
+        Self::Watercolor,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Brush => "Brush",
+            Self::Calligraphy => "Callig",
+            Self::Airbrush => "Airbrsh",
+            Self::Oil => "Oil",
+            Self::Crayon => "Crayon",
+            Self::Marker => "Marker",
+            Self::NaturalPencil => "Pencil",
+            Self::Watercolor => "Water",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Brush => Self::Calligraphy,
+            Self::Calligraphy => Self::Airbrush,
+            Self::Airbrush => Self::Oil,
+            Self::Oil => Self::Crayon,
+            Self::Crayon => Self::Marker,
+            Self::Marker => Self::NaturalPencil,
+            Self::NaturalPencil => Self::Watercolor,
+            Self::Watercolor => Self::Brush,
+        }
+    }
+}
+
+/// Layer compositing blend modes supported by the multi-layer engine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LayerBlendMode {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+}
+
+impl LayerBlendMode {
+    pub const ALL: [LayerBlendMode; 6] = [
+        Self::Normal,
+        Self::Multiply,
+        Self::Screen,
+        Self::Overlay,
+        Self::Darken,
+        Self::Lighten,
+    ];
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Normal => "Nrm",
+            Self::Multiply => "Mul",
+            Self::Screen => "Scr",
+            Self::Overlay => "Ovl",
+            Self::Darken => "Drk",
+            Self::Lighten => "Lgt",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Normal => Self::Multiply,
+            Self::Multiply => Self::Screen,
+            Self::Screen => Self::Overlay,
+            Self::Overlay => Self::Darken,
+            Self::Darken => Self::Lighten,
+            Self::Lighten => Self::Normal,
+        }
+    }
+}
+
 /// Supported discrete zoom steps in percent.
 pub const ZOOM_LEVELS: &[u16] = &[12, 25, 50, 100, 200, 300, 400, 600, 800];
 
@@ -1612,6 +1696,28 @@ struct CanvasSnapshot {
     canvas_height: u32,
     layers: Vec<PaintLayer>,
     active_layer: usize,
+    layer_blend_modes: std::collections::BTreeMap<u32, LayerBlendMode>,
+    selection: Option<PxRect>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClipboardBuffer {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MicaToolbarExtras {
+    color1_rect: Option<PxRect>,
+    color2_rect: Option<PxRect>,
+    brush_rect: Option<PxRect>,
+    size_dec_rect: Option<PxRect>,
+    size_label_rect: Option<PxRect>,
+    size_inc_rect: Option<PxRect>,
+    undo_rect: Option<PxRect>,
+    redo_rect: Option<PxRect>,
+    remove_bg_rect: Option<PxRect>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1661,8 +1767,16 @@ pub struct Win11PaintLayout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HitRegion {
     MenuItem(usize),
+    MenuDropdownItem(u32),
     ToolButton(PaintTool),
     ColorSwatch(usize),
+    ColorSlotSelect(u8),
+    BrushCycleButton,
+    StrokeSizeDecrease,
+    StrokeSizeIncrease,
+    UndoButton,
+    RedoButton,
+    RemoveBgButton,
     ThemeToggle,
     LayersPanelToggle,
     AddLayerButton,
@@ -1673,6 +1787,8 @@ pub enum HitRegion {
     LayerMoveDown(usize),
     LayerMergeDown(usize),
     LayerDelete(usize),
+    LayerLockToggle(usize),
+    LayerBlendCycle(usize),
     ZoomOutButton,
     ZoomInButton,
     ZoomSlider(u16),
@@ -1717,6 +1833,14 @@ pub struct Win11MsPaintRecomp {
     pub exit_requested: bool,
     undo_stack: Vec<CanvasSnapshot>,
     redo_stack: Vec<CanvasSnapshot>,
+    active_color_slot: u8,
+    layer_blend_modes: std::collections::BTreeMap<u32, LayerBlendMode>,
+    selection: Option<PxRect>,
+    clipboard: Option<ClipboardBuffer>,
+    drag_anchor: Option<(i32, i32)>,
+    drag_last: Option<(i32, i32)>,
+    dragging_opacity_layer: Option<usize>,
+    dragging_zoom: bool,
 }
 
 impl Default for Win11MsPaintRecomp {
@@ -1760,6 +1884,14 @@ impl Win11MsPaintRecomp {
             exit_requested: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            active_color_slot: 1,
+            layer_blend_modes: std::collections::BTreeMap::new(),
+            selection: None,
+            clipboard: None,
+            drag_anchor: None,
+            drag_last: None,
+            dragging_opacity_layer: None,
+            dragging_zoom: false,
         }
     }
 
@@ -1815,6 +1947,8 @@ impl Win11MsPaintRecomp {
             canvas_height: self.canvas_height,
             layers: self.layers.clone(),
             active_layer: self.active_layer,
+            layer_blend_modes: self.layer_blend_modes.clone(),
+            selection: self.selection,
         });
         if self.undo_stack.len() > 32 {
             self.undo_stack.remove(0);
@@ -1839,11 +1973,15 @@ impl Win11MsPaintRecomp {
             canvas_height: self.canvas_height,
             layers: self.layers.clone(),
             active_layer: self.active_layer,
+            layer_blend_modes: self.layer_blend_modes.clone(),
+            selection: self.selection,
         });
         self.canvas_width = prev.canvas_width;
         self.canvas_height = prev.canvas_height;
         self.layers = prev.layers;
         self.active_layer = prev.active_layer.min(self.layers.len().saturating_sub(1));
+        self.layer_blend_modes = prev.layer_blend_modes;
+        self.selection = prev.selection;
         self.status_message = "Undid last action".to_string();
         true
     }
@@ -1857,11 +1995,15 @@ impl Win11MsPaintRecomp {
             canvas_height: self.canvas_height,
             layers: self.layers.clone(),
             active_layer: self.active_layer,
+            layer_blend_modes: self.layer_blend_modes.clone(),
+            selection: self.selection,
         });
         self.canvas_width = next.canvas_width;
         self.canvas_height = next.canvas_height;
         self.layers = next.layers;
         self.active_layer = next.active_layer.min(self.layers.len().saturating_sub(1));
+        self.layer_blend_modes = next.layer_blend_modes;
+        self.selection = next.selection;
         self.status_message = "Redid action".to_string();
         true
     }
@@ -1869,6 +2011,92 @@ impl Win11MsPaintRecomp {
     // -----------------------------------------------------------------------
     // Layer Operations
     // -----------------------------------------------------------------------
+
+    /// Returns the blend mode assigned to the layer at `index`.
+    pub fn layer_blend_mode(&self, index: usize) -> LayerBlendMode {
+        self.layers
+            .get(index)
+            .and_then(|l| self.layer_blend_modes.get(&l.id).copied())
+            .unwrap_or(LayerBlendMode::Normal)
+    }
+
+    /// Assigns a compositing blend mode to the layer at `index`.
+    pub fn set_layer_blend_mode(&mut self, index: usize, mode: LayerBlendMode) -> bool {
+        let Some(layer) = self.layers.get(index) else {
+            return false;
+        };
+        let id = layer.id;
+        let name = layer.name.clone();
+        self.push_undo();
+        if mode == LayerBlendMode::Normal {
+            self.layer_blend_modes.remove(&id);
+        } else {
+            self.layer_blend_modes.insert(id, mode);
+        }
+        self.modified = true;
+        self.status_message = format!("{} blend: {}", name, mode.short_label());
+        true
+    }
+
+    /// Toggles the lock state of the layer at `index`.
+    pub fn toggle_layer_lock(&mut self, index: usize) -> bool {
+        if index >= self.layers.len() {
+            return false;
+        }
+        self.push_undo();
+        let layer = &mut self.layers[index];
+        layer.locked = !layer.locked;
+        let state = if layer.locked { "Locked" } else { "Unlocked" };
+        let name = layer.name.clone();
+        self.modified = true;
+        self.status_message = format!("{}: {}", name, state);
+        true
+    }
+
+    /// Renames the layer at `index`.
+    pub fn rename_layer(&mut self, index: usize, name: impl Into<String>) -> bool {
+        if index >= self.layers.len() {
+            return false;
+        }
+        let next = name.into();
+        if next.trim().is_empty() {
+            return false;
+        }
+        self.push_undo();
+        self.layers[index].name = next.clone();
+        self.modified = true;
+        self.status_message = format!("Renamed layer to {}", next);
+        true
+    }
+
+    /// Returns the currently active rectangular selection on the canvas, if any.
+    pub fn selection(&self) -> Option<PxRect> {
+        self.selection
+    }
+
+    /// Returns the active color slot (1 for Color 1, 2 for Color 2).
+    pub fn active_color_slot(&self) -> u8 {
+        self.active_color_slot
+    }
+
+    /// Selects which color slot (`1` or `2`) palette swatch clicks update.
+    pub fn set_active_color_slot(&mut self, slot: u8) {
+        self.active_color_slot = if slot == 2 { 2 } else { 1 };
+        self.status_message = format!("Active color slot: Color {}", self.active_color_slot);
+    }
+
+    /// Cycles to the next Windows 11 brush tip style.
+    pub fn cycle_brush_kind(&mut self) -> BrushKind {
+        self.brush_kind = self.brush_kind.next();
+        self.status_message = format!("Brush: {}", self.brush_kind.label());
+        self.brush_kind
+    }
+
+    /// Adjusts stroke size within 1..=32 px.
+    pub fn set_stroke_size(&mut self, size: u8) {
+        self.stroke_size = size.clamp(1, 32);
+        self.status_message = format!("Size: {}px", self.stroke_size);
+    }
 
     /// Adds a new transparent layer directly above the active layer and selects it.
     pub fn add_layer(&mut self) -> u32 {
@@ -1888,6 +2116,7 @@ impl Win11MsPaintRecomp {
     /// Duplicates the currently active layer directly above it.
     pub fn duplicate_active_layer(&mut self) -> Option<u32> {
         let src = self.layers.get(self.active_layer)?.clone();
+        let src_blend = self.layer_blend_modes.get(&src.id).copied();
         self.push_undo();
         let id = self.next_layer_id;
         self.next_layer_id += 1;
@@ -1899,6 +2128,9 @@ impl Win11MsPaintRecomp {
             locked: false,
             pixels: src.pixels,
         };
+        if let Some(mode) = src_blend {
+            self.layer_blend_modes.insert(id, mode);
+        }
         let insert_idx = self.active_layer + 1;
         self.layers.insert(insert_idx, dup);
         self.active_layer = insert_idx;
@@ -1914,6 +2146,7 @@ impl Win11MsPaintRecomp {
         }
         self.push_undo();
         let removed = self.layers.remove(index);
+        self.layer_blend_modes.remove(&removed.id);
         if self.active_layer >= self.layers.len() {
             self.active_layer = self.layers.len() - 1;
         }
@@ -1932,9 +2165,11 @@ impl Win11MsPaintRecomp {
     }
 
     pub fn toggle_layer_visibility(&mut self, index: usize) -> bool {
-        let Some(layer) = self.layers.get_mut(index) else {
+        if index >= self.layers.len() {
             return false;
-        };
+        }
+        self.push_undo();
+        let layer = &mut self.layers[index];
         layer.visible = !layer.visible;
         let vis = if layer.visible { "Shown" } else { "Hidden" };
         let name = layer.name.clone();
@@ -1945,9 +2180,14 @@ impl Win11MsPaintRecomp {
 
     pub fn set_layer_opacity(&mut self, index: usize, opacity_pct: u8) -> bool {
         let clamped = opacity_pct.min(100);
-        let Some(layer) = self.layers.get_mut(index) else {
+        if index >= self.layers.len() {
             return false;
-        };
+        }
+        if self.layers[index].opacity == clamped {
+            return true;
+        }
+        self.push_undo();
+        let layer = &mut self.layers[index];
         layer.opacity = clamped;
         let name = layer.name.clone();
         self.modified = true;
@@ -1994,6 +2234,10 @@ impl Win11MsPaintRecomp {
         }
         self.push_undo();
         let top = self.layers.remove(index);
+        let top_mode = self
+            .layer_blend_modes
+            .remove(&top.id)
+            .unwrap_or(LayerBlendMode::Normal);
         let bottom = &mut self.layers[index - 1];
         if top.visible && top.opacity > 0 {
             let len = bottom.pixels.len().min(top.pixels.len());
@@ -2010,7 +2254,7 @@ impl Win11MsPaintRecomp {
                     bottom.pixels[i + 2],
                     bottom.pixels[i + 3],
                 ];
-                let out = blend_straight_rgba(dst, src);
+                let out = blend_layer_rgba(dst, src, top_mode);
                 bottom.pixels[i..i + 4].copy_from_slice(&out);
             }
         }
@@ -2029,6 +2273,7 @@ impl Win11MsPaintRecomp {
         let merged = self.composite_layers_raw();
         let id = self.next_layer_id;
         self.next_layer_id += 1;
+        self.layer_blend_modes.clear();
         self.layers = vec![PaintLayer {
             id,
             name: "Background".to_string(),
@@ -2050,6 +2295,11 @@ impl Win11MsPaintRecomp {
             if !layer.visible || layer.opacity == 0 {
                 continue;
             }
+            let mode = self
+                .layer_blend_modes
+                .get(&layer.id)
+                .copied()
+                .unwrap_or(LayerBlendMode::Normal);
             let len = out.len().min(layer.pixels.len());
             for i in (0..len).step_by(4) {
                 let eff_a = ((layer.pixels[i + 3] as u32 * layer.opacity as u32 + 50) / 100) as u8;
@@ -2063,7 +2313,7 @@ impl Win11MsPaintRecomp {
                     eff_a,
                 ];
                 let dst = [out[i], out[i + 1], out[i + 2], out[i + 3]];
-                let blended = blend_straight_rgba(dst, src);
+                let blended = blend_layer_rgba(dst, src, mode);
                 out[i..i + 4].copy_from_slice(&blended);
             }
         }
@@ -2157,29 +2407,525 @@ impl Win11MsPaintRecomp {
         }
         self.push_undo();
         let color = self.active_stroke_color(use_secondary);
-        let radius = if self.active_tool == PaintTool::Pencil {
+        self.stamp_on_active_layer(cx, cy, color);
+        self.modified = true;
+        true
+    }
+
+    fn stamp_on_active_layer(&mut self, cx: i32, cy: i32, color: [u8; 4]) {
+        let w = self.canvas_width as i32;
+        let h = self.canvas_height as i32;
+        let is_eraser = self.active_tool == PaintTool::Eraser;
+        let is_pencil = self.active_tool == PaintTool::Pencil;
+        let radius = if is_pencil {
             0i32
         } else {
             (self.stroke_size.max(1) as i32) / 2
         };
-        let w = self.canvas_width as i32;
-        let h = self.canvas_height as i32;
+        let brush_kind = self.brush_kind;
         let layer = &mut self.layers[self.active_layer];
+
         for dy in -radius..=radius {
             for dx in -radius..=radius {
-                if dx * dx + dy * dy > radius * radius + radius {
-                    continue;
-                }
                 let px = cx + dx;
                 let py = cy + dy;
-                if px >= 0 && py >= 0 && px < w && py < h {
-                    let idx = (py as usize * w as usize + px as usize) * 4;
+                if px < 0 || py < 0 || px >= w || py >= h {
+                    continue;
+                }
+                let idx = (py as usize * w as usize + px as usize) * 4;
+                if is_pencil || is_eraser {
+                    if dx * dx + dy * dy <= radius * radius + radius {
+                        layer.pixels[idx..idx + 4].copy_from_slice(&color);
+                    }
+                    continue;
+                }
+
+                match brush_kind {
+                    BrushKind::Brush | BrushKind::Oil => {
+                        if dx * dx + dy * dy <= radius * radius + radius {
+                            layer.pixels[idx..idx + 4].copy_from_slice(&color);
+                        }
+                    }
+                    BrushKind::Calligraphy => {
+                        // Angled 45-degree chisel nib
+                        if (dx + dy).abs() <= (radius / 2).max(1)
+                            && (dx - dy).abs() <= radius.max(1) * 2
+                        {
+                            layer.pixels[idx..idx + 4].copy_from_slice(&color);
+                        }
+                    }
+                    BrushKind::Airbrush => {
+                        if dx * dx + dy * dy <= radius * radius + radius {
+                            let hash = ((px as u32).wrapping_mul(374761393)
+                                ^ (py as u32).wrapping_mul(668265263))
+                                .wrapping_mul(1274126177);
+                            if (hash >> 24) < 110 {
+                                let dst = [
+                                    layer.pixels[idx],
+                                    layer.pixels[idx + 1],
+                                    layer.pixels[idx + 2],
+                                    layer.pixels[idx + 3],
+                                ];
+                                let src = [color[0], color[1], color[2], (color[3] / 2).max(1)];
+                                let out = blend_straight_rgba(dst, src);
+                                layer.pixels[idx..idx + 4].copy_from_slice(&out);
+                            }
+                        }
+                    }
+                    BrushKind::Marker => {
+                        if dx.abs() <= radius && dy.abs() <= (radius / 2).max(1) {
+                            let dst = [
+                                layer.pixels[idx],
+                                layer.pixels[idx + 1],
+                                layer.pixels[idx + 2],
+                                layer.pixels[idx + 3],
+                            ];
+                            let src = [color[0], color[1], color[2], ((color[3] as u32 * 160) / 255) as u8];
+                            let out = blend_straight_rgba(dst, src);
+                            layer.pixels[idx..idx + 4].copy_from_slice(&out);
+                        }
+                    }
+                    BrushKind::Watercolor => {
+                        let d2 = dx * dx + dy * dy;
+                        let r2 = (radius * radius + radius).max(1);
+                        if d2 <= r2 {
+                            let falloff = ((r2 - d2) * 180 / r2).clamp(24, 180) as u32;
+                            let alpha = ((color[3] as u32 * falloff) / 255) as u8;
+                            let dst = [
+                                layer.pixels[idx],
+                                layer.pixels[idx + 1],
+                                layer.pixels[idx + 2],
+                                layer.pixels[idx + 3],
+                            ];
+                            let src = [color[0], color[1], color[2], alpha];
+                            let out = blend_straight_rgba(dst, src);
+                            layer.pixels[idx..idx + 4].copy_from_slice(&out);
+                        }
+                    }
+                    BrushKind::Crayon => {
+                        if dx * dx + dy * dy <= radius * radius + radius
+                            && ((px + py * 3) & 1 == 0 || (dx == 0 && dy == 0))
+                        {
+                            layer.pixels[idx..idx + 4].copy_from_slice(&color);
+                        }
+                    }
+                    BrushKind::NaturalPencil => {
+                        if dx * dx + dy * dy <= (radius / 2).max(0) * (radius / 2).max(0) + 1 {
+                            layer.pixels[idx..idx + 4].copy_from_slice(&color);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws an axis-aligned rectangle (outline or filled) on the active layer.
+    pub fn draw_rect(
+        &mut self,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+        filled: bool,
+        use_secondary: bool,
+    ) -> bool {
+        if self.layers.get(self.active_layer).is_none_or(|l| l.locked) {
+            return false;
+        }
+        self.push_undo();
+        let color = self.active_stroke_color(use_secondary);
+        let w = self.canvas_width as i32;
+        let h = self.canvas_height as i32;
+        let min_x = x0.min(x1).clamp(0, w - 1);
+        let max_x = x0.max(x1).clamp(0, w - 1);
+        let min_y = y0.min(y1).clamp(0, h - 1);
+        let max_y = y0.max(y1).clamp(0, h - 1);
+        let thickness = (self.stroke_size.max(1) as i32).min(8);
+        let layer = &mut self.layers[self.active_layer];
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let on_edge = x - min_x < thickness
+                    || max_x - x < thickness
+                    || y - min_y < thickness
+                    || max_y - y < thickness;
+                if filled || on_edge {
+                    let idx = (y as usize * w as usize + x as usize) * 4;
                     layer.pixels[idx..idx + 4].copy_from_slice(&color);
                 }
             }
         }
         self.modified = true;
         true
+    }
+
+    /// Draws an ellipse (outline or filled) bounded by `(x0, y0)..=(x1, y1)` on the active layer.
+    pub fn draw_ellipse(
+        &mut self,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+        filled: bool,
+        use_secondary: bool,
+    ) -> bool {
+        if self.layers.get(self.active_layer).is_none_or(|l| l.locked) {
+            return false;
+        }
+        self.push_undo();
+        let color = self.active_stroke_color(use_secondary);
+        let w = self.canvas_width as i32;
+        let h = self.canvas_height as i32;
+        let min_x = x0.min(x1);
+        let max_x = x0.max(x1);
+        let min_y = y0.min(y1);
+        let max_y = y0.max(y1);
+        let rx = ((max_x - min_x) as f32 * 0.5).max(0.5);
+        let ry = ((max_y - min_y) as f32 * 0.5).max(0.5);
+        let cx = min_x as f32 + rx;
+        let cy = min_y as f32 + ry;
+        let stroke = (self.stroke_size.max(1) as f32).min(rx.min(ry).max(1.0));
+        let inner_rx = (rx - stroke).max(0.0);
+        let inner_ry = (ry - stroke).max(0.0);
+        let layer = &mut self.layers[self.active_layer];
+        for y in min_y.max(0)..=max_y.min(h - 1) {
+            for x in min_x.max(0)..=max_x.min(w - 1) {
+                let nx = (x as f32 + 0.5 - cx) / rx;
+                let ny = (y as f32 + 0.5 - cy) / ry;
+                let outer = nx * nx + ny * ny <= 1.0;
+                if !outer {
+                    continue;
+                }
+                let inside_hole = if filled || inner_rx <= 0.0 || inner_ry <= 0.0 {
+                    false
+                } else {
+                    let ix = (x as f32 + 0.5 - cx) / inner_rx;
+                    let iy = (y as f32 + 0.5 - cy) / inner_ry;
+                    ix * ix + iy * iy < 1.0
+                };
+                if !inside_hole {
+                    let idx = (y as usize * w as usize + x as usize) * 4;
+                    layer.pixels[idx..idx + 4].copy_from_slice(&color);
+                }
+            }
+        }
+        self.modified = true;
+        true
+    }
+
+    /// Stamps anti-aliased text onto the active layer at `(cx, cy)`.
+    pub fn draw_text_at(&mut self, cx: i32, cy: i32, text: &str, use_secondary: bool) -> bool {
+        if text.is_empty() || self.layers.get(self.active_layer).is_none_or(|l| l.locked) {
+            return false;
+        }
+        self.push_undo();
+        let color = self.active_stroke_color(use_secondary);
+        let w = self.canvas_width as usize;
+        let font_px = (self.stroke_size.max(1) as f32 * 3.0).clamp(11.0, 48.0);
+        let layer = &mut self.layers[self.active_layer];
+        draw_text_rgba32(
+            &mut layer.pixels,
+            w,
+            cx,
+            cy,
+            text,
+            color,
+            TextStyle::regular(font_px),
+            w as i32,
+        );
+        self.modified = true;
+        self.status_message = format!("Stamped text at ({}, {})", cx, cy);
+        true
+    }
+
+    /// Sets the active rectangular selection clamped to canvas bounds.
+    pub fn select_rect(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) {
+        let w = self.canvas_width as i32;
+        let h = self.canvas_height as i32;
+        let rx0 = x0.min(x1).clamp(0, w - 1);
+        let ry0 = y0.min(y1).clamp(0, h - 1);
+        let rx1 = x0.max(x1).clamp(0, w - 1);
+        let ry1 = y0.max(y1).clamp(0, h - 1);
+        let rect = PxRect {
+            x: rx0,
+            y: ry0,
+            w: (rx1 - rx0 + 1).max(1),
+            h: (ry1 - ry0 + 1).max(1),
+        };
+        self.selection = Some(rect);
+        self.status_message = format!("Selected {} x {} px", rect.w, rect.h);
+    }
+
+    /// Clears any active canvas selection.
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+    }
+
+    /// Copies the active selection (or entire active layer) to the internal clipboard.
+    pub fn copy_selection(&mut self) -> bool {
+        let Some(layer) = self.layers.get(self.active_layer) else {
+            return false;
+        };
+        let rect = self.selection.unwrap_or(PxRect {
+            x: 0,
+            y: 0,
+            w: self.canvas_width as i32,
+            h: self.canvas_height as i32,
+        });
+        let cw = self.canvas_width as usize;
+        let rw = rect.w.max(1) as usize;
+        let rh = rect.h.max(1) as usize;
+        let mut pixels = vec![0u8; rw * rh * 4];
+        for y in 0..rh {
+            let sy = (rect.y as usize + y).min(self.canvas_height as usize - 1);
+            for x in 0..rw {
+                let sx = (rect.x as usize + x).min(cw - 1);
+                let si = (sy * cw + sx) * 4;
+                let di = (y * rw + x) * 4;
+                pixels[di..di + 4].copy_from_slice(&layer.pixels[si..si + 4]);
+            }
+        }
+        self.clipboard = Some(ClipboardBuffer {
+            width: rw as u32,
+            height: rh as u32,
+            pixels,
+        });
+        self.status_message = format!("Copied {} x {} px", rw, rh);
+        true
+    }
+
+    /// Copies the active selection to the clipboard and clears it on the active layer.
+    pub fn cut_selection(&mut self) -> bool {
+        if self.layers.get(self.active_layer).is_none_or(|l| l.locked) {
+            self.status_message = "Active layer is locked".to_string();
+            return false;
+        }
+        if !self.copy_selection() {
+            return false;
+        }
+        let rect = self.selection.unwrap_or(PxRect {
+            x: 0,
+            y: 0,
+            w: self.canvas_width as i32,
+            h: self.canvas_height as i32,
+        });
+        self.push_undo();
+        let clear_col = if self.active_layer == 0 && !self.transparent_new_canvas {
+            self.color2
+        } else {
+            [0, 0, 0, 0]
+        };
+        let cw = self.canvas_width as usize;
+        let layer = &mut self.layers[self.active_layer];
+        for y in rect.y.max(0)..(rect.y + rect.h).min(self.canvas_height as i32) {
+            for x in rect.x.max(0)..(rect.x + rect.w).min(self.canvas_width as i32) {
+                let idx = (y as usize * cw + x as usize) * 4;
+                layer.pixels[idx..idx + 4].copy_from_slice(&clear_col);
+            }
+        }
+        self.modified = true;
+        self.status_message = format!("Cut {} x {} px", rect.w, rect.h);
+        true
+    }
+
+    /// Pastes the internal clipboard buffer onto a new layer positioned at `(0, 0)`.
+    pub fn paste_clipboard(&mut self) -> bool {
+        let Some(clip) = self.clipboard.clone() else {
+            return false;
+        };
+        self.push_undo();
+        let id = self.next_layer_id;
+        self.next_layer_id += 1;
+        let mut layer = PaintLayer::new_transparent(
+            id,
+            format!("Pasted Layer {}", id),
+            self.canvas_width,
+            self.canvas_height,
+        );
+        let cw = self.canvas_width as usize;
+        let ch = self.canvas_height as usize;
+        let copy_w = (clip.width as usize).min(cw);
+        let copy_h = (clip.height as usize).min(ch);
+        for y in 0..copy_h {
+            for x in 0..copy_w {
+                let si = (y * clip.width as usize + x) * 4;
+                let di = (y * cw + x) * 4;
+                layer.pixels[di..di + 4].copy_from_slice(&clip.pixels[si..si + 4]);
+            }
+        }
+        let insert_idx = (self.active_layer + 1).min(self.layers.len());
+        self.layers.insert(insert_idx, layer);
+        self.active_layer = insert_idx;
+        self.selection = Some(PxRect {
+            x: 0,
+            y: 0,
+            w: copy_w as i32,
+            h: copy_h as i32,
+        });
+        self.modified = true;
+        self.status_message = format!("Pasted {} x {} px as Layer {}", copy_w, copy_h, id);
+        true
+    }
+
+    /// Removes border-connected uniform background pixels on the active layer to transparent.
+    pub fn remove_background(&mut self) -> bool {
+        if self.layers.get(self.active_layer).is_none_or(|l| l.locked) {
+            self.status_message = "Active layer is locked".to_string();
+            return false;
+        }
+        let w = self.canvas_width as usize;
+        let h = self.canvas_height as usize;
+        if w == 0 || h == 0 {
+            return false;
+        }
+        self.push_undo();
+        let layer = &mut self.layers[self.active_layer];
+        let seed_bg = [
+            layer.pixels[0],
+            layer.pixels[1],
+            layer.pixels[2],
+            layer.pixels[3],
+        ];
+        if seed_bg[3] == 0 {
+            self.status_message = "Background already transparent".to_string();
+            return true;
+        }
+        let tolerance: i32 = 24;
+        let mut visited = vec![false; w * h];
+        let mut stack = Vec::new();
+        for x in 0..w {
+            stack.push((x, 0));
+            if h > 1 {
+                stack.push((x, h - 1));
+            }
+        }
+        for y in 1..h.saturating_sub(1) {
+            stack.push((0, y));
+            if w > 1 {
+                stack.push((w - 1, y));
+            }
+        }
+        let mut cleared = 0usize;
+        while let Some((x, y)) = stack.pop() {
+            let flat = y * w + x;
+            if visited[flat] {
+                continue;
+            }
+            visited[flat] = true;
+            let idx = flat * 4;
+            let px = &layer.pixels[idx..idx + 4];
+            if px[3] == 0 {
+                continue;
+            }
+            let dr = (px[0] as i32 - seed_bg[0] as i32).abs();
+            let dg = (px[1] as i32 - seed_bg[1] as i32).abs();
+            let db = (px[2] as i32 - seed_bg[2] as i32).abs();
+            if dr <= tolerance && dg <= tolerance && db <= tolerance {
+                layer.pixels[idx..idx + 4].copy_from_slice(&[0, 0, 0, 0]);
+                cleared += 1;
+                if x > 0 {
+                    stack.push((x - 1, y));
+                }
+                if x + 1 < w {
+                    stack.push((x + 1, y));
+                }
+                if y > 0 {
+                    stack.push((x, y - 1));
+                }
+                if y + 1 < h {
+                    stack.push((x, y + 1));
+                }
+            }
+        }
+        self.modified = true;
+        self.status_message = format!("Removed background ({} px cleared)", cleared);
+        true
+    }
+
+    /// Rotates the canvas and all layers 90 degrees clockwise.
+    pub fn rotate_90_cw(&mut self) {
+        self.push_undo();
+        let old_w = self.canvas_width as usize;
+        let old_h = self.canvas_height as usize;
+        let new_w = old_h;
+        let new_h = old_w;
+        for layer in &mut self.layers {
+            let mut next = vec![0u8; new_w * new_h * 4];
+            for y in 0..old_h {
+                for x in 0..old_w {
+                    let nx = old_h - 1 - y;
+                    let ny = x;
+                    let si = (y * old_w + x) * 4;
+                    let di = (ny * new_w + nx) * 4;
+                    next[di..di + 4].copy_from_slice(&layer.pixels[si..si + 4]);
+                }
+            }
+            layer.pixels = next;
+        }
+        self.canvas_width = new_w as u32;
+        self.canvas_height = new_h as u32;
+        self.selection = None;
+        self.modified = true;
+        self.status_message = "Rotated 90 deg CW".to_string();
+    }
+
+    /// Rotates the canvas and all layers 90 degrees counter-clockwise.
+    pub fn rotate_90_ccw(&mut self) {
+        self.push_undo();
+        let old_w = self.canvas_width as usize;
+        let old_h = self.canvas_height as usize;
+        let new_w = old_h;
+        let new_h = old_w;
+        for layer in &mut self.layers {
+            let mut next = vec![0u8; new_w * new_h * 4];
+            for y in 0..old_h {
+                for x in 0..old_w {
+                    let nx = y;
+                    let ny = old_w - 1 - x;
+                    let si = (y * old_w + x) * 4;
+                    let di = (ny * new_w + nx) * 4;
+                    next[di..di + 4].copy_from_slice(&layer.pixels[si..si + 4]);
+                }
+            }
+            layer.pixels = next;
+        }
+        self.canvas_width = new_w as u32;
+        self.canvas_height = new_h as u32;
+        self.selection = None;
+        self.modified = true;
+        self.status_message = "Rotated 90 deg CCW".to_string();
+    }
+
+    /// Applies horizontal and vertical skew (in degrees, clamped to -60..=60) to all layers.
+    pub fn skew_canvas(&mut self, deg_h: i32, deg_v: i32) {
+        let dh = deg_h.clamp(-60, 60);
+        let dv = deg_v.clamp(-60, 60);
+        if dh == 0 && dv == 0 {
+            return;
+        }
+        self.push_undo();
+        let w = self.canvas_width as usize;
+        let h = self.canvas_height as usize;
+        let tan_h = (dh as f32).to_radians().tan();
+        let tan_v = (dv as f32).to_radians().tan();
+        let cx = w as f32 * 0.5;
+        let cy = h as f32 * 0.5;
+        for layer in &mut self.layers {
+            let mut next = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let sx = (x as f32 - (y as f32 - cy) * tan_h).round() as i32;
+                    let sy = (y as f32 - (x as f32 - cx) * tan_v).round() as i32;
+                    if sx >= 0 && sy >= 0 && sx < w as i32 && sy < h as i32 {
+                        let si = (sy as usize * w + sx as usize) * 4;
+                        let di = (y * w + x) * 4;
+                        next[di..di + 4].copy_from_slice(&layer.pixels[si..si + 4]);
+                    }
+                }
+            }
+            layer.pixels = next;
+        }
+        self.modified = true;
+        self.status_message = format!("Skewed canvas ({} deg H, {} deg V)", dh, dv);
     }
 
     /// Draws a Bresenham line on the active layer.
@@ -2388,6 +3134,22 @@ impl Win11MsPaintRecomp {
             IDD_IMAGE_PROPERTIES => {
                 tree.set_dlg_item_text(IDC_PROP_WIDTH, self.canvas_width.to_string());
                 tree.set_dlg_item_text(IDC_PROP_HEIGHT, self.canvas_height.to_string());
+                for c in &mut tree.children {
+                    c.checked = c.control_id == IDC_PROP_UNITS_PX;
+                }
+            }
+            IDD_RESIZE_SKEW => {
+                tree.set_dlg_item_text(IDC_RESIZE_H, "100");
+                tree.set_dlg_item_text(IDC_RESIZE_V, "100");
+                tree.set_dlg_item_text(IDC_SKEW_H, "0");
+                tree.set_dlg_item_text(IDC_SKEW_V, "0");
+                for c in &mut tree.children {
+                    if c.control_id == IDC_RESIZE_BY_PCT || c.control_id == IDC_RESIZE_ASPECT {
+                        c.checked = true;
+                    } else if c.control_id == IDC_RESIZE_BY_PX {
+                        c.checked = false;
+                    }
+                }
             }
             IDD_LAYER_PROPERTIES => {
                 if let Some(layer) = self.layers.get(self.active_layer) {
@@ -2440,30 +3202,68 @@ impl Win11MsPaintRecomp {
             IDOK => {
                 match dlg_id {
                     IDD_IMAGE_PROPERTIES => {
-                        let w = dlg
+                        let is_inches = dlg
+                            .children
+                            .iter()
+                            .any(|c| c.control_id == IDC_PROP_UNITS_INCHES && c.checked);
+                        let is_cm = dlg
+                            .children
+                            .iter()
+                            .any(|c| c.control_id == IDC_PROP_UNITS_CM && c.checked);
+                        let raw_w = dlg
                             .get_dlg_item_text(IDC_PROP_WIDTH)
-                            .and_then(|s| s.parse::<u32>().ok())
-                            .unwrap_or(self.canvas_width);
-                        let h = dlg
+                            .and_then(|s| s.parse::<f32>().ok())
+                            .unwrap_or(self.canvas_width as f32);
+                        let raw_h = dlg
                             .get_dlg_item_text(IDC_PROP_HEIGHT)
-                            .and_then(|s| s.parse::<u32>().ok())
-                            .unwrap_or(self.canvas_height);
+                            .and_then(|s| s.parse::<f32>().ok())
+                            .unwrap_or(self.canvas_height as f32);
+                        let scale = if is_inches {
+                            96.0
+                        } else if is_cm {
+                            96.0 / 2.54
+                        } else {
+                            1.0
+                        };
+                        let w = (raw_w * scale).round().max(1.0) as u32;
+                        let h = (raw_h * scale).round().max(1.0) as u32;
                         self.active_dialog = None;
                         self.resize_canvas(w, h);
                     }
                     IDD_RESIZE_SKEW => {
-                        let pct_h = dlg
+                        let by_px = dlg
+                            .children
+                            .iter()
+                            .any(|c| c.control_id == IDC_RESIZE_BY_PX && c.checked);
+                        let val_h = dlg
                             .get_dlg_item_text(IDC_RESIZE_H)
                             .and_then(|s| s.parse::<u32>().ok())
-                            .unwrap_or(100);
-                        let pct_v = dlg
+                            .unwrap_or(if by_px { self.canvas_width } else { 100 });
+                        let val_v = dlg
                             .get_dlg_item_text(IDC_RESIZE_V)
                             .and_then(|s| s.parse::<u32>().ok())
-                            .unwrap_or(100);
-                        let nw = (self.canvas_width * pct_h / 100).max(1);
-                        let nh = (self.canvas_height * pct_v / 100).max(1);
+                            .unwrap_or(if by_px { self.canvas_height } else { 100 });
+                        let skew_h = dlg
+                            .get_dlg_item_text(IDC_SKEW_H)
+                            .and_then(|s| s.parse::<i32>().ok())
+                            .unwrap_or(0);
+                        let skew_v = dlg
+                            .get_dlg_item_text(IDC_SKEW_V)
+                            .and_then(|s| s.parse::<i32>().ok())
+                            .unwrap_or(0);
+                        let (nw, nh) = if by_px {
+                            (val_h.max(1), val_v.max(1))
+                        } else {
+                            (
+                                (self.canvas_width * val_h / 100).max(1),
+                                (self.canvas_height * val_v / 100).max(1),
+                            )
+                        };
                         self.active_dialog = None;
                         self.resize_canvas(nw, nh);
+                        if skew_h != 0 || skew_v != 0 {
+                            self.skew_canvas(skew_h, skew_v);
+                        }
                     }
                     IDD_LAYER_PROPERTIES => {
                         let name = dlg
@@ -2497,6 +3297,9 @@ impl Win11MsPaintRecomp {
                         }
                     }
                     IDD_EDIT_COLORS => {
+                        let parsed_hex = dlg
+                            .get_dlg_item_text(IDC_COLOR_HEX)
+                            .and_then(parse_hex_rgb);
                         let r = dlg
                             .get_dlg_item_text(IDC_COLOR_R)
                             .and_then(|s| s.parse::<u8>().ok())
@@ -2513,8 +3316,23 @@ impl Win11MsPaintRecomp {
                             .get_dlg_item_text(IDC_COLOR_ALPHA)
                             .and_then(|s| s.parse::<u8>().ok())
                             .unwrap_or(255);
+                        let rgb = if let Some(h_rgb) = parsed_hex {
+                            if [r, g, b] == [self.color1[0], self.color1[1], self.color1[2]]
+                                && h_rgb != [r, g, b]
+                            {
+                                h_rgb
+                            } else {
+                                [r, g, b]
+                            }
+                        } else {
+                            [r, g, b]
+                        };
                         self.active_dialog = None;
-                        self.color1 = [r, g, b, a];
+                        if self.active_color_slot == 2 {
+                            self.color2 = [rgb[0], rgb[1], rgb[2], a];
+                        } else {
+                            self.color1 = [rgb[0], rgb[1], rgb[2], a];
+                        }
                     }
                     IDD_SETTINGS => {
                         let mut next_theme = self.theme;
@@ -2543,6 +3361,40 @@ impl Win11MsPaintRecomp {
             IDC_PROP_DEFAULT => {
                 dlg.set_dlg_item_text(IDC_PROP_WIDTH, "640");
                 dlg.set_dlg_item_text(IDC_PROP_HEIGHT, "480");
+                for c in &mut dlg.children {
+                    if matches!(
+                        c.control_id,
+                        IDC_PROP_UNITS_INCHES | IDC_PROP_UNITS_CM | IDC_PROP_UNITS_PX
+                    ) {
+                        c.checked = c.control_id == IDC_PROP_UNITS_PX;
+                    }
+                }
+                return true;
+            }
+            IDC_PROP_UNITS_INCHES | IDC_PROP_UNITS_CM | IDC_PROP_UNITS_PX => {
+                for c in &mut dlg.children {
+                    if matches!(
+                        c.control_id,
+                        IDC_PROP_UNITS_INCHES | IDC_PROP_UNITS_CM | IDC_PROP_UNITS_PX
+                    ) {
+                        c.checked = c.control_id == control_id;
+                    }
+                }
+                return true;
+            }
+            IDC_RESIZE_BY_PCT | IDC_RESIZE_BY_PX => {
+                for c in &mut dlg.children {
+                    if matches!(c.control_id, IDC_RESIZE_BY_PCT | IDC_RESIZE_BY_PX) {
+                        c.checked = c.control_id == control_id;
+                    }
+                }
+                if control_id == IDC_RESIZE_BY_PX {
+                    dlg.set_dlg_item_text(IDC_RESIZE_H, self.canvas_width.to_string());
+                    dlg.set_dlg_item_text(IDC_RESIZE_V, self.canvas_height.to_string());
+                } else {
+                    dlg.set_dlg_item_text(IDC_RESIZE_H, "100");
+                    dlg.set_dlg_item_text(IDC_RESIZE_V, "100");
+                }
                 return true;
             }
             IDC_SETTINGS_THEME_LIGHT | IDC_SETTINGS_THEME_DARK | IDC_SETTINGS_THEME_SYSTEM => {
@@ -2558,7 +3410,10 @@ impl Win11MsPaintRecomp {
                 }
                 return true;
             }
-            IDC_SETTINGS_TRANSPARENT_BG | IDC_LAYER_VISIBLE | IDC_LAYER_LOCKED => {
+            IDC_SETTINGS_TRANSPARENT_BG
+            | IDC_LAYER_VISIBLE
+            | IDC_LAYER_LOCKED
+            | IDC_RESIZE_ASPECT => {
                 if let Some(c) = dlg.children.iter_mut().find(|c| c.control_id == control_id) {
                     c.checked = !c.checked;
                     return true;
@@ -2587,6 +3442,8 @@ impl Win11MsPaintRecomp {
                     self.canvas_height,
                     bg,
                 )];
+                self.layer_blend_modes.clear();
+                self.selection = None;
                 self.active_layer = 0;
                 self.next_layer_id = 2;
                 self.document_name = "Untitled".to_string();
@@ -2594,9 +3451,21 @@ impl Win11MsPaintRecomp {
                 self.status_message = "Created new canvas".to_string();
                 true
             }
+            IDM_FILE_OPEN => {
+                self.push_undo();
+                self.document_name = "Sample.png".to_string();
+                self.modified = false;
+                self.status_message = "Opened Sample.png".to_string();
+                true
+            }
             IDM_FILE_SAVE | IDM_FILE_SAVE_AS_PNG | IDM_FILE_SAVE_AS_JPG | IDM_FILE_SAVE_AS_BMP => {
                 self.modified = false;
-                self.status_message = format!("Saved {}", self.document_name);
+                let ext = match cmd_id {
+                    IDM_FILE_SAVE_AS_JPG => "JPEG",
+                    IDM_FILE_SAVE_AS_BMP => "BMP",
+                    _ => "PNG",
+                };
+                self.status_message = format!("Saved {} ({})", self.document_name, ext);
                 true
             }
             IDM_FILE_IMPORT_LAYER => {
@@ -2610,7 +3479,27 @@ impl Win11MsPaintRecomp {
             }
             IDM_EDIT_UNDO => self.undo(),
             IDM_EDIT_REDO => self.redo(),
+            IDM_EDIT_CUT => self.cut_selection(),
+            IDM_EDIT_COPY => self.copy_selection(),
+            IDM_EDIT_PASTE => self.paste_clipboard(),
+            IDM_EDIT_SELECT_ALL => {
+                self.select_rect(
+                    0,
+                    0,
+                    self.canvas_width as i32 - 1,
+                    self.canvas_height as i32 - 1,
+                );
+                true
+            }
             IDM_EDIT_RESIZE_SKEW => self.open_dialog(IDD_RESIZE_SKEW),
+            IDM_EDIT_ROTATE_90_CW => {
+                self.rotate_90_cw();
+                true
+            }
+            IDM_EDIT_ROTATE_90_CCW => {
+                self.rotate_90_ccw();
+                true
+            }
             IDM_EDIT_FLIP_H => {
                 self.flip_horizontal();
                 true
@@ -2619,6 +3508,7 @@ impl Win11MsPaintRecomp {
                 self.flip_vertical();
                 true
             }
+            IDM_EDIT_REMOVE_BG => self.remove_background(),
             IDM_EDIT_COLORS => self.open_dialog(IDD_EDIT_COLORS),
             IDM_VIEW_ZOOM_IN => {
                 self.zoom_in();
@@ -2710,6 +3600,137 @@ impl Win11MsPaintRecomp {
             }
             _ => false,
         }
+    }
+
+    /// Dispatches a keyboard accelerator (`virt` flags + virtual key code) against `ACCEL_MAIN`
+    /// and standard Win11 Paint editing shortcuts.
+    pub fn handle_accelerator(&mut self, virt: u16, key: u16) -> bool {
+        for accel in ACCEL_MAIN {
+            if accel.virt == virt && accel.key == key {
+                return self.dispatch_command(accel.cmd as u32);
+            }
+        }
+        let ctrl_only = virt == (FVIRTKEY | FCONTROL);
+        if ctrl_only {
+            match key as u8 {
+                b'C' => return self.dispatch_command(IDM_EDIT_COPY),
+                b'X' => return self.dispatch_command(IDM_EDIT_CUT),
+                b'V' => return self.dispatch_command(IDM_EDIT_PASTE),
+                b'A' => return self.dispatch_command(IDM_EDIT_SELECT_ALL),
+                b'O' => return self.dispatch_command(IDM_FILE_OPEN),
+                b'0' => return self.dispatch_command(IDM_VIEW_ZOOM_100),
+                b'+' | b'=' => return self.dispatch_command(IDM_VIEW_ZOOM_IN),
+                b'-' => return self.dispatch_command(IDM_VIEW_ZOOM_OUT),
+                _ => {}
+            }
+        }
+        // F11 fullscreen toggle
+        if virt == FVIRTKEY && key == 0x7A {
+            return self.dispatch_command(IDM_VIEW_FULLSCREEN);
+        }
+        false
+    }
+
+    fn mica_toolbar_extras(&self, layout: &Win11PaintLayout) -> MicaToolbarExtras {
+        let tb_y = layout.mica_toolbar.y;
+        let max_x = layout.layers_toggle_rect.x - 6;
+
+        let (color1_rect, color2_rect) = if 524 + 22 <= max_x {
+            (
+                Some(PxRect { x: 524, y: tb_y + 12, w: 22, h: 22 }),
+                Some(PxRect { x: 524, y: tb_y + 38, w: 22, h: 22 }),
+            )
+        } else {
+            (None, None)
+        };
+
+        let (brush_rect, size_dec_rect, size_label_rect, size_inc_rect) = if 552 + 72 <= max_x {
+            (
+                Some(PxRect { x: 552, y: tb_y + 12, w: 72, h: 24 }),
+                Some(PxRect { x: 552, y: tb_y + 40, w: 20, h: 22 }),
+                Some(PxRect { x: 574, y: tb_y + 40, w: 28, h: 22 }),
+                Some(PxRect { x: 604, y: tb_y + 40, w: 20, h: 22 }),
+            )
+        } else {
+            (None, None, None, None)
+        };
+
+        let (undo_rect, redo_rect, remove_bg_rect) = if 630 + 76 <= max_x {
+            (
+                Some(PxRect { x: 630, y: tb_y + 12, w: 36, h: 24 }),
+                Some(PxRect { x: 670, y: tb_y + 12, w: 36, h: 24 }),
+                Some(PxRect { x: 630, y: tb_y + 40, w: 76, h: 22 }),
+            )
+        } else {
+            (None, None, None)
+        };
+
+        MicaToolbarExtras {
+            color1_rect,
+            color2_rect,
+            brush_rect,
+            size_dec_rect,
+            size_label_rect,
+            size_inc_rect,
+            undo_rect,
+            redo_rect,
+            remove_bg_rect,
+        }
+    }
+
+    fn layer_card_extra_rects(card: &LayerCardLayout) -> (PxRect, PxRect) {
+        let btn_y = card.move_up_rect.y;
+        let lock_rect = PxRect {
+            x: card.card_rect.x + 116,
+            y: btn_y,
+            w: 24,
+            h: 16,
+        };
+        let blend_rect = PxRect {
+            x: card.card_rect.x + 144,
+            y: btn_y,
+            w: 38,
+            h: 16,
+        };
+        (lock_rect, blend_rect)
+    }
+
+    fn open_menu_dropdown_rects(
+        &self,
+        layout: &Win11PaintLayout,
+    ) -> Option<(PxRect, Vec<(PxRect, &'static RecompMenuItem)>)> {
+        let idx = self.open_menu_index?;
+        let menu = MENU_MAIN.get(idx)?;
+        let anchor = layout.menu_rects.get(idx)?;
+        let popup_w = 196;
+        let popup_x = anchor.x.min((layout.window_w - popup_w - 4).max(4));
+        let popup_y = layout.menu_bar.y + layout.menu_bar.h;
+        let mut cy = popup_y + 4;
+        let mut items = Vec::with_capacity(menu.children.len());
+        for child in menu.children {
+            let item_h = if (child.flags & MF_SEPARATOR) != 0 {
+                8
+            } else {
+                22
+            };
+            items.push((
+                PxRect {
+                    x: popup_x + 4,
+                    y: cy,
+                    w: popup_w - 8,
+                    h: item_h,
+                },
+                child,
+            ));
+            cy += item_h;
+        }
+        let popup_rect = PxRect {
+            x: popup_x,
+            y: popup_y,
+            w: popup_w,
+            h: (cy - popup_y) + 4,
+        };
+        Some((popup_rect, items))
     }
 
     // -----------------------------------------------------------------------
@@ -2987,6 +4008,18 @@ impl Win11MsPaintRecomp {
             return HitRegion::Background;
         }
 
+        // Open menu dropdown takes priority over toolbar and canvas
+        if let Some((popup_rect, items)) = self.open_menu_dropdown_rects(&layout) {
+            if popup_rect.contains(x, y) {
+                for (ir, item) in items {
+                    if (item.flags & MF_SEPARATOR) == 0 && item.id != 0 && ir.contains(x, y) {
+                        return HitRegion::MenuDropdownItem(item.id);
+                    }
+                }
+                return HitRegion::Background;
+            }
+        }
+
         if layout.theme_toggle_rect.contains(x, y) {
             return HitRegion::ThemeToggle;
         }
@@ -3004,6 +4037,31 @@ impl Win11MsPaintRecomp {
             if r.contains(x, y) {
                 return HitRegion::ColorSwatch(idx);
             }
+        }
+        let extras = self.mica_toolbar_extras(&layout);
+        if extras.color1_rect.is_some_and(|r| r.contains(x, y)) {
+            return HitRegion::ColorSlotSelect(1);
+        }
+        if extras.color2_rect.is_some_and(|r| r.contains(x, y)) {
+            return HitRegion::ColorSlotSelect(2);
+        }
+        if extras.brush_rect.is_some_and(|r| r.contains(x, y)) {
+            return HitRegion::BrushCycleButton;
+        }
+        if extras.size_dec_rect.is_some_and(|r| r.contains(x, y)) {
+            return HitRegion::StrokeSizeDecrease;
+        }
+        if extras.size_inc_rect.is_some_and(|r| r.contains(x, y)) {
+            return HitRegion::StrokeSizeIncrease;
+        }
+        if extras.undo_rect.is_some_and(|r| r.contains(x, y)) {
+            return HitRegion::UndoButton;
+        }
+        if extras.redo_rect.is_some_and(|r| r.contains(x, y)) {
+            return HitRegion::RedoButton;
+        }
+        if extras.remove_bg_rect.is_some_and(|r| r.contains(x, y)) {
+            return HitRegion::RemoveBgButton;
         }
         if layout.layers_toggle_rect.contains(x, y) {
             return HitRegion::LayersPanelToggle;
@@ -3033,6 +4091,13 @@ impl Win11MsPaintRecomp {
             }
             if card.merge_rect.contains(x, y) {
                 return HitRegion::LayerMergeDown(card.layer_index);
+            }
+            let (lock_rect, blend_rect) = Self::layer_card_extra_rects(card);
+            if lock_rect.contains(x, y) {
+                return HitRegion::LayerLockToggle(card.layer_index);
+            }
+            if blend_rect.contains(x, y) {
+                return HitRegion::LayerBlendCycle(card.layer_index);
             }
             if card.delete_rect.contains(x, y) {
                 return HitRegion::LayerDelete(card.layer_index);
@@ -3077,7 +4142,11 @@ impl Win11MsPaintRecomp {
             HitRegion::DialogControl { control_id, .. } => {
                 self.handle_dialog_control(control_id);
             }
+            HitRegion::MenuDropdownItem(cmd_id) => {
+                self.dispatch_command(cmd_id);
+            }
             HitRegion::ThemeToggle => {
+                self.open_menu_index = None;
                 self.toggle_theme();
             }
             HitRegion::MenuItem(idx) => {
@@ -3088,50 +4157,107 @@ impl Win11MsPaintRecomp {
                 }
             }
             HitRegion::ToolButton(tool) => {
+                self.open_menu_index = None;
                 self.active_tool = tool;
                 self.status_message = format!("Tool: {}", tool.label());
             }
             HitRegion::ColorSwatch(idx) => {
+                self.open_menu_index = None;
                 if let Some(&col) = FLUENT_PALETTE.get(idx) {
-                    self.color1 = col;
-                    self.status_message =
-                        format!("Color 1: #{:02X}{:02X}{:02X}", col[0], col[1], col[2]);
+                    if self.active_color_slot == 2 {
+                        self.color2 = col;
+                        self.status_message =
+                            format!("Color 2: #{:02X}{:02X}{:02X}", col[0], col[1], col[2]);
+                    } else {
+                        self.color1 = col;
+                        self.status_message =
+                            format!("Color 1: #{:02X}{:02X}{:02X}", col[0], col[1], col[2]);
+                    }
                 }
             }
+            HitRegion::ColorSlotSelect(slot) => {
+                self.open_menu_index = None;
+                self.set_active_color_slot(slot);
+            }
+            HitRegion::BrushCycleButton => {
+                self.open_menu_index = None;
+                self.cycle_brush_kind();
+            }
+            HitRegion::StrokeSizeDecrease => {
+                self.open_menu_index = None;
+                self.set_stroke_size(self.stroke_size.saturating_sub(1).max(1));
+            }
+            HitRegion::StrokeSizeIncrease => {
+                self.open_menu_index = None;
+                self.set_stroke_size(self.stroke_size.saturating_add(1).min(32));
+            }
+            HitRegion::UndoButton => {
+                self.open_menu_index = None;
+                self.undo();
+            }
+            HitRegion::RedoButton => {
+                self.open_menu_index = None;
+                self.redo();
+            }
+            HitRegion::RemoveBgButton => {
+                self.open_menu_index = None;
+                self.remove_background();
+            }
             HitRegion::LayersPanelToggle => {
+                self.open_menu_index = None;
                 self.show_layers_panel = !self.show_layers_panel;
             }
             HitRegion::AddLayerButton => {
+                self.open_menu_index = None;
                 self.add_layer();
             }
             HitRegion::LayerSelect(idx) => {
+                self.open_menu_index = None;
                 self.select_layer(idx);
             }
             HitRegion::LayerVisibilityToggle(idx) => {
+                self.open_menu_index = None;
                 self.toggle_layer_visibility(idx);
             }
             HitRegion::LayerOpacitySlider { index, opacity_pct } => {
+                self.open_menu_index = None;
                 self.set_layer_opacity(index, opacity_pct);
             }
             HitRegion::LayerMoveUp(idx) => {
+                self.open_menu_index = None;
                 self.move_layer_up(idx);
             }
             HitRegion::LayerMoveDown(idx) => {
+                self.open_menu_index = None;
                 self.move_layer_down(idx);
             }
             HitRegion::LayerMergeDown(idx) => {
+                self.open_menu_index = None;
                 self.merge_down(idx);
             }
+            HitRegion::LayerLockToggle(idx) => {
+                self.open_menu_index = None;
+                self.toggle_layer_lock(idx);
+            }
+            HitRegion::LayerBlendCycle(idx) => {
+                self.open_menu_index = None;
+                let next_mode = self.layer_blend_mode(idx).next();
+                self.set_layer_blend_mode(idx, next_mode);
+            }
             HitRegion::LayerDelete(idx) => {
+                self.open_menu_index = None;
                 self.delete_layer(idx);
             }
             HitRegion::ZoomOutButton => {
+                self.open_menu_index = None;
                 self.zoom_out();
             }
             HitRegion::ZoomInButton => {
+                self.open_menu_index = None;
                 self.zoom_in();
             }
             HitRegion::ZoomSlider(z) => {
+                self.open_menu_index = None;
                 self.set_zoom(z);
             }
             HitRegion::Canvas { cx, cy } => {
@@ -3143,6 +4269,150 @@ impl Win11MsPaintRecomp {
             }
         }
         hit
+    }
+
+    /// Processes a secondary (right-button) click at `(x, y)` for Color 2 selection,
+    /// secondary painting, and magnifier zoom-out.
+    pub fn handle_secondary_click(&mut self, width: u32, height: u32, x: i32, y: i32) -> HitRegion {
+        let hit = self.hit_test(width, height, x, y);
+        self.open_menu_index = None;
+        match hit {
+            HitRegion::ColorSwatch(idx) => {
+                if let Some(&col) = FLUENT_PALETTE.get(idx) {
+                    self.color2 = col;
+                    self.status_message =
+                        format!("Color 2: #{:02X}{:02X}{:02X}", col[0], col[1], col[2]);
+                }
+            }
+            HitRegion::Canvas { cx, cy } => {
+                self.paint_at(cx, cy, true);
+            }
+            _ => {}
+        }
+        hit
+    }
+
+    /// Begins a pointer press / drag gesture at window coordinates `(x, y)`.
+    pub fn handle_pointer_down(&mut self, width: u32, height: u32, x: i32, y: i32) -> HitRegion {
+        let hit = self.hit_test(width, height, x, y);
+        self.drag_anchor = None;
+        self.drag_last = None;
+        self.dragging_opacity_layer = None;
+        self.dragging_zoom = false;
+
+        match hit {
+            HitRegion::Canvas { cx, cy } => {
+                self.open_menu_index = None;
+                self.cursor_canvas_pos = Some((cx, cy));
+                match self.active_tool {
+                    PaintTool::Line
+                    | PaintTool::Rectangle
+                    | PaintTool::Ellipse
+                    | PaintTool::SelectRect => {
+                        self.drag_anchor = Some((cx, cy));
+                        self.drag_last = Some((cx, cy));
+                    }
+                    _ => {
+                        self.paint_at(cx, cy, false);
+                        self.drag_anchor = Some((cx, cy));
+                        self.drag_last = Some((cx, cy));
+                    }
+                }
+                hit
+            }
+            HitRegion::LayerOpacitySlider { index, opacity_pct } => {
+                self.dragging_opacity_layer = Some(index);
+                self.set_layer_opacity(index, opacity_pct);
+                hit
+            }
+            HitRegion::ZoomSlider(z) => {
+                self.dragging_zoom = true;
+                self.set_zoom(z);
+                hit
+            }
+            _ => self.handle_click(width, height, x, y),
+        }
+    }
+
+    /// Continues an active pointer drag gesture at window coordinates `(x, y)`.
+    pub fn handle_pointer_move(&mut self, width: u32, height: u32, x: i32, y: i32) {
+        let layout = self.compute_layout(width, height);
+        if let Some(layer_idx) = self.dragging_opacity_layer {
+            if let Some(card) = layout.layer_cards.iter().find(|c| c.layer_index == layer_idx) {
+                let rel = (x - card.opacity_slider_rect.x).clamp(0, card.opacity_slider_rect.w);
+                let pct = ((rel * 100) / card.opacity_slider_rect.w.max(1)).clamp(0, 100) as u8;
+                if let Some(layer) = self.layers.get_mut(layer_idx) {
+                    layer.opacity = pct;
+                    self.modified = true;
+                    self.status_message = format!("{} opacity: {}%", layer.name, pct);
+                }
+            }
+            return;
+        }
+        if self.dragging_zoom {
+            if let Some(r) = layout.zoom_slider_rect {
+                let rel = (x - r.x).clamp(0, r.w);
+                let zoom = (12 + (rel * (800 - 12)) / r.w.max(1)).clamp(12, 800) as u16;
+                self.set_zoom(zoom);
+            }
+            return;
+        }
+        if let HitRegion::Canvas { cx, cy } = self.hit_test(width, height, x, y) {
+            self.cursor_canvas_pos = Some((cx, cy));
+            if let Some((lx, ly)) = self.drag_last {
+                match self.active_tool {
+                    PaintTool::Brush | PaintTool::Pencil | PaintTool::Eraser => {
+                        if !self.layers.get(self.active_layer).is_none_or(|l| l.locked) {
+                            let color = self.active_stroke_color(false);
+                            let steps = (cx - lx).abs().max((cy - ly).abs()).max(1);
+                            for s in 1..=steps {
+                                let ix = lx + ((cx - lx) * s) / steps;
+                                let iy = ly + ((cy - ly) * s) / steps;
+                                self.stamp_on_active_layer(ix, iy, color);
+                            }
+                            self.modified = true;
+                        }
+                    }
+                    PaintTool::SelectRect => {
+                        if let Some((ax, ay)) = self.drag_anchor {
+                            self.select_rect(ax, ay, cx, cy);
+                        }
+                    }
+                    _ => {}
+                }
+                self.drag_last = Some((cx, cy));
+            }
+        }
+    }
+
+    /// Completes an active pointer drag gesture at window coordinates `(x, y)`.
+    pub fn handle_pointer_up(&mut self, width: u32, height: u32, x: i32, y: i32) {
+        self.dragging_opacity_layer = None;
+        self.dragging_zoom = false;
+        let Some((ax, ay)) = self.drag_anchor.take() else {
+            self.drag_last = None;
+            return;
+        };
+        let end = match self.hit_test(width, height, x, y) {
+            HitRegion::Canvas { cx, cy } => (cx, cy),
+            _ => self.drag_last.unwrap_or((ax, ay)),
+        };
+        self.drag_last = None;
+        match self.active_tool {
+            PaintTool::Line => {
+                self.draw_line(ax, ay, end.0, end.1, false);
+            }
+            PaintTool::Rectangle => {
+                self.draw_rect(ax, ay, end.0, end.1, false, false);
+            }
+            PaintTool::Ellipse => {
+                self.draw_ellipse(ax, ay, end.0, end.1, false, false);
+            }
+            PaintTool::SelectRect => {
+                self.select_rect(ax, ay, end.0, end.1);
+            }
+            _ => {}
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -3159,7 +4429,9 @@ impl Win11MsPaintRecomp {
         }
 
         let pal = self.palette();
+        let is_dark = self.effective_is_dark();
         let layout = self.compute_layout(width, height);
+        let extras = self.mica_toolbar_extras(&layout);
         let era = ThemeEra::Win11WinUi3;
 
         // Fill window surround
@@ -3185,17 +4457,17 @@ impl Win11MsPaintRecomp {
         );
 
         // Theme toggle pill button in title bar
-        let theme_label = if self.effective_is_dark() { "Dark" } else { "Light" };
-        draw_theme_background_rgba32(
+        let theme_label = if is_dark { "Dark" } else { "Light" };
+        draw_fluent_button(
             &mut buf,
             w,
             h,
             era,
-            ThemePart::Button,
-            ControlState::Normal,
-            to_theme_rect(layout.theme_toggle_rect),
-            Some(theme_label),
-            0,
+            &pal,
+            is_dark,
+            layout.theme_toggle_rect,
+            theme_label,
+            false,
         );
 
         // 2. Menu Bar
@@ -3203,6 +4475,7 @@ impl Win11MsPaintRecomp {
         for (idx, (item, &r)) in MENU_MAIN.iter().zip(layout.menu_rects.iter()).enumerate() {
             if self.open_menu_index == Some(idx) {
                 fill_rect(&mut buf, w, h, r, pal.card_selected);
+                draw_rect_outline(&mut buf, w, h, r, pal.accent);
             }
             draw_theme_text_rgba32(
                 &mut buf,
@@ -3218,8 +4491,15 @@ impl Win11MsPaintRecomp {
         }
         draw_hline(&mut buf, w, h, 0, layout.menu_bar.y + layout.menu_bar.h - 1, w as i32, pal.border);
 
-        // 3. Mica Fluent Toolbar
-        fill_rect(&mut buf, w, h, layout.mica_toolbar, pal.toolbar_bg);
+        // 3. Mica Fluent Toolbar (subtle Mica elevation gradient + group dividers)
+        fill_vertical_gradient(
+            &mut buf,
+            w,
+            h,
+            layout.mica_toolbar,
+            pal.toolbar_bg,
+            pal.mica_bottom,
+        );
         draw_hline(
             &mut buf,
             w,
@@ -3229,35 +4509,30 @@ impl Win11MsPaintRecomp {
             w as i32,
             pal.border,
         );
+        // Subtle vertical divider between Tools and Colors
+        draw_vline(
+            &mut buf,
+            w,
+            h,
+            270,
+            layout.mica_toolbar.y + 8,
+            layout.mica_toolbar.y + layout.mica_toolbar.h - 8,
+            pal.border,
+        );
 
         // Tool buttons
         for &(tool, r) in &layout.tool_rects {
-            let state = if self.active_tool == tool {
-                ControlState::Checked
-            } else {
-                ControlState::Normal
-            };
-            draw_theme_background_rgba32(
-                &mut buf,
-                w,
-                h,
-                era,
-                ThemePart::Button,
-                state,
-                to_theme_rect(r),
-                Some(tool.label()),
-                0,
-            );
-            if self.active_tool == tool {
-                draw_rect_outline(&mut buf, w, h, r, pal.accent);
-            }
+            let active = self.active_tool == tool;
+            draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, r, tool.label(), active);
         }
 
-        // Color 1 / Color 2 active swatch indicator + 20-swatch Fluent grid
+        // 20-swatch Fluent grid
         for &(idx, r) in &layout.swatch_rects {
             let col = FLUENT_PALETTE[idx];
             fill_rect(&mut buf, w, h, r, col);
-            let border = if col == self.color1 {
+            let border = if (self.active_color_slot == 1 && col == self.color1)
+                || (self.active_color_slot == 2 && col == self.color2)
+            {
                 pal.accent
             } else {
                 pal.border
@@ -3265,28 +4540,122 @@ impl Win11MsPaintRecomp {
             draw_rect_outline(&mut buf, w, h, r, border);
         }
 
+        // Active Color 1 / Color 2 chips
+        if let (Some(c1_r), Some(c2_r)) = (extras.color1_rect, extras.color2_rect) {
+            fill_rect(&mut buf, w, h, c1_r, self.color1);
+            draw_rect_outline(
+                &mut buf,
+                w,
+                h,
+                c1_r,
+                if self.active_color_slot == 1 {
+                    pal.accent
+                } else {
+                    pal.border
+                },
+            );
+            fill_rect(&mut buf, w, h, c2_r, self.color2);
+            draw_rect_outline(
+                &mut buf,
+                w,
+                h,
+                c2_r,
+                if self.active_color_slot == 2 {
+                    pal.accent
+                } else {
+                    pal.border
+                },
+            );
+        }
+
+        // Brush kind pill + stroke size stepper
+        if let (Some(br), Some(dec_r), Some(lbl_r), Some(inc_r)) = (
+            extras.brush_rect,
+            extras.size_dec_rect,
+            extras.size_label_rect,
+            extras.size_inc_rect,
+        ) {
+            draw_vline(
+                &mut buf,
+                w,
+                h,
+                br.x - 4,
+                layout.mica_toolbar.y + 8,
+                layout.mica_toolbar.y + layout.mica_toolbar.h - 8,
+                pal.border,
+            );
+            draw_fluent_button(
+                &mut buf,
+                w,
+                h,
+                era,
+                &pal,
+                is_dark,
+                br,
+                self.brush_kind.label(),
+                false,
+            );
+            draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, dec_r, "-", false);
+            let size_txt = format!("{}p", self.stroke_size);
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                lbl_r.x + 2,
+                lbl_r.y + 5,
+                &size_txt,
+                pal.text_primary,
+                TextStyle::regular(11.0),
+                lbl_r.x + lbl_r.w,
+            );
+            draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, inc_r, "+", false);
+        }
+
+        // Quick Undo / Redo / Remove Background actions
+        if let (Some(ur), Some(rr), Some(bg_r)) =
+            (extras.undo_rect, extras.redo_rect, extras.remove_bg_rect)
+        {
+            draw_vline(
+                &mut buf,
+                w,
+                h,
+                ur.x - 4,
+                layout.mica_toolbar.y + 8,
+                layout.mica_toolbar.y + layout.mica_toolbar.h - 8,
+                pal.border,
+            );
+            draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, ur, "Undo", self.can_undo());
+            draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, rr, "Redo", self.can_redo());
+            draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, bg_r, "Remove BG", false);
+        }
+
         // Layers side panel toggle button
-        let layers_btn_state = if self.show_layers_panel {
-            ControlState::Checked
-        } else {
-            ControlState::Normal
-        };
-        draw_theme_background_rgba32(
+        let layers_label = format!("Layers ({})", self.layers.len());
+        draw_fluent_button(
             &mut buf,
             w,
             h,
             era,
-            ThemePart::Button,
-            layers_btn_state,
-            to_theme_rect(layout.layers_toggle_rect),
-            Some("Layers"),
-            0,
+            &pal,
+            is_dark,
+            layout.layers_toggle_rect,
+            &layers_label,
+            self.show_layers_panel,
         );
-        if self.show_layers_panel {
-            draw_rect_outline(&mut buf, w, h, layout.layers_toggle_rect, pal.accent);
-        }
 
         // 4. Canvas Viewport & Zoomed Composited Multi-Layer Canvas
+        let shadow_col = if is_dark {
+            [0x10, 0x10, 0x12, 0xFF]
+        } else {
+            [0xC8, 0xCE, 0xD8, 0xFF]
+        };
+        let shadow_rect = PxRect {
+            x: layout.canvas_rect.x + 3,
+            y: layout.canvas_rect.y + 3,
+            w: layout.canvas_rect.w,
+            h: layout.canvas_rect.h,
+        };
+        fill_rect_clipped(&mut buf, w, h, shadow_rect, layout.canvas_viewport, shadow_col);
+
         let composited = self.composite_canvas();
         blit_scaled_clipped(
             &mut buf,
@@ -3300,27 +4669,80 @@ impl Win11MsPaintRecomp {
         );
         draw_rect_outline(&mut buf, w, h, layout.canvas_rect, pal.border);
 
-        // Optional gridlines when zoomed >= 200%
+        // Optional gridlines (both vertical & horizontal) when zoomed >= 200%
         if self.show_gridlines && self.zoom_pct >= 200 {
             let step = (self.zoom_pct as i32 / 100).max(2);
             let grid_col = [0x80, 0x80, 0x80, 0xFF];
+            let clip_y0 = layout.canvas_rect.y.max(layout.canvas_viewport.y);
+            let clip_y1 = (layout.canvas_rect.y + layout.canvas_rect.h)
+                .min(layout.canvas_viewport.y + layout.canvas_viewport.h);
             let mut gx = layout.canvas_rect.x;
             while gx < layout.canvas_rect.x + layout.canvas_rect.w {
                 if gx >= layout.canvas_viewport.x
                     && gx < layout.canvas_viewport.x + layout.canvas_viewport.w
                 {
-                    draw_vline(
-                        &mut buf,
-                        w,
-                        h,
-                        gx,
-                        layout.canvas_rect.y.max(layout.canvas_viewport.y),
-                        (layout.canvas_rect.y + layout.canvas_rect.h)
-                            .min(layout.canvas_viewport.y + layout.canvas_viewport.h),
-                        grid_col,
-                    );
+                    draw_vline(&mut buf, w, h, gx, clip_y0, clip_y1, grid_col);
                 }
                 gx += step;
+            }
+            let clip_x0 = layout.canvas_rect.x.max(layout.canvas_viewport.x);
+            let clip_x1 = (layout.canvas_rect.x + layout.canvas_rect.w)
+                .min(layout.canvas_viewport.x + layout.canvas_viewport.w);
+            let mut gy = layout.canvas_rect.y;
+            while gy < layout.canvas_rect.y + layout.canvas_rect.h {
+                if gy >= layout.canvas_viewport.y
+                    && gy < layout.canvas_viewport.y + layout.canvas_viewport.h
+                {
+                    draw_hline(&mut buf, w, h, clip_x0, gy, clip_x1 - clip_x0, grid_col);
+                }
+                gy += step;
+            }
+        }
+
+        // Active selection marquee overlay
+        if let Some(sel) = self.selection {
+            let sx = layout.canvas_rect.x
+                + ((sel.x as i64 * layout.canvas_rect.w as i64) / self.canvas_width.max(1) as i64)
+                    as i32;
+            let sy = layout.canvas_rect.y
+                + ((sel.y as i64 * layout.canvas_rect.h as i64) / self.canvas_height.max(1) as i64)
+                    as i32;
+            let sw = (((sel.w as i64 * layout.canvas_rect.w as i64)
+                / self.canvas_width.max(1) as i64) as i32)
+                .max(2);
+            let sh = (((sel.h as i64 * layout.canvas_rect.h as i64)
+                / self.canvas_height.max(1) as i64) as i32)
+                .max(2);
+            draw_dashed_rect_outline(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: sx, y: sy, w: sw, h: sh },
+                pal.accent,
+                [0xFF, 0xFF, 0xFF, 0xFF],
+            );
+        }
+
+        // Optional pixel rulers along top and left edges of canvas_viewport
+        if self.show_rulers {
+            let vp = layout.canvas_viewport;
+            let ruler_h = 16;
+            let ruler_w = 16;
+            fill_rect(&mut buf, w, h, PxRect { x: vp.x, y: vp.y, w: vp.w, h: ruler_h }, pal.panel_bg);
+            fill_rect(&mut buf, w, h, PxRect { x: vp.x, y: vp.y, w: ruler_w, h: vp.h }, pal.panel_bg);
+            draw_hline(&mut buf, w, h, vp.x, vp.y + ruler_h - 1, vp.w, pal.border);
+            draw_vline(&mut buf, w, h, vp.x + ruler_w - 1, vp.y, vp.y + vp.h, pal.border);
+            let mut rx = vp.x + ruler_w;
+            while rx < vp.x + vp.w {
+                let tick_h = if (rx - vp.x) % 50 == 0 { 8 } else { 4 };
+                draw_vline(&mut buf, w, h, rx, vp.y + ruler_h - tick_h, vp.y + ruler_h, pal.text_secondary);
+                rx += 10;
+            }
+            let mut ry = vp.y + ruler_h;
+            while ry < vp.y + vp.h {
+                let tick_w = if (ry - vp.y) % 50 == 0 { 8 } else { 4 };
+                draw_hline(&mut buf, w, h, vp.x + ruler_w - tick_w, ry, tick_w, pal.text_secondary);
+                ry += 10;
             }
         }
 
@@ -3340,17 +4762,7 @@ impl Win11MsPaintRecomp {
                 lp.x + lp.w - 44,
             );
             if let Some(add_r) = layout.add_layer_rect {
-                draw_theme_background_rgba32(
-                    &mut buf,
-                    w,
-                    h,
-                    era,
-                    ThemePart::Button,
-                    ControlState::Normal,
-                    to_theme_rect(add_r),
-                    Some("+"),
-                    0,
-                );
+                draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, add_r, "+", false);
             }
 
             for card in &layout.layer_cards {
@@ -3370,7 +4782,8 @@ impl Win11MsPaintRecomp {
                     if is_active { pal.accent } else { pal.border },
                 );
 
-                // Mini thumbnail of layer
+                // Mini transparency checkerboard + thumbnail of layer
+                fill_checkerboard(&mut buf, w, h, card.thumb_rect, is_dark);
                 blit_scaled_clipped(
                     &mut buf,
                     w,
@@ -3398,80 +4811,59 @@ impl Win11MsPaintRecomp {
 
                 // Visibility eye toggle button
                 let vis_text = if layer.visible { "V" } else { "-" };
-                draw_theme_background_rgba32(
+                draw_fluent_button(
                     &mut buf,
                     w,
                     h,
                     era,
-                    ThemePart::Button,
-                    if layer.visible {
-                        ControlState::Checked
-                    } else {
-                        ControlState::Normal
-                    },
-                    to_theme_rect(card.visibility_rect),
-                    Some(vis_text),
-                    0,
+                    &pal,
+                    is_dark,
+                    card.visibility_rect,
+                    vis_text,
+                    layer.visible,
                 );
 
                 // Opacity slider bar
-                draw_theme_background_rgba32(
+                draw_fluent_slider(
                     &mut buf,
                     w,
                     h,
                     era,
-                    ThemePart::ProgressBar,
-                    ControlState::Normal,
-                    to_theme_rect(card.opacity_slider_rect),
-                    None,
+                    &pal,
+                    is_dark,
+                    card.opacity_slider_rect,
                     layer.opacity,
                 );
 
-                // Layer action buttons (Up / Down / Merge / Delete)
-                draw_theme_background_rgba32(
+                // Layer action buttons (Up / Down / Merge / Lock / Blend / Delete)
+                let (lock_rect, blend_rect) = Self::layer_card_extra_rects(card);
+                let blend_mode = self.layer_blend_mode(card.layer_index);
+                draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, card.move_up_rect, "^", false);
+                draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, card.move_down_rect, "v", false);
+                draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, card.merge_rect, "Mrg", false);
+                draw_fluent_button(
                     &mut buf,
                     w,
                     h,
                     era,
-                    ThemePart::Button,
-                    ControlState::Normal,
-                    to_theme_rect(card.move_up_rect),
-                    Some("^"),
-                    0,
+                    &pal,
+                    is_dark,
+                    lock_rect,
+                    if layer.locked { "L" } else { "U" },
+                    layer.locked,
                 );
-                draw_theme_background_rgba32(
+                draw_fluent_button(
                     &mut buf,
                     w,
                     h,
                     era,
-                    ThemePart::Button,
-                    ControlState::Normal,
-                    to_theme_rect(card.move_down_rect),
-                    Some("v"),
-                    0,
+                    &pal,
+                    is_dark,
+                    blend_rect,
+                    blend_mode.short_label(),
+                    blend_mode != LayerBlendMode::Normal,
                 );
-                draw_theme_background_rgba32(
-                    &mut buf,
-                    w,
-                    h,
-                    era,
-                    ThemePart::Button,
-                    ControlState::Normal,
-                    to_theme_rect(card.merge_rect),
-                    Some("Mrg"),
-                    0,
-                );
-                draw_theme_background_rgba32(
-                    &mut buf,
-                    w,
-                    h,
-                    era,
-                    ThemePart::Button,
-                    ControlState::Normal,
-                    to_theme_rect(card.delete_rect),
-                    Some("X"),
-                    0,
-                );
+                draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, card.delete_rect, "X", false);
             }
         }
 
@@ -3522,45 +4914,95 @@ impl Win11MsPaintRecomp {
                     Some(pal.text_primary),
                     z_out.x - 4,
                 );
-                draw_theme_background_rgba32(
-                    &mut buf,
-                    w,
-                    h,
-                    era,
-                    ThemePart::Button,
-                    ControlState::Normal,
-                    to_theme_rect(z_out),
-                    Some("-"),
-                    0,
-                );
+                draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, z_out, "-", false);
                 let pct = (((self.zoom_pct as u32).saturating_sub(12) * 100) / (800 - 12))
                     .min(100) as u8;
-                draw_theme_background_rgba32(
-                    &mut buf,
-                    w,
-                    h,
-                    era,
-                    ThemePart::ProgressBar,
-                    ControlState::Normal,
-                    to_theme_rect(z_slider),
-                    None,
-                    pct,
-                );
-                draw_theme_background_rgba32(
-                    &mut buf,
-                    w,
-                    h,
-                    era,
-                    ThemePart::Button,
-                    ControlState::Normal,
-                    to_theme_rect(z_in),
-                    Some("+"),
-                    0,
-                );
+                draw_fluent_slider(&mut buf, w, h, era, &pal, is_dark, z_slider, pct);
+                draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, z_in, "+", false);
             }
         }
 
-        // 7. Modal RecompDialogTree Overlay (if open)
+        // 7. Open Menu Dropdown Overlay (if open and no modal dialog is active)
+        if self.active_dialog.is_none() {
+            if let Some((popup_rect, items)) = self.open_menu_dropdown_rects(&layout) {
+                let drop_shadow = PxRect {
+                    x: popup_rect.x + 2,
+                    y: popup_rect.y + 2,
+                    w: popup_rect.w,
+                    h: popup_rect.h,
+                };
+                fill_rect(&mut buf, w, h, drop_shadow, shadow_col);
+                fill_rect(&mut buf, w, h, popup_rect, pal.card_bg);
+                draw_rect_outline(&mut buf, w, h, popup_rect, pal.border);
+
+                for (ir, item) in items {
+                    if (item.flags & MF_SEPARATOR) != 0 {
+                        draw_hline(
+                            &mut buf,
+                            w,
+                            h,
+                            ir.x + 4,
+                            ir.y + ir.h / 2,
+                            ir.w - 8,
+                            pal.border,
+                        );
+                        continue;
+                    }
+                    let checked = match item.id {
+                        IDM_THEME_LIGHT => self.theme == PaintTheme::Light,
+                        IDM_THEME_DARK => self.theme == PaintTheme::Dark,
+                        IDM_THEME_SYSTEM => self.theme == PaintTheme::System,
+                        IDM_VIEW_RULERS => self.show_rulers,
+                        IDM_VIEW_GRIDLINES => self.show_gridlines,
+                        IDM_VIEW_STATUS_BAR => self.show_status_bar,
+                        IDM_VIEW_LAYERS_PANEL => self.show_layers_panel,
+                        IDM_VIEW_FULLSCREEN => self.fullscreen,
+                        _ => false,
+                    };
+                    if checked {
+                        fill_rect(&mut buf, w, h, ir, pal.card_selected);
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            ir.x + 4,
+                            ir.y + 4,
+                            "*",
+                            pal.accent,
+                            TextStyle::regular(11.0),
+                            ir.x + 16,
+                        );
+                    }
+                    let clean = item.text.replace('&', "");
+                    let mut parts = clean.split('\t');
+                    let label = parts.next().unwrap_or("");
+                    let accel = parts.next();
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        ir.x + 16,
+                        ir.y + 4,
+                        label,
+                        pal.text_primary,
+                        TextStyle::regular(11.0),
+                        ir.x + ir.w - 48,
+                    );
+                    if let Some(hint) = accel {
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            ir.x + ir.w - 58,
+                            ir.y + 4,
+                            hint,
+                            pal.text_secondary,
+                            TextStyle::regular(10.0),
+                            ir.x + ir.w - 4,
+                        );
+                    }
+                }
+            }
+        }
+
+        // 8. Modal RecompDialogTree Overlay (if open)
         if let (Some(dlg), Some((ox, oy))) = (&self.active_dialog, layout.dialog_origin) {
             let dw = dlg.client_size.w.max(1) as u32;
             let dh = dlg.client_size.h.max(1) as u32;
@@ -3597,6 +5039,241 @@ impl Win11MsPaintRecomp {
 
 fn to_theme_rect(r: PxRect) -> ThemeRect {
     ThemeRect::new(r.x, r.y, r.w, r.h)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_fluent_button(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    era: ThemeEra,
+    pal: &FluentPalette,
+    is_dark: bool,
+    r: PxRect,
+    label: &str,
+    active: bool,
+) {
+    if !is_dark {
+        let state = if active {
+            ControlState::Checked
+        } else {
+            ControlState::Normal
+        };
+        draw_theme_background_rgba32(
+            buf,
+            w,
+            h,
+            era,
+            ThemePart::Button,
+            state,
+            to_theme_rect(r),
+            Some(label),
+            0,
+        );
+        if active {
+            draw_rect_outline(buf, w, h, r, pal.accent);
+            draw_hline(buf, w, h, r.x + 4, r.y + r.h - 2, (r.w - 8).max(1), pal.accent);
+        }
+    } else {
+        let bg = if active { pal.card_selected } else { pal.card_bg };
+        let border = if active { pal.accent } else { pal.border };
+        fill_rect(buf, w, h, r, bg);
+        draw_rect_outline(buf, w, h, r, border);
+        if active {
+            draw_hline(buf, w, h, r.x + 4, r.y + r.h - 2, (r.w - 8).max(1), pal.accent);
+        }
+        let text_x = (r.x + 4).min(r.x + r.w - 2);
+        let text_y = r.y + ((r.h - 11).max(0)) / 2;
+        draw_text_rgba32(
+            buf,
+            w,
+            text_x,
+            text_y,
+            label,
+            pal.text_primary,
+            TextStyle::regular(11.0),
+            r.x + r.w - 2,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_fluent_slider(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    era: ThemeEra,
+    pal: &FluentPalette,
+    is_dark: bool,
+    r: PxRect,
+    pct: u8,
+) {
+    let clamped = pct.min(100);
+    if !is_dark {
+        draw_theme_background_rgba32(
+            buf,
+            w,
+            h,
+            era,
+            ThemePart::ProgressBar,
+            ControlState::Normal,
+            to_theme_rect(r),
+            None,
+            clamped,
+        );
+    } else {
+        let track_y = r.y + r.h / 2 - 2;
+        let track = PxRect {
+            x: r.x,
+            y: track_y,
+            w: r.w,
+            h: 4,
+        };
+        fill_rect(buf, w, h, track, pal.border);
+        let fill_w = ((r.w * clamped as i32) / 100).clamp(0, r.w);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: r.x,
+                y: track_y,
+                w: fill_w,
+                h: 4,
+            },
+            pal.accent,
+        );
+        let thumb_x = (r.x + fill_w - 3).clamp(r.x, r.x + r.w - 6);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: thumb_x,
+                y: r.y + 1,
+                w: 6,
+                h: (r.h - 2).max(4),
+            },
+            pal.text_primary,
+        );
+    }
+}
+
+fn fill_checkerboard(buf: &mut [u8], w: usize, h: usize, r: PxRect, is_dark: bool) {
+    let (c_light, c_dark) = if is_dark {
+        ([0x46, 0x46, 0x4A, 0xFF], [0x36, 0x36, 0x3A, 0xFF])
+    } else {
+        ([0xFF, 0xFF, 0xFF, 0xFF], [0xDD, 0xDD, 0xDD, 0xFF])
+    };
+    let x0 = r.x.max(0) as usize;
+    let y0 = r.y.max(0) as usize;
+    let x1 = (r.x + r.w).max(0).min(w as i32) as usize;
+    let y1 = (r.y + r.h).max(0).min(h as i32) as usize;
+    for y in y0..y1 {
+        let row = y * w * 4;
+        for x in x0..x1 {
+            let col = if (((x - x0) / 4) + ((y - y0) / 4)) % 2 == 0 {
+                c_light
+            } else {
+                c_dark
+            };
+            let i = row + x * 4;
+            buf[i..i + 4].copy_from_slice(&col);
+        }
+    }
+}
+
+fn fill_rect_clipped(buf: &mut [u8], w: usize, h: usize, r: PxRect, clip: PxRect, col: [u8; 4]) {
+    let x0 = r.x.max(clip.x).max(0);
+    let y0 = r.y.max(clip.y).max(0);
+    let x1 = (r.x + r.w).min(clip.x + clip.w).min(w as i32);
+    let y1 = (r.y + r.h).min(clip.y + clip.h).min(h as i32);
+    if x1 > x0 && y1 > y0 {
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+            },
+            col,
+        );
+    }
+}
+
+fn draw_dashed_rect_outline(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    c1: [u8; 4],
+    c2: [u8; 4],
+) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    let set_px = |buf: &mut [u8], x: i32, y: i32, col: [u8; 4]| {
+        if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 {
+            let i = (y as usize * w + x as usize) * 4;
+            buf[i..i + 4].copy_from_slice(&col);
+        }
+    };
+    for x in r.x..(r.x + r.w) {
+        let col = if ((x - r.x) / 3) % 2 == 0 { c1 } else { c2 };
+        set_px(buf, x, r.y, col);
+        set_px(buf, x, r.y + r.h - 1, col);
+    }
+    for y in r.y..(r.y + r.h) {
+        let col = if ((y - r.y) / 3) % 2 == 0 { c1 } else { c2 };
+        set_px(buf, r.x, y, col);
+        set_px(buf, r.x + r.w - 1, y, col);
+    }
+}
+
+fn parse_hex_rgb(s: &str) -> Option<[u8; 3]> {
+    let trimmed = s.trim().trim_start_matches('#');
+    if trimmed.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&trimmed[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&trimmed[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&trimmed[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+fn blend_channel_mode(d: u8, s: u8, mode: LayerBlendMode) -> u8 {
+    let df = d as u32;
+    let sf = s as u32;
+    match mode {
+        LayerBlendMode::Normal => s,
+        LayerBlendMode::Multiply => ((df * sf + 127) / 255) as u8,
+        LayerBlendMode::Screen => (255 - ((255 - df) * (255 - sf) + 127) / 255) as u8,
+        LayerBlendMode::Overlay => {
+            if df < 128 {
+                ((2 * df * sf + 127) / 255).min(255) as u8
+            } else {
+                (255 - ((2 * (255 - df) * (255 - sf) + 127) / 255).min(255)) as u8
+            }
+        }
+        LayerBlendMode::Darken => d.min(s),
+        LayerBlendMode::Lighten => d.max(s),
+    }
+}
+
+fn blend_layer_rgba(dst: [u8; 4], src: [u8; 4], mode: LayerBlendMode) -> [u8; 4] {
+    if mode == LayerBlendMode::Normal || dst[3] == 0 {
+        return blend_straight_rgba(dst, src);
+    }
+    let mixed = [
+        blend_channel_mode(dst[0], src[0], mode),
+        blend_channel_mode(dst[1], src[1], mode),
+        blend_channel_mode(dst[2], src[2], mode),
+        src[3],
+    ];
+    blend_straight_rgba(dst, mixed)
 }
 
 fn blend_straight_rgba(dst: [u8; 4], src: [u8; 4]) -> [u8; 4] {
@@ -3996,5 +5673,216 @@ mod tests {
         let dlg_frame = app.render_rgba32(800, 520);
         assert_eq!(dlg_frame.len(), 800 * 520 * 4);
         assert_ne!(dark_frame, dlg_frame);
+    }
+
+    #[test]
+    fn mica_toolbar_controls_color_slots_brush_and_size() {
+        let mut app = Win11MsPaintRecomp::new(64, 64);
+        let w = 900u32;
+        let h = 600u32;
+        let layout = app.compute_layout(w, h);
+        let extras = app.mica_toolbar_extras(&layout);
+
+        // Select Color 2 slot and click red swatch
+        let c2 = extras.color2_rect.unwrap();
+        assert_eq!(
+            app.handle_click(w, h, c2.x + 4, c2.y + 4),
+            HitRegion::ColorSlotSelect(2)
+        );
+        assert_eq!(app.active_color_slot(), 2);
+        let (_, red_swatch) = layout.swatch_rects[3];
+        assert_eq!(
+            app.handle_click(w, h, red_swatch.x + 4, red_swatch.y + 4),
+            HitRegion::ColorSwatch(3)
+        );
+        assert_eq!(app.color2, FLUENT_PALETTE[3]);
+
+        // Secondary click sets Color 2 directly even when Color 1 slot is active
+        app.set_active_color_slot(1);
+        let (_, green_swatch) = layout.swatch_rects[6];
+        assert_eq!(
+            app.handle_secondary_click(w, h, green_swatch.x + 4, green_swatch.y + 4),
+            HitRegion::ColorSwatch(6)
+        );
+        assert_eq!(app.color2, FLUENT_PALETTE[6]);
+
+        // Cycle brush kind and adjust stroke size via Mica toolbar buttons
+        let br = extras.brush_rect.unwrap();
+        assert_eq!(app.brush_kind, BrushKind::Brush);
+        assert_eq!(
+            app.handle_click(w, h, br.x + 6, br.y + 6),
+            HitRegion::BrushCycleButton
+        );
+        assert_eq!(app.brush_kind, BrushKind::Calligraphy);
+
+        let inc = extras.size_inc_rect.unwrap();
+        let dec = extras.size_dec_rect.unwrap();
+        let start_size = app.stroke_size;
+        assert_eq!(
+            app.handle_click(w, h, inc.x + 4, inc.y + 4),
+            HitRegion::StrokeSizeIncrease
+        );
+        assert_eq!(app.stroke_size, start_size + 1);
+        assert_eq!(
+            app.handle_click(w, h, dec.x + 4, dec.y + 4),
+            HitRegion::StrokeSizeDecrease
+        );
+        assert_eq!(app.stroke_size, start_size);
+    }
+
+    #[test]
+    fn layer_blend_modes_lock_and_merge_down() {
+        let mut app = Win11MsPaintRecomp::new(16, 16);
+        // Fill base layer with mid-gray (128, 128, 128, 255)
+        for px in app.layers[0].pixels.chunks_exact_mut(4) {
+            px.copy_from_slice(&[128, 128, 128, 255]);
+        }
+
+        // Add top layer and paint bright red (255, 128, 0, 255) at (2, 2)
+        app.add_layer();
+        app.active_tool = PaintTool::Pencil;
+        app.color1 = [255, 128, 0, 255];
+        assert!(app.paint_at(2, 2, false));
+
+        // Multiply: (128 * 255 / 255 = 128, 128 * 128 / 255 = 64, 0)
+        assert!(app.set_layer_blend_mode(1, LayerBlendMode::Multiply));
+        assert_eq!(app.layer_blend_mode(1), LayerBlendMode::Multiply);
+        let idx = (2 * 16 + 2) * 4;
+        let comp = app.composite_canvas();
+        assert_eq!(comp[idx], 128);
+        assert!((63..=65).contains(&comp[idx + 1]));
+        assert_eq!(comp[idx + 2], 0);
+
+        // Lock layer prevents painting
+        assert!(app.toggle_layer_lock(1));
+        assert!(app.layers[1].locked);
+        assert!(!app.paint_at(3, 3, false));
+        assert!(app.toggle_layer_lock(1));
+
+        // Merge down preserves Multiply result onto base layer
+        assert!(app.merge_down(1));
+        assert_eq!(app.layers.len(), 1);
+        assert_eq!(app.layers[0].pixels[idx], 128);
+        assert!((63..=65).contains(&app.layers[0].pixels[idx + 1]));
+        assert_eq!(app.layers[0].pixels[idx + 2], 0);
+
+        // Undo restores the two-layer stack and Multiply blend mode
+        assert!(app.undo());
+        assert_eq!(app.layers.len(), 2);
+        assert_eq!(app.layer_blend_mode(1), LayerBlendMode::Multiply);
+    }
+
+    #[test]
+    fn interactive_dropdown_menu_dispatch_and_rendering() {
+        let mut app = Win11MsPaintRecomp::new(80, 60);
+        let w = 900u32;
+        let h = 600u32;
+        let layout = app.compute_layout(w, h);
+
+        let before = app.render_rgba32(w, h);
+        // Click "Settings" menu (index 4)
+        let settings_r = layout.menu_rects[4];
+        assert_eq!(
+            app.handle_click(w, h, settings_r.x + 6, settings_r.y + 6),
+            HitRegion::MenuItem(4)
+        );
+        assert_eq!(app.open_menu_index, Some(4));
+
+        let with_menu = app.render_rgba32(w, h);
+        assert_ne!(before, with_menu);
+
+        // Click "Dark theme" item inside the dropdown popup
+        let (_, items) = app.open_menu_dropdown_rects(&layout).unwrap();
+        let (dark_rect, _) = items
+            .iter()
+            .find(|(_, item)| item.id == IDM_THEME_DARK)
+            .copied()
+            .unwrap();
+        assert_eq!(
+            app.handle_click(w, h, dark_rect.x + 10, dark_rect.y + 6),
+            HitRegion::MenuDropdownItem(IDM_THEME_DARK)
+        );
+        assert_eq!(app.theme, PaintTheme::Dark);
+        assert!(app.open_menu_index.is_none());
+    }
+
+    #[test]
+    fn selection_clipboard_cut_copy_paste_and_remove_bg() {
+        let mut app = Win11MsPaintRecomp::new(20, 20);
+        // Paint an interior red square at 6..=13, 6..=13 on white canvas
+        app.color1 = [0xFF, 0x00, 0x00, 0xFF];
+        assert!(app.draw_rect(6, 6, 13, 13, true, false));
+
+        // Remove background clears border white to alpha=0 while preserving red interior
+        assert!(app.dispatch_command(IDM_EDIT_REMOVE_BG));
+        let corner_idx = 0;
+        let center_idx = (10 * 20 + 10) * 4;
+        assert_eq!(app.layers[0].pixels[corner_idx + 3], 0);
+        assert_eq!(&app.layers[0].pixels[center_idx..center_idx + 4], &[0xFF, 0x00, 0x00, 0xFF]);
+
+        // Select the red square, cut it, and paste it onto a new layer
+        app.select_rect(6, 6, 13, 13);
+        assert!(app.selection().is_some());
+        assert!(app.dispatch_command(IDM_EDIT_CUT));
+        // Base layer center was cleared
+        assert_ne!(&app.layers[0].pixels[center_idx..center_idx + 4], &[0xFF, 0x00, 0x00, 0xFF]);
+
+        // Paste creates a second layer with red pixels at (0, 0)
+        assert!(app.dispatch_command(IDM_EDIT_PASTE));
+        assert_eq!(app.layers.len(), 2);
+        assert_eq!(&app.layers[1].pixels[0..4], &[0xFF, 0x00, 0x00, 0xFF]);
+    }
+
+    #[test]
+    fn pointer_drag_shapes_rotation_skew_and_accelerators() {
+        let mut app = Win11MsPaintRecomp::new(40, 24);
+        let w = 900u32;
+        let h = 600u32;
+        let layout = app.compute_layout(w, h);
+        let cr = layout.canvas_rect;
+
+        // Drag Rectangle tool across the canvas
+        app.active_tool = PaintTool::Rectangle;
+        app.stroke_size = 1;
+        app.color1 = [0x00, 0x67, 0xC0, 0xFF];
+        app.handle_pointer_down(w, h, cr.x + 2, cr.y + 2);
+        app.handle_pointer_move(w, h, cr.x + 12, cr.y + 10);
+        app.handle_pointer_up(w, h, cr.x + 12, cr.y + 10);
+        let corner = (2 * 40 + 2) * 4;
+        assert_eq!(&app.layers[0].pixels[corner..corner + 4], &[0x00, 0x67, 0xC0, 0xFF]);
+
+        // Rotate 90 CW swaps 40x24 -> 24x40, then CCW restores 40x24
+        assert!(app.dispatch_command(IDM_EDIT_ROTATE_90_CW));
+        assert_eq!((app.canvas_width, app.canvas_height), (24, 40));
+        assert!(app.dispatch_command(IDM_EDIT_ROTATE_90_CCW));
+        assert_eq!((app.canvas_width, app.canvas_height), (40, 24));
+
+        // Keyboard accelerators: Ctrl+Shift+N adds layer, Ctrl+R toggles rulers, Ctrl+G toggles gridlines
+        assert!(app.handle_accelerator(FVIRTKEY | FCONTROL | FSHIFT, b'N' as u16));
+        assert_eq!(app.layers.len(), 2);
+        assert!(app.handle_accelerator(FVIRTKEY | FCONTROL, b'R' as u16));
+        assert!(app.show_rulers);
+        assert!(app.handle_accelerator(FVIRTKEY | FCONTROL, b'G' as u16));
+        assert!(app.show_gridlines);
+    }
+
+    #[test]
+    fn rulers_gridlines_and_dark_theme_rendering_contrast() {
+        let mut app = Win11MsPaintRecomp::new(48, 36);
+        app.set_zoom(200);
+        let base_frame = app.render_rgba32(800, 520);
+
+        app.show_rulers = true;
+        app.show_gridlines = true;
+        let overlay_frame = app.render_rgba32(800, 520);
+        assert_ne!(base_frame, overlay_frame);
+
+        // In Dark mode, the theme toggle button interior uses Dark Fluent card_bg, not bright white
+        app.set_theme(PaintTheme::Dark);
+        let layout = app.compute_layout(800, 520);
+        let dark_frame = app.render_rgba32(800, 520);
+        let tr = layout.theme_toggle_rect;
+        let sample_idx = ((tr.y as usize + 2) * 800 + (tr.x as usize + 2)) * 4;
+        assert_eq!(&dark_frame[sample_idx..sample_idx + 4], &FluentPalette::DARK.card_bg);
     }
 }

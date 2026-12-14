@@ -2,7 +2,18 @@
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../types';
 import { fetchCachedSnapshotBytes, prefetchSnapshot } from './vibeDosBridge';
 import { VibeRustSession } from './vibeRustEngine';
-import { VibeNativeWinSession, isNativeWinPreset } from './vibeNativeWinSession';
+import {
+	VibeNativeWinSession,
+	isNativeWinPreset,
+	nativeWinEditionIdForVm,
+	wallpaperThumbnailUrlForEdition,
+	wallpaperUrlForEdition,
+} from './vibeNativeWinSession';
+import {
+	editionSlugForVm,
+	loadEditionSnapshotJson,
+	renderSnapshotPreviewFromJson,
+} from './winSnapshotResume';
 import { createPerfOverlay, type PerfOverlay } from './perfOverlay';
 import { listLiveWin32Processes } from '../win32ProcessRegistry';
 import { prefetchSelectedVm } from './vmBootPrefetch';
@@ -2318,10 +2329,91 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					ev.stopPropagation();
 					startVm(vm.id);
 				});
+				const livePreviewUrl = vibeBoxStore.getPreview(vm.id);
+				const winSnapshotSlug =
+					!session && !livePreviewUrl
+						? editionSlugForVm(`${vm.presetKey ?? ''} ${vm.osFamily ?? ''} ${vm.id} ${vm.name}`)
+						: null;
 				const previewUrl =
-					vibeBoxStore.getPreview(vm.id) ||
+					livePreviewUrl ||
 					(STATIC_VIBEDOS_PREVIEWS.has(vm.id) ? `/vibedos-previews/${vm.id}.png` : undefined);
-				if (previewUrl) {
+				if (winSnapshotSlug) {
+					const canvas = document.createElement('canvas');
+					canvas.className = 'vibebox-preview-img';
+					canvas.dataset.snapshotEdition = winSnapshotSlug;
+					canvas.style.imageRendering = 'auto';
+					canvas.style.display = 'block';
+					canvas.style.flex = '0 0 auto';
+					canvas.setAttribute('role', 'img');
+					canvas.setAttribute('aria-label', `${previewDisplayName} snapshot preview`);
+					previewBox.appendChild(canvas);
+
+					void loadEditionSnapshotJson(winSnapshotSlug).then((snapshot) => {
+						if (!canvas.isConnected) return;
+						if (!snapshot) {
+							if (previewUrl) {
+								const fallbackImg = new Image();
+								fallbackImg.decoding = 'async';
+								fallbackImg.onload = () => {
+									if (!canvas.isConnected) return;
+									const rect = previewBox.getBoundingClientRect();
+									const boxW = rect.width > 24 ? rect.width - 16 : 360;
+									const boxH = rect.height > 24 ? rect.height - 16 : 270;
+									renderCrispContainPreview(canvas, fallbackImg, boxW, boxH);
+								};
+								fallbackImg.src = previewUrl;
+							} else {
+								const emptyMsg = document.createElement('span');
+								emptyMsg.textContent = 'No preview';
+								previewBox.replaceChildren(emptyMsg);
+							}
+							return;
+						}
+
+						let loadedWallpaper: HTMLImageElement | null = null;
+						const drawSnapshotPreview = (): void => {
+							if (!canvas.isConnected) return;
+							const rect = previewBox.getBoundingClientRect();
+							const boxW = rect.width > 24 ? rect.width - 16 : 360;
+							const boxH = rect.height > 24 ? rect.height - 16 : 270;
+							const vpW = Math.max(1, snapshot.edition.viewport?.width || 1280);
+							const vpH = Math.max(1, snapshot.edition.viewport?.height || 720);
+							const scale = Math.min(boxW / vpW, boxH / vpH);
+							const cssW = Math.max(1, Math.round(vpW * scale));
+							const cssH = Math.max(1, Math.round(vpH * scale));
+							const dpr = getPreviewDpr();
+							const backingW = Math.max(1, Math.round(cssW * dpr));
+							const backingH = Math.max(1, Math.round(cssH * dpr));
+							if (canvas.width !== backingW) canvas.width = backingW;
+							if (canvas.height !== backingH) canvas.height = backingH;
+							canvas.style.width = `${cssW}px`;
+							canvas.style.height = `${cssH}px`;
+							renderSnapshotPreviewFromJson(canvas, snapshot, loadedWallpaper);
+						};
+
+						drawSnapshotPreview();
+						if (typeof ResizeObserver !== 'undefined') {
+							previewResizeObserver?.disconnect();
+							previewResizeObserver = new ResizeObserver(() => {
+								drawSnapshotPreview();
+							});
+							previewResizeObserver.observe(previewBox);
+						}
+
+						const edId = nativeWinEditionIdForVm(vm);
+						const wpUrl = wallpaperThumbnailUrlForEdition(edId) || wallpaperUrlForEdition(edId);
+						if (wpUrl) {
+							const wpImg = new Image();
+							wpImg.decoding = 'async';
+							wpImg.onload = () => {
+								if (!canvas.isConnected) return;
+								loadedWallpaper = wpImg;
+								drawSnapshotPreview();
+							};
+							wpImg.src = assetUrl(wpUrl);
+						}
+					});
+				} else if (previewUrl) {
 					const canvas = document.createElement('canvas');
 					canvas.className = 'vibebox-preview-img';
 					canvas.style.imageRendering = 'auto';

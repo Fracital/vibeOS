@@ -120,6 +120,7 @@ export interface BrowserWindowOptions {
 	clipboard?: unknown;
 	shell?: unknown;
 	getApplicationMenu?: () => unknown;
+	win32Hwnd?: number;
 }
 
 export type BrowserWindowEvent =
@@ -521,6 +522,9 @@ export class BrowserWindow extends EventEmitterShim {
 	private lastSyncedMaximized = false;
 	private currentDragCleanup: (() => void) | null = null;
 	private currentContextMenuCleanup: (() => void) | null = null;
+	private currentProxyCleanup: (() => void) | null = null;
+	private windowMenu: unknown = null;
+	private win32Hwnd: number | null = null;
 	private windowOpenHandler: ((details: { url: string }) => { action: 'allow' | 'deny' }) | null = null;
 
 	public readonly webPreferences: WebPreferences;
@@ -568,6 +572,10 @@ export class BrowserWindow extends EventEmitterShim {
 		this.clipboardRef = options.clipboard ?? null;
 		this.shellRef = options.shell ?? null;
 		this.getApplicationMenuFn = options.getApplicationMenu ?? null;
+		this.win32Hwnd =
+			typeof options.win32Hwnd === 'number' && Number.isFinite(options.win32Hwnd) && options.win32Hwnd > 0
+				? options.win32Hwnd >>> 0
+				: null;
 		this.frame = options.frame !== false;
 		this.titleBarStyle = options.titleBarStyle ?? 'default';
 		this.titleBarOverlay = Boolean(options.titleBarOverlay);
@@ -931,11 +939,23 @@ export class BrowserWindow extends EventEmitterShim {
 		return !this.frame || this.titleBarStyle === 'hidden' || this.titleBarStyle === 'hiddenInset';
 	}
 
+	private cleanupProxiedWebview(): void {
+		if (!this.currentProxyCleanup) return;
+		const cleanup = this.currentProxyCleanup;
+		this.currentProxyCleanup = null;
+		try {
+			cleanup();
+		} catch {
+			// Ignore proxy teardown errors.
+		}
+	}
+
 	private handleClosed(): void {
 		if (this.destroyed) return;
 		this.destroyed = true;
 		this.visible = false;
 		this.focused = false;
+		this.cleanupProxiedWebview();
 		this.cleanupPreloadHook();
 		this.currentDragCleanup?.();
 		this.currentDragCleanup = null;
@@ -1462,6 +1482,7 @@ export class BrowserWindow extends EventEmitterShim {
 
 	private closeWindowForReplacement(): void {
 		if (!this.desktopWindow) return;
+		this.cleanupProxiedWebview();
 		this.disconnectObserver?.();
 		this.disconnectObserver = null;
 		this.stateChangeCleanup?.();
@@ -2014,7 +2035,7 @@ export class BrowserWindow extends EventEmitterShim {
 			}
 		};
 
-		const rawAppMenu = this.getApplicationMenuFn?.() as
+		const rawAppMenu = (this.windowMenu ?? this.getApplicationMenuFn?.()) as
 			| { items?: Array<Record<string, unknown>> }
 			| null
 			| undefined;
@@ -2754,6 +2775,7 @@ export class BrowserWindow extends EventEmitterShim {
 
 	public async loadURL(url: string, _options?: unknown): Promise<void> {
 		if (this.destroyed) return;
+		this.cleanupProxiedWebview();
 		const api = this.requireApi();
 		this.currentUrl = url;
 		this.webContents.emit('did-start-loading');
@@ -2974,12 +2996,31 @@ export class BrowserWindow extends EventEmitterShim {
 			});
 			if (isExternalHttp && typeof mountProxied === 'function') {
 				let alive = true;
-				void mountProxied(frame, url, () => alive && !this.isDestroyed()).catch(() => {
-					if (alive && !this.isDestroyed() && !frame.src) frame.src = url;
-				});
-				this.once('closed', () => {
+				this.currentProxyCleanup = () => {
 					alive = false;
-				});
+				};
+				void Promise.resolve(mountProxied(frame, url, () => alive && !this.isDestroyed()))
+					.then((teardown) => {
+						if (!alive || this.isDestroyed()) {
+							if (typeof teardown === 'function') {
+								try {
+									teardown();
+								} catch {
+									// Ignore teardown errors after navigation or close.
+								}
+							}
+							return;
+						}
+						this.currentProxyCleanup = () => {
+							alive = false;
+							if (typeof teardown === 'function') {
+								teardown();
+							}
+						};
+					})
+					.catch(() => {
+						if (alive && !this.isDestroyed() && !frame.src) frame.src = url;
+					});
 			}
 			this.currentIframe = frame;
 			container.replaceChildren(frame);
@@ -3014,6 +3055,7 @@ export class BrowserWindow extends EventEmitterShim {
 
 	public async loadHTML(html: string): Promise<void> {
 		if (this.destroyed) return;
+		this.cleanupProxiedWebview();
 		if (!this.currentUrl) this.currentUrl = 'about:srcdoc';
 		const titleMatch = html.match(/<title>([^<]+)<\/title>/i);
 		if (titleMatch?.[1]?.trim()) {
@@ -3180,9 +3222,13 @@ export class BrowserWindow extends EventEmitterShim {
 		return this.autoHideMenuBar;
 	}
 
-	public setMenu(_menu: unknown): void {}
+	public setMenu(menu: unknown): void {
+		this.windowMenu = menu ?? null;
+	}
 
-	public removeMenu(): void {}
+	public removeMenu(): void {
+		this.windowMenu = null;
+	}
 
 	public show(): void {
 		if (this.destroyed) return;
@@ -3261,6 +3307,10 @@ export class BrowserWindow extends EventEmitterShim {
 	public restore(): void {
 		if (this.destroyed) return;
 		this.minimized = false;
+		const desktopWindow = this.desktopWindow as (DesktopWindow & { restore?: () => void }) | null;
+		if (desktopWindow && typeof desktopWindow.restore === 'function') {
+			desktopWindow.restore();
+		}
 		this.show();
 		this.emit('restore');
 	}
@@ -3617,7 +3667,18 @@ export class BrowserWindow extends EventEmitterShim {
 
 	public getNativeWindowHandle(): BufferShim {
 		const buf = BufferShim.alloc(8);
-		buf.writeUInt32LE(this.id, 0);
+		const desktopWithHwnd = this.desktopWindow as (DesktopWindow & { win32Hwnd?: number }) | null;
+		const datasetHwndRaw = desktopWithHwnd?.element?.dataset?.win32Hwnd;
+		const parsedDatasetHwnd = datasetHwndRaw ? Number(datasetHwndRaw) : NaN;
+		const boundHwnd =
+			this.win32Hwnd ??
+			(typeof desktopWithHwnd?.win32Hwnd === 'number' && desktopWithHwnd.win32Hwnd > 0
+				? desktopWithHwnd.win32Hwnd
+				: Number.isFinite(parsedDatasetHwnd) && parsedDatasetHwnd > 0
+					? parsedDatasetHwnd
+					: null);
+		const hwndValue = boundHwnd !== null ? boundHwnd >>> 0 : (0x00010000 | (this.id & 0xffff)) >>> 0;
+		buf.writeUInt32LE(hwndValue, 0);
 		return buf;
 	}
 

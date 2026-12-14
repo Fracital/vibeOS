@@ -9,6 +9,8 @@
 
 use super::engine::{CalcEngine, CalcView, C_NUM_MAX_DIGITS};
 use super::rc::*;
+use super::stat_and_math::flip_the_bit;
+use super::ui::{native_pixel_size, render_calc_rgba32, CalcLayout};
 
 // Win32 message constants used by CalcWndProc (sciproc.c)
 pub const WM_SIZE: u32 = 0x0005;
@@ -17,11 +19,16 @@ pub const WM_SETTINGCHANGE: u32 = 0x001A;
 pub const WM_NOTIFY: u32 = 0x004E;
 pub const WM_HELP: u32 = 0x0053;
 pub const WM_CONTEXTMENU: u32 = 0x007B;
+pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_CHAR: u32 = 0x0102;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_SYSCOMMAND: u32 = 0x0112;
 pub const WM_INITMENUPOPUP: u32 = 0x0117;
 pub const WM_CTLCOLORSTATIC: u32 = 0x0138;
 pub const WM_MOUSEFIRST: u32 = 0x0200;
+pub const WM_MOUSEMOVE: u32 = 0x0200;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_MOUSELAST: u32 = 0x020A;
 
 pub const SC_CLOSE: usize = 0xF060;
@@ -42,7 +49,21 @@ pub const VK_RETURN: u16 = 0x0D;
 pub const VK_ESCAPE: u16 = 0x1B;
 pub const VK_INSERT: u16 = 0x2D;
 pub const VK_DELETE: u16 = 0x2E;
+pub const VK_NUMPAD0: u16 = 0x60;
+pub const VK_NUMPAD1: u16 = 0x61;
+pub const VK_NUMPAD2: u16 = 0x62;
+pub const VK_NUMPAD3: u16 = 0x63;
+pub const VK_NUMPAD4: u16 = 0x64;
+pub const VK_NUMPAD5: u16 = 0x65;
+pub const VK_NUMPAD6: u16 = 0x66;
+pub const VK_NUMPAD7: u16 = 0x67;
+pub const VK_NUMPAD8: u16 = 0x68;
+pub const VK_NUMPAD9: u16 = 0x69;
+pub const VK_MULTIPLY: u16 = 0x6A;
 pub const VK_ADD: u16 = 0x6B;
+pub const VK_SUBTRACT: u16 = 0x6D;
+pub const VK_DECIMAL: u16 = 0x6E;
+pub const VK_DIVIDE: u16 = 0x6F;
 pub const VK_F2: u16 = 0x71;
 pub const VK_F3: u16 = 0x72;
 pub const VK_F4: u16 = 0x73;
@@ -52,6 +73,14 @@ pub const VK_F7: u16 = 0x76;
 pub const VK_F8: u16 = 0x77;
 pub const VK_F9: u16 = 0x78;
 pub const VK_F12: u16 = 0x7B;
+pub const VK_OEM_1: u16 = 0xBA;
+pub const VK_OEM_PLUS: u16 = 0xBB;
+pub const VK_OEM_COMMA: u16 = 0xBC;
+pub const VK_OEM_MINUS: u16 = 0xBD;
+pub const VK_OEM_PERIOD: u16 = 0xBE;
+pub const VK_OEM_2: u16 = 0xBF;
+pub const VK_OEM_3: u16 = 0xC0;
+pub const VK_OEM_5: u16 = 0xDC;
 
 /// Custom draw request payload for `WM_NOTIFY` (`NMCUSTOMDRAW`).
 // PORT-REF: calc.exe:sciproc.c:CalcWndProc
@@ -91,6 +120,11 @@ pub struct CalcWindow {
     pub last_flashed_button: Option<u16>,
     pub active_menu_id: u16,
     pub active_dialog_id: u16,
+    pub viewport_width: i32,
+    pub viewport_height: i32,
+    pub pressed_control: Option<u16>,
+    pub hovered_control: Option<u16>,
+    pub pressed_bit: Option<u32>,
 }
 
 impl CalcWindow {
@@ -103,6 +137,7 @@ impl CalcWindow {
     /// Create a new `CalcWindow` in the requested view mode.
     // PORT-REF: calc.exe:calc.c:InitSciCalc
     pub fn with_view(view: CalcView) -> Self {
+        let (vw, vh) = native_pixel_size(view);
         let mut win = Self {
             engine: CalcEngine::with_view(view),
             high_contrast: false,
@@ -113,6 +148,11 @@ impl CalcWindow {
             last_flashed_button: None,
             active_menu_id: IDM_CALCMENU,
             active_dialog_id: IDD_STANDARD,
+            viewport_width: vw,
+            viewport_height: vh,
+            pressed_control: None,
+            hovered_control: None,
+            pressed_bit: None,
         };
         win.sync_view_resources();
         win
@@ -186,6 +226,7 @@ impl CalcWindow {
     /// Synchronize active dialog template and menu bar resource IDs with engine state.
     // PORT-REF: calc.exe:calc.c:InitSciCalc
     pub fn sync_view_resources(&mut self) {
+        let prev_dialog = self.active_dialog_id;
         match self.engine.n_calc {
             CalcView::Standard => {
                 self.active_dialog_id = IDD_STANDARD;
@@ -199,23 +240,37 @@ impl CalcWindow {
                     IDM_HEXCALCMENU
                 };
             }
+            CalcView::Programmer => {
+                self.active_dialog_id = IDD_PROGRAMMER;
+                self.active_menu_id = IDM_PROGCALCMENU;
+            }
+        }
+        if self.active_dialog_id != prev_dialog {
+            let (vw, vh) = native_pixel_size(self.engine.n_calc);
+            self.viewport_width = vw;
+            self.viewport_height = vh;
+            self.pressed_control = None;
+            self.hovered_control = None;
+            self.pressed_bit = None;
         }
         self.stat_box_visible = self.engine.stat_open;
     }
 
-    /// Return the active dialog template (`IDD_STANDARD` or `IDD_SCIENTIFIC`).
+    /// Return the active dialog template (`IDD_STANDARD`, `IDD_SCIENTIFIC`, or `IDD_PROGRAMMER`).
     pub fn active_dialog(&self) -> &'static DialogTemplate {
         match self.engine.n_calc {
             CalcView::Standard => &DIALOG_STANDARD,
             CalcView::Scientific => &DIALOG_SCIENTIFIC,
+            CalcView::Programmer => &DIALOG_PROGRAMMER,
         }
     }
 
-    /// Return the active menu bar resource (`IDM_CALCMENU`, `IDM_DECCALCMENU`, or `IDM_HEXCALCMENU`).
+    /// Return the active menu bar resource (`IDM_CALCMENU`, `IDM_DECCALCMENU`, `IDM_HEXCALCMENU`, or `IDM_PROGCALCMENU`).
     pub fn active_menu(&self) -> &'static MenuResource {
         match self.active_menu_id {
             IDM_DECCALCMENU => &MENU_SCIENTIFIC_DEC,
             IDM_HEXCALCMENU => &MENU_SCIENTIFIC_HEX,
+            IDM_PROGCALCMENU => &MENU_PROGRAMMER,
             _ => &MENU_STANDARD,
         }
     }
@@ -232,7 +287,7 @@ impl CalcWindow {
 
     /// Main Win32 window procedure ported 1:1 from `CalcWndProc` in `sciproc.c`.
     // PORT-REF: calc.exe:sciproc.c:CalcWndProc
-    pub fn wnd_proc(&mut self, msg: u32, wparam: usize, _lparam: isize) -> isize {
+    pub fn wnd_proc(&mut self, msg: u32, wparam: usize, lparam: isize) -> isize {
         match msg {
             WM_INITMENUPOPUP => {
                 // Gray out Paste if clipboard text is empty.
@@ -242,6 +297,40 @@ impl CalcWindow {
 
             WM_HELP => {
                 self.engine.help_requested = true;
+                0
+            }
+
+            WM_KEYDOWN => {
+                let vk = (wparam & 0xFFFF) as u16;
+                self.key_down(vk, false, false);
+                0
+            }
+
+            WM_CHAR => {
+                if let Some(ch) = char::from_u32((wparam & 0xFFFF_FFFF) as u32) {
+                    self.key_char(ch);
+                }
+                0
+            }
+
+            WM_MOUSEMOVE => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.mouse_move(x, y);
+                0
+            }
+
+            WM_LBUTTONDOWN => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.mouse_down(x, y);
+                0
+            }
+
+            WM_LBUTTONUP => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.mouse_up(x, y);
                 0
             }
 
@@ -300,6 +389,12 @@ impl CalcWindow {
             }
 
             WM_SIZE => {
+                let nw = (lparam & 0xFFFF) as i16 as i32;
+                let nh = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                if nw > 0 && nh > 0 {
+                    self.viewport_width = nw;
+                    self.viewport_height = nh;
+                }
                 if self.engine.stat_open {
                     if wparam == SIZE_MINIMIZED {
                         self.stat_box_visible = false;
@@ -385,6 +480,9 @@ impl CalcWindow {
                 ';' => Some(IDC_CHOP),
                 '<' => Some(IDC_LSHF),
                 '.' | ',' => Some(IDC_PNT),
+                '\x08' => Some(IDC_BACK),   // Backspace
+                '\x1B' => Some(IDC_CLEAR),  // Escape
+                '\n' => Some(IDC_EQU),      // Linefeed / Enter
                 '\x03' => Some(IDM_COPY),   // Ctrl+C
                 '\x16' => Some(IDM_PASTE),  // Ctrl+V
                 '\x13' => Some(IDC_STAT),   // Ctrl+S
@@ -422,6 +520,24 @@ impl CalcWindow {
                         _ => None,
                     };
                 }
+                if shift {
+                    match vk {
+                        x if x == b'1' as u16 => return Some(IDC_FAC),
+                        x if x == b'2' as u16 => return Some(IDC_SQR),
+                        x if x == b'3' as u16 => return Some(IDC_CUB),
+                        x if x == b'5' as u16 => return Some(IDC_MOD),
+                        x if x == b'6' as u16 => return Some(IDC_XOR),
+                        x if x == b'7' as u16 => return Some(IDC_AND),
+                        x if x == b'8' as u16 => return Some(IDC_MUL),
+                        x if x == b'9' as u16 => return Some(IDC_OPENP),
+                        x if x == b'0' as u16 => return Some(IDC_CLOSEP),
+                        VK_OEM_PLUS => return Some(IDC_ADD),
+                        VK_OEM_COMMA => return Some(IDC_LSHF),
+                        VK_OEM_5 => return Some(IDC_OR),
+                        VK_OEM_3 => return Some(IDC_COM),
+                        _ => {}
+                    }
+                }
                 match vk {
                     VK_BACK => Some(IDC_BACK),
                     VK_DELETE => Some(IDC_CENTR),
@@ -435,9 +551,22 @@ impl CalcWindow {
                     VK_F8 => Some(IDM_BIN),
                     VK_F9 => Some(IDC_SIGN),
                     VK_F12 => Some(IDM_QWORD),
+                    VK_NUMPAD0..=VK_NUMPAD9 => Some(IDC_0 + (vk - VK_NUMPAD0)),
+                    VK_MULTIPLY => Some(IDC_MUL),
                     VK_ADD => Some(IDC_ADD),
+                    VK_SUBTRACT => Some(IDC_SUB),
+                    VK_DECIMAL => Some(IDC_PNT),
+                    VK_DIVIDE => Some(IDC_DIV),
+                    VK_OEM_PLUS => Some(IDC_EQU),
+                    VK_OEM_MINUS => Some(IDC_SUB),
+                    VK_OEM_PERIOD | VK_OEM_COMMA => Some(IDC_PNT),
+                    VK_OEM_2 => Some(IDC_DIV),
+                    VK_OEM_1 => Some(IDC_CHOP),
                     VK_RETURN => Some(IDC_EQU),
                     VK_INSERT => Some(IDC_DATA),
+                    x if (b'0' as u16..=b'9' as u16).contains(&x) => {
+                        Some(IDC_0 + (x - b'0' as u16))
+                    }
                     x if x == b'A' as u16 => Some(IDC_A),
                     x if x == b'B' as u16 => Some(IDC_B),
                     x if x == b'C' as u16 => Some(IDC_C),
@@ -477,6 +606,117 @@ impl CalcWindow {
     /// Convenience helper: simulate a button click (`WM_COMMAND` with notify code 0).
     pub fn click(&mut self, id: u16) {
         self.wnd_proc(WM_COMMAND, id as usize, 0);
+    }
+
+    /// Set the client viewport dimensions in pixels used for hit-testing and rendering.
+    pub fn set_viewport(&mut self, width: i32, height: i32) {
+        if width > 0 && height > 0 {
+            self.viewport_width = width;
+            self.viewport_height = height;
+        }
+    }
+
+    /// Compute the current pixel layout for the active viewport.
+    pub fn layout(&self) -> CalcLayout {
+        CalcLayout::compute(self, self.viewport_width, self.viewport_height)
+    }
+
+    /// Hit-test a client pixel coordinate against visible, enabled interactive controls.
+    pub fn hit_test(&self, x: i32, y: i32) -> Option<u16> {
+        self.layout().hit_test(x, y)
+    }
+
+    /// Hit-test a client pixel coordinate against enabled Programmer mode bit cells.
+    pub fn hit_test_bit(&self, x: i32, y: i32) -> Option<u32> {
+        self.layout().hit_test_bit(x, y)
+    }
+
+    /// Update hovered control state on pointer motion.
+    pub fn mouse_move(&mut self, x: i32, y: i32) -> Option<u16> {
+        let hit = self.hit_test(x, y);
+        self.hovered_control = hit;
+        hit
+    }
+
+    /// Handle left mouse button press at client pixel `(x, y)`.
+    pub fn mouse_down(&mut self, x: i32, y: i32) -> Option<u16> {
+        let layout = self.layout();
+        self.pressed_control = None;
+        self.pressed_bit = None;
+        if let Some(id) = layout.hit_test(x, y) {
+            self.pressed_control = Some(id);
+            self.hovered_control = Some(id);
+            return Some(id);
+        }
+        if let Some(bit) = layout.hit_test_bit(x, y) {
+            self.pressed_bit = Some(bit);
+        }
+        None
+    }
+
+    /// Handle left mouse button release at client pixel `(x, y)`.
+    /// Fires the pressed control command (or flips the pressed bit in Programmer mode)
+    /// only when released over the same enabled target.
+    pub fn mouse_up(&mut self, x: i32, y: i32) -> Option<u16> {
+        let layout = self.layout();
+        let prev_ctrl = self.pressed_control.take();
+        let prev_bit = self.pressed_bit.take();
+        let hit_ctrl = layout.hit_test(x, y);
+        self.hovered_control = hit_ctrl;
+
+        if let (Some(pressed_id), Some(released_id)) = (prev_ctrl, hit_ctrl) {
+            if pressed_id == released_id {
+                self.click(released_id);
+                return Some(released_id);
+            }
+        }
+        if let (Some(pressed_bit), Some(released_bit)) = (prev_bit, layout.hit_test_bit(x, y)) {
+            if pressed_bit == released_bit {
+                flip_the_bit(&mut self.engine, released_bit);
+            }
+        }
+        None
+    }
+
+    /// Handle a virtual key press (`WM_KEYDOWN` / accelerator).
+    pub fn key_down(&mut self, vk: u16, ctrl: bool, shift: bool) -> bool {
+        self.send_accelerator(AccelInput::VirtKey { vk, ctrl, shift })
+    }
+
+    /// Handle a typed character (`WM_CHAR`), supporting digits `0-9`, operators
+    /// `+-*/=`, Enter (`\r`/`\n`), Escape (`\x1B`), Backspace (`\x08`), decimal
+    /// point, hex `A-F`, and scientific letter shortcuts.
+    pub fn key_char(&mut self, ch: char) -> bool {
+        let id = match ch {
+            '\r' | '\n' => Some(IDC_EQU),
+            '\x08' => Some(IDC_BACK),
+            '\x1B' => Some(IDC_CLEAR),
+            'a'..='f' | 'A'..='F' if self.engine.n_radix == 16 => {
+                let upper = ch.to_ascii_uppercase() as u8;
+                Some(IDC_A + (upper - b'A') as u16)
+            }
+            'a'..='z' | 'A'..='Z' => {
+                let upper = ch.to_ascii_uppercase() as u16;
+                Self::translate_accelerator(AccelInput::VirtKey {
+                    vk: upper,
+                    ctrl: false,
+                    shift: false,
+                })
+            }
+            _ => Self::translate_accelerator(AccelInput::Char(ch)),
+        };
+        if let Some(cmd) = id {
+            let wparam = (1usize << 16) | (cmd as usize);
+            self.wnd_proc(WM_COMMAND, wparam, 0);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Render the interactive Calculator window into an RGBA32 framebuffer.
+    pub fn render_rgba32(&self, buf: &mut [u8], stride_px: usize, height: usize) {
+        render_calc_rgba32(self, buf, stride_px, height);
     }
 }
 

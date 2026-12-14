@@ -8,6 +8,7 @@
 //! PORT-REF: themeui.dll:themeui/screensaverpg.cpp:CScreenSaverPg
 //! PORT-REF: themeui.dll:themeui/settingspg.cpp:CDisplaySettingsPage
 
+use crate::recomp::modern::{settings_win10, settings_win11};
 use super::render::compute_hit_regions;
 use super::{Rect, Rgba};
 
@@ -80,7 +81,8 @@ impl DisplayEdition {
             Self::Win98 | Self::WinMe => 1,
             Self::Win2000 => 2,
             Self::WinXp => 3,
-            Self::Win7 | Self::Win81 => 4,
+            Self::Win7 => 4,
+            Self::Win81 => 8,
             Self::Win10 => 5,
             Self::Win11 => 6,
         }
@@ -211,7 +213,7 @@ pub struct WallpaperSpec {
     pub pattern: WallpaperPattern,
 }
 
-pub const WALLPAPERS: [WallpaperSpec; 8] = [
+pub const WALLPAPERS: [WallpaperSpec; 9] = [
     WallpaperSpec {
         id: "none",
         name: "(None)",
@@ -223,8 +225,8 @@ pub const WALLPAPERS: [WallpaperSpec; 8] = [
     WallpaperSpec {
         id: "clouds",
         name: "Clouds",
-        primary: Rgba::from_hex(0x63A4E8),
-        secondary: Rgba::from_hex(0xDCEEFF),
+        primary: Rgba::from_hex(0x4E94E0),
+        secondary: Rgba::from_hex(0x9BC9F6),
         accent: Rgba::from_hex(0xFFFFFF),
         pattern: WallpaperPattern::Clouds,
     },
@@ -232,38 +234,38 @@ pub const WALLPAPERS: [WallpaperSpec; 8] = [
         id: "win2k_blue",
         name: "Windows 2000",
         primary: Rgba::from_hex(0x3A6EA5),
-        secondary: Rgba::from_hex(0x285180),
+        secondary: Rgba::from_hex(0x3A6EA5),
         accent: Rgba::from_hex(0x699CD1),
         pattern: WallpaperPattern::Solid,
     },
     WallpaperSpec {
         id: "bliss",
         name: "Bliss",
-        primary: Rgba::from_hex(0x3E8BE6),
-        secondary: Rgba::from_hex(0x5EB229),
-        accent: Rgba::from_hex(0xD9ECFF),
+        primary: Rgba::from_hex(0x2B6FD6),
+        secondary: Rgba::from_hex(0x4E9A2F),
+        accent: Rgba::from_hex(0x7AB4F5),
         pattern: WallpaperPattern::BlissHills,
     },
     WallpaperSpec {
         id: "win7_harmony",
         name: "Harmony",
-        primary: Rgba::from_hex(0x1368B8),
-        secondary: Rgba::from_hex(0x46B8E8),
-        accent: Rgba::from_hex(0x9AE4FF),
+        primary: Rgba::from_hex(0x0B4F9C),
+        secondary: Rgba::from_hex(0x33A6E8),
+        accent: Rgba::from_hex(0x9CE8FF),
         pattern: WallpaperPattern::AeroBloom,
     },
     WallpaperSpec {
         id: "win10_hero",
-        name: "Windows 10 Hero",
-        primary: Rgba::from_hex(0x0B2B59),
-        secondary: Rgba::from_hex(0x1D7AE0),
-        accent: Rgba::from_hex(0x73D2FF),
+        name: "Hero",
+        primary: Rgba::from_hex(0x061A3A),
+        secondary: Rgba::from_hex(0x147AE0),
+        accent: Rgba::from_hex(0x6AD8FF),
         pattern: WallpaperPattern::FluentHero,
     },
     WallpaperSpec {
         id: "win11_bloom",
-        name: "Windows 11 Bloom",
-        primary: Rgba::from_hex(0x0B1E45),
+        name: "Bloom",
+        primary: Rgba::from_hex(0x0A1633),
         secondary: Rgba::from_hex(0x1A6EF0),
         accent: Rgba::from_hex(0x7CCBFF),
         pattern: WallpaperPattern::Win11Bloom,
@@ -275,6 +277,14 @@ pub const WALLPAPERS: [WallpaperSpec; 8] = [
         secondary: Rgba::from_hex(0xE89B35),
         accent: Rgba::from_hex(0xF5D278),
         pattern: WallpaperPattern::SunsetHorizon,
+    },
+    WallpaperSpec {
+        id: "win81_lines",
+        name: "Lines and Colors",
+        primary: Rgba::from_hex(0x008272),
+        secondary: Rgba::from_hex(0x0078D7),
+        accent: Rgba::from_hex(0xE3008C),
+        pattern: WallpaperPattern::GeometricTiles,
     },
 ];
 
@@ -873,6 +883,188 @@ pub const FLUENT_ACCENT_SWATCHES: [FluentAccentSwatch; 12] = [
     },
 ];
 
+/// Windows 10 / 11 desktop image fit modes in Settings -> Personalization -> Background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FluentWallpaperFit {
+    Fill,
+    Fit,
+    Stretch,
+    Tile,
+    Center,
+    Span,
+}
+
+impl FluentWallpaperFit {
+    pub const ALL: [FluentWallpaperFit; 6] = [
+        Self::Fill,
+        Self::Fit,
+        Self::Stretch,
+        Self::Tile,
+        Self::Center,
+        Self::Span,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fill => "Fill",
+            Self::Fit => "Fit",
+            Self::Stretch => "Stretch",
+            Self::Tile => "Tile",
+            Self::Center => "Center",
+            Self::Span => "Span",
+        }
+    }
+
+    pub const fn to_wallpaper_position(self) -> WallpaperPosition {
+        match self {
+            Self::Tile => WallpaperPosition::Tile,
+            Self::Center => WallpaperPosition::Center,
+            Self::Fill | Self::Fit | Self::Stretch | Self::Span => WallpaperPosition::Stretch,
+        }
+    }
+}
+
+/// Recent wallpaper thumbnail indices shown in Windows 10 / 11 Settings -> Personalization:
+/// Bloom (6), Hero (5), Harmony (4), Bliss (3), Clouds (1).
+pub const FLUENT_RECENT_WALLPAPERS: [usize; 5] = [6, 5, 4, 3, 1];
+
+/// Authentic top-level Windows 10 / 11 Settings categories backed by
+/// `settings_win10::SettingsWin10Recomp` and `settings_win11::Win11SettingsRecomp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ModernSettingsCategory {
+    System,
+    BluetoothDevices,
+    NetworkInternet,
+    Personalization,
+    Apps,
+    Accounts,
+    TimeLanguage,
+    Gaming,
+    Accessibility,
+    PrivacySecurity,
+    WindowsUpdate,
+}
+
+impl ModernSettingsCategory {
+    pub const ALL_WIN11: [ModernSettingsCategory; 11] = [
+        Self::System,
+        Self::BluetoothDevices,
+        Self::NetworkInternet,
+        Self::Personalization,
+        Self::Apps,
+        Self::Accounts,
+        Self::TimeLanguage,
+        Self::Gaming,
+        Self::Accessibility,
+        Self::PrivacySecurity,
+        Self::WindowsUpdate,
+    ];
+
+    pub const ALL_WIN10: [ModernSettingsCategory; 7] = [
+        Self::System,
+        Self::BluetoothDevices,
+        Self::NetworkInternet,
+        Self::Personalization,
+        Self::Apps,
+        Self::Accounts,
+        Self::WindowsUpdate,
+    ];
+
+    pub const fn label_for_edition(self, edition: DisplayEdition) -> &'static str {
+        if matches!(edition, DisplayEdition::Win10) {
+            match self {
+                Self::System => "System",
+                Self::BluetoothDevices => "Devices",
+                Self::NetworkInternet => "Network & Internet",
+                Self::Personalization => "Personalization",
+                Self::Apps => "Apps",
+                Self::Accounts => "Accounts",
+                Self::TimeLanguage => "Time & Language",
+                Self::Gaming => "Gaming",
+                Self::Accessibility => "Ease of Access",
+                Self::PrivacySecurity => "Privacy",
+                Self::WindowsUpdate => "Update & Security",
+            }
+        } else {
+            match self {
+                Self::System => "System",
+                Self::BluetoothDevices => "Bluetooth & devices",
+                Self::NetworkInternet => "Network & internet",
+                Self::Personalization => "Personalization",
+                Self::Apps => "Apps",
+                Self::Accounts => "Accounts",
+                Self::TimeLanguage => "Time & language",
+                Self::Gaming => "Gaming",
+                Self::Accessibility => "Accessibility",
+                Self::PrivacySecurity => "Privacy & security",
+                Self::WindowsUpdate => "Windows Update",
+            }
+        }
+    }
+
+    pub const fn to_win10(self) -> settings_win10::SettingsCategory {
+        match self {
+            Self::System => settings_win10::SettingsCategory::System,
+            Self::BluetoothDevices => settings_win10::SettingsCategory::Devices,
+            Self::NetworkInternet => settings_win10::SettingsCategory::Network,
+            Self::Personalization => settings_win10::SettingsCategory::Personalization,
+            Self::Apps => settings_win10::SettingsCategory::Apps,
+            Self::Accounts => settings_win10::SettingsCategory::Accounts,
+            Self::TimeLanguage
+            | Self::Gaming
+            | Self::Accessibility
+            | Self::PrivacySecurity
+            | Self::WindowsUpdate => settings_win10::SettingsCategory::UpdateSecurity,
+        }
+    }
+
+    pub const fn from_win10(cat: settings_win10::SettingsCategory) -> Self {
+        match cat {
+            settings_win10::SettingsCategory::System => Self::System,
+            settings_win10::SettingsCategory::Devices => Self::BluetoothDevices,
+            settings_win10::SettingsCategory::Network => Self::NetworkInternet,
+            settings_win10::SettingsCategory::Personalization => Self::Personalization,
+            settings_win10::SettingsCategory::Apps => Self::Apps,
+            settings_win10::SettingsCategory::Accounts => Self::Accounts,
+            settings_win10::SettingsCategory::UpdateSecurity => Self::WindowsUpdate,
+        }
+    }
+
+    pub const fn to_win11(self) -> settings_win11::SettingsCategory {
+        match self {
+            Self::System => settings_win11::SettingsCategory::System,
+            Self::BluetoothDevices => settings_win11::SettingsCategory::Bluetooth,
+            Self::NetworkInternet => settings_win11::SettingsCategory::Network,
+            Self::Personalization => settings_win11::SettingsCategory::Personalization,
+            Self::Apps => settings_win11::SettingsCategory::Apps,
+            Self::Accounts => settings_win11::SettingsCategory::Accounts,
+            Self::TimeLanguage => settings_win11::SettingsCategory::TimeLanguage,
+            Self::Gaming => settings_win11::SettingsCategory::Gaming,
+            Self::Accessibility => settings_win11::SettingsCategory::Accessibility,
+            Self::PrivacySecurity => settings_win11::SettingsCategory::PrivacySecurity,
+            Self::WindowsUpdate => settings_win11::SettingsCategory::WindowsUpdate,
+        }
+    }
+
+    pub const fn from_win11(cat: settings_win11::SettingsCategory) -> Self {
+        match cat {
+            settings_win11::SettingsCategory::Home | settings_win11::SettingsCategory::System => {
+                Self::System
+            }
+            settings_win11::SettingsCategory::Bluetooth => Self::BluetoothDevices,
+            settings_win11::SettingsCategory::Network => Self::NetworkInternet,
+            settings_win11::SettingsCategory::Personalization => Self::Personalization,
+            settings_win11::SettingsCategory::Apps => Self::Apps,
+            settings_win11::SettingsCategory::Accounts => Self::Accounts,
+            settings_win11::SettingsCategory::TimeLanguage => Self::TimeLanguage,
+            settings_win11::SettingsCategory::Gaming => Self::Gaming,
+            settings_win11::SettingsCategory::Accessibility => Self::Accessibility,
+            settings_win11::SettingsCategory::PrivacySecurity => Self::PrivacySecurity,
+            settings_win11::SettingsCategory::WindowsUpdate => Self::WindowsUpdate,
+        }
+    }
+}
+
 /// Snapshot of display and personalization settings emitted on Apply / OK.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplaySettingsSnapshot {
@@ -890,6 +1082,7 @@ pub struct DisplaySettingsSnapshot {
     pub aero_transparency: bool,
     pub fluent_mode: FluentAppMode,
     pub fluent_accent_index: usize,
+    pub fluent_wallpaper_fit: FluentWallpaperFit,
 }
 
 impl DisplaySettingsSnapshot {
@@ -917,6 +1110,7 @@ impl DisplaySettingsSnapshot {
                 FluentAppMode::Dark
             },
             fluent_accent_index: 0,
+            fluent_wallpaper_fit: FluentWallpaperFit::Fill,
         }
     }
 
@@ -970,9 +1164,12 @@ pub enum HitTarget {
     AeroBackToGallery,
     // Win 10 / 11 Fluent Settings
     FluentNav(FluentNavSection),
+    FluentSettingsCategory(ModernSettingsCategory),
     FluentModeToggle(FluentAppMode),
     FluentAccent(usize),
     FluentWallpaperThumb(usize),
+    FluentFitToggle,
+    FluentFitOption(FluentWallpaperFit),
     FluentApplyNow,
 }
 
@@ -985,34 +1182,69 @@ pub struct HitRegion {
 
 /// Interactive state machine for `desk.cpl` Display Properties and
 /// Win7-Win11 Personalization.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct DisplayPersonalizationState {
     pub edition: DisplayEdition,
     pub active_tab: DisplayTab,
     pub aero_subpage: AeroSubPage,
     pub fluent_section: FluentNavSection,
+    pub settings_category: ModernSettingsCategory,
     pub draft: DisplaySettingsSnapshot,
     pub committed: DisplaySettingsSnapshot,
     pub dirty: bool,
     pub color_dropdown_open: bool,
+    pub fit_dropdown_open: bool,
     pub selected_monitor: u8,
     pub hovered_hit: Option<HitTarget>,
+    pub win10_settings: settings_win10::SettingsWin10Recomp,
+    pub win11_settings: settings_win11::Win11SettingsRecomp,
 }
+
+impl PartialEq for DisplayPersonalizationState {
+    fn eq(&self, other: &Self) -> bool {
+        self.edition == other.edition
+            && self.active_tab == other.active_tab
+            && self.aero_subpage == other.aero_subpage
+            && self.fluent_section == other.fluent_section
+            && self.settings_category == other.settings_category
+            && self.draft == other.draft
+            && self.committed == other.committed
+            && self.dirty == other.dirty
+            && self.color_dropdown_open == other.color_dropdown_open
+            && self.fit_dropdown_open == other.fit_dropdown_open
+            && self.selected_monitor == other.selected_monitor
+            && self.hovered_hit == other.hovered_hit
+    }
+}
+
+impl Eq for DisplayPersonalizationState {}
 
 impl DisplayPersonalizationState {
     pub fn new(edition: DisplayEdition) -> Self {
         let initial = DisplaySettingsSnapshot::for_edition(edition);
+        let mut win10_settings = settings_win10::SettingsWin10Recomp::new();
+        win10_settings.open_category(settings_win10::SettingsCategory::Personalization);
+        win10_settings.dark_mode = initial.fluent_mode == FluentAppMode::Dark;
+
+        let mut win11_settings = settings_win11::Win11SettingsRecomp::new();
+        win11_settings.navigate_to(settings_win11::SettingsPage::PersonalizationBackground);
+        win11_settings.set_dark_mode(initial.fluent_mode == FluentAppMode::Dark);
+
         Self {
             edition,
             active_tab: DisplayTab::Themes,
             aero_subpage: AeroSubPage::ThemesGallery,
             fluent_section: FluentNavSection::Background,
+            settings_category: ModernSettingsCategory::Personalization,
             draft: initial.clone(),
             committed: initial,
             dirty: false,
             color_dropdown_open: false,
+            fit_dropdown_open: false,
             selected_monitor: 1,
             hovered_hit: None,
+            win10_settings,
+            win11_settings,
         }
     }
 
@@ -1101,16 +1333,71 @@ impl DisplayPersonalizationState {
 
     pub fn set_fluent_section(&mut self, section: FluentNavSection) {
         self.fluent_section = section;
+        self.settings_category = ModernSettingsCategory::Personalization;
+        self.fit_dropdown_open = false;
+        let subpage = match section {
+            FluentNavSection::Background => settings_win10::SettingsSubPage::Background,
+            FluentNavSection::Colors => settings_win10::SettingsSubPage::Colors,
+            FluentNavSection::LockScreen => settings_win10::SettingsSubPage::LockScreen,
+            FluentNavSection::Themes => settings_win10::SettingsSubPage::Themes,
+            FluentNavSection::Fonts => settings_win10::SettingsSubPage::Themes,
+            FluentNavSection::Start => settings_win10::SettingsSubPage::Taskbar,
+            FluentNavSection::Taskbar => settings_win10::SettingsSubPage::Taskbar,
+        };
+        self.win10_settings
+            .open_category(settings_win10::SettingsCategory::Personalization);
+        self.win10_settings.select_subpage(subpage);
+        let win11_page = match section {
+            FluentNavSection::Background => settings_win11::SettingsPage::PersonalizationBackground,
+            FluentNavSection::Colors => settings_win11::SettingsPage::PersonalizationColors,
+            FluentNavSection::Taskbar => settings_win11::SettingsPage::PersonalizationTaskbar,
+            _ => settings_win11::SettingsPage::Category(
+                settings_win11::SettingsCategory::Personalization,
+            ),
+        };
+        self.win11_settings.navigate_to(win11_page);
+    }
+
+    pub fn set_settings_category(&mut self, category: ModernSettingsCategory) {
+        self.settings_category = category;
+        self.fit_dropdown_open = false;
+        self.sync_recomp_settings();
+        self.win10_settings.open_category(category.to_win10());
+        let win11_page = if category == ModernSettingsCategory::Personalization {
+            settings_win11::SettingsPage::PersonalizationBackground
+        } else {
+            settings_win11::SettingsPage::Category(category.to_win11())
+        };
+        self.win11_settings.navigate_to(win11_page);
+    }
+
+    pub fn set_fluent_wallpaper_fit(&mut self, fit: FluentWallpaperFit) {
+        self.draft.fluent_wallpaper_fit = fit;
+        self.draft.wallpaper_position = fit.to_wallpaper_position();
+        self.fit_dropdown_open = false;
+        self.refresh_dirty();
+    }
+
+    pub fn sync_recomp_settings(&mut self) {
+        let dark = self.draft.fluent_mode == FluentAppMode::Dark;
+        self.win10_settings.dark_mode = dark;
+        self.win10_settings.accent_color_index =
+            self.draft.fluent_accent_index % settings_win10::FLUENT_ACCENT_SWATCHES.len();
+        self.win11_settings.set_dark_mode(dark);
+        self.win11_settings
+            .set_accent_color(self.draft.fluent_accent_index % 6);
     }
 
     pub fn set_fluent_mode(&mut self, mode: FluentAppMode) {
         self.draft.fluent_mode = mode;
+        self.sync_recomp_settings();
         self.refresh_dirty();
     }
 
     pub fn select_fluent_accent(&mut self, index: usize) {
         if index < FLUENT_ACCENT_SWATCHES.len() {
             self.draft.fluent_accent_index = index;
+            self.sync_recomp_settings();
             self.refresh_dirty();
         }
     }
@@ -1183,12 +1470,70 @@ impl DisplayPersonalizationState {
     }
 
     pub fn handle_mouse_move(&mut self, x: i32, y: i32, width: i32, height: i32) {
+        if self.edition.is_fluent_settings()
+            && self.settings_category != ModernSettingsCategory::Personalization
+        {
+            let w = width.max(1) as u32;
+            let h = height.max(1) as u32;
+            if self.edition == DisplayEdition::Win10 {
+                self.win10_settings.on_mouse_move(w, h, x, y);
+            } else {
+                self.win11_settings.handle_wm_size(w, h);
+                self.win11_settings.handle_mouse_move(x, y);
+            }
+            self.hovered_hit = None;
+            return;
+        }
         self.hovered_hit = self.hit_test(x, y, width, height);
     }
 
     pub fn handle_click(&mut self, x: i32, y: i32, width: i32, height: i32) -> DisplayChangeAction {
+        if self.edition.is_fluent_settings()
+            && self.settings_category != ModernSettingsCategory::Personalization
+        {
+            let w = width.max(1) as u32;
+            let h = height.max(1) as u32;
+            if self.edition == DisplayEdition::Win10 {
+                self.win10_settings.on_mouse_down(w, h, x, y);
+                self.win10_settings.on_mouse_up(w, h, x, y);
+                if let settings_win10::SettingsView::Category(cat) =
+                    self.win10_settings.current_view
+                {
+                    self.settings_category = ModernSettingsCategory::from_win10(cat);
+                }
+                let next_mode = if self.win10_settings.dark_mode {
+                    FluentAppMode::Dark
+                } else {
+                    FluentAppMode::Light
+                };
+                if self.draft.fluent_mode != next_mode {
+                    self.draft.fluent_mode = next_mode;
+                    self.refresh_dirty();
+                    return self.apply();
+                }
+            } else {
+                self.win11_settings.handle_wm_size(w, h);
+                self.win11_settings.handle_mouse_click(x, y);
+                self.settings_category = ModernSettingsCategory::from_win11(
+                    self.win11_settings.active_page.parent_category(),
+                );
+                let next_mode = if self.win11_settings.personalization.dark_mode {
+                    FluentAppMode::Dark
+                } else {
+                    FluentAppMode::Light
+                };
+                if self.draft.fluent_mode != next_mode {
+                    self.draft.fluent_mode = next_mode;
+                    self.refresh_dirty();
+                    return self.apply();
+                }
+            }
+            return DisplayChangeAction::None;
+        }
+
         let Some(target) = self.hit_test(x, y, width, height) else {
             self.color_dropdown_open = false;
+            self.fit_dropdown_open = false;
             return DisplayChangeAction::None;
         };
 
@@ -1292,6 +1637,10 @@ impl DisplayPersonalizationState {
                 self.set_fluent_section(section);
                 DisplayChangeAction::None
             }
+            HitTarget::FluentSettingsCategory(cat) => {
+                self.set_settings_category(cat);
+                DisplayChangeAction::None
+            }
             HitTarget::FluentModeToggle(mode) => {
                 self.set_fluent_mode(mode);
                 self.apply()
@@ -1302,6 +1651,14 @@ impl DisplayPersonalizationState {
             }
             HitTarget::FluentWallpaperThumb(idx) => {
                 self.select_wallpaper(idx);
+                self.apply()
+            }
+            HitTarget::FluentFitToggle => {
+                self.fit_dropdown_open = !self.fit_dropdown_open;
+                DisplayChangeAction::None
+            }
+            HitTarget::FluentFitOption(fit) => {
+                self.set_fluent_wallpaper_fit(fit);
                 self.apply()
             }
             HitTarget::FluentApplyNow => self.apply(),

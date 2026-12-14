@@ -133,7 +133,7 @@ impl Fault {
 	}
 }
 
-pub(crate) const ICACHE_SIZE: usize = 512;
+pub(crate) const ICACHE_SIZE: usize = 2048;
 
 /// Pre-decoded micro-op for the hottest x86 instructions, avoiding iced-x86 metadata
 /// lookups and register-save rollback overhead on the fast path.
@@ -146,11 +146,15 @@ pub(crate) enum FastOp {
 	AluRI { op: u8, dst: u8, bits: u8, imm: u64 },
 	AluRM { op: u8, dst: u8, bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32 },
 	AluMR { op: u8, src: u8, bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32 },
+	AluMI { op: u8, bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32, imm: i32 },
 	IncDecR { inc: bool, dst: u8, bits: u8 },
 	MovRR { dst: u8, src: u8, bits: u8 },
 	MovRI { dst: u8, bits: u8, imm: u64 },
 	MovRM { dst: u8, bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32 },
 	MovMR { src: u8, bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32 },
+	MovMI { bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32, imm: i32 },
+	MovzxRR { dst: u8, src: u8, dst_bits: u8, src_bits: u8 },
+	MovzxRM { dst: u8, dst_bits: u8, src_bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32 },
 	Lea { dst: u8, bits: u8, base: u8, idx: u8, scale: u8, disp: i32 },
 	Jcc { cc: u8, target: u64 },
 	JmpRel { target: u64 },
@@ -158,6 +162,7 @@ pub(crate) enum FastOp {
 	RetNear { size: u8, imm16: u16 },
 	PushR { src: u8, size: u8 },
 	PopR { dst: u8, size: u8 },
+	Nop,
 }
 
 #[derive(Clone, Copy)]

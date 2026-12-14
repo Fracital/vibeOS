@@ -4,6 +4,7 @@
 //! all 3 `RT_ACCELERATOR` tables (res IDs 2, 4, 5), and all 214 `RT_STRING` entries are
 //! embedded verbatim from the authentic Windows XP PE `.rsrc` section.
 
+use crate::ported::text_render::{draw_text_rgba32, TextStyle};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
@@ -2993,11 +2994,116 @@ impl PaintTool {
     }
 }
 
+/// Authentic 28-color Windows XP Paint palette (two rows of 14 colors).
+pub const XP_PAINT_PALETTE: [[u8; 4]; 28] = [
+    [0x00, 0x00, 0x00, 0xFF],
+    [0x80, 0x80, 0x80, 0xFF],
+    [0x80, 0x00, 0x00, 0xFF],
+    [0x80, 0x80, 0x00, 0xFF],
+    [0x00, 0x80, 0x00, 0xFF],
+    [0x00, 0x80, 0x80, 0xFF],
+    [0x00, 0x00, 0x80, 0xFF],
+    [0x80, 0x00, 0x80, 0xFF],
+    [0x80, 0x80, 0x40, 0xFF],
+    [0x00, 0x40, 0x40, 0xFF],
+    [0x00, 0x80, 0xFF, 0xFF],
+    [0x00, 0x40, 0x80, 0xFF],
+    [0x40, 0x00, 0xFF, 0xFF],
+    [0x80, 0x40, 0x00, 0xFF],
+    [0xFF, 0xFF, 0xFF, 0xFF],
+    [0xC0, 0xC0, 0xC0, 0xFF],
+    [0xFF, 0x00, 0x00, 0xFF],
+    [0xFF, 0xFF, 0x00, 0xFF],
+    [0x00, 0xFF, 0x00, 0xFF],
+    [0x00, 0xFF, 0xFF, 0xFF],
+    [0x00, 0x00, 0xFF, 0xFF],
+    [0xFF, 0x00, 0xFF, 0xFF],
+    [0xFF, 0xFF, 0x80, 0xFF],
+    [0x00, 0xFF, 0x80, 0xFF],
+    [0x80, 0xFF, 0xFF, 0xFF],
+    [0x80, 0x80, 0xFF, 0xFF],
+    [0xFF, 0x00, 0x80, 0xFF],
+    [0xFF, 0x80, 0x40, 0xFF],
+];
+
+/// Mouse button used for interactive Paint canvas operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaintButton {
+    Left,
+    Right,
+}
+
+/// Brush tip geometry matching Windows XP Paint's 4 brush shapes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrushShape {
+    Circle,
+    Square,
+    SlashForward,
+    SlashBackward,
+}
+
+/// Fill style for closed shape tools (Rectangle, RoundedRectangle, Ellipse, Polygon).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeFillMode {
+    Outline,
+    FillAndOutline,
+    FillOnly,
+}
+
+/// In-progress interactive text insertion box created by `PaintTool::Text`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActiveTextBox {
+    pub rect: PxRect,
+    pub text: String,
+    pub font_size_px: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CanvasSnapshot {
     width: u32,
     height: u32,
     pixels: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+struct DragState {
+    tool: PaintTool,
+    button: PaintButton,
+    start: (i32, i32),
+    current: (i32, i32),
+    base_snapshot: Option<CanvasSnapshot>,
+}
+
+fn normalized_rect(x0: i32, y0: i32, x1: i32, y1: i32) -> PxRect {
+    let min_x = x0.min(x1);
+    let min_y = y0.min(y1);
+    let max_x = x0.max(x1);
+    let max_y = y0.max(y1);
+    PxRect {
+        x: min_x,
+        y: min_y,
+        w: (max_x - min_x) + 1,
+        h: (max_y - min_y) + 1,
+    }
+}
+
+fn clamp_rect_to_canvas(rect: PxRect, canvas_w: u32, canvas_h: u32) -> Option<PxRect> {
+    let x0 = rect.x.clamp(0, canvas_w as i32);
+    let y0 = rect.y.clamp(0, canvas_h as i32);
+    let x1 = (rect.x + rect.w).clamp(0, canvas_w as i32);
+    let y1 = (rect.y + rect.h).clamp(0, canvas_h as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    Some(PxRect {
+        x: x0,
+        y: y0,
+        w: x1 - x0,
+        h: y1 - y0,
+    })
 }
 
 /// Live reassembled Windows XP Paint runtime.
@@ -3023,8 +3129,27 @@ pub struct WinXpMsPaintRecomp {
     pub selection: Option<PxRect>,
     pub exit_requested: bool,
     pub last_command: Option<u32>,
+    pub brush_shape: BrushShape,
+    pub brush_size: u32,
+    pub eraser_size: u32,
+    pub line_width: u32,
+    pub shape_fill_mode: ShapeFillMode,
+    pub text_font_size: f32,
+    pub text_bold: bool,
+    pub text_italic: bool,
+    pub text_underline: bool,
+    pub viewport_origin: (i32, i32),
+    pub cursor_pos: Option<(i32, i32)>,
+    pub status_text: String,
+    pub dirty: bool,
+    previous_tool: PaintTool,
+    max_undo_levels: usize,
     undo_stack: Vec<CanvasSnapshot>,
     redo_stack: Vec<CanvasSnapshot>,
+    clipboard: Option<CanvasSnapshot>,
+    active_drag: Option<DragState>,
+    active_text: Option<ActiveTextBox>,
+    spray_seed: u32,
     active_dialog: Option<RecompDialogTree>,
     next_dialog_hwnd: u32,
 }
@@ -3065,23 +3190,156 @@ impl WinXpMsPaintRecomp {
             selection: None,
             exit_requested: false,
             last_command: None,
+            brush_shape: BrushShape::Circle,
+            brush_size: 3,
+            eraser_size: 4,
+            line_width: 1,
+            shape_fill_mode: ShapeFillMode::Outline,
+            text_font_size: 11.0,
+            text_bold: false,
+            text_italic: false,
+            text_underline: false,
+            viewport_origin: (0, 0),
+            cursor_pos: None,
+            status_text: load_string(57345)
+                .unwrap_or("For Help, click Help Topics on the Help Menu.")
+                .to_string(),
+            dirty: false,
+            previous_tool: PaintTool::Pencil,
+            max_undo_levels: 32,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            clipboard: None,
+            active_drag: None,
+            active_text: None,
+            spray_seed: 0x5EED_1234,
             active_dialog: None,
             next_dialog_hwnd: root_hwnd + 0x100,
         }
     }
 
-    fn push_undo(&mut self) {
-        if self.undo_stack.len() >= 3 {
-            self.undo_stack.remove(0);
-        }
-        self.undo_stack.push(CanvasSnapshot {
+    fn snapshot_current(&self) -> CanvasSnapshot {
+        CanvasSnapshot {
             width: self.width,
             height: self.height,
             pixels: self.pixels.clone(),
-        });
+        }
+    }
+
+    fn push_undo_snapshot(&mut self, snap: CanvasSnapshot) {
+        let cap = self.max_undo_levels.max(1);
+        while self.undo_stack.len() >= cap {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(snap);
         self.redo_stack.clear();
+        self.dirty = true;
+    }
+
+    fn push_undo(&mut self) {
+        let snap = self.snapshot_current();
+        self.push_undo_snapshot(snap);
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    pub fn undo_depth(&self) -> usize {
+        self.undo_stack.len()
+    }
+
+    pub fn redo_depth(&self) -> usize {
+        self.redo_stack.len()
+    }
+
+    pub fn set_max_undo_levels(&mut self, max_levels: usize) {
+        self.max_undo_levels = max_levels.max(1);
+        while self.undo_stack.len() > self.max_undo_levels {
+            self.undo_stack.remove(0);
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.cancel_interaction();
+        if let Some(prev) = self.undo_stack.pop() {
+            let cur = self.snapshot_current();
+            self.redo_stack.push(cur);
+            self.width = prev.width;
+            self.height = prev.height;
+            self.pixels = prev.pixels;
+            self.selection = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.cancel_interaction();
+        if let Some(next) = self.redo_stack.pop() {
+            let cur = self.snapshot_current();
+            self.undo_stack.push(cur);
+            self.width = next.width;
+            self.height = next.height;
+            self.pixels = next.pixels;
+            self.selection = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn active_text(&self) -> Option<&ActiveTextBox> {
+        self.active_text.as_ref()
+    }
+
+    pub fn set_tool(&mut self, tool: PaintTool) {
+        if self.active_tool == PaintTool::Text && tool != PaintTool::Text {
+            let _ = self.commit_text();
+        }
+        if self.active_tool != tool {
+            if self.active_tool != PaintTool::PickColor {
+                self.previous_tool = self.active_tool;
+            }
+            self.active_tool = tool;
+            if let Some(desc) = load_string(tool.command_id()) {
+                self.status_text = desc.lines().next().unwrap_or(desc).to_string();
+            }
+        }
+    }
+
+    pub fn select_palette_color(&mut self, index: usize, button: PaintButton) -> Option<[u8; 4]> {
+        let color = *XP_PAINT_PALETTE.get(index)?;
+        match button {
+            PaintButton::Left => self.fg_color = color,
+            PaintButton::Right => self.bg_color = color,
+        }
+        Some(color)
+    }
+
+    pub fn set_zoom(&mut self, percent: u32) -> u32 {
+        let snapped = match percent {
+            0..=149 => 100,
+            150..=299 => 200,
+            300..=499 => 400,
+            500..=699 => 600,
+            _ => 800,
+        };
+        self.zoom_percent = snapped;
+        if snapped == 100 {
+            self.viewport_origin = (0, 0);
+        }
+        snapped
+    }
+
+    pub fn screen_to_canvas(&self, sx: i32, sy: i32) -> (i32, i32) {
+        let scale = (self.zoom_percent / 100).max(1) as i32;
+        let cx = self.viewport_origin.0 + sx.div_euclid(scale);
+        let cy = self.viewport_origin.1 + sy.div_euclid(scale);
+        (cx, cy)
     }
 
     pub fn get_pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
@@ -3103,6 +3361,942 @@ impl WinXpMsPaintRecomp {
         }
         let i = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
         self.pixels[i..i + 4].copy_from_slice(&rgba);
+        true
+    }
+
+    fn set_pixel_i32(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
+        if x >= 0 && y >= 0 {
+            self.set_pixel(x as u32, y as u32, rgba);
+        }
+    }
+
+    fn get_pixel_i32(&self, x: i32, y: i32) -> Option<[u8; 4]> {
+        if x >= 0 && y >= 0 {
+            self.get_pixel(x as u32, y as u32)
+        } else {
+            None
+        }
+    }
+
+    fn bresenham_points(x0: i32, y0: i32, x1: i32, y1: i32, mut plot: impl FnMut(i32, i32)) {
+        let dx = (x1 - x0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let dy = -(y1 - y0).abs();
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx + dy;
+        let mut x = x0;
+        let mut y = y0;
+        loop {
+            plot(x, y);
+            if x == x1 && y == y1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy {
+                err += dy;
+                x += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y += sy;
+            }
+        }
+    }
+
+    fn stamp_disc(&mut self, cx: i32, cy: i32, diameter: u32, color: [u8; 4]) {
+        let d = diameter.clamp(1, 32) as i32;
+        if d <= 1 {
+            self.set_pixel_i32(cx, cy, color);
+            return;
+        }
+        let r = d / 2;
+        let r_sq = r * r;
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx * dx + dy * dy <= r_sq {
+                    self.set_pixel_i32(cx + dx, cy + dy, color);
+                }
+            }
+        }
+    }
+
+    fn stamp_brush(&mut self, cx: i32, cy: i32, color: [u8; 4]) {
+        let size = self.brush_size.clamp(1, 16) as i32;
+        let half = size / 2;
+        match self.brush_shape {
+            BrushShape::Circle => self.stamp_disc(cx, cy, size as u32, color),
+            BrushShape::Square => {
+                let start_x = cx - half;
+                let start_y = cy - half;
+                for dy in 0..size {
+                    for dx in 0..size {
+                        self.set_pixel_i32(start_x + dx, start_y + dy, color);
+                    }
+                }
+            }
+            BrushShape::SlashForward => {
+                for i in 0..size {
+                    let off = i - half;
+                    self.set_pixel_i32(cx + off, cy - off, color);
+                }
+            }
+            BrushShape::SlashBackward => {
+                for i in 0..size {
+                    let off = i - half;
+                    self.set_pixel_i32(cx + off, cy + off, color);
+                }
+            }
+        }
+    }
+
+    fn stamp_eraser(&mut self, cx: i32, cy: i32, color_eraser: bool) {
+        let size = self.eraser_size.clamp(1, 32) as i32;
+        let half = size / 2;
+        let start_x = cx - half;
+        let start_y = cy - half;
+        let fg = self.fg_color;
+        let bg = self.bg_color;
+        for dy in 0..size {
+            for dx in 0..size {
+                let px = start_x + dx;
+                let py = start_y + dy;
+                if color_eraser {
+                    if self.get_pixel_i32(px, py) == Some(fg) {
+                        self.set_pixel_i32(px, py, bg);
+                    }
+                } else {
+                    self.set_pixel_i32(px, py, bg);
+                }
+            }
+        }
+    }
+
+    fn stamp_airbrush(&mut self, cx: i32, cy: i32, color: [u8; 4]) {
+        let radius = (self.brush_size.clamp(1, 16) as i32) + 2;
+        let r_sq = radius * radius;
+        let span = (radius * 2 + 1) as u32;
+        for _ in 0..12 {
+            self.spray_seed = self
+                .spray_seed
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223);
+            let dx = ((self.spray_seed >> 16) % span) as i32 - radius;
+            self.spray_seed = self
+                .spray_seed
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223);
+            let dy = ((self.spray_seed >> 16) % span) as i32 - radius;
+            if dx * dx + dy * dy <= r_sq {
+                self.set_pixel_i32(cx + dx, cy + dy, color);
+            }
+        }
+    }
+
+    /// Draws a 1-pixel Bresenham pencil segment directly onto the canvas.
+    pub fn draw_pencil_stroke(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: [u8; 4]) {
+        Self::bresenham_points(x0, y0, x1, y1, |x, y| {
+            self.set_pixel_i32(x, y, color);
+        });
+    }
+
+    /// Draws a brush stroke using the current `brush_shape` and `brush_size`.
+    pub fn draw_brush_stroke(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: [u8; 4]) {
+        Self::bresenham_points(x0, y0, x1, y1, |x, y| {
+            self.stamp_brush(x, y, color);
+        });
+    }
+
+    /// Erases along a segment using `eraser_size`. When `color_eraser` is true,
+    /// only pixels matching `fg_color` are replaced with `bg_color`.
+    pub fn erase_stroke(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color_eraser: bool) {
+        Self::bresenham_points(x0, y0, x1, y1, |x, y| {
+            self.stamp_eraser(x, y, color_eraser);
+        });
+    }
+
+    /// 4-connected iterative flood fill starting at `(x, y)`. Returns the count of filled pixels.
+    pub fn flood_fill(&mut self, x: i32, y: i32, fill_color: [u8; 4]) -> usize {
+        let Some(target) = self.get_pixel_i32(x, y) else {
+            return 0;
+        };
+        if target == fill_color {
+            return 0;
+        }
+        self.push_undo();
+        let w = self.width;
+        let h = self.height;
+        let sx = x as u32;
+        let sy = y as u32;
+        let mut stack = vec![(sx, sy)];
+        self.set_pixel(sx, sy, fill_color);
+        let mut filled = 1usize;
+
+        while let Some((px, py)) = stack.pop() {
+            if px > 0 && self.get_pixel(px - 1, py) == Some(target) {
+                self.set_pixel(px - 1, py, fill_color);
+                stack.push((px - 1, py));
+                filled += 1;
+            }
+            if px + 1 < w && self.get_pixel(px + 1, py) == Some(target) {
+                self.set_pixel(px + 1, py, fill_color);
+                stack.push((px + 1, py));
+                filled += 1;
+            }
+            if py > 0 && self.get_pixel(px, py - 1) == Some(target) {
+                self.set_pixel(px, py - 1, fill_color);
+                stack.push((px, py - 1));
+                filled += 1;
+            }
+            if py + 1 < h && self.get_pixel(px, py + 1) == Some(target) {
+                self.set_pixel(px, py + 1, fill_color);
+                stack.push((px, py + 1));
+                filled += 1;
+            }
+        }
+        filled
+    }
+
+    /// Eyedropper color sampling: updates `fg_color` on Left or `bg_color` on Right.
+    pub fn pick_color(&mut self, x: i32, y: i32, button: PaintButton) -> Option<[u8; 4]> {
+        let color = self.get_pixel_i32(x, y)?;
+        match button {
+            PaintButton::Left => self.fg_color = color,
+            PaintButton::Right => self.bg_color = color,
+        }
+        Some(color)
+    }
+
+    /// Draws a straight line with the given pixel thickness.
+    pub fn draw_line(
+        &mut self,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+        color: [u8; 4],
+        thickness: u32,
+    ) {
+        let t = thickness.clamp(1, 16);
+        Self::bresenham_points(x0, y0, x1, y1, |x, y| {
+            self.stamp_disc(x, y, t, color);
+        });
+    }
+
+    /// Draws an axis-aligned rectangle with outline and/or fill.
+    pub fn draw_rect(
+        &mut self,
+        rect: PxRect,
+        outline: [u8; 4],
+        fill: [u8; 4],
+        mode: ShapeFillMode,
+        thickness: u32,
+    ) {
+        if rect.w <= 0 || rect.h <= 0 {
+            return;
+        }
+        let x0 = rect.x;
+        let y0 = rect.y;
+        let x1 = rect.x + rect.w - 1;
+        let y1 = rect.y + rect.h - 1;
+        let t = thickness.clamp(1, 16) as i32;
+
+        if matches!(mode, ShapeFillMode::FillAndOutline | ShapeFillMode::FillOnly) {
+            let body = if mode == ShapeFillMode::FillOnly {
+                outline
+            } else {
+                fill
+            };
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    self.set_pixel_i32(x, y, body);
+                }
+            }
+        }
+        if matches!(mode, ShapeFillMode::Outline | ShapeFillMode::FillAndOutline) {
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let on_border = (x - x0) < t || (x1 - x) < t || (y - y0) < t || (y1 - y) < t;
+                    if on_border {
+                        self.set_pixel_i32(x, y, outline);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws a rounded rectangle with outline and/or fill.
+    pub fn draw_rounded_rect(
+        &mut self,
+        rect: PxRect,
+        outline: [u8; 4],
+        fill: [u8; 4],
+        mode: ShapeFillMode,
+        thickness: u32,
+    ) {
+        if rect.w <= 0 || rect.h <= 0 {
+            return;
+        }
+        let r = (rect.w.min(rect.h) / 4).clamp(1, 8);
+        let t = thickness.clamp(1, 16) as i32;
+        let x0 = rect.x;
+        let y0 = rect.y;
+        let x1 = rect.x + rect.w - 1;
+        let y1 = rect.y + rect.h - 1;
+
+        let inside_rounded = |px: i32, py: i32, inset: i32| -> bool {
+            let ix0 = x0 + inset;
+            let iy0 = y0 + inset;
+            let ix1 = x1 - inset;
+            let iy1 = y1 - inset;
+            if px < ix0 || px > ix1 || py < iy0 || py > iy1 {
+                return false;
+            }
+            let cr = (r - inset).max(0);
+            if cr == 0 {
+                return true;
+            }
+            let cx = if px < ix0 + cr {
+                ix0 + cr
+            } else if px > ix1 - cr {
+                ix1 - cr
+            } else {
+                return true;
+            };
+            let cy = if py < iy0 + cr {
+                iy0 + cr
+            } else if py > iy1 - cr {
+                iy1 - cr
+            } else {
+                return true;
+            };
+            let dx = px - cx;
+            let dy = py - cy;
+            dx * dx + dy * dy <= cr * cr
+        };
+
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if !inside_rounded(x, y, 0) {
+                    continue;
+                }
+                let in_interior = inside_rounded(x, y, t);
+                match mode {
+                    ShapeFillMode::FillOnly => self.set_pixel_i32(x, y, outline),
+                    ShapeFillMode::Outline => {
+                        if !in_interior {
+                            self.set_pixel_i32(x, y, outline);
+                        }
+                    }
+                    ShapeFillMode::FillAndOutline => {
+                        self.set_pixel_i32(x, y, if in_interior { fill } else { outline });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws an axis-aligned ellipse inside `rect` with outline and/or fill.
+    pub fn draw_ellipse(
+        &mut self,
+        rect: PxRect,
+        outline: [u8; 4],
+        fill: [u8; 4],
+        mode: ShapeFillMode,
+        thickness: u32,
+    ) {
+        if rect.w <= 0 || rect.h <= 0 {
+            return;
+        }
+        let x0 = rect.x;
+        let y0 = rect.y;
+        let x1 = rect.x + rect.w - 1;
+        let y1 = rect.y + rect.h - 1;
+        let cx = (x0 as f64 + x1 as f64) * 0.5;
+        let cy = (y0 as f64 + y1 as f64) * 0.5;
+        let rx = ((rect.w as f64) * 0.5).max(0.5);
+        let ry = ((rect.h as f64) * 0.5).max(0.5);
+        let t = thickness.clamp(1, 16) as f64;
+        let inner_rx = (rx - t).max(0.0);
+        let inner_ry = (ry - t).max(0.0);
+
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let dx = x as f64 - cx;
+                let dy = y as f64 - cy;
+                let outer = (dx / rx) * (dx / rx) + (dy / ry) * (dy / ry);
+                if outer > 1.0 {
+                    continue;
+                }
+                let in_interior = inner_rx > 0.0
+                    && inner_ry > 0.0
+                    && ((dx / inner_rx) * (dx / inner_rx) + (dy / inner_ry) * (dy / inner_ry)
+                        <= 1.0);
+                match mode {
+                    ShapeFillMode::FillOnly => self.set_pixel_i32(x, y, outline),
+                    ShapeFillMode::Outline => {
+                        if !in_interior {
+                            self.set_pixel_i32(x, y, outline);
+                        }
+                    }
+                    ShapeFillMode::FillAndOutline => {
+                        self.set_pixel_i32(x, y, if in_interior { fill } else { outline });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Renders multi-line text directly onto the canvas at `(x, y)` using `draw_text_rgba32`.
+    pub fn draw_text_at(&mut self, x: i32, y: i32, text: &str, color: [u8; 4]) -> PxRect {
+        let style = TextStyle {
+            size_px: self.text_font_size.clamp(6.0, 72.0),
+            bold: self.text_bold,
+            italic: self.text_italic,
+            mono: false,
+        };
+        let line_h = (style.size_px.round() as i32).max(8) + 2;
+        let lines: Vec<&str> = text.split('\n').collect();
+        let max_chars = lines.iter().map(|l| l.len()).max().unwrap_or(0) as i32;
+        let est_w = (max_chars * 7).max(8);
+        let est_h = (lines.len() as i32 * line_h).max(line_h);
+        let bounds = PxRect {
+            x,
+            y,
+            w: est_w,
+            h: est_h,
+        };
+
+        if !text.is_empty() {
+            self.push_undo();
+            self.rasterize_text_box(bounds, text, color, style, self.text_underline);
+        }
+        bounds
+    }
+
+    fn rasterize_text_box(
+        &mut self,
+        rect: PxRect,
+        text: &str,
+        color: [u8; 4],
+        style: TextStyle,
+        underline: bool,
+    ) {
+        if self.draw_opaque {
+            self.draw_rect(
+                rect,
+                self.bg_color,
+                self.bg_color,
+                ShapeFillMode::FillOnly,
+                1,
+            );
+        }
+        let line_h = (style.size_px.round() as i32).max(8) + 2;
+        let max_x = (rect.x + rect.w).min(self.width as i32);
+        let stride = self.width as usize;
+        for (idx, line) in text.split('\n').enumerate() {
+            let ly = rect.y + (idx as i32) * line_h;
+            if ly >= self.height as i32 || ly >= rect.y + rect.h {
+                break;
+            }
+            draw_text_rgba32(
+                &mut self.pixels,
+                stride,
+                rect.x,
+                ly,
+                line,
+                color,
+                style,
+                max_x,
+            );
+            if underline && !line.is_empty() {
+                let uy = ly + line_h - 2;
+                let uw = ((line.len() as i32) * 6).min(max_x - rect.x).max(0);
+                for ux in rect.x..(rect.x + uw) {
+                    self.set_pixel_i32(ux, uy, color);
+                }
+            }
+        }
+    }
+
+    /// Commits the active text box onto the canvas and pushes an undo snapshot.
+    pub fn commit_text(&mut self) -> bool {
+        let Some(tb) = self.active_text.take() else {
+            return false;
+        };
+        if tb.text.is_empty() {
+            return false;
+        }
+        self.push_undo();
+        let style = TextStyle {
+            size_px: tb.font_size_px.clamp(6.0, 72.0),
+            bold: tb.bold,
+            italic: tb.italic,
+            mono: false,
+        };
+        self.rasterize_text_box(tb.rect, &tb.text, self.fg_color, style, tb.underline);
+        true
+    }
+
+    /// Handles a typed character when an interactive text box is active.
+    pub fn key_char(&mut self, ch: char) -> bool {
+        let Some(tb) = self.active_text.as_mut() else {
+            return false;
+        };
+        match ch {
+            '\x08' => {
+                tb.text.pop();
+                true
+            }
+            '\r' | '\n' => {
+                tb.text.push('\n');
+                true
+            }
+            c if !c.is_control() => {
+                tb.text.push(c);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Applies a Magnifier (Zoom) click at canvas coordinates `(x, y)`.
+    pub fn apply_zoom_click(&mut self, x: i32, y: i32, button: PaintButton) -> u32 {
+        let next = match button {
+            PaintButton::Left => match self.zoom_percent {
+                0..=100 => 200,
+                101..=200 => 400,
+                201..=400 => 600,
+                _ => 800,
+            },
+            PaintButton::Right => 100,
+        };
+        self.zoom_percent = next;
+        if next == 100 {
+            self.viewport_origin = (0, 0);
+        } else {
+            let cx = x.clamp(0, (self.width as i32) - 1);
+            let cy = y.clamp(0, (self.height as i32) - 1);
+            let scale = (next / 100).max(1) as i32;
+            let half_w = (self.width as i32 / scale) / 2;
+            let half_h = (self.height as i32 / scale) / 2;
+            self.viewport_origin = ((cx - half_w).max(0), (cy - half_h).max(0));
+        }
+        next
+    }
+
+    fn apply_shape_preview(
+        &mut self,
+        tool: PaintTool,
+        button: PaintButton,
+        start: (i32, i32),
+        end: (i32, i32),
+    ) {
+        let (outline, fill) = match button {
+            PaintButton::Left => (self.fg_color, self.bg_color),
+            PaintButton::Right => (self.bg_color, self.fg_color),
+        };
+        let rect = normalized_rect(start.0, start.1, end.0, end.1);
+        match tool {
+            PaintTool::Line | PaintTool::Curve => {
+                self.draw_line(start.0, start.1, end.0, end.1, outline, self.line_width);
+            }
+            PaintTool::Rectangle | PaintTool::Polygon => {
+                self.draw_rect(rect, outline, fill, self.shape_fill_mode, self.line_width);
+            }
+            PaintTool::RoundedRectangle => {
+                self.draw_rounded_rect(rect, outline, fill, self.shape_fill_mode, self.line_width);
+            }
+            PaintTool::Ellipse => {
+                self.draw_ellipse(rect, outline, fill, self.shape_fill_mode, self.line_width);
+            }
+            _ => {}
+        }
+    }
+
+    /// Begins an interactive mouse press at canvas pixel coordinates `(x, y)`.
+    pub fn pointer_down(&mut self, x: i32, y: i32, button: PaintButton) -> bool {
+        self.cursor_pos = Some((x, y));
+        let draw_color = match button {
+            PaintButton::Left => self.fg_color,
+            PaintButton::Right => self.bg_color,
+        };
+
+        // Clicking outside an active text box commits it first.
+        if let Some(ref tb) = self.active_text {
+            if !tb.rect.contains(x, y) {
+                let _ = self.commit_text();
+            } else if self.active_tool == PaintTool::Text {
+                return true;
+            }
+        }
+
+        match self.active_tool {
+            PaintTool::Pencil => {
+                self.push_undo();
+                self.draw_pencil_stroke(x, y, x, y, draw_color);
+                self.active_drag = Some(DragState {
+                    tool: PaintTool::Pencil,
+                    button,
+                    start: (x, y),
+                    current: (x, y),
+                    base_snapshot: None,
+                });
+                true
+            }
+            PaintTool::Brush => {
+                self.push_undo();
+                self.draw_brush_stroke(x, y, x, y, draw_color);
+                self.active_drag = Some(DragState {
+                    tool: PaintTool::Brush,
+                    button,
+                    start: (x, y),
+                    current: (x, y),
+                    base_snapshot: None,
+                });
+                true
+            }
+            PaintTool::Airbrush => {
+                self.push_undo();
+                self.stamp_airbrush(x, y, draw_color);
+                self.active_drag = Some(DragState {
+                    tool: PaintTool::Airbrush,
+                    button,
+                    start: (x, y),
+                    current: (x, y),
+                    base_snapshot: None,
+                });
+                true
+            }
+            PaintTool::Eraser => {
+                self.push_undo();
+                let color_eraser = button == PaintButton::Right;
+                self.erase_stroke(x, y, x, y, color_eraser);
+                self.active_drag = Some(DragState {
+                    tool: PaintTool::Eraser,
+                    button,
+                    start: (x, y),
+                    current: (x, y),
+                    base_snapshot: None,
+                });
+                true
+            }
+            PaintTool::FillWithColor => self.flood_fill(x, y, draw_color) > 0,
+            PaintTool::PickColor => {
+                let picked = self.pick_color(x, y, button).is_some();
+                self.active_drag = Some(DragState {
+                    tool: PaintTool::PickColor,
+                    button,
+                    start: (x, y),
+                    current: (x, y),
+                    base_snapshot: None,
+                });
+                picked
+            }
+            PaintTool::Magnifier => {
+                self.apply_zoom_click(x, y, button);
+                true
+            }
+            PaintTool::Line
+            | PaintTool::Curve
+            | PaintTool::Rectangle
+            | PaintTool::RoundedRectangle
+            | PaintTool::Ellipse
+            | PaintTool::Polygon => {
+                let base = self.snapshot_current();
+                let tool = self.active_tool;
+                self.apply_shape_preview(tool, button, (x, y), (x, y));
+                self.active_drag = Some(DragState {
+                    tool,
+                    button,
+                    start: (x, y),
+                    current: (x, y),
+                    base_snapshot: Some(base),
+                });
+                true
+            }
+            PaintTool::Select | PaintTool::FreeFormSelect => {
+                self.selection = clamp_rect_to_canvas(
+                    normalized_rect(x, y, x, y),
+                    self.width,
+                    self.height,
+                );
+                self.active_drag = Some(DragState {
+                    tool: self.active_tool,
+                    button,
+                    start: (x, y),
+                    current: (x, y),
+                    base_snapshot: None,
+                });
+                true
+            }
+            PaintTool::Text => {
+                self.show_text_toolbar = true;
+                self.active_drag = Some(DragState {
+                    tool: PaintTool::Text,
+                    button,
+                    start: (x, y),
+                    current: (x, y),
+                    base_snapshot: None,
+                });
+                true
+            }
+        }
+    }
+
+    /// Updates an in-progress mouse drag at canvas pixel coordinates `(x, y)`.
+    pub fn pointer_move(&mut self, x: i32, y: i32) -> bool {
+        self.cursor_pos = Some((x, y));
+        let Some(drag) = self.active_drag.as_mut() else {
+            return false;
+        };
+        let prev = drag.current;
+        let start = drag.start;
+        let tool = drag.tool;
+        let button = drag.button;
+        drag.current = (x, y);
+
+        let draw_color = match button {
+            PaintButton::Left => self.fg_color,
+            PaintButton::Right => self.bg_color,
+        };
+
+        match tool {
+            PaintTool::Pencil => {
+                self.draw_pencil_stroke(prev.0, prev.1, x, y, draw_color);
+                true
+            }
+            PaintTool::Brush => {
+                self.draw_brush_stroke(prev.0, prev.1, x, y, draw_color);
+                true
+            }
+            PaintTool::Airbrush => {
+                self.stamp_airbrush(x, y, draw_color);
+                true
+            }
+            PaintTool::Eraser => {
+                self.erase_stroke(prev.0, prev.1, x, y, button == PaintButton::Right);
+                true
+            }
+            PaintTool::PickColor => self.pick_color(x, y, button).is_some(),
+            PaintTool::Line
+            | PaintTool::Curve
+            | PaintTool::Rectangle
+            | PaintTool::RoundedRectangle
+            | PaintTool::Ellipse
+            | PaintTool::Polygon => {
+                if let Some(base) = self
+                    .active_drag
+                    .as_ref()
+                    .and_then(|d| d.base_snapshot.as_ref())
+                {
+                    self.pixels.copy_from_slice(&base.pixels);
+                }
+                self.apply_shape_preview(tool, button, start, (x, y));
+                true
+            }
+            PaintTool::Select | PaintTool::FreeFormSelect => {
+                self.selection = clamp_rect_to_canvas(
+                    normalized_rect(start.0, start.1, x, y),
+                    self.width,
+                    self.height,
+                );
+                true
+            }
+            PaintTool::Text => true,
+            PaintTool::FillWithColor | PaintTool::Magnifier => false,
+        }
+    }
+
+    /// Finishes an interactive mouse drag at canvas pixel coordinates `(x, y)`.
+    pub fn pointer_up(&mut self, x: i32, y: i32) -> bool {
+        self.cursor_pos = Some((x, y));
+        let Some(drag) = self.active_drag.take() else {
+            return false;
+        };
+        let draw_color = match drag.button {
+            PaintButton::Left => self.fg_color,
+            PaintButton::Right => self.bg_color,
+        };
+
+        match drag.tool {
+            PaintTool::Pencil => {
+                self.draw_pencil_stroke(drag.current.0, drag.current.1, x, y, draw_color);
+                true
+            }
+            PaintTool::Brush => {
+                self.draw_brush_stroke(drag.current.0, drag.current.1, x, y, draw_color);
+                true
+            }
+            PaintTool::Airbrush => {
+                self.stamp_airbrush(x, y, draw_color);
+                true
+            }
+            PaintTool::Eraser => {
+                self.erase_stroke(
+                    drag.current.0,
+                    drag.current.1,
+                    x,
+                    y,
+                    drag.button == PaintButton::Right,
+                );
+                true
+            }
+            PaintTool::PickColor => {
+                let _ = self.pick_color(x, y, drag.button);
+                self.active_tool = self.previous_tool;
+                true
+            }
+            PaintTool::Line
+            | PaintTool::Curve
+            | PaintTool::Rectangle
+            | PaintTool::RoundedRectangle
+            | PaintTool::Ellipse
+            | PaintTool::Polygon => {
+                if let Some(base) = drag.base_snapshot {
+                    self.pixels.copy_from_slice(&base.pixels);
+                    self.push_undo_snapshot(base);
+                }
+                self.apply_shape_preview(drag.tool, drag.button, drag.start, (x, y));
+                true
+            }
+            PaintTool::Select | PaintTool::FreeFormSelect => {
+                let r = normalized_rect(drag.start.0, drag.start.1, x, y);
+                if r.w <= 1 && r.h <= 1 {
+                    self.selection = None;
+                } else {
+                    self.selection = clamp_rect_to_canvas(r, self.width, self.height);
+                }
+                true
+            }
+            PaintTool::Text => {
+                let dragged = normalized_rect(drag.start.0, drag.start.1, x, y);
+                let rect = if dragged.w < 8 || dragged.h < 8 {
+                    let default_w = ((self.width as i32) - drag.start.0).clamp(16, 120);
+                    let default_h = ((self.height as i32) - drag.start.1).clamp(16, 32);
+                    PxRect {
+                        x: drag.start.0.clamp(0, (self.width as i32) - 1),
+                        y: drag.start.1.clamp(0, (self.height as i32) - 1),
+                        w: default_w,
+                        h: default_h,
+                    }
+                } else {
+                    dragged
+                };
+                self.active_text = Some(ActiveTextBox {
+                    rect,
+                    text: String::new(),
+                    font_size_px: self.text_font_size,
+                    bold: self.text_bold,
+                    italic: self.text_italic,
+                    underline: self.text_underline,
+                });
+                true
+            }
+            PaintTool::FillWithColor | PaintTool::Magnifier => false,
+        }
+    }
+
+    /// Cancels an active drag preview (restoring the pre-drag canvas) or uncommitted text box.
+    pub fn cancel_interaction(&mut self) -> bool {
+        let mut cancelled = false;
+        if let Some(drag) = self.active_drag.take() {
+            if let Some(base) = drag.base_snapshot {
+                self.width = base.width;
+                self.height = base.height;
+                self.pixels = base.pixels;
+            }
+            cancelled = true;
+        }
+        if self.active_text.take().is_some() {
+            cancelled = true;
+        }
+        cancelled
+    }
+
+    fn copy_region_to_clipboard(&mut self, cut: bool) -> bool {
+        let rect = self.selection.unwrap_or(PxRect {
+            x: 0,
+            y: 0,
+            w: self.width as i32,
+            h: self.height as i32,
+        });
+        let Some(clamped) = clamp_rect_to_canvas(rect, self.width, self.height) else {
+            return false;
+        };
+        let cw = clamped.w as usize;
+        let ch = clamped.h as usize;
+        let mut buf = vec![0u8; cw * ch * 4];
+        for row in 0..ch {
+            let sy = clamped.y as usize + row;
+            let src_off = (sy * (self.width as usize) + clamped.x as usize) * 4;
+            let dst_off = row * cw * 4;
+            buf[dst_off..dst_off + cw * 4]
+                .copy_from_slice(&self.pixels[src_off..src_off + cw * 4]);
+        }
+        self.clipboard = Some(CanvasSnapshot {
+            width: clamped.w as u32,
+            height: clamped.h as u32,
+            pixels: buf,
+        });
+        if cut {
+            self.push_undo();
+            self.draw_rect(
+                clamped,
+                self.bg_color,
+                self.bg_color,
+                ShapeFillMode::FillOnly,
+                1,
+            );
+        }
+        true
+    }
+
+    fn paste_from_clipboard(&mut self) -> bool {
+        let Some(clip) = self.clipboard.clone() else {
+            return false;
+        };
+        self.push_undo();
+        let origin_x = self.selection.map(|s| s.x.max(0)).unwrap_or(0) as usize;
+        let origin_y = self.selection.map(|s| s.y.max(0)).unwrap_or(0) as usize;
+        let cw = clip.width as usize;
+        let ch = clip.height as usize;
+        let w = self.width as usize;
+        let h = self.height as usize;
+
+        for row in 0..ch {
+            let dy = origin_y + row;
+            if dy >= h {
+                break;
+            }
+            for col in 0..cw {
+                let dx = origin_x + col;
+                if dx >= w {
+                    break;
+                }
+                let src = (row * cw + col) * 4;
+                let px = [
+                    clip.pixels[src],
+                    clip.pixels[src + 1],
+                    clip.pixels[src + 2],
+                    clip.pixels[src + 3],
+                ];
+                if !self.draw_opaque && px == self.bg_color {
+                    continue;
+                }
+                let dst = (dy * w + dx) * 4;
+                self.pixels[dst..dst + 4].copy_from_slice(&px);
+            }
+        }
+        self.selection = clamp_rect_to_canvas(
+            PxRect {
+                x: origin_x as i32,
+                y: origin_y as i32,
+                w: clip.width as i32,
+                h: clip.height as i32,
+            },
+            self.width,
+            self.height,
+        );
         true
     }
 
@@ -3202,10 +4396,24 @@ impl WinXpMsPaintRecomp {
 
     pub fn invert_colors(&mut self) {
         self.push_undo();
-        for px in self.pixels.chunks_exact_mut(4) {
-            px[0] = 255 - px[0];
-            px[1] = 255 - px[1];
-            px[2] = 255 - px[2];
+        if let Some(sel) = self
+            .selection
+            .and_then(|r| clamp_rect_to_canvas(r, self.width, self.height))
+        {
+            for y in sel.y..(sel.y + sel.h) {
+                for x in sel.x..(sel.x + sel.w) {
+                    let i = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
+                    self.pixels[i] = 255 - self.pixels[i];
+                    self.pixels[i + 1] = 255 - self.pixels[i + 1];
+                    self.pixels[i + 2] = 255 - self.pixels[i + 2];
+                }
+            }
+        } else {
+            for px in self.pixels.chunks_exact_mut(4) {
+                px[0] = 255 - px[0];
+                px[1] = 255 - px[1];
+                px[2] = 255 - px[2];
+            }
         }
     }
 
@@ -3490,22 +4698,42 @@ impl WinXpMsPaintRecomp {
                 };
             }
         }
-        self.zoom_percent = chosen;
+        self.set_zoom(chosen);
         self.active_dialog = None;
-        Some(chosen)
+        Some(self.zoom_percent)
     }
 
     /// Dispatches an authentic `mspaint.exe` `WM_COMMAND` identifier.
     pub fn wm_command(&mut self, cmd_id: u32) -> bool {
         self.last_command = Some(cmd_id);
         if let Some(tool) = PaintTool::from_command_id(cmd_id) {
-            self.active_tool = tool;
+            self.set_tool(tool);
             return true;
         }
         match cmd_id {
             ID_FILE_NEW => {
+                self.cancel_interaction();
                 self.clear_image();
                 self.selection = None;
+                self.dirty = false;
+                if let Some(s) = load_string(ID_FILE_NEW) {
+                    self.status_text = s.to_string();
+                }
+                true
+            }
+            ID_FILE_SAVE | ID_FILE_SAVE_AS => {
+                let _ = self.commit_text();
+                self.dirty = false;
+                if let Some(s) = load_string(cmd_id) {
+                    self.status_text = s.to_string();
+                }
+                true
+            }
+            ID_FILE_OPEN | ID_FILE_PRINT | ID_FILE_PRINT_PREVIEW | ID_APP_ABOUT
+            | ID_HELP_TOPICS => {
+                if let Some(s) = load_string(cmd_id) {
+                    self.status_text = s.to_string();
+                }
                 true
             }
             ID_FILE_PAGE_SETUP => {
@@ -3517,29 +4745,17 @@ impl WinXpMsPaintRecomp {
                 true
             }
             ID_EDIT_UNDO => {
-                if let Some(prev) = self.undo_stack.pop() {
-                    self.redo_stack.push(CanvasSnapshot {
-                        width: self.width,
-                        height: self.height,
-                        pixels: self.pixels.clone(),
-                    });
-                    self.width = prev.width;
-                    self.height = prev.height;
-                    self.pixels = prev.pixels;
-                }
+                self.undo();
                 true
             }
             ID_EDIT_REDO => {
-                if let Some(next) = self.redo_stack.pop() {
-                    self.undo_stack.push(CanvasSnapshot {
-                        width: self.width,
-                        height: self.height,
-                        pixels: self.pixels.clone(),
-                    });
-                    self.width = next.width;
-                    self.height = next.height;
-                    self.pixels = next.pixels;
-                }
+                self.redo();
+                true
+            }
+            ID_EDIT_COPY => self.copy_region_to_clipboard(false),
+            ID_EDIT_CUT => self.copy_region_to_clipboard(true),
+            ID_EDIT_PASTE => {
+                self.paste_from_clipboard();
                 true
             }
             ID_EDIT_SELECT_ALL => {
@@ -3552,8 +4768,18 @@ impl WinXpMsPaintRecomp {
                 true
             }
             ID_EDIT_CLEAR => {
-                if self.selection.is_some() {
-                    self.clear_image();
+                if let Some(sel) = self
+                    .selection
+                    .and_then(|r| clamp_rect_to_canvas(r, self.width, self.height))
+                {
+                    self.push_undo();
+                    self.draw_rect(
+                        sel,
+                        self.bg_color,
+                        self.bg_color,
+                        ShapeFillMode::FillOnly,
+                        1,
+                    );
                 }
                 true
             }
@@ -3574,11 +4800,11 @@ impl WinXpMsPaintRecomp {
                 true
             }
             ID_VIEW_ZOOM_100 => {
-                self.zoom_percent = 100;
+                self.set_zoom(100);
                 true
             }
             ID_VIEW_ZOOM_400 => {
-                self.zoom_percent = 400;
+                self.set_zoom(400);
                 true
             }
             ID_VIEW_ZOOM_CUSTOM => {
@@ -3598,21 +4824,23 @@ impl WinXpMsPaintRecomp {
                 true
             }
             IDM_ZOOM_IN => {
-                self.zoom_percent = match self.zoom_percent {
+                let next = match self.zoom_percent {
                     0..=100 => 200,
                     101..=200 => 400,
                     201..=400 => 600,
                     _ => 800,
                 };
+                self.set_zoom(next);
                 true
             }
             IDM_ZOOM_OUT => {
-                self.zoom_percent = match self.zoom_percent {
+                let next = match self.zoom_percent {
                     0..=200 => 100,
                     201..=400 => 200,
                     401..=600 => 400,
                     _ => 600,
                 };
+                self.set_zoom(next);
                 true
             }
             ID_IMAGE_FLIP_ROTATE => {
@@ -3643,9 +4871,6 @@ impl WinXpMsPaintRecomp {
                 self.open_dialog(IDD_COLOR_TABLE);
                 true
             }
-            ID_FILE_OPEN | ID_FILE_SAVE | ID_FILE_SAVE_AS | ID_FILE_PRINT
-            | ID_FILE_PRINT_PREVIEW | ID_EDIT_COPY | ID_EDIT_CUT | ID_EDIT_PASTE
-            | ID_APP_ABOUT | ID_HELP_TOPICS => true,
             _ => false,
         }
     }
@@ -3662,6 +4887,258 @@ impl WinXpMsPaintRecomp {
         self.active_dialog
             .as_ref()
             .map(|d| d.render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]))
+    }
+
+    /// Renders the zoomed canvas viewport into a crisp RGBA32 buffer, including
+    /// pixel gridlines (at 400%+ zoom when `show_grid` is set), active selection
+    /// marquee, and uncommitted text box preview.
+    pub fn render_canvas_rgba32(&self, viewport_w: u32, viewport_h: u32) -> Vec<u8> {
+        let vw = viewport_w.max(1) as usize;
+        let vh = viewport_h.max(1) as usize;
+        let workspace_bg = [0x80, 0x80, 0x80, 0xFF];
+        let mut out = vec![0u8; vw * vh * 4];
+        for px in out.chunks_exact_mut(4) {
+            px.copy_from_slice(&workspace_bg);
+        }
+
+        let scale = (self.zoom_percent / 100).max(1) as usize;
+        let ox = self.viewport_origin.0.max(0) as usize;
+        let oy = self.viewport_origin.1.max(0) as usize;
+        let cw = self.width as usize;
+        let ch = self.height as usize;
+        let grid_active = self.show_grid && self.zoom_percent >= 400;
+        let grid_color = [0xC0, 0xC0, 0xC0, 0xFF];
+
+        for sy in 0..vh {
+            let cy = oy + sy / scale;
+            if cy >= ch {
+                break;
+            }
+            let on_h_grid = grid_active && (sy % scale == 0);
+            for sx in 0..vw {
+                let cx = ox + sx / scale;
+                if cx >= cw {
+                    break;
+                }
+                let on_v_grid = grid_active && (sx % scale == 0);
+                let dst = (sy * vw + sx) * 4;
+                if on_h_grid || on_v_grid {
+                    out[dst..dst + 4].copy_from_slice(&grid_color);
+                } else {
+                    let src = (cy * cw + cx) * 4;
+                    out[dst..dst + 4].copy_from_slice(&self.pixels[src..src + 4]);
+                }
+            }
+        }
+
+        let draw_dashed_rect = |buf: &mut [u8], rect: PxRect| {
+            let sx0 = (rect.x - ox as i32) * scale as i32;
+            let sy0 = (rect.y - oy as i32) * scale as i32;
+            let sx1 = ((rect.x + rect.w) - ox as i32) * scale as i32 - 1;
+            let sy1 = ((rect.y + rect.h) - oy as i32) * scale as i32 - 1;
+            let mut put_dash = |px: i32, py: i32| {
+                if px >= 0 && py >= 0 && (px as usize) < vw && (py as usize) < vh {
+                    let color = if ((px + py) / 3) % 2 == 0 {
+                        [0x00, 0x00, 0x80, 0xFF]
+                    } else {
+                        [0xFF, 0xFF, 0xFF, 0xFF]
+                    };
+                    let idx = ((py as usize) * vw + (px as usize)) * 4;
+                    buf[idx..idx + 4].copy_from_slice(&color);
+                }
+            };
+            for px in sx0..=sx1 {
+                put_dash(px, sy0);
+                put_dash(px, sy1);
+            }
+            for py in sy0..=sy1 {
+                put_dash(sx0, py);
+                put_dash(sx1, py);
+            }
+        };
+
+        if let Some(sel) = self.selection {
+            draw_dashed_rect(&mut out, sel);
+        }
+
+        if let Some(ref tb) = self.active_text {
+            let sx0 = ((tb.rect.x - ox as i32) * scale as i32).max(0);
+            let sy0 = ((tb.rect.y - oy as i32) * scale as i32).max(0);
+            let sx1 = (((tb.rect.x + tb.rect.w) - ox as i32) * scale as i32).min(vw as i32);
+            let sy1 = (((tb.rect.y + tb.rect.h) - oy as i32) * scale as i32).min(vh as i32);
+            if self.draw_opaque {
+                for py in sy0..sy1 {
+                    for px in sx0..sx1 {
+                        let idx = ((py as usize) * vw + (px as usize)) * 4;
+                        out[idx..idx + 4].copy_from_slice(&self.bg_color);
+                    }
+                }
+            }
+            let style = TextStyle {
+                size_px: (tb.font_size_px * scale as f32).clamp(6.0, 96.0),
+                bold: tb.bold,
+                italic: tb.italic,
+                mono: false,
+            };
+            let line_h = (style.size_px.round() as i32).max(8) + 2;
+            for (idx, line) in tb.text.split('\n').enumerate() {
+                let ly = sy0 + (idx as i32) * line_h;
+                if ly >= sy1 {
+                    break;
+                }
+                draw_text_rgba32(&mut out, vw, sx0, ly, line, self.fg_color, style, sx1);
+            }
+            draw_dashed_rect(&mut out, tb.rect);
+        }
+
+        out
+    }
+
+    /// Renders the complete Windows XP Paint client surface (toolbox, color palette,
+    /// zoomed canvas viewport, status bar, and any open modal dialog) into RGBA32.
+    pub fn render_window_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let w = width.max(1) as usize;
+        let h = height.max(1) as usize;
+        let chrome_bg = [0xEC, 0xE9, 0xD8, 0xFF];
+        let shadow = [0x80, 0x80, 0x80, 0xFF];
+        let hilite = [0xFF, 0xFF, 0xFF, 0xFF];
+        let mut out = vec![0u8; w * h * 4];
+        for px in out.chunks_exact_mut(4) {
+            px.copy_from_slice(&chrome_bg);
+        }
+
+        let fill_rect = |buf: &mut [u8], x: usize, y: usize, rw: usize, rh: usize, c: [u8; 4]| {
+            let x_end = (x + rw).min(w);
+            let y_end = (y + rh).min(h);
+            for py in y..y_end {
+                for px in x..x_end {
+                    let idx = (py * w + px) * 4;
+                    buf[idx..idx + 4].copy_from_slice(&c);
+                }
+            }
+        };
+
+        let status_h = if self.show_statusbar && h > 40 { 20 } else { 0 };
+        let color_h = if self.show_colorbox && h > status_h + 60 {
+            36
+        } else {
+            0
+        };
+        let tool_w = if self.show_toolbox && w > 80 { 56 } else { 0 };
+
+        // Canvas viewport in center.
+        let canvas_w = w.saturating_sub(tool_w).max(1);
+        let canvas_h = h.saturating_sub(status_h + color_h).max(1);
+        let canvas_buf = self.render_canvas_rgba32(canvas_w as u32, canvas_h as u32);
+        for row in 0..canvas_h {
+            let src = row * canvas_w * 4;
+            let dst = (row * w + tool_w) * 4;
+            out[dst..dst + canvas_w * 4].copy_from_slice(&canvas_buf[src..src + canvas_w * 4]);
+        }
+
+        // Left toolbox: 16 tools arranged in 2 columns x 8 rows.
+        if tool_w > 0 {
+            const TOOLS: [PaintTool; 16] = [
+                PaintTool::FreeFormSelect,
+                PaintTool::Select,
+                PaintTool::Eraser,
+                PaintTool::FillWithColor,
+                PaintTool::PickColor,
+                PaintTool::Magnifier,
+                PaintTool::Pencil,
+                PaintTool::Brush,
+                PaintTool::Airbrush,
+                PaintTool::Text,
+                PaintTool::Line,
+                PaintTool::Curve,
+                PaintTool::Rectangle,
+                PaintTool::Polygon,
+                PaintTool::Ellipse,
+                PaintTool::RoundedRectangle,
+            ];
+            for (idx, &tool) in TOOLS.iter().enumerate() {
+                let col = idx % 2;
+                let row = idx / 2;
+                let bx = 4 + col * 24;
+                let by = 4 + row * 24;
+                if by + 22 > canvas_h {
+                    break;
+                }
+                let active = tool == self.active_tool;
+                let bg = if active { hilite } else { chrome_bg };
+                fill_rect(&mut out, bx, by, 22, 22, bg);
+                let top_c = if active { shadow } else { hilite };
+                let bot_c = if active { hilite } else { shadow };
+                fill_rect(&mut out, bx, by, 22, 1, top_c);
+                fill_rect(&mut out, bx, by, 1, 22, top_c);
+                fill_rect(&mut out, bx, by + 21, 22, 1, bot_c);
+                fill_rect(&mut out, bx + 21, by, 1, 22, bot_c);
+                fill_rect(&mut out, bx + 8, by + 8, 6, 6, [0x20, 0x20, 0x20, 0xFF]);
+            }
+        }
+
+        // Bottom color box: active fg/bg swatch + 28 XP palette wells.
+        if color_h > 0 {
+            let cy = h - status_h - color_h;
+            fill_rect(&mut out, 0, cy, w, 1, shadow);
+            fill_rect(&mut out, 6, cy + 4, 28, 28, hilite);
+            fill_rect(&mut out, 16, cy + 14, 14, 14, self.bg_color);
+            fill_rect(&mut out, 10, cy + 8, 14, 14, self.fg_color);
+            for (i, &swatch) in XP_PAINT_PALETTE.iter().enumerate() {
+                let col = i % 14;
+                let row = i / 14;
+                let sx = 40 + col * 16;
+                let sy = cy + 4 + row * 15;
+                if sx + 14 <= w {
+                    fill_rect(&mut out, sx, sy, 14, 13, shadow);
+                    fill_rect(&mut out, sx + 1, sy + 1, 12, 11, swatch);
+                }
+            }
+        }
+
+        // Bottom status bar.
+        if status_h > 0 {
+            let sy = h - status_h;
+            fill_rect(&mut out, 0, sy, w, 1, shadow);
+            let style = TextStyle {
+                size_px: 10.0,
+                bold: false,
+                italic: false,
+                mono: false,
+            };
+            draw_text_rgba32(
+                &mut out,
+                w,
+                4,
+                (sy + 4) as i32,
+                &self.status_text,
+                [0x00, 0x00, 0x00, 0xFF],
+                style,
+                w.saturating_sub(80) as i32,
+            );
+            if let Some((cx, cy)) = self.cursor_pos {
+                let coord = format!("{},{}", cx, cy);
+                draw_text_rgba32(
+                    &mut out,
+                    w,
+                    w.saturating_sub(72) as i32,
+                    (sy + 4) as i32,
+                    &coord,
+                    [0x00, 0x00, 0x00, 0xFF],
+                    style,
+                    w as i32,
+                );
+            }
+        }
+
+        // Overlay active modal dialog if open.
+        if let Some(dlg_buf) = self.render_active_dialog_rgba32(width, height) {
+            if dlg_buf.len() == out.len() {
+                out = dlg_buf;
+            }
+        }
+
+        out
     }
 }
 
@@ -3794,5 +5271,268 @@ mod tests {
             paint.translate_accelerator(0x0B, 0x0045),
             Some(ID_IMAGE_ATTRIBUTES as u16)
         );
+    }
+
+    #[test]
+    fn interactive_pencil_brush_and_eraser_tools() {
+        let mut paint = WinXpMsPaintRecomp::new(0x0002_0000, 32, 32);
+        let red = [0xFF, 0x00, 0x00, 0xFF];
+        let blue = [0x00, 0x00, 0xFF, 0xFF];
+        paint.fg_color = red;
+
+        // Pencil diagonal stroke (0,0) -> (5,5)
+        paint.set_tool(PaintTool::Pencil);
+        assert!(paint.pointer_down(0, 0, PaintButton::Left));
+        assert!(paint.pointer_move(5, 5));
+        assert!(paint.pointer_up(5, 5));
+        for i in 0..=5 {
+            assert_eq!(paint.get_pixel(i, i), Some(red));
+        }
+        assert_eq!(paint.get_pixel(0, 2), Some(paint.bg_color));
+
+        // Brush square stroke
+        paint.set_tool(PaintTool::Brush);
+        paint.brush_shape = BrushShape::Square;
+        paint.brush_size = 3;
+        paint.fg_color = blue;
+        assert!(paint.pointer_down(16, 16, PaintButton::Left));
+        assert!(paint.pointer_up(16, 16));
+        for dy in 15..=17 {
+            for dx in 15..=17 {
+                assert_eq!(paint.get_pixel(dx, dy), Some(blue));
+            }
+        }
+
+        // Color Eraser (right-click Eraser) replaces only fg_color (red) with bg_color, leaving blue intact
+        paint.fg_color = red;
+        paint.set_tool(PaintTool::Eraser);
+        paint.eraser_size = 6;
+        assert!(paint.pointer_down(2, 2, PaintButton::Right));
+        assert!(paint.pointer_move(16, 16));
+        assert!(paint.pointer_up(16, 16));
+        assert_eq!(paint.get_pixel(2, 2), Some(paint.bg_color));
+        assert_eq!(paint.get_pixel(16, 16), Some(blue));
+
+        // Regular Eraser (left-click) erases blue back to bg_color
+        assert!(paint.pointer_down(16, 16, PaintButton::Left));
+        assert!(paint.pointer_up(16, 16));
+        assert_eq!(paint.get_pixel(16, 16), Some(paint.bg_color));
+    }
+
+    #[test]
+    fn interactive_flood_fill_and_eyedropper() {
+        let mut paint = WinXpMsPaintRecomp::new(0x0002_0000, 16, 16);
+        let border = [0x00, 0x00, 0x00, 0xFF];
+        let green = [0x00, 0xFF, 0x00, 0xFF];
+
+        // Draw a closed 8x8 box from (2,2) to (9,9)
+        paint.draw_rect(
+            PxRect {
+                x: 2,
+                y: 2,
+                w: 8,
+                h: 8,
+            },
+            border,
+            paint.bg_color,
+            ShapeFillMode::Outline,
+            1,
+        );
+
+        // Flood fill interior at (5,5) with green
+        paint.fg_color = green;
+        paint.set_tool(PaintTool::FillWithColor);
+        assert!(paint.pointer_down(5, 5, PaintButton::Left));
+        // Interior is 6x6 = 36 pixels
+        assert_eq!(paint.get_pixel(5, 5), Some(green));
+        assert_eq!(paint.get_pixel(3, 3), Some(green));
+        assert_eq!(paint.get_pixel(8, 8), Some(green));
+        // Outside remains white
+        assert_eq!(paint.get_pixel(0, 0), Some([0xFF, 0xFF, 0xFF, 0xFF]));
+        // Filling same color again is a no-op and does not push undo
+        let depth_before = paint.undo_depth();
+        assert_eq!(paint.flood_fill(5, 5, green), 0);
+        assert_eq!(paint.undo_depth(), depth_before);
+
+        // Eyedropper samples green into bg_color (Right) and border into fg_color (Left),
+        // then restores previous tool on pointer_up.
+        paint.set_tool(PaintTool::Pencil);
+        paint.set_tool(PaintTool::PickColor);
+        assert!(paint.pointer_down(5, 5, PaintButton::Right));
+        assert_eq!(paint.bg_color, green);
+        assert!(paint.pointer_up(5, 5));
+        assert_eq!(paint.active_tool, PaintTool::Pencil);
+
+        paint.set_tool(PaintTool::PickColor);
+        assert!(paint.pointer_down(2, 2, PaintButton::Left));
+        assert_eq!(paint.fg_color, border);
+        assert!(paint.pointer_up(2, 2));
+        assert_eq!(paint.active_tool, PaintTool::Pencil);
+    }
+
+    #[test]
+    fn interactive_line_rect_ellipse_preview_cancel_and_commit() {
+        let mut paint = WinXpMsPaintRecomp::new(0x0002_0000, 32, 32);
+        let red = [0xFF, 0x00, 0x00, 0xFF];
+        let yellow = [0xFF, 0xFF, 0x00, 0xFF];
+        paint.fg_color = red;
+        paint.bg_color = yellow;
+
+        // Line preview + cancel restores canvas cleanly with 0 undo entries
+        paint.set_tool(PaintTool::Line);
+        assert!(paint.pointer_down(0, 0, PaintButton::Left));
+        assert!(paint.pointer_move(10, 0));
+        assert_eq!(paint.get_pixel(5, 0), Some(red));
+        assert!(paint.cancel_interaction());
+        assert_eq!(paint.get_pixel(5, 0), Some([0xFF, 0xFF, 0xFF, 0xFF]));
+        assert_eq!(paint.undo_depth(), 0);
+
+        // Line commit
+        assert!(paint.pointer_down(0, 0, PaintButton::Left));
+        assert!(paint.pointer_move(0, 10));
+        assert!(paint.pointer_up(10, 0));
+        assert_eq!(paint.get_pixel(5, 0), Some(red));
+        assert_eq!(paint.get_pixel(0, 5), Some([0xFF, 0xFF, 0xFF, 0xFF]));
+        assert_eq!(paint.undo_depth(), 1);
+
+        // Rectangle FillAndOutline
+        paint.set_tool(PaintTool::Rectangle);
+        paint.shape_fill_mode = ShapeFillMode::FillAndOutline;
+        paint.line_width = 1;
+        assert!(paint.pointer_down(4, 4, PaintButton::Left));
+        assert!(paint.pointer_up(12, 12));
+        assert_eq!(paint.get_pixel(4, 4), Some(red));
+        assert_eq!(paint.get_pixel(8, 8), Some(yellow));
+
+        // Ellipse FillAndOutline
+        paint.set_tool(PaintTool::Ellipse);
+        assert!(paint.pointer_down(16, 16, PaintButton::Left));
+        assert!(paint.pointer_up(28, 28));
+        // Center is filled with yellow, bounding box corner is untouched white
+        assert_eq!(paint.get_pixel(22, 22), Some(yellow));
+        assert_eq!(paint.get_pixel(16, 16), Some([0xFF, 0xFF, 0xFF, 0xFF]));
+        // Top/bottom/left/right cardinal points are outline red
+        assert_eq!(paint.get_pixel(22, 16), Some(red));
+        assert_eq!(paint.get_pixel(22, 28), Some(red));
+    }
+
+    #[test]
+    fn interactive_text_tool_zoom_and_rgba32_rendering() {
+        let mut paint = WinXpMsPaintRecomp::new(0x0002_0000, 64, 32);
+        paint.fg_color = [0x00, 0x00, 0x00, 0xFF];
+        paint.bg_color = [0xFF, 0xFF, 0xE0, 0xFF];
+        paint.draw_opaque = true;
+
+        // Text tool drag + type + backspace + commit
+        paint.set_tool(PaintTool::Text);
+        assert!(paint.pointer_down(4, 4, PaintButton::Left));
+        assert!(paint.pointer_up(56, 24));
+        assert!(paint.show_text_toolbar);
+        assert!(paint.active_text().is_some());
+        for ch in "XP!".chars() {
+            assert!(paint.key_char(ch));
+        }
+        assert!(paint.key_char('\x08'));
+        assert_eq!(paint.active_text().unwrap().text, "XP");
+        assert!(paint.commit_text());
+        assert!(paint.active_text().is_none());
+
+        // Verify opaque background fill and dark glyph pixels were written
+        let has_dark_glyph = (4..56).any(|x| {
+            (4..24).any(|y| {
+                paint
+                    .get_pixel(x, y)
+                    .map(|px| px[0] < 0x80 && px[1] < 0x80 && px[2] < 0x80)
+                    .unwrap_or(false)
+            })
+        });
+        assert!(has_dark_glyph, "committed text should render glyph pixels");
+
+        // Magnifier zoom click + grid + coordinate mapping + full window RGBA32 render
+        paint.set_tool(PaintTool::Magnifier);
+        assert!(paint.pointer_down(10, 8, PaintButton::Left));
+        assert_eq!(paint.zoom_percent, 200);
+        assert!(paint.pointer_down(10, 8, PaintButton::Left));
+        assert_eq!(paint.zoom_percent, 400);
+        paint.show_grid = true;
+
+        let canvas_rgba = paint.render_canvas_rgba32(64, 64);
+        assert_eq!(canvas_rgba.len(), 64 * 64 * 4);
+        // At 400% zoom with show_grid, (0,0) is a gridline pixel [0xC0, 0xC0, 0xC0, 0xFF]
+        assert_eq!(&canvas_rgba[0..4], &[0xC0, 0xC0, 0xC0, 0xFF]);
+
+        let (cx, cy) = paint.screen_to_canvas(8, 12);
+        assert_eq!((cx, cy), (paint.viewport_origin.0 + 2, paint.viewport_origin.1 + 3));
+
+        // Right-click magnifier resets to 100%
+        assert!(paint.pointer_down(0, 0, PaintButton::Right));
+        assert_eq!(paint.zoom_percent, 100);
+        assert_eq!(paint.viewport_origin, (0, 0));
+
+        let win_rgba = paint.render_window_rgba32(320, 240);
+        assert_eq!(win_rgba.len(), 320 * 240 * 4);
+    }
+
+    #[test]
+    fn undo_redo_stack_and_clipboard_selection_ops() {
+        let mut paint = WinXpMsPaintRecomp::new(0x0002_0000, 16, 16);
+        let c1 = [0xFF, 0x00, 0x00, 0xFF];
+        let c2 = [0x00, 0xFF, 0x00, 0xFF];
+        let c3 = [0x00, 0x00, 0xFF, 0xFF];
+
+        // 3 sequential strokes -> undo all 3 -> redo 2 -> new edit clears redo
+        paint.set_tool(PaintTool::Pencil);
+        paint.fg_color = c1;
+        paint.pointer_down(0, 0, PaintButton::Left);
+        paint.pointer_up(0, 0);
+        paint.fg_color = c2;
+        paint.pointer_down(1, 0, PaintButton::Left);
+        paint.pointer_up(1, 0);
+        paint.fg_color = c3;
+        paint.pointer_down(2, 0, PaintButton::Left);
+        paint.pointer_up(2, 0);
+
+        assert_eq!(paint.undo_depth(), 3);
+        assert!(paint.undo());
+        assert_eq!(paint.get_pixel(2, 0), Some(paint.bg_color));
+        assert!(paint.undo());
+        assert_eq!(paint.get_pixel(1, 0), Some(paint.bg_color));
+        assert!(paint.undo());
+        assert_eq!(paint.get_pixel(0, 0), Some(paint.bg_color));
+        assert!(!paint.undo());
+        assert_eq!(paint.redo_depth(), 3);
+
+        assert!(paint.redo());
+        assert!(paint.redo());
+        assert_eq!(paint.get_pixel(0, 0), Some(c1));
+        assert_eq!(paint.get_pixel(1, 0), Some(c2));
+        assert_eq!(paint.redo_depth(), 1);
+
+        // New edit clears redo stack
+        paint.fg_color = c3;
+        paint.pointer_down(3, 0, PaintButton::Left);
+        paint.pointer_up(3, 0);
+        assert!(!paint.can_redo());
+
+        // Select 2x1 region at (0,0), Cut, move selection to (0,4), Paste
+        paint.selection = Some(PxRect {
+            x: 0,
+            y: 0,
+            w: 2,
+            h: 1,
+        });
+        assert!(paint.wm_command(ID_EDIT_CUT));
+        assert_eq!(paint.get_pixel(0, 0), Some(paint.bg_color));
+        assert_eq!(paint.get_pixel(1, 0), Some(paint.bg_color));
+
+        paint.selection = Some(PxRect {
+            x: 0,
+            y: 4,
+            w: 2,
+            h: 1,
+        });
+        assert!(paint.wm_command(ID_EDIT_PASTE));
+        assert_eq!(paint.get_pixel(0, 4), Some(c1));
+        assert_eq!(paint.get_pixel(1, 4), Some(c2));
     }
 }

@@ -7,6 +7,7 @@ export interface NodeShimsOptions {
 	appId: string;
 	appPath: string;
 	asar: AsarArchive;
+	platform?: 'linux' | 'win32';
 	env?: Record<string, string>;
 	argv?: string[];
 	openExternal?: (url: string) => Promise<void> | void;
@@ -1945,9 +1946,65 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 		}
 	);
 	let currentUmask = 0o022;
+	const isWindowsHost = Boolean(
+		options.platform === 'win32' ||
+		(options.platform !== 'linux' &&
+			(options.env?.OS === 'Windows_NT' ||
+				Boolean(options.env?.USERPROFILE) ||
+				(typeof globalThis !== 'undefined' &&
+					Boolean((globalThis as unknown as { __vibeosActiveWindowsHost?: unknown }).__vibeosActiveWindowsHost)) ||
+				(typeof document !== 'undefined' &&
+					typeof document.querySelector === 'function' &&
+					Boolean(document.querySelector('[data-electron-windows-overlay="true"]')))))
+	);
+	const dynamicWinUsername =
+		options.env?.USERNAME ||
+		(typeof globalThis !== 'undefined' &&
+			typeof (globalThis as unknown as { __vibeosVmUsername?: unknown }).__vibeosVmUsername === 'string' &&
+			(globalThis as unknown as { __vibeosVmUsername: string }).__vibeosVmUsername) ||
+		'user';
+	const winUserProfile = options.env?.USERPROFILE || `C:\\Users\\${dynamicWinUsername}`;
+	const winAppData = options.env?.APPDATA || `${winUserProfile}\\AppData\\Roaming`;
+	const winLocalAppData = options.env?.LOCALAPPDATA || `${winUserProfile}\\AppData\\Local`;
+	const winTemp = options.env?.TEMP || options.env?.TMP || `${winLocalAppData}\\Temp`;
+	const winComputerName =
+		options.env?.COMPUTERNAME ||
+		(typeof globalThis !== 'undefined' &&
+			typeof (globalThis as unknown as { __vibeosVmDesktopId?: unknown }).__vibeosVmDesktopId === 'string' &&
+			(globalThis as unknown as { __vibeosVmDesktopId: string }).__vibeosVmDesktopId) ||
+		'DESKTOP-VIBEOS1';
+	const defaultEnv: Record<string, string> = isWindowsHost
+		? {
+				HOME: winUserProfile,
+				USER: dynamicWinUsername,
+				USERNAME: dynamicWinUsername,
+				USERPROFILE: winUserProfile,
+				HOMEDRIVE: 'C:',
+				HOMEPATH: `\\Users\\${dynamicWinUsername}`,
+				COMPUTERNAME: winComputerName,
+				APPDATA: winAppData,
+				LOCALAPPDATA: winLocalAppData,
+				TEMP: winTemp,
+				TMP: winTemp,
+				OS: 'Windows_NT',
+				LANG: 'en_US.UTF-8',
+				NODE_ENV: 'production',
+			}
+		: {
+				HOME: '/home/user',
+				USER: 'user',
+				XDG_CONFIG_HOME: '/home/user/.config',
+				XDG_CACHE_HOME: '/home/user/.cache',
+				XDG_DATA_HOME: '/home/user/.local/share',
+				XDG_SESSION_TYPE: 'x11',
+				DISPLAY: ':0',
+				LANG: 'en_US.UTF-8',
+				NODE_ENV: 'production',
+			};
+	const resolvedPlatform = options.platform ?? (isWindowsHost ? 'win32' : 'linux');
 	const processEmitter = new EventEmitterShim();
 	const processShim: NodeProcessShim = {
-		platform: 'linux',
+		platform: resolvedPlatform,
 		arch: 'x64',
 		version: 'v22.12.0',
 		versions: {
@@ -1958,15 +2015,7 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 			modules: '132',
 		},
 		env: {
-			HOME: '/home/user',
-			USER: 'user',
-			XDG_CONFIG_HOME: '/home/user/.config',
-			XDG_CACHE_HOME: '/home/user/.cache',
-			XDG_DATA_HOME: '/home/user/.local/share',
-			XDG_SESSION_TYPE: 'x11',
-			DISPLAY: ':0',
-			LANG: 'en_US.UTF-8',
-			NODE_ENV: 'production',
+			...defaultEnv,
 			...options.env,
 		},
 		argv: options.argv ?? [`/opt/${options.appId}/${options.appId}`],
@@ -2081,13 +2130,19 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 	const fsMod = createFsModule(options, getCwd);
 
 	const osMod = {
-		platform: () => 'linux',
+		platform: () => processShim.platform,
 		arch: () => 'x64',
-		type: () => 'Linux',
-		release: () => '6.8.0-vibeos',
-		version: () => '#1 SMP vibeOS',
-		homedir: () => '/home/user',
-		tmpdir: () => '/tmp',
+		type: () => (processShim.platform === 'win32' ? 'Windows_NT' : 'Linux'),
+		release: () => (processShim.platform === 'win32' ? '10.0.22631' : '6.8.0-vibeos'),
+		version: () => (processShim.platform === 'win32' ? 'Windows 11 Pro' : '#1 SMP vibeOS'),
+		homedir: () =>
+			processShim.env.USERPROFILE ||
+			processShim.env.HOME ||
+			(processShim.platform === 'win32' ? 'C:\\Users\\user' : '/home/user'),
+		tmpdir: () =>
+			processShim.env.TEMP ||
+			processShim.env.TMP ||
+			(processShim.platform === 'win32' ? 'C:\\Users\\user\\AppData\\Local\\Temp' : '/tmp'),
 		hostname: () => 'vibeos',
 		cpus: () => [
 			{
@@ -2101,13 +2156,19 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 		loadavg: () => [0, 0, 0],
 		uptime: () => Math.floor((typeof performance !== 'undefined' ? performance.now() : 0) / 1000),
 		endianness: () => 'LE',
-		EOL: '\n',
+		EOL: processShim.platform === 'win32' ? '\r\n' : '\n',
 		userInfo: () => ({
-			uid: 1000,
-			gid: 1000,
-			username: 'user',
-			homedir: '/home/user',
-			shell: '/bin/sh',
+			uid: processShim.platform === 'win32' ? -1 : 1000,
+			gid: processShim.platform === 'win32' ? -1 : 1000,
+			username:
+				processShim.platform === 'win32'
+					? processShim.env.USERNAME || 'user'
+					: processShim.env.USER || 'user',
+			homedir:
+				processShim.env.USERPROFILE ||
+				processShim.env.HOME ||
+				(processShim.platform === 'win32' ? 'C:\\Users\\user' : '/home/user'),
+			shell: processShim.platform === 'win32' ? null : '/bin/sh',
 		}),
 		networkInterfaces: () => ({
 			eth0: [

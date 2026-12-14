@@ -2883,37 +2883,175 @@ impl LogonUiRecomp {
             self.render_control(&mut buf, w, h, era, child.control_id, child.class_name, &child.text, child.style, r, state, hc);
         }
 
-        // 5. Render popup menu flyout overlay if open.
+        // 5. Render Caps Lock notice when active on credential prompt screens.
+        if self.caps_lock_on && self.screen == LogonScreen::CredentialPrompt {
+            self.render_caps_lock_notice(&mut buf, w, h, ox, oy, hc);
+        }
+
+        // 6. Render popup menu flyout overlay if open.
         self.render_flyout_overlay(&mut buf, w, h, era, hc);
 
-        // 6. Render SigningIn / PowerAction status banner if active.
+        // 7. Render SigningIn / PowerAction status banner if active.
         if matches!(self.screen, LogonScreen::SigningIn | LogonScreen::PowerAction(_)) {
-            let banner = PxRect {
-                x: (width as i32 - 280) / 2,
-                y: height as i32 - 58,
-                w: 280,
-                h: 34,
-            };
-            fill_rect_alpha(&mut buf, w, h, banner, [0x0C, 0x16, 0x26, 0xCC]);
-            draw_rect_outline(&mut buf, w, h, banner, [0x70, 0xB8, 0xFF, 0xFF]);
-            let msg = if self.status_message.is_empty() {
-                "Please wait..."
-            } else {
-                &self.status_message
-            };
-            draw_text_rgba32(
-                &mut buf,
-                w,
-                banner.x + 14,
-                banner.y + 10,
-                msg,
-                [0xFF, 0xFF, 0xFF, 0xFF],
-                TextStyle::regular(12.0),
-                banner.x + banner.w - 8,
-            );
+            self.render_status_banner(&mut buf, w, h, width as i32, height as i32, hc);
         }
 
         buf
+    }
+
+    fn render_caps_lock_notice(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        ox: i32,
+        oy: i32,
+        hc: bool,
+    ) {
+        let cred_id = self.credential_control_id();
+        let Some(ctrl) = self.tree.children.iter().find(|c| c.control_id == cred_id && c.visible) else {
+            return;
+        };
+        let badge = PxRect {
+            x: ox + ctrl.rect.x,
+            y: oy + ctrl.rect.y + ctrl.rect.h + 4,
+            w: 124,
+            h: 16,
+        };
+        let (bg, border, fg) = if hc {
+            ([0x00, 0x00, 0x00, 0xFF], [0xFF, 0xFF, 0x00, 0xFF], [0xFF, 0xFF, 0x00, 0xFF])
+        } else if matches!(self.edition, LogonEdition::Win2k) {
+            ([0xFF, 0xFF, 0xE1, 0xFF], [0x40, 0x40, 0x40, 0xFF], [0x00, 0x00, 0x00, 0xFF])
+        } else {
+            ([0x1A, 0x22, 0x32, 0xDC], [0xFF, 0xC8, 0x45, 0xDD], [0xFF, 0xE8, 0xA0, 0xFF])
+        };
+        if matches!(self.edition, LogonEdition::Win11) && !hc {
+            fill_rounded_rect_alpha(buf, w, h, badge, 4, bg);
+            draw_rounded_rect_outline(buf, w, h, badge, 4, border);
+        } else {
+            fill_rect_alpha(buf, w, h, badge, bg);
+            draw_rect_outline(buf, w, h, badge, border);
+        }
+        draw_text_rgba32(
+            buf,
+            w,
+            badge.x + 6,
+            badge.y + 3,
+            "Caps Lock is on",
+            fg,
+            TextStyle::bold(10.0),
+            badge.x + badge.w - 4,
+        );
+    }
+
+    fn render_status_banner(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        width: i32,
+        height: i32,
+        hc: bool,
+    ) {
+        let banner = PxRect {
+            x: (width - 296) / 2,
+            y: height - 56,
+            w: 296,
+            h: 36,
+        };
+        let (bg, border, fg, accent) = if hc {
+            (
+                [0x00, 0x00, 0x00, 0xFF],
+                [0xFF, 0xFF, 0x00, 0xFF],
+                [0xFF, 0xFF, 0xFF, 0xFF],
+                [0xFF, 0xFF, 0x00, 0xFF],
+            )
+        } else {
+            match self.edition {
+                LogonEdition::Win2k => (
+                    [0xD4, 0xD0, 0xC8, 0xFF],
+                    [0x40, 0x40, 0x40, 0xFF],
+                    [0x00, 0x00, 0x00, 0xFF],
+                    [0x0A, 0x24, 0x6A, 0xFF],
+                ),
+                LogonEdition::WinXp => (
+                    [0x0C, 0x38, 0x9C, 0xF0],
+                    [0x8C, 0xB8, 0xFF, 0xFF],
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    [0xF0, 0xA8, 0x30, 0xFF],
+                ),
+                LogonEdition::Win7 => (
+                    [0x0B, 0x2E, 0x56, 0xD8],
+                    [0x8A, 0xD8, 0xFF, 0xDD],
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    [0x64, 0xD8, 0xFF, 0xFF],
+                ),
+                LogonEdition::Win10 => (
+                    [0x12, 0x1A, 0x28, 0xE2],
+                    [0x00, 0x78, 0xD7, 0xFF],
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    [0x00, 0x78, 0xD7, 0xFF],
+                ),
+                LogonEdition::Win11 => (
+                    [0x1E, 0x24, 0x34, 0xE6],
+                    [0x60, 0xCD, 0xFF, 0xCC],
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    [0x60, 0xCD, 0xFF, 0xFF],
+                ),
+            }
+        };
+
+        match self.edition {
+            LogonEdition::Win2k if !hc => {
+                fill_rect_solid(buf, w, h, banner, bg);
+                draw_bevel_3d(buf, w, h, banner, false);
+            }
+            LogonEdition::Win11 if !hc => {
+                fill_rounded_rect_alpha(buf, w, h, banner, 8, bg);
+                draw_rounded_rect_outline(buf, w, h, banner, 8, border);
+            }
+            LogonEdition::Win7 | LogonEdition::WinXp if !hc => {
+                fill_rounded_rect_alpha(buf, w, h, banner, 5, bg);
+                draw_rounded_rect_outline(buf, w, h, banner, 5, border);
+            }
+            _ => {
+                fill_rect_alpha(buf, w, h, banner, bg);
+                draw_rect_outline(buf, w, h, banner, border);
+            }
+        }
+
+        // Crisp progress spinner ring on left of status banner.
+        let scx = banner.x + 18;
+        let scy = banner.y + banner.h / 2;
+        let offsets = [(0, -6), (4, -4), (6, 0), (4, 4), (0, 6), (-4, 4)];
+        for (i, (dx, dy)) in offsets.iter().enumerate() {
+            let alpha = 0x55u8.saturating_add((i as u8) * 0x20);
+            draw_filled_circle(
+                buf,
+                w,
+                h,
+                scx + dx,
+                scy + dy,
+                1,
+                [accent[0], accent[1], accent[2], alpha],
+            );
+        }
+
+        let msg = if self.status_message.is_empty() {
+            "Please wait..."
+        } else {
+            &self.status_message
+        };
+        draw_text_rgba32(
+            buf,
+            w,
+            banner.x + 34,
+            banner.y + 11,
+            msg,
+            fg,
+            TextStyle::regular(12.0),
+            banner.x + banner.w - 10,
+        );
     }
 
     fn render_backdrop(&self, buf: &mut [u8], w: usize, h: usize, hc: bool) {
@@ -2927,102 +3065,245 @@ impl LogonUiRecomp {
                 fill_solid(buf, [0x3A, 0x6E, 0xA5, 0xFF]);
             }
             LogonEdition::WinXp => {
-                // Authentic XP Luna Welcome Screen: dark royal blue top/bottom bars + lighter middle band.
-                let top_h = (h * 16) / 100;
-                let bot_y = h.saturating_sub((h * 16) / 100);
-                fill_vertical_gradient(buf, w, h, 0, h, [0x5A, 0x7E, 0xDC, 0xFF], [0x4B, 0x70, 0xD2, 0xFF]);
-                fill_rect_solid(buf, w, h, PxRect { x: 0, y: 0, w: w as i32, h: top_h as i32 }, [0x00, 0x30, 0x9C, 0xFF]);
-                fill_rect_solid(buf, w, h, PxRect { x: 0, y: bot_y as i32, w: w as i32, h: (h - bot_y) as i32 }, [0x00, 0x30, 0x9C, 0xFF]);
-                // Glowing accent lines at top & bottom dividers.
-                fill_rect_solid(buf, w, h, PxRect { x: 0, y: top_h as i32, w: w as i32, h: 2 }, [0xB5, 0xD1, 0xFF, 0xFF]);
-                fill_rect_solid(buf, w, h, PxRect { x: 0, y: bot_y as i32, w: w as i32, h: 2 }, [0xE6, 0x8B, 0x2C, 0xFF]);
-                // Center vertical divider line.
-                let mid_x = (w / 2) as i32;
-                fill_rect_solid(
+                // Authentic XP Luna Welcome Screen: dark royal blue top/bottom bars + glowing Luna middle band.
+                let top_h = (h * 15) / 100;
+                let bot_y = h.saturating_sub((h * 15) / 100);
+                fill_vertical_gradient(
                     buf,
                     w,
                     h,
-                    PxRect {
-                        x: mid_x,
-                        y: top_h as i32 + 16,
-                        w: 1,
-                        h: (bot_y.saturating_sub(top_h + 32)) as i32,
-                    },
-                    [0x88, 0xAC, 0xF0, 0xFF],
+                    top_h,
+                    bot_y,
+                    [0x5A, 0x7E, 0xDC, 0xFF],
+                    [0x4B, 0x70, 0xD2, 0xFF],
                 );
+                // Signature top-left radial glow in the XP Welcome mid-band.
+                draw_radial_glow(
+                    buf,
+                    w,
+                    h,
+                    (w / 5) as i32,
+                    (top_h + (bot_y.saturating_sub(top_h)) / 5) as i32,
+                    (w / 3) as i32,
+                    (h / 3) as i32,
+                    [0x9A, 0xBC, 0xFF, 0x78],
+                );
+                // Top and bottom deep royal blue Luna bars (#00309C -> #002888).
+                fill_rect_vertical_gradient(
+                    buf,
+                    w,
+                    h,
+                    PxRect { x: 0, y: 0, w: w as i32, h: top_h as i32 },
+                    [0x00, 0x30, 0x9C, 0xFF],
+                    [0x00, 0x30, 0x9C, 0xFF],
+                );
+                fill_rect_vertical_gradient(
+                    buf,
+                    w,
+                    h,
+                    PxRect { x: 0, y: bot_y as i32, w: w as i32, h: (h - bot_y) as i32 },
+                    [0x00, 0x30, 0x9C, 0xFF],
+                    [0x00, 0x24, 0x7A, 0xFF],
+                );
+                // Top glowing white-cyan horizontal accent line (fading at edges).
+                draw_xp_glow_divider_h(
+                    buf,
+                    w,
+                    h,
+                    top_h as i32,
+                    [0x30, 0x5C, 0xC8, 0xFF],
+                    [0xD8, 0xEA, 0xFF, 0xFF],
+                );
+                // Bottom glowing orange-gold horizontal accent line (signature XP bar).
+                draw_xp_glow_divider_h(
+                    buf,
+                    w,
+                    h,
+                    bot_y as i32,
+                    [0x28, 0x48, 0xA8, 0xFF],
+                    [0xF2, 0x9E, 0x32, 0xFF],
+                );
+                // Center vertical divider line fading cleanly at top and bottom.
+                let mid_x = (w / 2) as i32;
+                let y_start = top_h as i32 + 14;
+                let y_end = (bot_y as i32).saturating_sub(14);
+                let span = (y_end - y_start).max(1);
+                for y in y_start..y_end {
+                    let dist_mid = ((y - (y_start + span / 2)).abs() * 2) as u32;
+                    let fade = 255u32.saturating_sub((dist_mid * 220) / (span as u32).max(1));
+                    blend_pixel(buf, w, h, mid_x, y, [0x9A, 0xBA, 0xF8, fade as u8]);
+                }
             }
             LogonEdition::Win7 => {
-                // Windows 7 Aero aurora blue-cyan gradient.
-                fill_vertical_gradient(buf, w, h, 0, h, [0x0A, 0x3B, 0x78, 0xFF], [0x14, 0x72, 0xA8, 0xFF]);
-                // Subtle luminous aurora highlight band.
-                fill_rect_alpha(
-                    buf,
-                    w,
-                    h,
-                    PxRect { x: 0, y: (h / 4) as i32, w: w as i32, h: (h / 5) as i32 },
-                    [0x66, 0xD0, 0xFF, 0x28],
-                );
-                // Windows 7 4-color Aero orb at bottom-center left of branding.
-                draw_win7_aero_orb(buf, w, h, (w as i32) / 2 - 74, (h as i32) - 34, 10);
+                // Authentic Windows 7 Aero aurora backdrop with curved light ribbons.
+                draw_win7_aurora(buf, w, h);
             }
             LogonEdition::Win10 => {
-                // Windows 10 Spotlight alpine blue-slate gradient.
-                let (top, bot) = if self.screen == LogonScreen::LockCurtain {
-                    ([0x12, 0x45, 0x7A, 0xFF], [0x26, 0x6F, 0x9B, 0xFF])
-                } else {
-                    ([0x0D, 0x30, 0x56, 0xFF], [0x19, 0x4B, 0x6E, 0xFF])
-                };
-                fill_vertical_gradient(buf, w, h, 0, h, top, bot);
+                // Authentic Windows 10 Spotlight alpine twilight backdrop.
+                let dimmed = self.screen != LogonScreen::LockCurtain;
+                draw_spotlight_mountains(buf, w, h, dimmed);
             }
             LogonEdition::Win11 => {
-                // Windows 11 Bloom cobalt-indigo gradient with centered luminous bloom halo.
-                let (top, bot) = if self.screen == LogonScreen::LockCurtain {
-                    ([0x0B, 0x1E, 0x4B, 0xFF], [0x18, 0x49, 0x9C, 0xFF])
-                } else {
-                    ([0x09, 0x16, 0x36, 0xFF], [0x12, 0x33, 0x6D, 0xFF])
-                };
-                fill_vertical_gradient(buf, w, h, 0, h, top, bot);
-                draw_bloom_halo(buf, w, h, (w as i32) / 2, (h as i32) / 2, (h as i32) / 3);
+                // Authentic Windows 11 Bloom cobalt-indigo layered petals backdrop.
+                let dimmed = self.screen != LogonScreen::LockCurtain;
+                draw_win11_bloom(buf, w, h, dimmed);
             }
         }
     }
 
     fn render_edition_chrome(&self, buf: &mut [u8], w: usize, h: usize, ox: i32, oy: i32, hc: bool) {
-        let is_modal = (self.active_dialog_spec().style & DS_MODALFRAME) != 0;
-        if is_modal {
+        let spec = self.active_dialog_spec();
+        let is_modal = (spec.style & DS_MODALFRAME) != 0;
+
+        // Edition-specific full-screen decorative branding when not in a modal.
+        if !is_modal && !hc {
+            match self.edition {
+                LogonEdition::WinXp => {
+                    // Authentic XP left-side branding emblem above "To begin, click your user name".
+                    let bx = ox + 76;
+                    let by = oy + 82;
+                    draw_windows_flag_4pane(buf, w, h, bx + 54, by - 4, 22);
+                    draw_text_shadowed(
+                        buf,
+                        w,
+                        bx,
+                        by + 20,
+                        "Microsoft",
+                        [0xE6, 0xF0, 0xFF, 0xFF],
+                        [0x16, 0x36, 0x80, 0xAA],
+                        TextStyle::regular(11.0),
+                        bx + 120,
+                    );
+                    draw_text_shadowed(
+                        buf,
+                        w,
+                        bx,
+                        by + 33,
+                        "Windows",
+                        [0xFF, 0xFF, 0xFF, 0xFF],
+                        [0x10, 0x2C, 0x70, 0xCC],
+                        TextStyle::bold(22.0),
+                        bx + 150,
+                    );
+                    draw_text_shadowed(
+                        buf,
+                        w,
+                        bx + 104,
+                        by + 29,
+                        "xp",
+                        [0xFF, 0x8C, 0x24, 0xFF],
+                        [0x30, 0x18, 0x04, 0xAA],
+                        TextStyle::bold(14.0),
+                        bx + 150,
+                    );
+                }
+                LogonEdition::Win7 => {
+                    // Glowing 4-color Windows 7 Aero orb next to bottom-center branding.
+                    if let Some(brand) = self.tree.children.iter().find(|c| c.control_id == IDC_W7_BRANDING) {
+                        let orb_x = ox + brand.rect.x - 16;
+                        let orb_y = oy + brand.rect.y + brand.rect.h / 2;
+                        draw_win7_aero_orb(buf, w, h, orb_x, orb_y, 11);
+                    }
+                }
+                LogonEdition::Win10 | LogonEdition::Win11 => {
+                    if self.screen == LogonScreen::LockCurtain {
+                        // Subtle bottom scrim for lock-screen legibility.
+                        let scrim_h = (h / 3) as i32;
+                        let scrim_y = (h as i32) - scrim_h;
+                        for dy in 0..scrim_h {
+                            let alpha = ((dy * 86) / scrim_h.max(1)) as u8;
+                            fill_rect_alpha(
+                                buf,
+                                w,
+                                h,
+                                PxRect { x: 0, y: scrim_y + dy, w: w as i32, h: 1 },
+                                [0x04, 0x08, 0x14, alpha],
+                            );
+                        }
+                    }
+                }
+                LogonEdition::Win2k => {}
+            }
+        }
+
+        if !is_modal {
+            return;
+        }
+
+        // Special authentic Windows XP Turn Off Computer modal styling.
+        if spec.res_id == IDD_XP_TURNOFF && !hc {
             let dlg = PxRect {
                 x: ox - 4,
-                y: oy - 24,
+                y: oy - 34,
                 w: self.tree.client_size.w + 8,
-                h: self.tree.client_size.h + 28,
+                h: self.tree.client_size.h + 38,
             };
-            let bg = if hc {
-                [0x00, 0x00, 0x00, 0xFF]
-            } else {
-                self.edition.theme_era().palette().window_bg
-            };
-            fill_rect_solid(buf, w, h, dlg, bg);
-            draw_rect_outline(
+            // Drop shadow.
+            fill_rect_alpha(
                 buf,
                 w,
                 h,
-                dlg,
-                if hc { [0xFF, 0xFF, 0x00, 0xFF] } else { [0x40, 0x40, 0x40, 0xFF] },
+                PxRect { x: dlg.x + 4, y: dlg.y + 4, w: dlg.w, h: dlg.h },
+                [0x00, 0x00, 0x00, 0x66],
             );
-            // Title bar.
-            let title_rect = PxRect {
-                x: dlg.x + 2,
-                y: dlg.y + 2,
-                w: dlg.w - 4,
-                h: 20,
-            };
-            fill_rect_solid(
+            // Mid-blue XP body gradient.
+            fill_rect_vertical_gradient(buf, w, h, dlg, [0x6A, 0x8E, 0xE6, 0xFF], [0x50, 0x76, 0xD4, 0xFF]);
+            // Dark navy header bar.
+            let header = PxRect { x: dlg.x + 1, y: dlg.y + 1, w: dlg.w - 2, h: 32 };
+            fill_rect_solid(buf, w, h, header, [0x00, 0x30, 0x9C, 0xFF]);
+            draw_xp_glow_divider_h(
                 buf,
                 w,
                 h,
-                title_rect,
-                if hc { [0x00, 0x00, 0x80, 0xFF] } else { [0x0A, 0x24, 0x6A, 0xFF] },
+                header.y + header.h,
+                [0x2A, 0x52, 0xBC, 0xFF],
+                [0xD0, 0xE6, 0xFF, 0xFF],
             );
+            draw_text_shadowed(
+                buf,
+                w,
+                header.x + 12,
+                header.y + 9,
+                "Turn off computer",
+                [0xFF, 0xFF, 0xFF, 0xFF],
+                [0x00, 0x16, 0x50, 0xAA],
+                TextStyle::bold(13.0),
+                header.x + header.w - 38,
+            );
+            draw_windows_flag_4pane(buf, w, h, header.x + header.w - 26, header.y + 6, 18);
+            // Dark navy footer bar.
+            let footer_h = 34;
+            let footer = PxRect {
+                x: dlg.x + 1,
+                y: dlg.y + dlg.h - footer_h - 1,
+                w: dlg.w - 2,
+                h: footer_h,
+            };
+            fill_rect_solid(buf, w, h, footer, [0x00, 0x30, 0x9C, 0xFF]);
+            draw_xp_glow_divider_h(
+                buf,
+                w,
+                h,
+                footer.y,
+                [0x28, 0x48, 0xA8, 0xFF],
+                [0xF0, 0x9C, 0x30, 0xFF],
+            );
+            draw_rect_outline(buf, w, h, dlg, [0x00, 0x1E, 0x6C, 0xFF]);
+            return;
+        }
+
+        let dlg = PxRect {
+            x: ox - 4,
+            y: oy - 24,
+            w: self.tree.client_size.w + 8,
+            h: self.tree.client_size.h + 28,
+        };
+
+        if hc {
+            fill_rect_solid(buf, w, h, dlg, [0x00, 0x00, 0x00, 0xFF]);
+            draw_rect_outline(buf, w, h, dlg, [0xFF, 0xFF, 0x00, 0xFF]);
+            let title_rect = PxRect { x: dlg.x + 2, y: dlg.y + 2, w: dlg.w - 4, h: 20 };
+            fill_rect_solid(buf, w, h, title_rect, [0x00, 0x00, 0x80, 0xFF]);
             draw_text_rgba32(
                 buf,
                 w,
@@ -3033,6 +3314,193 @@ impl LogonUiRecomp {
                 TextStyle::bold(11.0),
                 title_rect.x + title_rect.w - 4,
             );
+            return;
+        }
+
+        match self.edition {
+            LogonEdition::Win2k => {
+                // Authentic Win2K 3D chisel dialog box (#D4D0C8 face + 2px bevel).
+                fill_rect_solid(buf, w, h, dlg, [0xD4, 0xD0, 0xC8, 0xFF]);
+                draw_bevel_3d(buf, w, h, dlg, false);
+                // Authentic Win2K horizontal ActiveCaption -> GradientActiveCaption title bar.
+                let title_rect = PxRect {
+                    x: dlg.x + 3,
+                    y: dlg.y + 3,
+                    w: dlg.w - 6,
+                    h: 19,
+                };
+                fill_rect_horizontal_gradient(
+                    buf,
+                    w,
+                    h,
+                    title_rect,
+                    [0x0A, 0x24, 0x6A, 0xFF],
+                    [0xA6, 0xCA, 0xF0, 0xFF],
+                );
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    title_rect.x + 5,
+                    title_rect.y + 4,
+                    &self.tree.title,
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    TextStyle::bold(11.0),
+                    title_rect.x + title_rect.w - 22,
+                );
+                // Classic caption close button (3D bevel square on right).
+                let close_btn = PxRect {
+                    x: title_rect.x + title_rect.w - 17,
+                    y: title_rect.y + 2,
+                    w: 15,
+                    h: 14,
+                };
+                fill_rect_solid(buf, w, h, close_btn, [0xD4, 0xD0, 0xC8, 0xFF]);
+                draw_bevel_3d(buf, w, h, close_btn, false);
+                let x_color = if matches!(spec.res_id, IDD_WIN2K_CAD | IDD_WIN2K_LOGON) {
+                    [0x80, 0x80, 0x80, 0xFF]
+                } else {
+                    [0x00, 0x00, 0x00, 0xFF]
+                };
+                draw_close_x_glyph(buf, w, h, close_btn.x + 7, close_btn.y + 7, x_color);
+
+                // Authentic Win2K dialog-specific left-side icons.
+                if spec.res_id == IDD_WIN2K_CAD {
+                    draw_cad_keys_icon(buf, w, h, ox + 12, oy + 72);
+                } else if spec.res_id == IDD_WIN2K_SHUTDOWN {
+                    draw_computer_icon(buf, w, h, ox + 12, oy + 18);
+                }
+            }
+            LogonEdition::WinXp => {
+                // Luna Blue modal frame.
+                fill_rect_alpha(
+                    buf,
+                    w,
+                    h,
+                    PxRect { x: dlg.x + 3, y: dlg.y + 3, w: dlg.w, h: dlg.h },
+                    [0x00, 0x00, 0x00, 0x44],
+                );
+                fill_rounded_rect_alpha(buf, w, h, dlg, 5, [0xEC, 0xE9, 0xD8, 0xFF]);
+                let title_rect = PxRect { x: dlg.x + 1, y: dlg.y + 1, w: dlg.w - 2, h: 22 };
+                fill_rect_vertical_gradient(
+                    buf,
+                    w,
+                    h,
+                    title_rect,
+                    [0x3C, 0x8E, 0xF8, 0xFF],
+                    [0x00, 0x54, 0xE3, 0xFF],
+                );
+                draw_rounded_rect_outline(buf, w, h, dlg, 5, [0x00, 0x3C, 0xA8, 0xFF]);
+                draw_text_shadowed(
+                    buf,
+                    w,
+                    title_rect.x + 8,
+                    title_rect.y + 5,
+                    &self.tree.title,
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    [0x00, 0x24, 0x70, 0xAA],
+                    TextStyle::bold(11.0),
+                    title_rect.x + title_rect.w - 24,
+                );
+                let close_btn = PxRect {
+                    x: title_rect.x + title_rect.w - 19,
+                    y: title_rect.y + 3,
+                    w: 16,
+                    h: 16,
+                };
+                fill_rounded_rect_alpha(buf, w, h, close_btn, 3, [0xDC, 0x4C, 0x34, 0xFF]);
+                draw_rounded_rect_outline(buf, w, h, close_btn, 3, [0xFF, 0xFF, 0xFF, 0xCC]);
+                draw_close_x_glyph(buf, w, h, close_btn.x + 8, close_btn.y + 8, [0xFF, 0xFF, 0xFF, 0xFF]);
+            }
+            LogonEdition::Win7 => {
+                // Aero Glass modal frame.
+                let glass = PxRect {
+                    x: dlg.x - 4,
+                    y: dlg.y - 4,
+                    w: dlg.w + 8,
+                    h: dlg.h + 8,
+                };
+                fill_rounded_rect_alpha(buf, w, h, glass, 6, [0x58, 0x9C, 0xC8, 0xB8]);
+                draw_rounded_rect_outline(buf, w, h, glass, 6, [0x14, 0x2C, 0x42, 0xDD]);
+                draw_rounded_rect_outline(
+                    buf,
+                    w,
+                    h,
+                    PxRect { x: glass.x + 1, y: glass.y + 1, w: glass.w - 2, h: glass.h - 2 },
+                    5,
+                    [0xFF, 0xFF, 0xFF, 0x99],
+                );
+                let client = PxRect {
+                    x: ox - 1,
+                    y: oy - 1,
+                    w: self.tree.client_size.w + 2,
+                    h: self.tree.client_size.h + 2,
+                };
+                fill_rect_solid(buf, w, h, client, [0xF0, 0xF0, 0xF0, 0xFF]);
+                draw_rect_outline(buf, w, h, client, [0x48, 0x62, 0x7A, 0xFF]);
+                draw_text_shadowed(
+                    buf,
+                    w,
+                    dlg.x + 6,
+                    dlg.y + 4,
+                    &self.tree.title,
+                    [0x0C, 0x16, 0x22, 0xFF],
+                    [0xFF, 0xFF, 0xFF, 0xCC],
+                    TextStyle::regular(11.0),
+                    dlg.x + dlg.w - 28,
+                );
+                let close_btn = PxRect { x: dlg.x + dlg.w - 22, y: dlg.y, w: 20, h: 16 };
+                fill_rounded_rect_alpha(buf, w, h, close_btn, 2, [0xC8, 0x48, 0x38, 0xEE]);
+                draw_close_x_glyph(buf, w, h, close_btn.x + 10, close_btn.y + 8, [0xFF, 0xFF, 0xFF, 0xFF]);
+            }
+            LogonEdition::Win10 => {
+                // Fluent crisp 1px accent modal frame.
+                fill_rect_alpha(
+                    buf,
+                    w,
+                    h,
+                    PxRect { x: dlg.x + 3, y: dlg.y + 4, w: dlg.w, h: dlg.h },
+                    [0x00, 0x00, 0x00, 0x55],
+                );
+                fill_rect_solid(buf, w, h, dlg, [0xF3, 0xF3, 0xF3, 0xFF]);
+                let title_rect = PxRect { x: dlg.x + 1, y: dlg.y + 1, w: dlg.w - 2, h: 22 };
+                fill_rect_solid(buf, w, h, title_rect, [0xFF, 0xFF, 0xFF, 0xFF]);
+                draw_rect_outline(buf, w, h, dlg, [0x00, 0x78, 0xD7, 0xFF]);
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    title_rect.x + 8,
+                    title_rect.y + 5,
+                    &self.tree.title,
+                    [0x1A, 0x1A, 0x1A, 0xFF],
+                    TextStyle::regular(11.0),
+                    title_rect.x + title_rect.w - 24,
+                );
+                draw_close_x_glyph(buf, w, h, title_rect.x + title_rect.w - 12, title_rect.y + 11, [0x33, 0x33, 0x33, 0xFF]);
+            }
+            LogonEdition::Win11 => {
+                // WinUI 3 rounded Mica modal frame.
+                fill_rounded_rect_alpha(
+                    buf,
+                    w,
+                    h,
+                    PxRect { x: dlg.x + 2, y: dlg.y + 4, w: dlg.w, h: dlg.h },
+                    8,
+                    [0x00, 0x00, 0x00, 0x60],
+                );
+                fill_rounded_rect_alpha(buf, w, h, dlg, 8, [0xF5, 0xF7, 0xFA, 0xFA]);
+                draw_rounded_rect_outline(buf, w, h, dlg, 8, [0x60, 0xCD, 0xFF, 0x99]);
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    dlg.x + 10,
+                    dlg.y + 6,
+                    &self.tree.title,
+                    [0x1A, 0x1E, 0x28, 0xFF],
+                    TextStyle::bold(11.0),
+                    dlg.x + dlg.w - 26,
+                );
+                draw_close_x_glyph(buf, w, h, dlg.x + dlg.w - 14, dlg.y + 12, [0x30, 0x34, 0x40, 0xFF]);
+            }
         }
     }
 
@@ -3051,79 +3519,818 @@ impl LogonUiRecomp {
         state: ControlState,
         hc: bool,
     ) {
-        // Special visual treatments for banners, avatars, and lock clock.
+        let pr = PxRect { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
+        let focused = self.focused_control == Some(id);
+        let hot = matches!(state, ControlState::Hot);
+        let pressed = matches!(state, ControlState::Pressed);
+
+        // Edition-authentic custom control chrome replacing any generic flat boxes.
         match id {
             IDC_W2K_BANNER => {
-                let r = PxRect { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
-                fill_rect_solid(buf, w, h, r, [0x0A, 0x24, 0x6A, 0xFF]);
-                fill_rect_solid(buf, w, h, PxRect { x: r.x, y: r.y + r.h - 3, w: r.w, h: 3 }, [0xD4, 0x8C, 0x28, 0xFF]);
+                if hc {
+                    fill_rect_solid(buf, w, h, pr, [0x00, 0x00, 0x80, 0xFF]);
+                    draw_rect_outline(buf, w, h, pr, [0xFF, 0xFF, 0x00, 0xFF]);
+                    draw_text_rgba32(buf, w, pr.x + 12, pr.y + 14, text, [0xFF, 0xFF, 0xFF, 0xFF], TextStyle::bold(13.0), pr.x + pr.w - 8);
+                    return;
+                }
+                // Authentic msgina.dll Windows 2000 Professional header banner.
+                fill_rect_horizontal_gradient(
+                    buf,
+                    w,
+                    h,
+                    pr,
+                    [0x0A, 0x24, 0x6A, 0xFF],
+                    [0x54, 0x8A, 0xD0, 0xFF],
+                );
+                // Subtle architectural vertical bands on right half of Win2K banner.
+                for step in 0..7 {
+                    let gx = pr.x + (pr.w * 55) / 100 + step * 18;
+                    fill_rect_alpha(
+                        buf,
+                        w,
+                        h,
+                        PxRect { x: gx, y: pr.y, w: 6, h: pr.h - 4 },
+                        [0xFF, 0xFF, 0xFF, 0x16],
+                    );
+                }
+                draw_windows_flag_4pane(buf, w, h, pr.x + 12, pr.y + 10, 24);
                 draw_text_rgba32(
                     buf,
                     w,
-                    r.x + 12,
-                    r.y + 14,
+                    pr.x + 44,
+                    pr.y + 6,
+                    "Microsoft",
+                    [0xD8, 0xE6, 0xFF, 0xFF],
+                    TextStyle::regular(10.0),
+                    pr.x + pr.w - 8,
+                );
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    pr.x + 44,
+                    pr.y + 17,
+                    "Windows 2000",
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    TextStyle::bold(15.0),
+                    pr.x + pr.w - 8,
+                );
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    pr.x + 174,
+                    pr.y + 20,
+                    "Professional",
+                    [0xE6, 0xF0, 0xFF, 0xFF],
+                    TextStyle::regular(11.0),
+                    pr.x + pr.w - 8,
+                );
+                // Signature 4-segment gradient bar at bottom of Win2K banner.
+                let bar_y = pr.y + pr.h - 4;
+                let seg_w = (pr.w / 4).max(1);
+                fill_rect_horizontal_gradient(buf, w, h, PxRect { x: pr.x, y: bar_y, w: seg_w, h: 3 }, [0xC8, 0x38, 0x20, 0xFF], [0xE8, 0x90, 0x24, 0xFF]);
+                fill_rect_horizontal_gradient(buf, w, h, PxRect { x: pr.x + seg_w, y: bar_y, w: seg_w, h: 3 }, [0xE8, 0x90, 0x24, 0xFF], [0x74, 0xB8, 0x34, 0xFF]);
+                fill_rect_horizontal_gradient(buf, w, h, PxRect { x: pr.x + seg_w * 2, y: bar_y, w: seg_w, h: 3 }, [0x74, 0xB8, 0x34, 0xFF], [0x38, 0x96, 0xE0, 0xFF]);
+                fill_rect_horizontal_gradient(buf, w, h, PxRect { x: pr.x + seg_w * 3, y: bar_y, w: pr.w - seg_w * 3, h: 3 }, [0x38, 0x96, 0xE0, 0xFF], [0x14, 0x44, 0x98, 0xFF]);
+                fill_rect_solid(buf, w, h, PxRect { x: pr.x, y: pr.y + pr.h - 1, w: pr.w, h: 1 }, [0x10, 0x24, 0x54, 0xFF]);
+                return;
+            }
+            IDC_XP_USER_TILE_0 | IDC_XP_USER_TILE_1 => {
+                let idx = if id == IDC_XP_USER_TILE_0 { 0 } else { 1 };
+                let selected = self.selected_account == idx;
+                let acc = self.accounts.get(idx);
+                let accent = acc.map(|a| a.avatar_accent).unwrap_or([0x4A, 0x7A, 0xC8, 0xFF]);
+                let role = acc.map(|a| a.role.as_str()).unwrap_or("");
+                if hc {
+                    fill_rect_solid(buf, w, h, pr, [0x00, 0x00, 0x00, 0xFF]);
+                    draw_rect_outline(buf, w, h, pr, if selected { [0xFF, 0xFF, 0x00, 0xFF] } else { [0xFF, 0xFF, 0xFF, 0xFF] });
+                    draw_text_rgba32(buf, w, pr.x + 10, pr.y + 10, text, [0xFF, 0xFF, 0xFF, 0xFF], TextStyle::bold(13.0), pr.x + pr.w - 6);
+                    return;
+                }
+                if selected {
+                    fill_rounded_rect_alpha(buf, w, h, pr, 6, [0x12, 0x3E, 0xA2, 0xE8]);
+                    draw_rounded_rect_outline(buf, w, h, pr, 6, [0xFF, 0xFF, 0xFF, 0xCC]);
+                    // Subtle top highlight stripe.
+                    fill_rect_alpha(buf, w, h, PxRect { x: pr.x + 4, y: pr.y + 1, w: pr.w - 8, h: 1 }, [0xFF, 0xFF, 0xFF, 0x70]);
+                } else if hot {
+                    fill_rounded_rect_alpha(buf, w, h, pr, 6, [0x24, 0x52, 0xB8, 0xA8]);
+                    draw_rounded_rect_outline(buf, w, h, pr, 6, [0xA8, 0xCE, 0xFF, 0xAA]);
+                } else {
+                    fill_rounded_rect_alpha(buf, w, h, pr, 6, [0x30, 0x5A, 0xB8, 0x58]);
+                }
+                // Glossy XP square user picture frame on left of tile.
+                let pic_s = (pr.h - 10).clamp(24, 44);
+                let pic = PxRect { x: pr.x + 6, y: pr.y + (pr.h - pic_s) / 2, w: pic_s, h: pic_s };
+                let frame_col = if selected { [0xF0, 0xB8, 0x38, 0xFF] } else { [0xD8, 0xE6, 0xFF, 0xCC] };
+                fill_rounded_rect_alpha(buf, w, h, PxRect { x: pic.x - 2, y: pic.y - 2, w: pic.w + 4, h: pic.h + 4 }, 4, frame_col);
+                fill_rect_solid(buf, w, h, pic, accent);
+                draw_user_silhouette(buf, w, h, pic.x + pic.w / 2, pic.y + pic.h / 2 + 2, pic.w / 2 - 2, [0xFF, 0xFF, 0xFF, 0x48]);
+                let initials = account_initials(text);
+                let itw = measure_text_px(&initials, TextStyle::bold(12.0));
+                draw_text_shadowed(
+                    buf,
+                    w,
+                    pic.x + (pic.w - itw) / 2,
+                    pic.y + (pic.h - 12) / 2,
+                    &initials,
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    [0x00, 0x00, 0x00, 0x80],
+                    TextStyle::bold(12.0),
+                    pic.x + pic.w,
+                );
+                // Username and role subtitle.
+                let tx = pic.x + pic.w + 10;
+                draw_text_shadowed(
+                    buf,
+                    w,
+                    tx,
+                    pr.y + 8,
                     text,
                     [0xFF, 0xFF, 0xFF, 0xFF],
+                    [0x08, 0x20, 0x60, 0xAA],
                     TextStyle::bold(14.0),
-                    r.x + r.w - 8,
+                    pr.x + pr.w - 8,
+                );
+                if !role.is_empty() {
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        tx,
+                        pr.y + 26,
+                        role,
+                        if selected { [0xC6, 0xDE, 0xFF, 0xFF] } else { [0xA8, 0xC4, 0xF0, 0xDD] },
+                        TextStyle::regular(10.0),
+                        pr.x + pr.w - 8,
+                    );
+                }
+                return;
+            }
+            IDC_XP_SUBMIT_ARROW => {
+                if hc {
+                    fill_rect_solid(buf, w, h, pr, [0x00, 0x80, 0x00, 0xFF]);
+                    draw_rect_outline(buf, w, h, pr, [0xFF, 0xFF, 0x00, 0xFF]);
+                } else {
+                    let (top, bot) = if pressed {
+                        ([0x24, 0x7A, 0x24, 0xFF], [0x38, 0xA8, 0x38, 0xFF])
+                    } else if hot {
+                        ([0x64, 0xD2, 0x58, 0xFF], [0x28, 0x98, 0x24, 0xFF])
+                    } else {
+                        ([0x4C, 0xC0, 0x44, 0xFF], [0x1C, 0x7C, 0x1C, 0xFF])
+                    };
+                    fill_rounded_rect_gradient(buf, w, h, pr, 4, top, bot);
+                    draw_rounded_rect_outline(buf, w, h, pr, 4, [0xFF, 0xFF, 0xFF, 0xCC]);
+                }
+                draw_arrow_right_glyph(buf, w, h, pr.x + pr.w / 2, pr.y + pr.h / 2, [0xFF, 0xFF, 0xFF, 0xFF]);
+                return;
+            }
+            IDC_XP_HINT_BTN => {
+                if hc {
+                    fill_rect_solid(buf, w, h, pr, [0x00, 0x00, 0x80, 0xFF]);
+                    draw_rect_outline(buf, w, h, pr, [0xFF, 0xFF, 0x00, 0xFF]);
+                } else {
+                    let (top, bot) = if pressed {
+                        ([0x18, 0x52, 0xA8, 0xFF], [0x38, 0x86, 0xE8, 0xFF])
+                    } else if hot {
+                        ([0x5A, 0xA8, 0xFF, 0xFF], [0x22, 0x6A, 0xCC, 0xFF])
+                    } else {
+                        ([0x40, 0x90, 0xF0, 0xFF], [0x18, 0x56, 0xB8, 0xFF])
+                    };
+                    fill_rounded_rect_gradient(buf, w, h, pr, 4, top, bot);
+                    draw_rounded_rect_outline(buf, w, h, pr, 4, [0xFF, 0xFF, 0xFF, 0xCC]);
+                }
+                let qw = measure_text_px("?", TextStyle::bold(12.0));
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    pr.x + (pr.w - qw) / 2,
+                    pr.y + (pr.h - 12) / 2,
+                    "?",
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    TextStyle::bold(12.0),
+                    pr.x + pr.w,
+                );
+                return;
+            }
+            IDC_XP_TURNOFF_BTN => {
+                if hot && !hc {
+                    fill_rounded_rect_alpha(buf, w, h, pr, 4, [0xFF, 0xFF, 0xFF, 0x24]);
+                }
+                let icon_s = (pr.h - 4).clamp(16, 22);
+                let icon_r = PxRect { x: pr.x + 2, y: pr.y + (pr.h - icon_s) / 2, w: icon_s, h: icon_s };
+                fill_rounded_rect_gradient(buf, w, h, icon_r, 4, [0xE8, 0x58, 0x3C, 0xFF], [0xA8, 0x1C, 0x10, 0xFF]);
+                draw_rounded_rect_outline(buf, w, h, icon_r, 4, [0xFF, 0xFF, 0xFF, 0xCC]);
+                draw_power_glyph(buf, w, h, icon_r.x + icon_r.w / 2, icon_r.y + icon_r.h / 2, 5, [0xFF, 0xFF, 0xFF, 0xFF]);
+                draw_text_shadowed(
+                    buf,
+                    w,
+                    icon_r.x + icon_r.w + 8,
+                    pr.y + (pr.h - 11) / 2,
+                    "Turn off computer",
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    [0x00, 0x14, 0x48, 0xAA],
+                    TextStyle::bold(11.0),
+                    pr.x + pr.w + 24,
+                );
+                return;
+            }
+            IDC_XP_TO_STANDBY | IDC_XP_TO_TURNOFF | IDC_XP_TO_RESTART => {
+                if hc {
+                    fill_rect_solid(buf, w, h, pr, [0x00, 0x00, 0x00, 0xFF]);
+                    draw_rect_outline(buf, w, h, pr, [0xFF, 0xFF, 0x00, 0xFF]);
+                    draw_text_rgba32(buf, w, pr.x + 6, pr.y + 8, &text.replace('&', ""), [0xFF, 0xFF, 0xFF, 0xFF], TextStyle::bold(11.0), pr.x + pr.w - 4);
+                    return;
+                }
+                if hot || pressed {
+                    fill_rounded_rect_alpha(buf, w, h, pr, 5, [0xFF, 0xFF, 0xFF, if pressed { 0x38 } else { 0x22 }]);
+                }
+                let icon_s = 24;
+                let icon_r = PxRect {
+                    x: pr.x + (pr.w - icon_s) / 2,
+                    y: pr.y + 2,
+                    w: icon_s,
+                    h: icon_s,
+                };
+                let (top, bot) = match id {
+                    IDC_XP_TO_STANDBY => ([0xF4, 0xC2, 0x38, 0xFF], [0xC8, 0x84, 0x10, 0xFF]),
+                    IDC_XP_TO_TURNOFF => ([0xE8, 0x54, 0x3C, 0xFF], [0xA8, 0x1A, 0x10, 0xFF]),
+                    _ => ([0x56, 0xC4, 0x4C, 0xFF], [0x20, 0x82, 0x20, 0xFF]),
+                };
+                fill_rounded_rect_gradient(buf, w, h, icon_r, 5, top, bot);
+                draw_rounded_rect_outline(buf, w, h, icon_r, 5, [0xFF, 0xFF, 0xFF, 0xCC]);
+                let icx = icon_r.x + icon_r.w / 2;
+                let icy = icon_r.y + icon_r.h / 2;
+                match id {
+                    IDC_XP_TO_STANDBY => draw_moon_glyph(buf, w, h, icx, icy, [0xFF, 0xFF, 0xFF, 0xFF]),
+                    IDC_XP_TO_TURNOFF => draw_power_glyph(buf, w, h, icx, icy, 6, [0xFF, 0xFF, 0xFF, 0xFF]),
+                    _ => draw_restart_glyph(buf, w, h, icx, icy, [0xFF, 0xFF, 0xFF, 0xFF]),
+                }
+                let clean = text.replace('&', "");
+                let tw = measure_text_px(&clean, TextStyle::bold(10.0));
+                draw_text_shadowed(
+                    buf,
+                    w,
+                    pr.x + (pr.w - tw) / 2,
+                    icon_r.y + icon_r.h + 4,
+                    &clean,
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    [0x0C, 0x24, 0x64, 0xAA],
+                    TextStyle::bold(10.0),
+                    pr.x + pr.w + 8,
                 );
                 return;
             }
             IDC_W7_AVATAR | IDC_MODERN_AVATAR => {
                 let cx = rect.x + rect.w / 2;
                 let cy = rect.y + rect.h / 2;
-                let radius = (rect.w.min(rect.h) / 2).max(12);
+                let radius = (rect.w.min(rect.h) / 2).max(16);
                 let accent = self.current_account().avatar_accent;
                 if id == IDC_W7_AVATAR {
-                    // Win7 Aero translucent glass double-bevel frame.
-                    let frame = PxRect { x: cx - radius - 4, y: cy - radius - 4, w: (radius + 4) * 2, h: (radius + 4) * 2 };
-                    fill_rect_alpha(buf, w, h, frame, [0xE0, 0xF4, 0xFF, 0x60]);
-                    draw_rect_outline(buf, w, h, frame, [0xFF, 0xFF, 0xFF, 0xCC]);
-                    let inner = PxRect { x: cx - radius, y: cy - radius, w: radius * 2, h: radius * 2 };
-                    fill_rect_solid(buf, w, h, inner, accent);
+                    // Authentic Win7 Aero glass double-bevel picture frame with specular diagonal sheen.
+                    let outer = PxRect {
+                        x: cx - radius - 6,
+                        y: cy - radius - 6,
+                        w: (radius + 6) * 2,
+                        h: (radius + 6) * 2,
+                    };
+                    fill_rounded_rect_alpha(
+                        buf,
+                        w,
+                        h,
+                        PxRect { x: outer.x + 2, y: outer.y + 3, w: outer.w, h: outer.h },
+                        7,
+                        [0x00, 0x0A, 0x18, 0x70],
+                    );
+                    fill_rounded_rect_alpha(buf, w, h, outer, 7, [0xC8, 0xEC, 0xFF, 0x54]);
+                    draw_rounded_rect_outline(buf, w, h, outer, 7, [0x14, 0x34, 0x54, 0xCC]);
+                    draw_rounded_rect_outline(
+                        buf,
+                        w,
+                        h,
+                        PxRect { x: outer.x + 1, y: outer.y + 1, w: outer.w - 2, h: outer.h - 2 },
+                        6,
+                        [0xFF, 0xFF, 0xFF, 0xBB],
+                    );
+                    let inner = PxRect {
+                        x: cx - radius,
+                        y: cy - radius,
+                        w: radius * 2,
+                        h: radius * 2,
+                    };
+                    fill_rect_vertical_gradient(
+                        buf,
+                        w,
+                        h,
+                        inner,
+                        lighten_color(accent, 22),
+                        darken_color(accent, 24),
+                    );
+                    draw_user_silhouette(buf, w, h, cx, cy + 4, radius - 3, [0xFF, 0xFF, 0xFF, 0x44]);
+                    // Aero diagonal glass reflection highlight across top-left.
+                    for dy in 0..(inner.h / 2) {
+                        let span_w = (inner.w - dy * 2).max(0);
+                        fill_rect_alpha(
+                            buf,
+                            w,
+                            h,
+                            PxRect { x: inner.x, y: inner.y + dy, w: span_w, h: 1 },
+                            [0xFF, 0xFF, 0xFF, 0x26],
+                        );
+                    }
+                    draw_rect_outline(buf, w, h, inner, [0x18, 0x38, 0x58, 0xBB]);
                 } else {
-                    // Win10 / Win11 circular avatar with ring.
-                    draw_filled_circle(buf, w, h, cx, cy, radius + 2, [0xFF, 0xFF, 0xFF, 0x99]);
+                    // Win10 / Win11 circular avatar with luminous ring and silhouette.
+                    draw_filled_circle(buf, w, h, cx, cy + 2, radius + 3, [0x00, 0x00, 0x00, 0x44]);
+                    let ring = if self.edition == LogonEdition::Win11 {
+                        [0x80, 0xDC, 0xFF, 0xB8]
+                    } else {
+                        [0xFF, 0xFF, 0xFF, 0xB0]
+                    };
+                    draw_filled_circle(buf, w, h, cx, cy, radius + 2, ring);
                     draw_filled_circle(buf, w, h, cx, cy, radius, accent);
+                    draw_user_silhouette(buf, w, h, cx, cy + 4, radius - 3, [0xFF, 0xFF, 0xFF, 0x38]);
                 }
                 let initials = account_initials(&self.current_account().username);
                 let tw = measure_text_px(&initials, TextStyle::bold(16.0));
-                draw_text_rgba32(
+                draw_text_shadowed(
                     buf,
                     w,
                     cx - (tw / 2),
                     cy - 8,
                     &initials,
                     [0xFF, 0xFF, 0xFF, 0xFF],
+                    [0x00, 0x00, 0x00, 0x80],
                     TextStyle::bold(16.0),
                     cx + radius,
                 );
                 return;
             }
-            IDC_LOCK_CLOCK => {
-                draw_text_rgba32(
+            IDC_W7_USERNAME | IDC_MODERN_USERNAME => {
+                let style_t = if self.edition == LogonEdition::Win7 {
+                    TextStyle::regular(16.0)
+                } else {
+                    TextStyle::bold(18.0)
+                };
+                let tw = measure_text_px(text, style_t);
+                let tx = pr.x + (pr.w - tw) / 2;
+                draw_text_shadowed(
                     buf,
                     w,
-                    rect.x,
-                    rect.y + 4,
+                    tx,
+                    pr.y + 2,
                     text,
                     [0xFF, 0xFF, 0xFF, 0xFF],
-                    TextStyle::bold(32.0),
-                    rect.right(),
+                    [0x00, 0x08, 0x18, 0xA8],
+                    style_t,
+                    pr.x + pr.w + 24,
+                );
+                return;
+            }
+            IDC_W7_SUBMIT_ARROW => {
+                if !hc {
+                    let (top, bot) = if pressed {
+                        ([0x18, 0x5C, 0x9C, 0xEE], [0x38, 0x92, 0xD8, 0xEE])
+                    } else if hot {
+                        ([0x74, 0xD0, 0xFF, 0xF0], [0x22, 0x7C, 0xC8, 0xF0])
+                    } else {
+                        ([0x4E, 0xAE, 0xEC, 0xE0], [0x18, 0x62, 0xA8, 0xE8])
+                    };
+                    fill_rounded_rect_gradient(buf, w, h, pr, 3, top, bot);
+                    // Aero split-glass top half sheen.
+                    fill_rect_alpha(buf, w, h, PxRect { x: pr.x + 1, y: pr.y + 1, w: pr.w - 2, h: pr.h / 2 }, [0xFF, 0xFF, 0xFF, 0x34]);
+                    draw_rounded_rect_outline(buf, w, h, pr, 3, [0xA8, 0xE4, 0xFF, 0xDD]);
+                } else {
+                    fill_rect_solid(buf, w, h, pr, [0x00, 0x00, 0x80, 0xFF]);
+                    draw_rect_outline(buf, w, h, pr, [0xFF, 0xFF, 0x00, 0xFF]);
+                }
+                draw_arrow_right_glyph(buf, w, h, pr.x + pr.w / 2, pr.y + pr.h / 2, [0xFF, 0xFF, 0xFF, 0xFF]);
+                return;
+            }
+            IDC_W7_SWITCH_USER => {
+                if !hc {
+                    let bg = if pressed {
+                        [0x0E, 0x36, 0x64, 0xC8]
+                    } else if hot {
+                        [0x2A, 0x7A, 0xBA, 0xB8]
+                    } else {
+                        [0x12, 0x42, 0x74, 0x9C]
+                    };
+                    fill_rounded_rect_alpha(buf, w, h, pr, 4, bg);
+                    fill_rect_alpha(buf, w, h, PxRect { x: pr.x + 2, y: pr.y + 1, w: pr.w - 4, h: pr.h / 2 - 1 }, [0xFF, 0xFF, 0xFF, 0x26]);
+                    draw_rounded_rect_outline(buf, w, h, pr, 4, [0x0A, 0x26, 0x44, 0xCC]);
+                    draw_rounded_rect_outline(buf, w, h, PxRect { x: pr.x + 1, y: pr.y + 1, w: pr.w - 2, h: pr.h - 2 }, 3, [0xD4, 0xF0, 0xFF, 0x99]);
+                } else {
+                    fill_rect_solid(buf, w, h, pr, [0x00, 0x00, 0x00, 0xFF]);
+                    draw_rect_outline(buf, w, h, pr, [0xFF, 0xFF, 0x00, 0xFF]);
+                }
+                let tw = measure_text_px(text, TextStyle::regular(11.0));
+                draw_text_shadowed(
+                    buf,
+                    w,
+                    pr.x + (pr.w - tw) / 2,
+                    pr.y + (pr.h - 11) / 2,
+                    text,
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    [0x00, 0x0A, 0x18, 0x99],
+                    TextStyle::regular(11.0),
+                    pr.x + pr.w - 4,
+                );
+                return;
+            }
+            IDC_W7_EASE_BTN => {
+                if !hc {
+                    let bg = if hot { [0x2C, 0x7E, 0xBE, 0xC4] } else { [0x14, 0x48, 0x7C, 0xA4] };
+                    fill_rounded_rect_alpha(buf, w, h, pr, 4, bg);
+                    fill_rect_alpha(buf, w, h, PxRect { x: pr.x + 2, y: pr.y + 1, w: pr.w - 4, h: pr.h / 2 }, [0xFF, 0xFF, 0xFF, 0x28]);
+                    draw_rounded_rect_outline(buf, w, h, pr, 4, [0xC6, 0xEA, 0xFF, 0xAA]);
+                } else {
+                    fill_rect_solid(buf, w, h, pr, [0x00, 0x00, 0x00, 0xFF]);
+                    draw_rect_outline(buf, w, h, pr, [0xFF, 0xFF, 0x00, 0xFF]);
+                }
+                draw_accessibility_glyph(buf, w, h, pr.x + pr.w / 2, pr.y + pr.h / 2, [0xFF, 0xFF, 0xFF, 0xFF]);
+                return;
+            }
+            IDC_W7_POWER_BTN | IDC_W7_POWER_MENU_BTN => {
+                if !hc {
+                    let (top, bot) = if pressed {
+                        ([0x98, 0x18, 0x10, 0xF0], [0xC8, 0x3C, 0x2C, 0xF0])
+                    } else if hot {
+                        ([0xF2, 0x62, 0x4E, 0xF4], [0xB8, 0x22, 0x16, 0xF4])
+                    } else {
+                        ([0xDC, 0x4C, 0x3A, 0xEC], [0x9A, 0x18, 0x10, 0xEC])
+                    };
+                    fill_rounded_rect_gradient(buf, w, h, pr, 3, top, bot);
+                    fill_rect_alpha(buf, w, h, PxRect { x: pr.x + 1, y: pr.y + 1, w: pr.w - 2, h: pr.h / 2 }, [0xFF, 0xFF, 0xFF, 0x2C]);
+                    draw_rounded_rect_outline(buf, w, h, pr, 3, [0xFF, 0xD0, 0xC8, 0xBB]);
+                } else {
+                    fill_rect_solid(buf, w, h, pr, [0x80, 0x00, 0x00, 0xFF]);
+                    draw_rect_outline(buf, w, h, pr, [0xFF, 0xFF, 0x00, 0xFF]);
+                }
+                if id == IDC_W7_POWER_BTN {
+                    draw_power_glyph(buf, w, h, pr.x + 13, pr.y + pr.h / 2, 5, [0xFF, 0xFF, 0xFF, 0xFF]);
+                    draw_text_shadowed(
+                        buf,
+                        w,
+                        pr.x + 23,
+                        pr.y + (pr.h - 10) / 2,
+                        "Shut down",
+                        [0xFF, 0xFF, 0xFF, 0xFF],
+                        [0x40, 0x08, 0x04, 0xAA],
+                        TextStyle::regular(10.0),
+                        pr.x + pr.w - 2,
+                    );
+                } else {
+                    // Upward/right triangle chevron on Win7 split power menu button.
+                    let cx = pr.x + pr.w / 2;
+                    let cy = pr.y + pr.h / 2;
+                    for dy in -2i32..=2 {
+                        let span = 2 - dy.abs();
+                        for dx in 0..=span {
+                            blend_pixel(buf, w, h, cx - 1 + dx, cy + dy, [0xFF, 0xFF, 0xFF, 0xFF]);
+                        }
+                    }
+                }
+                return;
+            }
+            IDC_W7_BRANDING => {
+                draw_text_shadowed(
+                    buf,
+                    w,
+                    pr.x + 4,
+                    pr.y + 2,
+                    text,
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    [0x00, 0x0C, 0x1E, 0xB8],
+                    TextStyle::bold(13.0),
+                    pr.x + pr.w + 32,
+                );
+                return;
+            }
+            IDC_LOCK_CLOCK => {
+                let is_win11 = self.edition == LogonEdition::Win11;
+                let style_t = TextStyle::bold(if is_win11 { 38.0 } else { 36.0 });
+                let tw = measure_text_px(text, style_t);
+                let tx = if is_win11 {
+                    pr.x + (pr.w - tw) / 2
+                } else {
+                    pr.x
+                };
+                draw_text_shadowed(
+                    buf,
+                    w,
+                    tx,
+                    pr.y + 4,
+                    text,
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    [0x00, 0x08, 0x18, 0xA0],
+                    style_t,
+                    pr.x + pr.w + 48,
                 );
                 return;
             }
             IDC_LOCK_DATE => {
+                let is_win11 = self.edition == LogonEdition::Win11;
+                let style_t = TextStyle::regular(16.0);
+                let tw = measure_text_px(text, style_t);
+                let tx = if is_win11 {
+                    pr.x + (pr.w - tw) / 2
+                } else {
+                    pr.x
+                };
+                draw_text_shadowed(
+                    buf,
+                    w,
+                    tx,
+                    pr.y + 2,
+                    text,
+                    [0xEE, 0xF4, 0xFF, 0xFF],
+                    [0x00, 0x08, 0x18, 0x90],
+                    style_t,
+                    pr.x + pr.w + 48,
+                );
+                return;
+            }
+            IDC_LOCK_SPOTLIGHT_BADGE => {
+                let is_win11 = self.edition == LogonEdition::Win11;
+                let radius = if is_win11 { 6 } else { 2 };
+                let liked = self.spotlight_liked == Some(true);
+                let bg = if hc {
+                    [0x00, 0x00, 0x00, 0xFF]
+                } else if liked {
+                    [0x00, 0x67, 0xC0, 0xCC]
+                } else if hot {
+                    [0x1E, 0x2A, 0x3E, 0xCC]
+                } else {
+                    [0x10, 0x18, 0x28, 0xA8]
+                };
+                let border = if hc {
+                    [0xFF, 0xFF, 0x00, 0xFF]
+                } else {
+                    [0xFF, 0xFF, 0xFF, 0x48]
+                };
+                fill_rounded_rect_alpha(buf, w, h, pr, radius, bg);
+                draw_rounded_rect_outline(buf, w, h, pr, radius, border);
+                let label = if liked { "Liked Spotlight" } else { text };
+                let tw = measure_text_px(label, TextStyle::regular(11.0));
                 draw_text_rgba32(
                     buf,
                     w,
-                    rect.x,
-                    rect.y + 2,
-                    text,
-                    [0xEE, 0xF4, 0xFF, 0xFF],
-                    TextStyle::regular(16.0),
-                    rect.right(),
+                    pr.x + (pr.w - tw) / 2,
+                    pr.y + (pr.h - 11) / 2,
+                    label,
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    TextStyle::regular(11.0),
+                    pr.x + pr.w - 4,
                 );
+                return;
+            }
+            IDC_LOCK_DISMISS_HINT => {
+                let is_win11 = self.edition == LogonEdition::Win11;
+                let radius = if is_win11 { 8 } else { 2 };
+                let bg = if hc {
+                    [0x00, 0x00, 0x00, 0xFF]
+                } else if hot {
+                    [0xFF, 0xFF, 0xFF, 0x34]
+                } else {
+                    [0x10, 0x18, 0x28, 0x88]
+                };
+                let border = if hc { [0xFF, 0xFF, 0x00, 0xFF] } else { [0xFF, 0xFF, 0xFF, 0x44] };
+                fill_rounded_rect_alpha(buf, w, h, pr, radius, bg);
+                draw_rounded_rect_outline(buf, w, h, pr, radius, border);
+                let tw = measure_text_px(text, TextStyle::regular(11.0));
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    pr.x + (pr.w - tw) / 2,
+                    pr.y + (pr.h - 11) / 2,
+                    text,
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    TextStyle::regular(11.0),
+                    pr.x + pr.w - 4,
+                );
+                return;
+            }
+            IDC_LOCK_NET_STATUS => {
+                draw_wifi_glyph(
+                    buf,
+                    w,
+                    h,
+                    pr.x + 8,
+                    pr.y + pr.h / 2 + 2,
+                    self.network.connected,
+                    self.network.airplane_mode,
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                );
+                draw_text_shadowed(
+                    buf,
+                    w,
+                    pr.x + 20,
+                    pr.y + 3,
+                    text,
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    [0x00, 0x08, 0x18, 0x99],
+                    TextStyle::regular(11.0),
+                    pr.x + pr.w + 16,
+                );
+                return;
+            }
+            IDC_MODERN_CRED_INPUT => {
+                let is_win11 = self.edition == LogonEdition::Win11;
+                let placeholder = self.credential_input.is_empty();
+                if hc {
+                    fill_rect_solid(buf, w, h, pr, [0x00, 0x00, 0x00, 0xFF]);
+                    draw_rect_outline(buf, w, h, pr, [0xFF, 0xFF, 0x00, 0xFF]);
+                    draw_text_rgba32(buf, w, pr.x + 6, pr.y + (pr.h - 11) / 2, text, [0xFF, 0xFF, 0xFF, 0xFF], TextStyle::regular(11.0), pr.x + pr.w - 4);
+                    return;
+                }
+                if is_win11 {
+                    // WinUI 3 frosted rounded input with #60CDFF bottom accent bar on focus.
+                    fill_rounded_rect_alpha(buf, w, h, pr, 4, [0x1C, 0x22, 0x30, 0xDC]);
+                    draw_rounded_rect_outline(buf, w, h, pr, 4, [0xFF, 0xFF, 0xFF, if focused { 0x66 } else { 0x38 }]);
+                    let accent_col = if focused { [0x60, 0xCD, 0xFF, 0xFF] } else { [0x90, 0xA0, 0xB8, 0xAA] };
+                    fill_rect_solid(buf, w, h, PxRect { x: pr.x + 3, y: pr.y + pr.h - 2, w: pr.w - 6, h: 2 }, accent_col);
+                    let fg = if placeholder { [0xA8, 0xB4, 0xC8, 0xFF] } else { [0xFF, 0xFF, 0xFF, 0xFF] };
+                    draw_text_rgba32(buf, w, pr.x + 8, pr.y + (pr.h - 11) / 2, text, fg, TextStyle::regular(11.0), pr.x + pr.w - 6);
+                } else {
+                    // Win10 Fluent sharp input with crisp 2px border.
+                    fill_rect_alpha(buf, w, h, pr, [0xFF, 0xFF, 0xFF, 0xEE]);
+                    let border = if focused { [0x00, 0x78, 0xD7, 0xFF] } else { [0xCC, 0xD4, 0xE0, 0xFF] };
+                    draw_rect_outline(buf, w, h, pr, border);
+                    draw_rect_outline(buf, w, h, PxRect { x: pr.x + 1, y: pr.y + 1, w: pr.w - 2, h: pr.h - 2 }, border);
+                    let fg = if placeholder { [0x66, 0x6E, 0x7A, 0xFF] } else { [0x14, 0x18, 0x20, 0xFF] };
+                    draw_text_rgba32(buf, w, pr.x + 7, pr.y + (pr.h - 11) / 2, text, fg, TextStyle::regular(11.0), pr.x + pr.w - 6);
+                }
+                return;
+            }
+            IDC_MODERN_REVEAL_BTN => {
+                let is_win11 = self.edition == LogonEdition::Win11;
+                let radius = if is_win11 { 4 } else { 0 };
+                let bg = if hc {
+                    [0x00, 0x00, 0x00, 0xFF]
+                } else if is_win11 {
+                    if hot || self.reveal_credential { [0x32, 0x3C, 0x52, 0xE8] } else { [0x1C, 0x22, 0x30, 0xCC] }
+                } else if hot || self.reveal_credential {
+                    [0xE6, 0xEE, 0xF8, 0xF2]
+                } else {
+                    [0xF0, 0xF4, 0xFA, 0xE0]
+                };
+                let fg = if hc || is_win11 { [0xFF, 0xFF, 0xFF, 0xFF] } else { [0x1E, 0x26, 0x32, 0xFF] };
+                fill_rounded_rect_alpha(buf, w, h, pr, radius, bg);
+                draw_rounded_rect_outline(
+                    buf,
+                    w,
+                    h,
+                    pr,
+                    radius,
+                    if hc { [0xFF, 0xFF, 0x00, 0xFF] } else { [0xFF, 0xFF, 0xFF, 0x44] },
+                );
+                draw_eye_glyph(buf, w, h, pr.x + pr.w / 2, pr.y + pr.h / 2, self.reveal_credential, fg);
+                return;
+            }
+            IDC_MODERN_SUBMIT_BTN => {
+                let is_win11 = self.edition == LogonEdition::Win11;
+                let radius = if is_win11 { 4 } else { 0 };
+                let bg = if hc {
+                    [0x00, 0x00, 0x80, 0xFF]
+                } else if is_win11 {
+                    if pressed { [0x00, 0x52, 0x9C, 0xFF] } else if hot { [0x18, 0x84, 0xE0, 0xFF] } else { [0x00, 0x67, 0xC0, 0xFF] }
+                } else if pressed {
+                    [0x00, 0x5A, 0xA8, 0xFF]
+                } else if hot {
+                    [0x1A, 0x8E, 0xEC, 0xFF]
+                } else {
+                    [0x00, 0x78, 0xD7, 0xFF]
+                };
+                fill_rounded_rect_alpha(buf, w, h, pr, radius, bg);
+                if hc {
+                    draw_rect_outline(buf, w, h, pr, [0xFF, 0xFF, 0x00, 0xFF]);
+                } else {
+                    draw_rounded_rect_outline(buf, w, h, pr, radius, [0xFF, 0xFF, 0xFF, 0x44]);
+                }
+                draw_arrow_right_glyph(buf, w, h, pr.x + pr.w / 2, pr.y + pr.h / 2, [0xFF, 0xFF, 0xFF, 0xFF]);
+                return;
+            }
+            IDC_MODERN_FORGOT_LINK | IDC_MODERN_SIGNIN_OPTS => {
+                let is_win11 = self.edition == LogonEdition::Win11;
+                if hot || pressed {
+                    fill_rounded_rect_alpha(buf, w, h, pr, if is_win11 { 4 } else { 0 }, [0xFF, 0xFF, 0xFF, 0x26]);
+                }
+                let tw = measure_text_px(text, TextStyle::regular(11.0));
+                let tx = pr.x + (pr.w - tw) / 2;
+                let ty = pr.y + (pr.h - 11) / 2;
+                let fg = if hot && is_win11 && !hc {
+                    [0x80, 0xDC, 0xFF, 0xFF]
+                } else {
+                    [0xEE, 0xF4, 0xFF, 0xFF]
+                };
+                draw_text_shadowed(buf, w, tx, ty, text, fg, [0x00, 0x08, 0x18, 0x88], TextStyle::regular(11.0), pr.x + pr.w + 16);
+                if hot {
+                    fill_rect_alpha(buf, w, h, PxRect { x: tx, y: ty + 12, w: tw, h: 1 }, fg);
+                }
+                return;
+            }
+            IDC_MODERN_USER_0 | IDC_MODERN_USER_1 => {
+                let idx = if id == IDC_MODERN_USER_0 { 0 } else { 1 };
+                let selected = self.selected_account == idx;
+                let is_win11 = self.edition == LogonEdition::Win11;
+                let radius = if is_win11 { 6 } else { 0 };
+                let bg = if hc {
+                    [0x00, 0x00, 0x00, 0xFF]
+                } else if selected {
+                    [0xFF, 0xFF, 0xFF, 0x30]
+                } else if hot {
+                    [0xFF, 0xFF, 0xFF, 0x1E]
+                } else {
+                    [0x08, 0x10, 0x20, 0x58]
+                };
+                fill_rounded_rect_alpha(buf, w, h, pr, radius, bg);
+                if hc {
+                    draw_rect_outline(buf, w, h, pr, if selected { [0xFF, 0xFF, 0x00, 0xFF] } else { [0xFF, 0xFF, 0xFF, 0xFF] });
+                } else if selected {
+                    let bar_col = if is_win11 { [0x60, 0xCD, 0xFF, 0xFF] } else { [0x00, 0x78, 0xD7, 0xFF] };
+                    fill_rect_solid(buf, w, h, PxRect { x: pr.x + 2, y: pr.y + 4, w: 3, h: pr.h - 8 }, bar_col);
+                }
+                let accent = self.accounts.get(idx).map(|a| a.avatar_accent).unwrap_or([0x50, 0x68, 0x90, 0xFF]);
+                draw_filled_circle(buf, w, h, pr.x + 15, pr.y + pr.h / 2, 8, accent);
+                draw_user_silhouette(buf, w, h, pr.x + 15, pr.y + pr.h / 2 + 1, 6, [0xFF, 0xFF, 0xFF, 0xB8]);
+                draw_text_shadowed(
+                    buf,
+                    w,
+                    pr.x + 28,
+                    pr.y + (pr.h - 11) / 2,
+                    text,
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    [0x00, 0x08, 0x18, 0x88],
+                    if selected { TextStyle::bold(11.0) } else { TextStyle::regular(11.0) },
+                    pr.x + pr.w - 4,
+                );
+                return;
+            }
+            IDC_MODERN_KBD_BTN | IDC_MODERN_NET_BTN | IDC_MODERN_EASE_BTN | IDC_MODERN_POWER_BTN => {
+                let is_win11 = self.edition == LogonEdition::Win11;
+                let radius = if is_win11 { 4 } else { 0 };
+                let active_btn = matches!(
+                    (id, self.active_flyout),
+                    (IDC_MODERN_KBD_BTN, ActiveFlyout::KeyboardLayout)
+                        | (IDC_MODERN_NET_BTN, ActiveFlyout::Network)
+                        | (IDC_MODERN_EASE_BTN, ActiveFlyout::EaseOfAccess)
+                        | (IDC_MODERN_POWER_BTN, ActiveFlyout::PowerMenu)
+                );
+                if hc {
+                    fill_rect_solid(buf, w, h, pr, [0x00, 0x00, 0x00, 0xFF]);
+                    draw_rect_outline(buf, w, h, pr, [0xFF, 0xFF, 0x00, 0xFF]);
+                } else if active_btn || hot || pressed {
+                    fill_rounded_rect_alpha(
+                        buf,
+                        w,
+                        h,
+                        pr,
+                        radius,
+                        [0xFF, 0xFF, 0xFF, if active_btn || pressed { 0x3C } else { 0x24 }],
+                    );
+                }
+                let cx = pr.x + pr.w / 2;
+                let cy = pr.y + pr.h / 2;
+                match id {
+                    IDC_MODERN_KBD_BTN => {
+                        let tw = measure_text_px(text, TextStyle::bold(10.0));
+                        draw_text_shadowed(
+                            buf,
+                            w,
+                            pr.x + (pr.w - tw) / 2,
+                            pr.y + (pr.h - 10) / 2,
+                            text,
+                            [0xFF, 0xFF, 0xFF, 0xFF],
+                            [0x00, 0x08, 0x18, 0x88],
+                            TextStyle::bold(10.0),
+                            pr.x + pr.w - 2,
+                        );
+                    }
+                    IDC_MODERN_NET_BTN => {
+                        draw_wifi_glyph(buf, w, h, cx, cy + 2, self.network.connected, self.network.airplane_mode, [0xFF, 0xFF, 0xFF, 0xFF]);
+                    }
+                    IDC_MODERN_EASE_BTN => {
+                        draw_accessibility_glyph(buf, w, h, cx, cy, [0xFF, 0xFF, 0xFF, 0xFF]);
+                    }
+                    _ => {
+                        draw_power_glyph(buf, w, h, cx, cy, 6, [0xFF, 0xFF, 0xFF, 0xFF]);
+                    }
+                }
+                return;
+            }
+            IDC_W2K_STATUS | IDC_XP_STATUS | IDC_W7_STATUS | IDC_MODERN_STATUS => {
+                if text.is_empty() {
+                    return;
+                }
+                let is_err = self.last_error.is_some();
+                let color = if hc {
+                    if is_err { [0xFF, 0x80, 0x80, 0xFF] } else { [0xFF, 0xFF, 0x00, 0xFF] }
+                } else if id == IDC_W2K_STATUS {
+                    if is_err { [0xB0, 0x00, 0x00, 0xFF] } else { [0x0A, 0x24, 0x6A, 0xFF] }
+                } else if is_err {
+                    [0xFF, 0xB8, 0xB0, 0xFF]
+                } else {
+                    [0xD8, 0xEC, 0xFF, 0xFF]
+                };
+                draw_text_rgba32(buf, w, pr.x, pr.y + 2, text, color, TextStyle::bold(11.0), pr.x + pr.w);
                 return;
             }
             _ => {}
@@ -3175,34 +4382,92 @@ impl LogonUiRecomp {
             w: first.w + 4,
             h: (last.y + last.h) - first.y + 8,
         };
+        let is_modern = matches!(self.edition, LogonEdition::Win10 | LogonEdition::Win11);
+        let is_win11 = self.edition == LogonEdition::Win11;
+        let radius = if is_win11 { 6 } else if self.edition == LogonEdition::Win7 { 3 } else { 0 };
+
+        // Soft elevation shadow behind flyout.
+        if !hc {
+            fill_rounded_rect_alpha(
+                buf,
+                w,
+                h,
+                PxRect { x: frame.x + 2, y: frame.y + 3, w: frame.w, h: frame.h },
+                radius,
+                [0x00, 0x00, 0x00, 0x58],
+            );
+        }
+
         let bg = if hc {
             [0x00, 0x00, 0x00, 0xFF]
-        } else if matches!(self.edition, LogonEdition::Win10 | LogonEdition::Win11) {
-            [0x24, 0x28, 0x34, 0xF2]
+        } else if is_win11 {
+            [0x22, 0x28, 0x36, 0xF0]
+        } else if is_modern {
+            [0x1E, 0x22, 0x2C, 0xF0]
         } else {
             era.palette().window_bg
         };
-        fill_rect_alpha(buf, w, h, frame, bg);
-        draw_rect_outline(buf, w, h, frame, [0x78, 0x88, 0xA8, 0xFF]);
+        let border = if hc {
+            [0xFF, 0xFF, 0x00, 0xFF]
+        } else if is_win11 {
+            [0xFF, 0xFF, 0xFF, 0x38]
+        } else if is_modern {
+            [0x50, 0x5A, 0x6C, 0xFF]
+        } else {
+            [0x68, 0x78, 0x8C, 0xFF]
+        };
+
+        fill_rounded_rect_alpha(buf, w, h, frame, radius, bg);
+        draw_rounded_rect_outline(buf, w, h, frame, radius, border);
 
         for (id, label, r) in rects {
             let hot = self.hovered_control == Some(id);
+            let active_item = matches!(
+                (id, self.auth_method),
+                (IDM_AUTH_PIN, AuthMethod::Pin)
+                    | (IDM_AUTH_PASSWORD, AuthMethod::Password)
+                    | (IDM_AUTH_HELLO_FACE, AuthMethod::WindowsHelloFace)
+                    | (IDM_AUTH_SMARTCARD, AuthMethod::SmartCard)
+            ) || (id == IDM_KBD_US && self.keyboard_layout == "ENG")
+                || (id == IDM_KBD_UK && self.keyboard_layout == "EN-GB")
+                || (id == IDM_KBD_DE && self.keyboard_layout == "DEU")
+                || (id == IDM_KBD_JP && self.keyboard_layout == "JPN");
+
             if hot {
-                fill_rect_solid(buf, w, h, r, era.palette().accent);
+                let row_r = PxRect { x: r.x + 2, y: r.y + 1, w: r.w - 4, h: r.h - 2 };
+                if is_win11 && !hc {
+                    fill_rounded_rect_alpha(buf, w, h, row_r, 4, [0xFF, 0xFF, 0xFF, 0x24]);
+                    fill_rect_solid(buf, w, h, PxRect { x: row_r.x + 1, y: row_r.y + 4, w: 3, h: row_r.h - 8 }, [0x60, 0xCD, 0xFF, 0xFF]);
+                } else {
+                    fill_rect_solid(buf, w, h, row_r, era.palette().accent);
+                }
             }
-            let fg = if hot || hc || matches!(self.edition, LogonEdition::Win10 | LogonEdition::Win11) {
+            let fg = if hot || hc || is_modern {
                 [0xFF, 0xFF, 0xFF, 0xFF]
             } else {
                 era.palette().control_text
             };
+            if active_item {
+                let chk_col = if is_win11 && !hc { [0x60, 0xCD, 0xFF, 0xFF] } else { fg };
+                draw_checkmark_glyph(buf, w, h, r.x + 6, r.y + 7, chk_col);
+            }
             let clean = label.replace('&', "");
-            draw_text_rgba32(buf, w, r.x + 8, r.y + 5, &clean, fg, TextStyle::regular(11.0), r.x + r.w - 4);
+            draw_text_rgba32(
+                buf,
+                w,
+                r.x + 18,
+                r.y + 5,
+                &clean,
+                fg,
+                TextStyle::regular(11.0),
+                r.x + r.w - 4,
+            );
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Helpers (hashing, initials, RGBA32 raster primitives)
+// Helpers (hashing, initials, RGBA32 raster primitives & vector glyphs)
 // ---------------------------------------------------------------------------
 
 pub const fn fnv1a_hash(input: &str) -> u64 {
@@ -3231,9 +4496,47 @@ fn account_initials(name: &str) -> String {
     }
 }
 
+fn lighten_color(c: [u8; 4], delta: u8) -> [u8; 4] {
+    [
+        c[0].saturating_add(delta),
+        c[1].saturating_add(delta),
+        c[2].saturating_add(delta),
+        c[3],
+    ]
+}
+
+fn darken_color(c: [u8; 4], delta: u8) -> [u8; 4] {
+    [
+        c[0].saturating_sub(delta),
+        c[1].saturating_sub(delta),
+        c[2].saturating_sub(delta),
+        c[3],
+    ]
+}
+
 fn fill_solid(buf: &mut [u8], color: [u8; 4]) {
     for px in buf.chunks_exact_mut(4) {
         px.copy_from_slice(&color);
+    }
+}
+
+fn blend_pixel(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, color: [u8; 4]) {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+        return;
+    }
+    let a = color[3] as u32;
+    if a == 0 {
+        return;
+    }
+    let idx = ((y as usize) * w + (x as usize)) * 4;
+    if a == 255 {
+        buf[idx..idx + 4].copy_from_slice(&color);
+    } else {
+        let inv = 255 - a;
+        buf[idx] = ((color[0] as u32 * a + buf[idx] as u32 * inv) / 255) as u8;
+        buf[idx + 1] = ((color[1] as u32 * a + buf[idx + 1] as u32 * inv) / 255) as u8;
+        buf[idx + 2] = ((color[2] as u32 * a + buf[idx + 2] as u32 * inv) / 255) as u8;
+        buf[idx + 3] = 0xFF;
     }
 }
 
@@ -3260,6 +4563,60 @@ fn fill_vertical_gradient(
         for x in 0..w {
             let idx = row_start + x * 4;
             buf[idx..idx + 4].copy_from_slice(&color);
+        }
+    }
+}
+
+fn fill_rect_vertical_gradient(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    top: [u8; 4],
+    bot: [u8; 4],
+) {
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+    let span = (r.h.max(1)) as u32;
+    for y in y0..y1 {
+        let t = (y - r.y).max(0) as u32;
+        let c = [
+            lerp_u8(top[0], bot[0], t, span),
+            lerp_u8(top[1], bot[1], t, span),
+            lerp_u8(top[2], bot[2], t, span),
+            lerp_u8(top[3], bot[3], t, span),
+        ];
+        for x in x0..x1 {
+            blend_pixel(buf, w, h, x, y, c);
+        }
+    }
+}
+
+fn fill_rect_horizontal_gradient(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    left: [u8; 4],
+    right: [u8; 4],
+) {
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+    let span = (r.w.max(1)) as u32;
+    for x in x0..x1 {
+        let t = (x - r.x).max(0) as u32;
+        let c = [
+            lerp_u8(left[0], right[0], t, span),
+            lerp_u8(left[1], right[1], t, span),
+            lerp_u8(left[2], right[2], t, span),
+            lerp_u8(left[3], right[3], t, span),
+        ];
+        for y in y0..y1 {
+            blend_pixel(buf, w, h, x, y, c);
         }
     }
 }
@@ -3308,53 +4665,570 @@ fn fill_rect_alpha(buf: &mut [u8], w: usize, h: usize, r: PxRect, color: [u8; 4]
 }
 
 fn draw_rect_outline(buf: &mut [u8], w: usize, h: usize, r: PxRect, color: [u8; 4]) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
     fill_rect_alpha(buf, w, h, PxRect { x: r.x, y: r.y, w: r.w, h: 1 }, color);
     fill_rect_alpha(buf, w, h, PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 }, color);
     fill_rect_alpha(buf, w, h, PxRect { x: r.x, y: r.y, w: 1, h: r.h }, color);
     fill_rect_alpha(buf, w, h, PxRect { x: r.x + r.w - 1, y: r.y, w: 1, h: r.h }, color);
 }
 
+fn in_rounded_rect(x: i32, y: i32, r: PxRect, rad: i32) -> bool {
+    if x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h {
+        return false;
+    }
+    if rad <= 0 {
+        return true;
+    }
+    let rad = rad.min(r.w / 2).min(r.h / 2);
+    let lx = r.x + rad;
+    let rx = r.x + r.w - 1 - rad;
+    let ty = r.y + rad;
+    let by = r.y + r.h - 1 - rad;
+    let cx = if x < lx { lx } else if x > rx { rx } else { return true };
+    let cy = if y < ty { ty } else if y > by { by } else { return true };
+    let dx = x - cx;
+    let dy = y - cy;
+    dx * dx + dy * dy <= rad * rad
+}
+
+fn fill_rounded_rect_alpha(buf: &mut [u8], w: usize, h: usize, r: PxRect, rad: i32, color: [u8; 4]) {
+    if rad <= 0 {
+        fill_rect_alpha(buf, w, h, r, color);
+        return;
+    }
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if in_rounded_rect(x, y, r, rad) {
+                blend_pixel(buf, w, h, x, y, color);
+            }
+        }
+    }
+}
+
+fn fill_rounded_rect_gradient(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    rad: i32,
+    top: [u8; 4],
+    bot: [u8; 4],
+) {
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+    let span = r.h.max(1) as u32;
+    for y in y0..y1 {
+        let t = (y - r.y).max(0) as u32;
+        let c = [
+            lerp_u8(top[0], bot[0], t, span),
+            lerp_u8(top[1], bot[1], t, span),
+            lerp_u8(top[2], bot[2], t, span),
+            lerp_u8(top[3], bot[3], t, span),
+        ];
+        for x in x0..x1 {
+            if in_rounded_rect(x, y, r, rad) {
+                blend_pixel(buf, w, h, x, y, c);
+            }
+        }
+    }
+}
+
+fn draw_rounded_rect_outline(buf: &mut [u8], w: usize, h: usize, r: PxRect, rad: i32, color: [u8; 4]) {
+    if rad <= 0 {
+        draw_rect_outline(buf, w, h, r, color);
+        return;
+    }
+    let inner = PxRect {
+        x: r.x + 1,
+        y: r.y + 1,
+        w: (r.w - 2).max(0),
+        h: (r.h - 2).max(0),
+    };
+    let inner_rad = (rad - 1).max(0);
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if in_rounded_rect(x, y, r, rad) && !in_rounded_rect(x, y, inner, inner_rad) {
+                blend_pixel(buf, w, h, x, y, color);
+            }
+        }
+    }
+}
+
+fn draw_bevel_3d(buf: &mut [u8], w: usize, h: usize, r: PxRect, sunken: bool) {
+    if r.w < 4 || r.h < 4 {
+        return;
+    }
+    let (tl_outer, tl_inner, br_inner, br_outer) = if sunken {
+        (
+            [0x80, 0x80, 0x80, 0xFF],
+            [0x40, 0x40, 0x40, 0xFF],
+            [0xD4, 0xD0, 0xC8, 0xFF],
+            [0xFF, 0xFF, 0xFF, 0xFF],
+        )
+    } else {
+        (
+            [0xD4, 0xD0, 0xC8, 0xFF],
+            [0xFF, 0xFF, 0xFF, 0xFF],
+            [0x80, 0x80, 0x80, 0xFF],
+            [0x40, 0x40, 0x40, 0xFF],
+        )
+    };
+    // Outer top/left.
+    fill_rect_solid(buf, w, h, PxRect { x: r.x, y: r.y, w: r.w - 1, h: 1 }, tl_outer);
+    fill_rect_solid(buf, w, h, PxRect { x: r.x, y: r.y, w: 1, h: r.h - 1 }, tl_outer);
+    // Outer bottom/right.
+    fill_rect_solid(buf, w, h, PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 }, br_outer);
+    fill_rect_solid(buf, w, h, PxRect { x: r.x + r.w - 1, y: r.y, w: 1, h: r.h }, br_outer);
+    // Inner top/left.
+    fill_rect_solid(buf, w, h, PxRect { x: r.x + 1, y: r.y + 1, w: r.w - 3, h: 1 }, tl_inner);
+    fill_rect_solid(buf, w, h, PxRect { x: r.x + 1, y: r.y + 1, w: 1, h: r.h - 3 }, tl_inner);
+    // Inner bottom/right.
+    fill_rect_solid(buf, w, h, PxRect { x: r.x + 1, y: r.y + r.h - 2, w: r.w - 2, h: 1 }, br_inner);
+    fill_rect_solid(buf, w, h, PxRect { x: r.x + r.w - 2, y: r.y + 1, w: 1, h: r.h - 2 }, br_inner);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_text_shadowed(
+    buf: &mut [u8],
+    w: usize,
+    x: i32,
+    y: i32,
+    text: &str,
+    fg: [u8; 4],
+    shadow: [u8; 4],
+    style: TextStyle,
+    max_x: i32,
+) {
+    draw_text_rgba32(buf, w, x + 1, y + 1, text, shadow, style, max_x + 1);
+    draw_text_rgba32(buf, w, x, y, text, fg, style, max_x);
+}
+
 fn draw_filled_circle(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, radius: i32, color: [u8; 4]) {
     let r2 = radius * radius;
-    let a = color[3] as u32;
-    let inv = 255 - a;
     let y0 = (cy - radius).max(0);
     let y1 = (cy + radius).min(h as i32 - 1);
     let x0 = (cx - radius).max(0);
     let x1 = (cx + radius).min(w as i32 - 1);
     for y in y0..=y1 {
         let dy = y - cy;
-        let row = (y as usize) * w * 4;
         for x in x0..=x1 {
             let dx = x - cx;
             if dx * dx + dy * dy <= r2 {
-                let idx = row + (x as usize) * 4;
-                if a == 255 {
-                    buf[idx..idx + 4].copy_from_slice(&color);
-                } else {
-                    buf[idx] = ((color[0] as u32 * a + buf[idx] as u32 * inv) / 255) as u8;
-                    buf[idx + 1] = ((color[1] as u32 * a + buf[idx + 1] as u32 * inv) / 255) as u8;
-                    buf[idx + 2] = ((color[2] as u32 * a + buf[idx + 2] as u32 * inv) / 255) as u8;
-                    buf[idx + 3] = 0xFF;
+                blend_pixel(buf, w, h, x, y, color);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_radial_glow(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    cy: i32,
+    rx: i32,
+    ry: i32,
+    color: [u8; 4],
+) {
+    let rx = rx.max(1);
+    let ry = ry.max(1);
+    let y0 = (cy - ry).max(0);
+    let y1 = (cy + ry).min(h as i32 - 1);
+    let x0 = (cx - rx).max(0);
+    let x1 = (cx + rx).min(w as i32 - 1);
+    let max_a = color[3] as i64;
+    let rx2 = (rx as i64) * (rx as i64);
+    let ry2 = (ry as i64) * (ry as i64);
+    for y in y0..=y1 {
+        let dy = (y - cy) as i64;
+        let dy_term = (dy * dy * 1024) / ry2;
+        if dy_term >= 1024 {
+            continue;
+        }
+        for x in x0..=x1 {
+            let dx = (x - cx) as i64;
+            let dist_sq = dy_term + (dx * dx * 1024) / rx2;
+            if dist_sq < 1024 {
+                let falloff = 1024 - dist_sq;
+                let alpha = ((max_a * falloff * falloff) / (1024 * 1024)) as u8;
+                if alpha > 0 {
+                    blend_pixel(buf, w, h, x, y, [color[0], color[1], color[2], alpha]);
                 }
             }
         }
     }
 }
 
+fn draw_xp_glow_divider_h(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    y: i32,
+    edge: [u8; 4],
+    peak: [u8; 4],
+) {
+    let half = (w / 2).max(1) as u32;
+    for x in 0..w {
+        let dist = (x as i32 - (w as i32) / 2).unsigned_abs();
+        let t = half.saturating_sub(dist);
+        let c = [
+            lerp_u8(edge[0], peak[0], t, half),
+            lerp_u8(edge[1], peak[1], t, half),
+            lerp_u8(edge[2], peak[2], t, half),
+            0xFF,
+        ];
+        blend_pixel(buf, w, h, x as i32, y, c);
+        blend_pixel(buf, w, h, x as i32, y + 1, darken_color(c, 28));
+    }
+}
+
+fn draw_windows_flag_4pane(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, size: i32) {
+    let half = (size / 2).max(4);
+    let gap = 2;
+    let panes = [
+        (0, 0, [0xF2, 0x50, 0x22, 0xFF]),
+        (half + gap, -1, [0x7F, 0xBA, 0x00, 0xFF]),
+        (-1, half + gap, [0x00, 0xA4, 0xEF, 0xFF]),
+        (half + gap - 1, half + gap - 1, [0xFF, 0xB9, 0x00, 0xFF]),
+    ];
+    for (px, py, col) in panes {
+        for dy in 0..half {
+            let wave = if dy < half / 2 { 0 } else { 1 };
+            for dx in 0..half {
+                let shear = (dx / 3) - 1;
+                blend_pixel(buf, w, h, x + px + dx - wave, y + py + dy - shear, col);
+            }
+        }
+    }
+}
+
+fn draw_win7_aurora(buf: &mut [u8], w: usize, h: usize) {
+    // Rich Aero sapphire-to-teal base gradient.
+    fill_vertical_gradient(buf, w, h, 0, h, [0x06, 0x28, 0x56, 0xFF], [0x0E, 0x5C, 0x94, 0xFF]);
+    // Soft luminous aurora glows across upper-right and mid-left.
+    draw_radial_glow(buf, w, h, (w * 3 / 4) as i32, (h / 4) as i32, (w / 2) as i32, (h / 3) as i32, [0x38, 0xC4, 0xF8, 0x70]);
+    draw_radial_glow(buf, w, h, (w / 4) as i32, (h * 2 / 3) as i32, (w / 2) as i32, (h / 3) as i32, [0x22, 0xA8, 0xC8, 0x58]);
+    // Subtle curved diagonal aurora ribbon sweep.
+    for x in 0..w {
+        let xf = x as i32;
+        let curve_y = (h as i32 * 38) / 100 + ((xf * 18) / (w.max(1) as i32)) - ((xf * xf * 22) / ((w * w).max(1) as i32));
+        for dy in -18i32..=18 {
+            let alpha = (34 - (dy.abs() * 34) / 19).max(0) as u8;
+            blend_pixel(buf, w, h, xf, curve_y + dy, [0x90, 0xEC, 0xFF, alpha]);
+        }
+    }
+}
+
 fn draw_win7_aero_orb(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, r: i32) {
-    draw_filled_circle(buf, w, h, cx, cy, r + 2, [0x90, 0xDF, 0xFF, 0x88]);
-    draw_filled_circle(buf, w, h, cx, cy, r, [0x14, 0x4E, 0x86, 0xFF]);
-    let q = (r / 2).max(2);
+    // Luminous cyan Aero outer glow.
+    draw_radial_glow(buf, w, h, cx, cy, r + 6, r + 6, [0x78, 0xE0, 0xFF, 0xAA]);
+    draw_filled_circle(buf, w, h, cx, cy, r + 1, [0xD0, 0xF4, 0xFF, 0xDD]);
+    draw_filled_circle(buf, w, h, cx, cy, r, [0x10, 0x42, 0x78, 0xFF]);
+    // 4-color glowing Windows flag panes inside the orb.
+    let q = (r / 2).max(3);
     fill_rect_solid(buf, w, h, PxRect { x: cx - q, y: cy - q, w: q - 1, h: q - 1 }, [0xF2, 0x50, 0x22, 0xFF]);
     fill_rect_solid(buf, w, h, PxRect { x: cx + 1, y: cy - q, w: q - 1, h: q - 1 }, [0x7F, 0xBA, 0x00, 0xFF]);
     fill_rect_solid(buf, w, h, PxRect { x: cx - q, y: cy + 1, w: q - 1, h: q - 1 }, [0x00, 0xA4, 0xEF, 0xFF]);
     fill_rect_solid(buf, w, h, PxRect { x: cx + 1, y: cy + 1, w: q - 1, h: q - 1 }, [0xFF, 0xB9, 0x00, 0xFF]);
+    // Top glass crescent specular sheen.
+    draw_radial_glow(buf, w, h, cx, cy - r / 2, r - 2, (r / 2).max(2), [0xFF, 0xFF, 0xFF, 0x90]);
 }
 
-fn draw_bloom_halo(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, radius: i32) {
-    draw_filled_circle(buf, w, h, cx - 24, cy + 10, radius, [0x2A, 0x7B, 0xE4, 0x36]);
-    draw_filled_circle(buf, w, h, cx + 28, cy - 8, (radius * 4) / 5, [0x4C, 0xB8, 0xFF, 0x2C]);
+fn draw_spotlight_mountains(buf: &mut [u8], w: usize, h: usize, dimmed: bool) {
+    let (sky_top, sky_bot, ridge_far, ridge_near) = if dimmed {
+        (
+            [0x0A, 0x24, 0x44, 0xFF],
+            [0x1C, 0x4E, 0x72, 0xFF],
+            [0x12, 0x30, 0x50, 0xFF],
+            [0x0A, 0x1D, 0x34, 0xFF],
+        )
+    } else {
+        (
+            [0x0E, 0x34, 0x64, 0xFF],
+            [0x2C, 0x76, 0xA4, 0xFF],
+            [0x1A, 0x44, 0x6C, 0xFF],
+            [0x0E, 0x28, 0x46, 0xFF],
+        )
+    };
+    fill_vertical_gradient(buf, w, h, 0, h, sky_top, sky_bot);
+    // Warm dawn mist glow near the alpine horizon.
+    draw_radial_glow(
+        buf,
+        w,
+        h,
+        (w * 2 / 3) as i32,
+        (h * 56 / 100) as i32,
+        (w / 2) as i32,
+        (h / 4) as i32,
+        [0x88, 0xC8, 0xE8, if dimmed { 0x38 } else { 0x74 }],
+    );
+    // Distant alpine ridge silhouette.
+    let base_far = (h * 62 / 100) as i32;
+    let base_near = (h * 74 / 100) as i32;
+    let wi = w.max(1) as i32;
+    for x in 0..w {
+        let xi = x as i32;
+        let peak1 = (xi - wi / 4).abs();
+        let peak2 = (xi - (wi * 3) / 4).abs();
+        let far_y = base_far - ((wi / 7 - peak1 / 2).max(0) * (h as i32)) / (wi * 2).max(1)
+            - ((wi / 6 - peak2 / 2).max(0) * (h as i32)) / (wi * 2).max(1);
+        for y in far_y.max(0)..(h as i32) {
+            blend_pixel(buf, w, h, xi, y, ridge_far);
+        }
+        let peak3 = (xi - (wi * 55) / 100).abs();
+        let near_y = base_near - ((wi / 5 - peak3 / 2).max(0) * (h as i32)) / (wi * 2).max(1);
+        for y in near_y.max(0)..(h as i32) {
+            blend_pixel(buf, w, h, xi, y, ridge_near);
+        }
+    }
+    if dimmed {
+        // Subtle Win10 acrylic sign-in dark frost overlay.
+        fill_rect_alpha(buf, w, h, PxRect { x: 0, y: 0, w: w as i32, h: h as i32 }, [0x06, 0x10, 0x1E, 0x58]);
+    }
+}
+
+fn draw_win11_bloom(buf: &mut [u8], w: usize, h: usize, dimmed: bool) {
+    let (top, bot) = if dimmed {
+        ([0x07, 0x12, 0x2C, 0xFF], [0x0F, 0x2B, 0x5C, 0xFF])
+    } else {
+        ([0x08, 0x18, 0x3E, 0xFF], [0x14, 0x3E, 0x8A, 0xFF])
+    };
+    fill_vertical_gradient(buf, w, h, 0, h, top, bot);
+    let cx = (w / 2) as i32;
+    let cy = (h / 2) as i32;
+    let scale = if dimmed { 75 } else { 100 };
+    // Layered translucent Windows 11 Bloom petals with smooth radial falloff.
+    draw_radial_glow(
+        buf,
+        w,
+        h,
+        cx - (w as i32) / 10,
+        cy + (h as i32) / 14,
+        (w as i32) / 3,
+        (h as i32) / 3,
+        [0x1E, 0x6C, 0xE8, ((0x90 * scale) / 100) as u8],
+    );
+    draw_radial_glow(
+        buf,
+        w,
+        h,
+        cx + (w as i32) / 10,
+        cy - (h as i32) / 16,
+        (w as i32) / 4,
+        (h as i32) / 3,
+        [0x48, 0xB8, 0xFF, ((0x84 * scale) / 100) as u8],
+    );
+    draw_radial_glow(
+        buf,
+        w,
+        h,
+        cx + (w as i32) / 18,
+        cy + (h as i32) / 12,
+        (w as i32) / 5,
+        (h as i32) / 4,
+        [0x6C, 0x7A, 0xF8, ((0x64 * scale) / 100) as u8],
+    );
+    draw_radial_glow(
+        buf,
+        w,
+        h,
+        cx,
+        cy,
+        (w as i32) / 7,
+        (h as i32) / 7,
+        [0xA0, 0xE8, 0xFF, ((0x58 * scale) / 100) as u8],
+    );
+    if dimmed {
+        fill_rect_alpha(buf, w, h, PxRect { x: 0, y: 0, w: w as i32, h: h as i32 }, [0x08, 0x0E, 0x1C, 0x54]);
+    }
+}
+
+fn draw_cad_keys_icon(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32) {
+    let keys = [(0, 0, "C"), (11, 2, "A"), (22, 0, "D")];
+    for (dx, dy, lbl) in keys {
+        let r = PxRect { x: x + dx, y: y + dy, w: 12, h: 12 };
+        fill_rect_solid(buf, w, h, r, [0xE8, 0xE4, 0xDC, 0xFF]);
+        draw_bevel_3d(buf, w, h, r, false);
+        draw_text_rgba32(buf, w, r.x + 3, r.y + 2, lbl, [0x0A, 0x24, 0x6A, 0xFF], TextStyle::bold(8.0), r.x + r.w);
+    }
+}
+
+fn draw_computer_icon(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32) {
+    let monitor = PxRect { x, y, w: 28, h: 22 };
+    fill_rect_solid(buf, w, h, monitor, [0xD4, 0xD0, 0xC8, 0xFF]);
+    draw_bevel_3d(buf, w, h, monitor, false);
+    fill_rect_solid(buf, w, h, PxRect { x: x + 4, y: y + 4, w: 20, h: 14 }, [0x1C, 0x5C, 0x98, 0xFF]);
+    fill_rect_solid(buf, w, h, PxRect { x: x + 10, y: y + 22, w: 8, h: 3 }, [0x80, 0x80, 0x80, 0xFF]);
+    fill_rect_solid(buf, w, h, PxRect { x: x + 5, y: y + 25, w: 18, h: 3 }, [0xD4, 0xD0, 0xC8, 0xFF]);
+    draw_rect_outline(buf, w, h, PxRect { x: x + 5, y: y + 25, w: 18, h: 3 }, [0x40, 0x40, 0x40, 0xFF]);
+}
+
+fn draw_close_x_glyph(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, color: [u8; 4]) {
+    for d in -3..=3 {
+        blend_pixel(buf, w, h, cx + d, cy + d, color);
+        blend_pixel(buf, w, h, cx + d, cy - d, color);
+    }
+}
+
+fn draw_arrow_right_glyph(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, color: [u8; 4]) {
+    for dx in -4..=3 {
+        blend_pixel(buf, w, h, cx + dx, cy, color);
+        blend_pixel(buf, w, h, cx + dx, cy - 1, color);
+    }
+    for step in 0..=3 {
+        blend_pixel(buf, w, h, cx + 4 - step, cy - step, color);
+        blend_pixel(buf, w, h, cx + 4 - step, cy + step, color);
+        blend_pixel(buf, w, h, cx + 3 - step, cy - step, color);
+        blend_pixel(buf, w, h, cx + 3 - step, cy + step, color);
+    }
+}
+
+fn draw_power_glyph(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, r: i32, color: [u8; 4]) {
+    let r_out = r * r;
+    let r_in = (r - 2).max(1) * (r - 2).max(1);
+    for dy in -r..=r {
+        for dx in -r..=r {
+            let d2 = dx * dx + dy * dy;
+            if d2 <= r_out && d2 >= r_in && !(dy < -1 && dx.abs() <= 1) {
+                blend_pixel(buf, w, h, cx + dx, cy + dy, color);
+            }
+        }
+    }
+    for dy in -(r + 1)..=0 {
+        blend_pixel(buf, w, h, cx, cy + dy, color);
+    }
+}
+
+fn draw_moon_glyph(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, color: [u8; 4]) {
+    let r = 6;
+    for dy in -r..=r {
+        for dx in -r..=r {
+            let in_main = dx * dx + dy * dy <= r * r;
+            let in_cut = (dx - 3) * (dx - 3) + (dy + 1) * (dy + 1) <= (r - 1) * (r - 1);
+            if in_main && !in_cut {
+                blend_pixel(buf, w, h, cx + dx, cy + dy, color);
+            }
+        }
+    }
+}
+
+fn draw_restart_glyph(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, color: [u8; 4]) {
+    let r = 6;
+    let r_out = r * r;
+    let r_in = (r - 2) * (r - 2);
+    for dy in -r..=r {
+        for dx in -r..=r {
+            let d2 = dx * dx + dy * dy;
+            if d2 <= r_out && d2 >= r_in && !(dx > 1 && dy < 0) {
+                blend_pixel(buf, w, h, cx + dx, cy + dy, color);
+            }
+        }
+    }
+    // Arrowhead at top-right.
+    for d in 0..=3 {
+        blend_pixel(buf, w, h, cx + 2 + d, cy - 4 + d, color);
+        blend_pixel(buf, w, h, cx + 2, cy - 4 + d, color);
+    }
+}
+
+fn draw_eye_glyph(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, open: bool, color: [u8; 4]) {
+    for dx in -5..=5 {
+        let curve = (25 - dx * dx).max(0) / 8;
+        blend_pixel(buf, w, h, cx + dx, cy - curve, color);
+        blend_pixel(buf, w, h, cx + dx, cy + curve, color);
+    }
+    draw_filled_circle(buf, w, h, cx, cy, if open { 2 } else { 1 }, color);
+}
+
+fn draw_wifi_glyph(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    cy: i32,
+    connected: bool,
+    airplane: bool,
+    color: [u8; 4],
+) {
+    if airplane {
+        for d in -4..=4 {
+            blend_pixel(buf, w, h, cx + d, cy - 2, color);
+            blend_pixel(buf, w, h, cx, cy - 2 + d, color);
+        }
+        return;
+    }
+    draw_filled_circle(buf, w, h, cx, cy + 2, 1, color);
+    for r in [4i32, 7] {
+        for dx in -r..=r {
+            for dy in -r..=0 {
+                let d2 = dx * dx + dy * dy;
+                if d2 <= r * r && d2 >= (r - 1) * (r - 1) && dx.abs() <= -dy + 1 {
+                    blend_pixel(buf, w, h, cx + dx, cy + 2 + dy, color);
+                }
+            }
+        }
+    }
+    if !connected {
+        for d in -4..=4 {
+            blend_pixel(buf, w, h, cx + d, cy - 2 + d, [0xFF, 0x60, 0x60, 0xFF]);
+        }
+    }
+}
+
+fn draw_accessibility_glyph(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, color: [u8; 4]) {
+    // Head dot.
+    draw_filled_circle(buf, w, h, cx, cy - 4, 1, color);
+    // Outstretched arms.
+    for dx in -4..=4 {
+        blend_pixel(buf, w, h, cx + dx, cy - 1, color);
+    }
+    // Torso and legs.
+    for dy in -1..=2 {
+        blend_pixel(buf, w, h, cx, cy + dy, color);
+    }
+    for d in 1..=3 {
+        blend_pixel(buf, w, h, cx - d, cy + 2 + d, color);
+        blend_pixel(buf, w, h, cx + d, cy + 2 + d, color);
+    }
+}
+
+fn draw_checkmark_glyph(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, color: [u8; 4]) {
+    for d in 0..=2 {
+        blend_pixel(buf, w, h, x + d, y + 3 + d, color);
+    }
+    for d in 0..=4 {
+        blend_pixel(buf, w, h, x + 2 + d, y + 5 - d, color);
+    }
+}
+
+fn draw_user_silhouette(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, radius: i32, color: [u8; 4]) {
+    let head_r = (radius / 3).max(2);
+    draw_filled_circle(buf, w, h, cx, cy - head_r, head_r, color);
+    let sh_r = (radius * 2 / 3).max(4);
+    let y0 = cy;
+    let y1 = (cy + radius - 2).min(h as i32 - 1);
+    for y in y0..=y1 {
+        let dy = y - (cy + sh_r);
+        for x in (cx - sh_r)..=(cx + sh_r) {
+            let dx = x - cx;
+            if dx * dx + dy * dy <= sh_r * sh_r {
+                blend_pixel(buf, w, h, x, y, color);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3364,6 +5238,11 @@ fn draw_bloom_halo(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, radius:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pixel_at(fb: &[u8], w: usize, x: usize, y: usize) -> [u8; 4] {
+        let idx = (y * w + x) * 4;
+        [fb[idx], fb[idx + 1], fb[idx + 2], fb[idx + 3]]
+    }
 
     #[test]
     fn dialog_and_menu_tables_are_well_formed() {
@@ -3588,6 +5467,87 @@ mod tests {
             for j in (i + 1)..frames.len() {
                 assert_ne!(frames[i], frames[j], "editions {} and {} rendered identically", i, j);
             }
+        }
+    }
+
+    #[test]
+    fn win2k_chrome_renders_classic_teal_gradient_titlebar_and_bevel() {
+        let ui = LogonUiRecomp::with_viewport(LogonEdition::Win2k, 800, 500);
+        let fb = ui.render_rgba32(800, 500);
+        // Classic Windows 2000 desktop teal-blue (#3A6EA5) at corner.
+        assert_eq!(pixel_at(&fb, 800, 4, 4), [0x3A, 0x6E, 0xA5, 0xFF]);
+        let (ox, oy) = ui.dialog_origin();
+        // Title bar gradient transitions from deep navy on left to light sky blue on right.
+        let left_cap = pixel_at(&fb, 800, (ox + 2) as usize, (oy - 14) as usize);
+        let right_cap = pixel_at(&fb, 800, (ox + ui.tree.client_size.w - 30) as usize, (oy - 14) as usize);
+        assert!(right_cap[2] > left_cap[2], "expected Win2K titlebar gradient");
+        // Outer bottom-right bevel shadow is dark gray (#404040).
+        let br = pixel_at(
+            &fb,
+            800,
+            (ox + ui.tree.client_size.w + 3) as usize,
+            (oy + ui.tree.client_size.h + 3) as usize,
+        );
+        assert_eq!(br, [0x40, 0x40, 0x40, 0xFF]);
+    }
+
+    #[test]
+    fn winxp_welcome_and_turnoff_modal_render_luna_palette_and_glossy_buttons() {
+        let mut ui = LogonUiRecomp::with_viewport(LogonEdition::WinXp, 800, 500);
+        let fb = ui.render_rgba32(800, 500);
+        // Top Luna bar is authentic royal blue #00309C.
+        assert_eq!(pixel_at(&fb, 800, 10, 10), [0x00, 0x30, 0x9C, 0xFF]);
+        // Green submit arrow button has dominant green channel.
+        let submit_r = ui.control_viewport_rect(IDC_XP_SUBMIT_ARROW).unwrap();
+        let submit_px = pixel_at(&fb, 800, (submit_r.x + 3) as usize, (submit_r.y + 3) as usize);
+        assert!(submit_px[1] > submit_px[0] && submit_px[1] > submit_px[2]);
+
+        // Turn Off modal renders distinct amber/red/green button icons.
+        assert!(ui.dispatch_command(IDC_XP_TURNOFF_BTN));
+        let fb_modal = ui.render_rgba32(800, 500);
+        assert_ne!(fb_modal, fb);
+        let turnoff_r = ui.control_viewport_rect(IDC_XP_TO_TURNOFF).unwrap();
+        let red_px = pixel_at(&fb_modal, 800, (turnoff_r.x + turnoff_r.w / 2) as usize, (turnoff_r.y + 5) as usize);
+        assert!(red_px[0] > red_px[2], "expected red Turn Off icon on XP modal");
+    }
+
+    #[test]
+    fn win7_aero_renders_aurora_orb_and_crimson_shutdown_split_button() {
+        let ui = LogonUiRecomp::with_viewport(LogonEdition::Win7, 800, 500);
+        let fb = ui.render_rgba32(800, 500);
+        // Shut down button is glossy Aero crimson (red > blue).
+        let pwr_r = ui.control_viewport_rect(IDC_W7_POWER_BTN).unwrap();
+        let pwr_px = pixel_at(&fb, 800, (pwr_r.x + 4) as usize, (pwr_r.y + 4) as usize);
+        assert!(pwr_px[0] > pwr_px[2], "expected crimson Win7 Shut down button");
+        // Aero orb next to branding renders non-background glowing pixels.
+        let brand_r = ui.control_viewport_rect(IDC_W7_BRANDING).unwrap();
+        let orb_px = pixel_at(&fb, 800, (brand_r.x - 16) as usize, (brand_r.y + brand_r.h / 2) as usize);
+        assert_ne!(orb_px, pixel_at(&fb, 800, 4, 4));
+    }
+
+    #[test]
+    fn win10_and_win11_signin_render_accent_controls_caps_lock_and_flyout() {
+        for edition in [LogonEdition::Win10, LogonEdition::Win11] {
+            let mut ui = LogonUiRecomp::with_viewport(edition, 800, 500);
+            let lock_fb = ui.render_rgba32(800, 500);
+            ui.dismiss_lock_curtain();
+            let signin_fb = ui.render_rgba32(800, 500);
+            assert_ne!(lock_fb, signin_fb);
+
+            // Submit button has authentic blue Fluent/WinUI3 accent (blue > red).
+            let sub_r = ui.control_viewport_rect(IDC_MODERN_SUBMIT_BTN).unwrap();
+            let sub_px = pixel_at(&signin_fb, 800, (sub_r.x + 3) as usize, (sub_r.y + 3) as usize);
+            assert!(sub_px[2] > sub_px[0], "expected blue accent submit button");
+
+            // Enabling Caps Lock visibly renders the Caps Lock badge.
+            ui.caps_lock_on = true;
+            let caps_fb = ui.render_rgba32(800, 500);
+            assert_ne!(caps_fb, signin_fb);
+
+            // Opening Sign-in options flyout visibly renders the overlay menu.
+            assert!(ui.dispatch_command(IDC_MODERN_SIGNIN_OPTS));
+            let flyout_fb = ui.render_rgba32(800, 500);
+            assert_ne!(flyout_fb, caps_fb);
         }
     }
 }

@@ -5,6 +5,7 @@
 
 import type { DesktopAPI, DesktopWindow, WindowSpec } from '../types.ts';
 import { RustCursor, resolveSystemCursorCss } from './vibeRustCursor.ts';
+import type { HotResumeHandleTable } from './winSnapshotResume.ts';
 
 export type ElectronWindowsBuiltinAppId =
 	| 'vscode'
@@ -431,6 +432,7 @@ export interface WindowBounds {
 
 export interface ElectronWindowsHandle {
 	readonly id: string;
+	readonly win32Hwnd: number;
 	readonly appId: ElectronWindowsAppId;
 	readonly editionId: number;
 	readonly element: HTMLElement;
@@ -569,19 +571,27 @@ export function isAeroCursorEra(eraSet: EditionCursorEraSet): boolean {
 
 export function defaultEditionCursorCssVars(editionId: number): EditionCursorCssVars {
 	const eraSet = cursorEraSetForEdition(editionId);
-	const aero = isAeroCursorEra(eraSet);
-	const arrowFile = aero ? 'aero_arrow.png' : 'arrow.png';
+	// Only win7 and win11 cursor directories ship aero_*.png assets; win81, win10, xp, win2k, and nt4 ship arrow.png / sizens.png / etc.
+	const usesAeroFiles = eraSet === 'win7' || eraSet === 'win11';
+	const hasHandFile = eraSet !== 'nt4';
+	const arrowFile = usesAeroFiles ? 'aero_arrow.png' : 'arrow.png';
+	const arrowHotspot = usesAeroFiles || eraSet === 'nt4' ? '0 0' : '10 10';
+	const handExpr = usesAeroFiles
+		? `url("/vibedos-boot/cursors-${eraSet}/aero_link.png") 6 0, pointer`
+		: hasHandFile
+			? `url("/vibedos-boot/cursors-${eraSet}/hand.png") 10 10, pointer`
+			: `url("/vibedos-boot/cursors-${eraSet}/${arrowFile}") ${arrowHotspot}, pointer`;
 	const base = `/vibedos-boot/cursors-${eraSet}`;
 	return {
 		eraSet,
-		arrow: `url("${base}/${arrowFile}") 0 0, default`,
+		arrow: `url("${base}/${arrowFile}") ${arrowHotspot}, default`,
 		ibeam: `url("${base}/ibeam.png") 8 9, text`,
-		hand: aero ? `url("${base}/aero_link.png") 6 0, pointer` : `url("${base}/${arrowFile}") 0 0, pointer`,
-		sizens: `url("${base}/${aero ? 'aero_ns.png' : 'sizens.png'}") 8 8, ns-resize`,
-		sizewe: `url("${base}/${aero ? 'aero_ew.png' : 'sizewe.png'}") 8 8, ew-resize`,
-		sizenwse: `url("${base}/${aero ? 'aero_nwse.png' : 'sizenwse.png'}") 8 8, nwse-resize`,
-		sizenesw: `url("${base}/${aero ? 'aero_nesw.png' : 'sizenesw.png'}") 8 8, nesw-resize`,
-		wait: `url("${base}/${aero ? 'aero_busy.png' : 'wait.png'}") 16 16, wait`,
+		hand: handExpr,
+		sizens: `url("${base}/${usesAeroFiles ? 'aero_ns.png' : 'sizens.png'}") 8 8, ns-resize`,
+		sizewe: `url("${base}/${usesAeroFiles ? 'aero_ew.png' : 'sizewe.png'}") 8 8, ew-resize`,
+		sizenwse: `url("${base}/${usesAeroFiles ? 'aero_nwse.png' : 'sizenwse.png'}") 8 8, nwse-resize`,
+		sizenesw: `url("${base}/${usesAeroFiles ? 'aero_nesw.png' : 'sizenesw.png'}") 8 8, nesw-resize`,
+		wait: `url("${base}/${usesAeroFiles ? 'aero_busy.png' : 'wait.png'}") 16 16, wait`,
 	};
 }
 
@@ -679,6 +689,7 @@ export function injectWindowsCursorIntoIframe(
 export interface ElectronWindowsHostOptions {
 	onWindowChange?: (windows: readonly ElectronWindowsHandle[]) => void;
 	cursor?: RustCursor | null;
+	hotResumeTable?: HotResumeHandleTable | null;
 	launchElectronApp?: (
 		appId: ElectronWindowsAppId,
 		api: DesktopAPI,
@@ -1875,6 +1886,82 @@ function isTextInputTarget(target: EventTarget | null): boolean {
 
 const ELECTRON_IFRAME_ALLOW = 'clipboard-read; clipboard-write; fullscreen; cross-origin-isolated';
 
+/**
+ * Returns true if `url` resolves to the host vibeOS shell root (for example `/` or `/index.html`),
+ * which would embed a recursive vibeOS-inside-vibeOS desktop inside an Electron app window.
+ */
+export function isRecursiveVibeOsUrl(url: string, baseHref?: string): boolean {
+	const raw = url.trim();
+	if (!raw) return false;
+	const lower = raw.toLowerCase();
+	if (
+		lower === 'about:blank' ||
+		lower.startsWith('about:') ||
+		lower.startsWith('blob:') ||
+		lower.startsWith('data:') ||
+		lower.startsWith('javascript:') ||
+		lower.startsWith('internal://') ||
+		lower.startsWith('vab://')
+	) {
+		return false;
+	}
+	const fallbackBase =
+		baseHref ?? (typeof location !== 'undefined' && location?.href ? location.href : 'https://vibeos.local/');
+	try {
+		const hostUrl = new URL(fallbackBase);
+		const target = new URL(raw, hostUrl);
+		if (target.origin !== hostUrl.origin) return false;
+		const path = target.pathname.replace(/\/+$/, '') || '/';
+		if (path === '/' || path === '/index.html' || path === '/index.htm') {
+			return true;
+		}
+		const hostPath = hostUrl.pathname.replace(/\/+$/, '') || '/';
+		if (
+			path === hostPath &&
+			!path.startsWith('/electron-apps/') &&
+			!path.startsWith('/appfiles/')
+		) {
+			return true;
+		}
+		return false;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Detects whether a same-origin iframe document loaded the vibeOS host desktop shell
+ * (for example via SPA fallback when an app service worker is not yet controlling the frame).
+ */
+export function isRecursiveVibeOsDocument(doc: Document | null | undefined): boolean {
+	if (!doc) return false;
+	try {
+		if (typeof doc.getElementById === 'function') {
+			if (doc.getElementById('vibeos-root') || doc.getElementById('vibeos-native-pointer')) {
+				return true;
+			}
+		}
+		if (typeof doc.querySelector === 'function') {
+			if (doc.querySelector('[data-electron-windows-overlay="true"]')) {
+				return true;
+			}
+		}
+		if (typeof doc.title === 'string' && doc.title.trim().toLowerCase() === 'vibeos') {
+			return true;
+		}
+		const win = doc.defaultView as
+			| (Window & { __vibeosDismissSplash?: unknown; __vibeosEarlyFetch?: unknown })
+			| null
+			| undefined;
+		if (win && (win.__vibeosDismissSplash !== undefined || win.__vibeosEarlyFetch !== undefined)) {
+			return true;
+		}
+		return false;
+	} catch {
+		return false;
+	}
+}
+
 export type ElectronWindowsLauncherDelegate = (
 	appId: ElectronWindowsAppId,
 	api: DesktopAPI,
@@ -1905,6 +1992,7 @@ async function launchRealElectronApp(
 
 interface ManagedWindow {
 	readonly id: string;
+	readonly win32Hwnd: number;
 	readonly spec: ElectronWindowsAppSpec;
 	readonly editionId: number;
 	readonly metrics: WindowsEditionChromeMetrics;
@@ -1982,6 +2070,8 @@ export class ElectronWindowsHost {
 	private readonly windows = new Map<string, ManagedWindow>();
 	private readonly onWindowChange?: (windows: readonly ElectronWindowsHandle[]) => void;
 	private readonly launchElectronAppOverride?: ElectronWindowsHostOptions['launchElectronApp'];
+	private hotResumeTable: HotResumeHandleTable | null = null;
+	private nextWin32Hwnd = 0x00020000;
 	private externalCursor: RustCursor | null = null;
 	private ownedCursor: RustCursor | null = null;
 	private ownedCursorEraSet: EditionCursorEraSet | null = null;
@@ -1999,6 +2089,10 @@ export class ElectronWindowsHost {
 		this.onWindowChange = options.onWindowChange;
 		this.launchElectronAppOverride = options.launchElectronApp;
 		this.externalCursor = options.cursor ?? null;
+		this.hotResumeTable = options.hotResumeTable ?? null;
+		if (typeof globalThis !== 'undefined') {
+			(globalThis as unknown as { __vibeosActiveWindowsHost?: ElectronWindowsHost }).__vibeosActiveWindowsHost = this;
+		}
 
 		ensureOverlayStyles(this.doc);
 
@@ -2023,6 +2117,91 @@ export class ElectronWindowsHost {
 
 	setCursor(cursor: RustCursor | null): void {
 		this.externalCursor = cursor;
+	}
+
+	setHotResumeHandleTable(table: HotResumeHandleTable | null): void {
+		this.hotResumeTable = table;
+	}
+
+	private allocateWin32Hwnd(spec: ElectronWindowsAppSpec, bounds: WindowBounds): number {
+		if (this.hotResumeTable) {
+			try {
+				const allocated = this.hotResumeTable.allocateNextHwnd(
+					'Chrome_WidgetWin_1',
+					spec.title,
+					'0x00000000',
+					{ x: bounds.x, y: bounds.y, w: bounds.width, h: bounds.height }
+				);
+				const parsed = parseInt(allocated.hwnd, 16);
+				if (Number.isFinite(parsed) && parsed > 0) {
+					if (parsed >= this.nextWin32Hwnd) {
+						this.nextWin32Hwnd = parsed + 2;
+					}
+					return parsed >>> 0;
+				}
+			} catch {
+				// Fall back to monotonic synthetic Win32 HWND allocation.
+			}
+		}
+		const hwnd = this.nextWin32Hwnd >>> 0;
+		this.nextWin32Hwnd += 2;
+		return hwnd;
+	}
+
+	private mountIframeUrl(
+		iframe: HTMLIFrameElement,
+		targetUrl: string,
+		isAlive: () => boolean
+	): () => void {
+		const isExternalHttp =
+			/^https?:\/\//i.test(targetUrl) &&
+			(typeof window === 'undefined' || !targetUrl.startsWith(window.location.origin));
+		const mountProxied = (
+			globalThis as unknown as {
+				__vibeosMountProxiedWebview?: (
+					frame: HTMLIFrameElement,
+					url: string,
+					active: () => boolean
+				) => Promise<() => void>;
+			}
+		).__vibeosMountProxiedWebview;
+		if (isExternalHttp && typeof mountProxied === 'function') {
+			let active = true;
+			let proxyTeardown: (() => void) | null = null;
+			void Promise.resolve(mountProxied(iframe, targetUrl, () => active && isAlive()))
+				.then((teardown) => {
+					if (!active || !isAlive()) {
+						if (typeof teardown === 'function') {
+							try {
+								teardown();
+							} catch {
+								// Ignore teardown errors after window close.
+							}
+						}
+						return;
+					}
+					proxyTeardown = typeof teardown === 'function' ? teardown : null;
+				})
+				.catch(() => {
+					if (active && isAlive() && !iframe.src) {
+						iframe.src = targetUrl;
+					}
+				});
+			return () => {
+				active = false;
+				if (proxyTeardown) {
+					const fn = proxyTeardown;
+					proxyTeardown = null;
+					try {
+						fn();
+					} catch {
+						// Ignore proxy teardown errors.
+					}
+				}
+			};
+		}
+		iframe.src = targetUrl;
+		return () => {};
 	}
 
 	getActiveCursor(): RustCursor | null {
@@ -2079,6 +2258,24 @@ export class ElectronWindowsHost {
 		}
 	}
 
+	private blockRecursiveVibeOsIframe(win: ManagedWindow, iframe: HTMLIFrameElement, reason: string): void {
+		iframe.dataset.vbeRecursionBlocked = 'true';
+		try {
+			iframe.src = 'about:blank';
+		} catch {
+			// Ignore navigation errors while neutralizing a recursive frame.
+		}
+		iframe.remove();
+		win.trackedIframes.delete(iframe);
+		win.body.innerHTML = '';
+		const notice = this.doc.createElement('div');
+		notice.className = 'vbe-boot-status';
+		notice.dataset.vbeRecursionBlocked = 'true';
+		notice.textContent = `${win.spec.title}: ${reason}`;
+		win.body.appendChild(notice);
+		this.setWindowCursorShape(win, 'arrow');
+	}
+
 	private configureElectronIframe(win: ManagedWindow, iframe: HTMLIFrameElement): void {
 		if (win.trackedIframes.has(iframe)) return;
 		win.trackedIframes.add(iframe);
@@ -2089,6 +2286,22 @@ export class ElectronWindowsHost {
 		iframe.setAttribute('allow', ELECTRON_IFRAME_ALLOW);
 		iframe.dataset.electronApp = win.spec.id;
 		const applyIframeCursor = (): void => {
+			if (iframe.dataset.vbeRecursionBlocked === 'true') return;
+			const currentSrc = typeof iframe.src === 'string' ? iframe.src : '';
+			if (currentSrc && isRecursiveVibeOsUrl(currentSrc)) {
+				this.blockRecursiveVibeOsIframe(win, iframe, 'Blocked recursive vibeOS embed.');
+				return;
+			}
+			let loadedDoc: Document | null = null;
+			try {
+				loadedDoc = iframe.contentDocument;
+			} catch {
+				loadedDoc = null;
+			}
+			if (isRecursiveVibeOsDocument(loadedDoc)) {
+				this.blockRecursiveVibeOsIframe(win, iframe, 'Blocked recursive vibeOS shell fallback.');
+				return;
+			}
 			injectWindowsCursorIntoIframe(iframe, win.editionId, win.cursorVars);
 		};
 		iframe.addEventListener('load', applyIframeCursor);
@@ -2130,10 +2343,11 @@ export class ElectronWindowsHost {
 	private createDesktopWindowAdapter(managed: ManagedWindow): DesktopWindow {
 		const winId = managed.id;
 		const self = this;
-		const desktopWin: DesktopWindow = {
+		const desktopWin: DesktopWindow & { restore?: () => void; win32Hwnd?: number } = {
 			element: managed.el,
 			content: managed.body,
 			controls: managed.capButtons,
+			win32Hwnd: managed.win32Hwnd,
 			setTitle(title: string): void {
 				const clean = title.trim() || managed.spec.title;
 				managed.titleEl.textContent = clean;
@@ -2145,6 +2359,10 @@ export class ElectronWindowsHost {
 			setIcon(iconUrl: string): void {
 				if (iconUrl) {
 					managed.iconEl.src = iconUrl;
+					if (managed.minPill) {
+						const img = managed.minPill.children?.[0] as HTMLImageElement | undefined;
+						if (img) img.src = iconUrl;
+					}
 				}
 			},
 			setAppId(): void {},
@@ -2180,6 +2398,9 @@ export class ElectronWindowsHost {
 			minimize(): void {
 				self.minimizeWindow(winId);
 			},
+			restore(): void {
+				self.restoreWindow(winId);
+			},
 			toggleMaximize(): void {
 				self.toggleMaximizeWindow(winId);
 			},
@@ -2208,6 +2429,8 @@ export class ElectronWindowsHost {
 			beginMoveResize(): void {},
 			setKeepAbove(above: boolean): void {
 				managed.keepAbove = Boolean(above);
+				managed.el.dataset.keepAbove = managed.keepAbove ? 'true' : 'false';
+				self.enforceZOrder();
 			},
 			isKeepAbove(): boolean {
 				return managed.keepAbove;
@@ -2308,13 +2531,26 @@ export class ElectronWindowsHost {
 					width,
 					height,
 					render: (win) => {
+						if (isRecursiveVibeOsUrl(url)) {
+							const notice = this.doc.createElement('div');
+							notice.className = 'vbe-boot-status';
+							notice.dataset.vbeRecursionBlocked = 'true';
+							notice.textContent = `Blocked recursive vibeOS embed for ${title}.`;
+							win.content.appendChild(notice);
+							return () => {
+								notice.remove();
+							};
+						}
 						const iframe = this.doc.createElement('iframe');
 						iframe.className = 'vbe-iframe vbe-frame';
 						iframe.setAttribute('allow', ELECTRON_IFRAME_ALLOW);
 						iframe.title = title;
-						iframe.src = url;
+						let open = true;
+						const stopProxy = this.mountIframeUrl(iframe, url, () => open && !this.disposed);
 						win.content.appendChild(iframe);
 						return () => {
+							open = false;
+							stopProxy();
 							iframe.src = 'about:blank';
 							iframe.remove();
 						};
@@ -2322,10 +2558,14 @@ export class ElectronWindowsHost {
 				});
 			},
 			openBrowser: (url?: string): void => {
-				if (!url) return;
-				if (typeof window !== 'undefined' && typeof window.open === 'function') {
-					window.open(url, '_blank', 'noopener');
+				if (!url || isRecursiveVibeOsUrl(url)) return;
+				let label = url;
+				try {
+					label = new URL(url).hostname || url;
+				} catch {
+					// Keep raw URL as title fallback.
 				}
+				api.openWebApp(label, url);
 			},
 			openEmulator(): void {},
 			openAppManager(): void {},
@@ -2358,9 +2598,12 @@ export class ElectronWindowsHost {
 		);
 
 		const winId = `${spec.id}-${this.nextSeq++}`;
+		const win32Hwnd = this.allocateWin32Hwnd(spec, initBounds);
 		const el = this.doc.createElement('div');
 		el.className = `vbe-win vbe-window ${metrics.chromeClass} vbe-active`;
 		el.dataset.vbeWinId = winId;
+		el.dataset.win32Hwnd = String(win32Hwnd);
+		el.dataset.win32HwndHex = `0x${win32Hwnd.toString(16).padStart(8, '0')}`;
 		el.dataset.vbeAppId = spec.id;
 		el.dataset.vbeEdition = String(metrics.editionId);
 		el.dataset.vbeEditionKey = metrics.editionKey;
@@ -2424,6 +2667,7 @@ export class ElectronWindowsHost {
 
 		const managed: ManagedWindow = {
 			id: winId,
+			win32Hwnd,
 			spec,
 			editionId: metrics.editionId,
 			metrics,
@@ -2449,6 +2693,7 @@ export class ElectronWindowsHost {
 
 		const handle: ElectronWindowsHandle = {
 			id: winId,
+			win32Hwnd,
 			appId: spec.id,
 			editionId: metrics.editionId,
 			element: el,
@@ -2652,7 +2897,7 @@ export class ElectronWindowsHost {
 			iframe.title = spec.title;
 			const plan = resolveElectronAppBootPlan(spec);
 			this.configureElectronIframe(managed, iframe);
-			this.ensureServiceWorkerAndLoad(spec, iframe, plan.entryUrl);
+			this.ensureServiceWorkerAndLoad(spec, iframe, plan.entryUrl, managed);
 			body.appendChild(iframe);
 		}
 
@@ -2687,13 +2932,36 @@ export class ElectronWindowsHost {
 		this.disposed = true;
 		this.closeAll();
 		this.overlay.remove();
+		if (typeof globalThis !== 'undefined') {
+			const g = globalThis as unknown as { __vibeosActiveWindowsHost?: ElectronWindowsHost };
+			if (g.__vibeosActiveWindowsHost === this) {
+				delete g.__vibeosActiveWindowsHost;
+			}
+		}
 	}
 
 	private ensureServiceWorkerAndLoad(
 		spec: ElectronWindowsAppSpec,
 		iframe: HTMLIFrameElement,
-		targetUrl: string
+		targetUrl: string,
+		win?: ManagedWindow
 	): void {
+		if (isRecursiveVibeOsUrl(targetUrl)) {
+			iframe.dataset.vbeRecursionBlocked = 'true';
+			iframe.src = 'about:blank';
+			return;
+		}
+		const loadFrame = (): void => {
+			if (this.disposed || iframe.dataset.vbeRecursionBlocked === 'true') return;
+			const stopProxy = this.mountIframeUrl(
+				iframe,
+				targetUrl,
+				() => !this.disposed && (!win || this.windows.has(win.id))
+			);
+			if (win) {
+				win.cleanupFns.push(stopProxy);
+			}
+		};
 		const nav = typeof navigator !== 'undefined' ? navigator : undefined;
 		if (spec.swUrl && nav?.serviceWorker && typeof nav.serviceWorker.register === 'function') {
 			const scope = spec.swUrl.slice(0, spec.swUrl.lastIndexOf('/') + 1);
@@ -2704,13 +2972,11 @@ export class ElectronWindowsHost {
 					// Load iframe even if SW registration fails in non-secure or test contexts.
 				})
 				.finally(() => {
-					if (!this.disposed) {
-						iframe.src = targetUrl;
-					}
+					loadFrame();
 				});
 			return;
 		}
-		iframe.src = targetUrl;
+		loadFrame();
 	}
 
 	private getViewportSize(): { width: number; height: number } {
@@ -2731,15 +2997,30 @@ export class ElectronWindowsHost {
 		win.el.style.zIndex = String(win.zIndex);
 	}
 
+	private enforceZOrder(): void {
+		const TOPMOST_Z_OFFSET = 10000;
+		for (const m of this.windows.values()) {
+			const base = m.zIndex >= TOPMOST_Z_OFFSET ? m.zIndex - TOPMOST_Z_OFFSET : m.zIndex;
+			m.zIndex = m.keepAbove ? TOPMOST_Z_OFFSET + base : base;
+			m.el.style.zIndex = String(m.zIndex);
+		}
+	}
+
 	private focusWindow(winId: string): void {
 		const target = this.windows.get(winId);
 		if (!target) return;
-		target.zIndex = this.nextZ++;
+		const TOPMOST_Z_OFFSET = 10000;
+		const seq = this.nextZ++;
+		target.zIndex = target.keepAbove ? TOPMOST_Z_OFFSET + seq : seq;
 		this.activeId = winId;
 		for (const m of this.windows.values()) {
 			const isActive = m.id === winId && !m.minimized;
 			m.el.classList.toggle('vbe-active', isActive);
 			m.el.classList.toggle('vbe-inactive', !isActive);
+			if (m.keepAbove && m.zIndex < TOPMOST_Z_OFFSET) {
+				m.zIndex += TOPMOST_Z_OFFSET;
+				m.el.style.zIndex = String(m.zIndex);
+			}
 			for (const listener of m.stateListeners) {
 				listener({ maximized: m.maximized, focused: isActive });
 			}
@@ -2761,7 +3042,7 @@ export class ElectronWindowsHost {
 			pill.className = 'vbe-min-pill';
 			pill.dataset.restoreWinId = win.id;
 			const img = this.doc.createElement('img');
-			img.src = win.spec.iconUrl;
+			img.src = win.iconEl.src || win.spec.iconUrl;
 			img.alt = '';
 			const label = this.doc.createElement('span');
 			label.textContent = win.spec.title;
@@ -2875,6 +3156,38 @@ export class ElectronWindowsHost {
 		}
 	}
 
+	private applyAeroSnap(
+		win: ManagedWindow,
+		ev: PointerEvent,
+		overlayRect: DOMRect,
+		startBounds: WindowBounds
+	): void {
+		const { width: vpW, height: vpH } = this.getViewportSize();
+		const localX = ev.clientX - overlayRect.left;
+		const localY = ev.clientY - overlayRect.top;
+		const snapHeight = Math.max(win.spec.minHeight, vpH - win.metrics.taskbarHeight);
+		const halfWidth = Math.max(win.spec.minWidth, Math.floor(vpW / 2));
+		let snapZone: 'top' | 'left' | 'right' | null = null;
+		if (localY <= 6) {
+			snapZone = 'top';
+		} else if (localX <= 12) {
+			snapZone = 'left';
+		} else if (localX >= vpW - 12) {
+			snapZone = 'right';
+		}
+		if (snapZone === 'top') {
+			this.toggleMaximizeWindow(win.id);
+		} else if (snapZone === 'left') {
+			win.restoreBounds = win.restoreBounds ?? { ...startBounds };
+			win.bounds = { x: 0, y: 0, width: halfWidth, height: snapHeight };
+			this.applyBounds(win);
+		} else if (snapZone === 'right') {
+			win.restoreBounds = win.restoreBounds ?? { ...startBounds };
+			win.bounds = { x: vpW - halfWidth, y: 0, width: halfWidth, height: snapHeight };
+			this.applyBounds(win);
+		}
+	}
+
 	private beginDrag(win: ManagedWindow, startEv: PointerEvent): void {
 		let originClientX = startEv.clientX;
 		let originClientY = startEv.clientY;
@@ -2948,14 +3261,27 @@ export class ElectronWindowsHost {
 			this.applyBounds(win);
 		};
 
-		const onUp = (): void => {
+		let cleanedUp = false;
+		const cleanupDrag = (): void => {
+			if (cleanedUp) return;
+			cleanedUp = true;
 			this.overlay.classList.remove('vbe-dragging');
 			this.resetWindowCursor(win);
 			this.doc.removeEventListener('pointermove', onMove);
 			this.doc.removeEventListener('pointerup', onUp);
 			this.doc.removeEventListener('pointercancel', onUp);
+			const idx = win.cleanupFns.indexOf(cleanupDrag);
+			if (idx >= 0) win.cleanupFns.splice(idx, 1);
 		};
 
+		const onUp = (ev?: PointerEvent): void => {
+			if (ev && !tearingFromMax && !win.maximized) {
+				this.applyAeroSnap(win, ev, overlayRect, startBounds);
+			}
+			cleanupDrag();
+		};
+
+		win.cleanupFns.push(cleanupDrag);
 		this.doc.addEventListener('pointermove', onMove);
 		this.doc.addEventListener('pointerup', onUp);
 		this.doc.addEventListener('pointercancel', onUp);
@@ -3001,14 +3327,24 @@ export class ElectronWindowsHost {
 			this.applyBounds(win);
 		};
 
-		const onUp = (): void => {
+		let cleanedUp = false;
+		const cleanupResize = (): void => {
+			if (cleanedUp) return;
+			cleanedUp = true;
 			this.overlay.classList.remove('vbe-dragging');
 			this.resetWindowCursor(win);
 			this.doc.removeEventListener('pointermove', onMove);
 			this.doc.removeEventListener('pointerup', onUp);
 			this.doc.removeEventListener('pointercancel', onUp);
+			const idx = win.cleanupFns.indexOf(cleanupResize);
+			if (idx >= 0) win.cleanupFns.splice(idx, 1);
 		};
 
+		const onUp = (): void => {
+			cleanupResize();
+		};
+
+		win.cleanupFns.push(cleanupResize);
 		this.doc.addEventListener('pointermove', onMove);
 		this.doc.addEventListener('pointerup', onUp);
 		this.doc.addEventListener('pointercancel', onUp);

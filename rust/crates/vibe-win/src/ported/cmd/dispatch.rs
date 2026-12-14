@@ -82,6 +82,16 @@ pub fn cmd_table<F: CmdFs>() -> [CmdEntry<F>; 39] {
     ]
 }
 
+/// Built-in Windows system utility table (`ipconfig`, `tasklist`, `whoami`, `hostname`).
+pub fn sys_cmd_table<F: CmdFs>() -> [CmdEntry<F>; 4] {
+    [
+        CmdEntry { name: "IPCONFIG", func: builtins::e_ipconfig, flags: NOFLAGS, help: "Displays all current TCP/IP network configuration values." },
+        CmdEntry { name: "TASKLIST", func: builtins::e_tasklist, flags: NOFLAGS, help: "Displays a list of currently running processes on the local machine." },
+        CmdEntry { name: "WHOAMI", func: builtins::e_whoami, flags: NOFLAGS, help: "Displays user, group and privileges information for the current user." },
+        CmdEntry { name: "HOSTNAME", func: builtins::e_hostname, flags: NOFLAGS, help: "Prints the name of the current host." },
+    ]
+}
+
 /// Split `cmdline` into internal command name and any attached suffix (e.g. `ECHO.hi`, `CD..`, `DIR/B`).
 // PORT-REF: cmd.exe:cmd.c:FindCmd
 pub fn find_cmd<F: CmdFs>(
@@ -104,6 +114,11 @@ pub fn find_cmd<F: CmdFs>(
         if (entry.flags & EXTENSCMD) != 0 && !extensions {
             continue;
         }
+        if entry.name.eq_ignore_ascii_case(head) {
+            return Some((entry, tail.to_string()));
+        }
+    }
+    for entry in sys_cmd_table::<F>() {
         if entry.name.eq_ignore_ascii_case(head) {
             return Some((entry, tail.to_string()));
         }

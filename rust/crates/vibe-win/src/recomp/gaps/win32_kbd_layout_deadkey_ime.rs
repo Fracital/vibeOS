@@ -19,17 +19,17 @@ use crate::input_io::keyboard::{
     VK_NEXT, VK_NUMLOCK, VK_NUMPAD0, VK_NUMPAD9, VK_O, VK_OEM_1, VK_OEM_102, VK_OEM_2, VK_OEM_3,
     VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_8, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
     VK_OEM_PLUS, VK_P, VK_PRIOR, VK_Q, VK_R, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT,
-    VK_S, VK_SHIFT, VK_SPACE, VK_T, VK_TAB, VK_U, VK_UP, VK_V, VK_W, VK_X, VK_Y, VK_Z, WM_CHAR,
-    WM_DEADCHAR, WM_KEYDOWN, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
+    VK_S, VK_SCROLL, VK_SHIFT, VK_SPACE, VK_T, VK_TAB, VK_U, VK_UP, VK_V, VK_W, VK_X, VK_Y, VK_Z,
+    WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
 };
 use crate::recomp::{DialogBaseUnits, RecompControlSpec, RecompDialogSpec, RecompDialogTree};
 use crate::ui_dlls::imm32::{
-    CandidateList, CompositionData, Himc, Hwnd, ImmManager, ATTR_CONVERTED, ATTR_INPUT,
-    ATTR_TARGET_CONVERTED, CPS_CANCEL, CPS_COMPLETE, GCS_COMPATTR, GCS_COMPCLAUSE,
-    GCS_COMPREADSTR, GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTREADSTR, GCS_RESULTSTR,
-    IME_CAND_READ, IME_CMODE_ALPHANUMERIC, IME_CMODE_KATAKANA, IME_CMODE_NATIVE,
-    IMN_CHANGECANDIDATE, IMN_CLOSECANDIDATE, IMN_OPENCANDIDATE, NI_COMPOSITIONSTR,
-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_STARTCOMPOSITION,
+    CandidateList, CompositionData, CompositionForm, Himc, Hwnd, ImmManager, ATTR_CONVERTED,
+    ATTR_INPUT, ATTR_TARGET_CONVERTED, CPS_CANCEL, CPS_COMPLETE, GCS_COMPATTR, GCS_COMPCLAUSE,
+    GCS_COMPREADSTR, GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTREADSTR, GCS_RESULTSTR, IME_CAND_READ,
+    IME_CMODE_ALPHANUMERIC, IME_CMODE_KATAKANA, IME_CMODE_NATIVE, IMN_CHANGECANDIDATE,
+    IMN_CLOSECANDIDATE, IMN_OPENCANDIDATE, NI_COMPOSITIONSTR, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_STARTCOMPOSITION,
 };
 use crate::win32k::user32::{Msg, WindowManager};
 
@@ -99,6 +99,15 @@ pub const TOUNICODE_PRESERVE_STATE: u32 = 0x0004;
 pub const IMM_ERROR_NODATA: i32 = -1;
 pub const IMM_ERROR_GENERAL: i32 = -2;
 
+/// Win32 `VK_KANA` / `VK_HANGUL` toggle virtual key (0x15).
+pub const VK_KANA: u8 = 0x15;
+
+/// Win32 `KEYBOARD_INDICATOR_PARAMETERS.LedFlags` (`IOCTL_KEYBOARD_SET_INDICATORS`).
+pub const KEYBOARD_SCROLL_LOCK_ON: u16 = 0x0001;
+pub const KEYBOARD_NUM_LOCK_ON: u16 = 0x0002;
+pub const KEYBOARD_CAPS_LOCK_ON: u16 = 0x0004;
+pub const KEYBOARD_KANA_LOCK_ON: u16 = 0x0008;
+
 // ============================================================================
 // Dead-Key Accent Engine (9 Accents + Complete Composition Tables)
 // ============================================================================
@@ -154,6 +163,37 @@ impl DeadKeyAccent {
         }
     }
 
+    /// Unicode combining diacritical mark corresponding to this dead-key accent.
+    pub const fn combining_mark(self) -> char {
+        match self {
+            Self::Acute => '\u{0301}',
+            Self::Grave => '\u{0300}',
+            Self::Circumflex => '\u{0302}',
+            Self::Tilde => '\u{0303}',
+            Self::Diaeresis => '\u{0308}',
+            Self::Caron => '\u{030C}',
+            Self::Ring => '\u{030A}',
+            Self::Cedilla => '\u{0327}',
+            Self::DoubleAcute => '\u{030B}',
+        }
+    }
+
+    /// Maps a spacing dead-key character back to its `DeadKeyAccent` category.
+    pub const fn from_spacing_char(ch: char) -> Option<Self> {
+        match ch {
+            '\u{00B4}' | '\'' => Some(Self::Acute),
+            '`' => Some(Self::Grave),
+            '^' => Some(Self::Circumflex),
+            '~' => Some(Self::Tilde),
+            '\u{00A8}' | '"' => Some(Self::Diaeresis),
+            '\u{02C7}' => Some(Self::Caron),
+            '\u{00B0}' => Some(Self::Ring),
+            '\u{00B8}' => Some(Self::Cedilla),
+            '\u{02DD}' => Some(Self::DoubleAcute),
+            _ => None,
+        }
+    }
+
     /// Combines this dead-key accent with a base character.
     ///
     /// Returns `Some(composed)` if a precomposed Unicode character exists (or the spacing
@@ -193,6 +233,16 @@ impl DeadKeyAccent {
             (Self::Acute, 'L') => Some('Ĺ'),
             (Self::Acute, 'r') => Some('ŕ'),
             (Self::Acute, 'R') => Some('Ŕ'),
+            (Self::Acute, 'g') => Some('ǵ'),
+            (Self::Acute, 'G') => Some('Ǵ'),
+            (Self::Acute, 'k') => Some('ḱ'),
+            (Self::Acute, 'K') => Some('Ḱ'),
+            (Self::Acute, 'm') => Some('ḿ'),
+            (Self::Acute, 'M') => Some('Ḿ'),
+            (Self::Acute, 'p') => Some('ṕ'),
+            (Self::Acute, 'P') => Some('Ṕ'),
+            (Self::Acute, 'w') => Some('ẃ'),
+            (Self::Acute, 'W') => Some('Ẃ'),
 
             // Grave
             (Self::Grave, 'a') => Some('à'),
@@ -205,6 +255,12 @@ impl DeadKeyAccent {
             (Self::Grave, 'O') => Some('Ò'),
             (Self::Grave, 'u') => Some('ù'),
             (Self::Grave, 'U') => Some('Ù'),
+            (Self::Grave, 'n') => Some('ǹ'),
+            (Self::Grave, 'N') => Some('Ǹ'),
+            (Self::Grave, 'w') => Some('ẁ'),
+            (Self::Grave, 'W') => Some('Ẁ'),
+            (Self::Grave, 'y') => Some('ỳ'),
+            (Self::Grave, 'Y') => Some('Ỳ'),
 
             // Circumflex
             (Self::Circumflex, 'a') => Some('â'),
@@ -243,6 +299,12 @@ impl DeadKeyAccent {
             (Self::Tilde, 'I') => Some('Ĩ'),
             (Self::Tilde, 'u') => Some('ũ'),
             (Self::Tilde, 'U') => Some('Ũ'),
+            (Self::Tilde, 'e') => Some('ẽ'),
+            (Self::Tilde, 'E') => Some('Ẽ'),
+            (Self::Tilde, 'v') => Some('ṽ'),
+            (Self::Tilde, 'V') => Some('Ṽ'),
+            (Self::Tilde, 'y') => Some('ỹ'),
+            (Self::Tilde, 'Y') => Some('Ỹ'),
 
             // Diaeresis / Umlaut
             (Self::Diaeresis, 'a') => Some('ä'),
@@ -257,24 +319,46 @@ impl DeadKeyAccent {
             (Self::Diaeresis, 'U') => Some('Ü'),
             (Self::Diaeresis, 'y') => Some('ÿ'),
             (Self::Diaeresis, 'Y') => Some('Ÿ'),
+            (Self::Diaeresis, 'h') => Some('ḧ'),
+            (Self::Diaeresis, 'H') => Some('Ḧ'),
+            (Self::Diaeresis, 't') => Some('ẗ'),
+            (Self::Diaeresis, 'w') => Some('ẅ'),
+            (Self::Diaeresis, 'W') => Some('Ẅ'),
+            (Self::Diaeresis, 'x') => Some('ẍ'),
+            (Self::Diaeresis, 'X') => Some('Ẍ'),
 
             // Caron / Hacek
+            (Self::Caron, 'a') => Some('ǎ'),
+            (Self::Caron, 'A') => Some('Ǎ'),
             (Self::Caron, 'c') => Some('č'),
             (Self::Caron, 'C') => Some('Č'),
             (Self::Caron, 'd') => Some('ď'),
             (Self::Caron, 'D') => Some('Ď'),
             (Self::Caron, 'e') => Some('ě'),
             (Self::Caron, 'E') => Some('Ě'),
+            (Self::Caron, 'g') => Some('ǧ'),
+            (Self::Caron, 'G') => Some('Ǧ'),
+            (Self::Caron, 'h') => Some('ȟ'),
+            (Self::Caron, 'H') => Some('Ȟ'),
+            (Self::Caron, 'i') => Some('ǐ'),
+            (Self::Caron, 'I') => Some('Ǐ'),
+            (Self::Caron, 'j') => Some('ǰ'),
+            (Self::Caron, 'k') => Some('ǩ'),
+            (Self::Caron, 'K') => Some('Ǩ'),
             (Self::Caron, 'l') => Some('ľ'),
             (Self::Caron, 'L') => Some('Ľ'),
             (Self::Caron, 'n') => Some('ň'),
             (Self::Caron, 'N') => Some('Ň'),
+            (Self::Caron, 'o') => Some('ǒ'),
+            (Self::Caron, 'O') => Some('Ǒ'),
             (Self::Caron, 'r') => Some('ř'),
             (Self::Caron, 'R') => Some('Ř'),
             (Self::Caron, 's') => Some('š'),
             (Self::Caron, 'S') => Some('Š'),
             (Self::Caron, 't') => Some('ť'),
             (Self::Caron, 'T') => Some('Ť'),
+            (Self::Caron, 'u') => Some('ǔ'),
+            (Self::Caron, 'U') => Some('Ǔ'),
             (Self::Caron, 'z') => Some('ž'),
             (Self::Caron, 'Z') => Some('Ž'),
 
@@ -283,10 +367,18 @@ impl DeadKeyAccent {
             (Self::Ring, 'A') => Some('Å'),
             (Self::Ring, 'u') => Some('ů'),
             (Self::Ring, 'U') => Some('Ů'),
+            (Self::Ring, 'w') => Some('ẘ'),
+            (Self::Ring, 'y') => Some('ẙ'),
 
             // Cedilla
             (Self::Cedilla, 'c') => Some('ç'),
             (Self::Cedilla, 'C') => Some('Ç'),
+            (Self::Cedilla, 'd') => Some('ḑ'),
+            (Self::Cedilla, 'D') => Some('Ḑ'),
+            (Self::Cedilla, 'e') => Some('ȩ'),
+            (Self::Cedilla, 'E') => Some('Ȩ'),
+            (Self::Cedilla, 'h') => Some('ḩ'),
+            (Self::Cedilla, 'H') => Some('Ḩ'),
             (Self::Cedilla, 's') => Some('ş'),
             (Self::Cedilla, 'S') => Some('Ş'),
             (Self::Cedilla, 't') => Some('ţ'),
@@ -364,6 +456,225 @@ impl ModifierState {
     /// True when AltGr is active (`VK_RMENU` or `Ctrl + Alt`).
     pub const fn is_altgr(self) -> bool {
         self.right_alt || (self.ctrl && self.alt)
+    }
+}
+
+/// Hardware/Win32 keyboard LED indicator state (`KEYBOARD_INDICATOR_PARAMETERS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KeyboardLedState {
+    pub caps_lock: bool,
+    pub num_lock: bool,
+    pub scroll_lock: bool,
+    pub kana_lock: bool,
+}
+
+impl KeyboardLedState {
+    /// Reads LED indicator state from the toggle bits (`0x01`) of a Win32 `lpKeyState` array.
+    pub fn from_key_state(key_state: &[u8; 256]) -> Self {
+        Self {
+            caps_lock: (key_state[VK_CAPITAL as usize] & 0x01) != 0,
+            num_lock: (key_state[VK_NUMLOCK as usize] & 0x01) != 0,
+            scroll_lock: (key_state[VK_SCROLL as usize] & 0x01) != 0,
+            kana_lock: (key_state[VK_KANA as usize] & 0x01) != 0,
+        }
+    }
+
+    /// Writes the toggle bits (`0x01`) for CapsLock, NumLock, ScrollLock, and KanaLock
+    /// into a Win32 `lpKeyState` array while preserving key-down bits (`0x80`).
+    pub fn apply_to_key_state(&self, key_state: &mut [u8; 256]) {
+        let set_toggle = |slot: &mut u8, on: bool| {
+            if on {
+                *slot |= 0x01;
+            } else {
+                *slot &= !0x01;
+            }
+        };
+        set_toggle(&mut key_state[VK_CAPITAL as usize], self.caps_lock);
+        set_toggle(&mut key_state[VK_NUMLOCK as usize], self.num_lock);
+        set_toggle(&mut key_state[VK_SCROLL as usize], self.scroll_lock);
+        set_toggle(&mut key_state[VK_KANA as usize], self.kana_lock);
+    }
+
+    /// Returns the Win32 `KEYBOARD_INDICATOR_PARAMETERS.LedFlags` bitmask.
+    pub const fn indicator_flags(self) -> u16 {
+        let mut flags = 0u16;
+        if self.scroll_lock {
+            flags |= KEYBOARD_SCROLL_LOCK_ON;
+        }
+        if self.num_lock {
+            flags |= KEYBOARD_NUM_LOCK_ON;
+        }
+        if self.caps_lock {
+            flags |= KEYBOARD_CAPS_LOCK_ON;
+        }
+        if self.kana_lock {
+            flags |= KEYBOARD_KANA_LOCK_ON;
+        }
+        flags
+    }
+
+    /// Returns the PS/2 Set LEDs (`0xED`) command byte:
+    /// bit 0 = ScrollLock, bit 1 = NumLock, bit 2 = CapsLock.
+    pub const fn ps2_led_byte(self) -> u8 {
+        (self.indicator_flags() & 0x07) as u8
+    }
+
+    /// Processes a physical key-down / key-up event for lock keys and optional
+    /// Shift-cancels-CapsLock (`KLF_SHIFTLOCK`), updating `key_state` and returning
+    /// `true` if any LED indicator changed state.
+    pub fn toggle_key_event(
+        &mut self,
+        vk: u8,
+        key_down: bool,
+        is_repeat: bool,
+        key_state: &mut [u8; 256],
+        shift_cancels_caps: bool,
+    ) -> bool {
+        let prev = *self;
+
+        // Update the high bit (key-down state) for the virtual key.
+        if key_down {
+            key_state[vk as usize] |= 0x80;
+        } else {
+            key_state[vk as usize] &= !0x80;
+        }
+
+        // Toggle lock LEDs only on initial key-down (never on auto-repeat or key-up).
+        if key_down && !is_repeat {
+            match vk {
+                VK_CAPITAL => {
+                    self.caps_lock = !self.caps_lock;
+                }
+                VK_NUMLOCK => {
+                    self.num_lock = !self.num_lock;
+                }
+                VK_SCROLL => {
+                    self.scroll_lock = !self.scroll_lock;
+                }
+                VK_KANA => {
+                    self.kana_lock = !self.kana_lock;
+                }
+                VK_SHIFT | VK_LSHIFT | VK_RSHIFT if shift_cancels_caps && self.caps_lock => {
+                    self.caps_lock = false;
+                }
+                _ => {}
+            }
+        }
+
+        self.apply_to_key_state(key_state);
+        *self != prev
+    }
+}
+
+/// Tracks Win32 `KLLF_ALTGR` physical vs synthetic `VK_LCONTROL` modifier state.
+///
+/// On Windows, pressing `VK_RMENU` (AltGr) on a layout with `has_altgr == true`
+/// injects a synthetic `VK_LCONTROL` down into the thread key-state array and
+/// clears it on `VK_RMENU` release (unless Left Ctrl is physically held).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AltGrState {
+    pub left_ctrl_down: bool,
+    pub right_ctrl_down: bool,
+    pub left_alt_down: bool,
+    pub right_alt_down: bool,
+    pub synthetic_lctrl_active: bool,
+}
+
+impl AltGrState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Updates modifier slots in `key_state` for a physical key event, synthesizing
+    /// `VK_LCONTROL` + `VK_CONTROL` when `VK_RMENU` is pressed on an AltGr layout.
+    pub fn process_key_event(
+        &mut self,
+        vk: u8,
+        key_down: bool,
+        has_altgr: bool,
+        key_state: &mut [u8; 256],
+    ) {
+        match vk {
+            VK_LCONTROL => {
+                self.left_ctrl_down = key_down;
+                if key_down {
+                    self.synthetic_lctrl_active = false;
+                }
+            }
+            VK_RCONTROL => {
+                self.right_ctrl_down = key_down;
+            }
+            VK_CONTROL => {
+                self.left_ctrl_down = key_down;
+                if !key_down {
+                    self.right_ctrl_down = false;
+                    self.synthetic_lctrl_active = false;
+                }
+            }
+            VK_LMENU => {
+                self.left_alt_down = key_down;
+            }
+            VK_RMENU => {
+                self.right_alt_down = key_down;
+                if has_altgr {
+                    if key_down {
+                        if !self.left_ctrl_down {
+                            self.synthetic_lctrl_active = true;
+                        }
+                    } else {
+                        self.synthetic_lctrl_active = false;
+                    }
+                } else if !key_down {
+                    self.synthetic_lctrl_active = false;
+                }
+            }
+            VK_MENU => {
+                self.left_alt_down = key_down;
+                if !key_down {
+                    self.right_alt_down = false;
+                    self.synthetic_lctrl_active = false;
+                }
+            }
+            _ => return,
+        }
+
+        self.sync_key_state(key_state);
+    }
+
+    /// Releases synthetic `VK_LCONTROL` if the active layout switches to one without AltGr.
+    pub fn on_layout_change(&mut self, has_altgr: bool, key_state: &mut [u8; 256]) {
+        if !has_altgr && self.synthetic_lctrl_active {
+            self.synthetic_lctrl_active = false;
+            self.sync_key_state(key_state);
+        }
+    }
+
+    /// True when AltGr is active via physical Right Alt or physical Ctrl+Alt.
+    pub const fn is_active(&self, has_altgr: bool) -> bool {
+        has_altgr
+            && (self.right_alt_down
+                || ((self.left_ctrl_down || self.right_ctrl_down)
+                    && (self.left_alt_down || self.right_alt_down)))
+    }
+
+    fn sync_key_state(&self, key_state: &mut [u8; 256]) {
+        let set_down = |slot: &mut u8, down: bool| {
+            if down {
+                *slot |= 0x80;
+            } else {
+                *slot &= !0x80;
+            }
+        };
+        let lctrl_effective = self.left_ctrl_down || self.synthetic_lctrl_active;
+        let any_ctrl = lctrl_effective || self.right_ctrl_down;
+        let any_alt = self.left_alt_down || self.right_alt_down;
+
+        set_down(&mut key_state[VK_LCONTROL as usize], lctrl_effective);
+        set_down(&mut key_state[VK_RCONTROL as usize], self.right_ctrl_down);
+        set_down(&mut key_state[VK_CONTROL as usize], any_ctrl);
+        set_down(&mut key_state[VK_LMENU as usize], self.left_alt_down);
+        set_down(&mut key_state[VK_RMENU as usize], self.right_alt_down);
+        set_down(&mut key_state[VK_MENU as usize], any_alt);
     }
 }
 
@@ -1266,25 +1577,243 @@ impl LayoutKeyTranslator {
         }
     }
 
-    /// Layout-aware `MapVirtualKeyExW` for `MAPVK_VK_TO_CHAR` (sets bit 31 for dead keys).
-    pub fn map_virtual_key_ex(&self, code: u32, map_type: MapVkType, hkl: u32) -> u32 {
-        if map_type != MapVkType::VkToChar || code > 0xFF {
-            return 0;
-        }
-        let vk = code as u8;
-        let info = layout_info_from_hkl(hkl);
-        match lookup_layout_key(info.kind, vk, ModifierState::default()) {
-            Some(KeyOutput::Char(c)) => c.to_uppercase().next().unwrap_or(c) as u32,
-            Some(KeyOutput::Dead(accent)) => {
-                let ch = if info.kind == LayoutKind::UsInternational {
-                    accent.us_intl_spacing_char()
-                } else {
-                    accent.spacing_char()
-                };
-                0x8000_0000 | (ch as u32)
+    /// Translates a sequence of `(vk, key_state)` presses under `hkl` into the resulting
+    /// Unicode string, consuming dead-key compositions along the way.
+    pub fn compose_sequence(&mut self, keys: &[(u32, [u8; 256])], hkl: u32) -> String {
+        let mut out = String::new();
+        for (vk, ks) in keys {
+            if let ToUnicodeResult::Chars(s) = self.to_unicode_ex(*vk, 0, ks, 0, hkl) {
+                out.push_str(&s);
             }
-            None => 0,
         }
+        out
+    }
+
+    /// Layout-aware `MapVirtualKeyExW` supporting all 5 Win32 `MAPVK_*` translation modes:
+    /// `VkToVsc`, `VscToVk`, `VkToChar` (sets bit 31 for dead keys), `VscToVkEx`, and `VkToVscEx`.
+    pub fn map_virtual_key_ex(&self, code: u32, map_type: MapVkType, hkl: u32) -> u32 {
+        let info = layout_info_from_hkl(hkl);
+        match map_type {
+            MapVkType::VkToChar => {
+                if code > 0xFF {
+                    return 0;
+                }
+                let vk = code as u8;
+                match lookup_layout_key(info.kind, vk, ModifierState::default()) {
+                    Some(KeyOutput::Char(c)) => c.to_uppercase().next().unwrap_or(c) as u32,
+                    Some(KeyOutput::Dead(accent)) => {
+                        let ch = if info.kind == LayoutKind::UsInternational {
+                            accent.us_intl_spacing_char()
+                        } else {
+                            accent.spacing_char()
+                        };
+                        0x8000_0000 | (ch as u32)
+                    }
+                    None => 0,
+                }
+            }
+            MapVkType::VkToVsc => {
+                if code > 0xFF {
+                    return 0;
+                }
+                vk_to_vsc_ex(code as u8, info.kind) & 0xFF
+            }
+            MapVkType::VkToVscEx => {
+                if code > 0xFF {
+                    return 0;
+                }
+                vk_to_vsc_ex(code as u8, info.kind)
+            }
+            MapVkType::VscToVk => vsc_to_vk_ex(code, info.kind, false) as u32,
+            MapVkType::VscToVkEx => vsc_to_vk_ex(code, info.kind, true) as u32,
+        }
+    }
+}
+
+/// Maps a Win32 virtual key to its AT Set 1 scan code (with `0xE000` prefix for extended keys),
+/// applying layout-specific swaps for German QWERTZ and French AZERTY.
+fn vk_to_vsc_ex(vk: u8, layout: LayoutKind) -> u32 {
+    let remapped = match layout {
+        LayoutKind::German => match vk {
+            VK_Y => VK_Z,
+            VK_Z => VK_Y,
+            other => other,
+        },
+        LayoutKind::French => match vk {
+            VK_Q => VK_A,
+            VK_A => VK_Q,
+            VK_W => VK_Z,
+            VK_Z => VK_W,
+            VK_M => VK_OEM_1,
+            VK_OEM_1 => VK_M,
+            other => other,
+        },
+        _ => vk,
+    };
+
+    match remapped {
+        VK_ESCAPE => 0x01,
+        VK_1 => 0x02,
+        VK_2 => 0x03,
+        VK_3 => 0x04,
+        VK_4 => 0x05,
+        VK_5 => 0x06,
+        VK_6 => 0x07,
+        VK_7 => 0x08,
+        VK_8 => 0x09,
+        VK_9 => 0x0A,
+        VK_0 => 0x0B,
+        VK_OEM_MINUS => 0x0C,
+        VK_OEM_PLUS => 0x0D,
+        VK_BACK => 0x0E,
+        VK_TAB => 0x0F,
+        VK_Q => 0x10,
+        VK_W => 0x11,
+        VK_E => 0x12,
+        VK_R => 0x13,
+        VK_T => 0x14,
+        VK_Y => 0x15,
+        VK_U => 0x16,
+        VK_I => 0x17,
+        VK_O => 0x18,
+        VK_P => 0x19,
+        VK_OEM_4 => 0x1A,
+        VK_OEM_6 => 0x1B,
+        VK_RETURN => 0x1C,
+        VK_CONTROL | VK_LCONTROL => 0x1D,
+        VK_RCONTROL => 0xE01D,
+        VK_A => 0x1E,
+        VK_S => 0x1F,
+        VK_D => 0x20,
+        VK_F => 0x21,
+        VK_G => 0x22,
+        VK_H => 0x23,
+        VK_J => 0x24,
+        VK_K => 0x25,
+        VK_L => 0x26,
+        VK_OEM_1 => 0x27,
+        VK_OEM_7 => 0x28,
+        VK_OEM_3 => 0x29,
+        VK_SHIFT | VK_LSHIFT => 0x2A,
+        VK_OEM_5 => 0x2B,
+        VK_Z => 0x2C,
+        VK_X => 0x2D,
+        VK_C => 0x2E,
+        VK_V => 0x2F,
+        VK_B => 0x30,
+        VK_N => 0x31,
+        VK_M => 0x32,
+        VK_OEM_COMMA => 0x33,
+        VK_OEM_PERIOD => 0x34,
+        VK_OEM_2 => 0x35,
+        VK_RSHIFT => 0x36,
+        VK_MENU | VK_LMENU => 0x38,
+        VK_RMENU => 0xE038,
+        VK_SPACE => 0x39,
+        VK_CAPITAL => 0x3A,
+        VK_NUMLOCK => 0x45,
+        VK_SCROLL => 0x46,
+        VK_OEM_102 => 0x56,
+        VK_UP => 0xE048,
+        VK_DOWN => 0xE050,
+        VK_LEFT => 0xE04B,
+        VK_RIGHT => 0xE04D,
+        VK_PRIOR => 0xE049,
+        VK_NEXT => 0xE051,
+        _ => 0,
+    }
+}
+
+/// Maps an AT Set 1 scan code (optional `0xE0` prefix) back to a Win32 virtual key.
+fn vsc_to_vk_ex(vsc: u32, layout: LayoutKind, distinguish_lr: bool) -> u8 {
+    let base_vk = match vsc {
+        0x01 => VK_ESCAPE,
+        0x02 => VK_1,
+        0x03 => VK_2,
+        0x04 => VK_3,
+        0x05 => VK_4,
+        0x06 => VK_5,
+        0x07 => VK_6,
+        0x08 => VK_7,
+        0x09 => VK_8,
+        0x0A => VK_9,
+        0x0B => VK_0,
+        0x0C => VK_OEM_MINUS,
+        0x0D => VK_OEM_PLUS,
+        0x0E => VK_BACK,
+        0x0F => VK_TAB,
+        0x10 => VK_Q,
+        0x11 => VK_W,
+        0x12 => VK_E,
+        0x13 => VK_R,
+        0x14 => VK_T,
+        0x15 => VK_Y,
+        0x16 => VK_U,
+        0x17 => VK_I,
+        0x18 => VK_O,
+        0x19 => VK_P,
+        0x1A => VK_OEM_4,
+        0x1B => VK_OEM_6,
+        0x1C => VK_RETURN,
+        0x1D => if distinguish_lr { VK_LCONTROL } else { VK_CONTROL },
+        0xE01D => if distinguish_lr { VK_RCONTROL } else { VK_CONTROL },
+        0x1E => VK_A,
+        0x1F => VK_S,
+        0x20 => VK_D,
+        0x21 => VK_F,
+        0x22 => VK_G,
+        0x23 => VK_H,
+        0x24 => VK_J,
+        0x25 => VK_K,
+        0x26 => VK_L,
+        0x27 => VK_OEM_1,
+        0x28 => VK_OEM_7,
+        0x29 => VK_OEM_3,
+        0x2A => if distinguish_lr { VK_LSHIFT } else { VK_SHIFT },
+        0x2B => VK_OEM_5,
+        0x2C => VK_Z,
+        0x2D => VK_X,
+        0x2E => VK_C,
+        0x2F => VK_V,
+        0x30 => VK_B,
+        0x31 => VK_N,
+        0x32 => VK_M,
+        0x33 => VK_OEM_COMMA,
+        0x34 => VK_OEM_PERIOD,
+        0x35 => VK_OEM_2,
+        0x36 => if distinguish_lr { VK_RSHIFT } else { VK_SHIFT },
+        0x38 => if distinguish_lr { VK_LMENU } else { VK_MENU },
+        0xE038 => if distinguish_lr { VK_RMENU } else { VK_MENU },
+        0x39 => VK_SPACE,
+        0x3A => VK_CAPITAL,
+        0x45 => VK_NUMLOCK,
+        0x46 => VK_SCROLL,
+        0x56 => VK_OEM_102,
+        0xE048 => VK_UP,
+        0xE050 => VK_DOWN,
+        0xE04B => VK_LEFT,
+        0xE04D => VK_RIGHT,
+        0xE049 => VK_PRIOR,
+        0xE051 => VK_NEXT,
+        _ => return 0,
+    };
+
+    match layout {
+        LayoutKind::German => match base_vk {
+            VK_Y => VK_Z,
+            VK_Z => VK_Y,
+            other => other,
+        },
+        LayoutKind::French => match base_vk {
+            VK_Q => VK_A,
+            VK_A => VK_Q,
+            VK_W => VK_Z,
+            VK_Z => VK_W,
+            VK_M => VK_OEM_1,
+            VK_OEM_1 => VK_M,
+            other => other,
+        },
+        _ => base_vk,
     }
 }
 
@@ -2869,14 +3398,24 @@ pub fn parse_candidate_list_w(buf: &[u8]) -> Option<ParsedCandidateListW> {
 // ============================================================================
 
 /// Bridges `KeyboardLayoutManager`, `LayoutKeyTranslator`, `ImmManager`, per-window IME
-/// composition engines, and `WindowManager::translate_message`.
+/// composition engines, hardware LED/AltGr state, and `WindowManager::translate_message`.
 #[derive(Debug)]
 pub struct KbdImePipeline {
     pub layouts: KeyboardLayoutManager,
     pub translator: LayoutKeyTranslator,
     pub imm: ImmManager,
+    /// Hardware/Win32 keyboard LED indicator state (CapsLock, NumLock, ScrollLock, Kana).
+    pub led_state: KeyboardLedState,
+    /// Win32 `KLLF_ALTGR` physical vs synthetic `VK_LCONTROL` state tracker.
+    pub altgr_state: AltGrState,
+    /// When true, pressing Shift while CapsLock is active clears CapsLock (`KLF_SHIFTLOCK`).
+    shift_cancels_caps_lock: bool,
     /// Per-HIMC active IME engine state.
     engines: BTreeMap<Himc, ActiveImeEngine>,
+    /// Per-HIMC most recent composition attribute bytes (for CJK underline rendering).
+    comp_attrs: BTreeMap<Himc, Vec<u8>>,
+    /// Per-HIMC most recent composition clause boundaries (for CJK clause rendering).
+    comp_clauses: BTreeMap<Himc, Vec<u32>>,
 }
 
 impl Default for KbdImePipeline {
@@ -2891,8 +3430,56 @@ impl KbdImePipeline {
             layouts: KeyboardLayoutManager::new(),
             translator: LayoutKeyTranslator::new(),
             imm: ImmManager::new(),
+            led_state: KeyboardLedState::default(),
+            altgr_state: AltGrState::new(),
+            shift_cancels_caps_lock: false,
             engines: BTreeMap::new(),
+            comp_attrs: BTreeMap::new(),
+            comp_clauses: BTreeMap::new(),
         }
+    }
+
+    // --- LED Indicator & AltGr Key-Event Management ---
+
+    /// Returns the current CapsLock / NumLock / ScrollLock / Kana LED state.
+    pub fn led_state(&self) -> KeyboardLedState {
+        self.led_state
+    }
+
+    /// Configures whether pressing Shift cancels an active CapsLock state.
+    pub fn set_shift_cancels_caps_lock(&mut self, enabled: bool) {
+        self.shift_cancels_caps_lock = enabled;
+    }
+
+    /// Synchronizes `self.led_state` from an external 256-byte Win32 `lpKeyState` array.
+    pub fn sync_leds_from_key_state(&mut self, key_state: &[u8; 256]) {
+        self.led_state = KeyboardLedState::from_key_state(key_state);
+    }
+
+    /// Processes a physical key-down / key-up event, updating lock LEDs (`VK_CAPITAL`,
+    /// `VK_NUMLOCK`, `VK_SCROLL`, `VK_KANA`) and Win32 AltGr synthetic `VK_LCONTROL`
+    /// state in `key_state` according to the active thread HKL.
+    pub fn process_key_event(
+        &mut self,
+        thread_id: u32,
+        vk: u8,
+        key_down: bool,
+        is_repeat: bool,
+        key_state: &mut [u8; 256],
+    ) -> KeyboardLedState {
+        let hkl = self.layouts.get_keyboard_layout(thread_id);
+        let has_altgr = layout_info_from_hkl(hkl).has_altgr;
+
+        self.led_state.toggle_key_event(
+            vk,
+            key_down,
+            is_repeat,
+            key_state,
+            self.shift_cancels_caps_lock,
+        );
+        self.altgr_state
+            .process_key_event(vk, key_down, has_altgr, key_state);
+        self.led_state
     }
 
     // --- Per-thread HKL APIs ---
@@ -3000,6 +3587,110 @@ impl KbdImePipeline {
         imm_get_candidate_list_w(&self.imm, himc, list_index, out_buf)
     }
 
+    pub fn imm_set_composition_window(&mut self, himc: Himc, form: CompositionForm) -> bool {
+        self.imm.imm_set_composition_window(himc, form)
+    }
+
+    pub fn imm_get_composition_window(&self, himc: Himc) -> Option<CompositionForm> {
+        self.imm.imm_get_composition_window(himc)
+    }
+
+    /// Computes the screen-clamped CJK composition bar and candidate popup layout for `himc`.
+    pub fn compute_ime_popup_layout(
+        &self,
+        himc: Himc,
+        thread_id: u32,
+        viewport_w: i32,
+        viewport_h: i32,
+    ) -> ImePopupLayout {
+        compute_ime_popup_layout(self, himc, thread_id, viewport_w, viewport_h)
+    }
+
+    /// Renders the CJK composition bar and candidate popup into an ARGB32 pixel surface.
+    pub fn render_ime_popup(
+        &self,
+        himc: Himc,
+        thread_id: u32,
+        viewport_w: i32,
+        viewport_h: i32,
+        palette: &ImePopupPalette,
+    ) -> ImePopupSurface {
+        let layout = self.compute_ime_popup_layout(himc, thread_id, viewport_w, viewport_h);
+        render_ime_popup(&layout, palette)
+    }
+
+    /// Handles a mouse click at `(x, y)` against the active CJK IME candidate popup,
+    /// committing a clicked candidate row or turning candidate pages and posting the
+    /// resulting Win32 IME/character messages to `wm`.
+    pub fn handle_ime_popup_click(
+        &mut self,
+        wm: &mut WindowManager,
+        thread_id: u32,
+        hwnd: u32,
+        himc: Himc,
+        x: i32,
+        y: i32,
+        viewport_w: i32,
+        viewport_h: i32,
+    ) -> Vec<Msg> {
+        let layout = self.compute_ime_popup_layout(himc, thread_id, viewport_w, viewport_h);
+        let hit = hit_test_ime_popup(&layout, x, y);
+        let synthetic_msg = Msg {
+            hwnd,
+            message: WM_KEYDOWN,
+            wparam: 0,
+            lparam: 1,
+            time: 0,
+            ..Msg::default()
+        };
+        let none = ModifierState::default();
+        let conv_mode = self
+            .imm
+            .context(himc)
+            .map(|c| c.conversion_mode)
+            .unwrap_or(IME_CMODE_NATIVE);
+
+        match hit {
+            ImePopupHit::CandidateRow(global_idx) => {
+                let page_start = self
+                    .imm
+                    .imm_get_candidate_list(himc, 0)
+                    .map(|cl| cl.page_start as usize)
+                    .unwrap_or(0);
+                let offset = global_idx.saturating_sub(page_start);
+                if offset < 9 {
+                    let vk = VK_1 + offset as u8;
+                    if let Some(eng) = self.engines.get_mut(&himc) {
+                        let outcome = eng.handle_key(vk, none, conv_mode);
+                        if !matches!(outcome, ImeKeyOutcome::PassThrough) {
+                            return self.apply_ime_outcome(wm, &synthetic_msg, himc, outcome);
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            ImePopupHit::NextPage => {
+                if let Some(eng) = self.engines.get_mut(&himc) {
+                    let outcome = eng.handle_key(VK_NEXT, none, conv_mode);
+                    if !matches!(outcome, ImeKeyOutcome::PassThrough) {
+                        return self.apply_ime_outcome(wm, &synthetic_msg, himc, outcome);
+                    }
+                }
+                Vec::new()
+            }
+            ImePopupHit::PrevPage => {
+                if let Some(eng) = self.engines.get_mut(&himc) {
+                    let outcome = eng.handle_key(VK_PRIOR, none, conv_mode);
+                    if !matches!(outcome, ImeKeyOutcome::PassThrough) {
+                        return self.apply_ime_outcome(wm, &synthetic_msg, himc, outcome);
+                    }
+                }
+                Vec::new()
+            }
+            ImePopupHit::CompBar | ImePopupHit::None => Vec::new(),
+        }
+    }
+
     /// Full Win32 `TranslateMessage` wired with multi-layout `ToUnicodeEx`, dead-key
     /// `WM_DEADCHAR`/`WM_SYSDEADCHAR` dispatch, and live `ImmManager` IME composition
     /// (`WM_IME_STARTCOMPOSITION`, `WM_IME_COMPOSITION`, `WM_IME_NOTIFY`,
@@ -3063,11 +3754,14 @@ impl KbdImePipeline {
             .translator
             .to_unicode_ex(vk as u32, scan_code, key_state, 0, hkl);
         let mut emitted = Vec::new();
+        // On Win32, AltGr on an AltGr-capable layout always emits WM_CHAR/WM_DEADCHAR,
+        // never WM_SYSCHAR/WM_SYSDEADCHAR (so menu mnemonics are not triggered).
+        let effective_sys = is_sys && !(mods.is_altgr() && layout_info.has_altgr);
 
         match result {
             ToUnicodeResult::None => {}
             ToUnicodeResult::DeadKey(dead_ch) => {
-                let dead_msg_id = if is_sys { WM_SYSDEADCHAR } else { WM_DEADCHAR };
+                let dead_msg_id = if effective_sys { WM_SYSDEADCHAR } else { WM_DEADCHAR };
                 let out = Msg {
                     hwnd: msg.hwnd,
                     message: dead_msg_id,
@@ -3080,7 +3774,7 @@ impl KbdImePipeline {
                 emitted.push(out);
             }
             ToUnicodeResult::Chars(text) => {
-                let char_msg_id = if is_sys { WM_SYSCHAR } else { WM_CHAR };
+                let char_msg_id = if effective_sys { WM_SYSCHAR } else { WM_CHAR };
                 for unit in text.encode_utf16() {
                     let out = Msg {
                         hwnd: msg.hwnd,
@@ -3129,7 +3823,7 @@ impl KbdImePipeline {
                 comp_str,
                 comp_read_str,
                 comp_attr,
-                comp_clauses: _,
+                comp_clauses,
                 cursor_pos,
                 candidates,
                 flags,
@@ -3139,6 +3833,9 @@ impl KbdImePipeline {
                     .imm_get_candidate_list(himc, 0)
                     .map(|l| l.visible)
                     .unwrap_or(false);
+
+                self.comp_attrs.insert(himc, comp_attr.clone());
+                self.comp_clauses.insert(himc, comp_clauses);
 
                 self.imm.imm_set_composition_string(
                     himc,
@@ -3197,6 +3894,8 @@ impl KbdImePipeline {
                 );
 
                 if ended {
+                    self.comp_attrs.remove(&himc);
+                    self.comp_clauses.remove(&himc);
                     self.imm
                         .imm_notify_ime(himc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
                     // Preserve result_str for ImmGetCompositionStringW(GCS_RESULTSTR) queries
@@ -3207,6 +3906,10 @@ impl KbdImePipeline {
                         Some(&result_read_str),
                     );
                 } else if let Some(rem) = remaining_comp.as_deref() {
+                    let rem_len = rem.chars().count();
+                    self.comp_attrs.insert(himc, vec![ATTR_INPUT; rem_len]);
+                    self.comp_clauses
+                        .insert(himc, if rem_len > 0 { vec![0, rem_len as u32] } else { Vec::new() });
                     self.imm.imm_set_composition_string(
                         himc,
                         GCS_COMPSTR | GCS_COMPREADSTR,
@@ -3232,6 +3935,8 @@ impl KbdImePipeline {
                 }
             }
             ImeKeyOutcome::Cancelled => {
+                self.comp_attrs.remove(&himc);
+                self.comp_clauses.remove(&himc);
                 let was_cand_visible = self
                     .imm
                     .imm_get_candidate_list(himc, 0)
@@ -3249,6 +3954,689 @@ impl KbdImePipeline {
 
         emitted
     }
+}
+
+// ============================================================================
+// CJK Composition Bar & Candidate Popup Layout, Hit-Testing, and ARGB32 Renderer
+// ============================================================================
+
+/// Visual underline style for an IME composition clause (`ATTR_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImeUnderlineStyle {
+    /// Dotted 1px underline for unconverted input (`ATTR_INPUT`).
+    Dotted,
+    /// Thin 1px solid underline for converted non-target clauses (`ATTR_CONVERTED`).
+    ThinSolid,
+    /// Thick 2px solid underline for the active target conversion clause (`ATTR_TARGET_CONVERTED`).
+    ThickSolid,
+}
+
+/// A single styled clause span within the active composition string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImeClauseSpan {
+    pub start_char: usize,
+    pub end_char: usize,
+    pub underline: ImeUnderlineStyle,
+    pub selected: bool,
+}
+
+/// Screen-space rectangle for IME popup elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ImePopupRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl ImePopupRect {
+    pub const fn contains(self, px: i32, py: i32) -> bool {
+        px >= self.x
+            && px < self.x.saturating_add(self.width)
+            && py >= self.y
+            && py < self.y.saturating_add(self.height)
+    }
+
+    pub const fn right(self) -> i32 {
+        self.x.saturating_add(self.width)
+    }
+
+    pub const fn bottom(self) -> i32 {
+        self.y.saturating_add(self.height)
+    }
+}
+
+/// Layout geometry for a single visible row in the IME candidate popup window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImeCandidateRowLayout {
+    /// Zero-based index into the full candidate list.
+    pub index: usize,
+    /// 1-based hotkey digit displayed beside the candidate (`1`..=`9`).
+    pub display_number: u32,
+    pub text: String,
+    pub rect: ImePopupRect,
+    pub selected: bool,
+}
+
+/// Computed screen-clamped geometry for the CJK composition bar and candidate popup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImePopupLayout {
+    pub visible: bool,
+    pub comp_rect: ImePopupRect,
+    pub comp_text: String,
+    pub reading_text: String,
+    pub cursor_pos: u32,
+    pub clauses: Vec<ImeClauseSpan>,
+    pub cand_rect: Option<ImePopupRect>,
+    pub candidate_rows: Vec<ImeCandidateRowLayout>,
+    pub page_index: u32,
+    pub page_count: u32,
+    pub prev_page_rect: Option<ImePopupRect>,
+    pub next_page_rect: Option<ImePopupRect>,
+    pub mode_badge: &'static str,
+}
+
+/// Result of hit-testing a pointer coordinate against an `ImePopupLayout`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImePopupHit {
+    None,
+    CompBar,
+    /// Global candidate index into `CandidateList::candidates`.
+    CandidateRow(usize),
+    PrevPage,
+    NextPage,
+}
+
+/// Color palette (ARGB32 `0xAARRGGBB`) for rendering the Win32 IME popup windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImePopupPalette {
+    pub bg: u32,
+    pub border: u32,
+    pub shadow: u32,
+    pub badge_bg: u32,
+    pub badge_fg: u32,
+    pub text: u32,
+    pub reading_text: u32,
+    pub caret: u32,
+    pub underline_input: u32,
+    pub underline_converted: u32,
+    pub underline_target: u32,
+    pub selected_bg: u32,
+    pub selected_fg: u32,
+    pub number_fg: u32,
+    pub footer_bg: u32,
+    pub footer_fg: u32,
+}
+
+impl Default for ImePopupPalette {
+    fn default() -> Self {
+        Self {
+            bg: 0xFFFF_FFFF,
+            border: 0xFF7F_9DB9,
+            shadow: 0xFFA0_A0A0,
+            badge_bg: 0xFF31_6AC5,
+            badge_fg: 0xFFFF_FFFF,
+            text: 0xFF00_0000,
+            reading_text: 0xFF66_6666,
+            caret: 0xFF00_0000,
+            underline_input: 0xFF40_4040,
+            underline_converted: 0xFF31_6AC5,
+            underline_target: 0xFF00_0080,
+            selected_bg: 0xFF31_6AC5,
+            selected_fg: 0xFFFF_FFFF,
+            number_fg: 0xFF55_5555,
+            footer_bg: 0xFFF0_F0F0,
+            footer_fg: 0xFF33_3333,
+        }
+    }
+}
+
+/// Rendered ARGB32 (`0xAARRGGBB`) surface for an IME composition/candidate popup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImePopupSurface {
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u32>,
+}
+
+impl ImePopupSurface {
+    pub fn new(origin_x: i32, origin_y: i32, width: u32, height: u32, clear_color: u32) -> Self {
+        let len = (width as usize).saturating_mul(height as usize);
+        Self {
+            origin_x,
+            origin_y,
+            width,
+            height,
+            pixels: vec![clear_color; len],
+        }
+    }
+
+    pub fn pixel(&self, x: u32, y: u32) -> Option<u32> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        self.pixels
+            .get((y as usize) * (self.width as usize) + (x as usize))
+            .copied()
+    }
+
+    pub fn set_pixel(&mut self, x: i32, y: i32, color: u32) {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return;
+        }
+        let idx = (y as usize) * (self.width as usize) + (x as usize);
+        if let Some(slot) = self.pixels.get_mut(idx) {
+            *slot = color;
+        }
+    }
+
+    pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = x.saturating_add(w).min(self.width as i32);
+        let y1 = y.saturating_add(h).min(self.height as i32);
+        for py in y0..y1 {
+            let row = (py as usize) * (self.width as usize);
+            for px in x0..x1 {
+                self.pixels[row + px as usize] = color;
+            }
+        }
+    }
+
+    pub fn draw_rect_border(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        self.fill_rect(x, y, w, 1, color);
+        self.fill_rect(x, y + h - 1, w, 1, color);
+        self.fill_rect(x, y, 1, h, color);
+        self.fill_rect(x + w - 1, y, 1, h, color);
+    }
+
+    pub fn draw_dotted_hline(&mut self, x: i32, y: i32, w: i32, color: u32) {
+        for dx in (0..w).step_by(2) {
+            self.set_pixel(x + dx, y, color);
+        }
+    }
+}
+
+fn char_display_width_px(ch: char) -> i32 {
+    if ch.is_ascii() {
+        7
+    } else {
+        13
+    }
+}
+
+fn text_display_width_px(s: &str) -> i32 {
+    s.chars().map(char_display_width_px).sum()
+}
+
+fn mode_badge_for_layout(kind: LayoutKind, conversion_mode: u32) -> &'static str {
+    if (conversion_mode & IME_CMODE_NATIVE) == 0 {
+        return "A";
+    }
+    match kind {
+        LayoutKind::Japanese => {
+            if (conversion_mode & IME_CMODE_KATAKANA) != 0 {
+                "ア"
+            } else {
+                "あ"
+            }
+        }
+        LayoutKind::ChineseSimplified => "中",
+        LayoutKind::Korean => "한",
+        _ => "A",
+    }
+}
+
+fn build_clause_spans(comp_len: usize, attrs: &[u8], clauses: &[u32]) -> Vec<ImeClauseSpan> {
+    if comp_len == 0 {
+        return Vec::new();
+    }
+    let style_for = |attr: u8| -> (ImeUnderlineStyle, bool) {
+        match attr {
+            ATTR_TARGET_CONVERTED => (ImeUnderlineStyle::ThickSolid, true),
+            ATTR_CONVERTED => (ImeUnderlineStyle::ThinSolid, false),
+            _ => (ImeUnderlineStyle::Dotted, false),
+        }
+    };
+
+    if clauses.len() >= 2 {
+        let mut out = Vec::new();
+        for pair in clauses.windows(2) {
+            let start = (pair[0] as usize).min(comp_len);
+            let end = (pair[1] as usize).min(comp_len);
+            if end > start {
+                let attr = attrs.get(start).copied().unwrap_or(ATTR_INPUT);
+                let (underline, selected) = style_for(attr);
+                out.push(ImeClauseSpan {
+                    start_char: start,
+                    end_char: end,
+                    underline,
+                    selected,
+                });
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    let attr = attrs.first().copied().unwrap_or(ATTR_INPUT);
+    let (underline, selected) = style_for(attr);
+    vec![ImeClauseSpan {
+        start_char: 0,
+        end_char: comp_len,
+        underline,
+        selected,
+    }]
+}
+
+/// Computes the screen-clamped CJK composition bar and candidate popup layout for `himc`.
+pub fn compute_ime_popup_layout(
+    pipeline: &KbdImePipeline,
+    himc: Himc,
+    thread_id: u32,
+    viewport_w: i32,
+    viewport_h: i32,
+) -> ImePopupLayout {
+    let vp_w = viewport_w.max(120);
+    let vp_h = viewport_h.max(80);
+    let hkl = pipeline.get_keyboard_layout(thread_id);
+    let layout_kind = layout_info_from_hkl(hkl).kind;
+
+    let Some(ctx) = pipeline.imm.context(himc) else {
+        return ImePopupLayout {
+            visible: false,
+            comp_rect: ImePopupRect::default(),
+            comp_text: String::new(),
+            reading_text: String::new(),
+            cursor_pos: 0,
+            clauses: Vec::new(),
+            cand_rect: None,
+            candidate_rows: Vec::new(),
+            page_index: 0,
+            page_count: 0,
+            prev_page_rect: None,
+            next_page_rect: None,
+            mode_badge: "A",
+        };
+    };
+
+    let mode_badge = mode_badge_for_layout(layout_kind, ctx.conversion_mode);
+    let comp_text = ctx.comp_str.clone();
+    let reading_text = ctx.comp_read_str.clone();
+    if !ctx.composing || comp_text.is_empty() {
+        return ImePopupLayout {
+            visible: false,
+            comp_rect: ImePopupRect::default(),
+            comp_text: String::new(),
+            reading_text: String::new(),
+            cursor_pos: 0,
+            clauses: Vec::new(),
+            cand_rect: None,
+            candidate_rows: Vec::new(),
+            page_index: 0,
+            page_count: 0,
+            prev_page_rect: None,
+            next_page_rect: None,
+            mode_badge,
+        };
+    }
+
+    let badge_w = 22;
+    let pad_x = 6;
+    let comp_h = 24;
+    let comp_w = (badge_w + pad_x * 2 + text_display_width_px(&comp_text) + 12)
+        .max(76)
+        .min(vp_w);
+
+    let anchor_x = ctx.composition_form.current_pos.x.max(0);
+    let anchor_y = ctx.composition_form.current_pos.y.max(0);
+    let comp_x = anchor_x.min((vp_w - comp_w).max(0));
+    let comp_y = anchor_y.min((vp_h - comp_h).max(0));
+    let comp_rect = ImePopupRect {
+        x: comp_x,
+        y: comp_y,
+        width: comp_w,
+        height: comp_h,
+    };
+
+    let comp_char_len = comp_text.chars().count();
+    let attrs = pipeline
+        .comp_attrs
+        .get(&himc)
+        .map(Vec::as_slice)
+        .unwrap_or(&ctx.comp_attr);
+    let clauses_raw = pipeline
+        .comp_clauses
+        .get(&himc)
+        .map(Vec::as_slice)
+        .unwrap_or(&ctx.comp_clauses);
+    let clauses = build_clause_spans(comp_char_len, attrs, clauses_raw);
+
+    let mut cand_rect = None;
+    let mut candidate_rows = Vec::new();
+    let mut page_index = 0u32;
+    let mut page_count = 0u32;
+    let mut prev_page_rect = None;
+    let mut next_page_rect = None;
+
+    if let Some(cl) = ctx.candidate_lists.first() {
+        if cl.visible && !cl.candidates.is_empty() {
+            let page_size = cl.page_size.max(1) as usize;
+            let total = cl.candidates.len();
+            let page_start = (cl.page_start as usize).min(total.saturating_sub(1));
+            let page_end = (page_start + page_size).min(total);
+            let page_slice = &cl.candidates[page_start..page_end];
+
+            page_index = (page_start / page_size) as u32;
+            page_count = total.div_ceil(page_size) as u32;
+
+            let row_h = 20;
+            let footer_h = 18;
+            let border = 2;
+            let max_text_w = page_slice
+                .iter()
+                .map(|s| text_display_width_px(s))
+                .max()
+                .unwrap_or(24);
+            let cand_w = (24 + max_text_w + 16).max(116).min(vp_w);
+            let cand_h = border * 2 + (page_slice.len() as i32) * row_h + footer_h;
+
+            let cand_x = comp_x.min((vp_w - cand_w).max(0));
+            // Place below composition bar unless it would overflow the bottom edge; flip above if needed.
+            let below_y = comp_rect.bottom() + 2;
+            let cand_y = if below_y + cand_h <= vp_h {
+                below_y
+            } else {
+                (comp_rect.y - cand_h - 2).max(0)
+            };
+
+            let crect = ImePopupRect {
+                x: cand_x,
+                y: cand_y,
+                width: cand_w,
+                height: cand_h,
+            };
+
+            for (offset, text) in page_slice.iter().enumerate() {
+                let global_idx = page_start + offset;
+                candidate_rows.push(ImeCandidateRowLayout {
+                    index: global_idx,
+                    display_number: (offset + 1) as u32,
+                    text: text.clone(),
+                    rect: ImePopupRect {
+                        x: cand_x + border,
+                        y: cand_y + border + (offset as i32) * row_h,
+                        width: cand_w - border * 2,
+                        height: row_h,
+                    },
+                    selected: global_idx == cl.selection as usize,
+                });
+            }
+
+            let footer_y = cand_y + cand_h - border - footer_h;
+            prev_page_rect = Some(ImePopupRect {
+                x: cand_x + border + 2,
+                y: footer_y + 1,
+                width: 18,
+                height: footer_h - 2,
+            });
+            next_page_rect = Some(ImePopupRect {
+                x: cand_x + cand_w - border - 20,
+                y: footer_y + 1,
+                width: 18,
+                height: footer_h - 2,
+            });
+            cand_rect = Some(crect);
+        }
+    }
+
+    ImePopupLayout {
+        visible: true,
+        comp_rect,
+        comp_text,
+        reading_text,
+        cursor_pos: ctx.cursor_pos.min(comp_char_len as u32),
+        clauses,
+        cand_rect,
+        candidate_rows,
+        page_index,
+        page_count,
+        prev_page_rect,
+        next_page_rect,
+        mode_badge,
+    }
+}
+
+/// Hit-tests a screen-space `(x, y)` coordinate against an `ImePopupLayout`.
+pub fn hit_test_ime_popup(layout: &ImePopupLayout, x: i32, y: i32) -> ImePopupHit {
+    if !layout.visible {
+        return ImePopupHit::None;
+    }
+    if let Some(prev) = layout.prev_page_rect {
+        if prev.contains(x, y) {
+            return ImePopupHit::PrevPage;
+        }
+    }
+    if let Some(next) = layout.next_page_rect {
+        if next.contains(x, y) {
+            return ImePopupHit::NextPage;
+        }
+    }
+    for row in &layout.candidate_rows {
+        if row.rect.contains(x, y) {
+            return ImePopupHit::CandidateRow(row.index);
+        }
+    }
+    if layout.comp_rect.contains(x, y) {
+        return ImePopupHit::CompBar;
+    }
+    ImePopupHit::None
+}
+
+/// Minimal 5x7 bitmap glyph rows (MSB = leftmost pixel) for digits, punctuation, and arrows.
+fn bitmap_glyph_5x7(ch: char) -> [u8; 7] {
+    match ch {
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
+        '3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
+        '<' => [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
+        '>' => [0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08],
+        'A' | 'a' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        ' ' => [0x00; 7],
+        _ if ch.is_ascii() => {
+            // Deterministic 5x7 stroke signature derived from the ASCII codepoint.
+            let b = ch as u8;
+            [
+                0x0E,
+                ((b & 0x1F) | 0x11) & 0x1F,
+                (((b >> 2) & 0x1F) | 0x10) & 0x1F,
+                0x1F,
+                (((b >> 1) & 0x1F) | 0x01) & 0x1F,
+                ((b & 0x1F) | 0x11) & 0x1F,
+                0x0E,
+            ]
+        }
+        _ => {
+            // CJK / Hangul / Kana ideograph stroke matrix derived deterministically from codepoint.
+            let cp = ch as u32;
+            [
+                0x1F,
+                0x15 | ((cp as u8) & 0x0A),
+                0x1F,
+                0x11 | (((cp >> 4) as u8) & 0x0E),
+                0x1F,
+                0x15 | (((cp >> 8) as u8) & 0x0A),
+                0x11,
+            ]
+        }
+    }
+}
+
+fn draw_text_5x7(surface: &mut ImePopupSurface, mut x: i32, y: i32, text: &str, color: u32) {
+    for ch in text.chars() {
+        let rows = bitmap_glyph_5x7(ch);
+        let wide = !ch.is_ascii();
+        for (ry, &bits) in rows.iter().enumerate() {
+            for rx in 0..5 {
+                if (bits & (1 << (4 - rx))) != 0 {
+                    if wide {
+                        let px = x + rx * 2;
+                        let py = y + (ry as i32) * 2;
+                        surface.fill_rect(px, py, 2, 2, color);
+                    } else {
+                        surface.set_pixel(x + rx, y + ry as i32, color);
+                    }
+                }
+            }
+        }
+        x += char_display_width_px(ch);
+    }
+}
+
+/// Renders the CJK composition bar and candidate popup into an ARGB32 `ImePopupSurface`.
+pub fn render_ime_popup(layout: &ImePopupLayout, palette: &ImePopupPalette) -> ImePopupSurface {
+    if !layout.visible {
+        return ImePopupSurface::new(0, 0, 0, 0, 0);
+    }
+
+    let mut min_x = layout.comp_rect.x;
+    let mut min_y = layout.comp_rect.y;
+    let mut max_x = layout.comp_rect.right();
+    let mut max_y = layout.comp_rect.bottom();
+
+    if let Some(cr) = layout.cand_rect {
+        min_x = min_x.min(cr.x);
+        min_y = min_y.min(cr.y);
+        max_x = max_x.max(cr.right());
+        max_y = max_y.max(cr.bottom());
+    }
+
+    let surf_w = (max_x - min_x).max(1) as u32;
+    let surf_h = (max_y - min_y).max(1) as u32;
+    let mut surface = ImePopupSurface::new(min_x, min_y, surf_w, surf_h, 0x0000_0000);
+
+    // 1. Render composition bar
+    let cx = layout.comp_rect.x - min_x;
+    let cy = layout.comp_rect.y - min_y;
+    let cw = layout.comp_rect.width;
+    let ch = layout.comp_rect.height;
+
+    surface.fill_rect(cx, cy, cw, ch, palette.bg);
+    surface.draw_rect_border(cx, cy, cw, ch, palette.border);
+
+    // Mode badge on the left edge ("あ", "ア", "中", "한", "A")
+    surface.fill_rect(cx + 1, cy + 1, 20, ch - 2, palette.badge_bg);
+    draw_text_5x7(&mut surface, cx + 4, cy + 5, layout.mode_badge, palette.badge_fg);
+
+    // Composition text + clause underlines + caret
+    let text_x0 = cx + 25;
+    let text_y = cy + 5;
+    let chars: Vec<char> = layout.comp_text.chars().collect();
+    let mut char_x_offsets = Vec::with_capacity(chars.len() + 1);
+    let mut cur_x = text_x0;
+    for &c in &chars {
+        char_x_offsets.push(cur_x);
+        cur_x += char_display_width_px(c);
+    }
+    char_x_offsets.push(cur_x);
+
+    draw_text_5x7(&mut surface, text_x0, text_y, &layout.comp_text, palette.text);
+
+    for span in &layout.clauses {
+        let sx = char_x_offsets.get(span.start_char).copied().unwrap_or(text_x0);
+        let ex = char_x_offsets.get(span.end_char).copied().unwrap_or(cur_x);
+        let uw = (ex - sx).max(1);
+        let uy = cy + ch - 4;
+        match span.underline {
+            ImeUnderlineStyle::Dotted => {
+                surface.draw_dotted_hline(sx, uy, uw, palette.underline_input);
+            }
+            ImeUnderlineStyle::ThinSolid => {
+                surface.fill_rect(sx, uy, uw, 1, palette.underline_converted);
+            }
+            ImeUnderlineStyle::ThickSolid => {
+                surface.fill_rect(sx, uy - 1, uw, 2, palette.underline_target);
+            }
+        }
+    }
+
+    let caret_x = char_x_offsets
+        .get(layout.cursor_pos as usize)
+        .copied()
+        .unwrap_or(cur_x);
+    surface.fill_rect(caret_x, cy + 4, 1, ch - 8, palette.caret);
+
+    // 2. Render candidate popup if visible
+    if let Some(cr) = layout.cand_rect {
+        let lx = cr.x - min_x;
+        let ly = cr.y - min_y;
+        surface.fill_rect(lx, ly, cr.width, cr.height, palette.bg);
+        surface.draw_rect_border(lx, ly, cr.width, cr.height, palette.border);
+
+        for row in &layout.candidate_rows {
+            let rx = row.rect.x - min_x;
+            let ry = row.rect.y - min_y;
+            let (fg, num_fg) = if row.selected {
+                surface.fill_rect(rx, ry, row.rect.width, row.rect.height, palette.selected_bg);
+                (palette.selected_fg, palette.selected_fg)
+            } else {
+                (palette.text, palette.number_fg)
+            };
+            let num_label = format!("{}.", row.display_number);
+            draw_text_5x7(&mut surface, rx + 4, ry + 6, &num_label, num_fg);
+            draw_text_5x7(&mut surface, rx + 22, ry + 3, &row.text, fg);
+        }
+
+        // Footer bar with "< 1/2 >" pagination indicator
+        let footer_h = 18;
+        let fy = ly + cr.height - 2 - footer_h;
+        surface.fill_rect(lx + 1, fy, cr.width - 2, footer_h, palette.footer_bg);
+        surface.fill_rect(lx + 1, fy, cr.width - 2, 1, palette.border);
+
+        if let Some(prev) = layout.prev_page_rect {
+            draw_text_5x7(
+                &mut surface,
+                prev.x - min_x + 5,
+                prev.y - min_y + 4,
+                "<",
+                palette.footer_fg,
+            );
+        }
+        let page_label = format!("{}/{}", layout.page_index + 1, layout.page_count.max(1));
+        let label_w = text_display_width_px(&page_label);
+        let center_x = lx + (cr.width - label_w) / 2;
+        draw_text_5x7(&mut surface, center_x, fy + 5, &page_label, palette.footer_fg);
+
+        if let Some(next) = layout.next_page_rect {
+            draw_text_5x7(
+                &mut surface,
+                next.x - min_x + 6,
+                next.y - min_y + 4,
+                ">",
+                palette.footer_fg,
+            );
+        }
+    }
+
+    surface
 }
 
 // ============================================================================
@@ -3519,6 +4907,9 @@ pub struct InputLangDialogController {
     pub pending_add_klid: Option<String>,
     pub selected_hkl: u32,
     pub closed_with_ok: Option<bool>,
+    pub language_bar_visible: bool,
+    pub shift_cancels_caps_lock: bool,
+    pub active_subdialog: Option<&'static str>,
 }
 
 impl InputLangDialogController {
@@ -3534,6 +4925,9 @@ impl InputLangDialogController {
             pending_add_klid: None,
             selected_hkl: active,
             closed_with_ok: None,
+            language_bar_visible: true,
+            shift_cancels_caps_lock: pipeline.shift_cancels_caps_lock,
+            active_subdialog: None,
         };
         ctrl.sync_from_pipeline(pipeline);
         ctrl
@@ -3585,6 +4979,26 @@ impl InputLangDialogController {
                     self.sync_from_pipeline(pipeline);
                 }
                 removed
+            }
+            IDC_BTN_PROPERTIES => {
+                let info = layout_info_from_hkl(self.selected_hkl);
+                self.active_subdialog = Some(if info.is_ime {
+                    "IME Properties"
+                } else {
+                    "Keyboard Layout Properties"
+                });
+                true
+            }
+            IDC_BTN_LANGUAGE_BAR => {
+                self.language_bar_visible = !self.language_bar_visible;
+                self.active_subdialog = Some("Language Bar Settings");
+                true
+            }
+            IDC_BTN_KEY_SETTINGS => {
+                self.shift_cancels_caps_lock = !self.shift_cancels_caps_lock;
+                pipeline.set_shift_cancels_caps_lock(self.shift_cancels_caps_lock);
+                self.active_subdialog = Some("Advanced Key Settings");
+                true
             }
             IDC_BTN_APPLY => {
                 let ok = pipeline
@@ -4191,5 +5605,249 @@ mod tests {
             .unwrap();
         assert_eq!(prev, HKL_RUSSIAN);
         assert_eq!(pipe.get_keyboard_layout(1), HKL_GERMAN);
+    }
+
+    #[test]
+    fn extended_dead_keys_combining_marks_and_full_map_virtual_key_ex() {
+        let mut tr = LayoutKeyTranslator::new();
+        let none = make_key_state(&[], &[]);
+
+        // Extended dead-key compositions and round-trip helpers
+        assert_eq!(DeadKeyAccent::Acute.compose('g', false), Some('ǵ'));
+        assert_eq!(DeadKeyAccent::Grave.compose('y', false), Some('ỳ'));
+        assert_eq!(DeadKeyAccent::Tilde.compose('e', false), Some('ẽ'));
+        assert_eq!(DeadKeyAccent::Diaeresis.compose('w', false), Some('ẅ'));
+        assert_eq!(DeadKeyAccent::Caron.compose('a', false), Some('ǎ'));
+        assert_eq!(DeadKeyAccent::Ring.compose('w', false), Some('ẘ'));
+        assert_eq!(DeadKeyAccent::Cedilla.compose('e', false), Some('ȩ'));
+        assert_eq!(DeadKeyAccent::Acute.combining_mark(), '\u{0301}');
+        assert_eq!(DeadKeyAccent::from_spacing_char('´'), Some(DeadKeyAccent::Acute));
+        assert_eq!(DeadKeyAccent::from_spacing_char('ˇ'), Some(DeadKeyAccent::Caron));
+
+        // Sequence helper: US-Intl acute + e + acute + acute -> "é''"
+        let seq = tr.compose_sequence(
+            &[
+                (VK_OEM_7 as u32, none),
+                (VK_E as u32, none),
+                (VK_OEM_7 as u32, none),
+                (VK_OEM_7 as u32, none),
+            ],
+            HKL_US_INTERNATIONAL,
+        );
+        assert_eq!(seq, "é''");
+
+        // MapVirtualKeyExW: VkToVsc / VkToVscEx / VscToVk / VscToVkEx
+        assert_eq!(tr.map_virtual_key_ex(VK_Y as u32, MapVkType::VkToVsc, HKL_US), 0x15);
+        assert_eq!(tr.map_virtual_key_ex(VK_Y as u32, MapVkType::VkToVsc, HKL_GERMAN), 0x2C);
+        assert_eq!(tr.map_virtual_key_ex(0x2C, MapVkType::VscToVk, HKL_GERMAN), VK_Y as u32);
+        assert_eq!(tr.map_virtual_key_ex(VK_Q as u32, MapVkType::VkToVsc, HKL_FRENCH), 0x1E);
+        assert_eq!(tr.map_virtual_key_ex(0x1E, MapVkType::VscToVk, HKL_FRENCH), VK_Q as u32);
+
+        // Extended AltGr (VK_RMENU) scan code 0xE038
+        assert_eq!(tr.map_virtual_key_ex(VK_RMENU as u32, MapVkType::VkToVscEx, HKL_GERMAN), 0xE038);
+        assert_eq!(tr.map_virtual_key_ex(VK_RMENU as u32, MapVkType::VkToVsc, HKL_GERMAN), 0x38);
+        assert_eq!(tr.map_virtual_key_ex(0xE038, MapVkType::VscToVkEx, HKL_GERMAN), VK_RMENU as u32);
+        assert_eq!(tr.map_virtual_key_ex(0xE038, MapVkType::VscToVk, HKL_GERMAN), VK_MENU as u32);
+    }
+
+    #[test]
+    fn altgr_synthetic_lctrl_and_syskeydown_emits_wm_char() {
+        let (mut wm, hwnd) = make_wm_and_window();
+        let mut pipe = KbdImePipeline::new();
+        pipe.load_keyboard_layout_w(Some(&mut wm), 1, hwnd, "00000407", KLF_ACTIVATE);
+
+        let mut ks = [0u8; 256];
+        // Press physical Right Alt (AltGr) on German layout -> synthesizes VK_LCONTROL + VK_CONTROL
+        pipe.process_key_event(1, VK_RMENU, true, false, &mut ks);
+        assert!(pipe.altgr_state.synthetic_lctrl_active);
+        assert_ne!(ks[VK_LCONTROL as usize] & 0x80, 0);
+        assert_ne!(ks[VK_RMENU as usize] & 0x80, 0);
+
+        // Even if delivered as WM_SYSKEYDOWN, AltGr on German emits WM_CHAR ('€'), not WM_SYSCHAR
+        let msgs = pipe.translate_message(&mut wm, 1, &syskeydown_msg(hwnd, VK_E), &ks);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].message, WM_CHAR);
+        assert_eq!(msgs[0].wparam, '€' as usize);
+
+        // Release Right Alt -> clears synthetic VK_LCONTROL cleanly
+        pipe.process_key_event(1, VK_RMENU, false, false, &mut ks);
+        assert!(!pipe.altgr_state.synthetic_lctrl_active);
+        assert_eq!(ks[VK_LCONTROL as usize] & 0x80, 0);
+        assert_eq!(ks[VK_CONTROL as usize] & 0x80, 0);
+
+        // Switching away from an AltGr layout while AltGr is held releases synthetic VK_LCONTROL
+        pipe.process_key_event(1, VK_RMENU, true, false, &mut ks);
+        assert!(pipe.altgr_state.synthetic_lctrl_active);
+        pipe.altgr_state.on_layout_change(false, &mut ks);
+        assert!(!pipe.altgr_state.synthetic_lctrl_active);
+        assert_eq!(ks[VK_LCONTROL as usize] & 0x80, 0);
+    }
+
+    #[test]
+    fn capslock_numlock_scrolllock_led_state_and_repeat_suppression() {
+        let mut pipe = KbdImePipeline::new();
+        let mut ks = [0u8; 256];
+
+        assert_eq!(pipe.led_state().indicator_flags(), 0);
+        assert_eq!(pipe.led_state().ps2_led_byte(), 0);
+
+        // Initial CapsLock keydown toggles LED ON
+        let leds = pipe.process_key_event(1, VK_CAPITAL, true, false, &mut ks);
+        assert!(leds.caps_lock);
+        assert_eq!(leds.indicator_flags(), KEYBOARD_CAPS_LOCK_ON);
+        assert_eq!(leds.ps2_led_byte(), 0x04);
+        assert_eq!(ks[VK_CAPITAL as usize], 0x81);
+
+        // Key-repeat must NOT flip CapsLock off
+        let leds_rep = pipe.process_key_event(1, VK_CAPITAL, true, true, &mut ks);
+        assert!(leds_rep.caps_lock);
+
+        // Key-up clears down bit (0x80) but preserves toggle bit (0x01)
+        let leds_up = pipe.process_key_event(1, VK_CAPITAL, false, false, &mut ks);
+        assert!(leds_up.caps_lock);
+        assert_eq!(ks[VK_CAPITAL as usize], 0x01);
+
+        // NumLock + ScrollLock + KanaLock
+        pipe.process_key_event(1, VK_NUMLOCK, true, false, &mut ks);
+        pipe.process_key_event(1, VK_SCROLL, true, false, &mut ks);
+        let all = pipe.process_key_event(1, VK_KANA, true, false, &mut ks);
+        assert_eq!(
+            all.indicator_flags(),
+            KEYBOARD_CAPS_LOCK_ON | KEYBOARD_NUM_LOCK_ON | KEYBOARD_SCROLL_LOCK_ON | KEYBOARD_KANA_LOCK_ON
+        );
+        assert_eq!(all.ps2_led_byte(), 0x07);
+
+        // Shift-cancels-CapsLock mode
+        pipe.set_shift_cancels_caps_lock(true);
+        let after_shift = pipe.process_key_event(1, VK_LSHIFT, true, false, &mut ks);
+        assert!(!after_shift.caps_lock);
+        assert_eq!(ks[VK_CAPITAL as usize] & 0x01, 0);
+    }
+
+    #[test]
+    fn cjk_composition_popup_layout_rendering_flip_and_click_commit() {
+        use crate::ui_dlls::imm32::ImmPoint;
+
+        let (mut wm, hwnd) = make_wm_and_window();
+        let mut pipe = KbdImePipeline::new();
+        pipe.load_keyboard_layout_w(Some(&mut wm), 1, hwnd, "00000411", KLF_ACTIVATE);
+        let himc = pipe.imm_get_context(hwnd as Hwnd).unwrap();
+        pipe.imm_set_open_status(himc, true);
+        pipe.imm_set_composition_window(
+            himc,
+            CompositionForm {
+                style: 0x0002,
+                current_pos: ImmPoint { x: 40, y: 30 },
+                ..CompositionForm::default()
+            },
+        );
+        let none = make_key_state(&[], &[]);
+
+        // Type "nihonn" -> "にほん" (ATTR_INPUT dotted underline)
+        for vk in [VK_N, VK_I, VK_H, VK_O, VK_N, VK_N] {
+            pipe.translate_message(&mut wm, 1, &keydown_msg(hwnd, vk), &none);
+        }
+        let layout_in = pipe.compute_ime_popup_layout(himc, 1, 640, 480);
+        assert!(layout_in.visible);
+        assert_eq!(layout_in.mode_badge, "あ");
+        assert_eq!(layout_in.comp_text, "にほん");
+        assert_eq!(layout_in.clauses[0].underline, ImeUnderlineStyle::Dotted);
+        assert!(layout_in.cand_rect.is_none());
+
+        // Press Space to enter Kanji conversion -> candidate popup + thick target underline
+        pipe.translate_message(&mut wm, 1, &keydown_msg(hwnd, VK_SPACE), &none);
+        let layout_conv = pipe.compute_ime_popup_layout(himc, 1, 640, 480);
+        assert_eq!(layout_conv.clauses[0].underline, ImeUnderlineStyle::ThickSolid);
+        let cand_rect = layout_conv.cand_rect.expect("candidate popup rect");
+        assert!(cand_rect.y > layout_conv.comp_rect.y);
+        assert!(layout_conv.candidate_rows.len() >= 2);
+        assert!(layout_conv.candidate_rows[0].selected);
+
+        // Render ARGB32 surface and verify real pixels (border, highlight, glyph ink)
+        let palette = ImePopupPalette::default();
+        let surf = render_ime_popup(&layout_conv, &palette);
+        assert!(surf.width > 0 && surf.height > 0);
+        assert!(surf.pixels.contains(&palette.border));
+        assert!(surf.pixels.contains(&palette.selected_bg));
+        assert!(surf.pixels.contains(&palette.underline_target));
+        assert!(surf.pixels.contains(&palette.badge_bg));
+
+        // Near bottom edge of viewport: candidate popup flips ABOVE composition bar
+        pipe.imm_set_composition_window(
+            himc,
+            CompositionForm {
+                style: 0x0002,
+                current_pos: ImmPoint { x: 40, y: 450 },
+                ..CompositionForm::default()
+            },
+        );
+        let layout_flip = pipe.compute_ime_popup_layout(himc, 1, 640, 480);
+        assert!(layout_flip.cand_rect.unwrap().y < layout_flip.comp_rect.y);
+
+        // Switch to Chinese Pinyin ("yi" -> 11 candidates, 2 pages) and test hit-testing + click commit
+        pipe.translate_message(&mut wm, 1, &keydown_msg(hwnd, VK_ESCAPE), &none);
+        pipe.load_keyboard_layout_w(Some(&mut wm), 1, hwnd, "00000804", KLF_ACTIVATE);
+        pipe.imm_set_composition_window(
+            himc,
+            CompositionForm {
+                style: 0x0002,
+                current_pos: ImmPoint { x: 20, y: 20 },
+                ..CompositionForm::default()
+            },
+        );
+        for vk in [VK_Y, VK_I] {
+            pipe.translate_message(&mut wm, 1, &keydown_msg(hwnd, vk), &none);
+        }
+        let zh_layout = pipe.compute_ime_popup_layout(himc, 1, 640, 480);
+        assert_eq!(zh_layout.mode_badge, "中");
+        assert_eq!(zh_layout.page_count, 2);
+        assert_eq!(zh_layout.page_index, 0);
+
+        // Click NextPage arrow -> advances to page 2
+        let next_r = zh_layout.next_page_rect.unwrap();
+        assert_eq!(
+            hit_test_ime_popup(&zh_layout, next_r.x + 2, next_r.y + 2),
+            ImePopupHit::NextPage
+        );
+        pipe.handle_ime_popup_click(&mut wm, 1, hwnd, himc, next_r.x + 2, next_r.y + 2, 640, 480);
+        let zh_page2 = pipe.compute_ime_popup_layout(himc, 1, 640, 480);
+        assert_eq!(zh_page2.page_index, 1);
+
+        // Click first candidate row on page 2 ("益") -> commits via WM_CHAR
+        let row0 = &zh_page2.candidate_rows[0];
+        let click_msgs = pipe.handle_ime_popup_click(
+            &mut wm,
+            1,
+            hwnd,
+            himc,
+            row0.rect.x + 4,
+            row0.rect.y + 4,
+            640,
+            480,
+        );
+        let committed: String = click_msgs
+            .iter()
+            .filter(|m| m.message == WM_CHAR)
+            .map(|m| char::from_u32(m.wparam as u32).unwrap())
+            .collect();
+        assert_eq!(committed, "益");
+    }
+
+    #[test]
+    fn input_lang_dialog_subdialog_buttons_wire_correctly() {
+        let (mut wm, hwnd) = make_wm_and_window();
+        let mut pipe = KbdImePipeline::new();
+        let mut dlg = InputLangDialogController::open(&pipe, 0x5000);
+
+        assert!(dlg.handle_command(IDC_BTN_PROPERTIES, &mut pipe, Some(&mut wm), hwnd));
+        assert_eq!(dlg.active_subdialog, Some("Keyboard Layout Properties"));
+
+        assert!(dlg.language_bar_visible);
+        assert!(dlg.handle_command(IDC_BTN_LANGUAGE_BAR, &mut pipe, Some(&mut wm), hwnd));
+        assert!(!dlg.language_bar_visible);
+
+        assert!(!dlg.shift_cancels_caps_lock);
+        assert!(dlg.handle_command(IDC_BTN_KEY_SETTINGS, &mut pipe, Some(&mut wm), hwnd));
+        assert!(dlg.shift_cancels_caps_lock);
     }
 }

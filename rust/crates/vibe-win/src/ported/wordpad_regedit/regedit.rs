@@ -5,7 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::wordpad::UiRect;
+use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
+
+use super::wordpad::{
+    aligned_text_x, centered_text_y, fill_rect_rgba32, strip_mnemonic_ampersands,
+    stroke_rect_rgba32, ParagraphAlignment, UiRect,
+};
 
 // PORT-REF: regedit.exe:base/fs/utils/regedit/regedit.h:ID_IMPORTREGFILE
 pub const ID_IMPORTREGFILE: u16 = 0x0101;
@@ -463,6 +468,7 @@ pub struct RegEditState {
     pub find_query: RegFindQuery,
     pub last_copied_key_name: Option<String>,
     last_find_index: Option<usize>,
+    column_widths: [i32; 3],
 }
 
 impl Default for RegEditState {
@@ -611,6 +617,11 @@ impl RegEditState {
             find_query: RegFindQuery::default(),
             last_copied_key_name: None,
             last_find_index: None,
+            column_widths: [
+                REGEDIT_LIST_COLUMNS[0].1,
+                REGEDIT_LIST_COLUMNS[1].1,
+                REGEDIT_LIST_COLUMNS[2].1,
+            ],
         }
     }
 
@@ -621,7 +632,9 @@ impl RegEditState {
         let body_y = menu_h;
         let body_h = (height - menu_h - status_h).max(0);
         let splitter_w = 4;
-        let left_w = self.split_x.clamp(100, (width - 120).max(100));
+        let max_left = (width - 120).max(100).min((width - splitter_w).max(0));
+        let min_left = 100.min(max_left);
+        let left_w = self.split_x.clamp(min_left, max_left);
         let right_x = left_w + splitter_w;
         let right_w = (width - right_x).max(0);
         let header_h = 22;
@@ -713,17 +726,23 @@ impl RegEditState {
         }
     }
 
-    /// Collapse a tree node by path.
+    /// Collapse a tree node by path. If the selected key is a descendant, move selection to this node.
     pub fn collapse_path(&mut self, path: &str) {
         let canon = Self::canonical_path(path);
         self.expanded_paths.remove(&canon);
+        let prefix = format!("{canon}\\");
+        if self.selected_key_path.starts_with(&prefix) {
+            self.selected_key_path = canon;
+            self.selected_value_name = None;
+            self.focus_pane = RegEditFocusPane::Tree;
+        }
     }
 
     /// Toggle expansion of a tree node by path.
     pub fn toggle_expand(&mut self, path: &str) {
         let canon = Self::canonical_path(path);
         if self.expanded_paths.contains(&canon) {
-            self.expanded_paths.remove(&canon);
+            self.collapse_path(&canon);
         } else {
             self.expand_path(&canon);
         }
@@ -938,13 +957,18 @@ impl RegEditState {
         }
     }
 
+    /// Cancel an active inline rename (`Escape`).
+    pub fn cancel_rename(&mut self) {
+        self.inline_rename = None;
+    }
+
     /// Commit an active inline rename (`Enter`).
     pub fn commit_rename(&mut self, new_name: &str) -> Result<(), &'static str> {
         let trimmed = new_name.trim();
         if trimmed.is_empty() || trimmed.contains('\\') {
             return Err("invalid registry name");
         }
-        let Some(target) = self.inline_rename.take() else {
+        let Some(target) = self.inline_rename.clone() else {
             return Err("no active inline rename");
         };
         match target {
@@ -955,6 +979,7 @@ impl RegEditState {
                 }
                 let old_leaf = parts.last().unwrap().clone();
                 if old_leaf == trimmed {
+                    self.inline_rename = None;
                     return Ok(());
                 }
                 let parent_path = format!("{COMPUTER_ROOT}\\{}", parts[..parts.len() - 1].join("\\"));
@@ -987,6 +1012,7 @@ impl RegEditState {
                 if self.selected_key_path == path {
                     self.selected_key_path = new_path;
                 }
+                self.inline_rename = None;
                 Ok(())
             }
             InlineRenameTarget::Value { key_path, old_name, .. } => {
@@ -994,6 +1020,7 @@ impl RegEditState {
                     return Err("cannot rename (Default)");
                 }
                 if old_name == trimmed {
+                    self.inline_rename = None;
                     return Ok(());
                 }
                 let Some(key) = self.get_key_mut(&key_path) else {
@@ -1007,6 +1034,7 @@ impl RegEditState {
                 };
                 key.values.insert(trimmed.to_string(), val);
                 self.selected_value_name = Some(trimmed.to_string());
+                self.inline_rename = None;
                 Ok(())
             }
         }
@@ -1170,7 +1198,11 @@ impl RegEditState {
             ValueEditorModal::EditBinary { key_path, value_name, hex_text } => {
                 let bytes = parse_hex_bytes(&hex_text)?;
                 let key = self.get_key_mut(&key_path).ok_or("key not found")?;
-                key.values.insert(value_name, RegValueData::Binary(bytes));
+                if value_name.is_empty() {
+                    key.default_value = Some(String::from_utf8_lossy(&bytes).into_owned());
+                } else {
+                    key.values.insert(value_name, RegValueData::Binary(bytes));
+                }
             }
             ValueEditorModal::EditMultiString { key_path, value_name, lines_text } => {
                 let lines: Vec<String> = lines_text
@@ -1340,6 +1372,817 @@ impl RegEditState {
             _ => false,
         }
     }
+
+    /// Resize the left/right pane splitter safely within the window bounds.
+    pub fn set_split_x(&mut self, width: i32, new_x: i32) {
+        let max_left = (width - 120).max(100).min((width - 4).max(0));
+        let min_left = 100.min(max_left);
+        self.split_x = new_x.clamp(min_left, max_left);
+    }
+
+    /// Resize one of the 3 right-pane columns (`0 = Name`, `1 = Type`, `2 = Data`).
+    pub fn set_column_width(&mut self, col_index: usize, new_width: i32) {
+        if col_index < 3 {
+            self.column_widths[col_index] = new_width.clamp(48, 800);
+        }
+    }
+
+    /// Resolve effective 3-column widths (`Name`, `Type`, `Data`) for a given `list_pane.w`.
+    pub fn effective_column_widths(&self, list_width: i32) -> [i32; 3] {
+        let w = list_width.max(0);
+        if w == 0 {
+            return [0, 0, 0];
+        }
+        let c0 = self.column_widths[0].min(w);
+        let rem1 = (w - c0).max(0);
+        let c1 = self.column_widths[1].min(rem1);
+        let c2 = (w - c0 - c1).max(0);
+        [c0, c1, c2]
+    }
+
+    /// Compute exact geometry and centered text placement for the 5-item RegEdit menu bar.
+    pub fn menu_bar_item_layouts(&self, width: i32, height: i32) -> Vec<RegEditMenuItemLayout> {
+        let layout = self.compute_layout(width, height);
+        let bar = layout.menu_bar;
+        let style = TextStyle::regular(11.0);
+        let text_y = centered_text_y(bar.y, bar.h, style);
+        let mut x = bar.x + 4;
+        let mut out = Vec::with_capacity(REGEDIT_MENUBAR.len());
+        for (index, popup) in REGEDIT_MENUBAR.iter().enumerate() {
+            let label = strip_mnemonic_ampersands(popup.title);
+            let tw = measure_text_px(&label, style);
+            let bw = (tw + 12).max(28);
+            let rect = UiRect::new(x, bar.y + 1, bw, (bar.h - 2).max(1));
+            let text_x = aligned_text_x(rect.x, rect.w, tw, ParagraphAlignment::Center, 4);
+            out.push(RegEditMenuItemLayout {
+                index,
+                label,
+                rect,
+                text_x,
+                text_y,
+            });
+            x += bw + 2;
+        }
+        out
+    }
+
+    /// Compute exact row, `[+]`/`[-]` toggle box, icon, and vertically centered label geometry
+    /// for every visible row in the left `SysTreeView32` pane.
+    pub fn tree_row_layouts(&self, width: i32, height: i32) -> Vec<RegEditTreeRowLayout> {
+        let layout = self.compute_layout(width, height);
+        let pane = layout.tree_pane;
+        let rows = self.visible_tree_rows();
+        let style = TextStyle::regular(11.0);
+        let mut out = Vec::with_capacity(rows.len());
+
+        for (row_index, row) in rows.into_iter().enumerate() {
+            let y = pane.y + 2 + (row_index as i32) * REGEDIT_TREE_ROW_HEIGHT;
+            let row_rect = UiRect::new(pane.x, y, pane.w, REGEDIT_TREE_ROW_HEIGHT);
+            let indent = (row.depth as i32) * REGEDIT_TREE_INDENT_PX;
+            let toggle_x = pane.x + 6 + indent;
+            let toggle_y = y + (REGEDIT_TREE_ROW_HEIGHT - 9) / 2;
+            let toggle_rect = if row.has_children {
+                Some(UiRect::new(toggle_x, toggle_y, 9, 9))
+            } else {
+                None
+            };
+            let icon_x = toggle_x + 13;
+            let icon_y = y + (REGEDIT_TREE_ROW_HEIGHT - 12) / 2;
+            let icon_rect = UiRect::new(icon_x, icon_y, 14, 12);
+            let text_x = icon_rect.right() + 5;
+            let text_y = centered_text_y(row_rect.y, row_rect.h, style);
+            let clip_right = (pane.right() - 2).max(text_x);
+            let label_rect = UiRect::new(text_x, y, (clip_right - text_x).max(0), REGEDIT_TREE_ROW_HEIGHT);
+
+            out.push(RegEditTreeRowLayout {
+                row_index,
+                path: row.path,
+                label: row.label,
+                depth: row.depth,
+                has_children: row.has_children,
+                expanded: row.expanded,
+                selected: row.selected,
+                row_rect,
+                toggle_rect,
+                icon_rect,
+                label_rect,
+                text_x,
+                text_y,
+                clip_right,
+            });
+        }
+        out
+    }
+
+    /// Compute exact geometry and centered text placement for the 3-column `SysHeader32` (`Name | Type | Data`).
+    pub fn list_header_layouts(&self, width: i32, height: i32) -> Vec<RegEditColumnHeaderLayout> {
+        let layout = self.compute_layout(width, height);
+        let hdr = layout.list_header;
+        let widths = self.effective_column_widths(hdr.w);
+        let style = TextStyle::regular(11.0);
+        let text_y = centered_text_y(hdr.y, hdr.h, style);
+        let mut x = hdr.x;
+        let mut out = Vec::with_capacity(3);
+        for (index, &(title, _)) in REGEDIT_LIST_COLUMNS.iter().enumerate() {
+            let cw = widths[index];
+            let rect = UiRect::new(x, hdr.y, cw, hdr.h);
+            let text_x = rect.x + REGEDIT_CELL_PAD_X;
+            let clip_right = (rect.right() - 4).max(text_x);
+            out.push(RegEditColumnHeaderLayout {
+                index,
+                title,
+                rect,
+                text_x,
+                text_y,
+                clip_right,
+            });
+            x += cw;
+        }
+        out
+    }
+
+    /// Compute exact row and 3-column cell geometry with aligned baselines and strict column clipping
+    /// for every visible row in the right `SysListView32` pane.
+    pub fn list_row_layouts(&self, width: i32, height: i32) -> Vec<RegEditListRowLayout> {
+        let layout = self.compute_layout(width, height);
+        let pane = layout.list_pane;
+        let widths = self.effective_column_widths(pane.w);
+        let rows = self.visible_list_rows();
+        let style = TextStyle::regular(11.0);
+        let mut out = Vec::with_capacity(rows.len());
+
+        let c0_x = pane.x;
+        let c1_x = c0_x + widths[0];
+        let c2_x = c1_x + widths[1];
+
+        for (row_index, row) in rows.into_iter().enumerate() {
+            let y = pane.y + (row_index as i32) * REGEDIT_LIST_ROW_HEIGHT;
+            let row_rect = UiRect::new(pane.x, y, pane.w, REGEDIT_LIST_ROW_HEIGHT);
+            let text_y = centered_text_y(row_rect.y, row_rect.h, style);
+
+            let icon_rect = UiRect::new(c0_x + 4, y + (REGEDIT_LIST_ROW_HEIGHT - 12) / 2, 12, 12);
+            let name_rect = UiRect::new(c0_x, y, widths[0], REGEDIT_LIST_ROW_HEIGHT);
+            let name_text_x = icon_rect.right() + 5;
+            let name_cell = RegEditListCellLayout {
+                rect: name_rect,
+                text_x: name_text_x,
+                text_y,
+                clip_right: (name_rect.right() - 4).max(name_text_x),
+            };
+
+            let type_rect = UiRect::new(c1_x, y, widths[1], REGEDIT_LIST_ROW_HEIGHT);
+            let type_text_x = type_rect.x + REGEDIT_CELL_PAD_X;
+            let type_cell = RegEditListCellLayout {
+                rect: type_rect,
+                text_x: type_text_x,
+                text_y,
+                clip_right: (type_rect.right() - 4).max(type_text_x),
+            };
+
+            let data_rect = UiRect::new(c2_x, y, widths[2], REGEDIT_LIST_ROW_HEIGHT);
+            let data_text_x = data_rect.x + REGEDIT_CELL_PAD_X;
+            let data_cell = RegEditListCellLayout {
+                rect: data_rect,
+                text_x: data_text_x,
+                text_y,
+                clip_right: (data_rect.right() - 4).max(data_text_x),
+            };
+
+            out.push(RegEditListRowLayout {
+                row_index,
+                raw_name: row.raw_name,
+                name_col: row.name_col,
+                type_col: row.type_col,
+                data_col: row.data_col,
+                selected: row.selected,
+                row_rect,
+                icon_rect,
+                name_cell,
+                type_cell,
+                data_cell,
+            });
+        }
+        out
+    }
+
+    /// Hit-test a client coordinate `(px, py)` against RegEdit's menu bar, tree pane, splitter,
+    /// list header, list rows, and status bar.
+    pub fn hit_test(&self, width: i32, height: i32, px: i32, py: i32) -> RegEditHitTarget {
+        for item in self.menu_bar_item_layouts(width, height) {
+            if item.rect.contains(px, py) {
+                return RegEditHitTarget::MenuBar(item.index);
+            }
+        }
+        let layout = self.compute_layout(width, height);
+        if layout.splitter.contains(px, py) {
+            return RegEditHitTarget::Splitter;
+        }
+        if layout.tree_pane.contains(px, py) {
+            for row in self.tree_row_layouts(width, height) {
+                if row.row_rect.contains(px, py) {
+                    if let Some(toggle) = row.toggle_rect {
+                        // Slightly generous hit area around the 9x9 [+]/[-] box for crisp clicking.
+                        let hit_box = UiRect::new(toggle.x - 2, toggle.y - 2, toggle.w + 4, toggle.h + 4);
+                        if hit_box.contains(px, py) {
+                            return RegEditHitTarget::TreeToggle(row.path);
+                        }
+                    }
+                    return RegEditHitTarget::TreeRow(row.path);
+                }
+            }
+            return RegEditHitTarget::None;
+        }
+        if layout.list_header.contains(px, py) {
+            for col in self.list_header_layouts(width, height) {
+                if col.rect.contains(px, py) {
+                    return RegEditHitTarget::ListHeader(col.index);
+                }
+            }
+        }
+        if layout.list_pane.contains(px, py) {
+            for row in self.list_row_layouts(width, height) {
+                if row.row_rect.contains(px, py) {
+                    return RegEditHitTarget::ListRow(row.raw_name);
+                }
+            }
+            return RegEditHitTarget::ListEmptyArea;
+        }
+        if let Some(sb) = layout.status_bar {
+            if sb.contains(px, py) {
+                return RegEditHitTarget::StatusBar;
+            }
+        }
+        RegEditHitTarget::None
+    }
+
+    /// Handle a primary mouse click at `(px, py)`.
+    pub fn handle_mouse_down(&mut self, width: i32, height: i32, px: i32, py: i32) -> RegEditHitTarget {
+        let hit = self.hit_test(width, height, px, py);
+        match &hit {
+            RegEditHitTarget::TreeToggle(path) => {
+                self.toggle_expand(path);
+                self.focus_pane = RegEditFocusPane::Tree;
+            }
+            RegEditHitTarget::TreeRow(path) => {
+                let _ = self.select_key(path);
+            }
+            RegEditHitTarget::ListRow(raw_name) => {
+                let _ = self.select_value(raw_name);
+            }
+            RegEditHitTarget::ListEmptyArea => {
+                self.selected_value_name = None;
+                self.focus_pane = RegEditFocusPane::List;
+            }
+            _ => {}
+        }
+        hit
+    }
+
+    /// Handle a double-click at `(px, py)`: toggles tree node expansion or opens the value editor modal.
+    pub fn handle_double_click(&mut self, width: i32, height: i32, px: i32, py: i32) -> RegEditHitTarget {
+        let hit = self.hit_test(width, height, px, py);
+        match &hit {
+            RegEditHitTarget::TreeRow(path) | RegEditHitTarget::TreeToggle(path) => {
+                let _ = self.select_key(path);
+                self.toggle_expand(path);
+            }
+            RegEditHitTarget::ListRow(raw_name) => {
+                if self.select_value(raw_name) {
+                    let _ = self.open_value_editor(false);
+                }
+            }
+            _ => {}
+        }
+        hit
+    }
+
+    /// Handle keyboard navigation, modal/rename commit/cancel, and RegEdit accelerators.
+    pub fn handle_key_down(&mut self, vk: u16, ctrl: bool, shift: bool, alt: bool) -> bool {
+        const VK_TAB: u16 = 0x09;
+        const VK_RETURN: u16 = 0x0D;
+        const VK_ESCAPE: u16 = 0x1B;
+        const VK_END: u16 = 0x23;
+        const VK_HOME: u16 = 0x24;
+        const VK_LEFT: u16 = 0x25;
+        const VK_UP: u16 = 0x26;
+        const VK_RIGHT: u16 = 0x27;
+        const VK_DOWN: u16 = 0x28;
+
+        if self.active_modal.is_some() {
+            return match vk {
+                VK_RETURN => self.commit_value_editor().is_ok(),
+                VK_ESCAPE => {
+                    self.cancel_value_editor();
+                    true
+                }
+                _ => false,
+            };
+        }
+
+        if let Some(rename) = self.inline_rename.clone() {
+            return match vk {
+                VK_RETURN => {
+                    let draft = match rename {
+                        InlineRenameTarget::Key { draft, .. }
+                        | InlineRenameTarget::Value { draft, .. } => draft,
+                    };
+                    self.commit_rename(&draft).is_ok()
+                }
+                VK_ESCAPE => {
+                    self.cancel_rename();
+                    true
+                }
+                _ => false,
+            };
+        }
+
+        if let Some(cmd) = translate_regedit_accelerator(vk, ctrl, shift, alt) {
+            return self.execute_command(cmd);
+        }
+
+        if ctrl || alt {
+            return false;
+        }
+
+        if vk == VK_TAB {
+            match self.focus_pane {
+                RegEditFocusPane::Tree => {
+                    self.focus_pane = RegEditFocusPane::List;
+                    if self.selected_value_name.is_none() && self.get_key(&self.selected_key_path).is_some() {
+                        self.selected_value_name = Some(String::new());
+                    }
+                }
+                RegEditFocusPane::List => {
+                    self.focus_pane = RegEditFocusPane::Tree;
+                }
+            }
+            return true;
+        }
+
+        match self.focus_pane {
+            RegEditFocusPane::Tree => {
+                let rows = self.visible_tree_rows();
+                let cur_idx = rows
+                    .iter()
+                    .position(|r| r.path == self.selected_key_path)
+                    .unwrap_or(0);
+                match vk {
+                    VK_UP => {
+                        if cur_idx > 0 {
+                            let target = rows[cur_idx - 1].path.clone();
+                            return self.select_key(&target);
+                        }
+                        false
+                    }
+                    VK_DOWN => {
+                        if cur_idx + 1 < rows.len() {
+                            let target = rows[cur_idx + 1].path.clone();
+                            return self.select_key(&target);
+                        }
+                        false
+                    }
+                    VK_HOME => {
+                        if let Some(first) = rows.first() {
+                            return self.select_key(&first.path);
+                        }
+                        false
+                    }
+                    VK_END => {
+                        if let Some(last) = rows.last() {
+                            return self.select_key(&last.path);
+                        }
+                        false
+                    }
+                    VK_RIGHT => {
+                        let Some(cur) = rows.get(cur_idx) else {
+                            return false;
+                        };
+                        if !cur.has_children {
+                            return false;
+                        }
+                        if !cur.expanded {
+                            return self.expand_path(&cur.path);
+                        }
+                        if let Some(child) = rows.get(cur_idx + 1) {
+                            if child.depth == cur.depth + 1 {
+                                return self.select_key(&child.path);
+                            }
+                        }
+                        false
+                    }
+                    VK_LEFT => {
+                        let Some(cur) = rows.get(cur_idx) else {
+                            return false;
+                        };
+                        if cur.expanded {
+                            self.collapse_path(&cur.path);
+                            return true;
+                        }
+                        if let Some(pos) = cur.path.rfind('\\') {
+                            let parent = cur.path[..pos].to_string();
+                            return self.select_key(&parent);
+                        }
+                        false
+                    }
+                    _ => false,
+                }
+            }
+            RegEditFocusPane::List => {
+                let rows = self.visible_list_rows();
+                if rows.is_empty() {
+                    return false;
+                }
+                let cur_idx = self
+                    .selected_value_name
+                    .as_deref()
+                    .and_then(|sel| rows.iter().position(|r| r.raw_name == sel))
+                    .unwrap_or(0);
+                match vk {
+                    VK_UP => {
+                        let next_idx = cur_idx.saturating_sub(1);
+                        self.select_value(&rows[next_idx].raw_name)
+                    }
+                    VK_DOWN => {
+                        let next_idx = (cur_idx + 1).min(rows.len() - 1);
+                        self.select_value(&rows[next_idx].raw_name)
+                    }
+                    VK_HOME => self.select_value(&rows[0].raw_name),
+                    VK_END => self.select_value(&rows[rows.len() - 1].raw_name),
+                    VK_RETURN => {
+                        if self.selected_value_name.is_none() {
+                            let _ = self.select_value(&rows[0].raw_name);
+                        }
+                        self.open_value_editor(false)
+                    }
+                    _ => false,
+                }
+            }
+        }
+    }
+
+    /// Render the full RegEdit window into a straight-alpha RGBA32 framebuffer with crisp
+    /// row/column text alignment, expandable tree indicators, and optional value editor modal.
+    pub fn render_rgba32(&self, buf: &mut [u8], width: usize, height: usize) {
+        if width == 0 || height == 0 || buf.len() < width * height * 4 {
+            return;
+        }
+        let w = width as i32;
+        let h = height as i32;
+        let layout = self.compute_layout(w, h);
+        let ui_style = TextStyle::regular(11.0);
+
+        fill_rect_rgba32(buf, width, UiRect::new(0, 0, w, h), [0xFF, 0xFF, 0xFF, 0xFF]);
+
+        // Menu bar
+        fill_rect_rgba32(buf, width, layout.menu_bar, [0xEC, 0xE9, 0xD8, 0xFF]);
+        fill_rect_rgba32(
+            buf,
+            width,
+            UiRect::new(0, layout.menu_bar.bottom() - 1, w, 1),
+            [0xC0, 0xBC, 0xAE, 0xFF],
+        );
+        for item in self.menu_bar_item_layouts(w, h) {
+            draw_text_rgba32(
+                buf,
+                width,
+                item.text_x,
+                item.text_y,
+                &item.label,
+                [0x10, 0x10, 0x10, 0xFF],
+                ui_style,
+                item.rect.right() - 2,
+            );
+        }
+
+        // Left SysTreeView32 pane
+        fill_rect_rgba32(buf, width, layout.tree_pane, [0xFF, 0xFF, 0xFF, 0xFF]);
+        for row in self.tree_row_layouts(w, h) {
+            if row.row_rect.y >= layout.tree_pane.bottom() {
+                break;
+            }
+            if row.selected {
+                let sel_bg = if self.focus_pane == RegEditFocusPane::Tree {
+                    [0x31, 0x6A, 0xC5, 0xFF]
+                } else {
+                    [0xD8, 0xD8, 0xD8, 0xFF]
+                };
+                fill_rect_rgba32(buf, width, row.label_rect, sel_bg);
+            }
+            if let Some(tog) = row.toggle_rect {
+                fill_rect_rgba32(buf, width, tog, [0xFF, 0xFF, 0xFF, 0xFF]);
+                stroke_rect_rgba32(buf, width, tog, [0x80, 0x80, 0x80, 0xFF]);
+                // Horizontal minus bar
+                fill_rect_rgba32(buf, width, UiRect::new(tog.x + 2, tog.y + 4, 5, 1), [0x20, 0x20, 0x20, 0xFF]);
+                if !row.expanded {
+                    // Vertical bar to form [+]
+                    fill_rect_rgba32(buf, width, UiRect::new(tog.x + 4, tog.y + 2, 1, 5), [0x20, 0x20, 0x20, 0xFF]);
+                }
+            }
+            // Folder/Computer icon
+            let folder_col = if row.depth == 0 {
+                [0x50, 0x80, 0xB8, 0xFF]
+            } else {
+                [0xE8, 0xC0, 0x48, 0xFF]
+            };
+            fill_rect_rgba32(buf, width, row.icon_rect, folder_col);
+            stroke_rect_rgba32(buf, width, row.icon_rect, [0x90, 0x74, 0x28, 0xFF]);
+
+            let fg = if row.selected && self.focus_pane == RegEditFocusPane::Tree {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            } else {
+                [0x10, 0x10, 0x10, 0xFF]
+            };
+            draw_text_rgba32(
+                buf,
+                width,
+                row.text_x,
+                row.text_y,
+                &row.label,
+                fg,
+                ui_style,
+                row.clip_right,
+            );
+        }
+
+        // Splitter
+        fill_rect_rgba32(buf, width, layout.splitter, [0xEC, 0xE9, 0xD8, 0xFF]);
+        fill_rect_rgba32(
+            buf,
+            width,
+            UiRect::new(layout.splitter.x, layout.splitter.y, 1, layout.splitter.h),
+            [0xA8, 0xA4, 0x98, 0xFF],
+        );
+        fill_rect_rgba32(
+            buf,
+            width,
+            UiRect::new(layout.splitter.right() - 1, layout.splitter.y, 1, layout.splitter.h),
+            [0xA8, 0xA4, 0x98, 0xFF],
+        );
+
+        // Right SysHeader32 (Name | Type | Data)
+        fill_rect_rgba32(buf, width, layout.list_header, [0xEC, 0xE9, 0xD8, 0xFF]);
+        for col in self.list_header_layouts(w, h) {
+            fill_rect_rgba32(
+                buf,
+                width,
+                UiRect::new(col.rect.right() - 1, col.rect.y + 2, 1, (col.rect.h - 4).max(1)),
+                [0xA8, 0xA4, 0x98, 0xFF],
+            );
+            draw_text_rgba32(
+                buf,
+                width,
+                col.text_x,
+                col.text_y,
+                col.title,
+                [0x18, 0x18, 0x18, 0xFF],
+                ui_style,
+                col.clip_right,
+            );
+        }
+        fill_rect_rgba32(
+            buf,
+            width,
+            UiRect::new(layout.list_header.x, layout.list_header.bottom() - 1, layout.list_header.w, 1),
+            [0xA8, 0xA4, 0x98, 0xFF],
+        );
+
+        // Right SysListView32 rows
+        fill_rect_rgba32(buf, width, layout.list_pane, [0xFF, 0xFF, 0xFF, 0xFF]);
+        for row in self.list_row_layouts(w, h) {
+            if row.row_rect.y >= layout.list_pane.bottom() {
+                break;
+            }
+            if row.selected {
+                let sel_bg = if self.focus_pane == RegEditFocusPane::List {
+                    [0x31, 0x6A, 0xC5, 0xFF]
+                } else {
+                    [0xD8, 0xD8, 0xD8, 0xFF]
+                };
+                fill_rect_rgba32(buf, width, row.row_rect, sel_bg);
+            }
+            let icon_col = if row.type_col == "REG_DWORD" || row.type_col == "REG_BINARY" {
+                [0x28, 0x64, 0xB8, 0xFF]
+            } else {
+                [0xB8, 0x38, 0x38, 0xFF]
+            };
+            fill_rect_rgba32(buf, width, row.icon_rect, [0xFF, 0xFF, 0xFF, 0xFF]);
+            stroke_rect_rgba32(buf, width, row.icon_rect, icon_col);
+
+            let fg = if row.selected && self.focus_pane == RegEditFocusPane::List {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            } else {
+                [0x10, 0x10, 0x10, 0xFF]
+            };
+            draw_text_rgba32(
+                buf,
+                width,
+                row.name_cell.text_x,
+                row.name_cell.text_y,
+                &row.name_col,
+                fg,
+                ui_style,
+                row.name_cell.clip_right,
+            );
+            draw_text_rgba32(
+                buf,
+                width,
+                row.type_cell.text_x,
+                row.type_cell.text_y,
+                row.type_col,
+                fg,
+                ui_style,
+                row.type_cell.clip_right,
+            );
+            draw_text_rgba32(
+                buf,
+                width,
+                row.data_cell.text_x,
+                row.data_cell.text_y,
+                &row.data_col,
+                fg,
+                ui_style,
+                row.data_cell.clip_right,
+            );
+        }
+
+        // Status bar
+        if let Some(sb) = layout.status_bar {
+            fill_rect_rgba32(buf, width, sb, [0xEC, 0xE9, 0xD8, 0xFF]);
+            fill_rect_rgba32(buf, width, UiRect::new(sb.x, sb.y, sb.w, 1), [0xC0, 0xBC, 0xAE, 0xFF]);
+            let sy = centered_text_y(sb.y, sb.h, ui_style);
+            draw_text_rgba32(
+                buf,
+                width,
+                sb.x + 8,
+                sy,
+                &self.status_bar_text(),
+                [0x20, 0x20, 0x20, 0xFF],
+                ui_style,
+                sb.right() - 6,
+            );
+        }
+
+        // Active Value Editor Modal overlay
+        if let Some(modal) = &self.active_modal {
+            let mw = 340.min((w - 24).max(180));
+            let mh = 150.min((h - 24).max(110));
+            let mx = (w - mw) / 2;
+            let my = (h - mh) / 2;
+            let dlg = UiRect::new(mx, my, mw, mh);
+            fill_rect_rgba32(buf, width, dlg, [0xEC, 0xE9, 0xD8, 0xFF]);
+            stroke_rect_rgba32(buf, width, dlg, [0x40, 0x40, 0x40, 0xFF]);
+
+            let title_bar = UiRect::new(dlg.x + 1, dlg.y + 1, dlg.w - 2, 22);
+            fill_rect_rgba32(buf, width, title_bar, [0x0A, 0x24, 0x6A, 0xFF]);
+            draw_text_rgba32(
+                buf,
+                width,
+                title_bar.x + 8,
+                centered_text_y(title_bar.y, title_bar.h, TextStyle::bold(11.0)),
+                modal.dialog_title(),
+                [0xFF, 0xFF, 0xFF, 0xFF],
+                TextStyle::bold(11.0),
+                title_bar.right() - 6,
+            );
+
+            draw_text_rgba32(
+                buf,
+                width,
+                dlg.x + 12,
+                dlg.y + 32,
+                &format!("Value name: {}", modal.display_value_name()),
+                [0x10, 0x10, 0x10, 0xFF],
+                ui_style,
+                dlg.right() - 12,
+            );
+
+            let input_r = UiRect::new(dlg.x + 12, dlg.y + 54, dlg.w - 24, 22);
+            fill_rect_rgba32(buf, width, input_r, [0xFF, 0xFF, 0xFF, 0xFF]);
+            stroke_rect_rgba32(buf, width, input_r, [0x7F, 0x9D, 0xB9, 0xFF]);
+            let val_text = match modal {
+                ValueEditorModal::EditString { text, .. } => text.as_str(),
+                ValueEditorModal::EditDword { text, .. } => text.as_str(),
+                ValueEditorModal::EditBinary { hex_text, .. } => hex_text.as_str(),
+                ValueEditorModal::EditMultiString { lines_text, .. } => lines_text.as_str(),
+            };
+            draw_text_rgba32(
+                buf,
+                width,
+                input_r.x + 6,
+                centered_text_y(input_r.y, input_r.h, ui_style),
+                val_text,
+                [0x10, 0x10, 0x10, 0xFF],
+                ui_style,
+                input_r.right() - 4,
+            );
+
+            let ok_r = UiRect::new(dlg.right() - 160, dlg.bottom() - 32, 70, 22);
+            let cancel_r = UiRect::new(dlg.right() - 82, dlg.bottom() - 32, 70, 22);
+            for (r, lbl) in [(ok_r, "OK"), (cancel_r, "Cancel")] {
+                fill_rect_rgba32(buf, width, r, [0xF4, 0xF4, 0xF0, 0xFF]);
+                stroke_rect_rgba32(buf, width, r, [0x70, 0x70, 0x70, 0xFF]);
+                let tw = measure_text_px(lbl, ui_style);
+                draw_text_rgba32(
+                    buf,
+                    width,
+                    aligned_text_x(r.x, r.w, tw, ParagraphAlignment::Center, 4),
+                    centered_text_y(r.y, r.h, ui_style),
+                    lbl,
+                    [0x10, 0x10, 0x10, 0xFF],
+                    ui_style,
+                    r.right() - 2,
+                );
+            }
+        }
+    }
+}
+
+/// Tree row height in logical pixels (`SysTreeView32`).
+pub const REGEDIT_TREE_ROW_HEIGHT: i32 = 20;
+/// List row height in logical pixels (`SysListView32`).
+pub const REGEDIT_LIST_ROW_HEIGHT: i32 = 20;
+/// Horizontal tree indentation per depth level in logical pixels.
+pub const REGEDIT_TREE_INDENT_PX: i32 = 16;
+/// Horizontal text padding inside RegEdit column headers and list cells.
+pub const REGEDIT_CELL_PAD_X: i32 = 6;
+
+/// Computed layout for a RegEdit menu bar item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegEditMenuItemLayout {
+    pub index: usize,
+    pub label: String,
+    pub rect: UiRect,
+    pub text_x: i32,
+    pub text_y: i32,
+}
+
+/// Computed layout for a visible left-pane `SysTreeView32` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegEditTreeRowLayout {
+    pub row_index: usize,
+    pub path: String,
+    pub label: String,
+    pub depth: usize,
+    pub has_children: bool,
+    pub expanded: bool,
+    pub selected: bool,
+    pub row_rect: UiRect,
+    pub toggle_rect: Option<UiRect>,
+    pub icon_rect: UiRect,
+    pub label_rect: UiRect,
+    pub text_x: i32,
+    pub text_y: i32,
+    pub clip_right: i32,
+}
+
+/// Computed layout for a right-pane `SysHeader32` column header (`Name`, `Type`, `Data`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegEditColumnHeaderLayout {
+    pub index: usize,
+    pub title: &'static str,
+    pub rect: UiRect,
+    pub text_x: i32,
+    pub text_y: i32,
+    pub clip_right: i32,
+}
+
+/// Computed layout for a single cell inside a RegEdit `SysListView32` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegEditListCellLayout {
+    pub rect: UiRect,
+    pub text_x: i32,
+    pub text_y: i32,
+    pub clip_right: i32,
+}
+
+/// Computed layout for a right-pane 3-column `SysListView32` row (`Name | Type | Data`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegEditListRowLayout {
+    pub row_index: usize,
+    pub raw_name: String,
+    pub name_col: String,
+    pub type_col: &'static str,
+    pub data_col: String,
+    pub selected: bool,
+    pub row_rect: UiRect,
+    pub icon_rect: UiRect,
+    pub name_cell: RegEditListCellLayout,
+    pub type_cell: RegEditListCellLayout,
+    pub data_cell: RegEditListCellLayout,
+}
+
+/// Hit-test target returned by `RegEditState::hit_test`, `handle_mouse_down`, and `handle_double_click`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegEditHitTarget {
+    MenuBar(usize),
+    TreeToggle(String),
+    TreeRow(String),
+    Splitter,
+    ListHeader(usize),
+    ListRow(String),
+    ListEmptyArea,
+    StatusBar,
+    None,
 }
 
 fn parse_dword_text(text: &str, base: DwordBase) -> Result<u32, &'static str> {

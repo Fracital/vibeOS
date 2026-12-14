@@ -26,6 +26,13 @@ import { domCodeToPs2Scancodes, type GuestWindowInfo, type VibeDosSplashReleaseR
 import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
 import type { WindowsBootSplashKind } from './osBootSplash';
 import type { RustRenderStats, RustWorkerEvent, RustWorkerRequest } from './vibeRustProtocol';
+import {
+	HotResumeHandleTable,
+	editionSlugForVm,
+	loadEditionSnapshotJson,
+	type HotResumeAppAllocation,
+	type HotResumeTableSummary,
+} from './winSnapshotResume';
 
 type EngineWorkerRequest =
 	| RustWorkerRequest
@@ -223,6 +230,56 @@ export interface RustHostStats {
 	inputState3: number;
 }
 
+// Unified engine telemetry snapshot shared across runtime overlays, perf probes, and hot-resume sync.
+export interface RustEngineTelemetry {
+	vmId: string;
+	engine: 'rust';
+	running: boolean;
+	paused: boolean;
+	startedAt: number | null;
+	uptimeMs: number;
+	memoryMb: number;
+	cpuCount: number;
+	width: number;
+	height: number;
+	isGraphical: boolean;
+	paintedFrames: number;
+	totalInstructions: number;
+	hostFps: number;
+	paintMs: number;
+	tilesPerFrame: number;
+	guestWindows: number;
+	diskReads: number;
+	diskWrites: number;
+	streamedPacks: number;
+	streamedBytes: number;
+	render: RustRenderStats | null;
+	hotResume: HotResumeTableSummary | null;
+	updatedAt: number;
+}
+
+function createInitialHostStats(): RustHostStats {
+	return {
+		render: null,
+		hostFps: 0,
+		paintMs: 0,
+		tilesPerFrame: 0,
+		guestWindows: 0,
+		streamedPacks: 0,
+		streamedBytes: 0,
+		mouseReporting: false,
+		kernelMouse: null,
+		wheel: null,
+		inputState: 0,
+		inputState2: 0,
+		inputState3: 0,
+	};
+}
+
+function formatGuestHwndHex(hwnd: number): string {
+	return '0x' + (hwnd >>> 0).toString(16).padStart(8, '0');
+}
+
 type DiskPart = { type: 'diskVext'; drive: number; map: ArrayBuffer } | { type: 'diskWhole'; drive: number; bytes: ArrayBuffer };
 
 // a streamed (.vext) disk sends only its extent map: the worker fetches packs as the guest reads
@@ -250,6 +307,10 @@ async function loadRustDisk(
 declare global {
 	// per VM id, the last host stats of each running vibeDOS RS session (perf probes read this)
 	var __vibeboxRustStats: Record<string, RustHostStats> | undefined;
+	// per VM id, unified engine telemetry snapshot (host + worker render + disk + hot-resume state)
+	var __vibeboxEngineTelemetry: Record<string, RustEngineTelemetry> | undefined;
+	// active Windows hot-resume handle summary synchronized with winSnapshotResume
+	var __vibeosHotResumeState: HotResumeTableSummary | null | undefined;
 }
 
 export class VibeRustSession implements VmSession {
@@ -290,9 +351,15 @@ export class VibeRustSession implements VmSession {
 	private text = '';
 	private lastPreview: string | null = null;
 	private lastScreenshot: string | null = null;
-	private host: RustHostStats = { render: null, hostFps: 0, paintMs: 0, tilesPerFrame: 0, guestWindows: 0, streamedPacks: 0, streamedBytes: 0, mouseReporting: false, kernelMouse: null, wheel: null, inputState: 0, inputState2: 0, inputState3: 0 };
+	private host: RustHostStats = createInitialHostStats();
 	private paintWindow = { frames: 0, ms: 0, tiles: 0, since: performance.now() };
 	private paintedFrames = 0;
+	private diskReads = 0;
+	private diskWrites = 0;
+	private hotResumeTable: HotResumeHandleTable | null = null;
+	private hotResumeHydrationSeq = 0;
+	private readonly syncedGuestHwnds = new Set<number>();
+	private lastPublishedHotResume: HotResumeTableSummary | null = null;
 	private seamless = false;
 	private seamlessFrame: { width: number; height: number; rgba: Uint8ClampedArray } | null = null;
 	private seamlessFrameAt = -1;
@@ -403,7 +470,8 @@ export class VibeRustSession implements VmSession {
 		this.bootAbort = abort;
 		this.sized = false;
 		this.isGraphical = false;
-		this.paintedFrames = 0;
+		this.resetTelemetry();
+		void this.hydrateHotResumeTable(gen);
 		// Spawn the machine worker immediately so module loading overlaps with WASM compile,
 		// snapshot fetch, and disk/VEXT metadata fetches.
 		// keep new URL(...) inline inside new Worker(...) so Vite bundles the worker
@@ -463,6 +531,7 @@ export class VibeRustSession implements VmSession {
 		this.running = true;
 		this.paused = false;
 		this.syncMicCaptureState();
+		this.publishStats(false);
 		this.send({ type: 'run' });
 		progress('Running', 1);
 		cb.onReady?.();
@@ -515,6 +584,10 @@ export class VibeRustSession implements VmSession {
 				this.host.guestWindows = filtered.filter((w) => w.depth === 0 && w.visible && !w.minimized).length;
 				this.lastWindows = filtered;
 				if (this.windowCanvases) this.layer?.update(filtered, this.width, this.height, this.canvas ?? undefined);
+				if (this.syncGuestWindowsIntoHotResumeTable(filtered)) {
+					this.publishHotResumeState();
+				}
+				this.publishStats(false);
 				break;
 			}
 			case 'cursorGuestOwned':
@@ -538,10 +611,15 @@ export class VibeRustSession implements VmSession {
 					this.cursor.image(ev.id, ev.width, ev.height, ev.hotX, ev.hotY, ev.rgba);
 				}
 				break;
-			case 'diskFetch':
+			case 'diskFetch': {
 				this.host.streamedPacks += ev.packs;
 				this.host.streamedBytes += ev.bytes;
+				this.diskReads += Math.max(1, ev.packs);
+				const driveKind: 'fd' | 'cd' | 'hd' = ev.drive === 0x00 ? 'fd' : ev.drive === 0xe0 ? 'cd' : 'hd';
+				this.callbacks.onDiskActivity?.(driveKind, 'read');
+				this.publishStats(false);
 				break;
+			}
 			case 'micDemand':
 				this.guestMicDemanded = ev.active;
 				this.syncMicCaptureState();
@@ -549,18 +627,139 @@ export class VibeRustSession implements VmSession {
 		}
 	}
 
-	private publishStats(): void {
-		const now = performance.now();
-		const w = this.paintWindow;
-		const span = now - w.since;
-		if (span > 0) {
-			this.host.hostFps = (w.frames * 1000) / span;
-			this.host.paintMs = w.frames ? w.ms / w.frames : 0;
-			this.host.tilesPerFrame = w.frames ? w.tiles / w.frames : 0;
+	private resetTelemetry(): void {
+		this.totalInstructions = 0;
+		this.text = '';
+		this.diskReads = 0;
+		this.diskWrites = 0;
+		this.paintedFrames = 0;
+		this.lastWindows = [];
+		this.host = createInitialHostStats();
+		this.paintWindow = { frames: 0, ms: 0, tiles: 0, since: performance.now() };
+	}
+
+	private pauseTelemetryCounters(): void {
+		this.host.hostFps = 0;
+		this.host.paintMs = 0;
+		this.host.tilesPerFrame = 0;
+		this.paintWindow = { frames: 0, ms: 0, tiles: 0, since: performance.now() };
+		this.publishStats(false);
+	}
+
+	private resolveHotResumeEditionSlug(): string | null {
+		return editionSlugForVm(`${this.config.presetKey ?? ''} ${this.config.osFamily ?? ''} ${this.vmId} ${this.config.name}`);
+	}
+
+	private publishHotResumeState(): void {
+		const summary = this.hotResumeTable ? this.hotResumeTable.toSummary() : null;
+		this.lastPublishedHotResume = summary;
+		globalThis.__vibeosHotResumeState = summary;
+	}
+
+	private clearHotResumeState(): void {
+		this.hotResumeHydrationSeq++;
+		this.syncedGuestHwnds.clear();
+		if (this.hotResumeTable || this.lastPublishedHotResume !== null) {
+			this.hotResumeTable = null;
+			if (globalThis.__vibeosHotResumeState === this.lastPublishedHotResume) {
+				delete globalThis.__vibeosHotResumeState;
+			}
+			this.lastPublishedHotResume = null;
 		}
-		this.paintWindow = { frames: 0, ms: 0, tiles: 0, since: now };
+	}
+
+	private async hydrateHotResumeTable(gen: number): Promise<HotResumeHandleTable | null> {
+		const seq = ++this.hotResumeHydrationSeq;
+		const slug = this.resolveHotResumeEditionSlug();
+		if (!slug) {
+			this.clearHotResumeState();
+			return null;
+		}
+		const snapshot = await loadEditionSnapshotJson(slug);
+		if (this.destroyed || gen !== this.generation || seq !== this.hotResumeHydrationSeq || !snapshot) {
+			return null;
+		}
+		this.hotResumeTable = new HotResumeHandleTable(snapshot);
+		this.syncedGuestHwnds.clear();
+		if (this.lastWindows.length > 0) {
+			this.syncGuestWindowsIntoHotResumeTable(this.lastWindows);
+		}
+		this.publishHotResumeState();
+		this.publishStats(false);
+		return this.hotResumeTable;
+	}
+
+	private syncGuestWindowsIntoHotResumeTable(windows: readonly GuestWindowInfo[]): boolean {
+		const table = this.hotResumeTable;
+		if (!table) return false;
+		let changed = false;
+		for (const w of windows) {
+			if (!w.hwnd || w.hwnd <= 0 || this.syncedGuestHwnds.has(w.hwnd)) continue;
+			const hwndHex = formatGuestHwndHex(w.hwnd);
+			if (table.getWindowByHwnd(hwndHex)) {
+				this.syncedGuestHwnds.add(w.hwnd);
+				continue;
+			}
+			if (w.depth === 0 && w.visible && !w.minimized) {
+				const parentHex = w.parent > 0 ? formatGuestHwndHex(w.parent) : '0x00000000';
+				table.allocateNextHwnd(
+					w.className || 'VibeGuestWindow',
+					w.title || '',
+					parentHex,
+					{ x: w.x, y: w.y, w: Math.max(1, w.width), h: Math.max(1, w.height) }
+				);
+				this.syncedGuestHwnds.add(w.hwnd);
+				changed = true;
+			}
+		}
+		return changed;
+	}
+
+	private buildEngineTelemetry(now = Date.now()): RustEngineTelemetry {
+		return {
+			vmId: this.vmId,
+			engine: 'rust',
+			running: this.running,
+			paused: this.paused,
+			startedAt: this.startedAt,
+			uptimeMs: this.startedAt ? Math.max(0, now - this.startedAt) : 0,
+			memoryMb: this.config.memoryMb,
+			cpuCount: Math.max(1, Math.min(32, Math.floor(this.config.cpuCount ?? 1))),
+			width: this.width,
+			height: this.height,
+			isGraphical: this.isGraphical,
+			paintedFrames: this.paintedFrames,
+			totalInstructions: this.totalInstructions,
+			hostFps: this.host.hostFps,
+			paintMs: this.host.paintMs,
+			tilesPerFrame: this.host.tilesPerFrame,
+			guestWindows: this.host.guestWindows,
+			diskReads: this.diskReads,
+			diskWrites: this.diskWrites,
+			streamedPacks: this.host.streamedPacks,
+			streamedBytes: this.host.streamedBytes,
+			render: this.host.render ? { ...this.host.render } : null,
+			hotResume: this.hotResumeTable ? this.hotResumeTable.toSummary() : null,
+			updatedAt: now,
+		};
+	}
+
+	private publishStats(updatePaintWindow = true): void {
+		if (updatePaintWindow) {
+			const now = performance.now();
+			const w = this.paintWindow;
+			const span = now - w.since;
+			if (span > 0) {
+				this.host.hostFps = (w.frames * 1000) / span;
+				this.host.paintMs = w.frames ? w.ms / w.frames : 0;
+				this.host.tilesPerFrame = w.frames ? w.tiles / w.frames : 0;
+			}
+			this.paintWindow = { frames: 0, ms: 0, tiles: 0, since: now };
+		}
 		const all = (globalThis.__vibeboxRustStats ??= {});
-		all[this.vmId] = { ...this.host };
+		all[this.vmId] = this.getRenderStats();
+		const telemetryAll = (globalThis.__vibeboxEngineTelemetry ??= {});
+		telemetryAll[this.vmId] = this.buildEngineTelemetry();
 	}
 
 	// puts each changed tile on the screen canvas and on every guest window canvas it overlaps
@@ -841,7 +1040,10 @@ export class VibeRustSession implements VmSession {
 		const msg = `vibeDOS RS stopped: ${reason}`;
 		console.error(msg);
 		this.running = false;
+		this.paused = false;
 		this.stopWorker();
+		this.clearHotResumeState();
+		this.pauseTelemetryCounters();
 		vibeBoxStore.setState(this.vmId, 'aborted');
 		this.callbacks.onError?.(msg);
 	}
@@ -862,6 +1064,7 @@ export class VibeRustSession implements VmSession {
 		this.paused = false;
 		this.syncMicCaptureState();
 		this.send({ type: 'pause' });
+		this.pauseTelemetryCounters();
 		vibeBoxStore.setState(this.vmId, 'powered-off');
 		this.callbacks.onStopped?.();
 	}
@@ -871,6 +1074,7 @@ export class VibeRustSession implements VmSession {
 		this.paused = true;
 		this.syncMicCaptureState();
 		this.send({ type: 'pause' });
+		this.pauseTelemetryCounters();
 		vibeBoxStore.setState(this.vmId, 'paused');
 	}
 
@@ -878,7 +1082,9 @@ export class VibeRustSession implements VmSession {
 		if (!this.worker || this.destroyed) return;
 		this.paused = false;
 		this.running = true;
+		this.paintWindow = { frames: 0, ms: 0, tiles: 0, since: performance.now() };
 		this.syncMicCaptureState();
+		this.publishStats(false);
 		this.send({ type: 'run' });
 		vibeBoxStore.setState(this.vmId, 'running');
 	}
@@ -1080,7 +1286,36 @@ export class VibeRustSession implements VmSession {
 	}
 
 	getRenderStats(): RustHostStats {
-		return { ...this.host };
+		return { ...this.host, render: this.host.render ? { ...this.host.render } : null };
+	}
+
+	getEngineTelemetry(): RustEngineTelemetry {
+		return this.buildEngineTelemetry();
+	}
+
+	getHotResumeHandleTable(): HotResumeHandleTable | null {
+		return this.hotResumeTable;
+	}
+
+	getHotResumeSummary(): HotResumeTableSummary | null {
+		return this.hotResumeTable ? this.hotResumeTable.toSummary() : null;
+	}
+
+	resumeHotAppHandle(appId: string): HotResumeAppAllocation | null {
+		if (!this.hotResumeTable || !appId) return null;
+		const alloc = this.hotResumeTable.resumeAppHandle(appId);
+		this.publishHotResumeState();
+		this.publishStats(false);
+		return alloc;
+	}
+
+	syncHotResumeHandles(windows: readonly GuestWindowInfo[] = this.lastWindows): HotResumeTableSummary | null {
+		if (!this.hotResumeTable) return null;
+		if (this.syncGuestWindowsIntoHotResumeTable(windows)) {
+			this.publishHotResumeState();
+			this.publishStats(false);
+		}
+		return this.hotResumeTable.toSummary();
 	}
 
 	// the guest text screen, for tests and the debugger (refreshed twice a second)
@@ -1155,6 +1390,8 @@ export class VibeRustSession implements VmSession {
 		this.guestMicDemanded = false;
 		this.micCapture.stop();
 		this.paintedFrames = 0;
+		this.syncedGuestHwnds.clear();
+		this.paintWindow = { frames: 0, ms: 0, tiles: 0, since: performance.now() };
 		if (this.splashHoldKind !== null) {
 			this.send({ type: 'splashHold', kind: this.splashHoldKind });
 		}
@@ -1164,6 +1401,8 @@ export class VibeRustSession implements VmSession {
 		this.running = true;
 		this.paused = false;
 		this.syncMicCaptureState();
+		void this.hydrateHotResumeTable(this.generation);
+		this.publishStats(false);
 		this.send({ type: 'run' });
 		vibeBoxStore.setState(this.vmId, 'running');
 	}
@@ -1190,8 +1429,8 @@ export class VibeRustSession implements VmSession {
 			cpuCount: Math.max(1, Math.min(32, Math.floor(this.config.cpuCount ?? 1))),
 			engine: this.engine,
 			net: { txPackets: 0, rxPackets: 0, txBytes: 0, rxBytes: 0 },
-			diskReads: 0,
-			diskWrites: 0,
+			diskReads: this.diskReads,
+			diskWrites: this.diskWrites,
 		};
 	}
 
@@ -1204,7 +1443,9 @@ export class VibeRustSession implements VmSession {
 		this.unlockMouse();
 		this.detachDisplay();
 		this.stopWorker();
+		this.clearHotResumeState();
 		if (globalThis.__vibeboxRustStats) delete globalThis.__vibeboxRustStats[this.vmId];
+		if (globalThis.__vibeboxEngineTelemetry) delete globalThis.__vibeboxEngineTelemetry[this.vmId];
 		if (activeVmSessions.get(this.vmId) === this) activeVmSessions.delete(this.vmId);
 		vibeBoxStore.setState(this.vmId, 'powered-off');
 	}

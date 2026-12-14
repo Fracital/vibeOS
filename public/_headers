@@ -55,3 +55,18 @@
   ! Content-Type
   Content-Type: application/json
   Cache-Control: no-cache
+
+# Static Windows media, icons, wallpapers, WASM and JSON snapshots
+/icons/windows-real/*
+  Cache-Control: public, max-age=86400
+
+/sounds/windows-real/*
+  Cache-Control: public, max-age=86400
+
+/vibedos-wasm/*.wasm
+  Content-Type: application/wasm
+  Cache-Control: public, max-age=0, must-revalidate
+
+/replays/*.json
+  Content-Type: application/json
+  Cache-Control: public, max-age=0, must-revalidate

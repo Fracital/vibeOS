@@ -349,6 +349,7 @@ impl HelpSupportState {
         self.xp_view = entry.xp_view;
         self.modern_view = entry.modern_view;
         self.scroll_y = 0;
+        self.options_open = false;
     }
 
     /// Whether Back navigation is currently available.
@@ -393,6 +394,7 @@ impl HelpSupportState {
         self.history_index = index;
         let entry = self.history[index].clone();
         self.apply_history_entry(entry);
+        self.status_message = "Navigated to history entry".to_string();
         true
     }
 
@@ -408,6 +410,7 @@ impl HelpSupportState {
         self.xp_view = XpViewMode::Topic(topic.id);
         self.modern_view = ModernViewMode::Topic(topic.id);
         self.scroll_y = 0;
+        self.options_open = false;
         self.status_message = format!("Viewing: {}", topic.title);
         self.push_history(NavEntry {
             topic_id: Some(topic.id),
@@ -420,6 +423,7 @@ impl HelpSupportState {
     /// Return to the edition's Home page (or Welcome topic in classic HTML Help).
     pub fn navigate_home(&mut self) {
         self.scroll_y = 0;
+        self.options_open = false;
         match self.edition.chrome_style() {
             HelpChromeStyle::ClassicHtmlHelp => {
                 let _ = self.navigate_to_topic("welcome_windows");
@@ -613,12 +617,28 @@ impl HelpSupportState {
     /// Handle a mouse click at client coordinates `(x, y)` using the computed edition layout.
     pub fn handle_click(&mut self, x: i32, y: i32) -> Option<HelpAction> {
         let layout = compute_layout(self, self.viewport_w, self.viewport_h);
-        let target = layout.hit_test(x, y)?;
-        self.dispatch_hit_target(target)
+        if let Some(target) = layout.hit_test(x, y) {
+            self.dispatch_hit_target(target)
+        } else {
+            self.options_open = false;
+            self.search_focused = false;
+            None
+        }
     }
 
     /// Dispatch a hit target directly.
     pub fn dispatch_hit_target(&mut self, target: HitTarget) -> Option<HelpAction> {
+        if target != HitTarget::ToolbarOptions {
+            self.options_open = false;
+        }
+        if !matches!(
+            target,
+            HitTarget::SearchInput
+                | HitTarget::ClassicTab(ClassicNavTab::Index)
+                | HitTarget::ClassicTab(ClassicNavTab::Search)
+        ) {
+            self.search_focused = false;
+        }
         match target {
             HitTarget::ToolbarBack => {
                 if self.go_back() {
@@ -756,19 +776,49 @@ impl HelpSupportState {
             }
             HelpKey::Escape => {
                 self.search_focused = false;
+                self.options_open = false;
                 None
             }
             HelpKey::Backspace => {
                 self.backspace_search();
-                Some(HelpAction::RanSearch(self.search_results.len()))
+                self.search_focused = true;
+                let count = if self.edition.chrome_style() == HelpChromeStyle::ClassicHtmlHelp
+                    && self.classic_tab == ClassicNavTab::Index
+                {
+                    filter_index_entries(&self.index_filter).len()
+                } else {
+                    self.search_results.len()
+                };
+                Some(HelpAction::RanSearch(count))
             }
             HelpKey::Enter => {
-                let count = self.run_search();
-                Some(HelpAction::RanSearch(count))
+                if self.edition.chrome_style() == HelpChromeStyle::ClassicHtmlHelp
+                    && self.classic_tab == ClassicNavTab::Index
+                {
+                    let first = filter_index_entries(&self.index_filter).first().copied();
+                    if let Some(entry) = first {
+                        if self.navigate_to_topic(entry.topic_id) {
+                            return Some(HelpAction::NavigatedTopic(entry.topic_id));
+                        }
+                    }
+                    self.status_message = "No matching index keywords".to_string();
+                    None
+                } else {
+                    let count = self.run_search();
+                    Some(HelpAction::RanSearch(count))
+                }
             }
             HelpKey::Char(ch) if !ch.is_control() => {
                 self.push_search_char(ch);
-                Some(HelpAction::RanSearch(self.search_results.len()))
+                self.search_focused = true;
+                let count = if self.edition.chrome_style() == HelpChromeStyle::ClassicHtmlHelp
+                    && self.classic_tab == ClassicNavTab::Index
+                {
+                    filter_index_entries(&self.index_filter).len()
+                } else {
+                    self.search_results.len()
+                };
+                Some(HelpAction::RanSearch(count))
             }
             HelpKey::Char(_) => None,
         }
@@ -1019,5 +1069,283 @@ mod tests {
             assert_eq!(buf.len(), 720 * 480 * 4);
             assert_eq!(sample_pixel(&buf, 720, 10, 470).a, 255);
         }
+    }
+
+    #[test]
+    fn classic_options_popup_and_font_scale_apply_end_to_end() {
+        let mut state = HelpSupportState::new(HelpEdition::Win98);
+        state.set_viewport(760, 520);
+        assert!(!state.options_open);
+        assert_eq!(state.font_scale_step, 0);
+
+        // Click Options button in toolbar
+        let layout = compute_layout(&state, 760, 520);
+        let opt_btn = layout
+            .hit_regions
+            .iter()
+            .find(|r| r.target == HitTarget::ToolbarOptions)
+            .expect("Options toolbar button present");
+        let act = state.handle_click(opt_btn.rect.x + 5, opt_btn.rect.y + 5);
+        assert_eq!(act, Some(HelpAction::ChangedFontStep(0)));
+        assert!(state.options_open);
+
+        // Popup exposes Font: Large and Home targets on top
+        let popup_layout = compute_layout(&state, 760, 520);
+        let large_opt = popup_layout
+            .hit_regions
+            .iter()
+            .find(|r| r.target == HitTarget::OptionFontStep(1))
+            .expect("Font: Large popup item present");
+        let act_large = state.handle_click(large_opt.rect.x + 8, large_opt.rect.y + 8);
+        assert_eq!(act_large, Some(HelpAction::ChangedFontStep(1)));
+        assert_eq!(state.font_scale_step, 1);
+        assert!(!state.options_open);
+
+        // Verify article heading and body font_size reflect font_scale_step == 1
+        let large_layout = compute_layout(&state, 760, 520);
+        let has_large_heading = large_layout.draw_calls.iter().any(|c| {
+            matches!(
+                c,
+                DrawCall::Text {
+                    text,
+                    font_size: 16,
+                    bold: true,
+                    ..
+                } if text.contains("Welcome")
+            )
+        });
+        assert!(has_large_heading, "Large font step must scale article heading to 16px");
+
+        // Re-open Options and dismiss with Escape
+        let _ = state.dispatch_hit_target(HitTarget::ToolbarOptions);
+        assert!(state.options_open);
+        assert_eq!(state.handle_key(HelpKey::Escape), None);
+        assert!(!state.options_open);
+    }
+
+    #[test]
+    fn classic_index_tab_filter_and_enter_navigation() {
+        let mut state = HelpSupportState::new(HelpEdition::Win2000);
+        state.set_viewport(760, 520);
+        state.set_classic_tab(ClassicNavTab::Index);
+        assert!(state.search_focused);
+
+        for ch in "ipconfig".chars() {
+            let act = state.handle_key(HelpKey::Char(ch));
+            assert!(matches!(act, Some(HelpAction::RanSearch(_))));
+        }
+        assert_eq!(state.index_filter, "ipconfig");
+        assert_eq!(state.classic_tab, ClassicNavTab::Index);
+
+        let nav = state.handle_key(HelpKey::Enter);
+        assert_eq!(nav, Some(HelpAction::NavigatedTopic("network_diagnostics")));
+        assert_eq!(state.current_topic, "network_diagnostics");
+        assert_eq!(state.classic_tab, ClassicNavTab::Index);
+
+        // Backspace + non-matching filter shows empty state cleanly
+        for ch in "zzzzzz".chars() {
+            let _ = state.handle_key(HelpKey::Char(ch));
+        }
+        assert_eq!(state.handle_key(HelpKey::Enter), None);
+        let layout = compute_layout(&state, 760, 520);
+        assert!(layout.draw_calls.iter().any(|c| {
+            matches!(c, DrawCall::Text { text, .. } if text == "No matching keywords.")
+        }));
+    }
+
+    #[test]
+    fn back_forward_home_and_search_across_all_eras() {
+        // XP: Home -> Topic -> Search -> Result -> Back -> Forward -> Home -> History jump
+        let mut xp = HelpSupportState::new(HelpEdition::WinXp);
+        xp.set_viewport(800, 560);
+        assert_eq!(xp.xp_view, XpViewMode::Home);
+
+        assert!(xp.navigate_to_topic("explorer_basics"));
+        xp.set_search_query("ipconfig");
+        assert!(xp.run_search() >= 1);
+        assert_eq!(xp.xp_view, XpViewMode::SearchResults);
+        assert!(xp.navigate_to_topic("network_diagnostics"));
+        assert_eq!(xp.xp_view, XpViewMode::Topic("network_diagnostics"));
+
+        // Alt+Left goes back to SearchResults, then explorer_basics, then Home
+        assert_eq!(xp.handle_key(HelpKey::AltLeft), Some(HelpAction::NavigatedBack));
+        assert_eq!(xp.xp_view, XpViewMode::SearchResults);
+        assert_eq!(xp.handle_key(HelpKey::AltLeft), Some(HelpAction::NavigatedBack));
+        assert_eq!(xp.xp_view, XpViewMode::Topic("explorer_basics"));
+        assert_eq!(xp.handle_key(HelpKey::AltLeft), Some(HelpAction::NavigatedBack));
+        assert_eq!(xp.xp_view, XpViewMode::Home);
+
+        // Alt+Right goes forward
+        assert_eq!(xp.handle_key(HelpKey::AltRight), Some(HelpAction::NavigatedForward));
+        assert_eq!(xp.xp_view, XpViewMode::Topic("explorer_basics"));
+
+        // History view renders accurate labels and lets user click entry 0 (Home)
+        xp.open_xp_section(XpViewMode::History);
+        let hist_layout = compute_layout(&xp, 800, 560);
+        assert!(hist_layout.draw_calls.iter().any(|c| {
+            matches!(c, DrawCall::Text { text, .. } if text == "1. Home")
+        }));
+        let entry0 = hist_layout
+            .hit_regions
+            .iter()
+            .find(|r| r.target == HitTarget::HistoryEntry(0))
+            .expect("History entry 0 clickable");
+        let _ = xp.handle_click(entry0.rect.x + 4, entry0.rect.y + 4);
+        assert_eq!(xp.xp_view, XpViewMode::Home);
+
+        // Modern (Win 7 / Win 11): Browse -> Category -> Topic -> Back -> Home
+        let mut modern = HelpSupportState::new(HelpEdition::Win7);
+        modern.set_viewport(800, 560);
+        modern.open_modern_browse();
+        assert_eq!(modern.modern_view, ModernViewMode::BrowseCategories);
+        assert!(modern.open_modern_category("networking"));
+        assert!(modern.navigate_to_topic("internet_connection"));
+        assert!(modern.go_back());
+        assert_eq!(modern.modern_view, ModernViewMode::Category("networking"));
+        assert!(modern.go_forward());
+        assert_eq!(modern.modern_view, ModernViewMode::Topic("internet_connection"));
+        assert_eq!(modern.handle_key(HelpKey::Home), Some(HelpAction::NavigatedHome));
+        assert_eq!(modern.modern_view, ModernViewMode::Home);
+    }
+
+    #[test]
+    fn text_rects_never_clip_and_scroll_stays_in_bounds_across_all_editions() {
+        let all_editions = [
+            HelpEdition::Win95,
+            HelpEdition::Win98,
+            HelpEdition::WinMe,
+            HelpEdition::WinNt4,
+            HelpEdition::Win2000,
+            HelpEdition::WinXp,
+            HelpEdition::Win7,
+            HelpEdition::Win81,
+            HelpEdition::Win10,
+            HelpEdition::Win11,
+        ];
+
+        for edition in all_editions {
+            for (w, h) in [(360, 300), (760, 520)] {
+                let mut state = HelpSupportState::new(edition);
+                state.set_viewport(w, h);
+                state.search_focused = true;
+                let layout = compute_layout(&state, w, h);
+                for call in &layout.draw_calls {
+                    if let DrawCall::Text {
+                        rect,
+                        font_size,
+                        text,
+                        ..
+                    } = call
+                    {
+                        assert!(
+                            rect.h >= *font_size as i32,
+                            "edition {:?} ({}x{}): text '{}' rect.h {} < font_size {}",
+                            edition,
+                            w,
+                            h,
+                            text,
+                            rect.h,
+                            font_size
+                        );
+                        assert!(
+                            rect.x >= 0 && rect.y >= 0 && rect.right() <= w && rect.bottom() <= h,
+                            "edition {:?} ({}x{}): text '{}' rect {:?} out of bounds",
+                            edition,
+                            w,
+                            h,
+                            text,
+                            rect
+                        );
+                    }
+                }
+
+                // Navigate to a topic and scroll down; verify no article text bleeds into header/toolbar
+                assert!(state.navigate_to_topic("welcome_windows"));
+                state.scroll(60);
+                let scrolled = compute_layout(&state, w, h);
+                let header_bottom = match edition.chrome_style() {
+                    HelpChromeStyle::ClassicHtmlHelp => 36,
+                    HelpChromeStyle::XpHelpCenter => 70,
+                    HelpChromeStyle::ModernHelpPane => 78,
+                };
+                for call in &scrolled.draw_calls {
+                    if let DrawCall::Text { rect, text, .. } = call {
+                        if text.contains("Windows organizes") || text.contains("Related Topics") {
+                            assert!(
+                                rect.y >= header_bottom,
+                                "edition {:?}: scrolled article text '{}' bled into header at y={}",
+                                edition,
+                                text,
+                                rect.y
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn host_text_renderer_receives_exact_font_size_bold_and_centered_y() {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static RECORDED: RefCell<Vec<(String, i32, i32, f32, bool)>> = const { RefCell::new(Vec::new()) };
+        }
+
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            _rgba: [u8; 4],
+            style: crate::ported::text_render::TextStyle,
+            _max_x: i32,
+        ) {
+            RECORDED.with(|slot| {
+                slot.borrow_mut()
+                    .push((text.to_string(), x, y, style.size_px, style.bold));
+            });
+        }
+
+        fn mock_measure(text: &str, style: crate::ported::text_render::TextStyle) -> i32 {
+            (text.chars().count() as f32 * style.size_px * 0.55).round() as i32
+        }
+
+        RECORDED.with(|slot| slot.borrow_mut().clear());
+        let _guard =
+            crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+
+        let state = HelpSupportState::new(HelpEdition::WinXp);
+        let _ = render_help_support_rgba32(&state, 760, 520);
+
+        RECORDED.with(|slot| {
+            let calls = slot.borrow();
+            // XP Home toolbar button "Back" is in Rect(6, 4, 46, 22), font_size 10 -> cy = 4 + (22 - 10)/2 = 10
+            let back = calls
+                .iter()
+                .find(|(t, _, _, _, _)| t == "Back")
+                .expect("Back button drawn");
+            assert_eq!(back.2, 10, "Back button text should be vertically centered at y=10");
+            assert_eq!(back.3, 10.0);
+
+            // XP "Pick a Help topic" heading is font_size 13, bold true
+            let heading = calls
+                .iter()
+                .find(|(t, _, _, _, _)| t == "Pick a Help topic")
+                .expect("Pick a Help topic heading drawn");
+            assert_eq!(heading.3, 13.0);
+            assert!(heading.4, "Heading must preserve bold=true");
+
+            // XP "Search" label is in Rect(10, 30, 50, 36), font_size 12, bold true -> cy = 30 + (36 - 12)/2 = 42
+            let search = calls
+                .iter()
+                .find(|(t, _, _, _, _)| t == "Search")
+                .expect("Search label drawn");
+            assert_eq!(search.2, 42, "Search label should be vertically centered at y=42");
+            assert_eq!(search.3, 12.0);
+            assert!(search.4);
+        });
     }
 }

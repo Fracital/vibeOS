@@ -69,47 +69,161 @@ impl Rect {
     }
 }
 
+/// Per-edition window minimize, maximize, restore, and snap animation mode.
+///
+/// PORT-REF: user32.dll:DrawAnimatedRects
+/// PORT-REF: udwm.dll:CStoryboard:WindowMaximizeRestore
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowAnimMode {
+    /// Windows 3.1: 0 ms instantaneous jump with no animation frames.
+    None,
+    /// Windows 95, 98, ME, NT 4.0, 2000, and XP: `user32!DrawAnimatedRects`
+    /// 150 ms flying XOR/outlined titlebar wireframe rectangle.
+    DrawAnimatedRectsWireframe,
+    /// Windows Vista and 7 (Aero): 200 ms cubic-out zoom and fade.
+    DwmAeroGlassZoom,
+    /// Windows 8 and 8.1 (Metro): 160 ms flat zoom with 0 px sharp corners.
+    DwmMetroFlatZoom,
+    /// Windows 10 (Fluent): 150 ms cubic-out zoom.
+    DwmFluentZoom,
+    /// Windows 11 (Mica / WinUI 3): 160 ms WinUI 3 decelerate curve.
+    DwmWin11Spring,
+}
+
+impl WindowAnimMode {
+    /// Maps a `WindowsEdition` to its exact per-edition window animation mode.
+    pub const fn from_edition(edition: WindowsEdition) -> Self {
+        match edition {
+            WindowsEdition::Win31 => Self::None,
+            WindowsEdition::Win95
+            | WindowsEdition::Win98
+            | WindowsEdition::WinMe
+            | WindowsEdition::WinNt4
+            | WindowsEdition::Win2000
+            | WindowsEdition::WinXp => Self::DrawAnimatedRectsWireframe,
+            WindowsEdition::WinVista | WindowsEdition::Win7 => Self::DwmAeroGlassZoom,
+            WindowsEdition::Win8 | WindowsEdition::Win81 => Self::DwmMetroFlatZoom,
+            WindowsEdition::Win10 => Self::DwmFluentZoom,
+            WindowsEdition::Win11 => Self::DwmWin11Spring,
+        }
+    }
+
+    /// Returns the exact transition duration in milliseconds for this animation mode.
+    pub const fn duration_ms(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::DrawAnimatedRectsWireframe => 150,
+            Self::DwmAeroGlassZoom => 200,
+            Self::DwmMetroFlatZoom => 160,
+            Self::DwmFluentZoom => 150,
+            Self::DwmWin11Spring => 160,
+        }
+    }
+
+    /// Returns `true` when transitions jump instantaneously with zero animation frames.
+    pub const fn is_instant(self) -> bool {
+        self.duration_ms() == 0
+    }
+
+    /// Returns `true` when this mode draws the classic `user32!DrawAnimatedRects` wireframe.
+    pub const fn is_wireframe(self) -> bool {
+        matches!(self, Self::DrawAnimatedRectsWireframe)
+    }
+
+    /// Returns `true` when this mode uses the DWM compositor (Vista and later).
+    pub const fn uses_dwm_compositor(self) -> bool {
+        matches!(
+            self,
+            Self::DwmAeroGlassZoom
+                | Self::DwmMetroFlatZoom
+                | Self::DwmFluentZoom
+                | Self::DwmWin11Spring
+        )
+    }
+
+    /// Corner radius in logical pixels used during transition rendering.
+    pub const fn corner_radius_px(self) -> u8 {
+        match self {
+            Self::DwmAeroGlassZoom => 6,
+            Self::DwmWin11Spring => 8,
+            Self::None
+            | Self::DrawAnimatedRectsWireframe
+            | Self::DwmMetroFlatZoom
+            | Self::DwmFluentZoom => 0,
+        }
+    }
+
+    /// Evaluates the edition-specific easing curve for normalized progress `t` in `[0.0, 1.0]`.
+    pub fn ease(self, t: f32) -> f32 {
+        if t.is_nan() || t <= 0.0 {
+            return 0.0;
+        }
+        if t >= 1.0 {
+            return 1.0;
+        }
+        match self {
+            Self::None => 1.0,
+            Self::DrawAnimatedRectsWireframe => t,
+            Self::DwmAeroGlassZoom | Self::DwmMetroFlatZoom | Self::DwmFluentZoom => {
+                dwm_ease_out(t)
+            }
+            Self::DwmWin11Spring => dwm_win11_decelerate(t),
+        }
+    }
+}
+
 /// Era-specific DWM transition timing profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DwmAnimEra {
-    /// Windows 95 through Windows XP: instant 0 ms transitions.
+    /// Windows 3.1: instant 0 ms jump with no animation.
+    Win31Instant,
+    /// Windows 95 through Windows XP: 150 ms `user32!DrawAnimatedRects` wireframe.
     ClassicXp,
-    /// Windows Vista / Windows 7 Aero DWM: 200 ms.
+    /// Windows Vista / Windows 7 Aero DWM: 200 ms cubic-out zoom + fade.
     Win7Aero,
-    /// Windows 8.1 DWM: 180 ms.
+    /// Windows 8 / 8.1 Metro DWM: 160 ms flat zoom, 0 px sharp corners.
     Win81,
-    /// Windows 10 Fluent DWM: 180 ms.
+    /// Windows 10 Fluent DWM: 150 ms cubic-out zoom.
     Win10Fluent,
-    /// Windows 11 Mica DWM: 167 ms (10 frames at 60 Hz).
+    /// Windows 11 Mica / WinUI 3 DWM: 160 ms decelerate curve.
     Win11Mica,
 }
 
 impl DwmAnimEra {
+    /// Maps this era to its exact `WindowAnimMode`.
+    pub const fn anim_mode(self) -> WindowAnimMode {
+        match self {
+            Self::Win31Instant => WindowAnimMode::None,
+            Self::ClassicXp => WindowAnimMode::DrawAnimatedRectsWireframe,
+            Self::Win7Aero => WindowAnimMode::DwmAeroGlassZoom,
+            Self::Win81 => WindowAnimMode::DwmMetroFlatZoom,
+            Self::Win10Fluent => WindowAnimMode::DwmFluentZoom,
+            Self::Win11Mica => WindowAnimMode::DwmWin11Spring,
+        }
+    }
+
     /// Returns the exact transition duration in milliseconds for this Windows era.
     pub const fn duration_ms(self) -> u32 {
-        match self {
-            Self::ClassicXp => 0,
-            Self::Win7Aero => 200,
-            Self::Win81 => 180,
-            Self::Win10Fluent => 180,
-            Self::Win11Mica => 167,
-        }
+        self.anim_mode().duration_ms()
     }
 
     /// Returns `true` when transitions snap immediately with zero animation frames.
     pub const fn is_instant(self) -> bool {
-        self.duration_ms() == 0
+        self.anim_mode().is_instant()
     }
 
     /// Maps a `WindowsEdition` to its corresponding DWM animation era.
     pub const fn from_edition(edition: WindowsEdition) -> Self {
         match edition {
+            WindowsEdition::Win31 => Self::Win31Instant,
             WindowsEdition::Win95
             | WindowsEdition::Win98
+            | WindowsEdition::WinMe
+            | WindowsEdition::WinNt4
             | WindowsEdition::Win2000
             | WindowsEdition::WinXp => Self::ClassicXp,
             WindowsEdition::WinVista | WindowsEdition::Win7 => Self::Win7Aero,
-            WindowsEdition::Win81 => Self::Win81,
+            WindowsEdition::Win8 | WindowsEdition::Win81 => Self::Win81,
             WindowsEdition::Win10 => Self::Win10Fluent,
             WindowsEdition::Win11 => Self::Win11Mica,
         }
@@ -180,6 +294,122 @@ pub fn dwm_ease_out(t: f32) -> f32 {
     y as f32
 }
 
+/// Evaluates the Windows 11 WinUI 3 decelerate curve `cubic-bezier(0.0, 0.0, 0.0, 1.0)`.
+///
+/// Closed-form solution: `x(u) = u^3 => u = cbrt(t)`, `y(u) = 3u^2 - 2u^3`.
+/// Strictly monotonic on `[0.0, 1.0]` with zero overshoot.
+pub fn dwm_win11_decelerate(t: f32) -> f32 {
+    if t <= 0.0 || t.is_nan() {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let u = (t as f64).cbrt();
+    let y = (u * u * (3.0 - 2.0 * u)).clamp(0.0, 1.0);
+    y as f32
+}
+
+/// Renders the classic Windows 95 through XP `user32!DrawAnimatedRects` flying
+/// 1 px XOR/outlined titlebar wireframe band into an RGBA8888 framebuffer.
+///
+/// PORT-REF: user32.dll:DrawAnimatedRects (IDANI_CAPTION)
+///
+/// The rectangle linearly interpolates between `from_rect` and `to_rect` at
+/// `progress` in `[0.0, 1.0]`, drawing a crisp hollow 1 px XOR border of height
+/// `titlebar_h.clamp(1, interp.h)` without any DWM translucent fill or blur.
+/// Calling twice with identical arguments restores the framebuffer bit-for-bit.
+/// Returns the drawn titlebar wireframe rectangle (empty if clipped/degenerate).
+pub fn render_draw_animated_rects_rgba32(
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    from_rect: Rect,
+    to_rect: Rect,
+    progress: f32,
+    titlebar_h: i32,
+) -> Rect {
+    if width == 0 || height == 0 {
+        return Rect::default();
+    }
+    let Some(expected_len) = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+    else {
+        return Rect::default();
+    };
+    if rgba.len() < expected_len {
+        return Rect::default();
+    }
+
+    let t = if progress.is_nan() {
+        0.0
+    } else {
+        progress.clamp(0.0, 1.0)
+    };
+    let interp = Rect::lerp(from_rect, to_rect, t);
+    if interp.is_empty() {
+        return Rect::default();
+    }
+
+    let band_h = titlebar_h.max(1).min(interp.h);
+    let band = Rect::new(interp.x, interp.y, interp.w, band_h);
+
+    let max_x = width as i32;
+    let max_y = height as i32;
+    let x0 = band.x;
+    let y0 = band.y;
+    let x1 = band.right() - 1;
+    let y1 = band.bottom() - 1;
+
+    let mut xor_pixel = |px: i32, py: i32| {
+        if px >= 0 && px < max_x && py >= 0 && py < max_y {
+            let idx = ((py as usize) * (width as usize) + (px as usize)) * 4;
+            rgba[idx] ^= 0xFF;
+            rgba[idx + 1] ^= 0xFF;
+            rgba[idx + 2] ^= 0xFF;
+            rgba[idx + 3] = 0xFF;
+        }
+    };
+
+    // Top 1 px edge.
+    let vis_x0 = x0.max(0);
+    let vis_x1 = x1.min(max_x - 1);
+    if y0 >= 0 && y0 < max_y && vis_x0 <= vis_x1 {
+        for px in vis_x0..=vis_x1 {
+            xor_pixel(px, y0);
+        }
+    }
+
+    // Bottom 1 px edge (distinct from top when band_h > 1).
+    if y1 > y0 && y1 >= 0 && y1 < max_y && vis_x0 <= vis_x1 {
+        for px in vis_x0..=vis_x1 {
+            xor_pixel(px, y1);
+        }
+    }
+
+    // Left and right 1 px vertical edges strictly between top and bottom rows so
+    // the four corners are never double-XORed.
+    if y1 > y0 + 1 {
+        let vis_y0 = (y0 + 1).max(0);
+        let vis_y1 = (y1 - 1).min(max_y - 1);
+        if vis_y0 <= vis_y1 {
+            if x0 >= 0 && x0 < max_x {
+                for py in vis_y0..=vis_y1 {
+                    xor_pixel(x0, py);
+                }
+            }
+            if x1 > x0 && x1 >= 0 && x1 < max_x {
+                for py in vis_y0..=vis_y1 {
+                    xor_pixel(x1, py);
+                }
+            }
+        }
+    }
+
+    band
+}
+
 /// Kind of window geometry/opacity transition handled by DWM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitionKind {
@@ -201,7 +431,7 @@ impl TransitionKind {
     }
 }
 
-/// Active DWM window transition interpolating rect and opacity over an era duration.
+/// Active window transition interpolating rect and opacity over an edition-specific curve.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowTransition {
     pub kind: TransitionKind,
@@ -211,6 +441,7 @@ pub struct WindowTransition {
     pub to_alpha: u8,
     pub elapsed_ms: f32,
     pub duration_ms: f32,
+    pub mode: WindowAnimMode,
 }
 
 impl WindowTransition {
@@ -223,6 +454,7 @@ impl WindowTransition {
         to_alpha: u8,
         era: DwmAnimEra,
     ) -> Self {
+        let mode = era.anim_mode();
         Self {
             kind,
             from_rect,
@@ -230,8 +462,46 @@ impl WindowTransition {
             from_alpha,
             to_alpha,
             elapsed_ms: 0.0,
-            duration_ms: era.duration_ms() as f32,
+            duration_ms: mode.duration_ms() as f32,
+            mode,
         }
+    }
+
+    /// Creates a transition using the standard alpha endpoints for `kind` and `mode`.
+    ///
+    /// Wireframe mode (`DrawAnimatedRectsWireframe`) never fades translucently:
+    /// both endpoints remain opaque `255`.
+    pub fn for_mode(
+        kind: TransitionKind,
+        from_rect: Rect,
+        to_rect: Rect,
+        mode: WindowAnimMode,
+    ) -> Self {
+        let (from_alpha, to_alpha) = if mode.is_wireframe() {
+            (255, 255)
+        } else {
+            kind.default_alphas()
+        };
+        Self {
+            kind,
+            from_rect,
+            to_rect,
+            from_alpha,
+            to_alpha,
+            elapsed_ms: 0.0,
+            duration_ms: mode.duration_ms() as f32,
+            mode,
+        }
+    }
+
+    /// Creates a transition using the exact per-edition `WindowAnimMode`.
+    pub fn for_edition(
+        kind: TransitionKind,
+        from_rect: Rect,
+        to_rect: Rect,
+        edition: WindowsEdition,
+    ) -> Self {
+        Self::for_mode(kind, from_rect, to_rect, WindowAnimMode::from_edition(edition))
     }
 
     /// Creates a transition using the standard alpha endpoints for `kind`.
@@ -241,8 +511,7 @@ impl WindowTransition {
         to_rect: Rect,
         era: DwmAnimEra,
     ) -> Self {
-        let (from_alpha, to_alpha) = kind.default_alphas();
-        Self::new(kind, from_rect, to_rect, from_alpha, to_alpha, era)
+        Self::for_mode(kind, from_rect, to_rect, era.anim_mode())
     }
 
     /// Returns `true` once the transition has reached or passed `duration_ms`.
@@ -258,9 +527,9 @@ impl WindowTransition {
         (self.elapsed_ms / self.duration_ms).clamp(0.0, 1.0)
     }
 
-    /// Eased progress evaluated through `dwm_ease_out`.
+    /// Eased progress evaluated through the active `WindowAnimMode` curve.
     pub fn eased_progress(&self) -> f32 {
-        dwm_ease_out(self.progress())
+        self.mode.ease(self.progress())
     }
 
     /// Advances the transition clock by `dt_ms` and returns whether it is complete.
@@ -286,7 +555,11 @@ impl WindowTransition {
         }
         let e = self.eased_progress();
         let rect = Rect::lerp(self.from_rect, self.to_rect, e);
-        let alpha = lerp_u8(self.from_alpha, self.to_alpha, e as f64);
+        let alpha = if self.mode.is_wireframe() {
+            255
+        } else {
+            lerp_u8(self.from_alpha, self.to_alpha, e as f64)
+        };
         (rect, alpha)
     }
 

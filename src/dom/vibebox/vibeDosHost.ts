@@ -35,11 +35,9 @@ import {
 } from '../../dos/vibeDosWorkerEntry';
 import {
 	VIBEDOS_HOST_PROTOCOL,
-	domCodeToPs2Scancodes,
 	type HostToRunnerMsg,
 	type RunnerToHostMsg,
 	type VibeDosBootStage,
-	type VibeDosGpuBackend,
 	type VibeDosGpuInfo,
 	type VibeDosGraphicsController,
 	type VibeDosHandshakeMsg,
@@ -492,6 +490,67 @@ interface GuestCursorEntry {
 	rates?: number[];
 }
 
+interface AtomicsWaitAsyncResult {
+	async: boolean;
+	value: Promise<string> | string;
+}
+
+interface AtomicsWithWaitAsync extends Atomics {
+	waitAsync?: (
+		typedArray: Int32Array,
+		index: number,
+		value: number
+	) => AtomicsWaitAsyncResult;
+}
+
+interface PointerLockTarget {
+	requestPointerLock(options?: { unadjustedMovement?: boolean }): Promise<void> | void;
+}
+
+function getAtomicsWaitAsync(): AtomicsWithWaitAsync['waitAsync'] {
+	const atomicsApi: AtomicsWithWaitAsync = Atomics;
+	return typeof atomicsApi.waitAsync === 'function' ? atomicsApi.waitAsync : undefined;
+}
+
+function assertNever(value: never): void {
+	void value;
+}
+
+function isFiniteNumberArray(value: unknown): value is number[] {
+	return Array.isArray(value) && value.every((item) => typeof item === 'number' && Number.isFinite(item));
+}
+
+function parseGuestCursorSet(raw: unknown): Record<string, GuestCursorEntry> | null {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+	const out: Record<string, GuestCursorEntry> = {};
+	for (const [name, entry] of Object.entries(raw)) {
+		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+		const rec = entry as Record<string, unknown>;
+		if (
+			typeof rec.width !== 'number' ||
+			typeof rec.height !== 'number' ||
+			typeof rec.hotX !== 'number' ||
+			typeof rec.hotY !== 'number' ||
+			rec.width <= 0 ||
+			rec.height <= 0
+		) {
+			continue;
+		}
+		const parsed: GuestCursorEntry = {
+			width: rec.width,
+			height: rec.height,
+			hotX: rec.hotX,
+			hotY: rec.hotY,
+		};
+		if (typeof rec.file === 'string' && rec.file.length > 0) parsed.file = rec.file;
+		if (typeof rec.frames === 'number' && rec.frames > 0) parsed.frames = rec.frames;
+		if (isFiniteNumberArray(rec.sequence)) parsed.sequence = rec.sequence;
+		if (isFiniteNumberArray(rec.rates)) parsed.rates = rec.rates;
+		out[name] = parsed;
+	}
+	return out;
+}
+
 // a guest that paints its own cursor gets this long to have it learned before the fallback
 // arrow shows, so two cursors never sit on top of each other
 const FALLBACK_CURSOR_DELAY_MS = 700;
@@ -631,7 +690,6 @@ class VibeDosHostApp {
 	private worker: Worker | null = null;
 	private gpuWorker: Worker | null = null;
 	private gpuInitTimer: ReturnType<typeof setTimeout> | null = null;
-	private gpuBackend: VibeDosGpuBackend | null = null;
 	private gpuInfo: VibeDosGpuInfo | null = null;
 	private shaderMode: VibeDosShaderMode = 'nearest';
 	private graphicsController: VibeDosGraphicsController = 'VBoxSVGA';
@@ -640,6 +698,7 @@ class VibeDosHostApp {
 	private canvasTransferred = false;
 	private gpuActive = false;
 	private gpuReady = false;
+	private guestWindowWatch: Extract<HostToRunnerMsg, { type: 'watch-guest-windows' }> | null = null;
 	private pendingCaptures = new Map<number, { kind: 'preview' | 'screenshot' }>();
 	private onCanvasPointerEnter: ((event: PointerEvent) => void) | null = null;
 	private onCanvasPointerLeave: ((event: PointerEvent) => void) | null = null;
@@ -869,24 +928,8 @@ class VibeDosHostApp {
 		this.applyViewportFit();
 	}
 
-	private fallbackToMainThread2d(reason: string): void {
-		console.warn('[vibeDOS] Switching to main-thread 2D canvas fallback:', reason);
-		this.clearGpuInitTimer();
-		this.rejectPendingCaptures();
-		this.gpuActive = false;
-		this.gpuReady = false;
-		this.gpuBackend = null;
-		if (this.gpuWorker) {
-			try {
-				this.gpuWorker.postMessage({ type: 'stop' } satisfies VibeDosGpuWorkerInMsg);
-			} catch {
-				// Ignore teardown postMessage errors.
-			}
-			this.gpuWorker.terminate();
-			this.gpuWorker = null;
-		}
-		this.replaceTransferredCanvas();
-		this.gpuInfo = {
+	private createFallback2dGpuInfo(): VibeDosGpuInfo {
+		return {
 			backend: '2d',
 			adapterName: 'Canvas 2D (Main Thread)',
 			vendor: 'Browser',
@@ -897,10 +940,55 @@ class VibeDosHostApp {
 			graphicsController: this.graphicsController,
 			vramMb: this.vramMb,
 		};
-		this.canvas.dataset.gpuBackend = '2d';
-		this.canvas.dataset.shaderMode = this.shaderMode;
+	}
+
+	private syncCanvasGpuDataset(gpuInfo: VibeDosGpuInfo): void {
+		this.canvas.dataset.gpuBackend = gpuInfo.backend;
+		this.canvas.dataset.shaderMode = gpuInfo.shaderMode;
 		this.canvas.dataset.graphicsController = this.graphicsController;
-		this.canvas.dataset.enable3d = 'false';
+		this.canvas.dataset.enable3d = String(Boolean(gpuInfo.enable3d));
+	}
+
+	private resetGuestCursorState(): void {
+		this.stopGuestCursorAnim();
+		this.clearFallbackCursorTimer();
+		this.guestMouseActive = false;
+		this.guestRawCapture = false;
+		this.guestHasHardwareCursor = false;
+		this.guestSoftwareCursor = false;
+		this.guestCursorBitmap = null;
+		this.guestSpriteBitmap = null;
+		this.guestSpriteUrls.clear();
+		this.guestSystemCursor = null;
+		this.guestCursorShapeMsg = null;
+		this.guestCursorImageUrls.clear();
+		this.guestCursorHidden = false;
+		this.fallbackCursorReady = false;
+	}
+
+	private forwardGuestWindowWatch(): void {
+		if (!this.worker || !this.guestWindowWatch || !this.guestWindowWatch.enabled) return;
+		this.postToWorker(this.guestWindowWatch);
+	}
+
+	private fallbackToMainThread2d(reason: string): void {
+		console.warn('[vibeDOS] Switching to main-thread 2D canvas fallback:', reason);
+		this.clearGpuInitTimer();
+		this.rejectPendingCaptures();
+		this.gpuActive = false;
+		this.gpuReady = false;
+		if (this.gpuWorker) {
+			try {
+				this.gpuWorker.postMessage({ type: 'stop' } satisfies VibeDosGpuWorkerInMsg);
+			} catch {
+				// Ignore teardown postMessage errors.
+			}
+			this.gpuWorker.terminate();
+			this.gpuWorker = null;
+		}
+		this.replaceTransferredCanvas();
+		this.gpuInfo = this.createFallback2dGpuInfo();
+		this.syncCanvasGpuDataset(this.gpuInfo);
 		this.postToParent({ type: 'gpu-info', gpuInfo: this.gpuInfo });
 		if (this.worker) {
 			this.lastFrameSeq = 0;
@@ -1001,17 +1089,13 @@ class VibeDosHostApp {
 			case 'ready': {
 				this.clearGpuInitTimer();
 				this.gpuReady = true;
-				this.gpuBackend = msg.backend;
 				this.gpuInfo = {
 					...msg.gpuInfo,
 					enable3d: this.enable3d && (msg.backend === 'webgpu' || msg.backend === 'webgl2'),
 					graphicsController: this.graphicsController,
 					vramMb: this.vramMb,
 				};
-				this.canvas.dataset.gpuBackend = msg.backend;
-				this.canvas.dataset.shaderMode = this.gpuInfo.shaderMode;
-				this.canvas.dataset.graphicsController = this.graphicsController;
-				this.canvas.dataset.enable3d = String(Boolean(this.gpuInfo.enable3d));
+				this.syncCanvasGpuDataset(this.gpuInfo);
 				console.info(
 					`[vibeDOS] GPU render worker ready (${msg.backend}: ${this.gpuInfo.adapterName}, ${this.graphicsController}, ${this.vramMb} MB VRAM)`
 				);
@@ -1026,10 +1110,7 @@ class VibeDosHostApp {
 					graphicsController: this.graphicsController,
 					vramMb: this.vramMb,
 				};
-				this.canvas.dataset.gpuBackend = this.gpuInfo.backend;
-				this.canvas.dataset.shaderMode = this.gpuInfo.shaderMode;
-				this.canvas.dataset.graphicsController = this.graphicsController;
-				this.canvas.dataset.enable3d = String(Boolean(this.gpuInfo.enable3d));
+				this.syncCanvasGpuDataset(this.gpuInfo);
 				this.postToParent({ type: 'gpu-info', gpuInfo: this.gpuInfo });
 				return;
 			}
@@ -1054,6 +1135,11 @@ class VibeDosHostApp {
 
 			case 'error': {
 				this.fallbackToMainThread2d(msg.message || 'GPU worker reported an error');
+				return;
+			}
+
+			default: {
+				assertNever(msg);
 				return;
 			}
 		}
@@ -1084,7 +1170,6 @@ class VibeDosHostApp {
 		this.rejectPendingCaptures();
 		this.gpuActive = false;
 		this.gpuReady = false;
-		this.gpuBackend = null;
 		this.gpuInfo = null;
 		if (this.gpuWorker) {
 			try {
@@ -1200,7 +1285,8 @@ class VibeDosHostApp {
 			}
 
 			case 'watch-guest-windows': {
-				this.postToWorker(msg);
+				this.guestWindowWatch = msg.enabled ? msg : null;
+				if (this.worker) this.postToWorker(msg);
 				return;
 			}
 
@@ -1284,8 +1370,7 @@ class VibeDosHostApp {
 			case 'reset': {
 				if (!this.worker) return;
 				this.clearHeldInputState();
-				this.stopGuestCursorAnim();
-				this.clearFallbackCursorTimer();
+				this.resetGuestCursorState();
 				this.lastFrameSeq = 0;
 				this.pendingWorkerFrame = null;
 				this.instructionCount = 0;
@@ -1296,18 +1381,6 @@ class VibeDosHostApp {
 				}
 				this.paused = false;
 				this.running = true;
-				this.clearHeldInputState();
-				this.stopGuestCursorAnim();
-				this.clearFallbackCursorTimer();
-				this.guestMouseActive = false;
-				this.guestRawCapture = false;
-				this.guestHasHardwareCursor = false;
-				this.guestSoftwareCursor = false;
-				this.guestCursorBitmap = null;
-				this.guestSpriteBitmap = null;
-				this.guestSystemCursor = null;
-				this.guestCursorImageUrls.clear();
-				this.guestCursorHidden = false;
 				this.resetMouseSync();
 				this.syncHostCursorState();
 				if (this.gpuActive) {
@@ -1318,6 +1391,7 @@ class VibeDosHostApp {
 				this.lastSentHostCursor = null;
 				this.postHostCursorState();
 				this.forwardPendingGuestResize();
+				this.forwardGuestWindowWatch();
 				return;
 			}
 
@@ -1685,23 +1759,18 @@ class VibeDosHostApp {
 					return;
 				}
 				this.clearHeldInputState();
-				this.stopGuestCursorAnim();
-				this.clearFallbackCursorTimer();
-				this.guestMouseActive = false;
-				this.guestRawCapture = false;
-				this.guestHasHardwareCursor = false;
-				this.guestSoftwareCursor = false;
-				this.guestCursorBitmap = null;
-				this.guestSpriteBitmap = null;
-				this.guestSystemCursor = null;
-				this.guestCursorImageUrls.clear();
-				this.guestCursorHidden = false;
+				this.resetGuestCursorState();
 				this.resetMouseSync();
 				this.syncHostCursorState();
 				this.postToWorker(
 					{ type: 'restore-state', requestId: msg.requestId, stateBytes: msg.stateBytes },
 					[msg.stateBytes]
 				);
+				return;
+			}
+
+			default: {
+				assertNever(msg);
 				return;
 			}
 		}
@@ -1745,25 +1814,12 @@ class VibeDosHostApp {
 	private bootWorker(msg: Extract<HostToRunnerMsg, { type: 'boot' }>): void {
 		this.stopLoop();
 		this.terminateWorker();
-		this.guestMouseActive = false;
-		this.guestRawCapture = false;
-		this.guestHasHardwareCursor = false;
-		this.guestSoftwareCursor = false;
-		this.guestCursorBitmap = null;
-		this.guestSpriteBitmap = null;
-		this.guestSystemCursor = null;
-		this.guestCursorImageUrls.clear();
-		this.guestCursorHidden = false;
+		this.resetGuestCursorState();
 		this.fallbackCursor = /win7|tiny7|win81|tiny81|win10(?!\d)|tiny10|win11|tiny11/.test(
 			(msg.hdaRemote?.url ?? '').toLowerCase()
 		)
 			? AERO_ARROW_CURSOR
 			: CLASSIC_ARROW_CURSOR;
-		this.fallbackCursorReady = false;
-		if (this.fallbackCursorTimer) {
-			window.clearTimeout(this.fallbackCursorTimer);
-			this.fallbackCursorTimer = 0;
-		}
 		this.resetMouseSync();
 		this.syncHostCursorState();
 
@@ -1838,22 +1894,8 @@ class VibeDosHostApp {
 				}
 				this.gpuActive = false;
 				this.gpuReady = false;
-				this.gpuBackend = '2d';
-				this.gpuInfo = {
-					backend: '2d',
-					adapterName: 'Canvas 2D (Main Thread)',
-					vendor: 'Browser',
-					architecture: 'Software',
-					maxTextureSize: 4096,
-					shaderMode: this.shaderMode,
-					enable3d: false,
-					graphicsController: this.graphicsController,
-					vramMb: this.vramMb,
-				};
-				this.canvas.dataset.gpuBackend = '2d';
-				this.canvas.dataset.shaderMode = this.shaderMode;
-				this.canvas.dataset.graphicsController = this.graphicsController;
-				this.canvas.dataset.enable3d = 'false';
+				this.gpuInfo = this.createFallback2dGpuInfo();
+				this.syncCanvasGpuDataset(this.gpuInfo);
 				this.postToParent({ type: 'gpu-info', gpuInfo: this.gpuInfo });
 			}
 
@@ -1904,6 +1946,7 @@ class VibeDosHostApp {
 				fbBuffer: videoBuffer ?? undefined,
 				cyclesPerSlice: msg.cyclesPerSlice,
 				splashHold: this.splashHoldKind,
+				guestKernelHle: msg.guestKernelHle,
 			};
 			const transfer: Transferable[] = msg.stateBytes ? [msg.stateBytes] : [];
 			if (msg.vmAotBytes) transfer.push(msg.vmAotBytes);
@@ -1964,19 +2007,10 @@ class VibeDosHostApp {
 					this.applyViewportFit();
 				}
 				if (!this.gpuActive && !this.gpuInfo) {
-					this.gpuInfo = {
-						backend: '2d',
-						adapterName: 'Canvas 2D (Main Thread)',
-						vendor: 'Browser',
-						architecture: 'Software',
-						maxTextureSize: 4096,
-						shaderMode: this.shaderMode,
-						enable3d: false,
-						graphicsController: this.graphicsController,
-						vramMb: this.vramMb,
-					};
+					this.gpuInfo = this.createFallback2dGpuInfo();
 				}
 				this.forwardPendingGuestResize();
+				this.forwardGuestWindowWatch();
 				this.postToParent({
 					type: 'ready',
 					isShared: msg.isShared,
@@ -1985,6 +2019,11 @@ class VibeDosHostApp {
 					mode: msg.mode,
 					gpuInfo: this.gpuInfo,
 				});
+				return;
+			}
+
+			case 'ready': {
+				// Legacy VibeDosWorkerRuntime event; vibeDosWorkerEntry reports readiness via 'booted'.
 				return;
 			}
 
@@ -2253,6 +2292,11 @@ class VibeDosHostApp {
 				this.postToParent({ type: 'splash-release', reason: msg.reason });
 				return;
 			}
+
+			default: {
+				assertNever(msg);
+				return;
+			}
 		}
 	}
 
@@ -2460,16 +2504,8 @@ class VibeDosHostApp {
 			this.scheduleSharedBlit();
 			return;
 		}
-		const waitAsync = (
-			Atomics as unknown as {
-				waitAsync?: (
-					arr: Int32Array,
-					index: number,
-					value: number
-				) => { async: boolean; value: Promise<string> | string };
-			}
-		).waitAsync;
-		if (typeof waitAsync === 'function') {
+		const waitAsync = getAtomicsWaitAsync();
+		if (waitAsync) {
 			const res = waitAsync(bridge.ctrl, CTRL_FRAME_SEQ, seenSeq);
 			if (res.async && typeof res.value !== 'string') {
 				void res.value.then(() => {
@@ -2761,8 +2797,8 @@ class VibeDosHostApp {
 		const key = `${set}|${name}`;
 		if (this.guestCursorAnim && this.guestCursorAnim.key !== key) this.stopGuestCursorAnim();
 		this.guestCursorHidden = msg.hidden;
-		if (entry && (entry.frames ?? 1) > 1) {
-			if (!this.guestCursorAnim) void this.startGuestCursorAnim(key, set, name as string, entry);
+		if (entry && name && (entry.frames ?? 1) > 1) {
+			if (!this.guestCursorAnim) void this.startGuestCursorAnim(key, set, name, entry);
 			this.updateCanvasCursor();
 			return;
 		}
@@ -2787,7 +2823,9 @@ class VibeDosHostApp {
 		try {
 			const res = await fetch(`/vibedos-boot/cursors-${encodeURIComponent(set)}/cursors.json`);
 			if (!res.ok) return;
-			this.guestCursorSets.set(set, (await res.json()) as Record<string, GuestCursorEntry>);
+			const parsed = parseGuestCursorSet(await res.json());
+			if (!parsed) return;
+			this.guestCursorSets.set(set, parsed);
 			if (this.guestCursorShapeMsg?.set === set) this.applyGuestCursorShape();
 		} catch {
 			// the set stays unknown: XP falls back to its built-in hot spots, others to the sprite
@@ -3236,32 +3274,24 @@ class VibeDosHostApp {
 	private lockMouse(): void {
 		if (typeof this.canvas.requestPointerLock !== 'function') return;
 		if (document.pointerLockElement === this.canvas) return;
-		try {
-			const req = this.canvas.requestPointerLock as (
-				options?: { unadjustedMovement?: boolean }
-			) => Promise<void> | void;
-			const res = req.call(this.canvas, { unadjustedMovement: true });
-			if (res && typeof res.catch === 'function') {
-				res.catch(() => {
-					try {
-						const fallback = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
-						if (fallback && typeof fallback.catch === 'function') {
-							fallback.catch(() => undefined);
-						}
-					} catch {
-						// Ignore fallback pointer lock rejection.
-					}
-				});
-			}
-		} catch {
+		const target: PointerLockTarget = this.canvas;
+		const requestFallbackLock = (): void => {
 			try {
-				const fallback = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+				const fallback = target.requestPointerLock();
 				if (fallback && typeof fallback.catch === 'function') {
 					fallback.catch(() => undefined);
 				}
 			} catch {
 				// Pointer lock is optional and may be rejected outside a direct user gesture.
 			}
+		};
+		try {
+			const res = target.requestPointerLock({ unadjustedMovement: true });
+			if (res && typeof res.catch === 'function') {
+				res.catch(requestFallbackLock);
+			}
+		} catch {
+			requestFallbackLock();
 		}
 	}
 

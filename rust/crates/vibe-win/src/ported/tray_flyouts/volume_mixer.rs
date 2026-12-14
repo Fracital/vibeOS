@@ -492,7 +492,7 @@ impl VolumeFlyoutState {
         );
 
         let slider_top = if self.mixer_expanded {
-            card.y + 62
+            card.y + 72
         } else {
             card.y + 44
         };
@@ -605,7 +605,7 @@ impl VolumeFlyoutState {
 
         let mut channels = Vec::new();
         if self.mixer_expanded {
-            let mut cy = card.y + 120;
+            let mut cy = card.y + 118;
             for (idx, ch) in self.channels.iter().enumerate() {
                 if ch.kind == AudioChannelKind::Device {
                     continue;
@@ -616,11 +616,11 @@ impl VolumeFlyoutState {
                 let mute = Rect::new(card.x + 14, cy + 16, 28, 28);
                 let c_track_x = mute.right() + 12;
                 let c_track_w = (card.right() - readout_w - 16 - c_track_x).max(40);
-                let track = Rect::new(c_track_x, cy + 28, c_track_w, 4);
-                let hit = Rect::new(c_track_x - 8, cy + 16, c_track_w + 16, 26);
+                let track = Rect::new(c_track_x, cy + 27, c_track_w, 4);
+                let hit = Rect::new(c_track_x - 8, cy + 15, c_track_w + 16, 26);
                 channels.push(ChannelLayout {
                     channel_index: idx,
-                    bounds: Rect::new(card.x + 10, cy, card.w - 20, 48),
+                    bounds: Rect::new(card.x + 10, cy, card.w - 20, 46),
                     slider_track: track,
                     slider_hit: hit,
                     mute_button: mute,
@@ -705,27 +705,93 @@ fn render_classic(
         layout.card.right() - 4,
     );
 
-    // Classic volume wedge / tick marks to the left and right of the trackbar.
     let track = layout.master_slider;
-    for step in 0..=4 {
-        let ty = track.y + (track.h - 1) * step / 4;
-        fill_rect(pixels, w, h, Rect::new(track.x - 10, ty, 5, 1), sh_inner);
-        fill_rect(pixels, w, h, Rect::new(track.right() + 5, ty, 5, 1), sh_inner);
+
+    // Classic sndvol32 engraved volume wedge triangle on the left of the trackbar.
+    let wedge_right = track.x - 10;
+    let wedge_top = track.y + 4;
+    let wedge_bot = track.bottom() - 4;
+    let wedge_h = (wedge_bot - wedge_top).max(1);
+    let wedge_max_w = 14;
+    for dy in 0..wedge_h {
+        let row_w = ((wedge_h - dy) * wedge_max_w + wedge_h / 2) / wedge_h;
+        if row_w <= 0 {
+            continue;
+        }
+        let lx = wedge_right - row_w;
+        let py = wedge_top + dy;
+        put_pixel(pixels, w, h, lx, py, sh_inner);
+        put_pixel(pixels, w, h, wedge_right, py, hi_outer);
+    }
+    fill_rect(
+        pixels,
+        w,
+        h,
+        Rect::new(wedge_right - wedge_max_w, wedge_top, wedge_max_w + 1, 1),
+        sh_inner,
+    );
+
+    // 11 authentic trackbar tick marks on the right (major ticks at 0%, 50%, 100%).
+    for step in 0..=10 {
+        let ty = track.y + (track.h - 1) * step / 10;
+        let tick_w = if step == 0 || step == 5 || step == 10 {
+            6
+        } else {
+            4
+        };
+        fill_rect(pixels, w, h, Rect::new(track.right() + 5, ty, tick_w, 1), sh_inner);
     }
 
     // Sunken vertical groove.
     fill_rect(pixels, w, h, track, Rgba::from_hex(0xF0EFEA));
     draw_3d_bevel(pixels, w, h, track, false, hi_outer, hi_inner, sh_inner, sh_outer);
 
-    // 3D beveled thumb.
+    // 3D beveled trackbar thumb with active drag feedback and center ridge.
     let vol = state.master_volume.min(100);
     let thumb_h = 10;
     let thumb_w = 22;
     let travel = (track.h - thumb_h).max(1);
-    let thumb_y = track.y + ((100 - vol as i32) * travel) / 100;
+    let thumb_y = track.y + ((100 - vol as i32) * travel + 50) / 100;
     let thumb = Rect::new(track.x + track.w / 2 - thumb_w / 2, thumb_y, thumb_w, thumb_h);
-    fill_rect(pixels, w, h, thumb, face);
+    let thumb_face = if state.active_drag == Some(SliderTarget::Master) {
+        Rgba::from_hex(0xE0DDD5)
+    } else {
+        face
+    };
+    fill_rect(pixels, w, h, thumb, thumb_face);
     draw_3d_bevel(pixels, w, h, thumb, true, hi_outer, hi_inner, sh_inner, sh_outer);
+    // Subtle center groove across the thumb face.
+    fill_rect(
+        pixels,
+        w,
+        h,
+        Rect::new(thumb.x + 5, thumb.y + thumb.h / 2 - 1, thumb.w - 10, 1),
+        sh_inner,
+    );
+    fill_rect(
+        pixels,
+        w,
+        h,
+        Rect::new(thumb.x + 5, thumb.y + thumb.h / 2, thumb.w - 10, 1),
+        hi_outer,
+    );
+
+    // Etched horizontal divider above the Mute checkbox.
+    let div_y = layout.master_mute.y - 6;
+    fill_rect(
+        pixels,
+        w,
+        h,
+        Rect::new(layout.card.x + 8, div_y, layout.card.w - 16, 1),
+        sh_inner,
+    );
+    fill_rect(
+        pixels,
+        w,
+        h,
+        Rect::new(layout.card.x + 8, div_y + 1, layout.card.w - 16, 1),
+        hi_outer,
+    );
 
     // Classic Mute checkbox.
     let cb = Rect::new(layout.master_mute.x, layout.master_mute.y + 2, 13, 13);
@@ -760,24 +826,44 @@ fn render_win7_aero(
     let radii = CornerRadii::uniform(6.0);
     draw_elevation_shadow_rgba32(pixels, w, h, layout.card, radii, ElevationPreset::Win7AeroWindow);
 
-    // Outer Aero glass frame.
-    fill_rounded_rect_sdf_rgba32(
+    // Outer Aero glass frame with authentic vertical sky-blue glass gradient.
+    fill_rounded_vertical_gradient_sdf(
         pixels,
         w,
         h,
         layout.card,
         radii,
-        Rgba::new(190, 214, 238, 240),
+        Rgba::new(204, 224, 244, 244),
+        Rgba::new(150, 184, 218, 242),
     );
-    // Top glossy glass sheen strip.
-    let sheen = Rect::new(layout.card.x + 2, layout.card.y + 2, layout.card.w - 4, 26);
-    fill_rounded_rect_sdf_rgba32(
+    // Diagonal Aero glass reflection streaks clipped to the rounded frame.
+    draw_aero_glass_streaks(pixels, w, h, layout.card, radii);
+    // Top glossy glass specular strip.
+    let sheen = Rect::new(layout.card.x + 2, layout.card.y + 2, layout.card.w - 4, 24);
+    fill_rounded_vertical_gradient_sdf(
         pixels,
         w,
         h,
         sheen,
         CornerRadii::top_only(5.0),
-        Rgba::new(255, 255, 255, 115),
+        Rgba::new(255, 255, 255, 145),
+        Rgba::new(255, 255, 255, 35),
+    );
+    // Crisp 1px inner specular white rim + 1px outer Aero frame stroke.
+    let inner_rim = Rect::new(
+        layout.card.x + 1,
+        layout.card.y + 1,
+        (layout.card.w - 2).max(2),
+        (layout.card.h - 2).max(2),
+    );
+    stroke_rounded_rect_sdf_rgba32(
+        pixels,
+        w,
+        h,
+        inner_rim,
+        CornerRadii::uniform(5.0),
+        1.0,
+        Rgba::new(255, 255, 255, 160),
     );
     stroke_rounded_rect_sdf_rgba32(
         pixels,
@@ -786,10 +872,10 @@ fn render_win7_aero(
         layout.card,
         radii,
         1.0,
-        Rgba::new(58, 92, 132, 210),
+        Rgba::new(52, 86, 124, 225),
     );
 
-    // Inner client panel.
+    // Inner white client panel with subtle top-to-bottom frost gradient.
     let inner_top = if state.mixer_expanded { 28 } else { 8 };
     let client = Rect::new(
         layout.card.x + 5,
@@ -797,13 +883,14 @@ fn render_win7_aero(
         (layout.card.w - 10).max(16),
         (layout.card.h - inner_top - 5).max(32),
     );
-    fill_rounded_rect_sdf_rgba32(
+    fill_rounded_vertical_gradient_sdf(
         pixels,
         w,
         h,
         client,
         CornerRadii::uniform(3.0),
-        Rgba::from_hex(0xF6F9FC),
+        Rgba::from_hex(0xFFFFFF),
+        Rgba::from_hex(0xF1F5FA),
     );
     stroke_rounded_rect_sdf_rgba32(
         pixels,
@@ -812,61 +899,113 @@ fn render_win7_aero(
         client,
         CornerRadii::uniform(3.0),
         1.0,
-        Rgba::new(165, 188, 212, 220),
+        Rgba::new(141, 166, 192, 230),
     );
 
     if state.mixer_expanded {
         let title = format!("Volume Mixer - {}", short_device_label(&state.output_device));
+        // Subtle DWM Aero white halo behind titlebar text for legibility over glass.
+        draw_text_rgba32(
+            pixels,
+            w as usize,
+            layout.card.x + 11,
+            layout.card.y + 9,
+            &title,
+            [255, 255, 255, 165],
+            TextStyle::bold(11.0),
+            layout.mixer_toggle.x - 6,
+        );
         draw_text_rgba32(
             pixels,
             w as usize,
             layout.card.x + 10,
             layout.card.y + 8,
             &title,
-            [18, 36, 58, 255],
+            [16, 32, 52, 255],
             TextStyle::bold(11.0),
             layout.mixer_toggle.x - 6,
         );
-        // Collapse link in top-right.
+        // Glossy Aero collapse button in top-right.
+        fill_rounded_vertical_gradient_sdf(
+            pixels,
+            w,
+            h,
+            layout.mixer_toggle,
+            CornerRadii::uniform(3.0),
+            Rgba::new(248, 252, 255, 215),
+            Rgba::new(212, 228, 244, 215),
+        );
+        stroke_rounded_rect_sdf_rgba32(
+            pixels,
+            w,
+            h,
+            layout.mixer_toggle,
+            CornerRadii::uniform(3.0),
+            1.0,
+            Rgba::new(92, 124, 158, 210),
+        );
+        let close_style = TextStyle::regular(10.0);
+        let cw = measure_text_px("Close", close_style);
         draw_text_rgba32(
             pixels,
             w as usize,
-            layout.mixer_toggle.x + 6,
-            layout.mixer_toggle.y + 2,
+            layout.mixer_toggle.x + (layout.mixer_toggle.w - cw) / 2,
+            layout.mixer_toggle.y + 4,
             "Close",
-            [0, 102, 204, 255],
-            TextStyle::regular(11.0),
-            layout.card.right() - 4,
+            [18, 56, 108, 255],
+            close_style,
+            layout.mixer_toggle.right() - 2,
         );
 
-        // Section headers: "Device" and "Applications"
+        // Section headers: "Device" and "Applications" with etched Aero underlines.
         draw_text_rgba32(
             pixels,
             w as usize,
             client.x + 10,
-            client.y + 6,
+            client.y + 5,
             "Device",
-            [72, 92, 114, 255],
+            [56, 82, 112, 255],
             TextStyle::regular(10.0),
             client.x + 88,
         );
         draw_text_rgba32(
             pixels,
             w as usize,
-            client.x + 108,
-            client.y + 6,
+            client.x + 106,
+            client.y + 5,
             "Applications",
-            [72, 92, 114, 255],
+            [56, 82, 112, 255],
             TextStyle::regular(10.0),
             client.right() - 8,
         );
-        // Vertical separator between Device and Applications.
+        fill_rect(
+            pixels,
+            w,
+            h,
+            Rect::new(client.x + 8, client.y + 17, 80, 1),
+            Rgba::from_hex(0xD5E0EB),
+        );
+        fill_rect(
+            pixels,
+            w,
+            h,
+            Rect::new(client.x + 104, client.y + 17, (client.w - 112).max(1), 1),
+            Rgba::from_hex(0xD5E0EB),
+        );
+        // Etched vertical separator between Device and Applications.
         fill_rect(
             pixels,
             w,
             h,
             Rect::new(client.x + 94, client.y + 10, 1, client.h - 20),
-            Rgba::from_hex(0xD2DCE6),
+            Rgba::from_hex(0xC8D5E2),
+        );
+        fill_rect(
+            pixels,
+            w,
+            h,
+            Rect::new(client.x + 95, client.y + 10, 1, client.h - 20),
+            Rgba::from_hex(0xFFFFFF),
         );
     }
 
@@ -878,13 +1017,23 @@ fn render_win7_aero(
         h,
         layout.master_slider,
         layout.master_mute,
+        AudioChannelKind::Device,
         master_label,
         state.master_volume,
         state.muted,
         state.master_peak,
+        state.active_drag == Some(SliderTarget::Master),
     );
 
     if !state.mixer_expanded {
+        // Subtle etched separator above the "Mixer" link.
+        fill_rect(
+            pixels,
+            w,
+            h,
+            Rect::new(client.x + 10, layout.mixer_toggle.y - 4, client.w - 20, 1),
+            Rgba::from_hex(0xDCE4EC),
+        );
         // Blue underlined "Mixer" link at the bottom.
         let style = TextStyle::regular(11.0);
         let label = "Mixer";
@@ -905,7 +1054,7 @@ fn render_win7_aero(
             pixels,
             w,
             h,
-            Rect::new(lx, ly + 12, lw.max(1), 1),
+            Rect::new(lx, ly + 11, lw.max(1), 1),
             Rgba::from_hex(0x0066CC),
         );
     } else {
@@ -917,10 +1066,12 @@ fn render_win7_aero(
                     h,
                     ch_layout.slider_track,
                     ch_layout.mute_button,
+                    ch.kind,
                     &ch.name,
                     ch.volume,
                     ch.muted || state.muted,
                     ch.peak_level,
+                    state.active_drag == Some(SliderTarget::Channel(ch_layout.channel_index)),
                 );
             }
         }
@@ -934,15 +1085,27 @@ fn draw_win7_aero_channel_column(
     h: u32,
     track: Rect,
     mute_btn: Rect,
+    kind: AudioChannelKind,
     label: &str,
     volume: u8,
     muted: bool,
     peak_level: f32,
+    is_dragging: bool,
 ) {
     let vol = volume.min(100);
     let cx = track.x + track.w / 2;
 
-    // Column title above slider.
+    // Miniature Win 7 channel badge icon + title above slider.
+    draw_channel_badge_icon(
+        pixels,
+        w,
+        h,
+        cx - 6,
+        track.y - 31,
+        kind,
+        Rgba::from_hex(0x2B4C72),
+        Rgba::from_hex(0x3C8CE7),
+    );
     let style = TextStyle::regular(10.0);
     let shown = truncate_label(label, 12);
     let tw = measure_text_px(&shown, style);
@@ -950,21 +1113,30 @@ fn draw_win7_aero_channel_column(
         pixels,
         w as usize,
         cx - tw / 2,
-        track.y - 22,
+        track.y - 16,
         &shown,
         [24, 34, 46, 255],
         style,
         cx + 42,
     );
 
-    // Sunken glossy vertical track.
-    fill_rounded_rect_sdf_rgba32(
+    // Sunken glossy vertical track with subtle horizontal trough shading.
+    fill_rounded_vertical_gradient_sdf(
         pixels,
         w,
         h,
         track,
         CornerRadii::uniform(3.0),
-        Rgba::from_hex(0xE3E8EE),
+        Rgba::from_hex(0xDCE3EB),
+        Rgba::from_hex(0xEDF1F6),
+    );
+    // Inner left shadow for recessed track feel.
+    fill_rect(
+        pixels,
+        w,
+        h,
+        Rect::new(track.x + 1, track.y + 2, 1, (track.h - 4).max(1)),
+        Rgba::new(140, 155, 172, 130),
     );
     stroke_rounded_rect_sdf_rgba32(
         pixels,
@@ -973,60 +1145,68 @@ fn draw_win7_aero_channel_column(
         track,
         CornerRadii::uniform(3.0),
         1.0,
-        Rgba::from_hex(0xA4B2C2),
+        Rgba::from_hex(0x9BAAC0),
     );
 
-    // Live green audio level meter bar inside the track.
-    let eff_peak = if muted || vol == 0 {
-        0.0
-    } else {
-        peak_level.clamp(0.0, 1.0) * (vol as f32 / 100.0)
-    };
-    if eff_peak > 0.01 {
-        let inner_h = (track.h - 2).max(1);
-        let fill_h = ((inner_h as f32) * eff_peak).round() as i32;
-        if fill_h > 0 {
-            let meter = Rect::new(track.x + 1, track.bottom() - 1 - fill_h, track.w - 2, fill_h);
-            fill_rounded_rect_sdf_rgba32(
-                pixels,
-                w,
-                h,
-                meter,
-                CornerRadii::uniform(2.0),
-                Rgba::from_hex(0x28C745),
-            );
-            // Glossy bright green highlight strip along left half of meter bar.
-            let hl = Rect::new(meter.x, meter.y, (meter.w / 2).max(1), meter.h);
-            fill_rect(pixels, w, h, hl, Rgba::new(148, 245, 162, 145));
-        }
+    // Live segmented glossy green audio level meter inside the track.
+    draw_win7_aero_level_meter(pixels, w, h, track, vol, muted, peak_level);
+
+    // Subtle 11-step tick marks on both sides of the track (major at 0%, 50%, 100%).
+    for step in 0..=10 {
+        let ty = track.y + (track.h - 1) * step / 10;
+        let tick_w = if step == 0 || step == 5 || step == 10 {
+            4
+        } else {
+            2
+        };
+        let tick_col = Rgba::from_hex(0x98A7B8);
+        fill_rect(pixels, w, h, Rect::new(track.x - 3 - tick_w, ty, tick_w, 1), tick_col);
+        fill_rect(pixels, w, h, Rect::new(track.right() + 3, ty, tick_w, 1), tick_col);
     }
 
-    // Subtle tick marks beside track.
-    for step in 0..=4 {
-        let ty = track.y + (track.h - 1) * step / 4;
-        fill_rect(pixels, w, h, Rect::new(track.right() + 4, ty, 3, 1), Rgba::from_hex(0x9BA9B8));
-    }
-
-    // Glossy Aero horizontal pill thumb.
+    // Two-tone glossy Aero horizontal pill thumb.
     let thumb_w = 22;
     let thumb_h = 10;
     let travel = (track.h - thumb_h).max(1);
-    let thumb_y = track.y + ((100 - vol as i32) * travel) / 100;
+    let thumb_y = track.y + ((100 - vol as i32) * travel + 50) / 100;
     let thumb = Rect::new(cx - thumb_w / 2, thumb_y, thumb_w, thumb_h);
-    fill_rounded_rect_sdf_rgba32(
+    let (thumb_top, thumb_bot, thumb_border) = if is_dragging {
+        (
+            Rgba::from_hex(0xDCEFFA),
+            Rgba::from_hex(0x9CCBF0),
+            Rgba::from_hex(0x245C8A),
+        )
+    } else {
+        (
+            Rgba::from_hex(0xF6FAFE),
+            Rgba::from_hex(0xC8DFF4),
+            Rgba::from_hex(0x3C7FB1),
+        )
+    };
+    fill_rounded_vertical_gradient_sdf(
         pixels,
         w,
         h,
         thumb,
         CornerRadii::uniform(3.0),
-        Rgba::from_hex(0xE8F2FC),
+        thumb_top,
+        thumb_bot,
     );
+    // Upper glossy Aero glass split highlight.
     fill_rect(
         pixels,
         w,
         h,
         Rect::new(thumb.x + 2, thumb.y + 1, thumb.w - 4, thumb.h / 2 - 1),
-        Rgba::new(255, 255, 255, 185),
+        Rgba::new(255, 255, 255, 190),
+    );
+    // Subtle center grip line on thumb.
+    fill_rect(
+        pixels,
+        w,
+        h,
+        Rect::new(cx - 4, thumb.y + thumb.h / 2, 8, 1),
+        Rgba::new(72, 120, 162, 150),
     );
     stroke_rounded_rect_sdf_rgba32(
         pixels,
@@ -1035,17 +1215,39 @@ fn draw_win7_aero_channel_column(
         thumb,
         CornerRadii::uniform(3.0),
         1.0,
-        Rgba::from_hex(0x3C7FB1),
+        thumb_border,
     );
 
-    // Aero mute icon button.
-    fill_rounded_rect_sdf_rgba32(
+    // Two-tone glossy Aero mute button.
+    let (btn_top, btn_bot, btn_border) = if muted {
+        (
+            Rgba::from_hex(0xFBF2F2),
+            Rgba::from_hex(0xECD8D8),
+            Rgba::from_hex(0xC28A8A),
+        )
+    } else {
+        (
+            Rgba::from_hex(0xFAFDFE),
+            Rgba::from_hex(0xDFEAF5),
+            Rgba::from_hex(0x8FA7C0),
+        )
+    };
+    fill_rounded_vertical_gradient_sdf(
         pixels,
         w,
         h,
         mute_btn,
         CornerRadii::uniform(3.0),
-        Rgba::from_hex(0xEDF3F9),
+        btn_top,
+        btn_bot,
+    );
+    // Inner top specular rim inside mute button.
+    fill_rect(
+        pixels,
+        w,
+        h,
+        Rect::new(mute_btn.x + 2, mute_btn.y + 1, mute_btn.w - 4, 1),
+        Rgba::new(255, 255, 255, 200),
     );
     stroke_rounded_rect_sdf_rgba32(
         pixels,
@@ -1054,18 +1256,19 @@ fn draw_win7_aero_channel_column(
         mute_btn,
         CornerRadii::uniform(3.0),
         1.0,
-        Rgba::from_hex(0x9AB0C8),
+        btn_border,
     );
     draw_speaker_glyph(
         pixels,
         w,
         h,
         mute_btn.x + 7,
-        mute_btn.y + 4,
+        mute_btn.y + 5,
         vol,
         muted,
         Rgba::from_hex(0x1E395B),
         Rgba::from_hex(0xD62828),
+        true,
     );
 }
 
@@ -1089,71 +1292,136 @@ fn render_win10_fluent(
         ElevationPreset::Win10FluentMenu,
     );
 
-    let (bg, border, fg, muted_fg, track_bg, accent) = if state.dark_mode {
-        (
-            Rgba::new(31, 31, 31, 236),
-            Rgba::new(255, 255, 255, 36),
-            Rgba::from_hex(0xFFFFFF),
-            Rgba::from_hex(0xA6A6A6),
-            Rgba::new(255, 255, 255, 95),
-            Rgba::from_hex(0x0078D7),
-        )
-    } else {
-        (
-            Rgba::new(242, 242, 242, 240),
-            Rgba::new(0, 0, 0, 36),
-            Rgba::from_hex(0x111111),
-            Rgba::from_hex(0x666666),
-            Rgba::new(0, 0, 0, 75),
-            Rgba::from_hex(0x0078D7),
-        )
-    };
+    let (bg_top, bg_bot, border, top_rim, fg, muted_fg, track_bg, accent, accent_active) =
+        if state.dark_mode {
+            (
+                Rgba::new(34, 34, 34, 240),
+                Rgba::new(28, 28, 28, 242),
+                Rgba::new(255, 255, 255, 38),
+                Rgba::new(255, 255, 255, 22),
+                Rgba::from_hex(0xFFFFFF),
+                Rgba::from_hex(0x9E9E9E),
+                Rgba::new(255, 255, 255, 96),
+                Rgba::from_hex(0x0078D7),
+                Rgba::from_hex(0x4CC2FF),
+            )
+        } else {
+            (
+                Rgba::new(245, 245, 245, 242),
+                Rgba::new(236, 236, 236, 244),
+                Rgba::new(0, 0, 0, 38),
+                Rgba::new(255, 255, 255, 160),
+                Rgba::from_hex(0x111111),
+                Rgba::from_hex(0x666666),
+                Rgba::new(0, 0, 0, 76),
+                Rgba::from_hex(0x0078D7),
+                Rgba::from_hex(0x005A9E),
+            )
+        };
 
-    fill_rounded_rect_sdf_rgba32(pixels, w, h, layout.card, CornerRadii::ZERO, bg);
+    // Sharp 0px Fluent Acrylic panel with subtle vertical depth + frosted micro-grain.
+    fill_vertical_gradient(pixels, w, h, layout.card, bg_top, bg_bot);
+    draw_acrylic_micro_grain(pixels, w, h, layout.card, state.dark_mode);
+    // Crisp 1px outer border and top Acrylic luminance edge.
     stroke_rounded_rect_sdf_rgba32(pixels, w, h, layout.card, CornerRadii::ZERO, 1.0, border);
+    fill_rect(
+        pixels,
+        w,
+        h,
+        Rect::new(layout.card.x + 1, layout.card.y + 1, (layout.card.w - 2).max(1), 1),
+        top_rim,
+    );
 
-    // Header: "Speakers (High Definition Audio) ^"
-    let header_text = format!("{} ^", state.output_device);
+    // Header: output device name + crisp vector up-chevron on the right.
+    let chev_cx = layout.card.right() - 22;
+    let chev_cy = layout.card.y + 19;
     draw_text_rgba32(
         pixels,
         w as usize,
         layout.card.x + 16,
         layout.card.y + 14,
-        &header_text,
+        &state.output_device,
         [fg.r, fg.g, fg.b, fg.a],
         TextStyle::regular(13.0),
-        layout.card.right() - 12,
+        chev_cx - 12,
     );
+    draw_chevron(pixels, w, h, chev_cx, chev_cy, 4, ChevronDir::Up, fg);
 
-    // Speaker mute glyph.
+    // Speaker mute button with subtle reveal border when muted.
     let vol = state.master_volume.min(100);
+    if state.muted {
+        let reveal_bg = if state.dark_mode {
+            Rgba::new(255, 255, 255, 16)
+        } else {
+            Rgba::new(0, 0, 0, 12)
+        };
+        fill_rect(pixels, w, h, layout.master_mute, reveal_bg);
+        stroke_rounded_rect_sdf_rgba32(
+            pixels,
+            w,
+            h,
+            layout.master_mute,
+            CornerRadii::ZERO,
+            1.0,
+            border,
+        );
+    }
     draw_speaker_glyph(
         pixels,
         w,
         h,
-        layout.master_mute.x + 6,
-        layout.master_mute.y + 9,
+        layout.master_mute.x + 8,
+        layout.master_mute.y + 10,
         vol,
         state.muted,
         fg,
         muted_fg,
+        false,
     );
 
-    // Horizontal accent slider.
+    // Horizontal accent slider + live peak meter hairline directly underneath.
     let track = layout.master_slider;
-    fill_rect(pixels, w, h, track, track_bg);
-    let fill_w = ((track.w as i32) * (vol as i32)) / 100;
-    if fill_w > 0 && !state.muted {
-        fill_rect(pixels, w, h, Rect::new(track.x, track.y, fill_w, track.h), accent);
-    }
+    let is_dragging = state.active_drag == Some(SliderTarget::Master);
+    let span = (track.w - 1).max(1);
+    let thumb_cx = track.x + (span * vol as i32 + 50) / 100;
+    let fill_w = (thumb_cx - track.x).clamp(0, track.w);
 
-    // Tall Fluent pill thumb (8 x 24, rounded 4px).
+    fill_rect(pixels, w, h, track, track_bg);
+    if fill_w > 0 && !state.muted {
+        let fill_col = if is_dragging { accent_active } else { accent };
+        fill_rect(pixels, w, h, Rect::new(track.x, track.y, fill_w, track.h), fill_col);
+    }
+    draw_win10_level_meter(pixels, w, h, track, vol, state.muted, state.master_peak, state.dark_mode);
+
+    // Tall Fluent pill thumb (8 x 24, rounded 4px) with active drag feedback.
     let thumb_w = 8;
     let thumb_h = 24;
-    let thumb_x = track.x + fill_w - thumb_w / 2;
-    let thumb = Rect::new(thumb_x, track.y + track.h / 2 - thumb_h / 2, thumb_w, thumb_h);
-    let thumb_col = if state.muted { muted_fg } else { accent };
+    let thumb = Rect::new(
+        thumb_cx - thumb_w / 2,
+        track.y + track.h / 2 - thumb_h / 2,
+        thumb_w,
+        thumb_h,
+    );
+    let thumb_col = if state.muted {
+        muted_fg
+    } else if is_dragging {
+        if state.dark_mode {
+            Rgba::from_hex(0xFFFFFF)
+        } else {
+            accent_active
+        }
+    } else {
+        accent
+    };
     fill_rounded_rect_sdf_rgba32(pixels, w, h, thumb, CornerRadii::uniform(4.0), thumb_col);
+    // Subtle top specular highlight on pill thumb.
+    fill_rect(
+        pixels,
+        w,
+        h,
+        Rect::new(thumb.x + 2, thumb.y + 2, thumb.w - 4, 2),
+        Rgba::new(255, 255, 255, 70),
+    );
 
     // Large numeric volume readout (e.g. "75").
     let num = format!("{}", if state.muted { 0 } else { vol });
@@ -1164,7 +1432,7 @@ fn render_win10_fluent(
         pixels,
         w as usize,
         nx,
-        layout.master_mute.y + 5,
+        layout.master_mute.y + 6,
         &num,
         [fg.r, fg.g, fg.b, fg.a],
         num_style,
@@ -1193,42 +1461,94 @@ fn render_win11_mica(
         ElevationPreset::Win11MenuFlyout,
     );
 
-    let (bg, border, divider, fg, sub_fg, track_bg, accent, thumb_ring, btn_bg) =
-        if state.dark_mode {
-            (
-                Rgba::new(44, 44, 44, 242),
-                Rgba::new(255, 255, 255, 26),
-                Rgba::new(255, 255, 255, 22),
-                Rgba::from_hex(0xFFFFFF),
-                Rgba::from_hex(0xC5C5C5),
-                Rgba::new(255, 255, 255, 76),
-                Rgba::from_hex(0x60CDFF),
-                Rgba::from_hex(0x454545),
-                Rgba::new(255, 255, 255, 16),
-            )
-        } else {
-            (
-                Rgba::new(243, 243, 243, 244),
-                Rgba::new(0, 0, 0, 22),
-                Rgba::new(0, 0, 0, 18),
-                Rgba::from_hex(0x1A1A1A),
-                Rgba::from_hex(0x5D5D5D),
-                Rgba::new(0, 0, 0, 72),
-                Rgba::from_hex(0x0067C0),
-                Rgba::from_hex(0xFFFFFF),
-                Rgba::new(0, 0, 0, 10),
-            )
-        };
+    let (
+        bg_top,
+        bg_bot,
+        border,
+        top_rim,
+        divider,
+        fg,
+        sub_fg,
+        track_bg,
+        accent,
+        thumb_ring,
+        thumb_border,
+        btn_bg,
+        btn_border,
+        row_card_bg,
+        row_card_border,
+    ) = if state.dark_mode {
+        (
+            Rgba::new(48, 50, 54, 244),
+            Rgba::new(38, 39, 42, 244),
+            Rgba::new(255, 255, 255, 28),
+            Rgba::new(255, 255, 255, 20),
+            Rgba::new(255, 255, 255, 20),
+            Rgba::from_hex(0xFFFFFF),
+            Rgba::from_hex(0xC5C5C5),
+            Rgba::new(255, 255, 255, 76),
+            Rgba::from_hex(0x60CDFF),
+            Rgba::from_hex(0x454545),
+            Rgba::new(255, 255, 255, 36),
+            Rgba::new(255, 255, 255, 16),
+            Rgba::new(255, 255, 255, 22),
+            Rgba::new(255, 255, 255, 10),
+            Rgba::new(255, 255, 255, 16),
+        )
+    } else {
+        (
+            Rgba::new(247, 249, 252, 246),
+            Rgba::new(239, 240, 244, 246),
+            Rgba::new(0, 0, 0, 24),
+            Rgba::new(255, 255, 255, 175),
+            Rgba::new(0, 0, 0, 18),
+            Rgba::from_hex(0x1A1A1A),
+            Rgba::from_hex(0x5D5D5D),
+            Rgba::new(0, 0, 0, 70),
+            Rgba::from_hex(0x0067C0),
+            Rgba::from_hex(0xFFFFFF),
+            Rgba::new(0, 0, 0, 42),
+            Rgba::new(0, 0, 0, 10),
+            Rgba::new(0, 0, 0, 18),
+            Rgba::new(255, 255, 255, 130),
+            Rgba::new(0, 0, 0, 14),
+        )
+    };
 
-    // 8px SDF rounded Mica card + hairline border.
-    fill_rounded_rect_sdf_rgba32(pixels, w, h, layout.card, card_radii, bg);
+    // 8px SDF rounded Mica card with subtle vertical tint + inner top specular rim + 1px border.
+    fill_rounded_vertical_gradient_sdf(pixels, w, h, layout.card, card_radii, bg_top, bg_bot);
+    let inner_rim = Rect::new(
+        layout.card.x + 1,
+        layout.card.y + 1,
+        (layout.card.w - 2).max(2),
+        (layout.card.h - 2).max(2),
+    );
+    stroke_rounded_rect_sdf_rgba32(
+        pixels,
+        w,
+        h,
+        inner_rim,
+        CornerRadii::uniform(7.0),
+        1.0,
+        top_rim,
+    );
     stroke_rounded_rect_sdf_rgba32(pixels, w, h, layout.card, card_radii, 1.0, border);
 
-    // Output device header + expandable mixer chevron button.
+    // Output device header with miniature speaker badge + expandable mixer chevron button.
+    draw_channel_badge_icon(
+        pixels,
+        w,
+        h,
+        layout.card.x + 16,
+        layout.card.y + 15,
+        AudioChannelKind::Device,
+        fg,
+        accent,
+    );
     draw_text_rgba32(
         pixels,
         w as usize,
-        layout.card.x + 16,
+        layout.card.x + 32,
         layout.card.y + 16,
         &state.output_device,
         [fg.r, fg.g, fg.b, fg.a],
@@ -1244,19 +1564,32 @@ fn render_win11_mica(
         CornerRadii::uniform(4.0),
         btn_bg,
     );
-    let chev = if state.mixer_expanded { "v" } else { ">" };
-    draw_text_rgba32(
+    stroke_rounded_rect_sdf_rgba32(
         pixels,
-        w as usize,
-        layout.mixer_toggle.x + 9,
-        layout.mixer_toggle.y + 6,
-        chev,
-        [fg.r, fg.g, fg.b, fg.a],
-        TextStyle::bold(12.0),
-        layout.mixer_toggle.right() - 2,
+        w,
+        h,
+        layout.mixer_toggle,
+        CornerRadii::uniform(4.0),
+        1.0,
+        btn_border,
+    );
+    let chev_dir = if state.mixer_expanded {
+        ChevronDir::Down
+    } else {
+        ChevronDir::Right
+    };
+    draw_chevron(
+        pixels,
+        w,
+        h,
+        layout.mixer_toggle.x + layout.mixer_toggle.w / 2,
+        layout.mixer_toggle.y + layout.mixer_toggle.h / 2,
+        4,
+        chev_dir,
+        fg,
     );
 
-    // Master row: speaker mute toggle + rounded accent slider + circular white-ring thumb + readout.
+    // Master row: speaker mute toggle + rounded accent slider + live level meter + circular thumb.
     draw_win11_slider_row(
         pixels,
         w,
@@ -1266,12 +1599,17 @@ fn render_win11_mica(
         layout.card.right() - 14,
         state.master_volume,
         state.muted,
+        state.master_peak,
+        state.active_drag == Some(SliderTarget::Master),
+        state.dark_mode,
         fg,
         sub_fg,
         track_bg,
         accent,
         thumb_ring,
+        thumb_border,
         btn_bg,
+        btn_border,
     );
 
     // Expandable per-app Volume Mixer section.
@@ -1280,14 +1618,14 @@ fn render_win11_mica(
             pixels,
             w,
             h,
-            Rect::new(layout.card.x + 14, layout.card.y + 94, layout.card.w - 28, 1),
+            Rect::new(layout.card.x + 14, layout.card.y + 92, layout.card.w - 28, 1),
             divider,
         );
         draw_text_rgba32(
             pixels,
             w as usize,
             layout.card.x + 16,
-            layout.card.y + 102,
+            layout.card.y + 100,
             "Volume mixer",
             [sub_fg.r, sub_fg.g, sub_fg.b, sub_fg.a],
             TextStyle::bold(11.0),
@@ -1298,15 +1636,43 @@ fn render_win11_mica(
             let Some(ch) = state.channels.get(ch_layout.channel_index) else {
                 continue;
             };
+            // Subtle WinUI 3 elevated card well behind each app channel row.
+            fill_rounded_rect_sdf_rgba32(
+                pixels,
+                w,
+                h,
+                ch_layout.bounds,
+                CornerRadii::uniform(4.0),
+                row_card_bg,
+            );
+            stroke_rounded_rect_sdf_rgba32(
+                pixels,
+                w,
+                h,
+                ch_layout.bounds,
+                CornerRadii::uniform(4.0),
+                1.0,
+                row_card_border,
+            );
+            draw_channel_badge_icon(
+                pixels,
+                w,
+                h,
+                ch_layout.bounds.x + 6,
+                ch_layout.bounds.y + 2,
+                ch.kind,
+                sub_fg,
+                accent,
+            );
             draw_text_rgba32(
                 pixels,
                 w as usize,
-                ch_layout.bounds.x + 6,
-                ch_layout.bounds.y + 2,
+                ch_layout.bounds.x + 21,
+                ch_layout.bounds.y + 3,
                 &ch.name,
                 [fg.r, fg.g, fg.b, fg.a],
                 TextStyle::regular(11.0),
-                layout.card.right() - 16,
+                layout.card.right() - 18,
             );
             draw_win11_slider_row(
                 pixels,
@@ -1317,12 +1683,17 @@ fn render_win11_mica(
                 layout.card.right() - 14,
                 ch.volume,
                 ch.muted || state.muted,
+                ch.peak_level,
+                state.active_drag == Some(SliderTarget::Channel(ch_layout.channel_index)),
+                state.dark_mode,
                 fg,
                 sub_fg,
                 track_bg,
                 accent,
                 thumb_ring,
+                thumb_border,
                 btn_bg,
+                btn_border,
             );
         }
     }
@@ -1338,17 +1709,40 @@ fn draw_win11_slider_row(
     readout_right_x: i32,
     volume: u8,
     muted: bool,
+    peak_level: f32,
+    is_dragging: bool,
+    dark_mode: bool,
     fg: Rgba,
     sub_fg: Rgba,
     track_bg: Rgba,
     accent: Rgba,
     thumb_ring: Rgba,
+    thumb_border: Rgba,
     btn_bg: Rgba,
+    btn_border: Rgba,
 ) {
     let vol = volume.min(100);
 
-    // Speaker mute toggle button.
-    fill_rounded_rect_sdf_rgba32(pixels, w, h, mute_btn, CornerRadii::uniform(4.0), btn_bg);
+    // Speaker mute toggle button with crisp 1px WinUI 3 border.
+    let mute_fill = if muted {
+        if dark_mode {
+            Rgba::new(220, 72, 72, 34)
+        } else {
+            Rgba::new(196, 43, 28, 22)
+        }
+    } else {
+        btn_bg
+    };
+    fill_rounded_rect_sdf_rgba32(pixels, w, h, mute_btn, CornerRadii::uniform(4.0), mute_fill);
+    stroke_rounded_rect_sdf_rgba32(
+        pixels,
+        w,
+        h,
+        mute_btn,
+        CornerRadii::uniform(4.0),
+        1.0,
+        btn_border,
+    );
     draw_speaker_glyph(
         pixels,
         w,
@@ -1358,23 +1752,42 @@ fn draw_win11_slider_row(
         vol,
         muted,
         fg,
-        sub_fg,
+        if muted {
+            Rgba::from_hex(0xD13438)
+        } else {
+            sub_fg
+        },
+        false,
     );
 
     // Rounded horizontal track.
     let track_radii = CornerRadii::uniform(2.0);
     fill_rounded_rect_sdf_rgba32(pixels, w, h, track, track_radii, track_bg);
 
-    let fill_w = ((track.w as i32) * (vol as i32)) / 100;
+    let span = (track.w - 1).max(1);
+    let cx = track.x + (span * vol as i32 + 50) / 100;
+    let fill_w = (cx - track.x).clamp(0, track.w);
     if fill_w > 0 && !muted {
         let fill_rect_box = Rect::new(track.x, track.y, fill_w.max(4), track.h);
         fill_rounded_rect_sdf_rgba32(pixels, w, h, fill_rect_box, track_radii, accent);
     }
 
-    // Circular thumb with white ring + accent center dot.
+    // Sleek live per-app / master audio level meter directly below the slider track.
+    draw_win11_level_meter(pixels, w, h, track, vol, muted, peak_level, dark_mode);
+
+    // Circular WinUI 3 thumb with subtle elevation ring, outer ring, and accent dot
+    // (dot contracts slightly during active drag, matching WinUI 3 Slider animation).
     let thumb_d = 20;
-    let cx = track.x + fill_w;
     let cy = track.y + track.h / 2;
+    let shadow_rect = Rect::new(cx - thumb_d / 2, cy - thumb_d / 2 + 1, thumb_d, thumb_d);
+    fill_rounded_rect_sdf_rgba32(
+        pixels,
+        w,
+        h,
+        shadow_rect,
+        CornerRadii::uniform(10.0),
+        Rgba::new(0, 0, 0, 26),
+    );
     let outer = Rect::new(cx - thumb_d / 2, cy - thumb_d / 2, thumb_d, thumb_d);
     fill_rounded_rect_sdf_rgba32(
         pixels,
@@ -1391,9 +1804,9 @@ fn draw_win11_slider_row(
         outer,
         CornerRadii::uniform(10.0),
         1.0,
-        Rgba::new(0, 0, 0, 38),
+        thumb_border,
     );
-    let inner_d = 10;
+    let inner_d = if is_dragging { 8 } else { 10 };
     let inner = Rect::new(cx - inner_d / 2, cy - inner_d / 2, inner_d, inner_d);
     let inner_col = if muted { sub_fg } else { accent };
     fill_rounded_rect_sdf_rgba32(
@@ -1401,7 +1814,7 @@ fn draw_win11_slider_row(
         w,
         h,
         inner,
-        CornerRadii::uniform(5.0),
+        CornerRadii::uniform((inner_d as f32) * 0.5),
         inner_col,
     );
 
@@ -1577,6 +1990,453 @@ fn draw_checkmark(pixels: &mut [u8], w: u32, h: u32, x: i32, y: i32, color: Rgba
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChevronDir {
+    Up,
+    Down,
+    Right,
+}
+
+#[inline]
+fn lerp_u8(a: u8, b: u8, num: i32, den: i32) -> u8 {
+    if den <= 0 {
+        return a;
+    }
+    let t = num.clamp(0, den);
+    (a as i32 + ((b as i32 - a as i32) * t + den / 2) / den).clamp(0, 255) as u8
+}
+
+#[inline]
+fn lerp_rgba(a: Rgba, b: Rgba, num: i32, den: i32) -> Rgba {
+    Rgba::new(
+        lerp_u8(a.r, b.r, num, den),
+        lerp_u8(a.g, b.g, num, den),
+        lerp_u8(a.b, b.b, num, den),
+        lerp_u8(a.a, b.a, num, den),
+    )
+}
+
+#[inline]
+fn rounded_rect_sdf(px: f32, py: f32, rect: Rect, radii: CornerRadii) -> f32 {
+    let cx = rect.x as f32 + rect.w as f32 * 0.5;
+    let cy = rect.y as f32 + rect.h as f32 * 0.5;
+    let hx = rect.w as f32 * 0.5;
+    let hy = rect.h as f32 * 0.5;
+    let dx = px - cx;
+    let dy = py - cy;
+    let r = if dy < 0.0 {
+        if dx < 0.0 {
+            radii.tl
+        } else {
+            radii.tr
+        }
+    } else if dx < 0.0 {
+        radii.bl
+    } else {
+        radii.br
+    }
+    .min(hx)
+    .min(hy)
+    .max(0.0);
+
+    let qx = dx.abs() - (hx - r);
+    let qy = dy.abs() - (hy - r);
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+fn fill_vertical_gradient(
+    pixels: &mut [u8],
+    w: u32,
+    h: u32,
+    rect: Rect,
+    top: Rgba,
+    bottom: Rgba,
+) {
+    if rect.is_empty() || (top.a == 0 && bottom.a == 0) {
+        return;
+    }
+    let x0 = rect.x.max(0);
+    let y0 = rect.y.max(0);
+    let x1 = rect.right().min(w as i32);
+    let y1 = rect.bottom().min(h as i32);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let den = (rect.h - 1).max(1);
+    for y in y0..y1 {
+        let col = lerp_rgba(top, bottom, y - rect.y, den);
+        if col.a == 0 {
+            continue;
+        }
+        let row = (y as usize) * (w as usize);
+        for x in x0..x1 {
+            let idx = (row + x as usize) * 4;
+            blend_px(&mut pixels[idx..idx + 4], col);
+        }
+    }
+}
+
+fn fill_rounded_vertical_gradient_sdf(
+    pixels: &mut [u8],
+    w: u32,
+    h: u32,
+    rect: Rect,
+    radii: CornerRadii,
+    top: Rgba,
+    bottom: Rgba,
+) {
+    if rect.is_empty() || (top.a == 0 && bottom.a == 0) {
+        return;
+    }
+    let x0 = rect.x.max(0);
+    let y0 = rect.y.max(0);
+    let x1 = rect.right().min(w as i32);
+    let y1 = rect.bottom().min(h as i32);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let den = (rect.h - 1).max(1);
+    for y in y0..y1 {
+        let base_col = lerp_rgba(top, bottom, y - rect.y, den);
+        if base_col.a == 0 {
+            continue;
+        }
+        let row = (y as usize) * (w as usize);
+        let py = y as f32 + 0.5;
+        for x in x0..x1 {
+            let d = rounded_rect_sdf(x as f32 + 0.5, py, rect, radii);
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                continue;
+            }
+            let a = ((base_col.a as f32) * cov + 0.5) as u8;
+            if a == 0 {
+                continue;
+            }
+            let idx = (row + x as usize) * 4;
+            blend_px(
+                &mut pixels[idx..idx + 4],
+                Rgba::new(base_col.r, base_col.g, base_col.b, a),
+            );
+        }
+    }
+}
+
+fn draw_aero_glass_streaks(
+    pixels: &mut [u8],
+    w: u32,
+    h: u32,
+    rect: Rect,
+    radii: CornerRadii,
+) {
+    if rect.is_empty() {
+        return;
+    }
+    let x0 = rect.x.max(0);
+    let y0 = rect.y.max(0);
+    let x1 = rect.right().min(w as i32);
+    let y1 = rect.bottom().min(h as i32);
+    for y in y0..y1 {
+        let py = y as f32 + 0.5;
+        let ly = y - rect.y;
+        let row = (y as usize) * (w as usize);
+        for x in x0..x1 {
+            let lx = x - rect.x;
+            // Two subtle diagonal Aero glass bands across the frame.
+            let diag = lx + ly;
+            let in_band1 = (18..46).contains(&diag);
+            let in_band2 = (74..92).contains(&diag);
+            if !in_band1 && !in_band2 {
+                continue;
+            }
+            let d = rounded_rect_sdf(x as f32 + 0.5, py, rect, radii);
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                continue;
+            }
+            let base_a = if in_band1 { 26.0 } else { 18.0 };
+            let a = (base_a * cov + 0.5) as u8;
+            if a > 0 {
+                let idx = (row + x as usize) * 4;
+                blend_px(&mut pixels[idx..idx + 4], Rgba::new(255, 255, 255, a));
+            }
+        }
+    }
+}
+
+fn draw_acrylic_micro_grain(
+    pixels: &mut [u8],
+    w: u32,
+    h: u32,
+    rect: Rect,
+    dark_mode: bool,
+) {
+    if rect.is_empty() {
+        return;
+    }
+    let x0 = (rect.x + 1).max(0);
+    let y0 = (rect.y + 1).max(0);
+    let x1 = (rect.right() - 1).min(w as i32);
+    let y1 = (rect.bottom() - 1).min(h as i32);
+    for y in y0..y1 {
+        let row = (y as usize) * (w as usize);
+        for x in x0..x1 {
+            // Deterministic lightweight hash for subtle frosted Acrylic grain.
+            let mut hash = (x as u32).wrapping_mul(374761393)
+                ^ (y as u32).wrapping_mul(668265263);
+            hash = (hash ^ (hash >> 13)).wrapping_mul(1274126177);
+            if (hash & 3) != 0 {
+                continue;
+            }
+            let bright = ((hash >> 2) & 1) == 0;
+            let col = if dark_mode {
+                if bright {
+                    Rgba::new(255, 255, 255, 6)
+                } else {
+                    Rgba::new(0, 0, 0, 8)
+                }
+            } else if bright {
+                Rgba::new(255, 255, 255, 10)
+            } else {
+                Rgba::new(0, 0, 0, 5)
+            };
+            let idx = (row + x as usize) * 4;
+            blend_px(&mut pixels[idx..idx + 4], col);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_win7_aero_level_meter(
+    pixels: &mut [u8],
+    w: u32,
+    h: u32,
+    track: Rect,
+    volume: u8,
+    muted: bool,
+    peak_level: f32,
+) {
+    let eff_peak = if muted || volume == 0 {
+        0.0
+    } else {
+        peak_level.clamp(0.0, 1.0) * (volume as f32 / 100.0)
+    };
+    if eff_peak <= 0.01 {
+        return;
+    }
+    let inner_h = (track.h - 2).max(1);
+    let fill_h = ((inner_h as f32) * eff_peak).round() as i32;
+    if fill_h <= 0 {
+        return;
+    }
+    let meter = Rect::new(
+        track.x + 1,
+        track.bottom() - 1 - fill_h,
+        (track.w - 2).max(1),
+        fill_h,
+    );
+    fill_rounded_vertical_gradient_sdf(
+        pixels,
+        w,
+        h,
+        meter,
+        CornerRadii::uniform(1.5),
+        Rgba::from_hex(0x39DC52),
+        Rgba::from_hex(0x1FB83C),
+    );
+    // Glossy vertical specular highlight along left half of meter bar.
+    fill_rect(
+        pixels,
+        w,
+        h,
+        Rect::new(meter.x, meter.y, (meter.w / 2).max(1), meter.h),
+        Rgba::new(155, 248, 168, 120),
+    );
+    // Subtle 2px Vista/Win7 segmented horizontal striations.
+    let mut sy = meter.bottom() - 3;
+    while sy > meter.y + 1 {
+        fill_rect(
+            pixels,
+            w,
+            h,
+            Rect::new(meter.x, sy, meter.w, 1),
+            Rgba::new(14, 96, 28, 52),
+        );
+        sy -= 3;
+    }
+    // Bright peak-hold cap line at top of the active meter bar.
+    fill_rect(
+        pixels,
+        w,
+        h,
+        Rect::new(meter.x, meter.y, meter.w, 1),
+        Rgba::from_hex(0x76F786),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_win10_level_meter(
+    pixels: &mut [u8],
+    w: u32,
+    h: u32,
+    track: Rect,
+    volume: u8,
+    muted: bool,
+    peak_level: f32,
+    dark_mode: bool,
+) {
+    let eff_peak = if muted || volume == 0 {
+        0.0
+    } else {
+        peak_level.clamp(0.0, 1.0) * (volume as f32 / 100.0)
+    };
+    if eff_peak <= 0.01 {
+        return;
+    }
+    let fill_w = ((track.w as f32) * eff_peak).round() as i32;
+    if fill_w <= 0 {
+        return;
+    }
+    let meter_y = track.bottom() + 2;
+    let meter_col = if dark_mode {
+        Rgba::new(76, 224, 104, 215)
+    } else {
+        Rgba::new(22, 168, 66, 215)
+    };
+    fill_rect(pixels, w, h, Rect::new(track.x, meter_y, fill_w, 1), meter_col);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_win11_level_meter(
+    pixels: &mut [u8],
+    w: u32,
+    h: u32,
+    track: Rect,
+    volume: u8,
+    muted: bool,
+    peak_level: f32,
+    dark_mode: bool,
+) {
+    let meter_y = track.bottom() + 2;
+    let trough = Rect::new(track.x, meter_y, track.w, 2);
+    let trough_col = if dark_mode {
+        Rgba::new(255, 255, 255, 24)
+    } else {
+        Rgba::new(0, 0, 0, 22)
+    };
+    fill_rounded_rect_sdf_rgba32(pixels, w, h, trough, CornerRadii::uniform(1.0), trough_col);
+
+    let eff_peak = if muted || volume == 0 {
+        0.0
+    } else {
+        peak_level.clamp(0.0, 1.0) * (volume as f32 / 100.0)
+    };
+    if eff_peak <= 0.01 {
+        return;
+    }
+    let fill_w = ((track.w as f32) * eff_peak).round() as i32;
+    if fill_w <= 0 {
+        return;
+    }
+    let bar = Rect::new(track.x, meter_y, fill_w.min(track.w), 2);
+    let bar_col = if dark_mode {
+        Rgba::from_hex(0x4CE068)
+    } else {
+        Rgba::from_hex(0x16B846)
+    };
+    fill_rounded_rect_sdf_rgba32(pixels, w, h, bar, CornerRadii::uniform(1.0), bar_col);
+    // Bright peak tip pixel at the right edge of the active meter bar.
+    if bar.w >= 3 {
+        let tip_col = if dark_mode {
+            Rgba::from_hex(0x88FF9E)
+        } else {
+            Rgba::from_hex(0x39E268)
+        };
+        fill_rect(pixels, w, h, Rect::new(bar.right() - 2, bar.y, 2, 2), tip_col);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_chevron(
+    pixels: &mut [u8],
+    w: u32,
+    h: u32,
+    cx: i32,
+    cy: i32,
+    size: i32,
+    dir: ChevronDir,
+    color: Rgba,
+) {
+    let s = size.max(2);
+    match dir {
+        ChevronDir::Up => {
+            for i in 0..=s {
+                put_pixel(pixels, w, h, cx - i, cy - s / 2 + i, color);
+                put_pixel(pixels, w, h, cx + i, cy - s / 2 + i, color);
+            }
+        }
+        ChevronDir::Down => {
+            for i in 0..=s {
+                put_pixel(pixels, w, h, cx - s + i, cy - s / 2 + i, color);
+                put_pixel(pixels, w, h, cx + s - i, cy - s / 2 + i, color);
+            }
+        }
+        ChevronDir::Right => {
+            for i in 0..=s {
+                put_pixel(pixels, w, h, cx - s / 2 + i, cy - s + i, color);
+                put_pixel(pixels, w, h, cx - s / 2 + i, cy + s - i, color);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_channel_badge_icon(
+    pixels: &mut [u8],
+    w: u32,
+    h: u32,
+    x: i32,
+    y: i32,
+    kind: AudioChannelKind,
+    fg: Rgba,
+    accent: Rgba,
+) {
+    match kind {
+        AudioChannelKind::Device => {
+            // Compact 12x12 speaker glyph.
+            fill_rect(pixels, w, h, Rect::new(x + 1, y + 4, 2, 4), fg);
+            for col in 0..4 {
+                let top = 4 - col;
+                let height = 4 + col * 2;
+                fill_rect(pixels, w, h, Rect::new(x + 3 + col, y + top, 1, height), fg);
+            }
+            put_pixel(pixels, w, h, x + 8, y + 4, accent);
+            put_pixel(pixels, w, h, x + 9, y + 5, accent);
+            put_pixel(pixels, w, h, x + 9, y + 6, accent);
+            put_pixel(pixels, w, h, x + 8, y + 7, accent);
+        }
+        AudioChannelKind::SystemSounds => {
+            // Compact 12x12 Windows bell / chime glyph.
+            fill_rect(pixels, w, h, Rect::new(x + 5, y + 1, 2, 1), fg);
+            fill_rect(pixels, w, h, Rect::new(x + 4, y + 2, 4, 2), fg);
+            fill_rect(pixels, w, h, Rect::new(x + 3, y + 4, 6, 4), fg);
+            fill_rect(pixels, w, h, Rect::new(x + 2, y + 8, 8, 1), fg);
+            fill_rect(pixels, w, h, Rect::new(x + 5, y + 10, 2, 1), accent);
+        }
+        AudioChannelKind::Application => {
+            // Compact 12x12 application window frame with accent titlebar.
+            fill_rect(pixels, w, h, Rect::new(x + 1, y + 2, 10, 2), accent);
+            fill_rect(pixels, w, h, Rect::new(x + 1, y + 4, 1, 6), fg);
+            fill_rect(pixels, w, h, Rect::new(x + 10, y + 4, 1, 6), fg);
+            fill_rect(pixels, w, h, Rect::new(x + 1, y + 10, 10, 1), fg);
+            fill_rect(pixels, w, h, Rect::new(x + 3, y + 6, 5, 1), fg);
+            fill_rect(pixels, w, h, Rect::new(x + 3, y + 8, 3, 1), fg);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_speaker_glyph(
     pixels: &mut [u8],
@@ -1588,6 +2448,7 @@ fn draw_speaker_glyph(
     muted: bool,
     fg: Rgba,
     mute_col: Rgba,
+    prohibit_badge: bool,
 ) {
     // Speaker body box (3x6) + flared cone (5px wide).
     fill_rect(pixels, w, h, Rect::new(x, y + 4, 3, 6), fg);
@@ -1604,21 +2465,60 @@ fn draw_speaker_glyph(
     }
 
     if muted || volume == 0 {
-        // Crisp 'x' mute indicator to the right of the cone.
-        for i in 0..5 {
-            put_pixel(pixels, w, h, x + 11 + i, y + 4 + i, mute_col);
-            put_pixel(pixels, w, h, x + 15 - i, y + 4 + i, mute_col);
+        if prohibit_badge {
+            // Win 7 Aero style red circular prohibit badge with white slash.
+            let bx = x + 10;
+            let by = y + 6;
+            let badge = Rect::new(bx, by, 7, 7);
+            fill_rounded_rect_sdf_rgba32(
+                pixels,
+                w,
+                h,
+                badge,
+                CornerRadii::uniform(3.5),
+                mute_col,
+            );
+            for i in 1..6 {
+                put_pixel(pixels, w, h, bx + i, by + i, Rgba::from_hex(0xFFFFFF));
+            }
+        } else {
+            // Crisp 'x' mute indicator to the right of the cone.
+            for i in 0..5 {
+                put_pixel(pixels, w, h, x + 11 + i, y + 4 + i, mute_col);
+                put_pixel(pixels, w, h, x + 15 - i, y + 4 + i, mute_col);
+            }
         }
     } else {
-        // 1 to 3 sound wave bars scaled by volume level.
+        // 1 to 3 curved sound wave arcs scaled by volume level.
         if volume >= 1 {
-            fill_rect(pixels, w, h, Rect::new(x + 10, y + 5, 1, 4), fg);
+            put_pixel(pixels, w, h, x + 10, y + 5, fg);
+            put_pixel(pixels, w, h, x + 11, y + 6, fg);
+            put_pixel(pixels, w, h, x + 11, y + 7, fg);
+            put_pixel(pixels, w, h, x + 10, y + 8, fg);
         }
         if volume >= 34 {
-            fill_rect(pixels, w, h, Rect::new(x + 13, y + 3, 1, 8), fg);
+            put_pixel(pixels, w, h, x + 12, y + 3, fg);
+            put_pixel(pixels, w, h, x + 13, y + 4, fg);
+            put_pixel(pixels, w, h, x + 14, y + 5, fg);
+            put_pixel(pixels, w, h, x + 14, y + 6, fg);
+            put_pixel(pixels, w, h, x + 14, y + 7, fg);
+            put_pixel(pixels, w, h, x + 14, y + 8, fg);
+            put_pixel(pixels, w, h, x + 13, y + 9, fg);
+            put_pixel(pixels, w, h, x + 12, y + 10, fg);
         }
         if volume >= 67 {
-            fill_rect(pixels, w, h, Rect::new(x + 16, y + 1, 1, 12), fg);
+            put_pixel(pixels, w, h, x + 14, y + 1, fg);
+            put_pixel(pixels, w, h, x + 15, y + 2, fg);
+            put_pixel(pixels, w, h, x + 16, y + 3, fg);
+            put_pixel(pixels, w, h, x + 17, y + 4, fg);
+            put_pixel(pixels, w, h, x + 17, y + 5, fg);
+            put_pixel(pixels, w, h, x + 17, y + 6, fg);
+            put_pixel(pixels, w, h, x + 17, y + 7, fg);
+            put_pixel(pixels, w, h, x + 17, y + 8, fg);
+            put_pixel(pixels, w, h, x + 17, y + 9, fg);
+            put_pixel(pixels, w, h, x + 16, y + 10, fg);
+            put_pixel(pixels, w, h, x + 15, y + 11, fg);
+            put_pixel(pixels, w, h, x + 14, y + 12, fg);
         }
     }
 }
@@ -1886,5 +2786,293 @@ mod tests {
         assert!(state.channels[0].muted);
         state.toggle_channel_mute(0);
         assert!(!state.muted);
+    }
+
+    fn has_green_meter_pixels_in_rect(buf: &[u8], w: u32, h: u32, rect: Rect) -> bool {
+        let x0 = rect.x.max(0);
+        let y0 = rect.y.max(0);
+        let x1 = rect.right().min(w as i32);
+        let y1 = rect.bottom().min(h as i32);
+        for y in y0..y1 {
+            let row = (y as usize) * (w as usize);
+            for x in x0..x1 {
+                let idx = (row + x as usize) * 4;
+                let px = &buf[idx..idx + 4];
+                if px[3] > 180 && px[1] > 140 && px[1] > px[0].saturating_add(45) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn smooth_drag_slider_emits_every_exact_volume_0_to_100_across_all_eras() {
+        for era in [
+            VolumeEra::Classic2kXp,
+            VolumeEra::Win7Aero,
+            VolumeEra::Win10Fluent,
+            VolumeEra::Win11Mica,
+        ] {
+            let mut state = VolumeFlyoutState::new(era);
+            let (w, h) = state.preferred_size();
+            let layout = state.compute_layout(w, h);
+            let track = layout.master_slider;
+
+            // Start drag on the slider track.
+            let start_x = track.x + track.w / 2;
+            let start_y = track.y + track.h / 2;
+            let _ = state.handle_click(start_x, start_y, w, h);
+            assert_eq!(state.active_drag, Some(SliderTarget::Master));
+
+            let mut seen = [false; 101];
+            let mut prev = 0u8;
+
+            if layout.master_vertical {
+                // Sweep from bottom (0%) to top (100%).
+                for py in (track.y..track.bottom()).rev() {
+                    let act = state.handle_drag(start_x, py, w, h);
+                    match act {
+                        FlyoutAction::MasterVolumeChanged(v) => {
+                            assert!(v >= prev, "era {:?} volume regressed: {} < {}", era, v, prev);
+                            assert_eq!(state.master_volume, v);
+                            seen[v as usize] = true;
+                            prev = v;
+                        }
+                        other => panic!("era {:?} unexpected drag action: {:?}", era, other),
+                    }
+                }
+            } else {
+                // Sweep from left (0%) to right (100%).
+                for px in track.x..track.right() {
+                    let act = state.handle_drag(px, start_y, w, h);
+                    match act {
+                        FlyoutAction::MasterVolumeChanged(v) => {
+                            assert!(v >= prev, "era {:?} volume regressed: {} < {}", era, v, prev);
+                            assert_eq!(state.master_volume, v);
+                            seen[v as usize] = true;
+                            prev = v;
+                        }
+                        other => panic!("era {:?} unexpected drag action: {:?}", era, other),
+                    }
+                }
+            }
+
+            assert_eq!(prev, 100, "era {:?} sweep must reach exact 100", era);
+            for (vol, &was_seen) in seen.iter().enumerate() {
+                assert!(
+                    was_seen,
+                    "era {:?} smooth drag skipped exact volume {}",
+                    era, vol
+                );
+            }
+            state.end_drag();
+            assert_eq!(state.active_drag, None);
+        }
+    }
+
+    #[test]
+    fn smooth_drag_per_app_channel_slider_emits_exact_0_to_100_in_win7_and_win11() {
+        for era in [VolumeEra::Win7Aero, VolumeEra::Win11Mica] {
+            let mut state = VolumeFlyoutState::new(era);
+            state.mixer_expanded = true;
+            let (w, h) = state.preferred_size();
+            let layout = state.compute_layout(w, h);
+            assert!(layout.channels.len() >= 2);
+
+            let ch_layout = layout.channels[1];
+            let track = ch_layout.slider_track;
+            let cx = track.x + track.w / 2;
+            let cy = track.y + track.h / 2;
+
+            let _ = state.handle_click(cx, cy, w, h);
+            assert_eq!(state.active_drag, Some(SliderTarget::Channel(ch_layout.channel_index)));
+
+            let mut seen = [false; 101];
+            let mut prev = 0u8;
+
+            if ch_layout.vertical {
+                for py in (track.y..track.bottom()).rev() {
+                    match state.handle_drag(cx, py, w, h) {
+                        FlyoutAction::ChannelVolumeChanged { index, volume } => {
+                            assert_eq!(index, ch_layout.channel_index);
+                            assert!(volume >= prev);
+                            assert_eq!(state.channels[index].volume, volume);
+                            seen[volume as usize] = true;
+                            prev = volume;
+                        }
+                        other => panic!("unexpected channel drag action: {:?}", other),
+                    }
+                }
+            } else {
+                for px in track.x..track.right() {
+                    match state.handle_drag(px, cy, w, h) {
+                        FlyoutAction::ChannelVolumeChanged { index, volume } => {
+                            assert_eq!(index, ch_layout.channel_index);
+                            assert!(volume >= prev);
+                            assert_eq!(state.channels[index].volume, volume);
+                            seen[volume as usize] = true;
+                            prev = volume;
+                        }
+                        other => panic!("unexpected channel drag action: {:?}", other),
+                    }
+                }
+            }
+
+            assert_eq!(prev, 100);
+            for (vol, &was_seen) in seen.iter().enumerate() {
+                assert!(
+                    was_seen,
+                    "era {:?} channel smooth drag skipped exact volume {}",
+                    era, vol
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn per_app_level_meters_render_and_clear_on_mute_in_win7_and_win11() {
+        for (era, dark_mode) in [
+            (VolumeEra::Win7Aero, false),
+            (VolumeEra::Win11Mica, false),
+            (VolumeEra::Win11Mica, true),
+        ] {
+            let mut state = VolumeFlyoutState::new(era);
+            state.dark_mode = dark_mode;
+            state.mixer_expanded = true;
+            state.channels[0].volume = 80;
+            state.channels[0].peak_level = 0.85;
+            state.channels[1].volume = 90;
+            state.channels[1].peak_level = 0.90;
+
+            let (w, h) = state.preferred_size();
+            let layout = state.compute_layout(w, h);
+            assert!(layout.channels.len() >= 2);
+
+            let meter_rect_for = |ch: ChannelLayout| {
+                if ch.vertical {
+                    ch.slider_track
+                } else {
+                    Rect::new(ch.slider_track.x, ch.slider_track.bottom() + 2, ch.slider_track.w, 2)
+                }
+            };
+            let m0 = meter_rect_for(layout.channels[0]);
+            let m1 = meter_rect_for(layout.channels[1]);
+
+            let mut active = vec![0u8; (w * h * 4) as usize];
+            render_volume_flyout_rgba32(&state, &mut active, w, h);
+            assert!(
+                has_green_meter_pixels_in_rect(&active, w, h, m0),
+                "era {:?} dark={} expected green level meter for channel 0",
+                era,
+                dark_mode
+            );
+            assert!(
+                has_green_meter_pixels_in_rect(&active, w, h, m1),
+                "era {:?} dark={} expected green level meter for channel 1",
+                era,
+                dark_mode
+            );
+
+            // Mute only channel 1: channel 1 meter clears while channel 0 stays active.
+            state.toggle_channel_mute(1);
+            let mut ch1_muted = vec![0u8; (w * h * 4) as usize];
+            render_volume_flyout_rgba32(&state, &mut ch1_muted, w, h);
+            assert!(
+                has_green_meter_pixels_in_rect(&ch1_muted, w, h, m0),
+                "unmuted channel 0 meter should stay visible"
+            );
+            assert!(
+                !has_green_meter_pixels_in_rect(&ch1_muted, w, h, m1),
+                "muted channel 1 meter must clear"
+            );
+
+            // Mute master: all per-app level meters clear.
+            state.toggle_mute();
+            let mut master_muted = vec![0u8; (w * h * 4) as usize];
+            render_volume_flyout_rgba32(&state, &mut master_muted, w, h);
+            assert!(
+                !has_green_meter_pixels_in_rect(&master_muted, w, h, m0),
+                "channel 0 meter must clear when master is muted"
+            );
+            assert!(
+                !has_green_meter_pixels_in_rect(&master_muted, w, h, m1),
+                "channel 1 meter must clear when master is muted"
+            );
+        }
+    }
+
+    #[test]
+    fn win10_fluent_light_and_dark_themes_and_peak_meter() {
+        let mut dark = VolumeFlyoutState::new(VolumeEra::Win10Fluent);
+        dark.dark_mode = true;
+        dark.master_volume = 80;
+        dark.master_peak = 0.85;
+        let (w, h) = dark.preferred_size();
+        let layout = dark.compute_layout(w, h);
+        let mut dark_buf = vec![0u8; (w * h * 4) as usize];
+        render_volume_flyout_rgba32(&dark, &mut dark_buf, w, h);
+
+        let mut light = dark.clone();
+        light.dark_mode = false;
+        let mut light_buf = vec![0u8; (w * h * 4) as usize];
+        render_volume_flyout_rgba32(&light, &mut light_buf, w, h);
+
+        // Background sample near top-left interior should be dark vs light.
+        let sx = (layout.card.x + 4) as usize;
+        let sy = (layout.card.y + 4) as usize;
+        let idx = (sy * w as usize + sx) * 4;
+        assert!(dark_buf[idx] < 60, "expected dark Fluent surface");
+        assert!(light_buf[idx] > 200, "expected light Fluent surface");
+
+        // Live peak meter line directly beneath track clears when muted.
+        let meter_rect = Rect::new(
+            layout.master_slider.x,
+            layout.master_slider.bottom() + 2,
+            layout.master_slider.w,
+            1,
+        );
+        assert!(has_green_meter_pixels_in_rect(&dark_buf, w, h, meter_rect));
+
+        dark.toggle_mute();
+        let mut muted_buf = vec![0u8; (w * h * 4) as usize];
+        render_volume_flyout_rgba32(&dark, &mut muted_buf, w, h);
+        assert!(!has_green_meter_pixels_in_rect(&muted_buf, w, h, meter_rect));
+    }
+
+    #[test]
+    fn win11_mica_dark_mode_and_active_drag_thumb_feedback() {
+        let mut state = VolumeFlyoutState::new(VolumeEra::Win11Mica);
+        state.dark_mode = true;
+        state.mixer_expanded = true;
+        state.master_volume = 50;
+        let (w, h) = state.preferred_size();
+        let layout = state.compute_layout(w, h);
+
+        let mut idle_buf = vec![0u8; (w * h * 4) as usize];
+        render_volume_flyout_rgba32(&state, &mut idle_buf, w, h);
+
+        // Rounded corner transparency preserved in dark mode.
+        let tl_idx = (layout.card.y as usize * w as usize + layout.card.x as usize) * 4;
+        assert!(idle_buf[tl_idx + 3] < 80);
+
+        state.active_drag = Some(SliderTarget::Master);
+        let mut drag_buf = vec![0u8; (w * h * 4) as usize];
+        render_volume_flyout_rgba32(&state, &mut drag_buf, w, h);
+
+        assert_ne!(
+            idle_buf, drag_buf,
+            "active drag state should visibly update WinUI 3 thumb rendering"
+        );
+    }
+
+    #[test]
+    fn zero_sized_and_undersized_buffers_do_not_panic() {
+        let mut state = VolumeFlyoutState::new(VolumeEra::Win11Mica);
+        let mut empty = Vec::new();
+        render_volume_flyout_rgba32(&state, &mut empty, 0, 0);
+        render_volume_flyout_rgba32(&state, &mut empty, 100, 100);
+        assert_eq!(state.handle_click(10, 10, 0, 0), FlyoutAction::None);
+        assert_eq!(state.handle_drag(10, 10, 0, 0), FlyoutAction::None);
     }
 }

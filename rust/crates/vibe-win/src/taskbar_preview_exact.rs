@@ -37,6 +37,8 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
+
 // ============================================================================
 // Core Types & Per-Edition Mapping
 // ============================================================================
@@ -400,9 +402,6 @@ pub enum DrawCall {
 
 const THUMB_MAX_W: i32 = 196;
 const THUMB_MAX_H: i32 = 120;
-const GLYPH_W: i32 = 5;
-const GLYPH_H: i32 = 7;
-const GLYPH_ADVANCE: i32 = 6;
 
 /// Fits `(src_w, src_h)` inside `frame` preserving aspect ratio, centered.
 fn fit_aspect_rect(frame: PreviewRect, src_w: u32, src_h: u32) -> PreviewRect {
@@ -466,8 +465,8 @@ fn compute_tooltip_layout(
     item: &ThumbnailItem<'_>,
 ) -> PreviewLayout {
     let margin = 2;
-    let char_count = item.title.chars().count().max(1) as i32;
-    let text_w = char_count * GLYPH_ADVANCE;
+    let tooltip_style = TextStyle::regular(11.0);
+    let text_w = measure_text_px(item.title, tooltip_style).max(6);
     let max_w = (screen_w - margin * 2).max(24);
     let w = (text_w + 10).clamp(32.min(max_w), max_w);
     let h = 18.min((screen_h - margin * 2).max(12));
@@ -975,8 +974,8 @@ pub fn render_taskbar_hover_preview_rgba32(
         edition,
         anchor_button_rect,
         items,
-        |fb, fb_w, fb_h, rect, text, _font_family, _font_pt, color_argb| {
-            draw_bitmap_text(fb, fb_w, fb_h, rect, text, color_argb);
+        |fb, fb_w, fb_h, rect, text, _font_family, font_pt, color_argb| {
+            draw_host_text_in_rect(fb, fb_w, fb_h, rect, text, font_pt, color_argb);
         },
     )
 }
@@ -1720,109 +1719,150 @@ fn draw_close_x_glyph(fb: &mut [u32], fb_w: u32, fb_h: u32, rect: PreviewRect, c
 }
 
 // ============================================================================
-// Built-In 5x7 ASCII Bitmap Font (Zero External Dependencies)
+// Host TrueType Text Bridge (ARGB32 <-> RGBA32 Strip)
 // ============================================================================
 
-fn draw_bitmap_text(
+fn truncate_text_with_ellipsis(text: &str, max_w: i32, style: TextStyle) -> String {
+    if max_w <= 0 || text.is_empty() {
+        return String::new();
+    }
+    if measure_text_px(text, style) <= max_w {
+        return String::from(text);
+    }
+    let ellipsis = "...";
+    let ellipsis_w = measure_text_px(ellipsis, style);
+    if ellipsis_w >= max_w {
+        return String::new();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        let prev_len = out.len();
+        out.push(ch);
+        if measure_text_px(&out, style) + ellipsis_w > max_w {
+            out.truncate(prev_len);
+            break;
+        }
+    }
+    out.push_str(ellipsis);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_text_argb32(
     fb: &mut [u32],
     fb_w: u32,
     fb_h: u32,
-    rect: PreviewRect,
+    x: i32,
+    y: i32,
     text: &str,
-    color: u32,
+    argb: u32,
+    style: TextStyle,
+    max_x: i32,
+    clip_rect: PreviewRect,
 ) {
-    if rect.is_empty() || text.is_empty() {
-        return;
-    }
-    let max_chars = (rect.w / GLYPH_ADVANCE).max(0) as usize;
-    if max_chars == 0 {
+    if text.is_empty() || fb_w == 0 || fb_h == 0 || clip_rect.is_empty() || (argb >> 24) == 0 {
         return;
     }
 
-    let total_chars = text.chars().count();
-    let truncate = total_chars > max_chars && max_chars >= 3;
-    let draw_count = if truncate {
-        max_chars - 3
-    } else {
-        total_chars.min(max_chars)
-    };
+    let measured_w = measure_text_px(text, style).max(0);
+    let line_h = ((style.size_px * 1.5).ceil() as i32).max(12) + 4;
 
-    let mut cur_x = rect.x;
-    let base_y = rect.y + ((rect.h - GLYPH_H) / 2).max(0);
-
-    for ch in text.chars().take(draw_count) {
-        draw_glyph_5x7(fb, fb_w, fb_h, cur_x, base_y, ch, color);
-        cur_x += GLYPH_ADVANCE;
+    let sx0 = (x - 2).max(clip_rect.x).max(0);
+    let sy0 = (y - 2).max(clip_rect.y).max(0);
+    let sx1 = (x + measured_w + 16)
+        .min(max_x)
+        .min(clip_rect.right())
+        .min(fb_w as i32);
+    let sy1 = (y + line_h).min(clip_rect.bottom()).min(fb_h as i32);
+    if sx0 >= sx1 || sy0 >= sy1 {
+        return;
     }
-    if truncate {
-        for _ in 0..3 {
-            draw_glyph_5x7(fb, fb_w, fb_h, cur_x, base_y, '.', color);
-            cur_x += GLYPH_ADVANCE;
+
+    let strip_w = (sx1 - sx0) as usize;
+    let strip_h = (sy1 - sy0) as usize;
+    let mut strip = vec![0u8; strip_w * strip_h * 4];
+    let stride = fb_w as usize;
+
+    for row in 0..strip_h {
+        let fb_row = (sy0 as usize + row) * stride + sx0 as usize;
+        let dst_row = row * strip_w * 4;
+        for col in 0..strip_w {
+            let fb_idx = fb_row + col;
+            if fb_idx < fb.len() {
+                let px = fb[fb_idx];
+                let o = dst_row + col * 4;
+                strip[o] = ((px >> 16) & 0xFF) as u8;
+                strip[o + 1] = ((px >> 8) & 0xFF) as u8;
+                strip[o + 2] = (px & 0xFF) as u8;
+                strip[o + 3] = ((px >> 24) & 0xFF) as u8;
+            }
         }
     }
-}
 
-fn draw_glyph_5x7(fb: &mut [u32], fb_w: u32, fb_h: u32, x: i32, y: i32, ch: char, color: u32) {
-    let rows = glyph_5x7_rows(ch);
-    for (ry, &bits) in rows.iter().enumerate() {
-        for rx in 0..GLYPH_W {
-            if (bits & (1 << (4 - rx))) != 0 {
-                blend_at(fb, fb_w, fb_h, x + rx, y + ry as i32, color);
+    let rgba = [
+        ((argb >> 16) & 0xFF) as u8,
+        ((argb >> 8) & 0xFF) as u8,
+        (argb & 0xFF) as u8,
+        ((argb >> 24) & 0xFF) as u8,
+    ];
+    draw_text_rgba32(
+        &mut strip,
+        strip_w,
+        x - sx0,
+        y - sy0,
+        text,
+        rgba,
+        style,
+        strip_w as i32,
+    );
+
+    for row in 0..strip_h {
+        let fb_row = (sy0 as usize + row) * stride + sx0 as usize;
+        let src_row = row * strip_w * 4;
+        for col in 0..strip_w {
+            let fb_idx = fb_row + col;
+            if fb_idx < fb.len() {
+                let o = src_row + col * 4;
+                fb[fb_idx] = ((strip[o + 3] as u32) << 24)
+                    | ((strip[o] as u32) << 16)
+                    | ((strip[o + 1] as u32) << 8)
+                    | (strip[o + 2] as u32);
             }
         }
     }
 }
 
-fn glyph_5x7_rows(ch: char) -> [u8; 7] {
-    match ch {
-        ' ' => [0, 0, 0, 0, 0, 0, 0],
-        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
-        ',' => [0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08],
-        ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
-        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
-        '_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
-        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
-        '\\' => [0x10, 0x08, 0x08, 0x04, 0x02, 0x02, 0x01],
-        '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
-        ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
-        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
-        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
-        '3' => [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
-        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
-        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
-        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
-        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
-        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
-        'A' | 'a' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'B' | 'b' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
-        'C' | 'c' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
-        'D' | 'd' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
-        'E' | 'e' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
-        'F' | 'f' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
-        'G' | 'g' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
-        'H' | 'h' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'I' | 'i' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        'J' | 'j' => [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
-        'K' | 'k' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
-        'L' | 'l' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
-        'M' | 'm' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
-        'N' | 'n' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
-        'O' | 'o' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'P' | 'p' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
-        'Q' | 'q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
-        'R' | 'r' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
-        'S' | 's' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
-        'T' | 't' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        'U' | 'u' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'V' | 'v' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
-        'W' | 'w' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
-        'X' | 'x' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
-        'Y' | 'y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
-        'Z' | 'z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
-        _ => [0x0E, 0x11, 0x02, 0x04, 0x04, 0x00, 0x04],
+fn draw_host_text_in_rect(
+    fb: &mut [u32],
+    fb_w: u32,
+    fb_h: u32,
+    rect: PreviewRect,
+    text: &str,
+    font_pt: u8,
+    color: u32,
+) {
+    if rect.is_empty() || text.is_empty() {
+        return;
     }
+    let size_px = (font_pt as f32 * (96.0 / 72.0)).round().clamp(10.0, 24.0);
+    let style = TextStyle::regular(size_px);
+    let display_text = truncate_text_with_ellipsis(text, rect.w, style);
+    if display_text.is_empty() {
+        return;
+    }
+    let base_y = rect.y + ((rect.h - size_px as i32) / 2).max(0);
+    draw_text_argb32(
+        fb,
+        fb_w,
+        fb_h,
+        rect.x,
+        base_y,
+        &display_text,
+        color,
+        style,
+        rect.right(),
+        rect,
+    );
 }
 
 // ============================================================================

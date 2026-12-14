@@ -16,7 +16,10 @@
 
 #![forbid(unsafe_code)]
 
-use crate::ported::text_render::{draw_text_rgba32, TextStyle};
+use crate::ported::text_render::{
+    draw_text_rgba32, install_font_smoothing_mode, measure_text_px, TextStyle,
+    WindowsFontSmoothingMode,
+};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
@@ -243,12 +246,19 @@ pub const VK_F5: u16 = 0x74;
 pub const VK_F7: u16 = 0x76;
 pub const VK_F8: u16 = 0x77;
 
-// Windows 3.1 Classic Palette
+// Windows 3.1 Classic 16-Color VGA Palette
 pub const WIN31_BG_RGBA: [u8; 4] = [0xC0, 0xC0, 0xC0, 0xFF];
 pub const WIN31_NAVY_RGBA: [u8; 4] = [0x00, 0x00, 0x80, 0xFF];
 pub const WIN31_WHITE_RGBA: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
 pub const WIN31_BLACK_RGBA: [u8; 4] = [0x00, 0x00, 0x00, 0xFF];
 pub const WIN31_DKGRAY_RGBA: [u8; 4] = [0x80, 0x80, 0x80, 0xFF];
+pub const WIN31_YELLOW_RGBA: [u8; 4] = [0xFF, 0xFF, 0x00, 0xFF];
+pub const WIN31_OLIVE_RGBA: [u8; 4] = [0x80, 0x80, 0x00, 0xFF];
+pub const WIN31_TEAL_RGBA: [u8; 4] = [0x00, 0x80, 0x80, 0xFF];
+pub const WIN31_BLUE_RGBA: [u8; 4] = [0x00, 0x00, 0xFF, 0xFF];
+pub const WIN31_CYAN_RGBA: [u8; 4] = [0x00, 0xFF, 0xFF, 0xFF];
+pub const WIN31_LIME_RGBA: [u8; 4] = [0x00, 0xFF, 0x00, 0xFF];
+pub const WIN31_MAROON_RGBA: [u8; 4] = [0x80, 0x00, 0x00, 0xFF];
 
 // ============================================================================
 // Authentic Win32 RT_DIALOG Templates (Exact DLU Geometry)
@@ -2376,6 +2386,105 @@ impl WinfileExeRecomp {
             matches!(pane_mode, ViewPaneMode::TreeAndDir | ViewPaneMode::DirOnly),
         );
         self.set_control_visible(IDC_STATUS_BAR, show_status);
+
+        let cur_w = self.dialog_tree.client_size.w;
+        let cur_h = self.dialog_tree.client_size.h;
+        self.apply_main_mdi_layout(cur_w, cur_h);
+    }
+
+    fn compute_main_mdi_layout(&self, width: i32, height: i32) -> MainMdiLayout {
+        let w = width.max(240);
+        let h = height.max(160);
+        let menu_bar = PxRect { x: 0, y: 0, w, h: 18 };
+        let drive_bar = PxRect { x: 0, y: 19, w, h: 22 };
+        let drive_a = PxRect { x: 6, y: 21, w: 38, h: 18 };
+        let drive_c = PxRect { x: 47, y: 21, w: 38, h: 18 };
+        let drive_d = PxRect { x: 88, y: 21, w: 38, h: 18 };
+        let volume_label = PxRect {
+            x: 134,
+            y: 23,
+            w: (w - 140).max(40),
+            h: 14,
+        };
+
+        let status_h = if self.show_status_bar { 20 } else { 0 };
+        let status_bar = PxRect {
+            x: 0,
+            y: h - status_h,
+            w,
+            h: status_h,
+        };
+
+        let inner_w = (w - 4).max(100);
+        let mdi_title_bar = PxRect {
+            x: 2,
+            y: 42,
+            w: inner_w,
+            h: 19,
+        };
+        let pane_top = 61;
+        let pane_h = (h - pane_top - status_h - 2).max(40);
+        let splitter_w = 5;
+        let split_pct = self.active_child().split_percent.clamp(15, 85) as i32;
+        let pane_mode = self.active_child().pane_mode;
+
+        let (dir_tree, splitter, file_list) = match pane_mode {
+            ViewPaneMode::TreeAndDir => {
+                let tree_w = ((inner_w - splitter_w) * split_pct) / 100;
+                let list_x = 2 + tree_w + splitter_w;
+                let list_w = (inner_w - tree_w - splitter_w).max(40);
+                (
+                    PxRect { x: 2, y: pane_top, w: tree_w, h: pane_h },
+                    PxRect { x: 2 + tree_w, y: pane_top, w: splitter_w, h: pane_h },
+                    PxRect { x: list_x, y: pane_top, w: list_w, h: pane_h },
+                )
+            }
+            ViewPaneMode::TreeOnly => (
+                PxRect { x: 2, y: pane_top, w: inner_w, h: pane_h },
+                PxRect { x: 0, y: 0, w: 0, h: 0 },
+                PxRect { x: 0, y: 0, w: 0, h: 0 },
+            ),
+            ViewPaneMode::DirOnly => (
+                PxRect { x: 0, y: 0, w: 0, h: 0 },
+                PxRect { x: 0, y: 0, w: 0, h: 0 },
+                PxRect { x: 2, y: pane_top, w: inner_w, h: pane_h },
+            ),
+        };
+
+        MainMdiLayout {
+            menu_bar,
+            drive_bar,
+            drive_a,
+            drive_c,
+            drive_d,
+            volume_label,
+            mdi_title_bar,
+            dir_tree,
+            splitter,
+            file_list,
+            status_bar,
+        }
+    }
+
+    fn apply_main_mdi_layout(&mut self, width: i32, height: i32) {
+        if self.active_dialog != WinfileActiveDialog::MainMdi {
+            return;
+        }
+        let layout = self.compute_main_mdi_layout(width, height);
+        for c in &mut self.dialog_tree.children {
+            match c.control_id {
+                IDC_DRIVE_A => c.rect = layout.drive_a,
+                IDC_DRIVE_C => c.rect = layout.drive_c,
+                IDC_DRIVE_D => c.rect = layout.drive_d,
+                IDC_DRIVE_VOLUME_LABEL => c.rect = layout.volume_label,
+                IDC_MDI_TITLE_BAR => c.rect = layout.mdi_title_bar,
+                IDC_DIR_TREE => c.rect = layout.dir_tree,
+                IDC_SPLITTER => c.rect = layout.splitter,
+                IDC_FILE_LIST => c.rect = layout.file_list,
+                IDC_STATUS_BAR => c.rect = layout.status_bar,
+                _ => {}
+            }
+        }
     }
 
     fn set_control_checked(&mut self, control_id: u32, checked: bool) {
@@ -2461,56 +2570,7 @@ impl WinfileExeRecomp {
         let w = width.max(240);
         let h = height.max(160);
         self.dialog_tree.client_size = PxRect { x: 0, y: 0, w, h };
-
-        if self.active_dialog == WinfileActiveDialog::MainMdi {
-            let status_h = if self.show_status_bar { 20 } else { 0 };
-            let pane_top = 46;
-            let pane_h = (h - pane_top - status_h - 4).max(40);
-            let inner_w = (w - 8).max(100);
-            let split_pct = self.active_child().split_percent.clamp(15, 85) as i32;
-            let pane_mode = self.active_child().pane_mode;
-
-            let (tree_rect, split_rect, list_rect) = match pane_mode {
-                ViewPaneMode::TreeAndDir => {
-                    let tree_w = (inner_w * split_pct) / 100;
-                    let list_x = 4 + tree_w + 4;
-                    let list_w = (inner_w - tree_w - 4).max(40);
-                    (
-                        PxRect { x: 4, y: pane_top, w: tree_w, h: pane_h },
-                        PxRect { x: 4 + tree_w, y: pane_top, w: 4, h: pane_h },
-                        PxRect { x: list_x, y: pane_top, w: list_w, h: pane_h },
-                    )
-                }
-                ViewPaneMode::TreeOnly => (
-                    PxRect { x: 4, y: pane_top, w: inner_w, h: pane_h },
-                    PxRect { x: 0, y: 0, w: 0, h: 0 },
-                    PxRect { x: 0, y: 0, w: 0, h: 0 },
-                ),
-                ViewPaneMode::DirOnly => (
-                    PxRect { x: 0, y: 0, w: 0, h: 0 },
-                    PxRect { x: 0, y: 0, w: 0, h: 0 },
-                    PxRect { x: 4, y: pane_top, w: inner_w, h: pane_h },
-                ),
-            };
-
-            for c in &mut self.dialog_tree.children {
-                match c.control_id {
-                    IDC_DRIVE_VOLUME_LABEL => {
-                        c.rect = PxRect { x: 140, y: 5, w: (w - 148).max(40), h: 16 };
-                    }
-                    IDC_MDI_TITLE_BAR => {
-                        c.rect = PxRect { x: 4, y: 26, w: inner_w, h: 18 };
-                    }
-                    IDC_DIR_TREE => c.rect = tree_rect,
-                    IDC_SPLITTER => c.rect = split_rect,
-                    IDC_FILE_LIST => c.rect = list_rect,
-                    IDC_STATUS_BAR => {
-                        c.rect = PxRect { x: 0, y: h - status_h, w, h: status_h };
-                    }
-                    _ => {}
-                }
-            }
-        }
+        self.apply_main_mdi_layout(w, h);
         WndProcResult::Handled
     }
 
@@ -3172,184 +3232,1365 @@ impl WinfileExeRecomp {
         });
     }
 
+    fn dir_has_subdirs(&self, dir: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.attrs.directory && e.parent_dir.eq_ignore_ascii_case(dir))
+    }
+
+    fn dir_is_expanded(&self, dir: &str) -> bool {
+        self.active_child()
+            .expanded_dirs
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(dir))
+    }
+
     /// Renders the live Windows 3.1 File Manager MDI workspace or active modal dialog to RGBA32.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let _font_guard = install_font_smoothing_mode(WindowsFontSmoothingMode::Aliased1Bit);
         let w = width as usize;
         let h = height as usize;
-        let mut buf = self.dialog_tree.render_rgba32(width, height, WIN31_BG_RGBA);
+        let mut buf = vec![0u8; w * h * 4];
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&WIN31_BG_RGBA);
+        }
         if w < 16 || h < 16 {
             return buf;
         }
 
         if self.active_dialog == WinfileActiveDialog::MainMdi {
-            // Draw top Windows 3.1 menu bar strip
-            let menu_rect = PxRect { x: 0, y: 0, w: w as i32, h: 16 };
-            fill_rect(&mut buf, w, h, menu_rect, WIN31_WHITE_RGBA);
-            draw_hline(&mut buf, w, h, 0, w as i32, 16, WIN31_BLACK_RGBA);
-            let mut mx = 6;
-            for item in MENU_WINFILE_MAIN {
-                let clean = item.text.replace('&', "");
-                draw_text_rgba32(
-                    &mut buf,
-                    w,
-                    mx,
-                    3,
-                    &clean,
-                    WIN31_BLACK_RGBA,
-                    TextStyle::regular(11.0),
-                    w as i32 - 4,
-                );
-                mx += (clean.len() as i32 * 6) + 12;
-            }
-
-            // Highlight MDI child title bar in classic Windows 3.1 navy
-            if let Some(title_ctrl) = self
-                .dialog_tree
-                .children
-                .iter()
-                .find(|c| c.control_id == IDC_MDI_TITLE_BAR && c.visible)
-            {
-                fill_rect(&mut buf, w, h, title_ctrl.rect, WIN31_NAVY_RGBA);
-                draw_text_rgba32(
-                    &mut buf,
-                    w,
-                    title_ctrl.rect.x + 6,
-                    title_ctrl.rect.y + 3,
-                    &title_ctrl.text,
-                    WIN31_WHITE_RGBA,
-                    TextStyle::bold(11.0),
-                    title_ctrl.rect.x + title_ctrl.rect.w - 4,
-                );
-            }
-
-            // Render directory tree rows inside IDC_DIR_TREE
-            if let Some(tree_ctrl) = self
-                .dialog_tree
-                .children
-                .iter()
-                .find(|c| c.control_id == IDC_DIR_TREE && c.visible && c.rect.w > 8)
-            {
-                fill_rect(&mut buf, w, h, tree_ctrl.rect, WIN31_WHITE_RGBA);
-                draw_rect_border(&mut buf, w, h, tree_ctrl.rect, WIN31_BLACK_RGBA);
-                let dirs = self.visible_tree_dirs();
-                let cur_dir = &self.active_child().current_dir;
-                let mut row_y = tree_ctrl.rect.y + 4;
-                for dir in &dirs {
-                    if row_y + 14 > tree_ctrl.rect.y + tree_ctrl.rect.h {
-                        break;
-                    }
-                    let depth = dir.matches('\\').count().saturating_sub(1) as i32;
-                    let is_selected = dir.eq_ignore_ascii_case(cur_dir);
-                    let row_rect = PxRect {
-                        x: tree_ctrl.rect.x + 2,
-                        y: row_y,
-                        w: tree_ctrl.rect.w - 4,
-                        h: 14,
-                    };
-                    if is_selected {
-                        fill_rect(&mut buf, w, h, row_rect, WIN31_NAVY_RGBA);
-                    }
-                    let label = if depth == 0 {
-                        dir.clone()
-                    } else {
-                        dir.rsplit('\\').next().unwrap_or(dir).to_string()
-                    };
-                    let prefix = if self.indicate_expandable { "[+] " } else { "" };
-                    let text = format!("{}{}", prefix, label);
-                    draw_text_rgba32(
-                        &mut buf,
-                        w,
-                        tree_ctrl.rect.x + 6 + depth * 12,
-                        row_y + 2,
-                        &text,
-                        if is_selected { WIN31_WHITE_RGBA } else { WIN31_BLACK_RGBA },
-                        TextStyle::regular(11.0),
-                        tree_ctrl.rect.x + tree_ctrl.rect.w - 4,
-                    );
-                    row_y += 15;
-                }
-            }
-
-            // Render file list rows inside IDC_FILE_LIST
-            if let Some(list_ctrl) = self
-                .dialog_tree
-                .children
-                .iter()
-                .find(|c| c.control_id == IDC_FILE_LIST && c.visible && c.rect.w > 8)
-            {
-                fill_rect(&mut buf, w, h, list_ctrl.rect, WIN31_WHITE_RGBA);
-                draw_rect_border(&mut buf, w, h, list_ctrl.rect, WIN31_BLACK_RGBA);
-                let files = self.visible_file_entries();
-                let sel_idx = self.active_child().selected_file_idx;
-                let mut row_y = list_ctrl.rect.y + 4;
-                for (idx, f) in files.iter().enumerate() {
-                    if row_y + 14 > list_ctrl.rect.y + list_ctrl.rect.h {
-                        break;
-                    }
-                    let is_selected = idx == sel_idx;
-                    let row_rect = PxRect {
-                        x: list_ctrl.rect.x + 2,
-                        y: row_y,
-                        w: list_ctrl.rect.w - 4,
-                        h: 14,
-                    };
-                    if is_selected {
-                        fill_rect(&mut buf, w, h, row_rect, WIN31_NAVY_RGBA);
-                    }
-                    let text = match self.active_child().detail_mode {
-                        ViewDetailMode::NameOnly => f.name.clone(),
-                        ViewDetailMode::AllDetails | ViewDetailMode::PartialDetails => {
-                            if f.attrs.directory {
-                                format!("[{}]  <DIR>  {}", f.name, f.date_str)
-                            } else {
-                                format!(
-                                    "{}  {}  {}  {}",
-                                    f.name,
-                                    format_commas(f.size),
-                                    f.date_str,
-                                    f.attrs.format_short()
-                                )
-                            }
-                        }
-                    };
-                    draw_text_rgba32(
-                        &mut buf,
-                        w,
-                        list_ctrl.rect.x + 6,
-                        row_y + 2,
-                        &text,
-                        if is_selected { WIN31_WHITE_RGBA } else { WIN31_BLACK_RGBA },
-                        TextStyle::regular(11.0),
-                        list_ctrl.rect.x + list_ctrl.rect.w - 4,
-                    );
-                    row_y += 15;
-                }
-            }
-
-            // Render status bar text
-            if let Some(sb) = self
-                .dialog_tree
-                .children
-                .iter()
-                .find(|c| c.control_id == IDC_STATUS_BAR && c.visible)
-            {
-                fill_rect(&mut buf, w, h, sb.rect, WIN31_BG_RGBA);
-                draw_hline(&mut buf, w, h, sb.rect.x, sb.rect.x + sb.rect.w, sb.rect.y, WIN31_DKGRAY_RGBA);
-                draw_text_rgba32(
-                    &mut buf,
-                    w,
-                    sb.rect.x + 6,
-                    sb.rect.y + 4,
-                    &sb.text,
-                    WIN31_BLACK_RGBA,
-                    TextStyle::regular(11.0),
-                    sb.rect.x + sb.rect.w - 6,
-                );
-            }
+            self.render_main_mdi(&mut buf, w, h);
+        } else {
+            self.render_modal_dialog(&mut buf, w, h);
         }
 
         buf
     }
+
+    fn render_main_mdi(&self, buf: &mut [u8], w: usize, h: usize) {
+        let layout = self.compute_main_mdi_layout(w as i32, h as i32);
+        let ui_font = TextStyle::regular(11.0);
+        let bold_font = TextStyle::bold(11.0);
+
+        // 1. Windows 3.1 menu bar strip (white fill, 1px black bottom rule, underlined mnemonics)
+        fill_rect(buf, w, h, layout.menu_bar, WIN31_WHITE_RGBA);
+        draw_hline(buf, w, h, 0, w as i32, layout.menu_bar.h, WIN31_BLACK_RGBA);
+        let mut mx = 6;
+        for item in MENU_WINFILE_MAIN {
+            let advance = draw_mnemonic_text_rgba32(
+                buf,
+                w,
+                h,
+                mx,
+                4,
+                item.text,
+                WIN31_BLACK_RGBA,
+                ui_font,
+                w as i32 - 4,
+            );
+            mx += advance + 12;
+        }
+
+        // 2. Real Drive Bar (WFS_Drives): silver bar with 16-color Floppy/HDD/CD icons + drive letters
+        fill_rect(buf, w, h, layout.drive_bar, WIN31_BG_RGBA);
+        draw_hline(buf, w, h, 0, w as i32, layout.drive_bar.y, WIN31_WHITE_RGBA);
+        draw_hline(
+            buf,
+            w,
+            h,
+            0,
+            w as i32,
+            layout.drive_bar.y + layout.drive_bar.h,
+            WIN31_BLACK_RGBA,
+        );
+
+        let cur_drive = self.active_child().drive;
+        let drive_specs = [
+            ('A', layout.drive_a, ICON_DRIVE_FLOPPY),
+            ('C', layout.drive_c, ICON_DRIVE_FIXED),
+            ('D', layout.drive_d, ICON_DRIVE_CDROM),
+        ];
+        for (letter, rect, sprite) in drive_specs {
+            let is_active = cur_drive == letter;
+            draw_drive_button(buf, w, h, rect, letter, sprite, is_active, ui_font);
+        }
+
+        // Volume label beside drive buttons
+        let drive_info = self.current_drive_info();
+        let vol_text = format!("{}: [{}]", drive_info.letter, drive_info.label);
+        draw_text_rgba32(
+            buf,
+            w,
+            layout.volume_label.x,
+            layout.volume_label.y + 2,
+            &vol_text,
+            WIN31_BLACK_RGBA,
+            ui_font,
+            (layout.volume_label.x + layout.volume_label.w).min(w as i32 - 4),
+        );
+
+        // 3. MDI Child Frame & Classic Win 3.1 Navy Title Bar
+        let mdi_bottom = if self.show_status_bar {
+            layout.status_bar.y - 1
+        } else {
+            h as i32 - 1
+        };
+        let mdi_frame = PxRect {
+            x: layout.mdi_title_bar.x,
+            y: layout.mdi_title_bar.y,
+            w: layout.mdi_title_bar.w,
+            h: (mdi_bottom - layout.mdi_title_bar.y).max(20),
+        };
+        draw_rect_border(buf, w, h, mdi_frame, WIN31_BLACK_RGBA);
+
+        let title_r = layout.mdi_title_bar;
+        fill_rect(buf, w, h, title_r, WIN31_NAVY_RGBA);
+        draw_rect_border(buf, w, h, title_r, WIN31_BLACK_RGBA);
+
+        // Left MDI system menu box (-)
+        let btn_size = (title_r.h - 2).max(12);
+        let sys_box = PxRect {
+            x: title_r.x + 1,
+            y: title_r.y + 1,
+            w: btn_size,
+            h: btn_size,
+        };
+        fill_rect(buf, w, h, sys_box, WIN31_BG_RGBA);
+        draw_vline(
+            buf,
+            w,
+            h,
+            sys_box.x + sys_box.w,
+            title_r.y,
+            title_r.y + title_r.h,
+            WIN31_BLACK_RGBA,
+        );
+        // Classic Win 3.1 horizontal bar inside system menu box
+        let bar_y = sys_box.y + sys_box.h / 2 - 1;
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect { x: sys_box.x + 3, y: bar_y, w: sys_box.w - 6, h: 3 },
+            WIN31_WHITE_RGBA,
+        );
+        draw_rect_border(
+            buf,
+            w,
+            h,
+            PxRect { x: sys_box.x + 3, y: bar_y, w: sys_box.w - 6, h: 3 },
+            WIN31_BLACK_RGBA,
+        );
+        draw_hline(
+            buf,
+            w,
+            h,
+            sys_box.x + 4,
+            sys_box.x + sys_box.w - 2,
+            bar_y + 3,
+            WIN31_DKGRAY_RGBA,
+        );
+
+        // Right MDI minimize (down triangle) & maximize/restore (up triangle) buttons
+        let max_box = PxRect {
+            x: title_r.x + title_r.w - 1 - btn_size,
+            y: title_r.y + 1,
+            w: btn_size,
+            h: btn_size,
+        };
+        let min_box = PxRect {
+            x: max_box.x - 1 - btn_size,
+            y: title_r.y + 1,
+            w: btn_size,
+            h: btn_size,
+        };
+        draw_win31_bevel_button(buf, w, h, min_box, false);
+        draw_vline(
+            buf,
+            w,
+            h,
+            min_box.x - 1,
+            title_r.y,
+            title_r.y + title_r.h,
+            WIN31_BLACK_RGBA,
+        );
+        draw_triangle_down(
+            buf,
+            w,
+            h,
+            min_box.x + min_box.w / 2,
+            min_box.y + min_box.h / 2 - 1,
+            3,
+            WIN31_BLACK_RGBA,
+        );
+
+        draw_win31_bevel_button(buf, w, h, max_box, false);
+        draw_vline(
+            buf,
+            w,
+            h,
+            max_box.x - 1,
+            title_r.y,
+            title_r.y + title_r.h,
+            WIN31_BLACK_RGBA,
+        );
+        draw_triangle_up(
+            buf,
+            w,
+            h,
+            max_box.x + max_box.w / 2,
+            max_box.y + max_box.h / 2 - 2,
+            3,
+            WIN31_BLACK_RGBA,
+        );
+
+        // Centered bold white MDI child caption
+        let child_title = self.active_child().title();
+        let caption_left = sys_box.x + sys_box.w + 4;
+        let caption_right = min_box.x - 4;
+        let caption_w = measure_text_px(&child_title, bold_font);
+        let caption_x = (caption_left + ((caption_right - caption_left - caption_w) / 2)).max(caption_left);
+        draw_text_rgba32(
+            buf,
+            w,
+            caption_x,
+            title_r.y + 4,
+            &child_title,
+            WIN31_WHITE_RGBA,
+            bold_font,
+            caption_right,
+        );
+
+        // 4. Split Directory Tree Pane (IDC_DIR_TREE)
+        let pane_mode = self.active_child().pane_mode;
+        if matches!(pane_mode, ViewPaneMode::TreeAndDir | ViewPaneMode::TreeOnly)
+            && layout.dir_tree.w > 24
+        {
+            self.render_dir_tree_pane(buf, w, h, layout.dir_tree, ui_font);
+        }
+
+        // 5. Crisp 5px Win 3.1 Splitter Bar (IDC_SPLITTER)
+        if pane_mode == ViewPaneMode::TreeAndDir && layout.splitter.w >= 3 {
+            let sr = layout.splitter;
+            fill_rect(buf, w, h, sr, WIN31_BG_RGBA);
+            draw_vline(buf, w, h, sr.x, sr.y, sr.y + sr.h, WIN31_BLACK_RGBA);
+            draw_vline(buf, w, h, sr.x + 1, sr.y, sr.y + sr.h, WIN31_WHITE_RGBA);
+            draw_vline(
+                buf,
+                w,
+                h,
+                sr.x + sr.w - 2,
+                sr.y,
+                sr.y + sr.h,
+                WIN31_DKGRAY_RGBA,
+            );
+            draw_vline(
+                buf,
+                w,
+                h,
+                sr.x + sr.w - 1,
+                sr.y,
+                sr.y + sr.h,
+                WIN31_BLACK_RGBA,
+            );
+        }
+
+        // 6. Split File List Pane (IDC_FILE_LIST)
+        if matches!(pane_mode, ViewPaneMode::TreeAndDir | ViewPaneMode::DirOnly)
+            && layout.file_list.w > 24
+        {
+            self.render_file_list_pane(buf, w, h, layout.file_list, ui_font);
+        }
+
+        // 7. Recessed Two-Panel Windows 3.1 Status Bar (IDC_STATUS_BAR)
+        if self.show_status_bar && layout.status_bar.h >= 14 {
+            let sb = layout.status_bar;
+            fill_rect(buf, w, h, sb, WIN31_BG_RGBA);
+            draw_hline(buf, w, h, sb.x, sb.x + sb.w, sb.y, WIN31_BLACK_RGBA);
+
+            let left_w = ((sb.w * 36) / 100).max(110).min(sb.w - 40);
+            let left_panel = PxRect {
+                x: sb.x + 3,
+                y: sb.y + 3,
+                w: left_w - 4,
+                h: sb.h - 5,
+            };
+            let right_panel = PxRect {
+                x: sb.x + left_w + 2,
+                y: sb.y + 3,
+                w: (sb.w - left_w - 5).max(20),
+                h: sb.h - 5,
+            };
+            draw_recessed_panel(buf, w, h, left_panel);
+            draw_recessed_panel(buf, w, h, right_panel);
+
+            let free_text = format!(
+                "{}: {}KB free",
+                drive_info.letter,
+                format_commas(drive_info.free_kb)
+            );
+            draw_text_rgba32(
+                buf,
+                w,
+                left_panel.x + 5,
+                left_panel.y + 2,
+                &free_text,
+                WIN31_BLACK_RGBA,
+                ui_font,
+                left_panel.x + left_panel.w - 3,
+            );
+
+            let files = self.visible_file_entries();
+            let total_bytes: u64 = files.iter().map(|f| f.size).sum();
+            let right_text = if !self.status_message.is_empty() {
+                self.status_message.clone()
+            } else {
+                format!(
+                    "Total {} file(s) ({} bytes)",
+                    files.len(),
+                    format_commas(total_bytes)
+                )
+            };
+            draw_text_rgba32(
+                buf,
+                w,
+                right_panel.x + 5,
+                right_panel.y + 2,
+                &right_text,
+                WIN31_BLACK_RGBA,
+                ui_font,
+                right_panel.x + right_panel.w - 3,
+            );
+        }
+    }
+
+    fn render_dir_tree_pane(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        r: PxRect,
+        ui_font: TextStyle,
+    ) {
+        fill_rect(buf, w, h, r, WIN31_WHITE_RGBA);
+        draw_rect_border(buf, w, h, r, WIN31_BLACK_RGBA);
+
+        let sb_w = 16;
+        let content_right = r.x + r.w - sb_w - 2;
+        if r.w > sb_w + 16 {
+            let sb_rect = PxRect {
+                x: r.x + r.w - sb_w - 1,
+                y: r.y + 1,
+                w: sb_w,
+                h: (r.h - 2).max(16),
+            };
+            draw_win31_vscrollbar(buf, w, h, sb_rect);
+        }
+
+        let dirs = self.visible_tree_dirs();
+        let cur_dir = &self.active_child().current_dir;
+        let row_h = 16;
+        let base_x = r.x + 6;
+        let mut row_y = r.y + 4;
+
+        for (idx, dir) in dirs.iter().enumerate() {
+            if row_y + row_h > r.y + r.h - 2 {
+                break;
+            }
+            let depth = dir.matches('\\').count().saturating_sub(1) as i32;
+            let is_selected = dir.eq_ignore_ascii_case(cur_dir);
+            let has_subs = self.dir_has_subdirs(dir);
+            let is_expanded = self.dir_is_expanded(dir);
+
+            let icon_x = base_x + depth * 16;
+            let mid_y = row_y + 7;
+
+            // Classic Windows 3.1 tree branch connector lines
+            if depth > 0 {
+                let parent_trunk_x = base_x + (depth - 1) * 16 + 7;
+                // Check if any subsequent visible directory shares the same or shallower parent
+                let has_following_sibling = dirs[idx + 1..]
+                    .iter()
+                    .take_while(|next| {
+                        (next.matches('\\').count().saturating_sub(1) as i32) >= depth
+                    })
+                    .any(|next| (next.matches('\\').count().saturating_sub(1) as i32) == depth);
+
+                let v_end = if has_following_sibling {
+                    row_y + row_h
+                } else {
+                    mid_y + 1
+                };
+                draw_vline(buf, w, h, parent_trunk_x, row_y, v_end, WIN31_DKGRAY_RGBA);
+                draw_hline(buf, w, h, parent_trunk_x, icon_x, mid_y, WIN31_DKGRAY_RGBA);
+
+                // Continue outer ancestor vertical trunks when deeper than 1
+                for anc_depth in 1..depth {
+                    let anc_trunk_x = base_x + (anc_depth - 1) * 16 + 7;
+                    let anc_continues = dirs[idx + 1..]
+                        .iter()
+                        .take_while(|next| {
+                            (next.matches('\\').count().saturating_sub(1) as i32) >= anc_depth
+                        })
+                        .any(|next| {
+                            (next.matches('\\').count().saturating_sub(1) as i32) == anc_depth
+                        });
+                    if anc_continues {
+                        draw_vline(
+                            buf,
+                            w,
+                            h,
+                            anc_trunk_x,
+                            row_y,
+                            row_y + row_h,
+                            WIN31_DKGRAY_RGBA,
+                        );
+                    }
+                }
+            }
+
+            // Pick crisp 16-color folder icon (open/closed, with +/- when indicate_expandable)
+            let folder_sprite = if is_selected {
+                if self.indicate_expandable && has_subs && is_expanded {
+                    ICON_FOLDER_OPEN_MINUS
+                } else {
+                    ICON_FOLDER_OPEN
+                }
+            } else if self.indicate_expandable && has_subs {
+                if is_expanded {
+                    ICON_FOLDER_CLOSED_MINUS
+                } else {
+                    ICON_FOLDER_CLOSED_PLUS
+                }
+            } else {
+                ICON_FOLDER_CLOSED
+            };
+            blit_16color_sprite(buf, w, h, icon_x, row_y + 2, folder_sprite);
+
+            let label = if depth == 0 {
+                dir.clone()
+            } else {
+                dir.rsplit('\\').next().unwrap_or(dir).to_string()
+            };
+            let label_x = icon_x + 19;
+            let label_w = measure_text_px(&label, ui_font);
+            let sel_w = (label_w + 6).min((content_right - label_x + 2).max(0));
+            if is_selected && sel_w > 2 {
+                let sel_rect = PxRect {
+                    x: label_x - 2,
+                    y: row_y + 1,
+                    w: sel_w,
+                    h: 14,
+                };
+                fill_rect(buf, w, h, sel_rect, WIN31_NAVY_RGBA);
+                draw_dotted_rect(buf, w, h, sel_rect, WIN31_YELLOW_RGBA);
+            }
+            draw_text_rgba32(
+                buf,
+                w,
+                label_x + 1,
+                row_y + 3,
+                &label,
+                if is_selected {
+                    WIN31_WHITE_RGBA
+                } else {
+                    WIN31_BLACK_RGBA
+                },
+                ui_font,
+                content_right,
+            );
+
+            row_y += row_h;
+        }
+    }
+
+    fn render_file_list_pane(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        r: PxRect,
+        ui_font: TextStyle,
+    ) {
+        fill_rect(buf, w, h, r, WIN31_WHITE_RGBA);
+        draw_rect_border(buf, w, h, r, WIN31_BLACK_RGBA);
+
+        let sb_w = 16;
+        let content_right = r.x + r.w - sb_w - 3;
+        if r.w > sb_w + 16 {
+            let sb_rect = PxRect {
+                x: r.x + r.w - sb_w - 1,
+                y: r.y + 1,
+                w: sb_w,
+                h: (r.h - 2).max(16),
+            };
+            draw_win31_vscrollbar(buf, w, h, sb_rect);
+        }
+
+        let files = self.visible_file_entries();
+        let sel_idx = self.active_child().selected_file_idx;
+        let detail_mode = self.active_child().detail_mode;
+        let row_h = 16;
+        let mut row_y = r.y + 4;
+
+        // Column X offsets for authentic All File Details tabular alignment
+        let icon_x = r.x + 5;
+        let name_x = icon_x + 19;
+        let size_right_x = name_x + 138;
+        let date_x = size_right_x + 12;
+        let attr_x = date_x + 114;
+
+        for (idx, f) in files.iter().enumerate() {
+            if row_y + row_h > r.y + r.h - 2 {
+                break;
+            }
+            let is_selected = idx == sel_idx;
+            let row_rect = PxRect {
+                x: r.x + 2,
+                y: row_y + 1,
+                w: (content_right - r.x - 1).max(0),
+                h: 14,
+            };
+            if is_selected && row_rect.w > 2 {
+                fill_rect(buf, w, h, row_rect, WIN31_NAVY_RGBA);
+                draw_dotted_rect(buf, w, h, row_rect, WIN31_YELLOW_RGBA);
+            }
+
+            let icon_sprite = icon_for_vfs_entry(f);
+            blit_16color_sprite(buf, w, h, icon_x, row_y + 2, icon_sprite);
+
+            let fg = if is_selected {
+                WIN31_WHITE_RGBA
+            } else {
+                WIN31_BLACK_RGBA
+            };
+
+            match detail_mode {
+                ViewDetailMode::NameOnly => {
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        name_x,
+                        row_y + 3,
+                        &f.name,
+                        fg,
+                        ui_font,
+                        content_right,
+                    );
+                }
+                ViewDetailMode::AllDetails | ViewDetailMode::PartialDetails => {
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        name_x,
+                        row_y + 3,
+                        &f.name,
+                        fg,
+                        ui_font,
+                        (size_right_x - 4).min(content_right),
+                    );
+                    if size_right_x < content_right {
+                        let size_str = if f.attrs.directory {
+                            "<DIR>".to_string()
+                        } else {
+                            format_commas(f.size)
+                        };
+                        let sw = measure_text_px(&size_str, ui_font);
+                        draw_text_rgba32(
+                            buf,
+                            w,
+                            (size_right_x - sw).max(name_x + 40),
+                            row_y + 3,
+                            &size_str,
+                            fg,
+                            ui_font,
+                            content_right,
+                        );
+                    }
+                    if date_x + 20 < content_right {
+                        draw_text_rgba32(
+                            buf,
+                            w,
+                            date_x,
+                            row_y + 3,
+                            &f.date_str,
+                            fg,
+                            ui_font,
+                            (attr_x - 4).min(content_right),
+                        );
+                    }
+                    if attr_x + 12 < content_right {
+                        let attr_str = f.attrs.format_short();
+                        draw_text_rgba32(
+                            buf,
+                            w,
+                            attr_x,
+                            row_y + 3,
+                            &attr_str,
+                            fg,
+                            ui_font,
+                            content_right,
+                        );
+                    }
+                }
+            }
+
+            row_y += row_h;
+        }
+    }
+
+    fn render_modal_dialog(&self, buf: &mut [u8], w: usize, h: usize) {
+        let ui_font = TextStyle::regular(11.0);
+        let bold_font = TextStyle::bold(11.0);
+        let frame = PxRect {
+            x: 0,
+            y: 0,
+            w: w as i32,
+            h: h as i32,
+        };
+        fill_rect(buf, w, h, frame, WIN31_BG_RGBA);
+        draw_rect_border(buf, w, h, frame, WIN31_BLACK_RGBA);
+
+        // Classic Win 3.1 modal dialog caption bar
+        let cap_h = 19;
+        let cap = PxRect {
+            x: 1,
+            y: 1,
+            w: (w as i32 - 2).max(12),
+            h: cap_h,
+        };
+        fill_rect(buf, w, h, cap, WIN31_NAVY_RGBA);
+        draw_hline(buf, w, h, 1, w as i32 - 1, cap_h + 1, WIN31_BLACK_RGBA);
+
+        let sys_box = PxRect {
+            x: 2,
+            y: 2,
+            w: 17,
+            h: 17,
+        };
+        fill_rect(buf, w, h, sys_box, WIN31_BG_RGBA);
+        draw_vline(buf, w, h, 19, 1, cap_h + 1, WIN31_BLACK_RGBA);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect { x: 5, y: 9, w: 11, h: 3 },
+            WIN31_WHITE_RGBA,
+        );
+        draw_rect_border(
+            buf,
+            w,
+            h,
+            PxRect { x: 5, y: 9, w: 11, h: 3 },
+            WIN31_BLACK_RGBA,
+        );
+
+        let title_w = measure_text_px(&self.dialog_tree.title, bold_font);
+        let title_x = (22 + ((w as i32 - 26 - title_w) / 2)).max(22);
+        draw_text_rgba32(
+            buf,
+            w,
+            title_x,
+            5,
+            &self.dialog_tree.title,
+            WIN31_WHITE_RGBA,
+            bold_font,
+            w as i32 - 4,
+        );
+
+        let y_off = cap_h + 4;
+        for c in &self.dialog_tree.children {
+            if !c.visible {
+                continue;
+            }
+            let r = PxRect {
+                x: c.rect.x + 2,
+                y: c.rect.y + y_off,
+                w: c.rect.w,
+                h: c.rect.h,
+            };
+            let btn_type = c.style & 0x0F;
+            match c.class_name {
+                "BUTTON" if btn_type == BS_GROUPBOX => {
+                    let grp = PxRect {
+                        x: r.x,
+                        y: r.y + 6,
+                        w: r.w,
+                        h: (r.h - 6).max(8),
+                    };
+                    draw_rect_border(buf, w, h, grp, WIN31_DKGRAY_RGBA);
+                    let clean = c.text.replace('&', "");
+                    let tw = measure_text_px(&clean, ui_font);
+                    fill_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect { x: r.x + 6, y: r.y, w: tw + 6, h: 13 },
+                        WIN31_BG_RGBA,
+                    );
+                    draw_mnemonic_text_rgba32(
+                        buf,
+                        w,
+                        h,
+                        r.x + 9,
+                        r.y + 1,
+                        &c.text,
+                        WIN31_BLACK_RGBA,
+                        ui_font,
+                        r.x + r.w - 4,
+                    );
+                }
+                "BUTTON" if btn_type == BS_AUTOCHECKBOX => {
+                    let box_r = PxRect {
+                        x: r.x,
+                        y: r.y + ((r.h - 13) / 2).max(0),
+                        w: 13,
+                        h: 13,
+                    };
+                    fill_rect(buf, w, h, box_r, WIN31_WHITE_RGBA);
+                    draw_rect_border(buf, w, h, box_r, WIN31_BLACK_RGBA);
+                    if c.checked {
+                        for d in 2..11 {
+                            set_px(buf, w, h, box_r.x + d, box_r.y + d, WIN31_BLACK_RGBA);
+                            set_px(buf, w, h, box_r.x + 12 - d, box_r.y + d, WIN31_BLACK_RGBA);
+                        }
+                    }
+                    draw_mnemonic_text_rgba32(
+                        buf,
+                        w,
+                        h,
+                        box_r.x + 18,
+                        r.y + ((r.h - 11) / 2).max(1),
+                        &c.text,
+                        WIN31_BLACK_RGBA,
+                        ui_font,
+                        r.x + r.w - 2,
+                    );
+                }
+                "BUTTON" => {
+                    let is_def = btn_type == BS_DEFPUSHBUTTON;
+                    draw_win31_pushbutton(buf, w, h, r, &c.text, is_def, ui_font);
+                }
+                "EDIT" => {
+                    fill_rect(buf, w, h, r, WIN31_WHITE_RGBA);
+                    draw_rect_border(buf, w, h, r, WIN31_BLACK_RGBA);
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        r.x + 4,
+                        r.y + ((r.h - 11) / 2).max(2),
+                        &c.text,
+                        WIN31_BLACK_RGBA,
+                        ui_font,
+                        r.x + r.w - 3,
+                    );
+                }
+                _ => {
+                    draw_mnemonic_text_rgba32(
+                        buf,
+                        w,
+                        h,
+                        r.x,
+                        r.y + 1,
+                        &c.text,
+                        WIN31_BLACK_RGBA,
+                        ui_font,
+                        r.x + r.w,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MainMdiLayout {
+    menu_bar: PxRect,
+    drive_bar: PxRect,
+    drive_a: PxRect,
+    drive_c: PxRect,
+    drive_d: PxRect,
+    volume_label: PxRect,
+    mdi_title_bar: PxRect,
+    dir_tree: PxRect,
+    splitter: PxRect,
+    file_list: PxRect,
+    status_bar: PxRect,
+}
+
+// ============================================================================
+// Crisp 16-Color VGA Icon Sprites (Windows 3.1 File Manager)
+// ============================================================================
+
+const ICON_DRIVE_FLOPPY: &[&str] = &[
+    "................",
+    ".KKKKKKKKKKKKKK.",
+    "KWWWWWWWWWWWWWSK",
+    "KWSKKKKKKKKKKSGK",
+    "KWSSGGKKKKGGSSGK",
+    "KWSGGGGGGGGSLLGK",
+    "KSSSSSSSSSSSSSGK",
+    "KGGGGGGGGGGGGGGK",
+    ".KKKKKKKKKKKKKK.",
+    "................",
+    "................",
+];
+
+const ICON_DRIVE_FIXED: &[&str] = &[
+    "................",
+    "..KKKKKKKKKKKK..",
+    ".KWWWWWWWWWWWWK.",
+    "KSSSSSSSSSSSSSSK",
+    "KSSSSSSSSSSSSSSK",
+    "KGGGGGGGGGGGGGGK",
+    "KGGSSSSSSSSSLLGK",
+    "KGGGGGGGGGGGGGGK",
+    ".KKKKKKKKKKKKKK.",
+    "................",
+    "................",
+];
+
+const ICON_DRIVE_CDROM: &[&str] = &[
+    ".....KKKKKK.....",
+    "...KKWWCCWWKK...",
+    "..KWCCWWWWBBWK..",
+    ".KKKKKKKKKKKKKK.",
+    "KWWWWWWWWWWWWWSK",
+    "KSSKKKKKKKKKKSSK",
+    "KGGGGGGGGGGSLLGK",
+    "KGGGGGGGGGGGGGGK",
+    ".KKKKKKKKKKKKKK.",
+    "................",
+    "................",
+];
+
+const ICON_FOLDER_CLOSED: &[&str] = &[
+    "................",
+    "..KKKKK.........",
+    ".KYYYYYK........",
+    "KWWWWWWWKKKKKK..",
+    "KYYYYYYYYYYYYYK.",
+    "KYYYYYYYYYYYYOK.",
+    "KYYYYYYYYYYYYOK.",
+    "KYYYYYYYYYYYYOK.",
+    "KYYYYYYYYYYYYOK.",
+    "KOOOOOOOOOOOOOK.",
+    ".KKKKKKKKKKKKK..",
+    "................",
+];
+
+const ICON_FOLDER_CLOSED_PLUS: &[&str] = &[
+    "................",
+    "..KKKKK.........",
+    ".KYYYYYK........",
+    "KWWWWWWWKKKKKK..",
+    "KYYYYYYKYYYYYYK.",
+    "KYYYYYYKYYYYYOK.",
+    "KYYYYKKKKKYYYOK.",
+    "KYYYYYYKYYYYYOK.",
+    "KYYYYYYKYYYYYOK.",
+    "KOOOOOOOOOOOOOK.",
+    ".KKKKKKKKKKKKK..",
+    "................",
+];
+
+const ICON_FOLDER_CLOSED_MINUS: &[&str] = &[
+    "................",
+    "..KKKKK.........",
+    ".KYYYYYK........",
+    "KWWWWWWWKKKKKK..",
+    "KYYYYYYYYYYYYYK.",
+    "KYYYYYYYYYYYYOK.",
+    "KYYYYKKKKKYYYOK.",
+    "KYYYYYYYYYYYYOK.",
+    "KYYYYYYYYYYYYOK.",
+    "KOOOOOOOOOOOOOK.",
+    ".KKKKKKKKKKKKK..",
+    "................",
+];
+
+const ICON_FOLDER_OPEN: &[&str] = &[
+    "................",
+    "..KKKKK.........",
+    ".KYYYYYK........",
+    "KYYYYYYYKKKKK...",
+    "KOOOOOOOOOOOOK..",
+    "KOOOKKKKKKKKKKK.",
+    "KOOKWWWWWWWWWWK.",
+    "KOKYYYYYYYYYYK..",
+    "KKYYYYYYYYYYOK..",
+    "KOOOOOOOOOOOK...",
+    ".KKKKKKKKKKK....",
+    "................",
+];
+
+const ICON_FOLDER_OPEN_MINUS: &[&str] = &[
+    "................",
+    "..KKKKK.........",
+    ".KYYYYYK........",
+    "KYYYYYYYKKKKK...",
+    "KOOOOOOOOOOOOK..",
+    "KOOOKKKKKKKKKKK.",
+    "KOOKWWWWWWWWWWK.",
+    "KOKYYKKKKKYYYK..",
+    "KKYYYYYYYYYYOK..",
+    "KOOOOOOOOOOOK...",
+    ".KKKKKKKKKKK....",
+    "................",
+];
+
+const ICON_FILE_PROGRAM: &[&str] = &[
+    "................",
+    "..KKKKKKKKKKKK..",
+    "..KNNNNNNNNNNK..",
+    "..KTTTTTTTTTTK..",
+    "..KKKKKKKKKKKK..",
+    "..KWWWWWWWWWWK..",
+    "..KWSSWWWWWWWK..",
+    "..KWWWWWWWWWWK..",
+    "..KWWWWWWWWWWK..",
+    "..KSSSSSSSSSSK..",
+    "..KKKKKKKKKKKK..",
+    "................",
+];
+
+const ICON_FILE_DOCUMENT: &[&str] = &[
+    "................",
+    "...KKKKKKKK.....",
+    "...KWWWWWWKK....",
+    "...KWWWWWWKSK...",
+    "...KWGGGGWKKKK..",
+    "...KWWWWWWWWWK..",
+    "...KWGGGGGGWWK..",
+    "...KWWWWWWWWWK..",
+    "...KWGGGGGGWWK..",
+    "...KWWWWWWWWWK..",
+    "...KKKKKKKKKKK..",
+    "................",
+];
+
+const ICON_FILE_SYSTEM: &[&str] = &[
+    "................",
+    "...KKKKKKKK.....",
+    "...KWWWWWWKK....",
+    "...KWWWWWWKSK...",
+    "...KWWWRWWKKKK..",
+    "...KWWWRWWWWWK..",
+    "...KWWWRWWWWWK..",
+    "...KWWWWWWWWWK..",
+    "...KWWWRWWWWWK..",
+    "...KWWWWWWWWWK..",
+    "...KKKKKKKKKKK..",
+    "................",
+];
+
+const ICON_FILE_GENERIC: &[&str] = &[
+    "................",
+    "...KKKKKKKK.....",
+    "...KWWWWWWKK....",
+    "...KWWWWWWKSK...",
+    "...KWWWWWWKKKK..",
+    "...KWWWWWWWWWK..",
+    "...KWWWWWWWWWK..",
+    "...KWWWWWWWWWK..",
+    "...KWWWWWWWWWK..",
+    "...KWWWWWWWWWK..",
+    "...KKKKKKKKKKK..",
+    "................",
+];
+
+fn icon_for_vfs_entry(entry: &VfsEntry) -> &'static [&'static str] {
+    if entry.attrs.directory {
+        return ICON_FOLDER_CLOSED;
+    }
+    let ext = entry.extension().to_ascii_uppercase();
+    if entry.attrs.system || matches!(ext.as_str(), "SYS" | "DLL" | "DRV") {
+        ICON_FILE_SYSTEM
+    } else if matches!(ext.as_str(), "EXE" | "COM" | "BAT" | "PIF") {
+        ICON_FILE_PROGRAM
+    } else if matches!(ext.as_str(), "TXT" | "INI" | "WRI" | "HLP" | "DOC") {
+        ICON_FILE_DOCUMENT
+    } else {
+        ICON_FILE_GENERIC
+    }
+}
+
+fn sprite_color(ch: u8) -> Option<[u8; 4]> {
+    match ch {
+        b'K' => Some(WIN31_BLACK_RGBA),
+        b'W' => Some(WIN31_WHITE_RGBA),
+        b'S' => Some(WIN31_BG_RGBA),
+        b'G' => Some(WIN31_DKGRAY_RGBA),
+        b'Y' => Some(WIN31_YELLOW_RGBA),
+        b'O' => Some(WIN31_OLIVE_RGBA),
+        b'N' => Some(WIN31_NAVY_RGBA),
+        b'B' => Some(WIN31_BLUE_RGBA),
+        b'T' => Some(WIN31_TEAL_RGBA),
+        b'C' => Some(WIN31_CYAN_RGBA),
+        b'L' => Some(WIN31_LIME_RGBA),
+        b'R' => Some(WIN31_MAROON_RGBA),
+        _ => None,
+    }
+}
+
+fn blit_16color_sprite(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rows: &[&str],
+) {
+    for (dy, row) in rows.iter().enumerate() {
+        let py = y + dy as i32;
+        if py < 0 || py >= h as i32 {
+            continue;
+        }
+        for (dx, &b) in row.as_bytes().iter().enumerate() {
+            if let Some(color) = sprite_color(b) {
+                set_px(buf, w, h, x + dx as i32, py, color);
+            }
+        }
+    }
+}
+
+fn set_px(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, color: [u8; 4]) {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+        return;
+    }
+    let off = ((y as usize) * w + (x as usize)) * 4;
+    buf[off..off + 4].copy_from_slice(&color);
+}
+
+fn draw_vline(buf: &mut [u8], w: usize, h: usize, x: i32, y0: i32, y1: i32, color: [u8; 4]) {
+    if x < 0 || x >= w as i32 {
+        return;
+    }
+    let sy = y0.max(0) as usize;
+    let ey = y1.max(0).min(h as i32) as usize;
+    for y in sy..ey {
+        let off = (y * w + x as usize) * 4;
+        buf[off..off + 4].copy_from_slice(&color);
+    }
+}
+
+fn draw_dotted_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, color: [u8; 4]) {
+    if r.w < 2 || r.h < 2 {
+        return;
+    }
+    for x in r.x..(r.x + r.w) {
+        if ((x - r.x) & 1) == 0 {
+            set_px(buf, w, h, x, r.y, color);
+            set_px(buf, w, h, x, r.y + r.h - 1, color);
+        }
+    }
+    for y in r.y..(r.y + r.h) {
+        if ((y - r.y) & 1) == 0 {
+            set_px(buf, w, h, r.x, y, color);
+            set_px(buf, w, h, r.x + r.w - 1, y, color);
+        }
+    }
+}
+
+fn draw_recessed_panel(buf: &mut [u8], w: usize, h: usize, r: PxRect) {
+    if r.w < 3 || r.h < 3 {
+        return;
+    }
+    draw_hline(buf, w, h, r.x, r.x + r.w, r.y, WIN31_DKGRAY_RGBA);
+    draw_vline(buf, w, h, r.x, r.y, r.y + r.h, WIN31_DKGRAY_RGBA);
+    draw_hline(
+        buf,
+        w,
+        h,
+        r.x,
+        r.x + r.w,
+        r.y + r.h - 1,
+        WIN31_WHITE_RGBA,
+    );
+    draw_vline(
+        buf,
+        w,
+        h,
+        r.x + r.w - 1,
+        r.y,
+        r.y + r.h,
+        WIN31_WHITE_RGBA,
+    );
+}
+
+fn draw_win31_bevel_button(buf: &mut [u8], w: usize, h: usize, r: PxRect, sunken: bool) {
+    fill_rect(buf, w, h, r, WIN31_BG_RGBA);
+    let (tl, br) = if sunken {
+        (WIN31_DKGRAY_RGBA, WIN31_WHITE_RGBA)
+    } else {
+        (WIN31_WHITE_RGBA, WIN31_DKGRAY_RGBA)
+    };
+    draw_hline(buf, w, h, r.x, r.x + r.w, r.y, tl);
+    draw_vline(buf, w, h, r.x, r.y, r.y + r.h, tl);
+    draw_hline(buf, w, h, r.x, r.x + r.w, r.y + r.h - 1, br);
+    draw_vline(buf, w, h, r.x + r.w - 1, r.y, r.y + r.h, br);
+}
+
+fn draw_win31_pushbutton(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    text: &str,
+    is_default: bool,
+    style: TextStyle,
+) {
+    fill_rect(buf, w, h, r, WIN31_BG_RGBA);
+    draw_rect_border(buf, w, h, r, WIN31_BLACK_RGBA);
+    let inner = if is_default {
+        let mid = PxRect {
+            x: r.x + 1,
+            y: r.y + 1,
+            w: (r.w - 2).max(2),
+            h: (r.h - 2).max(2),
+        };
+        draw_rect_border(buf, w, h, mid, WIN31_BLACK_RGBA);
+        PxRect {
+            x: r.x + 2,
+            y: r.y + 2,
+            w: (r.w - 4).max(2),
+            h: (r.h - 4).max(2),
+        }
+    } else {
+        PxRect {
+            x: r.x + 1,
+            y: r.y + 1,
+            w: (r.w - 2).max(2),
+            h: (r.h - 2).max(2),
+        }
+    };
+    draw_win31_bevel_button(buf, w, h, inner, false);
+    let clean = text.replace('&', "");
+    let tw = measure_text_px(&clean, style);
+    let tx = r.x + ((r.w - tw) / 2).max(3);
+    let ty = r.y + ((r.h - 11) / 2).max(2);
+    draw_mnemonic_text_rgba32(buf, w, h, tx, ty, text, WIN31_BLACK_RGBA, style, r.x + r.w - 3);
+}
+
+fn draw_drive_button(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    letter: char,
+    sprite: &[&str],
+    active: bool,
+    style: TextStyle,
+) {
+    fill_rect(buf, w, h, r, WIN31_BG_RGBA);
+    if active {
+        // Authentic Win 3.1 active drive frame: crisp 1px black border + sunken inner bevel
+        draw_rect_border(buf, w, h, r, WIN31_BLACK_RGBA);
+        let inner = PxRect {
+            x: r.x + 1,
+            y: r.y + 1,
+            w: (r.w - 2).max(2),
+            h: (r.h - 2).max(2),
+        };
+        draw_win31_bevel_button(buf, w, h, inner, true);
+    } else {
+        let inner = PxRect {
+            x: r.x + 1,
+            y: r.y + 1,
+            w: (r.w - 2).max(2),
+            h: (r.h - 2).max(2),
+        };
+        draw_win31_bevel_button(buf, w, h, inner, false);
+        draw_rect_border(buf, w, h, r, WIN31_DKGRAY_RGBA);
+    }
+
+    let shift = if active { 1 } else { 0 };
+    blit_16color_sprite(buf, w, h, r.x + 4 + shift, r.y + 4 + shift, sprite);
+    let label = format!("{}:", letter.to_ascii_lowercase());
+    draw_text_rgba32(
+        buf,
+        w,
+        r.x + 22 + shift,
+        r.y + 4 + shift,
+        &label,
+        WIN31_BLACK_RGBA,
+        style,
+        r.x + r.w - 2,
+    );
+}
+
+fn draw_triangle_up(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    top_y: i32,
+    radius: i32,
+    color: [u8; 4],
+) {
+    for row in 0..=radius {
+        draw_hline(buf, w, h, cx - row, cx + row + 1, top_y + row, color);
+    }
+}
+
+fn draw_triangle_down(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    top_y: i32,
+    radius: i32,
+    color: [u8; 4],
+) {
+    for row in 0..=radius {
+        let span = radius - row;
+        draw_hline(buf, w, h, cx - span, cx + span + 1, top_y + row, color);
+    }
+}
+
+fn draw_win31_vscrollbar(buf: &mut [u8], w: usize, h: usize, r: PxRect) {
+    if r.w < 10 || r.h < 36 {
+        return;
+    }
+    // 1px black left separator
+    draw_vline(buf, w, h, r.x - 1, r.y, r.y + r.h, WIN31_BLACK_RGBA);
+
+    let btn_h = r.w.min(16);
+    let up_btn = PxRect { x: r.x, y: r.y, w: r.w, h: btn_h };
+    let dn_btn = PxRect {
+        x: r.x,
+        y: r.y + r.h - btn_h,
+        w: r.w,
+        h: btn_h,
+    };
+
+    // Classic Win 3.1 50% checkerboard dithered scrollbar track
+    let track_y0 = (r.y + btn_h).max(0) as usize;
+    let track_y1 = (r.y + r.h - btn_h).max(0).min(h as i32) as usize;
+    let track_x0 = r.x.max(0) as usize;
+    let track_x1 = (r.x + r.w).max(0).min(w as i32) as usize;
+    for py in track_y0..track_y1 {
+        for px in track_x0..track_x1 {
+            let color = if ((px + py) & 1) == 0 {
+                WIN31_WHITE_RGBA
+            } else {
+                WIN31_BG_RGBA
+            };
+            let off = (py * w + px) * 4;
+            buf[off..off + 4].copy_from_slice(&color);
+        }
+    }
+
+    // Up arrow button
+    draw_win31_bevel_button(buf, w, h, up_btn, false);
+    draw_hline(
+        buf,
+        w,
+        h,
+        up_btn.x,
+        up_btn.x + up_btn.w,
+        up_btn.y + up_btn.h - 1,
+        WIN31_BLACK_RGBA,
+    );
+    draw_triangle_up(
+        buf,
+        w,
+        h,
+        up_btn.x + up_btn.w / 2,
+        up_btn.y + up_btn.h / 2 - 2,
+        3,
+        WIN31_BLACK_RGBA,
+    );
+
+    // Down arrow button
+    draw_win31_bevel_button(buf, w, h, dn_btn, false);
+    draw_hline(
+        buf,
+        w,
+        h,
+        dn_btn.x,
+        dn_btn.x + dn_btn.w,
+        dn_btn.y,
+        WIN31_BLACK_RGBA,
+    );
+    draw_triangle_down(
+        buf,
+        w,
+        h,
+        dn_btn.x + dn_btn.w / 2,
+        dn_btn.y + dn_btn.h / 2 - 1,
+        3,
+        WIN31_BLACK_RGBA,
+    );
+
+    // Raised silver scrollbar thumb at top of track
+    let track_h = dn_btn.y - (up_btn.y + up_btn.h);
+    if track_h >= 16 {
+        let thumb_h = (track_h / 3).clamp(14, 36);
+        let thumb = PxRect {
+            x: r.x,
+            y: up_btn.y + up_btn.h,
+            w: r.w,
+            h: thumb_h,
+        };
+        draw_win31_bevel_button(buf, w, h, thumb, false);
+        draw_hline(
+            buf,
+            w,
+            h,
+            thumb.x,
+            thumb.x + thumb.w,
+            thumb.y + thumb.h - 1,
+            WIN31_BLACK_RGBA,
+        );
+    }
+}
+
+/// Draws text containing a Win32 `&` mnemonic prefix, rendering the accelerator underline.
+fn draw_mnemonic_text_rgba32(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    text: &str,
+    color: [u8; 4],
+    style: TextStyle,
+    max_x: i32,
+) -> i32 {
+    let mut clean = String::with_capacity(text.len());
+    let mut mnemonic_char_idx = None;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '&' {
+            if let Some(&next) = chars.peek() {
+                if next == '&' {
+                    clean.push('&');
+                    chars.next();
+                } else if mnemonic_char_idx.is_none() {
+                    mnemonic_char_idx = Some(clean.len());
+                }
+            }
+        } else {
+            clean.push(ch);
+        }
+    }
+
+    draw_text_rgba32(buf, w, x, y, &clean, color, style, max_x);
+    if let Some(byte_idx) = mnemonic_char_idx {
+        if let Some(ch) = clean[byte_idx..].chars().next() {
+            let prefix_w = measure_text_px(&clean[..byte_idx], style);
+            let mut ch_buf = [0u8; 4];
+            let ch_str = ch.encode_utf8(&mut ch_buf);
+            let ch_w = measure_text_px(ch_str, style).max(4);
+            let ux0 = x + prefix_w;
+            let ux1 = (ux0 + ch_w - 1).min(max_x);
+            if ux1 > ux0 {
+                draw_hline(buf, w, h, ux0, ux1, y + 9, color);
+            }
+        }
+    }
+    measure_text_px(&clean, style)
 }
 
 // ============================================================================
@@ -3935,5 +5176,129 @@ mod tests {
             .find(|c| c.control_id == IDC_DIR_TREE)
             .unwrap();
         assert!(!tree_ctrl.visible);
+    }
+
+    fn rect_contains_color(buf: &[u8], w: usize, r: PxRect, color: [u8; 4]) -> bool {
+        for y in r.y.max(0)..(r.y + r.h).max(0) {
+            for x in r.x.max(0)..(r.x + r.w).max(0) {
+                let off = (y as usize * w + x as usize) * 4;
+                if buf.get(off..off + 4) == Some(&color) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn drive_bar_icons_and_active_frame_rendering() {
+        let mut wf = WinfileExeRecomp::new();
+        wf.wm_size(640, 400);
+        let layout = wf.compute_main_mdi_layout(640, 400);
+
+        // Drive bar sits cleanly below the 18px menu bar and above the MDI title bar
+        assert!(layout.drive_a.y >= layout.menu_bar.h);
+        assert!(layout.drive_a.y + layout.drive_a.h <= layout.mdi_title_bar.y);
+        assert_eq!(wf.dialog_tree.hit_test_control(layout.drive_a.x + 5, layout.drive_a.y + 5), Some(IDC_DRIVE_A));
+        assert_eq!(wf.dialog_tree.hit_test_control(layout.drive_c.x + 5, layout.drive_c.y + 5), Some(IDC_DRIVE_C));
+        assert_eq!(wf.dialog_tree.hit_test_control(layout.drive_d.x + 5, layout.drive_d.y + 5), Some(IDC_DRIVE_D));
+
+        let frame_c = wf.render_rgba32(640, 400);
+        // 16-color drive icons: lime access LED on A:/C:/D:, cyan sheen on CD-ROM D:
+        assert!(rect_contains_color(&frame_c, 640, layout.drive_a, WIN31_LIME_RGBA));
+        assert!(rect_contains_color(&frame_c, 640, layout.drive_c, WIN31_LIME_RGBA));
+        assert!(rect_contains_color(&frame_c, 640, layout.drive_d, WIN31_CYAN_RGBA));
+
+        // Active drive C: has a crisp 1px black outer frame at top-left corner; A: has dark gray
+        let c_off = (layout.drive_c.y as usize * 640 + layout.drive_c.x as usize) * 4;
+        let a_off = (layout.drive_a.y as usize * 640 + layout.drive_a.x as usize) * 4;
+        assert_eq!(&frame_c[c_off..c_off + 4], &WIN31_BLACK_RGBA);
+        assert_eq!(&frame_c[a_off..a_off + 4], &WIN31_DKGRAY_RGBA);
+
+        // Switch to drive A: and verify active border moves from C: to A:
+        wf.wm_command(IDC_DRIVE_A as usize, 0);
+        let frame_a = wf.render_rgba32(640, 400);
+        assert_eq!(&frame_a[a_off..a_off + 4], &WIN31_BLACK_RGBA);
+        assert_eq!(&frame_a[c_off..c_off + 4], &WIN31_DKGRAY_RGBA);
+    }
+
+    #[test]
+    fn split_pane_folder_and_file_icons_16color_palette() {
+        let mut wf = WinfileExeRecomp::new();
+        wf.wm_size(640, 400);
+        let layout = wf.compute_main_mdi_layout(640, 400);
+        let frame = wf.render_rgba32(640, 400);
+
+        // Directory tree pane has yellow/olive 16-color folder icons and dark gray tree lines
+        assert!(rect_contains_color(&frame, 640, layout.dir_tree, WIN31_YELLOW_RGBA));
+        assert!(rect_contains_color(&frame, 640, layout.dir_tree, WIN31_OLIVE_RGBA));
+        assert!(rect_contains_color(&frame, 640, layout.dir_tree, WIN31_DKGRAY_RGBA));
+
+        // Splitter bar has 1px black left/right borders and white highlight inside
+        let sy = (layout.splitter.y + 10) as usize;
+        let sx = layout.splitter.x as usize;
+        assert_eq!(&frame[(sy * 640 + sx) * 4..(sy * 640 + sx) * 4 + 4], &WIN31_BLACK_RGBA);
+        assert_eq!(&frame[(sy * 640 + sx + 1) * 4..(sy * 640 + sx + 1) * 4 + 4], &WIN31_WHITE_RGBA);
+        assert_eq!(
+            &frame[(sy * 640 + sx + layout.splitter.w as usize - 1) * 4
+                ..(sy * 640 + sx + layout.splitter.w as usize - 1) * 4 + 4],
+            &WIN31_BLACK_RGBA
+        );
+
+        // File list pane in C:\WINDOWS has folder (SYSTEM) + program icons (.EXE -> teal)
+        assert!(rect_contains_color(&frame, 640, layout.file_list, WIN31_YELLOW_RGBA));
+        assert!(rect_contains_color(&frame, 640, layout.file_list, WIN31_TEAL_RGBA));
+    }
+
+    #[test]
+    fn aliased_1bit_ms_sans_serif_text_has_no_gray_aa_halo() {
+        let mut wf = WinfileExeRecomp::new();
+        wf.wm_size(640, 400);
+        let frame = wf.render_rgba32(640, 400);
+
+        // Menu bar (y = 0..18) is pure white background with 1-bit bi-level black text:
+        // verify at least some black glyph pixels exist and ZERO intermediate AA gray pixels.
+        let mut black_count = 0usize;
+        let mut white_count = 0usize;
+        for y in 0..18usize {
+            for x in 0..640usize {
+                let off = (y * 640 + x) * 4;
+                let px = [frame[off], frame[off + 1], frame[off + 2], frame[off + 3]];
+                if px == WIN31_BLACK_RGBA {
+                    black_count += 1;
+                } else if px == WIN31_WHITE_RGBA {
+                    white_count += 1;
+                } else {
+                    panic!(
+                        "unexpected non-1-bit pixel {:?} at ({}, {}) in Win 3.1 menu bar",
+                        px, x, y
+                    );
+                }
+            }
+        }
+        assert!(black_count > 50, "expected crisp black menu text pixels");
+        assert!(white_count > 1000, "expected white menu bar background");
+    }
+
+    #[test]
+    fn status_bar_recessed_panels_and_modal_dialog_chrome() {
+        let mut wf = WinfileExeRecomp::new();
+        wf.wm_size(640, 400);
+        let layout = wf.compute_main_mdi_layout(640, 400);
+        let frame = wf.render_rgba32(640, 400);
+
+        // Recessed status bar panels use both dkgray top/left and white bottom/right bevel edges
+        assert!(rect_contains_color(&frame, 640, layout.status_bar, WIN31_DKGRAY_RGBA));
+        assert!(rect_contains_color(&frame, 640, layout.status_bar, WIN31_WHITE_RGBA));
+        assert!(rect_contains_color(&frame, 640, layout.status_bar, WIN31_BLACK_RGBA));
+
+        // Modal dialog (Properties / Attribs) renders authentic Win 3.1 navy caption + white checkboxes
+        wf.wm_command(IDM_ATTRIBS as usize, 0);
+        assert_eq!(wf.active_dialog, WinfileActiveDialog::Attribs);
+        let modal = wf.render_rgba32(360, 240);
+        assert_eq!(modal.len(), 360 * 240 * 4);
+        assert!(modal.chunks_exact(4).any(|px| px == WIN31_NAVY_RGBA));
+        assert!(modal.chunks_exact(4).any(|px| px == WIN31_WHITE_RGBA));
+        assert!(modal.chunks_exact(4).any(|px| px == WIN31_BLACK_RGBA));
     }
 }

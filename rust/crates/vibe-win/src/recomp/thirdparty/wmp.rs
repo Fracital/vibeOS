@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ported::text_render::{draw_text_rgba32, TextStyle};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
@@ -56,11 +57,17 @@ pub const WM_DESTROY: u32 = 0x0002;
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_NOTIFY: u32 = 0x004E;
+pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_TIMER: u32 = 0x0113;
 pub const WM_HSCROLL: u32 = 0x0114;
 pub const WM_VSCROLL: u32 = 0x0115;
+pub const WM_MOUSEMOVE: u32 = 0x0200;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_LBUTTONUP: u32 = 0x0202;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
+pub const WM_MOUSEWHEEL: u32 = 0x020A;
 
 pub const NM_DBLCLK: u32 = 0xFFFF_FFFD; // NM_FIRST (0) - 3
 pub const NM_RELEASEDCAPTURE: u32 = 0xFFFF_FFF0; // NM_FIRST (0) - 16
@@ -2545,6 +2552,153 @@ impl Default for VideoSettingsState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioCdTrack {
+    pub track_num: u8,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_secs: u32,
+    pub checked: bool,
+    pub ripped: bool,
+    pub progress_pct: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RipState {
+    pub disc_inserted: bool,
+    pub disc_title: String,
+    pub disc_artist: String,
+    pub tracks: Vec<AudioCdTrack>,
+    pub ripping: bool,
+    pub current_track_idx: Option<usize>,
+    pub total_ripped: usize,
+    pub status: String,
+}
+
+impl Default for RipState {
+    fn default() -> Self {
+        Self {
+            disc_inserted: true,
+            disc_title: "Windows XP Audio Sampler".to_string(),
+            disc_artist: "Various Artists".to_string(),
+            tracks: vec![
+                AudioCdTrack {
+                    track_num: 1,
+                    title: "Title Theme (CD Audio)".to_string(),
+                    artist: "Stan LePard".to_string(),
+                    album: "Windows XP Audio Sampler".to_string(),
+                    duration_secs: 185,
+                    checked: true,
+                    ripped: false,
+                    progress_pct: 0,
+                },
+                AudioCdTrack {
+                    track_num: 2,
+                    title: "Velvet Horizon".to_string(),
+                    artist: "Studio Ensemble".to_string(),
+                    album: "Windows XP Audio Sampler".to_string(),
+                    duration_secs: 214,
+                    checked: true,
+                    ripped: false,
+                    progress_pct: 0,
+                },
+                AudioCdTrack {
+                    track_num: 3,
+                    title: "Midnight Skyline".to_string(),
+                    artist: "Studio Ensemble".to_string(),
+                    album: "Windows XP Audio Sampler".to_string(),
+                    duration_secs: 162,
+                    checked: true,
+                    ripped: false,
+                    progress_pct: 0,
+                },
+                AudioCdTrack {
+                    track_num: 4,
+                    title: "Pacific Breeze".to_string(),
+                    artist: "Acoustic Trio".to_string(),
+                    album: "Windows XP Audio Sampler".to_string(),
+                    duration_secs: 198,
+                    checked: false,
+                    ripped: false,
+                    progress_pct: 0,
+                },
+            ],
+            ripping: false,
+            current_track_idx: None,
+            total_ripped: 0,
+            status: "Audio CD ready (3 tracks selected)".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BurnDiscType {
+    AudioCd,
+    DataCd,
+}
+
+impl BurnDiscType {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AudioCd => "Audio CD (80 min)",
+            Self::DataCd => "Data CD (700 MB)",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BurnState {
+    pub disc_type: BurnDiscType,
+    pub capacity_secs: u32,
+    pub queue_ids: Vec<u32>,
+    pub burning: bool,
+    pub progress_pct: u8,
+    pub completed_burns: u32,
+    pub status: String,
+}
+
+impl Default for BurnState {
+    fn default() -> Self {
+        Self {
+            disc_type: BurnDiscType::AudioCd,
+            capacity_secs: 4800, // 80 minutes
+            queue_ids: vec![1, 2],
+            burning: false,
+            progress_pct: 0,
+            completed_burns: 0,
+            status: "Ready to burn (2 items queued)".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncState {
+    pub device_name: String,
+    pub capacity_mb: u32,
+    pub used_mb: u32,
+    pub queue_ids: Vec<u32>,
+    pub synced_ids: Vec<u32>,
+    pub syncing: bool,
+    pub progress_pct: u8,
+    pub status: String,
+}
+
+impl Default for SyncState {
+    fn default() -> Self {
+        Self {
+            device_name: "Windows Portable Device (4 GB)".to_string(),
+            capacity_mb: 4096,
+            used_mb: 320,
+            queue_ids: vec![4],
+            synced_ids: vec![1, 3],
+            syncing: false,
+            progress_pct: 0,
+            status: "Device connected (1 item queued)".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WmpEvent {
     PlaybackChanged(PlaybackState),
     TrackChanged(u32),
@@ -2553,6 +2707,9 @@ pub enum WmpEvent {
     RatedItem(u32, u8),
     RefreshedLibrary,
     EjectedMedia,
+    RippedTrack(String),
+    BurnCompleted(usize),
+    SyncCompleted(usize),
     Closed,
 }
 
@@ -2580,6 +2737,8 @@ pub struct WmpRecomp {
     pub muted: bool,
     pub position_secs: u32,
     pub vis_phase: u32,
+    pub vis_bars: [u8; 16],
+    pub vis_peaks: [u8; 16],
     pub library: Vec<MediaItem>,
     pub library_category: LibraryCategory,
     pub library_search: String,
@@ -2597,9 +2756,16 @@ pub struct WmpRecomp {
     pub active_props_tab: usize,
     pub equalizer: EqualizerState,
     pub video_settings: VideoSettingsState,
+    pub rip: RipState,
+    pub burn: BurnState,
+    pub sync: SyncState,
+    pub status_override: Option<String>,
     pub next_media_id: u32,
     pub closed: bool,
     pub events: Vec<WmpEvent>,
+    dragging_seek: bool,
+    dragging_volume: bool,
+    shuffle_seed: u32,
 }
 
 impl WmpRecomp {
@@ -2635,6 +2801,8 @@ impl WmpRecomp {
             muted: false,
             position_secs: 0,
             vis_phase: 0,
+            vis_bars: [0; 16],
+            vis_peaks: [0; 16],
             library,
             library_category: LibraryCategory::AllMedia,
             library_search: String::new(),
@@ -2652,10 +2820,18 @@ impl WmpRecomp {
             active_props_tab: 0,
             equalizer: EqualizerState::default(),
             video_settings: VideoSettingsState::default(),
+            rip: RipState::default(),
+            burn: BurnState::default(),
+            sync: SyncState::default(),
+            status_override: None,
             next_media_id,
             closed: false,
             events: Vec::new(),
+            dragging_seek: false,
+            dragging_volume: false,
+            shuffle_seed: 0x5A17_9C3B,
         };
+        app.update_visualization();
         app.rebuild_library_view();
         app.sync_main_controls();
         app
@@ -2742,6 +2918,7 @@ impl WmpRecomp {
     }
 
     pub fn switch_tab(&mut self, tab: WmpTab, record_history: bool) {
+        self.status_override = None;
         if self.active_tab != tab {
             self.active_tab = tab;
             if record_history {
@@ -2754,17 +2931,375 @@ impl WmpRecomp {
     }
 
     pub fn set_library_search(&mut self, query: &str) {
+        self.status_override = None;
         self.library_search = query.to_string();
         self.main_window.set_dlg_item_text(IDC_SEARCH_EDIT, query);
         self.rebuild_library_view();
         self.sync_main_controls();
     }
 
+    pub fn update_visualization(&mut self) {
+        let vol_scale = if self.muted {
+            0.12f32
+        } else {
+            (0.25 + (self.volume as f32 / 100.0) * 0.75).clamp(0.15, 1.0)
+        };
+        let active_boost = match self.playback_state {
+            PlaybackState::Playing => vol_scale,
+            PlaybackState::Paused => 0.22f32,
+            PlaybackState::Stopped => 0.14f32,
+        };
+        let speed_mul = match self.play_speed {
+            PlaySpeed::Slow => 1,
+            PlaySpeed::Normal => 2,
+            PlaySpeed::Fast => 3,
+        };
+        for i in 0..16 {
+            let phase_a = ((self.vis_phase.wrapping_mul(speed_mul) as i32) + (i as i32) * 3) % 12;
+            let phase_b = ((self.vis_phase as i32) * 2 + (i as i32) * 5) % 16;
+            let tri_a = (12 - (phase_a - 6).abs()) as f32 / 12.0;
+            let tri_b = (16 - (phase_b - 8).abs()) as f32 / 16.0;
+            let wave = (tri_a * 0.65 + tri_b * 0.35).clamp(0.08, 1.0);
+            let eq_gain = if self.equalizer.enabled {
+                let b = self.equalizer.bands[(i * 10) / 16];
+                (1.0 + (b as f32) * 0.045).clamp(0.45, 1.45)
+            } else {
+                1.0
+            };
+            let level = (wave * active_boost * eq_gain * 100.0).round().clamp(4.0, 100.0) as u8;
+            self.vis_bars[i] = level;
+            if level >= self.vis_peaks[i] {
+                self.vis_peaks[i] = level;
+            } else {
+                self.vis_peaks[i] = self.vis_peaks[i].saturating_sub(6).max(level);
+            }
+        }
+    }
+
+    pub fn toggle_rip_track(&mut self, idx: usize) -> bool {
+        let Some(track) = self.rip.tracks.get_mut(idx) else {
+            return false;
+        };
+        if self.rip.ripping || track.ripped {
+            return false;
+        }
+        track.checked = !track.checked;
+        let selected = self
+            .rip
+            .tracks
+            .iter()
+            .filter(|t| t.checked && !t.ripped)
+            .count();
+        self.rip.status = format!("Audio CD ready ({} tracks selected)", selected);
+        self.sync_main_controls();
+        true
+    }
+
+    pub fn start_rip(&mut self) -> bool {
+        if !self.rip.disc_inserted || self.rip.ripping {
+            return false;
+        }
+        let next = self
+            .rip
+            .tracks
+            .iter()
+            .position(|t| t.checked && !t.ripped);
+        let Some(idx) = next else {
+            self.rip.status = "No unripped tracks selected".to_string();
+            self.sync_main_controls();
+            return false;
+        };
+        self.rip.ripping = true;
+        self.rip.current_track_idx = Some(idx);
+        self.rip.status = format!(
+            "Ripping track {}: {} ({})",
+            self.rip.tracks[idx].track_num,
+            self.rip.tracks[idx].title,
+            self.options.rip_format
+        );
+        self.sync_main_controls();
+        true
+    }
+
+    pub fn stop_rip(&mut self) -> bool {
+        if !self.rip.ripping {
+            return false;
+        }
+        self.rip.ripping = false;
+        self.rip.current_track_idx = None;
+        self.rip.status = "Rip stopped".to_string();
+        self.sync_main_controls();
+        true
+    }
+
+    pub fn tick_rip(&mut self, step_pct: u8) -> bool {
+        if !self.rip.ripping {
+            return false;
+        }
+        let Some(idx) = self.rip.current_track_idx else {
+            self.rip.ripping = false;
+            return false;
+        };
+        let step = step_pct.max(1);
+        let completed_track = {
+            let track = &mut self.rip.tracks[idx];
+            track.progress_pct = track.progress_pct.saturating_add(step).min(100);
+            if track.progress_pct >= 100 {
+                track.ripped = true;
+                Some(track.clone())
+            } else {
+                None
+            }
+        };
+
+        if let Some(done) = completed_track {
+            let id = self.next_media_id;
+            self.next_media_id += 1;
+            let ext = if self.options.rip_format.contains("MP3") {
+                "mp3"
+            } else {
+                "wma"
+            };
+            self.library.push(MediaItem {
+                id,
+                title: done.title.clone(),
+                artist: done.artist.clone(),
+                album: done.album.clone(),
+                genre: "Audio CD".to_string(),
+                duration_secs: done.duration_secs,
+                bitrate_kbps: 192,
+                codec: self.options.rip_format.clone(),
+                location: format!(
+                    "C:\\Users\\Public\\Music\\{}\\{:02} {}.{}",
+                    done.album, done.track_num, done.title, ext
+                ),
+                kind: MediaKind::Audio,
+                rating: 4,
+            });
+            self.rip.total_ripped += 1;
+            self.events.push(WmpEvent::RippedTrack(done.title));
+            self.events.push(WmpEvent::RefreshedLibrary);
+            self.rebuild_library_view();
+
+            if let Some(next_idx) = self
+                .rip
+                .tracks
+                .iter()
+                .position(|t| t.checked && !t.ripped)
+            {
+                self.rip.current_track_idx = Some(next_idx);
+                self.rip.status = format!(
+                    "Ripping track {}: {}",
+                    self.rip.tracks[next_idx].track_num, self.rip.tracks[next_idx].title
+                );
+            } else {
+                self.rip.ripping = false;
+                self.rip.current_track_idx = None;
+                self.rip.status = format!(
+                    "Rip complete ({} tracks added to library)",
+                    self.rip.total_ripped
+                );
+            }
+        }
+        self.sync_main_controls();
+        true
+    }
+
+    pub fn burn_used_secs(&self) -> u32 {
+        self.burn
+            .queue_ids
+            .iter()
+            .filter_map(|id| self.library.iter().find(|m| m.id == *id))
+            .map(|m| m.duration_secs)
+            .sum()
+    }
+
+    pub fn set_burn_disc_type(&mut self, disc_type: BurnDiscType) {
+        self.burn.disc_type = disc_type;
+        self.burn.capacity_secs = match disc_type {
+            BurnDiscType::AudioCd => 4800,
+            BurnDiscType::DataCd => 36000,
+        };
+        self.burn.status = format!(
+            "{} ready ({} items queued)",
+            disc_type.label(),
+            self.burn.queue_ids.len()
+        );
+        self.sync_main_controls();
+    }
+
+    pub fn add_to_burn_list(&mut self, media_id: u32) -> bool {
+        let Some(item) = self.library.iter().find(|m| m.id == media_id) else {
+            return false;
+        };
+        if self.burn.burning {
+            return false;
+        }
+        let next_total = self.burn_used_secs().saturating_add(item.duration_secs);
+        if next_total > self.burn.capacity_secs {
+            self.burn.status = "Disc capacity exceeded".to_string();
+            self.sync_main_controls();
+            return false;
+        }
+        self.burn.queue_ids.push(media_id);
+        self.burn.status = format!(
+            "Ready to burn ({} items, {})",
+            self.burn.queue_ids.len(),
+            format_mm_ss(next_total)
+        );
+        self.sync_main_controls();
+        true
+    }
+
+    pub fn remove_from_burn_list(&mut self, idx: usize) -> bool {
+        if self.burn.burning || idx >= self.burn.queue_ids.len() {
+            return false;
+        }
+        self.burn.queue_ids.remove(idx);
+        self.burn.status = format!("Ready to burn ({} items queued)", self.burn.queue_ids.len());
+        self.sync_main_controls();
+        true
+    }
+
+    pub fn clear_burn_list(&mut self) {
+        if self.burn.burning {
+            return;
+        }
+        self.burn.queue_ids.clear();
+        self.burn.progress_pct = 0;
+        self.burn.status = "Burn list cleared".to_string();
+        self.sync_main_controls();
+    }
+
+    pub fn start_burn(&mut self) -> bool {
+        if self.burn.burning || self.burn.queue_ids.is_empty() {
+            return false;
+        }
+        self.burn.burning = true;
+        self.burn.progress_pct = 0;
+        self.burn.status = format!(
+            "Burning {} ({} items)...",
+            self.burn.disc_type.label(),
+            self.burn.queue_ids.len()
+        );
+        self.sync_main_controls();
+        true
+    }
+
+    pub fn cancel_burn(&mut self) -> bool {
+        if !self.burn.burning {
+            return false;
+        }
+        self.burn.burning = false;
+        self.burn.progress_pct = 0;
+        self.burn.status = "Burn canceled".to_string();
+        self.sync_main_controls();
+        true
+    }
+
+    pub fn tick_burn(&mut self, step_pct: u8) -> bool {
+        if !self.burn.burning {
+            return false;
+        }
+        self.burn.progress_pct = self.burn.progress_pct.saturating_add(step_pct.max(1)).min(100);
+        if self.burn.progress_pct >= 100 {
+            let count = self.burn.queue_ids.len();
+            self.burn.burning = false;
+            self.burn.completed_burns += 1;
+            self.burn.status = format!("Burn complete ({} items written)", count);
+            self.events.push(WmpEvent::BurnCompleted(count));
+        } else {
+            self.burn.status = format!("Burning disc... {}%", self.burn.progress_pct);
+        }
+        self.sync_main_controls();
+        true
+    }
+
+    pub fn add_to_sync_list(&mut self, media_id: u32) -> bool {
+        if self.sync.syncing || !self.library.iter().any(|m| m.id == media_id) {
+            return false;
+        }
+        if !self.sync.queue_ids.contains(&media_id) {
+            self.sync.queue_ids.push(media_id);
+        }
+        self.sync.status = format!(
+            "Ready to sync ({} items queued)",
+            self.sync.queue_ids.len()
+        );
+        self.sync_main_controls();
+        true
+    }
+
+    pub fn clear_sync_list(&mut self) {
+        if self.sync.syncing {
+            return;
+        }
+        self.sync.queue_ids.clear();
+        self.sync.progress_pct = 0;
+        self.sync.status = "Sync list cleared".to_string();
+        self.sync_main_controls();
+    }
+
+    pub fn start_sync(&mut self) -> bool {
+        if self.sync.syncing || self.sync.queue_ids.is_empty() {
+            return false;
+        }
+        self.sync.syncing = true;
+        self.sync.progress_pct = 0;
+        self.sync.status = format!(
+            "Syncing {} items to {}...",
+            self.sync.queue_ids.len(),
+            self.sync.device_name
+        );
+        self.sync_main_controls();
+        true
+    }
+
+    pub fn cancel_sync(&mut self) -> bool {
+        if !self.sync.syncing {
+            return false;
+        }
+        self.sync.syncing = false;
+        self.sync.progress_pct = 0;
+        self.sync.status = "Sync canceled".to_string();
+        self.sync_main_controls();
+        true
+    }
+
+    pub fn tick_sync(&mut self, step_pct: u8) -> bool {
+        if !self.sync.syncing {
+            return false;
+        }
+        self.sync.progress_pct = self.sync.progress_pct.saturating_add(step_pct.max(1)).min(100);
+        if self.sync.progress_pct >= 100 {
+            let queued = std::mem::take(&mut self.sync.queue_ids);
+            let count = queued.len();
+            for id in queued {
+                if !self.sync.synced_ids.contains(&id) {
+                    self.sync.synced_ids.push(id);
+                    self.sync.used_mb = (self.sync.used_mb + 6).min(self.sync.capacity_mb);
+                }
+            }
+            self.sync.syncing = false;
+            self.sync.status = format!(
+                "Sync complete ({} items on device)",
+                self.sync.synced_ids.len()
+            );
+            self.events.push(WmpEvent::SyncCompleted(count));
+        } else {
+            self.sync.status = format!("Syncing... {}%", self.sync.progress_pct);
+        }
+        self.sync_main_controls();
+        true
+    }
+
     pub fn tick_playback(&mut self, delta_secs: u32) {
         if self.playback_state != PlaybackState::Playing {
+            self.update_visualization();
             return;
         }
         self.vis_phase = self.vis_phase.wrapping_add(delta_secs.max(1));
+        self.update_visualization();
         let duration = self
             .current_item()
             .map(|m| m.duration_secs)
@@ -2772,7 +3307,12 @@ impl WmpRecomp {
         if duration == 0 {
             return;
         }
-        let next_pos = self.position_secs.saturating_add(delta_secs);
+        let eff_delta = if delta_secs == 0 {
+            0
+        } else {
+            ((delta_secs as u64 * self.play_speed.rate_percent() as u64) / 100).max(1) as u32
+        };
+        let next_pos = self.position_secs.saturating_add(eff_delta);
         if next_pos >= duration {
             self.advance_track(true);
         } else {
@@ -2817,14 +3357,377 @@ impl WmpRecomp {
                 let pos = lparam as i32;
                 self.wm_hscroll(control_id, pos)
             }
+            WM_LBUTTONDOWN => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_lbuttondown(x, y, false)
+            }
+            WM_LBUTTONDBLCLK => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_lbuttondown(x, y, true)
+            }
+            WM_MOUSEMOVE => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_mousemove(x, y)
+            }
+            WM_LBUTTONUP => self.wm_lbuttonup(),
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam >> 16) & 0xFFFF) as i16;
+                self.wm_mousewheel(delta)
+            }
+            WM_KEYDOWN => self.wm_keydown(wparam),
             WM_TIMER => {
                 self.tick_playback(1);
+                if self.rip.ripping {
+                    self.tick_rip(25);
+                }
+                if self.burn.burning {
+                    self.tick_burn(25);
+                }
+                if self.sync.syncing {
+                    self.tick_sync(25);
+                }
                 true
             }
             WM_CLOSE => {
                 self.closed = true;
                 self.events.push(WmpEvent::Closed);
                 true
+            }
+            _ => false,
+        }
+    }
+
+    fn wm_lbuttondown(&mut self, x: i32, y: i32, double_click: bool) -> bool {
+        if let Some(dlg) = &self.active_dialog {
+            if let Some(ctrl_id) = dlg.hit_test_control(x, y) {
+                let rect = dlg
+                    .children
+                    .iter()
+                    .find(|c| c.control_id == ctrl_id)
+                    .map(|c| c.rect);
+                if let Some(r) = rect {
+                    match ctrl_id {
+                        IDC_EQ_BAND_0..=IDC_EQ_BAND_9 => {
+                            let rel = if r.h > 1 {
+                                1.0 - ((y - r.y) as f32 / r.h as f32).clamp(0.0, 1.0)
+                            } else {
+                                0.5
+                            };
+                            let db = ((rel * 24.0).round() as i32) - 12;
+                            return self.wm_hscroll(ctrl_id, db);
+                        }
+                        IDC_VID_HUE_SLIDER
+                        | IDC_VID_BRIGHT_SLIDER
+                        | IDC_VID_CONTRAST_SLIDER
+                        | IDC_VID_SAT_SLIDER => {
+                            let rel = if r.w > 1 {
+                                ((x - r.x) as f32 / r.w as f32).clamp(0.0, 1.0)
+                            } else {
+                                0.5
+                            };
+                            let val = ((rel * 100.0).round() as i32) - 50;
+                            return self.wm_hscroll(ctrl_id, val);
+                        }
+                        _ => {}
+                    }
+                }
+                return self.dialog_command(ctrl_id);
+            }
+            return false;
+        }
+
+        let Some(ctrl_id) = self.main_window.hit_test_control(x, y) else {
+            return false;
+        };
+        let Some(r) = self
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == ctrl_id)
+            .map(|c| c.rect)
+        else {
+            return false;
+        };
+
+        match ctrl_id {
+            IDC_TASKBAR_TAB => {
+                let tab_w = (r.w / 5).max(1);
+                let idx = ((x - r.x).max(0) / tab_w).min(4) as usize;
+                self.wm_notify(IDC_TASKBAR_TAB, TCN_SELCHANGE, idx)
+            }
+            IDC_NAV_BACK
+            | IDC_NAV_FORWARD
+            | IDC_PLAYLIST_CLEAR
+            | IDC_PLAYLIST_SAVE
+            | IDC_BTN_SHUFFLE
+            | IDC_BTN_REPEAT
+            | IDC_BTN_STOP
+            | IDC_BTN_PREV
+            | IDC_BTN_PLAY_PAUSE
+            | IDC_BTN_NEXT
+            | IDC_BTN_MUTE => self.wm_command(ctrl_id as u16),
+            IDC_SEEK_BAR => {
+                self.dragging_seek = true;
+                self.seek_from_x(x, r)
+            }
+            IDC_VOLUME_SLIDER => {
+                self.dragging_volume = true;
+                self.volume_from_x(x, r)
+            }
+            IDC_LIB_TREE => {
+                let row_h = 22;
+                let idx = ((y - r.y - 4).max(0) / row_h).min(4) as usize;
+                self.wm_notify(IDC_LIB_TREE, TVN_SELCHANGEDW, idx)
+            }
+            IDC_STAGE_HOST => {
+                if double_click {
+                    self.wm_command(IDM_VIEW_FULL_SCREEN)
+                } else {
+                    self.visualization = match self.visualization {
+                        VisualizationMode::BarsAndWaves => VisualizationMode::Alchemy,
+                        VisualizationMode::Alchemy => VisualizationMode::Battery,
+                        VisualizationMode::Battery => VisualizationMode::None,
+                        VisualizationMode::None => VisualizationMode::BarsAndWaves,
+                    };
+                    self.update_visualization();
+                    self.sync_main_controls();
+                    true
+                }
+            }
+            IDC_PLAYLIST_LIST => {
+                let row_h = 20;
+                let idx = ((y - r.y - 4).max(0) / row_h) as usize;
+                if idx < self.playlist_ids.len() {
+                    if double_click || self.active_playlist_idx == Some(idx) {
+                        self.wm_notify(IDC_PLAYLIST_LIST, NM_DBLCLK, idx)
+                    } else {
+                        self.active_playlist_idx = Some(idx);
+                        self.sync_main_controls();
+                        true
+                    }
+                } else {
+                    false
+                }
+            }
+            IDC_LIB_LIST => self.handle_workspace_click(x, y, r, double_click),
+            _ => false,
+        }
+    }
+
+    fn handle_workspace_click(&mut self, x: i32, y: i32, r: PxRect, double_click: bool) -> bool {
+        let rel_y = y - r.y;
+        let rel_x = x - r.x;
+        match self.active_tab {
+            WmpTab::Library | WmpTab::NowPlaying => {
+                if rel_y < 22 {
+                    let col_w = (r.w / 5).max(1);
+                    let col = (rel_x.max(0) / col_w).min(4) as usize;
+                    return self.wm_notify(IDC_LIB_LIST, LVN_COLUMNCLICK, col);
+                }
+                let row = ((rel_y - 22) / 20) as usize;
+                if row < self.filtered_library_ids.len() {
+                    if double_click || self.selected_library_idx == row {
+                        self.wm_notify(IDC_LIB_LIST, NM_DBLCLK, row)
+                    } else {
+                        self.wm_notify(IDC_LIB_LIST, LVN_ITEMCHANGED, row)
+                    }
+                } else {
+                    false
+                }
+            }
+            WmpTab::Rip => {
+                // Bottom action strip starts at r.h - 30.
+                if rel_y >= r.h - 30 {
+                    if self.rip.ripping {
+                        return self.stop_rip();
+                    }
+                    return self.start_rip();
+                }
+                if rel_y >= 46 {
+                    let row = ((rel_y - 46) / 22) as usize;
+                    return self.toggle_rip_track(row);
+                }
+                false
+            }
+            WmpTab::Burn => {
+                if rel_y >= r.h - 30 {
+                    let third = (r.w / 3).max(1);
+                    if rel_x < third {
+                        if let Some(id) = self.current_item().map(|m| m.id) {
+                            return self.add_to_burn_list(id);
+                        }
+                        return false;
+                    } else if rel_x < third * 2 {
+                        return if self.burn.burning {
+                            self.cancel_burn()
+                        } else {
+                            self.start_burn()
+                        };
+                    } else {
+                        self.clear_burn_list();
+                        return true;
+                    }
+                }
+                if rel_y < 24 {
+                    let next_type = match self.burn.disc_type {
+                        BurnDiscType::AudioCd => BurnDiscType::DataCd,
+                        BurnDiscType::DataCd => BurnDiscType::AudioCd,
+                    };
+                    self.set_burn_disc_type(next_type);
+                    return true;
+                }
+                if rel_y >= 54 {
+                    let row = ((rel_y - 54) / 20) as usize;
+                    if double_click {
+                        return self.remove_from_burn_list(row);
+                    }
+                }
+                true
+            }
+            WmpTab::Sync => {
+                if rel_y >= r.h - 30 {
+                    let third = (r.w / 3).max(1);
+                    if rel_x < third {
+                        if let Some(id) = self.current_item().map(|m| m.id) {
+                            return self.add_to_sync_list(id);
+                        }
+                        return false;
+                    } else if rel_x < third * 2 {
+                        return if self.sync.syncing {
+                            self.cancel_sync()
+                        } else {
+                            self.start_sync()
+                        };
+                    } else {
+                        self.clear_sync_list();
+                        return true;
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    fn seek_from_x(&mut self, x: i32, r: PxRect) -> bool {
+        let dur = self.current_item().map(|m| m.duration_secs).unwrap_or(0);
+        if dur == 0 || r.w <= 4 {
+            return true;
+        }
+        let frac = ((x - (r.x + 2)) as f32 / (r.w - 4) as f32).clamp(0.0, 1.0);
+        let pos = (frac * dur as f32).round() as i32;
+        self.wm_hscroll(IDC_SEEK_BAR, pos)
+    }
+
+    fn volume_from_x(&mut self, x: i32, r: PxRect) -> bool {
+        if r.w <= 4 {
+            return true;
+        }
+        let frac = ((x - (r.x + 2)) as f32 / (r.w - 4) as f32).clamp(0.0, 1.0);
+        let vol = (frac * 100.0).round() as i32;
+        self.wm_hscroll(IDC_VOLUME_SLIDER, vol)
+    }
+
+    fn wm_mousemove(&mut self, x: i32, _y: i32) -> bool {
+        if self.dragging_seek {
+            if let Some(r) = self
+                .main_window
+                .children
+                .iter()
+                .find(|c| c.control_id == IDC_SEEK_BAR)
+                .map(|c| c.rect)
+            {
+                return self.seek_from_x(x, r);
+            }
+        }
+        if self.dragging_volume {
+            if let Some(r) = self
+                .main_window
+                .children
+                .iter()
+                .find(|c| c.control_id == IDC_VOLUME_SLIDER)
+                .map(|c| c.rect)
+            {
+                return self.volume_from_x(x, r);
+            }
+        }
+        false
+    }
+
+    fn wm_lbuttonup(&mut self) -> bool {
+        let was_dragging = self.dragging_seek || self.dragging_volume;
+        self.dragging_seek = false;
+        self.dragging_volume = false;
+        was_dragging
+    }
+
+    fn wm_mousewheel(&mut self, delta: i16) -> bool {
+        if delta > 0 {
+            self.muted = false;
+            self.volume = self.volume.saturating_add(5).min(100);
+        } else if delta < 0 {
+            self.volume = self.volume.saturating_sub(5);
+        } else {
+            return false;
+        }
+        self.update_visualization();
+        self.sync_main_controls();
+        true
+    }
+
+    fn wm_keydown(&mut self, vk: u32) -> bool {
+        const VK_RETURN: u32 = 0x0D;
+        const VK_ESCAPE: u32 = 0x1B;
+        const VK_SPACE: u32 = 0x20;
+        const VK_LEFT: u32 = 0x25;
+        const VK_UP: u32 = 0x26;
+        const VK_RIGHT: u32 = 0x27;
+        const VK_DOWN: u32 = 0x28;
+        const VK_F5: u32 = 0x74;
+        const VK_F7: u32 = 0x76;
+        const VK_F8: u32 = 0x77;
+        const VK_F9: u32 = 0x78;
+        const VK_MEDIA_NEXT_TRACK: u32 = 0xB0;
+        const VK_MEDIA_PREV_TRACK: u32 = 0xB1;
+        const VK_MEDIA_STOP: u32 = 0xB2;
+        const VK_MEDIA_PLAY_PAUSE: u32 = 0xB3;
+
+        if self.active_dialog.is_some() {
+            return match vk {
+                VK_ESCAPE => self.dialog_command(IDCANCEL),
+                VK_RETURN => self.dialog_command(IDOK),
+                _ => false,
+            };
+        }
+
+        match vk {
+            VK_SPACE | VK_MEDIA_PLAY_PAUSE => self.wm_command(IDM_PLAY_PAUSE),
+            VK_MEDIA_STOP => self.wm_command(IDM_PLAY_STOP),
+            VK_MEDIA_PREV_TRACK => self.wm_command(IDM_PLAY_PREVIOUS),
+            VK_MEDIA_NEXT_TRACK => self.wm_command(IDM_PLAY_NEXT),
+            VK_LEFT => self.wm_command(IDM_PLAY_REWIND),
+            VK_RIGHT => self.wm_command(IDM_PLAY_FAST_FORWARD),
+            VK_UP | VK_F9 => self.wm_command(IDM_PLAY_VOLUME_UP),
+            VK_DOWN | VK_F8 => self.wm_command(IDM_PLAY_VOLUME_DOWN),
+            VK_F7 => self.wm_command(IDM_PLAY_VOLUME_MUTE),
+            VK_F5 => self.wm_command(IDM_VIEW_REFRESH),
+            VK_ESCAPE => {
+                if self.view_mode == ViewMode::FullScreen {
+                    self.view_mode = ViewMode::Full;
+                    self.sync_main_controls();
+                    true
+                } else {
+                    false
+                }
+            }
+            VK_RETURN => {
+                if self.active_tab == WmpTab::Library {
+                    self.wm_command(IDM_CTX_PLAY)
+                } else {
+                    self.wm_command(IDM_PLAY_PAUSE)
+                }
             }
             _ => false,
         }
@@ -2973,18 +3876,26 @@ impl WmpRecomp {
             }
             IDM_VIEW_ZOOM_50 => {
                 self.video_zoom = VideoZoom::Pct50;
+                self.status_override = Some("Video zoom: 50%".to_string());
+                self.sync_main_controls();
                 true
             }
             IDM_VIEW_ZOOM_100 => {
                 self.video_zoom = VideoZoom::Pct100;
+                self.status_override = Some("Video zoom: 100%".to_string());
+                self.sync_main_controls();
                 true
             }
             IDM_VIEW_ZOOM_200 => {
                 self.video_zoom = VideoZoom::Pct200;
+                self.status_override = Some("Video zoom: 200%".to_string());
+                self.sync_main_controls();
                 true
             }
             IDM_VIEW_ZOOM_FIT => {
                 self.video_zoom = VideoZoom::FitToPlayer;
+                self.status_override = Some("Video zoom: Fit to Player".to_string());
+                self.sync_main_controls();
                 true
             }
             IDM_VIEW_REFRESH => {
@@ -3066,23 +3977,35 @@ impl WmpRecomp {
             IDM_PLAY_VOLUME_UP => {
                 self.muted = false;
                 self.volume = self.volume.saturating_add(10).min(100);
+                self.update_visualization();
                 self.sync_main_controls();
                 true
             }
             IDM_PLAY_VOLUME_DOWN => {
                 self.volume = self.volume.saturating_sub(10);
+                self.update_visualization();
                 self.sync_main_controls();
                 true
             }
             IDM_PLAY_VOLUME_MUTE => {
                 self.muted = !self.muted;
+                self.update_visualization();
                 self.sync_main_controls();
                 true
             }
             IDM_PLAY_EJECT => {
                 self.position_secs = 0;
                 self.set_playback_state(PlaybackState::Stopped);
+                if self.rip.disc_inserted {
+                    self.rip.ripping = false;
+                    self.rip.current_track_idx = None;
+                    self.rip.disc_inserted = false;
+                    self.rip.status = "No Audio CD in drive".to_string();
+                } else {
+                    self.rip = RipState::default();
+                }
                 self.events.push(WmpEvent::EjectedMedia);
+                self.sync_main_controls();
                 true
             }
             IDM_PLAY_CAPTIONS => {
@@ -3091,15 +4014,70 @@ impl WmpRecomp {
                 true
             }
 
-            IDM_TOOLS_APPLY_MEDIA_INFO
-            | IDM_TOOLS_RESTORE_LIBRARY
-            | IDM_TOOLS_DOWNLOAD_VIS => {
+            IDM_TOOLS_APPLY_MEDIA_INFO => {
+                for item in &mut self.library {
+                    if item.artist.trim().is_empty() {
+                        item.artist = "Unknown Artist".to_string();
+                    }
+                    if item.album.trim().is_empty() {
+                        item.album = "Unknown Album".to_string();
+                    }
+                    if item.genre.trim().is_empty() {
+                        item.genre = "Other".to_string();
+                    }
+                }
+                self.rebuild_library_view();
+                self.status_override = Some("Media information changes applied".to_string());
+                self.events.push(WmpEvent::RefreshedLibrary);
+                self.sync_main_controls();
+                true
+            }
+            IDM_TOOLS_RESTORE_LIBRARY => {
+                for sample in default_sample_library() {
+                    if !self.library.iter().any(|m| m.id == sample.id) {
+                        self.library.push(sample);
+                    }
+                }
+                self.library_category = LibraryCategory::AllMedia;
+                self.library_search.clear();
+                self.main_window.set_dlg_item_text(IDC_SEARCH_EDIT, "");
+                self.rebuild_library_view();
+                self.status_override = Some("Deleted library items restored".to_string());
+                self.events.push(WmpEvent::RefreshedLibrary);
+                self.sync_main_controls();
+                true
+            }
+            IDM_TOOLS_DOWNLOAD_VIS => {
+                if self.visualization == VisualizationMode::None {
+                    self.visualization = VisualizationMode::BarsAndWaves;
+                }
+                self.update_visualization();
+                self.status_override = Some("Visualizations up to date".to_string());
                 self.events.push(WmpEvent::RefreshedLibrary);
                 self.sync_main_controls();
                 true
             }
 
-            IDM_HELP_TOPICS | IDM_HELP_CHECK_UPDATES | IDM_HELP_PRIVACY => {
+            IDM_HELP_TOPICS => {
+                self.status_override =
+                    Some("Windows Media Player 11 Help ready (F1)".to_string());
+                self.sync_main_controls();
+                true
+            }
+            IDM_HELP_CHECK_UPDATES => {
+                self.status_override = Some(if self.work_offline {
+                    "Offline mode: connect to check for updates".to_string()
+                } else {
+                    format!("Windows Media Player {} is up to date", PE_VERSION)
+                });
+                self.sync_main_controls();
+                true
+            }
+            IDM_HELP_PRIVACY => {
+                self.status_override = Some(format!(
+                    "Privacy: save history is {}",
+                    if self.options.save_history { "on" } else { "off" }
+                ));
                 self.sync_main_controls();
                 true
             }
@@ -3276,6 +4254,7 @@ impl WmpRecomp {
                 if self.volume > 0 {
                     self.muted = false;
                 }
+                self.update_visualization();
                 self.sync_main_controls();
                 true
             }
@@ -3283,6 +4262,7 @@ impl WmpRecomp {
                 let band = (control_id - IDC_EQ_BAND_0) as usize;
                 self.equalizer.bands[band] = pos.clamp(-12, 12) as i8;
                 self.equalizer.preset = "Custom".to_string();
+                self.update_visualization();
                 if let Some(dlg) = &mut self.active_dialog {
                     dlg.set_dlg_item_text(IDC_EQ_PRESET_COMBO, "Custom");
                 }
@@ -3771,66 +4751,180 @@ impl WmpRecomp {
         let w = width as usize;
         let h = height as usize;
 
-        // Render live visualization stage inside IDC_STAGE_HOST when visible.
+        // 1. WMP 11 top tab strip (Now Playing | Library | Rip | Burn | Sync).
+        if let Some(tabs) = self
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_TASKBAR_TAB && c.visible)
+        {
+            let r = tabs.rect;
+            fill_rect_rgba(&mut buf, w, h, r.x, r.y, r.w, r.h, [0x17, 0x24, 0x3B, 0xFF]);
+            let tab_list = [
+                WmpTab::NowPlaying,
+                WmpTab::Library,
+                WmpTab::Rip,
+                WmpTab::Burn,
+                WmpTab::Sync,
+            ];
+            let tab_w = (r.w / 5).max(1);
+            for (i, &tab) in tab_list.iter().enumerate() {
+                let tx = r.x + (i as i32) * tab_w;
+                let tw = if i == 4 { r.w - tab_w * 4 } else { tab_w };
+                let active = self.active_tab == tab;
+                let bg = if active {
+                    [0x2F, 0x62, 0xA8, 0xFF]
+                } else {
+                    [0x1E, 0x2F, 0x4C, 0xFF]
+                };
+                fill_rect_rgba(&mut buf, w, h, tx + 1, r.y + 1, (tw - 2).max(1), (r.h - 2).max(1), bg);
+                if active {
+                    fill_rect_rgba(
+                        &mut buf,
+                        w,
+                        h,
+                        tx + 1,
+                        r.y + r.h - 3,
+                        (tw - 2).max(1),
+                        2,
+                        [0x6C, 0xC4, 0xFF, 0xFF],
+                    );
+                }
+                let text_col = if active {
+                    [0xFF, 0xFF, 0xFF, 0xFF]
+                } else {
+                    [0xC0, 0xD2, 0xEC, 0xFF]
+                };
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    tx + 6,
+                    r.y + ((r.h - 11) / 2).max(2),
+                    tab.label(),
+                    text_col,
+                    TextStyle::regular(10.5),
+                    tx + tw - 3,
+                );
+            }
+        }
+
+        // 2. Left Library Navigation Tree (IDC_LIB_TREE).
+        if let Some(tree) = self
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_LIB_TREE && c.visible)
+        {
+            let r = tree.rect;
+            fill_rect_rgba(&mut buf, w, h, r.x + 1, r.y + 1, (r.w - 2).max(0), (r.h - 2).max(0), [0xF6, 0xF8, 0xFC, 0xFF]);
+            let cats = [
+                LibraryCategory::AllMedia,
+                LibraryCategory::Music,
+                LibraryCategory::Videos,
+                LibraryCategory::Playlists,
+                LibraryCategory::HighRated,
+            ];
+            let row_h = 22;
+            for (i, &cat) in cats.iter().enumerate() {
+                let ry = r.y + 4 + (i as i32) * row_h;
+                if ry + row_h > r.y + r.h - 2 {
+                    break;
+                }
+                let selected = self.library_category == cat;
+                if selected {
+                    fill_rect_rgba(&mut buf, w, h, r.x + 2, ry, (r.w - 4).max(0), row_h - 2, [0x31, 0x6A, 0xC5, 0xFF]);
+                }
+                let fg = if selected {
+                    [0xFF, 0xFF, 0xFF, 0xFF]
+                } else {
+                    [0x18, 0x24, 0x38, 0xFF]
+                };
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    r.x + 8,
+                    ry + 4,
+                    cat.label(),
+                    fg,
+                    TextStyle::regular(10.5),
+                    r.x + r.w - 4,
+                );
+            }
+        }
+
+        // 3. Render live visualization stage inside IDC_STAGE_HOST when visible (Now Playing).
         if let Some(stage) = self
             .main_window
             .children
             .iter()
             .find(|c| c.control_id == IDC_STAGE_HOST && c.visible)
         {
-            let r = stage.rect;
-            let x0 = (r.x + 2).max(0).min(width as i32);
-            let y0 = (r.y + 2).max(0).min(height as i32);
-            let sw = (r.w - 4).max(0);
-            let sh = (r.h - 4).max(0);
-            fill_rect_rgba(&mut buf, w, h, x0, y0, sw, sh, [0x0A, 0x10, 0x1E, 0xFF]);
+            self.render_now_playing_stage(&mut buf, w, h, stage.rect);
+        }
 
-            if self.visualization != VisualizationMode::None && sw > 24 && sh > 24 {
-                let bars = 16i32;
-                let gap = 3i32;
-                let bar_w = ((sw - gap * (bars + 1)) / bars).max(3);
-                let base_y = y0 + sh - 8;
-                let max_h = (sh - 20).max(8);
-                let active_boost = if self.playback_state == PlaybackState::Playing {
-                    1.0f32
-                } else {
-                    0.28f32
-                };
-                for i in 0..bars {
-                    let phase = (self.vis_phase as i32 + i * 3) % 12;
-                    let wave = (12 - (phase - 6).abs()) as f32 / 12.0;
-                    let eq_gain = if self.equalizer.enabled {
-                        let b = self.equalizer.bands[(i as usize * 10) / (bars as usize)];
-                        (1.0 + (b as f32) * 0.04).clamp(0.5, 1.4)
-                    } else {
-                        1.0
-                    };
-                    let bh = ((max_h as f32) * wave * active_boost * eq_gain) as i32;
-                    let bh = bh.clamp(4, max_h);
-                    let bx = x0 + gap + i * (bar_w + gap);
-                    let col = match self.visualization {
-                        VisualizationMode::BarsAndWaves => [0x24, 0xC8, 0x6A, 0xFF],
-                        VisualizationMode::Alchemy => [0x40, 0x98, 0xFF, 0xFF],
-                        VisualizationMode::Battery => [0xE0, 0x88, 0x20, 0xFF],
-                        VisualizationMode::None => [0x0A, 0x10, 0x1E, 0xFF],
-                    };
-                    fill_rect_rgba(&mut buf, w, h, bx, base_y - bh, bar_w, bh, col);
-                    // Classic WMP peak cap
-                    fill_rect_rgba(
-                        &mut buf,
-                        w,
-                        h,
-                        bx,
-                        (base_y - bh - 3).max(y0 + 2),
-                        bar_w,
-                        2,
-                        [0xD8, 0xF8, 0xFF, 0xFF],
-                    );
+        // 4. Render Library / Rip / Burn / Sync workspace inside IDC_LIB_LIST when visible.
+        if let Some(list) = self
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_LIB_LIST && c.visible)
+        {
+            match self.active_tab {
+                WmpTab::Rip => self.render_rip_view(&mut buf, w, h, list.rect),
+                WmpTab::Burn => self.render_burn_view(&mut buf, w, h, list.rect),
+                WmpTab::Sync => self.render_sync_view(&mut buf, w, h, list.rect),
+                WmpTab::Library | WmpTab::NowPlaying => {
+                    self.render_library_view(&mut buf, w, h, list.rect)
                 }
             }
         }
 
-        // Render live seek progress fill inside IDC_SEEK_BAR.
+        // 5. Render right Now Playing playlist pane (IDC_PLAYLIST_LIST).
+        if let Some(pl) = self
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_PLAYLIST_LIST && c.visible)
+        {
+            let r = pl.rect;
+            fill_rect_rgba(&mut buf, w, h, r.x + 1, r.y + 1, (r.w - 2).max(0), (r.h - 2).max(0), [0x16, 0x20, 0x32, 0xFF]);
+            let row_h = 20;
+            for (i, id) in self.playlist_ids.iter().enumerate() {
+                let ry = r.y + 4 + (i as i32) * row_h;
+                if ry + row_h > r.y + r.h - 2 {
+                    break;
+                }
+                let Some(item) = self.library.iter().find(|m| m.id == *id) else {
+                    continue;
+                };
+                let active = self.active_playlist_idx == Some(i);
+                if active {
+                    fill_rect_rgba(&mut buf, w, h, r.x + 2, ry, (r.w - 4).max(0), row_h - 2, [0x29, 0x5A, 0x9C, 0xFF]);
+                }
+                let label = format!(
+                    "{}{}",
+                    if active { "> " } else { "  " },
+                    item.title
+                );
+                let fg = if active {
+                    [0xFF, 0xFF, 0xFF, 0xFF]
+                } else {
+                    [0xC8, 0xD6, 0xEC, 0xFF]
+                };
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    r.x + 4,
+                    ry + 4,
+                    &label,
+                    fg,
+                    TextStyle::regular(10.0),
+                    r.x + r.w - 4,
+                );
+            }
+        }
+
+        // 6. Render live seek progress fill + thumb inside IDC_SEEK_BAR.
         if let Some(seek) = self
             .main_window
             .children
@@ -3839,10 +4933,20 @@ impl WmpRecomp {
         {
             let r = seek.rect;
             let track_y = r.y + (r.h / 2) - 2;
-            fill_rect_rgba(&mut buf, w, h, r.x + 2, track_y, (r.w - 4).max(0), 5, [0x14, 0x1D, 0x2D, 0xFF]);
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                r.x + 2,
+                track_y,
+                (r.w - 4).max(0),
+                5,
+                [0x14, 0x1D, 0x2D, 0xFF],
+            );
             let dur = self.current_item().map(|m| m.duration_secs).unwrap_or(0);
             if dur > 0 && r.w > 6 {
-                let fill_w = (((self.position_secs.min(dur) as i64) * ((r.w - 6) as i64))
+                let usable_w = (r.w - 6).max(1);
+                let fill_w = (((self.position_secs.min(dur) as i64) * (usable_w as i64))
                     / (dur as i64)) as i32;
                 fill_rect_rgba(
                     &mut buf,
@@ -3854,16 +4958,522 @@ impl WmpRecomp {
                     3,
                     [0x36, 0x9E, 0xF5, 0xFF],
                 );
+                // Glowing seek thumb knob.
+                let thumb_x = (r.x + 3 + fill_w - 4).clamp(r.x + 2, r.x + r.w - 10);
+                fill_rect_rgba(&mut buf, w, h, thumb_x, track_y - 3, 8, 11, [0x92, 0xD6, 0xFF, 0xFF]);
+                fill_rect_rgba(&mut buf, w, h, thumb_x + 2, track_y - 1, 4, 7, [0xFF, 0xFF, 0xFF, 0xFF]);
+            }
+        }
+
+        // 7. Render live volume slider fill + thumb inside IDC_VOLUME_SLIDER.
+        if let Some(vol) = self
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_VOLUME_SLIDER && c.visible)
+        {
+            let r = vol.rect;
+            let track_y = r.y + (r.h / 2) - 2;
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                r.x + 2,
+                track_y,
+                (r.w - 4).max(0),
+                5,
+                [0x14, 0x1D, 0x2D, 0xFF],
+            );
+            if r.w > 6 {
+                let usable_w = (r.w - 6).max(1);
+                let fill_w = ((self.volume as i32) * usable_w) / 100;
+                let fill_col = if self.muted {
+                    [0xB8, 0x48, 0x48, 0xFF]
+                } else {
+                    [0x28, 0xC0, 0x7A, 0xFF]
+                };
+                if fill_w > 0 {
+                    fill_rect_rgba(&mut buf, w, h, r.x + 3, track_y + 1, fill_w, 3, fill_col);
+                }
+                let thumb_x = (r.x + 3 + fill_w - 3).clamp(r.x + 2, r.x + r.w - 8);
+                fill_rect_rgba(&mut buf, w, h, thumb_x, track_y - 2, 6, 9, [0xD4, 0xEC, 0xFF, 0xFF]);
+            }
+        }
+
+        // 8. Accent WMP 11 Play/Pause button and active toggle states (Shuffle, Repeat, Mute).
+        for c in &self.main_window.children {
+            if !c.visible {
+                continue;
+            }
+            match c.control_id {
+                IDC_BTN_PLAY_PAUSE => {
+                    let r = c.rect;
+                    let col = if self.playback_state == PlaybackState::Playing {
+                        [0x22, 0x7A, 0xD8, 0xFF]
+                    } else {
+                        [0x1B, 0x5E, 0xB8, 0xFF]
+                    };
+                    fill_rect_rgba(&mut buf, w, h, r.x + 1, r.y + 1, (r.w - 2).max(1), (r.h - 2).max(1), col);
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        r.x + ((r.w - (c.text.len() as i32 * 6)) / 2).max(4),
+                        r.y + ((r.h - 11) / 2).max(2),
+                        &c.text,
+                        [0xFF, 0xFF, 0xFF, 0xFF],
+                        TextStyle::regular(11.0),
+                        r.x + r.w - 2,
+                    );
+                }
+                IDC_BTN_SHUFFLE | IDC_BTN_REPEAT | IDC_BTN_MUTE if c.checked => {
+                    let r = c.rect;
+                    fill_rect_rgba(
+                        &mut buf,
+                        w,
+                        h,
+                        r.x + 1,
+                        r.y + 1,
+                        (r.w - 2).max(1),
+                        (r.h - 2).max(1),
+                        [0x2B, 0x5E, 0x9E, 0xFF],
+                    );
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        r.x + 4,
+                        r.y + ((r.h - 11) / 2).max(2),
+                        &c.text,
+                        [0xFF, 0xFF, 0xFF, 0xFF],
+                        TextStyle::regular(10.0),
+                        r.x + r.w - 2,
+                    );
+                }
+                _ => {}
             }
         }
 
         buf
     }
 
+    fn render_now_playing_stage(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect) {
+        let x0 = (r.x + 2).max(0).min(w as i32);
+        let y0 = (r.y + 2).max(0).min(h as i32);
+        let sw = (r.w - 4).max(0);
+        let sh = (r.h - 4).max(0);
+        fill_rect_rgba(buf, w, h, x0, y0, sw, sh, [0x0A, 0x10, 0x1E, 0xFF]);
+
+        // Subtle horizontal spectrum grid lines.
+        if sh > 40 {
+            for step in 1..4 {
+                let gy = y0 + (sh * step) / 4;
+                fill_rect_rgba(buf, w, h, x0 + 4, gy, (sw - 8).max(0), 1, [0x14, 0x20, 0x36, 0xFF]);
+            }
+        }
+
+        if self.visualization != VisualizationMode::None && sw > 24 && sh > 24 {
+            let bars = 16i32;
+            let gap = 3i32;
+            let bar_w = ((sw - gap * (bars + 1)) / bars).max(3);
+            let base_y = y0 + sh - if self.captions_enabled { 24 } else { 10 };
+            let max_h = (sh - if self.captions_enabled { 46 } else { 32 }).max(8);
+
+            for i in 0..bars {
+                let level = self.vis_bars[i as usize] as i32;
+                let peak = self.vis_peaks[i as usize] as i32;
+                let bh = ((max_h * level) / 100).clamp(4, max_h);
+                let ph = ((max_h * peak) / 100).clamp(bh, max_h);
+                let bx = x0 + gap + i * (bar_w + gap);
+
+                let (base_col, hi_col) = match self.visualization {
+                    VisualizationMode::BarsAndWaves => (
+                        [0x24, 0xC8, 0x6A, 0xFF],
+                        [0x78, 0xF2, 0x9C, 0xFF],
+                    ),
+                    VisualizationMode::Alchemy => (
+                        [0x40, 0x98, 0xFF, 0xFF],
+                        [0x98, 0xD4, 0xFF, 0xFF],
+                    ),
+                    VisualizationMode::Battery => (
+                        [0xE0, 0x88, 0x20, 0xFF],
+                        [0xFF, 0xD2, 0x5A, 0xFF],
+                    ),
+                    VisualizationMode::None => (
+                        [0x0A, 0x10, 0x1E, 0xFF],
+                        [0x0A, 0x10, 0x1E, 0xFF],
+                    ),
+                };
+
+                fill_rect_rgba(buf, w, h, bx, base_y - bh, bar_w, bh, base_col);
+                if bh > 8 {
+                    let top_h = (bh / 4).max(2);
+                    fill_rect_rgba(buf, w, h, bx, base_y - bh, bar_w, top_h, hi_col);
+                }
+                // Classic WMP floating peak cap.
+                fill_rect_rgba(
+                    buf,
+                    w,
+                    h,
+                    bx,
+                    (base_y - ph - 3).max(y0 + 18),
+                    bar_w,
+                    2,
+                    [0xD8, 0xF8, 0xFF, 0xFF],
+                );
+            }
+
+            // Secondary visualization accent: oscilloscope wave ribbon (BarsAndWaves) or core pulse.
+            if self.visualization == VisualizationMode::BarsAndWaves && sw > 40 {
+                let wave_y_center = y0 + 28;
+                for i in 0..bars {
+                    let level = self.vis_bars[i as usize] as i32;
+                    let wy = wave_y_center + ((level - 50) / 8);
+                    let bx = x0 + gap + i * (bar_w + gap);
+                    fill_rect_rgba(buf, w, h, bx, wy.clamp(y0 + 18, base_y - 4), bar_w + gap, 2, [0x4A, 0xE8, 0x96, 0xFF]);
+                }
+            } else if self.visualization == VisualizationMode::Alchemy && sw > 60 && sh > 60 {
+                let cx = x0 + sw / 2;
+                let cy = y0 + sh / 2;
+                let pulse = 14 + ((self.vis_phase % 8) as i32) * 3;
+                fill_rect_rgba(buf, w, h, cx - pulse, cy - 2, pulse * 2, 4, [0x66, 0xBC, 0xFF, 0xFF]);
+            }
+        } else if sw > 40 && sh > 40 {
+            // Clean album/track card when visualization is off.
+            if let Some(item) = self.current_item() {
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    x0 + 12,
+                    y0 + sh / 2 - 14,
+                    &item.title,
+                    [0xEE, 0xF4, 0xFF, 0xFF],
+                    TextStyle::regular(12.0),
+                    x0 + sw - 12,
+                );
+                let sub = format!("{} - {} ({} kbps)", item.artist, item.album, item.bitrate_kbps);
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    x0 + 12,
+                    y0 + sh / 2 + 4,
+                    &sub,
+                    [0x94, 0xAC, 0xCE, 0xFF],
+                    TextStyle::regular(10.0),
+                    x0 + sw - 12,
+                );
+            }
+        }
+
+        // Top track info overlay bar.
+        if sw > 30 && sh > 24 {
+            fill_rect_rgba(buf, w, h, x0, y0, sw, 18, [0x10, 0x1A, 0x2E, 0xFF]);
+            let header = if let Some(item) = self.current_item() {
+                let eq_tag = if self.equalizer.enabled { " [EQ]" } else { "" };
+                let spd_tag = match self.play_speed {
+                    PlaySpeed::Normal => "",
+                    PlaySpeed::Fast => " [1.4x]",
+                    PlaySpeed::Slow => " [0.5x]",
+                };
+                format!("{} - {}{}{}", item.artist, item.title, spd_tag, eq_tag)
+            } else {
+                "Windows Media Player".to_string()
+            };
+            draw_text_rgba32(
+                buf,
+                w,
+                x0 + 6,
+                y0 + 3,
+                &header,
+                [0xDC, 0xEC, 0xFF, 0xFF],
+                TextStyle::regular(10.0),
+                x0 + sw - 6,
+            );
+        }
+
+        // Optional closed-captions strip at bottom of stage.
+        if self.captions_enabled && sw > 30 && sh > 40 {
+            let cy = y0 + sh - 18;
+            fill_rect_rgba(buf, w, h, x0 + 4, cy, (sw - 8).max(0), 16, [0x06, 0x0A, 0x12, 0xFF]);
+            let cap = if let Some(item) = self.current_item() {
+                format!("[CC] Playing: {} ({})", item.title, format_mm_ss(self.position_secs))
+            } else {
+                "[CC] Ready".to_string()
+            };
+            draw_text_rgba32(
+                buf,
+                w,
+                x0 + 8,
+                cy + 2,
+                &cap,
+                [0xFF, 0xF0, 0x80, 0xFF],
+                TextStyle::regular(10.0),
+                x0 + sw - 8,
+            );
+        }
+    }
+
+    fn render_library_view(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect) {
+        fill_rect_rgba(buf, w, h, r.x + 1, r.y + 1, (r.w - 2).max(0), (r.h - 2).max(0), [0xFF, 0xFF, 0xFF, 0xFF]);
+        // Column header bar.
+        fill_rect_rgba(buf, w, h, r.x + 1, r.y + 1, (r.w - 2).max(0), 20, [0xE4, 0xEA, 0xF4, 0xFF]);
+        let cols = [
+            ("Title", LibrarySortColumn::Title),
+            ("Artist", LibrarySortColumn::Artist),
+            ("Album", LibrarySortColumn::Album),
+            ("Length", LibrarySortColumn::Length),
+            ("Rating", LibrarySortColumn::Rating),
+        ];
+        let col_w = (r.w / 5).max(24);
+        for (i, &(label, col)) in cols.iter().enumerate() {
+            let cx = r.x + 4 + (i as i32) * col_w;
+            let txt = if self.library_sort == col {
+                format!("{} {}", label, if self.library_sort_asc { "^" } else { "v" })
+            } else {
+                label.to_string()
+            };
+            draw_text_rgba32(
+                buf,
+                w,
+                cx,
+                r.y + 5,
+                &txt,
+                [0x1E, 0x2C, 0x44, 0xFF],
+                TextStyle::regular(10.0),
+                cx + col_w - 4,
+            );
+        }
+
+        let row_h = 20;
+        let items = self.filtered_library();
+        for (idx, item) in items.iter().enumerate() {
+            let ry = r.y + 22 + (idx as i32) * row_h;
+            if ry + row_h > r.y + r.h - 2 {
+                break;
+            }
+            let selected = idx == self.selected_library_idx;
+            let bg = if selected {
+                [0x31, 0x6A, 0xC5, 0xFF]
+            } else if idx % 2 == 1 {
+                [0xF4, 0xF7, 0xFC, 0xFF]
+            } else {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            };
+            let fg = if selected {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            } else {
+                [0x16, 0x20, 0x30, 0xFF]
+            };
+            fill_rect_rgba(buf, w, h, r.x + 1, ry, (r.w - 2).max(0), row_h, bg);
+            let stars = "*".repeat(item.rating as usize);
+            let len_str = format_mm_ss(item.duration_secs);
+            let vals = [
+                item.title.as_str(),
+                item.artist.as_str(),
+                item.album.as_str(),
+                len_str.as_str(),
+                stars.as_str(),
+            ];
+            for (ci, val) in vals.iter().enumerate() {
+                let cx = r.x + 4 + (ci as i32) * col_w;
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    cx,
+                    ry + 4,
+                    val,
+                    fg,
+                    TextStyle::regular(10.0),
+                    cx + col_w - 4,
+                );
+            }
+        }
+    }
+
+    fn render_rip_view(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect) {
+        fill_rect_rgba(buf, w, h, r.x + 1, r.y + 1, (r.w - 2).max(0), (r.h - 2).max(0), [0xF8, 0xFA, 0xFE, 0xFF]);
+        fill_rect_rgba(buf, w, h, r.x + 1, r.y + 1, (r.w - 2).max(0), 42, [0x1F, 0x35, 0x56, 0xFF]);
+        let title = if self.rip.disc_inserted {
+            format!("Audio CD: {} - {}", self.rip.disc_artist, self.rip.disc_title)
+        } else {
+            "Insert an Audio CD to rip music".to_string()
+        };
+        draw_text_rgba32(buf, w, r.x + 8, r.y + 6, &title, [0xFF, 0xFF, 0xFF, 0xFF], TextStyle::regular(11.0), r.x + r.w - 8);
+        let sub = format!("Format: {} | {}", self.options.rip_format, self.rip.status);
+        draw_text_rgba32(buf, w, r.x + 8, r.y + 23, &sub, [0xB8, 0xD2, 0xF4, 0xFF], TextStyle::regular(10.0), r.x + r.w - 8);
+
+        if self.rip.disc_inserted {
+            let row_h = 22;
+            for (i, tr) in self.rip.tracks.iter().enumerate() {
+                let ry = r.y + 46 + (i as i32) * row_h;
+                if ry + row_h > r.y + r.h - 32 {
+                    break;
+                }
+                let bg = if self.rip.current_track_idx == Some(i) {
+                    [0xD8, 0xEA, 0xFF, 0xFF]
+                } else if i % 2 == 1 {
+                    [0xF0, 0xF4, 0xFA, 0xFF]
+                } else {
+                    [0xFF, 0xFF, 0xFF, 0xFF]
+                };
+                fill_rect_rgba(buf, w, h, r.x + 2, ry, (r.w - 4).max(0), row_h - 1, bg);
+                let mark = if tr.ripped {
+                    "[OK]"
+                } else if tr.checked {
+                    "[x]"
+                } else {
+                    "[ ]"
+                };
+                let line = format!(
+                    "{} {:02}. {} ({})",
+                    mark,
+                    tr.track_num,
+                    tr.title,
+                    format_mm_ss(tr.duration_secs)
+                );
+                draw_text_rgba32(buf, w, r.x + 8, ry + 5, &line, [0x18, 0x24, 0x38, 0xFF], TextStyle::regular(10.0), r.x + r.w - 76);
+                // Per-track rip progress bar.
+                let bar_x = r.x + r.w - 70;
+                if bar_x > r.x + 80 {
+                    fill_rect_rgba(buf, w, h, bar_x, ry + 6, 62, 10, [0xD4, 0xDC, 0xE8, 0xFF]);
+                    let pw = (60 * tr.progress_pct as i32) / 100;
+                    if pw > 0 {
+                        fill_rect_rgba(buf, w, h, bar_x + 1, ry + 7, pw, 8, [0x24, 0xB8, 0x64, 0xFF]);
+                    }
+                }
+            }
+        }
+
+        // Bottom action button bar.
+        let by = r.y + r.h - 28;
+        fill_rect_rgba(buf, w, h, r.x + 2, by, (r.w - 4).max(0), 26, [0x24, 0x52, 0x90, 0xFF]);
+        let btn_lbl = if self.rip.ripping { "Stop Rip" } else { "Start Rip" };
+        draw_text_rgba32(buf, w, r.x + 12, by + 7, btn_lbl, [0xFF, 0xFF, 0xFF, 0xFF], TextStyle::regular(11.0), r.x + r.w - 8);
+    }
+
+    fn render_burn_view(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect) {
+        fill_rect_rgba(buf, w, h, r.x + 1, r.y + 1, (r.w - 2).max(0), (r.h - 2).max(0), [0xF8, 0xFA, 0xFE, 0xFF]);
+        fill_rect_rgba(buf, w, h, r.x + 1, r.y + 1, (r.w - 2).max(0), 48, [0x23, 0x35, 0x54, 0xFF]);
+        let hdr = format!("Burn: {} | {}", self.burn.disc_type.label(), self.burn.status);
+        draw_text_rgba32(buf, w, r.x + 8, r.y + 6, &hdr, [0xFF, 0xFF, 0xFF, 0xFF], TextStyle::regular(10.5), r.x + r.w - 8);
+
+        // Disc capacity meter bar.
+        let used = self.burn_used_secs();
+        let cap = self.burn.capacity_secs.max(1);
+        let meter_w = (r.w - 16).max(20);
+        fill_rect_rgba(buf, w, h, r.x + 8, r.y + 26, meter_w, 12, [0x12, 0x1E, 0x32, 0xFF]);
+        let fill_w = (((used.min(cap) as i64) * (meter_w as i64)) / (cap as i64)) as i32;
+        fill_rect_rgba(buf, w, h, r.x + 8, r.y + 26, fill_w.max(2), 12, [0x36, 0x9E, 0xF5, 0xFF]);
+
+        let row_h = 20;
+        for (i, id) in self.burn.queue_ids.iter().enumerate() {
+            let ry = r.y + 54 + (i as i32) * row_h;
+            if ry + row_h > r.y + r.h - 46 {
+                break;
+            }
+            if let Some(item) = self.library.iter().find(|m| m.id == *id) {
+                let line = format!("{}. {} ({})", i + 1, item.title, format_mm_ss(item.duration_secs));
+                draw_text_rgba32(buf, w, r.x + 8, ry + 4, &line, [0x18, 0x24, 0x38, 0xFF], TextStyle::regular(10.0), r.x + r.w - 8);
+            }
+        }
+
+        if self.burn.burning || self.burn.progress_pct > 0 {
+            let py = r.y + r.h - 42;
+            fill_rect_rgba(buf, w, h, r.x + 8, py, meter_w, 10, [0xD4, 0xDC, 0xE8, 0xFF]);
+            let pw = (meter_w * self.burn.progress_pct as i32) / 100;
+            fill_rect_rgba(buf, w, h, r.x + 8, py, pw, 10, [0xE0, 0x88, 0x20, 0xFF]);
+        }
+
+        let by = r.y + r.h - 28;
+        let third = (r.w / 3).max(1);
+        let burn_lbl = if self.burn.burning { "Cancel Burn" } else { "Start Burn" };
+        let labels = ["Add Current", burn_lbl, "Clear List"];
+        for (i, lbl) in labels.iter().enumerate() {
+            let bx = r.x + 2 + (i as i32) * third;
+            let bw = (third - 4).max(1);
+            let col = if i == 1 { [0x24, 0x62, 0xAA, 0xFF] } else { [0x38, 0x4E, 0x72, 0xFF] };
+            fill_rect_rgba(buf, w, h, bx, by, bw, 26, col);
+            draw_text_rgba32(buf, w, bx + 6, by + 7, lbl, [0xFF, 0xFF, 0xFF, 0xFF], TextStyle::regular(10.0), bx + bw - 4);
+        }
+    }
+
+    fn render_sync_view(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect) {
+        fill_rect_rgba(buf, w, h, r.x + 1, r.y + 1, (r.w - 2).max(0), (r.h - 2).max(0), [0xF8, 0xFA, 0xFE, 0xFF]);
+        fill_rect_rgba(buf, w, h, r.x + 1, r.y + 1, (r.w - 2).max(0), 48, [0x1D, 0x3A, 0x4A, 0xFF]);
+        let hdr = format!("{} | {}", self.sync.device_name, self.sync.status);
+        draw_text_rgba32(buf, w, r.x + 8, r.y + 6, &hdr, [0xFF, 0xFF, 0xFF, 0xFF], TextStyle::regular(10.5), r.x + r.w - 8);
+
+        let meter_w = (r.w - 16).max(20);
+        let cap = self.sync.capacity_mb.max(1);
+        let fill_w = (((self.sync.used_mb.min(cap) as i64) * (meter_w as i64)) / (cap as i64)) as i32;
+        fill_rect_rgba(buf, w, h, r.x + 8, r.y + 26, meter_w, 12, [0x10, 0x20, 0x2A, 0xFF]);
+        fill_rect_rgba(buf, w, h, r.x + 8, r.y + 26, fill_w.max(2), 12, [0x24, 0xC8, 0x6A, 0xFF]);
+
+        let row_h = 20;
+        let mut row_idx = 0i32;
+        for id in &self.sync.queue_ids {
+            let ry = r.y + 54 + row_idx * row_h;
+            if ry + row_h > r.y + r.h - 46 {
+                break;
+            }
+            if let Some(item) = self.library.iter().find(|m| m.id == *id) {
+                let line = format!("[Queued] {}", item.title);
+                draw_text_rgba32(buf, w, r.x + 8, ry + 4, &line, [0x1C, 0x4E, 0x8A, 0xFF], TextStyle::regular(10.0), r.x + r.w - 8);
+                row_idx += 1;
+            }
+        }
+        for id in &self.sync.synced_ids {
+            let ry = r.y + 54 + row_idx * row_h;
+            if ry + row_h > r.y + r.h - 46 {
+                break;
+            }
+            if let Some(item) = self.library.iter().find(|m| m.id == *id) {
+                let line = format!("[Synced] {}", item.title);
+                draw_text_rgba32(buf, w, r.x + 8, ry + 4, &line, [0x22, 0x6B, 0x42, 0xFF], TextStyle::regular(10.0), r.x + r.w - 8);
+                row_idx += 1;
+            }
+        }
+
+        if self.sync.syncing || self.sync.progress_pct > 0 {
+            let py = r.y + r.h - 42;
+            fill_rect_rgba(buf, w, h, r.x + 8, py, meter_w, 10, [0xD4, 0xDC, 0xE8, 0xFF]);
+            let pw = (meter_w * self.sync.progress_pct as i32) / 100;
+            fill_rect_rgba(buf, w, h, r.x + 8, py, pw, 10, [0x24, 0xC8, 0x6A, 0xFF]);
+        }
+
+        let by = r.y + r.h - 28;
+        let third = (r.w / 3).max(1);
+        let sync_lbl = if self.sync.syncing { "Cancel Sync" } else { "Start Sync" };
+        let labels = ["Add Current", sync_lbl, "Clear Queue"];
+        for (i, lbl) in labels.iter().enumerate() {
+            let bx = r.x + 2 + (i as i32) * third;
+            let bw = (third - 4).max(1);
+            let col = if i == 1 { [0x1D, 0x7A, 0x58, 0xFF] } else { [0x38, 0x4E, 0x72, 0xFF] };
+            fill_rect_rgba(buf, w, h, bx, by, bw, 26, col);
+            draw_text_rgba32(buf, w, bx + 6, by + 7, lbl, [0xFF, 0xFF, 0xFF, 0xFF], TextStyle::regular(10.0), bx + bw - 4);
+        }
+    }
+
     fn set_playback_state(&mut self, state: PlaybackState) {
+        self.status_override = None;
         self.playback_state = state;
+        self.update_visualization();
         self.events.push(WmpEvent::PlaybackChanged(state));
         self.sync_main_controls();
+    }
+
+    fn next_shuffle_index(&mut self, cur: usize, len: usize) -> usize {
+        if len <= 1 {
+            return 0;
+        }
+        // Deterministic LCG step guaranteed to pick a different track when len > 1.
+        self.shuffle_seed = self
+            .shuffle_seed
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
+        let mut next = (self.shuffle_seed as usize) % len;
+        if next == cur {
+            next = (cur + 1) % len;
+        }
+        next
     }
 
     fn advance_track(&mut self, from_end: bool) {
@@ -3876,7 +5486,7 @@ impl WmpRecomp {
         let len = self.playlist_ids.len();
         let cur = self.active_playlist_idx.unwrap_or(0);
         let next = if self.shuffle && len > 1 {
-            (cur + 2) % len
+            self.next_shuffle_index(cur, len)
         } else if cur + 1 < len {
             cur + 1
         } else if self.repeat || !from_end {
@@ -4006,14 +5616,23 @@ impl WmpRecomp {
             PlaybackState::Playing => "Playing",
             PlaybackState::Paused => "Paused",
         };
-        let status_text = format!(
-            "{}: {} | {} items | Vol {}%{}",
-            state_str,
-            track_title,
-            self.playlist_ids.len(),
-            self.volume,
-            if self.muted { " (Muted)" } else { "" }
-        );
+        let status_text = if let Some(msg) = &self.status_override {
+            msg.clone()
+        } else {
+            match self.active_tab {
+                WmpTab::Rip => self.rip.status.clone(),
+                WmpTab::Burn => self.burn.status.clone(),
+                WmpTab::Sync => self.sync.status.clone(),
+                WmpTab::NowPlaying | WmpTab::Library => format!(
+                    "{}: {} | {} items | Vol {}%{}",
+                    state_str,
+                    track_title,
+                    self.playlist_ids.len(),
+                    self.volume,
+                    if self.muted { " (Muted)" } else { "" }
+                ),
+            }
+        };
 
         let playlist_summary = self
             .playlist_ids
@@ -4031,11 +5650,25 @@ impl WmpRecomp {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let lib_summary = format!(
-            "{} ({} items)",
-            cat_label,
-            self.filtered_library_ids.len()
-        );
+        let lib_summary = match self.active_tab {
+            WmpTab::Rip => format!("Rip: {} ({})", self.rip.disc_title, self.rip.status),
+            WmpTab::Burn => format!(
+                "Burn: {} ({} items)",
+                self.burn.disc_type.label(),
+                self.burn.queue_ids.len()
+            ),
+            WmpTab::Sync => format!(
+                "Sync: {} ({} queued, {} synced)",
+                self.sync.device_name,
+                self.sync.queue_ids.len(),
+                self.sync.synced_ids.len()
+            ),
+            WmpTab::NowPlaying | WmpTab::Library => format!(
+                "{} ({} items)",
+                cat_label,
+                self.filtered_library_ids.len()
+            ),
+        };
 
         self.main_window.title = if self.playback_state == PlaybackState::Stopped {
             "Windows Media Player".to_string()
@@ -4558,5 +6191,245 @@ mod tests {
         assert!(dlg_rgba
             .chunks_exact(4)
             .any(|px| px != [0xEC, 0xE9, 0xD8, 0xFF]));
+    }
+
+    #[test]
+    fn interactive_rip_burn_and_sync_workflows() {
+        let mut app = WmpRecomp::new();
+        app.wm_size(760, 520);
+
+        // 1. Rip workflow: switch to Rip tab, toggle track 4 on, start rip, tick to completion.
+        app.switch_tab(WmpTab::Rip, true);
+        assert_eq!(app.active_tab, WmpTab::Rip);
+        let initial_lib_len = app.library.len();
+        assert!(app.toggle_rip_track(3));
+        assert!(app.rip.tracks[3].checked);
+        assert!(app.start_rip());
+        assert!(app.rip.ripping);
+
+        // Render Rip view and verify non-empty RGBA output.
+        let rip_rgba = app.render_rgba32(760, 520);
+        assert_eq!(rip_rgba.len(), 760 * 520 * 4);
+
+        // Advance via WM_TIMER until all 4 checked tracks finish ripping.
+        for _ in 0..20 {
+            app.dispatch_message(WM_TIMER, 1, 0);
+            if !app.rip.ripping {
+                break;
+            }
+        }
+        assert!(!app.rip.ripping);
+        assert_eq!(app.rip.total_ripped, 4);
+        assert_eq!(app.library.len(), initial_lib_len + 4);
+        assert!(app
+            .events
+            .iter()
+            .any(|e| matches!(e, WmpEvent::RippedTrack(_))));
+
+        // Eject toggles Audio CD out and back in.
+        assert!(app.wm_command(IDM_PLAY_EJECT));
+        assert!(!app.rip.disc_inserted);
+        assert!(app.wm_command(IDM_PLAY_EJECT));
+        assert!(app.rip.disc_inserted);
+
+        // 2. Burn workflow: switch to Burn tab, add item, start burn, tick to completion.
+        app.switch_tab(WmpTab::Burn, true);
+        let burn_before = app.burn.queue_ids.len();
+        assert!(app.add_to_burn_list(4));
+        assert_eq!(app.burn.queue_ids.len(), burn_before + 1);
+        assert!(app.burn_used_secs() > 0);
+        assert!(app.start_burn());
+        assert!(app.burn.burning);
+        let burn_rgba = app.render_rgba32(760, 520);
+        assert_eq!(burn_rgba.len(), 760 * 520 * 4);
+        for _ in 0..5 {
+            app.dispatch_message(WM_TIMER, 1, 0);
+        }
+        assert!(!app.burn.burning);
+        assert_eq!(app.burn.completed_burns, 1);
+        assert!(app
+            .events
+            .iter()
+            .any(|e| matches!(e, WmpEvent::BurnCompleted(3))));
+
+        // Switch disc type to Data CD and clear burn list.
+        app.set_burn_disc_type(BurnDiscType::DataCd);
+        assert_eq!(app.burn.disc_type, BurnDiscType::DataCd);
+        app.clear_burn_list();
+        assert!(app.burn.queue_ids.is_empty());
+
+        // 3. Sync workflow: switch to Sync tab, add item, start sync, tick to completion.
+        app.switch_tab(WmpTab::Sync, true);
+        let used_before = app.sync.used_mb;
+        assert!(app.add_to_sync_list(5));
+        assert!(app.start_sync());
+        assert!(app.sync.syncing);
+        let sync_rgba = app.render_rgba32(760, 520);
+        assert_eq!(sync_rgba.len(), 760 * 520 * 4);
+        for _ in 0..5 {
+            app.dispatch_message(WM_TIMER, 1, 0);
+        }
+        assert!(!app.sync.syncing);
+        assert!(app.sync.queue_ids.is_empty());
+        assert!(app.sync.synced_ids.contains(&5));
+        assert!(app.sync.used_mb > used_before);
+        assert!(app
+            .events
+            .iter()
+            .any(|e| matches!(e, WmpEvent::SyncCompleted(_))));
+    }
+
+    #[test]
+    fn mouse_keyboard_seek_volume_shuffle_repeat_and_live_vis_bars() {
+        let mut app = WmpRecomp::new();
+        app.wm_size(760, 520);
+
+        let pack = |x: i32, y: i32| -> u32 { ((y as u16 as u32) << 16) | (x as u16 as u32) };
+
+        // Click Play button via WM_LBUTTONDOWN.
+        let play_rect = app
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_BTN_PLAY_PAUSE)
+            .unwrap()
+            .rect;
+        assert!(app.dispatch_message(
+            WM_LBUTTONDOWN,
+            1,
+            pack(play_rect.x + play_rect.w / 2, play_rect.y + play_rect.h / 2)
+        ));
+        assert_eq!(app.playback_state, PlaybackState::Playing);
+
+        // Click and drag seek bar to ~50%.
+        let seek_rect = app
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_SEEK_BAR)
+            .unwrap()
+            .rect;
+        assert!(app.dispatch_message(
+            WM_LBUTTONDOWN,
+            1,
+            pack(seek_rect.x + seek_rect.w / 2, seek_rect.y + seek_rect.h / 2)
+        ));
+        assert!(app.position_secs > 25 && app.position_secs < 50);
+        assert!(app.dispatch_message(
+            WM_MOUSEMOVE,
+            1,
+            pack(seek_rect.x + (seek_rect.w * 3) / 4, seek_rect.y + seek_rect.h / 2)
+        ));
+        assert!(app.position_secs >= 50);
+        assert!(app.dispatch_message(WM_LBUTTONUP, 0, 0));
+
+        // Click volume slider to ~20%, then mouse wheel up.
+        let vol_rect = app
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_VOLUME_SLIDER)
+            .unwrap()
+            .rect;
+        assert!(app.dispatch_message(
+            WM_LBUTTONDOWN,
+            1,
+            pack(vol_rect.x + vol_rect.w / 5, vol_rect.y + vol_rect.h / 2)
+        ));
+        assert!(app.volume <= 30);
+        assert!(app.dispatch_message(WM_LBUTTONUP, 0, 0));
+        let v_before = app.volume;
+        assert!(app.dispatch_message(WM_MOUSEWHEEL, (120i16 as u16 as u32) << 16, 0));
+        assert_eq!(app.volume, v_before + 5);
+
+        // Live visualization bars respond to playback ticks, EQ, and mute.
+        app.tick_playback(1);
+        let bars_playing = app.vis_bars;
+        assert!(bars_playing.iter().any(|&v| v > 15));
+        app.equalizer.enabled = true;
+        app.equalizer.apply_preset("Bass Boost");
+        app.tick_playback(1);
+        assert!(app.vis_peaks.iter().any(|&p| p >= app.vis_bars[0]));
+
+        // Click stage host cycles visualization mode (BarsAndWaves -> Alchemy -> Battery).
+        let stage_rect = app
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_STAGE_HOST)
+            .unwrap()
+            .rect;
+        assert!(app.dispatch_message(
+            WM_LBUTTONDOWN,
+            1,
+            pack(stage_rect.x + 20, stage_rect.y + 40)
+        ));
+        assert_eq!(app.visualization, VisualizationMode::Alchemy);
+        let alchemy_rgba = app.render_rgba32(760, 520);
+        assert!(alchemy_rgba
+            .chunks_exact(4)
+            .any(|px| px == [0x40, 0x98, 0xFF, 0xFF]));
+
+        // Click top tab strip to switch to Library, then back to Now Playing.
+        let tab_rect = app
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_TASKBAR_TAB)
+            .unwrap()
+            .rect;
+        let tab_w = tab_rect.w / 5;
+        assert!(app.dispatch_message(
+            WM_LBUTTONDOWN,
+            1,
+            pack(tab_rect.x + tab_w + 10, tab_rect.y + 8)
+        ));
+        assert_eq!(app.active_tab, WmpTab::Library);
+        let lib_rgba = app.render_rgba32(760, 520);
+        assert_eq!(lib_rgba.len(), 760 * 520 * 4);
+
+        // Keyboard shortcuts via WM_KEYDOWN (Space pauses, Right seeks, F7 mutes).
+        assert!(app.dispatch_message(WM_KEYDOWN, 0x20, 0)); // VK_SPACE
+        assert_eq!(app.playback_state, PlaybackState::Paused);
+        assert!(app.dispatch_message(WM_KEYDOWN, 0x76, 0)); // VK_F7
+        assert!(app.muted);
+
+        // Shuffle on a 2-track playlist must always move to the other track.
+        app.playlist_ids = vec![1, 2];
+        app.active_playlist_idx = Some(0);
+        app.shuffle = true;
+        assert!(app.wm_command(IDM_PLAY_NEXT));
+        assert_eq!(app.active_playlist_idx, Some(1));
+        assert!(app.wm_command(IDM_PLAY_NEXT));
+        assert_eq!(app.active_playlist_idx, Some(0));
+
+        // Repeat off stops at end of last track; repeat on wraps to track 0.
+        app.shuffle = false;
+        app.repeat = false;
+        app.active_playlist_idx = Some(1);
+        app.playback_state = PlaybackState::Playing;
+        app.position_secs = 210;
+        app.tick_playback(10);
+        assert_eq!(app.playback_state, PlaybackState::Stopped);
+
+        app.repeat = true;
+        app.active_playlist_idx = Some(1);
+        app.playback_state = PlaybackState::Playing;
+        app.position_secs = 210;
+        app.tick_playback(10);
+        assert_eq!(app.playback_state, PlaybackState::Playing);
+        assert_eq!(app.active_playlist_idx, Some(0));
+
+        // Tools and Help commands produce real state & status updates.
+        app.library.remove(0);
+        let count_after_del = app.library.len();
+        assert!(app.wm_command(IDM_TOOLS_RESTORE_LIBRARY));
+        assert!(app.library.len() > count_after_del);
+        assert!(app.wm_command(IDM_HELP_CHECK_UPDATES));
+        assert!(app
+            .main_window
+            .get_dlg_item_text(IDC_STATUSBAR)
+            .unwrap()
+            .contains(PE_VERSION));
     }
 }

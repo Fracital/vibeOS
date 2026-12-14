@@ -334,6 +334,9 @@ impl NetworkFlyoutState {
             if net.kind == kind {
                 if i == index {
                     net.connected = true;
+                    if kind == NetworkKind::Ethernet {
+                        net.signal_bars = 4;
+                    }
                     net.status_line = match kind {
                         NetworkKind::Wifi => {
                             if net.secured {
@@ -346,6 +349,9 @@ impl NetworkFlyoutState {
                     };
                 } else if net.connected {
                     net.connected = false;
+                    if kind == NetworkKind::Ethernet {
+                        net.signal_bars = 0;
+                    }
                     net.status_line = if net.secured {
                         "Secured".to_string()
                     } else {
@@ -355,6 +361,53 @@ impl NetworkFlyoutState {
             }
         }
         true
+    }
+
+    /// Disconnects network `index` if it is currently connected, updating its status text.
+    pub fn disconnect_network(&mut self, index: usize) -> bool {
+        let Some(net) = self.networks.get_mut(index) else {
+            return false;
+        };
+        if !net.connected {
+            return false;
+        }
+        net.connected = false;
+        match net.kind {
+            NetworkKind::Wifi => {
+                net.status_line = if net.secured {
+                    "Secured".to_string()
+                } else {
+                    "Open".to_string()
+                };
+            }
+            NetworkKind::Ethernet => {
+                net.signal_bars = 0;
+                net.status_line = "Disconnected".to_string();
+            }
+        }
+        true
+    }
+
+    /// Returns the currently connected Wi-Fi entry, if Wi-Fi is enabled and not in Airplane mode.
+    pub fn active_wifi(&self) -> Option<&NetworkEntry> {
+        if !self.wifi_enabled || self.airplane_mode {
+            return None;
+        }
+        self.networks
+            .iter()
+            .find(|net| net.kind == NetworkKind::Wifi && net.connected)
+    }
+
+    /// Returns the currently connected wired Ethernet entry, if any.
+    pub fn active_ethernet(&self) -> Option<&NetworkEntry> {
+        self.networks
+            .iter()
+            .find(|net| net.kind == NetworkKind::Ethernet && net.connected)
+    }
+
+    /// Returns the primary active network connection, preferring wired Ethernet over Wi-Fi.
+    pub fn primary_connection(&self) -> Option<&NetworkEntry> {
+        self.active_ethernet().or_else(|| self.active_wifi())
     }
 
     /// Dispatches a pointer click at logical coordinates `(x, y)` against `flyout_rect`.
@@ -793,34 +846,60 @@ fn render_classic_2k_xp(
         title_rect.right() - 22,
     );
 
-    // Classic [X] close button in title bar.
+    // Classic [X] close button in title bar with crisp pixel-exact Marlett X glyph.
     if let Some(close_btn) = layout.title_close_rect {
         fill_rect_rgba32(buf, width, height, close_btn, SdfRgba::rgb(212, 208, 200));
         draw_bevel_3d(buf, width, height, close_btn, true);
-        draw_text_rgba32(
-            buf,
-            stride,
-            close_btn.x + 4,
-            close_btn.y + 3,
-            "x",
-            [0, 0, 0, 255],
-            TextStyle::bold(10.0),
-            close_btn.right(),
-        );
+        let cx = close_btn.x + 4;
+        let cy = close_btn.y + 3;
+        draw_classic_close_glyph(buf, width, height, cx, cy, SdfRgba::rgb(0, 0, 0));
     }
 
-    // Inset "Connection" group box.
+    // Inset etched "Connection" group box.
     let group_rect = SdfRect::new(r.x + 10, r.y + 32, (r.w - 20).max(0), 74);
     draw_group_box(buf, width, height, group_rect, "Connection");
 
-    let connected = state.networks.iter().any(|n| n.connected) && !state.airplane_mode;
-    let status_text = if connected {
-        "Status: Connected"
-    } else {
-        "Status: Disconnected"
+    let primary = state.primary_connection();
+    let (status_text, net_label, speed_text) = match primary {
+        Some(net) if net.kind == NetworkKind::Ethernet => (
+            "Status: Connected",
+            format!("Network: {}", net.name),
+            "Speed: 1.0 Gbps",
+        ),
+        Some(net) => (
+            "Status: Connected",
+            format!("Network: {}", net.name),
+            "Speed: 54.0 Mbps",
+        ),
+        None if state.airplane_mode => (
+            "Status: Airplane mode",
+            "Network: Wireless radios off".to_string(),
+            "Speed: 0.0 Mbps",
+        ),
+        None => (
+            "Status: Disconnected",
+            "Network: No active adapter".to_string(),
+            "Speed: 0.0 Mbps",
+        ),
     };
+
+    // Classic mini dual-monitor LAN icon on the right side of the Connection group box.
+    draw_ethernet_icon(
+        buf,
+        width,
+        height,
+        group_rect.right() - 28,
+        group_rect.y + 20,
+        if primary.is_some() {
+            SdfRgba::rgb(10, 36, 106)
+        } else {
+            SdfRgba::rgb(128, 128, 128)
+        },
+        primary.is_some(),
+    );
+
     let text_x = group_rect.x + 12;
-    let max_x = group_rect.right() - 10;
+    let max_x = group_rect.right() - 34;
     draw_text_rgba32(
         buf,
         stride,
@@ -836,7 +915,7 @@ fn render_classic_2k_xp(
         stride,
         text_x,
         group_rect.y + 34,
-        "Network: vibeOS LAN / Internet access",
+        &net_label,
         [0, 0, 0, 255],
         TextStyle::regular(11.0),
         max_x,
@@ -846,7 +925,7 @@ fn render_classic_2k_xp(
         stride,
         text_x,
         group_rect.y + 52,
-        "Speed: 1.0 Gbps",
+        speed_text,
         [0, 0, 0, 255],
         TextStyle::regular(11.0),
         max_x,
@@ -862,17 +941,59 @@ fn render_classic_2k_xp(
             let selected = row.index == state.selected_network;
             if selected {
                 fill_rect_rgba32(buf, width, height, row.rect, SdfRgba::rgb(10, 36, 106));
+                draw_dotted_focus_rect(buf, width, height, row.rect, SdfRgba::rgb(255, 255, 192));
             }
             let fg = if selected {
                 [255, 255, 255, 255]
             } else {
                 [0, 0, 0, 255]
             };
+            let icon_fg = if selected {
+                SdfRgba::rgb(255, 255, 255)
+            } else if net.connected {
+                SdfRgba::rgb(10, 36, 106)
+            } else {
+                SdfRgba::rgb(128, 128, 128)
+            };
+            match net.kind {
+                NetworkKind::Ethernet => {
+                    draw_ethernet_icon(
+                        buf,
+                        width,
+                        height,
+                        row.rect.x + 4,
+                        row.rect.y + 3,
+                        icon_fg,
+                        net.connected,
+                    );
+                }
+                NetworkKind::Wifi => {
+                    let bars = if state.wifi_enabled && !state.airplane_mode {
+                        net.signal_bars
+                    } else {
+                        0
+                    };
+                    draw_wifi_signal_bars(
+                        buf,
+                        width,
+                        height,
+                        row.rect.x + 4,
+                        row.rect.y + 4,
+                        bars,
+                        if selected {
+                            SdfRgba::rgb(144, 238, 144)
+                        } else {
+                            SdfRgba::rgb(34, 139, 34)
+                        },
+                        SdfRgba::rgb(168, 168, 168),
+                    );
+                }
+            }
             let line = format!("{} ({})", net.name, net.status_line);
             draw_text_rgba32(
                 buf,
                 stride,
-                row.rect.x + 6,
+                row.rect.x + 26,
                 row.rect.y + 6,
                 &line,
                 fg,
@@ -906,9 +1027,19 @@ fn render_win7_aero(
     let stride = width as usize;
     let outer_radii = CornerRadii::uniform(WIN7_AERO_CORNER_RADIUS);
 
-    // DWM Aero elevation shadow and translucent glass outer border.
+    // DWM Aero elevation shadow + luminous vertical glass gradient outer border.
     draw_elevation_shadow_rgba32(buf, width, height, r, outer_radii, ElevationPreset::Win7AeroWindow);
-    fill_rounded_rect_sdf_rgba32(buf, width, height, r, outer_radii, SdfRgba::new(186, 216, 242, 232));
+    fill_rounded_rect_gradient_v(
+        buf,
+        width,
+        height,
+        r,
+        outer_radii,
+        SdfRgba::new(204, 228, 248, 236),
+        SdfRgba::new(164, 200, 232, 232),
+    );
+    // Subtle Aero diagonal glass sheen highlight across top border region.
+    draw_aero_glass_sheen(buf, width, height, r, outer_radii);
     stroke_rounded_rect_sdf_rgba32(
         buf,
         width,
@@ -916,7 +1047,7 @@ fn render_win7_aero(
         r,
         outer_radii,
         1.0,
-        SdfRgba::new(45, 76, 112, 220),
+        SdfRgba::new(45, 76, 112, 228),
     );
     let inner_rim = SdfRect::new(r.x + 1, r.y + 1, (r.w - 2).max(0), (r.h - 2).max(0));
     stroke_rounded_rect_sdf_rgba32(
@@ -926,10 +1057,10 @@ fn render_win7_aero(
         inner_rim,
         CornerRadii::uniform((WIN7_AERO_CORNER_RADIUS - 1.0).max(0.0)),
         1.0,
-        SdfRgba::new(255, 255, 255, 175),
+        SdfRgba::new(255, 255, 255, 195),
     );
 
-    // Inner white VAN client card.
+    // Inner white VAN client card with crisp 1px Aero inner frame.
     let client = SdfRect::new(r.x + 8, r.y + 8, (r.w - 16).max(0), (r.h - 16).max(0));
     fill_rounded_rect_sdf_rgba32(
         buf,
@@ -946,10 +1077,10 @@ fn render_win7_aero(
         client,
         CornerRadii::uniform(3.0),
         1.0,
-        SdfRgba::rgb(176, 194, 214),
+        SdfRgba::rgb(148, 174, 202),
     );
 
-    // Header: "Currently connected to:" + "vibeOS LAN / Internet access".
+    // Header: "Currently connected to:" + dynamic active Ethernet or Wi-Fi summary.
     draw_text_rgba32(
         buf,
         stride,
@@ -961,44 +1092,130 @@ fn render_win7_aero(
         client.right() - 10,
     );
 
-    // Active LAN/Internet summary row.
-    draw_ethernet_icon(
-        buf,
-        width,
-        height,
-        client.x + 14,
-        client.y + 34,
-        SdfRgba::rgb(34, 102, 178),
-    );
-    draw_text_rgba32(
-        buf,
-        stride,
-        client.x + 40,
-        client.y + 30,
-        "vibeOS LAN",
-        [0, 0, 0, 255],
-        TextStyle::bold(12.0),
-        client.right() - 10,
-    );
-    draw_text_rgba32(
-        buf,
-        stride,
-        client.x + 40,
-        client.y + 46,
-        "Internet access",
-        [72, 86, 104, 255],
-        TextStyle::regular(11.0),
-        client.right() - 10,
-    );
+    let primary = state.primary_connection();
+    match primary {
+        Some(net) if net.kind == NetworkKind::Ethernet => {
+            draw_ethernet_icon(
+                buf,
+                width,
+                height,
+                client.x + 14,
+                client.y + 33,
+                SdfRgba::rgb(34, 102, 178),
+                true,
+            );
+            draw_text_rgba32(
+                buf,
+                stride,
+                client.x + 40,
+                client.y + 29,
+                &net.name,
+                [0, 0, 0, 255],
+                TextStyle::bold(12.0),
+                client.right() - 10,
+            );
+            draw_text_rgba32(
+                buf,
+                stride,
+                client.x + 40,
+                client.y + 45,
+                "Internet access",
+                [72, 86, 104, 255],
+                TextStyle::regular(11.0),
+                client.right() - 10,
+            );
+        }
+        Some(net) => {
+            draw_wifi_signal_bars(
+                buf,
+                width,
+                height,
+                client.x + 12,
+                client.y + 34,
+                net.signal_bars,
+                SdfRgba::rgb(46, 168, 56),
+                SdfRgba::rgb(196, 204, 214),
+            );
+            draw_text_rgba32(
+                buf,
+                stride,
+                client.x + 40,
+                client.y + 29,
+                &net.name,
+                [0, 0, 0, 255],
+                TextStyle::bold(12.0),
+                client.right() - 10,
+            );
+            draw_text_rgba32(
+                buf,
+                stride,
+                client.x + 40,
+                client.y + 45,
+                "Internet access",
+                [72, 86, 104, 255],
+                TextStyle::regular(11.0),
+                client.right() - 10,
+            );
+        }
+        None => {
+            draw_ethernet_icon(
+                buf,
+                width,
+                height,
+                client.x + 14,
+                client.y + 33,
+                SdfRgba::rgb(132, 142, 154),
+                false,
+            );
+            let title = if state.airplane_mode {
+                "Airplane mode"
+            } else {
+                "Not connected"
+            };
+            let sub = if state.airplane_mode {
+                "Wireless radios are turned off"
+            } else {
+                "No connections are available"
+            };
+            draw_text_rgba32(
+                buf,
+                stride,
+                client.x + 40,
+                client.y + 29,
+                title,
+                [48, 54, 62, 255],
+                TextStyle::bold(12.0),
+                client.right() - 10,
+            );
+            draw_text_rgba32(
+                buf,
+                stride,
+                client.x + 40,
+                client.y + 45,
+                sub,
+                [108, 118, 130, 255],
+                TextStyle::regular(10.0),
+                client.right() - 10,
+            );
+        }
+    }
 
-    // Divider and Wireless Network Connection section header.
-    let sep_y = client.y + 72;
+    // Divider and Wireless Network Connection section header with Aero refresh button.
+    let sep_y = client.y + 70;
     fill_rect_rgba32(
         buf,
         width,
         height,
         SdfRect::new(client.x + 8, sep_y, (client.w - 16).max(0), 1),
-        SdfRgba::rgb(218, 228, 240),
+        SdfRgba::rgb(214, 224, 236),
+    );
+    fill_vertical_gradient(
+        buf,
+        width,
+        height,
+        SdfRect::new(client.x + 1, sep_y + 2, (client.w - 2).max(0), 22),
+        SdfRgba::rgb(245, 249, 254),
+        SdfRgba::rgb(235, 243, 252),
     );
     draw_text_rgba32(
         buf,
@@ -1008,75 +1225,154 @@ fn render_win7_aero(
         "Wireless Network Connection",
         [30, 57, 91, 255],
         TextStyle::bold(11.0),
-        client.right() - 10,
+        client.right() - 32,
+    );
+    draw_refresh_icon(
+        buf,
+        width,
+        height,
+        client.right() - 22,
+        sep_y + 7,
+        SdfRgba::rgb(46, 102, 168),
     );
 
-    // Selectable network rows with Aero selection highlight and green Wi-Fi signal bars.
+    // Selectable network rows with glossy Aero selection highlight and per-kind icons.
     for row in &layout.network_rows {
         if let Some(net) = state.networks.get(row.index) {
             let selected = row.index == state.selected_network;
             if selected {
-                fill_rounded_rect_sdf_rgba32(
+                let row_radii = CornerRadii::uniform(3.0);
+                fill_rounded_rect_gradient_v(
                     buf,
                     width,
                     height,
                     row.rect,
-                    CornerRadii::uniform(3.0),
-                    SdfRgba::rgb(217, 236, 255),
+                    row_radii,
+                    SdfRgba::rgb(240, 248, 255),
+                    SdfRgba::rgb(206, 230, 254),
                 );
                 stroke_rounded_rect_sdf_rgba32(
                     buf,
                     width,
                     height,
                     row.rect,
-                    CornerRadii::uniform(3.0),
+                    row_radii,
                     1.0,
-                    SdfRgba::rgb(132, 188, 244),
+                    SdfRgba::rgb(125, 162, 206),
+                );
+                let inner_sel = SdfRect::new(
+                    row.rect.x + 1,
+                    row.rect.y + 1,
+                    (row.rect.w - 2).max(0),
+                    (row.rect.h - 2).max(0),
+                );
+                stroke_rounded_rect_sdf_rgba32(
+                    buf,
+                    width,
+                    height,
+                    inner_sel,
+                    CornerRadii::uniform(2.0),
+                    1.0,
+                    SdfRgba::new(255, 255, 255, 180),
                 );
             }
 
+            let right_reserve = if selected { 108 } else { 46 };
+            let text_max = (row.rect.right() - right_reserve).max(row.rect.x + 24);
+            let name_color = if net.kind == NetworkKind::Wifi
+                && (!state.wifi_enabled || state.airplane_mode)
+            {
+                [112, 120, 130, 255]
+            } else {
+                [0, 0, 0, 255]
+            };
             draw_text_rgba32(
                 buf,
                 stride,
                 row.rect.x + 10,
                 row.rect.y + 7,
                 &net.name,
-                [0, 0, 0, 255],
+                name_color,
                 TextStyle::bold(11.0),
-                row.rect.right() - 46,
+                text_max,
             );
+
+            let effective_status: String = if net.kind == NetworkKind::Wifi && state.airplane_mode {
+                "Airplane mode".to_string()
+            } else if net.kind == NetworkKind::Wifi && !state.wifi_enabled {
+                "Wi-Fi disabled".to_string()
+            } else {
+                net.status_line.clone()
+            };
             draw_text_rgba32(
                 buf,
                 stride,
                 row.rect.x + 10,
                 row.rect.y + 23,
-                &net.status_line,
+                &effective_status,
                 [76, 88, 102, 255],
                 TextStyle::regular(10.0),
-                row.rect.right() - 46,
+                text_max,
             );
 
-            let bars_x = row.rect.right() - 30;
-            let bars_y = row.rect.y + 12;
-            let active_bars = if state.wifi_enabled || net.kind == NetworkKind::Ethernet {
-                net.signal_bars
-            } else {
-                0
-            };
-            draw_wifi_signal_bars(
-                buf,
-                width,
-                height,
-                bars_x,
-                bars_y,
-                active_bars,
-                SdfRgba::rgb(46, 168, 56),
-                SdfRgba::rgb(196, 204, 214),
-            );
+            // Compact Aero glossy Connect / Disconnect button pill on selected row.
+            if selected {
+                let btn_label = if net.connected { "Disconnect" } else { "Connect" };
+                let btn_w = if net.connected { 60 } else { 52 };
+                let btn_rect = SdfRect::new(row.rect.right() - 36 - btn_w, row.rect.y + 12, btn_w, 20);
+                draw_aero_pill_button(buf, width, height, btn_rect, btn_label);
+            }
+
+            let icon_x = row.rect.right() - 30;
+            let icon_y = row.rect.y + 14;
+            match net.kind {
+                NetworkKind::Ethernet => {
+                    draw_ethernet_icon(
+                        buf,
+                        width,
+                        height,
+                        icon_x + 2,
+                        icon_y,
+                        if net.connected {
+                            SdfRgba::rgb(34, 102, 178)
+                        } else {
+                            SdfRgba::rgb(142, 150, 160)
+                        },
+                        net.connected,
+                    );
+                }
+                NetworkKind::Wifi => {
+                    let active_bars = if state.wifi_enabled && !state.airplane_mode {
+                        net.signal_bars
+                    } else {
+                        0
+                    };
+                    draw_wifi_signal_bars(
+                        buf,
+                        width,
+                        height,
+                        icon_x,
+                        icon_y,
+                        active_bars,
+                        SdfRgba::rgb(46, 168, 56),
+                        SdfRgba::rgb(196, 204, 214),
+                    );
+                    if net.secured {
+                        draw_padlock_badge(
+                            buf,
+                            width,
+                            height,
+                            icon_x - 8,
+                            icon_y + 5,
+                            SdfRgba::rgb(96, 108, 122),
+                        );
+                    }
+                }
+            }
         }
     }
 
-    // Bottom Aero footer strip with "Open Network and Sharing Center" link.
+    // Bottom Aero footer strip with subtle gradient + etched divider + underlined link.
     let footer_h = 34;
     let footer_rect = SdfRect::new(
         client.x + 1,
@@ -1084,24 +1380,50 @@ fn render_win7_aero(
         (client.w - 2).max(0),
         footer_h - 1,
     );
-    fill_rect_rgba32(buf, width, height, footer_rect, SdfRgba::rgb(241, 245, 251));
+    fill_vertical_gradient(
+        buf,
+        width,
+        height,
+        footer_rect,
+        SdfRgba::rgb(242, 246, 252),
+        SdfRgba::rgb(228, 237, 248),
+    );
     fill_rect_rgba32(
         buf,
         width,
         height,
         SdfRect::new(footer_rect.x, footer_rect.y, footer_rect.w, 1),
-        SdfRgba::rgb(214, 223, 236),
+        SdfRgba::rgb(204, 216, 232),
+    );
+    fill_rect_rgba32(
+        buf,
+        width,
+        height,
+        SdfRect::new(footer_rect.x, footer_rect.y + 1, footer_rect.w, 1),
+        SdfRgba::rgb(255, 255, 255),
     );
     if let Some(link) = layout.link_rect {
+        let link_text = "Open Network and Sharing Center";
+        let link_style = TextStyle::regular(11.0);
+        let lx = link.x + 4;
+        let ly = link.y + 6;
         draw_text_rgba32(
             buf,
             stride,
-            link.x + 4,
-            link.y + 6,
-            "Open Network and Sharing Center",
+            lx,
+            ly,
+            link_text,
             [0, 102, 204, 255],
-            TextStyle::regular(11.0),
+            link_style,
             link.right(),
+        );
+        let underline_w = measure_text_px(link_text, link_style).min(link.w - 4).max(0);
+        fill_rect_rgba32(
+            buf,
+            width,
+            height,
+            SdfRect::new(lx, ly + 12, underline_w, 1),
+            SdfRgba::new(0, 102, 204, 150),
         );
     }
 }
@@ -1120,7 +1442,7 @@ fn render_win10_fluent(
     let r = layout.card_rect;
     let stride = width as usize;
 
-    // Sharp 0px dark Acrylic backdrop + Fluent drop shadow + 1px hairline border.
+    // Sharp 0px dark Acrylic backdrop + Fluent drop shadow + 1px Reveal hairline border.
     draw_elevation_shadow_rgba32(
         buf,
         width,
@@ -1129,13 +1451,13 @@ fn render_win10_fluent(
         CornerRadii::ZERO,
         ElevationPreset::Win10FluentMenu,
     );
-    fill_rounded_rect_sdf_rgba32(
+    fill_vertical_gradient(
         buf,
         width,
         height,
         r,
-        CornerRadii::ZERO,
-        SdfRgba::new(31, 31, 31, 240),
+        SdfRgba::new(34, 34, 38, 242),
+        SdfRgba::new(26, 26, 29, 244),
     );
     stroke_rounded_rect_sdf_rgba32(
         buf,
@@ -1144,19 +1466,21 @@ fn render_win10_fluent(
         r,
         CornerRadii::ZERO,
         1.0,
-        SdfRgba::new(255, 255, 255, 28),
+        SdfRgba::new(255, 255, 255, 36),
     );
 
     // Fluent Acrylic network list rows.
     for row in &layout.network_rows {
         if let Some(net) = state.networks.get(row.index) {
             let selected = row.index == state.selected_network;
+            let wifi_blocked = net.kind == NetworkKind::Wifi
+                && (!state.wifi_enabled || state.airplane_mode);
             let fill = if selected {
-                SdfRgba::new(255, 255, 255, 26)
-            } else if net.connected {
-                SdfRgba::new(255, 255, 255, 14)
+                SdfRgba::new(255, 255, 255, 28)
+            } else if net.connected && !wifi_blocked {
+                SdfRgba::new(255, 255, 255, 16)
             } else {
-                SdfRgba::new(255, 255, 255, 6)
+                SdfRgba::new(255, 255, 255, 7)
             };
             fill_rounded_rect_sdf_rgba32(buf, width, height, row.rect, CornerRadii::ZERO, fill);
             if selected {
@@ -1167,7 +1491,17 @@ fn render_win10_fluent(
                     row.rect,
                     CornerRadii::ZERO,
                     1.0,
-                    SdfRgba::new(0, 120, 212, 200),
+                    SdfRgba::new(0, 120, 215, 210),
+                );
+            }
+            // Authentic Fluent 3px left accent strip on connected network rows.
+            if net.connected && !wifi_blocked {
+                fill_rect_rgba32(
+                    buf,
+                    width,
+                    height,
+                    SdfRect::new(row.rect.x, row.rect.y + 8, 3, (row.rect.h - 16).max(0)),
+                    SdfRgba::rgb(0, 120, 215),
                 );
             }
 
@@ -1179,66 +1513,136 @@ fn render_win10_fluent(
                         buf,
                         width,
                         height,
-                        icon_x,
-                        icon_y,
+                        icon_x + 2,
+                        icon_y + 2,
                         if net.connected {
                             SdfRgba::rgb(96, 205, 255)
                         } else {
-                            SdfRgba::rgb(176, 176, 176)
+                            SdfRgba::rgb(156, 156, 162)
                         },
+                        net.connected,
                     );
                 }
                 NetworkKind::Wifi => {
-                    let bars = if state.wifi_enabled { net.signal_bars } else { 0 };
-                    draw_wifi_signal_bars(
+                    let bars = if wifi_blocked { 0 } else { net.signal_bars };
+                    let active_col = if net.connected && !wifi_blocked {
+                        SdfRgba::rgb(96, 205, 255)
+                    } else if wifi_blocked {
+                        SdfRgba::rgb(112, 112, 118)
+                    } else {
+                        SdfRgba::rgb(236, 236, 240)
+                    };
+                    draw_wifi_arcs(
                         buf,
                         width,
                         height,
-                        icon_x,
-                        icon_y,
+                        icon_x + 10,
+                        icon_y + 15,
                         bars,
-                        if net.connected {
-                            SdfRgba::rgb(0, 120, 212)
-                        } else {
-                            SdfRgba::rgb(228, 228, 228)
-                        },
-                        SdfRgba::rgb(88, 88, 88),
+                        active_col,
+                        SdfRgba::rgb(86, 86, 92),
+                        net.secured,
                     );
                 }
             }
 
+            let btn_reserve = if selected { 86 } else { 12 };
             let text_x = row.rect.x + 48;
+            let text_max = (row.rect.right() - btn_reserve).max(text_x + 24);
+            let name_fg = if wifi_blocked {
+                [152, 152, 158, 255]
+            } else {
+                [255, 255, 255, 255]
+            };
             draw_text_rgba32(
                 buf,
                 stride,
                 text_x,
                 row.rect.y + 12,
                 &net.name,
-                [255, 255, 255, 255],
+                name_fg,
                 TextStyle::bold(13.0),
-                row.rect.right() - 12,
+                text_max,
             );
+
+            let status_text: String = if net.kind == NetworkKind::Wifi && state.airplane_mode {
+                "Airplane mode is on".to_string()
+            } else if net.kind == NetworkKind::Wifi && !state.wifi_enabled {
+                "Wi-Fi is turned off".to_string()
+            } else {
+                net.status_line.clone()
+            };
+            let status_fg = if net.connected && !wifi_blocked {
+                [154, 214, 255, 255]
+            } else {
+                [182, 182, 188, 255]
+            };
             draw_text_rgba32(
                 buf,
                 stride,
                 text_x,
                 row.rect.y + 32,
-                &net.status_line,
-                [188, 188, 188, 255],
+                &status_text,
+                status_fg,
                 TextStyle::regular(11.0),
-                row.rect.right() - 12,
+                text_max,
             );
+
+            // Authentic Fluent Connect / Disconnect action button on selected row.
+            if selected {
+                let btn_label = if net.connected && !wifi_blocked {
+                    "Disconnect"
+                } else {
+                    "Connect"
+                };
+                let btn_w = 72;
+                let btn_h = 24;
+                let btn_rect = SdfRect::new(
+                    row.rect.right() - btn_w - 8,
+                    row.rect.y + (row.rect.h - btn_h) / 2,
+                    btn_w,
+                    btn_h,
+                );
+                let btn_bg = if net.connected && !wifi_blocked {
+                    SdfRgba::rgb(64, 64, 68)
+                } else {
+                    SdfRgba::rgb(0, 120, 215)
+                };
+                fill_rect_rgba32(buf, width, height, btn_rect, btn_bg);
+                stroke_rounded_rect_sdf_rgba32(
+                    buf,
+                    width,
+                    height,
+                    btn_rect,
+                    CornerRadii::ZERO,
+                    1.0,
+                    SdfRgba::new(255, 255, 255, 64),
+                );
+                let btn_style = TextStyle::regular(11.0);
+                let tw = measure_text_px(btn_label, btn_style);
+                let bx = btn_rect.x + ((btn_rect.w - tw) / 2).max(2);
+                draw_text_rgba32(
+                    buf,
+                    stride,
+                    bx,
+                    btn_rect.y + 7,
+                    btn_label,
+                    [255, 255, 255, 255],
+                    btn_style,
+                    btn_rect.right() - 2,
+                );
+            }
         }
     }
 
-    // "Network & Internet settings" accent link.
+    // "Network & Internet settings" accent link + crisp 1px divider.
     if let Some(link) = layout.link_rect {
         fill_rect_rgba32(
             buf,
             width,
             height,
             SdfRect::new(r.x + 12, link.y - 8, (r.w - 24).max(0), 1),
-            SdfRgba::new(255, 255, 255, 24),
+            SdfRgba::new(255, 255, 255, 26),
         );
         draw_text_rgba32(
             buf,
@@ -1255,10 +1659,13 @@ fn render_win10_fluent(
     // Bottom 3 Fluent quick-toggle tiles (Wi-Fi, Airplane mode, Mobile hotspot).
     for tile in &layout.tiles {
         let active = state.is_toggle_active(tile.id);
+        let disabled = tile.id == QuickToggleId::MobileHotspot && state.airplane_mode;
         let bg = if active {
-            SdfRgba::rgb(0, 120, 212)
+            SdfRgba::rgb(0, 120, 215)
+        } else if disabled {
+            SdfRgba::new(46, 46, 50, 210)
         } else {
-            SdfRgba::new(62, 62, 62, 224)
+            SdfRgba::new(58, 58, 62, 232)
         };
         fill_rounded_rect_sdf_rgba32(buf, width, height, tile.rect, CornerRadii::ZERO, bg);
         stroke_rounded_rect_sdf_rgba32(
@@ -1268,10 +1675,23 @@ fn render_win10_fluent(
             tile.rect,
             CornerRadii::ZERO,
             1.0,
-            SdfRgba::new(255, 255, 255, if active { 64 } else { 28 }),
+            SdfRgba::new(255, 255, 255, if active { 76 } else { 32 }),
         );
+        if active {
+            fill_rect_rgba32(
+                buf,
+                width,
+                height,
+                SdfRect::new(tile.rect.x + 1, tile.rect.y + 1, (tile.rect.w - 2).max(0), 1),
+                SdfRgba::new(255, 255, 255, 64),
+            );
+        }
 
-        let glyph_fg = SdfRgba::rgb(255, 255, 255);
+        let glyph_fg = if disabled {
+            SdfRgba::rgb(132, 132, 138)
+        } else {
+            SdfRgba::rgb(255, 255, 255)
+        };
         draw_toggle_glyph(
             buf,
             width,
@@ -1280,15 +1700,47 @@ fn render_win10_fluent(
             tile.rect.x + 10,
             tile.rect.y + 10,
             glyph_fg,
+            true,
         );
 
+        // Subtle state indicator ("On" / "Off") in top-right of tile.
+        let state_tag = if disabled {
+            "Off"
+        } else if active {
+            "On"
+        } else {
+            "Off"
+        };
+        let tag_color = if active {
+            [224, 242, 255, 255]
+        } else {
+            [146, 146, 152, 255]
+        };
+        let tag_style = TextStyle::regular(9.0);
+        let tag_w = measure_text_px(state_tag, tag_style);
+        draw_text_rgba32(
+            buf,
+            stride,
+            tile.rect.right() - tag_w - 8,
+            tile.rect.y + 10,
+            state_tag,
+            tag_color,
+            tag_style,
+            tile.rect.right() - 4,
+        );
+
+        let label_fg = if disabled {
+            [142, 142, 148, 255]
+        } else {
+            [255, 255, 255, 255]
+        };
         draw_text_rgba32(
             buf,
             stride,
             tile.rect.x + 8,
             tile.rect.bottom() - 18,
             tile.id.label(),
-            [255, 255, 255, 255],
+            label_fg,
             TextStyle::regular(11.0),
             tile.rect.right() - 4,
         );
@@ -1311,15 +1763,16 @@ fn render_win11_mica(
     let card_radii = CornerRadii::uniform(WIN11_CARD_CORNER_RADIUS);
     let tile_radii = CornerRadii::uniform(WIN11_TILE_CORNER_RADIUS);
 
-    // DirectComposition elevation shadow + 8px SDF rounded Mica card surface.
+    // DirectComposition elevation shadow + 8px SDF rounded Dark Mica card surface.
     draw_elevation_shadow_rgba32(buf, width, height, r, card_radii, ElevationPreset::Win11MenuFlyout);
-    fill_rounded_rect_sdf_rgba32(
+    fill_rounded_rect_gradient_v(
         buf,
         width,
         height,
         r,
         card_radii,
-        SdfRgba::new(36, 36, 40, 244),
+        SdfRgba::new(40, 42, 48, 246),
+        SdfRgba::new(32, 33, 38, 246),
     );
 
     // Subtle Mica footer strip along the bottom 48px.
@@ -1331,17 +1784,17 @@ fn render_win11_mica(
         height,
         footer_rect,
         CornerRadii::new(0.0, 0.0, WIN11_CARD_CORNER_RADIUS - 1.0, WIN11_CARD_CORNER_RADIUS - 1.0),
-        SdfRgba::new(24, 24, 28, 224),
+        SdfRgba::new(24, 24, 28, 228),
     );
     fill_rect_rgba32(
         buf,
         width,
         height,
         SdfRect::new(r.x + 1, footer_rect.y, (r.w - 2).max(0), 1),
-        SdfRgba::new(255, 255, 255, 18),
+        SdfRgba::new(255, 255, 255, 20),
     );
 
-    // Outer 1px WinUI 3 inside border.
+    // Outer 1px WinUI 3 inside border + subtle top specular edge.
     stroke_rounded_rect_sdf_rgba32(
         buf,
         width,
@@ -1355,12 +1808,27 @@ fn render_win11_mica(
     // 3x2 grid of 4px SDF rounded WinUI 3 toggle tiles.
     for tile in &layout.tiles {
         let active = state.is_toggle_active(tile.id);
-        let btn_bg = if active {
-            SdfRgba::rgb(96, 205, 255)
+        let is_split = matches!(tile.id, QuickToggleId::Wifi | QuickToggleId::Bluetooth);
+        if active {
+            fill_rounded_rect_gradient_v(
+                buf,
+                width,
+                height,
+                tile.button_rect,
+                tile_radii,
+                SdfRgba::rgb(106, 212, 255),
+                SdfRgba::rgb(82, 194, 248),
+            );
         } else {
-            SdfRgba::new(255, 255, 255, 18)
-        };
-        fill_rounded_rect_sdf_rgba32(buf, width, height, tile.button_rect, tile_radii, btn_bg);
+            fill_rounded_rect_sdf_rgba32(
+                buf,
+                width,
+                height,
+                tile.button_rect,
+                tile_radii,
+                SdfRgba::new(255, 255, 255, 16),
+            );
+        }
         stroke_rounded_rect_sdf_rgba32(
             buf,
             width,
@@ -1369,25 +1837,62 @@ fn render_win11_mica(
             tile_radii,
             1.0,
             if active {
-                SdfRgba::new(255, 255, 255, 48)
+                SdfRgba::new(255, 255, 255, 58)
             } else {
-                SdfRgba::new(255, 255, 255, 22)
+                SdfRgba::new(255, 255, 255, 24)
             },
         );
 
         let glyph_color = if active {
-            SdfRgba::rgb(12, 18, 24)
+            SdfRgba::rgb(0, 28, 43)
         } else {
-            SdfRgba::rgb(240, 240, 244)
+            SdfRgba::rgb(242, 242, 246)
         };
-        let gx = tile.button_rect.x + (tile.button_rect.w - 18) / 2;
-        let gy = tile.button_rect.y + (tile.button_rect.h - 14) / 2;
-        draw_toggle_glyph(buf, width, height, tile.id, gx, gy, glyph_color);
 
-        // Centered caption under the tile button.
-        let label = tile.id.label();
+        if is_split {
+            // Authentic Win 11 split-button pill: icon left, 1px hairline divider, chevron right.
+            let split_x = tile.button_rect.x + (tile.button_rect.w * 58) / 100;
+            let div_color = if active {
+                SdfRgba::new(0, 28, 43, 52)
+            } else {
+                SdfRgba::new(255, 255, 255, 28)
+            };
+            fill_rect_rgba32(
+                buf,
+                width,
+                height,
+                SdfRect::new(split_x, tile.button_rect.y + 1, 1, (tile.button_rect.h - 2).max(0)),
+                div_color,
+            );
+            let left_w = split_x - tile.button_rect.x;
+            let gx = tile.button_rect.x + (left_w - 18) / 2;
+            let gy = tile.button_rect.y + (tile.button_rect.h - 14) / 2;
+            draw_toggle_glyph(buf, width, height, tile.id, gx, gy, glyph_color, true);
+
+            let right_w = tile.button_rect.right() - split_x;
+            let chev_x = split_x + (right_w - 5) / 2;
+            let chev_y = tile.button_rect.y + (tile.button_rect.h - 8) / 2;
+            draw_chevron_right(buf, width, height, chev_x, chev_y, glyph_color);
+        } else {
+            let gx = tile.button_rect.x + (tile.button_rect.w - 18) / 2;
+            let gy = tile.button_rect.y + (tile.button_rect.h - 14) / 2;
+            draw_toggle_glyph(buf, width, height, tile.id, gx, gy, glyph_color, true);
+        }
+
+        // Centered caption under the tile button (Wi-Fi shows active SSID when connected).
+        let label_owned: String = if tile.id == QuickToggleId::Wifi {
+            if let Some(wifi) = state.active_wifi() {
+                wifi.name.clone()
+            } else if state.wifi_enabled && !state.airplane_mode {
+                "Available".to_string()
+            } else {
+                tile.id.label().to_string()
+            }
+        } else {
+            tile.id.label().to_string()
+        };
         let style = TextStyle::regular(11.0);
-        let tw = measure_text_px(label, style);
+        let tw = measure_text_px(&label_owned, style);
         let lx = tile.rect.x + ((tile.rect.w - tw) / 2).max(0);
         let ly = tile.button_rect.bottom() + 5;
         draw_text_rgba32(
@@ -1395,7 +1900,7 @@ fn render_win11_mica(
             stride,
             lx,
             ly,
-            label,
+            &label_owned,
             [236, 236, 240, 255],
             style,
             tile.rect.right(),
@@ -1451,22 +1956,198 @@ fn render_win11_mica(
         );
     }
 
-    // Footer battery indicator.
+    // Active Network / Ethernet & Airplane status strip between sliders and footer.
+    let status_card = SdfRect::new(r.x + 20, r.bottom() - footer_h - 62, (r.w - 40).max(0), 48);
+    if status_card.w > 80 && status_card.y > r.y + 250 {
+        let card_r = CornerRadii::uniform(4.0);
+        fill_rounded_rect_sdf_rgba32(
+            buf,
+            width,
+            height,
+            status_card,
+            card_r,
+            SdfRgba::new(255, 255, 255, 10),
+        );
+        stroke_rounded_rect_sdf_rgba32(
+            buf,
+            width,
+            height,
+            status_card,
+            card_r,
+            1.0,
+            SdfRgba::new(255, 255, 255, 20),
+        );
+
+        let icon_x = status_card.x + 12;
+        let icon_y = status_card.y + 16;
+        let active_wifi = state.active_wifi();
+        let active_eth = state.active_ethernet();
+
+        let (title, subtitle) = if state.airplane_mode && active_eth.is_none() {
+            draw_airplane_icon(
+                buf,
+                width,
+                height,
+                icon_x,
+                icon_y,
+                SdfRgba::rgb(96, 205, 255),
+            );
+            ("Airplane mode".to_string(), "All wireless radios are off".to_string())
+        } else if let Some(wifi) = active_wifi {
+            draw_wifi_arcs(
+                buf,
+                width,
+                height,
+                icon_x + 9,
+                icon_y + 13,
+                wifi.signal_bars,
+                SdfRgba::rgb(96, 205, 255),
+                SdfRgba::rgb(92, 92, 98),
+                wifi.secured,
+            );
+            (wifi.name.clone(), wifi.status_line.clone())
+        } else if let Some(eth) = active_eth {
+            draw_ethernet_icon(
+                buf,
+                width,
+                height,
+                icon_x + 1,
+                icon_y,
+                SdfRgba::rgb(96, 205, 255),
+                true,
+            );
+            (eth.name.clone(), eth.status_line.clone())
+        } else {
+            draw_wifi_arcs(
+                buf,
+                width,
+                height,
+                icon_x + 9,
+                icon_y + 13,
+                0,
+                SdfRgba::rgb(138, 138, 144),
+                SdfRgba::rgb(92, 92, 98),
+                false,
+            );
+            ("Not connected".to_string(), "No internet access".to_string())
+        };
+
+        // Right-aligned Ethernet status badge pill.
+        let eth_pill_w = 72;
+        let eth_pill = SdfRect::new(
+            status_card.right() - eth_pill_w - 10,
+            status_card.y + 13,
+            eth_pill_w,
+            22,
+        );
+        let eth_connected = active_eth.is_some();
+        fill_rounded_rect_sdf_rgba32(
+            buf,
+            width,
+            height,
+            eth_pill,
+            CornerRadii::uniform(11.0),
+            if eth_connected {
+                SdfRgba::new(96, 205, 255, 28)
+            } else {
+                SdfRgba::new(255, 255, 255, 10)
+            },
+        );
+        stroke_rounded_rect_sdf_rgba32(
+            buf,
+            width,
+            height,
+            eth_pill,
+            CornerRadii::uniform(11.0),
+            1.0,
+            if eth_connected {
+                SdfRgba::new(96, 205, 255, 88)
+            } else {
+                SdfRgba::new(255, 255, 255, 22)
+            },
+        );
+        draw_aa_disc(
+            buf,
+            width,
+            height,
+            (eth_pill.x + 10) as f32,
+            (eth_pill.y + 11) as f32,
+            3.0,
+            if eth_connected {
+                SdfRgba::rgb(108, 232, 132)
+            } else {
+                SdfRgba::rgb(142, 142, 148)
+            },
+        );
+        draw_text_rgba32(
+            buf,
+            stride,
+            eth_pill.x + 18,
+            eth_pill.y + 6,
+            if eth_connected { "Ethernet" } else { "No LAN" },
+            if eth_connected {
+                [220, 244, 255, 255]
+            } else {
+                [168, 168, 174, 255]
+            },
+            TextStyle::regular(10.0),
+            eth_pill.right() - 4,
+        );
+
+        let text_max = eth_pill.x - 8;
+        draw_text_rgba32(
+            buf,
+            stride,
+            status_card.x + 40,
+            status_card.y + 10,
+            &title,
+            [244, 244, 248, 255],
+            TextStyle::bold(11.5),
+            text_max,
+        );
+        draw_text_rgba32(
+            buf,
+            stride,
+            status_card.x + 40,
+            status_card.y + 26,
+            &subtitle,
+            [178, 178, 186, 255],
+            TextStyle::regular(10.0),
+            text_max,
+        );
+    }
+
+    // Footer battery indicator pill.
     if let Some(bat) = layout.battery_rect {
+        fill_rounded_rect_sdf_rgba32(
+            buf,
+            width,
+            height,
+            bat,
+            CornerRadii::uniform(4.0),
+            SdfRgba::new(255, 255, 255, 10),
+        );
+        let bat_color = if state.battery_percent <= 20 {
+            SdfRgba::rgb(255, 185, 64)
+        } else if state.battery_saver {
+            SdfRgba::rgb(108, 232, 132)
+        } else {
+            SdfRgba::rgb(236, 236, 240)
+        };
         draw_battery_icon(
             buf,
             width,
             height,
-            bat.x + 4,
-            bat.y + 8,
+            bat.x + 6,
+            bat.y + 9,
             state.battery_percent,
-            SdfRgba::rgb(236, 236, 240),
+            bat_color,
         );
         let bat_text = format!("{}%", state.battery_percent.min(100));
         draw_text_rgba32(
             buf,
             stride,
-            bat.x + 28,
+            bat.x + 30,
             bat.y + 9,
             &bat_text,
             [236, 236, 240, 255],
@@ -1484,6 +2165,15 @@ fn render_win11_mica(
             gear,
             CornerRadii::uniform(4.0),
             SdfRgba::new(255, 255, 255, 14),
+        );
+        stroke_rounded_rect_sdf_rgba32(
+            buf,
+            width,
+            height,
+            gear,
+            CornerRadii::uniform(4.0),
+            1.0,
+            SdfRgba::new(255, 255, 255, 22),
         );
         draw_gear_icon(
             buf,
@@ -1509,7 +2199,7 @@ fn draw_win11_slider(buf: &mut [u8], width: u32, height: u32, track: SdfRect, va
         height,
         track,
         pill_radii,
-        SdfRgba::new(255, 255, 255, 64),
+        SdfRgba::new(255, 255, 255, 62),
     );
 
     let clamped = value.min(100) as i32;
@@ -1526,9 +2216,18 @@ fn draw_win11_slider(buf: &mut [u8], width: u32, height: u32, track: SdfRect, va
         );
     }
 
-    // Circular WinUI 3 slider thumb (16x16 outer ring + 10x10 accent core).
+    // Circular WinUI 3 slider thumb (subtle shadow + 16x16 outer ring + 10x10 accent core).
     let thumb_cx = track.x + fill_w;
     let thumb_cy = track.y + track.h / 2;
+    draw_aa_disc(
+        buf,
+        width,
+        height,
+        thumb_cx as f32,
+        (thumb_cy + 1) as f32,
+        8.6,
+        SdfRgba::new(0, 0, 0, 72),
+    );
     let outer = SdfRect::new(thumb_cx - 8, thumb_cy - 8, 16, 16);
     fill_rounded_rect_sdf_rgba32(
         buf,
@@ -1545,7 +2244,7 @@ fn draw_win11_slider(buf: &mut [u8], width: u32, height: u32, track: SdfRect, va
         outer,
         CornerRadii::uniform(8.0),
         1.0,
-        SdfRgba::new(255, 255, 255, 56),
+        SdfRgba::new(255, 255, 255, 64),
     );
     let inner = SdfRect::new(thumb_cx - 5, thumb_cy - 5, 10, 10);
     fill_rounded_rect_sdf_rgba32(
@@ -1569,31 +2268,234 @@ fn draw_wifi_signal_bars(
     inactive_color: SdfRgba,
 ) {
     let active = bars.min(4);
+    let active_hi = SdfRgba::new(
+        active_color.r.saturating_add(42),
+        active_color.g.saturating_add(42),
+        active_color.b.saturating_add(24),
+        active_color.a,
+    );
     for i in 0..4u8 {
         let bar_h = 4 + (i as i32) * 3;
         let bx = x + (i as i32) * 5;
         let by = y + (13 - bar_h);
-        let color = if i < active { active_color } else { inactive_color };
-        fill_rect_rgba32(buf, width, height, SdfRect::new(bx, by, 3, bar_h), color);
+        let rect = SdfRect::new(bx, by, 3, bar_h);
+        if i < active {
+            fill_vertical_gradient(buf, width, height, rect, active_hi, active_color);
+        } else {
+            fill_rect_rgba32(buf, width, height, rect, inactive_color);
+        }
     }
 }
 
-fn draw_ethernet_icon(buf: &mut [u8], width: u32, height: u32, x: i32, y: i32, color: SdfRgba) {
-    // Monitor bezel + stand + network cable baseline.
+/// Renders authentic Windows 10/11 concentric Wi-Fi radial fan arcs (dot + 3 arcs)
+/// with optional mini padlock badge for secured networks.
+#[allow(clippy::too_many_arguments)]
+fn draw_wifi_arcs(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    cx: i32,
+    bottom_y: i32,
+    bars: u8,
+    active_color: SdfRgba,
+    inactive_color: SdfRgba,
+    secured: bool,
+) {
+    let active = bars.min(4);
+    let fcx = cx as f32;
+    let fcy = bottom_y as f32 - 1.5;
+
+    // Level 1: bottom signal dot.
+    let dot_col = if active >= 1 { active_color } else { inactive_color };
+    draw_aa_disc(buf, width, height, fcx, fcy, 1.65, dot_col);
+
+    // Levels 2..=4: three concentric 90-degree upward fan arcs.
+    let radii = [4.8f32, 8.2f32, 11.6f32];
+    let half_stroke = 0.88f32;
+    let x0 = (cx - 13).max(0);
+    let x1 = (cx + 13).min(width as i32 - 1);
+    let y0 = (bottom_y - 15).max(0);
+    let y1 = bottom_y.min(height as i32 - 1);
+
+    for py in y0..=y1 {
+        let dy = py as f32 - fcy;
+        if dy >= 0.0 {
+            continue;
+        }
+        for px in x0..=x1 {
+            let dx = px as f32 - fcx;
+            // 90-degree upward fan: |dx| <= -dy * 0.96.
+            let cone_dist = dx.abs() - (-dy * 0.96);
+            if cone_dist > 1.0 {
+                continue;
+            }
+            let cone_cov = (0.5 - cone_dist * 0.707).clamp(0.0, 1.0);
+            if cone_cov <= 0.0 {
+                continue;
+            }
+            let dist = (dx * dx + dy * dy).sqrt();
+            for (idx, &rad) in radii.iter().enumerate() {
+                let ring_dist = (dist - rad).abs() - half_stroke;
+                if ring_dist < 1.0 {
+                    let ring_cov = (0.5 - ring_dist).clamp(0.0, 1.0) * cone_cov;
+                    if ring_cov > 0.01 {
+                        let level = (idx as u8) + 2;
+                        let base = if active >= level {
+                            active_color
+                        } else {
+                            inactive_color
+                        };
+                        let a = ((base.a as f32) * ring_cov + 0.5) as u8;
+                        blend_pixel(
+                            buf,
+                            width,
+                            px as u32,
+                            py as u32,
+                            SdfRgba::new(base.r, base.g, base.b, a),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    if secured {
+        draw_padlock_badge(buf, width, height, cx + 4, bottom_y - 7, active_color);
+    }
+}
+
+fn draw_padlock_badge(buf: &mut [u8], width: u32, height: u32, x: i32, y: i32, color: SdfRgba) {
+    // Mini 7x8 padlock: top shackle arch + solid lock body.
+    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 2, y, 3, 1), color);
+    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 1, y + 1, 1, 2), color);
+    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 5, y + 1, 1, 2), color);
+    fill_rect_rgba32(buf, width, height, SdfRect::new(x, y + 3, 7, 5), color);
+}
+
+fn draw_ethernet_icon(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    color: SdfRgba,
+    connected: bool,
+) {
+    // Monitor bezel with subtle tinted screen fill + stand + LAN cable & RJ-45 connector.
     let screen = SdfRect::new(x + 1, y, 14, 10);
+    if connected {
+        fill_rect_rgba32(
+            buf,
+            width,
+            height,
+            SdfRect::new(x + 2, y + 1, 12, 8),
+            SdfRgba::new(color.r, color.g, color.b, 48),
+        );
+    }
     stroke_rounded_rect_sdf_rgba32(
         buf,
         width,
         height,
         screen,
-        CornerRadii::ZERO,
-        1.5,
+        CornerRadii::uniform(1.0),
+        1.2,
         color,
     );
     fill_rect_rgba32(buf, width, height, SdfRect::new(x + 7, y + 10, 2, 3), color);
-    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 3, y + 13, 10, 2), color);
+    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 2, y + 13, 12, 1), color);
+    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 6, y + 12, 4, 3), color);
+
+    // Status indicator dot: emerald green when linked, crimson X when disconnected.
+    if connected {
+        draw_aa_disc(
+            buf,
+            width,
+            height,
+            (x + 12) as f32,
+            (y + 7) as f32,
+            1.6,
+            SdfRgba::rgb(68, 208, 96),
+        );
+    } else {
+        draw_aa_line(
+            buf,
+            width,
+            height,
+            (x + 10) as f32,
+            (y + 5) as f32,
+            (x + 14) as f32,
+            (y + 9) as f32,
+            1.2,
+            SdfRgba::rgb(220, 68, 68),
+        );
+        draw_aa_line(
+            buf,
+            width,
+            height,
+            (x + 14) as f32,
+            (y + 5) as f32,
+            (x + 10) as f32,
+            (y + 9) as f32,
+            1.2,
+            SdfRgba::rgb(220, 68, 68),
+        );
+    }
 }
 
+fn draw_airplane_icon(buf: &mut [u8], width: u32, height: u32, x: i32, y: i32, color: SdfRgba) {
+    // Crisp swept-wing jetliner silhouette pointing right inside 18x14 bounds.
+    let fy = (y + 7) as f32;
+    // Fuselage.
+    draw_aa_line(buf, width, height, (x + 2) as f32, fy, (x + 16) as f32, fy, 2.0, color);
+    // Swept upper and lower main wings.
+    draw_aa_line(
+        buf,
+        width,
+        height,
+        (x + 11) as f32,
+        fy,
+        (x + 6) as f32,
+        (y + 1) as f32,
+        2.1,
+        color,
+    );
+    draw_aa_line(
+        buf,
+        width,
+        height,
+        (x + 11) as f32,
+        fy,
+        (x + 6) as f32,
+        (y + 13) as f32,
+        2.1,
+        color,
+    );
+    // Swept tail stabilizers.
+    draw_aa_line(
+        buf,
+        width,
+        height,
+        (x + 4) as f32,
+        fy,
+        (x + 1) as f32,
+        (y + 3) as f32,
+        1.6,
+        color,
+    );
+    draw_aa_line(
+        buf,
+        width,
+        height,
+        (x + 4) as f32,
+        fy,
+        (x + 1) as f32,
+        (y + 11) as f32,
+        1.6,
+        color,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_toggle_glyph(
     buf: &mut [u8],
     width: u32,
@@ -1602,100 +2504,201 @@ fn draw_toggle_glyph(
     x: i32,
     y: i32,
     color: SdfRgba,
+    use_modern_wifi_arcs: bool,
 ) {
     match id {
         QuickToggleId::Wifi => {
-            draw_wifi_signal_bars(buf, width, height, x, y, 4, color, color);
-        }
-        QuickToggleId::Bluetooth => {
-            // Vertical spine + two diagonal chevrons forming the Bluetooth rune.
-            fill_rect_rgba32(buf, width, height, SdfRect::new(x + 8, y, 2, 14), color);
-            for d in 0..4 {
-                fill_rect_rgba32(buf, width, height, SdfRect::new(x + 10 + d, y + 1 + d, 2, 2), color);
-                fill_rect_rgba32(buf, width, height, SdfRect::new(x + 13 - d, y + 4 + d, 2, 2), color);
-                fill_rect_rgba32(buf, width, height, SdfRect::new(x + 10 + d, y + 7 + d, 2, 2), color);
-                fill_rect_rgba32(buf, width, height, SdfRect::new(x + 13 - d, y + 10 + d, 2, 2), color);
+            if use_modern_wifi_arcs {
+                draw_wifi_arcs(buf, width, height, x + 9, y + 13, 4, color, color, false);
+            } else {
+                draw_wifi_signal_bars(buf, width, height, x, y, 4, color, color);
             }
         }
+        QuickToggleId::Bluetooth => {
+            // Crisp anti-aliased Bluetooth rune: vertical spine + two diamond triangles.
+            let sx = (x + 9) as f32;
+            draw_aa_line(buf, width, height, sx, (y + 1) as f32, sx, (y + 13) as f32, 1.4, color);
+            draw_aa_line(buf, width, height, sx, (y + 1) as f32, (x + 13) as f32, (y + 4) as f32, 1.3, color);
+            draw_aa_line(buf, width, height, (x + 13) as f32, (y + 4) as f32, (x + 5) as f32, (y + 10) as f32, 1.3, color);
+            draw_aa_line(buf, width, height, (x + 5) as f32, (y + 4) as f32, (x + 13) as f32, (y + 10) as f32, 1.3, color);
+            draw_aa_line(buf, width, height, (x + 13) as f32, (y + 10) as f32, sx, (y + 13) as f32, 1.3, color);
+        }
         QuickToggleId::AirplaneMode => {
-            // Fuselage + swept wings + tail stabilizer.
-            fill_rect_rgba32(buf, width, height, SdfRect::new(x + 2, y + 6, 14, 2), color);
-            fill_rect_rgba32(buf, width, height, SdfRect::new(x + 7, y + 1, 3, 12), color);
-            fill_rect_rgba32(buf, width, height, SdfRect::new(x + 2, y + 3, 2, 8), color);
+            draw_airplane_icon(buf, width, height, x, y, color);
         }
         QuickToggleId::BatterySaver => {
             draw_battery_icon(buf, width, height, x, y + 2, 75, color);
         }
         QuickToggleId::NightLight => {
-            // Crescent moon silhouette.
-            fill_rounded_rect_sdf_rgba32(
-                buf,
-                width,
-                height,
-                SdfRect::new(x + 2, y + 1, 12, 12),
-                CornerRadii::uniform(6.0),
-                color,
-            );
-            fill_rounded_rect_sdf_rgba32(
-                buf,
-                width,
-                height,
-                SdfRect::new(x + 7, y + 1, 9, 10),
-                CornerRadii::uniform(4.5),
-                SdfRgba::new(36, 36, 40, 210),
-            );
+            // Geometric SDF crescent moon (no background-color cutout artifact on active tiles).
+            draw_crescent_moon_icon(buf, width, height, x, y, color);
         }
         QuickToggleId::Accessibility => {
             // Head + outstretched arms + legs.
-            fill_rounded_rect_sdf_rgba32(
-                buf,
-                width,
-                height,
-                SdfRect::new(x + 7, y, 4, 4),
-                CornerRadii::uniform(2.0),
-                color,
-            );
-            fill_rect_rgba32(buf, width, height, SdfRect::new(x + 3, y + 5, 12, 2), color);
-            fill_rect_rgba32(buf, width, height, SdfRect::new(x + 8, y + 5, 2, 5), color);
-            fill_rect_rgba32(buf, width, height, SdfRect::new(x + 6, y + 10, 2, 4), color);
-            fill_rect_rgba32(buf, width, height, SdfRect::new(x + 10, y + 10, 2, 4), color);
+            draw_aa_disc(buf, width, height, (x + 9) as f32, (y + 2) as f32, 2.0, color);
+            draw_aa_line(buf, width, height, (x + 3) as f32, (y + 6) as f32, (x + 15) as f32, (y + 6) as f32, 1.6, color);
+            draw_aa_line(buf, width, height, (x + 9) as f32, (y + 6) as f32, (x + 9) as f32, (y + 10) as f32, 1.7, color);
+            draw_aa_line(buf, width, height, (x + 9) as f32, (y + 10) as f32, (x + 6) as f32, (y + 14) as f32, 1.5, color);
+            draw_aa_line(buf, width, height, (x + 9) as f32, (y + 10) as f32, (x + 12) as f32, (y + 14) as f32, 1.5, color);
         }
         QuickToggleId::MobileHotspot => {
-            // Central dot + two concentric signal brackets.
-            fill_rounded_rect_sdf_rgba32(
+            // Central beacon dot + two concentric broadcasting rings.
+            draw_aa_disc(buf, width, height, (x + 9) as f32, (y + 7) as f32, 2.1, color);
+            stroke_rounded_rect_sdf_rgba32(
                 buf,
                 width,
                 height,
-                SdfRect::new(x + 7, y + 5, 4, 4),
-                CornerRadii::uniform(2.0),
+                SdfRect::new(x + 4, y + 2, 10, 10),
+                CornerRadii::uniform(5.0),
+                1.2,
                 color,
             );
             stroke_rounded_rect_sdf_rgba32(
                 buf,
                 width,
                 height,
-                SdfRect::new(x + 3, y + 1, 12, 12),
-                CornerRadii::uniform(6.0),
-                1.5,
-                color,
+                SdfRect::new(x + 1, y - 1, 16, 16),
+                CornerRadii::uniform(8.0),
+                1.1,
+                SdfRgba::new(color.r, color.g, color.b, (color.a as u32 * 3 / 4) as u8),
             );
         }
     }
 }
 
-fn draw_sun_icon(buf: &mut [u8], width: u32, height: u32, x: i32, y: i32, color: SdfRgba) {
-    fill_rounded_rect_sdf_rgba32(
+fn draw_crescent_moon_icon(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    color: SdfRgba,
+) {
+    let ocx = x as f32 + 8.5;
+    let ocy = y as f32 + 7.0;
+    let orad = 6.0f32;
+    let icx = x as f32 + 11.4;
+    let icy = y as f32 + 5.2;
+    let irad = 5.2f32;
+
+    let x0 = (x + 1).max(0);
+    let x1 = (x + 16).min(width as i32 - 1);
+    let y0 = y.max(0);
+    let y1 = (y + 14).min(height as i32 - 1);
+    for py in y0..=y1 {
+        for px in x0..=x1 {
+            let odx = px as f32 - ocx;
+            let ody = py as f32 - ocy;
+            let outer_cov = (orad + 0.5 - (odx * odx + ody * ody).sqrt()).clamp(0.0, 1.0);
+            if outer_cov <= 0.01 {
+                continue;
+            }
+            let idx = px as f32 - icx;
+            let idy = py as f32 - icy;
+            let inner_cov = (irad + 0.5 - (idx * idx + idy * idy).sqrt()).clamp(0.0, 1.0);
+            let cov = outer_cov * (1.0 - inner_cov);
+            if cov > 0.01 {
+                let a = ((color.a as f32) * cov + 0.5) as u8;
+                blend_pixel(
+                    buf,
+                    width,
+                    px as u32,
+                    py as u32,
+                    SdfRgba::new(color.r, color.g, color.b, a),
+                );
+            }
+        }
+    }
+}
+
+fn draw_chevron_right(buf: &mut [u8], width: u32, height: u32, x: i32, y: i32, color: SdfRgba) {
+    draw_aa_line(
         buf,
         width,
         height,
-        SdfRect::new(x + 4, y + 4, 8, 8),
-        CornerRadii::uniform(4.0),
+        x as f32,
+        y as f32,
+        (x + 4) as f32,
+        (y + 4) as f32,
+        1.2,
         color,
     );
-    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 7, y, 2, 3), color);
-    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 7, y + 13, 2, 3), color);
-    fill_rect_rgba32(buf, width, height, SdfRect::new(x, y + 7, 3, 2), color);
-    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 13, y + 7, 3, 2), color);
+    draw_aa_line(
+        buf,
+        width,
+        height,
+        (x + 4) as f32,
+        (y + 4) as f32,
+        x as f32,
+        (y + 8) as f32,
+        1.2,
+        color,
+    );
+}
+
+fn draw_refresh_icon(buf: &mut [u8], width: u32, height: u32, x: i32, y: i32, color: SdfRgba) {
+    stroke_rounded_rect_sdf_rgba32(
+        buf,
+        width,
+        height,
+        SdfRect::new(x, y, 10, 10),
+        CornerRadii::uniform(5.0),
+        1.3,
+        color,
+    );
+    // Arrowhead notch at top-right.
+    draw_aa_line(
+        buf,
+        width,
+        height,
+        (x + 8) as f32,
+        (y + 1) as f32,
+        (x + 11) as f32,
+        (y + 3) as f32,
+        1.2,
+        color,
+    );
+    draw_aa_line(
+        buf,
+        width,
+        height,
+        (x + 10) as f32,
+        y as f32,
+        (x + 11) as f32,
+        (y + 3) as f32,
+        1.2,
+        color,
+    );
+}
+
+fn draw_sun_icon(buf: &mut [u8], width: u32, height: u32, x: i32, y: i32, color: SdfRgba) {
+    let cx = x as f32 + 7.5;
+    let cy = y as f32 + 7.5;
+    draw_aa_disc(buf, width, height, cx, cy, 3.3, color);
+    // 8 radial rays (cardinal + 45-degree diagonals).
+    let dirs: [(f32, f32); 8] = [
+        (1.0, 0.0),
+        (-1.0, 0.0),
+        (0.0, 1.0),
+        (0.0, -1.0),
+        (0.707, 0.707),
+        (-0.707, 0.707),
+        (0.707, -0.707),
+        (-0.707, -0.707),
+    ];
+    for (dx, dy) in dirs {
+        draw_aa_line(
+            buf,
+            width,
+            height,
+            cx + dx * 5.0,
+            cy + dy * 5.0,
+            cx + dx * 7.2,
+            cy + dy * 7.2,
+            1.2,
+            color,
+        );
+    }
 }
 
 fn draw_speaker_icon(
@@ -1707,12 +2710,65 @@ fn draw_speaker_icon(
     active: bool,
     color: SdfRgba,
 ) {
+    // Speaker body and cone.
     fill_rect_rgba32(buf, width, height, SdfRect::new(x + 1, y + 5, 4, 6), color);
-    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 5, y + 3, 3, 10), color);
-    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 8, y + 2, 2, 12), color);
+    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 5, y + 3, 2, 10), color);
+    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 7, y + 2, 2, 12), color);
     if active {
-        fill_rect_rgba32(buf, width, height, SdfRect::new(x + 12, y + 5, 1, 6), color);
-        fill_rect_rgba32(buf, width, height, SdfRect::new(x + 14, y + 3, 1, 10), color);
+        // Two curved anti-aliased acoustic wave arcs.
+        let cx = x as f32 + 9.0;
+        let cy = y as f32 + 7.5;
+        for (rad, spread) in [(3.4f32, 0.65f32), (6.0f32, 0.78f32)] {
+            let x0 = (x + 10).max(0);
+            let x1 = (x + 16).min(width as i32 - 1);
+            let y0 = (y + 1).max(0);
+            let y1 = (y + 14).min(height as i32 - 1);
+            for py in y0..=y1 {
+                for px in x0..=x1 {
+                    let dx = px as f32 - cx;
+                    let dy = py as f32 - cy;
+                    if dx <= 0.5 || dy.abs() > dx * spread + 1.0 {
+                        continue;
+                    }
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    let cov = (0.5 - ((dist - rad).abs() - 0.65)).clamp(0.0, 1.0);
+                    if cov > 0.01 {
+                        let a = ((color.a as f32) * cov + 0.5) as u8;
+                        blend_pixel(
+                            buf,
+                            width,
+                            px as u32,
+                            py as u32,
+                            SdfRgba::new(color.r, color.g, color.b, a),
+                        );
+                    }
+                }
+            }
+        }
+    } else {
+        // Crisp mute X cross.
+        draw_aa_line(
+            buf,
+            width,
+            height,
+            (x + 11) as f32,
+            (y + 5) as f32,
+            (x + 15) as f32,
+            (y + 10) as f32,
+            1.3,
+            color,
+        );
+        draw_aa_line(
+            buf,
+            width,
+            height,
+            (x + 15) as f32,
+            (y + 5) as f32,
+            (x + 11) as f32,
+            (y + 10) as f32,
+            1.3,
+            color,
+        );
     }
 }
 
@@ -1743,19 +2799,170 @@ fn draw_battery_icon(
 }
 
 fn draw_gear_icon(buf: &mut [u8], width: u32, height: u32, x: i32, y: i32, color: SdfRgba) {
+    let cx = x as f32 + 6.5;
+    let cy = y as f32 + 6.5;
     stroke_rounded_rect_sdf_rgba32(
         buf,
         width,
         height,
         SdfRect::new(x + 2, y + 2, 10, 10),
         CornerRadii::uniform(5.0),
-        2.0,
+        1.8,
         color,
     );
-    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 6, y, 2, 3), color);
-    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 6, y + 11, 2, 3), color);
-    fill_rect_rgba32(buf, width, height, SdfRect::new(x, y + 6, 3, 2), color);
-    fill_rect_rgba32(buf, width, height, SdfRect::new(x + 11, y + 6, 3, 2), color);
+    let dirs: [(f32, f32); 8] = [
+        (1.0, 0.0),
+        (-1.0, 0.0),
+        (0.0, 1.0),
+        (0.0, -1.0),
+        (0.707, 0.707),
+        (-0.707, 0.707),
+        (0.707, -0.707),
+        (-0.707, -0.707),
+    ];
+    for (dx, dy) in dirs {
+        draw_aa_line(
+            buf,
+            width,
+            height,
+            cx + dx * 4.5,
+            cy + dy * 4.5,
+            cx + dx * 6.4,
+            cy + dy * 6.4,
+            1.6,
+            color,
+        );
+    }
+}
+
+fn draw_aero_pill_button(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    rect: SdfRect,
+    label: &str,
+) {
+    let radii = CornerRadii::uniform(2.5);
+    fill_rounded_rect_gradient_v(
+        buf,
+        width,
+        height,
+        rect,
+        radii,
+        SdfRgba::rgb(248, 251, 255),
+        SdfRgba::rgb(218, 232, 248),
+    );
+    stroke_rounded_rect_sdf_rgba32(
+        buf,
+        width,
+        height,
+        rect,
+        radii,
+        1.0,
+        SdfRgba::rgb(112, 148, 192),
+    );
+    let style = TextStyle::regular(10.0);
+    let tw = measure_text_px(label, style);
+    let tx = rect.x + ((rect.w - tw) / 2).max(2);
+    draw_text_rgba32(
+        buf,
+        width as usize,
+        tx,
+        rect.y + 5,
+        label,
+        [24, 48, 78, 255],
+        style,
+        rect.right() - 2,
+    );
+}
+
+fn draw_aero_glass_sheen(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    rect: SdfRect,
+    radii: CornerRadii,
+) {
+    let x0 = rect.x.max(0);
+    let y0 = rect.y.max(0);
+    let x1 = rect.right().min(width as i32);
+    let y1 = (rect.y + (rect.h / 2).max(16)).min(height as i32);
+    for y in y0..y1 {
+        let ny = (y - rect.y) as f32 / (rect.h.max(1) as f32);
+        let fade = (1.0 - ny * 2.2).clamp(0.0, 1.0);
+        if fade <= 0.0 {
+            continue;
+        }
+        for x in x0..x1 {
+            let d = rounded_rect_sdf(rect, radii, x as f32 + 0.5, y as f32 + 0.5);
+            if d > 0.5 {
+                continue;
+            }
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            // Diagonal Aero specular band across top-left glass edge.
+            let diag = (x - rect.x) + (y - rect.y) * 2;
+            let band = if (40..115).contains(&diag) || (145..185).contains(&diag) {
+                34.0
+            } else {
+                12.0
+            };
+            let a = (band * fade * cov) as u8;
+            if a > 0 {
+                blend_pixel(buf, width, x as u32, y as u32, SdfRgba::new(255, 255, 255, a));
+            }
+        }
+    }
+}
+
+fn draw_classic_close_glyph(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    color: SdfRgba,
+) {
+    // Crisp 7x7 classic 2px-wide Marlett X glyph.
+    for i in 0..7 {
+        fill_rect_rgba32(buf, width, height, SdfRect::new(x + i, y + i, 2, 1), color);
+        fill_rect_rgba32(buf, width, height, SdfRect::new(x + 6 - i, y + i, 2, 1), color);
+    }
+}
+
+fn draw_dotted_focus_rect(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    r: SdfRect,
+    color: SdfRgba,
+) {
+    if r.w < 3 || r.h < 3 {
+        return;
+    }
+    let x0 = r.x;
+    let x1 = r.right() - 1;
+    let y0 = r.y;
+    let y1 = r.bottom() - 1;
+    for x in (x0..=x1).step_by(2) {
+        if x >= 0 && x < width as i32 {
+            if y0 >= 0 && y0 < height as i32 {
+                blend_pixel(buf, width, x as u32, y0 as u32, color);
+            }
+            if y1 >= 0 && y1 < height as i32 {
+                blend_pixel(buf, width, x as u32, y1 as u32, color);
+            }
+        }
+    }
+    for y in (y0..=y1).step_by(2) {
+        if y >= 0 && y < height as i32 {
+            if x0 >= 0 && x0 < width as i32 {
+                blend_pixel(buf, width, x0 as u32, y as u32, color);
+            }
+            if x1 >= 0 && x1 < width as i32 {
+                blend_pixel(buf, width, x1 as u32, y as u32, color);
+            }
+        }
+    }
 }
 
 fn draw_classic_button(buf: &mut [u8], width: u32, height: u32, rect: SdfRect, label: &str) {
@@ -1778,12 +2985,23 @@ fn draw_classic_button(buf: &mut [u8], width: u32, height: u32, rect: SdfRect, l
 }
 
 fn draw_group_box(buf: &mut [u8], width: u32, height: u32, rect: SdfRect, title: &str) {
-    let border = SdfRect::new(rect.x, rect.y + 5, rect.w, (rect.h - 5).max(0));
+    // Authentic Win2k/XP 2px etched group box (#808080 shadow + #FFFFFF highlight).
+    let outer = SdfRect::new(rect.x, rect.y + 5, rect.w, (rect.h - 5).max(0));
+    let inner = SdfRect::new(rect.x + 1, rect.y + 6, (rect.w - 2).max(0), (rect.h - 7).max(0));
     stroke_rounded_rect_sdf_rgba32(
         buf,
         width,
         height,
-        border,
+        inner,
+        CornerRadii::ZERO,
+        1.0,
+        SdfRgba::rgb(255, 255, 255),
+    );
+    stroke_rounded_rect_sdf_rgba32(
+        buf,
+        width,
+        height,
+        outer,
         CornerRadii::ZERO,
         1.0,
         SdfRgba::rgb(128, 128, 128),
@@ -1806,6 +3024,168 @@ fn draw_group_box(buf: &mut [u8], width: u32, height: u32, rect: SdfRect, title:
         TextStyle::regular(11.0),
         rect.right() - 6,
     );
+}
+
+#[inline]
+fn rounded_rect_sdf(rect: SdfRect, radii: CornerRadii, px: f32, py: f32) -> f32 {
+    let cx = rect.x as f32 + rect.w as f32 * 0.5;
+    let cy = rect.y as f32 + rect.h as f32 * 0.5;
+    let hx = rect.w as f32 * 0.5;
+    let hy = rect.h as f32 * 0.5;
+    let dx = px - cx;
+    let dy = py - cy;
+    let r = if dx < 0.0 {
+        if dy < 0.0 { radii.tl } else { radii.bl }
+    } else if dy < 0.0 {
+        radii.tr
+    } else {
+        radii.br
+    };
+    let qx = dx.abs() - hx + r;
+    let qy = dy.abs() - hy + r;
+    let out = (qx.max(0.0) * qx.max(0.0) + qy.max(0.0) * qy.max(0.0)).sqrt();
+    let inside = qx.max(qy).min(0.0);
+    out + inside - r
+}
+
+fn fill_rounded_rect_gradient_v(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    rect: SdfRect,
+    radii: CornerRadii,
+    top: SdfRgba,
+    bottom: SdfRgba,
+) {
+    if rect.is_empty() {
+        return;
+    }
+    let x0 = rect.x.max(0);
+    let y0 = rect.y.max(0);
+    let x1 = rect.right().min(width as i32);
+    let y1 = rect.bottom().min(height as i32);
+    let span = (rect.h - 1).max(1) as f32;
+    for y in y0..y1 {
+        let t = ((y - rect.y) as f32 / span).clamp(0.0, 1.0);
+        let cr = (top.r as f32 + (bottom.r as f32 - top.r as f32) * t) as u8;
+        let cg = (top.g as f32 + (bottom.g as f32 - top.g as f32) * t) as u8;
+        let cb = (top.b as f32 + (bottom.b as f32 - top.b as f32) * t) as u8;
+        let ca = top.a as f32 + (bottom.a as f32 - top.a as f32) * t;
+        for x in x0..x1 {
+            let d = rounded_rect_sdf(rect, radii, x as f32 + 0.5, y as f32 + 0.5);
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            if cov > 0.004 {
+                let a = (ca * cov + 0.5) as u8;
+                blend_pixel(buf, width, x as u32, y as u32, SdfRgba::new(cr, cg, cb, a));
+            }
+        }
+    }
+}
+
+fn fill_vertical_gradient(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    rect: SdfRect,
+    top: SdfRgba,
+    bottom: SdfRgba,
+) {
+    if rect.is_empty() {
+        return;
+    }
+    let x0 = rect.x.max(0);
+    let y0 = rect.y.max(0);
+    let x1 = rect.right().min(width as i32);
+    let y1 = rect.bottom().min(height as i32);
+    let span = (rect.h - 1).max(1) as f32;
+    for y in y0..y1 {
+        let t = ((y - rect.y) as f32 / span).clamp(0.0, 1.0);
+        let r = (top.r as f32 + (bottom.r as f32 - top.r as f32) * t) as u8;
+        let g = (top.g as f32 + (bottom.g as f32 - top.g as f32) * t) as u8;
+        let b = (top.b as f32 + (bottom.b as f32 - top.b as f32) * t) as u8;
+        let a = (top.a as f32 + (bottom.a as f32 - top.a as f32) * t) as u8;
+        let c = SdfRgba::new(r, g, b, a);
+        for x in x0..x1 {
+            blend_pixel(buf, width, x as u32, y as u32, c);
+        }
+    }
+}
+
+fn draw_aa_disc(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    color: SdfRgba,
+) {
+    let x0 = ((cx - radius - 1.0).floor() as i32).max(0);
+    let x1 = ((cx + radius + 1.0).ceil() as i32).min(width as i32 - 1);
+    let y0 = ((cy - radius - 1.0).floor() as i32).max(0);
+    let y1 = ((cy + radius + 1.0).ceil() as i32).min(height as i32 - 1);
+    for py in y0..=y1 {
+        for px in x0..=x1 {
+            let dx = px as f32 - cx;
+            let dy = py as f32 - cy;
+            let cov = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+            if cov > 0.01 {
+                let a = ((color.a as f32) * cov + 0.5) as u8;
+                blend_pixel(
+                    buf,
+                    width,
+                    px as u32,
+                    py as u32,
+                    SdfRgba::new(color.r, color.g, color.b, a),
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_aa_line(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    thickness: f32,
+    color: SdfRgba,
+) {
+    let half = (thickness * 0.5).max(0.45);
+    let pad = half + 1.2;
+    let min_x = (x0.min(x1) - pad).floor().max(0.0) as i32;
+    let max_x = (x0.max(x1) + pad).ceil().min(width as f32 - 1.0) as i32;
+    let min_y = (y0.min(y1) - pad).floor().max(0.0) as i32;
+    let max_y = (y0.max(y1) + pad).ceil().min(height as f32 - 1.0) as i32;
+    let vx = x1 - x0;
+    let vy = y1 - y0;
+    let len_sq = (vx * vx + vy * vy).max(1e-6);
+
+    for py in min_y..=max_y {
+        for px in min_x..=max_x {
+            let wx = px as f32 - x0;
+            let wy = py as f32 - y0;
+            let t = ((wx * vx + wy * vy) / len_sq).clamp(0.0, 1.0);
+            let dx = wx - vx * t;
+            let dy = wy - vy * t;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let cov = (half + 0.5 - dist).clamp(0.0, 1.0);
+            if cov > 0.01 {
+                let a = ((color.a as f32) * cov + 0.5) as u8;
+                blend_pixel(
+                    buf,
+                    width,
+                    px as u32,
+                    py as u32,
+                    SdfRgba::new(color.r, color.g, color.b, a),
+                );
+            }
+        }
+    }
 }
 
 fn draw_bevel_3d(buf: &mut [u8], width: u32, height: u32, r: SdfRect, raised: bool) {
@@ -2208,5 +3588,148 @@ mod tests {
             render_network_flyout_rgba32(&mut buf, 400, 440, rect, &state);
             assert_eq!(count_non_zero_pixels(&buf), 0);
         }
+    }
+
+    fn count_diff_pixels(a: &[u8], b: &[u8]) -> usize {
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(pa, pb)| pa != pb)
+            .count()
+    }
+
+    #[test]
+    fn wifi_connect_disconnect_and_ethernet_status_transitions() {
+        let mut state = NetworkFlyoutState::new(NetworkEra::Win10Fluent);
+        // Default state has both Ethernet (index 1) and Wi-Fi (index 0) connected.
+        assert_eq!(state.active_wifi().map(|n| n.name.as_str()), Some("vibeOS-5G"));
+        assert_eq!(state.active_ethernet().map(|n| n.name.as_str()), Some("Ethernet"));
+        // Primary connection prefers wired Ethernet over Wi-Fi.
+        assert_eq!(state.primary_connection().map(|n| n.name.as_str()), Some("Ethernet"));
+
+        // Disconnect Wi-Fi index 0 -> status returns to "Secured", Ethernet remains connected.
+        assert!(state.disconnect_network(0));
+        assert!(!state.networks[0].connected);
+        assert_eq!(state.networks[0].status_line, "Secured");
+        assert!(state.active_wifi().is_none());
+        assert!(state.active_ethernet().is_some());
+        // Disconnecting already-disconnected network returns false.
+        assert!(!state.disconnect_network(0));
+
+        // Connect Wi-Fi index 2 ("vibeOS-Guest") -> active_wifi updates cleanly.
+        assert!(state.select_network(2));
+        assert_eq!(state.active_wifi().map(|n| n.name.as_str()), Some("vibeOS-Guest"));
+        assert_eq!(state.networks[2].status_line, "Connected, secured");
+
+        // Disconnect Ethernet -> primary_connection falls back to active Wi-Fi.
+        assert!(state.disconnect_network(1));
+        assert!(!state.networks[1].connected);
+        assert_eq!(state.networks[1].signal_bars, 0);
+        assert_eq!(state.networks[1].status_line, "Disconnected");
+        assert!(state.active_ethernet().is_none());
+        assert_eq!(state.primary_connection().map(|n| n.name.as_str()), Some("vibeOS-Guest"));
+
+        // Reconnect Ethernet -> restores signal_bars to 4 and primary status.
+        assert!(state.select_network(1));
+        assert!(state.networks[1].connected);
+        assert_eq!(state.networks[1].signal_bars, 4);
+        assert_eq!(state.primary_connection().map(|n| n.name.as_str()), Some("Ethernet"));
+    }
+
+    #[test]
+    fn airplane_mode_toggle_updates_radios_and_renders_distinct_chrome_across_eras() {
+        for era in [
+            NetworkEra::Win7Aero,
+            NetworkEra::Win10Fluent,
+            NetworkEra::Win11Mica,
+        ] {
+            let mut state = NetworkFlyoutState::new(era);
+            let (w, h) = era.default_dimensions();
+            let rect = SdfRect::new(20, 20, w, h);
+            let cw = (w + 40) as u32;
+            let ch = (h + 40) as u32;
+            let mut buf_normal = vec![0u8; (cw * ch * 4) as usize];
+            let mut buf_airplane = vec![0u8; (cw * ch * 4) as usize];
+
+            render_network_flyout_rgba32(&mut buf_normal, cw, ch, rect, &state);
+
+            // Toggle Airplane mode ON: turns off Wi-Fi, Bluetooth, Hotspot, and disconnects Wi-Fi
+            // while preserving wired Ethernet.
+            assert!(state.toggle(QuickToggleId::AirplaneMode));
+            assert!(state.airplane_mode);
+            assert!(!state.wifi_enabled);
+            assert!(!state.bluetooth_enabled);
+            assert!(!state.mobile_hotspot);
+            assert!(state.active_wifi().is_none());
+            assert!(state.active_ethernet().is_some());
+
+            render_network_flyout_rgba32(&mut buf_airplane, cw, ch, rect, &state);
+            let diff = count_diff_pixels(&buf_normal, &buf_airplane);
+            assert!(
+                diff > 200,
+                "expected significant visual change when toggling Airplane mode in {era:?} (diff={diff})"
+            );
+        }
+    }
+
+    #[test]
+    fn win7_aero_header_and_rows_reflect_ethernet_and_disconnect_state() {
+        let mut state = NetworkFlyoutState::new(NetworkEra::Win7Aero);
+        let (w, h) = NetworkEra::Win7Aero.default_dimensions();
+        let rect = SdfRect::new(16, 16, w, h);
+        let cw = (w + 32) as u32;
+        let ch = (h + 32) as u32;
+        let mut buf_connected = vec![0u8; (cw * ch * 4) as usize];
+        let mut buf_disconnected = vec![0u8; (cw * ch * 4) as usize];
+
+        render_network_flyout_rgba32(&mut buf_connected, cw, ch, rect, &state);
+
+        // Disconnect both Wi-Fi and Ethernet so Win 7 VAN header switches to "Not connected".
+        assert!(state.disconnect_network(0));
+        assert!(state.disconnect_network(1));
+        assert!(state.primary_connection().is_none());
+
+        render_network_flyout_rgba32(&mut buf_disconnected, cw, ch, rect, &state);
+        assert!(
+            count_diff_pixels(&buf_connected, &buf_disconnected) > 150,
+            "expected Win 7 Aero header and row chrome to visually update on disconnect"
+        );
+    }
+
+    #[test]
+    fn win11_active_night_light_crescent_and_ethernet_status_card_render_cleanly() {
+        let mut state = NetworkFlyoutState::new(NetworkEra::Win11Mica);
+        state.toggle(QuickToggleId::NightLight);
+        assert!(state.night_light);
+
+        let (w, h) = NetworkEra::Win11Mica.default_dimensions();
+        let rect = SdfRect::new(20, 20, w, h);
+        let cw = (w + 40) as u32;
+        let ch = (h + 40) as u32;
+        let mut buf_eth_on = vec![0u8; (cw * ch * 4) as usize];
+        render_network_flyout_rgba32(&mut buf_eth_on, cw, ch, rect, &state);
+
+        // Verify the active Night Light tile uses accent blue fill without any dark gray smudge
+        // in the moon cutout region (just right of the crescent).
+        let layout = compute_network_flyout_layout(state.era, rect, state.networks.len());
+        let nl_btn = layout.tiles[4].button_rect;
+        let cutout_px = pixel_at(
+            &buf_eth_on,
+            cw,
+            nl_btn.x + (nl_btn.w / 2) + 3,
+            nl_btn.y + (nl_btn.h / 2) - 2,
+        );
+        assert!(
+            cutout_px[2] > 200,
+            "expected Win 11 accent blue inside active Night Light crescent cutout, got {cutout_px:?}"
+        );
+
+        // Disconnecting Ethernet should visually update the Win 11 status strip Ethernet badge.
+        assert!(state.disconnect_network(1));
+        let mut buf_eth_off = vec![0u8; (cw * ch * 4) as usize];
+        render_network_flyout_rgba32(&mut buf_eth_off, cw, ch, rect, &state);
+        assert!(
+            count_diff_pixels(&buf_eth_on, &buf_eth_off) > 80,
+            "expected Win 11 Ethernet status pill to update when Ethernet disconnects"
+        );
     }
 }

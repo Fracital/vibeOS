@@ -1,0 +1,200 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+	width: 1024px;
+	height: 768px;
+	overflow: hidden;
+	background: #003a70 url("windows-real/wallpapers/win10-img0.jpg") center center / cover no-repeat;
+	font-family: "Liberation Sans", sans-serif;
+	position: relative;
+}
+.desktop-icon {
+	position: absolute;
+	width: 75px;
+	height: 75px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	text-align: center;
+	padding-top: 4px;
+}
+.icon-img {
+	width: 32px;
+	height: 32px;
+	margin-bottom: 4px;
+}
+.icon-label {
+	font-size: 11px;
+	line-height: 13px;
+	color: #ffffff;
+	text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85), 0 0 3px rgba(0, 0, 0, 0.75);
+	max-width: 72px;
+}
+.taskbar {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	height: 40px;
+	background: rgba(16, 16, 16, 0.925);
+	border-top: 1px solid rgba(255, 255, 255, 0.08);
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+}
+.tb-left {
+	display: flex;
+	align-items: center;
+	height: 100%;
+}
+.start-btn {
+	width: 48px;
+	height: 40px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+.start-btn img {
+	width: 16px;
+	height: 16px;
+}
+.search-box {
+	width: 240px;
+	height: 36px;
+	margin: 2px 0;
+	background: #ffffff;
+	border: 1px solid #d9d9d9;
+	display: flex;
+	align-items: center;
+	padding: 0 12px;
+	gap: 10px;
+	color: #5c5c5c;
+	font-size: 13px;
+}
+.search-icon {
+	width: 13px;
+	height: 13px;
+	border: 1.5px solid #383838;
+	border-radius: 50%;
+}
+.task-view-btn {
+	width: 48px;
+	height: 40px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+.task-view-btn img {
+	width: 18px;
+	height: 18px;
+}
+.pin-btn {
+	width: 48px;
+	height: 40px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+.pin-btn img {
+	width: 24px;
+	height: 24px;
+}
+.tb-right {
+	display: flex;
+	align-items: center;
+	height: 100%;
+	gap: 8px;
+}
+.tray-icons {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.tray-icons img {
+	width: 16px;
+	height: 16px;
+}
+.clock {
+	width: 68px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	color: #ffffff;
+	font-size: 11px;
+	line-height: 13px;
+}
+.action-center {
+	width: 40px;
+	height: 40px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+.ac-bubble {
+	width: 15px;
+	height: 12px;
+	border: 1.5px solid #ffffff;
+	border-radius: 1px;
+}
+.show-desktop {
+	width: 6px;
+	height: 100%;
+	border-left: 1px solid #404040;
+}
+</style>
+</head>
+<body>
+<div class="desktop-icon" style="left:12px;top:10px;">
+				<img class="icon-img" src="windows-real/win10/computer.png" width="32" height="32" alt="" />
+				<div class="icon-label">This PC</div>
+			</div>
+<div class="desktop-icon" style="left:12px;top:96px;">
+				<img class="icon-img" src="windows-real/win10/recycle-bin-empty.png" width="32" height="32" alt="" />
+				<div class="icon-label">Recycle Bin</div>
+			</div>
+<div class="desktop-icon" style="left:12px;top:182px;">
+				<img class="icon-img" src="windows-real/win10/cmd.png" width="32" height="32" alt="" />
+				<div class="icon-label">Command Prompt</div>
+			</div>
+<div class="desktop-icon" style="left:12px;top:268px;">
+				<img class="icon-img" src="windows-real/win10/notepad.png" width="32" height="32" alt="" />
+				<div class="icon-label">Notepad</div>
+			</div>
+<div class="taskbar">
+	<div class="tb-left">
+		<div class="start-btn">
+			<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAMklEQVR4nGNgoAD8////P1GK8AGciog2AK/JI8SAgQcDHwYDbwAuRSQZQE4gE20AIcMBwTltr66uF3wAAAAASUVORK5CYII=" width="16" height="16" alt="" />
+		</div>
+		<div class="search-box">
+			<div class="search-icon"></div>
+			<span>Type here to search</span>
+		</div>
+		<div class="task-view-btn"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAfklEQVR4nO3VSwrAIAwEUI/gkXuz3EhcuK8IIi1NcaOZAbMYESLyIH5CyiUg04a7Z9Wms/1edQdQAVaHFnD1DAA0FACrFsSUizzqbR4tAaKsEctrqEKPAsBbMD2EuwFqjgR8nmJrwO9n5IDdTzEvwDp8AHgLaADwa+gAGACaCg0qg7mO31iBAAAAAElFTkSuQmCC" width="18" height="18" alt="" /></div>
+		<div class="pin-btn"><img src="windows-real/win10/explorer.png" width="24" height="24" alt="" /></div>
+		<div class="pin-btn"><img src="windows-real/win10/notepad.png" width="24" height="24" alt="" /></div>
+		<div class="pin-btn"><img src="windows-real/win10/cmd.png" width="24" height="24" alt="" /></div>
+		<div class="pin-btn"><img src="windows-real/win10/taskmgr.png" width="24" height="24" alt="" /></div>
+	</div>
+	<div class="tb-right">
+		<div class="tray-icons">
+			<img src="windows-real/common/tray-chevron-light.png" width="14" height="14" alt="" />
+			<img src="windows-real/win10/wifi-tray.png" width="16" height="16" alt="" />
+			<img src="windows-real/win10/volume-tray.png" width="16" height="16" alt="" />
+		</div>
+		<div class="clock">
+			<span>8:55 PM</span>
+			<span>12/14/2026</span>
+		</div>
+		<div class="action-center">
+			<div class="ac-bubble"></div>
+		</div>
+		<div class="show-desktop"></div>
+	</div>
+</div>
+</body>
+</html>

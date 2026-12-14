@@ -38,7 +38,6 @@ import {
 import {
 	VIBEDOS_HOST_PROTOCOL,
 	buildRemoteChunkUrl,
-	domCodeToPs2Scancodes,
 	type GuestWindowEra,
 	type GuestWindowInfo,
 	type HostToRunnerMsg,
@@ -59,11 +58,97 @@ import {
 } from './seamlessMode';
 import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
 
-function isEditableOrMenuElement(target: EventTarget | null): boolean {
-	return isEditableOrMenuTarget(target);
+export type { VibeDosBootProgress, VibeDosGpuInfo, VibeDosShaderMode };
+
+type RunnerMessageType = RunnerToHostMsg['type'];
+type RunnerMessageOf<T extends RunnerMessageType> = Extract<RunnerToHostMsg, { type: T }>;
+type RunnerMessageHandlerMap = {
+	[K in RunnerMessageType]: (msg: RunnerMessageOf<K>, sequence: number) => void;
+};
+
+type LiveDiskInfo = {
+	size: number;
+	sectorSize: number;
+	drive: number;
+	readOnly: boolean;
+};
+
+function isHelloHandshakeMsg(
+	data: unknown
+): data is Extract<VibeDosHandshakeMsg, { type: 'hello' }> {
+	if (!data || typeof data !== 'object') return false;
+	const candidate = data as Record<string, unknown>;
+	return (
+		candidate.protocol === VIBEDOS_HOST_PROTOCOL &&
+		candidate.type === 'hello' &&
+		typeof candidate.crossOriginIsolated === 'boolean'
+	);
 }
 
-export type { VibeDosBootProgress, VibeDosGpuInfo, VibeDosShaderMode };
+interface PendingBridgeEntry<T> {
+	timer: number;
+	resolve: (value: T) => void;
+	reject: (err: Error) => void;
+}
+
+class PendingBridgeRequests<T> {
+	private readonly entries = new Map<number, PendingBridgeEntry<T>>();
+
+	register(
+		requestId: number,
+		timeoutMs: number,
+		onTimeout: (entry: PendingBridgeEntry<T>) => void
+	): Promise<T> {
+		return new Promise<T>((resolve, reject) => {
+			const entry: PendingBridgeEntry<T> = {
+				timer: 0,
+				resolve,
+				reject,
+			};
+			entry.timer = window.setTimeout(() => {
+				const pending = this.entries.get(requestId);
+				if (!pending) return;
+				this.entries.delete(requestId);
+				onTimeout(pending);
+			}, timeoutMs);
+			this.entries.set(requestId, entry);
+		});
+	}
+
+	resolve(requestId: number, value: T): boolean {
+		const pending = this.entries.get(requestId);
+		if (!pending) return false;
+		this.entries.delete(requestId);
+		window.clearTimeout(pending.timer);
+		pending.resolve(value);
+		return true;
+	}
+
+	reject(requestId: number, err: Error): boolean {
+		const pending = this.entries.get(requestId);
+		if (!pending) return false;
+		this.entries.delete(requestId);
+		window.clearTimeout(pending.timer);
+		pending.reject(err);
+		return true;
+	}
+
+	resolveAll(value: T): void {
+		for (const pending of this.entries.values()) {
+			window.clearTimeout(pending.timer);
+			pending.resolve(value);
+		}
+		this.entries.clear();
+	}
+
+	rejectAll(message: string): void {
+		for (const pending of this.entries.values()) {
+			window.clearTimeout(pending.timer);
+			pending.reject(new Error(message));
+		}
+		this.entries.clear();
+	}
+}
 
 const EL_TORITO_SECTOR_SIZE = 2048;
 const EL_TORITO_SIG = 'EL TORITO SPECIFICATION';
@@ -464,7 +549,6 @@ setVmAssetFetch((url, init) => directFetchWithWispFallback(url, { signal: init.s
 async function fetchBytesWithProgress(
 	url: string,
 	label: string,
-	_useRelay: boolean,
 	signal: AbortSignal,
 	onProgress?: (label: string, fraction: number) => void
 ): Promise<Uint8Array> {
@@ -882,7 +966,7 @@ export async function loadDiskSlotBytes(
 		const imageName = slot.image || slot.label;
 		if (!imageName) return null;
 		const url = slot.url ? assetUrl(slot.url) : assetUrl(`/scripts/v86/images/${imageName}`);
-		return await fetchBytesWithProgress(url, imageName, false, signal, onProgress);
+		return await fetchBytesWithProgress(url, imageName, signal, onProgress);
 	}
 
 	if (slot.source === 'remote' && slot.url) {
@@ -917,7 +1001,6 @@ export async function loadDiskSlotBytes(
 		return await fetchBytesWithProgress(
 			slot.url,
 			slot.label || slot.url,
-			needsStompRelay(slot.url),
 			signal,
 			onProgress
 		);
@@ -943,27 +1026,12 @@ export class VibeDosSession implements VmSession {
 	private assetPrefetch: VmPrefetchHandle | null = null;
 
 	private reqIdCounter = 1;
-	private pendingRegsRequests = new Map<number, (regs: VibeDosCpuRegs | null) => void>();
-	private pendingSaveStateRequests = new Map<
-		number,
-		{ resolve: (buf: ArrayBuffer) => void; reject: (err: Error) => void }
-	>();
-	private pendingRestoreStateRequests = new Map<
-		number,
-		{ resolve: () => void; reject: (err: Error) => void }
-	>();
-	private pendingDiskInfoRequests = new Map<
-		number,
-		(info: { size: number; sectorSize: number; drive: number; readOnly: boolean } | null) => void
-	>();
-	private pendingDiskReadRequests = new Map<
-		number,
-		{ resolve: (data: Uint8Array) => void; reject: (err: Error) => void }
-	>();
-	private pendingDiskWriteRequests = new Map<
-		number,
-		{ resolve: () => void; reject: (err: Error) => void }
-	>();
+	private readonly pendingRegsRequests = new PendingBridgeRequests<VibeDosCpuRegs | null>();
+	private readonly pendingSaveStateRequests = new PendingBridgeRequests<ArrayBuffer>();
+	private readonly pendingRestoreStateRequests = new PendingBridgeRequests<void>();
+	private readonly pendingDiskInfoRequests = new PendingBridgeRequests<LiveDiskInfo | null>();
+	private readonly pendingDiskReadRequests = new PendingBridgeRequests<Uint8Array>();
+	private readonly pendingDiskWriteRequests = new PendingBridgeRequests<void>();
 	private lastPreviewDataUrl: string | null = null;
 	private lastScreenshotDataUrl: string | null = null;
 
@@ -1145,35 +1213,21 @@ export class VibeDosSession implements VmSession {
 	async getRegs(): Promise<VibeDosCpuRegs | null> {
 		if (!this.port || this.destroyed) return null;
 		const requestId = this.reqIdCounter++;
-		return await new Promise<VibeDosCpuRegs | null>((resolve) => {
-			const timer = window.setTimeout(() => {
-				if (this.pendingRegsRequests.delete(requestId)) {
-					resolve(null);
-				}
-			}, 2000);
-			this.pendingRegsRequests.set(requestId, (regs) => {
-				window.clearTimeout(timer);
-				resolve(regs);
-			});
-			this.postToRunner({ type: 'get-regs', requestId });
-		});
+		const promise = this.pendingRegsRequests.register(requestId, 2000, (entry) =>
+			entry.resolve(null)
+		);
+		this.postToRunner({ type: 'get-regs', requestId });
+		return await promise;
 	}
 
-	async getLiveDiskInfo(): Promise<{ size: number; sectorSize: number; drive: number; readOnly: boolean } | null> {
+	async getLiveDiskInfo(): Promise<LiveDiskInfo | null> {
 		if (!this.port || this.destroyed) return null;
 		const requestId = this.reqIdCounter++;
-		return await new Promise((resolve) => {
-			const timer = window.setTimeout(() => {
-				if (this.pendingDiskInfoRequests.delete(requestId)) {
-					resolve(null);
-				}
-			}, 3000);
-			this.pendingDiskInfoRequests.set(requestId, (info) => {
-				window.clearTimeout(timer);
-				resolve(info);
-			});
-			this.postToRunner({ type: 'vm-disk-info', requestId });
-		});
+		const promise = this.pendingDiskInfoRequests.register(requestId, 3000, (entry) =>
+			entry.resolve(null)
+		);
+		this.postToRunner({ type: 'vm-disk-info', requestId });
+		return await promise;
 	}
 
 	async readLiveDisk(offset: number, length: number): Promise<Uint8Array> {
@@ -1181,24 +1235,11 @@ export class VibeDosSession implements VmSession {
 			throw new Error('vibeDOS session is not running.');
 		}
 		const requestId = this.reqIdCounter++;
-		return await new Promise<Uint8Array>((resolve, reject) => {
-			const timer = window.setTimeout(() => {
-				if (this.pendingDiskReadRequests.delete(requestId)) {
-					reject(new Error('Timed out reading live VM disk.'));
-				}
-			}, 10000);
-			this.pendingDiskReadRequests.set(requestId, {
-				resolve: (data) => {
-					window.clearTimeout(timer);
-					resolve(data);
-				},
-				reject: (err) => {
-					window.clearTimeout(timer);
-					reject(err);
-				},
-			});
-			this.postToRunner({ type: 'vm-disk-read', requestId, offset, length });
-		});
+		const promise = this.pendingDiskReadRequests.register(requestId, 10000, (entry) =>
+			entry.reject(new Error('Timed out reading live VM disk.'))
+		);
+		this.postToRunner({ type: 'vm-disk-read', requestId, offset, length });
+		return await promise;
 	}
 
 	async writeLiveDisk(offset: number, data: Uint8Array): Promise<void> {
@@ -1208,27 +1249,14 @@ export class VibeDosSession implements VmSession {
 		const requestId = this.reqIdCounter++;
 		const copy = new Uint8Array(data.byteLength);
 		copy.set(data);
-		return await new Promise<void>((resolve, reject) => {
-			const timer = window.setTimeout(() => {
-				if (this.pendingDiskWriteRequests.delete(requestId)) {
-					reject(new Error('Timed out writing live VM disk.'));
-				}
-			}, 10000);
-			this.pendingDiskWriteRequests.set(requestId, {
-				resolve: () => {
-					window.clearTimeout(timer);
-					resolve();
-				},
-				reject: (err) => {
-					window.clearTimeout(timer);
-					reject(err);
-				},
-			});
-			this.postToRunner(
-				{ type: 'vm-disk-write', requestId, offset, data: copy },
-				copy.byteLength > 0 ? [copy.buffer] : undefined
-			);
-		});
+		const promise = this.pendingDiskWriteRequests.register(requestId, 10000, (entry) =>
+			entry.reject(new Error('Timed out writing live VM disk.'))
+		);
+		this.postToRunner(
+			{ type: 'vm-disk-write', requestId, offset, data: copy },
+			copy.byteLength > 0 ? [copy.buffer] : undefined
+		);
+		return await promise;
 	}
 
 	isRunning(): boolean {
@@ -1453,7 +1481,7 @@ export class VibeDosSession implements VmSession {
 							}
 						}
 					}
-					(trace as unknown as { packUrls: readonly string[] }).packUrls = hdaStream.extentDevice?.packUrls ?? [];
+					trace.packUrls = hdaStream.extentDevice?.packUrls ?? [];
 					if (sequence === this.generation && !this.destroyed) {
 						this.callbacks.onProgress?.(`Ready to stream ${hdaStream.label}`, 0.8);
 					}
@@ -1813,8 +1841,8 @@ export class VibeDosSession implements VmSession {
 
 			const onHello = (event: MessageEvent): void => {
 				if (event.origin !== target.origin || event.source !== iframe.contentWindow) return;
-				const data = event.data as VibeDosHandshakeMsg | null;
-				if (!data || data.protocol !== VIBEDOS_HOST_PROTOCOL || data.type !== 'hello') return;
+				if (!isHelloHandshakeMsg(event.data)) return;
+				const data = event.data;
 
 				const channel = new MessageChannel();
 				const attachMsg: VibeDosHandshakeMsg = {
@@ -1853,30 +1881,12 @@ export class VibeDosSession implements VmSession {
 		this.lastSentGuestResize = null;
 		this.seamlessFrameInFlight = false;
 		this.seamlessFrameRequestedAt = 0;
-		for (const resolve of this.pendingRegsRequests.values()) {
-			resolve(null);
-		}
-		this.pendingRegsRequests.clear();
-		for (const pending of this.pendingSaveStateRequests.values()) {
-			pending.reject(new Error('vibeDOS session closed before saveState completed.'));
-		}
-		this.pendingSaveStateRequests.clear();
-		for (const pending of this.pendingRestoreStateRequests.values()) {
-			pending.reject(new Error('vibeDOS session closed before restoreState completed.'));
-		}
-		this.pendingRestoreStateRequests.clear();
-		for (const resolve of this.pendingDiskInfoRequests.values()) {
-			resolve(null);
-		}
-		this.pendingDiskInfoRequests.clear();
-		for (const pending of this.pendingDiskReadRequests.values()) {
-			pending.reject(new Error('vibeDOS session closed before live disk read completed.'));
-		}
-		this.pendingDiskReadRequests.clear();
-		for (const pending of this.pendingDiskWriteRequests.values()) {
-			pending.reject(new Error('vibeDOS session closed before live disk write completed.'));
-		}
-		this.pendingDiskWriteRequests.clear();
+		this.pendingRegsRequests.resolveAll(null);
+		this.pendingSaveStateRequests.rejectAll('vibeDOS session closed before saveState completed.');
+		this.pendingRestoreStateRequests.rejectAll('vibeDOS session closed before restoreState completed.');
+		this.pendingDiskInfoRequests.resolveAll(null);
+		this.pendingDiskReadRequests.rejectAll('vibeDOS session closed before live disk read completed.');
+		this.pendingDiskWriteRequests.rejectAll('vibeDOS session closed before live disk write completed.');
 
 		if (this.port) {
 			this.postToRunner({ type: 'stop' });
@@ -1924,7 +1934,7 @@ export class VibeDosSession implements VmSession {
 			if (!this.focused || !this.keyboardEnabled || !this.running || this.paused) return false;
 			// When the iframe itself has focus, vibeDosHost.ts handles keydown/keyup directly.
 			if (this.iframe && document.activeElement === this.iframe) return false;
-			if (isEditableOrMenuElement(event.target) || isEditableOrMenuElement(document.activeElement)) {
+			if (isEditableOrMenuTarget(event.target) || isEditableOrMenuTarget(document.activeElement)) {
 				return false;
 			}
 			return true;
@@ -2036,307 +2046,282 @@ export class VibeDosSession implements VmSession {
 		}
 	}
 
-	private handleRunnerMessage(msg: RunnerToHostMsg, sequence: number): void {
-		if (!msg || typeof msg !== 'object') return;
-
-		switch (msg.type) {
-			case 'ready': {
-				this.bootTrace?.mark('ready');
-				this.assetPrefetch?.firstFrame();
-				this.running = true;
-				this.paused = false;
-				this.seamlessFrameInFlight = false;
-				this.seamlessFrameRequestedAt = 0;
-				if (msg.gpuInfo) {
-					this.gpuInfo = { ...msg.gpuInfo };
-					this.shaderMode = msg.gpuInfo.shaderMode;
-					this.emitGpuInfo();
-				}
-				if (typeof msg.mode === 'number') {
-					this.nativeMode = msg.mode;
-				}
-				if (msg.width > 0 && msg.height > 0) {
-					this.nativeWidth = msg.width;
-					this.nativeHeight = msg.height;
-					this.callbacks.onScreenSize?.(msg.width, msg.height, this.isNativeGraphical());
-				}
-				if (this.seamlessEnabled) {
-					const hostSize = this.getHostSeamlessDesktopSize();
-					this.postToRunner({
-						type: 'set-seamless',
-						enabled: true,
-						hostWidth: hostSize.width,
-						hostHeight: hostSize.height,
-					});
-				}
-				this.flushPendingGuestResize(true);
-				vibeBoxStore.setState(this.vmId, 'running');
-				this.callbacks.onReady?.();
-				if (!this.allowSplashHoldForCurrentBoot) {
-					this.splashHoldKind = null;
-					this.splashReleaseListener?.('desktop');
-				}
-				if (this.focused && this.iframe && !isEditableOrMenuElement(document.activeElement)) {
-					this.iframe.focus({ preventScroll: true });
-					this.postToRunner({ type: 'focus' });
-				}
-				window.setTimeout(() => {
-					if (sequence === this.generation && !this.destroyed && this.port) {
-						this.capturePreview();
-					}
-				}, 1200);
-				return;
-			}
-
-			case 'gpu-info': {
+	private readonly runnerMessageHandlers: RunnerMessageHandlerMap = {
+		ready: (msg, sequence) => {
+			this.bootTrace?.mark('ready');
+			this.assetPrefetch?.firstFrame();
+			this.running = true;
+			this.paused = false;
+			this.seamlessFrameInFlight = false;
+			this.seamlessFrameRequestedAt = 0;
+			if (msg.gpuInfo) {
 				this.gpuInfo = { ...msg.gpuInfo };
 				this.shaderMode = msg.gpuInfo.shaderMode;
 				this.emitGpuInfo();
-				return;
 			}
-
-			case 'screen-size': {
-				if (msg.width > 0 && msg.height > 0) {
-					const explicitMode = (msg as { mode?: number }).mode;
-					const prevWasText =
-						this.nativeMode === 0x03 || this.nativeMode === 0x02 || this.nativeMode === 0x07;
-					this.nativeWidth = msg.width;
-					this.nativeHeight = msg.height;
-					if (typeof explicitMode === 'number') {
-						this.nativeMode = explicitMode;
-					} else if (msg.width === 720 && msg.height === 400) {
-						this.nativeMode = 0x03;
-					} else if (!msg.isGraphical) {
-						this.nativeMode = 0x03;
-					} else if (!(prevWasText && msg.width === 640 && msg.height === 400)) {
-						this.nativeMode = 0x13;
-					}
-					this.callbacks.onScreenSize?.(msg.width, msg.height, this.isNativeGraphical());
-				}
-				return;
+			if (typeof msg.mode === 'number') {
+				this.nativeMode = msg.mode;
 			}
-
-			case 'telemetry': {
-				this.instructionCount = msg.instructionCount;
-				this.cpuUserMicros = msg.userMicros;
-				this.cpuSystemMicros = msg.sysMicros;
-				if (typeof msg.threadCount === 'number' && msg.threadCount > 0) {
-					this.threadCount = msg.threadCount;
-				}
-				if (typeof msg.frameSeq === 'number') this.guestFrameSeq = msg.frameSeq;
-				if (msg.net) this.netStats = msg.net;
-				return;
+			if (msg.width > 0 && msg.height > 0) {
+				this.nativeWidth = msg.width;
+				this.nativeHeight = msg.height;
+				this.callbacks.onScreenSize?.(msg.width, msg.height, this.isNativeGraphical());
 			}
-
-			case 'boot-progress': {
-				if (this.bootTelemetryEnabled) {
-					this.bootProgressListener?.({
-						stage: msg.stage,
-						moduleName: msg.moduleName,
-						percent: msg.percent,
-					});
-				}
-				return;
+			if (this.seamlessEnabled) {
+				const hostSize = this.getHostSeamlessDesktopSize();
+				this.postToRunner({
+					type: 'set-seamless',
+					enabled: true,
+					hostWidth: hostSize.width,
+					hostHeight: hostSize.height,
+				});
 			}
-
-			case 'splash-release': {
+			this.flushPendingGuestResize(true);
+			vibeBoxStore.setState(this.vmId, 'running');
+			this.callbacks.onReady?.();
+			if (!this.allowSplashHoldForCurrentBoot) {
 				this.splashHoldKind = null;
-				this.splashReleaseListener?.(msg.reason);
-				return;
+				this.splashReleaseListener?.('desktop');
 			}
-
-			case 'disk-read-chunk': {
-				void this.handleRunnerDiskReadChunk(msg.chunkIndex, msg.prefetch ?? [], sequence);
-				return;
+			if (this.focused && this.iframe && !isEditableOrMenuTarget(document.activeElement)) {
+				this.iframe.focus({ preventScroll: true });
+				this.postToRunner({ type: 'focus' });
 			}
-
-			case 'http-proxy-request': {
-				void this.handleRunnerHttpProxyRequest(msg, sequence);
-				return;
-			}
-
-			case 'regs': {
-				const resolve = this.pendingRegsRequests.get(msg.requestId);
-				if (resolve) {
-					this.pendingRegsRequests.delete(msg.requestId);
-					resolve(msg.regs);
+			window.setTimeout(() => {
+				if (sequence === this.generation && !this.destroyed && this.port) {
+					this.capturePreview();
 				}
-				return;
-			}
+			}, 1200);
+		},
 
-			case 'capture-result': {
-				if (msg.dataUrl) {
-					if (msg.kind === 'preview') {
-						this.lastPreviewDataUrl = msg.dataUrl;
-						vibeBoxStore.setPreview(this.vmId, msg.dataUrl);
-					} else {
-						this.lastScreenshotDataUrl = msg.dataUrl;
-					}
+		'gpu-info': (msg) => {
+			this.gpuInfo = { ...msg.gpuInfo };
+			this.shaderMode = msg.gpuInfo.shaderMode;
+			this.emitGpuInfo();
+		},
+
+		'screen-size': (msg) => {
+			if (msg.width > 0 && msg.height > 0) {
+				const explicitMode =
+					'mode' in msg && typeof (msg as Record<string, unknown>).mode === 'number'
+						? ((msg as Record<string, unknown>).mode as number)
+						: undefined;
+				const prevWasText =
+					this.nativeMode === 0x03 || this.nativeMode === 0x02 || this.nativeMode === 0x07;
+				this.nativeWidth = msg.width;
+				this.nativeHeight = msg.height;
+				if (typeof explicitMode === 'number') {
+					this.nativeMode = explicitMode;
+				} else if (msg.width === 720 && msg.height === 400) {
+					this.nativeMode = 0x03;
+				} else if (!msg.isGraphical) {
+					this.nativeMode = 0x03;
+				} else if (!(prevWasText && msg.width === 640 && msg.height === 400)) {
+					this.nativeMode = 0x13;
 				}
-				return;
+				this.callbacks.onScreenSize?.(msg.width, msg.height, this.isNativeGraphical());
 			}
+		},
 
-			case 'save-state-result': {
-				const pending = this.pendingSaveStateRequests.get(msg.requestId);
-				if (pending) {
-					this.pendingSaveStateRequests.delete(msg.requestId);
-					if (msg.ok && msg.stateBytes) {
-						pending.resolve(msg.stateBytes);
-					} else {
-						pending.reject(new Error(msg.error || 'Failed to save vibeDOS snapshot.'));
-					}
+		telemetry: (msg) => {
+			this.instructionCount = msg.instructionCount;
+			this.cpuUserMicros = msg.userMicros;
+			this.cpuSystemMicros = msg.sysMicros;
+			if (typeof msg.threadCount === 'number' && msg.threadCount > 0) {
+				this.threadCount = msg.threadCount;
+			}
+			if (typeof msg.frameSeq === 'number') this.guestFrameSeq = msg.frameSeq;
+			if (msg.net) this.netStats = msg.net;
+		},
+
+		'boot-progress': (msg) => {
+			if (this.bootTelemetryEnabled) {
+				this.bootProgressListener?.({
+					stage: msg.stage,
+					moduleName: msg.moduleName,
+					percent: msg.percent,
+				});
+			}
+		},
+
+		'splash-release': (msg) => {
+			this.splashHoldKind = null;
+			this.splashReleaseListener?.(msg.reason);
+		},
+
+		'disk-read-chunk': (msg, sequence) => {
+			void this.handleRunnerDiskReadChunk(msg.chunkIndex, msg.prefetch ?? [], sequence);
+		},
+
+		'http-proxy-request': (msg, sequence) => {
+			void this.handleRunnerHttpProxyRequest(msg, sequence);
+		},
+
+		regs: (msg) => {
+			this.pendingRegsRequests.resolve(msg.requestId, msg.regs);
+		},
+
+		'capture-result': (msg) => {
+			if (msg.dataUrl) {
+				if (msg.kind === 'preview') {
+					this.lastPreviewDataUrl = msg.dataUrl;
+					vibeBoxStore.setPreview(this.vmId, msg.dataUrl);
+				} else {
+					this.lastScreenshotDataUrl = msg.dataUrl;
 				}
-				return;
 			}
+		},
 
-			case 'restore-state-result': {
-				if (msg.ok) {
-					this.seamlessFrameInFlight = false;
-					this.seamlessFrameRequestedAt = 0;
-					this.lastSentGuestResize = null;
-					this.flushPendingGuestResize(true);
-				}
-				if (msg.ok && msg.width && msg.height && msg.width > 0 && msg.height > 0) {
-					this.nativeWidth = msg.width;
-					this.nativeHeight = msg.height;
-					this.nativeMode = msg.width === 720 && msg.height === 400 ? 0x03 : 0x13;
-					this.callbacks.onScreenSize?.(msg.width, msg.height, this.isNativeGraphical());
-				}
-				const pending = this.pendingRestoreStateRequests.get(msg.requestId);
-				if (pending) {
-					this.pendingRestoreStateRequests.delete(msg.requestId);
-					if (msg.ok) {
-						pending.resolve();
-					} else {
-						pending.reject(new Error(msg.error || 'Failed to restore vibeDOS snapshot.'));
-					}
-				}
-				return;
+		'save-state-result': (msg) => {
+			if (msg.ok && msg.stateBytes) {
+				this.pendingSaveStateRequests.resolve(msg.requestId, msg.stateBytes);
+			} else {
+				this.pendingSaveStateRequests.reject(
+					msg.requestId,
+					new Error(msg.error || 'Failed to save vibeDOS snapshot.')
+				);
 			}
+		},
 
-			case 'vm-disk-info-result': {
-				const resolve = this.pendingDiskInfoRequests.get(msg.requestId);
-				if (resolve) {
-					this.pendingDiskInfoRequests.delete(msg.requestId);
-					if (msg.ok && typeof msg.size === 'number') {
-						resolve({
-							size: msg.size,
-							sectorSize: msg.sectorSize ?? 512,
-							drive: msg.drive ?? 0x80,
-							readOnly: Boolean(msg.readOnly),
-						});
-					} else {
-						resolve(null);
-					}
-				}
-				return;
-			}
-
-			case 'vm-disk-read-result': {
-				const pending = this.pendingDiskReadRequests.get(msg.requestId);
-				if (pending) {
-					this.pendingDiskReadRequests.delete(msg.requestId);
-					if (msg.ok && msg.data) {
-						pending.resolve(msg.data);
-					} else {
-						pending.reject(new Error(msg.error || 'Failed to read live VM disk.'));
-					}
-				}
-				return;
-			}
-
-			case 'vm-disk-write-result': {
-				const pending = this.pendingDiskWriteRequests.get(msg.requestId);
-				if (pending) {
-					this.pendingDiskWriteRequests.delete(msg.requestId);
-					if (msg.ok) {
-						pending.resolve();
-					} else {
-						pending.reject(new Error(msg.error || 'Failed to write live VM disk.'));
-					}
-				}
-				return;
-			}
-
-			case 'pointer-lock': {
-				this.pointerLocked = msg.locked;
-				this.callbacks.onPointerLockChange?.(msg.locked);
-				return;
-			}
-
-			case 'mic-demand': {
-				this.guestMicDemanded = msg.active;
-				this.syncMicCaptureState();
-				return;
-			}
-
-			case 'focus-request': {
-				this.focused = true;
-				this.keyboardEnabled = true;
-				this.postToRunner({ type: 'set-input', focused: true, keyboard: true });
-				return;
-			}
-
-			case 'guest-windows': {
-				this.guestWindowsListener?.(msg.era, msg.windows);
-				return;
-			}
-
-			case 'mouse-status': {
-				if (msg.absolute) {
-					this.callbacks.onMouseIntegration?.(true);
-				}
-				return;
-			}
-
-			case 'seamless-frame': {
+		'restore-state-result': (msg) => {
+			if (msg.ok) {
 				this.seamlessFrameInFlight = false;
 				this.seamlessFrameRequestedAt = 0;
-				if (msg.width > 0 && msg.height > 0 && msg.rgbaBuffer.byteLength >= msg.width * msg.height * 4) {
-					this.latestSeamlessFrame = {
-						width: msg.width,
-						height: msg.height,
-						rgba: new Uint8ClampedArray(msg.rgbaBuffer),
-					};
-				}
-				return;
+				this.lastSentGuestResize = null;
+				this.flushPendingGuestResize(true);
 			}
+			if (msg.ok && msg.width && msg.height && msg.width > 0 && msg.height > 0) {
+				this.nativeWidth = msg.width;
+				this.nativeHeight = msg.height;
+				this.nativeMode = msg.width === 720 && msg.height === 400 ? 0x03 : 0x13;
+				this.callbacks.onScreenSize?.(msg.width, msg.height, this.isNativeGraphical());
+			}
+			if (msg.ok) {
+				this.pendingRestoreStateRequests.resolve(msg.requestId, undefined);
+			} else {
+				this.pendingRestoreStateRequests.reject(
+					msg.requestId,
+					new Error(msg.error || 'Failed to restore vibeDOS snapshot.')
+				);
+			}
+		},
 
-			case 'seamless-pointer': {
-				this.onSeamlessPointerNorm?.(msg.normX, msg.normY);
-				return;
+		'vm-disk-info-result': (msg) => {
+			if (msg.ok && typeof msg.size === 'number') {
+				this.pendingDiskInfoRequests.resolve(msg.requestId, {
+					size: msg.size,
+					sectorSize: msg.sectorSize ?? 512,
+					drive: msg.drive ?? 0x80,
+					readOnly: Boolean(msg.readOnly),
+				});
+			} else {
+				this.pendingDiskInfoRequests.resolve(msg.requestId, null);
 			}
+		},
 
-			case 'state': {
-				if (typeof msg.instructionCount === 'number') {
-					this.instructionCount = msg.instructionCount;
-				}
-				if (msg.state === 'terminated') {
-					this.running = false;
-					this.paused = false;
-					vibeBoxStore.setState(this.vmId, 'powered-off');
-					this.callbacks.onStopped?.();
-				} else if (msg.state === 'paused') {
-					this.running = false;
-					this.paused = true;
-					vibeBoxStore.setState(this.vmId, 'paused');
-				} else if (msg.state === 'running') {
-					this.running = true;
-					this.paused = false;
-					vibeBoxStore.setState(this.vmId, 'running');
-				} else if (msg.state === 'stopped') {
-					this.running = false;
-					this.paused = false;
-					vibeBoxStore.setState(this.vmId, 'powered-off');
-				}
-				return;
+		'vm-disk-read-result': (msg) => {
+			if (msg.ok && msg.data) {
+				this.pendingDiskReadRequests.resolve(msg.requestId, msg.data);
+			} else {
+				this.pendingDiskReadRequests.reject(
+					msg.requestId,
+					new Error(msg.error || 'Failed to read live VM disk.')
+				);
 			}
+		},
 
-			case 'error': {
-				this.callbacks.onError?.(msg.message);
-				return;
+		'vm-disk-write-result': (msg) => {
+			if (msg.ok) {
+				this.pendingDiskWriteRequests.resolve(msg.requestId, undefined);
+			} else {
+				this.pendingDiskWriteRequests.reject(
+					msg.requestId,
+					new Error(msg.error || 'Failed to write live VM disk.')
+				);
 			}
-		}
+		},
+
+		'pointer-lock': (msg) => {
+			this.pointerLocked = msg.locked;
+			this.callbacks.onPointerLockChange?.(msg.locked);
+		},
+
+		'mic-demand': (msg) => {
+			this.guestMicDemanded = msg.active;
+			this.syncMicCaptureState();
+		},
+
+		'focus-request': () => {
+			this.focused = true;
+			this.keyboardEnabled = true;
+			this.postToRunner({ type: 'set-input', focused: true, keyboard: true });
+		},
+
+		'guest-windows': (msg) => {
+			this.guestWindowsListener?.(msg.era, msg.windows);
+		},
+
+		'mouse-status': (msg) => {
+			if (msg.absolute) {
+				this.callbacks.onMouseIntegration?.(true);
+			}
+		},
+
+		'mouse-cursor': () => {
+			// Guest hardware cursor sprites are rendered directly inside vibedos-host.
+		},
+
+		'seamless-frame': (msg) => {
+			this.seamlessFrameInFlight = false;
+			this.seamlessFrameRequestedAt = 0;
+			if (msg.width > 0 && msg.height > 0 && msg.rgbaBuffer.byteLength >= msg.width * msg.height * 4) {
+				this.latestSeamlessFrame = {
+					width: msg.width,
+					height: msg.height,
+					rgba: new Uint8ClampedArray(msg.rgbaBuffer),
+				};
+			}
+		},
+
+		'seamless-pointer': (msg) => {
+			this.onSeamlessPointerNorm?.(msg.normX, msg.normY);
+		},
+
+		state: (msg) => {
+			if (typeof msg.instructionCount === 'number') {
+				this.instructionCount = msg.instructionCount;
+			}
+			if (msg.state === 'terminated') {
+				this.running = false;
+				this.paused = false;
+				vibeBoxStore.setState(this.vmId, 'powered-off');
+				this.callbacks.onStopped?.();
+			} else if (msg.state === 'paused') {
+				this.running = false;
+				this.paused = true;
+				vibeBoxStore.setState(this.vmId, 'paused');
+			} else if (msg.state === 'running') {
+				this.running = true;
+				this.paused = false;
+				vibeBoxStore.setState(this.vmId, 'running');
+			} else if (msg.state === 'stopped') {
+				this.running = false;
+				this.paused = false;
+				vibeBoxStore.setState(this.vmId, 'powered-off');
+			}
+		},
+
+		error: (msg) => {
+			this.callbacks.onError?.(msg.message);
+		},
+	};
+
+	private handleRunnerMessage(msg: RunnerToHostMsg, sequence: number): void {
+		if (!msg || typeof msg !== 'object') return;
+		const handler = this.runnerMessageHandlers[msg.type] as
+			| ((message: RunnerToHostMsg, seq: number) => void)
+			| undefined;
+		handler?.(msg, sequence);
 	}
 
 	async stop(): Promise<void> {
@@ -2484,7 +2469,7 @@ export class VibeDosSession implements VmSession {
 			this.releaseParentModifiers();
 		}
 		this.postToRunner({ type: 'set-input', focused });
-		if (focused && this.iframe && !isEditableOrMenuElement(document.activeElement)) {
+		if (focused && this.iframe && !isEditableOrMenuTarget(document.activeElement)) {
 			this.iframe.focus({ preventScroll: true });
 			this.postToRunner({ type: 'focus' });
 		}
@@ -2662,24 +2647,11 @@ export class VibeDosSession implements VmSession {
 			return Promise.reject(new Error('vibeDOS session is not running.'));
 		}
 		const requestId = this.reqIdCounter++;
-		return new Promise<ArrayBuffer>((resolve, reject) => {
-			const timer = window.setTimeout(() => {
-				if (this.pendingSaveStateRequests.delete(requestId)) {
-					reject(new Error('Timed out waiting for vibeDOS snapshot save.'));
-				}
-			}, 30_000);
-			this.pendingSaveStateRequests.set(requestId, {
-				resolve: (buf) => {
-					window.clearTimeout(timer);
-					resolve(buf);
-				},
-				reject: (err) => {
-					window.clearTimeout(timer);
-					reject(err);
-				},
-			});
-			this.postToRunner({ type: 'save-state', requestId });
-		});
+		const promise = this.pendingSaveStateRequests.register(requestId, 30_000, (entry) =>
+			entry.reject(new Error('Timed out waiting for vibeDOS snapshot save.'))
+		);
+		this.postToRunner({ type: 'save-state', requestId });
+		return promise;
 	}
 
 	async restoreState(buf: ArrayBuffer): Promise<void> {
@@ -2699,27 +2671,11 @@ export class VibeDosSession implements VmSession {
 			throw new Error('vibeDOS session is not running.');
 		}
 		const requestId = this.reqIdCounter++;
-		await new Promise<void>((resolve, reject) => {
-			const timer = window.setTimeout(() => {
-				if (this.pendingRestoreStateRequests.delete(requestId)) {
-					reject(new Error('Timed out waiting for vibeDOS snapshot restore.'));
-				}
-			}, 30_000);
-			this.pendingRestoreStateRequests.set(requestId, {
-				resolve: () => {
-					window.clearTimeout(timer);
-					resolve();
-				},
-				reject: (err) => {
-					window.clearTimeout(timer);
-					reject(err);
-				},
-			});
-			this.postToRunner(
-				{ type: 'restore-state', requestId, stateBytes: buf },
-				[buf]
-			);
-		});
+		const promise = this.pendingRestoreStateRequests.register(requestId, 30_000, (entry) =>
+			entry.reject(new Error('Timed out waiting for vibeDOS snapshot restore.'))
+		);
+		this.postToRunner({ type: 'restore-state', requestId, stateBytes: buf }, [buf]);
+		await promise;
 	}
 
 	async attachSecondaryDisk(slot: VmStorageSlot | null): Promise<void> {

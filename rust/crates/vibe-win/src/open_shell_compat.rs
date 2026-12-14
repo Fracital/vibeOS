@@ -306,6 +306,9 @@ pub fn compute_nine_slice(
     dst_h: i32,
     margins: SkinMargins,
 ) -> Vec<NineSlicePatch> {
+    if src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 {
+        return Vec::new();
+    }
     let dst_r = dst_x + dst_w;
     let dst_b = dst_y + dst_h;
 
@@ -331,8 +334,12 @@ pub fn compute_nine_slice(
 
     let xs_a = [x0a, x1a, x2a, x3a];
     let ys_a = [y0a, y1a, y2a, y3a];
-    let xs_b = [0, margins.left, (src_w - margins.right).max(margins.left), src_w];
-    let ys_b = [0, margins.top, (src_h - margins.bottom).max(margins.top), src_h];
+    let src_left = margins.left.clamp(0, src_w);
+    let src_right = (src_w - margins.right).clamp(src_left, src_w);
+    let src_top = margins.top.clamp(0, src_h);
+    let src_bottom = (src_h - margins.bottom).clamp(src_top, src_h);
+    let xs_b = [0, src_left, src_right, src_w];
+    let ys_b = [0, src_top, src_bottom, src_h];
 
     let mut out = Vec::with_capacity(9);
     for row in 0..3 {
@@ -345,6 +352,81 @@ pub fn compute_nine_slice(
                 out.push(NineSlicePatch {
                     dst: [xs_a[col], ys_a[row], dw, dh],
                     src: [xs_b[col], ys_b[row], sw, sh],
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Computes 6x3 two-column slice patches matching Open-Shell's `Main_bitmap_slices_X`
+/// and `Main_split_selection_slices_X` layout (`[L_edge, L_mid, L_sep, R_sep, R_mid, R_edge]`).
+/// `split_x` is the x offset (relative to `dst_x`) dividing the left and right panes.
+pub fn compute_split_slice(
+    dst_x: i32,
+    dst_y: i32,
+    dst_w: i32,
+    dst_h: i32,
+    split_x: i32,
+    slices: SliceMetrics,
+) -> Vec<NineSlicePatch> {
+    if dst_w <= 0 || dst_h <= 0 || slices.slices_x_len < 6 || slices.slices_y_len < 3 {
+        return Vec::new();
+    }
+    let sx = slices.slices_x;
+    let sy = slices.slices_y;
+
+    let clamped_split = split_x.clamp(0, dst_w);
+    let split_abs = dst_x + clamped_split;
+    let dst_r = dst_x + dst_w;
+    let dst_b = dst_y + dst_h;
+
+    // Left pane: [dst_x .. split_abs] with fixed edges sx[0] and sx[2].
+    let mut lx1 = (dst_x + sx[0]).min(split_abs);
+    let mut lx2 = (split_abs - sx[2]).max(dst_x);
+    if lx1 > lx2 {
+        let mid = (lx1 + lx2) / 2;
+        lx1 = mid;
+        lx2 = mid;
+    }
+
+    // Right pane: [split_abs .. dst_r] with fixed edges sx[3] and sx[5].
+    let mut rx1 = (split_abs + sx[3]).min(dst_r);
+    let mut rx2 = (dst_r - sx[5]).max(split_abs);
+    if rx1 > rx2 {
+        let mid = (rx1 + rx2) / 2;
+        rx1 = mid;
+        rx2 = mid;
+    }
+
+    let mut y1 = (dst_y + sy[0]).min(dst_b);
+    let mut y2 = (dst_b - sy[2]).max(dst_y);
+    if y1 > y2 {
+        let mid = (y1 + y2) / 2;
+        y1 = mid;
+        y2 = mid;
+    }
+
+    let xs_dst = [dst_x, lx1, lx2, split_abs, rx1, rx2, dst_r];
+    let ys_dst = [dst_y, y1, y2, dst_b];
+
+    let mut xs_src = [0i32; 7];
+    for i in 0..6 {
+        xs_src[i + 1] = xs_src[i] + sx[i];
+    }
+    let ys_src = [0, sy[0], sy[0] + sy[1], sy[0] + sy[1] + sy[2]];
+
+    let mut out = Vec::with_capacity(18);
+    for row in 0..3 {
+        for col in 0..6 {
+            let dw = xs_dst[col + 1] - xs_dst[col];
+            let dh = ys_dst[row + 1] - ys_dst[row];
+            let sw = xs_src[col + 1] - xs_src[col];
+            let sh = ys_src[row + 1] - ys_src[row];
+            if dw > 0 && dh > 0 && sw > 0 && sh > 0 {
+                out.push(NineSlicePatch {
+                    dst: [xs_dst[col], ys_dst[row], dw, dh],
+                    src: [xs_src[col], ys_src[row], sw, sh],
                 });
             }
         }
@@ -466,15 +548,16 @@ impl DwmColorizationParams {
         let ig2 = ((self.afterglow_color >> 8) & 255) as i32;
         let ib2 = (self.afterglow_color & 255) as i32;
 
+        let ag_bal = self.afterglow_balance.min(100) as i32;
+        let blur_bal = self.blur_balance.min(100) as i32;
         let brightness = (ir * 21 + ig * 72 + ib * 7) / 255;
-        let glow_balance = (brightness * self.afterglow_balance as i32) / 100;
+        let glow_balance = (brightness * ag_bal) / 100;
 
         let dr = ((ir2 * glow_balance + ir * 100) * (boosted_balance * 255)) / 10_000;
         let dg = ((ig2 * glow_balance + ig * 100) * (boosted_balance * 255)) / 10_000;
         let db = ((ib2 * glow_balance + ib * 100) * (boosted_balance * 255)) / 10_000;
 
-        let raw_da =
-            (100 - self.afterglow_balance as i32 - self.blur_balance as i32) * 255 / 100;
+        let raw_da = (100 - ag_bal - blur_bal) * 255 / 100;
         if self.opaque_blend || raw_da >= 255 {
             GlassTint {
                 dr,
@@ -618,6 +701,68 @@ pub struct EvaluatedSkinMetrics {
     pub main_padding_px: SkinMargins,
     pub main2_padding_px: SkinMargins,
     pub glass_tint: GlassTint,
+}
+
+impl EvaluatedSkinMetrics {
+    /// Returns the DPI-scaled row height for a main or submenu item.
+    pub fn item_height_px(&self, large_icons: bool) -> i32 {
+        let icon = if large_icons {
+            self.large_icon_px
+        } else {
+            self.small_icon_px
+        };
+        let font = if large_icons {
+            self.main_font_px
+        } else {
+            self.submenu_font_px
+        };
+        let content = icon.max(font);
+        let pad = if large_icons { 6 } else { 4 };
+        content + pad
+    }
+
+    /// Returns the DPI-scaled height of a horizontal menu separator.
+    pub fn separator_height_px(&self) -> i32 {
+        ((self.small_icon_px + 3) / 4).max(4) + 3
+    }
+
+    /// Returns the DPI-scaled submenu cascade arrow glyph size.
+    pub fn arrow_size_px(&self) -> i32 {
+        (self.small_icon_px / 2).max(6)
+    }
+}
+
+/// Real DPI-scaled item and column metrics derived from an `OpenShellSkin`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemSkinMetrics {
+    pub item_height_px: i32,
+    pub submenu_item_height_px: i32,
+    pub icon_px: i32,
+    pub submenu_icon_px: i32,
+    pub icon_padding: SkinMargins,
+    pub text_padding: SkinMargins,
+    pub arrow_padding: SkinMargins,
+    pub arrow_size_px: i32,
+    pub separator_height_px: i32,
+    pub search_box_height_px: i32,
+    pub left_column_width_px: i32,
+    pub right_column_width_px: i32,
+    pub submenu_min_width_px: i32,
+    pub submenu_max_width_px: i32,
+}
+
+/// Complete Start Menu geometry computed from an `OpenShellSkin` and item counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuSkinLayout {
+    pub menu_width_px: i32,
+    pub menu_height_px: i32,
+    pub split_x: i32,
+    pub left_pane_rect: [i32; 4],
+    pub right_pane_rect: [i32; 4],
+    pub search_box_rect: Option<[i32; 4]>,
+    pub user_picture_rect: [i32; 4],
+    pub item_height_px: i32,
+    pub separator_height_px: i32,
 }
 
 impl OpenShellSkin {
@@ -841,7 +986,10 @@ impl OpenShellSkin {
         let mut skin = Self::preset(base_style);
 
         // First pass: collect OPTION defaults so conditional blocks can use them if not overridden.
-        let mut effective_opts = active_options.clone();
+        let mut effective_opts: BTreeSet<String> = active_options
+            .iter()
+            .map(|o| o.trim().to_ascii_uppercase())
+            .collect();
         for raw_line in src.lines() {
             let line = raw_line.trim();
             if let Some(rest) = line.strip_prefix("OPTION ") {
@@ -854,7 +1002,7 @@ impl OpenShellSkin {
                         .unwrap_or(0)
                         != 0;
                     skin.options_default.insert(opt_name.clone(), def_val);
-                    if def_val && !active_options.contains(&format_not_opt(&opt_name)) {
+                    if def_val && !effective_opts.contains(&format_not_opt(&opt_name)) {
                         effective_opts.insert(opt_name);
                     }
                 }
@@ -985,6 +1133,15 @@ impl OpenShellSkin {
                         }
                     }
                 }
+                "main2_text_shadow_offset" | "text_shadow_offset" => {
+                    let nums = parse_i32_list(v, 2);
+                    if let Some(&x) = nums.first() {
+                        skin.main2_shadow.offset_x = x;
+                    }
+                    if let Some(&y) = nums.get(1) {
+                        skin.main2_shadow.offset_y = y;
+                    }
+                }
                 "main_font" => {
                     if let Some(f) = SkinFontSpec::parse(v) {
                         skin.main_font = f;
@@ -1039,6 +1196,11 @@ impl OpenShellSkin {
                     }
                 }
                 "user_bitmap_outside" => skin.user_frame.outside_menu = v != "0",
+                "user_bitmap_alpha" => {
+                    if let Ok(a) = v.parse::<u8>() {
+                        skin.user_frame.alpha = a;
+                    }
+                }
                 _ => {}
             }
         }
@@ -1074,7 +1236,8 @@ impl OpenShellSkin {
         let eff_main2 = downgrade(self.main2_opacity, &mut fake_glass);
 
         // Open-Shell icon sizes: 16 at 96 DPI, 20 at 120 DPI, 24 at 144 DPI; large is 2x.
-        let small_icon_px = (16 * dpi + 48) / 96;
+        let safe_dpi = dpi.max(1);
+        let small_icon_px = ((16 * safe_dpi + 48) / 96).max(8);
         let large_icon_px = small_icon_px * 2;
 
         EvaluatedSkinMetrics {
@@ -1083,11 +1246,184 @@ impl OpenShellSkin {
             fake_glass,
             small_icon_px,
             large_icon_px,
-            main_font_px: self.main_font.scaled_pixel_height(dpi).abs(),
-            submenu_font_px: self.submenu_font.scaled_pixel_height(dpi).abs(),
-            main_padding_px: self.main_padding.scaled(dpi),
-            main2_padding_px: self.main2_padding.scaled(dpi),
+            main_font_px: self.main_font.scaled_pixel_height(safe_dpi).abs(),
+            submenu_font_px: self.submenu_font.scaled_pixel_height(safe_dpi).abs(),
+            main_padding_px: self.main_padding.scaled(safe_dpi),
+            main2_padding_px: self.main2_padding.scaled(safe_dpi),
             glass_tint: colorization.compute_glass_tint(),
+        }
+    }
+
+    /// Computes authentic DPI-scaled item, icon, separator, and column metrics for this skin.
+    pub fn item_metrics(&self, dpi: i32) -> ItemSkinMetrics {
+        let safe_dpi = dpi.max(1);
+        let small_icon_px = ((16 * safe_dpi + 48) / 96).max(8);
+        let large_icon_px = small_icon_px * 2;
+        let icon_px = if self.main_large_icons {
+            large_icon_px
+        } else {
+            small_icon_px
+        };
+        let main_font_px = self.main_font.scaled_pixel_height(safe_dpi).abs().max(8);
+        let sub_font_px = self.submenu_font.scaled_pixel_height(safe_dpi).abs().max(8);
+
+        let (base_icon_pad, base_text_pad, base_arrow_pad, base_left_w, base_right_w, base_search_h) =
+            match self.style {
+                SkinStyle::Classic => (
+                    SkinMargins::new(3, 2, 4, 2),
+                    SkinMargins::new(2, 2, 8, 2),
+                    SkinMargins::new(4, 0, 4, 0),
+                    220,
+                    148,
+                    24,
+                ),
+                SkinStyle::WinXpLuna => (
+                    SkinMargins::new(4, 3, 6, 3),
+                    SkinMargins::new(2, 2, 10, 2),
+                    SkinMargins::new(4, 0, 6, 0),
+                    236,
+                    168,
+                    26,
+                ),
+                SkinStyle::Win7Aero => (
+                    SkinMargins::new(4, 3, 6, 3),
+                    SkinMargins::new(2, 2, 12, 2),
+                    SkinMargins::new(4, 0, 6, 0),
+                    252,
+                    152,
+                    28,
+                ),
+                SkinStyle::Win8Metro => (
+                    SkinMargins::new(5, 3, 7, 3),
+                    SkinMargins::new(2, 2, 12, 2),
+                    SkinMargins::new(4, 0, 6, 0),
+                    256,
+                    156,
+                    28,
+                ),
+                SkinStyle::Win10Fluent => (
+                    SkinMargins::new(6, 4, 8, 4),
+                    SkinMargins::new(2, 2, 12, 2),
+                    SkinMargins::new(6, 0, 8, 0),
+                    268,
+                    164,
+                    32,
+                ),
+            };
+
+        let icon_padding = base_icon_pad.scaled(safe_dpi);
+        let text_padding = base_text_pad.scaled(safe_dpi);
+        let arrow_padding = base_arrow_pad.scaled(safe_dpi);
+
+        let item_height_px = (icon_px + icon_padding.top + icon_padding.bottom)
+            .max(main_font_px + text_padding.top + text_padding.bottom);
+        let submenu_item_height_px = (small_icon_px + 4).max(sub_font_px + 6);
+        let arrow_size_px = scale_skin_element(8, 100, safe_dpi).max(6);
+        let separator_height_px = scale_skin_element(7, 100, safe_dpi).max(4);
+        let search_box_height_px = scale_skin_element(base_search_h, 100, safe_dpi).max(20);
+        let left_column_width_px = scale_skin_element(base_left_w, 100, safe_dpi);
+        let right_column_width_px = scale_skin_element(base_right_w, 100, safe_dpi);
+        let submenu_min_width_px = scale_skin_element(180, 100, safe_dpi);
+        let submenu_max_width_px = scale_skin_element(360, 100, safe_dpi);
+
+        ItemSkinMetrics {
+            item_height_px,
+            submenu_item_height_px,
+            icon_px,
+            submenu_icon_px: small_icon_px,
+            icon_padding,
+            text_padding,
+            arrow_padding,
+            arrow_size_px,
+            separator_height_px,
+            search_box_height_px,
+            left_column_width_px,
+            right_column_width_px,
+            submenu_min_width_px,
+            submenu_max_width_px,
+        }
+    }
+
+    /// Computes full Start Menu window geometry, pane rectangles, search box rectangle,
+    /// and user picture frame placement for the given DPI and item counts.
+    pub fn compute_menu_layout(
+        &self,
+        dpi: i32,
+        left_items: usize,
+        right_items: usize,
+        has_search: bool,
+    ) -> MenuSkinLayout {
+        let safe_dpi = dpi.max(1);
+        let m = self.item_metrics(safe_dpi);
+        let p1 = self.main_padding.scaled(safe_dpi);
+        let p2 = self.main2_padding.scaled(safe_dpi);
+
+        let split_x = p1.left + m.left_column_width_px + p1.right;
+        let menu_width_px = split_x + p2.left + m.right_column_width_px + p2.right;
+
+        let left_rows_h = (left_items as i32) * m.item_height_px;
+        let search_gap = if has_search {
+            scale_skin_element(6, 100, safe_dpi)
+        } else {
+            0
+        };
+        let search_total_h = if has_search {
+            m.search_box_height_px + search_gap
+        } else {
+            0
+        };
+        let left_needed_h = p1.top + left_rows_h + search_total_h + p1.bottom;
+
+        let right_rows_h = (right_items as i32) * m.submenu_item_height_px;
+        let right_needed_h = p2.top + right_rows_h + p2.bottom;
+
+        let min_h = scale_skin_element(220, 100, safe_dpi);
+        let menu_height_px = left_needed_h.max(right_needed_h).max(min_h);
+
+        let left_pane_h = (menu_height_px - p1.top - p1.bottom - search_total_h).max(0);
+        let left_pane_rect = [p1.left, p1.top, m.left_column_width_px, left_pane_h];
+
+        let right_pane_h = (menu_height_px - p2.top - p2.bottom).max(0);
+        let right_pane_rect = [split_x + p2.left, p2.top, m.right_column_width_px, right_pane_h];
+
+        let search_box_rect = if has_search {
+            let sy = menu_height_px - p1.bottom - m.search_box_height_px;
+            Some([p1.left, sy, m.left_column_width_px, m.search_box_height_px])
+        } else {
+            None
+        };
+
+        let frame_img = scale_skin_element(self.user_frame.image_size, 100, safe_dpi);
+        let frame_off_x = scale_skin_element(self.user_frame.image_offset_x, 100, safe_dpi);
+        let frame_off_y = scale_skin_element(self.user_frame.image_offset_y, 100, safe_dpi);
+        let frame_w = frame_img + frame_off_x * 2;
+        let frame_h = frame_img + frame_off_y * 2;
+
+        // Open-Shell `User_frame_position`: negative X anchors from the right edge of the menu;
+        // `outside_menu` shifts the frame half its height above the top border.
+        let pos_x = if self.user_frame.frame_pos_x < 0 {
+            menu_width_px + scale_skin_element(self.user_frame.frame_pos_x, 100, safe_dpi) - frame_w
+        } else if self.user_frame.outside_menu {
+            split_x + (m.right_column_width_px - frame_w) / 2
+        } else {
+            scale_skin_element(self.user_frame.frame_pos_x, 100, safe_dpi)
+        };
+        let pos_y = if self.user_frame.outside_menu {
+            scale_skin_element(self.user_frame.frame_pos_y, 100, safe_dpi) - frame_h / 2
+        } else {
+            scale_skin_element(self.user_frame.frame_pos_y, 100, safe_dpi)
+        };
+
+        MenuSkinLayout {
+            menu_width_px,
+            menu_height_px,
+            split_x,
+            left_pane_rect,
+            right_pane_rect,
+            search_box_rect,
+            user_picture_rect: [pos_x, pos_y, frame_w, frame_h],
+            item_height_px: m.item_height_px,
+            separator_height_px: m.separator_height_px,
         }
     }
 }
@@ -1098,35 +1434,119 @@ fn format_not_opt(name: &str) -> String {
     s
 }
 
-/// Evaluates `[A AND NOT B]` / `[A OR B]` conditional section headers from `.skin` files.
-fn eval_skin_condition(expr: &str, active: &BTreeSet<String>) -> bool {
-    let cleaned = expr.replace(['(', ')'], " ");
-    for or_branch in cleaned.split(" OR ") {
-        let mut and_ok = true;
-        for part in or_branch.split(" AND ") {
-            let tok = part.trim();
-            if tok.is_empty() {
-                continue;
-            }
-            if let Some(neg) = tok.strip_prefix("NOT ") {
-                let key = neg.trim().to_ascii_uppercase();
-                if active.contains(&key) {
-                    and_ok = false;
-                    break;
-                }
-            } else {
-                let key = tok.to_ascii_uppercase();
-                if !active.contains(&key) {
-                    and_ok = false;
-                    break;
-                }
-            }
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CondToken {
+    LParen,
+    RParen,
+    And,
+    Or,
+    Not,
+    Ident(String),
+}
+
+fn tokenize_skin_condition(expr: &str) -> Vec<CondToken> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let flush = |cur: &mut String, tokens: &mut Vec<CondToken>| {
+        if cur.is_empty() {
+            return;
         }
-        if and_ok {
-            return true;
+        let up = cur.to_ascii_uppercase();
+        cur.clear();
+        match up.as_str() {
+            "AND" => tokens.push(CondToken::And),
+            "OR" => tokens.push(CondToken::Or),
+            "NOT" => tokens.push(CondToken::Not),
+            _ => tokens.push(CondToken::Ident(up)),
+        }
+    };
+    for ch in expr.chars() {
+        match ch {
+            '(' => {
+                flush(&mut cur, &mut tokens);
+                tokens.push(CondToken::LParen);
+            }
+            ')' => {
+                flush(&mut cur, &mut tokens);
+                tokens.push(CondToken::RParen);
+            }
+            c if c.is_whitespace() => {
+                flush(&mut cur, &mut tokens);
+            }
+            c => cur.push(c),
         }
     }
-    false
+    flush(&mut cur, &mut tokens);
+    tokens
+}
+
+struct CondParser<'a> {
+    tokens: &'a [CondToken],
+    pos: usize,
+    active: &'a BTreeSet<String>,
+}
+
+impl<'a> CondParser<'a> {
+    fn parse_or(&mut self) -> bool {
+        let mut lhs = self.parse_and();
+        while matches!(self.tokens.get(self.pos), Some(CondToken::Or)) {
+            self.pos += 1;
+            let rhs = self.parse_and();
+            lhs = lhs || rhs;
+        }
+        lhs
+    }
+
+    fn parse_and(&mut self) -> bool {
+        let mut lhs = self.parse_not();
+        while matches!(self.tokens.get(self.pos), Some(CondToken::And)) {
+            self.pos += 1;
+            let rhs = self.parse_not();
+            lhs = lhs && rhs;
+        }
+        lhs
+    }
+
+    fn parse_not(&mut self) -> bool {
+        if matches!(self.tokens.get(self.pos), Some(CondToken::Not)) {
+            self.pos += 1;
+            !self.parse_not()
+        } else {
+            self.parse_primary()
+        }
+    }
+
+    fn parse_primary(&mut self) -> bool {
+        match self.tokens.get(self.pos) {
+            Some(CondToken::LParen) => {
+                self.pos += 1;
+                let val = self.parse_or();
+                if matches!(self.tokens.get(self.pos), Some(CondToken::RParen)) {
+                    self.pos += 1;
+                }
+                val
+            }
+            Some(CondToken::Ident(name)) => {
+                self.pos += 1;
+                self.active.contains(name)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Evaluates `[A AND NOT B]` / `[(A OR B) AND NOT C]` conditional section headers from `.skin` files.
+fn eval_skin_condition(expr: &str, active: &BTreeSet<String>) -> bool {
+    let tokens = tokenize_skin_condition(expr);
+    if tokens.is_empty() {
+        return true;
+    }
+    let mut parser = CondParser {
+        tokens: &tokens,
+        pos: 0,
+        active,
+    };
+    parser.parse_or()
 }
 
 fn parse_i32_list(raw: &str, max_len: usize) -> Vec<i32> {
@@ -1158,13 +1578,31 @@ pub fn resolve_color_token(token: &str, metro_palette: &BTreeMap<String, u32>) -
 
 fn lookup_system_color(name: &str) -> Option<u32> {
     match name {
+        "SystemScrollbar" => Some(0xC8C8C8),
+        "SystemDesktop" => Some(0x004E98),
+        "SystemActiveCaption" => Some(0x99B4D1),
+        "SystemInactiveCaption" => Some(0xBFCDDB),
         "SystemMenu" => Some(0xF0F0F0),
         "SystemWindow" => Some(0xFFFFFF),
-        "SystemMenuText" | "SystemWindowText" | "SystemBtnText" => Some(0x000000),
+        "SystemWindowFrame" => Some(0x646464),
+        "SystemMenuText" | "SystemWindowText" | "SystemBtnText" | "SystemCaptionText"
+        | "SystemInfoText" => Some(0x000000),
+        "SystemActiveBorder" => Some(0xB4B4B4),
+        "SystemInactiveBorder" => Some(0xF4F7FC),
+        "SystemAppWorkspace" => Some(0xABABAB),
         "SystemHighlight" | "SystemMenuHilight" => Some(0x3399FF),
         "SystemHighlightText" => Some(0xFFFFFF),
-        "SystemBtnFace" => Some(0xF0F0F0),
+        "SystemBtnFace" | "SystemMenuBar" => Some(0xF0F0F0),
+        "SystemBtnShadow" => Some(0xA0A0A0),
         "SystemGrayText" => Some(0x6D6D6D),
+        "SystemInactiveCaptionText" => Some(0x434E54),
+        "SystemBtnHighlight" => Some(0xFFFFFF),
+        "System3DDkShadow" => Some(0x696969),
+        "System3DLight" => Some(0xE3E3E3),
+        "SystemInfoBk" => Some(0xFFFFE1),
+        "SystemHotLight" => Some(0x0066CC),
+        "SystemGradientActiveCaption" => Some(0xB9D1EA),
+        "SystemGradientInactiveCaption" => Some(0xD7E4F2),
         _ => None,
     }
 }
@@ -1231,6 +1669,133 @@ impl MenuItem {
         self.keywords = kws.iter().map(|s| (*s).to_string()).collect();
         self
     }
+
+    pub fn separator(id: u32) -> Self {
+        Self {
+            id,
+            label: String::new(),
+            path: String::new(),
+            keywords: Vec::new(),
+            app_id: None,
+            is_folder: false,
+            is_separator: true,
+            is_split: false,
+            is_new: false,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn with_new(mut self, is_new: bool) -> Self {
+        self.is_new = is_new;
+        self
+    }
+}
+
+/// Timing parameters controlling hover highlight fade and submenu open/close delays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoverDelayConfig {
+    /// Delay before hovering a folder opens its submenu (Open-Shell default: 200 ms).
+    pub submenu_open_delay_ms: u32,
+    /// Delay before hovering a non-folder closes deeper submenus (default: 300 ms).
+    pub submenu_close_delay_ms: u32,
+    /// Duration of the smooth selection highlight fade-in/fade-out (default: 120 ms).
+    pub highlight_fade_ms: u32,
+    /// Duration of the cascading submenu quintic slide animation (default: 200 ms).
+    pub slide_duration_ms: u32,
+}
+
+impl Default for HoverDelayConfig {
+    fn default() -> Self {
+        Self {
+            submenu_open_delay_ms: 200,
+            submenu_close_delay_ms: 300,
+            highlight_fade_ms: 120,
+            slide_duration_ms: 200,
+        }
+    }
+}
+
+/// Per-frame smooth hover highlight transition state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoverTransition {
+    pub from_index: Option<usize>,
+    pub to_index: Option<usize>,
+    pub elapsed_ms: u32,
+    pub duration_ms: u32,
+}
+
+impl HoverTransition {
+    pub const fn settled(index: Option<usize>) -> Self {
+        Self {
+            from_index: index,
+            to_index: index,
+            elapsed_ms: 0,
+            duration_ms: 0,
+        }
+    }
+
+    /// Cubic ease-out transition progress in fixed-point `0..=1000` (`1 - (1 - t)^3`).
+    pub fn progress_permille(&self) -> u32 {
+        if self.duration_ms == 0 || self.elapsed_ms >= self.duration_ms {
+            return 1000;
+        }
+        let rem = u128::from(self.duration_ms - self.elapsed_ms);
+        let dur = u128::from(self.duration_ms);
+        let rem3 = rem.pow(3);
+        let dur3 = dur.pow(3);
+        let frac_rem = (rem3 * 1000) / dur3;
+        1000u32.saturating_sub(frac_rem as u32)
+    }
+
+    /// Returns true while the highlight fade is still animating.
+    pub fn is_active(&self) -> bool {
+        self.duration_ms > 0 && self.elapsed_ms < self.duration_ms && self.from_index != self.to_index
+    }
+
+    /// Computes the 0..=255 highlight opacity for item `index`, smoothly fading out
+    /// `from_index` while fading in `to_index`.
+    pub fn alpha_for_index(&self, index: usize) -> u8 {
+        if self.from_index == self.to_index {
+            return if self.to_index == Some(index) { 255 } else { 0 };
+        }
+        let p = self.progress_permille();
+        if self.to_index == Some(index) {
+            ((p * 255 + 500) / 1000).min(255) as u8
+        } else if self.from_index == Some(index) {
+            (((1000 - p) * 255 + 500) / 1000).min(255) as u8
+        } else {
+            0
+        }
+    }
+}
+
+/// Event emitted when hover timers or fade transitions reach a state change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoverEvent {
+    SubmenuOpened { depth: usize, folder_item_id: u32 },
+    SubmenuClosed { to_depth: usize },
+    HighlightTransitionFinished { depth: usize, hovered_index: Option<usize> },
+}
+
+/// Result of activating a hovered menu item or selected search result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActivatedItem {
+    SubmenuOpened { depth: usize, folder_item_id: u32 },
+    AppLaunched { item_id: u32, path: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingSubmenuAction {
+    None,
+    Open {
+        from_depth: usize,
+        folder_item_id: u32,
+        elapsed_ms: u32,
+    },
+    CloseTo {
+        depth: usize,
+        elapsed_ms: u32,
+    },
 }
 
 /// Active cascading submenu frame on the menu stack.
@@ -1321,6 +1886,49 @@ pub struct SearchResult {
     pub path: String,
     pub tier: MatchTier,
     pub launch_rank: u32,
+}
+
+/// Options controlling live Start Menu search filtering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchFilterOptions {
+    pub allow_subword: bool,
+    pub include_folders: bool,
+    pub include_path_matches: bool,
+    pub deduplicate_by_path: bool,
+    pub only_new: bool,
+    pub max_results: Option<usize>,
+}
+
+impl Default for SearchFilterOptions {
+    fn default() -> Self {
+        Self {
+            allow_subword: true,
+            include_folders: false,
+            include_path_matches: true,
+            deduplicate_by_path: true,
+            only_new: false,
+            max_results: None,
+        }
+    }
+}
+
+/// Live search result enriched with highlight byte spans and match provenance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilteredSearchResult {
+    pub result: SearchResult,
+    pub matched_spans: Vec<(usize, usize)>,
+    pub matched_via_path: bool,
+    pub is_new: bool,
+}
+
+/// Incremental Start Menu search box state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LiveSearchState {
+    pub query: String,
+    pub options: SearchFilterOptions,
+    pub results: Vec<FilteredSearchResult>,
+    pub selected_index: Option<usize>,
+    pub autocomplete_prefix: Option<String>,
 }
 
 // ============================================================================
@@ -1513,25 +2121,63 @@ impl Win32CompatLayer {
         self.composition_attrs.get(&hwnd).copied()
     }
 
-    /// `uxtheme.dll!OpenThemeData`.
+    /// `uxtheme.dll!OpenThemeData` (supports semicolon-separated fallback class lists).
     pub fn open_theme_data(&mut self, _hwnd: u64, class_list: &str) -> Option<u64> {
         let supported = [
             "window",
             "compositedwindow::window",
             "menu",
             "darkmode_explorer",
+            "darkmode_explorer::treeview",
             "taskbar",
             "treeview",
             "explorer::treeview",
         ];
-        let low = class_list.trim().to_ascii_lowercase();
-        if !supported.iter().any(|s| *s == low) {
-            return None;
+        for candidate in class_list.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            let low = candidate.to_ascii_lowercase();
+            if supported.iter().any(|s| *s == low) {
+                let handle = self.next_theme_handle;
+                self.next_theme_handle += 1;
+                self.open_themes.insert(handle, candidate.to_string());
+                return Some(handle);
+            }
         }
-        let handle = self.next_theme_handle;
-        self.next_theme_handle += 1;
-        self.open_themes.insert(handle, class_list.to_string());
-        Some(handle)
+        None
+    }
+
+    /// Returns the resolved UxTheme class name for an open theme handle.
+    pub fn theme_class(&self, htheme: u64) -> Option<&str> {
+        self.open_themes.get(&htheme).map(String::as_str)
+    }
+
+    /// Expands `%USERPROFILE%`, `%APPDATA%`, and `%PROGRAMDATA%` prefixes using known folders.
+    pub fn expand_env_path(&self, path: &str) -> String {
+        let upper = path.to_ascii_uppercase();
+        if let Some(rest) = strip_prefix_ignore_ascii_case(path, &upper, "%USERPROFILE%") {
+            if let Some(base) = self.known_folders.get(&KnownFolderId::UserProfile) {
+                let mut out = base.clone();
+                out.push_str(rest);
+                return out;
+            }
+        }
+        if let Some(rest) = strip_prefix_ignore_ascii_case(path, &upper, "%APPDATA%") {
+            if let Some(base) = self.known_folders.get(&KnownFolderId::UserProfile) {
+                let mut out = base.clone();
+                out.push_str("\\AppData\\Roaming");
+                out.push_str(rest);
+                return out;
+            }
+        }
+        if let Some(rest) = strip_prefix_ignore_ascii_case(path, &upper, "%PROGRAMDATA%") {
+            if let Some(base) = self.known_folders.get(&KnownFolderId::CommonStartMenu) {
+                if let Some(pd) = base.strip_suffix("\\Microsoft\\Windows\\Start Menu") {
+                    let mut out = pd.to_string();
+                    out.push_str(rest);
+                    return out;
+                }
+            }
+        }
+        path.to_string()
     }
 
     /// `uxtheme.dll!CloseThemeData`.
@@ -1557,10 +2203,15 @@ pub struct OpenShellMenuEngine {
     pub jump_lists: BTreeMap<String, Vec<JumpListEntry>>,
     pub item_ranks: BTreeMap<u32, u32>,
     pub compat: Win32CompatLayer,
+    hover_config: HoverDelayConfig,
+    hover_transitions: Vec<HoverTransition>,
+    pending_submenu: PendingSubmenuAction,
+    live_search: LiveSearchState,
 }
 
 impl OpenShellMenuEngine {
     pub fn new(style: SkinStyle) -> Self {
+        let hover_config = HoverDelayConfig::default();
         Self {
             skin: OpenShellSkin::preset(style),
             root_items: Vec::new(),
@@ -1570,16 +2221,52 @@ impl OpenShellMenuEngine {
                 hovered_index: None,
                 scroll_offset: 0,
                 anim_elapsed_ms: 0,
-                anim_duration_ms: 200,
+                anim_duration_ms: hover_config.slide_duration_ms,
             }],
             jump_lists: BTreeMap::new(),
             item_ranks: BTreeMap::new(),
             compat: Win32CompatLayer::default(),
+            hover_config,
+            hover_transitions: vec![HoverTransition::settled(None)],
+            pending_submenu: PendingSubmenuAction::None,
+            live_search: LiveSearchState::default(),
         }
     }
 
     pub fn set_items(&mut self, items: Vec<MenuItem>) {
         self.root_items = items;
+        if !self.live_search.query.is_empty() {
+            let q = self.live_search.query.clone();
+            self.set_search_query(&q);
+        }
+    }
+
+    /// Configures hover fade and submenu open/close delay timings.
+    pub fn set_hover_config(&mut self, config: HoverDelayConfig) {
+        self.hover_config = config;
+    }
+
+    pub fn hover_config(&self) -> HoverDelayConfig {
+        self.hover_config
+    }
+
+    /// Returns the slice of `MenuItem`s displayed in the cascade frame at `depth`.
+    pub fn items_at_depth(&self, depth: usize) -> Option<&[MenuItem]> {
+        let frame = self.cascade_stack.get(depth)?;
+        if depth == 0 {
+            Some(&self.root_items)
+        } else {
+            find_item_by_id(&self.root_items, frame.parent_item_id).map(|i| i.children.as_slice())
+        }
+    }
+
+    fn sync_hover_transitions_len(&mut self) {
+        self.hover_transitions.truncate(self.cascade_stack.len());
+        while self.hover_transitions.len() < self.cascade_stack.len() {
+            let idx = self.hover_transitions.len();
+            self.hover_transitions
+                .push(HoverTransition::settled(self.cascade_stack[idx].hovered_index));
+        }
     }
 
     /// Opens a cascading submenu for a folder item at `from_depth`.
@@ -1599,15 +2286,264 @@ impl OpenShellMenuEngine {
             anim_elapsed_ms: 0,
             anim_duration_ms: anim_ms,
         });
+        self.sync_hover_transitions_len();
+        self.pending_submenu = PendingSubmenuAction::None;
         true
     }
 
     /// Closes cascading submenus deeper than `depth`.
     pub fn close_submenus_to(&mut self, depth: usize) {
         self.cascade_stack.truncate(depth + 1);
+        self.sync_hover_transitions_len();
+        self.pending_submenu = PendingSubmenuAction::None;
     }
 
-    /// Advances active cascade slide animations by `dt_ms`.
+    /// Updates pointer hover at `depth`, starting a smooth highlight fade transition and
+    /// scheduling delayed submenu open/close behavior matching Open-Shell `MenuContainer.cpp`.
+    /// Returns `false` if `depth` is out of bounds or `index` targets a separator/invalid item.
+    pub fn hover_item(&mut self, depth: usize, index: Option<usize>) -> bool {
+        let Some(items) = self.items_at_depth(depth) else {
+            return false;
+        };
+        let target_folder_id = if let Some(idx) = index {
+            let Some(item) = items.get(idx) else {
+                return false;
+            };
+            if item.is_separator {
+                return false;
+            }
+            if item.is_folder {
+                Some(item.id)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        self.sync_hover_transitions_len();
+        let prev = self.cascade_stack[depth].hovered_index;
+        if prev != index {
+            self.cascade_stack[depth].hovered_index = index;
+            self.hover_transitions[depth] = HoverTransition {
+                from_index: prev,
+                to_index: index,
+                elapsed_ms: 0,
+                duration_ms: self.hover_config.highlight_fade_ms,
+            };
+        }
+
+        // Schedule delayed submenu open for folders, or delayed close when leaving to a non-folder.
+        if let Some(folder_id) = target_folder_id {
+            let already_open = self
+                .cascade_stack
+                .get(depth + 1)
+                .map(|f| f.parent_item_id == folder_id)
+                .unwrap_or(false);
+            if already_open {
+                self.pending_submenu = PendingSubmenuAction::None;
+            } else {
+                self.pending_submenu = PendingSubmenuAction::Open {
+                    from_depth: depth,
+                    folder_item_id: folder_id,
+                    elapsed_ms: 0,
+                };
+            }
+        } else if self.cascade_stack.len() > depth + 1 {
+            self.pending_submenu = PendingSubmenuAction::CloseTo {
+                depth,
+                elapsed_ms: 0,
+            };
+        } else {
+            self.pending_submenu = PendingSubmenuAction::None;
+        }
+        true
+    }
+
+    /// Moves keyboard highlight to the next non-separator item at `depth` (wrapping around).
+    pub fn hover_next(&mut self, depth: usize) -> Option<usize> {
+        let next_idx = {
+            let items = self.items_at_depth(depth)?;
+            let len = items.len();
+            if len == 0 {
+                return None;
+            }
+            let start = self.cascade_stack[depth]
+                .hovered_index
+                .map(|i| (i + 1) % len)
+                .unwrap_or(0);
+            (0..len)
+                .map(|offset| (start + offset) % len)
+                .find(|&idx| !items[idx].is_separator)?
+        };
+        self.sync_hover_transitions_len();
+        let prev = self.cascade_stack[depth].hovered_index;
+        self.cascade_stack[depth].hovered_index = Some(next_idx);
+        self.hover_transitions[depth] = HoverTransition {
+            from_index: prev,
+            to_index: Some(next_idx),
+            elapsed_ms: 0,
+            duration_ms: self.hover_config.highlight_fade_ms,
+        };
+        self.pending_submenu = PendingSubmenuAction::None;
+        Some(next_idx)
+    }
+
+    /// Moves keyboard highlight to the previous non-separator item at `depth` (wrapping around).
+    pub fn hover_prev(&mut self, depth: usize) -> Option<usize> {
+        let prev_idx = {
+            let items = self.items_at_depth(depth)?;
+            let len = items.len();
+            if len == 0 {
+                return None;
+            }
+            let start = self.cascade_stack[depth]
+                .hovered_index
+                .map(|i| (i + len - 1) % len)
+                .unwrap_or(len - 1);
+            (0..len)
+                .map(|offset| (start + len - offset) % len)
+                .find(|&idx| !items[idx].is_separator)?
+        };
+        self.sync_hover_transitions_len();
+        let prev = self.cascade_stack[depth].hovered_index;
+        self.cascade_stack[depth].hovered_index = Some(prev_idx);
+        self.hover_transitions[depth] = HoverTransition {
+            from_index: prev,
+            to_index: Some(prev_idx),
+            elapsed_ms: 0,
+            duration_ms: self.hover_config.highlight_fade_ms,
+        };
+        self.pending_submenu = PendingSubmenuAction::None;
+        Some(prev_idx)
+    }
+
+    /// Adjusts `scroll_offset` on `cascade_stack[depth]` so `hovered_index` stays within `visible_rows`.
+    pub fn ensure_hovered_visible(&mut self, depth: usize, visible_rows: usize) {
+        if visible_rows == 0 {
+            return;
+        }
+        let Some(frame) = self.cascade_stack.get_mut(depth) else {
+            return;
+        };
+        let Some(hovered) = frame.hovered_index else {
+            return;
+        };
+        if hovered < frame.scroll_offset {
+            frame.scroll_offset = hovered;
+        } else if hovered >= frame.scroll_offset + visible_rows {
+            frame.scroll_offset = hovered + 1 - visible_rows;
+        }
+    }
+
+    /// Activates the currently hovered item at `depth` (opens folder submenu immediately,
+    /// or records a launch and returns `ActivatedItem::AppLaunched`).
+    pub fn activate_hovered(&mut self, depth: usize) -> Option<ActivatedItem> {
+        let hovered = self.cascade_stack.get(depth)?.hovered_index?;
+        let (item_id, is_folder, is_separator, path) = {
+            let item = self.items_at_depth(depth)?.get(hovered)?;
+            (item.id, item.is_folder, item.is_separator, item.path.clone())
+        };
+        if is_separator {
+            return None;
+        }
+        if is_folder {
+            let anim_ms = self.hover_config.slide_duration_ms;
+            if self.open_submenu(depth, item_id, anim_ms) {
+                return Some(ActivatedItem::SubmenuOpened {
+                    depth: depth + 1,
+                    folder_item_id: item_id,
+                });
+            }
+            None
+        } else {
+            self.record_launch(item_id);
+            Some(ActivatedItem::AppLaunched { item_id, path })
+        }
+    }
+
+    /// Returns the smooth 0..=255 highlight opacity for item `index` at `depth`.
+    pub fn hover_alpha(&self, depth: usize, index: usize) -> u8 {
+        if let Some(tr) = self.hover_transitions.get(depth) {
+            tr.alpha_for_index(index)
+        } else if self
+            .cascade_stack
+            .get(depth)
+            .and_then(|f| f.hovered_index)
+            == Some(index)
+        {
+            255
+        } else {
+            0
+        }
+    }
+
+    /// Returns the current `HoverTransition` for `depth`, if present.
+    pub fn hover_transition(&self, depth: usize) -> Option<&HoverTransition> {
+        self.hover_transitions.get(depth)
+    }
+
+    /// Advances hover highlight fade transitions and pending submenu open/close timers by `dt_ms`.
+    pub fn tick_hover_transitions(&mut self, dt_ms: u32) -> Vec<HoverEvent> {
+        self.sync_hover_transitions_len();
+        let mut events = Vec::new();
+        for (depth, tr) in self.hover_transitions.iter_mut().enumerate() {
+            if tr.is_active() {
+                tr.elapsed_ms = tr.elapsed_ms.saturating_add(dt_ms).min(tr.duration_ms);
+                if tr.elapsed_ms >= tr.duration_ms {
+                    tr.from_index = tr.to_index;
+                    events.push(HoverEvent::HighlightTransitionFinished {
+                        depth,
+                        hovered_index: tr.to_index,
+                    });
+                }
+            }
+        }
+
+        match self.pending_submenu {
+            PendingSubmenuAction::None => {}
+            PendingSubmenuAction::Open {
+                from_depth,
+                folder_item_id,
+                elapsed_ms,
+            } => {
+                let next_elapsed = elapsed_ms.saturating_add(dt_ms);
+                if next_elapsed >= self.hover_config.submenu_open_delay_ms {
+                    let anim_ms = self.hover_config.slide_duration_ms;
+                    if self.open_submenu(from_depth, folder_item_id, anim_ms) {
+                        events.push(HoverEvent::SubmenuOpened {
+                            depth: from_depth + 1,
+                            folder_item_id,
+                        });
+                    } else {
+                        self.pending_submenu = PendingSubmenuAction::None;
+                    }
+                } else {
+                    self.pending_submenu = PendingSubmenuAction::Open {
+                        from_depth,
+                        folder_item_id,
+                        elapsed_ms: next_elapsed,
+                    };
+                }
+            }
+            PendingSubmenuAction::CloseTo { depth, elapsed_ms } => {
+                let next_elapsed = elapsed_ms.saturating_add(dt_ms);
+                if next_elapsed >= self.hover_config.submenu_close_delay_ms {
+                    self.close_submenus_to(depth);
+                    events.push(HoverEvent::SubmenuClosed { to_depth: depth });
+                } else {
+                    self.pending_submenu = PendingSubmenuAction::CloseTo {
+                        depth,
+                        elapsed_ms: next_elapsed,
+                    };
+                }
+            }
+        }
+
+        events
+    }
+
+    /// Advances active cascade slide animations and hover transitions by `dt_ms`.
     pub fn tick_animations(&mut self, dt_ms: u32) {
         for frame in &mut self.cascade_stack {
             frame.anim_elapsed_ms = frame
@@ -1615,6 +2551,7 @@ impl OpenShellMenuEngine {
                 .saturating_add(dt_ms)
                 .min(frame.anim_duration_ms);
         }
+        let _ = self.tick_hover_transitions(dt_ms);
     }
 
     /// Adds a Jump List entry, deduplicating by FNV-1a(upper(path), args).
@@ -1730,6 +2667,371 @@ impl OpenShellMenuEngine {
         });
         results
     }
+
+    /// Filtered live search supporting quoted phrases, `-negation` exclusion terms,
+    /// executable filename/path matching, path deduplication, highlight spans, and result limits.
+    pub fn search_filtered(
+        &self,
+        query: &str,
+        options: &SearchFilterOptions,
+    ) -> Vec<FilteredSearchResult> {
+        let parsed = parse_search_query(query);
+        if parsed.positive.is_empty() {
+            return Vec::new();
+        }
+
+        let mut flat = Vec::new();
+        collect_flat_items(&self.root_items, &mut flat);
+
+        let mut results = Vec::new();
+        for item in flat {
+            if item.is_separator {
+                continue;
+            }
+            if item.is_folder && !options.include_folders {
+                continue;
+            }
+            if options.only_new && !item.is_new {
+                continue;
+            }
+            if matches_any_negation(&item.label, &item.keywords, &item.path, &parsed.negative) {
+                continue;
+            }
+
+            let mut matched_via_path = false;
+            let tier = match classify_match(
+                &item.label,
+                &item.keywords,
+                &parsed.positive,
+                options.allow_subword,
+            ) {
+                Some(t) => Some(t),
+                None if options.include_path_matches && !item.path.is_empty() => {
+                    let fname = path_basename(&item.path);
+                    let stem = fname
+                        .rsplit_once('.')
+                        .map(|(s, _)| s)
+                        .unwrap_or(fname);
+                    if classify_match(stem, &[], &parsed.positive, options.allow_subword).is_some()
+                        || classify_match(fname, &[], &parsed.positive, options.allow_subword)
+                            .is_some()
+                    {
+                        matched_via_path = true;
+                        Some(MatchTier::Keyword)
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            };
+
+            if let Some(tier) = tier {
+                let launch_rank = self.item_ranks.get(&item.id).copied().unwrap_or(0);
+                let matched_spans = compute_match_spans(&item.label, &parsed.positive);
+                results.push(FilteredSearchResult {
+                    result: SearchResult {
+                        item_id: item.id,
+                        label: item.label.clone(),
+                        path: item.path.clone(),
+                        tier,
+                        launch_rank,
+                    },
+                    matched_spans,
+                    matched_via_path,
+                    is_new: item.is_new,
+                });
+            }
+        }
+
+        results.sort_by(|a, b| {
+            b.result
+                .tier
+                .cmp(&a.result.tier)
+                .then_with(|| b.result.launch_rank.cmp(&a.result.launch_rank))
+                .then_with(|| a.result.label.cmp(&b.result.label))
+        });
+
+        if options.deduplicate_by_path {
+            let mut seen_paths = BTreeSet::new();
+            results.retain(|r| {
+                if r.result.path.is_empty() {
+                    true
+                } else {
+                    seen_paths.insert(fnv1a_upper(&r.result.path, FNV_HASH0))
+                }
+            });
+        }
+
+        if let Some(limit) = options.max_results {
+            results.truncate(limit);
+        }
+
+        results
+    }
+
+    /// Updates the live Start Menu search box query, filtering immediately, collapsing
+    /// open cascading submenus while searching, and selecting the top result.
+    pub fn set_search_query(&mut self, query: &str) -> &[FilteredSearchResult] {
+        self.live_search.query = query.to_string();
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            self.live_search.results.clear();
+            self.live_search.selected_index = None;
+            self.live_search.autocomplete_prefix = None;
+            return &self.live_search.results;
+        }
+        self.close_submenus_to(0);
+        self.live_search.autocomplete_prefix =
+            Self::parse_autocomplete_path(trimmed).map(ToString::to_string);
+        self.live_search.results = self.search_filtered(trimmed, &self.live_search.options);
+        self.live_search.selected_index = if self.live_search.results.is_empty() {
+            None
+        } else {
+            Some(0)
+        };
+        &self.live_search.results
+    }
+
+    /// Updates live search filter options and re-filters immediately if a query is active.
+    pub fn set_search_options(&mut self, options: SearchFilterOptions) {
+        self.live_search.options = options;
+        if !self.live_search.query.trim().is_empty() {
+            let q = self.live_search.query.clone();
+            self.set_search_query(&q);
+        }
+    }
+
+    /// Clears the live search box and restores normal menu browsing.
+    pub fn clear_search(&mut self) {
+        self.live_search.query.clear();
+        self.live_search.results.clear();
+        self.live_search.selected_index = None;
+        self.live_search.autocomplete_prefix = None;
+    }
+
+    pub fn live_search_state(&self) -> &LiveSearchState {
+        &self.live_search
+    }
+
+    pub fn is_searching(&self) -> bool {
+        !self.live_search.query.trim().is_empty()
+    }
+
+    /// Moves live search selection down by one result (wrapping around).
+    pub fn select_next_search_result(&mut self) -> Option<usize> {
+        let len = self.live_search.results.len();
+        if len == 0 {
+            self.live_search.selected_index = None;
+            return None;
+        }
+        let next = self
+            .live_search
+            .selected_index
+            .map(|i| (i + 1) % len)
+            .unwrap_or(0);
+        self.live_search.selected_index = Some(next);
+        Some(next)
+    }
+
+    /// Moves live search selection up by one result (wrapping around).
+    pub fn select_prev_search_result(&mut self) -> Option<usize> {
+        let len = self.live_search.results.len();
+        if len == 0 {
+            self.live_search.selected_index = None;
+            return None;
+        }
+        let prev = self
+            .live_search
+            .selected_index
+            .map(|i| (i + len - 1) % len)
+            .unwrap_or(len - 1);
+        self.live_search.selected_index = Some(prev);
+        Some(prev)
+    }
+
+    /// Launches the currently selected live search result and increments its launch rank.
+    pub fn activate_selected_search_result(&mut self) -> Option<ActivatedItem> {
+        let idx = self.live_search.selected_index?;
+        let hit = self.live_search.results.get(idx)?;
+        let item_id = hit.result.item_id;
+        let path = hit.result.path.clone();
+        self.record_launch(item_id);
+        Some(ActivatedItem::AppLaunched { item_id, path })
+    }
+
+    /// Returns case-insensitive path autocomplete candidates from known folders,
+    /// pinned Start Menu items, and menu item paths matching `query`.
+    pub fn autocomplete_candidates(&self, query: &str) -> Vec<String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() || Self::parse_autocomplete_path(trimmed).is_none() {
+            return Vec::new();
+        }
+        let expanded = self.compat.expand_env_path(trimmed);
+        let needle = expanded.to_ascii_lowercase();
+
+        let mut pool = Vec::new();
+        for id in [
+            KnownFolderId::StartMenu,
+            KnownFolderId::CommonStartMenu,
+            KnownFolderId::Programs,
+            KnownFolderId::CommonPrograms,
+            KnownFolderId::Desktop,
+            KnownFolderId::Documents,
+            KnownFolderId::UserProfile,
+        ] {
+            if let Ok(p) = self.compat.sh_get_known_folder_path(id) {
+                pool.push(p);
+            }
+        }
+        for p in self.compat.start_menu_pinned_items() {
+            pool.push(p.clone());
+        }
+        let mut flat = Vec::new();
+        collect_flat_items(&self.root_items, &mut flat);
+        for item in flat {
+            if !item.path.is_empty() {
+                pool.push(item.path.clone());
+            }
+        }
+
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for cand in pool {
+            if cand.to_ascii_lowercase().starts_with(&needle)
+                && seen.insert(fnv1a_upper(&cand, FNV_HASH0))
+            {
+                out.push(cand);
+            }
+        }
+        out.sort();
+        out
+    }
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(raw: &'a str, upper: &str, prefix: &str) -> Option<&'a str> {
+    if upper.starts_with(prefix) {
+        Some(&raw[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+struct ParsedSearchQuery {
+    positive: Vec<String>,
+    negative: Vec<String>,
+}
+
+fn parse_search_query(query: &str) -> ParsedSearchQuery {
+    let mut positive = Vec::new();
+    let mut negative = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut is_neg = false;
+
+    let flush = |cur: &mut String,
+                 is_neg: &mut bool,
+                 positive: &mut Vec<String>,
+                 negative: &mut Vec<String>| {
+        if !cur.is_empty() {
+            let tok = cur.to_ascii_lowercase();
+            if *is_neg {
+                negative.push(tok);
+            } else {
+                positive.push(tok);
+            }
+            cur.clear();
+        }
+        *is_neg = false;
+    };
+
+    for ch in query.trim().chars() {
+        match ch {
+            '"' => {
+                if in_quotes {
+                    in_quotes = false;
+                    flush(&mut cur, &mut is_neg, &mut positive, &mut negative);
+                } else {
+                    if !cur.is_empty() {
+                        flush(&mut cur, &mut is_neg, &mut positive, &mut negative);
+                    }
+                    in_quotes = true;
+                }
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                flush(&mut cur, &mut is_neg, &mut positive, &mut negative);
+            }
+            '-' if !in_quotes && cur.is_empty() && !is_neg => {
+                is_neg = true;
+            }
+            c => cur.push(c),
+        }
+    }
+    flush(&mut cur, &mut is_neg, &mut positive, &mut negative);
+    ParsedSearchQuery { positive, negative }
+}
+
+fn path_basename(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+fn matches_any_negation(label: &str, keywords: &[String], path: &str, negative: &[String]) -> bool {
+    if negative.is_empty() {
+        return false;
+    }
+    let low_label = label.to_ascii_lowercase();
+    let low_path = path.to_ascii_lowercase();
+    negative.iter().any(|neg| {
+        low_label.contains(neg.as_str())
+            || low_path.contains(neg.as_str())
+            || keywords
+                .iter()
+                .any(|k| k.to_ascii_lowercase().contains(neg.as_str()))
+    })
+}
+
+fn compute_match_spans(label: &str, tokens: &[String]) -> Vec<(usize, usize)> {
+    let low = label.to_ascii_lowercase();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for tok in tokens {
+        if tok.is_empty() {
+            continue;
+        }
+        // Prefer word-boundary match position when available, else first substring occurrence.
+        let mut best: Option<usize> = None;
+        let mut search_from = 0usize;
+        while let Some(rel) = low[search_from..].find(tok.as_str()) {
+            let pos = search_from + rel;
+            let at_boundary = pos == 0
+                || low[..pos]
+                    .chars()
+                    .next_back()
+                    .map(is_word_delimiter)
+                    .unwrap_or(true);
+            if at_boundary {
+                best = Some(pos);
+                break;
+            }
+            if best.is_none() {
+                best = Some(pos);
+            }
+            search_from = pos + 1;
+        }
+        if let Some(start) = best {
+            spans.push((start, start + tok.len()));
+        }
+    }
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    for (s, e) in spans {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 {
+                last.1 = last.1.max(e);
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+    merged
 }
 
 fn find_item_by_id<'a>(items: &'a [MenuItem], id: u32) -> Option<&'a MenuItem> {
@@ -2084,13 +3386,254 @@ Main_opacity=region
             Some(AccentState::EnableBlurBehind)
         );
 
-        // OpenThemeData / CloseThemeData
+        // OpenThemeData / CloseThemeData (including semicolon-separated fallback list)
         let htheme = compat
             .open_theme_data(0x1234, "CompositedWindow::Window")
             .expect("theme handle");
         assert_eq!(compat.open_theme_count(), 1);
+        assert_eq!(compat.theme_class(htheme), Some("CompositedWindow::Window"));
         assert_eq!(compat.close_theme_data(htheme), S_OK);
         assert_eq!(compat.open_theme_count(), 0);
         assert!(compat.open_theme_data(0x1234, "NonExistentClass").is_none());
+
+        let fallback = compat
+            .open_theme_data(0x1234, "UnknownClass;Explorer::TreeView;TreeView")
+            .expect("fallback theme handle");
+        assert_eq!(compat.theme_class(fallback), Some("Explorer::TreeView"));
+        assert_eq!(compat.close_theme_data(fallback), S_OK);
+    }
+
+    #[test]
+    fn real_skin_metrics_layout_and_split_slices() {
+        let aero = OpenShellSkin::preset(SkinStyle::Win7Aero);
+        let m96 = aero.item_metrics(96);
+        let m144 = aero.item_metrics(144);
+        assert_eq!(m96.icon_px, 32);
+        assert_eq!(m96.submenu_icon_px, 16);
+        assert!(m96.item_height_px >= 38);
+        assert_eq!(m144.icon_px, 48);
+        assert!(m144.item_height_px > m96.item_height_px);
+        assert!(m144.left_column_width_px > m96.left_column_width_px);
+
+        let layout = aero.compute_menu_layout(96, 8, 6, true);
+        assert!(layout.menu_width_px > layout.split_x);
+        assert!(layout.left_pane_rect[2] == m96.left_column_width_px);
+        assert!(layout.right_pane_rect[0] > layout.split_x);
+        let search_rect = layout.search_box_rect.expect("search box rect");
+        assert_eq!(search_rect[2], m96.left_column_width_px);
+        assert_eq!(search_rect[3], m96.search_box_height_px);
+        // Win7Aero has user_frame.outside_menu = true so frame sits above top border (y < 0).
+        assert!(layout.user_picture_rect[1] < 0);
+
+        // Classic uses negative frame_pos_x (-10) to anchor from the right edge.
+        let classic = OpenShellSkin::preset(SkinStyle::Classic);
+        let classic_layout = classic.compute_menu_layout(96, 5, 4, false);
+        assert!(classic_layout.search_box_rect.is_none());
+        assert!(classic_layout.user_picture_rect[0] > 0);
+        assert!(
+            classic_layout.user_picture_rect[0] + classic_layout.user_picture_rect[2]
+                < classic_layout.menu_width_px
+        );
+
+        // 6x3 split-slice expansion for WinXpLuna main menu background.
+        let xp = OpenShellSkin::preset(SkinStyle::WinXpLuna);
+        let patches = compute_split_slice(0, 0, 420, 400, 230, xp.main_slices);
+        assert_eq!(patches.len(), 18);
+        // Total destination area covered across all 18 patches equals 420 * 400.
+        let area: i32 = patches.iter().map(|p| p.dst[2] * p.dst[3]).sum();
+        assert_eq!(area, 420 * 400);
+
+        // EvaluatedSkinMetrics helpers.
+        let dwm = DwmColorizationParams::default();
+        let eval = aero.evaluate(96, true, &dwm);
+        assert!(eval.item_height_px(true) > eval.item_height_px(false));
+        assert!(eval.separator_height_px() >= 7);
+        assert!(eval.arrow_size_px() >= 8);
+    }
+
+    #[test]
+    fn skin_parser_evaluates_parenthesized_conditions_and_extended_directives() {
+        let src = r#"
+OPTION DARK=#1,0
+OPTION COMPACT=#2,0
+OPTION LEGACY=#3,0
+Main_background=$SystemInfoBk
+Main2_text_shadow_offset=2,3
+User_bitmap_alpha=210
+[(DARK OR COMPACT) AND NOT LEGACY]
+Main_background=$SystemHotLight
+[NOT (DARK AND COMPACT)]
+Submenu_background=$SystemBtnShadow
+"#;
+        let mut opts = BTreeSet::new();
+        opts.insert("compact".to_string()); // lowercase should normalize to COMPACT
+        let palette = BTreeMap::new();
+        let skin = OpenShellSkin::parse(src, SkinStyle::Win10Fluent, &opts, &palette);
+
+        assert_eq!(skin.main_background, 0x0066CC); // $SystemHotLight matched (DARK OR COMPACT) AND NOT LEGACY
+        assert_eq!(skin.submenu_background, 0xA0A0A0); // $SystemBtnShadow matched NOT (DARK AND COMPACT)
+        assert_eq!(skin.main2_shadow.offset_x, 2);
+        assert_eq!(skin.main2_shadow.offset_y, 3);
+        assert_eq!(skin.user_frame.alpha, 210);
+    }
+
+    #[test]
+    fn hover_transitions_fade_delays_and_keyboard_navigation() {
+        let mut engine = OpenShellMenuEngine::new(SkinStyle::Win7Aero);
+        engine.set_items(vec![
+            MenuItem::folder(
+                10,
+                "Accessories",
+                vec![MenuItem::app(11, "Paint", "mspaint.exe", None)],
+            ),
+            MenuItem::separator(12),
+            MenuItem::app(13, "Notepad", "notepad.exe", None),
+            MenuItem::app(14, "Calculator", "calc.exe", None),
+        ]);
+
+        // Hovering a separator is rejected.
+        assert!(!engine.hover_item(0, Some(1)));
+        assert_eq!(engine.cascade_stack[0].hovered_index, None);
+
+        // Hovering folder index 0 starts highlight fade and schedules submenu open (200 ms).
+        assert!(engine.hover_item(0, Some(0)));
+        assert_eq!(engine.hover_alpha(0, 0), 0);
+
+        let ev_half = engine.tick_hover_transitions(60);
+        assert!(ev_half.is_empty());
+        let mid_alpha = engine.hover_alpha(0, 0);
+        assert!(mid_alpha > 180 && mid_alpha < 255);
+        assert_eq!(engine.cascade_stack.len(), 1); // submenu not open yet at 60 ms
+
+        let ev_fade_done = engine.tick_hover_transitions(60);
+        assert!(ev_fade_done.contains(&HoverEvent::HighlightTransitionFinished {
+            depth: 0,
+            hovered_index: Some(0),
+        }));
+        assert_eq!(engine.hover_alpha(0, 0), 255);
+        assert_eq!(engine.cascade_stack.len(), 1); // still waiting at 120 ms
+
+        // At 200 ms total, submenu opens automatically.
+        let ev_open = engine.tick_hover_transitions(80);
+        assert!(ev_open.contains(&HoverEvent::SubmenuOpened {
+            depth: 1,
+            folder_item_id: 10,
+        }));
+        assert_eq!(engine.cascade_stack.len(), 2);
+
+        // Move hover to Notepad (index 2): outgoing item 0 fades out while item 2 fades in,
+        // and deeper submenu schedules close after 300 ms.
+        assert!(engine.hover_item(0, Some(2)));
+        let _ = engine.tick_hover_transitions(60);
+        assert!(engine.hover_alpha(0, 0) > 0 && engine.hover_alpha(0, 0) < 100);
+        assert!(engine.hover_alpha(0, 2) > 180 && engine.hover_alpha(0, 2) < 255);
+        assert_eq!(engine.cascade_stack.len(), 2);
+
+        let ev_close = engine.tick_hover_transitions(240);
+        assert!(ev_close.contains(&HoverEvent::SubmenuClosed { to_depth: 0 }));
+        assert_eq!(engine.cascade_stack.len(), 1);
+
+        // Keyboard navigation skips separator and wraps around.
+        assert_eq!(engine.hover_next(0), Some(3));
+        assert_eq!(engine.hover_next(0), Some(0)); // wrapped to 0
+        assert_eq!(engine.hover_next(0), Some(2)); // skipped separator at 1
+        assert_eq!(engine.hover_prev(0), Some(0)); // skipped separator at 1 backwards
+
+        // Activate folder immediately opens submenu without waiting for delay.
+        assert_eq!(
+            engine.activate_hovered(0),
+            Some(ActivatedItem::SubmenuOpened {
+                depth: 1,
+                folder_item_id: 10,
+            })
+        );
+        assert_eq!(engine.cascade_stack.len(), 2);
+
+        // Scroll visibility tracking.
+        engine.cascade_stack[0].hovered_index = Some(3);
+        engine.ensure_hovered_visible(0, 2);
+        assert_eq!(engine.cascade_stack[0].scroll_offset, 2);
+    }
+
+    #[test]
+    fn live_search_filtering_spans_negation_dedup_and_autocomplete() {
+        let mut engine = OpenShellMenuEngine::new(SkinStyle::Win10Fluent);
+        engine.set_items(vec![
+            MenuItem::folder(
+                1,
+                "System Tools",
+                vec![
+                    MenuItem::app(2, "Disk Cleanup", "C:\\Windows\\System32\\cleanmgr.exe", None),
+                    MenuItem::app(3, "Calculator", "C:\\Windows\\System32\\calc.exe", None)
+                        .with_new(true),
+                ],
+            ),
+            MenuItem::app(4, "NotePad", "C:\\Windows\\notepad.exe", None),
+            MenuItem::app(5, "NotePad (Common)", "c:\\windows\\NOTEPAD.EXE", None),
+            MenuItem::app(6, "Sticky Notes", "C:\\Windows\\System32\\StikyNot.exe", None),
+        ]);
+
+        // Open a submenu first to verify live search collapses it.
+        assert!(engine.open_submenu(0, 1, 200));
+        assert_eq!(engine.cascade_stack.len(), 2);
+
+        // Negation filters out Sticky Notes; deduplication collapses duplicate notepad.exe path.
+        {
+            let hits = engine.set_search_query("note -sticky");
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].result.item_id, 4);
+            assert_eq!(hits[0].matched_spans, vec![(0, 4)]);
+        }
+        assert_eq!(engine.cascade_stack.len(), 1);
+        assert!(engine.is_searching());
+        assert_eq!(engine.live_search_state().selected_index, Some(0));
+
+        // Executable filename matching ("calc" matches Calculator via calc.exe).
+        let calc_hits = engine.set_search_query("calc");
+        assert_eq!(calc_hits.len(), 1);
+        assert_eq!(calc_hits[0].result.item_id, 3);
+        assert_eq!(calc_hits[0].result.tier, MatchTier::Prefix); // label "Calculator" also starts with calc
+
+        let mgr_hits = engine.set_search_query("cleanmgr");
+        assert_eq!(mgr_hits.len(), 1);
+        assert_eq!(mgr_hits[0].result.item_id, 2);
+        assert!(mgr_hits[0].matched_via_path);
+
+        // Quoted phrase matching.
+        let phrase_hits = engine.set_search_query("\"disk clean\"");
+        assert_eq!(phrase_hits.len(), 1);
+        assert_eq!(phrase_hits[0].result.item_id, 2);
+        assert_eq!(phrase_hits[0].matched_spans, vec![(0, 10)]);
+
+        // Filter options: only_new and max_results.
+        engine.set_search_options(SearchFilterOptions {
+            only_new: true,
+            ..SearchFilterOptions::default()
+        });
+        let new_hits = engine.set_search_query("c");
+        assert_eq!(new_hits.len(), 1);
+        assert_eq!(new_hits[0].result.item_id, 3);
+        assert!(new_hits[0].is_new);
+
+        // Launch selected search result increments rank.
+        assert_eq!(
+            engine.activate_selected_search_result(),
+            Some(ActivatedItem::AppLaunched {
+                item_id: 3,
+                path: "C:\\Windows\\System32\\calc.exe".to_string(),
+            })
+        );
+        assert_eq!(engine.item_ranks.get(&3), Some(&1));
+
+        engine.clear_search();
+        assert!(!engine.is_searching());
+        assert!(engine.live_search_state().results.is_empty());
+
+        // Path autocomplete candidates (including %USERPROFILE% expansion).
+        let win_cands = engine.autocomplete_candidates("C:\\Windows\\System32\\");
+        assert_eq!(win_cands.len(), 3);
+        let env_cands = engine.autocomplete_candidates("%USERPROFILE%\\D");
+        assert!(env_cands.iter().any(|p| p.ends_with("\\Desktop")));
+        assert!(env_cands.iter().any(|p| p.ends_with("\\Documents")));
     }
 }

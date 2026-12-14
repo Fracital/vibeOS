@@ -25,6 +25,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_OUT_DIR = process.env.VIBEOS_REPLAY_CACHE_DIR || '/home/dev/.cache/vibeos-replays';
 const DEFAULT_INDEX_PATH = path.join(REPO_ROOT, 'replays', 'index.json');
+const DEFAULT_PUBLIC_REPLAYS_DIR = path.join(REPO_ROOT, 'public', 'replays');
 const REPLAY_SCHEMA_VERSION = '1.0.0';
 const VIEWPORT = Object.freeze({ width: 1280, height: 720, dpi: 96 });
 
@@ -61,6 +62,13 @@ export const EDITIONS = Object.freeze([
 		wordpadExe: 'write.exe',
 		accentColor: '#000080',
 		desktopColor: '#008080',
+		fontSmoothingMode: 'Aliased1Bit',
+		wallpaperPreview: {
+			id: 'teal_classic',
+			name: 'Classic Teal (Win31)',
+			eraFrame: 'win31-classic',
+			previewPalette: ['#008080', '#000080', '#c0c0c0', '#ffffff'],
+		},
 	},
 	{
 		id: 'win95',
@@ -94,6 +102,13 @@ export const EDITIONS = Object.freeze([
 		wordpadExe: 'wordpad.exe',
 		accentColor: '#000080',
 		desktopColor: '#008080',
+		fontSmoothingMode: 'Aliased1Bit',
+		wallpaperPreview: {
+			id: 'teal_classic',
+			name: 'Classic Teal',
+			eraFrame: 'win95-classic',
+			previewPalette: ['#008080', '#000080', '#c0c0c0', '#dfdfdf'],
+		},
 	},
 	{
 		id: 'win98',
@@ -127,6 +142,13 @@ export const EDITIONS = Object.freeze([
 		wordpadExe: 'wordpad.exe',
 		accentColor: '#000080',
 		desktopColor: '#008080',
+		fontSmoothingMode: 'Aliased1Bit',
+		wallpaperPreview: {
+			id: 'clouds',
+			name: 'Clouds',
+			eraFrame: 'win98-classic',
+			previewPalette: ['#008080', '#6ca6cd', '#e8f1f8', '#000080'],
+		},
 	},
 	{
 		id: 'winme',
@@ -160,6 +182,13 @@ export const EDITIONS = Object.freeze([
 		wordpadExe: 'wordpad.exe',
 		accentColor: '#0a246a',
 		desktopColor: '#3a6ea5',
+		fontSmoothingMode: 'Aliased1Bit',
+		wallpaperPreview: {
+			id: 'teal_classic',
+			name: 'Millennium Blue',
+			eraFrame: 'winme-classic',
+			previewPalette: ['#3a6ea5', '#0a246a', '#d4d0c8', '#ffffff'],
+		},
 	},
 	{
 		id: 'winnt4',
@@ -193,6 +222,13 @@ export const EDITIONS = Object.freeze([
 		wordpadExe: 'wordpad.exe',
 		accentColor: '#000080',
 		desktopColor: '#008080',
+		fontSmoothingMode: 'Aliased1Bit',
+		wallpaperPreview: {
+			id: 'teal_classic',
+			name: 'Workstation Teal',
+			eraFrame: 'winnt4-classic',
+			previewPalette: ['#008080', '#000080', '#c0c0c0', '#808080'],
+		},
 	},
 	{
 		id: 'win2k',
@@ -226,6 +262,13 @@ export const EDITIONS = Object.freeze([
 		wordpadExe: 'wordpad.exe',
 		accentColor: '#0a246a',
 		desktopColor: '#3a6ea5',
+		fontSmoothingMode: 'Aliased1Bit',
+		wallpaperPreview: {
+			id: 'teal_classic',
+			name: 'Windows 2000 Blue',
+			eraFrame: 'win2k-classic',
+			previewPalette: ['#3a6ea5', '#0a246a', '#d4d0c8', '#a6caf0'],
+		},
 	},
 	{
 		id: 'winxp',
@@ -259,6 +302,13 @@ export const EDITIONS = Object.freeze([
 		wordpadExe: 'wordpad.exe',
 		accentColor: '#0054e3',
 		desktopColor: '#004e98',
+		fontSmoothingMode: 'ClearTypeGdiRgb',
+		wallpaperPreview: {
+			id: 'bliss',
+			name: 'Bliss',
+			eraFrame: 'xp-luna',
+			previewPalette: ['#245edb', '#4e9a06', '#8cc63f', '#99ccff'],
+		},
 	},
 	{
 		id: 'win7',
@@ -292,6 +342,13 @@ export const EDITIONS = Object.freeze([
 		wordpadExe: 'wordpad.exe',
 		accentColor: '#4580c4',
 		desktopColor: '#1b6aa3',
+		fontSmoothingMode: 'ClearTypeGdiRgb',
+		wallpaperPreview: {
+			id: 'harmony',
+			name: 'Harmony',
+			eraFrame: 'win7-aero',
+			previewPalette: ['#1b6aa3', '#4580c4', '#74b9e6', '#ffffff'],
+		},
 	},
 	{
 		id: 'win81',
@@ -325,6 +382,13 @@ export const EDITIONS = Object.freeze([
 		wordpadExe: 'wordpad.exe',
 		accentColor: '#1d70b8',
 		desktopColor: '#180052',
+		fontSmoothingMode: 'DirectWriteClearType',
+		wallpaperPreview: {
+			id: 'win81_lines',
+			name: 'Windows 8.1 Lines',
+			eraFrame: 'win81-modern',
+			previewPalette: ['#180052', '#1d70b8', '#00bcf2', '#ff8c00'],
+		},
 	},
 	{
 		id: 'win10',
@@ -358,6 +422,13 @@ export const EDITIONS = Object.freeze([
 		wordpadExe: 'wordpad.exe',
 		accentColor: '#0078d7',
 		desktopColor: '#004275',
+		fontSmoothingMode: 'DirectWriteClearType',
+		wallpaperPreview: {
+			id: 'hero',
+			name: 'Hero',
+			eraFrame: 'win10-fluent',
+			previewPalette: ['#00182b', '#004275', '#0078d7', '#4cc2ff'],
+		},
 	},
 	{
 		id: 'win11',
@@ -391,6 +462,13 @@ export const EDITIONS = Object.freeze([
 		wordpadExe: 'wordpad.exe',
 		accentColor: '#0067c0',
 		desktopColor: '#0b4f9c',
+		fontSmoothingMode: 'DirectWriteClearType',
+		wallpaperPreview: {
+			id: 'bloom',
+			name: 'Bloom',
+			eraFrame: 'win11-mica',
+			previewPalette: ['#0b4f9c', '#0067c0', '#3897f0', '#b8e1ff'],
+		},
 	},
 ]);
 
@@ -825,6 +903,8 @@ function buildBootReplay(edition) {
 			dwmEnabled: edition.dwmEnabled,
 			uxthemeEnabled: edition.uxthemeEnabled,
 			fontFamily: edition.fontFamily,
+			fontSmoothingMode: edition.fontSmoothingMode,
+			wallpaperPreview: edition.wallpaperPreview,
 			taskbarHeight: edition.taskbarHeight,
 			titlebarHeight: edition.titlebarHeight,
 			viewport: VIEWPORT,
@@ -1321,6 +1401,258 @@ function buildInteractiveReplay(edition, bootReplay) {
 		return { flyouts: flyoutHwnds };
 	});
 
+	// 9. ComDlg32 Open/Save (ExplorerFileDialog NEWFILEOPENORD + DrawThemeBackgroundEx + ChooseFont)
+	runScenario('comdlg32_open_save', 'comdlg32', 'ExplorerFileDialog NEWFILEOPENORD, DrawThemeBackgroundEx, and ChooseFont', () => {
+		const openDlgHwnd = rb.allocHwnd({
+			className: '#32770',
+			title: 'Open',
+			parentHwnd: explorerHwnd.hwnd,
+			pid: 800,
+			tid: 804,
+			rect: { x: 210, y: 110, w: 620, h: 420 },
+			style: 'WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_VISIBLE',
+			exStyle: 'WS_EX_DLGMODALFRAME|WS_EX_WINDOWEDGE',
+		});
+		rb.emitWindowLifecycle('comdlg32_open_save', openDlgHwnd, {
+			themeClass: 'EXPLORERBAR',
+			partId: 1,
+			stateId: 1,
+			textLabel: 'Open',
+		});
+		addEvent('comdlg32_open_save', 'dialog_open', openDlgHwnd.hwnd, {
+			dialog: 'ExplorerFileDialog',
+			template: 'NEWFILEOPENORD',
+			mode: 'open',
+		}, 18);
+		rb.callApi('comdlg32_open_save', 'GetOpenFileNameW', 'comdlg32.dll', openDlgHwnd.hwnd, {
+			template: 'NEWFILEOPENORD',
+			flags: 'OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_HIDEREADONLY',
+			filter: 'Text Documents (*.txt)|*.txt|All Files (*.*)|*.*',
+			initialDir: `${edition.userProfile}\\${edition.documentsLabel}`,
+		}, '0x00000001', 8);
+		rb.callApi('comdlg32_open_save', 'DrawThemeBackgroundEx', 'uxtheme.dll', openDlgHwnd.hwnd, {
+			themeClass: 'LISTVIEW',
+			partId: 1,
+			stateId: 1,
+			template: 'NEWFILEOPENORD',
+			mode: edition.uxthemeEnabled ? 'native-msstyles' : 'classic-gdi-fallback',
+		}, 'S_OK', 4);
+		rb.addKeyframe('comdlg32_open_save', 'comdlg32-open-ready', openDlgHwnd.hwnd, rb.timeMs, 1.0, 'ease-out', {
+			template: 'NEWFILEOPENORD',
+			opacity: 1.0,
+		});
+		rb.callApi('comdlg32_open_save', 'GetSaveFileNameW', 'comdlg32.dll', openDlgHwnd.hwnd, {
+			template: 'NEWFILEOPENORD',
+			flags: 'OFN_EXPLORER|OFN_OVERWRITEPROMPT',
+			defaultExt: 'txt',
+			fileName: 'notes.txt',
+		}, '0x00000001', 8);
+		rb.callApi('comdlg32_open_save', 'EndDialog', 'user32.dll', openDlgHwnd.hwnd, { result: 'IDOK' }, '0x00000001', 4);
+
+		const fontDlgHwnd = rb.allocHwnd({
+			className: '#32770',
+			title: 'Font',
+			parentHwnd: explorerHwnd.hwnd,
+			pid: 800,
+			tid: 804,
+			rect: { x: 280, y: 150, w: 460, h: 360 },
+			style: 'WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_VISIBLE',
+			exStyle: 'WS_EX_DLGMODALFRAME',
+		});
+		rb.emitWindowLifecycle('comdlg32_open_save', fontDlgHwnd, {
+			themeClass: 'COMBOBOX',
+			partId: 1,
+			stateId: 1,
+			textLabel: 'Font',
+		});
+		addEvent('comdlg32_open_save', 'choose_font', fontDlgHwnd.hwnd, {
+			fontFamily: edition.fontFamily,
+			fontSizePt: edition.fontSizePt,
+			fontSmoothingMode: edition.fontSmoothingMode,
+		}, 16);
+		rb.callApi('comdlg32_open_save', 'ChooseFontW', 'comdlg32.dll', fontDlgHwnd.hwnd, {
+			faceName: edition.fontFamily,
+			pointSize: edition.fontSizePt,
+			fontSmoothingMode: edition.fontSmoothingMode,
+		}, '0x00000001', 6);
+		rb.addKeyframe('comdlg32_open_save', 'comdlg32-choose-font-ready', fontDlgHwnd.hwnd, rb.timeMs, 1.0, 'ease-out', {
+			fontFamily: edition.fontFamily,
+			fontSmoothingMode: edition.fontSmoothingMode,
+			opacity: 1.0,
+		});
+		rb.callApi('comdlg32_open_save', 'EndDialog', 'user32.dll', fontDlgHwnd.hwnd, { result: 'IDOK' }, '0x00000001', 4);
+
+		return {
+			openDialogHwnd: openDlgHwnd.hwnd,
+			chooseFontHwnd: fontDlgHwnd.hwnd,
+			template: 'NEWFILEOPENORD',
+			fontSmoothingMode: edition.fontSmoothingMode,
+		};
+	});
+
+	// 10. Wallpaper Personalization (desk.cpl / Personalization / SystemSettings.exe Background preview & switch)
+	runScenario('wallpaper_personalization', 'personalization', 'Wallpaper preview and switch via desk.cpl, Personalization, or SystemSettings.exe', () => {
+		const isModernSettings = edition.build >= 9600;
+		const isWin7Personalization = edition.build >= 7601 && edition.build < 9600;
+		const hostTitle = isModernSettings
+			? 'Settings - Background'
+			: isWin7Personalization
+				? 'Personalization'
+				: 'Display Properties';
+		const hostExe = isModernSettings ? 'SystemSettings.exe' : 'desk.cpl';
+		const hostClass = isModernSettings ? 'ApplicationFrameWindow' : isWin7Personalization ? 'CabinetWClass' : '#32770';
+
+		const wpHwnd = rb.allocHwnd({
+			className: hostClass,
+			title: hostTitle,
+			pid: 620,
+			tid: 624,
+			rect: { x: 180, y: 80, w: 780, h: 520 },
+			style: 'WS_OVERLAPPEDWINDOW|WS_VISIBLE',
+			exStyle: 'WS_EX_APPWINDOW',
+		});
+		rb.emitWindowLifecycle('wallpaper_personalization', wpHwnd, {
+			themeClass: 'WINDOW',
+			partId: 1,
+			stateId: 1,
+			textLabel: hostTitle,
+		});
+
+		const alternateWallpapers = ['bliss', 'harmony', 'hero', 'bloom', 'teal_classic', 'clouds'];
+		const nextWpId = alternateWallpapers.find((id) => id !== edition.wallpaperPreview.id) || 'clouds';
+
+		addEvent('wallpaper_personalization', 'open_wallpaper_preview', wpHwnd.hwnd, {
+			hostExe,
+			currentWallpaper: edition.wallpaperPreview.id,
+			eraFrame: edition.wallpaperPreview.eraFrame,
+			previewPalette: edition.wallpaperPreview.previewPalette,
+		}, 20);
+		rb.addKeyframe('wallpaper_personalization', 'wallpaper-preview-open', wpHwnd.hwnd, rb.timeMs, 1.0, 'ease-out', {
+			wallpaperId: edition.wallpaperPreview.id,
+			eraFrame: edition.wallpaperPreview.eraFrame,
+			opacity: 1.0,
+		});
+
+		addEvent('wallpaper_personalization', 'switch_wallpaper', wpHwnd.hwnd, {
+			fromWallpaper: edition.wallpaperPreview.id,
+			toWallpaper: nextWpId,
+		}, 22);
+		rb.callApi('wallpaper_personalization', 'SystemParametersInfoW', 'user32.dll', sh.progmanHwnd, {
+			action: 'SPI_SETDESKWALLPAPER',
+			wallpaperId: nextWpId,
+			previousWallpaperId: edition.wallpaperPreview.id,
+			flags: 'SPIF_UPDATEINIFILE|SPIF_SENDCHANGE',
+		}, '0x00000001', 6);
+		rb.callApi('wallpaper_personalization', 'DrawThemeBackgroundEx', 'uxtheme.dll', sh.progmanHwnd, {
+			themeClass: 'DESKTOP',
+			partId: 1,
+			stateId: 1,
+			wallpaperId: nextWpId,
+			eraFrame: edition.wallpaperPreview.eraFrame,
+		}, 'S_OK', 4);
+		rb.addKeyframe('wallpaper_personalization', 'wallpaper-switched', sh.progmanHwnd, rb.timeMs, 1.0, 'ease-out', {
+			wallpaperId: nextWpId,
+			opacity: 1.0,
+		});
+		rb.callApi('wallpaper_personalization', 'ShowWindow', 'user32.dll', wpHwnd.hwnd, { nCmdShow: 'SW_HIDE' }, '0x00000001', 4);
+
+		return {
+			hwnd: wpHwnd.hwnd,
+			hostExe,
+			initialWallpaper: edition.wallpaperPreview.id,
+			switchedWallpaper: nextWpId,
+		};
+	});
+
+	// 11. Context Menu Targets (DesktopEmpty, TaskbarEmpty, StartButton, and ContextMenuTarget::None -> 0 HWNDs)
+	runScenario('context_menu_targets', 'shell', 'Context menus on DesktopEmpty, TaskbarEmpty, StartButton, and zero-HWND ContextMenuTarget::None', () => {
+		const validTargets = [
+			{
+				target: 'DesktopEmpty',
+				parentHwnd: sh.listViewHwnd,
+				title: 'Desktop Context Menu',
+				x: 420,
+				y: 260,
+				items: ['View', 'Sort by', 'Refresh', 'New', 'Personalize'],
+			},
+			{
+				target: 'TaskbarEmpty',
+				parentHwnd: sh.trayHwnd,
+				title: 'Taskbar Context Menu',
+				x: 520,
+				y: workAreaH + 12,
+				items: ['Toolbars', 'Cascade windows', 'Task Manager', 'Lock the taskbar', 'Properties'],
+			},
+			{
+				target: 'StartButton',
+				parentHwnd: sh.startBtnHwnd,
+				title: 'Start Button Context Menu',
+				x: edition.id === 'win11' ? Math.floor(VIEWPORT.width / 2) - 108 : 24,
+				y: workAreaH + 12,
+				items: ['Properties', 'Open Windows Explorer', 'Search', 'Run'],
+			},
+		];
+
+		const menuHwnds = {};
+		for (const t of validTargets) {
+			addEvent('context_menu_targets', 'context_menu_hit_test', t.parentHwnd, {
+				target: t.target,
+				x: t.x,
+				y: t.y,
+				button: 'right',
+			}, 16);
+			const menuHwnd = rb.allocHwnd({
+				className: '#32768',
+				title: t.title,
+				parentHwnd: t.parentHwnd,
+				pid: 520,
+				tid: 524,
+				rect: { x: t.x, y: Math.max(0, t.y - 140), w: 200, h: 150 },
+				style: 'WS_POPUP|WS_VISIBLE',
+				exStyle: 'WS_EX_TOPMOST|WS_EX_TOOLWINDOW',
+			});
+			rb.callApi('context_menu_targets', 'TrackPopupMenuEx', 'user32.dll', menuHwnd.hwnd, {
+				target: t.target,
+				items: t.items,
+			}, '0x00000001', 6);
+			rb.addKeyframe('context_menu_targets', `context-menu-${t.target.toLowerCase()}-open`, menuHwnd.hwnd, rb.timeMs, 1.0, 'ease-out', {
+				target: t.target,
+				opacity: 1.0,
+			});
+			rb.callApi('context_menu_targets', 'DestroyWindow', 'user32.dll', menuHwnd.hwnd, {}, '0x00000001', 4);
+			menuHwnds[t.target] = menuHwnd.hwnd;
+		}
+
+		// Verify ContextMenuTarget::None opens 0 HWNDs
+		const hwndsBeforeNone = rb.windows.length;
+		addEvent('context_menu_targets', 'context_menu_hit_test', '0x00000000', {
+			target: 'ContextMenuTarget::None',
+			x: -1,
+			y: -1,
+			button: 'right',
+			expectedHwndsOpened: 0,
+		}, 16);
+		rb.callApi('context_menu_targets', 'SendMessageW', 'user32.dll', sh.progmanHwnd, {
+			msg: 'WM_NCHITTEST',
+			target: 'ContextMenuTarget::None',
+			menuOpened: false,
+		}, '0x00000000', 4);
+		const noneTargetHwndsOpened = rb.windows.length - hwndsBeforeNone;
+		if (noneTargetHwndsOpened !== 0) {
+			throw new Error(`ContextMenuTarget::None must open 0 HWNDs, got ${noneTargetHwndsOpened}`);
+		}
+		rb.addKeyframe('context_menu_targets', 'context-menu-none-noop', '0x00000000', rb.timeMs, 1.0, 'linear', {
+			target: 'ContextMenuTarget::None',
+			hwndsOpened: 0,
+		});
+
+		return {
+			targetsTested: ['DesktopEmpty', 'TaskbarEmpty', 'StartButton', 'ContextMenuTarget::None'],
+			menuHwnds,
+			noneTargetHwndsOpened,
+		};
+	});
+
 	return {
 		schemaVersion: REPLAY_SCHEMA_VERSION,
 		replayType: 'interactive-session',
@@ -1335,6 +1667,9 @@ function buildInteractiveReplay(edition, bootReplay) {
 			dwmEnabled: edition.dwmEnabled,
 			uxthemeEnabled: edition.uxthemeEnabled,
 			aeroSnapNative: edition.aeroSnapNative,
+			fontFamily: edition.fontFamily,
+			fontSmoothingMode: edition.fontSmoothingMode,
+			wallpaperPreview: edition.wallpaperPreview,
 			browser: edition.browser.name,
 			viewport: VIEWPORT,
 		},
@@ -1384,6 +1719,12 @@ function serializeReplayXml(replay) {
 	lines.push(`  <edition${serializeAttrs(replay.edition)}>`);
 	if (replay.edition.viewport) {
 		lines.push(`    <viewport${serializeAttrs(replay.edition.viewport)} />`);
+	}
+	if (replay.edition.wallpaperPreview) {
+		const wp = replay.edition.wallpaperPreview;
+		lines.push(
+			`    <wallpaperPreview id="${escapeXml(wp.id)}" name="${escapeXml(wp.name)}" eraFrame="${escapeXml(wp.eraFrame)}" previewPalette="${escapeXml((wp.previewPalette || []).join(','))}" />`,
+		);
 	}
 	lines.push('  </edition>');
 
@@ -1472,7 +1813,76 @@ function stripPrivateFields(obj) {
 	return out;
 }
 
-export function generateEditionReplays(editionId, outDir = DEFAULT_OUT_DIR, includeXml = false) {
+function buildBrowserSnapshot(edition, bootClean, interactiveClean) {
+	const interactiveWinByHwnd = new Map((interactiveClean.windows || []).map((w) => [w.hwnd, w]));
+	const hotResumeApps = [];
+	const pushHotApp = (appId, sourcePe, hwnd) => {
+		if (!hwnd) return;
+		const winRec = interactiveWinByHwnd.get(hwnd);
+		if (!winRec) return;
+		hotResumeApps.push({
+			appId,
+			sourcePe,
+			defaultHwnd: winRec.hwnd,
+			className: winRec.className,
+			title: winRec.title,
+		});
+	};
+
+	for (const sc of interactiveClean.scenarios || []) {
+		if (sc.id === 'explorer_subviews') {
+			pushHotApp('explorer', edition.shellImage, sc.hwnd);
+		} else if (sc.id === 'settings_control_panel') {
+			pushHotApp('settings', edition.settingsApp, sc.hwnd);
+		} else if (sc.id === 'browser_session') {
+			pushHotApp('browser', sc.exe || edition.browser.exe, sc.hwnd);
+		} else if (sc.id.startsWith('app_')) {
+			pushHotApp(sc.id.slice('app_'.length), sc.exe || `${sc.id.slice('app_'.length)}.exe`, sc.hwnd);
+		}
+	}
+
+	return {
+		schemaVersion: REPLAY_SCHEMA_VERSION,
+		edition: {
+			id: edition.id,
+			name: edition.name,
+			family: edition.family,
+			version: edition.version,
+			build: edition.build,
+			themeName: edition.themeName,
+			fontSmoothingMode: edition.fontSmoothingMode,
+			taskbarHeight: edition.taskbarHeight,
+			titlebarHeight: edition.titlebarHeight,
+			viewport: VIEWPORT,
+			wallpaperPreview: edition.wallpaperPreview,
+		},
+		shellHandles: { ...bootClean.shellHandles },
+		nextHwnd: bootClean.summary.nextHwnd,
+		windows: bootClean.windows.map((w) => ({
+			hwnd: w.hwnd,
+			order: w.hwndOrder,
+			className: w.className,
+			title: w.title,
+			parentHwnd: w.parentHwnd,
+			pid: w.pid,
+			tid: w.tid,
+			x: w.rect.x,
+			y: w.rect.y,
+			w: w.rect.w,
+			h: w.rect.h,
+			style: w.style,
+			exStyle: w.exStyle,
+		})),
+		hotResumeApps,
+	};
+}
+
+export function generateEditionReplays(
+	editionId,
+	outDir = DEFAULT_OUT_DIR,
+	includeXml = false,
+	publicDir = DEFAULT_PUBLIC_REPLAYS_DIR,
+) {
 	const edition = EDITION_MAP.get(editionId);
 	if (!edition) {
 		throw new Error(`Unknown edition "${editionId}". Valid editions: ${EDITIONS.map((e) => e.id).join(', ')}`);
@@ -1512,6 +1922,30 @@ export function generateEditionReplays(editionId, outDir = DEFAULT_OUT_DIR, incl
 		};
 	}
 
+	let snapshotMeta = null;
+	if (publicDir) {
+		const snapshotDoc = buildBrowserSnapshot(edition, bootClean, interactiveClean);
+		const snapshotContent = JSON.stringify(snapshotDoc) + '\n';
+		fs.mkdirSync(publicDir, { recursive: true });
+		const snapshotFileName = `${edition.id}.snapshot.json`;
+		const snapshotPath = path.join(publicDir, snapshotFileName);
+		fs.writeFileSync(snapshotPath, snapshotContent, 'utf8');
+		snapshotMeta = {
+			id: edition.id,
+			name: edition.name,
+			family: edition.family,
+			version: edition.version,
+			build: edition.build,
+			themeName: edition.themeName,
+			snapshotUrl: `/replays/${snapshotFileName}`,
+			bytes: Buffer.byteLength(snapshotContent, 'utf8'),
+			sha256: sha256(snapshotContent),
+			windowCount: snapshotDoc.windows.length,
+			hotResumeAppCount: snapshotDoc.hotResumeApps.length,
+			nextHwnd: snapshotDoc.nextHwnd,
+		};
+	}
+
 	return {
 		edition: edition.id,
 		name: edition.name,
@@ -1520,6 +1954,8 @@ export function generateEditionReplays(editionId, outDir = DEFAULT_OUT_DIR, incl
 		build: edition.build,
 		themeName: edition.themeName,
 		dwmEnabled: edition.dwmEnabled,
+		fontSmoothingMode: edition.fontSmoothingMode,
+		wallpaperPreview: edition.wallpaperPreview,
 		browser: edition.browser.name,
 		boot: {
 			stages: bootClean.stages.map((s) => s.id),
@@ -1537,13 +1973,14 @@ export function generateEditionReplays(editionId, outDir = DEFAULT_OUT_DIR, incl
 			durationMs: interactiveClean.summary.totalDurationMs,
 		},
 		files: fileMeta,
+		_snapshotMeta: snapshotMeta,
 	};
 }
 
-function runWorkerPool(editionIds, outDir, maxWorkers, includeXml = false) {
+function runWorkerPool(editionIds, outDir, maxWorkers, includeXml = false, publicDir = DEFAULT_PUBLIC_REPLAYS_DIR) {
 	const concurrency = Math.max(1, Math.min(maxWorkers, editionIds.length));
 	if (concurrency === 1) {
-		return Promise.resolve(editionIds.map((id) => generateEditionReplays(id, outDir, includeXml)));
+		return Promise.resolve(editionIds.map((id) => generateEditionReplays(id, outDir, includeXml, publicDir)));
 	}
 
 	return new Promise((resolve, reject) => {
@@ -1558,7 +1995,7 @@ function runWorkerPool(editionIds, outDir, maxWorkers, includeXml = false) {
 				const editionId = queue.shift();
 				active++;
 				const worker = new Worker(__filename, {
-					workerData: { editionId, outDir, includeXml },
+					workerData: { editionId, outDir, includeXml, publicDir },
 				});
 				worker.on('message', (msg) => {
 					if (msg && msg.ok) {
@@ -1609,7 +2046,7 @@ function writeIndex(indexPath, outDir, entries, mergeExisting) {
 		}
 	}
 	for (const entry of entries) {
-		byEdition.set(entry.edition, entry);
+		byEdition.set(entry.edition, stripPrivateFields(entry));
 	}
 
 	const ordered = [];
@@ -1641,13 +2078,60 @@ function writeIndex(indexPath, outDir, entries, mergeExisting) {
 	return indexDoc;
 }
 
+function writePublicSnapshotIndex(publicDir, entries, mergeExisting) {
+	const indexPath = path.join(publicDir, 'index.json');
+	let byEdition = new Map();
+	if (mergeExisting && fs.existsSync(indexPath)) {
+		try {
+			const prev = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+			if (prev && Array.isArray(prev.editions)) {
+				for (const item of prev.editions) {
+					byEdition.set(item.id, item);
+				}
+			}
+		} catch {
+			byEdition = new Map();
+		}
+	}
+	for (const entry of entries) {
+		if (entry._snapshotMeta) {
+			byEdition.set(entry._snapshotMeta.id, entry._snapshotMeta);
+		}
+	}
+
+	const ordered = [];
+	for (const ed of EDITIONS) {
+		if (byEdition.has(ed.id)) {
+			ordered.push(byEdition.get(ed.id));
+		}
+	}
+
+	let totalBytes = 0;
+	for (const item of ordered) {
+		totalBytes += item.bytes;
+	}
+
+	const publicIndexDoc = {
+		schemaVersion: REPLAY_SCHEMA_VERSION,
+		editionCount: ordered.length,
+		totalBytes,
+		editions: ordered,
+	};
+
+	fs.mkdirSync(publicDir, { recursive: true });
+	fs.writeFileSync(indexPath, JSON.stringify(publicIndexDoc, null, 2) + '\n', 'utf8');
+	return publicIndexDoc;
+}
+
 function parseArgs(argv) {
 	const opts = {
 		all: false,
 		editions: [],
 		outDir: DEFAULT_OUT_DIR,
 		indexPath: DEFAULT_INDEX_PATH,
+		publicDir: DEFAULT_PUBLIC_REPLAYS_DIR,
 		noIndex: false,
+		noPublic: false,
 		xml: false,
 		workers: Math.min(EDITIONS.length, Math.max(1, os.cpus().length)),
 	};
@@ -1677,8 +2161,14 @@ function parseArgs(argv) {
 			opts.indexPath = path.resolve(argv[++i]);
 		} else if (arg.startsWith('--index=')) {
 			opts.indexPath = path.resolve(arg.slice('--index='.length));
+		} else if (arg === '--public-dir') {
+			opts.publicDir = path.resolve(argv[++i]);
+		} else if (arg.startsWith('--public-dir=')) {
+			opts.publicDir = path.resolve(arg.slice('--public-dir='.length));
 		} else if (arg === '--no-index') {
 			opts.noIndex = true;
+		} else if (arg === '--no-public') {
+			opts.noPublic = true;
 		} else if (arg === '--xml') {
 			opts.xml = true;
 		} else if (arg === '--workers') {
@@ -1687,7 +2177,7 @@ function parseArgs(argv) {
 			opts.workers = Number(arg.slice('--workers='.length)) || 1;
 		} else if (arg === '--help' || arg === '-h') {
 			console.log(
-				'Usage: node tooling/generate-windows-replays.mjs [--all | --edition <ed>] [--out-dir <dir>] [--index <path>] [--workers <n>] [--xml] [--no-index]',
+				'Usage: node tooling/generate-windows-replays.mjs [--all | --edition <ed>] [--out-dir <dir>] [--index <path>] [--public-dir <dir>] [--workers <n>] [--xml] [--no-index] [--no-public]',
 			);
 			process.exit(0);
 		} else {
@@ -1707,6 +2197,7 @@ if (!isMainThread && workerData && workerData.editionId) {
 			workerData.editionId,
 			workerData.outDir,
 			Boolean(workerData.includeXml),
+			workerData.publicDir,
 		);
 		parentPort.postMessage({ ok: true, result });
 	} catch (err) {
@@ -1724,10 +2215,15 @@ if (!isMainThread && workerData && workerData.editionId) {
 		}
 	}
 
-	const entries = await runWorkerPool(targetEditions, opts.outDir, opts.workers, opts.xml);
+	const publicDir = opts.noPublic ? null : opts.publicDir;
+	const entries = await runWorkerPool(targetEditions, opts.outDir, opts.workers, opts.xml, publicDir);
 	let indexDoc = null;
 	if (!opts.noIndex) {
 		indexDoc = writeIndex(opts.indexPath, opts.outDir, entries, !opts.all);
+	}
+	let publicIndexDoc = null;
+	if (publicDir) {
+		publicIndexDoc = writePublicSnapshotIndex(publicDir, entries, !opts.all);
 	}
 
 	const elapsedMs = Math.round(performance.now() - t0);
@@ -1740,6 +2236,8 @@ if (!isMainThread && workerData && workerData.editionId) {
 			outDir: opts.outDir,
 			indexPath: opts.noIndex ? null : opts.indexPath,
 			indexEditions: indexDoc ? indexDoc.editionCount : null,
+			publicDir,
+			publicSnapshotBytes: publicIndexDoc ? publicIndexDoc.totalBytes : null,
 			elapsedMs,
 		}),
 	);

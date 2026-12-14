@@ -310,5 +310,19 @@ pub fn translate_accelerator(vk: u16, ctrl: bool, alt: bool, shift: bool) -> Opt
             return Some(acc.cmd);
         }
     }
+    // Accept lowercase ASCII letter codes with Ctrl (e.g. 'c' -> 'C') without
+    // colliding with Win32 VK_F1..VK_F12 (0x70..=0x7B).
+    if ctrl && (b'a' as u16..=b'z' as u16).contains(&vk) {
+        let upper = vk - 32;
+        for acc in MAIN_ACCEL {
+            if acc.vk == upper
+                && acc.flags.ctrl == ctrl
+                && acc.flags.alt == alt
+                && acc.flags.shift == shift
+            {
+                return Some(acc.cmd);
+            }
+        }
+    }
     None
 }

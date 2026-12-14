@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! Modern Windows 10 Fluent and Windows 11 Acrylic/Mica context menu engine,
-//! alongside Classic, Windows XP, and Windows 7 Aero menu styles.
+//! Modern Windows 8.1 Metro, Windows 10 Fluent, and Windows 11 Acrylic/Mica
+//! context menu engine, alongside Classic, Windows XP, and Windows 7 Aero menu styles.
 //!
 //! Shared by both `vibe-box` (native desktop) and `vibe-wasm` (web) with zero
 //! `std` dependencies (`core` + `alloc` only).
@@ -155,17 +155,22 @@ pub enum MenuEra {
     Classic,
     Xp,
     Win7,
+    Win81Metro,
     Win10Light,
     Win10Dark,
     Win11Light,
     Win11Dark,
 }
 
+/// Alias for [`MenuEra`] for target-aware context menu callers.
+pub type ContextMenuEra = MenuEra;
+
 impl MenuEra {
-    pub const ALL: [MenuEra; 7] = [
+    pub const ALL: [MenuEra; 8] = [
         MenuEra::Classic,
         MenuEra::Xp,
         MenuEra::Win7,
+        MenuEra::Win81Metro,
         MenuEra::Win10Light,
         MenuEra::Win10Dark,
         MenuEra::Win11Light,
@@ -180,6 +185,10 @@ impl MenuEra {
         matches!(self, MenuEra::Win10Light | MenuEra::Win10Dark)
     }
 
+    pub const fn is_win81(self) -> bool {
+        matches!(self, MenuEra::Win81Metro)
+    }
+
     pub const fn is_dark(self) -> bool {
         matches!(self, MenuEra::Win10Dark | MenuEra::Win11Dark)
     }
@@ -187,7 +196,11 @@ impl MenuEra {
     pub const fn has_modern_chevron(self) -> bool {
         matches!(
             self,
-            MenuEra::Win10Light | MenuEra::Win10Dark | MenuEra::Win11Light | MenuEra::Win11Dark
+            MenuEra::Win81Metro
+                | MenuEra::Win10Light
+                | MenuEra::Win10Dark
+                | MenuEra::Win11Light
+                | MenuEra::Win11Dark
         )
     }
 }
@@ -352,6 +365,38 @@ impl MenuTheme {
                 tooltip_border: Rgba::from_hex(0x555555),
                 tooltip_text: Rgba::from_hex(0xF2F2F2),
             },
+            MenuEra::Win81Metro => Self {
+                era,
+                // Crisp flat Metro menu: #FFFFFF surface, 1px #CCCCCC border, 0px corners,
+                // flat #D9D9D9 hover fill, #0078D7 focus accent, zero gloss or bevels.
+                surface: Rgba::from_hex(0xFFFFFF),
+                border: Rgba::from_hex(0xCCCCCC),
+                inner_border: Rgba::TRANSPARENT,
+                bevel_light: Rgba::TRANSPARENT,
+                bevel_mid_light: Rgba::TRANSPARENT,
+                bevel_shadow: Rgba::TRANSPARENT,
+                bevel_dark_shadow: Rgba::TRANSPARENT,
+                hover_fill: Rgba::from_hex(0xD9D9D9),
+                hover_border: Rgba::TRANSPARENT,
+                focus_ring: Rgba::from_hex(0x0078D7),
+                text: Rgba::from_hex(0x111111),
+                text_hover: Rgba::from_hex(0x000000),
+                text_disabled: Rgba::from_hex(0x8A8A8A),
+                text_disabled_highlight: Rgba::TRANSPARENT,
+                shortcut_text: Rgba::from_hex(0x555555),
+                shortcut_text_hover: Rgba::from_hex(0x222222),
+                icon_tint: Rgba::from_hex(0x1E1E1E),
+                icon_hover_tint: Rgba::from_hex(0x000000),
+                icon_disabled_tint: Rgba::from_hex(0x9A9A9A),
+                separator_primary: Rgba::from_hex(0xD9D9D9),
+                separator_secondary: Rgba::TRANSPARENT,
+                gutter_separator_left: Rgba::TRANSPARENT,
+                gutter_separator_right: Rgba::TRANSPARENT,
+                shadow_color: Rgba::new(0x00, 0x00, 0x00, 0x22),
+                tooltip_bg: Rgba::from_hex(0xFFFFFF),
+                tooltip_border: Rgba::from_hex(0xCCCCCC),
+                tooltip_text: Rgba::from_hex(0x111111),
+            },
             MenuEra::Win7 => Self {
                 era,
                 surface: Rgba::from_hex(0xF0F0F0),
@@ -361,8 +406,8 @@ impl MenuTheme {
                 bevel_mid_light: Rgba::TRANSPARENT,
                 bevel_shadow: Rgba::TRANSPARENT,
                 bevel_dark_shadow: Rgba::TRANSPARENT,
-                hover_fill: Rgba::from_hex(0xEBF3FD),
-                hover_border: Rgba::from_hex(0xB8D6FB),
+                hover_fill: Rgba::from_hex(0xE5F2FB),
+                hover_border: Rgba::from_hex(0xA8D8EB),
                 focus_ring: Rgba::from_hex(0x7DA2CE),
                 text: Rgba::from_hex(0x000000),
                 text_hover: Rgba::from_hex(0x000000),
@@ -417,13 +462,13 @@ impl MenuTheme {
                 surface: Rgba::from_hex(0xD4D0C8),
                 border: Rgba::from_hex(0x404040),
                 inner_border: Rgba::TRANSPARENT,
-                bevel_light: Rgba::from_hex(0xD4D0C8),
+                bevel_light: Rgba::from_hex(0xDFDFDF),
                 bevel_mid_light: Rgba::from_hex(0xFFFFFF),
                 bevel_shadow: Rgba::from_hex(0x808080),
                 bevel_dark_shadow: Rgba::from_hex(0x404040),
-                hover_fill: Rgba::from_hex(0x0A246A),
+                hover_fill: Rgba::from_hex(0x000080),
                 hover_border: Rgba::TRANSPARENT,
-                focus_ring: Rgba::from_hex(0x0A246A),
+                focus_ring: Rgba::from_hex(0x000080),
                 text: Rgba::from_hex(0x000000),
                 text_hover: Rgba::from_hex(0xFFFFFF),
                 text_disabled: Rgba::from_hex(0x808080),
@@ -549,7 +594,69 @@ pub mod cmd_id {
     pub const NEW_TEXT_DOC: u32 = 1062;
     pub const DISPLAY_SETTINGS: u32 = 1070;
     pub const PERSONALIZE: u32 = 1071;
+    pub const SCREEN_RESOLUTION: u32 = 1072;
     pub const OPEN_FILE_LOCATION: u32 = 1080;
+    pub const PASTE_SHORTCUT: u32 = 1081;
+    pub const EMPTY_RECYCLE_BIN: u32 = 1082;
+    pub const MANAGE_COMPUTER: u32 = 1083;
+    pub const CREATE_SHORTCUT: u32 = 1084;
+    pub const VIEW_LIST: u32 = 1033;
+    pub const VIEW_DETAILS: u32 = 1034;
+
+    // Taskbar context menu commands.
+    pub const TASK_MANAGER: u32 = 2001;
+    pub const TASKBAR_SETTINGS: u32 = 2002;
+    pub const LOCK_TASKBAR: u32 = 2003;
+    pub const CASCADE_WINDOWS: u32 = 2004;
+    pub const SHOW_WINDOWS_STACKED: u32 = 2005;
+    pub const SHOW_WINDOWS_SIDE_BY_SIDE: u32 = 2006;
+    pub const TILE_HORIZONTAL: u32 = 2007;
+    pub const TILE_VERTICAL: u32 = 2008;
+    pub const SHOW_DESKTOP: u32 = 2009;
+    pub const TOOLBAR_ADDRESS: u32 = 2010;
+    pub const TOOLBAR_LINKS: u32 = 2011;
+    pub const TOOLBAR_DESKTOP: u32 = 2012;
+    pub const TOOLBAR_QUICK_LAUNCH: u32 = 2013;
+    pub const TOOLBAR_NEW: u32 = 2014;
+    pub const SEARCH_HIDDEN: u32 = 2020;
+    pub const SEARCH_ICON: u32 = 2021;
+    pub const SEARCH_BOX: u32 = 2022;
+    pub const SHOW_TASK_VIEW: u32 = 2023;
+
+    // Start button / Win+X Power User menu commands.
+    pub const WINX_INSTALLED_APPS: u32 = 3001;
+    pub const WINX_POWER_OPTIONS: u32 = 3002;
+    pub const WINX_EVENT_VIEWER: u32 = 3003;
+    pub const WINX_SYSTEM: u32 = 3004;
+    pub const WINX_DEVICE_MANAGER: u32 = 3005;
+    pub const WINX_NETWORK_CONNECTIONS: u32 = 3006;
+    pub const WINX_DISK_MANAGEMENT: u32 = 3007;
+    pub const WINX_COMPUTER_MANAGEMENT: u32 = 3008;
+    pub const WINX_TERMINAL: u32 = 3009;
+    pub const WINX_SETTINGS: u32 = 3010;
+    pub const WINX_FILE_EXPLORER: u32 = 3011;
+    pub const WINX_SEARCH: u32 = 3012;
+    pub const WINX_RUN: u32 = 3013;
+    pub const WINX_SIGN_OUT: u32 = 3014;
+    pub const WINX_SLEEP: u32 = 3015;
+    pub const WINX_SHUT_DOWN: u32 = 3016;
+    pub const WINX_RESTART: u32 = 3017;
+    pub const WINX_DESKTOP: u32 = 3018;
+    pub const START_EXPLORE: u32 = 3020;
+    pub const START_SEARCH: u32 = 3021;
+    pub const START_OPEN_EXPLORER: u32 = 3022;
+
+    // Window title bar system menu commands.
+    pub const SYS_RESTORE: u32 = 4001;
+    pub const SYS_MOVE: u32 = 4002;
+    pub const SYS_SIZE: u32 = 4003;
+    pub const SYS_MINIMIZE: u32 = 4004;
+    pub const SYS_MAXIMIZE: u32 = 4005;
+    pub const SYS_CLOSE: u32 = 4006;
+
+    // Edit control context menu commands.
+    pub const EDIT_UNDO: u32 = 5001;
+    pub const EDIT_SELECT_ALL: u32 = 5002;
 }
 
 /// One button in the Windows 11 44px top quick-action bar.
@@ -946,6 +1053,599 @@ impl ContextMenuModel {
             items,
         }
     }
+}
+
+/// Strict target-aware hit-test classification for right-click context menus.
+///
+/// Only interactive shell and control surfaces may spawn a context menu.
+/// Non-interactive chrome, blank dialog margins, or dead canvas regions map to
+/// [`ContextMenuTarget::None`], which suppresses any popup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContextMenuTarget {
+    None,
+    DesktopEmpty,
+    DesktopIcon { label: String, is_system: bool },
+    TaskbarEmpty,
+    StartButton,
+    WindowTitleBar { can_restore: bool, can_maximize: bool },
+    EditControl {
+        has_selection: bool,
+        can_undo: bool,
+        has_clipboard: bool,
+    },
+    ExplorerBackground,
+    ExplorerItem { name: String, is_dir: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuEdition {
+    Win31,
+    Win95,
+    Win98,
+    WinMe,
+    WinNt4,
+    Win2000,
+    WinXp,
+    WinVista,
+    Win7,
+    Win81,
+    Win10,
+    Win11,
+}
+
+impl MenuEdition {
+    const fn from_edition_id(edition_id: u32) -> Self {
+        match edition_id {
+            0 | 31 | 0x0310 => Self::Win31,
+            1 | 95 | 0x0400 => Self::Win95,
+            2 | 98 | 0x0410 => Self::Win98,
+            3 | 0x0490 => Self::WinMe,
+            4 | 40 | 0x0404 => Self::WinNt4,
+            5 | 2000 | 0x0500 => Self::Win2000,
+            6 | 0x0501 => Self::WinXp,
+            7 | 0x0600 => Self::WinVista,
+            8 | 0x0601 => Self::Win7,
+            9 | 81 | 0x0602 | 0x0603 => Self::Win81,
+            10 | 0x0a00 => Self::Win10,
+            11 | 0x0b00 => Self::Win11,
+            _ => Self::Win11,
+        }
+    }
+
+    const fn era(self) -> MenuEra {
+        match self {
+            Self::Win31 | Self::Win95 | Self::Win98 | Self::WinMe | Self::WinNt4 | Self::Win2000 => {
+                MenuEra::Classic
+            }
+            Self::WinXp => MenuEra::Xp,
+            Self::WinVista | Self::Win7 => MenuEra::Win7,
+            Self::Win81 => MenuEra::Win81Metro,
+            Self::Win10 => MenuEra::Win10Light,
+            Self::Win11 => MenuEra::Win11Light,
+        }
+    }
+
+    const fn is_classic_9x_xp(self) -> bool {
+        matches!(
+            self,
+            Self::Win31
+                | Self::Win95
+                | Self::Win98
+                | Self::WinMe
+                | Self::WinNt4
+                | Self::Win2000
+                | Self::WinXp
+        )
+    }
+
+    const fn has_nt_task_manager_on_taskbar(self) -> bool {
+        matches!(self, Self::WinNt4 | Self::Win2000 | Self::WinXp)
+    }
+
+    const fn is_winx_era(self) -> bool {
+        matches!(self, Self::Win81 | Self::Win10 | Self::Win11)
+    }
+}
+
+/// Maps a canonical sequential (`0..=11`), shorthand decimal, or hex Windows
+/// edition ID to its [`MenuEra`].
+pub const fn era_for_edition_id(edition_id: u32) -> MenuEra {
+    MenuEdition::from_edition_id(edition_id).era()
+}
+
+fn build_taskbar_empty_model(edition: MenuEdition) -> ContextMenuModel {
+    let items = match edition {
+        MenuEdition::Win11 => vec![
+            MenuItem::action("Task Manager", cmd_id::TASK_MANAGER).with_icon(MenuIcon::Settings),
+            MenuItem::action("Taskbar settings", cmd_id::TASKBAR_SETTINGS)
+                .with_icon(MenuIcon::Settings),
+        ],
+        MenuEdition::Win10 => vec![
+            MenuItem::submenu(
+                "Toolbars",
+                vec![
+                    MenuItem::action("Address", cmd_id::TOOLBAR_ADDRESS),
+                    MenuItem::action("Links", cmd_id::TOOLBAR_LINKS),
+                    MenuItem::action("Desktop", cmd_id::TOOLBAR_DESKTOP),
+                    MenuItem::separator(),
+                    MenuItem::action("New toolbar...", cmd_id::TOOLBAR_NEW),
+                ],
+            ),
+            MenuItem::submenu(
+                "Search",
+                vec![
+                    MenuItem::action("Hidden", cmd_id::SEARCH_HIDDEN).with_radio(false),
+                    MenuItem::action("Show search icon", cmd_id::SEARCH_ICON).with_radio(true),
+                    MenuItem::action("Show search box", cmd_id::SEARCH_BOX).with_radio(false),
+                ],
+            ),
+            MenuItem::action("Show Task View button", cmd_id::SHOW_TASK_VIEW).with_checked(true),
+            MenuItem::separator(),
+            MenuItem::action("Cascade windows", cmd_id::CASCADE_WINDOWS),
+            MenuItem::action("Show windows stacked", cmd_id::SHOW_WINDOWS_STACKED),
+            MenuItem::action("Show windows side by side", cmd_id::SHOW_WINDOWS_SIDE_BY_SIDE),
+            MenuItem::action("Show the desktop", cmd_id::SHOW_DESKTOP),
+            MenuItem::separator(),
+            MenuItem::action("Task Manager", cmd_id::TASK_MANAGER),
+            MenuItem::separator(),
+            MenuItem::action("Lock the taskbar", cmd_id::LOCK_TASKBAR).with_checked(true),
+            MenuItem::action("Taskbar settings", cmd_id::TASKBAR_SETTINGS)
+                .with_icon(MenuIcon::Settings),
+        ],
+        MenuEdition::WinVista | MenuEdition::Win7 | MenuEdition::Win81 => vec![
+            MenuItem::submenu(
+                "Toolbars",
+                vec![
+                    MenuItem::action("Address", cmd_id::TOOLBAR_ADDRESS),
+                    MenuItem::action("Links", cmd_id::TOOLBAR_LINKS),
+                    MenuItem::action("Desktop", cmd_id::TOOLBAR_DESKTOP),
+                    MenuItem::separator(),
+                    MenuItem::action("New toolbar...", cmd_id::TOOLBAR_NEW),
+                ],
+            ),
+            MenuItem::separator(),
+            MenuItem::action("Cascade windows", cmd_id::CASCADE_WINDOWS),
+            MenuItem::action("Show windows stacked", cmd_id::SHOW_WINDOWS_STACKED),
+            MenuItem::action("Show windows side by side", cmd_id::SHOW_WINDOWS_SIDE_BY_SIDE),
+            MenuItem::action("Show the desktop", cmd_id::SHOW_DESKTOP),
+            MenuItem::separator(),
+            MenuItem::action("Start Task Manager", cmd_id::TASK_MANAGER),
+            MenuItem::separator(),
+            MenuItem::action("Lock the taskbar", cmd_id::LOCK_TASKBAR).with_checked(true),
+            MenuItem::action("Properties", cmd_id::PROPERTIES),
+        ],
+        _ => {
+            let mut items = vec![
+                MenuItem::submenu(
+                    "Toolbars",
+                    vec![
+                        MenuItem::action("Address", cmd_id::TOOLBAR_ADDRESS),
+                        MenuItem::action("Links", cmd_id::TOOLBAR_LINKS),
+                        MenuItem::action("Desktop", cmd_id::TOOLBAR_DESKTOP),
+                        MenuItem::action("Quick Launch", cmd_id::TOOLBAR_QUICK_LAUNCH)
+                            .with_checked(true),
+                        MenuItem::separator(),
+                        MenuItem::action("New Toolbar...", cmd_id::TOOLBAR_NEW),
+                    ],
+                ),
+                MenuItem::separator(),
+                MenuItem::action("Cascade Windows", cmd_id::CASCADE_WINDOWS),
+                MenuItem::action("Tile Windows Horizontally", cmd_id::TILE_HORIZONTAL),
+                MenuItem::action("Tile Windows Vertically", cmd_id::TILE_VERTICAL),
+                MenuItem::action("Show the Desktop", cmd_id::SHOW_DESKTOP),
+            ];
+            if edition.has_nt_task_manager_on_taskbar() {
+                items.push(MenuItem::separator());
+                items.push(MenuItem::action("Task Manager", cmd_id::TASK_MANAGER));
+            }
+            items.push(MenuItem::separator());
+            if edition == MenuEdition::WinXp {
+                items.push(
+                    MenuItem::action("Lock the Taskbar", cmd_id::LOCK_TASKBAR).with_checked(true),
+                );
+            }
+            items.push(MenuItem::action("Properties", cmd_id::PROPERTIES));
+            items
+        }
+    };
+
+    ContextMenuModel::new(ContextTarget::Custom, items)
+}
+
+fn build_start_button_model(edition: MenuEdition) -> ContextMenuModel {
+    let items = if edition.is_winx_era() {
+        let apps_label = if edition == MenuEdition::Win11 {
+            "Installed apps"
+        } else {
+            "Apps and Features"
+        };
+        let shell_label = if edition == MenuEdition::Win11 {
+            "Terminal"
+        } else {
+            "Command Prompt"
+        };
+        vec![
+            MenuItem::action(apps_label, cmd_id::WINX_INSTALLED_APPS),
+            MenuItem::action("Power Options", cmd_id::WINX_POWER_OPTIONS),
+            MenuItem::action("Event Viewer", cmd_id::WINX_EVENT_VIEWER),
+            MenuItem::action("System", cmd_id::WINX_SYSTEM),
+            MenuItem::action("Device Manager", cmd_id::WINX_DEVICE_MANAGER),
+            MenuItem::action("Network Connections", cmd_id::WINX_NETWORK_CONNECTIONS),
+            MenuItem::action("Disk Management", cmd_id::WINX_DISK_MANAGEMENT),
+            MenuItem::action("Computer Management", cmd_id::WINX_COMPUTER_MANAGEMENT),
+            MenuItem::action(shell_label, cmd_id::WINX_TERMINAL).with_icon(MenuIcon::Terminal),
+            MenuItem::separator(),
+            MenuItem::action("Task Manager", cmd_id::TASK_MANAGER),
+            MenuItem::action("Settings", cmd_id::WINX_SETTINGS).with_icon(MenuIcon::Settings),
+            MenuItem::action("File Explorer", cmd_id::WINX_FILE_EXPLORER)
+                .with_icon(MenuIcon::Folder),
+            MenuItem::action("Search", cmd_id::WINX_SEARCH),
+            MenuItem::action("Run", cmd_id::WINX_RUN),
+            MenuItem::separator(),
+            MenuItem::submenu(
+                "Shut down or sign out",
+                vec![
+                    MenuItem::action("Sign out", cmd_id::WINX_SIGN_OUT),
+                    MenuItem::action("Sleep", cmd_id::WINX_SLEEP),
+                    MenuItem::action("Shut down", cmd_id::WINX_SHUT_DOWN),
+                    MenuItem::action("Restart", cmd_id::WINX_RESTART),
+                ],
+            ),
+            MenuItem::action("Desktop", cmd_id::WINX_DESKTOP),
+        ]
+    } else if matches!(edition, MenuEdition::WinVista | MenuEdition::Win7) {
+        vec![
+            MenuItem::action("Properties", cmd_id::PROPERTIES),
+            MenuItem::action("Open Windows Explorer", cmd_id::START_OPEN_EXPLORER)
+                .with_icon(MenuIcon::Folder),
+        ]
+    } else {
+        vec![
+            MenuItem::action("Open", cmd_id::OPEN).with_default_bold(true),
+            MenuItem::action("Explore", cmd_id::START_EXPLORE),
+            MenuItem::action("Search...", cmd_id::START_SEARCH),
+            MenuItem::separator(),
+            MenuItem::action("Properties", cmd_id::PROPERTIES),
+        ]
+    };
+
+    ContextMenuModel::new(ContextTarget::Custom, items)
+}
+
+fn build_window_titlebar_model(can_restore: bool, can_maximize: bool) -> ContextMenuModel {
+    let items = vec![
+        MenuItem::action("Restore", cmd_id::SYS_RESTORE).with_enabled(can_restore),
+        MenuItem::action("Move", cmd_id::SYS_MOVE).with_enabled(!can_restore),
+        MenuItem::action("Size", cmd_id::SYS_SIZE).with_enabled(!can_restore),
+        MenuItem::action("Minimize", cmd_id::SYS_MINIMIZE),
+        MenuItem::action("Maximize", cmd_id::SYS_MAXIMIZE).with_enabled(can_maximize),
+        MenuItem::separator(),
+        MenuItem::action("Close", cmd_id::SYS_CLOSE).with_shortcut("Alt+F4"),
+    ];
+    ContextMenuModel::new(ContextTarget::Custom, items)
+}
+
+fn build_edit_control_model(
+    has_selection: bool,
+    can_undo: bool,
+    has_clipboard: bool,
+) -> ContextMenuModel {
+    let items = vec![
+        MenuItem::action("Undo", cmd_id::EDIT_UNDO)
+            .with_shortcut("Ctrl+Z")
+            .with_enabled(can_undo),
+        MenuItem::separator(),
+        MenuItem::action("Cut", cmd_id::CUT)
+            .with_icon(MenuIcon::Cut)
+            .with_shortcut("Ctrl+X")
+            .with_enabled(has_selection),
+        MenuItem::action("Copy", cmd_id::COPY)
+            .with_icon(MenuIcon::Copy)
+            .with_shortcut("Ctrl+C")
+            .with_enabled(has_selection),
+        MenuItem::action("Paste", cmd_id::PASTE)
+            .with_icon(MenuIcon::Paste)
+            .with_shortcut("Ctrl+V")
+            .with_enabled(has_clipboard),
+        MenuItem::action("Delete", cmd_id::DELETE)
+            .with_icon(MenuIcon::Delete)
+            .with_shortcut("Del")
+            .with_enabled(has_selection),
+        MenuItem::separator(),
+        MenuItem::action("Select All", cmd_id::EDIT_SELECT_ALL).with_shortcut("Ctrl+A"),
+    ];
+    ContextMenuModel::new(ContextTarget::Custom, items)
+}
+
+fn build_desktop_empty_model(edition: MenuEdition) -> ContextMenuModel {
+    if edition.is_classic_9x_xp() {
+        let items = vec![
+            MenuItem::submenu(
+                "Arrange Icons By",
+                vec![
+                    MenuItem::action("Name", cmd_id::SORT_NAME).with_radio(true),
+                    MenuItem::action("Size", cmd_id::SORT_SIZE),
+                    MenuItem::action("Type", cmd_id::SORT_TYPE),
+                    MenuItem::action("Modified", cmd_id::SORT_DATE),
+                ],
+            ),
+            MenuItem::action("Refresh", cmd_id::REFRESH).with_shortcut("F5"),
+            MenuItem::separator(),
+            MenuItem::action("Paste", cmd_id::PASTE).with_enabled(false),
+            MenuItem::action("Paste Shortcut", cmd_id::PASTE_SHORTCUT).with_enabled(false),
+            MenuItem::separator(),
+            MenuItem::submenu(
+                "New",
+                vec![
+                    MenuItem::action("Folder", cmd_id::NEW_FOLDER).with_icon(MenuIcon::NewFolder),
+                    MenuItem::action("Shortcut", cmd_id::NEW_SHORTCUT).with_icon(MenuIcon::Open),
+                    MenuItem::separator(),
+                    MenuItem::action("Text Document", cmd_id::NEW_TEXT_DOC)
+                        .with_icon(MenuIcon::Edit),
+                ],
+            ),
+            MenuItem::separator(),
+            MenuItem::action("Properties", cmd_id::PROPERTIES).with_icon(MenuIcon::Properties),
+        ];
+        return ContextMenuModel::new(ContextTarget::Desktop, items);
+    }
+
+    if matches!(
+        edition,
+        MenuEdition::WinVista | MenuEdition::Win7 | MenuEdition::Win81
+    ) {
+        let mut items = vec![
+            MenuItem::submenu(
+                "View",
+                vec![
+                    MenuItem::action("Large icons", cmd_id::VIEW_LARGE).with_radio(false),
+                    MenuItem::action("Medium icons", cmd_id::VIEW_MEDIUM).with_radio(true),
+                    MenuItem::action("Small icons", cmd_id::VIEW_SMALL).with_radio(false),
+                ],
+            )
+            .with_icon(MenuIcon::View),
+            MenuItem::submenu(
+                "Sort by",
+                vec![
+                    MenuItem::action("Name", cmd_id::SORT_NAME).with_radio(true),
+                    MenuItem::action("Size", cmd_id::SORT_SIZE),
+                    MenuItem::action("Item type", cmd_id::SORT_TYPE),
+                    MenuItem::action("Date modified", cmd_id::SORT_DATE),
+                ],
+            )
+            .with_icon(MenuIcon::Sort),
+            MenuItem::action("Refresh", cmd_id::REFRESH)
+                .with_icon(MenuIcon::Refresh)
+                .with_shortcut("F5"),
+            MenuItem::separator(),
+            MenuItem::action("Paste", cmd_id::PASTE)
+                .with_icon(MenuIcon::Paste)
+                .with_enabled(false),
+            MenuItem::separator(),
+            MenuItem::submenu(
+                "New",
+                vec![
+                    MenuItem::action("Folder", cmd_id::NEW_FOLDER).with_icon(MenuIcon::NewFolder),
+                    MenuItem::action("Shortcut", cmd_id::NEW_SHORTCUT).with_icon(MenuIcon::Open),
+                    MenuItem::separator(),
+                    MenuItem::action("Text Document", cmd_id::NEW_TEXT_DOC)
+                        .with_icon(MenuIcon::Edit),
+                ],
+            )
+            .with_icon(MenuIcon::NewFolder),
+            MenuItem::separator(),
+        ];
+        if edition != MenuEdition::WinVista {
+            items.push(
+                MenuItem::action("Screen resolution", cmd_id::SCREEN_RESOLUTION)
+                    .with_icon(MenuIcon::Display),
+            );
+        }
+        items.push(
+            MenuItem::action("Personalize", cmd_id::PERSONALIZE).with_icon(MenuIcon::Personalize),
+        );
+        return ContextMenuModel::new(ContextTarget::Desktop, items);
+    }
+
+    ContextMenuModel::for_desktop(edition.era())
+}
+
+fn build_desktop_icon_model(
+    edition: MenuEdition,
+    label: &str,
+    is_system: bool,
+) -> ContextMenuModel {
+    let era = edition.era();
+    if !is_system {
+        return ContextMenuModel::for_shell_item(era, ContextTarget::Shortcut);
+    }
+
+    let is_recycle_bin = label.eq_ignore_ascii_case("Recycle Bin");
+    let mut items = vec![
+        MenuItem::action("Open", cmd_id::OPEN)
+            .with_icon(MenuIcon::Open)
+            .with_default_bold(true),
+    ];
+
+    if is_recycle_bin {
+        items.push(
+            MenuItem::action("Empty Recycle Bin", cmd_id::EMPTY_RECYCLE_BIN)
+                .with_icon(MenuIcon::Delete),
+        );
+    } else {
+        items.push(
+            MenuItem::action("Manage", cmd_id::MANAGE_COMPUTER).with_icon(MenuIcon::Settings),
+        );
+    }
+
+    items.push(MenuItem::separator());
+    if !is_recycle_bin {
+        items.push(
+            MenuItem::action("Create shortcut", cmd_id::CREATE_SHORTCUT)
+                .with_icon(MenuIcon::Open),
+        );
+    }
+    items.push(
+        MenuItem::action("Rename", cmd_id::RENAME)
+            .with_icon(MenuIcon::Rename)
+            .with_shortcut("F2"),
+    );
+    items.push(MenuItem::separator());
+    items.push(
+        MenuItem::action("Properties", cmd_id::PROPERTIES)
+            .with_icon(MenuIcon::Properties)
+            .with_shortcut("Alt+Enter"),
+    );
+
+    if edition == MenuEdition::Win11 {
+        items.push(MenuItem::separator());
+        items.push(MenuItem::show_more_options());
+    }
+
+    ContextMenuModel::new(ContextTarget::Shortcut, items)
+}
+
+fn build_explorer_background_model(edition: MenuEdition) -> ContextMenuModel {
+    let view_sub = if edition.is_classic_9x_xp() {
+        MenuItem::submenu(
+            "View",
+            vec![
+                MenuItem::action("Large Icons", cmd_id::VIEW_LARGE).with_radio(true),
+                MenuItem::action("Small Icons", cmd_id::VIEW_SMALL),
+                MenuItem::action("List", cmd_id::VIEW_LIST),
+                MenuItem::action("Details", cmd_id::VIEW_DETAILS),
+            ],
+        )
+        .with_icon(MenuIcon::View)
+    } else {
+        MenuItem::submenu(
+            "View",
+            vec![
+                MenuItem::action("Large icons", cmd_id::VIEW_LARGE),
+                MenuItem::action("Medium icons", cmd_id::VIEW_MEDIUM).with_radio(true),
+                MenuItem::action("Small icons", cmd_id::VIEW_SMALL),
+                MenuItem::action("List", cmd_id::VIEW_LIST),
+                MenuItem::action("Details", cmd_id::VIEW_DETAILS),
+            ],
+        )
+        .with_icon(MenuIcon::View)
+    };
+
+    let sort_label = if edition.is_classic_9x_xp() {
+        "Arrange Icons By"
+    } else {
+        "Sort by"
+    };
+    let sort_sub = MenuItem::submenu(
+        sort_label,
+        vec![
+            MenuItem::action("Name", cmd_id::SORT_NAME).with_radio(true),
+            MenuItem::action("Date modified", cmd_id::SORT_DATE),
+            MenuItem::action("Type", cmd_id::SORT_TYPE),
+            MenuItem::action("Size", cmd_id::SORT_SIZE),
+        ],
+    )
+    .with_icon(MenuIcon::Sort);
+
+    let mut items = vec![
+        view_sub,
+        sort_sub,
+        MenuItem::action("Refresh", cmd_id::REFRESH)
+            .with_icon(MenuIcon::Refresh)
+            .with_shortcut("F5"),
+        MenuItem::separator(),
+    ];
+
+    if edition != MenuEdition::Win11 {
+        items.push(
+            MenuItem::action("Paste", cmd_id::PASTE)
+                .with_icon(MenuIcon::Paste)
+                .with_shortcut("Ctrl+V"),
+        );
+        items.push(MenuItem::separator());
+    }
+
+    items.push(
+        MenuItem::submenu(
+            "New",
+            vec![
+                MenuItem::action("Folder", cmd_id::NEW_FOLDER).with_icon(MenuIcon::NewFolder),
+                MenuItem::action("Shortcut", cmd_id::NEW_SHORTCUT).with_icon(MenuIcon::Open),
+                MenuItem::separator(),
+                MenuItem::action("Text Document", cmd_id::NEW_TEXT_DOC)
+                    .with_icon(MenuIcon::Edit),
+            ],
+        )
+        .with_icon(MenuIcon::NewFolder),
+    );
+    items.push(MenuItem::separator());
+
+    if edition == MenuEdition::Win11 {
+        items.push(
+            MenuItem::action("Open in Terminal", cmd_id::OPEN_IN_TERMINAL)
+                .with_icon(MenuIcon::Terminal),
+        );
+    }
+    items.push(
+        MenuItem::action("Properties", cmd_id::PROPERTIES)
+            .with_icon(MenuIcon::Properties)
+            .with_shortcut("Alt+Enter"),
+    );
+    if edition == MenuEdition::Win11 {
+        items.push(MenuItem::separator());
+        items.push(MenuItem::show_more_options());
+    }
+
+    ContextMenuModel::new(ContextTarget::FolderBackground, items)
+}
+
+/// Builds and opens an edition-authentic context menu for `target`, clamped
+/// inside `(work_w, work_h)`.
+///
+/// Returns `None` for [`ContextMenuTarget::None`] so non-interactive chrome,
+/// blank margins, and dead canvas regions never open a spurious menu.
+pub fn build_context_menu_for_target(
+    edition_id: u32,
+    target: &ContextMenuTarget,
+    anchor_x: i32,
+    anchor_y: i32,
+    work_w: i32,
+    work_h: i32,
+) -> Option<ContextMenuState> {
+    let edition = MenuEdition::from_edition_id(edition_id);
+    let era = edition.era();
+
+    let model = match target {
+        ContextMenuTarget::None => return None,
+        ContextMenuTarget::DesktopEmpty => build_desktop_empty_model(edition),
+        ContextMenuTarget::DesktopIcon { label, is_system } => {
+            build_desktop_icon_model(edition, label, *is_system)
+        }
+        ContextMenuTarget::TaskbarEmpty => build_taskbar_empty_model(edition),
+        ContextMenuTarget::StartButton => build_start_button_model(edition),
+        ContextMenuTarget::WindowTitleBar {
+            can_restore,
+            can_maximize,
+        } => build_window_titlebar_model(*can_restore, *can_maximize),
+        ContextMenuTarget::EditControl {
+            has_selection,
+            can_undo,
+            has_clipboard,
+        } => build_edit_control_model(*has_selection, *can_undo, *has_clipboard),
+        ContextMenuTarget::ExplorerBackground => build_explorer_background_model(edition),
+        ContextMenuTarget::ExplorerItem { name: _, is_dir } => {
+            let shell_target = if *is_dir {
+                ContextTarget::Folder
+            } else {
+                ContextTarget::File
+            };
+            ContextMenuModel::for_shell_item(era, shell_target)
+        }
+    };
+
+    let mut state = ContextMenuState::new(era, model);
+    state.open_at(anchor_x, anchor_y, work_w, work_h);
+    Some(state)
 }
 
 /// Keyboard input recognized by [`ContextMenuState::on_key_down`].
@@ -1809,5 +2509,413 @@ mod tests {
                 changed_pixels
             );
         }
+    }
+
+    #[test]
+    fn target_none_always_returns_none_for_all_editions() {
+        let edition_ids = [
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0x0310, 0x0400, 0x0404, 0x0410, 0x0490, 0x0500,
+            0x0501, 0x0600, 0x0601, 0x0603, 0x0a00, 0x0b00, 999,
+        ];
+        for id in edition_ids {
+            assert!(
+                build_context_menu_for_target(id, &ContextMenuTarget::None, 100, 100, 1280, 720)
+                    .is_none(),
+                "ContextMenuTarget::None must never open a menu for edition_id={}",
+                id
+            );
+        }
+    }
+
+    #[test]
+    fn win11_taskbar_empty_has_strictly_two_items() {
+        for win11_id in [11, 0x0b00] {
+            let state = build_context_menu_for_target(
+                win11_id,
+                &ContextMenuTarget::TaskbarEmpty,
+                600,
+                700,
+                1280,
+                720,
+            )
+            .expect("Win 11 TaskbarEmpty opens a menu");
+            assert!(state.open);
+            assert_eq!(state.era, MenuEra::Win11Light);
+            assert!(state.model.quick_actions.is_empty());
+            let labels: Vec<&str> = state
+                .model
+                .items
+                .iter()
+                .map(|it| it.label.as_str())
+                .collect();
+            assert_eq!(labels, vec!["Task Manager", "Taskbar settings"]);
+        }
+    }
+
+    #[test]
+    fn taskbar_empty_is_edition_authentic_across_all_eras() {
+        // Win 10
+        let win10 = build_context_menu_for_target(
+            10,
+            &ContextMenuTarget::TaskbarEmpty,
+            200,
+            700,
+            1280,
+            720,
+        )
+        .unwrap();
+        assert_eq!(win10.era, MenuEra::Win10Light);
+        let win10_labels: Vec<&str> = win10
+            .model
+            .items
+            .iter()
+            .filter(|i| !i.is_separator())
+            .map(|i| i.label.as_str())
+            .collect();
+        assert_eq!(
+            win10_labels,
+            vec![
+                "Toolbars",
+                "Search",
+                "Show Task View button",
+                "Cascade windows",
+                "Show windows stacked",
+                "Show windows side by side",
+                "Show the desktop",
+                "Task Manager",
+                "Lock the taskbar",
+                "Taskbar settings",
+            ]
+        );
+
+        // Win 7 and Win 8.1
+        for (id, expected_era) in [(8, MenuEra::Win7), (9, MenuEra::Win81Metro)] {
+            let st = build_context_menu_for_target(
+                id,
+                &ContextMenuTarget::TaskbarEmpty,
+                200,
+                700,
+                1280,
+                720,
+            )
+            .unwrap();
+            assert_eq!(st.era, expected_era);
+            let labels: Vec<&str> = st
+                .model
+                .items
+                .iter()
+                .filter(|i| !i.is_separator())
+                .map(|i| i.label.as_str())
+                .collect();
+            assert_eq!(
+                labels,
+                vec![
+                    "Toolbars",
+                    "Cascade windows",
+                    "Show windows stacked",
+                    "Show windows side by side",
+                    "Show the desktop",
+                    "Start Task Manager",
+                    "Lock the taskbar",
+                    "Properties",
+                ]
+            );
+        }
+
+        // Win 95 (no Task Manager, no Lock the Taskbar) vs Win XP (both present)
+        let win95 = build_context_menu_for_target(
+            1,
+            &ContextMenuTarget::TaskbarEmpty,
+            200,
+            700,
+            1280,
+            720,
+        )
+        .unwrap();
+        assert_eq!(win95.era, MenuEra::Classic);
+        let win95_labels: Vec<&str> = win95
+            .model
+            .items
+            .iter()
+            .filter(|i| !i.is_separator())
+            .map(|i| i.label.as_str())
+            .collect();
+        assert!(!win95_labels.contains(&"Task Manager"));
+        assert!(!win95_labels.contains(&"Lock the Taskbar"));
+        assert!(win95_labels.contains(&"Tile Windows Horizontally"));
+        assert!(win95_labels.contains(&"Properties"));
+
+        let winxp = build_context_menu_for_target(
+            6,
+            &ContextMenuTarget::TaskbarEmpty,
+            200,
+            700,
+            1280,
+            720,
+        )
+        .unwrap();
+        assert_eq!(winxp.era, MenuEra::Xp);
+        let winxp_labels: Vec<&str> = winxp
+            .model
+            .items
+            .iter()
+            .filter(|i| !i.is_separator())
+            .map(|i| i.label.as_str())
+            .collect();
+        assert!(winxp_labels.contains(&"Task Manager"));
+        assert!(winxp_labels.contains(&"Lock the Taskbar"));
+        assert!(winxp_labels.contains(&"Properties"));
+    }
+
+    #[test]
+    fn start_button_returns_winx_power_user_menu_on_win81_10_11() {
+        for (id, expected_era, first_label, shell_label) in [
+            (9, MenuEra::Win81Metro, "Apps and Features", "Command Prompt"),
+            (10, MenuEra::Win10Light, "Apps and Features", "Command Prompt"),
+            (11, MenuEra::Win11Light, "Installed apps", "Terminal"),
+        ] {
+            let st = build_context_menu_for_target(
+                id,
+                &ContextMenuTarget::StartButton,
+                16,
+                700,
+                1280,
+                720,
+            )
+            .unwrap();
+            assert_eq!(st.era, expected_era);
+            let labels: Vec<&str> = st
+                .model
+                .items
+                .iter()
+                .filter(|i| !i.is_separator())
+                .map(|i| i.label.as_str())
+                .collect();
+            assert_eq!(
+                labels,
+                vec![
+                    first_label,
+                    "Power Options",
+                    "Event Viewer",
+                    "System",
+                    "Device Manager",
+                    "Network Connections",
+                    "Disk Management",
+                    "Computer Management",
+                    shell_label,
+                    "Task Manager",
+                    "Settings",
+                    "File Explorer",
+                    "Search",
+                    "Run",
+                    "Shut down or sign out",
+                    "Desktop",
+                ]
+            );
+            let shutdown = st
+                .model
+                .items
+                .iter()
+                .find(|i| i.label == "Shut down or sign out")
+                .unwrap();
+            assert!(shutdown.is_submenu());
+        }
+    }
+
+    #[test]
+    fn start_button_classic_and_win7_menus() {
+        let win7 = build_context_menu_for_target(
+            8,
+            &ContextMenuTarget::StartButton,
+            16,
+            700,
+            1280,
+            720,
+        )
+        .unwrap();
+        let win7_labels: Vec<&str> = win7
+            .model
+            .items
+            .iter()
+            .filter(|i| !i.is_separator())
+            .map(|i| i.label.as_str())
+            .collect();
+        assert_eq!(win7_labels, vec!["Properties", "Open Windows Explorer"]);
+
+        let winxp = build_context_menu_for_target(
+            6,
+            &ContextMenuTarget::StartButton,
+            16,
+            700,
+            1280,
+            720,
+        )
+        .unwrap();
+        let winxp_labels: Vec<&str> = winxp
+            .model
+            .items
+            .iter()
+            .filter(|i| !i.is_separator())
+            .map(|i| i.label.as_str())
+            .collect();
+        assert_eq!(
+            winxp_labels,
+            vec!["Open", "Explore", "Search...", "Properties"]
+        );
+    }
+
+    #[test]
+    fn window_titlebar_and_edit_control_menus_respect_flags() {
+        let tb = build_context_menu_for_target(
+            10,
+            &ContextMenuTarget::WindowTitleBar {
+                can_restore: true,
+                can_maximize: false,
+            },
+            100,
+            40,
+            1280,
+            720,
+        )
+        .unwrap();
+        let restore = tb.model.items.iter().find(|i| i.label == "Restore").unwrap();
+        let maximize = tb.model.items.iter().find(|i| i.label == "Maximize").unwrap();
+        let close = tb.model.items.iter().find(|i| i.label == "Close").unwrap();
+        assert!(restore.enabled);
+        assert!(!maximize.enabled);
+        assert_eq!(close.shortcut.as_deref(), Some("Alt+F4"));
+
+        let edit = build_context_menu_for_target(
+            8,
+            &ContextMenuTarget::EditControl {
+                has_selection: false,
+                can_undo: true,
+                has_clipboard: true,
+            },
+            200,
+            200,
+            1280,
+            720,
+        )
+        .unwrap();
+        let undo = edit.model.items.iter().find(|i| i.label == "Undo").unwrap();
+        let cut = edit.model.items.iter().find(|i| i.label == "Cut").unwrap();
+        let copy = edit.model.items.iter().find(|i| i.label == "Copy").unwrap();
+        let paste = edit.model.items.iter().find(|i| i.label == "Paste").unwrap();
+        let delete = edit.model.items.iter().find(|i| i.label == "Delete").unwrap();
+        let select_all = edit
+            .model
+            .items
+            .iter()
+            .find(|i| i.label == "Select All")
+            .unwrap();
+        assert!(undo.enabled);
+        assert!(!cut.enabled);
+        assert!(!copy.enabled);
+        assert!(paste.enabled);
+        assert!(!delete.enabled);
+        assert!(select_all.enabled);
+    }
+
+    #[test]
+    fn desktop_and_explorer_targets_match_edition_history() {
+        // Classic DesktopEmpty has Properties, not Personalize.
+        let win98_desk = build_context_menu_for_target(
+            2,
+            &ContextMenuTarget::DesktopEmpty,
+            300,
+            300,
+            1280,
+            720,
+        )
+        .unwrap();
+        assert!(win98_desk.model.items.iter().any(|i| i.label == "Properties"));
+        assert!(!win98_desk.model.items.iter().any(|i| i.label == "Personalize"));
+
+        // Win 7 DesktopEmpty has Personalize + Screen resolution, no Show more options.
+        let win7_desk = build_context_menu_for_target(
+            8,
+            &ContextMenuTarget::DesktopEmpty,
+            300,
+            300,
+            1280,
+            720,
+        )
+        .unwrap();
+        assert!(win7_desk.model.items.iter().any(|i| i.label == "Personalize"));
+        assert!(win7_desk
+            .model
+            .items
+            .iter()
+            .any(|i| i.label == "Screen resolution"));
+        assert!(!win7_desk.model.items.iter().any(|i| i.is_show_more_options));
+
+        // Win 11 DesktopEmpty has Display settings, Personalize, and Show more options.
+        let win11_desk = build_context_menu_for_target(
+            11,
+            &ContextMenuTarget::DesktopEmpty,
+            300,
+            300,
+            1280,
+            720,
+        )
+        .unwrap();
+        assert!(win11_desk
+            .model
+            .items
+            .iter()
+            .any(|i| i.label == "Display settings"));
+        assert!(win11_desk.model.items.iter().any(|i| i.label == "Personalize"));
+        assert!(win11_desk.model.items.iter().any(|i| i.is_show_more_options));
+
+        // System DesktopIcon (Recycle Bin) includes Empty Recycle Bin.
+        let recycle = build_context_menu_for_target(
+            11,
+            &ContextMenuTarget::DesktopIcon {
+                label: "Recycle Bin".to_string(),
+                is_system: true,
+            },
+            100,
+            100,
+            1280,
+            720,
+        )
+        .unwrap();
+        assert!(recycle
+            .model
+            .items
+            .iter()
+            .any(|i| i.label == "Empty Recycle Bin"));
+
+        // ExplorerBackground & ExplorerItem on Win 11.
+        let exp_bg = build_context_menu_for_target(
+            11,
+            &ContextMenuTarget::ExplorerBackground,
+            400,
+            300,
+            1280,
+            720,
+        )
+        .unwrap();
+        assert!(exp_bg.model.items.iter().any(|i| i.is_show_more_options));
+
+        let exp_item = build_context_menu_for_target(
+            11,
+            &ContextMenuTarget::ExplorerItem {
+                name: "Projects".to_string(),
+                is_dir: true,
+            },
+            400,
+            300,
+            1280,
+            720,
+        )
+        .unwrap();
+        assert_eq!(exp_item.model.quick_actions.len(), 5);
+        assert!(exp_item
+            .model
+            .items
+            .iter()
+            .any(|i| i.label == "Open in Terminal"));
     }
 }

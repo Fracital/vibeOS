@@ -28,9 +28,10 @@ pub use state::{
     AeroBottomLink, AeroGlassColorSpec, AeroSubPage, AeroTaskLink, AeroThemeSpec,
     ClassicThemePreset, ColorQuality, ColorSchemeSpec, DisplayChangeAction, DisplayEdition,
     DisplayPersonalizationState, DisplayResolution, DisplaySettingsSnapshot, DisplayTab,
-    FluentAccentSwatch, FluentAppMode, FluentNavSection, HitRegion, HitTarget, ScreenSaverKind,
-    WallpaperPattern, WallpaperPosition, WallpaperSpec, AERO_GLASS_COLORS, AERO_THEMES,
-    CLASSIC_THEMES, COLOR_SCHEMES, FLUENT_ACCENT_SWATCHES, STANDARD_RESOLUTIONS, WALLPAPERS,
+    FluentAccentSwatch, FluentAppMode, FluentNavSection, FluentWallpaperFit, HitRegion, HitTarget,
+    ModernSettingsCategory, ScreenSaverKind, WallpaperPattern, WallpaperPosition, WallpaperSpec,
+    AERO_GLASS_COLORS, AERO_THEMES, CLASSIC_THEMES, COLOR_SCHEMES, FLUENT_ACCENT_SWATCHES,
+    FLUENT_RECENT_WALLPAPERS, STANDARD_RESOLUTIONS, WALLPAPERS,
 };
 
 /// Axis-aligned integer rectangle in client coordinates.
@@ -359,5 +360,88 @@ mod tests {
         w11.set_fluent_mode(FluentAppMode::Dark);
         let dark_px = render_display_personalization_rgba32(&w11, 720, 500);
         assert_ne!(light_px, dark_px);
+    }
+
+    #[test]
+    fn win10_and_win11_settings_categories_and_fit_dropdown_integration() {
+        // Win 11: verify all 11 authentic Settings categories and Fit dropdown.
+        let mut w11 = DisplayPersonalizationState::new(DisplayEdition::Win11);
+        assert_eq!(
+            w11.settings_category,
+            ModernSettingsCategory::Personalization
+        );
+        assert_eq!(w11.draft.fluent_wallpaper_fit, FluentWallpaperFit::Fill);
+
+        // Open Fit dropdown and pick Tile, then Center.
+        click_target(&mut w11, 720, 500, HitTarget::FluentFitToggle);
+        assert!(w11.fit_dropdown_open);
+        let fit_act = click_target(
+            &mut w11,
+            720,
+            500,
+            HitTarget::FluentFitOption(FluentWallpaperFit::Tile),
+        );
+        assert!(matches!(fit_act, DisplayChangeAction::Apply(_)));
+        assert!(!w11.fit_dropdown_open);
+        assert_eq!(w11.draft.fluent_wallpaper_fit, FluentWallpaperFit::Tile);
+        assert_eq!(w11.draft.wallpaper_position, WallpaperPosition::Tile);
+
+        // Verify all 5 recent wallpaper thumbnails are clickable.
+        for &wp_idx in &FLUENT_RECENT_WALLPAPERS {
+            let act = click_target(&mut w11, 720, 500, HitTarget::FluentWallpaperThumb(wp_idx));
+            assert_eq!(w11.draft.wallpaper_index, wp_idx);
+            let _ = act;
+        }
+
+        // Navigate to System and Windows Update via PE-reassembled Win11SettingsRecomp.
+        let pers_px = render_display_personalization_rgba32(&w11, 760, 520);
+        click_target(
+            &mut w11,
+            760,
+            520,
+            HitTarget::FluentSettingsCategory(ModernSettingsCategory::System),
+        );
+        assert_eq!(w11.settings_category, ModernSettingsCategory::System);
+        let sys_px = render_display_personalization_rgba32(&w11, 760, 520);
+        assert_ne!(pers_px, sys_px);
+
+        w11.set_settings_category(ModernSettingsCategory::WindowsUpdate);
+        let upd_px = render_display_personalization_rgba32(&w11, 760, 520);
+        assert_ne!(sys_px, upd_px);
+
+        // Win 10: verify PE-reassembled SettingsWin10Recomp category rendering.
+        let mut w10 = DisplayPersonalizationState::new(DisplayEdition::Win10);
+        let w10_pers = render_display_personalization_rgba32(&w10, 760, 520);
+        click_target(
+            &mut w10,
+            760,
+            520,
+            HitTarget::FluentSettingsCategory(ModernSettingsCategory::NetworkInternet),
+        );
+        assert_eq!(
+            w10.settings_category,
+            ModernSettingsCategory::NetworkInternet
+        );
+        let w10_net = render_display_personalization_rgba32(&w10, 760, 520);
+        assert_ne!(w10_pers, w10_net);
+    }
+
+    #[test]
+    fn procedural_wallpapers_render_distinct_edition_previews() {
+        let mut xp = DisplayPersonalizationState::new(DisplayEdition::WinXp);
+        xp.set_tab(DisplayTab::Desktop);
+        let mut frames = Vec::new();
+        for idx in [0usize, 1, 2, 3, 4, 5, 6, 8] {
+            xp.select_wallpaper(idx);
+            frames.push(render_display_personalization_rgba32(&xp, 420, 440));
+        }
+        for i in 0..frames.len() {
+            for j in (i + 1)..frames.len() {
+                assert_ne!(
+                    frames[i], frames[j],
+                    "wallpaper preview {i} and {j} should produce distinct pixels"
+                );
+            }
+        }
     }
 }

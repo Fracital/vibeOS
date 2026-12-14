@@ -31,7 +31,7 @@
 #define SWB_MAX_XFORMS 64
 #define SWB_MAX_GROUPS 32
 #define SWB_MAX_POLY 256
-#define SWB_GRADIENT_W 256
+#define SWB_GRADIENT_W 1024
 #define SWB_CULL_PAD 2.0f
 #define SWB_PROJ_MAX 4096
 #define SWB_MAX_THREADS 32
@@ -386,8 +386,9 @@ static float edge_pattern(float style, float s, float t, float w, float period, 
 }
 
 // Bilinear sample (clamp to edge) of level `lvl`, uv in 0..1; premultiplied RGBA 0..1 for
-// RGBA8 textures, the coverage in [0] for R8 ones.
-static void tex_sample(VhTexData *t, int lvl, int nearest, float u, float v, float out[4]) {
+// RGBA8 textures (premultiplying each tap before interpolation when `premul` is set so
+// straight-alpha transparent edges do not fringe), the coverage in [0] for R8 ones.
+static void tex_sample(VhTexData *t, int lvl, int nearest, int premul, float u, float v, float out[4]) {
     int w = t->w, h = t->h;
     const uint8_t *p = t->level[0];
     if (lvl > 0) {
@@ -402,6 +403,7 @@ static void tex_sample(VhTexData *t, int lvl, int nearest, float u, float v, flo
         y = y < 0 ? 0 : y >= h ? h - 1 : y;
         const uint8_t *s = p + ((size_t) y * (size_t) w + (size_t) x) * (size_t) bpp;
         for (int c = 0; c < bpp; c++) out[c] = (float) s[c] / 255.0f;
+        if (premul && bpp == 4) { out[0] *= out[3]; out[1] *= out[3]; out[2] *= out[3]; }
         return;
     }
     const float fx = u * (float) w - 0.5f, fy = v * (float) h - 0.5f;
@@ -416,6 +418,18 @@ static void tex_sample(VhTexData *t, int lvl, int nearest, float u, float v, flo
     const uint8_t *bb = p + ((size_t) y0 * (size_t) w + (size_t) x1) * (size_t) bpp;
     const uint8_t *c = p + ((size_t) y1 * (size_t) w + (size_t) x0) * (size_t) bpp;
     const uint8_t *d = p + ((size_t) y1 * (size_t) w + (size_t) x1) * (size_t) bpp;
+    if (premul && bpp == 4) {
+        const float w00 = (1.0f - ax) * (1.0f - ay), w10 = ax * (1.0f - ay);
+        const float w01 = (1.0f - ax) * ay, w11 = ax * ay;
+        const float aa0 = (float) a[3] / 255.0f, ab0 = (float) bb[3] / 255.0f;
+        const float ac0 = (float) c[3] / 255.0f, ad0 = (float) d[3] / 255.0f;
+        for (int k = 0; k < 3; k++) {
+            out[k] = ((float) a[k] * aa0 * w00 + (float) bb[k] * ab0 * w10 +
+                      (float) c[k] * ac0 * w01 + (float) d[k] * ad0 * w11) / 255.0f;
+        }
+        out[3] = aa0 * w00 + ab0 * w10 + ac0 * w01 + ad0 * w11;
+        return;
+    }
     for (int k = 0; k < bpp; k++) {
         const float top = (float) a[k] + ((float) bb[k] - (float) a[k]) * ax;
         const float bot = (float) c[k] + ((float) d[k] - (float) c[k]) * ax;
@@ -489,15 +503,14 @@ static void shade(const Prim *p, float x, float y, float u, float v, float out[4
         }
         case MODE_IMAGE: {
             float t[4];
-            tex_sample(p->tex, p->lod, p->nearest, u, v, t);
-            if (p->p0[0] > 0.5f) { t[0] *= t[3]; t[1] *= t[3]; t[2] *= t[3]; }
+            tex_sample(p->tex, p->lod, p->nearest, p->p0[0] > 0.5f, u, v, t);
             for (int c = 0; c < 4; c++) out[c] = t[c] * p->col[c];
             if (p->p0[1] > 0.5f) cov = rect_coverage(p->p2, x, y);
             break;
         }
         case MODE_GLYPH: {
             float t[4];
-            tex_sample(p->tex, 0, 0, u, v, t);
+            tex_sample(p->tex, 0, 0, 0, u, v, t);
             const float a = p->col[3];
             float lum = 0.0f;
             if (a > 1e-5f) lum = (0.299f * p->col[0] + 0.587f * p->col[1] + 0.114f * p->col[2]) / a;
@@ -514,7 +527,7 @@ static void shade(const Prim *p, float x, float y, float u, float v, float out[4
                 const float dx = (u - p->p1[0]) * p->p0[1], dy = (v - p->p1[1]) * p->p0[2];
                 t = sqrtf(dx * dx + dy * dy);
             }
-            const float f = clampf(t, 0.0f, 1.0f) * SWB_GRADIENT_W - 0.5f;
+            const float f = clampf(t, 0.0f, 1.0f) * (float) (SWB_GRADIENT_W - 1);
             int i0 = (int) floorf(f);
             const float fr = f - (float) i0;
             int i1 = i0 + 1;
@@ -1081,19 +1094,30 @@ static void draw_box_shadow(SwBackend *b, const DlItem *it) {
         return;
     }
     const float *pad = it->u.box_shadow.inset_pad;
-    const DlRect box = dl_rect(it->u.box_shadow.rect.x + pad[3], it->u.box_shadow.rect.y + pad[0],
-                               it->u.box_shadow.rect.w - pad[1] - pad[3], it->u.box_shadow.rect.h - pad[0] - pad[2]);
+    DlRect box = dl_rect(it->u.box_shadow.rect.x + pad[3], it->u.box_shadow.rect.y + pad[0],
+                         it->u.box_shadow.rect.w - pad[1] - pad[3], it->u.box_shadow.rect.h - pad[0] - pad[2]);
     if (box.w <= 0.0f || box.h <= 0.0f) return;
     const DlRadii ra = it->u.box_shadow.radii;
     const DlRadii br = dl_radii(maxf(0.0f, ra.tl - maxf(pad[0], pad[3])), maxf(0.0f, ra.tr - maxf(pad[0], pad[1])),
                                 maxf(0.0f, ra.br - maxf(pad[2], pad[1])), maxf(0.0f, ra.bl - maxf(pad[2], pad[3])));
-    const DlRect sr_ = dl_rect(box.x + it->u.box_shadow.dx + sp, box.y + it->u.box_shadow.dy + sp, box.w - 2.0f * sp, box.h - 2.0f * sp);
-    const DlRadii sr = dl_radii(maxf(0.0f, br.tl - sp), maxf(0.0f, br.tr - sp), maxf(0.0f, br.br - sp), maxf(0.0f, br.bl - sp));
+    // Snap hard 0-blur rectangular inset bevels (classic 1px 3D borders) to device pixels.
+    float dx = it->u.box_shadow.dx, dy = it->u.box_shadow.dy, sp_eff = sp;
+    if (sigma < 0.05f && br.tl <= 0.0f && br.tr <= 0.0f && br.br <= 0.0f && br.bl <= 0.0f &&
+        xform_axis_aligned(b) && fabsf(b->xform.a - 1.0f) < 1e-4f && fabsf(b->xform.d - 1.0f) < 1e-4f) {
+        const float x0 = roundf(box.x * s) / s, y0 = roundf(box.y * s) / s;
+        const float x1 = roundf((box.x + box.w) * s) / s, y1 = roundf((box.y + box.h) * s) / s;
+        box = dl_rect(x0, y0, maxf(0.0f, x1 - x0), maxf(0.0f, y1 - y0));
+        dx = roundf(dx * s) / s;
+        dy = roundf(dy * s) / s;
+        sp_eff = roundf(sp_eff * s) / s;
+    }
+    const DlRect sr_ = dl_rect(box.x + dx + sp_eff, box.y + dy + sp_eff, box.w - 2.0f * sp_eff, box.h - 2.0f * sp_eff);
+    const DlRadii sr = dl_radii(maxf(0.0f, br.tl - sp_eff), maxf(0.0f, br.tr - sp_eff), maxf(0.0f, br.br - sp_eff), maxf(0.0f, br.bl - sp_eff));
     const float scx = sr_.x + sr_.w * 0.5f, scy = sr_.y + sr_.h * 0.5f;
     const float bcx = box.x + box.w * 0.5f, bcy = box.y + box.h * 0.5f;
     prim_init(&p, MODE_SHADOW_INSET, col);
     set4(p.p0, sr.tl * s, sr.tr * s, sr.br * s, sr.bl * s);
-    set4(p.p1, maxf(sr_.w, 0.0f) * 0.5f * s, maxf(sr_.h, 0.0f) * 0.5f * s, sigma * s, sp * s);
+    set4(p.p1, maxf(sr_.w, 0.0f) * 0.5f * s, maxf(sr_.h, 0.0f) * 0.5f * s, sigma * s, sp_eff * s);
     set4(p.p2, (bcx - scx) * s, (bcy - scy) * s, box.w * 0.5f * s, box.h * 0.5f * s);
     float xy[8];
     rect_corners(box, aa_pad(b), xy);
@@ -1116,9 +1140,18 @@ static int border_hard_inner_edge(const DlItem *it) {
 }
 
 static void draw_border(SwBackend *b, const DlItem *it) {
-    const DlRect r = it->u.border.rect;
+    DlRect r = it->u.border.rect;
     if (r.w <= 0.0f || r.h <= 0.0f) return;
     const float s = b->scale;
+    const DlRadii orad = it->u.border.radii;
+    // Snap axis-aligned non-rounded border boxes to device pixels so 1px borders stay crisp.
+    if (orad.tl <= 0.0f && orad.tr <= 0.0f && orad.br <= 0.0f && orad.bl <= 0.0f &&
+        xform_axis_aligned(b) && fabsf(b->xform.a - 1.0f) < 1e-4f && fabsf(b->xform.d - 1.0f) < 1e-4f) {
+        const float x0 = roundf(r.x * s) / s, y0 = roundf(r.y * s) / s;
+        const float x1 = roundf((r.x + r.w) * s) / s, y1 = roundf((r.y + r.h) * s) / s;
+        r = dl_rect(x0, y0, maxf(0.0f, x1 - x0), maxf(0.0f, y1 - y0));
+        if (r.w <= 0.0f || r.h <= 0.0f) return;
+    }
     const float wt = maxf(it->u.border.width[0], 0.0f), wr = maxf(it->u.border.width[1], 0.0f);
     const float wb = maxf(it->u.border.width[2], 0.0f), wl = maxf(it->u.border.width[3], 0.0f);
     float ix0 = minf(r.x + wl, r.x + r.w);
@@ -1129,7 +1162,6 @@ static void draw_border(SwBackend *b, const DlItem *it) {
         const float ip = aa_pad(b);
         if (ix1 - ix0 > 2.0f * ip && iy1 - iy0 > 2.0f * ip) { ix0 += ip; ix1 -= ip; iy0 += ip; iy1 -= ip; }
     }
-    const DlRadii orad = it->u.border.radii;
     const float rtl = maxf(0.0f, orad.tl - minf(wt, wl)), rtr = maxf(0.0f, orad.tr - minf(wt, wr));
     const float rbr = maxf(0.0f, orad.br - minf(wb, wr)), rbl = maxf(0.0f, orad.bl - minf(wb, wl));
     float tlx = ix0 + rtl, tly = iy0 + rtl, trx = ix1 - rtr, try_ = iy0 + rtr;
@@ -2219,9 +2251,15 @@ static void *band_main(void *arg) {
 
 void swb_submit(SwBackend *b, const DisplayList *list) {
     if (!b || !b->in_frame || !list) return;
+    // backdrop-filter reads pixels across horizontal band edges that a neighbour band may
+    // still be drawing; run single-threaded whenever the list has any DL_BACKDROP item.
+    int has_backdrop = 0;
+    for (int i = 0; i < list->n; i++) {
+        if (list->items[i].op == DL_BACKDROP) { has_backdrop = 1; break; }
+    }
     const int bands = (b->root.h + SWB_BAND_ROWS - 1) / SWB_BAND_ROWS;
     int nt = b->threads < bands ? b->threads : bands;
-    if (nt <= 1 || b->is_worker) {
+    if (nt <= 1 || b->is_worker || has_backdrop) {
         submit_items(b, list);
         return;
     }

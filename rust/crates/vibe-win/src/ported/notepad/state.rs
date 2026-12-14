@@ -495,6 +495,13 @@ pub struct NotepadState {
     pub text: String,
     pub sel_start: usize,
     pub sel_end: usize,
+    pub sel_anchor: usize,
+    pub caret_pos: usize,
+    pub is_dragging: bool,
+    pub active_menu: Option<usize>,
+    pub scroll_x: i32,
+    pub scroll_y: i32,
+    pub caret_visible: bool,
     pub modified: bool,
     pub untitled: bool,
     pub file_name: String,
@@ -539,6 +546,13 @@ impl NotepadState {
             text: String::new(),
             sel_start: 0,
             sel_end: 0,
+            sel_anchor: 0,
+            caret_pos: 0,
+            is_dragging: false,
+            active_menu: None,
+            scroll_x: 0,
+            scroll_y: 0,
+            caret_visible: true,
             modified: false,
             untitled: true,
             file_name: untitled.clone(),
@@ -584,10 +598,13 @@ impl NotepadState {
     }
 
     /// Sets the selection range (clamped to buffer length) and updates status bar.
+    /// Preserves drag/keyboard direction via `sel_anchor` (`start`) and `caret_pos` (`end`).
     pub fn set_selection(&mut self, start: usize, end: usize) {
         let len = self.char_len();
         let s = start.min(len);
         let e = end.min(len);
+        self.sel_anchor = s;
+        self.caret_pos = e;
         if s <= e {
             self.sel_start = s;
             self.sel_end = e;
@@ -599,6 +616,152 @@ impl NotepadState {
             self.select_all_grayed = false;
         }
         self.update_status_bar(false);
+    }
+
+    /// Extends or shrinks the active selection from `sel_anchor` to `target`.
+    pub fn extend_selection_to(&mut self, target: usize) {
+        let len = self.char_len();
+        let anchor = self.sel_anchor.min(len);
+        let caret = target.min(len);
+        self.sel_anchor = anchor;
+        self.caret_pos = caret;
+        self.sel_start = anchor.min(caret);
+        self.sel_end = anchor.max(caret);
+        if self.sel_start == 0 && self.sel_end == len && len > 0 {
+            self.select_all_grayed = true;
+        } else {
+            self.select_all_grayed = false;
+        }
+        self.update_status_bar(false);
+    }
+
+    /// Selects the word (or contiguous whitespace/symbol run) containing `char_idx`.
+    pub fn select_word_at(&mut self, char_idx: usize) {
+        let chars: Vec<char> = self.text.chars().collect();
+        if chars.is_empty() {
+            self.set_selection(0, 0);
+            return;
+        }
+        let pos = char_idx.min(chars.len().saturating_sub(1));
+        let classify = |c: char| -> u8 {
+            if c.is_alphanumeric() || c == '_' {
+                1
+            } else if c == '\r' || c == '\n' {
+                2
+            } else if c.is_whitespace() {
+                3
+            } else {
+                4
+            }
+        };
+        let kind = classify(chars[pos]);
+        if kind == 2 {
+            self.set_selection(pos, pos);
+            return;
+        }
+        let mut start = pos;
+        while start > 0 && classify(chars[start - 1]) == kind {
+            start -= 1;
+        }
+        let mut end = pos + 1;
+        while end < chars.len() && classify(chars[end]) == kind {
+            end += 1;
+        }
+        self.set_selection(start, end);
+    }
+
+    /// Returns the char index at the end of `zero_based_line`, before any `\r\n` or `\n`.
+    pub fn line_content_end(&self, zero_based_line: usize) -> usize {
+        let chars: Vec<char> = self.text.chars().collect();
+        let Some(start) = self.line_index(zero_based_line) else {
+            return chars.len();
+        };
+        let mut end = start;
+        while end < chars.len() && chars[end] != '\n' {
+            end += 1;
+        }
+        if end > start && chars[end - 1] == '\r' {
+            end -= 1;
+        }
+        end
+    }
+
+    /// Moves one character left from `pos`, treating `\r\n` as a single unit.
+    pub fn prev_char_boundary(&self, pos: usize) -> usize {
+        let chars: Vec<char> = self.text.chars().collect();
+        let p = pos.min(chars.len());
+        if p == 0 {
+            return 0;
+        }
+        let mut next = p - 1;
+        if next > 0 && chars[next] == '\n' && chars[next - 1] == '\r' {
+            next -= 1;
+        }
+        next
+    }
+
+    /// Moves one character right from `pos`, treating `\r\n` as a single unit.
+    pub fn next_char_boundary(&self, pos: usize) -> usize {
+        let chars: Vec<char> = self.text.chars().collect();
+        let p = pos.min(chars.len());
+        if p >= chars.len() {
+            return chars.len();
+        }
+        let mut next = p + 1;
+        if chars[p] == '\r' && next < chars.len() && chars[next] == '\n' {
+            next += 1;
+        }
+        next
+    }
+
+    /// Moves left to the start of the previous word (for Ctrl+Left).
+    pub fn prev_word_boundary(&self, pos: usize) -> usize {
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut p = pos.min(chars.len());
+        while p > 0 && chars[p - 1].is_whitespace() {
+            p -= 1;
+        }
+        if p == 0 {
+            return 0;
+        }
+        let is_word = chars[p - 1].is_alphanumeric() || chars[p - 1] == '_';
+        while p > 0 {
+            let c = chars[p - 1];
+            if c.is_whitespace() {
+                break;
+            }
+            let c_word = c.is_alphanumeric() || c == '_';
+            if c_word != is_word {
+                break;
+            }
+            p -= 1;
+        }
+        p
+    }
+
+    /// Moves right to the start of the next word (for Ctrl+Right).
+    pub fn next_word_boundary(&self, pos: usize) -> usize {
+        let chars: Vec<char> = self.text.chars().collect();
+        let len = chars.len();
+        let mut p = pos.min(len);
+        if p < len && !chars[p].is_whitespace() {
+            let is_word = chars[p].is_alphanumeric() || chars[p] == '_';
+            while p < len {
+                let c = chars[p];
+                if c.is_whitespace() {
+                    break;
+                }
+                let c_word = c.is_alphanumeric() || c == '_';
+                if c_word != is_word {
+                    break;
+                }
+                p += 1;
+            }
+        }
+        while p < len && chars[p].is_whitespace() {
+            p += 1;
+        }
+        p
     }
 
     /// Returns the currently selected substring.
@@ -662,19 +825,36 @@ impl NotepadState {
         self.text.chars().filter(|&c| c == '\n').count() + 1
     }
 
-    /// Computes 1-based `Ln X, Col Y` from `sel_start` and formats status bar text.
+    /// Computes 1-based `Ln X, Col Y` from the active caret position and formats status bar text.
     // PORT-REF: notepad.exe:notepad.c:UpdateStatusBar
     pub fn update_status_bar(&mut self, force: bool) {
-        let zero_line = self.line_from_char(self.sel_start);
+        let caret = if self.sel_start == self.sel_end {
+            self.caret_pos = self.sel_start;
+            self.sel_start
+        } else {
+            self.caret_pos.clamp(self.sel_start, self.sel_end)
+        };
+        let zero_line = self.line_from_char(caret);
         let line_start = self.line_index(zero_line).unwrap_or(0);
         let line_num = zero_line + 1;
-        let col_num = self.sel_start.saturating_sub(line_start) + 1;
+        let col_num = caret.saturating_sub(line_start) + 1;
 
         if force || col_num != self.status_col || line_num != self.status_line {
             self.status_text = format!("   Ln {line_num}, Col {col_num}  ");
         }
         self.status_line = line_num;
         self.status_col = col_num;
+    }
+
+    /// Parses a 1-based line number string from the Go To dialog and jumps to that line.
+    pub fn goto_line_from_str(&mut self, input: &str) -> Result<(), String> {
+        let trimmed = input.trim();
+        let Ok(line_num) = trimmed.parse::<usize>() else {
+            let err = load_string(IDS_LINETOOLARGE).to_string();
+            self.raise_alert(load_string(IDS_LINEERROR), &err);
+            return Err(err);
+        };
+        self.goto_line(line_num)
     }
 
     /// Moves the caret to the start of a 1-based line number (`GotoDlgProc` + `GotoAndScrollInView`).
@@ -713,6 +893,8 @@ impl NotepadState {
         let new_pos = self.sel_start + replacement.chars().count();
         self.sel_start = new_pos;
         self.sel_end = new_pos;
+        self.sel_anchor = new_pos;
+        self.caret_pos = new_pos;
         self.modified = true;
         self.select_all_grayed = false;
         self.update_status_bar(false);
@@ -729,6 +911,8 @@ impl NotepadState {
             };
             self.sel_start = prev.sel_start;
             self.sel_end = prev.sel_end;
+            self.sel_anchor = prev.sel_start;
+            self.caret_pos = prev.sel_end;
             self.undo_buffer = Some(current);
             self.modified = true;
             self.select_all_grayed = false;
@@ -786,22 +970,22 @@ impl NotepadState {
         true
     }
 
-    /// Deletes the selected range, or one character forward if no selection exists.
+    /// Deletes the selected range, or one character (or `\r\n` pair) forward if no selection exists.
     pub fn delete_key(&mut self) {
         if self.sel_start != self.sel_end {
             self.replace_selection_text("");
         } else if self.sel_start < self.char_len() {
-            self.sel_end = self.sel_start + 1;
+            self.sel_end = self.next_char_boundary(self.sel_start);
             self.replace_selection_text("");
         }
     }
 
-    /// Deletes the selected range, or one character backward if no selection exists.
+    /// Deletes the selected range, or one character (or `\r\n` pair) backward if no selection exists.
     pub fn backspace(&mut self) {
         if self.sel_start != self.sel_end {
             self.replace_selection_text("");
         } else if self.sel_start > 0 {
-            self.sel_start -= 1;
+            self.sel_start = self.prev_char_boundary(self.sel_start);
             self.replace_selection_text("");
         }
     }
@@ -812,6 +996,8 @@ impl NotepadState {
         let len = self.char_len();
         self.sel_start = 0;
         self.sel_end = len;
+        self.sel_anchor = 0;
+        self.caret_pos = len;
         self.select_all_grayed = true;
         self.update_status_bar(false);
     }
@@ -878,6 +1064,8 @@ impl NotepadState {
         if let Some(pos) = found {
             self.sel_start = pos;
             self.sel_end = pos + needle.len();
+            self.sel_anchor = pos;
+            self.caret_pos = pos + needle.len();
             if was_select_all {
                 self.select_all_grayed = false;
             }
@@ -920,6 +1108,8 @@ impl NotepadState {
             self.replace_selection_text(&replacement);
             self.sel_start = start;
             self.sel_end = start + repl_len;
+            self.sel_anchor = start;
+            self.caret_pos = start + repl_len;
             true
         } else {
             false
@@ -941,10 +1131,19 @@ impl NotepadState {
             return 0;
         }
 
+        // Capture a single undo snapshot so Ctrl+Z reverts the entire Replace All.
+        let pre_replace_undo = UndoSnapshot {
+            text: self.text.clone(),
+            sel_start: self.sel_start,
+            sel_end: self.sel_end,
+        };
+
         // Replace All forces forward direction, matching notepad.c:1403-1406.
         self.find_replace.reverse = false;
         self.sel_start = 0;
         self.sel_end = 0;
+        self.sel_anchor = 0;
+        self.caret_pos = 0;
         self.select_all_grayed = false;
 
         let mut count = 0usize;
@@ -957,8 +1156,13 @@ impl NotepadState {
             }
         }
 
+        if count > 0 {
+            self.undo_buffer = Some(pre_replace_undo);
+        }
         self.sel_start = 0;
         self.sel_end = 0;
+        self.sel_anchor = 0;
+        self.caret_pos = 0;
         self.update_status_bar(true);
         count
     }
@@ -978,6 +1182,11 @@ impl NotepadState {
         self.text = decoded;
         self.sel_start = 0;
         self.sel_end = 0;
+        self.sel_anchor = 0;
+        self.caret_pos = 0;
+        self.is_dragging = false;
+        self.scroll_x = 0;
+        self.scroll_y = 0;
         self.modified = false;
         self.untitled = false;
         self.file_name = filename.to_string();
@@ -1094,6 +1303,11 @@ impl NotepadState {
         self.text.clear();
         self.sel_start = 0;
         self.sel_end = 0;
+        self.sel_anchor = 0;
+        self.caret_pos = 0;
+        self.is_dragging = false;
+        self.scroll_x = 0;
+        self.scroll_y = 0;
         self.modified = false;
         self.untitled = true;
         self.file_name = load_string(IDS_UNTITLED).to_string();
@@ -1115,6 +1329,7 @@ impl NotepadState {
     pub fn toggle_word_wrap(&mut self) {
         self.word_wrap = !self.word_wrap;
         if self.word_wrap {
+            self.scroll_x = 0;
             self.last_status_bar = self.status_bar;
             if self.status_bar {
                 self.toggle_status_bar();

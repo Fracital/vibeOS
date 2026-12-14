@@ -815,6 +815,160 @@ impl SolScoringMode {
     }
 }
 
+/// Playing card suit for Klondike Solitaire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SolSuit {
+    Clubs = 0,
+    Diamonds = 1,
+    Hearts = 2,
+    Spades = 3,
+}
+
+impl SolSuit {
+    pub const ALL: [Self; 4] = [Self::Clubs, Self::Diamonds, Self::Hearts, Self::Spades];
+
+    pub const fn is_red(self) -> bool {
+        matches!(self, Self::Diamonds | Self::Hearts)
+    }
+
+    pub const fn symbol(self) -> char {
+        match self {
+            Self::Clubs => 'C',
+            Self::Diamonds => 'D',
+            Self::Hearts => 'H',
+            Self::Spades => 'S',
+        }
+    }
+}
+
+/// A single playing card on the Solitaire table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SolCard {
+    pub suit: SolSuit,
+    /// Card rank: 1 = Ace, 2..=10 = pips, 11 = Jack, 12 = Queen, 13 = King.
+    pub rank: u8,
+    pub face_up: bool,
+}
+
+impl SolCard {
+    pub const fn new(suit: SolSuit, rank: u8, face_up: bool) -> Self {
+        Self {
+            suit,
+            rank,
+            face_up,
+        }
+    }
+
+    pub const fn is_red(self) -> bool {
+        self.suit.is_red()
+    }
+
+    pub const fn rank_label(self) -> &'static str {
+        match self.rank {
+            1 => "A",
+            2 => "2",
+            3 => "3",
+            4 => "4",
+            5 => "5",
+            6 => "6",
+            7 => "7",
+            8 => "8",
+            9 => "9",
+            10 => "10",
+            11 => "J",
+            12 => "Q",
+            13 => "K",
+            _ => "?",
+        }
+    }
+}
+
+/// Logical pile location on the Solitaire table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SolPile {
+    Stock,
+    Waste,
+    Foundation(usize),
+    Tableau(usize),
+}
+
+/// Click-to-select state for two-click card movement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SolSelection {
+    pub pile: SolPile,
+    pub card_index: usize,
+}
+
+/// Active pointer drag state for moving a card or face-up tableau stack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SolDragState {
+    pub from: SolPile,
+    pub card_index: usize,
+    pub cards: Vec<SolCard>,
+    pub start_x: i32,
+    pub start_y: i32,
+    pub cur_x: i32,
+    pub cur_y: i32,
+    pub grab_dx: i32,
+    pub grab_dy: i32,
+    pub moved: bool,
+}
+
+/// A stamped trail frame left behind by a bouncing victory cascade card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SolCascadeStamp {
+    pub x: i32,
+    pub y: i32,
+    pub card: SolCard,
+}
+
+/// Currently airborne bouncing card during the classic victory cascade.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SolCascadeCard {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub card: SolCard,
+}
+
+/// Computed pixel geometry for the Solitaire table at a given client size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SolLayout {
+    pub width: i32,
+    pub height: i32,
+    pub status_bar_h: i32,
+    pub play_height: i32,
+    pub card_w: i32,
+    pub card_h: i32,
+    pub col_gap: i32,
+    pub margin_x: i32,
+    pub top_y: i32,
+    pub tableau_y: i32,
+    pub face_down_dy: i32,
+    pub face_up_dy: i32,
+    pub waste_fan_dx: i32,
+    pub stock_rect: PxRect,
+    pub waste_rect: PxRect,
+    pub foundation_rects: [PxRect; 4],
+    pub tableau_rects: [PxRect; 7],
+}
+
+#[derive(Clone, Debug)]
+struct SolUndoSnapshot {
+    stock: Vec<SolCard>,
+    waste: Vec<SolCard>,
+    foundations: [Vec<SolCard>; 4],
+    tableau: [Vec<SolCard>; 7],
+    score: i32,
+    stock_passes: u32,
+    waste_visible_count: usize,
+}
+
+const VK_ESCAPE: u32 = 0x1B;
+const VK_F2: u32 = 0x71;
+const MAX_CASCADE_TRAILS: usize = 320;
+
 /// Menu enablement snapshot computed by `WM_INITMENU` (`SolWndProc` `0x10016BD`, case `0x116`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SolMenuEnableState {
@@ -853,6 +1007,22 @@ pub struct Win2kSolRecomp {
     pub last_help_cmd: Option<u32>,
     pub last_command: Option<u32>,
     pub status_text: String,
+    pub stock: Vec<SolCard>,
+    pub waste: Vec<SolCard>,
+    pub foundations: [Vec<SolCard>; 4],
+    pub tableau: [Vec<SolCard>; 7],
+    pub stock_passes: u32,
+    pub waste_visible_count: usize,
+    pub time_bonus: i32,
+    pub game_started: bool,
+    pub selection: Option<SolSelection>,
+    pub drag: Option<SolDragState>,
+    pub cascade_active: Option<SolCascadeCard>,
+    pub cascade_trails: Vec<SolCascadeStamp>,
+    pub cascade_cards_launched: usize,
+    undo_snapshot: Option<SolUndoSnapshot>,
+    cascade_rng: u32,
+    cascade_next_foundation: usize,
     active_dialog: Option<RecompDialogTree>,
 }
 
@@ -892,6 +1062,22 @@ impl Win2kSolRecomp {
             last_help_cmd: None,
             last_command: None,
             status_text: String::new(),
+            stock: Vec::new(),
+            waste: Vec::new(),
+            foundations: std::array::from_fn(|_| Vec::new()),
+            tableau: std::array::from_fn(|_| Vec::new()),
+            stock_passes: 1,
+            waste_visible_count: 0,
+            time_bonus: 0,
+            game_started: false,
+            selection: None,
+            drag: None,
+            cascade_active: None,
+            cascade_trails: Vec::new(),
+            cascade_cards_launched: 0,
+            undo_snapshot: None,
+            cascade_rng: 0x1234_5678,
+            cascade_next_foundation: 0,
             active_dialog: None,
         };
         app.deal_new_game(false);
@@ -957,8 +1143,21 @@ impl Win2kSolRecomp {
         self.deal_count += 1;
         self.elapsed_seconds = 0;
         self.undo_available = false;
+        self.undo_snapshot = None;
         self.win_animation_active = false;
         self.won = false;
+        self.time_bonus = 0;
+        self.game_started = false;
+        self.stock_passes = 1;
+        self.waste_visible_count = 0;
+        self.selection = None;
+        self.drag = None;
+        self.cascade_active = None;
+        self.cascade_trails.clear();
+        self.cascade_cards_launched = 0;
+        self.cascade_next_foundation = 0;
+        self.cascade_rng = self.game_number.wrapping_mul(1103515245).wrapping_add(12345) | 1;
+
         self.score = match self.scoring_mode {
             SolScoringMode::Standard => 0,
             SolScoringMode::Vegas => {
@@ -970,6 +1169,46 @@ impl Win2kSolRecomp {
             }
             SolScoringMode::None => 0,
         };
+
+        // Build deterministic 52-card deck shuffled with Windows CRT LCG seeded by game_number.
+        let mut deck = Vec::with_capacity(52);
+        for rank in 1..=13u8 {
+            for suit in SolSuit::ALL {
+                deck.push(SolCard::new(suit, rank, false));
+            }
+        }
+        let mut seed = self.game_number;
+        for i in (1..deck.len()).rev() {
+            seed = seed.wrapping_mul(214_013).wrapping_add(2_531_011);
+            let r = ((seed >> 16) & 0x7FFF) as usize;
+            let j = r % (i + 1);
+            deck.swap(i, j);
+        }
+
+        self.stock.clear();
+        self.waste.clear();
+        for f in &mut self.foundations {
+            f.clear();
+        }
+        for col in &mut self.tableau {
+            col.clear();
+        }
+
+        // Deal 7 tableau columns (1..=7 cards, top card face-up).
+        let mut cursor = 0usize;
+        for col_idx in 0..7 {
+            for row in 0..=col_idx {
+                let mut card = deck[cursor];
+                cursor += 1;
+                card.face_up = row == col_idx;
+                self.tableau[col_idx].push(card);
+            }
+        }
+        // Remaining 24 cards go face-down into the stock pile.
+        for card in deck.into_iter().skip(cursor) {
+            self.stock.push(SolCard::new(card.suit, card.rank, false));
+        }
+
         self.refresh_status_text();
     }
 
@@ -1095,8 +1334,7 @@ impl Win2kSolRecomp {
             }
             IDM_UNDO => {
                 if self.undo_available && !self.win_animation_active {
-                    self.undo_available = false;
-                    self.undo_count += 1;
+                    self.undo();
                 }
                 true
             }
@@ -1113,11 +1351,18 @@ impl Win2kSolRecomp {
                 true
             }
             IDM_FORCEWIN => {
-                self.won = true;
-                self.win_animation_active = true;
-                self.status_text = load_string(106)
-                    .unwrap_or("Press Esc or a mouse button to stop...")
-                    .to_string();
+                self.stock.clear();
+                self.waste.clear();
+                for col in &mut self.tableau {
+                    col.clear();
+                }
+                for (f_idx, suit) in SolSuit::ALL.iter().copied().enumerate() {
+                    self.foundations[f_idx].clear();
+                    for rank in 1..=13u8 {
+                        self.foundations[f_idx].push(SolCard::new(suit, rank, true));
+                    }
+                }
+                self.trigger_victory();
                 true
             }
             IDM_ABOUT => {
@@ -1319,26 +1564,1327 @@ impl Win2kSolRecomp {
             .map(|a| a.cmd)
     }
 
-    /// Renders either the active modal dialog or the main Solitaire green felt client area to RGBA32.
+    fn save_undo_snapshot(&mut self) {
+        self.undo_snapshot = Some(SolUndoSnapshot {
+            stock: self.stock.clone(),
+            waste: self.waste.clone(),
+            foundations: self.foundations.clone(),
+            tableau: self.tableau.clone(),
+            score: self.score,
+            stock_passes: self.stock_passes,
+            waste_visible_count: self.waste_visible_count,
+        });
+        self.undo_available = true;
+    }
+
+    /// Restores the previous move snapshot if undo is available.
+    pub fn undo(&mut self) -> bool {
+        if !self.undo_available || self.win_animation_active {
+            return false;
+        }
+        if let Some(snap) = self.undo_snapshot.take() {
+            self.stock = snap.stock;
+            self.waste = snap.waste;
+            self.foundations = snap.foundations;
+            self.tableau = snap.tableau;
+            self.score = snap.score;
+            self.stock_passes = snap.stock_passes;
+            self.waste_visible_count = snap.waste_visible_count;
+            self.selection = None;
+            self.drag = None;
+            self.refresh_status_text();
+        }
+        self.undo_available = false;
+        self.undo_count += 1;
+        true
+    }
+
+    fn adjust_score(&mut self, delta: i32) {
+        match self.scoring_mode {
+            SolScoringMode::Standard => {
+                self.score = (self.score + delta).max(0);
+            }
+            SolScoringMode::Vegas => {
+                self.score += delta;
+            }
+            SolScoringMode::None => {
+                self.score = 0;
+            }
+        }
+    }
+
+    /// Returns whether `card` can legally be placed on top of `tableau[col]`.
+    pub fn can_move_to_tableau(&self, card: SolCard, col: usize) -> bool {
+        if col >= 7 {
+            return false;
+        }
+        match self.tableau[col].last() {
+            None => card.rank == 13,
+            Some(top) => top.face_up && (card.is_red() != top.is_red()) && (card.rank + 1 == top.rank),
+        }
+    }
+
+    /// Returns whether `card` can legally be placed on top of `foundations[foundation_idx]`.
+    pub fn can_move_to_foundation(&self, card: SolCard, foundation_idx: usize) -> bool {
+        if foundation_idx >= 4 {
+            return false;
+        }
+        match self.foundations[foundation_idx].last() {
+            None => card.rank == 1,
+            Some(top) => top.suit == card.suit && card.rank == top.rank + 1,
+        }
+    }
+
+    /// Finds the first legal foundation index for `card`.
+    pub fn find_foundation_for_card(&self, card: SolCard) -> Option<usize> {
+        // Prefer matching existing suit stack first, then first empty foundation for Aces.
+        for f_idx in 0..4 {
+            if let Some(top) = self.foundations[f_idx].last() {
+                if top.suit == card.suit && card.rank == top.rank + 1 {
+                    return Some(f_idx);
+                }
+            }
+        }
+        if card.rank == 1 {
+            for f_idx in 0..4 {
+                if self.foundations[f_idx].is_empty() {
+                    return Some(f_idx);
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns true if the stock is empty and can be recycled under the active rules.
+    pub fn can_recycle_stock(&self) -> bool {
+        if !self.stock.is_empty() || self.waste.is_empty() {
+            return false;
+        }
+        match self.scoring_mode {
+            SolScoringMode::Vegas => {
+                let max_passes = if self.draw_count == 1 { 1 } else { 3 };
+                self.stock_passes < max_passes
+            }
+            SolScoringMode::Standard | SolScoringMode::None => true,
+        }
+    }
+
+    /// Draws `draw_count` (1 or 3) cards from stock to waste, or recycles waste to stock if empty.
+    pub fn draw_from_stock(&mut self) -> bool {
+        if self.win_animation_active || self.active_dialog.is_some() {
+            return false;
+        }
+        self.selection = None;
+        self.drag = None;
+
+        if !self.stock.is_empty() {
+            self.save_undo_snapshot();
+            self.game_started = true;
+            let count = usize::from(self.draw_count.max(1)).min(self.stock.len());
+            for _ in 0..count {
+                if let Some(mut card) = self.stock.pop() {
+                    card.face_up = true;
+                    self.waste.push(card);
+                }
+            }
+            self.waste_visible_count = if self.draw_count == 1 { 1 } else { count };
+            self.refresh_status_text();
+            return true;
+        }
+
+        if !self.can_recycle_stock() {
+            return false;
+        }
+
+        self.save_undo_snapshot();
+        self.game_started = true;
+        while let Some(mut card) = self.waste.pop() {
+            card.face_up = false;
+            self.stock.push(card);
+        }
+        self.stock_passes += 1;
+        self.waste_visible_count = 0;
+
+        if self.scoring_mode == SolScoringMode::Standard {
+            if self.draw_count == 1 && self.stock_passes > 1 {
+                self.adjust_score(-100);
+            } else if self.draw_count == 3 && self.stock_passes > 3 {
+                self.adjust_score(-20);
+            }
+        }
+        self.refresh_status_text();
+        true
+    }
+
+    /// Moves a single card or face-up tableau run from `from` (at `card_index`) to `to`.
+    pub fn move_cards(&mut self, from: SolPile, card_index: usize, to: SolPile) -> bool {
+        if self.win_animation_active || self.active_dialog.is_some() || from == to {
+            return false;
+        }
+
+        // Validate source and collect cards to move.
+        let moving: Vec<SolCard> = match from {
+            SolPile::Stock => return false,
+            SolPile::Waste => {
+                let Some(&top) = self.waste.last() else {
+                    return false;
+                };
+                if card_index + 1 != self.waste.len() {
+                    return false;
+                }
+                vec![top]
+            }
+            SolPile::Foundation(f_idx) => {
+                if f_idx >= 4 {
+                    return false;
+                }
+                let Some(&top) = self.foundations[f_idx].last() else {
+                    return false;
+                };
+                if card_index + 1 != self.foundations[f_idx].len() {
+                    return false;
+                }
+                vec![top]
+            }
+            SolPile::Tableau(col) => {
+                if col >= 7 || card_index >= self.tableau[col].len() {
+                    return false;
+                }
+                if !self.tableau[col][card_index].face_up {
+                    return false;
+                }
+                self.tableau[col][card_index..].to_vec()
+            }
+        };
+
+        if moving.is_empty() {
+            return false;
+        }
+        let lead = moving[0];
+
+        // Validate destination legality.
+        match to {
+            SolPile::Stock | SolPile::Waste => return false,
+            SolPile::Foundation(f_idx) => {
+                if moving.len() != 1 || !self.can_move_to_foundation(lead, f_idx) {
+                    return false;
+                }
+            }
+            SolPile::Tableau(col) => {
+                if !self.can_move_to_tableau(lead, col) {
+                    return false;
+                }
+            }
+        }
+
+        self.save_undo_snapshot();
+        self.game_started = true;
+        self.selection = None;
+
+        // Remove from source pile.
+        let mut flipped_tableau_card = false;
+        match from {
+            SolPile::Waste => {
+                self.waste.pop();
+                if self.waste_visible_count > 1 {
+                    self.waste_visible_count -= 1;
+                } else if self.waste.is_empty() {
+                    self.waste_visible_count = 0;
+                } else {
+                    self.waste_visible_count = 1;
+                }
+            }
+            SolPile::Foundation(f_idx) => {
+                self.foundations[f_idx].pop();
+            }
+            SolPile::Tableau(col) => {
+                self.tableau[col].truncate(card_index);
+                if let Some(new_top) = self.tableau[col].last_mut() {
+                    if !new_top.face_up {
+                        new_top.face_up = true;
+                        flipped_tableau_card = true;
+                    }
+                }
+            }
+            SolPile::Stock => unreachable!(),
+        }
+
+        // Push to destination pile.
+        match to {
+            SolPile::Foundation(f_idx) => {
+                self.foundations[f_idx].push(lead);
+            }
+            SolPile::Tableau(col) => {
+                self.tableau[col].extend(moving);
+            }
+            SolPile::Stock | SolPile::Waste => unreachable!(),
+        }
+
+        // Authentic Windows Solitaire scoring rules.
+        match (from, to) {
+            (SolPile::Waste, SolPile::Tableau(_)) => {
+                if self.scoring_mode == SolScoringMode::Standard {
+                    self.adjust_score(5);
+                }
+            }
+            (SolPile::Waste, SolPile::Foundation(_))
+            | (SolPile::Tableau(_), SolPile::Foundation(_)) => match self.scoring_mode {
+                SolScoringMode::Standard => self.adjust_score(10),
+                SolScoringMode::Vegas => self.adjust_score(5),
+                SolScoringMode::None => {}
+            },
+            (SolPile::Foundation(_), SolPile::Tableau(_)) => match self.scoring_mode {
+                SolScoringMode::Standard => self.adjust_score(-15),
+                SolScoringMode::Vegas => self.adjust_score(-5),
+                SolScoringMode::None => {}
+            },
+            _ => {}
+        }
+        if flipped_tableau_card && self.scoring_mode == SolScoringMode::Standard {
+            self.adjust_score(5);
+        }
+
+        self.check_victory();
+        if !self.win_animation_active {
+            self.refresh_status_text();
+        }
+        true
+    }
+
+    /// Moves the top card of `Waste` or `Tableau(col)` to a legal foundation if possible.
+    pub fn auto_foundation_from(&mut self, from: SolPile) -> bool {
+        if self.win_animation_active || self.active_dialog.is_some() {
+            return false;
+        }
+        let (card_index, card) = match from {
+            SolPile::Waste => match self.waste.last().copied() {
+                Some(c) => (self.waste.len() - 1, c),
+                None => return false,
+            },
+            SolPile::Tableau(col) if col < 7 => match self.tableau[col].last().copied() {
+                Some(c) if c.face_up => (self.tableau[col].len() - 1, c),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        if let Some(f_idx) = self.find_foundation_for_card(card) {
+            self.move_cards(from, card_index, SolPile::Foundation(f_idx))
+        } else {
+            false
+        }
+    }
+
+    /// Repeatedly moves any eligible top cards from waste and tableau to foundations.
+    pub fn auto_move_all_to_foundation(&mut self) -> usize {
+        let mut moved = 0usize;
+        loop {
+            let mut progressed = false;
+            if self.auto_foundation_from(SolPile::Waste) {
+                moved += 1;
+                progressed = true;
+            }
+            for col in 0..7 {
+                if self.auto_foundation_from(SolPile::Tableau(col)) {
+                    moved += 1;
+                    progressed = true;
+                }
+            }
+            if !progressed || self.won {
+                break;
+            }
+        }
+        moved
+    }
+
+    /// Advances the game timer by one second, applying authentic Standard timed penalties.
+    pub fn tick_second(&mut self) {
+        if !self.timed_game || !self.game_started || self.won || self.active_dialog.is_some() {
+            return;
+        }
+        self.elapsed_seconds = self.elapsed_seconds.saturating_add(1);
+        if self.scoring_mode == SolScoringMode::Standard && self.elapsed_seconds % 10 == 0 {
+            self.adjust_score(-2);
+        }
+        self.refresh_status_text();
+    }
+
+    fn check_victory(&mut self) {
+        if self.foundations.iter().all(|f| f.len() == 13) {
+            self.trigger_victory();
+        }
+    }
+
+    fn trigger_victory(&mut self) {
+        if self.won {
+            return;
+        }
+        self.won = true;
+        self.win_animation_active = true;
+        self.selection = None;
+        self.drag = None;
+        self.undo_available = false;
+        self.undo_snapshot = None;
+        if self.scoring_mode == SolScoringMode::Standard
+            && self.timed_game
+            && self.elapsed_seconds >= 30
+        {
+            self.time_bonus = (700_000 / self.elapsed_seconds) as i32;
+            self.score += self.time_bonus;
+        }
+        self.cascade_active = None;
+        self.cascade_trails.clear();
+        self.cascade_cards_launched = 0;
+        self.cascade_next_foundation = 0;
+        self.status_text = load_string(106)
+            .unwrap_or("Press Esc or a mouse button to stop...")
+            .to_string();
+    }
+
+    /// Stops the victory cascade animation and shows the "Deal Again?" prompt.
+    pub fn stop_victory_cascade(&mut self) {
+        if self.win_animation_active {
+            self.win_animation_active = false;
+            self.cascade_active = None;
+            self.status_text = load_string(104).unwrap_or("Deal Again?").to_string();
+        }
+    }
+
+    fn next_cascade_rand(&mut self) -> u32 {
+        self.cascade_rng = self
+            .cascade_rng
+            .wrapping_mul(214_013)
+            .wrapping_add(2_531_011);
+        (self.cascade_rng >> 16) & 0x7FFF
+    }
+
+    /// Advances the classic bouncing-card victory cascade by one frame.
+    pub fn step_victory_cascade(&mut self, width: u32, height: u32) -> bool {
+        if !self.win_animation_active {
+            return false;
+        }
+        let layout = Self::compute_layout(width, height, self.status_bar_visible);
+
+        // Launch the next foundation card if none is airborne.
+        if self.cascade_active.is_none() {
+            let mut launched = None;
+            for _ in 0..4 {
+                let f_idx = self.cascade_next_foundation % 4;
+                self.cascade_next_foundation = (self.cascade_next_foundation + 1) % 4;
+                if let Some(card) = self.foundations[f_idx].pop() {
+                    let rect = layout.foundation_rects[f_idx];
+                    let r1 = self.next_cascade_rand();
+                    let r2 = self.next_cascade_rand();
+                    let mut vx = ((r1 % 9) as i32 - 4) as f32 * 1.4;
+                    if vx.abs() < 1.8 {
+                        vx = if (r1 & 1) == 0 { -3.2 } else { 3.2 };
+                    }
+                    let vy = -((r2 % 6) as f32 * 1.2 + 2.0);
+                    launched = Some(SolCascadeCard {
+                        x: rect.x as f32,
+                        y: rect.y as f32,
+                        vx,
+                        vy,
+                        card,
+                    });
+                    self.cascade_cards_launched += 1;
+                    break;
+                }
+            }
+            if let Some(card) = launched {
+                self.cascade_active = Some(card);
+            } else {
+                self.stop_victory_cascade();
+                return false;
+            }
+        }
+
+        if let Some(mut active) = self.cascade_active {
+            // Leave a trail stamp at the current position.
+            if self.cascade_trails.len() >= MAX_CASCADE_TRAILS {
+                self.cascade_trails.remove(0);
+            }
+            self.cascade_trails.push(SolCascadeStamp {
+                x: active.x.round() as i32,
+                y: active.y.round() as i32,
+                card: active.card,
+            });
+
+            // Classic Solitaire gravity + floor bounce physics.
+            active.vy += 0.55;
+            active.x += active.vx;
+            active.y += active.vy;
+
+            let floor_y = (layout.play_height - layout.card_h).max(0) as f32;
+            if active.y >= floor_y {
+                active.y = floor_y;
+                active.vy = -active.vy.abs() * 0.82;
+                if active.vy.abs() < 1.2 {
+                    active.vy = -3.0;
+                }
+            }
+
+            if active.x + (layout.card_w as f32) < 0.0 || active.x > layout.width as f32 {
+                self.cascade_active = None;
+            } else {
+                self.cascade_active = Some(active);
+            }
+        }
+        true
+    }
+
+    /// Computes responsive card and pile geometry for the given client dimensions.
+    pub fn compute_layout(width: u32, height: u32, status_bar_visible: bool) -> SolLayout {
+        let w = (width as i32).max(160);
+        let h = (height as i32).max(120);
+        let status_bar_h = if status_bar_visible { 20 } else { 0 };
+        let play_height = (h - status_bar_h).max(100);
+
+        let margin_x = (w / 42).clamp(6, 16);
+        let col_gap = (w / 56).clamp(4, 14);
+        let card_w = ((w - margin_x * 2 - col_gap * 6) / 7).clamp(18, 71);
+        let card_h = ((card_w * 96) / 71).clamp(26, 96);
+        let total_w = card_w * 7 + col_gap * 6;
+        let start_x = ((w - total_w) / 2).max(4);
+        let top_y = (play_height / 36).clamp(6, 14);
+        let tableau_y = top_y + card_h + (play_height / 32).clamp(8, 18);
+        let face_down_dy = (card_h / 20).clamp(3, 6);
+        let face_up_dy = (card_h / 5).clamp(10, 18);
+        let waste_fan_dx = (card_w / 5).clamp(8, 16);
+
+        let col_x = |col: usize| -> i32 { start_x + (col as i32) * (card_w + col_gap) };
+        let stock_rect = PxRect {
+            x: col_x(0),
+            y: top_y,
+            w: card_w,
+            h: card_h,
+        };
+        let waste_rect = PxRect {
+            x: col_x(1),
+            y: top_y,
+            w: card_w,
+            h: card_h,
+        };
+        let foundation_rects = std::array::from_fn(|i| PxRect {
+            x: col_x(3 + i),
+            y: top_y,
+            w: card_w,
+            h: card_h,
+        });
+        let tableau_rects = std::array::from_fn(|i| PxRect {
+            x: col_x(i),
+            y: tableau_y,
+            w: card_w,
+            h: card_h,
+        });
+
+        SolLayout {
+            width: w,
+            height: h,
+            status_bar_h,
+            play_height,
+            card_w,
+            card_h,
+            col_gap,
+            margin_x: start_x,
+            top_y,
+            tableau_y,
+            face_down_dy,
+            face_up_dy,
+            waste_fan_dx,
+            stock_rect,
+            waste_rect,
+            foundation_rects,
+            tableau_rects,
+        }
+    }
+
+    fn waste_top_rect(&self, layout: &SolLayout) -> PxRect {
+        let fan_count = if self.draw_count == 1 {
+            1
+        } else {
+            self.waste_visible_count.min(self.waste.len()).clamp(1, 3)
+        };
+        let offset = (fan_count.saturating_sub(1) as i32) * layout.waste_fan_dx;
+        PxRect {
+            x: layout.waste_rect.x + offset,
+            y: layout.waste_rect.y,
+            w: layout.card_w,
+            h: layout.card_h,
+        }
+    }
+
+    fn tableau_card_rect(&self, layout: &SolLayout, col: usize, idx: usize) -> PxRect {
+        let base = layout.tableau_rects[col];
+        let mut y = base.y;
+        for card in self.tableau[col].iter().take(idx) {
+            y += if card.face_up {
+                layout.face_up_dy
+            } else {
+                layout.face_down_dy
+            };
+        }
+        PxRect {
+            x: base.x,
+            y,
+            w: layout.card_w,
+            h: layout.card_h,
+        }
+    }
+
+    /// Hit-tests client coordinates `(x, y)` against piles and cards.
+    pub fn hit_test(
+        &self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> Option<(SolPile, usize, PxRect)> {
+        let layout = Self::compute_layout(width, height, self.status_bar_visible);
+        if point_in_rect(x, y, layout.stock_rect) {
+            return Some((SolPile::Stock, 0, layout.stock_rect));
+        }
+        let waste_top = self.waste_top_rect(&layout);
+        if !self.waste.is_empty() && point_in_rect(x, y, waste_top) {
+            return Some((SolPile::Waste, self.waste.len() - 1, waste_top));
+        }
+        for (f_idx, &rect) in layout.foundation_rects.iter().enumerate() {
+            if point_in_rect(x, y, rect) {
+                let idx = self.foundations[f_idx].len().saturating_sub(1);
+                return Some((SolPile::Foundation(f_idx), idx, rect));
+            }
+        }
+        for col in 0..7 {
+            let cards = &self.tableau[col];
+            if cards.is_empty() {
+                if point_in_rect(x, y, layout.tableau_rects[col]) {
+                    return Some((SolPile::Tableau(col), 0, layout.tableau_rects[col]));
+                }
+            } else {
+                for idx in (0..cards.len()).rev() {
+                    let rect = self.tableau_card_rect(&layout, col, idx);
+                    if point_in_rect(x, y, rect) {
+                        return Some((SolPile::Tableau(col), idx, rect));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn hit_test_drop_target(
+        &self,
+        card_rect: PxRect,
+        width: u32,
+        height: u32,
+    ) -> Option<SolPile> {
+        let layout = Self::compute_layout(width, height, self.status_bar_visible);
+        let mut best: Option<(SolPile, i32)> = None;
+
+        for (f_idx, &rect) in layout.foundation_rects.iter().enumerate() {
+            let area = rect_overlap_area(card_rect, rect);
+            if area > 0 && best.map_or(true, |(_, b)| area > b) {
+                best = Some((SolPile::Foundation(f_idx), area));
+            }
+        }
+        for col in 0..7 {
+            let target_rect = if self.tableau[col].is_empty() {
+                layout.tableau_rects[col]
+            } else {
+                self.tableau_card_rect(&layout, col, self.tableau[col].len() - 1)
+            };
+            let area = rect_overlap_area(card_rect, target_rect);
+            if area > 0 && best.map_or(true, |(_, b)| area > b) {
+                best = Some((SolPile::Tableau(col), area));
+            }
+        }
+        best.map(|(pile, _)| pile)
+    }
+
+    /// Handles left mouse button press on the Solitaire playfield.
+    pub fn on_mouse_down(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if self.active_dialog.is_some() {
+            return false;
+        }
+        if self.win_animation_active {
+            self.stop_victory_cascade();
+            return true;
+        }
+        let Some((pile, idx, rect)) = self.hit_test(x, y, width, height) else {
+            self.selection = None;
+            return false;
+        };
+
+        if pile == SolPile::Stock {
+            return self.draw_from_stock();
+        }
+
+        // If a card is already selected, clicking another pile tries to move there.
+        if let Some(sel) = self.selection {
+            if sel.pile != pile && self.move_cards(sel.pile, sel.card_index, pile) {
+                return true;
+            }
+        }
+
+        // Begin a potential drag on movable face-up cards.
+        let cards = match pile {
+            SolPile::Waste => self.waste.last().copied().map(|c| vec![c]),
+            SolPile::Foundation(f_idx) => self.foundations[f_idx].last().copied().map(|c| vec![c]),
+            SolPile::Tableau(col) => {
+                if idx < self.tableau[col].len() && self.tableau[col][idx].face_up {
+                    Some(self.tableau[col][idx..].to_vec())
+                } else {
+                    None
+                }
+            }
+            SolPile::Stock => None,
+        };
+
+        if let Some(cards) = cards {
+            self.drag = Some(SolDragState {
+                from: pile,
+                card_index: idx,
+                cards,
+                start_x: x,
+                start_y: y,
+                cur_x: x,
+                cur_y: y,
+                grab_dx: x - rect.x,
+                grab_dy: y - rect.y,
+                moved: false,
+            });
+            true
+        } else {
+            self.selection = None;
+            false
+        }
+    }
+
+    /// Handles pointer motion during an active card drag.
+    pub fn on_mouse_move(&mut self, x: i32, y: i32) -> bool {
+        let Some(drag) = &mut self.drag else {
+            return false;
+        };
+        drag.cur_x = x;
+        drag.cur_y = y;
+        if (x - drag.start_x).abs() >= 4 || (y - drag.start_y).abs() >= 4 {
+            drag.moved = true;
+        }
+        true
+    }
+
+    /// Handles left mouse button release: completes drag-drop or toggles click selection.
+    pub fn on_mouse_up(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        let Some(mut drag) = self.drag.take() else {
+            return false;
+        };
+        drag.cur_x = x;
+        drag.cur_y = y;
+
+        if drag.moved {
+            let layout = Self::compute_layout(width, height, self.status_bar_visible);
+            let card_rect = PxRect {
+                x: drag.cur_x - drag.grab_dx,
+                y: drag.cur_y - drag.grab_dy,
+                w: layout.card_w,
+                h: layout.card_h,
+            };
+            if let Some(target) = self.hit_test_drop_target(card_rect, width, height) {
+                if self.move_cards(drag.from, drag.card_index, target) {
+                    return true;
+                }
+            }
+            // Snap back on invalid drop.
+            self.selection = None;
+            return false;
+        }
+
+        // Minimal movement: treat as click-to-select / toggle selection.
+        let clicked = SolSelection {
+            pile: drag.from,
+            card_index: drag.card_index,
+        };
+        if self.selection == Some(clicked) {
+            self.selection = None;
+        } else {
+            self.selection = Some(clicked);
+        }
+        true
+    }
+
+    /// Handles left double-click: automatically moves eligible top card to its foundation.
+    pub fn on_double_click(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if self.active_dialog.is_some() {
+            return false;
+        }
+        if self.win_animation_active {
+            self.stop_victory_cascade();
+            return true;
+        }
+        self.drag = None;
+        self.selection = None;
+        let Some((pile, idx, _)) = self.hit_test(x, y, width, height) else {
+            return false;
+        };
+        match pile {
+            SolPile::Waste => self.auto_foundation_from(SolPile::Waste),
+            SolPile::Tableau(col) if col < 7 && idx + 1 == self.tableau[col].len() => {
+                self.auto_foundation_from(SolPile::Tableau(col))
+            }
+            _ => false,
+        }
+    }
+
+    /// Handles right-click: auto-moves eligible cards to foundations (classic Windows behavior).
+    pub fn on_right_click(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if self.active_dialog.is_some() {
+            return false;
+        }
+        if self.win_animation_active {
+            self.stop_victory_cascade();
+            return true;
+        }
+        self.drag = None;
+        self.selection = None;
+        if let Some((pile, _, _)) = self.hit_test(x, y, width, height) {
+            if matches!(pile, SolPile::Waste | SolPile::Tableau(_))
+                && self.auto_foundation_from(pile)
+            {
+                return true;
+            }
+        }
+        self.auto_move_all_to_foundation() > 0
+    }
+
+    /// Handles keyboard input on the Solitaire main window.
+    pub fn on_key_down(&mut self, vk: u32) -> bool {
+        if vk == VK_ESCAPE && self.win_animation_active {
+            self.stop_victory_cascade();
+            return true;
+        }
+        if vk == VK_F2 && !self.win_animation_active {
+            return self.wm_command(IDM_DEAL);
+        }
+        false
+    }
+
+    /// Renders either the active modal dialog or the full Solitaire green felt table to RGBA32.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
         if let Some(dlg) = &self.active_dialog {
             return dlg.render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]);
         }
-        let tree = RecompDialogTree {
-            dialog_res_id: 0,
-            root_hwnd: self.root_hwnd,
-            title: self.title.clone(),
-            client_size: PxRect {
-                x: 0,
-                y: 0,
-                w: width as i32,
-                h: height as i32,
+        let w = width as usize;
+        let h = height as usize;
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let mut canvas = SolCanvas::new(w, h, [0x00, 0x80, 0x00, 0xFF]);
+        let layout = Self::compute_layout(width, height, self.status_bar_visible);
+
+        // 1. Stock pile.
+        if !self.stock.is_empty() {
+            canvas.draw_card_back(layout.stock_rect, self.card_back);
+        } else {
+            canvas.draw_empty_stock_slot(layout.stock_rect, self.can_recycle_stock());
+        }
+
+        // 2. Waste pile (fanned in Draw-3 mode).
+        if !self.waste.is_empty() {
+            let show_count = if self.draw_count == 1 {
+                1
+            } else {
+                self.waste_visible_count.min(self.waste.len()).clamp(1, 3)
+            };
+            let start = self.waste.len() - show_count;
+            let hide_top_for_drag = !self.outline_drag
+                && self
+                    .drag
+                    .as_ref()
+                    .is_some_and(|d| d.moved && d.from == SolPile::Waste);
+            for (slot, (idx, &card)) in self.waste[start..].iter().enumerate().map(|(s, c)| (s, (start + s, c))) {
+                if hide_top_for_drag && idx + 1 == self.waste.len() {
+                    continue;
+                }
+                let rect = PxRect {
+                    x: layout.waste_rect.x + (slot as i32) * layout.waste_fan_dx,
+                    y: layout.waste_rect.y,
+                    w: layout.card_w,
+                    h: layout.card_h,
+                };
+                let selected = self.selection == Some(SolSelection {
+                    pile: SolPile::Waste,
+                    card_index: idx,
+                });
+                canvas.draw_card_face(rect, card, selected);
+            }
+        }
+
+        // 3. Four foundation piles.
+        for (f_idx, &rect) in layout.foundation_rects.iter().enumerate() {
+            let hide_top_for_drag = !self.outline_drag
+                && self
+                    .drag
+                    .as_ref()
+                    .is_some_and(|d| d.moved && d.from == SolPile::Foundation(f_idx));
+            let visible_len = if hide_top_for_drag {
+                self.foundations[f_idx].len().saturating_sub(1)
+            } else {
+                self.foundations[f_idx].len()
+            };
+            if visible_len == 0 {
+                canvas.draw_empty_foundation_slot(rect);
+            } else {
+                let top = self.foundations[f_idx][visible_len - 1];
+                let selected = self.selection == Some(SolSelection {
+                    pile: SolPile::Foundation(f_idx),
+                    card_index: visible_len - 1,
+                });
+                canvas.draw_card_face(rect, top, selected);
+            }
+        }
+
+        // 4. Seven tableau columns.
+        for col in 0..7 {
+            let cards = &self.tableau[col];
+            let drag_cut = if !self.outline_drag {
+                self.drag.as_ref().and_then(|d| {
+                    if d.moved && d.from == SolPile::Tableau(col) {
+                        Some(d.card_index)
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            let visible_len = drag_cut.unwrap_or(cards.len()).min(cards.len());
+            if visible_len == 0 {
+                canvas.draw_empty_tableau_slot(layout.tableau_rects[col]);
+            } else {
+                for (idx, &card) in cards[..visible_len].iter().enumerate() {
+                    let rect = self.tableau_card_rect(&layout, col, idx);
+                    if card.face_up {
+                        let selected = self.selection.is_some_and(|sel| {
+                            sel.pile == SolPile::Tableau(col) && idx >= sel.card_index
+                        });
+                        canvas.draw_card_face(rect, card, selected);
+                    } else {
+                        canvas.draw_card_back(rect, self.card_back);
+                    }
+                }
+            }
+        }
+
+        // 5. Active drag overlay (full cards or classic outline drag).
+        if let Some(drag) = &self.drag {
+            if drag.moved {
+                let base_x = drag.cur_x - drag.grab_dx;
+                let base_y = drag.cur_y - drag.grab_dy;
+                if self.outline_drag {
+                    let stack_h = layout.card_h
+                        + (drag.cards.len().saturating_sub(1) as i32) * layout.face_up_dy;
+                    canvas.draw_dashed_rect(
+                        PxRect {
+                            x: base_x,
+                            y: base_y,
+                            w: layout.card_w,
+                            h: stack_h,
+                        },
+                        [0xFF, 0xFF, 0xFF, 0xFF],
+                    );
+                } else {
+                    for (i, &card) in drag.cards.iter().enumerate() {
+                        let rect = PxRect {
+                            x: base_x,
+                            y: base_y + (i as i32) * layout.face_up_dy,
+                            w: layout.card_w,
+                            h: layout.card_h,
+                        };
+                        canvas.draw_card_face(rect, card, false);
+                    }
+                }
+            }
+        }
+
+        // 6. Victory cascade trails and airborne card.
+        if self.win_animation_active || !self.cascade_trails.is_empty() {
+            for stamp in &self.cascade_trails {
+                let rect = PxRect {
+                    x: stamp.x,
+                    y: stamp.y,
+                    w: layout.card_w,
+                    h: layout.card_h,
+                };
+                canvas.draw_card_face(rect, stamp.card, false);
+            }
+            if let Some(active) = &self.cascade_active {
+                let rect = PxRect {
+                    x: active.x.round() as i32,
+                    y: active.y.round() as i32,
+                    w: layout.card_w,
+                    h: layout.card_h,
+                };
+                canvas.draw_card_face(rect, active.card, false);
+            }
+        }
+
+        // 7. Bottom status bar.
+        if self.status_bar_visible && layout.status_bar_h > 0 {
+            let bar_y = layout.height - layout.status_bar_h;
+            canvas.fill_rect(
+                PxRect {
+                    x: 0,
+                    y: bar_y,
+                    w: layout.width,
+                    h: layout.status_bar_h,
+                },
+                [0xFF, 0xFF, 0xFF, 0xFF],
+            );
+            canvas.fill_rect(
+                PxRect {
+                    x: 0,
+                    y: bar_y,
+                    w: layout.width,
+                    h: 1,
+                },
+                [0x00, 0x00, 0x00, 0xFF],
+            );
+            canvas.draw_text(8, bar_y + 6, &self.status_text, [0x00, 0x00, 0x00, 0xFF]);
+        }
+
+        canvas.pixels
+    }
+}
+
+fn point_in_rect(x: i32, y: i32, r: PxRect) -> bool {
+    x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+}
+
+fn rect_overlap_area(a: PxRect, b: PxRect) -> i32 {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.w).min(b.x + b.w);
+    let y1 = (a.y + a.h).min(b.y + b.h);
+    if x1 > x0 && y1 > y0 {
+        (x1 - x0) * (y1 - y0)
+    } else {
+        0
+    }
+}
+
+struct SolCanvas {
+    w: usize,
+    h: usize,
+    pixels: Vec<u8>,
+}
+
+impl SolCanvas {
+    fn new(w: usize, h: usize, bg: [u8; 4]) -> Self {
+        let mut pixels = vec![0u8; w * h * 4];
+        for px in pixels.chunks_exact_mut(4) {
+            px.copy_from_slice(&bg);
+        }
+        Self { w, h, pixels }
+    }
+
+    fn set_px(&mut self, x: i32, y: i32, color: [u8; 4]) {
+        if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+            return;
+        }
+        let off = ((y as usize) * self.w + (x as usize)) * 4;
+        self.pixels[off..off + 4].copy_from_slice(&color);
+    }
+
+    fn fill_rect(&mut self, r: PxRect, color: [u8; 4]) {
+        let x0 = r.x.max(0);
+        let y0 = r.y.max(0);
+        let x1 = (r.x + r.w).min(self.w as i32);
+        let y1 = (r.y + r.h).min(self.h as i32);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for y in y0..y1 {
+            let row_start = (y as usize) * self.w;
+            for x in x0..x1 {
+                let off = (row_start + (x as usize)) * 4;
+                self.pixels[off..off + 4].copy_from_slice(&color);
+            }
+        }
+    }
+
+    fn stroke_rect(&mut self, r: PxRect, color: [u8; 4]) {
+        if r.w <= 0 || r.h <= 0 {
+            return;
+        }
+        for x in r.x..(r.x + r.w) {
+            self.set_px(x, r.y, color);
+            self.set_px(x, r.y + r.h - 1, color);
+        }
+        for y in r.y..(r.y + r.h) {
+            self.set_px(r.x, y, color);
+            self.set_px(r.x + r.w - 1, y, color);
+        }
+    }
+
+    fn draw_dashed_rect(&mut self, r: PxRect, color: [u8; 4]) {
+        if r.w <= 0 || r.h <= 0 {
+            return;
+        }
+        for x in r.x..(r.x + r.w) {
+            if ((x - r.x) / 3) % 2 == 0 {
+                self.set_px(x, r.y, color);
+                self.set_px(x, r.y + r.h - 1, color);
+            }
+        }
+        for y in r.y..(r.y + r.h) {
+            if ((y - r.y) / 3) % 2 == 0 {
+                self.set_px(r.x, y, color);
+                self.set_px(r.x + r.w - 1, y, color);
+            }
+        }
+    }
+
+    fn draw_card_frame(&mut self, r: PxRect, fill: [u8; 4], border: [u8; 4]) {
+        if r.w < 4 || r.h < 4 {
+            self.fill_rect(r, fill);
+            return;
+        }
+        // Rounded-corner card body (1px corner cutout like cards.dll).
+        self.fill_rect(
+            PxRect {
+                x: r.x + 1,
+                y: r.y + 1,
+                w: r.w - 2,
+                h: r.h - 2,
             },
-            base_units: DialogBaseUnits::MS_SHELL_DLG_8,
-            children: Vec::new(),
+            fill,
+        );
+        for x in (r.x + 1)..(r.x + r.w - 1) {
+            self.set_px(x, r.y, border);
+            self.set_px(x, r.y + r.h - 1, border);
+        }
+        for y in (r.y + 1)..(r.y + r.h - 1) {
+            self.set_px(r.x, y, border);
+            self.set_px(r.x + r.w - 1, y, border);
+        }
+    }
+
+    fn draw_empty_stock_slot(&mut self, r: PxRect, can_recycle: bool) {
+        self.stroke_rect(r, [0x00, 0x58, 0x00, 0xFF]);
+        let cx = r.x + r.w / 2;
+        let cy = r.y + r.h / 2;
+        let rad = (r.w.min(r.h) / 4).max(4);
+        if can_recycle {
+            // Classic green recycle circle.
+            let ring_color = [0x00, 0xC0, 0x00, 0xFF];
+            for dy in -rad..=rad {
+                for dx in -rad..=rad {
+                    let d2 = dx * dx + dy * dy;
+                    if d2 <= rad * rad && d2 >= (rad - 3).max(1) * (rad - 3).max(1) {
+                        self.set_px(cx + dx, cy + dy, ring_color);
+                    }
+                }
+            }
+        } else {
+            // Classic red X when no more passes remain (Vegas limit reached).
+            let x_color = [0xCC, 0x00, 0x00, 0xFF];
+            for i in -rad..=rad {
+                for t in -1..=1 {
+                    self.set_px(cx + i + t, cy + i, x_color);
+                    self.set_px(cx + i + t, cy - i, x_color);
+                }
+            }
+        }
+    }
+
+    fn draw_empty_foundation_slot(&mut self, r: PxRect) {
+        self.fill_rect(r, [0x00, 0x6E, 0x00, 0xFF]);
+        self.stroke_rect(r, [0x00, 0x48, 0x00, 0xFF]);
+        self.draw_text(
+            r.x + (r.w - 5) / 2,
+            r.y + (r.h - 7) / 2,
+            "A",
+            [0x00, 0xA8, 0x00, 0xFF],
+        );
+    }
+
+    fn draw_empty_tableau_slot(&mut self, r: PxRect) {
+        self.stroke_rect(r, [0x00, 0x60, 0x00, 0xFF]);
+    }
+
+    fn draw_card_back(&mut self, r: PxRect, back_id: u32) {
+        self.draw_card_frame(r, [0xFF, 0xFF, 0xFF, 0xFF], [0x00, 0x00, 0x00, 0xFF]);
+        let (primary, accent) = match back_id {
+            54 => ([0x10, 0x38, 0x9C, 0xFF], [0x50, 0x84, 0xE8, 0xFF]),
+            55 => ([0x8C, 0x18, 0x20, 0xFF], [0xE0, 0x68, 0x70, 0xFF]),
+            56 => ([0x18, 0x60, 0x30, 0xFF], [0x68, 0xB8, 0x78, 0xFF]),
+            57 => ([0x58, 0x20, 0x80, 0xFF], [0xA8, 0x78, 0xD8, 0xFF]),
+            58 => ([0x00, 0x68, 0x88, 0xFF], [0x70, 0xD0, 0xE8, 0xFF]),
+            59 => ([0x98, 0x48, 0x10, 0xFF], [0xE8, 0xA0, 0x48, 0xFF]),
+            60 => ([0x20, 0x48, 0x78, 0xFF], [0xC8, 0xD8, 0xF0, 0xFF]),
+            61 => ([0x78, 0x18, 0x58, 0xFF], [0xE0, 0x88, 0xC0, 0xFF]),
+            62 => ([0x30, 0x30, 0x68, 0xFF], [0xF0, 0xD0, 0x40, 0xFF]),
+            63 => ([0x18, 0x50, 0x50, 0xFF], [0x88, 0xD8, 0xC8, 0xFF]),
+            64 => ([0x60, 0x28, 0x18, 0xFF], [0xD8, 0x98, 0x68, 0xFF]),
+            _ => ([0x20, 0x28, 0x38, 0xFF], [0x90, 0xB0, 0xD8, 0xFF]),
         };
-        // Authentic green table brush color = 0x00008000 (RGB(0, 128, 0)) from FInitInstance (0x1001B2C).
-        tree.render_rgba32(width, height, [0x00, 0x80, 0x00, 0xFF])
+        let inner = PxRect {
+            x: r.x + 3,
+            y: r.y + 3,
+            w: (r.w - 6).max(0),
+            h: (r.h - 6).max(0),
+        };
+        self.fill_rect(inner, primary);
+        for y in inner.y..(inner.y + inner.h) {
+            for x in inner.x..(inner.x + inner.w) {
+                if ((x + y) % 6 == 0) || ((x - y).abs() % 6 == 0) {
+                    self.set_px(x, y, accent);
+                }
+            }
+        }
+        self.stroke_rect(inner, [0xFF, 0xFF, 0xFF, 0xFF]);
+    }
+
+    fn draw_card_face(&mut self, r: PxRect, card: SolCard, selected: bool) {
+        let fill = if selected {
+            [0xFF, 0xFF, 0xD0, 0xFF]
+        } else {
+            [0xFF, 0xFF, 0xFF, 0xFF]
+        };
+        let border = if selected {
+            [0x00, 0x00, 0xCC, 0xFF]
+        } else {
+            [0x00, 0x00, 0x00, 0xFF]
+        };
+        self.draw_card_frame(r, fill, border);
+        let ink = if card.is_red() {
+            [0xCC, 0x00, 0x00, 0xFF]
+        } else {
+            [0x10, 0x10, 0x10, 0xFF]
+        };
+
+        // Top-left rank and suit indicator.
+        let label = card.rank_label();
+        self.draw_text(r.x + 4, r.y + 4, label, ink);
+        let suit_x = r.x + 4 + (label.len() as i32) * 6;
+        if suit_x + 5 < r.x + r.w - 2 {
+            self.draw_suit_pip(suit_x, r.y + 4, card.suit, ink);
+        }
+
+        // Center suit emblem when card is tall enough.
+        if r.w >= 32 && r.h >= 40 {
+            let cx = r.x + r.w / 2 - 3;
+            let cy = r.y + r.h / 2 - 3;
+            self.draw_suit_pip(cx, cy, card.suit, ink);
+        }
+    }
+
+    fn draw_suit_pip(&mut self, x: i32, y: i32, suit: SolSuit, color: [u8; 4]) {
+        let rows: [u8; 7] = match suit {
+            SolSuit::Hearts => [
+                0b01010,
+                0b11111,
+                0b11111,
+                0b11111,
+                0b01110,
+                0b00100,
+                0b00000,
+            ],
+            SolSuit::Diamonds => [
+                0b00100,
+                0b01110,
+                0b11111,
+                0b11111,
+                0b01110,
+                0b00100,
+                0b00000,
+            ],
+            SolSuit::Spades => [
+                0b00100,
+                0b01110,
+                0b11111,
+                0b11111,
+                0b00100,
+                0b01110,
+                0b00000,
+            ],
+            SolSuit::Clubs => [
+                0b01110,
+                0b01110,
+                0b11111,
+                0b11111,
+                0b00100,
+                0b01110,
+                0b00000,
+            ],
+        };
+        for (ry, bits) in rows.iter().enumerate() {
+            for rx in 0..5 {
+                if (bits >> (4 - rx)) & 1 != 0 {
+                    self.set_px(x + rx, y + ry as i32, color);
+                }
+            }
+        }
+    }
+
+    fn draw_text(&mut self, mut x: i32, y: i32, text: &str, color: [u8; 4]) {
+        for ch in text.chars() {
+            let glyph = glyph_5x7(ch);
+            for (ry, bits) in glyph.iter().enumerate() {
+                for rx in 0..5 {
+                    if (bits >> (4 - rx)) & 1 != 0 {
+                        self.set_px(x + rx, y + ry as i32, color);
+                    }
+                }
+            }
+            x += 6;
+        }
+    }
+}
+
+fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch.to_ascii_uppercase() {
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+        '3' => [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'J' => [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
+        '$' => [0x04, 0x0F, 0x14, 0x0E, 0x05, 0x1E, 0x04],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        '?' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
+        _ => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
     }
 }
 
@@ -1517,5 +3063,274 @@ mod tests {
         );
         assert!(sol.dlg_wm_command(IDCANCEL, BN_CLICKED));
         assert!(sol.exit_requested);
+    }
+
+    #[test]
+    fn deal_produces_52_unique_cards_deterministically_by_game_number() {
+        let mut a = Win2kSolRecomp::default();
+        a.game_number = 777;
+        a.deal_new_game(true);
+
+        let mut b = Win2kSolRecomp::default();
+        b.game_number = 777;
+        b.deal_new_game(true);
+
+        assert_eq!(a.stock, b.stock);
+        assert_eq!(a.tableau, b.tableau);
+        assert_eq!(a.stock.len(), 24);
+        assert!(a.waste.is_empty());
+        assert!(a.foundations.iter().all(|f| f.is_empty()));
+
+        let mut seen = std::collections::HashSet::new();
+        for card in &a.stock {
+            assert!(!card.face_up);
+            assert!(seen.insert((card.suit, card.rank)));
+        }
+        for (col, pile) in a.tableau.iter().enumerate() {
+            assert_eq!(pile.len(), col + 1);
+            for (idx, card) in pile.iter().enumerate() {
+                assert_eq!(card.face_up, idx + 1 == pile.len());
+                assert!(seen.insert((card.suit, card.rank)));
+            }
+        }
+        assert_eq!(seen.len(), 52);
+    }
+
+    #[test]
+    fn draw_one_and_draw_three_stock_and_recycle_rules() {
+        // Draw-3 Standard mode: 24 stock cards -> 8 draws of 3 -> recycle.
+        let mut sol = Win2kSolRecomp::default();
+        assert_eq!(sol.draw_count, 3);
+        let first_stock_order = sol.stock.clone();
+        for step in 1..=8 {
+            assert!(sol.draw_from_stock());
+            assert_eq!(sol.waste.len(), step * 3);
+            assert_eq!(sol.stock.len(), 24 - step * 3);
+            assert_eq!(sol.waste_visible_count, 3);
+        }
+        assert!(sol.stock.is_empty());
+        assert!(sol.can_recycle_stock());
+        assert!(sol.draw_from_stock());
+        assert_eq!(sol.stock_passes, 2);
+        assert_eq!(sol.stock.len(), 24);
+        assert!(sol.waste.is_empty());
+        assert_eq!(sol.stock, first_stock_order);
+
+        // Draw-3 recycle penalty applies after 3rd pass (pass 4 -> -20, clamped >= 0).
+        sol.score = 50;
+        sol.stock_passes = 3;
+        while !sol.stock.is_empty() {
+            sol.draw_from_stock();
+        }
+        assert!(sol.draw_from_stock());
+        assert_eq!(sol.stock_passes, 4);
+        assert_eq!(sol.score, 30);
+
+        // Draw-1 Vegas mode: strictly 1 pass allowed, no recycle.
+        sol.draw_count = 1;
+        sol.scoring_mode = SolScoringMode::Vegas;
+        sol.deal_new_game(true);
+        assert_eq!(sol.score, -52);
+        for step in 1..=24 {
+            assert!(sol.draw_from_stock());
+            assert_eq!(sol.waste.len(), step);
+            assert_eq!(sol.waste_visible_count, 1);
+        }
+        assert!(!sol.can_recycle_stock());
+        assert!(!sol.draw_from_stock());
+    }
+
+    #[test]
+    fn tableau_and_foundation_rules_scoring_and_undo() {
+        let mut sol = Win2kSolRecomp::default();
+        sol.scoring_mode = SolScoringMode::Standard;
+        sol.score = 0;
+        sol.stock.clear();
+        sol.waste.clear();
+        for f in &mut sol.foundations {
+            f.clear();
+        }
+        for c in &mut sol.tableau {
+            c.clear();
+        }
+
+        // Set up controlled tableau and waste cards.
+        sol.tableau[0].push(SolCard::new(SolSuit::Clubs, 9, false));
+        sol.tableau[0].push(SolCard::new(SolSuit::Hearts, 7, true));
+        sol.tableau[0].push(SolCard::new(SolSuit::Spades, 6, true));
+        sol.tableau[1].push(SolCard::new(SolSuit::Clubs, 8, true));
+        sol.waste.push(SolCard::new(SolSuit::Hearts, 1, true)); // Ace of Hearts
+        sol.waste_visible_count = 1;
+
+        // Illegal move: Red 7 onto empty tableau column (only King allowed).
+        assert!(!sol.move_cards(SolPile::Tableau(0), 1, SolPile::Tableau(2)));
+
+        // Legal multi-card run move: Hearts 7 + Spades 6 onto Clubs 8 -> flips Clubs 9 (+5 pts).
+        assert!(sol.move_cards(SolPile::Tableau(0), 1, SolPile::Tableau(1)));
+        assert_eq!(sol.tableau[0].len(), 1);
+        assert!(sol.tableau[0][0].face_up);
+        assert_eq!(sol.tableau[1].len(), 3);
+        assert_eq!(sol.score, 5);
+        assert!(sol.undo_available);
+
+        // Undo restores the run and flips Clubs 9 back face-down and restores score to 0.
+        assert!(sol.wm_command(IDM_UNDO));
+        assert_eq!(sol.tableau[0].len(), 3);
+        assert!(!sol.tableau[0][0].face_up);
+        assert_eq!(sol.tableau[1].len(), 1);
+        assert_eq!(sol.score, 0);
+        assert!(!sol.undo_available);
+
+        // Move Ace of Hearts from Waste to Foundation 0 (+10 pts).
+        assert!(sol.move_cards(SolPile::Waste, 0, SolPile::Foundation(0)));
+        assert_eq!(sol.foundations[0].len(), 1);
+        assert_eq!(sol.score, 10);
+
+        // Legal King on empty column, then move Ace from Foundation back to empty? No (not a King).
+        sol.tableau[2].push(SolCard::new(SolSuit::Spades, 2, true));
+        assert!(sol.move_cards(SolPile::Foundation(0), 0, SolPile::Tableau(2)));
+        assert_eq!(sol.score, 0); // 10 - 15 clamped to 0.
+
+        // King on empty column succeeds.
+        sol.waste.push(SolCard::new(SolSuit::Diamonds, 13, true));
+        sol.waste_visible_count = 1;
+        assert!(sol.move_cards(SolPile::Waste, 0, SolPile::Tableau(3)));
+        assert_eq!(sol.tableau[3].len(), 1);
+        assert_eq!(sol.score, 5); // Waste -> Tableau = +5.
+    }
+
+    #[test]
+    fn mouse_drag_click_select_and_double_click_auto_foundation() {
+        let mut sol = Win2kSolRecomp::default();
+        sol.stock.clear();
+        sol.waste.clear();
+        for f in &mut sol.foundations {
+            f.clear();
+        }
+        for c in &mut sol.tableau {
+            c.clear();
+        }
+        sol.waste.push(SolCard::new(SolSuit::Spades, 1, true)); // Ace of Spades
+        sol.waste_visible_count = 1;
+        sol.tableau[0].push(SolCard::new(SolSuit::Hearts, 10, true));
+        sol.tableau[1].push(SolCard::new(SolSuit::Clubs, 9, true));
+
+        let (w, h) = (640, 480);
+        let layout = Win2kSolRecomp::compute_layout(w, h, sol.status_bar_visible);
+
+        // Double-click Ace of Spades in waste -> auto-moves to foundation 0.
+        let wx = layout.waste_rect.x + layout.card_w / 2;
+        let wy = layout.waste_rect.y + layout.card_h / 2;
+        assert!(sol.on_double_click(wx, wy, w, h));
+        assert!(sol.waste.is_empty());
+        assert_eq!(sol.foundations[0].len(), 1);
+        assert_eq!(sol.score, 10);
+
+        // Drag Clubs 9 from tableau[1] onto Hearts 10 in tableau[0].
+        let src_x = layout.tableau_rects[1].x + layout.card_w / 2;
+        let src_y = layout.tableau_rects[1].y + layout.card_h / 2;
+        let dst_x = layout.tableau_rects[0].x + layout.card_w / 2;
+        let dst_y = layout.tableau_rects[0].y + layout.card_h / 2;
+        assert!(sol.on_mouse_down(src_x, src_y, w, h));
+        assert!(sol.on_mouse_move(dst_x, dst_y));
+        assert!(sol.drag.as_ref().unwrap().moved);
+        assert!(sol.on_mouse_up(dst_x, dst_y, w, h));
+        assert!(sol.tableau[1].is_empty());
+        assert_eq!(sol.tableau[0].len(), 2);
+
+        // Click-to-select + click-to-move: move 2 of Spades from tableau[2] onto Foundation 0.
+        sol.tableau[2].push(SolCard::new(SolSuit::Spades, 2, true));
+        let t2x = layout.tableau_rects[2].x + layout.card_w / 2;
+        let t2y = layout.tableau_rects[2].y + layout.card_h / 2;
+        assert!(sol.on_mouse_down(t2x, t2y, w, h));
+        assert!(sol.on_mouse_up(t2x, t2y, w, h));
+        assert_eq!(
+            sol.selection,
+            Some(SolSelection {
+                pile: SolPile::Tableau(2),
+                card_index: 0,
+            })
+        );
+        let f0x = layout.foundation_rects[0].x + layout.card_w / 2;
+        let f0y = layout.foundation_rects[0].y + layout.card_h / 2;
+        assert!(sol.on_mouse_down(f0x, f0y, w, h));
+        assert_eq!(sol.foundations[0].len(), 2);
+        assert!(sol.tableau[2].is_empty());
+    }
+
+    #[test]
+    fn timed_penalty_victory_bonus_cascade_physics_and_rendering() {
+        let mut sol = Win2kSolRecomp::default();
+        sol.scoring_mode = SolScoringMode::Standard;
+        sol.timed_game = true;
+        sol.score = 100;
+        sol.game_started = true;
+
+        // 30 seconds elapsed -> 3 timed penalties of -2 = -6 points.
+        for _ in 0..30 {
+            sol.tick_second();
+        }
+        assert_eq!(sol.elapsed_seconds, 30);
+        assert_eq!(sol.score, 94);
+
+        // Set up 51 cards in foundations and 1 final King on tableau[0] to win naturally.
+        sol.stock.clear();
+        sol.waste.clear();
+        for c in &mut sol.tableau {
+            c.clear();
+        }
+        for (f_idx, suit) in SolSuit::ALL.iter().copied().enumerate() {
+            sol.foundations[f_idx].clear();
+            let top_rank = if f_idx == 3 { 12 } else { 13 };
+            for rank in 1..=top_rank {
+                sol.foundations[f_idx].push(SolCard::new(suit, rank, true));
+            }
+        }
+        sol.tableau[0].push(SolCard::new(SolSuit::Spades, 13, true));
+
+        // Double-click / auto-foundation final King triggers victory + time bonus.
+        assert!(sol.auto_foundation_from(SolPile::Tableau(0)));
+        assert!(sol.won);
+        assert!(sol.win_animation_active);
+        assert_eq!(sol.time_bonus, (700_000 / 30) as i32);
+        assert_eq!(sol.score, 94 + 10 + sol.time_bonus);
+
+        // Step the victory cascade and verify bouncing card + trail stamps + RGBA32 render.
+        for _ in 0..45 {
+            assert!(sol.step_victory_cascade(640, 480));
+        }
+        assert!(sol.cascade_cards_launched >= 1);
+        assert!(!sol.cascade_trails.is_empty());
+
+        let frame = sol.render_rgba32(640, 480);
+        assert_eq!(frame.len(), 640 * 480 * 4);
+        // Verify green felt, white card pixels, and status bar exist in the rendered buffer.
+        let has_felt = frame.chunks_exact(4).any(|p| p == [0x00, 0x80, 0x00, 0xFF]);
+        let has_white = frame.chunks_exact(4).any(|p| p == [0xFF, 0xFF, 0xFF, 0xFF]);
+        let has_red_or_black_ink = frame
+            .chunks_exact(4)
+            .any(|p| p == [0xCC, 0x00, 0x00, 0xFF] || p == [0x10, 0x10, 0x10, 0xFF]);
+        assert!(has_felt && has_white && has_red_or_black_ink);
+
+        // Pressing Esc stops the victory cascade and prompts "Deal Again?".
+        assert!(sol.on_key_down(VK_ESCAPE));
+        assert!(!sol.win_animation_active);
+        assert_eq!(sol.status_text, "Deal Again?");
+    }
+
+    #[test]
+    fn render_rgba32_handles_outline_drag_and_small_viewports() {
+        let mut sol = Win2kSolRecomp::default();
+        sol.outline_drag = true;
+        let (w, h) = (320, 240);
+        let layout = Win2kSolRecomp::compute_layout(w, h, sol.status_bar_visible);
+        let sx = layout.tableau_rects[0].x + layout.card_w / 2;
+        let sy = layout.tableau_rects[0].y + layout.card_h / 2;
+        assert!(sol.on_mouse_down(sx, sy, w, h));
+        assert!(sol.on_mouse_move(sx + 20, sy + 15));
+
+        let frame = sol.render_rgba32(w, h);
+        assert_eq!(frame.len(), (w * h * 4) as usize);
+        assert!(sol.render_rgba32(0, 0).is_empty());
     }
 }

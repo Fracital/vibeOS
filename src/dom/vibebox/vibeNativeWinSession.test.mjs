@@ -42,9 +42,12 @@ globalThis.document ??= { createElement: () => ({}), addEventListener: () => {},
 const {
 	VibeNativeWinSession,
 	cursorEraSetForVm,
+	filterClearType3xRowToRgba,
+	fontSmoothingModeForEdition,
 	isNativeWinPreset,
 	mapNativeCursorName,
 	nativeWinEditionIdForVm,
+	thresholdAliased1BitAtlasRgba,
 	wallpaperUrlForEdition,
 } = await import('./vibeNativeWinSession.ts');
 const { vbOsIconFile } = await import('./model.ts');
@@ -251,4 +254,239 @@ test('cursorEraSetForVm, mapNativeCursorName, and wallpaperUrlForEdition cover a
 	assert.equal(mapNativeCursorName('crosshair'), 'cross');
 	assert.equal(mapNativeCursorName('help'), 'help');
 	assert.equal(mapNativeCursorName('ibeam'), 'ibeam');
+});
+
+test('fontSmoothingModeForEdition and ClearType/Aliased1Bit atlas filters produce exact Windows per-era output', () => {
+	for (let ed = 0; ed <= 5; ed++) {
+		assert.equal(fontSmoothingModeForEdition(ed), 'aliased-1bit');
+	}
+	for (let ed = 6; ed <= 7; ed++) {
+		assert.equal(fontSmoothingModeForEdition(ed), 'cleartype-gdi-rgb');
+	}
+	for (let ed = 8; ed <= 13; ed++) {
+		assert.equal(fontSmoothingModeForEdition(ed), 'directwrite-cleartype');
+	}
+
+	// Hard 1-bit bi-level threshold at alpha >= 118.
+	const src = new Uint8Array([
+		255, 255, 255, 0,
+		255, 255, 255, 117,
+		255, 255, 255, 118,
+		255, 255, 255, 255,
+	]);
+	const aliased = thresholdAliased1BitAtlasRgba(src, 118);
+	assert.deepEqual(Array.from(aliased), [
+		0, 0, 0, 0,
+		0, 0, 0, 0,
+		255, 255, 255, 255,
+		255, 255, 255, 255,
+	]);
+
+	// 3x horizontal oversampled impulse through Microsoft 5-tap FIR [28, 56, 85, 56, 28] / 253.
+	const widthPx = 5;
+	const src3x = new Uint8Array(widthPx * 3 * 4);
+	// Light up a single subpixel (pixel 2, green subpixel = index 7).
+	src3x[7 * 4 + 3] = 255;
+	const filtered = filterClearType3xRowToRgba(src3x, widthPx, 1, widthPx);
+	// Pixel 2 has (R=56, G=86, B=56, A=86).
+	const p2 = Array.from(filtered.slice(2 * 4, 2 * 4 + 4));
+	assert.equal(p2[0], 56);
+	assert.equal(p2[1], 86);
+	assert.equal(p2[2], 56);
+	assert.equal(p2[3], Math.max(p2[0], p2[1], p2[2]));
+	// Total RGB energy across all 5 pixels is conserved near 255.
+	let energy = 0;
+	for (let x = 0; x < widthPx; x++) {
+		energy += filtered[x * 4] + filtered[x * 4 + 1] + filtered[x * 4 + 2];
+	}
+	assert.ok(energy >= 252 && energy <= 256, `expected conserved FIR energy near 255, got ${energy}`);
+});
+
+test('VibeNativeWinSession coalesces pointermove bursts via rAF, flushes before clicks, and cancels on stop/destroy', async () => {
+	const prevRaf = globalThis.requestAnimationFrame;
+	const prevCancelRaf = globalThis.cancelAnimationFrame;
+	const prevImageData = globalThis.ImageData;
+	const prevWinAdd = globalThis.window.addEventListener;
+	const prevWinRemove = globalThis.window.removeEventListener;
+
+	let nextRafId = 1;
+	const rafQueue = new Map();
+	const cancelledRafs = [];
+	globalThis.requestAnimationFrame = (cb) => {
+		const id = nextRafId++;
+		rafQueue.set(id, cb);
+		return id;
+	};
+	globalThis.cancelAnimationFrame = (id) => {
+		cancelledRafs.push(id);
+		rafQueue.delete(id);
+	};
+	globalThis.ImageData = class FakeImageData {
+		constructor(data, width, height) {
+			this.data = data;
+			this.width = width;
+			this.height = height;
+		}
+	};
+	globalThis.window.addEventListener = () => {};
+	globalThis.window.removeEventListener = () => {};
+
+	try {
+		const session = new VibeNativeWinSession({
+			id: 'test-native-raf-coalesce',
+			name: 'Windows 7',
+			presetKey: 'vibedos-tiny7',
+			osFamily: 'win7',
+			memoryMb: 512,
+			cpuCount: 2,
+			audioEnabled: false,
+		});
+
+		const canvasListeners = new Map();
+		let putImageCalls = 0;
+		const canvas = {
+			className: 'vibebox-canvas',
+			hidden: false,
+			width: 800,
+			height: 600,
+			style: { display: '', setProperty: () => {}, removeProperty: () => {} },
+			getContext: () => ({
+				putImageData: () => {
+					putImageCalls++;
+				},
+			}),
+			getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+			closest: () => null,
+			addEventListener: (type, fn) => canvasListeners.set(type, fn),
+			removeEventListener: (type) => canvasListeners.delete(type),
+		};
+		const container = {
+			tabIndex: 0,
+			focus: () => {},
+			querySelector: (sel) => (sel === 'canvas.vibebox-canvas' ? canvas : null),
+			appendChild: () => {},
+			contains: () => true,
+		};
+
+		const mem = new WebAssembly.Memory({ initial: 128 });
+		const mouseCalls = [];
+		session.wasm = {
+			memory: mem,
+			vibe_native_win_width: () => 800,
+			vibe_native_win_height: () => 600,
+			vibe_native_win_render: () => 16,
+			vibe_native_win_mouse: (_h, x, y, buttons) => {
+				mouseCalls.push({ x, y, buttons });
+				return 1;
+			},
+			vibe_native_win_destroy: () => {},
+		};
+		session.handle = 1;
+		session.width = 800;
+		session.height = 600;
+		session.running = true;
+		session.attachDisplay(container);
+
+		const onMove = canvasListeners.get('pointermove');
+		const onDown = canvasListeners.get('pointerdown');
+		assert.equal(typeof onMove, 'function');
+		assert.equal(typeof onDown, 'function');
+
+		// Fire 5 rapid pointermove events within one frame: only 1 rAF should be queued and 0 WASM calls yet.
+		for (let i = 1; i <= 5; i++) {
+			onMove({ clientX: i * 50, clientY: i * 30, buttons: 0 });
+		}
+		assert.equal(rafQueue.size, 1);
+		assert.equal(mouseCalls.length, 0);
+		assert.equal(putImageCalls, 0);
+
+		// Fire the rAF: WASM receives only the final coalesced coordinates and paints once.
+		const [[firstId, firstCb]] = [...rafQueue.entries()];
+		rafQueue.delete(firstId);
+		firstCb(16.6);
+		assert.deepEqual(mouseCalls, [{ x: 250, y: 150, buttons: 0 }]);
+		assert.equal(putImageCalls, 1);
+
+		// Queue another move, then immediately fire pointerdown before rAF runs.
+		onMove({ clientX: 400, clientY: 300, buttons: 0 });
+		assert.equal(rafQueue.size, 1);
+		const pendingId = [...rafQueue.keys()][0];
+		onDown({ type: 'pointerdown', clientX: 200, clientY: 150, button: 0, buttons: 1, pointerId: 1 });
+		// Pending rAF was cancelled, pending move was flushed before the click, and paint ran once for the click.
+		assert.ok(cancelledRafs.includes(pendingId));
+		assert.equal(rafQueue.size, 0);
+		assert.deepEqual(mouseCalls.slice(1), [
+			{ x: 400, y: 300, buttons: 0 },
+			{ x: 200, y: 150, buttons: 1 },
+		]);
+		assert.equal(putImageCalls, 2);
+
+		// Queue a move and stop(): pending rAF must be cancelled cleanly.
+		onMove({ clientX: 500, clientY: 300, buttons: 1 });
+		assert.equal(rafQueue.size, 1);
+		const stopPendingId = [...rafQueue.keys()][0];
+		await session.stop();
+		assert.ok(cancelledRafs.includes(stopPendingId));
+		assert.equal(rafQueue.size, 0);
+	} finally {
+		globalThis.requestAnimationFrame = prevRaf;
+		globalThis.cancelAnimationFrame = prevCancelRaf;
+		globalThis.ImageData = prevImageData;
+		globalThis.window.addEventListener = prevWinAdd;
+		globalThis.window.removeEventListener = prevWinRemove;
+	}
+});
+
+test('VibeNativeWinSession.hydrateGuestPersistence ignores stale wallpaper presets and setSystemAudioVolume bridges live volume', async () => {
+	const session = new VibeNativeWinSession({
+		id: 'test-native-wall-vol',
+		name: 'Windows 7',
+		presetKey: 'vibedos-tiny7',
+		osFamily: 'win7',
+		memoryMb: 512,
+		cpuCount: 2,
+		audioEnabled: true,
+	});
+
+	// Live master volume bridge delegates to WinSystemAudio and clamps unit values.
+	session.setSystemAudioVolume(0.42);
+	assert.equal(session.getSystemAudioVolume(), 0.42);
+	session.setSystemAudioVolume(2);
+	assert.equal(session.getSystemAudioVolume(), 1);
+	session.setSystemAudioVolume(-1);
+	assert.equal(session.getSystemAudioVolume(), 0);
+
+	// hydrateGuestPersistence must ignore stale/unscoped wallpaper presets or preset 0.
+	const uploadCalls = [];
+	session.uploadWallpaperForEdition = async (ed, preset) => {
+		uploadCalls.push({ ed, preset });
+		return true;
+	};
+	session.uploadWallpaperUrl = (url, ed) => {
+		uploadCalls.push({ url, ed });
+	};
+
+	// Case 1: stale preset without matching wallpaperEditionId -> must NOT override default wallpaper.
+	session.guestStorage = {
+		loadPrefs: async () => ({ wallpaperPreset: 2, wallpaperUrl: '/icons/windows-real/wallpapers/winxp-bliss.jpg' }),
+		loadFile: async () => null,
+	};
+	await session.hydrateGuestPersistence(8);
+	assert.equal(uploadCalls.length, 0);
+
+	// Case 2: preset saved for a different editionId (e.g. Vista=7 vs Win7=8) -> must NOT override.
+	session.guestStorage = {
+		loadPrefs: async () => ({ wallpaperPreset: 5, wallpaperEditionId: 7 }),
+		loadFile: async () => null,
+	};
+	await session.hydrateGuestPersistence(8);
+	assert.equal(uploadCalls.length, 0);
+
+	// Case 3: explicit non-default preset saved for exact editionId=8 -> MUST apply.
+	session.guestStorage = {
+		loadPrefs: async () => ({ wallpaperPreset: 6, wallpaperEditionId: 8 }),
+		loadFile: async () => null,
+	};
+	await session.hydrateGuestPersistence(8);
+	assert.deepEqual(uploadCalls, [{ ed: 8, preset: 6 }]);
 });

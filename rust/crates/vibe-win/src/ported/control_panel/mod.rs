@@ -37,6 +37,23 @@ pub use render::{
     COLOR_XP_CARD_BODY, COLOR_XP_HEADING, COLOR_XP_LINK, COLOR_XP_PANE_BOTTOM, COLOR_XP_PANE_TOP,
 };
 
+use crate::recomp::app_launcher::RecompAppId;
+
+const VK_BACK: u32 = 0x08;
+const VK_RETURN: u32 = 0x0D;
+const VK_ESCAPE: u32 = 0x1B;
+const VK_SPACE: u32 = 0x20;
+const VK_PRIOR: u32 = 0x21;
+const VK_NEXT: u32 = 0x22;
+const VK_END: u32 = 0x23;
+const VK_HOME: u32 = 0x24;
+const VK_LEFT: u32 = 0x25;
+const VK_UP: u32 = 0x26;
+const VK_RIGHT: u32 = 0x27;
+const VK_DOWN: u32 = 0x28;
+const VK_F5: u32 = 0x74;
+const SCROLLBAR_WIDTH: i32 = 16;
+
 /// Axis-aligned integer rectangle in client coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct Rect {
@@ -178,6 +195,23 @@ impl ControlPanelEdition {
         matches!(self, Self::Win7 | Self::Win81 | Self::Win10 | Self::Win11)
     }
 
+    pub const CLASSIC_VIEW_MODES: [ControlPanelViewMode; 2] = [
+        ControlPanelViewMode::ClassicIcons,
+        ControlPanelViewMode::ClassicDetails,
+    ];
+
+    pub const XP_VIEW_MODES: [ControlPanelViewMode; 3] = [
+        ControlPanelViewMode::XpCategory,
+        ControlPanelViewMode::ClassicIcons,
+        ControlPanelViewMode::ClassicDetails,
+    ];
+
+    pub const MODERN_VIEW_MODES: [ControlPanelViewMode; 3] = [
+        ControlPanelViewMode::ModernCategory,
+        ControlPanelViewMode::ModernLargeIcons,
+        ControlPanelViewMode::ModernSmallIcons,
+    ];
+
     pub const fn default_view_mode(self) -> ControlPanelViewMode {
         if self.is_classic() {
             ControlPanelViewMode::ClassicIcons
@@ -186,6 +220,22 @@ impl ControlPanelEdition {
         } else {
             ControlPanelViewMode::ModernCategory
         }
+    }
+
+    /// Authentic view modes offered by this Windows edition's Control Panel UI.
+    pub const fn supported_view_modes(self) -> &'static [ControlPanelViewMode] {
+        if self.is_classic() {
+            &Self::CLASSIC_VIEW_MODES
+        } else if self.is_xp() {
+            &Self::XP_VIEW_MODES
+        } else {
+            &Self::MODERN_VIEW_MODES
+        }
+    }
+
+    /// Returns true when `mode` is natively offered by this edition's Control Panel.
+    pub fn supports_view_mode(self, mode: ControlPanelViewMode) -> bool {
+        self.supported_view_modes().contains(&mode)
     }
 }
 
@@ -198,6 +248,75 @@ pub enum ControlPanelViewMode {
     ModernCategory,
     ModernLargeIcons,
     ModernSmallIcons,
+}
+
+impl ControlPanelViewMode {
+    /// Human-readable label shown in the Control Panel View menu or dropdown.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ClassicIcons => "Large Icons",
+            Self::ClassicDetails => "Details",
+            Self::XpCategory => "Category View",
+            Self::ModernCategory => "Category",
+            Self::ModernLargeIcons => "Large icons",
+            Self::ModernSmallIcons => "Small icons",
+        }
+    }
+
+    pub const fn is_category(self) -> bool {
+        matches!(self, Self::XpCategory | Self::ModernCategory)
+    }
+
+    pub const fn is_single_click_open(self) -> bool {
+        !matches!(self, Self::ClassicIcons | Self::ClassicDetails)
+    }
+}
+
+/// Resolve the real PE-reassembled [`RecompAppId`] for a Control Panel `.cpl` file and applet ID.
+///
+/// Maps every official Control Panel applet across Windows 95 through Windows 11
+/// (`appwiz`, `main`, `ncpa`, `intl`, `powercfg`, `firewall`, `sysdm`, `timedate`, and more)
+/// to its backing reassembled application.
+pub fn recomp_app_id_for_applet(cpl_file: &str, applet_id: &str) -> RecompAppId {
+    let cpl = cpl_file.trim().to_ascii_lowercase();
+    let id = applet_id.trim().to_ascii_lowercase();
+
+    match cpl.as_str() {
+        "appwiz.cpl" => return RecompAppId::AppWizCpl,
+        "main.cpl" => return RecompAppId::MainCpl,
+        "ncpa.cpl" | "netcpl.cpl" | "telephon.cpl" => return RecompAppId::NcpaCpl,
+        "intl.cpl" | "timedate.cpl" => return RecompAppId::IntlCpl,
+        "powercfg.cpl" => return RecompAppId::PowerCfg,
+        "firewall.cpl" | "wscui.cpl" => return RecompAppId::FirewallCpl,
+        "sysdm.cpl" | "hdwwiz.cpl" | "ports.cpl" | "joy.cpl" => return RecompAppId::DxDiag,
+        "mmsys.cpl" => return RecompAppId::SndVol32,
+        "access.cpl" => return RecompAppId::Osk,
+        "inetcpl.cpl" => return RecompAppId::Edge,
+        "srvmgr.cpl" | "admin" => return RecompAppId::ServicesMsc,
+        "folder" => return RecompAppId::WinFile,
+        "console.cpl" => return RecompAppId::CmdPrompt,
+        "desk.cpl" | "themes.cpl" | "colorcpl.exe" | "taskbar" | "nusrmgr.cpl" | "wuaucpl.cpl" => {
+            return RecompAppId::Settings;
+        }
+        _ => {}
+    }
+
+    match id.as_str() {
+        "appwiz" | "default" => RecompAppId::AppWizCpl,
+        "main" | "mouse" | "keyboard" | "printers" | "fonts" => RecompAppId::MainCpl,
+        "ncpa" | "modems" | "telephon" => RecompAppId::NcpaCpl,
+        "intl" | "timedate" => RecompAppId::IntlCpl,
+        "powercfg" => RecompAppId::PowerCfg,
+        "firewall" | "wscui" => RecompAppId::FirewallCpl,
+        "sysdm" | "hdwwiz" | "devmgr" | "devices" | "ports" | "joy" => RecompAppId::DxDiag,
+        "mmsys" | "sounds" => RecompAppId::SndVol32,
+        "access" => RecompAppId::Osk,
+        "inetcpl" => RecompAppId::Edge,
+        "services" | "admin" => RecompAppId::ServicesMsc,
+        "folder" => RecompAppId::WinFile,
+        "console" => RecompAppId::CmdPrompt,
+        _ => RecompAppId::Settings,
+    }
 }
 
 /// Action returned by `ControlPanelState::handle_click` and `handle_double_click`.
@@ -214,6 +333,35 @@ pub enum ControlPanelAction {
     EnterCategory(usize),
     BackToHome,
     OpenExternal(&'static str),
+}
+
+impl ControlPanelAction {
+    /// Returns the real PE-reassembled [`RecompAppId`] to launch for this action, if any.
+    pub fn recomp_app_id(&self) -> Option<RecompAppId> {
+        match self {
+            Self::OpenCpl {
+                cpl_file,
+                applet_id,
+                ..
+            } => Some(recomp_app_id_for_applet(cpl_file, applet_id)),
+            Self::OpenExternal(label) => {
+                let lower = label.to_ascii_lowercase();
+                if lower.contains("help") {
+                    Some(RecompAppId::WinVer)
+                } else if lower.contains("printer") {
+                    Some(RecompAppId::MainCpl)
+                } else if lower.contains("computer")
+                    || lower.contains("network")
+                    || lower.contains("document")
+                {
+                    Some(RecompAppId::WinFile)
+                } else {
+                    Some(RecompAppId::Settings)
+                }
+            }
+            Self::None | Self::SwitchView(_) | Self::EnterCategory(_) | Self::BackToHome => None,
+        }
+    }
 }
 
 /// Interactive Control Panel state machine.
@@ -250,6 +398,7 @@ impl ControlPanelState {
         self.view_mode = edition.default_view_mode();
         self.active_category = None;
         self.selected_applet = None;
+        self.hovered_hit = None;
         self.view_menu_open = false;
         self.scroll_y = 0;
     }
@@ -257,24 +406,46 @@ impl ControlPanelState {
     pub fn set_view_mode(&mut self, mode: ControlPanelViewMode) {
         self.view_mode = mode;
         self.active_category = None;
+        self.hovered_hit = None;
         self.view_menu_open = false;
         self.scroll_y = 0;
     }
 
+    /// Cycle through the authentic view modes for the active Windows edition.
+    pub fn cycle_view_mode(&mut self) -> ControlPanelAction {
+        let modes = self.edition.supported_view_modes();
+        let next = match modes.iter().position(|m| *m == self.view_mode) {
+            Some(idx) => modes[(idx + 1) % modes.len()],
+            None => modes[0],
+        };
+        self.set_view_mode(next);
+        ControlPanelAction::SwitchView(next)
+    }
+
     pub fn enter_category(&mut self, category_index: usize) {
-        self.active_category = Some(category_index);
-        self.view_menu_open = false;
-        self.scroll_y = 0;
+        let limit = match self.view_mode {
+            ControlPanelViewMode::XpCategory => XP_CATEGORIES.len(),
+            ControlPanelViewMode::ModernCategory => MODERN_CATEGORIES.len(),
+            _ => XP_CATEGORIES.len().max(MODERN_CATEGORIES.len()),
+        };
+        if category_index < limit {
+            self.active_category = Some(category_index);
+            self.hovered_hit = None;
+            self.view_menu_open = false;
+            self.scroll_y = 0;
+        }
     }
 
     pub fn navigate_home(&mut self) {
         self.active_category = None;
+        self.hovered_hit = None;
         self.view_menu_open = false;
         self.scroll_y = 0;
     }
 
     pub fn set_search(&mut self, query: impl Into<String>) {
         self.search_query = query.into();
+        self.hovered_hit = None;
         self.scroll_y = 0;
     }
 
@@ -288,6 +459,31 @@ impl ControlPanelState {
 
     pub fn hit_test(&self, viewport: Rect, x: i32, y: i32) -> Option<HitTarget> {
         self.layout(viewport).hit_test(x, y)
+    }
+
+    /// Update hover state from pointer movement at `(x, y)` in client coordinates.
+    pub fn handle_mouse_move(&mut self, viewport: Rect, x: i32, y: i32) -> Option<HitTarget> {
+        let hit = self.hit_test(viewport, x, y);
+        self.hovered_hit = hit.clone();
+        hit
+    }
+
+    /// Clear any active hover highlight when the pointer leaves the Control Panel client area.
+    pub fn clear_hover(&mut self) {
+        self.hovered_hit = None;
+    }
+
+    /// Maximum vertical scroll offset for the active layout and viewport.
+    pub fn max_scroll(&self, viewport: Rect) -> i32 {
+        let layout = self.layout(viewport);
+        (layout.content_height - viewport.h).max(0)
+    }
+
+    /// Apply a vertical scroll delta in pixels, clamped to the active layout's scrollable range.
+    pub fn handle_scroll(&mut self, viewport: Rect, delta_y: i32) -> i32 {
+        let max = self.max_scroll(viewport);
+        self.scroll_y = (self.scroll_y + delta_y).clamp(0, max);
+        self.scroll_y
     }
 
     /// Process a single primary click at `(x, y)`.
@@ -321,6 +517,7 @@ impl ControlPanelState {
                 task_args,
             }) => {
                 self.view_menu_open = false;
+                self.selected_applet = Some(applet_id.to_string());
                 ControlPanelAction::OpenCpl {
                     cpl_file,
                     applet_id,
@@ -359,6 +556,18 @@ impl ControlPanelState {
         }
     }
 
+    /// Process a primary click and resolve its backing [`RecompAppId`], if an applet launched.
+    pub fn handle_click_with_app(
+        &mut self,
+        viewport: Rect,
+        x: i32,
+        y: i32,
+    ) -> (ControlPanelAction, Option<RecompAppId>) {
+        let action = self.handle_click(viewport, x, y);
+        let app_id = action.recomp_app_id();
+        (action, app_id)
+    }
+
     /// Process a double click at `(x, y)` (launches `.cpl` in Classic icon/details views).
     pub fn handle_double_click(&mut self, viewport: Rect, x: i32, y: i32) -> ControlPanelAction {
         let hit = self.hit_test(viewport, x, y);
@@ -368,6 +577,7 @@ impl ControlPanelState {
             title,
         }) = hit
         {
+            self.view_menu_open = false;
             self.selected_applet = Some(applet_id.to_string());
             return ControlPanelAction::OpenCpl {
                 cpl_file,
@@ -379,13 +589,501 @@ impl ControlPanelState {
         self.handle_click(viewport, x, y)
     }
 
+    /// Process a double click and resolve its backing [`RecompAppId`], if an applet launched.
+    pub fn handle_double_click_with_app(
+        &mut self,
+        viewport: Rect,
+        x: i32,
+        y: i32,
+    ) -> (ControlPanelAction, Option<RecompAppId>) {
+        let action = self.handle_double_click(viewport, x, y);
+        let app_id = action.recomp_app_id();
+        (action, app_id)
+    }
+
+    /// Open an applet from the current edition's catalog by `id` or `.cpl` filename.
+    pub fn open_applet(&mut self, id_or_cpl: &str) -> Option<(ControlPanelAction, RecompAppId)> {
+        let needle = id_or_cpl.trim().to_ascii_lowercase();
+        let spec = applets_for_edition(self.edition).iter().find(|a| {
+            a.id.eq_ignore_ascii_case(&needle) || a.cpl_file.eq_ignore_ascii_case(&needle)
+        })?;
+        self.view_menu_open = false;
+        self.selected_applet = Some(spec.id.to_string());
+        let action = ControlPanelAction::OpenCpl {
+            cpl_file: spec.cpl_file,
+            applet_id: spec.id,
+            title: spec.name,
+            task_args: None,
+        };
+        let app_id = recomp_app_id_for_applet(spec.cpl_file, spec.id);
+        Some((action, app_id))
+    }
+
+    /// Process a Win32 virtual-key press (`WM_KEYDOWN`) for keyboard navigation and activation.
+    pub fn handle_key_down(&mut self, viewport: Rect, vk: u32) -> ControlPanelAction {
+        match vk {
+            VK_ESCAPE => {
+                if self.view_menu_open {
+                    self.view_menu_open = false;
+                    ControlPanelAction::None
+                } else if self.active_category.is_some() {
+                    self.navigate_home();
+                    ControlPanelAction::BackToHome
+                } else if !self.search_query.is_empty() {
+                    self.set_search("");
+                    ControlPanelAction::None
+                } else {
+                    self.selected_applet = None;
+                    ControlPanelAction::None
+                }
+            }
+            VK_BACK => {
+                if self.active_category.is_some() && self.search_query.is_empty() {
+                    self.navigate_home();
+                    ControlPanelAction::BackToHome
+                } else {
+                    ControlPanelAction::None
+                }
+            }
+            VK_F5 => {
+                self.view_menu_open = false;
+                self.hovered_hit = None;
+                ControlPanelAction::None
+            }
+            VK_PRIOR => {
+                let page = (viewport.h - 40).max(40);
+                self.handle_scroll(viewport, -page);
+                ControlPanelAction::None
+            }
+            VK_NEXT => {
+                let page = (viewport.h - 40).max(40);
+                self.handle_scroll(viewport, page);
+                ControlPanelAction::None
+            }
+            VK_RETURN | VK_SPACE => {
+                if let Some(sel) = self.selected_applet.clone() {
+                    if let Some((action, _)) = self.open_applet(&sel) {
+                        return action;
+                    }
+                }
+                ControlPanelAction::None
+            }
+            VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN | VK_HOME | VK_END => {
+                let layout = self.layout(viewport);
+                let items = collect_visible_applets(&layout);
+                if items.is_empty() {
+                    return ControlPanelAction::None;
+                }
+                let cols = layout.column_count.max(1);
+                let cur_idx = self
+                    .selected_applet
+                    .as_deref()
+                    .and_then(|sel| items.iter().position(|it| it.applet_id == sel));
+                let next_idx = match (cur_idx, vk) {
+                    (_, VK_HOME) => 0,
+                    (_, VK_END) => items.len() - 1,
+                    (None, _) => 0,
+                    (Some(i), VK_RIGHT) => (i + 1).min(items.len() - 1),
+                    (Some(i), VK_LEFT) => i.saturating_sub(1),
+                    (Some(i), VK_DOWN) => (i + cols).min(items.len() - 1),
+                    (Some(i), VK_UP) => i.saturating_sub(cols),
+                    (Some(i), _) => i,
+                };
+                let chosen = &items[next_idx];
+                self.selected_applet = Some(chosen.applet_id.to_string());
+                self.view_menu_open = false;
+
+                // Keep the newly selected cell visible within the viewport.
+                if chosen.rect.y < viewport.y {
+                    self.handle_scroll(viewport, chosen.rect.y - viewport.y - 8);
+                } else if chosen.rect.bottom() > viewport.bottom() {
+                    self.handle_scroll(viewport, chosen.rect.bottom() - viewport.bottom() + 8);
+                }
+                ControlPanelAction::None
+            }
+            _ => ControlPanelAction::None,
+        }
+    }
+
     pub fn emit_draw_calls(&self, viewport: Rect) -> Vec<DrawCall> {
-        emit_draw_calls(self, viewport)
+        let mut calls = emit_draw_calls(self, viewport);
+        let layout = self.layout(viewport);
+
+        if let Some(ref hovered) = self.hovered_hit {
+            if let Some(rect) = hit_target_rect(&layout, hovered) {
+                let (fill, border) = hover_colors_for_edition(self.edition);
+                calls.push(DrawCall::FillRect { rect, color: fill });
+                calls.push(DrawCall::StrokeRect {
+                    rect,
+                    color: border,
+                    thickness: 1,
+                });
+            }
+        }
+
+        if let Some((track, thumb)) = scrollbar_rects(&layout, viewport, self.scroll_y) {
+            let (track_col, thumb_col, border_col) = scrollbar_colors_for_edition(self.edition);
+            calls.push(DrawCall::FillRect {
+                rect: track,
+                color: track_col,
+            });
+            calls.push(DrawCall::StrokeRect {
+                rect: track,
+                color: border_col,
+                thickness: 1,
+            });
+            calls.push(DrawCall::FillRect {
+                rect: thumb,
+                color: thumb_col,
+            });
+            calls.push(DrawCall::StrokeRect {
+                rect: thumb,
+                color: border_col,
+                thickness: 1,
+            });
+        }
+
+        calls
     }
 
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
-        render_control_panel_rgba32(self, width, height)
+        let mut buf = render_control_panel_rgba32(self, width, height);
+        if width == 0 || height == 0 {
+            return buf;
+        }
+        let w = width as usize;
+        let h = height as usize;
+        let viewport = Rect::new(0, 0, width as i32, height as i32);
+        let layout = self.layout(viewport);
+
+        if let Some(ref hovered) = self.hovered_hit {
+            if let Some(rect) = hit_target_rect(&layout, hovered) {
+                let (fill, border) = hover_colors_for_edition(self.edition);
+                blend_rect(&mut buf, w, h, rect, fill);
+                stroke_rect_opaque(&mut buf, w, h, rect, border);
+            }
+        }
+
+        if let Some((track, thumb)) = scrollbar_rects(&layout, viewport, self.scroll_y) {
+            let (track_col, thumb_col, border_col) = scrollbar_colors_for_edition(self.edition);
+            blend_rect(&mut buf, w, h, track, track_col);
+            stroke_rect_opaque(&mut buf, w, h, track, border_col);
+            blend_rect(&mut buf, w, h, thumb, thumb_col);
+            stroke_rect_opaque(&mut buf, w, h, thumb, border_col);
+        }
+
+        buf
     }
+}
+
+struct VisibleAppletItem {
+    applet_id: &'static str,
+    rect: Rect,
+}
+
+fn collect_visible_applets(layout: &ControlPanelLayout) -> Vec<VisibleAppletItem> {
+    match &layout.body {
+        ControlPanelBodyLayout::ClassicIcons { cells, .. } => cells
+            .iter()
+            .map(|c| VisibleAppletItem {
+                applet_id: c.applet_id,
+                rect: c.cell_rect,
+            })
+            .collect(),
+        ControlPanelBodyLayout::ClassicDetails { rows, .. } => rows
+            .iter()
+            .map(|r| VisibleAppletItem {
+                applet_id: r.applet_id,
+                rect: r.row_rect,
+            })
+            .collect(),
+        ControlPanelBodyLayout::XpCategoryDetail { detail, .. } => detail
+            .applets
+            .iter()
+            .map(|a| VisibleAppletItem {
+                applet_id: a.applet_id,
+                rect: a.cell_rect,
+            })
+            .collect(),
+        ControlPanelBodyLayout::ModernCategoryDetail { detail, .. } => detail
+            .applets
+            .iter()
+            .map(|a| VisibleAppletItem {
+                applet_id: a.applet_id,
+                rect: a.cell_rect,
+            })
+            .collect(),
+        ControlPanelBodyLayout::ModernIconGrid { cells, .. } => cells
+            .iter()
+            .map(|c| VisibleAppletItem {
+                applet_id: c.applet_id,
+                rect: c.cell_rect,
+            })
+            .collect(),
+        ControlPanelBodyLayout::XpCategoryHome { .. }
+        | ControlPanelBodyLayout::ModernCategoryHome { .. } => Vec::new(),
+    }
+}
+
+fn hit_target_rect(layout: &ControlPanelLayout, target: &HitTarget) -> Option<Rect> {
+    match &layout.body {
+        ControlPanelBodyLayout::ClassicIcons {
+            tasks_pane, cells, ..
+        } => {
+            if let Some(pane) = tasks_pane {
+                if let Some(r) = find_task_pane_target(pane, target) {
+                    return Some(r);
+                }
+            }
+            if let HitTarget::Applet { applet_id, .. } = target {
+                return cells
+                    .iter()
+                    .find(|c| c.applet_id == *applet_id)
+                    .map(|c| c.cell_rect);
+            }
+            None
+        }
+        ControlPanelBodyLayout::ClassicDetails {
+            tasks_pane, rows, ..
+        } => {
+            if let Some(pane) = tasks_pane {
+                if let Some(r) = find_task_pane_target(pane, target) {
+                    return Some(r);
+                }
+            }
+            if let HitTarget::Applet { applet_id, .. } = target {
+                return rows
+                    .iter()
+                    .find(|r| r.applet_id == *applet_id)
+                    .map(|r| r.row_rect);
+            }
+            None
+        }
+        ControlPanelBodyLayout::XpCategoryHome {
+            tasks_pane,
+            categories,
+            ..
+        } => {
+            if let Some(r) = find_task_pane_target(tasks_pane, target) {
+                return Some(r);
+            }
+            if let HitTarget::Category(idx) = target {
+                return categories
+                    .iter()
+                    .find(|c| c.category_index == *idx)
+                    .map(|c| c.cell_rect);
+            }
+            None
+        }
+        ControlPanelBodyLayout::XpCategoryDetail {
+            tasks_pane, detail, ..
+        } => {
+            if let Some(r) = find_task_pane_target(tasks_pane, target) {
+                return Some(r);
+            }
+            match target {
+                HitTarget::CategoryTask {
+                    applet_id, title, ..
+                } => detail
+                    .tasks
+                    .iter()
+                    .find(|t| t.applet_id == *applet_id && t.title == *title)
+                    .map(|t| t.rect),
+                HitTarget::Applet { applet_id, .. } => detail
+                    .applets
+                    .iter()
+                    .find(|a| a.applet_id == *applet_id)
+                    .map(|a| a.cell_rect),
+                _ => None,
+            }
+        }
+        ControlPanelBodyLayout::ModernCategoryHome {
+            header, categories, ..
+        } => {
+            if let Some(r) = find_modern_header_target(header, target) {
+                return Some(r);
+            }
+            match target {
+                HitTarget::Category(idx) => categories
+                    .iter()
+                    .find(|c| c.category_index == *idx)
+                    .map(|c| c.cell_rect),
+                HitTarget::CategoryTask {
+                    applet_id, title, ..
+                } => categories
+                    .iter()
+                    .flat_map(|c| c.tasks.iter())
+                    .find(|t| t.applet_id == *applet_id && t.title == *title)
+                    .map(|t| t.rect),
+                _ => None,
+            }
+        }
+        ControlPanelBodyLayout::ModernCategoryDetail { header, detail, .. } => {
+            if let Some(r) = find_modern_header_target(header, target) {
+                return Some(r);
+            }
+            match target {
+                HitTarget::CategoryTask {
+                    applet_id, title, ..
+                } => detail
+                    .tasks
+                    .iter()
+                    .find(|t| t.applet_id == *applet_id && t.title == *title)
+                    .map(|t| t.rect),
+                HitTarget::Applet { applet_id, .. } => detail
+                    .applets
+                    .iter()
+                    .find(|a| a.applet_id == *applet_id)
+                    .map(|a| a.cell_rect),
+                _ => None,
+            }
+        }
+        ControlPanelBodyLayout::ModernIconGrid { header, cells, .. } => {
+            if let Some(r) = find_modern_header_target(header, target) {
+                return Some(r);
+            }
+            if let HitTarget::Applet { applet_id, .. } = target {
+                return cells
+                    .iter()
+                    .find(|c| c.applet_id == *applet_id)
+                    .map(|c| c.cell_rect);
+            }
+            None
+        }
+    }
+}
+
+fn find_task_pane_target(pane: &XpCommonTasksPane, target: &HitTarget) -> Option<Rect> {
+    for card in &pane.cards {
+        for link in &card.links {
+            if &link.target == target {
+                return Some(link.rect);
+            }
+        }
+    }
+    None
+}
+
+fn find_modern_header_target(header: &ModernHeaderLayout, target: &HitTarget) -> Option<Rect> {
+    match target {
+        HitTarget::ToggleViewDropdown => Some(header.view_by_button_rect),
+        HitTarget::BackToHome => header.back_link_rect,
+        HitTarget::SwitchView(mode) => header
+            .view_menu_options
+            .iter()
+            .find(|o| o.mode == *mode)
+            .map(|o| o.rect),
+        _ => None,
+    }
+}
+
+fn hover_colors_for_edition(edition: ControlPanelEdition) -> (Rgba, Rgba) {
+    if edition.is_modern() {
+        (Rgba::new(0xE5, 0xF3, 0xFF, 0x70), Rgba::rgb(0x99, 0xD1, 0xFF))
+    } else if edition.is_xp() {
+        (Rgba::new(0xC1, 0xD2, 0xEE, 0x68), Rgba::rgb(0x31, 0x6A, 0xC5))
+    } else {
+        (Rgba::new(0x0A, 0x24, 0x6A, 0x30), Rgba::rgb(0x0A, 0x24, 0x6A))
+    }
+}
+
+fn scrollbar_colors_for_edition(edition: ControlPanelEdition) -> (Rgba, Rgba, Rgba) {
+    if edition.is_modern() {
+        (
+            Rgba::rgb(0xF0, 0xF0, 0xF0),
+            Rgba::rgb(0xCD, 0xCD, 0xCD),
+            Rgba::rgb(0xB8, 0xB8, 0xB8),
+        )
+    } else if edition.is_xp() {
+        (
+            Rgba::rgb(0xEC, 0xE9, 0xD8),
+            Rgba::rgb(0xC6, 0xD7, 0xF4),
+            Rgba::rgb(0x7F, 0x9D, 0xB9),
+        )
+    } else {
+        (
+            Rgba::rgb(0xE0, 0xE0, 0xE0),
+            Rgba::rgb(0xC0, 0xC0, 0xC0),
+            Rgba::rgb(0x80, 0x80, 0x80),
+        )
+    }
+}
+
+fn scrollbar_rects(
+    layout: &ControlPanelLayout,
+    viewport: Rect,
+    scroll_y: i32,
+) -> Option<(Rect, Rect)> {
+    if layout.content_height <= viewport.h || viewport.w < SCROLLBAR_WIDTH * 2 || viewport.h < 40 {
+        return None;
+    }
+    let track = Rect::new(
+        viewport.right() - SCROLLBAR_WIDTH,
+        viewport.y,
+        SCROLLBAR_WIDTH,
+        viewport.h,
+    );
+    let max_scroll = (layout.content_height - viewport.h).max(1);
+    let clamped_scroll = scroll_y.clamp(0, max_scroll);
+    let thumb_h = ((viewport.h as i64 * viewport.h as i64) / layout.content_height as i64)
+        .clamp(24, (viewport.h - 4).max(24) as i64) as i32;
+    let travel = (viewport.h - thumb_h).max(0);
+    let thumb_y =
+        viewport.y + ((clamped_scroll as i64 * travel as i64) / max_scroll as i64) as i32;
+    let thumb = Rect::new(track.x + 1, thumb_y, track.w - 2, thumb_h);
+    Some((track, thumb))
+}
+
+fn blend_rect(buf: &mut [u8], w: usize, h: usize, rect: Rect, color: Rgba) {
+    if rect.is_empty() || color.a == 0 {
+        return;
+    }
+    let x0 = rect.x.max(0).min(w as i32) as usize;
+    let y0 = rect.y.max(0).min(h as i32) as usize;
+    let x1 = rect.right().max(0).min(w as i32) as usize;
+    let y1 = rect.bottom().max(0).min(h as i32) as usize;
+    let alpha = color.a as u32;
+    let inv = 255 - alpha;
+    for py in y0..y1 {
+        let row = py * w * 4;
+        for px in x0..x1 {
+            let idx = row + px * 4;
+            if alpha == 255 {
+                buf[idx] = color.r;
+                buf[idx + 1] = color.g;
+                buf[idx + 2] = color.b;
+                buf[idx + 3] = 255;
+            } else {
+                buf[idx] = ((color.r as u32 * alpha + buf[idx] as u32 * inv) / 255) as u8;
+                buf[idx + 1] = ((color.g as u32 * alpha + buf[idx + 1] as u32 * inv) / 255) as u8;
+                buf[idx + 2] = ((color.b as u32 * alpha + buf[idx + 2] as u32 * inv) / 255) as u8;
+                buf[idx + 3] = 255;
+            }
+        }
+    }
+}
+
+fn stroke_rect_opaque(buf: &mut [u8], w: usize, h: usize, rect: Rect, color: Rgba) {
+    if rect.is_empty() {
+        return;
+    }
+    let opaque = Rgba::rgb(color.r, color.g, color.b);
+    blend_rect(buf, w, h, Rect::new(rect.x, rect.y, rect.w, 1), opaque);
+    blend_rect(
+        buf,
+        w,
+        h,
+        Rect::new(rect.x, rect.bottom() - 1, rect.w, 1),
+        opaque,
+    );
+    blend_rect(buf, w, h, Rect::new(rect.x, rect.y, 1, rect.h), opaque);
+    blend_rect(
+        buf,
+        w,
+        h,
+        Rect::new(rect.right() - 1, rect.y, 1, rect.h),
+        opaque,
+    );
 }
 
 #[cfg(test)]
@@ -686,5 +1384,188 @@ mod tests {
             c,
             DrawCall::Text { color, .. } if *color == COLOR_MODERN_TASK_BLUE
         )));
+    }
+
+    #[test]
+    fn clicking_core_applets_returns_real_recomp_app_ids() {
+        let mut win11 = ControlPanelState::new(ControlPanelEdition::Win11);
+        win11.set_view_mode(ControlPanelViewMode::ModernLargeIcons);
+        let tall_vp = Rect::new(0, 0, 1024, 1600);
+        let layout = win11.layout(tall_vp);
+        let cells = match &layout.body {
+            ControlPanelBodyLayout::ModernIconGrid { cells, .. } => cells.clone(),
+            _ => panic!("expected ModernIconGrid for Win11 Large icons"),
+        };
+
+        let expected_mappings: &[(&str, RecompAppId)] = &[
+            ("appwiz", RecompAppId::AppWizCpl),
+            ("mouse", RecompAppId::MainCpl),
+            ("ncpa", RecompAppId::NcpaCpl),
+            ("intl", RecompAppId::IntlCpl),
+            ("powercfg", RecompAppId::PowerCfg),
+            ("firewall", RecompAppId::FirewallCpl),
+            ("sysdm", RecompAppId::DxDiag),
+            ("timedate", RecompAppId::IntlCpl),
+        ];
+
+        for &(applet_id, expected_app) in expected_mappings {
+            let cell = cells
+                .iter()
+                .find(|c| c.applet_id == applet_id)
+                .unwrap_or_else(|| panic!("missing applet {} in Win11 catalog", applet_id));
+            let cx = cell.cell_rect.x + cell.cell_rect.w / 2;
+            let cy = cell.cell_rect.y + cell.cell_rect.h / 2;
+            let (action, app_id) = win11.handle_click_with_app(tall_vp, cx, cy);
+            assert!(
+                matches!(action, ControlPanelAction::OpenCpl { applet_id: id, .. } if id == applet_id),
+                "clicking {} returned {:?}",
+                applet_id,
+                action
+            );
+            assert_eq!(
+                app_id,
+                Some(expected_app),
+                "applet {} should resolve to {:?}",
+                applet_id,
+                expected_app
+            );
+        }
+
+        // Direct cpl_file resolution checks for all 8 named CPL families.
+        assert_eq!(recomp_app_id_for_applet("appwiz.cpl", "appwiz"), RecompAppId::AppWizCpl);
+        assert_eq!(recomp_app_id_for_applet("main.cpl", "main"), RecompAppId::MainCpl);
+        assert_eq!(recomp_app_id_for_applet("ncpa.cpl", "ncpa"), RecompAppId::NcpaCpl);
+        assert_eq!(recomp_app_id_for_applet("intl.cpl", "intl"), RecompAppId::IntlCpl);
+        assert_eq!(recomp_app_id_for_applet("powercfg.cpl", "powercfg"), RecompAppId::PowerCfg);
+        assert_eq!(recomp_app_id_for_applet("firewall.cpl", "firewall"), RecompAppId::FirewallCpl);
+        assert_eq!(recomp_app_id_for_applet("sysdm.cpl", "sysdm"), RecompAppId::DxDiag);
+        assert_eq!(recomp_app_id_for_applet("timedate.cpl", "timedate"), RecompAppId::IntlCpl);
+    }
+
+    #[test]
+    fn every_applet_across_all_editions_resolves_to_recomp_app_id() {
+        for edition in ControlPanelEdition::ALL {
+            let mut state = ControlPanelState::new(edition);
+            for spec in applets_for_edition(edition) {
+                let (action, app_id) = state
+                    .open_applet(spec.id)
+                    .unwrap_or_else(|| panic!("failed to open {} on {:?}", spec.id, edition));
+                assert_eq!(action.recomp_app_id(), Some(app_id));
+                assert_eq!(state.selected_applet.as_deref(), Some(spec.id));
+            }
+        }
+    }
+
+    #[test]
+    fn edition_view_modes_cycle_authentically_and_small_large_icons_differ() {
+        // Classic editions cycle Large Icons <-> Details.
+        let mut w98 = ControlPanelState::new(ControlPanelEdition::Win98);
+        assert_eq!(
+            w98.edition.supported_view_modes(),
+            &[ControlPanelViewMode::ClassicIcons, ControlPanelViewMode::ClassicDetails]
+        );
+        assert_eq!(
+            w98.cycle_view_mode(),
+            ControlPanelAction::SwitchView(ControlPanelViewMode::ClassicDetails)
+        );
+        assert_eq!(
+            w98.cycle_view_mode(),
+            ControlPanelAction::SwitchView(ControlPanelViewMode::ClassicIcons)
+        );
+
+        // XP cycles Category -> Classic Icons -> Classic Details -> Category.
+        let mut xp = ControlPanelState::new(ControlPanelEdition::WinXp);
+        assert!(xp.edition.supports_view_mode(ControlPanelViewMode::XpCategory));
+        assert!(!xp.edition.supports_view_mode(ControlPanelViewMode::ModernSmallIcons));
+        assert_eq!(
+            xp.cycle_view_mode(),
+            ControlPanelAction::SwitchView(ControlPanelViewMode::ClassicIcons)
+        );
+        assert_eq!(
+            xp.cycle_view_mode(),
+            ControlPanelAction::SwitchView(ControlPanelViewMode::ClassicDetails)
+        );
+        assert_eq!(
+            xp.cycle_view_mode(),
+            ControlPanelAction::SwitchView(ControlPanelViewMode::XpCategory)
+        );
+
+        // Modern editions cycle Category -> Large icons -> Small icons -> Category.
+        let mut w11 = ControlPanelState::new(ControlPanelEdition::Win11);
+        assert_eq!(
+            w11.cycle_view_mode(),
+            ControlPanelAction::SwitchView(ControlPanelViewMode::ModernLargeIcons)
+        );
+        let large_layout = w11.layout(VP_800X600);
+        let large_icon_size = match &large_layout.body {
+            ControlPanelBodyLayout::ModernIconGrid { cells, .. } => cells[0].icon_size,
+            _ => panic!("expected ModernIcons for Large icons"),
+        };
+        assert_eq!(large_icon_size, 32);
+
+        assert_eq!(
+            w11.cycle_view_mode(),
+            ControlPanelAction::SwitchView(ControlPanelViewMode::ModernSmallIcons)
+        );
+        let small_layout = w11.layout(VP_800X600);
+        let small_icon_size = match &small_layout.body {
+            ControlPanelBodyLayout::ModernIconGrid { cells, .. } => cells[0].icon_size,
+            _ => panic!("expected ModernIcons for Small icons"),
+        };
+        assert_eq!(small_icon_size, 16);
+        assert_eq!(
+            w11.cycle_view_mode(),
+            ControlPanelAction::SwitchView(ControlPanelViewMode::ModernCategory)
+        );
+    }
+
+    #[test]
+    fn hover_scroll_keyboard_and_rgba32_overlays_work() {
+        let mut state = ControlPanelState::new(ControlPanelEdition::Win7);
+        state.set_view_mode(ControlPanelViewMode::ModernLargeIcons);
+        let compact_vp = Rect::new(0, 0, 640, 260);
+
+        // Scrollable overflow produces a clamped scroll_y and visible scrollbar.
+        let max_s = state.max_scroll(compact_vp);
+        assert!(max_s > 0, "compact viewport should overflow vertically");
+        assert_eq!(state.handle_scroll(compact_vp, 99999), max_s);
+        assert_eq!(state.handle_scroll(compact_vp, -99999), 0);
+
+        // Hover over first applet cell updates hovered_hit and changes RGBA32 pixels crisply.
+        let layout = state.layout(compact_vp);
+        let first_cell = match &layout.body {
+            ControlPanelBodyLayout::ModernIconGrid { cells, .. } => cells[0].clone(),
+            _ => panic!("expected ModernIcons"),
+        };
+        let base_buf = state.render_rgba32(640, 260);
+        let hit = state.handle_mouse_move(
+            compact_vp,
+            first_cell.cell_rect.x + 8,
+            first_cell.cell_rect.y + 8,
+        );
+        assert!(matches!(hit, Some(HitTarget::Applet { .. })));
+        let hover_buf = state.render_rgba32(640, 260);
+        assert_ne!(base_buf, hover_buf, "hover highlight should render into RGBA32");
+        state.clear_hover();
+        assert_eq!(state.hovered_hit, None);
+
+        // Keyboard navigation moves selection and Enter opens the selected applet.
+        state.handle_key_down(compact_vp, VK_HOME);
+        assert_eq!(state.selected_applet.as_deref(), Some(first_cell.applet_id));
+        state.handle_key_down(compact_vp, VK_RIGHT);
+        assert_ne!(state.selected_applet.as_deref(), Some(first_cell.applet_id));
+        let enter_action = state.handle_key_down(compact_vp, VK_RETURN);
+        assert!(matches!(enter_action, ControlPanelAction::OpenCpl { .. }));
+        assert!(enter_action.recomp_app_id().is_some());
+
+        // Escape navigates back from an active category.
+        state.set_view_mode(ControlPanelViewMode::ModernCategory);
+        state.enter_category(0);
+        assert_eq!(state.active_category, Some(0));
+        assert_eq!(
+            state.handle_key_down(compact_vp, VK_ESCAPE),
+            ControlPanelAction::BackToHome
+        );
+        assert_eq!(state.active_category, None);
     }
 }

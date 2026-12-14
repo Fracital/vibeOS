@@ -1,5 +1,5 @@
 //! Layout geometry, hit-testing, and screen-clamped popup positioning for
-//! modern (Win10/Win11) and legacy (Classic/XP/Win7) context menus.
+//! modern (Win8.1/Win10/Win11) and legacy (Classic/XP/Win7) context menus.
 
 use alloc::vec::Vec;
 
@@ -89,9 +89,35 @@ impl MenuMetrics {
                 gutter_separator_x: None,
                 glyph_advance: 7,
             },
+            MenuEra::Win81Metro => Self {
+                corner_radius: 0,
+                shadow_radius: 4,
+                shadow_offset_y: 2,
+                border_thickness: 1,
+                padding_x: 0,
+                padding_y: 4,
+                quick_bar_height: 0,
+                quick_btn_size: 0,
+                quick_btn_radius: 0,
+                quick_btn_gap: 0,
+                row_height: 32,
+                row_inset_x: 0,
+                row_pill_radius: 0,
+                separator_height: 9,
+                icon_gutter_w: 32,
+                icon_size: 16,
+                chevron_gutter_w: 22,
+                shortcut_gap: 20,
+                right_text_padding: 12,
+                min_width: 224,
+                max_width: 352,
+                submenu_overlap_x: 2,
+                gutter_separator_x: None,
+                glyph_advance: 7,
+            },
             MenuEra::Win7 => Self {
                 corner_radius: 0,
-                shadow_radius: 6,
+                shadow_radius: 4,
                 shadow_offset_y: 2,
                 border_thickness: 2,
                 padding_x: 2,
@@ -117,7 +143,7 @@ impl MenuMetrics {
             },
             MenuEra::Xp => Self {
                 corner_radius: 0,
-                shadow_radius: 4,
+                shadow_radius: 3,
                 shadow_offset_y: 2,
                 border_thickness: 1,
                 padding_x: 2,

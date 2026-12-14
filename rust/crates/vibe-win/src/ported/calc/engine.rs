@@ -31,12 +31,13 @@ pub const CHOP_MASKS: [u64; 4] = [
     0x0000_0000_0000_00FF, // 3: Byte  (8-bit)
 ];
 
-/// Calculator view mode (`nCalc` in `calc.c`: 0 = Scientific, 1 = Standard).
+/// Calculator view mode (`nCalc` in `calc.c`: 0 = Scientific, 1 = Standard, 2 = Programmer).
 // PORT-REF: calc.exe:calc.c:nCalc
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalcView {
     Scientific = 0,
     Standard = 1,
+    Programmer = 2,
 }
 
 /// Angle unit mode (`ANGLE_TYPE` / `nDecMode` in `calc.c`).
@@ -84,6 +85,16 @@ impl WordWidth {
             Self::Dword => 32,
             Self::Word => 16,
             Self::Byte => 8,
+        }
+    }
+
+    /// Sign-extend a masked unsigned value using this word width.
+    pub const fn sign_extend(self, u: u64) -> i64 {
+        match self {
+            Self::Byte => (u as u8 as i8) as i64,
+            Self::Word => (u as u16 as i16) as i64,
+            Self::Dword => (u as u32 as i32) as i64,
+            Self::Qword => u as i64,
         }
     }
 
@@ -539,10 +550,31 @@ impl CalcEngine {
         engine
     }
 
-    /// Returns true when non-decimal integer math is active (`F_INTMATH()`).
+    /// Returns true when integer math is active (`F_INTMATH()`, or Programmer mode).
     // PORT-REF: calc.exe:scicalc.h:F_INTMATH
     pub fn f_int_math(&self) -> bool {
-        self.n_radix != 10
+        self.n_radix != 10 || self.n_calc == CalcView::Programmer
+    }
+
+    fn convert_input_to_num(&self) -> CalcNum {
+        let mask = self.n_hex_mode.mask();
+        if self.n_calc == CalcView::Programmer && self.n_radix == 10 {
+            let clean: String = self
+                .gcio
+                .cns_num
+                .val
+                .chars()
+                .filter(|&c| c != self.dec_char)
+                .collect();
+            let parsed = clean.parse::<u64>().unwrap_or(0);
+            let val = if self.gcio.cns_num.f_neg {
+                parsed.wrapping_neg()
+            } else {
+                parsed
+            };
+            return CalcNum::Int(val & mask);
+        }
+        self.gcio.convert_to_num(self.n_radix, self.dec_char, mask)
     }
 
     /// Returns the trimmed display string (without the trailing space added to
@@ -605,7 +637,16 @@ impl CalcEngine {
     // PORT-REF: calc.exe:scimath.c:UpdateMaxIntDigits
     pub fn update_max_int_digits(&mut self) {
         if self.n_radix == 10 {
-            self.gc_int_digits = self.n_precision;
+            self.gc_int_digits = if self.n_calc == CalcView::Programmer {
+                match self.n_hex_mode {
+                    WordWidth::Byte => 3,
+                    WordWidth::Word => 5,
+                    WordWidth::Dword => 10,
+                    WordWidth::Qword => 19,
+                }
+            } else {
+                self.n_precision
+            };
         } else {
             let log2 = Self::quick_log2(self.n_radix).max(1);
             self.gc_int_digits = self.dw_word_bit_width / log2;
@@ -678,9 +719,7 @@ impl CalcEngine {
                 || w_param == IDM_PASTE
             {
                 self.gb_record = false;
-                self.ghno_num =
-                    self.gcio
-                        .convert_to_num(self.n_radix, self.dec_char, self.n_hex_mode.mask());
+                self.ghno_num = self.convert_input_to_num();
                 self.display_num();
             }
         } else if is_in(w_param, IDC_0, IDC_F) || w_param == IDC_PNT {
@@ -741,7 +780,7 @@ impl CalcEngine {
                     let prec_new = Self::operator_precedence(w_param);
                     let prec_cur = Self::operator_precedence(self.n_op_code);
 
-                    if prec_new > prec_cur && self.n_calc == CalcView::Scientific {
+                    if prec_new > prec_cur && self.n_calc != CalcView::Standard {
                         if self.n_prec_num < MAX_STACK_DEPTH {
                             self.ghno_prec_num[self.n_prec_num] = self.ghno_last_num;
                             self.n_prec_op[self.n_prec_num] = self.n_op_code;
@@ -837,6 +876,7 @@ impl CalcEngine {
             | IDM_ABOUT
             | IDM_SC
             | IDM_SSC
+            | IDM_PROGRAMMER
             | IDM_USE_SEPARATOR
             | IDM_HELPTOPICS => {
                 self.menu_functions(w_param);
@@ -881,6 +921,31 @@ impl CalcEngine {
             }
 
             IDC_EQU => {
+                // Auto-close any open parentheses before final evaluation.
+                while self.n_par_num > 0 && !self.b_error {
+                    if is_in(self.n_last_com, IDC_AND, IDC_PWR) {
+                        self.ghno_num = self.ghno_last_num;
+                    }
+                    self.do_operation(self.n_op_code, self.ghno_last_num);
+                    while self.n_prec_num > 0 {
+                        self.n_prec_num -= 1;
+                        let op = self.n_prec_op[self.n_prec_num];
+                        if op == 0 {
+                            break;
+                        }
+                        self.n_op_code = op;
+                        self.ghno_last_num = self.ghno_prec_num[self.n_prec_num];
+                        if !self.b_error {
+                            self.do_operation(self.n_op_code, self.ghno_last_num);
+                        }
+                    }
+                    self.n_par_num -= 1;
+                    self.ghno_last_num = self.ghno_par_num[self.n_par_num];
+                    self.n_op_code = self.n_op[self.n_par_num];
+                    self.n_last_com = IDC_CLOSEP;
+                }
+                self.par_text.clear();
+
                 loop {
                     if is_in(self.n_last_com, IDC_AND, IDC_PWR) {
                         self.ghno_num = self.ghno_last_num;
@@ -917,7 +982,6 @@ impl CalcEngine {
                     self.b_no_prev_equ = true;
                 }
 
-                // Clear any remaining open parentheses on `=` when error occurred or stack unwound.
                 self.b_change_op = false;
             }
 
@@ -999,11 +1063,7 @@ impl CalcEngine {
                         w_param = IDM_DWORD + (w_param - IDM_DEG);
                     }
                     if self.gb_record {
-                        self.ghno_num = self.gcio.convert_to_num(
-                            self.n_radix,
-                            self.dec_char,
-                            self.n_hex_mode.mask(),
-                        );
+                        self.ghno_num = self.convert_input_to_num();
                         self.gb_record = false;
                     }
                     self.n_hex_mode = WordWidth::from_index((w_param - IDM_QWORD) as usize);
@@ -1030,6 +1090,9 @@ impl CalcEngine {
             }
 
             IDC_MPLUS => {
+                if is_in(self.n_last_com, IDC_AND, IDC_PWR) {
+                    self.ghno_num = self.ghno_last_num;
+                }
                 if self.f_int_math() {
                     let mask = self.n_hex_mode.mask();
                     let a = self.ghno_mem.to_masked_u64(mask);
@@ -1042,6 +1105,9 @@ impl CalcEngine {
             }
 
             IDC_STORE => {
+                if is_in(self.n_last_com, IDC_AND, IDC_PWR) {
+                    self.ghno_num = self.ghno_last_num;
+                }
                 self.ghno_mem = self.ghno_num;
                 self.update_mem_text();
             }
@@ -1234,6 +1300,10 @@ impl CalcEngine {
                     let b = rhs.to_masked_u64(mask);
                     if b == 0 {
                         Err(SCERR_DIVIDEZERO)
+                    } else if self.n_radix == 10 {
+                        let sa = self.n_hex_mode.sign_extend(a);
+                        let sb = self.n_hex_mode.sign_extend(b);
+                        Ok(CalcNum::Int((sa.wrapping_div(sb) as u64) & mask))
                     } else {
                         Ok(CalcNum::Int((a / b) & mask))
                     }
@@ -1253,6 +1323,10 @@ impl CalcEngine {
                     let b = rhs.to_masked_u64(mask);
                     if b == 0 {
                         Err(SCERR_DIVIDEZERO)
+                    } else if self.n_radix == 10 {
+                        let sa = self.n_hex_mode.sign_extend(a);
+                        let sb = self.n_hex_mode.sign_extend(b);
+                        Ok(CalcNum::Int((sa.wrapping_rem(sb) as u64) & mask))
                     } else {
                         Ok(CalcNum::Int((a % b) & mask))
                     }
@@ -1652,7 +1726,11 @@ impl CalcEngine {
     // PORT-REF: calc.exe:scidisp.c:DisplayNum
     pub fn display_num(&mut self) {
         if self.gb_record {
-            self.gpsz_num = self.gcio.convert_to_string(self.n_radix, self.dec_char);
+            let mut s = self.gcio.convert_to_string(self.n_radix, self.dec_char);
+            if self.n_calc == CalcView::Programmer && s.ends_with(self.dec_char) {
+                s.pop();
+            }
+            self.gpsz_num = s;
         } else if !self.f_int_math() {
             self.gpsz_num = self.format_decimal(self.ghno_num.as_f64());
         } else {
@@ -1663,6 +1741,7 @@ impl CalcEngine {
                 16 => format!("{:X}", u),
                 8 => format!("{:o}", u),
                 2 => format!("{:b}", u),
+                10 => format!("{}", self.n_hex_mode.sign_extend(u)),
                 _ => format!("{}", u),
             };
         }
@@ -1842,11 +1921,11 @@ impl CalcEngine {
                 self.about_requested = true;
             }
 
-            IDM_SC | IDM_SSC => {
-                let new_view = if n_func == IDM_SC {
-                    CalcView::Scientific
-                } else {
-                    CalcView::Standard
+            IDM_SC | IDM_SSC | IDM_PROGRAMMER => {
+                let new_view = match n_func {
+                    IDM_SC => CalcView::Scientific,
+                    IDM_PROGRAMMER => CalcView::Programmer,
+                    _ => CalcView::Standard,
                 };
                 if self.n_calc != new_view {
                     if self.stat_open && self.n_calc == CalcView::Scientific {
@@ -2017,20 +2096,23 @@ impl CalcEngine {
         if (IDC_0..=IDC_F).contains(&id) {
             return ((id - IDC_0) as i32) < self.n_radix;
         }
+        if id == IDC_PNT {
+            return !self.f_int_math();
+        }
         if matches!(
             id,
             IDC_FE | IDC_DMS | IDC_SIN | IDC_COS | IDC_TAN | IDC_EXP | IDC_PI
         ) {
-            return self.n_radix == 10;
+            return self.n_calc == CalcView::Scientific && self.n_radix == 10;
         }
         if (IDC_QWORD..=IDC_BYTE).contains(&id) {
-            return self.n_radix != 10;
+            return self.n_calc == CalcView::Programmer || self.n_radix != 10;
         }
         if (IDC_DEG..=IDC_GRAD).contains(&id) {
-            return self.n_radix == 10;
+            return self.n_calc == CalcView::Scientific && self.n_radix == 10;
         }
         if (IDC_AVE..=IDC_DATA).contains(&id) {
-            return self.stat_open;
+            return self.n_calc == CalcView::Scientific && self.stat_open;
         }
         true
     }

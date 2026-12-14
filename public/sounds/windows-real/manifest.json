@@ -1,0 +1,610 @@
+{
+  "schemaVersion": 1,
+  "totalFiles": 47,
+  "totalBytes": 5266696,
+  "totalMiB": 5.023,
+  "filesByDirectory": {
+    "win31": 4,
+    "win95": 1,
+    "win98": 9,
+    "winnt4": 2,
+    "win2k": 4,
+    "win7": 19,
+    "win11": 8
+  },
+  "editions": {
+    "win31": {
+      "startup": "/sounds/windows-real/win31/tada.wav",
+      "logon": "/sounds/windows-real/win31/tada.wav",
+      "shutdown": "/sounds/windows-real/win31/chimes.wav",
+      "logoff": "/sounds/windows-real/win31/chimes.wav",
+      "default": "/sounds/windows-real/win31/ding.wav",
+      "ding": "/sounds/windows-real/win31/ding.wav",
+      "exclamation": "/sounds/windows-real/win31/chord.wav",
+      "critical": "/sounds/windows-real/win31/chord.wav",
+      "error": "/sounds/windows-real/win31/chord.wav",
+      "asterisk": "/sounds/windows-real/win31/chord.wav",
+      "notify": "/sounds/windows-real/win31/tada.wav",
+      "balloon": "/sounds/windows-real/win31/ding.wav"
+    },
+    "win95": {
+      "startup": "/sounds/windows-real/win95/startup.wav",
+      "logon": "/sounds/windows-real/win95/startup.wav",
+      "shutdown": "/sounds/windows-real/win31/chimes.wav",
+      "logoff": "/sounds/windows-real/win31/chimes.wav",
+      "default": "/sounds/windows-real/win31/ding.wav",
+      "ding": "/sounds/windows-real/win31/ding.wav",
+      "exclamation": "/sounds/windows-real/win31/chord.wav",
+      "critical": "/sounds/windows-real/win31/chord.wav",
+      "error": "/sounds/windows-real/win31/chord.wav",
+      "asterisk": "/sounds/windows-real/win31/chord.wav",
+      "notify": "/sounds/windows-real/win31/tada.wav",
+      "balloon": "/sounds/windows-real/win31/ding.wav",
+      "recycle": "/sounds/windows-real/win98/recycle.wav"
+    },
+    "win98": {
+      "startup": "/sounds/windows-real/win98/startup.wav",
+      "logon": "/sounds/windows-real/win98/startup.wav",
+      "shutdown": "/sounds/windows-real/win98/logoff.wav",
+      "logoff": "/sounds/windows-real/win98/logoff.wav",
+      "default": "/sounds/windows-real/win98/ding.wav",
+      "ding": "/sounds/windows-real/win98/ding.wav",
+      "exclamation": "/sounds/windows-real/win98/chord.wav",
+      "critical": "/sounds/windows-real/win98/chord.wav",
+      "error": "/sounds/windows-real/win98/chord.wav",
+      "asterisk": "/sounds/windows-real/win98/chord.wav",
+      "notify": "/sounds/windows-real/win98/notify.wav",
+      "balloon": "/sounds/windows-real/win98/notify.wav",
+      "menuPopup": "/sounds/windows-real/win98/nav-click.wav",
+      "navClick": "/sounds/windows-real/win98/nav-click.wav",
+      "recycle": "/sounds/windows-real/win98/recycle.wav"
+    },
+    "winme": {
+      "startup": "/sounds/windows-real/win2k/logon.wav",
+      "logon": "/sounds/windows-real/win2k/logon.wav",
+      "shutdown": "/sounds/windows-real/win2k/logoff.wav",
+      "logoff": "/sounds/windows-real/win2k/logoff.wav",
+      "default": "/sounds/windows-real/win98/ding.wav",
+      "ding": "/sounds/windows-real/win98/ding.wav",
+      "exclamation": "/sounds/windows-real/win98/chord.wav",
+      "critical": "/sounds/windows-real/win98/chord.wav",
+      "error": "/sounds/windows-real/win98/chord.wav",
+      "asterisk": "/sounds/windows-real/win98/chord.wav",
+      "notify": "/sounds/windows-real/win98/notify.wav",
+      "balloon": "/sounds/windows-real/win98/notify.wav",
+      "menuPopup": "/sounds/windows-real/win98/nav-click.wav",
+      "navClick": "/sounds/windows-real/win98/nav-click.wav",
+      "recycle": "/sounds/windows-real/win98/recycle.wav"
+    },
+    "winnt4": {
+      "startup": "/sounds/windows-real/winnt4/logon.wav",
+      "logon": "/sounds/windows-real/winnt4/logon.wav",
+      "shutdown": "/sounds/windows-real/winnt4/logoff.wav",
+      "logoff": "/sounds/windows-real/winnt4/logoff.wav",
+      "default": "/sounds/windows-real/win31/ding.wav",
+      "ding": "/sounds/windows-real/win31/ding.wav",
+      "exclamation": "/sounds/windows-real/win31/chord.wav",
+      "critical": "/sounds/windows-real/win31/chord.wav",
+      "error": "/sounds/windows-real/win31/chord.wav",
+      "asterisk": "/sounds/windows-real/win31/chord.wav",
+      "notify": "/sounds/windows-real/win31/tada.wav",
+      "balloon": "/sounds/windows-real/win31/ding.wav"
+    },
+    "win2k": {
+      "startup": "/sounds/windows-real/win2k/logon.wav",
+      "logon": "/sounds/windows-real/win2k/logon.wav",
+      "shutdown": "/sounds/windows-real/win2k/logoff.wav",
+      "logoff": "/sounds/windows-real/win2k/logoff.wav",
+      "default": "/sounds/windows-real/win98/ding.wav",
+      "ding": "/sounds/windows-real/win98/ding.wav",
+      "exclamation": "/sounds/windows-real/win98/chord.wav",
+      "critical": "/sounds/windows-real/win98/chord.wav",
+      "error": "/sounds/windows-real/win98/chord.wav",
+      "asterisk": "/sounds/windows-real/win98/chord.wav",
+      "notify": "/sounds/windows-real/win98/notify.wav",
+      "balloon": "/sounds/windows-real/win98/notify.wav",
+      "menuPopup": "/sounds/windows-real/win98/nav-click.wav",
+      "navClick": "/sounds/windows-real/win98/nav-click.wav",
+      "recycle": "/sounds/windows-real/win98/recycle.wav",
+      "hardwareInsert": "/sounds/windows-real/win2k/hardware-insert.wav",
+      "hardwareRemove": "/sounds/windows-real/win2k/hardware-remove.wav",
+      "deviceConnect": "/sounds/windows-real/win2k/hardware-insert.wav",
+      "deviceDisconnect": "/sounds/windows-real/win2k/hardware-remove.wav"
+    },
+    "winxp": {
+      "startup": "/sounds/windows-real/win2k/logon.wav",
+      "logon": "/sounds/windows-real/win2k/logon.wav",
+      "shutdown": "/sounds/windows-real/win2k/logoff.wav",
+      "logoff": "/sounds/windows-real/win2k/logoff.wav",
+      "default": "/sounds/windows-real/win98/ding.wav",
+      "ding": "/sounds/windows-real/win98/ding.wav",
+      "exclamation": "/sounds/windows-real/win98/chord.wav",
+      "critical": "/sounds/windows-real/win98/chord.wav",
+      "error": "/sounds/windows-real/win98/chord.wav",
+      "asterisk": "/sounds/windows-real/win98/chord.wav",
+      "notify": "/sounds/windows-real/win98/notify.wav",
+      "balloon": "/sounds/windows-real/win98/notify.wav",
+      "menuPopup": "/sounds/windows-real/win98/nav-click.wav",
+      "navClick": "/sounds/windows-real/win98/nav-click.wav",
+      "recycle": "/sounds/windows-real/win98/recycle.wav",
+      "hardwareInsert": "/sounds/windows-real/win2k/hardware-insert.wav",
+      "hardwareRemove": "/sounds/windows-real/win2k/hardware-remove.wav",
+      "deviceConnect": "/sounds/windows-real/win2k/hardware-insert.wav",
+      "deviceDisconnect": "/sounds/windows-real/win2k/hardware-remove.wav"
+    },
+    "win7": {
+      "startup": "/sounds/windows-real/win7/startup.wav",
+      "logon": "/sounds/windows-real/win7/logon.wav",
+      "logoff": "/sounds/windows-real/win7/logoff.wav",
+      "shutdown": "/sounds/windows-real/win7/shutdown.wav",
+      "default": "/sounds/windows-real/win7/default.wav",
+      "ding": "/sounds/windows-real/win7/ding.wav",
+      "exclamation": "/sounds/windows-real/win7/exclamation.wav",
+      "critical": "/sounds/windows-real/win7/critical.wav",
+      "error": "/sounds/windows-real/win7/error.wav",
+      "asterisk": "/sounds/windows-real/win7/error.wav",
+      "notify": "/sounds/windows-real/win7/notify.wav",
+      "balloon": "/sounds/windows-real/win7/balloon.wav",
+      "menuPopup": "/sounds/windows-real/win7/menu.wav",
+      "navClick": "/sounds/windows-real/win7/nav-click.wav",
+      "recycle": "/sounds/windows-real/win7/recycle.wav",
+      "hardwareInsert": "/sounds/windows-real/win7/hardware-insert.wav",
+      "hardwareRemove": "/sounds/windows-real/win7/hardware-remove.wav",
+      "deviceConnect": "/sounds/windows-real/win7/hardware-insert.wav",
+      "deviceDisconnect": "/sounds/windows-real/win7/hardware-remove.wav",
+      "uac": "/sounds/windows-real/win7/uac.wav",
+      "minimize": "/sounds/windows-real/win7/minimize.wav",
+      "maximize": "/sounds/windows-real/win7/restore.wav"
+    },
+    "win81": {
+      "startup": "/sounds/windows-real/win7/startup.wav",
+      "logon": "/sounds/windows-real/win11/logon.wav",
+      "logoff": "/sounds/windows-real/win7/logoff.wav",
+      "shutdown": "/sounds/windows-real/win7/shutdown.wav",
+      "default": "/sounds/windows-real/win11/background.wav",
+      "ding": "/sounds/windows-real/win11/background.wav",
+      "exclamation": "/sounds/windows-real/win11/background.wav",
+      "critical": "/sounds/windows-real/win11/foreground.wav",
+      "error": "/sounds/windows-real/win11/foreground.wav",
+      "asterisk": "/sounds/windows-real/win11/background.wav",
+      "notify": "/sounds/windows-real/win11/notify.wav",
+      "balloon": "/sounds/windows-real/win11/notify.wav",
+      "menuPopup": "/sounds/windows-real/win7/menu.wav",
+      "navClick": "/sounds/windows-real/win7/nav-click.wav",
+      "recycle": "/sounds/windows-real/win7/recycle.wav",
+      "hardwareInsert": "/sounds/windows-real/win11/hardware-insert.wav",
+      "hardwareRemove": "/sounds/windows-real/win11/hardware-remove.wav",
+      "deviceConnect": "/sounds/windows-real/win11/hardware-insert.wav",
+      "deviceDisconnect": "/sounds/windows-real/win11/hardware-remove.wav",
+      "uac": "/sounds/windows-real/win11/foreground.wav",
+      "minimize": "/sounds/windows-real/win7/minimize.wav",
+      "maximize": "/sounds/windows-real/win7/restore.wav"
+    },
+    "win10": {
+      "startup": "/sounds/windows-real/win7/startup.wav",
+      "logon": "/sounds/windows-real/win11/logon.wav",
+      "logoff": "/sounds/windows-real/win7/logoff.wav",
+      "shutdown": "/sounds/windows-real/win7/shutdown.wav",
+      "default": "/sounds/windows-real/win11/background.wav",
+      "ding": "/sounds/windows-real/win11/background.wav",
+      "exclamation": "/sounds/windows-real/win11/background.wav",
+      "critical": "/sounds/windows-real/win11/foreground.wav",
+      "error": "/sounds/windows-real/win11/foreground.wav",
+      "asterisk": "/sounds/windows-real/win11/background.wav",
+      "notify": "/sounds/windows-real/win11/notify.wav",
+      "balloon": "/sounds/windows-real/win11/notify.wav",
+      "menuPopup": "/sounds/windows-real/win7/menu.wav",
+      "navClick": "/sounds/windows-real/win7/nav-click.wav",
+      "recycle": "/sounds/windows-real/win7/recycle.wav",
+      "hardwareInsert": "/sounds/windows-real/win11/hardware-insert.wav",
+      "hardwareRemove": "/sounds/windows-real/win11/hardware-remove.wav",
+      "deviceConnect": "/sounds/windows-real/win11/hardware-insert.wav",
+      "deviceDisconnect": "/sounds/windows-real/win11/hardware-remove.wav",
+      "uac": "/sounds/windows-real/win11/foreground.wav",
+      "minimize": "/sounds/windows-real/win7/minimize.wav",
+      "maximize": "/sounds/windows-real/win7/restore.wav"
+    },
+    "win11": {
+      "startup": "/sounds/windows-real/win11/startup.wav",
+      "logon": "/sounds/windows-real/win11/logon.wav",
+      "logoff": "/sounds/windows-real/win7/logoff.wav",
+      "shutdown": "/sounds/windows-real/win7/shutdown.wav",
+      "default": "/sounds/windows-real/win11/background.wav",
+      "ding": "/sounds/windows-real/win11/background.wav",
+      "exclamation": "/sounds/windows-real/win11/background.wav",
+      "critical": "/sounds/windows-real/win11/foreground.wav",
+      "error": "/sounds/windows-real/win11/foreground.wav",
+      "asterisk": "/sounds/windows-real/win11/background.wav",
+      "notify": "/sounds/windows-real/win11/notify.wav",
+      "balloon": "/sounds/windows-real/win11/notify.wav",
+      "menuPopup": "/sounds/windows-real/win7/menu.wav",
+      "navClick": "/sounds/windows-real/win7/nav-click.wav",
+      "recycle": "/sounds/windows-real/win7/recycle.wav",
+      "hardwareInsert": "/sounds/windows-real/win11/hardware-insert.wav",
+      "hardwareRemove": "/sounds/windows-real/win11/hardware-remove.wav",
+      "deviceConnect": "/sounds/windows-real/win11/hardware-insert.wav",
+      "deviceDisconnect": "/sounds/windows-real/win11/hardware-remove.wav",
+      "uac": "/sounds/windows-real/win11/foreground.wav",
+      "minimize": "/sounds/windows-real/win7/minimize.wav",
+      "maximize": "/sounds/windows-real/win7/restore.wav"
+    }
+  },
+  "files": {
+    "win31/chimes.wav": {
+      "sourceEdition": "win31",
+      "sourcePath": "/WINDOWS/CHIMES.WAV",
+      "rawBytes": 15920,
+      "bytes": 15920,
+      "downsampled": false,
+      "sha256": "84798041819704f56ec141ecf2cdc12b95eb8b2c5b4315ba84cab89b820e6060"
+    },
+    "win31/chord.wav": {
+      "sourceEdition": "win31",
+      "sourcePath": "/WINDOWS/CHORD.WAV",
+      "rawBytes": 24982,
+      "bytes": 24982,
+      "downsampled": false,
+      "sha256": "e30478918dbcbc8b514915b721992f9f76c2e19b72ef0f418dd1bf8b3c38afd5"
+    },
+    "win31/ding.wav": {
+      "sourceEdition": "win31",
+      "sourcePath": "/WINDOWS/DING.WAV",
+      "rawBytes": 11598,
+      "bytes": 11598,
+      "downsampled": false,
+      "sha256": "b5ad2d751f7cab05d61b372d6a41ce00a49ca653a9cbfaf6f6e093bf01415cd9"
+    },
+    "win31/tada.wav": {
+      "sourceEdition": "win31",
+      "sourcePath": "/WINDOWS/TADA.WAV",
+      "rawBytes": 27804,
+      "bytes": 27804,
+      "downsampled": false,
+      "sha256": "e78187f27ea746aee7ceda0d8daf701d8d3dc469b24c7b25b71fa32bf773b136"
+    },
+    "win95/startup.wav": {
+      "sourceEdition": "win95",
+      "sourcePath": "/WINDOWS/MEDIA/The Microsoft Sound.wav",
+      "rawBytes": 135876,
+      "bytes": 135876,
+      "downsampled": false,
+      "sha256": "9d667f61d830fc908405d2392a2d695abd046437a2859e9289984fae2e62c0a2"
+    },
+    "win98/startup.wav": {
+      "sourceEdition": "win98",
+      "sourcePath": "/WINDOWS/MEDIA/The Microsoft Sound.wav",
+      "rawBytes": 693212,
+      "bytes": 346674,
+      "downsampled": true,
+      "sha256": "1011c6d2e98ee97541af90040e9b9b9b0e07f543e17687eec924a4d2b22a2a9b"
+    },
+    "win98/logoff.wav": {
+      "sourceEdition": "win98",
+      "sourcePath": "/WINDOWS/MEDIA/LOGOFF.WAV",
+      "rawBytes": 313116,
+      "bytes": 156626,
+      "downsampled": true,
+      "sha256": "bcc2d448a5e9690022e44a3e16f5f3377db1fa0fa15a93dfb20d331445a8f981"
+    },
+    "win98/chimes.wav": {
+      "sourceEdition": "win98",
+      "sourcePath": "/WINDOWS/MEDIA/CHIMES.WAV",
+      "rawBytes": 55776,
+      "bytes": 55776,
+      "downsampled": false,
+      "sha256": "31c85c00b252ce9fbee39cf6f0b2bc2039950c91ebdc9a5524ba159eed165f29"
+    },
+    "win98/chord.wav": {
+      "sourceEdition": "win98",
+      "sourcePath": "/WINDOWS/MEDIA/CHORD.WAV",
+      "rawBytes": 97016,
+      "bytes": 97016,
+      "downsampled": false,
+      "sha256": "ee94302491c85b010d55c48058142420ec356467b88ec43131fc0d0b0600c259"
+    },
+    "win98/ding.wav": {
+      "sourceEdition": "win98",
+      "sourcePath": "/WINDOWS/MEDIA/DING.WAV",
+      "rawBytes": 80856,
+      "bytes": 80856,
+      "downsampled": false,
+      "sha256": "47a423798ff67d9c00f1607f470573d80653b7581475fa850a557c46b06a104a"
+    },
+    "win98/notify.wav": {
+      "sourceEdition": "win98",
+      "sourcePath": "/WINDOWS/MEDIA/NOTIFY.WAV",
+      "rawBytes": 119384,
+      "bytes": 119384,
+      "downsampled": false,
+      "sha256": "160e0fa1d103850311bd16f74dd448b2b93ff690e10bc8ddc866d03e1aa8825b"
+    },
+    "win98/recycle.wav": {
+      "sourceEdition": "win98",
+      "sourcePath": "/WINDOWS/MEDIA/RECYCLE.WAV",
+      "rawBytes": 25434,
+      "bytes": 25434,
+      "downsampled": false,
+      "sha256": "94b978244f9184b6792271c48fb3372dcc35f11c3d826c663c5973336acae010"
+    },
+    "win98/nav-click.wav": {
+      "sourceEdition": "win98",
+      "sourcePath": "/WINDOWS/MEDIA/START.WAV",
+      "rawBytes": 1192,
+      "bytes": 1192,
+      "downsampled": false,
+      "sha256": "eff8f5a74d7499b0991ff42e7963927ad37a17d63ef13ee784b849cae2808ada"
+    },
+    "win98/tada.wav": {
+      "sourceEdition": "win98",
+      "sourcePath": "/WINDOWS/MEDIA/TADA.WAV",
+      "rawBytes": 171100,
+      "bytes": 171100,
+      "downsampled": false,
+      "sha256": "18bc62150edbb6bc61908d59222f44729fa60292f4ace7c615a6667ce6bdf676"
+    },
+    "winnt4/logon.wav": {
+      "sourceEdition": "winnt4",
+      "sourcePath": "/WINNT/Media/Windows NT Logon Sound.wav",
+      "rawBytes": 439824,
+      "bytes": 219962,
+      "downsampled": true,
+      "sha256": "ee13bc76e05986a360ca27876cc7b898651d5c6ab78527367f3d1097b2d297e0"
+    },
+    "winnt4/logoff.wav": {
+      "sourceEdition": "winnt4",
+      "sourcePath": "/WINNT/Media/Windows NT Logoff Sound.wav",
+      "rawBytes": 439824,
+      "bytes": 219962,
+      "downsampled": true,
+      "sha256": "57ca77a81645429d31a9ca131e27f897e65d2182d02911924da3ffd02bb8e6fe"
+    },
+    "win2k/logon.wav": {
+      "sourceEdition": "win2k",
+      "sourcePath": "/WINNT/Media/Windows Logon Sound.wav",
+      "rawBytes": 486188,
+      "bytes": 243150,
+      "downsampled": true,
+      "sha256": "3c4c0b7c4c962b005ed8a09810f440bfae8175a585cf71eb5f90041c9f60d856"
+    },
+    "win2k/logoff.wav": {
+      "sourceEdition": "win2k",
+      "sourcePath": "/WINNT/Media/Windows Logoff Sound.wav",
+      "rawBytes": 344108,
+      "bytes": 172110,
+      "downsampled": true,
+      "sha256": "e57b18e72b8f0fd58921749d6c1ff7b724f91d132ec4b61763f7543593d555e3"
+    },
+    "win2k/hardware-insert.wav": {
+      "sourceEdition": "win2k",
+      "sourcePath": "/WINNT/Media/ir_begin.wav",
+      "rawBytes": 15906,
+      "bytes": 15906,
+      "downsampled": false,
+      "sha256": "0689ba15df8e37b71bfe9dc0a35767611f8e7140292c07800fe2658c6d29d292"
+    },
+    "win2k/hardware-remove.wav": {
+      "sourceEdition": "win2k",
+      "sourcePath": "/WINNT/Media/ir_end.wav",
+      "rawBytes": 42728,
+      "bytes": 42728,
+      "downsampled": false,
+      "sha256": "14f186f81200df7671b8081496e87d3baf288562d513692a6a2418a85d17d22a"
+    },
+    "win7/startup.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/System32/imageres.dll#WAVE/5080",
+      "rawBytes": 880684,
+      "bytes": 220238,
+      "downsampled": true,
+      "sha256": "9236906563a40ee8e154b5d21f5b35bd0c02a11c3be0112308c4dd6a17439c96"
+    },
+    "win7/logon.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Logon Sound.wav",
+      "rawBytes": 157412,
+      "bytes": 157412,
+      "downsampled": false,
+      "sha256": "3d9908bad270909fc063e4cf26e9da35cf5c36bc3074fe6fc9a50ebc7777227e"
+    },
+    "win7/logoff.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Logoff Sound.wav",
+      "rawBytes": 190388,
+      "bytes": 95250,
+      "downsampled": true,
+      "sha256": "af48ba571d15b8e08b8efe8c304f9b2091b1c45814330674be3c812e7787bc33"
+    },
+    "win7/shutdown.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Shutdown.wav",
+      "rawBytes": 169444,
+      "bytes": 169444,
+      "downsampled": false,
+      "sha256": "76a53d12ace9bb89b424da5e419fe25a06725d80d13901b12d190b24d9a4edbd"
+    },
+    "win7/default.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Default.wav",
+      "rawBytes": 72620,
+      "bytes": 72620,
+      "downsampled": false,
+      "sha256": "6fc1edd17679bb2af8a844aa9b7da03fc72c55cf55eded8c3a5b99e52d96d11e"
+    },
+    "win7/ding.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Ding.wav",
+      "rawBytes": 191788,
+      "bytes": 95950,
+      "downsampled": true,
+      "sha256": "05c96a647eeb943bcf8f095d495ddedd96447517224cbd7df043b2652a686934"
+    },
+    "win7/exclamation.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Exclamation.wav",
+      "rawBytes": 240284,
+      "bytes": 60138,
+      "downsampled": true,
+      "sha256": "e907d6d17840d82247579876904e968f3b0538081a7ef03d2cbd0f1a8aa74431"
+    },
+    "win7/critical.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Critical Stop.wav",
+      "rawBytes": 159276,
+      "bytes": 159276,
+      "downsampled": false,
+      "sha256": "27dc9782ffaa29c830158374afb9370f4df32d03b592e83251b55e0a8e972b98"
+    },
+    "win7/error.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Error.wav",
+      "rawBytes": 171564,
+      "bytes": 171564,
+      "downsampled": false,
+      "sha256": "217e7bbcba8b6f5af6b4ceb03f11b5d8393862b7aae56db6278911968a48c8b2"
+    },
+    "win7/notify.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Notify.wav",
+      "rawBytes": 227372,
+      "bytes": 56910,
+      "downsampled": true,
+      "sha256": "51e451593ef53f5ae4fb28953573ec9c0486a03dcdbc5cfc3ac6317e408c1783"
+    },
+    "win7/balloon.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Balloon.wav",
+      "rawBytes": 178220,
+      "bytes": 178220,
+      "downsampled": false,
+      "sha256": "1e646954174841eb594f8573dc761276d3132b2389554709ad7d44e6772d7a7d"
+    },
+    "win7/menu.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Menu Command.wav",
+      "rawBytes": 26124,
+      "bytes": 26124,
+      "downsampled": false,
+      "sha256": "66bcd3c2c60a62709131233d4eea48f7d53f7fdfe22dd5dcb0d03b3f94c48ad1"
+    },
+    "win7/nav-click.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Navigation Start.wav",
+      "rawBytes": 11340,
+      "bytes": 11340,
+      "downsampled": false,
+      "sha256": "682c8a7cf410de17c249775aee568ec1f9e3341bd4409e96ccbba4882f1d8670"
+    },
+    "win7/recycle.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Recycle.wav",
+      "rawBytes": 95404,
+      "bytes": 95404,
+      "downsampled": false,
+      "sha256": "f1eb9d205799a5b803b1df4de4e8feb54acd1a9ac9f3732b1a17a0cff02d71a7"
+    },
+    "win7/hardware-insert.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Hardware Insert.wav",
+      "rawBytes": 100780,
+      "bytes": 100780,
+      "downsampled": false,
+      "sha256": "2536d34c366b343cc07b53850ae800fadc608149fe4d04357fefa80b447a1c1e"
+    },
+    "win7/hardware-remove.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Hardware Remove.wav",
+      "rawBytes": 94252,
+      "bytes": 94252,
+      "downsampled": false,
+      "sha256": "fe1ad6c8b2fdbb60b7c3b5f5303165f713745f05aaf85e0bd358eb3b81700e98"
+    },
+    "win7/uac.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows User Account Control.wav",
+      "rawBytes": 81452,
+      "bytes": 81452,
+      "downsampled": false,
+      "sha256": "cf6c22452ff7e392cfdfb09a2736c40bc0ef47dc8285df2401d7a4c84d084804"
+    },
+    "win7/minimize.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Minimize.wav",
+      "rawBytes": 129580,
+      "bytes": 129580,
+      "downsampled": false,
+      "sha256": "3b71ca5a67432991ffa159d082cbf96c7948ad2db7486e6d491063d68863e3c2"
+    },
+    "win7/restore.wav": {
+      "sourceEdition": "win7",
+      "sourcePath": "/Windows/Media/Windows Restore.wav",
+      "rawBytes": 154924,
+      "bytes": 154924,
+      "downsampled": false,
+      "sha256": "e201003b7edd20e3e8de9921e358668a5fd84bc650bcd7ded06fad5f3bff0a49"
+    },
+    "win11/startup.wav": {
+      "sourceEdition": "win11",
+      "sourcePath": "/Windows/SystemResources/imageres.dll.mun#WAVE/5080",
+      "rawBytes": 629804,
+      "bytes": 144726,
+      "downsampled": true,
+      "sha256": "c7bcac17f162aa56153e3acdede1fa8af2db7b2a9c68082e01578386a1975f49"
+    },
+    "win11/logon.wav": {
+      "sourceEdition": "win11",
+      "sourcePath": "/Windows/Media/Windows Logon.wav",
+      "rawBytes": 384496,
+      "bytes": 192304,
+      "downsampled": true,
+      "sha256": "9df028232eea9e07137c6c6a603422b47bac7d2fcdae50de70422098cf269ee2"
+    },
+    "win11/background.wav": {
+      "sourceEdition": "win11",
+      "sourcePath": "/Windows/Media/Windows Background.wav",
+      "rawBytes": 247624,
+      "bytes": 56944,
+      "downsampled": true,
+      "sha256": "71d8cadfffe6992a3db820df4bcb220d7808e7b2b426bc79b3161ce3446feec3"
+    },
+    "win11/foreground.wav": {
+      "sourceEdition": "win11",
+      "sourcePath": "/Windows/Media/Windows Foreground.wav",
+      "rawBytes": 405040,
+      "bytes": 93102,
+      "downsampled": true,
+      "sha256": "8f2165cadf7a364d0e2cdf2695f290ec4e42725a678cd6e44833f751896befaa"
+    },
+    "win11/notify.wav": {
+      "sourceEdition": "win11",
+      "sourcePath": "/Windows/Media/Windows Notify System Generic.wav",
+      "rawBytes": 248092,
+      "bytes": 57052,
+      "downsampled": true,
+      "sha256": "926b37d16f40c4d6693e088c86352d4aee00ae4c66fe3b40d69b239c574b4acd"
+    },
+    "win11/hardware-insert.wav": {
+      "sourceEdition": "win11",
+      "sourcePath": "/Windows/Media/Windows Hardware Insert.wav",
+      "rawBytes": 125220,
+      "bytes": 125220,
+      "downsampled": false,
+      "sha256": "39dd14af42b9a269c57e8d7ce28f32f8a9dbc1b62747975f6ca3c83bc1a19eb8"
+    },
+    "win11/hardware-remove.wav": {
+      "sourceEdition": "win11",
+      "sourcePath": "/Windows/Media/Windows Hardware Remove.wav",
+      "rawBytes": 161580,
+      "bytes": 161580,
+      "downsampled": false,
+      "sha256": "f88afeb43a625256cc7e41c2d114b398f13de5470c4419948d7328ca580ee608"
+    },
+    "win11/unlock.wav": {
+      "sourceEdition": "win11",
+      "sourcePath": "/Windows/Media/Windows Unlock.wav",
+      "rawBytes": 241708,
+      "bytes": 120834,
+      "downsampled": true,
+      "sha256": "52ea1f6360aacf4f8aa1020a99f0c275e4f3fcc96cd8cc975541f21844d2da46"
+    }
+  }
+}

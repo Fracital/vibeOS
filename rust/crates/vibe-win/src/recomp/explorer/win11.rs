@@ -11,10 +11,36 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ported::rounded_corners_sdf::{
+    clip_surface_rounded_corners_rgba32, draw_elevation_shadow_rgba32,
+    fill_rounded_rect_sdf_rgba32, stroke_rounded_rect_sdf_rgba32, CornerPreference, CornerRadii,
+    ElevationPreset, Rect as SdfRect, Rgba as SdfRgba,
+};
+use crate::ported::text_render::{
+    draw_text_rgba32, install_font_smoothing_mode, measure_text_px, TextStyle,
+    WindowsFontSmoothingMode,
+};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
 };
+
+// ---------------------------------------------------------------------------
+// Windows 11 Mica Explorer visual chrome constants
+// ---------------------------------------------------------------------------
+
+/// Authentic Windows 11 Mica titlebar height in logical pixels (32px).
+pub const WIN11_TITLEBAR_HEIGHT: i32 = 32;
+/// Authentic Windows 11 DWM rounded corner radius (`DWMWCP_ROUND` = 8px).
+pub const WIN11_CORNER_RADIUS_PX: f32 = 8.0;
+/// Authentic Windows 11 outer 1px hairline border color (`#00000024`).
+pub const WIN11_BORDER_RGBA: [u8; 4] = [0x00, 0x00, 0x00, 0x24];
+/// Authentic Windows 11 caption button width (46x32 per Minimize/Maximize/Close).
+pub const WIN11_CAPTION_BTN_WIDTH: i32 = 46;
+/// Default Snap Layouts hover flyout width in logical pixels (3x2 grid).
+pub const WIN11_SNAP_FLYOUT_WIDTH: i32 = 248;
+/// Default Snap Layouts hover flyout height in logical pixels.
+pub const WIN11_SNAP_FLYOUT_HEIGHT: i32 = 136;
 
 // ---------------------------------------------------------------------------
 // Authentic PE metadata and Win32 window class / message identifiers
@@ -1431,6 +1457,64 @@ pub enum Win11SortOrder {
     Descending,
 }
 
+/// Windows 11 caption button slots in the 32px Mica titlebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Win11CaptionButton {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+/// Windows 11 Snap Layouts templates shown when hovering the Maximize button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Win11SnapLayoutKind {
+    /// Two equal 50% | 50% vertical halves.
+    Split5050,
+    /// Asymmetric 66% | 33% split.
+    Split6633,
+    /// Three equal 33% | 33% | 33% columns.
+    ThreeColumns,
+    /// 50% left half with two 50%x50% right quarters.
+    MainAndTwoRight,
+    /// Four equal 2x2 quadrants.
+    FourQuadrants,
+    /// 25% | 50% | 25% ultrawide focus layout.
+    CenterFocus,
+}
+
+/// Concrete Snap Layout zone selected from the Win 11 Snap Layouts flyout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Win11SnapZone {
+    pub layout: Win11SnapLayoutKind,
+    pub zone_index: u8,
+    /// Relative work-area rectangle in integer percentages `(x_pct, y_pct, w_pct, h_pct)`.
+    pub bounds_pct: (u8, u8, u8, u8),
+}
+
+const SNAP_ZONES_SPLIT_50_50: &[(u8, u8, u8, u8)] = &[(0, 0, 50, 100), (50, 0, 50, 100)];
+const SNAP_ZONES_SPLIT_66_33: &[(u8, u8, u8, u8)] = &[(0, 0, 66, 100), (66, 0, 34, 100)];
+const SNAP_ZONES_THREE_COLS: &[(u8, u8, u8, u8)] =
+    &[(0, 0, 33, 100), (33, 0, 34, 100), (67, 0, 33, 100)];
+const SNAP_ZONES_MAIN_TWO_RIGHT: &[(u8, u8, u8, u8)] =
+    &[(0, 0, 50, 100), (50, 0, 50, 50), (50, 50, 50, 50)];
+const SNAP_ZONES_FOUR_QUADS: &[(u8, u8, u8, u8)] = &[
+    (0, 0, 50, 50),
+    (50, 0, 50, 50),
+    (0, 50, 50, 50),
+    (50, 50, 50, 50),
+];
+const SNAP_ZONES_CENTER_FOCUS: &[(u8, u8, u8, u8)] =
+    &[(0, 0, 25, 100), (25, 0, 50, 100), (75, 0, 25, 100)];
+
+const ALL_SNAP_LAYOUTS: &[Win11SnapLayoutKind] = &[
+    Win11SnapLayoutKind::Split5050,
+    Win11SnapLayoutKind::Split6633,
+    Win11SnapLayoutKind::ThreeColumns,
+    Win11SnapLayoutKind::MainAndTwoRight,
+    Win11SnapLayoutKind::FourQuadrants,
+    Win11SnapLayoutKind::CenterFocus,
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExplorerTab {
     pub tab_hwnd: u32,
@@ -1581,6 +1665,11 @@ pub struct Win11ExplorerRecomp {
     pub active_dialog: Option<RecompDialogTree>,
     pub last_dialog_result: Option<u32>,
     pub pending_actions: Vec<Win11ExplorerAction>,
+    pub snap_flyout_open: bool,
+    pub hovered_caption_button: Option<Win11CaptionButton>,
+    pub hovered_snap_zone: Option<(Win11SnapLayoutKind, u8)>,
+    pub active_snap_zone: Option<Win11SnapZone>,
+    pub window_maximized: bool,
     next_tab_hwnd: u32,
     next_dialog_hwnd: u32,
 }
@@ -1638,6 +1727,11 @@ impl Win11ExplorerRecomp {
             active_dialog: None,
             last_dialog_result: None,
             pending_actions: Vec::new(),
+            snap_flyout_open: false,
+            hovered_caption_button: None,
+            hovered_snap_zone: None,
+            active_snap_zone: None,
+            window_maximized: false,
             next_tab_hwnd: 0x0001_1001,
             next_dialog_hwnd: 0x0002_0000,
         };
@@ -2348,18 +2442,151 @@ impl Win11ExplorerRecomp {
         }
     }
 
-    /// Renders the main Win11 File Explorer window (`main_tree`) to an RGBA32 framebuffer
-    /// using Windows 11 Mica light surface background (`#F3F3F3`).
-    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
-        self.main_tree
-            .render_rgba32(width, height, [0xF3, 0xF3, 0xF3, 0xFF])
+    /// Returns the exact 46x32 pixel rectangle of a Win 11 caption button in the
+    /// 32px Mica titlebar.
+    pub fn caption_button_rect(width: u32, button: Win11CaptionButton) -> PxRect {
+        let w = width as i32;
+        let bw = WIN11_CAPTION_BTN_WIDTH;
+        let x = match button {
+            Win11CaptionButton::Minimize => w - bw * 3,
+            Win11CaptionButton::Maximize => w - bw * 2,
+            Win11CaptionButton::Close => w - bw,
+        };
+        PxRect {
+            x,
+            y: 0,
+            w: bw,
+            h: WIN11_TITLEBAR_HEIGHT,
+        }
     }
 
-    /// Renders the currently open modal or property sheet dialog to RGBA32.
+    /// Returns the percentage zone rectangles `(x_pct, y_pct, w_pct, h_pct)` for
+    /// a Windows 11 Snap Layout template.
+    pub fn snap_layout_zones(layout: Win11SnapLayoutKind) -> &'static [(u8, u8, u8, u8)] {
+        match layout {
+            Win11SnapLayoutKind::Split5050 => SNAP_ZONES_SPLIT_50_50,
+            Win11SnapLayoutKind::Split6633 => SNAP_ZONES_SPLIT_66_33,
+            Win11SnapLayoutKind::ThreeColumns => SNAP_ZONES_THREE_COLS,
+            Win11SnapLayoutKind::MainAndTwoRight => SNAP_ZONES_MAIN_TWO_RIGHT,
+            Win11SnapLayoutKind::FourQuadrants => SNAP_ZONES_FOUR_QUADS,
+            Win11SnapLayoutKind::CenterFocus => SNAP_ZONES_CENTER_FOCUS,
+        }
+    }
+
+    /// Computes the anchored pixel rectangle for the Snap Layouts hover flyout
+    /// directly beneath the Maximize caption button.
+    pub fn snap_flyout_rect(&self, width: u32, height: u32) -> PxRect {
+        let w = width as i32;
+        let h = height as i32;
+        let cols = if w >= 300 { 3 } else { 2 };
+        let desired_w = if cols == 3 {
+            WIN11_SNAP_FLYOUT_WIDTH
+        } else {
+            172
+        };
+        let fw = desired_w.min((w - 16).max(120));
+        let fh = WIN11_SNAP_FLYOUT_HEIGHT.min((h - WIN11_TITLEBAR_HEIGHT - 12).max(76));
+        let max_btn = Self::caption_button_rect(width, Win11CaptionButton::Maximize);
+        let anchor_cx = max_btn.x + max_btn.w / 2;
+        let fx = (anchor_cx - fw / 2).clamp(8, (w - fw - 8).max(8));
+        let fy = WIN11_TITLEBAR_HEIGHT + 4;
+        PxRect {
+            x: fx,
+            y: fy,
+            w: fw,
+            h: fh,
+        }
+    }
+
+    /// Updates caption button hover state. Hovering `Win11CaptionButton::Maximize`
+    /// opens the Windows 11 Snap Layouts hover flyout.
+    pub fn set_caption_hover(&mut self, button: Option<Win11CaptionButton>) {
+        self.hovered_caption_button = button;
+        if button == Some(Win11CaptionButton::Maximize) {
+            self.snap_flyout_open = true;
+        } else if self.hovered_snap_zone.is_none() {
+            self.snap_flyout_open = false;
+        }
+    }
+
+    /// Explicitly opens or closes the Snap Layouts hover flyout.
+    pub fn set_snap_flyout_open(&mut self, open: bool) {
+        self.snap_flyout_open = open;
+        if !open {
+            self.hovered_snap_zone = None;
+        }
+    }
+
+    /// Sets the currently hovered Snap Layout zone inside the open flyout.
+    pub fn hover_snap_zone(&mut self, zone: Option<(Win11SnapLayoutKind, u8)>) {
+        self.hovered_snap_zone = zone;
+        if zone.is_some() {
+            self.snap_flyout_open = true;
+        }
+    }
+
+    /// Applies a Snap Layout zone selection, updating `active_snap_zone` and
+    /// closing the hover flyout.
+    pub fn apply_snap_zone(
+        &mut self,
+        layout: Win11SnapLayoutKind,
+        zone_index: u8,
+    ) -> Option<Win11SnapZone> {
+        let zones = Self::snap_layout_zones(layout);
+        let &bounds_pct = zones.get(zone_index as usize)?;
+        let zone = Win11SnapZone {
+            layout,
+            zone_index,
+            bounds_pct,
+        };
+        self.active_snap_zone = Some(zone);
+        self.window_maximized = false;
+        self.snap_flyout_open = false;
+        self.hovered_snap_zone = None;
+        Some(zone)
+    }
+
+    /// Toggles maximized window state (switches Maximize/Restore glyph and DWM corner rounding).
+    pub fn toggle_maximize(&mut self) {
+        self.window_maximized = !self.window_maximized;
+        if self.window_maximized {
+            self.active_snap_zone = None;
+        }
+        self.snap_flyout_open = false;
+        self.hovered_snap_zone = None;
+    }
+
+    /// Renders the Windows 11 WinUI 3 Mica File Explorer window to an RGBA32
+    /// framebuffer with a 32px Mica titlebar, integrated tabs, 46x32 caption
+    /// buttons, rounded address/search pills, Command Bar, Fluent navigation
+    /// and file panes, 8px SDF rounded corners, 1px `#00000024` hairline border,
+    /// and optional Snap Layouts hover flyout.
+    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let _guard = install_font_smoothing_mode(WindowsFontSmoothingMode::DirectWriteClearType);
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        if w == 0 || h == 0 {
+            return buf;
+        }
+        render_win11_explorer_window(&mut buf, width, height, self);
+        buf
+    }
+
+    /// Renders the currently open modal or property sheet dialog to RGBA32
+    /// with Windows 11 Mica titlebar, WinUI 3 styled controls, DirectWrite
+    /// ClearType text, 8px SDF rounded corners, and 1px `#00000024` border.
     pub fn render_active_dialog_rgba32(&self, width: u32, height: u32) -> Option<Vec<u8>> {
-        self.active_dialog
-            .as_ref()
-            .map(|d| d.render_rgba32(width, height, [0xF3, 0xF3, 0xF3, 0xFF]))
+        let dlg = self.active_dialog.as_ref()?;
+        let _guard = install_font_smoothing_mode(WindowsFontSmoothingMode::DirectWriteClearType);
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        if w == 0 || h == 0 {
+            return Some(buf);
+        }
+        render_win11_dialog(&mut buf, width, height, dlg);
+        Some(buf)
     }
 
     fn open_new_tab(&mut self, path: &str) {
@@ -2677,6 +2904,1402 @@ fn default_items_for_path(path: &str) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Authentic Windows 11 WinUI 3 Mica Explorer RGBA32 Renderer
+// ---------------------------------------------------------------------------
+
+const COL_MICA_TOP: [u8; 4] = [0xE6, 0xED, 0xF5, 0xFF];
+const COL_MICA_BOTTOM: [u8; 4] = [0xF0, 0xF3, 0xF8, 0xFF];
+const COL_SURFACE_NAV: [u8; 4] = [0xF9, 0xF9, 0xF9, 0xFF];
+const COL_SURFACE_CMD: [u8; 4] = [0xF3, 0xF3, 0xF3, 0xFF];
+const COL_SURFACE_LIST: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
+const COL_DIVIDER: [u8; 4] = [0xE5, 0xE5, 0xE5, 0xFF];
+const COL_TEXT_PRIMARY: [u8; 4] = [0x1A, 0x1A, 0x1A, 0xFF];
+const COL_TEXT_SECONDARY: [u8; 4] = [0x5F, 0x5F, 0x5F, 0xFF];
+const COL_TEXT_DISABLED: [u8; 4] = [0xA8, 0xA8, 0xA8, 0xFF];
+const COL_ACCENT_BLUE: [u8; 4] = [0x00, 0x67, 0xC0, 0xFF];
+const COL_ACCENT_BLUE_DARK: [u8; 4] = [0x00, 0x5A, 0x9E, 0xFF];
+const COL_SEL_FILL: [u8; 4] = [0xE5, 0xF3, 0xFF, 0xFF];
+const COL_SEL_BORDER: [u8; 4] = [0x99, 0xD1, 0xFF, 0xFF];
+const COL_CLOSE_HOVER: [u8; 4] = [0xC4, 0x2B, 0x1C, 0xFF];
+const COL_SNAP_ZONE_DEFAULT: [u8; 4] = [0xE4, 0xE6, 0xEB, 0xFF];
+const COL_SNAP_ZONE_STROKE: [u8; 4] = [0xB9, 0xBD, 0xC5, 0xFF];
+const COL_SNAP_ZONE_ACTIVE: [u8; 4] = [0xCC, 0xE4, 0xF7, 0xFF];
+
+#[inline]
+fn to_sdf_rgba(c: [u8; 4]) -> SdfRgba {
+    SdfRgba::new(c[0], c[1], c[2], c[3])
+}
+
+#[inline]
+fn blend_px(buf: &mut [u8], w: u32, h: u32, x: i32, y: i32, c: [u8; 4]) {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 || c[3] == 0 {
+        return;
+    }
+    let idx = ((y as usize) * (w as usize) + (x as usize)) * 4;
+    if idx + 3 >= buf.len() {
+        return;
+    }
+    if c[3] == 255 {
+        buf[idx..idx + 4].copy_from_slice(&c);
+        return;
+    }
+    let sa = c[3] as u32;
+    let inv = 255 - sa;
+    buf[idx] = ((c[0] as u32 * sa + buf[idx] as u32 * inv + 127) / 255) as u8;
+    buf[idx + 1] = ((c[1] as u32 * sa + buf[idx + 1] as u32 * inv + 127) / 255) as u8;
+    buf[idx + 2] = ((c[2] as u32 * sa + buf[idx + 2] as u32 * inv + 127) / 255) as u8;
+    buf[idx + 3] = (sa + ((buf[idx + 3] as u32 * inv + 127) / 255)).min(255) as u8;
+}
+
+fn fill_rect(buf: &mut [u8], w: u32, h: u32, r: SdfRect, c: [u8; 4]) {
+    if r.is_empty() || c[3] == 0 {
+        return;
+    }
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = r.right().min(w as i32);
+    let y1 = r.bottom().min(h as i32);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    for y in y0..y1 {
+        for x in x0..x1 {
+            blend_px(buf, w, h, x, y, c);
+        }
+    }
+}
+
+fn draw_hline(buf: &mut [u8], w: u32, h: u32, x0: i32, x1: i32, y: i32, c: [u8; 4]) {
+    if y < 0 || y >= h as i32 {
+        return;
+    }
+    let a = x0.min(x1).max(0);
+    let b = x0.max(x1).min(w as i32 - 1);
+    for x in a..=b {
+        blend_px(buf, w, h, x, y, c);
+    }
+}
+
+fn draw_vline(buf: &mut [u8], w: u32, h: u32, x: i32, y0: i32, y1: i32, c: [u8; 4]) {
+    if x < 0 || x >= w as i32 {
+        return;
+    }
+    let a = y0.min(y1).max(0);
+    let b = y0.max(y1).min(h as i32 - 1);
+    for y in a..=b {
+        blend_px(buf, w, h, x, y, c);
+    }
+}
+
+#[inline]
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    let v = a as f32 + (b as f32 - a as f32) * t.clamp(0.0, 1.0);
+    (v + 0.5).clamp(0.0, 255.0) as u8
+}
+
+/// Evaluates the authentic Windows 11 Light Mica backdrop color at `(x, y)` inside
+/// a `width x height` titlebar band, combining a vertical cool-tint luminosity ramp
+/// with subtle horizontal wallpaper-bleed modulation.
+fn win11_mica_pixel(x: i32, y: i32, width: i32, titlebar_h: i32) -> [u8; 4] {
+    let ty = if titlebar_h > 1 {
+        (y.clamp(0, titlebar_h - 1) as f32) / ((titlebar_h - 1) as f32)
+    } else {
+        0.0
+    };
+    let tx = if width > 1 {
+        (x.clamp(0, width - 1) as f32) / ((width - 1) as f32)
+    } else {
+        0.5
+    };
+    // Subtle Bloom wallpaper tint: cooler left, slightly warmer luminous center-right.
+    let wave = ((tx - 0.62) * (tx - 0.62) * -6.0).exp();
+    let r = lerp_u8(COL_MICA_TOP[0], COL_MICA_BOTTOM[0], ty).saturating_add((wave * 3.0) as u8);
+    let g = lerp_u8(COL_MICA_TOP[1], COL_MICA_BOTTOM[1], ty).saturating_add((wave * 2.0) as u8);
+    let b = lerp_u8(COL_MICA_TOP[2], COL_MICA_BOTTOM[2], ty);
+    [r, g, b, 0xFF]
+}
+
+fn fill_mica_titlebar_bg(buf: &mut [u8], w: u32, h: u32, titlebar_h: i32) {
+    let bw = w as i32;
+    let bh = titlebar_h.min(h as i32);
+    for y in 0..bh {
+        for x in 0..bw {
+            let px = win11_mica_pixel(x, y, bw, titlebar_h);
+            blend_px(buf, w, h, x, y, px);
+        }
+    }
+}
+
+/// Draws a crisp Fluent 14x14 folder, Home, This PC, drive, or document icon.
+fn draw_fluent_icon(buf: &mut [u8], w: u32, h: u32, x: i32, y: i32, label: &str) {
+    if label == "Home" {
+        // Fluent blue house glyph.
+        for i in 0..6 {
+            draw_hline(buf, w, h, x + 6 - i, x + 7 + i, y + 1 + i, COL_ACCENT_BLUE);
+        }
+        fill_rect(buf, w, h, SdfRect::new(x + 2, y + 7, 10, 6), [0x3B, 0x9B, 0xE8, 0xFF]);
+        fill_rect(buf, w, h, SdfRect::new(x + 5, y + 9, 4, 4), [0xFF, 0xFF, 0xFF, 0xFF]);
+        return;
+    }
+    if label == "This PC" || label.contains("Local Disk") {
+        // Fluent monitor / drive glyph.
+        fill_rounded_rect_sdf_rgba32(
+            buf,
+            w,
+            h,
+            SdfRect::new(x + 1, y + 2, 12, 9),
+            CornerRadii::uniform(2.0),
+            SdfRgba::new(0x00, 0x78, 0xD4, 0xFF),
+        );
+        fill_rect(buf, w, h, SdfRect::new(x + 2, y + 3, 10, 6), [0x50, 0xB8, 0xF5, 0xFF]);
+        draw_hline(buf, w, h, x + 4, x + 9, y + 12, [0x6B, 0x6B, 0x6B, 0xFF]);
+        draw_vline(buf, w, h, x + 6, y + 11, y + 12, [0x6B, 0x6B, 0x6B, 0xFF]);
+        draw_vline(buf, w, h, x + 7, y + 11, y + 12, [0x6B, 0x6B, 0x6B, 0xFF]);
+        return;
+    }
+    if label == "OneDrive" {
+        fill_rounded_rect_sdf_rgba32(
+            buf,
+            w,
+            h,
+            SdfRect::new(x + 1, y + 6, 12, 6),
+            CornerRadii::uniform(3.0),
+            SdfRgba::new(0x0F, 0x6C, 0xBD, 0xFF),
+        );
+        fill_rounded_rect_sdf_rgba32(
+            buf,
+            w,
+            h,
+            SdfRect::new(x + 3, y + 3, 7, 6),
+            CornerRadii::uniform(3.0),
+            SdfRgba::new(0x28, 0xA8, 0xEA, 0xFF),
+        );
+        return;
+    }
+    if label == "Network" {
+        fill_rounded_rect_sdf_rgba32(
+            buf,
+            w,
+            h,
+            SdfRect::new(x + 2, y + 2, 10, 10),
+            CornerRadii::uniform(5.0),
+            SdfRgba::new(0x16, 0x82, 0x9C, 0xFF),
+        );
+        draw_hline(buf, w, h, x + 3, x + 10, y + 7, [0x9C, 0xE6, 0xF5, 0xFF]);
+        draw_vline(buf, w, h, x + 7, y + 3, y + 10, [0x9C, 0xE6, 0xF5, 0xFF]);
+        return;
+    }
+    if label.contains('.') {
+        // Fluent document sheet icon with folded top-right corner.
+        fill_rounded_rect_sdf_rgba32(
+            buf,
+            w,
+            h,
+            SdfRect::new(x + 2, y + 1, 10, 12),
+            CornerRadii::uniform(1.5),
+            SdfRgba::new(0xFF, 0xFF, 0xFF, 0xFF),
+        );
+        stroke_rounded_rect_sdf_rgba32(
+            buf,
+            w,
+            h,
+            SdfRect::new(x + 2, y + 1, 10, 12),
+            CornerRadii::uniform(1.5),
+            1.0,
+            SdfRgba::new(0x8A, 0x96, 0xA3, 0xFF),
+        );
+        draw_hline(buf, w, h, x + 4, x + 9, y + 5, [0x60, 0x88, 0xB8, 0xFF]);
+        draw_hline(buf, w, h, x + 4, x + 9, y + 8, [0x9A, 0xA5, 0xB1, 0xFF]);
+        draw_hline(buf, w, h, x + 4, x + 7, y + 10, [0x9A, 0xA5, 0xB1, 0xFF]);
+        return;
+    }
+    // Authentic Windows 11 Fluent golden folder icon.
+    fill_rounded_rect_sdf_rgba32(
+        buf,
+        w,
+        h,
+        SdfRect::new(x + 1, y + 2, 6, 4),
+        CornerRadii::top_only(1.5),
+        SdfRgba::new(0xE0, 0xA8, 0x2E, 0xFF),
+    );
+    fill_rounded_rect_sdf_rgba32(
+        buf,
+        w,
+        h,
+        SdfRect::new(x + 1, y + 4, 12, 9),
+        CornerRadii::uniform(2.0),
+        SdfRgba::new(0xF8, 0xC8, 0x46, 0xFF),
+    );
+    draw_hline(buf, w, h, x + 2, x + 11, y + 5, [0xFF, 0xE2, 0x8A, 0xFF]);
+    draw_hline(buf, w, h, x + 2, x + 11, y + 12, [0xD9, 0x9E, 0x20, 0xFF]);
+}
+
+/// Draws crisp vector arrow glyphs for Back / Forward / Up / Refresh.
+fn draw_nav_glyph(buf: &mut [u8], w: u32, h: u32, cx: i32, cy: i32, kind: u8, c: [u8; 4]) {
+    match kind {
+        0 => {
+            // Left arrow
+            draw_hline(buf, w, h, cx - 4, cx + 4, cy, c);
+            for i in 1..=3 {
+                blend_px(buf, w, h, cx - 4 + i, cy - i, c);
+                blend_px(buf, w, h, cx - 4 + i, cy + i, c);
+            }
+        }
+        1 => {
+            // Right arrow
+            draw_hline(buf, w, h, cx - 4, cx + 4, cy, c);
+            for i in 1..=3 {
+                blend_px(buf, w, h, cx + 4 - i, cy - i, c);
+                blend_px(buf, w, h, cx + 4 - i, cy + i, c);
+            }
+        }
+        2 => {
+            // Up arrow
+            draw_vline(buf, w, h, cx, cy - 4, cy + 4, c);
+            for i in 1..=3 {
+                blend_px(buf, w, h, cx - i, cy - 4 + i, c);
+                blend_px(buf, w, h, cx + i, cy - 4 + i, c);
+            }
+        }
+        _ => {
+            // Circular refresh glyph
+            draw_hline(buf, w, h, cx - 3, cx + 2, cy - 4, c);
+            draw_hline(buf, w, h, cx - 2, cx + 3, cy + 4, c);
+            draw_vline(buf, w, h, cx - 4, cy - 2, cy + 2, c);
+            draw_vline(buf, w, h, cx + 4, cy - 1, cy + 2, c);
+            blend_px(buf, w, h, cx + 3, cy - 3, c);
+            blend_px(buf, w, h, cx + 2, cy - 2, c);
+            blend_px(buf, w, h, cx + 4, cy - 4, c);
+        }
+    }
+}
+
+fn draw_caption_buttons(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    hovered: Option<Win11CaptionButton>,
+    snap_open: bool,
+    maximized: bool,
+) {
+    let min_r = Win11ExplorerRecomp::caption_button_rect(w, Win11CaptionButton::Minimize);
+    let max_r = Win11ExplorerRecomp::caption_button_rect(w, Win11CaptionButton::Maximize);
+    let cls_r = Win11ExplorerRecomp::caption_button_rect(w, Win11CaptionButton::Close);
+
+    // Minimize button (46x32).
+    if hovered == Some(Win11CaptionButton::Minimize) {
+        fill_rect(
+            buf,
+            w,
+            h,
+            SdfRect::new(min_r.x, min_r.y, min_r.w, min_r.h),
+            [0x00, 0x00, 0x00, 0x0E],
+        );
+    }
+    let min_cx = min_r.x + min_r.w / 2;
+    let min_cy = min_r.y + min_r.h / 2;
+    draw_hline(buf, w, h, min_cx - 5, min_cx + 4, min_cy, COL_TEXT_PRIMARY);
+
+    // Maximize / Restore button (46x32).
+    if hovered == Some(Win11CaptionButton::Maximize) || snap_open {
+        fill_rect(
+            buf,
+            w,
+            h,
+            SdfRect::new(max_r.x, max_r.y, max_r.w, max_r.h),
+            [0x00, 0x00, 0x00, 0x10],
+        );
+    }
+    let max_cx = max_r.x + max_r.w / 2;
+    let max_cy = max_r.y + max_r.h / 2;
+    if maximized {
+        // Restore overlapping squares.
+        let back = SdfRect::new(max_cx - 3, max_cy - 5, 8, 8);
+        let front = SdfRect::new(max_cx - 5, max_cy - 3, 8, 8);
+        stroke_rounded_rect_sdf_rgba32(
+            buf,
+            w,
+            h,
+            back,
+            CornerRadii::uniform(1.0),
+            1.0,
+            to_sdf_rgba(COL_TEXT_PRIMARY),
+        );
+        fill_rect(buf, w, h, front, COL_MICA_BOTTOM);
+        stroke_rounded_rect_sdf_rgba32(
+            buf,
+            w,
+            h,
+            front,
+            CornerRadii::uniform(1.0),
+            1.0,
+            to_sdf_rgba(COL_TEXT_PRIMARY),
+        );
+    } else {
+        let sq = SdfRect::new(max_cx - 5, max_cy - 5, 10, 10);
+        stroke_rounded_rect_sdf_rgba32(
+            buf,
+            w,
+            h,
+            sq,
+            CornerRadii::uniform(1.5),
+            1.0,
+            to_sdf_rgba(COL_TEXT_PRIMARY),
+        );
+    }
+
+    // Close button (46x32).
+    let close_fg = if hovered == Some(Win11CaptionButton::Close) {
+        fill_rect(
+            buf,
+            w,
+            h,
+            SdfRect::new(cls_r.x, cls_r.y, cls_r.w, cls_r.h),
+            COL_CLOSE_HOVER,
+        );
+        [0xFF, 0xFF, 0xFF, 0xFF]
+    } else {
+        COL_TEXT_PRIMARY
+    };
+    let cls_cx = cls_r.x + cls_r.w / 2;
+    let cls_cy = cls_r.y + cls_r.h / 2;
+    for d in -4..=4 {
+        blend_px(buf, w, h, cls_cx + d, cls_cy + d, close_fg);
+        blend_px(buf, w, h, cls_cx + d, cls_cy - d, close_fg);
+    }
+}
+
+fn draw_mica_titlebar_and_tabs(buf: &mut [u8], w: u32, h: u32, exp: &Win11ExplorerRecomp) {
+    let tb_h = WIN11_TITLEBAR_HEIGHT.min(h as i32);
+    fill_mica_titlebar_bg(buf, w, h, tb_h);
+
+    let caption_left = (w as i32 - WIN11_CAPTION_BTN_WIDTH * 3).max(40);
+    let tab_area_w = (caption_left - 44).max(40);
+    let tab_count = exp.tabs.len().max(1);
+    let tab_w = ((tab_area_w / tab_count as i32).clamp(84, 210)).min(tab_area_w);
+
+    let bold_style = TextStyle::bold(11.0);
+    let reg_style = TextStyle::regular(11.0);
+
+    let mut tx = 8;
+    for (idx, tab) in exp.tabs.iter().enumerate() {
+        if tx + 48 > caption_left - 28 {
+            break;
+        }
+        let cur_w = tab_w.min(caption_left - 32 - tx);
+        let tab_r = SdfRect::new(tx, 4, cur_w, tb_h - 4);
+        let is_active = idx == exp.active_tab;
+        if is_active {
+            fill_rounded_rect_sdf_rgba32(
+                buf,
+                w,
+                h,
+                tab_r,
+                CornerRadii::top_only(6.0),
+                to_sdf_rgba(COL_SURFACE_NAV),
+            );
+            stroke_rounded_rect_sdf_rgba32(
+                buf,
+                w,
+                h,
+                SdfRect::new(tab_r.x, tab_r.y, tab_r.w, tab_r.h + 2),
+                CornerRadii::top_only(6.0),
+                1.0,
+                SdfRgba::new(0x00, 0x00, 0x00, 0x12),
+            );
+        } else if idx > 0 && idx - 1 != exp.active_tab {
+            draw_vline(buf, w, h, tx, 9, tb_h - 7, [0x00, 0x00, 0x00, 0x1A]);
+        }
+
+        draw_fluent_icon(buf, w, h, tx + 8, 11, &tab.title);
+        draw_text_rgba32(
+            buf,
+            w as usize,
+            tx + 26,
+            13,
+            &tab.title,
+            if is_active {
+                COL_TEXT_PRIMARY
+            } else {
+                COL_TEXT_SECONDARY
+            },
+            if is_active { bold_style } else { reg_style },
+            tx + cur_w - 20,
+        );
+        // Subtle tab close 'x' glyph.
+        let cx = tx + cur_w - 12;
+        let cy = 18;
+        for d in -2..=2 {
+            blend_px(buf, w, h, cx + d, cy + d, COL_TEXT_SECONDARY);
+            blend_px(buf, w, h, cx + d, cy - d, COL_TEXT_SECONDARY);
+        }
+        tx += cur_w + 2;
+    }
+
+    // New Tab '+' button.
+    if tx + 24 < caption_left {
+        let plus_r = SdfRect::new(tx + 4, 7, 24, 20);
+        let pcx = plus_r.x + plus_r.w / 2;
+        let pcy = plus_r.y + plus_r.h / 2;
+        draw_hline(buf, w, h, pcx - 4, pcx + 4, pcy, COL_TEXT_PRIMARY);
+        draw_vline(buf, w, h, pcx, pcy - 4, pcy + 4, COL_TEXT_PRIMARY);
+    }
+
+    draw_caption_buttons(
+        buf,
+        w,
+        h,
+        exp.hovered_caption_button,
+        exp.snap_flyout_open,
+        exp.window_maximized,
+    );
+}
+
+fn draw_nav_and_address_bar(buf: &mut [u8], w: u32, h: u32, y0: i32, exp: &Win11ExplorerRecomp) {
+    let nav_h = 38;
+    let bw = w as i32;
+    fill_rect(buf, w, h, SdfRect::new(0, y0, bw, nav_h), COL_SURFACE_NAV);
+    draw_hline(buf, w, h, 0, bw - 1, y0 + nav_h - 1, COL_DIVIDER);
+
+    let tab = exp.current_tab();
+    let can_back = !tab.back_stack.is_empty();
+    let can_fwd = !tab.forward_stack.is_empty();
+    let can_up = tab.path != "Home" && tab.path != "This PC";
+
+    let nav_states = [
+        (16, 0u8, can_back),
+        (44, 1u8, can_fwd),
+        (72, 2u8, can_up),
+        (100, 3u8, true),
+    ];
+    for (cx, kind, enabled) in nav_states {
+        let col = if enabled {
+            COL_TEXT_PRIMARY
+        } else {
+            COL_TEXT_DISABLED
+        };
+        draw_nav_glyph(buf, w, h, cx, y0 + nav_h / 2, kind, col);
+    }
+
+    let search_w = (bw / 4).clamp(110, 210).min((bw - 140).max(60));
+    let addr_x = 120;
+    let addr_w = (bw - addr_x - search_w - 18).max(80);
+    let addr_r = SdfRect::new(addr_x, y0 + 5, addr_w, 28);
+    fill_rounded_rect_sdf_rgba32(
+        buf,
+        w,
+        h,
+        addr_r,
+        CornerRadii::uniform(5.0),
+        to_sdf_rgba(COL_SURFACE_LIST),
+    );
+    stroke_rounded_rect_sdf_rgba32(
+        buf,
+        w,
+        h,
+        addr_r,
+        CornerRadii::uniform(5.0),
+        1.0,
+        SdfRgba::new(0x00, 0x00, 0x00, 0x1A),
+    );
+
+    draw_fluent_icon(buf, w, h, addr_r.x + 7, addr_r.y + 7, &tab.title);
+    let style = TextStyle::regular(11.0);
+    let mut bx = addr_r.x + 26;
+    for (i, seg) in tab.path.split('\\').enumerate() {
+        if i > 0 {
+            draw_text_rgba32(
+                buf,
+                w as usize,
+                bx,
+                addr_r.y + 9,
+                ">",
+                COL_TEXT_SECONDARY,
+                style,
+                addr_r.right() - 8,
+            );
+            bx += 11;
+        }
+        draw_text_rgba32(
+            buf,
+            w as usize,
+            bx,
+            addr_r.y + 9,
+            seg,
+            COL_TEXT_PRIMARY,
+            style,
+            addr_r.right() - 8,
+        );
+        bx += measure_text_px(seg, style) + 8;
+        if bx >= addr_r.right() - 12 {
+            break;
+        }
+    }
+
+    // Rounded Search Box pill.
+    let search_r = SdfRect::new(addr_r.right() + 8, y0 + 5, search_w, 28);
+    if search_r.right() <= bw - 4 {
+        fill_rounded_rect_sdf_rgba32(
+            buf,
+            w,
+            h,
+            search_r,
+            CornerRadii::uniform(5.0),
+            to_sdf_rgba(COL_SURFACE_LIST),
+        );
+        stroke_rounded_rect_sdf_rgba32(
+            buf,
+            w,
+            h,
+            search_r,
+            CornerRadii::uniform(5.0),
+            1.0,
+            SdfRgba::new(0x00, 0x00, 0x00, 0x1A),
+        );
+        let search_txt = if tab.search_query.is_empty() {
+            format!("Search {}", tab.title)
+        } else {
+            tab.search_query.clone()
+        };
+        draw_text_rgba32(
+            buf,
+            w as usize,
+            search_r.x + 10,
+            search_r.y + 9,
+            &search_txt,
+            COL_TEXT_SECONDARY,
+            style,
+            search_r.right() - 22,
+        );
+        // Magnifying glass vector glyph.
+        let mx = search_r.right() - 15;
+        let my = search_r.y + 12;
+        stroke_rounded_rect_sdf_rgba32(
+            buf,
+            w,
+            h,
+            SdfRect::new(mx - 3, my - 3, 7, 7),
+            CornerRadii::uniform(3.5),
+            1.0,
+            to_sdf_rgba(COL_TEXT_SECONDARY),
+        );
+        for d in 0..=3 {
+            blend_px(buf, w, h, mx + 3 + d, my + 3 + d, COL_TEXT_SECONDARY);
+        }
+    }
+}
+
+fn draw_command_bar(buf: &mut [u8], w: u32, h: u32, y0: i32, exp: &Win11ExplorerRecomp) {
+    let cmd_h = 40;
+    let bw = w as i32;
+    fill_rect(buf, w, h, SdfRect::new(0, y0, bw, cmd_h), COL_SURFACE_CMD);
+    draw_hline(buf, w, h, 0, bw - 1, y0 + cmd_h - 1, COL_DIVIDER);
+
+    let style = TextStyle::regular(11.0);
+    let has_sel = !exp.current_tab().selected_indices.is_empty();
+    let has_clip = !exp.clipboard_items.is_empty();
+
+    // "+ New" pill with Accent Blue circle-plus glyph.
+    let new_r = SdfRect::new(10, y0 + 6, 62, 28);
+    fill_rounded_rect_sdf_rgba32(
+        buf,
+        w,
+        h,
+        new_r,
+        CornerRadii::uniform(4.0),
+        SdfRgba::new(0xFF, 0xFF, 0xFF, 0xC8),
+    );
+    stroke_rounded_rect_sdf_rgba32(
+        buf,
+        w,
+        h,
+        new_r,
+        CornerRadii::uniform(4.0),
+        1.0,
+        SdfRgba::new(0x00, 0x00, 0x00, 0x16),
+    );
+    stroke_rounded_rect_sdf_rgba32(
+        buf,
+        w,
+        h,
+        SdfRect::new(new_r.x + 8, new_r.y + 8, 12, 12),
+        CornerRadii::uniform(6.0),
+        1.0,
+        to_sdf_rgba(COL_ACCENT_BLUE),
+    );
+    draw_hline(buf, w, h, new_r.x + 11, new_r.x + 17, new_r.y + 14, COL_ACCENT_BLUE);
+    draw_vline(buf, w, h, new_r.x + 14, new_r.y + 11, new_r.y + 17, COL_ACCENT_BLUE);
+    draw_text_rgba32(
+        buf,
+        w as usize,
+        new_r.x + 25,
+        new_r.y + 9,
+        "New",
+        COL_TEXT_PRIMARY,
+        style,
+        new_r.right() - 4,
+    );
+
+    draw_vline(buf, w, h, new_r.right() + 8, y0 + 10, y0 + cmd_h - 10, [0xD6, 0xD6, 0xD6, 0xFF]);
+
+    // Clipboard & item actions.
+    let actions = [
+        ("Cut", has_sel),
+        ("Copy", has_sel),
+        ("Paste", has_clip),
+        ("Rename", has_sel),
+        ("Share", has_sel),
+        ("Delete", has_sel),
+    ];
+    let mut cx = new_r.right() + 16;
+    for (label, enabled) in actions {
+        let lw = measure_text_px(label, style) + 14;
+        if cx + lw > bw - 140 {
+            break;
+        }
+        draw_text_rgba32(
+            buf,
+            w as usize,
+            cx + 6,
+            y0 + 15,
+            label,
+            if enabled {
+                COL_TEXT_PRIMARY
+            } else {
+                COL_TEXT_DISABLED
+            },
+            style,
+            cx + lw,
+        );
+        cx += lw;
+    }
+
+    draw_vline(buf, w, h, cx + 4, y0 + 10, y0 + cmd_h - 10, [0xD6, 0xD6, 0xD6, 0xFF]);
+    cx += 12;
+    for label in ["Sort", "View", "..."] {
+        let lw = measure_text_px(label, style) + 14;
+        if cx + lw > bw - 82 {
+            break;
+        }
+        draw_text_rgba32(
+            buf,
+            w as usize,
+            cx + 6,
+            y0 + 15,
+            label,
+            COL_TEXT_PRIMARY,
+            style,
+            cx + lw,
+        );
+        cx += lw;
+    }
+
+    // Right-aligned Details toggle button.
+    let det_r = SdfRect::new(bw - 76, y0 + 6, 66, 28);
+    let det_active = exp.show_details_pane || exp.show_preview_pane;
+    if det_active {
+        fill_rounded_rect_sdf_rgba32(
+            buf,
+            w,
+            h,
+            det_r,
+            CornerRadii::uniform(4.0),
+            SdfRgba::new(0xE5, 0xF3, 0xFF, 0xFF),
+        );
+        stroke_rounded_rect_sdf_rgba32(
+            buf,
+            w,
+            h,
+            det_r,
+            CornerRadii::uniform(4.0),
+            1.0,
+            to_sdf_rgba(COL_SEL_BORDER),
+        );
+    }
+    draw_text_rgba32(
+        buf,
+        w as usize,
+        det_r.x + 12,
+        det_r.y + 9,
+        "Details",
+        if det_active {
+            COL_ACCENT_BLUE
+        } else {
+            COL_TEXT_PRIMARY
+        },
+        style,
+        det_r.right() - 4,
+    );
+}
+
+fn draw_workspace_panes(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    y0: i32,
+    body_h: i32,
+    exp: &Win11ExplorerRecomp,
+) {
+    let bw = w as i32;
+    let style = TextStyle::regular(11.0);
+    let bold_style = TextStyle::bold(11.0);
+
+    let nav_w = if exp.show_nav_pane && bw >= 340 {
+        180.min(bw / 3)
+    } else {
+        0
+    };
+    let det_w = if (exp.show_details_pane || exp.show_preview_pane) && bw >= 440 {
+        190.min(bw / 3)
+    } else {
+        0
+    };
+    let list_x = nav_w;
+    let list_w = (bw - nav_w - det_w).max(60);
+
+    // Left Navigation Pane (Mica sidebar).
+    if nav_w > 0 {
+        fill_rect(buf, w, h, SdfRect::new(0, y0, nav_w, body_h), COL_SURFACE_CMD);
+        draw_vline(buf, w, h, nav_w - 1, y0, y0 + body_h - 1, COL_DIVIDER);
+        let active_root = exp.current_tab().title.as_str();
+        let mut ry = y0 + 8;
+        for (i, &root) in exp.nav_roots.iter().enumerate() {
+            if ry + 24 > y0 + body_h - 4 {
+                break;
+            }
+            let is_active = root == active_root || exp.current_tab().path == root;
+            if is_active {
+                let pill = SdfRect::new(6, ry, nav_w - 14, 24);
+                fill_rounded_rect_sdf_rgba32(
+                    buf,
+                    w,
+                    h,
+                    pill,
+                    CornerRadii::uniform(4.0),
+                    SdfRgba::new(0xE8, 0xE8, 0xE8, 0xFF),
+                );
+                // Signature Win 11 3px vertical Accent Blue indicator pill.
+                fill_rounded_rect_sdf_rgba32(
+                    buf,
+                    w,
+                    h,
+                    SdfRect::new(6, ry + 5, 3, 14),
+                    CornerRadii::uniform(1.5),
+                    to_sdf_rgba(COL_ACCENT_BLUE),
+                );
+            }
+            draw_fluent_icon(buf, w, h, 16, ry + 5, root);
+            draw_text_rgba32(
+                buf,
+                w as usize,
+                36,
+                ry + 7,
+                root,
+                COL_TEXT_PRIMARY,
+                if is_active { bold_style } else { style },
+                nav_w - 10,
+            );
+            ry += 25;
+            if i == 1 || i == 8 {
+                draw_hline(buf, w, h, 12, nav_w - 14, ry + 2, COL_DIVIDER);
+                ry += 6;
+            }
+        }
+    }
+
+    // Center File List surface.
+    fill_rect(buf, w, h, SdfRect::new(list_x, y0, list_w, body_h), COL_SURFACE_LIST);
+    let tab = exp.current_tab();
+
+    if exp.view_mode == Win11ViewMode::Details {
+        let hdr_h = 26;
+        draw_hline(buf, w, h, list_x, list_x + list_w - 1, y0 + hdr_h - 1, [0xEB, 0xEB, 0xEB, 0xFF]);
+        let col_name_x = list_x + 14;
+        let col_date_x = list_x + (list_w * 46) / 100;
+        let col_type_x = list_x + (list_w * 72) / 100;
+        let col_size_x = list_x + (list_w * 88) / 100;
+
+        let cols = [
+            (col_name_x, "Name", Win11SortField::Name),
+            (col_date_x, "Date modified", Win11SortField::DateModified),
+            (col_type_x, "Type", Win11SortField::Type),
+            (col_size_x, "Size", Win11SortField::Size),
+        ];
+        for (cx, label, field) in cols {
+            if cx + 28 >= list_x + list_w {
+                continue;
+            }
+            let txt = if exp.sort_field == field {
+                if exp.sort_order == Win11SortOrder::Ascending {
+                    format!("{} ^", label)
+                } else {
+                    format!("{} v", label)
+                }
+            } else {
+                label.to_string()
+            };
+            draw_text_rgba32(
+                buf,
+                w as usize,
+                cx,
+                y0 + 8,
+                &txt,
+                COL_TEXT_SECONDARY,
+                style,
+                list_x + list_w - 6,
+            );
+        }
+
+        let row_h = if exp.options.compact_view { 22 } else { 28 };
+        let mut ry = y0 + hdr_h + 4;
+        for (idx, item) in tab.items.iter().enumerate() {
+            if ry + row_h > y0 + body_h - 4 {
+                break;
+            }
+            let selected = tab.selected_indices.contains(&idx);
+            if selected {
+                let row_r = SdfRect::new(list_x + 6, ry, list_w - 12, row_h - 2);
+                fill_rounded_rect_sdf_rgba32(
+                    buf,
+                    w,
+                    h,
+                    row_r,
+                    CornerRadii::uniform(4.0),
+                    to_sdf_rgba(COL_SEL_FILL),
+                );
+                stroke_rounded_rect_sdf_rgba32(
+                    buf,
+                    w,
+                    h,
+                    row_r,
+                    CornerRadii::uniform(4.0),
+                    1.0,
+                    to_sdf_rgba(COL_SEL_BORDER),
+                );
+            }
+            let text_y = ry + (row_h - 10) / 2;
+            draw_fluent_icon(buf, w, h, col_name_x, ry + (row_h - 14) / 2, item);
+            draw_text_rgba32(
+                buf,
+                w as usize,
+                col_name_x + 20,
+                text_y,
+                item,
+                COL_TEXT_PRIMARY,
+                style,
+                col_date_x - 8,
+            );
+            if col_date_x + 40 < list_x + list_w {
+                draw_text_rgba32(
+                    buf,
+                    w as usize,
+                    col_date_x,
+                    text_y,
+                    "2026-12-14",
+                    COL_TEXT_SECONDARY,
+                    style,
+                    col_type_x - 6,
+                );
+            }
+            if col_type_x + 30 < list_x + list_w {
+                let kind = if item.contains('.') {
+                    "File"
+                } else if item.contains("Disk") {
+                    "Local Disk"
+                } else {
+                    "File folder"
+                };
+                draw_text_rgba32(
+                    buf,
+                    w as usize,
+                    col_type_x,
+                    text_y,
+                    kind,
+                    COL_TEXT_SECONDARY,
+                    style,
+                    list_x + list_w - 8,
+                );
+            }
+            ry += row_h;
+        }
+    } else {
+        // Icon / Tiles / Content grid mode.
+        let cell_w = 104;
+        let cell_h = 56;
+        let cols = ((list_w - 16) / cell_w).max(1);
+        for (idx, item) in tab.items.iter().enumerate() {
+            let col = (idx as i32) % cols;
+            let row = (idx as i32) / cols;
+            let cx = list_x + 10 + col * cell_w;
+            let cy = y0 + 10 + row * cell_h;
+            if cy + cell_h > y0 + body_h - 4 {
+                break;
+            }
+            let cell_r = SdfRect::new(cx, cy, cell_w - 6, cell_h - 6);
+            if tab.selected_indices.contains(&idx) {
+                fill_rounded_rect_sdf_rgba32(
+                    buf,
+                    w,
+                    h,
+                    cell_r,
+                    CornerRadii::uniform(4.0),
+                    to_sdf_rgba(COL_SEL_FILL),
+                );
+                stroke_rounded_rect_sdf_rgba32(
+                    buf,
+                    w,
+                    h,
+                    cell_r,
+                    CornerRadii::uniform(4.0),
+                    1.0,
+                    to_sdf_rgba(COL_SEL_BORDER),
+                );
+            }
+            draw_fluent_icon(buf, w, h, cx + (cell_w - 20) / 2, cy + 8, item);
+            draw_text_rgba32(
+                buf,
+                w as usize,
+                cx + 6,
+                cy + 28,
+                item,
+                COL_TEXT_PRIMARY,
+                style,
+                cell_r.right() - 4,
+            );
+        }
+    }
+
+    // Right Details / Preview Pane.
+    if det_w > 0 {
+        let det_x = bw - det_w;
+        fill_rect(buf, w, h, SdfRect::new(det_x, y0, det_w, body_h), COL_SURFACE_NAV);
+        draw_vline(buf, w, h, det_x, y0, y0 + body_h - 1, COL_DIVIDER);
+        let title = tab
+            .selected_indices
+            .first()
+            .and_then(|&i| tab.items.get(i))
+            .map(String::as_str)
+            .unwrap_or(tab.title.as_str());
+        draw_fluent_icon(buf, w, h, det_x + 16, y0 + 16, title);
+        draw_text_rgba32(
+            buf,
+            w as usize,
+            det_x + 36,
+            y0 + 18,
+            title,
+            COL_TEXT_PRIMARY,
+            bold_style,
+            bw - 10,
+        );
+        draw_hline(buf, w, h, det_x + 12, bw - 12, y0 + 40, COL_DIVIDER);
+        let loc_line = format!("Location: {}", tab.path);
+        draw_text_rgba32(
+            buf,
+            w as usize,
+            det_x + 14,
+            y0 + 52,
+            &loc_line,
+            COL_TEXT_SECONDARY,
+            style,
+            bw - 10,
+        );
+        let count_line = format!("Items: {}", tab.items.len());
+        draw_text_rgba32(
+            buf,
+            w as usize,
+            det_x + 14,
+            y0 + 70,
+            &count_line,
+            COL_TEXT_SECONDARY,
+            style,
+            bw - 10,
+        );
+    }
+}
+
+fn draw_status_bar(buf: &mut [u8], w: u32, h: u32, y0: i32, status_h: i32, exp: &Win11ExplorerRecomp) {
+    let bw = w as i32;
+    fill_rect(buf, w, h, SdfRect::new(0, y0, bw, status_h), COL_SURFACE_CMD);
+    draw_hline(buf, w, h, 0, bw - 1, y0, COL_DIVIDER);
+
+    let tab = exp.current_tab();
+    let status = if tab.selected_indices.is_empty() {
+        format!("{} items", tab.items.len())
+    } else {
+        format!(
+            "{} items  |  {} selected",
+            tab.items.len(),
+            tab.selected_indices.len()
+        )
+    };
+    draw_text_rgba32(
+        buf,
+        w as usize,
+        12,
+        y0 + 7,
+        &status,
+        COL_TEXT_SECONDARY,
+        TextStyle::regular(10.5),
+        bw - 64,
+    );
+
+    // Quick view-mode toggles on the right (Details + Large Icons).
+    let details_active = exp.view_mode == Win11ViewMode::Details;
+    let bx1 = bw - 48;
+    let bx2 = bw - 24;
+    for row in 0..3 {
+        draw_hline(
+            buf,
+            w,
+            h,
+            bx1,
+            bx1 + 10,
+            y0 + 7 + row * 3,
+            if details_active {
+                COL_ACCENT_BLUE
+            } else {
+                COL_TEXT_SECONDARY
+            },
+        );
+    }
+    stroke_rounded_rect_sdf_rgba32(
+        buf,
+        w,
+        h,
+        SdfRect::new(bx2, y0 + 6, 10, 10),
+        CornerRadii::uniform(1.5),
+        1.0,
+        to_sdf_rgba(if !details_active {
+            COL_ACCENT_BLUE
+        } else {
+            COL_TEXT_SECONDARY
+        }),
+    );
+}
+
+/// Renders the Windows 11 Snap Layouts hover flyout anchored beneath the Maximize
+/// button with DirectComposition elevation shadow, 8px SDF rounded Acrylic card,
+/// 1px `#00000024` hairline border, and interactive Snap Layout zone thumbnails.
+fn draw_snap_layouts_flyout(buf: &mut [u8], w: u32, h: u32, exp: &Win11ExplorerRecomp) {
+    let fr = exp.snap_flyout_rect(w, h);
+    let sdf_fr = SdfRect::new(fr.x, fr.y, fr.w, fr.h);
+    let radii = CornerPreference::DwmwcpRound.radii_for_rect(sdf_fr);
+
+    draw_elevation_shadow_rgba32(buf, w, h, sdf_fr, radii, ElevationPreset::Win11MenuFlyout);
+    fill_rounded_rect_sdf_rgba32(buf, w, h, sdf_fr, radii, to_sdf_rgba(COL_SURFACE_NAV));
+    stroke_rounded_rect_sdf_rgba32(buf, w, h, sdf_fr, radii, 1.0, to_sdf_rgba(WIN11_BORDER_RGBA));
+
+    let cols = if fr.w >= 210 { 3 } else { 2 };
+    let rows = 2;
+    let pad = 12;
+    let gap_x = 10;
+    let gap_y = 10;
+    let cell_w = ((fr.w - pad * 2 - gap_x * (cols - 1)) / cols).max(24);
+    let cell_h = ((fr.h - pad * 2 - gap_y * (rows - 1)) / rows).max(18);
+    let layouts_to_draw = (cols * rows) as usize;
+
+    for (idx, &layout) in ALL_SNAP_LAYOUTS.iter().take(layouts_to_draw).enumerate() {
+        let col = (idx as i32) % cols;
+        let row = (idx as i32) / cols;
+        let cx = fr.x + pad + col * (cell_w + gap_x);
+        let cy = fr.y + pad + row * (cell_h + gap_y);
+        let zones = Win11ExplorerRecomp::snap_layout_zones(layout);
+
+        for (z_idx, &(xp, yp, wp, hp)) in zones.iter().enumerate() {
+            let zx = cx + (cell_w * xp as i32) / 100 + 1;
+            let zy = cy + (cell_h * yp as i32) / 100 + 1;
+            let zw = ((cell_w * wp as i32) / 100 - 2).max(4);
+            let zh = ((cell_h * hp as i32) / 100 - 2).max(4);
+            let zr = SdfRect::new(zx, zy, zw, zh);
+
+            let is_hovered = exp.hovered_snap_zone == Some((layout, z_idx as u8));
+            let is_active = exp
+                .active_snap_zone
+                .map(|z| z.layout == layout && z.zone_index == z_idx as u8)
+                .unwrap_or(false);
+
+            let (fill_col, stroke_col) = if is_hovered {
+                (COL_ACCENT_BLUE, COL_ACCENT_BLUE_DARK)
+            } else if is_active {
+                (COL_SNAP_ZONE_ACTIVE, COL_ACCENT_BLUE)
+            } else {
+                (COL_SNAP_ZONE_DEFAULT, COL_SNAP_ZONE_STROKE)
+            };
+
+            fill_rounded_rect_sdf_rgba32(
+                buf,
+                w,
+                h,
+                zr,
+                CornerRadii::uniform(3.0),
+                to_sdf_rgba(fill_col),
+            );
+            stroke_rounded_rect_sdf_rgba32(
+                buf,
+                w,
+                h,
+                zr,
+                CornerRadii::uniform(3.0),
+                1.0,
+                to_sdf_rgba(stroke_col),
+            );
+        }
+    }
+}
+
+fn render_win11_explorer_window(buf: &mut [u8], w: u32, h: u32, exp: &Win11ExplorerRecomp) {
+    let bw = w as i32;
+    let bh = h as i32;
+    fill_rect(buf, w, h, SdfRect::new(0, 0, bw, bh), COL_SURFACE_CMD);
+
+    // 1. 32px Mica Titlebar with integrated WinUI 3 tabs & 46x32 caption buttons.
+    draw_mica_titlebar_and_tabs(buf, w, h, exp);
+
+    // 2. Navigation / Breadcrumb Address Bar / Search Pill (y = 32..70).
+    let nav_y = WIN11_TITLEBAR_HEIGHT;
+    if bh > nav_y + 38 {
+        draw_nav_and_address_bar(buf, w, h, nav_y, exp);
+    }
+
+    // 3. WinUI 3 Command Bar (y = 70..110).
+    let cmd_y = nav_y + 38;
+    if bh > cmd_y + 40 {
+        draw_command_bar(buf, w, h, cmd_y, exp);
+    }
+
+    // 4. Workspace Panes + 24px Status Bar.
+    let status_h = 24.min((bh - WIN11_TITLEBAR_HEIGHT).max(0));
+    let body_y = cmd_y + 40;
+    let body_h = (bh - body_y - status_h).max(0);
+    if body_h > 0 {
+        draw_workspace_panes(buf, w, h, body_y, body_h, exp);
+    }
+    if status_h > 0 {
+        draw_status_bar(buf, w, h, bh - status_h, status_h, exp);
+    }
+
+    // 5. 8px SDF rounded corners (`DWMWCP_ROUND`) + 1px `#00000024` hairline border.
+    let corner_radii = if exp.window_maximized {
+        CornerRadii::ZERO
+    } else {
+        CornerPreference::DwmwcpRound.radii_for_size(bw, bh)
+    };
+    clip_surface_rounded_corners_rgba32(
+        buf,
+        w,
+        h,
+        SdfRect::new(0, 0, bw, bh),
+        corner_radii,
+        Some(to_sdf_rgba(WIN11_BORDER_RGBA)),
+    );
+
+    // 6. Optional Snap Layouts hover flyout anchored under the Maximize button.
+    if exp.snap_flyout_open && bw >= 160 && bh >= 120 {
+        draw_snap_layouts_flyout(buf, w, h, exp);
+    }
+}
+
+fn render_win11_dialog(buf: &mut [u8], w: u32, h: u32, dlg: &RecompDialogTree) {
+    let bw = w as i32;
+    let bh = h as i32;
+    fill_rect(buf, w, h, SdfRect::new(0, 0, bw, bh), COL_SURFACE_CMD);
+
+    // 32px Mica dialog titlebar with title and Close button.
+    let tb_h = WIN11_TITLEBAR_HEIGHT.min(bh);
+    fill_mica_titlebar_bg(buf, w, h, tb_h);
+    draw_hline(buf, w, h, 0, bw - 1, tb_h - 1, COL_DIVIDER);
+    draw_text_rgba32(
+        buf,
+        w as usize,
+        14,
+        10,
+        &dlg.title,
+        COL_TEXT_PRIMARY,
+        TextStyle::bold(11.5),
+        (bw - WIN11_CAPTION_BTN_WIDTH - 8).max(20),
+    );
+    let cls_cx = bw - WIN11_CAPTION_BTN_WIDTH / 2;
+    let cls_cy = tb_h / 2;
+    for d in -4..=4 {
+        blend_px(buf, w, h, cls_cx + d, cls_cy + d, COL_TEXT_PRIMARY);
+        blend_px(buf, w, h, cls_cx + d, cls_cy - d, COL_TEXT_PRIMARY);
+    }
+
+    let style = TextStyle::regular(11.0);
+    let src_w = dlg.client_size.w.max(1);
+    let src_h = dlg.client_size.h.max(1);
+    let body_h = (bh - tb_h).max(1);
+
+    for c in &dlg.children {
+        if !c.visible {
+            continue;
+        }
+        let cx = (c.rect.x * bw) / src_w;
+        let cy = tb_h + (c.rect.y * body_h) / src_h;
+        let cw = ((c.rect.w * bw) / src_w).max(12);
+        let ch = ((c.rect.h * body_h) / src_h).max(14);
+        let r = SdfRect::new(cx, cy, cw, ch);
+        let label = c.text.replace('&', "");
+
+        match c.class_name {
+            "BUTTON" => {
+                let btype = c.style & 0x0F;
+                if btype == BS_GROUPBOX {
+                    stroke_rounded_rect_sdf_rgba32(
+                        buf,
+                        w,
+                        h,
+                        r,
+                        CornerRadii::uniform(4.0),
+                        1.0,
+                        SdfRgba::new(0xD8, 0xD8, 0xD8, 0xFF),
+                    );
+                    draw_text_rgba32(
+                        buf,
+                        w as usize,
+                        r.x + 8,
+                        r.y + 2,
+                        &label,
+                        COL_TEXT_SECONDARY,
+                        TextStyle::bold(10.5),
+                        r.right() - 6,
+                    );
+                } else if btype == BS_AUTOCHECKBOX || btype == BS_AUTORADIOBUTTON {
+                    let box_r = SdfRect::new(r.x, r.y + (r.h - 14).max(0) / 2, 14, 14);
+                    let rad = if btype == BS_AUTORADIOBUTTON { 7.0 } else { 3.0 };
+                    if c.checked {
+                        fill_rounded_rect_sdf_rgba32(
+                            buf,
+                            w,
+                            h,
+                            box_r,
+                            CornerRadii::uniform(rad),
+                            to_sdf_rgba(COL_ACCENT_BLUE),
+                        );
+                        fill_rounded_rect_sdf_rgba32(
+                            buf,
+                            w,
+                            h,
+                            SdfRect::new(box_r.x + 4, box_r.y + 4, 6, 6),
+                            CornerRadii::uniform(if btype == BS_AUTORADIOBUTTON { 3.0 } else { 1.0 }),
+                            SdfRgba::new(0xFF, 0xFF, 0xFF, 0xFF),
+                        );
+                    } else {
+                        fill_rounded_rect_sdf_rgba32(
+                            buf,
+                            w,
+                            h,
+                            box_r,
+                            CornerRadii::uniform(rad),
+                            to_sdf_rgba(COL_SURFACE_LIST),
+                        );
+                        stroke_rounded_rect_sdf_rgba32(
+                            buf,
+                            w,
+                            h,
+                            box_r,
+                            CornerRadii::uniform(rad),
+                            1.0,
+                            SdfRgba::new(0x88, 0x88, 0x88, 0xFF),
+                        );
+                    }
+                    draw_text_rgba32(
+                        buf,
+                        w as usize,
+                        box_r.right() + 6,
+                        r.y + 2,
+                        &label,
+                        COL_TEXT_PRIMARY,
+                        style,
+                        r.right(),
+                    );
+                } else {
+                    let is_def = btype == BS_DEFPUSHBUTTON;
+                    let (bg, fg, border) = if is_def {
+                        (COL_ACCENT_BLUE, [0xFF, 0xFF, 0xFF, 0xFF], COL_ACCENT_BLUE_DARK)
+                    } else {
+                        (COL_SURFACE_LIST, COL_TEXT_PRIMARY, [0x00, 0x00, 0x00, 0x1E])
+                    };
+                    fill_rounded_rect_sdf_rgba32(
+                        buf,
+                        w,
+                        h,
+                        r,
+                        CornerRadii::uniform(4.0),
+                        to_sdf_rgba(bg),
+                    );
+                    stroke_rounded_rect_sdf_rgba32(
+                        buf,
+                        w,
+                        h,
+                        r,
+                        CornerRadii::uniform(4.0),
+                        1.0,
+                        to_sdf_rgba(border),
+                    );
+                    let tw = measure_text_px(&label, style);
+                    let tx = r.x + ((r.w - tw) / 2).max(4);
+                    draw_text_rgba32(buf, w as usize, tx, r.y + (r.h - 10).max(0) / 2, &label, fg, style, r.right() - 2);
+                }
+            }
+            "EDIT" | "COMBOBOX" => {
+                fill_rounded_rect_sdf_rgba32(
+                    buf,
+                    w,
+                    h,
+                    r,
+                    CornerRadii::uniform(4.0),
+                    to_sdf_rgba(COL_SURFACE_LIST),
+                );
+                stroke_rounded_rect_sdf_rgba32(
+                    buf,
+                    w,
+                    h,
+                    r,
+                    CornerRadii::uniform(4.0),
+                    1.0,
+                    SdfRgba::new(0x00, 0x00, 0x00, 0x22),
+                );
+                draw_hline(buf, w, h, r.x + 2, r.right() - 3, r.bottom() - 1, COL_ACCENT_BLUE);
+                draw_text_rgba32(
+                    buf,
+                    w as usize,
+                    r.x + 6,
+                    r.y + 3,
+                    &label,
+                    COL_TEXT_PRIMARY,
+                    style,
+                    r.right() - 4,
+                );
+            }
+            _ => {
+                if !label.is_empty() {
+                    draw_text_rgba32(
+                        buf,
+                        w as usize,
+                        r.x,
+                        r.y + 2,
+                        &label,
+                        COL_TEXT_PRIMARY,
+                        style,
+                        r.right(),
+                    );
+                }
+            }
+        }
+    }
+
+    clip_surface_rounded_corners_rgba32(
+        buf,
+        w,
+        h,
+        SdfRect::new(0, 0, bw, bh),
+        CornerPreference::DwmwcpRound.radii_for_size(bw, bh),
+        Some(to_sdf_rgba(WIN11_BORDER_RGBA)),
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
 
@@ -2867,9 +4490,13 @@ mod tests {
 
         let fb = exp.render_rgba32(640, 400);
         assert_eq!(fb.len(), 640 * 400 * 4);
-        assert_eq!(&fb[0..4], &[0xF3, 0xF3, 0xF3, 0xFF]);
+        // Top-left (0, 0) is clipped outside the 8px SDF rounded corner.
+        assert_eq!(&fb[0..4], &[0, 0, 0, 0]);
+        // Interior center pixel is fully opaque.
+        let center_idx = (200 * 640 + 320) * 4;
+        assert_eq!(fb[center_idx + 3], 0xFF);
 
-        // Run dialog renders and dispatches LaunchRunCommand on OK.
+        // Run dialog renders with 8px SDF corners and dispatches LaunchRunCommand on OK.
         assert!(exp.wm_command(IDM_SHELL_RUN));
         exp.active_dialog
             .as_mut()
@@ -2877,11 +4504,132 @@ mod tests {
             .set_dlg_item_text(IDC_RUN_EDIT, "notepad.exe");
         let dlg_fb = exp.render_active_dialog_rgba32(420, 200).expect("renders");
         assert_eq!(dlg_fb.len(), 420 * 200 * 4);
+        assert_eq!(&dlg_fb[0..4], &[0, 0, 0, 0]);
         assert!(exp.wm_command(IDOK));
         assert!(exp
             .pending_actions
             .contains(&Win11ExplorerAction::LaunchRunCommand(
                 "notepad.exe".to_string()
             )));
+    }
+
+    fn px_at(buf: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
+        let idx = ((y * w + x) * 4) as usize;
+        [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]
+    }
+
+    #[test]
+    fn win11_mica_titlebar_8px_sdf_corners_and_hairline_border() {
+        let mut exp = Win11ExplorerRecomp::new();
+        let w = 640u32;
+        let h = 400u32;
+        let fb = exp.render_rgba32(w, h);
+
+        // 1. Exact 32px Mica titlebar geometry & 46x32 caption buttons.
+        assert_eq!(WIN11_TITLEBAR_HEIGHT, 32);
+        assert_eq!(
+            Win11ExplorerRecomp::caption_button_rect(w, Win11CaptionButton::Close),
+            PxRect { x: 594, y: 0, w: 46, h: 32 }
+        );
+        assert_eq!(
+            Win11ExplorerRecomp::caption_button_rect(w, Win11CaptionButton::Maximize),
+            PxRect { x: 548, y: 0, w: 46, h: 32 }
+        );
+        assert_eq!(
+            Win11ExplorerRecomp::caption_button_rect(w, Win11CaptionButton::Minimize),
+            PxRect { x: 502, y: 0, w: 46, h: 32 }
+        );
+
+        // 2. 8px SDF rounded corners: (0,0) transparent, monotonic AA ramp along corner diagonal.
+        assert_eq!(px_at(&fb, w, 0, 0)[3], 0);
+        assert_eq!(px_at(&fb, w, w - 1, 0)[3], 0);
+        assert_eq!(px_at(&fb, w, 0, h - 1)[3], 0);
+        assert_eq!(px_at(&fb, w, w - 1, h - 1)[3], 0);
+
+        let mut prev_a = 0u8;
+        let mut saw_aa = false;
+        for d in 0..=8 {
+            let a = px_at(&fb, w, d, d)[3];
+            assert!(a >= prev_a, "alpha must ramp monotonically at ({d},{d})");
+            if a > 0 && a < 255 {
+                saw_aa = true;
+            }
+            prev_a = a;
+        }
+        assert_eq!(prev_a, 255);
+        assert!(saw_aa, "expected subpixel AA fringe on 8px SDF corner");
+
+        // 3. 1px #00000024 hairline border darkens row 0 relative to interior Mica row 2.
+        let top_border_px = px_at(&fb, w, 400, 0);
+        let mica_inner_px = px_at(&fb, w, 400, 2);
+        assert_eq!(top_border_px[3], 255);
+        assert!(
+            top_border_px[0] < mica_inner_px[0]
+                && top_border_px[1] < mica_inner_px[1]
+                && top_border_px[2] < mica_inner_px[2],
+            "expected 1px #00000024 hairline border to darken perimeter pixel: {:?} vs {:?}",
+            top_border_px,
+            mica_inner_px
+        );
+
+        // 4. Maximized state switches to square DWM corners (alpha 255 at (0,0)).
+        exp.toggle_maximize();
+        assert!(exp.window_maximized);
+        let max_fb = exp.render_rgba32(w, h);
+        assert_eq!(px_at(&max_fb, w, 0, 0)[3], 255);
+    }
+
+    #[test]
+    fn win11_snap_layouts_hover_flyout_state_and_rendering() {
+        let mut exp = Win11ExplorerRecomp::new();
+        let w = 640u32;
+        let h = 400u32;
+
+        // Baseline render without Snap Layouts flyout.
+        assert!(!exp.snap_flyout_open);
+        let base_fb = exp.render_rgba32(w, h);
+
+        // Hovering Maximize opens the Snap Layouts flyout anchored beneath Maximize.
+        exp.set_caption_hover(Some(Win11CaptionButton::Maximize));
+        assert!(exp.snap_flyout_open);
+        let flyout_r = exp.snap_flyout_rect(w, h);
+        assert_eq!(flyout_r.y, WIN11_TITLEBAR_HEIGHT + 4);
+        assert!(flyout_r.w >= 200);
+        assert!(flyout_r.h >= 100);
+
+        // Hovering zone 0 of Split5050 highlights it in Win 11 Accent Blue (#0067C0).
+        exp.hover_snap_zone(Some((Win11SnapLayoutKind::Split5050, 0)));
+        let flyout_fb = exp.render_rgba32(w, h);
+        assert_ne!(base_fb, flyout_fb);
+
+        let mut saw_accent_blue = false;
+        for y in flyout_r.y..(flyout_r.y + flyout_r.h) {
+            for x in flyout_r.x..(flyout_r.x + flyout_r.w) {
+                let p = px_at(&flyout_fb, w, x as u32, y as u32);
+                if p == [0x00, 0x67, 0xC0, 0xFF] {
+                    saw_accent_blue = true;
+                    break;
+                }
+            }
+            if saw_accent_blue {
+                break;
+            }
+        }
+        assert!(
+            saw_accent_blue,
+            "hovered Snap Layout zone must render Win 11 Accent Blue #0067C0"
+        );
+
+        // Applying a snap zone records bounds and closes the flyout.
+        let applied = exp
+            .apply_snap_zone(Win11SnapLayoutKind::MainAndTwoRight, 1)
+            .expect("valid zone");
+        assert_eq!(applied.bounds_pct, (50, 0, 50, 50));
+        assert_eq!(exp.active_snap_zone, Some(applied));
+        assert!(!exp.snap_flyout_open);
+        assert!(exp.hovered_snap_zone.is_none());
+
+        // Invalid zone index returns None.
+        assert!(exp.apply_snap_zone(Win11SnapLayoutKind::Split5050, 9).is_none());
     }
 }

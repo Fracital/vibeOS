@@ -8,8 +8,14 @@
 #![forbid(unsafe_code)]
 
 pub mod builtins;
+pub mod console;
 pub mod dispatch;
 pub mod parser;
+
+pub use console::{
+    console_color_rgba, CellPos, CmdConsole, ConsoleKey, ConsoleKeyOutcome, ConsoleMetrics,
+    ConsoleMouseButton, ConsoleRect, SelectionMode, TextSelection, DEFAULT_CURSOR_BLINK_MS,
+};
 
 use std::collections::BTreeMap;
 
@@ -469,6 +475,8 @@ impl<F: CmdFs> CmdShell<F> {
         shell.set_env("SYSTEMROOT", "C:\\WINDOWS");
         shell.set_env("WINDIR", "C:\\WINDOWS");
         shell.set_env("USERNAME", "Administrator");
+        shell.set_env("COMPUTERNAME", "VIBEOS-PC");
+        shell.set_env("USERDOMAIN", "VIBEOS-PC");
 
         shell.assocs.insert(".txt".to_string(), "txtfile".to_string());
         shell.assocs.insert(".bat".to_string(), "batfile".to_string());
@@ -1169,5 +1177,51 @@ echo after=%X%
         let ex = sh.execute_line("exit 42");
         assert!(ex.exited);
         assert_eq!(ex.exit_code, 42);
+    }
+
+    #[test]
+    fn test_system_and_fs_builtins_end_to_end() {
+        let mut sh = CmdShell::default();
+
+        // mkdir, cd, echo >, dir, type, del, cls, ver
+        assert_eq!(sh.execute_line("mkdir demo").exit_code, 0);
+        assert_eq!(sh.execute_line("cd demo").exit_code, 0);
+        assert!(sh.cwd().ends_with("\\demo"));
+        assert_eq!(sh.execute_line("echo hello world > note.txt").exit_code, 0);
+        assert!(sh.execute_line("dir").stdout.contains("note.txt"));
+        assert!(sh.execute_line("type note.txt").stdout.contains("hello world"));
+        assert_eq!(sh.execute_line("del note.txt").exit_code, 0);
+        assert_eq!(sh.execute_line("type note.txt").exit_code, 1);
+
+        let cls = sh.execute_line("cls");
+        assert_eq!(cls.exit_code, 0);
+        assert!(cls.cleared);
+        assert!(sh.execute_line("ver").stdout.contains("Windows XP"));
+
+        // ipconfig, tasklist, whoami, hostname
+        let ip = sh.execute_line("ipconfig");
+        assert_eq!(ip.exit_code, 0);
+        assert!(ip.stdout.contains("10.0.2.15"));
+        let ip_all = sh.execute_line("ipconfig /all");
+        assert_eq!(ip_all.exit_code, 0);
+        assert!(ip_all.stdout.contains("VIBEOS-PC"));
+        assert!(ip_all.stdout.contains("00-15-5D-01-02-03"));
+
+        let tl = sh.execute_line("tasklist");
+        assert_eq!(tl.exit_code, 0);
+        assert!(tl.stdout.contains("explorer.exe"));
+        assert!(tl.stdout.contains("cmd.exe"));
+        let tl_csv = sh.execute_line("tasklist /FO CSV /NH");
+        assert_eq!(tl_csv.exit_code, 0);
+        assert!(tl_csv.stdout.contains("\"cmd.exe\""));
+
+        let who = sh.execute_line("whoami");
+        assert_eq!(who.exit_code, 0);
+        assert_eq!(who.stdout, "vibeos-pc\\administrator\r\n");
+        assert!(sh.execute_line("whoami /user").stdout.contains("S-1-5-21-"));
+
+        let hn = sh.execute_line("hostname");
+        assert_eq!(hn.exit_code, 0);
+        assert_eq!(hn.stdout, "VIBEOS-PC\r\n");
     }
 }

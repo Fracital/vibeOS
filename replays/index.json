@@ -3,7 +3,7 @@
   "cacheDir": "/home/dev/.cache/vibeos-replays",
   "editionCount": 11,
   "replayFileCount": 22,
-  "totalBytes": 1410372,
+  "totalBytes": 1653674,
   "editions": [
     {
       "edition": "win31",
@@ -13,6 +13,18 @@
       "build": 300,
       "themeName": "win31-classic",
       "dwmEnabled": false,
+      "fontSmoothingMode": "Aliased1Bit",
+      "wallpaperPreview": {
+        "id": "teal_classic",
+        "name": "Classic Teal (Win31)",
+        "eraFrame": "win31-classic",
+        "previewPalette": [
+          "#008080",
+          "#000080",
+          "#c0c0c0",
+          "#ffffff"
+        ]
+      },
       "browser": "Internet Explorer 5",
       "boot": {
         "stages": [
@@ -49,24 +61,27 @@
           "app_idafree",
           "window_snap_and_maximize",
           "taskbar_hover_previews",
-          "tray_flyouts"
+          "tray_flyouts",
+          "comdlg32_open_save",
+          "wallpaper_personalization",
+          "context_menu_targets"
         ],
-        "windowCount": 20,
-        "apiCallCount": 166,
-        "eventCount": 42,
-        "keyframeCount": 47,
-        "durationMs": 1927
+        "windowCount": 26,
+        "apiCallCount": 203,
+        "eventCount": 50,
+        "keyframeCount": 55,
+        "durationMs": 2221
       },
       "files": {
         "boot-sequence.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win31/boot-sequence.replay.json",
-          "bytes": 29965,
-          "sha256": "8c111046e749b2edd709cc08f65a8190e37d3a0b127ba777347812f3e9088a55"
+          "bytes": 30248,
+          "sha256": "a9dd1b2201862b53f342591c6f390dd943b39c3d2a624f486448985a31d00e73"
         },
         "interactive-session.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win31/interactive-session.replay.json",
-          "bytes": 98594,
-          "sha256": "da097f20962a2ffd0edecbc25d3e77c257367e610fc1007b296eb2a44f7e4d0e"
+          "bytes": 120478,
+          "sha256": "a1a2fae4e039659dc8eed6f8aaa477cdd5b5a04723798288e15782b48438c79e"
         }
       }
     },
@@ -78,6 +93,18 @@
       "build": 950,
       "themeName": "win95-classic",
       "dwmEnabled": false,
+      "fontSmoothingMode": "Aliased1Bit",
+      "wallpaperPreview": {
+        "id": "teal_classic",
+        "name": "Classic Teal",
+        "eraFrame": "win95-classic",
+        "previewPalette": [
+          "#008080",
+          "#000080",
+          "#c0c0c0",
+          "#dfdfdf"
+        ]
+      },
       "browser": "Internet Explorer 5",
       "boot": {
         "stages": [
@@ -114,24 +141,27 @@
           "app_idafree",
           "window_snap_and_maximize",
           "taskbar_hover_previews",
-          "tray_flyouts"
+          "tray_flyouts",
+          "comdlg32_open_save",
+          "wallpaper_personalization",
+          "context_menu_targets"
         ],
-        "windowCount": 20,
-        "apiCallCount": 166,
-        "eventCount": 42,
-        "keyframeCount": 47,
-        "durationMs": 1927
+        "windowCount": 26,
+        "apiCallCount": 203,
+        "eventCount": 50,
+        "keyframeCount": 55,
+        "durationMs": 2221
       },
       "files": {
         "boot-sequence.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win95/boot-sequence.replay.json",
-          "bytes": 29940,
-          "sha256": "8885ac382ea5bf5a71f04f2bd75cbca5142e62be8233f6715967aad8c20c1465"
+          "bytes": 30215,
+          "sha256": "c731a4d0bfd2214cabe03c09a97986625643d2234074e41865bc0637359136e2"
         },
         "interactive-session.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win95/interactive-session.replay.json",
-          "bytes": 98662,
-          "sha256": "0a1b043bd7e13278a400029b613ceb963904dec07737fa28f6253d0fe496b99e"
+          "bytes": 120557,
+          "sha256": "a94436c54837dbcbde06bff92065c1df53a4acafca9a0c2dd726f18a836c6e48"
         }
       }
     },
@@ -143,6 +173,18 @@
       "build": 2222,
       "themeName": "win98-classic",
       "dwmEnabled": false,
+      "fontSmoothingMode": "Aliased1Bit",
+      "wallpaperPreview": {
+        "id": "clouds",
+        "name": "Clouds",
+        "eraFrame": "win98-classic",
+        "previewPalette": [
+          "#008080",
+          "#6ca6cd",
+          "#e8f1f8",
+          "#000080"
+        ]
+      },
       "browser": "Internet Explorer 5.5",
       "boot": {
         "stages": [
@@ -179,24 +221,27 @@
           "app_idafree",
           "window_snap_and_maximize",
           "taskbar_hover_previews",
-          "tray_flyouts"
+          "tray_flyouts",
+          "comdlg32_open_save",
+          "wallpaper_personalization",
+          "context_menu_targets"
         ],
-        "windowCount": 20,
-        "apiCallCount": 166,
-        "eventCount": 42,
-        "keyframeCount": 47,
-        "durationMs": 1927
+        "windowCount": 26,
+        "apiCallCount": 203,
+        "eventCount": 50,
+        "keyframeCount": 55,
+        "durationMs": 2221
       },
       "files": {
         "boot-sequence.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win98/boot-sequence.replay.json",
-          "bytes": 29954,
-          "sha256": "29a1f8b0183acafd80ae8205ae956a100d327eda60c83a9041a75d0712ed8db8"
+          "bytes": 30217,
+          "sha256": "89c8cb573223fdf740146d8192e256c7cfaa3c530de4dc31cb1af4ec99cbf95a"
         },
         "interactive-session.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win98/interactive-session.replay.json",
-          "bytes": 98687,
-          "sha256": "84a00ff517c36691bf8deb3612cb2c19170229876302d69ee53d43218d56dd4b"
+          "bytes": 120540,
+          "sha256": "123e9f521de17e50a8a9bc76c8a851d75419cfb5f38a98dea78159bcbced682f"
         }
       }
     },
@@ -208,6 +253,18 @@
       "build": 3000,
       "themeName": "winme-classic",
       "dwmEnabled": false,
+      "fontSmoothingMode": "Aliased1Bit",
+      "wallpaperPreview": {
+        "id": "teal_classic",
+        "name": "Millennium Blue",
+        "eraFrame": "winme-classic",
+        "previewPalette": [
+          "#3a6ea5",
+          "#0a246a",
+          "#d4d0c8",
+          "#ffffff"
+        ]
+      },
       "browser": "Internet Explorer 5.5",
       "boot": {
         "stages": [
@@ -244,24 +301,27 @@
           "app_idafree",
           "window_snap_and_maximize",
           "taskbar_hover_previews",
-          "tray_flyouts"
+          "tray_flyouts",
+          "comdlg32_open_save",
+          "wallpaper_personalization",
+          "context_menu_targets"
         ],
-        "windowCount": 20,
-        "apiCallCount": 166,
-        "eventCount": 42,
-        "keyframeCount": 47,
-        "durationMs": 1927
+        "windowCount": 26,
+        "apiCallCount": 203,
+        "eventCount": 50,
+        "keyframeCount": 55,
+        "durationMs": 2221
       },
       "files": {
         "boot-sequence.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/winme/boot-sequence.replay.json",
-          "bytes": 29889,
-          "sha256": "af91f9312dadf737dac19e32251a46e765aaa8854beafd88b606a8919a664447"
+          "bytes": 30167,
+          "sha256": "e3694902118bf3e949513ac5c191ac7c063c89a8a139cf7e454a4bc6c0ad383a"
         },
         "interactive-session.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/winme/interactive-session.replay.json",
-          "bytes": 98550,
-          "sha256": "d44c2421bbf55aea0b3aee68f32912a4bef04b49f778d4ad86dded7d6f9a8553"
+          "bytes": 120399,
+          "sha256": "66e13f24de5642265f3255443c6cfe2d0f92906db195cf3af18d401754628321"
         }
       }
     },
@@ -273,6 +333,18 @@
       "build": 1381,
       "themeName": "winnt4-classic",
       "dwmEnabled": false,
+      "fontSmoothingMode": "Aliased1Bit",
+      "wallpaperPreview": {
+        "id": "teal_classic",
+        "name": "Workstation Teal",
+        "eraFrame": "winnt4-classic",
+        "previewPalette": [
+          "#008080",
+          "#000080",
+          "#c0c0c0",
+          "#808080"
+        ]
+      },
       "browser": "Internet Explorer 5",
       "boot": {
         "stages": [
@@ -309,24 +381,27 @@
           "app_idafree",
           "window_snap_and_maximize",
           "taskbar_hover_previews",
-          "tray_flyouts"
+          "tray_flyouts",
+          "comdlg32_open_save",
+          "wallpaper_personalization",
+          "context_menu_targets"
         ],
-        "windowCount": 20,
-        "apiCallCount": 166,
-        "eventCount": 42,
-        "keyframeCount": 47,
-        "durationMs": 1927
+        "windowCount": 26,
+        "apiCallCount": 203,
+        "eventCount": 50,
+        "keyframeCount": 55,
+        "durationMs": 2221
       },
       "files": {
         "boot-sequence.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/winnt4/boot-sequence.replay.json",
-          "bytes": 29956,
-          "sha256": "98532373c41633b3550660f3aea4bc2d62f744ae482b5fd172e4e8c315427e0a"
+          "bytes": 30236,
+          "sha256": "95713b7c248ae05d16d5cf2d837a4c0730e62118dfec72abbf24c2a78049b9cf"
         },
         "interactive-session.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/winnt4/interactive-session.replay.json",
-          "bytes": 98617,
-          "sha256": "bc2be39e25a6c6350950b8672ddf9157c7d1465380db527a51087556097377c4"
+          "bytes": 120514,
+          "sha256": "2fe295d5ac6c894f7983104db645717168ad116722e422cf2f7b8ebfb8aaf070"
         }
       }
     },
@@ -338,6 +413,18 @@
       "build": 2195,
       "themeName": "win2k-classic",
       "dwmEnabled": false,
+      "fontSmoothingMode": "Aliased1Bit",
+      "wallpaperPreview": {
+        "id": "teal_classic",
+        "name": "Windows 2000 Blue",
+        "eraFrame": "win2k-classic",
+        "previewPalette": [
+          "#3a6ea5",
+          "#0a246a",
+          "#d4d0c8",
+          "#a6caf0"
+        ]
+      },
       "browser": "Internet Explorer 5",
       "boot": {
         "stages": [
@@ -374,24 +461,27 @@
           "app_idafree",
           "window_snap_and_maximize",
           "taskbar_hover_previews",
-          "tray_flyouts"
+          "tray_flyouts",
+          "comdlg32_open_save",
+          "wallpaper_personalization",
+          "context_menu_targets"
         ],
-        "windowCount": 20,
-        "apiCallCount": 166,
-        "eventCount": 42,
-        "keyframeCount": 47,
-        "durationMs": 1927
+        "windowCount": 26,
+        "apiCallCount": 203,
+        "eventCount": 50,
+        "keyframeCount": 55,
+        "durationMs": 2221
       },
       "files": {
         "boot-sequence.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win2k/boot-sequence.replay.json",
-          "bytes": 29898,
-          "sha256": "602a5ab2bc3b5a17ea82f9d31320d7cd366817d76d34da5c5963f42a1ab12a28"
+          "bytes": 30178,
+          "sha256": "1388aaa42986abcb68740a64ed57f52b651eb2c3421e9312f40877db2a154a70"
         },
         "interactive-session.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win2k/interactive-session.replay.json",
-          "bytes": 98520,
-          "sha256": "e9aa43f250e866347c2dae669896c11b72d583bcdf58c9166db5999701b2ef4b"
+          "bytes": 120376,
+          "sha256": "4f4f97ff57705e1177df0736cdb7e4953f9ed2909274d26c816ee0d5ef02cad9"
         }
       }
     },
@@ -403,6 +493,18 @@
       "build": 2600,
       "themeName": "luna-blue",
       "dwmEnabled": false,
+      "fontSmoothingMode": "ClearTypeGdiRgb",
+      "wallpaperPreview": {
+        "id": "bliss",
+        "name": "Bliss",
+        "eraFrame": "xp-luna",
+        "previewPalette": [
+          "#245edb",
+          "#4e9a06",
+          "#8cc63f",
+          "#99ccff"
+        ]
+      },
       "browser": "Internet Explorer 6",
       "boot": {
         "stages": [
@@ -439,24 +541,27 @@
           "app_idafree",
           "window_snap_and_maximize",
           "taskbar_hover_previews",
-          "tray_flyouts"
+          "tray_flyouts",
+          "comdlg32_open_save",
+          "wallpaper_personalization",
+          "context_menu_targets"
         ],
-        "windowCount": 20,
-        "apiCallCount": 166,
-        "eventCount": 42,
-        "keyframeCount": 47,
-        "durationMs": 1927
+        "windowCount": 26,
+        "apiCallCount": 203,
+        "eventCount": 50,
+        "keyframeCount": 55,
+        "durationMs": 2221
       },
       "files": {
         "boot-sequence.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/winxp/boot-sequence.replay.json",
-          "bytes": 29860,
-          "sha256": "2ae9284bdfe4c53b5ac8cfae7e812e8aa824135be722856f3aa0b01156611db4"
+          "bytes": 30119,
+          "sha256": "17bed02ff5d2516a28bd42cb4f916e6ac8ceafc37a25be07d97c59021d8bce8e"
         },
         "interactive-session.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/winxp/interactive-session.replay.json",
-          "bytes": 98425,
-          "sha256": "e3f1ce79729eab418cef0fa0b50db6b1b39c5d7ac0b626800bbc2ad3ace7d723"
+          "bytes": 120213,
+          "sha256": "6bbd4cccc242c7b8ea334b4e1901bc717273e303906a88677785d81b18d2b627"
         }
       }
     },
@@ -468,6 +573,18 @@
       "build": 7601,
       "themeName": "aero-glass",
       "dwmEnabled": true,
+      "fontSmoothingMode": "ClearTypeGdiRgb",
+      "wallpaperPreview": {
+        "id": "harmony",
+        "name": "Harmony",
+        "eraFrame": "win7-aero",
+        "previewPalette": [
+          "#1b6aa3",
+          "#4580c4",
+          "#74b9e6",
+          "#ffffff"
+        ]
+      },
       "browser": "Internet Explorer 9",
       "boot": {
         "stages": [
@@ -504,24 +621,27 @@
           "app_idafree",
           "window_snap_and_maximize",
           "taskbar_hover_previews",
-          "tray_flyouts"
+          "tray_flyouts",
+          "comdlg32_open_save",
+          "wallpaper_personalization",
+          "context_menu_targets"
         ],
-        "windowCount": 20,
-        "apiCallCount": 166,
-        "eventCount": 42,
-        "keyframeCount": 47,
-        "durationMs": 1927
+        "windowCount": 26,
+        "apiCallCount": 203,
+        "eventCount": 50,
+        "keyframeCount": 55,
+        "durationMs": 2221
       },
       "files": {
         "boot-sequence.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win7/boot-sequence.replay.json",
-          "bytes": 29680,
-          "sha256": "f255aee08ff0c612d536d6db9a4d20d7c1d1d407c5192508fa19e0c935d31eb7"
+          "bytes": 29945,
+          "sha256": "dfb2606141b8642e083eacedc0f44779964de3e7624fea77b94e08955aec11c7"
         },
         "interactive-session.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win7/interactive-session.replay.json",
-          "bytes": 97978,
-          "sha256": "ba23a7e38866bbde97cd313d9dd433b2039b58096464c07d646b0612078a8964"
+          "bytes": 119714,
+          "sha256": "afc738983a98a3f584de563a485d549a314f32a48ca369184a435d5b55420b73"
         }
       }
     },
@@ -533,6 +653,18 @@
       "build": 9600,
       "themeName": "aero-lite-flat",
       "dwmEnabled": true,
+      "fontSmoothingMode": "DirectWriteClearType",
+      "wallpaperPreview": {
+        "id": "win81_lines",
+        "name": "Windows 8.1 Lines",
+        "eraFrame": "win81-modern",
+        "previewPalette": [
+          "#180052",
+          "#1d70b8",
+          "#00bcf2",
+          "#ff8c00"
+        ]
+      },
       "browser": "Internet Explorer 11",
       "boot": {
         "stages": [
@@ -569,24 +701,27 @@
           "app_idafree",
           "window_snap_and_maximize",
           "taskbar_hover_previews",
-          "tray_flyouts"
+          "tray_flyouts",
+          "comdlg32_open_save",
+          "wallpaper_personalization",
+          "context_menu_targets"
         ],
-        "windowCount": 20,
-        "apiCallCount": 166,
-        "eventCount": 42,
-        "keyframeCount": 47,
-        "durationMs": 1927
+        "windowCount": 26,
+        "apiCallCount": 203,
+        "eventCount": 50,
+        "keyframeCount": 55,
+        "durationMs": 2221
       },
       "files": {
         "boot-sequence.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win81/boot-sequence.replay.json",
-          "bytes": 29686,
-          "sha256": "381c2cb3a4910ceabff7df82fde185cb6894bc91859880fd9afa1071f286fc9c"
+          "bytes": 29973,
+          "sha256": "8fcb40e1b0c6aa68035eb57813a1a9915509018ae6c93060fe1fd441a0153ebb"
         },
         "interactive-session.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win81/interactive-session.replay.json",
-          "bytes": 97983,
-          "sha256": "7c9a65ba3b53111c80a6025ad58fb39e90520cef4b6585a035c754e6e93219b0"
+          "bytes": 119843,
+          "sha256": "0c8db8576bf77a1adf786b265175a2fced39c9639e1a078e3d2bc2ce4127c493"
         }
       }
     },
@@ -598,6 +733,18 @@
       "build": 19045,
       "themeName": "fluent-light",
       "dwmEnabled": true,
+      "fontSmoothingMode": "DirectWriteClearType",
+      "wallpaperPreview": {
+        "id": "hero",
+        "name": "Hero",
+        "eraFrame": "win10-fluent",
+        "previewPalette": [
+          "#00182b",
+          "#004275",
+          "#0078d7",
+          "#4cc2ff"
+        ]
+      },
       "browser": "Microsoft Edge",
       "boot": {
         "stages": [
@@ -634,24 +781,27 @@
           "app_idafree",
           "window_snap_and_maximize",
           "taskbar_hover_previews",
-          "tray_flyouts"
+          "tray_flyouts",
+          "comdlg32_open_save",
+          "wallpaper_personalization",
+          "context_menu_targets"
         ],
-        "windowCount": 20,
-        "apiCallCount": 166,
-        "eventCount": 42,
-        "keyframeCount": 47,
-        "durationMs": 1927
+        "windowCount": 26,
+        "apiCallCount": 203,
+        "eventCount": 50,
+        "keyframeCount": 55,
+        "durationMs": 2221
       },
       "files": {
         "boot-sequence.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win10/boot-sequence.replay.json",
-          "bytes": 29685,
-          "sha256": "404054432a1ce325c45caf1e433a2fd5507de1d488daba19d86630e3017a478a"
+          "bytes": 29952,
+          "sha256": "2bacfb4a68c506234aa77217bfce8feb6b47c0162d2a832849d15720d190a97c"
         },
         "interactive-session.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win10/interactive-session.replay.json",
-          "bytes": 97949,
-          "sha256": "0238baf66a269b1d0354b00a3f1fc29d4ebba9145b8dfbd883570ec19614a105"
+          "bytes": 119757,
+          "sha256": "05ee354b67cd991d06b512b16ca6417fc1d3c6d180d650689692e2e17438b42e"
         }
       }
     },
@@ -663,6 +813,18 @@
       "build": 22631,
       "themeName": "mica-fluent",
       "dwmEnabled": true,
+      "fontSmoothingMode": "DirectWriteClearType",
+      "wallpaperPreview": {
+        "id": "bloom",
+        "name": "Bloom",
+        "eraFrame": "win11-mica",
+        "previewPalette": [
+          "#0b4f9c",
+          "#0067c0",
+          "#3897f0",
+          "#b8e1ff"
+        ]
+      },
       "browser": "Microsoft Edge",
       "boot": {
         "stages": [
@@ -699,24 +861,27 @@
           "app_idafree",
           "window_snap_and_maximize",
           "taskbar_hover_previews",
-          "tray_flyouts"
+          "tray_flyouts",
+          "comdlg32_open_save",
+          "wallpaper_personalization",
+          "context_menu_targets"
         ],
-        "windowCount": 20,
-        "apiCallCount": 166,
-        "eventCount": 42,
-        "keyframeCount": 47,
-        "durationMs": 1927
+        "windowCount": 26,
+        "apiCallCount": 203,
+        "eventCount": 50,
+        "keyframeCount": 55,
+        "durationMs": 2221
       },
       "files": {
         "boot-sequence.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win11/boot-sequence.replay.json",
-          "bytes": 29763,
-          "sha256": "7e3b21c8eef5802e6e2dfd5db1564e37d70ba3fc849009c2c55e1bdd1e7f490a"
+          "bytes": 30030,
+          "sha256": "96e0729c4ca689145f5ff3d8056996e72e9899c655912599c95bef474a712838"
         },
         "interactive-session.replay.json": {
           "path": "/home/dev/.cache/vibeos-replays/win11/interactive-session.replay.json",
-          "bytes": 98131,
-          "sha256": "fca539a52e95be70b1b7a1f587f2d02c0896e30af15bbbcd0f1f50b24b172cc4"
+          "bytes": 120003,
+          "sha256": "12b78560001945779f9672944454a28d026f083097edb645d4754ac7d77abc73"
         }
       }
     }

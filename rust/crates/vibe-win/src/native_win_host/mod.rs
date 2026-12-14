@@ -9,6 +9,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::recomp::app_launcher::{RecompAppId, RecompAppInstance};
+
 mod extended_dlls;
 use extended_dlls::EXTENDED_NATIVE_DLLS;
 
@@ -1372,6 +1374,98 @@ pub enum NativeExeKind {
     Magnify,
 }
 
+impl NativeExeKind {
+    /// Maps a built-in native executable kind to its PE-reassembled `RecompAppId` when
+    /// a real interactive window/dialog implementation exists in `crate::recomp`.
+    pub const fn to_recomp_app_id(&self) -> Option<RecompAppId> {
+        match self {
+            Self::ProgMan => Some(RecompAppId::ProgMan),
+            Self::WinFile => Some(RecompAppId::WinFile),
+            Self::Cmd | Self::CommandCom => Some(RecompAppId::CmdPrompt),
+            Self::Notepad => Some(RecompAppId::Notepad),
+            Self::WordPad | Self::Write => Some(RecompAppId::WordPad),
+            Self::Calc => Some(RecompAppId::Calculator),
+            Self::MsPaint | Self::PBrush => Some(RecompAppId::Paint),
+            Self::TaskMgr => Some(RecompAppId::TaskManager),
+            Self::RegEdit => Some(RecompAppId::RegEdit),
+            Self::CharMap => Some(RecompAppId::CharMap),
+            Self::ClipBrd => Some(RecompAppId::Clipbrd),
+            Self::WinVer => Some(RecompAppId::WinVer),
+            Self::MsConfig => Some(RecompAppId::MsConfig),
+            Self::DxDiag => Some(RecompAppId::DxDiag),
+            Self::Solitaire => Some(RecompAppId::Solitaire),
+            Self::WinMine => Some(RecompAppId::Minesweeper),
+            Self::FreeCell => Some(RecompAppId::FreeCell),
+            Self::PowerCfg => Some(RecompAppId::PowerCfg),
+            Self::Osk => Some(RecompAppId::Osk),
+            _ => None,
+        }
+    }
+}
+
+fn resolve_recomp_app(kind: NativeExeKind, args: &[String]) -> Option<RecompAppId> {
+    if let Some(app_id) = kind.to_recomp_app_id() {
+        return Some(app_id);
+    }
+    let first_arg = args.first()?.trim().trim_matches('"');
+    let basename = first_arg
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(first_arg)
+        .to_ascii_lowercase();
+    match kind {
+        NativeExeKind::Control => match basename.as_str() {
+            "appwiz.cpl" => Some(RecompAppId::AppWizCpl),
+            "main.cpl" => Some(RecompAppId::MainCpl),
+            "ncpa.cpl" => Some(RecompAppId::NcpaCpl),
+            "intl.cpl" => Some(RecompAppId::IntlCpl),
+            "powercfg.cpl" => Some(RecompAppId::PowerCfg),
+            "firewall.cpl" => Some(RecompAppId::FirewallCpl),
+            _ => None,
+        },
+        NativeExeKind::Mmc => match basename.as_str() {
+            "services.msc" => Some(RecompAppId::ServicesMsc),
+            "eventvwr.msc" => Some(RecompAppId::EventVwr),
+            "diskmgmt.msc" => Some(RecompAppId::DiskMgmt),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+const fn host_kind_for_app(app_id: RecompAppId) -> NativeWindowHostKind {
+    match app_id {
+        RecompAppId::WinVer
+        | RecompAppId::DxDiag
+        | RecompAppId::MsConfig
+        | RecompAppId::AppWizCpl
+        | RecompAppId::MainCpl
+        | RecompAppId::NcpaCpl
+        | RecompAppId::IntlCpl
+        | RecompAppId::PowerCfg
+        | RecompAppId::FirewallCpl => NativeWindowHostKind::Dialog,
+        _ => NativeWindowHostKind::AppWindow,
+    }
+}
+
+const fn default_window_size(app_id: RecompAppId) -> (u32, u32) {
+    match app_id {
+        RecompAppId::Calculator => (260, 320),
+        RecompAppId::WinVer => (420, 310),
+        RecompAppId::CharMap => (520, 400),
+        RecompAppId::Minesweeper => (300, 340),
+        RecompAppId::DxDiag
+        | RecompAppId::MsConfig
+        | RecompAppId::AppWizCpl
+        | RecompAppId::MainCpl
+        | RecompAppId::NcpaCpl
+        | RecompAppId::IntlCpl
+        | RecompAppId::PowerCfg
+        | RecompAppId::FirewallCpl => (560, 420),
+        _ => (640, 420),
+    }
+}
+
 /// Descriptor for a built-in Windows executable intercepted natively in Rust.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeExeDescriptor {
@@ -2507,6 +2601,24 @@ impl WindowsEdition {
         )
     }
 
+    /// Numeric edition identifier used by `crate::recomp::app_launcher::RecompAppInstance`.
+    pub const fn recomp_edition_id(&self) -> u32 {
+        match self {
+            Self::Win31 => 0,
+            Self::Win95 => 1,
+            Self::Win98 => 2,
+            Self::WinMe => 3,
+            Self::WinNt4 => 4,
+            Self::Win2000 => 5,
+            Self::WinXp => 6,
+            Self::WinVista => 7,
+            Self::Win7 => 8,
+            Self::Win8 | Self::Win81 => 9,
+            Self::Win10 => 10,
+            Self::Win11 => 11,
+        }
+    }
+
     /// Ordered boot process list for this edition.
     pub fn boot_sequence(&self) -> &'static [&'static str] {
         match self {
@@ -2553,10 +2665,101 @@ impl WindowsEdition {
     }
 }
 
+/// Classification of a native hosted top-level window or dialog box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NativeWindowHostKind {
+    /// Standard top-level application window backed by a `RecompAppInstance`.
+    AppWindow,
+    /// Modal or modeless dialog box (Control Panel applet, WinVer, DxDiag, etc.).
+    Dialog,
+}
+
+/// Live hosted Win32 window or dialog backed by a real `RecompAppInstance`.
+#[derive(Debug)]
+pub struct NativeHostedWindow {
+    pub hwnd: u32,
+    pub owner_hwnd: u32,
+    pub pid: u32,
+    pub host_kind: NativeWindowHostKind,
+    pub app_id: RecompAppId,
+    pub edition_id: u32,
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    pub visible: bool,
+    pub enabled: bool,
+    pub dialog_result: Option<i32>,
+    app: RecompAppInstance,
+}
+
+impl Clone for NativeHostedWindow {
+    fn clone(&self) -> Self {
+        Self {
+            hwnd: self.hwnd,
+            owner_hwnd: self.owner_hwnd,
+            pid: self.pid,
+            host_kind: self.host_kind,
+            app_id: self.app_id,
+            edition_id: self.edition_id,
+            title: self.title.clone(),
+            width: self.width,
+            height: self.height,
+            visible: self.visible,
+            enabled: self.enabled,
+            dialog_result: self.dialog_result,
+            app: RecompAppInstance::open(self.app_id, self.edition_id),
+        }
+    }
+}
+
+impl NativeHostedWindow {
+    /// Immutable access to the underlying PE-reassembled application state machine.
+    pub fn app(&self) -> &RecompAppInstance {
+        &self.app
+    }
+
+    /// Mutable access to the underlying PE-reassembled application state machine.
+    pub fn app_mut(&mut self) -> &mut RecompAppInstance {
+        &mut self.app
+    }
+
+    /// Canonical Windows PE filename backing this window for the active edition.
+    pub fn source_pe(&self) -> &'static str {
+        self.app.source_pe()
+    }
+
+    /// Renders this window's client area into an RGBA32 framebuffer.
+    pub fn render_rgba32(&mut self, buf: &mut [u8], width: u32, height: u32) {
+        self.width = width;
+        self.height = height;
+        self.app.render_rgba32(buf, width, height);
+    }
+
+    /// Dispatches a client-area left click to the underlying `RecompAppInstance`.
+    /// Returns `false` when the window is hidden or disabled (e.g. blocked by a modal dialog).
+    pub fn dispatch_click(&mut self, x: i32, y: i32) -> bool {
+        if !self.visible || !self.enabled {
+            return false;
+        }
+        self.app.handle_click(x, y, self.width, self.height)
+    }
+
+    /// Dispatches a Win32 key event (`WM_KEYDOWN` / `WM_CHAR`) to the underlying `RecompAppInstance`.
+    /// Returns `false` when the window is hidden or disabled.
+    pub fn dispatch_key(&mut self, vk: u32, ch: Option<char>) -> bool {
+        if !self.visible || !self.enabled {
+            return false;
+        }
+        self.app.handle_key(vk, ch)
+    }
+}
+
 /// Outcome of a single `NativeWindowsSession::launch` call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeLaunchOutcome {
     pub pid: u32,
+    pub hwnd: Option<u32>,
+    pub recomp_app: Option<RecompAppId>,
     pub command_line: String,
     pub executable_name: String,
     pub args: Vec<String>,
@@ -2571,6 +2774,7 @@ pub struct NativeLaunchOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeProcessRecord {
     pub pid: u32,
+    pub hwnd: Option<u32>,
     pub executable_name: String,
     pub command_line: String,
     pub kind: Option<NativeExeKind>,
@@ -2588,6 +2792,7 @@ pub struct SessionSummary {
     pub dll_binds_native: u64,
     pub dll_binds_disk: u64,
     pub active_processes: usize,
+    pub active_windows: usize,
     pub registered_dll_count: usize,
     pub registered_exe_count: usize,
     pub total_native_binary_count: usize,
@@ -2600,8 +2805,9 @@ pub type NativeWindowsHost = NativeWindowsSession;
 /// Unified zero-exe native Rust Windows session.
 ///
 /// Boots any Windows edition from `Win31` through `Win11`, intercepts all core
-/// OS and inbox executables natively, and resolves all system DLL and API-Set
-/// imports against `NativeDllRegistry` without loading real binaries from disk.
+/// OS and inbox executables natively, resolves all system DLL and API-Set
+/// imports against `NativeDllRegistry`, and hosts live `RecompAppInstance`
+/// windows and dialogs with monotonic Win32 HWND allocation.
 #[derive(Debug, Clone)]
 pub struct NativeWindowsSession {
     edition: WindowsEdition,
@@ -2609,12 +2815,19 @@ pub struct NativeWindowsSession {
     dll_registry: NativeDllRegistry,
     exe_interceptor: NativeExeInterceptor,
     next_pid: u32,
+    next_hwnd: u32,
     native_launches: u64,
     real_exe_fallbacks: u64,
     dll_binds_native: u64,
     dll_binds_disk: u64,
     processes: Vec<NativeProcessRecord>,
+    windows: BTreeMap<u32, NativeHostedWindow>,
+    foreground_hwnd: Option<u32>,
+    dialog_results: BTreeMap<u32, i32>,
 }
+
+const INITIAL_HWND: u32 = 0x0001_0000;
+const HWND_STRIDE: u32 = 0x0000_0004;
 
 impl NativeWindowsSession {
     /// Creates an unbooted session for `edition`.
@@ -2625,12 +2838,61 @@ impl NativeWindowsSession {
             dll_registry: NativeDllRegistry::new(),
             exe_interceptor: NativeExeInterceptor::new(),
             next_pid: 4,
+            next_hwnd: INITIAL_HWND,
             native_launches: 0,
             real_exe_fallbacks: 0,
             dll_binds_native: 0,
             dll_binds_disk: 0,
             processes: Vec::new(),
+            windows: BTreeMap::new(),
+            foreground_hwnd: None,
+            dialog_results: BTreeMap::new(),
         }
+    }
+
+    fn alloc_hwnd(&mut self) -> u32 {
+        let hwnd = self.next_hwnd;
+        self.next_hwnd = self.next_hwnd.saturating_add(HWND_STRIDE);
+        hwnd
+    }
+
+    fn spawn_hosted_window(
+        &mut self,
+        pid: u32,
+        app_id: RecompAppId,
+        host_kind: NativeWindowHostKind,
+        owner_hwnd: u32,
+    ) -> u32 {
+        let hwnd = self.alloc_hwnd();
+        let edition_id = self.edition.recomp_edition_id();
+        let app = RecompAppInstance::open(app_id, edition_id);
+        let title = app.title().to_string();
+        let (width, height) = default_window_size(app_id);
+
+        if host_kind == NativeWindowHostKind::Dialog && owner_hwnd != 0 {
+            if let Some(owner) = self.windows.get_mut(&owner_hwnd) {
+                owner.enabled = false;
+            }
+        }
+
+        let hosted = NativeHostedWindow {
+            hwnd,
+            owner_hwnd,
+            pid,
+            host_kind,
+            app_id,
+            edition_id,
+            title,
+            width,
+            height,
+            visible: true,
+            enabled: true,
+            dialog_result: None,
+            app,
+        };
+        self.windows.insert(hwnd, hosted);
+        self.foreground_hwnd = Some(hwnd);
+        hwnd
     }
 
     /// Creates and immediately boots a session for `edition` with zero real `.exe` loads.
@@ -2654,8 +2916,10 @@ impl NativeWindowsSession {
     }
 
     /// Launches a Windows command line. Built-in OS and inbox binaries execute
-    /// natively in Rust (`real_exe_loaded == false`); only unrecognized external
-    /// programs count toward `real_exe_fallbacks`.
+    /// natively in Rust (`real_exe_loaded == false`); interactive apps and dialogs
+    /// backed by `crate::recomp` instantiate a live `RecompAppInstance` with a
+    /// monotonic HWND. Only unrecognized external programs count toward
+    /// `real_exe_fallbacks`.
     pub fn launch(&mut self, command_line: &str) -> NativeLaunchOutcome {
         let (program, args) = NativeExeInterceptor::parse_command_line(command_line);
         let pid = self.next_pid;
@@ -2674,8 +2938,15 @@ impl NativeWindowsSession {
                 }
             }
 
+            let recomp_app = resolve_recomp_app(desc.kind, &args);
+            let hwnd = recomp_app.map(|app_id| {
+                let host_kind = host_kind_for_app(app_id);
+                self.spawn_hosted_window(pid, app_id, host_kind, 0)
+            });
+
             let record = NativeProcessRecord {
                 pid,
+                hwnd,
                 executable_name: desc.canonical_name.to_string(),
                 command_line: command_line.to_string(),
                 kind: Some(desc.kind),
@@ -2686,6 +2957,8 @@ impl NativeWindowsSession {
 
             NativeLaunchOutcome {
                 pid,
+                hwnd,
+                recomp_app,
                 command_line: command_line.to_string(),
                 executable_name: desc.canonical_name.to_string(),
                 args,
@@ -2700,6 +2973,7 @@ impl NativeWindowsSession {
             let exe_name = self.exe_interceptor.normalize_exe_name(&program);
             let record = NativeProcessRecord {
                 pid,
+                hwnd: None,
                 executable_name: exe_name.clone(),
                 command_line: command_line.to_string(),
                 kind: None,
@@ -2710,6 +2984,8 @@ impl NativeWindowsSession {
 
             NativeLaunchOutcome {
                 pid,
+                hwnd: None,
+                recomp_app: None,
                 command_line: command_line.to_string(),
                 executable_name: exe_name,
                 args,
@@ -2720,6 +2996,194 @@ impl NativeWindowsSession {
                 exit_code: 0,
             }
         }
+    }
+
+    /// Opens a top-level hosted application window backed by a live `RecompAppInstance`
+    /// and returns its monotonic Win32 HWND.
+    pub fn open_recomp_window(&mut self, app_id: RecompAppId) -> u32 {
+        let pid = self.next_pid;
+        self.next_pid += 4;
+        self.native_launches += 1;
+        let hwnd = self.spawn_hosted_window(pid, app_id, NativeWindowHostKind::AppWindow, 0);
+        let source_pe = self
+            .windows
+            .get(&hwnd)
+            .map(|w| w.source_pe())
+            .unwrap_or("app.exe");
+        self.processes.push(NativeProcessRecord {
+            pid,
+            hwnd: Some(hwnd),
+            executable_name: source_pe.to_string(),
+            command_line: source_pe.to_string(),
+            kind: None,
+            real_exe_loaded: false,
+            running: true,
+        });
+        hwnd
+    }
+
+    /// Opens a hosted Win32 dialog box backed by a live `RecompAppInstance` and returns
+    /// its monotonic HWND. When `owner_hwnd` is non-zero and valid, the owner window is
+    /// disabled until `end_dialog` or `destroy_window` closes the dialog.
+    pub fn open_dialog(&mut self, app_id: RecompAppId, owner_hwnd: u32) -> u32 {
+        let pid = self
+            .windows
+            .get(&owner_hwnd)
+            .map(|w| w.pid)
+            .unwrap_or_else(|| {
+                let p = self.next_pid;
+                self.next_pid += 4;
+                p
+            });
+        self.spawn_hosted_window(pid, app_id, NativeWindowHostKind::Dialog, owner_hwnd)
+    }
+
+    /// Closes a hosted dialog box with Win32 `EndDialog` semantics: stores `result`,
+    /// re-enables any disabled owner window, restores foreground focus, and removes
+    /// the dialog HWND from the active window table.
+    pub fn end_dialog(&mut self, hwnd: u32, result: i32) -> bool {
+        let Some(mut win) = self.windows.remove(&hwnd) else {
+            return false;
+        };
+        win.dialog_result = Some(result);
+        self.dialog_results.insert(hwnd, result);
+
+        let owner_hwnd = win.owner_hwnd;
+        if owner_hwnd != 0 {
+            if let Some(owner) = self.windows.get_mut(&owner_hwnd) {
+                owner.enabled = true;
+            }
+        }
+        for proc_rec in &mut self.processes {
+            if proc_rec.hwnd == Some(hwnd) {
+                proc_rec.running = false;
+            }
+        }
+        if self.foreground_hwnd == Some(hwnd) {
+            self.foreground_hwnd = if owner_hwnd != 0 && self.windows.contains_key(&owner_hwnd) {
+                Some(owner_hwnd)
+            } else {
+                self.windows
+                    .iter()
+                    .rev()
+                    .find(|(_, w)| w.visible)
+                    .map(|(&h, _)| h)
+            };
+        }
+        true
+    }
+
+    /// Destroys a hosted window with Win32 `DestroyWindow` semantics.
+    /// Destroyed HWNDs are never reused within the session.
+    pub fn destroy_window(&mut self, hwnd: u32) -> bool {
+        let Some(win) = self.windows.remove(&hwnd) else {
+            return false;
+        };
+        if win.owner_hwnd != 0 {
+            if let Some(owner) = self.windows.get_mut(&win.owner_hwnd) {
+                owner.enabled = true;
+            }
+        }
+        for proc_rec in &mut self.processes {
+            if proc_rec.hwnd == Some(hwnd) {
+                proc_rec.running = false;
+            }
+        }
+        if self.foreground_hwnd == Some(hwnd) {
+            self.foreground_hwnd = if win.owner_hwnd != 0
+                && self.windows.contains_key(&win.owner_hwnd)
+            {
+                Some(win.owner_hwnd)
+            } else {
+                self.windows
+                    .iter()
+                    .rev()
+                    .find(|(_, w)| w.visible)
+                    .map(|(&h, _)| h)
+            };
+        }
+        true
+    }
+
+    /// Returns the recorded `EndDialog` result code for a closed dialog HWND.
+    pub fn dialog_result(&self, hwnd: u32) -> Option<i32> {
+        self.dialog_results.get(&hwnd).copied()
+    }
+
+    /// Returns the next monotonic HWND value that will be assigned.
+    pub fn next_hwnd(&self) -> u32 {
+        self.next_hwnd
+    }
+
+    /// Looks up a live hosted window by HWND.
+    pub fn window(&self, hwnd: u32) -> Option<&NativeHostedWindow> {
+        self.windows.get(&hwnd)
+    }
+
+    /// Mutable lookup for a live hosted window by HWND.
+    pub fn window_mut(&mut self, hwnd: u32) -> Option<&mut NativeHostedWindow> {
+        self.windows.get_mut(&hwnd)
+    }
+
+    /// All currently live hosted windows keyed by HWND.
+    pub fn windows(&self) -> &BTreeMap<u32, NativeHostedWindow> {
+        &self.windows
+    }
+
+    /// Number of currently live hosted windows and dialogs.
+    pub fn window_count(&self) -> usize {
+        self.windows.len()
+    }
+
+    /// Currently focused foreground HWND, if any.
+    pub fn foreground_hwnd(&self) -> Option<u32> {
+        self.foreground_hwnd
+    }
+
+    /// Sets foreground focus to `hwnd` if it exists, is visible, and is enabled.
+    pub fn set_foreground_window(&mut self, hwnd: u32) -> bool {
+        let can_focus = self
+            .windows
+            .get(&hwnd)
+            .map(|w| w.visible && w.enabled)
+            .unwrap_or(false);
+        if can_focus {
+            self.foreground_hwnd = Some(hwnd);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Renders a live hosted window's `RecompAppInstance` into an RGBA32 framebuffer.
+    pub fn render_window_rgba32(
+        &mut self,
+        hwnd: u32,
+        buf: &mut [u8],
+        width: u32,
+        height: u32,
+    ) -> bool {
+        let Some(win) = self.windows.get_mut(&hwnd) else {
+            return false;
+        };
+        win.render_rgba32(buf, width, height);
+        true
+    }
+
+    /// Dispatches a client-area mouse click to a live hosted window.
+    pub fn dispatch_window_click(&mut self, hwnd: u32, x: i32, y: i32) -> bool {
+        let Some(win) = self.windows.get_mut(&hwnd) else {
+            return false;
+        };
+        win.dispatch_click(x, y)
+    }
+
+    /// Dispatches a keyboard event (`vk`, optional `ch`) to a live hosted window.
+    pub fn dispatch_window_key(&mut self, hwnd: u32, vk: u32, ch: Option<char>) -> bool {
+        let Some(win) = self.windows.get_mut(&hwnd) else {
+            return false;
+        };
+        win.dispatch_key(vk, ch)
     }
 
     /// Resolves a single DLL import natively and updates `dll_binds_native`.
@@ -2762,6 +3226,7 @@ impl NativeWindowsSession {
             dll_binds_native: self.dll_binds_native,
             dll_binds_disk: self.dll_binds_disk,
             active_processes: self.processes.iter().filter(|p| p.running).count(),
+            active_windows: self.windows.len(),
             registered_dll_count,
             registered_exe_count,
             total_native_binary_count: registered_dll_count + registered_exe_count,
@@ -3619,5 +4084,119 @@ mod tests {
             assert!(target.resolved_via_apiset);
             assert!(!target.loaded_from_disk);
         }
+    }
+
+    #[test]
+    fn monotonic_hwnd_allocation_and_never_reused_after_destroy() {
+        let mut session = NativeWindowsSession::boot(WindowsEdition::Win10);
+        let initial_next = session.next_hwnd();
+        assert_eq!(initial_next, INITIAL_HWND);
+
+        let n1 = session.launch("notepad.exe");
+        let c1 = session.launch("calc.exe");
+        let w1 = session.open_recomp_window(RecompAppId::Paint);
+
+        let h1 = n1.hwnd.expect("notepad.exe should allocate a live HWND");
+        let h2 = c1.hwnd.expect("calc.exe should allocate a live HWND");
+        assert!(h1 >= INITIAL_HWND);
+        assert!(h2 > h1);
+        assert!(w1 > h2);
+        assert_eq!(session.window_count(), 3);
+        assert_eq!(session.foreground_hwnd(), Some(w1));
+
+        assert!(session.destroy_window(h2));
+        assert!(!session.destroy_window(h2));
+        assert_eq!(session.window_count(), 2);
+
+        let c2 = session.launch("calc.exe");
+        let h4 = c2.hwnd.expect("second calc.exe should allocate a fresh HWND");
+        assert!(h4 > w1, "destroyed HWNDs must never be reused");
+        assert_eq!(session.next_hwnd(), h4 + HWND_STRIDE);
+    }
+
+    #[test]
+    fn launch_dispatches_real_recomp_app_instances_with_rendering_and_input() {
+        let mut session = NativeWindowsSession::boot(WindowsEdition::WinXp);
+
+        let notepad = session.launch("notepad.exe");
+        let note_hwnd = notepad.hwnd.expect("notepad should create a hosted window");
+        assert_eq!(notepad.recomp_app, Some(RecompAppId::Notepad));
+
+        let mut buf = vec![0u8; 320 * 240 * 4];
+        assert!(session.render_window_rgba32(note_hwnd, &mut buf, 320, 240));
+        assert!(
+            buf.chunks_exact(4).any(|px| px[3] == 0xFF && (px[0] | px[1] | px[2]) != 0),
+            "RecompAppInstance render must produce visible pixels"
+        );
+
+        assert!(session.dispatch_window_key(note_hwnd, 0x41, Some('A')));
+
+        let cpl = session.launch("control.exe appwiz.cpl");
+        let cpl_hwnd = cpl.hwnd.expect("control.exe appwiz.cpl should host AppWizCpl dialog");
+        assert_eq!(cpl.recomp_app, Some(RecompAppId::AppWizCpl));
+        assert_eq!(
+            session.window(cpl_hwnd).expect("dialog exists").host_kind,
+            NativeWindowHostKind::Dialog
+        );
+
+        let mmc = session.launch("mmc.exe services.msc");
+        let mmc_hwnd = mmc.hwnd.expect("mmc.exe services.msc should host ServicesMsc");
+        assert_eq!(mmc.recomp_app, Some(RecompAppId::ServicesMsc));
+        assert!(session.window(mmc_hwnd).is_some());
+
+        let summary = session.session_summary();
+        assert_eq!(summary.active_windows, 3);
+        assert!(summary.zero_exe_clean);
+    }
+
+    #[test]
+    fn modal_dialog_disables_owner_and_restores_focus_on_end_dialog() {
+        let mut session = NativeWindowsSession::boot(WindowsEdition::Win7);
+        let owner_hwnd = session.open_recomp_window(RecompAppId::Notepad);
+        assert_eq!(session.foreground_hwnd(), Some(owner_hwnd));
+        assert!(session.window(owner_hwnd).expect("owner").enabled);
+
+        let dlg_hwnd = session.open_dialog(RecompAppId::WinVer, owner_hwnd);
+        assert!(dlg_hwnd > owner_hwnd);
+        assert_eq!(session.foreground_hwnd(), Some(dlg_hwnd));
+        assert!(
+            !session.window(owner_hwnd).expect("owner").enabled,
+            "modal dialog must disable its owner window"
+        );
+        assert!(
+            !session.dispatch_window_key(owner_hwnd, 0x42, Some('B')),
+            "disabled owner window must reject keyboard input while modal dialog is open"
+        );
+        assert!(!session.set_foreground_window(owner_hwnd));
+
+        let mut dlg_buf = vec![0u8; 420 * 310 * 4];
+        assert!(session.render_window_rgba32(dlg_hwnd, &mut dlg_buf, 420, 310));
+        assert!(dlg_buf.chunks_exact(4).any(|px| px[3] == 0xFF));
+
+        assert!(session.end_dialog(dlg_hwnd, 1));
+        assert_eq!(session.dialog_result(dlg_hwnd), Some(1));
+        assert!(session.window(dlg_hwnd).is_none());
+        assert!(session.window(owner_hwnd).expect("owner").enabled);
+        assert_eq!(session.foreground_hwnd(), Some(owner_hwnd));
+        assert!(session.dispatch_window_key(owner_hwnd, 0x42, Some('B')));
+    }
+
+    #[test]
+    fn edition_aware_recomp_dispatch_and_session_clone() {
+        let mut xp = NativeWindowsSession::new(WindowsEdition::WinXp);
+        let xp_calc = xp.launch("calc.exe").hwnd.expect("xp calc hwnd");
+        assert_eq!(xp.window(xp_calc).expect("xp calc").source_pe(), "calc.exe");
+
+        let mut win11 = NativeWindowsSession::new(WindowsEdition::Win11);
+        let w11_calc = win11.launch("calc.exe").hwnd.expect("win11 calc hwnd");
+        assert_eq!(
+            win11.window(w11_calc).expect("win11 calc").source_pe(),
+            "CalculatorApp.exe"
+        );
+
+        let cloned = win11.clone();
+        assert_eq!(cloned.window_count(), 1);
+        assert_eq!(cloned.foreground_hwnd(), Some(w11_calc));
+        assert_eq!(cloned.next_hwnd(), win11.next_hwnd());
     }
 }

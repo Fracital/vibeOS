@@ -1,0 +1,185 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+	width: 1024px;
+	height: 768px;
+	overflow: hidden;
+	background: #c5dff8 url("windows-real/wallpapers/win11-img0.jpg") center center / cover no-repeat;
+	font-family: "Liberation Sans", sans-serif;
+	position: relative;
+}
+.desktop-icon {
+	position: absolute;
+	width: 75px;
+	height: 75px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	text-align: center;
+	padding-top: 4px;
+}
+.icon-img {
+	width: 32px;
+	height: 32px;
+	margin-bottom: 4px;
+}
+.icon-label {
+	font-size: 11px;
+	line-height: 13px;
+	color: #ffffff;
+	text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85), 0 0 3px rgba(0, 0, 0, 0.75);
+	max-width: 72px;
+}
+.taskbar {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	height: 48px;
+	background: #f3f3f3;
+	border-top: 1px solid rgba(0, 0, 0, 0.08);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+.tb-center {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+.start-btn {
+	width: 40px;
+	height: 40px;
+	margin-right: 2px;
+	border-radius: 4px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+.start-btn img {
+	width: 20px;
+	height: 20px;
+}
+.search-pill {
+	width: 136px;
+	height: 30px;
+	margin-right: 2px;
+	border-radius: 15px;
+	background: #ffffff;
+	border: 1px solid #8a8a8a;
+	display: flex;
+	align-items: center;
+	padding: 0 10px;
+	gap: 8px;
+	color: #202020;
+	font-size: 12px;
+}
+.search-icon {
+	width: 12px;
+	height: 12px;
+	border: 1.5px solid #1a1a1a;
+	border-radius: 50%;
+}
+.pin-btn {
+	width: 40px;
+	height: 40px;
+	border-radius: 4px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+.pin-btn img {
+	width: 24px;
+	height: 24px;
+}
+.task-view-btn {
+	width: 40px;
+	height: 40px;
+	border-radius: 4px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+.task-view-btn img {
+	width: 18px;
+	height: 18px;
+}
+.tb-right {
+	position: absolute;
+	right: 12px;
+	top: 0;
+	bottom: 0;
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+.tray-icons {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+.tray-icons img {
+	width: 16px;
+	height: 16px;
+}
+.clock {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	justify-content: center;
+	color: #1a1a1a;
+	font-size: 11px;
+	line-height: 13px;
+}
+</style>
+</head>
+<body>
+<div class="desktop-icon" style="left:12px;top:10px;">
+				<img class="icon-img" src="windows-real/win11/computer.png" width="32" height="32" alt="" />
+				<div class="icon-label">This PC</div>
+			</div>
+<div class="desktop-icon" style="left:12px;top:96px;">
+				<img class="icon-img" src="windows-real/win11/recycle-bin-empty.png" width="32" height="32" alt="" />
+				<div class="icon-label">Recycle Bin</div>
+			</div>
+<div class="desktop-icon" style="left:12px;top:182px;">
+				<img class="icon-img" src="windows-real/win11/cmd.png" width="32" height="32" alt="" />
+				<div class="icon-label">Command Prompt</div>
+			</div>
+<div class="desktop-icon" style="left:12px;top:268px;">
+				<img class="icon-img" src="windows-real/win11/notepad.png" width="32" height="32" alt="" />
+				<div class="icon-label">Notepad</div>
+			</div>
+<div class="taskbar">
+	<div class="tb-center">
+		<div class="start-btn">
+			<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAABKklEQVR4nM3TWyvEYRTF4Z0kSZIkSZI0SZIkSZI0SfKBpEmSJpEkSZIkaZJEmqZJknwGh8w4TIMhZzkLS2/t93+n9brzu949tS+WdG4BHZvfaN/4Qtv6J/xrH2iNvqMl8obm8CuaVl8gWv3SI+oWH1C7cI+a0B2q529RNXeDytlrVMxcwTd9CWFY48qzBzKsfOoCwrCG5ScPZFjZ5DmEYeZNCzKsdCIFYZh504IMKxk/gzDMvGlBhhWPnUIYZt60IMOKRk8gDDNvWpBhhSNJCMPMmxZkWMFwwrv9xznNSfvtzfyhY+QNHiF34BBuc9IYlhM8gNucNIZl98fhNieNYVl9MbjNSWNYZu8+3OakMSyjZw9uc9IYlh7YhducNIalde/gT3OiWNc2fgDBGmFFc8eEhAAAAABJRU5ErkJggg==" width="20" height="20" alt="" />
+		</div>
+		<div class="search-pill">
+			<div class="search-icon"></div>
+			<span>Search</span>
+		</div>
+		<div class="task-view-btn"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAfElEQVR4nO3V3QnAIAwEYEdwiBu0m2W0FkFKS1N80dyBeTgRIvJB/CkACjNtOHtmbTra71VPgBRgdmQBR88NoEYCENWCCsAe9TavkQBz1ljkNXShWwHoLRgewtUAN1sCPk9xNOD3M0rA6qdYFxAdPQC9BTIA+jVMAA1AzQVQXesj9Co9PAAAAABJRU5ErkJggg==" width="18" height="18" alt="" /></div>
+		<div class="pin-btn"><img src="windows-real/win11/explorer.png" width="24" height="24" alt="" /></div>
+		<div class="pin-btn"><img src="windows-real/win11/notepad.png" width="24" height="24" alt="" /></div>
+		<div class="pin-btn"><img src="windows-real/win11/cmd.png" width="24" height="24" alt="" /></div>
+		<div class="pin-btn"><img src="windows-real/win11/taskmgr.png" width="24" height="24" alt="" /></div>
+	</div>
+	<div class="tb-right">
+		<div class="tray-icons">
+			<img src="windows-real/common/tray-chevron-dark.png" width="14" height="14" alt="" />
+			<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAACOUlEQVR4nO2WO2hUURCGQ9DEoCgmJsgHGhWLpNMqvSBY5FHpKlopJhY+0MKohbWi+ACb9ElIFNFG2fQiImojPiBaaZkNPghmISbeA//CMJxNdq83u02KA8s/c2f+mfnnnG0AGup56pp8jcAagVoQ6ACOAHeA58BnoADMryaBrcBZ4CWwCCyVOZkT2A7cBn6bJHPAFHAVGAC6gVagKUsC64CLJnGoOg8cA1pWWwNdwFtT8VNgf61E2JdU/lOJvwKH0sRJm/wUsKDkDxOVb17Gdw9wBhhVt2YSTRT/h8BJo+7rZXwagZw2IdMt6DeVnyvjcwD4YBIFcU4CQ0CP7obmNARCK38sU/kG4IFJHHQxmKzmpiw0EFbtjZm5t7clInwl+x/gst31LAhcMlVtcbb2ZN6fjH1f1lsQbrhfSuBXrcVU/l6+sRg7k84M61b8Vu1bcEsJnkRsI7JNS1yxxONGuFVvQatUvBhp7UEz89jt12suqrD3jxKix4Fd1bwFFxRgKiLKj7JdiXx3HvhrOrc3rQZeK8hRh58Q/gVY72w5dWxB25BahO0KNBd51V6IwGmH7zCCXTH5SgRyCpR3+G4RC9rY6Gxj+uaxwcK87+uf0Kx+V6SBuwp2zeFDwicc3qm2F9WJEn4vsgE3KiHwTM79Dh8VPujwYeFjDi9ECBQqITAt5y6HvxPe4/C88MNZESjtcJvDZ4Rvc/h34Z0Oj43gZiUESs7+USmWweeFNzu8JMLZakVYk1N3Av8A8crzit3DABMAAAAASUVORK5CYII=" width="16" height="16" alt="" />
+			<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABN0lEQVR4nOWXMQoCMRBF09hsIYLdB0FsbLfexgUbG8Ej7FH2Bh7BI+wRPIJH8AgeQVmZhWHIxCQbksLis5CZ8B8zSTYxAExJ5TJakIoB1AAONogc5hWAE4AzgUQBrAA8ALwjIZYEMGoXCsDNYwEMGZ+pGpUvgDT3BbgB6CzjjWyFr3lIBTqWK3vOW1G5AKT5KrACA+U+LbGaV8HX3AQCjHNelN+L2JqtBWNEf7m4+S+AXuTyVtiqcCSItQYgzV0AVxofLLEnxS5KG/YhpdXyahZrFbirGN8QQJMCYNp2b/ry8QuN35V1cEgF0Cr93jrmfbdjKgBX/D8Aireg6CJMtg2LH0TFjmKp7D8jX4hsv2MNIuuFxAaR/UqmQfjMsSnqUmqDiDGfdS2fqyQPk7kq+jSbVPRxquoDSHr7H0qFKvMAAAAASUVORK5CYII=" width="16" height="16" alt="" />
+		</div>
+		<div class="clock">
+			<span>8:55 PM</span>
+			<span>12/14/2026</span>
+		</div>
+	</div>
+</div>
+</body>
+</html>

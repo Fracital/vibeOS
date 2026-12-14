@@ -45,6 +45,10 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::ported::text_render::{
+    draw_text_rgba32, measure_text_px as host_measure_text_px, TextStyle,
+};
+
 // ============================================================================
 // Exact Windows 8.1 Metrics & Color Constants (0xAARRGGBB)
 // ============================================================================
@@ -313,10 +317,10 @@ pub fn win81_title_metrics(win_x: i32, win_y: i32, win_w: i32, title: &str) -> W
     let band_w = (band_right - band_left).max(0);
     let band_rect = Win81Rect::new(band_left, win_y + 1, band_w, WIN81_CAPTION_HEIGHT - 2);
 
-    let text_width = measure_text_px(title, 1);
+    let text_width = host_measure_text_px(title, WIN81_TITLE_TEXT_STYLE);
     let centered_offset = ((band_w - text_width).max(0)) / 2;
     let title_x = band_left + centered_offset;
-    let title_y = win_y + (WIN81_CAPTION_HEIGHT - FONT_H) / 2;
+    let title_y = win_y + (WIN81_CAPTION_HEIGHT - WIN81_TITLE_TEXT_STYLE.size_px as i32) / 2;
 
     Win81TitleMetrics {
         icon_rect,
@@ -502,7 +506,7 @@ pub fn render_win81_window_frame_rgba32(
         WIN81_INACTIVE_TITLE_TEXT
     };
     if !title_metrics.band_rect.is_empty() {
-        draw_text_clipped(
+        draw_text_argb32_clipped(
             fb,
             fb_w,
             fb_h,
@@ -510,7 +514,7 @@ pub fn render_win81_window_frame_rgba32(
             title_metrics.title_y,
             params.title,
             title_color,
-            1,
+            WIN81_TITLE_TEXT_STYLE,
             title_metrics.band_rect,
         );
     }
@@ -1149,7 +1153,7 @@ pub fn render_win81_start_screen_rgba32(
         Win81StartViewMode::StartTiles => "Start",
         Win81StartViewMode::AllApps => "Apps",
     };
-    draw_text(
+    draw_text_argb32(
         fb,
         fb_w,
         fb_h,
@@ -1157,7 +1161,8 @@ pub fn render_win81_start_screen_rgba32(
         WIN81_START_TITLE_Y,
         header_title,
         0xFFFF_FFFF,
-        3,
+        TextStyle::regular(36.0),
+        w,
     );
 
     // 3. Top-right user name ("Darcy Reed"), 36x36 square avatar, 32x32 Power, 32x32 Search.
@@ -1165,10 +1170,11 @@ pub fn render_win81_start_screen_rgba32(
     let power_rect = screen.power_button_rect();
     let search_rect = screen.search_button_rect();
 
-    let name_w = measure_text_px(&screen.user_name, 1);
+    let name_style = TextStyle::regular(14.0);
+    let name_w = host_measure_text_px(&screen.user_name, name_style);
     let name_x = avatar_rect.x - 12 - name_w;
-    let name_y = avatar_rect.y + (avatar_rect.h - FONT_H) / 2;
-    draw_text(
+    let name_y = avatar_rect.y + (avatar_rect.h - name_style.size_px as i32) / 2;
+    draw_text_argb32(
         fb,
         fb_w,
         fb_h,
@@ -1176,7 +1182,8 @@ pub fn render_win81_start_screen_rgba32(
         name_y,
         &screen.user_name,
         0xFFFF_FFFF,
-        1,
+        name_style,
+        avatar_rect.x - 8,
     );
 
     draw_win81_avatar_slot(fb, fb_w, fb_h, avatar_rect);
@@ -1283,16 +1290,16 @@ fn render_metro_tile(
     }
 
     // Bottom-left white tile label clipped cleanly inside the tile.
-    let label_clip = Win81Rect::new(r.x + 8, r.y + r.h - 22, r.w - 16, 16);
-    draw_text_clipped(
+    let label_clip = Win81Rect::new(r.x + 8, r.y + r.h - 24, r.w - 16, 20);
+    draw_text_argb32_clipped(
         fb,
         fb_w,
         fb_h,
         r.x + 10,
-        r.y + r.h - 16,
+        r.y + r.h - 20,
         &tile.label,
         0xFFFF_FFFF,
-        1,
+        TextStyle::regular(12.0),
         label_clip,
     );
 
@@ -1339,16 +1346,17 @@ fn render_all_apps_item(
     );
     draw_mini_glyph_dot(fb, fb_w, fb_h, badge, item.glyph);
 
+    let app_style = TextStyle::regular(13.0);
     let text_clip = Win81Rect::new(badge.right() + 10, r.y + 4, r.w - 52, r.h - 8);
-    draw_text_clipped(
+    draw_text_argb32_clipped(
         fb,
         fb_w,
         fb_h,
         badge.right() + 10,
-        r.y + (r.h - FONT_H) / 2,
+        r.y + (r.h - app_style.size_px as i32) / 2,
         &item.label,
         0xFFFF_FFFF,
-        1,
+        app_style,
         text_clip,
     );
 }
@@ -1403,7 +1411,19 @@ fn draw_tile_glyph(fb: &mut [u32], fb_w: u32, fb_h: u32, r: Win81Rect, glyph: Wi
             fill_rect(fb, fb_w, fb_h, cx - 17, cy - 5, 34, 16, 0xFFD2_4726);
         }
         Win81TileGlyph::CommandPrompt => {
-            draw_text(fb, fb_w, fb_h, cx - 18, cy - 7, "C:\\_", white, 2);
+            let style = TextStyle::mono(20.0);
+            let tw = host_measure_text_px("C:\\_", style);
+            draw_text_argb32(
+                fb,
+                fb_w,
+                fb_h,
+                cx - tw / 2,
+                cy - 10,
+                "C:\\_",
+                white,
+                style,
+                r.right(),
+            );
         }
         Win81TileGlyph::Notepad => {
             // Lined notebook sheet.
@@ -1457,12 +1477,36 @@ fn draw_tile_glyph(fb: &mut [u32], fb_w: u32, fb_h: u32, r: Win81Rect, glyph: Wi
             }
         }
         Win81TileGlyph::PowerShell => {
-            draw_text(fb, fb_w, fb_h, cx - 18, cy - 7, "PS>", white, 2);
+            let style = TextStyle::mono(20.0);
+            let tw = host_measure_text_px("PS>", style);
+            draw_text_argb32(
+                fb,
+                fb_w,
+                fb_h,
+                cx - tw / 2,
+                cy - 10,
+                "PS>",
+                white,
+                style,
+                r.right(),
+            );
         }
         Win81TileGlyph::WordPad => {
             // Document with bold 'A'.
             stroke_rect_1px(fb, fb_w, fb_h, cx - 14, cy - 17, 28, 34, white);
-            draw_text(fb, fb_w, fb_h, cx - 5, cy - 7, "A", white, 2);
+            let style = TextStyle::bold(20.0);
+            let tw = host_measure_text_px("A", style);
+            draw_text_argb32(
+                fb,
+                fb_w,
+                fb_h,
+                cx - tw / 2,
+                cy - 10,
+                "A",
+                white,
+                style,
+                r.right(),
+            );
         }
         Win81TileGlyph::PcSettings => {
             // Metro gear wheel.
@@ -1490,15 +1534,18 @@ fn draw_mini_glyph_dot(fb: &mut [u32], fb_w: u32, fb_h: u32, badge: Win81Rect, g
         Win81TileGlyph::WordPad => "W",
         Win81TileGlyph::PcSettings => "*",
     };
-    draw_text(
+    let style = TextStyle::bold(14.0);
+    let tw = host_measure_text_px(ch, style);
+    draw_text_argb32_clipped(
         fb,
         fb_w,
         fb_h,
-        badge.x + (badge.w - FONT_W) / 2,
-        badge.y + (badge.h - FONT_H) / 2,
+        badge.x + (badge.w - tw) / 2,
+        badge.y + (badge.h - style.size_px as i32) / 2,
         ch,
         0xFFFF_FFFF,
-        1,
+        style,
+        badge,
     );
 }
 
@@ -1594,12 +1641,21 @@ fn draw_all_apps_toggle_button(
 }
 
 // ============================================================================
-// Self-Contained ARGB32 Rasterizer & 5x7 ASCII Bitmap Font
+// Self-Contained ARGB32 Rasterizer & Host TrueType Text Bridge
 // ============================================================================
 
-const FONT_W: i32 = 5;
-const FONT_H: i32 = 7;
-const FONT_ADV: i32 = 6;
+const WIN81_TITLE_TEXT_STYLE: TextStyle = TextStyle::regular(12.0);
+
+#[inline]
+const fn style_for_scale(scale: i32) -> TextStyle {
+    if scale <= 1 {
+        TextStyle::regular(12.0)
+    } else if scale == 2 {
+        TextStyle::regular(20.0)
+    } else {
+        TextStyle::regular(36.0)
+    }
+}
 
 #[inline]
 fn put_pixel(fb: &mut [u32], fb_w: u32, fb_h: u32, x: i32, y: i32, color: u32) {
@@ -1734,142 +1790,105 @@ const fn darken_color(argb: u32, delta: u32) -> u32 {
     a | (r << 16) | (g << 8) | b
 }
 
-/// Measures ASCII text width in pixels for the built-in 5x7 font at `scale`.
+/// Measures text width in logical pixels via the active host TrueType text renderer.
 pub fn measure_text_px(text: &str, scale: i32) -> i32 {
-    let s = scale.max(1);
-    let count = text.chars().count() as i32;
-    if count <= 0 {
-        0
-    } else {
-        (count * FONT_ADV - 1) * s
-    }
-}
-
-fn draw_text(
-    fb: &mut [u32],
-    fb_w: u32,
-    fb_h: u32,
-    x: i32,
-    y: i32,
-    text: &str,
-    color: u32,
-    scale: i32,
-) {
-    let clip = Win81Rect::new(0, 0, fb_w as i32, fb_h as i32);
-    draw_text_clipped(fb, fb_w, fb_h, x, y, text, color, scale, clip);
+    host_measure_text_px(text, style_for_scale(scale))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_text_clipped(
+fn draw_text_argb32(
     fb: &mut [u32],
     fb_w: u32,
     fb_h: u32,
     x: i32,
     y: i32,
     text: &str,
-    color: u32,
-    scale: i32,
-    clip: Win81Rect,
+    argb: u32,
+    style: TextStyle,
+    max_x: i32,
 ) {
-    let s = scale.max(1);
-    let mut cursor_x = x;
-    for ch in text.chars() {
-        let rows = glyph_5x7(ch);
-        for (ry, bits) in rows.iter().enumerate() {
-            for rx in 0..FONT_W {
-                if (bits >> (FONT_W - 1 - rx)) & 1 != 0 {
-                    for sy in 0..s {
-                        for sx in 0..s {
-                            let px = cursor_x + rx * s + sx;
-                            let py = y + (ry as i32) * s + sy;
-                            if clip.contains(px, py) {
-                                put_pixel(fb, fb_w, fb_h, px, py, color);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        cursor_x += FONT_ADV * s;
-    }
+    let clip = Win81Rect::new(0, 0, max_x.min(fb_w as i32), fb_h as i32);
+    draw_text_argb32_clipped(fb, fb_w, fb_h, x, y, text, argb, style, clip);
 }
 
-/// Compact 5x7 bitmap glyphs for printable ASCII characters used in window titles and tiles.
-const fn glyph_5x7(ch: char) -> [u8; 7] {
-    match ch {
-        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
-        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
-        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
-        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
-        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
-        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
-        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        'J' => [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C],
-        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
-        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
-        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
-        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
-        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
-        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
-        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
-        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
-        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
-        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
-        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
-        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
-        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
-        'a' => [0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F],
-        'b' => [0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x1E],
-        'c' => [0x00, 0x00, 0x0E, 0x10, 0x10, 0x11, 0x0E],
-        'd' => [0x01, 0x01, 0x0F, 0x11, 0x11, 0x11, 0x0F],
-        'e' => [0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E],
-        'f' => [0x06, 0x08, 0x1E, 0x08, 0x08, 0x08, 0x08],
-        'g' => [0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x0E],
-        'h' => [0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x11],
-        'i' => [0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E],
-        'j' => [0x02, 0x00, 0x06, 0x02, 0x02, 0x12, 0x0C],
-        'k' => [0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12],
-        'l' => [0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        'm' => [0x00, 0x00, 0x1A, 0x15, 0x15, 0x11, 0x11],
-        'n' => [0x00, 0x00, 0x1E, 0x11, 0x11, 0x11, 0x11],
-        'o' => [0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E],
-        'p' => [0x00, 0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10],
-        'q' => [0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x01],
-        'r' => [0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10],
-        's' => [0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E],
-        't' => [0x08, 0x08, 0x1E, 0x08, 0x08, 0x09, 0x06],
-        'u' => [0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0D],
-        'v' => [0x00, 0x00, 0x11, 0x11, 0x11, 0x0A, 0x04],
-        'w' => [0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0A],
-        'x' => [0x00, 0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11],
-        'y' => [0x00, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
-        'z' => [0x00, 0x00, 0x1F, 0x02, 0x04, 0x08, 0x1F],
-        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
-        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
-        '3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
-        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
-        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
-        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
-        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
-        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
-        ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
-        '\\' => [0x10, 0x10, 0x08, 0x04, 0x02, 0x01, 0x01],
-        '_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
-        '>' => [0x10, 0x08, 0x04, 0x02, 0x04, 0x08, 0x10],
-        '=' => [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
-        '$' => [0x04, 0x0F, 0x14, 0x0E, 0x05, 0x1E, 0x04],
-        '*' => [0x00, 0x15, 0x0E, 0x1F, 0x0E, 0x15, 0x00],
-        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
-        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
-        ' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-        _ => [0x00, 0x0E, 0x01, 0x06, 0x04, 0x00, 0x04],
+#[allow(clippy::too_many_arguments)]
+fn draw_text_argb32_clipped(
+    fb: &mut [u32],
+    fb_w: u32,
+    fb_h: u32,
+    x: i32,
+    y: i32,
+    text: &str,
+    argb: u32,
+    style: TextStyle,
+    clip: Win81Rect,
+) {
+    if text.is_empty() || fb_w == 0 || fb_h == 0 || clip.is_empty() || (argb >> 24) == 0 {
+        return;
+    }
+
+    let measured_w = host_measure_text_px(text, style).max(0);
+    let line_h = ((style.size_px * 1.5).ceil() as i32).max(12) + 4;
+
+    let sx0 = (x - 2).max(clip.x).max(0);
+    let sy0 = (y - 2).max(clip.y).max(0);
+    let sx1 = (x + measured_w + 16).min(clip.right()).min(fb_w as i32);
+    let sy1 = (y + line_h).min(clip.bottom()).min(fb_h as i32);
+    if sx0 >= sx1 || sy0 >= sy1 {
+        return;
+    }
+
+    let strip_w = (sx1 - sx0) as usize;
+    let strip_h = (sy1 - sy0) as usize;
+    let mut strip = vec![0u8; strip_w * strip_h * 4];
+    let stride = fb_w as usize;
+
+    for row in 0..strip_h {
+        let fb_row = (sy0 as usize + row) * stride + sx0 as usize;
+        let dst_row = row * strip_w * 4;
+        for col in 0..strip_w {
+            let fb_idx = fb_row + col;
+            if fb_idx < fb.len() {
+                let px = fb[fb_idx];
+                let o = dst_row + col * 4;
+                strip[o] = ((px >> 16) & 0xFF) as u8;
+                strip[o + 1] = ((px >> 8) & 0xFF) as u8;
+                strip[o + 2] = (px & 0xFF) as u8;
+                strip[o + 3] = ((px >> 24) & 0xFF) as u8;
+            }
+        }
+    }
+
+    let rgba = [
+        ((argb >> 16) & 0xFF) as u8,
+        ((argb >> 8) & 0xFF) as u8,
+        (argb & 0xFF) as u8,
+        ((argb >> 24) & 0xFF) as u8,
+    ];
+    draw_text_rgba32(
+        &mut strip,
+        strip_w,
+        x - sx0,
+        y - sy0,
+        text,
+        rgba,
+        style,
+        strip_w as i32,
+    );
+
+    for row in 0..strip_h {
+        let fb_row = (sy0 as usize + row) * stride + sx0 as usize;
+        let src_row = row * strip_w * 4;
+        for col in 0..strip_w {
+            let fb_idx = fb_row + col;
+            if fb_idx < fb.len() {
+                let o = src_row + col * 4;
+                fb[fb_idx] = ((strip[o + 3] as u32) << 24)
+                    | ((strip[o] as u32) << 16)
+                    | ((strip[o + 1] as u32) << 8)
+                    | (strip[o + 2] as u32);
+            }
+        }
     }
 }
 

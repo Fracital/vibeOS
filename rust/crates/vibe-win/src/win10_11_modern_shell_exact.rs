@@ -46,6 +46,8 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
+
 // ============================================================================
 // IDA-Grounded Windows 10 Constants (`win10/pe/explorer.exe`, base 0x400000)
 // ============================================================================
@@ -671,30 +673,58 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn draw_text_5x7(&mut self, x: i32, y: i32, text: &str, argb: u32, max_w: i32) {
-        let mut cursor_x = x;
-        for ch in text.chars() {
-            if max_w > 0 && (cursor_x - x) + 5 > max_w {
-                break;
-            }
-            let glyph = glyph_5x7(ch);
-            for (row, &bits) in glyph.iter().enumerate() {
-                for col in 0..5 {
-                    if (bits & (1 << (4 - col))) != 0 {
-                        self.blend_pixel(cursor_x + col, y + (row as i32), argb);
-                    }
-                }
-            }
-            cursor_x += 6;
+    fn draw_text(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        argb: u32,
+        max_w: i32,
+        style: TextStyle,
+    ) {
+        if self.w <= 0 || self.h <= 0 {
+            return;
         }
+        let max_x = if max_w > 0 {
+            (x + max_w).min(self.w)
+        } else {
+            self.w
+        };
+        draw_text_argb32(
+            self.pixels,
+            self.w as u32,
+            self.h as u32,
+            x,
+            y,
+            text,
+            argb,
+            style,
+            max_x,
+        );
     }
 
-    fn draw_text_centered_5x7(&mut self, r: Rect, text: &str, argb: u32) {
-        let char_count = text.chars().count() as i32;
-        let text_w = if char_count == 0 { 0 } else { char_count * 6 - 1 };
+    fn draw_text_centered(&mut self, r: Rect, text: &str, argb: u32, style: TextStyle) {
+        if self.w <= 0 || self.h <= 0 || r.w <= 0 || r.h <= 0 {
+            return;
+        }
+        let text_w = measure_text_px(text, style);
         let tx = r.x + ((r.w - text_w) / 2).max(0);
-        let ty = r.y + ((r.h - 7) / 2).max(0);
-        self.draw_text_5x7(tx, ty, text, argb, r.w);
+        let line_h = style.size_px.round() as i32;
+        let ty = r.y + ((r.h - line_h) / 2).max(0);
+        draw_text_argb32_clipped(
+            self.pixels,
+            self.w as u32,
+            self.h as u32,
+            tx,
+            ty,
+            text,
+            argb,
+            style,
+            r.x,
+            r.y,
+            r.right(),
+            r.bottom(),
+        );
     }
 
     fn draw_app_icon(&mut self, r: Rect, icon: ShellAppIcon) {
@@ -722,7 +752,8 @@ impl<'a> Canvas<'a> {
         let radius = (r.w / 6).max(2);
         self.fill_rounded_rect(r, radius, bg);
         self.stroke_rounded_rect(r, radius, 0x40FF_FFFF);
-        self.draw_text_centered_5x7(r, badge, fg);
+        let badge_px = (r.h as f32 * 0.5).clamp(10.0, 16.0);
+        self.draw_text_centered(r, badge, fg, TextStyle::bold(badge_px));
     }
 
     fn draw_win10_flag(&mut self, r: Rect, color: u32) {
@@ -764,61 +795,106 @@ impl<'a> Canvas<'a> {
         self.fill_circle(cx, cy, radius, accent);
         self.draw_circle_ring(cx, cy, radius, (radius - 1).max(0), 0x60FF_FFFF);
         let r = Rect::new(cx - radius, cy - radius, radius * 2, radius * 2);
-        self.draw_text_centered_5x7(r, "DR", 0xFFFF_FFFF);
+        self.draw_text_centered(r, "DR", 0xFFFF_FFFF, TextStyle::bold(11.0));
     }
 }
 
-/// Minimal 5x7 ASCII bitmap font for labels, clocks, and placeholders.
-fn glyph_5x7(ch: char) -> [u8; 7] {
-    match ch.to_ascii_uppercase() {
-        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
-        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
-        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
-        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
-        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
-        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
-        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        'J' => [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C],
-        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
-        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
-        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
-        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
-        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
-        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
-        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
-        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
-        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
-        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
-        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
-        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
-        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
-        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
-        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
-        '3' => [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
-        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
-        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
-        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
-        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
-        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
-        ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
-        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
-        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
-        ',' => [0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08],
-        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
-        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
-        '*' => [0x00, 0x15, 0x0E, 0x1F, 0x0E, 0x15, 0x00],
-        '>' => [0x10, 0x08, 0x04, 0x02, 0x04, 0x08, 0x10],
-        '<' => [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
-        '$' => [0x04, 0x0F, 0x14, 0x0E, 0x05, 0x1E, 0x04],
-        '@' => [0x0E, 0x11, 0x17, 0x15, 0x17, 0x10, 0x0E],
-        _ => [0x00; 7],
+#[allow(clippy::too_many_arguments)]
+fn draw_text_argb32(
+    fb: &mut [u32],
+    fb_w: u32,
+    fb_h: u32,
+    x: i32,
+    y: i32,
+    text: &str,
+    argb: u32,
+    style: TextStyle,
+    max_x: i32,
+) {
+    draw_text_argb32_clipped(fb, fb_w, fb_h, x, y, text, argb, style, 0, 0, max_x, fb_h as i32);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_text_argb32_clipped(
+    fb: &mut [u32],
+    fb_w: u32,
+    fb_h: u32,
+    x: i32,
+    y: i32,
+    text: &str,
+    argb: u32,
+    style: TextStyle,
+    clip_x0: i32,
+    clip_y0: i32,
+    clip_x1: i32,
+    clip_y1: i32,
+) {
+    if text.is_empty() || fb_w == 0 || fb_h == 0 || (argb >> 24) == 0 {
+        return;
+    }
+
+    let measured_w = measure_text_px(text, style).max(0);
+    let line_h = ((style.size_px * 1.5).ceil() as i32).max(12) + 4;
+
+    let sx0 = (x - 2).max(clip_x0).max(0);
+    let sy0 = (y - 2).max(clip_y0).max(0);
+    let sx1 = (x + measured_w + 16).min(clip_x1).min(fb_w as i32);
+    let sy1 = (y + line_h).min(clip_y1).min(fb_h as i32);
+    if sx0 >= sx1 || sy0 >= sy1 {
+        return;
+    }
+
+    let strip_w = (sx1 - sx0) as usize;
+    let strip_h = (sy1 - sy0) as usize;
+    let mut strip = vec![0u8; strip_w * strip_h * 4];
+    let stride = fb_w as usize;
+
+    for row in 0..strip_h {
+        let fb_row = (sy0 as usize + row) * stride + sx0 as usize;
+        let dst_row = row * strip_w * 4;
+        for col in 0..strip_w {
+            let fb_idx = fb_row + col;
+            if fb_idx < fb.len() {
+                let px = fb[fb_idx];
+                let o = dst_row + col * 4;
+                strip[o] = ((px >> 16) & 0xFF) as u8;
+                strip[o + 1] = ((px >> 8) & 0xFF) as u8;
+                strip[o + 2] = (px & 0xFF) as u8;
+                strip[o + 3] = ((px >> 24) & 0xFF) as u8;
+            }
+        }
+    }
+
+    let rgba = [
+        ((argb >> 16) & 0xFF) as u8,
+        ((argb >> 8) & 0xFF) as u8,
+        (argb & 0xFF) as u8,
+        ((argb >> 24) & 0xFF) as u8,
+    ];
+    draw_text_rgba32(
+        &mut strip,
+        strip_w,
+        x - sx0,
+        y - sy0,
+        text,
+        rgba,
+        style,
+        strip_w as i32,
+    );
+
+    for row in 0..strip_h {
+        let fb_row = (sy0 as usize + row) * stride + sx0 as usize;
+        let src_row = row * strip_w * 4;
+        for col in 0..strip_w {
+            let fb_idx = fb_row + col;
+            if fb_idx < fb.len() {
+                let o = src_row + col * 4;
+                fb[fb_idx] = ((strip[o + 3] as u32) << 24)
+                    | ((strip[o] as u32) << 16)
+                    | ((strip[o + 1] as u32) << 8)
+                    | (strip[o + 2] as u32);
+            }
+        }
     }
 }
 
@@ -1211,12 +1287,13 @@ pub fn render_win10_taskbar_rgba32(
         } else {
             0xFF11_1111
         };
-        canvas.draw_text_5x7(
+        canvas.draw_text(
             layout.search_rect.x + 36,
-            layout.search_rect.y + (layout.search_rect.h - 7) / 2,
+            layout.search_rect.y + (layout.search_rect.h - 13) / 2,
             label,
             text_color,
             layout.search_rect.w - 44,
+            TextStyle::regular(13.0),
         );
     } else {
         canvas.draw_search_glyph(
@@ -1283,7 +1360,7 @@ pub fn render_win10_taskbar_rgba32(
     }
 
     // Notification area: chevron, network, volume, 2-line clock, Action Center, Show Desktop sliver
-    canvas.draw_text_centered_5x7(layout.tray_chevron_rect, "^", fg_color);
+    canvas.draw_text_centered(layout.tray_chevron_rect, "^", fg_color, TextStyle::regular(11.0));
     // Network bars
     let nx = layout.network_rect.x + 6;
     let ny = layout.network_rect.y + layout.network_rect.h / 2 + 5;
@@ -1300,12 +1377,12 @@ pub fn render_win10_taskbar_rgba32(
 
     // 2-line Clock (`ClockButton::ClockButtonImage::PaintOwner` `0x46ff6d`)
     if cfg.small_icons {
-        canvas.draw_text_centered_5x7(layout.clock_rect, &cfg.time_text, fg_color);
+        canvas.draw_text_centered(layout.clock_rect, &cfg.time_text, fg_color, TextStyle::regular(11.0));
     } else {
         let line1 = Rect::new(layout.clock_rect.x, layout.clock_rect.y + 6, layout.clock_rect.w, 12);
         let line2 = Rect::new(layout.clock_rect.x, layout.clock_rect.y + 21, layout.clock_rect.w, 12);
-        canvas.draw_text_centered_5x7(line1, &cfg.time_text, fg_color);
-        canvas.draw_text_centered_5x7(line2, &cfg.date_text, fg_color);
+        canvas.draw_text_centered(line1, &cfg.time_text, fg_color, TextStyle::regular(11.0));
+        canvas.draw_text_centered(line2, &cfg.date_text, fg_color, TextStyle::regular(11.0));
     }
 
     // Action Center (`40x40`)
@@ -1667,12 +1744,13 @@ pub fn render_win10_start_rgba32(
 
     let in_search = state.mode == Win10StartMode::SearchResults || !state.search_query.is_empty();
     if in_search {
-        canvas.draw_text_5x7(
+        canvas.draw_text(
             layout.panel_rect.x + WIN10_START_LEFT_RAIL_WIDTH + 16,
-            layout.panel_rect.y + 18,
+            layout.panel_rect.y + 16,
             "Best match",
             fg,
             layout.panel_rect.w - 80,
+            TextStyle::bold(12.0),
         );
         for &(idx, rect) in &layout.search_result_rows {
             if state.hovered_hit == Win10StartHit::SearchResult(idx) {
@@ -1680,7 +1758,14 @@ pub fn render_win10_start_rgba32(
             }
             let app = &state.all_apps[idx];
             canvas.draw_app_icon(Rect::new(rect.x + 6, rect.y + 6, 24, 24), app.icon);
-            canvas.draw_text_5x7(rect.x + 38, rect.y + 14, &app.label, fg, rect.w - 44);
+            canvas.draw_text(
+                rect.x + 38,
+                rect.y + (rect.h - 12) / 2,
+                &app.label,
+                fg,
+                rect.w - 44,
+                TextStyle::regular(12.0),
+            );
         }
     } else {
         // Alphabetical All Apps list (`256px`)
@@ -1690,23 +1775,31 @@ pub fn render_win10_start_rgba32(
             if prev_cat != Some(app.category) {
                 let mut buf = [0u8; 4];
                 let cat_s = app.category.encode_utf8(&mut buf);
-                canvas.draw_text_5x7(rect.x + 4, rect.y - 14, cat_s, muted, 20);
+                canvas.draw_text(rect.x + 4, rect.y - 16, cat_s, muted, 20, TextStyle::bold(12.0));
                 prev_cat = Some(app.category);
             }
             if state.hovered_hit == Win10StartHit::AllApp(idx) {
                 canvas.fill_rect(rect, hover_bg);
             }
             canvas.draw_app_icon(Rect::new(rect.x + 4, rect.y + 4, 24, 24), app.icon);
-            canvas.draw_text_5x7(rect.x + 36, rect.y + 12, &app.label, fg, rect.w - 42);
+            canvas.draw_text(
+                rect.x + 36,
+                rect.y + (rect.h - 12) / 2,
+                &app.label,
+                fg,
+                rect.w - 42,
+                TextStyle::regular(12.0),
+            );
         }
 
         // Right Live Tiles grid
-        canvas.draw_text_5x7(
+        canvas.draw_text(
             layout.tiles_rect.x + 12,
-            layout.tiles_rect.y + 14,
+            layout.tiles_rect.y + 12,
             "Productivity",
             fg,
             layout.tiles_rect.w - 24,
+            TextStyle::bold(12.0),
         );
         for &(idx, rect) in &layout.tile_rects {
             let tile = &state.live_tiles[idx];
@@ -1718,12 +1811,13 @@ pub fn render_win10_start_rgba32(
             }
             let icon_r = Rect::new(rect.x + (rect.w - 32) / 2, rect.y + 22, 32, 32);
             canvas.draw_app_icon(icon_r, tile.icon);
-            canvas.draw_text_5x7(
+            canvas.draw_text(
                 rect.x + 8,
-                rect.bottom() - 16,
+                rect.bottom() - 20,
                 &tile.label,
                 0xFFFF_FFFF,
                 rect.w - 16,
+                TextStyle::regular(12.0),
             );
         }
     }
@@ -1764,12 +1858,13 @@ pub fn render_win10_start_rgba32(
             }
         };
         if state.rail_expanded {
-            canvas.draw_text_5x7(
+            canvas.draw_text(
                 rect.x + WIN10_START_LEFT_RAIL_WIDTH + 4,
-                rect.y + (rect.h - 7) / 2,
+                rect.y + (rect.h - 12) / 2,
                 label,
                 fg,
                 rect.w - WIN10_START_LEFT_RAIL_WIDTH - 12,
+                TextStyle::regular(12.0),
             );
         }
     }
@@ -1876,12 +1971,13 @@ pub fn render_win10_action_center_rgba32(
     };
     canvas.fill_rect(layout.panel_rect, bg);
     canvas.stroke_rect(layout.panel_rect, 1, 0xFF3A_3A3A);
-    canvas.draw_text_5x7(
+    canvas.draw_text(
         layout.panel_rect.x + 16,
-        layout.panel_rect.y + 18,
+        layout.panel_rect.y + 16,
         "Action Center",
         fg,
         layout.panel_rect.w - 32,
+        TextStyle::bold(13.0),
     );
     for (i, (title, body)) in state.notifications.iter().enumerate() {
         let nr = Rect::new(
@@ -1891,13 +1987,27 @@ pub fn render_win10_action_center_rgba32(
             52,
         );
         canvas.fill_rect(nr, tile_bg);
-        canvas.draw_text_5x7(nr.x + 10, nr.y + 10, title, fg, nr.w - 20);
-        canvas.draw_text_5x7(nr.x + 10, nr.y + 28, body, 0xFFAA_AAAA, nr.w - 20);
+        canvas.draw_text(nr.x + 10, nr.y + 8, title, fg, nr.w - 20, TextStyle::bold(12.0));
+        canvas.draw_text(
+            nr.x + 10,
+            nr.y + 26,
+            body,
+            0xFFAA_AAAA,
+            nr.w - 20,
+            TextStyle::regular(11.0),
+        );
     }
     for &(idx, rect) in &layout.quick_action_rects {
         let qa = &state.quick_actions[idx];
         canvas.fill_rect(rect, if qa.active { state.accent_argb } else { tile_bg });
-        canvas.draw_text_5x7(rect.x + 8, rect.bottom() - 16, &qa.label, fg, rect.w - 16);
+        canvas.draw_text(
+            rect.x + 8,
+            rect.bottom() - 18,
+            &qa.label,
+            fg,
+            rect.w - 16,
+            TextStyle::regular(11.0),
+        );
     }
     layout
 }
@@ -2199,7 +2309,7 @@ pub fn render_win11_taskbar_rgba32(
     }
 
     // Tray chevron
-    canvas.draw_text_centered_5x7(layout.tray_chevron_rect, "^", fg);
+    canvas.draw_text_centered(layout.tray_chevron_rect, "^", fg, TextStyle::regular(11.0));
 
     // Unified `Network + Volume` Quick Settings pill
     if cfg.quick_settings_open {
@@ -2244,8 +2354,8 @@ pub fn render_win11_taskbar_rgba32(
         clock_text_w,
         12,
     );
-    canvas.draw_text_centered_5x7(line1, &cfg.time_text, fg);
-    canvas.draw_text_centered_5x7(line2, &cfg.date_text, fg);
+    canvas.draw_text_centered(line1, &cfg.time_text, fg, TextStyle::regular(11.0));
+    canvas.draw_text_centered(line2, &cfg.date_text, fg, TextStyle::regular(11.0));
     // Notification bell glyph
     let bell_cx = layout.clock_bell_pill_rect.right() - 12;
     let bell_cy = layout.clock_bell_pill_rect.y + layout.clock_bell_pill_rect.h / 2;
@@ -2597,12 +2707,13 @@ pub fn render_win11_start_rgba32(
     } else {
         state.search_query.as_str()
     };
-    canvas.draw_text_5x7(
+    canvas.draw_text(
         layout.search_pill_rect.x + 36,
-        layout.search_pill_rect.y + 14,
+        layout.search_pill_rect.y + (layout.search_pill_rect.h - 12) / 2,
         search_text,
         if state.search_query.is_empty() { muted } else { fg },
         layout.search_pill_rect.w - 48,
+        TextStyle::regular(12.0),
     );
 
     // Section header + `All apps >` toggle button
@@ -2616,16 +2727,22 @@ pub fn render_win11_start_rgba32(
         Win11StartView::AllApps => ("All apps", "< Back"),
         Win11StartView::SearchResults => ("Search results", "< Back"),
     };
-    canvas.draw_text_5x7(
+    canvas.draw_text(
         layout.panel_rect.x + 36,
-        layout.all_apps_toggle_rect.y + 9,
+        layout.all_apps_toggle_rect.y + (layout.all_apps_toggle_rect.h - 13) / 2,
         header_title,
         fg,
         200,
+        TextStyle::bold(13.0),
     );
     canvas.fill_rounded_rect(layout.all_apps_toggle_rect, 4, pill_bg);
     canvas.stroke_rounded_rect(layout.all_apps_toggle_rect, 4, border);
-    canvas.draw_text_centered_5x7(layout.all_apps_toggle_rect, toggle_label, fg);
+    canvas.draw_text_centered(
+        layout.all_apps_toggle_rect,
+        toggle_label,
+        fg,
+        TextStyle::regular(11.0),
+    );
 
     if effective_view == Win11StartView::Pinned {
         // 6-column Pinned icon grid
@@ -2637,12 +2754,19 @@ pub fn render_win11_start_rgba32(
             let icon_r = Rect::new(rect.x + (rect.w - 32) / 2, rect.y + 12, 32, 32);
             canvas.draw_app_icon(icon_r, app.icon);
             let label_r = Rect::new(rect.x + 4, rect.y + 52, rect.w - 8, 16);
-            canvas.draw_text_centered_5x7(label_r, &app.label, fg);
+            canvas.draw_text_centered(label_r, &app.label, fg, TextStyle::regular(11.0));
         }
 
         // 2-column Recommended header and items
         if let Some(&(_, first_rec)) = layout.recommended_slots.first() {
-            canvas.draw_text_5x7(layout.panel_rect.x + 36, first_rec.y - 24, "Recommended", fg, 200);
+            canvas.draw_text(
+                layout.panel_rect.x + 36,
+                first_rec.y - 24,
+                "Recommended",
+                fg,
+                200,
+                TextStyle::bold(13.0),
+            );
         }
         for &(idx, rect) in &layout.recommended_slots {
             if state.hovered_hit == Win11StartHit::RecommendedItem(idx) {
@@ -2650,8 +2774,22 @@ pub fn render_win11_start_rgba32(
             }
             let rec = &state.recommended_items[idx];
             canvas.draw_app_icon(Rect::new(rect.x + 8, rect.y + 9, 28, 28), rec.icon);
-            canvas.draw_text_5x7(rect.x + 44, rect.y + 10, &rec.title, fg, rect.w - 52);
-            canvas.draw_text_5x7(rect.x + 44, rect.y + 26, &rec.subtitle, muted, rect.w - 52);
+            canvas.draw_text(
+                rect.x + 44,
+                rect.y + 8,
+                &rec.title,
+                fg,
+                rect.w - 52,
+                TextStyle::bold(12.0),
+            );
+            canvas.draw_text(
+                rect.x + 44,
+                rect.y + 24,
+                &rec.subtitle,
+                muted,
+                rect.w - 52,
+                TextStyle::regular(11.0),
+            );
         }
     } else {
         for &(idx, rect) in &layout.all_app_rows {
@@ -2660,7 +2798,14 @@ pub fn render_win11_start_rgba32(
             }
             let app = &state.all_apps[idx];
             canvas.draw_app_icon(Rect::new(rect.x + 8, rect.y + 6, 24, 24), app.icon);
-            canvas.draw_text_5x7(rect.x + 42, rect.y + 14, &app.label, fg, rect.w - 50);
+            canvas.draw_text(
+                rect.x + 42,
+                rect.y + (rect.h - 12) / 2,
+                &app.label,
+                fg,
+                rect.w - 50,
+                TextStyle::regular(12.0),
+            );
         }
     }
 
@@ -2682,12 +2827,13 @@ pub fn render_win11_start_rgba32(
         14,
         state.accent_argb,
     );
-    canvas.draw_text_5x7(
+    canvas.draw_text(
         layout.user_profile_rect.x + 42,
-        layout.user_profile_rect.y + 16,
+        layout.user_profile_rect.y + (layout.user_profile_rect.h - 12) / 2,
         &state.user_name,
         fg,
         layout.user_profile_rect.w - 48,
+        TextStyle::regular(12.0),
     );
 
     if state.hovered_hit == Win11StartHit::PowerButton {
@@ -2809,7 +2955,7 @@ pub fn render_win11_quick_settings_rgba32(
         let label_col = if t.active { 0xFFFF_FFFF } else { fg };
         canvas.fill_rounded_rect(rect, 4, fill);
         canvas.stroke_rounded_rect(rect, 4, border);
-        canvas.draw_text_centered_5x7(rect, &t.label, label_col);
+        canvas.draw_text_centered(rect, &t.label, label_col, TextStyle::regular(11.0));
     }
 
     // Brightness slider

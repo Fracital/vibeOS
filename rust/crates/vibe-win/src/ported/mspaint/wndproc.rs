@@ -14,6 +14,7 @@
 use super::canvas::{PaintCanvas, Rgba};
 use super::rc::*;
 use super::tools::{MouseButton, SelectionRect, ToolKind};
+use super::ui::{apply_tool_option, render_ui_frame, PaintUiLayout, UiHit};
 use super::MsPaintApp;
 
 // Standard Win32 and Paint-specific WM_* message constants
@@ -752,6 +753,9 @@ pub struct MsPaintWindowState {
     pub has_focus: bool,
     pub is_closed: bool,
     pub fullscreen_preview: bool,
+    pub ctrl_down: bool,
+    pub shift_down: bool,
+    pub last_cursor: Option<(i32, i32)>,
     pub pending_actions: Vec<MsPaintAction>,
 }
 
@@ -770,12 +774,197 @@ impl MsPaintWindowState {
             has_focus: false,
             is_closed: false,
             fullscreen_preview: false,
+            ctrl_down: false,
+            shift_down: false,
+            last_cursor: None,
             pending_actions: Vec::new(),
+        }
+    }
+
+    fn sync_text_format_to_tools(&mut self) {
+        self.app.tools.text_bold = self.text_format.bold;
+        self.app.tools.text_italic = self.text_format.italic;
+        self.app.tools.text_underline = self.text_format.underline;
+        if self.app.tools.active_tool == ToolKind::Text && self.app.tools.text_box.is_some() {
+            self.app.tools.render_text_preview(&mut self.app.canvas);
+        }
+    }
+
+    /// Compute current Paint UI layout for `self.client_size`.
+    pub fn ui_layout(&self) -> PaintUiLayout {
+        PaintUiLayout::compute(
+            self.client_size.0,
+            self.client_size.1,
+            &self.app,
+            self.last_cursor,
+        )
+    }
+
+    /// Render the full interactive Paint UI frame (menus, toolbox, option well, palette, status bar, canvas).
+    pub fn render_frame(&self) -> PaintCanvas {
+        render_ui_frame(
+            self.client_size.0,
+            self.client_size.1,
+            &self.app,
+            self.last_cursor,
+        )
+    }
+
+    /// Handle a mouse press in window coordinates across menus, toolbox, option well, palette, and canvas.
+    pub fn handle_ui_mouse_down(
+        &mut self,
+        win_x: i32,
+        win_y: i32,
+        button: MouseButton,
+        shift: bool,
+    ) -> UiHit {
+        let layout = self.ui_layout();
+        let hit = layout.hit_test(win_x, win_y, self.scroll_x, self.scroll_y);
+        match hit {
+            UiHit::ToolButton(tool) => {
+                self.app
+                    .tools
+                    .select_tool_with_canvas(tool, &mut self.app.canvas);
+                if self.app.tools.text_buffer.is_empty() {
+                    self.text_format.active_text.clear();
+                }
+            }
+            UiHit::OptionItem(opt) => {
+                apply_tool_option(&mut self.app, opt);
+            }
+            UiHit::ColorSwatch(idx) => match button {
+                MouseButton::Left => {
+                    self.app.set_fg_palette_index(idx);
+                }
+                MouseButton::Right => {
+                    self.app.set_bg_palette_index(idx);
+                }
+            },
+            UiHit::Canvas { x, y } => {
+                self.last_cursor = Some((x, y));
+                self.app
+                    .tools
+                    .on_mouse_down(&mut self.app.canvas, x, y, button, shift);
+                if self.app.tools.text_buffer.is_empty() {
+                    self.text_format.active_text.clear();
+                }
+            }
+            UiHit::MenuBar(_) | UiHit::None => {}
+        }
+        hit
+    }
+
+    /// Handle a mouse move in window coordinates, forwarding live drag preview to the canvas.
+    pub fn handle_ui_mouse_move(&mut self, win_x: i32, win_y: i32, shift: bool) {
+        let layout = self.ui_layout();
+        let z = layout.canvas_zoom.max(1) as i32;
+        let cx = (win_x - layout.canvas_rect.left + self.scroll_x) / z;
+        let cy = (win_y - layout.canvas_rect.top + self.scroll_y) / z;
+        if layout.canvas_rect.contains(win_x, win_y) {
+            self.last_cursor = Some((cx, cy));
+        }
+        if self.app.tools.dragging {
+            self.app
+                .tools
+                .on_mouse_move(&mut self.app.canvas, cx, cy, shift);
+        }
+    }
+
+    /// Handle a mouse release in window coordinates, committing any active drag on the canvas.
+    pub fn handle_ui_mouse_up(&mut self, win_x: i32, win_y: i32, shift: bool) {
+        if !self.app.tools.dragging {
+            return;
+        }
+        let layout = self.ui_layout();
+        let z = layout.canvas_zoom.max(1) as i32;
+        let cx = (win_x - layout.canvas_rect.left + self.scroll_x) / z;
+        let cy = (win_y - layout.canvas_rect.top + self.scroll_y) / z;
+        self.app.tools.on_mouse_up(&mut self.app.canvas, cx, cy, shift);
+    }
+
+    /// Handle a keyboard press with explicit modifier state (Ctrl+Z Undo, Ctrl+Y Redo,
+    /// Ctrl+C/X/V/A, Delete, Escape, Backspace, Return).
+    pub fn handle_key_down(&mut self, vk: u32, ctrl: bool, _shift: bool) -> bool {
+        if ctrl {
+            return match vk {
+                0x5A => self.dispatch_command(ID_EDIT_UNDO),      // Ctrl+Z
+                0x59 => self.dispatch_command(ID_EDIT_REDO),      // Ctrl+Y
+                0x43 => self.dispatch_command(ID_EDIT_COPY),      // Ctrl+C
+                0x58 => self.dispatch_command(ID_EDIT_CUT),       // Ctrl+X
+                0x56 => self.dispatch_command(ID_EDIT_PASTE),     // Ctrl+V
+                0x41 => self.dispatch_command(ID_EDIT_SELECT_ALL), // Ctrl+A
+                0x4E => self.dispatch_command(ID_FILE_NEW),       // Ctrl+N
+                0x49 => self.dispatch_command(ID_IMAGE_INVERT_COLORS), // Ctrl+I
+                0x47 => self.dispatch_command(ID_VIEW_GRID),      // Ctrl+G
+                0x54 => self.dispatch_command(ID_VIEW_TOOL_BOX),  // Ctrl+T
+                0x4C => self.dispatch_command(ID_VIEW_COLOR_BOX), // Ctrl+L
+                _ => false,
+            };
+        }
+        match vk {
+            0x1B => {
+                // VK_ESCAPE cancels active tool stroke, live preview, or fullscreen preview.
+                self.app.tools.cancel_with_canvas(&mut self.app.canvas);
+                self.text_format.active_text.clear();
+                self.fullscreen_preview = false;
+                true
+            }
+            0x2E => self.dispatch_command(ID_EDIT_CLEAR), // VK_DELETE
+            0x08 => {
+                // VK_BACK
+                if self.app.tools.on_text_backspace(&mut self.app.canvas) {
+                    self.text_format.active_text = self.app.tools.text_buffer.clone();
+                    true
+                } else {
+                    false
+                }
+            }
+            0x0D => {
+                // VK_RETURN
+                if self.app.tools.active_tool == ToolKind::Text && self.app.tools.text_box.is_some()
+                {
+                    self.app.tools.on_text_newline(&mut self.app.canvas);
+                    self.text_format.active_text = self.app.tools.text_buffer.clone();
+                    true
+                } else if self.app.tools.active_tool == ToolKind::Polygon
+                    && !self.app.tools.polygon_points.is_empty()
+                {
+                    self.app.tools.finish_polygon(&mut self.app.canvas);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
         }
     }
 
     /// Dispatches a Paint `WM_COMMAND` ID with full coverage of File/Edit/View/Image/Colors/Text/Help menus.
     pub fn dispatch_command(&mut self, cmd_id: u16) -> bool {
+        if let Some(tool) = ToolKind::from_cmd_id(cmd_id) {
+            self.app
+                .tools
+                .select_tool_with_canvas(tool, &mut self.app.canvas);
+            if self.app.tools.text_buffer.is_empty() {
+                self.text_format.active_text.clear();
+            }
+            return true;
+        }
+        if cmd_id == ID_EDIT_UNDO || cmd_id == ID_EDIT_REDO {
+            if self.app.tools.has_live_preview() && self.app.tools.floating_selection.is_none() {
+                self.app.tools.cancel_with_canvas(&mut self.app.canvas);
+            } else if self.app.tools.floating_selection.is_some() {
+                self.app.tools.floating_selection = None;
+                self.app.tools.selection = None;
+            }
+            return self.app.dispatch_command(cmd_id);
+        }
+        if cmd_id == ID_EDIT_CLEAR {
+            if !self.app.tools.delete_selection(&mut self.app.canvas) {
+                self.app.canvas.clear_image(self.app.tools.bg_color);
+            }
+            return true;
+        }
         if self.app.dispatch_command(cmd_id) {
             return true;
         }
@@ -965,18 +1154,21 @@ impl MsPaintWindowState {
             // PORT-REF: mspaint.exe:IDC_BOLD
             ID_TEXT_BOLD | IDC_BOLD => {
                 self.text_format.bold = !self.text_format.bold;
+                self.sync_text_format_to_tools();
                 true
             }
             // PORT-REF: mspaint.exe:ID_TEXT_ITALIC
             // PORT-REF: mspaint.exe:IDC_ITALIC
             ID_TEXT_ITALIC | IDC_ITALIC => {
                 self.text_format.italic = !self.text_format.italic;
+                self.sync_text_format_to_tools();
                 true
             }
             // PORT-REF: mspaint.exe:ID_TEXT_UNDERLINE
             // PORT-REF: mspaint.exe:IDC_UNDERLINE
             ID_TEXT_UNDERLINE | IDC_UNDERLINE => {
                 self.text_format.underline = !self.text_format.underline;
+                self.sync_text_format_to_tools();
                 true
             }
             // PORT-REF: mspaint.exe:ID_TEXT_PLAIN
@@ -984,6 +1176,7 @@ impl MsPaintWindowState {
                 self.text_format.bold = false;
                 self.text_format.italic = false;
                 self.text_format.underline = false;
+                self.sync_text_format_to_tools();
                 true
             }
             // PORT-REF: mspaint.exe:ID_TEXT_SELECTFONT
@@ -995,7 +1188,9 @@ impl MsPaintWindowState {
             // PORT-REF: mspaint.exe:ID_TEXT_PLACE
             // PORT-REF: mspaint.exe:IDC_EDITTEXT
             ID_TEXT_PLACE | IDC_EDITTEXT => {
-                self.app.tools.select_tool(ToolKind::Text);
+                self.app
+                    .tools
+                    .select_tool_with_canvas(ToolKind::Text, &mut self.app.canvas);
                 true
             }
             // PORT-REF: mspaint.exe:IDC_SHADOW
@@ -1011,7 +1206,8 @@ impl MsPaintWindowState {
             // PORT-REF: mspaint.exe:ID_ESCAPE
             // PORT-REF: mspaint.exe:ID_ESCAPE_SERVER
             ID_ESCAPE | ID_ESCAPE_SERVER => {
-                self.app.tools.on_cancel();
+                self.app.tools.cancel_with_canvas(&mut self.app.canvas);
+                self.text_format.active_text.clear();
                 self.fullscreen_preview = false;
                 true
             }
@@ -1078,6 +1274,8 @@ impl MsPaintWindowState {
             // PORT-REF: mspaint.exe:WM_KILLFOCUS
             WM_KILLFOCUS => {
                 self.has_focus = false;
+                self.ctrl_down = false;
+                self.shift_down = false;
                 0
             }
             // PORT-REF: mspaint.exe:WM_COMMAND
@@ -1091,27 +1289,36 @@ impl MsPaintWindowState {
             }
             // PORT-REF: mspaint.exe:WM_LBUTTONDOWN
             WM_LBUTTONDOWN => {
-                let shift = (wparam & 0x0004) != 0;
+                let shift = (wparam & 0x0004) != 0 || self.shift_down;
+                self.last_cursor = Some((x, y));
                 self.app
                     .tools
                     .on_mouse_down(&mut self.app.canvas, x, y, MouseButton::Left, shift);
+                if self.app.tools.text_buffer.is_empty() {
+                    self.text_format.active_text.clear();
+                }
                 0
             }
             // PORT-REF: mspaint.exe:WM_LBUTTONUP
             WM_LBUTTONUP => {
-                let shift = (wparam & 0x0004) != 0;
+                let shift = (wparam & 0x0004) != 0 || self.shift_down;
+                self.last_cursor = Some((x, y));
                 self.app.tools.on_mouse_up(&mut self.app.canvas, x, y, shift);
                 0
             }
             // PORT-REF: mspaint.exe:WM_LBUTTONDBLCLK
             WM_LBUTTONDBLCLK => {
-                let shift = (wparam & 0x0004) != 0;
-                self.app.tools.on_mouse_up(&mut self.app.canvas, x, y, shift);
+                let shift = (wparam & 0x0004) != 0 || self.shift_down;
+                self.last_cursor = Some((x, y));
+                self.app
+                    .tools
+                    .double_click(&mut self.app.canvas, x, y, shift);
                 0
             }
             // PORT-REF: mspaint.exe:WM_RBUTTONDOWN
             WM_RBUTTONDOWN => {
-                let shift = (wparam & 0x0004) != 0;
+                let shift = (wparam & 0x0004) != 0 || self.shift_down;
+                self.last_cursor = Some((x, y));
                 self.app
                     .tools
                     .on_mouse_down(&mut self.app.canvas, x, y, MouseButton::Right, shift);
@@ -1119,14 +1326,24 @@ impl MsPaintWindowState {
             }
             // PORT-REF: mspaint.exe:WM_RBUTTONUP
             // PORT-REF: mspaint.exe:WM_RBUTTONDBLCLK
-            WM_RBUTTONUP | WM_RBUTTONDBLCLK => {
-                let shift = (wparam & 0x0004) != 0;
+            WM_RBUTTONUP => {
+                let shift = (wparam & 0x0004) != 0 || self.shift_down;
+                self.last_cursor = Some((x, y));
                 self.app.tools.on_mouse_up(&mut self.app.canvas, x, y, shift);
+                0
+            }
+            WM_RBUTTONDBLCLK => {
+                let shift = (wparam & 0x0004) != 0 || self.shift_down;
+                self.last_cursor = Some((x, y));
+                self.app
+                    .tools
+                    .double_click(&mut self.app.canvas, x, y, shift);
                 0
             }
             // PORT-REF: mspaint.exe:WM_MOUSEMOVE
             WM_MOUSEMOVE => {
-                let shift = (wparam & 0x0004) != 0;
+                let shift = (wparam & 0x0004) != 0 || self.shift_down;
+                self.last_cursor = Some((x, y));
                 self.app.tools.on_mouse_move(&mut self.app.canvas, x, y, shift);
                 0
             }
@@ -1158,27 +1375,71 @@ impl MsPaintWindowState {
             }
             // PORT-REF: mspaint.exe:WM_KEYDOWN
             WM_KEYDOWN => {
-                if wparam == 0x1B {
-                    // VK_ESCAPE cancels active tool stroke or fullscreen preview.
-                    self.app.tools.on_cancel();
-                    self.fullscreen_preview = false;
-                }
-                0
-            }
-            // PORT-REF: mspaint.exe:WM_KEYUP
-            WM_KEYUP => 0,
-            // PORT-REF: mspaint.exe:WM_CHAR
-            WM_CHAR => {
-                if let Some(ch) = char::from_u32(wparam as u32) {
-                    if !ch.is_control() {
-                        self.text_format.active_text.push(ch);
+                let vk = (wparam & 0xFFFF) as u32;
+                match vk {
+                    0x11 => self.ctrl_down = true,
+                    0x10 => self.shift_down = true,
+                    _ => {
+                        self.handle_key_down(vk, self.ctrl_down, self.shift_down);
                     }
                 }
                 0
             }
+            // PORT-REF: mspaint.exe:WM_KEYUP
+            WM_KEYUP => {
+                let vk = (wparam & 0xFFFF) as u32;
+                match vk {
+                    0x11 => self.ctrl_down = false,
+                    0x10 => self.shift_down = false,
+                    _ => {}
+                }
+                0
+            }
+            // PORT-REF: mspaint.exe:WM_CHAR
+            WM_CHAR => {
+                match wparam as u32 {
+                    0x1A => {
+                        // Ctrl+Z (ASCII SUB)
+                        self.dispatch_command(ID_EDIT_UNDO);
+                    }
+                    0x19 => {
+                        // Ctrl+Y (ASCII EM)
+                        self.dispatch_command(ID_EDIT_REDO);
+                    }
+                    0x08 => {
+                        // Backspace
+                        if self.app.tools.on_text_backspace(&mut self.app.canvas) {
+                            self.text_format.active_text = self.app.tools.text_buffer.clone();
+                        } else {
+                            self.text_format.active_text.pop();
+                        }
+                    }
+                    0x0D | 0x0A => {
+                        // Enter / newline
+                        if self.app.tools.on_text_newline(&mut self.app.canvas) {
+                            self.text_format.active_text = self.app.tools.text_buffer.clone();
+                        }
+                    }
+                    code => {
+                        if let Some(ch) = char::from_u32(code) {
+                            if !ch.is_control() {
+                                self.text_format.active_text.push(ch);
+                                self.app.tools.on_text_char(&mut self.app.canvas, ch);
+                            }
+                        }
+                    }
+                }
+                0
+            }
+            // PORT-REF: mspaint.exe:WM_TIMER
+            WM_TIMER => {
+                self.app.tools.on_airbrush_tick(&mut self.app.canvas);
+                0
+            }
             // PORT-REF: mspaint.exe:WM_CANCELMODE
             WM_CANCELMODE => {
-                self.app.tools.on_cancel();
+                self.app.tools.cancel_with_canvas(&mut self.app.canvas);
+                self.text_format.active_text.clear();
                 0
             }
             // PORT-REF: mspaint.exe:WM_DESTROYCLIPBOARD
@@ -1197,7 +1458,6 @@ impl MsPaintWindowState {
             // PORT-REF: mspaint.exe:WM_MEASUREITEM
             // PORT-REF: mspaint.exe:WM_SETCURSOR
             // PORT-REF: mspaint.exe:WM_CONTEXTMENU
-            // PORT-REF: mspaint.exe:WM_TIMER
             // PORT-REF: mspaint.exe:WM_GETMINMAXINFO
             // PORT-REF: mspaint.exe:WM_SYSCOMMAND
             // PORT-REF: mspaint.exe:WM_ACTIVATEAPP
@@ -1219,7 +1479,6 @@ impl MsPaintWindowState {
             | WM_MEASUREITEM
             | WM_SETCURSOR
             | WM_CONTEXTMENU
-            | WM_TIMER
             | WM_GETMINMAXINFO
             | WM_SYSCOMMAND
             | WM_ACTIVATEAPP

@@ -42,13 +42,13 @@ impl StartMenuEra {
     pub const fn timings(self) -> StartMenuAnimTimings {
         match self {
             Self::Win95_98_2k => StartMenuAnimTimings {
-                open_ms: 150.0,
-                close_ms: 100.0,
-                all_programs_ms: 150.0,
+                open_ms: 0.0,
+                close_ms: 0.0,
+                all_programs_ms: 0.0,
                 submenu_delay_ms: 400.0, // SPI_GETMENUSHOWDELAY default
                 orb_glow_ms: 0.0,
                 user_tile_ms: 0.0,
-                slide_distance_px: 18.0,
+                slide_distance_px: 0.0,
                 zoom_start: 1.0,
             },
             Self::WinXpLuna => StartMenuAnimTimings {
@@ -100,6 +100,60 @@ impl StartMenuEra {
                 user_tile_ms: 0.0,
                 slide_distance_px: 36.0,
                 zoom_start: 1.0,
+            },
+        }
+    }
+
+    /// Per-edition cubic-bezier slide and fade curves.
+    pub const fn curves(self) -> StartMenuAnimCurves {
+        match self {
+            Self::Win95_98_2k => StartMenuAnimCurves {
+                instant: true,
+                open_slide: CubicBezier::LINEAR,
+                close_slide: CubicBezier::LINEAR,
+                open_alpha: CubicBezier::LINEAR,
+                close_alpha: CubicBezier::LINEAR,
+                all_programs: CubicBezier::LINEAR,
+            },
+            Self::WinXpLuna => StartMenuAnimCurves {
+                instant: false,
+                open_slide: CubicBezier::XP_FADE_IN,
+                close_slide: CubicBezier::XP_FADE_OUT,
+                open_alpha: CubicBezier::XP_FADE_IN,
+                close_alpha: CubicBezier::XP_FADE_OUT,
+                all_programs: CubicBezier::XP_FADE_IN,
+            },
+            Self::Win7Aero => StartMenuAnimCurves {
+                instant: false,
+                open_slide: CubicBezier::WIN7_GLASS_FADE_IN,
+                close_slide: CubicBezier::WIN7_GLASS_FADE_OUT,
+                open_alpha: CubicBezier::WIN7_GLASS_FADE_IN,
+                close_alpha: CubicBezier::WIN7_GLASS_FADE_OUT,
+                all_programs: CubicBezier::WIN7_GLASS_FADE_IN,
+            },
+            Self::Win81Metro => StartMenuAnimCurves {
+                instant: false,
+                open_slide: CubicBezier::FLUENT_DECELERATE,
+                close_slide: CubicBezier::FLUENT_ACCELERATE,
+                open_alpha: CubicBezier::FLUENT_FADE_IN,
+                close_alpha: CubicBezier::FLUENT_FADE_OUT,
+                all_programs: CubicBezier::FLUENT_DECELERATE,
+            },
+            Self::Win10Fluent => StartMenuAnimCurves {
+                instant: false,
+                open_slide: CubicBezier::FLUENT_DECELERATE,
+                close_slide: CubicBezier::FLUENT_ACCELERATE,
+                open_alpha: CubicBezier::FLUENT_FADE_IN,
+                close_alpha: CubicBezier::FLUENT_FADE_OUT,
+                all_programs: CubicBezier::FLUENT_DECELERATE,
+            },
+            Self::Win11Mica => StartMenuAnimCurves {
+                instant: false,
+                open_slide: CubicBezier::WIN11_FLUENT_SLIDE,
+                close_slide: CubicBezier::WIN11_FLUENT_EXIT,
+                open_alpha: CubicBezier::FLUENT_FADE_IN,
+                close_alpha: CubicBezier::WIN11_FLUENT_EXIT,
+                all_programs: CubicBezier::WIN11_FLUENT_SLIDE,
             },
         }
     }
@@ -315,6 +369,117 @@ pub struct StartMenuAnimFrame {
     pub submenu_open: bool,
 }
 
+/// Standard 2D cubic-bezier timing function `cubic-bezier(x1, y1, x2, y2)` with
+/// endpoints pinned at `(0, 0)` and `(1, 1)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CubicBezier {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+}
+
+impl CubicBezier {
+    /// Identity linear curve `cubic-bezier(0.0, 0.0, 1.0, 1.0)`.
+    pub const LINEAR: Self = Self::new(0.0, 0.0, 1.0, 1.0);
+    /// Windows XP Luna `SPI_GETMENUFADE` smooth fade-in `cubic-bezier(0.25, 0.1, 0.25, 1.0)`.
+    pub const XP_FADE_IN: Self = Self::new(0.25, 0.1, 0.25, 1.0);
+    /// Windows XP Luna menu fade-out `cubic-bezier(0.4, 0.0, 1.0, 1.0)`.
+    pub const XP_FADE_OUT: Self = Self::new(0.4, 0.0, 1.0, 1.0);
+    /// Windows 7 Aero DWM glass fade-in `cubic-bezier(0.22, 0.61, 0.36, 1.0)`.
+    pub const WIN7_GLASS_FADE_IN: Self = Self::new(0.22, 0.61, 0.36, 1.0);
+    /// Windows 7 Aero DWM glass fade-out `cubic-bezier(0.42, 0.0, 1.0, 1.0)`.
+    pub const WIN7_GLASS_FADE_OUT: Self = Self::new(0.42, 0.0, 1.0, 1.0);
+    /// Windows 8.1 Metro / Windows 10 Fluent decelerate `cubic-bezier(0.1, 0.9, 0.2, 1.0)`.
+    pub const FLUENT_DECELERATE: Self = Self::new(0.1, 0.9, 0.2, 1.0);
+    /// Windows 8.1 Metro / Windows 10 Fluent accelerate exit `cubic-bezier(0.7, 0.0, 1.0, 0.5)`.
+    pub const FLUENT_ACCELERATE: Self = Self::new(0.7, 0.0, 1.0, 0.5);
+    /// Fluent fast opacity entrance `cubic-bezier(0.0, 0.0, 0.2, 1.0)`.
+    pub const FLUENT_FADE_IN: Self = Self::new(0.0, 0.0, 0.2, 1.0);
+    /// Fluent fast opacity exit `cubic-bezier(0.4, 0.0, 1.0, 1.0)`.
+    pub const FLUENT_FADE_OUT: Self = Self::new(0.4, 0.0, 1.0, 1.0);
+    /// Windows 11 WinUI 3 Fluent 2 slide-up entrance `cubic-bezier(0.05, 0.7, 0.1, 1.0)`.
+    pub const WIN11_FLUENT_SLIDE: Self = Self::new(0.05, 0.7, 0.1, 1.0);
+    /// Windows 11 WinUI 3 Fluent 2 fast exit `cubic-bezier(0.7, 0.0, 1.0, 1.0)`.
+    pub const WIN11_FLUENT_EXIT: Self = Self::new(0.7, 0.0, 1.0, 1.0);
+
+    pub const fn new(x1: f32, y1: f32, x2: f32, y2: f32) -> Self {
+        Self { x1, y1, x2, y2 }
+    }
+
+    #[inline]
+    fn sample_x(self, u: f32) -> f32 {
+        let inv = 1.0 - u;
+        3.0 * inv * inv * u * self.x1 + 3.0 * inv * u * u * self.x2 + u * u * u
+    }
+
+    #[inline]
+    fn sample_y(self, u: f32) -> f32 {
+        let inv = 1.0 - u;
+        3.0 * inv * inv * u * self.y1 + 3.0 * inv * u * u * self.y2 + u * u * u
+    }
+
+    #[inline]
+    fn sample_dx(self, u: f32) -> f32 {
+        let inv = 1.0 - u;
+        3.0 * inv * inv * self.x1
+            + 6.0 * inv * u * (self.x2 - self.x1)
+            + 3.0 * u * u * (1.0 - self.x2)
+    }
+
+    /// Evaluates `y(x)` for normalized time `x` in `0.0..=1.0` using bracketed
+    /// Newton-Raphson with bisection fallback for guaranteed convergence.
+    pub fn sample(self, x: f32) -> f32 {
+        if x <= 0.0 {
+            return 0.0;
+        }
+        if x >= 1.0 {
+            return 1.0;
+        }
+        if (self.x1 - self.y1).abs() < 1e-6 && (self.x2 - self.y2).abs() < 1e-6 {
+            return x;
+        }
+        let mut lo = 0.0_f32;
+        let mut hi = 1.0_f32;
+        let mut u = x;
+        for _ in 0..12 {
+            let bx = self.sample_x(u);
+            let err = bx - x;
+            if err.abs() < 1e-6 {
+                break;
+            }
+            if err < 0.0 {
+                lo = u;
+            } else {
+                hi = u;
+            }
+            let dx = self.sample_dx(u);
+            let next = if dx.abs() > 1e-6 {
+                u - err / dx
+            } else {
+                0.5 * (lo + hi)
+            };
+            u = if next > lo && next < hi {
+                next
+            } else {
+                0.5 * (lo + hi)
+            };
+        }
+        self.sample_y(u)
+    }
+}
+
+/// Complete set of open/close slide and alpha cubic-bezier curves for a Start Menu era.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StartMenuAnimCurves {
+    pub instant: bool,
+    pub open_slide: CubicBezier,
+    pub close_slide: CubicBezier,
+    pub open_alpha: CubicBezier,
+    pub close_alpha: CubicBezier,
+    pub all_programs: CubicBezier,
+}
+
 /// Standard cubic-out easing `1 - (1 - t)^3`.
 pub fn ease_cubic_out(t: f32) -> f32 {
     let x = t.clamp(0.0, 1.0);
@@ -322,9 +487,29 @@ pub fn ease_cubic_out(t: f32) -> f32 {
     1.0 - inv * inv * inv
 }
 
+/// Windows XP Luna `SPI_GETMENUFADE` smooth fade-in curve.
+pub fn ease_xp_fade_in(t: f32) -> f32 {
+    CubicBezier::XP_FADE_IN.sample(t.clamp(0.0, 1.0))
+}
+
+/// Windows 7 Aero DWM glass fade-in curve.
+pub fn ease_win7_glass_fade(t: f32) -> f32 {
+    CubicBezier::WIN7_GLASS_FADE_IN.sample(t.clamp(0.0, 1.0))
+}
+
 /// Windows 10 Fluent decelerate curve: `cubic-bezier(0.1, 0.9, 0.2, 1.0)`.
 pub fn ease_fluent_decelerate(t: f32) -> f32 {
-    cubic_bezier(t.clamp(0.0, 1.0), 0.1, 0.9, 0.2, 1.0)
+    CubicBezier::FLUENT_DECELERATE.sample(t.clamp(0.0, 1.0))
+}
+
+/// Windows 10 Fluent accelerate exit curve: `cubic-bezier(0.7, 0.0, 1.0, 0.5)`.
+pub fn ease_fluent_accelerate(t: f32) -> f32 {
+    CubicBezier::FLUENT_ACCELERATE.sample(t.clamp(0.0, 1.0))
+}
+
+/// Windows 11 WinUI 3 Fluent 2 slide-up entrance curve: `cubic-bezier(0.05, 0.7, 0.1, 1.0)`.
+pub fn ease_win11_fluent_slide(t: f32) -> f32 {
+    CubicBezier::WIN11_FLUENT_SLIDE.sample(t.clamp(0.0, 1.0))
 }
 
 /// Windows 11 WinUI 3 spring-out entrance curve (fast launch, subtle damped settle).
@@ -342,27 +527,6 @@ pub fn ease_win11_spring_out(t: f32) -> f32 {
     // Blend cleanly to 1.0 near end so there is no snap.
     let end_blend = ((x - 0.85) / 0.15).clamp(0.0, 1.0);
     osc * (1.0 - end_blend) + end_blend
-}
-
-fn cubic_bezier(x: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    if x >= 1.0 {
-        return 1.0;
-    }
-    let mut u = x;
-    for _ in 0..6 {
-        let inv = 1.0 - u;
-        let bx = 3.0 * inv * inv * u * x1 + 3.0 * inv * u * u * x2 + u * u * u;
-        let dx = 3.0 * inv * inv * x1 + 6.0 * inv * u * (x2 - x1) + 3.0 * u * u * (1.0 - x2);
-        if dx.abs() < 1e-6 {
-            break;
-        }
-        u = (u - (bx - x) / dx).clamp(0.0, 1.0);
-    }
-    let inv = 1.0 - u;
-    3.0 * inv * inv * u * y1 + 3.0 * inv * u * u * y2 + u * u * u
 }
 
 /// Per-edition Start Menu animation state machine.
@@ -408,9 +572,12 @@ impl StartMenuAnimState {
         }
     }
 
-    /// Triggers the era's authentic open animation.
+    /// Triggers the era's authentic open animation (instant on Win95 Classic).
     pub fn open(&mut self) {
         self.target_open = true;
+        if self.era.timings().open_ms <= 0.0 {
+            self.open_progress = 1.0;
+        }
     }
 
     /// Triggers the era's close animation and resets transient submenu state.
@@ -419,11 +586,17 @@ impl StartMenuAnimState {
         self.hovered_submenu_id = None;
         self.open_submenu_id = None;
         self.submenu_hover_ms = 0.0;
+        if self.era.timings().close_ms <= 0.0 {
+            self.open_progress = 0.0;
+        }
     }
 
     /// Toggles All Programs / All Apps view transition.
     pub fn set_all_programs(&mut self, show: bool) {
         self.target_all_programs = show;
+        if self.era.timings().all_programs_ms <= 0.0 {
+            self.all_programs_progress = if show { 1.0 } else { 0.0 };
+        }
     }
 
     /// Sets Win 7 Aero Start Orb hover/active state (120ms crossfade).
@@ -526,22 +699,34 @@ impl StartMenuAnimState {
     /// Evaluates the current animation frame without advancing time.
     pub fn current_frame(&self) -> StartMenuAnimFrame {
         let t = self.era.timings();
+        let curves = self.era.curves();
         let p = self.open_progress.clamp(0.0, 1.0);
-        let eased_open = match self.era {
-            StartMenuEra::Win95_98_2k | StartMenuEra::WinXpLuna => ease_cubic_out(p),
-            StartMenuEra::Win7Aero | StartMenuEra::Win81Metro => ease_cubic_out(p),
-            StartMenuEra::Win10Fluent => ease_fluent_decelerate(p),
-            StartMenuEra::Win11Mica => ease_win11_spring_out(p),
+
+        let (eased_slide, alpha) = if curves.instant {
+            let on = if p > 0.001 { 1.0 } else { 0.0 };
+            (on, on)
+        } else if self.target_open {
+            (
+                curves.open_slide.sample(p),
+                curves.open_alpha.sample(p).clamp(0.0, 1.0),
+            )
+        } else {
+            let close_t = 1.0 - p;
+            (
+                1.0 - curves.close_slide.sample(close_t),
+                (1.0 - curves.close_alpha.sample(close_t)).clamp(0.0, 1.0),
+            )
         };
 
-        let all_programs_slide = match self.era {
-            StartMenuEra::Win10Fluent => ease_fluent_decelerate(self.all_programs_progress),
-            _ => ease_cubic_out(self.all_programs_progress),
+        let ap = self.all_programs_progress.clamp(0.0, 1.0);
+        let all_programs_slide = if curves.instant {
+            if ap > 0.001 { 1.0 } else { 0.0 }
+        } else {
+            curves.all_programs.sample(ap)
         };
 
-        let translate_y_px = t.slide_distance_px * (1.0 - eased_open);
-        let scale = t.zoom_start + (1.0 - t.zoom_start) * eased_open;
-        let alpha = p.clamp(0.0, 1.0);
+        let translate_y_px = t.slide_distance_px * (1.0 - eased_slide);
+        let scale = t.zoom_start + (1.0 - t.zoom_start) * eased_slide;
 
         StartMenuAnimFrame {
             visible: p > 0.001,
@@ -549,8 +734,9 @@ impl StartMenuAnimState {
             translate_y_px,
             scale,
             all_programs_slide,
-            orb_glow: ease_cubic_out(self.orb_glow_progress),
-            user_tile_blend: ease_cubic_out(self.user_tile_blend),
+            orb_glow: CubicBezier::WIN7_GLASS_FADE_IN.sample(self.orb_glow_progress.clamp(0.0, 1.0)),
+            user_tile_blend: CubicBezier::WIN7_GLASS_FADE_IN
+                .sample(self.user_tile_blend.clamp(0.0, 1.0)),
             submenu_open: self.open_submenu_id.is_some(),
         }
     }
@@ -621,12 +807,15 @@ pub fn render_animated_start_menu_rgba32(
 
     let spec = state.era.design_spec();
     let y_off = frame.translate_y_px.round() as i32;
-    let menu_w = spec.menu_width.min(w as i32);
-    let menu_h = spec.menu_height.min(h as i32);
+    let base_w = spec.menu_width.min(w as i32);
+    let base_h = spec.menu_height.min(h as i32);
+    let scale = frame.scale.clamp(0.5, 1.25);
+    let menu_w = ((base_w as f32 * scale).round() as i32).clamp(1, w as i32);
+    let menu_h = ((base_h as f32 * scale).round() as i32).clamp(1, h as i32);
     let menu_x = if spec.centered_floating {
         ((w as i32 - menu_w) / 2).max(0)
     } else {
-        0
+        ((base_w - menu_w) / 2).max(0)
     };
     let menu_y = (h as i32 - menu_h + y_off).max(0);
     let card = Rect::new(menu_x, menu_y, menu_w, menu_h);
@@ -634,7 +823,9 @@ pub fn render_animated_start_menu_rgba32(
     match state.era {
         StartMenuEra::Win95_98_2k => render_classic_start(&mut buf, w, h, card, &spec, frame.alpha),
         StartMenuEra::WinXpLuna => render_xp_luna_start(&mut buf, w, h, card, &spec, frame.alpha),
-        StartMenuEra::Win7Aero => render_win7_aero_start(&mut buf, w, h, card, &spec, frame.alpha),
+        StartMenuEra::Win7Aero => {
+            render_win7_aero_start(&mut buf, w, h, card, &spec, frame.alpha, frame.user_tile_blend)
+        }
         StartMenuEra::Win81Metro => render_win81_metro_start(&mut buf, w, h, card, &spec, frame.alpha),
         StartMenuEra::Win10Fluent => {
             render_win10_fluent_start(&mut buf, w, h, card, state, &spec, frame.alpha)
@@ -654,7 +845,11 @@ fn render_classic_start(
     alpha: f32,
 ) {
     fill_rect(buf, w, h, card, scale_alpha(spec.body_bg, alpha));
-    stroke_rect(buf, w, h, card, scale_alpha(spec.outer_border, alpha));
+    // Classic 3D raised bevel: white highlight top/left, dark shadow bottom/right.
+    fill_rect(buf, w, h, Rect::new(card.x, card.y, card.w, 1), scale_alpha(spec.inner_specular, alpha));
+    fill_rect(buf, w, h, Rect::new(card.x, card.y, 1, card.h), scale_alpha(spec.inner_specular, alpha));
+    fill_rect(buf, w, h, Rect::new(card.x, card.bottom() - 1, card.w, 1), scale_alpha(spec.outer_border, alpha));
+    fill_rect(buf, w, h, Rect::new(card.right() - 1, card.y, 1, card.h), scale_alpha(spec.outer_border, alpha));
     let sidebar = Rect::new(card.x + 2, card.y + 2, 21, card.h - 4);
     fill_vgrad(
         buf,
@@ -771,6 +966,7 @@ fn render_win7_aero_start(
     card: Rect,
     spec: &StartMenuDesignSpec,
     alpha: f32,
+    user_tile_blend: f32,
 ) {
     fill_vgrad(
         buf,
@@ -788,6 +984,13 @@ fn render_win7_aero_start(
     let left_pane = Rect::new(card.x + 8, card.y + 8, spec.apps_col_width - 8, card.h - 52);
     fill_rect(buf, w, h, left_pane, scale_alpha(spec.body_bg, alpha));
     stroke_rect(buf, w, h, left_pane, scale_alpha(Rgba::from_hex(0x6D86A3), alpha));
+
+    // Right pane user tile frame with crossfade intensity.
+    let tile_x = card.x + spec.apps_col_width + (spec.tiles_col_width - spec.avatar_size) / 2;
+    let tile_rect = Rect::new(tile_x, card.y + 12, spec.avatar_size, spec.avatar_size);
+    let tile_alpha = alpha * (0.45 + 0.55 * user_tile_blend.clamp(0.0, 1.0));
+    fill_rect(buf, w, h, tile_rect, scale_alpha(Rgba::from_hex(0xDCE8F6), tile_alpha));
+    stroke_rect(buf, w, h, tile_rect, scale_alpha(spec.inner_specular, alpha));
 
     // Recessed Search programs and files box.
     let search = Rect::new(card.x + 8, card.bottom() - 36, spec.apps_col_width - 8, 24);
@@ -1084,27 +1287,128 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classic_submenu_delay_is_400ms_and_open_is_150ms() {
-        let mut st = StartMenuAnimState::new(StartMenuEra::Win95_98_2k);
-        st.open();
-        let mid = st.tick(75.0);
-        assert!(mid.visible);
-        assert!((mid.alpha - 0.5).abs() < 0.01);
-        assert!(mid.translate_y_px > 0.0);
+    fn cubic_bezier_endpoints_monotonicity_and_known_curves() {
+        let all_curves = [
+            CubicBezier::LINEAR,
+            CubicBezier::XP_FADE_IN,
+            CubicBezier::XP_FADE_OUT,
+            CubicBezier::WIN7_GLASS_FADE_IN,
+            CubicBezier::WIN7_GLASS_FADE_OUT,
+            CubicBezier::FLUENT_DECELERATE,
+            CubicBezier::FLUENT_ACCELERATE,
+            CubicBezier::FLUENT_FADE_IN,
+            CubicBezier::FLUENT_FADE_OUT,
+            CubicBezier::WIN11_FLUENT_SLIDE,
+            CubicBezier::WIN11_FLUENT_EXIT,
+        ];
 
-        let done = st.tick(75.0);
-        assert!((done.alpha - 1.0).abs() < 0.001);
-        assert!(done.translate_y_px.abs() < 0.01);
+        for curve in all_curves {
+            assert_eq!(curve.sample(0.0), 0.0);
+            assert_eq!(curve.sample(1.0), 1.0);
+            let mut prev = 0.0_f32;
+            for step in 1..=20 {
+                let x = step as f32 / 20.0;
+                let y = curve.sample(x);
+                assert!(
+                    y >= prev - 1e-4 && y <= 1.0 + 1e-4,
+                    "curve {:?} not monotonic at x={}: prev={}, y={}",
+                    curve,
+                    x,
+                    prev,
+                    y
+                );
+                prev = y;
+            }
+        }
+
+        // Linear identity check.
+        assert!((CubicBezier::LINEAR.sample(0.37) - 0.37).abs() < 1e-5);
+
+        // Decelerate curves are strictly above diagonal at t=0.5.
+        assert!(CubicBezier::FLUENT_DECELERATE.sample(0.5) > 0.85);
+        assert!(CubicBezier::WIN11_FLUENT_SLIDE.sample(0.5) > 0.85);
+        assert!(CubicBezier::WIN7_GLASS_FADE_IN.sample(0.5) > 0.65);
+
+        // Accelerate exit curves are strictly below diagonal at t=0.5.
+        assert!(CubicBezier::FLUENT_ACCELERATE.sample(0.5) < 0.30);
+        assert!(CubicBezier::WIN11_FLUENT_EXIT.sample(0.5) < 0.30);
+        assert!(CubicBezier::XP_FADE_OUT.sample(0.5) < 0.35);
+
+        // Public easing wrapper functions match their underlying curves.
+        assert!((ease_cubic_out(0.5) - 0.875).abs() < 1e-5);
+        assert!((ease_fluent_decelerate(0.5) - CubicBezier::FLUENT_DECELERATE.sample(0.5)).abs() < 1e-5);
+        assert!((ease_fluent_accelerate(0.5) - CubicBezier::FLUENT_ACCELERATE.sample(0.5)).abs() < 1e-5);
+        assert!((ease_win11_fluent_slide(0.5) - CubicBezier::WIN11_FLUENT_SLIDE.sample(0.5)).abs() < 1e-5);
+        assert_eq!(ease_win11_spring_out(0.0), 0.0);
+        assert_eq!(ease_win11_spring_out(1.0), 1.0);
+        assert!(ease_win11_spring_out(0.5) > 0.8);
+    }
+
+    #[test]
+    fn win95_classic_is_instant_open_close_with_400ms_submenu_delay() {
+        let mut st = StartMenuAnimState::new(StartMenuEra::Win95_98_2k);
+        let timings = StartMenuEra::Win95_98_2k.timings();
+        assert_eq!(timings.open_ms, 0.0);
+        assert_eq!(timings.close_ms, 0.0);
+        assert_eq!(timings.slide_distance_px, 0.0);
+        assert!(StartMenuEra::Win95_98_2k.curves().instant);
+
+        st.open();
+        assert!(!st.is_animating());
+        let f_open = st.current_frame();
+        assert!(f_open.visible);
+        assert_eq!(f_open.alpha, 1.0);
+        assert_eq!(f_open.translate_y_px, 0.0);
+        assert_eq!(f_open.scale, 1.0);
 
         st.hover_submenu(Some(42));
         let before = st.tick(390.0);
         assert!(!before.submenu_open);
         let after = st.tick(20.0);
         assert!(after.submenu_open);
+
+        st.close();
+        assert!(!st.is_animating());
+        let f_closed = st.current_frame();
+        assert!(!f_closed.visible);
+        assert_eq!(f_closed.alpha, 0.0);
     }
 
     #[test]
-    fn win7_aero_orb_glow_all_programs_and_user_tile_crossfade() {
+    fn xp_luna_uses_cubic_bezier_fade_with_zero_slide() {
+        let mut st = StartMenuAnimState::new(StartMenuEra::WinXpLuna);
+        let timings = StartMenuEra::WinXpLuna.timings();
+        assert_eq!(timings.open_ms, 150.0);
+        assert_eq!(timings.close_ms, 110.0);
+        assert_eq!(timings.slide_distance_px, 0.0);
+
+        st.open();
+        let mid_open = st.tick(75.0);
+        assert!(mid_open.visible);
+        assert_eq!(mid_open.translate_y_px, 0.0);
+        assert!(
+            (mid_open.alpha - ease_xp_fade_in(0.5)).abs() < 1e-4,
+            "XP open alpha should follow XP_FADE_IN cubic-bezier"
+        );
+        // Smooth ease-in-out is above linear 0.5 at midpoint.
+        assert!(mid_open.alpha > 0.7 && mid_open.alpha < 0.9);
+
+        let full = st.tick(75.0);
+        assert!((full.alpha - 1.0).abs() < 1e-4);
+        assert!(!st.is_animating());
+
+        // Close uses asymmetric accelerate fade-out.
+        st.close();
+        let mid_close = st.tick(55.0);
+        assert!(mid_close.visible);
+        assert!(mid_close.alpha > 0.65 && mid_close.alpha < 0.9);
+        let closed = st.tick(60.0);
+        assert!(!closed.visible);
+        assert_eq!(closed.alpha, 0.0);
+    }
+
+    #[test]
+    fn win7_aero_glass_fade_orb_glow_all_programs_and_user_tile_crossfade() {
         let mut st = StartMenuAnimState::new(StartMenuEra::Win7Aero);
         st.set_orb_hovered(true);
         let f1 = st.tick(60.0);
@@ -1113,7 +1417,15 @@ mod tests {
         assert!((f2.orb_glow - 1.0).abs() < 0.001);
 
         st.open();
-        st.tick(180.0);
+        let open_mid = st.tick(90.0);
+        assert!(open_mid.visible);
+        assert_eq!(open_mid.translate_y_px, 0.0);
+        assert!(
+            (open_mid.alpha - ease_win7_glass_fade(0.5)).abs() < 1e-4,
+            "Win7 Aero open alpha must follow WIN7_GLASS_FADE_IN"
+        );
+        st.tick(90.0);
+
         st.set_all_programs(true);
         let ap_mid = st.tick(110.0);
         assert!(ap_mid.all_programs_slide > 0.5 && ap_mid.all_programs_slide < 1.0);
@@ -1128,41 +1440,81 @@ mod tests {
     }
 
     #[test]
-    fn win81_metro_zoom_tilt_and_win10_fluent_reveal_and_win11_mica_render() {
+    fn win10_and_win11_fluent_slide_up_and_asymmetric_close_curves() {
+        // Win 10 Fluent: 167ms 24px slide-up via FLUENT_DECELERATE, 120ms close via FLUENT_ACCELERATE.
+        let mut w10 = StartMenuAnimState::new(StartMenuEra::Win10Fluent);
+        w10.open();
+        let q10 = w10.tick(41.75);
+        assert!(q10.translate_y_px > 0.0 && q10.translate_y_px < 12.0);
+        let mid10 = w10.tick(41.75);
+        assert!(mid10.translate_y_px > 0.0 && mid10.translate_y_px < q10.translate_y_px);
+        assert!(mid10.alpha > 0.75 && mid10.alpha < 1.0);
+        w10.tick(100.0);
+        assert!(!w10.is_animating());
+        assert!(w10.current_frame().translate_y_px.abs() < 1e-3);
+
+        w10.close();
+        let close10 = w10.tick(60.0);
+        assert!(close10.translate_y_px > 0.0 && close10.translate_y_px < 10.0);
+        w10.tick(70.0);
+        assert!(!w10.current_frame().visible);
+
+        // Win 11 Mica: 250ms 36px slide-up via WIN11_FLUENT_SLIDE, 167ms close via WIN11_FLUENT_EXIT.
+        let mut w11 = StartMenuAnimState::new(StartMenuEra::Win11Mica);
+        w11.open();
+        let f_start = w11.tick(0.0);
+        assert!((f_start.translate_y_px - 36.0).abs() < 1e-3);
+
+        let f_quarter = w11.tick(62.5);
+        let f_half = w11.tick(62.5);
+        assert!(f_quarter.translate_y_px > f_half.translate_y_px);
+        assert!(f_half.translate_y_px > 0.0 && f_half.translate_y_px < 6.0);
+        assert!(f_quarter.alpha > 0.0 && f_quarter.alpha < 1.0);
+
+        let f_done = w11.tick(125.0);
+        assert!(!w11.is_animating());
+        assert!(f_done.translate_y_px.abs() < 1e-3);
+        assert_eq!(f_done.alpha, 1.0);
+
+        w11.close();
+        let close11 = w11.tick(83.5);
+        assert!(close11.translate_y_px > 0.0 && close11.translate_y_px < 12.0);
+        w11.tick(90.0);
+        assert!(!w11.current_frame().visible);
+    }
+
+    #[test]
+    fn win81_metro_zoom_tilt_and_win10_fluent_reveal_and_all_eras_render() {
         // Win 8.1 Metro zoom-in 0.94 -> 1.0 + tile tilt.
         let mut m = StartMenuAnimState::new(StartMenuEra::Win81Metro);
         m.open();
         let f0 = m.tick(0.0);
         assert!((f0.scale - 0.94).abs() < 0.001);
-        let f1 = m.tick(250.0);
+        let f_mid = m.tick(125.0);
+        assert!(f_mid.scale > 0.98 && f_mid.scale < 1.0);
+        let f1 = m.tick(125.0);
         assert!((f1.scale - 1.0).abs() < 0.001);
         m.set_pointer(120.0, 120.0, true);
         let (sc, tx, ty) = m.metro_tile_tilt(Rect::new(28, 72, 100, 100));
         assert!(sc > 1.0);
         assert!(tx != 0.0 || ty != 0.0);
 
-        // Win 10 Fluent 167ms 24px slide + Reveal border highlight.
+        // Win 10 Fluent Reveal border highlight.
         let mut w10 = StartMenuAnimState::new(StartMenuEra::Win10Fluent);
         w10.open();
-        let mid10 = w10.tick(83.5);
-        assert!(mid10.translate_y_px > 0.0 && mid10.translate_y_px < 10.0);
-        w10.tick(100.0);
+        w10.tick(200.0);
         w10.set_pointer(350.0, 80.0, true);
         let rev_near = w10.reveal_border_alpha(Rect::new(312, 36, 90, 90));
         let rev_far = w10.reveal_border_alpha(Rect::new(500, 300, 90, 90));
         assert!(rev_near > 0.9);
         assert_eq!(rev_far, 0.0);
 
-        // Win 11 Mica 250ms spring-out 36px slide + centered floating card + all eras render.
-        let mut w11 = StartMenuAnimState::new(StartMenuEra::Win11Mica);
+        // Win 11 Mica design spec & all eras render non-empty RGBA32 framebuffers.
         let spec11 = StartMenuEra::Win11Mica.design_spec();
         assert!(spec11.centered_floating);
         assert_eq!(spec11.corner_radius, 8);
         assert_eq!(spec11.pinned_cols, 6);
         assert_eq!(spec11.recommended_cols, 2);
-        w11.open();
-        w11.tick(250.0);
-        assert!(!w11.is_animating());
 
         for era in StartMenuEra::ALL {
             let mut s = StartMenuAnimState::new(era);

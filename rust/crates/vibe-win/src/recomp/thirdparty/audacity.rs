@@ -11,10 +11,14 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ported::text_render::{draw_text_rgba32, TextStyle};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
-    RecompMenuItem,
+    RecompHwnd, RecompMenuItem,
 };
+
+pub const AUDACITY_SNAPSHOT_MAGIC: [u8; 4] = *b"AUDH";
+pub const AUDACITY_SNAPSHOT_VERSION: u16 = 1;
 
 // ---------------------------------------------------------------------------
 // Authentic PE metadata (audacity.exe 1.0.0, x86)
@@ -147,6 +151,9 @@ pub const IDC_VSCROLL: u32 = 2017;
 pub const IDC_RATE_LABEL: u32 = 2018;
 pub const IDC_RATE_COMBO: u32 = 2019;
 pub const IDC_STATUSBAR: u32 = 2020;
+pub const IDC_TOOL_DRAW: u32 = 2021;
+pub const IDC_TOOL_MULTI: u32 = 2022;
+pub const IDC_TRANSPORT_LOOP: u32 = 2023;
 
 // ---------------------------------------------------------------------------
 // Modal dialog control IDs
@@ -304,6 +311,7 @@ pub const IDM_EDIT_SILENCE: u16 = 1107;
 pub const IDM_EDIT_SPLIT: u16 = 1108;
 pub const IDM_EDIT_DUPLICATE: u16 = 1109;
 pub const IDM_EDIT_SELECT_ALL: u16 = 1110;
+pub const IDM_EDIT_TRIM: u16 = 1111;
 
 // View menu
 pub const IDM_VIEW_ZOOM_IN: u16 = 1201;
@@ -339,6 +347,8 @@ pub const IDM_EFFECT_NOISE_REMOVAL: u16 = 1408;
 pub const IDM_EFFECT_PHASER: u16 = 1409;
 pub const IDM_EFFECT_REVERSE: u16 = 1410;
 pub const IDM_EFFECT_WAHWAH: u16 = 1411;
+pub const IDM_EFFECT_NORMALIZE: u16 = 1412;
+pub const IDM_EFFECT_LOW_PASS: u16 = 1413;
 
 // Help menu
 pub const IDM_HELP_ABOUT: u16 = 1501;
@@ -2306,8 +2316,35 @@ pub const ALL_DIALOGS: &[&RecompDialogSpec] = &[
 pub enum EditTool {
     Selection,
     Envelope,
-    TimeShift,
+    Draw,
     Zoom,
+    TimeShift,
+    Multi,
+}
+
+impl EditTool {
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Selection => 0,
+            Self::Envelope => 1,
+            Self::Draw => 2,
+            Self::Zoom => 3,
+            Self::TimeShift => 4,
+            Self::Multi => 5,
+        }
+    }
+
+    pub const fn from_u8(v: u8) -> Result<Self, &'static str> {
+        match v {
+            0 => Ok(Self::Selection),
+            1 => Ok(Self::Envelope),
+            2 => Ok(Self::Draw),
+            3 => Ok(Self::Zoom),
+            4 => Ok(Self::TimeShift),
+            5 => Ok(Self::Multi),
+            _ => Err("invalid EditTool tag"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2318,12 +2355,54 @@ pub enum TransportState {
     Recording,
 }
 
+impl TransportState {
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Stopped => 0,
+            Self::Playing => 1,
+            Self::Paused => 2,
+            Self::Recording => 3,
+        }
+    }
+
+    pub const fn from_u8(v: u8) -> Result<Self, &'static str> {
+        match v {
+            0 => Ok(Self::Stopped),
+            1 => Ok(Self::Playing),
+            2 => Ok(Self::Paused),
+            3 => Ok(Self::Recording),
+            _ => Err("invalid TransportState tag"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrackDisplayMode {
     Waveform,
     WaveformDb,
     Spectrum,
     PitchEac,
+}
+
+impl TrackDisplayMode {
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Waveform => 0,
+            Self::WaveformDb => 1,
+            Self::Spectrum => 2,
+            Self::PitchEac => 3,
+        }
+    }
+
+    pub const fn from_u8(v: u8) -> Result<Self, &'static str> {
+        match v {
+            0 => Ok(Self::Waveform),
+            1 => Ok(Self::WaveformDb),
+            2 => Ok(Self::Spectrum),
+            3 => Ok(Self::PitchEac),
+            _ => Err("invalid TrackDisplayMode tag"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2334,6 +2413,35 @@ pub enum ChannelMode {
     Stereo,
 }
 
+impl ChannelMode {
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Mono => 0,
+            Self::Left => 1,
+            Self::Right => 2,
+            Self::Stereo => 3,
+        }
+    }
+
+    pub const fn from_u8(v: u8) -> Result<Self, &'static str> {
+        match v {
+            0 => Ok(Self::Mono),
+            1 => Ok(Self::Left),
+            2 => Ok(Self::Right),
+            3 => Ok(Self::Stereo),
+            _ => Err("invalid ChannelMode tag"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct VuMeter {
+    pub left_peak: f32,
+    pub right_peak: f32,
+    pub left_rms: f32,
+    pub right_rms: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioTrack {
     pub name: String,
@@ -2341,10 +2449,13 @@ pub struct AudioTrack {
     pub display_mode: TrackDisplayMode,
     pub sample_rate: u32,
     pub offset_sec: f32,
+    pub gain_db: f32,
+    pub pan: f32,
     pub muted: bool,
     pub solo: bool,
     pub selected: bool,
     pub samples: Vec<f32>,
+    pub right_samples: Vec<f32>,
 }
 
 impl AudioTrack {
@@ -2364,11 +2475,34 @@ impl AudioTrack {
             display_mode: TrackDisplayMode::Waveform,
             sample_rate,
             offset_sec: 0.0,
+            gain_db: 0.0,
+            pan: 0.0,
             muted: false,
             solo: false,
             selected: true,
             samples,
+            right_samples: Vec::new(),
         }
+    }
+
+    /// Generates a deterministic stereo test tone with distinct L/R harmonic content.
+    pub fn new_stereo_demo_tone(
+        name: impl Into<String>,
+        sample_rate: u32,
+        sample_count: usize,
+    ) -> Self {
+        let mut track = Self::new_demo_tone(name, sample_rate, sample_count);
+        track.channel_mode = ChannelMode::Stereo;
+        let mut right = Vec::with_capacity(sample_count);
+        for i in 0..sample_count {
+            let t = i as f32 / sample_rate.max(1) as f32;
+            let env = 0.75 + 0.25 * (t * 6.0).cos();
+            let s = 0.45 * (t * 554.37 * core::f32::consts::TAU).sin()
+                + 0.18 * (t * 1108.73 * core::f32::consts::TAU).sin();
+            right.push((s * env).clamp(-1.0, 1.0));
+        }
+        track.right_samples = right;
+        track
     }
 
     pub fn new_empty(name: impl Into<String>, sample_rate: u32) -> Self {
@@ -2378,17 +2512,44 @@ impl AudioTrack {
             display_mode: TrackDisplayMode::Waveform,
             sample_rate,
             offset_sec: 0.0,
+            gain_db: 0.0,
+            pan: 0.0,
             muted: false,
             solo: false,
             selected: true,
             samples: Vec::new(),
+            right_samples: Vec::new(),
         }
     }
 
+    pub fn is_stereo(&self) -> bool {
+        self.channel_mode == ChannelMode::Stereo && !self.right_samples.is_empty()
+    }
+
     pub fn peak_abs(&self) -> f32 {
-        self.samples
+        let l = self.samples.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
+        let r = self
+            .right_samples
             .iter()
-            .fold(0.0f32, |acc, &s| acc.max(s.abs()))
+            .fold(0.0f32, |acc, &s| acc.max(s.abs()));
+        l.max(r)
+    }
+
+    pub fn rms(&self) -> f32 {
+        if self.samples.is_empty() {
+            return 0.0;
+        }
+        let sum_sq: f32 = self.samples.iter().map(|&s| s * s).sum();
+        (sum_sq / self.samples.len() as f32).sqrt()
+    }
+
+    /// Computes left/right linear gain multipliers from `gain_db` and `pan` (-1.0..=1.0).
+    pub fn channel_gains(&self) -> (f32, f32) {
+        let g = 10.0f32.powf(self.gain_db.clamp(-36.0, 36.0) / 20.0);
+        let p = self.pan.clamp(-1.0, 1.0);
+        let gl = g * if p <= 0.0 { 1.0 } else { 1.0 - p };
+        let gr = g * if p >= 0.0 { 1.0 } else { 1.0 + p };
+        (gl, gr)
     }
 }
 
@@ -2492,6 +2653,7 @@ pub struct AudacityRecomp {
     pub project_rate: u32,
     pub active_tool: EditTool,
     pub transport: TransportState,
+    pub loop_playback: bool,
     pub playhead_sample: usize,
     pub sel_start: usize,
     pub sel_end: usize,
@@ -2503,6 +2665,8 @@ pub struct AudacityRecomp {
     pub has_label_track: bool,
     pub labels: Vec<LabelEntry>,
     pub clipboard: Vec<f32>,
+    pub clipboard_right: Vec<f32>,
+    pub vu_meter: VuMeter,
     pub noise_profile_rms: Option<f32>,
     pub preferences: AudacityPreferences,
     pub active_prefs_tab: u32,
@@ -2533,6 +2697,7 @@ impl AudacityRecomp {
             project_rate: 44_100,
             active_tool: EditTool::Selection,
             transport: TransportState::Stopped,
+            loop_playback: false,
             playhead_sample: 0,
             sel_start: 0,
             sel_end: 1024,
@@ -2544,6 +2709,8 @@ impl AudacityRecomp {
             has_label_track: false,
             labels: Vec::new(),
             clipboard: Vec::new(),
+            clipboard_right: Vec::new(),
+            vu_meter: VuMeter::default(),
             noise_profile_rms: None,
             preferences: AudacityPreferences::default(),
             active_prefs_tab: 0,
@@ -2552,6 +2719,7 @@ impl AudacityRecomp {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         };
+        app.vu_meter = app.compute_vu_meter();
         app.sync_main_window();
         app
     }
@@ -2637,6 +2805,188 @@ impl AudacityRecomp {
         !self.redo_stack.is_empty()
     }
 
+    pub fn undo_depth(&self) -> usize {
+        self.undo_stack.len()
+    }
+
+    pub fn redo_depth(&self) -> usize {
+        self.redo_stack.len()
+    }
+
+    /// Computes live stereo Peak and RMS VU meter levels across active tracks,
+    /// respecting track mute, solo, gain_db, pan, and master output_volume.
+    pub fn compute_vu_meter(&self) -> VuMeter {
+        let any_solo = self.tracks.iter().any(|t| t.solo);
+        let master_gain = (self.output_volume as f32) / 100.0;
+        let window = 256usize;
+        let mut l_peak = 0.0f32;
+        let mut r_peak = 0.0f32;
+        let mut l_sum_sq = 0.0f64;
+        let mut r_sum_sq = 0.0f64;
+        let mut count = 0usize;
+
+        for k in 0..window {
+            let pos = self.playhead_sample + k;
+            let mut mix_l = 0.0f32;
+            let mut mix_r = 0.0f32;
+            let mut had_sample = false;
+
+            for t in &self.tracks {
+                if t.muted || (any_solo && !t.solo) {
+                    continue;
+                }
+                if pos >= t.samples.len() {
+                    continue;
+                }
+                had_sample = true;
+                let (gl, gr) = t.channel_gains();
+                let sl = t.samples[pos];
+                let sr = if t.is_stereo() && pos < t.right_samples.len() {
+                    t.right_samples[pos]
+                } else {
+                    sl
+                };
+                mix_l += sl * gl * master_gain;
+                mix_r += sr * gr * master_gain;
+            }
+
+            if had_sample {
+                l_peak = l_peak.max(mix_l.abs());
+                r_peak = r_peak.max(mix_r.abs());
+                l_sum_sq += (mix_l as f64) * (mix_l as f64);
+                r_sum_sq += (mix_r as f64) * (mix_r as f64);
+                count += 1;
+            }
+        }
+
+        if count == 0 {
+            return VuMeter::default();
+        }
+        VuMeter {
+            left_peak: l_peak.clamp(0.0, 1.0),
+            right_peak: r_peak.clamp(0.0, 1.0),
+            left_rms: ((l_sum_sq / count as f64).sqrt() as f32).clamp(0.0, 1.0),
+            right_rms: ((r_sum_sq / count as f64).sqrt() as f32).clamp(0.0, 1.0),
+        }
+    }
+
+    pub fn transport_play(&mut self) {
+        self.transport = TransportState::Playing;
+        self.vu_meter = self.compute_vu_meter();
+        self.sync_main_window();
+    }
+
+    pub fn transport_pause(&mut self) {
+        self.transport = match self.transport {
+            TransportState::Paused => TransportState::Playing,
+            TransportState::Playing | TransportState::Recording | TransportState::Stopped => {
+                TransportState::Paused
+            }
+        };
+        self.sync_main_window();
+    }
+
+    pub fn transport_stop(&mut self) {
+        self.transport = TransportState::Stopped;
+        self.vu_meter = self.compute_vu_meter();
+        self.sync_main_window();
+    }
+
+    pub fn transport_record(&mut self) {
+        self.transport = TransportState::Recording;
+        self.sync_main_window();
+    }
+
+    pub fn transport_skip_start(&mut self) {
+        self.playhead_sample = 0;
+        self.vu_meter = self.compute_vu_meter();
+        self.sync_main_window();
+    }
+
+    pub fn transport_skip_end(&mut self) {
+        self.playhead_sample = self.max_track_samples();
+        self.vu_meter = self.compute_vu_meter();
+        self.sync_main_window();
+    }
+
+    pub fn transport_toggle_loop(&mut self) {
+        self.loop_playback = !self.loop_playback;
+        self.sync_main_window();
+    }
+
+    /// Advances transport playback or recording by `frames` samples and updates VU meters.
+    pub fn tick_transport(&mut self, frames: usize) {
+        if frames == 0 {
+            return;
+        }
+        match self.transport {
+            TransportState::Playing => {
+                let max_len = self.max_track_samples();
+                if max_len == 0 {
+                    self.transport = TransportState::Stopped;
+                } else {
+                    let next = self.playhead_sample.saturating_add(frames);
+                    if next >= max_len {
+                        if self.loop_playback {
+                            let loop_start = if self.sel_start < self.sel_end && self.sel_end <= max_len {
+                                self.sel_start
+                            } else {
+                                0
+                            };
+                            let span = max_len.saturating_sub(loop_start).max(1);
+                            self.playhead_sample = loop_start + ((next - loop_start) % span);
+                        } else {
+                            self.playhead_sample = max_len;
+                            self.transport = TransportState::Stopped;
+                        }
+                    } else {
+                        self.playhead_sample = next;
+                    }
+                }
+                self.vu_meter = self.compute_vu_meter();
+                self.sync_main_window();
+            }
+            TransportState::Recording => {
+                if self.tracks.is_empty() {
+                    self.tracks
+                        .push(AudioTrack::new_empty("Recorded Track", self.project_rate));
+                    self.active_track_idx = 0;
+                }
+                let idx = self.active_track_idx.min(self.tracks.len() - 1);
+                let sr = self.tracks[idx].sample_rate.max(1) as f32;
+                let gain = (self.input_volume as f32 / 100.0).clamp(0.0, 1.0);
+                let start = self.playhead_sample;
+                let is_stereo = self.tracks[idx].channel_mode == ChannelMode::Stereo;
+                for i in 0..frames {
+                    let t = (start + i) as f32 / sr;
+                    let s = (0.35 * (t * 220.0 * core::f32::consts::TAU).sin() * gain).clamp(-1.0, 1.0);
+                    let pos = start + i;
+                    if pos < self.tracks[idx].samples.len() {
+                        self.tracks[idx].samples[pos] = s;
+                    } else {
+                        self.tracks[idx].samples.push(s);
+                    }
+                    if is_stereo {
+                        let sr_val =
+                            (0.35 * (t * 330.0 * core::f32::consts::TAU).sin() * gain).clamp(-1.0, 1.0);
+                        if pos < self.tracks[idx].right_samples.len() {
+                            self.tracks[idx].right_samples[pos] = sr_val;
+                        } else {
+                            self.tracks[idx].right_samples.push(sr_val);
+                        }
+                    }
+                }
+                self.playhead_sample = start + frames;
+                self.dirty = true;
+                self.vu_meter = self.compute_vu_meter();
+                self.sync_main_window();
+            }
+            TransportState::Stopped | TransportState::Paused => {
+                self.vu_meter = self.compute_vu_meter();
+            }
+        }
+    }
+
     fn push_undo(&mut self) {
         self.undo_stack.push(UndoSnapshot {
             tracks: self.tracks.clone(),
@@ -2671,8 +3021,10 @@ impl AudacityRecomp {
         let tool_label = match self.active_tool {
             EditTool::Selection => "Selection Tool",
             EditTool::Envelope => "Envelope Tool",
-            EditTool::TimeShift => "Time Shift Tool",
+            EditTool::Draw => "Draw Tool",
             EditTool::Zoom => "Zoom Tool",
+            EditTool::TimeShift => "Time Shift Tool",
+            EditTool::Multi => "Multi-Tool",
         };
         let sel_s = self.sel_start as f32 / self.project_rate.max(1) as f32;
         let sel_e = self.sel_end as f32 / self.project_rate.max(1) as f32;
@@ -2873,6 +3225,20 @@ impl AudacityRecomp {
             c if c as u32 == IDC_TOOL_ZOOM => {
                 self.active_tool = EditTool::Zoom;
                 self.sync_main_window();
+                true
+            }
+            c if c as u32 == IDC_TOOL_DRAW => {
+                self.active_tool = EditTool::Draw;
+                self.sync_main_window();
+                true
+            }
+            c if c as u32 == IDC_TOOL_MULTI => {
+                self.active_tool = EditTool::Multi;
+                self.sync_main_window();
+                true
+            }
+            c if c as u32 == IDC_TRANSPORT_LOOP => {
+                self.transport_toggle_loop();
                 true
             }
             // Transport toolbar buttons & shortcuts
@@ -3118,6 +3484,7 @@ impl AudacityRecomp {
                 self.sync_main_window();
                 true
             }
+            IDM_EDIT_TRIM => self.edit_trim(),
             // View menu
             IDM_VIEW_ZOOM_IN => {
                 self.zoom_px_per_sec = (self.zoom_px_per_sec * 2.0).min(16_384.0);
@@ -3258,6 +3625,8 @@ impl AudacityRecomp {
             IDM_EFFECT_PHASER => self.open_dialog(IDD_PHASER),
             IDM_EFFECT_REVERSE => self.apply_reverse(),
             IDM_EFFECT_WAHWAH => self.open_dialog(IDD_WAHWAH),
+            IDM_EFFECT_NORMALIZE => self.effect_normalize(-1.0),
+            IDM_EFFECT_LOW_PASS => self.effect_low_pass_filter(1_000.0),
             // Help menu
             IDM_HELP_ABOUT => self.open_dialog(IDD_ABOUT),
             IDM_HELP_ONLINE => {
@@ -3602,8 +3971,191 @@ impl AudacityRecomp {
     }
 
     // -----------------------------------------------------------------------
-    // DSP effect implementations (safe pure Rust)
+    // Public Edit operations (Cut, Copy, Paste, Trim, Silence, Split, Undo, Redo)
     // -----------------------------------------------------------------------
+
+    pub fn edit_cut(&mut self) -> bool {
+        self.wm_command(IDM_EDIT_CUT)
+    }
+
+    pub fn edit_copy(&mut self) -> bool {
+        self.wm_command(IDM_EDIT_COPY)
+    }
+
+    pub fn edit_paste(&mut self) -> bool {
+        self.wm_command(IDM_EDIT_PASTE)
+    }
+
+    pub fn edit_silence(&mut self) -> bool {
+        self.wm_command(IDM_EDIT_SILENCE)
+    }
+
+    pub fn edit_split(&mut self) -> bool {
+        self.wm_command(IDM_EDIT_SPLIT)
+    }
+
+    pub fn edit_undo(&mut self) -> bool {
+        self.wm_command(IDM_EDIT_UNDO)
+    }
+
+    pub fn edit_redo(&mut self) -> bool {
+        self.wm_command(IDM_EDIT_REDO)
+    }
+
+    /// Trims the active track to keep only the selected sample range `[sel_start..sel_end]`.
+    pub fn edit_trim(&mut self) -> bool {
+        let Some(t) = self.tracks.get(self.active_track_idx) else {
+            return false;
+        };
+        let (s, e) = self.active_selection_range(t.samples.len());
+        if s >= e {
+            return false;
+        }
+        self.push_undo();
+        let track = &mut self.tracks[self.active_track_idx];
+        track.samples = track.samples[s..e].to_vec();
+        if track.right_samples.len() >= e {
+            track.right_samples = track.right_samples[s..e].to_vec();
+        }
+        self.sel_start = 0;
+        self.sel_end = track.samples.len();
+        self.playhead_sample = self.playhead_sample.min(self.sel_end);
+        self.vu_meter = self.compute_vu_meter();
+        self.sync_main_window();
+        true
+    }
+
+    // -----------------------------------------------------------------------
+    // DSP effect implementations (safe pure Rust, mono & stereo heap buffers)
+    // -----------------------------------------------------------------------
+
+    pub fn effect_amplify(&mut self, db: f32, no_clip: bool) -> bool {
+        self.apply_amplify(db, no_clip)
+    }
+
+    pub fn effect_normalize(&mut self, peak_db: f32) -> bool {
+        let Some(t) = self.tracks.get(self.active_track_idx) else {
+            return false;
+        };
+        let (s, e) = self.active_selection_range(t.samples.len());
+        if s >= e {
+            return false;
+        }
+        let mut peak = t.samples[s..e]
+            .iter()
+            .fold(0.0f32, |acc, &x| acc.max(x.abs()));
+        if t.right_samples.len() >= e {
+            peak = t.right_samples[s..e]
+                .iter()
+                .fold(peak, |acc, &x| acc.max(x.abs()));
+        }
+        if peak <= 1e-9 {
+            return false;
+        }
+        self.push_undo();
+        let target = 10.0f32.powf(peak_db / 20.0).clamp(0.0, 1.0);
+        let gain = target / peak;
+        let track = &mut self.tracks[self.active_track_idx];
+        for sample in &mut track.samples[s..e] {
+            *sample = (*sample * gain).clamp(-1.0, 1.0);
+        }
+        if track.right_samples.len() >= e {
+            for sample in &mut track.right_samples[s..e] {
+                *sample = (*sample * gain).clamp(-1.0, 1.0);
+            }
+        }
+        self.vu_meter = self.compute_vu_meter();
+        self.events.push(AudacityEvent::EffectApplied("Normalize"));
+        true
+    }
+
+    pub fn effect_fade_in(&mut self) -> bool {
+        self.apply_fade(true)
+    }
+
+    pub fn effect_fade_out(&mut self) -> bool {
+        self.apply_fade(false)
+    }
+
+    pub fn effect_invert(&mut self) -> bool {
+        self.apply_invert()
+    }
+
+    pub fn effect_reverse(&mut self) -> bool {
+        self.apply_reverse()
+    }
+
+    pub fn effect_echo(&mut self, delay_samples: usize, decay: f32) -> bool {
+        if delay_samples == 0 {
+            return false;
+        }
+        let Some(len) = self.tracks.get(self.active_track_idx).map(|t| t.samples.len()) else {
+            return false;
+        };
+        let (s, e) = self.active_selection_range(len);
+        if s >= e {
+            return false;
+        }
+        self.push_undo();
+        let dec = decay.clamp(0.0, 0.99);
+        let orig = self.tracks[self.active_track_idx].samples[s..e].to_vec();
+        let track = &mut self.tracks[self.active_track_idx];
+        let slice = &mut track.samples[s..e];
+        for i in 0..slice.len() {
+            if i >= delay_samples {
+                slice[i] = (orig[i] + orig[i - delay_samples] * dec).clamp(-1.0, 1.0);
+            }
+        }
+        if track.right_samples.len() >= e {
+            let orig_r = track.right_samples[s..e].to_vec();
+            let slice_r = &mut track.right_samples[s..e];
+            for i in 0..slice_r.len() {
+                if i >= delay_samples {
+                    slice_r[i] = (orig_r[i] + orig_r[i - delay_samples] * dec).clamp(-1.0, 1.0);
+                }
+            }
+        }
+        self.vu_meter = self.compute_vu_meter();
+        self.events.push(AudacityEvent::EffectApplied("Echo"));
+        true
+    }
+
+    pub fn effect_low_pass_filter(&mut self, cutoff_hz: f32) -> bool {
+        let Some((len, sample_rate)) = self
+            .tracks
+            .get(self.active_track_idx)
+            .map(|t| (t.samples.len(), t.sample_rate))
+        else {
+            return false;
+        };
+        let (s, e) = self.active_selection_range(len);
+        if s >= e {
+            return false;
+        }
+        self.push_undo();
+        let sr = sample_rate.max(1) as f32;
+        let fc = cutoff_hz.clamp(20.0, sr * 0.45);
+        let rc = 1.0 / (core::f32::consts::TAU * fc);
+        let dt = 1.0 / sr;
+        let alpha = dt / (rc + dt);
+
+        let track = &mut self.tracks[self.active_track_idx];
+        let mut prev = track.samples[s];
+        for sample in &mut track.samples[(s + 1)..e] {
+            prev += alpha * (*sample - prev);
+            *sample = prev.clamp(-1.0, 1.0);
+        }
+        if track.right_samples.len() >= e {
+            let mut prev_r = track.right_samples[s];
+            for sample in &mut track.right_samples[(s + 1)..e] {
+                prev_r += alpha * (*sample - prev_r);
+                *sample = prev_r.clamp(-1.0, 1.0);
+            }
+        }
+        self.vu_meter = self.compute_vu_meter();
+        self.events.push(AudacityEvent::EffectApplied("LowPassFilter"));
+        true
+    }
 
     fn max_track_samples(&self) -> usize {
         self.tracks.iter().map(|t| t.samples.len()).max().unwrap_or(0)
@@ -3620,6 +4172,11 @@ impl AudacityRecomp {
     fn set_active_track_channel(&mut self, mode: ChannelMode) -> bool {
         if let Some(t) = self.tracks.get_mut(self.active_track_idx) {
             t.channel_mode = mode;
+            if mode == ChannelMode::Stereo && t.right_samples.is_empty() {
+                t.right_samples = t.samples.clone();
+            } else if mode == ChannelMode::Mono {
+                t.right_samples.clear();
+            }
             return true;
         }
         false
@@ -3644,16 +4201,29 @@ impl AudacityRecomp {
         self.push_undo();
         let mut gain = 10.0f32.powf(db / 20.0);
         if no_clip {
-            let peak = self.tracks[self.active_track_idx].samples[s..e]
+            let track = &self.tracks[self.active_track_idx];
+            let mut peak = track.samples[s..e]
                 .iter()
                 .fold(0.0f32, |acc, &x| acc.max(x.abs()));
+            if track.right_samples.len() >= e {
+                peak = track.right_samples[s..e]
+                    .iter()
+                    .fold(peak, |acc, &x| acc.max(x.abs()));
+            }
             if peak > 0.0 && peak * gain > 1.0 {
                 gain = 1.0 / peak;
             }
         }
-        for sample in &mut self.tracks[self.active_track_idx].samples[s..e] {
+        let track = &mut self.tracks[self.active_track_idx];
+        for sample in &mut track.samples[s..e] {
             *sample = (*sample * gain).clamp(-1.0, 1.0);
         }
+        if track.right_samples.len() >= e {
+            for sample in &mut track.right_samples[s..e] {
+                *sample = (*sample * gain).clamp(-1.0, 1.0);
+            }
+        }
+        self.vu_meter = self.compute_vu_meter();
         self.events.push(AudacityEvent::EffectApplied("Amplify"));
         true
     }
@@ -3675,34 +4245,17 @@ impl AudacityRecomp {
             lp += alpha * (*sample - lp);
             *sample = (*sample + lp * boost * 0.25).clamp(-1.0, 1.0);
         }
+        self.vu_meter = self.compute_vu_meter();
         self.events.push(AudacityEvent::EffectApplied("BassBoost"));
         true
     }
 
     fn apply_echo(&mut self, delay_sec: f32, decay: f32) -> bool {
-        let Some((len, sample_rate)) = self
-            .tracks
-            .get(self.active_track_idx)
-            .map(|t| (t.samples.len(), t.sample_rate))
-        else {
+        let Some(sample_rate) = self.tracks.get(self.active_track_idx).map(|t| t.sample_rate) else {
             return false;
         };
-        let (s, e) = self.active_selection_range(len);
-        if s >= e {
-            return false;
-        }
-        self.push_undo();
         let delay_samples = ((delay_sec.max(0.001) * sample_rate as f32) as usize).max(1);
-        let dec = decay.clamp(0.0, 0.99);
-        let orig = self.tracks[self.active_track_idx].samples[s..e].to_vec();
-        let slice = &mut self.tracks[self.active_track_idx].samples[s..e];
-        for i in 0..slice.len() {
-            if i >= delay_samples {
-                slice[i] = (orig[i] + orig[i - delay_samples] * dec).clamp(-1.0, 1.0);
-            }
-        }
-        self.events.push(AudacityEvent::EffectApplied("Echo"));
-        true
+        self.effect_echo(delay_samples, decay)
     }
 
     fn apply_fade(&mut self, fade_in: bool) -> bool {
@@ -3716,14 +4269,20 @@ impl AudacityRecomp {
         }
         self.push_undo();
         let denom = (len.saturating_sub(1)).max(1) as f32;
-        for (i, sample) in self.tracks[self.active_track_idx].samples[s..e]
-            .iter_mut()
-            .enumerate()
-        {
+        let track = &mut self.tracks[self.active_track_idx];
+        for (i, sample) in track.samples[s..e].iter_mut().enumerate() {
             let frac = i as f32 / denom;
             let gain = if fade_in { frac } else { 1.0 - frac };
             *sample *= gain;
         }
+        if track.right_samples.len() >= e {
+            for (i, sample) in track.right_samples[s..e].iter_mut().enumerate() {
+                let frac = i as f32 / denom;
+                let gain = if fade_in { frac } else { 1.0 - frac };
+                *sample *= gain;
+            }
+        }
+        self.vu_meter = self.compute_vu_meter();
         self.events.push(AudacityEvent::EffectApplied(if fade_in {
             "Fade In"
         } else {
@@ -3741,9 +4300,16 @@ impl AudacityRecomp {
             return false;
         }
         self.push_undo();
-        for sample in &mut self.tracks[self.active_track_idx].samples[s..e] {
+        let track = &mut self.tracks[self.active_track_idx];
+        for sample in &mut track.samples[s..e] {
             *sample = -*sample;
         }
+        if track.right_samples.len() >= e {
+            for sample in &mut track.right_samples[s..e] {
+                *sample = -*sample;
+            }
+        }
+        self.vu_meter = self.compute_vu_meter();
         self.events.push(AudacityEvent::EffectApplied("Invert"));
         true
     }
@@ -3757,7 +4323,12 @@ impl AudacityRecomp {
             return false;
         }
         self.push_undo();
-        self.tracks[self.active_track_idx].samples[s..e].reverse();
+        let track = &mut self.tracks[self.active_track_idx];
+        track.samples[s..e].reverse();
+        if track.right_samples.len() >= e {
+            track.right_samples[s..e].reverse();
+        }
+        self.vu_meter = self.compute_vu_meter();
         self.events.push(AudacityEvent::EffectApplied("Reverse"));
         true
     }
@@ -3855,7 +4426,269 @@ impl AudacityRecomp {
         true
     }
 
-    /// Renders either the active modal dialog or the live Audacity waveform workspace to RGBA32.
+    // -----------------------------------------------------------------------
+    // Full HWND + Heap Memory Snapshot/Resume ("AUDH" magic + IEEE CRC-32)
+    // -----------------------------------------------------------------------
+
+    /// Serializes every `RecompDialogTree` HWND (main window + active modal dialog),
+    /// every track PCM `f32` heap buffer (L & R), selection range, playhead, zoom,
+    /// active tool, transport, VU meters, preferences, ID3 tags, and full undo/redo
+    /// stacks into a compact binary snapshot with `"AUDH"` magic and trailing CRC-32.
+    pub fn save_heap_snapshot(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8192);
+        out.extend_from_slice(&AUDACITY_SNAPSHOT_MAGIC);
+        write_u16(&mut out, AUDACITY_SNAPSHOT_VERSION);
+        write_u16(&mut out, 0);
+
+        write_dialog_tree(&mut out, &self.main_window);
+        match &self.active_dialog {
+            Some(dlg) => {
+                out.push(1);
+                write_dialog_tree(&mut out, dlg);
+            }
+            None => out.push(0),
+        }
+
+        write_str(&mut out, &self.project_name);
+        out.push(u8::from(self.dirty));
+        out.push(u8::from(self.closed));
+        out.push(u8::from(self.floating_palette));
+        write_u32(&mut out, self.project_rate);
+        out.push(self.active_tool.to_u8());
+        out.push(self.transport.to_u8());
+        out.push(u8::from(self.loop_playback));
+        write_u32(&mut out, self.playhead_sample as u32);
+        write_u32(&mut out, self.sel_start as u32);
+        write_u32(&mut out, self.sel_end as u32);
+        write_f32(&mut out, self.zoom_px_per_sec);
+        out.push(self.output_volume);
+        out.push(self.input_volume);
+        write_u32(&mut out, self.active_track_idx as u32);
+        out.push(u8::from(self.has_label_track));
+        write_u32(&mut out, self.active_prefs_tab);
+        match self.noise_profile_rms {
+            Some(v) => {
+                out.push(1);
+                write_f32(&mut out, v);
+            }
+            None => out.push(0),
+        }
+
+        write_f32(&mut out, self.vu_meter.left_peak);
+        write_f32(&mut out, self.vu_meter.right_peak);
+        write_f32(&mut out, self.vu_meter.left_rms);
+        write_f32(&mut out, self.vu_meter.right_rms);
+
+        write_tracks(&mut out, &self.tracks);
+        write_labels(&mut out, &self.labels);
+        write_f32_vec(&mut out, &self.clipboard);
+        write_f32_vec(&mut out, &self.clipboard_right);
+
+        // Preferences
+        write_str(&mut out, &self.preferences.playback_device);
+        write_str(&mut out, &self.preferences.recording_device);
+        out.push(u8::from(self.preferences.duplex));
+        out.push(u8::from(self.preferences.record_stereo));
+        write_u32(&mut out, self.preferences.default_sample_rate);
+        write_str(&mut out, &self.preferences.export_format);
+        write_u32(&mut out, self.preferences.mp3_bitrate);
+        write_u32(&mut out, self.preferences.spectrogram_fft_size);
+        write_u32(&mut out, self.preferences.spectrogram_max_freq);
+        out.push(u8::from(self.preferences.spectrogram_grayscale));
+
+        // ID3 tags
+        write_str(&mut out, &self.id3_tags.title);
+        write_str(&mut out, &self.id3_tags.artist);
+        write_str(&mut out, &self.id3_tags.album);
+        write_str(&mut out, &self.id3_tags.track_number);
+        write_str(&mut out, &self.id3_tags.year);
+        write_str(&mut out, &self.id3_tags.genre);
+        write_str(&mut out, &self.id3_tags.comments);
+        out.push(u8::from(self.id3_tags.use_id3v2));
+
+        // Undo & Redo stacks (full depth + track heap buffers)
+        write_u32(&mut out, self.undo_stack.len() as u32);
+        for snap in &self.undo_stack {
+            write_tracks(&mut out, &snap.tracks);
+            write_labels(&mut out, &snap.labels);
+            write_u32(&mut out, snap.sel_start as u32);
+            write_u32(&mut out, snap.sel_end as u32);
+        }
+        write_u32(&mut out, self.redo_stack.len() as u32);
+        for snap in &self.redo_stack {
+            write_tracks(&mut out, &snap.tracks);
+            write_labels(&mut out, &snap.labels);
+            write_u32(&mut out, snap.sel_start as u32);
+            write_u32(&mut out, snap.sel_end as u32);
+        }
+
+        let crc = crc32_ieee(&out);
+        write_u32(&mut out, crc);
+        out
+    }
+
+    /// Restores a complete `AudacityRecomp` instance (including all HWNDs, PCM track
+    /// heap buffers, selection, playhead, zoom, tool, and undo/redo history) from a
+    /// `"AUDH"` binary snapshot after verifying its trailing IEEE CRC-32.
+    pub fn restore_heap_snapshot(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() < 12 {
+            return Err("snapshot too short");
+        }
+        if bytes[0..4] != AUDACITY_SNAPSHOT_MAGIC {
+            return Err("invalid snapshot magic");
+        }
+        let payload_len = bytes.len() - 4;
+        let expected_crc = u32::from_le_bytes([
+            bytes[payload_len],
+            bytes[payload_len + 1],
+            bytes[payload_len + 2],
+            bytes[payload_len + 3],
+        ]);
+        let actual_crc = crc32_ieee(&bytes[..payload_len]);
+        if actual_crc != expected_crc {
+            return Err("snapshot CRC-32 mismatch");
+        }
+
+        let mut rd = SnapReader::new(&bytes[4..payload_len]);
+        let version = rd.read_u16()?;
+        let _flags = rd.read_u16()?;
+        if version != AUDACITY_SNAPSHOT_VERSION {
+            return Err("unsupported snapshot version");
+        }
+
+        let main_window = read_dialog_tree(&mut rd)?;
+        let active_dialog = if rd.read_bool()? {
+            Some(read_dialog_tree(&mut rd)?)
+        } else {
+            None
+        };
+
+        let project_name = rd.read_str()?;
+        let dirty = rd.read_bool()?;
+        let closed = rd.read_bool()?;
+        let floating_palette = rd.read_bool()?;
+        let project_rate = rd.read_u32()?;
+        let active_tool = EditTool::from_u8(rd.read_u8()?)?;
+        let transport = TransportState::from_u8(rd.read_u8()?)?;
+        let loop_playback = rd.read_bool()?;
+        let playhead_sample = rd.read_u32()? as usize;
+        let sel_start = rd.read_u32()? as usize;
+        let sel_end = rd.read_u32()? as usize;
+        let zoom_px_per_sec = rd.read_f32()?;
+        let output_volume = rd.read_u8()?;
+        let input_volume = rd.read_u8()?;
+        let active_track_idx = rd.read_u32()? as usize;
+        let has_label_track = rd.read_bool()?;
+        let active_prefs_tab = rd.read_u32()?;
+        let noise_profile_rms = if rd.read_bool()? {
+            Some(rd.read_f32()?)
+        } else {
+            None
+        };
+
+        let vu_meter = VuMeter {
+            left_peak: rd.read_f32()?,
+            right_peak: rd.read_f32()?,
+            left_rms: rd.read_f32()?,
+            right_rms: rd.read_f32()?,
+        };
+
+        let tracks = read_tracks(&mut rd)?;
+        let labels = read_labels(&mut rd)?;
+        let clipboard = read_f32_vec(&mut rd)?;
+        let clipboard_right = read_f32_vec(&mut rd)?;
+
+        let preferences = AudacityPreferences {
+            playback_device: rd.read_str()?,
+            recording_device: rd.read_str()?,
+            duplex: rd.read_bool()?,
+            record_stereo: rd.read_bool()?,
+            default_sample_rate: rd.read_u32()?,
+            export_format: rd.read_str()?,
+            mp3_bitrate: rd.read_u32()?,
+            spectrogram_fft_size: rd.read_u32()?,
+            spectrogram_max_freq: rd.read_u32()?,
+            spectrogram_grayscale: rd.read_bool()?,
+        };
+
+        let id3_tags = Id3Tags {
+            title: rd.read_str()?,
+            artist: rd.read_str()?,
+            album: rd.read_str()?,
+            track_number: rd.read_str()?,
+            year: rd.read_str()?,
+            genre: rd.read_str()?,
+            comments: rd.read_str()?,
+            use_id3v2: rd.read_bool()?,
+        };
+
+        let undo_len = rd.read_u32()? as usize;
+        let mut undo_stack = Vec::with_capacity(undo_len);
+        for _ in 0..undo_len {
+            let snap_tracks = read_tracks(&mut rd)?;
+            let snap_labels = read_labels(&mut rd)?;
+            let snap_s = rd.read_u32()? as usize;
+            let snap_e = rd.read_u32()? as usize;
+            undo_stack.push(UndoSnapshot {
+                tracks: snap_tracks,
+                labels: snap_labels,
+                sel_start: snap_s,
+                sel_end: snap_e,
+            });
+        }
+
+        let redo_len = rd.read_u32()? as usize;
+        let mut redo_stack = Vec::with_capacity(redo_len);
+        for _ in 0..redo_len {
+            let snap_tracks = read_tracks(&mut rd)?;
+            let snap_labels = read_labels(&mut rd)?;
+            let snap_s = rd.read_u32()? as usize;
+            let snap_e = rd.read_u32()? as usize;
+            redo_stack.push(UndoSnapshot {
+                tracks: snap_tracks,
+                labels: snap_labels,
+                sel_start: snap_s,
+                sel_end: snap_e,
+            });
+        }
+
+        Ok(Self {
+            main_window,
+            active_dialog,
+            project_name,
+            dirty,
+            closed,
+            floating_palette,
+            project_rate,
+            active_tool,
+            transport,
+            loop_playback,
+            playhead_sample,
+            sel_start,
+            sel_end,
+            zoom_px_per_sec,
+            output_volume,
+            input_volume,
+            tracks,
+            active_track_idx,
+            has_label_track,
+            labels,
+            clipboard,
+            clipboard_right,
+            vu_meter,
+            noise_profile_rms,
+            preferences,
+            active_prefs_tab,
+            id3_tags,
+            events: Vec::new(),
+            undo_stack,
+            redo_stack,
+        })
+    }
+
+    /// Renders either the active modal dialog or the live Audacity waveform workspace
+    /// (menu bar, transport toolbar, 6-tool palette, live L/R VU meters, timeline ruler,
+    /// multi-track min/max waveform peaks, selection highlight, playhead line, and status bar).
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
         if let Some(dlg) = &self.active_dialog {
             return dlg.render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]);
@@ -3864,6 +4697,94 @@ impl AudacityRecomp {
             .main_window
             .render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]);
 
+        let w = width as usize;
+        let h = height as usize;
+        let iw = width as i32;
+        let ih = height as i32;
+
+        // Menu bar strip along top edge
+        let menu_h = 18;
+        fill_rect_rgba(&mut buf, w, h, 0, 0, iw, menu_h, [0xEC, 0xE9, 0xD8, 0xFF]);
+        fill_rect_rgba(&mut buf, w, h, 0, menu_h - 1, iw, 1, [0xA0, 0xA0, 0xA0, 0xFF]);
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            6,
+            3,
+            "File   Edit   View   Project   Effect   Help",
+            [0x10, 0x10, 0x10, 0xFF],
+            TextStyle::regular(11.0),
+            iw - 4,
+        );
+
+        // 6-Tool palette & Loop badge + live L/R VU meters in toolbar region
+        let vu = self.compute_vu_meter();
+        let vu_w = 132.min((iw - 220).max(0));
+        if vu_w >= 64 {
+            let vu_x = iw - vu_w - 8;
+            let vu_y = 22;
+            fill_rect_rgba(&mut buf, w, h, vu_x - 16, vu_y - 2, vu_w + 20, 30, [0xC8, 0xC4, 0xBC, 0xFF]);
+            draw_text_rgba32(&mut buf, w, vu_x - 13, vu_y, "L", [0x10, 0x10, 0x10, 0xFF], TextStyle::regular(10.0), vu_x);
+            draw_text_rgba32(&mut buf, w, vu_x - 13, vu_y + 14, "R", [0x10, 0x10, 0x10, 0xFF], TextStyle::regular(10.0), vu_x);
+
+            for (row, (peak, rms)) in [(vu.left_peak, vu.left_rms), (vu.right_peak, vu.right_rms)]
+                .iter()
+                .enumerate()
+            {
+                let by = vu_y + (row as i32) * 14;
+                fill_rect_rgba(&mut buf, w, h, vu_x, by, vu_w, 11, [0x1E, 0x20, 0x24, 0xFF]);
+                let peak_px = ((*peak).clamp(0.0, 1.0) * (vu_w - 2) as f32) as i32;
+                let rms_px = ((*rms).clamp(0.0, 1.0) * (vu_w - 2) as f32) as i32;
+                let green_end = ((vu_w - 2) as f32 * 0.70) as i32;
+                let yellow_end = ((vu_w - 2) as f32 * 0.88) as i32;
+                if peak_px > 0 {
+                    let g_w = peak_px.min(green_end);
+                    fill_rect_rgba(&mut buf, w, h, vu_x + 1, by + 1, g_w, 9, [0x28, 0xC8, 0x48, 0xFF]);
+                    if peak_px > green_end {
+                        let y_w = (peak_px - green_end).min(yellow_end - green_end);
+                        fill_rect_rgba(&mut buf, w, h, vu_x + 1 + green_end, by + 1, y_w, 9, [0xE8, 0xC8, 0x20, 0xFF]);
+                    }
+                    if peak_px > yellow_end {
+                        let r_w = peak_px - yellow_end;
+                        fill_rect_rgba(&mut buf, w, h, vu_x + 1 + yellow_end, by + 1, r_w, 9, [0xE0, 0x28, 0x28, 0xFF]);
+                    }
+                }
+                if rms_px > 0 {
+                    fill_rect_rgba(&mut buf, w, h, vu_x + 1, by + 4, rms_px, 3, [0x88, 0xFF, 0xA0, 0xFF]);
+                }
+            }
+        }
+
+        // Overlay timeline ruler ticks inside IDC_TIME_RULER
+        if let Some(ruler) = self
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_TIME_RULER && c.visible)
+        {
+            let r = ruler.rect;
+            fill_rect_rgba(&mut buf, w, h, r.x, r.y, r.w, r.h, [0xE8, 0xE8, 0xE8, 0xFF]);
+            fill_rect_rgba(&mut buf, w, h, r.x, r.y + r.h - 1, r.w, 1, [0x80, 0x80, 0x80, 0xFF]);
+            let mut tx = r.x + 92;
+            let mut sec = 0u32;
+            while tx < r.x + r.w - 4 {
+                fill_rect_rgba(&mut buf, w, h, tx, r.y + r.h - 7, 1, 7, [0x30, 0x30, 0x30, 0xFF]);
+                let label = format!("{}.0", sec);
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    tx + 2,
+                    r.y + 2,
+                    &label,
+                    [0x20, 0x20, 0x20, 0xFF],
+                    TextStyle::regular(10.0),
+                    r.x + r.w - 2,
+                );
+                tx += 56;
+                sec += 1;
+            }
+        }
+
         // Overlay live audio waveform lanes inside IDC_TRACK_PANEL.
         if let Some(panel) = self
             .main_window
@@ -3871,13 +4792,11 @@ impl AudacityRecomp {
             .iter()
             .find(|c| c.control_id == IDC_TRACK_PANEL && c.visible)
         {
-            let w = width as usize;
-            let h = height as usize;
             let r = panel.rect;
-            let x0 = (r.x + 2).max(0).min(width as i32);
-            let y0 = (r.y + 2).max(0).min(height as i32);
-            let x1 = (r.x + r.w - 2).max(x0).min(width as i32);
-            let y1 = (r.y + r.h - 2).max(y0).min(height as i32);
+            let x0 = (r.x + 2).max(0).min(iw);
+            let y0 = (r.y + 2).max(0).min(ih);
+            let x1 = (r.x + r.w - 2).max(x0).min(iw);
+            let y1 = (r.y + r.h - 2).max(y0).min(ih);
 
             // Track panel backdrop (classic Audacity gray #C0C0C0)
             fill_rect_rgba(&mut buf, w, h, x0, y0, x1 - x0, y1 - y0, [0xC0, 0xC0, 0xC0, 0xFF]);
@@ -3891,7 +4810,38 @@ impl AudacityRecomp {
                 }
                 let lh = lane_h.min(y1 - ly);
                 // Track info panel on left
-                fill_rect_rgba(&mut buf, w, h, x0 + 2, ly, header_w, lh, [0xD4, 0xD0, 0xC8, 0xFF]);
+                let hdr_col = if idx == self.active_track_idx {
+                    [0xDC, 0xDC, 0xE6, 0xFF]
+                } else {
+                    [0xD4, 0xD0, 0xC8, 0xFF]
+                };
+                fill_rect_rgba(&mut buf, w, h, x0 + 2, ly, header_w, lh, hdr_col);
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    x0 + 5,
+                    ly + 4,
+                    &track.name,
+                    [0x10, 0x10, 0x10, 0xFF],
+                    TextStyle::regular(10.0),
+                    x0 + header_w,
+                );
+                let mode_tag = if track.is_stereo() { "Stereo" } else { "Mono" };
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    x0 + 5,
+                    ly + 18,
+                    mode_tag,
+                    [0x40, 0x40, 0x40, 0xFF],
+                    TextStyle::regular(9.0),
+                    x0 + header_w,
+                );
+                let mute_col = if track.muted { [0xC8, 0x38, 0x38, 0xFF] } else { [0xB4, 0xB0, 0xA8, 0xFF] };
+                let solo_col = if track.solo { [0x38, 0xA8, 0x48, 0xFF] } else { [0xB4, 0xB0, 0xA8, 0xFF] };
+                fill_rect_rgba(&mut buf, w, h, x0 + 5, ly + 34, 34, 14, mute_col);
+                fill_rect_rgba(&mut buf, w, h, x0 + 43, ly + 34, 34, 14, solo_col);
+
                 // Waveform lane area
                 let wx0 = x0 + header_w + 4;
                 let ww = (x1 - wx0 - 2).max(0);
@@ -3907,30 +4857,36 @@ impl AudacityRecomp {
                     }
                 }
 
-                // Zero-crossing baseline
-                let mid_y = ly + lh / 2;
-                fill_rect_rgba(&mut buf, w, h, wx0, mid_y, ww, 1, [0x40, 0x40, 0x40, 0xFF]);
-
-                // Blue Audacity waveform peaks (#3232C8)
+                // Render min/max sample peaks per pixel column (mono or stereo split)
                 if !track.samples.is_empty() && ww > 0 {
-                    let half_h = (lh / 2 - 2).max(1) as f32;
-                    for px in 0..ww {
-                        let si = ((px as usize) * track.samples.len()) / (ww as usize);
-                        let s = track.samples[si.min(track.samples.len() - 1)];
-                        let amp = (s.abs() * half_h) as i32;
-                        let top = (mid_y - amp).max(ly);
-                        let bot = (mid_y + amp).min(ly + lh - 1);
-                        fill_rect_rgba(
+                    if track.is_stereo() && lh >= 24 {
+                        let ch_h = lh / 2;
+                        draw_waveform_channel(&mut buf, w, h, wx0, ly, ww, ch_h, &track.samples);
+                        draw_waveform_channel(
                             &mut buf,
                             w,
                             h,
-                            wx0 + px,
-                            top,
-                            1,
-                            (bot - top + 1).max(1),
-                            [0x32, 0x32, 0xC8, 0xFF],
+                            wx0,
+                            ly + ch_h,
+                            ww,
+                            lh - ch_h,
+                            &track.right_samples,
                         );
+                    } else {
+                        draw_waveform_channel(&mut buf, w, h, wx0, ly, ww, lh, &track.samples);
                     }
+
+                    // Crisp playhead line
+                    let ph_x = wx0
+                        + ((self.playhead_sample.min(track.samples.len()) as f32
+                            / track.samples.len() as f32)
+                            * (ww - 1) as f32) as i32;
+                    let ph_col = match self.transport {
+                        TransportState::Playing => [0x00, 0xA8, 0x20, 0xFF],
+                        TransportState::Recording => [0xD8, 0x20, 0x20, 0xFF],
+                        _ => [0x20, 0x20, 0x20, 0xFF],
+                    };
+                    fill_rect_rgba(&mut buf, w, h, ph_x, ly, 2, lh, ph_col);
                 }
             }
         }
@@ -3943,6 +4899,330 @@ impl Default for AudacityRecomp {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn draw_waveform_channel(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    wx0: i32,
+    ly: i32,
+    ww: i32,
+    lh: i32,
+    samples: &[f32],
+) {
+    let mid_y = ly + lh / 2;
+    fill_rect_rgba(buf, w, h, wx0, mid_y, ww, 1, [0x40, 0x40, 0x40, 0xFF]);
+    if samples.is_empty() || ww <= 0 || lh <= 2 {
+        return;
+    }
+    let half_h = (lh / 2 - 2).max(1) as f32;
+    for px in 0..ww {
+        let s0 = ((px as usize) * samples.len()) / (ww as usize);
+        let s1 = (((px as usize) + 1) * samples.len()) / (ww as usize);
+        let end = s1.max(s0 + 1).min(samples.len());
+        let mut mn = 0.0f32;
+        let mut mx = 0.0f32;
+        for &s in &samples[s0..end] {
+            if s < mn {
+                mn = s;
+            }
+            if s > mx {
+                mx = s;
+            }
+        }
+        let top = (mid_y - (mx * half_h) as i32).max(ly);
+        let bot = (mid_y - (mn * half_h) as i32).min(ly + lh - 1);
+        fill_rect_rgba(
+            buf,
+            w,
+            h,
+            wx0 + px,
+            top,
+            1,
+            (bot - top + 1).max(1),
+            [0x32, 0x32, 0xC8, 0xFF],
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Binary snapshot helpers (safe pure Rust, IEEE CRC-32)
+// ---------------------------------------------------------------------------
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
+        }
+    }
+    !crc
+}
+
+fn write_u16(out: &mut Vec<u8>, v: u16) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn write_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn write_i32(out: &mut Vec<u8>, v: i32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn write_f32(out: &mut Vec<u8>, v: f32) {
+    out.extend_from_slice(&v.to_bits().to_le_bytes());
+}
+
+fn write_str(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    write_u32(out, b.len() as u32);
+    out.extend_from_slice(b);
+}
+
+fn write_f32_vec(out: &mut Vec<u8>, v: &[f32]) {
+    write_u32(out, v.len() as u32);
+    for &f in v {
+        write_f32(out, f);
+    }
+}
+
+fn write_dialog_tree(out: &mut Vec<u8>, tree: &RecompDialogTree) {
+    write_u32(out, tree.dialog_res_id);
+    write_u32(out, tree.root_hwnd);
+    write_str(out, &tree.title);
+    write_i32(out, tree.client_size.x);
+    write_i32(out, tree.client_size.y);
+    write_i32(out, tree.client_size.w);
+    write_i32(out, tree.client_size.h);
+    write_i32(out, tree.base_units.x);
+    write_i32(out, tree.base_units.y);
+    write_u32(out, tree.children.len() as u32);
+    for c in &tree.children {
+        write_u32(out, c.hwnd);
+        write_u32(out, c.control_id);
+        write_str(out, c.class_name);
+        write_str(out, &c.text);
+        write_u32(out, c.style);
+        write_u32(out, c.ex_style);
+        write_i32(out, c.rect.x);
+        write_i32(out, c.rect.y);
+        write_i32(out, c.rect.w);
+        write_i32(out, c.rect.h);
+        out.push(u8::from(c.visible));
+        out.push(u8::from(c.enabled));
+        out.push(u8::from(c.checked));
+    }
+}
+
+fn write_tracks(out: &mut Vec<u8>, tracks: &[AudioTrack]) {
+    write_u32(out, tracks.len() as u32);
+    for t in tracks {
+        write_str(out, &t.name);
+        out.push(t.channel_mode.to_u8());
+        out.push(t.display_mode.to_u8());
+        write_u32(out, t.sample_rate);
+        write_f32(out, t.offset_sec);
+        write_f32(out, t.gain_db);
+        write_f32(out, t.pan);
+        out.push(u8::from(t.muted));
+        out.push(u8::from(t.solo));
+        out.push(u8::from(t.selected));
+        write_f32_vec(out, &t.samples);
+        write_f32_vec(out, &t.right_samples);
+    }
+}
+
+fn write_labels(out: &mut Vec<u8>, labels: &[LabelEntry]) {
+    write_u32(out, labels.len() as u32);
+    for l in labels {
+        write_f32(out, l.time_sec);
+        write_str(out, &l.text);
+    }
+}
+
+struct SnapReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> SnapReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    fn take(&mut self, n: usize) -> Result<&'a [u8], &'static str> {
+        if self.pos.saturating_add(n) > self.data.len() {
+            return Err("unexpected EOF in snapshot");
+        }
+        let s = &self.data[self.pos..self.pos + n];
+        self.pos += n;
+        Ok(s)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, &'static str> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn read_bool(&mut self) -> Result<bool, &'static str> {
+        Ok(self.read_u8()? != 0)
+    }
+
+    fn read_u16(&mut self) -> Result<u16, &'static str> {
+        let b = self.take(2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn read_u32(&mut self) -> Result<u32, &'static str> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn read_i32(&mut self) -> Result<i32, &'static str> {
+        let b = self.take(4)?;
+        Ok(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn read_f32(&mut self) -> Result<f32, &'static str> {
+        Ok(f32::from_bits(self.read_u32()?))
+    }
+
+    fn read_str(&mut self) -> Result<String, &'static str> {
+        let n = self.read_u32()? as usize;
+        let b = self.take(n)?;
+        String::from_utf8(b.to_vec()).map_err(|_| "invalid UTF-8 in snapshot")
+    }
+}
+
+fn canonical_win32_class(name: &str) -> &'static str {
+    match name {
+        "ToolbarWindow32" => "ToolbarWindow32",
+        "BUTTON" => "BUTTON",
+        "msctls_trackbar32" => "msctls_trackbar32",
+        "STATIC" => "STATIC",
+        AUDACITY_TRACK_PANEL_CLASS => AUDACITY_TRACK_PANEL_CLASS,
+        "SCROLLBAR" => "SCROLLBAR",
+        "COMBOBOX" => "COMBOBOX",
+        "msctls_statusbar32" => "msctls_statusbar32",
+        "EDIT" => "EDIT",
+        "SysTabControl32" => "SysTabControl32",
+        "LISTBOX" => "LISTBOX",
+        "wxWindowClassNR" => AUDACITY_WINDOW_CLASS,
+        _ => "STATIC",
+    }
+}
+
+fn read_dialog_tree(rd: &mut SnapReader<'_>) -> Result<RecompDialogTree, &'static str> {
+    let dialog_res_id = rd.read_u32()?;
+    let root_hwnd = rd.read_u32()?;
+    let title = rd.read_str()?;
+    let client_size = PxRect {
+        x: rd.read_i32()?,
+        y: rd.read_i32()?,
+        w: rd.read_i32()?,
+        h: rd.read_i32()?,
+    };
+    let base_units = DialogBaseUnits {
+        x: rd.read_i32()?,
+        y: rd.read_i32()?,
+    };
+    let count = rd.read_u32()? as usize;
+    let mut children = Vec::with_capacity(count);
+    for _ in 0..count {
+        let hwnd = rd.read_u32()?;
+        let control_id = rd.read_u32()?;
+        let class_str = rd.read_str()?;
+        let text = rd.read_str()?;
+        let style = rd.read_u32()?;
+        let ex_style = rd.read_u32()?;
+        let rect = PxRect {
+            x: rd.read_i32()?,
+            y: rd.read_i32()?,
+            w: rd.read_i32()?,
+            h: rd.read_i32()?,
+        };
+        let visible = rd.read_bool()?;
+        let enabled = rd.read_bool()?;
+        let checked = rd.read_bool()?;
+        children.push(RecompHwnd {
+            hwnd,
+            control_id,
+            class_name: canonical_win32_class(&class_str),
+            text,
+            style,
+            ex_style,
+            rect,
+            visible,
+            enabled,
+            checked,
+        });
+    }
+    Ok(RecompDialogTree {
+        dialog_res_id,
+        root_hwnd,
+        title,
+        client_size,
+        base_units,
+        children,
+    })
+}
+
+fn read_f32_vec(rd: &mut SnapReader<'_>) -> Result<Vec<f32>, &'static str> {
+    let n = rd.read_u32()? as usize;
+    let mut v = Vec::with_capacity(n);
+    for _ in 0..n {
+        v.push(rd.read_f32()?);
+    }
+    Ok(v)
+}
+
+fn read_tracks(rd: &mut SnapReader<'_>) -> Result<Vec<AudioTrack>, &'static str> {
+    let n = rd.read_u32()? as usize;
+    let mut tracks = Vec::with_capacity(n);
+    for _ in 0..n {
+        let name = rd.read_str()?;
+        let channel_mode = ChannelMode::from_u8(rd.read_u8()?)?;
+        let display_mode = TrackDisplayMode::from_u8(rd.read_u8()?)?;
+        let sample_rate = rd.read_u32()?;
+        let offset_sec = rd.read_f32()?;
+        let gain_db = rd.read_f32()?;
+        let pan = rd.read_f32()?;
+        let muted = rd.read_bool()?;
+        let solo = rd.read_bool()?;
+        let selected = rd.read_bool()?;
+        let samples = read_f32_vec(rd)?;
+        let right_samples = read_f32_vec(rd)?;
+        tracks.push(AudioTrack {
+            name,
+            channel_mode,
+            display_mode,
+            sample_rate,
+            offset_sec,
+            gain_db,
+            pan,
+            muted,
+            solo,
+            selected,
+            samples,
+            right_samples,
+        });
+    }
+    Ok(tracks)
+}
+
+fn read_labels(rd: &mut SnapReader<'_>) -> Result<Vec<LabelEntry>, &'static str> {
+    let n = rd.read_u32()? as usize;
+    let mut labels = Vec::with_capacity(n);
+    for _ in 0..n {
+        let time_sec = rd.read_f32()?;
+        let text = rd.read_str()?;
+        labels.push(LabelEntry { time_sec, text });
+    }
+    Ok(labels)
 }
 
 fn fill_rect_rgba(
@@ -4226,5 +5506,229 @@ mod tests {
         assert!(dlg_rgba
             .chunks_exact(4)
             .any(|px| px != [0xD4, 0xD0, 0xC8, 0xFF]));
+    }
+
+    #[test]
+    fn dsp_effects_pcm_heap_amplify_normalize_fade_invert_reverse_echo_lowpass() {
+        let mut app = AudacityRecomp::new();
+        // Use a stereo track so both L and R heap buffers are exercised.
+        let mut stereo = AudioTrack::new_stereo_demo_tone("Stereo Lead", 44_100, 512);
+        stereo.samples[0] = 0.25;
+        stereo.samples[1] = 0.50;
+        stereo.right_samples[0] = -0.25;
+        stereo.right_samples[1] = -0.50;
+        app.tracks = vec![stereo];
+        app.sel_start = 0;
+        app.sel_end = 512;
+
+        // Amplify (+6 dB without clipping)
+        let s0_before = app.tracks[0].samples[0];
+        assert!(app.effect_amplify(6.0, false));
+        assert!(app.tracks[0].samples[0] > s0_before * 1.9);
+
+        // Normalize to -3.0 dB (~0.7079 peak)
+        assert!(app.effect_normalize(-3.0));
+        let expected_peak = 10.0f32.powf(-3.0 / 20.0);
+        assert!((app.tracks[0].peak_abs() - expected_peak).abs() < 1e-3);
+
+        // Invert
+        let inv_check = app.tracks[0].samples[10];
+        assert!(app.effect_invert());
+        assert!((app.tracks[0].samples[10] + inv_check).abs() < 1e-6);
+
+        // Reverse
+        let first_before = app.tracks[0].samples[0];
+        let last_before = app.tracks[0].samples[511];
+        assert!(app.effect_reverse());
+        assert!((app.tracks[0].samples[0] - last_before).abs() < 1e-6);
+        assert!((app.tracks[0].samples[511] - first_before).abs() < 1e-6);
+
+        // FadeIn & FadeOut
+        assert!(app.effect_fade_in());
+        assert_eq!(app.tracks[0].samples[0], 0.0);
+        assert_eq!(app.tracks[0].right_samples[0], 0.0);
+        assert!(app.effect_fade_out());
+        assert_eq!(app.tracks[0].samples[511], 0.0);
+        assert_eq!(app.tracks[0].right_samples[511], 0.0);
+
+        // Echo on a clean impulse buffer
+        let mut imp = AudioTrack::new_empty("Impulse", 44_100);
+        imp.samples = vec![0.0; 64];
+        imp.samples[4] = 0.8;
+        app.tracks = vec![imp];
+        app.sel_start = 0;
+        app.sel_end = 64;
+        assert!(app.effect_echo(10, 0.5));
+        assert!((app.tracks[0].samples[4] - 0.8).abs() < 1e-6);
+        assert!((app.tracks[0].samples[14] - 0.4).abs() < 1e-6);
+
+        // LowPassFilter attenuates alternating Nyquist (+1/-1) signal strongly
+        let mut hi = AudioTrack::new_empty("Nyquist", 44_100);
+        hi.samples = (0..256).map(|i| if i % 2 == 0 { 0.8 } else { -0.8 }).collect();
+        let rms_before = hi.rms();
+        app.tracks = vec![hi];
+        app.sel_start = 0;
+        app.sel_end = 256;
+        assert!(app.effect_low_pass_filter(400.0));
+        assert!(app.tracks[0].rms() < rms_before * 0.25);
+    }
+
+    #[test]
+    fn transport_six_tools_vu_meters_and_edit_trim_silence_split() {
+        let mut app = AudacityRecomp::new();
+
+        // All 6 tools
+        assert!(app.wm_command(IDC_TOOL_SELECT as u16));
+        assert_eq!(app.active_tool, EditTool::Selection);
+        assert!(app.wm_command(IDC_TOOL_ENVELOPE as u16));
+        assert_eq!(app.active_tool, EditTool::Envelope);
+        assert!(app.wm_command(IDC_TOOL_DRAW as u16));
+        assert_eq!(app.active_tool, EditTool::Draw);
+        assert!(app.wm_command(IDC_TOOL_ZOOM as u16));
+        assert_eq!(app.active_tool, EditTool::Zoom);
+        assert!(app.wm_command(IDC_TOOL_TIMESHIFT as u16));
+        assert_eq!(app.active_tool, EditTool::TimeShift);
+        assert!(app.wm_command(IDC_TOOL_MULTI as u16));
+        assert_eq!(app.active_tool, EditTool::Multi);
+
+        // Transport Play, Loop wrap, Pause, Stop, SkipStart, SkipEnd, Record
+        app.sel_start = 100;
+        app.sel_end = 500;
+        app.transport_toggle_loop();
+        assert!(app.loop_playback);
+        app.transport_play();
+        app.tick_transport(1100);
+        assert_eq!(app.transport, TransportState::Playing);
+        assert!(app.playhead_sample >= 100 && app.playhead_sample < 1024);
+
+        app.transport_skip_end();
+        assert_eq!(app.playhead_sample, 1024);
+        app.transport_skip_start();
+        assert_eq!(app.playhead_sample, 0);
+
+        // VU meter respects mute/solo/pan
+        let vu_active = app.compute_vu_meter();
+        assert!(vu_active.left_peak > 0.1 && vu_active.left_rms > 0.05);
+        app.tracks[0].pan = -1.0; // hard left
+        let vu_left = app.compute_vu_meter();
+        assert!(vu_left.left_peak > 0.1 && vu_left.right_peak == 0.0);
+        app.tracks[0].muted = true;
+        let vu_muted = app.compute_vu_meter();
+        assert_eq!(vu_muted.left_peak, 0.0);
+        app.tracks[0].muted = false;
+        app.tracks[0].pan = 0.0;
+
+        // Record appends new PCM samples
+        app.transport_skip_end();
+        app.transport_record();
+        app.tick_transport(64);
+        assert_eq!(app.tracks[0].samples.len(), 1088);
+        app.transport_stop();
+
+        // Edit Trim, Silence, Split, Undo, Redo
+        app.sel_start = 100;
+        app.sel_end = 300;
+        assert!(app.edit_trim());
+        assert_eq!(app.tracks[0].samples.len(), 200);
+        assert!(app.edit_undo());
+        assert_eq!(app.tracks[0].samples.len(), 1088);
+        assert!(app.edit_redo());
+        assert_eq!(app.tracks[0].samples.len(), 200);
+
+        app.sel_start = 10;
+        app.sel_end = 50;
+        assert!(app.edit_silence());
+        assert!(app.tracks[0].samples[10..50].iter().all(|&s| s == 0.0));
+
+        app.sel_start = 60;
+        app.sel_end = 100;
+        assert!(app.edit_split());
+        assert_eq!(app.tracks.len(), 2);
+        assert_eq!(app.tracks[1].samples.len(), 40);
+    }
+
+    #[test]
+    fn hwnd_and_heap_memory_snapshot_roundtrip_byte_exact() {
+        let mut app = AudacityRecomp::new();
+        app.project_name = "MasterMix".to_string();
+        app.tracks.push(AudioTrack::new_stereo_demo_tone("Synth Pad", 44_100, 384));
+        app.tracks[1].gain_db = -2.5;
+        app.tracks[1].pan = 0.35;
+        app.tracks[1].solo = true;
+        app.active_track_idx = 1;
+        app.sel_start = 32;
+        app.sel_end = 256;
+        app.playhead_sample = 128;
+        app.zoom_px_per_sec = 172.25;
+        app.active_tool = EditTool::Draw;
+        app.loop_playback = true;
+        app.transport_play();
+        assert!(app.effect_amplify(-3.0, false));
+        assert!(app.effect_reverse());
+        assert_eq!(app.undo_depth(), 2);
+
+        // Open a modal dialog and mutate an HWND control text before snapshotting
+        assert!(app.open_dialog(IDD_AMPLIFY));
+        app.active_dialog
+            .as_mut()
+            .unwrap()
+            .set_dlg_item_text(IDC_AMP_DB_EDIT, "4.5");
+        assert!(app.wm_size(800, 600));
+
+        let snap1 = app.save_heap_snapshot();
+        assert_eq!(&snap1[0..4], b"AUDH");
+
+        let restored = AudacityRecomp::restore_heap_snapshot(&snap1).expect("valid AUDH snapshot");
+        let snap2 = restored.save_heap_snapshot();
+        assert_eq!(snap1, snap2, "re-serialized snapshot must be byte-exact");
+
+        // Verify HWNDs, active modal dialog, PCM track heap buffers, and undo stack
+        assert_eq!(restored.main_window.root_hwnd, app.main_window.root_hwnd);
+        assert_eq!(restored.main_window.children, app.main_window.children);
+        assert_eq!(
+            restored.active_dialog.as_ref().unwrap().children,
+            app.active_dialog.as_ref().unwrap().children
+        );
+        assert_eq!(
+            restored
+                .active_dialog
+                .as_ref()
+                .unwrap()
+                .get_dlg_item_text(IDC_AMP_DB_EDIT),
+            Some("4.5")
+        );
+        assert_eq!(restored.tracks, app.tracks);
+        assert_eq!(restored.sel_start, 32);
+        assert_eq!(restored.sel_end, 256);
+        assert_eq!(restored.playhead_sample, 128);
+        assert_eq!(restored.zoom_px_per_sec, 172.25);
+        assert_eq!(restored.active_tool, EditTool::Draw);
+        assert_eq!(restored.undo_depth(), 2);
+
+        // Tamper a single byte and verify CRC-32 rejects it
+        let mut corrupt = snap1.clone();
+        corrupt[16] ^= 0xFF;
+        assert_eq!(
+            AudacityRecomp::restore_heap_snapshot(&corrupt).unwrap_err(),
+            "snapshot CRC-32 mismatch"
+        );
+    }
+
+    #[test]
+    fn render_rgba32_includes_vu_meters_stereo_waveforms_and_playhead() {
+        let mut app = AudacityRecomp::new();
+        app.tracks.push(AudioTrack::new_stereo_demo_tone("Stereo Track", 44_100, 1024));
+        app.playhead_sample = 256;
+        app.transport_play();
+        assert!(app.wm_size(640, 480));
+
+        let rgba = app.render_rgba32(640, 480);
+        assert_eq!(rgba.len(), 640 * 480 * 4);
+        // Blue waveform peaks
+        assert!(rgba.chunks_exact(4).any(|px| px == [0x32, 0x32, 0xC8, 0xFF]));
+        // Green VU meter bar
+        assert!(rgba.chunks_exact(4).any(|px| px == [0x28, 0xC8, 0x48, 0xFF]));
+        // Green playing playhead line
+        assert!(rgba.chunks_exact(4).any(|px| px == [0x00, 0xA8, 0x20, 0xFF]));
     }
 }

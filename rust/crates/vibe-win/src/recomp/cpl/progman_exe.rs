@@ -15,7 +15,10 @@
 
 #![forbid(unsafe_code)]
 
-use crate::ported::text_render::{draw_text_rgba32, TextStyle};
+use crate::ported::text_render::{
+    draw_text_rgba32, install_font_smoothing_mode, measure_text_px, TextStyle,
+    WindowsFontSmoothingMode,
+};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
@@ -211,13 +214,27 @@ pub const WIN31_WHITE_RGBA: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
 pub const WIN31_ICON_TEAL_RGBA: [u8; 4] = [0x00, 0x80, 0x80, 0xFF];
 pub const WIN31_ICON_GOLD_RGBA: [u8; 4] = [0xFF, 0xFF, 0x00, 0xFF];
 
+// Classic EGA/VGA 16-color icon palette
+const EGA_GREEN: [u8; 4] = [0x00, 0x80, 0x00, 0xFF];
+const EGA_OLIVE: [u8; 4] = [0x80, 0x80, 0x00, 0xFF];
+const EGA_BROWN: [u8; 4] = [0x80, 0x40, 0x00, 0xFF];
+const EGA_RED: [u8; 4] = [0xFF, 0x00, 0x00, 0xFF];
+const EGA_LIME: [u8; 4] = [0x00, 0xFF, 0x00, 0xFF];
+const EGA_BLUE: [u8; 4] = [0x00, 0x00, 0xFF, 0xFF];
+const EGA_MAGENTA: [u8; 4] = [0xFF, 0x00, 0xFF, 0xFF];
+const EGA_CYAN: [u8; 4] = [0x00, 0xFF, 0xFF, 0xFF];
+
 // Classic MDI layout metrics (Windows 3.1)
-pub const FRAME_TITLE_H: i32 = 20;
+pub const WIN31_OUTER_BORDER_PX: i32 = 1;
+pub const WIN31_RESIZE_FRAME_PX: i32 = 3;
+pub const WIN31_FRAME_INSET_PX: i32 = 5;
+pub const FRAME_TITLE_H: i32 = 19;
 pub const FRAME_MENU_H: i32 = 19;
-pub const MDI_CHILD_TITLE_H: i32 = 18;
+pub const MDI_CHILD_TITLE_H: i32 = 19;
+pub const ICON_SIZE_PX: i32 = 32;
 pub const ICON_GRID_W: i32 = 76;
-pub const ICON_GRID_H: i32 = 58;
-pub const MIN_ICON_STRIP_H: i32 = 44;
+pub const ICON_GRID_H: i32 = 64;
+pub const MIN_ICON_STRIP_H: i32 = 54;
 
 // ============================================================================
 // Embedded Authentic Win32 Dialog Templates (RT_DIALOG)
@@ -2551,6 +2568,7 @@ impl ProgmanExeRecomp {
     /// Renders the Windows 3.1 Program Manager MDI shell (and active modal dialog, if any)
     /// into an RGBA32 framebuffer.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let _smoothing_guard = install_font_smoothing_mode(WindowsFontSmoothingMode::Aliased1Bit);
         let w = width as usize;
         let h = height as usize;
         let mut buf = vec![0u8; w * h * 4];
@@ -2560,9 +2578,11 @@ impl ProgmanExeRecomp {
 
         let iw = width as i32;
         let ih = height as i32;
+        let inset = WIN31_FRAME_INSET_PX;
 
-        // 1. Frame outer border & classic Windows 3.1 navy titlebar
-        draw_rect_outline(
+        // 1. Frame outer 1px #000000 border, 3px #C0C0C0 resize frame, inner 1px border,
+        //    and exact 19px #000080 navy titlebar with [-], centered bold title, and min/max.
+        draw_win31_window_frame_and_titlebar(
             &mut buf,
             w,
             h,
@@ -2572,67 +2592,22 @@ impl ProgmanExeRecomp {
                 w: iw,
                 h: ih,
             },
-            WIN31_BORDER_RGBA,
-        );
-        fill_rect(
-            &mut buf,
-            w,
-            h,
-            PxRect {
-                x: 1,
-                y: 1,
-                w: (iw - 2).max(0),
-                h: FRAME_TITLE_H - 1,
-            },
-            WIN31_ACTIVE_TITLE_RGBA,
-        );
-        draw_text_rgba32(
-            &mut buf,
-            w,
-            26,
-            4,
             "Program Manager",
-            WIN31_WHITE_RGBA,
-            TextStyle::bold(11.0),
-            iw - 26,
-        );
-
-        // System menu box on left of titlebar
-        fill_rect(
-            &mut buf,
-            w,
-            h,
-            PxRect {
-                x: 2,
-                y: 2,
-                w: 16,
-                h: FRAME_TITLE_H - 3,
-            },
-            WIN31_DIALOG_BG_RGBA,
-        );
-        fill_rect(
-            &mut buf,
-            w,
-            h,
-            PxRect {
-                x: 5,
-                y: 9,
-                w: 10,
-                h: 3,
-            },
-            WIN31_BORDER_RGBA,
+            true,
+            true,
         );
 
         // 2. Classic white menu bar (File  Options  Window  Help)
-        let menu_y = FRAME_TITLE_H;
+        let menu_y = inset + FRAME_TITLE_H + 1;
+        let inner_w = (iw - inset * 2).max(0);
         fill_rect(
             &mut buf,
             w,
             h,
             PxRect {
-                x: 1,
+                x: inset,
                 y: menu_y,
-                w: (iw - 2).max(0),
+                w: inner_w,
                 h: FRAME_MENU_H,
             },
             WIN31_WINDOW_BG_RGBA,
@@ -2642,40 +2617,40 @@ impl ProgmanExeRecomp {
             w,
             h,
             PxRect {
-                x: 1,
+                x: inset,
                 y: menu_y + FRAME_MENU_H - 1,
-                w: (iw - 2).max(0),
+                w: inner_w,
                 h: 1,
             },
             WIN31_BORDER_RGBA,
         );
-        let mut mx = 10;
+        let mut mx = inset + 8;
         for top in MENU_PROGMAN_MAIN {
             let label = top.text.replace('&', "");
             draw_text_rgba32(
                 &mut buf,
                 w,
                 mx,
-                menu_y + 4,
+                menu_y + 5,
                 &label,
                 WIN31_TEXT_RGBA,
                 TextStyle::regular(11.0),
-                iw - 4,
+                iw - inset - 2,
             );
-            mx += (label.len() as i32) * 7 + 16;
+            mx += measure_text_px(&label, TextStyle::regular(11.0)).max(24) + 14;
         }
 
         // 3. MDI Client workspace
-        let client_y = FRAME_TITLE_H + FRAME_MENU_H;
-        let client_h = (ih - client_y - 1).max(0);
+        let client_y = menu_y + FRAME_MENU_H;
+        let client_h = (ih - client_y - inset).max(0);
         fill_rect(
             &mut buf,
             w,
             h,
             PxRect {
-                x: 1,
+                x: inset,
                 y: client_y,
-                w: (iw - 2).max(0),
+                w: inner_w,
                 h: client_h,
             },
             WIN31_WINDOW_BG_RGBA,
@@ -2691,162 +2666,123 @@ impl ProgmanExeRecomp {
             .collect();
         open_order.sort_by_key(|&i| self.groups[i].z_order);
 
+        let label_style = TextStyle::regular(9.0);
+        let label_line_h: i32 = 9;
+        let label_line_step: i32 = 11;
+
         for idx in open_order {
             let group = &self.groups[idx];
             let is_active = idx == self.active_group;
             let gr = PxRect {
-                x: 1 + group.rect.x,
+                x: inset + group.rect.x,
                 y: client_y + group.rect.y,
                 w: group.rect.w,
                 h: group.rect.h,
             };
             fill_rect(&mut buf, w, h, gr, WIN31_WINDOW_BG_RGBA);
-            draw_rect_outline(&mut buf, w, h, gr, WIN31_BORDER_RGBA);
+            draw_win31_window_frame_and_titlebar(&mut buf, w, h, gr, &group.title, is_active, true);
 
-            // MDI child titlebar
-            let title_bg = if is_active {
-                WIN31_ACTIVE_TITLE_RGBA
-            } else {
-                WIN31_INACTIVE_TITLE_RGBA
-            };
-            let title_fg = if is_active {
-                WIN31_WHITE_RGBA
-            } else {
-                WIN31_TEXT_RGBA
-            };
-            fill_rect(
-                &mut buf,
-                w,
-                h,
-                PxRect {
-                    x: gr.x + 1,
-                    y: gr.y + 1,
-                    w: (gr.w - 2).max(0),
-                    h: MDI_CHILD_TITLE_H,
-                },
-                title_bg,
-            );
-            fill_rect(
-                &mut buf,
-                w,
-                h,
-                PxRect {
-                    x: gr.x + 1,
-                    y: gr.y + MDI_CHILD_TITLE_H,
-                    w: (gr.w - 2).max(0),
-                    h: 1,
-                },
-                WIN31_BORDER_RGBA,
-            );
-            draw_text_rgba32(
-                &mut buf,
-                w,
-                gr.x + 10,
-                gr.y + 4,
-                &group.title,
-                title_fg,
-                TextStyle::bold(10.0),
-                gr.x + gr.w - 8,
-            );
+            let child_body_x = gr.x + inset;
+            let child_body_y = gr.y + inset + MDI_CHILD_TITLE_H + 1;
+            let child_body_r = gr.x + gr.w - inset;
+            let child_body_b = gr.y + gr.h - inset;
 
-            // Group program item icons
+            // Group program item icons (32x32 Win 3.1 pixel art + tight label highlight)
             for (item_idx, item) in group.items.iter().enumerate() {
-                let ix = gr.x + item.pos.0;
-                let iy = gr.y + MDI_CHILD_TITLE_H + item.pos.1;
-                if iy + 36 > gr.y + gr.h - 2 || ix + 32 > gr.x + gr.w - 2 {
+                let cell_x = child_body_x + item.pos.0;
+                let cell_y = child_body_y + item.pos.1;
+                if cell_y + ICON_SIZE_PX + 10 > child_body_b || cell_x + ICON_SIZE_PX > child_body_r
+                {
                     continue;
                 }
-                let icon_rect = PxRect {
-                    x: ix + 16,
-                    y: iy,
-                    w: 24,
-                    h: 24,
-                };
-                let icon_col = if item_idx % 2 == 0 {
-                    WIN31_ICON_TEAL_RGBA
-                } else {
-                    WIN31_ICON_GOLD_RGBA
-                };
-                fill_rect(&mut buf, w, h, icon_rect, icon_col);
-                draw_rect_outline(&mut buf, w, h, icon_rect, WIN31_BORDER_RGBA);
+                let icon_x = cell_x + (ICON_GRID_W - ICON_SIZE_PX) / 2;
+                let icon_y = cell_y;
+                let icon_center_x = icon_x + ICON_SIZE_PX / 2;
+
+                let icon_kind = Win31ProgmanIconKind::from_item(item);
+                draw_win31_progman_icon_32x32(&mut buf, w, h, icon_x, icon_y, icon_kind);
 
                 let selected = is_active && self.selected_item == Some(item_idx);
-                if selected {
-                    fill_rect(
-                        &mut buf,
-                        w,
-                        h,
-                        PxRect {
-                            x: ix + 2,
-                            y: iy + 26,
-                            w: ICON_GRID_W - 8,
-                            h: 13,
-                        },
-                        WIN31_ACTIVE_TITLE_RGBA,
-                    );
-                }
-                draw_text_rgba32(
+                let max_label_w = (ICON_GRID_W - 6).min(child_body_r - cell_x - 2).max(16);
+                let (line1, line2) = wrap_icon_label(&item.description, label_style, max_label_w);
+                let label_start_y = icon_y + ICON_SIZE_PX + 3;
+
+                draw_win31_icon_label_line(
                     &mut buf,
                     w,
-                    ix + 4,
-                    iy + 27,
-                    &item.description,
-                    if selected {
-                        WIN31_WHITE_RGBA
-                    } else {
-                        WIN31_TEXT_RGBA
-                    },
-                    TextStyle::regular(9.0),
-                    (ix + ICON_GRID_W - 6).min(gr.x + gr.w - 4),
+                    h,
+                    icon_center_x,
+                    label_start_y,
+                    &line1,
+                    label_style,
+                    label_line_h,
+                    max_label_w,
+                    selected,
+                    child_body_x + 1,
+                    child_body_r - 1,
                 );
+                if let Some(ref l2) = line2 {
+                    let line2_y = label_start_y + label_line_step;
+                    if line2_y + label_line_h <= child_body_b {
+                        draw_win31_icon_label_line(
+                            &mut buf,
+                            w,
+                            h,
+                            icon_center_x,
+                            line2_y,
+                            l2,
+                            label_style,
+                            label_line_h,
+                            max_label_w,
+                            selected,
+                            child_body_x + 1,
+                            child_body_r - 1,
+                        );
+                    }
+                }
             }
         }
 
         // 5. Draw minimized MDI group icons along the bottom of the MDI client
-        let mut min_x = 16;
-        let min_y = (ih - MIN_ICON_STRIP_H + 4).max(client_y + 4);
+        let mut min_x = inset + 12;
+        let min_y = (ih - inset - MIN_ICON_STRIP_H + 4).max(client_y + 4);
         for group in self
             .groups
             .iter()
             .filter(|g| g.window_state == MdiWindowState::Minimized)
         {
-            let icon_rect = PxRect {
-                x: min_x + 14,
-                y: min_y,
-                w: 24,
-                h: 20,
-            };
-            fill_rect(&mut buf, w, h, icon_rect, WIN31_DIALOG_BG_RGBA);
-            draw_rect_outline(&mut buf, w, h, icon_rect, WIN31_BORDER_RGBA);
-            fill_rect(
+            let icon_x = min_x + (ICON_GRID_W - ICON_SIZE_PX) / 2;
+            let icon_center_x = icon_x + ICON_SIZE_PX / 2;
+            draw_win31_progman_icon_32x32(
                 &mut buf,
                 w,
                 h,
-                PxRect {
-                    x: icon_rect.x + 1,
-                    y: icon_rect.y + 1,
-                    w: icon_rect.w - 2,
-                    h: 5,
-                },
-                WIN31_ACTIVE_TITLE_RGBA,
+                icon_x,
+                min_y,
+                Win31ProgmanIconKind::GroupMinimized,
             );
-            draw_text_rgba32(
+            draw_win31_icon_label_line(
                 &mut buf,
                 w,
-                min_x,
-                min_y + 22,
+                h,
+                icon_center_x,
+                min_y + ICON_SIZE_PX + 3,
                 &group.title,
-                WIN31_TEXT_RGBA,
-                TextStyle::regular(9.0),
-                min_x + 76,
+                label_style,
+                label_line_h,
+                ICON_GRID_W - 4,
+                false,
+                inset + 2,
+                iw - inset - 2,
             );
-            min_x += 84;
+            min_x += ICON_GRID_W + 8;
         }
 
         // 6. Composite active modal dialog centered over the MDI frame
         if self.active_dialog != ProgmanActiveDialog::MainFrame {
-            let dlg_w = (self.dialog_tree.client_size.w + 4).max(160) as u32;
-            let dlg_h = (self.dialog_tree.client_size.h + FRAME_TITLE_H + 4).max(80) as u32;
+            let dlg_w = (self.dialog_tree.client_size.w + inset * 2).max(160) as u32;
+            let dlg_h =
+                (self.dialog_tree.client_size.h + FRAME_TITLE_H + inset * 2 + 2).max(80) as u32;
             let dlg_body = self.dialog_tree.render_rgba32(
                 self.dialog_tree.client_size.w.max(1) as u32,
                 self.dialog_tree.client_size.h.max(1) as u32,
@@ -2861,28 +2797,14 @@ impl ProgmanExeRecomp {
                 h: dlg_h as i32,
             };
             fill_rect(&mut buf, w, h, dlg_rect, WIN31_DIALOG_BG_RGBA);
-            draw_rect_outline(&mut buf, w, h, dlg_rect, WIN31_BORDER_RGBA);
-            fill_rect(
+            draw_win31_window_frame_and_titlebar(
                 &mut buf,
                 w,
                 h,
-                PxRect {
-                    x: ox + 1,
-                    y: oy + 1,
-                    w: (dlg_w as i32 - 2).max(0),
-                    h: FRAME_TITLE_H,
-                },
-                WIN31_ACTIVE_TITLE_RGBA,
-            );
-            draw_text_rgba32(
-                &mut buf,
-                w,
-                ox + 8,
-                oy + 5,
+                dlg_rect,
                 &self.dialog_tree.title,
-                WIN31_WHITE_RGBA,
-                TextStyle::bold(10.0),
-                ox + dlg_w as i32 - 8,
+                true,
+                false,
             );
             blit_rgba32(
                 &mut buf,
@@ -2891,12 +2813,753 @@ impl ProgmanExeRecomp {
                 &dlg_body,
                 self.dialog_tree.client_size.w.max(1) as usize,
                 self.dialog_tree.client_size.h.max(1) as usize,
-                ox + 2,
-                oy + FRAME_TITLE_H + 2,
+                ox + inset,
+                oy + inset + FRAME_TITLE_H + 1,
             );
         }
 
         buf
+    }
+}
+
+/// Classic Windows 3.1 Program Manager 32x32 16-color icon identifiers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Win31ProgmanIconKind {
+    FileManager,
+    ControlPanel,
+    PrintManager,
+    ClipboardViewer,
+    MsDosPrompt,
+    WindowsSetup,
+    PifEditor,
+    ReadMe,
+    GroupMinimized,
+}
+
+impl Win31ProgmanIconKind {
+    pub const ALL: [Self; 9] = [
+        Self::FileManager,
+        Self::ControlPanel,
+        Self::PrintManager,
+        Self::ClipboardViewer,
+        Self::MsDosPrompt,
+        Self::WindowsSetup,
+        Self::PifEditor,
+        Self::ReadMe,
+        Self::GroupMinimized,
+    ];
+
+    pub fn from_item(item: &ProgramItem) -> Self {
+        let cmd = item.command_line.to_ascii_lowercase();
+        let desc = item.description.to_ascii_lowercase();
+        if cmd.contains("winfile") || desc.contains("file manager") {
+            Self::FileManager
+        } else if cmd.contains("control") || desc.contains("control panel") {
+            Self::ControlPanel
+        } else if cmd.contains("printman") || desc.contains("print manager") {
+            Self::PrintManager
+        } else if cmd.contains("clipbrd") || desc.contains("clipboard") {
+            Self::ClipboardViewer
+        } else if cmd.contains("command.com") || desc.contains("ms-dos") {
+            Self::MsDosPrompt
+        } else if cmd.contains("setup") || desc.contains("windows setup") {
+            Self::WindowsSetup
+        } else if cmd.contains("pifedit") || desc.contains("pif editor") {
+            Self::PifEditor
+        } else if cmd.contains("readme")
+            || desc.contains("read me")
+            || cmd.contains("write.exe")
+            || cmd.contains("notepad.exe")
+        {
+            Self::ReadMe
+        } else {
+            match item.icon_index % 8 {
+                0 => Self::FileManager,
+                1 => Self::ControlPanel,
+                2 => Self::PrintManager,
+                3 => Self::ClipboardViewer,
+                4 => Self::MsDosPrompt,
+                5 => Self::WindowsSetup,
+                6 => Self::PifEditor,
+                _ => Self::ReadMe,
+            }
+        }
+    }
+}
+
+/// Computes the exact Windows 3.1 selected icon label highlight rectangle:
+/// strictly `label_w + 4` px wide and `label_h + 2` px tall, centered horizontally
+/// under `icon_center_x`.
+pub const fn compute_selected_label_highlight_rect(
+    icon_center_x: i32,
+    label_top_y: i32,
+    label_w: i32,
+    label_h: i32,
+) -> PxRect {
+    let w = label_w + 4;
+    let h = label_h + 2;
+    PxRect {
+        x: icon_center_x - w / 2,
+        y: label_top_y - 1,
+        w,
+        h,
+    }
+}
+
+fn wrap_icon_label(text: &str, style: TextStyle, max_w: i32) -> (String, Option<String>) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return (String::new(), None);
+    }
+    if measure_text_px(trimmed, style) <= max_w {
+        return (trimmed.to_string(), None);
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.len() >= 2 {
+        let mut best_split = 1usize;
+        for split in 1..words.len() {
+            let candidate = words[..split].join(" ");
+            if measure_text_px(&candidate, style) <= max_w {
+                best_split = split;
+            } else {
+                break;
+            }
+        }
+        let line1 = words[..best_split].join(" ");
+        let line2 = words[best_split..].join(" ");
+        return (line1, Some(line2));
+    }
+    (trimmed.to_string(), None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_win31_icon_label_line(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    icon_center_x: i32,
+    label_top_y: i32,
+    text: &str,
+    style: TextStyle,
+    label_h: i32,
+    max_label_w: i32,
+    selected: bool,
+    clip_left: i32,
+    clip_right: i32,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let measured_w = measure_text_px(text, style).clamp(1, max_label_w);
+    let text_x = (icon_center_x - measured_w / 2).max(clip_left);
+    if selected {
+        let mut hl =
+            compute_selected_label_highlight_rect(icon_center_x, label_top_y, measured_w, label_h);
+        if hl.x < clip_left {
+            hl.x = clip_left;
+        }
+        if hl.x + hl.w > clip_right {
+            hl.w = (clip_right - hl.x).max(0);
+        }
+        fill_rect(buf, w, h, hl, WIN31_ACTIVE_TITLE_RGBA);
+    }
+    draw_text_rgba32(
+        buf,
+        w,
+        text_x,
+        label_top_y,
+        text,
+        if selected {
+            WIN31_WHITE_RGBA
+        } else {
+            WIN31_TEXT_RGBA
+        },
+        style,
+        (text_x + measured_w + 1).min(clip_right),
+    );
+}
+
+/// Draws a classic Windows 3.1 window frame and titlebar:
+/// - 1px `#000000` outer border
+/// - 3px `#C0C0C0` resize frame with corner tick marks
+/// - 1px `#000000` inner border
+/// - Exact 19px `#000080` navy active bar (or `#FFFFFF` inactive)
+/// - Authentic `[-]` left control-menu box
+/// - Centered bold white (active) / black (inactive) title text
+/// - Raised 3D `▼` (minimize) and `▲` (maximize) caption buttons on the right
+fn draw_win31_window_frame_and_titlebar(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    rect: PxRect,
+    title: &str,
+    active: bool,
+    show_minmax: bool,
+) {
+    if rect.w < 24 || rect.h < 28 {
+        return;
+    }
+    // 1. Outer 1px #000000 border
+    draw_rect_outline(buf, w, h, rect, WIN31_BORDER_RGBA);
+
+    // 2. 3px #C0C0C0 resize frame
+    let rf = WIN31_RESIZE_FRAME_PX;
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: rect.x + 1,
+            y: rect.y + 1,
+            w: (rect.w - 2).max(0),
+            h: rf,
+        },
+        WIN31_DIALOG_BG_RGBA,
+    );
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: rect.x + 1,
+            y: rect.y + rect.h - 1 - rf,
+            w: (rect.w - 2).max(0),
+            h: rf,
+        },
+        WIN31_DIALOG_BG_RGBA,
+    );
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: rect.x + 1,
+            y: rect.y + 1,
+            w: rf,
+            h: (rect.h - 2).max(0),
+        },
+        WIN31_DIALOG_BG_RGBA,
+    );
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: rect.x + rect.w - 1 - rf,
+            y: rect.y + 1,
+            w: rf,
+            h: (rect.h - 2).max(0),
+        },
+        WIN31_DIALOG_BG_RGBA,
+    );
+
+    // Classic Win 3.1 resize corner tick marks in the 3px frame
+    let tick = WIN31_FRAME_INSET_PX + FRAME_TITLE_H;
+    if rect.w > tick * 2 && rect.h > tick * 2 {
+        for tx in [rect.x + tick, rect.x + rect.w - 1 - tick] {
+            fill_rect(buf, w, h, PxRect { x: tx, y: rect.y + 1, w: 1, h: rf }, WIN31_BORDER_RGBA);
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: tx,
+                    y: rect.y + rect.h - 1 - rf,
+                    w: 1,
+                    h: rf,
+                },
+                WIN31_BORDER_RGBA,
+            );
+        }
+        for ty in [rect.y + tick, rect.y + rect.h - 1 - tick] {
+            fill_rect(buf, w, h, PxRect { x: rect.x + 1, y: ty, w: rf, h: 1 }, WIN31_BORDER_RGBA);
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: rect.x + rect.w - 1 - rf,
+                    y: ty,
+                    w: rf,
+                    h: 1,
+                },
+                WIN31_BORDER_RGBA,
+            );
+        }
+    }
+
+    // 3. Inner 1px #000000 border around client + titlebar area
+    draw_rect_outline(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: rect.x + 1 + rf,
+            y: rect.y + 1 + rf,
+            w: (rect.w - 2 - rf * 2).max(0),
+            h: (rect.h - 2 - rf * 2).max(0),
+        },
+        WIN31_BORDER_RGBA,
+    );
+
+    // 4. Exact 19px titlebar (#000080 active, #FFFFFF inactive)
+    let inset = WIN31_FRAME_INSET_PX;
+    let title_x = rect.x + inset;
+    let title_y = rect.y + inset;
+    let title_w = (rect.w - inset * 2).max(0);
+    let title_h = FRAME_TITLE_H;
+    let title_bg = if active {
+        WIN31_ACTIVE_TITLE_RGBA
+    } else {
+        WIN31_INACTIVE_TITLE_RGBA
+    };
+    let title_fg = if active {
+        WIN31_WHITE_RGBA
+    } else {
+        WIN31_TEXT_RGBA
+    };
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: title_x,
+            y: title_y,
+            w: title_w,
+            h: title_h,
+        },
+        title_bg,
+    );
+    // 1px black separator immediately below the 19px titlebar
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: title_x,
+            y: title_y + title_h,
+            w: title_w,
+            h: 1,
+        },
+        WIN31_BORDER_RGBA,
+    );
+
+    // 5. Authentic [-] left control-menu box (19x19)
+    let sys_w = 19;
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: title_x,
+            y: title_y,
+            w: sys_w,
+            h: title_h,
+        },
+        WIN31_DIALOG_BG_RGBA,
+    );
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: title_x + sys_w,
+            y: title_y,
+            w: 1,
+            h: title_h,
+        },
+        WIN31_BORDER_RGBA,
+    );
+    // Horizontal control-menu bar inside [-] box
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: title_x + 3,
+            y: title_y + 8,
+            w: 13,
+            h: 3,
+        },
+        WIN31_BORDER_RGBA,
+    );
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: title_x + 4,
+            y: title_y + 9,
+            w: 11,
+            h: 1,
+        },
+        WIN31_WHITE_RGBA,
+    );
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: title_x + 4,
+            y: title_y + 11,
+            w: 12,
+            h: 1,
+        },
+        WIN31_SHADOW_RGBA,
+    );
+
+    // 6. Authentic raised 3D minimize (down arrow) and maximize (up arrow) buttons
+    let mut right_edge = title_x + title_w;
+    if show_minmax && title_w > 64 {
+        let btn_w = 18;
+        let max_x = right_edge - btn_w;
+        let min_x = max_x - 1 - btn_w;
+        draw_win31_caption_button(buf, w, h, max_x, title_y, btn_w, title_h, false);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: max_x - 1,
+                y: title_y,
+                w: 1,
+                h: title_h,
+            },
+            WIN31_BORDER_RGBA,
+        );
+        draw_win31_caption_button(buf, w, h, min_x, title_y, btn_w, title_h, true);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: min_x - 1,
+                y: title_y,
+                w: 1,
+                h: title_h,
+            },
+            WIN31_BORDER_RGBA,
+        );
+        right_edge = min_x - 1;
+    }
+
+    // 7. Centered bold title text
+    let text_left = title_x + sys_w + 3;
+    let text_right = (right_edge - 2).max(text_left);
+    let style = TextStyle::bold(10.0);
+    let tw = measure_text_px(title, style);
+    let tx = text_left + ((text_right - text_left - tw) / 2).max(0);
+    draw_text_rgba32(buf, w, tx, title_y + 6, title, title_fg, style, text_right);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_win31_caption_button(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    bx: i32,
+    by: i32,
+    bw: i32,
+    bh: i32,
+    is_minimize: bool,
+) {
+    fill_rect(buf, w, h, PxRect { x: bx, y: by, w: bw, h: bh }, WIN31_DIALOG_BG_RGBA);
+    // 3D raised bevel highlight (top/left white, bottom/right dark gray)
+    fill_rect(buf, w, h, PxRect { x: bx, y: by, w: bw - 1, h: 1 }, WIN31_HILITE_RGBA);
+    fill_rect(buf, w, h, PxRect { x: bx, y: by, w: 1, h: bh - 1 }, WIN31_HILITE_RGBA);
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: bx + 1,
+            y: by + bh - 1,
+            w: bw - 1,
+            h: 1,
+        },
+        WIN31_SHADOW_RGBA,
+    );
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: bx + bw - 1,
+            y: by + 1,
+            w: 1,
+            h: bh - 1,
+        },
+        WIN31_SHADOW_RGBA,
+    );
+    // Crisp 7x4 1-bit triangle glyph (downward for minimize, upward for maximize)
+    let cx = bx + bw / 2;
+    let cy = by + (bh - 4) / 2;
+    for row in 0..4 {
+        let half = if is_minimize { 3 - row } else { row };
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: cx - half,
+                y: cy + row,
+                w: half * 2 + 1,
+                h: 1,
+            },
+            WIN31_BORDER_RGBA,
+        );
+    }
+}
+
+#[inline]
+fn set_px(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, col: [u8; 4]) {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+        return;
+    }
+    let idx = ((y as usize) * w + (x as usize)) * 4;
+    buf[idx..idx + 4].copy_from_slice(&col);
+}
+
+/// Renders an authentic 32x32 Windows 3.1 16-color pixel-art icon with 1px black outlines.
+pub fn draw_win31_progman_icon_32x32(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    ox: i32,
+    oy: i32,
+    kind: Win31ProgmanIconKind,
+) {
+    let rect = |x: i32, y: i32, rw: i32, rh: i32| PxRect {
+        x: ox + x,
+        y: oy + y,
+        w: rw,
+        h: rh,
+    };
+    match kind {
+        Win31ProgmanIconKind::FileManager => {
+            // Yellow two-drawer filing cabinet with 3D olive shading and metal handles
+            fill_rect(buf, w, h, rect(5, 2, 20, 28), WIN31_ICON_GOLD_RGBA);
+            fill_rect(buf, w, h, rect(25, 4, 3, 26), EGA_OLIVE);
+            fill_rect(buf, w, h, rect(6, 2, 19, 2), WIN31_WHITE_RGBA);
+            draw_rect_outline(buf, w, h, rect(5, 2, 23, 28), WIN31_BORDER_RGBA);
+            // Vertical divider between front face and right shaded side
+            fill_rect(buf, w, h, rect(24, 3, 1, 26), WIN31_BORDER_RGBA);
+            // Drawer 1 (top)
+            draw_rect_outline(buf, w, h, rect(7, 5, 16, 11), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(11, 7, 8, 3), WIN31_WHITE_RGBA);
+            draw_rect_outline(buf, w, h, rect(11, 7, 8, 3), WIN31_SHADOW_RGBA);
+            fill_rect(buf, w, h, rect(12, 12, 6, 2), WIN31_DIALOG_BG_RGBA);
+            fill_rect(buf, w, h, rect(12, 13, 6, 1), WIN31_BORDER_RGBA);
+            // Drawer 2 (bottom)
+            draw_rect_outline(buf, w, h, rect(7, 17, 16, 11), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(11, 19, 8, 3), WIN31_WHITE_RGBA);
+            draw_rect_outline(buf, w, h, rect(11, 19, 8, 3), WIN31_SHADOW_RGBA);
+            fill_rect(buf, w, h, rect(12, 24, 6, 2), WIN31_DIALOG_BG_RGBA);
+            fill_rect(buf, w, h, rect(12, 25, 6, 1), WIN31_BORDER_RGBA);
+        }
+        Win31ProgmanIconKind::ControlPanel => {
+            // Classic Win 3.1 PC monitor (top-left) + clock & color sliders (bottom-right)
+            fill_rect(buf, w, h, rect(2, 2, 19, 15), WIN31_DIALOG_BG_RGBA);
+            draw_rect_outline(buf, w, h, rect(2, 2, 19, 15), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(4, 4, 15, 10), WIN31_ICON_TEAL_RGBA);
+            draw_rect_outline(buf, w, h, rect(4, 4, 15, 10), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(5, 5, 4, 2), EGA_CYAN);
+            // PC base / keyboard stand
+            fill_rect(buf, w, h, rect(4, 17, 15, 5), WIN31_SHADOW_RGBA);
+            draw_rect_outline(buf, w, h, rect(4, 17, 15, 5), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(13, 19, 4, 1), EGA_LIME);
+            // Clock / control panel card overlapping bottom-right
+            fill_rect(buf, w, h, rect(13, 11, 17, 19), WIN31_DIALOG_BG_RGBA);
+            draw_rect_outline(buf, w, h, rect(13, 11, 17, 19), WIN31_BORDER_RGBA);
+            // Analog clock face
+            fill_rect(buf, w, h, rect(16, 13, 11, 9), WIN31_WHITE_RGBA);
+            draw_rect_outline(buf, w, h, rect(16, 13, 11, 9), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(21, 15, 1, 3), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(21, 17, 4, 1), EGA_RED);
+            // Slider bars below clock
+            fill_rect(buf, w, h, rect(15, 24, 13, 1), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(18, 23, 3, 3), EGA_BLUE);
+            fill_rect(buf, w, h, rect(15, 27, 13, 1), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(23, 26, 3, 3), WIN31_ICON_GOLD_RGBA);
+        }
+        Win31ProgmanIconKind::PrintManager => {
+            // White paper feeding into top of dot-matrix printer
+            fill_rect(buf, w, h, rect(7, 2, 18, 12), WIN31_WHITE_RGBA);
+            draw_rect_outline(buf, w, h, rect(7, 2, 18, 12), WIN31_BORDER_RGBA);
+            for ly in [5, 8, 11] {
+                fill_rect(buf, w, h, rect(10, ly, 12, 1), WIN31_ACTIVE_TITLE_RGBA);
+                set_px(buf, w, h, ox + 8, oy + ly, WIN31_SHADOW_RGBA);
+                set_px(buf, w, h, ox + 23, oy + ly, WIN31_SHADOW_RGBA);
+            }
+            // Printer housing
+            fill_rect(buf, w, h, rect(3, 13, 26, 13), WIN31_DIALOG_BG_RGBA);
+            fill_rect(buf, w, h, rect(4, 22, 24, 3), WIN31_SHADOW_RGBA);
+            draw_rect_outline(buf, w, h, rect(3, 13, 26, 13), WIN31_BORDER_RGBA);
+            // Paper slot & roller bar
+            fill_rect(buf, w, h, rect(6, 15, 20, 2), WIN31_BORDER_RGBA);
+            // Status LEDs (green power + red alert)
+            fill_rect(buf, w, h, rect(23, 19, 3, 2), EGA_LIME);
+            fill_rect(buf, w, h, rect(19, 19, 3, 2), EGA_RED);
+            // Paper output tray at bottom
+            fill_rect(buf, w, h, rect(7, 25, 18, 5), WIN31_WHITE_RGBA);
+            draw_rect_outline(buf, w, h, rect(7, 25, 18, 5), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(10, 27, 12, 1), WIN31_SHADOW_RGBA);
+        }
+        Win31ProgmanIconKind::ClipboardViewer => {
+            // Brown wooden clipboard with silver clip and lined white paper
+            fill_rect(buf, w, h, rect(5, 4, 22, 26), EGA_BROWN);
+            fill_rect(buf, w, h, rect(6, 5, 20, 1), EGA_OLIVE);
+            draw_rect_outline(buf, w, h, rect(5, 4, 22, 26), WIN31_BORDER_RGBA);
+            // Metal paper clip at top center
+            fill_rect(buf, w, h, rect(11, 1, 10, 6), WIN31_DIALOG_BG_RGBA);
+            fill_rect(buf, w, h, rect(12, 2, 8, 2), WIN31_WHITE_RGBA);
+            draw_rect_outline(buf, w, h, rect(11, 1, 10, 6), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(14, 2, 4, 2), WIN31_SHADOW_RGBA);
+            // White paper sheet pinned on clipboard
+            fill_rect(buf, w, h, rect(8, 7, 16, 20), WIN31_WHITE_RGBA);
+            draw_rect_outline(buf, w, h, rect(8, 7, 16, 20), WIN31_BORDER_RGBA);
+            for (ly, lw) in [(11, 11), (14, 12), (17, 9), (20, 11), (23, 8)] {
+                fill_rect(buf, w, h, rect(10, ly, lw, 1), WIN31_ACTIVE_TITLE_RGBA);
+            }
+        }
+        Win31ProgmanIconKind::MsDosPrompt => {
+            // Classic gray CRT monitor with black screen and crisp C:\> prompt
+            fill_rect(buf, w, h, rect(2, 2, 28, 21), WIN31_DIALOG_BG_RGBA);
+            fill_rect(buf, w, h, rect(3, 21, 26, 1), WIN31_SHADOW_RGBA);
+            draw_rect_outline(buf, w, h, rect(2, 2, 28, 21), WIN31_BORDER_RGBA);
+            // Black CRT screen
+            fill_rect(buf, w, h, rect(5, 5, 22, 14), WIN31_BORDER_RGBA);
+            draw_rect_outline(buf, w, h, rect(4, 4, 24, 16), WIN31_SHADOW_RGBA);
+            // Crisp pixel-art "C:\>" in bright white/green on black CRT
+            // 'C' at (7, 8)
+            fill_rect(buf, w, h, rect(7, 8, 3, 1), WIN31_WHITE_RGBA);
+            fill_rect(buf, w, h, rect(7, 8, 1, 5), WIN31_WHITE_RGBA);
+            fill_rect(buf, w, h, rect(7, 12, 3, 1), WIN31_WHITE_RGBA);
+            // ':' at (11, 9) and (11, 11)
+            set_px(buf, w, h, ox + 11, oy + 9, WIN31_WHITE_RGBA);
+            set_px(buf, w, h, ox + 11, oy + 11, WIN31_WHITE_RGBA);
+            // '\' at (13..16, 8..12)
+            set_px(buf, w, h, ox + 13, oy + 8, WIN31_WHITE_RGBA);
+            set_px(buf, w, h, ox + 14, oy + 10, WIN31_WHITE_RGBA);
+            set_px(buf, w, h, ox + 15, oy + 12, WIN31_WHITE_RGBA);
+            // '>' at (17..19, 8..12)
+            set_px(buf, w, h, ox + 17, oy + 8, WIN31_WHITE_RGBA);
+            set_px(buf, w, h, ox + 18, oy + 9, WIN31_WHITE_RGBA);
+            set_px(buf, w, h, ox + 19, oy + 10, WIN31_WHITE_RGBA);
+            set_px(buf, w, h, ox + 18, oy + 11, WIN31_WHITE_RGBA);
+            set_px(buf, w, h, ox + 17, oy + 12, WIN31_WHITE_RGBA);
+            // Prompt cursor bar
+            fill_rect(buf, w, h, rect(21, 12, 4, 1), EGA_LIME);
+            // Monitor pedestal & power LED
+            fill_rect(buf, w, h, rect(11, 23, 10, 4), WIN31_SHADOW_RGBA);
+            draw_rect_outline(buf, w, h, rect(11, 23, 10, 4), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(6, 26, 20, 4), WIN31_DIALOG_BG_RGBA);
+            draw_rect_outline(buf, w, h, rect(6, 26, 20, 4), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(24, 20, 3, 1), WIN31_ICON_TEAL_RGBA);
+        }
+        Win31ProgmanIconKind::WindowsSetup => {
+            // Classic PC in upper-left + blue 3.5" floppy disk in lower-right
+            fill_rect(buf, w, h, rect(2, 2, 18, 14), WIN31_DIALOG_BG_RGBA);
+            draw_rect_outline(buf, w, h, rect(2, 2, 18, 14), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(4, 4, 14, 9), WIN31_ICON_TEAL_RGBA);
+            draw_rect_outline(buf, w, h, rect(4, 4, 14, 9), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(4, 16, 14, 4), WIN31_SHADOW_RGBA);
+            draw_rect_outline(buf, w, h, rect(4, 16, 14, 4), WIN31_BORDER_RGBA);
+            // Blue 3.5" floppy disk foreground
+            fill_rect(buf, w, h, rect(11, 11, 19, 19), EGA_BLUE);
+            draw_rect_outline(buf, w, h, rect(11, 11, 19, 19), WIN31_BORDER_RGBA);
+            // Corner notch
+            set_px(buf, w, h, ox + 29, oy + 11, WIN31_WHITE_RGBA);
+            // Silver metal shutter at top
+            fill_rect(buf, w, h, rect(15, 11, 11, 7), WIN31_DIALOG_BG_RGBA);
+            draw_rect_outline(buf, w, h, rect(15, 11, 11, 7), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(22, 13, 2, 4), WIN31_ACTIVE_TITLE_RGBA);
+            // White label at bottom
+            fill_rect(buf, w, h, rect(14, 20, 13, 9), WIN31_WHITE_RGBA);
+            draw_rect_outline(buf, w, h, rect(14, 20, 13, 9), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(15, 21, 11, 2), EGA_RED);
+            fill_rect(buf, w, h, rect(16, 25, 9, 1), WIN31_ACTIVE_TITLE_RGBA);
+        }
+        Win31ProgmanIconKind::PifEditor => {
+            // White sheet with drop shadow and red/blue PIF header
+            fill_rect(buf, w, h, rect(7, 4, 21, 26), WIN31_SHADOW_RGBA);
+            fill_rect(buf, w, h, rect(4, 2, 22, 26), WIN31_WHITE_RGBA);
+            draw_rect_outline(buf, w, h, rect(4, 2, 22, 26), WIN31_BORDER_RGBA);
+            // Red/Blue PIF header bar
+            fill_rect(buf, w, h, rect(5, 3, 10, 7), EGA_RED);
+            fill_rect(buf, w, h, rect(15, 3, 10, 7), EGA_BLUE);
+            fill_rect(buf, w, h, rect(5, 10, 20, 1), WIN31_BORDER_RGBA);
+            // Pixel-art white "PIF" letters inside header
+            // P
+            fill_rect(buf, w, h, rect(7, 4, 1, 5), WIN31_WHITE_RGBA);
+            fill_rect(buf, w, h, rect(8, 4, 2, 1), WIN31_WHITE_RGBA);
+            fill_rect(buf, w, h, rect(9, 5, 1, 1), WIN31_WHITE_RGBA);
+            fill_rect(buf, w, h, rect(8, 6, 2, 1), WIN31_WHITE_RGBA);
+            // I
+            fill_rect(buf, w, h, rect(14, 4, 1, 5), WIN31_WHITE_RGBA);
+            // F
+            fill_rect(buf, w, h, rect(18, 4, 1, 5), WIN31_WHITE_RGBA);
+            fill_rect(buf, w, h, rect(19, 4, 2, 1), WIN31_WHITE_RGBA);
+            fill_rect(buf, w, h, rect(19, 6, 2, 1), WIN31_WHITE_RGBA);
+            // Form fields & checkboxes below header
+            for ly in [14, 18, 22] {
+                draw_rect_outline(buf, w, h, rect(7, ly, 3, 3), WIN31_BORDER_RGBA);
+                fill_rect(buf, w, h, rect(12, ly + 1, 11, 1), WIN31_ACTIVE_TITLE_RGBA);
+            }
+            // Small yellow pencil accent at bottom right
+            fill_rect(buf, w, h, rect(22, 22, 6, 3), WIN31_ICON_GOLD_RGBA);
+            draw_rect_outline(buf, w, h, rect(22, 22, 6, 3), WIN31_BORDER_RGBA);
+        }
+        Win31ProgmanIconKind::ReadMe => {
+            // Classic white document with folded dog-ear corner & blue text lines
+            fill_rect(buf, w, h, rect(5, 2, 22, 28), WIN31_WHITE_RGBA);
+            draw_rect_outline(buf, w, h, rect(5, 2, 22, 28), WIN31_BORDER_RGBA);
+            // Folded top-right dog-ear corner (6x6)
+            fill_rect(buf, w, h, rect(21, 2, 6, 6), WIN31_DIALOG_BG_RGBA);
+            fill_rect(buf, w, h, rect(21, 2, 1, 6), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(21, 7, 6, 1), WIN31_BORDER_RGBA);
+            // Clear outer corner triangle above diagonal and draw diagonal edge
+            for d in 0..6 {
+                for c in (d + 1)..6 {
+                    set_px(buf, w, h, ox + 21 + c, oy + 2 + d, WIN31_WINDOW_BG_RGBA);
+                }
+                set_px(buf, w, h, ox + 21 + d, oy + 2 + d, WIN31_BORDER_RGBA);
+            }
+            // Crisp blue text lines
+            for (ly, lw) in [(8, 11), (11, 15), (14, 14), (17, 15), (20, 12), (23, 15), (26, 9)] {
+                fill_rect(buf, w, h, rect(8, ly, lw, 1), EGA_BLUE);
+            }
+        }
+        Win31ProgmanIconKind::GroupMinimized => {
+            // Authentic Win 3.1 miniature group window icon with 6 tiny colorful icon dots inside
+            fill_rect(buf, w, h, rect(1, 3, 30, 26), WIN31_WHITE_RGBA);
+            draw_rect_outline(buf, w, h, rect(1, 3, 30, 26), WIN31_BORDER_RGBA);
+            // Miniature navy title bar
+            fill_rect(buf, w, h, rect(2, 4, 28, 5), WIN31_ACTIVE_TITLE_RGBA);
+            fill_rect(buf, w, h, rect(2, 9, 28, 1), WIN31_BORDER_RGBA);
+            // Tiny control-menu box on left and tiny caption button on right
+            fill_rect(buf, w, h, rect(2, 4, 4, 5), WIN31_DIALOG_BG_RGBA);
+            fill_rect(buf, w, h, rect(6, 4, 1, 5), WIN31_BORDER_RGBA);
+            fill_rect(buf, w, h, rect(26, 4, 4, 5), WIN31_DIALOG_BG_RGBA);
+            fill_rect(buf, w, h, rect(25, 4, 1, 5), WIN31_BORDER_RGBA);
+            // 6 tiny icon dots (3x2 grid) inside the miniature group window
+            let dot_colors = [
+                WIN31_ICON_GOLD_RGBA,
+                WIN31_ICON_TEAL_RGBA,
+                EGA_RED,
+                EGA_BLUE,
+                EGA_GREEN,
+                EGA_MAGENTA,
+            ];
+            for (idx, col) in dot_colors.iter().enumerate() {
+                let col_i = (idx % 3) as i32;
+                let row_i = (idx / 3) as i32;
+                let dx = 5 + col_i * 8;
+                let dy = 12 + row_i * 8;
+                fill_rect(buf, w, h, rect(dx, dy, 5, 5), *col);
+                draw_rect_outline(buf, w, h, rect(dx, dy, 5, 5), WIN31_BORDER_RGBA);
+            }
+        }
     }
 }
 
@@ -3321,5 +3984,95 @@ mod tests {
         assert_eq!(pm.wm_command(IDOK as usize, 0), WndProcResult::Handled);
         assert!(pm.exit_requested);
         assert!(pm.settings_saved);
+    }
+
+    #[test]
+    fn win31_progman_icons_are_crisp_distinct_32x32_pixel_art() {
+        let mut rendered: Vec<(Win31ProgmanIconKind, Vec<u8>)> = Vec::new();
+        for kind in Win31ProgmanIconKind::ALL {
+            let mut buf = vec![0xFFu8; 32 * 32 * 4];
+            draw_win31_progman_icon_32x32(&mut buf, 32, 32, 0, 0, kind);
+            // Every icon has a 1px black outline and multiple non-white EGA colors.
+            let has_black_outline = buf.chunks_exact(4).any(|px| px == WIN31_BORDER_RGBA);
+            assert!(has_black_outline, "{kind:?} missing 1px black outline");
+            let mut unique_colors: Vec<[u8; 4]> = Vec::new();
+            for px in buf.chunks_exact(4) {
+                let c = [px[0], px[1], px[2], px[3]];
+                if !unique_colors.contains(&c) {
+                    unique_colors.push(c);
+                }
+            }
+            assert!(
+                unique_colors.len() >= 4,
+                "{kind:?} looks like a flat placeholder (only {} colors)",
+                unique_colors.len()
+            );
+            rendered.push((kind, buf));
+        }
+
+        // All 9 icons must be visually distinct from each other.
+        for i in 0..rendered.len() {
+            for j in (i + 1)..rendered.len() {
+                assert_ne!(
+                    rendered[i].1, rendered[j].1,
+                    "{:?} and {:?} rendered identically",
+                    rendered[i].0, rendered[j].0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn win31_selected_label_highlight_is_tight_and_never_overlaps_icon() {
+        let label_style = TextStyle::regular(9.0);
+        let label = "Read Me";
+        let label_w = measure_text_px(label, label_style);
+        let label_h = 9;
+        let icon_center_x = 100;
+        let icon_top_y = 40;
+        let label_top_y = icon_top_y + ICON_SIZE_PX + 3;
+
+        let hl =
+            compute_selected_label_highlight_rect(icon_center_x, label_top_y, label_w, label_h);
+        assert_eq!(hl.w, label_w + 4);
+        assert_eq!(hl.h, label_h + 2);
+        assert!(hl.w < ICON_GRID_W - 8, "highlight must not stretch to full cell width");
+        assert!(
+            hl.y >= icon_top_y + ICON_SIZE_PX,
+            "highlight must sit strictly below the 32x32 icon"
+        );
+        assert_eq!(hl.x + hl.w / 2, icon_center_x);
+    }
+
+    #[test]
+    fn win31_frame_and_mdi_child_titlebars_match_canonical_metrics() {
+        let pm = ProgmanExeRecomp::new();
+        let w = 640usize;
+        let h = 480usize;
+        let frame = pm.render_rgba32(w as u32, h as u32);
+        let px_at = |x: usize, y: usize| -> [u8; 4] {
+            let idx = (y * w + x) * 4;
+            [frame[idx], frame[idx + 1], frame[idx + 2], frame[idx + 3]]
+        };
+
+        // 1px #000000 outer border
+        assert_eq!(px_at(0, 0), WIN31_BORDER_RGBA);
+        assert_eq!(px_at(320, 0), WIN31_BORDER_RGBA);
+        // 3px #C0C0C0 resize frame at y = 1, 2, 3
+        for y in 1..=3 {
+            assert_eq!(px_at(320, y), WIN31_DIALOG_BG_RGBA);
+        }
+        // Inner 1px #000000 border at y = 4
+        assert_eq!(px_at(320, 4), WIN31_BORDER_RGBA);
+        // Exact 19px #000080 active titlebar at y = 5..24 (at x = 40, clear of [-] and centered text)
+        for y in 5..24 {
+            assert_eq!(px_at(40, y), WIN31_ACTIVE_TITLE_RGBA);
+        }
+        // 1px #000000 separator below titlebar at y = 24
+        assert_eq!(px_at(40, 24), WIN31_BORDER_RGBA);
+        // Left [-] control-menu box at x = 6, y = 6 is #C0C0C0
+        assert_eq!(px_at(6, 6), WIN31_DIALOG_BG_RGBA);
+        // Right maximize button at x = w - 8, y = 6 is #C0C0C0
+        assert_eq!(px_at(w - 8, 6), WIN31_DIALOG_BG_RGBA);
     }
 }

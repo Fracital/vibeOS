@@ -10,6 +10,11 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::{Arc, Mutex};
+
+use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompHwnd, RecompMenuItem,
@@ -2621,11 +2626,154 @@ impl Default for PageMarginsState {
     }
 }
 
+/// Authentic Windows XP WordPad `CFormatBar` font point size dropdown list.
+pub const FORMAT_BAR_FONT_SIZES: &[u16] = &[
+    8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72,
+];
+
+/// Standard Windows XP WordPad `CFormatBar` font family dropdown list.
+pub const FORMAT_BAR_FONTS: &[&str] = &[
+    "Times New Roman",
+    "Arial",
+    "Courier New",
+    "Tahoma",
+    "Verdana",
+    "Georgia",
+    "Comic Sans MS",
+    "Trebuchet MS",
+];
+
+/// Character formatting span covering byte range `[start..end)` of `richedit_hwnd.text`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormatRun {
+    pub start: usize,
+    pub end: usize,
+    pub format: CharFormatState,
+}
+
+/// Interactive control on the WordPad Formatting toolbar (`CFormatBar`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormatBarButton {
+    FontCombo,
+    SizeCombo,
+    Bold,
+    Italic,
+    Underline,
+    Color,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    Bullets,
+}
+
+/// Interactive button on the WordPad Standard toolbar (`CToolBar`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandardToolbarButton {
+    New,
+    Open,
+    Save,
+    Print,
+    PrintPreview,
+    Find,
+    Cut,
+    Copy,
+    Paste,
+    Undo,
+    DateTime,
+}
+
+/// Pluggable host hook for WordPad File Open / Save / Save As operations (RTF, TXT, Unicode TXT).
+pub trait WordPadFileHook: Send + Sync {
+    fn on_open(&self, filename: &str) -> Result<Vec<u8>, String>;
+    fn on_save(
+        &self,
+        filename: &str,
+        doc_type: WordPadDocType,
+        data: &[u8],
+    ) -> Result<(), String>;
+}
+
+/// Thread-safe in-memory implementation of [`WordPadFileHook`] for testing and virtual filesystems.
+#[derive(Default)]
+pub struct MemoryFileHook {
+    files: Mutex<BTreeMap<String, Vec<u8>>>,
+}
+
+impl MemoryFileHook {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(&self, filename: impl Into<String>, data: impl Into<Vec<u8>>) {
+        if let Ok(mut map) = self.files.lock() {
+            map.insert(filename.into(), data.into());
+        }
+    }
+
+    pub fn get(&self, filename: &str) -> Option<Vec<u8>> {
+        self.files.lock().ok().and_then(|map| map.get(filename).cloned())
+    }
+
+    pub fn contains(&self, filename: &str) -> bool {
+        self.files
+            .lock()
+            .ok()
+            .map(|map| map.contains_key(filename))
+            .unwrap_or(false)
+    }
+
+    pub fn len(&self) -> usize {
+        self.files.lock().ok().map(|map| map.len()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl WordPadFileHook for MemoryFileHook {
+    fn on_open(&self, filename: &str) -> Result<Vec<u8>, String> {
+        let map = self
+            .files
+            .lock()
+            .map_err(|_| "file hook lock poisoned".to_string())?;
+        map.get(filename)
+            .cloned()
+            .ok_or_else(|| format!("file not found: {}", filename))
+    }
+
+    fn on_save(
+        &self,
+        filename: &str,
+        _doc_type: WordPadDocType,
+        data: &[u8],
+    ) -> Result<(), String> {
+        let mut map = self
+            .files
+            .lock()
+            .map_err(|_| "file hook lock poisoned".to_string())?;
+        map.insert(filename.to_string(), data.to_vec());
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct FileHookSlot(Arc<dyn WordPadFileHook>);
+
+impl fmt::Debug for FileHookSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FileHookSlot(<WordPadFileHook>)")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct UndoSnapshot {
     text: String,
     sel_start: usize,
     sel_end: usize,
+    format_runs: Vec<FormatRun>,
+    char_format: CharFormatState,
+    para_format: ParaFormatState,
 }
 
 /// Live reassembled Windows XP WordPad instance (`CWordPadApp` + `CMainFrame` + `CWordPadDoc` +
@@ -2666,6 +2814,18 @@ pub struct WinXpWordPadRecomp {
     pub last_command: Option<u32>,
     pub last_saved_text: Option<String>,
     pub exit_requested: bool,
+    pub format_runs: Vec<FormatRun>,
+    pub color_popup_open: bool,
+    pub font_popup_open: bool,
+    pub size_popup_open: bool,
+    pub last_saved_bytes: Option<Vec<u8>>,
+    pub last_io_error: Option<String>,
+    pub print_count: u32,
+    pub invalidate_count: u32,
+    pub pending_open_path: Option<String>,
+    file_hook: Option<FileHookSlot>,
+    viewport_w: i32,
+    viewport_h: i32,
     undo_snapshot: Option<UndoSnapshot>,
     active_dialog: Option<RecompDialogTree>,
     next_dialog_hwnd: u32,
@@ -2674,6 +2834,160 @@ pub struct WinXpWordPadRecomp {
 impl Default for WinXpWordPadRecomp {
     fn default() -> Self {
         Self::new(0x0003_0000, 640, 480)
+    }
+}
+
+fn clamp_char_boundary(s: &str, idx: usize) -> usize {
+    let mut pos = idx.min(s.len());
+    while pos > 0 && !s.is_char_boundary(pos) {
+        pos -= 1;
+    }
+    pos
+}
+
+fn status_prompt_first_line(id: u32) -> Option<&'static str> {
+    load_string(id).map(|s| s.split('\n').next().unwrap_or(s))
+}
+
+fn rgb_to_rgba(rgb: u32) -> [u8; 4] {
+    [
+        ((rgb >> 16) & 0xFF) as u8,
+        ((rgb >> 8) & 0xFF) as u8,
+        (rgb & 0xFF) as u8,
+        0xFF,
+    ]
+}
+
+fn fill_px_rect(buf: &mut [u8], stride_w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
+    let x0 = r.x.max(0) as usize;
+    let y0 = r.y.max(0) as usize;
+    let x1 = (r.x + r.w).max(0).min(stride_w as i32) as usize;
+    let y1 = (r.y + r.h).max(0).min(h as i32) as usize;
+    for y in y0..y1 {
+        let row = y * stride_w;
+        for x in x0..x1 {
+            let idx = (row + x) * 4;
+            if idx + 4 <= buf.len() {
+                buf[idx..idx + 4].copy_from_slice(&rgba);
+            }
+        }
+    }
+}
+
+fn draw_rect_border(buf: &mut [u8], stride_w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    fill_px_rect(buf, stride_w, h, PxRect { x: r.x, y: r.y, w: r.w, h: 1 }, rgba);
+    fill_px_rect(
+        buf,
+        stride_w,
+        h,
+        PxRect {
+            x: r.x,
+            y: r.y + r.h - 1,
+            w: r.w,
+            h: 1,
+        },
+        rgba,
+    );
+    fill_px_rect(buf, stride_w, h, PxRect { x: r.x, y: r.y, w: 1, h: r.h }, rgba);
+    fill_px_rect(
+        buf,
+        stride_w,
+        h,
+        PxRect {
+            x: r.x + r.w - 1,
+            y: r.y,
+            w: 1,
+            h: r.h,
+        },
+        rgba,
+    );
+}
+
+fn draw_bevel_rect(buf: &mut [u8], stride_w: usize, h: usize, r: PxRect, raised: bool) {
+    if r.w < 2 || r.h < 2 {
+        return;
+    }
+    let tl = if raised {
+        [0xFF, 0xFF, 0xFF, 0xFF]
+    } else {
+        [0x80, 0x80, 0x80, 0xFF]
+    };
+    let br = if raised {
+        [0x80, 0x80, 0x80, 0xFF]
+    } else {
+        [0xFF, 0xFF, 0xFF, 0xFF]
+    };
+    fill_px_rect(buf, stride_w, h, PxRect { x: r.x, y: r.y, w: r.w, h: 1 }, tl);
+    fill_px_rect(buf, stride_w, h, PxRect { x: r.x, y: r.y, w: 1, h: r.h }, tl);
+    fill_px_rect(
+        buf,
+        stride_w,
+        h,
+        PxRect {
+            x: r.x,
+            y: r.y + r.h - 1,
+            w: r.w,
+            h: 1,
+        },
+        br,
+    );
+    fill_px_rect(
+        buf,
+        stride_w,
+        h,
+        PxRect {
+            x: r.x + r.w - 1,
+            y: r.y,
+            w: 1,
+            h: r.h,
+        },
+        br,
+    );
+}
+
+fn doc_type_from_filename(filename: &str) -> WordPadDocType {
+    let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".rtf") {
+        WordPadDocType::Rtf
+    } else if lower.ends_with(".doc") {
+        WordPadDocType::Word6
+    } else if lower.ends_with(".wri") {
+        WordPadDocType::Write
+    } else if lower.ends_with(".txt") {
+        WordPadDocType::Text
+    } else {
+        WordPadDocType::Rtf
+    }
+}
+
+fn is_mono_font(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("courier") || lower.contains("consolas") || lower.contains("fixed")
+}
+
+fn rtf_escape_text(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '{' => out.push_str("\\{"),
+            '}' => out.push_str("\\}"),
+            '\r' => {}
+            '\n' => out.push_str("\\par\n"),
+            '\t' => out.push_str("\\tab "),
+            c if (c as u32) < 0x80 => out.push(c),
+            c => {
+                let code = c as u32;
+                if code <= 0xFFFF {
+                    let signed = code as i16;
+                    out.push_str(&format!("\\u{}?", signed));
+                } else {
+                    out.push('?');
+                }
+            }
+        }
     }
 }
 
@@ -2809,6 +3123,18 @@ impl WinXpWordPadRecomp {
             last_command: None,
             last_saved_text: None,
             exit_requested: false,
+            format_runs: Vec::new(),
+            color_popup_open: false,
+            font_popup_open: false,
+            size_popup_open: false,
+            last_saved_bytes: None,
+            last_io_error: None,
+            print_count: 0,
+            invalidate_count: 0,
+            pending_open_path: None,
+            file_hook: None,
+            viewport_w: width,
+            viewport_h: height,
             undo_snapshot: None,
             active_dialog: None,
             next_dialog_hwnd: root_hwnd + 0x100,
@@ -2821,20 +3147,949 @@ impl WinXpWordPadRecomp {
 
     pub fn open_document(&mut self, filename: impl Into<String>, text: impl Into<String>) {
         self.filename = filename.into();
-        self.richedit_hwnd.text = text.into();
+        let body = text.into();
+        self.doc_type = doc_type_from_filename(&self.filename);
+        self.richedit_hwnd.text = body;
         self.sel_start = 0;
         self.sel_end = 0;
         self.modified = false;
         self.undo_snapshot = None;
+        self.last_io_error = None;
+        self.color_popup_open = false;
+        self.font_popup_open = false;
+        self.size_popup_open = false;
+        self.format_runs.clear();
+        if !self.richedit_hwnd.text.is_empty() {
+            self.format_runs.push(FormatRun {
+                start: 0,
+                end: self.richedit_hwnd.text.len(),
+                format: self.char_format.clone(),
+            });
+        }
         self.title = format!("{} - WordPad", self.filename);
     }
 
     pub fn set_selection(&mut self, start: usize, end: usize) {
-        let len = self.richedit_hwnd.text.len();
-        let s = start.min(len);
-        let e = end.min(len);
+        let s = clamp_char_boundary(&self.richedit_hwnd.text, start);
+        let e = clamp_char_boundary(&self.richedit_hwnd.text, end);
         self.sel_start = s.min(e);
         self.sel_end = s.max(e);
+    }
+
+    /// Resizes the WordPad frame and recalculates all child bar and RichEdit rects.
+    pub fn resize(&mut self, width: i32, height: i32) {
+        self.viewport_w = width.max(1);
+        self.viewport_h = height.max(1);
+        self.relayout_bars();
+    }
+
+    /// Returns the active character format at `byte_offset`, falling back to `self.char_format`.
+    pub fn format_at(&self, byte_offset: usize) -> CharFormatState {
+        for run in &self.format_runs {
+            if byte_offset >= run.start && byte_offset < run.end {
+                return run.format.clone();
+            }
+        }
+        self.char_format.clone()
+    }
+
+    /// Updates font family on the active format and any selected text range.
+    pub fn set_font_name(&mut self, name: impl Into<String>) {
+        let font = name.into();
+        self.push_undo();
+        self.apply_format_to_selection(|cf| cf.font_name = font.clone());
+        self.font_popup_open = false;
+        self.statusbar_hwnd.text = format!("Font: {}", self.char_format.font_name);
+    }
+
+    /// Updates font size in points (clamped to authentic XP WordPad range 1..=1638)
+    /// on the active format and any selected text range.
+    pub fn set_font_size(&mut self, size_pt: u16) {
+        let clamped = size_pt.clamp(1, 1638);
+        self.push_undo();
+        self.apply_format_to_selection(|cf| cf.font_size_pt = clamped);
+        self.size_popup_open = false;
+        self.statusbar_hwnd.text = format!("Font Size: {} pt", clamped);
+    }
+
+    /// Updates text color (`0x00RRGGBB`) on the active format and any selected text range.
+    pub fn set_char_color(&mut self, color_rgb: u32) {
+        let rgb = color_rgb & 0x00FF_FFFF;
+        self.push_undo();
+        self.apply_format_to_selection(|cf| cf.color_rgb = rgb);
+        self.color_popup_open = false;
+    }
+
+    /// Inserts `text` at the current caret/selection using the active `char_format`.
+    pub fn insert_text(&mut self, text: &str) {
+        self.replace_selection(text);
+    }
+
+    /// Handles a single typed character (printable char, newline, tab, or backspace).
+    pub fn char_input(&mut self, ch: char) -> bool {
+        match ch {
+            '\u{0008}' => self.wm_command(ID_PEN_BACKSPACE),
+            '\r' | '\n' => {
+                self.replace_selection("\r\n");
+                true
+            }
+            '\t' => {
+                self.replace_selection("\t");
+                true
+            }
+            c if !c.is_control() => {
+                let mut buf = [0u8; 4];
+                self.replace_selection(c.encode_utf8(&mut buf));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Handles a Win32 `WM_KEYDOWN` event, translating `ACCEL_MAIN` shortcuts first.
+    pub fn key_down(&mut self, vk: u16, ctrl: bool, shift: bool, alt: bool) -> bool {
+        let mut virt: u16 = 0x0001; // FVIRTKEY
+        if shift {
+            virt |= 0x0004;
+        }
+        if ctrl {
+            virt |= 0x0008;
+        }
+        if alt {
+            virt |= 0x0010;
+        }
+        // ACCEL_128 uses FNOINVERT (0x0002) on most entries; test with and without it.
+        if let Some(cmd) = self
+            .translate_accelerator(virt | 0x0002, vk)
+            .or_else(|| self.translate_accelerator(virt, vk))
+        {
+            return self.wm_command(cmd as u32);
+        }
+        match vk {
+            0x08 => self.wm_command(ID_PEN_BACKSPACE), // VK_BACK
+            0x2E => {
+                // VK_DELETE
+                if self.sel_start < self.sel_end {
+                    self.replace_selection("");
+                } else if self.sel_end < self.richedit_hwnd.text.len() {
+                    let next = self.richedit_hwnd.text[self.sel_end..]
+                        .chars()
+                        .next()
+                        .map(|c| self.sel_end + c.len_utf8())
+                        .unwrap_or(self.sel_end);
+                    self.sel_end = next;
+                    self.replace_selection("");
+                }
+                true
+            }
+            0x25 => {
+                // VK_LEFT
+                if self.sel_start > 0 {
+                    let prev = self.richedit_hwnd.text[..self.sel_start]
+                        .char_indices()
+                        .last()
+                        .map(|(idx, _)| idx)
+                        .unwrap_or(0);
+                    self.sel_start = prev;
+                    if !shift {
+                        self.sel_end = prev;
+                    }
+                } else if !shift {
+                    self.sel_end = self.sel_start;
+                }
+                true
+            }
+            0x27 => {
+                // VK_RIGHT
+                let len = self.richedit_hwnd.text.len();
+                if self.sel_end < len {
+                    let next = self.richedit_hwnd.text[self.sel_end..]
+                        .chars()
+                        .next()
+                        .map(|c| self.sel_end + c.len_utf8())
+                        .unwrap_or(len);
+                    self.sel_end = next;
+                    if !shift {
+                        self.sel_start = next;
+                    }
+                } else if !shift {
+                    self.sel_start = self.sel_end;
+                }
+                true
+            }
+            0x24 => {
+                // VK_HOME
+                self.sel_start = 0;
+                if !shift {
+                    self.sel_end = 0;
+                }
+                true
+            }
+            0x23 => {
+                // VK_END
+                let len = self.richedit_hwnd.text.len();
+                self.sel_end = len;
+                if !shift {
+                    self.sel_start = len;
+                }
+                true
+            }
+            0x1B => {
+                // VK_ESCAPE
+                if self.active_dialog.is_some() {
+                    self.active_dialog = None;
+                    return true;
+                }
+                if self.color_popup_open || self.font_popup_open || self.size_popup_open {
+                    self.color_popup_open = false;
+                    self.font_popup_open = false;
+                    self.size_popup_open = false;
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Installs a host file hook for Open/Save RTF and TXT operations.
+    pub fn set_file_hook(&mut self, hook: Arc<dyn WordPadFileHook>) {
+        self.file_hook = Some(FileHookSlot(hook));
+    }
+
+    /// Removes any installed file hook.
+    pub fn clear_file_hook(&mut self) {
+        self.file_hook = None;
+    }
+
+    /// Serializes the current document to RTF 1.x preserving fonts, colors, bold, italic,
+    /// underline, font sizes, paragraph alignment, indents, tab stops, and bullets.
+    pub fn export_rtf(&self) -> String {
+        let mut fonts: Vec<String> = Vec::new();
+        let mut colors: Vec<u32> = Vec::new();
+        let runs = self.effective_runs();
+        {
+            let mut add_font = |name: &str| {
+                if !fonts.iter().any(|f| f == name) {
+                    fonts.push(name.to_string());
+                }
+            };
+            let mut add_color = |rgb: u32| {
+                let masked = rgb & 0x00FF_FFFF;
+                if !colors.contains(&masked) {
+                    colors.push(masked);
+                }
+            };
+            add_font(&self.char_format.font_name);
+            add_color(self.char_format.color_rgb);
+            for run in &runs {
+                add_font(&run.format.font_name);
+                add_color(run.format.color_rgb);
+            }
+        }
+
+        let font_index = |name: &str| -> usize {
+            fonts.iter().position(|f| f == name).unwrap_or(0)
+        };
+        let color_index = |rgb: u32| -> usize {
+            let masked = rgb & 0x00FF_FFFF;
+            colors.iter().position(|&c| c == masked).map_or(1, |p| p + 1)
+        };
+
+        let mut out = String::from("{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl");
+        for (i, f) in fonts.iter().enumerate() {
+            let family = if is_mono_font(f) { "fmodern" } else { "froman" };
+            out.push_str(&format!("{{\\f{}\\{} {};}}", i, family, f));
+        }
+        out.push_str("}{\\colortbl ;");
+        for &c in &colors {
+            let r = (c >> 16) & 0xFF;
+            let g = (c >> 8) & 0xFF;
+            let b = c & 0xFF;
+            out.push_str(&format!("\\red{}\\green{}\\blue{};", r, g, b));
+        }
+        out.push_str("}\\viewkind4\\uc1\\pard");
+
+        match self.para_format.alignment {
+            ParaAlignment::Left => out.push_str("\\ql"),
+            ParaAlignment::Center => out.push_str("\\qc"),
+            ParaAlignment::Right => out.push_str("\\qr"),
+        }
+        if self.para_format.left_indent_twips != 0 {
+            out.push_str(&format!("\\li{}", self.para_format.left_indent_twips));
+        }
+        if self.para_format.right_indent_twips != 0 {
+            out.push_str(&format!("\\ri{}", self.para_format.right_indent_twips));
+        }
+        if self.para_format.first_line_indent_twips != 0 {
+            out.push_str(&format!("\\fi{}", self.para_format.first_line_indent_twips));
+        }
+        for &tx in &self.para_format.tab_stops_twips {
+            out.push_str(&format!("\\tx{}", tx));
+        }
+        if self.para_format.bullet {
+            out.push_str("{\\*\\pn\\pnlvlblt\\pnf0{\\pntxtb\\'B7}}");
+        }
+
+        let text = &self.richedit_hwnd.text;
+        if runs.is_empty() {
+            let f_idx = font_index(&self.char_format.font_name);
+            let c_idx = color_index(self.char_format.color_rgb);
+            out.push_str(&format!(
+                "\\f{}\\fs{}\\cf{}",
+                f_idx,
+                self.char_format.font_size_pt * 2,
+                c_idx
+            ));
+            if self.char_format.bold {
+                out.push_str("\\b");
+            }
+            if self.char_format.italic {
+                out.push_str("\\i");
+            }
+            if self.char_format.underline {
+                out.push_str("\\ul");
+            }
+            out.push(' ');
+        } else {
+            for run in runs {
+                let start = clamp_char_boundary(text, run.start);
+                let end = clamp_char_boundary(text, run.end);
+                if start >= end {
+                    continue;
+                }
+                let f_idx = font_index(&run.format.font_name);
+                let c_idx = color_index(run.format.color_rgb);
+                out.push('{');
+                out.push_str(&format!(
+                    "\\f{}\\fs{}\\cf{}",
+                    f_idx,
+                    run.format.font_size_pt * 2,
+                    c_idx
+                ));
+                if run.format.bold {
+                    out.push_str("\\b");
+                }
+                if run.format.italic {
+                    out.push_str("\\i");
+                }
+                if run.format.underline {
+                    out.push_str("\\ul");
+                }
+                out.push(' ');
+                rtf_escape_text(&mut out, &text[start..end]);
+                out.push('}');
+            }
+        }
+        out.push('}');
+        out
+    }
+
+    /// Parses an RTF 1.x string into the live WordPad document, restoring text, per-run
+    /// character formatting, and paragraph formatting.
+    pub fn import_rtf(&mut self, filename: impl Into<String>, rtf: &str) -> Result<(), String> {
+        let trimmed = rtf.trim_start();
+        if !trimmed.starts_with("{\\rtf") {
+            return Err("invalid RTF header: expected {\\rtf".to_string());
+        }
+
+        #[derive(Clone)]
+        struct RtfState {
+            fmt: CharFormatState,
+            skip: bool,
+            in_fonttbl: bool,
+            in_colortbl: bool,
+            cur_font_idx: Option<usize>,
+            cur_font_name: String,
+        }
+
+        let mut font_table: BTreeMap<usize, String> = BTreeMap::new();
+        let mut color_table: Vec<u32> = Vec::new();
+        let mut cur_r: u32 = 0;
+        let mut cur_g: u32 = 0;
+        let mut cur_b: u32 = 0;
+        let mut color_has_value = false;
+
+        let mut para = ParaFormatState::default();
+        let mut out_text = String::new();
+        let mut out_runs: Vec<FormatRun> = Vec::new();
+
+        let mut stack: Vec<RtfState> = Vec::new();
+        let mut state = RtfState {
+            fmt: CharFormatState::default(),
+            skip: false,
+            in_fonttbl: false,
+            in_colortbl: false,
+            cur_font_idx: None,
+            cur_font_name: String::new(),
+        };
+
+        let bytes = trimmed.as_bytes();
+        let mut i = 0usize;
+        let mut uc_skip: usize = 1;
+
+        while i < bytes.len() {
+            let b = bytes[i];
+            match b {
+                b'{' => {
+                    stack.push(state.clone());
+                    i += 1;
+                }
+                b'}' => {
+                    if state.in_fonttbl {
+                        if let Some(idx) = state.cur_font_idx {
+                            let clean = state.cur_font_name.trim().trim_end_matches(';').trim();
+                            if !clean.is_empty() {
+                                font_table.insert(idx, clean.to_string());
+                            }
+                        }
+                    }
+                    if let Some(prev) = stack.pop() {
+                        state = prev;
+                    }
+                    i += 1;
+                }
+                b'\\' => {
+                    i += 1;
+                    if i >= bytes.len() {
+                        break;
+                    }
+                    let c = bytes[i];
+                    match c {
+                        b'\\' | b'{' | b'}' => {
+                            if !state.skip && !state.in_fonttbl && !state.in_colortbl {
+                                push_rtf_char(&mut out_text, &mut out_runs, c as char, &state.fmt);
+                            }
+                            i += 1;
+                        }
+                        b'*' => {
+                            // Check if this is the bullet destination `{\*\pn\pnlvlblt...}`
+                            let rest = &trimmed[i..];
+                            if rest.starts_with("*\\pn\\pnlvlblt") {
+                                para.bullet = true;
+                            }
+                            state.skip = true;
+                            i += 1;
+                        }
+                        b'\'' => {
+                            if i + 2 < bytes.len() {
+                                let hex = &trimmed[i + 1..i + 3];
+                                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                                    if !state.skip && !state.in_fonttbl && !state.in_colortbl {
+                                        push_rtf_char(
+                                            &mut out_text,
+                                            &mut out_runs,
+                                            val as char,
+                                            &state.fmt,
+                                        );
+                                    }
+                                }
+                                i += 3;
+                            } else {
+                                i += 1;
+                            }
+                        }
+                        b'~' => {
+                            if !state.skip && !state.in_fonttbl && !state.in_colortbl {
+                                push_rtf_char(&mut out_text, &mut out_runs, ' ', &state.fmt);
+                            }
+                            i += 1;
+                        }
+                        b'\r' | b'\n' => {
+                            if !state.skip && !state.in_fonttbl && !state.in_colortbl {
+                                push_rtf_char(&mut out_text, &mut out_runs, '\n', &state.fmt);
+                            }
+                            i += 1;
+                        }
+                        b'a'..=b'z' | b'A'..=b'Z' => {
+                            let w_start = i;
+                            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                                i += 1;
+                            }
+                            let word = &trimmed[w_start..i];
+                            let mut neg = false;
+                            if i < bytes.len() && bytes[i] == b'-' {
+                                neg = true;
+                                i += 1;
+                            }
+                            let n_start = i;
+                            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                                i += 1;
+                            }
+                            let param: Option<i32> = if i > n_start {
+                                trimmed[n_start..i]
+                                    .parse::<i32>()
+                                    .ok()
+                                    .map(|v| if neg { -v } else { v })
+                            } else {
+                                None
+                            };
+                            if i < bytes.len() && bytes[i] == b' ' {
+                                i += 1;
+                            }
+
+                            match word {
+                                "fonttbl" => state.in_fonttbl = true,
+                                "colortbl" => {
+                                    state.in_colortbl = true;
+                                    cur_r = 0;
+                                    cur_g = 0;
+                                    cur_b = 0;
+                                    color_has_value = false;
+                                }
+                                "info" | "stylesheet" | "header" | "footer" | "pict" => {
+                                    state.skip = true;
+                                }
+                                "red" if state.in_colortbl => {
+                                    cur_r = param.unwrap_or(0).clamp(0, 255) as u32;
+                                    color_has_value = true;
+                                }
+                                "green" if state.in_colortbl => {
+                                    cur_g = param.unwrap_or(0).clamp(0, 255) as u32;
+                                    color_has_value = true;
+                                }
+                                "blue" if state.in_colortbl => {
+                                    cur_b = param.unwrap_or(0).clamp(0, 255) as u32;
+                                    color_has_value = true;
+                                }
+                                "f" => {
+                                    let idx = param.unwrap_or(0).max(0) as usize;
+                                    if state.in_fonttbl {
+                                        state.cur_font_idx = Some(idx);
+                                        state.cur_font_name.clear();
+                                    } else if let Some(name) = font_table.get(&idx) {
+                                        state.fmt.font_name = name.clone();
+                                    }
+                                }
+                                "b" if !state.skip => {
+                                    state.fmt.bold = param.unwrap_or(1) != 0;
+                                }
+                                "i" if !state.skip => {
+                                    state.fmt.italic = param.unwrap_or(1) != 0;
+                                }
+                                "ul" if !state.skip => {
+                                    state.fmt.underline = param.unwrap_or(1) != 0;
+                                }
+                                "ulnone" if !state.skip => {
+                                    state.fmt.underline = false;
+                                }
+                                "fs" if !state.skip => {
+                                    let half_pts = param.unwrap_or(20).clamp(2, 3276) as u16;
+                                    state.fmt.font_size_pt = (half_pts / 2).max(1);
+                                }
+                                "cf" if !state.skip => {
+                                    let idx = param.unwrap_or(0).max(0) as usize;
+                                    if idx == 0 {
+                                        state.fmt.color_rgb = 0x000000;
+                                    } else if let Some(&rgb) = color_table.get(idx) {
+                                        state.fmt.color_rgb = rgb;
+                                    } else if let Some(&rgb) = color_table.get(idx.saturating_sub(1))
+                                    {
+                                        state.fmt.color_rgb = rgb;
+                                    }
+                                }
+                                "ql" if !state.skip => para.alignment = ParaAlignment::Left,
+                                "qc" if !state.skip => para.alignment = ParaAlignment::Center,
+                                "qr" if !state.skip => para.alignment = ParaAlignment::Right,
+                                "li" if !state.skip => para.left_indent_twips = param.unwrap_or(0),
+                                "ri" if !state.skip => para.right_indent_twips = param.unwrap_or(0),
+                                "fi" if !state.skip => {
+                                    para.first_line_indent_twips = param.unwrap_or(0);
+                                }
+                                "tx" if !state.skip => {
+                                    let tx = param.unwrap_or(0);
+                                    if (0..=MAX_TAB_TWIPS).contains(&tx)
+                                        && !para.tab_stops_twips.contains(&tx)
+                                    {
+                                        para.tab_stops_twips.push(tx);
+                                        para.tab_stops_twips.sort_unstable();
+                                    }
+                                }
+                                "par" | "line" if !state.skip && !state.in_fonttbl => {
+                                    push_rtf_char(&mut out_text, &mut out_runs, '\n', &state.fmt);
+                                }
+                                "tab" if !state.skip && !state.in_fonttbl => {
+                                    push_rtf_char(&mut out_text, &mut out_runs, '\t', &state.fmt);
+                                }
+                                "uc" => {
+                                    uc_skip = param.unwrap_or(1).max(0) as usize;
+                                }
+                                "u" if !state.skip && !state.in_fonttbl => {
+                                    if let Some(code) = param {
+                                        let u = if code < 0 {
+                                            (code + 65536) as u32
+                                        } else {
+                                            code as u32
+                                        };
+                                        if let Some(ch) = char::from_u32(u) {
+                                            push_rtf_char(
+                                                &mut out_text,
+                                                &mut out_runs,
+                                                ch,
+                                                &state.fmt,
+                                            );
+                                        }
+                                        // Skip fallback ANSI characters
+                                        let mut skipped = 0;
+                                        while skipped < uc_skip
+                                            && i < bytes.len()
+                                            && bytes[i] != b'{'
+                                            && bytes[i] != b'}'
+                                            && bytes[i] != b'\\'
+                                        {
+                                            i += 1;
+                                            skipped += 1;
+                                        }
+                                    }
+                                }
+                                "plain" if !state.skip => {
+                                    state.fmt.bold = false;
+                                    state.fmt.italic = false;
+                                    state.fmt.underline = false;
+                                    state.fmt.color_rgb = 0x000000;
+                                    state.fmt.font_size_pt = 10;
+                                }
+                                _ => {}
+                            }
+                        }
+                        _ => {
+                            i += 1;
+                        }
+                    }
+                }
+                b'\r' | b'\n' => {
+                    i += 1;
+                }
+                _ => {
+                    let ch = trimmed[i..].chars().next().unwrap();
+                    let ch_len = ch.len_utf8();
+                    if state.in_colortbl {
+                        if ch == ';' {
+                            if color_has_value {
+                                color_table.push((cur_r << 16) | (cur_g << 8) | cur_b);
+                            } else {
+                                // Leading `;` in colortbl reserves index 0 (auto/default color)
+                                color_table.push(0x000000);
+                            }
+                            cur_r = 0;
+                            cur_g = 0;
+                            cur_b = 0;
+                            color_has_value = false;
+                        }
+                    } else if state.in_fonttbl {
+                        if ch == ';' {
+                            if let Some(idx) = state.cur_font_idx {
+                                let clean = state.cur_font_name.trim();
+                                if !clean.is_empty() {
+                                    font_table.insert(idx, clean.to_string());
+                                }
+                            }
+                            state.cur_font_name.clear();
+                        } else {
+                            state.cur_font_name.push(ch);
+                        }
+                    } else if !state.skip {
+                        push_rtf_char(&mut out_text, &mut out_runs, ch, &state.fmt);
+                    }
+                    i += ch_len;
+                }
+            }
+        }
+
+        self.filename = filename.into();
+        self.doc_type = WordPadDocType::Rtf;
+        self.richedit_hwnd.text = out_text;
+        self.format_runs = out_runs;
+        if let Some(first) = self.format_runs.first() {
+            self.char_format = first.format.clone();
+        } else {
+            self.char_format = state.fmt;
+        }
+        self.para_format = para;
+        self.sel_start = 0;
+        self.sel_end = 0;
+        self.modified = false;
+        self.undo_snapshot = None;
+        self.last_io_error = None;
+        self.color_popup_open = false;
+        self.font_popup_open = false;
+        self.size_popup_open = false;
+        self.title = format!("{} - WordPad", self.filename);
+        self.statusbar_hwnd.text = format!("Opened {}", self.filename);
+        Ok(())
+    }
+
+    /// Exports the document as plain text.
+    pub fn export_txt(&self) -> String {
+        self.richedit_hwnd.text.clone()
+    }
+
+    /// Loads plain text into the document with `WordPadDocType::Text`.
+    pub fn import_txt(&mut self, filename: impl Into<String>, text: &str) {
+        self.open_document(filename, text);
+        self.doc_type = WordPadDocType::Text;
+        self.statusbar_hwnd.text = format!("Opened {}", self.filename);
+    }
+
+    /// Serializes the document according to `self.doc_type` (RTF 1.x, UTF-16LE Unicode TXT, or TXT).
+    pub fn save_bytes(&self) -> Vec<u8> {
+        match self.doc_type {
+            WordPadDocType::Rtf => self.export_rtf().into_bytes(),
+            WordPadDocType::UnicodeText => {
+                let mut out = Vec::with_capacity(2 + self.richedit_hwnd.text.len() * 2);
+                out.extend_from_slice(&[0xFF, 0xFE]); // UTF-16LE BOM
+                for unit in self.richedit_hwnd.text.encode_utf16() {
+                    out.extend_from_slice(&unit.to_le_bytes());
+                }
+                out
+            }
+            WordPadDocType::Text | WordPadDocType::Word6 | WordPadDocType::Write => {
+                self.export_txt().into_bytes()
+            }
+        }
+    }
+
+    /// Auto-detects RTF 1.x, UTF-16LE Unicode TXT, or plain UTF-8 TXT from raw bytes and loads it.
+    pub fn open_bytes(
+        &mut self,
+        filename: impl Into<String>,
+        data: &[u8],
+    ) -> Result<WordPadDocType, String> {
+        let fname = filename.into();
+        if data.starts_with(b"{\\rtf") {
+            let s = String::from_utf8_lossy(data).into_owned();
+            self.import_rtf(fname, &s)?;
+            return Ok(WordPadDocType::Rtf);
+        }
+        if data.len() >= 2 && data[0] == 0xFF && data[1] == 0xFE {
+            let mut units = Vec::with_capacity((data.len() - 2) / 2);
+            for chunk in data[2..].chunks_exact(2) {
+                units.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+            }
+            let text = String::from_utf16_lossy(&units);
+            self.open_document(fname, text);
+            self.doc_type = WordPadDocType::UnicodeText;
+            self.statusbar_hwnd.text = format!("Opened {}", self.filename);
+            return Ok(WordPadDocType::UnicodeText);
+        }
+        let slice = if data.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            &data[3..]
+        } else {
+            data
+        };
+        let text = String::from_utf8_lossy(slice).into_owned();
+        if text.trim_start().starts_with("{\\rtf") {
+            self.import_rtf(fname, &text)?;
+            return Ok(WordPadDocType::Rtf);
+        }
+        self.import_txt(fname, &text);
+        Ok(WordPadDocType::Text)
+    }
+
+    /// Opens `filename` through the installed [`WordPadFileHook`].
+    pub fn open_via_hook(&mut self, filename: &str) -> Result<WordPadDocType, String> {
+        let Some(hook) = self.file_hook.clone() else {
+            let err = "no file hook installed".to_string();
+            self.last_io_error = Some(err.clone());
+            return Err(err);
+        };
+        match hook.0.on_open(filename) {
+            Ok(bytes) => {
+                let res = self.open_bytes(filename, &bytes);
+                if let Err(ref e) = res {
+                    self.last_io_error = Some(e.clone());
+                }
+                res
+            }
+            Err(e) => {
+                self.last_io_error = Some(e.clone());
+                self.statusbar_hwnd.text = format!("Open failed: {}", e);
+                Err(e)
+            }
+        }
+    }
+
+    /// Saves the current document (optionally under a new `filename`) through the installed
+    /// [`WordPadFileHook`], serializing as RTF or TXT according to `self.doc_type` (or filename
+    /// extension when renaming).
+    pub fn save_via_hook(&mut self, filename: Option<&str>) -> Result<usize, String> {
+        if let Some(new_name) = filename {
+            self.filename = new_name.to_string();
+            self.title = format!("{} - WordPad", self.filename);
+            let lower = new_name.to_ascii_lowercase();
+            if lower.ends_with(".rtf") {
+                self.doc_type = WordPadDocType::Rtf;
+            } else if lower.ends_with(".txt") && self.doc_type == WordPadDocType::Rtf {
+                self.doc_type = WordPadDocType::Text;
+            }
+        }
+        let bytes = self.save_bytes();
+        let len = bytes.len();
+        if let Some(hook) = self.file_hook.clone() {
+            if let Err(e) = hook.0.on_save(&self.filename, self.doc_type, &bytes) {
+                self.last_io_error = Some(e.clone());
+                self.statusbar_hwnd.text = format!("Save failed: {}", e);
+                return Err(e);
+            }
+        } else {
+            let err = "no file hook installed".to_string();
+            self.last_io_error = Some(err.clone());
+            return Err(err);
+        }
+        self.last_saved_text = Some(self.richedit_hwnd.text.clone());
+        self.last_saved_bytes = Some(bytes);
+        self.last_io_error = None;
+        self.modified = false;
+        self.statusbar_hwnd.text = format!("Saved {}", self.filename);
+        Ok(len)
+    }
+
+    fn effective_runs(&self) -> Vec<FormatRun> {
+        let len = self.richedit_hwnd.text.len();
+        if len == 0 {
+            return Vec::new();
+        }
+        if self.format_runs.is_empty() {
+            return vec![FormatRun {
+                start: 0,
+                end: len,
+                format: self.char_format.clone(),
+            }];
+        }
+        let mut out = Vec::with_capacity(self.format_runs.len() + 1);
+        let mut cursor = 0usize;
+        for run in &self.format_runs {
+            let s = run.start.min(len);
+            let e = run.end.min(len);
+            if s >= e {
+                continue;
+            }
+            if s > cursor {
+                out.push(FormatRun {
+                    start: cursor,
+                    end: s,
+                    format: self.char_format.clone(),
+                });
+            }
+            out.push(FormatRun {
+                start: s.max(cursor),
+                end: e,
+                format: run.format.clone(),
+            });
+            cursor = cursor.max(e);
+        }
+        if cursor < len {
+            out.push(FormatRun {
+                start: cursor,
+                end: len,
+                format: self.char_format.clone(),
+            });
+        }
+        out
+    }
+
+    fn normalize_runs(&mut self) {
+        let len = self.richedit_hwnd.text.len();
+        self.format_runs.retain(|r| r.start < r.end && r.start < len);
+        for r in &mut self.format_runs {
+            r.end = r.end.min(len);
+        }
+        self.format_runs.sort_by_key(|r| r.start);
+        let mut merged: Vec<FormatRun> = Vec::with_capacity(self.format_runs.len());
+        for run in self.format_runs.drain(..) {
+            if let Some(last) = merged.last_mut() {
+                if last.end == run.start && last.format == run.format {
+                    last.end = run.end;
+                    continue;
+                }
+            }
+            merged.push(run);
+        }
+        self.format_runs = merged;
+    }
+
+    fn apply_format_to_selection<F: Fn(&mut CharFormatState)>(&mut self, f: F) {
+        f(&mut self.char_format);
+        if self.sel_start < self.sel_end {
+            let sel_s = self.sel_start;
+            let sel_e = self.sel_end;
+            let existing = self.effective_runs();
+            let mut next: Vec<FormatRun> = Vec::with_capacity(existing.len() + 2);
+            for run in existing {
+                if run.end <= sel_s || run.start >= sel_e {
+                    next.push(run);
+                    continue;
+                }
+                if run.start < sel_s {
+                    next.push(FormatRun {
+                        start: run.start,
+                        end: sel_s,
+                        format: run.format.clone(),
+                    });
+                }
+                let mid_s = run.start.max(sel_s);
+                let mid_e = run.end.min(sel_e);
+                if mid_s < mid_e {
+                    let mut mid_fmt = run.format.clone();
+                    f(&mut mid_fmt);
+                    next.push(FormatRun {
+                        start: mid_s,
+                        end: mid_e,
+                        format: mid_fmt,
+                    });
+                }
+                if run.end > sel_e {
+                    next.push(FormatRun {
+                        start: sel_e,
+                        end: run.end,
+                        format: run.format,
+                    });
+                }
+            }
+            self.format_runs = next;
+            self.normalize_runs();
+        }
+        self.modified = true;
+    }
+
+    fn adjust_runs_for_replace(&mut self, start: usize, end: usize, replacement_len: usize) {
+        let removed = end.saturating_sub(start);
+        let mut next: Vec<FormatRun> = Vec::with_capacity(self.format_runs.len() + 2);
+        for run in self.format_runs.drain(..) {
+            if run.end <= start {
+                next.push(run);
+            } else if run.start >= end {
+                next.push(FormatRun {
+                    start: run.start - removed + replacement_len,
+                    end: run.end - removed + replacement_len,
+                    format: run.format,
+                });
+            } else {
+                if run.start < start {
+                    next.push(FormatRun {
+                        start: run.start,
+                        end: start,
+                        format: run.format.clone(),
+                    });
+                }
+                if run.end > end {
+                    next.push(FormatRun {
+                        start: start + replacement_len,
+                        end: run.end - removed + replacement_len,
+                        format: run.format,
+                    });
+                }
+            }
+        }
+        if replacement_len > 0 {
+            next.push(FormatRun {
+                start,
+                end: start + replacement_len,
+                format: self.char_format.clone(),
+            });
+        }
+        self.format_runs = next;
+        self.normalize_runs();
     }
 
     fn push_undo(&mut self) {
@@ -2842,18 +4097,55 @@ impl WinXpWordPadRecomp {
             text: self.richedit_hwnd.text.clone(),
             sel_start: self.sel_start,
             sel_end: self.sel_end,
+            format_runs: self.format_runs.clone(),
+            char_format: self.char_format.clone(),
+            para_format: self.para_format.clone(),
         });
     }
 
     fn replace_selection(&mut self, replacement: &str) {
         self.push_undo();
-        self.richedit_hwnd
-            .text
-            .replace_range(self.sel_start..self.sel_end, replacement);
-        let pos = self.sel_start + replacement.len();
+        let start = clamp_char_boundary(&self.richedit_hwnd.text, self.sel_start);
+        let end = clamp_char_boundary(&self.richedit_hwnd.text, self.sel_end);
+        let (s, e) = (start.min(end), start.max(end));
+        self.richedit_hwnd.text.replace_range(s..e, replacement);
+        self.adjust_runs_for_replace(s, e, replacement.len());
+        let pos = s + replacement.len();
         self.sel_start = pos;
         self.sel_end = pos;
         self.modified = true;
+    }
+
+    fn relayout_bars(&mut self) {
+        let w = self.viewport_w.max(1);
+        let h = self.viewport_h.max(1);
+        let mut y = 0;
+
+        self.toolbar_hwnd.rect = PxRect { x: 0, y, w, h: 26 };
+        if self.toolbar_visible {
+            y += 26;
+        }
+        self.formatbar_hwnd.rect = PxRect { x: 0, y, w, h: 26 };
+        if self.formatbar_visible {
+            y += 26;
+        }
+        self.rulerbar_hwnd.rect = PxRect { x: 0, y, w, h: 22 };
+        if self.ruler_visible {
+            y += 22;
+        }
+        let status_h = if self.statusbar_visible { 20 } else { 0 };
+        self.statusbar_hwnd.rect = PxRect {
+            x: 0,
+            y: (h - 20).max(0),
+            w,
+            h: 20,
+        };
+        self.richedit_hwnd.rect = PxRect {
+            x: 0,
+            y,
+            w,
+            h: (h - y - status_h).max(0),
+        };
     }
 
     fn sync_bar_visibility(&mut self) {
@@ -2871,6 +4163,281 @@ impl WinXpWordPadRecomp {
                 hwnd.style &= !WS_VISIBLE;
             }
         }
+        self.relayout_bars();
+    }
+
+    /// Returns the client pixel rectangle of a Formatting toolbar button.
+    pub fn formatbar_button_rect(&self, btn: FormatBarButton) -> PxRect {
+        let by = self.formatbar_hwnd.rect.y + 3;
+        match btn {
+            FormatBarButton::FontCombo => PxRect { x: 4, y: by, w: 130, h: 20 },
+            FormatBarButton::SizeCombo => PxRect { x: 138, y: by, w: 46, h: 20 },
+            FormatBarButton::Bold => PxRect { x: 192, y: by, w: 22, h: 20 },
+            FormatBarButton::Italic => PxRect { x: 216, y: by, w: 22, h: 20 },
+            FormatBarButton::Underline => PxRect { x: 240, y: by, w: 22, h: 20 },
+            FormatBarButton::Color => PxRect { x: 264, y: by, w: 26, h: 20 },
+            FormatBarButton::AlignLeft => PxRect { x: 298, y: by, w: 22, h: 20 },
+            FormatBarButton::AlignCenter => PxRect { x: 322, y: by, w: 22, h: 20 },
+            FormatBarButton::AlignRight => PxRect { x: 346, y: by, w: 22, h: 20 },
+            FormatBarButton::Bullets => PxRect { x: 376, y: by, w: 24, h: 20 },
+        }
+    }
+
+    /// Returns the client pixel rectangle of a Standard toolbar button.
+    pub fn toolbar_button_rect(&self, btn: StandardToolbarButton) -> PxRect {
+        let by = self.toolbar_hwnd.rect.y + 3;
+        let x = match btn {
+            StandardToolbarButton::New => 4,
+            StandardToolbarButton::Open => 32,
+            StandardToolbarButton::Save => 60,
+            StandardToolbarButton::Print => 94,
+            StandardToolbarButton::PrintPreview => 122,
+            StandardToolbarButton::Find => 156,
+            StandardToolbarButton::Cut => 190,
+            StandardToolbarButton::Copy => 218,
+            StandardToolbarButton::Paste => 246,
+            StandardToolbarButton::Undo => 280,
+            StandardToolbarButton::DateTime => 314,
+        };
+        PxRect { x, y: by, w: 26, h: 20 }
+    }
+
+    /// Hit-tests the Formatting toolbar (`CFormatBar`) at client pixel coordinates `(x, y)`.
+    pub fn hit_test_formatbar(&self, x: i32, y: i32) -> Option<FormatBarButton> {
+        if !self.formatbar_visible || !self.formatbar_hwnd.rect.contains(x, y) {
+            return None;
+        }
+        const BUTTONS: &[FormatBarButton] = &[
+            FormatBarButton::FontCombo,
+            FormatBarButton::SizeCombo,
+            FormatBarButton::Bold,
+            FormatBarButton::Italic,
+            FormatBarButton::Underline,
+            FormatBarButton::Color,
+            FormatBarButton::AlignLeft,
+            FormatBarButton::AlignCenter,
+            FormatBarButton::AlignRight,
+            FormatBarButton::Bullets,
+        ];
+        BUTTONS
+            .iter()
+            .copied()
+            .find(|&b| self.formatbar_button_rect(b).contains(x, y))
+    }
+
+    /// Hit-tests the Standard toolbar (`CToolBar`) at client pixel coordinates `(x, y)`.
+    pub fn hit_test_toolbar(&self, x: i32, y: i32) -> Option<StandardToolbarButton> {
+        if !self.toolbar_visible || !self.toolbar_hwnd.rect.contains(x, y) {
+            return None;
+        }
+        const BUTTONS: &[StandardToolbarButton] = &[
+            StandardToolbarButton::New,
+            StandardToolbarButton::Open,
+            StandardToolbarButton::Save,
+            StandardToolbarButton::Print,
+            StandardToolbarButton::PrintPreview,
+            StandardToolbarButton::Find,
+            StandardToolbarButton::Cut,
+            StandardToolbarButton::Copy,
+            StandardToolbarButton::Paste,
+            StandardToolbarButton::Undo,
+            StandardToolbarButton::DateTime,
+        ];
+        BUTTONS
+            .iter()
+            .copied()
+            .find(|&b| self.toolbar_button_rect(b).contains(x, y))
+    }
+
+    fn color_popup_rect(&self) -> PxRect {
+        let btn = self.formatbar_button_rect(FormatBarButton::Color);
+        PxRect {
+            x: btn.x,
+            y: btn.y + btn.h + 1,
+            w: 108,
+            h: 17 * 16 + 4,
+        }
+    }
+
+    fn font_popup_rect(&self) -> PxRect {
+        let btn = self.formatbar_button_rect(FormatBarButton::FontCombo);
+        PxRect {
+            x: btn.x,
+            y: btn.y + btn.h + 1,
+            w: btn.w,
+            h: (FORMAT_BAR_FONTS.len() as i32) * 16 + 4,
+        }
+    }
+
+    fn size_popup_rect(&self) -> PxRect {
+        let btn = self.formatbar_button_rect(FormatBarButton::SizeCombo);
+        PxRect {
+            x: btn.x,
+            y: btn.y + btn.h + 1,
+            w: 52,
+            h: (FORMAT_BAR_FONT_SIZES.len() as i32) * 15 + 4,
+        }
+    }
+
+    /// Handles a left mouse click at client pixel coordinates `(x, y)`.
+    /// Routes clicks to active dialogs, open toolbar dropdown popups, standard toolbar,
+    /// formatting toolbar, and the RichEdit document surface.
+    pub fn mouse_down(&mut self, x: i32, y: i32) -> bool {
+        if let Some(ctrl_id) = self
+            .active_dialog
+            .as_ref()
+            .and_then(|d| d.hit_test_control(x, y))
+        {
+            // Toggle checkboxes/radio buttons before dispatching command
+            if let Some(dlg) = self.active_dialog.as_mut() {
+                let res_id = dlg.dialog_res_id;
+                if let Some(c) = dlg.children.iter_mut().find(|c| c.control_id == ctrl_id) {
+                    let bs = c.style & 0x0F;
+                    if c.class_name == "BUTTON" && (bs == 0x03 || bs == 0x09) {
+                        if bs == 0x09 {
+                            // Auto radio button: uncheck sibling radios in same group
+                            for other in &mut dlg.children {
+                                let same_group = match res_id {
+                                    IDD_OPTIONS_UNITS => matches!(
+                                        other.control_id,
+                                        IDC_UNITS_IN | IDC_UNITS_CM | IDC_UNITS_PT | IDC_UNITS_PI
+                                    ),
+                                    IDD_OPTIONS_WRAP => matches!(
+                                        other.control_id,
+                                        IDC_WRAP_NONE | IDC_WRAP_WINDOW | IDC_WRAP_RULER
+                                    ),
+                                    _ => false,
+                                };
+                                if same_group {
+                                    other.checked = other.control_id == ctrl_id;
+                                }
+                            }
+                            return true;
+                        } else {
+                            c.checked = !c.checked;
+                            return true;
+                        }
+                    }
+                }
+            }
+            return self.dlg_command(ctrl_id);
+        }
+
+        if self.color_popup_open {
+            let pop = self.color_popup_rect();
+            if pop.contains(x, y) {
+                let row = ((y - (pop.y + 2)) / 16).clamp(0, 16) as u32;
+                self.color_popup_open = false;
+                return self.wm_command(ID_COLOR0 + row);
+            }
+            self.color_popup_open = false;
+        }
+
+        if self.font_popup_open {
+            let pop = self.font_popup_rect();
+            if pop.contains(x, y) {
+                let row = ((y - (pop.y + 2)) / 16) as usize;
+                if let Some(&font) = FORMAT_BAR_FONTS.get(row) {
+                    self.set_font_name(font);
+                    return true;
+                }
+            }
+            self.font_popup_open = false;
+        }
+
+        if self.size_popup_open {
+            let pop = self.size_popup_rect();
+            if pop.contains(x, y) {
+                let row = ((y - (pop.y + 2)) / 15) as usize;
+                if let Some(&sz) = FORMAT_BAR_FONT_SIZES.get(row) {
+                    self.set_font_size(sz);
+                    return true;
+                }
+            }
+            self.size_popup_open = false;
+        }
+
+        if let Some(btn) = self.hit_test_formatbar(x, y) {
+            return match btn {
+                FormatBarButton::FontCombo => {
+                    self.font_popup_open = !self.font_popup_open;
+                    self.size_popup_open = false;
+                    self.color_popup_open = false;
+                    true
+                }
+                FormatBarButton::SizeCombo => {
+                    self.size_popup_open = !self.size_popup_open;
+                    self.font_popup_open = false;
+                    self.color_popup_open = false;
+                    true
+                }
+                FormatBarButton::Bold => self.wm_command(ID_CHAR_BOLD),
+                FormatBarButton::Italic => self.wm_command(ID_CHAR_ITALIC),
+                FormatBarButton::Underline => self.wm_command(ID_CHAR_UNDERLINE),
+                FormatBarButton::Color => self.wm_command(ID_CHAR_COLOR),
+                FormatBarButton::AlignLeft => self.wm_command(ID_PARA_LEFT),
+                FormatBarButton::AlignCenter => self.wm_command(ID_PARA_CENTER),
+                FormatBarButton::AlignRight => self.wm_command(ID_PARA_RIGHT),
+                FormatBarButton::Bullets => self.wm_command(ID_INSERT_BULLET),
+            };
+        }
+
+        if let Some(btn) = self.hit_test_toolbar(x, y) {
+            let cmd = match btn {
+                StandardToolbarButton::New => ID_FILE_NEW,
+                StandardToolbarButton::Open => ID_FILE_OPEN,
+                StandardToolbarButton::Save => ID_FILE_SAVE,
+                StandardToolbarButton::Print => ID_FILE_PRINT,
+                StandardToolbarButton::PrintPreview => ID_FILE_PRINT_PREVIEW,
+                StandardToolbarButton::Find => ID_EDIT_FIND,
+                StandardToolbarButton::Cut => ID_EDIT_CUT,
+                StandardToolbarButton::Copy => ID_EDIT_COPY,
+                StandardToolbarButton::Paste => ID_EDIT_PASTE,
+                StandardToolbarButton::Undo => ID_EDIT_UNDO,
+                StandardToolbarButton::DateTime => ID_INSERT_DATE_TIME,
+            };
+            return self.wm_command(cmd);
+        }
+
+        if self.richedit_hwnd.rect.contains(x, y) {
+            let line_h = ((self.char_format.font_size_pt as i32) + 6).max(14);
+            let rel_y = (y - (self.richedit_hwnd.rect.y + 6)).max(0);
+            let target_line = (rel_y / line_h) as usize;
+            let rel_x = (x - (self.richedit_hwnd.rect.x + 8)).max(0);
+            let approx_col = (rel_x / 7) as usize;
+
+            let mut cur_line = 0usize;
+            let mut line_start = 0usize;
+            let text = &self.richedit_hwnd.text;
+            for (idx, ch) in text.char_indices() {
+                if cur_line == target_line {
+                    break;
+                }
+                if ch == '\n' {
+                    cur_line += 1;
+                    line_start = idx + 1;
+                }
+            }
+            let line_end = text[line_start..]
+                .find('\n')
+                .map(|off| line_start + off)
+                .unwrap_or(text.len());
+            let mut pos = line_start;
+            for (count, (off, _)) in text[line_start..line_end].char_indices().enumerate() {
+                if count >= approx_col {
+                    pos = line_start + off;
+                    break;
+                }
+                pos = line_end;
+            }
+            if text[line_start..line_end].is_empty() {
+                pos = line_start;
+            }
+            self.set_selection(pos, pos);
+            return true;
+        }
+
+        false
     }
 
     /// Instantiates a PE dialog resource in exact `DLGTEMPLATE` HWND order and initializes
@@ -3000,13 +4567,22 @@ impl WinXpWordPadRecomp {
         match res_id {
             IDD_FORMAT_PARA if ctrl_id == IDOK => {
                 let dlg = self.active_dialog.as_ref().unwrap();
-                if let Some(v) = dlg.get_dlg_item_text(IDC_EDIT_LEFT).and_then(|s| s.trim().parse::<i32>().ok()) {
+                if let Some(v) = dlg
+                    .get_dlg_item_text(IDC_EDIT_LEFT)
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                {
                     self.para_format.left_indent_twips = v;
                 }
-                if let Some(v) = dlg.get_dlg_item_text(IDC_EDIT_RIGHT).and_then(|s| s.trim().parse::<i32>().ok()) {
+                if let Some(v) = dlg
+                    .get_dlg_item_text(IDC_EDIT_RIGHT)
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                {
                     self.para_format.right_indent_twips = v;
                 }
-                if let Some(v) = dlg.get_dlg_item_text(IDC_EDIT_FIRST_LINE).and_then(|s| s.trim().parse::<i32>().ok()) {
+                if let Some(v) = dlg
+                    .get_dlg_item_text(IDC_EDIT_FIRST_LINE)
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                {
                     self.para_format.first_line_indent_twips = v;
                 }
                 if let Some(a) = dlg.get_dlg_item_text(IDC_COMBO_ALIGNMENT) {
@@ -3016,6 +4592,7 @@ impl WinXpWordPadRecomp {
                         _ => ParaAlignment::Left,
                     };
                 }
+                self.modified = true;
                 self.active_dialog = None;
                 true
             }
@@ -3032,6 +4609,7 @@ impl WinXpWordPadRecomp {
                         {
                             self.para_format.tab_stops_twips.push(twips);
                             self.para_format.tab_stops_twips.sort_unstable();
+                            self.modified = true;
                         }
                     }
                     true
@@ -3044,6 +4622,7 @@ impl WinXpWordPadRecomp {
                         .and_then(|s| s.trim().parse::<i32>().ok());
                     if let Some(twips) = val {
                         self.para_format.tab_stops_twips.retain(|&t| t != twips);
+                        self.modified = true;
                     }
                     true
                 }
@@ -3052,6 +4631,7 @@ impl WinXpWordPadRecomp {
                     if let Some(d) = self.active_dialog.as_mut() {
                         d.set_dlg_item_text(IDC_COMBO_TABSTOPS, "");
                     }
+                    self.modified = true;
                     true
                 }
                 IDOK => {
@@ -3140,11 +4720,23 @@ impl WinXpWordPadRecomp {
                 };
                 self.push_undo();
                 self.richedit_hwnd.text.clear();
+                self.format_runs.clear();
                 self.sel_start = 0;
                 self.sel_end = 0;
                 self.modified = false;
                 self.filename = "Document".to_string();
                 self.title = "Document - WordPad".to_string();
+                self.active_dialog = None;
+                true
+            }
+            IDD_DEFAULT_FORMAT_NUMERIC if ctrl_id == IDOK => {
+                if let Some(c) = self
+                    .active_dialog
+                    .as_ref()
+                    .and_then(|d| d.children.iter().find(|c| c.control_id == IDC_DEFAULT_FORMAT))
+                {
+                    self.save_default_format = c.checked;
+                }
                 self.active_dialog = None;
                 true
             }
@@ -3175,20 +4767,53 @@ impl WinXpWordPadRecomp {
                 true
             }
             ID_FILE_OPEN => {
+                if let Some(path) = self.pending_open_path.take() {
+                    if self.file_hook.is_some() {
+                        let _ = self.open_via_hook(&path);
+                        return true;
+                    }
+                }
                 self.open_dialog(IDD_DEFAULT_FORMAT_NUMERIC);
                 true
             }
-            ID_APP_ABOUT => true,
+            ID_APP_ABOUT => {
+                self.statusbar_hwnd.text = "WordPad - Windows XP".to_string();
+                true
+            }
 
             // Standard MFC document/frame commands
             ID_FILE_SAVE | ID_FILE_SAVE_AS | ID_FILE_UPDATE | ID_FILE_SAVE_COPY_AS => {
+                let bytes = self.save_bytes();
+                if let Some(hook) = self.file_hook.clone() {
+                    if let Err(e) = hook.0.on_save(&self.filename, self.doc_type, &bytes) {
+                        self.last_io_error = Some(e.clone());
+                        self.statusbar_hwnd.text = format!("Save failed: {}", e);
+                        return true;
+                    }
+                }
                 self.last_saved_text = Some(self.richedit_hwnd.text.clone());
+                self.last_saved_bytes = Some(bytes);
+                self.last_io_error = None;
                 self.modified = false;
+                self.statusbar_hwnd.text = format!("Saved {}", self.filename);
                 true
             }
-            ID_FILE_PRINT | ID_FILE_PRINT_DIRECT | ID_FILE_SEND_MAIL => true,
+            ID_FILE_PRINT | ID_FILE_PRINT_DIRECT => {
+                self.print_count = self.print_count.saturating_add(1);
+                self.statusbar_hwnd.text = format!("Printed {} (job #{})", self.filename, self.print_count);
+                true
+            }
+            ID_FILE_SEND_MAIL => {
+                self.statusbar_hwnd.text = format!("Prepared {} for mail", self.filename);
+                true
+            }
             ID_FILE_PRINT_PREVIEW => {
                 self.print_preview = !self.print_preview;
+                self.statusbar_hwnd.text = if self.print_preview {
+                    "Print Preview".to_string()
+                } else {
+                    "For Help, press F1".to_string()
+                };
                 true
             }
             ID_APP_EXIT => {
@@ -3221,14 +4846,33 @@ impl WinXpWordPadRecomp {
                 self.pen_mode = !self.pen_mode;
                 true
             }
-            ID_CHAR_COLOR | ID_HELP_FINDER | ID_HELP | ID_CONTEXT_HELP => true,
+            ID_CHAR_COLOR => {
+                self.color_popup_open = !self.color_popup_open;
+                self.font_popup_open = false;
+                self.size_popup_open = false;
+                if let Some(prompt) = status_prompt_first_line(ID_CHAR_COLOR) {
+                    self.statusbar_hwnd.text = prompt.to_string();
+                }
+                true
+            }
+            ID_HELP_FINDER | ID_HELP | ID_CONTEXT_HELP => {
+                if let Some(prompt) = status_prompt_first_line(cmd_id) {
+                    self.statusbar_hwnd.text = prompt.to_string();
+                }
+                true
+            }
 
             // CWordPadDoc message map (0x1005FA0)
             ID_VIEW_OPTIONS => {
                 self.open_dialog(IDD_OPTIONS_UNITS);
                 true
             }
-            ID_OLE_EDIT_LINKS => true,
+            ID_OLE_EDIT_LINKS => {
+                if let Some(prompt) = status_prompt_first_line(ID_OLE_EDIT_LINKS) {
+                    self.statusbar_hwnd.text = prompt.to_string();
+                }
+                true
+            }
 
             // CWordPadView message map (0x10063F8)
             ID_PAGE_SETUP => {
@@ -3248,44 +4892,53 @@ impl WinXpWordPadRecomp {
                 true
             }
             ID_CHAR_BOLD => {
-                self.char_format.bold = !self.char_format.bold;
-                self.modified = true;
+                self.push_undo();
+                let next_bold = !self.char_format.bold;
+                self.apply_format_to_selection(|cf| cf.bold = next_bold);
                 true
             }
             ID_CHAR_ITALIC => {
-                self.char_format.italic = !self.char_format.italic;
-                self.modified = true;
+                self.push_undo();
+                let next_italic = !self.char_format.italic;
+                self.apply_format_to_selection(|cf| cf.italic = next_italic);
                 true
             }
             ID_CHAR_UNDERLINE => {
-                self.char_format.underline = !self.char_format.underline;
-                self.modified = true;
+                self.push_undo();
+                let next_ul = !self.char_format.underline;
+                self.apply_format_to_selection(|cf| cf.underline = next_ul);
                 true
             }
             ID_PARA_LEFT => {
+                self.push_undo();
                 self.para_format.alignment = ParaAlignment::Left;
                 self.modified = true;
                 true
             }
             ID_PARA_CENTER => {
+                self.push_undo();
                 self.para_format.alignment = ParaAlignment::Center;
                 self.modified = true;
                 true
             }
             ID_PARA_RIGHT => {
+                self.push_undo();
                 self.para_format.alignment = ParaAlignment::Right;
                 self.modified = true;
                 true
             }
             ID_INSERT_BULLET => {
+                self.push_undo();
                 self.para_format.bullet = !self.para_format.bullet;
                 self.modified = true;
                 true
             }
             ID_COLOR0..=ID_COLOR16 => {
                 if let Some(rgb) = color_menu_rgb(cmd_id) {
-                    self.char_format.color_rgb = rgb;
-                    self.modified = true;
+                    self.set_char_color(rgb);
+                    if let Some(name) = load_string(cmd_id) {
+                        self.statusbar_hwnd.text = format!("Color: {}", name);
+                    }
                 }
                 true
             }
@@ -3319,14 +4972,40 @@ impl WinXpWordPadRecomp {
                 }
                 true
             }
-            ID_FORMAT_FONT
-            | ID_OLE_INSERT_NEW
-            | ID_EDIT_PASTE_SPECIAL
-            | ID_OLE_EDIT_PROPERTIES
-            | ID_CANCEL_EDIT_CNTR
-            | ID_CANCEL_EDIT_SRVR
-            | ID_PEN_LENS
-            | ID_DELAYED_INVALIDATE => true,
+            ID_FORMAT_FONT => {
+                self.font_popup_open = !self.font_popup_open;
+                self.size_popup_open = false;
+                self.color_popup_open = false;
+                if let Some(prompt) = status_prompt_first_line(ID_FORMAT_FONT) {
+                    self.statusbar_hwnd.text = prompt.to_string();
+                }
+                true
+            }
+            ID_EDIT_PASTE_SPECIAL => {
+                let clip = self.clipboard.clone();
+                if !clip.is_empty() {
+                    self.replace_selection(&clip);
+                }
+                true
+            }
+            ID_DELAYED_INVALIDATE => {
+                self.invalidate_count = self.invalidate_count.saturating_add(1);
+                self.relayout_bars();
+                true
+            }
+            ID_CANCEL_EDIT_CNTR | ID_CANCEL_EDIT_SRVR => {
+                self.active_dialog = None;
+                self.color_popup_open = false;
+                self.font_popup_open = false;
+                self.size_popup_open = false;
+                true
+            }
+            ID_OLE_INSERT_NEW | ID_OLE_EDIT_PROPERTIES | ID_PEN_LENS => {
+                if let Some(prompt) = status_prompt_first_line(cmd_id) {
+                    self.statusbar_hwnd.text = prompt.to_string();
+                }
+                true
+            }
 
             // CRichEdit2View message map (0x1002350)
             ID_EDIT_UNDO => {
@@ -3335,10 +5014,16 @@ impl WinXpWordPadRecomp {
                         text: self.richedit_hwnd.text.clone(),
                         sel_start: self.sel_start,
                         sel_end: self.sel_end,
+                        format_runs: self.format_runs.clone(),
+                        char_format: self.char_format.clone(),
+                        para_format: self.para_format.clone(),
                     };
                     self.richedit_hwnd.text = prev.text;
                     self.sel_start = prev.sel_start;
                     self.sel_end = prev.sel_end;
+                    self.format_runs = prev.format_runs;
+                    self.char_format = prev.char_format;
+                    self.para_format = prev.para_format;
                     self.undo_snapshot = Some(cur);
                     self.modified = true;
                 }
@@ -3378,7 +5063,12 @@ impl WinXpWordPadRecomp {
                 true
             }
             ID_EDIT_FIND | ID_EDIT_REPEAT => {
-                self.find_next();
+                let found = self.find_next();
+                if !found && !self.search_query.is_empty() {
+                    if let Some(msg) = load_string(164) {
+                        self.statusbar_hwnd.text = msg.to_string();
+                    }
+                }
                 true
             }
             ID_EDIT_REPLACE => {
@@ -3433,40 +5123,768 @@ impl WinXpWordPadRecomp {
             .map(|a| a.cmd)
     }
 
-    /// Renders either the active modal dialog or the main WordPad frame to RGBA32.
+    /// Renders either the active modal dialog or the live Windows XP WordPad frame
+    /// (standard toolbar, interactive formatting toolbar, ruler, formatted RichEdit view,
+    /// status bar, and any open dropdown palette) to straight-alpha RGBA32.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
         if let Some(dlg) = &self.active_dialog {
             return dlg.render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]);
         }
-        let mut children = Vec::with_capacity(5);
-        if self.toolbar_hwnd.visible {
-            children.push(self.toolbar_hwnd.clone());
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w * h * 4];
+        let face = [0xEC, 0xE9, 0xD8, 0xFF];
+        let white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let black = [0x00, 0x00, 0x00, 0xFF];
+        let border_dk = [0x80, 0x80, 0x80, 0xFF];
+        let toggle_bg = [0xC1, 0xD2, 0xEE, 0xFF];
+        let toggle_bd = [0x31, 0x6A, 0xC5, 0xFF];
+
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&face);
         }
-        if self.formatbar_hwnd.visible {
-            children.push(self.formatbar_hwnd.clone());
-        }
-        if self.rulerbar_hwnd.visible {
-            children.push(self.rulerbar_hwnd.clone());
-        }
-        children.push(self.richedit_hwnd.clone());
-        if self.statusbar_hwnd.visible {
-            children.push(self.statusbar_hwnd.clone());
-        }
-        let tree = RecompDialogTree {
-            dialog_res_id: 0,
-            root_hwnd: self.root_hwnd,
-            title: self.title.clone(),
-            client_size: PxRect {
+
+        let mut y_cursor = 0i32;
+
+        // 1. Standard Toolbar
+        if self.toolbar_visible {
+            let bar = PxRect {
                 x: 0,
-                y: 0,
+                y: y_cursor,
                 w: width as i32,
-                h: height as i32,
-            },
-            base_units: DialogBaseUnits::MS_SHELL_DLG_8,
-            children,
+                h: 26,
+            };
+            fill_px_rect(&mut buf, w, h, bar, face);
+            fill_px_rect(
+                &mut buf,
+                w,
+                h,
+                PxRect {
+                    x: 0,
+                    y: y_cursor + 25,
+                    w: width as i32,
+                    h: 1,
+                },
+                [0xAC, 0xA8, 0x99, 0xFF],
+            );
+            let std_items: &[(StandardToolbarButton, &str, bool)] = &[
+                (StandardToolbarButton::New, "New", false),
+                (StandardToolbarButton::Open, "Opn", false),
+                (StandardToolbarButton::Save, "Sav", false),
+                (StandardToolbarButton::Print, "Prt", false),
+                (StandardToolbarButton::PrintPreview, "Prv", self.print_preview),
+                (StandardToolbarButton::Find, "Fnd", false),
+                (StandardToolbarButton::Cut, "Cut", false),
+                (StandardToolbarButton::Copy, "Cpy", false),
+                (StandardToolbarButton::Paste, "Pst", false),
+                (StandardToolbarButton::Undo, "Und", false),
+                (StandardToolbarButton::DateTime, "Dat", false),
+            ];
+            for &(btn, label, active) in std_items {
+                let mut r = self.toolbar_button_rect(btn);
+                r.y = y_cursor + 3;
+                if r.x + r.w > width as i32 {
+                    break;
+                }
+                if active {
+                    fill_px_rect(&mut buf, w, h, r, toggle_bg);
+                    draw_rect_border(&mut buf, w, h, r, toggle_bd);
+                } else {
+                    draw_bevel_rect(&mut buf, w, h, r, true);
+                }
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    r.x + 3,
+                    r.y + 4,
+                    label,
+                    black,
+                    TextStyle::regular(10.0),
+                    r.x + r.w - 2,
+                );
+            }
+            y_cursor += 26;
+        }
+
+        // 2. Formatting Toolbar
+        let formatbar_y = y_cursor;
+        if self.formatbar_visible {
+            let bar = PxRect {
+                x: 0,
+                y: formatbar_y,
+                w: width as i32,
+                h: 26,
+            };
+            fill_px_rect(&mut buf, w, h, bar, face);
+            fill_px_rect(
+                &mut buf,
+                w,
+                h,
+                PxRect {
+                    x: 0,
+                    y: formatbar_y + 25,
+                    w: width as i32,
+                    h: 1,
+                },
+                [0xAC, 0xA8, 0x99, 0xFF],
+            );
+
+            // Font name combobox
+            let mut font_r = self.formatbar_button_rect(FormatBarButton::FontCombo);
+            font_r.y = formatbar_y + 3;
+            fill_px_rect(&mut buf, w, h, font_r, white);
+            draw_bevel_rect(&mut buf, w, h, font_r, false);
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                font_r.x + 4,
+                font_r.y + 4,
+                &self.char_format.font_name,
+                black,
+                TextStyle::regular(11.0),
+                font_r.x + font_r.w - 16,
+            );
+            let drop_r = PxRect {
+                x: font_r.x + font_r.w - 15,
+                y: font_r.y + 1,
+                w: 14,
+                h: font_r.h - 2,
+            };
+            fill_px_rect(&mut buf, w, h, drop_r, face);
+            draw_bevel_rect(&mut buf, w, h, drop_r, true);
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                drop_r.x + 3,
+                drop_r.y + 3,
+                "v",
+                black,
+                TextStyle::regular(10.0),
+                drop_r.x + drop_r.w,
+            );
+
+            // Font size combobox
+            let mut size_r = self.formatbar_button_rect(FormatBarButton::SizeCombo);
+            size_r.y = formatbar_y + 3;
+            fill_px_rect(&mut buf, w, h, size_r, white);
+            draw_bevel_rect(&mut buf, w, h, size_r, false);
+            let sz_str = self.char_format.font_size_pt.to_string();
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                size_r.x + 4,
+                size_r.y + 4,
+                &sz_str,
+                black,
+                TextStyle::regular(11.0),
+                size_r.x + size_r.w - 15,
+            );
+            let sdrop_r = PxRect {
+                x: size_r.x + size_r.w - 14,
+                y: size_r.y + 1,
+                w: 13,
+                h: size_r.h - 2,
+            };
+            fill_px_rect(&mut buf, w, h, sdrop_r, face);
+            draw_bevel_rect(&mut buf, w, h, sdrop_r, true);
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                sdrop_r.x + 3,
+                sdrop_r.y + 3,
+                "v",
+                black,
+                TextStyle::regular(10.0),
+                sdrop_r.x + sdrop_r.w,
+            );
+
+            // B / I / U toggle buttons
+            let biu: &[(FormatBarButton, &str, bool, TextStyle, bool)] = &[
+                (
+                    FormatBarButton::Bold,
+                    "B",
+                    self.char_format.bold,
+                    TextStyle::new(11.0, true, false, false),
+                    false,
+                ),
+                (
+                    FormatBarButton::Italic,
+                    "I",
+                    self.char_format.italic,
+                    TextStyle::new(11.0, false, true, false),
+                    false,
+                ),
+                (
+                    FormatBarButton::Underline,
+                    "U",
+                    self.char_format.underline,
+                    TextStyle::new(11.0, false, false, false),
+                    true,
+                ),
+            ];
+            for &(btn, glyph, active, style, draw_ul) in biu {
+                let mut r = self.formatbar_button_rect(btn);
+                r.y = formatbar_y + 3;
+                if active {
+                    fill_px_rect(&mut buf, w, h, r, toggle_bg);
+                    draw_rect_border(&mut buf, w, h, r, toggle_bd);
+                } else {
+                    draw_bevel_rect(&mut buf, w, h, r, true);
+                }
+                draw_text_rgba32(&mut buf, w, r.x + 7, r.y + 4, glyph, black, style, r.x + r.w - 2);
+                if draw_ul {
+                    fill_px_rect(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: r.x + 6,
+                            y: r.y + 15,
+                            w: 10,
+                            h: 1,
+                        },
+                        black,
+                    );
+                }
+            }
+
+            // Color button with active color bar
+            let mut col_r = self.formatbar_button_rect(FormatBarButton::Color);
+            col_r.y = formatbar_y + 3;
+            if self.color_popup_open {
+                fill_px_rect(&mut buf, w, h, col_r, toggle_bg);
+                draw_rect_border(&mut buf, w, h, col_r, toggle_bd);
+            } else {
+                draw_bevel_rect(&mut buf, w, h, col_r, true);
+            }
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                col_r.x + 7,
+                col_r.y + 2,
+                "A",
+                black,
+                TextStyle::bold(11.0),
+                col_r.x + col_r.w - 2,
+            );
+            fill_px_rect(
+                &mut buf,
+                w,
+                h,
+                PxRect {
+                    x: col_r.x + 4,
+                    y: col_r.y + 14,
+                    w: col_r.w - 8,
+                    h: 3,
+                },
+                rgb_to_rgba(self.char_format.color_rgb),
+            );
+
+            // Alignment buttons (Left, Center, Right)
+            let aligns: &[(FormatBarButton, ParaAlignment)] = &[
+                (FormatBarButton::AlignLeft, ParaAlignment::Left),
+                (FormatBarButton::AlignCenter, ParaAlignment::Center),
+                (FormatBarButton::AlignRight, ParaAlignment::Right),
+            ];
+            for &(btn, align) in aligns {
+                let mut r = self.formatbar_button_rect(btn);
+                r.y = formatbar_y + 3;
+                if self.para_format.alignment == align {
+                    fill_px_rect(&mut buf, w, h, r, toggle_bg);
+                    draw_rect_border(&mut buf, w, h, r, toggle_bd);
+                } else {
+                    draw_bevel_rect(&mut buf, w, h, r, true);
+                }
+                for row in 0..4 {
+                    let lw = if row % 2 == 0 { 14 } else { 9 };
+                    let lx = match align {
+                        ParaAlignment::Left => r.x + 4,
+                        ParaAlignment::Center => r.x + 4 + (14 - lw) / 2,
+                        ParaAlignment::Right => r.x + 4 + (14 - lw),
+                    };
+                    fill_px_rect(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: lx,
+                            y: r.y + 4 + row * 3,
+                            w: lw,
+                            h: 1,
+                        },
+                        black,
+                    );
+                }
+            }
+
+            // Bullets toggle button
+            let mut bul_r = self.formatbar_button_rect(FormatBarButton::Bullets);
+            bul_r.y = formatbar_y + 3;
+            if self.para_format.bullet {
+                fill_px_rect(&mut buf, w, h, bul_r, toggle_bg);
+                draw_rect_border(&mut buf, w, h, bul_r, toggle_bd);
+            } else {
+                draw_bevel_rect(&mut buf, w, h, bul_r, true);
+            }
+            for row in 0..3 {
+                fill_px_rect(
+                    &mut buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: bul_r.x + 4,
+                        y: bul_r.y + 4 + row * 4,
+                        w: 2,
+                        h: 2,
+                    },
+                    black,
+                );
+                fill_px_rect(
+                    &mut buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: bul_r.x + 8,
+                        y: bul_r.y + 5 + row * 4,
+                        w: 11,
+                        h: 1,
+                    },
+                    black,
+                );
+            }
+
+            y_cursor += 26;
+        }
+
+        // 3. Ruler Bar
+        if self.ruler_visible {
+            let ruler_r = PxRect {
+                x: 0,
+                y: y_cursor,
+                w: width as i32,
+                h: 22,
+            };
+            fill_px_rect(&mut buf, w, h, ruler_r, face);
+            let track = PxRect {
+                x: 8,
+                y: y_cursor + 4,
+                w: (width as i32 - 16).max(0),
+                h: 14,
+            };
+            fill_px_rect(&mut buf, w, h, track, white);
+            draw_rect_border(&mut buf, w, h, track, border_dk);
+            // Draw inch ticks (96px per inch, 12px per 1/8 inch)
+            let mut tick_x = track.x + 12;
+            let mut step = 1i32;
+            while tick_x < track.x + track.w - 4 {
+                if step % 8 == 0 {
+                    let inch_num = (step / 8).to_string();
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        tick_x - 3,
+                        track.y + 2,
+                        &inch_num,
+                        black,
+                        TextStyle::regular(9.0),
+                        track.x + track.w,
+                    );
+                } else {
+                    let th = if step % 4 == 0 { 6 } else { 3 };
+                    fill_px_rect(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: tick_x,
+                            y: track.y + track.h - th - 1,
+                            w: 1,
+                            h: th,
+                        },
+                        border_dk,
+                    );
+                }
+                tick_x += 12;
+                step += 1;
+            }
+            // Tab stop markers
+            for &twips in &self.para_format.tab_stops_twips {
+                let tx = track.x + (twips / 15);
+                if tx >= track.x && tx + 4 < track.x + track.w {
+                    fill_px_rect(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: tx,
+                            y: track.y + track.h - 5,
+                            w: 1,
+                            h: 4,
+                        },
+                        black,
+                    );
+                    fill_px_rect(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: tx,
+                            y: track.y + track.h - 2,
+                            w: 4,
+                            h: 1,
+                        },
+                        black,
+                    );
+                }
+            }
+            y_cursor += 22;
+        }
+
+        // 4. RichEdit Document Surface
+        let status_h = if self.statusbar_visible { 20 } else { 0 };
+        let edit_r = PxRect {
+            x: 0,
+            y: y_cursor,
+            w: width as i32,
+            h: (height as i32 - y_cursor - status_h).max(0),
         };
-        tree.render_rgba32(width, height, [0xFF, 0xFF, 0xFF, 0xFF])
+        fill_px_rect(&mut buf, w, h, edit_r, white);
+        draw_bevel_rect(&mut buf, w, h, edit_r, false);
+
+        let left_indent_px = (self.para_format.left_indent_twips / 15).max(0);
+        let right_indent_px = (self.para_format.right_indent_twips / 15).max(0);
+        let bullet_pad = if self.para_format.bullet { 14 } else { 0 };
+        let content_left = edit_r.x + 8 + left_indent_px + bullet_pad;
+        let content_right = (edit_r.x + edit_r.w - 8 - right_indent_px).max(content_left + 16);
+        let content_w = content_right - content_left;
+
+        let text = &self.richedit_hwnd.text;
+        let runs = self.effective_runs();
+        let mut line_y = edit_r.y + 6;
+        let mut line_start = 0usize;
+        let mut caret_drawn = false;
+
+        for raw_line in text.split('\n').chain(std::iter::once("")) {
+            if line_start > text.len() {
+                break;
+            }
+            let line = raw_line.trim_end_matches('\r');
+            let line_end = line_start + line.len();
+
+            if line_y + 12 > edit_r.y + edit_r.h - 2 {
+                break;
+            }
+
+            // Collect segments on this line with their formatting
+            let mut segs: Vec<(usize, usize, CharFormatState)> = Vec::new();
+            for run in &runs {
+                if run.end <= line_start || run.start >= line_end {
+                    continue;
+                }
+                let s = run.start.max(line_start);
+                let e = run.end.min(line_end);
+                if s < e {
+                    segs.push((s, e, run.format.clone()));
+                }
+            }
+            if segs.is_empty() && line_start < line_end {
+                segs.push((line_start, line_end, self.char_format.clone()));
+            }
+
+            let mut total_line_w = 0i32;
+            let mut max_line_h = ((self.char_format.font_size_pt as i32) + 5).max(14);
+            for (s, e, fmt) in &segs {
+                let sz_px = (fmt.font_size_pt as f32 * 1.15).clamp(8.0, 48.0);
+                let style = TextStyle::new(sz_px, fmt.bold, fmt.italic, is_mono_font(&fmt.font_name));
+                total_line_w += measure_text_px(&text[*s..*e], style);
+                max_line_h = max_line_h.max((sz_px as i32) + 4);
+            }
+
+            let mut draw_x = match self.para_format.alignment {
+                ParaAlignment::Left => content_left,
+                ParaAlignment::Center => content_left + ((content_w - total_line_w) / 2).max(0),
+                ParaAlignment::Right => content_left + (content_w - total_line_w).max(0),
+            };
+
+            if self.para_format.bullet {
+                fill_px_rect(
+                    &mut buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: content_left - 10,
+                        y: line_y + (max_line_h / 2) - 2,
+                        w: 4,
+                        h: 4,
+                    },
+                    black,
+                );
+            }
+
+            for (s, e, fmt) in &segs {
+                let sz_px = (fmt.font_size_pt as f32 * 1.15).clamp(8.0, 48.0);
+                let style = TextStyle::new(sz_px, fmt.bold, fmt.italic, is_mono_font(&fmt.font_name));
+                let seg_text = &text[*s..*e];
+                let seg_w = measure_text_px(seg_text, style);
+
+                // Selection highlight if this segment overlaps [sel_start..sel_end)
+                let overlaps_sel =
+                    self.sel_start < self.sel_end && *e > self.sel_start && *s < self.sel_end;
+                let fg = if overlaps_sel {
+                    fill_px_rect(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: draw_x,
+                            y: line_y,
+                            w: seg_w.max(1),
+                            h: max_line_h,
+                        },
+                        toggle_bd,
+                    );
+                    white
+                } else {
+                    rgb_to_rgba(fmt.color_rgb)
+                };
+
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    draw_x,
+                    line_y + 1,
+                    seg_text,
+                    fg,
+                    style,
+                    content_right,
+                );
+
+                if fmt.underline && seg_w > 0 {
+                    fill_px_rect(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: draw_x,
+                            y: line_y + (sz_px as i32) + 1,
+                            w: seg_w.min((content_right - draw_x).max(0)),
+                            h: 1,
+                        },
+                        fg,
+                    );
+                }
+
+                // Draw caret if collapsed inside this segment
+                if !caret_drawn
+                    && self.sel_start == self.sel_end
+                    && self.sel_end >= *s
+                    && self.sel_end <= *e
+                {
+                    let prefix_w = measure_text_px(&text[*s..self.sel_end], style);
+                    fill_px_rect(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: draw_x + prefix_w,
+                            y: line_y,
+                            w: 1,
+                            h: max_line_h,
+                        },
+                        black,
+                    );
+                    caret_drawn = true;
+                }
+
+                draw_x += seg_w;
+            }
+
+            if !caret_drawn
+                && self.sel_start == self.sel_end
+                && self.sel_end >= line_start
+                && self.sel_end <= line_end
+            {
+                fill_px_rect(
+                    &mut buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: draw_x,
+                        y: line_y,
+                        w: 1,
+                        h: max_line_h,
+                    },
+                    black,
+                );
+                caret_drawn = true;
+            }
+
+            line_y += max_line_h;
+            let raw_end = line_start + raw_line.len();
+            if raw_end >= text.len() {
+                break;
+            }
+            line_start = raw_end + 1;
+        }
+
+        // 5. Status Bar
+        if self.statusbar_visible {
+            let sb_r = PxRect {
+                x: 0,
+                y: (height as i32 - 20).max(0),
+                w: width as i32,
+                h: 20,
+            };
+            fill_px_rect(&mut buf, w, h, sb_r, face);
+            draw_bevel_rect(&mut buf, w, h, sb_r, false);
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                sb_r.x + 6,
+                sb_r.y + 4,
+                &self.statusbar_hwnd.text,
+                black,
+                TextStyle::regular(11.0),
+                (sb_r.w - 110).max(40),
+            );
+            let mode_tag = match self.doc_type {
+                WordPadDocType::Rtf => "RTF",
+                WordPadDocType::Text => "TXT",
+                WordPadDocType::UnicodeText => "UNI",
+                WordPadDocType::Word6 => "DOC",
+                WordPadDocType::Write => "WRI",
+            };
+            let mod_mark = if self.modified { "*" } else { "" };
+            let right_info = format!(
+                "{}{} {}pt",
+                mode_tag, mod_mark, self.char_format.font_size_pt
+            );
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                (sb_r.w - 96).max(6),
+                sb_r.y + 4,
+                &right_info,
+                black,
+                TextStyle::regular(10.0),
+                sb_r.w - 4,
+            );
+        }
+
+        // 6. Open Toolbar Dropdown Popups (drawn on top)
+        if self.color_popup_open {
+            let pop = self.color_popup_rect();
+            fill_px_rect(&mut buf, w, h, pop, white);
+            draw_rect_border(&mut buf, w, h, pop, border_dk);
+            for idx in 0..17u32 {
+                let cmd = ID_COLOR0 + idx;
+                let row_r = PxRect {
+                    x: pop.x + 2,
+                    y: pop.y + 2 + (idx as i32) * 16,
+                    w: pop.w - 4,
+                    h: 15,
+                };
+                let rgb = color_menu_rgb(cmd).unwrap_or(0);
+                if rgb == self.char_format.color_rgb && idx < 16 {
+                    fill_px_rect(&mut buf, w, h, row_r, toggle_bg);
+                }
+                let sw = PxRect {
+                    x: row_r.x + 3,
+                    y: row_r.y + 2,
+                    w: 12,
+                    h: 11,
+                };
+                fill_px_rect(&mut buf, w, h, sw, rgb_to_rgba(rgb));
+                draw_rect_border(&mut buf, w, h, sw, black);
+                let name = load_string(cmd).unwrap_or("Color");
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    row_r.x + 20,
+                    row_r.y + 2,
+                    name,
+                    black,
+                    TextStyle::regular(10.0),
+                    row_r.x + row_r.w - 2,
+                );
+            }
+        } else if self.font_popup_open {
+            let pop = self.font_popup_rect();
+            fill_px_rect(&mut buf, w, h, pop, white);
+            draw_rect_border(&mut buf, w, h, pop, border_dk);
+            for (idx, &font) in FORMAT_BAR_FONTS.iter().enumerate() {
+                let row_r = PxRect {
+                    x: pop.x + 2,
+                    y: pop.y + 2 + (idx as i32) * 16,
+                    w: pop.w - 4,
+                    h: 15,
+                };
+                if font == self.char_format.font_name {
+                    fill_px_rect(&mut buf, w, h, row_r, toggle_bg);
+                }
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    row_r.x + 4,
+                    row_r.y + 2,
+                    font,
+                    black,
+                    TextStyle::regular(10.0),
+                    row_r.x + row_r.w - 2,
+                );
+            }
+        } else if self.size_popup_open {
+            let pop = self.size_popup_rect();
+            fill_px_rect(&mut buf, w, h, pop, white);
+            draw_rect_border(&mut buf, w, h, pop, border_dk);
+            for (idx, &sz) in FORMAT_BAR_FONT_SIZES.iter().enumerate() {
+                let row_r = PxRect {
+                    x: pop.x + 2,
+                    y: pop.y + 2 + (idx as i32) * 15,
+                    w: pop.w - 4,
+                    h: 14,
+                };
+                if sz == self.char_format.font_size_pt {
+                    fill_px_rect(&mut buf, w, h, row_r, toggle_bg);
+                }
+                let s = sz.to_string();
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    row_r.x + 4,
+                    row_r.y + 1,
+                    &s,
+                    black,
+                    TextStyle::regular(10.0),
+                    row_r.x + row_r.w - 2,
+                );
+            }
+        }
+
+        buf
     }
+}
+
+fn push_rtf_char(
+    out_text: &mut String,
+    out_runs: &mut Vec<FormatRun>,
+    ch: char,
+    fmt: &CharFormatState,
+) {
+    let start = out_text.len();
+    out_text.push(ch);
+    let end = out_text.len();
+    if let Some(last) = out_runs.last_mut() {
+        if last.end == start && last.format == *fmt {
+            last.end = end;
+            return;
+        }
+    }
+    out_runs.push(FormatRun {
+        start,
+        end,
+        format: fmt.clone(),
+    });
 }
 
 #[cfg(test)]
@@ -3698,6 +6116,192 @@ mod tests {
         assert!(wp.exit_requested);
         let fb = wp.render_rgba32(320, 200);
         assert_eq!(fb.len(), 320 * 200 * 4);
+    }
+
+    #[test]
+    fn formatting_toolbar_live_clicks_and_per_run_styles() {
+        let mut wp = WinXpWordPadRecomp::new(0x0004_0000, 640, 480);
+        wp.open_document("report.rtf", "Hello WordPad formatting");
+
+        // Select "WordPad" (bytes 6..13) and click Bold, Italic, Underline on the FormatBar
+        wp.set_selection(6, 13);
+        let bold_r = wp.formatbar_button_rect(FormatBarButton::Bold);
+        let italic_r = wp.formatbar_button_rect(FormatBarButton::Italic);
+        let ul_r = wp.formatbar_button_rect(FormatBarButton::Underline);
+        assert_eq!(
+            wp.hit_test_formatbar(bold_r.x + 4, bold_r.y + 4),
+            Some(FormatBarButton::Bold)
+        );
+        assert!(wp.mouse_down(bold_r.x + 4, bold_r.y + 4));
+        assert!(wp.mouse_down(italic_r.x + 4, italic_r.y + 4));
+        assert!(wp.mouse_down(ul_r.x + 4, ul_r.y + 4));
+
+        // Only bytes 6..13 should have bold+italic+underline
+        assert!(!wp.format_at(0).bold);
+        let mid = wp.format_at(6);
+        assert!(mid.bold && mid.italic && mid.underline);
+        assert!(!wp.format_at(14).bold);
+
+        // Open Font dropdown via click and pick index 2 ("Courier New")
+        let font_r = wp.formatbar_button_rect(FormatBarButton::FontCombo);
+        assert!(wp.mouse_down(font_r.x + 8, font_r.y + 6));
+        assert!(wp.font_popup_open);
+        let font_pop = wp.font_popup_rect();
+        assert!(wp.mouse_down(font_pop.x + 10, font_pop.y + 2 + 2 * 16 + 4));
+        assert!(!wp.font_popup_open);
+        assert_eq!(wp.char_format.font_name, "Courier New");
+        assert_eq!(wp.format_at(6).font_name, "Courier New");
+        assert_eq!(wp.format_at(0).font_name, "Times New Roman");
+
+        // Open Font Size dropdown via click and pick index 6 (16pt)
+        let size_r = wp.formatbar_button_rect(FormatBarButton::SizeCombo);
+        assert!(wp.mouse_down(size_r.x + 8, size_r.y + 6));
+        assert!(wp.size_popup_open);
+        let size_pop = wp.size_popup_rect();
+        assert!(wp.mouse_down(size_pop.x + 8, size_pop.y + 2 + 6 * 15 + 4));
+        assert!(!wp.size_popup_open);
+        assert_eq!(wp.char_format.font_size_pt, 16);
+        assert_eq!(wp.format_at(6).font_size_pt, 16);
+
+        // Open Color dropdown via click and pick Red (ID_COLOR9, row 9)
+        let col_r = wp.formatbar_button_rect(FormatBarButton::Color);
+        assert!(wp.mouse_down(col_r.x + 5, col_r.y + 5));
+        assert!(wp.color_popup_open);
+        let col_pop = wp.color_popup_rect();
+        assert!(wp.mouse_down(col_pop.x + 10, col_pop.y + 2 + 9 * 16 + 4));
+        assert!(!wp.color_popup_open);
+        assert_eq!(wp.char_format.color_rgb, 0xFF0000);
+        assert_eq!(wp.format_at(6).color_rgb, 0xFF0000);
+
+        // Alignment & Bullets via toolbar clicks
+        let center_r = wp.formatbar_button_rect(FormatBarButton::AlignCenter);
+        let right_r = wp.formatbar_button_rect(FormatBarButton::AlignRight);
+        let left_r = wp.formatbar_button_rect(FormatBarButton::AlignLeft);
+        let bullet_r = wp.formatbar_button_rect(FormatBarButton::Bullets);
+        assert!(wp.mouse_down(center_r.x + 4, center_r.y + 4));
+        assert_eq!(wp.para_format.alignment, ParaAlignment::Center);
+        assert!(wp.mouse_down(right_r.x + 4, right_r.y + 4));
+        assert_eq!(wp.para_format.alignment, ParaAlignment::Right);
+        assert!(wp.mouse_down(left_r.x + 4, left_r.y + 4));
+        assert_eq!(wp.para_format.alignment, ParaAlignment::Left);
+        assert!(wp.mouse_down(bullet_r.x + 4, bullet_r.y + 4));
+        assert!(wp.para_format.bullet);
+    }
+
+    #[test]
+    fn rtf_and_txt_open_save_hooks_roundtrip() {
+        let store = Arc::new(MemoryFileHook::new());
+        let mut wp = WinXpWordPadRecomp::default();
+        wp.set_file_hook(store.clone());
+
+        wp.open_document("memo.rtf", "Title\nBody {escaped} \\ok");
+        wp.set_selection(0, 5);
+        wp.wm_command(ID_CHAR_BOLD);
+        wp.set_font_name("Arial");
+        wp.set_font_size(18);
+        wp.wm_command(ID_COLOR12); // Blue
+        wp.wm_command(ID_PARA_CENTER);
+        wp.wm_command(ID_INSERT_BULLET);
+        wp.para_format.left_indent_twips = 360;
+        wp.para_format.tab_stops_twips = vec![720, 1440];
+
+        // Save via WM_COMMAND(ID_FILE_SAVE) -> triggers MemoryFileHook::on_save
+        assert!(wp.wm_command(ID_FILE_SAVE));
+        assert!(!wp.modified);
+        assert!(store.contains("memo.rtf"));
+        let saved_rtf = String::from_utf8(store.get("memo.rtf").unwrap()).unwrap();
+        assert!(saved_rtf.starts_with("{\\rtf1"));
+        assert!(saved_rtf.contains("\\qc"));
+        assert!(saved_rtf.contains("\\fs36"));
+        assert!(saved_rtf.contains("\\b"));
+
+        // Re-open in a fresh instance via hook and verify full formatting roundtrip
+        let mut wp2 = WinXpWordPadRecomp::default();
+        wp2.set_file_hook(store.clone());
+        let kind = wp2.open_via_hook("memo.rtf").expect("open RTF via hook");
+        assert_eq!(kind, WordPadDocType::Rtf);
+        assert_eq!(wp2.text(), "Title\nBody {escaped} \\ok");
+        assert_eq!(wp2.para_format.alignment, ParaAlignment::Center);
+        assert!(wp2.para_format.bullet);
+        assert_eq!(wp2.para_format.left_indent_twips, 360);
+        assert_eq!(wp2.para_format.tab_stops_twips, vec![720, 1440]);
+        let title_fmt = wp2.format_at(0);
+        assert!(title_fmt.bold);
+        assert_eq!(title_fmt.font_name, "Arial");
+        assert_eq!(title_fmt.font_size_pt, 18);
+        assert_eq!(title_fmt.color_rgb, 0x0000FF);
+        let body_fmt = wp2.format_at(6);
+        assert!(!body_fmt.bold);
+        assert_eq!(body_fmt.font_size_pt, 10);
+
+        // Save As plain TXT via hook and reopen via WM_COMMAND(ID_FILE_OPEN) + pending_open_path
+        let written = wp2.save_via_hook(Some("plain.txt")).expect("save TXT");
+        assert!(written > 0);
+        assert_eq!(wp2.doc_type, WordPadDocType::Text);
+        let mut wp3 = WinXpWordPadRecomp::default();
+        wp3.set_file_hook(store.clone());
+        wp3.pending_open_path = Some("plain.txt".to_string());
+        assert!(wp3.wm_command(ID_FILE_OPEN));
+        assert_eq!(wp3.doc_type, WordPadDocType::Text);
+        assert_eq!(wp3.text(), "Title\nBody {escaped} \\ok");
+
+        // Unicode UTF-16LE TXT roundtrip
+        wp3.doc_type = WordPadDocType::UnicodeText;
+        let uni_bytes = wp3.save_bytes();
+        assert!(uni_bytes.starts_with(&[0xFF, 0xFE]));
+        let mut wp4 = WinXpWordPadRecomp::default();
+        assert_eq!(
+            wp4.open_bytes("uni.txt", &uni_bytes).unwrap(),
+            WordPadDocType::UnicodeText
+        );
+        assert_eq!(wp4.text(), "Title\nBody {escaped} \\ok");
+
+        // Missing file surfaces error in last_io_error
+        assert!(wp3.open_via_hook("missing.rtf").is_err());
+        assert!(wp3.last_io_error.is_some());
+    }
+
+    #[test]
+    fn keyboard_shortcuts_undo_and_rgba32_visual_updates() {
+        let mut wp = WinXpWordPadRecomp::new(0x0005_0000, 480, 320);
+        wp.open_document("live.rtf", "Hello");
+        wp.set_selection(5, 5);
+        assert!(wp.char_input(' '));
+        assert!(wp.key_down(0x42, true, false, false)); // Ctrl+B -> Bold on
+        assert!(wp.char_format.bold);
+        assert!(wp.char_input('X'));
+        assert!(wp.char_input('P'));
+        assert_eq!(wp.text(), "Hello XP");
+        assert!(wp.format_at(6).bold);
+
+        // Ctrl+Z undoes last char_input
+        assert!(wp.key_down(0x5A, true, false, false));
+        assert_eq!(wp.text(), "Hello X");
+
+        // Non-stub commands: print, about, delayed invalidate, bar relayout
+        assert!(wp.wm_command(ID_FILE_PRINT));
+        assert_eq!(wp.print_count, 1);
+        assert!(wp.wm_command(ID_APP_ABOUT));
+        assert!(wp.statusbar_hwnd.text.contains("WordPad"));
+        assert!(wp.wm_command(ID_DELAYED_INVALIDATE));
+        assert_eq!(wp.invalidate_count, 1);
+
+        let before_y = wp.richedit_hwnd.rect.y;
+        assert!(wp.wm_command(ID_VIEW_RULER));
+        assert!(wp.richedit_hwnd.rect.y < before_y);
+        assert!(wp.wm_command(ID_VIEW_RULER));
+        assert_eq!(wp.richedit_hwnd.rect.y, before_y);
+
+        // Render before and after opening the color popup and verify frame pixels change
+        let fb_normal = wp.render_rgba32(480, 320);
+        assert!(wp.wm_command(ID_CHAR_COLOR));
+        assert!(wp.color_popup_open);
+        let fb_popup = wp.render_rgba32(480, 320);
+        assert_ne!(fb_normal, fb_popup);
+
+        // Escape dismisses popup
+        assert!(wp.key_down(0x1B, false, false, false));
+        assert!(!wp.color_popup_open);
     }
 }
 

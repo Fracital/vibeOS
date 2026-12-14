@@ -20,7 +20,10 @@
 
 #![forbid(unsafe_code)]
 
-use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
+use crate::ported::text_render::{
+    draw_text_rgba32, install_font_smoothing_mode, measure_text_px, TextStyle,
+    WindowsFontSmoothingMode,
+};
 use crate::recomp::uxtheme::{
     draw_theme_background_rgba32, draw_theme_text_rgba32, ControlState, ThemeEra, ThemePart,
     ThemeRect,
@@ -1225,6 +1228,16 @@ impl SwitcherEdition {
             Self::Win95 | Self::Win98 | Self::Win2000 | Self::WinXp => 7,
             Self::Win7 => 6,
             Self::Win81 | Self::Win10 | Self::Win11 => 5,
+        }
+    }
+
+    const fn font_smoothing_mode(self) -> WindowsFontSmoothingMode {
+        match self {
+            Self::Win95 | Self::Win98 | Self::Win2000 => WindowsFontSmoothingMode::Aliased1Bit,
+            Self::WinXp => WindowsFontSmoothingMode::ClearTypeGdiRgb,
+            Self::Win7 | Self::Win81 | Self::Win10 | Self::Win11 => {
+                WindowsFontSmoothingMode::DirectWriteClearType
+            }
         }
     }
 }
@@ -2973,6 +2986,8 @@ impl TaskSwitcherRecomp {
             return buf;
         }
 
+        let _font_guard = install_font_smoothing_mode(self.edition.font_smoothing_mode());
+
         // 1. Render edition-authentic desktop wallpaper and background window layer.
         self.render_desktop_backdrop(&mut buf, w, h);
 
@@ -3008,10 +3023,12 @@ impl TaskSwitcherRecomp {
 
     fn render_desktop_backdrop(&self, buf: &mut [u8], w: usize, h: usize) {
         let (top_rgb, bot_rgb) = match self.edition {
-            SwitcherEdition::Win95 | SwitcherEdition::Win98 => ([0x00, 0x80, 0x80], [0x00, 0x70, 0x70]),
-            SwitcherEdition::Win2000 => ([0x3A, 0x6E, 0xA5], [0x2C, 0x56, 0x85]),
-            SwitcherEdition::WinXp => ([0x2A, 0x73, 0xC8], [0x4D, 0x9C, 0x3D]),
-            SwitcherEdition::Win7 => ([0x14, 0x56, 0x9C], [0x2A, 0x8E, 0xC8]),
+            SwitcherEdition::Win95 | SwitcherEdition::Win98 => {
+                ([0x00, 0x80, 0x80], [0x00, 0x7A, 0x7A])
+            }
+            SwitcherEdition::Win2000 => ([0x3A, 0x6E, 0xA5], [0x33, 0x62, 0x94]),
+            SwitcherEdition::WinXp => ([0x24, 0x6E, 0xC6], [0x4B, 0x9B, 0x3C]),
+            SwitcherEdition::Win7 => ([0x12, 0x52, 0x98], [0x2B, 0x8F, 0xC9]),
             SwitcherEdition::Win81 => ([0x0E, 0x3A, 0x66], [0x1C, 0x5E, 0x99]),
             SwitcherEdition::Win10 => ([0x0A, 0x2A, 0x52], [0x17, 0x5E, 0x9E]),
             SwitcherEdition::Win11 => {
@@ -3032,60 +3049,208 @@ impl TaskSwitcherRecomp {
             }
         };
 
-        for y in 0..h {
-            let t = if h > 1 { (y * 255) / (h - 1) } else { 0 };
-            let r = lerp_u8(top_rgb[0], bot_rgb[0], t);
-            let g = lerp_u8(top_rgb[1], bot_rgb[1], t);
-            let b = lerp_u8(top_rgb[2], bot_rgb[2], t);
-            let row_start = y * w * 4;
-            for x in 0..w {
-                let o = row_start + x * 4;
-                buf[o] = r;
-                buf[o + 1] = g;
-                buf[o + 2] = b;
-                buf[o + 3] = 0xFF;
+        fill_vertical_gradient(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: 0,
+                y: 0,
+                w: w as i32,
+                h: h as i32,
+            },
+            [top_rgb[0], top_rgb[1], top_rgb[2], 0xFF],
+            [bot_rgb[0], bot_rgb[1], bot_rgb[2], 0xFF],
+        );
+
+        // Win7 Aero Peek: render non-peeked windows as translucent glass sheets with crisp
+        // 1px outer/inner glass rims and diagonal reflections, and render the peeked window
+        // with full Aero Glass titlebar chrome, caption buttons, and live client preview.
+        if self.edition == SwitcherEdition::Win7 && self.aero_peek.active {
+            let items = self.visible_items();
+            let peek_windows: Vec<&SwitcherWindowItem> =
+                items.iter().filter(|it| !it.is_show_desktop).collect();
+
+            // First pass: translucent glass sheets for non-peeked windows.
+            for (i, item) in peek_windows.iter().enumerate() {
+                if self.aero_peek.peeked_hwnd == Some(item.hwnd) {
+                    continue;
+                }
+                let wr = Self::aero_peek_window_rect(w as i32, h as i32, i);
+                self.render_aero_peek_glass_sheet(buf, w, h, wr);
+            }
+
+            // Second pass: opaque live window for the peeked HWND so it rises above all sheets.
+            for (i, item) in peek_windows.iter().enumerate() {
+                if self.aero_peek.peeked_hwnd == Some(item.hwnd) {
+                    let wr = Self::aero_peek_window_rect(w as i32, h as i32, i);
+                    self.render_aero_peek_live_window(buf, w, h, wr, item);
+                }
+            }
+        }
+    }
+
+    fn aero_peek_window_rect(vw: i32, vh: i32, index: usize) -> PxRect {
+        let wx = 36 + (index as i32 % 3) * 64;
+        let wy = 28 + (index as i32 % 2) * 42;
+        let ww = (vw / 2).clamp(180, (vw - wx - 20).max(180));
+        let wh = (vh / 2).clamp(120, (vh - wy - 20).max(120));
+        PxRect {
+            x: wx,
+            y: wy,
+            w: ww,
+            h: wh,
+        }
+    }
+
+    fn render_aero_peek_glass_sheet(&self, buf: &mut [u8], w: usize, h: usize, wr: PxRect) {
+        let sheet_alpha = self.aero_peek.glass_outline_alpha.clamp(0x1E, 0x58);
+        blend_rounded_rect(buf, w, h, wr, 6, [0xD6, 0xEC, 0xFF, sheet_alpha]);
+        // Subtle diagonal Aero reflection streaks across the glass sheet.
+        draw_aero_diagonal_sheen(buf, w, h, wr, 0x26);
+        // Faint glass caption bar silhouette so the sheet reads as a window outline.
+        let cap_r = PxRect {
+            x: wr.x + 2,
+            y: wr.y + 2,
+            w: (wr.w - 4).max(0),
+            h: 22.min((wr.h - 4).max(0)),
+        };
+        blend_rect(buf, w, h, cap_r, [0xFF, 0xFF, 0xFF, 0x24]);
+        // Crisp 1px outer slate glass rim + 1px inner bright glass highlight.
+        stroke_rounded_rect(buf, w, h, wr, 6, 1, [0x1C, 0x3C, 0x5C, 0xB8]);
+        if wr.w > 4 && wr.h > 4 {
+            stroke_rounded_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: wr.x + 1,
+                    y: wr.y + 1,
+                    w: wr.w - 2,
+                    h: wr.h - 2,
+                },
+                5,
+                1,
+                [0xF2, 0xFA, 0xFF, 0xCC],
+            );
+        }
+    }
+
+    fn render_aero_peek_live_window(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        wr: PxRect,
+        item: &SwitcherWindowItem,
+    ) {
+        draw_soft_shadow(buf, w, h, wr, 7, 3);
+        // Outer Aero Glass window frame.
+        blend_rounded_vertical_gradient(
+            buf,
+            w,
+            h,
+            wr,
+            6,
+            [0xC2, 0xDE, 0xF6, 0xE8],
+            [0x8B, 0xB8, 0xDE, 0xE2],
+        );
+        draw_aero_diagonal_sheen(buf, w, h, wr, 0x28);
+
+        // Aero titlebar gloss band (top 26px).
+        let tb_h = 26.min(wr.h);
+        blend_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: wr.x + 2,
+                y: wr.y + 2,
+                w: (wr.w - 4).max(0),
+                h: (tb_h / 2).max(1),
+            },
+            [0xFF, 0xFF, 0xFF, 0x48],
+        );
+
+        // 16x16 app icon and glowing Aero window title.
+        let icon_r = PxRect {
+            x: wr.x + 8,
+            y: wr.y + 5,
+            w: 16,
+            h: 16,
+        };
+        draw_authentic_app_icon(buf, w, h, icon_r, item);
+
+        let cap_right = wr.x + wr.w - 72;
+        draw_aero_glow_text(
+            buf,
+            w,
+            wr.x + 28,
+            wr.y + 7,
+            &item.title,
+            [0x0A, 0x1E, 0x36, 0xFF],
+            TextStyle::regular(11.0),
+            cap_right,
+        );
+
+        // Win7 Aero right-aligned caption button cluster (Min, Max, Red Close).
+        if wr.w >= 120 {
+            draw_win7_caption_buttons(buf, w, h, wr.x + wr.w - 68, wr.y + 2);
+        }
+
+        // Client area with 1px inner window frame border.
+        let client = PxRect {
+            x: wr.x + 6,
+            y: wr.y + tb_h,
+            w: (wr.w - 12).max(16),
+            h: (wr.h - tb_h - 6).max(16),
+        };
+        fill_rect_solid(buf, w, h, client, item.preview_bg);
+        stroke_rect(buf, w, h, client, 1, [0x4B, 0x6E, 0x8C, 0xFF]);
+
+        let text_fg = if item.preview_bg[0] < 0x40 {
+            [0xD4, 0xF4, 0xDD, 0xFF]
+        } else {
+            [0x1E, 0x24, 0x2E, 0xFF]
+        };
+        for (idx, line) in item.preview_lines.iter().take(3).enumerate() {
+            let ly = client.y + 8 + idx as i32 * 16;
+            if ly + 12 < client.y + client.h {
+                let style = if item.icon_glyph == '>' {
+                    TextStyle::mono(10.5)
+                } else {
+                    TextStyle::regular(11.0)
+                };
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    client.x + 8,
+                    ly,
+                    line,
+                    text_fg,
+                    style,
+                    client.x + client.w - 6,
+                );
             }
         }
 
-        // Win7 Aero Peek: draw translucent glass outlines for non-peeked windows and an opaque
-        // preview silhouette for the peeked window.
-        if self.edition == SwitcherEdition::Win7 && self.aero_peek.active {
-            let items = self.visible_items();
-            for (i, item) in items.iter().filter(|it| !it.is_show_desktop).enumerate() {
-                let wx = 40 + (i as i32 % 3) * 70;
-                let wy = 34 + (i as i32 % 2) * 46;
-                let wr = PxRect {
-                    x: wx,
-                    y: wy,
-                    w: (w as i32 / 2).max(160),
-                    h: (h as i32 / 2).max(110),
-                };
-                if self.aero_peek.peeked_hwnd == Some(item.hwnd) {
-                    fill_rect_solid(buf, w, h, wr, item.preview_bg);
-                    fill_rect_solid(
-                        buf,
-                        w,
-                        h,
-                        PxRect {
-                            x: wr.x,
-                            y: wr.y,
-                            w: wr.w,
-                            h: 22,
-                        },
-                        item.preview_accent,
-                    );
-                    stroke_rect(buf, w, h, wr, 1, [0xD0, 0xEA, 0xFF, 0xFF]);
-                } else {
-                    blend_rect(
-                        buf,
-                        w,
-                        h,
-                        wr,
-                        [0xD8, 0xEC, 0xFF, self.aero_peek.glass_outline_alpha],
-                    );
-                    stroke_rect(buf, w, h, wr, 2, [0xE6, 0xF4, 0xFF, 0xC8]);
-                }
-            }
+        // Crisp 1px outer dark rim + 1px inner white glass highlight.
+        stroke_rounded_rect(buf, w, h, wr, 6, 1, [0x1C, 0x3B, 0x5A, 0xF4]);
+        if wr.w > 4 && wr.h > 4 {
+            stroke_rounded_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: wr.x + 1,
+                    y: wr.y + 1,
+                    w: wr.w - 2,
+                    h: wr.h - 2,
+                },
+                5,
+                1,
+                [0xF0, 0xF8, 0xFF, 0xDC],
+            );
         }
     }
 
@@ -3094,9 +3259,32 @@ impl TaskSwitcherRecomp {
         let pal = era.palette();
         let cr = layout.container_rect;
 
-        fill_rect_solid(buf, w, h, cr, pal.window_bg);
+        // Edition-authentic classic dialog face color.
+        let face_bg = match self.edition {
+            SwitcherEdition::Win95 | SwitcherEdition::Win98 => [0xC0, 0xC0, 0xC0, 0xFF],
+            SwitcherEdition::Win2000 => [0xD4, 0xD0, 0xC8, 0xFF],
+            SwitcherEdition::WinXp => [0xEC, 0xE9, 0xD8, 0xFF],
+            _ => pal.window_bg,
+        };
+
+        fill_rect_solid(buf, w, h, cr, face_bg);
         if self.edition == SwitcherEdition::WinXp {
-            stroke_rect(buf, w, h, cr, 2, [0x00, 0x3C, 0x74, 0xFF]);
+            // Authentic Windows XP Luna Alt+Tab container: 1px outer navy border,
+            // 1px inner Luna blue rim, and 1px inner cream-white highlight.
+            stroke_rect(buf, w, h, cr, 1, [0x00, 0x3C, 0x74, 0xFF]);
+            stroke_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: cr.x + 1,
+                    y: cr.y + 1,
+                    w: cr.w - 2,
+                    h: cr.h - 2,
+                },
+                1,
+                [0x6A, 0x97, 0xCC, 0xFF],
+            );
             stroke_rect(
                 buf,
                 w,
@@ -3111,7 +3299,8 @@ impl TaskSwitcherRecomp {
                 [0xFF, 0xFF, 0xFF, 0xFF],
             );
         } else {
-            draw_bevel_3d(buf, w, h, cr, true);
+            // Authentic Win95/98/2000 2px raised 3D dialog border.
+            draw_classic_bevel_2px(buf, w, h, cr, true);
         }
 
         let items = self.visible_items();
@@ -3121,33 +3310,43 @@ impl TaskSwitcherRecomp {
             let hovered = self.hovered_index == Some(tile.visible_index);
 
             if selected {
-                let frame_color = if self.edition == SwitcherEdition::WinXp {
-                    [0x31, 0x6A, 0xC5, 0xFF]
+                if self.edition == SwitcherEdition::WinXp {
+                    // XP Luna blue selection box with soft tint + 2px crisp border.
+                    blend_rect(buf, w, h, tile.rect, [0x31, 0x6A, 0xC5, 0x26]);
+                    stroke_rect(buf, w, h, tile.rect, 2, [0x31, 0x6A, 0xC5, 0xFF]);
+                    stroke_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: tile.rect.x + 2,
+                            y: tile.rect.y + 2,
+                            w: tile.rect.w - 4,
+                            h: tile.rect.h - 4,
+                        },
+                        1,
+                        [0xC6, 0xDC, 0xF8, 0xFF],
+                    );
                 } else {
-                    [0x0A, 0x24, 0x6A, 0xFF]
-                };
-                stroke_rect(buf, w, h, tile.rect, 2, frame_color);
+                    // Win95/98 (#000080) / Win2000 (#0A246A) 2px crisp navy selection box.
+                    let frame_color = if self.edition == SwitcherEdition::Win2000 {
+                        [0x0A, 0x24, 0x6A, 0xFF]
+                    } else {
+                        [0x00, 0x00, 0x80, 0xFF]
+                    };
+                    stroke_rect(buf, w, h, tile.rect, 2, frame_color);
+                }
             } else if hovered {
-                stroke_rect(buf, w, h, tile.rect, 1, [0x80, 0x80, 0x80, 0xFF]);
+                let hover_color = if self.edition == SwitcherEdition::WinXp {
+                    [0x7F, 0x9D, 0xB9, 0xFF]
+                } else {
+                    [0x80, 0x80, 0x80, 0xFF]
+                };
+                stroke_rect(buf, w, h, tile.rect, 1, hover_color);
             }
 
-            // 32x32 application icon glyph tile.
-            let ir = tile.preview_rect;
-            fill_rect_solid(buf, w, h, ir, item.icon_color);
-            draw_bevel_3d(buf, w, h, ir, true);
-            let glyph = item.icon_glyph.to_string();
-            let gx = ir.x + (ir.w - 8) / 2;
-            let gy = ir.y + (ir.h - 13) / 2;
-            draw_text_rgba32(
-                buf,
-                w,
-                gx,
-                gy,
-                &glyph,
-                [0xFF, 0xFF, 0xFF, 0xFF],
-                TextStyle::bold(13.0),
-                ir.x + ir.w - 2,
-            );
+            // Crisp 32x32 application icon (authentic miniature Windows iconography).
+            draw_authentic_app_icon(buf, w, h, tile.preview_rect, item);
         }
 
         // Sunken bottom title box showing the selected window's title.
@@ -3155,50 +3354,81 @@ impl TaskSwitcherRecomp {
         if self.edition == SwitcherEdition::WinXp {
             fill_rect_solid(buf, w, h, br, [0xFF, 0xFF, 0xFF, 0xFF]);
             stroke_rect(buf, w, h, br, 1, [0x7F, 0x9D, 0xB9, 0xFF]);
+            fill_rect_solid(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: br.x + 1,
+                    y: br.y + 1,
+                    w: (br.w - 2).max(0),
+                    h: 1,
+                },
+                [0xE6, 0xEE, 0xF7, 0xFF],
+            );
         } else {
-            fill_rect_solid(buf, w, h, br, pal.control_face);
-            draw_bevel_3d(buf, w, h, br, false);
+            fill_rect_solid(buf, w, h, br, face_bg);
+            draw_classic_bevel_2px(buf, w, h, br, false);
         }
 
         let title = self
             .selected_item()
             .map(|it| it.title)
             .unwrap_or_else(|| "No open windows".to_string());
-        let style = era.default_text_style();
+        let style = TextStyle::bold(11.0);
         let tw = measure_text_px(&title, style);
         let tx = br.x + ((br.w - tw) / 2).max(6);
-        let ty = br.y + ((br.h - 12) / 2).max(2);
-        draw_theme_text_rgba32(
+        let ty = br.y + ((br.h - 11) / 2).max(2);
+        draw_text_rgba32(
             buf,
             w,
-            era,
-            ControlState::Normal,
             tx,
             ty,
             &title,
-            Some(pal.control_text),
-            br.x + br.w - 4,
+            [0x00, 0x00, 0x00, 0xFF],
+            style,
+            br.x + br.w - 5,
         );
     }
 
     fn render_win7_aero_alt_tab(&self, buf: &mut [u8], w: usize, h: usize, layout: &SwitcherLayout) {
         let cr = layout.container_rect;
-        // Translucent Aero Glass container with rounded corners and soft reflection band.
-        blend_rounded_rect(buf, w, h, cr, 8, [0xC6, 0xDE, 0xF2, 0xCC]);
-        blend_rect(
+
+        // Soft Aero drop shadow behind the glass container.
+        draw_soft_shadow(buf, w, h, cr, 8, 4);
+
+        // Translucent Aero Glass sky-blue vertical gradient inside rounded container.
+        blend_rounded_vertical_gradient(
             buf,
             w,
             h,
-            PxRect {
-                x: cr.x + 2,
-                y: cr.y + 2,
-                w: cr.w - 4,
-                h: (cr.h / 3).max(14),
-            },
-            [0xFF, 0xFF, 0xFF, 0x42],
+            cr,
+            8,
+            [0xD8, 0xEB, 0xFA, 0xD2],
+            [0xA2, 0xC8, 0xE6, 0xCC],
         );
-        stroke_rect(buf, w, h, cr, 1, [0x26, 0x48, 0x6B, 0xEE]);
-        stroke_rect(
+
+        // Top glass specular band + diagonal Aero reflection streaks.
+        let gloss_r = PxRect {
+            x: cr.x + 2,
+            y: cr.y + 2,
+            w: (cr.w - 4).max(0),
+            h: (cr.h * 34 / 100).max(16),
+        };
+        blend_rounded_vertical_gradient(
+            buf,
+            w,
+            h,
+            gloss_r,
+            6,
+            [0xFF, 0xFF, 0xFF, 0x52],
+            [0xFF, 0xFF, 0xFF, 0x10],
+        );
+        draw_aero_diagonal_sheen(buf, w, h, cr, 0x24);
+
+        // Crisp 1px rounded outer dark-slate rim + 1px inner bright glass highlight.
+        stroke_rounded_rect(buf, w, h, cr, 8, 1, [0x1F, 0x3F, 0x61, 0xF0]);
+        stroke_rounded_rect(
             buf,
             w,
             h,
@@ -3208,10 +3438,12 @@ impl TaskSwitcherRecomp {
                 w: cr.w - 2,
                 h: cr.h - 2,
             },
+            7,
             1,
-            [0xF0, 0xF8, 0xFF, 0xCC],
+            [0xF2, 0xFA, 0xFF, 0xD8],
         );
 
+        // Centered Win7 Segoe UI active window title with authentic 4-way white Aero glow.
         let title = self
             .selected_item()
             .map(|it| it.title)
@@ -3220,17 +3452,7 @@ impl TaskSwitcherRecomp {
         let tw = measure_text_px(&title, style);
         let tx = layout.title_banner_rect.x + ((layout.title_banner_rect.w - tw) / 2).max(4);
         let ty = layout.title_banner_rect.y + 4;
-        draw_text_rgba32(
-            buf,
-            w,
-            tx + 1,
-            ty + 1,
-            &title,
-            [0xFF, 0xFF, 0xFF, 0xB0],
-            style,
-            layout.title_banner_rect.x + layout.title_banner_rect.w,
-        );
-        draw_text_rgba32(
+        draw_aero_glow_text(
             buf,
             w,
             tx,
@@ -3247,13 +3469,45 @@ impl TaskSwitcherRecomp {
             let selected = tile.visible_index == self.selected_index;
             let hovered = self.hovered_index == Some(tile.visible_index);
             if selected {
-                blend_rounded_rect(buf, w, h, tile.rect, 5, [0x6C, 0xB8, 0xFF, 0x99]);
-                stroke_rect(buf, w, h, tile.rect, 2, [0x1F, 0x70, 0xC1, 0xFF]);
+                // Glossy Aero blue selection plate with crisp 1px outer + 1px inner bevel.
+                blend_rounded_vertical_gradient(
+                    buf,
+                    w,
+                    h,
+                    tile.rect,
+                    5,
+                    [0xB8, 0xE0, 0xFF, 0xC0],
+                    [0x5A, 0xAE, 0xF8, 0xB8],
+                );
+                stroke_rounded_rect(buf, w, h, tile.rect, 5, 1, [0x1A, 0x67, 0xB8, 0xFF]);
+                stroke_rounded_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: tile.rect.x + 1,
+                        y: tile.rect.y + 1,
+                        w: tile.rect.w - 2,
+                        h: tile.rect.h - 2,
+                    },
+                    4,
+                    1,
+                    [0xE6, 0xF6, 0xFF, 0xE8],
+                );
             } else if hovered {
-                blend_rounded_rect(buf, w, h, tile.rect, 5, [0xE4, 0xF2, 0xFF, 0x80]);
-                stroke_rect(buf, w, h, tile.rect, 1, [0x60, 0xA8, 0xE6, 0xDD]);
+                blend_rounded_vertical_gradient(
+                    buf,
+                    w,
+                    h,
+                    tile.rect,
+                    5,
+                    [0xF0, 0xF8, 0xFF, 0x9C],
+                    [0xC8, 0xE4, 0xFA, 0x84],
+                );
+                stroke_rounded_rect(buf, w, h, tile.rect, 5, 1, [0x5A, 0xA2, 0xE0, 0xE0]);
             } else {
-                blend_rounded_rect(buf, w, h, tile.rect, 5, [0xEE, 0xF5, 0xFC, 0x55]);
+                blend_rounded_rect(buf, w, h, tile.rect, 5, [0xEE, 0xF6, 0xFC, 0x56]);
+                stroke_rounded_rect(buf, w, h, tile.rect, 5, 1, [0xFF, 0xFF, 0xFF, 0x58]);
             }
             self.render_live_thumbnail_card(buf, w, h, tile, item, false, [0x0D, 0x22, 0x3A, 0xFF]);
         }
@@ -3270,21 +3524,69 @@ impl TaskSwitcherRecomp {
         let is_win11 = self.edition == SwitcherEdition::Win11;
         let is_win81 = self.edition == SwitcherEdition::Win81;
         let radius = if is_win11 { 12 } else { 0 };
+
+        if is_win11 {
+            draw_soft_shadow(buf, w, h, cr, radius, 5);
+        }
+
         let panel_bg = if is_win11 {
-            [0x20, 0x24, 0x2C, 0xD8]
+            [0x20, 0x24, 0x2C, 0xDC]
         } else if is_win81 {
-            [0x1E, 0x23, 0x2B, 0xF0]
+            [0x1D, 0x22, 0x2B, 0xF2]
         } else {
-            [0x1C, 0x1E, 0x24, 0xDC]
+            [0x1C, 0x1F, 0x26, 0xDF]
         };
 
         blend_rounded_rect(buf, w, h, cr, radius, panel_bg);
-        let stroke = if is_win11 {
-            [0xFF, 0xFF, 0xFF, 0x30]
+        if !is_win81 {
+            // Subtle deterministic Acrylic noise grain texture (Win10/Win11).
+            apply_acrylic_grain(buf, w, h, cr, radius, 4);
+        }
+
+        if is_win11 {
+            stroke_rounded_rect(buf, w, h, cr, radius, 1, [0x00, 0x00, 0x00, 0x58]);
+            stroke_rounded_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: cr.x + 1,
+                    y: cr.y + 1,
+                    w: cr.w - 2,
+                    h: cr.h - 2,
+                },
+                radius - 1,
+                1,
+                [0xFF, 0xFF, 0xFF, 0x24],
+            );
+        } else if is_win81 {
+            stroke_rect(buf, w, h, cr, 1, [0x4C, 0x54, 0x62, 0xE0]);
         } else {
-            [0x48, 0x4E, 0x5A, 0xCC]
-        };
-        stroke_rect(buf, w, h, cr, 1, stroke);
+            stroke_rect(buf, w, h, cr, 1, [0xFF, 0xFF, 0xFF, 0x2A]);
+        }
+
+        // Subtle top active-window context strip when space permits.
+        if let Some(sel) = self.selected_item() {
+            let hdr = layout.title_banner_rect;
+            let style = TextStyle::regular(10.5);
+            let label = if is_win11 && self.show_snap_groups && sel.snap_group_id.is_some() {
+                format!("{}  |  Snap Group", sel.title)
+            } else {
+                sel.title
+            };
+            let tw = measure_text_px(&label, style);
+            let tx = hdr.x + ((hdr.w - tw) / 2).max(2);
+            draw_text_rgba32(
+                buf,
+                w,
+                tx,
+                hdr.y + 2,
+                &label,
+                [0xD8, 0xE0, 0xEC, 0xFF],
+                style,
+                hdr.x + hdr.w,
+            );
+        }
 
         let items = self.visible_items();
         for tile in &layout.tiles {
@@ -3294,11 +3596,15 @@ impl TaskSwitcherRecomp {
             let card_radius = if is_win11 { 8 } else { 0 };
 
             let card_bg = if selected {
-                [0x36, 0x3C, 0x48, 0xE8]
+                if is_win11 {
+                    [0x32, 0x38, 0x45, 0xEC]
+                } else {
+                    [0x36, 0x3C, 0x48, 0xEA]
+                }
             } else if hovered {
-                [0x2D, 0x32, 0x3D, 0xD8]
+                [0x2C, 0x32, 0x3E, 0xDC]
             } else {
-                [0x25, 0x29, 0x32, 0xC0]
+                [0x24, 0x28, 0x32, 0xC6]
             };
             blend_rounded_rect(buf, w, h, tile.rect, card_radius, card_bg);
 
@@ -3308,9 +3614,27 @@ impl TaskSwitcherRecomp {
                 } else {
                     [0xFF, 0xFF, 0xFF, 0xFF]
                 };
-                stroke_rect(buf, w, h, tile.rect, 2, focus_color);
+                stroke_rounded_rect(buf, w, h, tile.rect, card_radius, 2, focus_color);
             } else if hovered {
-                stroke_rect(buf, w, h, tile.rect, 1, [0x90, 0x98, 0xA8, 0xCC]);
+                stroke_rounded_rect(
+                    buf,
+                    w,
+                    h,
+                    tile.rect,
+                    card_radius,
+                    1,
+                    [0x9A, 0xA4, 0xB6, 0xD0],
+                );
+            } else {
+                stroke_rounded_rect(
+                    buf,
+                    w,
+                    h,
+                    tile.rect,
+                    card_radius,
+                    1,
+                    [0xFF, 0xFF, 0xFF, 0x1A],
+                );
             }
 
             self.render_live_thumbnail_card(
@@ -3330,19 +3654,24 @@ impl TaskSwitcherRecomp {
                     let close_bg = if close_hot {
                         [0xE8, 0x11, 0x23, 0xFF]
                     } else {
-                        [0x3E, 0x44, 0x52, 0xCC]
+                        [0x3E, 0x45, 0x54, 0xD4]
                     };
-                    blend_rounded_rect(buf, w, h, close_r, if is_win11 { 4 } else { 0 }, close_bg);
-                    draw_text_rgba32(
+                    let cr_rad = if is_win11 { 4 } else { 0 };
+                    blend_rounded_rect(buf, w, h, close_r, cr_rad, close_bg);
+                    stroke_rounded_rect(
                         buf,
                         w,
-                        close_r.x + 5,
-                        close_r.y + 3,
-                        "X",
-                        [0xFF, 0xFF, 0xFF, 0xFF],
-                        TextStyle::bold(10.0),
-                        close_r.x + close_r.w,
+                        h,
+                        close_r,
+                        cr_rad,
+                        1,
+                        if close_hot {
+                            [0xFF, 0x6A, 0x76, 0xCC]
+                        } else {
+                            [0xFF, 0xFF, 0xFF, 0x28]
+                        },
                     );
+                    draw_close_x_glyph(buf, w, h, close_r, [0xFF, 0xFF, 0xFF, 0xFF]);
                 }
             }
         }
@@ -3350,7 +3679,7 @@ impl TaskSwitcherRecomp {
 
     fn render_task_view(&self, buf: &mut [u8], w: usize, h: usize, layout: &SwitcherLayout) {
         let is_win11 = self.edition == SwitcherEdition::Win11;
-        // Full-screen Acrylic scrim over desktop.
+        // Full-screen Acrylic/Mica scrim over desktop wallpaper with subtle grain.
         blend_rect(
             buf,
             w,
@@ -3359,9 +3688,10 @@ impl TaskSwitcherRecomp {
             if is_win11 {
                 [0x12, 0x16, 0x20, 0xC8]
             } else {
-                [0x10, 0x14, 0x1C, 0xD4]
+                [0x10, 0x14, 0x1C, 0xD6]
             },
         );
+        apply_acrylic_grain(buf, w, h, layout.container_rect, 0, 3);
 
         let desk_name = self
             .desktops
@@ -3369,7 +3699,13 @@ impl TaskSwitcherRecomp {
             .find(|d| d.id == self.active_desktop_id)
             .map(|d| d.name.as_str())
             .unwrap_or("Desktop 1");
-        let heading = format!("Task View  |  {}", desk_name);
+        let items = self.visible_items();
+        let win_count_str = if items.len() == 1 {
+            "1 window".to_string()
+        } else {
+            format!("{} windows", items.len())
+        };
+        let heading = format!("Task View  |  {}  ({})", desk_name, win_count_str);
         draw_text_rgba32(
             buf,
             w,
@@ -3377,16 +3713,59 @@ impl TaskSwitcherRecomp {
             layout.title_banner_rect.y + 4,
             &heading,
             [0xF5, 0xF7, 0xFA, 0xFF],
-            TextStyle::bold(14.0),
+            TextStyle::bold(13.5),
             layout.title_banner_rect.x + layout.title_banner_rect.w,
         );
 
-        let items = self.visible_items();
+        if layout.title_banner_rect.w >= 480 {
+            let hint = "Esc to close  |  Ctrl+Win+D new desktop";
+            let hint_style = TextStyle::regular(10.5);
+            let hw = measure_text_px(hint, hint_style);
+            let hx = layout.title_banner_rect.x + layout.title_banner_rect.w - hw;
+            if hx > layout.title_banner_rect.x + 240 {
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    hx,
+                    layout.title_banner_rect.y + 6,
+                    hint,
+                    [0xB4, 0xC0, 0xD2, 0xFF],
+                    hint_style,
+                    layout.title_banner_rect.x + layout.title_banner_rect.w,
+                );
+            }
+        }
+
+        if items.is_empty() {
+            let empty_msg = format!("No open windows on {}", desk_name);
+            let style = TextStyle::regular(13.0);
+            let tw = measure_text_px(&empty_msg, style);
+            let strip_top = layout
+                .desktop_strip_rect
+                .map(|r| r.y)
+                .unwrap_or(h as i32 - 80);
+            let cx = ((w as i32) - tw) / 2;
+            let cy = (56 + strip_top) / 2 - 8;
+            draw_text_rgba32(
+                buf,
+                w,
+                cx.max(16),
+                cy.max(64),
+                &empty_msg,
+                [0xC2, 0xCC, 0xDC, 0xFF],
+                style,
+                w as i32 - 16,
+            );
+        }
+
         for tile in &layout.tiles {
             let item = &items[tile.visible_index];
             let selected = tile.visible_index == self.selected_index;
             let hovered = self.hovered_index == Some(tile.visible_index);
             let card_radius = if is_win11 { 8 } else { 0 };
+            if is_win11 {
+                draw_soft_shadow(buf, w, h, tile.rect, card_radius, 3);
+            }
             blend_rounded_rect(
                 buf,
                 w,
@@ -3394,17 +3773,20 @@ impl TaskSwitcherRecomp {
                 tile.rect,
                 card_radius,
                 if selected {
-                    [0x34, 0x3C, 0x4A, 0xEC]
+                    [0x34, 0x3C, 0x4A, 0xEE]
+                } else if hovered {
+                    [0x2C, 0x33, 0x42, 0xE4]
                 } else {
                     [0x24, 0x2A, 0x36, 0xDC]
                 },
             );
             if selected {
-                stroke_rect(
+                stroke_rounded_rect(
                     buf,
                     w,
                     h,
                     tile.rect,
+                    card_radius,
                     2,
                     if is_win11 {
                         [0x60, 0xCD, 0xFF, 0xFF]
@@ -3413,7 +3795,25 @@ impl TaskSwitcherRecomp {
                     },
                 );
             } else if hovered {
-                stroke_rect(buf, w, h, tile.rect, 1, [0xA0, 0xAA, 0xBA, 0xCC]);
+                stroke_rounded_rect(
+                    buf,
+                    w,
+                    h,
+                    tile.rect,
+                    card_radius,
+                    1,
+                    [0xA0, 0xAA, 0xBA, 0xCC],
+                );
+            } else {
+                stroke_rounded_rect(
+                    buf,
+                    w,
+                    h,
+                    tile.rect,
+                    card_radius,
+                    1,
+                    [0xFF, 0xFF, 0xFF, 0x1E],
+                );
             }
 
             self.render_live_thumbnail_card(
@@ -3428,35 +3828,28 @@ impl TaskSwitcherRecomp {
 
             if let Some(close_r) = tile.close_rect {
                 let close_hot = self.hovered_close_index == Some(tile.visible_index);
+                let cr_rad = if is_win11 { 4 } else { 0 };
                 blend_rounded_rect(
                     buf,
                     w,
                     h,
                     close_r,
-                    if is_win11 { 4 } else { 0 },
+                    cr_rad,
                     if close_hot {
                         [0xE8, 0x11, 0x23, 0xFF]
                     } else {
                         [0x38, 0x3F, 0x4E, 0xCC]
                     },
                 );
-                draw_text_rgba32(
-                    buf,
-                    w,
-                    close_r.x + 6,
-                    close_r.y + 3,
-                    "X",
-                    [0xFF, 0xFF, 0xFF, 0xFF],
-                    TextStyle::bold(10.0),
-                    close_r.x + close_r.w,
-                );
+                draw_close_x_glyph(buf, w, h, close_r, [0xFF, 0xFF, 0xFF, 0xFF]);
             }
         }
 
         // Virtual Desktop strip dock at the bottom.
         if let Some(strip_r) = layout.desktop_strip_rect {
-            blend_rect(buf, w, h, strip_r, [0x0E, 0x11, 0x18, 0xDF]);
-            stroke_rect(
+            blend_rect(buf, w, h, strip_r, [0x0E, 0x11, 0x18, 0xE2]);
+            apply_acrylic_grain(buf, w, h, strip_r, 0, 3);
+            fill_rect_solid(
                 buf,
                 w,
                 h,
@@ -3466,8 +3859,7 @@ impl TaskSwitcherRecomp {
                     w: strip_r.w,
                     h: 1,
                 },
-                1,
-                [0xFF, 0xFF, 0xFF, 0x28],
+                [0x38, 0x40, 0x4E, 0xFF],
             );
 
             for dt in &layout.desktop_tiles {
@@ -3475,13 +3867,92 @@ impl TaskSwitcherRecomp {
                 let active = desk.id == self.active_desktop_id;
                 let hovered = self.hovered_desktop_index == Some(dt.index);
                 let radius = if is_win11 { 6 } else { 0 };
-                blend_rounded_rect(buf, w, h, dt.rect, radius, desk.wallpaper_tint);
+
+                // Live miniature desktop thumbnail: wallpaper gradient + mini windows + taskbar.
+                let top_c = desk.wallpaper_tint;
+                let bot_c = [
+                    top_c[0].saturating_add(24),
+                    top_c[1].saturating_add(36),
+                    top_c[2].saturating_add(48),
+                    0xFF,
+                ];
+                blend_rounded_vertical_gradient(buf, w, h, dt.rect, radius, top_c, bot_c);
+
+                // Miniature windows belonging to this virtual desktop.
+                let desk_wins: Vec<&SwitcherWindowItem> = self
+                    .windows
+                    .iter()
+                    .filter(|win| win.desktop_id == desk.id || win.pinned_all_desktops)
+                    .collect();
+                let preview_h = (dt.rect.h - 22).max(16);
+                for (wi, win) in desk_wins.iter().take(3).enumerate() {
+                    let mw = (dt.rect.w * 44 / 100).max(20);
+                    let mh = (preview_h * 56 / 100).max(12);
+                    let mx = dt.rect.x + 8 + (wi as i32) * 14;
+                    let my = dt.rect.y + 6 + (wi as i32) * 5;
+                    let clamped_w = mw.min((dt.rect.x + dt.rect.w - 6 - mx).max(8));
+                    let clamped_h = mh.min((dt.rect.y + preview_h - 2 - my).max(8));
+                    let mini_r = PxRect {
+                        x: mx,
+                        y: my,
+                        w: clamped_w,
+                        h: clamped_h,
+                    };
+                    fill_rect_solid(buf, w, h, mini_r, win.preview_bg);
+                    fill_rect_solid(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: mini_r.x,
+                            y: mini_r.y,
+                            w: mini_r.w,
+                            h: 3.min(mini_r.h),
+                        },
+                        win.preview_accent,
+                    );
+                    stroke_rect(buf, w, h, mini_r, 1, [0x00, 0x00, 0x00, 0x50]);
+                }
+
+                // Bottom label bar over desktop thumbnail with desktop name and window count.
+                let label_bar = PxRect {
+                    x: dt.rect.x + 1,
+                    y: dt.rect.y + dt.rect.h - 20,
+                    w: (dt.rect.w - 2).max(0),
+                    h: 19,
+                };
+                blend_rect(buf, w, h, label_bar, [0x10, 0x14, 0x1C, 0xC4]);
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    dt.rect.x + 7,
+                    dt.rect.y + dt.rect.h - 16,
+                    &desk.name,
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    TextStyle::bold(10.5),
+                    dt.rect.x + dt.rect.w - 22,
+                );
+                let cnt = desk_wins.len().to_string();
+                let cw = measure_text_px(&cnt, TextStyle::regular(9.5));
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    dt.rect.x + dt.rect.w - cw - 6,
+                    dt.rect.y + dt.rect.h - 15,
+                    &cnt,
+                    [0xB8, 0xC6, 0xD8, 0xFF],
+                    TextStyle::regular(9.5),
+                    dt.rect.x + dt.rect.w - 3,
+                );
+
+                // Crisp border: active desktop highlight vs hover vs resting hairline.
                 if active {
-                    stroke_rect(
+                    stroke_rounded_rect(
                         buf,
                         w,
                         h,
                         dt.rect,
+                        radius,
                         2,
                         if is_win11 {
                             [0x60, 0xCD, 0xFF, 0xFF]
@@ -3490,63 +3961,72 @@ impl TaskSwitcherRecomp {
                         },
                     );
                 } else if hovered {
-                    stroke_rect(buf, w, h, dt.rect, 1, [0xB0, 0xBC, 0xCC, 0xDD]);
+                    stroke_rounded_rect(buf, w, h, dt.rect, radius, 1, [0xB8, 0xC6, 0xD8, 0xE6]);
                 } else {
-                    stroke_rect(buf, w, h, dt.rect, 1, [0xFF, 0xFF, 0xFF, 0x38]);
+                    stroke_rounded_rect(buf, w, h, dt.rect, radius, 1, [0xFF, 0xFF, 0xFF, 0x38]);
                 }
 
-                draw_text_rgba32(
-                    buf,
-                    w,
-                    dt.rect.x + 8,
-                    dt.rect.y + dt.rect.h - 18,
-                    &desk.name,
-                    [0xFF, 0xFF, 0xFF, 0xFF],
-                    TextStyle::bold(11.0),
-                    dt.rect.x + dt.rect.w - 6,
-                );
-
                 if let Some(cr) = dt.close_rect {
-                    blend_rounded_rect(buf, w, h, cr, 3, [0x22, 0x26, 0x30, 0xCC]);
-                    draw_text_rgba32(
-                        buf,
-                        w,
-                        cr.x + 4,
-                        cr.y + 2,
-                        "X",
-                        [0xFF, 0xFF, 0xFF, 0xFF],
-                        TextStyle::bold(9.0),
-                        cr.x + cr.w,
-                    );
+                    let cr_rad = if is_win11 { 3 } else { 0 };
+                    blend_rounded_rect(buf, w, h, cr, cr_rad, [0x1E, 0x22, 0x2C, 0xD8]);
+                    stroke_rounded_rect(buf, w, h, cr, cr_rad, 1, [0xFF, 0xFF, 0xFF, 0x30]);
+                    draw_close_x_glyph(buf, w, h, cr, [0xFF, 0xFF, 0xFF, 0xFF]);
                 }
             }
 
             if let Some(new_r) = layout.new_desktop_btn_rect {
-                blend_rounded_rect(
+                let rad = if is_win11 { 6 } else { 0 };
+                blend_rounded_rect(buf, w, h, new_r, rad, [0x24, 0x2A, 0x36, 0xD8]);
+                stroke_rounded_rect(buf, w, h, new_r, rad, 1, [0xFF, 0xFF, 0xFF, 0x40]);
+
+                // Centered crisp geometric '+' symbol above "New desktop" label.
+                let plus_cx = new_r.x + new_r.w / 2;
+                let plus_cy = new_r.y + (new_r.h - 20) / 2;
+                fill_rect_solid(
                     buf,
                     w,
                     h,
-                    new_r,
-                    if is_win11 { 6 } else { 0 },
-                    [0x28, 0x2E, 0x3A, 0xD8],
+                    PxRect {
+                        x: plus_cx - 6,
+                        y: plus_cy,
+                        w: 13,
+                        h: 1,
+                    },
+                    [0xF0, 0xF4, 0xFA, 0xFF],
                 );
-                stroke_rect(buf, w, h, new_r, 1, [0xFF, 0xFF, 0xFF, 0x44]);
+                fill_rect_solid(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: plus_cx,
+                        y: plus_cy - 6,
+                        w: 1,
+                        h: 13,
+                    },
+                    [0xF0, 0xF4, 0xFA, 0xFF],
+                );
+
+                let lbl = "New desktop";
+                let lw = measure_text_px(lbl, TextStyle::bold(10.5));
+                let lx = new_r.x + ((new_r.w - lw) / 2).max(4);
                 draw_text_rgba32(
                     buf,
                     w,
-                    new_r.x + 12,
-                    new_r.y + (new_r.h - 12) / 2,
-                    "+ New desktop",
+                    lx,
+                    new_r.y + new_r.h - 18,
+                    lbl,
                     [0xF0, 0xF4, 0xFA, 0xFF],
-                    TextStyle::bold(11.0),
-                    new_r.x + new_r.w - 6,
+                    TextStyle::bold(10.5),
+                    new_r.x + new_r.w - 4,
                 );
             }
         }
     }
 
     fn render_flip_3d(&self, buf: &mut [u8], w: usize, h: usize, layout: &SwitcherLayout) {
-        blend_rect(buf, w, h, layout.container_rect, [0x0A, 0x1A, 0x30, 0x80]);
+        // Dimmed Win7 Flip 3D Aero stage.
+        blend_rect(buf, w, h, layout.container_rect, [0x0A, 0x1A, 0x30, 0x86]);
 
         let items = self.visible_items();
         // Draw back-to-front by sorting descending distance from selected_index.
@@ -3560,47 +4040,83 @@ impl TaskSwitcherRecomp {
         for tile in draw_order {
             let item = &items[tile.visible_index];
             let is_front = tile.visible_index == self.selected_index;
-            blend_rounded_rect(
+            draw_soft_shadow(buf, w, h, tile.rect, 6, if is_front { 4 } else { 2 });
+
+            let (top_glass, bot_glass) = if is_front {
+                ([0xDF, 0xF0, 0xFF, 0xF0], [0xAE, 0xD2, 0xEE, 0xEA])
+            } else {
+                ([0xB6, 0xD4, 0xEE, 0xCE], [0x8A, 0xB2, 0xD4, 0xC2])
+            };
+            blend_rounded_vertical_gradient(buf, w, h, tile.rect, 6, top_glass, bot_glass);
+            draw_aero_diagonal_sheen(buf, w, h, tile.rect, if is_front { 0x26 } else { 0x18 });
+
+            // Mini Win7 caption buttons on the right of each Flip 3D window frame.
+            if tile.rect.w >= 140 {
+                draw_win7_caption_buttons(buf, w, h, tile.rect.x + tile.rect.w - 66, tile.rect.y + 2);
+            }
+
+            // Crisp 1px rounded outer border + 1px inner glass highlight.
+            stroke_rounded_rect(
                 buf,
                 w,
                 h,
                 tile.rect,
                 6,
-                if is_front {
-                    [0xD8, 0xEC, 0xFF, 0xEE]
-                } else {
-                    [0xB4, 0xD4, 0xEE, 0xC0]
-                },
-            );
-            stroke_rect(
-                buf,
-                w,
-                h,
-                tile.rect,
                 if is_front { 2 } else { 1 },
                 if is_front {
                     [0x33, 0x99, 0xFF, 0xFF]
                 } else {
-                    [0x40, 0x6A, 0x94, 0xCC]
+                    [0x2C, 0x52, 0x76, 0xD4]
                 },
             );
+            if tile.rect.w > 6 && tile.rect.h > 6 {
+                stroke_rounded_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: tile.rect.x + 1,
+                        y: tile.rect.y + 1,
+                        w: tile.rect.w - 2,
+                        h: tile.rect.h - 2,
+                    },
+                    5,
+                    1,
+                    [0xF2, 0xFA, 0xFF, if is_front { 0xE0 } else { 0x90 }],
+                );
+            }
+
             self.render_live_thumbnail_card(buf, w, h, tile, item, false, [0x0D, 0x22, 0x3A, 0xFF]);
         }
 
+        // Bottom Aero Glass title pill.
         let br = layout.title_banner_rect;
-        blend_rounded_rect(buf, w, h, br, 6, [0x0F, 0x24, 0x3E, 0xD8]);
+        draw_soft_shadow(buf, w, h, br, 6, 3);
+        blend_rounded_vertical_gradient(
+            buf,
+            w,
+            h,
+            br,
+            6,
+            [0x1A, 0x38, 0x5A, 0xE2],
+            [0x0C, 0x20, 0x38, 0xE6],
+        );
+        stroke_rounded_rect(buf, w, h, br, 6, 1, [0x78, 0xB8, 0xEE, 0xB8]);
         let title = self
             .selected_item()
             .map(|it| format!("Flip 3D: {}", it.title))
             .unwrap_or_else(|| "Flip 3D".to_string());
+        let style = TextStyle::bold(12.0);
+        let tw = measure_text_px(&title, style);
+        let tx = br.x + ((br.w - tw) / 2).max(10);
         draw_text_rgba32(
             buf,
             w,
-            br.x + 12,
+            tx,
             br.y + 6,
             &title,
             [0xFF, 0xFF, 0xFF, 0xFF],
-            TextStyle::bold(12.0),
+            style,
             br.x + br.w - 8,
         );
     }
@@ -3623,22 +4139,102 @@ impl TaskSwitcherRecomp {
             [0x00, 0x00, 0x00, 0x70],
         );
 
-        fill_rect_solid(buf, w, h, cr, pal.window_bg);
-        stroke_rect(buf, w, h, cr, 1, pal.border);
+        let modal_radius = match self.edition {
+            SwitcherEdition::Win7 => 6,
+            SwitcherEdition::Win11 => 8,
+            _ => 0,
+        };
+        if matches!(
+            self.edition,
+            SwitcherEdition::Win7 | SwitcherEdition::Win10 | SwitcherEdition::Win11
+        ) {
+            draw_soft_shadow(buf, w, h, cr, modal_radius, 4);
+        }
 
-        // Title bar.
+        fill_rect_solid(buf, w, h, cr, pal.window_bg);
+
+        // Edition-authentic title bar.
         let tb = layout.title_banner_rect;
-        fill_rect_solid(buf, w, h, tb, pal.accent);
+        match self.edition {
+            SwitcherEdition::Win95 | SwitcherEdition::Win98 | SwitcherEdition::Win2000 => {
+                fill_horizontal_gradient(
+                    buf,
+                    w,
+                    h,
+                    tb,
+                    [0x0A, 0x24, 0x6A, 0xFF],
+                    [0xA6, 0xCA, 0xF0, 0xFF],
+                );
+            }
+            SwitcherEdition::WinXp => {
+                fill_vertical_gradient(
+                    buf,
+                    w,
+                    h,
+                    tb,
+                    [0x0A, 0x66, 0xE6, 0xFF],
+                    [0x00, 0x4A, 0xC4, 0xFF],
+                );
+            }
+            SwitcherEdition::Win7 => {
+                fill_vertical_gradient(
+                    buf,
+                    w,
+                    h,
+                    tb,
+                    [0xB8, 0xDA, 0xF4, 0xFF],
+                    [0x86, 0xB8, 0xE2, 0xFF],
+                );
+            }
+            _ => {
+                fill_rect_solid(buf, w, h, tb, pal.accent);
+            }
+        }
+
+        let title_fg = if self.edition == SwitcherEdition::Win7 {
+            [0x0A, 0x1E, 0x36, 0xFF]
+        } else {
+            pal.accent_text
+        };
         draw_text_rgba32(
             buf,
             w,
             tb.x + 10,
             tb.y + 6,
             &self.settings_tree.title,
-            pal.accent_text,
+            title_fg,
             TextStyle::bold(12.0),
-            tb.x + tb.w - 8,
+            tb.x + tb.w - 28,
         );
+
+        // Titlebar close button glyph.
+        let close_box = PxRect {
+            x: tb.x + tb.w - 22,
+            y: tb.y + 4,
+            w: 18,
+            h: 18,
+        };
+        if self.edition == SwitcherEdition::WinXp {
+            fill_rect_solid(buf, w, h, close_box, [0xD9, 0x45, 0x2E, 0xFF]);
+            stroke_rect(buf, w, h, close_box, 1, [0xFF, 0xFF, 0xFF, 0xCC]);
+            draw_close_x_glyph(buf, w, h, close_box, [0xFF, 0xFF, 0xFF, 0xFF]);
+        } else if self.edition.uses_icon_box() {
+            fill_rect_solid(buf, w, h, close_box, pal.control_face);
+            draw_bevel_3d(buf, w, h, close_box, true);
+            draw_close_x_glyph(buf, w, h, close_box, [0x00, 0x00, 0x00, 0xFF]);
+        } else {
+            draw_close_x_glyph(buf, w, h, close_box, title_fg);
+        }
+
+        // Outer frame border.
+        if matches!(
+            self.edition,
+            SwitcherEdition::Win95 | SwitcherEdition::Win98 | SwitcherEdition::Win2000
+        ) {
+            draw_classic_bevel_2px(buf, w, h, cr, true);
+        } else {
+            stroke_rect(buf, w, h, cr, 1, pal.border);
+        }
 
         // Render every visible RecompDialogTree control using uxtheme.
         for ctrl in &self.settings_tree.children {
@@ -3736,25 +4332,14 @@ impl TaskSwitcherRecomp {
         show_snap_badge: bool,
         header_fg: [u8; 4],
     ) {
-        // Small 14x14 app icon in card header.
+        // Authentic 16x16 app icon in card header.
         let icon_r = PxRect {
             x: tile.rect.x + 6,
-            y: tile.rect.y + 6,
-            w: 14,
-            h: 14,
+            y: tile.rect.y + 5,
+            w: 16,
+            h: 16,
         };
-        fill_rect_solid(buf, w, h, icon_r, item.icon_color);
-        let glyph = item.icon_glyph.to_string();
-        draw_text_rgba32(
-            buf,
-            w,
-            icon_r.x + 3,
-            icon_r.y + 1,
-            &glyph,
-            [0xFF, 0xFF, 0xFF, 0xFF],
-            TextStyle::bold(10.0),
-            icon_r.x + icon_r.w,
-        );
+        draw_authentic_app_icon(buf, w, h, icon_r, item);
 
         let title_max_x = tile
             .close_rect
@@ -3763,7 +4348,7 @@ impl TaskSwitcherRecomp {
         draw_text_rgba32(
             buf,
             w,
-            tile.rect.x + 24,
+            tile.rect.x + 26,
             tile.rect.y + 7,
             &item.title,
             header_fg,
@@ -3773,55 +4358,428 @@ impl TaskSwitcherRecomp {
 
         // Miniature live window surface.
         let pr = tile.preview_rect;
+        if item.is_show_desktop {
+            self.render_show_desktop_thumbnail(buf, w, h, pr);
+            return;
+        }
+
         fill_rect_solid(buf, w, h, pr, item.preview_bg);
+
+        // Era-authentic miniature window titlebar inside the live thumbnail.
+        let tb_h = 13.min(pr.h);
         let mini_tb = PxRect {
             x: pr.x,
             y: pr.y,
             w: pr.w,
-            h: 12.min(pr.h),
+            h: tb_h,
         };
-        fill_rect_solid(buf, w, h, mini_tb, item.preview_accent);
-        stroke_rect(buf, w, h, pr, 1, [0x00, 0x00, 0x00, 0x38]);
-
-        let text_fg = if item.preview_bg[0] < 0x40 {
-            [0xD4, 0xF4, 0xDD, 0xFF]
+        if self.edition == SwitcherEdition::Win7 {
+            let light_top = [
+                item.preview_accent[0].saturating_add(44),
+                item.preview_accent[1].saturating_add(44),
+                item.preview_accent[2].saturating_add(44),
+                0xFF,
+            ];
+            fill_vertical_gradient(buf, w, h, mini_tb, light_top, item.preview_accent);
+            // Tiny Aero caption buttons (min, max, red close).
+            if pr.w >= 48 && tb_h >= 8 {
+                let bx = pr.x + pr.w - 28;
+                let by = pr.y + 2;
+                fill_rect_solid(buf, w, h, PxRect { x: bx, y: by, w: 7, h: 6 }, [0xD4, 0xE8, 0xF8, 0xFF]);
+                fill_rect_solid(buf, w, h, PxRect { x: bx + 8, y: by, w: 7, h: 6 }, [0xD4, 0xE8, 0xF8, 0xFF]);
+                fill_rect_solid(buf, w, h, PxRect { x: bx + 16, y: by, w: 10, h: 6 }, [0xC9, 0x3A, 0x2B, 0xFF]);
+            }
         } else {
-            [0x22, 0x26, 0x2E, 0xFF]
-        };
-        for (line_idx, line) in item.preview_lines.iter().take(2).enumerate() {
-            let ly = pr.y + 16 + line_idx as i32 * 13;
-            if ly + 10 < pr.y + pr.h {
-                draw_text_rgba32(
-                    buf,
-                    w,
-                    pr.x + 6,
-                    ly,
-                    line,
-                    text_fg,
-                    TextStyle::regular(10.0),
-                    pr.x + pr.w - 4,
-                );
+            fill_rect_solid(buf, w, h, mini_tb, item.preview_accent);
+            if pr.w >= 44 && tb_h >= 8 {
+                let bx = pr.x + pr.w - 22;
+                let by = pr.y + 4;
+                blend_rect(buf, w, h, PxRect { x: bx, y: by + 3, w: 4, h: 1 }, [0xFF, 0xFF, 0xFF, 0xB8]);
+                stroke_rect(buf, w, h, PxRect { x: bx + 7, y: by, w: 4, h: 4 }, 1, [0xFF, 0xFF, 0xFF, 0xB8]);
+                blend_rect(buf, w, h, PxRect { x: bx + 14, y: by, w: 4, h: 4 }, [0xE8, 0x11, 0x23, 0xE0]);
             }
         }
 
-        if show_snap_badge && pr.w >= 64 && pr.h >= 24 {
-            let badge = PxRect {
-                x: pr.x + pr.w - 48,
-                y: pr.y + pr.h - 16,
-                w: 44,
-                h: 13,
+        // App-specific miniature UI chrome inside the client area.
+        let body = PxRect {
+            x: pr.x + 1,
+            y: pr.y + tb_h,
+            w: (pr.w - 2).max(0),
+            h: (pr.h - tb_h - 1).max(0),
+        };
+        if body.w >= 32 && body.h >= 20 {
+            self.render_mini_app_chrome(buf, w, h, body, item);
+        }
+
+        // Crisp 1px thumbnail border.
+        let border_col = if self.edition == SwitcherEdition::Win7 {
+            [0x30, 0x52, 0x74, 0xB0]
+        } else {
+            [0x00, 0x00, 0x00, 0x52]
+        };
+        stroke_rect(buf, w, h, pr, 1, border_col);
+
+        // Pinned-on-all-desktops indicator pill (Win10/11).
+        if item.pinned_all_desktops && self.edition.supports_task_view() && pr.w >= 64 && pr.h >= 28 {
+            let pin_r = PxRect {
+                x: pr.x + 4,
+                y: pr.y + pr.h - 15,
+                w: 32,
+                h: 12,
             };
-            blend_rounded_rect(buf, w, h, badge, 3, [0x00, 0x67, 0xC0, 0xE8]);
+            blend_rounded_rect(buf, w, h, pin_r, 3, [0x1E, 0x24, 0x30, 0xDC]);
+            stroke_rounded_rect(buf, w, h, pin_r, 3, 1, [0xFF, 0xFF, 0xFF, 0x38]);
             draw_text_rgba32(
                 buf,
                 w,
-                badge.x + 4,
-                badge.y + 2,
+                pin_r.x + 5,
+                pin_r.y + 2,
+                "Pin",
+                [0xE6, 0xEE, 0xFA, 0xFF],
+                TextStyle::bold(8.5),
+                pin_r.x + pin_r.w - 2,
+            );
+        }
+
+        // Win11 Snap Group split-pane badge.
+        if show_snap_badge && pr.w >= 68 && pr.h >= 26 {
+            let badge = PxRect {
+                x: pr.x + pr.w - 56,
+                y: pr.y + pr.h - 17,
+                w: 52,
+                h: 14,
+            };
+            blend_rounded_rect(buf, w, h, badge, 4, [0x00, 0x67, 0xC0, 0xEE]);
+            stroke_rounded_rect(buf, w, h, badge, 4, 1, [0x82, 0xD2, 0xFF, 0xCC]);
+
+            // Tiny 2-pane split-screen icon reflecting SnapState::Left / Right.
+            let lp = PxRect {
+                x: badge.x + 4,
+                y: badge.y + 3,
+                w: 5,
+                h: 8,
+            };
+            let rp = PxRect {
+                x: badge.x + 10,
+                y: badge.y + 3,
+                w: 5,
+                h: 8,
+            };
+            let hi = [0xFF, 0xFF, 0xFF, 0xFF];
+            let dim = [0xFF, 0xFF, 0xFF, 0x68];
+            blend_rect(
+                buf,
+                w,
+                h,
+                lp,
+                if item.snap_state == SnapState::Left { hi } else { dim },
+            );
+            blend_rect(
+                buf,
+                w,
+                h,
+                rp,
+                if item.snap_state == SnapState::Right { hi } else { dim },
+            );
+
+            draw_text_rgba32(
+                buf,
+                w,
+                badge.x + 18,
+                badge.y + 3,
                 "Snap",
                 [0xFF, 0xFF, 0xFF, 0xFF],
                 TextStyle::bold(9.0),
                 badge.x + badge.w - 2,
             );
+        }
+    }
+
+    fn render_show_desktop_thumbnail(&self, buf: &mut [u8], w: usize, h: usize, pr: PxRect) {
+        let (top_c, bot_c) = match self.edition {
+            SwitcherEdition::Win7 => ([0x16, 0x5B, 0xA8, 0xFF], [0x38, 0x9C, 0xD8, 0xFF]),
+            SwitcherEdition::Win81 => ([0x10, 0x42, 0x74, 0xFF], [0x22, 0x6C, 0xAA, 0xFF]),
+            _ => ([0x0D, 0x34, 0x68, 0xFF], [0x1F, 0x6A, 0xB2, 0xFF]),
+        };
+        fill_vertical_gradient(buf, w, h, pr, top_c, bot_c);
+
+        // Miniature desktop icon in upper-left.
+        if pr.w >= 40 && pr.h >= 30 {
+            let ic = PxRect {
+                x: pr.x + 8,
+                y: pr.y + 8,
+                w: 8,
+                h: 9,
+            };
+            fill_rect_solid(buf, w, h, ic, [0xE8, 0xC0, 0x48, 0xFF]);
+            stroke_rect(buf, w, h, ic, 1, [0x88, 0x62, 0x10, 0xFF]);
+        }
+
+        // Era-authentic miniature taskbar at bottom of thumbnail.
+        let tb_h = 10.min(pr.h / 3).max(4);
+        let tb = PxRect {
+            x: pr.x,
+            y: pr.y + pr.h - tb_h,
+            w: pr.w,
+            h: tb_h,
+        };
+        if self.edition == SwitcherEdition::Win7 {
+            blend_rect(buf, w, h, tb, [0x12, 0x2C, 0x4A, 0xCC]);
+            // Round Win7 Start orb on left.
+            blend_rounded_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: tb.x + 3,
+                    y: tb.y + 1,
+                    w: (tb_h - 2).max(4),
+                    h: (tb_h - 2).max(4),
+                },
+                4,
+                [0x4C, 0xB8, 0xFF, 0xFF],
+            );
+        } else {
+            blend_rect(buf, w, h, tb, [0x12, 0x16, 0x1F, 0xE6]);
+            // Win11 centered taskbar icons vs Win10 left Start square.
+            let start_x = if self.edition == SwitcherEdition::Win11 {
+                tb.x + tb.w / 2 - 10
+            } else {
+                tb.x + 4
+            };
+            fill_rect_solid(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: start_x,
+                    y: tb.y + 2,
+                    w: 6,
+                    h: (tb_h - 4).max(2),
+                },
+                [0x60, 0xCD, 0xFF, 0xFF],
+            );
+            if self.edition == SwitcherEdition::Win11 {
+                fill_rect_solid(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: start_x + 9,
+                        y: tb.y + 2,
+                        w: 6,
+                        h: (tb_h - 4).max(2),
+                    },
+                    [0xE8, 0xB8, 0x38, 0xFF],
+                );
+            }
+        }
+        stroke_rect(buf, w, h, pr, 1, [0xFF, 0xFF, 0xFF, 0x48]);
+    }
+
+    fn render_mini_app_chrome(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        body: PxRect,
+        item: &SwitcherWindowItem,
+    ) {
+        let text_fg = if item.preview_bg[0] < 0x40 {
+            [0xD4, 0xF4, 0xDD, 0xFF]
+        } else {
+            [0x22, 0x26, 0x2E, 0xFF]
+        };
+        let mut text_x = body.x + 5;
+        let mut text_y = body.y + 4;
+
+        match item.icon_glyph {
+            'E' => {
+                // File Explorer: address bar + left navigation pane + divider.
+                let addr = PxRect {
+                    x: body.x,
+                    y: body.y,
+                    w: body.w,
+                    h: 10.min(body.h),
+                };
+                fill_rect_solid(buf, w, h, addr, [0xEC, 0xF0, 0xF6, 0xFF]);
+                fill_rect_solid(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: body.x,
+                        y: addr.y + addr.h - 1,
+                        w: body.w,
+                        h: 1,
+                    },
+                    [0xD0, 0xD8, 0xE2, 0xFF],
+                );
+                let nav_w = (body.w / 4).clamp(16, 36);
+                fill_rect_solid(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: body.x,
+                        y: addr.y + addr.h,
+                        w: nav_w,
+                        h: (body.h - addr.h).max(0),
+                    },
+                    [0xF2, 0xF5, 0xFA, 0xFF],
+                );
+                fill_rect_solid(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: body.x + nav_w,
+                        y: addr.y + addr.h,
+                        w: 1,
+                        h: (body.h - addr.h).max(0),
+                    },
+                    [0xD8, 0xDF, 0xE8, 0xFF],
+                );
+                text_x = body.x + nav_w + 5;
+                text_y = addr.y + addr.h + 4;
+            }
+            'W' => {
+                // Browser: address bar pill + subtle bottom border.
+                let url_bar = PxRect {
+                    x: body.x + 4,
+                    y: body.y + 2,
+                    w: (body.w - 8).max(12),
+                    h: 9.min(body.h),
+                };
+                fill_rect_solid(buf, w, h, url_bar, [0xE6, 0xEC, 0xF4, 0xFF]);
+                stroke_rect(buf, w, h, url_bar, 1, [0xC4, 0xCF, 0xDC, 0xFF]);
+                text_y = body.y + 14;
+            }
+            'T' => {
+                // Task Manager: subtle CPU utilization grid + live waveform polyline.
+                let gx0 = body.x + 4;
+                let gy0 = body.y + 4;
+                let gw = (body.w - 8).max(16);
+                let gh = (body.h / 2).clamp(12, 28);
+                fill_rect_solid(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: gx0,
+                        y: gy0,
+                        w: gw,
+                        h: gh,
+                    },
+                    [0xF0, 0xFA, 0xF2, 0xFF],
+                );
+                stroke_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: gx0,
+                        y: gy0,
+                        w: gw,
+                        h: gh,
+                    },
+                    1,
+                    [0xA6, 0xD4, 0xB2, 0xFF],
+                );
+                let samples = [4, 7, 5, 9, 6, 8, 10, 7];
+                for i in 0..samples.len().saturating_sub(1) {
+                    let x0 = gx0 + 2 + (i as i32 * (gw - 4)) / (samples.len() as i32 - 1);
+                    let x1 = gx0 + 2 + ((i as i32 + 1) * (gw - 4)) / (samples.len() as i32 - 1);
+                    let y0 = gy0 + gh - 2 - (samples[i] * (gh - 4) / 12);
+                    let y1 = gy0 + gh - 2 - (samples[i + 1] * (gh - 4) / 12);
+                    draw_line_1px(buf, w, h, x0, y0, x1, y1, [0x15, 0x8A, 0x3E, 0xFF]);
+                }
+                text_y = gy0 + gh + 4;
+            }
+            '=' => {
+                // Calculator: LCD display bar + miniature keypad tiles.
+                let lcd = PxRect {
+                    x: body.x + 5,
+                    y: body.y + 3,
+                    w: (body.w - 10).max(16),
+                    h: 12.min(body.h),
+                };
+                fill_rect_solid(buf, w, h, lcd, [0xE4, 0xEA, 0xF0, 0xFF]);
+                stroke_rect(buf, w, h, lcd, 1, [0xB8, 0xC2, 0xCE, 0xFF]);
+                let ky0 = lcd.y + lcd.h + 4;
+                if ky0 + 12 < body.y + body.h {
+                    let cols = 4;
+                    let bw = ((body.w - 16) / cols).clamp(8, 22);
+                    let bh = 7;
+                    for row in 0..2 {
+                        for col in 0..cols {
+                            let kr = PxRect {
+                                x: body.x + 5 + col * (bw + 2),
+                                y: ky0 + row * (bh + 2),
+                                w: bw,
+                                h: bh,
+                            };
+                            if kr.y + kr.h < body.y + body.h {
+                                fill_rect_solid(buf, w, h, kr, [0xFF, 0xFF, 0xFF, 0xFF]);
+                                stroke_rect(buf, w, h, kr, 1, [0xCC, 0xD2, 0xDA, 0xFF]);
+                            }
+                        }
+                    }
+                }
+                text_y = body.y + 4;
+            }
+            'N' => {
+                // Notepad: thin menu hairline + right scrollbar track.
+                fill_rect_solid(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: body.x,
+                        y: body.y + 7,
+                        w: body.w,
+                        h: 1,
+                    },
+                    [0xE2, 0xE6, 0xEC, 0xFF],
+                );
+                if body.w > 20 {
+                    fill_rect_solid(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: body.x + body.w - 6,
+                            y: body.y + 8,
+                            w: 5,
+                            h: (body.h - 9).max(0),
+                        },
+                        [0xF0, 0xF2, 0xF6, 0xFF],
+                    );
+                }
+                text_y = body.y + 10;
+            }
+            _ => {}
+        }
+
+        let style = if item.icon_glyph == '>' {
+            TextStyle::mono(9.5)
+        } else {
+            TextStyle::regular(9.5)
+        };
+        for (line_idx, line) in item.preview_lines.iter().take(2).enumerate() {
+            let ly = text_y + line_idx as i32 * 12;
+            if ly + 9 < body.y + body.h {
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    text_x,
+                    ly,
+                    line,
+                    text_fg,
+                    style,
+                    body.x + body.w - 4,
+                );
+            }
         }
     }
 }
@@ -3866,6 +4824,64 @@ fn fill_rect_solid(buf: &mut [u8], w: usize, h: usize, r: PxRect, color: [u8; 4]
     }
 }
 
+fn fill_vertical_gradient(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    top: [u8; 4],
+    bottom: [u8; 4],
+) {
+    let x0 = r.x.max(0) as usize;
+    let y0 = r.y.max(0) as usize;
+    let x1 = (r.x + r.w).min(w as i32).max(0) as usize;
+    let y1 = (r.y + r.h).min(h as i32).max(0) as usize;
+    let span = (r.h - 1).max(1) as usize;
+    for y in y0..y1 {
+        let t = (((y as i32 - r.y).max(0) as usize) * 255 / span).min(255);
+        let c = [
+            lerp_u8(top[0], bottom[0], t),
+            lerp_u8(top[1], bottom[1], t),
+            lerp_u8(top[2], bottom[2], t),
+            lerp_u8(top[3], bottom[3], t),
+        ];
+        let row = y * w * 4;
+        for x in x0..x1 {
+            let o = row + x * 4;
+            blend_pixel(&mut buf[o..o + 4], c);
+        }
+    }
+}
+
+fn fill_horizontal_gradient(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    left: [u8; 4],
+    right: [u8; 4],
+) {
+    let x0 = r.x.max(0) as usize;
+    let y0 = r.y.max(0) as usize;
+    let x1 = (r.x + r.w).min(w as i32).max(0) as usize;
+    let y1 = (r.y + r.h).min(h as i32).max(0) as usize;
+    let span = (r.w - 1).max(1) as usize;
+    for y in y0..y1 {
+        let row = y * w * 4;
+        for x in x0..x1 {
+            let t = (((x as i32 - r.x).max(0) as usize) * 255 / span).min(255);
+            let c = [
+                lerp_u8(left[0], right[0], t),
+                lerp_u8(left[1], right[1], t),
+                lerp_u8(left[2], right[2], t),
+                lerp_u8(left[3], right[3], t),
+            ];
+            let o = row + x * 4;
+            blend_pixel(&mut buf[o..o + 4], c);
+        }
+    }
+}
+
 fn blend_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, color: [u8; 4]) {
     let x0 = r.x.max(0) as usize;
     let y0 = r.y.max(0) as usize;
@@ -3878,6 +4894,30 @@ fn blend_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, color: [u8; 4]) {
             blend_pixel(&mut buf[o..o + 4], color);
         }
     }
+}
+
+fn point_in_rounded_rect(r: PxRect, rad: i32, px: i32, py: i32) -> bool {
+    if px < r.x || px >= r.x + r.w || py < r.y || py >= r.y + r.h {
+        return false;
+    }
+    if rad <= 0 {
+        return true;
+    }
+    let dx = if px < r.x + rad {
+        r.x + rad - px
+    } else if px >= r.x + r.w - rad {
+        px - (r.x + r.w - rad - 1)
+    } else {
+        0
+    };
+    let dy = if py < r.y + rad {
+        r.y + rad - py
+    } else if py >= r.y + r.h - rad {
+        py - (r.y + r.h - rad - 1)
+    } else {
+        0
+    };
+    dx * dx + dy * dy <= rad * rad
 }
 
 fn blend_rounded_rect(
@@ -3897,29 +4937,623 @@ fn blend_rounded_rect(
     let y0 = r.y.max(0);
     let x1 = (r.x + r.w).min(w as i32);
     let y1 = (r.y + r.h).min(h as i32);
-    let r2 = rad * rad;
 
     for py in y0..y1 {
         let row = (py as usize) * w * 4;
         for px in x0..x1 {
-            let dx = if px < r.x + rad {
-                r.x + rad - px
-            } else if px >= r.x + r.w - rad {
-                px - (r.x + r.w - rad - 1)
-            } else {
-                0
-            };
-            let dy = if py < r.y + rad {
-                r.y + rad - py
-            } else if py >= r.y + r.h - rad {
-                py - (r.y + r.h - rad - 1)
-            } else {
-                0
-            };
-            if dx * dx + dy * dy <= r2 {
+            if point_in_rounded_rect(r, rad, px, py) {
                 let o = row + (px as usize) * 4;
                 blend_pixel(&mut buf[o..o + 4], color);
             }
+        }
+    }
+}
+
+fn blend_rounded_vertical_gradient(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    radius: i32,
+    top: [u8; 4],
+    bottom: [u8; 4],
+) {
+    let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+    let span = (r.h - 1).max(1) as usize;
+
+    for py in y0..y1 {
+        let t = (((py - r.y).max(0) as usize) * 255 / span).min(255);
+        let c = [
+            lerp_u8(top[0], bottom[0], t),
+            lerp_u8(top[1], bottom[1], t),
+            lerp_u8(top[2], bottom[2], t),
+            lerp_u8(top[3], bottom[3], t),
+        ];
+        let row = (py as usize) * w * 4;
+        for px in x0..x1 {
+            if point_in_rounded_rect(r, rad, px, py) {
+                let o = row + (px as usize) * 4;
+                blend_pixel(&mut buf[o..o + 4], c);
+            }
+        }
+    }
+}
+
+fn stroke_rounded_rect(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    radius: i32,
+    thickness: i32,
+    color: [u8; 4],
+) {
+    let t = thickness.max(1);
+    if radius <= 0 {
+        stroke_rect(buf, w, h, r, t, color);
+        return;
+    }
+    let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
+    let inner = PxRect {
+        x: r.x + t,
+        y: r.y + t,
+        w: (r.w - t * 2).max(0),
+        h: (r.h - t * 2).max(0),
+    };
+    let inner_rad = (rad - t).max(0).min(inner.w / 2).min(inner.h / 2);
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+
+    for py in y0..y1 {
+        let row = (py as usize) * w * 4;
+        for px in x0..x1 {
+            if point_in_rounded_rect(r, rad, px, py)
+                && !point_in_rounded_rect(inner, inner_rad, px, py)
+            {
+                let o = row + (px as usize) * 4;
+                blend_pixel(&mut buf[o..o + 4], color);
+            }
+        }
+    }
+}
+
+fn draw_soft_shadow(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    radius: i32,
+    layers: i32,
+) {
+    for i in (1..=layers).rev() {
+        let alpha = (0x34 / (i as u32 + 1)).min(0x28) as u8;
+        let sr = PxRect {
+            x: r.x - i + 1,
+            y: r.y - i + 2,
+            w: r.w + i * 2 - 2,
+            h: r.h + i * 2 - 1,
+        };
+        blend_rounded_rect(buf, w, h, sr, radius + i, [0x00, 0x00, 0x00, alpha]);
+    }
+}
+
+fn draw_aero_diagonal_sheen(buf: &mut [u8], w: usize, h: usize, r: PxRect, alpha: u8) {
+    let x0 = (r.x + 2).max(0);
+    let y0 = (r.y + 2).max(0);
+    let x1 = (r.x + r.w - 2).min(w as i32);
+    let y1 = (r.y + r.h - 2).min(h as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let b1 = r.w / 4;
+    let b2 = r.w * 2 / 3;
+    for py in y0..y1 {
+        let ly = py - r.y;
+        let row = (py as usize) * w * 4;
+        for px in x0..x1 {
+            let lx = px - r.x;
+            let diag = lx + ly;
+            if (diag >= b1 && diag <= b1 + 26) || (diag >= b2 && diag <= b2 + 14) {
+                let o = row + (px as usize) * 4;
+                blend_pixel(&mut buf[o..o + 4], [0xFF, 0xFF, 0xFF, alpha]);
+            }
+        }
+    }
+}
+
+fn apply_acrylic_grain(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    radius: i32,
+    amplitude: i16,
+) {
+    let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+    let span = (amplitude * 2 + 1).max(1) as u32;
+    for py in y0..y1 {
+        let row = (py as usize) * w * 4;
+        for px in x0..x1 {
+            if rad > 0 && !point_in_rounded_rect(r, rad, px, py) {
+                continue;
+            }
+            let hash = (px as u32).wrapping_mul(374_761_393)
+                ^ (py as u32).wrapping_mul(668_265_263);
+            let mixed = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
+            let delta = ((mixed >> 24) % span) as i16 - amplitude;
+            let o = row + (px as usize) * 4;
+            buf[o] = (buf[o] as i16 + delta).clamp(0, 255) as u8;
+            buf[o + 1] = (buf[o + 1] as i16 + delta).clamp(0, 255) as u8;
+            buf[o + 2] = (buf[o + 2] as i16 + delta).clamp(0, 255) as u8;
+        }
+    }
+}
+
+fn draw_aero_glow_text(
+    buf: &mut [u8],
+    w: usize,
+    x: i32,
+    y: i32,
+    text: &str,
+    fg: [u8; 4],
+    style: TextStyle,
+    max_x: i32,
+) {
+    let halo = [0xFF, 0xFF, 0xFF, 0xA8];
+    for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+        draw_text_rgba32(buf, w, x + dx, y + dy, text, halo, style, max_x);
+    }
+    draw_text_rgba32(buf, w, x, y, text, fg, style, max_x);
+}
+
+fn draw_win7_caption_buttons(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32) {
+    // Minimize (18x14), Maximize (18x14), Red Close (26x14).
+    let min_r = PxRect { x, y, w: 18, h: 14 };
+    let max_r = PxRect {
+        x: x + 19,
+        y,
+        w: 18,
+        h: 14,
+    };
+    let cls_r = PxRect {
+        x: x + 38,
+        y,
+        w: 26,
+        h: 14,
+    };
+
+    blend_rounded_vertical_gradient(
+        buf,
+        w,
+        h,
+        min_r,
+        2,
+        [0xE4, 0xF2, 0xFC, 0xB8],
+        [0x98, 0xBC, 0xDC, 0xB0],
+    );
+    stroke_rect(buf, w, h, min_r, 1, [0x3C, 0x5E, 0x80, 0xCC]);
+    fill_rect_solid(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: min_r.x + 5,
+            y: min_r.y + 9,
+            w: 8,
+            h: 2,
+        },
+        [0xFF, 0xFF, 0xFF, 0xFF],
+    );
+
+    blend_rounded_vertical_gradient(
+        buf,
+        w,
+        h,
+        max_r,
+        2,
+        [0xE4, 0xF2, 0xFC, 0xB8],
+        [0x98, 0xBC, 0xDC, 0xB0],
+    );
+    stroke_rect(buf, w, h, max_r, 1, [0x3C, 0x5E, 0x80, 0xCC]);
+    stroke_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: max_r.x + 5,
+            y: max_r.y + 3,
+            w: 8,
+            h: 7,
+        },
+        1,
+        [0xFF, 0xFF, 0xFF, 0xFF],
+    );
+
+    blend_rounded_vertical_gradient(
+        buf,
+        w,
+        h,
+        cls_r,
+        2,
+        [0xE8, 0x7A, 0x6C, 0xE8],
+        [0xB8, 0x26, 0x1A, 0xEC],
+    );
+    stroke_rect(buf, w, h, cls_r, 1, [0x58, 0x1C, 0x18, 0xDC]);
+    draw_close_x_glyph(buf, w, h, cls_r, [0xFF, 0xFF, 0xFF, 0xFF]);
+}
+
+fn draw_close_x_glyph(buf: &mut [u8], w: usize, h: usize, r: PxRect, color: [u8; 4]) {
+    let half = ((r.w.min(r.h)) / 4).clamp(2, 5);
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    draw_line_1px(buf, w, h, cx - half, cy - half, cx + half, cy + half, color);
+    draw_line_1px(buf, w, h, cx + half, cy - half, cx - half, cy + half, color);
+}
+
+fn draw_line_1px(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    color: [u8; 4],
+) {
+    let dx = (x1 - x0).abs();
+    let dy = -(y1 - y0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut err = dx + dy;
+    let mut cx = x0;
+    let mut cy = y0;
+    loop {
+        if cx >= 0 && cy >= 0 && (cx as usize) < w && (cy as usize) < h {
+            let o = (cy as usize * w + cx as usize) * 4;
+            blend_pixel(&mut buf[o..o + 4], color);
+        }
+        if cx == x1 && cy == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            cx += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            cy += sy;
+        }
+    }
+}
+
+/// Renders authentic miniature Windows application icons (works at both 16x16 and 32x32).
+fn draw_authentic_app_icon(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    item: &SwitcherWindowItem,
+) {
+    if r.w < 10 || r.h < 10 {
+        fill_rect_solid(buf, w, h, r, item.icon_color);
+        return;
+    }
+
+    if item.is_show_desktop || item.icon_glyph == 'D' {
+        // Desktop monitor with blue wallpaper and bottom taskbar strip.
+        let screen = PxRect {
+            x: r.x + 1,
+            y: r.y + 2,
+            w: r.w - 2,
+            h: r.h - 5,
+        };
+        fill_vertical_gradient(
+            buf,
+            w,
+            h,
+            screen,
+            [0x28, 0x7E, 0xD4, 0xFF],
+            [0x14, 0x4A, 0x8E, 0xFF],
+        );
+        fill_rect_solid(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: screen.x + 1,
+                y: screen.y + screen.h - 4,
+                w: screen.w - 2,
+                h: 3,
+            },
+            [0xE6, 0xEE, 0xF8, 0xFF],
+        );
+        stroke_rect(buf, w, h, screen, 1, [0x1C, 0x2E, 0x44, 0xFF]);
+        let stand_w = (r.w / 3).max(4);
+        fill_rect_solid(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: r.x + (r.w - stand_w) / 2,
+                y: screen.y + screen.h,
+                w: stand_w,
+                h: 3,
+            },
+            [0x60, 0x6C, 0x7A, 0xFF],
+        );
+        return;
+    }
+
+    match item.icon_glyph {
+        'E' => {
+            // File Explorer manila folder with tab, front flap, and crisp 1px outline.
+            let tab = PxRect {
+                x: r.x + 2,
+                y: r.y + 3,
+                w: (r.w * 42 / 100).max(5),
+                h: (r.h / 5).max(3),
+            };
+            let body = PxRect {
+                x: r.x + 1,
+                y: tab.y + tab.h - 1,
+                w: r.w - 2,
+                h: r.h - (tab.y - r.y) - tab.h - 1,
+            };
+            fill_rect_solid(buf, w, h, tab, [0xDC, 0xA6, 0x26, 0xFF]);
+            stroke_rect(buf, w, h, tab, 1, [0x94, 0x68, 0x12, 0xFF]);
+            fill_vertical_gradient(
+                buf,
+                w,
+                h,
+                body,
+                [0xFB, 0xDC, 0x6C, 0xFF],
+                [0xE0, 0xA8, 0x28, 0xFF],
+            );
+            stroke_rect(buf, w, h, body, 1, [0x94, 0x68, 0x12, 0xFF]);
+            fill_rect_solid(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: body.x + 1,
+                    y: body.y + 1,
+                    w: (body.w - 2).max(0),
+                    h: 1,
+                },
+                [0xFF, 0xF4, 0xB8, 0xFF],
+            );
+        }
+        'N' => {
+            // Notepad: white lined sheet with blue binding strip at top.
+            let page = PxRect {
+                x: r.x + 2,
+                y: r.y + 1,
+                w: r.w - 4,
+                h: r.h - 2,
+            };
+            fill_rect_solid(buf, w, h, page, [0xFF, 0xFF, 0xFF, 0xFF]);
+            let head_h = (page.h / 4).max(3);
+            fill_rect_solid(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: page.x,
+                    y: page.y,
+                    w: page.w,
+                    h: head_h,
+                },
+                [0x2B, 0x7A, 0xC2, 0xFF],
+            );
+            let mut ly = page.y + head_h + 3;
+            while ly < page.y + page.h - 2 {
+                fill_rect_solid(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: page.x + 2,
+                        y: ly,
+                        w: (page.w - 4).max(0),
+                        h: 1,
+                    },
+                    [0xA4, 0xC0, 0xDC, 0xFF],
+                );
+                ly += 3;
+            }
+            stroke_rect(buf, w, h, page, 1, [0x48, 0x60, 0x78, 0xFF]);
+        }
+        '>' => {
+            // Command Prompt: dark terminal window with blue titlebar and crisp prompt.
+            let win_r = PxRect {
+                x: r.x + 1,
+                y: r.y + 2,
+                w: r.w - 2,
+                h: r.h - 4,
+            };
+            fill_rect_solid(buf, w, h, win_r, [0x0E, 0x10, 0x14, 0xFF]);
+            fill_rect_solid(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: win_r.x + 1,
+                    y: win_r.y + 1,
+                    w: win_r.w - 2,
+                    h: (win_r.h / 4).max(3),
+                },
+                [0x2B, 0x5C, 0x98, 0xFF],
+            );
+            stroke_rect(buf, w, h, win_r, 1, [0x78, 0x84, 0x96, 0xFF]);
+            let px = win_r.x + 3;
+            let py = win_r.y + (win_r.h / 2);
+            draw_line_1px(buf, w, h, px, py - 2, px + 2, py, [0xE6, 0xF0, 0xFA, 0xFF]);
+            draw_line_1px(buf, w, h, px + 2, py, px, py + 2, [0xE6, 0xF0, 0xFA, 0xFF]);
+            fill_rect_solid(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: px + 4,
+                    y: py + 2,
+                    w: 4.min((win_r.w - 8).max(2)),
+                    h: 1,
+                },
+                [0xE6, 0xF0, 0xFA, 0xFF],
+            );
+        }
+        'W' => {
+            // Browser globe with latitude/longitude bands and highlight.
+            let rad = (r.w.min(r.h) / 2 - 1).max(4);
+            let gr = PxRect {
+                x: r.x + 1,
+                y: r.y + 1,
+                w: r.w - 2,
+                h: r.h - 2,
+            };
+            blend_rounded_vertical_gradient(
+                buf,
+                w,
+                h,
+                gr,
+                rad,
+                [0x46, 0xA6, 0xF8, 0xFF],
+                [0x12, 0x52, 0xB8, 0xFF],
+            );
+            fill_rect_solid(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: gr.x + 2,
+                    y: gr.y + gr.h / 2,
+                    w: gr.w - 4,
+                    h: 1,
+                },
+                [0xB8, 0xE2, 0xFF, 0xFF],
+            );
+            fill_rect_solid(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: gr.x + gr.w / 2,
+                    y: gr.y + 2,
+                    w: 1,
+                    h: gr.h - 4,
+                },
+                [0xB8, 0xE2, 0xFF, 0xFF],
+            );
+            stroke_rounded_rect(buf, w, h, gr, rad, 1, [0x0E, 0x38, 0x7A, 0xFF]);
+        }
+        '=' => {
+            // Calculator chassis with LCD display and miniature button grid.
+            let cr = PxRect {
+                x: r.x + 2,
+                y: r.y + 1,
+                w: r.w - 4,
+                h: r.h - 2,
+            };
+            fill_vertical_gradient(
+                buf,
+                w,
+                h,
+                cr,
+                [0x6A, 0x74, 0x84, 0xFF],
+                [0x3E, 0x46, 0x54, 0xFF],
+            );
+            stroke_rect(buf, w, h, cr, 1, [0x22, 0x28, 0x32, 0xFF]);
+            let lcd_h = (cr.h / 4).max(3);
+            fill_rect_solid(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: cr.x + 2,
+                    y: cr.y + 2,
+                    w: cr.w - 4,
+                    h: lcd_h,
+                },
+                [0xD2, 0xEC, 0xD6, 0xFF],
+            );
+            let mut by = cr.y + lcd_h + 4;
+            while by + 2 < cr.y + cr.h - 1 {
+                let mut bx = cr.x + 2;
+                while bx + 2 < cr.x + cr.w - 1 {
+                    fill_rect_solid(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: bx,
+                            y: by,
+                            w: 2,
+                            h: 2,
+                        },
+                        [0xEC, 0xF0, 0xF6, 0xFF],
+                    );
+                    bx += 4;
+                }
+                by += 4;
+            }
+        }
+        'T' => {
+            // Task Manager: dark green waveform monitor icon.
+            let mr = PxRect {
+                x: r.x + 1,
+                y: r.y + 2,
+                w: r.w - 2,
+                h: r.h - 4,
+            };
+            fill_rect_solid(buf, w, h, mr, [0x0C, 0x26, 0x16, 0xFF]);
+            stroke_rect(buf, w, h, mr, 1, [0x58, 0x72, 0x62, 0xFF]);
+            let mid = mr.y + mr.h / 2;
+            draw_line_1px(buf, w, h, mr.x + 2, mid + 2, mr.x + mr.w / 3, mid - 2, [0x38, 0xE6, 0x68, 0xFF]);
+            draw_line_1px(buf, w, h, mr.x + mr.w / 3, mid - 2, mr.x + mr.w * 2 / 3, mid + 1, [0x38, 0xE6, 0x68, 0xFF]);
+            draw_line_1px(buf, w, h, mr.x + mr.w * 2 / 3, mid + 1, mr.x + mr.w - 3, mid - 3, [0x38, 0xE6, 0x68, 0xFF]);
+        }
+        _ => {
+            // Custom app window badge with mini titlebar and centered glyph.
+            fill_vertical_gradient(
+                buf,
+                w,
+                h,
+                r,
+                item.icon_color,
+                [
+                    item.icon_color[0].saturating_sub(28),
+                    item.icon_color[1].saturating_sub(28),
+                    item.icon_color[2].saturating_sub(28),
+                    0xFF,
+                ],
+            );
+            stroke_rect(buf, w, h, r, 1, [0x20, 0x24, 0x2C, 0xCC]);
+            let glyph = item.icon_glyph.to_string();
+            let style = TextStyle::bold(if r.h >= 24 { 12.0 } else { 9.5 });
+            let gw = measure_text_px(&glyph, style);
+            let gx = r.x + (r.w - gw) / 2;
+            let gy = r.y + (r.h - (style.size_px as i32)) / 2;
+            draw_text_rgba32(
+                buf,
+                w,
+                gx,
+                gy,
+                &glyph,
+                [0xFF, 0xFF, 0xFF, 0xFF],
+                style,
+                r.x + r.w - 1,
+            );
         }
     }
 }
@@ -4030,6 +5664,45 @@ fn draw_bevel_3d(buf: &mut [u8], w: usize, h: usize, r: PxRect, raised: bool) {
         },
         lo,
     );
+}
+
+/// Authentic Windows 95/98/2000 2px 3D dialog/sunken bevel (`EDGE_RAISED` / `EDGE_SUNKEN`).
+fn draw_classic_bevel_2px(buf: &mut [u8], w: usize, h: usize, r: PxRect, raised: bool) {
+    let (outer_hi, outer_lo, inner_hi, inner_lo) = if raised {
+        (
+            [0xDF, 0xDF, 0xDF, 0xFF],
+            [0x00, 0x00, 0x00, 0xFF],
+            [0xFF, 0xFF, 0xFF, 0xFF],
+            [0x80, 0x80, 0x80, 0xFF],
+        )
+    } else {
+        (
+            [0x80, 0x80, 0x80, 0xFF],
+            [0xFF, 0xFF, 0xFF, 0xFF],
+            [0x40, 0x40, 0x40, 0xFF],
+            [0xDF, 0xDF, 0xDF, 0xFF],
+        )
+    };
+
+    // Outer 1px ring.
+    fill_rect_solid(buf, w, h, PxRect { x: r.x, y: r.y, w: r.w, h: 1 }, outer_hi);
+    fill_rect_solid(buf, w, h, PxRect { x: r.x, y: r.y, w: 1, h: r.h }, outer_hi);
+    fill_rect_solid(buf, w, h, PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 }, outer_lo);
+    fill_rect_solid(buf, w, h, PxRect { x: r.x + r.w - 1, y: r.y, w: 1, h: r.h }, outer_lo);
+
+    // Inner 1px ring.
+    if r.w > 2 && r.h > 2 {
+        let ir = PxRect {
+            x: r.x + 1,
+            y: r.y + 1,
+            w: r.w - 2,
+            h: r.h - 2,
+        };
+        fill_rect_solid(buf, w, h, PxRect { x: ir.x, y: ir.y, w: ir.w, h: 1 }, inner_hi);
+        fill_rect_solid(buf, w, h, PxRect { x: ir.x, y: ir.y, w: 1, h: ir.h }, inner_hi);
+        fill_rect_solid(buf, w, h, PxRect { x: ir.x, y: ir.y + ir.h - 1, w: ir.w, h: 1 }, inner_lo);
+        fill_rect_solid(buf, w, h, PxRect { x: ir.x + ir.w - 1, y: ir.y, w: 1, h: ir.h }, inner_lo);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4339,5 +6012,173 @@ mod tests {
         let modal_buf = win11.render_rgba32(640, 420);
         assert_eq!(modal_buf.len(), 640 * 420 * 4);
         assert_ne!(modal_buf, frames[7].1);
+    }
+
+    fn px_at(buf: &[u8], w: usize, x: i32, y: i32) -> [u8; 4] {
+        let o = (y as usize * w + x as usize) * 4;
+        [buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]
+    }
+
+    #[test]
+    fn test_classic_icon_box_bevels_xp_luna_and_authentic_icons() {
+        // Win95: 2px raised 3D dialog border + classic #C0C0C0 face + non-flat 32x32 app icons.
+        let mut w95 = TaskSwitcherRecomp::new(SwitcherEdition::Win95);
+        w95.begin_sticky_alt_tab();
+        let layout95 = w95.compute_layout(640, 420);
+        let buf95 = w95.render_rgba32(640, 420);
+        let cr = layout95.container_rect;
+
+        assert_eq!(px_at(&buf95, 640, cr.x, cr.y), [0xDF, 0xDF, 0xDF, 0xFF]);
+        assert_eq!(px_at(&buf95, 640, cr.x + 1, cr.y + 1), [0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(
+            px_at(&buf95, 640, cr.x + cr.w - 1, cr.y + cr.h - 1),
+            [0x00, 0x00, 0x00, 0xFF]
+        );
+        assert_eq!(
+            px_at(&buf95, 640, cr.x + cr.w - 2, cr.y + cr.h - 2),
+            [0x80, 0x80, 0x80, 0xFF]
+        );
+
+        // Every classic 32x32 icon tile must have multiple distinct colors (no flat boxes).
+        for tile in &layout95.tiles {
+            let ir = tile.preview_rect;
+            let mut colors = std::collections::HashSet::new();
+            for y in ir.y..(ir.y + ir.h) {
+                for x in ir.x..(ir.x + ir.w) {
+                    colors.insert(px_at(&buf95, 640, x, y));
+                }
+            }
+            assert!(
+                colors.len() >= 3,
+                "classic icon tile {} should not be a flat box (found {} colors)",
+                tile.visible_index,
+                colors.len()
+            );
+        }
+
+        // WinXP Luna: #003C74 outer rim, #6A97CC mid rim, #FFFFFF inner highlight.
+        let mut xp = TaskSwitcherRecomp::new(SwitcherEdition::WinXp);
+        xp.begin_sticky_alt_tab();
+        let layout_xp = xp.compute_layout(640, 420);
+        let buf_xp = xp.render_rgba32(640, 420);
+        let xcr = layout_xp.container_rect;
+        assert_eq!(px_at(&buf_xp, 640, xcr.x, xcr.y), [0x00, 0x3C, 0x74, 0xFF]);
+        assert_eq!(
+            px_at(&buf_xp, 640, xcr.x + 1, xcr.y + 1),
+            [0x6A, 0x97, 0xCC, 0xFF]
+        );
+        assert_eq!(
+            px_at(&buf_xp, 640, xcr.x + 2, xcr.y + 2),
+            [0xFF, 0xFF, 0xFF, 0xFF]
+        );
+        assert_ne!(buf95, buf_xp);
+    }
+
+    #[test]
+    fn test_win7_aero_peek_glass_sheets_live_window_and_show_desktop() {
+        let mut sw = TaskSwitcherRecomp::new(SwitcherEdition::Win7);
+        sw.begin_sticky_alt_tab();
+        assert!(sw.aero_peek.active);
+        let peek_on = sw.render_rgba32(720, 460);
+
+        // Disabling Aero Peek removes glass sheets and live peeked window from backdrop.
+        sw.dispatch_command(IDM_TOGGLE_AERO_PEEK);
+        assert!(!sw.aero_peek.active);
+        let peek_off = sw.render_rgba32(720, 460);
+        assert_ne!(peek_on, peek_off);
+
+        // Re-enable Aero Peek and jump to the trailing Show Desktop tile:
+        // peeked_hwnd becomes None so all windows render as glass sheets.
+        sw.dispatch_command(IDM_TOGGLE_AERO_PEEK);
+        sw.dispatch_command(IDM_NAV_END);
+        assert!(sw.aero_peek.active);
+        assert_eq!(sw.aero_peek.peeked_hwnd, None);
+        let peek_desktop = sw.render_rgba32(720, 460);
+        assert_ne!(peek_on, peek_desktop);
+        assert!(peek_desktop.chunks_exact(4).all(|px| px[3] == 0xFF));
+    }
+
+    #[test]
+    fn test_modern_acrylic_win81_win10_win11_snap_badge_and_close_hover() {
+        let mut w81 = TaskSwitcherRecomp::new(SwitcherEdition::Win81);
+        w81.begin_sticky_alt_tab();
+        let buf81 = w81.render_rgba32(720, 460);
+
+        let mut w10 = TaskSwitcherRecomp::new(SwitcherEdition::Win10);
+        w10.begin_sticky_alt_tab();
+        let buf10 = w10.render_rgba32(720, 460);
+
+        let mut w11 = TaskSwitcherRecomp::new(SwitcherEdition::Win11);
+        w11.begin_sticky_alt_tab();
+        let buf11_snap = w11.render_rgba32(720, 460);
+
+        assert_ne!(buf81, buf10);
+        assert_ne!(buf10, buf11_snap);
+
+        // Toggling Snap Groups off visibly removes the split-pane Snap badge on Win11.
+        w11.show_snap_groups = false;
+        let buf11_nosnap = w11.render_rgba32(720, 460);
+        assert_ne!(buf11_snap, buf11_nosnap);
+
+        // Hovering the selected card's close button renders red (#E81123) highlight.
+        let layout = w11.compute_layout(720, 460);
+        let close_r = layout.tiles[w11.selected_index]
+            .close_rect
+            .expect("Win11 selected tile must have close_rect");
+        w11.handle_mouse_move(close_r.x + 4, close_r.y + 4, 720, 460);
+        assert_eq!(w11.hovered_close_index, Some(w11.selected_index));
+        let buf11_hot = w11.render_rgba32(720, 460);
+        assert_eq!(
+            px_at(&buf11_hot, 720, close_r.x + 2, close_r.y + 2),
+            [0xE8, 0x11, 0x23, 0xFF]
+        );
+    }
+
+    #[test]
+    fn test_task_view_virtual_desktop_miniature_previews_and_empty_state() {
+        let mut w10 = TaskSwitcherRecomp::new(SwitcherEdition::Win10);
+        w10.toggle_task_view();
+        let tv10 = w10.render_rgba32(840, 540);
+
+        let mut w11 = TaskSwitcherRecomp::new(SwitcherEdition::Win11);
+        w11.toggle_task_view();
+        let tv11_d1 = w11.render_rgba32(840, 540);
+        assert_ne!(tv10, tv11_d1);
+
+        // Creating and switching to an empty Desktop 3 renders empty state cleanly.
+        assert_eq!(w11.new_desktop(), SwitcherAction::CreatedDesktop(3));
+        assert!(w11.visible_items().is_empty());
+        let tv11_d3 = w11.render_rgba32(840, 540);
+        assert_ne!(tv11_d1, tv11_d3);
+        assert!(tv11_d3.chunks_exact(4).all(|px| px[3] == 0xFF));
+    }
+
+    #[test]
+    fn test_settings_modal_and_flip3d_across_editions() {
+        let mut w7 = TaskSwitcherRecomp::new(SwitcherEdition::Win7);
+        w7.toggle_task_view();
+        assert_eq!(w7.mode, SwitcherMode::Flip3D);
+        let flip_a = w7.render_rgba32(680, 440);
+        w7.step_selection(1);
+        let flip_b = w7.render_rgba32(680, 440);
+        assert_ne!(flip_a, flip_b);
+        assert!(flip_b.chunks_exact(4).all(|px| px[3] == 0xFF));
+
+        let mut modals = Vec::new();
+        for ed in [
+            SwitcherEdition::Win95,
+            SwitcherEdition::WinXp,
+            SwitcherEdition::Win7,
+            SwitcherEdition::Win11,
+        ] {
+            let mut sw = TaskSwitcherRecomp::new(ed);
+            sw.open_settings();
+            let buf = sw.render_rgba32(640, 420);
+            assert!(buf.chunks_exact(4).all(|px| px[3] == 0xFF));
+            modals.push(buf);
+        }
+        assert_ne!(modals[0], modals[1]);
+        assert_ne!(modals[1], modals[2]);
+        assert_ne!(modals[2], modals[3]);
     }
 }

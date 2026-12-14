@@ -90,7 +90,11 @@ static float flex_item_baseline(const FItem *it)
 static float clampf_mm(float v, float mn, float mx) { if (v > mx) v = mx; if (v < mn) v = mn; return v; }
 
 /* row-gap / column-gap in px ("normal" is 0 in flex layout; a percentage needs a definite base). */
-static float flex_gap(const CssLength *l, float base) { return kn_maxf(0, layout_resolve_len(l, base, 0)); }
+static float flex_gap(const CssLength *l, float base)
+{
+    if (l->kind == CSS_LEN_VALUE && (l->pct != 0.0f || l->pct_term) && base < 0.0f) return 0.0f;
+    return kn_maxf(0.0f, layout_resolve_len(l, base, 0.0f));
+}
 
 void layout_flex_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *content_h, LayoutOutput *out)
 {
@@ -197,7 +201,7 @@ void layout_flex_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *c
             float v = layout_resolve_len(basis, main_avail, 0);
             base = row ? layout_box_sizing_w(c, v) : layout_box_sizing_h(c, v);
             have = 1;
-        } else if (msize->kind == CSS_LEN_VALUE && !(msize->pct != 0 && main_avail < 0) &&
+        } else if (msize->kind == CSS_LEN_VALUE && !((msize->pct != 0 || msize->pct_term) && main_avail < 0) &&
                    (!box_is_replaced(c) || ((msize->pct != 0 || msize->pct_term) && main_avail >= 0))) {
             /* flex-basis auto = the main size property. A replaced item's fixed size is already its
                content size (replaced_size), but a percentage one resolves against the definite
@@ -219,12 +223,12 @@ void layout_flex_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *c
         } else if (!(c->flags & BOXF_SCROLL_CONTAINER)) {
             /* automatic minimum size: content size suggestion, capped by a definite specified size */
             float sugg = content_min;
-            if (msize->kind == CSS_LEN_VALUE && !(msize->pct != 0 && main_avail < 0)) {
+            if (msize->kind == CSS_LEN_VALUE && !((msize->pct != 0 || msize->pct_term) && main_avail < 0)) {
                 float v = layout_resolve_len(msize, main_avail, 0);
                 float spec = row ? layout_box_sizing_w(c, v) : layout_box_sizing_h(c, v);
                 if (spec < sugg) sugg = spec;
             }
-            if (mx->kind == CSS_LEN_VALUE) {
+            if (mx->kind == CSS_LEN_VALUE && !((mx->pct != 0 || mx->pct_term) && main_avail < 0)) {
                 float v = layout_resolve_len(mx, main_avail < 0 ? 0 : main_avail, LAYOUT_INF);
                 float cap = row ? layout_box_sizing_w(c, v) : layout_box_sizing_h(c, v);
                 if (cap < sugg) sugg = cap;
@@ -234,7 +238,7 @@ void layout_flex_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *c
             it->min_main = row ? box_border_padding_w(c) : box_border_padding_h(c);
         }
         it->max_main = LAYOUT_INF;
-        if (mx->kind == CSS_LEN_VALUE && !(mx->pct != 0 && main_avail < 0)) {
+        if (mx->kind == CSS_LEN_VALUE && !((mx->pct != 0 || mx->pct_term) && main_avail < 0)) {
             float v = layout_resolve_len(mx, main_avail, LAYOUT_INF);
             it->max_main = row ? layout_box_sizing_w(c, v) : layout_box_sizing_h(c, v);
         }
@@ -398,10 +402,10 @@ void layout_flex_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *c
     else if (nl == 1 && row) {
         /* single-line with an indefinite cross size: the line's cross size is clamped to the
            container's min / max cross size (css-flexbox 9.4 step 8), so align-items centers /
-           ends / stretches inside a min-height like Chrome (v10's 45px .tutorialNavItem) */
-        float bh = total_cross + box_border_padding_h(b);
-        layout_apply_min_max_h(b, -1, &bh);
-        total_cross = lines[0].cross = kn_maxf(0, bh - box_border_padding_h(b));
+           ends / stretches inside a min-height (including % min-height against self_cb_h) */
+        float bh = total_cross + layout_vertical_extras(b);
+        layout_apply_min_max_h(b, in->self_cb_h, &bh);
+        total_cross = lines[0].cross = kn_maxf(0, bh - layout_vertical_extras(b));
     }
     else if (cross_avail >= 0 && total_cross < cross_avail && nl > 1) {
         const float free_c = cross_avail - total_cross;
@@ -427,7 +431,7 @@ void layout_flex_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *c
                 FItem *it = &items[ln->first + j];
                 const CssComputed *cs = it->b->style;
                 if (item_align(s, cs) == CSS_ALIGN_ITEMS_STRETCH && cs->height.kind == CSS_LEN_AUTO && !it->auto_c0 && !it->auto_c1) {
-                    float hh = kn_maxf(0, ln->cross - it->cm0 - it->cm1);
+                    float hh = kn_maxf(box_border_padding_h(it->b), ln->cross - it->cm0 - it->cm1);
                     layout_apply_min_max_h(it->b, ch, &hh);
                     if (fabsf(hh - it->cross) > 0.001f || 1) {
                         item_layout(t, it->b, cw, ch, it->main, hh, 0, cw, 0, 1);
@@ -495,9 +499,17 @@ void layout_flex_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *c
             FItem *it = &items[ln->first + j];
             float space = ln->cross - (it->cross + it->cm0 + it->cm1);
             float off = 0;
-            if (it->auto_c0 && it->auto_c1) off = space * 0.5f;
-            else if (it->auto_c0) off = space;
-            else if (!it->auto_c1) {
+            if (it->auto_c0 && it->auto_c1) {
+                /* CSS Flexbox 9.4 step 13: auto cross margins absorb positive free space only;
+                   negative free space clamps the start auto margin to zero. */
+                float start_m = space > 0.0f ? space * 0.5f : 0.0f;
+                it->cm0 = start_m;
+                it->cm1 = space - start_m;
+            } else if (it->auto_c0) {
+                it->cm0 = space > 0.0f ? space : 0.0f;
+            } else if (it->auto_c1) {
+                it->cm1 = space;
+            } else {
                 switch (item_align(s, it->b->style)) {
                 case CSS_ALIGN_ITEMS_FLEX_END: off = space; break;
                 case CSS_ALIGN_ITEMS_CENTER: off = space * 0.5f; break;
@@ -522,8 +534,15 @@ void layout_flex_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *c
         Box *c = it->b;
         if (row) { c->lx = cx + it->pos_main; c->ly = cy + it->pos_cross; }
         else { c->lx = cx + it->pos_cross; c->ly = cy + it->pos_main; }
-        if (row) { c->margin[CSS_LEFT] = it->mm0; c->margin[CSS_RIGHT] = it->mm1; }
-        else { c->margin[CSS_TOP] = it->mm0; c->margin[CSS_BOTTOM] = it->mm1; }
+        if (row) {
+            c->margin[CSS_LEFT] = it->mm0; c->margin[CSS_RIGHT] = it->mm1;
+            if (it->auto_c0) c->margin[CSS_TOP] = it->cm0;
+            if (it->auto_c1) c->margin[CSS_BOTTOM] = it->cm1;
+        } else {
+            c->margin[CSS_TOP] = it->mm0; c->margin[CSS_BOTTOM] = it->mm1;
+            if (it->auto_c0) c->margin[CSS_LEFT] = it->cm0;
+            if (it->auto_c1) c->margin[CSS_RIGHT] = it->cm1;
+        }
         layout_relative_offset(c, cw, ch);
         if (b->first_baseline < 0) {
             float bl = c->first_baseline >= 0 ? c->first_baseline : c->baseline_offset;
@@ -532,7 +551,7 @@ void layout_flex_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *c
     }
     if (b->first_baseline < 0 && n) {
         /* synthesized from the first item's border-box bottom */
-        b->first_baseline = items[0].b->ly + items[0].b->h;
+        b->first_baseline = items[0].b->ly - items[0].b->rel_y + items[0].b->h;
     }
     b->baseline_offset = b->first_baseline;   /* flex containers export their first baseline */
 
@@ -575,13 +594,20 @@ void layout_flex_intrinsic(LayoutTree *t, Box *b, float *min_w, float *max_w)
         float cmin = layout_intrinsic_margin_width(t, c, 0, 0.0f);
         float cmax = layout_intrinsic_margin_width(t, c, 1, 0.0f);
         if (row) {
-            /* a fixed flex-basis contributes like a width */
+            /* a fixed flex-basis contributes like a width (clamped by min/max-width) */
             const CssLength *basis = &c->style->flex_basis;
-            if (basis->kind == CSS_LEN_VALUE && basis->pct == 0) {
+            if (basis->kind == CSS_LEN_VALUE && basis->pct == 0 && !basis->pct_term) {
                 float m = cmax - layout_intrinsic_width(t, c, 1);
-                float bw = layout_box_sizing_w(c, basis->px) + m;
-                if (c->style->flex_grow == 0) cmax = kn_maxf(cmax, bw); else cmax = kn_maxf(bw, cmax);
-                if (c->style->flex_shrink == 0) cmin = kn_maxf(cmin, bw);
+                float bw = layout_box_sizing_w(c, layout_resolve_len(basis, -1.0f, 0.0f));
+                layout_apply_min_max_w(c, -1.0f, &bw);
+                bw += m;
+                const int definite_min = (c->style->min_width.kind == CSS_LEN_VALUE &&
+                                          c->style->min_width.pct == 0 && !c->style->min_width.pct_term) ||
+                                         (c->flags & BOXF_SCROLL_CONTAINER);
+                if (c->style->flex_shrink == 0) cmin = definite_min ? bw : kn_maxf(cmin, bw);
+                else if (definite_min) cmin = kn_minf(cmin, bw);
+                if (c->style->flex_grow == 0) cmax = kn_maxf(cmin, bw);
+                else cmax = kn_maxf(cmax, bw);
             }
             mx += cmax;
             if (wrap) mn = kn_maxf(mn, cmin); else mn += cmin;

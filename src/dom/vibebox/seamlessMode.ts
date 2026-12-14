@@ -112,6 +112,134 @@ export interface SeamlessFrameResult {
 	safetyFallbackApplied: boolean;
 }
 
+export interface SeamlessClippedWindow {
+	hwnd: number;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	/** Original zOrder from guest (0 = frontmost). */
+	zOrder: number;
+	/** Synchronized 0-based front-to-back rank (0 = topmost visible window). */
+	stackRank: number;
+	/** Synchronized CSS-style z-index (higher = closer to front, >= 1). */
+	zIndex: number;
+	title: string;
+	className: string;
+	active: boolean;
+	isTaskbar: boolean;
+	/** True when completely covered by windows in front of it. */
+	occluded: boolean;
+	/** Number of visible pixels owned by this window after front-to-back clipping. */
+	visiblePixelCount: number;
+}
+
+export interface SeamlessZOrderSyncState {
+	/** Clipped windows ordered front-to-back (stackRank 0..N-1). */
+	windows: readonly SeamlessClippedWindow[];
+	/** Deterministic fingerprint covering geometry, hwnd, active state, and z-order. */
+	fingerprint: string;
+	/** Active (focused) window hwnd, or null if none is active. */
+	activeHwnd: number | null;
+	/** Number of non-occluded windows contributing visible pixels. */
+	visibleWindowCount: number;
+}
+
+/**
+ * Tightly clips guest window rectangles to the framebuffer bounds [0..width, 0..height],
+ * drops invalid/degenerate/off-screen entries, deduplicates non-zero HWNDs keeping the
+ * frontmost entry, and orders them deterministically front-to-back by zOrder.
+ */
+export function clipAndSortSeamlessWindowRects(
+	rects: readonly SeamlessWindowRect[],
+	width: number,
+	height: number
+): SeamlessWindowRect[] {
+	if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 || rects.length === 0) {
+		return [];
+	}
+	const maxW = Math.floor(width);
+	const maxH = Math.floor(height);
+	if (maxW <= 0 || maxH <= 0) return [];
+
+	const staged: Array<{ rect: SeamlessWindowRect; zKey: number; origIndex: number }> = [];
+	for (let i = 0; i < rects.length; i++) {
+		const r = rects[i];
+		if (
+			!r ||
+			!Number.isFinite(r.x) ||
+			!Number.isFinite(r.y) ||
+			!Number.isFinite(r.width) ||
+			!Number.isFinite(r.height) ||
+			r.width <= 0 ||
+			r.height <= 0
+		) {
+			continue;
+		}
+		const x0 = Math.max(0, Math.min(maxW, Math.floor(r.x)));
+		const y0 = Math.max(0, Math.min(maxH, Math.floor(r.y)));
+		const x1 = Math.max(x0, Math.min(maxW, Math.ceil(r.x + r.width)));
+		const y1 = Math.max(y0, Math.min(maxH, Math.ceil(r.y + r.height)));
+		if (x1 <= x0 || y1 <= y0) continue;
+
+		const zKey = Number.isFinite(r.zOrder) ? r.zOrder : Number.MAX_SAFE_INTEGER;
+		staged.push({
+			rect: {
+				hwnd: r.hwnd,
+				x: x0,
+				y: y0,
+				width: x1 - x0,
+				height: y1 - y0,
+				zOrder: zKey,
+				title: r.title,
+				className: r.className,
+				active: Boolean(r.active),
+				isTaskbar: Boolean(r.isTaskbar),
+			},
+			zKey,
+			origIndex: i,
+		});
+	}
+
+	if (staged.length === 0) return [];
+
+	staged.sort((a, b) => {
+		if (a.zKey !== b.zKey) return a.zKey - b.zKey;
+		if (a.rect.active !== b.rect.active) return a.rect.active ? -1 : 1;
+		return a.origIndex - b.origIndex;
+	});
+
+	const seenHwnds = new Set<number>();
+	const out: SeamlessWindowRect[] = [];
+	for (let i = 0; i < staged.length; i++) {
+		const rect = staged[i].rect;
+		if (rect.hwnd !== 0) {
+			if (seenHwnds.has(rect.hwnd)) continue;
+			seenHwnds.add(rect.hwnd);
+		}
+		out.push(rect);
+	}
+	return out;
+}
+
+/**
+ * Builds a deterministic fingerprint for seamless window geometry and z-order state.
+ * Includes hwnd, clipped bounds, zOrder, active flag, and taskbar flag so z-order or
+ * focus changes trigger host sync even when window rectangles do not move.
+ */
+export function computeSeamlessZOrderFingerprint(
+	rects: readonly Pick<SeamlessWindowRect, 'hwnd' | 'x' | 'y' | 'width' | 'height' | 'zOrder' | 'active' | 'isTaskbar'>[] | null
+): string {
+	if (rects === null) return 'null';
+	if (rects.length === 0) return 'empty';
+	let key = '';
+	for (let i = 0; i < rects.length; i++) {
+		const r = rects[i];
+		key += `${r.hwnd}:${r.x},${r.y},${r.width},${r.height}@${r.zOrder}:${r.active ? 1 : 0}:${r.isTaskbar ? 1 : 0};`;
+	}
+	return key;
+}
+
 export type SeamlessBootPhase = 'inactive' | 'waiting-for-desktop' | 'active' | 'suspended-reboot';
 
 export interface SeamlessBootGuardOptions {
@@ -400,7 +528,20 @@ export function clientPointToGuestPixel(
 	guestWidth: number,
 	guestHeight: number
 ): { x: number; y: number } | null {
-	if (rect.width <= 0 || rect.height <= 0 || guestWidth <= 0 || guestHeight <= 0) {
+	if (
+		!Number.isFinite(clientX) ||
+		!Number.isFinite(clientY) ||
+		!Number.isFinite(rect.left) ||
+		!Number.isFinite(rect.top) ||
+		!Number.isFinite(rect.width) ||
+		!Number.isFinite(rect.height) ||
+		!Number.isFinite(guestWidth) ||
+		!Number.isFinite(guestHeight) ||
+		rect.width <= 0 ||
+		rect.height <= 0 ||
+		guestWidth <= 0 ||
+		guestHeight <= 0
+	) {
 		return null;
 	}
 	const rx = clientX - rect.left;
@@ -565,10 +706,13 @@ export class SeamlessCompositor {
 	private height = 0;
 	private taskbarTopY = 0;
 	private alphaMask = new Uint8Array(0);
+	private windowOwnerMask = new Int32Array(0);
 	private visited = new Uint8Array(0);
 	private bfsQueue = new Int32Array(0);
 	private lastResult: SeamlessFrameResult | null = null;
 	private guestWindowRects: readonly SeamlessWindowRect[] | null = null;
+	private clippedWindows: SeamlessClippedWindow[] = [];
+	private zOrderFingerprint = 'null';
 	private usingWindowRects = false;
 
 	constructor(options?: SeamlessCompositorOptions) {
@@ -612,10 +756,34 @@ export class SeamlessCompositor {
 
 	setGuestWindowRects(rects: readonly SeamlessWindowRect[] | null): void {
 		this.guestWindowRects = rects;
+		if (rects === null) {
+			this.clippedWindows = [];
+			this.zOrderFingerprint = 'null';
+		}
 	}
 
 	getGuestWindowRects(): readonly SeamlessWindowRect[] | null {
 		return this.guestWindowRects;
+	}
+
+	getClippedWindows(): readonly SeamlessClippedWindow[] {
+		return this.clippedWindows;
+	}
+
+	getZOrderSyncState(): SeamlessZOrderSyncState {
+		let activeHwnd: number | null = null;
+		let visibleWindowCount = 0;
+		for (let i = 0; i < this.clippedWindows.length; i++) {
+			const w = this.clippedWindows[i];
+			if (!w.occluded) visibleWindowCount++;
+			if (activeHwnd === null && w.active) activeHwnd = w.hwnd;
+		}
+		return {
+			windows: this.clippedWindows,
+			fingerprint: this.zOrderFingerprint,
+			activeHwnd,
+			visibleWindowCount,
+		};
 	}
 
 	isUsingWindowRects(): boolean {
@@ -625,8 +793,17 @@ export class SeamlessCompositor {
 	private ensureBuffers(pixelCount: number): void {
 		if (this.alphaMask.length !== pixelCount) {
 			this.alphaMask = new Uint8Array(pixelCount);
+			this.windowOwnerMask = new Int32Array(pixelCount);
 			this.visited = new Uint8Array(pixelCount);
 			this.bfsQueue = new Int32Array(pixelCount);
+		}
+	}
+
+	private clearClippedWindowState(): void {
+		this.clippedWindows = [];
+		this.zOrderFingerprint = 'null';
+		if (this.windowOwnerMask.length > 0) {
+			this.windowOwnerMask.fill(-1);
 		}
 	}
 
@@ -652,6 +829,7 @@ export class SeamlessCompositor {
 	): SeamlessFrameResult {
 		const pixelCount = width * height;
 		this.usingWindowRects = false;
+		this.clearClippedWindowState();
 		this.taskbarTopY = taskbarTopY;
 		this.alphaMask.fill(255);
 		for (let i = 0; i < pixelCount; i++) {
@@ -701,6 +879,7 @@ export class SeamlessCompositor {
 			this.height = 0;
 			this.taskbarTopY = 0;
 			this.usingWindowRects = false;
+			this.clearClippedWindowState();
 			const empty: SeamlessFrameResult = {
 				width: w,
 				height: h,
@@ -727,6 +906,7 @@ export class SeamlessCompositor {
 
 		if (this.mode === 'full') {
 			this.usingWindowRects = false;
+			this.clearClippedWindowState();
 			const wallpaperColor = detectWallpaperColor(rgba, w, h, taskbarH);
 			this.alphaMask.fill(255);
 			for (let i = 0; i < pixelCount; i++) {
@@ -750,34 +930,48 @@ export class SeamlessCompositor {
 
 		const activeRects = windowRects !== undefined ? windowRects : this.guestWindowRects;
 		if (activeRects !== null) {
+			const sortedRects = clipAndSortSeamlessWindowRects(activeRects, w, h);
 			this.usingWindowRects = true;
 			this.taskbarTopY = h;
 			const mask = this.alphaMask;
+			const ownerMask = this.windowOwnerMask;
 			mask.fill(0);
-			for (let rIdx = 0; rIdx < activeRects.length; rIdx++) {
-				const r = activeRects[rIdx];
-				const x0 = Math.max(0, Math.min(w, Math.floor(r.x)));
-				const y0 = Math.max(0, Math.min(h, Math.floor(r.y)));
-				const x1 = Math.max(x0, Math.min(w, Math.ceil(r.x + r.width)));
-				const y1 = Math.max(y0, Math.min(h, Math.ceil(r.y + r.height)));
-				if (x1 <= x0 || y1 <= y0) continue;
+			ownerMask.fill(-1);
+
+			// Paint back-to-front so frontmost windows (lowest zOrder / stackRank 0) own overlapping pixels.
+			for (let rank = sortedRects.length - 1; rank >= 0; rank--) {
+				const r = sortedRects[rank];
+				const x0 = r.x;
+				const y0 = r.y;
+				const x1 = x0 + r.width;
+				const y1 = y0 + r.height;
 				for (let py = y0; py < y1; py++) {
-					mask.fill(255, py * w + x0, py * w + x1);
+					const rowStart = py * w + x0;
+					const rowEnd = py * w + x1;
+					mask.fill(255, rowStart, rowEnd);
+					ownerMask.fill(rank, rowStart, rowEnd);
 				}
 			}
+
+			const visibleCounts = new Int32Array(sortedRects.length);
 			let opaquePixelCount = 0;
 			for (let i = 0; i < pixelCount; i++) {
-				if (mask[i] > 0) opaquePixelCount++;
+				const owner = ownerMask[i];
+				if (owner >= 0) {
+					opaquePixelCount++;
+					visibleCounts[owner]++;
+				}
 			}
 
 			// Visibility safety valve: never render an empty/invisible void when 0 guest windows
 			// are reported (e.g. during boot, logon, or desktop with no open apps) or when >98%
 			// of the frame would disappear.
 			const transparentRatio = (pixelCount - opaquePixelCount) / pixelCount;
-			if (activeRects.length === 0 || transparentRatio > SAFETY_VALVE_TRANSPARENT_RATIO) {
+			if (sortedRects.length === 0 || transparentRatio > SAFETY_VALVE_TRANSPARENT_RATIO) {
 				const hasTaskbar = taskbarH > 0 && hasVisibleTaskbarPixels(rgba, w, h, taskbarTopY);
 				if (hasTaskbar) {
 					this.usingWindowRects = false;
+					this.clearClippedWindowState();
 					this.taskbarTopY = taskbarTopY;
 					mask.fill(255, taskbarTopY * w, pixelCount);
 					opaquePixelCount = 0;
@@ -795,7 +989,7 @@ export class SeamlessCompositor {
 						transparentPixelCount: pixelCount - opaquePixelCount,
 						mode: 'mask',
 						usedWindowRects: false,
-						windowRectCount: activeRects.length,
+						windowRectCount: sortedRects.length,
 						safetyFallbackApplied: true,
 					};
 					this.lastResult = taskbarFallbackResult;
@@ -807,9 +1001,34 @@ export class SeamlessCompositor {
 					h,
 					taskbarTopY,
 					{ r: 0, g: 0, b: 0, confidence: 0, sampleCount: 0 },
-					activeRects.length
+					sortedRects.length
 				);
 			}
+
+			const totalWindows = sortedRects.length;
+			const clipped: SeamlessClippedWindow[] = new Array(totalWindows);
+			for (let rank = 0; rank < totalWindows; rank++) {
+				const r = sortedRects[rank];
+				const visiblePixelCount = visibleCounts[rank];
+				clipped[rank] = {
+					hwnd: r.hwnd,
+					x: r.x,
+					y: r.y,
+					width: r.width,
+					height: r.height,
+					zOrder: r.zOrder,
+					stackRank: rank,
+					zIndex: totalWindows - rank,
+					title: r.title,
+					className: r.className,
+					active: r.active,
+					isTaskbar: r.isTaskbar,
+					occluded: visiblePixelCount === 0,
+					visiblePixelCount,
+				};
+			}
+			this.clippedWindows = clipped;
+			this.zOrderFingerprint = computeSeamlessZOrderFingerprint(sortedRects);
 
 			for (let i = 0; i < pixelCount; i++) {
 				rgba[i * 4 + 3] = mask[i];
@@ -823,7 +1042,7 @@ export class SeamlessCompositor {
 				transparentPixelCount: pixelCount - opaquePixelCount,
 				mode: 'mask',
 				usedWindowRects: true,
-				windowRectCount: activeRects.length,
+				windowRectCount: sortedRects.length,
 				safetyFallbackApplied: false,
 			};
 			this.lastResult = rectResult;
@@ -831,6 +1050,7 @@ export class SeamlessCompositor {
 		}
 
 		this.usingWindowRects = false;
+		this.clearClippedWindowState();
 		const wallpaperColor = detectWallpaperColor(rgba, w, h, taskbarH);
 
 		const wr = wallpaperColor.r;
@@ -1013,6 +1233,7 @@ export class SeamlessCompositor {
 	 */
 	isOpaqueAt(x: number, y: number): boolean {
 		if (this.width <= 0 || this.height <= 0) return false;
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
 		const px = Math.floor(x);
 		const py = Math.floor(y);
 		if (px < 0 || py < 0 || px >= this.width || py >= this.height) return false;
@@ -1022,10 +1243,27 @@ export class SeamlessCompositor {
 	}
 
 	/**
+	 * Returns the frontmost clipped guest window owning guest pixel (x, y), or null when
+	 * not in window-rect mode or when the pixel is transparent / outside the framebuffer.
+	 */
+	getWindowAt(x: number, y: number): SeamlessClippedWindow | null {
+		if (!this.usingWindowRects || this.mode === 'full') return null;
+		if (this.width <= 0 || this.height <= 0) return null;
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+		const px = Math.floor(x);
+		const py = Math.floor(y);
+		if (px < 0 || py < 0 || px >= this.width || py >= this.height) return null;
+		const rank = this.windowOwnerMask[py * this.width + px];
+		if (rank < 0 || rank >= this.clippedWindows.length) return null;
+		return this.clippedWindows[rank];
+	}
+
+	/**
 	 * Hit-test in normalized [0..1] display coordinates.
 	 */
 	isOpaqueAtNormalized(nx: number, ny: number): boolean {
 		if (this.width <= 0 || this.height <= 0) return false;
+		if (!Number.isFinite(nx) || !Number.isFinite(ny)) return false;
 		if (nx < 0 || ny < 0 || nx > 1 || ny > 1) return false;
 		const px = Math.min(this.width - 1, Math.max(0, Math.floor(nx * this.width)));
 		const py = Math.min(this.height - 1, Math.max(0, Math.floor(ny * this.height)));
@@ -1039,6 +1277,15 @@ export class SeamlessCompositor {
 		const pt = clientPointToGuestPixel(clientX, clientY, rect, this.width, this.height);
 		if (!pt) return false;
 		return this.isOpaqueAt(pt.x, pt.y);
+	}
+
+	/**
+	 * Returns the frontmost clipped guest window under a host pointer client coordinate.
+	 */
+	getWindowAtClientPoint(clientX: number, clientY: number, rect: RectLike): SeamlessClippedWindow | null {
+		const pt = clientPointToGuestPixel(clientX, clientY, rect, this.width, this.height);
+		if (!pt) return null;
+		return this.getWindowAt(pt.x, pt.y);
 	}
 
 	/**

@@ -9,9 +9,12 @@
 //! - `RunFileDlg` (`shell32!#61`) with authentic `RecompDialogSpec`, MRU history, and execution state.
 //! - Full `WM_DROPFILES` / `HDROP` drag-and-drop (`DragAcceptFiles`, `DragQueryFileW/A`,
 //!   `DragQueryPoint`, `DragFinish`, wire-format `DROPFILES` serializer/parser).
-//! - `SHGetSpecialFolderPathW`, `SHAddToRecentDocs`, `SHCreateItemFromParsingName`,
-//!   `Shell_NotifyIconW`, `SHGetPathFromIDListA/W`, `SHGetDesktopFolder`,
-//!   `SHParseDisplayName`, and `SHBindToParent`.
+//! - `SHGetFolderPathW/A`, `SHGetSpecialFolderPathW`, `SHAddToRecentDocs`,
+//!   `SHCreateItemFromParsingName`, `Shell_NotifyIconW`, `SHGetPathFromIDListA/W`,
+//!   `SHGetDesktopFolder`, `SHParseDisplayName`, and `SHBindToParent`.
+//! - `ShellExecuteExW` / `ShellExecuteW` verb/association/env-expansion launcher.
+//! - Recycle Bin `$Recycle.Bin` (`$I`/`$R` v1/v2) and XP `RECYCLER` (`INFO2`) metadata,
+//!   `SHQueryRecycleBinW`, and `SHEmptyRecycleBinW`.
 //! - `shlwapi.dll` ordinal dispatch table (`#8 SHAllocShared`, `#9 SHLockShared`,
 //!   `#10 SHUnlockShared`, `#11 SHFreeShared`, `#16 SHMapHandle`, `#437 IsOS`, and related ordinals).
 //! - `shlwapi.dll` HKCU-with-HKLM-fallback user-specific registry APIs (`SHRegOpenUSKeyW/A`,
@@ -43,6 +46,7 @@ pub const E_NOTIMPL: u32 = 0x8000_4001;
 pub const E_NOINTERFACE: u32 = 0x8000_4002;
 pub const E_POINTER: u32 = 0x8000_4003;
 pub const E_FAIL: u32 = 0x8000_4005;
+pub const E_UNEXPECTED: u32 = 0x8000_FFFF;
 pub const E_ACCESSDENIED: u32 = 0x8007_0005;
 pub const E_OUTOFMEMORY: u32 = 0x8007_000E;
 pub const E_INVALIDARG: u32 = 0x8007_0057;
@@ -152,7 +156,7 @@ pub const DLG_SHELL_ABOUT_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: IDC_ABOUT_USER_NAME,
         class_name: "STATIC",
-        text: "Windows User",
+        text: "Darcy Reed",
         style: 0x5002_0000,
         ex_style: 0,
         x: 50,
@@ -232,7 +236,7 @@ impl Default for ShellAboutConfig {
     fn default() -> Self {
         Self {
             os_version_line: "Version 5.1 (Build 2600.xpsp_sp3_gdr: Service Pack 3)".to_string(),
-            registered_owner: "User".to_string(),
+            registered_owner: "Darcy Reed".to_string(),
             registered_org: "Workgroup".to_string(),
             total_phys_kb: 523_760,
         }
@@ -1198,9 +1202,33 @@ pub const CSIDL_PROGRAM_FILESX86: u32 = 0x002A;
 pub const CSIDL_PROGRAM_FILES_COMMON: u32 = 0x002B;
 pub const CSIDL_COMMON_TEMPLATES: u32 = 0x002D;
 pub const CSIDL_COMMON_DOCUMENTS: u32 = 0x002E;
+pub const CSIDL_COMMON_ADMINTOOLS: u32 = 0x002F;
 pub const CSIDL_ADMINTOOLS: u32 = 0x0030;
+pub const CSIDL_COMMON_MUSIC: u32 = 0x0035;
+pub const CSIDL_COMMON_PICTURES: u32 = 0x0036;
+pub const CSIDL_COMMON_VIDEO: u32 = 0x0037;
+pub const CSIDL_RESOURCES: u32 = 0x0038;
+pub const CSIDL_CDBURN_AREA: u32 = 0x003B;
+pub const CSIDL_BITBUCKET: u32 = 0x000A;
+pub const CSIDL_DRIVES: u32 = 0x0011;
+pub const CSIDL_NETWORK: u32 = 0x0012;
+pub const CSIDL_NETHOOD: u32 = 0x0013;
+pub const CSIDL_ALTSTARTUP: u32 = 0x001D;
+pub const CSIDL_COMMON_ALTSTARTUP: u32 = 0x001E;
+pub const CSIDL_COMMON_FAVORITES: u32 = 0x001F;
+pub const CSIDL_FLAG_NO_ALIAS: u32 = 0x1000;
+pub const CSIDL_FLAG_DONT_UNEXPAND: u32 = 0x2000;
+pub const CSIDL_FLAG_DONT_VERIFY: u32 = 0x4000;
 pub const CSIDL_FLAG_CREATE: u32 = 0x8000;
 pub const CSIDL_FLAG_MASK: u32 = 0xFF00;
+
+/// `SHGetFolderPathW` `dwFlags` values (`SHGFP_TYPE`).
+pub const SHGFP_TYPE_CURRENT: u32 = 0;
+pub const SHGFP_TYPE_DEFAULT: u32 = 1;
+
+/// Default vibeOS user profile name and SID.
+pub const DEFAULT_PROFILE_USERNAME: &str = "Darcy Reed";
+pub const DEFAULT_PROFILE_SID: &str = "S-1-5-21-1960408961-1645522239-839522115-1003";
 
 pub const SHARD_PIDL: u32 = 0x0000_0001;
 pub const SHARD_PATHA: u32 = 0x0000_0002;
@@ -1645,6 +1673,22 @@ impl OsVersionProfile {
             major: 6,
             minor: 1,
             build: 7601,
+            product_type: OsProductType::Workstation,
+            is_home: false,
+            is_wow64: false,
+            is_domain_member: false,
+            is_terminal_server: false,
+            fast_user_switching: true,
+            welcome_logon_ui: true,
+        }
+    }
+
+    pub fn win10_pro() -> Self {
+        Self {
+            is_nt: true,
+            major: 10,
+            minor: 0,
+            build: 19045,
             product_type: OsProductType::Workstation,
             is_home: false,
             is_wow64: false,
@@ -3021,6 +3065,334 @@ pub enum OrdinalReturn {
 }
 
 // ============================================================================
+// ShellExecuteExW / ShellExecuteW Constants and Types
+// ============================================================================
+
+pub const SEE_MASK_CLASSNAME: u32 = 0x0000_0001;
+pub const SEE_MASK_CLASSKEY: u32 = 0x0000_0003;
+pub const SEE_MASK_IDLIST: u32 = 0x0000_0004;
+pub const SEE_MASK_INVOKEIDLIST: u32 = 0x0000_000C;
+pub const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
+pub const SEE_MASK_CONNECTNETDRV: u32 = 0x0000_0080;
+pub const SEE_MASK_NOASYNC: u32 = 0x0000_0100;
+pub const SEE_MASK_DOENVSUBST: u32 = 0x0000_0200;
+pub const SEE_MASK_FLAG_NO_UI: u32 = 0x0000_0400;
+pub const SEE_MASK_UNICODE: u32 = 0x0000_4000;
+pub const SEE_MASK_NO_CONSOLE: u32 = 0x0000_8000;
+pub const SEE_MASK_ASYNCOK: u32 = 0x0010_0000;
+pub const SEE_MASK_HMONITOR: u32 = 0x0020_0000;
+pub const SEE_MASK_NOZONECHECKS: u32 = 0x0080_0000;
+pub const SEE_MASK_WAITFORINPUTIDLE: u32 = 0x0200_0000;
+pub const SEE_MASK_FLAG_LOG_USAGE: u32 = 0x0400_0000;
+
+pub const SE_ERR_FNF: u32 = 2;
+pub const SE_ERR_PNF: u32 = 3;
+pub const SE_ERR_ACCESSDENIED: u32 = 5;
+pub const SE_ERR_OOM: u32 = 8;
+pub const SE_ERR_SHARE: u32 = 26;
+pub const SE_ERR_ASSOCINCOMPLETE: u32 = 27;
+pub const SE_ERR_DDETIMEOUT: u32 = 28;
+pub const SE_ERR_DDEFAIL: u32 = 29;
+pub const SE_ERR_DDEBUSY: u32 = 30;
+pub const SE_ERR_NOASSOC: u32 = 31;
+pub const SE_ERR_DLLNOTFOUND: u32 = 32;
+
+pub const SW_HIDE: i32 = 0;
+pub const SW_SHOWNORMAL: i32 = 1;
+pub const SW_SHOWMINIMIZED: i32 = 2;
+pub const SW_SHOWMAXIMIZED: i32 = 3;
+pub const SW_SHOW: i32 = 5;
+
+/// Input/output structure for `shell32!ShellExecuteExW` (`SHELLEXECUTEINFOW`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellExecuteInfoW {
+    pub f_mask: u32,
+    pub hwnd: u32,
+    pub lp_verb: Option<String>,
+    pub lp_file: String,
+    pub lp_parameters: Option<String>,
+    pub lp_directory: Option<String>,
+    pub n_show: i32,
+    pub lp_id_list: Option<ItemIdList>,
+    pub lp_class: Option<String>,
+    pub h_inst_app: u32,
+    pub h_process: u32,
+}
+
+/// Recorded launch resolved by `shell32!ShellExecuteExW`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellExecuteLaunch {
+    pub executable: String,
+    pub command_line: String,
+    pub working_dir: String,
+    pub verb: String,
+    pub n_show: i32,
+    pub elevated: bool,
+    pub pid: u32,
+    pub h_process: u32,
+    pub used_default_verb: bool,
+    pub logged_recent: bool,
+}
+
+// ============================================================================
+// Recycle Bin Metadata ($Recycle.Bin $I/$R v1/v2, XP INFO2, SHQuery/SHEmpty)
+// ============================================================================
+
+pub const SHERB_NOCONFIRMATION: u32 = 0x0000_0001;
+pub const SHERB_NOPROGRESSUI: u32 = 0x0000_0002;
+pub const SHERB_NOSOUND: u32 = 0x0000_0004;
+
+/// Vista / Windows 7 / Windows 8 `$I` metadata header version (544-byte fixed record).
+pub const RECYCLE_INFO_HEADER_V1: u64 = 1;
+/// Windows 10 / Windows 11 `$I` metadata header version (variable-length UTF-16LE path).
+pub const RECYCLE_INFO_HEADER_V2: u64 = 2;
+/// Windows XP `RECYCLER\<SID>\INFO2` header version (20-byte header + 800-byte records).
+pub const INFO2_HEADER_VERSION: u32 = 5;
+pub const INFO2_RECORD_SIZE: usize = 800;
+
+/// Parsed/serializable `$Ixxxxxx.ext` Recycle Bin metadata file (Vista through Win11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecycleBinInfoFile {
+    pub version: u64,
+    pub original_size: u64,
+    pub deletion_filetime: u64,
+    pub original_path: String,
+}
+
+impl RecycleBinInfoFile {
+    /// Serializes to authentic Windows `$I` little-endian binary format:
+    /// - Version 1: 8-byte version + 8-byte size + 8-byte FILETIME + 520-byte UTF-16LE path (544 bytes).
+    /// - Version 2: 8-byte version + 8-byte size + 8-byte FILETIME + 4-byte char count (with NUL)
+    ///   + UTF-16LE NUL-terminated path.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&self.version.to_le_bytes());
+        out.extend_from_slice(&self.original_size.to_le_bytes());
+        out.extend_from_slice(&self.deletion_filetime.to_le_bytes());
+        let utf16: Vec<u16> = self.original_path.encode_utf16().collect();
+        if self.version == RECYCLE_INFO_HEADER_V1 {
+            // Fixed 260 UTF-16 code units (520 bytes), NUL-padded.
+            let max_chars = 259;
+            for &cu in utf16.iter().take(max_chars) {
+                out.extend_from_slice(&cu.to_le_bytes());
+            }
+            let written_units = utf16.len().min(max_chars);
+            for _ in written_units..260 {
+                out.extend_from_slice(&0u16.to_le_bytes());
+            }
+        } else {
+            let char_count = (utf16.len() + 1) as u32;
+            out.extend_from_slice(&char_count.to_le_bytes());
+            for cu in utf16 {
+                out.extend_from_slice(&cu.to_le_bytes());
+            }
+            out.extend_from_slice(&0u16.to_le_bytes());
+        }
+        out
+    }
+
+    /// Parses a Windows `$I` metadata file (supports both Version 1 and Version 2).
+    pub fn from_bytes(raw: &[u8]) -> Option<Self> {
+        if raw.len() < 28 {
+            return None;
+        }
+        let version = u64::from_le_bytes(raw[0..8].try_into().ok()?);
+        let original_size = u64::from_le_bytes(raw[8..16].try_into().ok()?);
+        let deletion_filetime = u64::from_le_bytes(raw[16..24].try_into().ok()?);
+        let original_path = match version {
+            RECYCLE_INFO_HEADER_V1 => {
+                if raw.len() < 544 {
+                    return None;
+                }
+                let mut units = Vec::new();
+                for chunk in raw[24..544].chunks_exact(2) {
+                    let cu = u16::from_le_bytes([chunk[0], chunk[1]]);
+                    if cu == 0 {
+                        break;
+                    }
+                    units.push(cu);
+                }
+                String::from_utf16(&units).ok()?
+            }
+            RECYCLE_INFO_HEADER_V2 => {
+                let char_count = u32::from_le_bytes(raw[24..28].try_into().ok()?) as usize;
+                let byte_len = char_count.checked_mul(2)?;
+                if raw.len() < 28 + byte_len {
+                    return None;
+                }
+                let mut units = Vec::with_capacity(char_count);
+                for chunk in raw[28..28 + byte_len].chunks_exact(2) {
+                    let cu = u16::from_le_bytes([chunk[0], chunk[1]]);
+                    if cu == 0 {
+                        break;
+                    }
+                    units.push(cu);
+                }
+                String::from_utf16(&units).ok()?
+            }
+            _ => return None,
+        };
+        Some(Self {
+            version,
+            original_size,
+            deletion_filetime,
+            original_path,
+        })
+    }
+}
+
+/// Windows XP `RECYCLER\<SID>\INFO2` 800-byte entry record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Info2Record {
+    pub record_index: u32,
+    pub drive_number: u32,
+    pub deletion_filetime: u64,
+    pub original_size: u32,
+    pub original_path: String,
+}
+
+impl Info2Record {
+    /// Serializes to an authentic 800-byte Windows XP `INFO2` record.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = vec![0u8; INFO2_RECORD_SIZE];
+        // Bytes 0..260: ANSI original path, NUL-terminated.
+        let ansi = self.original_path.as_bytes();
+        let ansi_len = ansi.len().min(259);
+        out[..ansi_len].copy_from_slice(&ansi[..ansi_len]);
+        // Bytes 260..264: record index (Dc<index>).
+        out[260..264].copy_from_slice(&self.record_index.to_le_bytes());
+        // Bytes 264..268: drive number (0=A:, 2=C:, ...).
+        out[264..268].copy_from_slice(&self.drive_number.to_le_bytes());
+        // Bytes 268..276: deletion FILETIME.
+        out[268..276].copy_from_slice(&self.deletion_filetime.to_le_bytes());
+        // Bytes 276..280: original size in bytes (32-bit in INFO2).
+        out[276..280].copy_from_slice(&self.original_size.to_le_bytes());
+        // Bytes 280..800: UTF-16LE original path (260 code units = 520 bytes).
+        for (i, cu) in self.original_path.encode_utf16().take(259).enumerate() {
+            let off = 280 + i * 2;
+            out[off..off + 2].copy_from_slice(&cu.to_le_bytes());
+        }
+        out
+    }
+
+    /// Parses an 800-byte Windows XP `INFO2` record.
+    pub fn from_bytes(raw: &[u8]) -> Option<Self> {
+        if raw.len() < INFO2_RECORD_SIZE {
+            return None;
+        }
+        let record_index = u32::from_le_bytes(raw[260..264].try_into().ok()?);
+        let drive_number = u32::from_le_bytes(raw[264..268].try_into().ok()?);
+        let deletion_filetime = u64::from_le_bytes(raw[268..276].try_into().ok()?);
+        let original_size = u32::from_le_bytes(raw[276..280].try_into().ok()?);
+        let mut units = Vec::new();
+        for chunk in raw[280..800].chunks_exact(2) {
+            let cu = u16::from_le_bytes([chunk[0], chunk[1]]);
+            if cu == 0 {
+                break;
+            }
+            units.push(cu);
+        }
+        let original_path = if !units.is_empty() {
+            String::from_utf16(&units).ok()?
+        } else {
+            let end = raw[..260].iter().position(|&b| b == 0).unwrap_or(260);
+            String::from_utf8_lossy(&raw[..end]).into_owned()
+        };
+        Some(Self {
+            record_index,
+            drive_number,
+            deletion_filetime,
+            original_size,
+            original_path,
+        })
+    }
+}
+
+/// Output structure for `shell32!SHQueryRecycleBinW` (`SHQUERYRBINFO`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShQueryRbInfo {
+    pub cb_size: u32,
+    pub i64_size: u64,
+    pub i64_num_items: u64,
+}
+
+/// A single item currently held in the Recycle Bin with its serialized metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecycleBinItem {
+    pub id: u32,
+    pub drive: char,
+    pub original_path: String,
+    pub recycled_data_path: String,
+    pub metadata_path: String,
+    pub original_size: u64,
+    pub deletion_filetime: u64,
+    pub is_directory: bool,
+    pub metadata_bytes: Vec<u8>,
+}
+
+/// Manages Recycle Bin items, `$I`/`$R` or `INFO2` metadata, and empty/query state.
+#[derive(Clone, Debug)]
+pub struct RecycleBinManager {
+    pub user_sid: String,
+    next_id: u32,
+    pub items: Vec<RecycleBinItem>,
+    pub last_empty_flags: Option<u32>,
+    pub sound_played_count: u32,
+}
+
+impl Default for RecycleBinManager {
+    fn default() -> Self {
+        Self::new(DEFAULT_PROFILE_SID)
+    }
+}
+
+impl RecycleBinManager {
+    pub fn new(user_sid: &str) -> Self {
+        Self {
+            user_sid: user_sid.to_string(),
+            next_id: 1,
+            items: Vec::new(),
+            last_empty_flags: None,
+            sound_played_count: 0,
+        }
+    }
+
+    /// Queries total size and item count for a specific root path (e.g. `"C:\\"`) or all drives.
+    pub fn query(&self, root_path: Option<&str>) -> Result<ShQueryRbInfo, u32> {
+        let drive_filter = parse_recycle_drive_filter(root_path)?;
+        let mut total_size = 0u64;
+        let mut total_items = 0u64;
+        for item in &self.items {
+            if drive_filter.is_none_or(|d| item.drive == d) {
+                total_size = total_size.saturating_add(item.original_size);
+                total_items += 1;
+            }
+        }
+        Ok(ShQueryRbInfo {
+            cb_size: 20,
+            i64_size: total_size,
+            i64_num_items: total_items,
+        })
+    }
+}
+
+fn parse_recycle_drive_filter(root_path: Option<&str>) -> Result<Option<char>, u32> {
+    let Some(raw) = root_path else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        Ok(Some((bytes[0] as char).to_ascii_uppercase()))
+    } else {
+        Err(E_INVALIDARG)
+    }
+}
+
+// ============================================================================
 // Unified Shell32 + Shlwapi Runtime Host
 // ============================================================================
 
@@ -3047,23 +3419,60 @@ pub struct Shell32ShlwapiHost {
     pub recent_docs_max: usize,
     /// Run dialog MRU list.
     pub run_mru: Vec<String>,
+    /// Per-CSIDL user-redirected folder paths returned by `SHGFP_TYPE_CURRENT`.
+    pub folder_overrides: BTreeMap<u32, String>,
+    /// File extension / URL scheme / ProgID verb command templates `(key, verb) -> cmd`.
+    pub shell_associations: BTreeMap<(String, String), String>,
+    /// History of resolved launches from `ShellExecuteExW` / `ShellExecuteW`.
+    pub shell_execute_history: Vec<ShellExecuteLaunch>,
+    next_exec_pid: u32,
+    /// Recycle Bin metadata store (`$Recycle.Bin` / `RECYCLER`).
+    pub recycle_bin: RecycleBinManager,
     pub active_about_dialog: Option<ShellAboutDialog>,
     pub active_run_dialog: Option<RunFileDlgState>,
 }
 
 impl Default for Shell32ShlwapiHost {
     fn default() -> Self {
-        Self::new("C:", "User")
+        Self::new("C:", DEFAULT_PROFILE_USERNAME)
     }
 }
 
 impl Shell32ShlwapiHost {
     pub fn new(system_drive: &str, username: &str) -> Self {
+        let drv = system_drive.to_ascii_uppercase();
         let mut drive_types = [DRIVE_NO_ROOT_DIR; 26];
         drive_types[2] = DRIVE_FIXED; // C:
         drive_types[3] = DRIVE_CDROM; // D:
+        let mut shell_associations = BTreeMap::new();
+        let sys32 = format!("{}\\WINDOWS\\system32", drv);
+        let windir = format!("{}\\WINDOWS", drv);
+        for (key, verb, cmd) in [
+            (".txt", "open", format!("{}\\notepad.exe \"%1\"", sys32)),
+            (".txt", "edit", format!("{}\\notepad.exe \"%1\"", sys32)),
+            (".txt", "print", format!("{}\\notepad.exe /p \"%1\"", sys32)),
+            (".log", "open", format!("{}\\notepad.exe \"%1\"", sys32)),
+            (".ini", "open", format!("{}\\notepad.exe \"%1\"", sys32)),
+            (".rtf", "open", format!("\"{}\\Program Files\\Windows NT\\Accessories\\wordpad.exe\" \"%1\"", drv)),
+            (".bmp", "open", format!("{}\\mspaint.exe \"%1\"", sys32)),
+            (".bmp", "edit", format!("{}\\mspaint.exe \"%1\"", sys32)),
+            (".png", "open", format!("{}\\mspaint.exe \"%1\"", sys32)),
+            (".jpg", "open", format!("{}\\mspaint.exe \"%1\"", sys32)),
+            (".htm", "open", format!("\"{}\\Program Files\\Internet Explorer\\iexplore.exe\" \"%1\"", drv)),
+            (".html", "open", format!("\"{}\\Program Files\\Internet Explorer\\iexplore.exe\" \"%1\"", drv)),
+            ("http", "open", format!("\"{}\\Program Files\\Internet Explorer\\iexplore.exe\" \"%1\"", drv)),
+            ("https", "open", format!("\"{}\\Program Files\\Internet Explorer\\iexplore.exe\" \"%1\"", drv)),
+            (".bat", "open", format!("{}\\cmd.exe /c \"%1\"", sys32)),
+            (".cmd", "open", format!("{}\\cmd.exe /c \"%1\"", sys32)),
+            (".reg", "open", format!("{}\\regedit.exe \"%1\"", windir)),
+            ("txtfile", "open", format!("{}\\notepad.exe \"%1\"", sys32)),
+            ("folder", "open", format!("{}\\explorer.exe \"%1\"", windir)),
+            ("folder", "explore", format!("{}\\explorer.exe /e,\"%1\"", windir)),
+        ] {
+            shell_associations.insert((key.to_string(), verb.to_string()), cmd);
+        }
         let mut host = Self {
-            system_drive: system_drive.to_ascii_uppercase(),
+            system_drive: drv,
             username: username.to_string(),
             is_admin: true,
             about_config: ShellAboutConfig {
@@ -3082,23 +3491,57 @@ impl Shell32ShlwapiHost {
             recent_docs: Vec::new(),
             recent_docs_max: 15,
             run_mru: Vec::new(),
+            folder_overrides: BTreeMap::new(),
+            shell_associations,
+            shell_execute_history: Vec::new(),
+            next_exec_pid: 1200,
+            recycle_bin: RecycleBinManager::default(),
             active_about_dialog: None,
             active_run_dialog: None,
         };
-        // Seed standard Windows directories in VFS
+        // Seed standard Windows directories and inbox executables in VFS
         for csidl in [
             CSIDL_DESKTOPDIRECTORY,
             CSIDL_WINDOWS,
             CSIDL_SYSTEM,
             CSIDL_PROGRAM_FILES,
             CSIDL_PERSONAL,
+            CSIDL_MYMUSIC,
+            CSIDL_MYPICTURES,
+            CSIDL_MYVIDEO,
+            CSIDL_FAVORITES,
             CSIDL_APPDATA,
             CSIDL_LOCAL_APPDATA,
             CSIDL_RECENT,
             CSIDL_STARTMENU,
             CSIDL_PROGRAMS,
+            CSIDL_STARTUP,
+            CSIDL_PROFILE,
+            CSIDL_COMMON_APPDATA,
+            CSIDL_COMMON_DESKTOPDIRECTORY,
+            CSIDL_COMMON_DOCUMENTS,
+            CSIDL_FONTS,
         ] {
             let _ = host.sh_get_special_folder_path_w(0, csidl, true);
+        }
+        for exe in [
+            format!("{}\\WINDOWS\\explorer.exe", host.system_drive),
+            format!("{}\\WINDOWS\\regedit.exe", host.system_drive),
+            format!("{}\\WINDOWS\\system32\\notepad.exe", host.system_drive),
+            format!("{}\\WINDOWS\\system32\\calc.exe", host.system_drive),
+            format!("{}\\WINDOWS\\system32\\cmd.exe", host.system_drive),
+            format!("{}\\WINDOWS\\system32\\mspaint.exe", host.system_drive),
+            format!("{}\\WINDOWS\\system32\\taskmgr.exe", host.system_drive),
+            format!(
+                "{}\\Program Files\\Internet Explorer\\iexplore.exe",
+                host.system_drive
+            ),
+            format!(
+                "{}\\Program Files\\Windows NT\\Accessories\\wordpad.exe",
+                host.system_drive
+            ),
+        ] {
+            host.add_vfs_file(&exe);
         }
         host
     }
@@ -3160,62 +3603,701 @@ impl Shell32ShlwapiHost {
         self.shell_about_w(hwnd, &app, other.as_deref(), h_icon)
     }
 
-    /// `shell32!SHGetSpecialFolderPathW`.
-    pub fn sh_get_special_folder_path_w(
+    /// Computes the canonical Windows folder path for a base CSIDL under the active
+    /// `os_profile` (NT 5.x `Documents and Settings\<user>` vs NT 6.x+ `Users\<user>`).
+    fn compute_default_folder_path(&self, id: u32, h_token: u32) -> Result<String, u32> {
+        // Virtual-only shell folders have no single filesystem path.
+        if matches!(id, CSIDL_BITBUCKET | CSIDL_DRIVES | CSIDL_NETWORK) {
+            return Err(E_INVALIDARG);
+        }
+        let drv = &self.system_drive;
+        let is_nt6 = self.os_profile.major >= 6;
+        let effective_user = if h_token == u32::MAX {
+            if is_nt6 { "Default" } else { "Default User" }
+        } else {
+            self.username.as_str()
+        };
+        let profile = if is_nt6 {
+            format!("{}\\Users\\{}", drv, effective_user)
+        } else {
+            format!("{}\\Documents and Settings\\{}", drv, effective_user)
+        };
+        let all_users = if is_nt6 {
+            format!("{}\\ProgramData", drv)
+        } else {
+            format!("{}\\Documents and Settings\\All Users", drv)
+        };
+        let public_root = if is_nt6 {
+            format!("{}\\Users\\Public", drv)
+        } else {
+            all_users.clone()
+        };
+        let path = if is_nt6 {
+            match id {
+                CSIDL_DESKTOP | CSIDL_DESKTOPDIRECTORY => format!("{}\\Desktop", profile),
+                CSIDL_PROGRAMS => {
+                    format!("{}\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs", profile)
+                }
+                CSIDL_PERSONAL => format!("{}\\Documents", profile),
+                CSIDL_FAVORITES => format!("{}\\Favorites", profile),
+                CSIDL_STARTUP | CSIDL_ALTSTARTUP => format!(
+                    "{}\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
+                    profile
+                ),
+                CSIDL_RECENT => {
+                    format!("{}\\AppData\\Roaming\\Microsoft\\Windows\\Recent", profile)
+                }
+                CSIDL_SENDTO => {
+                    format!("{}\\AppData\\Roaming\\Microsoft\\Windows\\SendTo", profile)
+                }
+                CSIDL_STARTMENU => {
+                    format!("{}\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu", profile)
+                }
+                CSIDL_MYMUSIC => format!("{}\\Music", profile),
+                CSIDL_MYPICTURES => format!("{}\\Pictures", profile),
+                CSIDL_MYVIDEO => format!("{}\\Videos", profile),
+                CSIDL_NETHOOD => format!(
+                    "{}\\AppData\\Roaming\\Microsoft\\Windows\\Network Shortcuts",
+                    profile
+                ),
+                CSIDL_FONTS => format!("{}\\Windows\\Fonts", drv),
+                CSIDL_TEMPLATES => {
+                    format!("{}\\AppData\\Roaming\\Microsoft\\Windows\\Templates", profile)
+                }
+                CSIDL_COMMON_STARTMENU => {
+                    format!("{}\\Microsoft\\Windows\\Start Menu", all_users)
+                }
+                CSIDL_COMMON_PROGRAMS => {
+                    format!("{}\\Microsoft\\Windows\\Start Menu\\Programs", all_users)
+                }
+                CSIDL_COMMON_STARTUP | CSIDL_COMMON_ALTSTARTUP => format!(
+                    "{}\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
+                    all_users
+                ),
+                CSIDL_COMMON_DESKTOPDIRECTORY => format!("{}\\Desktop", public_root),
+                CSIDL_COMMON_FAVORITES => format!("{}\\Favorites", profile),
+                CSIDL_APPDATA => format!("{}\\AppData\\Roaming", profile),
+                CSIDL_LOCAL_APPDATA => format!("{}\\AppData\\Local", profile),
+                CSIDL_INTERNET_CACHE => {
+                    format!("{}\\AppData\\Local\\Microsoft\\Windows\\INetCache", profile)
+                }
+                CSIDL_COOKIES => {
+                    format!("{}\\AppData\\Local\\Microsoft\\Windows\\INetCookies", profile)
+                }
+                CSIDL_HISTORY => {
+                    format!("{}\\AppData\\Local\\Microsoft\\Windows\\History", profile)
+                }
+                CSIDL_COMMON_APPDATA => all_users,
+                CSIDL_WINDOWS => format!("{}\\Windows", drv),
+                CSIDL_SYSTEM => format!("{}\\Windows\\System32", drv),
+                CSIDL_SYSTEMX86 => format!("{}\\Windows\\SysWOW64", drv),
+                CSIDL_PROGRAM_FILES => format!("{}\\Program Files", drv),
+                CSIDL_PROGRAM_FILESX86 => format!("{}\\Program Files (x86)", drv),
+                CSIDL_PROGRAM_FILES_COMMON => format!("{}\\Program Files\\Common Files", drv),
+                CSIDL_PROFILE => profile,
+                CSIDL_COMMON_TEMPLATES => {
+                    format!("{}\\Microsoft\\Windows\\Templates", all_users)
+                }
+                CSIDL_COMMON_DOCUMENTS => format!("{}\\Documents", public_root),
+                CSIDL_COMMON_ADMINTOOLS => format!(
+                    "{}\\Microsoft\\Windows\\Start Menu\\Programs\\Administrative Tools",
+                    all_users
+                ),
+                CSIDL_ADMINTOOLS => format!(
+                    "{}\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Administrative Tools",
+                    profile
+                ),
+                CSIDL_COMMON_MUSIC => format!("{}\\Music", public_root),
+                CSIDL_COMMON_PICTURES => format!("{}\\Pictures", public_root),
+                CSIDL_COMMON_VIDEO => format!("{}\\Videos", public_root),
+                CSIDL_RESOURCES => format!("{}\\Windows\\Resources", drv),
+                CSIDL_CDBURN_AREA => {
+                    format!("{}\\AppData\\Local\\Microsoft\\Windows\\Burn\\Burn", profile)
+                }
+                _ => return Err(E_INVALIDARG),
+            }
+        } else {
+            match id {
+                CSIDL_DESKTOP | CSIDL_DESKTOPDIRECTORY => format!("{}\\Desktop", profile),
+                CSIDL_PROGRAMS => format!("{}\\Start Menu\\Programs", profile),
+                CSIDL_PERSONAL => format!("{}\\My Documents", profile),
+                CSIDL_FAVORITES => format!("{}\\Favorites", profile),
+                CSIDL_STARTUP | CSIDL_ALTSTARTUP => {
+                    format!("{}\\Start Menu\\Programs\\Startup", profile)
+                }
+                CSIDL_RECENT => format!("{}\\Recent", profile),
+                CSIDL_SENDTO => format!("{}\\SendTo", profile),
+                CSIDL_STARTMENU => format!("{}\\Start Menu", profile),
+                CSIDL_MYMUSIC => format!("{}\\My Documents\\My Music", profile),
+                CSIDL_MYPICTURES => format!("{}\\My Documents\\My Pictures", profile),
+                CSIDL_MYVIDEO => format!("{}\\My Documents\\My Videos", profile),
+                CSIDL_NETHOOD => format!("{}\\NetHood", profile),
+                CSIDL_FONTS => format!("{}\\WINDOWS\\Fonts", drv),
+                CSIDL_TEMPLATES => format!("{}\\Templates", profile),
+                CSIDL_COMMON_STARTMENU => format!("{}\\Start Menu", all_users),
+                CSIDL_COMMON_PROGRAMS => format!("{}\\Start Menu\\Programs", all_users),
+                CSIDL_COMMON_STARTUP | CSIDL_COMMON_ALTSTARTUP => {
+                    format!("{}\\Start Menu\\Programs\\Startup", all_users)
+                }
+                CSIDL_COMMON_DESKTOPDIRECTORY => format!("{}\\Desktop", all_users),
+                CSIDL_COMMON_FAVORITES => format!("{}\\Favorites", all_users),
+                CSIDL_APPDATA => format!("{}\\Application Data", profile),
+                CSIDL_LOCAL_APPDATA => format!("{}\\Local Settings\\Application Data", profile),
+                CSIDL_INTERNET_CACHE => {
+                    format!("{}\\Local Settings\\Temporary Internet Files", profile)
+                }
+                CSIDL_COOKIES => format!("{}\\Cookies", profile),
+                CSIDL_HISTORY => format!("{}\\Local Settings\\History", profile),
+                CSIDL_COMMON_APPDATA => format!("{}\\Application Data", all_users),
+                CSIDL_WINDOWS => format!("{}\\WINDOWS", drv),
+                CSIDL_SYSTEM => format!("{}\\WINDOWS\\system32", drv),
+                CSIDL_SYSTEMX86 => format!("{}\\WINDOWS\\SysWOW64", drv),
+                CSIDL_PROGRAM_FILES => format!("{}\\Program Files", drv),
+                CSIDL_PROGRAM_FILESX86 => format!("{}\\Program Files (x86)", drv),
+                CSIDL_PROGRAM_FILES_COMMON => format!("{}\\Program Files\\Common Files", drv),
+                CSIDL_PROFILE => profile,
+                CSIDL_COMMON_TEMPLATES => format!("{}\\Templates", all_users),
+                CSIDL_COMMON_DOCUMENTS => format!("{}\\Documents", all_users),
+                CSIDL_COMMON_ADMINTOOLS => {
+                    format!("{}\\Start Menu\\Programs\\Administrative Tools", all_users)
+                }
+                CSIDL_ADMINTOOLS => {
+                    format!("{}\\Start Menu\\Programs\\Administrative Tools", profile)
+                }
+                CSIDL_COMMON_MUSIC => format!("{}\\Documents\\My Music", all_users),
+                CSIDL_COMMON_PICTURES => format!("{}\\Documents\\My Pictures", all_users),
+                CSIDL_COMMON_VIDEO => format!("{}\\Documents\\My Videos", all_users),
+                CSIDL_RESOURCES => format!("{}\\WINDOWS\\Resources", drv),
+                CSIDL_CDBURN_AREA => {
+                    format!("{}\\Local Settings\\Application Data\\Microsoft\\CD Burning", profile)
+                }
+                _ => return Err(E_INVALIDARG),
+            }
+        };
+        Ok(path)
+    }
+
+    /// Redirects a CSIDL folder for `SHGFP_TYPE_CURRENT` lookups (for example, moving
+    /// Documents to `D:\Documents`). `SHGFP_TYPE_DEFAULT` still returns the canonical path.
+    pub fn set_folder_path_override(&mut self, csidl: u32, path: &str) {
+        let id = csidl & !CSIDL_FLAG_MASK;
+        self.folder_overrides.insert(id, path.to_string());
+    }
+
+    /// `shell32!SHGetFolderPathW(HWND hwnd, int csidl, HANDLE hToken, DWORD dwFlags, LPWSTR pszPath)`.
+    ///
+    /// Supports `SHGFP_TYPE_CURRENT` (0) and `SHGFP_TYPE_DEFAULT` (1), `CSIDL_FLAG_CREATE`,
+    /// `CSIDL_FLAG_DONT_VERIFY`, `h_token = u32::MAX` (Default User), and both NT 5.x
+    /// (`Documents and Settings\<user>`) and NT 6.x+ (`Users\<user>`) layouts.
+    pub fn sh_get_folder_path_w(
         &mut self,
         _hwnd: u32,
         csidl: u32,
-        f_create: bool,
+        h_token: u32,
+        dw_flags: u32,
     ) -> Result<String, u32> {
-        let create = f_create || (csidl & CSIDL_FLAG_CREATE) != 0;
+        if dw_flags != SHGFP_TYPE_CURRENT && dw_flags != SHGFP_TYPE_DEFAULT {
+            return Err(E_INVALIDARG);
+        }
         let id = csidl & !CSIDL_FLAG_MASK;
-        let drv = &self.system_drive;
-        let profile = format!("{}\\Documents and Settings\\{}", drv, self.username);
-        let all_users = format!("{}\\Documents and Settings\\All Users", drv);
-        let path = match id {
-            CSIDL_DESKTOP | CSIDL_DESKTOPDIRECTORY => format!("{}\\Desktop", profile),
-            CSIDL_PROGRAMS => format!("{}\\Start Menu\\Programs", profile),
-            CSIDL_PERSONAL => format!("{}\\My Documents", profile),
-            CSIDL_FAVORITES => format!("{}\\Favorites", profile),
-            CSIDL_STARTUP => format!("{}\\Start Menu\\Programs\\Startup", profile),
-            CSIDL_RECENT => format!("{}\\Recent", profile),
-            CSIDL_SENDTO => format!("{}\\SendTo", profile),
-            CSIDL_STARTMENU => format!("{}\\Start Menu", profile),
-            CSIDL_MYMUSIC => format!("{}\\My Documents\\My Music", profile),
-            CSIDL_MYPICTURES => format!("{}\\My Documents\\My Pictures", profile),
-            CSIDL_MYVIDEO => format!("{}\\My Documents\\My Videos", profile),
-            CSIDL_FONTS => format!("{}\\WINDOWS\\Fonts", drv),
-            CSIDL_TEMPLATES => format!("{}\\Templates", profile),
-            CSIDL_COMMON_STARTMENU => format!("{}\\Start Menu", all_users),
-            CSIDL_COMMON_PROGRAMS => format!("{}\\Start Menu\\Programs", all_users),
-            CSIDL_COMMON_STARTUP => format!("{}\\Start Menu\\Programs\\Startup", all_users),
-            CSIDL_COMMON_DESKTOPDIRECTORY => format!("{}\\Desktop", all_users),
-            CSIDL_APPDATA => format!("{}\\Application Data", profile),
-            CSIDL_LOCAL_APPDATA => format!("{}\\Local Settings\\Application Data", profile),
-            CSIDL_INTERNET_CACHE => {
-                format!("{}\\Local Settings\\Temporary Internet Files", profile)
+        let create = (csidl & CSIDL_FLAG_CREATE) != 0;
+        let dont_verify = (csidl & CSIDL_FLAG_DONT_VERIFY) != 0;
+        let path = if dw_flags == SHGFP_TYPE_CURRENT && h_token != u32::MAX {
+            if let Some(overridden) = self.folder_overrides.get(&id) {
+                overridden.clone()
+            } else {
+                self.compute_default_folder_path(id, h_token)?
             }
-            CSIDL_COOKIES => format!("{}\\Cookies", profile),
-            CSIDL_HISTORY => format!("{}\\Local Settings\\History", profile),
-            CSIDL_COMMON_APPDATA => format!("{}\\Application Data", all_users),
-            CSIDL_WINDOWS => format!("{}\\WINDOWS", drv),
-            CSIDL_SYSTEM => format!("{}\\WINDOWS\\system32", drv),
-            CSIDL_SYSTEMX86 => format!("{}\\WINDOWS\\SysWOW64", drv),
-            CSIDL_PROGRAM_FILES => format!("{}\\Program Files", drv),
-            CSIDL_PROGRAM_FILESX86 => format!("{}\\Program Files (x86)", drv),
-            CSIDL_PROGRAM_FILES_COMMON => format!("{}\\Program Files\\Common Files", drv),
-            CSIDL_PROFILE => profile,
-            CSIDL_COMMON_TEMPLATES => format!("{}\\Templates", all_users),
-            CSIDL_COMMON_DOCUMENTS => format!("{}\\Documents", all_users),
-            CSIDL_ADMINTOOLS => {
-                format!("{}\\Start Menu\\Programs\\Administrative Tools", profile)
-            }
-            _ => return Err(E_INVALIDARG),
+        } else {
+            self.compute_default_folder_path(id, h_token)?
         };
         if create {
             self.add_vfs_dir(&path);
+            return Ok(path);
+        }
+        if !dont_verify && !self.path_is_directory_w(&path) {
+            return Err(HRESULT_ERROR_PATH_NOT_FOUND);
         }
         Ok(path)
+    }
+
+    /// `shell32!SHGetFolderPathA`: ANSI byte-vector variant of `SHGetFolderPathW`.
+    pub fn sh_get_folder_path_a(
+        &mut self,
+        hwnd: u32,
+        csidl: u32,
+        h_token: u32,
+        dw_flags: u32,
+    ) -> Result<Vec<u8>, u32> {
+        self.sh_get_folder_path_w(hwnd, csidl, h_token, dw_flags)
+            .map(|s| s.into_bytes())
+    }
+
+    /// `shell32!SHGetSpecialFolderPathW`.
+    pub fn sh_get_special_folder_path_w(
+        &mut self,
+        hwnd: u32,
+        csidl: u32,
+        f_create: bool,
+    ) -> Result<String, u32> {
+        let flags = if f_create {
+            csidl | CSIDL_FLAG_CREATE
+        } else {
+            csidl | CSIDL_FLAG_DONT_VERIFY
+        };
+        self.sh_get_folder_path_w(hwnd, flags, 0, SHGFP_TYPE_CURRENT)
+    }
+
+    /// Expands standard Windows environment tokens (`%USERPROFILE%`, `%WINDIR%`,
+    /// `%SYSTEMROOT%`, `%SYSTEMDRIVE%`, `%PROGRAMFILES%`, `%APPDATA%`, `%LOCALAPPDATA%`,
+    /// `%TEMP%`, `%TMP%`, `%USERNAME%`) used by `SEE_MASK_DOENVSUBST`.
+    fn expand_shell_env(&self, input: &str) -> String {
+        let profile = self
+            .compute_default_folder_path(CSIDL_PROFILE, 0)
+            .unwrap_or_else(|_| format!("{}\\Users\\{}", self.system_drive, self.username));
+        let windir = self
+            .compute_default_folder_path(CSIDL_WINDOWS, 0)
+            .unwrap_or_else(|_| format!("{}\\WINDOWS", self.system_drive));
+        let progfiles = self
+            .compute_default_folder_path(CSIDL_PROGRAM_FILES, 0)
+            .unwrap_or_else(|_| format!("{}\\Program Files", self.system_drive));
+        let appdata = self
+            .compute_default_folder_path(CSIDL_APPDATA, 0)
+            .unwrap_or_else(|_| format!("{}\\AppData\\Roaming", profile));
+        let local_appdata = self
+            .compute_default_folder_path(CSIDL_LOCAL_APPDATA, 0)
+            .unwrap_or_else(|_| format!("{}\\AppData\\Local", profile));
+        let temp = format!("{}\\Temp", local_appdata);
+        let vars: [(&str, &str); 10] = [
+            ("%USERPROFILE%", &profile),
+            ("%WINDIR%", &windir),
+            ("%SYSTEMROOT%", &windir),
+            ("%SYSTEMDRIVE%", &self.system_drive),
+            ("%PROGRAMFILES%", &progfiles),
+            ("%APPDATA%", &appdata),
+            ("%LOCALAPPDATA%", &local_appdata),
+            ("%TEMP%", &temp),
+            ("%TMP%", &temp),
+            ("%USERNAME%", &self.username),
+        ];
+        let mut out = input.to_string();
+        for (token, val) in vars {
+            loop {
+                let upper = out.to_ascii_uppercase();
+                let Some(pos) = upper.find(token) else {
+                    break;
+                };
+                out.replace_range(pos..pos + token.len(), val);
+            }
+        }
+        out
+    }
+
+    /// Resolves a bare executable name (like `"notepad.exe"` or `"calc"`) against
+    /// `%SystemRoot%\system32` and `%SystemRoot%`.
+    fn resolve_executable_path(&self, raw_file: &str) -> Option<String> {
+        let trimmed = raw_file.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            return None;
+        }
+        if self.path_file_exists_w(trimmed) && !self.path_is_directory_w(trimmed) {
+            return Some(trimmed.to_string());
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let has_sep = trimmed.contains('\\') || trimmed.contains('/');
+        if !has_sep {
+            let candidate_name = if lower.ends_with(".exe")
+                || lower.ends_with(".com")
+                || lower.ends_with(".bat")
+                || lower.ends_with(".cmd")
+            {
+                trimmed.to_string()
+            } else {
+                format!("{}.exe", trimmed)
+            };
+            let sys32 = format!("{}\\WINDOWS\\system32\\{}", self.system_drive, candidate_name);
+            if self.path_file_exists_w(&sys32) {
+                return Some(sys32);
+            }
+            let windir = format!("{}\\WINDOWS\\{}", self.system_drive, candidate_name);
+            if self.path_file_exists_w(&windir) {
+                return Some(windir);
+            }
+            if candidate_name.eq_ignore_ascii_case("iexplore.exe") {
+                let ie = format!(
+                    "{}\\Program Files\\Internet Explorer\\iexplore.exe",
+                    self.system_drive
+                );
+                if self.path_file_exists_w(&ie) {
+                    return Some(ie);
+                }
+            }
+            if candidate_name.eq_ignore_ascii_case("wordpad.exe") {
+                let wp = format!(
+                    "{}\\Program Files\\Windows NT\\Accessories\\wordpad.exe",
+                    self.system_drive
+                );
+                if self.path_file_exists_w(&wp) {
+                    return Some(wp);
+                }
+            }
+        }
+        None
+    }
+
+    /// `shell32!ShellExecuteExW(SHELLEXECUTEINFOW *pExecInfo)`.
+    ///
+    /// Resolves environment substitution (`SEE_MASK_DOENVSUBST`), PIDL targets
+    /// (`SEE_MASK_IDLIST`), URL schemes, folders, direct executables, ProgID/extension
+    /// associations, `runas` elevation checks, process handles (`SEE_MASK_NOCLOSEPROCESS`),
+    /// and recent-doc logging (`SEE_MASK_FLAG_LOG_USAGE`).
+    pub fn shell_execute_ex_w(
+        &mut self,
+        sei: &mut ShellExecuteInfoW,
+    ) -> Result<ShellExecuteLaunch, u32> {
+        let (verb, used_default_verb) = match sei.lp_verb.as_deref().map(str::trim) {
+            Some(v) if !v.is_empty() => (v.to_ascii_lowercase(), false),
+            _ => ("open".to_string(), true),
+        };
+        let elevated = verb == "runas";
+        if elevated && !self.is_admin && (sei.f_mask & SEE_MASK_FLAG_NO_UI) != 0 {
+            sei.h_inst_app = SE_ERR_ACCESSDENIED;
+            sei.h_process = 0;
+            return Err(ERROR_ACCESS_DENIED);
+        }
+
+        // Resolve target from PIDL when SEE_MASK_IDLIST is set and lp_file is empty.
+        let mut target = sei.lp_file.trim().to_string();
+        if target.is_empty() && (sei.f_mask & SEE_MASK_IDLIST) != 0 {
+            if let Some(ref pidl) = sei.lp_id_list {
+                if let Some(p) = pidl.to_path_w() {
+                    target = p;
+                }
+            }
+        }
+        if (sei.f_mask & SEE_MASK_DOENVSUBST) != 0 {
+            target = self.expand_shell_env(&target);
+        }
+        if target.is_empty() {
+            sei.h_inst_app = SE_ERR_FNF;
+            sei.h_process = 0;
+            return Err(ERROR_FILE_NOT_FOUND);
+        }
+
+        let working_dir = match sei.lp_directory.as_deref().map(str::trim) {
+            Some(d) if !d.is_empty() => {
+                if (sei.f_mask & SEE_MASK_DOENVSUBST) != 0 {
+                    self.expand_shell_env(d)
+                } else {
+                    d.to_string()
+                }
+            }
+            _ => self
+                .compute_default_folder_path(CSIDL_PROFILE, 0)
+                .unwrap_or_else(|_| format!("{}\\", self.system_drive)),
+        };
+
+        let assoc_verb = if elevated { "open" } else { verb.as_str() };
+        let params = sei.lp_parameters.as_deref().unwrap_or("").trim();
+
+        let (executable, command_line) = if path_is_url_w(&target) {
+            let scheme = target
+                .split_once(':')
+                .map(|(s, _)| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if scheme == "file" {
+                let local = target
+                    .trim_start_matches("file:///")
+                    .trim_start_matches("file://")
+                    .replace('/', "\\");
+                let exe = format!("{}\\WINDOWS\\explorer.exe", self.system_drive);
+                let cmd = format!("{} \"{}\"", exe, local);
+                (exe, cmd)
+            } else if let Some(template) = self
+                .shell_associations
+                .get(&(scheme.clone(), assoc_verb.to_string()))
+                .or_else(|| self.shell_associations.get(&(scheme, "open".to_string())))
+            {
+                let cmd = template.replace("%1", &target);
+                let exe = path_unquote_spaces_w(&path_remove_args_w(&cmd));
+                (exe, cmd)
+            } else {
+                sei.h_inst_app = SE_ERR_NOASSOC;
+                sei.h_process = 0;
+                return Err(SE_ERR_NOASSOC);
+            }
+        } else if self.path_is_directory_w(&target) || verb == "explore" {
+            let template = self
+                .shell_associations
+                .get(&("folder".to_string(), assoc_verb.to_string()))
+                .or_else(|| {
+                    self.shell_associations
+                        .get(&("folder".to_string(), "open".to_string()))
+                })
+                .cloned()
+                .unwrap_or_else(|| format!("{}\\WINDOWS\\explorer.exe \"%1\"", self.system_drive));
+            let cmd = template.replace("%1", &target);
+            let exe = path_unquote_spaces_w(&path_remove_args_w(&cmd));
+            (exe, cmd)
+        } else if let Some(resolved_exe) = self.resolve_executable_path(&target) {
+            let lower = resolved_exe.to_ascii_lowercase();
+            let is_direct_exe = lower.ends_with(".exe") || lower.ends_with(".com");
+            if is_direct_exe {
+                let cmd = if params.is_empty() {
+                    format!("\"{}\"", resolved_exe)
+                } else {
+                    format!("\"{}\" {}", resolved_exe, params)
+                };
+                (resolved_exe, cmd)
+            } else {
+                // Existing non-exe file (e.g. .txt, .bat, .reg): resolve via class/extension.
+                let class_key = if (sei.f_mask & SEE_MASK_CLASSNAME) != 0 {
+                    sei.lp_class
+                        .as_deref()
+                        .map(|c| c.trim().to_ascii_lowercase())
+                        .filter(|c| !c.is_empty())
+                } else {
+                    None
+                };
+                let ext_key = resolved_exe
+                    .rsplit('\\')
+                    .next()
+                    .and_then(|f| f.rfind('.').map(|dot| f[dot..].to_ascii_lowercase()));
+                let lookup_key = class_key.or(ext_key);
+                let template = lookup_key.and_then(|k| {
+                    self.shell_associations
+                        .get(&(k, assoc_verb.to_string()))
+                        .cloned()
+                });
+                let Some(tmpl) = template else {
+                    sei.h_inst_app = SE_ERR_NOASSOC;
+                    sei.h_process = 0;
+                    return Err(SE_ERR_NOASSOC);
+                };
+                let mut cmd = tmpl.replace("%1", &resolved_exe);
+                if !params.is_empty() {
+                    cmd.push(' ');
+                    cmd.push_str(params);
+                }
+                let exe = path_unquote_spaces_w(&path_remove_args_w(&cmd));
+                (exe, cmd)
+            }
+        } else {
+            sei.h_inst_app = SE_ERR_FNF;
+            sei.h_process = 0;
+            return Err(ERROR_FILE_NOT_FOUND);
+        };
+
+        let pid = self.next_exec_pid;
+        self.next_exec_pid += 4;
+        let h_process = if (sei.f_mask & SEE_MASK_NOCLOSEPROCESS) != 0 {
+            0x5000_0000 | pid
+        } else {
+            0
+        };
+        sei.h_inst_app = 42;
+        sei.h_process = h_process;
+
+        let logged_recent = (sei.f_mask & SEE_MASK_FLAG_LOG_USAGE) != 0;
+        if logged_recent {
+            self.sh_add_to_recent_docs(SHARD_PATHW, Some(RecentDocInput::PathW(target)));
+        }
+
+        let launch = ShellExecuteLaunch {
+            executable,
+            command_line,
+            working_dir,
+            verb,
+            n_show: sei.n_show,
+            elevated,
+            pid,
+            h_process,
+            used_default_verb,
+            logged_recent,
+        };
+        self.shell_execute_history.push(launch.clone());
+        Ok(launch)
+    }
+
+    /// `shell32!ShellExecuteW`: convenience wrapper returning `HINSTANCE` (`> 32` on success).
+    pub fn shell_execute_w(
+        &mut self,
+        hwnd: u32,
+        lp_verb: Option<&str>,
+        lp_file: &str,
+        lp_parameters: Option<&str>,
+        lp_directory: Option<&str>,
+        n_show: i32,
+    ) -> u32 {
+        let mut sei = ShellExecuteInfoW {
+            f_mask: SEE_MASK_FLAG_NO_UI,
+            hwnd,
+            lp_verb: lp_verb.map(str::to_string),
+            lp_file: lp_file.to_string(),
+            lp_parameters: lp_parameters.map(str::to_string),
+            lp_directory: lp_directory.map(str::to_string),
+            n_show,
+            ..Default::default()
+        };
+        let _ = self.shell_execute_ex_w(&mut sei);
+        sei.h_inst_app
+    }
+
+    /// Moves a VFS file or directory into the Recycle Bin, writing authentic `$I`/`$R`
+    /// metadata (Vista/Win7 v1 or Win10/11 v2) or XP `RECYCLER\<SID>\INFO2` metadata.
+    pub fn recycle_file(
+        &mut self,
+        path: &str,
+        original_size: u64,
+        deletion_filetime: u64,
+    ) -> Result<RecycleBinItem, u32> {
+        let norm = norm_vfs_path(path);
+        let Some(is_directory) = self.vfs.remove(&norm) else {
+            return Err(HRESULT_ERROR_FILE_NOT_FOUND);
+        };
+        let trimmed = path.trim().replace('/', "\\");
+        let drive = trimmed
+            .as_bytes()
+            .first()
+            .filter(|b| b.is_ascii_alphabetic())
+            .map(|b| (*b as char).to_ascii_uppercase())
+            .unwrap_or('C');
+        let ext = trimmed
+            .rsplit('\\')
+            .next()
+            .and_then(|name| name.rfind('.').map(|dot| &name[dot..]))
+            .unwrap_or("");
+        let id = self.recycle_bin.next_id;
+        self.recycle_bin.next_id += 1;
+        let sid = self.recycle_bin.user_sid.clone();
+
+        let (recycled_data_path, metadata_path, metadata_bytes) = if self.os_profile.major >= 6 {
+            let bin_dir = format!("{}:\\$Recycle.Bin\\{}", drive, sid);
+            self.add_vfs_dir(&bin_dir);
+            let data_path = format!("{}\\$R{:06X}{}", bin_dir, id, ext);
+            let info_path = format!("{}\\$I{:06X}{}", bin_dir, id, ext);
+            let version = if self.os_profile.major >= 10 {
+                RECYCLE_INFO_HEADER_V2
+            } else {
+                RECYCLE_INFO_HEADER_V1
+            };
+            let info = RecycleBinInfoFile {
+                version,
+                original_size,
+                deletion_filetime,
+                original_path: trimmed.clone(),
+            };
+            let bytes = info.to_bytes();
+            if is_directory {
+                self.add_vfs_dir(&data_path);
+            } else {
+                self.add_vfs_file(&data_path);
+            }
+            self.add_vfs_file(&info_path);
+            (data_path, info_path, bytes)
+        } else {
+            let bin_dir = format!("{}:\\RECYCLER\\{}", drive, sid);
+            self.add_vfs_dir(&bin_dir);
+            let data_path = format!("{}\\Dc{}{}", bin_dir, id, ext);
+            let info_path = format!("{}\\INFO2", bin_dir);
+            let drive_number = (drive as u32).saturating_sub('A' as u32);
+            let rec = Info2Record {
+                record_index: id,
+                drive_number,
+                deletion_filetime,
+                original_size: original_size.min(u32::MAX as u64) as u32,
+                original_path: trimmed.clone(),
+            };
+            let bytes = rec.to_bytes();
+            if is_directory {
+                self.add_vfs_dir(&data_path);
+            } else {
+                self.add_vfs_file(&data_path);
+            }
+            self.add_vfs_file(&info_path);
+            (data_path, info_path, bytes)
+        };
+
+        let item = RecycleBinItem {
+            id,
+            drive,
+            original_path: trimmed,
+            recycled_data_path,
+            metadata_path,
+            original_size,
+            deletion_filetime,
+            is_directory,
+            metadata_bytes,
+        };
+        self.recycle_bin.items.push(item.clone());
+        Ok(item)
+    }
+
+    /// Restores a recycled item by `id` back to its original VFS path and removes its
+    /// Recycle Bin backing entries.
+    pub fn restore_recycled_item(&mut self, id: u32) -> Result<String, u32> {
+        let Some(pos) = self.recycle_bin.items.iter().position(|it| it.id == id) else {
+            return Err(HRESULT_ERROR_FILE_NOT_FOUND);
+        };
+        let item = self.recycle_bin.items.remove(pos);
+        self.vfs.remove(&norm_vfs_path(&item.recycled_data_path));
+        if !item.metadata_path.ends_with("\\INFO2") {
+            self.vfs.remove(&norm_vfs_path(&item.metadata_path));
+        }
+        if item.is_directory {
+            self.add_vfs_dir(&item.original_path);
+        } else {
+            self.add_vfs_file(&item.original_path);
+        }
+        Ok(item.original_path)
+    }
+
+    /// `shell32!SHQueryRecycleBinW(LPCWSTR pszRootPath, LPSHQUERYRBINFO pSHQueryRBInfo)`.
+    pub fn sh_query_recycle_bin_w(
+        &self,
+        psz_root_path: Option<&str>,
+    ) -> Result<ShQueryRbInfo, u32> {
+        self.recycle_bin.query(psz_root_path)
+    }
+
+    /// `shell32!SHEmptyRecycleBinW(HWND hwnd, LPCWSTR pszRootPath, DWORD dwFlags)`.
+    ///
+    /// Returns `S_OK` when at least one item was removed, or `E_UNEXPECTED` when the
+    /// target Recycle Bin is already empty (matching Windows `shell32.dll`).
+    pub fn sh_empty_recycle_bin_w(
+        &mut self,
+        _hwnd: u32,
+        psz_root_path: Option<&str>,
+        dw_flags: u32,
+    ) -> u32 {
+        let drive_filter = match parse_recycle_drive_filter(psz_root_path) {
+            Ok(f) => f,
+            Err(e) => return e,
+        };
+        let mut removed = Vec::new();
+        let mut kept = Vec::new();
+        for item in self.recycle_bin.items.drain(..) {
+            if drive_filter.is_none_or(|d| item.drive == d) {
+                removed.push(item);
+            } else {
+                kept.push(item);
+            }
+        }
+        self.recycle_bin.items = kept;
+        self.recycle_bin.last_empty_flags = Some(dw_flags);
+        if removed.is_empty() {
+            return E_UNEXPECTED;
+        }
+        for item in removed {
+            self.vfs.remove(&norm_vfs_path(&item.recycled_data_path));
+            if !item.metadata_path.ends_with("\\INFO2") {
+                self.vfs.remove(&norm_vfs_path(&item.metadata_path));
+            }
+        }
+        if (dw_flags & SHERB_NOSOUND) == 0 {
+            self.recycle_bin.sound_played_count += 1;
+        }
+        S_OK
     }
 
     /// `shell32!SHAddToRecentDocs`.
@@ -3255,11 +4337,16 @@ impl Shell32ShlwapiHost {
 
     /// `shell32!SHGetDesktopFolder`.
     pub fn sh_get_desktop_folder(&self) -> ShellFolderRef {
+        let path = self
+            .compute_default_folder_path(CSIDL_DESKTOPDIRECTORY, 0)
+            .unwrap_or_else(|_| {
+                format!(
+                    "{}\\Documents and Settings\\{}\\Desktop",
+                    self.system_drive, self.username
+                )
+            });
         ShellFolderRef {
-            path: format!(
-                "{}\\Documents and Settings\\{}\\Desktop",
-                self.system_drive, self.username
-            ),
+            path,
             pidl: ItemIdList::desktop_root(),
         }
     }
@@ -4140,5 +5227,305 @@ mod tests {
         assert_eq!(lookup_shell32_ordinal(680).unwrap().name, "IsUserAnAdmin");
         assert_eq!(lookup_shlwapi_ordinal(8).unwrap().name, "SHAllocShared");
         assert_eq!(lookup_shlwapi_ordinal(437).unwrap().name, "IsOS");
+    }
+
+    #[test]
+    fn test_sh_get_folder_path_darcy_reed_profile_xp_and_nt6() {
+        let mut host = Shell32ShlwapiHost::default();
+        assert_eq!(host.username, "Darcy Reed");
+        assert_eq!(host.about_config.registered_owner, "Darcy Reed");
+
+        // XP (NT 5.1) layout for Darcy Reed
+        assert_eq!(
+            host.sh_get_folder_path_w(0, CSIDL_PROFILE, 0, SHGFP_TYPE_CURRENT)
+                .unwrap(),
+            "C:\\Documents and Settings\\Darcy Reed"
+        );
+        assert_eq!(
+            host.sh_get_folder_path_w(0, CSIDL_PERSONAL, 0, SHGFP_TYPE_CURRENT)
+                .unwrap(),
+            "C:\\Documents and Settings\\Darcy Reed\\My Documents"
+        );
+        assert_eq!(
+            host.sh_get_folder_path_w(0, CSIDL_APPDATA, 0, SHGFP_TYPE_CURRENT)
+                .unwrap(),
+            "C:\\Documents and Settings\\Darcy Reed\\Application Data"
+        );
+        // ANSI variant
+        assert_eq!(
+            host.sh_get_folder_path_a(0, CSIDL_DESKTOPDIRECTORY, 0, SHGFP_TYPE_CURRENT)
+                .unwrap(),
+            b"C:\\Documents and Settings\\Darcy Reed\\Desktop".to_vec()
+        );
+        // Default User token (HANDLE -1) with DONT_VERIFY
+        assert_eq!(
+            host.sh_get_folder_path_w(
+                0,
+                CSIDL_PERSONAL | CSIDL_FLAG_DONT_VERIFY,
+                u32::MAX,
+                SHGFP_TYPE_CURRENT
+            )
+            .unwrap(),
+            "C:\\Documents and Settings\\Default User\\My Documents"
+        );
+        // Unseeded folder fails without CSIDL_FLAG_CREATE or CSIDL_FLAG_DONT_VERIFY
+        assert_eq!(
+            host.sh_get_folder_path_w(0, CSIDL_CDBURN_AREA, 0, SHGFP_TYPE_CURRENT),
+            Err(HRESULT_ERROR_PATH_NOT_FOUND)
+        );
+        // Succeeds with CSIDL_FLAG_CREATE and seeds VFS
+        let burn = host
+            .sh_get_folder_path_w(0, CSIDL_CDBURN_AREA | CSIDL_FLAG_CREATE, 0, SHGFP_TYPE_CURRENT)
+            .unwrap();
+        assert!(host.path_is_directory_w(&burn));
+        // Virtual folder (Recycle Bin) returns E_INVALIDARG
+        assert_eq!(
+            host.sh_get_folder_path_w(0, CSIDL_BITBUCKET, 0, SHGFP_TYPE_CURRENT),
+            Err(E_INVALIDARG)
+        );
+        // Folder redirection override: CURRENT vs DEFAULT
+        host.set_folder_path_override(CSIDL_PERSONAL, "D:\\DarcyDocs");
+        assert_eq!(
+            host.sh_get_folder_path_w(
+                0,
+                CSIDL_PERSONAL | CSIDL_FLAG_CREATE,
+                0,
+                SHGFP_TYPE_CURRENT
+            )
+            .unwrap(),
+            "D:\\DarcyDocs"
+        );
+        assert_eq!(
+            host.sh_get_folder_path_w(0, CSIDL_PERSONAL, 0, SHGFP_TYPE_DEFAULT)
+                .unwrap(),
+            "C:\\Documents and Settings\\Darcy Reed\\My Documents"
+        );
+
+        // Switch to Windows 7 / 10 (NT 6.x+) layout
+        host.os_profile = OsVersionProfile::win10_pro();
+        assert_eq!(
+            host.sh_get_folder_path_w(0, CSIDL_PROFILE | CSIDL_FLAG_CREATE, 0, SHGFP_TYPE_DEFAULT)
+                .unwrap(),
+            "C:\\Users\\Darcy Reed"
+        );
+        assert_eq!(
+            host.sh_get_folder_path_w(
+                0,
+                CSIDL_PERSONAL | CSIDL_FLAG_CREATE,
+                0,
+                SHGFP_TYPE_DEFAULT
+            )
+            .unwrap(),
+            "C:\\Users\\Darcy Reed\\Documents"
+        );
+        assert_eq!(
+            host.sh_get_folder_path_w(0, CSIDL_APPDATA | CSIDL_FLAG_CREATE, 0, SHGFP_TYPE_CURRENT)
+                .unwrap(),
+            "C:\\Users\\Darcy Reed\\AppData\\Roaming"
+        );
+        assert_eq!(
+            host.sh_get_folder_path_w(
+                0,
+                CSIDL_COMMON_APPDATA | CSIDL_FLAG_DONT_VERIFY,
+                0,
+                SHGFP_TYPE_CURRENT
+            )
+            .unwrap(),
+            "C:\\ProgramData"
+        );
+        assert_eq!(
+            host.sh_get_desktop_folder().path,
+            "C:\\Users\\Darcy Reed\\Desktop"
+        );
+    }
+
+    #[test]
+    fn test_shell_execute_ex_w_associations_env_pidl_and_errors() {
+        let mut host = Shell32ShlwapiHost::default();
+        let note_path = "C:\\Documents and Settings\\Darcy Reed\\My Documents\\notes.txt";
+        host.add_vfs_file(note_path);
+
+        // 1. Document association with env expansion + NOCLOSEPROCESS + LOG_USAGE
+        let mut sei = ShellExecuteInfoW {
+            f_mask: SEE_MASK_DOENVSUBST | SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_LOG_USAGE,
+            hwnd: 0x100,
+            lp_verb: None, // defaults to "open"
+            lp_file: "%USERPROFILE%\\My Documents\\notes.txt".to_string(),
+            lp_directory: Some("%USERPROFILE%".to_string()),
+            n_show: SW_SHOWNORMAL,
+            ..Default::default()
+        };
+        let launch = host.shell_execute_ex_w(&mut sei).expect("open txt");
+        assert!(sei.h_inst_app > 32);
+        assert_ne!(sei.h_process, 0);
+        assert!(launch.used_default_verb);
+        assert!(launch.logged_recent);
+        assert_eq!(launch.verb, "open");
+        assert_eq!(launch.executable, "C:\\WINDOWS\\system32\\notepad.exe");
+        assert_eq!(
+            launch.command_line,
+            format!("C:\\WINDOWS\\system32\\notepad.exe \"{}\"", note_path)
+        );
+        assert_eq!(
+            launch.working_dir,
+            "C:\\Documents and Settings\\Darcy Reed"
+        );
+        assert_eq!(host.recent_docs.first().map(String::as_str), Some(note_path));
+
+        // 2. Print verb on .txt
+        let mut sei_print = ShellExecuteInfoW {
+            lp_verb: Some("print".to_string()),
+            lp_file: note_path.to_string(),
+            n_show: SW_HIDE,
+            ..Default::default()
+        };
+        let print_launch = host.shell_execute_ex_w(&mut sei_print).expect("print txt");
+        assert_eq!(print_launch.h_process, 0);
+        assert!(print_launch.command_line.contains("/p"));
+
+        // 3. URL launch (https://)
+        let mut sei_url = ShellExecuteInfoW {
+            lp_file: "https://example.org/docs".to_string(),
+            n_show: SW_SHOWNORMAL,
+            ..Default::default()
+        };
+        let url_launch = host.shell_execute_ex_w(&mut sei_url).expect("open https");
+        assert!(url_launch.executable.ends_with("iexplore.exe"));
+        assert!(url_launch.command_line.contains("https://example.org/docs"));
+
+        // 4. Folder explore via PIDL (SEE_MASK_IDLIST)
+        let docs_dir = "C:\\Documents and Settings\\Darcy Reed\\My Documents";
+        let mut sei_pidl = ShellExecuteInfoW {
+            f_mask: SEE_MASK_IDLIST,
+            lp_verb: Some("explore".to_string()),
+            lp_id_list: Some(ItemIdList::from_simple_path(docs_dir)),
+            n_show: SW_SHOWNORMAL,
+            ..Default::default()
+        };
+        let folder_launch = host.shell_execute_ex_w(&mut sei_pidl).expect("explore pidl");
+        assert!(folder_launch.executable.ends_with("explorer.exe"));
+        assert!(folder_launch.command_line.contains("/e,"));
+
+        // 5. Bare system exe + runas elevation denied for non-admin with NO_UI
+        let h_calc = host.shell_execute_w(0, Some("runas"), "calc", None, None, SW_SHOWNORMAL);
+        assert!(h_calc > 32);
+        assert!(host.shell_execute_history.last().unwrap().elevated);
+
+        host.is_admin = false;
+        let h_denied = host.shell_execute_w(0, Some("runas"), "cmd.exe", None, None, SW_SHOWNORMAL);
+        assert_eq!(h_denied, SE_ERR_ACCESSDENIED);
+        host.is_admin = true;
+
+        // 6. Missing file -> SE_ERR_FNF; unknown extension -> SE_ERR_NOASSOC; CLASSNAME override
+        let h_missing = host.shell_execute_w(0, None, "C:\\missing_file.txt", None, None, SW_SHOW);
+        assert_eq!(h_missing, SE_ERR_FNF);
+
+        host.add_vfs_file("C:\\custom.xyz");
+        let h_noassoc = host.shell_execute_w(0, None, "C:\\custom.xyz", None, None, SW_SHOW);
+        assert_eq!(h_noassoc, SE_ERR_NOASSOC);
+
+        let mut sei_class = ShellExecuteInfoW {
+            f_mask: SEE_MASK_CLASSNAME,
+            lp_file: "C:\\custom.xyz".to_string(),
+            lp_class: Some("txtfile".to_string()),
+            n_show: SW_SHOW,
+            ..Default::default()
+        };
+        let class_launch = host.shell_execute_ex_w(&mut sei_class).expect("classname override");
+        assert_eq!(class_launch.executable, "C:\\WINDOWS\\system32\\notepad.exe");
+    }
+
+    #[test]
+    fn test_recycle_bin_metadata_binary_formats_and_lifecycle() {
+        // 1. $I v1 (544 bytes fixed) binary roundtrip
+        let info_v1 = RecycleBinInfoFile {
+            version: RECYCLE_INFO_HEADER_V1,
+            original_size: 4096,
+            deletion_filetime: 0x01DB_1234_5678_9ABC,
+            original_path: "C:\\Users\\Darcy Reed\\Documents\\draft.txt".to_string(),
+        };
+        let v1_bytes = info_v1.to_bytes();
+        assert_eq!(v1_bytes.len(), 544);
+        assert_eq!(RecycleBinInfoFile::from_bytes(&v1_bytes), Some(info_v1));
+
+        // 2. $I v2 (variable-length UTF-16LE) binary roundtrip
+        let info_v2 = RecycleBinInfoFile {
+            version: RECYCLE_INFO_HEADER_V2,
+            original_size: 1_048_576,
+            deletion_filetime: 0x01DC_0000_1111_2222,
+            original_path: "C:\\Users\\Darcy Reed\\Desktop\\archive.zip".to_string(),
+        };
+        let v2_bytes = info_v2.to_bytes();
+        assert_eq!(
+            v2_bytes.len(),
+            28 + (info_v2.original_path.encode_utf16().count() + 1) * 2
+        );
+        assert_eq!(RecycleBinInfoFile::from_bytes(&v2_bytes), Some(info_v2));
+
+        // 3. XP INFO2 (800-byte record) binary roundtrip
+        let info2 = Info2Record {
+            record_index: 7,
+            drive_number: 2,
+            deletion_filetime: 0x01C8_9999_8888_7777,
+            original_size: 12_345,
+            original_path: "C:\\Documents and Settings\\Darcy Reed\\Desktop\\old.bmp".to_string(),
+        };
+        let info2_bytes = info2.to_bytes();
+        assert_eq!(info2_bytes.len(), INFO2_RECORD_SIZE);
+        assert_eq!(Info2Record::from_bytes(&info2_bytes), Some(info2));
+
+        // 4. End-to-end Win10 $Recycle.Bin recycle, query, restore, and empty
+        let mut host = Shell32ShlwapiHost::default();
+        host.os_profile = OsVersionProfile::win10_pro();
+        let f1 = "C:\\Users\\Darcy Reed\\Documents\\report.txt";
+        let f2 = "D:\\Scratch\\temp.log";
+        host.add_vfs_file(f1);
+        host.add_vfs_file(f2);
+
+        let item1 = host.recycle_file(f1, 2048, 0x01DC_0001).expect("recycle f1");
+        let item2 = host.recycle_file(f2, 512, 0x01DC_0002).expect("recycle f2");
+        assert!(!host.path_file_exists_w(f1));
+        assert!(host.path_file_exists_w(&item1.recycled_data_path));
+        assert!(host.path_file_exists_w(&item1.metadata_path));
+        assert!(item1.recycled_data_path.contains("$Recycle.Bin"));
+        let parsed_meta = RecycleBinInfoFile::from_bytes(&item1.metadata_bytes).expect("parse $I");
+        assert_eq!(parsed_meta.version, RECYCLE_INFO_HEADER_V2);
+        assert_eq!(parsed_meta.original_path, f1);
+        assert_eq!(parsed_meta.original_size, 2048);
+
+        // SHQueryRecycleBinW per-drive and global
+        let q_all = host.sh_query_recycle_bin_w(None).unwrap();
+        assert_eq!(q_all.i64_num_items, 2);
+        assert_eq!(q_all.i64_size, 2560);
+        let q_c = host.sh_query_recycle_bin_w(Some("C:\\")).unwrap();
+        assert_eq!(q_c.i64_num_items, 1);
+        assert_eq!(q_c.i64_size, 2048);
+        assert_eq!(host.sh_query_recycle_bin_w(Some("not-a-drive")), Err(E_INVALIDARG));
+
+        // Restore f1
+        let restored = host.restore_recycled_item(item1.id).expect("restore f1");
+        assert_eq!(restored, f1);
+        assert!(host.path_file_exists_w(f1));
+        assert!(!host.path_file_exists_w(&item1.recycled_data_path));
+        assert_eq!(host.sh_query_recycle_bin_w(None).unwrap().i64_num_items, 1);
+
+        // Empty D: with SHERB_NOSOUND
+        assert_eq!(
+            host.sh_empty_recycle_bin_w(0, Some("D:\\"), SHERB_NOCONFIRMATION | SHERB_NOSOUND),
+            S_OK
+        );
+        assert_eq!(host.recycle_bin.sound_played_count, 0);
+        assert!(!host.path_file_exists_w(&item2.recycled_data_path));
+        // Emptying again returns E_UNEXPECTED
+        assert_eq!(host.sh_empty_recycle_bin_w(0, None, 0), E_UNEXPECTED);
+
+        // 5. XP RECYCLER\INFO2 path + sound played when SHERB_NOSOUND is not set
+        host.os_profile = OsVersionProfile::winxp_pro_sp3();
+        let xp_item = host.recycle_file(f1, 1024, 0x01C8_0001).expect("recycle xp");
+        assert!(xp_item.recycled_data_path.contains("\\RECYCLER\\"));
+        assert!(xp_item.metadata_path.ends_with("\\INFO2"));
+        assert_eq!(Info2Record::from_bytes(&xp_item.metadata_bytes).unwrap().original_path, f1);
+        assert_eq!(host.sh_empty_recycle_bin_w(0, None, SHERB_NOCONFIRMATION), S_OK);
+        assert_eq!(host.recycle_bin.sound_played_count, 1);
     }
 }

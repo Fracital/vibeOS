@@ -412,7 +412,27 @@ export function launchVmRuntime(
 		};
 	};
 
+	const getWindowedBootWorkarea = (work: {
+		left: number;
+		top: number;
+		width: number;
+		height: number;
+	}): { left: number; top: number; width: number; height: number } => {
+		if (work.width > 640 && work.height > 480) {
+			const maxW = Math.min(work.width - 48, 1024);
+			const maxH = Math.min(work.height - 48, 700);
+			return {
+				left: work.left + Math.round((work.width - maxW) / 2),
+				top: work.top + Math.round((work.height - maxH) / 2),
+				width: maxW,
+				height: maxH,
+			};
+		}
+		return work;
+	};
+
 	const initWork = getDesktopWorkarea();
+	const initBootWork = getWindowedBootWorkarea(initWork);
 	const initChromeW = 2;
 	// Actual inner chrome height: 30px titlebar + menubar + statusbar + 2px top/bottom borders.
 	// desktop.ts openWindow adds 20px to spec.height, so subtract 20 when passing height below.
@@ -426,7 +446,8 @@ export function launchVmRuntime(
 		guestHeight: initGuest.height,
 		chromeWidth: initChromeW,
 		chromeHeight: initChromeH,
-		workarea: initWork,
+		workarea: initBootWork,
+		margin: 0,
 		minWidth: 420,
 		minHeight: 320,
 		cascadeOffset,
@@ -480,8 +501,7 @@ export function launchVmRuntime(
 
 			// Pure-black 640x480 Dell-style VGA BIOS splash state (streamlined: no 3.2s wait, no blink cursor)
 			const SPLASH_DURATION_MS = 450;
-			const BLINK_DURATION_MS = 0;
-			let splashPhase: 'splash' | 'bootmenu' | 'blink' | 'hidden' = 'splash';
+			let splashPhase: 'splash' | 'bootmenu' | 'hidden' = 'splash';
 			let splashMinElapsed = false;
 			let emulatorReady = false;
 			let splashStatusText = '';
@@ -491,7 +511,6 @@ export function launchVmRuntime(
 			let bootMenuSelectedIndex = 0;
 			let bootMenuNotice = '';
 			let splashMinTimer = 0;
-			let splashBlinkTimer = 0;
 
 			let pendingRestoreBytes: ArrayBuffer | null = null;
 			let pendingRestoreOwned = false;
@@ -603,8 +622,6 @@ export function launchVmRuntime(
 			screenEl.tabIndex = 0;
 			screenEl.style.background = '#000000';
 
-			const textScreen = document.createElement('div');
-			textScreen.className = 'vibebox-text-screen';
 			const canvasScreen = document.createElement('canvas');
 			canvasScreen.className = 'vibebox-canvas';
 			const seamlessCanvas = document.createElement('canvas');
@@ -612,7 +629,7 @@ export function launchVmRuntime(
 			seamlessCanvas.style.cursor = 'inherit';
 			seamlessCanvas.style.pointerEvents = 'none';
 			seamlessCanvas.hidden = true;
-			screenEl.append(textScreen, canvasScreen, seamlessCanvas);
+			screenEl.append(canvasScreen, seamlessCanvas);
 
 			// Keep the active guest cursor mirrored across the viewport, screen container, and
 			// overlays so hovering over any VM overlay or seamless surface never reverts to the
@@ -816,7 +833,6 @@ export function launchVmRuntime(
 			};
 			let osSplashRevealTimer = 0;
 			let osSplashDesktopConfirmCount = 0;
-			let osSplashTextOutputSinceMs = 0;
 			let osSplashFallbackGraphicalSinceMs = 0;
 
 			const stopOsSplashRevealTimer = (): void => {
@@ -825,7 +841,6 @@ export function launchVmRuntime(
 					osSplashRevealTimer = 0;
 				}
 				osSplashDesktopConfirmCount = 0;
-				osSplashTextOutputSinceMs = 0;
 				osSplashFallbackGraphicalSinceMs = 0;
 			};
 
@@ -859,7 +874,6 @@ export function launchVmRuntime(
 						return;
 					}
 					if (cls === 'desktop-or-ui') {
-						osSplashTextOutputSinceMs = 0;
 						osSplashDesktopConfirmCount++;
 						if (osSplashDesktopConfirmCount >= 1) {
 							dismissOsSplashImmediate();
@@ -874,7 +888,6 @@ export function launchVmRuntime(
 						return;
 					}
 					osSplashDesktopConfirmCount = 0;
-					osSplashTextOutputSinceMs = 0;
 					return;
 				}
 
@@ -978,10 +991,6 @@ export function launchVmRuntime(
 				if (splashMinTimer) {
 					window.clearTimeout(splashMinTimer);
 					splashMinTimer = 0;
-				}
-				if (splashBlinkTimer) {
-					window.clearTimeout(splashBlinkTimer);
-					splashBlinkTimer = 0;
 				}
 				stopSplashAnim();
 				stopOsSplashRevealTimer();
@@ -1096,7 +1105,7 @@ export function launchVmRuntime(
 				biosCtx.fillStyle = '#000000';
 				biosCtx.fillRect(0, 0, W, H);
 
-				if (splashPhase === 'blink' || splashPhase === 'hidden') {
+				if (splashPhase === 'hidden') {
 					return;
 				}
 
@@ -1246,35 +1255,20 @@ export function launchVmRuntime(
 				session.setMouseEnabled(true);
 			};
 
-			const finishSplashWithBlink = (): void => {
-				if (closed || splashPhase === 'hidden' || splashPhase === 'blink') return;
+			const finishSplash = (): void => {
+				if (closed || splashPhase === 'hidden') return;
 				stopSplashAnim();
 				if (restoreOverlayActive) {
 					hideRestoreOverlay();
-					splashPhase = 'hidden';
-					biosOverlay.hidden = true;
-					lastGuestResizeW = 0;
-					lastGuestResizeH = 0;
-					syncWindowToGuest(true);
-					focusVmDisplay();
-					return;
+				} else if (!osBootSplash) {
+					startPreBootCover();
 				}
-				splashPhase = 'blink';
-				renderBiosCanvas();
-				if (splashBlinkTimer) window.clearTimeout(splashBlinkTimer);
-				splashBlinkTimer = window.setTimeout(() => {
-					splashBlinkTimer = 0;
-					if (closed || splashPhase !== 'blink') return;
-					if (!osBootSplash && !restoreOverlayActive) {
-						startPreBootCover();
-					}
-					splashPhase = 'hidden';
-					biosOverlay.hidden = true;
-					lastGuestResizeW = 0;
-					lastGuestResizeH = 0;
-					syncWindowToGuest(true);
-					focusVmDisplay();
-				}, BLINK_DURATION_MS);
+				splashPhase = 'hidden';
+				biosOverlay.hidden = true;
+				lastGuestResizeW = 0;
+				lastGuestResizeH = 0;
+				syncWindowToGuest(true);
+				focusVmDisplay();
 			};
 
 			const maybeDismissSplash = (): void => {
@@ -1291,7 +1285,7 @@ export function launchVmRuntime(
 				}
 				if (splashPhase !== 'splash') return;
 				if (splashMinElapsed && emulatorReady) {
-					finishSplashWithBlink();
+					finishSplash();
 				}
 			};
 
@@ -1299,7 +1293,6 @@ export function launchVmRuntime(
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);
 				if (guestResizeHintTimer) window.clearTimeout(guestResizeHintTimer);
 				clearPendingGuestResize();
-				if (splashBlinkTimer) window.clearTimeout(splashBlinkTimer);
 				if (adjustWindowRaf) window.cancelAnimationFrame(adjustWindowRaf);
 				stopSplashAnim();
 				hideRestoreOverlay();
@@ -1345,10 +1338,6 @@ export function launchVmRuntime(
 					window.clearTimeout(splashMinTimer);
 					splashMinTimer = 0;
 				}
-				if (splashBlinkTimer) {
-					window.clearTimeout(splashBlinkTimer);
-					splashBlinkTimer = 0;
-				}
 				stopSplashAnim();
 				stopOsSplashRevealTimer();
 				syncBootTelemetry(false);
@@ -1365,7 +1354,7 @@ export function launchVmRuntime(
 				if (!opt.dev) {
 					splashMinElapsed = true;
 					if (emulatorReady || session.isRunning()) {
-						finishSplashWithBlink();
+						finishSplash();
 					} else {
 						splashPhase = 'splash';
 						renderBiosCanvas();
@@ -1768,7 +1757,7 @@ export function launchVmRuntime(
 				syncPerfLed();
 			};
 
-			// View Modes & Fit-to-Window scaling (works for both VGA canvas, text-mode div, and cross-site runner iframe)
+			// View Modes & Fit-to-Window scaling (works for both VGA canvas and isolated runner iframe)
 			let syncSeamlessCanvasRect = (): void => {};
 			let guestResizeHintTimer = 0;
 			let lastGuestResizeW = 0;
@@ -1939,11 +1928,6 @@ export function launchVmRuntime(
 					return;
 				}
 
-				const useCanvasDisplay =
-					native.isGraphical ||
-					textScreen.hidden ||
-					session instanceof VibeRustSession ||
-					session instanceof VibeNativeWinSession;
 				let appliedCanvasScale = 1;
 
 				if (seamlessMode) {
@@ -1966,78 +1950,62 @@ export function launchVmRuntime(
 
 				if (fillWindow) {
 					viewport.style.overflow = 'hidden';
-					if (useCanvasDisplay) {
-						screenEl.style.width = vpW > 0 ? `${vpW}px` : '100%';
-						screenEl.style.height = vpH > 0 ? `${vpH}px` : '100%';
-						screenEl.style.transform = '';
-						canvasScreen.style.objectFit = 'fill';
-						appliedCanvasScale = vpW > 0 ? Math.min(vpW / displayW, vpH / displayH) : 1;
-					} else if (vpW > 0 && vpH > 0) {
-						const textW = Math.max(textScreen.offsetWidth, textScreen.scrollWidth) > 64
-							? Math.max(textScreen.offsetWidth, textScreen.scrollWidth)
-							: displayW;
-						const textH = textScreen.offsetHeight > 64 ? textScreen.offsetHeight : displayH;
-						screenEl.style.width = `${textW}px`;
-						screenEl.style.height = `${textH}px`;
-						screenEl.style.transform = `scale(${(vpW / textW).toFixed(4)}, ${(vpH / textH).toFixed(4)})`;
-					}
+					screenEl.style.width = vpW > 0 ? `${vpW}px` : '100%';
+					screenEl.style.height = vpH > 0 ? `${vpH}px` : '100%';
+					screenEl.style.transform = '';
+					canvasScreen.style.objectFit = 'fill';
+					appliedCanvasScale = vpW > 0 ? Math.min(vpW / displayW, vpH / displayH) : 1;
 				} else if (fitToWindow || overflowsViewport) {
 					viewport.style.overflow = 'hidden';
-					if (useCanvasDisplay) {
-						const fit = computeGuestCanvasFit(vpW, vpH, native.width, native.height, 'fit');
-						appliedCanvasScale = fit.scale;
-						screenEl.style.width = `${fit.cssWidth}px`;
-						screenEl.style.height = `${fit.cssHeight}px`;
-						screenEl.style.transform = '';
-						canvasScreen.style.objectFit = fit.objectFit;
-					} else if (vpW > 0 && vpH > 0) {
-						// Text-mode screen scales cleanly via CSS transform preserving aspect ratio
-						const textW = Math.max(textScreen.offsetWidth, textScreen.scrollWidth) > 64
-							? Math.max(textScreen.offsetWidth, textScreen.scrollWidth)
-							: displayW;
-						const textH = textScreen.offsetHeight > 64 ? textScreen.offsetHeight : displayH;
-						const factor = Math.min(vpW / textW, vpH / textH);
-						screenEl.style.width = `${textW}px`;
-						screenEl.style.height = `${textH}px`;
-						screenEl.style.transform = `scale(${factor.toFixed(4)})`;
-					}
+					const fit = computeGuestCanvasFit(vpW, vpH, native.width, native.height, 'fit');
+					appliedCanvasScale = fit.scale;
+					screenEl.style.width = `${fit.cssWidth}px`;
+					screenEl.style.height = `${fit.cssHeight}px`;
+					screenEl.style.transform = '';
+					canvasScreen.style.objectFit = fit.objectFit;
 				} else {
 					const factor = autoResizeGuest ? 1 : Math.max(0.5, scalePercent / 100);
 					const fit = computeGuestCanvasFit(vpW, vpH, native.width, native.height, 'fixed', factor);
 					viewport.style.overflow = !autoResizeGuest && fit.allowScroll ? 'auto' : 'hidden';
-					if (useCanvasDisplay) {
-						appliedCanvasScale = fit.scale;
-						screenEl.style.width = `${fit.cssWidth}px`;
-						screenEl.style.height = `${fit.cssHeight}px`;
-						screenEl.style.transform = '';
-						canvasScreen.style.objectFit = fit.objectFit;
-					} else {
-						const textW = Math.max(textScreen.offsetWidth, textScreen.scrollWidth) > 64
-							? Math.max(textScreen.offsetWidth, textScreen.scrollWidth)
-							: displayW;
-						const textH = textScreen.offsetHeight > 64 ? textScreen.offsetHeight : displayH;
-						const fitFactor =
-							!fit.allowScroll && vpW > 0 && vpH > 0
-								? Math.min(factor, vpW / textW, vpH / textH)
-								: factor;
-						screenEl.style.width = `${textW}px`;
-						screenEl.style.height = `${textH}px`;
-						screenEl.style.transform = Math.abs(fitFactor - 1) < 0.001 ? '' : `scale(${fitFactor.toFixed(4)})`;
-					}
+					appliedCanvasScale = fit.scale;
+					screenEl.style.width = `${fit.cssWidth}px`;
+					screenEl.style.height = `${fit.cssHeight}px`;
+					screenEl.style.transform = '';
+					canvasScreen.style.objectFit = fit.objectFit;
 				}
-				if (useCanvasDisplay) {
-					// Use nearest-neighbor only at exact integer physical pixel scales (1:1, 2x, etc.);
-					// fractional downscales and upscales use smooth filtering so text and borders stay crisp.
-					const dpr = window.devicePixelRatio || 1;
-					const physScale = appliedCanvasScale * dpr;
-					const isExactIntegerScale = physScale >= 0.99 && Math.abs(physScale - Math.round(physScale)) <= 0.01;
-					canvasScreen.style.imageRendering = isExactIntegerScale ? 'pixelated' : 'auto';
-					session.setScale(
-						fillWindow ? 'fill' : fitToWindow || overflowsViewport ? 'fit' : 'fixed',
-						Math.max(0.25, appliedCanvasScale)
-					);
+				// Use nearest-neighbor only at exact integer physical pixel scales (1:1, 2x, etc.);
+				// fractional downscales and upscales use smooth filtering so text and borders stay crisp.
+				const dpr = window.devicePixelRatio || 1;
+				const physScale = appliedCanvasScale * dpr;
+				const isExactIntegerScale = physScale >= 0.99 && Math.abs(physScale - Math.round(physScale)) <= 0.01;
+				canvasScreen.style.imageRendering = isExactIntegerScale ? 'pixelated' : 'auto';
+				session.setScale(
+					fillWindow ? 'fill' : fitToWindow || overflowsViewport ? 'fit' : 'fixed',
+					Math.max(0.25, appliedCanvasScale)
+				);
+			};
+
+			const syncNativeWinViewportSize = (vpW: number, vpH: number, force = false): boolean => {
+				if (
+					!(session instanceof VibeNativeWinSession) ||
+					!emulatorReady ||
+					scaledMode ||
+					seamlessMode ||
+					vpW <= 0 ||
+					vpH <= 0
+				) {
+					return false;
 				}
-				if (seamlessMode) syncSeamlessCanvasRect();
+				const targetW = Math.max(320, Math.min(2560, Math.round(vpW)));
+				const targetH = Math.max(200, Math.min(2560, Math.round(vpH)));
+				const cur = session.getNativeDisplaySize();
+				if (force || cur.width !== targetW || cur.height !== targetH) {
+					lastGuestResizeW = targetW;
+					lastGuestResizeH = targetH;
+					lastGuestResizeAt = performance.now();
+					session.requestGuestResize(targetW, targetH);
+				}
+				return true;
 			};
 
 			let adjustingWindowSize = false;
@@ -2065,23 +2033,7 @@ export function launchVmRuntime(
 				lastObservedVpW = vpW;
 				lastObservedVpH = vpH;
 				syncMiniToolbarLayout();
-				if (
-					session instanceof VibeNativeWinSession &&
-					emulatorReady &&
-					!scaledMode &&
-					!seamlessMode &&
-					vpW > 0 &&
-					vpH > 0
-				) {
-					const targetW = Math.max(320, Math.min(2560, Math.round(vpW)));
-					const targetH = Math.max(200, Math.min(2560, Math.round(vpH)));
-					const cur = session.getNativeDisplaySize();
-					if (cur.width !== targetW || cur.height !== targetH) {
-						lastGuestResizeW = targetW;
-						lastGuestResizeH = targetH;
-						lastGuestResizeAt = performance.now();
-						session.requestGuestResize(targetW, targetH);
-					}
+				if (syncNativeWinViewportSize(vpW, vpH)) {
 					applyDisplayScale(true);
 					return;
 				}
@@ -2096,10 +2048,7 @@ export function launchVmRuntime(
 				if (closed) return;
 				const vpW = viewport.clientWidth;
 				const vpH = viewport.clientHeight;
-				if (session instanceof VibeNativeWinSession && emulatorReady && !scaledMode && !seamlessMode && vpW > 0 && vpH > 0) {
-					const targetW = Math.max(320, Math.min(2560, Math.round(vpW)));
-					const targetH = Math.max(200, Math.min(2560, Math.round(vpH)));
-					session.requestGuestResize(targetW, targetH);
+				if (syncNativeWinViewportSize(vpW, vpH, true)) {
 					applyDisplayScale(true);
 					return;
 				}
@@ -2148,6 +2097,7 @@ export function launchVmRuntime(
 						: 30 + menuH + statusH + keybarH + 2;
 
 				const work = getDesktopWorkarea();
+				const targetWork = isAuto ? getWindowedBootWorkarea(work) : work;
 				const parsedLeft = Number.parseFloat(winEl.style.left);
 				const parsedTop = Number.parseFloat(winEl.style.top);
 				const currentLeft = Number.isFinite(parsedLeft) ? parsedLeft : winEl.offsetLeft;
@@ -2158,7 +2108,8 @@ export function launchVmRuntime(
 					guestHeight: native.height,
 					chromeWidth: chromeW,
 					chromeHeight: chromeH,
-					workarea: work,
+					workarea: targetWork,
+					margin: isAuto ? 0 : undefined,
 					scaleFactor: factor,
 					minWidth: 420,
 					minHeight: 320,
@@ -4710,7 +4661,7 @@ export function launchVmRuntime(
 						event.preventDefault();
 						event.stopPropagation();
 						splashMinElapsed = true;
-						if (emulatorReady || session.isRunning()) finishSplashWithBlink();
+						if (emulatorReady || session.isRunning()) finishSplash();
 						return;
 					}
 				}
@@ -5078,11 +5029,7 @@ export function launchVmRuntime(
 							} else {
 								if (session instanceof VibeNativeWinSession) {
 									dismissOsSplashImmediate();
-									const vpW = viewport.clientWidth;
-									const vpH = viewport.clientHeight;
-									if (!scaledMode && !seamlessMode && vpW > 0 && vpH > 0) {
-										session.requestGuestResize(vpW, vpH);
-									}
+									syncNativeWinViewportSize(viewport.clientWidth, viewport.clientHeight, true);
 								}
 								showStatus(osBootSplash?.isVisible() ? bootProgressStatusText : 'Running');
 								maybeDismissSplash();
@@ -5302,7 +5249,6 @@ export function launchVmRuntime(
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);
 				if (guestResizeHintTimer) window.clearTimeout(guestResizeHintTimer);
 				clearPendingGuestResize();
-				if (splashBlinkTimer) window.clearTimeout(splashBlinkTimer);
 				if (adjustWindowRaf) window.cancelAnimationFrame(adjustWindowRaf);
 				stopSplashAnim();
 				stopOsSplashRevealTimer();

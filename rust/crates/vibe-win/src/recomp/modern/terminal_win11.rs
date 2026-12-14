@@ -84,6 +84,9 @@ pub const IDM_CLOSE_TABS_RIGHT: u32 = 40009;
 pub const IDM_NEXT_TAB: u32 = 40010;
 pub const IDM_PREV_TAB: u32 = 40011;
 pub const IDM_RENAME_TAB: u32 = 40012;
+pub const IDM_REOPEN_CLOSED_TAB: u32 = 40013;
+pub const IDM_MOVE_TAB_LEFT: u32 = 40014;
+pub const IDM_MOVE_TAB_RIGHT: u32 = 40015;
 
 pub const IDM_SPLIT_AUTO: u32 = 40020;
 pub const IDM_SPLIT_RIGHT: u32 = 40021;
@@ -98,6 +101,8 @@ pub const IDM_RESIZE_RIGHT: u32 = 40029;
 pub const IDM_RESIZE_UP: u32 = 40030;
 pub const IDM_RESIZE_DOWN: u32 = 40031;
 pub const IDM_TOGGLE_PANE_ZOOM: u32 = 40032;
+pub const IDM_EQUALIZE_SPLITS: u32 = 40033;
+pub const IDM_SWAP_PANE: u32 = 40034;
 
 pub const IDM_COPY: u32 = 40040;
 pub const IDM_PASTE: u32 = 40041;
@@ -786,6 +791,7 @@ pub struct TerminalPane {
     pub lines: Vec<TerminalLine>,
     pub input_buf: String,
     pub history: Vec<String>,
+    pub history_cursor: Option<usize>,
     pub scroll_offset: usize,
     pub exited: bool,
 }
@@ -843,8 +849,47 @@ impl TerminalPane {
             lines,
             input_buf: String::new(),
             history: Vec::new(),
+            history_cursor: None,
             scroll_offset: 0,
             exited: false,
+        }
+    }
+
+    pub fn history_prev(&mut self) -> bool {
+        if self.history.is_empty() {
+            return false;
+        }
+        let next_idx = match self.history_cursor {
+            None => self.history.len() - 1,
+            Some(0) => 0,
+            Some(i) => i - 1,
+        };
+        self.history_cursor = Some(next_idx);
+        self.input_buf = self.history[next_idx].clone();
+        true
+    }
+
+    pub fn history_next(&mut self) -> bool {
+        let Some(cur) = self.history_cursor else {
+            return false;
+        };
+        if cur + 1 < self.history.len() {
+            let next_idx = cur + 1;
+            self.history_cursor = Some(next_idx);
+            self.input_buf = self.history[next_idx].clone();
+        } else {
+            self.history_cursor = None;
+            self.input_buf.clear();
+        }
+        true
+    }
+
+    pub fn scroll_by(&mut self, delta_lines: i32) {
+        let max_scroll = self.lines.len();
+        if delta_lines > 0 {
+            self.scroll_offset = (self.scroll_offset + delta_lines as usize).min(max_scroll);
+        } else {
+            self.scroll_offset = self.scroll_offset.saturating_sub(delta_lines.unsigned_abs() as usize);
         }
     }
 
@@ -877,6 +922,7 @@ impl TerminalPane {
             return false;
         }
         self.history.push(trimmed.to_string());
+        self.history_cursor = None;
         self.scroll_offset = 0;
 
         let mut parts = trimmed.split_whitespace();
@@ -963,9 +1009,79 @@ impl TerminalPane {
                 });
             }
             "cd" | "set-location" => {
-                if !rest.is_empty() {
+                if rest.is_empty() || rest == "~" {
+                    self.cwd = self.profile.default_cwd().to_string();
+                } else if rest == ".." {
+                    match self.profile {
+                        ProfileKind::PowerShell | ProfileKind::Cmd => {
+                            if let Some(pos) = self.cwd.rfind('\\') {
+                                if pos <= 2 {
+                                    self.cwd = format!("{}\\", &self.cwd[..2]);
+                                } else {
+                                    self.cwd.truncate(pos);
+                                }
+                            }
+                        }
+                        ProfileKind::Ubuntu | ProfileKind::GitBash => {
+                            if let Some(pos) = self.cwd.rfind('/') {
+                                if pos == 0 {
+                                    self.cwd = "/".to_string();
+                                } else {
+                                    self.cwd.truncate(pos);
+                                }
+                            }
+                        }
+                    }
+                } else {
                     self.cwd = rest.to_string();
                 }
+            }
+            "title" => {
+                if !rest.is_empty() {
+                    self.title = rest.to_string();
+                }
+            }
+            "history" => {
+                for (idx, h) in self.history.iter().enumerate() {
+                    self.lines.push(TerminalLine {
+                        text: format!("{:4}  {}", idx + 1, h),
+                        style: LineStyle::Normal,
+                    });
+                }
+            }
+            "env" | "set" => {
+                let shell_var = match self.profile {
+                    ProfileKind::PowerShell => "SHELL=powershell.exe",
+                    ProfileKind::Cmd => r"COMSPEC=C:\Windows\System32\cmd.exe",
+                    ProfileKind::Ubuntu => "SHELL=/bin/bash",
+                    ProfileKind::GitBash => "SHELL=/usr/bin/bash",
+                };
+                self.lines.push(TerminalLine {
+                    text: format!("WT_PROFILE_ID={}", self.profile.guid()),
+                    style: LineStyle::Normal,
+                });
+                self.lines.push(TerminalLine {
+                    text: "WT_SESSION=vibeos-wt-1".to_string(),
+                    style: LineStyle::Normal,
+                });
+                self.lines.push(TerminalLine {
+                    text: shell_var.to_string(),
+                    style: LineStyle::Normal,
+                });
+            }
+            "ps" | "tasklist" => {
+                self.lines.push(TerminalLine {
+                    text: "  PID  NAME".to_string(),
+                    style: LineStyle::Info,
+                });
+                self.lines.push(TerminalLine {
+                    text: " 1024  WindowsTerminal.exe".to_string(),
+                    style: LineStyle::Normal,
+                });
+                self.lines.push(TerminalLine {
+                    text: format!(" {:4}  {}", 2000 + self.id, self.profile.command_line()),
+                    style: LineStyle::Normal,
+                });
             }
             "git" => {
                 if rest == "--version" {
@@ -1057,6 +1173,14 @@ pub enum PaneNode {
         first: Box<PaneNode>,
         second: Box<PaneNode>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaneDivider {
+    pub split_path: Vec<bool>,
+    pub direction: SplitDirection,
+    pub rect: PxRect,
+    pub parent_rect: PxRect,
 }
 
 const PANE_DIVIDER_PX: i32 = 2;
@@ -1258,6 +1382,139 @@ impl PaneNode {
             }
         }
     }
+
+    /// Collects interactive divider rectangles for every split node in this tree.
+    pub fn collect_dividers(
+        &self,
+        rect: PxRect,
+        path: &mut Vec<bool>,
+        out: &mut Vec<PaneDivider>,
+    ) {
+        if let Self::Split {
+            direction,
+            ratio_pct,
+            first,
+            second,
+        } = self
+        {
+            let pct = (*ratio_pct).clamp(15, 85) as i32;
+            match direction {
+                SplitDirection::Vertical => {
+                    let usable = (rect.w - PANE_DIVIDER_PX).max(2);
+                    let w1 = ((usable * pct) / 100).max(1);
+                    let w2 = (usable - w1).max(1);
+                    let div_rect = PxRect {
+                        x: rect.x + w1 - 2,
+                        y: rect.y,
+                        w: PANE_DIVIDER_PX + 4,
+                        h: rect.h,
+                    };
+                    out.push(PaneDivider {
+                        split_path: path.clone(),
+                        direction: *direction,
+                        rect: div_rect,
+                        parent_rect: rect,
+                    });
+                    let r1 = PxRect { x: rect.x, y: rect.y, w: w1, h: rect.h };
+                    let r2 = PxRect { x: rect.x + w1 + PANE_DIVIDER_PX, y: rect.y, w: w2, h: rect.h };
+                    path.push(false);
+                    first.collect_dividers(r1, path, out);
+                    path.pop();
+                    path.push(true);
+                    second.collect_dividers(r2, path, out);
+                    path.pop();
+                }
+                SplitDirection::Horizontal => {
+                    let usable = (rect.h - PANE_DIVIDER_PX).max(2);
+                    let h1 = ((usable * pct) / 100).max(1);
+                    let h2 = (usable - h1).max(1);
+                    let div_rect = PxRect {
+                        x: rect.x,
+                        y: rect.y + h1 - 2,
+                        w: rect.w,
+                        h: PANE_DIVIDER_PX + 4,
+                    };
+                    out.push(PaneDivider {
+                        split_path: path.clone(),
+                        direction: *direction,
+                        rect: div_rect,
+                        parent_rect: rect,
+                    });
+                    let r1 = PxRect { x: rect.x, y: rect.y, w: rect.w, h: h1 };
+                    let r2 = PxRect { x: rect.x, y: rect.y + h1 + PANE_DIVIDER_PX, w: rect.w, h: h2 };
+                    path.push(false);
+                    first.collect_dividers(r1, path, out);
+                    path.pop();
+                    path.push(true);
+                    second.collect_dividers(r2, path, out);
+                    path.pop();
+                }
+            }
+        }
+    }
+
+    /// Sets the split ratio (clamped 15..=85) at the specified branch path.
+    pub fn set_ratio_at_path(&mut self, path: &[bool], new_ratio_pct: u8) -> bool {
+        match self {
+            Self::Leaf(_) => false,
+            Self::Split {
+                ratio_pct,
+                first,
+                second,
+                ..
+            } => {
+                if let Some((&go_second, rest)) = path.split_first() {
+                    if go_second {
+                        second.set_ratio_at_path(rest, new_ratio_pct)
+                    } else {
+                        first.set_ratio_at_path(rest, new_ratio_pct)
+                    }
+                } else {
+                    *ratio_pct = new_ratio_pct.clamp(15, 85);
+                    true
+                }
+            }
+        }
+    }
+
+    /// Resets all split ratios in this subtree back to 50/50.
+    pub fn equalize(&mut self) {
+        if let Self::Split {
+            ratio_pct,
+            first,
+            second,
+            ..
+        } = self
+        {
+            *ratio_pct = 50;
+            first.equalize();
+            second.equalize();
+        }
+    }
+
+    /// Swaps the two branches of the innermost split containing `target_id`.
+    pub fn swap_adjacent_pane(&mut self, target_id: u32) -> bool {
+        match self {
+            Self::Leaf(_) => false,
+            Self::Split { first, second, .. } => {
+                let in_first = first.find_pane(target_id).is_some();
+                let in_second = !in_first && second.find_pane(target_id).is_some();
+                if !in_first && !in_second {
+                    return false;
+                }
+                let handled = if in_first {
+                    first.swap_adjacent_pane(target_id)
+                } else {
+                    second.swap_adjacent_pane(target_id)
+                };
+                if handled {
+                    return true;
+                }
+                std::mem::swap(first, second);
+                true
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1313,6 +1570,16 @@ impl TerminalTab {
         }
         let mut out = Vec::new();
         self.root.collect_layout(content_rect, &mut out);
+        out
+    }
+
+    pub fn compute_pane_dividers(&self, content_rect: PxRect) -> Vec<PaneDivider> {
+        if self.zoomed {
+            return Vec::new();
+        }
+        let mut path = Vec::new();
+        let mut out = Vec::new();
+        self.root.collect_dividers(content_rect, &mut path, &mut out);
         out
     }
 
@@ -1684,7 +1951,12 @@ pub const PALETTE_ACTIONS: &[PaletteAction] = &[
     PaletteAction { label: "Split pane right", shortcut: "Alt+Shift++", cmd_id: IDM_SPLIT_RIGHT },
     PaletteAction { label: "Split pane down", shortcut: "Alt+Shift+-", cmd_id: IDM_SPLIT_DOWN },
     PaletteAction { label: "Toggle pane zoom", shortcut: "Ctrl+Shift+Z", cmd_id: IDM_TOGGLE_PANE_ZOOM },
+    PaletteAction { label: "Equalize split panes", shortcut: "", cmd_id: IDM_EQUALIZE_SPLITS },
+    PaletteAction { label: "Swap pane with sibling", shortcut: "", cmd_id: IDM_SWAP_PANE },
     PaletteAction { label: "Close pane", shortcut: "Ctrl+Shift+W", cmd_id: IDM_CLOSE_PANE },
+    PaletteAction { label: "Reopen closed tab", shortcut: "", cmd_id: IDM_REOPEN_CLOSED_TAB },
+    PaletteAction { label: "Move tab left", shortcut: "", cmd_id: IDM_MOVE_TAB_LEFT },
+    PaletteAction { label: "Move tab right", shortcut: "", cmd_id: IDM_MOVE_TAB_RIGHT },
     PaletteAction { label: "Rename tab", shortcut: "", cmd_id: IDM_RENAME_TAB },
     PaletteAction { label: "Duplicate tab", shortcut: "Ctrl+Shift+D", cmd_id: IDM_DUPLICATE_TAB },
     PaletteAction { label: "Find in buffer", shortcut: "Ctrl+Shift+F", cmd_id: IDM_FIND },
@@ -1735,6 +2007,20 @@ pub struct DropdownLayoutItem {
     pub is_separator: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextMenuKind {
+    Tab(usize),
+    Pane(u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextMenuState {
+    pub kind: ContextMenuKind,
+    pub x: i32,
+    pub y: i32,
+    pub selected: Option<usize>,
+}
+
 #[derive(Clone, Debug)]
 pub struct TerminalLayout {
     pub width: u32,
@@ -1748,8 +2034,11 @@ pub struct TerminalLayout {
     pub caption_close: Option<PxRect>,
     pub content_rect: PxRect,
     pub pane_rects: Vec<(u32, PxRect)>,
+    pub pane_dividers: Vec<PaneDivider>,
     pub dropdown_rect: Option<PxRect>,
     pub dropdown_items: Vec<DropdownLayoutItem>,
+    pub context_menu_rect: Option<PxRect>,
+    pub context_menu_items: Vec<DropdownLayoutItem>,
     pub dialog_rect: Option<PxRect>,
 }
 
@@ -1762,10 +2051,12 @@ pub enum HitTarget {
     NewTabButton,
     DropdownButton,
     DropdownItem(u32),
+    ContextMenuItem(u32),
     CaptionMinimize,
     CaptionMaximize,
     CaptionClose,
     Pane(u32),
+    PaneDivider(usize),
     DialogControl(u32),
 }
 
@@ -1805,6 +2096,12 @@ pub struct WindowsTerminalWin11Recomp {
     pub clipboard: String,
     pub zoom_delta: i16,
     pub last_exported_text: Option<String>,
+    pub closed_tabs: Vec<(ProfileKind, Option<String>)>,
+    pub dropdown_selected: Option<usize>,
+    pub context_menu: Option<ContextMenuState>,
+    pub hovered_target: HitTarget,
+    pub dragging_divider: Option<Vec<bool>>,
+    pub settings_focus_control: u32,
 }
 
 impl Default for WindowsTerminalWin11Recomp {
@@ -1846,6 +2143,12 @@ impl WindowsTerminalWin11Recomp {
             clipboard: String::new(),
             zoom_delta: 0,
             last_exported_text: None,
+            closed_tabs: Vec::new(),
+            dropdown_selected: None,
+            context_menu: None,
+            hovered_target: HitTarget::None,
+            dragging_divider: None,
+            settings_focus_control: 0,
         }
     }
 
@@ -1886,14 +2189,69 @@ impl WindowsTerminalWin11Recomp {
         if index >= self.tabs.len() {
             return false;
         }
-        self.tabs.remove(index);
+        let removed = self.tabs.remove(index);
+        self.closed_tabs
+            .push((removed.active_profile(), removed.custom_title));
+        if self.closed_tabs.len() > 16 {
+            self.closed_tabs.remove(0);
+        }
         if self.tabs.is_empty() {
             self.closed = true;
             self.active_tab = 0;
+        } else if index < self.active_tab {
+            self.active_tab -= 1;
         } else if self.active_tab >= self.tabs.len() {
             self.active_tab = self.tabs.len() - 1;
         }
         true
+    }
+
+    pub fn reopen_closed_tab(&mut self) -> bool {
+        let Some((profile, custom_title)) = self.closed_tabs.pop() else {
+            return false;
+        };
+        self.open_tab(profile);
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.custom_title = custom_title;
+        }
+        self.closed = false;
+        true
+    }
+
+    pub fn move_tab(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return false;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        if self.active_tab == from {
+            self.active_tab = to;
+        } else if from < self.active_tab && self.active_tab <= to {
+            self.active_tab -= 1;
+        } else if to <= self.active_tab && self.active_tab < from {
+            self.active_tab += 1;
+        }
+        true
+    }
+
+    pub fn open_profile_in_split(&mut self, profile: ProfileKind) -> Option<u32> {
+        let layout = self.compute_layout(960, 600);
+        let active_id = self.current_tab().map(|t| t.active_pane_id).unwrap_or(0);
+        let dir = layout
+            .pane_rects
+            .iter()
+            .find(|(id, _)| *id == active_id)
+            .map(|(_, r)| {
+                if r.w >= r.h {
+                    SplitDirection::Vertical
+                } else {
+                    SplitDirection::Horizontal
+                }
+            })
+            .unwrap_or(SplitDirection::Vertical);
+        self.dropdown_open = false;
+        self.context_menu = None;
+        self.split_active_pane(dir, Some(profile))
     }
 
     pub fn split_active_pane(&mut self, direction: SplitDirection, profile: Option<ProfileKind>) -> Option<u32> {
@@ -2006,6 +2364,9 @@ impl WindowsTerminalWin11Recomp {
             }
         }
         self.dropdown_open = false;
+        self.dropdown_selected = None;
+        self.context_menu = None;
+        self.settings_focus_control = 0;
         self.active_dialog = Some(ActiveDialog { kind, tree });
     }
 
@@ -2071,6 +2432,8 @@ impl WindowsTerminalWin11Recomp {
 
     pub fn handle_command(&mut self, cmd_id: u32) -> bool {
         self.dropdown_open = false;
+        self.dropdown_selected = None;
+        self.context_menu = None;
         match cmd_id {
             IDM_NEW_TAB_DEFAULT => {
                 let kind = self.settings.default_profile_kind();
@@ -2142,6 +2505,21 @@ impl WindowsTerminalWin11Recomp {
                 self.open_dialog(ActiveDialogKind::RenameTab);
                 true
             }
+            IDM_REOPEN_CLOSED_TAB => self.reopen_closed_tab(),
+            IDM_MOVE_TAB_LEFT => {
+                if self.active_tab > 0 {
+                    self.move_tab(self.active_tab, self.active_tab - 1)
+                } else {
+                    false
+                }
+            }
+            IDM_MOVE_TAB_RIGHT => {
+                if self.active_tab + 1 < self.tabs.len() {
+                    self.move_tab(self.active_tab, self.active_tab + 1)
+                } else {
+                    false
+                }
+            }
             IDM_SPLIT_AUTO => {
                 // Auto chooses vertical if active pane is wider than tall, else horizontal.
                 let layout = self.compute_layout(960, 600);
@@ -2187,6 +2565,22 @@ impl WindowsTerminalWin11Recomp {
                         tab.zoomed = !tab.zoomed;
                         return true;
                     }
+                }
+                false
+            }
+            IDM_EQUALIZE_SPLITS => {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    if tab.root.pane_count() > 1 {
+                        tab.root.equalize();
+                        return true;
+                    }
+                }
+                false
+            }
+            IDM_SWAP_PANE => {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    let target = tab.active_pane_id;
+                    return tab.root.swap_adjacent_pane(target);
                 }
                 false
             }
@@ -2384,11 +2778,35 @@ impl WindowsTerminalWin11Recomp {
                     dlg.tree.set_dlg_item_text(IDC_RENAME_EDIT, self.rename_buffer.clone());
                     return true;
                 }
+                ActiveDialogKind::Settings => {
+                    let ctrl = self.settings_focus_control;
+                    if matches!(
+                        ctrl,
+                        IDC_SETTINGS_OPACITY | IDC_SETTINGS_FONT_FACE | IDC_SETTINGS_FONT_SIZE
+                    ) {
+                        let allowed = match ctrl {
+                            IDC_SETTINGS_OPACITY | IDC_SETTINGS_FONT_SIZE => ch.is_ascii_digit(),
+                            _ => true,
+                        };
+                        if !allowed {
+                            return false;
+                        }
+                        if let Some(child) = dlg.tree.children.iter_mut().find(|c| c.control_id == ctrl) {
+                            let max_len = if ctrl == IDC_SETTINGS_FONT_FACE { 40 } else { 3 };
+                            if child.text.len() < max_len {
+                                child.text.push(ch);
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                }
                 _ => return false,
             }
         }
         if let Some(pane) = self.active_pane_mut() {
             pane.input_buf.push(ch);
+            pane.history_cursor = None;
             true
         } else {
             false
@@ -2425,11 +2843,197 @@ impl WindowsTerminalWin11Recomp {
                     dlg.tree.set_dlg_item_text(IDC_RENAME_EDIT, self.rename_buffer.clone());
                     return true;
                 }
+                ActiveDialogKind::Settings => {
+                    let ctrl = self.settings_focus_control;
+                    if matches!(
+                        ctrl,
+                        IDC_SETTINGS_OPACITY | IDC_SETTINGS_FONT_FACE | IDC_SETTINGS_FONT_SIZE
+                    ) {
+                        if let Some(child) = dlg.tree.children.iter_mut().find(|c| c.control_id == ctrl) {
+                            return child.text.pop().is_some();
+                        }
+                    }
+                    return false;
+                }
                 _ => return false,
             }
         }
         if let Some(pane) = self.active_pane_mut() {
             pane.input_buf.pop().is_some()
+        } else {
+            false
+        }
+    }
+
+    fn apply_settings_dialog_fields(&mut self) {
+        if let Some(ref dlg) = self.active_dialog {
+            if dlg.kind == ActiveDialogKind::Settings {
+                if let Some(c) = dlg.tree.children.iter().find(|c| c.control_id == IDC_SETTINGS_OPACITY) {
+                    if let Ok(v) = c.text.trim().parse::<u32>() {
+                        self.settings.acrylic_opacity = v.clamp(20, 100) as u8;
+                    }
+                }
+                if let Some(c) = dlg.tree.children.iter().find(|c| c.control_id == IDC_SETTINGS_FONT_FACE) {
+                    let face = c.text.trim();
+                    if !face.is_empty() {
+                        self.settings.font_face = face.to_string();
+                    }
+                }
+                if let Some(c) = dlg.tree.children.iter().find(|c| c.control_id == IDC_SETTINGS_FONT_SIZE) {
+                    if let Ok(v) = c.text.trim().parse::<u32>() {
+                        self.settings.font_size = v.clamp(6, 48) as u16;
+                    }
+                }
+                self.settings_json_buffer = self.settings.to_json();
+            }
+        }
+    }
+
+    pub fn handle_key_up(&mut self) -> bool {
+        if let Some(ref dlg) = self.active_dialog {
+            if dlg.kind == ActiveDialogKind::CommandPalette {
+                let count = self.filtered_palette_actions().len();
+                if count > 0 {
+                    self.palette_selected = (self.palette_selected + count - 1) % count;
+                    return true;
+                }
+                return false;
+            }
+            return false;
+        }
+        if self.dropdown_open {
+            let valid: Vec<usize> = MENU_NEW_TAB_DROPDOWN
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| (it.flags & MF_SEPARATOR) == 0)
+                .map(|(i, _)| i)
+                .collect();
+            if valid.is_empty() {
+                return false;
+            }
+            let pos = self
+                .dropdown_selected
+                .and_then(|s| valid.iter().position(|&v| v == s));
+            let next_pos = match pos {
+                Some(0) | None => valid.len() - 1,
+                Some(p) => p - 1,
+            };
+            self.dropdown_selected = Some(valid[next_pos]);
+            return true;
+        }
+        if let Some(ref mut cm) = self.context_menu {
+            let items = context_menu_items_for(cm.kind);
+            let valid: Vec<usize> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| (it.flags & MF_SEPARATOR) == 0 && it.id != 0)
+                .map(|(i, _)| i)
+                .collect();
+            if valid.is_empty() {
+                return false;
+            }
+            let pos = cm.selected.and_then(|s| valid.iter().position(|&v| v == s));
+            let next_pos = match pos {
+                Some(0) | None => valid.len() - 1,
+                Some(p) => p - 1,
+            };
+            cm.selected = Some(valid[next_pos]);
+            return true;
+        }
+        if let Some(pane) = self.active_pane_mut() {
+            pane.history_prev()
+        } else {
+            false
+        }
+    }
+
+    pub fn handle_key_down(&mut self) -> bool {
+        if let Some(ref dlg) = self.active_dialog {
+            if dlg.kind == ActiveDialogKind::CommandPalette {
+                let count = self.filtered_palette_actions().len();
+                if count > 0 {
+                    self.palette_selected = (self.palette_selected + 1) % count;
+                    return true;
+                }
+                return false;
+            }
+            return false;
+        }
+        if self.dropdown_open {
+            let valid: Vec<usize> = MENU_NEW_TAB_DROPDOWN
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| (it.flags & MF_SEPARATOR) == 0)
+                .map(|(i, _)| i)
+                .collect();
+            if valid.is_empty() {
+                return false;
+            }
+            let pos = self
+                .dropdown_selected
+                .and_then(|s| valid.iter().position(|&v| v == s));
+            let next_pos = match pos {
+                None => 0,
+                Some(p) => (p + 1) % valid.len(),
+            };
+            self.dropdown_selected = Some(valid[next_pos]);
+            return true;
+        }
+        if let Some(ref mut cm) = self.context_menu {
+            let items = context_menu_items_for(cm.kind);
+            let valid: Vec<usize> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| (it.flags & MF_SEPARATOR) == 0 && it.id != 0)
+                .map(|(i, _)| i)
+                .collect();
+            if valid.is_empty() {
+                return false;
+            }
+            let pos = cm.selected.and_then(|s| valid.iter().position(|&v| v == s));
+            let next_pos = match pos {
+                None => 0,
+                Some(p) => (p + 1) % valid.len(),
+            };
+            cm.selected = Some(valid[next_pos]);
+            return true;
+        }
+        if let Some(pane) = self.active_pane_mut() {
+            pane.history_next()
+        } else {
+            false
+        }
+    }
+
+    pub fn handle_escape(&mut self) -> bool {
+        if self.active_dialog.is_some() {
+            self.active_dialog = None;
+            self.settings_focus_control = 0;
+            return true;
+        }
+        if self.context_menu.is_some() {
+            self.context_menu = None;
+            return true;
+        }
+        if self.dropdown_open {
+            self.dropdown_open = false;
+            self.dropdown_selected = None;
+            return true;
+        }
+        if self.settings_json_open {
+            self.settings_json_open = false;
+            return true;
+        }
+        false
+    }
+
+    pub fn handle_scroll(&mut self, delta_lines: i32) -> bool {
+        if delta_lines == 0 {
+            return false;
+        }
+        if let Some(pane) = self.active_pane_mut() {
+            pane.scroll_by(delta_lines);
+            true
         } else {
             false
         }
@@ -2466,9 +3070,35 @@ impl WindowsTerminalWin11Recomp {
                     }
                     return false;
                 }
-                ActiveDialogKind::Settings | ActiveDialogKind::About => {
+                ActiveDialogKind::Settings => {
+                    self.apply_settings_dialog_fields();
+                    self.active_dialog = None;
+                    self.settings_focus_control = 0;
+                    return true;
+                }
+                ActiveDialogKind::About => {
                     self.active_dialog = None;
                     return true;
+                }
+            }
+        }
+        if self.dropdown_open {
+            if let Some(sel) = self.dropdown_selected {
+                if let Some(item) = MENU_NEW_TAB_DROPDOWN.get(sel) {
+                    if item.id != 0 {
+                        return self.handle_command(item.id);
+                    }
+                }
+            }
+        }
+        if let Some(ref cm) = self.context_menu {
+            if let Some(sel) = cm.selected {
+                let items = context_menu_items_for(cm.kind);
+                if let Some(item) = items.get(sel) {
+                    let cmd = item.id;
+                    if cmd != 0 {
+                        return self.handle_command(cmd);
+                    }
                 }
             }
         }
@@ -2529,9 +3159,34 @@ impl WindowsTerminalWin11Recomp {
 
             let avail_tabs_w = (w - cap_total - 84).max(80);
             let count = self.tabs.len().max(1) as i32;
-            let tab_w = (avail_tabs_w / count).clamp(80, 210);
+            let raw_widths: Vec<i32> = match self.settings.tab_width_mode.as_str() {
+                "titleLength" => self
+                    .tabs
+                    .iter()
+                    .map(|t| {
+                        let tw = measure_text_px(&t.display_title(), TextStyle::regular(11.0));
+                        (tw + 64).clamp(96, 240)
+                    })
+                    .collect(),
+                "compact" => self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, _)| if idx == self.active_tab { 190 } else { 56 })
+                    .collect(),
+                _ => {
+                    let eq_w = (avail_tabs_w / count).clamp(80, 210);
+                    vec![eq_w; self.tabs.len()]
+                }
+            };
+            let total_raw: i32 = raw_widths.iter().sum::<i32>() + (count - 1).max(0) * 2;
             let mut tx = 8;
-            for idx in 0..self.tabs.len() {
+            for (idx, rw) in raw_widths.into_iter().enumerate() {
+                let tab_w = if total_raw > avail_tabs_w && total_raw > 0 {
+                    ((rw * avail_tabs_w) / total_raw).max(48)
+                } else {
+                    rw
+                };
                 let tr = PxRect {
                     x: tx,
                     y: 6,
@@ -2580,12 +3235,16 @@ impl WindowsTerminalWin11Recomp {
             .current_tab()
             .map(|t| t.compute_pane_rects(content_rect))
             .unwrap_or_default();
+        let pane_dividers = self
+            .current_tab()
+            .map(|t| t.compute_pane_dividers(content_rect))
+            .unwrap_or_default();
 
         let mut dropdown_rect = None;
         let mut dropdown_items = Vec::new();
         if self.dropdown_open {
             if let Some(btn) = dropdown_btn {
-                let menu_w = 230;
+                let menu_w = 248;
                 let mut my = btn.y + btn.h + 4;
                 let mx = btn.x.min((w - menu_w - 6).max(4));
                 let start_y = my;
@@ -2612,6 +3271,43 @@ impl WindowsTerminalWin11Recomp {
                     h: (my - start_y) + 8,
                 });
             }
+        }
+
+        let mut context_menu_rect = None;
+        let mut context_menu_items = Vec::new();
+        if let Some(ref cm) = self.context_menu {
+            let items = context_menu_items_for(cm.kind);
+            let menu_w = 216;
+            let total_h: i32 = items
+                .iter()
+                .map(|it| if (it.flags & MF_SEPARATOR) != 0 { 7 } else { 24 })
+                .sum::<i32>()
+                + 8;
+            let mx = cm.x.clamp(4, (w - menu_w - 4).max(4));
+            let my_start = cm.y.clamp(4, (h - total_h - 4).max(4));
+            let mut my = my_start + 4;
+            for item in items {
+                let is_sep = (item.flags & MF_SEPARATOR) != 0;
+                let item_h = if is_sep { 7 } else { 24 };
+                context_menu_items.push(DropdownLayoutItem {
+                    cmd_id: item.id,
+                    label: item.text,
+                    rect: PxRect {
+                        x: mx + 4,
+                        y: my,
+                        w: menu_w - 8,
+                        h: item_h,
+                    },
+                    is_separator: is_sep,
+                });
+                my += item_h;
+            }
+            context_menu_rect = Some(PxRect {
+                x: mx,
+                y: my_start,
+                w: menu_w,
+                h: total_h,
+            });
         }
 
         let dialog_rect = self.active_dialog.as_ref().map(|dlg| {
@@ -2643,8 +3339,11 @@ impl WindowsTerminalWin11Recomp {
             caption_close,
             content_rect,
             pane_rects,
+            pane_dividers,
             dropdown_rect,
             dropdown_items,
+            context_menu_rect,
+            context_menu_items,
             dialog_rect,
         }
     }
@@ -2660,6 +3359,17 @@ impl WindowsTerminalWin11Recomp {
                     return HitTarget::DialogControl(ctrl_id);
                 }
                 return HitTarget::TitleBarDrag;
+            }
+        }
+
+        if let Some(cm_rect) = layout.context_menu_rect {
+            if cm_rect.contains(x, y) {
+                for item in &layout.context_menu_items {
+                    if !item.is_separator && item.cmd_id != 0 && item.rect.contains(x, y) {
+                        return HitTarget::ContextMenuItem(item.cmd_id);
+                    }
+                }
+                return HitTarget::None;
             }
         }
 
@@ -2714,6 +3424,12 @@ impl WindowsTerminalWin11Recomp {
             }
         }
 
+        for (idx, div) in layout.pane_dividers.iter().enumerate() {
+            if div.rect.contains(x, y) {
+                return HitTarget::PaneDivider(idx);
+            }
+        }
+
         for (pane_id, r) in &layout.pane_rects {
             if r.contains(x, y) {
                 return HitTarget::Pane(*pane_id);
@@ -2724,26 +3440,89 @@ impl WindowsTerminalWin11Recomp {
     }
 
     pub fn handle_click(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        self.handle_click_with_modifiers(x, y, width, height, false)
+    }
+
+    pub fn handle_click_with_modifiers(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        alt_held: bool,
+    ) -> bool {
+        let layout = self.compute_layout(width, height);
         let target = self.hit_test(x, y, width, height);
         match target {
-            HitTarget::DialogControl(ctrl_id) => self.handle_dialog_control_click(ctrl_id),
-            HitTarget::DropdownItem(cmd_id) => self.handle_command(cmd_id),
+            HitTarget::DialogControl(ctrl_id) => {
+                if ctrl_id == IDC_PALETTE_LIST {
+                    if let (Some(dlg), Some(drect)) = (&self.active_dialog, layout.dialog_rect) {
+                        if dlg.kind == ActiveDialogKind::CommandPalette {
+                            if let Some(list_ctrl) =
+                                dlg.tree.children.iter().find(|c| c.control_id == IDC_PALETTE_LIST)
+                            {
+                                let list_top = drect.y + DIALOG_TITLEBAR_HEIGHT + list_ctrl.rect.y + 3;
+                                let row = ((y - list_top) / 20).max(0) as usize;
+                                let actions = self.filtered_palette_actions();
+                                if row < actions.len() {
+                                    self.palette_selected = row;
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+                self.handle_dialog_control_click(ctrl_id)
+            }
+            HitTarget::ContextMenuItem(cmd_id) => {
+                if let Some(ref cm) = self.context_menu {
+                    if let ContextMenuKind::Tab(tab_idx) = cm.kind {
+                        if tab_idx < self.tabs.len() {
+                            self.active_tab = tab_idx;
+                        }
+                    }
+                }
+                self.context_menu = None;
+                self.handle_command(cmd_id)
+            }
+            HitTarget::DropdownItem(cmd_id) => {
+                if alt_held {
+                    if let Some(prof) = profile_for_new_tab_cmd(cmd_id) {
+                        return self.open_profile_in_split(prof).is_some();
+                    }
+                }
+                self.handle_command(cmd_id)
+            }
             HitTarget::DropdownButton => {
+                self.context_menu = None;
                 self.dropdown_open = !self.dropdown_open;
+                self.dropdown_selected = None;
                 true
             }
-            HitTarget::NewTabButton => self.handle_command(IDM_NEW_TAB_DEFAULT),
+            HitTarget::NewTabButton => {
+                if alt_held {
+                    let prof = self.settings.default_profile_kind();
+                    self.open_profile_in_split(prof).is_some()
+                } else {
+                    self.handle_command(IDM_NEW_TAB_DEFAULT)
+                }
+            }
             HitTarget::Tab(idx) => {
                 if idx < self.tabs.len() {
                     self.active_tab = idx;
                     self.settings_json_open = false;
                     self.dropdown_open = false;
+                    self.dropdown_selected = None;
+                    self.context_menu = None;
                     true
                 } else {
                     false
                 }
             }
-            HitTarget::TabClose(idx) => self.close_tab(idx),
+            HitTarget::TabClose(idx) => {
+                self.context_menu = None;
+                self.close_tab(idx)
+            }
             HitTarget::CaptionMinimize => {
                 self.minimized = true;
                 true
@@ -2758,6 +3537,8 @@ impl WindowsTerminalWin11Recomp {
             }
             HitTarget::Pane(pane_id) => {
                 self.dropdown_open = false;
+                self.dropdown_selected = None;
+                self.context_menu = None;
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     tab.active_pane_id = pane_id;
                     true
@@ -2765,15 +3546,128 @@ impl WindowsTerminalWin11Recomp {
                     false
                 }
             }
+            HitTarget::PaneDivider(div_idx) => {
+                self.dropdown_open = false;
+                self.context_menu = None;
+                if let Some(div) = layout.pane_dividers.get(div_idx) {
+                    self.dragging_divider = Some(div.split_path.clone());
+                    true
+                } else {
+                    false
+                }
+            }
             HitTarget::TitleBarDrag | HitTarget::None => {
+                let mut changed = false;
                 if self.dropdown_open {
                     self.dropdown_open = false;
+                    self.dropdown_selected = None;
+                    changed = true;
+                }
+                if self.context_menu.is_some() {
+                    self.context_menu = None;
+                    changed = true;
+                }
+                changed
+            }
+        }
+    }
+
+    pub fn handle_right_click(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if self.active_dialog.is_some() {
+            return false;
+        }
+        self.dropdown_open = false;
+        self.dropdown_selected = None;
+        match self.hit_test(x, y, width, height) {
+            HitTarget::Tab(idx) | HitTarget::TabClose(idx) => {
+                if idx < self.tabs.len() {
+                    self.context_menu = Some(ContextMenuState {
+                        kind: ContextMenuKind::Tab(idx),
+                        x,
+                        y,
+                        selected: None,
+                    });
+                    return true;
+                }
+                false
+            }
+            HitTarget::Pane(pane_id) => {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.active_pane_id = pane_id;
+                }
+                self.context_menu = Some(ContextMenuState {
+                    kind: ContextMenuKind::Pane(pane_id),
+                    x,
+                    y,
+                    selected: None,
+                });
+                true
+            }
+            _ => {
+                if self.context_menu.is_some() {
+                    self.context_menu = None;
                     true
                 } else {
                     false
                 }
             }
         }
+    }
+
+    pub fn handle_middle_click(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        match self.hit_test(x, y, width, height) {
+            HitTarget::Tab(idx) | HitTarget::TabClose(idx) => self.close_tab(idx),
+            HitTarget::NewTabButton => self.handle_command(IDM_DUPLICATE_TAB),
+            _ => false,
+        }
+    }
+
+    pub fn handle_mouse_down(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        self.handle_click(x, y, width, height)
+    }
+
+    pub fn handle_mouse_move(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if let Some(path) = self.dragging_divider.clone() {
+            let layout = self.compute_layout(width, height);
+            if let Some(div) = layout.pane_dividers.iter().find(|d| d.split_path == path) {
+                let pr = div.parent_rect;
+                let new_pct = match div.direction {
+                    SplitDirection::Vertical => {
+                        let denom = (pr.w - PANE_DIVIDER_PX).max(1);
+                        (((x - pr.x) * 100) / denom).clamp(15, 85) as u8
+                    }
+                    SplitDirection::Horizontal => {
+                        let denom = (pr.h - PANE_DIVIDER_PX).max(1);
+                        (((y - pr.y) * 100) / denom).clamp(15, 85) as u8
+                    }
+                };
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    return tab.root.set_ratio_at_path(&path, new_pct);
+                }
+            }
+            return false;
+        }
+
+        let target = self.hit_test(x, y, width, height);
+        let changed = self.hovered_target != target;
+        self.hovered_target = target;
+        if let HitTarget::DropdownItem(cmd_id) = target {
+            if let Some(pos) = MENU_NEW_TAB_DROPDOWN.iter().position(|it| it.id == cmd_id) {
+                self.dropdown_selected = Some(pos);
+            }
+        } else if let HitTarget::ContextMenuItem(cmd_id) = target {
+            if let Some(ref mut cm) = self.context_menu {
+                let items = context_menu_items_for(cm.kind);
+                if let Some(pos) = items.iter().position(|it| it.id == cmd_id) {
+                    cm.selected = Some(pos);
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn handle_mouse_up(&mut self) -> bool {
+        self.dragging_divider.take().is_some()
     }
 
     fn handle_dialog_control_click(&mut self, ctrl_id: u32) -> bool {
@@ -2854,10 +3748,15 @@ impl WindowsTerminalWin11Recomp {
                     }
                     true
                 }
+                IDC_SETTINGS_OPACITY | IDC_SETTINGS_FONT_FACE | IDC_SETTINGS_FONT_SIZE => {
+                    self.settings_focus_control = ctrl_id;
+                    true
+                }
                 IDC_SETTINGS_OPEN_JSON => self.handle_command(IDM_SETTINGS_JSON),
                 IDOK => {
-                    self.settings_json_buffer = self.settings.to_json();
+                    self.apply_settings_dialog_fields();
                     self.active_dialog = None;
+                    self.settings_focus_control = 0;
                     true
                 }
                 _ => false,
@@ -2962,9 +3861,12 @@ impl WindowsTerminalWin11Recomp {
             self.render_panes(&mut buf, w, h, &layout);
         }
 
-        // 4. Render New Tab dropdown menu if open.
+        // 4. Render New Tab dropdown menu or right-click context menu if open.
         if let Some(dd_rect) = layout.dropdown_rect {
             self.render_dropdown(&mut buf, w, h, dd_rect, &layout.dropdown_items, dark);
+        }
+        if let Some(cm_rect) = layout.context_menu_rect {
+            self.render_context_menu(&mut buf, w, h, cm_rect, &layout.context_menu_items, dark);
         }
 
         // 5. Render active modal/overlay dialog via RecompDialogTree + uxtheme.
@@ -3013,6 +3915,8 @@ impl WindowsTerminalWin11Recomp {
                 continue;
             };
             let is_active = item.tab_index == self.active_tab;
+            let is_hovered = self.hovered_target == HitTarget::Tab(item.tab_index)
+                || self.hovered_target == HitTarget::TabClose(item.tab_index);
             let bg = if let Some(custom) = tab.tab_color {
                 if is_active {
                     custom
@@ -3029,6 +3933,12 @@ impl WindowsTerminalWin11Recomp {
                 } else {
                     scheme.background
                 }
+            } else if is_hovered {
+                if dark {
+                    [0x3A, 0x3A, 0x3E, 0xB8]
+                } else {
+                    [0xE6, 0xE6, 0xEB, 0xC8]
+                }
             } else if dark {
                 [0x2C, 0x2C, 0x2C, 0x80]
             } else {
@@ -3036,21 +3946,46 @@ impl WindowsTerminalWin11Recomp {
             };
 
             let r = item.tab_rect;
-            blend_rect(buf, w, h, r, bg);
+            blend_rounded_top_rect(buf, w, h, r, bg);
             if is_active {
                 // Top accent line for active Win11 tab.
-                let accent = tab.tab_color.unwrap_or([0x60, 0xCD, 0xFF, 0xFF]);
+                let accent = tab.tab_color.unwrap_or(if dark {
+                    [0x60, 0xCD, 0xFF, 0xFF]
+                } else {
+                    [0x00, 0x5F, 0xB8, 0xFF]
+                });
                 fill_rect(
                     buf,
                     w,
                     h,
                     PxRect {
-                        x: r.x + 2,
+                        x: r.x + 3,
                         y: r.y,
-                        w: (r.w - 4).max(1),
+                        w: (r.w - 6).max(1),
                         h: 2,
                     },
                     accent,
+                );
+            } else if item.tab_index + 1 < layout.tabs.len()
+                && item.tab_index + 1 != self.active_tab
+            {
+                // Subtle vertical separator between inactive tabs.
+                let sep_col = if dark {
+                    [0xFF, 0xFF, 0xFF, 0x22]
+                } else {
+                    [0x00, 0x00, 0x00, 0x22]
+                };
+                blend_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: r.x + r.w,
+                        y: r.y + 8,
+                        w: 1,
+                        h: (r.h - 14).max(4),
+                    },
+                    sep_col,
                 );
             }
 
@@ -3074,35 +4009,58 @@ impl WindowsTerminalWin11Recomp {
                 badge_r.x + badge_r.w,
             );
 
-            // Tab title.
-            let title = tab.display_title();
+            // Tab title (with zoom indicator when pane is zoomed).
+            let raw_title = tab.display_title();
+            let title = if tab.zoomed && tab.root.pane_count() > 1 {
+                format!("[Z] {}", raw_title)
+            } else {
+                raw_title
+            };
             let title_col = if is_active { text_col } else { muted_col };
-            draw_text_rgba32(
-                buf,
-                w,
-                r.x + 34,
-                r.y + 9,
-                &title,
-                title_col,
-                TextStyle::regular(11.0),
-                item.close_rect.x - 4,
-            );
+            if item.close_rect.x > r.x + 38 {
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    r.x + 34,
+                    r.y + 9,
+                    &title,
+                    title_col,
+                    TextStyle::regular(11.0),
+                    item.close_rect.x - 4,
+                );
+            }
 
-            // Close 'x' glyph.
+            // Close 'x' glyph with hover pill.
+            let close_hovered = self.hovered_target == HitTarget::TabClose(item.tab_index);
+            if close_hovered {
+                let pill = if dark {
+                    [0xFF, 0xFF, 0xFF, 0x24]
+                } else {
+                    [0x00, 0x00, 0x00, 0x1A]
+                };
+                blend_rect(buf, w, h, item.close_rect, pill);
+            }
             draw_text_rgba32(
                 buf,
                 w,
                 item.close_rect.x + 4,
                 item.close_rect.y + 2,
                 "x",
-                muted_col,
+                if close_hovered { text_col } else { muted_col },
                 TextStyle::regular(11.0),
                 item.close_rect.x + item.close_rect.w,
             );
         }
 
         if let Some(btn) = layout.new_tab_btn {
-            let face = if dark {
+            let hovered = self.hovered_target == HitTarget::NewTabButton;
+            let face = if hovered {
+                if dark {
+                    [0x46, 0x46, 0x4A, 0xDC]
+                } else {
+                    [0xD2, 0xD2, 0xD8, 0xE0]
+                }
+            } else if dark {
                 [0x32, 0x32, 0x32, 0xC0]
             } else {
                 [0xE2, 0xE2, 0xE2, 0xD0]
@@ -3121,8 +4079,15 @@ impl WindowsTerminalWin11Recomp {
         }
 
         if let Some(btn) = layout.dropdown_btn {
+            let hovered = self.hovered_target == HitTarget::DropdownButton;
             let face = if self.dropdown_open {
                 [0x00, 0x78, 0xD4, 0xE0]
+            } else if hovered {
+                if dark {
+                    [0x46, 0x46, 0x4A, 0xDC]
+                } else {
+                    [0xD2, 0xD2, 0xD8, 0xE0]
+                }
             } else if dark {
                 [0x32, 0x32, 0x32, 0xC0]
             } else {
@@ -3141,17 +4106,95 @@ impl WindowsTerminalWin11Recomp {
             );
         }
 
-        // Caption buttons: minimize, maximize/restore, close.
+        // Caption buttons: crisp geometric Win11 minimize, maximize/restore, close.
+        let cap_hover = if dark {
+            [0xFF, 0xFF, 0xFF, 0x1C]
+        } else {
+            [0x00, 0x00, 0x00, 0x14]
+        };
         if let Some(r) = layout.caption_min {
-            draw_text_rgba32(buf, w, r.x + 18, r.y + 13, "_", text_col, TextStyle::regular(12.0), r.x + r.w);
+            if self.hovered_target == HitTarget::CaptionMinimize {
+                blend_rect(buf, w, h, r, cap_hover);
+            }
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: r.x + 18,
+                    y: r.y + 20,
+                    w: 10,
+                    h: 1,
+                },
+                text_col,
+            );
         }
         if let Some(r) = layout.caption_max {
-            let sym = if self.maximized { "[]" } else { "[]" };
-            draw_text_rgba32(buf, w, r.x + 16, r.y + 13, sym, text_col, TextStyle::regular(11.0), r.x + r.w);
+            if self.hovered_target == HitTarget::CaptionMaximize {
+                blend_rect(buf, w, h, r, cap_hover);
+            }
+            if self.maximized {
+                // Restore icon: two overlapping 8x8 squares.
+                draw_rect_outline(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: r.x + 20,
+                        y: r.y + 14,
+                        w: 8,
+                        h: 8,
+                    },
+                    text_col,
+                );
+                draw_rect_outline(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: r.x + 18,
+                        y: r.y + 16,
+                        w: 8,
+                        h: 8,
+                    },
+                    text_col,
+                );
+            } else {
+                // Maximize icon: crisp 10x10 square.
+                draw_rect_outline(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: r.x + 18,
+                        y: r.y + 15,
+                        w: 10,
+                        h: 10,
+                    },
+                    text_col,
+                );
+            }
         }
         if let Some(r) = layout.caption_close {
-            blend_rect(buf, w, h, r, [0xC4, 0x2B, 0x1C, 0x40]);
-            draw_text_rgba32(buf, w, r.x + 18, r.y + 13, "X", text_col, TextStyle::regular(12.0), r.x + r.w);
+            let close_hot = self.hovered_target == HitTarget::CaptionClose;
+            let close_bg = if close_hot {
+                [0xC4, 0x2B, 0x1C, 0xFF]
+            } else {
+                [0xC4, 0x2B, 0x1C, 0x28]
+            };
+            let glyph_col = if close_hot {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            } else {
+                text_col
+            };
+            blend_rect(buf, w, h, r, close_bg);
+            for d in 0..9 {
+                let px1 = r.x + 19 + d;
+                let py1 = r.y + 15 + d;
+                let px2 = r.x + 27 - d;
+                fill_rect(buf, w, h, PxRect { x: px1, y: py1, w: 1, h: 1 }, glyph_col);
+                fill_rect(buf, w, h, PxRect { x: px2, y: py1, w: 1, h: 1 }, glyph_col);
+            }
         }
     }
 
@@ -3186,12 +4229,35 @@ impl WindowsTerminalWin11Recomp {
             blend_rect(buf, w, h, *rect, bg);
 
             if multi_pane {
-                let border_col = if is_active {
-                    [0x60, 0xCD, 0xFF, 0xFF]
+                let dark = self.settings.theme.is_dark();
+                if is_active {
+                    let accent = if dark {
+                        [0x60, 0xCD, 0xFF, 0xFF]
+                    } else {
+                        [0x00, 0x5F, 0xB8, 0xFF]
+                    };
+                    draw_rect_outline(buf, w, h, *rect, accent);
+                    draw_rect_outline(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: rect.x + 1,
+                            y: rect.y + 1,
+                            w: (rect.w - 2).max(1),
+                            h: (rect.h - 2).max(1),
+                        },
+                        accent,
+                    );
                 } else {
-                    [0x45, 0x45, 0x45, 0xFF]
-                };
-                draw_rect_outline(buf, w, h, *rect, border_col);
+                    let veil = if dark {
+                        [0x00, 0x00, 0x00, 0x24]
+                    } else {
+                        [0xFF, 0xFF, 0xFF, 0x20]
+                    };
+                    blend_rect(buf, w, h, *rect, veil);
+                    draw_rect_outline(buf, w, h, *rect, [0x45, 0x45, 0x4A, 0xFF]);
+                }
             }
 
             let pad_x = rect.x + 8;
@@ -3217,7 +4283,18 @@ impl WindowsTerminalWin11Recomp {
                 };
                 // Highlight Find matches if active pane and query present.
                 if is_active && !self.find_query.is_empty() {
-                    if self.find_matches.iter().any(|(li, _)| *li == line_idx) {
+                    let is_current_match = self
+                        .find_matches
+                        .get(self.find_cursor)
+                        .is_some_and(|(li, _)| *li == line_idx);
+                    let has_match =
+                        is_current_match || self.find_matches.iter().any(|(li, _)| *li == line_idx);
+                    if has_match {
+                        let hl = if is_current_match {
+                            [0xD1, 0x69, 0x00, 0xD0]
+                        } else {
+                            scheme.selection_bg
+                        };
                         blend_rect(
                             buf,
                             w,
@@ -3225,10 +4302,10 @@ impl WindowsTerminalWin11Recomp {
                             PxRect {
                                 x: pad_x - 2,
                                 y: cy,
-                                w: (rect.w - 12).max(1),
+                                w: (rect.w - 16).max(1),
                                 h: line_h,
                             },
-                            scheme.selection_bg,
+                            hl,
                         );
                     }
                 }
@@ -3266,6 +4343,65 @@ impl WindowsTerminalWin11Recomp {
                     );
                 }
             }
+
+            // Sleek Win11 scrollbar thumb when scrollback exceeds visible rows.
+            if total_lines > max_lines && rect.h > 24 {
+                let track_h = rect.h - 12;
+                let thumb_h = ((max_lines as i32 * track_h) / total_lines as i32).clamp(18, track_h);
+                let max_off = total_lines.saturating_sub(max_lines).max(1);
+                let scroll_ratio = 1.0 - (pane.scroll_offset.min(max_off) as f32 / max_off as f32);
+                let thumb_y = rect.y + 6 + ((track_h - thumb_h) as f32 * scroll_ratio) as i32;
+                let thumb_col = if is_active {
+                    [0x9A, 0x9A, 0xA0, 0xB8]
+                } else {
+                    [0x70, 0x70, 0x76, 0x70]
+                };
+                blend_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: rect.x + rect.w - 6,
+                        y: thumb_y,
+                        w: 4,
+                        h: thumb_h,
+                    },
+                    thumb_col,
+                );
+            }
+        }
+
+        // Render interactive split pane dividers.
+        let dark = self.settings.theme.is_dark();
+        for (idx, div) in layout.pane_dividers.iter().enumerate() {
+            let is_dragged = self.dragging_divider.as_deref() == Some(div.split_path.as_slice());
+            let is_hovered = self.hovered_target == HitTarget::PaneDivider(idx);
+            let col = if is_dragged || is_hovered {
+                if dark {
+                    [0x60, 0xCD, 0xFF, 0xFF]
+                } else {
+                    [0x00, 0x5F, 0xB8, 0xFF]
+                }
+            } else if dark {
+                [0x3E, 0x3E, 0x44, 0xFF]
+            } else {
+                [0xC8, 0xC8, 0xD0, 0xFF]
+            };
+            let draw_r = match div.direction {
+                SplitDirection::Vertical => PxRect {
+                    x: div.rect.x + 2,
+                    y: div.rect.y,
+                    w: PANE_DIVIDER_PX,
+                    h: div.rect.h,
+                },
+                SplitDirection::Horizontal => PxRect {
+                    x: div.rect.x,
+                    y: div.rect.y + 2,
+                    w: div.rect.w,
+                    h: PANE_DIVIDER_PX,
+                },
+            };
+            fill_rect(buf, w, h, draw_r, col);
         }
     }
 
@@ -3336,47 +4472,253 @@ impl WindowsTerminalWin11Recomp {
         dark: bool,
     ) {
         let bg = if dark {
-            [0x2C, 0x2C, 0x2C, 0xFA]
+            [0x2A, 0x2A, 0x2F, 0xF5]
         } else {
-            [0xF9, 0xF9, 0xF9, 0xFA]
+            [0xFA, 0xFA, 0xFC, 0xF6]
         };
         let border = if dark {
-            [0x48, 0x48, 0x48, 0xFF]
+            [0x4C, 0x4C, 0x54, 0xFF]
         } else {
-            [0xC8, 0xC8, 0xC8, 0xFF]
+            [0xC6, 0xC6, 0xCE, 0xFF]
         };
         let fg = if dark {
             [0xF3, 0xF3, 0xF3, 0xFF]
         } else {
             [0x1A, 0x1A, 0x1A, 0xFF]
         };
+        let muted = if dark {
+            [0x9C, 0x9C, 0xA4, 0xFF]
+        } else {
+            [0x66, 0x66, 0x6E, 0xFF]
+        };
+        let hover_bg = if dark {
+            [0x3E, 0x3E, 0x46, 0xE8]
+        } else {
+            [0xE6, 0xEA, 0xF2, 0xE8]
+        };
+        let default_kind = self.settings.default_profile_kind();
+
+        // Subtle drop shadow under flyout.
+        blend_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: dd_rect.x + 2,
+                y: dd_rect.y + 3,
+                w: dd_rect.w,
+                h: dd_rect.h,
+            },
+            [0x00, 0x00, 0x00, 0x48],
+        );
         blend_rect(buf, w, h, dd_rect, bg);
         draw_rect_outline(buf, w, h, dd_rect, border);
 
-        for item in items {
+        for (idx, item) in items.iter().enumerate() {
             if item.is_separator {
                 fill_rect(
                     buf,
                     w,
                     h,
                     PxRect {
-                        x: item.rect.x + 4,
+                        x: item.rect.x + 6,
                         y: item.rect.y + 3,
-                        w: (item.rect.w - 8).max(1),
+                        w: (item.rect.w - 12).max(1),
                         h: 1,
                     },
                     border,
                 );
-            } else {
-                let clean = item.label.replace('\t', "  ");
+                continue;
+            }
+            let is_hot = self.dropdown_selected == Some(idx)
+                || self.hovered_target == HitTarget::DropdownItem(item.cmd_id);
+            if is_hot {
+                blend_rect(buf, w, h, item.rect, hover_bg);
+            }
+
+            let (name_part, shortcut_part) = match item.label.split_once('\t') {
+                Some((n, s)) => (n, Some(s)),
+                None => (item.label, None),
+            };
+
+            let mut text_x = item.rect.x + 8;
+            if let Some(prof) = profile_for_new_tab_cmd(item.cmd_id) {
+                let badge_r = PxRect {
+                    x: item.rect.x + 6,
+                    y: item.rect.y + 5,
+                    w: 20,
+                    h: 16,
+                };
+                fill_rect(buf, w, h, badge_r, prof.badge_color());
                 draw_text_rgba32(
                     buf,
                     w,
-                    item.rect.x + 8,
+                    badge_r.x + 3,
+                    badge_r.y + 2,
+                    prof.badge_text(),
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    TextStyle::bold(10.0),
+                    badge_r.x + badge_r.w,
+                );
+                if prof == default_kind {
+                    let accent = if dark {
+                        [0x60, 0xCD, 0xFF, 0xFF]
+                    } else {
+                        [0x00, 0x5F, 0xB8, 0xFF]
+                    };
+                    fill_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: item.rect.x + 1,
+                            y: item.rect.y + 6,
+                            w: 2,
+                            h: 14,
+                        },
+                        accent,
+                    );
+                }
+                text_x = badge_r.x + badge_r.w + 8;
+            }
+
+            let shortcut_w = shortcut_part
+                .map(|s| measure_text_px(s, TextStyle::regular(10.0)) + 10)
+                .unwrap_or(0);
+            let name_max_x = (item.rect.x + item.rect.w - shortcut_w - 4).max(text_x + 12);
+            let is_default_prof = profile_for_new_tab_cmd(item.cmd_id) == Some(default_kind);
+            let name_style = if is_default_prof {
+                TextStyle::bold(11.0)
+            } else {
+                TextStyle::regular(11.0)
+            };
+            draw_text_rgba32(
+                buf,
+                w,
+                text_x,
+                item.rect.y + 6,
+                name_part,
+                fg,
+                name_style,
+                name_max_x,
+            );
+            if let Some(sc) = shortcut_part {
+                let sc_x = (item.rect.x + item.rect.w - shortcut_w + 4).max(name_max_x + 2);
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    sc_x,
+                    item.rect.y + 7,
+                    sc,
+                    muted,
+                    TextStyle::regular(10.0),
+                    item.rect.x + item.rect.w - 4,
+                );
+            }
+        }
+    }
+
+    fn render_context_menu(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        cm_rect: PxRect,
+        items: &[DropdownLayoutItem],
+        dark: bool,
+    ) {
+        let bg = if dark {
+            [0x2A, 0x2A, 0x2F, 0xF5]
+        } else {
+            [0xFA, 0xFA, 0xFC, 0xF6]
+        };
+        let border = if dark {
+            [0x4C, 0x4C, 0x54, 0xFF]
+        } else {
+            [0xC6, 0xC6, 0xCE, 0xFF]
+        };
+        let fg = if dark {
+            [0xF3, 0xF3, 0xF3, 0xFF]
+        } else {
+            [0x1A, 0x1A, 0x1A, 0xFF]
+        };
+        let muted = if dark {
+            [0x9C, 0x9C, 0xA4, 0xFF]
+        } else {
+            [0x66, 0x66, 0x6E, 0xFF]
+        };
+        let hover_bg = if dark {
+            [0x3E, 0x3E, 0x46, 0xE8]
+        } else {
+            [0xE6, 0xEA, 0xF2, 0xE8]
+        };
+        let selected_idx = self.context_menu.as_ref().and_then(|c| c.selected);
+
+        blend_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: cm_rect.x + 2,
+                y: cm_rect.y + 3,
+                w: cm_rect.w,
+                h: cm_rect.h,
+            },
+            [0x00, 0x00, 0x00, 0x48],
+        );
+        blend_rect(buf, w, h, cm_rect, bg);
+        draw_rect_outline(buf, w, h, cm_rect, border);
+
+        for (idx, item) in items.iter().enumerate() {
+            if item.is_separator {
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: item.rect.x + 6,
+                        y: item.rect.y + 3,
+                        w: (item.rect.w - 12).max(1),
+                        h: 1,
+                    },
+                    border,
+                );
+                continue;
+            }
+            let is_hot = selected_idx == Some(idx)
+                || (item.cmd_id != 0
+                    && self.hovered_target == HitTarget::ContextMenuItem(item.cmd_id));
+            if is_hot {
+                blend_rect(buf, w, h, item.rect, hover_bg);
+            }
+            let (name_part, shortcut_part) = match item.label.split_once('\t') {
+                Some((n, s)) => (n, Some(s)),
+                None => (item.label, None),
+            };
+            let shortcut_w = shortcut_part
+                .map(|s| measure_text_px(s, TextStyle::regular(10.0)) + 10)
+                .unwrap_or(0);
+            let name_max_x = (item.rect.x + item.rect.w - shortcut_w - 4).max(item.rect.x + 16);
+            draw_text_rgba32(
+                buf,
+                w,
+                item.rect.x + 10,
+                item.rect.y + 5,
+                name_part,
+                if item.cmd_id == 0 { muted } else { fg },
+                TextStyle::regular(11.0),
+                name_max_x,
+            );
+            if let Some(sc) = shortcut_part {
+                let sc_x = (item.rect.x + item.rect.w - shortcut_w + 4).max(name_max_x + 2);
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    sc_x,
                     item.rect.y + 6,
-                    &clean,
-                    fg,
-                    TextStyle::regular(11.0),
+                    sc,
+                    muted,
+                    TextStyle::regular(10.0),
                     item.rect.x + item.rect.w - 4,
                 );
             }
@@ -3580,8 +4922,54 @@ impl WindowsTerminalWin11Recomp {
 }
 
 // ---------------------------------------------------------------------------
-// Software RGBA32 Compositing Helpers (Acrylic, Mica, Mica Alt, Opaque)
+// Menu Helpers & Software RGBA32 Compositing (Acrylic, Mica, Mica Alt, Opaque)
 // ---------------------------------------------------------------------------
+
+fn profile_for_new_tab_cmd(cmd_id: u32) -> Option<ProfileKind> {
+    match cmd_id {
+        IDM_NEW_TAB_POWERSHELL => Some(ProfileKind::PowerShell),
+        IDM_NEW_TAB_CMD => Some(ProfileKind::Cmd),
+        IDM_NEW_TAB_UBUNTU => Some(ProfileKind::Ubuntu),
+        IDM_NEW_TAB_BASH => Some(ProfileKind::GitBash),
+        _ => None,
+    }
+}
+
+fn context_menu_items_for(kind: ContextMenuKind) -> &'static [RecompMenuItem] {
+    match kind {
+        ContextMenuKind::Tab(_) => MENU_TAB_CONTEXT,
+        ContextMenuKind::Pane(_) => MENU_PANE_CONTEXT,
+    }
+}
+
+fn blend_rounded_top_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
+    if r.w <= 4 || r.h <= 4 {
+        blend_rect(buf, w, h, r, col);
+        return;
+    }
+    // Top 1px row inset by 2px on each side, second row inset by 1px, remainder full width.
+    blend_rect(
+        buf,
+        w,
+        h,
+        PxRect { x: r.x + 2, y: r.y, w: r.w - 4, h: 1 },
+        col,
+    );
+    blend_rect(
+        buf,
+        w,
+        h,
+        PxRect { x: r.x + 1, y: r.y + 1, w: r.w - 2, h: 1 },
+        col,
+    );
+    blend_rect(
+        buf,
+        w,
+        h,
+        PxRect { x: r.x, y: r.y + 2, w: r.w, h: r.h - 2 },
+        col,
+    );
+}
 
 fn render_backdrop(
     buf: &mut [u8],
@@ -3603,16 +4991,14 @@ fn render_backdrop(
             }
         }
         BackdropMaterial::Mica | BackdropMaterial::MicaAlt => {
-            // Subtle Windows 11 Bloom wallpaper tint blended into WinUI 3 base.
-            let tint_strength = if material == BackdropMaterial::MicaAlt {
-                34i32
-            } else {
-                20i32
-            };
-            let (base_r, base_g, base_b) = if dark {
-                (26i32, 28i32, 34i32)
-            } else {
-                (236i32, 240i32, 246i32)
+            // Windows 11 Bloom wallpaper luminosity tint blended into WinUI 3 Mica/MicaAlt base.
+            let is_alt = material == BackdropMaterial::MicaAlt;
+            let tint_strength = if is_alt { 36i32 } else { 22i32 };
+            let (base_r, base_g, base_b) = match (is_alt, dark) {
+                (false, true) => (28i32, 30i32, 36i32),
+                (false, false) => (238i32, 242i32, 248i32),
+                (true, true) => (20i32, 23i32, 30i32),
+                (true, false) => (226i32, 233i32, 244i32),
             };
             let wf = w.max(1) as i32;
             let hf = h.max(1) as i32;
@@ -3622,10 +5008,16 @@ fn render_backdrop(
                 for x in 0..w {
                     let gx = (x as i32 * 255) / wf;
                     let bloom_b = ((gx + 255 - gy) * tint_strength) / 510;
-                    let bloom_g = ((gx * tint_strength) / 510) / 2;
-                    let r = (base_r + bloom_g / 3).clamp(0, 255) as u8;
-                    let g = (base_g + bloom_g).clamp(0, 255) as u8;
-                    let b = (base_b + bloom_b).clamp(0, 255) as u8;
+                    let bloom_g = (((gx * 2 + gy) * tint_strength) / 765) / 2;
+                    let bloom_r = (((255 - gx) * tint_strength) / 510) / 4;
+                    let edge_boost = if y == 0 {
+                        if dark { 14 } else { -8 }
+                    } else {
+                        0
+                    };
+                    let r = (base_r + bloom_r + edge_boost).clamp(0, 255) as u8;
+                    let g = (base_g + bloom_g + edge_boost).clamp(0, 255) as u8;
+                    let b = (base_b + bloom_b + edge_boost).clamp(0, 255) as u8;
                     let i = row + x * 4;
                     buf[i] = r;
                     buf[i + 1] = g;
@@ -3635,7 +5027,7 @@ fn render_backdrop(
             }
         }
         BackdropMaterial::Acrylic => {
-            // Simulated translucent acrylic blur + fine deterministic luminance noise.
+            // Translucent Win11 acrylic blur + luminosity tint + fine deterministic grain.
             let alpha = acrylic_opacity.clamp(20, 100) as i32;
             let (tint_r, tint_g, tint_b) = if dark {
                 (24i32, 26i32, 32i32)
@@ -3649,18 +5041,26 @@ fn render_backdrop(
                 let wy = (y as i32 * 96) / hf;
                 for x in 0..w {
                     let wx = (x as i32 * 96) / wf;
-                    // Simulated blurred desktop wallpaper behind acrylic.
-                    let bg_r = 28 + (wx / 3);
-                    let bg_g = 56 + ((wx + wy) / 3);
-                    let bg_b = 112 + (wy / 2);
+                    // Multi-lobe blurred desktop wallpaper behind acrylic.
+                    let bg_r = 26 + (wx / 3) + ((96 - wy) / 6);
+                    let bg_g = 52 + ((wx + wy) / 3);
+                    let bg_b = 114 + (wy / 2) + (wx / 5);
                     // Deterministic fine acrylic grain (-3..=+3).
                     let hash = ((x as u32).wrapping_mul(374_761_393)
                         ^ (y as u32).wrapping_mul(668_265_263))
                         .wrapping_mul(1_274_126_177);
                     let noise = ((hash >> 24) % 7) as i32 - 3;
-                    let r = ((tint_r * alpha + bg_r * (100 - alpha)) / 100 + noise).clamp(0, 255) as u8;
-                    let g = ((tint_g * alpha + bg_g * (100 - alpha)) / 100 + noise).clamp(0, 255) as u8;
-                    let b = ((tint_b * alpha + bg_b * (100 - alpha)) / 100 + noise).clamp(0, 255) as u8;
+                    let frost = if y == 0 || x == 0 {
+                        if dark { 12 } else { 6 }
+                    } else {
+                        0
+                    };
+                    let r = ((tint_r * alpha + bg_r * (100 - alpha)) / 100 + noise + frost)
+                        .clamp(0, 255) as u8;
+                    let g = ((tint_g * alpha + bg_g * (100 - alpha)) / 100 + noise + frost)
+                        .clamp(0, 255) as u8;
+                    let b = ((tint_b * alpha + bg_b * (100 - alpha)) / 100 + noise + frost)
+                        .clamp(0, 255) as u8;
                     let i = row + x * 4;
                     buf[i] = r;
                     buf[i + 1] = g;
@@ -4075,5 +5475,279 @@ mod tests {
 
         assert!(wt.handle_accel(FVIRTKEY, 0x7A)); // F11 fullscreen
         assert!(wt.fullscreen);
+    }
+
+    #[test]
+    fn tab_close_preserves_active_tab_reopen_reorder_and_middle_click() {
+        let mut wt = WindowsTerminalWin11Recomp::new();
+        wt.open_tab(ProfileKind::Cmd);
+        wt.open_tab(ProfileKind::Ubuntu);
+        wt.open_tab(ProfileKind::GitBash);
+        // Active tab is 3 (GitBash). Closing tab 0 (PowerShell) should keep GitBash active (now index 2).
+        assert_eq!(wt.active_tab, 3);
+        assert!(wt.close_tab(0));
+        assert_eq!(wt.tabs.len(), 3);
+        assert_eq!(wt.active_tab, 2);
+        assert_eq!(wt.current_tab().unwrap().active_profile(), ProfileKind::GitBash);
+
+        // Reopen closed tab restores PowerShell at the end and focuses it.
+        assert!(wt.handle_command(IDM_REOPEN_CLOSED_TAB));
+        assert_eq!(wt.tabs.len(), 4);
+        assert_eq!(wt.current_tab().unwrap().active_profile(), ProfileKind::PowerShell);
+
+        // Move tab left and right.
+        let before_idx = wt.active_tab;
+        assert!(wt.handle_command(IDM_MOVE_TAB_LEFT));
+        assert_eq!(wt.active_tab, before_idx - 1);
+        assert_eq!(wt.current_tab().unwrap().active_profile(), ProfileKind::PowerShell);
+        assert!(wt.handle_command(IDM_MOVE_TAB_RIGHT));
+        assert_eq!(wt.active_tab, before_idx);
+
+        // Middle-click on tab 1 closes it.
+        let layout = wt.compute_layout(960, 600);
+        let t1 = layout.tabs[1].tab_rect;
+        assert!(wt.handle_middle_click(t1.x + 10, t1.y + 10, 960, 600));
+        assert_eq!(wt.tabs.len(), 3);
+    }
+
+    #[test]
+    fn tab_width_modes_equal_title_length_and_compact() {
+        let mut wt = WindowsTerminalWin11Recomp::new();
+        wt.open_tab(ProfileKind::Cmd);
+        wt.tabs[0].custom_title = Some("Short".to_string());
+        wt.tabs[1].custom_title = Some("Very Long PowerShell Development Shell".to_string());
+
+        wt.settings.tab_width_mode = "equal".to_string();
+        let eq = wt.compute_layout(960, 600);
+        assert_eq!(eq.tabs[0].tab_rect.w, eq.tabs[1].tab_rect.w);
+
+        wt.settings.tab_width_mode = "titleLength".to_string();
+        let tl = wt.compute_layout(960, 600);
+        assert!(tl.tabs[1].tab_rect.w > tl.tabs[0].tab_rect.w);
+
+        wt.settings.tab_width_mode = "compact".to_string();
+        wt.active_tab = 0;
+        let cmp = wt.compute_layout(960, 600);
+        assert!(cmp.tabs[0].tab_rect.w > cmp.tabs[1].tab_rect.w);
+    }
+
+    #[test]
+    fn profile_dropdown_alt_split_keyboard_nav_and_context_menus() {
+        let mut wt = WindowsTerminalWin11Recomp::new();
+        let layout = wt.compute_layout(960, 600);
+        let dd = layout.dropdown_btn.unwrap();
+        assert!(wt.handle_click(dd.x + 5, dd.y + 5, 960, 600));
+        assert!(wt.dropdown_open);
+
+        // Alt+click Ubuntu in dropdown opens it in a split pane instead of a new tab.
+        let layout_open = wt.compute_layout(960, 600);
+        let ub_item = layout_open
+            .dropdown_items
+            .iter()
+            .find(|i| i.cmd_id == IDM_NEW_TAB_UBUNTU)
+            .unwrap();
+        assert!(wt.handle_click_with_modifiers(
+            ub_item.rect.x + 12,
+            ub_item.rect.y + 8,
+            960,
+            600,
+            true
+        ));
+        assert_eq!(wt.tabs.len(), 1);
+        assert_eq!(wt.current_tab().unwrap().root.pane_count(), 2);
+        assert_eq!(wt.active_pane().unwrap().profile, ProfileKind::Ubuntu);
+
+        // Keyboard navigation in dropdown (Down -> Enter opens PowerShell tab).
+        assert!(wt.handle_click(dd.x + 5, dd.y + 5, 960, 600));
+        assert!(wt.handle_key_down());
+        assert_eq!(wt.dropdown_selected, Some(0));
+        assert!(wt.handle_enter());
+        assert_eq!(wt.tabs.len(), 2);
+        assert!(!wt.dropdown_open);
+
+        // Right-click tab opens tab context menu; Escape dismisses it.
+        let l2 = wt.compute_layout(960, 600);
+        let t0 = l2.tabs[0].tab_rect;
+        assert!(wt.handle_right_click(t0.x + 12, t0.y + 12, 960, 600));
+        assert!(matches!(
+            wt.context_menu.as_ref().map(|c| c.kind),
+            Some(ContextMenuKind::Tab(0))
+        ));
+        let l3 = wt.compute_layout(960, 600);
+        assert!(l3.context_menu_rect.is_some());
+        let dup_item = l3
+            .context_menu_items
+            .iter()
+            .find(|i| i.cmd_id == IDM_DUPLICATE_TAB)
+            .unwrap();
+        assert!(wt.handle_click(dup_item.rect.x + 10, dup_item.rect.y + 8, 960, 600));
+        assert_eq!(wt.tabs.len(), 3);
+        assert!(wt.context_menu.is_none());
+
+        // Right-click pane opens pane context menu; Escape closes it.
+        let l4 = wt.compute_layout(960, 600);
+        let pr = l4.pane_rects[0].1;
+        assert!(wt.handle_right_click(pr.x + 30, pr.y + 30, 960, 600));
+        assert!(matches!(
+            wt.context_menu.as_ref().map(|c| c.kind),
+            Some(ContextMenuKind::Pane(_))
+        ));
+        assert!(wt.handle_escape());
+        assert!(wt.context_menu.is_none());
+    }
+
+    #[test]
+    fn split_pane_divider_drag_resize_equalize_and_swap() {
+        let mut wt = WindowsTerminalWin11Recomp::new();
+        let p1 = wt.current_tab().unwrap().active_pane_id;
+        let p2 = wt
+            .split_active_pane(SplitDirection::Vertical, Some(ProfileKind::GitBash))
+            .unwrap();
+
+        let layout = wt.compute_layout(960, 600);
+        assert_eq!(layout.pane_dividers.len(), 1);
+        let div = &layout.pane_dividers[0];
+        let cx = div.rect.x + div.rect.w / 2;
+        let cy = div.rect.y + div.rect.h / 2;
+        assert_eq!(wt.hit_test(cx, cy, 960, 600), HitTarget::PaneDivider(0));
+
+        // Drag divider to 70% of 960px (~672px).
+        assert!(wt.handle_mouse_down(cx, cy, 960, 600));
+        assert!(wt.dragging_divider.is_some());
+        assert!(wt.handle_mouse_move(672, cy, 960, 600));
+        assert!(wt.handle_mouse_up());
+        assert!(wt.dragging_divider.is_none());
+
+        let after_drag = wt.compute_layout(960, 600);
+        let w1 = after_drag.pane_rects.iter().find(|(id, _)| *id == p1).unwrap().1.w;
+        let w2 = after_drag.pane_rects.iter().find(|(id, _)| *id == p2).unwrap().1.w;
+        assert!(w1 > w2 + 200);
+
+        // Equalize restores 50/50 split.
+        assert!(wt.handle_command(IDM_EQUALIZE_SPLITS));
+        let after_eq = wt.compute_layout(960, 600);
+        let eq_w1 = after_eq.pane_rects.iter().find(|(id, _)| *id == p1).unwrap().1.w;
+        let eq_w2 = after_eq.pane_rects.iter().find(|(id, _)| *id == p2).unwrap().1.w;
+        assert!((eq_w1 - eq_w2).abs() <= 2);
+
+        // Swap pane exchanges left and right positions.
+        let x1_before = after_eq.pane_rects.iter().find(|(id, _)| *id == p1).unwrap().1.x;
+        let x2_before = after_eq.pane_rects.iter().find(|(id, _)| *id == p2).unwrap().1.x;
+        assert!(x1_before < x2_before);
+        assert!(wt.handle_command(IDM_SWAP_PANE));
+        let after_swap = wt.compute_layout(960, 600);
+        let x1_after = after_swap.pane_rects.iter().find(|(id, _)| *id == p1).unwrap().1.x;
+        let x2_after = after_swap.pane_rects.iter().find(|(id, _)| *id == p2).unwrap().1.x;
+        assert!(x1_after > x2_after);
+    }
+
+    #[test]
+    fn shell_history_scrollback_and_extended_commands() {
+        let mut wt = WindowsTerminalWin11Recomp::new();
+        for cmd in ["echo first", "title Build Shell", "cd ..", "env", "ps", "history"] {
+            for ch in cmd.chars() {
+                wt.handle_key_char(ch);
+            }
+            wt.handle_enter();
+        }
+        assert_eq!(wt.current_tab().unwrap().display_title(), "Build Shell");
+        assert_eq!(wt.active_pane().unwrap().cwd, r"C:\Users");
+        assert!(wt
+            .active_pane()
+            .unwrap()
+            .lines
+            .iter()
+            .any(|l| l.text.contains("WT_PROFILE_ID=")));
+        assert!(wt
+            .active_pane()
+            .unwrap()
+            .lines
+            .iter()
+            .any(|l| l.text.contains("WindowsTerminal.exe")));
+
+        // Up/Down arrow navigates command history.
+        assert!(wt.handle_key_up());
+        assert_eq!(wt.active_pane().unwrap().input_buf, "history");
+        assert!(wt.handle_key_up());
+        assert_eq!(wt.active_pane().unwrap().input_buf, "ps");
+        assert!(wt.handle_key_down());
+        assert_eq!(wt.active_pane().unwrap().input_buf, "history");
+        assert!(wt.handle_key_down());
+        assert!(wt.active_pane().unwrap().input_buf.is_empty());
+
+        // Scrollback adjusts scroll_offset.
+        assert!(wt.handle_scroll(3));
+        assert_eq!(wt.active_pane().unwrap().scroll_offset, 3);
+        assert!(wt.handle_scroll(-2));
+        assert_eq!(wt.active_pane().unwrap().scroll_offset, 1);
+    }
+
+    #[test]
+    fn settings_dialog_edit_fields_and_command_palette_navigation() {
+        let mut wt = WindowsTerminalWin11Recomp::new();
+        assert!(wt.handle_command(IDM_SETTINGS_UI));
+
+        // Focus opacity edit field, replace "80" with "65".
+        assert!(wt.handle_dialog_control_click(IDC_SETTINGS_OPACITY));
+        assert!(wt.handle_backspace());
+        assert!(wt.handle_backspace());
+        assert!(wt.handle_key_char('6'));
+        assert!(wt.handle_key_char('5'));
+
+        // Focus font size edit field, replace "12" with "16".
+        assert!(wt.handle_dialog_control_click(IDC_SETTINGS_FONT_SIZE));
+        assert!(wt.handle_backspace());
+        assert!(wt.handle_backspace());
+        assert!(wt.handle_key_char('1'));
+        assert!(wt.handle_key_char('6'));
+
+        // Save applies both edited fields to settings.
+        assert!(wt.handle_dialog_control_click(IDOK));
+        assert_eq!(wt.settings.acrylic_opacity, 65);
+        assert_eq!(wt.settings.font_size, 16);
+
+        // Command palette Up/Down navigation selects different actions.
+        assert!(wt.handle_command(IDM_COMMAND_PALETTE));
+        assert_eq!(wt.palette_selected, 0);
+        assert!(wt.handle_key_down());
+        assert_eq!(wt.palette_selected, 1);
+        assert!(wt.handle_key_up());
+        assert_eq!(wt.palette_selected, 0);
+        assert!(wt.handle_escape());
+        assert!(wt.active_dialog.is_none());
+    }
+
+    #[test]
+    fn acrylic_mica_hover_and_caption_rendering_differences() {
+        let mut wt = WindowsTerminalWin11Recomp::new();
+        let w = 640u32;
+        let h = 400u32;
+
+        // Acrylic opacity changes rendered output.
+        wt.settings.backdrop = BackdropMaterial::Acrylic;
+        wt.settings.acrylic_opacity = 40;
+        let fb_low = wt.render_rgba32(w, h);
+        wt.settings.acrylic_opacity = 90;
+        let fb_high = wt.render_rgba32(w, h);
+        assert_ne!(fb_low, fb_high);
+
+        // Maximized vs unmaximized caption icon renders differently.
+        let fb_norm = wt.render_rgba32(w, h);
+        wt.maximized = true;
+        let fb_max = wt.render_rgba32(w, h);
+        assert_ne!(fb_norm, fb_max);
+
+        // Hovering close button produces distinct highlight frame.
+        let layout = wt.compute_layout(w, h);
+        let close_r = layout.caption_close.unwrap();
+        assert!(wt.handle_mouse_move(close_r.x + 10, close_r.y + 10, w, h));
+        let fb_hover = wt.render_rgba32(w, h);
+        assert_ne!(fb_max, fb_hover);
+
+        // Open profile dropdown and context menu render distinctly.
+        let dd = layout.dropdown_btn.unwrap();
+        assert!(wt.handle_click(dd.x + 5, dd.y + 5, w, h));
+        let fb_dd = wt.render_rgba32(w, h);
+        assert_ne!(fb_hover, fb_dd);
     }
 }

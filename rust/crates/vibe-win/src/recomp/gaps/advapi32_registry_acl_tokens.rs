@@ -11,18 +11,20 @@
 #![forbid(unsafe_code)]
 #![allow(non_snake_case)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::advapi32_hot::{
-    Ace, Acl, Advapi32HotHost, HKey, LStatus, Luid, LuidAndAttributes, RegValueData, RegistryStore,
-    SecurityDescriptor, SecurityImpersonationLevel, SecurityToken, Sid, TokenHandle,
-    TokenInformation, TokenInformationClass, TokenType, ACCESS_ALLOWED_ACE_TYPE,
-    ACCESS_DENIED_ACE_TYPE, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE,
-    ERROR_INVALID_PARAMETER, ERROR_INVALID_SID, ERROR_MORE_DATA, ERROR_NO_SUCH_PRIVILEGE,
-    ERROR_SUCCESS, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_ALL_ACCESS, KEY_READ, REG_EXPAND_SZ,
-    REG_MULTI_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, SE_BACKUP_PRIVILEGE, SE_CHANGE_NOTIFY_PRIVILEGE,
-    SE_DEBUG_PRIVILEGE, SE_IMPERSONATE_PRIVILEGE, SE_PRIVILEGE_ENABLED, SE_RESTORE_PRIVILEGE,
-    SE_SECURITY_PRIVILEGE, SE_SHUTDOWN_PRIVILEGE, SE_TCB_PRIVILEGE, TOKEN_QUERY,
+    Ace, Acl, Advapi32HotHost, GenericMapping, HKey, LStatus, Luid, LuidAndAttributes,
+    RegValueData, RegistryStore, SecurityDescriptor, SecurityImpersonationLevel, SecurityToken,
+    Sid, TokenHandle, TokenInformation, TokenInformationClass, TokenType, ACCESS_ALLOWED_ACE_TYPE,
+    ACCESS_DENIED_ACE_TYPE, DELETE, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND,
+    ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_INVALID_SID, ERROR_MORE_DATA,
+    ERROR_NO_SUCH_PRIVILEGE, ERROR_SUCCESS, HKEY_CLASSES_ROOT, HKEY_CURRENT_CONFIG,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_ALL_ACCESS, KEY_CREATE_SUB_KEY,
+    KEY_READ, KEY_SET_VALUE, KEY_WRITE, MAXIMUM_ALLOWED, READ_CONTROL, REG_EXPAND_SZ,
+    REG_MULTI_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, SE_BACKUP_PRIVILEGE, SE_CHANGE_NOTIFY_PRIVILEGE, SE_DEBUG_PRIVILEGE, SE_IMPERSONATE_PRIVILEGE,
+    SE_PRIVILEGE_ENABLED, SE_RESTORE_PRIVILEGE, SE_SECURITY_PRIVILEGE, SE_SHUTDOWN_PRIVILEGE,
+    SE_TCB_PRIVILEGE, TOKEN_QUERY,
 };
 use crate::recomp::{RecompControlSpec, RecompDialogSpec};
 
@@ -79,6 +81,20 @@ pub const SE_SACL_PRESENT: u16 = 0x0010;
 pub const SE_SACL_DEFAULTED: u16 = 0x0020;
 pub const SE_SELF_RELATIVE: u16 = 0x8000;
 
+/// Win32 `SECURITY_INFORMATION` bitmask flags for `RegGetKeySecurity` / `RegSetKeySecurity`.
+pub const OWNER_SECURITY_INFORMATION: u32 = 0x0000_0001;
+pub const GROUP_SECURITY_INFORMATION: u32 = 0x0000_0002;
+pub const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+pub const SACL_SECURITY_INFORMATION: u32 = 0x0000_0008;
+
+/// Standard access rights used for security descriptor queries and updates.
+pub const WRITE_DAC: u32 = 0x0004_0000;
+pub const WRITE_OWNER: u32 = 0x0008_0000;
+pub const ACCESS_SYSTEM_SECURITY: u32 = 0x0100_0000;
+
+/// Privilege LUID low part for `SeTakeOwnershipPrivilege`.
+pub const SE_TAKE_OWNERSHIP_PRIVILEGE: u32 = 9;
+
 /// `TOKEN_INFORMATION_CLASS` numeric IDs (Win32 `winnt.h`).
 pub const TOKEN_INFO_USER: u32 = 1;
 pub const TOKEN_INFO_GROUPS: u32 = 2;
@@ -131,25 +147,31 @@ pub const SERVICE_RUNNING: u32 = 4;
 /// Complete list of `advapi32.dll` imports covered by this compatibility module.
 pub const COVERED_ADVAPI32_EXPORTS: &[&str] = &[
     "RegOpenKeyExA",
+    "RegOpenKeyExW",
     "RegOpenKeyA",
     "RegOpenKeyW",
     "RegCreateKeyA",
     "RegCreateKeyW",
     "RegCreateKeyExA",
+    "RegCreateKeyExW",
     "RegQueryValueExA",
     "RegQueryValueA",
     "RegQueryValueW",
     "RegSetValueExA",
+    "RegSetValueExW",
     "RegSetValueA",
     "RegSetValueW",
     "RegDeleteKeyA",
     "RegDeleteKeyW",
     "RegDeleteValueA",
+    "RegDeleteValueW",
     "RegEnumKeyA",
     "RegEnumKeyW",
     "RegEnumKeyExA",
     "RegEnumValueA",
     "RegFlushKey",
+    "RegGetKeySecurity",
+    "RegSetKeySecurity",
     "RegSaveKeyW",
     "RegSaveKeyExW",
     "RegRestoreKeyW",
@@ -1196,6 +1218,7 @@ struct HiveSnapshotNode {
     name: String,
     class: String,
     values: Vec<(String, u32, Vec<u8>)>,
+    security_descriptor: Option<Vec<u8>>,
     subkeys: Vec<HiveSnapshotNode>,
 }
 
@@ -1207,8 +1230,21 @@ fn compute_regf_checksum(header_prefix: &[u8]) -> u32 {
     xor_sum
 }
 
-fn capture_subtree(store: &mut RegistryStore, hkey: HKey, name: String) -> Result<HiveSnapshotNode, LStatus> {
+fn normalize_reg_path(path: &str) -> String {
+    path.trim_matches('\\').to_ascii_uppercase()
+}
+
+fn capture_subtree(
+    store: &mut RegistryStore,
+    key_acls: &BTreeMap<String, BinarySecurityDescriptor>,
+    hkey: HKey,
+    name: String,
+) -> Result<HiveSnapshotNode, LStatus> {
     let info = store.RegQueryInfoKeyW(hkey)?;
+    let security_descriptor = store
+        .handle_path(hkey)
+        .and_then(|p| key_acls.get(&normalize_reg_path(&p)))
+        .map(BinarySecurityDescriptor::to_self_relative_bytes);
     let mut values = Vec::with_capacity(info.value_count as usize);
     for idx in 0..info.value_count {
         let v = store.RegEnumValueW(hkey, idx)?;
@@ -1218,7 +1254,7 @@ fn capture_subtree(store: &mut RegistryStore, hkey: HKey, name: String) -> Resul
     for idx in 0..info.subkey_count {
         let sk = store.RegEnumKeyExW(hkey, idx)?;
         let child_hkey = store.RegOpenKeyExW(hkey, &sk.name, 0, KEY_READ)?;
-        let child_res = capture_subtree(store, child_hkey, sk.name);
+        let child_res = capture_subtree(store, key_acls, child_hkey, sk.name);
         let _ = store.RegCloseKey(child_hkey);
         subkeys.push(child_res?);
     }
@@ -1226,6 +1262,7 @@ fn capture_subtree(store: &mut RegistryStore, hkey: HKey, name: String) -> Resul
         name,
         class: info.class,
         values,
+        security_descriptor,
         subkeys,
     })
 }
@@ -1259,6 +1296,15 @@ fn serialize_hive_node(node: &HiveSnapshotNode, out: &mut Vec<u8>) {
         out.extend_from_slice(&vtype.to_le_bytes());
         out.extend_from_slice(&(vdata.len() as u32).to_le_bytes());
         out.extend_from_slice(vdata);
+    }
+    match &node.security_descriptor {
+        Some(sd_bytes) => {
+            out.extend_from_slice(&(sd_bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(sd_bytes);
+        }
+        None => {
+            out.extend_from_slice(&0u32.to_le_bytes());
+        }
     }
     out.extend_from_slice(&(node.subkeys.len() as u32).to_le_bytes());
     for child in &node.subkeys {
@@ -1296,6 +1342,22 @@ fn deserialize_hive_node(buf: &[u8], pos: &mut usize) -> Result<HiveSnapshotNode
     if *pos + 4 > buf.len() {
         return Err(ERROR_INVALID_DATA);
     }
+    let sd_len =
+        u32::from_le_bytes([buf[*pos], buf[*pos + 1], buf[*pos + 2], buf[*pos + 3]]) as usize;
+    *pos += 4;
+    let security_descriptor = if sd_len > 0 {
+        if *pos + sd_len > buf.len() {
+            return Err(ERROR_INVALID_DATA);
+        }
+        let sd_bytes = buf[*pos..*pos + sd_len].to_vec();
+        *pos += sd_len;
+        Some(sd_bytes)
+    } else {
+        None
+    };
+    if *pos + 4 > buf.len() {
+        return Err(ERROR_INVALID_DATA);
+    }
     let subkey_count =
         u32::from_le_bytes([buf[*pos], buf[*pos + 1], buf[*pos + 2], buf[*pos + 3]]) as usize;
     *pos += 4;
@@ -1307,18 +1369,25 @@ fn deserialize_hive_node(buf: &[u8], pos: &mut usize) -> Result<HiveSnapshotNode
         name,
         class,
         values,
+        security_descriptor,
         subkeys,
     })
 }
 
-fn encode_regf_hive(root: &HiveSnapshotNode, format_version: u32) -> Vec<u8> {
+fn encode_regf_hive(
+    root: &HiveSnapshotNode,
+    format_version: u32,
+    sequence: u32,
+    timestamp: u64,
+) -> Vec<u8> {
     let mut payload = Vec::new();
     serialize_hive_node(root, &mut payload);
 
     let mut header = vec![0u8; REGF_HEADER_SIZE];
     header[0..4].copy_from_slice(REGF_MAGIC);
-    header[4..8].copy_from_slice(&1u32.to_le_bytes()); // Sequence1
-    header[8..12].copy_from_slice(&1u32.to_le_bytes()); // Sequence2
+    header[4..8].copy_from_slice(&sequence.to_le_bytes()); // Sequence1
+    header[8..12].copy_from_slice(&sequence.to_le_bytes()); // Sequence2
+    header[12..20].copy_from_slice(&timestamp.to_le_bytes()); // LastWriteTime (FILETIME)
     header[20..24].copy_from_slice(&1u32.to_le_bytes()); // MajorVersion
     header[24..28].copy_from_slice(&format_version.to_le_bytes()); // MinorVersion
     header[40..44].copy_from_slice(&(payload.len() as u32).to_le_bytes()); // PayloadLength
@@ -1333,6 +1402,11 @@ fn encode_regf_hive(root: &HiveSnapshotNode, format_version: u32) -> Vec<u8> {
 
 fn decode_regf_hive(bytes: &[u8]) -> Result<HiveSnapshotNode, LStatus> {
     if bytes.len() < REGF_HEADER_SIZE || &bytes[0..4] != REGF_MAGIC {
+        return Err(ERROR_INVALID_DATA);
+    }
+    let seq1 = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    let seq2 = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    if seq1 != seq2 {
         return Err(ERROR_INVALID_DATA);
     }
     let expected_csum = u32::from_le_bytes([bytes[60], bytes[61], bytes[62], bytes[63]]);
@@ -1350,10 +1424,19 @@ fn decode_regf_hive(bytes: &[u8]) -> Result<HiveSnapshotNode, LStatus> {
 
 fn apply_hive_node(
     store: &mut RegistryStore,
+    key_acls: &mut BTreeMap<String, BinarySecurityDescriptor>,
     hkey: HKey,
     node: &HiveSnapshotNode,
     options: u32,
 ) -> LStatus {
+    if let Some(ref sd_bytes) = node.security_descriptor {
+        if let Some(path) = store.handle_path(hkey) {
+            if let Ok(mut sd) = BinarySecurityDescriptor::from_self_relative_bytes(sd_bytes) {
+                sd.control &= !SE_SELF_RELATIVE;
+                key_acls.insert(normalize_reg_path(&path), sd);
+            }
+        }
+    }
     for (vname, vtype, vdata) in &node.values {
         let st = store.RegSetValueExW(hkey, vname, *vtype, vdata);
         if st != ERROR_SUCCESS {
@@ -1372,7 +1455,7 @@ fn apply_hive_node(
             Ok(v) => v,
             Err(e) => return e,
         };
-        let st = apply_hive_node(store, child_hkey, child, options);
+        let st = apply_hive_node(store, key_acls, child_hkey, child, options);
         let _ = store.RegCloseKey(child_hkey);
         if st != ERROR_SUCCESS {
             return st;
@@ -1439,12 +1522,18 @@ pub struct Advapi32CompatEngine {
     pub current_username: String,
     pub machine_name: String,
     pub enforce_privileges: bool,
+    pub enforce_acls: bool,
     flush_count: u64,
+    hive_sequence: u32,
+    hive_timestamp: u64,
+    dirty_hives: BTreeSet<HKey>,
+    key_acls: BTreeMap<String, BinarySecurityDescriptor>,
     hive_files: BTreeMap<String, Vec<u8>>,
     loaded_hives: BTreeMap<(HKey, String), String>,
     remote_registries: BTreeMap<String, RegistryStore>,
     remote_handles: BTreeMap<HKey, (String, HKey)>,
     next_remote_handle: HKey,
+    token_meta: BTreeMap<TokenHandle, (TokenType, SecurityImpersonationLevel)>,
     scm_handles: BTreeMap<ScHandle, ScmHandleKind>,
     services: BTreeMap<String, ServiceStatus>,
     next_scm_handle: ScHandle,
@@ -1456,15 +1545,229 @@ impl Default for Advapi32CompatEngine {
     }
 }
 
+fn reg_generic_mapping() -> GenericMapping {
+    GenericMapping {
+        generic_read: KEY_READ,
+        generic_write: KEY_WRITE,
+        generic_execute: KEY_READ,
+        generic_all: KEY_ALL_ACCESS,
+    }
+}
+
+fn build_hklm_default_sd() -> BinarySecurityDescriptor {
+    let mut sd = BinarySecurityDescriptor::initialize(SECURITY_DESCRIPTOR_REVISION)
+        .expect("revision 1 is valid");
+    let _ = sd.set_owner(Some(Sid::administrators()), false);
+    let _ = sd.set_group(Some(Sid::local_system()), false);
+    let mut dacl = BinaryAcl::initialize(256, ACL_REVISION).expect("valid default ACL size");
+    let _ = dacl.add_access_allowed_ace(ACL_REVISION, KEY_ALL_ACCESS, Sid::local_system());
+    let _ = dacl.add_access_allowed_ace(ACL_REVISION, KEY_ALL_ACCESS, Sid::administrators());
+    let _ = dacl.add_access_allowed_ace(ACL_REVISION, KEY_READ, Sid::users());
+    let _ = dacl.add_access_allowed_ace(ACL_REVISION, KEY_READ, Sid::everyone());
+    let _ = sd.set_dacl(true, Some(dacl), false);
+    sd
+}
+
+fn build_hkcu_default_sd(owner_sid: Sid) -> BinarySecurityDescriptor {
+    let mut sd = BinarySecurityDescriptor::initialize(SECURITY_DESCRIPTOR_REVISION)
+        .expect("revision 1 is valid");
+    let _ = sd.set_owner(Some(owner_sid.clone()), false);
+    let _ = sd.set_group(Some(Sid::users()), false);
+    let mut dacl = BinaryAcl::initialize(256, ACL_REVISION).expect("valid default ACL size");
+    let _ = dacl.add_access_allowed_ace(ACL_REVISION, KEY_ALL_ACCESS, Sid::local_system());
+    let _ = dacl.add_access_allowed_ace(ACL_REVISION, KEY_ALL_ACCESS, Sid::administrators());
+    let _ = dacl.add_access_allowed_ace(ACL_REVISION, KEY_ALL_ACCESS, owner_sid);
+    let _ = dacl.add_access_allowed_ace(ACL_REVISION, KEY_ALL_ACCESS, Sid::users());
+    let _ = dacl.add_access_allowed_ace(ACL_REVISION, KEY_READ, Sid::everyone());
+    let _ = sd.set_dacl(true, Some(dacl), false);
+    sd
+}
+
+fn seed_default_key_acls() -> BTreeMap<String, BinarySecurityDescriptor> {
+    let mut acls = BTreeMap::new();
+    let hklm_sd = build_hklm_default_sd();
+    let hkcu_sd = build_hkcu_default_sd(Sid::administrators());
+    acls.insert("HKEY_LOCAL_MACHINE".to_string(), hklm_sd.clone());
+    acls.insert("HKEY_CLASSES_ROOT".to_string(), hklm_sd.clone());
+    acls.insert("HKEY_CURRENT_CONFIG".to_string(), hklm_sd.clone());
+    acls.insert("HKEY_USERS".to_string(), hklm_sd);
+    acls.insert("HKEY_CURRENT_USER".to_string(), hkcu_sd);
+    acls
+}
+
+fn seed_user_settings_and_themes(registry: &mut RegistryStore) {
+    let set_sz = |reg: &mut RegistryStore, h: HKey, name: &str, val: &str| {
+        let _ = reg.set_value_data(h, name, &RegValueData::sz(val));
+    };
+    let set_expand = |reg: &mut RegistryStore, h: HKey, name: &str, val: &str| {
+        let _ = reg.set_value_data(h, name, &RegValueData::expand_sz(val));
+    };
+    let set_dword = |reg: &mut RegistryStore, h: HKey, name: &str, val: u32| {
+        let _ = reg.set_value_data(h, name, &RegValueData::dword(val));
+    };
+
+    if let Ok((h, _)) = registry.RegCreateKeyExW(
+        HKEY_CURRENT_USER,
+        "Control Panel\\Desktop",
+        0,
+        "",
+        REG_OPTION_NON_VOLATILE,
+        KEY_ALL_ACCESS,
+    ) {
+        set_sz(registry, h, "Wallpaper", "");
+        set_sz(registry, h, "WallpaperStyle", "2");
+        set_sz(registry, h, "TileWallpaper", "0");
+        set_sz(registry, h, "FontSmoothing", "2");
+        set_dword(registry, h, "FontSmoothingType", 2);
+        set_sz(registry, h, "ScreenSaveActive", "1");
+        set_sz(registry, h, "ScreenSaveTimeOut", "600");
+        set_sz(registry, h, "DragFullWindows", "1");
+        let _ = registry.RegCloseKey(h);
+    }
+
+    if let Ok((h, _)) = registry.RegCreateKeyExW(
+        HKEY_CURRENT_USER,
+        "Control Panel\\Colors",
+        0,
+        "",
+        REG_OPTION_NON_VOLATILE,
+        KEY_ALL_ACCESS,
+    ) {
+        set_sz(registry, h, "Background", "58 110 165");
+        set_sz(registry, h, "ActiveTitle", "0 84 227");
+        set_sz(registry, h, "InactiveTitle", "122 150 223");
+        set_sz(registry, h, "ButtonFace", "236 233 216");
+        set_sz(registry, h, "Window", "255 255 255");
+        set_sz(registry, h, "WindowText", "0 0 0");
+        set_sz(registry, h, "Hilight", "49 106 197");
+        set_sz(registry, h, "HilightText", "255 255 255");
+        let _ = registry.RegCloseKey(h);
+    }
+
+    if let Ok((h, _)) = registry.RegCreateKeyExW(
+        HKEY_CURRENT_USER,
+        "Control Panel\\Appearance",
+        0,
+        "",
+        REG_OPTION_NON_VOLATILE,
+        KEY_ALL_ACCESS,
+    ) {
+        set_sz(registry, h, "Current", "Windows Standard");
+        let _ = registry.RegCloseKey(h);
+    }
+
+    if let Ok((h, _)) = registry.RegCreateKeyExW(
+        HKEY_CURRENT_USER,
+        "Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager",
+        0,
+        "",
+        REG_OPTION_NON_VOLATILE,
+        KEY_ALL_ACCESS,
+    ) {
+        set_sz(registry, h, "ThemeActive", "1");
+        set_expand(
+            registry,
+            h,
+            "DllName",
+            "%SystemRoot%\\Resources\\Themes\\Luna\\Luna.msstyles",
+        );
+        set_sz(registry, h, "ColorName", "NormalColor");
+        set_sz(registry, h, "SizeName", "NormalSize");
+        let _ = registry.RegCloseKey(h);
+    }
+
+    if let Ok((h, _)) = registry.RegCreateKeyExW(
+        HKEY_CURRENT_USER,
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes",
+        0,
+        "",
+        REG_OPTION_NON_VOLATILE,
+        KEY_ALL_ACCESS,
+    ) {
+        set_expand(
+            registry,
+            h,
+            "CurrentTheme",
+            "%SystemRoot%\\Resources\\Themes\\Luna.theme",
+        );
+        set_expand(
+            registry,
+            h,
+            "InstallTheme",
+            "%SystemRoot%\\Resources\\Themes\\Luna.theme",
+        );
+        let _ = registry.RegCloseKey(h);
+    }
+
+    if let Ok((h, _)) = registry.RegCreateKeyExW(
+        HKEY_LOCAL_MACHINE,
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes",
+        0,
+        "",
+        REG_OPTION_NON_VOLATILE,
+        KEY_ALL_ACCESS,
+    ) {
+        set_expand(
+            registry,
+            h,
+            "InstallVisualStyle",
+            "%SystemRoot%\\Resources\\Themes\\Luna\\Luna.msstyles",
+        );
+        set_sz(registry, h, "InstallVisualStyleColor", "NormalColor");
+        set_sz(registry, h, "InstallVisualStyleSize", "NormalSize");
+        set_dword(registry, h, "ThemePolicy", 0);
+        let _ = registry.RegCloseKey(h);
+    }
+
+    if let Ok((h, _)) = registry.RegCreateKeyExW(
+        HKEY_LOCAL_MACHINE,
+        "SYSTEM\\CurrentControlSet\\Services\\Themes",
+        0,
+        "",
+        REG_OPTION_NON_VOLATILE,
+        KEY_ALL_ACCESS,
+    ) {
+        set_sz(registry, h, "DisplayName", "Themes");
+        set_dword(registry, h, "Start", 2);
+        set_dword(registry, h, "Type", 0x20);
+        set_expand(
+            registry,
+            h,
+            "ImagePath",
+            "%SystemRoot%\\System32\\svchost.exe -k netsvcs",
+        );
+        let _ = registry.RegCloseKey(h);
+    }
+}
+
+fn root_hkey_from_path(canonical_path: &str) -> Option<HKey> {
+    let root_name = canonical_path.split('\\').next().unwrap_or("");
+    if root_name.eq_ignore_ascii_case("HKEY_CLASSES_ROOT") {
+        Some(HKEY_CLASSES_ROOT)
+    } else if root_name.eq_ignore_ascii_case("HKEY_CURRENT_USER") {
+        Some(HKEY_CURRENT_USER)
+    } else if root_name.eq_ignore_ascii_case("HKEY_LOCAL_MACHINE") {
+        Some(HKEY_LOCAL_MACHINE)
+    } else if root_name.eq_ignore_ascii_case("HKEY_USERS") {
+        Some(HKEY_USERS)
+    } else if root_name.eq_ignore_ascii_case("HKEY_CURRENT_CONFIG") {
+        Some(HKEY_CURRENT_CONFIG)
+    } else {
+        None
+    }
+}
+
 impl Advapi32CompatEngine {
-    /// Creates a new engine initialized with a default elevated process token for PID 1000
-    /// and standard Windows inbox services (`RpcSs`, `EventLog`, `Schedule`, `Spooler`).
+    /// Creates a new engine initialized with a default elevated process token for PID 1000,
+    /// authentic HKCU/HKLM user settings and theme keys, default NT hive ACLs, and
+    /// standard Windows inbox services (`RpcSs`, `EventLog`, `Schedule`, `Spooler`, `Themes`).
     pub fn new() -> Self {
         let mut host = Advapi32HotHost::new();
         let pid = 1000u32;
         let tid = 1004u32;
         host.security
             .set_process_token(pid, SecurityToken::system_token());
+        seed_user_settings_and_themes(&mut host.registry);
 
         let mut services = BTreeMap::new();
         for &svc in &["rpcss", "eventlog", "schedule", "spooler", "themes", "audiosrv"] {
@@ -1489,16 +1792,324 @@ impl Advapi32CompatEngine {
             current_username: "Administrator".to_string(),
             machine_name: "VIBEOS-PC".to_string(),
             enforce_privileges: false,
+            enforce_acls: true,
             flush_count: 0,
+            hive_sequence: 1,
+            hive_timestamp: 133_500_000_000_000_000u64,
+            dirty_hives: BTreeSet::new(),
+            key_acls: seed_default_key_acls(),
             hive_files: BTreeMap::new(),
             loaded_hives: BTreeMap::new(),
             remote_registries: BTreeMap::new(),
             remote_handles: BTreeMap::new(),
             next_remote_handle: 0x7000_0100,
+            token_meta: BTreeMap::new(),
             scm_handles: BTreeMap::new(),
             services,
             next_scm_handle: 0x0000_2000,
         }
+    }
+
+    /// Switches the active interactive user name and process token, updating the
+    /// default owner on `HKEY_CURRENT_USER` to the new user's SID.
+    pub fn switch_user_context(&mut self, username: &str, token: SecurityToken) {
+        let user_sid = token.user.sid.clone();
+        self.current_username = username.to_string();
+        self.host.security.set_process_token(self.current_pid, token);
+        self.key_acls.insert(
+            "HKEY_CURRENT_USER".to_string(),
+            build_hkcu_default_sd(user_sid),
+        );
+    }
+
+    /// Returns the default persistent `regf` file path for a predefined root hive.
+    pub fn default_hive_file_path(&self, root: HKey) -> Option<String> {
+        match root {
+            HKEY_CURRENT_USER => Some(format!(
+                "C:\\Documents and Settings\\{}\\NTUSER.DAT",
+                self.current_username
+            )),
+            HKEY_LOCAL_MACHINE => Some("C:\\WINDOWS\\system32\\config\\SOFTWARE".to_string()),
+            HKEY_USERS => Some("C:\\WINDOWS\\system32\\config\\DEFAULT".to_string()),
+            HKEY_CLASSES_ROOT => Some("C:\\WINDOWS\\system32\\config\\CLASSES".to_string()),
+            HKEY_CURRENT_CONFIG => Some("C:\\WINDOWS\\system32\\config\\SYSTEM".to_string()),
+            _ => None,
+        }
+    }
+
+    /// Returns true if the given root hive has unflushed modifications.
+    pub fn is_hive_dirty(&self, root: HKey) -> bool {
+        self.dirty_hives.contains(&root)
+    }
+
+    /// Flushes both `HKEY_CURRENT_USER` and `HKEY_LOCAL_MACHINE` to their persistent
+    /// `regf` hive files (`NTUSER.DAT` and `SOFTWARE`).
+    pub fn persist_user_and_machine_hives(&mut self) -> LStatus {
+        let st_cu = self.RegFlushKey(HKEY_CURRENT_USER);
+        if st_cu != ERROR_SUCCESS {
+            return st_cu;
+        }
+        self.RegFlushKey(HKEY_LOCAL_MACHINE)
+    }
+
+    /// Reloads a previously persisted `regf` hive file into `root`, restoring both
+    /// registry values/subkeys and per-key security descriptors.
+    pub fn reload_persisted_hive(&mut self, root: HKey, file_path: &str) -> LStatus {
+        if self.host.registry.handle_path(root).is_none() {
+            return ERROR_INVALID_HANDLE;
+        }
+        let Some(bytes) = self.hive_files.get(&file_path.to_ascii_lowercase()).cloned() else {
+            return ERROR_FILE_NOT_FOUND;
+        };
+        let snapshot = match decode_regf_hive(&bytes) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let root_prefix = self
+            .host
+            .registry
+            .handle_path(root)
+            .map(|p| normalize_reg_path(&p))
+            .unwrap_or_default();
+        self.key_acls.retain(|k, _| {
+            k != &root_prefix && !k.starts_with(&format!("{}\\", root_prefix))
+        });
+        let clear_status = self.host.registry.RegDeleteTreeW(root, None);
+        if clear_status != ERROR_SUCCESS {
+            return clear_status;
+        }
+        let st = apply_hive_node(
+            &mut self.host.registry,
+            &mut self.key_acls,
+            root,
+            &snapshot,
+            REG_OPTION_NON_VOLATILE,
+        );
+        if st == ERROR_SUCCESS {
+            self.dirty_hives.remove(&root);
+        }
+        st
+    }
+
+    fn next_hive_meta(&mut self) -> (u32, u64) {
+        self.hive_sequence = self.hive_sequence.wrapping_add(1).max(1);
+        self.hive_timestamp = self.hive_timestamp.wrapping_add(10_000);
+        (self.hive_sequence, self.hive_timestamp)
+    }
+
+    fn mark_path_dirty(&mut self, canonical_path: &str) {
+        if let Some(root) = root_hkey_from_path(canonical_path) {
+            self.dirty_hives.insert(root);
+        }
+    }
+
+    fn resolve_child_path(&self, hkey: HKey, subkey: &str) -> Option<String> {
+        let base = self.host.registry.handle_path(hkey)?;
+        let trimmed = subkey.trim_matches('\\');
+        if trimmed.is_empty() {
+            Some(normalize_reg_path(&base))
+        } else {
+            Some(normalize_reg_path(&format!("{}\\{}", base, trimmed)))
+        }
+    }
+
+    /// Resolves the effective `BinarySecurityDescriptor` for `canonical_path` by walking
+    /// up parent keys (authentic Windows NT registry ACL inheritance).
+    pub fn resolve_effective_key_sd(&self, canonical_path: &str) -> BinarySecurityDescriptor {
+        let norm = normalize_reg_path(canonical_path);
+        let mut cursor = norm.as_str();
+        loop {
+            if let Some(sd) = self.key_acls.get(cursor) {
+                return sd.clone();
+            }
+            match cursor.rsplit_once('\\') {
+                Some((parent, _)) => cursor = parent,
+                None => break,
+            }
+        }
+        build_hklm_default_sd()
+    }
+
+    fn open_effective_token(&mut self) -> Result<TokenHandle, LStatus> {
+        if let Ok(tok) = self
+            .host
+            .security
+            .OpenThreadToken(self.current_tid, TOKEN_QUERY, false)
+        {
+            return Ok(tok);
+        }
+        self.host
+            .security
+            .OpenProcessToken(self.current_pid, TOKEN_QUERY)
+    }
+
+    /// Evaluates Windows `AccessCheck` against the effective security descriptor for
+    /// `canonical_path` using the active thread impersonation or process token.
+    pub fn check_key_access(&mut self, canonical_path: &str, desired_access: u32) -> Result<u32, LStatus> {
+        if !self.enforce_acls {
+            return Ok(desired_access);
+        }
+        let sd = self.resolve_effective_key_sd(canonical_path);
+        let tok = self.open_effective_token()?;
+        let mapping = reg_generic_mapping();
+
+        // Handle WRITE_OWNER bypass via SeTakeOwnershipPrivilege.
+        let mut effective_desired = desired_access;
+        if (effective_desired & WRITE_OWNER) != 0
+            && self.current_process_has_privilege(SE_TAKE_OWNERSHIP_PRIVILEGE)
+        {
+            effective_desired &= !WRITE_OWNER;
+        }
+        if (effective_desired & ACCESS_SYSTEM_SECURITY) != 0 {
+            if !self.current_process_has_privilege(SE_SECURITY_PRIVILEGE) {
+                let _ = self.host.security.CloseToken(tok);
+                return Err(ERROR_PRIVILEGE_NOT_HELD);
+            }
+            effective_desired &= !ACCESS_SYSTEM_SECURITY;
+        }
+
+        let res = self.host.security.AccessCheck(
+            &sd.to_security_descriptor(),
+            tok,
+            effective_desired,
+            &mapping,
+        );
+        let _ = self.host.security.CloseToken(tok);
+        match res {
+            Ok(check) if check.access_status => Ok(check.granted_access),
+            Ok(_) => Err(ERROR_ACCESS_DENIED),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `RegGetKeySecurity`: queries the requested `SECURITY_INFORMATION` sections of `hkey`.
+    pub fn RegGetKeySecurity(
+        &mut self,
+        hkey: HKey,
+        security_information: u32,
+    ) -> Result<BinarySecurityDescriptor, LStatus> {
+        let Some(path) = self.host.registry.handle_path(hkey) else {
+            return Err(ERROR_INVALID_HANDLE);
+        };
+        let norm = normalize_reg_path(&path);
+        let mut needed = 0u32;
+        if (security_information
+            & (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION))
+            != 0
+        {
+            needed |= READ_CONTROL;
+        }
+        if (security_information & SACL_SECURITY_INFORMATION) != 0 {
+            needed |= ACCESS_SYSTEM_SECURITY;
+        }
+        if needed != 0 {
+            self.check_key_access(&norm, needed)?;
+        }
+
+        let effective = self.resolve_effective_key_sd(&norm);
+        let mut out = BinarySecurityDescriptor::initialize(SECURITY_DESCRIPTOR_REVISION)?;
+        if (security_information & OWNER_SECURITY_INFORMATION) != 0 {
+            let defaulted = (effective.control & SE_OWNER_DEFAULTED) != 0;
+            let _ = out.set_owner(effective.owner.clone(), defaulted);
+        }
+        if (security_information & GROUP_SECURITY_INFORMATION) != 0 {
+            let defaulted = (effective.control & SE_GROUP_DEFAULTED) != 0;
+            let _ = out.set_group(effective.group.clone(), defaulted);
+        }
+        if (security_information & DACL_SECURITY_INFORMATION) != 0 {
+            let present = (effective.control & SE_DACL_PRESENT) != 0;
+            let defaulted = (effective.control & SE_DACL_DEFAULTED) != 0;
+            let _ = out.set_dacl(present, effective.dacl.clone(), defaulted);
+        }
+        if (security_information & SACL_SECURITY_INFORMATION) != 0 && effective.sacl.is_some() {
+            out.sacl = effective.sacl.clone();
+            out.control |= SE_SACL_PRESENT;
+        }
+        Ok(out)
+    }
+
+    /// C-ABI buffer variant of `RegGetKeySecurity` writing self-relative `SECURITY_DESCRIPTOR` bytes.
+    pub fn RegGetKeySecurity_bytes(
+        &mut self,
+        hkey: HKey,
+        security_information: u32,
+        out_buf: Option<&mut [u8]>,
+    ) -> Result<u32, (LStatus, u32)> {
+        let sd = self
+            .RegGetKeySecurity(hkey, security_information)
+            .map_err(|e| (e, 0))?;
+        let bytes = sd.to_self_relative_bytes();
+        let required = bytes.len() as u32;
+        match out_buf {
+            None => Err((ERROR_INSUFFICIENT_BUFFER, required)),
+            Some(buf) if buf.len() < bytes.len() => Err((ERROR_INSUFFICIENT_BUFFER, required)),
+            Some(buf) => {
+                buf[..bytes.len()].copy_from_slice(&bytes);
+                Ok(required)
+            }
+        }
+    }
+
+    /// `RegSetKeySecurity`: updates the requested `SECURITY_INFORMATION` sections on `hkey`.
+    pub fn RegSetKeySecurity(
+        &mut self,
+        hkey: HKey,
+        security_information: u32,
+        sd: &BinarySecurityDescriptor,
+    ) -> LStatus {
+        let Some(path) = self.host.registry.handle_path(hkey) else {
+            return ERROR_INVALID_HANDLE;
+        };
+        let norm = normalize_reg_path(&path);
+        let mut needed = 0u32;
+        if (security_information & (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION)) != 0 {
+            needed |= WRITE_OWNER;
+        }
+        if (security_information & DACL_SECURITY_INFORMATION) != 0 {
+            needed |= WRITE_DAC;
+        }
+        if (security_information & SACL_SECURITY_INFORMATION) != 0 {
+            needed |= ACCESS_SYSTEM_SECURITY;
+        }
+        if needed != 0 {
+            if let Err(e) = self.check_key_access(&norm, needed) {
+                return e;
+            }
+        }
+
+        let mut merged = self.resolve_effective_key_sd(&norm);
+        merged.control &= !SE_SELF_RELATIVE;
+        if (security_information & OWNER_SECURITY_INFORMATION) != 0 {
+            let st = merged.set_owner(sd.owner.clone(), (sd.control & SE_OWNER_DEFAULTED) != 0);
+            if st != ERROR_SUCCESS {
+                return st;
+            }
+        }
+        if (security_information & GROUP_SECURITY_INFORMATION) != 0 {
+            let st = merged.set_group(sd.group.clone(), (sd.control & SE_GROUP_DEFAULTED) != 0);
+            if st != ERROR_SUCCESS {
+                return st;
+            }
+        }
+        if (security_information & DACL_SECURITY_INFORMATION) != 0 {
+            let present = (sd.control & SE_DACL_PRESENT) != 0;
+            let defaulted = (sd.control & SE_DACL_DEFAULTED) != 0;
+            let st = merged.set_dacl(present, sd.dacl.clone(), defaulted);
+            if st != ERROR_SUCCESS {
+                return st;
+            }
+        }
+        if (security_information & SACL_SECURITY_INFORMATION) != 0 {
+            merged.sacl = sd.sacl.clone();
+            if merged.sacl.is_some() {
+                merged.control |= SE_SACL_PRESENT;
+            } else {
+                merged.control &= !SE_SACL_PRESENT;
+            }
+        }
+        self.key_acls.insert(norm.clone(), merged);
+        self.mark_path_dirty(&norm);
+        ERROR_SUCCESS
     }
 
     /// Registers a simulated remote machine registry for `RegConnectRegistryW`.
@@ -1546,7 +2157,42 @@ impl Advapi32CompatEngine {
     // ANSI and Legacy 16-bit-compat Registry Entrypoints
     // ------------------------------------------------------------------------
 
-    /// `RegOpenKeyExA`: ANSI key open delegating to `RegistryStore::RegOpenKeyExW`.
+    /// `RegOpenKeyExW`: ACL-checked wide key open supporting local and remote handles.
+    pub fn RegOpenKeyExW(
+        &mut self,
+        hkey: HKey,
+        subkey: &str,
+        options: u32,
+        sam_desired: u32,
+    ) -> Result<HKey, LStatus> {
+        if let Some((machine, remote_hkey)) = self.remote_handles.get(&hkey).cloned() {
+            let store = self
+                .remote_registries
+                .get_mut(&machine)
+                .ok_or(ERROR_INVALID_HANDLE)?;
+            let inner = store.RegOpenKeyExW(remote_hkey, subkey, options, sam_desired)?;
+            return Ok(self.alloc_remote_handle(machine, inner));
+        }
+        let target_path = self
+            .resolve_child_path(hkey, subkey)
+            .ok_or(ERROR_INVALID_HANDLE)?;
+        let effective_sam = if sam_desired == 0 {
+            KEY_READ
+        } else {
+            sam_desired
+        };
+        let granted = self.check_key_access(&target_path, effective_sam)?;
+        let open_sam = if (effective_sam & MAXIMUM_ALLOWED) != 0 {
+            granted
+        } else {
+            effective_sam
+        };
+        self.host
+            .registry
+            .RegOpenKeyExW(hkey, subkey, options, open_sam)
+    }
+
+    /// `RegOpenKeyExA`: ANSI key open delegating to `RegOpenKeyExW`.
     pub fn RegOpenKeyExA(
         &mut self,
         hkey: HKey,
@@ -1555,27 +2201,15 @@ impl Advapi32CompatEngine {
         sam_desired: u32,
     ) -> Result<HKey, LStatus> {
         let subkey = decode_cp1252_nul(subkey_ansi);
-        if let Some((machine, remote_hkey)) = self.remote_handles.get(&hkey).cloned() {
-            let store = self
-                .remote_registries
-                .get_mut(&machine)
-                .ok_or(ERROR_INVALID_HANDLE)?;
-            let inner = store.RegOpenKeyExW(remote_hkey, &subkey, options, sam_desired)?;
-            return Ok(self.alloc_remote_handle(machine, inner));
-        }
-        self.host
-            .registry
-            .RegOpenKeyExW(hkey, &subkey, options, sam_desired)
+        self.RegOpenKeyExW(hkey, &subkey, options, sam_desired)
     }
 
     /// `RegOpenKeyW`: legacy 16-bit-compatible key open.
     pub fn RegOpenKeyW(&mut self, hkey: HKey, subkey: &str) -> Result<HKey, LStatus> {
         if subkey.is_empty() && self.host.registry.handle_path(hkey).is_some() {
-            return self.host.registry.RegOpenKeyExW(hkey, "", 0, KEY_ALL_ACCESS);
+            return self.RegOpenKeyExW(hkey, "", 0, KEY_ALL_ACCESS);
         }
-        self.host
-            .registry
-            .RegOpenKeyExW(hkey, subkey, 0, KEY_ALL_ACCESS)
+        self.RegOpenKeyExW(hkey, subkey, 0, KEY_ALL_ACCESS)
     }
 
     /// `RegOpenKeyA`: ANSI legacy 16-bit-compatible key open.
@@ -1584,16 +2218,70 @@ impl Advapi32CompatEngine {
         self.RegOpenKeyW(hkey, &subkey)
     }
 
+    /// `RegCreateKeyExW`: ACL-checked wide key creation supporting local and remote handles.
+    pub fn RegCreateKeyExW(
+        &mut self,
+        hkey: HKey,
+        subkey: &str,
+        reserved: u32,
+        class: &str,
+        options: u32,
+        sam_desired: u32,
+    ) -> Result<(HKey, u32), LStatus> {
+        if let Some((machine, remote_hkey)) = self.remote_handles.get(&hkey).cloned() {
+            let store = self
+                .remote_registries
+                .get_mut(&machine)
+                .ok_or(ERROR_INVALID_HANDLE)?;
+            let (inner, disp) =
+                store.RegCreateKeyExW(remote_hkey, subkey, reserved, class, options, sam_desired)?;
+            return Ok((self.alloc_remote_handle(machine, inner), disp));
+        }
+        let parent_path = self
+            .host
+            .registry
+            .handle_path(hkey)
+            .map(|p| normalize_reg_path(&p))
+            .ok_or(ERROR_INVALID_HANDLE)?;
+        let target_path = self
+            .resolve_child_path(hkey, subkey)
+            .ok_or(ERROR_INVALID_HANDLE)?;
+        let effective_sam = if sam_desired == 0 {
+            KEY_ALL_ACCESS
+        } else {
+            sam_desired
+        };
+
+        // Check if target already exists; if not, require KEY_CREATE_SUB_KEY on parent.
+        let already_exists = match self.host.registry.RegOpenKeyExW(hkey, subkey, 0, KEY_READ) {
+            Ok(probe) => {
+                let _ = self.host.registry.RegCloseKey(probe);
+                true
+            }
+            Err(_) => false,
+        };
+        if !already_exists {
+            self.check_key_access(&parent_path, KEY_CREATE_SUB_KEY)?;
+        }
+        let granted = self.check_key_access(&target_path, effective_sam)?;
+        let open_sam = if (effective_sam & MAXIMUM_ALLOWED) != 0 {
+            granted
+        } else {
+            effective_sam
+        };
+        let (handle, disp) = self.host.registry.RegCreateKeyExW(
+            hkey, subkey, reserved, class, options, open_sam,
+        )?;
+        if disp == crate::advapi32_hot::REG_CREATED_NEW_KEY {
+            self.mark_path_dirty(&target_path);
+        }
+        Ok((handle, disp))
+    }
+
     /// `RegCreateKeyW`: legacy 16-bit-compatible key creation (non-volatile, `KEY_ALL_ACCESS`).
     pub fn RegCreateKeyW(&mut self, hkey: HKey, subkey: &str) -> Result<HKey, LStatus> {
-        let (handle, _) = self.host.registry.RegCreateKeyExW(
-            hkey,
-            subkey,
-            0,
-            "",
-            REG_OPTION_NON_VOLATILE,
-            KEY_ALL_ACCESS,
-        )?;
+        let (handle, _) =
+            self.RegCreateKeyExW(hkey, subkey, 0, "", REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS)?;
         Ok(handle)
     }
 
@@ -1615,9 +2303,7 @@ impl Advapi32CompatEngine {
     ) -> Result<(HKey, u32), LStatus> {
         let subkey = decode_cp1252_nul(subkey_ansi);
         let class = decode_cp1252_nul(class_ansi);
-        self.host
-            .registry
-            .RegCreateKeyExW(hkey, &subkey, reserved, &class, options, sam_desired)
+        self.RegCreateKeyExW(hkey, &subkey, reserved, &class, options, sam_desired)
     }
 
     /// `RegCloseKey`: closes either a local or remote registry handle.
@@ -1783,6 +2469,37 @@ impl Advapi32CompatEngine {
         res
     }
 
+    /// `RegSetValueExW`: ACL-checked wide value write supporting local and remote handles.
+    pub fn RegSetValueExW(
+        &mut self,
+        hkey: HKey,
+        value_name: &str,
+        value_type: u32,
+        data: &[u8],
+    ) -> LStatus {
+        if let Some((machine, remote_hkey)) = self.remote_handles.get(&hkey).cloned() {
+            let Some(store) = self.remote_registries.get_mut(&machine) else {
+                return ERROR_INVALID_HANDLE;
+            };
+            return store.RegSetValueExW(remote_hkey, value_name, value_type, data);
+        }
+        let Some(path) = self.host.registry.handle_path(hkey) else {
+            return ERROR_INVALID_HANDLE;
+        };
+        let norm = normalize_reg_path(&path);
+        if let Err(e) = self.check_key_access(&norm, KEY_SET_VALUE) {
+            return e;
+        }
+        let st = self
+            .host
+            .registry
+            .RegSetValueExW(hkey, value_name, value_type, data);
+        if st == ERROR_SUCCESS {
+            self.mark_path_dirty(&norm);
+        }
+        st
+    }
+
     /// `RegSetValueExA`: ANSI value write converting CP1252 strings to NUL-terminated UTF-16LE.
     pub fn RegSetValueExA(
         &mut self,
@@ -1803,9 +2520,7 @@ impl Advapi32CompatEngine {
             }
             _ => data.to_vec(),
         };
-        self.host
-            .registry
-            .RegSetValueExW(hkey, &value_name, value_type, &stored)
+        self.RegSetValueExW(hkey, &value_name, value_type, &stored)
     }
 
     /// `RegSetValueW`: legacy 16-bit API setting the default (`REG_SZ`) value of `hkey\subkey`.
@@ -1823,7 +2538,7 @@ impl Advapi32CompatEngine {
         let encoded = encode_utf16le_nul(data);
         match subkey {
             Some(sk) if !sk.is_empty() => {
-                let (target, _) = match self.host.registry.RegCreateKeyExW(
+                let (target, _) = match self.RegCreateKeyExW(
                     hkey,
                     sk,
                     0,
@@ -1834,11 +2549,11 @@ impl Advapi32CompatEngine {
                     Ok(v) => v,
                     Err(e) => return e,
                 };
-                let status = self.host.registry.RegSetValueExW(target, "", REG_SZ, &encoded);
-                let _ = self.host.registry.RegCloseKey(target);
+                let status = self.RegSetValueExW(target, "", REG_SZ, &encoded);
+                let _ = self.RegCloseKey(target);
                 status
             }
-            _ => self.host.registry.RegSetValueExW(hkey, "", REG_SZ, &encoded),
+            _ => self.RegSetValueExW(hkey, "", REG_SZ, &encoded),
         }
     }
 
@@ -1855,26 +2570,95 @@ impl Advapi32CompatEngine {
         self.RegSetValueW(hkey, subkey.as_deref(), value_type, &data)
     }
 
-    /// `RegDeleteKeyW`: deletes an empty subkey under `hkey`.
+    /// `RegDeleteKeyW`: ACL-checked deletion of an empty subkey under `hkey`.
     pub fn RegDeleteKeyW(&mut self, hkey: HKey, subkey: &str) -> LStatus {
-        self.host.registry.RegDeleteKeyExW(hkey, subkey, 0, 0)
+        if let Some((machine, remote_hkey)) = self.remote_handles.get(&hkey).cloned() {
+            let Some(store) = self.remote_registries.get_mut(&machine) else {
+                return ERROR_INVALID_HANDLE;
+            };
+            return store.RegDeleteKeyExW(remote_hkey, subkey, 0, 0);
+        }
+        let Some(target_path) = self.resolve_child_path(hkey, subkey) else {
+            return ERROR_INVALID_HANDLE;
+        };
+        if let Err(e) = self.check_key_access(&target_path, DELETE) {
+            return e;
+        }
+        let st = self.host.registry.RegDeleteKeyExW(hkey, subkey, 0, 0);
+        if st == ERROR_SUCCESS {
+            self.key_acls.remove(&target_path);
+            self.mark_path_dirty(&target_path);
+        }
+        st
     }
 
     /// `RegDeleteKeyA`: ANSI subkey deletion.
     pub fn RegDeleteKeyA(&mut self, hkey: HKey, subkey_ansi: &[u8]) -> LStatus {
         let subkey = decode_cp1252_nul(subkey_ansi);
-        self.host.registry.RegDeleteKeyExW(hkey, &subkey, 0, 0)
+        self.RegDeleteKeyW(hkey, &subkey)
+    }
+
+    /// `RegDeleteValueW`: ACL-checked wide value deletion.
+    pub fn RegDeleteValueW(&mut self, hkey: HKey, value_name: &str) -> LStatus {
+        if let Some((machine, remote_hkey)) = self.remote_handles.get(&hkey).cloned() {
+            let Some(store) = self.remote_registries.get_mut(&machine) else {
+                return ERROR_INVALID_HANDLE;
+            };
+            return store.RegDeleteValueW(remote_hkey, value_name);
+        }
+        let Some(path) = self.host.registry.handle_path(hkey) else {
+            return ERROR_INVALID_HANDLE;
+        };
+        let norm = normalize_reg_path(&path);
+        if let Err(e) = self.check_key_access(&norm, KEY_SET_VALUE) {
+            return e;
+        }
+        let st = self.host.registry.RegDeleteValueW(hkey, value_name);
+        if st == ERROR_SUCCESS {
+            self.mark_path_dirty(&norm);
+        }
+        st
     }
 
     /// `RegDeleteValueA`: ANSI value deletion.
     pub fn RegDeleteValueA(&mut self, hkey: HKey, value_name_ansi: &[u8]) -> LStatus {
         let value_name = decode_cp1252_nul(value_name_ansi);
-        self.host.registry.RegDeleteValueW(hkey, &value_name)
+        self.RegDeleteValueW(hkey, &value_name)
+    }
+
+    fn enum_key_raw(
+        &self,
+        hkey: HKey,
+        index: u32,
+    ) -> Result<crate::advapi32_hot::RegEnumKeyInfo, LStatus> {
+        if let Some((machine, inner)) = self.remote_handles.get(&hkey) {
+            let store = self
+                .remote_registries
+                .get(machine)
+                .ok_or(ERROR_INVALID_HANDLE)?;
+            return store.RegEnumKeyExW(*inner, index);
+        }
+        self.host.registry.RegEnumKeyExW(hkey, index)
+    }
+
+    fn enum_value_raw(
+        &self,
+        hkey: HKey,
+        index: u32,
+    ) -> Result<crate::advapi32_hot::RegEnumValueInfo, LStatus> {
+        if let Some((machine, inner)) = self.remote_handles.get(&hkey) {
+            let store = self
+                .remote_registries
+                .get(machine)
+                .ok_or(ERROR_INVALID_HANDLE)?;
+            return store.RegEnumValueW(*inner, index);
+        }
+        self.host.registry.RegEnumValueW(hkey, index)
     }
 
     /// `RegEnumKeyW`: legacy 16-bit UTF-16 subkey enumeration with NUL termination.
     pub fn RegEnumKeyW(&self, hkey: HKey, index: u32, out_name: &mut [u16]) -> LStatus {
-        let info = match self.host.registry.RegEnumKeyExW(hkey, index) {
+        let info = match self.enum_key_raw(hkey, index) {
             Ok(i) => i,
             Err(e) => return e,
         };
@@ -1889,7 +2673,7 @@ impl Advapi32CompatEngine {
 
     /// `RegEnumKeyA`: legacy 16-bit ANSI subkey enumeration with NUL termination.
     pub fn RegEnumKeyA(&self, hkey: HKey, index: u32, out_name: &mut [u8]) -> LStatus {
-        let info = match self.host.registry.RegEnumKeyExW(hkey, index) {
+        let info = match self.enum_key_raw(hkey, index) {
             Ok(i) => i,
             Err(e) => return e,
         };
@@ -1909,7 +2693,7 @@ impl Advapi32CompatEngine {
         out_name: &mut [u8],
         out_class: Option<&mut [u8]>,
     ) -> Result<(usize, usize, u64), LStatus> {
-        let info = self.host.registry.RegEnumKeyExW(hkey, index)?;
+        let info = self.enum_key_raw(hkey, index)?;
         let name_bytes = encode_cp1252_nul(&info.name);
         if out_name.len() < name_bytes.len() {
             return Err(ERROR_MORE_DATA);
@@ -1937,7 +2721,7 @@ impl Advapi32CompatEngine {
         out_name: &mut [u8],
         out_data: Option<&mut [u8]>,
     ) -> Result<(usize, u32, usize), LStatus> {
-        let info = self.host.registry.RegEnumValueW(hkey, index)?;
+        let info = self.enum_value_raw(hkey, index)?;
         let name_bytes = encode_cp1252_nul(&info.name);
         if out_name.len() < name_bytes.len() {
             return Err(ERROR_MORE_DATA);
@@ -1958,13 +2742,60 @@ impl Advapi32CompatEngine {
         Ok((name_bytes.len() - 1, val.value_type, converted.len()))
     }
 
-    /// `RegFlushKey`: validates the key handle and records a durable flush barrier.
+    /// `RegFlushKey`: validates `hkey` and commits its owning hive (or loaded hive mount)
+    /// to a persistent `regf` snapshot in `hive_files` including values, subkeys, and ACLs.
     pub fn RegFlushKey(&mut self, hkey: HKey) -> LStatus {
-        let valid_local = self.host.registry.handle_path(hkey).is_some();
-        let valid_remote = self.remote_handles.contains_key(&hkey);
-        if !valid_local && !valid_remote {
-            return ERROR_INVALID_HANDLE;
+        if self.remote_handles.contains_key(&hkey) {
+            self.flush_count = self.flush_count.wrapping_add(1);
+            return ERROR_SUCCESS;
         }
+        let Some(path) = self.host.registry.handle_path(hkey) else {
+            return ERROR_INVALID_HANDLE;
+        };
+        let norm = normalize_reg_path(&path);
+
+        // If the key resides under a RegLoadKeyW mount, flush that mount back to its hive file.
+        if let Some(root) = root_hkey_from_path(&norm) {
+            let mut segments = norm.split('\\');
+            let _root_seg = segments.next();
+            if let Some(first_sub) = segments.next() {
+                let mount_key = (root, first_sub.to_ascii_lowercase());
+                if let Some(file_path) = self.loaded_hives.get(&mount_key).cloned() {
+                    if let Ok(mount_h) = self.host.registry.RegOpenKeyExW(root, first_sub, 0, KEY_READ) {
+                        let snap = capture_subtree(
+                            &mut self.host.registry,
+                            &self.key_acls,
+                            mount_h,
+                            first_sub.to_string(),
+                        );
+                        let _ = self.host.registry.RegCloseKey(mount_h);
+                        if let Ok(node) = snap {
+                            let (seq, ts) = self.next_hive_meta();
+                            let bytes = encode_regf_hive(&node, REG_STANDARD_FORMAT, seq, ts);
+                            self.hive_files.insert(file_path.to_ascii_lowercase(), bytes);
+                        }
+                    }
+                    self.dirty_hives.remove(&root);
+                    self.flush_count = self.flush_count.wrapping_add(1);
+                    return ERROR_SUCCESS;
+                }
+            }
+
+            if let Some(file_path) = self.default_hive_file_path(root) {
+                let root_name = norm.split('\\').next().unwrap_or(&norm).to_string();
+                let snap = capture_subtree(&mut self.host.registry, &self.key_acls, root, root_name);
+                match snap {
+                    Ok(node) => {
+                        let (seq, ts) = self.next_hive_meta();
+                        let bytes = encode_regf_hive(&node, REG_STANDARD_FORMAT, seq, ts);
+                        self.hive_files.insert(file_path.to_ascii_lowercase(), bytes);
+                    }
+                    Err(e) => return e,
+                }
+            }
+            self.dirty_hives.remove(&root);
+        }
+
         self.flush_count = self.flush_count.wrapping_add(1);
         ERROR_SUCCESS
     }
@@ -1995,17 +2826,19 @@ impl Advapi32CompatEngine {
             return ERROR_INVALID_HANDLE;
         };
         let root_name = path.rsplit('\\').next().unwrap_or(&path).to_string();
-        let snapshot = match capture_subtree(&mut self.host.registry, hkey, root_name) {
+        let snapshot = match capture_subtree(&mut self.host.registry, &self.key_acls, hkey, root_name) {
             Ok(s) => s,
             Err(e) => return e,
         };
         let format_ver = if flags == 0 { REG_STANDARD_FORMAT } else { flags };
-        let bytes = encode_regf_hive(&snapshot, format_ver);
+        let (seq, ts) = self.next_hive_meta();
+        let bytes = encode_regf_hive(&snapshot, format_ver, seq, ts);
         self.hive_files.insert(key_lower, bytes);
         ERROR_SUCCESS
     }
 
-    /// `RegRestoreKeyW`: replaces the contents of `hkey` from a saved `regf` hive file.
+    /// `RegRestoreKeyW`: replaces the contents of `hkey` from a saved `regf` hive file,
+    /// restoring values, subkeys, and per-key security descriptors.
     pub fn RegRestoreKeyW(&mut self, hkey: HKey, file_path: &str, flags: u32) -> LStatus {
         if file_path.is_empty() {
             return ERROR_INVALID_PARAMETER;
@@ -2013,9 +2846,9 @@ impl Advapi32CompatEngine {
         if self.enforce_privileges && !self.current_process_has_privilege(SE_RESTORE_PRIVILEGE) {
             return ERROR_PRIVILEGE_NOT_HELD;
         }
-        if self.host.registry.handle_path(hkey).is_none() {
+        let Some(path) = self.host.registry.handle_path(hkey) else {
             return ERROR_INVALID_HANDLE;
-        }
+        };
         let Some(bytes) = self.hive_files.get(&file_path.to_ascii_lowercase()).cloned() else {
             return ERROR_FILE_NOT_FOUND;
         };
@@ -2032,7 +2865,17 @@ impl Advapi32CompatEngine {
         } else {
             REG_OPTION_NON_VOLATILE
         };
-        apply_hive_node(&mut self.host.registry, hkey, &snapshot, create_opts)
+        let st = apply_hive_node(
+            &mut self.host.registry,
+            &mut self.key_acls,
+            hkey,
+            &snapshot,
+            create_opts,
+        );
+        if st == ERROR_SUCCESS {
+            self.mark_path_dirty(&normalize_reg_path(&path));
+        }
+        st
     }
 
     /// `RegLoadKeyW`: mounts a saved `regf` hive file under `HKEY_LOCAL_MACHINE\subkey`
@@ -2072,6 +2915,7 @@ impl Advapi32CompatEngine {
         };
         let st = apply_hive_node(
             &mut self.host.registry,
+            &mut self.key_acls,
             mounted_handle,
             &snapshot,
             REG_OPTION_NON_VOLATILE,
@@ -2084,7 +2928,8 @@ impl Advapi32CompatEngine {
         ERROR_SUCCESS
     }
 
-    /// `RegUnLoadKeyW`: unmounts a hive previously mounted via `RegLoadKeyW`.
+    /// `RegUnLoadKeyW`: flushes modified keys back to the backing hive file and unmounts
+    /// a hive previously mounted via `RegLoadKeyW`.
     pub fn RegUnLoadKeyW(&mut self, hkey: HKey, subkey: &str) -> LStatus {
         if (hkey != HKEY_LOCAL_MACHINE && hkey != HKEY_USERS)
             || subkey.is_empty()
@@ -2096,8 +2941,28 @@ impl Advapi32CompatEngine {
             return ERROR_PRIVILEGE_NOT_HELD;
         }
         let mount_key = (hkey, subkey.to_ascii_lowercase());
-        if self.loaded_hives.remove(&mount_key).is_none() {
+        let Some(backing_file) = self.loaded_hives.remove(&mount_key) else {
             return ERROR_INVALID_PARAMETER;
+        };
+        // Persist live changes back to the hive file before unloading.
+        if let Ok(mount_h) = self.host.registry.RegOpenKeyExW(hkey, subkey, 0, KEY_READ) {
+            let snap = capture_subtree(
+                &mut self.host.registry,
+                &self.key_acls,
+                mount_h,
+                subkey.to_string(),
+            );
+            let _ = self.host.registry.RegCloseKey(mount_h);
+            if let Ok(node) = snap {
+                let (seq, ts) = self.next_hive_meta();
+                let bytes = encode_regf_hive(&node, REG_STANDARD_FORMAT, seq, ts);
+                self.hive_files.insert(backing_file.to_ascii_lowercase(), bytes);
+            }
+        }
+        if let Some(mount_path) = self.resolve_child_path(hkey, subkey) {
+            let prefix = format!("{}\\", mount_path);
+            self.key_acls
+                .retain(|k, _| k != &mount_path && !k.starts_with(&prefix));
         }
         self.host.registry.RegDeleteTreeW(hkey, Some(subkey))
     }
@@ -2181,7 +3046,15 @@ impl Advapi32CompatEngine {
         } else {
             process_handle as u32
         };
-        self.host.security.OpenProcessToken(pid, desired_access)
+        let handle = self.host.security.OpenProcessToken(pid, desired_access)?;
+        self.token_meta.insert(
+            handle,
+            (
+                TokenType::TokenPrimary,
+                SecurityImpersonationLevel::SecurityImpersonation,
+            ),
+        );
+        Ok(handle)
     }
 
     /// `OpenThreadToken`: supports pseudo-handle `GetCurrentThread()` (`-2`) as well
@@ -2199,9 +3072,18 @@ impl Advapi32CompatEngine {
         } else {
             thread_handle as u32
         };
-        self.host
+        let handle = self
+            .host
             .security
-            .OpenThreadToken(tid, desired_access, open_as_self)
+            .OpenThreadToken(tid, desired_access, open_as_self)?;
+        self.token_meta.insert(
+            handle,
+            (
+                TokenType::TokenImpersonation,
+                SecurityImpersonationLevel::SecurityImpersonation,
+            ),
+        );
+        Ok(handle)
     }
 
     /// `GetTokenInformation` (C-ABI binary buffer variant): serializes the requested
@@ -2297,18 +3179,40 @@ impl Advapi32CompatEngine {
                     .host
                     .security
                     .GetTokenInformation(token_handle, TokenInformationClass::TokenElevation)?;
-                Ok((TokenType::TokenPrimary as u32).to_le_bytes().to_vec())
+                let (tok_type, _) = self
+                    .token_meta
+                    .get(&token_handle)
+                    .copied()
+                    .unwrap_or((
+                        TokenType::TokenPrimary,
+                        SecurityImpersonationLevel::SecurityImpersonation,
+                    ));
+                Ok((tok_type as u32).to_le_bytes().to_vec())
             }
             TOKEN_INFO_IMPERSONATION_LEVEL => {
                 let _ = self
                     .host
                     .security
                     .GetTokenInformation(token_handle, TokenInformationClass::TokenElevation)?;
-                Ok((SecurityImpersonationLevel::SecurityImpersonation as u32)
-                    .to_le_bytes()
-                    .to_vec())
+                let (_, imp_level) = self
+                    .token_meta
+                    .get(&token_handle)
+                    .copied()
+                    .unwrap_or((
+                        TokenType::TokenPrimary,
+                        SecurityImpersonationLevel::SecurityImpersonation,
+                    ));
+                Ok((imp_level as u32).to_le_bytes().to_vec())
             }
             TOKEN_INFO_STATISTICS => {
+                let user_sid = match self
+                    .host
+                    .security
+                    .GetTokenInformation(token_handle, TokenInformationClass::TokenUser)?
+                {
+                    TokenInformation::TokenUser(u) => u.sid,
+                    _ => return Err(ERROR_INVALID_PARAMETER),
+                };
                 let groups_len = match self
                     .host
                     .security
@@ -2325,14 +3229,25 @@ impl Advapi32CompatEngine {
                     TokenInformation::TokenPrivileges(p) => p.len() as u32,
                     _ => 0,
                 };
+                let (tok_type, imp_level) = self
+                    .token_meta
+                    .get(&token_handle)
+                    .copied()
+                    .unwrap_or((
+                        TokenType::TokenPrimary,
+                        SecurityImpersonationLevel::SecurityImpersonation,
+                    ));
+                let auth_id_low: u32 = if user_sid == Sid::local_system() {
+                    0x03E7 // SYSTEM_LUID
+                } else {
+                    0x0001_0000 | user_sid.sub_authorities.last().copied().unwrap_or(1)
+                };
                 // 56-byte TOKEN_STATISTICS layout.
                 let mut out = vec![0u8; 56];
                 out[0..4].copy_from_slice(&(token_handle as u32).to_le_bytes()); // TokenId.LowPart
-                out[8..12].copy_from_slice(&0x03E7u32.to_le_bytes()); // AuthenticationId (SYSTEM_LUID)
-                out[24..28].copy_from_slice(&(TokenType::TokenPrimary as u32).to_le_bytes());
-                out[28..32].copy_from_slice(
-                    &(SecurityImpersonationLevel::SecurityImpersonation as u32).to_le_bytes(),
-                );
+                out[8..12].copy_from_slice(&auth_id_low.to_le_bytes()); // AuthenticationId.LowPart
+                out[24..28].copy_from_slice(&(tok_type as u32).to_le_bytes());
+                out[28..32].copy_from_slice(&(imp_level as u32).to_le_bytes());
                 out[40..44].copy_from_slice(&groups_len.to_le_bytes());
                 out[44..48].copy_from_slice(&privs_len.to_le_bytes());
                 Ok(out)
@@ -3102,5 +4017,363 @@ mod tests {
         assert_eq!(q.value_type, REG_BINARY);
         assert_eq!(&out[..q.bytes_required as usize], &raw);
         assert_eq!(eng.RegCloseKey(h), ERROR_SUCCESS);
+    }
+
+    #[test]
+    fn hkcu_hklm_user_settings_themes_and_acl_enforcement() {
+        let mut eng = Advapi32CompatEngine::new();
+
+        // Verify seeded HKCU user settings and theme values.
+        let h_desk = eng
+            .RegOpenKeyExW(HKEY_CURRENT_USER, "Control Panel\\Desktop", 0, KEY_READ)
+            .unwrap();
+        let mut buf = [0u8; 64];
+        let q = eng.RegQueryValueExA(h_desk, b"WallpaperStyle\0", Some(&mut buf));
+        assert_eq!(q.status, ERROR_SUCCESS);
+        assert_eq!(&buf[..q.bytes_required as usize], b"2\0");
+        assert_eq!(eng.RegCloseKey(h_desk), ERROR_SUCCESS);
+
+        let h_tm = eng
+            .RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                "Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager",
+                0,
+                KEY_READ,
+            )
+            .unwrap();
+        let q_color = eng.RegQueryValueExA(h_tm, b"ColorName\0", Some(&mut buf));
+        assert_eq!(q_color.status, ERROR_SUCCESS);
+        assert_eq!(&buf[..q_color.bytes_required as usize], b"NormalColor\0");
+        assert_eq!(eng.RegCloseKey(h_tm), ERROR_SUCCESS);
+
+        // Switch to a standard non-elevated user token.
+        let user_sid = Sid::new(5, vec![21, 1001]);
+        eng.switch_user_context("vida", SecurityToken::standard_user_token(user_sid.clone()));
+
+        // Standard user CAN read HKLM Themes.
+        let h_lm_ro = eng
+            .RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes",
+                0,
+                KEY_READ,
+            )
+            .unwrap();
+        let q_lm = eng.RegQueryValueExA(h_lm_ro, b"InstallVisualStyleColor\0", Some(&mut buf));
+        assert_eq!(q_lm.status, ERROR_SUCCESS);
+        assert_eq!(&buf[..q_lm.bytes_required as usize], b"NormalColor\0");
+        // Writing to a read-only HKLM key is denied by ACL check.
+        assert_eq!(
+            eng.RegSetValueExA(h_lm_ro, b"InstallVisualStyleColor\0", REG_SZ, b"Homestead\0"),
+            ERROR_ACCESS_DENIED
+        );
+        assert_eq!(eng.RegCloseKey(h_lm_ro), ERROR_SUCCESS);
+
+        // Standard user CANNOT open HKLM Themes for write or create subkeys in HKLM.
+        assert_eq!(
+            eng.RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes",
+                0,
+                KEY_WRITE,
+            ),
+            Err(ERROR_ACCESS_DENIED)
+        );
+        assert_eq!(
+            eng.RegCreateKeyW(HKEY_LOCAL_MACHINE, "SOFTWARE\\UnauthorizedApp"),
+            Err(ERROR_ACCESS_DENIED)
+        );
+
+        // Standard user CAN read and write their own HKCU Desktop, Colors, and ThemeManager.
+        let h_cu_colors = eng
+            .RegOpenKeyExW(HKEY_CURRENT_USER, "Control Panel\\Colors", 0, KEY_ALL_ACCESS)
+            .unwrap();
+        assert_eq!(
+            eng.RegSetValueExA(h_cu_colors, b"Background\0", REG_SZ, b"32 48 96\0"),
+            ERROR_SUCCESS
+        );
+        assert!(eng.is_hive_dirty(HKEY_CURRENT_USER));
+        assert_eq!(eng.RegCloseKey(h_cu_colors), ERROR_SUCCESS);
+    }
+
+    #[test]
+    fn reg_get_set_key_security_inheritance_and_explicit_deny() {
+        let mut eng = Advapi32CompatEngine::new();
+        let user_sid = Sid::new(5, vec![21, 2002]);
+
+        // Create a parent theme policy key and a nested child key as SYSTEM.
+        let h_parent = eng
+            .RegCreateKeyW(
+                HKEY_CURRENT_USER,
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\PolicyLock",
+            )
+            .unwrap();
+        let h_child = eng.RegCreateKeyW(h_parent, "LockedStyle").unwrap();
+
+        // Restrict PolicyLock so user_sid is explicitly denied KEY_SET_VALUE while allowed KEY_READ.
+        let mut sd = InitializeSecurityDescriptor(SECURITY_DESCRIPTOR_REVISION).unwrap();
+        assert_eq!(sd.set_owner(Some(Sid::administrators()), false), ERROR_SUCCESS);
+        let mut dacl = InitializeAcl(256, ACL_REVISION).unwrap();
+        assert_eq!(
+            dacl.add_access_denied_ace(ACL_REVISION, KEY_SET_VALUE | KEY_CREATE_SUB_KEY, user_sid.clone()),
+            ERROR_SUCCESS
+        );
+        assert_eq!(
+            dacl.add_access_allowed_ace(ACL_REVISION, KEY_ALL_ACCESS, Sid::local_system()),
+            ERROR_SUCCESS
+        );
+        assert_eq!(
+            dacl.add_access_allowed_ace(ACL_REVISION, KEY_READ, user_sid.clone()),
+            ERROR_SUCCESS
+        );
+        assert_eq!(sd.set_dacl(true, Some(dacl), false), ERROR_SUCCESS);
+        assert_eq!(
+            eng.RegSetKeySecurity(
+                h_parent,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &sd,
+            ),
+            ERROR_SUCCESS
+        );
+
+        // Query via RegGetKeySecurity_bytes on the child key (inherits parent's DACL).
+        let (err, req) = eng
+            .RegGetKeySecurity_bytes(h_child, DACL_SECURITY_INFORMATION, None)
+            .unwrap_err();
+        assert_eq!(err, ERROR_INSUFFICIENT_BUFFER);
+        let mut sd_buf = vec![0u8; req as usize];
+        assert_eq!(
+            eng.RegGetKeySecurity_bytes(h_child, DACL_SECURITY_INFORMATION, Some(&mut sd_buf))
+                .unwrap(),
+            req
+        );
+        let parsed = BinarySecurityDescriptor::from_self_relative_bytes(&sd_buf).unwrap();
+        assert!(parsed.dacl.is_some());
+        assert_eq!(eng.RegCloseKey(h_child), ERROR_SUCCESS);
+        assert_eq!(eng.RegCloseKey(h_parent), ERROR_SUCCESS);
+
+        // Switch to user_sid: child key inherits the DENY on write but allows KEY_READ.
+        eng.switch_user_context("guest", SecurityToken::standard_user_token(user_sid));
+        let h_ro = eng
+            .RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\PolicyLock\\LockedStyle",
+                0,
+                KEY_READ,
+            )
+            .unwrap();
+        assert_eq!(
+            eng.RegSetValueExA(h_ro, b"ThemeActive\0", REG_SZ, b"0\0"),
+            ERROR_ACCESS_DENIED
+        );
+        // Non-admin user also cannot overwrite the DACL (WRITE_DAC denied).
+        assert_eq!(
+            eng.RegSetKeySecurity(h_ro, DACL_SECURITY_INFORMATION, &sd),
+            ERROR_ACCESS_DENIED
+        );
+        assert_eq!(eng.RegCloseKey(h_ro), ERROR_SUCCESS);
+    }
+
+    #[test]
+    fn hkcu_hklm_persistence_flush_reload_and_unload_writeback() {
+        let mut eng = Advapi32CompatEngine::new();
+        eng.current_username = "vida".to_string();
+
+        // Modify HKCU theme & desktop settings plus a custom ACL on ThemeManager.
+        let h_tm = eng
+            .RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                "Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager",
+                0,
+                KEY_ALL_ACCESS,
+            )
+            .unwrap();
+        assert_eq!(
+            eng.RegSetValueExA(h_tm, b"ColorName\0", REG_SZ, b"Metallic\0"),
+            ERROR_SUCCESS
+        );
+        let mut custom_sd = InitializeSecurityDescriptor(SECURITY_DESCRIPTOR_REVISION).unwrap();
+        assert_eq!(
+            custom_sd.set_owner(Some(Sid::administrators()), false),
+            ERROR_SUCCESS
+        );
+        let mut custom_dacl = InitializeAcl(192, ACL_REVISION).unwrap();
+        assert_eq!(
+            custom_dacl.add_access_allowed_ace(ACL_REVISION, KEY_ALL_ACCESS, Sid::local_system()),
+            ERROR_SUCCESS
+        );
+        assert_eq!(
+            custom_dacl.add_access_allowed_ace(ACL_REVISION, KEY_READ, Sid::users()),
+            ERROR_SUCCESS
+        );
+        assert_eq!(custom_sd.set_dacl(true, Some(custom_dacl), false), ERROR_SUCCESS);
+        assert_eq!(
+            eng.RegSetKeySecurity(
+                h_tm,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &custom_sd,
+            ),
+            ERROR_SUCCESS
+        );
+        assert_eq!(eng.RegCloseKey(h_tm), ERROR_SUCCESS);
+
+        // Persist HKCU and HKLM to NTUSER.DAT and SOFTWARE regf hives.
+        assert_eq!(eng.persist_user_and_machine_hives(), ERROR_SUCCESS);
+        assert!(!eng.is_hive_dirty(HKEY_CURRENT_USER));
+        let ntuser_path = eng.default_hive_file_path(HKEY_CURRENT_USER).unwrap();
+        let raw_hive = eng.hive_file_bytes(&ntuser_path).unwrap();
+        assert_eq!(&raw_hive[0..4], b"regf");
+        // Verify non-zero timestamp and matching sequence numbers in regf header.
+        let seq1 = u32::from_le_bytes([raw_hive[4], raw_hive[5], raw_hive[6], raw_hive[7]]);
+        let seq2 = u32::from_le_bytes([raw_hive[8], raw_hive[9], raw_hive[10], raw_hive[11]]);
+        let ts = u64::from_le_bytes(raw_hive[12..20].try_into().unwrap());
+        assert_eq!(seq1, seq2);
+        assert!(ts > 0);
+
+        // Overwrite live ColorName and then reload NTUSER.DAT to verify persistence + ACL restore.
+        let h_tm2 = eng
+            .RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                "Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager",
+                0,
+                KEY_ALL_ACCESS,
+            )
+            .unwrap();
+        assert_eq!(
+            eng.RegSetValueExA(h_tm2, b"ColorName\0", REG_SZ, b"UnsavedTemp\0"),
+            ERROR_SUCCESS
+        );
+        assert_eq!(eng.RegCloseKey(h_tm2), ERROR_SUCCESS);
+
+        assert_eq!(eng.reload_persisted_hive(HKEY_CURRENT_USER, &ntuser_path), ERROR_SUCCESS);
+        let h_tm3 = eng
+            .RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                "Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager",
+                0,
+                KEY_READ,
+            )
+            .unwrap();
+        let mut buf = [0u8; 32];
+        let q = eng.RegQueryValueExA(h_tm3, b"ColorName\0", Some(&mut buf));
+        assert_eq!(q.status, ERROR_SUCCESS);
+        assert_eq!(&buf[..q.bytes_required as usize], b"Metallic\0");
+        let restored_sd = eng
+            .RegGetKeySecurity(h_tm3, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION)
+            .unwrap();
+        assert_eq!(restored_sd.owner, Some(Sid::administrators()));
+        assert_eq!(restored_sd.dacl.unwrap().aces.len(), 2);
+        assert_eq!(eng.RegCloseKey(h_tm3), ERROR_SUCCESS);
+
+        // Verify RegLoadKeyW -> mutate -> RegUnLoadKeyW writes back changes to backing hive file.
+        assert_eq!(
+            eng.RegLoadKeyW(HKEY_USERS, "ProfileBackup", &ntuser_path),
+            ERROR_SUCCESS
+        );
+        let h_mounted = eng
+            .RegOpenKeyExW(
+                HKEY_USERS,
+                "ProfileBackup\\Control Panel\\Desktop",
+                0,
+                KEY_ALL_ACCESS,
+            )
+            .unwrap();
+        assert_eq!(
+            eng.RegSetValueExA(h_mounted, b"Wallpaper\0", REG_SZ, b"C:\\WINDOWS\\Bliss.bmp\0"),
+            ERROR_SUCCESS
+        );
+        assert_eq!(eng.RegCloseKey(h_mounted), ERROR_SUCCESS);
+        assert_eq!(eng.RegUnLoadKeyW(HKEY_USERS, "ProfileBackup"), ERROR_SUCCESS);
+
+        // Remount and verify the wallpaper mutation persisted across unload/reload.
+        assert_eq!(
+            eng.RegLoadKeyW(HKEY_USERS, "ProfileBackup", &ntuser_path),
+            ERROR_SUCCESS
+        );
+        let h_remount = eng
+            .RegOpenKeyExW(
+                HKEY_USERS,
+                "ProfileBackup\\Control Panel\\Desktop",
+                0,
+                KEY_READ,
+            )
+            .unwrap();
+        let mut wp_buf = [0u8; 64];
+        let q_wp = eng.RegQueryValueExA(h_remount, b"Wallpaper\0", Some(&mut wp_buf));
+        assert_eq!(q_wp.status, ERROR_SUCCESS);
+        assert_eq!(&wp_buf[..q_wp.bytes_required as usize], b"C:\\WINDOWS\\Bliss.bmp\0");
+        assert_eq!(eng.RegCloseKey(h_remount), ERROR_SUCCESS);
+        assert_eq!(eng.RegUnLoadKeyW(HKEY_USERS, "ProfileBackup"), ERROR_SUCCESS);
+    }
+
+    #[test]
+    fn token_statistics_and_type_reflect_primary_vs_impersonation_and_user_sid() {
+        let mut eng = Advapi32CompatEngine::new();
+        let p_tok = eng
+            .OpenProcessToken(CURRENT_PROCESS_PSEUDO_HANDLE, TOKEN_QUERY)
+            .unwrap();
+        let mut type_buf = [0u8; 4];
+        eng.GetTokenInformation_bytes(p_tok, TOKEN_INFO_TYPE, Some(&mut type_buf))
+            .unwrap();
+        assert_eq!(u32::from_le_bytes(type_buf), TokenType::TokenPrimary as u32);
+
+        let mut stats_sys = [0u8; 56];
+        eng.GetTokenInformation_bytes(p_tok, TOKEN_INFO_STATISTICS, Some(&mut stats_sys))
+            .unwrap();
+        assert_eq!(u32::from_le_bytes(stats_sys[8..12].try_into().unwrap()), 0x03E7);
+
+        // Set a standard user impersonation token on current_tid.
+        eng.host.security.set_thread_token(
+            eng.current_tid,
+            Some(SecurityToken::standard_user_token(Sid::new(5, vec![21, 1009]))),
+        );
+        let t_tok = eng
+            .OpenThreadToken(CURRENT_THREAD_PSEUDO_HANDLE, TOKEN_QUERY, false)
+            .unwrap();
+        eng.GetTokenInformation_bytes(t_tok, TOKEN_INFO_TYPE, Some(&mut type_buf))
+            .unwrap();
+        assert_eq!(
+            u32::from_le_bytes(type_buf),
+            TokenType::TokenImpersonation as u32
+        );
+        let mut stats_usr = [0u8; 56];
+        eng.GetTokenInformation_bytes(t_tok, TOKEN_INFO_STATISTICS, Some(&mut stats_usr))
+            .unwrap();
+        assert_eq!(
+            u32::from_le_bytes(stats_usr[8..12].try_into().unwrap()),
+            0x0001_0000 | 1009
+        );
+        assert_eq!(
+            u32::from_le_bytes(stats_usr[24..28].try_into().unwrap()),
+            TokenType::TokenImpersonation as u32
+        );
+        assert_eq!(eng.host.security.CloseToken(p_tok), ERROR_SUCCESS);
+        assert_eq!(eng.host.security.CloseToken(t_tok), ERROR_SUCCESS);
+    }
+
+    #[test]
+    fn remote_registry_create_set_enum_delete_routing() {
+        let mut eng = Advapi32CompatEngine::new();
+        eng.register_remote_machine("\\\\THEMEHOST", RegistryStore::new());
+        let h_root = eng
+            .RegConnectRegistryW(Some("\\\\THEMEHOST"), HKEY_LOCAL_MACHINE)
+            .unwrap();
+        let h_key = eng.RegCreateKeyW(h_root, "SOFTWARE\\RemoteTheme").unwrap();
+        assert_eq!(
+            eng.RegSetValueExA(h_key, b"Style\0", REG_SZ, b"Royale\0"),
+            ERROR_SUCCESS
+        );
+        let mut name_buf = [0u8; 32];
+        let mut data_buf = [0u8; 32];
+        let (nlen, vtype, dlen) = eng
+            .RegEnumValueA(h_key, 0, &mut name_buf, Some(&mut data_buf))
+            .unwrap();
+        assert_eq!(&name_buf[..nlen], b"Style");
+        assert_eq!(vtype, REG_SZ);
+        assert_eq!(&data_buf[..dlen], b"Royale\0");
+        assert_eq!(eng.RegDeleteValueA(h_key, b"Style\0"), ERROR_SUCCESS);
+        assert_eq!(eng.RegCloseKey(h_key), ERROR_SUCCESS);
+        assert_eq!(eng.RegDeleteKeyW(h_root, "SOFTWARE\\RemoteTheme"), ERROR_SUCCESS);
+        assert_eq!(eng.RegCloseKey(h_root), ERROR_SUCCESS);
     }
 }

@@ -1165,6 +1165,131 @@ impl UacEdition {
             Self::Win11WinUi3 => 8,
         }
     }
+
+    const fn title_style(self) -> TextStyle {
+        match self {
+            Self::VistaAero | Self::Win7Aero => TextStyle::regular(11.5),
+            Self::Win10Fluent => TextStyle::regular(11.5),
+            Self::Win11WinUi3 => TextStyle::regular(12.0),
+        }
+    }
+
+    const fn headline_style(self) -> TextStyle {
+        match self {
+            Self::VistaAero | Self::Win7Aero => TextStyle::bold(13.5),
+            Self::Win10Fluent => TextStyle::bold(14.0),
+            Self::Win11WinUi3 => TextStyle::bold(14.5),
+        }
+    }
+
+    const fn app_name_style(self) -> TextStyle {
+        match self {
+            Self::VistaAero | Self::Win7Aero => TextStyle::bold(13.5),
+            Self::Win10Fluent => TextStyle::bold(14.0),
+            Self::Win11WinUi3 => TextStyle::bold(14.5),
+        }
+    }
+
+    const fn body_style(self) -> TextStyle {
+        match self {
+            Self::VistaAero | Self::Win7Aero => TextStyle::regular(11.5),
+            Self::Win10Fluent | Self::Win11WinUi3 => TextStyle::regular(12.0),
+        }
+    }
+
+    const fn detail_label_style(self) -> TextStyle {
+        match self {
+            Self::VistaAero | Self::Win7Aero => TextStyle::bold(10.5),
+            Self::Win10Fluent | Self::Win11WinUi3 => TextStyle::bold(11.0),
+        }
+    }
+
+    const fn detail_value_style(self) -> TextStyle {
+        match self {
+            Self::VistaAero | Self::Win7Aero => TextStyle::mono(10.5),
+            Self::Win10Fluent | Self::Win11WinUi3 => TextStyle::mono(10.5),
+        }
+    }
+
+    const fn link_style(self) -> TextStyle {
+        match self {
+            Self::VistaAero | Self::Win7Aero => TextStyle::regular(11.5),
+            Self::Win10Fluent | Self::Win11WinUi3 => TextStyle::regular(11.5),
+        }
+    }
+
+    const fn body_bg(self) -> [u8; 4] {
+        match self {
+            Self::VistaAero | Self::Win7Aero => [0xFF, 0xFF, 0xFF, 0xFF],
+            Self::Win10Fluent => [0xF2, 0xF2, 0xF2, 0xFF],
+            Self::Win11WinUi3 => [0xF9, 0xF9, 0xF9, 0xFF],
+        }
+    }
+
+    const fn footer_bg(self) -> [u8; 4] {
+        match self {
+            Self::VistaAero | Self::Win7Aero => [0xF0, 0xF0, 0xF0, 0xFF],
+            Self::Win10Fluent => [0xE6, 0xE6, 0xE6, 0xFF],
+            Self::Win11WinUi3 => [0xF3, 0xF3, 0xF3, 0xFF],
+        }
+    }
+
+    const fn footer_separator(self) -> [u8; 4] {
+        match self {
+            Self::VistaAero | Self::Win7Aero => [0xDF, 0xDF, 0xDF, 0xFF],
+            Self::Win10Fluent => [0xD1, 0xD1, 0xD1, 0xFF],
+            Self::Win11WinUi3 => [0xE5, 0xE5, 0xE5, 0xFF],
+        }
+    }
+
+    const fn outer_border(self) -> [u8; 4] {
+        match self {
+            Self::VistaAero | Self::Win7Aero => [0x36, 0x4B, 0x61, 0xFF],
+            Self::Win10Fluent => [0x4A, 0x4A, 0x4A, 0xFF],
+            Self::Win11WinUi3 => [0x3A, 0x3A, 0x3A, 0xFF],
+        }
+    }
+
+    const fn details_card_bg(self) -> [u8; 4] {
+        match self {
+            Self::VistaAero | Self::Win7Aero => [0xF5, 0xF8, 0xFA, 0xFF],
+            Self::Win10Fluent => [0xE8, 0xE8, 0xE8, 0xFF],
+            Self::Win11WinUi3 => [0xF2, 0xF2, 0xF2, 0xFF],
+        }
+    }
+
+    const fn details_card_border(self) -> [u8; 4] {
+        match self {
+            Self::VistaAero | Self::Win7Aero => [0xC8, 0xD6, 0xE5, 0xFF],
+            Self::Win10Fluent => [0xCE, 0xCE, 0xCE, 0xFF],
+            Self::Win11WinUi3 => [0xDF, 0xDF, 0xDF, 0xFF],
+        }
+    }
+
+    const fn link_color(self) -> [u8; 4] {
+        match self {
+            Self::VistaAero | Self::Win7Aero => [0x00, 0x66, 0xCC, 0xFF],
+            Self::Win10Fluent => [0x00, 0x5A, 0x9E, 0xFF],
+            Self::Win11WinUi3 => [0x00, 0x3E, 0x92, 0xFF],
+        }
+    }
+
+    const fn link_hover_color(self) -> [u8; 4] {
+        match self {
+            Self::VistaAero | Self::Win7Aero => [0x26, 0x84, 0xE0, 0xFF],
+            Self::Win10Fluent => [0x00, 0x78, 0xD7, 0xFF],
+            Self::Win11WinUi3 => [0x00, 0x67, 0xC0, 0xFF],
+        }
+    }
+
+    const fn accent_color(self) -> [u8; 4] {
+        match self {
+            Self::VistaAero => [0x00, 0x62, 0x8F, 0xFF],
+            Self::Win7Aero => [0x1B, 0x6B, 0xB8, 0xFF],
+            Self::Win10Fluent => [0x00, 0x78, 0xD7, 0xFF],
+            Self::Win11WinUi3 => [0x00, 0x67, 0xC0, 0xFF],
+        }
+    }
 }
 
 /// Trust level and elevation UX variant for a UAC prompt.
@@ -1259,6 +1384,48 @@ impl UacPromptKind {
             [0x1A, 0x1A, 0x1A, 0xFF]
         } else {
             [0xFF, 0xFF, 0xFF, 0xFF]
+        }
+    }
+
+    const fn banner_gradient(self, edition: UacEdition) -> ([u8; 4], [u8; 4]) {
+        match (self, edition) {
+            (
+                Self::WindowsBinary | Self::VerifiedPublisher | Self::OverTheShoulder,
+                UacEdition::VistaAero,
+            ) => ([0x0D, 0x76, 0xA8, 0xFF], [0x00, 0x4E, 0x73, 0xFF]),
+            (
+                Self::WindowsBinary | Self::VerifiedPublisher | Self::OverTheShoulder,
+                UacEdition::Win7Aero,
+            ) => ([0x23, 0x7A, 0xCC, 0xFF], [0x14, 0x55, 0x99, 0xFF]),
+            (
+                Self::WindowsBinary | Self::VerifiedPublisher | Self::OverTheShoulder,
+                UacEdition::Win10Fluent,
+            ) => ([0x00, 0x5A, 0x9E, 0xFF], [0x00, 0x5A, 0x9E, 0xFF]),
+            (
+                Self::WindowsBinary | Self::VerifiedPublisher | Self::OverTheShoulder,
+                UacEdition::Win11WinUi3,
+            ) => ([0x00, 0x67, 0xC0, 0xFF], [0x00, 0x5A, 0xAB, 0xFF]),
+            (Self::UnverifiedPublisher, UacEdition::VistaAero) => {
+                ([0xEE, 0xB8, 0x29, 0xFF], [0xCF, 0x90, 0x0B, 0xFF])
+            }
+            (Self::UnverifiedPublisher, UacEdition::Win7Aero) => {
+                ([0xF0, 0xB7, 0x24, 0xFF], [0xD6, 0x96, 0x0E, 0xFF])
+            }
+            (Self::UnverifiedPublisher, UacEdition::Win10Fluent) => {
+                ([0xF2, 0xC8, 0x11, 0xFF], [0xF2, 0xC8, 0x11, 0xFF])
+            }
+            (Self::UnverifiedPublisher, UacEdition::Win11WinUi3) => {
+                ([0xF7, 0xB5, 0x00, 0xFF], [0xEB, 0xA8, 0x00, 0xFF])
+            }
+            (Self::BlockedByPolicy, UacEdition::VistaAero | UacEdition::Win7Aero) => {
+                ([0xC8, 0x26, 0x1B, 0xFF], [0x96, 0x13, 0x0B, 0xFF])
+            }
+            (Self::BlockedByPolicy, UacEdition::Win10Fluent) => {
+                ([0xA8, 0x00, 0x00, 0xFF], [0xA8, 0x00, 0x00, 0xFF])
+            }
+            (Self::BlockedByPolicy, UacEdition::Win11WinUi3) => {
+                ([0xC4, 0x2B, 0x1C, 0xFF], [0xB3, 0x23, 0x15, 0xFF])
+            }
         }
     }
 }
@@ -2363,41 +2530,26 @@ impl UacConsentRecomp {
         let w = width as usize;
         let h = height as usize;
 
-        // 1. Apply Secure Desktop dimmer scrim.
+        // 1. Apply Secure Desktop dimmer scrim + subtle edge vignette.
         self.dimmer.apply_scrim_rgba32(buf);
+        if self.dimmer.enabled && self.dimmer.current_alpha > 0 {
+            apply_secure_desktop_vignette(buf, w, h, self.dimmer.current_alpha, self.edition);
+        }
 
         // 2. Render main UAC dialog card.
         let r = self.dialog_rect;
         let era = self.edition.theme_era();
         let radius = self.edition.corner_radius();
+        let is_ots = self.request.prompt_kind == UacPromptKind::OverTheShoulder;
 
-        // Drop shadow around the dialog card.
-        for ring in 1..=6 {
-            let alpha = (34 - ring * 5).max(4) as u8;
-            blend_rect(
-                buf,
-                w,
-                h,
-                PxRect {
-                    x: r.x - ring,
-                    y: r.y - ring + 2,
-                    w: r.w + ring * 2,
-                    h: r.h + ring * 2,
-                },
-                [0x00, 0x00, 0x00, alpha],
-            );
-        }
+        // Soft feathered rounded elevation drop shadow around the dialog card.
+        draw_elevation_shadow(buf, w, h, r, radius, self.edition);
 
-        // Dialog body fill.
-        let body_bg = match self.edition {
-            UacEdition::VistaAero | UacEdition::Win7Aero => [0xFF, 0xFF, 0xFF, 0xFF],
-            UacEdition::Win10Fluent => [0xF2, 0xF2, 0xF2, 0xFF],
-            UacEdition::Win11WinUi3 => [0xF9, 0xF9, 0xF9, 0xFF],
-        };
-        fill_rounded_rect(buf, w, h, r, radius, body_bg);
+        // Dialog body fill (clipped to exact per-era corner radius).
+        fill_rounded_rect(buf, w, h, r, radius, self.edition.body_bg());
 
-        // Colored UAC header banner (Blue / Yellow / Red).
-        let banner_color = self.request.prompt_kind.banner_color(self.edition);
+        // Colored UAC header banner (Blue / Yellow / Red) respecting top corner radius.
+        let (banner_top, banner_bot) = self.request.prompt_kind.banner_gradient(self.edition);
         let banner_text_color = self.request.prompt_kind.banner_text_color();
         let banner_rect = PxRect {
             x: r.x,
@@ -2405,11 +2557,22 @@ impl UacConsentRecomp {
             w: r.w,
             h: 84,
         };
-        fill_rect(buf, w, h, banner_rect, banner_color);
+        fill_vertical_gradient_rounded_corners(
+            buf,
+            w,
+            h,
+            banner_rect,
+            radius,
+            radius,
+            0,
+            0,
+            banner_top,
+            banner_bot,
+        );
 
-        // Vista/Win7 glossy top highlight stripe on the header banner.
+        // Vista/Win7 Aero glossy top glass sheen + specular bottom divider on the banner.
         if matches!(self.edition, UacEdition::VistaAero | UacEdition::Win7Aero) {
-            blend_rect(
+            fill_rounded_rect_corners(
                 buf,
                 w,
                 h,
@@ -2417,9 +2580,52 @@ impl UacConsentRecomp {
                     x: r.x,
                     y: r.y,
                     w: r.w,
-                    h: 28,
+                    h: 30,
                 },
-                [0xFF, 0xFF, 0xFF, 0x26],
+                radius,
+                radius,
+                0,
+                0,
+                [0xFF, 0xFF, 0xFF, 0x24],
+                true,
+            );
+            // Subtle diagonal glass highlight sweep on Vista/7 Aero header.
+            blend_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: r.x + 1,
+                    y: r.y + 30,
+                    w: r.w - 2,
+                    h: 1,
+                },
+                [0xFF, 0xFF, 0xFF, 0x18],
+            );
+            blend_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: r.x,
+                    y: r.y + banner_rect.h - 1,
+                    w: r.w,
+                    h: 1,
+                },
+                [0x00, 0x00, 0x00, 0x36],
+            );
+        } else {
+            blend_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: r.x,
+                    y: r.y + banner_rect.h - 1,
+                    w: r.w,
+                    h: 1,
+                },
+                [0x00, 0x00, 0x00, 0x1E],
             );
         }
 
@@ -2431,37 +2637,65 @@ impl UacConsentRecomp {
             r.y + 7,
             "User Account Control",
             banner_text_color,
-            TextStyle::regular(11.0),
+            self.edition.title_style(),
             r.x + r.w - 44,
         );
 
-        // Close button [X] in top-right of banner.
+        // Close button in top-right of banner with crisp geometric X glyph.
         if let Some(close_ctrl) = self.find_control(IDC_CLOSE_BUTTON) {
-            let close_bg = if self.hovered_control == Some(IDC_CLOSE_BUTTON) {
-                [0xE8, 0x11, 0x23, 0xFF]
+            let hovered = self.hovered_control == Some(IDC_CLOSE_BUTTON);
+            let pressed = self.pressed_control == Some(IDC_CLOSE_BUTTON);
+            let close_bg = if pressed {
+                [0xA8, 0x10, 0x1E, 0xFF]
+            } else if hovered {
+                match self.edition {
+                    UacEdition::VistaAero | UacEdition::Win7Aero => [0xD9, 0x3F, 0x32, 0xFF],
+                    UacEdition::Win10Fluent => [0xE8, 0x11, 0x23, 0xFF],
+                    UacEdition::Win11WinUi3 => [0xC4, 0x2B, 0x1C, 0xFF],
+                }
+            } else if matches!(self.edition, UacEdition::VistaAero | UacEdition::Win7Aero) {
+                [0xFF, 0xFF, 0xFF, 0x1E]
             } else {
                 [0x00, 0x00, 0x00, 0x00]
             };
             if close_bg[3] > 0 {
-                fill_rect(buf, w, h, close_ctrl.rect, close_bg);
+                let cr = match self.edition {
+                    UacEdition::VistaAero | UacEdition::Win7Aero => 3,
+                    UacEdition::Win10Fluent => 0,
+                    UacEdition::Win11WinUi3 => 4,
+                };
+                fill_rounded_rect_corners(
+                    buf,
+                    w,
+                    h,
+                    close_ctrl.rect,
+                    cr,
+                    cr,
+                    cr,
+                    cr,
+                    close_bg,
+                    close_bg[3] < 0xFF,
+                );
+                if matches!(self.edition, UacEdition::VistaAero | UacEdition::Win7Aero) {
+                    draw_rounded_rect_border(
+                        buf,
+                        w,
+                        h,
+                        close_ctrl.rect,
+                        cr,
+                        [0xFF, 0xFF, 0xFF, 0x44],
+                    );
+                }
             }
-            draw_text_rgba32(
-                buf,
-                w,
-                close_ctrl.rect.x + 10,
-                close_ctrl.rect.y + 6,
-                "X",
-                if close_bg[3] > 0 {
-                    [0xFF, 0xFF, 0xFF, 0xFF]
-                } else {
-                    banner_text_color
-                },
-                TextStyle::bold(11.0),
-                close_ctrl.rect.x + close_ctrl.rect.w,
-            );
+            let glyph_col = if hovered || pressed {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            } else {
+                banner_text_color
+            };
+            draw_close_glyph(buf, w, h, close_ctrl.rect, glyph_col);
         }
 
-        // Draw authentic 4-quadrant Windows UAC Shield icon.
+        // Draw authentic Windows UAC Shield icon (4-quadrant blue/yellow, amber !, or red X).
         if let Some(shield_ctrl) = self.find_control(IDC_SHIELD_ICON) {
             draw_uac_shield_icon(buf, w, h, shield_ctrl.rect, self.request.prompt_kind);
         }
@@ -2474,65 +2708,143 @@ impl UacConsentRecomp {
                 hl_ctrl.rect,
                 &hl_ctrl.text,
                 banner_text_color,
-                TextStyle::bold(13.0),
-                17,
+                self.edition.headline_style(),
+                18,
             );
         }
 
-        // Footer button bar separator & background.
-        let footer_bg = match self.edition {
-            UacEdition::VistaAero | UacEdition::Win7Aero => [0xF0, 0xF0, 0xF0, 0xFF],
-            UacEdition::Win10Fluent => [0xE6, 0xE6, 0xE6, 0xFF],
-            UacEdition::Win11WinUi3 => [0xF3, 0xF3, 0xF3, 0xFF],
-        };
+        // Footer button bar separator & background (clipped to bottom rounded corners).
         let footer_rect = PxRect {
             x: r.x,
             y: r.y + r.h - 64,
             w: r.w,
             h: 64,
         };
-        fill_rect(buf, w, h, footer_rect, footer_bg);
+        fill_rounded_rect_corners(
+            buf,
+            w,
+            h,
+            footer_rect,
+            0,
+            0,
+            radius,
+            radius,
+            self.edition.footer_bg(),
+            false,
+        );
         fill_rect(
             buf,
             w,
             h,
             PxRect {
-                x: r.x,
+                x: r.x + 1,
                 y: footer_rect.y,
-                w: r.w,
+                w: r.w - 2,
                 h: 1,
             },
-            [0xD0, 0xD0, 0xD0, 0xFF],
+            self.edition.footer_separator(),
         );
 
-        // App icon badge and body controls.
+        // Render inset details panel background whenever expanded on non-OTS prompts
+        // (covers both verified prompts with IDC_DETAILS_GROUP and unverified prompts).
+        if self.details_expanded && !is_ots {
+            let details_rect = self
+                .find_control(IDC_DETAILS_GROUP)
+                .map(|c| c.rect)
+                .unwrap_or(PxRect {
+                    x: r.x + 20,
+                    y: r.y + 84 + 132,
+                    w: r.w - 40,
+                    h: 86,
+                });
+            let card_rad = match self.edition {
+                UacEdition::VistaAero | UacEdition::Win7Aero => 3,
+                UacEdition::Win10Fluent => 0,
+                UacEdition::Win11WinUi3 => 4,
+            };
+            fill_rounded_rect(
+                buf,
+                w,
+                h,
+                details_rect,
+                card_rad,
+                self.edition.details_card_bg(),
+            );
+            draw_rounded_rect_border(
+                buf,
+                w,
+                h,
+                details_rect,
+                card_rad,
+                self.edition.details_card_border(),
+            );
+            if matches!(self.edition, UacEdition::VistaAero | UacEdition::Win7Aero) {
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: details_rect.x + 1,
+                        y: details_rect.y + 1,
+                        w: details_rect.w - 2,
+                        h: 1,
+                    },
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                );
+            }
+            // Subtle divider above certificate link or unsigned status line.
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: details_rect.x + 10,
+                    y: details_rect.y + 54,
+                    w: details_rect.w - 20,
+                    h: 1,
+                },
+                self.edition.details_card_border(),
+            );
+            if self.request.certificate.is_none() {
+                draw_status_badge(
+                    buf,
+                    w,
+                    h,
+                    details_rect.x + 12,
+                    details_rect.y + 62,
+                    StatusBadgeKind::Warning,
+                );
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    details_rect.x + 28,
+                    details_rect.y + 62,
+                    "Digital signature: Not signed (Unknown publisher)",
+                    [0x7A, 0x52, 0x00, 0xFF],
+                    TextStyle::regular(10.5),
+                    details_rect.x + details_rect.w - 10,
+                );
+            }
+        }
+
+        // Body controls.
         let body_text_color = [0x1A, 0x1A, 0x1A, 0xFF];
         let muted_text_color = [0x4D, 0x4D, 0x4D, 0xFF];
-        let link_color = match self.edition {
-            UacEdition::VistaAero | UacEdition::Win7Aero => [0x00, 0x66, 0xCC, 0xFF],
-            UacEdition::Win10Fluent => [0x00, 0x5A, 0x9E, 0xFF],
-            UacEdition::Win11WinUi3 => [0x00, 0x3E, 0x92, 0xFF],
-        };
+        let link_color = self.edition.link_color();
+        let link_hover = self.edition.link_hover_color();
 
         for c in &self.active_tree.children {
             if !c.visible {
                 continue;
             }
             match c.control_id {
-                IDC_BANNER_HEADER | IDC_SHIELD_ICON | IDC_CLOSE_BUTTON | IDC_PROMPT_HEADLINE => {}
+                IDC_BANNER_HEADER
+                | IDC_SHIELD_ICON
+                | IDC_CLOSE_BUTTON
+                | IDC_PROMPT_HEADLINE
+                | IDC_DETAILS_GROUP => {}
                 IDC_APP_ICON => {
-                    fill_rounded_rect(buf, w, h, c.rect, 4, [0x2B, 0x57, 0x9A, 0xFF]);
-                    draw_rect_border(buf, w, h, c.rect, [0x19, 0x3A, 0x6A, 0xFF]);
-                    draw_text_rgba32(
-                        buf,
-                        w,
-                        c.rect.x + 8,
-                        c.rect.y + 9,
-                        "EXE",
-                        [0xFF, 0xFF, 0xFF, 0xFF],
-                        TextStyle::bold(9.0),
-                        c.rect.x + c.rect.w - 2,
-                    );
+                    draw_app_icon_rgba32(buf, w, h, c.rect, &self.request, self.edition);
                 }
                 IDC_APP_NAME => {
                     draw_text_rgba32(
@@ -2542,52 +2854,194 @@ impl UacConsentRecomp {
                         c.rect.y,
                         &c.text,
                         body_text_color,
-                        TextStyle::bold(14.0),
+                        self.edition.app_name_style(),
                         c.rect.x + c.rect.w,
                     );
                 }
-                IDC_PUBLISHER_LABEL
-                | IDC_FILE_ORIGIN_LABEL
-                | IDC_CRED_INSTRUCTION
-                | IDC_CRED_USER_TILE
-                | IDC_CRED_DOMAIN_LABEL => {
+                IDC_PUBLISHER_LABEL | IDC_FILE_ORIGIN_LABEL | IDC_CRED_INSTRUCTION => {
+                    let is_unknown_pub = c.control_id == IDC_PUBLISHER_LABEL
+                        && self.request.publisher.is_none();
+                    let text_col = if is_unknown_pub {
+                        [0x8A, 0x53, 0x00, 0xFF]
+                    } else {
+                        body_text_color
+                    };
                     draw_text_rgba32(
                         buf,
                         w,
                         c.rect.x,
                         c.rect.y,
                         &c.text,
-                        body_text_color,
-                        TextStyle::regular(12.0),
+                        text_col,
+                        self.edition.body_style(),
                         c.rect.x + c.rect.w,
                     );
                 }
-                IDC_PROGRAM_LOCATION | IDC_COMMAND_LINE => {
+                IDC_CRED_USER_TILE => {
+                    draw_user_avatar_icon(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: c.rect.x,
+                            y: c.rect.y,
+                            w: 20,
+                            h: 20,
+                        },
+                        self.edition.accent_color(),
+                    );
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        c.rect.x + 26,
+                        c.rect.y + 3,
+                        &self.admin_username,
+                        body_text_color,
+                        TextStyle::bold(12.0),
+                        c.rect.x + c.rect.w - 90,
+                    );
+                    let provider_label = self.selected_cred_provider.label();
+                    let pw = measure_text_px(provider_label, TextStyle::regular(10.5));
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        c.rect.x + c.rect.w - pw,
+                        c.rect.y + 4,
+                        provider_label,
+                        muted_text_color,
+                        TextStyle::regular(10.5),
+                        c.rect.x + c.rect.w,
+                    );
+                }
+                IDC_CRED_DOMAIN_LABEL => {
                     draw_text_rgba32(
                         buf,
                         w,
                         c.rect.x,
-                        c.rect.y,
+                        c.rect.y + 2,
                         &c.text,
                         muted_text_color,
                         TextStyle::regular(11.0),
                         c.rect.x + c.rect.w,
                     );
                 }
-                IDC_DETAILS_GROUP => {
-                    fill_rect(buf, w, h, c.rect, [0xEC, 0xEC, 0xEC, 0xFF]);
-                    draw_rect_border(buf, w, h, c.rect, [0xCC, 0xCC, 0xCC, 0xFF]);
-                }
-                IDC_SHOW_DETAILS
-                | IDC_CERT_LINK
-                | IDC_CHANGE_NOTIFY_LINK
-                | IDC_CRED_MORE_CHOICES => {
-                    let clean = c.text.replace('&', "");
-                    let col = if self.hovered_control == Some(c.control_id) {
-                        [0x00, 0x78, 0xD7, 0xFF]
+                IDC_PROGRAM_LOCATION | IDC_COMMAND_LINE => {
+                    let (label, value) = if c.control_id == IDC_PROGRAM_LOCATION {
+                        ("Program location: ", self.request.executable_path.as_str())
                     } else {
-                        link_color
+                        ("Command line: ", self.request.command_line.as_str())
                     };
+                    let lbl_style = self.edition.detail_label_style();
+                    let val_style = self.edition.detail_value_style();
+                    let lbl_w = measure_text_px(label, lbl_style);
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        c.rect.x,
+                        c.rect.y,
+                        label,
+                        body_text_color,
+                        lbl_style,
+                        c.rect.x + c.rect.w,
+                    );
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        c.rect.x + lbl_w,
+                        c.rect.y,
+                        value,
+                        muted_text_color,
+                        val_style,
+                        c.rect.x + c.rect.w,
+                    );
+                }
+                IDC_SHOW_DETAILS => {
+                    let clean = c.text.replace('&', "");
+                    let hovered = self.hovered_control == Some(c.control_id);
+                    let col = if hovered { link_hover } else { link_color };
+                    draw_expander_glyph(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: c.rect.x,
+                            y: c.rect.y + 2,
+                            w: 16,
+                            h: 16,
+                        },
+                        self.details_expanded,
+                        hovered,
+                        self.edition,
+                    );
+                    let text_x = c.rect.x + 20;
+                    let lstyle = self.edition.link_style();
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        text_x,
+                        c.rect.y + 3,
+                        &clean,
+                        col,
+                        lstyle,
+                        c.rect.x + c.rect.w + 20,
+                    );
+                    if hovered {
+                        let underline_w = measure_text_px(&clean, lstyle).min(c.rect.w);
+                        fill_rect(
+                            buf,
+                            w,
+                            h,
+                            PxRect {
+                                x: text_x,
+                                y: c.rect.y + 17,
+                                w: underline_w,
+                                h: 1,
+                            },
+                            col,
+                        );
+                    }
+                    if self.focused_control == c.control_id {
+                        draw_dotted_focus_rect(buf, w, h, c.rect, col);
+                    }
+                }
+                IDC_CERT_LINK => {
+                    let clean = c.text.replace('&', "");
+                    let hovered = self.hovered_control == Some(c.control_id);
+                    let col = if hovered { link_hover } else { link_color };
+                    draw_cert_badge_icon(buf, w, h, c.rect.x, c.rect.y + 2);
+                    let text_x = c.rect.x + 18;
+                    let lstyle = self.edition.link_style();
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        text_x,
+                        c.rect.y + 3,
+                        &clean,
+                        col,
+                        lstyle,
+                        c.rect.x + c.rect.w,
+                    );
+                    if hovered {
+                        let underline_w = measure_text_px(&clean, lstyle).min(c.rect.w - 18);
+                        fill_rect(
+                            buf,
+                            w,
+                            h,
+                            PxRect {
+                                x: text_x,
+                                y: c.rect.y + 17,
+                                w: underline_w,
+                                h: 1,
+                            },
+                            col,
+                        );
+                    }
+                }
+                IDC_CHANGE_NOTIFY_LINK | IDC_CRED_MORE_CHOICES => {
+                    let clean = c.text.replace('&', "");
+                    let hovered = self.hovered_control == Some(c.control_id);
+                    let col = if hovered { link_hover } else { link_color };
+                    let lstyle = self.edition.link_style();
                     draw_text_rgba32(
                         buf,
                         w,
@@ -2595,12 +3049,11 @@ impl UacConsentRecomp {
                         c.rect.y + 3,
                         &clean,
                         col,
-                        TextStyle::regular(11.5),
+                        lstyle,
                         c.rect.x + c.rect.w,
                     );
-                    let underline_w = measure_text_px(&clean, TextStyle::regular(11.5))
-                        .min(c.rect.w);
-                    if self.hovered_control == Some(c.control_id) {
+                    let underline_w = measure_text_px(&clean, lstyle).min(c.rect.w);
+                    if hovered {
                         fill_rect(
                             buf,
                             w,
@@ -2618,24 +3071,135 @@ impl UacConsentRecomp {
                 IDC_CRED_USERNAME_EDIT | IDC_CRED_PASSWORD_EDIT => {
                     let state = self.control_state(c.control_id, c.enabled);
                     let tr = to_theme_rect(c.rect);
-                    draw_theme_background_rgba32(buf, w, h, era, ThemePart::Edit, state, tr, None, 0);
-                    draw_text_rgba32(
+                    draw_theme_background_rgba32(
                         buf,
                         w,
-                        c.rect.x + 8,
-                        c.rect.y + 7,
-                        &c.text,
-                        body_text_color,
-                        TextStyle::regular(12.0),
-                        c.rect.x + c.rect.w - 8,
+                        h,
+                        era,
+                        ThemePart::Edit,
+                        state,
+                        tr,
+                        None,
+                        0,
                     );
+                    let is_focused = self.focused_control == c.control_id;
+                    if is_focused {
+                        let accent = self.edition.accent_color();
+                        draw_rect_border(buf, w, h, c.rect, accent);
+                        if self.edition == UacEdition::Win11WinUi3 {
+                            fill_rect(
+                                buf,
+                                w,
+                                h,
+                                PxRect {
+                                    x: c.rect.x + 1,
+                                    y: c.rect.y + c.rect.h - 2,
+                                    w: c.rect.w - 2,
+                                    h: 2,
+                                },
+                                accent,
+                            );
+                        }
+                    }
+                    let text_x = c.rect.x + 8;
+                    let text_y = c.rect.y + 7;
+                    let max_x = c.rect.x + c.rect.w - 8;
+                    if c.control_id == IDC_CRED_PASSWORD_EDIT {
+                        let count = self.admin_password.chars().count();
+                        if count == 0 {
+                            draw_text_rgba32(
+                                buf,
+                                w,
+                                text_x,
+                                text_y,
+                                self.selected_cred_provider.label(),
+                                [0x76, 0x76, 0x76, 0xFF],
+                                TextStyle::regular(11.5),
+                                max_x,
+                            );
+                            if is_focused {
+                                fill_rect(
+                                    buf,
+                                    w,
+                                    h,
+                                    PxRect {
+                                        x: text_x,
+                                        y: c.rect.y + 6,
+                                        w: 1,
+                                        h: c.rect.h - 12,
+                                    },
+                                    body_text_color,
+                                );
+                            }
+                        } else {
+                            let dot_cy = c.rect.y + c.rect.h / 2;
+                            let mut dot_x = text_x + 3;
+                            for _ in 0..count {
+                                if dot_x + 4 >= max_x {
+                                    break;
+                                }
+                                fill_circle(buf, w, h, dot_x, dot_cy, 3, body_text_color);
+                                dot_x += 9;
+                            }
+                            if is_focused && dot_x < max_x {
+                                fill_rect(
+                                    buf,
+                                    w,
+                                    h,
+                                    PxRect {
+                                        x: dot_x,
+                                        y: c.rect.y + 6,
+                                        w: 1,
+                                        h: c.rect.h - 12,
+                                    },
+                                    body_text_color,
+                                );
+                            }
+                        }
+                    } else {
+                        draw_text_rgba32(
+                            buf,
+                            w,
+                            text_x,
+                            text_y,
+                            &c.text,
+                            body_text_color,
+                            TextStyle::regular(12.0),
+                            max_x,
+                        );
+                        if is_focused {
+                            let caret_x =
+                                (text_x + measure_text_px(&c.text, TextStyle::regular(12.0)) + 1)
+                                    .min(max_x);
+                            fill_rect(
+                                buf,
+                                w,
+                                h,
+                                PxRect {
+                                    x: caret_x,
+                                    y: c.rect.y + 6,
+                                    w: 1,
+                                    h: c.rect.h - 12,
+                                },
+                                body_text_color,
+                            );
+                        }
+                    }
                 }
                 IDC_CRED_ERROR_BANNER => {
+                    draw_status_badge(
+                        buf,
+                        w,
+                        h,
+                        c.rect.x,
+                        c.rect.y + 1,
+                        StatusBadgeKind::Error,
+                    );
                     draw_text_rgba32(
                         buf,
                         w,
-                        c.rect.x,
-                        c.rect.y,
+                        c.rect.x + 16,
+                        c.rect.y + 1,
                         &c.text,
                         [0xC4, 0x2B, 0x1C, 0xFF],
                         TextStyle::bold(11.0),
@@ -2656,9 +3220,66 @@ impl UacConsentRecomp {
                         None,
                         0,
                     );
+                    // Crisp focus accent frame on the focused button.
+                    if self.focused_control == c.control_id && c.enabled {
+                        let accent = self.edition.accent_color();
+                        match self.edition {
+                            UacEdition::Win10Fluent => {
+                                draw_rect_border(buf, w, h, c.rect, accent);
+                                draw_rect_border(
+                                    buf,
+                                    w,
+                                    h,
+                                    PxRect {
+                                        x: c.rect.x + 1,
+                                        y: c.rect.y + 1,
+                                        w: c.rect.w - 2,
+                                        h: c.rect.h - 2,
+                                    },
+                                    accent,
+                                );
+                            }
+                            UacEdition::Win11WinUi3 => {
+                                draw_rounded_rect_border(buf, w, h, c.rect, 4, accent);
+                            }
+                            UacEdition::VistaAero | UacEdition::Win7Aero => {
+                                draw_dotted_focus_rect(
+                                    buf,
+                                    w,
+                                    h,
+                                    PxRect {
+                                        x: c.rect.x + 3,
+                                        y: c.rect.y + 3,
+                                        w: c.rect.w - 6,
+                                        h: c.rect.h - 6,
+                                    },
+                                    [0x1A, 0x1A, 0x1A, 0xFF],
+                                );
+                            }
+                        }
+                    }
                     let clean = c.text.replace('&', "");
                     let tw = measure_text_px(&clean, era.default_text_style());
-                    let tx = c.rect.x + ((c.rect.w - tw) / 2).max(4);
+                    let show_shield = c.control_id == IDYES && c.enabled;
+                    let shield_w = if show_shield { 14 } else { 0 };
+                    let shield_gap = if show_shield { 6 } else { 0 };
+                    let total_w = shield_w + shield_gap + tw;
+                    let start_x = c.rect.x + ((c.rect.w - total_w) / 2).max(6);
+                    if show_shield {
+                        draw_uac_shield_icon(
+                            buf,
+                            w,
+                            h,
+                            PxRect {
+                                x: start_x,
+                                y: c.rect.y + (c.rect.h - 16) / 2,
+                                w: 14,
+                                h: 16,
+                            },
+                            self.request.prompt_kind,
+                        );
+                    }
+                    let tx = start_x + shield_w + shield_gap;
                     let ty = c.rect.y + ((c.rect.h - 12) / 2).max(2);
                     draw_theme_text_rgba32(
                         buf,
@@ -2671,34 +3292,102 @@ impl UacConsentRecomp {
                         None,
                         c.rect.x + c.rect.w - 4,
                     );
-                    // Mini shield badge on the Yes button when enabled.
-                    if c.control_id == IDYES && c.enabled {
-                        draw_uac_shield_icon(
-                            buf,
-                            w,
-                            h,
-                            PxRect {
-                                x: c.rect.x + 12,
-                                y: c.rect.y + 8,
-                                w: 14,
-                                h: 16,
-                            },
-                            self.request.prompt_kind,
-                        );
-                    }
                 }
                 _ => {}
             }
         }
 
-        // Outer crisp dialog border.
-        draw_rect_border(buf, w, h, r, [0x44, 0x44, 0x44, 0xFF]);
+        // Crisp 1px rounded outer border + subtle inner light rim on Vista/7/11.
+        draw_rounded_rect_border(buf, w, h, r, radius, self.edition.outer_border());
+        if radius > 0 {
+            draw_rounded_rect_border(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: r.x + 1,
+                    y: r.y + 1,
+                    w: r.w - 2,
+                    h: r.h - 2,
+                },
+                (radius - 1).max(0),
+                [0xFF, 0xFF, 0xFF, 0x30],
+            );
+        }
+
+        // Optional OTS "More choices" floating popup menu.
+        if self.more_choices_open && is_ots {
+            if let Some(mc) = self.find_control(IDC_CRED_MORE_CHOICES) {
+                self.render_more_choices_popup(buf, w, h, mc.rect);
+            }
+        }
 
         // 3. Optional modal sub-dialogs on top.
         if self.cert_dialog_open {
             self.render_cert_modal(buf, width, height);
         } else if self.settings_dialog_open {
             self.render_settings_modal(buf, width, height);
+        }
+    }
+
+    fn render_more_choices_popup(&self, buf: &mut [u8], w: usize, h: usize, anchor: PxRect) {
+        let item_h = 24;
+        let pop_w = 196;
+        let pop_h = (MENU_UAC_MORE_CHOICES_ITEMS.len() as i32) * item_h + 8;
+        let pop_x = (anchor.x + anchor.w - pop_w).max(4);
+        let pop_y = (anchor.y + anchor.h + 2).min(h as i32 - pop_h - 4).max(4);
+        let pop = PxRect {
+            x: pop_x,
+            y: pop_y,
+            w: pop_w,
+            h: pop_h,
+        };
+        let rad = if self.edition == UacEdition::Win11WinUi3 {
+            6
+        } else {
+            0
+        };
+        draw_elevation_shadow(buf, w, h, pop, rad, self.edition);
+        fill_rounded_rect(buf, w, h, pop, rad, [0xFC, 0xFC, 0xFC, 0xFF]);
+        draw_rounded_rect_border(buf, w, h, pop, rad, [0xB8, 0xB8, 0xB8, 0xFF]);
+
+        for (idx, item) in MENU_UAC_MORE_CHOICES_ITEMS.iter().enumerate() {
+            let iy = pop.y + 4 + (idx as i32) * item_h;
+            let row = PxRect {
+                x: pop.x + 4,
+                y: iy,
+                w: pop.w - 8,
+                h: item_h,
+            };
+            let selected = matches!(
+                (item.id, self.selected_cred_provider),
+                (IDM_CRED_ADMIN_LOCAL, CredProviderKind::LocalAdminPassword)
+                    | (IDM_CRED_DIFFERENT_USER, CredProviderKind::DifferentAccount)
+                    | (IDM_CRED_HELLO_PIN, CredProviderKind::WindowsHelloPin)
+                    | (IDM_CRED_SMART_CARD, CredProviderKind::SmartCard)
+            );
+            if selected {
+                fill_rounded_rect(buf, w, h, row, rad.min(3), [0xE6, 0xF0, 0xFA, 0xFF]);
+                fill_circle(
+                    buf,
+                    w,
+                    h,
+                    row.x + 9,
+                    row.y + row.h / 2,
+                    3,
+                    self.edition.accent_color(),
+                );
+            }
+            draw_text_rgba32(
+                buf,
+                w,
+                row.x + 20,
+                row.y + 6,
+                item.text,
+                [0x1A, 0x1A, 0x1A, 0xFF],
+                TextStyle::regular(11.0),
+                row.x + row.w - 6,
+            );
         }
     }
 
@@ -2709,65 +3398,206 @@ impl UacConsentRecomp {
         let ch = 248;
         let cx = ((width as i32 - cw) / 2).max(0);
         let cy = ((height as i32 - ch) / 2).max(0);
-        let modal = PxRect { x: cx, y: cy, w: cw, h: ch };
+        let modal = PxRect {
+            x: cx,
+            y: cy,
+            w: cw,
+            h: ch,
+        };
+        let radius = self.edition.corner_radius();
 
-        blend_rect(buf, w, h, PxRect { x: 0, y: 0, w: width as i32, h: height as i32 }, [0, 0, 0, 96]);
-        fill_rect(buf, w, h, modal, [0xF9, 0xF9, 0xF9, 0xFF]);
-        fill_rect(buf, w, h, PxRect { x: cx, y: cy, w: cw, h: 30 }, [0x00, 0x67, 0xC0, 0xFF]);
+        blend_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: 0,
+                y: 0,
+                w: width as i32,
+                h: height as i32,
+            },
+            [0, 0, 0, 96],
+        );
+        draw_elevation_shadow(buf, w, h, modal, radius, self.edition);
+        fill_rounded_rect(buf, w, h, modal, radius, self.edition.body_bg());
+
+        let (tb_top, tb_bot) = UacPromptKind::VerifiedPublisher.banner_gradient(self.edition);
+        fill_vertical_gradient_rounded_corners(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: cx,
+                y: cy,
+                w: cw,
+                h: 32,
+            },
+            radius,
+            radius,
+            0,
+            0,
+            tb_top,
+            tb_bot,
+        );
+        draw_cert_badge_icon(buf, w, h, cx + 10, cy + 9);
         draw_text_rgba32(
             buf,
             w,
-            cx + 12,
-            cy + 8,
+            cx + 28,
+            cy + 9,
             "Certificate Information",
             [0xFF, 0xFF, 0xFF, 0xFF],
             TextStyle::bold(11.5),
-            cx + cw - 12,
+            cx + cw - 36,
         );
-        draw_rect_border(buf, w, h, modal, [0x33, 0x33, 0x33, 0xFF]);
+        draw_close_glyph(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: cx + cw - 30,
+                y: cy + 4,
+                w: 24,
+                h: 24,
+            },
+            [0xFF, 0xFF, 0xFF, 0xFF],
+        );
+
+        // Modal footer bar.
+        let footer_h = 52;
+        fill_rounded_rect_corners(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: cx,
+                y: cy + ch - footer_h,
+                w: cw,
+                h: footer_h,
+            },
+            0,
+            0,
+            radius,
+            radius,
+            self.edition.footer_bg(),
+            false,
+        );
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: cx + 1,
+                y: cy + ch - footer_h,
+                w: cw - 2,
+                h: 1,
+            },
+            self.edition.footer_separator(),
+        );
 
         let era = self.edition.theme_era();
+        let trusted = self
+            .request
+            .certificate
+            .as_ref()
+            .is_some_and(|cert| cert.trusted);
         for c in &self.cert_tree.children {
-            if c.control_id == IDOK {
-                let tr = to_theme_rect(c.rect);
-                draw_theme_background_rgba32(
-                    buf,
-                    w,
-                    h,
-                    era,
-                    ThemePart::Button,
-                    ControlState::Defaulted,
-                    tr,
-                    None,
-                    0,
-                );
-                let tw = measure_text_px(&c.text, era.default_text_style());
-                let tx = c.rect.x + ((c.rect.w - tw) / 2).max(4);
-                let ty = c.rect.y + ((c.rect.h - 12) / 2).max(2);
-                draw_theme_text_rgba32(
-                    buf,
-                    w,
-                    era,
-                    ControlState::Defaulted,
-                    tx,
-                    ty,
-                    &c.text,
-                    None,
-                    c.rect.x + c.rect.w - 4,
-                );
-            } else {
-                draw_text_rgba32(
-                    buf,
-                    w,
-                    c.rect.x,
-                    c.rect.y,
-                    &c.text,
-                    [0x1A, 0x1A, 0x1A, 0xFF],
-                    TextStyle::regular(11.0),
-                    c.rect.x + c.rect.w,
-                );
+            match c.control_id {
+                IDOK => {
+                    let tr = to_theme_rect(c.rect);
+                    draw_theme_background_rgba32(
+                        buf,
+                        w,
+                        h,
+                        era,
+                        ThemePart::Button,
+                        ControlState::Defaulted,
+                        tr,
+                        None,
+                        0,
+                    );
+                    let tw = measure_text_px(&c.text, era.default_text_style());
+                    let tx = c.rect.x + ((c.rect.w - tw) / 2).max(4);
+                    let ty = c.rect.y + ((c.rect.h - 12) / 2).max(2);
+                    draw_theme_text_rgba32(
+                        buf,
+                        w,
+                        era,
+                        ControlState::Defaulted,
+                        tx,
+                        ty,
+                        &c.text,
+                        None,
+                        c.rect.x + c.rect.w - 4,
+                    );
+                }
+                IDC_CERT_STATUS => {
+                    draw_status_badge(
+                        buf,
+                        w,
+                        h,
+                        c.rect.x,
+                        c.rect.y + 1,
+                        if trusted {
+                            StatusBadgeKind::Success
+                        } else {
+                            StatusBadgeKind::Error
+                        },
+                    );
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        c.rect.x + 18,
+                        c.rect.y + 1,
+                        &c.text,
+                        if trusted {
+                            [0x10, 0x7C, 0x10, 0xFF]
+                        } else {
+                            [0xC4, 0x2B, 0x1C, 0xFF]
+                        },
+                        TextStyle::bold(11.0),
+                        c.rect.x + c.rect.w,
+                    );
+                }
+                IDC_CERT_THUMBPRINT => {
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        c.rect.x,
+                        c.rect.y,
+                        &c.text,
+                        [0x40, 0x40, 0x40, 0xFF],
+                        TextStyle::mono(10.0),
+                        c.rect.x + c.rect.w,
+                    );
+                    fill_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: c.rect.x,
+                            y: c.rect.y + 20,
+                            w: c.rect.w,
+                            h: 1,
+                        },
+                        self.edition.details_card_border(),
+                    );
+                }
+                _ => {
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        c.rect.x,
+                        c.rect.y,
+                        &c.text,
+                        [0x1A, 0x1A, 0x1A, 0xFF],
+                        TextStyle::regular(11.0),
+                        c.rect.x + c.rect.w,
+                    );
+                }
             }
         }
+        draw_rounded_rect_border(buf, w, h, modal, radius, self.edition.outer_border());
     }
 
     fn render_settings_modal(&self, buf: &mut [u8], width: u32, height: u32) {
@@ -2777,89 +3607,271 @@ impl UacConsentRecomp {
         let sh = 296;
         let sx = ((width as i32 - sw) / 2).max(0);
         let sy = ((height as i32 - sh) / 2).max(0);
-        let modal = PxRect { x: sx, y: sy, w: sw, h: sh };
+        let modal = PxRect {
+            x: sx,
+            y: sy,
+            w: sw,
+            h: sh,
+        };
+        let radius = self.edition.corner_radius();
 
-        blend_rect(buf, w, h, PxRect { x: 0, y: 0, w: width as i32, h: height as i32 }, [0, 0, 0, 96]);
-        fill_rect(buf, w, h, modal, [0xF5, 0xF5, 0xF5, 0xFF]);
-        fill_rect(buf, w, h, PxRect { x: sx, y: sy, w: sw, h: 30 }, [0x00, 0x67, 0xC0, 0xFF]);
+        blend_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: 0,
+                y: 0,
+                w: width as i32,
+                h: height as i32,
+            },
+            [0, 0, 0, 96],
+        );
+        draw_elevation_shadow(buf, w, h, modal, radius, self.edition);
+        fill_rounded_rect(buf, w, h, modal, radius, self.edition.body_bg());
+
+        let (tb_top, tb_bot) = UacPromptKind::WindowsBinary.banner_gradient(self.edition);
+        fill_vertical_gradient_rounded_corners(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: sx,
+                y: sy,
+                w: sw,
+                h: 32,
+            },
+            radius,
+            radius,
+            0,
+            0,
+            tb_top,
+            tb_bot,
+        );
+        draw_uac_shield_icon(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: sx + 10,
+                y: sy + 8,
+                w: 14,
+                h: 16,
+            },
+            UacPromptKind::WindowsBinary,
+        );
         draw_text_rgba32(
             buf,
             w,
-            sx + 12,
-            sy + 8,
+            sx + 30,
+            sy + 9,
             "User Account Control Settings",
             [0xFF, 0xFF, 0xFF, 0xFF],
             TextStyle::bold(11.5),
-            sx + sw - 12,
+            sx + sw - 36,
         );
-        draw_rect_border(buf, w, h, modal, [0x33, 0x33, 0x33, 0xFF]);
+        draw_close_glyph(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: sx + sw - 30,
+                y: sy + 4,
+                w: 24,
+                h: 24,
+            },
+            [0xFF, 0xFF, 0xFF, 0xFF],
+        );
+
+        // Modal footer bar.
+        let footer_h = 52;
+        fill_rounded_rect_corners(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: sx,
+                y: sy + sh - footer_h,
+                w: sw,
+                h: footer_h,
+            },
+            0,
+            0,
+            radius,
+            radius,
+            self.edition.footer_bg(),
+            false,
+        );
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: sx + 1,
+                y: sy + sh - footer_h,
+                w: sw - 2,
+                h: 1,
+            },
+            self.edition.footer_separator(),
+        );
 
         let era = self.edition.theme_era();
+        let accent = self.edition.accent_color();
         for c in &self.settings_tree.children {
             match c.control_id {
                 IDC_UAC_SLIDER_TRACK => {
-                    fill_rect(
-                        buf,
-                        w,
-                        h,
-                        PxRect {
-                            x: c.rect.x + 11,
-                            y: c.rect.y + 4,
-                            w: 6,
-                            h: c.rect.h - 8,
-                        },
-                        [0xC2, 0xC2, 0xC2, 0xFF],
-                    );
+                    let track_x = c.rect.x + 11;
+                    let track_y = c.rect.y + 6;
+                    let track_h = c.rect.h - 12;
+                    let groove = PxRect {
+                        x: track_x,
+                        y: track_y,
+                        w: 6,
+                        h: track_h,
+                    };
+                    fill_rounded_rect(buf, w, h, groove, 3, [0xD6, 0xD6, 0xD6, 0xFF]);
+                    draw_rounded_rect_border(buf, w, h, groove, 3, [0xA8, 0xA8, 0xA8, 0xFF]);
+
+                    // Draw 4 crisp horizontal tick marks aligned to each notification level.
+                    for tick in 0..4 {
+                        let ty = c.rect.y + 10 + tick * 32;
+                        fill_rect(
+                            buf,
+                            w,
+                            h,
+                            PxRect {
+                                x: c.rect.x + 2,
+                                y: ty,
+                                w: 6,
+                                h: 1,
+                            },
+                            [0x88, 0x88, 0x88, 0xFF],
+                        );
+                        fill_rect(
+                            buf,
+                            w,
+                            h,
+                            PxRect {
+                                x: c.rect.x + 20,
+                                y: ty,
+                                w: 6,
+                                h: 1,
+                            },
+                            [0x88, 0x88, 0x88, 0xFF],
+                        );
+                    }
+
                     let notch_idx = match self.uac_level {
                         UacNotifyLevel::AlwaysNotify => 0,
                         UacNotifyLevel::NotifyDefault => 1,
                         UacNotifyLevel::NotifyNoDim => 2,
                         UacNotifyLevel::NeverNotify => 3,
                     };
-                    let thumb_y = c.rect.y + 4 + notch_idx * 32;
-                    fill_rect(
+                    let thumb_cy = c.rect.y + 10 + notch_idx * 32;
+                    // Active accent fill from bottom up to the selected notch.
+                    let active_top = thumb_cy;
+                    let active_bot = track_y + track_h;
+                    if active_bot > active_top {
+                        fill_rounded_rect(
+                            buf,
+                            w,
+                            h,
+                            PxRect {
+                                x: track_x + 1,
+                                y: active_top,
+                                w: 4,
+                                h: active_bot - active_top,
+                            },
+                            2,
+                            accent,
+                        );
+                    }
+                    draw_slider_thumb(
                         buf,
                         w,
                         h,
                         PxRect {
                             x: c.rect.x + 4,
-                            y: thumb_y,
+                            y: thumb_cy - 6,
                             w: 20,
-                            h: 12,
+                            h: 13,
                         },
-                        [0x00, 0x67, 0xC0, 0xFF],
+                        accent,
                     );
                 }
                 IDC_UAC_LEVEL_ALWAYS
                 | IDC_UAC_LEVEL_DEFAULT
                 | IDC_UAC_LEVEL_NO_DIM
                 | IDC_UAC_LEVEL_NEVER => {
-                    let state = if c.checked {
-                        ControlState::Defaulted
-                    } else {
-                        ControlState::Normal
+                    let row_rad = match self.edition {
+                        UacEdition::VistaAero | UacEdition::Win7Aero => 3,
+                        UacEdition::Win10Fluent => 0,
+                        UacEdition::Win11WinUi3 => 4,
                     };
-                    let tr = to_theme_rect(c.rect);
-                    draw_theme_background_rgba32(
-                        buf,
-                        w,
-                        h,
-                        era,
-                        ThemePart::Button,
-                        state,
-                        tr,
-                        None,
-                        0,
-                    );
+                    let bg = if c.checked {
+                        [0xE6, 0xF0, 0xFA, 0xFF]
+                    } else {
+                        [0xFA, 0xFA, 0xFA, 0xFF]
+                    };
+                    let border = if c.checked {
+                        accent
+                    } else {
+                        self.edition.details_card_border()
+                    };
+                    fill_rounded_rect(buf, w, h, c.rect, row_rad, bg);
+                    draw_rounded_rect_border(buf, w, h, c.rect, row_rad, border);
+                    // Radio dot indicator on the left of each level row.
+                    let dot_x = c.rect.x + 11;
+                    let dot_y = c.rect.y + c.rect.h / 2;
+                    fill_circle(buf, w, h, dot_x, dot_y, 5, [0xFF, 0xFF, 0xFF, 0xFF]);
+                    draw_circle_outline(buf, w, h, dot_x, dot_y, 5, border);
+                    if c.checked {
+                        fill_circle(buf, w, h, dot_x, dot_y, 3, accent);
+                    }
                     draw_text_rgba32(
                         buf,
                         w,
-                        c.rect.x + 8,
+                        c.rect.x + 22,
                         c.rect.y + 6,
                         &c.text,
                         [0x1A, 0x1A, 0x1A, 0xFF],
-                        TextStyle::regular(11.0),
+                        if c.checked {
+                            TextStyle::bold(11.0)
+                        } else {
+                            TextStyle::regular(11.0)
+                        },
                         c.rect.x + c.rect.w - 6,
+                    );
+                }
+                IDC_UAC_SLIDER_DESC => {
+                    let desc_box = PxRect {
+                        x: c.rect.x,
+                        y: c.rect.y - 2,
+                        w: c.rect.w,
+                        h: c.rect.h + 2,
+                    };
+                    fill_rounded_rect(buf, w, h, desc_box, 3, self.edition.details_card_bg());
+                    draw_rounded_rect_border(
+                        buf,
+                        w,
+                        h,
+                        desc_box,
+                        3,
+                        self.edition.details_card_border(),
+                    );
+                    draw_wrapped_text(
+                        buf,
+                        w,
+                        PxRect {
+                            x: c.rect.x + 8,
+                            y: c.rect.y + 3,
+                            w: c.rect.w - 16,
+                            h: c.rect.h - 4,
+                        },
+                        &c.text,
+                        [0x33, 0x33, 0x33, 0xFF],
+                        TextStyle::regular(10.5),
+                        14,
                     );
                 }
                 IDOK | IDCANCEL => {
@@ -2902,12 +3914,13 @@ impl UacConsentRecomp {
                         c.rect,
                         &c.text,
                         [0x1A, 0x1A, 0x1A, 0xFF],
-                        TextStyle::regular(11.0),
+                        TextStyle::bold(11.5),
                         15,
                     );
                 }
             }
         }
+        draw_rounded_rect_border(buf, w, h, modal, radius, self.edition.outer_border());
     }
 
     fn find_control(&self, control_id: u32) -> Option<&crate::recomp::RecompHwnd> {
@@ -2938,8 +3951,53 @@ impl UacConsentRecomp {
 // Software RGBA32 drawing helpers
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy)]
+enum StatusBadgeKind {
+    Success,
+    Warning,
+    Error,
+}
+
 const fn to_theme_rect(r: PxRect) -> ThemeRect {
     ThemeRect::new(r.x, r.y, r.w, r.h)
+}
+
+fn apply_secure_desktop_vignette(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    alpha: u8,
+    edition: UacEdition,
+) {
+    if w == 0 || h == 0 || alpha == 0 {
+        return;
+    }
+    let cx = (w as i64) / 2;
+    let cy = (h as i64) / 2;
+    let max_d2 = (cx * cx + cy * cy).max(1);
+    let max_extra = match edition {
+        UacEdition::VistaAero | UacEdition::Win7Aero => 44u32,
+        UacEdition::Win10Fluent | UacEdition::Win11WinUi3 => 36u32,
+    };
+    let strength = (max_extra * alpha as u32) / 255;
+    if strength == 0 {
+        return;
+    }
+    for y in 0..h {
+        let dy = y as i64 - cy;
+        let dy2 = dy * dy;
+        let row = &mut buf[y * w * 4..(y + 1) * w * 4];
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let dx = x as i64 - cx;
+            let d2 = dx * dx + dy2;
+            let vig = ((d2 as u64 * strength as u64) / max_d2 as u64).min(255) as u32;
+            let inv = 255 - vig;
+            px[0] = ((px[0] as u32 * inv) / 255) as u8;
+            px[1] = ((px[1] as u32 * inv) / 255) as u8;
+            px[2] = ((px[2] as u32 * inv) / 255) as u8;
+            px[3] = 0xFF;
+        }
+    }
 }
 
 fn synthesize_desktop_backdrop(width: u32, height: u32, edition: UacEdition) -> Vec<u8> {
@@ -2947,41 +4005,142 @@ fn synthesize_desktop_backdrop(width: u32, height: u32, edition: UacEdition) -> 
     let h = height as usize;
     let mut buf = vec![0u8; w * h * 4];
     let (top, bot) = match edition {
-        UacEdition::VistaAero => ([0x1D, 0x6A, 0x8F, 0xFF], [0x0D, 0x3D, 0x5C, 0xFF]),
-        UacEdition::Win7Aero => ([0x29, 0x89, 0xD8, 0xFF], [0x1E, 0x57, 0x99, 0xFF]),
-        UacEdition::Win10Fluent => ([0x00, 0x63, 0xB1, 0xFF], [0x00, 0x20, 0x50, 0xFF]),
-        UacEdition::Win11WinUi3 => ([0x1B, 0x6E, 0xC2, 0xFF], [0x0F, 0x29, 0x4A, 0xFF]),
+        UacEdition::VistaAero => ([0x14, 0x5B, 0x7A, 0xFF], [0x0A, 0x2F, 0x4A, 0xFF]),
+        UacEdition::Win7Aero => ([0x29, 0x89, 0xD8, 0xFF], [0x15, 0x4C, 0x8A, 0xFF]),
+        UacEdition::Win10Fluent => ([0x00, 0x63, 0xB1, 0xFF], [0x00, 0x1E, 0x4A, 0xFF]),
+        UacEdition::Win11WinUi3 => ([0x1B, 0x6E, 0xC2, 0xFF], [0x0C, 0x24, 0x44, 0xFF]),
     };
-    let denom = h.saturating_sub(1).max(1) as isize;
+    let denom_y = h.saturating_sub(1).max(1) as isize;
+    let denom_x = w.saturating_sub(1).max(1) as isize;
     for y in 0..h {
         let yi = y as isize;
-        let r = (top[0] as isize + (bot[0] as isize - top[0] as isize) * yi / denom).clamp(0, 255) as u8;
-        let g = (top[1] as isize + (bot[1] as isize - top[1] as isize) * yi / denom).clamp(0, 255) as u8;
-        let b = (top[2] as isize + (bot[2] as isize - top[2] as isize) * yi / denom).clamp(0, 255) as u8;
+        let base_r = top[0] as isize + (bot[0] as isize - top[0] as isize) * yi / denom_y;
+        let base_g = top[1] as isize + (bot[1] as isize - top[1] as isize) * yi / denom_y;
+        let base_b = top[2] as isize + (bot[2] as isize - top[2] as isize) * yi / denom_y;
         let row = &mut buf[y * w * 4..(y + 1) * w * 4];
-        for px in row.chunks_exact_mut(4) {
-            px[0] = r;
-            px[1] = g;
-            px[2] = b;
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            // Subtle diagonal wallpaper sheen so dimmed desktop has realistic depth.
+            let xi = x as isize;
+            let diag = ((xi * 100 / denom_x) - (yi * 100 / denom_y)).abs();
+            let glow = (24 - (diag / 3)).max(0);
+            px[0] = (base_r + glow / 2).clamp(0, 255) as u8;
+            px[1] = (base_g + glow).clamp(0, 255) as u8;
+            px[2] = (base_b + glow + glow / 3).clamp(0, 255) as u8;
             px[3] = 0xFF;
         }
     }
-    // Synthetic taskbar strip at the bottom.
-    if h > 40 {
+
+    // Era-authentic taskbar strip at the bottom.
+    if h > 44 {
+        let tb_h: i32 = match edition {
+            UacEdition::VistaAero => 34,
+            UacEdition::Win7Aero | UacEdition::Win10Fluent => 40,
+            UacEdition::Win11WinUi3 => 44,
+        };
+        let tb_y = h as i32 - tb_h;
+        let (tb_top, tb_bot) = match edition {
+            UacEdition::VistaAero => ([0x2A, 0x35, 0x40, 0xFF], [0x0E, 0x15, 0x1D, 0xFF]),
+            UacEdition::Win7Aero => ([0x2C, 0x51, 0x73, 0xFF], [0x1A, 0x34, 0x4D, 0xFF]),
+            UacEdition::Win10Fluent => ([0x17, 0x17, 0x17, 0xFF], [0x17, 0x17, 0x17, 0xFF]),
+            UacEdition::Win11WinUi3 => ([0x20, 0x26, 0x30, 0xFF], [0x1B, 0x20, 0x29, 0xFF]),
+        };
+        fill_vertical_gradient_rounded_corners(
+            &mut buf,
+            w,
+            h,
+            PxRect {
+                x: 0,
+                y: tb_y,
+                w: w as i32,
+                h: tb_h,
+            },
+            0,
+            0,
+            0,
+            0,
+            tb_top,
+            tb_bot,
+        );
         fill_rect(
             &mut buf,
             w,
             h,
             PxRect {
                 x: 0,
-                y: h as i32 - 40,
+                y: tb_y,
                 w: w as i32,
-                h: 40,
+                h: 1,
             },
-            [0x1A, 0x1A, 0x1A, 0xFF],
+            [0xFF, 0xFF, 0xFF, 0x38],
         );
+
+        // Start orb / Windows logo glyph on taskbar.
+        match edition {
+            UacEdition::VistaAero | UacEdition::Win7Aero => {
+                fill_circle(&mut buf, w, h, 20, tb_y + tb_h / 2, 13, [0x1E, 0x78, 0xC8, 0xFF]);
+                draw_circle_outline(&mut buf, w, h, 20, tb_y + tb_h / 2, 13, [0x90, 0xD0, 0xFF, 0xFF]);
+            }
+            UacEdition::Win10Fluent => {
+                let bx = 14;
+                let by = tb_y + 12;
+                fill_rect(&mut buf, w, h, PxRect { x: bx, y: by, w: 7, h: 7 }, [0xFF, 0xFF, 0xFF, 0xFF]);
+                fill_rect(&mut buf, w, h, PxRect { x: bx + 9, y: by, w: 7, h: 7 }, [0xFF, 0xFF, 0xFF, 0xFF]);
+                fill_rect(&mut buf, w, h, PxRect { x: bx, y: by + 9, w: 7, h: 7 }, [0xFF, 0xFF, 0xFF, 0xFF]);
+                fill_rect(&mut buf, w, h, PxRect { x: bx + 9, y: by + 9, w: 7, h: 7 }, [0xFF, 0xFF, 0xFF, 0xFF]);
+            }
+            UacEdition::Win11WinUi3 => {
+                let bx = (w as i32) / 2 - 44;
+                let by = tb_y + 13;
+                fill_rect(&mut buf, w, h, PxRect { x: bx, y: by, w: 8, h: 8 }, [0x4C, 0xC2, 0xFF, 0xFF]);
+                fill_rect(&mut buf, w, h, PxRect { x: bx + 10, y: by, w: 8, h: 8 }, [0x4C, 0xC2, 0xFF, 0xFF]);
+                fill_rect(&mut buf, w, h, PxRect { x: bx, y: by + 10, w: 8, h: 8 }, [0x26, 0xA0, 0xE8, 0xFF]);
+                fill_rect(&mut buf, w, h, PxRect { x: bx + 10, y: by + 10, w: 8, h: 8 }, [0x26, 0xA0, 0xE8, 0xFF]);
+            }
+        }
     }
     buf
+}
+
+fn draw_elevation_shadow(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    radius: i32,
+    edition: UacEdition,
+) {
+    let rings = match edition {
+        UacEdition::Win11WinUi3 => 10,
+        UacEdition::VistaAero | UacEdition::Win7Aero => 8,
+        UacEdition::Win10Fluent => 6,
+    };
+    let y_off = match edition {
+        UacEdition::Win11WinUi3 => 4,
+        UacEdition::VistaAero | UacEdition::Win7Aero => 3,
+        UacEdition::Win10Fluent => 2,
+    };
+    for ring in (1..=rings).rev() {
+        let alpha = ((rings + 1 - ring) * 4).min(30) as u8;
+        let sr = PxRect {
+            x: r.x - ring,
+            y: r.y - ring + y_off,
+            w: r.w + ring * 2,
+            h: r.h + ring * 2,
+        };
+        let srad = if radius > 0 { radius + ring / 2 } else { 0 };
+        fill_rounded_rect_corners(
+            buf,
+            w,
+            h,
+            sr,
+            srad,
+            srad,
+            srad,
+            srad,
+            [0x00, 0x00, 0x00, alpha],
+            true,
+        );
+    }
 }
 
 fn fill_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
@@ -2998,38 +4157,193 @@ fn fill_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
     }
 }
 
-fn fill_rounded_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, radius: i32, rgba: [u8; 4]) {
-    if radius <= 0 {
-        fill_rect(buf, w, h, r, rgba);
+#[inline]
+fn point_in_rounded_corners(
+    lx: i32,
+    ly: i32,
+    rw: i32,
+    rh: i32,
+    tl: i32,
+    tr: i32,
+    bl: i32,
+    br: i32,
+) -> bool {
+    if tl > 0 && lx < tl && ly < tl {
+        let dx = tl - lx;
+        let dy = tl - ly;
+        return dx * dx + dy * dy <= tl * tl;
+    }
+    if tr > 0 && lx >= rw - tr && ly < tr {
+        let dx = lx - (rw - tr - 1);
+        let dy = tr - ly;
+        return dx * dx + dy * dy <= tr * tr;
+    }
+    if bl > 0 && lx < bl && ly >= rh - bl {
+        let dx = bl - lx;
+        let dy = ly - (rh - bl - 1);
+        return dx * dx + dy * dy <= bl * bl;
+    }
+    if br > 0 && lx >= rw - br && ly >= rh - br {
+        let dx = lx - (rw - br - 1);
+        let dy = ly - (rh - br - 1);
+        return dx * dx + dy * dy <= br * br;
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_rounded_rect_corners(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    tl: i32,
+    tr: i32,
+    bl: i32,
+    br: i32,
+    rgba: [u8; 4],
+    alpha_blend: bool,
+) {
+    if r.w <= 0 || r.h <= 0 {
         return;
     }
-    let rad = radius.min(r.w / 2).min(r.h / 2);
-    let r2 = rad * rad;
+    let max_rad = (r.w / 2).min(r.h / 2);
+    let tl = tl.clamp(0, max_rad);
+    let tr = tr.clamp(0, max_rad);
+    let bl = bl.clamp(0, max_rad);
+    let br = br.clamp(0, max_rad);
+    if tl == 0 && tr == 0 && bl == 0 && br == 0 {
+        if alpha_blend {
+            blend_rect(buf, w, h, r, rgba);
+        } else {
+            fill_rect(buf, w, h, r, rgba);
+        }
+        return;
+    }
+    let a = rgba[3] as u32;
+    let inv = 255 - a;
     let x0 = r.x.max(0).min(w as i32);
     let y0 = r.y.max(0).min(h as i32);
     let x1 = (r.x + r.w).max(0).min(w as i32);
     let y1 = (r.y + r.h).max(0).min(h as i32);
     for y in y0..y1 {
         let ly = y - r.y;
-        let dy = if ly < rad {
-            rad - ly
-        } else if ly >= r.h - rad {
-            ly - (r.h - rad - 1)
-        } else {
-            0
-        };
         for x in x0..x1 {
             let lx = x - r.x;
-            let dx = if lx < rad {
-                rad - lx
-            } else if lx >= r.w - rad {
-                lx - (r.w - rad - 1)
-            } else {
-                0
-            };
-            if dx * dx + dy * dy <= r2 {
+            if point_in_rounded_corners(lx, ly, r.w, r.h, tl, tr, bl, br) {
+                let idx = ((y as usize) * w + (x as usize)) * 4;
+                if alpha_blend && a < 255 {
+                    buf[idx] = ((rgba[0] as u32 * a + buf[idx] as u32 * inv) / 255) as u8;
+                    buf[idx + 1] = ((rgba[1] as u32 * a + buf[idx + 1] as u32 * inv) / 255) as u8;
+                    buf[idx + 2] = ((rgba[2] as u32 * a + buf[idx + 2] as u32 * inv) / 255) as u8;
+                    buf[idx + 3] = 0xFF;
+                } else {
+                    buf[idx..idx + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_vertical_gradient_rounded_corners(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    tl: i32,
+    tr: i32,
+    bl: i32,
+    br: i32,
+    top: [u8; 4],
+    bot: [u8; 4],
+) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    let max_rad = (r.w / 2).min(r.h / 2);
+    let tl = tl.clamp(0, max_rad);
+    let tr = tr.clamp(0, max_rad);
+    let bl = bl.clamp(0, max_rad);
+    let br = br.clamp(0, max_rad);
+    let denom = (r.h - 1).max(1) as isize;
+    let x0 = r.x.max(0).min(w as i32);
+    let y0 = r.y.max(0).min(h as i32);
+    let x1 = (r.x + r.w).max(0).min(w as i32);
+    let y1 = (r.y + r.h).max(0).min(h as i32);
+    for y in y0..y1 {
+        let ly = y - r.y;
+        let yi = ly as isize;
+        let rgba = [
+            (top[0] as isize + (bot[0] as isize - top[0] as isize) * yi / denom).clamp(0, 255)
+                as u8,
+            (top[1] as isize + (bot[1] as isize - top[1] as isize) * yi / denom).clamp(0, 255)
+                as u8,
+            (top[2] as isize + (bot[2] as isize - top[2] as isize) * yi / denom).clamp(0, 255)
+                as u8,
+            0xFF,
+        ];
+        for x in x0..x1 {
+            let lx = x - r.x;
+            if point_in_rounded_corners(lx, ly, r.w, r.h, tl, tr, bl, br) {
                 let idx = ((y as usize) * w + (x as usize)) * 4;
                 buf[idx..idx + 4].copy_from_slice(&rgba);
+            }
+        }
+    }
+}
+
+fn fill_rounded_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, radius: i32, rgba: [u8; 4]) {
+    fill_rounded_rect_corners(buf, w, h, r, radius, radius, radius, radius, rgba, false);
+}
+
+fn draw_rounded_rect_border(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    radius: i32,
+    rgba: [u8; 4],
+) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    let rad = radius.clamp(0, (r.w / 2).min(r.h / 2));
+    if rad == 0 {
+        draw_rect_border(buf, w, h, r, rgba);
+        return;
+    }
+    let a = rgba[3] as u32;
+    let inv = 255 - a;
+    let x0 = r.x.max(0).min(w as i32);
+    let y0 = r.y.max(0).min(h as i32);
+    let x1 = (r.x + r.w).max(0).min(w as i32);
+    let y1 = (r.y + r.h).max(0).min(h as i32);
+    for y in y0..y1 {
+        let ly = y - r.y;
+        for x in x0..x1 {
+            let lx = x - r.x;
+            if !point_in_rounded_corners(lx, ly, r.w, r.h, rad, rad, rad, rad) {
+                continue;
+            }
+            let on_edge = lx == 0
+                || ly == 0
+                || lx == r.w - 1
+                || ly == r.h - 1
+                || !point_in_rounded_corners(lx - 1, ly, r.w, r.h, rad, rad, rad, rad)
+                || !point_in_rounded_corners(lx + 1, ly, r.w, r.h, rad, rad, rad, rad)
+                || !point_in_rounded_corners(lx, ly - 1, r.w, r.h, rad, rad, rad, rad)
+                || !point_in_rounded_corners(lx, ly + 1, r.w, r.h, rad, rad, rad, rad);
+            if on_edge {
+                let idx = ((y as usize) * w + (x as usize)) * 4;
+                if a < 255 {
+                    buf[idx] = ((rgba[0] as u32 * a + buf[idx] as u32 * inv) / 255) as u8;
+                    buf[idx + 1] = ((rgba[1] as u32 * a + buf[idx + 1] as u32 * inv) / 255) as u8;
+                    buf[idx + 2] = ((rgba[2] as u32 * a + buf[idx + 2] as u32 * inv) / 255) as u8;
+                    buf[idx + 3] = 0xFF;
+                } else {
+                    buf[idx..idx + 4].copy_from_slice(&rgba);
+                }
             }
         }
     }
@@ -3086,53 +4400,461 @@ fn draw_rect_border(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]
     );
 }
 
-/// Draws the iconic Windows 4-quadrant UAC shield (blue/yellow, yellow warning, or red block).
+#[inline]
+fn set_pixel(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rgba: [u8; 4]) {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+        return;
+    }
+    let idx = (y as usize * w + x as usize) * 4;
+    if rgba[3] == 0xFF {
+        buf[idx..idx + 4].copy_from_slice(&rgba);
+    } else if rgba[3] > 0 {
+        let a = rgba[3] as u32;
+        let inv = 255 - a;
+        buf[idx] = ((rgba[0] as u32 * a + buf[idx] as u32 * inv) / 255) as u8;
+        buf[idx + 1] = ((rgba[1] as u32 * a + buf[idx + 1] as u32 * inv) / 255) as u8;
+        buf[idx + 2] = ((rgba[2] as u32 * a + buf[idx + 2] as u32 * inv) / 255) as u8;
+        buf[idx + 3] = 0xFF;
+    }
+}
+
+fn fill_circle(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, r: i32, rgba: [u8; 4]) {
+    let r2 = r * r;
+    for dy in -r..=r {
+        for dx in -r..=r {
+            if dx * dx + dy * dy <= r2 {
+                set_pixel(buf, w, h, cx + dx, cy + dy, rgba);
+            }
+        }
+    }
+}
+
+fn draw_circle_outline(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    cy: i32,
+    r: i32,
+    rgba: [u8; 4],
+) {
+    let r2_out = r * r;
+    let r2_in = (r - 1).max(0) * (r - 1).max(0);
+    for dy in -r..=r {
+        for dx in -r..=r {
+            let d2 = dx * dx + dy * dy;
+            if d2 <= r2_out && d2 >= r2_in {
+                set_pixel(buf, w, h, cx + dx, cy + dy, rgba);
+            }
+        }
+    }
+}
+
+fn draw_dotted_focus_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
+    for x in (r.x..r.x + r.w).step_by(2) {
+        set_pixel(buf, w, h, x, r.y, rgba);
+        set_pixel(buf, w, h, x, r.y + r.h - 1, rgba);
+    }
+    for y in (r.y..r.y + r.h).step_by(2) {
+        set_pixel(buf, w, h, r.x, y, rgba);
+        set_pixel(buf, w, h, r.x + r.w - 1, y, rgba);
+    }
+}
+
+fn draw_close_glyph(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    let half = 4;
+    for d in -half..=half {
+        set_pixel(buf, w, h, cx + d, cy + d, rgba);
+        set_pixel(buf, w, h, cx + d, cy - d, rgba);
+        // Subtle 1px horizontal thickening for crisp visibility at 1x DPI.
+        if d < half {
+            set_pixel(buf, w, h, cx + d + 1, cy + d, [rgba[0], rgba[1], rgba[2], 0x90]);
+            set_pixel(buf, w, h, cx + d + 1, cy - d, [rgba[0], rgba[1], rgba[2], 0x90]);
+        }
+    }
+}
+
+fn draw_expander_glyph(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    expanded: bool,
+    hovered: bool,
+    edition: UacEdition,
+) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    let accent = if hovered {
+        edition.link_hover_color()
+    } else {
+        edition.link_color()
+    };
+    if matches!(edition, UacEdition::VistaAero | UacEdition::Win7Aero) {
+        let fill = if hovered {
+            [0xE6, 0xF3, 0xFF, 0xFF]
+        } else {
+            [0xF4, 0xF7, 0xFA, 0xFF]
+        };
+        let ring = if hovered {
+            [0x3C, 0x7F, 0xB1, 0xFF]
+        } else {
+            [0x9B, 0xA8, 0xB8, 0xFF]
+        };
+        fill_circle(buf, w, h, cx, cy, 7, fill);
+        draw_circle_outline(buf, w, h, cx, cy, 7, ring);
+        // Double chevron inside the Vista/Win7 circular Aero expander button.
+        for offset in [-2i32, 1i32] {
+            for i in -3i32..=3i32 {
+                let dy = if expanded {
+                    -i.abs() + 2
+                } else {
+                    i.abs() - 2
+                };
+                set_pixel(buf, w, h, cx + i, cy + offset + dy, accent);
+            }
+        }
+    } else {
+        // Crisp Fluent / WinUI 3 vector chevron.
+        for i in -4i32..=4i32 {
+            let dy = if expanded {
+                -i.abs() + 2
+            } else {
+                i.abs() - 2
+            };
+            set_pixel(buf, w, h, cx + i, cy + dy, accent);
+            set_pixel(buf, w, h, cx + i, cy + dy + 1, accent);
+        }
+    }
+}
+
+fn draw_cert_badge_icon(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32) {
+    // Miniature document with gold ribbon seal.
+    let doc = PxRect {
+        x,
+        y,
+        w: 13,
+        h: 11,
+    };
+    fill_rect(buf, w, h, doc, [0xFF, 0xFF, 0xFF, 0xFF]);
+    draw_rect_border(buf, w, h, doc, [0x5A, 0x76, 0x94, 0xFF]);
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + 2,
+            y: y + 3,
+            w: 6,
+            h: 1,
+        },
+        [0x80, 0x98, 0xB0, 0xFF],
+    );
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: x + 2,
+            y: y + 5,
+            w: 5,
+            h: 1,
+        },
+        [0x80, 0x98, 0xB0, 0xFF],
+    );
+    // Gold ribbon seal in bottom-right corner.
+    fill_circle(buf, w, h, x + 10, y + 8, 3, [0xE6, 0xA8, 0x17, 0xFF]);
+    set_pixel(buf, w, h, x + 9, y + 12, [0x1B, 0x6B, 0xB8, 0xFF]);
+    set_pixel(buf, w, h, x + 11, y + 12, [0x1B, 0x6B, 0xB8, 0xFF]);
+}
+
+fn draw_user_avatar_icon(buf: &mut [u8], w: usize, h: usize, r: PxRect, accent: [u8; 4]) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    let rad = (r.w.min(r.h) / 2).max(4);
+    fill_circle(buf, w, h, cx, cy, rad, accent);
+    draw_circle_outline(buf, w, h, cx, cy, rad, [0xFF, 0xFF, 0xFF, 0x80]);
+    // White head + shoulders silhouette.
+    fill_circle(buf, w, h, cx, cy - 3, 3, [0xFF, 0xFF, 0xFF, 0xFF]);
+    fill_rounded_rect_corners(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: cx - 5,
+            y: cy + 2,
+            w: 10,
+            h: 5,
+        },
+        4,
+        4,
+        0,
+        0,
+        [0xFF, 0xFF, 0xFF, 0xFF],
+        false,
+    );
+}
+
+fn draw_status_badge(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, kind: StatusBadgeKind) {
+    let cx = x + 6;
+    let cy = y + 6;
+    let (bg, fg) = match kind {
+        StatusBadgeKind::Success => ([0x10, 0x7C, 0x10, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF]),
+        StatusBadgeKind::Warning => ([0xF2, 0xB7, 0x05, 0xFF], [0x1A, 0x1A, 0x1A, 0xFF]),
+        StatusBadgeKind::Error => ([0xC4, 0x2B, 0x1C, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF]),
+    };
+    fill_circle(buf, w, h, cx, cy, 6, bg);
+    match kind {
+        StatusBadgeKind::Success => {
+            // Checkmark glyph.
+            for i in 0..3 {
+                set_pixel(buf, w, h, cx - 3 + i, cy + i, fg);
+            }
+            for i in 0..5 {
+                set_pixel(buf, w, h, cx - 1 + i, cy + 2 - i, fg);
+            }
+        }
+        StatusBadgeKind::Warning => {
+            // Exclamation mark.
+            for dy in -3..=1 {
+                set_pixel(buf, w, h, cx, cy + dy, fg);
+            }
+            set_pixel(buf, w, h, cx, cy + 3, fg);
+        }
+        StatusBadgeKind::Error => {
+            // X glyph.
+            for d in -2..=2 {
+                set_pixel(buf, w, h, cx + d, cy + d, fg);
+                set_pixel(buf, w, h, cx + d, cy - d, fg);
+            }
+        }
+    }
+}
+
+fn draw_slider_thumb(buf: &mut [u8], w: usize, h: usize, r: PxRect, accent: [u8; 4]) {
+    fill_rounded_rect(buf, w, h, r, 3, accent);
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: r.x + 2,
+            y: r.y + 1,
+            w: r.w - 4,
+            h: 2,
+        },
+        [0xFF, 0xFF, 0xFF, 0x55],
+    );
+    draw_rounded_rect_border(buf, w, h, r, 3, [0x00, 0x45, 0x85, 0xFF]);
+}
+
+/// Draws a procedural 32x32 Windows executable/application shell icon (no placeholder text box).
+fn draw_app_icon_rgba32(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    request: &ElevationRequest,
+    edition: UacEdition,
+) {
+    let lower_path = request.executable_path.to_ascii_lowercase();
+    let lower_name = request.app_name.to_ascii_lowercase();
+
+    if lower_path.contains("regedit") || lower_name.contains("registry") {
+        // Authentic Registry Editor stacked cyan/blue 3D cubes icon.
+        let cubes = [
+            (r.x + 2, r.y + 16, 11, 11, [0x29, 0xB6, 0xF6, 0xFF], [0x02, 0x77, 0xBD, 0xFF]),
+            (r.x + 14, r.y + 16, 11, 11, [0x4F, 0xC3, 0xF7, 0xFF], [0x02, 0x88, 0xD1, 0xFF]),
+            (r.x + 8, r.y + 6, 12, 11, [0x81, 0xD4, 0xFA, 0xFF], [0x01, 0x57, 0x9B, 0xFF]),
+            (r.x + 21, r.y + 4, 8, 8, [0xB3, 0xE5, 0xFC, 0xFF], [0x02, 0x88, 0xD1, 0xFF]),
+        ];
+        for (cx, cy, cw, ch, face, edge) in cubes {
+            let cr = PxRect {
+                x: cx,
+                y: cy,
+                w: cw,
+                h: ch,
+            };
+            fill_rounded_rect(buf, w, h, cr, 1, face);
+            // Shaded right/bottom facet for 3D depth.
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: cx + cw - 3,
+                    y: cy + 1,
+                    w: 2,
+                    h: ch - 2,
+                },
+                edge,
+            );
+            draw_rect_border(buf, w, h, cr, edge);
+        }
+        return;
+    }
+
+    if lower_path.contains("cmd.exe") || lower_name.contains("command") {
+        // Authentic Windows Command Prompt icon.
+        fill_rounded_rect(buf, w, h, r, 3, [0x0C, 0x0C, 0x0C, 0xFF]);
+        fill_rounded_rect_corners(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: r.x,
+                y: r.y,
+                w: r.w,
+                h: 8,
+            },
+            3,
+            3,
+            0,
+            0,
+            [0xC8, 0xD2, 0xDC, 0xFF],
+            false,
+        );
+        draw_rounded_rect_border(buf, w, h, r, 3, [0x48, 0x50, 0x5A, 0xFF]);
+        draw_text_rgba32(
+            buf,
+            w,
+            r.x + 4,
+            r.y + 12,
+            "C:\\_",
+            [0xE6, 0xE6, 0xE6, 0xFF],
+            TextStyle::mono(9.5),
+            r.x + r.w - 2,
+        );
+        return;
+    }
+
+    // Standard Windows executable window icon.
+    let rad = if edition == UacEdition::Win10Fluent {
+        0
+    } else {
+        3
+    };
+    fill_rounded_rect(buf, w, h, r, rad, [0xFA, 0xFA, 0xFA, 0xFF]);
+    let title_col = match request.prompt_kind {
+        UacPromptKind::UnverifiedPublisher => [0xD9, 0x90, 0x10, 0xFF],
+        UacPromptKind::BlockedByPolicy => [0xA8, 0x24, 0x1B, 0xFF],
+        _ => [0x1E, 0x6F, 0xB8, 0xFF],
+    };
+    fill_rounded_rect_corners(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: 9,
+        },
+        rad,
+        rad,
+        0,
+        0,
+        title_col,
+        false,
+    );
+    // Miniature caption dots inside the window icon titlebar.
+    fill_rect(buf, w, h, PxRect { x: r.x + r.w - 6, y: r.y + 3, w: 3, h: 3 }, [0xFF, 0xFF, 0xFF, 0xFF]);
+    fill_rect(buf, w, h, PxRect { x: r.x + r.w - 11, y: r.y + 3, w: 3, h: 3 }, [0xFF, 0xFF, 0xFF, 0xAA]);
+    // Miniature client area detail bars.
+    fill_rect(buf, w, h, PxRect { x: r.x + 4, y: r.y + 13, w: r.w - 10, h: 3 }, [0xC5, 0xD2, 0xDF, 0xFF]);
+    fill_rect(buf, w, h, PxRect { x: r.x + 4, y: r.y + 19, w: r.w - 14, h: 2 }, [0xD8, 0xE0, 0xE8, 0xFF]);
+    fill_rect(buf, w, h, PxRect { x: r.x + 4, y: r.y + 24, w: r.w - 16, h: 2 }, [0xD8, 0xE0, 0xE8, 0xFF]);
+    draw_rounded_rect_border(buf, w, h, r, rad, [0x58, 0x6B, 0x80, 0xFF]);
+
+    // Overlay status emblem in bottom-right corner for unverified / blocked apps.
+    match request.prompt_kind {
+        UacPromptKind::UnverifiedPublisher => {
+            draw_status_badge(buf, w, h, r.x + r.w - 13, r.y + r.h - 13, StatusBadgeKind::Warning);
+        }
+        UacPromptKind::BlockedByPolicy => {
+            draw_status_badge(buf, w, h, r.x + r.w - 13, r.y + r.h - 13, StatusBadgeKind::Error);
+        }
+        _ => {}
+    }
+}
+
+/// Draws the authentic Windows UAC shield (heraldic blue/yellow 4-quadrant,
+/// amber warning `!`, or crimson blocked `X`) with metallic rim and specular bevel.
 fn draw_uac_shield_icon(buf: &mut [u8], w: usize, h: usize, r: PxRect, kind: UacPromptKind) {
+    if r.w < 4 || r.h < 4 {
+        return;
+    }
     let (tl, tr, bl, br) = match kind {
         UacPromptKind::WindowsBinary
         | UacPromptKind::VerifiedPublisher
         | UacPromptKind::OverTheShoulder => (
             [0x1E, 0x88, 0xE5, 0xFF],
             [0xFF, 0xD5, 0x00, 0xFF],
-            [0xFF, 0xD5, 0x00, 0xFF],
+            [0xFB, 0xC0, 0x2D, 0xFF],
             [0x15, 0x65, 0xC0, 0xFF],
         ),
         UacPromptKind::UnverifiedPublisher => (
             [0xFF, 0xD5, 0x4F, 0xFF],
-            [0xFF, 0xB3, 0x00, 0xFF],
-            [0xFF, 0xB3, 0x00, 0xFF],
+            [0xFF, 0xCA, 0x28, 0xFF],
+            [0xF5, 0x9E, 0x0B, 0xFF],
             [0xE6, 0x8A, 0x00, 0xFF],
         ),
         UacPromptKind::BlockedByPolicy => (
             [0xE5, 0x39, 0x35, 0xFF],
+            [0xD3, 0x2F, 0x2F, 0xFF],
             [0xC6, 0x28, 0x28, 0xFF],
-            [0xC6, 0x28, 0x28, 0xFF],
-            [0x8E, 0x00, 0x00, 0xFF],
+            [0x9B, 0x1B, 0x1B, 0xFF],
         ),
     };
-    let border = [0xFF, 0xFF, 0xFF, 0xFF];
+    let outer_rim = [0x1C, 0x2A, 0x38, 0xCC];
+    let inner_rim = [0xFF, 0xFF, 0xFF, 0xFF];
     let half_w = r.w / 2;
     let half_h = r.h / 2;
+    let large = r.w >= 20;
 
+    // Precompute per-row horizontal spans with curved heraldic top crest and
+    // smooth parabolic lower taper.
     for ly in 0..r.h {
-        // Taper the lower half of the shield into a V point.
-        let inset = if ly > half_h {
-            ((ly - half_h) * half_w) / (r.h - half_h).max(1)
+        let top_arch = if large && ly < 3 {
+            // Subtle heraldic crest dip at the outer corners of the top edge.
+            (3 - ly) / 2
         } else {
             0
         };
+        let lower_inset = if ly > half_h {
+            let t = ly - half_h;
+            let span = (r.h - half_h).max(1);
+            // Smooth quadratic taper to a pointed shield tip.
+            (t * t * half_w) / (span * span)
+        } else {
+            0
+        };
+        let inset = top_arch.max(lower_inset);
         let row_x0 = inset;
-        let row_x1 = r.w - inset;
+        let row_x1 = (r.w - inset).max(row_x0 + 1);
         for lx in row_x0..row_x1 {
             let px = r.x + lx;
             let py = r.y + ly;
             if px < 0 || py < 0 || px >= w as i32 || py >= h as i32 {
                 continue;
             }
-            let is_edge = ly == 0 || lx == row_x0 || lx == row_x1 - 1 || ly == r.h - 1;
-            let color = if is_edge {
-                border
-            } else if ly < half_h && lx < half_w {
+            let is_outer = ly == 0 || lx == row_x0 || lx == row_x1 - 1 || ly == r.h - 1;
+            let is_inner = large
+                && !is_outer
+                && (ly == 1 || lx == row_x0 + 1 || lx == row_x1 - 2 || ly == r.h - 2);
+
+            if is_outer {
+                set_pixel(buf, w, h, px, py, if large { outer_rim } else { inner_rim });
+                continue;
+            }
+            if is_inner {
+                set_pixel(buf, w, h, px, py, inner_rim);
+                continue;
+            }
+
+            let mut color: [u8; 4] = if ly < half_h && lx < half_w {
                 tl
             } else if ly < half_h {
                 tr
@@ -3141,8 +4863,55 @@ fn draw_uac_shield_icon(buf: &mut [u8], w: usize, h: usize, r: PxRect, kind: Uac
             } else {
                 br
             };
-            let idx = (py as usize * w + px as usize) * 4;
-            buf[idx..idx + 4].copy_from_slice(&color);
+
+            // Subtle top-left glass specular gloss on the upper half of the shield.
+            if large && ly < half_h - 1 && lx < half_w + (half_h - ly) / 2 {
+                color[0] = color[0].saturating_add(16);
+                color[1] = color[1].saturating_add(16);
+                color[2] = color[2].saturating_add(16);
+            }
+
+            // Crisp 1px quadrant cross separator on large verified blue/yellow shield.
+            if large && kind.is_blue_banner() && (lx == half_w || ly == half_h) {
+                color = [0xFF, 0xFF, 0xFF, 0xD0];
+            }
+
+            set_pixel(buf, w, h, px, py, color);
+        }
+    }
+
+    // Draw crisp centered warning `!` on UnverifiedPublisher or stop `X` on BlockedByPolicy.
+    if large {
+        let cx = r.x + half_w;
+        let cy = r.y + half_h;
+        match kind {
+            UacPromptKind::UnverifiedPublisher => {
+                let ink = [0x1F, 0x1A, 0x0D, 0xFF];
+                fill_rounded_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: cx - 2,
+                        y: cy - 9,
+                        w: 4,
+                        h: 11,
+                    },
+                    1,
+                    ink,
+                );
+                fill_circle(buf, w, h, cx, cy + 6, 2, ink);
+            }
+            UacPromptKind::BlockedByPolicy => {
+                let ink = [0xFF, 0xFF, 0xFF, 0xFF];
+                for d in -6..=6 {
+                    for t in -1..=1 {
+                        set_pixel(buf, w, h, cx + d + t, cy + d, ink);
+                        set_pixel(buf, w, h, cx + d + t, cy - d, ink);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -3452,5 +5221,171 @@ mod tests {
 
         // Zero-dimension render returns empty buffer safely.
         assert!(verified.render_rgba32(0, 0).is_empty());
+    }
+
+    #[test]
+    fn secure_desktop_vignette_and_backdrop_per_edition() {
+        let (w, h) = (640u32, 480u32);
+        let flat_desktop = vec![0xD0u8; (w * h * 4) as usize];
+
+        for edition in UacEdition::ALL {
+            let mut uac = UacConsentRecomp::new_verified_regedit(edition);
+            let dimmed = uac.render_over_desktop_rgba32(&flat_desktop, w, h);
+
+            // Corner pixel should be darker than a mid-edge pixel due to Secure Desktop vignette.
+            let corner_idx = (4 * w as usize + 4) * 4;
+            let mid_edge_idx = ((h as usize / 2) * w as usize + 24) * 4;
+            assert!(
+                dimmed[corner_idx] < dimmed[mid_edge_idx],
+                "Vignette should deepen outer corners for {edition:?}"
+            );
+
+            // Synthetic desktop backdrop must render both wallpaper gradient and taskbar strip.
+            let synth = uac.render_rgba32(w, h);
+            let top_px = &synth[(8 * w as usize + 8) * 4..(8 * w as usize + 8) * 4 + 3];
+            let taskbar_px = &synth[((h as usize - 10) * w as usize + 8) * 4
+                ..((h as usize - 10) * w as usize + 8) * 4 + 3];
+            assert_ne!(top_px, taskbar_px, "Backdrop should distinguish wallpaper and taskbar");
+        }
+    }
+
+    #[test]
+    fn rounded_corners_preserved_on_banner_and_footer_for_win11_and_aero() {
+        let (w, h) = (640u32, 480u32);
+        let flat_desktop = vec![0x80u8; (w * h * 4) as usize];
+
+        // Win11 (radius 8) and Vista/Win7 (radius 6) must NOT overwrite outer corner pixel with banner blue.
+        for edition in [
+            UacEdition::VistaAero,
+            UacEdition::Win7Aero,
+            UacEdition::Win11WinUi3,
+        ] {
+            let mut uac = UacConsentRecomp::new_verified_regedit(edition);
+            let fb = uac.render_over_desktop_rgba32(&flat_desktop, w, h);
+            let r = uac.dialog_rect;
+            let tl_idx = (r.y as usize * w as usize + r.x as usize) * 4;
+            // Corner outside the rounded arc is dimmed/shadowed backdrop (neutral gray), not blue banner.
+            let (pr, pg, pb) = (fb[tl_idx], fb[tl_idx + 1], fb[tl_idx + 2]);
+            assert!(
+                pb.saturating_sub(pr) < 12 && pg.saturating_sub(pr) < 12,
+                "Top-left outer corner for {edition:?} should stay rounded/neutral, got ({pr},{pg},{pb})"
+            );
+        }
+
+        // Win10 Fluent (radius 0) has crisp square corners: top-left pixel is the outer border.
+        let mut win10 = UacConsentRecomp::new_verified_regedit(UacEdition::Win10Fluent);
+        let fb10 = win10.render_over_desktop_rgba32(&flat_desktop, w, h);
+        let r10 = win10.dialog_rect;
+        let tl10 = (r10.y as usize * w as usize + r10.x as usize) * 4;
+        assert_eq!(
+            &fb10[tl10..tl10 + 3],
+            &UacEdition::Win10Fluent.outer_border()[..3]
+        );
+    }
+
+    #[test]
+    fn shield_icon_renders_blue_yellow_quadrants_and_warning_or_blocked_symbols() {
+        let (w, h) = (640u32, 480u32);
+
+        // Verified: top-left quadrant is blue, top-right quadrant is yellow/gold.
+        let mut verified = UacConsentRecomp::new_verified_regedit(UacEdition::Win11WinUi3);
+        let fb_v = verified.render_rgba32(w, h);
+        let sr = verified.find_control(IDC_SHIELD_ICON).unwrap().rect;
+        let tl_idx = ((sr.y + 8) as usize * w as usize + (sr.x + 8) as usize) * 4;
+        let tr_idx = ((sr.y + 8) as usize * w as usize + (sr.x + sr.w - 9) as usize) * 4;
+        assert!(
+            fb_v[tl_idx + 2] > fb_v[tl_idx] + 80,
+            "Verified shield top-left quadrant should be blue"
+        );
+        assert!(
+            fb_v[tr_idx] > 200 && fb_v[tr_idx + 1] > 180 && fb_v[tr_idx + 2] < 80,
+            "Verified shield top-right quadrant should be yellow/gold"
+        );
+
+        // Unverified: center of shield has dark `!` stem over amber field.
+        let mut unverified = UacConsentRecomp::new_unverified_installer(UacEdition::Win11WinUi3);
+        let fb_u = unverified.render_rgba32(w, h);
+        let sru = unverified.find_control(IDC_SHIELD_ICON).unwrap().rect;
+        let center_u = ((sru.y + sru.h / 2 - 4) as usize * w as usize + (sru.x + sru.w / 2) as usize) * 4;
+        assert!(
+            fb_u[center_u] < 60 && fb_u[center_u + 1] < 60,
+            "Unverified shield should render dark exclamation mark at center"
+        );
+
+        // Blocked: center of shield has crisp white `X` over crimson field.
+        let mut blocked = UacConsentRecomp::new_blocked_app(UacEdition::Win11WinUi3);
+        let fb_b = blocked.render_rgba32(w, h);
+        let srb = blocked.find_control(IDC_SHIELD_ICON).unwrap().rect;
+        let center_b = ((srb.y + srb.h / 2) as usize * w as usize + (srb.x + srb.w / 2) as usize) * 4;
+        assert!(
+            fb_b[center_b] > 230 && fb_b[center_b + 1] > 230 && fb_b[center_b + 2] > 230,
+            "Blocked shield should render white X at center"
+        );
+    }
+
+    #[test]
+    fn show_more_details_expander_renders_card_for_verified_and_unverified() {
+        let (w, h) = (640u32, 480u32);
+
+        for mut uac in [
+            UacConsentRecomp::new_verified_regedit(UacEdition::Win7Aero),
+            UacConsentRecomp::new_unverified_installer(UacEdition::Win11WinUi3),
+        ] {
+            let collapsed = uac.render_rgba32(w, h);
+            let h_before = uac.dialog_rect.h;
+
+            uac.toggle_details();
+            let expanded = uac.render_rgba32(w, h);
+            assert!(uac.dialog_rect.h > h_before);
+            assert_ne!(collapsed, expanded);
+
+            uac.toggle_details();
+            assert_eq!(uac.dialog_rect.h, h_before);
+        }
+    }
+
+    #[test]
+    fn ots_credential_prompt_renders_password_bullets_error_and_more_choices_popup() {
+        let (w, h) = (640u32, 480u32);
+        let mut uac = UacConsentRecomp::new_over_the_shoulder(UacEdition::Win11WinUi3);
+        let fb_empty = uac.render_rgba32(w, h);
+
+        uac.set_admin_credentials("Administrator", "wrongpass");
+        let fb_bullets = uac.render_rgba32(w, h);
+        assert_ne!(fb_empty, fb_bullets, "Typing password must render bullet dots");
+
+        assert!(!uac.approve());
+        let fb_error = uac.render_rgba32(w, h);
+        assert_ne!(fb_bullets, fb_error, "Failed auth must render error banner");
+
+        assert!(uac.wm_command(IDC_CRED_MORE_CHOICES));
+        assert!(uac.more_choices_open);
+        let fb_popup = uac.render_rgba32(w, h);
+        assert_ne!(fb_error, fb_popup, "More choices popup must render overlay menu");
+    }
+
+    #[test]
+    fn cert_and_settings_modals_render_slider_notches_and_status_badges() {
+        let (w, h) = (640u32, 480u32);
+        let mut uac = UacConsentRecomp::new_verified_regedit(UacEdition::Win11WinUi3);
+
+        // Settings modal: moving slider notch visually updates the rendered framebuffer.
+        uac.open_settings_dialog();
+        uac.set_uac_level(UacNotifyLevel::AlwaysNotify);
+        let fb_always = uac.render_rgba32(w, h);
+        uac.set_uac_level(UacNotifyLevel::NeverNotify);
+        let fb_never = uac.render_rgba32(w, h);
+        assert_ne!(fb_always, fb_never);
+        uac.close_settings_dialog();
+
+        // Certificate modal: trusted vs untrusted status badge renders distinct pixels.
+        assert!(uac.open_certificate_dialog());
+        let fb_trusted = uac.render_rgba32(w, h);
+        if let Some(cert) = &mut uac.request.certificate {
+            cert.trusted = false;
+        }
+        uac.sync_trees();
+        let fb_untrusted = uac.render_rgba32(w, h);
+        assert_ne!(fb_trusted, fb_untrusted);
     }
 }
