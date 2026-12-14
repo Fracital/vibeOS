@@ -1,7 +1,5 @@
 //! 1:1 port of Windows NT 5.1 `notepad.exe` window procedure (`NPWndProc`, `NPCommand`, `NPSize`).
 
-use alloc::string::ToString;
-
 use super::rc::{
     translate_accelerator, M_ABOUT, M_CLEAR, M_COPY, M_CUT, M_DATETIME, M_EXIT, M_FIND,
     M_FINDNEXT, M_GOTO, M_HELP, M_NEW, M_OPEN, M_PAGESETUP, M_PASTE, M_PRINT, M_REPLACE, M_SAVE,

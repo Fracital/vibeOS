@@ -1,10 +1,6 @@
 //! 1:1 port of Windows NT 5.1 `notepad.exe` state, file encoding, search/replace,
 //! status bar math, word wrap, `.LOG` auto-timestamp, and single-level undo.
 
-use alloc::format;
-use alloc::string::{String, ToString};
-use alloc::vec::Vec;
-
 use super::rc::{
     load_string, CCHKEYMAX, IDS_CFS, IDS_FOOTER, IDS_HEADER, IDS_LINEERROR, IDS_LINETOOLARGE,
     IDS_NN, IDS_NOTEPAD, IDS_SCBC, IDS_UNTITLED,

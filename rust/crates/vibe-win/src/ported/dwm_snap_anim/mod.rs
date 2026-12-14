@@ -7,11 +7,27 @@
 //! unsafe code and zero external crate dependencies.
 
 pub mod anim;
+pub mod dwm_core;
 pub mod snap;
 
 pub use anim::{
     dwm_ease_out, DwmAnimEra, Rect, TransitionKind, WindowTransition, DWM_BEZIER_X1,
     DWM_BEZIER_X2, DWM_BEZIER_Y1, DWM_BEZIER_Y2,
+};
+pub use dwm_core::{
+    opaque_occluder_rects, rect_intersect, rect_subtract, region_subtract, CDesktopManager,
+    CTopLevelWindow, CWindowData, CWindowList, ColorRef, DirtyRegion, DwmAttributeValue,
+    DwmBlurBehind, DwmNcRenderingPolicy, DwmSystemBackdropType, DwmThumbnail,
+    DwmThumbnailProperties, DwmWindowCornerPreference, HResult, HThumbnail, Hwnd, Margins,
+    ThumbnailDrawCommand, WindowDwmAttributes, ZBand, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
+    DWMWA_CLOAK, DWMWA_CLOAKED, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE,
+    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_NCRENDERING_ENABLED, DWMWA_NCRENDERING_POLICY,
+    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_BB_BLURREGION,
+    DWM_BB_ENABLE, DWM_BB_TRANSITIONONMAXIMIZED, DWM_CLOAKED_APP, DWM_CLOAKED_INHERITED,
+    DWM_CLOAKED_SHELL, DWM_E_COMPOSITIONDISABLED, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION,
+    DWM_TNP_RECTSOURCE, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, E_HANDLE, E_INVALIDARG,
+    S_OK,
 };
 pub use snap::{
     clamp_window_to_work_area, detect_snap_zone, handle_win_arrow_key, snap_preview_rect,

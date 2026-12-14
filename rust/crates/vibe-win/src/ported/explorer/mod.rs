@@ -5,6 +5,7 @@
 
 pub mod browser;
 pub mod rc;
+pub mod shell_wndprocs;
 pub mod tray;
 
 pub use browser::{
@@ -15,6 +16,14 @@ pub use rc::{
     CLASS_CABINET, CLASS_EXPLORE, CLASS_REBAR, CLASS_SHELL_TRAY_WND, CLASS_START_BUTTON,
     CLASS_TASK_SW, CLASS_TRAY_CLOCK, CLASS_TRAY_NOTIFY, ColumnAlign, ColumnDef,
     FILE_FOLDER_COLUMNS, MY_COMPUTER_COLUMNS, MenuItemDef, MenuItemKind,
+};
+pub use shell_wndprocs::{
+    BalloonInfoTip, CClockCtl, CDesktopHost, CTaskBand, CTrayNotify, CUserPane,
+    CenteredTaskbarLayout, ManagedTrayItem, NotifyIconData, PictureMargins,
+    ShellExperienceHookEvent, ShellExperienceHost, ShellExperienceSurface,
+    StartMenuExperienceHost, SuperbarAppSlot, SystemDateTime, TaskGroupSummary, TaskItem,
+    TaskbarEra, TaskbarFrame, TaskbarIconSlotLayout, TaskbarProgressState, TrayNotifyFocus,
+    clock_wnd_proc, desktop_host_dismiss, tray_notify_notify_icon, user_pane_wnd_proc,
 };
 pub use tray::{
     CTray, ClockState, StartMenuRestrictions, TaskbarButton, TaskbarEdge, TrayAction,

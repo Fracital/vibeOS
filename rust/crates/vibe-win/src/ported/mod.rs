@@ -11,6 +11,7 @@ pub mod cli_sys_tools;
 pub mod cmd;
 pub mod comctl32_listview;
 pub mod comctl32_treeview_bars;
+pub mod control_panel;
 pub mod dwm_snap_anim;
 pub mod edition_app_variants;
 pub mod explorer;

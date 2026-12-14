@@ -2,10 +2,27 @@
 
 #![forbid(unsafe_code)]
 
+pub mod dialogs_print;
 pub mod rc;
 pub mod state;
 pub mod wndproc;
 
+pub use dialogs_print::{
+    abort_dlg_proc, abort_proc, alert_box, alert_user_file_fail, ansi_write_file, clear_fmt,
+    create_filter, destroy_abort_wnd, display_font, do_drop, enum_proc, file_drag_open,
+    free_global, get_date_time, get_file_name, get_globals, get_more_text, get_non_def_printer_dc,
+    get_printer_dc, get_printer_dc_via_dialog, get_resolutions, init_locale, init_strings,
+    load_file, lstrncmpi, np_init, np_open_dialog_hook_proc, np_print, np_print_given_dc,
+    np_recreate, np_register, np_save_dialog_hook_proc, np_win_ini_change, page_setup_hook_proc,
+    print_header_footer, print_it, print_log_font, process_setup_option, process_shell_options,
+    reg_get_int, reg_get_string, reg_write_int, reg_write_string, restore_fmt, save_file,
+    save_globals, set_page_setup_defaults, show_hide_status_bar, show_margins,
+    signal_comm_dlg_error, size_strings, skip_blanks, skip_program_name, translate_string,
+    win_event_func, FileDialogHookState, NotepadRegistry, NotepadTab, NotepadTabSession,
+    PageMargins, PageSetupState, PrintAbortState, PrintedPage, PrinterDc, PrinterMetrics,
+    SavedEditFmt, SessionSnapshot, ShellOptions, TabSnapshot, TranslatedHeaderFooter,
+    ZOOM_DEFAULT_PERCENT, ZOOM_MAX_PERCENT, ZOOM_MIN_PERCENT, ZOOM_STEP_PERCENT,
+};
 pub use rc::*;
 pub use state::*;
 pub use wndproc::*;
@@ -263,5 +280,123 @@ mod tests {
         // BOM-less UTF-16LE ASCII detects as UTF-16LE via IsInputTextUnicode.
         let bomless_u16: Vec<u8> = "Notepad".encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert_eq!(determine_file_type(&bomless_u16), NpFileType::FtUnicode);
+    }
+
+    #[test]
+    fn dialog_hooks_translate_string_and_print_pipeline() {
+        // Open/Save dialog hooks
+        let mut hook = FileDialogHookState::default();
+        np_save_dialog_hook_proc(
+            &mut hook,
+            NpFileType::FtUtf8,
+            dialogs_print::WM_INITDIALOG,
+            0,
+            0,
+        );
+        assert_eq!(hook.combo_items.len(), 4);
+        assert_eq!(hook.selected_encoding, NpFileType::FtUtf8);
+        np_open_dialog_hook_proc(&mut hook, NpFileType::FtAnsi, WM_COMMAND, 1, 0);
+        assert_eq!(hook.selected_encoding, NpFileType::FtUnicode);
+
+        // PageSetupHookProc
+        let mut ps = PageSetupState::default();
+        set_page_setup_defaults(&mut ps, true);
+        assert_eq!(ps.margins.left, 750);
+        page_setup_hook_proc(&mut ps, dialogs_print::WM_INITDIALOG, 0, 0);
+        ps.temp_header = "&l&f&c&&&rPage &p+1 &d &t".to_string();
+        page_setup_hook_proc(&mut ps, WM_DESTROY, 0, 0);
+        assert_eq!(ps.header, "&l&f&c&&&rPage &p+1 &d &t");
+
+        // TranslateString with all tokens: &l, &f, &c, &&, &r, &p+1, &d, &t
+        let tr = translate_string(
+            &ps.header,
+            "C:\\docs\\notes.txt",
+            false,
+            2,
+            "12/14/2026",
+            "3:05 PM",
+        );
+        assert_eq!(tr.left, "notes.txt");
+        assert_eq!(tr.center, "&");
+        assert_eq!(tr.right, "Page 3 12/14/2026 3:05 PM");
+
+        // PrintIt & AbortDlgProc
+        let mut reg = NotepadRegistry::default();
+        reg_write_int(&mut reg, "StatusBar", 1);
+        let (mut st, mut ps2, opts) = np_init("notepad.exe /P \"C:\\a.txt\"", &reg, true);
+        assert!(opts.print_default);
+        assert_eq!(opts.filename.as_deref(), Some("C:\\a.txt"));
+        assert!(st.status_bar);
+
+        load_file(&mut st, "C:\\a.txt", b"Line 1\r\nLine 2\r\n", NpFileType::FtUnknown, SAMPLE_TIME);
+        let pages = print_it(&st, &ps2, None, "12/14/2026", "3:05 PM").unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].body_lines, vec!["Line 1", "Line 2"]);
+
+        let mut abort = PrintAbortState::default();
+        assert!(abort_dlg_proc(&mut abort, &st, dialogs_print::WM_INITDIALOG, 0, 0));
+        assert_eq!(abort.display_filename, "a.txt");
+        assert!(abort_proc(&abort));
+        assert!(abort_dlg_proc(&mut abort, &st, WM_COMMAND, 0, 0));
+        assert!(!abort_proc(&abort));
+
+        // AlertBox, AlertUser_FileFail, ShowHideStatusBar, GetDateTime, SaveGlobals
+        let (cap, body) = alert_box("Notepad", "Cannot find the %% file.", Some("foo.txt"));
+        assert_eq!(cap, "Notepad");
+        assert_eq!(body, "Cannot find the foo.txt file.");
+        assert!(alert_user_file_fail("foo.txt", "Access denied").contains("foo.txt"));
+        assert_eq!(get_date_time(15, 5, 12, 14, 2026, false, None), "3:05 PM 12/14/2026");
+
+        save_globals(&mut reg, &st, &ps2);
+        ps2.margins.left = 0;
+        get_globals(&reg, &mut st, &mut ps2);
+        assert_eq!(ps2.margins.left, 750);
+        assert!(show_hide_status_bar(&mut st, true));
+        st.word_wrap = true;
+        assert!(!show_hide_status_bar(&mut st, true));
+    }
+
+    #[test]
+    fn modern_win11_multi_tab_session_zoom_and_restore() {
+        let mut session = NotepadTabSession::new();
+        assert_eq!(session.tab_count(), 1);
+        assert_eq!(session.active_tab().title_with_dirty_dot(), "Untitled");
+
+        // Edit tab 0 -> dirty dot appears, char count updates
+        session.active_tab_mut().state.replace_selection_text("Hello Win11");
+        assert_eq!(session.active_tab().title_with_dirty_dot(), "\u{25CF} Untitled");
+        assert_eq!(session.active_tab().char_count(), 11);
+        assert_eq!(session.active_tab().word_count(), 2);
+
+        // Zoom shortcuts: Ctrl+Plus, Ctrl+Minus, Ctrl+0, clamp 10..=500
+        assert_eq!(session.handle_zoom_shortcut(0xBB, true), Some(110));
+        assert_eq!(session.handle_zoom_shortcut(0xBD, true), Some(100));
+        assert_eq!(session.active_tab_mut().set_zoom(999), ZOOM_MAX_PERCENT);
+        assert_eq!(session.active_tab_mut().set_zoom(1), ZOOM_MIN_PERCENT);
+        assert_eq!(session.handle_zoom_shortcut(b'0' as u16, true), Some(100));
+
+        // Open second tab from file and switch between tabs
+        let idx = session.open_file_in_tab("C:\\readme.txt", b"Tab two", NpFileType::FtUnknown, SAMPLE_TIME);
+        assert_eq!(idx, 1);
+        assert_eq!(session.tab_count(), 2);
+        assert_eq!(session.active_tab().title_with_dirty_dot(), "readme.txt");
+
+        // Dirty tab refuses unforced close
+        assert!(!session.close_tab(0, false));
+        assert_eq!(session.tab_count(), 2);
+
+        // Snapshot & restore preserves both tabs, dirty state, text, and zoom
+        session.active_tab_mut().set_zoom(150);
+        let snap = session.snapshot();
+        let mut restored = NotepadTabSession::restore(snap);
+        assert_eq!(restored.tab_count(), 2);
+        assert_eq!(restored.active_index(), 1);
+        assert_eq!(restored.active_tab().zoom_percent, 150);
+        assert_eq!(restored.tabs()[0].state.text, "Hello Win11");
+        assert!(restored.tabs()[0].state.modified);
+
+        // Forced close removes dirty tab cleanly
+        assert!(restored.close_tab(0, true));
+        assert_eq!(restored.tab_count(), 1);
     }
 }

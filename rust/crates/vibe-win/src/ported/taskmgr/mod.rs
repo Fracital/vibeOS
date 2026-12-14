@@ -3,9 +3,22 @@
 
 #![forbid(unsafe_code)]
 
+pub mod pages_full;
 pub mod rc;
 pub mod state;
 pub mod wndproc;
+
+pub use pages_full::{
+    affinity_dlg_proc, apply_affinity_dialog, col_select_dlg_proc, compute_net_auto_scale,
+    net_col_select_dlg_proc, net_page_proc, new_desk_dlg_proc, next_available_desktop_name,
+    task_page_proc, user_page_proc, AffinityDlgState, AppHistoryEntry, AppHistoryPage,
+    ColSelectDlgState, DiskMediaType, DiskPerfCounters, EfficiencyModeTracker, GpuPerfCounters,
+    HistoryRing60, LiveSearchFilter, ModernPerfCounters, NetAdapterFull, NetAdapterState,
+    NetColSelectDlgState, NetHistoryRing, NetPageState, NetScaleFit, NetUtilSample,
+    NewDesktopInfo, NpuPerfCounters, ProcessPowerThrottlingState, StartupAppEntry, StartupAppsPage,
+    StartupImpact, StartupStatus, TaskPageState, UserPageAction, UserPageState, WtsSessionState,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+};
 
 pub use rc::{
     ColumnAlign, MenuItem, NetColumnDef, NetColumnId, ProcColumnDef, ProcColumnId,

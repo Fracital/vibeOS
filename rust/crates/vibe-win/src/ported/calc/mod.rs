@@ -13,6 +13,7 @@
 
 pub mod engine;
 pub mod rc;
+pub mod stat_and_math;
 pub mod wndproc;
 
 pub use engine::{AngleMode, CalcEngine, CalcInputObj, CalcNum, CalcView, NumFmt, WordWidth};
@@ -20,6 +21,14 @@ pub use rc::{
     ControlKind, ControlTemplate, DialogTemplate, MenuItem, MenuPopup, MenuResource,
     DIALOG_SCIENTIFIC, DIALOG_STANDARD, ERROR_STRINGS, MENU_SCIENTIFIC_DEC, MENU_SCIENTIFIC_HEX,
     MENU_STANDARD,
+};
+pub use stat_and_math::{
+    add_subtract_date, base_or_precision_changed, convert_data, convert_length, convert_mass,
+    convert_temperature, date_difference, flip_the_bit, get_help_id, init_sci_calc,
+    kill_time_calc, set_box, set_num_mode, set_radix, set_stat, stat_box_proc, stat_functions,
+    switch_modes, time_calc, time_out_dlg_proc, time_out_message_box, watch_dog_thread_step,
+    CalcHistory, CalcModeUi, CalendarDate, DataUnit, DateDiffResult, HistoryEntry, LengthUnit,
+    MassUnit, StatBoxState, TemperatureUnit, WatchDogState,
 };
 pub use wndproc::{AccelInput, CalcWindow, CustomDrawRequest, CustomDrawResult};
 
@@ -345,5 +354,149 @@ mod tests {
         // WM_CLOSE posts quit
         win.wnd_proc(WM_CLOSE, 0, 0);
         assert!(win.quit_posted);
+    }
+
+    #[test]
+    fn stat_box_mean_sum_squares_stddev_and_controls() {
+        use super::stat_and_math::*;
+
+        let (mut engine, mut ui) = init_sci_calc(CalcView::Scientific, false);
+        let mut stat = StatBoxState::new();
+        set_stat(&mut engine, &mut stat, true);
+        assert!(stat.open);
+        assert!(stat.stat_keys_enabled);
+
+        // Push 2, 4, 4, 4, 5, 5, 7, 9 (mean = 5, sum = 40, sum_sq = 232, pop_sd = 2, sample_sd = sqrt(32/7))
+        for &v in &[2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0] {
+            engine.ghno_num = CalcNum::Float(v);
+            engine.display_num();
+            stat_functions(&mut engine, &mut stat, IDC_DATA);
+        }
+        assert_eq!(stat.count(), 8);
+
+        // Sum = 40
+        stat_functions(&mut engine, &mut stat, IDC_SUM);
+        assert!((engine.ghno_num.as_f64() - 40.0).abs() < 1e-12);
+
+        // Mean = 5
+        stat_functions(&mut engine, &mut stat, IDC_AVE);
+        assert!((engine.ghno_num.as_f64() - 5.0).abs() < 1e-12);
+
+        // Inv + Sum = Sum of squares = 232
+        set_box(&mut engine, &mut ui, IDC_INV, true);
+        stat_functions(&mut engine, &mut stat, IDC_SUM);
+        assert!((engine.ghno_num.as_f64() - 232.0).abs() < 1e-12);
+
+        // Inv + s = Population StdDev = 2.0
+        stat_functions(&mut engine, &mut stat, IDC_DEV);
+        assert!((engine.ghno_num.as_f64() - 2.0).abs() < 1e-12);
+
+        // !Inv + s = Sample StdDev = sqrt(32 / 7)
+        set_box(&mut engine, &mut ui, IDC_INV, false);
+        stat_functions(&mut engine, &mut stat, IDC_DEV);
+        let expected_sample_sd = (32.0_f64 / 7.0_f64).sqrt();
+        assert!((engine.ghno_num.as_f64() - expected_sample_sd).abs() < 1e-12);
+
+        // IDC_LOAD recalls selected item (last pushed = 9)
+        stat_box_proc(&mut engine, &mut stat, WM_COMMAND, IDC_LOAD as usize, 0);
+        assert!((engine.ghno_num.as_f64() - 9.0).abs() < 1e-12);
+
+        // IDC_RET returns focus to main window
+        assert!(stat_box_proc(&mut engine, &mut stat, WM_COMMAND, IDC_RET as usize, 0));
+        assert!(stat.focus_returned_to_main);
+
+        // IDC_CD deletes selected item, IDC_CAD clears all
+        assert!(stat_box_proc(&mut engine, &mut stat, WM_COMMAND, IDC_CD as usize, 0));
+        assert_eq!(stat.count(), 7);
+        assert!(stat_box_proc(&mut engine, &mut stat, WM_COMMAND, IDC_CAD as usize, 0));
+        assert_eq!(stat.count(), 0);
+
+        // Mean on empty triggers divide-by-zero error
+        stat_functions(&mut engine, &mut stat, IDC_AVE);
+        assert!(engine.b_error);
+        assert_eq!(engine.display_raw(), ERROR_STRINGS[SCERR_DIVIDEZERO]);
+    }
+
+    #[test]
+    fn watchdog_help_math_radix_and_flip_bit() {
+        use super::stat_and_math::*;
+
+        let (mut engine, mut ui) = init_sci_calc(CalcView::Scientific, false);
+        let mut wd = WatchDogState::new();
+
+        time_calc(&mut engine, &mut wd, true);
+        assert!(!watch_dog_thread_step(&mut wd, 5_000, IDNO));
+        assert!(!watch_dog_thread_step(&mut wd, 10_000, IDNO));
+        assert_eq!(wd.cms_wait, 20_000);
+        assert!(watch_dog_thread_step(&mut wd, 20_000, IDYES));
+        time_calc(&mut engine, &mut wd, false);
+        assert!(engine.b_error);
+        assert_eq!(engine.display_raw(), ERROR_STRINGS[SCERR_ABORTED]);
+        kill_time_calc(&mut wd);
+        assert!(wd.exiting);
+
+        // Help IDs
+        assert_eq!(get_help_id(IDC_SIN), CALC_SCI_SIN);
+        assert_eq!(get_help_id(IDC_HEX), CALC_SCI_HEX);
+        assert_eq!(get_help_id(IDC_DISPLAY), CALC_STD_VALUE);
+
+        // Trig & antilog10 helpers
+        let mut n = CalcNum::Float(3.0);
+        num_obj_anti_log10(&mut n);
+        assert!((n.as_f64() - 1000.0).abs() < 1e-12);
+        let mut deg90 = CalcNum::Float(90.0);
+        num_obj_sin(&mut deg90, AngleMode::Degrees);
+        assert!((deg90.as_f64() - 1.0).abs() < 1e-12);
+
+        // Radix, word width, and FlipTheBit
+        engine.process_command(IDC_CLEAR);
+        set_radix(&mut engine, &mut ui, IDM_HEX);
+        assert!(ui.show_word_buttons);
+        set_num_mode(&mut engine, &mut ui, IDC_BYTE);
+        assert_eq!(engine.dw_word_bit_width, 8);
+        assert!(flip_the_bit(&mut engine, 0));
+        assert!(flip_the_bit(&mut engine, 3));
+        assert!(!flip_the_bit(&mut engine, 8));
+        assert_eq!(engine.ghno_num.to_masked_u64(0xFF), 0x09);
+        assert_eq!(t_to_l("  -42abc"), -42);
+        assert_eq!(u_to_dec_t(12345), "12345");
+    }
+
+    #[test]
+    fn modern_win10_history_date_and_unit_converter() {
+        use super::stat_and_math::*;
+
+        let mut engine = CalcEngine::with_view(CalcView::Standard);
+        let mut hist = CalcHistory::default();
+        let id1 = hist.push("2 + 3 =", "5", CalcNum::Float(5.0));
+        hist.push("10 * 4 =", "40", CalcNum::Float(40.0));
+        assert_eq!(hist.entries().len(), 2);
+        assert_eq!(hist.entries()[0].result_text, "40");
+        assert!(hist.recall_into(1, &mut engine));
+        assert!((engine.ghno_num.as_f64() - 5.0).abs() < 1e-12);
+        assert!(hist.remove(id1));
+        assert_eq!(hist.entries().len(), 1);
+
+        // Date Calculation
+        let d1 = CalendarDate::new(2024, 1, 31).unwrap();
+        let d2 = CalendarDate::new(2026, 3, 15).unwrap();
+        let diff = date_difference(d1, d2);
+        assert_eq!(diff.years, 2);
+        assert_eq!(diff.months, 1);
+        assert_eq!(diff.weeks, 2);
+        assert_eq!(diff.days, 1);
+        assert_eq!(diff.total_days, 774);
+
+        let plus_one_month = add_subtract_date(d1, true, 0, 1, 0);
+        assert_eq!(plus_one_month, CalendarDate::new(2024, 2, 29).unwrap());
+        let minus_ten_days = add_subtract_date(d2, false, 0, 0, 10);
+        assert_eq!(minus_ten_days, CalendarDate::new(2026, 3, 5).unwrap());
+
+        // Unit Converter
+        assert!((convert_length(1.0, LengthUnit::Miles, LengthUnit::Kilometers) - 1.609344).abs() < 1e-9);
+        assert!((convert_mass(1.0, MassUnit::Kilograms, MassUnit::Pounds) - 2.20462262185).abs() < 1e-6);
+        assert!((convert_temperature(100.0, TemperatureUnit::Celsius, TemperatureUnit::Fahrenheit) - 212.0).abs() < 1e-9);
+        assert!((convert_temperature(0.0, TemperatureUnit::Celsius, TemperatureUnit::Kelvin) - 273.15).abs() < 1e-9);
+        assert!((convert_data(1.0, DataUnit::Kibibytes, DataUnit::Bytes) - 1024.0).abs() < 1e-9);
     }
 }
