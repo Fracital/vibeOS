@@ -561,7 +561,7 @@ pub const ELECTRON_AND_DEV_APPS: [UniversalAppEntry; 16] = [
         exe_name: "Code.exe",
         install_path: r"C:\Program Files\Microsoft VS Code\Code.exe",
         kind: UniversalAppKind::ElectronApp,
-        boot_url: Some("/electron-apps/vscode/app/boot.html"),
+        boot_url: Some("/electron-apps/vscode/app/index.html"),
         vapp_bundle: None,
         default_width: 1120,
         default_height: 720,
@@ -574,7 +574,7 @@ pub const ELECTRON_AND_DEV_APPS: [UniversalAppEntry; 16] = [
         exe_name: "Claude.exe",
         install_path: r"C:\Program Files\Claude\Claude.exe",
         kind: UniversalAppKind::ElectronApp,
-        boot_url: Some("/electron-apps/claude/app/boot.html"),
+        boot_url: Some("/electron-apps/claude/app/index.html"),
         vapp_bundle: None,
         default_width: 1040,
         default_height: 700,
@@ -587,7 +587,7 @@ pub const ELECTRON_AND_DEV_APPS: [UniversalAppEntry; 16] = [
         exe_name: "Cursor.exe",
         install_path: r"C:\Program Files\Cursor\Cursor.exe",
         kind: UniversalAppKind::ElectronApp,
-        boot_url: Some("/electron-apps/cursor/app/boot.html"),
+        boot_url: Some("/electron-apps/cursor/app/index.html"),
         vapp_bundle: None,
         default_width: 1140,
         default_height: 740,
@@ -613,7 +613,7 @@ pub const ELECTRON_AND_DEV_APPS: [UniversalAppEntry; 16] = [
         exe_name: "Antigravity.exe",
         install_path: r"C:\Program Files\Antigravity\Antigravity.exe",
         kind: UniversalAppKind::ElectronApp,
-        boot_url: Some("/electron-apps/antigravity/app/boot.html"),
+        boot_url: Some("/electron-apps/antigravity/app/index.html"),
         vapp_bundle: None,
         default_width: 1160,
         default_height: 740,
@@ -626,7 +626,7 @@ pub const ELECTRON_AND_DEV_APPS: [UniversalAppEntry; 16] = [
         exe_name: "Vesktop.exe",
         install_path: r"C:\Program Files\Vesktop\Vesktop.exe",
         kind: UniversalAppKind::ElectronApp,
-        boot_url: Some("/electron-apps/vesktop/app/boot.html"),
+        boot_url: Some("/electron-apps/vesktop/app.asar"),
         vapp_bundle: None,
         default_width: 1020,
         default_height: 680,
@@ -1853,7 +1853,7 @@ mod tests {
         let vscode = find_app("vscode").expect("vscode registered");
         assert_eq!(vscode.display_name, "Visual Studio Code");
         assert_eq!(vscode.exe_name, "Code.exe");
-        assert_eq!(vscode.boot_url, Some("/electron-apps/vscode/app/boot.html"));
+        assert_eq!(vscode.boot_url, Some("/electron-apps/vscode/app/index.html"));
         assert_eq!(
             vscode.install_path,
             r"C:\Program Files\Microsoft VS Code\Code.exe"
@@ -1862,12 +1862,12 @@ mod tests {
 
         let claude = find_app("claude").expect("claude registered");
         assert_eq!(claude.exe_name, "Claude.exe");
-        assert_eq!(claude.boot_url, Some("/electron-apps/claude/app/boot.html"));
+        assert_eq!(claude.boot_url, Some("/electron-apps/claude/app/index.html"));
         assert_eq!(claude.install_path, r"C:\Program Files\Claude\Claude.exe");
 
         let cursor = find_app("cursor").expect("cursor registered");
         assert_eq!(cursor.exe_name, "Cursor.exe");
-        assert_eq!(cursor.boot_url, Some("/electron-apps/cursor/app/boot.html"));
+        assert_eq!(cursor.boot_url, Some("/electron-apps/cursor/app/index.html"));
         assert_eq!(cursor.install_path, r"C:\Program Files\Cursor\Cursor.exe");
 
         let opencode = find_app("opencode").expect("opencode registered");
@@ -1885,7 +1885,7 @@ mod tests {
         assert_eq!(antigravity.exe_name, "Antigravity.exe");
         assert_eq!(
             antigravity.boot_url,
-            Some("/electron-apps/antigravity/app/boot.html")
+            Some("/electron-apps/antigravity/app/index.html")
         );
         assert_eq!(
             antigravity.install_path,
@@ -1896,7 +1896,7 @@ mod tests {
         assert_eq!(vesktop.exe_name, "Vesktop.exe");
         assert_eq!(
             vesktop.boot_url,
-            Some("/electron-apps/vesktop/app/boot.html")
+            Some("/electron-apps/vesktop/app.asar")
         );
         assert_eq!(
             vesktop.install_path,

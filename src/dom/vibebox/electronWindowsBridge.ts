@@ -16,8 +16,14 @@ export interface ElectronWindowsAppSpec {
 	readonly id: ElectronWindowsAppId;
 	readonly title: string;
 	readonly bootUrl: string;
+	readonly bootScriptUrl: string | null;
 	readonly iframeUrl: string | null;
 	readonly swUrl: string | null;
+	readonly manifestUrl: string | null;
+	readonly payloadUrls: readonly string[];
+	readonly sourceUrl: string | null;
+	readonly licenseUrl: string | null;
+	readonly stampUrls: readonly string[];
 	readonly iconUrl: string;
 	readonly defaultWidth: number;
 	readonly defaultHeight: number;
@@ -33,8 +39,20 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 		id: 'vscode',
 		title: 'Visual Studio Code',
 		bootUrl: '/electron-apps/vscode/app/index.html',
+		bootScriptUrl: '/electron-apps/vscode/app/boot.js',
 		iframeUrl: '/electron-apps/vscode/app/index.html',
 		swUrl: '/electron-apps/vscode/app/sw.js',
+		manifestUrl: null,
+		payloadUrls: Object.freeze([
+			'/electron-apps/vscode/bundle.asar.gz',
+			'/electron-apps/vscode/desktop.asar.gz',
+		]),
+		sourceUrl: '/electron-apps/vscode/SOURCE',
+		licenseUrl: '/electron-apps/vscode/LICENSE',
+		stampUrls: Object.freeze([
+			'/electron-apps/vscode/.stamp',
+			'/electron-apps/vscode/.desktop-stamp',
+		]),
 		iconUrl: '/electron-apps/vscode/icon.png',
 		defaultWidth: 960,
 		defaultHeight: 620,
@@ -48,8 +66,20 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 		id: 'claude',
 		title: 'Claude',
 		bootUrl: '/electron-apps/claude/app/index.html',
+		bootScriptUrl: '/electron-apps/claude/app/boot.js',
 		iframeUrl: '/electron-apps/claude/app/index.html',
 		swUrl: '/electron-apps/claude/app/sw.js',
+		manifestUrl: '/electron-apps/claude/ion-manifest.json',
+		payloadUrls: Object.freeze([
+			'/electron-apps/claude/ion-dist.part00.gz',
+			'/electron-apps/claude/ion-dist.part01.gz',
+			'/electron-apps/claude/ion-dist.part02.gz',
+			'/electron-apps/claude/ion-dist.part03.gz',
+			'/electron-apps/claude/ion-dist.part04.gz',
+		]),
+		sourceUrl: '/electron-apps/claude/SOURCE',
+		licenseUrl: '/electron-apps/claude/LICENSE',
+		stampUrls: Object.freeze([]),
 		iconUrl: '/electron-apps/claude/icon.png',
 		defaultWidth: 940,
 		defaultHeight: 620,
@@ -63,8 +93,14 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 		id: 'cursor',
 		title: 'Cursor',
 		bootUrl: '/electron-apps/cursor/app/index.html',
+		bootScriptUrl: null,
 		iframeUrl: '/electron-apps/cursor/app/index.html',
 		swUrl: '/electron-apps/cursor/app/sw.js',
+		manifestUrl: '/electron-apps/cursor/bundle-manifest.json',
+		payloadUrls: Object.freeze(['/electron-apps/cursor/desktop.asar.gz']),
+		sourceUrl: '/electron-apps/cursor/SOURCE',
+		licenseUrl: '/electron-apps/cursor/LICENSE',
+		stampUrls: Object.freeze(['/electron-apps/cursor/.stamp']),
 		iconUrl: '/electron-apps/cursor/icon.png',
 		defaultWidth: 960,
 		defaultHeight: 620,
@@ -78,8 +114,14 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 		id: 'opencode',
 		title: 'OpenCode',
 		bootUrl: '/electron-apps/opencode/app/boot.html',
+		bootScriptUrl: null,
 		iframeUrl: '/electron-apps/opencode/app/boot.html',
 		swUrl: '/electron-apps/opencode/app/sw.js',
+		manifestUrl: null,
+		payloadUrls: Object.freeze(['/electron-apps/opencode/renderer.asar.gz']),
+		sourceUrl: '/electron-apps/opencode/SOURCE',
+		licenseUrl: '/electron-apps/opencode/LICENSE',
+		stampUrls: Object.freeze([]),
 		iconUrl: '/electron-apps/opencode/icon.png',
 		defaultWidth: 940,
 		defaultHeight: 620,
@@ -93,8 +135,17 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 		id: 'antigravity',
 		title: 'Antigravity 2.0',
 		bootUrl: '/electron-apps/antigravity/app/index.html',
+		bootScriptUrl: '/electron-apps/antigravity/app/boot.js',
 		iframeUrl: '/electron-apps/antigravity/app/index.html',
 		swUrl: '/electron-apps/antigravity/app/sw.js',
+		manifestUrl: null,
+		payloadUrls: Object.freeze([
+			'/electron-apps/antigravity/app.asar',
+			'/electron-apps/antigravity/jetski-web.zip',
+		]),
+		sourceUrl: '/electron-apps/antigravity/SOURCE',
+		licenseUrl: '/electron-apps/antigravity/LICENSE',
+		stampUrls: Object.freeze([]),
 		iconUrl: '/electron-apps/antigravity/icon.png',
 		defaultWidth: 980,
 		defaultHeight: 640,
@@ -108,8 +159,14 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 		id: 'vesktop',
 		title: 'Vesktop',
 		bootUrl: '/electron-apps/vesktop/app.asar',
+		bootScriptUrl: null,
 		iframeUrl: 'https://discord.com/app',
 		swUrl: null,
+		manifestUrl: null,
+		payloadUrls: Object.freeze(['/electron-apps/vesktop/app.asar']),
+		sourceUrl: '/electron-apps/vesktop/SOURCE',
+		licenseUrl: '/electron-apps/vesktop/LICENSE',
+		stampUrls: Object.freeze([]),
 		iconUrl: '/electron-apps/vesktop/icon.png',
 		defaultWidth: 920,
 		defaultHeight: 600,
@@ -123,8 +180,14 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 		id: 'prism-launcher',
 		title: 'Prism Launcher',
 		bootUrl: 'internal://prism-launcher',
+		bootScriptUrl: null,
 		iframeUrl: null,
 		swUrl: null,
+		manifestUrl: null,
+		payloadUrls: Object.freeze([]),
+		sourceUrl: null,
+		licenseUrl: null,
+		stampUrls: Object.freeze([]),
 		iconUrl: '/icons/minecraft-1.12.2.png',
 		defaultWidth: 860,
 		defaultHeight: 560,
@@ -139,6 +202,175 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 export const ELECTRON_WINDOWS_APP_LIST: readonly ElectronWindowsAppSpec[] = Object.freeze(
 	Object.values(ELECTRON_WINDOWS_APPS)
 );
+
+export const APP_BUNDLES_INDEX_URL = '/app-bundles/index.json';
+export const DRIVE_SOURCES_MANIFEST_URL = '/icons/windows-real/drive-sources.json';
+
+export interface ElectronAppSourceMetadata {
+	readonly product: string | null;
+	readonly version: string | null;
+	readonly release: string | null;
+	readonly commit: string | null;
+	readonly upstream: string | null;
+	readonly license: string | null;
+}
+
+export interface ElectronAppRuntimeMetadata {
+	readonly appId: ElectronWindowsAppId;
+	readonly version: string | null;
+	readonly commit: string | null;
+	readonly manifest: Record<string, unknown> | null;
+	readonly source: ElectronAppSourceMetadata | null;
+	readonly licenseText: string | null;
+	readonly stamps: readonly string[];
+}
+
+export interface AppBundleCatalogRecord {
+	readonly url: string;
+	readonly bytes?: number;
+	readonly sha256?: string;
+	readonly title?: string;
+	readonly exe?: string;
+	readonly [extra: string]: unknown;
+}
+
+export interface AppBundleCatalogEntry extends AppBundleCatalogRecord {
+	readonly key: string;
+}
+
+export interface AppBundleCatalogIndex {
+	readonly bundles: Readonly<Record<string, AppBundleCatalogRecord>>;
+}
+
+export interface DriveIconSourceEntry {
+	readonly module: string;
+	readonly groupIndex: number;
+	readonly groupId?: number;
+	readonly iconId?: number;
+	readonly size?: string;
+	readonly bitCount?: number;
+}
+
+export interface DriveSourcesManifest {
+	readonly note?: string;
+	readonly sources: Readonly<Record<string, DriveIconSourceEntry>>;
+}
+
+export function parseSourceMetadata(text: string): ElectronAppSourceMetadata {
+	const fields: Record<string, string> = {};
+	for (const line of text.split(/\r?\n/)) {
+		const idx = line.indexOf(':');
+		if (idx <= 0) continue;
+		const key = line.slice(0, idx).trim().toLowerCase();
+		const val = line.slice(idx + 1).trim();
+		if (key && val && !(key in fields)) {
+			fields[key] = val;
+		}
+	}
+	return {
+		product: fields['product'] ?? null,
+		version: fields['version'] ?? null,
+		release: fields['release'] ?? null,
+		commit: fields['commit'] ?? null,
+		upstream: fields['upstream'] ?? fields['upstream url'] ?? null,
+		license: fields['license'] ?? null,
+	};
+}
+
+const electronMetadataCache = new Map<ElectronWindowsAppId, Promise<ElectronAppRuntimeMetadata>>();
+let appBundleCatalogPromise: Promise<AppBundleCatalogIndex | null> | null = null;
+let driveSourcesPromise: Promise<DriveSourcesManifest | null> | null = null;
+
+async function fetchOptionalText(url: string | null): Promise<string | null> {
+	if (!url || typeof fetch !== 'function') return null;
+	try {
+		const res = await fetch(url);
+		return res.ok ? await res.text() : null;
+	} catch {
+		return null;
+	}
+}
+
+async function fetchOptionalJson<T>(url: string | null): Promise<T | null> {
+	if (!url || typeof fetch !== 'function') return null;
+	try {
+		const res = await fetch(url);
+		return res.ok ? ((await res.json()) as T) : null;
+	} catch {
+		return null;
+	}
+}
+
+export function loadElectronAppMetadata(appId: ElectronWindowsAppId): Promise<ElectronAppRuntimeMetadata> {
+	const hit = electronMetadataCache.get(appId);
+	if (hit) return hit;
+	const spec = ELECTRON_WINDOWS_APPS[appId];
+	const promise = (async (): Promise<ElectronAppRuntimeMetadata> => {
+		const [manifest, sourceText, licenseText, stampTexts] = await Promise.all([
+			fetchOptionalJson<Record<string, unknown>>(spec.manifestUrl),
+			fetchOptionalText(spec.sourceUrl),
+			fetchOptionalText(spec.licenseUrl),
+			Promise.all(spec.stampUrls.map((u) => fetchOptionalText(u))),
+		]);
+		const source = sourceText ? parseSourceMetadata(sourceText) : null;
+		const manifestVersion =
+			(typeof manifest?.releaseTag === 'string' && manifest.releaseTag) ||
+			(typeof manifest?.version === 'string' && manifest.version) ||
+			null;
+		const manifestCommit = typeof manifest?.commit === 'string' ? manifest.commit : null;
+		const stamps = stampTexts
+			.map((s) => (s ? s.trim() : ''))
+			.filter((s) => s.length > 0);
+		return {
+			appId,
+			version: source?.version ?? source?.release ?? manifestVersion,
+			commit: source?.commit ?? manifestCommit,
+			manifest,
+			source,
+			licenseText,
+			stamps,
+		};
+	})();
+	electronMetadataCache.set(appId, promise);
+	return promise;
+}
+
+export function loadAppBundleCatalog(): Promise<AppBundleCatalogIndex | null> {
+	if (!appBundleCatalogPromise) {
+		appBundleCatalogPromise = fetchOptionalJson<AppBundleCatalogIndex>(APP_BUNDLES_INDEX_URL);
+	}
+	return appBundleCatalogPromise;
+}
+
+export async function listAppBundlesForEdition(editionKey: string): Promise<readonly AppBundleCatalogEntry[]> {
+	const catalog = await loadAppBundleCatalog();
+	if (!catalog?.bundles) return [];
+	const needle = editionKey.trim().toLowerCase();
+	const out: AppBundleCatalogEntry[] = [];
+	for (const [key, meta] of Object.entries(catalog.bundles)) {
+		const lower = key.toLowerCase();
+		const atIdx = lower.indexOf('@');
+		const matches =
+			!needle ||
+			(atIdx !== -1 ? lower.slice(atIdx + 1).startsWith(needle) : lower.startsWith(`${needle}-`) || !lower.startsWith('win'));
+		if (matches) {
+			out.push({ key, ...meta });
+		}
+	}
+	return out;
+}
+
+export function loadDriveIconProvenance(): Promise<DriveSourcesManifest | null> {
+	if (!driveSourcesPromise) {
+		driveSourcesPromise = fetchOptionalJson<DriveSourcesManifest>(DRIVE_SOURCES_MANIFEST_URL);
+	}
+	return driveSourcesPromise;
+}
+
+export async function getDriveIconProvenance(relKey: string): Promise<DriveIconSourceEntry | null> {
+	const manifest = await loadDriveIconProvenance();
+	return manifest?.sources?.[relKey] ?? null;
+}
 
 export type WindowsChromeEra =
 	| 'win101'
@@ -1847,6 +2079,18 @@ export class ElectronWindowsHost {
 		this.updateMinTrayPosition(metrics.taskbarHeight);
 		this.applyBounds(managed);
 		this.focusWindow(winId);
+		if (spec.sourceUrl || spec.manifestUrl) {
+			void loadElectronAppMetadata(spec.id).then((meta) => {
+				if (this.disposed || !this.windows.has(winId)) return;
+				if (meta.version) {
+					el.dataset.appVersion = meta.version;
+					titlebar.title = `${spec.title} (${meta.version})`;
+				}
+				if (meta.commit) {
+					el.dataset.appCommit = meta.commit;
+				}
+			});
+		}
 		this.emitChange();
 		return handle;
 	}

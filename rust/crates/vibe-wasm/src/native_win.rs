@@ -7,13 +7,18 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use vibe_win::chrome_transitions_scrollbars::{
+	RectI32 as SbRectI32, ScrollbarMetrics, ScrollbarOrientation, ScrollbarPolicy,
+	ScrollbarVisibility, WinScrollbarState, WindowsEdition as ScrollbarEdition,
+	compute_scrollbar_visibility, render_scrollbar_corner_rgba32, render_scrollbar_rgba32,
+};
 use vibe_win::cmd_conhost_exact::CmdRuntime;
 use vibe_win::dwm_exact::{
 	BlurScratch, ButtonState, CGlassColorizationParameters, CaptionButtonStates, DwmStyle,
 	FrameMetrics, GaussianBlurScratch, Rect, Rgba8, Surface, WIN7_TASKBAR_HEIGHT,
-	Win7FrameMetrics, Win7TaskbarButton, Win7TaskbarSpec, Win7WindowSpec, WindowFrameSpec,
-	compute_win7_taskbar_metrics, gaussian_blur_2pass_dirty, render_win7_taskbar,
-	render_win7_udwm_window, render_window_frame, shade_win7_glass_pixel,
+	Win7AeroSpriteAtlas, Win7FrameMetrics, Win7TaskbarButton, Win7TaskbarSpec, Win7WindowSpec,
+	WindowFrameSpec, compute_win7_taskbar_metrics, gaussian_blur_2pass_dirty, render_win7_taskbar,
+	render_win7_udwm_window_with_sprites, render_window_frame, shade_win7_glass_pixel,
 };
 use vibe_win::explorer_hot::{ExplorerEdition, Rect as HotRect, StartHotController};
 use vibe_win::luna_exact::{
@@ -73,6 +78,22 @@ const ICON_ID_START_ORB_PRESSED: u32 = 23;
 const ICON_ID_START_FLAG: u32 = 24;
 const ICON_ID_ABOUT_BANNER: u32 = 25;
 const ICON_ID_POWERSHELL: u32 = 26;
+const ICON_ID_AERO_CAP_MIN_NORMAL: u32 = 27;
+const ICON_ID_AERO_CAP_MIN_HOVER: u32 = 28;
+const ICON_ID_AERO_CAP_MIN_PRESSED: u32 = 29;
+const ICON_ID_AERO_CAP_MIN_INACTIVE: u32 = 30;
+const ICON_ID_AERO_CAP_MAX_NORMAL: u32 = 31;
+const ICON_ID_AERO_CAP_MAX_HOVER: u32 = 32;
+const ICON_ID_AERO_CAP_MAX_PRESSED: u32 = 33;
+const ICON_ID_AERO_CAP_MAX_INACTIVE: u32 = 34;
+const ICON_ID_AERO_CAP_RESTORE_NORMAL: u32 = 35;
+const ICON_ID_AERO_CAP_RESTORE_HOVER: u32 = 36;
+const ICON_ID_AERO_CAP_RESTORE_PRESSED: u32 = 37;
+const ICON_ID_AERO_CAP_RESTORE_INACTIVE: u32 = 38;
+const ICON_ID_AERO_CAP_CLOSE_NORMAL: u32 = 39;
+const ICON_ID_AERO_CAP_CLOSE_HOVER: u32 = 40;
+const ICON_ID_AERO_CAP_CLOSE_PRESSED: u32 = 41;
+const ICON_ID_AERO_CAP_CLOSE_INACTIVE: u32 = 42;
 
 const WINDOW_ANIM_DURATION_MS: f32 = 150.0;
 const TOOLTIP_INITIAL_DELAY_MS: f32 = 500.0;
@@ -551,10 +572,14 @@ impl WasmAppKind {
 				| WindowsEdition::WinNt4
 				| WindowsEdition::Win2000
 				| WindowsEdition::WinXp => "My Computer",
+				WindowsEdition::WinVista | WindowsEdition::Win7 => "Windows Explorer",
 				_ => "File Explorer",
 			},
 			Self::TaskManager => match edition {
-				WindowsEdition::Win10 | WindowsEdition::Win11 => "Task Manager",
+				WindowsEdition::Win8
+				| WindowsEdition::Win81
+				| WindowsEdition::Win10
+				| WindowsEdition::Win11 => "Task Manager",
 				_ => "Windows Task Manager",
 			},
 			Self::ControlPanel => "Control Panel",
@@ -686,6 +711,12 @@ enum TaskMgrTab {
 	Applications,
 	Processes,
 	Performance,
+	AppHistory,
+	StartupApps,
+	Users,
+	Details,
+	Services,
+	Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -713,10 +744,8 @@ impl ExplorerLoc {
 	fn window_title(self, edition: WindowsEdition) -> &'static str {
 		match self {
 			Self::Computer => match edition {
-				WindowsEdition::Win10 | WindowsEdition::Win11 => "This PC",
-				WindowsEdition::WinVista | WindowsEdition::Win7 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
-					"Computer"
-				}
+				WindowsEdition::Win81 | WindowsEdition::Win10 | WindowsEdition::Win11 => "This PC",
+				WindowsEdition::WinVista | WindowsEdition::Win7 | WindowsEdition::Win8 => "Computer",
 				_ => "My Computer",
 			},
 			Self::DriveC => "Local Disk (C:)",
@@ -2364,10 +2393,125 @@ struct NativeWasmWindow {
 	explorer_extra_folders: Vec<(ExplorerLoc, String)>,
 	selected_row: usize,
 	taskmgr_tab: TaskMgrTab,
+	taskmgr_nav_collapsed: bool,
+	taskmgr_perf_metric: usize,
+	taskmgr_efficiency: Vec<String>,
 	calc: CalcState,
 	paint: Option<PaintState>,
 	wordpad: WordPadState,
 	regedit: Option<RegeditState>,
+}
+
+fn start_menu_item_label(default_label: &'static str, app: WasmAppKind, edition: WindowsEdition) -> &'static str {
+	if app == WasmAppKind::Explorer {
+		match edition {
+			WindowsEdition::Win8
+			| WindowsEdition::Win81
+			| WindowsEdition::Win10
+			| WindowsEdition::Win11 => "File Explorer",
+			_ => "Windows Explorer",
+		}
+	} else {
+		default_label
+	}
+}
+
+fn to_scrollbar_edition(edition: WindowsEdition) -> ScrollbarEdition {
+	match edition {
+		WindowsEdition::Win31 => ScrollbarEdition::Win31,
+		WindowsEdition::Win95 => ScrollbarEdition::Win95,
+		WindowsEdition::Win98 => ScrollbarEdition::Win98,
+		WindowsEdition::WinMe => ScrollbarEdition::WinMe,
+		WindowsEdition::WinNt4 => ScrollbarEdition::WinNt4,
+		WindowsEdition::Win2000 => ScrollbarEdition::Win2000,
+		WindowsEdition::WinXp => ScrollbarEdition::WinXp,
+		WindowsEdition::WinVista => ScrollbarEdition::WinVista,
+		WindowsEdition::Win7 => ScrollbarEdition::Win7,
+		WindowsEdition::Win8 | WindowsEdition::Win81 => ScrollbarEdition::Win8,
+		WindowsEdition::Win10 => ScrollbarEdition::Win10,
+		WindowsEdition::Win11 => ScrollbarEdition::Win11,
+	}
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_exact_window_scrollbars(
+	surf: &mut Surface,
+	edition: WindowsEdition,
+	viewport: Rect,
+	content_w: i32,
+	content_h: i32,
+	scroll_x: i32,
+	scroll_y: i32,
+	v_policy: ScrollbarPolicy,
+	h_policy: ScrollbarPolicy,
+	pointer: (i32, i32),
+) -> ScrollbarVisibility {
+	let sb_ed = to_scrollbar_edition(edition);
+	let thick = ScrollbarMetrics::for_edition(sb_ed).thickness;
+	let vis = compute_scrollbar_visibility(
+		viewport.w,
+		viewport.h,
+		content_w,
+		content_h,
+		v_policy,
+		h_policy,
+		thick,
+	);
+	let fw = surf.width as usize;
+	let fh = surf.height as usize;
+
+	if vis.show_v {
+		let v_bar_rect = SbRectI32::new(
+			viewport.x + viewport.w - thick,
+			viewport.y,
+			thick.min(viewport.w),
+			vis.effective_viewport_h.max(1),
+		);
+		let mut st = WinScrollbarState::new(
+			ScrollbarOrientation::Vertical,
+			v_policy,
+			content_h,
+			vis.effective_viewport_h.max(1),
+		);
+		st.set_scroll_offset(scroll_y);
+		if v_bar_rect.contains(pointer.0, pointer.1) {
+			st.bar_hovered = true;
+			st.expand_t = 1.0;
+			st.hovered_part = st.hit_test(sb_ed, v_bar_rect, pointer.0, pointer.1);
+		}
+		render_scrollbar_rgba32(&mut surf.pixels, fw, fh, sb_ed, &st, v_bar_rect);
+	}
+	if vis.show_h {
+		let h_bar_rect = SbRectI32::new(
+			viewport.x,
+			viewport.y + viewport.h - thick,
+			vis.effective_viewport_w.max(1),
+			thick.min(viewport.h),
+		);
+		let mut st = WinScrollbarState::new(
+			ScrollbarOrientation::Horizontal,
+			h_policy,
+			content_w,
+			vis.effective_viewport_w.max(1),
+		);
+		st.set_scroll_offset(scroll_x);
+		if h_bar_rect.contains(pointer.0, pointer.1) {
+			st.bar_hovered = true;
+			st.expand_t = 1.0;
+			st.hovered_part = st.hit_test(sb_ed, h_bar_rect, pointer.0, pointer.1);
+		}
+		render_scrollbar_rgba32(&mut surf.pixels, fw, fh, sb_ed, &st, h_bar_rect);
+	}
+	if vis.show_corner {
+		let corner_rect = SbRectI32::new(
+			viewport.x + viewport.w - thick,
+			viewport.y + viewport.h - thick,
+			thick.min(viewport.w),
+			thick.min(viewport.h),
+		);
+		render_scrollbar_corner_rgba32(&mut surf.pixels, fw, fh, sb_ed, corner_rect);
+	}
+	vis
 }
 
 const START_MENU_ITEMS: [(&str, WasmAppKind); 8] = [
@@ -2751,7 +2895,13 @@ impl NativeWinWasm {
 		let (bx, by, bw, bh) = match app {
 			WasmAppKind::Calculator => (180 + offset, 96 + offset, 280, 344),
 			WasmAppKind::Paint => (96 + offset, 48 + offset, 580, 412),
-			WasmAppKind::TaskManager => (140 + offset, 64 + offset, 540, 412),
+			WasmAppKind::TaskManager => {
+				if self.edition == WindowsEdition::Win11 {
+					(100 + offset, 48 + offset, 760, 500)
+				} else {
+					(140 + offset, 64 + offset, 540, 412)
+				}
+			}
 			WasmAppKind::Notepad | WasmAppKind::WordPad => (120 + offset, 60 + offset, 580, 384),
 			WasmAppKind::RegEdit => (104 + offset, 52 + offset, 640, 404),
 			WasmAppKind::DisplayProperties => (140 + offset, 76 + offset, 460, 340),
@@ -2846,6 +2996,9 @@ impl NativeWinWasm {
 			explorer_extra_folders: Vec::new(),
 			selected_row: 0,
 			taskmgr_tab: TaskMgrTab::Processes,
+			taskmgr_nav_collapsed: false,
+			taskmgr_perf_metric: 0,
+			taskmgr_efficiency: Vec::new(),
 			calc: CalcState::default(),
 			paint,
 			wordpad: WordPadState::default(),
@@ -4211,7 +4364,7 @@ impl NativeWinWasm {
 		let sel = self.windows[pos].selected_row;
 		let target_id = match tab {
 			TaskMgrTab::Applications => self.windows.get(sel).map(|w| w.id),
-			TaskMgrTab::Processes => {
+			TaskMgrTab::Processes | TaskMgrTab::Details => {
 				let sys_count = 10usize;
 				if sel >= sys_count {
 					self.windows.get(sel - sys_count).map(|w| w.id)
@@ -4219,7 +4372,7 @@ impl NativeWinWasm {
 					None
 				}
 			}
-			TaskMgrTab::Performance => None,
+			_ => None,
 		};
 		if let Some(id) = target_id {
 			if let Some(tpos) = self.windows.iter().position(|w| w.id == id) {
@@ -4240,7 +4393,7 @@ impl NativeWinWasm {
 		let sel = self.windows[pos].selected_row;
 		let target_id = match tab {
 			TaskMgrTab::Applications => self.windows.get(sel).map(|w| w.id),
-			TaskMgrTab::Processes => {
+			TaskMgrTab::Processes | TaskMgrTab::Details => {
 				let sys_count = 10usize;
 				if sel >= sys_count {
 					self.windows.get(sel - sys_count).map(|w| w.id)
@@ -4248,7 +4401,7 @@ impl NativeWinWasm {
 					None
 				}
 			}
-			TaskMgrTab::Performance => None,
+			_ => None,
 		};
 		if let Some(kill_id) = target_id {
 			self.windows.retain(|w| w.id != kill_id);
@@ -5490,6 +5643,122 @@ impl NativeWinWasm {
 		}
 		match app {
 			WasmAppKind::TaskManager => {
+				if self.edition == WindowsEdition::Win11 {
+					let px = self.pointer_x;
+					let py = self.pointer_y;
+					let collapsed = self.windows[pos].taskmgr_nav_collapsed;
+					let nav_w = win11_tm_nav_w(cr, collapsed);
+
+					// Hamburger menu toggle
+					let ham_r = Rect::new(cr.x + 6, cr.y + 4, 36, 28);
+					if rect_contains(ham_r, px, py) {
+						self.windows[pos].taskmgr_nav_collapsed = !collapsed;
+						self.dirty = true;
+						return;
+					}
+
+					// Left NavigationView rail (8 items: 7 pages + Settings)
+					let nav_tabs = [
+						TaskMgrTab::Processes,
+						TaskMgrTab::Performance,
+						TaskMgrTab::AppHistory,
+						TaskMgrTab::StartupApps,
+						TaskMgrTab::Users,
+						TaskMgrTab::Details,
+						TaskMgrTab::Services,
+						TaskMgrTab::Settings,
+					];
+					for (idx, tab) in nav_tabs.iter().enumerate() {
+						let nr = win11_tm_nav_rect(cr, nav_w, idx);
+						if rect_contains(nr, px, py) {
+							self.windows[pos].taskmgr_tab = *tab;
+							self.windows[pos].selected_row = 0;
+							self.dirty = true;
+							return;
+						}
+					}
+
+					let card = Rect::new(cr.x + nav_w, cr.y + 36, (cr.w - nav_w).max(80), (cr.h - 36).max(80));
+					let tab = self.windows[pos].taskmgr_tab;
+					let (run_r, end_r, eff_r) = win11_tm_cmd_rects(card, tab);
+					if let Some(r) = run_r {
+						if rect_contains(r, px, py) {
+							self.launch_app(WasmAppKind::RunDialog);
+							return;
+						}
+					}
+					if let Some(r) = end_r {
+						if rect_contains(r, px, py) {
+							self.taskmgr_end_selected(win_id);
+							return;
+						}
+					}
+					if let Some(r) = eff_r {
+						if rect_contains(r, px, py) {
+							let sel = self.windows[pos].selected_row;
+							let key = if sel < 10 {
+								WIN11_TM_SYS_PROCS[sel].0.to_ascii_lowercase()
+							} else if let Some(w) = self.windows.get(sel - 10) {
+								w.exe.to_ascii_lowercase()
+							} else {
+								String::new()
+							};
+							if !key.is_empty() {
+								if let Some(ep) = self.windows[pos].taskmgr_efficiency.iter().position(|e| e == &key) {
+									self.windows[pos].taskmgr_efficiency.remove(ep);
+								} else {
+									self.windows[pos].taskmgr_efficiency.push(key);
+								}
+								self.dirty = true;
+							}
+							return;
+						}
+					}
+
+					let content = Rect::new(card.x + 1, card.y + 43, (card.w - 2).max(40), (card.h - 44).max(40));
+					if !rect_contains(content, px, py) {
+						return;
+					}
+					match tab {
+						TaskMgrTab::Performance => {
+							let rail_w = 150.min((content.w / 3).max(110));
+							for mi in 0..4usize {
+								let mr = Rect::new(content.x + 8, content.y + 10 + (mi as i32) * 62, rail_w - 14, 56);
+								if rect_contains(mr, px, py) {
+									self.windows[pos].taskmgr_perf_metric = mi;
+									self.dirty = true;
+									return;
+								}
+							}
+						}
+						TaskMgrTab::Processes | TaskMgrTab::Details => {
+							let hdr_h = if tab == TaskMgrTab::Processes { 38 } else { 28 };
+							let list_top = content.y + hdr_h + 1;
+							if py >= list_top {
+								let row = ((py - list_top) / 26) as usize;
+								let max_rows = (10 + self.windows.len()).saturating_sub(1);
+								self.windows[pos].selected_row = row.min(max_rows);
+								self.dirty = true;
+							}
+						}
+						TaskMgrTab::AppHistory | TaskMgrTab::StartupApps | TaskMgrTab::Users | TaskMgrTab::Services => {
+							let list_top = content.y + 29;
+							if py >= list_top {
+								let row = ((py - list_top) / 26) as usize;
+								let max_rows = match tab {
+									TaskMgrTab::AppHistory | TaskMgrTab::StartupApps => 5,
+									TaskMgrTab::Users => 0,
+									TaskMgrTab::Services => 9,
+									_ => 0,
+								};
+								self.windows[pos].selected_row = row.min(max_rows);
+								self.dirty = true;
+							}
+						}
+						_ => {}
+					}
+					return;
+				}
 				if ry < 22 && rx >= 4 && rx < 42 {
 					self.open_context_menu(
 						cr.x + 4,
@@ -7378,8 +7647,11 @@ impl NativeWinWasm {
 			WasmAppKind::TaskManager => {
 				let max_rows = match self.windows[pos].taskmgr_tab {
 					TaskMgrTab::Applications => self.windows.len(),
-					TaskMgrTab::Processes => 10 + self.windows.len(),
-					TaskMgrTab::Performance => 0,
+					TaskMgrTab::Processes | TaskMgrTab::Details => 10 + self.windows.len(),
+					TaskMgrTab::AppHistory | TaskMgrTab::StartupApps => 6,
+					TaskMgrTab::Users => 1,
+					TaskMgrTab::Services => 10,
+					TaskMgrTab::Performance | TaskMgrTab::Settings => 0,
 				};
 				match code {
 					0x48 => {
@@ -7399,20 +7671,46 @@ impl NativeWinWasm {
 						false
 					}
 					0x0F | 0x4D => {
-						self.windows[pos].taskmgr_tab = match self.windows[pos].taskmgr_tab {
-							TaskMgrTab::Applications => TaskMgrTab::Processes,
-							TaskMgrTab::Processes => TaskMgrTab::Performance,
-							TaskMgrTab::Performance => TaskMgrTab::Applications,
+						self.windows[pos].taskmgr_tab = if self.edition == WindowsEdition::Win11 {
+							match self.windows[pos].taskmgr_tab {
+								TaskMgrTab::Processes => TaskMgrTab::Performance,
+								TaskMgrTab::Performance => TaskMgrTab::AppHistory,
+								TaskMgrTab::AppHistory => TaskMgrTab::StartupApps,
+								TaskMgrTab::StartupApps => TaskMgrTab::Users,
+								TaskMgrTab::Users => TaskMgrTab::Details,
+								TaskMgrTab::Details => TaskMgrTab::Services,
+								TaskMgrTab::Services => TaskMgrTab::Settings,
+								_ => TaskMgrTab::Processes,
+							}
+						} else {
+							match self.windows[pos].taskmgr_tab {
+								TaskMgrTab::Applications => TaskMgrTab::Processes,
+								TaskMgrTab::Processes => TaskMgrTab::Performance,
+								_ => TaskMgrTab::Applications,
+							}
 						};
 						self.windows[pos].selected_row = 0;
 						self.dirty = true;
 						true
 					}
 					0x4B => {
-						self.windows[pos].taskmgr_tab = match self.windows[pos].taskmgr_tab {
-							TaskMgrTab::Applications => TaskMgrTab::Performance,
-							TaskMgrTab::Processes => TaskMgrTab::Applications,
-							TaskMgrTab::Performance => TaskMgrTab::Processes,
+						self.windows[pos].taskmgr_tab = if self.edition == WindowsEdition::Win11 {
+							match self.windows[pos].taskmgr_tab {
+								TaskMgrTab::Processes => TaskMgrTab::Settings,
+								TaskMgrTab::Performance => TaskMgrTab::Processes,
+								TaskMgrTab::AppHistory => TaskMgrTab::Performance,
+								TaskMgrTab::StartupApps => TaskMgrTab::AppHistory,
+								TaskMgrTab::Users => TaskMgrTab::StartupApps,
+								TaskMgrTab::Details => TaskMgrTab::Users,
+								TaskMgrTab::Services => TaskMgrTab::Details,
+								_ => TaskMgrTab::Services,
+							}
+						} else {
+							match self.windows[pos].taskmgr_tab {
+								TaskMgrTab::Applications => TaskMgrTab::Performance,
+								TaskMgrTab::Processes => TaskMgrTab::Applications,
+								_ => TaskMgrTab::Processes,
+							}
 						};
 						self.windows[pos].selected_row = 0;
 						self.dirty = true;
@@ -8176,12 +8474,37 @@ impl NativeWinWasm {
 						maximize: self.caption_button_state_for(m.max_btn, active),
 						close: self.caption_button_state_for(m.close_btn, active),
 					};
-					let rendered = render_win7_udwm_window(
+					let get_icon = |id: u32| {
+						self.real_icons.get(&id).map(|(w, h, px)| (px.as_slice(), *w, *h))
+					};
+					let aero_atlas = Win7AeroSpriteAtlas {
+						min_normal: get_icon(ICON_ID_AERO_CAP_MIN_NORMAL),
+						min_hover: get_icon(ICON_ID_AERO_CAP_MIN_HOVER),
+						min_pressed: get_icon(ICON_ID_AERO_CAP_MIN_PRESSED),
+						min_inactive: get_icon(ICON_ID_AERO_CAP_MIN_INACTIVE),
+						max_normal: get_icon(ICON_ID_AERO_CAP_MAX_NORMAL),
+						max_hover: get_icon(ICON_ID_AERO_CAP_MAX_HOVER),
+						max_pressed: get_icon(ICON_ID_AERO_CAP_MAX_PRESSED),
+						max_inactive: get_icon(ICON_ID_AERO_CAP_MAX_INACTIVE),
+						restore_normal: get_icon(ICON_ID_AERO_CAP_RESTORE_NORMAL),
+						restore_hover: get_icon(ICON_ID_AERO_CAP_RESTORE_HOVER),
+						restore_pressed: get_icon(ICON_ID_AERO_CAP_RESTORE_PRESSED),
+						restore_inactive: get_icon(ICON_ID_AERO_CAP_RESTORE_INACTIVE),
+						close_normal: get_icon(ICON_ID_AERO_CAP_CLOSE_NORMAL),
+						close_hover: get_icon(ICON_ID_AERO_CAP_CLOSE_HOVER),
+						close_pressed: get_icon(ICON_ID_AERO_CAP_CLOSE_PRESSED),
+						close_inactive: get_icon(ICON_ID_AERO_CAP_CLOSE_INACTIVE),
+						start_orb_normal: get_icon(ICON_ID_START_ORB_NORMAL),
+						start_orb_hover: get_icon(ICON_ID_START_ORB_HOVER),
+						start_orb_pressed: get_icon(ICON_ID_START_ORB_PRESSED),
+					};
+					let rendered = render_win7_udwm_window_with_sprites(
 						&self.wallpaper,
 						&mut self.framebuffer,
 						&spec,
 						None,
 						&mut self.gaussian_scratch,
+						Some(&aero_atlas),
 					);
 					let icon_x = bounds.x + if win_maximized { 6 } else { 8 };
 					let icon_y = bounds.y + ((m.caption_height - 16) / 2).max(2);
@@ -9500,7 +9823,14 @@ fn draw_win10_action_center_icon(surf: &mut Surface, r: Rect, fg: Rgba8) {
 
 fn window_menubar_height(app: WasmAppKind, edition: WindowsEdition) -> i32 {
 	match app {
-		WasmAppKind::Notepad | WasmAppKind::WordPad | WasmAppKind::TaskManager | WasmAppKind::RegEdit => 22,
+		WasmAppKind::TaskManager => {
+			if edition == WindowsEdition::Win11 {
+				0
+			} else {
+				22
+			}
+		}
+		WasmAppKind::Notepad | WasmAppKind::WordPad | WasmAppKind::RegEdit => 22,
 		WasmAppKind::Calculator | WasmAppKind::Paint => 20,
 		WasmAppKind::Explorer | WasmAppKind::ControlPanel => {
 			if matches!(edition, WindowsEdition::WinVista | WindowsEdition::Win7) && app == WasmAppKind::Explorer {
@@ -9546,12 +9876,18 @@ fn window_menubar_headers(app: WasmAppKind, edition: WindowsEdition) -> Vec<(&'s
 			("Image", 74, 48),
 			("Colors", 122, 52),
 		],
-		WasmAppKind::TaskManager => vec![
-			("File", 4, 38),
-			("Options", 42, 56),
-			("View", 98, 42),
-			("Help", 140, 40),
-		],
+		WasmAppKind::TaskManager => {
+			if edition == WindowsEdition::Win11 {
+				Vec::new()
+			} else {
+				vec![
+					("File", 4, 38),
+					("Options", 42, 56),
+					("View", 98, 42),
+					("Help", 140, 40),
+				]
+			}
+		}
 		WasmAppKind::RegEdit => vec![
 			("File", 4, 36),
 			("Edit", 40, 40),
@@ -10604,7 +10940,7 @@ fn draw_start_menu(
 				let fg = if is_sel { Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF) } else { left_fg };
 				let has_ic = try_blit_app_icon(surf, real_icons, *app, Rect::new(mr.x + 10, iy + 4, 16, 16));
 				let tx = if has_ic { mr.x + 30 } else { mr.x + 14 };
-				draw_text(surf, tx, iy + 6, item, fg);
+				draw_text(surf, tx, iy + 6, start_menu_item_label(item, *app, edition), fg);
 			}
 		}
 		surf.fill_rect(Rect::new(mr.x + 10, ap_rect.y - 2, left_w - 20, 1), Rgba8::new(0xD8, 0xDC, 0xE4, 0xFF));
@@ -10724,7 +11060,7 @@ fn draw_start_menu(
 					mr.x + 53,
 					iy + 11,
 					left_text_max_x,
-					item,
+					start_menu_item_label(item, *app, edition),
 					Rgba8::new(0x18, 0x1C, 0x24, 0xFF),
 				);
 			}
@@ -10870,7 +11206,7 @@ fn draw_start_menu(
 				}
 				let has_ic = try_blit_app_icon(surf, real_icons, *app, Rect::new(content_x + 4, iy + 4, 16, 16));
 				let tx = if has_ic { content_x + 24 } else { content_x + 8 };
-				draw_text(surf, tx, iy + 7, item, if is_sel { sel_fg } else { text_col });
+				draw_text(surf, tx, iy + 7, start_menu_item_label(item, *app, edition), if is_sel { sel_fg } else { text_col });
 			}
 		}
 		surf.fill_rect(Rect::new(content_x + 2, ap_rect.y - 3, content_w - 4, 1), Rgba8::new(0x80, 0x80, 0x80, 0xFF));
@@ -10939,7 +11275,7 @@ fn draw_start_menu(
 			}
 			let has_ic = try_blit_app_icon(surf, real_icons, *app, Rect::new(mr.x + 10, iy + 4, 16, 16));
 			let tx = if has_ic { mr.x + 30 } else { mr.x + 14 };
-			draw_text(surf, tx, iy + 7, item, if is_sel { sel_fg } else { text_col });
+			draw_text(surf, tx, iy + 7, start_menu_item_label(item, *app, edition), if is_sel { sel_fg } else { text_col });
 		}
 	}
 	let ap_sel = selected_idx == Some(ap_sel_idx);
@@ -11078,10 +11414,8 @@ fn build_desktop_icons(
 		return Vec::new();
 	}
 	let computer_label = match edition {
-		WindowsEdition::Win10 | WindowsEdition::Win11 => "This PC",
-		WindowsEdition::WinVista | WindowsEdition::Win7 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
-			"Computer"
-		}
+		WindowsEdition::Win81 | WindowsEdition::Win10 | WindowsEdition::Win11 => "This PC",
+		WindowsEdition::WinVista | WindowsEdition::Win7 | WindowsEdition::Win8 => "Computer",
 		_ => "My Computer",
 	};
 	let mut defs: Vec<(&'static str, WasmAppKind, Option<&'static str>)> = vec![
@@ -11491,6 +11825,20 @@ fn render_window_client(
 				}
 				ty += line_h;
 			}
+			let cmd_content_h = (visual_lines.len() as i32) * line_h + 12;
+			let cmd_scroll_y = (start_idx as i32) * line_h;
+			draw_exact_window_scrollbars(
+				surf,
+				edition,
+				cr,
+				cr.w,
+				cmd_content_h,
+				0,
+				cmd_scroll_y,
+				ScrollbarPolicy::AutoHide,
+				ScrollbarPolicy::Never,
+				pointer,
+			);
 		}
 		WasmAppKind::Notepad | WasmAppKind::WordPad => {
 			surf.fill_rect(cr, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
@@ -11536,10 +11884,35 @@ fn render_window_client(
 			}
 
 			let status_h = 22;
-			let sb_w = 16;
-			let sb_h = 16;
-			let doc_w = (cr.w - sb_w).max(40);
-			let doc_h = (cr.h - menu_h - status_h - sb_h).max(32);
+			let is_notepad = win.app == WasmAppKind::Notepad;
+			let doc_vp = Rect::new(cr.x, cr.y + menu_h, cr.w.max(1), (cr.h - menu_h - status_h).max(32));
+			let content_h = (win.lines.len() as i32) * 16 + 16;
+			let content_w = win
+				.lines
+				.iter()
+				.map(|l| {
+					let w = if is_notepad {
+						measure_text_mono(l)
+					} else {
+						measure_text(l)
+					};
+					w + 24
+				})
+				.max()
+				.unwrap_or(0);
+			let sb_ed = to_scrollbar_edition(edition);
+			let sb_thick = ScrollbarMetrics::for_edition(sb_ed).thickness;
+			let sb_vis = compute_scrollbar_visibility(
+				doc_vp.w,
+				doc_vp.h,
+				content_w,
+				content_h,
+				ScrollbarPolicy::AutoHide,
+				ScrollbarPolicy::AutoHide,
+				sb_thick,
+			);
+			let doc_w = sb_vis.effective_viewport_w.max(40);
+			let doc_h = sb_vis.effective_viewport_h.max(32);
 
 			let visible_lines = ((doc_h - 10) / 16).max(1) as usize;
 			let cur_row = win.cursor_row.min(win.lines.len().saturating_sub(1));
@@ -11556,7 +11929,6 @@ fn render_window_client(
 				} else {
 					WordPadLineFmt::default()
 				};
-				let is_notepad = win.app == WasmAppKind::Notepad;
 				let lw = if is_notepad {
 					measure_text_mono(line)
 				} else {
@@ -11604,15 +11976,18 @@ fn render_window_client(
 				ty += if lfmt.font_size >= 16 { 20 } else { 16 };
 			}
 
-			let vsb = Rect::new(cr.x + doc_w, cr.y + menu_h, sb_w, doc_h);
-			surf.fill_rect(vsb, Rgba8::new(0xF0, 0xF0, 0xF0, 0xFF));
-			surf.fill_rect(Rect::new(vsb.x + 2, vsb.y + 18, sb_w - 4, (doc_h / 3).max(24)), Rgba8::new(0xCC, 0xD0, 0xD8, 0xFF));
-			draw_rect_outline(surf, vsb, Rgba8::new(0xD8, 0xDC, 0xE2, 0xFF));
-
-			let hsb = Rect::new(cr.x, cr.y + menu_h + doc_h, doc_w, sb_h);
-			surf.fill_rect(hsb, Rgba8::new(0xF0, 0xF0, 0xF0, 0xFF));
-			surf.fill_rect(Rect::new(hsb.x + 18, hsb.y + 2, (doc_w / 3).max(24), sb_h - 4), Rgba8::new(0xCC, 0xD0, 0xD8, 0xFF));
-			draw_rect_outline(surf, hsb, Rgba8::new(0xD8, 0xDC, 0xE2, 0xFF));
+			draw_exact_window_scrollbars(
+				surf,
+				edition,
+				doc_vp,
+				content_w,
+				content_h,
+				0,
+				(scroll_top as i32) * 16,
+				ScrollbarPolicy::AutoHide,
+				ScrollbarPolicy::AutoHide,
+				pointer,
+			);
 
 			let sy = cr.y + cr.h - status_h;
 			surf.fill_rect(Rect::new(cr.x, sy, cr.w, status_h), Rgba8::new(0xF2, 0xF4, 0xF8, 0xFF));
@@ -11628,6 +12003,10 @@ fn render_window_client(
 			);
 		}
 		WasmAppKind::TaskManager => {
+			if edition == WindowsEdition::Win11 {
+				draw_win11_taskmgr_client(surf, cr, win, all_windows, cpu_history, mem_history, pointer);
+				return;
+			}
 			surf.fill_rect(cr, Rgba8::new(0xF0, 0xF0, 0xF0, 0xFF));
 			surf.fill_rect(Rect::new(cr.x, cr.y, cr.w, 22), Rgba8::new(0xF6, 0xF8, 0xFC, 0xFF));
 			surf.fill_rect(Rect::new(cr.x, cr.y + 21, cr.w, 1), Rgba8::new(0xD4, 0xDA, 0xE4, 0xFF));
@@ -11724,7 +12103,7 @@ fn render_window_client(
 						row_idx += 1;
 					}
 				}
-				TaskMgrTab::Performance => {
+				TaskMgrTab::Performance | _ => {
 					let half_h = ((body.h - 24) / 2).max(56);
 					draw_perf_graph(
 						surf,
@@ -11760,7 +12139,7 @@ fn render_window_client(
 					draw_tm_btn(surf, Rect::new(cr.x + cr.w - 204, btn_y, 100, 24), "End Process");
 					draw_tm_btn(surf, Rect::new(cr.x + cr.w - 98, btn_y, 90, 24), "New Task...");
 				}
-				TaskMgrTab::Performance => {}
+				_ => {}
 			}
 
 			let sy = cr.y + cr.h - 22;
@@ -11959,7 +12338,16 @@ fn render_window_client(
 					} else {
 						Rgba8::new(0x16, 0x1E, 0x28, 0xFF)
 					};
-					let shown = truncate_to_width(label, (cr.x + nav_w - tx - 6).max(24));
+					let display_label = if *target_loc == Some(ExplorerLoc::Computer) {
+						ExplorerLoc::Computer.window_title(edition)
+					} else if *label == "Favorites"
+						&& matches!(edition, WindowsEdition::Win10 | WindowsEdition::Win11)
+					{
+						"Quick access"
+					} else {
+						*label
+					};
+					let shown = truncate_to_width(display_label, (cr.x + nav_w - tx - 6).max(24));
 					if *is_group {
 						draw_text_bold(surf, tx, iy + 3, &shown, fg);
 					} else {
@@ -12002,6 +12390,20 @@ fn render_window_client(
 				let row_text = truncate_to_width(&raw, (list_x + list_w - tx - 10).max(40));
 				draw_text(surf, tx, ry + 5, row_text, row_fg);
 			}
+			let list_vp = Rect::new(list_x, cr.y + header_h, list_w, (cr.h - header_h).max(1));
+			let list_content_h = (entries.len() as i32) * 24 + 16;
+			draw_exact_window_scrollbars(
+				surf,
+				edition,
+				list_vp,
+				list_vp.w,
+				list_content_h,
+				0,
+				0,
+				ScrollbarPolicy::AutoHide,
+				ScrollbarPolicy::Never,
+				pointer,
+			);
 		}
 		WasmAppKind::Calculator => {
 			surf.fill_rect(cr, Rgba8::new(0xF0, 0xF2, 0xF6, 0xFF));
@@ -12679,6 +13081,775 @@ fn draw_perf_graph(surf: &mut Surface, rect: Rect, label: &str, samples: &[u8; 4
 		draw_line(surf, x0, y0, x1, y1, line_col);
 	}
 	draw_rect_outline(surf, rect, Rgba8::new(0x70, 0x78, 0x80, 0xFF));
+}
+
+const WIN11_TM_SYS_PROCS: [(&str, &str, u32, f32); 10] = [
+	("System Idle Process", "0", 82, 0.1),
+	("System", "4", 1, 0.3),
+	("smss.exe", "248", 0, 1.1),
+	("csrss.exe", "336", 0, 4.2),
+	("wininit.exe", "384", 0, 4.5),
+	("services.exe", "432", 0, 9.1),
+	("lsass.exe", "448", 0, 11.3),
+	("svchost.exe", "612", 2, 18.6),
+	("dwm.exe", "824", 4, 42.3),
+	("explorer.exe", "1024", 3, 64.5),
+];
+
+fn win11_tm_nav_w(cr: Rect, collapsed: bool) -> i32 {
+	if cr.w >= 540 && !collapsed {
+		176
+	} else {
+		48
+	}
+}
+
+fn win11_tm_nav_rect(cr: Rect, nav_w: i32, idx: usize) -> Rect {
+	if idx == 7 {
+		Rect::new(cr.x + 6, cr.y + cr.h - 42, (nav_w - 12).max(28), 34)
+	} else {
+		Rect::new(cr.x + 6, cr.y + 42 + (idx as i32) * 36, (nav_w - 12).max(28), 34)
+	}
+}
+
+fn win11_tm_cmd_rects(card: Rect, tab: TaskMgrTab) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
+	let by = card.y + 7;
+	let bh = 28;
+	let mut rx = card.x + card.w - 12;
+	let min_x = card.x + 128;
+
+	let mut eff_r = None;
+	let mut end_r = None;
+	if matches!(tab, TaskMgrTab::Processes | TaskMgrTab::Details) {
+		let w_eff = 112;
+		if rx - w_eff >= min_x {
+			rx -= w_eff;
+			eff_r = Some(Rect::new(rx, by, w_eff, bh));
+			rx -= 6;
+		}
+		let w_end = 76;
+		if rx - w_end >= min_x {
+			rx -= w_end;
+			end_r = Some(Rect::new(rx, by, w_end, bh));
+			rx -= 6;
+		}
+	}
+	let mut run_r = None;
+	if tab != TaskMgrTab::Settings {
+		let w_run = 110;
+		if rx - w_run >= min_x {
+			rx -= w_run;
+			run_r = Some(Rect::new(rx, by, w_run, bh));
+		}
+	}
+	(run_r, end_r, eff_r)
+}
+
+fn win11_tm_heatmap(level: u8) -> Rgba8 {
+	match level {
+		0 => Rgba8::new(0xFF, 0xF9, 0xE6, 0xFF),
+		1 => Rgba8::new(0xFF, 0xF4, 0xCE, 0xFF),
+		2 => Rgba8::new(0xFF, 0xE7, 0x93, 0xFF),
+		_ => Rgba8::new(0xFF, 0xD2, 0x4C, 0xFF),
+	}
+}
+
+fn draw_win11_tm_nav_icon(surf: &mut Surface, x: i32, y: i32, idx: usize, col: Rgba8) {
+	match idx {
+		0 => {
+			draw_rect_outline(surf, Rect::new(x + 1, y + 1, 6, 6), col);
+			draw_rect_outline(surf, Rect::new(x + 9, y + 1, 6, 6), col);
+			draw_rect_outline(surf, Rect::new(x + 1, y + 9, 6, 6), col);
+			draw_rect_outline(surf, Rect::new(x + 9, y + 9, 6, 6), col);
+		}
+		1 => {
+			draw_rect_outline(surf, Rect::new(x + 1, y + 2, 14, 12), col);
+			draw_line(surf, x + 2, y + 9, x + 5, y + 9, col);
+			draw_line(surf, x + 5, y + 9, x + 7, y + 5, col);
+			draw_line(surf, x + 7, y + 5, x + 10, y + 11, col);
+			draw_line(surf, x + 10, y + 11, x + 13, y + 8, col);
+		}
+		2 => {
+			draw_rect_outline(surf, Rect::new(x + 2, y + 2, 12, 12), col);
+			draw_line(surf, x + 8, y + 4, x + 8, y + 8, col);
+			draw_line(surf, x + 8, y + 8, x + 11, y + 10, col);
+		}
+		3 => {
+			draw_rect_outline(surf, Rect::new(x + 1, y + 2, 14, 12), col);
+			draw_line(surf, x + 8, y + 11, x + 11, y + 6, col);
+		}
+		4 => {
+			draw_rect_outline(surf, Rect::new(x + 5, y + 1, 6, 6), col);
+			draw_rect_outline(surf, Rect::new(x + 2, y + 9, 12, 6), col);
+		}
+		5 => {
+			for row in 0..4 {
+				surf.fill_rect(Rect::new(x + 2, y + 2 + row * 4, 2, 2), col);
+				surf.fill_rect(Rect::new(x + 6, y + 2 + row * 4, 9, 1), col);
+			}
+		}
+		6 => {
+			draw_rect_outline(surf, Rect::new(x + 3, y + 3, 10, 10), col);
+			surf.fill_rect(Rect::new(x + 6, y + 1, 4, 2), col);
+			surf.fill_rect(Rect::new(x + 6, y + 13, 4, 2), col);
+			surf.fill_rect(Rect::new(x + 1, y + 6, 2, 4), col);
+			surf.fill_rect(Rect::new(x + 13, y + 6, 2, 4), col);
+		}
+		_ => {
+			draw_rect_outline(surf, Rect::new(x + 2, y + 2, 12, 12), col);
+			draw_rect_outline(surf, Rect::new(x + 6, y + 6, 4, 4), col);
+		}
+	}
+}
+
+fn draw_win11_tm_graph(
+	surf: &mut Surface,
+	rect: Rect,
+	samples: &[u8],
+	line_col: Rgba8,
+	fill_col: Rgba8,
+	grid_col: Rgba8,
+) {
+	if rect.w < 4 || rect.h < 4 {
+		return;
+	}
+	surf.fill_rect(rect, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+	let v_steps = if rect.w >= 120 { 10 } else { 4 };
+	let h_steps = if rect.h >= 80 { 5 } else { 2 };
+	for i in 1..v_steps {
+		let gx = rect.x + (rect.w * i) / v_steps;
+		surf.fill_rect(Rect::new(gx, rect.y + 1, 1, rect.h - 2), grid_col);
+	}
+	for i in 1..h_steps {
+		let gy = rect.y + (rect.h * i) / h_steps;
+		surf.fill_rect(Rect::new(rect.x + 1, gy, rect.w - 2, 1), grid_col);
+	}
+	if samples.len() >= 2 {
+		let n = samples.len();
+		let inner_w = (rect.w - 2).max(1);
+		let inner_h = (rect.h - 2).max(1);
+		let bottom = rect.y + rect.h - 1;
+		for px_off in 0..inner_w {
+			let idx = (px_off as usize * (n - 1)) / (inner_w as usize).max(1);
+			let v = samples[idx].min(100) as i32;
+			let top_y = bottom - (v * inner_h) / 100;
+			let fh = (bottom - top_y).max(0);
+			if fh > 0 {
+				surf.fill_rect(Rect::new(rect.x + 1 + px_off, top_y, 1, fh), fill_col);
+			}
+		}
+		let mut prev_x = rect.x + 1;
+		let mut prev_y = bottom - (samples[0].min(100) as i32 * inner_h) / 100;
+		for (i, &v) in samples.iter().enumerate().skip(1) {
+			let sx = rect.x + 1 + (i as i32 * inner_w) / ((n - 1) as i32);
+			let sy = bottom - (v.min(100) as i32 * inner_h) / 100;
+			draw_line(surf, prev_x, prev_y, sx, sy, line_col);
+			if rect.w >= 100 && sy + 1 < bottom {
+				draw_line(surf, prev_x, (prev_y + 1).min(bottom), sx, (sy + 1).min(bottom), line_col);
+			}
+			prev_x = sx;
+			prev_y = sy;
+		}
+	}
+	draw_rect_outline(surf, rect, line_col);
+}
+
+fn draw_win11_tm_simple_table(
+	surf: &mut Surface,
+	content: Rect,
+	cols: &[(&str, i32); 4],
+	rows: &[(&str, &str, &str, &str, u8)],
+	selected: usize,
+	pointer: (i32, i32),
+	use_heatmap: bool,
+) {
+	let hdr_h = 28;
+	let card_border = Rgba8::new(0xE5, 0xE5, 0xE5, 0xFF);
+	let text_primary = Rgba8::new(0x1A, 0x1A, 0x1A, 0xFF);
+	let text_secondary = Rgba8::new(0x60, 0x60, 0x60, 0xFF);
+	let accent_blue = Rgba8::new(0x00, 0x67, 0xC0, 0xFF);
+	let sel_bg = Rgba8::new(0xEB, 0xF3, 0xFC, 0xFF);
+	let row_hover_bg = Rgba8::new(0xF4, 0xF4, 0xF4, 0xFF);
+	let white = Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF);
+
+	surf.fill_rect(Rect::new(content.x, content.y, content.w, hdr_h), Rgba8::new(0xF7, 0xF7, 0xF7, 0xFF));
+	surf.fill_rect(Rect::new(content.x, content.y + hdr_h - 1, content.w, 1), card_border);
+	let mut cx = content.x;
+	let mut col_xs = [0i32; 4];
+	for (i, (lbl, cw)) in cols.iter().enumerate() {
+		col_xs[i] = cx;
+		draw_text_clipped(surf, cx + 10, content.y + 8, (cx + *cw - 4).min(content.x + content.w - 4), lbl, text_secondary);
+		cx += *cw;
+	}
+	let sel_clamped = selected.min(rows.len().saturating_sub(1));
+	let mut ry = content.y + hdr_h + 1;
+	for (idx, (c0, c1, c2, c3, heat_lvl)) in rows.iter().enumerate() {
+		if ry + 26 > content.y + content.h {
+			break;
+		}
+		let row_r = Rect::new(content.x, ry, content.w, 26);
+		let is_sel = idx == sel_clamped;
+		let hov = rect_contains(row_r, pointer.0, pointer.1);
+		surf.fill_rect(row_r, if is_sel { sel_bg } else if hov { row_hover_bg } else { white });
+		if is_sel {
+			surf.fill_rect(Rect::new(content.x + 2, ry + 5, 3, 16), accent_blue);
+		}
+		if use_heatmap {
+			let hc = win11_tm_heatmap(*heat_lvl);
+			let w2 = cols[2].1.min((content.x + content.w - col_xs[2]).max(0));
+			let w3 = cols[3].1.min((content.x + content.w - col_xs[3]).max(0));
+			surf.fill_rect(Rect::new(col_xs[2], ry, w2, 25), hc);
+			surf.fill_rect(Rect::new(col_xs[3], ry, w3, 25), hc);
+		}
+		let vals = [*c0, *c1, *c2, *c3];
+		for (i, v) in vals.iter().enumerate() {
+			let max_x = (col_xs[i] + cols[i].1 - 4).min(content.x + content.w - 4);
+			draw_text_clipped(surf, col_xs[i] + 10, ry + 7, max_x, v, text_primary);
+		}
+		surf.fill_rect(Rect::new(content.x, ry + 25, content.w, 1), Rgba8::new(0xF0, 0xF0, 0xF0, 0xFF));
+		ry += 26;
+	}
+}
+
+fn draw_win11_taskmgr_client(
+	surf: &mut Surface,
+	cr: Rect,
+	win: &NativeWasmWindow,
+	all_windows: &[NativeWasmWindow],
+	cpu_history: &[u8; 40],
+	mem_history: &[u8; 40],
+	pointer: (i32, i32),
+) {
+	let mica_bg = Rgba8::new(0xF3, 0xF3, 0xF3, 0xFF);
+	let card_bg = Rgba8::new(0xFA, 0xFA, 0xFA, 0xFF);
+	let card_border = Rgba8::new(0xE5, 0xE5, 0xE5, 0xFF);
+	let text_primary = Rgba8::new(0x1A, 0x1A, 0x1A, 0xFF);
+	let text_secondary = Rgba8::new(0x60, 0x60, 0x60, 0xFF);
+	let accent_blue = Rgba8::new(0x00, 0x67, 0xC0, 0xFF);
+	let sel_bg = Rgba8::new(0xEB, 0xF3, 0xFC, 0xFF);
+	let nav_active_bg = Rgba8::new(0xEA, 0xEA, 0xEA, 0xFF);
+	let nav_hover_bg = Rgba8::new(0xE6, 0xE6, 0xE6, 0xFF);
+	let row_hover_bg = Rgba8::new(0xF4, 0xF4, 0xF4, 0xFF);
+	let white = Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF);
+
+	// 1. Mica Light backdrop
+	surf.fill_rect(cr, mica_bg);
+
+	let nav_w = win11_tm_nav_w(cr, win.taskmgr_nav_collapsed);
+
+	// 2. Top Search Strip (36px tall) + Hamburger button
+	let ham_r = Rect::new(cr.x + 6, cr.y + 4, 36, 28);
+	if rect_contains(ham_r, pointer.0, pointer.1) {
+		blend_rounded_rect(surf, ham_r, 4, nav_hover_bg, nav_hover_bg);
+	}
+	for row in 0..3 {
+		surf.fill_rect(Rect::new(ham_r.x + 11, ham_r.y + 9 + row * 4, 14, 1), text_primary);
+	}
+
+	let pill_w = (cr.w - 140).clamp(180, 380);
+	let pill_x = (cr.x + (cr.w - pill_w) / 2).max(cr.x + 52);
+	let pill_r = Rect::new(pill_x, cr.y + 5, pill_w, 26);
+	blend_rounded_rect(surf, pill_r, 5, white, Rgba8::new(0xE0, 0xE0, 0xE0, 0xFF));
+	surf.fill_rect(
+		Rect::new(pill_r.x + 4, pill_r.y + pill_r.h - 1, (pill_r.w - 8).max(0), 1),
+		Rgba8::new(0x8A, 0x8A, 0x8A, 0xFF),
+	);
+	let mx0 = pill_r.x + 10;
+	let my0 = pill_r.y + 8;
+	draw_rect_outline(surf, Rect::new(mx0, my0, 7, 7), text_secondary);
+	draw_line(surf, mx0 + 6, my0 + 6, mx0 + 10, my0 + 10, text_secondary);
+	draw_text_clipped(
+		surf,
+		pill_r.x + 26,
+		pill_r.y + 7,
+		pill_r.x + pill_r.w - 8,
+		"Type a name, publisher, or PID to search",
+		text_secondary,
+	);
+
+	// 3. Left NavigationView Rail
+	let nav_items: [(&str, TaskMgrTab); 8] = [
+		("Processes", TaskMgrTab::Processes),
+		("Performance", TaskMgrTab::Performance),
+		("App history", TaskMgrTab::AppHistory),
+		("Startup apps", TaskMgrTab::StartupApps),
+		("Users", TaskMgrTab::Users),
+		("Details", TaskMgrTab::Details),
+		("Services", TaskMgrTab::Services),
+		("Settings", TaskMgrTab::Settings),
+	];
+	if cr.h > 330 {
+		surf.fill_rect(Rect::new(cr.x + 12, cr.y + cr.h - 48, (nav_w - 24).max(12), 1), card_border);
+	}
+	let active_tab = if win.taskmgr_tab == TaskMgrTab::Applications {
+		TaskMgrTab::Processes
+	} else {
+		win.taskmgr_tab
+	};
+	for (idx, (label, tab)) in nav_items.iter().enumerate() {
+		let nr = win11_tm_nav_rect(cr, nav_w, idx);
+		if idx < 7 && nr.y + nr.h > cr.y + cr.h - 50 {
+			continue;
+		}
+		let active = active_tab == *tab;
+		let hovered = rect_contains(nr, pointer.0, pointer.1);
+		if active {
+			blend_rounded_rect(surf, nr, 5, nav_active_bg, nav_active_bg);
+			surf.fill_rect(Rect::new(nr.x + 1, nr.y + 9, 3, 16), accent_blue);
+		} else if hovered {
+			blend_rounded_rect(surf, nr, 5, nav_hover_bg, nav_hover_bg);
+		}
+		let icon_col = if active { accent_blue } else { text_primary };
+		draw_win11_tm_nav_icon(surf, nr.x + 10, nr.y + 9, idx, icon_col);
+		if nav_w >= 120 {
+			if active {
+				draw_text_bold(surf, nr.x + 34, nr.y + 11, label, text_primary);
+			} else {
+				draw_text_clipped(surf, nr.x + 34, nr.y + 11, nr.x + nr.w - 6, label, text_primary);
+			}
+		}
+	}
+
+	// 4. Main Content Card (#FAFAFA with 1px #E5E5E5 border)
+	let card = Rect::new(cr.x + nav_w, cr.y + 36, (cr.w - nav_w).max(80), (cr.h - 36).max(80));
+	surf.fill_rect(card, card_bg);
+	surf.fill_rect(Rect::new(card.x + 6, card.y, (card.w - 6).max(0), 1), card_border);
+	surf.fill_rect(Rect::new(card.x, card.y + 6, 1, (card.h - 6).max(0)), card_border);
+	// Rounded top-left corner pixels
+	for dy in 0..4 {
+		for dx in 0..4 {
+			if dx + dy < 3 {
+				surf.set_pixel(card.x + dx, card.y + dy, mica_bg);
+			} else if dx + dy == 3 {
+				surf.set_pixel(card.x + dx, card.y + dy, card_border);
+			}
+		}
+	}
+
+	// 5. Page Header + Command Bar (42px tall)
+	let page_title = nav_items
+		.iter()
+		.find(|(_, t)| *t == active_tab)
+		.map(|(l, _)| *l)
+		.unwrap_or("Processes");
+	draw_text_bold(surf, card.x + 16, card.y + 14, page_title, text_primary);
+	surf.fill_rect(Rect::new(card.x + 1, card.y + 42, (card.w - 2).max(0), 1), Rgba8::new(0xEA, 0xEA, 0xEA, 0xFF));
+
+	let sel_key = if win.selected_row < 10 {
+		WIN11_TM_SYS_PROCS[win.selected_row].0.to_ascii_lowercase()
+	} else if let Some(w) = all_windows.get(win.selected_row - 10) {
+		w.exe.to_ascii_lowercase()
+	} else {
+		String::new()
+	};
+	let sel_eff_on = !sel_key.is_empty() && win.taskmgr_efficiency.iter().any(|e| e == &sel_key);
+
+	let (run_r, end_r, eff_r) = win11_tm_cmd_rects(card, active_tab);
+	let draw_cmd_btn = |s: &mut Surface, r: Rect, label: &str, active_tint: bool| {
+		let hov = rect_contains(r, pointer.0, pointer.1);
+		let bg = if active_tint {
+			sel_bg
+		} else if hov {
+			Rgba8::new(0xF0, 0xF0, 0xF0, 0xFF)
+		} else {
+			white
+		};
+		let bdr = if active_tint {
+			accent_blue
+		} else {
+			Rgba8::new(0xDC, 0xDC, 0xDC, 0xFF)
+		};
+		blend_rounded_rect(s, r, 4, bg, bdr);
+		let lw = measure_text(label);
+		draw_text_clipped(s, r.x + ((r.w - lw) / 2).max(4), r.y + 8, r.x + r.w - 4, label, text_primary);
+	};
+	if let Some(r) = run_r {
+		draw_cmd_btn(surf, r, "+ Run new task", false);
+	}
+	if let Some(r) = end_r {
+		draw_cmd_btn(surf, r, "End task", false);
+	}
+	if let Some(r) = eff_r {
+		draw_cmd_btn(surf, r, "Efficiency mode", sel_eff_on);
+	}
+
+	let content = Rect::new(card.x + 1, card.y + 43, (card.w - 2).max(40), (card.h - 44).max(40));
+	let cpu_cur = cpu_history[39];
+	let mem_cur = mem_history[39];
+	let disk_cur: u8 = 1;
+	let net_cur: u8 = 0;
+
+	match active_tab {
+		TaskMgrTab::Processes => {
+			let hdr_h = 38;
+			surf.fill_rect(Rect::new(content.x, content.y, content.w, hdr_h), Rgba8::new(0xF7, 0xF7, 0xF7, 0xFF));
+			surf.fill_rect(Rect::new(content.x, content.y + hdr_h - 1, content.w, 1), card_border);
+
+			let status_w = if content.w < 400 { 58 } else { 76 };
+			let cpu_w = 50;
+			let mem_w = 60;
+			let disk_w = 48;
+			let net_w = 50;
+			let name_w = (content.w - status_w - cpu_w - mem_w - disk_w - net_w).max(96);
+
+			let x_name = content.x;
+			let x_stat = x_name + name_w;
+			let x_cpu = x_stat + status_w;
+			let x_mem = x_cpu + cpu_w;
+			let x_disk = x_mem + mem_w;
+			let x_net = x_disk + disk_w;
+
+			for sx in [x_stat, x_cpu, x_mem, x_disk, x_net] {
+				if sx < content.x + content.w {
+					surf.fill_rect(Rect::new(sx, content.y + 4, 1, hdr_h - 8), Rgba8::new(0xE8, 0xE8, 0xE8, 0xFF));
+				}
+			}
+			draw_text_clipped(surf, x_name + 10, content.y + 13, x_stat - 4, "Name", text_secondary);
+			draw_text_clipped(surf, x_stat + 6, content.y + 13, x_cpu - 4, "Status", text_secondary);
+
+			let agg_cols = [
+				(x_cpu, cpu_w, format!("{cpu_cur}%"), "CPU"),
+				(x_mem, mem_w, format!("{mem_cur}%"), "Memory"),
+				(x_disk, disk_w, format!("{disk_cur}%"), "Disk"),
+				(x_net, net_w, format!("{net_cur}%"), "Network"),
+			];
+			for (cx, cw, pct_str, lbl) in agg_cols {
+				if cx >= content.x + content.w {
+					continue;
+				}
+				let max_x = (cx + cw - 4).min(content.x + content.w - 2);
+				draw_text_bold(surf, cx + 6, content.y + 4, &pct_str, text_primary);
+				draw_text_clipped(surf, cx + 6, content.y + 21, max_x, lbl, text_secondary);
+			}
+
+			let mut row_idx = 0usize;
+			let draw_proc_row = |s: &mut Surface, name: &str, cpu_v: u32, mem_mb: f32, r_idx: usize| {
+				let ry = content.y + hdr_h + 1 + (r_idx as i32) * 26;
+				if ry + 26 > content.y + content.h {
+					return;
+				}
+				let row_r = Rect::new(content.x, ry, content.w, 26);
+				let sel = r_idx == win.selected_row;
+				let hov = rect_contains(row_r, pointer.0, pointer.1);
+				s.fill_rect(row_r, if sel { sel_bg } else if hov { row_hover_bg } else { white });
+
+				let cpu_lvl = if cpu_v >= 20 { 3 } else if cpu_v >= 8 { 2 } else if cpu_v >= 2 { 1 } else { 0 };
+				let mem_lvl = if mem_mb >= 50.0 { 3 } else if mem_mb >= 20.0 { 2 } else if mem_mb >= 8.0 { 1 } else { 0 };
+				let disk_lvl = if name.eq_ignore_ascii_case("explorer.exe") { 1 } else { 0 };
+				let net_lvl = 0u8;
+
+				let cells = [
+					(x_cpu, cpu_w, cpu_lvl, format!("{cpu_v}.0%")),
+					(x_mem, mem_w, mem_lvl, format!("{mem_mb:.1} MB")),
+					(x_disk, disk_w, disk_lvl, if disk_lvl > 0 { "0.2 MB/s".to_string() } else { "0.0 MB/s".to_string() }),
+					(x_net, net_w, net_lvl, "0 Mbps".to_string()),
+				];
+				for (cx, cw, lvl, val) in cells {
+					if cx >= content.x + content.w {
+						continue;
+					}
+					let cell_w = (content.x + content.w - cx).min(cw);
+					s.fill_rect(Rect::new(cx, ry, cell_w, 25), win11_tm_heatmap(lvl));
+					draw_text_clipped(s, cx + 6, ry + 7, cx + cell_w - 4, &val, text_primary);
+				}
+
+				if sel {
+					s.fill_rect(Rect::new(content.x + 2, ry + 5, 3, 16), accent_blue);
+				}
+				s.fill_rect(Rect::new(x_name + 10, ry + 7, 12, 12), Rgba8::new(0x00, 0x78, 0xD4, 0xFF));
+				draw_text_clipped(s, x_name + 28, ry + 7, x_stat - 4, name, text_primary);
+
+				if win.taskmgr_efficiency.iter().any(|e| e.eq_ignore_ascii_case(name)) && x_stat < content.x + content.w {
+					draw_text_clipped(s, x_stat + 6, ry + 7, x_cpu - 4, "Efficiency", Rgba8::new(0x10, 0x7C, 0x10, 0xFF));
+				}
+				s.fill_rect(Rect::new(content.x, ry + 25, content.w, 1), Rgba8::new(0xF0, 0xF0, 0xF0, 0xFF));
+			};
+
+			for (name, _pid, cpu_v, mem_mb) in WIN11_TM_SYS_PROCS {
+				draw_proc_row(surf, name, cpu_v, mem_mb, row_idx);
+				row_idx += 1;
+			}
+			for w in all_windows {
+				draw_proc_row(surf, &w.exe, 1, 14.2, row_idx);
+				row_idx += 1;
+			}
+		}
+		TaskMgrTab::Performance => {
+			let rail_w = 150.min((content.w / 3).max(110));
+			surf.fill_rect(Rect::new(content.x + rail_w, content.y, 1, content.h), card_border);
+
+			let disk_samples: [u8; 40] = [
+				1, 1, 2, 1, 1, 3, 2, 1, 1, 1, 2, 4, 2, 1, 1, 1, 2, 1, 1, 1,
+				2, 1, 1, 3, 2, 1, 1, 1, 2, 1, 1, 2, 1, 1, 2, 1, 1, 1, 2, 1,
+			];
+			let net_samples: [u8; 40] = [
+				1, 2, 1, 1, 3, 2, 1, 1, 2, 1, 1, 2, 4, 2, 1, 1, 1, 2, 1, 1,
+				1, 2, 1, 1, 2, 3, 1, 1, 1, 2, 1, 1, 1, 2, 1, 1, 2, 1, 1, 1,
+			];
+			let cards: [(&str, String, &[u8], Rgba8, Rgba8, Rgba8); 4] = [
+				(
+					"CPU",
+					format!("{cpu_cur}% 3.42 GHz"),
+					cpu_history,
+					accent_blue,
+					Rgba8::new(0xE6, 0xF2, 0xFA, 0xFF),
+					Rgba8::new(0xD0, 0xE4, 0xF2, 0xFF),
+				),
+				(
+					"Memory",
+					format!("4.2/16 GB ({mem_cur}%)"),
+					mem_history,
+					Rgba8::new(0x8B, 0x12, 0xAE, 0xFF),
+					Rgba8::new(0xF4, 0xE8, 0xF9, 0xFF),
+					Rgba8::new(0xE4, 0xCC, 0xEC, 0xFF),
+				),
+				(
+					"Disk 0 (C:)",
+					format!("SSD {disk_cur}%"),
+					&disk_samples,
+					Rgba8::new(0x10, 0x7C, 0x10, 0xFF),
+					Rgba8::new(0xE8, 0xF5, 0xE9, 0xFF),
+					Rgba8::new(0xC8, 0xE6, 0xC9, 0xFF),
+				),
+				(
+					"Ethernet",
+					"S: 0 R: 16 Kbps".to_string(),
+					&net_samples,
+					Rgba8::new(0xA7, 0x4F, 0x01, 0xFF),
+					Rgba8::new(0xFD, 0xF0, 0xE6, 0xFF),
+					Rgba8::new(0xF0, 0xD8, 0xC2, 0xFF),
+				),
+			];
+
+			let active_metric = win.taskmgr_perf_metric.min(3);
+			for (mi, (title, sub, samples, line_c, fill_c, grid_c)) in cards.iter().enumerate() {
+				let mr = Rect::new(content.x + 8, content.y + 10 + (mi as i32) * 62, rail_w - 14, 56);
+				if mr.y + mr.h > content.y + content.h - 4 {
+					break;
+				}
+				let is_sel = mi == active_metric;
+				let hov = rect_contains(mr, pointer.0, pointer.1);
+				if is_sel {
+					blend_rounded_rect(surf, mr, 6, sel_bg, sel_bg);
+					surf.fill_rect(Rect::new(mr.x + 1, mr.y + 14, 3, 28), accent_blue);
+				} else if hov {
+					blend_rounded_rect(surf, mr, 6, nav_hover_bg, nav_hover_bg);
+				}
+				let sp_r = Rect::new(mr.x + 8, mr.y + 10, 38, 36);
+				draw_win11_tm_graph(surf, sp_r, samples, *line_c, *fill_c, *grid_c);
+				draw_text_bold(surf, sp_r.x + sp_r.w + 6, mr.y + 11, title, text_primary);
+				draw_text_clipped(surf, sp_r.x + sp_r.w + 6, mr.y + 29, mr.x + mr.w - 4, sub, text_secondary);
+			}
+
+			let dx = content.x + rail_w + 14;
+			let dw = (content.x + content.w - dx - 14).max(100);
+			let (m_title, _m_sub, m_samples, m_line, m_fill, m_grid) = &cards[active_metric];
+			let hw_name = match active_metric {
+				0 => "Intel(R) Core(TM) i7-13700K",
+				1 => "16.0 GB DDR5",
+				2 => "NVMe WDC PC SN810 512GB",
+				_ => "Intel(R) Ethernet Connection",
+			};
+			draw_text_bold(surf, dx, content.y + 10, m_title, text_primary);
+			let hw_w = measure_text(hw_name);
+			draw_text_clipped(surf, (dx + dw - hw_w).max(dx + 96), content.y + 12, dx + dw, hw_name, text_secondary);
+			draw_text_clipped(surf, dx, content.y + 30, dx + 120, "% Utilization", text_secondary);
+			draw_text_clipped(surf, dx + dw - 34, content.y + 30, dx + dw, "100%", text_secondary);
+
+			let graph_h = (content.h - 160).clamp(96, 200);
+			let graph_r = Rect::new(dx, content.y + 46, dw, graph_h);
+			draw_win11_tm_graph(surf, graph_r, m_samples, *m_line, *m_fill, *m_grid);
+			draw_text_clipped(surf, dx, graph_r.y + graph_r.h + 4, dx + 96, "60 seconds", text_secondary);
+			draw_text_clipped(surf, dx + dw - 14, graph_r.y + graph_r.h + 4, dx + dw, "0", text_secondary);
+
+			let sy = graph_r.y + graph_r.h + 24;
+			let proc_cnt = (10 + all_windows.len()).to_string();
+			let cpu_s = format!("{cpu_cur}%");
+			let stats: [(&str, &str); 6] = match active_metric {
+				0 => [
+					("Utilization", cpu_s.as_str()),
+					("Speed", "3.42 GHz"),
+					("Processes", proc_cnt.as_str()),
+					("Threads", "184"),
+					("Handles", "4,128"),
+					("Cores", "8 / 16"),
+				],
+				1 => [
+					("In use", "4.2 GB"),
+					("Available", "11.8 GB"),
+					("Committed", "5.1/18.4 GB"),
+					("Cached", "3.8 GB"),
+					("Speed", "4800 MT/s"),
+					("Form factor", "DIMM"),
+				],
+				2 => [
+					("Active time", "1%"),
+					("Avg response", "0.4 ms"),
+					("Read speed", "12.4 MB/s"),
+					("Write speed", "3.1 MB/s"),
+					("Capacity", "512 GB"),
+					("Type", "SSD (NVMe)"),
+				],
+				_ => [
+					("Send", "0 Kbps"),
+					("Receive", "16 Kbps"),
+					("Link speed", "1.0 Gbps"),
+					("Connection", "Ethernet"),
+					("IPv4", "10.0.2.15"),
+					("Status", "Connected"),
+				],
+			};
+			let col_w = (dw / 3).max(84);
+			for (si, (k, v)) in stats.iter().enumerate() {
+				let gx = dx + ((si % 3) as i32) * col_w;
+				let gy = sy + ((si / 3) as i32) * 34;
+				if gy + 28 > content.y + content.h {
+					break;
+				}
+				draw_text_clipped(surf, gx, gy, gx + col_w - 6, k, text_secondary);
+				draw_text_bold(surf, gx, gy + 14, v, text_primary);
+			}
+		}
+		TaskMgrTab::AppHistory => {
+			let cols: [(&str, i32); 4] = [
+				("Name", (content.w - 250).max(110)),
+				("CPU time", 84),
+				("Network", 80),
+				("Metered", 86),
+			];
+			let rows: [(&str, &str, &str, &str, u8); 6] = [
+				("Microsoft Edge", "0:04:12", "48.2 MB", "0 MB", 2),
+				("Windows Explorer", "0:01:45", "1.4 MB", "0 MB", 1),
+				("Settings", "0:00:22", "0.8 MB", "0 MB", 0),
+				("Microsoft Store", "0:00:18", "12.6 MB", "0 MB", 1),
+				("Notepad", "0:00:09", "0 MB", "0 MB", 0),
+				("Photos", "0:00:05", "0 MB", "0 MB", 0),
+			];
+			draw_win11_tm_simple_table(surf, content, &cols, &rows, win.selected_row, pointer, true);
+		}
+		TaskMgrTab::StartupApps => {
+			let cols: [(&str, i32); 4] = [
+				("Name", (content.w - 270).max(110)),
+				("Publisher", 110),
+				("Status", 74),
+				("Impact", 86),
+			];
+			let rows: [(&str, &str, &str, &str, u8); 6] = [
+				("Windows Security", "Microsoft Corp.", "Enabled", "Low", 0),
+				("Microsoft Edge", "Microsoft Corp.", "Enabled", "High", 3),
+				("OneDrive", "Microsoft Corp.", "Enabled", "Medium", 2),
+				("Realtek HD Audio", "Realtek Semi.", "Enabled", "Low", 0),
+				("Windows Terminal", "Microsoft Corp.", "Disabled", "None", 0),
+				("Teams", "Microsoft Corp.", "Disabled", "None", 0),
+			];
+			draw_win11_tm_simple_table(surf, content, &cols, &rows, win.selected_row, pointer, false);
+		}
+		TaskMgrTab::Users => {
+			let cols: [(&str, i32); 4] = [
+				("User", (content.w - 240).max(110)),
+				("Status", 76),
+				("CPU", 72),
+				("Memory", 92),
+			];
+			let cpu_s = format!("{cpu_cur}%");
+			let mem_s = format!("{mem_cur}% (4.2 GB)");
+			let rows: [(&str, &str, &str, &str, u8); 1] = [("User", "Active", cpu_s.as_str(), mem_s.as_str(), 1)];
+			draw_win11_tm_simple_table(surf, content, &cols, &rows, 0, pointer, true);
+		}
+		TaskMgrTab::Details => {
+			let hdr_h = 28;
+			surf.fill_rect(Rect::new(content.x, content.y, content.w, hdr_h), Rgba8::new(0xF7, 0xF7, 0xF7, 0xFF));
+			surf.fill_rect(Rect::new(content.x, content.y + hdr_h - 1, content.w, 1), card_border);
+			let c0 = (content.w - 240).max(110);
+			let c1 = 56;
+			let c2 = 84;
+			let xs = [content.x, content.x + c0, content.x + c0 + c1, content.x + c0 + c1 + c2];
+			for (i, h) in ["Name", "PID", "Status", "Memory"].iter().enumerate() {
+				draw_text_clipped(surf, xs[i] + 8, content.y + 8, content.x + content.w - 4, h, text_secondary);
+			}
+			let mut row_idx = 0usize;
+			for (name, pid, _cpu_v, mem_mb) in WIN11_TM_SYS_PROCS {
+				let ry = content.y + hdr_h + 1 + (row_idx as i32) * 26;
+				if ry + 26 > content.y + content.h {
+					break;
+				}
+				let row_r = Rect::new(content.x, ry, content.w, 26);
+				let sel = row_idx == win.selected_row;
+				let hov = rect_contains(row_r, pointer.0, pointer.1);
+				surf.fill_rect(row_r, if sel { sel_bg } else if hov { row_hover_bg } else { white });
+				if sel {
+					surf.fill_rect(Rect::new(content.x + 2, ry + 5, 3, 16), accent_blue);
+				}
+				let mem_s = format!("{mem_mb:.1} MB");
+				draw_text_clipped(surf, xs[0] + 10, ry + 7, xs[1] - 4, name, text_primary);
+				draw_text_clipped(surf, xs[1] + 8, ry + 7, xs[2] - 4, pid, text_primary);
+				draw_text_clipped(surf, xs[2] + 8, ry + 7, xs[3] - 4, "Running", text_primary);
+				draw_text_clipped(surf, xs[3] + 8, ry + 7, content.x + content.w - 4, &mem_s, text_primary);
+				surf.fill_rect(Rect::new(content.x, ry + 25, content.w, 1), Rgba8::new(0xF0, 0xF0, 0xF0, 0xFF));
+				row_idx += 1;
+			}
+			for w in all_windows {
+				let ry = content.y + hdr_h + 1 + (row_idx as i32) * 26;
+				if ry + 26 > content.y + content.h {
+					break;
+				}
+				let row_r = Rect::new(content.x, ry, content.w, 26);
+				let sel = row_idx == win.selected_row;
+				let hov = rect_contains(row_r, pointer.0, pointer.1);
+				surf.fill_rect(row_r, if sel { sel_bg } else if hov { row_hover_bg } else { white });
+				if sel {
+					surf.fill_rect(Rect::new(content.x + 2, ry + 5, 3, 16), accent_blue);
+				}
+				let pid = format!("{}", 1200 + w.id * 16);
+				draw_text_clipped(surf, xs[0] + 10, ry + 7, xs[1] - 4, &w.exe, text_primary);
+				draw_text_clipped(surf, xs[1] + 8, ry + 7, xs[2] - 4, &pid, text_primary);
+				draw_text_clipped(surf, xs[2] + 8, ry + 7, xs[3] - 4, "Running", text_primary);
+				draw_text_clipped(surf, xs[3] + 8, ry + 7, content.x + content.w - 4, "14.2 MB", text_primary);
+				surf.fill_rect(Rect::new(content.x, ry + 25, content.w, 1), Rgba8::new(0xF0, 0xF0, 0xF0, 0xFF));
+				row_idx += 1;
+			}
+		}
+		TaskMgrTab::Services => {
+			let cols: [(&str, i32); 4] = [
+				("Name", 112),
+				("PID", 52),
+				("Description", (content.w - 240).max(110)),
+				("Status", 76),
+			];
+			let rows: [(&str, &str, &str, &str, u8); 10] = [
+				("AudioSrv", "1140", "Windows Audio", "Running", 0),
+				("Dhcp", "924", "DHCP Client", "Running", 0),
+				("Dnscache", "1012", "DNS Client", "Running", 0),
+				("EventLog", "864", "Windows Event Log", "Running", 0),
+				("LanmanWorkstation", "1248", "Workstation", "Running", 0),
+				("RpcSs", "612", "Remote Procedure Call (RPC)", "Running", 0),
+				("Spooler", "1580", "Print Spooler", "Running", 0),
+				("Themes", "1184", "Themes", "Running", 0),
+				("WinDefend", "1420", "Microsoft Defender Antivirus", "Running", 0),
+				("wuauserv", "", "Windows Update", "Stopped", 0),
+			];
+			draw_win11_tm_simple_table(surf, content, &cols, &rows, win.selected_row, pointer, false);
+		}
+		TaskMgrTab::Settings | TaskMgrTab::Applications => {
+			let cards_cfg = [
+				("Default start page", "Choose which page opens on launch", "Processes"),
+				("Real time update speed", "Adjust resource refresh cadence", "Normal"),
+				("App theme", "Match Windows light or dark theme", "Use system setting"),
+			];
+			for (i, (title, desc, val)) in cards_cfg.iter().enumerate() {
+				let mr = Rect::new(content.x + 16, content.y + 14 + (i as i32) * 66, (content.w - 32).max(120), 56);
+				if mr.y + mr.h > content.y + content.h - 8 {
+					break;
+				}
+				blend_rounded_rect(surf, mr, 6, white, card_border);
+				draw_text_bold(surf, mr.x + 14, mr.y + 10, title, text_primary);
+				draw_text_clipped(surf, mr.x + 14, mr.y + 30, mr.x + mr.w - 130, desc, text_secondary);
+				let pill = Rect::new(mr.x + mr.w - 126, mr.y + 14, 114, 28);
+				blend_rounded_rect(surf, pill, 4, mica_bg, Rgba8::new(0xD8, 0xD8, 0xD8, 0xFF));
+				draw_text_clipped(surf, pill.x + 8, pill.y + 8, pill.x + pill.w - 6, val, text_primary);
+			}
+		}
+	}
 }
 
 fn draw_line(surf: &mut Surface, mut x0: i32, mut y0: i32, x1: i32, y1: i32, col: Rgba8) {
@@ -13627,7 +14798,7 @@ mod tests {
 		host.render_internal();
 		let mr = host.start_menu_rect(tb_y);
 		assert_eq!(mr.w, 380);
-		let left_px = host.framebuffer.get_pixel(mr.x + 20, mr.y + 70);
+		let left_px = host.framebuffer.get_pixel(mr.x + 6, mr.y + 70);
 		let right_px = host.framebuffer.get_pixel(mr.x + 300, mr.y + 70);
 		assert!(left_px.r > 240 && left_px.g > 240 && left_px.b > 240);
 		assert!(right_px.b > right_px.r, "Luna right column should be light blue, got {right_px:?}");
@@ -14917,5 +16088,89 @@ mod tests {
 			vibe_native_win_take_host_launch((&mut win7) as *mut NativeWinWasm, buf.as_mut_ptr(), buf.len() as u32)
 		};
 		assert_eq!(n2, 0);
+	}
+
+	#[test]
+	fn win11_task_manager_fluent_layout_contrast_and_navigation() {
+		let mut w11 = NativeWinWasm::new(WindowsEdition::Win11, 1280, 800);
+		w11.launch("taskmgr.exe");
+		let tm_id = w11.windows.last().unwrap().id;
+		let tm_bounds = w11.effective_bounds(w11.windows.last().unwrap());
+		let cr = w11.window_chrome_metrics(tm_bounds, false).client_rect;
+
+		// No legacy File | Options | View | Help menubar on Win 11 Task Manager.
+		assert_eq!(window_menubar_height(WasmAppKind::TaskManager, WindowsEdition::Win11), 0);
+		assert!(window_menubar_headers(WasmAppKind::TaskManager, WindowsEdition::Win11).is_empty());
+
+		w11.render_internal();
+
+		// 1. Verify Mica Light left NavigationView backdrop (#F3F3F3) and #FAFAFA content card.
+		let nav_px = w11.framebuffer.get_pixel(cr.x + 4, cr.y + 16);
+		assert_eq!(nav_px, Rgba8::new(0xF3, 0xF3, 0xF3, 0xFF), "expected #F3F3F3 Mica backdrop");
+		let nav_w = win11_tm_nav_w(cr, false);
+		assert_eq!(nav_w, 176);
+		let card_px = w11.framebuffer.get_pixel(cr.x + nav_w + 12, cr.y + 42);
+		assert_eq!(card_px, Rgba8::new(0xFA, 0xFA, 0xFA, 0xFF), "expected #FAFAFA content card");
+
+		// 2. Verify dark readable text (#1A1A1A) renders on light Mica/card (zero white-on-white).
+		let mut dark_text_pixels = 0usize;
+		let mut accent_blue_pixels = 0usize;
+		let mut heatmap_pixels = 0usize;
+		for py in cr.y..(cr.y + cr.h) {
+			for px in cr.x..(cr.x + cr.w) {
+				let c = w11.framebuffer.get_pixel(px, py);
+				if c.r <= 0x24 && c.g <= 0x24 && c.b <= 0x24 {
+					dark_text_pixels += 1;
+				}
+				if c == Rgba8::new(0x00, 0x67, 0xC0, 0xFF) {
+					accent_blue_pixels += 1;
+				}
+				if c == Rgba8::new(0xFF, 0xF9, 0xE6, 0xFF)
+					|| c == Rgba8::new(0xFF, 0xF4, 0xCE, 0xFF)
+					|| c == Rgba8::new(0xFF, 0xE7, 0x93, 0xFF)
+					|| c == Rgba8::new(0xFF, 0xD2, 0x4C, 0xFF)
+				{
+					heatmap_pixels += 1;
+				}
+			}
+		}
+		assert!(dark_text_pixels > 400, "expected crisp dark text on light Mica, got {dark_text_pixels}");
+		assert!(accent_blue_pixels > 20, "expected #0067C0 Fluent accent pill, got {accent_blue_pixels}");
+		assert!(heatmap_pixels > 500, "expected yellow-amber heat-map cells on Processes page, got {heatmap_pixels}");
+
+		// 3. Click left NavigationView rail items to switch pages.
+		let expected_tabs = [
+			(1, TaskMgrTab::Performance),
+			(2, TaskMgrTab::AppHistory),
+			(3, TaskMgrTab::StartupApps),
+			(4, TaskMgrTab::Users),
+			(5, TaskMgrTab::Details),
+			(6, TaskMgrTab::Services),
+			(7, TaskMgrTab::Settings),
+			(0, TaskMgrTab::Processes),
+		];
+		for (idx, expected) in expected_tabs {
+			let nr = win11_tm_nav_rect(cr, nav_w, idx);
+			let cx = nr.x + nr.w / 2;
+			let cy = nr.y + nr.h / 2;
+			w11.handle_mouse(cx, cy, 1);
+			w11.handle_mouse(cx, cy, 0);
+			let tm = w11.windows.iter().find(|w| w.id == tm_id).unwrap();
+			assert_eq!(tm.taskmgr_tab, expected, "clicking nav item {idx} must switch to {expected:?}");
+			w11.render_internal();
+		}
+
+		// 4. Verify Command Bar "+ Run new task" opens RunDialog.
+		let card = Rect::new(cr.x + nav_w, cr.y + 36, cr.w - nav_w, cr.h - 36);
+		let (run_r, _end_r, eff_r) = win11_tm_cmd_rects(card, TaskMgrTab::Processes);
+		let eff_btn = eff_r.expect("Efficiency mode button must be visible");
+		w11.handle_mouse(eff_btn.x + eff_btn.w / 2, eff_btn.y + eff_btn.h / 2, 1);
+		w11.handle_mouse(eff_btn.x + eff_btn.w / 2, eff_btn.y + eff_btn.h / 2, 0);
+		assert!(!w11.windows.iter().find(|w| w.id == tm_id).unwrap().taskmgr_efficiency.is_empty());
+
+		let run_btn = run_r.expect("Run new task button must be visible");
+		w11.handle_mouse(run_btn.x + run_btn.w / 2, run_btn.y + run_btn.h / 2, 1);
+		w11.handle_mouse(run_btn.x + run_btn.w / 2, run_btn.y + run_btn.h / 2, 0);
+		assert!(w11.windows.iter().any(|w| w.app == WasmAppKind::RunDialog));
 	}
 }

@@ -1314,6 +1314,7 @@ pub enum WallpaperPreset {
     HarmonyWin7,
     HeroWin10,
     BloomWin11,
+    LinesAndColorsWin81,
     Azul,
     Autumn,
     TealClassic,
@@ -1322,12 +1323,13 @@ pub enum WallpaperPreset {
 }
 
 impl WallpaperPreset {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Bliss,
         Self::WindowsXp,
         Self::HarmonyWin7,
         Self::HeroWin10,
         Self::BloomWin11,
+        Self::LinesAndColorsWin81,
         Self::Azul,
         Self::Autumn,
         Self::TealClassic,
@@ -1342,6 +1344,7 @@ impl WallpaperPreset {
             Self::HarmonyWin7 => "Harmony (Win7)",
             Self::HeroWin10 => "Hero (Win10)",
             Self::BloomWin11 => "Bloom (Win11)",
+            Self::LinesAndColorsWin81 => "Lines and Colors (Win8.1)",
             Self::Azul => "Azul",
             Self::Autumn => "Autumn",
             Self::TealClassic => "Teal (Classic)",
@@ -1357,6 +1360,7 @@ impl WallpaperPreset {
             Self::HarmonyWin7 => "harmony-win7",
             Self::HeroWin10 => "hero-win10",
             Self::BloomWin11 => "bloom-win11",
+            Self::LinesAndColorsWin81 => "lines-and-colors-win81",
             Self::Azul => "azul",
             Self::Autumn => "autumn",
             Self::TealClassic => "teal-classic",
@@ -2992,10 +2996,11 @@ fn cached_wallpaper_thumbnail(preset: WallpaperPreset) -> Option<Arc<RgbaSprite>
         }
     }
     let filenames: &[&str] = match preset {
-        WallpaperPreset::Bliss => &["winxp-bliss.jpg", "winxp-bliss.png"],
-        WallpaperPreset::HarmonyWin7 => &["win7-img0.jpg", "win7-img0.png"],
-        WallpaperPreset::HeroWin10 => &["win10-img0.jpg", "win10-img0.png"],
-        WallpaperPreset::BloomWin11 => &["win11-img0.jpg", "win11-img0.png"],
+        WallpaperPreset::Bliss => &["winxp-bliss-256.jpg", "winxp-bliss.jpg", "winxp-bliss.png"],
+        WallpaperPreset::HarmonyWin7 => &["win7-img0-256.jpg", "win7-img0.jpg", "win7-img0.png"],
+        WallpaperPreset::LinesAndColorsWin81 => &["win81-img0-256.jpg", "win81-img0.jpg", "win81-img0.png"],
+        WallpaperPreset::HeroWin10 => &["win10-img0-256.jpg", "win10-img0.jpg", "win10-img0.png"],
+        WallpaperPreset::BloomWin11 => &["win11-img0-256.jpg", "win11-img0.jpg", "win11-img0.png"],
         _ => &[],
     };
     let loaded = if filenames.is_empty() {
@@ -3127,6 +3132,9 @@ fn draw_wallpaper_art(rgba: &mut [u8], w: usize, h: usize, r: DialogRect, preset
             fill_circle(rgba, w, h, r.x + r.w / 2, r.y + (r.h * 52) / 100, (r.h / 3).max(3), [0x1A, 0x6E, 0xDF, 0xDD]);
             fill_circle(rgba, w, h, r.x + r.w / 2 + r.w / 10, r.y + (r.h * 46) / 100, (r.h / 4).max(2), [0x4F, 0xB4, 0xFF, 0xDD]);
             fill_circle(rgba, w, h, r.x + r.w / 2 - r.w / 12, r.y + (r.h * 58) / 100, (r.h / 5).max(2), [0x0C, 0x42, 0x9A, 0xCC]);
+        }
+        WallpaperPreset::LinesAndColorsWin81 => {
+            fill_rect_vgrad(rgba, w, h, r, [0xF6, 0xB4, 0x1A, 0xFF], [0xC8, 0x3E, 0x7A, 0xFF]);
         }
         WallpaperPreset::Azul => {
             fill_rect_vgrad(rgba, w, h, r, [0x00, 0x4D, 0xA8, 0xFF], [0x38, 0xA8, 0xE8, 0xFF]);

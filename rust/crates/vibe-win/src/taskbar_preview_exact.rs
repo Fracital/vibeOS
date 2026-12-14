@@ -481,7 +481,7 @@ fn compute_tooltip_layout(
     let y = raw_y.clamp(margin, (screen_h - h - margin).max(margin));
 
     let outer = PreviewRect::new(x, y, w, h);
-    let title_rect = PreviewRect::new(x + 5, y + (h - GLYPH_H) / 2, (w - 10).max(0), GLYPH_H);
+    let title_rect = PreviewRect::new(x + 5, y, (w - 10).max(0), h);
 
     PreviewLayout {
         style,
@@ -574,7 +574,7 @@ fn compute_thumbnail_flyout_layout(
         );
         let title_x = cx + 28;
         let title_w = (close_rect.x - 4 - title_x).max(0);
-        let title_rect = PreviewRect::new(title_x, cy + (header_h - GLYPH_H) / 2, title_w, GLYPH_H);
+        let title_rect = PreviewRect::new(title_x, cy, title_w, header_h);
 
         let thumb_frame_rect = PreviewRect::new(cx + card_pad_x, cy + header_h + 2, thumb_w, thumb_h);
         let thumb_draw_rect = fit_aspect_rect(thumb_frame_rect, item.window_w, item.window_h);
@@ -968,6 +968,33 @@ pub fn render_taskbar_hover_preview_rgba32(
     anchor_button_rect: PreviewRect,
     items: &[ThumbnailItem<'_>],
 ) -> PreviewLayout {
+    render_taskbar_hover_preview_rgba32_with_text(
+        fb,
+        fb_w,
+        fb_h,
+        edition,
+        anchor_button_rect,
+        items,
+        |fb, fb_w, fb_h, rect, text, _font_family, _font_pt, color_argb| {
+            draw_bitmap_text(fb, fb_w, fb_h, rect, text, color_argb);
+        },
+    )
+}
+
+/// Renders the per-edition taskbar hover tooltip or live thumbnail preview
+/// using a caller-supplied TrueType text rasterizer for [`DrawCall::DrawText`].
+pub fn render_taskbar_hover_preview_rgba32_with_text<F>(
+    fb: &mut [u32],
+    fb_w: u32,
+    fb_h: u32,
+    edition: WindowsEdition,
+    anchor_button_rect: PreviewRect,
+    items: &[ThumbnailItem<'_>],
+    mut on_draw_text: F,
+) -> PreviewLayout
+where
+    F: FnMut(&mut [u32], u32, u32, PreviewRect, &str, &'static str, u8, u32),
+{
     let layout = compute_preview_layout(
         edition,
         anchor_button_rect,
@@ -1082,10 +1109,11 @@ pub fn render_taskbar_hover_preview_rgba32(
             DrawCall::DrawText {
                 rect,
                 text,
+                font_family,
+                font_pt,
                 color_argb,
-                ..
             } => {
-                draw_bitmap_text(fb, fb_w, fb_h, *rect, text, *color_argb);
+                on_draw_text(fb, fb_w, fb_h, *rect, text, font_family, *font_pt, *color_argb);
             }
             DrawCall::DrawCloseButton {
                 rect,
@@ -1720,7 +1748,7 @@ fn draw_bitmap_text(
     };
 
     let mut cur_x = rect.x;
-    let base_y = rect.y;
+    let base_y = rect.y + ((rect.h - GLYPH_H) / 2).max(0);
 
     for ch in text.chars().take(draw_count) {
         draw_glyph_5x7(fb, fb_w, fb_h, cur_x, base_y, ch, color);

@@ -642,12 +642,16 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		let sync_host_cursor = {
 			let (pic, sh, lhc) = (picture.clone(), shared.clone(), last_host_cursor.clone());
 			move |inside: bool| {
+				if !inside {
+					let mut cur = lhc.lock().unwrap();
+					if cur.is_some() {
+						*cur = None;
+						pic.set_cursor(None);
+					}
+					return;
+				}
 				if let Some(era) = cursor_era {
-					let raw = if inside {
-						sh.lock().unwrap().cursor_name.unwrap_or("arrow")
-					} else {
-						"arrow"
-					};
+					let raw = sh.lock().unwrap().cursor_name.unwrap_or("arrow");
 					let win_name = crate::win_cursors::css_to_win_cursor_name(raw);
 					let scale = crate::win_cursors::cursor_scale_for_widget(&pic);
 					let desired = Some((win_name, scale));
@@ -658,11 +662,9 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 					}
 					return;
 				}
-				let desired = if inside {
-					sh.lock().unwrap().cursor_name.filter(|&c| !c.is_empty() && c != "none" && c != "auto").map(|c| (c, 1u32))
-				} else {
-					None
-				};
+				let desired = sh.lock().unwrap().cursor_name
+					.filter(|&c| !c.is_empty() && c != "none" && c != "auto")
+					.map(|c| (c, 1u32));
 				let mut cur = lhc.lock().unwrap();
 				if *cur != desired {
 					*cur = desired;
@@ -693,10 +695,15 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 				*m = (gx, gy, m.2);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
 			});
-			let (sync_cur, pi) = (sync_host_cursor.clone(), pointer_inside.clone());
+			let (t, ms, sync_cur, pi) = (tx.clone(), mouse_state.clone(), sync_host_cursor.clone(), pointer_inside.clone());
 			motion.connect_leave(move |_| {
 				pi.set(false);
 				sync_cur(false);
+				let mut m = ms.lock().unwrap();
+				if m.2 != 0 {
+					m.2 = 0;
+					let _ = t.send(Input::Mouse(m.0, m.1, 0));
+				}
 			});
 		}
 		picture.add_controller(motion);
@@ -732,16 +739,15 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 				*m = (gx, gy, m.2 & !bit);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
 			});
-			let (t, ms, pb) = (tx.clone(), mouse_state.clone(), pressed_btn.clone());
+			let (t, ms, pb, sync_cur, pi) = (tx.clone(), mouse_state.clone(), pressed_btn.clone(), sync_host_cursor.clone(), pointer_inside.clone());
 			click.connect_cancel(move |_, _| {
-				let used = pb.replace(0);
-				let bit = match used { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
-				if bit == 0 { return; }
+				pb.set(0);
 				let mut m = ms.lock().unwrap();
-				if m.2 & bit != 0 {
-					*m = (m.0, m.1, m.2 & !bit);
-					let _ = t.send(Input::Mouse(m.0, m.1, m.2));
+				if m.2 != 0 {
+					*m = (m.0, m.1, 0);
+					let _ = t.send(Input::Mouse(m.0, m.1, 0));
 				}
+				sync_cur(pi.get());
 			});
 		}
 		picture.add_controller(click);

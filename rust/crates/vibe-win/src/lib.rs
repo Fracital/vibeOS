@@ -82,6 +82,7 @@ pub mod drivers;
 pub mod dwm_api;
 pub mod dwm_exact;
 pub mod enterprise_mgmt;
+pub mod exe_hwnd_draw_parity;
 pub mod explorer_classic;
 pub mod explorer_hot;
 pub mod explorer_menus_exact;

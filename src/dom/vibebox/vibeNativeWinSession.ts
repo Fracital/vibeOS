@@ -132,6 +132,60 @@ export function wallpaperUrlForEdition(editionId: number): string | null {
 	}
 }
 
+export function wallpaperThumbnailUrlForEdition(editionId: number): string | null {
+	switch (editionId) {
+		case 6:
+			return '/icons/windows-real/thumbnails/winxp-bliss-256.jpg';
+		case 7:
+		case 8:
+			return '/icons/windows-real/thumbnails/win7-img0-256.jpg';
+		case 9:
+		case 10:
+			return '/icons/windows-real/thumbnails/win81-img0-256.jpg';
+		case 11:
+			return '/icons/windows-real/thumbnails/win10-img0-256.jpg';
+		case 12:
+			return '/icons/windows-real/thumbnails/win11-img0-256.jpg';
+		default:
+			return null;
+	}
+}
+
+export interface ThumbnailManifestEntry {
+	source: string;
+	kind: 'wallpaper' | 'icon';
+	thumbnails: Record<string, { path: string; width: number; height: number }>;
+}
+
+export interface ThumbnailManifest {
+	version: number;
+	root: string;
+	entries: Record<string, ThumbnailManifestEntry>;
+}
+
+let cachedThumbnailManifest: Promise<ThumbnailManifest | null> | null = null;
+
+export function loadThumbnailManifest(): Promise<ThumbnailManifest | null> {
+	if (cachedThumbnailManifest) return cachedThumbnailManifest;
+	cachedThumbnailManifest = (async () => {
+		if (typeof fetch !== 'function') return null;
+		try {
+			const res = await fetch(assetUrl('/icons/windows-real/thumbnails/manifest.json'));
+			if (!res.ok) return null;
+			return (await res.json()) as ThumbnailManifest;
+		} catch {
+			return null;
+		}
+	})();
+	return cachedThumbnailManifest;
+}
+
+export async function resolveThumbnailUrl(sourceKey: string, sizeKey: string): Promise<string | null> {
+	const manifest = await loadThumbnailManifest();
+	const entry = manifest?.entries?.[sourceKey];
+	return entry?.thumbnails?.[sizeKey]?.path ?? null;
+}
+
 export function wallpaperUrlForPreset(presetId: number, editionId: number): string | null {
 	switch (presetId) {
 		case 0:
@@ -367,7 +421,214 @@ export function iconSpecsForEdition(editionId: number): NativeIconSpec[] {
 			maxW: 48,
 			maxH: 48,
 		},
+		...(editionId === 7 || editionId === 8
+			? [
+					{ iconId: 27, name: 'aero-cap-min-normal', urls: ['/icons/windows-real/win7-aero/caption-min-normal.png'], maxW: 32, maxH: 24 },
+					{ iconId: 28, name: 'aero-cap-min-hover', urls: ['/icons/windows-real/win7-aero/caption-min-hover.png'], maxW: 32, maxH: 24 },
+					{ iconId: 29, name: 'aero-cap-min-pressed', urls: ['/icons/windows-real/win7-aero/caption-min-pressed.png'], maxW: 32, maxH: 24 },
+					{ iconId: 30, name: 'aero-cap-min-inactive', urls: ['/icons/windows-real/win7-aero/caption-min-inactive.png'], maxW: 32, maxH: 24 },
+					{ iconId: 31, name: 'aero-cap-max-normal', urls: ['/icons/windows-real/win7-aero/caption-max-normal.png'], maxW: 32, maxH: 24 },
+					{ iconId: 32, name: 'aero-cap-max-hover', urls: ['/icons/windows-real/win7-aero/caption-max-hover.png'], maxW: 32, maxH: 24 },
+					{ iconId: 33, name: 'aero-cap-max-pressed', urls: ['/icons/windows-real/win7-aero/caption-max-pressed.png'], maxW: 32, maxH: 24 },
+					{ iconId: 34, name: 'aero-cap-max-inactive', urls: ['/icons/windows-real/win7-aero/caption-max-inactive.png'], maxW: 32, maxH: 24 },
+					{ iconId: 35, name: 'aero-cap-restore-normal', urls: ['/icons/windows-real/win7-aero/caption-restore-normal.png'], maxW: 32, maxH: 24 },
+					{ iconId: 36, name: 'aero-cap-restore-hover', urls: ['/icons/windows-real/win7-aero/caption-restore-hover.png'], maxW: 32, maxH: 24 },
+					{ iconId: 37, name: 'aero-cap-restore-pressed', urls: ['/icons/windows-real/win7-aero/caption-restore-pressed.png'], maxW: 32, maxH: 24 },
+					{ iconId: 38, name: 'aero-cap-restore-inactive', urls: ['/icons/windows-real/win7-aero/caption-restore-inactive.png'], maxW: 32, maxH: 24 },
+					{ iconId: 39, name: 'aero-cap-close-normal', urls: ['/icons/windows-real/win7-aero/caption-close-normal.png'], maxW: 52, maxH: 24 },
+					{ iconId: 40, name: 'aero-cap-close-hover', urls: ['/icons/windows-real/win7-aero/caption-close-hover.png'], maxW: 52, maxH: 24 },
+					{ iconId: 41, name: 'aero-cap-close-pressed', urls: ['/icons/windows-real/win7-aero/caption-close-pressed.png'], maxW: 52, maxH: 24 },
+					{ iconId: 42, name: 'aero-cap-close-inactive', urls: ['/icons/windows-real/win7-aero/caption-close-inactive.png'], maxW: 52, maxH: 24 },
+				]
+			: []),
 	];
+}
+
+export interface EditionIconAtlas {
+	slug: string;
+	icons16: Map<string, string>;
+	icons32: Map<string, string>;
+}
+
+export interface CplIconAtlas {
+	slug: string;
+	icons16: Map<string, string>;
+	icons32: Map<string, string>;
+	icons48: Map<string, string>;
+}
+
+const EDITION_SOURCES_MANIFEST_SLUGS = new Set(['win31', 'win95', 'win98', 'winme', 'winnt4', 'win2k']);
+const CPL_SOURCES_MANIFEST_SLUGS = new Set([
+	'win95',
+	'win98',
+	'winme',
+	'winnt4',
+	'win2k',
+	'winxp',
+	'win7',
+	'win81',
+	'win10',
+	'win11',
+]);
+
+export function smallIconSpecsForEdition(editionId: number): NativeIconSpec[] {
+	const slug = iconSlugForEdition(editionId);
+	const isClassic32 =
+		slug === 'win95' || slug === 'win98' || slug === 'winme' || slug === 'winnt4' || slug === 'win2k';
+	const isWin31 = slug === 'win31';
+	const p = (dir: string, file: string): string => `/icons/windows-real/${dir}/${file}`;
+	const uniq = (list: string[]): string[] => Array.from(new Set(list));
+
+	const small = (base: string, classicBase = base): string[] =>
+		isClassic32
+			? uniq([p(slug, `${classicBase}-16.png`), p(slug, `${classicBase}-32.png`), p('winxp', `${base}.png`)])
+			: uniq([p(slug, `${base}-16.png`), p(slug, `${base}.png`), p('win7', `${base}.png`), p('winxp', `${base}.png`)]);
+
+	return [
+		{ iconId: 0, name: 'computer', urls: small('computer'), maxW: 16, maxH: 16 },
+		{
+			iconId: 1,
+			name: 'recycle-bin-empty',
+			urls: isClassic32
+				? uniq([p(slug, 'recycle-bin-16.png'), p(slug, 'recycle-bin-32.png')])
+				: uniq([p(slug, 'recycle-bin-empty-16.png'), p(slug, 'recycle-bin-empty.png')]),
+			maxW: 16,
+			maxH: 16,
+		},
+		{
+			iconId: 2,
+			name: 'cmd',
+			urls: isWin31
+				? uniq([p('win31', 'ms-dos.png'), p('win95', 'ms-dos-16.png')])
+				: slug === 'winnt4' || slug === 'win2k'
+					? uniq([p(slug, 'command-prompt-16.png'), p(slug, 'ms-dos-16.png'), p(slug, 'command-prompt-32.png')])
+					: isClassic32
+						? uniq([p(slug, 'ms-dos-16.png'), p(slug, 'ms-dos-32.png')])
+						: small('cmd'),
+			maxW: 16,
+			maxH: 16,
+		},
+		{ iconId: 3, name: 'notepad', urls: small('notepad'), maxW: 16, maxH: 16 },
+		{
+			iconId: 4,
+			name: 'explorer',
+			urls: isWin31 ? uniq([p('win31', 'file-manager.png'), p('win31', 'folder.png')]) : small('explorer'),
+			maxW: 16,
+			maxH: 16,
+		},
+		{ iconId: 5, name: 'folder', urls: small('folder'), maxW: 16, maxH: 16 },
+		{ iconId: 6, name: 'control-panel', urls: small('control-panel'), maxW: 16, maxH: 16 },
+		{ iconId: 7, name: 'network', urls: small('network'), maxW: 16, maxH: 16 },
+		{ iconId: 8, name: 'calc', urls: small('calc'), maxW: 16, maxH: 16 },
+		{
+			iconId: 9,
+			name: 'mspaint',
+			urls: isWin31 ? uniq([p('win31', 'paintbrush.png'), p('win95', 'paint-16.png')]) : small('mspaint', 'paint'),
+			maxW: 16,
+			maxH: 16,
+		},
+		{ iconId: 10, name: 'taskmgr', urls: small('taskmgr'), maxW: 16, maxH: 16 },
+		{ iconId: 11, name: 'browser', urls: small('browser', 'iexplore'), maxW: 16, maxH: 16 },
+		{ iconId: 12, name: 'run', urls: small('run'), maxW: 16, maxH: 16 },
+		{
+			iconId: 13,
+			name: 'help',
+			urls: isWin31 ? uniq([p('win31', 'winhelp.png'), p('win2k', 'help-16.png')]) : small('help'),
+			maxW: 16,
+			maxH: 16,
+		},
+		{ iconId: 14, name: 'search', urls: small('search', 'find-menu'), maxW: 16, maxH: 16 },
+		{ iconId: 17, name: 'hard-disk', urls: small('hard-disk'), maxW: 16, maxH: 16 },
+		{ iconId: 18, name: 'cd-drive', urls: small('cd-drive'), maxW: 16, maxH: 16 },
+		{ iconId: 19, name: 'floppy', urls: small('floppy'), maxW: 16, maxH: 16 },
+	];
+}
+
+export function cplIconUrl(editionId: number, applet: string, size: 16 | 32 | 48 = 32): string {
+	const slug = iconSlugForEdition(editionId);
+	if (slug === 'win31') {
+		return `/icons/windows-real/win31/${applet}.png`;
+	}
+	return `/icons/windows-real/cpl/${slug}/${applet}-${size}.png`;
+}
+
+const cachedEditionIconAtlases = new Map<string, Promise<EditionIconAtlas>>();
+const cachedCplIconAtlases = new Map<string, Promise<CplIconAtlas>>();
+
+export function loadEditionIconManifest(editionId: number): Promise<EditionIconAtlas> {
+	const slug = iconSlugForEdition(editionId);
+	const existing = cachedEditionIconAtlases.get(slug);
+	if (existing) return existing;
+	const promise = (async (): Promise<EditionIconAtlas> => {
+		const atlas: EditionIconAtlas = { slug, icons16: new Map(), icons32: new Map() };
+		if (!EDITION_SOURCES_MANIFEST_SLUGS.has(slug) || typeof fetch !== 'function') {
+			return atlas;
+		}
+		try {
+			const res = await fetch(assetUrl(`/icons/windows-real/${slug}/sources.json`));
+			if (!res.ok) return atlas;
+			const data = (await res.json()) as { sources?: Record<string, unknown> };
+			const sources = data?.sources;
+			if (sources && typeof sources === 'object') {
+				for (const filename of Object.keys(sources)) {
+					const url = `/icons/windows-real/${slug}/${filename}`;
+					if (filename.endsWith('-16.png')) {
+						atlas.icons16.set(filename.slice(0, -'-16.png'.length), url);
+					} else if (filename.endsWith('-32.png')) {
+						atlas.icons32.set(filename.slice(0, -'-32.png'.length), url);
+					} else if (filename.endsWith('.png')) {
+						atlas.icons32.set(filename.slice(0, -'.png'.length), url);
+					}
+				}
+			}
+		} catch {
+			// Ignore fetch errors in headless/offline environments.
+		}
+		return atlas;
+	})();
+	cachedEditionIconAtlases.set(slug, promise);
+	return promise;
+}
+
+export function loadCplIconManifest(editionId: number): Promise<CplIconAtlas> {
+	const slug = iconSlugForEdition(editionId);
+	const existing = cachedCplIconAtlases.get(slug);
+	if (existing) return existing;
+	const promise = (async (): Promise<CplIconAtlas> => {
+		const atlas: CplIconAtlas = { slug, icons16: new Map(), icons32: new Map(), icons48: new Map() };
+		if (!CPL_SOURCES_MANIFEST_SLUGS.has(slug) || typeof fetch !== 'function') {
+			return atlas;
+		}
+		const manifestUrls = [`/icons/windows-real/cpl/${slug}/sources.json`];
+		if (slug === 'winxp') {
+			manifestUrls.push('/icons/windows-real/cpl/winxp/categories.json');
+		}
+		for (const manifestUrl of manifestUrls) {
+			try {
+				const res = await fetch(assetUrl(manifestUrl));
+				if (!res.ok) continue;
+				const data = (await res.json()) as { sources?: Record<string, unknown> };
+				const sources = data?.sources;
+				if (sources && typeof sources === 'object') {
+					for (const filename of Object.keys(sources)) {
+						const url = `/icons/windows-real/cpl/${slug}/${filename}`;
+						if (filename.endsWith('-16.png')) {
+							atlas.icons16.set(filename.slice(0, -'-16.png'.length), url);
+						} else if (filename.endsWith('-32.png')) {
+							atlas.icons32.set(filename.slice(0, -'-32.png'.length), url);
+						} else if (filename.endsWith('-48.png')) {
+							atlas.icons48.set(filename.slice(0, -'-48.png'.length), url);
+						}
+					}
+				}
+			} catch {
+				// Ignore fetch errors in headless/offline environments.
+			}
+		}
+		return atlas;
+	})();
+	cachedCplIconAtlases.set(slug, promise);
+	return promise;
 }
 
 export function mapNativeCursorName(raw: string | null | undefined): string {
@@ -1093,6 +1354,8 @@ export class VibeNativeWinSession implements VmSession {
 		const wasm = this.wasm;
 		const handle = this.handle;
 		if (!wasm || !handle || typeof wasm.vibe_native_win_set_icon_rgba !== 'function') return;
+		void loadEditionIconManifest(editionId);
+		void loadCplIconManifest(editionId);
 		const specs = iconSpecsForEdition(editionId);
 		void Promise.allSettled(
 			specs.map(async (spec) => {
@@ -1370,14 +1633,24 @@ export class VibeNativeWinSession implements VmSession {
 		};
 		const releaseButtons = (): void => {
 			detachWindowDrag();
-			if (this.buttons === 0) return;
-			this.buttons = 0;
-			lastSentButtons = 0;
-			if (this.mouseEnabled && this.wasm && this.handle && this.running && !this.paused) {
-				if (this.wasm.vibe_native_win_mouse(this.handle, lastGuestX, lastGuestY, 0) !== 0) {
-					this.schedulePaint();
+			if (this.buttons !== 0) {
+				this.buttons = 0;
+				lastSentButtons = 0;
+				if (this.mouseEnabled && this.wasm && this.handle && this.running && !this.paused) {
+					if (this.wasm.vibe_native_win_mouse(this.handle, lastGuestX, lastGuestY, 0) !== 0) {
+						this.schedulePaint();
+					}
 				}
 			}
+			this.syncWasmCursor();
+		};
+		const onPointerLeave = (): void => {
+			if (this.buttons === 0) {
+				this.resetCursor();
+			}
+		};
+		const onLostCapture = (): void => {
+			releaseButtons();
 		};
 		const onWheel = (ev: WheelEvent): void => {
 			if (!this.mouseEnabled || !this.wasm || !this.handle || !this.running || this.paused) return;
@@ -1393,6 +1666,7 @@ export class VibeNativeWinSession implements VmSession {
 		const onContext = (ev: Event): void => ev.preventDefault();
 		const onBlur = (): void => {
 			releaseButtons();
+			this.resetCursor();
 			const codes = this.keyTracker.releaseAll();
 			if (codes.length > 0) deliverScancodes(codes);
 		};
@@ -1404,6 +1678,8 @@ export class VibeNativeWinSession implements VmSession {
 		canvas.addEventListener('pointerdown', onButtons);
 		canvas.addEventListener('pointerup', onButtons);
 		canvas.addEventListener('pointercancel', releaseButtons);
+		canvas.addEventListener('pointerleave', onPointerLeave);
+		canvas.addEventListener('lostpointercapture', onLostCapture);
 		canvas.addEventListener('wheel', onWheel, { passive: false });
 		canvas.addEventListener('contextmenu', onContext);
 
@@ -1423,6 +1699,8 @@ export class VibeNativeWinSession implements VmSession {
 			canvas.removeEventListener('pointerdown', onButtons);
 			canvas.removeEventListener('pointerup', onButtons);
 			canvas.removeEventListener('pointercancel', releaseButtons);
+			canvas.removeEventListener('pointerleave', onPointerLeave);
+			canvas.removeEventListener('lostpointercapture', onLostCapture);
 			canvas.removeEventListener('wheel', onWheel);
 			canvas.removeEventListener('contextmenu', onContext);
 		});

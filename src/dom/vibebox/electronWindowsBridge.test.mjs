@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const {
+	APP_BUNDLES_INDEX_URL,
+	DRIVE_SOURCES_MANIFEST_URL,
 	ELECTRON_WINDOWS_APPS,
 	ELECTRON_WINDOWS_APP_LIST,
 	ElectronWindowsHost,
 	clampWindowBounds,
+	parseSourceMetadata,
 	resolveElectronWindowsApp,
 	resolveWindowsEditionChrome,
 } = await import('./electronWindowsBridge.ts');
@@ -375,4 +378,33 @@ test('ElectronWindowsHost opens all 7 apps across all 15 editions with controls,
 	host.dispose();
 	assert.equal(screen.children.length, 0);
 	assert.equal(host.openApp('vscode', 11), null);
+});
+
+test('ELECTRON_WINDOWS_APPS payload, manifest, source, license, and stamp URLs exist and parse', () => {
+	assert.equal(APP_BUNDLES_INDEX_URL, '/app-bundles/index.json');
+	assert.ok(existsSync(join(publicDir, DRIVE_SOURCES_MANIFEST_URL.slice(1))));
+
+	for (const spec of ELECTRON_WINDOWS_APP_LIST) {
+		if (spec.id === 'prism-launcher') continue;
+		for (const url of [
+			spec.bootScriptUrl,
+			spec.manifestUrl,
+			spec.sourceUrl,
+			spec.licenseUrl,
+			...spec.payloadUrls,
+			...spec.stampUrls,
+		]) {
+			if (!url) continue;
+			const abs = join(publicDir, url.slice(1));
+			assert.ok(existsSync(abs), `missing asset for ${spec.id}: ${url}`);
+		}
+		if (spec.sourceUrl) {
+			const raw = readFileSync(join(publicDir, spec.sourceUrl.slice(1)), 'utf8');
+			const meta = parseSourceMetadata(raw);
+			assert.ok(
+				meta.version || meta.release || meta.upstream,
+				`expected parsed provenance from ${spec.sourceUrl}`
+			);
+		}
+	}
 });

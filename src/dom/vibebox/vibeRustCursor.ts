@@ -120,7 +120,252 @@ export function hasBakedCursorShadow(rgba: Uint8ClampedArray | Uint8Array): bool
 	return false;
 }
 
+export type CursorScheme =
+	| 'normal'
+	| 'large'
+	| 'extra_large'
+	| 'inverted'
+	| 'inverted_large'
+	| 'inverted_extra_large'
+	| 'black'
+	| 'black_large'
+	| 'black_extra_large'
+	| 'standard_large'
+	| 'standard_extra_large';
+
+export const CURSOR_SCHEMES: readonly { id: CursorScheme; label: string }[] = Object.freeze([
+	{ id: 'normal', label: 'Windows Aero (system scheme)' },
+	{ id: 'large', label: 'Windows Aero (large)' },
+	{ id: 'extra_large', label: 'Windows Aero (extra large)' },
+	{ id: 'inverted', label: 'Windows Inverted' },
+	{ id: 'inverted_large', label: 'Windows Inverted (large)' },
+	{ id: 'inverted_extra_large', label: 'Windows Inverted (extra large)' },
+	{ id: 'black', label: 'Windows Black' },
+	{ id: 'black_large', label: 'Windows Black (large)' },
+	{ id: 'black_extra_large', label: 'Windows Black (extra large)' },
+	{ id: 'standard_large', label: 'Windows Standard (large)' },
+	{ id: 'standard_extra_large', label: 'Windows Standard (extra large)' },
+]);
+
+const SCHEME_FILE_CANDIDATES: Readonly<Record<string, Readonly<Partial<Record<CursorScheme, readonly string[]>>>>> = {
+	arrow: {
+		normal: ['aero_arrow.cur'],
+		large: ['aero_arrow_l.cur', 'larrow.cur', 'arrow_m.cur'],
+		extra_large: ['aero_arrow_xl.cur', 'arrow_l.cur'],
+		inverted: ['arrow_i.cur'],
+		inverted_large: ['arrow_im.cur'],
+		inverted_extra_large: ['arrow_il.cur'],
+		black: ['arrow_r.cur'],
+		black_large: ['arrow_rm.cur'],
+		black_extra_large: ['arrow_rl.cur'],
+		standard_large: ['larrow.cur', 'arrow_m.cur'],
+		standard_extra_large: ['arrow_l.cur'],
+	},
+	ibeam: {
+		large: ['libeam.cur', 'beam_m.cur'],
+		extra_large: ['beam_l.cur', 'libeam.cur'],
+		inverted: ['beam_i.cur'],
+		inverted_large: ['beam_im.cur'],
+		inverted_extra_large: ['beam_il.cur'],
+		black: ['beam_r.cur'],
+		black_large: ['beam_rm.cur'],
+		black_extra_large: ['beam_rl.cur'],
+		standard_large: ['libeam.cur', 'beam_m.cur'],
+		standard_extra_large: ['beam_l.cur'],
+	},
+	wait: {
+		normal: ['aero_busy.ani'],
+		large: ['aero_busy_l.ani', 'lwait.cur', 'busy_m.cur'],
+		extra_large: ['aero_busy_xl.ani', 'busy_l.cur'],
+		inverted: ['busy_i.cur'],
+		inverted_large: ['busy_im.cur'],
+		inverted_extra_large: ['busy_il.cur'],
+		black: ['busy_r.cur'],
+		black_large: ['busy_rm.cur'],
+		black_extra_large: ['busy_rl.cur'],
+		standard_large: ['lwait.cur', 'busy_m.cur'],
+		standard_extra_large: ['busy_l.cur'],
+	},
+	appstarting: {
+		normal: ['aero_working.ani'],
+		large: ['aero_working_l.ani', 'lappstrt.cur', 'wait_m.cur'],
+		extra_large: ['aero_working_xl.ani', 'wait_l.cur'],
+		inverted: ['wait_i.cur'],
+		inverted_large: ['wait_im.cur'],
+		inverted_extra_large: ['wait_il.cur'],
+		black: ['wait_r.cur'],
+		black_large: ['wait_rm.cur'],
+		black_extra_large: ['wait_rl.cur'],
+		standard_large: ['lappstrt.cur', 'wait_m.cur'],
+		standard_extra_large: ['wait_l.cur'],
+	},
+	cross: {
+		large: ['lcross.cur', 'cross_m.cur'],
+		extra_large: ['cross_l.cur', 'lcross.cur'],
+		inverted: ['cross_i.cur'],
+		inverted_large: ['cross_im.cur'],
+		inverted_extra_large: ['cross_il.cur'],
+		black: ['cross_r.cur'],
+		black_large: ['cross_rm.cur'],
+		black_extra_large: ['cross_rl.cur'],
+		standard_large: ['lcross.cur', 'cross_m.cur'],
+		standard_extra_large: ['cross_l.cur'],
+	},
+	uparrow: {
+		normal: ['aero_up.cur'],
+		large: ['aero_up_l.cur', 'up_m.cur'],
+		extra_large: ['aero_up_xl.cur', 'up_l.cur'],
+		inverted: ['up_i.cur'],
+		inverted_large: ['up_im.cur'],
+		inverted_extra_large: ['up_il.cur'],
+		black: ['up_r.cur'],
+		black_large: ['up_rm.cur'],
+		black_extra_large: ['up_rl.cur'],
+		standard_large: ['up_m.cur'],
+		standard_extra_large: ['up_l.cur'],
+	},
+	sizenwse: {
+		normal: ['aero_nwse.cur'],
+		large: ['aero_nwse_l.cur', 'lnwse.cur', 'size2_m.cur'],
+		extra_large: ['aero_nwse_xl.cur', 'size2_l.cur'],
+		inverted: ['size2_i.cur'],
+		inverted_large: ['size2_im.cur'],
+		inverted_extra_large: ['size2_il.cur'],
+		black: ['size2_r.cur'],
+		black_large: ['size2_rm.cur'],
+		black_extra_large: ['size2_rl.cur'],
+		standard_large: ['lnwse.cur', 'size2_m.cur'],
+		standard_extra_large: ['size2_l.cur'],
+	},
+	sizenesw: {
+		normal: ['aero_nesw.cur'],
+		large: ['aero_nesw_l.cur', 'lnesw.cur', 'size1_m.cur'],
+		extra_large: ['aero_nesw_xl.cur', 'size1_l.cur'],
+		inverted: ['size1_i.cur'],
+		inverted_large: ['size1_im.cur'],
+		inverted_extra_large: ['size1_il.cur'],
+		black: ['size1_r.cur'],
+		black_large: ['size1_rm.cur'],
+		black_extra_large: ['size1_rl.cur'],
+		standard_large: ['lnesw.cur', 'size1_m.cur'],
+		standard_extra_large: ['size1_l.cur'],
+	},
+	sizewe: {
+		normal: ['aero_ew.cur'],
+		large: ['aero_ew_l.cur', 'lwe.cur', 'size3_m.cur'],
+		extra_large: ['aero_ew_xl.cur', 'size3_l.cur'],
+		inverted: ['size3_i.cur'],
+		inverted_large: ['size3_im.cur'],
+		inverted_extra_large: ['size3_il.cur'],
+		black: ['size3_r.cur'],
+		black_large: ['size3_rm.cur'],
+		black_extra_large: ['size3_rl.cur'],
+		standard_large: ['lwe.cur', 'size3_m.cur'],
+		standard_extra_large: ['size3_l.cur'],
+	},
+	sizens: {
+		normal: ['aero_ns.cur'],
+		large: ['aero_ns_l.cur', 'lns.cur', 'size4_m.cur'],
+		extra_large: ['aero_ns_xl.cur', 'size4_l.cur'],
+		inverted: ['size4_i.cur'],
+		inverted_large: ['size4_im.cur'],
+		inverted_extra_large: ['size4_il.cur'],
+		black: ['size4_r.cur'],
+		black_large: ['size4_rm.cur'],
+		black_extra_large: ['size4_rl.cur'],
+		standard_large: ['lns.cur', 'size4_m.cur'],
+		standard_extra_large: ['size4_l.cur'],
+	},
+	sizeall: {
+		normal: ['aero_move.cur'],
+		large: ['aero_move_l.cur', 'lmove.cur', 'move_m.cur'],
+		extra_large: ['aero_move_xl.cur', 'move_l.cur'],
+		inverted: ['move_i.cur'],
+		inverted_large: ['move_im.cur'],
+		inverted_extra_large: ['move_il.cur'],
+		black: ['move_r.cur'],
+		black_large: ['move_rm.cur'],
+		black_extra_large: ['move_rl.cur'],
+		standard_large: ['lmove.cur', 'move_m.cur'],
+		standard_extra_large: ['move_l.cur'],
+	},
+	no: {
+		normal: ['aero_unavail.cur'],
+		large: ['aero_unavail_l.cur', 'lnodrop.cur', 'no_m.cur'],
+		extra_large: ['aero_unavail_xl.cur', 'no_l.cur'],
+		inverted: ['no_i.cur'],
+		inverted_large: ['no_im.cur'],
+		inverted_extra_large: ['no_il.cur'],
+		black: ['no_r.cur'],
+		black_large: ['no_rm.cur'],
+		black_extra_large: ['no_rl.cur'],
+		standard_large: ['lnodrop.cur', 'no_m.cur'],
+		standard_extra_large: ['no_l.cur'],
+	},
+	hand: {
+		normal: ['aero_link.cur'],
+		large: ['aero_link_l.cur'],
+		extra_large: ['aero_link_xl.cur'],
+		inverted: ['aero_link_i.cur'],
+		inverted_large: ['aero_link_im.cur'],
+		inverted_extra_large: ['aero_link_il.cur'],
+	},
+	help: {
+		normal: ['aero_helpsel.cur'],
+		large: ['aero_helpsel_l.cur', 'help_m.cur'],
+		extra_large: ['aero_helpsel_xl.cur', 'help_l.cur'],
+		inverted: ['help_i.cur'],
+		inverted_large: ['help_im.cur'],
+		inverted_extra_large: ['help_il.cur'],
+		black: ['help_r.cur'],
+		black_large: ['help_rm.cur'],
+		black_extra_large: ['help_rl.cur'],
+		standard_large: ['help_m.cur'],
+		standard_extra_large: ['help_l.cur'],
+	},
+	nwpen: {
+		normal: ['aero_pen.cur'],
+		large: ['aero_pen_l.cur', 'pen_m.cur'],
+		extra_large: ['aero_pen_xl.cur', 'pen_l.cur'],
+		inverted: ['pen_i.cur'],
+		inverted_large: ['pen_im.cur'],
+		inverted_extra_large: ['pen_il.cur'],
+		black: ['pen_r.cur'],
+		black_large: ['pen_rm.cur'],
+		black_extra_large: ['pen_rl.cur'],
+		standard_large: ['pen_m.cur'],
+		standard_extra_large: ['pen_l.cur'],
+	},
+	person: {
+		normal: ['aero_person.cur'],
+		large: ['aero_person_l.cur', 'lperson.cur', 'person_m.cur'],
+		extra_large: ['aero_person_xl.cur', 'person_l.cur'],
+		inverted: ['person_i.cur'],
+		inverted_large: ['person_im.cur'],
+		inverted_extra_large: ['person_il.cur'],
+		black: ['person_r.cur'],
+		black_large: ['person_rm.cur'],
+		black_extra_large: ['person_rl.cur'],
+		standard_large: ['lperson.cur', 'person_m.cur'],
+		standard_extra_large: ['person_l.cur'],
+	},
+	pin: {
+		normal: ['aero_pin.cur'],
+		large: ['aero_pin_l.cur', 'lpin.cur', 'pin_m.cur'],
+		extra_large: ['aero_pin_xl.cur', 'pin_l.cur'],
+		inverted: ['pin_i.cur'],
+		inverted_large: ['pin_im.cur'],
+		inverted_extra_large: ['pin_il.cur'],
+		black: ['pin_r.cur'],
+		black_large: ['pin_rm.cur'],
+		black_extra_large: ['pin_rl.cur'],
+		standard_large: ['lpin.cur', 'pin_m.cur'],
+		standard_extra_large: ['pin_l.cur'],
+	},
+};
+
 const sets = new Map<string, Promise<Record<string, CursorEntry> | null>>();
+const fileSets = new Map<string, Promise<Record<string, CursorEntry> | null>>();
 
 function loadSet(set: string): Promise<Record<string, CursorEntry> | null> {
 	let p = sets.get(set);
@@ -131,6 +376,40 @@ function loadSet(set: string): Promise<Record<string, CursorEntry> | null> {
 		sets.set(set, p);
 	}
 	return p;
+}
+
+export function loadCursorFiles(set: string): Promise<Record<string, CursorEntry> | null> {
+	let p = fileSets.get(set);
+	if (!p) {
+		p = fetch(`/vibedos-boot/cursors-${encodeURIComponent(set)}/files.json`)
+			.then((r) => (r.ok ? (r.json() as Promise<Record<string, CursorEntry>>) : null))
+			.catch(() => null);
+		fileSets.set(set, p);
+	}
+	return p;
+}
+
+export function resolveCursorVariant(
+	name: string,
+	scheme: CursorScheme,
+	baseEntries: Record<string, CursorEntry> | null,
+	fileEntries: Record<string, CursorEntry> | null
+): CursorEntry | null {
+	const candidates = SCHEME_FILE_CANDIDATES[name]?.[scheme];
+	if (scheme !== 'normal' && candidates && fileEntries) {
+		for (const key of candidates) {
+			const hit = fileEntries[key];
+			if (hit) return hit;
+		}
+	}
+	if (baseEntries?.[name]) return baseEntries[name];
+	if (candidates && fileEntries) {
+		for (const key of candidates) {
+			const hit = fileEntries[key];
+			if (hit) return hit;
+		}
+	}
+	return null;
 }
 
 function rgbaToUrl(width: number, height: number, rgba: Uint8Array): string | null {
@@ -166,6 +445,9 @@ function hashCursorRgba(rgba: Uint8Array): number {
 export class RustCursor {
 	private current: CursorBitmap | null = null;
 	private era: string | null = null;
+	private scheme: CursorScheme = 'normal';
+	private lastSet: string | null = null;
+	private lastName: string | null = null;
 	private hidden = false;
 	private known = false;
 	private guestDrawsCursor = false;
@@ -217,9 +499,23 @@ export class RustCursor {
 		this.apply();
 	}
 
+	setScheme(scheme: CursorScheme): void {
+		if (this.scheme === scheme) return;
+		this.scheme = scheme;
+		if (this.lastSet && this.lastName) {
+			this.shape(this.lastSet, this.lastName, this.hidden);
+		}
+	}
+
+	getScheme(): CursorScheme {
+		return this.scheme;
+	}
+
 	shape(set: string, name: string | null, hidden: boolean): void {
 		const seq = ++this.seq;
 		this.era = set.trim().toLowerCase() || null;
+		this.lastSet = set;
+		this.lastName = name;
 		this.hidden = hidden;
 		if (!name) {
 			// an application's own cursor the host has no image for: the era arrow stays
@@ -228,15 +524,25 @@ export class RustCursor {
 			this.apply();
 			return;
 		}
-		void loadSet(set).then((entries) => {
-			if (seq !== this.seq) return;
-			const e = entries?.[name];
-			this.known = Boolean(e);
-			this.current = e
-				? { url: `/vibedos-boot/cursors-${set}/${e.file ?? `${name}.png`}`, width: e.width, height: e.height, hotX: e.hotX, hotY: e.hotY, name }
-				: null;
-			this.apply();
-		});
+		const activeScheme = this.scheme;
+		void Promise.all([loadSet(set), activeScheme === 'normal' ? Promise.resolve(null) : loadCursorFiles(set)]).then(
+			([entries, files]) => {
+				if (seq !== this.seq) return;
+				const e = resolveCursorVariant(name, activeScheme, entries, files);
+				this.known = Boolean(e);
+				this.current = e
+					? {
+							url: `/vibedos-boot/cursors-${set}/${e.file ?? `${name}.png`}`,
+							width: e.width,
+							height: e.height,
+							hotX: e.hotX,
+							hotY: e.hotY,
+							name,
+						}
+					: null;
+				this.apply();
+			}
+		);
 	}
 
 	image(id: number, width: number, height: number, hotX: number, hotY: number, rgba: Uint8Array | null): void {

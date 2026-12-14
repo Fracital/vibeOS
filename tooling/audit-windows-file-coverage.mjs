@@ -180,12 +180,17 @@ function extractPeRsrcLoaderKnowledge(readers) {
 	const info = {
 		relPath: peReader ? peReader.relPath : null,
 		editionIcons: new Set(),
+		editionDynamicPng16: false,
+		editionDynamicPng32: false,
+		editionDynamicPngAny: false,
 		commonIcons: new Set(),
 		wallpapers: new Set(),
 		banners: new Set(),
 		win7Aero: new Set(),
 		cplExact: new Set(),
+		cplDynamicSuffix16: false,
 		cplDynamicSuffix32: false,
+		cplDynamicSuffix48: false,
 	};
 	if (!peReader) return info;
 
@@ -223,9 +228,26 @@ function extractPeRsrcLoaderKnowledge(readers) {
 		}
 	}
 
-	// Dynamic strip_suffix("-32.png") in cpl_dirs loop
+	// Dynamic ed_dir scan into pack.icons_16 / pack.icons_32
+	if (body.includes('pack.icons_16.insert') && body.includes('strip_suffix("-16.png")')) {
+		info.editionDynamicPng16 = true;
+	}
+	if (body.includes('pack.icons_32.insert') && body.includes('strip_suffix("-32.png")')) {
+		info.editionDynamicPng32 = true;
+	}
+	if (body.includes('pack.icons_32.insert') && body.includes('strip_suffix(".png")')) {
+		info.editionDynamicPngAny = true;
+	}
+
+	// Dynamic strip_suffix in cpl_dirs loop
+	if (body.includes('pack.cpl_icons_16.insert') && body.includes('strip_suffix("-16.png")')) {
+		info.cplDynamicSuffix16 = true;
+	}
 	if (body.includes('strip_suffix("-32.png")')) {
 		info.cplDynamicSuffix32 = true;
+	}
+	if (body.includes('pack.cpl_icons_48.insert') && body.includes('strip_suffix("-48.png")')) {
+		info.cplDynamicSuffix48 = true;
 	}
 
 	// load_from / load_from_any / load_drive_icon
@@ -253,6 +275,8 @@ function extractVibeNativeWinSessionKnowledge(readers) {
 		relPath: tsReader ? tsReader.relPath : null,
 		editionIconsAll: new Set(),
 		editionIconsSpecific: new Map(), // edition -> Set<filename>
+		editionManifestSlugs: new Set(),
+		cplManifestSlugs: new Set(),
 		commonIcons: new Set(),
 		wallpapers: new Set(),
 		banners: new Set(),
@@ -287,6 +311,28 @@ function extractVibeNativeWinSessionKnowledge(readers) {
 		const classicBase = m[2] ?? base;
 		info.editionIconsAll.add(`${base}.png`);
 		info.editionIconsAll.add(`${classicBase}-32.png`);
+	}
+
+	// small('base') -> base-16.png and classicBase-16.png across all editions
+	for (const m of code.matchAll(/\bsmall\(\s*'([^']+)'(?:\s*,\s*'([^']+)')?\s*\)/g)) {
+		const base = m[1];
+		const classicBase = m[2] ?? base;
+		info.editionIconsAll.add(`${base}-16.png`);
+		info.editionIconsAll.add(`${classicBase}-16.png`);
+	}
+
+	// Dynamic edition/CPL manifest readers (sources.json / categories.json)
+	const edManifestMatch = code.match(/EDITION_SOURCES_MANIFEST_SLUGS\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+	if (edManifestMatch && code.includes('/icons/windows-real/${slug}/sources.json')) {
+		for (const lit of extractStringLiterals(edManifestMatch[1])) {
+			info.editionManifestSlugs.add(lit);
+		}
+	}
+	const cplManifestMatch = code.match(/CPL_SOURCES_MANIFEST_SLUGS\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+	if (cplManifestMatch && code.includes('/icons/windows-real/cpl/${slug}/sources.json')) {
+		for (const lit of extractStringLiterals(cplManifestMatch[1])) {
+			info.cplManifestSlugs.add(lit);
+		}
 	}
 
 	// p(slug, 'file.png') -> across all editions
@@ -335,14 +381,44 @@ function extractSystemDialogsKnowledge(readers) {
 	return { relPath: dlgReader.relPath, wallpapersAndThumbs };
 }
 
+function extractThumbnailManifestReaders(readers) {
+	const manifestReaders = [];
+	for (const r of readers) {
+		if (r.code.includes('thumbnails/manifest.json')) {
+			manifestReaders.push(r.relPath);
+		}
+	}
+	const manifestPaths = new Set();
+	const manifestAbs = path.join(REPO_ROOT, 'public/icons/windows-real/thumbnails/manifest.json');
+	if (fs.existsSync(manifestAbs)) {
+		try {
+			const parsed = JSON.parse(fs.readFileSync(manifestAbs, 'utf8'));
+			for (const entry of Object.values(parsed.entries ?? {})) {
+				for (const t of Object.values(entry?.thumbnails ?? {})) {
+					if (typeof t?.path === 'string' && t.path.startsWith('/')) {
+						manifestPaths.add(`public${t.path}`);
+					}
+				}
+			}
+		} catch {
+			// ignore malformed json
+		}
+	}
+	return { manifestReaders, manifestPaths };
+}
+
 function extractCursorReaders(readers) {
 	const cursorJsonReaders = [];
+	const cursorFilesJsonReaders = [];
 	for (const r of readers) {
 		if (r.code.includes('cursors.json')) {
 			cursorJsonReaders.push(r.relPath);
+			if (r.code.includes('files.json')) {
+				cursorFilesJsonReaders.push(r.relPath);
+			}
 		}
 	}
-	return cursorJsonReaders;
+	return { cursorJsonReaders, cursorFilesJsonReaders };
 }
 
 function editionFromBannerOrWallpaper(filename) {
@@ -499,6 +575,19 @@ function collectAllAssets() {
 				// ignore malformed json
 			}
 		}
+		const filesManifestPath = path.join(absDir, 'files.json');
+		const variantFiles = new Set();
+		if (fs.existsSync(filesManifestPath)) {
+			try {
+				const parsed = JSON.parse(fs.readFileSync(filesManifestPath, 'utf8'));
+				for (const [name, entry] of Object.entries(parsed)) {
+					const file = (entry && typeof entry === 'object' && entry.file) ? entry.file : `${name}.png`;
+					variantFiles.add(file);
+				}
+			} catch {
+				// ignore malformed json
+			}
+		}
 		for (const absPath of walkFiles(absDir)) {
 			const relPath = toPosix(path.relative(REPO_ROOT, absPath));
 			const filename = path.basename(absPath);
@@ -511,6 +600,7 @@ function collectAllAssets() {
 				subPath: filename,
 				cursorEra: cdir.era,
 				inCursorManifest: filename === 'cursors.json' || mappedFiles.has(filename),
+				inCursorFilesManifest: filename === 'files.json' || variantFiles.has(filename),
 				size,
 				missingCategory: 'cursors',
 				missingReason: 'Alternate cursor scheme or DPI size variant (_l/_xl/inverted/classic) not mapped in cursors.json or Mouse Properties cursor scheme picker',
@@ -604,7 +694,8 @@ function auditAssets(assets, readers) {
 	const tsInfo = extractVibeNativeWinSessionKnowledge(readers);
 	const fontInfo = extractNativeEngineFontKnowledge(readers);
 	const dlgInfo = extractSystemDialogsKnowledge(readers);
-	const cursorJsonReaders = extractCursorReaders(readers);
+	const thumbInfo = extractThumbnailManifestReaders(readers);
+	const { cursorJsonReaders, cursorFilesJsonReaders } = extractCursorReaders(readers);
 
 	const results = [];
 
@@ -622,8 +713,19 @@ function auditAssets(assets, readers) {
 
 		// 2. Group-specific dynamic loader checks
 		if (asset.group.startsWith('windows-real/') && VALID_EDITIONS.has(asset.edition) && asset.group === `windows-real/${asset.edition}`) {
-			if (peInfo.relPath && peInfo.editionIcons.has(asset.filename)) {
-				matchedReaders.add(peInfo.relPath);
+			if (peInfo.relPath) {
+				if (peInfo.editionIcons.has(asset.filename)) {
+					matchedReaders.add(peInfo.relPath);
+				}
+				if (peInfo.editionDynamicPng16 && asset.filename.endsWith('-16.png')) {
+					matchedReaders.add(peInfo.relPath);
+				}
+				if (peInfo.editionDynamicPng32 && asset.filename.endsWith('-32.png')) {
+					matchedReaders.add(peInfo.relPath);
+				}
+				if (peInfo.editionDynamicPngAny && asset.filename.endsWith('.png')) {
+					matchedReaders.add(peInfo.relPath);
+				}
 			}
 			if (tsInfo.relPath) {
 				if (tsInfo.editionIconsAll.has(asset.filename)) {
@@ -631,6 +733,9 @@ function auditAssets(assets, readers) {
 				}
 				const specific = tsInfo.editionIconsSpecific.get(asset.edition);
 				if (specific && specific.has(asset.filename)) {
+					matchedReaders.add(tsInfo.relPath);
+				}
+				if (tsInfo.editionManifestSlugs.has(asset.edition) && (asset.filename === 'sources.json' || asset.filename.endsWith('.png'))) {
 					matchedReaders.add(tsInfo.relPath);
 				}
 			}
@@ -667,11 +772,28 @@ function auditAssets(assets, readers) {
 			}
 		} else if (asset.group.startsWith('windows-real/cpl/')) {
 			if (peInfo.relPath) {
+				if (peInfo.cplDynamicSuffix16 && asset.filename.endsWith('-16.png')) {
+					matchedReaders.add(peInfo.relPath);
+				}
 				if (peInfo.cplDynamicSuffix32 && asset.filename.endsWith('-32.png')) {
+					matchedReaders.add(peInfo.relPath);
+				}
+				if (peInfo.cplDynamicSuffix48 && asset.filename.endsWith('-48.png')) {
 					matchedReaders.add(peInfo.relPath);
 				}
 				if (peInfo.cplExact.has(asset.filename)) {
 					matchedReaders.add(peInfo.relPath);
+				}
+			}
+			if (tsInfo.relPath && tsInfo.cplManifestSlugs.has(asset.edition)) {
+				if (
+					asset.filename === 'sources.json' ||
+					(asset.edition === 'winxp' && asset.filename === 'categories.json') ||
+					asset.filename.endsWith('-16.png') ||
+					asset.filename.endsWith('-32.png') ||
+					asset.filename.endsWith('-48.png')
+				) {
+					matchedReaders.add(tsInfo.relPath);
 				}
 			}
 		} else if (asset.group === 'windows-real/thumbnails') {
@@ -681,9 +803,19 @@ function auditAssets(assets, readers) {
 					matchedReaders.add(dlgInfo.relPath);
 				}
 			}
+			if (asset.filename === 'manifest.json' || thumbInfo.manifestPaths.has(asset.path)) {
+				for (const tr of thumbInfo.manifestReaders) {
+					matchedReaders.add(tr);
+				}
+			}
 		} else if (asset.group.startsWith('cursors/')) {
 			if (asset.inCursorManifest) {
 				for (const cr of cursorJsonReaders) {
+					matchedReaders.add(cr);
+				}
+			}
+			if (asset.inCursorFilesManifest) {
+				for (const cr of cursorFilesJsonReaders) {
 					matchedReaders.add(cr);
 				}
 			}

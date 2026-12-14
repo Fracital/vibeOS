@@ -768,7 +768,12 @@ pub struct WindowsAssetPack {
     pub cpl_appearance: Option<RgbaSprite>,
     pub cpl_clock: Option<RgbaSprite>,
     pub cpl_ease: Option<RgbaSprite>,
+    pub cpl_sounds: Option<RgbaSprite>,
     pub cpl_icons: HashMap<String, RgbaSprite>,
+    pub cpl_icons_16: HashMap<String, RgbaSprite>,
+    pub cpl_icons_48: HashMap<String, RgbaSprite>,
+    pub icons_16: HashMap<String, RgbaSprite>,
+    pub icons_32: HashMap<String, RgbaSprite>,
     pub tray_volume: Option<RgbaSprite>,
     pub tray_wifi: Option<RgbaSprite>,
     pub tray_security: Option<RgbaSprite>,
@@ -789,16 +794,30 @@ pub struct WindowsAssetPack {
     pub icon_ethernet_tray: Option<RgbaSprite>,
     pub cursor_arrow: Option<RgbaSprite>,
     pub icon_task_view: Option<RgbaSprite>,
+    pub icon_powershell: Option<RgbaSprite>,
+    // Prebaked Lanczos icon thumbnails loaded from public/icons/windows-real/thumbnails/manifest.json
+    pub thumb_icons_16: HashMap<String, RgbaSprite>,
+    pub thumb_icons_32: HashMap<String, RgbaSprite>,
     // Windows 7 Aero Glass real extracted sprites
     pub aero_start_orb_normal: Option<RgbaSprite>,
     pub aero_start_orb_hover: Option<RgbaSprite>,
     pub aero_start_orb_pressed: Option<RgbaSprite>,
     pub aero_cap_min: Option<RgbaSprite>,
     pub aero_cap_min_hover: Option<RgbaSprite>,
+    pub aero_cap_min_pressed: Option<RgbaSprite>,
+    pub aero_cap_min_inactive: Option<RgbaSprite>,
     pub aero_cap_max: Option<RgbaSprite>,
     pub aero_cap_max_hover: Option<RgbaSprite>,
+    pub aero_cap_max_pressed: Option<RgbaSprite>,
+    pub aero_cap_max_inactive: Option<RgbaSprite>,
+    pub aero_cap_restore: Option<RgbaSprite>,
+    pub aero_cap_restore_hover: Option<RgbaSprite>,
+    pub aero_cap_restore_pressed: Option<RgbaSprite>,
+    pub aero_cap_restore_inactive: Option<RgbaSprite>,
     pub aero_cap_close: Option<RgbaSprite>,
     pub aero_cap_close_hover: Option<RgbaSprite>,
+    pub aero_cap_close_pressed: Option<RgbaSprite>,
+    pub aero_cap_close_inactive: Option<RgbaSprite>,
     pub aero_reflection: Option<RgbaSprite>,
     pub win7_nav_strip: Option<RgbaSprite>,
     // Windows XP Luna real extracted luna.msstyles sprites (optional; procedural fallback is exact)
@@ -1125,6 +1144,66 @@ impl WindowsAssetPack {
         pack
     }
 
+    /// Resolves a crisp 16x16 per-edition icon by stem, falling back to the 32px variant
+    /// only when no `-16.png` bitmap exists for any candidate stem.
+    pub fn icon_16(&self, stems: &[&str]) -> Option<&RgbaSprite> {
+        for &stem in stems {
+            if let Some(sp) = self.icons_16.get(stem) {
+                return Some(sp);
+            }
+        }
+        for &stem in stems {
+            if let Some(sp) = self.icons_32.get(stem) {
+                return Some(sp);
+            }
+        }
+        None
+    }
+
+    /// Resolves a 32x32 (or canonical) per-edition icon by stem.
+    #[allow(dead_code)]
+    pub fn icon_32(&self, stems: &[&str]) -> Option<&RgbaSprite> {
+        for &stem in stems {
+            if let Some(sp) = self.icons_32.get(stem) {
+                return Some(sp);
+            }
+        }
+        None
+    }
+
+    /// Resolves a crisp 16x16 Control Panel applet icon by stem, falling back to 32px
+    /// only when no `-16.png` exists.
+    pub fn cpl_icon_16(&self, stems: &[&str]) -> Option<&RgbaSprite> {
+        for &stem in stems {
+            if let Some(sp) = self.cpl_icons_16.get(stem) {
+                return Some(sp);
+            }
+        }
+        for &stem in stems {
+            if let Some(sp) = self.cpl_icons.get(stem) {
+                return Some(sp);
+            }
+        }
+        None
+    }
+
+    /// Resolves a 48x48 Control Panel category/large icon by stem, falling back to 32px
+    /// only when no `-48.png` exists.
+    #[allow(dead_code)]
+    pub fn cpl_icon_48(&self, stems: &[&str]) -> Option<&RgbaSprite> {
+        for &stem in stems {
+            if let Some(sp) = self.cpl_icons_48.get(stem) {
+                return Some(sp);
+            }
+        }
+        for &stem in stems {
+            if let Some(sp) = self.cpl_icons.get(stem) {
+                return Some(sp);
+            }
+        }
+        None
+    }
+
     fn load_uncached(edition: WindowsEdition) -> Self {
         let mut pack = Self::default();
         let slug = edition_slug(edition);
@@ -1394,6 +1473,7 @@ impl WindowsAssetPack {
             "add-remove-programs-32.png",
             "add-or-remove-programs-32.png",
         ])
+        .or_else(|| load_from("add-remove-programs-32.png"))
         .or_else(|| pack.icon_explorer.clone());
         pack.cpl_users = load_cpl(&[
             "category-user-accounts-48.png",
@@ -1408,6 +1488,7 @@ impl WindowsAssetPack {
             "personalization-32.png",
             "display-32.png",
         ])
+        .or_else(|| load_from("display-32.png"))
         .or_else(|| pack.icon_mspaint.clone());
         pack.cpl_clock = load_cpl(&[
             "category-clock-region-48.png",
@@ -1417,6 +1498,7 @@ impl WindowsAssetPack {
             "region-32.png",
             "regional-options-32.png",
         ])
+        .or_else(|| load_from("date-time-32.png"))
         .or_else(|| pack.icon_control_panel.clone());
         pack.cpl_ease = load_cpl(&[
             "category-accessibility-48.png",
@@ -1425,8 +1507,47 @@ impl WindowsAssetPack {
             "accessibility-options-32.png",
         ])
         .or_else(|| pack.icon_settings.clone());
+        pack.cpl_sounds = load_cpl(&[
+            "category-sounds-48.png",
+            "category-sounds-32.png",
+            "sounds-and-audio-devices-32.png",
+            "sounds-and-multimedia-32.png",
+            "sound-32.png",
+            "sounds-32.png",
+        ]);
 
-        // Populate all Control Panel applet icons (`*-32.png`) in edition-priority order.
+        // Populate all per-edition 16px and 32px icons (`*-16.png`, `*-32.png`, and un-suffixed `*.png`).
+        if let Some(ref d) = ed_dir {
+            if let Ok(entries) = fs::read_dir(d) {
+                for ent in entries.flatten() {
+                    let path = ent.path();
+                    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if let Some(stem) = name.strip_suffix("-16.png") {
+                        if !pack.icons_16.contains_key(stem) {
+                            if let Some(sp) = RgbaSprite::load_file(&path) {
+                                pack.icons_16.insert(stem.to_string(), sp);
+                            }
+                        }
+                    } else if let Some(stem) = name.strip_suffix("-32.png") {
+                        if !pack.icons_32.contains_key(stem) {
+                            if let Some(sp) = RgbaSprite::load_file(&path) {
+                                pack.icons_32.insert(stem.to_string(), sp);
+                            }
+                        }
+                    } else if let Some(stem) = name.strip_suffix(".png") {
+                        if !pack.icons_32.contains_key(stem) {
+                            if let Some(sp) = RgbaSprite::load_file(&path) {
+                                pack.icons_32.insert(stem.to_string(), sp);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Populate all Control Panel applet icons (`*-16.png`, `*-32.png`, `*-48.png`) in edition-priority order.
         // Apply Win2k filename aliases right after loading the edition's own directory so
         // Win2k uses its authentic win2k icons rather than falling back to WinXP.
         const WIN2K_CPL_ALIASES: &[(&str, &str)] = &[
@@ -1445,10 +1566,22 @@ impl WindowsAssetPack {
                     let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
                         continue;
                     };
-                    if let Some(stem) = name.strip_suffix("-32.png") {
+                    if let Some(stem) = name.strip_suffix("-16.png") {
+                        if !pack.cpl_icons_16.contains_key(stem) {
+                            if let Some(sp) = RgbaSprite::load_file(&path) {
+                                pack.cpl_icons_16.insert(stem.to_string(), sp);
+                            }
+                        }
+                    } else if let Some(stem) = name.strip_suffix("-32.png") {
                         if !pack.cpl_icons.contains_key(stem) {
                             if let Some(sp) = RgbaSprite::load_file(&path) {
                                 pack.cpl_icons.insert(stem.to_string(), sp);
+                            }
+                        }
+                    } else if let Some(stem) = name.strip_suffix("-48.png") {
+                        if !pack.cpl_icons_48.contains_key(stem) {
+                            if let Some(sp) = RgbaSprite::load_file(&path) {
+                                pack.cpl_icons_48.insert(stem.to_string(), sp);
                             }
                         }
                     }
@@ -1456,9 +1589,19 @@ impl WindowsAssetPack {
             }
             if idx == 0 {
                 for &(src_stem, dst_stem) in WIN2K_CPL_ALIASES {
+                    if !pack.cpl_icons_16.contains_key(dst_stem) {
+                        if let Some(sp) = pack.cpl_icons_16.get(src_stem).cloned() {
+                            pack.cpl_icons_16.insert(dst_stem.to_string(), sp);
+                        }
+                    }
                     if !pack.cpl_icons.contains_key(dst_stem) {
                         if let Some(sp) = pack.cpl_icons.get(src_stem).cloned() {
                             pack.cpl_icons.insert(dst_stem.to_string(), sp);
+                        }
+                    }
+                    if !pack.cpl_icons_48.contains_key(dst_stem) {
+                        if let Some(sp) = pack.cpl_icons_48.get(src_stem).cloned() {
+                            pack.cpl_icons_48.insert(dst_stem.to_string(), sp);
                         }
                     }
                 }
@@ -1469,9 +1612,17 @@ impl WindowsAssetPack {
                 pack.cpl_icons.insert("user-accounts".to_string(), sp);
             }
         }
+        if !pack.cpl_icons_16.contains_key("user-accounts") {
+            if let Some(sp) = pack.cpl_icons_16.get("category-user-accounts").cloned() {
+                pack.cpl_icons_16.insert("user-accounts".to_string(), sp);
+            }
+        }
 
         // Real Windows tray icons (never Tango/XFCE fallbacks)
         pack.tray_volume = load_from_any(&["volume-tray.png", "volume-32.png", "volume-16.png"]);
+        if pack.cpl_sounds.is_none() {
+            pack.cpl_sounds = pack.tray_volume.clone();
+        }
         pack.tray_wifi = load_from_any(&["wifi-tray.png"]).or_else(|| pack.icon_network.clone());
         pack.icon_ethernet_tray = load_drive_icon(&["ethernet-tray.png"], None);
         pack.tray_security = None;
@@ -1480,6 +1631,37 @@ impl WindowsAssetPack {
         pack.icon_search = load_drive_icon(&["search.png", "search-32.png"], Some("search-16.png"))
             .or_else(|| load_common("search.png"));
         pack.icon_task_view = load_common("task-view.png");
+        pack.icon_powershell = load_common("powershell.png").or_else(|| pack.icon_cmd.clone());
+
+        // Prebaked Lanczos icon thumbnails indexed by public/icons/windows-real/thumbnails/manifest.json
+        if let Some(ref r) = real_root {
+            let thumb_prefix = format!("{slug}/");
+            for rel_path in load_thumbnail_manifest_paths(r) {
+                let Some(sub) = rel_path.strip_prefix("thumbnails/") else {
+                    continue;
+                };
+                let matches_scope = sub.starts_with(&thumb_prefix)
+                    || sub.starts_with("common/")
+                    || sub.starts_with("cpl/");
+                if !matches_scope {
+                    continue;
+                }
+                let file_name = sub.rsplit('/').next().unwrap_or(sub);
+                if let Some(stem) = file_name.strip_suffix("-16.png") {
+                    if !pack.thumb_icons_16.contains_key(stem) {
+                        if let Some(sp) = RgbaSprite::load_file(&r.join(rel_path)) {
+                            pack.thumb_icons_16.insert(stem.to_string(), sp);
+                        }
+                    }
+                } else if let Some(stem) = file_name.strip_suffix("-32.png") {
+                    if !pack.thumb_icons_32.contains_key(stem) {
+                        if let Some(sp) = RgbaSprite::load_file(&r.join(rel_path)) {
+                            pack.thumb_icons_32.insert(stem.to_string(), sp);
+                        }
+                    }
+                }
+            }
+        }
 
         // Real per-version Windows arrow cursor from public/vibedos-boot/cursors-<era>/
         // with authentic era drop shadow (Windows 2000+ SPI_SETCURSORSHADOW) when not baked in.
@@ -1551,10 +1733,20 @@ impl WindowsAssetPack {
             pack.aero_start_orb_pressed = aero_real.start_orb[2].clone();
             pack.aero_cap_min = aero_real.cap_btn_left_active[0].clone();
             pack.aero_cap_min_hover = aero_real.cap_btn_left_active[1].clone();
+            pack.aero_cap_min_pressed = aero_real.cap_btn_left_active[2].clone();
+            pack.aero_cap_min_inactive = aero_real.cap_btn_left_inactive[0].clone();
             pack.aero_cap_max = aero_real.cap_btn_active[0].clone();
             pack.aero_cap_max_hover = aero_real.cap_btn_active[1].clone();
+            pack.aero_cap_max_pressed = aero_real.cap_btn_active[2].clone();
+            pack.aero_cap_max_inactive = aero_real.cap_btn_inactive[0].clone();
+            pack.aero_cap_restore = aero_real.cap_btn_active[0].clone();
+            pack.aero_cap_restore_hover = aero_real.cap_btn_active[1].clone();
+            pack.aero_cap_restore_pressed = aero_real.cap_btn_active[2].clone();
+            pack.aero_cap_restore_inactive = aero_real.cap_btn_inactive[0].clone();
             pack.aero_cap_close = aero_real.cap_close_active[0].clone();
             pack.aero_cap_close_hover = aero_real.cap_close_active[1].clone();
+            pack.aero_cap_close_pressed = aero_real.cap_close_active[2].clone();
+            pack.aero_cap_close_inactive = aero_real.cap_close_inactive[0].clone();
             pack.aero_reflection = aero_real.glass_reflection.clone();
             pack.win7_nav_strip = aero_real
                 .explorer_nav_strip
@@ -1577,17 +1769,47 @@ impl WindowsAssetPack {
                 if pack.aero_cap_min_hover.is_none() {
                     pack.aero_cap_min_hover = RgbaSprite::load_file(&aero.join("caption-min-hover.png"));
                 }
+                if pack.aero_cap_min_pressed.is_none() {
+                    pack.aero_cap_min_pressed = RgbaSprite::load_file(&aero.join("caption-min-pressed.png"));
+                }
+                if pack.aero_cap_min_inactive.is_none() {
+                    pack.aero_cap_min_inactive = RgbaSprite::load_file(&aero.join("caption-min-inactive.png"));
+                }
                 if pack.aero_cap_max.is_none() {
                     pack.aero_cap_max = RgbaSprite::load_file(&aero.join("caption-max-normal.png"));
                 }
                 if pack.aero_cap_max_hover.is_none() {
                     pack.aero_cap_max_hover = RgbaSprite::load_file(&aero.join("caption-max-hover.png"));
                 }
+                if pack.aero_cap_max_pressed.is_none() {
+                    pack.aero_cap_max_pressed = RgbaSprite::load_file(&aero.join("caption-max-pressed.png"));
+                }
+                if pack.aero_cap_max_inactive.is_none() {
+                    pack.aero_cap_max_inactive = RgbaSprite::load_file(&aero.join("caption-max-inactive.png"));
+                }
+                if pack.aero_cap_restore.is_none() {
+                    pack.aero_cap_restore = RgbaSprite::load_file(&aero.join("caption-restore-normal.png"));
+                }
+                if pack.aero_cap_restore_hover.is_none() {
+                    pack.aero_cap_restore_hover = RgbaSprite::load_file(&aero.join("caption-restore-hover.png"));
+                }
+                if pack.aero_cap_restore_pressed.is_none() {
+                    pack.aero_cap_restore_pressed = RgbaSprite::load_file(&aero.join("caption-restore-pressed.png"));
+                }
+                if pack.aero_cap_restore_inactive.is_none() {
+                    pack.aero_cap_restore_inactive = RgbaSprite::load_file(&aero.join("caption-restore-inactive.png"));
+                }
                 if pack.aero_cap_close.is_none() {
                     pack.aero_cap_close = RgbaSprite::load_file(&aero.join("caption-close-normal.png"));
                 }
                 if pack.aero_cap_close_hover.is_none() {
                     pack.aero_cap_close_hover = RgbaSprite::load_file(&aero.join("caption-close-hover.png"));
+                }
+                if pack.aero_cap_close_pressed.is_none() {
+                    pack.aero_cap_close_pressed = RgbaSprite::load_file(&aero.join("caption-close-pressed.png"));
+                }
+                if pack.aero_cap_close_inactive.is_none() {
+                    pack.aero_cap_close_inactive = RgbaSprite::load_file(&aero.join("caption-close-inactive.png"));
                 }
                 if pack.aero_reflection.is_none() {
                     pack.aero_reflection = RgbaSprite::load_file(&aero.join("aero-reflection.png"));
@@ -1610,6 +1832,57 @@ impl WindowsAssetPack {
 
         pack
     }
+
+    /// Returns a prebaked Lanczos icon thumbnail (16x16 or 32x32) loaded from
+    /// `public/icons/windows-real/thumbnails/manifest.json` when available for `stem`.
+    pub fn icon_thumbnail(&self, stem: &str, target_px: u32) -> Option<&RgbaSprite> {
+        if target_px <= 16 {
+            self.thumb_icons_16.get(stem)
+        } else if target_px <= 32 {
+            self.thumb_icons_32.get(stem)
+        } else {
+            None
+        }
+    }
+}
+
+/// Parses `public/icons/windows-real/thumbnails/manifest.json` once and returns all
+/// thumbnail paths relative to `public/icons/windows-real/` (e.g. `thumbnails/win7/calc-16.png`).
+fn load_thumbnail_manifest_paths(real_root: &Path) -> &'static [String] {
+    static MANIFEST_PATHS: OnceLock<Vec<String>> = OnceLock::new();
+    MANIFEST_PATHS
+        .get_or_init(|| {
+            let manifest_path = real_root.join("thumbnails/manifest.json");
+            let Ok(text) = fs::read_to_string(&manifest_path) else {
+                return Vec::new();
+            };
+            const PREFIX: &str = "/icons/windows-real/";
+            let mut out = Vec::new();
+            let mut rest = text.as_str();
+            while let Some(idx) = rest.find("\"path\"") {
+                rest = &rest[idx + 6..];
+                let Some(colon) = rest.find(':') else {
+                    break;
+                };
+                rest = &rest[colon + 1..];
+                let Some(q1) = rest.find('"') else {
+                    break;
+                };
+                rest = &rest[q1 + 1..];
+                let Some(q2) = rest.find('"') else {
+                    break;
+                };
+                let url = &rest[..q2];
+                if let Some(rel) = url.strip_prefix(PREFIX) {
+                    if rel.starts_with("thumbnails/") {
+                        out.push(rel.to_string());
+                    }
+                }
+                rest = &rest[q2 + 1..];
+            }
+            out
+        })
+        .as_slice()
 }
 
 /// Verified Windows 7 Explorer and DWM resource IDs and layout metrics (96 DPI).

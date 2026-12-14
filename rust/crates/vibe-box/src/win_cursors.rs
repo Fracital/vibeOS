@@ -101,9 +101,308 @@ pub fn css_to_win_cursor_name(css: &str) -> &'static str {
 		"help" => "help",
 		"uparrow" => "uparrow",
 		"nwpen" => "nwpen",
+		"person" => "person",
+		"pin" => "pin",
 		"icon" => "icon",
 		"autorun" => "autorun",
 		_ => "arrow",
+	}
+}
+
+/// Windows Mouse Properties -> Pointers scheme and size selection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CursorScheme {
+	#[default]
+	Normal,
+	Large,
+	ExtraLarge,
+	Inverted,
+	InvertedLarge,
+	InvertedExtraLarge,
+	Black,
+	BlackLarge,
+	BlackExtraLarge,
+	StandardLarge,
+	StandardExtraLarge,
+}
+
+impl CursorScheme {
+	pub const ALL: [CursorScheme; 11] = [
+		CursorScheme::Normal,
+		CursorScheme::Large,
+		CursorScheme::ExtraLarge,
+		CursorScheme::Inverted,
+		CursorScheme::InvertedLarge,
+		CursorScheme::InvertedExtraLarge,
+		CursorScheme::Black,
+		CursorScheme::BlackLarge,
+		CursorScheme::BlackExtraLarge,
+		CursorScheme::StandardLarge,
+		CursorScheme::StandardExtraLarge,
+	];
+
+	pub const fn id(self) -> &'static str {
+		match self {
+			Self::Normal => "normal",
+			Self::Large => "large",
+			Self::ExtraLarge => "extra_large",
+			Self::Inverted => "inverted",
+			Self::InvertedLarge => "inverted_large",
+			Self::InvertedExtraLarge => "inverted_extra_large",
+			Self::Black => "black",
+			Self::BlackLarge => "black_large",
+			Self::BlackExtraLarge => "black_extra_large",
+			Self::StandardLarge => "standard_large",
+			Self::StandardExtraLarge => "standard_extra_large",
+		}
+	}
+
+	pub const fn label(self) -> &'static str {
+		match self {
+			Self::Normal => "Windows Aero (system scheme)",
+			Self::Large => "Windows Aero (large)",
+			Self::ExtraLarge => "Windows Aero (extra large)",
+			Self::Inverted => "Windows Inverted",
+			Self::InvertedLarge => "Windows Inverted (large)",
+			Self::InvertedExtraLarge => "Windows Inverted (extra large)",
+			Self::Black => "Windows Black",
+			Self::BlackLarge => "Windows Black (large)",
+			Self::BlackExtraLarge => "Windows Black (extra large)",
+			Self::StandardLarge => "Windows Standard (large)",
+			Self::StandardExtraLarge => "Windows Standard (extra large)",
+		}
+	}
+
+	pub fn parse(raw: &str) -> Self {
+		match raw.trim().to_ascii_lowercase().as_str() {
+			"large" | "l" | "aero_large" | "windows aero (large)" => Self::Large,
+			"extra_large" | "extra-large" | "xl" | "aero_xl" | "windows aero (extra large)" => {
+				Self::ExtraLarge
+			}
+			"inverted" | "i" | "windows inverted" => Self::Inverted,
+			"inverted_large" | "inverted-large" | "im" | "windows inverted (large)" => {
+				Self::InvertedLarge
+			}
+			"inverted_extra_large" | "inverted-extra-large" | "il"
+			| "windows inverted (extra large)" => Self::InvertedExtraLarge,
+			"black" | "r" | "windows black" => Self::Black,
+			"black_large" | "black-large" | "rm" | "windows black (large)" => Self::BlackLarge,
+			"black_extra_large" | "black-extra-large" | "rl" | "windows black (extra large)" => {
+				Self::BlackExtraLarge
+			}
+			"standard_large" | "standard-large" | "m" | "windows standard (large)" => {
+				Self::StandardLarge
+			}
+			"standard_extra_large" | "standard-extra-large" | "windows standard (extra large)" => {
+				Self::StandardExtraLarge
+			}
+			_ => Self::Normal,
+		}
+	}
+}
+
+/// Returns ordered candidate keys in `files.json` for a canonical cursor name and pointer scheme.
+pub fn scheme_file_candidates(win_name: &str, scheme: CursorScheme) -> &'static [&'static str] {
+	use CursorScheme::*;
+	match (win_name, scheme) {
+		("arrow", Normal) => &["aero_arrow.cur"],
+		("arrow", Large) => &["aero_arrow_l.cur", "larrow.cur", "arrow_m.cur"],
+		("arrow", ExtraLarge) => &["aero_arrow_xl.cur", "arrow_l.cur"],
+		("arrow", Inverted) => &["arrow_i.cur"],
+		("arrow", InvertedLarge) => &["arrow_im.cur"],
+		("arrow", InvertedExtraLarge) => &["arrow_il.cur"],
+		("arrow", Black) => &["arrow_r.cur"],
+		("arrow", BlackLarge) => &["arrow_rm.cur"],
+		("arrow", BlackExtraLarge) => &["arrow_rl.cur"],
+		("arrow", StandardLarge) => &["larrow.cur", "arrow_m.cur"],
+		("arrow", StandardExtraLarge) => &["arrow_l.cur"],
+
+		("ibeam", Large) => &["libeam.cur", "beam_m.cur"],
+		("ibeam", ExtraLarge) => &["beam_l.cur", "libeam.cur"],
+		("ibeam", Inverted) => &["beam_i.cur"],
+		("ibeam", InvertedLarge) => &["beam_im.cur"],
+		("ibeam", InvertedExtraLarge) => &["beam_il.cur"],
+		("ibeam", Black) => &["beam_r.cur"],
+		("ibeam", BlackLarge) => &["beam_rm.cur"],
+		("ibeam", BlackExtraLarge) => &["beam_rl.cur"],
+		("ibeam", StandardLarge) => &["libeam.cur", "beam_m.cur"],
+		("ibeam", StandardExtraLarge) => &["beam_l.cur"],
+
+		("wait", Normal) => &["aero_busy.ani"],
+		("wait", Large) => &["aero_busy_l.ani", "lwait.cur", "busy_m.cur"],
+		("wait", ExtraLarge) => &["aero_busy_xl.ani", "busy_l.cur"],
+		("wait", Inverted) => &["busy_i.cur"],
+		("wait", InvertedLarge) => &["busy_im.cur"],
+		("wait", InvertedExtraLarge) => &["busy_il.cur"],
+		("wait", Black) => &["busy_r.cur"],
+		("wait", BlackLarge) => &["busy_rm.cur"],
+		("wait", BlackExtraLarge) => &["busy_rl.cur"],
+		("wait", StandardLarge) => &["lwait.cur", "busy_m.cur"],
+		("wait", StandardExtraLarge) => &["busy_l.cur"],
+
+		("appstarting", Normal) => &["aero_working.ani"],
+		("appstarting", Large) => &["aero_working_l.ani", "lappstrt.cur", "wait_m.cur"],
+		("appstarting", ExtraLarge) => &["aero_working_xl.ani", "wait_l.cur"],
+		("appstarting", Inverted) => &["wait_i.cur"],
+		("appstarting", InvertedLarge) => &["wait_im.cur"],
+		("appstarting", InvertedExtraLarge) => &["wait_il.cur"],
+		("appstarting", Black) => &["wait_r.cur"],
+		("appstarting", BlackLarge) => &["wait_rm.cur"],
+		("appstarting", BlackExtraLarge) => &["wait_rl.cur"],
+		("appstarting", StandardLarge) => &["lappstrt.cur", "wait_m.cur"],
+		("appstarting", StandardExtraLarge) => &["wait_l.cur"],
+
+		("cross", Large) => &["lcross.cur", "cross_m.cur"],
+		("cross", ExtraLarge) => &["cross_l.cur", "lcross.cur"],
+		("cross", Inverted) => &["cross_i.cur"],
+		("cross", InvertedLarge) => &["cross_im.cur"],
+		("cross", InvertedExtraLarge) => &["cross_il.cur"],
+		("cross", Black) => &["cross_r.cur"],
+		("cross", BlackLarge) => &["cross_rm.cur"],
+		("cross", BlackExtraLarge) => &["cross_rl.cur"],
+		("cross", StandardLarge) => &["lcross.cur", "cross_m.cur"],
+		("cross", StandardExtraLarge) => &["cross_l.cur"],
+
+		("uparrow", Normal) => &["aero_up.cur"],
+		("uparrow", Large) => &["aero_up_l.cur", "up_m.cur"],
+		("uparrow", ExtraLarge) => &["aero_up_xl.cur", "up_l.cur"],
+		("uparrow", Inverted) => &["up_i.cur"],
+		("uparrow", InvertedLarge) => &["up_im.cur"],
+		("uparrow", InvertedExtraLarge) => &["up_il.cur"],
+		("uparrow", Black) => &["up_r.cur"],
+		("uparrow", BlackLarge) => &["up_rm.cur"],
+		("uparrow", BlackExtraLarge) => &["up_rl.cur"],
+		("uparrow", StandardLarge) => &["up_m.cur"],
+		("uparrow", StandardExtraLarge) => &["up_l.cur"],
+
+		("sizenwse", Normal) => &["aero_nwse.cur"],
+		("sizenwse", Large) => &["aero_nwse_l.cur", "lnwse.cur", "size2_m.cur"],
+		("sizenwse", ExtraLarge) => &["aero_nwse_xl.cur", "size2_l.cur"],
+		("sizenwse", Inverted) => &["size2_i.cur"],
+		("sizenwse", InvertedLarge) => &["size2_im.cur"],
+		("sizenwse", InvertedExtraLarge) => &["size2_il.cur"],
+		("sizenwse", Black) => &["size2_r.cur"],
+		("sizenwse", BlackLarge) => &["size2_rm.cur"],
+		("sizenwse", BlackExtraLarge) => &["size2_rl.cur"],
+		("sizenwse", StandardLarge) => &["lnwse.cur", "size2_m.cur"],
+		("sizenwse", StandardExtraLarge) => &["size2_l.cur"],
+
+		("sizenesw", Normal) => &["aero_nesw.cur"],
+		("sizenesw", Large) => &["aero_nesw_l.cur", "lnesw.cur", "size1_m.cur"],
+		("sizenesw", ExtraLarge) => &["aero_nesw_xl.cur", "size1_l.cur"],
+		("sizenesw", Inverted) => &["size1_i.cur"],
+		("sizenesw", InvertedLarge) => &["size1_im.cur"],
+		("sizenesw", InvertedExtraLarge) => &["size1_il.cur"],
+		("sizenesw", Black) => &["size1_r.cur"],
+		("sizenesw", BlackLarge) => &["size1_rm.cur"],
+		("sizenesw", BlackExtraLarge) => &["size1_rl.cur"],
+		("sizenesw", StandardLarge) => &["lnesw.cur", "size1_m.cur"],
+		("sizenesw", StandardExtraLarge) => &["size1_l.cur"],
+
+		("sizewe", Normal) => &["aero_ew.cur"],
+		("sizewe", Large) => &["aero_ew_l.cur", "lwe.cur", "size3_m.cur"],
+		("sizewe", ExtraLarge) => &["aero_ew_xl.cur", "size3_l.cur"],
+		("sizewe", Inverted) => &["size3_i.cur"],
+		("sizewe", InvertedLarge) => &["size3_im.cur"],
+		("sizewe", InvertedExtraLarge) => &["size3_il.cur"],
+		("sizewe", Black) => &["size3_r.cur"],
+		("sizewe", BlackLarge) => &["size3_rm.cur"],
+		("sizewe", BlackExtraLarge) => &["size3_rl.cur"],
+		("sizewe", StandardLarge) => &["lwe.cur", "size3_m.cur"],
+		("sizewe", StandardExtraLarge) => &["size3_l.cur"],
+
+		("sizens", Normal) => &["aero_ns.cur"],
+		("sizens", Large) => &["aero_ns_l.cur", "lns.cur", "size4_m.cur"],
+		("sizens", ExtraLarge) => &["aero_ns_xl.cur", "size4_l.cur"],
+		("sizens", Inverted) => &["size4_i.cur"],
+		("sizens", InvertedLarge) => &["size4_im.cur"],
+		("sizens", InvertedExtraLarge) => &["size4_il.cur"],
+		("sizens", Black) => &["size4_r.cur"],
+		("sizens", BlackLarge) => &["size4_rm.cur"],
+		("sizens", BlackExtraLarge) => &["size4_rl.cur"],
+		("sizens", StandardLarge) => &["lns.cur", "size4_m.cur"],
+		("sizens", StandardExtraLarge) => &["size4_l.cur"],
+
+		("sizeall", Normal) => &["aero_move.cur"],
+		("sizeall", Large) => &["aero_move_l.cur", "lmove.cur", "move_m.cur"],
+		("sizeall", ExtraLarge) => &["aero_move_xl.cur", "move_l.cur"],
+		("sizeall", Inverted) => &["move_i.cur"],
+		("sizeall", InvertedLarge) => &["move_im.cur"],
+		("sizeall", InvertedExtraLarge) => &["move_il.cur"],
+		("sizeall", Black) => &["move_r.cur"],
+		("sizeall", BlackLarge) => &["move_rm.cur"],
+		("sizeall", BlackExtraLarge) => &["move_rl.cur"],
+		("sizeall", StandardLarge) => &["lmove.cur", "move_m.cur"],
+		("sizeall", StandardExtraLarge) => &["move_l.cur"],
+
+		("no", Normal) => &["aero_unavail.cur"],
+		("no", Large) => &["aero_unavail_l.cur", "lnodrop.cur", "no_m.cur"],
+		("no", ExtraLarge) => &["aero_unavail_xl.cur", "no_l.cur"],
+		("no", Inverted) => &["no_i.cur"],
+		("no", InvertedLarge) => &["no_im.cur"],
+		("no", InvertedExtraLarge) => &["no_il.cur"],
+		("no", Black) => &["no_r.cur"],
+		("no", BlackLarge) => &["no_rm.cur"],
+		("no", BlackExtraLarge) => &["no_rl.cur"],
+		("no", StandardLarge) => &["lnodrop.cur", "no_m.cur"],
+		("no", StandardExtraLarge) => &["no_l.cur"],
+
+		("hand", Normal) => &["aero_link.cur"],
+		("hand", Large) => &["aero_link_l.cur"],
+		("hand", ExtraLarge) => &["aero_link_xl.cur"],
+		("hand", Inverted) => &["aero_link_i.cur"],
+		("hand", InvertedLarge) => &["aero_link_im.cur"],
+		("hand", InvertedExtraLarge) => &["aero_link_il.cur"],
+
+		("help", Normal) => &["aero_helpsel.cur"],
+		("help", Large) => &["aero_helpsel_l.cur", "help_m.cur"],
+		("help", ExtraLarge) => &["aero_helpsel_xl.cur", "help_l.cur"],
+		("help", Inverted) => &["help_i.cur"],
+		("help", InvertedLarge) => &["help_im.cur"],
+		("help", InvertedExtraLarge) => &["help_il.cur"],
+		("help", Black) => &["help_r.cur"],
+		("help", BlackLarge) => &["help_rm.cur"],
+		("help", BlackExtraLarge) => &["help_rl.cur"],
+		("help", StandardLarge) => &["help_m.cur"],
+		("help", StandardExtraLarge) => &["help_l.cur"],
+
+		("nwpen", Normal) => &["aero_pen.cur"],
+		("nwpen", Large) => &["aero_pen_l.cur", "pen_m.cur"],
+		("nwpen", ExtraLarge) => &["aero_pen_xl.cur", "pen_l.cur"],
+		("nwpen", Inverted) => &["pen_i.cur"],
+		("nwpen", InvertedLarge) => &["pen_im.cur"],
+		("nwpen", InvertedExtraLarge) => &["pen_il.cur"],
+		("nwpen", Black) => &["pen_r.cur"],
+		("nwpen", BlackLarge) => &["pen_rm.cur"],
+		("nwpen", BlackExtraLarge) => &["pen_rl.cur"],
+		("nwpen", StandardLarge) => &["pen_m.cur"],
+		("nwpen", StandardExtraLarge) => &["pen_l.cur"],
+
+		("person", Normal) => &["aero_person.cur"],
+		("person", Large) => &["aero_person_l.cur", "lperson.cur", "person_m.cur"],
+		("person", ExtraLarge) => &["aero_person_xl.cur", "person_l.cur"],
+		("person", Inverted) => &["person_i.cur"],
+		("person", InvertedLarge) => &["person_im.cur"],
+		("person", InvertedExtraLarge) => &["person_il.cur"],
+		("person", Black) => &["person_r.cur"],
+		("person", BlackLarge) => &["person_rm.cur"],
+		("person", BlackExtraLarge) => &["person_rl.cur"],
+		("person", StandardLarge) => &["lperson.cur", "person_m.cur"],
+		("person", StandardExtraLarge) => &["person_l.cur"],
+
+		("pin", Normal) => &["aero_pin.cur"],
+		("pin", Large) => &["aero_pin_l.cur", "lpin.cur", "pin_m.cur"],
+		("pin", ExtraLarge) => &["aero_pin_xl.cur", "pin_l.cur"],
+		("pin", Inverted) => &["pin_i.cur"],
+		("pin", InvertedLarge) => &["pin_im.cur"],
+		("pin", InvertedExtraLarge) => &["pin_il.cur"],
+		("pin", Black) => &["pin_r.cur"],
+		("pin", BlackLarge) => &["pin_rm.cur"],
+		("pin", BlackExtraLarge) => &["pin_rl.cur"],
+		("pin", StandardLarge) => &["lpin.cur", "pin_m.cur"],
+		("pin", StandardExtraLarge) => &["pin_l.cur"],
+
+		_ => &[],
 	}
 }
 
@@ -262,13 +561,69 @@ pub fn decode_cursor_png(path: &Path, meta: &CursorMeta) -> Result<DecodedCursor
 	Ok(DecodedCursor { width: frame_w, height: frame_h, hot_x, hot_y, rgba })
 }
 
-/// Loads and decodes a cursor from `public/vibedos-boot/cursors-<era>/`.
+/// Parses a `files.json` alternate-scheme cursor manifest into a map of source filename -> metadata.
+pub fn parse_cursor_files_json(text: &str) -> Result<HashMap<String, CursorMeta>, String> {
+	parse_cursors_json(text)
+}
+
+/// Resolves cursor metadata for `(win_name, scheme)` by checking `files.json` variants first,
+/// then falling back to `cursors.json`.
+pub fn resolve_cursor_meta<'a>(
+	metas: &'a HashMap<String, CursorMeta>,
+	files: &'a HashMap<String, CursorMeta>,
+	win_name: &str,
+	scheme: CursorScheme,
+) -> Option<&'a CursorMeta> {
+	if scheme != CursorScheme::Normal {
+		for candidate in scheme_file_candidates(win_name, scheme) {
+			if let Some(meta) = files.get(*candidate) {
+				return Some(meta);
+			}
+		}
+	}
+	metas.get(win_name).or_else(|| {
+		scheme_file_candidates(win_name, scheme)
+			.iter()
+			.find_map(|candidate| files.get(*candidate))
+	})
+}
+
+/// Loads and decodes a cursor from `public/vibedos-boot/cursors-<era>/` using the default scheme.
 pub fn load_cursor_rgba(era: &str, win_name: &str) -> Option<DecodedCursor> {
+	load_cursor_rgba_for_scheme(era, win_name, CursorScheme::Normal)
+}
+
+/// Loads and decodes a cursor from `public/vibedos-boot/cursors-<era>/` for a Mouse Properties scheme.
+pub fn load_cursor_rgba_for_scheme(
+	era: &str,
+	win_name: &str,
+	scheme: CursorScheme,
+) -> Option<DecodedCursor> {
 	let dir = find_cursor_set_dir(era)?;
 	let text = std::fs::read_to_string(dir.join("cursors.json")).ok()?;
 	let metas = parse_cursors_json(&text).ok()?;
-	let meta = metas.get(win_name)?;
+	let files = std::fs::read_to_string(dir.join("files.json"))
+		.ok()
+		.and_then(|raw| parse_cursor_files_json(&raw).ok())
+		.unwrap_or_default();
+	let meta = resolve_cursor_meta(&metas, &files, win_name, scheme)?;
 	decode_cursor_png(&dir.join(&meta.file), meta).ok()
+}
+
+/// Lists all available cursor variant entries in `files.json` for a given era.
+pub fn list_cursor_variants(era: &str) -> Vec<(String, CursorMeta)> {
+	let Some(dir) = find_cursor_set_dir(era) else {
+		return Vec::new();
+	};
+	let Ok(raw) = std::fs::read_to_string(dir.join("files.json")) else {
+		return Vec::new();
+	};
+	let Ok(map) = parse_cursor_files_json(&raw) else {
+		return Vec::new();
+	};
+	let mut out: Vec<(String, CursorMeta)> = map.into_iter().collect();
+	out.sort_by(|a, b| a.0.cmp(&b.0));
+	out
 }
 
 /// Returns true when the canonical Windows cursor (`ibeam` or `cross`) normally relies on
@@ -568,20 +923,40 @@ pub fn cursor_scale_for_widget(widget: &impl WidgetExt) -> u32 {
 struct EraSet {
 	dir: PathBuf,
 	metas: HashMap<String, CursorMeta>,
+	files: HashMap<String, CursorMeta>,
 }
 
-/// Thread-local cache of parsed `cursors.json` sets and built `gdk::Cursor` instances.
+/// Thread-local cache of parsed `cursors.json` / `files.json` sets and built `gdk::Cursor` instances.
 #[derive(Default)]
 pub struct WinCursorCache {
 	sets: HashMap<String, Option<EraSet>>,
-	cursors: HashMap<(String, String, u32), Option<gdk::Cursor>>,
+	cursors: HashMap<(String, String, CursorScheme, u32), Option<gdk::Cursor>>,
+	active_scheme: CursorScheme,
 }
 
 impl WinCursorCache {
+	pub fn active_scheme(&self) -> CursorScheme {
+		self.active_scheme
+	}
+
+	pub fn set_active_scheme(&mut self, scheme: CursorScheme) {
+		self.active_scheme = scheme;
+	}
+
 	pub fn get_or_load(&mut self, era: &str, raw_name: &str, scale: u32) -> Option<gdk::Cursor> {
+		self.get_or_load_with_scheme(era, raw_name, self.active_scheme, scale)
+	}
+
+	pub fn get_or_load_with_scheme(
+		&mut self,
+		era: &str,
+		raw_name: &str,
+		scheme: CursorScheme,
+		scale: u32,
+	) -> Option<gdk::Cursor> {
 		let win_name = css_to_win_cursor_name(raw_name);
 		let s = scale.max(1);
-		let key = (era.to_string(), win_name.to_string(), s);
+		let key = (era.to_string(), win_name.to_string(), scheme, s);
 		if let Some(hit) = self.cursors.get(&key) {
 			return hit.clone();
 		}
@@ -589,7 +964,11 @@ impl WinCursorCache {
 			let loaded = find_cursor_set_dir(era).and_then(|dir| {
 				let text = std::fs::read_to_string(dir.join("cursors.json")).ok()?;
 				let metas = parse_cursors_json(&text).ok()?;
-				Some(EraSet { dir, metas })
+				let files = std::fs::read_to_string(dir.join("files.json"))
+					.ok()
+					.and_then(|raw| parse_cursor_files_json(&raw).ok())
+					.unwrap_or_default();
+				Some(EraSet { dir, metas, files })
 			});
 			self.sets.insert(era.to_string(), loaded);
 		}
@@ -600,7 +979,7 @@ impl WinCursorCache {
 			.get(era)
 			.and_then(|opt| opt.as_ref())
 			.and_then(|set| {
-				let meta = set.metas.get(win_name)?;
+				let meta = resolve_cursor_meta(&set.metas, &set.files, win_name, scheme)?;
 				let decoded = decode_cursor_png(&set.dir.join(&meta.file), meta).ok()?;
 				let haloed = apply_cursor_halo_if_needed(win_name, &decoded);
 				let shadowed = apply_era_cursor_shadow(era, &haloed);
@@ -625,10 +1004,30 @@ thread_local! {
 	static CACHE: RefCell<WinCursorCache> = RefCell::new(WinCursorCache::default());
 }
 
+/// Sets the active Windows Mouse Properties -> Pointers scheme for GTK4 cursors.
+pub fn set_active_cursor_scheme(scheme: CursorScheme) {
+	CACHE.with(|c| c.borrow_mut().set_active_scheme(scheme));
+}
+
+/// Returns the active Windows Mouse Properties -> Pointers scheme.
+pub fn active_cursor_scheme() -> CursorScheme {
+	CACHE.with(|c| c.borrow().active_scheme())
+}
+
 /// Returns a cached GTK4 `gdk::Cursor` for the given Windows cursor era, CSS/Windows cursor name,
-/// and integer scale (>= 1). Must be called on the GTK main thread.
+/// and integer scale (>= 1) using the active Mouse Properties scheme.
 pub fn cursor_for(era: &str, raw_name: &str, scale: u32) -> Option<gdk::Cursor> {
 	CACHE.with(|c| c.borrow_mut().get_or_load(era, raw_name, scale))
+}
+
+/// Returns a cached GTK4 `gdk::Cursor` for an explicit Mouse Properties cursor scheme.
+pub fn cursor_for_scheme(
+	era: &str,
+	raw_name: &str,
+	scheme: CursorScheme,
+	scale: u32,
+) -> Option<gdk::Cursor> {
+	CACHE.with(|c| c.borrow_mut().get_or_load_with_scheme(era, raw_name, scheme, scale))
 }
 
 #[cfg(test)]
@@ -900,5 +1299,47 @@ mod tests {
 			cross_white_pixels >= 16,
 			"xp cross expected white halo pixels around dark arms, got {cross_white_pixels}"
 		);
+	}
+
+	#[test]
+	fn cursor_schemes_load_real_variants_from_files_json_and_fallback_cleanly() {
+		assert_eq!(CursorScheme::parse("large"), CursorScheme::Large);
+		assert_eq!(CursorScheme::parse("extra_large"), CursorScheme::ExtraLarge);
+		assert_eq!(CursorScheme::parse("inverted"), CursorScheme::Inverted);
+		assert_eq!(CursorScheme::parse("black_extra_large"), CursorScheme::BlackExtraLarge);
+
+		for era in ["win7", "win11"] {
+			let variants = list_cursor_variants(era);
+			assert!(
+				variants.len() >= 150,
+				"{era} files.json should list all cursor variants, got {}",
+				variants.len()
+			);
+			for scheme in CursorScheme::ALL {
+				let arrow = load_cursor_rgba_for_scheme(era, "arrow", scheme)
+					.unwrap_or_else(|| panic!("{era} arrow failed for scheme {:?}", scheme));
+				assert!(arrow.width >= 16 && arrow.height >= 16);
+				assert!(
+					arrow.rgba.chunks_exact(4).any(|px| px[3] > 0),
+					"{era} arrow {:?} has no visible pixels",
+					scheme
+				);
+			}
+			// Verify Large and ExtraLarge decode distinct PNGs from Normal.
+			let normal = load_cursor_rgba_for_scheme(era, "arrow", CursorScheme::Normal).unwrap();
+			let large = load_cursor_rgba_for_scheme(era, "arrow", CursorScheme::Large).unwrap();
+			let xl = load_cursor_rgba_for_scheme(era, "arrow", CursorScheme::ExtraLarge).unwrap();
+			let inv = load_cursor_rgba_for_scheme(era, "arrow", CursorScheme::Inverted).unwrap();
+			assert_ne!(normal.rgba, large.rgba, "{era} large arrow should differ from normal");
+			assert_ne!(large.rgba, xl.rgba, "{era} xl arrow should differ from large");
+			assert_ne!(normal.rgba, inv.rgba, "{era} inverted arrow should differ from normal");
+		}
+
+		// Eras with empty or absent files.json fall back cleanly to cursors.json.
+		for era in ["nt4", "win2k", "xp", "win81", "win10"] {
+			let arrow = load_cursor_rgba_for_scheme(era, "arrow", CursorScheme::ExtraLarge)
+				.unwrap_or_else(|| panic!("{era} arrow should fall back cleanly"));
+			assert!(arrow.width >= 16 && arrow.height >= 16);
+		}
 	}
 }
