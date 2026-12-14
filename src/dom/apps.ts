@@ -1,7 +1,72 @@
 import type { DesktopAPI, DesktopWindow } from './types';
-import { registerElectronWindowsLauncherDelegate } from './vibebox/electronWindowsBridge';
+import { loadAppBundleCatalog, registerElectronWindowsLauncherDelegate } from './vibebox/electronWindowsBridge';
+
+const KNOWN_VAB_OS_DEFAULTS: Readonly<Record<string, { osId: string; versionId?: string }>> = {
+	'dev-cpp': { osId: 'win2k', versionId: 'win2k' },
+	notepadpp: { osId: 'win2k', versionId: 'win2k' },
+	idafree: { osId: 'win2k', versionId: 'win2k' },
+	winrar: { osId: 'win7', versionId: 'win7' },
+	everything: { osId: 'win7', versionId: 'win7' },
+	foxit: { osId: 'win7', versionId: 'win7' },
+	hover: { osId: 'win95', versionId: 'win95' },
+	skifree: { osId: 'win31', versionId: 'win32-freeware' },
+	povray: { osId: 'win95', versionId: 'win95-3.5' },
+	fasm: { osId: 'win95', versionId: 'win95-17332' },
+	freeciv: { osId: 'win2k', versionId: 'win2k-2.1.11' },
+};
 
 registerElectronWindowsLauncherDelegate(async (appId, api, spec) => {
+	if (appId.startsWith('vapp-')) {
+		const raw = appId.slice('vapp-'.length);
+		const [rawPkgId, explicitVerId] = raw.split('@');
+		const pkgId = rawPkgId?.trim().toLowerCase();
+		if (!pkgId) {
+			throw new Error(`Invalid vapp bundle id: ${appId}`);
+		}
+		const fallback = KNOWN_VAB_OS_DEFAULTS[pkgId];
+		let versionId = explicitVerId?.trim() || undefined;
+		if (!versionId) {
+			const catalog = await loadAppBundleCatalog();
+			const prefix = `vapp-${pkgId}@`;
+			const matchedKey = catalog?.bundles
+				? Object.keys(catalog.bundles).find((key) => key.toLowerCase().startsWith(prefix))
+				: undefined;
+			if (matchedKey) {
+				versionId = matchedKey.slice(matchedKey.indexOf('@') + 1);
+			} else {
+				versionId = fallback?.versionId;
+			}
+		}
+		let osId = fallback?.osId;
+		if (!osId && versionId) {
+			const verPrefix = versionId.toLowerCase().split('-')[0];
+			if (
+				verPrefix === 'msdos' ||
+				verPrefix === 'win30' ||
+				verPrefix === 'win31' ||
+				verPrefix === 'win95' ||
+				verPrefix === 'win98' ||
+				verPrefix === 'winme' ||
+				verPrefix === 'winnt351' ||
+				verPrefix === 'winnt4' ||
+				verPrefix === 'win2k' ||
+				verPrefix === 'winxp' ||
+				verPrefix === 'win7' ||
+				verPrefix === 'win81' ||
+				verPrefix === 'win10' ||
+				verPrefix === 'win11'
+			) {
+				osId = verPrefix;
+			}
+		}
+		openPortableVapp(api, pkgId, {
+			osId,
+			versionId,
+			title: spec.title,
+			icon: spec.iconUrl,
+		});
+		return;
+	}
 	switch (appId) {
 		case 'vscode': {
 			const { launchVSCode } = await import('../electron/vscodeLauncher');

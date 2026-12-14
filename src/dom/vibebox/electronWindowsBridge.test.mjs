@@ -21,6 +21,7 @@ const {
 	parseSourceMetadata,
 	resolveElectronAppBootPlan,
 	resolveElectronWindowsApp,
+	resolveVabBundleApp,
 	resolveWindowsEditionChrome,
 	waitForServiceWorkerActive,
 } = await import('./electronWindowsBridge.ts');
@@ -653,6 +654,86 @@ test('ElectronWindowsHost wires RustCursor across chrome, resize handles, inputs
 	const xpDoc = createMockDocument();
 	assert.equal(injectWindowsCursorIntoIframe({ contentDocument: xpDoc }, 6), true);
 	assert.ok(xpDoc.getElementById(IFRAME_CURSOR_STYLE_ID)?.textContent.includes('cursors-xp'));
+
+	host.dispose();
+});
+
+test('vapp-* bundles (vapp-dev-cpp, vapp-notepadpp, vapp-idafree, aliases, and catalog entries) route to real launcher delegate', async () => {
+	assert.equal(resolveElectronWindowsApp('vapp-dev-cpp')?.id, 'vapp-dev-cpp');
+	assert.equal(resolveElectronWindowsApp('dev-c++')?.id, 'vapp-dev-cpp');
+	assert.equal(resolveElectronWindowsApp('dev-cpp')?.id, 'vapp-dev-cpp');
+	assert.equal(resolveElectronWindowsApp('vapp-notepadpp')?.id, 'vapp-notepadpp');
+	assert.equal(resolveElectronWindowsApp('notepad++')?.id, 'vapp-notepadpp');
+	assert.equal(resolveElectronWindowsApp('notepadpp')?.id, 'vapp-notepadpp');
+	assert.equal(resolveElectronWindowsApp('vapp-idafree')?.id, 'vapp-idafree');
+	assert.equal(resolveElectronWindowsApp('ida free')?.id, 'vapp-idafree');
+	assert.equal(resolveElectronWindowsApp('idafree')?.id, 'vapp-idafree');
+	assert.equal(resolveVabBundleApp('vapp-winrar')?.id, 'vapp-winrar');
+	assert.equal(resolveVabBundleApp('vapp-dev-cpp@win2k')?.id, 'vapp-dev-cpp@win2k');
+	assert.equal(resolveElectronWindowsApp('vapp-everything')?.launchMode, 'vab-bundle');
+
+	// Verify real .vab bundle entries exist in public/app-bundles/index.json.
+	const catalog = JSON.parse(readFileSync(join(publicDir, 'app-bundles/index.json'), 'utf8'));
+	assert.ok(catalog.bundles['vapp-dev-cpp@win2k'], 'missing vapp-dev-cpp@win2k in app-bundles/index.json');
+	assert.ok(catalog.bundles['vapp-notepadpp@win2k'], 'missing vapp-notepadpp@win2k in app-bundles/index.json');
+	assert.ok(catalog.bundles['vapp-idafree@win2k'], 'missing vapp-idafree@win2k in app-bundles/index.json');
+
+	const doc = createMockDocument();
+	const screen = doc.createElement('div');
+	screen.className = 'vibebox-screen';
+	screen.clientWidth = 1280;
+	screen.clientHeight = 800;
+
+	const launches = [];
+	const host = new ElectronWindowsHost(screen, {
+		launchElectronApp: async (appId, api, spec) => {
+			launches.push({ appId, title: spec.title, launchMode: spec.launchMode });
+			api.openWindow({
+				title: spec.title,
+				render(win) {
+					const runner = doc.createElement('div');
+					runner.className = 'vo-win32-runner';
+					runner.dataset.vabAppId = appId;
+					win.content.appendChild(runner);
+					return () => runner.remove();
+				},
+			});
+		},
+	});
+
+	const cases = [
+		['vapp-dev-cpp', 'vapp-dev-cpp', 'Dev-C++', 6, 'vbe-era-winxp'],
+		['dev-c++', 'vapp-dev-cpp', 'Dev-C++', 2, 'vbe-era-win9x'],
+		['vapp-notepadpp', 'vapp-notepadpp', 'Notepad++', 8, 'vbe-era-win7'],
+		['notepad++', 'vapp-notepadpp', 'Notepad++', 11, 'vbe-era-win10'],
+		['vapp-idafree', 'vapp-idafree', 'IDA Free', 12, 'vbe-era-win11'],
+		['ida free', 'vapp-idafree', 'IDA Free', 6, 'vbe-era-winxp'],
+	];
+
+	for (const [input, expectedId, expectedTitle, editionId, expectedChromeClass] of cases) {
+		const handle = host.openApp(input, editionId);
+		assert.ok(handle, `failed to open ${input}`);
+		assert.equal(handle.appId, expectedId);
+		assert.ok(handle.element.classList.contains(expectedChromeClass));
+		await Promise.resolve();
+		await Promise.resolve();
+		const last = launches.at(-1);
+		assert.equal(last?.appId, expectedId);
+		assert.equal(last?.title, expectedTitle);
+		assert.equal(last?.launchMode, 'vab-bundle');
+		assert.notEqual(last?.title.toLowerCase(), 'notepad');
+		assert.equal(findAll(handle.element, (n) => n.classList.contains('vo-win32-runner')).length, 1);
+		assert.equal(findAll(handle.element, (n) => n.tagName === 'IFRAME').length, 0);
+		handle.close();
+	}
+
+	const viaHelper = host.openVabBundleApp('vapp-winrar', 8);
+	assert.ok(viaHelper);
+	assert.equal(viaHelper.appId, 'vapp-winrar');
+	await Promise.resolve();
+	await Promise.resolve();
+	assert.equal(launches.at(-1)?.appId, 'vapp-winrar');
+	viaHelper.close();
 
 	host.dispose();
 });

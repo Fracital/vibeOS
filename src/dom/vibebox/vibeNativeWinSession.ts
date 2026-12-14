@@ -49,6 +49,14 @@ interface NativeWinWasmExports {
 		atlasH: number,
 		widthsPtr: number
 	): number;
+	vibe_native_win_set_font_atlas_variant_rgba?(
+		handle: number,
+		variant: number,
+		ptr: number,
+		atlasW: number,
+		atlasH: number,
+		widthsPtr: number
+	): number;
 	vibe_native_win_set_mono_font_atlas_rgba?(
 		handle: number,
 		ptr: number,
@@ -809,8 +817,65 @@ interface EraFontSpec {
 	key: string;
 	family: string;
 	url: string;
+	boldUrl?: string;
 	sizePx: number;
 	fallback: string;
+}
+
+const FONT_ATLAS_VARIANT_REGULAR = 0;
+const FONT_ATLAS_VARIANT_BOLD = 1;
+const FONT_ATLAS_VARIANT_SMALL = 2;
+const FONT_ATLAS_VARIANT_LARGE = 3;
+
+interface FontAtlasVariantSpec {
+	variant: number;
+	weight: string;
+	sizePx: number;
+	cellW: number;
+	cellH: number;
+	baselineY: number;
+}
+
+function fontAtlasVariantSpec(spec: EraFontSpec, variant: number): FontAtlasVariantSpec {
+	switch (variant) {
+		case FONT_ATLAS_VARIANT_BOLD:
+			return {
+				variant,
+				weight: 'bold',
+				sizePx: spec.sizePx,
+				cellW: 16,
+				cellH: 16,
+				baselineY: 12,
+			};
+		case FONT_ATLAS_VARIANT_SMALL:
+			return {
+				variant,
+				weight: 'normal',
+				sizePx: Math.max(9, spec.sizePx - 2),
+				cellW: 14,
+				cellH: 14,
+				baselineY: 11,
+			};
+		case FONT_ATLAS_VARIANT_LARGE:
+			return {
+				variant,
+				weight: '600',
+				sizePx: 22,
+				cellW: 24,
+				cellH: 28,
+				baselineY: 22,
+			};
+		case FONT_ATLAS_VARIANT_REGULAR:
+		default:
+			return {
+				variant: FONT_ATLAS_VARIANT_REGULAR,
+				weight: 'normal',
+				sizePx: spec.sizePx,
+				cellW: 16,
+				cellH: 16,
+				baselineY: 12,
+			};
+	}
 }
 
 function eraFontSpecForEdition(editionId: number): EraFontSpec | null {
@@ -829,6 +894,7 @@ function eraFontSpecForEdition(editionId: number): EraFontSpec | null {
 			key: 'tahoma-11',
 			family: 'VibeWinTahoma',
 			url: '/fonts/win/tahoma.ttf',
+			boldUrl: '/fonts/win/tahomabd.ttf',
 			sizePx: 11,
 			fallback: '"Tahoma", sans-serif',
 		};
@@ -837,6 +903,7 @@ function eraFontSpecForEdition(editionId: number): EraFontSpec | null {
 		key: 'segoeui-12',
 		family: 'VibeWinSegoeUI',
 		url: '/fonts/win/segoeui.ttf',
+		boldUrl: '/fonts/win/segoeuib.ttf',
 		sizePx: 12,
 		fallback: '"Segoe UI", "Tahoma", sans-serif',
 	};
@@ -876,9 +943,18 @@ function loadEraFontFace(spec: EraFontSpec): Promise<boolean> {
 			return false;
 		}
 		try {
-			const face = new FontFace(spec.family, `url("${assetUrl(spec.url)}")`);
+			const face = new FontFace(spec.family, `url("${assetUrl(spec.url)}")`, { weight: '400' });
 			const loaded = await face.load();
 			document.fonts.add(loaded);
+			if (spec.boldUrl) {
+				try {
+					const boldFace = new FontFace(spec.family, `url("${assetUrl(spec.boldUrl)}")`, { weight: '700' });
+					const loadedBold = await boldFace.load();
+					document.fonts.add(loadedBold);
+				} catch {
+					// Fall back to synthesized bold if the bold font file fails to load.
+				}
+			}
 			return true;
 		} catch {
 			return false;
@@ -888,17 +964,21 @@ function loadEraFontFace(spec: EraFontSpec): Promise<boolean> {
 	return p;
 }
 
-function getOrBuildFontAtlas(editionId: number): Promise<RasterizedFontAtlas | null> {
+function getOrBuildFontAtlas(
+	editionId: number,
+	variant = FONT_ATLAS_VARIANT_REGULAR
+): Promise<RasterizedFontAtlas | null> {
 	const spec = eraFontSpecForEdition(editionId);
 	if (!spec) return Promise.resolve(null);
-	let p = cachedFontAtlases.get(spec.key);
+	const v = fontAtlasVariantSpec(spec, variant);
+	const cacheKey = `${spec.key}:v${v.variant}`;
+	let p = cachedFontAtlases.get(cacheKey);
 	if (p) return p;
 	p = (async () => {
 		if (typeof document === 'undefined') return null;
 		const loaded = await loadEraFontFace(spec);
 		try {
-			const cellW = 16;
-			const cellH = 16;
+			const { cellW, cellH, baselineY, sizePx, weight } = v;
 			const count = 95;
 			const atlasW = count * cellW;
 			const atlasH = cellH;
@@ -908,9 +988,10 @@ function getOrBuildFontAtlas(editionId: number): Promise<RasterizedFontAtlas | n
 			const ctx = canvas.getContext('2d');
 			if (!ctx) return null;
 			ctx.clearRect(0, 0, atlasW, atlasH);
+			const fontPrefix = weight === 'normal' ? `${sizePx}px` : `${weight} ${sizePx}px`;
 			ctx.font = loaded
-				? `${spec.sizePx}px "${spec.family}", ${spec.fallback}`
-				: `${spec.sizePx}px ${spec.fallback}`;
+				? `${fontPrefix} "${spec.family}", ${spec.fallback}`
+				: `${fontPrefix} ${spec.fallback}`;
 			ctx.fillStyle = '#ffffff';
 			ctx.textBaseline = 'alphabetic';
 			ctx.textAlign = 'left';
@@ -919,11 +1000,11 @@ function getOrBuildFontAtlas(editionId: number): Promise<RasterizedFontAtlas | n
 				const ch = String.fromCharCode(32 + i);
 				const m = ctx.measureText(ch);
 				// Use ceil so fractional advances never cram adjacent glyphs together,
-				// and keep cellW = 16 so wide characters (W, M, m, @) never clip.
+				// and clamp to [3, cellW - 1] so wide characters (W, M, m, @) never clip.
 				const adv = Math.max(3, Math.min(cellW - 1, Math.ceil(m.width)));
 				widths[i] = adv;
 				if (i > 0) {
-					ctx.fillText(ch, i * cellW, 12);
+					ctx.fillText(ch, i * cellW, baselineY);
 				}
 			}
 			const img = ctx.getImageData(0, 0, atlasW, atlasH).data;
@@ -937,7 +1018,7 @@ function getOrBuildFontAtlas(editionId: number): Promise<RasterizedFontAtlas | n
 			return null;
 		}
 	})();
-	cachedFontAtlases.set(spec.key, p);
+	cachedFontAtlases.set(cacheKey, p);
 	return p;
 }
 
@@ -1289,16 +1370,20 @@ export class VibeNativeWinSession implements VmSession {
 	private uploadFontAtlas(editionId: number): void {
 		const wasm = this.wasm;
 		const handle = this.handle;
-		if (!wasm || !handle || typeof wasm.vibe_native_win_set_font_atlas_rgba !== 'function') return;
-		void getOrBuildFontAtlas(editionId).then((atlas) => {
-			if (!atlas || this.destroyed || this.wasm !== wasm || this.handle !== handle) return;
-			const setFontAtlas = wasm.vibe_native_win_set_font_atlas_rgba;
-			if (typeof setFontAtlas !== 'function') return;
-			if (atlas.rgba.byteLength === 0 || atlas.widths.byteLength !== 95) return;
+		if (!wasm || !handle) return;
+		const hasLegacy = typeof wasm.vibe_native_win_set_font_atlas_rgba === 'function';
+		const hasVariant = typeof wasm.vibe_native_win_set_font_atlas_variant_rgba === 'function';
+		if (!hasLegacy && !hasVariant) return;
+
+		const uploadAtlas = (
+			atlas: RasterizedFontAtlas,
+			apply: (rgbaPtr: number, widthsPtr: number) => void
+		): boolean => {
+			if (atlas.rgba.byteLength === 0 || atlas.widths.byteLength !== 95) return false;
 			const rgbaLen = atlas.rgba.byteLength;
 			const widthsLen = atlas.widths.byteLength;
 			const rgbaPtr = wasm.vibe_alloc(rgbaLen);
-			if (!rgbaPtr) return;
+			if (!rgbaPtr) return false;
 			const widthsPtr = wasm.vibe_alloc(widthsLen);
 			if (!widthsPtr) {
 				try {
@@ -1306,15 +1391,16 @@ export class VibeNativeWinSession implements VmSession {
 				} catch {
 					// Ignore free errors if WASM instance was torn down.
 				}
-				return;
+				return false;
 			}
 			try {
 				new Uint8Array(wasm.memory.buffer, rgbaPtr, rgbaLen).set(atlas.rgba);
 				new Uint8Array(wasm.memory.buffer, widthsPtr, widthsLen).set(atlas.widths);
-				setFontAtlas(handle, rgbaPtr, atlas.atlasW, atlas.atlasH, widthsPtr);
-				if (this.running) this.paintFrame(false);
+				apply(rgbaPtr, widthsPtr);
+				return true;
 			} catch {
 				// Ignore font atlas upload failures if WASM memory was torn down.
+				return false;
 			} finally {
 				try {
 					wasm.vibe_free(widthsPtr, widthsLen);
@@ -1323,6 +1409,37 @@ export class VibeNativeWinSession implements VmSession {
 					// Ignore free errors if WASM instance was torn down.
 				}
 			}
+		};
+
+		const variants = hasVariant
+			? [
+					FONT_ATLAS_VARIANT_REGULAR,
+					FONT_ATLAS_VARIANT_BOLD,
+					FONT_ATLAS_VARIANT_SMALL,
+					FONT_ATLAS_VARIANT_LARGE,
+				]
+			: [FONT_ATLAS_VARIANT_REGULAR];
+
+		void Promise.all(variants.map((variant) => getOrBuildFontAtlas(editionId, variant))).then((atlases) => {
+			if (this.destroyed || this.wasm !== wasm || this.handle !== handle) return;
+			const setFontAtlas = wasm.vibe_native_win_set_font_atlas_rgba;
+			const setFontAtlasVariant = wasm.vibe_native_win_set_font_atlas_variant_rgba;
+			let uploadedAny = false;
+			for (let idx = 0; idx < variants.length; idx++) {
+				const variant = variants[idx]!;
+				const atlas = atlases[idx];
+				if (!atlas) continue;
+				const ok = uploadAtlas(atlas, (rgbaPtr, widthsPtr) => {
+					if (variant === FONT_ATLAS_VARIANT_REGULAR && typeof setFontAtlas === 'function') {
+						setFontAtlas(handle, rgbaPtr, atlas.atlasW, atlas.atlasH, widthsPtr);
+					}
+					if (typeof setFontAtlasVariant === 'function') {
+						setFontAtlasVariant(handle, variant, rgbaPtr, atlas.atlasW, atlas.atlasH, widthsPtr);
+					}
+				});
+				if (ok) uploadedAny = true;
+			}
+			if (uploadedAny && this.running) this.paintFrame(false);
 		});
 	}
 
@@ -1417,9 +1534,13 @@ export class VibeNativeWinSession implements VmSession {
 			}
 		}
 		if (appId) {
-			const handle = ElectronWindowsHost.openApp(appId, this.editionId, this.container, {
-				cursor: this.cursor,
-			});
+			const handle = appId.toLowerCase().startsWith('vapp-')
+				? ElectronWindowsHost.openVabBundleApp(appId, this.editionId, this.container, {
+						cursor: this.cursor,
+					})
+				: ElectronWindowsHost.openApp(appId, this.editionId, this.container, {
+						cursor: this.cursor,
+					});
 			if (handle) {
 				this.registerElectronWindow(handle);
 			}

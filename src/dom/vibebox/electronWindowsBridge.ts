@@ -6,7 +6,7 @@
 import type { DesktopAPI, DesktopWindow, WindowSpec } from '../types.ts';
 import { RustCursor, resolveSystemCursorCss } from './vibeRustCursor.ts';
 
-export type ElectronWindowsAppId =
+export type ElectronWindowsBuiltinAppId =
 	| 'vscode'
 	| 'claude'
 	| 'cursor'
@@ -15,6 +15,10 @@ export type ElectronWindowsAppId =
 	| 'vesktop'
 	| 'prism-launcher';
 
+export type VabBundleAppId = `vapp-${string}`;
+
+export type ElectronWindowsAppId = ElectronWindowsBuiltinAppId | VabBundleAppId;
+
 export type ElectronAppLaunchMode =
 	| 'vscode-desktop'
 	| 'claude-ion-asar'
@@ -22,7 +26,8 @@ export type ElectronAppLaunchMode =
 	| 'opencode-asar'
 	| 'antigravity-jetski'
 	| 'vesktop-asar'
-	| 'real-launcher';
+	| 'real-launcher'
+	| 'vab-bundle';
 
 export interface ElectronWindowsAppSpec {
 	readonly id: ElectronWindowsAppId;
@@ -47,7 +52,7 @@ export interface ElectronWindowsAppSpec {
 	readonly aliases: readonly string[];
 }
 
-export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, ElectronWindowsAppSpec>> = Object.freeze({
+export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsBuiltinAppId, ElectronWindowsAppSpec>> = Object.freeze({
 	vscode: Object.freeze({
 		id: 'vscode',
 		title: 'Visual Studio Code',
@@ -297,7 +302,7 @@ export function parseSourceMetadata(text: string): ElectronAppSourceMetadata {
 	};
 }
 
-const electronMetadataCache = new Map<ElectronWindowsAppId, Promise<ElectronAppRuntimeMetadata>>();
+const electronMetadataCache = new Map<ElectronWindowsBuiltinAppId, Promise<ElectronAppRuntimeMetadata>>();
 let appBundleCatalogPromise: Promise<AppBundleCatalogIndex | null> | null = null;
 let driveSourcesPromise: Promise<DriveSourcesManifest | null> | null = null;
 
@@ -321,7 +326,7 @@ async function fetchOptionalJson<T>(url: string | null): Promise<T | null> {
 	}
 }
 
-export function loadElectronAppMetadata(appId: ElectronWindowsAppId): Promise<ElectronAppRuntimeMetadata> {
+export function loadElectronAppMetadata(appId: ElectronWindowsBuiltinAppId): Promise<ElectronAppRuntimeMetadata> {
 	const hit = electronMetadataCache.get(appId);
 	if (hit) return hit;
 	const spec = ELECTRON_WINDOWS_APPS[appId];
@@ -928,12 +933,116 @@ export function resolveWindowsEditionChrome(editionId: number): WindowsEditionCh
 	}
 }
 
+interface KnownVabBundlePreset {
+	readonly id: VabBundleAppId;
+	readonly title: string;
+	readonly iconUrl: string;
+	readonly defaultWidth: number;
+	readonly defaultHeight: number;
+	readonly guestPath: string;
+	readonly aliases: readonly string[];
+}
+
+const KNOWN_VAB_BUNDLE_PRESETS: readonly KnownVabBundlePreset[] = Object.freeze([
+	Object.freeze({
+		id: 'vapp-dev-cpp',
+		title: 'Dev-C++',
+		iconUrl: '/icons/windows-xp/application-x-executable.png',
+		defaultWidth: 960,
+		defaultHeight: 640,
+		guestPath: 'C:\\Dev-Cpp\\devcpp.exe',
+		aliases: ['vapp-dev-cpp', 'dev-c++', 'dev-cpp', 'devcpp', 'devcpp.exe'],
+	}),
+	Object.freeze({
+		id: 'vapp-notepadpp',
+		title: 'Notepad++',
+		iconUrl: '/icons/windows-xp/accessories-text-editor.png',
+		defaultWidth: 900,
+		defaultHeight: 620,
+		guestPath: 'C:\\Program Files\\Notepad++\\notepad++.exe',
+		aliases: ['vapp-notepadpp', 'notepad++', 'notepadpp', 'notepad++.exe'],
+	}),
+	Object.freeze({
+		id: 'vapp-idafree',
+		title: 'IDA Free',
+		iconUrl: '/icons/windows-xp/application-x-executable.png',
+		defaultWidth: 980,
+		defaultHeight: 660,
+		guestPath: 'C:\\Program Files\\IDA Free\\idag.exe',
+		aliases: ['vapp-idafree', 'ida free', 'idafree', 'idag', 'idag.exe'],
+	}),
+]);
+
+function formatVabBundleTitle(bundleId: string): string {
+	const withoutPrefix = bundleId.startsWith('vapp-') ? bundleId.slice('vapp-'.length) : bundleId;
+	const base = withoutPrefix.split('@')[0] ?? withoutPrefix;
+	const words = base
+		.split(/[-_]+/)
+		.filter(Boolean)
+		.map((part) => part.charAt(0).toUpperCase() + part.slice(1));
+	return words.length > 0 ? words.join(' ') : bundleId;
+}
+
+function buildVabBundleSpec(id: VabBundleAppId, preset?: KnownVabBundlePreset): ElectronWindowsAppSpec {
+	const title = preset?.title ?? formatVabBundleTitle(id);
+	const baseSlug = id.slice('vapp-'.length).split('@')[0] ?? 'app';
+	return Object.freeze({
+		id,
+		title,
+		launchMode: 'vab-bundle',
+		bootUrl: `vab://${id}`,
+		bootScriptUrl: null,
+		iframeUrl: null,
+		swUrl: null,
+		manifestUrl: null,
+		payloadUrls: Object.freeze([]),
+		sourceUrl: null,
+		licenseUrl: null,
+		stampUrls: Object.freeze([]),
+		iconUrl: preset?.iconUrl ?? '/icons/windows-xp/applications-system.png',
+		defaultWidth: preset?.defaultWidth ?? 860,
+		defaultHeight: preset?.defaultHeight ?? 580,
+		minWidth: 360,
+		minHeight: 240,
+		guestPath: preset?.guestPath ?? `C:\\Program Files\\${title}\\${baseSlug}.exe`,
+		backgroundColor: '#d4d0c8',
+		aliases: preset ? Object.freeze([...preset.aliases]) : Object.freeze([id, baseSlug]),
+	});
+}
+
+export function resolveVabBundleApp(appIdOrAlias: string): ElectronWindowsAppSpec | null {
+	const raw = appIdOrAlias.trim().replace(/^["']|["']$/g, '');
+	if (!raw) return null;
+	const lower = raw.toLowerCase();
+	const basename = lower.split(/[\\/]/).pop() ?? lower;
+	const baseWithoutVer = lower.includes('@') ? lower.slice(0, lower.indexOf('@')) : lower;
+
+	for (const preset of KNOWN_VAB_BUNDLE_PRESETS) {
+		if (
+			preset.id === lower ||
+			preset.id === baseWithoutVer ||
+			preset.guestPath.toLowerCase() === lower ||
+			preset.aliases.includes(lower) ||
+			preset.aliases.includes(basename)
+		) {
+			const resolvedId: VabBundleAppId = lower.startsWith('vapp-') ? (lower as VabBundleAppId) : preset.id;
+			return buildVabBundleSpec(resolvedId, preset);
+		}
+	}
+
+	if (lower.startsWith('vapp-') && lower.length > 'vapp-'.length) {
+		return buildVabBundleSpec(lower as VabBundleAppId);
+	}
+
+	return null;
+}
+
 export function resolveElectronWindowsApp(appIdOrCommand: string): ElectronWindowsAppSpec | null {
 	const raw = appIdOrCommand.trim().replace(/^["']|["']$/g, '');
 	if (!raw) return null;
 	const lower = raw.toLowerCase();
 	if (lower in ELECTRON_WINDOWS_APPS) {
-		return ELECTRON_WINDOWS_APPS[lower as ElectronWindowsAppId];
+		return ELECTRON_WINDOWS_APPS[lower as ElectronWindowsBuiltinAppId];
 	}
 	const basename = lower.split(/[\\/]/).pop() ?? lower;
 	for (const spec of ELECTRON_WINDOWS_APP_LIST) {
@@ -942,7 +1051,7 @@ export function resolveElectronWindowsApp(appIdOrCommand: string): ElectronWindo
 			if (alias === lower || alias === basename) return spec;
 		}
 	}
-	return null;
+	return resolveVabBundleApp(raw);
 }
 
 export function clampWindowBounds(
@@ -1841,6 +1950,23 @@ export class ElectronWindowsHost {
 		return host.openApp(appId, editionId);
 	}
 
+	static openVabBundleApp(
+		bundleId: string,
+		editionId: number,
+		container?: HTMLElement | null,
+		options?: ElectronWindowsHostOptions
+	): ElectronWindowsHandle | null {
+		if (!container) return null;
+		let host = ElectronWindowsHost.hostsByContainer.get(container);
+		if (!host || host.disposed) {
+			host = new ElectronWindowsHost(container, options);
+			ElectronWindowsHost.hostsByContainer.set(container, host);
+		} else if (options?.cursor && !host.externalCursor) {
+			host.setCursor(options.cursor);
+		}
+		return host.openVabBundleApp(bundleId, editionId);
+	}
+
 	static closeAll(container?: HTMLElement | null): void {
 		if (!container) return;
 		const host = ElectronWindowsHost.hostsByContainer.get(container);
@@ -2458,8 +2584,8 @@ export class ElectronWindowsHost {
 		this.focusWindow(winId);
 		this.setWindowCursorShape(managed, 'arrow');
 
-		if (spec.sourceUrl || spec.manifestUrl) {
-			void loadElectronAppMetadata(spec.id).then((meta) => {
+		if ((spec.sourceUrl || spec.manifestUrl) && spec.id in ELECTRON_WINDOWS_APPS) {
+			void loadElectronAppMetadata(spec.id as ElectronWindowsBuiltinAppId).then((meta) => {
 				if (this.disposed || !this.windows.has(winId)) return;
 				if (meta.version) {
 					el.dataset.appVersion = meta.version;
@@ -2512,7 +2638,7 @@ export class ElectronWindowsHost {
 					errBox.textContent = `Failed to start ${spec.title}: ${msg}`;
 					body.appendChild(errBox);
 				});
-		} else if (spec.launchMode === 'real-launcher') {
+		} else if (spec.launchMode === 'real-launcher' || spec.launchMode === 'vab-bundle') {
 			const status = this.doc.createElement('div');
 			status.className = 'vbe-boot-status';
 			status.textContent = `Starting ${spec.title}...`;
@@ -2532,6 +2658,15 @@ export class ElectronWindowsHost {
 
 		this.emitChange();
 		return managed.handle;
+	}
+
+	openVabBundleApp(bundleId: string, editionId: number): ElectronWindowsHandle | null {
+		if (this.disposed) return null;
+		const trimmed = bundleId.trim();
+		if (!trimmed) return null;
+		const spec = resolveVabBundleApp(trimmed) ?? resolveVabBundleApp(`vapp-${trimmed}`);
+		if (!spec) return null;
+		return this.openApp(spec.id, editionId);
 	}
 
 	getWindows(): readonly ElectronWindowsHandle[] {

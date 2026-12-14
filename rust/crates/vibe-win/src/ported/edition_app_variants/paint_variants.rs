@@ -526,6 +526,53 @@ pub fn render_paint_variant_rgba32(
             let lx = grp.rect.x + (grp.rect.w - lbl_w).max(0) / 2;
             let ly = grp.rect.bottom() - 10;
             canvas.draw_text(lx, ly, grp.name, Rgba::from_hex(0x4A4A4A), 1);
+
+            // Render crisp 16x16 pixel-art tool icons inside Ribbon/Fluent tool groups.
+            let inner = Rect::new(
+                grp.rect.x + 3,
+                grp.rect.y + 3,
+                (grp.rect.w - 6).max(0),
+                (grp.rect.h - 16).max(0),
+            );
+            if inner.w >= 18 && inner.h >= 18 {
+                let ribbon_tools: &[u16] = match grp.name {
+                    "Tools" => &[636, 623, 622, 637, 639, 638],
+                    "Shapes" => &[624, 628, 643, 641, 634, 632],
+                    "Brushes" => &[640, 627],
+                    "Image" => &[620, 621],
+                    _ => &[],
+                };
+                if !ribbon_tools.is_empty() {
+                    let cols: i32 = if ribbon_tools.len() > 2 { 3 } else { 2 };
+                    let rows: i32 = if ribbon_tools.len() > 3 { 2 } else { 1 };
+                    let cell_w = (inner.w / cols).min(26);
+                    let cell_h = (inner.h / rows).min(24);
+                    let grid_w = cell_w * cols;
+                    let grid_h = cell_h * rows;
+                    let gx0 = inner.x + (inner.w - grid_w).max(0) / 2;
+                    let gy0 = inner.y + (inner.h - grid_h).max(0) / 2;
+                    for (idx, &tid) in ribbon_tools.iter().enumerate() {
+                        let col = (idx as i32) % cols;
+                        let row = (idx as i32) / cols;
+                        let cell = Rect::new(gx0 + col * cell_w, gy0 + row * cell_h, cell_w - 1, cell_h - 1);
+                        if cell.w >= 16 && cell.h >= 16 {
+                            if tid == active_tool_id {
+                                let hi_fill = if layout.kind == PaintChromeKind::Win11MicaPillRibbon {
+                                    Rgba::from_hex(0xE0EEF9)
+                                } else {
+                                    Rgba::from_hex(0xCDE4F7)
+                                };
+                                let hi_border = Rgba::from_hex(0x62A2E4);
+                                canvas.fill_rounded_rect(cell, 3, hi_fill);
+                                canvas.stroke_rounded_rect(cell, 3, hi_border);
+                            }
+                            let ix = cell.x + (cell.w - 16) / 2;
+                            let iy = cell.y + (cell.h - 16) / 2;
+                            draw_paint_tool_icon(&mut canvas, tid, ix, iy, cell);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -547,9 +594,10 @@ pub fn render_paint_variant_rgba32(
             } else {
                 canvas.draw_bevel_raised(slot.rect);
             }
-            let tx = slot.rect.x + (slot.rect.w - 11).max(0) / 2;
-            let ty = slot.rect.y + (slot.rect.h - 7).max(0) / 2;
-            canvas.draw_text(tx, ty, slot.label, Rgba::from_hex(0x000000), 1);
+            let clip = slot.rect.inset(2, 2);
+            let ix = slot.rect.x + (slot.rect.w - 16) / 2;
+            let iy = slot.rect.y + (slot.rect.h - 16) / 2;
+            draw_paint_tool_icon(&mut canvas, slot.tool_id, ix, iy, clip);
         }
     }
 
@@ -606,4 +654,527 @@ pub fn render_paint_variant_rgba32(
         Rgba::from_hex(0x202020),
         1,
     );
+}
+
+/// Maps an NT 5.1 `mspaint.exe` tool command ID (or 0..16 index) to its 16x16 icon index.
+pub fn paint_tool_icon_index(tool_id: u16) -> Option<usize> {
+    match tool_id {
+        0 | 621 => Some(0),   // Free-Form Select
+        1 | 620 => Some(1),   // Select
+        2 | 637 => Some(2),   // Eraser / Color Eraser
+        3 | 623 => Some(3),   // Fill With Color
+        4 | 639 => Some(4),   // Pick Color / Eyedropper
+        5 | 638 => Some(5),   // Magnifier
+        6 | 636 => Some(6),   // Pencil
+        7 | 640 => Some(7),   // Brush
+        8 | 627 => Some(8),   // Airbrush
+        9 | 622 => Some(9),   // Text
+        10 | 624 => Some(10), // Line
+        11 | 628 => Some(11), // Curve
+        12 | 641 => Some(12), // Rectangle
+        13 | 632 => Some(13), // Polygon
+        14 | 643 => Some(14), // Ellipse
+        15 | 634 => Some(15), // Rounded Rectangle
+        _ => None,
+    }
+}
+
+/// 16x16 pixel-art tool icons for all 16 classic Paint tools.
+const PAINT_TOOL_ICONS_16X16: [[&str; 16]; 16] = [
+    // 0: Free-Form Select (dashed 5-point star)
+    [
+        ".......k........",
+        "......k.k.......",
+        "................",
+        ".....k...k......",
+        ".k.k.......k.k..",
+        "k.............k.",
+        "..k.........k...",
+        "...k.......k....",
+        "................",
+        "...k.......k....",
+        "..k...k.k...k...",
+        "..k..k...k..k...",
+        "....k.....k.....",
+        ".k.k.......k.k..",
+        "................",
+        "................",
+    ],
+    // 1: Select (dashed rectangle)
+    [
+        "................",
+        "................",
+        ".kk.kk.kk.kk.kk.",
+        ".k............k.",
+        "................",
+        ".k............k.",
+        ".k............k.",
+        "................",
+        ".k............k.",
+        ".k............k.",
+        "................",
+        ".k............k.",
+        ".k............k.",
+        ".kk.kk.kk.kk.kk.",
+        "................",
+        "................",
+    ],
+    // 2: Eraser / Color Eraser (angled pink and white rectangular eraser)
+    [
+        "................",
+        "................",
+        ".......kkkkkk...",
+        "......kppppppk..",
+        ".....kpppppppk..",
+        "....kppppppkPk..",
+        "...kwwwwwkPPPk..",
+        "..kwwwwwwkPPk...",
+        ".kwwwwwwkPPk....",
+        ".ksssssskPk.....",
+        ".ksssssskk......",
+        "..kkkkkkk.......",
+        "................",
+        "................",
+        "................",
+        "................",
+    ],
+    // 3: Fill With Color (tilted paint bucket pouring a blue/teal paint drip)
+    [
+        "................",
+        ".......kk.......",
+        "......k..k......",
+        ".....k.kk.k.....",
+        "....k.ksskk.....",
+        "...k.ksssssk....",
+        "..bkksssssssk...",
+        ".bbbkssssssk....",
+        ".bbC.kssssk.....",
+        ".bbC..kssk......",
+        ".bb....kk.......",
+        ".bC.............",
+        ".bC.............",
+        "..b.............",
+        "................",
+        "................",
+    ],
+    // 4: Pick Color / Eyedropper (diagonal glass dropper with black bulb)
+    [
+        "................",
+        "...........kkk..",
+        "..........kkkkk.",
+        ".........kkkkkk.",
+        "........kkkkkk..",
+        ".......kk.kkk...",
+        "........kckk....",
+        ".......kcwk.....",
+        "......kcwk......",
+        ".....kcwk.......",
+        "....kcwk........",
+        "...kcck.........",
+        "..kck...........",
+        ".kk.............",
+        ".k..............",
+        "................",
+    ],
+    // 5: Magnifier (round glass lens with handle)
+    [
+        "................",
+        "....kkkkk.......",
+        "..kkwwccckk.....",
+        ".kwcwcccccck....",
+        ".kwcccccccck....",
+        ".kccccccccck....",
+        ".kccccccccck....",
+        "..kkccccckk.....",
+        "....kkkkkkk.....",
+        ".........kkk....",
+        "..........kdk...",
+        "...........kdk..",
+        "............kdk.",
+        ".............kk.",
+        "................",
+        "................",
+    ],
+    // 6: Pencil (diagonal yellow pencil with pink eraser and graphite tip)
+    [
+        "................",
+        "...........kk...",
+        "..........kppk..",
+        ".........kpppk..",
+        "........ksskk...",
+        ".......kYyk.....",
+        "......kYyk......",
+        ".....kYyk.......",
+        "....kYyk........",
+        "...kYyk.........",
+        "..ktYk..........",
+        "..kttk..........",
+        ".kttk...........",
+        ".kkk............",
+        ".k..............",
+        "................",
+    ],
+    // 7: Brush (diagonal dark paintbrush with tapered bristle tip)
+    [
+        "................",
+        ".............kk.",
+        "............knnk",
+        "...........knnk.",
+        "..........knnk..",
+        ".........knnk...",
+        "........kssk....",
+        ".......kssk.....",
+        "......kddk......",
+        ".....kdddk......",
+        "....kddddk......",
+        "...kddddk.......",
+        "..kddkk.........",
+        ".kk.............",
+        "................",
+        "................",
+    ],
+    // 8: Airbrush (tilted spray can with fine dot mist)
+    [
+        "................",
+        ".k..k...........",
+        "...k..k.........",
+        ".k...k.kkk......",
+        "..k...ksssk.....",
+        "....k..kskk.....",
+        ".......ksssk....",
+        "......ksswssk...",
+        "......ksswssk...",
+        "......kbbwbbk...",
+        "......kbbwbbk...",
+        "......ksswssk...",
+        "......ksssssk...",
+        "......ksssssk...",
+        ".......kkkkk....",
+        "................",
+    ],
+    // 9: Text (crisp serif A)
+    [
+        "................",
+        "................",
+        ".......kk.......",
+        "......kkkk......",
+        "......k..k......",
+        ".....kk..kk.....",
+        ".....k....k.....",
+        "....kk....kk....",
+        "....kkkkkkkk....",
+        "...kk......kk...",
+        "...k........k...",
+        "..kk........kk..",
+        ".kkkk......kkkk.",
+        "................",
+        "................",
+        "................",
+    ],
+    // 10: Line (crisp diagonal line)
+    [
+        "................",
+        "................",
+        "..kk............",
+        "...kk...........",
+        "....kk..........",
+        ".....kk.........",
+        "......kk........",
+        ".......kk.......",
+        "........kk......",
+        ".........kk.....",
+        "..........kk....",
+        "...........kk...",
+        "............kk..",
+        ".............k..",
+        "................",
+        "................",
+    ],
+    // 11: Curve (smooth S-curve)
+    [
+        "................",
+        "................",
+        "................",
+        "...kkkk.........",
+        "..kk..kk........",
+        "..k....kk.......",
+        "........k.......",
+        "........kk......",
+        ".........k......",
+        ".........kk...k.",
+        "..........kk.kk.",
+        "...........kkk..",
+        "................",
+        "................",
+        "................",
+        "................",
+    ],
+    // 12: Rectangle (outlined rectangle)
+    [
+        "................",
+        "................",
+        "................",
+        ".kkkkkkkkkkkkkk.",
+        ".k............k.",
+        ".k............k.",
+        ".k............k.",
+        ".k............k.",
+        ".k............k.",
+        ".k............k.",
+        ".k............k.",
+        ".k............k.",
+        ".kkkkkkkkkkkkkk.",
+        "................",
+        "................",
+        "................",
+    ],
+    // 13: Polygon (closed L-shaped polygon)
+    [
+        "................",
+        "................",
+        "................",
+        "..kkkkk.........",
+        "..k...k.........",
+        "..k...k.........",
+        "..k...k.........",
+        "..k...kkkkkkkk..",
+        "..k..........k..",
+        "..k.........k...",
+        "..k........k....",
+        "..k.......k.....",
+        "..kkkkkkkk......",
+        "................",
+        "................",
+        "................",
+    ],
+    // 14: Ellipse (outlined oval)
+    [
+        "................",
+        "................",
+        "................",
+        "....kkkkkkkk....",
+        "..kk........kk..",
+        ".k............k.",
+        ".k............k.",
+        ".k............k.",
+        ".k............k.",
+        ".k............k.",
+        ".k............k.",
+        "..kk........kk..",
+        "....kkkkkkkk....",
+        "................",
+        "................",
+        "................",
+    ],
+    // 15: Rounded Rectangle (outlined rounded rectangle)
+    [
+        "................",
+        "................",
+        "................",
+        "...kkkkkkkkkk...",
+        "..k..........k..",
+        ".k............k.",
+        ".k............k.",
+        ".k............k.",
+        ".k............k.",
+        ".k............k.",
+        ".k............k.",
+        "..k..........k..",
+        "...kkkkkkkkkk...",
+        "................",
+        "................",
+        "................",
+    ],
+];
+
+#[inline]
+fn icon_palette_color(ch: u8) -> Option<Rgba> {
+    match ch {
+        b'k' => Some(Rgba::from_hex(0x000000)),
+        b'd' => Some(Rgba::from_hex(0x383838)),
+        b's' => Some(Rgba::from_hex(0xC8CCD0)),
+        b'w' => Some(Rgba::from_hex(0xFFFFFF)),
+        b'p' => Some(Rgba::from_hex(0xFF90A8)),
+        b'P' => Some(Rgba::from_hex(0xD85070)),
+        b'y' => Some(Rgba::from_hex(0xFFD020)),
+        b'Y' => Some(Rgba::from_hex(0xC89810)),
+        b't' => Some(Rgba::from_hex(0xE8C090)),
+        b'b' => Some(Rgba::from_hex(0x0080D0)),
+        b'c' => Some(Rgba::from_hex(0x90E0FF)),
+        b'C' => Some(Rgba::from_hex(0x005A9E)),
+        b'n' => Some(Rgba::from_hex(0x7A4A20)),
+        _ => None,
+    }
+}
+
+fn draw_paint_tool_icon(canvas: &mut Canvas<'_>, tool_id: u16, ox: i32, oy: i32, clip: Rect) {
+    let Some(idx) = paint_tool_icon_index(tool_id) else {
+        return;
+    };
+    let sprite = &PAINT_TOOL_ICONS_16X16[idx];
+    for (row_idx, row) in sprite.iter().enumerate() {
+        let py = oy + row_idx as i32;
+        if py < clip.y || py >= clip.bottom() {
+            continue;
+        }
+        for (col_idx, &ch) in row.as_bytes().iter().enumerate() {
+            let px = ox + col_idx as i32;
+            if px < clip.x || px >= clip.right() {
+                continue;
+            }
+            if let Some(color) = icon_palette_color(ch) {
+                canvas.put_pixel(px, py, color);
+            }
+        }
+    }
+}
+
+/// Renders a single 16x16 pixel-art Paint tool icon directly into an RGBA32 buffer.
+pub fn draw_paint_tool_icon_rgba32(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    tool_id: u16,
+    ox: i32,
+    oy: i32,
+    clip_rect: Rect,
+) {
+    let expected = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    if width == 0 || height == 0 || pixels.len() < expected {
+        return;
+    }
+    let mut canvas = Canvas::new(pixels, width as i32, height as i32);
+    draw_paint_tool_icon(&mut canvas, tool_id, ox, oy, clip_rect);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn all_16_paint_tool_icons_are_16x16_distinct_and_fit_24x24_and_25x25_slots() {
+        let mut rendered_hashes: HashSet<Vec<u8>> = HashSet::new();
+
+        for (idx, &(tool_id, _label)) in CLASSIC_PAINT_TOOLS.iter().enumerate() {
+            assert_eq!(paint_tool_icon_index(tool_id), Some(idx));
+            assert_eq!(paint_tool_icon_index(idx as u16), Some(idx));
+
+            let sprite = &PAINT_TOOL_ICONS_16X16[idx];
+            for (r, row) in sprite.iter().enumerate() {
+                assert_eq!(
+                    row.len(),
+                    16,
+                    "icon {idx} row {r} must be exactly 16 pixels wide"
+                );
+            }
+
+            // Verify rendering inside both 24x24 and 25x25 slots leaves zero pixels outside slot.
+            for slot_dim in [24i32, 25i32] {
+                let w = 32u32;
+                let h = 32u32;
+                let mut fb = vec![0u8; (w * h * 4) as usize];
+                let slot = Rect::new(4, 4, slot_dim, slot_dim);
+                let clip = slot.inset(2, 2);
+                let ox = slot.x + (slot.w - 16) / 2;
+                let oy = slot.y + (slot.h - 16) / 2;
+                draw_paint_tool_icon_rgba32(&mut fb, w, h, tool_id, ox, oy, clip);
+
+                let mut ink_count = 0usize;
+                for y in 0..h as i32 {
+                    for x in 0..w as i32 {
+                        let p = ((y as usize) * (w as usize) + (x as usize)) * 4;
+                        let alpha = fb[p + 3];
+                        if alpha > 0 {
+                            assert!(
+                                clip.contains_point(x, y),
+                                "icon {idx} wrote pixel ({x},{y}) outside {slot_dim}x{slot_dim} slot clip {clip:?}"
+                            );
+                            ink_count += 1;
+                        }
+                    }
+                }
+                assert!(
+                    ink_count >= 16,
+                    "icon {idx} should have at least 16 visible ink pixels, got {ink_count}"
+                );
+                if slot_dim == 24 {
+                    assert!(
+                        rendered_hashes.insert(fb),
+                        "icon {idx} (tool_id {tool_id}) duplicated another icon's pixels"
+                    );
+                }
+            }
+        }
+        assert_eq!(rendered_hashes.len(), 16);
+    }
+
+    #[test]
+    fn paint_classic_and_ribbon_editions_render_tool_icons() {
+        let client = Rect::new(0, 0, 800, 600);
+        for ed in [
+            PaintEdition::Win9x2k,
+            PaintEdition::WinXpLuna,
+            PaintEdition::Win7Aero,
+            PaintEdition::Win11Fluent,
+        ] {
+            let layout = compute_paint_layout(ed, client);
+            let mut fb = vec![0u8; 800 * 600 * 4];
+            render_paint_variant_rgba32(
+                &layout,
+                636, // Pencil
+                Rgba::from_hex(0x000000),
+                Rgba::from_hex(0xFFFFFF),
+                &mut fb,
+                800,
+                600,
+            );
+
+            if !layout.tool_slots.is_empty() {
+                // Every classic tool slot must contain non-background icon pixels inside its inset interior.
+                for slot in &layout.tool_slots {
+                    let bg = if slot.tool_id == 636 {
+                        Rgba::from_hex(0xFFFFFF)
+                    } else {
+                        layout.chrome_bg
+                    };
+                    let inner = slot.rect.inset(2, 2);
+                    let mut diff = 0usize;
+                    for y in inner.y..inner.bottom() {
+                        for x in inner.x..inner.right() {
+                            let p = ((y as usize) * 800 + (x as usize)) * 4;
+                            if fb[p] != bg.r || fb[p + 1] != bg.g || fb[p + 2] != bg.b {
+                                diff += 1;
+                            }
+                        }
+                    }
+                    assert!(
+                        diff >= 16,
+                        "edition {ed:?} tool {} interior had too few icon pixels ({diff})",
+                        slot.tool_id
+                    );
+                }
+            } else if let Some(tools_grp) = layout.ribbon_groups.iter().find(|g| g.name == "Tools") {
+                // Ribbon Tools group must have colored tool icon pixels (e.g. yellow pencil / blue fill).
+                let inner = tools_grp.rect.inset(3, 3);
+                let mut colored_pixels = 0usize;
+                for y in inner.y..(inner.bottom() - 12) {
+                    for x in inner.x..inner.right() {
+                        let p = ((y as usize) * 800 + (x as usize)) * 4;
+                        let r = fb[p];
+                        let b = fb[p + 2];
+                        if (r as i32 - b as i32).abs() > 40 {
+                            colored_pixels += 1;
+                        }
+                    }
+                }
+                assert!(
+                    colored_pixels >= 10,
+                    "edition {ed:?} Ribbon Tools group expected colored icon pixels, got {colored_pixels}"
+                );
+            }
+        }
+    }
 }

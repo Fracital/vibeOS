@@ -11,8 +11,12 @@ pub mod start_panes;
 pub mod tray;
 pub mod tray_subclasses;
 pub mod trayprop;
+pub mod window_chrome;
 
 pub use sfthost::SFTBarHost;
+pub use window_chrome::{
+    render_explorer_window_rgba32, ExplorerEra, ExplorerHitZones, ExplorerItem, ExplorerViewModel,
+};
 pub use start_panes::{
     accessible_subclass_proc, balloon_tip_subclass_proc, by_usage_on_wnd_proc,
     desktop_host_wnd_proc, pidl_button_on_menu_message, special_folder_list_on_wnd_proc,
