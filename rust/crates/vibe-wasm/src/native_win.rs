@@ -25,6 +25,26 @@ use vibe_win::luna_exact::{
 	LunaColorScheme, LunaPart, LunaPartState, LunaThemeEngine, Rgb as LunaRgb,
 };
 use vibe_win::native_win_host::{NativeWindowsSession, WindowsEdition};
+use vibe_win::ported::bash::BashSession;
+use vibe_win::ported::cli_sys_tools::{
+	self, ProcessSample, ProcessState, SystemTelemetrySnapshot, VmSpecs,
+	WindowsEdition as CliToolsEdition,
+};
+use vibe_win::ported::control_panel::{
+	self, ControlPanelAction, ControlPanelEdition, ControlPanelState, Rect as CpRect,
+};
+use vibe_win::ported::edition_app_variants::calc_variants::{
+	self, CalcEdition, compute_calc_layout, render_calc_variant_rgba32,
+};
+use vibe_win::ported::edition_app_variants::Rect as VariantRect;
+use vibe_win::ported::inline_rename::{
+	InlineRenameEditor, KeyModifiers as RenameKeyModifiers, RenameDrawCall, RenameOutcome,
+	RenameRect, RenameThemeEra, VK_A, VK_BACK, VK_C, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME,
+	VK_LEFT, VK_RETURN, VK_RIGHT, VK_V, VK_X,
+};
+use vibe_win::ported::start_menu_exact::{
+	self, ClassicEdition as StartClassicEdition, Rect as StartRect, Rgba as StartRgba,
+};
 use vibe_win::win_admin_cli_suite::AdminEnv;
 use vibe_win::win_admin_cli_suite::powershell::run_powershell;
 use vibe_win::win_inbox_apps_extra::regedit::{
@@ -1056,6 +1076,15 @@ impl CalcState {
 			}
 			"M+" => {
 				self.memory += self.current_value();
+				self.reset_on_digit = true;
+			}
+			"M-" => {
+				self.memory -= self.current_value();
+				self.reset_on_digit = true;
+			}
+			"x^2" => {
+				let v = self.current_value();
+				self.set_value(v * v);
 				self.reset_on_digit = true;
 			}
 			"CE" => {
@@ -2158,7 +2187,7 @@ impl RegeditState {
 
 #[derive(Clone)]
 struct DesktopIcon {
-	label: &'static str,
+	label: String,
 	app: WasmAppKind,
 	host_app_id: Option<&'static str>,
 	rect: Rect,
@@ -2257,6 +2286,8 @@ enum ContextAction {
 	DesktopRefresh,
 	DesktopNewFolder,
 	DesktopProperties,
+	DesktopIconOpen(usize),
+	DesktopIconRename(usize),
 	ExplorerOpen,
 	ExplorerCut,
 	ExplorerCopy,
@@ -2408,6 +2439,7 @@ struct NativeWasmWindow {
 	taskmgr_perf_metric: usize,
 	taskmgr_efficiency: Vec<String>,
 	calc: CalcState,
+	control_panel: ControlPanelState,
 	paint: Option<PaintState>,
 	wordpad: WordPadState,
 	regedit: Option<RegeditState>,
@@ -2764,6 +2796,8 @@ pub struct NativeWinWasm {
 	session: NativeWindowsSession,
 	cmd: CmdRuntime,
 	ps_env: AdminEnv,
+	bash_session: BashSession,
+	rename_editor: InlineRenameEditor,
 	start_ctrl: Option<StartHotController>,
 	width: u32,
 	height: u32,
@@ -2828,6 +2862,7 @@ pub struct NativeWinWasm {
 	elapsed_ms: f64,
 	last_icon_click: Option<(usize, f64)>,
 	last_explorer_click: Option<(u32, usize, f64)>,
+	last_cpl_click: Option<(u32, i32, i32, f64)>,
 	cpu_history: [u8; 40],
 	mem_history: [u8; 40],
 	status_json: String,
@@ -2883,6 +2918,8 @@ impl NativeWinWasm {
 			session,
 			cmd: CmdRuntime::new(),
 			ps_env: AdminEnv::default(),
+			bash_session: BashSession::new(),
+			rename_editor: InlineRenameEditor::new(),
 			start_ctrl,
 			width: w,
 			height: h,
@@ -2952,6 +2989,7 @@ impl NativeWinWasm {
 			elapsed_ms: 0.0,
 			last_icon_click: None,
 			last_explorer_click: None,
+			last_cpl_click: None,
 			cpu_history,
 			mem_history,
 			status_json: String::new(),
@@ -2995,7 +3033,11 @@ impl NativeWinWasm {
 		let eff_name = self.effective_edition_name();
 		let offset = (self.windows.len() as i32 % 5) * 24;
 		let (bx, by, bw, bh) = match app {
-			WasmAppKind::Calculator => (180 + offset, 96 + offset, 280, 344),
+			WasmAppKind::Calculator => {
+				let (cw, ch) = calc_edition_for(self.edition).default_client_size();
+				(180 + offset, 96 + offset, cw + 16, ch + 38)
+			}
+			WasmAppKind::ControlPanel => (96 + offset, 48 + offset, 680, 460),
 			WasmAppKind::Paint => (96 + offset, 48 + offset, 580, 412),
 			WasmAppKind::TaskManager => {
 				if self.edition == WindowsEdition::Win11 {
@@ -3102,6 +3144,7 @@ impl NativeWinWasm {
 			taskmgr_perf_metric: 0,
 			taskmgr_efficiency: Vec::new(),
 			calc: CalcState::default(),
+			control_panel: ControlPanelState::new(control_panel_edition_for(self.edition)),
 			paint,
 			wordpad: WordPadState::default(),
 			regedit,
@@ -4513,6 +4556,18 @@ impl NativeWinWasm {
 			ContextAction::DesktopProperties | ContextAction::TaskbarProperties => {
 				self.launch_app(WasmAppKind::DisplayProperties);
 			}
+			ContextAction::DesktopIconOpen(idx) => {
+				if let Some(icon) = self.desktop_icons.get(idx).cloned() {
+					if let Some(hid) = icon.host_app_id {
+						self.enqueue_host_launch(hid);
+					} else {
+						self.launch_app(icon.app);
+					}
+				}
+			}
+			ContextAction::DesktopIconRename(idx) => {
+				self.begin_desktop_icon_rename(idx);
+			}
 			ContextAction::TaskbarTaskMgr => {
 				self.launch_app(WasmAppKind::TaskManager);
 			}
@@ -5146,6 +5201,82 @@ impl NativeWinWasm {
 		(cfg, entries)
 	}
 
+	fn begin_desktop_icon_rename(&mut self, idx: usize) {
+		let Some(icon) = self.desktop_icons.get(idx) else {
+			return;
+		};
+		let r = icon.rect;
+		let edit_rect = RenameRect::new((r.x - 4).max(2), r.y + 38, (r.w + 8).max(80), 20);
+		self.rename_editor
+			.begin_rename(idx as u64, &icon.label, false, edit_rect);
+		self.dirty = true;
+	}
+
+	fn apply_rename_outcome(&mut self, outcome: RenameOutcome) {
+		match outcome {
+			RenameOutcome::Committed {
+				target_id,
+				new_name,
+			} => {
+				if let Some(icon) = self.desktop_icons.get_mut(target_id as usize) {
+					icon.label = new_name;
+				}
+				self.dirty = true;
+			}
+			RenameOutcome::ClipboardWrite(text) => {
+				self.clipboard = text;
+				self.dirty = true;
+			}
+			RenameOutcome::Cancelled
+			| RenameOutcome::Active
+			| RenameOutcome::InvalidName { .. } => {
+				self.dirty = true;
+			}
+		}
+	}
+
+	fn dispatch_control_panel_applet(&mut self, cpl_file: &str, applet_id: &str, title: &str) {
+		let cpl = cpl_file.to_ascii_lowercase();
+		let id = applet_id.to_ascii_lowercase();
+		let ttl = title.to_ascii_lowercase();
+		if cpl == "desk.cpl"
+			|| cpl == "themes.cpl"
+			|| id.contains("display")
+			|| id.contains("personaliz")
+			|| id.contains("theme")
+			|| id.contains("appearance")
+		{
+			self.launch_app(WasmAppKind::DisplayProperties);
+		} else if id.contains("folder")
+			|| ttl.contains("folder options")
+			|| ttl.contains("file explorer options")
+		{
+			self.launch_app(WasmAppKind::FolderOptions);
+		} else if cpl == "timedate.cpl" || id.contains("date") || id.contains("clock") {
+			self.active_flyout = TrayFlyout::Clock;
+			self.dirty = true;
+		} else if cpl == "mmsys.cpl" || id.contains("sound") || id.contains("audio") {
+			self.active_flyout = TrayFlyout::Volume;
+			self.dirty = true;
+		} else if cpl == "ncpa.cpl"
+			|| cpl == "inetcpl.cpl"
+			|| cpl == "netcpl.cpl"
+			|| id.contains("network")
+			|| id.contains("internet")
+		{
+			self.active_flyout = TrayFlyout::Network;
+			self.dirty = true;
+		} else if id.contains("help") || ttl.contains("help") {
+			self.launch_app(WasmAppKind::HelpAndSupport);
+		} else if id.contains("taskmgr") || ttl.contains("task manager") {
+			self.launch_app(WasmAppKind::TaskManager);
+		} else if id.contains("windowsupdate") || ttl.contains("windows update") {
+			self.launch_app(WasmAppKind::WinVer);
+		} else {
+			self.launch_app(WasmAppKind::SystemInfo);
+		}
+	}
+
 	fn explorer_activate_selected(&mut self, win_id: u32) {
 		let Some(pos) = self.windows.iter().position(|w| w.id == win_id) else {
 			return;
@@ -5484,7 +5615,11 @@ impl NativeWinWasm {
 							0
 						}
 					}
-					WasmAppKind::Explorer | WasmAppKind::ControlPanel => {
+					WasmAppKind::ControlPanel => {
+						let vp = CpRect::new(0, 0, m.client_rect.w.max(1), m.client_rect.h.max(1));
+						if win.control_panel.hit_test(vp, rx, ry).is_some() { 2 } else { 0 }
+					}
+					WasmAppKind::Explorer => {
 						let is_win7_exp = self.is_win7_or_vista() && win.app == WasmAppKind::Explorer;
 						if is_win7_exp {
 							if ry < 32 && rx >= 64 {
@@ -5961,6 +6096,34 @@ impl NativeWinWasm {
 				| WindowsEdition::Win11 => "Personalize",
 				_ => "Properties",
 			};
+			if let Some(icon_idx) = self
+				.desktop_icons
+				.iter()
+				.position(|ic| rect_contains(ic.rect, self.pointer_x, self.pointer_y))
+			{
+				for (i, icon) in self.desktop_icons.iter_mut().enumerate() {
+					icon.selected = i == icon_idx;
+				}
+				let items = vec![
+					ContextMenuItem {
+						label: "Open",
+						action: ContextAction::DesktopIconOpen(icon_idx),
+						separator_before: false,
+					},
+					ContextMenuItem {
+						label: "Rename",
+						action: ContextAction::DesktopIconRename(icon_idx),
+						separator_before: true,
+					},
+					ContextMenuItem {
+						label: prop_label,
+						action: ContextAction::DesktopProperties,
+						separator_before: true,
+					},
+				];
+				self.open_context_menu(self.pointer_x, self.pointer_y, None, items);
+				return true;
+			}
 			let items = vec![
 				ContextMenuItem { label: "View", action: ContextAction::DesktopView, separator_before: false },
 				ContextMenuItem { label: "Sort by", action: ContextAction::DesktopSort, separator_before: false },
@@ -6075,6 +6238,19 @@ impl NativeWinWasm {
 				}
 				self.open_menubar = None;
 				self.dirty = true;
+			}
+
+			if self.rename_editor.is_active() {
+				let mods = RenameKeyModifiers {
+					ctrl: self.ctrl_held,
+					shift: self.shift_held,
+					alt: self.alt_held,
+				};
+				let outcome = self.rename_editor.on_mouse_down(self.pointer_x, self.pointer_y, mods);
+				self.apply_rename_outcome(outcome);
+				if self.rename_editor.is_active() {
+					return true;
+				}
 			}
 
 			if let Some(cm) = self.context_menu.clone() {
@@ -7095,7 +7271,43 @@ impl NativeWinWasm {
 					self.windows[pos].selected_row = ((ry - 72) / 20) as usize;
 				}
 			}
-			WasmAppKind::Explorer | WasmAppKind::ControlPanel => {
+			WasmAppKind::ControlPanel => {
+				let vp = CpRect::new(0, 0, cr.w.max(1), cr.h.max(1));
+				let is_double = self
+					.last_cpl_click
+					.map(|(pw, px, py, pt)| {
+						pw == win_id
+							&& (px - rx).abs() <= 6
+							&& (py - ry).abs() <= 6
+							&& (self.elapsed_ms - pt) <= 600.0
+					})
+					.unwrap_or(false);
+				let action = if is_double {
+					self.last_cpl_click = None;
+					self.windows[pos].control_panel.handle_double_click(vp, rx, ry)
+				} else {
+					self.last_cpl_click = Some((win_id, rx, ry, self.elapsed_ms));
+					self.windows[pos].control_panel.handle_click(vp, rx, ry)
+				};
+				match action {
+					ControlPanelAction::OpenCpl {
+						cpl_file,
+						applet_id,
+						title,
+						..
+					} => {
+						self.dispatch_control_panel_applet(cpl_file, applet_id, title);
+					}
+					ControlPanelAction::OpenExternal(label) => {
+						self.dispatch_control_panel_applet("", label, label);
+					}
+					ControlPanelAction::SwitchView(_)
+					| ControlPanelAction::EnterCategory(_)
+					| ControlPanelAction::BackToHome
+					| ControlPanelAction::None => {}
+				}
+			}
+			WasmAppKind::Explorer => {
 				let is_win7_exp = self.is_win7_or_vista() && app == WasmAppKind::Explorer;
 				if is_win7_exp {
 					if ry < 32 {
@@ -7271,7 +7483,8 @@ impl NativeWinWasm {
 				}
 			}
 			WasmAppKind::Calculator => {
-				if ry < 20 {
+				let calc_ed = calc_edition_for(self.edition);
+				if calc_ed.has_win32_menubar() && ry < 20 {
 					if rx >= 40 && rx < 82 {
 						let sci = self.windows[pos].calc.scientific;
 						self.open_context_menu(
@@ -7328,21 +7541,10 @@ impl NativeWinWasm {
 						}
 					}
 				} else {
-					let keys: [[&str; 5]; 5] = [
-						["MC", "MR", "MS", "M+", "BS"],
-						["7", "8", "9", "/", "sqrt"],
-						["4", "5", "6", "*", "%"],
-						["1", "2", "3", "-", "1/x"],
-						["C", "0", ".", "+", "="],
-					];
-					let grid_y = 60;
-					let btn_w = ((cr.w - 20) / 5).max(32);
-					let btn_h = ((cr.h - grid_y - 10) / 5).max(26);
-					if ry >= grid_y && rx >= 10 {
-						let col = ((rx - 10) / btn_w) as usize;
-						let row = ((ry - grid_y) / btn_h) as usize;
-						if row < 5 && col < 5 {
-							self.windows[pos].calc.press_cmd(keys[row][col]);
+					let layout = compute_calc_layout(calc_ed, VariantRect::new(0, 0, cr.w.max(1), cr.h.max(1)));
+					if let Some(btn) = layout.hit_test(rx, ry) {
+						if let Some(cmd) = calc_cmd_for_control_id(btn.id) {
+							self.windows[pos].calc.press_cmd(cmd);
 						}
 					}
 				}
@@ -8078,6 +8280,69 @@ impl NativeWinWasm {
 					out_lines.push("\\---Windows".to_string());
 					out_lines.push("    \\---System32".to_string());
 				}
+				"fastfetch" | "fastfetch.exe" | "top" | "top.exe" | "btop" | "btop.exe" | "btop++" => {
+					let cli_ed = cli_tools_edition_for(self.edition);
+					let mut specs = VmSpecs::for_edition(cli_ed);
+					specs.display_width = self.width;
+					specs.display_height = self.height;
+					specs.uptime_secs = (self.elapsed_ms / 1000.0) as u64 + 60;
+					specs.shell = if app == WasmAppKind::PowerShell {
+						"PowerShell 7.4".to_string()
+					} else {
+						cli_ed.default_shell().to_string()
+					};
+					let mut snapshot = SystemTelemetrySnapshot::default_windows_vm(cli_ed);
+					snapshot.uptime_secs = specs.uptime_secs;
+					snapshot.clock_hms = (
+						self.clock_hour as u8,
+						self.clock_minute as u8,
+						((self.elapsed_ms / 1000.0) as u64 % 60) as u8,
+					);
+					for win in &self.windows {
+						snapshot.processes.push(ProcessSample {
+							pid: 1200 + win.id * 16,
+							ppid: 488,
+							user: "darcy".to_string(),
+							priority: 8,
+							nice: 0,
+							virt_kib: 65_536,
+							res_kib: 18_432,
+							shr_kib: 6_144,
+							state: if self.active_win_id == Some(win.id) {
+								ProcessState::Running
+							} else {
+								ProcessState::Sleeping
+							},
+							cpu_pct: if self.active_win_id == Some(win.id) { 2.4 } else { 0.3 },
+							mem_pct: 0.4,
+							cpu_time_cs: 320 + (win.id as u64 * 45),
+							threads: 4,
+							command: win.exe.clone(),
+						});
+					}
+					let args: Vec<&str> = rest.split_whitespace().collect();
+					if let Some(tool_out) =
+						cli_sys_tools::dispatch_cli_tool(&verb, &args, &specs, &mut snapshot)
+					{
+						out_lines.extend(tool_out.plain_lines);
+					}
+				}
+				"bash" | "bash.exe" | "sh" | "sh.exe" => {
+					let script = parse_bash_cli_script(rest);
+					if script.is_empty() {
+						out_lines.push("GNU bash, version 5.2 (vibeOS) - usage: bash -c \"<command>\"".to_string());
+					} else {
+						let res = self.bash_session.exec(script);
+						for l in res.stdout.replace("\r\n", "\n").lines() {
+							out_lines.push(l.to_string());
+						}
+						for l in res.stderr.replace("\r\n", "\n").lines() {
+							if !l.is_empty() {
+								out_lines.push(l.to_string());
+							}
+						}
+					}
+				}
 				"start" => {
 					let target_tok = rest.split_whitespace().next().unwrap_or("");
 					if let Some(target_app) = WasmAppKind::from_command_name(target_tok) {
@@ -8214,6 +8479,46 @@ impl NativeWinWasm {
 		}
 		if !pressed {
 			return false;
+		}
+
+		if self.rename_editor.is_active() {
+			let mods = RenameKeyModifiers {
+				ctrl: self.ctrl_held,
+				shift: self.shift_held,
+				alt: self.alt_held,
+			};
+			let outcome = if self.ctrl_held && !self.alt_held {
+				match code {
+					0x1E => self.rename_editor.on_key_down(VK_A, mods),
+					0x2E => self.rename_editor.on_key_down(VK_C, mods),
+					0x2D => self.rename_editor.on_key_down(VK_X, mods),
+					0x2F => {
+						self.rename_editor.set_clipboard(&self.clipboard);
+						self.rename_editor.on_key_down(VK_V, mods)
+					}
+					_ => RenameOutcome::Active,
+				}
+			} else {
+				match code {
+					0x1C => self.rename_editor.on_key_down(VK_RETURN, mods),
+					0x01 => self.rename_editor.on_key_down(VK_ESCAPE, mods),
+					0x0E => self.rename_editor.on_key_down(VK_BACK, mods),
+					0x53 => self.rename_editor.on_key_down(VK_DELETE, mods),
+					0x4B => self.rename_editor.on_key_down(VK_LEFT, mods),
+					0x4D => self.rename_editor.on_key_down(VK_RIGHT, mods),
+					0x47 => self.rename_editor.on_key_down(VK_HOME, mods),
+					0x4F => self.rename_editor.on_key_down(VK_END, mods),
+					_ => {
+						if let Some(ch) = scancode_to_ascii(code as u8, self.shift_held) {
+							self.rename_editor.on_char(ch)
+						} else {
+							RenameOutcome::Active
+						}
+					}
+				}
+			};
+			self.apply_rename_outcome(outcome);
+			return true;
 		}
 
 		if self.win_held && code == 0x13 {
@@ -8478,6 +8783,18 @@ impl NativeWinWasm {
 					}
 					_ => return false,
 				}
+			}
+		}
+
+		let is_regedit_focused = self
+			.active_win_id
+			.and_then(|id| self.windows.iter().find(|w| w.id == id && !w.minimized))
+			.map(|w| w.app == WasmAppKind::RegEdit)
+			.unwrap_or(false);
+		if code == 0x3C && !is_regedit_focused {
+			if let Some(idx) = self.desktop_icons.iter().position(|ic| ic.selected) {
+				self.begin_desktop_icon_rename(idx);
+				return true;
 			}
 		}
 
@@ -8906,7 +9223,17 @@ impl NativeWinWasm {
 				}
 				false
 			}
-			WasmAppKind::Explorer | WasmAppKind::ControlPanel => {
+			WasmAppKind::ControlPanel => {
+				if code == 0x0E || (self.alt_held && code == 0x4B) {
+					if self.windows[pos].control_panel.active_category.is_some() {
+						self.windows[pos].control_panel.navigate_home();
+						self.dirty = true;
+						return true;
+					}
+				}
+				false
+			}
+			WasmAppKind::Explorer => {
 				if self.alt_held && code == 0x4B {
 					// Alt+Left: Back
 					if let Some(prev) = self.windows[pos].explorer_history.pop() {
@@ -9344,6 +9671,13 @@ impl NativeWinWasm {
 					self.dirty = true;
 				}
 			}
+			if self.rename_editor.is_active() {
+				let prev_vis = self.rename_editor.session().map(|s| s.caret_visible);
+				self.rename_editor.tick(dt_ms as u32);
+				if self.rename_editor.session().map(|s| s.caret_visible) != prev_vis {
+					self.dirty = true;
+				}
+			}
 			if self.tooltip_hover_target.is_some() {
 				if self.tooltip_hover_ms < TOOLTIP_INITIAL_DELAY_MS {
 					self.tooltip_hover_ms += dt_ms as f32;
@@ -9693,6 +10027,13 @@ impl NativeWinWasm {
 		for (idx, icon) in self.desktop_icons.iter().enumerate() {
 			let hovered = self.hovered_desktop_icon == Some(idx);
 			draw_desktop_icon(&mut self.framebuffer, icon, hovered, self.edition, &self.real_icons);
+		}
+		if self.rename_editor.is_active() {
+			draw_inline_rename(
+				&mut self.framebuffer,
+				&self.rename_editor,
+				rename_theme_era_for(self.edition),
+			);
 		}
 
 		let active_id = self.active_win_id;
@@ -10763,7 +11104,7 @@ fn draw_start_button(
 			draw_text(
 				surf,
 				r.x + 14,
-				r.y + ((r.h - 12) / 2).max(2),
+				start_menu_exact::vcenter_y(r.y, r.h, 12).max(r.y + 2),
 				"start",
 				Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF),
 			);
@@ -10771,14 +11112,14 @@ fn draw_start_button(
 		_ => {
 			draw_classic_bevel_rect(surf, r, Rgba8::new(0xC0, 0xC0, 0xC0, 0xFF), open);
 			let shift = if open { 1 } else { 0 };
-			let flag_r = Rect::new(r.x + 3 + shift, r.y + 3 + shift, 16, 16);
+			let flag_r = Rect::new(r.x + 3 + shift, start_menu_exact::vcenter_y(r.y, r.h, 16) + shift, 16, 16);
 			if !try_blit_real_icon(surf, real_icons, ICON_ID_START_FLAG, flag_r) {
 				draw_classic_windows_flag_16(surf, flag_r.x, flag_r.y);
 			}
 			draw_text_bold(
 				surf,
 				r.x + 21 + shift,
-				r.y + 6 + shift,
+				start_menu_exact::vcenter_y(r.y, r.h, 11) + shift,
 				"Start",
 				Rgba8::new(0x00, 0x00, 0x00, 0xFF),
 			);
@@ -11345,9 +11686,17 @@ fn window_menubar_height(app: WasmAppKind, edition: WindowsEdition) -> i32 {
 			}
 		}
 		WasmAppKind::Notepad | WasmAppKind::WordPad | WasmAppKind::RegEdit => 22,
-		WasmAppKind::Calculator | WasmAppKind::Paint => 20,
-		WasmAppKind::Explorer | WasmAppKind::ControlPanel => {
-			if matches!(edition, WindowsEdition::WinVista | WindowsEdition::Win7) && app == WasmAppKind::Explorer {
+		WasmAppKind::Calculator => {
+			if calc_edition_for(edition).has_win32_menubar() {
+				20
+			} else {
+				0
+			}
+		}
+		WasmAppKind::Paint => 20,
+		WasmAppKind::ControlPanel => 0,
+		WasmAppKind::Explorer => {
+			if matches!(edition, WindowsEdition::WinVista | WindowsEdition::Win7) {
 				0
 			} else {
 				20
@@ -11366,7 +11715,8 @@ fn window_menubar_headers(app: WasmAppKind, edition: WindowsEdition) -> Vec<(&'s
 			("View", 126, 40),
 			("Help", 166, 38),
 		],
-		WasmAppKind::Explorer | WasmAppKind::ControlPanel => {
+		WasmAppKind::ControlPanel => Vec::new(),
+		WasmAppKind::Explorer => {
 			if matches!(edition, WindowsEdition::WinVista | WindowsEdition::Win7) && app == WasmAppKind::Explorer {
 				Vec::new()
 			} else {
@@ -12448,7 +12798,14 @@ fn draw_start_menu(
 					surf.fill_rect(Rect::new(mr.x + 4, iy, left_w - 8, 24), Rgba8::new(0x31, 0x6A, 0xC5, 0xFF));
 				}
 				let fg = if is_sel { Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF) } else { left_fg };
-				draw_text(surf, mr.x + 14, iy + 6, &format!("{}  >", cat.label()), fg);
+				draw_text(surf, mr.x + 14, iy + 6, cat.label(), fg);
+				start_menu_exact::render_marlett_arrow_0x34_rgba32(
+					&mut surf.pixels,
+					surf.width,
+					surf.height,
+					StartRect::new(mr.x + 4, iy, left_w - 8, 24),
+					StartRgba::new(fg.r, fg.g, fg.b, fg.a),
+				);
 			}
 		} else {
 			for (i, (item, app)) in START_MENU_ITEMS.iter().enumerate() {
@@ -12558,9 +12915,16 @@ fn draw_start_menu(
 					surf,
 					mr.x + 18,
 					iy + 6,
-					left_text_max_x,
-					&format!("{}  >", cat.label()),
+					left_text_max_x - 12,
+					cat.label(),
 					Rgba8::new(0x18, 0x1C, 0x24, 0xFF),
+				);
+				start_menu_exact::render_marlett_arrow_0x34_rgba32(
+					&mut surf.pixels,
+					surf.width,
+					surf.height,
+					StartRect::new(mr.x + 11, iy, left_w - 6, 24),
+					StartRgba::rgb(0x18, 0x1C, 0x24),
 				);
 			}
 		} else {
@@ -12697,14 +13061,25 @@ fn draw_start_menu(
 		let sel_bg = Rgba8::new(0x0A, 0x24, 0x6A, 0xFF);
 		let sel_fg = Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF);
 		draw_classic_bevel_rect(surf, mr, menu_bg, false);
-		let banner = Rect::new(mr.x + 3, mr.y + 3, 22, (mr.h - 6).max(8));
-		for dy in 0..banner.h {
-			let t = (dy as f32) / (banner.h.max(2) as f32 - 1.0);
-			let col = Rgba8::new(0x00, 0x00, 0x80, 0xFF).lerp(Rgba8::new(0x10, 0x84, 0xD0, 0xFF), 1.0 - t);
-			surf.fill_rect(Rect::new(banner.x, banner.y + dy, banner.w, 1), col);
-		}
-		let content_x = mr.x + 27;
-		let content_w = (mr.w - 31).max(40);
+		let classic_ed = match edition {
+			WindowsEdition::Win95 => StartClassicEdition::Win95,
+			WindowsEdition::Win98 => StartClassicEdition::Win98,
+			WindowsEdition::WinMe => StartClassicEdition::WinMe,
+			WindowsEdition::WinNt4 => StartClassicEdition::WinNt4,
+			_ => StartClassicEdition::Win2000,
+		};
+		let banner_h = (mr.h - start_menu_exact::CLASSIC_BEVEL_WIDTH * 2).max(8) as u32;
+		start_menu_exact::render_vertical_banner_rgba32(
+			&mut surf.pixels,
+			surf.width,
+			surf.height,
+			mr.x + start_menu_exact::CLASSIC_BEVEL_WIDTH,
+			mr.y + start_menu_exact::CLASSIC_BEVEL_WIDTH,
+			banner_h,
+			classic_ed,
+		);
+		let content_x = mr.x + start_menu_exact::CLASSIC_BEVEL_WIDTH + start_menu_exact::SIDEBAR_WIDTH as i32 + 2;
+		let content_w = (mr.w - (content_x - mr.x) - start_menu_exact::CLASSIC_BEVEL_WIDTH).max(40);
 		if all_programs {
 			for (i, cat) in StartCategory::ALL.iter().enumerate() {
 				let iy = mr.y + 36 + (i as i32) * 28;
@@ -12712,12 +13087,14 @@ fn draw_start_menu(
 				if is_sel {
 					surf.fill_rect(Rect::new(content_x, iy, content_w, 24), sel_bg);
 				}
-				draw_text(
-					surf,
-					content_x + 8,
-					iy + 7,
-					&format!("{}  >", cat.label()),
-					if is_sel { sel_fg } else { text_col },
+				let fg = if is_sel { sel_fg } else { text_col };
+				draw_text(surf, content_x + 8, iy + 7, cat.label(), fg);
+				start_menu_exact::render_marlett_arrow_0x34_rgba32(
+					&mut surf.pixels,
+					surf.width,
+					surf.height,
+					StartRect::new(content_x, iy, content_w, 24),
+					StartRgba::new(fg.r, fg.g, fg.b, fg.a),
 				);
 			}
 		} else {
@@ -12739,7 +13116,18 @@ fn draw_start_menu(
 		if ap_sel {
 			surf.fill_rect(classic_ap, sel_bg);
 		}
-		draw_text(surf, content_x + 8, ap_rect.y + 6, ap_label, if ap_sel { sel_fg } else { text_col });
+		let ap_fg = if ap_sel { sel_fg } else { text_col };
+		let classic_ap_label = if all_programs { "< Back" } else { "Programs" };
+		draw_text(surf, content_x + 8, ap_rect.y + 6, classic_ap_label, ap_fg);
+		if !all_programs {
+			start_menu_exact::render_marlett_arrow_0x34_rgba32(
+				&mut surf.pixels,
+				surf.width,
+				surf.height,
+				StartRect::new(classic_ap.x, classic_ap.y, classic_ap.w, classic_ap.h),
+				StartRgba::new(ap_fg.r, ap_fg.g, ap_fg.b, ap_fg.a),
+			);
+		}
 		return;
 	}
 
@@ -12787,7 +13175,15 @@ fn draw_start_menu(
 			if is_sel {
 				surf.fill_rect(Rect::new(mr.x + 4, iy, mr.w - 8, 24), sel_bg);
 			}
-			draw_text(surf, mr.x + 14, iy + 7, &format!("{}  >", cat.label()), if is_sel { sel_fg } else { text_col });
+			let fg = if is_sel { sel_fg } else { text_col };
+			draw_text(surf, mr.x + 14, iy + 7, cat.label(), fg);
+			start_menu_exact::render_marlett_arrow_0x34_rgba32(
+				&mut surf.pixels,
+				surf.width,
+				surf.height,
+				StartRect::new(mr.x + 4, iy, mr.w - 8, 24),
+				StartRgba::new(fg.r, fg.g, fg.b, fg.a),
+			);
 		}
 	} else {
 		for (i, (item, app)) in START_MENU_ITEMS.iter().enumerate() {
@@ -12989,7 +13385,7 @@ fn build_desktop_icons(
 			let col = (i / rows) as i32;
 			let row = (i % rows) as i32;
 			DesktopIcon {
-				label,
+				label: label.to_string(),
 				app,
 				host_app_id,
 				rect: Rect::new(4 + col * cell_w, 4 + row * cell_h, cell_w - 2, cell_h - 2),
@@ -13152,7 +13548,7 @@ fn draw_desktop_icon(
 		draw_rect_outline(surf, Rect::new(ix, iy, 32, 28), Rgba8::new(0x10, 0x18, 0x24, 0xA0));
 	}
 
-	let (line1, line2) = wrap_icon_label(icon.label, icon.rect.w - 4);
+	let (line1, line2) = wrap_icon_label(&icon.label, icon.rect.w - 4);
 	let lines: [&str; 2] = [&line1, line2.as_deref().unwrap_or("")];
 	let line_count = if line2.is_some() { 2 } else { 1 };
 	let base_y = icon.rect.y + 38;
@@ -13707,7 +14103,13 @@ fn render_window_client(
 			);
 			draw_text(surf, cr.x + 10, sy + 5, &footer, Rgba8::new(0x1C, 0x1C, 0x1C, 0xFF));
 		}
-		WasmAppKind::Explorer | WasmAppKind::ControlPanel => {
+		WasmAppKind::ControlPanel => {
+			let cw = cr.w.max(1) as u32;
+			let ch = cr.h.max(1) as u32;
+			let rgba = control_panel::render_control_panel_rgba32(&win.control_panel, cw, ch);
+			blit_rgba32_rect(surf, cr, &rgba, cw, ch);
+		}
+		WasmAppKind::Explorer => {
 			let is_win7_exp = matches!(edition, WindowsEdition::WinVista | WindowsEdition::Win7)
 				&& win.app == WasmAppKind::Explorer;
 			let header_h = if is_win7_exp { 56 } else { 50 };
@@ -14032,25 +14434,25 @@ fn render_window_client(
 			);
 		}
 		WasmAppKind::Calculator => {
-			surf.fill_rect(cr, Rgba8::new(0xF0, 0xF2, 0xF6, 0xFF));
-			surf.fill_rect(Rect::new(cr.x, cr.y, cr.w, 20), Rgba8::new(0xF6, 0xF8, 0xFC, 0xFF));
-			surf.fill_rect(Rect::new(cr.x, cr.y + 19, cr.w, 1), Rgba8::new(0xD4, 0xDA, 0xE4, 0xFF));
-			draw_window_menubar_headers(surf, cr, win.app, edition, open_menu_idx, pointer);
-			let disp = Rect::new(cr.x + 10, cr.y + 24, (cr.w - 20).max(60), 30);
-			surf.fill_rect(disp, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
-			draw_rect_outline(surf, disp, Rgba8::new(0xB4, 0xBE, 0xCC, 0xFF));
-			if win.calc.memory.abs() > f64::EPSILON {
-				draw_text(surf, disp.x + 6, disp.y + 9, "M", Rgba8::new(0x10, 0x48, 0x98, 0xFF));
-			}
-			let dw = measure_text(&win.calc.display);
-			draw_text(
-				surf,
-				(disp.x + disp.w - dw - 10).max(disp.x + 18),
-				disp.y + 9,
-				&win.calc.display,
-				Rgba8::new(0x10, 0x10, 0x10, 0xFF),
-			);
 			if win.calc.scientific {
+				surf.fill_rect(cr, Rgba8::new(0xF0, 0xF2, 0xF6, 0xFF));
+				surf.fill_rect(Rect::new(cr.x, cr.y, cr.w, 20), Rgba8::new(0xF6, 0xF8, 0xFC, 0xFF));
+				surf.fill_rect(Rect::new(cr.x, cr.y + 19, cr.w, 1), Rgba8::new(0xD4, 0xDA, 0xE4, 0xFF));
+				draw_window_menubar_headers(surf, cr, win.app, edition, open_menu_idx, pointer);
+				let disp = Rect::new(cr.x + 10, cr.y + 24, (cr.w - 20).max(60), 30);
+				surf.fill_rect(disp, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+				draw_rect_outline(surf, disp, Rgba8::new(0xB4, 0xBE, 0xCC, 0xFF));
+				if win.calc.memory.abs() > f64::EPSILON {
+					draw_text(surf, disp.x + 6, disp.y + 9, "M", Rgba8::new(0x10, 0x48, 0x98, 0xFF));
+				}
+				let dw = measure_text(&win.calc.display);
+				draw_text(
+					surf,
+					(disp.x + disp.w - dw - 10).max(disp.x + 18),
+					disp.y + 9,
+					&win.calc.display,
+					Rgba8::new(0x10, 0x10, 0x10, 0xFF),
+				);
 				let rw = ((cr.w - 20) / 4).max(36);
 				let rads = [CalcRadix::Hex, CalcRadix::Dec, CalcRadix::Oct, CalcRadix::Bin];
 				for (i, rad) in rads.iter().enumerate() {
@@ -14099,35 +14501,34 @@ fn render_window_client(
 					}
 				}
 			} else {
-				let keys: [[&str; 5]; 5] = [
-					["MC", "MR", "MS", "M+", "BS"],
-					["7", "8", "9", "/", "sqrt"],
-					["4", "5", "6", "*", "%"],
-					["1", "2", "3", "-", "1/x"],
-					["C", "0", ".", "+", "="],
-				];
-				let grid_y = cr.y + 60;
-				let btn_w = ((cr.w - 20) / 5).max(32);
-				let btn_h = ((cr.h - 70) / 5).max(26);
-				for (r, row) in keys.iter().enumerate() {
-					for (c, label) in row.iter().enumerate() {
-						let bx = cr.x + 10 + (c as i32) * btn_w;
-						let by = grid_y + (r as i32) * btn_h;
-						let bg = if *label == "=" {
-							Rgba8::new(0x00, 0x67, 0xC0, 0xFF)
-						} else {
-							Rgba8::new(0xDF, 0xE4, 0xEC, 0xFF)
-						};
-						let fg = if *label == "=" {
-							Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF)
-						} else {
-							Rgba8::new(0x14, 0x14, 0x14, 0xFF)
-						};
-						surf.fill_rect(Rect::new(bx + 2, by + 2, btn_w - 4, btn_h - 4), bg);
-						let lw = measure_text(label);
-						draw_text(surf, bx + (btn_w - lw) / 2, by + btn_h / 2 - 6, label, fg);
-					}
-				}
+				let cw = cr.w.max(1) as u32;
+				let ch = cr.h.max(1) as u32;
+				let calc_ed = calc_edition_for(edition);
+				let layout = compute_calc_layout(calc_ed, VariantRect::new(0, 0, cw as i32, ch as i32));
+				let history_text = if let Some(op) = win.calc.pending_op {
+					format!("{} {}", win.calc.accumulator, op)
+				} else {
+					String::new()
+				};
+				let hovered_id = if rect_contains(cr, pointer.0, pointer.1) {
+					layout.hit_test(pointer.0 - cr.x, pointer.1 - cr.y).map(|b| b.id)
+				} else {
+					None
+				};
+				let memory_set = win.calc.memory.abs() > f64::EPSILON;
+				let mut rgba = vec![0u8; (cw as usize) * (ch as usize) * 4];
+				render_calc_variant_rgba32(
+					&layout,
+					&win.calc.display,
+					&history_text,
+					hovered_id,
+					None,
+					memory_set,
+					&mut rgba,
+					cw,
+					ch,
+				);
+				blit_rgba32_rect(surf, cr, &rgba, cw, ch);
 			}
 		}
 		WasmAppKind::Paint => {
@@ -16320,6 +16721,284 @@ pub unsafe extern "C" fn vibe_native_win_take_host_launch(
 	n as u32
 }
 
+fn control_panel_edition_for(edition: WindowsEdition) -> ControlPanelEdition {
+	match edition {
+		WindowsEdition::Win31 | WindowsEdition::Win95 => ControlPanelEdition::Win95,
+		WindowsEdition::Win98 => ControlPanelEdition::Win98,
+		WindowsEdition::WinMe => ControlPanelEdition::WinMe,
+		WindowsEdition::WinNt4 => ControlPanelEdition::WinNt4,
+		WindowsEdition::Win2000 => ControlPanelEdition::Win2000,
+		WindowsEdition::WinXp => ControlPanelEdition::WinXp,
+		WindowsEdition::WinVista | WindowsEdition::Win7 => ControlPanelEdition::Win7,
+		WindowsEdition::Win8 | WindowsEdition::Win81 => ControlPanelEdition::Win81,
+		WindowsEdition::Win10 => ControlPanelEdition::Win10,
+		WindowsEdition::Win11 => ControlPanelEdition::Win11,
+	}
+}
+
+fn calc_edition_for(edition: WindowsEdition) -> CalcEdition {
+	match edition {
+		WindowsEdition::Win31 => CalcEdition::Win31,
+		WindowsEdition::Win95
+		| WindowsEdition::Win98
+		| WindowsEdition::WinMe
+		| WindowsEdition::WinNt4
+		| WindowsEdition::Win2000 => CalcEdition::Win9x2k,
+		WindowsEdition::WinXp => CalcEdition::WinXpLuna,
+		WindowsEdition::WinVista | WindowsEdition::Win7 => CalcEdition::Win7Aero,
+		WindowsEdition::Win8 | WindowsEdition::Win81 => CalcEdition::Win81Metro,
+		WindowsEdition::Win10 => CalcEdition::Win10Uwp,
+		WindowsEdition::Win11 => CalcEdition::Win11Fluent,
+	}
+}
+
+fn calc_cmd_for_control_id(id: u16) -> Option<&'static str> {
+	match id {
+		calc_variants::IDC_0 => Some("0"),
+		calc_variants::IDC_1 => Some("1"),
+		calc_variants::IDC_2 => Some("2"),
+		calc_variants::IDC_3 => Some("3"),
+		calc_variants::IDC_4 => Some("4"),
+		calc_variants::IDC_5 => Some("5"),
+		calc_variants::IDC_6 => Some("6"),
+		calc_variants::IDC_7 => Some("7"),
+		calc_variants::IDC_8 => Some("8"),
+		calc_variants::IDC_9 => Some("9"),
+		calc_variants::IDC_PNT => Some("."),
+		calc_variants::IDC_SIGN => Some("+/-"),
+		calc_variants::IDC_CLEAR => Some("C"),
+		calc_variants::IDC_CENTR => Some("CE"),
+		calc_variants::IDC_BACK => Some("BS"),
+		calc_variants::IDC_DIV => Some("/"),
+		calc_variants::IDC_MUL => Some("*"),
+		calc_variants::IDC_ADD => Some("+"),
+		calc_variants::IDC_SUB => Some("-"),
+		calc_variants::IDC_EQU => Some("="),
+		calc_variants::IDC_SQRT => Some("sqrt"),
+		calc_variants::IDC_SQR => Some("x^2"),
+		calc_variants::IDC_REC => Some("1/x"),
+		calc_variants::IDC_PERCENT => Some("%"),
+		calc_variants::IDC_MCLEAR => Some("MC"),
+		calc_variants::IDC_RECALL => Some("MR"),
+		calc_variants::IDC_STORE => Some("MS"),
+		calc_variants::IDC_MPLUS => Some("M+"),
+		calc_variants::IDC_MMINUS => Some("M-"),
+		_ => None,
+	}
+}
+
+fn cli_tools_edition_for(edition: WindowsEdition) -> CliToolsEdition {
+	match edition {
+		WindowsEdition::Win11 => CliToolsEdition::Win11,
+		WindowsEdition::Win10 => CliToolsEdition::Win10,
+		WindowsEdition::Win8 | WindowsEdition::Win81 => CliToolsEdition::Win81,
+		WindowsEdition::Win7 => CliToolsEdition::Win7,
+		WindowsEdition::WinVista => CliToolsEdition::Vista,
+		WindowsEdition::WinXp => CliToolsEdition::WinXp,
+		WindowsEdition::Win2000 => CliToolsEdition::Win2000,
+		WindowsEdition::WinNt4 => CliToolsEdition::WinNt4,
+		WindowsEdition::Win98 | WindowsEdition::WinMe => CliToolsEdition::Win98,
+		WindowsEdition::Win95 => CliToolsEdition::Win95,
+		WindowsEdition::Win31 => CliToolsEdition::Win31,
+	}
+}
+
+fn rename_theme_era_for(edition: WindowsEdition) -> RenameThemeEra {
+	match edition {
+		WindowsEdition::Win31
+		| WindowsEdition::Win95
+		| WindowsEdition::Win98
+		| WindowsEdition::WinMe
+		| WindowsEdition::WinNt4
+		| WindowsEdition::Win2000 => RenameThemeEra::Classic,
+		WindowsEdition::WinXp => RenameThemeEra::Xp,
+		WindowsEdition::WinVista | WindowsEdition::Win7 => RenameThemeEra::Vista7,
+		WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win10 => {
+			RenameThemeEra::Win10
+		}
+		WindowsEdition::Win11 => RenameThemeEra::Win11,
+	}
+}
+
+fn parse_bash_cli_script(rest: &str) -> &str {
+	let trimmed = rest.trim();
+	if trimmed.is_empty() {
+		return "";
+	}
+	let body = if let Some(s) = trimmed.strip_prefix("-c") {
+		if s.is_empty() || s.starts_with(char::is_whitespace) {
+			s.trim()
+		} else {
+			trimmed
+		}
+	} else if let Some(s) = trimmed.strip_prefix("-lc") {
+		if s.is_empty() || s.starts_with(char::is_whitespace) {
+			s.trim()
+		} else {
+			trimmed
+		}
+	} else {
+		trimmed
+	};
+	if body.len() >= 2
+		&& ((body.starts_with('"') && body.ends_with('"'))
+			|| (body.starts_with('\'') && body.ends_with('\'')))
+	{
+		&body[1..body.len() - 1]
+	} else {
+		body
+	}
+}
+
+fn blit_rgba32_rect(surf: &mut Surface, dst: Rect, src: &[u8], src_w: u32, src_h: u32) {
+	if dst.w <= 0 || dst.h <= 0 || src_w == 0 || src_h == 0 {
+		return;
+	}
+	let copy_w = (dst.w as u32).min(src_w) as i32;
+	let copy_h = (dst.h as u32).min(src_h) as i32;
+	for dy in 0..copy_h {
+		let py = dst.y + dy;
+		if py < 0 || py >= surf.height as i32 {
+			continue;
+		}
+		for dx in 0..copy_w {
+			let px = dst.x + dx;
+			if px < 0 || px >= surf.width as i32 {
+				continue;
+			}
+			let sidx = ((dy as usize) * (src_w as usize) + (dx as usize)) * 4;
+			if sidx + 3 >= src.len() {
+				continue;
+			}
+			let a = src[sidx + 3];
+			if a == 0 {
+				continue;
+			}
+			let col = Rgba8::new(src[sidx], src[sidx + 1], src[sidx + 2], a);
+			if a == 255 {
+				surf.set_pixel(px, py, col);
+			} else {
+				surf.blend_pixel(px, py, col);
+			}
+		}
+	}
+}
+
+fn argb_u32_to_rgba8(argb: u32) -> Rgba8 {
+	Rgba8::new(
+		((argb >> 16) & 0xFF) as u8,
+		((argb >> 8) & 0xFF) as u8,
+		(argb & 0xFF) as u8,
+		((argb >> 24) & 0xFF) as u8,
+	)
+}
+
+fn draw_inline_rename(surf: &mut Surface, editor: &InlineRenameEditor, era: RenameThemeEra) {
+	for call in editor.emit_draw_calls(era) {
+		match call {
+			RenameDrawCall::FillRect { rect, color } => {
+				surf.fill_rect(
+					Rect::new(rect.x, rect.y, rect.width, rect.height),
+					argb_u32_to_rgba8(color),
+				);
+			}
+			RenameDrawCall::FillRoundedRect {
+				rect,
+				radius,
+				color,
+			} => {
+				let c = argb_u32_to_rgba8(color);
+				blend_rounded_rect(
+					surf,
+					Rect::new(rect.x, rect.y, rect.width, rect.height),
+					radius,
+					c,
+					c,
+				);
+			}
+			RenameDrawCall::StrokeRect {
+				rect,
+				color,
+				thickness,
+			} => {
+				let c = argb_u32_to_rgba8(color);
+				for t in 0..thickness.max(1) {
+					draw_rect_outline(
+						surf,
+						Rect::new(
+							rect.x + t,
+							rect.y + t,
+							(rect.width - t * 2).max(0),
+							(rect.height - t * 2).max(0),
+						),
+						c,
+					);
+				}
+			}
+			RenameDrawCall::StrokeRoundedRect {
+				rect,
+				radius,
+				color,
+				..
+			} => {
+				blend_rounded_rect(
+					surf,
+					Rect::new(rect.x, rect.y, rect.width, rect.height),
+					radius,
+					Rgba8::new(0, 0, 0, 0),
+					argb_u32_to_rgba8(color),
+				);
+			}
+			RenameDrawCall::DrawLine {
+				x1,
+				y1,
+				x2,
+				y2,
+				color,
+				thickness,
+			} => {
+				let c = argb_u32_to_rgba8(color);
+				let rx = x1.min(x2);
+				let ry = y1.min(y2);
+				let rw = (x2 - x1).abs().max(thickness.max(1));
+				let rh = (y2 - y1).abs().max(thickness.max(1));
+				surf.fill_rect(Rect::new(rx, ry, rw, rh), c);
+			}
+			RenameDrawCall::DrawText {
+				rect,
+				text,
+				color,
+				..
+			} => {
+				draw_text_clipped(
+					surf,
+					rect.x,
+					rect.y + ((rect.height - 11).max(0) / 2),
+					rect.right(),
+					&text,
+					argb_u32_to_rgba8(color),
+				);
+			}
+			RenameDrawCall::BalloonTooltip {
+				rect,
+				message,
+				bg_color,
+				border_color,
+				text_color,
+				..
+			} => {
+				let r = Rect::new(rect.x, rect.y, rect.width, rect.height);
+				surf.fill_rect(r, argb_u32_to_rgba8(bg_color));
+				draw_rect_outline(surf, r, argb_u32_to_rgba8(border_color));
+				let tc = argb_u32_to_rgba8(text_color);
+				for (i, line) in message.lines().enumerate() {
+					draw_text_clipped(surf, r.x + 6, r.y + 4 + (i as i32) * 14, r.right() - 4, line, tc);
+				}
+			}
+		}
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -18074,5 +18753,188 @@ mod tests {
 		w11.handle_key(0x01, true);
 		w11.handle_key(0x01, false);
 		assert!(!w11.search_open, "Escape must close Win 11 Search flyout");
+	}
+
+	#[test]
+	fn cmd_dispatches_live_fastfetch_top_btop_and_bash() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win11, 1024, 768);
+		let win_id = host.launch_app(WasmAppKind::CmdPrompt);
+		let pos = host.windows.iter().position(|w| w.id == win_id).unwrap();
+
+		host.execute_cmd_line(pos, WasmAppKind::CmdPrompt, "fastfetch".to_string());
+		let pos = host.windows.iter().position(|w| w.id == win_id).unwrap();
+		let output = host.windows[pos].lines.join("\n");
+		assert!(
+			output.contains("Windows 11") && output.contains("1024x768"),
+			"fastfetch must output Windows edition and live display resolution, got:\n{output}"
+		);
+
+		host.windows[pos].lines.clear();
+		host.execute_cmd_line(pos, WasmAppKind::CmdPrompt, "top -b -n 1".to_string());
+		let pos = host.windows.iter().position(|w| w.id == win_id).unwrap();
+		let top_out = host.windows[pos].lines.join("\n");
+		assert!(
+			top_out.contains("PID") && top_out.contains("cmd.exe"),
+			"top must output process table including live cmd.exe, got:\n{top_out}"
+		);
+
+		host.windows[pos].lines.clear();
+		host.execute_cmd_line(pos, WasmAppKind::CmdPrompt, "btop".to_string());
+		let pos = host.windows.iter().position(|w| w.id == win_id).unwrap();
+		let btop_out = host.windows[pos].lines.join("\n");
+		assert!(
+			btop_out.contains("CPU") && btop_out.contains("Mem"),
+			"btop must output CPU and Memory dashboard, got:\n{btop_out}"
+		);
+
+		host.windows[pos].lines.clear();
+		host.execute_cmd_line(pos, WasmAppKind::CmdPrompt, r#"bash -c "echo $((6*7))""#.to_string());
+		let pos = host.windows.iter().position(|w| w.id == win_id).unwrap();
+		assert!(
+			host.windows[pos].lines.iter().any(|l| l.trim() == "42"),
+			"bash -c arithmetic must output 42, got: {:?}",
+			host.windows[pos].lines
+		);
+	}
+
+	#[test]
+	fn control_panel_renders_multi_column_grid_and_launches_cpl_applets() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win98, 1024, 768);
+		let win_id = host.launch_app(WasmAppKind::ControlPanel);
+		host.render_internal();
+		let pos = host.windows.iter().position(|w| w.id == win_id).unwrap();
+		let bounds = host.effective_bounds(&host.windows[pos]);
+		let cr = host.window_chrome_metrics(bounds, false).client_rect;
+		let vp = CpRect::new(0, 0, cr.w, cr.h);
+		let layout = host.windows[pos].control_panel.layout(vp);
+		match &layout.body {
+			control_panel::ControlPanelBodyLayout::ClassicIcons { cells, .. } => {
+				assert!(cells.len() >= 8, "Classic Control Panel must show multiple applets");
+				let distinct_x: std::collections::HashSet<i32> =
+					cells.iter().map(|c| c.cell_rect.x).collect();
+				assert!(
+					distinct_x.len() >= 3,
+					"Classic Control Panel must render a multi-column grid, got {} columns",
+					distinct_x.len()
+				);
+				let desk = cells
+					.iter()
+					.find(|c| c.cpl_file.eq_ignore_ascii_case("desk.cpl"))
+					.expect("desk.cpl must be present in Win98 Control Panel");
+				let cx = cr.x + desk.cell_rect.x + desk.cell_rect.w / 2;
+				let cy = cr.y + desk.cell_rect.y + desk.cell_rect.h / 2;
+				host.handle_mouse(cx, cy, 1);
+				host.handle_mouse(cx, cy, 0);
+				host.handle_mouse(cx, cy, 1);
+				host.handle_mouse(cx, cy, 0);
+				assert!(
+					host.windows.iter().any(|w| w.app == WasmAppKind::DisplayProperties),
+					"Double-clicking desk.cpl must launch DisplayProperties"
+				);
+			}
+			other => panic!("Expected ClassicIcons layout for Win98, got {:?}", other),
+		}
+	}
+
+	#[test]
+	fn f2_inline_rename_updates_desktop_shortcut_and_escape_cancels() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win10, 1024, 768);
+		assert!(!host.desktop_icons.is_empty());
+		let orig_label = host.desktop_icons[0].label.clone();
+
+		// Select first desktop icon and press F2 (scancode 0x3C).
+		host.desktop_icons[0].selected = true;
+		assert!(host.handle_key(0x3C, true));
+		host.handle_key(0x3C, false);
+		assert!(host.rename_editor.is_active(), "F2 must activate inline rename editor");
+		host.render_internal();
+
+		// Type "MyBox" (replaces initial full selection) and press Enter (0x1C).
+		// Scancodes: M=0x32 (Shift), y=0x15, B=0x30 (Shift), o=0x18, x=0x2D.
+		host.handle_key(0x2A, true);
+		host.handle_key(0x32, true);
+		host.handle_key(0x32, false);
+		host.handle_key(0x2A, false);
+		host.handle_key(0x15, true);
+		host.handle_key(0x15, false);
+		host.handle_key(0x2A, true);
+		host.handle_key(0x30, true);
+		host.handle_key(0x30, false);
+		host.handle_key(0x2A, false);
+		host.handle_key(0x18, true);
+		host.handle_key(0x18, false);
+		host.handle_key(0x2D, true);
+		host.handle_key(0x2D, false);
+		host.handle_key(0x1C, true);
+		host.handle_key(0x1C, false);
+
+		assert!(!host.rename_editor.is_active(), "Enter must commit and close inline rename");
+		assert_eq!(host.desktop_icons[0].label, "MyBox");
+		assert_ne!(host.desktop_icons[0].label, orig_label);
+
+		// Press F2 again, type 'z', then press Escape (0x01) -> label stays "MyBox".
+		assert!(host.handle_key(0x3C, true));
+		host.handle_key(0x3C, false);
+		assert!(host.rename_editor.is_active());
+		host.handle_key(0x2C, true);
+		host.handle_key(0x2C, false);
+		host.handle_key(0x01, true);
+		host.handle_key(0x01, false);
+		assert!(!host.rename_editor.is_active(), "Escape must cancel inline rename");
+		assert_eq!(host.desktop_icons[0].label, "MyBox");
+	}
+
+	#[test]
+	fn calculator_renders_distinct_edition_variants_and_handles_clicks() {
+		let mut xp = NativeWinWasm::new(WindowsEdition::WinXp, 800, 600);
+		let xp_id = xp.launch_app(WasmAppKind::Calculator);
+		xp.render_internal();
+
+		let mut w11 = NativeWinWasm::new(WindowsEdition::Win11, 800, 600);
+		let w11_id = w11.launch_app(WasmAppKind::Calculator);
+		w11.render_internal();
+
+		let xp_win = xp.windows.iter().find(|w| w.id == xp_id).unwrap();
+		let w11_win = w11.windows.iter().find(|w| w.id == w11_id).unwrap();
+		assert_ne!(xp_win.bounds.w, w11_win.bounds.w);
+
+		// Click digit '7' on Win 11 Fluent Calculator via compute_calc_layout.
+		let cr = w11.window_chrome_metrics(w11_win.bounds, false).client_rect;
+		let layout = compute_calc_layout(
+			CalcEdition::Win11Fluent,
+			VariantRect::new(0, 0, cr.w, cr.h),
+		);
+		let btn7 = layout.button_by_id(calc_variants::IDC_7).expect("7 button");
+		let cx = cr.x + btn7.rect.x + btn7.rect.w / 2;
+		let cy = cr.y + btn7.rect.y + btn7.rect.h / 2;
+		w11.handle_mouse(cx, cy, 1);
+		w11.handle_mouse(cx, cy, 0);
+		let w11_win = w11.windows.iter().find(|w| w.id == w11_id).unwrap();
+		assert_eq!(w11_win.calc.display, "7");
+	}
+
+	#[test]
+	fn classic_start_menu_renders_21px_vertical_banner_with_white_text() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win98, 800, 600);
+		host.start_open = true;
+		host.render_internal();
+		let tb_h = taskbar_height_for(WindowsEdition::Win98);
+		let mr = host.start_menu_rect(600 - tb_h);
+		let bx0 = mr.x + start_menu_exact::CLASSIC_BEVEL_WIDTH;
+		let by0 = mr.y + start_menu_exact::CLASSIC_BEVEL_WIDTH;
+		let bh = (mr.h - start_menu_exact::CLASSIC_BEVEL_WIDTH * 2).max(8);
+		let mut white_px = 0usize;
+		for y in by0..(by0 + bh) {
+			for x in bx0..(bx0 + start_menu_exact::SIDEBAR_WIDTH as i32) {
+				let p = host.framebuffer.get_pixel(x, y);
+				if p.r == 255 && p.g == 255 && p.b == 255 {
+					white_px += 1;
+				}
+			}
+		}
+		assert!(
+			white_px >= 60,
+			"Classic Win98 21px Start banner must contain rotated white label text, got {white_px} white px"
+		);
 	}
 }
