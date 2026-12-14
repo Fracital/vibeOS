@@ -2134,52 +2134,32 @@ function isTextInputTarget(target: EventTarget | null): boolean {
 
 const ELECTRON_IFRAME_ALLOW = 'clipboard-read; clipboard-write; fullscreen; cross-origin-isolated';
 
+export type ElectronWindowsLauncherDelegate = (
+	appId: ElectronWindowsAppId,
+	api: DesktopAPI,
+	spec: ElectronWindowsAppSpec
+) => Promise<void>;
+
+let electronWindowsLauncherDelegate: ElectronWindowsLauncherDelegate | null = null;
+
+/**
+ * Registers the host Electron launcher delegate from `src/dom/apps.ts` so
+ * `electronWindowsBridge` stays strictly acyclic with the lazy `electron` chunk.
+ */
+export function registerElectronWindowsLauncherDelegate(fn: ElectronWindowsLauncherDelegate): void {
+	electronWindowsLauncherDelegate = fn;
+}
+
 async function launchRealElectronApp(
 	appId: ElectronWindowsAppId,
 	api: DesktopAPI,
 	spec: ElectronWindowsAppSpec
 ): Promise<void> {
-	switch (appId) {
-		case 'vscode': {
-			const { launchVSCode } = await import('../../electron/vscodeLauncher');
-			await launchVSCode(api, { icon: spec.iconUrl });
-			return;
-		}
-		case 'claude': {
-			const { launchClaudeDesktop } = await import('../../electron/claudeDesktopShim');
-			await launchClaudeDesktop(api, []);
-			return;
-		}
-		case 'cursor': {
-			const { launchCursor } = await import('../../electron/cursorLauncher');
-			await launchCursor(api, { icon: spec.iconUrl });
-			return;
-		}
-		case 'opencode': {
-			const { launchOpenCodeDesktop } = await import('../../electron/opencodeLauncher');
-			await launchOpenCodeDesktop(api, []);
-			return;
-		}
-		case 'antigravity': {
-			const { launchAntigravityNative } = await import('../../electron/antigravityLauncher');
-			await launchAntigravityNative(api, []);
-			return;
-		}
-		case 'vesktop': {
-			const { launchAsarApp } = await import('../../electron/loader');
-			await launchAsarApp(api, spec.bootUrl, {
-				appId: 'vesktop',
-				name: spec.title,
-				icon: spec.iconUrl,
-				fallbackUrl: 'https://discord.com/app',
-				width: spec.defaultWidth,
-				height: spec.defaultHeight,
-			});
-			return;
-		}
-		default:
-			return;
+	if (electronWindowsLauncherDelegate) {
+		await electronWindowsLauncherDelegate(appId, api, spec);
+		return;
 	}
+	throw new Error(`Electron launcher delegate not registered for ${appId}`);
 }
 
 interface ManagedWindow {

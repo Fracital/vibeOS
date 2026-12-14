@@ -1,4 +1,49 @@
 import type { DesktopAPI, DesktopWindow } from './types';
+import { registerElectronWindowsLauncherDelegate } from './vibebox/electronWindowsBridge';
+
+registerElectronWindowsLauncherDelegate(async (appId, api, spec) => {
+	switch (appId) {
+		case 'vscode': {
+			const { launchVSCode } = await import('../electron/vscodeLauncher');
+			await launchVSCode(api, { icon: spec.iconUrl });
+			return;
+		}
+		case 'claude': {
+			const { launchClaudeDesktop } = await import('../electron/claudeDesktopShim');
+			await launchClaudeDesktop(api, []);
+			return;
+		}
+		case 'cursor': {
+			const { launchCursor } = await import('../electron/cursorLauncher');
+			await launchCursor(api, { icon: spec.iconUrl });
+			return;
+		}
+		case 'opencode': {
+			const { launchOpenCodeDesktop } = await import('../electron/opencodeLauncher');
+			await launchOpenCodeDesktop(api, []);
+			return;
+		}
+		case 'antigravity': {
+			const { launchAntigravityNative } = await import('../electron/antigravityLauncher');
+			await launchAntigravityNative(api, []);
+			return;
+		}
+		case 'vesktop': {
+			const { launchAsarApp } = await import('../electron/loader');
+			await launchAsarApp(api, spec.bootUrl, {
+				appId: 'vesktop',
+				name: spec.title,
+				icon: spec.iconUrl,
+				fallbackUrl: 'https://discord.com/app',
+				width: spec.defaultWidth,
+				height: spec.defaultHeight,
+			});
+			return;
+		}
+		default:
+			throw new Error(`No real Electron launcher registered for ${appId}`);
+	}
+});
 import { clipboardPage } from './clipboardPage';
 import { clipboardStore } from './clipboardStore';
 import { openNodeTerminal, openShellTerminal } from './terminal';
