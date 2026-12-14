@@ -489,6 +489,27 @@ export function iconSpecsForEdition(editionId: number): NativeIconSpec[] {
 			maxW: 48,
 			maxH: 48,
 		},
+		{
+			iconId: 50,
+			name: 'vapp-notepadpp',
+			urls: ['/icons/windows-real/apps/vapp-notepadpp.png'],
+			maxW: 48,
+			maxH: 48,
+		},
+		{
+			iconId: 51,
+			name: 'vapp-dev-cpp',
+			urls: ['/icons/windows-real/apps/vapp-dev-cpp.png'],
+			maxW: 48,
+			maxH: 48,
+		},
+		{
+			iconId: 52,
+			name: 'vapp-idafree',
+			urls: ['/icons/windows-real/apps/vapp-idafree.png'],
+			maxW: 48,
+			maxH: 48,
+		},
 		...(editionId === 7 || editionId === 8
 			? [
 					{ iconId: 27, name: 'aero-cap-min-normal', urls: ['/icons/windows-real/win7-aero/caption-min-normal.png'], maxW: 32, maxH: 24 },

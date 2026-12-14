@@ -1,0 +1,1489 @@
+{
+  "vapp-audacity": {
+    "bundle": "vapp-audacity@win2k",
+    "exe": "audacity.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-audacity.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-audacity-16.png",
+      "24": "/icons/windows-real/apps/vapp-audacity-24.png",
+      "32": "/icons/windows-real/apps/vapp-audacity-32.png",
+      "48": "/icons/windows-real/apps/vapp-audacity-48.png"
+    }
+  },
+  "vapp-blender": {
+    "bundle": "vapp-blender@win2k-1.60",
+    "exe": "Blender.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-blender.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-blender-16.png",
+      "24": "/icons/windows-real/apps/vapp-blender-24.png",
+      "32": "/icons/windows-real/apps/vapp-blender-32.png",
+      "48": "/icons/windows-real/apps/vapp-blender-48.png"
+    }
+  },
+  "vapp-cavestory": {
+    "bundle": "vapp-cavestory@win2k",
+    "exe": "Doukutsu.exe",
+    "nativeSizes": [
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-cavestory.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-cavestory-16.png",
+      "24": "/icons/windows-real/apps/vapp-cavestory-24.png",
+      "32": "/icons/windows-real/apps/vapp-cavestory-32.png",
+      "48": "/icons/windows-real/apps/vapp-cavestory-48.png"
+    }
+  },
+  "vapp-charmap": {
+    "bundle": "vapp-charmap@winxp",
+    "exe": "charmap.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-charmap.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-charmap-16.png",
+      "24": "/icons/windows-real/apps/vapp-charmap-24.png",
+      "32": "/icons/windows-real/apps/vapp-charmap-32.png",
+      "48": "/icons/windows-real/apps/vapp-charmap-48.png"
+    }
+  },
+  "vapp-cinebench": {
+    "bundle": "vapp-cinebench@win2k-2000",
+    "exe": "Cinebench 2000.exe",
+    "nativeSizes": [
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-cinebench.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-cinebench-16.png",
+      "24": "/icons/windows-real/apps/vapp-cinebench-24.png",
+      "32": "/icons/windows-real/apps/vapp-cinebench-32.png",
+      "48": "/icons/windows-real/apps/vapp-cinebench-48.png"
+    }
+  },
+  "vapp-cmd": {
+    "bundle": "vapp-cmd@winxp",
+    "exe": "cmd.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-cmd.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-cmd-16.png",
+      "24": "/icons/windows-real/apps/vapp-cmd-24.png",
+      "32": "/icons/windows-real/apps/vapp-cmd-32.png",
+      "48": "/icons/windows-real/apps/vapp-cmd-48.png"
+    }
+  },
+  "vapp-dev-cpp": {
+    "bundle": "vapp-dev-cpp@win2k",
+    "exe": "devcpp.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-dev-cpp.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-dev-cpp-16.png",
+      "24": "/icons/windows-real/apps/vapp-dev-cpp-24.png",
+      "32": "/icons/windows-real/apps/vapp-dev-cpp-32.png",
+      "48": "/icons/windows-real/apps/vapp-dev-cpp-48.png"
+    }
+  },
+  "vapp-dxdiag": {
+    "bundle": "vapp-dxdiag@winxp",
+    "exe": "dxdiag.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-dxdiag.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-dxdiag-16.png",
+      "24": "/icons/windows-real/apps/vapp-dxdiag-24.png",
+      "32": "/icons/windows-real/apps/vapp-dxdiag-32.png",
+      "48": "/icons/windows-real/apps/vapp-dxdiag-48.png"
+    }
+  },
+  "vapp-everything": {
+    "bundle": "vapp-everything@win7",
+    "exe": "Everything.exe",
+    "nativeSizes": [
+      "16x16",
+      "24x24",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-everything.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-everything-16.png",
+      "24": "/icons/windows-real/apps/vapp-everything-24.png",
+      "32": "/icons/windows-real/apps/vapp-everything-32.png",
+      "48": "/icons/windows-real/apps/vapp-everything-48.png"
+    }
+  },
+  "vapp-explorer": {
+    "bundle": "vapp-explorer@winxp",
+    "exe": "explorer.exe",
+    "nativeSizes": [
+      "16x16",
+      "24x24",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-explorer.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-explorer-16.png",
+      "24": "/icons/windows-real/apps/vapp-explorer-24.png",
+      "32": "/icons/windows-real/apps/vapp-explorer-32.png",
+      "48": "/icons/windows-real/apps/vapp-explorer-48.png"
+    }
+  },
+  "vapp-foxit": {
+    "bundle": "vapp-foxit@win7",
+    "exe": "Foxit Reader.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-foxit.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-foxit-16.png",
+      "24": "/icons/windows-real/apps/vapp-foxit-24.png",
+      "32": "/icons/windows-real/apps/vapp-foxit-32.png",
+      "48": "/icons/windows-real/apps/vapp-foxit-48.png"
+    }
+  },
+  "vapp-freecell": {
+    "bundle": "vapp-freecell@winxp",
+    "exe": "freecell.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-freecell.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-freecell-16.png",
+      "24": "/icons/windows-real/apps/vapp-freecell-24.png",
+      "32": "/icons/windows-real/apps/vapp-freecell-32.png",
+      "48": "/icons/windows-real/apps/vapp-freecell-48.png"
+    }
+  },
+  "vapp-freeciv": {
+    "bundle": "vapp-freeciv@win2k-2.1.11",
+    "exe": "civclient.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-freeciv.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-freeciv-16.png",
+      "24": "/icons/windows-real/apps/vapp-freeciv-24.png",
+      "32": "/icons/windows-real/apps/vapp-freeciv-32.png",
+      "48": "/icons/windows-real/apps/vapp-freeciv-48.png"
+    }
+  },
+  "vapp-frontpage-express": {
+    "bundle": "vapp-frontpage-express@win95",
+    "exe": "FPXPRESS.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-frontpage-express.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-frontpage-express-16.png",
+      "24": "/icons/windows-real/apps/vapp-frontpage-express-24.png",
+      "32": "/icons/windows-real/apps/vapp-frontpage-express-32.png",
+      "48": "/icons/windows-real/apps/vapp-frontpage-express-48.png"
+    }
+  },
+  "vapp-hover": {
+    "bundle": "vapp-hover@win95",
+    "exe": "hover.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-hover.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-hover-16.png",
+      "24": "/icons/windows-real/apps/vapp-hover-24.png",
+      "32": "/icons/windows-real/apps/vapp-hover-32.png",
+      "48": "/icons/windows-real/apps/vapp-hover-48.png"
+    }
+  },
+  "vapp-hpsw": {
+    "bundle": "vapp-hpsw@win2k",
+    "exe": "ob1.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-hpsw.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-hpsw-16.png",
+      "24": "/icons/windows-real/apps/vapp-hpsw-24.png",
+      "32": "/icons/windows-real/apps/vapp-hpsw-32.png",
+      "48": "/icons/windows-real/apps/vapp-hpsw-48.png"
+    }
+  },
+  "vapp-hypertrm": {
+    "bundle": "vapp-hypertrm@win2k",
+    "exe": "hypertrm.exe",
+    "nativeSizes": [
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-hypertrm.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-hypertrm-16.png",
+      "24": "/icons/windows-real/apps/vapp-hypertrm-24.png",
+      "32": "/icons/windows-real/apps/vapp-hypertrm-32.png",
+      "48": "/icons/windows-real/apps/vapp-hypertrm-48.png"
+    }
+  },
+  "vapp-idafree": {
+    "bundle": "vapp-idafree@win2k",
+    "exe": "idag.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-idafree.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-idafree-16.png",
+      "24": "/icons/windows-real/apps/vapp-idafree-24.png",
+      "32": "/icons/windows-real/apps/vapp-idafree-32.png",
+      "48": "/icons/windows-real/apps/vapp-idafree-48.png"
+    }
+  },
+  "vapp-inkscape": {
+    "bundle": "vapp-inkscape@win2k",
+    "exe": "inkscape.exe",
+    "nativeSizes": [
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-inkscape.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-inkscape-16.png",
+      "24": "/icons/windows-real/apps/vapp-inkscape-24.png",
+      "32": "/icons/windows-real/apps/vapp-inkscape-32.png",
+      "48": "/icons/windows-real/apps/vapp-inkscape-48.png"
+    }
+  },
+  "vapp-jasspa": {
+    "bundle": "vapp-jasspa@win2k",
+    "exe": "mecw32.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-jasspa.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-jasspa-16.png",
+      "24": "/icons/windows-real/apps/vapp-jasspa-24.png",
+      "32": "/icons/windows-real/apps/vapp-jasspa-32.png",
+      "48": "/icons/windows-real/apps/vapp-jasspa-48.png"
+    }
+  },
+  "vapp-lynx": {
+    "bundle": "vapp-lynx@win2k",
+    "exe": "lynx.exe",
+    "nativeSizes": [
+      "16x16",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-lynx.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-lynx-16.png",
+      "24": "/icons/windows-real/apps/vapp-lynx-24.png",
+      "32": "/icons/windows-real/apps/vapp-lynx-32.png",
+      "48": "/icons/windows-real/apps/vapp-lynx-48.png"
+    }
+  },
+  "vapp-madonion": {
+    "bundle": "vapp-madonion@win2k",
+    "exe": "PCMark2002.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-madonion.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-madonion-16.png",
+      "24": "/icons/windows-real/apps/vapp-madonion-24.png",
+      "32": "/icons/windows-real/apps/vapp-madonion-32.png",
+      "48": "/icons/windows-real/apps/vapp-madonion-48.png"
+    }
+  },
+  "vapp-messenger": {
+    "bundle": "vapp-messenger@winme",
+    "exe": "MSMSGS.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-messenger.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-messenger-16.png",
+      "24": "/icons/windows-real/apps/vapp-messenger-24.png",
+      "32": "/icons/windows-real/apps/vapp-messenger-32.png",
+      "48": "/icons/windows-real/apps/vapp-messenger-48.png"
+    }
+  },
+  "vapp-microsoft-chat": {
+    "bundle": "vapp-microsoft-chat@win98",
+    "exe": "CCHAT.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-microsoft-chat.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-microsoft-chat-16.png",
+      "24": "/icons/windows-real/apps/vapp-microsoft-chat-24.png",
+      "32": "/icons/windows-real/apps/vapp-microsoft-chat-32.png",
+      "48": "/icons/windows-real/apps/vapp-microsoft-chat-48.png"
+    }
+  },
+  "vapp-milkytracker": {
+    "bundle": "vapp-milkytracker@win2k",
+    "exe": "MilkyTracker.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-milkytracker.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-milkytracker-16.png",
+      "24": "/icons/windows-real/apps/vapp-milkytracker-24.png",
+      "32": "/icons/windows-real/apps/vapp-milkytracker-32.png",
+      "48": "/icons/windows-real/apps/vapp-milkytracker-48.png"
+    }
+  },
+  "vapp-movie-maker": {
+    "bundle": "vapp-movie-maker@winxp",
+    "exe": "moviemk.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-movie-maker.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-movie-maker-16.png",
+      "24": "/icons/windows-real/apps/vapp-movie-maker-24.png",
+      "32": "/icons/windows-real/apps/vapp-movie-maker-32.png",
+      "48": "/icons/windows-real/apps/vapp-movie-maker-48.png"
+    }
+  },
+  "vapp-mshearts": {
+    "bundle": "vapp-mshearts@winxp",
+    "exe": "mshearts.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-mshearts.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-mshearts-16.png",
+      "24": "/icons/windows-real/apps/vapp-mshearts-24.png",
+      "32": "/icons/windows-real/apps/vapp-mshearts-32.png",
+      "48": "/icons/windows-real/apps/vapp-mshearts-48.png"
+    }
+  },
+  "vapp-mspaint": {
+    "bundle": "vapp-mspaint@winxp",
+    "exe": "mspaint.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-mspaint.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-mspaint-16.png",
+      "24": "/icons/windows-real/apps/vapp-mspaint-24.png",
+      "32": "/icons/windows-real/apps/vapp-mspaint-32.png",
+      "48": "/icons/windows-real/apps/vapp-mspaint-48.png"
+    }
+  },
+  "vapp-nethack": {
+    "bundle": "vapp-nethack@win2k",
+    "exe": "nethackw.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-nethack.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-nethack-16.png",
+      "24": "/icons/windows-real/apps/vapp-nethack-24.png",
+      "32": "/icons/windows-real/apps/vapp-nethack-32.png",
+      "48": "/icons/windows-real/apps/vapp-nethack-48.png"
+    }
+  },
+  "vapp-netmeeting": {
+    "bundle": "vapp-netmeeting@win2k",
+    "exe": "conf.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-netmeeting.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-netmeeting-16.png",
+      "24": "/icons/windows-real/apps/vapp-netmeeting-24.png",
+      "32": "/icons/windows-real/apps/vapp-netmeeting-32.png",
+      "48": "/icons/windows-real/apps/vapp-netmeeting-48.png"
+    }
+  },
+  "vapp-netshow": {
+    "bundle": "vapp-netshow@win95",
+    "exe": "NSPLAYER.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-netshow.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-netshow-16.png",
+      "24": "/icons/windows-real/apps/vapp-netshow-24.png",
+      "32": "/icons/windows-real/apps/vapp-netshow-32.png",
+      "48": "/icons/windows-real/apps/vapp-netshow-48.png"
+    }
+  },
+  "vapp-notepad": {
+    "bundle": "vapp-notepad@winxp",
+    "exe": "NOTEPAD.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-notepad.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-notepad-16.png",
+      "24": "/icons/windows-real/apps/vapp-notepad-24.png",
+      "32": "/icons/windows-real/apps/vapp-notepad-32.png",
+      "48": "/icons/windows-real/apps/vapp-notepad-48.png"
+    }
+  },
+  "vapp-notepadpp": {
+    "bundle": "vapp-notepadpp@win2k",
+    "exe": "notepad++.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48",
+      "64x64",
+      "128x128",
+      "256x256"
+    ],
+    "path": "/icons/windows-real/apps/vapp-notepadpp.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-notepadpp-16.png",
+      "24": "/icons/windows-real/apps/vapp-notepadpp-24.png",
+      "32": "/icons/windows-real/apps/vapp-notepadpp-32.png",
+      "48": "/icons/windows-real/apps/vapp-notepadpp-48.png"
+    }
+  },
+  "vapp-oracle-java": {
+    "bundle": "vapp-oracle-java@win7",
+    "exe": "VBoxTray.exe",
+    "nativeSizes": [
+      "16x16",
+      "20x20",
+      "24x24",
+      "32x32",
+      "40x40",
+      "48x48",
+      "64x64",
+      "128x128",
+      "256x256"
+    ],
+    "path": "/icons/windows-real/apps/vapp-oracle-java.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-oracle-java-16.png",
+      "24": "/icons/windows-real/apps/vapp-oracle-java-24.png",
+      "32": "/icons/windows-real/apps/vapp-oracle-java-32.png",
+      "48": "/icons/windows-real/apps/vapp-oracle-java-48.png"
+    }
+  },
+  "vapp-outlook-express": {
+    "bundle": "vapp-outlook-express@win2k",
+    "exe": "msimn.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-outlook-express.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-outlook-express-16.png",
+      "24": "/icons/windows-real/apps/vapp-outlook-express-24.png",
+      "32": "/icons/windows-real/apps/vapp-outlook-express-32.png",
+      "48": "/icons/windows-real/apps/vapp-outlook-express-48.png"
+    }
+  },
+  "vapp-picoxt": {
+    "bundle": "vapp-picoxt@win2k",
+    "exe": "picoxt.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-picoxt.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-picoxt-16.png",
+      "24": "/icons/windows-real/apps/vapp-picoxt-24.png",
+      "32": "/icons/windows-real/apps/vapp-picoxt-32.png",
+      "48": "/icons/windows-real/apps/vapp-picoxt-48.png"
+    }
+  },
+  "vapp-pinball": {
+    "bundle": "vapp-pinball@winxp",
+    "exe": "PINBALL.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-pinball.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-pinball-16.png",
+      "24": "/icons/windows-real/apps/vapp-pinball-24.png",
+      "32": "/icons/windows-real/apps/vapp-pinball-32.png",
+      "48": "/icons/windows-real/apps/vapp-pinball-48.png"
+    }
+  },
+  "vapp-plus": {
+    "bundle": "vapp-plus@winme",
+    "exe": "THEMES.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-plus.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-plus-16.png",
+      "24": "/icons/windows-real/apps/vapp-plus-24.png",
+      "32": "/icons/windows-real/apps/vapp-plus-32.png",
+      "48": "/icons/windows-real/apps/vapp-plus-48.png"
+    }
+  },
+  "vapp-real": {
+    "bundle": "vapp-real@win95",
+    "exe": "rvplayer.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-real.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-real-16.png",
+      "24": "/icons/windows-real/apps/vapp-real-24.png",
+      "32": "/icons/windows-real/apps/vapp-real-32.png",
+      "48": "/icons/windows-real/apps/vapp-real-48.png"
+    }
+  },
+  "vapp-regedit": {
+    "bundle": "vapp-regedit@winxp",
+    "exe": "regedit.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-regedit.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-regedit-16.png",
+      "24": "/icons/windows-real/apps/vapp-regedit-24.png",
+      "32": "/icons/windows-real/apps/vapp-regedit-32.png",
+      "48": "/icons/windows-real/apps/vapp-regedit-48.png"
+    }
+  },
+  "vapp-skifree": {
+    "bundle": "vapp-skifree@win32-freeware",
+    "exe": "ski32.exe",
+    "nativeSizes": [
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-skifree.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-skifree-16.png",
+      "24": "/icons/windows-real/apps/vapp-skifree-24.png",
+      "32": "/icons/windows-real/apps/vapp-skifree-32.png",
+      "48": "/icons/windows-real/apps/vapp-skifree-48.png"
+    }
+  },
+  "vapp-sndrec32": {
+    "bundle": "vapp-sndrec32@win2k",
+    "exe": "sndrec32.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-sndrec32.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-sndrec32-16.png",
+      "24": "/icons/windows-real/apps/vapp-sndrec32-24.png",
+      "32": "/icons/windows-real/apps/vapp-sndrec32-32.png",
+      "48": "/icons/windows-real/apps/vapp-sndrec32-48.png"
+    }
+  },
+  "vapp-sndvol32": {
+    "bundle": "vapp-sndvol32@winxp",
+    "exe": "sndvol32.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-sndvol32.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-sndvol32-16.png",
+      "24": "/icons/windows-real/apps/vapp-sndvol32-24.png",
+      "32": "/icons/windows-real/apps/vapp-sndvol32-32.png",
+      "48": "/icons/windows-real/apps/vapp-sndvol32-48.png"
+    }
+  },
+  "vapp-sol": {
+    "bundle": "vapp-sol@winxp",
+    "exe": "sol.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-sol.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-sol-16.png",
+      "24": "/icons/windows-real/apps/vapp-sol-24.png",
+      "32": "/icons/windows-real/apps/vapp-sol-32.png",
+      "48": "/icons/windows-real/apps/vapp-sol-48.png"
+    }
+  },
+  "vapp-spider": {
+    "bundle": "vapp-spider@winxp",
+    "exe": "spider.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-spider.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-spider-16.png",
+      "24": "/icons/windows-real/apps/vapp-spider-24.png",
+      "32": "/icons/windows-real/apps/vapp-spider-32.png",
+      "48": "/icons/windows-real/apps/vapp-spider-48.png"
+    }
+  },
+  "vapp-superpi": {
+    "bundle": "vapp-superpi@win95",
+    "exe": "Super Pi.exe",
+    "nativeSizes": [
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-superpi.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-superpi-16.png",
+      "24": "/icons/windows-real/apps/vapp-superpi-24.png",
+      "32": "/icons/windows-real/apps/vapp-superpi-32.png",
+      "48": "/icons/windows-real/apps/vapp-superpi-48.png"
+    }
+  },
+  "vapp-taskmgr": {
+    "bundle": "vapp-taskmgr@winxp",
+    "exe": "taskmgr.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-taskmgr.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-taskmgr-16.png",
+      "24": "/icons/windows-real/apps/vapp-taskmgr-24.png",
+      "32": "/icons/windows-real/apps/vapp-taskmgr-32.png",
+      "48": "/icons/windows-real/apps/vapp-taskmgr-48.png"
+    }
+  },
+  "vapp-vfp": {
+    "bundle": "vapp-vfp@winnt351",
+    "exe": "VFP.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-vfp.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-vfp-16.png",
+      "24": "/icons/windows-real/apps/vapp-vfp-24.png",
+      "32": "/icons/windows-real/apps/vapp-vfp-32.png",
+      "48": "/icons/windows-real/apps/vapp-vfp-48.png"
+    }
+  },
+  "vapp-websvr": {
+    "bundle": "vapp-websvr@winme",
+    "exe": "INETSW95.EXE",
+    "nativeSizes": [
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-websvr.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-websvr-16.png",
+      "24": "/icons/windows-real/apps/vapp-websvr-24.png",
+      "32": "/icons/windows-real/apps/vapp-websvr-32.png",
+      "48": "/icons/windows-real/apps/vapp-websvr-48.png"
+    }
+  },
+  "vapp-winamp": {
+    "bundle": "vapp-winamp@win2k",
+    "exe": "winamp.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-winamp.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-winamp-16.png",
+      "24": "/icons/windows-real/apps/vapp-winamp-24.png",
+      "32": "/icons/windows-real/apps/vapp-winamp-32.png",
+      "48": "/icons/windows-real/apps/vapp-winamp-48.png"
+    }
+  },
+  "vapp-windows-accessories": {
+    "bundle": "vapp-windows-accessories@winxp",
+    "exe": "NOTEPAD.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-windows-accessories.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-windows-accessories-16.png",
+      "24": "/icons/windows-real/apps/vapp-windows-accessories-24.png",
+      "32": "/icons/windows-real/apps/vapp-windows-accessories-32.png",
+      "48": "/icons/windows-real/apps/vapp-windows-accessories-48.png"
+    }
+  },
+  "vapp-windows-mail": {
+    "bundle": "vapp-windows-mail@win7",
+    "exe": "wab.exe",
+    "nativeSizes": [
+      "16x16",
+      "22x22",
+      "24x24",
+      "32x32",
+      "40x40",
+      "48x48",
+      "64x64",
+      "256x256"
+    ],
+    "path": "/icons/windows-real/apps/vapp-windows-mail.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-windows-mail-16.png",
+      "24": "/icons/windows-real/apps/vapp-windows-mail-24.png",
+      "32": "/icons/windows-real/apps/vapp-windows-mail-32.png",
+      "48": "/icons/windows-real/apps/vapp-windows-mail-48.png"
+    }
+  },
+  "vapp-windows-messaging": {
+    "bundle": "vapp-windows-messaging@win95",
+    "exe": "SCANPST.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-windows-messaging.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-windows-messaging-16.png",
+      "24": "/icons/windows-real/apps/vapp-windows-messaging-24.png",
+      "32": "/icons/windows-real/apps/vapp-windows-messaging-32.png",
+      "48": "/icons/windows-real/apps/vapp-windows-messaging-48.png"
+    }
+  },
+  "vapp-windows-photo-viewer": {
+    "bundle": "vapp-windows-photo-viewer@win7",
+    "exe": "ImagingDevices.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48",
+      "256x256"
+    ],
+    "path": "/icons/windows-real/apps/vapp-windows-photo-viewer.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-windows-photo-viewer-16.png",
+      "24": "/icons/windows-real/apps/vapp-windows-photo-viewer-24.png",
+      "32": "/icons/windows-real/apps/vapp-windows-photo-viewer-32.png",
+      "48": "/icons/windows-real/apps/vapp-windows-photo-viewer-48.png"
+    }
+  },
+  "vapp-windows-sidebar": {
+    "bundle": "vapp-windows-sidebar@win7",
+    "exe": "sidebar.exe",
+    "nativeSizes": [
+      "16x16",
+      "22x22",
+      "24x24",
+      "32x32",
+      "40x40",
+      "48x48",
+      "64x64",
+      "256x256"
+    ],
+    "path": "/icons/windows-real/apps/vapp-windows-sidebar.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-windows-sidebar-16.png",
+      "24": "/icons/windows-real/apps/vapp-windows-sidebar-24.png",
+      "32": "/icons/windows-real/apps/vapp-windows-sidebar-32.png",
+      "48": "/icons/windows-real/apps/vapp-windows-sidebar-48.png"
+    }
+  },
+  "vapp-winmine": {
+    "bundle": "vapp-winmine@winxp",
+    "exe": "winmine.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-winmine.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-winmine-16.png",
+      "24": "/icons/windows-real/apps/vapp-winmine-24.png",
+      "32": "/icons/windows-real/apps/vapp-winmine-32.png",
+      "48": "/icons/windows-real/apps/vapp-winmine-48.png"
+    }
+  },
+  "vapp-winrar": {
+    "bundle": "vapp-winrar@win7",
+    "exe": "WinRAR.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-winrar.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-winrar-16.png",
+      "24": "/icons/windows-real/apps/vapp-winrar-24.png",
+      "32": "/icons/windows-real/apps/vapp-winrar-32.png",
+      "48": "/icons/windows-real/apps/vapp-winrar-48.png"
+    }
+  },
+  "vapp-winzip": {
+    "bundle": "vapp-winzip@win2k",
+    "exe": "WINZIP32.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-winzip.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-winzip-16.png",
+      "24": "/icons/windows-real/apps/vapp-winzip-24.png",
+      "32": "/icons/windows-real/apps/vapp-winzip-32.png",
+      "48": "/icons/windows-real/apps/vapp-winzip-48.png"
+    }
+  },
+  "vapp-wordpad": {
+    "bundle": "vapp-wordpad@winxp",
+    "exe": "write.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-wordpad.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-wordpad-16.png",
+      "24": "/icons/windows-real/apps/vapp-wordpad-24.png",
+      "32": "/icons/windows-real/apps/vapp-wordpad-32.png",
+      "48": "/icons/windows-real/apps/vapp-wordpad-48.png"
+    }
+  },
+  "vapp-xaos": {
+    "bundle": "vapp-xaos@win2k-3.1",
+    "exe": "xaos.exe",
+    "nativeSizes": [
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-xaos.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-xaos-16.png",
+      "24": "/icons/windows-real/apps/vapp-xaos-24.png",
+      "32": "/icons/windows-real/apps/vapp-xaos-32.png",
+      "48": "/icons/windows-real/apps/vapp-xaos-48.png"
+    }
+  },
+  "win10-cmd": {
+    "bundle": "win10-cmd@win10",
+    "exe": "cmd.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48",
+      "256x256"
+    ],
+    "path": "/icons/windows-real/apps/win10-cmd.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win10-cmd-16.png",
+      "24": "/icons/windows-real/apps/win10-cmd-24.png",
+      "32": "/icons/windows-real/apps/win10-cmd-32.png",
+      "48": "/icons/windows-real/apps/win10-cmd-48.png"
+    }
+  },
+  "win10-notepad": {
+    "bundle": "win10-notepad@win10",
+    "exe": "notepad.exe",
+    "nativeSizes": [
+      "16x16",
+      "24x24",
+      "32x32",
+      "48x48",
+      "256x256"
+    ],
+    "path": "/icons/windows-real/apps/win10-notepad.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win10-notepad-16.png",
+      "24": "/icons/windows-real/apps/win10-notepad-24.png",
+      "32": "/icons/windows-real/apps/win10-notepad-32.png",
+      "48": "/icons/windows-real/apps/win10-notepad-48.png"
+    }
+  },
+  "win11-cmd": {
+    "bundle": "win11-cmd@win11",
+    "exe": "cmd.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48",
+      "256x256"
+    ],
+    "path": "/icons/windows-real/apps/win11-cmd.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win11-cmd-16.png",
+      "24": "/icons/windows-real/apps/win11-cmd-24.png",
+      "32": "/icons/windows-real/apps/win11-cmd-32.png",
+      "48": "/icons/windows-real/apps/win11-cmd-48.png"
+    }
+  },
+  "win11-notepad": {
+    "bundle": "win11-notepad@win11",
+    "exe": "notepad.exe",
+    "nativeSizes": [
+      "16x16",
+      "24x24",
+      "32x32",
+      "48x48",
+      "256x256"
+    ],
+    "path": "/icons/windows-real/apps/win11-notepad.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win11-notepad-16.png",
+      "24": "/icons/windows-real/apps/win11-notepad-24.png",
+      "32": "/icons/windows-real/apps/win11-notepad-32.png",
+      "48": "/icons/windows-real/apps/win11-notepad-48.png"
+    }
+  },
+  "win11-powershell": {
+    "bundle": "win11-powershell@win11",
+    "exe": "powershell.exe",
+    "nativeSizes": [
+      "16x16",
+      "20x20",
+      "24x24",
+      "32x32",
+      "40x40",
+      "48x48",
+      "64x64",
+      "256x256"
+    ],
+    "path": "/icons/windows-real/apps/win11-powershell.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win11-powershell-16.png",
+      "24": "/icons/windows-real/apps/win11-powershell-24.png",
+      "32": "/icons/windows-real/apps/win11-powershell-32.png",
+      "48": "/icons/windows-real/apps/win11-powershell-48.png"
+    }
+  },
+  "win2k-calc": {
+    "bundle": "win2k-calc@winxp",
+    "exe": "calc.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/win2k-calc.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win2k-calc-16.png",
+      "24": "/icons/windows-real/apps/win2k-calc-24.png",
+      "32": "/icons/windows-real/apps/win2k-calc-32.png",
+      "48": "/icons/windows-real/apps/win2k-calc-48.png"
+    }
+  },
+  "win2k-freecell": {
+    "bundle": "win2k-freecell@winxp",
+    "exe": "freecell.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/win2k-freecell.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win2k-freecell-16.png",
+      "24": "/icons/windows-real/apps/win2k-freecell-24.png",
+      "32": "/icons/windows-real/apps/win2k-freecell-32.png",
+      "48": "/icons/windows-real/apps/win2k-freecell-48.png"
+    }
+  },
+  "win2k-hle-desktop": {
+    "bundle": "win2k-hle-desktop",
+    "exe": "explorer.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/win2k-hle-desktop.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win2k-hle-desktop-16.png",
+      "24": "/icons/windows-real/apps/win2k-hle-desktop-24.png",
+      "32": "/icons/windows-real/apps/win2k-hle-desktop-32.png",
+      "48": "/icons/windows-real/apps/win2k-hle-desktop-48.png"
+    }
+  },
+  "win2k-notepad": {
+    "bundle": "win2k-notepad@winxp",
+    "exe": "NOTEPAD.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/win2k-notepad.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win2k-notepad-16.png",
+      "24": "/icons/windows-real/apps/win2k-notepad-24.png",
+      "32": "/icons/windows-real/apps/win2k-notepad-32.png",
+      "48": "/icons/windows-real/apps/win2k-notepad-48.png"
+    }
+  },
+  "win2k-regedit": {
+    "bundle": "win2k-regedit@winxp",
+    "exe": "regedit.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/win2k-regedit.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win2k-regedit-16.png",
+      "24": "/icons/windows-real/apps/win2k-regedit-24.png",
+      "32": "/icons/windows-real/apps/win2k-regedit-32.png",
+      "48": "/icons/windows-real/apps/win2k-regedit-48.png"
+    }
+  },
+  "win2k-sol": {
+    "bundle": "win2k-sol@winxp",
+    "exe": "sol.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/win2k-sol.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win2k-sol-16.png",
+      "24": "/icons/windows-real/apps/win2k-sol-24.png",
+      "32": "/icons/windows-real/apps/win2k-sol-32.png",
+      "48": "/icons/windows-real/apps/win2k-sol-48.png"
+    }
+  },
+  "win2k-taskmgr": {
+    "bundle": "win2k-taskmgr@winxp",
+    "exe": "taskmgr.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/win2k-taskmgr.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win2k-taskmgr-16.png",
+      "24": "/icons/windows-real/apps/win2k-taskmgr-24.png",
+      "32": "/icons/windows-real/apps/win2k-taskmgr-32.png",
+      "48": "/icons/windows-real/apps/win2k-taskmgr-48.png"
+    }
+  },
+  "win2k-winmine": {
+    "bundle": "win2k-winmine@winxp",
+    "exe": "winmine.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/win2k-winmine.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win2k-winmine-16.png",
+      "24": "/icons/windows-real/apps/win2k-winmine-24.png",
+      "32": "/icons/windows-real/apps/win2k-winmine-32.png",
+      "48": "/icons/windows-real/apps/win2k-winmine-48.png"
+    }
+  },
+  "win7-calc": {
+    "bundle": "win7-calc@win7",
+    "exe": "calc.exe",
+    "nativeSizes": [
+      "16x16",
+      "24x24",
+      "32x32",
+      "48x48",
+      "64x64",
+      "256x256"
+    ],
+    "path": "/icons/windows-real/apps/win7-calc.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win7-calc-16.png",
+      "24": "/icons/windows-real/apps/win7-calc-24.png",
+      "32": "/icons/windows-real/apps/win7-calc-32.png",
+      "48": "/icons/windows-real/apps/win7-calc-48.png"
+    }
+  },
+  "win7-cmd": {
+    "bundle": "win7-cmd@win7",
+    "exe": "cmd.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48",
+      "256x256"
+    ],
+    "path": "/icons/windows-real/apps/win7-cmd.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win7-cmd-16.png",
+      "24": "/icons/windows-real/apps/win7-cmd-24.png",
+      "32": "/icons/windows-real/apps/win7-cmd-32.png",
+      "48": "/icons/windows-real/apps/win7-cmd-48.png"
+    }
+  },
+  "win7-notepad": {
+    "bundle": "win7-notepad@win7",
+    "exe": "notepad.exe",
+    "nativeSizes": [
+      "16x16",
+      "24x24",
+      "32x32",
+      "48x48",
+      "256x256"
+    ],
+    "path": "/icons/windows-real/apps/win7-notepad.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win7-notepad-16.png",
+      "24": "/icons/windows-real/apps/win7-notepad-24.png",
+      "32": "/icons/windows-real/apps/win7-notepad-32.png",
+      "48": "/icons/windows-real/apps/win7-notepad-48.png"
+    }
+  },
+  "win7-snippingtool": {
+    "bundle": "win7-snippingtool@win7",
+    "exe": "SnippingTool.exe",
+    "nativeSizes": [
+      "16x16",
+      "24x24",
+      "32x32",
+      "48x48",
+      "256x256"
+    ],
+    "path": "/icons/windows-real/apps/win7-snippingtool.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win7-snippingtool-16.png",
+      "24": "/icons/windows-real/apps/win7-snippingtool-24.png",
+      "32": "/icons/windows-real/apps/win7-snippingtool-32.png",
+      "48": "/icons/windows-real/apps/win7-snippingtool-48.png"
+    }
+  },
+  "win95-hle-desktop": {
+    "bundle": "win95-hle-desktop",
+    "exe": "EXPLORER.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/win95-hle-desktop.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/win95-hle-desktop-16.png",
+      "24": "/icons/windows-real/apps/win95-hle-desktop-24.png",
+      "32": "/icons/windows-real/apps/win95-hle-desktop-32.png",
+      "48": "/icons/windows-real/apps/win95-hle-desktop-48.png"
+    }
+  },
+  "winme-hle-desktop": {
+    "bundle": "winme-hle-desktop",
+    "exe": "EXPLORER.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/winme-hle-desktop.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winme-hle-desktop-16.png",
+      "24": "/icons/windows-real/apps/winme-hle-desktop-24.png",
+      "32": "/icons/windows-real/apps/winme-hle-desktop-32.png",
+      "48": "/icons/windows-real/apps/winme-hle-desktop-48.png"
+    }
+  },
+  "winnt4-hle-desktop": {
+    "bundle": "winnt4-hle-desktop",
+    "exe": "explorer.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/winnt4-hle-desktop.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winnt4-hle-desktop-16.png",
+      "24": "/icons/windows-real/apps/winnt4-hle-desktop-24.png",
+      "32": "/icons/windows-real/apps/winnt4-hle-desktop-32.png",
+      "48": "/icons/windows-real/apps/winnt4-hle-desktop-48.png"
+    }
+  },
+  "winxp-charmap": {
+    "bundle": "winxp-charmap@winxp",
+    "exe": "charmap.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/winxp-charmap.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winxp-charmap-16.png",
+      "24": "/icons/windows-real/apps/winxp-charmap-24.png",
+      "32": "/icons/windows-real/apps/winxp-charmap-32.png",
+      "48": "/icons/windows-real/apps/winxp-charmap-48.png"
+    }
+  },
+  "winxp-clipbrd": {
+    "bundle": "winxp-clipbrd@winxp",
+    "exe": "clipbrd.exe",
+    "nativeSizes": [
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/winxp-clipbrd.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winxp-clipbrd-16.png",
+      "24": "/icons/windows-real/apps/winxp-clipbrd-24.png",
+      "32": "/icons/windows-real/apps/winxp-clipbrd-32.png",
+      "48": "/icons/windows-real/apps/winxp-clipbrd-48.png"
+    }
+  },
+  "winxp-cmd": {
+    "bundle": "winxp-cmd@winxp",
+    "exe": "cmd.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/winxp-cmd.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winxp-cmd-16.png",
+      "24": "/icons/windows-real/apps/winxp-cmd-24.png",
+      "32": "/icons/windows-real/apps/winxp-cmd-32.png",
+      "48": "/icons/windows-real/apps/winxp-cmd-48.png"
+    }
+  },
+  "winxp-dxdiag": {
+    "bundle": "winxp-dxdiag@winxp",
+    "exe": "dxdiag.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/winxp-dxdiag.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winxp-dxdiag-16.png",
+      "24": "/icons/windows-real/apps/winxp-dxdiag-24.png",
+      "32": "/icons/windows-real/apps/winxp-dxdiag-32.png",
+      "48": "/icons/windows-real/apps/winxp-dxdiag-48.png"
+    }
+  },
+  "winxp-hle-desktop": {
+    "bundle": "winxp-hle-desktop",
+    "exe": "explorer.exe",
+    "nativeSizes": [
+      "16x16",
+      "24x24",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/winxp-hle-desktop.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winxp-hle-desktop-16.png",
+      "24": "/icons/windows-real/apps/winxp-hle-desktop-24.png",
+      "32": "/icons/windows-real/apps/winxp-hle-desktop-32.png",
+      "48": "/icons/windows-real/apps/winxp-hle-desktop-48.png"
+    }
+  },
+  "winxp-mplay32": {
+    "bundle": "winxp-mplay32@winxp",
+    "exe": "mplay32.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/winxp-mplay32.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winxp-mplay32-16.png",
+      "24": "/icons/windows-real/apps/winxp-mplay32-24.png",
+      "32": "/icons/windows-real/apps/winxp-mplay32-32.png",
+      "48": "/icons/windows-real/apps/winxp-mplay32-48.png"
+    }
+  },
+  "winxp-mshearts": {
+    "bundle": "winxp-mshearts@winxp",
+    "exe": "mshearts.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/winxp-mshearts.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winxp-mshearts-16.png",
+      "24": "/icons/windows-real/apps/winxp-mshearts-24.png",
+      "32": "/icons/windows-real/apps/winxp-mshearts-32.png",
+      "48": "/icons/windows-real/apps/winxp-mshearts-48.png"
+    }
+  },
+  "winxp-mspaint": {
+    "bundle": "winxp-mspaint@winxp",
+    "exe": "mspaint.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/winxp-mspaint.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winxp-mspaint-16.png",
+      "24": "/icons/windows-real/apps/winxp-mspaint-24.png",
+      "32": "/icons/windows-real/apps/winxp-mspaint-32.png",
+      "48": "/icons/windows-real/apps/winxp-mspaint-48.png"
+    }
+  },
+  "winxp-osk": {
+    "bundle": "winxp-osk@winxp",
+    "exe": "osk.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/winxp-osk.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winxp-osk-16.png",
+      "24": "/icons/windows-real/apps/winxp-osk-24.png",
+      "32": "/icons/windows-real/apps/winxp-osk-32.png",
+      "48": "/icons/windows-real/apps/winxp-osk-48.png"
+    }
+  },
+  "winxp-pinball": {
+    "bundle": "winxp-pinball@winxp",
+    "exe": "PINBALL.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/winxp-pinball.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winxp-pinball-16.png",
+      "24": "/icons/windows-real/apps/winxp-pinball-24.png",
+      "32": "/icons/windows-real/apps/winxp-pinball-32.png",
+      "48": "/icons/windows-real/apps/winxp-pinball-48.png"
+    }
+  },
+  "winxp-sndvol32": {
+    "bundle": "winxp-sndvol32@winxp",
+    "exe": "sndvol32.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/winxp-sndvol32.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winxp-sndvol32-16.png",
+      "24": "/icons/windows-real/apps/winxp-sndvol32-24.png",
+      "32": "/icons/windows-real/apps/winxp-sndvol32-32.png",
+      "48": "/icons/windows-real/apps/winxp-sndvol32-48.png"
+    }
+  },
+  "winxp-spider": {
+    "bundle": "winxp-spider@winxp",
+    "exe": "spider.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/winxp-spider.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winxp-spider-16.png",
+      "24": "/icons/windows-real/apps/winxp-spider-24.png",
+      "32": "/icons/windows-real/apps/winxp-spider-32.png",
+      "48": "/icons/windows-real/apps/winxp-spider-48.png"
+    }
+  },
+  "winxp-wordpad": {
+    "bundle": "winxp-wordpad@win2k",
+    "exe": "wordpad.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/winxp-wordpad.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winxp-wordpad-16.png",
+      "24": "/icons/windows-real/apps/winxp-wordpad-24.png",
+      "32": "/icons/windows-real/apps/winxp-wordpad-32.png",
+      "48": "/icons/windows-real/apps/winxp-wordpad-48.png"
+    }
+  }
+}

@@ -1,0 +1,2066 @@
+//! Reassembled `dwm.exe` / `udwm.dll` Win32/DWMAPI compositor surface, call-trace
+//! recorder, and per-edition window shape/geometry verifier.
+//!
+//! Covers Windows Vista, Windows 7, Windows 8.1, Windows 10, and Windows 11 with
+//! authentic `dwmapi.dll` constants, HRESULT codes, edition-gated attributes,
+//! live thumbnail registration/updates, and deterministic `DwmApiCallLog` tracing.
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+
+// ---------------------------------------------------------------------------
+// Authentic PE metadata and Win32 / DWMAPI constants
+// ---------------------------------------------------------------------------
+
+pub const PE_DWM_EXE: &str = "dwm.exe";
+pub const PE_UDWM_DLL: &str = "udwm.dll";
+pub const PE_DWMAPI_DLL: &str = "dwmapi.dll";
+
+/// Win32 `HWND` handle.
+pub type Hwnd = u32;
+/// Win32 `HRGN` handle.
+pub type Hrgn = u32;
+/// Win32 `HTHUMBNAIL` handle.
+pub type Hthumbnail = u64;
+/// Win32 `COLORREF` (`0x00BBGGRR`).
+pub type ColorRef = u32;
+/// Win32 `HRESULT` (32-bit signed status code).
+pub type Hresult = i32;
+
+pub const S_OK: Hresult = 0x0000_0000_u32 as i32;
+pub const E_NOTIMPL: Hresult = 0x8000_4001_u32 as i32;
+pub const E_FAIL: Hresult = 0x8000_4005_u32 as i32;
+pub const E_HANDLE: Hresult = 0x8007_0006_u32 as i32;
+pub const E_INVALIDARG: Hresult = 0x8007_0057_u32 as i32;
+pub const DWM_E_COMPOSITIONDISABLED: Hresult = 0x8026_3001_u32 as i32;
+
+#[inline]
+pub const fn succeeded(hr: Hresult) -> bool {
+    hr >= 0
+}
+
+#[inline]
+pub const fn failed(hr: Hresult) -> bool {
+    hr < 0
+}
+
+/// `DwmEnableComposition` action constants.
+pub const DWM_EC_DISABLECOMPOSITION: u32 = 0;
+pub const DWM_EC_ENABLECOMPOSITION: u32 = 1;
+
+/// `DWM_BLURBEHIND` flags.
+pub const DWM_BB_ENABLE: u32 = 0x0000_0001;
+pub const DWM_BB_BLURREGION: u32 = 0x0000_0002;
+pub const DWM_BB_TRANSITIONONMAXIMIZED: u32 = 0x0000_0004;
+
+/// `DWM_THUMBNAIL_PROPERTIES` flags.
+pub const DWM_TNP_RECTDESTINATION: u32 = 0x0000_0001;
+pub const DWM_TNP_RECTSOURCE: u32 = 0x0000_0002;
+pub const DWM_TNP_OPACITY: u32 = 0x0000_0004;
+pub const DWM_TNP_VISIBLE: u32 = 0x0000_0008;
+pub const DWM_TNP_SOURCECLIENTAREAONLY: u32 = 0x0000_0010;
+
+/// Special `COLORREF` sentinels for `DWMWA_BORDER_COLOR` / `DWMWA_CAPTION_COLOR`.
+pub const DWMWA_COLOR_DEFAULT: ColorRef = 0xFFFF_FFFF;
+pub const DWMWA_COLOR_NONE: ColorRef = 0xFFFF_FFFE;
+
+/// `DWMWINDOWATTRIBUTE` identifiers matching the Windows SDK `dwmapi.h`.
+pub const DWMWA_NCRENDERING_ENABLED: u32 = 1;
+pub const DWMWA_NCRENDERING_POLICY: u32 = 2;
+pub const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
+pub const DWMWA_ALLOW_NCPAINT: u32 = 4;
+pub const DWMWA_CAPTION_BUTTON_BOUNDS: u32 = 5;
+pub const DWMWA_NONCLIENT_RTL_LAYOUT: u32 = 6;
+pub const DWMWA_FORCE_ICONIC_REPRESENTATION: u32 = 7;
+pub const DWMWA_FLIP3D_POLICY: u32 = 8;
+pub const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
+pub const DWMWA_HAS_ICONIC_BITMAP: u32 = 10;
+pub const DWMWA_DISALLOW_PEEK: u32 = 11;
+pub const DWMWA_EXCLUDED_FROM_PEEK: u32 = 12;
+pub const DWMWA_CLOAK: u32 = 13;
+pub const DWMWA_CLOAKED: u32 = 14;
+pub const DWMWA_FREEZE_REPRESENTATION: u32 = 15;
+pub const DWMWA_PASSIVE_UPDATE_MODE: u32 = 16;
+pub const DWMWA_USE_HOSTBACKDROPBRUSH: u32 = 17;
+pub const DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1: u32 = 19;
+pub const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+pub const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+pub const DWMWA_BORDER_COLOR: u32 = 34;
+pub const DWMWA_CAPTION_COLOR: u32 = 35;
+pub const DWMWA_TEXT_COLOR: u32 = 36;
+pub const DWMWA_VISIBLE_FRAME_BORDER_THICKNESS: u32 = 37;
+pub const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+
+/// `DWM_CLOAKED` reason bitmask values.
+pub const DWM_CLOAKED_APP: u32 = 0x0000_0001;
+pub const DWM_CLOAKED_SHELL: u32 = 0x0000_0002;
+pub const DWM_CLOAKED_INHERITED: u32 = 0x0000_0004;
+
+// ---------------------------------------------------------------------------
+// Edition profiles and geometry specifications
+// ---------------------------------------------------------------------------
+
+/// Target Windows DWM compositor edition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DwmEdition {
+    Vista,
+    Win7,
+    Win81,
+    Win10,
+    Win11,
+}
+
+impl DwmEdition {
+    pub const fn os_build(self) -> &'static str {
+        match self {
+            Self::Vista => "6.0.6002",
+            Self::Win7 => "6.1.7601",
+            Self::Win81 => "6.3.9600",
+            Self::Win10 => "10.0.19045",
+            Self::Win11 => "10.0.22631",
+        }
+    }
+
+    pub const fn can_disable_composition(self) -> bool {
+        matches!(self, Self::Vista | Self::Win7)
+    }
+
+    pub const fn supports_aero_glass(self) -> bool {
+        matches!(self, Self::Vista | Self::Win7)
+    }
+
+    pub const fn supports_dark_mode(self) -> bool {
+        matches!(self, Self::Win10 | Self::Win11)
+    }
+
+    pub const fn supports_host_backdrop_acrylic(self) -> bool {
+        matches!(self, Self::Win10 | Self::Win11)
+    }
+
+    pub const fn supports_win11_chrome_attrs(self) -> bool {
+        matches!(self, Self::Win11)
+    }
+
+    /// Authentic per-edition `udwm.dll` frame metrics.
+    pub const fn frame_metrics(self) -> DwmEditionMetrics {
+        match self {
+            Self::Vista => DwmEditionMetrics {
+                edition: Self::Vista,
+                invisible_border_left: 0,
+                invisible_border_top: 0,
+                invisible_border_right: 0,
+                invisible_border_bottom: 0,
+                visible_border_thickness: 8,
+                caption_height: 29,
+                default_corner_radius: 6,
+                caption_buttons_width: 105,
+                caption_buttons_height: 20,
+                has_aero_glass_blur: true,
+            },
+            Self::Win7 => DwmEditionMetrics {
+                edition: Self::Win7,
+                invisible_border_left: 0,
+                invisible_border_top: 0,
+                invisible_border_right: 0,
+                invisible_border_bottom: 0,
+                visible_border_thickness: 8,
+                caption_height: 29,
+                default_corner_radius: 7,
+                caption_buttons_width: 105,
+                caption_buttons_height: 20,
+                has_aero_glass_blur: true,
+            },
+            Self::Win81 => DwmEditionMetrics {
+                edition: Self::Win81,
+                invisible_border_left: 0,
+                invisible_border_top: 0,
+                invisible_border_right: 0,
+                invisible_border_bottom: 0,
+                visible_border_thickness: 8,
+                caption_height: 29,
+                default_corner_radius: 0,
+                caption_buttons_width: 105,
+                caption_buttons_height: 22,
+                has_aero_glass_blur: false,
+            },
+            Self::Win10 => DwmEditionMetrics {
+                edition: Self::Win10,
+                invisible_border_left: 7,
+                invisible_border_top: 0,
+                invisible_border_right: 7,
+                invisible_border_bottom: 7,
+                visible_border_thickness: 1,
+                caption_height: 30,
+                default_corner_radius: 0,
+                caption_buttons_width: 138,
+                caption_buttons_height: 32,
+                has_aero_glass_blur: false,
+            },
+            Self::Win11 => DwmEditionMetrics {
+                edition: Self::Win11,
+                invisible_border_left: 7,
+                invisible_border_top: 0,
+                invisible_border_right: 7,
+                invisible_border_bottom: 7,
+                visible_border_thickness: 1,
+                caption_height: 32,
+                default_corner_radius: 8,
+                caption_buttons_width: 138,
+                caption_buttons_height: 32,
+                has_aero_glass_blur: false,
+            },
+        }
+    }
+}
+
+/// Static frame metrics for a Windows DWM edition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DwmEditionMetrics {
+    pub edition: DwmEdition,
+    pub invisible_border_left: i32,
+    pub invisible_border_top: i32,
+    pub invisible_border_right: i32,
+    pub invisible_border_bottom: i32,
+    pub visible_border_thickness: u32,
+    pub caption_height: i32,
+    pub default_corner_radius: u32,
+    pub caption_buttons_width: i32,
+    pub caption_buttons_height: i32,
+    pub has_aero_glass_blur: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Win32 / DWMAPI geometry and attribute value types
+// ---------------------------------------------------------------------------
+
+/// Win32 `RECT` (`left, top, right, bottom`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct DwmRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl DwmRect {
+    pub const fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    pub const fn width(self) -> i32 {
+        self.right - self.left
+    }
+
+    pub const fn height(self) -> i32 {
+        self.bottom - self.top
+    }
+
+    pub const fn is_valid(self) -> bool {
+        self.right >= self.left && self.bottom >= self.top
+    }
+
+    pub const fn contains_rect(self, inner: Self) -> bool {
+        inner.left >= self.left
+            && inner.top >= self.top
+            && inner.right <= self.right
+            && inner.bottom <= self.bottom
+    }
+}
+
+/// Win32 `SIZE` (`cx, cy`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct DwmSize {
+    pub cx: i32,
+    pub cy: i32,
+}
+
+/// Win32 `MARGINS` passed to `DwmExtendFrameIntoClientArea`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct DwmMargins {
+    pub cx_left_width: i32,
+    pub cx_right_width: i32,
+    pub cy_top_height: i32,
+    pub cy_bottom_height: i32,
+}
+
+impl DwmMargins {
+    pub const fn new(left: i32, right: i32, top: i32, bottom: i32) -> Self {
+        Self {
+            cx_left_width: left,
+            cx_right_width: right,
+            cy_top_height: top,
+            cy_bottom_height: bottom,
+        }
+    }
+
+    /// Sheet-of-glass (`-1, -1, -1, -1`) extending DWM glass over the full client area.
+    pub const fn sheet_of_glass() -> Self {
+        Self {
+            cx_left_width: -1,
+            cx_right_width: -1,
+            cy_top_height: -1,
+            cy_bottom_height: -1,
+        }
+    }
+
+    pub const fn is_sheet_of_glass(self) -> bool {
+        self.cx_left_width < 0
+            || self.cx_right_width < 0
+            || self.cy_top_height < 0
+            || self.cy_bottom_height < 0
+    }
+
+    pub const fn has_extension(self) -> bool {
+        self.is_sheet_of_glass()
+            || self.cx_left_width > 0
+            || self.cx_right_width > 0
+            || self.cy_top_height > 0
+            || self.cy_bottom_height > 0
+    }
+}
+
+/// Win32 `DWM_BLURBEHIND` passed to `DwmEnableBlurBehindWindow`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct DwmBlurBehind {
+    pub dw_flags: u32,
+    pub f_enable: bool,
+    pub h_rgn_blur: Hrgn,
+    pub f_transition_on_maximized: bool,
+}
+
+/// Win32 `DWM_THUMBNAIL_PROPERTIES` passed to `DwmUpdateThumbnailProperties`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct DwmThumbnailProperties {
+    pub dw_flags: u32,
+    pub rc_destination: DwmRect,
+    pub rc_source: DwmRect,
+    pub opacity: u8,
+    pub f_visible: bool,
+    pub f_source_client_area_only: bool,
+}
+
+/// Win32 `DWMNCRENDERINGPOLICY`.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DwmNcRenderingPolicy {
+    #[default]
+    UseWindowStyle = 0,
+    Disabled = 1,
+    Enabled = 2,
+}
+
+impl DwmNcRenderingPolicy {
+    pub const fn from_u32(v: u32) -> Option<Self> {
+        match v {
+            0 => Some(Self::UseWindowStyle),
+            1 => Some(Self::Disabled),
+            2 => Some(Self::Enabled),
+            _ => None,
+        }
+    }
+}
+
+/// Win32 `DWMFLIP3DWINDOWPOLICY`.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DwmFlip3dPolicy {
+    #[default]
+    Default = 0,
+    ExcludeBelow = 1,
+    ExcludeAbove = 2,
+}
+
+impl DwmFlip3dPolicy {
+    pub const fn from_u32(v: u32) -> Option<Self> {
+        match v {
+            0 => Some(Self::Default),
+            1 => Some(Self::ExcludeBelow),
+            2 => Some(Self::ExcludeAbove),
+            _ => None,
+        }
+    }
+}
+
+/// Win32 `DWM_WINDOW_CORNER_PREFERENCE` (`DWMWA_WINDOW_CORNER_PREFERENCE`, Win 11).
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DwmWindowCornerPreference {
+    #[default]
+    Default = 0,
+    DoNotRound = 1,
+    Round = 2,
+    RoundSmall = 3,
+}
+
+impl DwmWindowCornerPreference {
+    pub const fn from_u32(v: u32) -> Option<Self> {
+        match v {
+            0 => Some(Self::Default),
+            1 => Some(Self::DoNotRound),
+            2 => Some(Self::Round),
+            3 => Some(Self::RoundSmall),
+            _ => None,
+        }
+    }
+}
+
+/// Win32 `DWM_SYSTEMBACKDROP_TYPE` (`DWMWA_SYSTEMBACKDROP_TYPE`, Win 11 22H2+).
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DwmSystemBackdropType {
+    #[default]
+    Auto = 0,
+    None = 1,
+    /// Mica backdrop material (`DWMSBT_MAINWINDOW`).
+    MainWindowMica = 2,
+    /// Desktop Acrylic backdrop material (`DWMSBT_TRANSIENTWINDOW`).
+    TransientWindowAcrylic = 3,
+    /// Mica Alt / Tabbed backdrop material (`DWMSBT_TABBEDWINDOW`).
+    TabbedWindowMicaAlt = 4,
+}
+
+impl DwmSystemBackdropType {
+    pub const fn from_u32(v: u32) -> Option<Self> {
+        match v {
+            0 => Some(Self::Auto),
+            1 => Some(Self::None),
+            2 => Some(Self::MainWindowMica),
+            3 => Some(Self::TransientWindowAcrylic),
+            4 => Some(Self::TabbedWindowMicaAlt),
+            _ => None,
+        }
+    }
+}
+
+/// Effective resolved backdrop material for a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResolvedBackdrop {
+    ClassicOpaque,
+    AeroGlass,
+    FlatSolid,
+    AcrylicHostBackdrop,
+    Mica,
+    Acrylic,
+    MicaAlt,
+}
+
+/// Typed attribute value accepted by `DwmSetWindowAttribute` and returned by
+/// `DwmGetWindowAttribute`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DwmAttrValue {
+    Bool(bool),
+    U32(u32),
+    Rect(DwmRect),
+}
+
+// ---------------------------------------------------------------------------
+// Exact DWMAPI call-trace recorder (`DwmApiCallLog`)
+// ---------------------------------------------------------------------------
+
+/// Canonical Win32 `dwmapi.dll` export name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DwmApiName {
+    DwmIsCompositionEnabled,
+    DwmEnableComposition,
+    DwmExtendFrameIntoClientArea,
+    DwmEnableBlurBehindWindow,
+    DwmSetWindowAttribute,
+    DwmGetWindowAttribute,
+    DwmRegisterThumbnail,
+    DwmUnregisterThumbnail,
+    DwmUpdateThumbnailProperties,
+    DwmQueryThumbnailSourceSize,
+}
+
+impl DwmApiName {
+    pub const fn symbol_name(self) -> &'static str {
+        match self {
+            Self::DwmIsCompositionEnabled => "DwmIsCompositionEnabled",
+            Self::DwmEnableComposition => "DwmEnableComposition",
+            Self::DwmExtendFrameIntoClientArea => "DwmExtendFrameIntoClientArea",
+            Self::DwmEnableBlurBehindWindow => "DwmEnableBlurBehindWindow",
+            Self::DwmSetWindowAttribute => "DwmSetWindowAttribute",
+            Self::DwmGetWindowAttribute => "DwmGetWindowAttribute",
+            Self::DwmRegisterThumbnail => "DwmRegisterThumbnail",
+            Self::DwmUnregisterThumbnail => "DwmUnregisterThumbnail",
+            Self::DwmUpdateThumbnailProperties => "DwmUpdateThumbnailProperties",
+            Self::DwmQueryThumbnailSourceSize => "DwmQueryThumbnailSourceSize",
+        }
+    }
+}
+
+/// Structured arguments captured for a single DWMAPI call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DwmApiCallDetail {
+    IsCompositionEnabled {
+        enabled: bool,
+    },
+    EnableComposition {
+        action: u32,
+        effective_enabled: bool,
+    },
+    ExtendFrameIntoClientArea {
+        margins: DwmMargins,
+    },
+    EnableBlurBehindWindow {
+        blur: DwmBlurBehind,
+    },
+    SetWindowAttribute {
+        attribute: u32,
+        value: DwmAttrValue,
+    },
+    GetWindowAttribute {
+        attribute: u32,
+        result: Option<DwmAttrValue>,
+    },
+    RegisterThumbnail {
+        hwnd_destination: Hwnd,
+        hwnd_source: Hwnd,
+        thumbnail: Option<Hthumbnail>,
+    },
+    UnregisterThumbnail {
+        thumbnail: Hthumbnail,
+    },
+    UpdateThumbnailProperties {
+        thumbnail: Hthumbnail,
+        props: DwmThumbnailProperties,
+    },
+    QueryThumbnailSourceSize {
+        thumbnail: Hthumbnail,
+        size: Option<DwmSize>,
+    },
+}
+
+/// Single recorded `dwmapi.dll` invocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DwmApiCallEntry {
+    pub seq: u64,
+    pub api: DwmApiName,
+    pub hwnd: Hwnd,
+    pub detail: DwmApiCallDetail,
+    pub hresult: Hresult,
+}
+
+/// Exact sequential trace recorder for `dwmapi.dll` calls.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DwmApiCallLog {
+    next_seq: u64,
+    entries: Vec<DwmApiCallEntry>,
+}
+
+impl DwmApiCallLog {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn record(
+        &mut self,
+        api: DwmApiName,
+        hwnd: Hwnd,
+        detail: DwmApiCallDetail,
+        hresult: Hresult,
+    ) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.entries.push(DwmApiCallEntry {
+            seq,
+            api,
+            hwnd,
+            detail,
+            hresult,
+        });
+        seq
+    }
+
+    pub fn entries(&self) -> &[DwmApiCallEntry] {
+        &self.entries
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.next_seq = 0;
+    }
+
+    pub fn api_sequence(&self) -> Vec<DwmApiName> {
+        self.entries.iter().map(|e| e.api).collect()
+    }
+
+    pub fn entries_for_hwnd(&self, hwnd: Hwnd) -> Vec<DwmApiCallEntry> {
+        self.entries
+            .iter()
+            .copied()
+            .filter(|e| e.hwnd == hwnd)
+            .collect()
+    }
+
+    /// Verifies that the recorded API sequence matches `expected` in exact order.
+    pub fn verify_exact_order(&self, expected: &[DwmApiName]) -> Result<(), String> {
+        let actual: Vec<DwmApiName> = self.api_sequence();
+        if actual == expected {
+            Ok(())
+        } else {
+            Err(format!(
+                "DWMAPI call order mismatch: expected {:?}, got {:?}",
+                expected, actual
+            ))
+        }
+    }
+
+    /// Verifies that `expected` appears as an ordered subsequence within the log.
+    pub fn verify_subsequence(&self, expected: &[DwmApiName]) -> Result<(), String> {
+        let mut cursor = 0usize;
+        for entry in &self.entries {
+            if cursor < expected.len() && entry.api == expected[cursor] {
+                cursor += 1;
+            }
+        }
+        if cursor == expected.len() {
+            Ok(())
+        } else {
+            Err(format!(
+                "DWMAPI expected subsequence {:?} stopped at index {} ({:?})",
+                expected, cursor, expected[cursor]
+            ))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Per-window and thumbnail compositor state (`udwm.dll` CWindowData / CThumbnail)
+// ---------------------------------------------------------------------------
+
+/// Tracked per-HWND state inside `udwm.dll` (`CWindowData`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DwmWindowState {
+    pub hwnd: Hwnd,
+    pub window_rect: DwmRect,
+    pub client_rect: DwmRect,
+    pub maximized: bool,
+    pub visible: bool,
+    pub has_caption: bool,
+    pub frame_margins: DwmMargins,
+    pub blur_behind: DwmBlurBehind,
+    pub nc_rendering_policy: DwmNcRenderingPolicy,
+    pub transitions_force_disabled: bool,
+    pub allow_nc_paint: bool,
+    pub nonclient_rtl_layout: bool,
+    pub force_iconic_representation: bool,
+    pub flip3d_policy: DwmFlip3dPolicy,
+    pub has_iconic_bitmap: bool,
+    pub disallow_peek: bool,
+    pub excluded_from_peek: bool,
+    pub cloaked_flags: u32,
+    pub freeze_representation: bool,
+    pub passive_update_mode: bool,
+    pub use_host_backdrop_brush: bool,
+    pub immersive_dark_mode: bool,
+    pub corner_preference: DwmWindowCornerPreference,
+    pub border_color: ColorRef,
+    pub caption_color: ColorRef,
+    pub text_color: ColorRef,
+    pub system_backdrop: DwmSystemBackdropType,
+}
+
+impl DwmWindowState {
+    pub fn new(hwnd: Hwnd, window_rect: DwmRect, client_rect: DwmRect) -> Self {
+        Self {
+            hwnd,
+            window_rect,
+            client_rect,
+            maximized: false,
+            visible: true,
+            has_caption: true,
+            frame_margins: DwmMargins::default(),
+            blur_behind: DwmBlurBehind::default(),
+            nc_rendering_policy: DwmNcRenderingPolicy::UseWindowStyle,
+            transitions_force_disabled: false,
+            allow_nc_paint: false,
+            nonclient_rtl_layout: false,
+            force_iconic_representation: false,
+            flip3d_policy: DwmFlip3dPolicy::Default,
+            has_iconic_bitmap: false,
+            disallow_peek: false,
+            excluded_from_peek: false,
+            cloaked_flags: 0,
+            freeze_representation: false,
+            passive_update_mode: false,
+            use_host_backdrop_brush: false,
+            immersive_dark_mode: false,
+            corner_preference: DwmWindowCornerPreference::Default,
+            border_color: DWMWA_COLOR_DEFAULT,
+            caption_color: DWMWA_COLOR_DEFAULT,
+            text_color: DWMWA_COLOR_DEFAULT,
+            system_backdrop: DwmSystemBackdropType::Auto,
+        }
+    }
+}
+
+/// Live thumbnail record registered via `DwmRegisterThumbnail`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DwmThumbnailRecord {
+    pub handle: Hthumbnail,
+    pub hwnd_destination: Hwnd,
+    pub hwnd_source: Hwnd,
+    pub rc_destination: DwmRect,
+    pub rc_source: DwmRect,
+    pub opacity: u8,
+    pub visible: bool,
+    pub source_client_area_only: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Computed window shape / geometry snapshot and per-edition verifier
+// ---------------------------------------------------------------------------
+
+/// Resolved shape and geometry computed by `udwm.dll` for a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DwmWindowGeometry {
+    pub hwnd: Hwnd,
+    pub edition: DwmEdition,
+    pub composition_enabled: bool,
+    pub window_rect: DwmRect,
+    pub extended_frame_bounds: DwmRect,
+    pub caption_button_bounds: DwmRect,
+    pub visible_border_thickness: u32,
+    pub corner_radius_px: u32,
+    pub backdrop: ResolvedBackdrop,
+    pub dark_mode: bool,
+    pub glass_extended: bool,
+    pub sheet_of_glass: bool,
+    pub blur_behind_active: bool,
+}
+
+/// Verification report emitted by `DwmGeometryVerifier`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DwmGeometryReport {
+    pub geometry: DwmWindowGeometry,
+    pub violations: Vec<String>,
+}
+
+impl DwmGeometryReport {
+    pub fn is_valid(&self) -> bool {
+        self.violations.is_empty()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reassembled `dwm.exe` / `udwm.dll` compositor runtime
+// ---------------------------------------------------------------------------
+
+/// Reassembled `dwm.exe` / `udwm.dll` compositor implementing the `dwmapi.dll`
+/// call surface with full `DwmApiCallLog` tracing and geometry verification.
+#[derive(Clone, Debug)]
+pub struct DwmCompositor {
+    edition: DwmEdition,
+    composition_enabled: bool,
+    windows: BTreeMap<Hwnd, DwmWindowState>,
+    thumbnails: BTreeMap<Hthumbnail, DwmThumbnailRecord>,
+    next_thumbnail_id: Hthumbnail,
+    call_log: DwmApiCallLog,
+}
+
+impl DwmCompositor {
+    pub fn new(edition: DwmEdition) -> Self {
+        Self {
+            edition,
+            composition_enabled: true,
+            windows: BTreeMap::new(),
+            thumbnails: BTreeMap::new(),
+            next_thumbnail_id: 1,
+            call_log: DwmApiCallLog::new(),
+        }
+    }
+
+    pub const fn edition(&self) -> DwmEdition {
+        self.edition
+    }
+
+    pub const fn is_composition_enabled(&self) -> bool {
+        self.composition_enabled
+    }
+
+    pub fn call_log(&self) -> &DwmApiCallLog {
+        &self.call_log
+    }
+
+    pub fn call_log_mut(&mut self) -> &mut DwmApiCallLog {
+        &mut self.call_log
+    }
+
+    /// Registers a top-level `HWND` with its outer window rect and client rect.
+    pub fn register_window(&mut self, hwnd: Hwnd, window_rect: DwmRect, client_rect: DwmRect) {
+        self.windows
+            .insert(hwnd, DwmWindowState::new(hwnd, window_rect, client_rect));
+    }
+
+    /// Updates maximized state on a registered `HWND`.
+    pub fn set_window_maximized(&mut self, hwnd: Hwnd, maximized: bool) -> bool {
+        if let Some(w) = self.windows.get_mut(&hwnd) {
+            w.maximized = maximized;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn window(&self, hwnd: Hwnd) -> Option<&DwmWindowState> {
+        self.windows.get(&hwnd)
+    }
+
+    pub fn thumbnail(&self, handle: Hthumbnail) -> Option<&DwmThumbnailRecord> {
+        self.thumbnails.get(&handle)
+    }
+
+    // -----------------------------------------------------------------------
+    // Win32 `dwmapi.dll` entrypoints
+    // -----------------------------------------------------------------------
+
+    /// `DwmIsCompositionEnabled(BOOL *pfEnabled)`
+    pub fn dwm_is_composition_enabled(&mut self) -> (Hresult, bool) {
+        let enabled = self.composition_enabled;
+        self.call_log.record(
+            DwmApiName::DwmIsCompositionEnabled,
+            0,
+            DwmApiCallDetail::IsCompositionEnabled { enabled },
+            S_OK,
+        );
+        (S_OK, enabled)
+    }
+
+    /// `DwmEnableComposition(UINT uCompositionAction)`
+    ///
+    /// On Vista and Windows 7, `DWM_EC_DISABLECOMPOSITION` disables DWM glass
+    /// composition and `DWM_EC_ENABLECOMPOSITION` restores it. On Windows 8.1,
+    /// 10, and 11, composition is permanently enabled and disable requests
+    /// return `S_OK` without turning off composition.
+    pub fn dwm_enable_composition(&mut self, action: u32) -> Hresult {
+        let hr = match action {
+            DWM_EC_DISABLECOMPOSITION => {
+                if self.edition.can_disable_composition() {
+                    self.composition_enabled = false;
+                }
+                S_OK
+            }
+            DWM_EC_ENABLECOMPOSITION => {
+                self.composition_enabled = true;
+                S_OK
+            }
+            _ => E_INVALIDARG,
+        };
+        self.call_log.record(
+            DwmApiName::DwmEnableComposition,
+            0,
+            DwmApiCallDetail::EnableComposition {
+                action,
+                effective_enabled: self.composition_enabled,
+            },
+            hr,
+        );
+        hr
+    }
+
+    /// `DwmExtendFrameIntoClientArea(HWND hWnd, const MARGINS *pMarInset)`
+    pub fn dwm_extend_frame_into_client_area(
+        &mut self,
+        hwnd: Hwnd,
+        margins: DwmMargins,
+    ) -> Hresult {
+        let hr = if hwnd == 0 {
+            E_HANDLE
+        } else if !self.composition_enabled {
+            DWM_E_COMPOSITIONDISABLED
+        } else if let Some(win) = self.windows.get_mut(&hwnd) {
+            win.frame_margins = margins;
+            S_OK
+        } else {
+            E_HANDLE
+        };
+        self.call_log.record(
+            DwmApiName::DwmExtendFrameIntoClientArea,
+            hwnd,
+            DwmApiCallDetail::ExtendFrameIntoClientArea { margins },
+            hr,
+        );
+        hr
+    }
+
+    /// `DwmEnableBlurBehindWindow(HWND hWnd, const DWM_BLURBEHIND *pBlurBehind)`
+    pub fn dwm_enable_blur_behind_window(
+        &mut self,
+        hwnd: Hwnd,
+        blur: DwmBlurBehind,
+    ) -> Hresult {
+        let hr = if hwnd == 0 {
+            E_HANDLE
+        } else if !self.composition_enabled {
+            DWM_E_COMPOSITIONDISABLED
+        } else if let Some(win) = self.windows.get_mut(&hwnd) {
+            if (blur.dw_flags & DWM_BB_ENABLE) != 0 {
+                win.blur_behind.dw_flags |= DWM_BB_ENABLE;
+                win.blur_behind.f_enable = blur.f_enable;
+            }
+            if (blur.dw_flags & DWM_BB_BLURREGION) != 0 {
+                win.blur_behind.dw_flags |= DWM_BB_BLURREGION;
+                win.blur_behind.h_rgn_blur = blur.h_rgn_blur;
+            }
+            if (blur.dw_flags & DWM_BB_TRANSITIONONMAXIMIZED) != 0 {
+                win.blur_behind.dw_flags |= DWM_BB_TRANSITIONONMAXIMIZED;
+                win.blur_behind.f_transition_on_maximized = blur.f_transition_on_maximized;
+            }
+            S_OK
+        } else {
+            E_HANDLE
+        };
+        self.call_log.record(
+            DwmApiName::DwmEnableBlurBehindWindow,
+            hwnd,
+            DwmApiCallDetail::EnableBlurBehindWindow { blur },
+            hr,
+        );
+        hr
+    }
+
+    /// `DwmSetWindowAttribute(HWND hwnd, DWORD dwAttribute, LPCVOID pvAttribute, DWORD cbAttribute)`
+    pub fn dwm_set_window_attribute(
+        &mut self,
+        hwnd: Hwnd,
+        attribute: u32,
+        value: DwmAttrValue,
+    ) -> Hresult {
+        let hr = self.apply_set_window_attribute(hwnd, attribute, value);
+        self.call_log.record(
+            DwmApiName::DwmSetWindowAttribute,
+            hwnd,
+            DwmApiCallDetail::SetWindowAttribute { attribute, value },
+            hr,
+        );
+        hr
+    }
+
+    fn apply_set_window_attribute(
+        &mut self,
+        hwnd: Hwnd,
+        attribute: u32,
+        value: DwmAttrValue,
+    ) -> Hresult {
+        if hwnd == 0 {
+            return E_HANDLE;
+        }
+        let edition = self.edition;
+        let Some(win) = self.windows.get_mut(&hwnd) else {
+            return E_HANDLE;
+        };
+
+        let as_bool = |v: DwmAttrValue| -> Option<bool> {
+            match v {
+                DwmAttrValue::Bool(b) => Some(b),
+                DwmAttrValue::U32(n) => Some(n != 0),
+                DwmAttrValue::Rect(_) => None,
+            }
+        };
+        let as_u32 = |v: DwmAttrValue| -> Option<u32> {
+            match v {
+                DwmAttrValue::U32(n) => Some(n),
+                DwmAttrValue::Bool(b) => Some(u32::from(b)),
+                DwmAttrValue::Rect(_) => None,
+            }
+        };
+
+        match attribute {
+            // Read-only attributes reject writes with E_INVALIDARG.
+            DWMWA_NCRENDERING_ENABLED
+            | DWMWA_CAPTION_BUTTON_BOUNDS
+            | DWMWA_EXTENDED_FRAME_BOUNDS
+            | DWMWA_CLOAKED
+            | DWMWA_VISIBLE_FRAME_BORDER_THICKNESS => E_INVALIDARG,
+
+            DWMWA_NCRENDERING_POLICY => match as_u32(value).and_then(DwmNcRenderingPolicy::from_u32)
+            {
+                Some(policy) => {
+                    win.nc_rendering_policy = policy;
+                    S_OK
+                }
+                None => E_INVALIDARG,
+            },
+            DWMWA_TRANSITIONS_FORCEDISABLED => match as_bool(value) {
+                Some(b) => {
+                    win.transitions_force_disabled = b;
+                    S_OK
+                }
+                None => E_INVALIDARG,
+            },
+            DWMWA_ALLOW_NCPAINT => match as_bool(value) {
+                Some(b) => {
+                    win.allow_nc_paint = b;
+                    S_OK
+                }
+                None => E_INVALIDARG,
+            },
+            DWMWA_NONCLIENT_RTL_LAYOUT => match as_bool(value) {
+                Some(b) => {
+                    win.nonclient_rtl_layout = b;
+                    S_OK
+                }
+                None => E_INVALIDARG,
+            },
+            DWMWA_FORCE_ICONIC_REPRESENTATION => match as_bool(value) {
+                Some(b) => {
+                    win.force_iconic_representation = b;
+                    S_OK
+                }
+                None => E_INVALIDARG,
+            },
+            DWMWA_FLIP3D_POLICY => match as_u32(value).and_then(DwmFlip3dPolicy::from_u32) {
+                Some(policy) => {
+                    win.flip3d_policy = policy;
+                    S_OK
+                }
+                None => E_INVALIDARG,
+            },
+            DWMWA_HAS_ICONIC_BITMAP => match as_bool(value) {
+                Some(b) => {
+                    win.has_iconic_bitmap = b;
+                    S_OK
+                }
+                None => E_INVALIDARG,
+            },
+            DWMWA_DISALLOW_PEEK => match as_bool(value) {
+                Some(b) => {
+                    win.disallow_peek = b;
+                    S_OK
+                }
+                None => E_INVALIDARG,
+            },
+            DWMWA_EXCLUDED_FROM_PEEK => match as_bool(value) {
+                Some(b) => {
+                    win.excluded_from_peek = b;
+                    S_OK
+                }
+                None => E_INVALIDARG,
+            },
+            DWMWA_CLOAK => {
+                if matches!(edition, DwmEdition::Vista | DwmEdition::Win7) {
+                    return E_INVALIDARG;
+                }
+                match as_bool(value) {
+                    Some(true) => {
+                        win.cloaked_flags |= DWM_CLOAKED_APP;
+                        S_OK
+                    }
+                    Some(false) => {
+                        win.cloaked_flags &= !DWM_CLOAKED_APP;
+                        S_OK
+                    }
+                    None => E_INVALIDARG,
+                }
+            }
+            DWMWA_FREEZE_REPRESENTATION => match as_bool(value) {
+                Some(b) => {
+                    win.freeze_representation = b;
+                    S_OK
+                }
+                None => E_INVALIDARG,
+            },
+            DWMWA_PASSIVE_UPDATE_MODE => match as_bool(value) {
+                Some(b) => {
+                    win.passive_update_mode = b;
+                    S_OK
+                }
+                None => E_INVALIDARG,
+            },
+            DWMWA_USE_HOSTBACKDROPBRUSH => {
+                if !edition.supports_host_backdrop_acrylic() {
+                    return E_INVALIDARG;
+                }
+                match as_bool(value) {
+                    Some(b) => {
+                        win.use_host_backdrop_brush = b;
+                        S_OK
+                    }
+                    None => E_INVALIDARG,
+                }
+            }
+            DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 | DWMWA_USE_IMMERSIVE_DARK_MODE => {
+                if !edition.supports_dark_mode() {
+                    return E_INVALIDARG;
+                }
+                match as_bool(value) {
+                    Some(b) => {
+                        win.immersive_dark_mode = b;
+                        S_OK
+                    }
+                    None => E_INVALIDARG,
+                }
+            }
+            DWMWA_WINDOW_CORNER_PREFERENCE => {
+                if !edition.supports_win11_chrome_attrs() {
+                    return E_INVALIDARG;
+                }
+                match as_u32(value).and_then(DwmWindowCornerPreference::from_u32) {
+                    Some(pref) => {
+                        win.corner_preference = pref;
+                        S_OK
+                    }
+                    None => E_INVALIDARG,
+                }
+            }
+            DWMWA_BORDER_COLOR => {
+                if !edition.supports_win11_chrome_attrs() {
+                    return E_INVALIDARG;
+                }
+                match as_u32(value) {
+                    Some(color) => {
+                        win.border_color = color;
+                        S_OK
+                    }
+                    None => E_INVALIDARG,
+                }
+            }
+            DWMWA_CAPTION_COLOR => {
+                if !edition.supports_win11_chrome_attrs() {
+                    return E_INVALIDARG;
+                }
+                match as_u32(value) {
+                    Some(color) => {
+                        win.caption_color = color;
+                        S_OK
+                    }
+                    None => E_INVALIDARG,
+                }
+            }
+            DWMWA_TEXT_COLOR => {
+                if !edition.supports_win11_chrome_attrs() {
+                    return E_INVALIDARG;
+                }
+                match as_u32(value) {
+                    Some(color) => {
+                        win.text_color = color;
+                        S_OK
+                    }
+                    None => E_INVALIDARG,
+                }
+            }
+            DWMWA_SYSTEMBACKDROP_TYPE => {
+                if !edition.supports_win11_chrome_attrs() {
+                    return E_INVALIDARG;
+                }
+                match as_u32(value).and_then(DwmSystemBackdropType::from_u32) {
+                    Some(backdrop) => {
+                        win.system_backdrop = backdrop;
+                        S_OK
+                    }
+                    None => E_INVALIDARG,
+                }
+            }
+            _ => E_INVALIDARG,
+        }
+    }
+
+    /// `DwmGetWindowAttribute(HWND hwnd, DWORD dwAttribute, PVOID pvAttribute, DWORD cbAttribute)`
+    pub fn dwm_get_window_attribute(
+        &mut self,
+        hwnd: Hwnd,
+        attribute: u32,
+    ) -> (Hresult, Option<DwmAttrValue>) {
+        let (hr, result) = self.query_window_attribute(hwnd, attribute);
+        self.call_log.record(
+            DwmApiName::DwmGetWindowAttribute,
+            hwnd,
+            DwmApiCallDetail::GetWindowAttribute { attribute, result },
+            hr,
+        );
+        (hr, result)
+    }
+
+    fn query_window_attribute(&self, hwnd: Hwnd, attribute: u32) -> (Hresult, Option<DwmAttrValue>) {
+        if hwnd == 0 {
+            return (E_HANDLE, None);
+        }
+        let Some(win) = self.windows.get(&hwnd) else {
+            return (E_HANDLE, None);
+        };
+
+        let geom = self.compute_window_geometry_for(win);
+        match attribute {
+            DWMWA_NCRENDERING_ENABLED => {
+                let nc_enabled = self.composition_enabled
+                    && !matches!(win.nc_rendering_policy, DwmNcRenderingPolicy::Disabled);
+                (S_OK, Some(DwmAttrValue::Bool(nc_enabled)))
+            }
+            DWMWA_NCRENDERING_POLICY => {
+                (S_OK, Some(DwmAttrValue::U32(win.nc_rendering_policy as u32)))
+            }
+            DWMWA_CAPTION_BUTTON_BOUNDS => {
+                (S_OK, Some(DwmAttrValue::Rect(geom.caption_button_bounds)))
+            }
+            DWMWA_EXTENDED_FRAME_BOUNDS => {
+                (S_OK, Some(DwmAttrValue::Rect(geom.extended_frame_bounds)))
+            }
+            DWMWA_CLOAKED => {
+                if matches!(self.edition, DwmEdition::Vista | DwmEdition::Win7) {
+                    (E_INVALIDARG, None)
+                } else {
+                    (S_OK, Some(DwmAttrValue::U32(win.cloaked_flags)))
+                }
+            }
+            DWMWA_USE_HOSTBACKDROPBRUSH => {
+                if !self.edition.supports_host_backdrop_acrylic() {
+                    (E_INVALIDARG, None)
+                } else {
+                    (S_OK, Some(DwmAttrValue::Bool(win.use_host_backdrop_brush)))
+                }
+            }
+            DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 | DWMWA_USE_IMMERSIVE_DARK_MODE => {
+                if !self.edition.supports_dark_mode() {
+                    (E_INVALIDARG, None)
+                } else {
+                    (S_OK, Some(DwmAttrValue::Bool(win.immersive_dark_mode)))
+                }
+            }
+            DWMWA_WINDOW_CORNER_PREFERENCE => {
+                if !self.edition.supports_win11_chrome_attrs() {
+                    (E_INVALIDARG, None)
+                } else {
+                    (S_OK, Some(DwmAttrValue::U32(win.corner_preference as u32)))
+                }
+            }
+            DWMWA_BORDER_COLOR => {
+                if !self.edition.supports_win11_chrome_attrs() {
+                    (E_INVALIDARG, None)
+                } else {
+                    (S_OK, Some(DwmAttrValue::U32(win.border_color)))
+                }
+            }
+            DWMWA_CAPTION_COLOR => {
+                if !self.edition.supports_win11_chrome_attrs() {
+                    (E_INVALIDARG, None)
+                } else {
+                    (S_OK, Some(DwmAttrValue::U32(win.caption_color)))
+                }
+            }
+            DWMWA_TEXT_COLOR => {
+                if !self.edition.supports_win11_chrome_attrs() {
+                    (E_INVALIDARG, None)
+                } else {
+                    (S_OK, Some(DwmAttrValue::U32(win.text_color)))
+                }
+            }
+            DWMWA_VISIBLE_FRAME_BORDER_THICKNESS => {
+                if !matches!(self.edition, DwmEdition::Win10 | DwmEdition::Win11) {
+                    (E_INVALIDARG, None)
+                } else {
+                    (
+                        S_OK,
+                        Some(DwmAttrValue::U32(geom.visible_border_thickness)),
+                    )
+                }
+            }
+            DWMWA_SYSTEMBACKDROP_TYPE => {
+                if !self.edition.supports_win11_chrome_attrs() {
+                    (E_INVALIDARG, None)
+                } else {
+                    (S_OK, Some(DwmAttrValue::U32(win.system_backdrop as u32)))
+                }
+            }
+            _ => (E_INVALIDARG, None),
+        }
+    }
+
+    /// `DwmRegisterThumbnail(HWND hwndDestination, HWND hwndSource, PHTHUMBNAIL phThumbnailId)`
+    pub fn dwm_register_thumbnail(
+        &mut self,
+        hwnd_destination: Hwnd,
+        hwnd_source: Hwnd,
+    ) -> (Hresult, Option<Hthumbnail>) {
+        let (hr, thumb_id) = if !self.composition_enabled {
+            (DWM_E_COMPOSITIONDISABLED, None)
+        } else if hwnd_destination == 0
+            || hwnd_source == 0
+            || hwnd_destination == hwnd_source
+            || !self.windows.contains_key(&hwnd_destination)
+            || !self.windows.contains_key(&hwnd_source)
+        {
+            (E_INVALIDARG, None)
+        } else {
+            let id = self.next_thumbnail_id;
+            self.next_thumbnail_id += 1;
+            let src_rect = self.windows[&hwnd_source].window_rect;
+            let record = DwmThumbnailRecord {
+                handle: id,
+                hwnd_destination,
+                hwnd_source,
+                rc_destination: DwmRect::default(),
+                rc_source: DwmRect::new(0, 0, src_rect.width(), src_rect.height()),
+                opacity: 255,
+                visible: true,
+                source_client_area_only: false,
+            };
+            self.thumbnails.insert(id, record);
+            (S_OK, Some(id))
+        };
+
+        self.call_log.record(
+            DwmApiName::DwmRegisterThumbnail,
+            hwnd_destination,
+            DwmApiCallDetail::RegisterThumbnail {
+                hwnd_destination,
+                hwnd_source,
+                thumbnail: thumb_id,
+            },
+            hr,
+        );
+        (hr, thumb_id)
+    }
+
+    /// `DwmUnregisterThumbnail(HTHUMBNAIL hThumbnailId)`
+    pub fn dwm_unregister_thumbnail(&mut self, thumbnail: Hthumbnail) -> Hresult {
+        let (hr, dst_hwnd) = match self.thumbnails.remove(&thumbnail) {
+            Some(rec) => (S_OK, rec.hwnd_destination),
+            None => (E_HANDLE, 0),
+        };
+        self.call_log.record(
+            DwmApiName::DwmUnregisterThumbnail,
+            dst_hwnd,
+            DwmApiCallDetail::UnregisterThumbnail { thumbnail },
+            hr,
+        );
+        hr
+    }
+
+    /// `DwmUpdateThumbnailProperties(HTHUMBNAIL hThumbnailId, const DWM_THUMBNAIL_PROPERTIES *ptnProperties)`
+    pub fn dwm_update_thumbnail_properties(
+        &mut self,
+        thumbnail: Hthumbnail,
+        props: DwmThumbnailProperties,
+    ) -> Hresult {
+        let (hr, dst_hwnd) = if !self.composition_enabled {
+            (DWM_E_COMPOSITIONDISABLED, 0)
+        } else if let Some(rec) = self.thumbnails.get_mut(&thumbnail) {
+            if (props.dw_flags & DWM_TNP_RECTDESTINATION) != 0 {
+                if !props.rc_destination.is_valid() {
+                    let dst = rec.hwnd_destination;
+                    self.call_log.record(
+                        DwmApiName::DwmUpdateThumbnailProperties,
+                        dst,
+                        DwmApiCallDetail::UpdateThumbnailProperties { thumbnail, props },
+                        E_INVALIDARG,
+                    );
+                    return E_INVALIDARG;
+                }
+                rec.rc_destination = props.rc_destination;
+            }
+            if (props.dw_flags & DWM_TNP_RECTSOURCE) != 0 {
+                if !props.rc_source.is_valid() {
+                    let dst = rec.hwnd_destination;
+                    self.call_log.record(
+                        DwmApiName::DwmUpdateThumbnailProperties,
+                        dst,
+                        DwmApiCallDetail::UpdateThumbnailProperties { thumbnail, props },
+                        E_INVALIDARG,
+                    );
+                    return E_INVALIDARG;
+                }
+                rec.rc_source = props.rc_source;
+            }
+            if (props.dw_flags & DWM_TNP_OPACITY) != 0 {
+                rec.opacity = props.opacity;
+            }
+            if (props.dw_flags & DWM_TNP_VISIBLE) != 0 {
+                rec.visible = props.f_visible;
+            }
+            if (props.dw_flags & DWM_TNP_SOURCECLIENTAREAONLY) != 0 {
+                rec.source_client_area_only = props.f_source_client_area_only;
+            }
+            (S_OK, rec.hwnd_destination)
+        } else {
+            (E_HANDLE, 0)
+        };
+
+        self.call_log.record(
+            DwmApiName::DwmUpdateThumbnailProperties,
+            dst_hwnd,
+            DwmApiCallDetail::UpdateThumbnailProperties { thumbnail, props },
+            hr,
+        );
+        hr
+    }
+
+    /// `DwmQueryThumbnailSourceSize(HTHUMBNAIL hThumbnail, PSIZE pSize)`
+    pub fn dwm_query_thumbnail_source_size(
+        &mut self,
+        thumbnail: Hthumbnail,
+    ) -> (Hresult, Option<DwmSize>) {
+        let (hr, dst_hwnd, size) = if !self.composition_enabled {
+            (DWM_E_COMPOSITIONDISABLED, 0, None)
+        } else if let Some(rec) = self.thumbnails.get(&thumbnail) {
+            if let Some(src) = self.windows.get(&rec.hwnd_source) {
+                let r = if rec.source_client_area_only {
+                    src.client_rect
+                } else {
+                    src.window_rect
+                };
+                (
+                    S_OK,
+                    rec.hwnd_destination,
+                    Some(DwmSize {
+                        cx: r.width(),
+                        cy: r.height(),
+                    }),
+                )
+            } else {
+                (E_HANDLE, rec.hwnd_destination, None)
+            }
+        } else {
+            (E_HANDLE, 0, None)
+        };
+
+        self.call_log.record(
+            DwmApiName::DwmQueryThumbnailSourceSize,
+            dst_hwnd,
+            DwmApiCallDetail::QueryThumbnailSourceSize { thumbnail, size },
+            hr,
+        );
+        (hr, size)
+    }
+
+    // -----------------------------------------------------------------------
+    // Geometry resolution and per-edition shape/geometry verifier
+    // -----------------------------------------------------------------------
+
+    /// Computes resolved `udwm.dll` geometry and visual shape for `hwnd`.
+    pub fn compute_window_geometry(&self, hwnd: Hwnd) -> Option<DwmWindowGeometry> {
+        self.windows
+            .get(&hwnd)
+            .map(|w| self.compute_window_geometry_for(w))
+    }
+
+    fn compute_window_geometry_for(&self, win: &DwmWindowState) -> DwmWindowGeometry {
+        let metrics = self.edition.frame_metrics();
+
+        let extended_frame_bounds = if !self.composition_enabled || win.maximized {
+            win.window_rect
+        } else {
+            DwmRect::new(
+                win.window_rect.left + metrics.invisible_border_left,
+                win.window_rect.top + metrics.invisible_border_top,
+                win.window_rect.right - metrics.invisible_border_right,
+                win.window_rect.bottom - metrics.invisible_border_bottom,
+            )
+        };
+
+        let caption_button_bounds = if win.has_caption {
+            let right = extended_frame_bounds.right - metrics.visible_border_thickness as i32;
+            let left = (right - metrics.caption_buttons_width).max(extended_frame_bounds.left);
+            let top = extended_frame_bounds.top + metrics.visible_border_thickness as i32;
+            let bottom = (top + metrics.caption_buttons_height).min(extended_frame_bounds.bottom);
+            DwmRect::new(left, top, right, bottom)
+        } else {
+            DwmRect::default()
+        };
+
+        let corner_radius_px = if !self.composition_enabled || win.maximized {
+            0
+        } else {
+            match self.edition {
+                DwmEdition::Vista | DwmEdition::Win7 => metrics.default_corner_radius,
+                DwmEdition::Win81 | DwmEdition::Win10 => 0,
+                DwmEdition::Win11 => match win.corner_preference {
+                    DwmWindowCornerPreference::Default | DwmWindowCornerPreference::Round => 8,
+                    DwmWindowCornerPreference::RoundSmall => 4,
+                    DwmWindowCornerPreference::DoNotRound => 0,
+                },
+            }
+        };
+
+        let backdrop = if !self.composition_enabled {
+            ResolvedBackdrop::ClassicOpaque
+        } else {
+            match self.edition {
+                DwmEdition::Vista | DwmEdition::Win7 => ResolvedBackdrop::AeroGlass,
+                DwmEdition::Win81 => ResolvedBackdrop::FlatSolid,
+                DwmEdition::Win10 => {
+                    if win.use_host_backdrop_brush {
+                        ResolvedBackdrop::AcrylicHostBackdrop
+                    } else {
+                        ResolvedBackdrop::FlatSolid
+                    }
+                }
+                DwmEdition::Win11 => match win.system_backdrop {
+                    DwmSystemBackdropType::MainWindowMica => ResolvedBackdrop::Mica,
+                    DwmSystemBackdropType::TransientWindowAcrylic => ResolvedBackdrop::Acrylic,
+                    DwmSystemBackdropType::TabbedWindowMicaAlt => ResolvedBackdrop::MicaAlt,
+                    DwmSystemBackdropType::Auto => {
+                        if win.use_host_backdrop_brush {
+                            ResolvedBackdrop::AcrylicHostBackdrop
+                        } else {
+                            ResolvedBackdrop::Mica
+                        }
+                    }
+                    DwmSystemBackdropType::None => ResolvedBackdrop::FlatSolid,
+                },
+            }
+        };
+
+        let blur_behind_active = self.composition_enabled
+            && self.edition.supports_aero_glass()
+            && win.blur_behind.f_enable;
+
+        DwmWindowGeometry {
+            hwnd: win.hwnd,
+            edition: self.edition,
+            composition_enabled: self.composition_enabled,
+            window_rect: win.window_rect,
+            extended_frame_bounds,
+            caption_button_bounds,
+            visible_border_thickness: metrics.visible_border_thickness,
+            corner_radius_px,
+            backdrop,
+            dark_mode: win.immersive_dark_mode,
+            glass_extended: self.composition_enabled && win.frame_margins.has_extension(),
+            sheet_of_glass: self.composition_enabled && win.frame_margins.is_sheet_of_glass(),
+            blur_behind_active,
+        }
+    }
+
+    /// Runs the per-edition shape and geometry verifier against `hwnd`.
+    pub fn verify_window_geometry(&self, hwnd: Hwnd) -> Option<DwmGeometryReport> {
+        let win = self.windows.get(&hwnd)?;
+        let geom = self.compute_window_geometry_for(win);
+        Some(DwmGeometryVerifier::verify(win, geom))
+    }
+}
+
+/// Stateless per-edition shape and geometry invariant verifier.
+pub struct DwmGeometryVerifier;
+
+impl DwmGeometryVerifier {
+    pub fn verify(win: &DwmWindowState, geom: DwmWindowGeometry) -> DwmGeometryReport {
+        let mut violations = Vec::new();
+        let metrics = geom.edition.frame_metrics();
+
+        if !geom.window_rect.is_valid() {
+            violations.push("window_rect has negative width or height".to_string());
+        }
+        if !geom.extended_frame_bounds.is_valid() {
+            violations.push("extended_frame_bounds has negative width or height".to_string());
+        }
+        if !geom.window_rect.contains_rect(geom.extended_frame_bounds) {
+            violations.push(
+                "extended_frame_bounds must lie inside window_rect".to_string(),
+            );
+        }
+
+        // Verify invisible resize border insets per edition.
+        let expected_left_inset = if geom.composition_enabled && !win.maximized {
+            metrics.invisible_border_left
+        } else {
+            0
+        };
+        let expected_right_inset = if geom.composition_enabled && !win.maximized {
+            metrics.invisible_border_right
+        } else {
+            0
+        };
+        let expected_bottom_inset = if geom.composition_enabled && !win.maximized {
+            metrics.invisible_border_bottom
+        } else {
+            0
+        };
+        if geom.extended_frame_bounds.left - geom.window_rect.left != expected_left_inset {
+            violations.push(format!(
+                "left inset mismatch for {:?}: expected {}, got {}",
+                geom.edition,
+                expected_left_inset,
+                geom.extended_frame_bounds.left - geom.window_rect.left
+            ));
+        }
+        if geom.window_rect.right - geom.extended_frame_bounds.right != expected_right_inset {
+            violations.push(format!(
+                "right inset mismatch for {:?}: expected {}, got {}",
+                geom.edition,
+                expected_right_inset,
+                geom.window_rect.right - geom.extended_frame_bounds.right
+            ));
+        }
+        if geom.window_rect.bottom - geom.extended_frame_bounds.bottom != expected_bottom_inset {
+            violations.push(format!(
+                "bottom inset mismatch for {:?}: expected {}, got {}",
+                geom.edition,
+                expected_bottom_inset,
+                geom.window_rect.bottom - geom.extended_frame_bounds.bottom
+            ));
+        }
+
+        // Verify corner radius rules per edition.
+        if win.maximized && geom.corner_radius_px != 0 {
+            violations.push("maximized windows must have 0px corner radius".to_string());
+        }
+        match geom.edition {
+            DwmEdition::Win81 | DwmEdition::Win10 if geom.corner_radius_px != 0 => {
+                violations.push(format!(
+                    "{:?} flat DWM windows must have 0px corner radius",
+                    geom.edition
+                ));
+            }
+            DwmEdition::Win11 if geom.composition_enabled && !win.maximized => {
+                let expected_r = match win.corner_preference {
+                    DwmWindowCornerPreference::Default | DwmWindowCornerPreference::Round => 8,
+                    DwmWindowCornerPreference::RoundSmall => 4,
+                    DwmWindowCornerPreference::DoNotRound => 0,
+                };
+                if geom.corner_radius_px != expected_r {
+                    violations.push(format!(
+                        "Win11 corner radius mismatch: expected {}px, got {}px",
+                        expected_r, geom.corner_radius_px
+                    ));
+                }
+            }
+            _ => {}
+        }
+
+        // Verify composition availability rules.
+        if !geom.edition.can_disable_composition() && !geom.composition_enabled {
+            violations.push(format!(
+                "{:?} cannot disable DWM composition",
+                geom.edition
+            ));
+        }
+
+        // Verify Aero blur-behind is never active on Win 8.1+.
+        if !geom.edition.supports_aero_glass() && geom.blur_behind_active {
+            violations.push(format!(
+                "{:?} must not activate Aero glass blur-behind",
+                geom.edition
+            ));
+        }
+
+        // Verify caption button bounds fit within extended frame bounds.
+        if win.has_caption
+            && geom.extended_frame_bounds.width() >= metrics.caption_buttons_width
+            && !geom
+                .extended_frame_bounds
+                .contains_rect(geom.caption_button_bounds)
+        {
+            violations.push(
+                "caption_button_bounds must lie inside extended_frame_bounds".to_string(),
+            );
+        }
+
+        DwmGeometryReport {
+            geometry: geom,
+            violations,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HWND_MAIN: Hwnd = 0x0001_0010;
+    const HWND_PREVIEW: Hwnd = 0x0002_0020;
+
+    fn sample_window_rect() -> DwmRect {
+        DwmRect::new(100, 80, 900, 680)
+    }
+
+    fn sample_client_rect() -> DwmRect {
+        DwmRect::new(108, 109, 892, 672)
+    }
+
+    #[test]
+    fn vista_and_win7_aero_glass_frame_extension_and_composition_toggle() {
+        for (edition, expected_radius) in [(DwmEdition::Vista, 6u32), (DwmEdition::Win7, 7u32)] {
+            let mut dwm = DwmCompositor::new(edition);
+            dwm.register_window(HWND_MAIN, sample_window_rect(), sample_client_rect());
+
+            let (hr_en, enabled) = dwm.dwm_is_composition_enabled();
+            assert_eq!(hr_en, S_OK);
+            assert!(enabled);
+
+            // Extend top toolbar glass by 36px into the client area.
+            let margins = DwmMargins::new(0, 0, 36, 0);
+            assert_eq!(dwm.dwm_extend_frame_into_client_area(HWND_MAIN, margins), S_OK);
+
+            // Enable Aero blur-behind with region handle.
+            let blur = DwmBlurBehind {
+                dw_flags: DWM_BB_ENABLE | DWM_BB_BLURREGION | DWM_BB_TRANSITIONONMAXIMIZED,
+                f_enable: true,
+                h_rgn_blur: 0x0000_BEEF,
+                f_transition_on_maximized: true,
+            };
+            assert_eq!(dwm.dwm_enable_blur_behind_window(HWND_MAIN, blur), S_OK);
+
+            let (hr_bounds, bounds) =
+                dwm.dwm_get_window_attribute(HWND_MAIN, DWMWA_EXTENDED_FRAME_BOUNDS);
+            assert_eq!(hr_bounds, S_OK);
+            assert_eq!(bounds, Some(DwmAttrValue::Rect(sample_window_rect())));
+
+            let report = dwm.verify_window_geometry(HWND_MAIN).expect("window exists");
+            assert!(report.is_valid(), "violations: {:?}", report.violations);
+            assert_eq!(report.geometry.corner_radius_px, expected_radius);
+            assert_eq!(report.geometry.backdrop, ResolvedBackdrop::AeroGlass);
+            assert!(report.geometry.glass_extended);
+            assert!(!report.geometry.sheet_of_glass);
+            assert!(report.geometry.blur_behind_active);
+
+            // Sheet-of-glass (-1, -1, -1, -1) extends glass over the full client area.
+            assert_eq!(
+                dwm.dwm_extend_frame_into_client_area(HWND_MAIN, DwmMargins::sheet_of_glass()),
+                S_OK
+            );
+            let sog = dwm.compute_window_geometry(HWND_MAIN).unwrap();
+            assert!(sog.sheet_of_glass);
+            assert!(sog.glass_extended);
+
+            // Vista/7 reject Win 10/11 attributes.
+            assert_eq!(
+                dwm.dwm_set_window_attribute(
+                    HWND_MAIN,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    DwmAttrValue::Bool(true)
+                ),
+                E_INVALIDARG
+            );
+            assert_eq!(
+                dwm.dwm_set_window_attribute(
+                    HWND_MAIN,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    DwmAttrValue::U32(DwmWindowCornerPreference::Round as u32)
+                ),
+                E_INVALIDARG
+            );
+
+            // Vista/7 allow disabling DWM composition.
+            assert_eq!(dwm.dwm_enable_composition(DWM_EC_DISABLECOMPOSITION), S_OK);
+            assert!(!dwm.is_composition_enabled());
+            assert_eq!(
+                dwm.dwm_extend_frame_into_client_area(HWND_MAIN, margins),
+                DWM_E_COMPOSITIONDISABLED
+            );
+            let disabled_geom = dwm.compute_window_geometry(HWND_MAIN).unwrap();
+            assert_eq!(disabled_geom.backdrop, ResolvedBackdrop::ClassicOpaque);
+            assert_eq!(disabled_geom.corner_radius_px, 0);
+            assert!(!disabled_geom.blur_behind_active);
+
+            // Re-enable composition.
+            assert_eq!(dwm.dwm_enable_composition(DWM_EC_ENABLECOMPOSITION), S_OK);
+            assert!(dwm.is_composition_enabled());
+        }
+    }
+
+    #[test]
+    fn win81_and_win10_flat_dwm_bounds_and_composition_persistence() {
+        // Windows 8.1: flat 0px corners, 0px invisible border inset, composition cannot disable.
+        let mut dwm81 = DwmCompositor::new(DwmEdition::Win81);
+        dwm81.register_window(HWND_MAIN, sample_window_rect(), sample_client_rect());
+        assert_eq!(dwm81.dwm_enable_composition(DWM_EC_DISABLECOMPOSITION), S_OK);
+        assert!(dwm81.is_composition_enabled());
+
+        let (hr81, bounds81) =
+            dwm81.dwm_get_window_attribute(HWND_MAIN, DWMWA_EXTENDED_FRAME_BOUNDS);
+        assert_eq!(hr81, S_OK);
+        assert_eq!(bounds81, Some(DwmAttrValue::Rect(sample_window_rect())));
+        let rep81 = dwm81.verify_window_geometry(HWND_MAIN).unwrap();
+        assert!(rep81.is_valid(), "violations: {:?}", rep81.violations);
+        assert_eq!(rep81.geometry.corner_radius_px, 0);
+        assert_eq!(rep81.geometry.backdrop, ResolvedBackdrop::FlatSolid);
+        assert_eq!(rep81.geometry.visible_border_thickness, 8);
+
+        // Windows 10: 7px invisible left/right/bottom resize border inset, 1px visible border,
+        // 0px sharp corners, DarkMode + Acrylic host backdrop supported.
+        let mut dwm10 = DwmCompositor::new(DwmEdition::Win10);
+        dwm10.register_window(HWND_MAIN, sample_window_rect(), sample_client_rect());
+        assert_eq!(dwm10.dwm_enable_composition(DWM_EC_DISABLECOMPOSITION), S_OK);
+        assert!(dwm10.is_composition_enabled());
+
+        assert_eq!(
+            dwm10.dwm_set_window_attribute(
+                HWND_MAIN,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                DwmAttrValue::Bool(true)
+            ),
+            S_OK
+        );
+        assert_eq!(
+            dwm10.dwm_set_window_attribute(
+                HWND_MAIN,
+                DWMWA_USE_HOSTBACKDROPBRUSH,
+                DwmAttrValue::Bool(true)
+            ),
+            S_OK
+        );
+        // Win 10 rejects Win 11-only corner preference and system backdrop type.
+        assert_eq!(
+            dwm10.dwm_set_window_attribute(
+                HWND_MAIN,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                DwmAttrValue::U32(DwmSystemBackdropType::MainWindowMica as u32)
+            ),
+            E_INVALIDARG
+        );
+
+        let (hr10, bounds10) =
+            dwm10.dwm_get_window_attribute(HWND_MAIN, DWMWA_EXTENDED_FRAME_BOUNDS);
+        assert_eq!(hr10, S_OK);
+        assert_eq!(
+            bounds10,
+            Some(DwmAttrValue::Rect(DwmRect::new(107, 80, 893, 673)))
+        );
+
+        let (hr_bdr, bdr) =
+            dwm10.dwm_get_window_attribute(HWND_MAIN, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS);
+        assert_eq!(hr_bdr, S_OK);
+        assert_eq!(bdr, Some(DwmAttrValue::U32(1)));
+
+        let rep10 = dwm10.verify_window_geometry(HWND_MAIN).unwrap();
+        assert!(rep10.is_valid(), "violations: {:?}", rep10.violations);
+        assert_eq!(rep10.geometry.corner_radius_px, 0);
+        assert_eq!(
+            rep10.geometry.backdrop,
+            ResolvedBackdrop::AcrylicHostBackdrop
+        );
+        assert!(rep10.geometry.dark_mode);
+    }
+
+    #[test]
+    fn win11_mica_acrylic_dark_mode_and_8px_rounded_corners() {
+        let mut dwm = DwmCompositor::new(DwmEdition::Win11);
+        dwm.register_window(HWND_MAIN, sample_window_rect(), sample_client_rect());
+
+        assert_eq!(
+            dwm.dwm_set_window_attribute(
+                HWND_MAIN,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                DwmAttrValue::Bool(true)
+            ),
+            S_OK
+        );
+        assert_eq!(
+            dwm.dwm_set_window_attribute(
+                HWND_MAIN,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                DwmAttrValue::U32(DwmWindowCornerPreference::Round as u32)
+            ),
+            S_OK
+        );
+        assert_eq!(
+            dwm.dwm_set_window_attribute(
+                HWND_MAIN,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                DwmAttrValue::U32(DwmSystemBackdropType::MainWindowMica as u32)
+            ),
+            S_OK
+        );
+        assert_eq!(
+            dwm.dwm_set_window_attribute(
+                HWND_MAIN,
+                DWMWA_BORDER_COLOR,
+                DwmAttrValue::U32(0x0044_3322)
+            ),
+            S_OK
+        );
+
+        let (hr_ext, ext) = dwm.dwm_get_window_attribute(HWND_MAIN, DWMWA_EXTENDED_FRAME_BOUNDS);
+        assert_eq!(hr_ext, S_OK);
+        assert_eq!(
+            ext,
+            Some(DwmAttrValue::Rect(DwmRect::new(107, 80, 893, 673)))
+        );
+
+        let rep = dwm.verify_window_geometry(HWND_MAIN).unwrap();
+        assert!(rep.is_valid(), "violations: {:?}", rep.violations);
+        assert_eq!(rep.geometry.corner_radius_px, 8);
+        assert_eq!(rep.geometry.backdrop, ResolvedBackdrop::Mica);
+        assert!(rep.geometry.dark_mode);
+
+        // Switch to Acrylic + RoundSmall (4px).
+        assert_eq!(
+            dwm.dwm_set_window_attribute(
+                HWND_MAIN,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                DwmAttrValue::U32(DwmSystemBackdropType::TransientWindowAcrylic as u32)
+            ),
+            S_OK
+        );
+        assert_eq!(
+            dwm.dwm_set_window_attribute(
+                HWND_MAIN,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                DwmAttrValue::U32(DwmWindowCornerPreference::RoundSmall as u32)
+            ),
+            S_OK
+        );
+        let rep_small = dwm.verify_window_geometry(HWND_MAIN).unwrap();
+        assert!(rep_small.is_valid(), "violations: {:?}", rep_small.violations);
+        assert_eq!(rep_small.geometry.corner_radius_px, 4);
+        assert_eq!(rep_small.geometry.backdrop, ResolvedBackdrop::Acrylic);
+
+        // Maximizing squares off rounded corners to 0px and removes invisible resize inset.
+        assert!(dwm.set_window_maximized(HWND_MAIN, true));
+        let rep_max = dwm.verify_window_geometry(HWND_MAIN).unwrap();
+        assert!(rep_max.is_valid(), "violations: {:?}", rep_max.violations);
+        assert_eq!(rep_max.geometry.corner_radius_px, 0);
+        assert_eq!(rep_max.geometry.extended_frame_bounds, sample_window_rect());
+    }
+
+    #[test]
+    fn thumbnail_registration_property_updates_and_error_handling() {
+        let mut dwm = DwmCompositor::new(DwmEdition::Win7);
+        dwm.register_window(HWND_MAIN, sample_window_rect(), sample_client_rect());
+        dwm.register_window(
+            HWND_PREVIEW,
+            DwmRect::new(0, 0, 240, 160),
+            DwmRect::new(4, 4, 236, 156),
+        );
+
+        // Self-thumbnail is rejected with E_INVALIDARG.
+        let (hr_self, id_self) = dwm.dwm_register_thumbnail(HWND_MAIN, HWND_MAIN);
+        assert_eq!(hr_self, E_INVALIDARG);
+        assert_eq!(id_self, None);
+
+        // Register valid thumbnail from HWND_MAIN into HWND_PREVIEW.
+        let (hr_reg, thumb_opt) = dwm.dwm_register_thumbnail(HWND_PREVIEW, HWND_MAIN);
+        assert_eq!(hr_reg, S_OK);
+        let thumb = thumb_opt.expect("valid thumbnail handle");
+
+        let props = DwmThumbnailProperties {
+            dw_flags: DWM_TNP_RECTDESTINATION
+                | DWM_TNP_OPACITY
+                | DWM_TNP_VISIBLE
+                | DWM_TNP_SOURCECLIENTAREAONLY,
+            rc_destination: DwmRect::new(8, 8, 232, 152),
+            rc_source: DwmRect::default(),
+            opacity: 220,
+            f_visible: true,
+            f_source_client_area_only: true,
+        };
+        assert_eq!(dwm.dwm_update_thumbnail_properties(thumb, props), S_OK);
+
+        let rec = dwm.thumbnail(thumb).expect("thumbnail record");
+        assert_eq!(rec.rc_destination, DwmRect::new(8, 8, 232, 152));
+        assert_eq!(rec.opacity, 220);
+        assert!(rec.visible);
+        assert!(rec.source_client_area_only);
+
+        // Query source size reflects client-area-only flag.
+        let (hr_sz, sz) = dwm.dwm_query_thumbnail_source_size(thumb);
+        assert_eq!(hr_sz, S_OK);
+        assert_eq!(
+            sz,
+            Some(DwmSize {
+                cx: sample_client_rect().width(),
+                cy: sample_client_rect().height(),
+            })
+        );
+
+        // Unregister and verify subsequent update fails with E_HANDLE.
+        assert_eq!(dwm.dwm_unregister_thumbnail(thumb), S_OK);
+        assert_eq!(dwm.dwm_update_thumbnail_properties(thumb, props), E_HANDLE);
+
+        // Disabling composition on Win7 causes new thumbnail registration to fail.
+        assert_eq!(dwm.dwm_enable_composition(DWM_EC_DISABLECOMPOSITION), S_OK);
+        let (hr_dis, _) = dwm.dwm_register_thumbnail(HWND_PREVIEW, HWND_MAIN);
+        assert_eq!(hr_dis, DWM_E_COMPOSITIONDISABLED);
+    }
+
+    #[test]
+    fn dwmapi_call_order_logging_and_verifier_diagnostics() {
+        let mut dwm = DwmCompositor::new(DwmEdition::Win11);
+        dwm.register_window(HWND_MAIN, sample_window_rect(), sample_client_rect());
+        dwm.register_window(
+            HWND_PREVIEW,
+            DwmRect::new(0, 0, 200, 120),
+            DwmRect::new(0, 0, 200, 120),
+        );
+
+        let _ = dwm.dwm_is_composition_enabled();
+        let _ = dwm.dwm_set_window_attribute(
+            HWND_MAIN,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            DwmAttrValue::Bool(true),
+        );
+        let _ = dwm.dwm_set_window_attribute(
+            HWND_MAIN,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            DwmAttrValue::U32(DwmWindowCornerPreference::Round as u32),
+        );
+        let _ = dwm.dwm_set_window_attribute(
+            HWND_MAIN,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            DwmAttrValue::U32(DwmSystemBackdropType::MainWindowMica as u32),
+        );
+        let _ = dwm.dwm_extend_frame_into_client_area(HWND_MAIN, DwmMargins::new(0, 0, 32, 0));
+        let _ = dwm.dwm_get_window_attribute(HWND_MAIN, DWMWA_EXTENDED_FRAME_BOUNDS);
+        let (_, thumb) = dwm.dwm_register_thumbnail(HWND_PREVIEW, HWND_MAIN);
+        let _ = dwm.dwm_update_thumbnail_properties(
+            thumb.unwrap(),
+            DwmThumbnailProperties {
+                dw_flags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE,
+                rc_destination: DwmRect::new(4, 4, 196, 116),
+                rc_source: DwmRect::default(),
+                opacity: 255,
+                f_visible: true,
+                f_source_client_area_only: false,
+            },
+        );
+
+        let expected_order = [
+            DwmApiName::DwmIsCompositionEnabled,
+            DwmApiName::DwmSetWindowAttribute,
+            DwmApiName::DwmSetWindowAttribute,
+            DwmApiName::DwmSetWindowAttribute,
+            DwmApiName::DwmExtendFrameIntoClientArea,
+            DwmApiName::DwmGetWindowAttribute,
+            DwmApiName::DwmRegisterThumbnail,
+            DwmApiName::DwmUpdateThumbnailProperties,
+        ];
+        assert!(dwm.call_log().verify_exact_order(&expected_order).is_ok());
+        assert!(dwm
+            .call_log()
+            .verify_subsequence(&[
+                DwmApiName::DwmSetWindowAttribute,
+                DwmApiName::DwmGetWindowAttribute,
+                DwmApiName::DwmUpdateThumbnailProperties,
+            ])
+            .is_ok());
+
+        // Sequence numbers are strictly monotonic 0..len.
+        for (idx, entry) in dwm.call_log().entries().iter().enumerate() {
+            assert_eq!(entry.seq, idx as u64);
+            assert!(succeeded(entry.hresult));
+            assert!(!entry.api.symbol_name().is_empty());
+        }
+        assert_eq!(dwm.call_log().entries_for_hwnd(HWND_MAIN).len(), 5);
+        assert_eq!(dwm.call_log().entries_for_hwnd(HWND_PREVIEW).len(), 2);
+
+        // Verify that DwmGeometryVerifier catches tampered geometry invariants.
+        let win = dwm.window(HWND_MAIN).unwrap();
+        let mut tampered = dwm.compute_window_geometry(HWND_MAIN).unwrap();
+        tampered.corner_radius_px = 0;
+        let bad_report = DwmGeometryVerifier::verify(win, tampered);
+        assert!(!bad_report.is_valid());
+        assert!(bad_report
+            .violations
+            .iter()
+            .any(|v| v.contains("Win11 corner radius mismatch")));
+    }
+}

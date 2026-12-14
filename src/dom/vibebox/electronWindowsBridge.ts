@@ -947,7 +947,7 @@ const KNOWN_VAB_BUNDLE_PRESETS: readonly KnownVabBundlePreset[] = Object.freeze(
 	Object.freeze({
 		id: 'vapp-dev-cpp',
 		title: 'Dev-C++',
-		iconUrl: '/icons/windows-xp/application-x-executable.png',
+		iconUrl: '/icons/windows-real/apps/vapp-dev-cpp.png',
 		defaultWidth: 960,
 		defaultHeight: 640,
 		guestPath: 'C:\\Dev-Cpp\\devcpp.exe',
@@ -956,7 +956,7 @@ const KNOWN_VAB_BUNDLE_PRESETS: readonly KnownVabBundlePreset[] = Object.freeze(
 	Object.freeze({
 		id: 'vapp-notepadpp',
 		title: 'Notepad++',
-		iconUrl: '/icons/windows-xp/accessories-text-editor.png',
+		iconUrl: '/icons/windows-real/apps/vapp-notepadpp.png',
 		defaultWidth: 900,
 		defaultHeight: 620,
 		guestPath: 'C:\\Program Files\\Notepad++\\notepad++.exe',
@@ -965,7 +965,7 @@ const KNOWN_VAB_BUNDLE_PRESETS: readonly KnownVabBundlePreset[] = Object.freeze(
 	Object.freeze({
 		id: 'vapp-idafree',
 		title: 'IDA Free',
-		iconUrl: '/icons/windows-xp/application-x-executable.png',
+		iconUrl: '/icons/windows-real/apps/vapp-idafree.png',
 		defaultWidth: 980,
 		defaultHeight: 660,
 		guestPath: 'C:\\Program Files\\IDA Free\\idag.exe',
@@ -999,7 +999,7 @@ function buildVabBundleSpec(id: VabBundleAppId, preset?: KnownVabBundlePreset): 
 		sourceUrl: null,
 		licenseUrl: null,
 		stampUrls: Object.freeze([]),
-		iconUrl: preset?.iconUrl ?? '/icons/windows-xp/applications-system.png',
+		iconUrl: preset?.iconUrl ?? `/icons/windows-real/apps/vapp-${baseSlug}.png`,
 		defaultWidth: preset?.defaultWidth ?? 860,
 		defaultHeight: preset?.defaultHeight ?? 580,
 		minWidth: 360,

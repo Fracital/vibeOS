@@ -1,0 +1,4193 @@
+{
+  "schemaVersion": 1,
+  "generator": "tooling/extract-msstyles-parts.mjs",
+  "note": "Authentic Windows .msstyles 9-slice bitmaps extracted from local PE .rsrc or verified pre-extracted theme sprites; zero procedural graphics.",
+  "searchLocations": {
+    "vibeboxRsrc": "/home/dev/.cache/vibebox/rsrc",
+    "vibeosVpack": "/home/dev/.cache/vibeos-vpack",
+    "windowsRealIcons": "public/icons/windows-real",
+    "themesMsstyles": "themes/msstyles"
+  },
+  "discoveredPeMsstyles": [
+    {
+      "path": "/home/dev/.cache/vibebox/rsrc/win11/msstyles/aero.msstyles",
+      "bytes": 1462416,
+      "edition": "win11"
+    },
+    {
+      "path": "/home/dev/.cache/vibebox/rsrc/win7/msstyles/aero.msstyles",
+      "bytes": 1187984,
+      "edition": "win7"
+    }
+  ],
+  "cachedWindowsVextCount": 17,
+  "totalParts": 136,
+  "themes": {
+    "win11": {
+      "edition": "win11",
+      "sourcePath": "/home/dev/.cache/vibebox/rsrc/win11/msstyles/aero.msstyles",
+      "sourceSha256": "06309e669be4cce0b20cc6d0f49d2a9636dbc7dd7816c2b9672debc0a55030b4",
+      "format": "msstyles-v2",
+      "classCount": 336,
+      "variantRecords": 8711,
+      "exactVariantMatch": true,
+      "totalImageResources": 1235,
+      "streams": [
+        {
+          "resourceId": 1342,
+          "width": 601,
+          "height": 800,
+          "bytes": 96368,
+          "sha256": "4ada271b6b0f7fb4779d65c20ab941eede2ce4f4f0d700fc42f7319d644f7c2f"
+        },
+        {
+          "resourceId": 1343,
+          "width": 371,
+          "height": 780,
+          "bytes": 70711,
+          "sha256": "ebc74d2958f644bb035ac721cbae9de1c8b96de7bd3d3d8a366542b3dcef9468"
+        },
+        {
+          "resourceId": 1344,
+          "width": 303,
+          "height": 782,
+          "bytes": 95103,
+          "sha256": "0538b1d257a60bb928505540115a8fe753179b44262cf45f436026eeac24b284"
+        }
+      ],
+      "partCount": 31,
+      "parts": {
+        "button-push": {
+          "file": "win11/button-push.png",
+          "role": "push-button",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Button",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 526,
+          "width": 13,
+          "height": 66,
+          "frameWidth": 13,
+          "frameHeight": 11,
+          "imageCount": 6,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            6,
+            6,
+            5,
+            5
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 766,
+          "sha256": "0f80cb5a84b7613eb5cfa9df83d1b571de08192b9c40442cd8651f3cbd7e9d11"
+        },
+        "button-radio": {
+          "file": "win11/button-radio.png",
+          "role": "radio-button",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Button",
+          "partId": 2,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 527,
+          "width": 13,
+          "height": 104,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 8,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1595,
+          "sha256": "1558cc1200c365d634d241f3fd8043152bb35488166a534ccf71aacf80dadd62"
+        },
+        "button-checkbox": {
+          "file": "win11/button-checkbox.png",
+          "role": "checkbox",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Button",
+          "partId": 3,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 508,
+          "width": 13,
+          "height": 260,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 20,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1334,
+          "sha256": "43ddd9580d2e396def8c51306d362e61855a3da840cc1a5dd9f1c7a6233fe06d"
+        },
+        "button-groupbox": {
+          "file": "win11/button-groupbox.png",
+          "role": "groupbox",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Button",
+          "partId": 4,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 523,
+          "width": 5,
+          "height": 6,
+          "frameWidth": 5,
+          "frameHeight": 6,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            3
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 136,
+          "sha256": "bcd28d52e32ae99060a354849e7bd5f345e83b08d88a959434efcd3a12533e48"
+        },
+        "edit-border": {
+          "file": "win11/edit-border.png",
+          "role": "edit-control",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Edit",
+          "partId": 6,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 578,
+          "width": 5,
+          "height": 20,
+          "frameWidth": 5,
+          "frameHeight": 5,
+          "imageCount": 4,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 366,
+          "sha256": "bd2b8f3d748deed27133517bebfa132e3c6894a6bf2de8be28a33dbdbf03eb88"
+        },
+        "combobox-dropdown": {
+          "file": "win11/combobox-dropdown.png",
+          "role": "combobox",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Combobox",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 549,
+          "width": 7,
+          "height": 84,
+          "frameWidth": 7,
+          "frameHeight": 21,
+          "imageCount": 4,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            3,
+            3,
+            7,
+            8
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 327,
+          "sha256": "99516eb6ba2ed42fb4485a530c4bd91a3d275aecd3440cb383373cfd152c6349"
+        },
+        "tab-item": {
+          "file": "win11/tab-item.png",
+          "role": "tab-item",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Tab",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1048,
+          "width": 5,
+          "height": 95,
+          "frameWidth": 5,
+          "frameHeight": 19,
+          "imageCount": 5,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            13,
+            4
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 279,
+          "sha256": "d1da9d5dbc1d776930b4c1b308ce01b436e3a7d50eae0f564608327de559609b"
+        },
+        "tab-pane": {
+          "file": "win11/tab-pane.png",
+          "role": "tab-pane",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Tab",
+          "partId": 9,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1047,
+          "width": 5,
+          "height": 4,
+          "frameWidth": 5,
+          "frameHeight": 4,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            1,
+            3,
+            1,
+            2
+          ],
+          "contentMargins": [
+            4,
+            4,
+            4,
+            4
+          ],
+          "bytes": 137,
+          "sha256": "a71ae693f92044fea3e2325a3aa88ea56e95fc2b280e0bfa2429be536134053a"
+        },
+        "header-item": {
+          "file": "win11/header-item.png",
+          "role": "listview-header",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Header",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 602,
+          "width": 6,
+          "height": 288,
+          "frameWidth": 6,
+          "frameHeight": 24,
+          "imageCount": 12,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            3,
+            9,
+            14
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 226,
+          "sha256": "8cf1dc2150ce961ca1042a78490eb9ff47ef2e4a0473be1985e6290af9ca1c76"
+        },
+        "progress-track": {
+          "file": "win11/progress-track.png",
+          "role": "progress-track",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Progress",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 804,
+          "width": 19,
+          "height": 14,
+          "frameWidth": 19,
+          "frameHeight": 14,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            9,
+            9,
+            7,
+            6
+          ],
+          "contentMargins": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "bytes": 138,
+          "sha256": "c1f18bead9d50b57911f1ed32560e0e543a76d20e128dd6cd82000c959b37545"
+        },
+        "progress-fill": {
+          "file": "win11/progress-fill.png",
+          "role": "progress-fill",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Progress",
+          "partId": 5,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 812,
+          "width": 51,
+          "height": 14,
+          "frameWidth": 51,
+          "frameHeight": 14,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            25,
+            25,
+            7,
+            6
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            5
+          ],
+          "bytes": 165,
+          "sha256": "b29423a39db96298f2bfc453e9ea25655bf9ed1cd0aef836d28156e8835661fd"
+        },
+        "scrollbar-arrows": {
+          "file": "win11/scrollbar-arrows.png",
+          "role": "scrollbar-arrows",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "ScrollBar",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 913,
+          "width": 17,
+          "height": 340,
+          "frameWidth": 17,
+          "frameHeight": 17,
+          "imageCount": 20,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            8,
+            8,
+            8,
+            8
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 270,
+          "sha256": "7885004b4aded443e723a74834f34477f9c75e54953cdc399864c233873f6406"
+        },
+        "scrollbar-thumb-horz": {
+          "file": "win11/scrollbar-thumb-horz.png",
+          "role": "scrollbar-thumb-horz",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "ScrollBar",
+          "partId": 2,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 942,
+          "width": 20,
+          "height": 85,
+          "frameWidth": 20,
+          "frameHeight": 17,
+          "imageCount": 5,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            11,
+            8,
+            8,
+            8
+          ],
+          "contentMargins": [
+            4,
+            4,
+            1,
+            1
+          ],
+          "bytes": 251,
+          "sha256": "954d5845fc44bd6fd16e07056fd6610c91079ced108ab1ba9b4df7f804514a61"
+        },
+        "scrollbar-thumb-vert": {
+          "file": "win11/scrollbar-thumb-vert.png",
+          "role": "scrollbar-thumb-vert",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "ScrollBar",
+          "partId": 3,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 943,
+          "width": 17,
+          "height": 55,
+          "frameWidth": 17,
+          "frameHeight": 11,
+          "imageCount": 5,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            8,
+            8,
+            5,
+            5
+          ],
+          "contentMargins": [
+            0,
+            0,
+            4,
+            4
+          ],
+          "bytes": 230,
+          "sha256": "478aec8c84536631fe6394c66e491b52d4ca4c0d1093b6cd1f1d8d1c9be5d58b"
+        },
+        "menu-bar-bg": {
+          "file": "win11/menu-bar-bg.png",
+          "role": "menu-bar",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Menu",
+          "partId": 7,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1345,
+          "width": 3,
+          "height": 50,
+          "frameWidth": 3,
+          "frameHeight": 25,
+          "imageCount": 2,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            1,
+            1,
+            9,
+            15
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 134,
+          "sha256": "3b8c54007a66a3f0457cdaeda1054dc234c978b2867f8b90218ba0ce12f514c1"
+        },
+        "menu-bar-item": {
+          "file": "win11/menu-bar-item.png",
+          "role": "menu-bar-item",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Menu",
+          "partId": 8,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1346,
+          "width": 9,
+          "height": 54,
+          "frameWidth": 9,
+          "frameHeight": 9,
+          "imageCount": 6,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            4,
+            4,
+            4,
+            4
+          ],
+          "contentMargins": [
+            7,
+            7,
+            3,
+            3
+          ],
+          "bytes": 199,
+          "sha256": "331205e391cfbf0fbdf8063b04616873357cf877a835af225efa47fba15562f0"
+        },
+        "menu-popup-item": {
+          "file": "win11/menu-popup-item.png",
+          "role": "menu-popup-item",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Menu",
+          "partId": 14,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1358,
+          "width": 7,
+          "height": 28,
+          "frameWidth": 7,
+          "frameHeight": 7,
+          "imageCount": 4,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            3,
+            3,
+            2,
+            2
+          ],
+          "bytes": 164,
+          "sha256": "7787cbdbdd06ad5a2d6f62676f21b7ac078e3c7ef5953647a27855f90d07c185"
+        },
+        "taskbar-bottom": {
+          "file": "win11/taskbar-bottom.png",
+          "role": "taskbar-strip",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "TaskBar::Rebar",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1510,
+          "width": 16,
+          "height": 25,
+          "frameWidth": 16,
+          "frameHeight": 25,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            12,
+            12
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 137,
+          "sha256": "3c3a0f31d4a05bc2e0f7d91aa379f6a20c5f614ce3e369ebef55bc1a15a24c35"
+        },
+        "taskbar-basic-bottom": {
+          "file": "win11/taskbar-basic-bottom.png",
+          "role": "taskbar-strip-basic",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "TaskBar::Rebar",
+          "partId": 2,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1516,
+          "width": 25,
+          "height": 16,
+          "frameWidth": 25,
+          "frameHeight": 16,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            12,
+            12,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 137,
+          "sha256": "99d95fb127101927655f8beeef03ae419b4d5f8dab9edb6467fa072e7492c706"
+        },
+        "taskband-item": {
+          "file": "win11/taskband-item.png",
+          "role": "taskbar-button",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "TaskBand2",
+          "partId": 5,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1478,
+          "width": 1,
+          "height": 5,
+          "frameWidth": 1,
+          "frameHeight": 1,
+          "imageCount": 5,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            10,
+            10,
+            4,
+            4
+          ],
+          "bytes": 132,
+          "sha256": "60606eef610f21c130ae62de690c3497155712212e223de626de018b3ad28836"
+        },
+        "window-caption": {
+          "file": "win11/window-caption.png",
+          "role": "window-caption",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1285,
+          "width": 66,
+          "height": 58,
+          "frameWidth": 66,
+          "frameHeight": 29,
+          "imageCount": 2,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            28,
+            35,
+            9,
+            17
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 730,
+          "sha256": "169b35940b278214984a27768eec998b61f070fcd9ce1a41ace97f469a4d5d91"
+        },
+        "window-frame-left": {
+          "file": "win11/window-frame-left.png",
+          "role": "window-frame-left",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 7,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1296,
+          "width": 8,
+          "height": 184,
+          "frameWidth": 8,
+          "frameHeight": 92,
+          "imageCount": 2,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            1,
+            91,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 426,
+          "sha256": "ad904c789cae4ec6289d57ad392510a2976388af8f187d1e3debe6e50ae1cfd8"
+        },
+        "window-frame-right": {
+          "file": "win11/window-frame-right.png",
+          "role": "window-frame-right",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 8,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1297,
+          "width": 8,
+          "height": 184,
+          "frameWidth": 8,
+          "frameHeight": 92,
+          "imageCount": 2,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            1,
+            2,
+            91,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 431,
+          "sha256": "57bb5dc923635d7d109c1d6a2d78071dc50135116702e398fe4d13708bac2ca2"
+        },
+        "window-frame-bottom": {
+          "file": "win11/window-frame-bottom.png",
+          "role": "window-frame-bottom",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 9,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1295,
+          "width": 5,
+          "height": 6,
+          "frameWidth": 5,
+          "frameHeight": 3,
+          "imageCount": 2,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            0,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 159,
+          "sha256": "4b07d81cec714e489713651d76af7f5c6a576da7ff16083aafb6c2959c5058fe"
+        },
+        "caption-min-strip": {
+          "file": "win11/caption-min-strip.png",
+          "role": "caption-button-min",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 15,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1319,
+          "width": 5,
+          "height": 136,
+          "frameWidth": 5,
+          "frameHeight": 17,
+          "imageCount": 8,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            7,
+            7
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1411,
+          "sha256": "8f03dcc6638310657356f1e2338afd3cb3acab8ecba19158153461d515cc412c"
+        },
+        "caption-max-strip": {
+          "file": "win11/caption-max-strip.png",
+          "role": "caption-button-max",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 17,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1306,
+          "width": 5,
+          "height": 136,
+          "frameWidth": 5,
+          "frameHeight": 17,
+          "imageCount": 8,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            7,
+            7
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1417,
+          "sha256": "83b79dcc5673a0102ea01625c09f8291d31cc9c3eb698f9e9657aebae2a17769"
+        },
+        "caption-close-strip": {
+          "file": "win11/caption-close-strip.png",
+          "role": "caption-button-close",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 18,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1287,
+          "width": 28,
+          "height": 136,
+          "frameWidth": 28,
+          "frameHeight": 17,
+          "imageCount": 8,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            7,
+            7
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 3302,
+          "sha256": "c54bf4e9a3e40a63bfe3623a56056d1ecf965a3efdae72a775a46f5075865ad0"
+        },
+        "caption-restore-strip": {
+          "file": "win11/caption-restore-strip.png",
+          "role": "caption-button-restore",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 21,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1306,
+          "width": 5,
+          "height": 136,
+          "frameWidth": 5,
+          "frameHeight": 17,
+          "imageCount": 8,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            7,
+            7
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1417,
+          "sha256": "83b79dcc5673a0102ea01625c09f8291d31cc9c3eb698f9e9657aebae2a17769"
+        },
+        "startpanel-top": {
+          "file": "win11/startpanel-top.png",
+          "role": "startpanel-top",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "StartPanel",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1017,
+          "width": 15,
+          "height": 9,
+          "frameWidth": 15,
+          "frameHeight": 9,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            7,
+            7,
+            8,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 248,
+          "sha256": "c2153f8a74dbf9db348366fef8977f7e0a45657010eb2b6949731b081b89765b"
+        },
+        "startpanel-programs": {
+          "file": "win11/startpanel-programs.png",
+          "role": "startpanel-programs",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "StartPanel",
+          "partId": 4,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1038,
+          "width": 20,
+          "height": 14,
+          "frameWidth": 20,
+          "frameHeight": 14,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            13,
+            6,
+            13,
+            0
+          ],
+          "contentMargins": [
+            9,
+            2,
+            11,
+            0
+          ],
+          "bytes": 405,
+          "sha256": "0335fd0c68529c62e89ca743e596a05a7ab06c630f43888f5ebfbae9e236b12e"
+        },
+        "startpanel-places": {
+          "file": "win11/startpanel-places.png",
+          "role": "startpanel-places",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "StartPanel",
+          "partId": 6,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1036,
+          "width": 8,
+          "height": 9,
+          "frameWidth": 8,
+          "frameHeight": 9,
+          "imageCount": 1,
+          "imageLayout": "horizontal",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            7,
+            8,
+            0
+          ],
+          "contentMargins": [
+            5,
+            4,
+            0,
+            0
+          ],
+          "bytes": 208,
+          "sha256": "ada524491d111a0847f93b4c349316548c0abf11a823bf3eb248c604d422ba38"
+        }
+      }
+    },
+    "win7": {
+      "edition": "win7",
+      "sourcePath": "/home/dev/.cache/vibebox/rsrc/win7/msstyles/aero.msstyles",
+      "sourceSha256": "aa783ed72cafd8b9aa9265a700ac0998a30720fefe0137c0ab444d30bc1c35be",
+      "format": "msstyles-v2",
+      "classCount": 257,
+      "variantRecords": 5316,
+      "exactVariantMatch": true,
+      "totalImageResources": 600,
+      "streams": [
+        {
+          "resourceId": 971,
+          "width": 1357,
+          "height": 780,
+          "bytes": 345767,
+          "sha256": "1f3b1879044aa8a8b0a1c42e7881f07d051fbe3582c19b06bf1d2e533652af4a"
+        }
+      ],
+      "partCount": 31,
+      "parts": {
+        "button-push": {
+          "file": "win7/button-push.png",
+          "role": "push-button",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Button",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 516,
+          "width": 13,
+          "height": 138,
+          "frameWidth": 13,
+          "frameHeight": 23,
+          "imageCount": 6,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            6,
+            6,
+            5,
+            5
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 1637,
+          "sha256": "16acdb5c6f13a7c5d8099a8f5369a557cb119e14cdced23002962e419d944ccd"
+        },
+        "button-radio": {
+          "file": "win7/button-radio.png",
+          "role": "radio-button",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Button",
+          "partId": 2,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 517,
+          "width": 13,
+          "height": 104,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 8,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 2636,
+          "sha256": "a2fd80096d7b210071f3544b9d061e768669a2ff40aab807afc2097de5463b5e"
+        },
+        "button-checkbox": {
+          "file": "win7/button-checkbox.png",
+          "role": "checkbox",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Button",
+          "partId": 3,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 508,
+          "width": 13,
+          "height": 260,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 20,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 3878,
+          "sha256": "c025934c6460094578799324295a4fc0d9c64636fc3b1f6b7753b366c45ad701"
+        },
+        "button-groupbox": {
+          "file": "win7/button-groupbox.png",
+          "role": "groupbox",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Button",
+          "partId": 4,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 515,
+          "width": 5,
+          "height": 6,
+          "frameWidth": 5,
+          "frameHeight": 6,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            3
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 181,
+          "sha256": "994b8681336f3f43327e4acff8dc5a4c7c89ea409252e400715668d77cb8f2f3"
+        },
+        "edit-border": {
+          "file": "win7/edit-border.png",
+          "role": "edit-control",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Edit",
+          "partId": 6,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 529,
+          "width": 5,
+          "height": 20,
+          "frameWidth": 5,
+          "frameHeight": 5,
+          "imageCount": 4,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 332,
+          "sha256": "704363d4c2d62b739b908cdb8c0ccb8affb84007379a14880d630b7aa447cd9d"
+        },
+        "combobox-dropdown": {
+          "file": "win7/combobox-dropdown.png",
+          "role": "combobox",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Combobox",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 520,
+          "width": 7,
+          "height": 84,
+          "frameWidth": 7,
+          "frameHeight": 21,
+          "imageCount": 4,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            3,
+            3,
+            7,
+            8
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 590,
+          "sha256": "c6c57ca283a68c1a9232d8dc52fa1de02f1ac97bdb4e02e29f20cc32c9db4a16"
+        },
+        "tab-item": {
+          "file": "win7/tab-item.png",
+          "role": "tab-item",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Tab",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 822,
+          "width": 5,
+          "height": 95,
+          "frameWidth": 5,
+          "frameHeight": 19,
+          "imageCount": 5,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            13,
+            4
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 470,
+          "sha256": "9f88729498e3d9b73de7d0ffe113d56840caf8ebeae7ce8df16e40e3372b4f1c"
+        },
+        "tab-pane": {
+          "file": "win7/tab-pane.png",
+          "role": "tab-pane",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Tab",
+          "partId": 9,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 821,
+          "width": 5,
+          "height": 4,
+          "frameWidth": 5,
+          "frameHeight": 4,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            1,
+            3,
+            1,
+            2
+          ],
+          "contentMargins": [
+            4,
+            4,
+            4,
+            4
+          ],
+          "bytes": 165,
+          "sha256": "f82f81dc265ce53bb836e72b1ea0f9dd63ff587b182629f469b8cfcf21eb0061"
+        },
+        "header-item": {
+          "file": "win7/header-item.png",
+          "role": "listview-header",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Header",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 554,
+          "width": 6,
+          "height": 288,
+          "frameWidth": 6,
+          "frameHeight": 24,
+          "imageCount": 12,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            3,
+            9,
+            14
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 817,
+          "sha256": "f235ddf4b3e1c43ace872238f7299673f10955864e9d5ebb1c1e3d5c8bf72782"
+        },
+        "progress-track": {
+          "file": "win7/progress-track.png",
+          "role": "progress-track",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Progress",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 648,
+          "width": 19,
+          "height": 14,
+          "frameWidth": 19,
+          "frameHeight": 14,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            9,
+            9,
+            7,
+            6
+          ],
+          "contentMargins": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "bytes": 498,
+          "sha256": "dbdc4ebc89d79bcf1018375941cb14d0b219996ccc652edfd42db9f3a95dd719"
+        },
+        "progress-fill": {
+          "file": "win7/progress-fill.png",
+          "role": "progress-fill",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Progress",
+          "partId": 5,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 656,
+          "width": 51,
+          "height": 14,
+          "frameWidth": 51,
+          "frameHeight": 14,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            25,
+            25,
+            7,
+            6
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            5
+          ],
+          "bytes": 1081,
+          "sha256": "b882841db052ca67797947038f7354c6ae23cc532e4a58b37005bd2a1d1d0712"
+        },
+        "scrollbar-arrows": {
+          "file": "win7/scrollbar-arrows.png",
+          "role": "scrollbar-arrows",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "ScrollBar",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 717,
+          "width": 17,
+          "height": 340,
+          "frameWidth": 17,
+          "frameHeight": 17,
+          "imageCount": 20,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            8,
+            8,
+            8,
+            8
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 2706,
+          "sha256": "50be516ac468868b3cc7918fa2f884402dfcf0512bd1c7bf522715b000327c6e"
+        },
+        "scrollbar-thumb-horz": {
+          "file": "win7/scrollbar-thumb-horz.png",
+          "role": "scrollbar-thumb-horz",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "ScrollBar",
+          "partId": 2,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 732,
+          "width": 20,
+          "height": 85,
+          "frameWidth": 20,
+          "frameHeight": 17,
+          "imageCount": 5,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            11,
+            8,
+            8,
+            8
+          ],
+          "contentMargins": [
+            4,
+            4,
+            1,
+            1
+          ],
+          "bytes": 1070,
+          "sha256": "ae04e3a5d9e10104808a03f022eb97c35a7f3c84054a76beeb50d7302b15d848"
+        },
+        "scrollbar-thumb-vert": {
+          "file": "win7/scrollbar-thumb-vert.png",
+          "role": "scrollbar-thumb-vert",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "ScrollBar",
+          "partId": 3,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 733,
+          "width": 17,
+          "height": 110,
+          "frameWidth": 17,
+          "frameHeight": 22,
+          "imageCount": 5,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            8,
+            8,
+            5,
+            5
+          ],
+          "contentMargins": [
+            0,
+            0,
+            4,
+            4
+          ],
+          "bytes": 1024,
+          "sha256": "53b2500b77a4e483313906ed6e74bfacb5a892c47e80a2668069b379d2da6155"
+        },
+        "menu-bar-bg": {
+          "file": "win7/menu-bar-bg.png",
+          "role": "menu-bar",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Menu",
+          "partId": 7,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 972,
+          "width": 3,
+          "height": 50,
+          "frameWidth": 3,
+          "frameHeight": 25,
+          "imageCount": 2,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            1,
+            1,
+            9,
+            15
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 305,
+          "sha256": "92657cc366f6889f083e7dbba0800d6b06252239b9806dce76f9ead7f1e6922e"
+        },
+        "menu-bar-item": {
+          "file": "win7/menu-bar-item.png",
+          "role": "menu-bar-item",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Menu",
+          "partId": 8,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 973,
+          "width": 9,
+          "height": 114,
+          "frameWidth": 9,
+          "frameHeight": 19,
+          "imageCount": 6,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            4,
+            4,
+            4,
+            4
+          ],
+          "contentMargins": [
+            7,
+            7,
+            3,
+            3
+          ],
+          "bytes": 636,
+          "sha256": "85ca08cc0340ec23c501b5d2d38c12dcd10d307c2e8a45266a88a66e6ebd0855"
+        },
+        "menu-popup-item": {
+          "file": "win7/menu-popup-item.png",
+          "role": "menu-popup-item",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Menu",
+          "partId": 14,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 980,
+          "width": 7,
+          "height": 84,
+          "frameWidth": 7,
+          "frameHeight": 21,
+          "imageCount": 4,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "contentMargins": [
+            0,
+            0,
+            1,
+            1
+          ],
+          "bytes": 644,
+          "sha256": "c7fb179b2de74f921ee80b6fb1a26f224583c8bc605c96ef11bc7dc8a294194f"
+        },
+        "taskbar-bottom": {
+          "file": "win7/taskbar-bottom.png",
+          "role": "taskbar-strip",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "TaskBar2Composited::TaskBar",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 845,
+          "width": 1,
+          "height": 3,
+          "frameWidth": 1,
+          "frameHeight": 3,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            2,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 150,
+          "sha256": "4e48c72a45f883c7b2b8720301f24641ea037bf76bb97ee447810ded764625d1"
+        },
+        "taskbar-basic-bottom": {
+          "file": "win7/taskbar-basic-bottom.png",
+          "role": "taskbar-strip-basic",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "TaskBar2::TaskBar",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 841,
+          "width": 1,
+          "height": 3,
+          "frameWidth": 1,
+          "frameHeight": 3,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            2,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 150,
+          "sha256": "309834cc1581041d749514e3a173e2dcef29c1d4c4d33b3b3b0c6c9f1946ced4"
+        },
+        "taskband-item": {
+          "file": "win7/taskband-item.png",
+          "role": "taskbar-button",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "TaskBand2",
+          "partId": 5,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 1014,
+          "width": 60,
+          "height": 400,
+          "frameWidth": 60,
+          "frameHeight": 40,
+          "imageCount": 10,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "contentMargins": [
+            10,
+            10,
+            4,
+            4
+          ],
+          "bytes": 8956,
+          "sha256": "289e95def95d1c403ae6b2bd9908340336f12a2cd9a95d4c2d404276e03bf600"
+        },
+        "window-caption": {
+          "file": "win7/window-caption.png",
+          "role": "window-caption",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 934,
+          "width": 66,
+          "height": 58,
+          "frameWidth": 66,
+          "frameHeight": 29,
+          "imageCount": 2,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            28,
+            35,
+            9,
+            17
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 783,
+          "sha256": "db7f81c887aea539260fa4468bf1b4cf5e47cd01f9839703607041b16f8da9ff"
+        },
+        "window-frame-left": {
+          "file": "win7/window-frame-left.png",
+          "role": "window-frame-left",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 7,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 941,
+          "width": 8,
+          "height": 184,
+          "frameWidth": 8,
+          "frameHeight": 92,
+          "imageCount": 2,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            1,
+            91,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 513,
+          "sha256": "eb15dd00b4901ca561ccd60b24fd11e99307f98408b4d9b48b4738a7d1ba3215"
+        },
+        "window-frame-right": {
+          "file": "win7/window-frame-right.png",
+          "role": "window-frame-right",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 8,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 942,
+          "width": 8,
+          "height": 184,
+          "frameWidth": 8,
+          "frameHeight": 92,
+          "imageCount": 2,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            1,
+            2,
+            91,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 516,
+          "sha256": "877959d22ab27b583d2b23c1fc6ae7f57b0283aef775cb995b5e4b23471ae8f2"
+        },
+        "window-frame-bottom": {
+          "file": "win7/window-frame-bottom.png",
+          "role": "window-frame-bottom",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 9,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 940,
+          "width": 5,
+          "height": 6,
+          "frameWidth": 5,
+          "frameHeight": 3,
+          "imageCount": 2,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            0,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 184,
+          "sha256": "1606251090a5fa812fe007b92a2a871d23f21d609afc05c6c01d0fa0240a4c2e"
+        },
+        "caption-min-strip": {
+          "file": "win7/caption-min-strip.png",
+          "role": "caption-button-min",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 15,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 956,
+          "width": 5,
+          "height": 136,
+          "frameWidth": 5,
+          "frameHeight": 17,
+          "imageCount": 8,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            7,
+            7
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1442,
+          "sha256": "02f2173b5a74978fb9f81466a0955be2cbaa2a385f4833ef2d617026f7cb5495"
+        },
+        "caption-max-strip": {
+          "file": "win7/caption-max-strip.png",
+          "role": "caption-button-max",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 17,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 947,
+          "width": 5,
+          "height": 136,
+          "frameWidth": 5,
+          "frameHeight": 17,
+          "imageCount": 8,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            7,
+            7
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1449,
+          "sha256": "73c099fbbd05d6229ed722e87202785db2358d9969b352a05dc9f5ba2da69e7a"
+        },
+        "caption-close-strip": {
+          "file": "win7/caption-close-strip.png",
+          "role": "caption-button-close",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 18,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 936,
+          "width": 28,
+          "height": 136,
+          "frameWidth": 28,
+          "frameHeight": 17,
+          "imageCount": 8,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            7,
+            7
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 3440,
+          "sha256": "e421c9c4b17031fc7fb10d45f413c4467fd7d23018c15f64acad74296735da2b"
+        },
+        "caption-restore-strip": {
+          "file": "win7/caption-restore-strip.png",
+          "role": "caption-button-restore",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "Window",
+          "partId": 21,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 947,
+          "width": 5,
+          "height": 136,
+          "frameWidth": 5,
+          "frameHeight": 17,
+          "imageCount": 8,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            7,
+            7
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1449,
+          "sha256": "73c099fbbd05d6229ed722e87202785db2358d9969b352a05dc9f5ba2da69e7a"
+        },
+        "startpanel-top": {
+          "file": "win7/startpanel-top.png",
+          "role": "startpanel-top",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "StartPanel",
+          "partId": 1,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 750,
+          "width": 15,
+          "height": 9,
+          "frameWidth": 15,
+          "frameHeight": 9,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            7,
+            7,
+            8,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 273,
+          "sha256": "4c697ced48e48d57bb7e00dcf2b2ab39d15ba13c7514c0403d525b63abb28433"
+        },
+        "startpanel-programs": {
+          "file": "win7/startpanel-programs.png",
+          "role": "startpanel-programs",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "StartPanel",
+          "partId": 4,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 763,
+          "width": 20,
+          "height": 14,
+          "frameWidth": 20,
+          "frameHeight": 14,
+          "imageCount": 1,
+          "imageLayout": "vertical",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            13,
+            6,
+            13,
+            0
+          ],
+          "contentMargins": [
+            9,
+            2,
+            11,
+            0
+          ],
+          "bytes": 419,
+          "sha256": "761a2af247365102082caa22bdcb98ea0e72a9734bb94dce3a5cc7cde5b01d8b"
+        },
+        "startpanel-places": {
+          "file": "win7/startpanel-places.png",
+          "role": "startpanel-places",
+          "sourceType": "pe-rsrc-image",
+          "msstylesClass": "StartPanel",
+          "partId": 6,
+          "stateId": 0,
+          "resourceType": "IMAGE",
+          "resourceId": 761,
+          "width": 8,
+          "height": 9,
+          "frameWidth": 8,
+          "frameHeight": 9,
+          "imageCount": 1,
+          "imageLayout": "horizontal",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            7,
+            8,
+            0
+          ],
+          "contentMargins": [
+            5,
+            4,
+            0,
+            0
+          ],
+          "bytes": 237,
+          "sha256": "42300c9e70f0a389f8fda9bbfb3ca42b7f1f78e90601b70d837eaad6a4de3082"
+        }
+      }
+    },
+    "win7-aero": {
+      "edition": "win7-aero",
+      "sourcePath": "public/icons/windows-real/win7-aero",
+      "format": "authentic-dwm-sprites",
+      "partCount": 20,
+      "parts": {
+        "aero-reflection": {
+          "file": "win7-aero/aero-reflection.png",
+          "role": "dwm-glass-reflection",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/aero-reflection.png",
+          "width": 480,
+          "height": 360,
+          "frameWidth": 480,
+          "frameHeight": 360,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "truesize",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 52403,
+          "sha256": "05a6731bc2c215f261b84d5fd97f956c373c52d43561f6b831f7f09d8992c6e8"
+        },
+        "caption-close-hover": {
+          "file": "win7-aero/caption-close-hover.png",
+          "role": "caption-button-close",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-close-hover.png",
+          "width": 49,
+          "height": 20,
+          "frameWidth": 49,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1596,
+          "sha256": "8c240cc53ddd59f4de71c2a9cab9f7912f97da4d6e9a49f63bc412566d9124d8"
+        },
+        "caption-close-inactive": {
+          "file": "win7-aero/caption-close-inactive.png",
+          "role": "caption-button-close",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-close-inactive.png",
+          "width": 49,
+          "height": 20,
+          "frameWidth": 49,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 609,
+          "sha256": "1e9162c4f4e71b4dae04bb25e25a5b6cb0672a6f483239c25d5ba5cde227c9b9"
+        },
+        "caption-close-normal": {
+          "file": "win7-aero/caption-close-normal.png",
+          "role": "caption-button-close",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-close-normal.png",
+          "width": 49,
+          "height": 20,
+          "frameWidth": 49,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1637,
+          "sha256": "0460b9b7a4c13cb9b18f63d46553e3bc513bbdace5aa8c037dddb1cb1ed0209a"
+        },
+        "caption-close-pressed": {
+          "file": "win7-aero/caption-close-pressed.png",
+          "role": "caption-button-close",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-close-pressed.png",
+          "width": 49,
+          "height": 20,
+          "frameWidth": 49,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1782,
+          "sha256": "88540230be2eaa82c122832c21e6a6ba0f02186bc9267ffcc9ec73541c66656e"
+        },
+        "caption-max-hover": {
+          "file": "win7-aero/caption-max-hover.png",
+          "role": "caption-button-max",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-max-hover.png",
+          "width": 29,
+          "height": 20,
+          "frameWidth": 29,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1088,
+          "sha256": "6db6861bcd257eadee4845949caa4103a72e71a93e723b5546ac45304d90aadf"
+        },
+        "caption-max-inactive": {
+          "file": "win7-aero/caption-max-inactive.png",
+          "role": "caption-button-max",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-max-inactive.png",
+          "width": 29,
+          "height": 20,
+          "frameWidth": 29,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 363,
+          "sha256": "428e3314b7285f7225341654fcba2c15ea7c52319fd13effd605424d81aed743"
+        },
+        "caption-max-normal": {
+          "file": "win7-aero/caption-max-normal.png",
+          "role": "caption-button-max",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-max-normal.png",
+          "width": 29,
+          "height": 20,
+          "frameWidth": 29,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 830,
+          "sha256": "57868e2a4c5353f5de941571353400b595a7aeabe22492907099cf01c04d76c3"
+        },
+        "caption-max-pressed": {
+          "file": "win7-aero/caption-max-pressed.png",
+          "role": "caption-button-max",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-max-pressed.png",
+          "width": 29,
+          "height": 20,
+          "frameWidth": 29,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1073,
+          "sha256": "8b878be32d10ce416b1e8f34d6bb2ad639cc0b6097078469de8485593ec2d9fd"
+        },
+        "caption-min-hover": {
+          "file": "win7-aero/caption-min-hover.png",
+          "role": "caption-button-min",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-min-hover.png",
+          "width": 29,
+          "height": 20,
+          "frameWidth": 29,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1106,
+          "sha256": "cd46117778358c144101cf2975b4fef19e35e0a113706c0cc10fd9668c6141a4"
+        },
+        "caption-min-inactive": {
+          "file": "win7-aero/caption-min-inactive.png",
+          "role": "caption-button-min",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-min-inactive.png",
+          "width": 29,
+          "height": 20,
+          "frameWidth": 29,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 412,
+          "sha256": "7e228bab3804d6a38b777ff3baff9fe1b2f616de57cb287b7b9a3ec6f3c06e05"
+        },
+        "caption-min-normal": {
+          "file": "win7-aero/caption-min-normal.png",
+          "role": "caption-button-min",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-min-normal.png",
+          "width": 29,
+          "height": 20,
+          "frameWidth": 29,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 760,
+          "sha256": "be2bcbf102683fc86df1f357f14e49bb0e8fabec8f3c6fffcb44071b4d38b94e"
+        },
+        "caption-min-pressed": {
+          "file": "win7-aero/caption-min-pressed.png",
+          "role": "caption-button-min",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-min-pressed.png",
+          "width": 29,
+          "height": 20,
+          "frameWidth": 29,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1094,
+          "sha256": "05917f0c5ea320f7c3b4acb4c2261d7de9c0356cb9a73894372cde6af5ab5811"
+        },
+        "caption-restore-hover": {
+          "file": "win7-aero/caption-restore-hover.png",
+          "role": "caption-button-restore",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-restore-hover.png",
+          "width": 29,
+          "height": 20,
+          "frameWidth": 29,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1124,
+          "sha256": "da1dccb76efb7989565088dc14ff6970409168ea256c745ae3485807235fb3f5"
+        },
+        "caption-restore-inactive": {
+          "file": "win7-aero/caption-restore-inactive.png",
+          "role": "caption-button-restore",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-restore-inactive.png",
+          "width": 29,
+          "height": 20,
+          "frameWidth": 29,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 408,
+          "sha256": "4f96ab56585e4359b10bee76283fd3f21ea6bca6246aa6bbbaf8127dff3cbaf3"
+        },
+        "caption-restore-normal": {
+          "file": "win7-aero/caption-restore-normal.png",
+          "role": "caption-button-restore",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-restore-normal.png",
+          "width": 29,
+          "height": 20,
+          "frameWidth": 29,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 888,
+          "sha256": "982e1183bddd8738ad1b7a2491dcbf172be2ca6a5dca8cb6c068e5888bded658"
+        },
+        "caption-restore-pressed": {
+          "file": "win7-aero/caption-restore-pressed.png",
+          "role": "caption-button-restore",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/caption-restore-pressed.png",
+          "width": 29,
+          "height": 20,
+          "frameWidth": 29,
+          "frameHeight": 20,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 1122,
+          "sha256": "48a1e1d63179023eda396e2c1e2d196b3ae3416ac466e704b12b33eec4aa4340"
+        },
+        "start-orb-hover": {
+          "file": "win7-aero/start-orb-hover.png",
+          "role": "start-orb",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/start-orb-hover.png",
+          "width": 54,
+          "height": 54,
+          "frameWidth": 54,
+          "frameHeight": 54,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "truesize",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 5749,
+          "sha256": "de42ca2c37cd320aee0e0d4aa33831ad52fd65553db5f665a6b0c59fead60b2c"
+        },
+        "start-orb-normal": {
+          "file": "win7-aero/start-orb-normal.png",
+          "role": "start-orb",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/start-orb-normal.png",
+          "width": 54,
+          "height": 54,
+          "frameWidth": 54,
+          "frameHeight": 54,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "truesize",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 3607,
+          "sha256": "36679e39fbee1cfc3abd08dad453a265b2aaae7b519fc49e2235e25c1d89abc9"
+        },
+        "start-orb-pressed": {
+          "file": "win7-aero/start-orb-pressed.png",
+          "role": "start-orb",
+          "sourceType": "staged-authentic-png",
+          "originPath": "public/icons/windows-real/win7-aero/start-orb-pressed.png",
+          "width": 54,
+          "height": 54,
+          "frameWidth": 54,
+          "frameHeight": 54,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "truesize",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 5406,
+          "sha256": "460fc798c4ff06b8689b3099858620dae42a5cd4b01b7ebff2a9b3e8a31e607f"
+        }
+      }
+    },
+    "winxp": {
+      "edition": "winxp",
+      "sourcePath": "themes/msstyles/winxp",
+      "upstreamSource": "edge:/srv/static/pages.eli.gift/vibedos/images/reactos.img (ReactOS/Resources/Themes/Lunar/lunar.msstyles; xp.img has no luna.msstyles)",
+      "format": "msstyles-atlas",
+      "colors": {
+        "background": "#48636c",
+        "activeCaption": "#4c6168",
+        "inactiveCaption": "#808080",
+        "menu": "#ffffff",
+        "window": "#ffffff",
+        "menuText": "#4b4b4b",
+        "captionText": "#ffffff",
+        "highlight": "#719ab3",
+        "highlightText": "#ffffff",
+        "btnFace": "#f1eee2",
+        "btnShadow": "#a2a2a2",
+        "grayText": "#aca899",
+        "inactiveCaptionText": "#b4b4b4",
+        "btnHighlight": "#ffffff",
+        "dkShadow3d": "#a2a2a2",
+        "light3d": "#f1efe2",
+        "hotTracking": "#000080",
+        "gradientActiveCaption": "#85aec7",
+        "gradientInactiveCaption": "#c0c0c0",
+        "menuHilight": "#719ab3",
+        "menuBar": "#f1eee2",
+        "pushButtonText": "#4b4b4b",
+        "tabItemText": "#5a5a5a"
+      },
+      "partCount": 18,
+      "parts": {
+        "button-normal": {
+          "file": "winxp/button-normal.png",
+          "role": "push-button-normal",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/button-normal.png",
+          "resourceId": "REACTOS_BUTTON_BMP",
+          "width": 22,
+          "height": 23,
+          "frameWidth": 22,
+          "frameHeight": 23,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            8,
+            8,
+            9,
+            9
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 148,
+          "sha256": "da81ee93c90a7b11856485e77e81c60fef8f28004d40d1821a6c2ecb48d78932"
+        },
+        "button-hover": {
+          "file": "winxp/button-hover.png",
+          "role": "push-button-hover",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/button-hover.png",
+          "resourceId": "REACTOS_BUTTON_BMP",
+          "width": 22,
+          "height": 23,
+          "frameWidth": 22,
+          "frameHeight": 23,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            8,
+            8,
+            9,
+            9
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 185,
+          "sha256": "9ebd50a3fb86f0a94460c5dcf15f28ba2fb031eab631d9e8a81f10218683d02a"
+        },
+        "button-pressed": {
+          "file": "winxp/button-pressed.png",
+          "role": "push-button-pressed",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/button-pressed.png",
+          "resourceId": "REACTOS_BUTTON_BMP",
+          "width": 22,
+          "height": 23,
+          "frameWidth": 22,
+          "frameHeight": 23,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            8,
+            8,
+            9,
+            9
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 202,
+          "sha256": "891e1560e83be85ed46821dc335e691d834095ccb9b1abf8f66989e96a917e73"
+        },
+        "button-disabled": {
+          "file": "winxp/button-disabled.png",
+          "role": "push-button-disabled",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/button-disabled.png",
+          "resourceId": "REACTOS_BUTTON_BMP",
+          "width": 22,
+          "height": 23,
+          "frameWidth": 22,
+          "frameHeight": 23,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            8,
+            8,
+            9,
+            9
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 140,
+          "sha256": "35d45e61f6ebf1598c2b1bffbc0445eaafe2fc89a58ae7857ad833d0eee94135"
+        },
+        "button-default": {
+          "file": "winxp/button-default.png",
+          "role": "push-button-default",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/button-default.png",
+          "resourceId": "REACTOS_BUTTON_BMP",
+          "width": 22,
+          "height": 23,
+          "frameWidth": 22,
+          "frameHeight": 23,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            8,
+            8,
+            9,
+            9
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 167,
+          "sha256": "66c733fb1160960661524ec76a6a6f752ad94c2546c8686146e6c6064f38e2a7"
+        },
+        "checkbox-unchecked-normal": {
+          "file": "winxp/checkbox-unchecked-normal.png",
+          "role": "checkbox-unchecked",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/checkbox-unchecked-normal.png",
+          "resourceId": "REACTOS_CHECKBOX13_BMP",
+          "width": 13,
+          "height": 13,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 99,
+          "sha256": "1b94862ae673690c9262c8f25d98f7aa3c8dcf87de86f3f2e3500ed84d058607"
+        },
+        "checkbox-checked-normal": {
+          "file": "winxp/checkbox-checked-normal.png",
+          "role": "checkbox-checked",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/checkbox-checked-normal.png",
+          "resourceId": "REACTOS_CHECKBOX13_BMP",
+          "width": 13,
+          "height": 13,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 158,
+          "sha256": "17d771323c71538b0a0e35f673cf313b24f1f1bb20d72eec1901300e7cf8aa82"
+        },
+        "radio-unchecked-normal": {
+          "file": "winxp/radio-unchecked-normal.png",
+          "role": "radio-unchecked",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/radio-unchecked-normal.png",
+          "resourceId": "REACTOS_RADIOBUTTON13_BMP",
+          "width": 13,
+          "height": 13,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 134,
+          "sha256": "5783d258e9af548c54196e87f8b5b5f04c34e45df61d9da9137b3d518fefa023"
+        },
+        "radio-checked-normal": {
+          "file": "winxp/radio-checked-normal.png",
+          "role": "radio-checked",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/radio-checked-normal.png",
+          "resourceId": "REACTOS_RADIOBUTTON13_BMP",
+          "width": 13,
+          "height": 13,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 158,
+          "sha256": "0646c7940ec5a5a7211b9e50de7a77eedd3d9662541596bd7d4b14d637232996"
+        },
+        "tab-normal": {
+          "file": "winxp/tab-normal.png",
+          "role": "tab-item-normal",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/tab-normal.png",
+          "resourceId": "REACTOS_TABITEM_BMP",
+          "width": 18,
+          "height": 18,
+          "frameWidth": 18,
+          "frameHeight": 18,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            6,
+            6,
+            6,
+            6
+          ],
+          "contentMargins": [
+            3,
+            3,
+            0,
+            0
+          ],
+          "bytes": 122,
+          "sha256": "f893092d76e64a45f89c4ed78ce46752b624b25fc83e6ebc7f8190b1860c1729"
+        },
+        "tab-hover": {
+          "file": "winxp/tab-hover.png",
+          "role": "tab-item-hover",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/tab-hover.png",
+          "resourceId": "REACTOS_TABITEM_BMP",
+          "width": 18,
+          "height": 18,
+          "frameWidth": 18,
+          "frameHeight": 18,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            6,
+            6,
+            6,
+            6
+          ],
+          "contentMargins": [
+            3,
+            3,
+            0,
+            0
+          ],
+          "bytes": 105,
+          "sha256": "e7ef326876222da307319526c8fdd3cc9a6ef556414703310c5dec3453e96421"
+        },
+        "tab-selected": {
+          "file": "winxp/tab-selected.png",
+          "role": "tab-item-selected",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/tab-selected.png",
+          "resourceId": "REACTOS_TABITEM_BMP",
+          "width": 18,
+          "height": 18,
+          "frameWidth": 18,
+          "frameHeight": 18,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            6,
+            6,
+            6,
+            6
+          ],
+          "contentMargins": [
+            3,
+            3,
+            0,
+            0
+          ],
+          "bytes": 142,
+          "sha256": "45c9bcaa51781b179d4cdb23cb4a747f6596c41aeb6aa08c0dfdafc8d676ce54"
+        },
+        "tab-pane": {
+          "file": "winxp/tab-pane.png",
+          "role": "tab-pane",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/tab-pane.png",
+          "resourceId": "REACTOS_TABPANEEDGE_BMP",
+          "width": 48,
+          "height": 48,
+          "frameWidth": 48,
+          "frameHeight": 48,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            4,
+            2,
+            4
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 134,
+          "sha256": "2afeb2d52cd8c36735efba0cc35c5979b0d0bcdaaad0a0dcbb07fc7254ca6c23"
+        },
+        "scrollbar-thumb-vert-normal": {
+          "file": "winxp/scrollbar-thumb-vert-normal.png",
+          "role": "scrollbar-thumb-vert",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/scrollbar-thumb-vert-normal.png",
+          "resourceId": "REACTOS_SCROLLTHUMBVERTICAL_BMP",
+          "width": 15,
+          "height": 22,
+          "frameWidth": 15,
+          "frameHeight": 22,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            5,
+            5,
+            5,
+            5
+          ],
+          "contentMargins": [
+            0,
+            0,
+            4,
+            4
+          ],
+          "bytes": 106,
+          "sha256": "e0df55e1deb0626b8f9d7a42cd30da42975a3f0c1cb2971c3603a5bd4d067611"
+        },
+        "scrollbar-thumb-horz-normal": {
+          "file": "winxp/scrollbar-thumb-horz-normal.png",
+          "role": "scrollbar-thumb-horz",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/scrollbar-thumb-horz-normal.png",
+          "resourceId": "REACTOS_SCROLLTHUMBHORIZONTAL_BMP",
+          "width": 22,
+          "height": 16,
+          "frameWidth": 22,
+          "frameHeight": 16,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            5,
+            5,
+            5,
+            5
+          ],
+          "contentMargins": [
+            4,
+            4,
+            0,
+            0
+          ],
+          "bytes": 110,
+          "sha256": "09f8466d112d5c9e128a9880265d8c91cfd3885c775918341edb4f0dd17bda2b"
+        },
+        "scrollbar-track-vert": {
+          "file": "winxp/scrollbar-track-vert.png",
+          "role": "scrollbar-track-vert",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/scrollbar-track-vert.png",
+          "resourceId": "REACTOS_SCROLLSHAFTVERTICAL_BMP",
+          "width": 15,
+          "height": 17,
+          "frameWidth": 15,
+          "frameHeight": 17,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            1,
+            1,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 95,
+          "sha256": "ae204a62c43a6ddf4b17320377073f25074709d40283a6a59fae295d1cb163eb"
+        },
+        "menu-bar-bg": {
+          "file": "winxp/menu-bar-bg.png",
+          "role": "menu-bar",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/menu-bar-bg.png",
+          "resourceId": "SYSMETRICS_MENUBAR",
+          "width": 4,
+          "height": 4,
+          "frameWidth": 4,
+          "frameHeight": 4,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 77,
+          "sha256": "2b99f3bcc39e6e2fad3645ac6499b9f1c157c280580cc135a8bc2ffbe878b333"
+        },
+        "menu-popup-item-hover": {
+          "file": "winxp/menu-popup-item-hover.png",
+          "role": "menu-popup-item-hover",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/winxp/menu-popup-item-hover.png",
+          "resourceId": "SYSMETRICS_MENUHILIGHT",
+          "width": 4,
+          "height": 4,
+          "frameWidth": 4,
+          "frameHeight": 4,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 77,
+          "sha256": "5b436c7eff64fc81a7b810a28687c9cae6912dcdd9e95af4a154cc69be5c66e5"
+        }
+      }
+    },
+    "win81": {
+      "edition": "win81",
+      "sourcePath": "themes/msstyles/win81",
+      "upstreamSource": "edge:/srv/static/pages.eli.gift/vibedos/tiny81-x86.img (Windows/Resources/Themes/Aero/aero.msstyles)",
+      "format": "msstyles-atlas",
+      "colors": {
+        "scrollbar": "#c8c8c8",
+        "background": "#000000",
+        "activeCaption": "#99b4d1",
+        "inactiveCaption": "#bfcddb",
+        "menu": "#f0f0f0",
+        "window": "#ffffff",
+        "windowFrame": "#646464",
+        "menuText": "#000000",
+        "windowText": "#000000",
+        "captionText": "#000000",
+        "activeBorder": "#b4b4b4",
+        "inactiveBorder": "#f4f7fc",
+        "appWorkspace": "#ababab",
+        "highlight": "#3399ff",
+        "highlightText": "#ffffff",
+        "btnFace": "#f0f0f0",
+        "btnShadow": "#a0a0a0",
+        "grayText": "#6d6d6d",
+        "btnText": "#000000",
+        "inactiveCaptionText": "#000000",
+        "btnHighlight": "#ffffff",
+        "dkShadow3d": "#696969",
+        "light3d": "#e3e3e3",
+        "infoText": "#000000",
+        "infoBk": "#ffffe1",
+        "buttonAlternateFace": "#000000",
+        "hotTracking": "#0066cc",
+        "gradientActiveCaption": "#b9d1ea",
+        "gradientInactiveCaption": "#d7e4f2",
+        "menuHilight": "#3399ff",
+        "menuBar": "#f0f0f0",
+        "pushButtonText": "#000000",
+        "menuItemText": "#000000",
+        "menuItemHotText": "#000000",
+        "menuBarItemText": "#000000"
+      },
+      "partCount": 18,
+      "parts": {
+        "button-normal": {
+          "file": "win81/button-normal.png",
+          "role": "push-button-normal",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/button-normal.png",
+          "resourceId": 523,
+          "width": 13,
+          "height": 23,
+          "frameWidth": 13,
+          "frameHeight": 23,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            6,
+            6,
+            5,
+            5
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 129,
+          "sha256": "2f242927b9870d970afa01b2dd23c5efae0369b43c0e24d05a4a344e179f0040"
+        },
+        "button-hover": {
+          "file": "win81/button-hover.png",
+          "role": "push-button-hover",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/button-hover.png",
+          "resourceId": 523,
+          "width": 13,
+          "height": 23,
+          "frameWidth": 13,
+          "frameHeight": 23,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            6,
+            6,
+            5,
+            5
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 135,
+          "sha256": "d06457142d4a88d834a204bd233318ec1df497aeb94ae74d8fa8d7c379c4519a"
+        },
+        "button-pressed": {
+          "file": "win81/button-pressed.png",
+          "role": "push-button-pressed",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/button-pressed.png",
+          "resourceId": 523,
+          "width": 13,
+          "height": 23,
+          "frameWidth": 13,
+          "frameHeight": 23,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            6,
+            6,
+            5,
+            5
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 144,
+          "sha256": "8245565564dc1fce11fca424cc5c95ab1d055193d37c5b0ce7dda147b16d0bae"
+        },
+        "button-disabled": {
+          "file": "win81/button-disabled.png",
+          "role": "push-button-disabled",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/button-disabled.png",
+          "resourceId": 523,
+          "width": 13,
+          "height": 23,
+          "frameWidth": 13,
+          "frameHeight": 23,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            6,
+            6,
+            5,
+            5
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 119,
+          "sha256": "940f4e2dfa03a1f40fba81394200c78cf68be27c8bfb2dbba13b1bc6f08ee348"
+        },
+        "button-default": {
+          "file": "win81/button-default.png",
+          "role": "push-button-default",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/button-default.png",
+          "resourceId": 523,
+          "width": 13,
+          "height": 23,
+          "frameWidth": 13,
+          "frameHeight": 23,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            6,
+            6,
+            5,
+            5
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 128,
+          "sha256": "127f836a260e0e820dfc94aafcd9acb931e15da90cbf8b394e17798ce9247ac7"
+        },
+        "checkbox-unchecked-normal": {
+          "file": "win81/checkbox-unchecked-normal.png",
+          "role": "checkbox-unchecked",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/checkbox-unchecked-normal.png",
+          "resourceId": 509,
+          "width": 13,
+          "height": 13,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 96,
+          "sha256": "8dae45d63367ae514f706602b214d4f646923cb7eef3d531e92600be901347d5"
+        },
+        "checkbox-checked-normal": {
+          "file": "win81/checkbox-checked-normal.png",
+          "role": "checkbox-checked",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/checkbox-checked-normal.png",
+          "resourceId": 509,
+          "width": 13,
+          "height": 13,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 237,
+          "sha256": "73c789d8861434fc771e1c77b8890e5e0173e66e4ba0b910f24fa39f2d8171cf"
+        },
+        "radio-unchecked-normal": {
+          "file": "win81/radio-unchecked-normal.png",
+          "role": "radio-unchecked",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/radio-unchecked-normal.png",
+          "resourceId": 524,
+          "width": 13,
+          "height": 13,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 351,
+          "sha256": "8761f2e324bbb52c580a9c427d865f6b72dbeb2573ff1db5ec69f0f36927746b"
+        },
+        "radio-checked-normal": {
+          "file": "win81/radio-checked-normal.png",
+          "role": "radio-checked",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/radio-checked-normal.png",
+          "resourceId": 524,
+          "width": 13,
+          "height": 13,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 452,
+          "sha256": "90b334e89a2495f276539c1df90812397c516dc60e6bbab853ff568875e41a52"
+        },
+        "tab-normal": {
+          "file": "win81/tab-normal.png",
+          "role": "tab-item-normal",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/tab-normal.png",
+          "resourceId": 858,
+          "width": 5,
+          "height": 19,
+          "frameWidth": 5,
+          "frameHeight": 19,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            13,
+            4
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 102,
+          "sha256": "8ff55b7b77cb61a2fe57805ac275d321ce84a1fa2a5389de54cc9228ac73e83b"
+        },
+        "tab-hover": {
+          "file": "win81/tab-hover.png",
+          "role": "tab-item-hover",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/tab-hover.png",
+          "resourceId": 858,
+          "width": 5,
+          "height": 19,
+          "frameWidth": 5,
+          "frameHeight": 19,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            13,
+            4
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 105,
+          "sha256": "bcff7cb40d5b74058b3ff71435eb4f7ffc3ff0e7b40672bc082e57a1532bdff6"
+        },
+        "tab-selected": {
+          "file": "win81/tab-selected.png",
+          "role": "tab-item-selected",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/tab-selected.png",
+          "resourceId": 858,
+          "width": 5,
+          "height": 19,
+          "frameWidth": 5,
+          "frameHeight": 19,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            13,
+            4
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 96,
+          "sha256": "be44fbcf813ad25cca0bf5812f3e4ae210f2e6ad705a503666dec1e2079411eb"
+        },
+        "tab-pane": {
+          "file": "win81/tab-pane.png",
+          "role": "tab-pane",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/tab-pane.png",
+          "resourceId": 857,
+          "width": 5,
+          "height": 4,
+          "frameWidth": 5,
+          "frameHeight": 4,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            1,
+            3,
+            1,
+            2
+          ],
+          "contentMargins": [
+            4,
+            4,
+            4,
+            4
+          ],
+          "bytes": 99,
+          "sha256": "8d145cc63302c1af6cc673f8fa669661f0be33adc5af8ef884cbe9fcf237bbb0"
+        },
+        "scrollbar-thumb-vert-normal": {
+          "file": "win81/scrollbar-thumb-vert-normal.png",
+          "role": "scrollbar-thumb-vert",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/scrollbar-thumb-vert-normal.png",
+          "resourceId": 798,
+          "width": 17,
+          "height": 11,
+          "frameWidth": 17,
+          "frameHeight": 11,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            8,
+            8,
+            5,
+            5
+          ],
+          "contentMargins": [
+            0,
+            0,
+            4,
+            4
+          ],
+          "bytes": 87,
+          "sha256": "635ccd60bae0de4161ce4ebcd2c618897602b62e05ef3fbb3dc3a8141fe00356"
+        },
+        "scrollbar-thumb-horz-normal": {
+          "file": "win81/scrollbar-thumb-horz-normal.png",
+          "role": "scrollbar-thumb-horz",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/scrollbar-thumb-horz-normal.png",
+          "resourceId": 797,
+          "width": 20,
+          "height": 17,
+          "frameWidth": 20,
+          "frameHeight": 17,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            11,
+            8,
+            8,
+            8
+          ],
+          "contentMargins": [
+            4,
+            4,
+            1,
+            1
+          ],
+          "bytes": 97,
+          "sha256": "d4ffedd7eacb8e758ac178c55edcd3556020a0c92f48047d3401d199779a5077"
+        },
+        "scrollbar-track-vert": {
+          "file": "win81/scrollbar-track-vert.png",
+          "role": "scrollbar-track-vert",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/scrollbar-track-vert.png",
+          "resourceId": 791,
+          "width": 14,
+          "height": 1,
+          "frameWidth": 14,
+          "frameHeight": 1,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            10,
+            3,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 75,
+          "sha256": "6d4f6236d138d3ccad149e326b3b262b7d71e60b76b762ce00fb0cfb6b94861a"
+        },
+        "menu-bar-bg": {
+          "file": "win81/menu-bar-bg.png",
+          "role": "menu-bar",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/menu-bar-bg.png",
+          "resourceId": 1063,
+          "width": 3,
+          "height": 25,
+          "frameWidth": 3,
+          "frameHeight": 25,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            1,
+            1,
+            9,
+            15
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 87,
+          "sha256": "86cdeaf9cce76144dee824ae9ea6ad29d2b00f11e307c673f5219eb154012b8c"
+        },
+        "menu-popup-item-hover": {
+          "file": "win81/menu-popup-item-hover.png",
+          "role": "menu-popup-item-hover",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win81/menu-popup-item-hover.png",
+          "resourceId": 1074,
+          "width": 7,
+          "height": 7,
+          "frameWidth": 7,
+          "frameHeight": 7,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "contentMargins": [
+            0,
+            0,
+            1,
+            1
+          ],
+          "bytes": 98,
+          "sha256": "7090a825825ce310d7996321d8ae1f0f002181accfe60a0f7a44adbe4c20eb1c"
+        }
+      }
+    },
+    "win10": {
+      "edition": "win10",
+      "sourcePath": "themes/msstyles/win10",
+      "upstreamSource": "edge:/srv/static/pages.eli.gift/vibedos/tiny10-x86.img (Windows/Resources/Themes/Aero/aero.msstyles)",
+      "format": "msstyles-atlas",
+      "colors": {
+        "scrollbar": "#c8c8c8",
+        "background": "#000000",
+        "activeCaption": "#99b4d1",
+        "inactiveCaption": "#bfcddb",
+        "menu": "#f0f0f0",
+        "window": "#ffffff",
+        "windowFrame": "#646464",
+        "menuText": "#000000",
+        "windowText": "#000000",
+        "captionText": "#000000",
+        "activeBorder": "#b4b4b4",
+        "inactiveBorder": "#f4f7fc",
+        "appWorkspace": "#ababab",
+        "highlight": "#0078d7",
+        "highlightText": "#ffffff",
+        "btnFace": "#f0f0f0",
+        "btnShadow": "#a0a0a0",
+        "grayText": "#6d6d6d",
+        "btnText": "#000000",
+        "inactiveCaptionText": "#000000",
+        "btnHighlight": "#ffffff",
+        "dkShadow3d": "#696969",
+        "light3d": "#e3e3e3",
+        "infoText": "#000000",
+        "infoBk": "#ffffe1",
+        "buttonAlternateFace": "#000000",
+        "hotTracking": "#0066cc",
+        "gradientActiveCaption": "#b9d1ea",
+        "gradientInactiveCaption": "#d7e4f2",
+        "menuHilight": "#0078d7",
+        "menuBar": "#f0f0f0",
+        "pushButtonText": "#000000",
+        "menuItemText": "#000000",
+        "menuItemHotText": "#000000",
+        "menuBarItemText": "#000000"
+      },
+      "partCount": 18,
+      "parts": {
+        "button-normal": {
+          "file": "win10/button-normal.png",
+          "role": "push-button-normal",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/button-normal.png",
+          "resourceId": 526,
+          "width": 13,
+          "height": 11,
+          "frameWidth": 13,
+          "frameHeight": 11,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            6,
+            6,
+            5,
+            5
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 114,
+          "sha256": "8f322d1c6df3a86386a9fed67f2266252f5130c6609c8775f7eb0ce8b2a9ab76"
+        },
+        "button-hover": {
+          "file": "win10/button-hover.png",
+          "role": "push-button-hover",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/button-hover.png",
+          "resourceId": 526,
+          "width": 13,
+          "height": 11,
+          "frameWidth": 13,
+          "frameHeight": 11,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            6,
+            6,
+            5,
+            5
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 122,
+          "sha256": "7801a85c527bef17a3f5455095fa9f5279e18fe93f90a92b7e2156aac0c32b9d"
+        },
+        "button-pressed": {
+          "file": "win10/button-pressed.png",
+          "role": "push-button-pressed",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/button-pressed.png",
+          "resourceId": 526,
+          "width": 13,
+          "height": 11,
+          "frameWidth": 13,
+          "frameHeight": 11,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            6,
+            6,
+            5,
+            5
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 112,
+          "sha256": "6aea634287665b6859dfbfd6a81ad6b958fe17244e07461c27a20b00230b9cee"
+        },
+        "button-disabled": {
+          "file": "win10/button-disabled.png",
+          "role": "push-button-disabled",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/button-disabled.png",
+          "resourceId": 526,
+          "width": 13,
+          "height": 11,
+          "frameWidth": 13,
+          "frameHeight": 11,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            6,
+            6,
+            5,
+            5
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 114,
+          "sha256": "b7faa9ab008881de38dcb082c81f41c055c5a0183540b702c71cbd3a409161d2"
+        },
+        "button-default": {
+          "file": "win10/button-default.png",
+          "role": "push-button-default",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/button-default.png",
+          "resourceId": 526,
+          "width": 13,
+          "height": 11,
+          "frameWidth": 13,
+          "frameHeight": 11,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            6,
+            6,
+            5,
+            5
+          ],
+          "contentMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "bytes": 113,
+          "sha256": "9be3dead70f9c159bb37dd116080b481f1c0ed9e882f43d5a4c6956da41dbdcb"
+        },
+        "checkbox-unchecked-normal": {
+          "file": "win10/checkbox-unchecked-normal.png",
+          "role": "checkbox-unchecked",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/checkbox-unchecked-normal.png",
+          "resourceId": 508,
+          "width": 13,
+          "height": 13,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 96,
+          "sha256": "a759c2a5199536c9bc0ee24adec327c6e178bcb149f9e8d9d4dba872da553c0e"
+        },
+        "checkbox-checked-normal": {
+          "file": "win10/checkbox-checked-normal.png",
+          "role": "checkbox-checked",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/checkbox-checked-normal.png",
+          "resourceId": 508,
+          "width": 13,
+          "height": 13,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 188,
+          "sha256": "12d9542cf347aa1fcd2b329521d572dfa9b8097235ce9e793dccc353fdbfd75d"
+        },
+        "radio-unchecked-normal": {
+          "file": "win10/radio-unchecked-normal.png",
+          "role": "radio-unchecked",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/radio-unchecked-normal.png",
+          "resourceId": 527,
+          "width": 13,
+          "height": 13,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 339,
+          "sha256": "df5366b9be665e35c19d4334fccd9e0975a1ea855090f23f8efdeaec46311de4"
+        },
+        "radio-checked-normal": {
+          "file": "win10/radio-checked-normal.png",
+          "role": "radio-checked",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/radio-checked-normal.png",
+          "resourceId": 527,
+          "width": 13,
+          "height": 13,
+          "frameWidth": 13,
+          "frameHeight": 13,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 451,
+          "sha256": "5ce65a469298a483fb2612658811b46b64abf5e41e106d62b207647f52f39440"
+        },
+        "tab-normal": {
+          "file": "win10/tab-normal.png",
+          "role": "tab-item-normal",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/tab-normal.png",
+          "resourceId": 982,
+          "width": 5,
+          "height": 19,
+          "frameWidth": 5,
+          "frameHeight": 19,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            13,
+            4
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 87,
+          "sha256": "2f32cb242e6d5498def9a90079975ca6474b9674c2146ce653f27355349b4e44"
+        },
+        "tab-hover": {
+          "file": "win10/tab-hover.png",
+          "role": "tab-item-hover",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/tab-hover.png",
+          "resourceId": 982,
+          "width": 5,
+          "height": 19,
+          "frameWidth": 5,
+          "frameHeight": 19,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            13,
+            4
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 87,
+          "sha256": "91dee10bb36165b2c67d7303d811f16139781db73642b9bf32b53e294ff3d45a"
+        },
+        "tab-selected": {
+          "file": "win10/tab-selected.png",
+          "role": "tab-item-selected",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/tab-selected.png",
+          "resourceId": 982,
+          "width": 5,
+          "height": 19,
+          "frameWidth": 5,
+          "frameHeight": 19,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            2,
+            2,
+            13,
+            4
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 96,
+          "sha256": "77b6803e873689e9f84d2b51d3c01740fbe2d0d9187b9fe825e25e79964fb692"
+        },
+        "tab-pane": {
+          "file": "win10/tab-pane.png",
+          "role": "tab-pane",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/tab-pane.png",
+          "resourceId": 981,
+          "width": 5,
+          "height": 4,
+          "frameWidth": 5,
+          "frameHeight": 4,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            1,
+            3,
+            1,
+            2
+          ],
+          "contentMargins": [
+            4,
+            4,
+            4,
+            4
+          ],
+          "bytes": 101,
+          "sha256": "5a9fa1dd67ced6ade430d3aaf950cc70e1b2f3e8685026bbd3a9c8efd9b378db"
+        },
+        "scrollbar-thumb-vert-normal": {
+          "file": "win10/scrollbar-thumb-vert-normal.png",
+          "role": "scrollbar-thumb-vert",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/scrollbar-thumb-vert-normal.png",
+          "resourceId": 908,
+          "width": 17,
+          "height": 11,
+          "frameWidth": 17,
+          "frameHeight": 11,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            8,
+            8,
+            5,
+            5
+          ],
+          "contentMargins": [
+            0,
+            0,
+            4,
+            4
+          ],
+          "bytes": 87,
+          "sha256": "635ccd60bae0de4161ce4ebcd2c618897602b62e05ef3fbb3dc3a8141fe00356"
+        },
+        "scrollbar-thumb-horz-normal": {
+          "file": "win10/scrollbar-thumb-horz-normal.png",
+          "role": "scrollbar-thumb-horz",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/scrollbar-thumb-horz-normal.png",
+          "resourceId": 907,
+          "width": 20,
+          "height": 17,
+          "frameWidth": 20,
+          "frameHeight": 17,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            11,
+            8,
+            8,
+            8
+          ],
+          "contentMargins": [
+            4,
+            4,
+            1,
+            1
+          ],
+          "bytes": 97,
+          "sha256": "d4ffedd7eacb8e758ac178c55edcd3556020a0c92f48047d3401d199779a5077"
+        },
+        "scrollbar-track-vert": {
+          "file": "win10/scrollbar-track-vert.png",
+          "role": "scrollbar-track-vert",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/scrollbar-track-vert.png",
+          "resourceId": 899,
+          "width": 14,
+          "height": 1,
+          "frameWidth": 14,
+          "frameHeight": 1,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            10,
+            3,
+            0,
+            0
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 75,
+          "sha256": "6d4f6236d138d3ccad149e326b3b262b7d71e60b76b762ce00fb0cfb6b94861a"
+        },
+        "menu-bar-bg": {
+          "file": "win10/menu-bar-bg.png",
+          "role": "menu-bar",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/menu-bar-bg.png",
+          "resourceId": 1272,
+          "width": 3,
+          "height": 25,
+          "frameWidth": 3,
+          "frameHeight": 25,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            1,
+            1,
+            9,
+            15
+          ],
+          "contentMargins": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bytes": 87,
+          "sha256": "3b66caca54ac0806b20896b5e813b9ffe2df717b5a822c5ccde4e10cb82133a2"
+        },
+        "menu-popup-item-hover": {
+          "file": "win10/menu-popup-item-hover.png",
+          "role": "menu-popup-item-hover",
+          "sourceType": "staged-msstyles-atlas",
+          "originPath": "themes/msstyles/win10/menu-popup-item-hover.png",
+          "resourceId": 1285,
+          "width": 7,
+          "height": 7,
+          "frameWidth": 7,
+          "frameHeight": 7,
+          "imageCount": 1,
+          "imageLayout": "single",
+          "sizingType": "stretch",
+          "sizingMargins": [
+            3,
+            3,
+            3,
+            3
+          ],
+          "contentMargins": [
+            0,
+            0,
+            1,
+            1
+          ],
+          "bytes": 79,
+          "sha256": "cdfff1abc258215ba3a0f900c6d9b21b217fddea76d3a101a89320ba92651652"
+        }
+      }
+    }
+  }
+}

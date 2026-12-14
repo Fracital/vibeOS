@@ -166,6 +166,9 @@ const ICON_ID_OPENCODE: u32 = 46;
 const ICON_ID_ANTIGRAVITY: u32 = 47;
 const ICON_ID_VESKTOP: u32 = 48;
 const ICON_ID_PRISM_LAUNCHER: u32 = 49;
+const ICON_ID_NOTEPADPP: u32 = 50;
+const ICON_ID_DEVCPP: u32 = 51;
+const ICON_ID_IDAFREE: u32 = 52;
 
 const WINDOW_ANIM_DURATION_MS: f32 = 150.0;
 const TOOLTIP_INITIAL_DELAY_MS: f32 = 500.0;
@@ -12355,9 +12358,9 @@ fn host_app_icon_id(host_id: &str) -> Option<u32> {
 		"prism-launcher" | "prism" | "prismlauncher" | "prism launcher" | "prism launcher (mc)" | "minecraft" => {
 			Some(ICON_ID_PRISM_LAUNCHER)
 		}
-		"vapp-idafree" | "idafree" | "ida free" => Some(ICON_ID_COMPUTER),
-		"vapp-notepadpp" | "notepadpp" | "notepad++" => Some(ICON_ID_NOTEPAD),
-		"vapp-dev-cpp" | "devcpp" | "dev-cpp" | "dev-c++" => Some(ICON_ID_CMD),
+		"vapp-idafree" | "idafree" | "ida free" => Some(ICON_ID_IDAFREE),
+		"vapp-notepadpp" | "notepadpp" | "notepad++" => Some(ICON_ID_NOTEPADPP),
+		"vapp-dev-cpp" | "devcpp" | "dev-cpp" | "dev-c++" => Some(ICON_ID_DEVCPP),
 		_ => None,
 	}
 }
