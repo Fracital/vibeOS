@@ -5,6 +5,14 @@
 pub mod canvas;
 pub mod rc;
 pub mod tools;
+pub mod wndproc;
+
+pub use wndproc::{
+    apply_flip_rotate, apply_image_attributes, apply_stretch_skew, edit_color_hook,
+    help_fix_control_proc, help_fix_dialog_proc, my_afx_comm_dlg_proc, remove_help_fix_hook,
+    select_color_hook, set_help_fix_hook, CPageSetupData, ColorDialogHookState, FlipRotateOp,
+    HelpFixState, MsPaintAction, MsPaintWindowState, PreviewRect, TextFormatState,
+};
 
 use canvas::{PaintCanvas, Rgba};
 use rc::{
@@ -85,6 +93,7 @@ impl MsPaintApp {
             return true;
         }
         match cmd_id {
+            // PORT-REF: mspaint.exe:ID_FILE_NEW
             ID_FILE_NEW => {
                 let w = self.canvas.width;
                 let h = self.canvas.height;
@@ -92,8 +101,11 @@ impl MsPaintApp {
                 self.tools.on_cancel();
                 true
             }
+            // PORT-REF: mspaint.exe:ID_EDIT_UNDO
             ID_EDIT_UNDO => self.canvas.do_undo(),
+            // PORT-REF: mspaint.exe:ID_EDIT_REDO
             ID_EDIT_REDO => self.canvas.do_redo(),
+            // PORT-REF: mspaint.exe:ID_EDIT_CLEAR
             ID_EDIT_CLEAR => {
                 if let Some(sel) = self.tools.selection.take() {
                     self.canvas.push_undo("Clear Selection");
@@ -113,6 +125,7 @@ impl MsPaintApp {
                 }
                 true
             }
+            // PORT-REF: mspaint.exe:ID_EDIT_SELECT_ALL
             ID_EDIT_SELECT_ALL => {
                 self.tools.select_tool(ToolKind::Select);
                 self.tools.selection = Some(SelectionRect {
@@ -123,10 +136,12 @@ impl MsPaintApp {
                 });
                 true
             }
+            // PORT-REF: mspaint.exe:ID_VIEW_TOOL_BOX
             ID_VIEW_TOOL_BOX => {
                 self.show_toolbox = !self.show_toolbox;
                 true
             }
+            // PORT-REF: mspaint.exe:ID_VIEW_COLOR_BOX
             ID_VIEW_COLOR_BOX => {
                 self.show_colorbox = !self.show_colorbox;
                 true
@@ -135,34 +150,42 @@ impl MsPaintApp {
                 self.show_statusbar = !self.show_statusbar;
                 true
             }
+            // PORT-REF: mspaint.exe:ID_VIEW_TEXT_TOOLBAR
             ID_VIEW_TEXT_TOOLBAR => {
                 self.show_text_toolbar = !self.show_text_toolbar;
                 true
             }
+            // PORT-REF: mspaint.exe:ID_VIEW_THUMBNAIL
             ID_VIEW_THUMBNAIL => {
                 self.show_thumbnail = !self.show_thumbnail;
                 true
             }
+            // PORT-REF: mspaint.exe:ID_VIEW_ZOOM_100
             ID_VIEW_ZOOM_100 => {
                 self.canvas.set_zoom(1);
                 true
             }
+            // PORT-REF: mspaint.exe:ID_VIEW_ZOOM_400
             ID_VIEW_ZOOM_400 => {
                 self.canvas.set_zoom(4);
                 true
             }
+            // PORT-REF: mspaint.exe:ID_VIEW_GRID
             ID_VIEW_GRID => {
                 self.canvas.toggle_grid();
                 true
             }
+            // PORT-REF: mspaint.exe:ID_IMAGE_INVERT_COLORS
             ID_IMAGE_INVERT_COLORS => {
                 self.canvas.invert_colors();
                 true
             }
+            // PORT-REF: mspaint.exe:ID_IMAGE_CLEAR_IMAGE
             ID_IMAGE_CLEAR_IMAGE => {
                 self.canvas.clear_image(self.tools.bg_color);
                 true
             }
+            // PORT-REF: mspaint.exe:IDM_TGLOPAQUE
             IDM_TGLOPAQUE => {
                 self.canvas.draw_opaque = !self.canvas.draw_opaque;
                 true
@@ -406,5 +429,111 @@ mod tests {
         canvas.resize_attributes(6, 6, Rgba::BLACK);
         assert_eq!((canvas.width, canvas.height), (6, 6));
         assert_eq!(canvas.get_pixel(5, 5), Some(Rgba::BLACK));
+    }
+
+    #[test]
+    fn page_setup_and_paint_hooks_match_nt51() {
+        use wndproc::*;
+
+        let mut ps = CPageSetupData::default();
+        assert_eq!(ps.page_setup_hook(WM_INITDIALOG, 0, 0), 0);
+        assert!(ps.dialog_bound);
+        assert_eq!(ps.percent_text_limit, 4);
+        assert_eq!(ps.pages_wide_limit, 2);
+        assert_eq!(ps.pages_tall_limit, 2);
+
+        // Toggle centering and fit-to scaling
+        assert_eq!(
+            ps.page_setup_hook(WM_COMMAND, IDC_HORIZONTALLY as usize, 0),
+            1
+        );
+        assert!(ps.center_horizontally);
+        assert_eq!(
+            ps.page_setup_hook(WM_COMMAND, IDC_VERTICALLY as usize, 0),
+            1
+        );
+        assert!(ps.center_vertically);
+        assert_eq!(ps.page_setup_hook(WM_COMMAND, IDC_FIT_TO as usize, 0), 1);
+        assert!(ps.scale_fit_to);
+
+        let en_change_wide = ((EN_CHANGE as usize) << 16) | (IDC_PAGES_WIDE as usize);
+        assert_eq!(ps.page_setup_hook(WM_COMMAND, en_change_wide, 2), 1);
+        assert_eq!(ps.fit_to_pages_wide, 2);
+
+        // PagePaintHook computes scaled centered preview rectangle.
+        assert_eq!(ps.page_paint_hook(WM_PSD_PAGESETUPDLG, None), 0);
+        assert_eq!(
+            ps.page_paint_hook(WM_PSD_GREEKTEXTRECT, Some(PreviewRect::new(10, 20, 110, 170))),
+            1
+        );
+        let painted = ps.last_painted_image_rect.expect("preview rect painted");
+        assert!(painted.width() > 0 && painted.height() > 0);
+    }
+
+    #[test]
+    fn color_dialog_and_help_fix_hooks() {
+        use wndproc::*;
+
+        // MyAfxCommDlgProc returns 0 for NULL hwnd, forwards WM_SETFONT/WM_INITDIALOG otherwise.
+        let mut ch = ColorDialogHookState::default();
+        assert_eq!(my_afx_comm_dlg_proc(&mut ch, WM_INITDIALOG, 0, 0), 0);
+        ch.hwnd = 0x1000;
+        assert_eq!(edit_color_hook(&mut ch, WM_INITDIALOG, 0, 0), 1);
+        assert_eq!(ch.window_title, "Edit Colors");
+        assert_eq!(ch.afx_dlg_proc_calls, 1);
+
+        assert_eq!(select_color_hook(&mut ch, WM_INITDIALOG, 0, 0), 1);
+        assert_eq!(ch.window_title, "Select Color");
+        assert_eq!(ch.afx_dlg_proc_calls, 2);
+
+        // HelpFixControlProc and HelpFixDialogProc route WM_HELP appropriately.
+        let mut hf = HelpFixState::default();
+        set_help_fix_hook(&mut hf);
+        assert!(hf.hook_installed);
+        assert_eq!(help_fix_control_proc(&mut hf, WM_HELP, 0, 0), 1);
+        assert_eq!(hf.def_window_proc_calls, 1);
+        assert_eq!(help_fix_control_proc(&mut hf, WM_PAINT, 0, 0), 0);
+        assert_eq!(hf.afx_wnd_proc_calls, 1);
+
+        hf.has_permanent_cwnd = true;
+        assert_eq!(help_fix_dialog_proc(&mut hf, WM_HELP, 0, 0), 1);
+        assert_eq!(hf.call_dwp_calls, 1);
+        remove_help_fix_hook(&mut hf);
+        assert!(!hf.hook_installed);
+    }
+
+    #[test]
+    fn mspaint_window_state_clipboard_and_commands() {
+        use rc::{ID_EDIT_COPY, ID_EDIT_PASTE};
+        use wndproc::*;
+
+        let mut win = MsPaintWindowState::new(16, 16);
+        win.handle_message(WM_CREATE, 0, 0);
+        assert!(win.help_fix.hook_installed);
+
+        let red = Rgba::from_rgb(255, 0, 0);
+        win.app.canvas.set_pixel(0, 0, red);
+        win.app.tools.selection = Some(SelectionRect {
+            left: 0,
+            top: 0,
+            right: 3,
+            bottom: 3,
+        });
+        assert_eq!(win.handle_message(WM_COMMAND, ID_EDIT_COPY as usize, 0), 0);
+        assert!(win.clipboard.is_some());
+
+        win.app.canvas.clear_image(Rgba::WHITE);
+        assert_eq!(win.app.canvas.get_pixel(0, 0), Some(Rgba::WHITE));
+        assert_eq!(win.handle_message(WM_COMMAND, ID_EDIT_PASTE as usize, 0), 0);
+        assert_eq!(win.app.canvas.get_pixel(0, 0), Some(red));
+
+        assert_eq!(win.handle_message(WM_COMMAND, ID_TEXT_BOLD as usize, 0), 0);
+        assert!(win.text_format.bold);
+        assert_eq!(win.handle_message(WM_COMMAND, ID_TEXT_PLAIN as usize, 0), 0);
+        assert!(!win.text_format.bold);
+
+        win.handle_message(WM_DESTROY, 0, 0);
+        assert!(!win.help_fix.hook_installed);
+        assert!(win.is_closed);
     }
 }

@@ -27,4 +27,5 @@ pub mod shell_dialogs;
 pub mod start_menu_exact;
 pub mod strict_hwnd_verifier;
 pub mod taskmgr;
+pub mod text_render;
 pub mod wordpad_regedit;

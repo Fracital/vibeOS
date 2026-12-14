@@ -11,6 +11,7 @@ const {
 	ELECTRON_WINDOWS_APP_LIST,
 	ElectronWindowsHost,
 	IFRAME_CURSOR_STYLE_ID,
+	buildCaptionButtonSvg,
 	buildEditionCursorStylesheet,
 	clampWindowBounds,
 	cursorEraSetForEdition,
@@ -234,6 +235,7 @@ test('ELECTRON_WINDOWS_APPS defines all 7 apps with valid public assets and Wind
 		}
 	}
 
+	assert.equal(ELECTRON_WINDOWS_APPS['prism-launcher'].launchMode, 'real-launcher');
 	assert.equal(ELECTRON_WINDOWS_APPS.vscode.bootUrl, '/electron-apps/vscode/app/index.html');
 	assert.equal(ELECTRON_WINDOWS_APPS.opencode.bootUrl, '/electron-apps/opencode/app/boot.html');
 	assert.equal(ELECTRON_WINDOWS_APPS.vesktop.bootUrl, '/electron-apps/vesktop/app.asar');
@@ -275,7 +277,7 @@ test('resolveWindowsEditionChrome maps all 15 Windows editions (0..=14) to exact
 		[8, 'win7', 'vbe-era-win7', 40, 30, 6, false],
 		[9, 'win81', 'vbe-era-win81', 40, 28, 0, true],
 		[10, 'win81', 'vbe-era-win81', 40, 28, 0, true],
-		[11, 'win10', 'vbe-era-win10', 40, 30, 0, false],
+		[11, 'win10', 'vbe-era-win10', 40, 32, 0, false],
 		[12, 'win11', 'vbe-era-win11', 48, 32, 8, false],
 		[13, 'win101', 'vbe-era-win101', 0, 20, 0, true],
 		[14, 'win101', 'vbe-era-win101', 0, 20, 0, true],
@@ -291,6 +293,11 @@ test('resolveWindowsEditionChrome maps all 15 Windows editions (0..=14) to exact
 		assert.equal(m.cornerRadius, cornerRadius, `cornerRadius mismatch for ${id}`);
 		assert.equal(m.centeredTitle, centeredTitle, `centeredTitle mismatch for ${id}`);
 	}
+
+	// Win 7 Aero uses 47x20 Close button in the unified caption pill.
+	const win7 = resolveWindowsEditionChrome(8);
+	assert.equal(win7.closeButtonWidth, 47);
+	assert.equal(win7.closeButtonHeight, 20);
 
 	// Win 8.1 specifically uses 45x20 red Close button.
 	const win81 = resolveWindowsEditionChrome(10);
@@ -312,7 +319,7 @@ test('clampWindowBounds keeps titlebar reachable and above guest taskbar', () =>
 	assert.equal(clamped.height, 600);
 });
 
-test('ElectronWindowsHost opens all 7 apps across all 15 editions with controls, non-sandboxed iframes, and Prism Launcher UI', () => {
+test('ElectronWindowsHost opens all 7 apps across all 15 editions with SVG caption buttons, era chrome, and real Prism Launcher routing', async () => {
 	const doc = createMockDocument();
 	const screen = doc.createElement('div');
 	screen.className = 'vibebox-screen';
@@ -322,7 +329,10 @@ test('ElectronWindowsHost opens all 7 apps across all 15 editions with controls,
 	const host = new ElectronWindowsHost(screen);
 	assert.equal(screen.children.length, 1);
 	assert.equal(screen.children[0].dataset.electronWindowsOverlay, 'true');
-	assert.ok(doc.getElementById('vbe-electron-windows-style'));
+	const styleEl = doc.getElementById('vbe-electron-windows-style');
+	assert.ok(styleEl);
+	assert.equal(styleEl.textContent.includes('.vbe-prism'), false, 'fake .vbe-prism CSS must be removed');
+	assert.equal(styleEl.textContent.includes('.vbe-prism-dot'), false, 'fake green .vbe-prism-dot CSS must be removed');
 
 	// Verify opening every app across every edition 0..=14.
 	for (let editionId = 0; editionId <= 14; editionId++) {
@@ -333,21 +343,24 @@ test('ElectronWindowsHost opens all 7 apps across all 15 editions with controls,
 		assert.equal(handle.appId, appSpec.id);
 		assert.equal(handle.editionId, editionId);
 		assert.ok(handle.element.classList.contains(expectedChrome.chromeClass));
+		assert.equal(handle.element.dataset.vbeEditionKey, expectedChrome.editionKey);
 
 		const resizeHandles = findAll(handle.element, (n) => Boolean(n.dataset?.resizeDir));
 		assert.equal(resizeHandles.length, 8, 'expected 8-edge resize handles');
 
+		// Caption buttons must render crisp inline SVG glyphs, never raw text placeholders.
+		const capBtns = findAll(handle.element, (n) => n.classList.contains('vbe-cap-btn'));
+		assert.equal(capBtns.length, 3);
+		for (const btn of capBtns) {
+			assert.ok(btn.innerHTML.includes('<svg'), `expected inline SVG in caption button for edition ${editionId}`);
+			assert.equal(btn.textContent, '', 'caption button must not use raw text glyphs');
+		}
+
 		if (appSpec.id === 'prism-launcher') {
+			const fakePrism = findAll(handle.element, (n) => n.classList.contains('vbe-prism'));
+			assert.equal(fakePrism.length, 0, 'fake .vbe-prism HTML stub must be removed');
 			const text = collectText(handle.element);
-			assert.ok(text.includes('1.21.4 Fabric'));
-			assert.ok(text.includes('1.20.4 Forge'));
-			assert.ok(text.includes('1.12.2 Modpack'));
-			assert.ok(text.includes('Beta 1.7.3'));
-			assert.ok(text.includes('Darcy Reed'));
-			assert.ok(text.includes('Launch'));
-			assert.ok(text.includes('Add Instance'));
-			assert.ok(text.includes('Mods'));
-			assert.ok(text.includes('Settings'));
+			assert.equal(text.includes('Darcy Reed'), false, 'fake hardcoded Prism UI must be removed');
 		} else {
 			const iframes = findAll(handle.element, (n) => n.tagName === 'IFRAME');
 			assert.equal(iframes.length, 1);
@@ -363,7 +376,35 @@ test('ElectronWindowsHost opens all 7 apps across all 15 editions with controls,
 		handle.close();
 	}
 
-	// Verify Z-order focus, minimize/restore, maximize/restore above taskbar, closeAll, dispose.
+	// Verify prism-launcher delegates to the real launcher hook (same path as vscode/claude/etc.).
+	let prismLaunchedId = null;
+	let prismMounted = false;
+	const delegatedHost = new ElectronWindowsHost(screen, {
+		launchElectronApp: async (appId, api) => {
+			prismLaunchedId = appId;
+			api.openWindow({
+				title: 'Minecraft Launcher',
+				render(win) {
+					const el = doc.createElement('div');
+					el.className = 'mclauncher';
+					win.content.appendChild(el);
+					prismMounted = true;
+					return () => el.remove();
+				},
+			});
+		},
+	});
+	const prismHandle = delegatedHost.openApp('prism-launcher', 8);
+	assert.ok(prismHandle);
+	await Promise.resolve();
+	await Promise.resolve();
+	assert.equal(prismLaunchedId, 'prism-launcher');
+	assert.equal(prismMounted, true);
+	assert.equal(findAll(prismHandle.element, (n) => n.classList.contains('mclauncher')).length, 1);
+	prismHandle.close();
+	delegatedHost.dispose();
+
+	// Verify Z-order focus, minimize/restore, maximize/restore SVG glyph swap, closeAll, dispose.
 	const w1 = host.openApp('vscode', 12);
 	const w2 = host.openApp('prism-launcher', 12);
 	assert.ok(w1 && w2);
@@ -373,12 +414,18 @@ test('ElectronWindowsHost opens all 7 apps across all 15 editions with controls,
 	w1.focus();
 	assert.ok(Number(w1.element.style.zIndex) > Number(w2.element.style.zIndex));
 
+	const maxBtn = findAll(w1.element, (n) => n.classList.contains('vbe-cap-max'))[0];
+	assert.ok(maxBtn);
+	assert.equal(maxBtn.innerHTML, buildCaptionButtonSvg('win11', 'max'));
+
 	w1.toggleMaximize();
 	assert.equal(w1.isMaximized(), true);
 	assert.deepEqual(w1.getBounds(), { x: 0, y: 0, width: 1280, height: 800 - 48 });
+	assert.equal(maxBtn.innerHTML, buildCaptionButtonSvg('win11', 'restore'));
 
 	w1.toggleMaximize();
 	assert.equal(w1.isMaximized(), false);
+	assert.equal(maxBtn.innerHTML, buildCaptionButtonSvg('win11', 'max'));
 
 	w2.minimize();
 	assert.equal(w2.isMinimized(), true);
@@ -393,6 +440,19 @@ test('ElectronWindowsHost opens all 7 apps across all 15 editions with controls,
 	host.dispose();
 	assert.equal(screen.children.length, 0);
 	assert.equal(host.openApp('vscode', 11), null);
+});
+
+test('buildCaptionButtonSvg generates crisp inline SVGs for every Windows era and caption state', () => {
+	const eras = ['win101', 'win31', 'win9x', 'winxp', 'win7', 'win81', 'win10', 'win11'];
+	const kinds = ['min', 'max', 'restore', 'close'];
+	for (const era of eras) {
+		for (const kind of kinds) {
+			const svg = buildCaptionButtonSvg(era, kind);
+			assert.ok(svg.startsWith('<svg '), `expected <svg> for ${era}/${kind}`);
+			assert.ok(svg.endsWith('</svg>'), `expected </svg> for ${era}/${kind}`);
+			assert.ok(svg.includes('class="vbe-cap-svg"'), `expected vbe-cap-svg class for ${era}/${kind}`);
+		}
+	}
 });
 
 test('ELECTRON_WINDOWS_APPS payload, manifest, source, license, and stamp URLs exist and parse', () => {

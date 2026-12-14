@@ -3,11 +3,25 @@
 
 #![forbid(unsafe_code)]
 
+pub mod dialogs_extra;
+pub mod editions;
 pub mod pages_full;
 pub mod rc;
 pub mod state;
 pub mod wndproc;
 
+pub use dialogs_extra::{
+    center_dlg, check_parent_deferrals, daves_frame_wnd_proc, list_view_wnd_proc, lv_get_view_rgn,
+    on_settings_change, shadow_warn_wnd_proc, show_running_instance, subclass_list_view,
+    usr_dialog_proc, CUsrDialog, DavesFrameState, ListViewSubclassState, LocaleFormatSettings,
+    ShadowWarnState, WinRect, KBDALT, KBDCTRL, KBDSHIFT, WS_CLIPSIBLINGS,
+};
+
+pub use editions::{
+    compute_era_taskmgr_layout, render_era_taskmgr_rgba32, EraButtonHit, EraButtonId,
+    EraProcessEntry, EraRect, EraServiceEntry, EraStartupEntry, EraTab, EraTabHit,
+    EraTaskMgrAction, EraTaskMgrLayout, EraTaskMgrState, PerfResource, TaskMgrEra,
+};
 pub use pages_full::{
     affinity_dlg_proc, apply_affinity_dialog, col_select_dlg_proc, compute_net_auto_scale,
     net_col_select_dlg_proc, net_page_proc, new_desk_dlg_proc, next_available_desktop_name,
@@ -329,5 +343,98 @@ mod tests {
         mgr.perf.commit_limit_k = 2048 * 1024;
         mgr.update_status_bar();
         assert_eq!(mgr.status_bar.pane_commit, "Commit Charge: 512M / 2048M");
+    }
+
+    #[test]
+    fn usr_dialog_proc_init_ok_cancel_and_command() {
+        let mut dlg = CUsrDialog::new(201);
+        assert_eq!(usr_dialog_proc(&mut dlg, WM_INITDIALOG, 0, 0), 0);
+        assert!(dlg.initialized);
+
+        // Non-OK/Cancel control notification routes to OnCommand.
+        let wp = (3usize << 16) | 1050usize;
+        assert_eq!(usr_dialog_proc(&mut dlg, WM_COMMAND, wp, 0), 0);
+        assert_eq!(dlg.last_command, Some((3, 1050)));
+        assert_eq!(dlg.ended_with, None);
+
+        // IDOK calls OnOk and ends dialog with IDOK.
+        assert_eq!(usr_dialog_proc(&mut dlg, WM_COMMAND, IDOK as usize, 0), 1);
+        assert_eq!(dlg.ok_count, 1);
+        assert_eq!(dlg.ended_with, Some(IDOK));
+
+        // IDCANCEL ends dialog with IDCANCEL without invoking OnOk.
+        assert_eq!(
+            usr_dialog_proc(&mut dlg, WM_COMMAND, IDCANCEL as usize, 0),
+            1
+        );
+        assert_eq!(dlg.ok_count, 1);
+        assert_eq!(dlg.ended_with, Some(IDCANCEL));
+    }
+
+    #[test]
+    fn daves_frame_and_list_view_wndprocs() {
+        let mut frame = DavesFrameState::default();
+        assert_eq!(daves_frame_wnd_proc(&mut frame, WM_CREATE, 0, 0), 0);
+        assert_ne!(frame.style & WS_CLIPSIBLINGS, 0);
+        assert_eq!(frame.forwarded_to_button.len(), 1);
+
+        assert_eq!(daves_frame_wnd_proc(&mut frame, WM_ERASEBKGND, 1, 0), 1);
+        assert_eq!(frame.def_erase_called, 1);
+        assert_eq!(frame.forwarded_to_button.len(), 1);
+
+        let mut lv = ListViewSubclassState::default();
+        subclass_list_view(&mut lv);
+        assert!(lv.subclassed);
+        lv.client_rect = WinRect::new(0, 0, 200, 100);
+        lv.item_rects = vec![WinRect::new(0, 0, 200, 20), WinRect::new(0, 20, 200, 40)];
+        assert_eq!(list_view_wnd_proc(&mut lv, WM_ERASEBKGND, 0, 0), 1);
+        // Each 200x20 item is inset by cx_edge=2 on left -> 198x20 each = 7920 covered out of 20000.
+        assert_eq!(lv.last_erased_uncovered_area, 20_000 - 2 * 198 * 20);
+
+        list_view_wnd_proc(&mut lv, WM_SYSCOLORCHANGE, 0x0011_2233, 0);
+        assert_eq!(lv.window_bg_color, 0x0011_2233);
+        assert!(lv.invalidated);
+    }
+
+    #[test]
+    fn shadow_warn_center_and_parent_deferrals() {
+        let mut sw = ShadowWarnState {
+            desktop_rect: WinRect::new(0, 0, 1024, 768),
+            work_area: WinRect::new(0, 0, 1024, 738),
+            dialog_rect: WinRect::new(0, 0, 300, 120),
+            centered: false,
+        };
+        assert_eq!(shadow_warn_wnd_proc(&mut sw, WM_INITDIALOG, 0, 0), 0);
+        assert!(sw.centered);
+        assert_eq!(sw.dialog_rect, WinRect::new(362, 324, 662, 444));
+
+        // Clamping when dialog is larger or center falls outside work area.
+        let clamped = center_dlg(
+            WinRect::new(900, 700, 1200, 900),
+            WinRect::new(10, 20, 800, 600),
+            WinRect::new(0, 0, 300, 100),
+        );
+        assert_eq!(clamped.left, 490);
+        assert_eq!(clamped.top, 480);
+
+        let mut mgr = sample_mgr();
+        mgr.options.current_page = TaskMgrPage::Performance;
+        assert!(!mgr.options.no_title);
+        assert!(check_parent_deferrals(&mut mgr, WM_LBUTTONDBLCLK, 0, 0));
+        assert!(mgr.options.no_title);
+        assert!(!check_parent_deferrals(&mut mgr, WM_PAINT, 0, 0));
+
+        mgr.is_minimized = true;
+        mgr.is_hidden = true;
+        show_running_instance(&mut mgr);
+        assert!(!mgr.is_minimized);
+        assert!(!mgr.is_hidden);
+
+        let mut loc = LocaleFormatSettings::default();
+        on_settings_change(&mut loc, ".", " ", ",", "3;0");
+        assert_eq!(loc.time_sep, ".");
+        assert_eq!(loc.thousand_sep, " ");
+        assert_eq!(loc.decimal_sep, ",");
+        assert_eq!(loc.group_size, 3);
     }
 }

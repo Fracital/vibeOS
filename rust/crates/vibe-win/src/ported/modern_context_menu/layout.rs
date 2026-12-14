@@ -231,7 +231,14 @@ impl MenuLayout {
 }
 
 fn measure_text_px(text: &str, glyph_advance: i32) -> i32 {
-    (text.chars().count() as i32) * glyph_advance
+    if crate::ported::text_render::has_host_text_renderer() {
+        crate::ported::text_render::measure_text_px(
+            text,
+            crate::ported::text_render::TextStyle::regular(11.0),
+        )
+    } else {
+        (text.chars().count() as i32) * glyph_advance
+    }
 }
 
 /// Computes exact panel dimensions, quick-action bar slots, and item row bounds.

@@ -369,24 +369,57 @@ test('taskbar, Start Menu, Search Flyout, and Tray Flyout ALWAYS composite stric
 		assert.ok(shellZ > entry.zIndex, `shell z (${shellZ}) must exceed window z (${entry.zIndex})`);
 	}
 
-	// Opening Start Menu expands shell overlay to cover the full desktop at z=950.
+	// Opening Start Menu with explicit popupRects keeps taskbar at bottom strip and floats
+	// ONLY the exact Start Menu rect on a dedicated z=950 popup canvas (never full-screen!).
+	compositor.syncShellOverlay({
+		taskbarHeight: 40,
+		startOpen: true,
+		popupRects: [{ x: 0, y: 248, width: 410, height: 480 }],
+	});
+	compositor.compositeFrame(makeFramebuffer(1024, 768));
+	assert.equal(shellCanvas.style.top, '728px');
+	assert.equal(shellCanvas.style.height, '40px');
+	assert.equal(Number(shellCanvas.style.zIndex), COMPOSITOR_Z_SHELL_OVERLAY);
+
+	let popups = compositor.getShellPopupCanvases();
+	assert.equal(popups.length, 1);
+	assert.equal(popups[0].style.left, '0px');
+	assert.equal(popups[0].style.top, '248px');
+	assert.equal(popups[0].style.width, '410px');
+	assert.equal(popups[0].style.height, '480px');
+	assert.equal(Number(popups[0].style.zIndex), COMPOSITOR_Z_SHELL_OVERLAY);
+
+	// Opening Start Menu WITHOUT explicit popupRects computes a tight default rect (never full-screen 1024x768).
 	compositor.syncShellOverlay({ taskbarHeight: 40, startOpen: true });
 	compositor.compositeFrame(makeFramebuffer(1024, 768));
-	assert.equal(shellCanvas.style.top, '0px');
-	assert.equal(shellCanvas.style.height, '768px');
-	assert.equal(Number(shellCanvas.style.zIndex), COMPOSITOR_Z_SHELL_OVERLAY);
+	assert.equal(shellCanvas.style.top, '728px');
+	assert.equal(shellCanvas.style.height, '40px');
+	popups = compositor.getShellPopupCanvases();
+	assert.equal(popups.length, 1);
+	assert.ok(parseInt(popups[0].style.width, 10) < 1024, 'default Start Menu popup must not cover full width');
+	assert.ok(parseInt(popups[0].style.height, 10) < 768, 'default Start Menu popup must not cover full height');
+	assert.equal(Number(popups[0].style.zIndex), COMPOSITOR_Z_SHELL_OVERLAY);
 
-	// Closing Start Menu and opening Search Flyout keeps shell overlay expanded at z=950.
+	// Closing Start Menu and opening Search Flyout keeps taskbar strip + tight Search popup at z=950.
 	compositor.syncShellOverlay({ taskbarHeight: 40, startOpen: false, searchOpen: true });
 	compositor.compositeFrame(makeFramebuffer(1024, 768));
-	assert.equal(shellCanvas.style.height, '768px');
-	assert.equal(Number(shellCanvas.style.zIndex), COMPOSITOR_Z_SHELL_OVERLAY);
+	assert.equal(shellCanvas.style.top, '728px');
+	assert.equal(shellCanvas.style.height, '40px');
+	popups = compositor.getShellPopupCanvases();
+	assert.equal(popups.length, 1);
+	assert.ok(parseInt(popups[0].style.width, 10) < 1024);
+	assert.equal(Number(popups[0].style.zIndex), COMPOSITOR_Z_SHELL_OVERLAY);
 
-	// Closing Search Flyout shrinks shell overlay back to taskbar strip at z=950.
+	// Closing Search Flyout removes all popup canvases (0 orphans) while keeping taskbar strip at z=950.
 	compositor.syncShellOverlay({ taskbarHeight: 40, startOpen: false, searchOpen: false });
 	compositor.compositeFrame(makeFramebuffer(1024, 768));
 	assert.equal(shellCanvas.style.top, '728px');
 	assert.equal(shellCanvas.style.height, '40px');
+	assert.equal(compositor.getShellPopupCanvases().length, 0);
+	assert.equal(
+		container.children.filter((c) => c.classList.contains('vbc-shell-popup-canvas')).length,
+		0
+	);
 	assert.equal(Number(shellCanvas.style.zIndex), COMPOSITOR_Z_SHELL_OVERLAY);
 
 	compositor.dispose();
@@ -457,14 +490,27 @@ test('window resize, move, minimize, restore, and close leave zero orphan canvas
 	assert.equal(compositor.getZOrder().some((e) => e.id === 'win-a'), false);
 	assert.equal(countNativeCanvasesInDom(), 1);
 
-	// Close last iframe: compositor deactivates and removes ALL dynamic canvases (native + shell).
+	// Close last iframe: compositor deactivates and removes ALL dynamic canvases (native + shell + popups).
+	compositor.syncShellOverlay({
+		taskbarHeight: 40,
+		startOpen: true,
+		popupRects: [{ x: 0, y: 248, width: 410, height: 480 }],
+	});
+	compositor.compositeFrame(fb);
+	assert.equal(compositor.getShellPopupCanvases().length, 1);
+
 	compositor.unregisterIframe('cursor-1');
 	assert.equal(compositor.isCompositingActive(), false);
 	assert.equal(compositor.getNativeCanvasCount(), 0);
 	assert.equal(compositor.getShellOverlayCanvas(), null);
+	assert.equal(compositor.getShellPopupCanvases().length, 0);
 	assert.equal(countNativeCanvasesInDom(), 0);
 	assert.equal(
 		container.children.filter((c) => c.classList.contains('vbc-shell-overlay-canvas')).length,
+		0
+	);
+	assert.equal(
+		container.children.filter((c) => c.classList.contains('vbc-shell-popup-canvas')).length,
 		0
 	);
 

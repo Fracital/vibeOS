@@ -5,8 +5,33 @@
 
 pub mod browser;
 pub mod rc;
+pub mod sfthost;
 pub mod shell_wndprocs;
+pub mod start_panes;
 pub mod tray;
+pub mod tray_subclasses;
+pub mod trayprop;
+
+pub use sfthost::SFTBarHost;
+pub use start_panes::{
+    accessible_subclass_proc, balloon_tip_subclass_proc, by_usage_on_wnd_proc,
+    desktop_host_wnd_proc, pidl_button_on_menu_message, special_folder_list_on_wnd_proc,
+    start_menu_host_on_win_event, user_pane_instance_wnd_proc, user_pane_s_wnd_proc,
+    AccessibleSubclassState, BalloonTipState, ByUsageListState, CLogoffPane, CMorePrograms,
+    LogoffPaneAction, PidlButtonState, SpecialFolderListState, StartFrame, StartMenuHostState,
+};
+pub use tray_subclasses::{
+    band_site_handle_message, filter_capture_subclass_proc, rogue_program_file_dlg_proc,
+    run_dlg_static_subclass_wnd_proc, start_button_subclass_instance,
+    start_button_subclass_wnd_proc, task_band_on_win_event, tray_notify_chevron_subclass_proc,
+    tray_notify_toolbar_wnd_proc, tray_propagate_message, CTrayBandSite, RogueProgramFileState,
+    RunDlgStaticState, StartButtonSubclassState, TaskBandEventState, TrayNotifySubclassState,
+};
+pub use trayprop::{
+    advanced_opt_dlg_proc, notifications_combobox_subclass_proc,
+    notifications_listview_subclass_proc, AdvancedOptState, CustomizeStartMenuState,
+    NotificationsDlgState, TaskBarPropertySheetState,
+};
 
 pub use browser::{
     BrowserAction, CShellBrowser, FolderViewMode, RenderedFolderItem, ShellFolderKind,
@@ -321,5 +346,132 @@ mod tests {
                 icon_key: "drive_hdd",
             }
         );
+    }
+
+    #[test]
+    fn start_menu_panes_and_sfthost_wndprocs() {
+        use sfthost::*;
+        use start_panes::*;
+
+        // CDesktopHost::WndProc activation + Escape dismiss
+        let mut host = CDesktopHost::new(0x1001, 0x1000);
+        assert_eq!(desktop_host_wnd_proc(&mut host, WM_ACTIVATE, 1, 0), 0);
+        assert!(host.open);
+        assert_eq!(desktop_host_wnd_proc(&mut host, WM_KEYDOWN, 0x1B, 0), 0);
+        assert!(!host.open);
+
+        // CLogoffPane lifecycle and command dispatch
+        let mut logoff = CLogoffPane::default();
+        assert_eq!(logoff.wnd_proc(0x2001, WM_NCCREATE, 0, 0), 1);
+        assert_eq!(logoff.wnd_proc(0x2001, WM_COMMAND, IDM_LOGOFF as usize, 0), 0);
+        assert_eq!(logoff.last_action, Some(LogoffPaneAction::LogOff));
+        assert_eq!(logoff.wnd_proc(0x2001, WM_COMMAND, IDM_EXITWIN as usize, 0), 0);
+        assert_eq!(logoff.last_action, Some(LogoffPaneAction::TurnOffComputer));
+        logoff.wnd_proc(0x2001, WM_DISPLAYCHANGE, 0, 0);
+        assert_eq!(logoff.display_changes, 1);
+        logoff.wnd_proc(0x2001, WM_NCDESTROY, 0, 0);
+        assert!(logoff.destroyed);
+
+        // CMorePrograms open on button click & draw item
+        let mut more = CMorePrograms::default();
+        more.s_wnd_proc(0x2002, WM_NCCREATE, 0, 0);
+        more.s_wnd_proc(0x2002, WM_CREATE, 0, 0);
+        more.s_wnd_proc(0x2002, WM_COMMAND, IDC_BUTTON as usize, 0);
+        assert!(more.menu_open);
+        more.s_wnd_proc(0x2002, WM_DRAWITEM, 0, 0);
+        assert_eq!(more.draw_item_count, 1);
+
+        // StartFrame + SFTBarHost
+        let mut frame = StartFrame::default();
+        frame.wnd_proc(WM_ACTIVATE, 1, 0);
+        assert!(frame.active);
+        frame.wnd_proc(WM_TIMER, 1, 0);
+        assert_eq!(frame.timer_ticks, 1);
+
+        let mut sft = SFTBarHost::default();
+        sft.wnd_proc(0x3001, WM_NCCREATE, 0, 0);
+        sft.wnd_proc(0x3001, WM_CREATE, 0, 0);
+        sft.wnd_proc(0x3001, SFT_ICONUPDATE, 0, 0);
+        sft.wnd_proc(0x3001, SFT_CASCADE, 2, 0);
+        assert_eq!(sft.icon_updates, 1);
+        assert_eq!(sft.cascade_open, Some(2));
+
+        // ByUsage MFU removal
+        let mut mfu = ByUsageListState {
+            entries: vec!["Notepad".to_string(), "Paint".to_string()],
+            selected_index: Some(0),
+            refresh_count: 0,
+        };
+        assert_eq!(
+            by_usage_on_wnd_proc(&mut mfu, WM_COMMAND, IDM_REMOVEFROMLIST as usize, 0),
+            1
+        );
+        assert_eq!(mfu.entries, vec!["Paint".to_string()]);
+    }
+
+    #[test]
+    fn trayprop_dialogs_and_tray_subclasses() {
+        use start_panes::*;
+        use tray_subclasses::*;
+        use trayprop::*;
+
+        // Taskbar & Start Menu Property Sheet
+        let mut sheet = TaskBarPropertySheetState::default();
+        assert_eq!(
+            sheet.s_taskbar_options_dlg_proc(WM_COMMAND, IDC_TRAY_AUTOHIDE as usize, 0),
+            1
+        );
+        assert!(sheet.auto_hide);
+        assert_eq!(
+            sheet.s_start_menu_dlg_proc(WM_COMMAND, IDC_OLDSCHOOL as usize, 0),
+            1
+        );
+        assert!(!sheet.use_xp_start_menu);
+
+        // Customize Start Menu tabs
+        let mut cust = CustomizeStartMenuState::default();
+        cust.s_general_tab_dlg_proc(WM_COMMAND, IDC_SPCUST_SMALL as usize, 0);
+        assert!(!cust.large_icons);
+        cust.s_advanced_tab_dlg_proc(WM_COMMAND, IDC_SPCUST_HOVEROPEN as usize, 0);
+        assert!(!cust.hover_open_submenus);
+
+        // AdvancedOptDlgProc
+        let mut adv = AdvancedOptState::default();
+        assert_eq!(advanced_opt_dlg_proc(&mut adv, WM_COMMAND, IDOK as usize, 0), 0);
+        assert_eq!(advanced_opt_dlg_proc(&mut adv, WM_INITDIALOG, 0, 0), 1);
+        assert_eq!(
+            advanced_opt_dlg_proc(&mut adv, WM_COMMAND, IDC_RESORT as usize, 0),
+            1
+        );
+        assert_eq!(adv.resort_calls, 1);
+        assert_eq!(advanced_opt_dlg_proc(&mut adv, WM_COMMAND, IDOK as usize, 0), 1);
+        assert!(adv.saved && adv.closed);
+
+        // Start button, chevron, band site, rogue program file
+        let mut sb = StartButtonSubclassState::default();
+        start_button_subclass_wnd_proc(&mut sb, WM_LBUTTONDOWN, 0, 0);
+        assert!(sb.pressed);
+        assert_eq!(sb.start_menu_triggered, 1);
+
+        let mut tn = TrayNotifySubclassState::default();
+        tray_notify_chevron_subclass_proc(&mut tn, WM_LBUTTONDOWN, 0, 0);
+        assert!(tn.chevron_expanded);
+
+        let mut bs = CTrayBandSite {
+            no_moving_band_restricted: true,
+            ..Default::default()
+        };
+        let (handled, lres) =
+            band_site_handle_message(Some(&mut bs), 0x4001, WM_NOTIFY, RBN_MINMAX as usize, 0);
+        assert!(handled);
+        assert_eq!(lres, 1);
+        let (handled_ht, lres_ht) =
+            band_site_handle_message(Some(&mut bs), 0x4001, WM_NOTIFY, NM_NCHITTEST as usize, 1);
+        assert!(handled_ht);
+        assert_eq!(lres_ht, HTTRANSPARENT);
+
+        let mut rogue = RogueProgramFileState::default();
+        rogue_program_file_dlg_proc(&mut rogue, WM_COMMAND, IDC_RENAME as usize, 0);
+        assert!(rogue.renamed && rogue.dismissed);
     }
 }

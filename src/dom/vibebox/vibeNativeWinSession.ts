@@ -322,7 +322,9 @@ export function iconSpecsForEdition(editionId: number): NativeIconSpec[] {
 			name: 'browser',
 			urls: isClassic32
 				? uniq([p(slug, 'iexplore-32.png'), p(slug, 'browser.png'), p('win2k', 'iexplore-32.png')])
-				: uniq([p(slug, 'browser.png'), p(slug, 'iexplore-32.png'), p('win2k', 'iexplore-32.png')]),
+				: slug === 'win10' || slug === 'win11'
+					? uniq([p(slug, 'browser.png'), p('win11', 'browser.png'), p('win7', 'browser.png')])
+					: uniq([p(slug, 'browser.png'), p('win7', 'browser.png'), p(slug, 'iexplore-32.png'), p('win2k', 'iexplore-32.png')]),
 		},
 		{
 			iconId: 12,
@@ -895,7 +897,7 @@ function getOrBuildFontAtlas(editionId: number): Promise<RasterizedFontAtlas | n
 		if (typeof document === 'undefined') return null;
 		const loaded = await loadEraFontFace(spec);
 		try {
-			const cellW = 8;
+			const cellW = 16;
 			const cellH = 16;
 			const count = 95;
 			const atlasW = count * cellW;
@@ -916,7 +918,9 @@ function getOrBuildFontAtlas(editionId: number): Promise<RasterizedFontAtlas | n
 			for (let i = 0; i < count; i++) {
 				const ch = String.fromCharCode(32 + i);
 				const m = ctx.measureText(ch);
-				const adv = Math.max(2, Math.min(cellW, Math.round(m.width)));
+				// Use ceil so fractional advances never cram adjacent glyphs together,
+				// and keep cellW = 16 so wide characters (W, M, m, @) never clip.
+				const adv = Math.max(3, Math.min(cellW - 1, Math.ceil(m.width)));
 				widths[i] = adv;
 				if (i > 0) {
 					ctx.fillText(ch, i * cellW, 12);
@@ -1484,6 +1488,7 @@ export class VibeNativeWinSession implements VmSession {
 				startAllPrograms?: boolean;
 				contextMenuOpen?: boolean;
 				trayFlyout?: string;
+				popupRects?: Array<{ x: number; y: number; width: number; height: number }>;
 				windows?: Array<{
 					id: number | string;
 					app?: string;
@@ -1515,6 +1520,7 @@ export class VibeNativeWinSession implements VmSession {
 				startAllPrograms: Boolean(parsed.startAllPrograms),
 				contextMenuOpen: Boolean(parsed.contextMenuOpen),
 				trayFlyout: parsed.trayFlyout ?? 'none',
+				popupRects: Array.isArray(parsed.popupRects) ? parsed.popupRects : undefined,
 			};
 			compositor.syncNativeWindows(nativeWins);
 			compositor.syncShellOverlay(shellState);

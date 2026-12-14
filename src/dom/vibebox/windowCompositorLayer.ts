@@ -53,6 +53,7 @@ export interface ShellOverlayState {
 	startAllPrograms?: boolean;
 	contextMenuOpen?: boolean;
 	trayFlyout?: string | null;
+	popupRects?: readonly Rect[];
 	extraRects?: readonly Rect[];
 }
 
@@ -210,6 +211,12 @@ interface InternalIframeWindow {
 	cleanupFns: Array<() => void>;
 }
 
+interface InternalPopupCanvas {
+	canvas: HTMLCanvasElement;
+	scratch: Uint8ClampedArray<ArrayBuffer> | undefined;
+	cleanupFns: Array<() => void>;
+}
+
 interface ViewportTransform {
 	offsetX: number;
 	offsetY: number;
@@ -228,6 +235,7 @@ function isShellPopupOpen(state: ShellOverlayState): boolean {
 			state.startAllPrograms ||
 			state.contextMenuOpen ||
 			(state.trayFlyout && state.trayFlyout !== 'none') ||
+			(state.popupRects && state.popupRects.length > 0) ||
 			(state.extraRects && state.extraRects.length > 0)
 	);
 }
@@ -248,6 +256,7 @@ export class WindowCompositorLayer {
 	private shellCanvas: HTMLCanvasElement | null = null;
 	private shellScratch: Uint8ClampedArray<ArrayBuffer> | undefined;
 	private shellCleanupFns: Array<() => void> = [];
+	private popupCanvases: InternalPopupCanvas[] = [];
 	private shellState: ShellOverlayState = { taskbarHeight: 0 };
 	private lastFbWidth = 0;
 	private lastFbHeight = 0;
@@ -311,6 +320,10 @@ export class WindowCompositorLayer {
 
 	getShellOverlayCanvas(): HTMLCanvasElement | null {
 		return this.shellCanvas;
+	}
+
+	getShellPopupCanvases(): readonly HTMLCanvasElement[] {
+		return this.popupCanvases.map((p) => p.canvas);
 	}
 
 	getNativeCanvasCount(): number {
@@ -526,13 +539,13 @@ export class WindowCompositorLayer {
 			startAllPrograms: Boolean(state.startAllPrograms),
 			contextMenuOpen: Boolean(state.contextMenuOpen),
 			trayFlyout: state.trayFlyout ?? 'none',
+			popupRects: state.popupRects ? state.popupRects.map((r) => ({ ...r })) : undefined,
 			extraRects: state.extraRects ? state.extraRects.map((r) => ({ ...r })) : undefined,
 		};
 		if (this.isCompositingActive()) {
-			this.ensureShellCanvas();
-			this.positionShellCanvas(this.lastFbWidth, this.lastFbHeight);
+			this.syncShellLayers(this.lastFbWidth, this.lastFbHeight);
 		} else {
-			this.destroyShellCanvas();
+			this.destroyShellLayers();
 		}
 	}
 
@@ -602,20 +615,34 @@ export class WindowCompositorLayer {
 			}
 		}
 
-		// Blit the always-on-top Windows shell overlay (z = 950): taskbar, Start menu,
-		// search flyout, context menu, and tray flyouts.
-		const shellRect = this.computeShellOverlayRect(fbW, fbH);
-		if (!shellRect) {
+		// Blit the always-on-top Windows taskbar strip (z = 950).
+		const taskbarRect = this.computeTaskbarRect(fbW, fbH);
+		if (taskbarRect) {
+			const shellCanvas = this.ensureShellCanvas();
+			this.positionCanvasElement(shellCanvas, taskbarRect, transform, COMPOSITOR_Z_SHELL_OVERLAY);
+			const shellRes = blitNativeWindowRegion(source, taskbarRect, shellCanvas, {
+				forceOpaque: true,
+				scratch: this.shellScratch,
+			});
+			this.shellScratch = shellRes.scratch;
+		} else {
 			this.destroyShellCanvas();
-			return;
 		}
-		const shellCanvas = this.ensureShellCanvas();
-		this.positionCanvasElement(shellCanvas, shellRect, transform, COMPOSITOR_Z_SHELL_OVERLAY);
-		const shellRes = blitNativeWindowRegion(source, shellRect, shellCanvas, {
-			forceOpaque: true,
-			scratch: this.shellScratch,
-		});
-		this.shellScratch = shellRes.scratch;
+
+		// Blit ONLY exact shell popup rects (Start menu, search, tray flyout, context menu)
+		// on dedicated z = 950 canvases so open Electron/Prism windows stay visible underneath.
+		const popupRects = this.computeShellPopupRects(fbW, fbH);
+		this.ensurePopupCanvasCount(popupRects.length);
+		for (let i = 0; i < popupRects.length; i++) {
+			const popup = this.popupCanvases[i];
+			const rect = popupRects[i];
+			this.positionCanvasElement(popup.canvas, rect, transform, COMPOSITOR_Z_SHELL_OVERLAY);
+			const res = blitNativeWindowRegion(source, rect, popup.canvas, {
+				forceOpaque: true,
+				scratch: popup.scratch,
+			});
+			popup.scratch = res.scratch;
+		}
 	}
 
 	updateLayout(): void {
@@ -629,7 +656,7 @@ export class WindowCompositorLayer {
 				this.positionCanvasElement(rec.canvas, clipped, transform, rec.entry.zIndex);
 			}
 		}
-		this.positionShellCanvas(this.lastFbWidth, this.lastFbHeight);
+		this.syncShellLayers(this.lastFbWidth, this.lastFbHeight);
 	}
 
 	dispose(): void {
@@ -647,7 +674,7 @@ export class WindowCompositorLayer {
 			rec.cleanupFns.length = 0;
 		}
 		this.iframeWindows.clear();
-		this.destroyShellCanvas();
+		this.destroyShellLayers();
 		this.zOrder = [];
 		this.lastNativeOrderKey = '';
 	}
@@ -718,19 +745,14 @@ export class WindowCompositorLayer {
 			this.positionCanvasElement(canvas, clipped, transform, rec.entry.zIndex);
 		}
 
-		if (this.computeShellOverlayRect(fbW, fbH)) {
-			this.ensureShellCanvas();
-			this.positionShellCanvas(fbW, fbH);
-		} else {
-			this.destroyShellCanvas();
-		}
+		this.syncShellLayers(fbW, fbH);
 	}
 
 	private teardownDynamicCanvases(): void {
 		for (const rec of this.nativeWindows.values()) {
 			this.destroyNativeCanvas(rec);
 		}
-		this.destroyShellCanvas();
+		this.destroyShellLayers();
 	}
 
 	private ensureNativeCanvas(rec: InternalNativeWindow): HTMLCanvasElement {
@@ -797,11 +819,14 @@ export class WindowCompositorLayer {
 		rec.scratch = undefined;
 	}
 
-	private ensureShellCanvas(): HTMLCanvasElement {
-		if (this.shellCanvas) return this.shellCanvas;
+	private createShellOverlayCanvasElement(
+		className: string,
+		datasetKey: 'vbcShellOverlay' | 'vbcShellPopup',
+		cleanupFns: Array<() => void>
+	): HTMLCanvasElement {
 		const canvas = this.doc.createElement('canvas');
-		canvas.className = 'vibebox-guest-window vbc-shell-overlay-canvas';
-		canvas.dataset.vbcShellOverlay = 'true';
+		canvas.className = className;
+		canvas.dataset[datasetKey] = 'true';
 		canvas.style.position = 'absolute';
 		canvas.style.pointerEvents = 'auto';
 		canvas.style.display = 'block';
@@ -828,7 +853,7 @@ export class WindowCompositorLayer {
 			canvas.addEventListener('pointercancel', onCancel);
 			canvas.addEventListener('wheel', onWheel, { passive: false });
 			canvas.addEventListener('contextmenu', onContext);
-			this.shellCleanupFns.push(() => {
+			cleanupFns.push(() => {
 				canvas.removeEventListener('pointerdown', onDown);
 				canvas.removeEventListener('pointermove', onMove);
 				canvas.removeEventListener('pointerup', onUp);
@@ -839,6 +864,16 @@ export class WindowCompositorLayer {
 		}
 
 		this.container.appendChild(canvas);
+		return canvas;
+	}
+
+	private ensureShellCanvas(): HTMLCanvasElement {
+		if (this.shellCanvas) return this.shellCanvas;
+		const canvas = this.createShellOverlayCanvasElement(
+			'vibebox-guest-window vbc-shell-overlay-canvas',
+			'vbcShellOverlay',
+			this.shellCleanupFns
+		);
 		this.shellCanvas = canvas;
 		return canvas;
 	}
@@ -852,27 +887,110 @@ export class WindowCompositorLayer {
 		this.shellScratch = undefined;
 	}
 
-	private computeShellOverlayRect(fbW: number, fbH: number): Rect | null {
-		if (fbW <= 0 || fbH <= 0) return null;
-		if (isShellPopupOpen(this.shellState)) {
-			return { x: 0, y: 0, width: fbW, height: fbH };
+	private ensurePopupCanvasCount(count: number): void {
+		while (this.popupCanvases.length > count) {
+			const removed = this.popupCanvases.pop()!;
+			for (const fn of removed.cleanupFns) fn();
+			removed.cleanupFns.length = 0;
+			removed.canvas.remove();
+			removed.scratch = undefined;
 		}
+		while (this.popupCanvases.length < count) {
+			const cleanupFns: Array<() => void> = [];
+			const canvas = this.createShellOverlayCanvasElement(
+				'vibebox-guest-window vbc-shell-popup-canvas',
+				'vbcShellPopup',
+				cleanupFns
+			);
+			this.popupCanvases.push({ canvas, scratch: undefined, cleanupFns });
+		}
+	}
+
+	private destroyPopupCanvases(): void {
+		this.ensurePopupCanvasCount(0);
+	}
+
+	private destroyShellLayers(): void {
+		this.destroyShellCanvas();
+		this.destroyPopupCanvases();
+	}
+
+	private computeTaskbarRect(fbW: number, fbH: number): Rect | null {
+		if (fbW <= 0 || fbH <= 0) return null;
 		const tbH = Math.min(fbH, Math.max(0, Math.round(this.shellState.taskbarHeight)));
 		if (tbH <= 0) return null;
 		return { x: 0, y: fbH - tbH, width: fbW, height: tbH };
 	}
 
-	private positionShellCanvas(fbW: number, fbH: number): void {
-		if (!this.shellCanvas) return;
+	private computeShellPopupRects(fbW: number, fbH: number): Rect[] {
+		if (fbW <= 0 || fbH <= 0) return [];
+		const explicit: Rect[] = [];
+		const pushClipped = (r: Rect): void => {
+			const c = clipRectToBounds(r, fbW, fbH);
+			if (c.width > 0 && c.height > 0) explicit.push(c);
+		};
+		if (this.shellState.popupRects) {
+			for (const r of this.shellState.popupRects) pushClipped(r);
+		}
+		if (this.shellState.extraRects) {
+			for (const r of this.shellState.extraRects) pushClipped(r);
+		}
+		if (explicit.length > 0) return explicit;
+		if (!isShellPopupOpen(this.shellState)) return [];
+
+		// Tight default popup bounds when exact popupRects are not supplied, so
+		// Start Menu / Search / Tray flyouts never cover open Electron/Prism windows.
+		const tbH = Math.min(fbH, Math.max(0, Math.round(this.shellState.taskbarHeight)));
+		const usableH = Math.max(0, fbH - tbH);
+		if (usableH <= 0) return [];
+
+		const defaults: Rect[] = [];
+		if (this.shellState.startOpen || this.shellState.startAllPrograms) {
+			const w = Math.min(fbW, this.shellState.startAllPrograms ? 520 : 420);
+			const h = Math.min(usableH, 520);
+			defaults.push({ x: 0, y: Math.max(0, usableH - h), width: w, height: h });
+		}
+		if (this.shellState.searchOpen) {
+			const w = Math.min(fbW, 460);
+			const h = Math.min(usableH, 540);
+			defaults.push({ x: 0, y: Math.max(0, usableH - h), width: w, height: h });
+		}
+		if (this.shellState.trayFlyout && this.shellState.trayFlyout !== 'none') {
+			const w = Math.min(fbW, 340);
+			const h = Math.min(usableH, 360);
+			defaults.push({ x: Math.max(0, fbW - w), y: Math.max(0, usableH - h), width: w, height: h });
+		}
+		if (this.shellState.contextMenuOpen && defaults.length === 0) {
+			const w = Math.min(fbW, 240);
+			const h = Math.min(usableH, 300);
+			defaults.push({ x: 0, y: 0, width: w, height: h });
+		}
+		return defaults;
+	}
+
+	private syncShellLayers(fbW: number, fbH: number): void {
 		const effW = fbW || this.baseCanvas.width || 1024;
 		const effH = fbH || this.baseCanvas.height || 768;
-		const rect = this.computeShellOverlayRect(effW, effH);
-		if (!rect) {
-			this.destroyShellCanvas();
-			return;
-		}
 		const transform = this.computeViewportTransform(effW, effH);
-		this.positionCanvasElement(this.shellCanvas, rect, transform, COMPOSITOR_Z_SHELL_OVERLAY);
+
+		const taskbarRect = this.computeTaskbarRect(effW, effH);
+		if (taskbarRect) {
+			const shellCanvas = this.ensureShellCanvas();
+			this.positionCanvasElement(shellCanvas, taskbarRect, transform, COMPOSITOR_Z_SHELL_OVERLAY);
+		} else {
+			this.destroyShellCanvas();
+		}
+
+		const popupRects = this.computeShellPopupRects(effW, effH);
+		this.ensurePopupCanvasCount(popupRects.length);
+		for (let i = 0; i < popupRects.length; i++) {
+			this.positionCanvasElement(
+				this.popupCanvases[i].canvas,
+				popupRects[i],
+				transform,
+				COMPOSITOR_Z_SHELL_OVERLAY
+			);
+		}
 	}
 
 	private computeViewportTransform(fbW: number, fbH: number): ViewportTransform {

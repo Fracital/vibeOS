@@ -40,6 +40,11 @@ registerElectronWindowsLauncherDelegate(async (appId, api, spec) => {
 			});
 			return;
 		}
+		case 'prism-launcher': {
+			const m = await import('./mcLauncher');
+			m.openMinecraftLauncher(api);
+			return;
+		}
 		default:
 			throw new Error(`No real Electron launcher registered for ${appId}`);
 	}

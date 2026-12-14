@@ -11,8 +11,15 @@
 
 extern crate alloc;
 
+pub mod animations;
 pub mod banner;
 pub mod metrics;
+
+pub use animations::{
+    ease_cubic_out, ease_fluent_decelerate, ease_win11_spring_out,
+    render_animated_start_menu_rgba32, StartMenuAnimFrame, StartMenuAnimState,
+    StartMenuAnimTimings, StartMenuDesignSpec, StartMenuEra,
+};
 
 pub use banner::{
     measure_banner_text_span_px, render_vertical_banner_rgba32, render_vertical_banner_to_vec,

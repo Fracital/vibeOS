@@ -1,7 +1,7 @@
 // Host Electron-in-Windows overlay bridge for vibeBox.
-// Mounts bundled Electron apps (public/electron-apps/*) and an interactive Prism Launcher
-// inside era-accurate draggable, resizable, minimizable, maximizable Windows window chrome
-// directly over the vibeBox VM viewport across Windows 1.01 through Windows 11.
+// Mounts bundled Electron apps (public/electron-apps/*) and the real Rust WASM Minecraft/Prism
+// Launcher inside era-accurate draggable, resizable, minimizable, maximizable Windows window
+// chrome directly over the vibeBox VM viewport across Windows 1.01 through Windows 11.
 
 import type { DesktopAPI, DesktopWindow, WindowSpec } from '../types.ts';
 import { RustCursor, resolveSystemCursorCss } from './vibeRustCursor.ts';
@@ -22,7 +22,7 @@ export type ElectronAppLaunchMode =
 	| 'opencode-asar'
 	| 'antigravity-jetski'
 	| 'vesktop-asar'
-	| 'prism-builtin';
+	| 'real-launcher';
 
 export interface ElectronWindowsAppSpec {
 	readonly id: ElectronWindowsAppId;
@@ -198,7 +198,7 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 	'prism-launcher': Object.freeze({
 		id: 'prism-launcher',
 		title: 'Prism Launcher',
-		launchMode: 'prism-builtin',
+		launchMode: 'real-launcher',
 		bootUrl: 'internal://prism-launcher',
 		bootScriptUrl: null,
 		iframeUrl: null,
@@ -209,10 +209,10 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 		licenseUrl: null,
 		stampUrls: Object.freeze([]),
 		iconUrl: '/icons/minecraft-1.12.2.png',
-		defaultWidth: 860,
-		defaultHeight: 560,
-		minWidth: 520,
-		minHeight: 380,
+		defaultWidth: 960,
+		defaultHeight: 600,
+		minWidth: 640,
+		minHeight: 420,
 		guestPath: 'C:\\Program Files\\Prism Launcher\\prismlauncher.exe',
 		backgroundColor: '#1e2126',
 		aliases: ['prism-launcher', 'prism', 'prismlauncher', 'prismlauncher.exe', 'minecraft', 'minecraft launcher'],
@@ -846,7 +846,7 @@ export function resolveWindowsEditionChrome(editionId: number): WindowsEditionCh
 				borderWidth: 6,
 				cornerRadius: 6,
 				centeredTitle: false,
-				closeButtonWidth: 45,
+				closeButtonWidth: 47,
 				closeButtonHeight: 20,
 			};
 		case 8:
@@ -861,7 +861,7 @@ export function resolveWindowsEditionChrome(editionId: number): WindowsEditionCh
 				borderWidth: 6,
 				cornerRadius: 6,
 				centeredTitle: false,
-				closeButtonWidth: 45,
+				closeButtonWidth: 47,
 				closeButtonHeight: 20,
 			};
 		case 9:
@@ -918,12 +918,12 @@ export function resolveWindowsEditionChrome(editionId: number): WindowsEditionCh
 				era: 'win10',
 				chromeClass: 'vbe-era-win10',
 				taskbarHeight: 40,
-				titlebarHeight: 30,
+				titlebarHeight: 32,
 				borderWidth: 1,
 				cornerRadius: 0,
 				centeredTitle: false,
 				closeButtonWidth: 46,
-				closeButtonHeight: 30,
+				closeButtonHeight: 32,
 			};
 	}
 }
@@ -1047,6 +1047,11 @@ const OVERLAY_CSS = `
 	cursor: var(--vbe-cursor-arrow, default) !important;
 	outline: none;
 }
+.vbe-cap-svg {
+	display: block;
+	pointer-events: none;
+	flex-shrink: 0;
+}
 .vbe-body {
 	position: relative;
 	flex: 1 1 auto;
@@ -1162,19 +1167,18 @@ const OVERLAY_CSS = `
 	color: #000000;
 	border: 1px solid #000000;
 	margin-left: 1px;
-	font-weight: 700;
 }
 
-/* Windows 3.0 / 3.1 classic blue titlebar */
+/* Windows 3.0 / 3.1 classic 1px #000 border, #C0C0C0 frame, solid #000080 titlebar */
 .vbe-era-win31 {
 	background: #c0c0c0;
-	border: 3px solid #c0c0c0;
-	outline: 1px solid #000000;
+	padding: 2px;
+	border: 1px solid #000000;
 	box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080;
 }
 .vbe-era-win31 .vbe-titlebar {
 	height: 20px;
-	padding: 0 2px;
+	padding: 0 1px;
 	background: #000080;
 	color: #ffffff;
 	border-bottom: 1px solid #000000;
@@ -1185,6 +1189,7 @@ const OVERLAY_CSS = `
 }
 .vbe-era-win31 .vbe-titlebar-title {
 	text-align: center;
+	font-family: "MS Sans Serif", Tahoma, Arial, sans-serif;
 	font-weight: 700;
 	font-size: 11px;
 }
@@ -1194,54 +1199,64 @@ const OVERLAY_CSS = `
 	background: #c0c0c0;
 	color: #000000;
 	border: 1px solid #000000;
-	box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080;
 	margin-left: 1px;
 }
+.vbe-era-win31 .vbe-cap-btn:active {
+	background: #808080;
+	color: #ffffff;
+}
+.vbe-era-win31 .vbe-body {
+	border: 1px solid #000000;
+	border-top: 0;
+}
 
-/* Windows 95 / 98 / Me / NT 4.0 / 2000 3D bevel */
+/* Windows 95 / 98 / Me / NT 4.0 / 2000 (98.css 2-layer 3D bevel) */
 .vbe-era-win9x {
 	background: #c0c0c0;
 	padding: 3px;
-	border-top: 2px solid #ffffff;
-	border-left: 2px solid #ffffff;
-	border-right: 2px solid #404040;
-	border-bottom: 2px solid #404040;
-	box-shadow: inset 1px 1px 0 #dfdfdf, inset -1px -1px 0 #808080, 2px 2px 6px rgba(0, 0, 0, 0.35);
+	border: 0;
+	box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf, inset -2px -2px #808080, inset 2px 2px #ffffff;
 }
 .vbe-era-win9x .vbe-titlebar {
 	height: 20px;
-	padding: 0 3px;
+	padding: 0 2px 0 3px;
 	margin-bottom: 2px;
 	background: linear-gradient(90deg, #000080 0%, #1084d0 100%);
 	color: #ffffff;
+}
+.vbe-era-win9x[data-vbe-edition-key="win95"] .vbe-titlebar,
+.vbe-era-win9x[data-vbe-edition-key="winnt4"] .vbe-titlebar {
+	background: #000080;
 }
 .vbe-era-win9x.vbe-inactive .vbe-titlebar {
 	background: linear-gradient(90deg, #808080 0%, #b5b5b5 100%);
 	color: #d4d0c8;
 }
+.vbe-era-win9x.vbe-inactive[data-vbe-edition-key="win95"] .vbe-titlebar,
+.vbe-era-win9x.vbe-inactive[data-vbe-edition-key="winnt4"] .vbe-titlebar {
+	background: #808080;
+}
 .vbe-era-win9x .vbe-titlebar-title {
+	font-family: "MS Sans Serif", Tahoma, Arial, sans-serif;
 	font-weight: 700;
 	font-size: 11px;
+	letter-spacing: 0;
 }
 .vbe-era-win9x .vbe-cap-btn {
 	width: 16px;
 	height: 14px;
 	background: #c0c0c0;
 	color: #000000;
-	border-top: 1px solid #ffffff;
-	border-left: 1px solid #ffffff;
-	border-right: 1px solid #404040;
-	border-bottom: 1px solid #404040;
-	box-shadow: inset -1px -1px 0 #808080;
+	border: 0;
+	box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+	margin-left: 0;
+}
+.vbe-era-win9x .vbe-cap-close {
 	margin-left: 2px;
-	font-size: 10px;
-	font-weight: 700;
 }
 .vbe-era-win9x .vbe-cap-btn:active {
-	border-top: 1px solid #404040;
-	border-left: 1px solid #404040;
-	border-right: 1px solid #ffffff;
-	border-bottom: 1px solid #ffffff;
+	box-shadow: inset -1px -1px #ffffff, inset 1px 1px #0a0a0a, inset -2px -2px #dfdfdf, inset 2px 2px #808080;
+	padding: 1px 0 0 1px;
 }
 .vbe-era-win9x .vbe-body {
 	border-top: 1px solid #808080;
@@ -1250,32 +1265,41 @@ const OVERLAY_CSS = `
 	border-bottom: 1px solid #ffffff;
 }
 
-/* Windows XP Luna blue gradient + red Close */
+/* Windows XP Luna (XP.css 8px top-rounded Luna Blue + 5-stop glossy titlebar + 21x21 buttons) */
 .vbe-era-winxp {
 	background: #ece9d8;
 	border: 3px solid #0054e3;
 	border-top-width: 0;
 	border-radius: 8px 8px 0 0;
-	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+	box-shadow: inset -1px -1px #00138c, inset 1px 1px #0831d9, 0 4px 16px rgba(0, 0, 0, 0.44);
 }
 .vbe-era-winxp.vbe-inactive {
 	border-color: #7a96df;
+	box-shadow: inset -1px -1px #526ab0, inset 1px 1px #9db9eb, 0 4px 12px rgba(0, 0, 0, 0.3);
 }
 .vbe-era-winxp .vbe-titlebar {
 	height: 28px;
 	padding: 0 5px 0 6px;
-	background: linear-gradient(180deg, #3593ff 0%, #0058ee 14%, #0054e3 82%, #003db3 100%);
+	background: linear-gradient(180deg, #0058ee 0%, #3593ff 4%, #288eff 18%, #127dff 44%, #036ffc 100%);
 	color: #ffffff;
-	text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.45);
+	border-top: 1px solid #0831d9;
 	border-bottom: 1px solid #003599;
+	border-radius: 6px 6px 0 0;
 }
 .vbe-era-winxp.vbe-inactive .vbe-titlebar {
-	background: linear-gradient(180deg, #9db9eb 0%, #7a96df 18%, #7693d9 85%, #6580c7 100%);
-	color: #e6eefc;
+	background: linear-gradient(180deg, #7697e7 0%, #9eb8f3 4%, #8aa7eb 18%, #7b96e0 44%, #6a86d6 100%);
+	color: #d8e4f8;
+	border-top-color: #6b86d4;
+	border-bottom-color: #5b75c4;
 }
 .vbe-era-winxp .vbe-titlebar-title {
+	font-family: Tahoma, "Segoe UI", Arial, sans-serif;
 	font-weight: 700;
-	font-size: 12px;
+	font-size: 13px;
+	text-shadow: 1px 1px #0f1089;
+}
+.vbe-era-winxp.vbe-inactive .vbe-titlebar-title {
+	text-shadow: none;
 }
 .vbe-era-winxp .vbe-cap-btn {
 	width: 21px;
@@ -1284,78 +1308,153 @@ const OVERLAY_CSS = `
 	border-radius: 3px;
 	border: 1px solid #ffffff;
 	color: #ffffff;
-	font-weight: 700;
-	background: linear-gradient(180deg, #4b8dff 0%, #1c5de0 52%, #134bc4 100%);
-	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+	background: linear-gradient(135deg, #62a5ff 0%, #2468ec 46%, #1449c7 100%);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), inset -1px -1px 2px rgba(0, 20, 110, 0.55);
 }
 .vbe-era-winxp .vbe-cap-btn:hover {
-	filter: brightness(1.12);
+	filter: brightness(1.14);
+}
+.vbe-era-winxp .vbe-cap-btn:active {
+	filter: brightness(0.9);
 }
 .vbe-era-winxp .vbe-cap-close {
-	background: linear-gradient(180deg, #f37b67 0%, #e04335 52%, #c4281c 100%);
+	background: linear-gradient(135deg, #f39583 0%, #e0432d 48%, #c22814 100%);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), inset -1px -1px 2px rgba(120, 15, 5, 0.55);
+}
+.vbe-era-winxp.vbe-inactive .vbe-cap-btn {
+	opacity: 0.72;
 }
 
-/* Windows Vista / 7 Aero translucent glass + crimson Close */
+/* Windows Vista / 7 Aero (7.css glass outer frame, specular highlight, streaks, unified caption pill) */
 .vbe-era-win7 {
-	background: rgba(185, 214, 240, 0.56);
-	backdrop-filter: blur(12px) saturate(1.3);
-	-webkit-backdrop-filter: blur(12px) saturate(1.3);
+	background-color: rgba(185, 214, 240, 0.52);
+	background-image:
+		linear-gradient(
+			135deg,
+			rgba(255, 255, 255, 0.36) 0%,
+			rgba(255, 255, 255, 0.06) 24%,
+			rgba(255, 255, 255, 0.28) 38%,
+			rgba(255, 255, 255, 0.04) 52%,
+			rgba(255, 255, 255, 0.22) 72%,
+			rgba(255, 255, 255, 0.04) 100%
+		),
+		linear-gradient(180deg, rgba(255, 255, 255, 0.35) 0%, rgba(165, 204, 238, 0.22) 28px, rgba(165, 204, 238, 0.14) 100%);
+	backdrop-filter: blur(5px);
+	-webkit-backdrop-filter: blur(5px);
 	padding: 0 6px 6px 6px;
-	border: 1px solid rgba(35, 65, 95, 0.72);
+	border: 1px solid rgba(0, 0, 0, 0.68);
 	border-radius: 6px;
-	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78), 0 8px 26px rgba(0, 0, 0, 0.45);
+	box-shadow:
+		inset 0 0 0 1px rgba(255, 255, 255, 0.65),
+		0 0 0 1px rgba(0, 0, 0, 0.16),
+		0 8px 24px rgba(0, 0, 0, 0.42),
+		0 2px 6px rgba(0, 0, 0, 0.26);
 }
 .vbe-era-win7.vbe-inactive {
-	background: rgba(215, 228, 242, 0.46);
+	background-color: rgba(215, 228, 242, 0.42);
+	box-shadow:
+		inset 0 0 0 1px rgba(255, 255, 255, 0.52),
+		0 4px 14px rgba(0, 0, 0, 0.26);
 }
 .vbe-era-win7 .vbe-titlebar {
 	height: 30px;
-	padding: 0 2px;
-	color: #111820;
-	text-shadow: 0 0 8px rgba(255, 255, 255, 0.95), 0 0 4px rgba(255, 255, 255, 0.95);
+	padding: 0 0 0 2px;
+	color: #000000;
+	overflow: visible;
 }
 .vbe-era-win7 .vbe-titlebar-title {
+	font-family: "Segoe UI", Tahoma, Arial, sans-serif;
 	font-size: 12px;
 	font-weight: 400;
+	color: #000000;
+	text-shadow: 0 0 8px #ffffff, 0 0 4px #ffffff, 0 0 2px #ffffff;
 }
 .vbe-era-win7 .vbe-caption-buttons {
 	align-self: flex-start;
-	border: 1px solid rgba(40, 60, 80, 0.55);
+	margin-top: 0;
+	border: 1px solid rgba(0, 0, 0, 0.56);
 	border-top: 0;
-	border-radius: 0 0 4px 4px;
+	border-radius: 0 0 5px 5px;
 	overflow: hidden;
-	box-shadow: 0 1px 0 rgba(255, 255, 255, 0.55);
+	box-shadow: 0 1px 0 rgba(255, 255, 255, 0.6), inset 0 0 0 1px rgba(255, 255, 255, 0.35);
 }
 .vbe-era-win7 .vbe-cap-btn {
-	width: 28px;
 	height: 20px;
 	color: #ffffff;
-	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
-	background: linear-gradient(180deg, rgba(255, 255, 255, 0.55) 0%, rgba(160, 185, 210, 0.35) 50%, rgba(90, 120, 150, 0.48) 51%, rgba(120, 150, 180, 0.42) 100%);
-	border-right: 1px solid rgba(40, 60, 80, 0.4);
+	background: linear-gradient(
+		180deg,
+		rgba(255, 255, 255, 0.52) 0%,
+		rgba(195, 218, 240, 0.32) 48%,
+		rgba(86, 118, 148, 0.44) 50%,
+		rgba(128, 162, 194, 0.38) 100%
+	);
+	border-right: 1px solid rgba(0, 0, 0, 0.42);
+	box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.32), inset -1px 0 0 rgba(255, 255, 255, 0.18);
+	transition: background 120ms ease, box-shadow 120ms ease;
 }
-.vbe-era-win7 .vbe-cap-btn:hover {
-	background: linear-gradient(180deg, rgba(190, 232, 255, 0.85) 0%, rgba(65, 165, 235, 0.78) 50%, rgba(25, 118, 200, 0.85) 51%, rgba(60, 160, 230, 0.85) 100%);
+.vbe-era-win7 .vbe-cap-btn .vbe-cap-svg {
+	filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.72));
+}
+.vbe-era-win7 .vbe-cap-min {
+	width: 29px;
+}
+.vbe-era-win7 .vbe-cap-max {
+	width: 27px;
+}
+.vbe-era-win7 .vbe-cap-min:hover,
+.vbe-era-win7 .vbe-cap-max:hover {
+	background: linear-gradient(
+		180deg,
+		rgba(218, 244, 255, 0.92) 0%,
+		rgba(116, 206, 255, 0.85) 48%,
+		rgba(32, 142, 224, 0.92) 50%,
+		rgba(76, 192, 252, 0.92) 100%
+	);
+	box-shadow: inset 0 0 6px rgba(170, 240, 255, 0.95), 0 0 8px rgba(72, 195, 255, 0.75);
 }
 .vbe-era-win7 .vbe-cap-close {
-	width: 45px;
+	width: 47px;
 	border-right: 0;
-	background: linear-gradient(180deg, #e89186 0%, #d74336 50%, #b52418 51%, #cc3628 100%);
+	background: linear-gradient(
+		180deg,
+		#eca196 0%,
+		#d74b3e 48%,
+		#b42014 50%,
+		#ce3729 100%
+	);
+	box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.35), inset 0 -1px 2px rgba(255, 190, 175, 0.35);
 }
 .vbe-era-win7 .vbe-cap-close:hover {
-	background: linear-gradient(180deg, #ff9e92 0%, #f04b3c 50%, #c81e12 51%, #e83828 100%);
+	background: linear-gradient(
+		180deg,
+		#ffb4a8 0%,
+		#f24c3c 48%,
+		#c9150a 50%,
+		#e83222 100%
+	);
+	box-shadow: inset 0 0 6px rgba(255, 190, 178, 0.95), 0 0 10px rgba(235, 45, 25, 0.85);
+}
+.vbe-era-win7.vbe-inactive .vbe-cap-close {
+	background: linear-gradient(
+		180deg,
+		rgba(255, 255, 255, 0.45) 0%,
+		rgba(185, 200, 215, 0.3) 48%,
+		rgba(110, 126, 142, 0.35) 50%,
+		rgba(145, 162, 178, 0.32) 100%
+	);
 }
 .vbe-era-win7 .vbe-body {
-	border: 1px solid rgba(40, 62, 84, 0.65);
+	border: 1px solid rgba(35, 58, 82, 0.72);
 	box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
 }
 
-/* Windows 8 / 8.1 centered title + 45x20 red Close */
+/* Windows 8 / 8.1 Metro square 1px border, flat titlebar, centered title, 28x20 + 45x20 #C75050 Close */
 .vbe-era-win81 {
 	background: #6da4d6;
 	padding: 0 4px 4px 4px;
 	border: 1px solid #4878a4;
-	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+	border-radius: 0;
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
 }
 .vbe-era-win81.vbe-inactive {
 	background: #ebebeb;
@@ -1371,6 +1470,7 @@ const OVERLAY_CSS = `
 	left: 28px;
 	right: 108px;
 	text-align: center;
+	font-family: "Segoe UI", Tahoma, Arial, sans-serif;
 	font-size: 12px;
 	font-weight: 400;
 }
@@ -1383,7 +1483,7 @@ const OVERLAY_CSS = `
 	color: #111111;
 }
 .vbe-era-win81 .vbe-cap-btn:hover {
-	background: rgba(54, 101, 179, 0.85);
+	background: #3665b3;
 	color: #ffffff;
 }
 .vbe-era-win81 .vbe-cap-close {
@@ -1395,54 +1495,69 @@ const OVERLAY_CSS = `
 .vbe-era-win81 .vbe-cap-close:hover {
 	background: #e04343;
 }
+.vbe-era-win81.vbe-inactive .vbe-cap-close {
+	background: #bcbcbc;
+	color: #ffffff;
+}
 .vbe-era-win81 .vbe-body {
 	border: 1px solid #4f7ea8;
 }
 
-/* Windows 10 flat Fluent */
+/* Windows 10 Fluent square 1px border, 32px white titlebar, 46x32 Segoe MDL2 buttons */
 .vbe-era-win10 {
 	background: #ffffff;
 	border: 1px solid #1883d7;
-	box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
+	border-radius: 0;
+	box-shadow: 0 8px 28px rgba(0, 0, 0, 0.3);
 }
 .vbe-era-win10.vbe-inactive {
 	border-color: #aaaaaa;
 }
 .vbe-era-win10 .vbe-titlebar {
-	height: 30px;
+	height: 32px;
 	padding-left: 8px;
 	background: #ffffff;
-	color: #111111;
+	color: #000000;
 	border-bottom: 1px solid #e5e5e5;
 }
 .vbe-era-win10.vbe-inactive .vbe-titlebar {
 	color: #777777;
 }
+.vbe-era-win10 .vbe-titlebar-title {
+	font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+	font-size: 12px;
+	font-weight: 400;
+}
 .vbe-era-win10 .vbe-cap-btn {
 	width: 46px;
-	height: 30px;
-	color: #111111;
-	font-size: 11px;
+	height: 32px;
+	color: #000000;
+	transition: background-color 80ms ease, color 80ms ease;
+}
+.vbe-era-win10.vbe-inactive .vbe-cap-btn {
+	color: #777777;
 }
 .vbe-era-win10 .vbe-cap-btn:hover {
 	background: #e5e5e5;
+	color: #000000;
 }
 .vbe-era-win10 .vbe-cap-close:hover {
 	background: #e81123;
 	color: #ffffff;
 }
 
-/* Windows 11 8px rounded Mica */
+/* Windows 11 WinUI 3 8px rounded Mica frame, 1px hairline, 32px titlebar, 46x32 Fluent buttons */
 .vbe-era-win11 {
 	background: rgba(243, 243, 243, 0.94);
 	backdrop-filter: blur(20px) saturate(1.2);
 	-webkit-backdrop-filter: blur(20px) saturate(1.2);
-	border: 1px solid rgba(0, 0, 0, 0.14);
+	border: 1px solid rgba(0, 0, 0, 0.09);
 	border-radius: 8px;
-	box-shadow: 0 12px 34px rgba(0, 0, 0, 0.34), 0 1px 2px rgba(0, 0, 0, 0.12);
+	box-shadow: 0 8px 32px rgba(0, 0, 0, 0.18);
 }
 .vbe-era-win11.vbe-inactive {
 	background: rgba(247, 247, 247, 0.96);
+	box-shadow: 0 4px 18px rgba(0, 0, 0, 0.12);
 }
 .vbe-era-win11 .vbe-titlebar {
 	height: 32px;
@@ -1453,216 +1568,128 @@ const OVERLAY_CSS = `
 .vbe-era-win11.vbe-inactive .vbe-titlebar {
 	color: #707070;
 }
+.vbe-era-win11 .vbe-titlebar-title {
+	font-family: "Segoe UI Variable", "Segoe UI", Tahoma, Arial, sans-serif;
+	font-size: 12px;
+	font-weight: 400;
+}
 .vbe-era-win11 .vbe-cap-btn {
 	width: 46px;
 	height: 32px;
 	color: #1c1c1c;
-	font-size: 11px;
+	transition: background-color 80ms ease, color 80ms ease;
+}
+.vbe-era-win11.vbe-inactive .vbe-cap-btn {
+	color: #707070;
 }
 .vbe-era-win11 .vbe-cap-btn:hover {
-	background: rgba(0, 0, 0, 0.06);
+	background: rgba(0, 0, 0, 0.05);
+	color: #000000;
+}
+.vbe-era-win11 .vbe-cap-close {
+	border-top-right-radius: 7px;
+}
+.vbe-era-win11.vbe-maximized .vbe-cap-close {
+	border-top-right-radius: 0;
 }
 .vbe-era-win11 .vbe-cap-close:hover {
 	background: #c42b1c;
 	color: #ffffff;
 }
-
-/* Prism Launcher built-in interactive UI */
-.vbe-prism {
-	display: flex;
-	flex-direction: column;
-	width: 100%;
-	height: 100%;
-	background: #1e2126;
-	color: #e6e9ef;
-	font-family: "Segoe UI", Tahoma, Arial, sans-serif;
-	font-size: 12px;
-	cursor: var(--vbe-cursor-arrow, default);
-}
-.vbe-prism button {
-	cursor: var(--vbe-cursor-arrow, default) !important;
-	font-family: inherit;
-	font-size: 12px;
-}
-.vbe-prism input,
-.vbe-prism textarea {
-	cursor: var(--vbe-cursor-ibeam, text) !important;
-}
-.vbe-prism-toolbar {
-	display: flex;
-	align-items: center;
-	gap: 4px;
-	padding: 6px 8px;
-	background: #272b33;
-	border-bottom: 1px solid #14161a;
-}
-.vbe-prism-tb-btn {
-	padding: 5px 10px;
-	background: #323844;
-	color: #eef1f6;
-	border: 1px solid #444c5c;
-	border-radius: 3px;
-}
-.vbe-prism-tb-btn:hover {
-	background: #3d4554;
-}
-.vbe-prism-tb-btn.vbe-prism-active {
-	background: #2e6fd9;
-	border-color: #4f8cf0;
-}
-.vbe-prism-account {
-	margin-left: auto;
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	padding: 4px 10px;
-	background: #22262e;
-	border: 1px solid #3c4352;
-	border-radius: 3px;
-	color: #d8dee9;
-}
-.vbe-prism-dot {
-	width: 8px;
-	height: 8px;
-	border-radius: 50%;
-	background: #43b581;
-}
-.vbe-prism-main {
-	flex: 1 1 auto;
-	min-height: 0;
-	display: flex;
-	overflow: hidden;
-}
-.vbe-prism-content {
-	flex: 1 1 auto;
-	padding: 12px;
-	overflow-y: auto;
-}
-.vbe-prism-grid {
-	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
-	gap: 10px;
-}
-.vbe-prism-card {
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	text-align: center;
-	gap: 6px;
-	padding: 12px 8px;
-	background: #262a33;
-	border: 1px solid #353b47;
-	border-radius: 5px;
-}
-.vbe-prism-card:hover {
-	background: #2d323d;
-}
-.vbe-prism-card.vbe-prism-selected {
-	background: #273a57;
-	border-color: #5294e2;
-	box-shadow: inset 0 0 0 1px #5294e2;
-}
-.vbe-prism-cube {
-	width: 40px;
-	height: 40px;
-	border-radius: 6px;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	font-weight: 700;
-	font-size: 13px;
-	color: #ffffff;
-	box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.25), 0 2px 4px rgba(0, 0, 0, 0.35);
-}
-.vbe-prism-name {
-	font-weight: 600;
-	color: #f3f5f8;
-}
-.vbe-prism-meta {
-	font-size: 11px;
-	color: #9ba5b8;
-}
-.vbe-prism-sidebar {
-	width: 176px;
-	flex-shrink: 0;
-	padding: 10px;
-	background: #23272f;
-	border-left: 1px solid #14161a;
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-}
-.vbe-prism-side-title {
-	font-weight: 700;
-	font-size: 13px;
-	margin-bottom: 2px;
-	color: #ffffff;
-}
-.vbe-prism-side-sub {
-	font-size: 11px;
-	color: #9ba5b8;
-	margin-bottom: 6px;
-}
-.vbe-prism-side-btn {
-	width: 100%;
-	padding: 6px 10px;
-	text-align: left;
-	background: #303642;
-	color: #edf1f7;
-	border: 1px solid #414959;
-	border-radius: 3px;
-}
-.vbe-prism-side-btn:hover {
-	background: #3b4250;
-}
-.vbe-prism-side-btn.vbe-prism-launch {
-	background: #2f8f4e;
-	border-color: #3fae63;
-	font-weight: 700;
-	text-align: center;
-}
-.vbe-prism-side-btn.vbe-prism-launch:hover {
-	background: #37a35a;
-}
-.vbe-prism-panel {
-	background: #252932;
-	border: 1px solid #383f4d;
-	border-radius: 4px;
-	padding: 12px;
-	display: flex;
-	flex-direction: column;
-	gap: 10px;
-}
-.vbe-prism-row {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 10px;
-	padding: 6px 8px;
-	background: #1f232b;
-	border: 1px solid #323846;
-	border-radius: 3px;
-}
-.vbe-prism-input {
-	background: #181b21;
-	color: #edf1f7;
-	border: 1px solid #444d5e;
-	border-radius: 3px;
-	padding: 5px 8px;
-	font-family: inherit;
-	font-size: 12px;
-}
-.vbe-prism-status {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	padding: 5px 10px;
-	background: #181a1f;
-	border-top: 1px solid #101216;
-	font-size: 11px;
-	color: #a6b0c3;
-}
 `;
+
+export type CaptionGlyphKind = 'min' | 'max' | 'restore' | 'close';
+
+export function buildCaptionButtonSvg(era: WindowsChromeEra, kind: CaptionGlyphKind): string {
+	switch (era) {
+		case 'win101':
+		case 'win31': {
+			switch (kind) {
+				case 'min':
+					return '<svg class="vbe-cap-svg" width="9" height="9" viewBox="0 0 9 9" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><polygon points="1,3 8,3 4.5,7" fill="currentColor"/></svg>';
+				case 'max':
+					return '<svg class="vbe-cap-svg" width="9" height="9" viewBox="0 0 9 9" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><polygon points="4.5,2 8,6 1,6" fill="currentColor"/></svg>';
+				case 'restore':
+					return '<svg class="vbe-cap-svg" width="9" height="9" viewBox="0 0 9 9" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><polygon points="4.5,1 7.5,4 1.5,4" fill="currentColor"/><polygon points="1.5,5 7.5,5 4.5,8" fill="currentColor"/></svg>';
+				case 'close':
+					return '<svg class="vbe-cap-svg" width="9" height="9" viewBox="0 0 9 9" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><rect x="1" y="4" width="7" height="1.5" fill="currentColor"/></svg>';
+			}
+		}
+		case 'win9x': {
+			switch (kind) {
+				case 'min':
+					return '<svg class="vbe-cap-svg" width="9" height="9" viewBox="0 0 9 9" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><rect x="1" y="6" width="6" height="2" fill="currentColor"/></svg>';
+				case 'max':
+					return '<svg class="vbe-cap-svg" width="9" height="9" viewBox="0 0 9 9" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><path d="M0 0h9v9H0V0zm1 2v6h7V2H1z" fill="currentColor" fill-rule="evenodd"/></svg>';
+				case 'restore':
+					return '<svg class="vbe-cap-svg" width="9" height="9" viewBox="0 0 9 9" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><path d="M2 0h7v6H7v3H0V3h2V0zm1 2v1h4v2h1V2H3zM1 5v3h5V5H1z" fill="currentColor" fill-rule="evenodd"/></svg>';
+				case 'close':
+					return '<svg class="vbe-cap-svg" width="8" height="7" viewBox="0 0 8 7" aria-hidden="true" focusable="false" shape-rendering="crispEdges"><path d="M0 0h2v1h1v1h2V1h1V0h2v1H7v1H6v1H5v1h1v1h1v1h1v1H6V6H5V5H3v1H2v1H0V6h1V5h1V4h1V3H2V2H1V1H0V0z" fill="currentColor"/></svg>';
+			}
+		}
+		case 'winxp': {
+			switch (kind) {
+				case 'min':
+					return '<svg class="vbe-cap-svg" width="13" height="13" viewBox="0 0 13 13" aria-hidden="true" focusable="false"><rect x="2" y="9" width="7" height="2.2" rx="0.4" fill="currentColor"/></svg>';
+				case 'max':
+					return '<svg class="vbe-cap-svg" width="13" height="13" viewBox="0 0 13 13" aria-hidden="true" focusable="false"><path d="M2 2h9v9H2V2zm1.5 2.5v5h6v-5h-6z" fill="currentColor" fill-rule="evenodd"/></svg>';
+				case 'restore':
+					return '<svg class="vbe-cap-svg" width="13" height="13" viewBox="0 0 13 13" aria-hidden="true" focusable="false"><path d="M4.5 1.5h7v7h-2v3h-7v-7h2v-3zm1.5 2v1h3.5v2.5H10V3.5H6zM3.5 6.5V10H8V6.5H3.5z" fill="currentColor" fill-rule="evenodd"/></svg>';
+				case 'close':
+					return '<svg class="vbe-cap-svg" width="13" height="13" viewBox="0 0 13 13" aria-hidden="true" focusable="false"><path d="M2.6 2.6l7.8 7.8M10.4 2.6l-7.8 7.8" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>';
+			}
+		}
+		case 'win7': {
+			switch (kind) {
+				case 'min':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><rect x="1" y="7" width="8" height="2" rx="0.4" fill="currentColor" stroke="rgba(0,0,0,0.45)" stroke-width="0.5"/></svg>';
+				case 'max':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M1 1h8v8H1V1zm1.5 2v4.5h5V3h-5z" fill="currentColor" fill-rule="evenodd" stroke="rgba(0,0,0,0.45)" stroke-width="0.5"/></svg>';
+				case 'restore':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M3 1h6v6H7v2H1V3h2V1zm1.2 1.8V3h3v2.5h.6V2.8H4.2zM2.2 4.8v3h3.6v-3H2.2z" fill="currentColor" fill-rule="evenodd" stroke="rgba(0,0,0,0.45)" stroke-width="0.4"/></svg>';
+				case 'close':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg>';
+			}
+		}
+		case 'win81': {
+			switch (kind) {
+				case 'min':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><rect x="1" y="7" width="8" height="1.5" fill="currentColor"/></svg>';
+				case 'max':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M1 1h8v8H1V1zm1 2v5h6V3H2z" fill="currentColor" fill-rule="evenodd"/></svg>';
+				case 'restore':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M3 1h6v6H7v2H1V3h2V1zm1 2v1h3v2h1V3H4zM2 5v3h4V5H2z" fill="currentColor" fill-rule="evenodd"/></svg>';
+				case 'close':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5"/></svg>';
+			}
+		}
+		case 'win11': {
+			switch (kind) {
+				case 'min':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><line x1="0" y1="5.5" x2="10" y2="5.5" stroke="currentColor" stroke-width="1"/></svg>';
+				case 'max':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><rect x="0.5" y="0.5" width="9" height="9" rx="1" ry="1" fill="none" stroke="currentColor" stroke-width="1"/></svg>';
+				case 'restore':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M2.5 2.5V1.2A0.7 0.7 0 0 1 3.2 0.5h5.6a0.7 0.7 0 0 1 0.7 0.7v5.6a0.7 0.7 0 0 1-0.7 0.7H7.5" fill="none" stroke="currentColor" stroke-width="1"/><rect x="0.5" y="2.5" width="7" height="7" rx="0.8" ry="0.8" fill="none" stroke="currentColor" stroke-width="1"/></svg>';
+				case 'close':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9" stroke="currentColor" stroke-width="1"/></svg>';
+			}
+		}
+		case 'win10':
+		default: {
+			switch (kind) {
+				case 'min':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><line x1="0" y1="5.5" x2="10" y2="5.5" stroke="currentColor" stroke-width="1"/></svg>';
+				case 'max':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1"/></svg>';
+				case 'restore':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M2.5 2.5V0.5h7v7h-2M0.5 2.5h7v7h-7z" fill="none" stroke="currentColor" stroke-width="1"/></svg>';
+				case 'close':
+					return '<svg class="vbe-cap-svg" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9" stroke="currentColor" stroke-width="1"/></svg>';
+			}
+		}
+	}
+}
 
 function ensureOverlayStyles(doc: Document): void {
 	if (!doc.head || typeof doc.getElementById !== 'function') return;
@@ -1671,401 +1698,6 @@ function ensureOverlayStyles(doc: Document): void {
 	style.id = STYLE_ELEMENT_ID;
 	style.textContent = OVERLAY_CSS;
 	doc.head.appendChild(style);
-}
-
-interface PrismInstance {
-	id: string;
-	name: string;
-	mcVersion: string;
-	loader: string;
-	color: string;
-	badge: string;
-	mods: Array<{ name: string; version: string; enabled: boolean }>;
-}
-
-function defaultPrismInstances(): PrismInstance[] {
-	return [
-		{
-			id: 'fabric-1214',
-			name: '1.21.4 Fabric',
-			mcVersion: '1.21.4',
-			loader: 'Fabric Loader 0.16.10',
-			color: '#3c8527',
-			badge: '1.21',
-			mods: [
-				{ name: 'Fabric API', version: '0.115.0+1.21.4', enabled: true },
-				{ name: 'Sodium', version: '0.6.5+mc1.21.4', enabled: true },
-				{ name: 'Lithium', version: '0.14.7+mc1.21.4', enabled: true },
-				{ name: 'Mod Menu', version: '13.0.1', enabled: true },
-			],
-		},
-		{
-			id: 'forge-1204',
-			name: '1.20.4 Forge',
-			mcVersion: '1.20.4',
-			loader: 'Forge 49.1.0',
-			color: '#3b6ea5',
-			badge: '1.20',
-			mods: [
-				{ name: 'JEI', version: '17.3.0.49', enabled: true },
-				{ name: 'JourneyMap', version: '5.9.20', enabled: true },
-				{ name: 'AppleSkin', version: '2.5.1+mc1.20.3', enabled: true },
-			],
-		},
-		{
-			id: 'modpack-1122',
-			name: '1.12.2 Modpack',
-			mcVersion: '1.12.2',
-			loader: 'Forge 14.23.5.2860 (142 mods)',
-			color: '#7e4a9b',
-			badge: '1.12',
-			mods: [
-				{ name: 'Applied Energistics 2', version: 'rv6-stable-7', enabled: true },
-				{ name: 'Thermal Expansion', version: '5.5.7.1', enabled: true },
-				{ name: 'Tinkers Construct', version: '2.13.0.183', enabled: true },
-				{ name: 'OptiFine HD U G5', version: 'G5', enabled: false },
-			],
-		},
-		{
-			id: 'beta-173',
-			name: 'Beta 1.7.3',
-			mcVersion: 'b1.7.3',
-			loader: 'Classic Vanilla',
-			color: '#8f6538',
-			badge: 'b1.7',
-			mods: [{ name: 'Betacraft Proxy', version: '1.09', enabled: true }],
-		},
-	];
-}
-
-function buildPrismLauncherView(doc: Document): HTMLElement {
-	const instances = defaultPrismInstances();
-	let selectedId = instances[0].id;
-	let activeView: 'instances' | 'add' | 'mods' | 'settings' = 'instances';
-	let runningId: string | null = null;
-	const minMemoryMb = 1024;
-	let maxMemoryMb = 4096;
-	let javaPath = 'C:\\Program Files\\Eclipse Adoptium\\jdk-21\\bin\\javaw.exe';
-	let statusText = 'Ready - Account: Darcy Reed (Microsoft)';
-
-	const root = doc.createElement('div');
-	root.className = 'vbe-prism';
-	root.dataset.prismApp = 'true';
-
-	const toolbar = doc.createElement('div');
-	toolbar.className = 'vbe-prism-toolbar';
-
-	const btnInstances = doc.createElement('button');
-	btnInstances.type = 'button';
-	btnInstances.className = 'vbe-prism-tb-btn';
-	btnInstances.textContent = 'Instances';
-
-	const btnAdd = doc.createElement('button');
-	btnAdd.type = 'button';
-	btnAdd.className = 'vbe-prism-tb-btn';
-	btnAdd.textContent = 'Add Instance';
-
-	const btnMods = doc.createElement('button');
-	btnMods.type = 'button';
-	btnMods.className = 'vbe-prism-tb-btn';
-	btnMods.textContent = 'Mods';
-
-	const btnSettings = doc.createElement('button');
-	btnSettings.type = 'button';
-	btnSettings.className = 'vbe-prism-tb-btn';
-	btnSettings.textContent = 'Settings';
-
-	const account = doc.createElement('div');
-	account.className = 'vbe-prism-account';
-	const dot = doc.createElement('span');
-	dot.className = 'vbe-prism-dot';
-	const accountLabel = doc.createElement('span');
-	accountLabel.textContent = 'Darcy Reed';
-	account.appendChild(dot);
-	account.appendChild(accountLabel);
-
-	toolbar.appendChild(btnInstances);
-	toolbar.appendChild(btnAdd);
-	toolbar.appendChild(btnMods);
-	toolbar.appendChild(btnSettings);
-	toolbar.appendChild(account);
-
-	const main = doc.createElement('div');
-	main.className = 'vbe-prism-main';
-
-	const content = doc.createElement('div');
-	content.className = 'vbe-prism-content';
-
-	const sidebar = doc.createElement('div');
-	sidebar.className = 'vbe-prism-sidebar';
-
-	const statusBar = doc.createElement('div');
-	statusBar.className = 'vbe-prism-status';
-	const statusLeft = doc.createElement('span');
-	const statusRight = doc.createElement('span');
-	statusRight.textContent = 'Prism Launcher 9.2';
-	statusBar.appendChild(statusLeft);
-	statusBar.appendChild(statusRight);
-
-	main.appendChild(content);
-	main.appendChild(sidebar);
-	root.appendChild(toolbar);
-	root.appendChild(main);
-	root.appendChild(statusBar);
-
-	const getSelected = (): PrismInstance =>
-		instances.find((inst) => inst.id === selectedId) ?? instances[0];
-
-	const render = (): void => {
-		const sel = getSelected();
-		btnInstances.classList.toggle('vbe-prism-active', activeView === 'instances');
-		btnAdd.classList.toggle('vbe-prism-active', activeView === 'add');
-		btnMods.classList.toggle('vbe-prism-active', activeView === 'mods');
-		btnSettings.classList.toggle('vbe-prism-active', activeView === 'settings');
-		statusLeft.textContent = statusText;
-
-		content.innerHTML = '';
-		if (activeView === 'instances') {
-			const grid = doc.createElement('div');
-			grid.className = 'vbe-prism-grid';
-			for (const inst of instances) {
-				const card = doc.createElement('div');
-				card.className = 'vbe-prism-card';
-				if (inst.id === sel.id) card.classList.add('vbe-prism-selected');
-				card.dataset.instanceId = inst.id;
-
-				const cube = doc.createElement('div');
-				cube.className = 'vbe-prism-cube';
-				cube.style.background = inst.color;
-				cube.textContent = inst.badge;
-
-				const nameEl = doc.createElement('div');
-				nameEl.className = 'vbe-prism-name';
-				nameEl.textContent = inst.name;
-
-				const metaEl = doc.createElement('div');
-				metaEl.className = 'vbe-prism-meta';
-				metaEl.textContent = inst.loader;
-
-				card.appendChild(cube);
-				card.appendChild(nameEl);
-				card.appendChild(metaEl);
-				card.addEventListener('click', () => {
-					selectedId = inst.id;
-					statusText = `Selected ${inst.name} (${inst.loader})`;
-					render();
-				});
-				card.addEventListener('dblclick', () => {
-					selectedId = inst.id;
-					runningId = inst.id;
-					statusText = `Launched ${inst.name} as Darcy Reed (${maxMemoryMb} MiB heap)`;
-					render();
-				});
-				grid.appendChild(card);
-			}
-			content.appendChild(grid);
-		} else if (activeView === 'add') {
-			const panel = doc.createElement('div');
-			panel.className = 'vbe-prism-panel';
-
-			const heading = doc.createElement('div');
-			heading.style.fontWeight = '700';
-			heading.textContent = 'Create New Minecraft Instance';
-
-			const nameInput = doc.createElement('input');
-			nameInput.className = 'vbe-prism-input';
-			nameInput.placeholder = 'Instance name (e.g. 1.21.4 Vanilla)';
-			nameInput.value = '1.21.4 NeoForge';
-
-			const verInput = doc.createElement('input');
-			verInput.className = 'vbe-prism-input';
-			verInput.placeholder = 'Minecraft version';
-			verInput.value = '1.21.4';
-
-			const createBtn = doc.createElement('button');
-			createBtn.type = 'button';
-			createBtn.className = 'vbe-prism-side-btn vbe-prism-launch';
-			createBtn.textContent = 'Create Instance';
-			createBtn.addEventListener('click', () => {
-				const cleanName = nameInput.value.trim() || 'Custom Instance';
-				const cleanVer = verInput.value.trim() || '1.21.4';
-				const id = `custom-${Date.now().toString(36)}`;
-				instances.push({
-					id,
-					name: cleanName,
-					mcVersion: cleanVer,
-					loader: `Custom (${cleanVer})`,
-					color: '#2d7d9a',
-					badge: cleanVer.slice(0, 4),
-					mods: [],
-				});
-				selectedId = id;
-				activeView = 'instances';
-				statusText = `Created instance ${cleanName}`;
-				render();
-			});
-
-			panel.appendChild(heading);
-			panel.appendChild(nameInput);
-			panel.appendChild(verInput);
-			panel.appendChild(createBtn);
-			content.appendChild(panel);
-		} else if (activeView === 'mods') {
-			const panel = doc.createElement('div');
-			panel.className = 'vbe-prism-panel';
-			const heading = doc.createElement('div');
-			heading.style.fontWeight = '700';
-			heading.textContent = `Mods for ${sel.name}`;
-			panel.appendChild(heading);
-
-			if (sel.mods.length === 0) {
-				const empty = doc.createElement('div');
-				empty.className = 'vbe-prism-meta';
-				empty.textContent = 'No mods installed in this instance.';
-				panel.appendChild(empty);
-			} else {
-				for (const mod of sel.mods) {
-					const row = doc.createElement('div');
-					row.className = 'vbe-prism-row';
-					const left = doc.createElement('span');
-					left.textContent = `${mod.name} (${mod.version})`;
-					const toggle = doc.createElement('button');
-					toggle.type = 'button';
-					toggle.className = 'vbe-prism-tb-btn';
-					toggle.textContent = mod.enabled ? 'Enabled' : 'Disabled';
-					toggle.addEventListener('click', () => {
-						mod.enabled = !mod.enabled;
-						statusText = `${mod.name} ${mod.enabled ? 'enabled' : 'disabled'} in ${sel.name}`;
-						render();
-					});
-					row.appendChild(left);
-					row.appendChild(toggle);
-					panel.appendChild(row);
-				}
-			}
-			content.appendChild(panel);
-		} else {
-			const panel = doc.createElement('div');
-			panel.className = 'vbe-prism-panel';
-			const heading = doc.createElement('div');
-			heading.style.fontWeight = '700';
-			heading.textContent = 'Prism Launcher Settings';
-
-			const javaRow = doc.createElement('div');
-			javaRow.className = 'vbe-prism-row';
-			const javaLabel = doc.createElement('span');
-			javaLabel.textContent = 'Java Runtime';
-			const javaInput = doc.createElement('input');
-			javaInput.className = 'vbe-prism-input';
-			javaInput.style.flex = '1';
-			javaInput.value = javaPath;
-			javaInput.addEventListener('change', () => {
-				javaPath = javaInput.value.trim() || javaPath;
-				statusText = 'Updated Java runtime path';
-			});
-			javaRow.appendChild(javaLabel);
-			javaRow.appendChild(javaInput);
-
-			const memRow = doc.createElement('div');
-			memRow.className = 'vbe-prism-row';
-			const memLabel = doc.createElement('span');
-			memLabel.textContent = `Memory Allocation: ${minMemoryMb} MiB - ${maxMemoryMb} MiB`;
-			const memBtn = doc.createElement('button');
-			memBtn.type = 'button';
-			memBtn.className = 'vbe-prism-tb-btn';
-			memBtn.textContent = 'Cycle Max RAM';
-			memBtn.addEventListener('click', () => {
-				maxMemoryMb = maxMemoryMb === 4096 ? 8192 : maxMemoryMb === 8192 ? 2048 : 4096;
-				statusText = `Max JVM memory set to ${maxMemoryMb} MiB`;
-				render();
-			});
-			memRow.appendChild(memLabel);
-			memRow.appendChild(memBtn);
-
-			panel.appendChild(heading);
-			panel.appendChild(javaRow);
-			panel.appendChild(memRow);
-			content.appendChild(panel);
-		}
-
-		sidebar.innerHTML = '';
-		const sideTitle = doc.createElement('div');
-		sideTitle.className = 'vbe-prism-side-title';
-		sideTitle.textContent = sel.name;
-
-		const sideSub = doc.createElement('div');
-		sideSub.className = 'vbe-prism-side-sub';
-		sideSub.textContent = `Minecraft ${sel.mcVersion} - ${sel.loader}`;
-
-		const launchBtn = doc.createElement('button');
-		launchBtn.type = 'button';
-		launchBtn.className = 'vbe-prism-side-btn vbe-prism-launch';
-		launchBtn.textContent = runningId === sel.id ? 'Kill Instance' : 'Launch';
-		launchBtn.addEventListener('click', () => {
-			if (runningId === sel.id) {
-				runningId = null;
-				statusText = `Stopped ${sel.name}`;
-			} else {
-				runningId = sel.id;
-				statusText = `Launching ${sel.name} as Darcy Reed (${maxMemoryMb} MiB)...`;
-			}
-			render();
-		});
-
-		const sideModsBtn = doc.createElement('button');
-		sideModsBtn.type = 'button';
-		sideModsBtn.className = 'vbe-prism-side-btn';
-		sideModsBtn.textContent = `Mods (${sel.mods.length})`;
-		sideModsBtn.addEventListener('click', () => {
-			activeView = 'mods';
-			render();
-		});
-
-		const sideSettingsBtn = doc.createElement('button');
-		sideSettingsBtn.type = 'button';
-		sideSettingsBtn.className = 'vbe-prism-side-btn';
-		sideSettingsBtn.textContent = 'Settings';
-		sideSettingsBtn.addEventListener('click', () => {
-			activeView = 'settings';
-			render();
-		});
-
-		const sideAddBtn = doc.createElement('button');
-		sideAddBtn.type = 'button';
-		sideAddBtn.className = 'vbe-prism-side-btn';
-		sideAddBtn.textContent = 'Add Instance';
-		sideAddBtn.addEventListener('click', () => {
-			activeView = 'add';
-			render();
-		});
-
-		sidebar.appendChild(sideTitle);
-		sidebar.appendChild(sideSub);
-		sidebar.appendChild(launchBtn);
-		sidebar.appendChild(sideModsBtn);
-		sidebar.appendChild(sideSettingsBtn);
-		sidebar.appendChild(sideAddBtn);
-	};
-
-	btnInstances.addEventListener('click', () => {
-		activeView = 'instances';
-		render();
-	});
-	btnAdd.addEventListener('click', () => {
-		activeView = 'add';
-		render();
-	});
-	btnMods.addEventListener('click', () => {
-		activeView = 'mods';
-		render();
-	});
-	btnSettings.addEventListener('click', () => {
-		activeView = 'settings';
-		render();
-	});
-
-	render();
-	return root;
 }
 
 export type ResizeDirection = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
@@ -2605,6 +2237,7 @@ export class ElectronWindowsHost {
 		el.dataset.vbeWinId = winId;
 		el.dataset.vbeAppId = spec.id;
 		el.dataset.vbeEdition = String(metrics.editionId);
+		el.dataset.vbeEditionKey = metrics.editionKey;
 		el.dataset.vbeEra = metrics.era;
 
 		const initialCursorVars = defaultEditionCursorCssVars(metrics.editionId);
@@ -2632,21 +2265,21 @@ export class ElectronWindowsHost {
 		minBtn.className = 'vbe-cap-btn vbe-cap-min';
 		minBtn.title = 'Minimize';
 		minBtn.setAttribute('aria-label', 'Minimize');
-		minBtn.textContent = '_';
+		minBtn.innerHTML = buildCaptionButtonSvg(metrics.era, 'min');
 
 		const maxBtn = this.doc.createElement('button');
 		maxBtn.type = 'button';
 		maxBtn.className = 'vbe-cap-btn vbe-cap-max';
 		maxBtn.title = 'Maximize';
 		maxBtn.setAttribute('aria-label', 'Maximize');
-		maxBtn.textContent = '[]';
+		maxBtn.innerHTML = buildCaptionButtonSvg(metrics.era, 'max');
 
 		const closeBtn = this.doc.createElement('button');
 		closeBtn.type = 'button';
 		closeBtn.className = 'vbe-cap-btn vbe-cap-close';
 		closeBtn.title = 'Close';
 		closeBtn.setAttribute('aria-label', 'Close');
-		closeBtn.textContent = 'X';
+		closeBtn.innerHTML = buildCaptionButtonSvg(metrics.era, 'close');
 
 		capButtons.appendChild(minBtn);
 		capButtons.appendChild(maxBtn);
@@ -2849,9 +2482,7 @@ export class ElectronWindowsHost {
 		const managed = this.createWindowShell(spec, editionId);
 		const { body } = managed;
 
-		if (spec.id === 'prism-launcher') {
-			body.appendChild(buildPrismLauncherView(this.doc));
-		} else if (
+		if (
 			this.launchElectronAppOverride ||
 			(typeof window !== 'undefined' && typeof document !== 'undefined' && this.doc === document)
 		) {
@@ -2881,6 +2512,11 @@ export class ElectronWindowsHost {
 					errBox.textContent = `Failed to start ${spec.title}: ${msg}`;
 					body.appendChild(errBox);
 				});
+		} else if (spec.launchMode === 'real-launcher') {
+			const status = this.doc.createElement('div');
+			status.className = 'vbe-boot-status';
+			status.textContent = `Starting ${spec.title}...`;
+			body.appendChild(status);
 		} else {
 			const iframe = this.doc.createElement('iframe');
 			iframe.className = 'vbe-iframe vbe-frame';
@@ -3020,7 +2656,7 @@ export class ElectronWindowsHost {
 		} else if (win.maximized && win.restoreBounds) {
 			win.maximized = false;
 			win.el.classList.remove('vbe-maximized');
-			win.maxBtn.textContent = '[]';
+			win.maxBtn.innerHTML = buildCaptionButtonSvg(win.metrics.era, 'max');
 			win.maxBtn.title = 'Maximize';
 			const { width: vpW, height: vpH } = this.getViewportSize();
 			win.bounds = clampWindowBounds(
@@ -3052,7 +2688,7 @@ export class ElectronWindowsHost {
 		win.restoreBounds = { ...win.bounds };
 		win.maximized = true;
 		win.el.classList.add('vbe-maximized');
-		win.maxBtn.textContent = '][';
+		win.maxBtn.innerHTML = buildCaptionButtonSvg(win.metrics.era, 'restore');
 		win.maxBtn.title = 'Restore';
 		win.bounds = {
 			x: 0,
@@ -3135,7 +2771,7 @@ export class ElectronWindowsHost {
 				const pointerLocalY = ev.clientY - overlayRect.top;
 				win.maximized = false;
 				win.el.classList.remove('vbe-maximized');
-				win.maxBtn.textContent = '[]';
+				win.maxBtn.innerHTML = buildCaptionButtonSvg(win.metrics.era, 'max');
 				win.maxBtn.title = 'Maximize';
 				win.restoreBounds = null;
 				startBounds = {
