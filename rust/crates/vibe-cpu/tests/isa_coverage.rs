@@ -1,5 +1,5 @@
 //! Comprehensive ISA coverage and regression tests for vibe-cpu:
-//! - Exhaustive 16/32/64-bit opcode sweep ensuring zero unimplemented advertised instructions
+//! - Exhaustive 16/32/64-bit opcode sweep verifying zero unimplemented advertised instructions
 //! - Semantic tests for VMASKMOVDQU, WBNOINVD, unadvertised-extension plain #UD,
 //!   PCMPISTRI, PCMPESTRI, PSHUFB, PBLENDVB, PMOVSX/PMOVZX, POPCNT/LZCNT/TZCNT,
 //!   CRC32, ENDBR64/ENDBR32, 0F 1F multi-byte NOPs, CMPXCHG16B, RDTSCP, XGETBV.

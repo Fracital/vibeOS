@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 213: Clean-room NT 5.1 NTVDM + WOW32 Subsystem (`core` + `alloc` only,
-//! `#![no_std]`-compatible, `#![forbid(unsafe_code)]`).
+//! NT 5.1 NTVDM + WOW32 Subsystem (`core` + `alloc` only).
 //!
 //! Submodules:
 //! - [`bop`]: NT 5.1 BOP (`0xC4 0xC4 <bop_num>`) decoder and dispatcher

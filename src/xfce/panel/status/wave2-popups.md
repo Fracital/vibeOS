@@ -1,4 +1,4 @@
-# Status: wave2-popups (2026-11-28)
+# Status: panel popups (2026-11-28)
 
 Paths are relative to src/xfce/panel. The popup window, about dialog and
 plugin dialog autohide lines of libxfce4panel, panel-dialogs.c, panel-utils.c,

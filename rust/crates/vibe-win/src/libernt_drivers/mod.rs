@@ -1,8 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! Wave 207: Clean-room NT10 modern drivers ported from LiberNT
-//! (`https://github.com/LiberNT/LiberNT`), `#![no_std]`-compatible (`core` +
-//! `alloc`), `#![forbid(unsafe_code)]`, and `wasm32-unknown-unknown` clean.
+//! NT10 drivers ported from LiberNT (`https://github.com/LiberNT/LiberNT`),
+//! `#![no_std]`-compatible (`core` + `alloc`) and `wasm32-unknown-unknown` clean.
 //!
 //! Submodules:
 //! - [`dxgkrnl_wddm`]: WDDM 3.0 VidPn, VidMm GPU VA allocator/residency, and

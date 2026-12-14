@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 247: 1:1 NT 5.1 Control Panel Applets & System Properties Dialogs
+//! NT 5.1 Control Panel Applets & System Properties Dialogs
 //! (`desk.cpl`, `sysdm.cpl`, `timedate.cpl`, `main.cpl`, `appwiz.cpl`, `ncpa.cpl`).
 //!
 //! Verified directly against `/home/dev/src/NT5.1/Source/XPSP1/NT/`:

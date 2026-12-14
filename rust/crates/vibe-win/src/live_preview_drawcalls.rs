@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 232: Live Draw-Call & Near-Native HTML Window Preview + Pre-Warmed Win32 Handle Engine.
+//! Live Draw-Call & Near-Native HTML Window Preview + Pre-Warmed Win32 Handle Engine.
 //!
 //! Renders window previews (Taskbar thumbnails, Alt+Tab cards, and Aero Peek) directly from
 //! live UI draw calls and native HTML/CSS DOM elements instead of PNG snapshots. Pre-warms

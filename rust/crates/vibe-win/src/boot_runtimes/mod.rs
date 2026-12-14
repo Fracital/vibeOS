@@ -1,5 +1,4 @@
-//! Zero-dependency `#![forbid(unsafe_code)]` 1:1 Rust rewrite of the core
-//! Windows boot and OS operation runtimes: `rpcrt4.dll` (+ `rpcss.exe`),
+//! Core Windows boot and OS operation runtimes: `rpcrt4.dll` (+ `rpcss.exe`),
 //! `userenv.dll`, `wtsapi32.dll`, `powrprof.dll`, `cfgmgr32.dll`,
 //! `propsys.dll`, and `urlmon.dll`.
 
@@ -196,14 +195,14 @@ mod tests {
         assert!(userenv.is_profile_loaded(DEFAULT_USER_TOKEN));
 
         let mut inherit = BTreeMap::new();
-        inherit.insert("VIBEOS_BUILD".into(), "wave114".into());
+        inherit.insert("VIBEOS_BUILD".into(), "native-boot".into());
         let (env_h, utf16_block) = userenv
             .create_environment_block(Some(DEFAULT_USER_TOKEN), Some(&inherit))
             .unwrap();
         assert!(utf16_block.ends_with(&[0, 0]));
         let env_map = userenv.env_block_map(env_h).unwrap();
         assert_eq!(env_map.get("USERNAME").unwrap(), "User");
-        assert_eq!(env_map.get("VIBEOS_BUILD").unwrap(), "wave114");
+        assert_eq!(env_map.get("VIBEOS_BUILD").unwrap(), "native-boot");
 
         let expanded = userenv
             .expand_environment_strings_for_user_w(

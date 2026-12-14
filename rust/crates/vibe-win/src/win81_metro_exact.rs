@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 306: Authentic 1:1 Windows 8.1 Window Chrome and Full-Screen Metro Start Screen.
+//! Windows 8.1 Window Chrome and Full-Screen Metro Start Screen.
 //!
 //! Implements the distinct visual and interactive design of Windows 8.1 (`aero.msstyles`
 //! flat Metro desktop chrome and `twinui.dll` full-screen Start Screen):

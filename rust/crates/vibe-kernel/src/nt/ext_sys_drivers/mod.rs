@@ -1,4 +1,4 @@
-//! Wave 140: Next 25 Most-Loaded NT Kernel `.sys` Drivers (`#![no_std]` + `alloc`):
+//! Extended NT Kernel `.sys` Drivers (`#![no_std]` + `alloc`):
 //!
 //! 1. `bus_hid_input`:
 //!    - `acpi.sys`, `pci.sys`, `wdf01000.sys`, `wmilib.sys` (`AcpiPciBusDrivers`)

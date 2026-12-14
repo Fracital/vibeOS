@@ -323,7 +323,7 @@ pub fn parse_wav(bytes: &[u8]) -> Result<WavData, AudioError> {
     })
 }
 
-/// Encodes `f32` samples as a standard RIFF/WAVE 16-bit PCM file.
+/// Encodes `f32` samples as a standard 16-bit PCM RIFF/WAVE file.
 pub fn encode_wav_pcm16(sample_rate: u32, channels: u16, samples: &[f32]) -> Vec<u8> {
     let fmt = WaveFormatEx::pcm(sample_rate, channels, 16);
     let data_bytes = samples.len() * 2;

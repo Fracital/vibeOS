@@ -57,13 +57,8 @@ mod tests {
 	use alloc::vec::Vec;
 	use core::cell::RefCell;
 
-	/// End-to-end integration test combining all Wave 24 primitives:
-	/// - `ExPushLock` protecting shared atom table metadata with upgrade to exclusive write
-	/// - `ExRundownRef` guarding an active KTM Resource Manager against premature teardown
-	/// - `ExCallback` dispatching `\Callback\SetSystemTime` and `\Callback\PowerState`
-	/// - `AtomTable` interning transaction tags alongside integer atoms
-	/// - `LuidAllocator` and `UuidGenerator` issuing unique audit LUIDs and RM GUIDs
-	/// - `KtmManager` coordinating TxF + TxR 2-Phase Commit and veto rollback
+	/// End-to-end integration test combining `ExPushLock`, `ExRundownRef`, `ExCallback`,
+	/// `AtomTable`, `LuidAllocator`, `UuidGenerator`, and `KtmManager` 2PC commit.
 	#[test]
 	fn end_to_end_ex_sync_and_ktm_integration() {
 		let lock = ExPushLock::new();
@@ -123,7 +118,7 @@ mod tests {
 		assert!(ex_acquire_rundown_protection(&rm_rundown));
 		let audit_luid = luids.ex_allocate_locally_unique_id();
 		let tx = ktm
-			.nt_create_transaction(tm, "Wave24AtomicUpdate", Some(10_000), 0)
+			.nt_create_transaction(tm, "AtomicUpdate", Some(10_000), 0)
 			.unwrap();
 		let en_txf = ktm
 			.nt_create_enlistment(rm_txf, tx, TRANSACTION_NOTIFY_MASK_2PC, tag_atom as usize)

@@ -1,4 +1,4 @@
-//! Wave 150: 20 Storage, Volume, Filesystem & Hyper-V VMBus `#![no_std]` NT Kernel `.sys` Drivers
+//! Storage, Volume, Filesystem & Hyper-V VMBus `#![no_std]` NT Kernel `.sys` Drivers
 //! (`#![no_std]` + `alloc`):
 //!
 //! 1. `volume_stack` (7 drivers):

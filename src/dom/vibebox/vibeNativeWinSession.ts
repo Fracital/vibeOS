@@ -8,6 +8,7 @@ import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
 import { VIBE_CORE_WASM_URL } from './vibeRustEngine';
 import { RustCursor } from './vibeRustCursor';
+import { ElectronWindowsHost } from './electronWindowsBridge';
 
 export type WinCursorEraSet = 'nt4' | 'win2k' | 'xp' | 'win7' | 'win81' | 'win10' | 'win11';
 
@@ -55,6 +56,7 @@ interface NativeWinWasmExports {
 		hour: number,
 		minute: number
 	): number;
+	vibe_native_win_take_host_launch?(handle: number, outPtr: number, maxLen: number): number;
 }
 
 export function nativeWinEditionIdForVm(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 'name'>): number {
@@ -358,6 +360,13 @@ export function iconSpecsForEdition(editionId: number): NativeIconSpec[] {
 			maxW: 414,
 			maxH: 96,
 		},
+		{
+			iconId: 26,
+			name: 'powershell',
+			urls: ['/icons/windows-real/common/powershell.png'],
+			maxW: 48,
+			maxH: 48,
+		},
 	];
 }
 
@@ -431,7 +440,7 @@ export function isNativeWinPreset(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 
 	) || /(windows|win101|win203|win30|win31|win95|win98|winme|winnt|win2k|winxp|vista|tiny7|tiny81|tiny10|tiny11)/.test(text);
 }
 
-// US keyboard layout map for sendText/sendKeys so punctuation and symbols work cleanly.
+// US keyboard layout map for sendText/sendKeys.
 const NATIVE_TEXT_KEYS: ReadonlyMap<string, { code: string; shift: boolean }> = (() => {
 	const m = new Map<string, { code: string; shift: boolean }>();
 	const pairs: [string, string, string][] = [
@@ -515,18 +524,18 @@ function eraFontSpecForEdition(editionId: number): EraFontSpec | null {
 function eraMonoFontSpecForEdition(editionId: number): EraFontSpec {
 	if (editionId <= 6) {
 		return {
-			key: 'lucon-12',
+			key: 'lucon-14',
 			family: 'VibeWinLucon',
 			url: '/fonts/win/lucon.ttf',
-			sizePx: 12,
+			sizePx: 14,
 			fallback: '"Lucida Console", "Courier New", monospace',
 		};
 	}
 	return {
-		key: 'consola-13',
+		key: 'consola-14',
 		family: 'VibeWinConsolas',
 		url: '/fonts/win/consola.ttf',
-		sizePx: 13,
+		sizePx: 14,
 		fallback: '"Consolas", "Lucida Console", monospace',
 	};
 }
@@ -567,8 +576,8 @@ function getOrBuildFontAtlas(editionId: number): Promise<RasterizedFontAtlas | n
 		if (typeof document === 'undefined') return null;
 		const loaded = await loadEraFontFace(spec);
 		try {
-			const cellW = 16;
-			const cellH = 20;
+			const cellW = 8;
+			const cellH = 16;
 			const count = 95;
 			const atlasW = count * cellW;
 			const atlasH = cellH;
@@ -617,8 +626,8 @@ function getOrBuildMonoFontAtlas(editionId: number): Promise<RasterizedMonoFontA
 		if (typeof document === 'undefined') return null;
 		const loaded = await loadEraFontFace(spec);
 		try {
-			const cellW = 16;
-			const cellH = 20;
+			const cellW = 8;
+			const cellH = 16;
 			const count = 95;
 			const atlasW = count * cellW;
 			const atlasH = cellH;
@@ -1039,6 +1048,33 @@ export class VibeNativeWinSession implements VmSession {
 		this.uploadRealWallpaper(this.editionId, nextPreset);
 	}
 
+	private pollHostLaunch(): void {
+		const wasm = this.wasm;
+		if (!wasm || !this.handle || typeof wasm.vibe_native_win_take_host_launch !== 'function') return;
+		const maxLen = 128;
+		const ptr = wasm.vibe_alloc(maxLen);
+		if (!ptr) return;
+		let appId = '';
+		try {
+			const n = wasm.vibe_native_win_take_host_launch(this.handle, ptr, maxLen) | 0;
+			if (n > 0) {
+				const bytes = new Uint8Array(wasm.memory.buffer, ptr, Math.min(n, maxLen));
+				appId = new TextDecoder().decode(bytes).trim();
+			}
+		} catch {
+			appId = '';
+		} finally {
+			try {
+				wasm.vibe_free(ptr, maxLen);
+			} catch {
+				// Ignore free errors if WASM instance was torn down.
+			}
+		}
+		if (appId) {
+			ElectronWindowsHost.openApp(appId, this.editionId, this.container);
+		}
+	}
+
 	private syncWallClock(): void {
 		const wasm = this.wasm;
 		if (!wasm || !this.handle || typeof wasm.vibe_native_win_set_clock !== 'function') return;
@@ -1194,10 +1230,11 @@ export class VibeNativeWinSession implements VmSession {
 				}
 			}
 			if (dirty) this.paintFrame(false);
+			this.pollHostLaunch();
 		};
 		const keydown = (ev: KeyboardEvent): void => {
 			if (!isKeyTargetActive(ev)) return;
-			// Handle Win+R cleanly by opening Command Prompt inside the native Rust desktop.
+			// Open Command Prompt inside the native desktop on Win+R.
 			if (ev.metaKey && ev.code === 'KeyR') {
 				ev.preventDefault();
 				ev.stopPropagation();
@@ -1267,6 +1304,7 @@ export class VibeNativeWinSession implements VmSession {
 			}
 			this.syncWasmCursor();
 			this.syncWallpaperPreset();
+			this.pollHostLaunch();
 		};
 		const onWindowMove = (ev: MouseEvent): void => {
 			if (this.buttons === 0) {
@@ -1453,7 +1491,7 @@ export class VibeNativeWinSession implements VmSession {
 				this.lastWallpaperPreset = 0;
 				this.paintFrame(true);
 				this.uploadFontAtlas(editionId);
-			this.uploadMonoFontAtlas(editionId);
+				this.uploadMonoFontAtlas(editionId);
 				this.uploadRealWallpaper(editionId, 0);
 				this.uploadRealIcons(editionId);
 			}
@@ -1499,6 +1537,7 @@ export class VibeNativeWinSession implements VmSession {
 			}
 		}
 		if (dirty) this.paintFrame(false);
+		this.pollHostLaunch();
 	}
 
 	async sendText(text: string): Promise<void> {
@@ -1534,6 +1573,7 @@ export class VibeNativeWinSession implements VmSession {
 			new Uint8Array(this.wasm.memory.buffer, ptr, encoded.length).set(encoded);
 			const pid = this.wasm.vibe_native_win_launch(this.handle, ptr, encoded.length);
 			this.paintFrame(false);
+			this.pollHostLaunch();
 			return pid;
 		} catch {
 			return -1;
@@ -1688,6 +1728,7 @@ export class VibeNativeWinSession implements VmSession {
 			this.paintRafId = 0;
 		}
 		this.detachDisplay();
+		ElectronWindowsHost.closeAll(this.container);
 		if (this.wasm && this.handle) {
 			this.wasm.vibe_native_win_destroy(this.handle);
 			this.handle = 0;

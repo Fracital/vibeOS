@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 260: 100% Rust rewrite of all Windows display mode, monitor, work-area,
+//! Windows display mode, monitor, work-area,
 //! DPI, GDI device-caps, and CCD (`QueryDisplayConfig` / `SetDisplayConfig`) APIs.
 //!
 //! Verified against `/home/dev/src/NT5.1/Source/XPSP1/NT/`:

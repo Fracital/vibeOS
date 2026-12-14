@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 277: Full PowerShell 5.1/7 interpreter and object pipeline engine.
+//! Full PowerShell 5.1/7 interpreter and object pipeline engine.
 //!
 //! Implements a structured object model (`PsValue`), lexer, recursive-descent
 //! parser, AST evaluator, static .NET expressions, control flow, user-defined

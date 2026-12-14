@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 261: 1:1 Silent PnP and Driver Installation Stack eliminating
+//! Silent PnP and Driver Installation Stack eliminating
 //! "Found New Hardware Wizard" and Windows OS nag popups.
 //!
 //! Verified directly against `/home/dev/src/NT5.1/Source/XPSP1/NT/`:

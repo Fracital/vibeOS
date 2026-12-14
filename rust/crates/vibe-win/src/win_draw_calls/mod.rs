@@ -1,10 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! Wave 216: Unified Windows GDI + UxTheme Draw-Call IR, Recorder, and NT 5.1
-//! `uxtheme` `CImageFile::DrawBackground` Nine-Slice Executor.
-//!
-//! Built `#![no_std]`-compatible (`core` + `alloc` only, zero `std::` imports)
-//! and `#![forbid(unsafe_code)]`.
+//! Unified Windows GDI + UxTheme Draw-Call IR, Recorder, and NT 5.1
+//! `uxtheme` `CImageFile::DrawBackground` nine-slice executor (`core` + `alloc` only).
 //!
 //! Submodules:
 //! - [`call_stream`]: `WinDrawCall`, `ThemeClass`, `WinDrawList` recorder, and

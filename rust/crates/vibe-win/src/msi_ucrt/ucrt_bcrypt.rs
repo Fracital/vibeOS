@@ -445,6 +445,7 @@ pub fn strftime_with_tz(
     tz_offset_secs: i32,
     tz_name: &str,
 ) -> String {
+    use core::fmt::Write;
     let mut out = String::with_capacity(format.len() + 16);
     let chars: Vec<char> = format.chars().collect();
     let mut i = 0;
@@ -472,41 +473,66 @@ pub fn strftime_with_tz(
             '%' => out.push('%'),
             'n' => out.push('\n'),
             't' => out.push('\t'),
-            'Y' => out.push_str(&format!("{full_year:04}")),
-            'y' => out.push_str(&format!("{:02}", full_year.rem_euclid(100))),
-            'C' => out.push_str(&format!("{:02}", full_year.div_euclid(100))),
-            'm' => out.push_str(&format!("{:02}", tm.tm_mon + 1)),
+            'Y' => {
+                let _ = write!(out, "{full_year:04}");
+            }
+            'y' => {
+                let _ = write!(out, "{:02}", full_year.rem_euclid(100));
+            }
+            'C' => {
+                let _ = write!(out, "{:02}", full_year.div_euclid(100));
+            }
+            'm' => {
+                let _ = write!(out, "{:02}", tm.tm_mon + 1);
+            }
             'B' => out.push_str(locale.months_full[mon_idx]),
             'b' | 'h' => out.push_str(locale.months_abbr[mon_idx]),
-            'd' => out.push_str(&format!("{:02}", tm.tm_mday)),
-            'e' => out.push_str(&format!("{:2}", tm.tm_mday)),
-            'j' => out.push_str(&format!("{:03}", tm.tm_yday + 1)),
-            'w' => out.push_str(&format!("{}", tm.tm_wday)),
+            'd' => {
+                let _ = write!(out, "{:02}", tm.tm_mday);
+            }
+            'e' => {
+                let _ = write!(out, "{:2}", tm.tm_mday);
+            }
+            'j' => {
+                let _ = write!(out, "{:03}", tm.tm_yday + 1);
+            }
+            'w' => {
+                let _ = write!(out, "{}", tm.tm_wday);
+            }
             'u' => {
                 let iso_d = if tm.tm_wday == 0 { 7 } else { tm.tm_wday };
-                out.push_str(&format!("{iso_d}"));
+                let _ = write!(out, "{iso_d}");
             }
             'A' => out.push_str(locale.weekdays_full[wday_idx]),
             'a' => out.push_str(locale.weekdays_abbr[wday_idx]),
-            'H' => out.push_str(&format!("{:02}", tm.tm_hour)),
+            'H' => {
+                let _ = write!(out, "{:02}", tm.tm_hour);
+            }
             'I' => {
                 let h12 = match tm.tm_hour % 12 {
                     0 => 12,
                     h => h,
                 };
-                out.push_str(&format!("{h12:02}"));
+                let _ = write!(out, "{h12:02}");
             }
-            'M' => out.push_str(&format!("{:02}", tm.tm_min)),
-            'S' => out.push_str(&format!("{:02}", tm.tm_sec)),
+            'M' => {
+                let _ = write!(out, "{:02}", tm.tm_min);
+            }
+            'S' => {
+                let _ = write!(out, "{:02}", tm.tm_sec);
+            }
             'p' => out.push_str(locale.am_pm[if tm.tm_hour < 12 { 0 } else { 1 }]),
-            'P' => out.push_str(
-                &locale.am_pm[if tm.tm_hour < 12 { 0 } else { 1 }].to_ascii_lowercase(),
-            ),
-            'R' => out.push_str(&format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)),
-            'T' => out.push_str(&format!(
-                "{:02}:{:02}:{:02}",
-                tm.tm_hour, tm.tm_min, tm.tm_sec
-            )),
+            'P' => {
+                for ch in locale.am_pm[if tm.tm_hour < 12 { 0 } else { 1 }].chars() {
+                    out.push(ch.to_ascii_lowercase());
+                }
+            }
+            'R' => {
+                let _ = write!(out, "{:02}:{:02}", tm.tm_hour, tm.tm_min);
+            }
+            'T' => {
+                let _ = write!(out, "{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec);
+            }
             'r' => out.push_str(&strftime_with_tz(
                 "%I:%M:%S %p",
                 tm,
@@ -514,18 +540,18 @@ pub fn strftime_with_tz(
                 tz_offset_secs,
                 tz_name,
             )),
-            'F' => out.push_str(&format!(
-                "{:04}-{:02}-{:02}",
-                full_year,
-                tm.tm_mon + 1,
-                tm.tm_mday
-            )),
-            'D' => out.push_str(&format!(
-                "{:02}/{:02}/{:02}",
-                tm.tm_mon + 1,
-                tm.tm_mday,
-                full_year.rem_euclid(100)
-            )),
+            'F' => {
+                let _ = write!(out, "{:04}-{:02}-{:02}", full_year, tm.tm_mon + 1, tm.tm_mday);
+            }
+            'D' => {
+                let _ = write!(
+                    out,
+                    "{:02}/{:02}/{:02}",
+                    tm.tm_mon + 1,
+                    tm.tm_mday,
+                    full_year.rem_euclid(100)
+                );
+            }
             'x' => out.push_str(&strftime_with_tz(
                 locale.date_fmt,
                 tm,
@@ -549,31 +575,31 @@ pub fn strftime_with_tz(
             )),
             'U' => {
                 let week = (tm.tm_yday + 7 - tm.tm_wday) / 7;
-                out.push_str(&format!("{week:02}"));
+                let _ = write!(out, "{week:02}");
             }
             'W' => {
                 let mon_wday = if tm.tm_wday == 0 { 6 } else { tm.tm_wday - 1 };
                 let week = (tm.tm_yday + 7 - mon_wday) / 7;
-                out.push_str(&format!("{week:02}"));
+                let _ = write!(out, "{week:02}");
             }
             'V' => {
                 let (_, week) = iso_week_date(tm);
-                out.push_str(&format!("{week:02}"));
+                let _ = write!(out, "{week:02}");
             }
             'G' => {
                 let (iso_y, _) = iso_week_date(tm);
-                out.push_str(&format!("{iso_y:04}"));
+                let _ = write!(out, "{iso_y:04}");
             }
             'g' => {
                 let (iso_y, _) = iso_week_date(tm);
-                out.push_str(&format!("{:02}", iso_y.rem_euclid(100)));
+                let _ = write!(out, "{:02}", iso_y.rem_euclid(100));
             }
             'z' => {
                 let sign = if tz_offset_secs < 0 { '-' } else { '+' };
                 let abs = tz_offset_secs.unsigned_abs();
                 let hh = abs / 3600;
                 let mm = (abs % 3600) / 60;
-                out.push_str(&format!("{sign}{hh:02}{mm:02}"));
+                let _ = write!(out, "{sign}{hh:02}{mm:02}");
             }
             'Z' => out.push_str(tz_name),
             other => {
@@ -1806,7 +1832,7 @@ mod tests {
         );
 
         // ProcessPrng produces distinct non-zero blocks and ratchets state.
-        let mut prng = ProcessPrng::from_entropy(b"vibeos-wave48-seed");
+        let mut prng = ProcessPrng::from_entropy(b"vibeos-prng-test-seed");
         let mut a = [0u8; 48];
         let mut b = [0u8; 48];
         prng.process_prng(&mut a);

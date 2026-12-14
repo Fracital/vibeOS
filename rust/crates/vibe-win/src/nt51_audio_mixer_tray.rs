@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 248: 1:1 NT 5.1 and Windows 7/10/11 System Tray (`Shell_NotifyIconW`),
+//! NT 5.1 and Windows 7/10/11 System Tray (`Shell_NotifyIconW`),
 //! Volume Mixer (`sndvol32` / `SndVolSSO.dll`), Network Flyout (`pnidui.dll`),
 //! Clock/Calendar Popup, and Action Center / Quick Settings.
 //!

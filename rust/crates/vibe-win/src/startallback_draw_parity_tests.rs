@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 335: StartAllBack `Windows 7.msstyles` / `Plain8.msstyles` / `Windows 7.orb` /
+//! StartAllBack `Windows 7.msstyles` / `Plain8.msstyles` / `Windows 7.orb` /
 //! `e1evenorb-pr.png` / `Ribbon` SVG draw-call specs and parity unit tests.
 //!
 //! Every constant in this module is measured directly from the unpacked StartAllBack

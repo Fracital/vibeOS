@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Wave 139: Zero-dependency `#![forbid(unsafe_code)]` Rust implementation of 16
 //! Windows Networking, WebSocket, NLA/NSI, ICMP, SNMP, and ETW Diagnostics DLLs:
 //! `httpapi.dll`, `webio.dll`, `websocket.dll`, `nsi.dll`, `netprofm.dll`,
 //! `nlaapi.dll`, `wcmapi.dll`, `dot3api.dll`, `eappprxy.dll`, `icmp.dll`,

@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 144: Zero-dependency safe Rust rewrite of 14 Accessibility, IME,
-//! Text Services, Input, and Language Windows binaries:
+//! Accessibility, IME, Text Services, Input, and Language Windows binaries:
 //! `oleacc.dll`, `uiautomationcore.dll`, `msctf.dll`, `imm32.dll`,
 //! `textinputframework.dll`, `inputhost.dll`, `coremessaging.dll`,
 //! `coreuicomponents.dll`, `msutb.dll`, `ctfmon.exe`, `tabtip.exe`,

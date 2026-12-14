@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 273: IDA Pro + NT 5.1 Draw-Call Parity Audit & Exact Draw-Call Emitters
+//! IDA Pro + NT 5.1 Draw-Call Parity Audit & Exact Draw-Call Emitters
 //! for Control Panel and Inbox Apps Across Every Windows Edition.
 //!
 //! Verified directly against:

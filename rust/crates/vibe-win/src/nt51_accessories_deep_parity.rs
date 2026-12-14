@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 322: NT 5.1 Accessories 1-by-1 Deep Parity Sweep.
+//! NT 5.1 Accessories parity.
 //!
 //! Covers four classic Windows XP SP1 accessories modeled directly from the
 //! NT 5.1 source tree (`core` + `alloc` only, `#![forbid(unsafe_code)]`):

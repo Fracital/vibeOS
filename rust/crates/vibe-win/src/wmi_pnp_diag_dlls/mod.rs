@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 145: Zero-dependency safe Rust rewrite of 14 WMI, Power, Hardware,
-//! Plug-and-Play, SetupAPI, Error Reporting, and Event Log Windows DLLs:
+//! WMI, Power, Hardware, Plug-and-Play, SetupAPI, Error Reporting, and Event Log Windows DLLs:
 //! `wbemprox.dll`, `wbemcomn.dll`, `wbemsvc.dll`, `fastprox.dll`,
 //! `powrprof.dll`, `umpdc.dll`, `cfgmgr32.dll`, `devobj.dll`, `devrtl.dll`,
 //! `setupapi.dll`, `newdev.dll`, `wer.dll`, `faultrep.dll`, and `wevtapi.dll`.

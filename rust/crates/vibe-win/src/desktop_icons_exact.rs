@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 295: Exact 1:1 Windows Desktop Icon Manager (`SysListView32` /
+//! Windows Desktop Icon Manager (`SysListView32` /
 //! `SHELLDLL_DefView`).
 //!
 //! Covers every Windows desktop era from Windows 95 through Windows 11:

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 241: 1:1 NT 5.1 parity sweep of `cmd.exe` (full batch, expression,
+//! NT 5.1 `cmd.exe` (full batch, expression,
 //! redirection, and built-in command engine) and `wordpad` (RTF 1.5 parser,
 //! serializer, paragraph/ruler formatting, find/replace, undo/redo, and
 //! command dispatch).

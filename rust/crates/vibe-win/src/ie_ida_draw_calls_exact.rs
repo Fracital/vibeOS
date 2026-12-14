@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 318: Internet Explorer IDA Pro (`iexplore.exe`) + NT 5.1 (`browseui` / `shdocvw`)
+//! Internet Explorer IDA Pro (`iexplore.exe`) + NT 5.1 (`browseui` / `shdocvw`)
 //! exact 1:1 draw calls, UI geometry, RGBA32 chrome + document renderer, and hit-testing
 //! across all Windows IE eras:
 //! - IE 4.01 Classic (Win95 / NT4)
@@ -2839,14 +2839,14 @@ pub fn draw_call_to_json(seq: usize, call: &IeDrawCall) -> String {
     )
 }
 
-/// Export the complete Wave 318 golden-draw bundle JSON containing live IDA Pro VAs,
+/// Export the IE golden-draw bundle JSON containing live IDA Pro VAs,
 /// segments, NT 5.1 constants, per-era chrome metrics, and all 64 (8 eras x 8 states)
 /// draw-call scenes.
 pub fn export_all_editions_golden_json() -> String {
     let mut out = String::with_capacity(262_144);
     out.push_str("{\n");
     out.push_str("  \"schema\": \"vibeos.ie_golden_draw_bundle.v1\",\n");
-    out.push_str("  \"generated_by\": \"Wave 318 (ida-pro-mcp + NT 5.1 browseui/shdocvw)\",\n");
+    out.push_str("  \"generated_by\": \"vibe-win (ida-pro-mcp + NT 5.1 browseui/shdocvw)\",\n");
     out.push_str("  \"generated_at\": \"2026-12-13\",\n");
     out.push_str("  \"viewport\": [1024, 768],\n");
 

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 300: 1:1 Windows `conhost.exe` / `cmd.exe` Properties Dialog, System Menu,
+//! Windows `conhost.exe` / `cmd.exe` Properties Dialog, System Menu,
 //! QuickEdit Mouse Selection, and Scrollback Find engine.
 //!
 //! Covers:

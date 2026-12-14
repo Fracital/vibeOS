@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 240: Part Two of the Mona Lisa Draw-Call Pipeline: Unified Draw-Call Executor
+//! Unified Draw-Call Executor
 //! (RGBA32 Software Rasterizer + Near-Native HTML/CSS Projection + Edition Parity Validator).
 //!
 //! Executes Windows GDI32, User32, UxTheme, DWM, and ComCtl32 draw-call streams directly onto

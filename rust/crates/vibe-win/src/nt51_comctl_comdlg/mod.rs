@@ -1,10 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! Wave 223: Clean, independent 1:1 Rust implementation of Windows XP (NT 5.1)
-//! `comctl32` common controls and `comdlg32` common dialogs.
-//!
-//! Built `#![no_std]`-compatible (`core` + `alloc` only, zero `std::` imports)
-//! and `#![forbid(unsafe_code)]`.
+//! Windows XP (NT 5.1) `comctl32` common controls and `comdlg32` common dialogs
+//! (`core` + `alloc` only).
 //!
 //! Submodules:
 //! - [`listview_treeview`]: `ListViewControl` (`LVS_ICON`/`LVS_SMALLICON`/`LVS_LIST`/`LVS_REPORT`,

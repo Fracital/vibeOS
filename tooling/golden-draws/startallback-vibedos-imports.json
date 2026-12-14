@@ -1,5 +1,4 @@
 {
-  "wave": 334,
   "title": "StartAllBack PE Imports and vibeDOS Coverage Matrix",
   "generated_date": "2026-12-14",
   "compat_shim_module": "rust/crates/vibe-win/src/startallback_compat_shims.rs",

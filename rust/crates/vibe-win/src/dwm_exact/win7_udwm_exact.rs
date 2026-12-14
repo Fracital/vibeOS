@@ -1352,7 +1352,8 @@ fn draw_win7_caption_title_with_glow(
 }
 
 /// Draw crisp 2px beveled white-with-dark-1px-outline Windows 7 `aero.msstyles`
-/// caption button glyphs (Minimize, Maximize, Restore, Close).
+/// caption button glyphs (Minimize, Maximize, Restore, Close), mathematically
+/// centered horizontally and vertically inside `btn`.
 fn draw_win7_button_glyph(
     out: &mut Surface,
     btn: Rect,
@@ -1361,74 +1362,82 @@ fn draw_win7_button_glyph(
     active: bool,
     maximized: bool,
 ) {
-    // 13x11 local mask centered inside `btn`.
-    const GW: usize = 13;
-    const GH: usize = 11;
-    let mut mask = [[false; GW]; GH];
+    // Padded local mask: foreground occupies [1..=glyph_h][1..=glyph_w], leaving a
+    // 1px border on all sides for the dark outline without shifting the center.
+    const MAX_PAD_W: usize = 12;
+    const MAX_PAD_H: usize = 10;
+    let mut mask = [[false; MAX_PAD_W]; MAX_PAD_H];
 
-    match kind {
-        // Minimize: 9x2 crisp bar near lower-middle of capsule
+    let (glyph_w, glyph_h): (usize, usize) = match kind {
+        // Minimize: crisp 8x2 bar centered inside the 26x18 button.
         0 => {
-            for x in 2..=10 {
-                mask[6][x] = true;
-                mask[7][x] = true;
+            for x in 0..8 {
+                mask[1][1 + x] = true;
+                mask[2][1 + x] = true;
             }
+            (8, 2)
         }
-        // Restore (when maximized): 10x9 overlapping double 2px-top boxes
+        // Restore (when maximized): crisp 10x8 overlapping double 2px-top boxes.
         1 if maximized => {
-            // Back box (top-right): x in 4..=11, y in 1..=6
-            for x in 4..=11 {
-                mask[1][x] = true;
-                mask[2][x] = true;
+            // Back box (top-right): x in 3..=9, y in 0..=5
+            for x in 3..=9 {
+                mask[1][1 + x] = true;
+                mask[2][1 + x] = true;
             }
-            for y in 1..=6 {
-                mask[y][10] = true;
-                mask[y][11] = true;
+            for y in 0..=5 {
+                mask[1 + y][1 + 8] = true;
+                mask[1 + y][1 + 9] = true;
             }
-            mask[6][9] = true;
-            // Front box (bottom-left): x in 1..=8, y in 3..=9
-            for x in 1..=8 {
-                mask[3][x] = true;
-                mask[4][x] = true;
-                mask[9][x] = true;
+            mask[1 + 5][1 + 7] = true;
+            // Front box (bottom-left): x in 0..=6, y in 2..=7
+            for x in 0..=6 {
+                mask[1 + 2][1 + x] = true;
+                mask[1 + 3][1 + x] = true;
+                mask[1 + 7][1 + x] = true;
             }
-            for y in 3..=9 {
-                mask[y][1] = true;
-                mask[y][2] = true;
-                mask[y][7] = true;
-                mask[y][8] = true;
+            for y in 2..=7 {
+                mask[1 + y][1] = true;
+                mask[1 + y][1 + 1] = true;
+                mask[1 + y][1 + 5] = true;
+                mask[1 + y][1 + 6] = true;
             }
+            (10, 8)
         }
-        // Maximize: 10x8 crisp beveled hollow window box with 2px top bar and 2px walls
+        // Maximize: crisp 10x8 beveled hollow window box with 2px top bar and 2px walls.
         1 => {
-            for x in 1..=10 {
-                mask[1][x] = true;
-                mask[2][x] = true;
-                mask[8][x] = true;
+            for x in 0..10 {
+                mask[1][1 + x] = true;
+                mask[2][1 + x] = true;
+                mask[1 + 7][1 + x] = true;
             }
-            for y in 1..=8 {
-                mask[y][1] = true;
-                mask[y][2] = true;
-                mask[y][9] = true;
-                mask[y][10] = true;
+            for y in 0..8 {
+                mask[1 + y][1] = true;
+                mask[1 + y][1 + 1] = true;
+                mask[1 + y][1 + 8] = true;
+                mask[1 + y][1 + 9] = true;
             }
+            (10, 8)
         }
-        // Close: crisp 10x8 Aero X with 2px-wide diagonal strokes
+        // Close: symmetric 9x8 Aero X with 2px-wide diagonal strokes.
         _ => {
             for d in 0..8usize {
                 let y = 1 + d;
-                let x1 = 2 + d;
-                let x2 = 9 - d;
+                let x1 = 1 + d;
+                let x2 = 1 + (7 - d);
                 mask[y][x1] = true;
                 mask[y][x1 + 1] = true;
                 mask[y][x2] = true;
                 mask[y][x2 + 1] = true;
             }
+            (9, 8)
         }
-    }
+    };
 
-    let ox = btn.x + (btn.w - GW as i32) / 2;
-    let oy = btn.y + (btn.h - GH as i32) / 2;
+    let ox = btn.x + (btn.w - glyph_w as i32) / 2;
+    let oy = btn.y + (btn.h - glyph_h as i32) / 2;
+    let pad_w = glyph_w + 2;
+    let pad_h = glyph_h + 2;
+
     let outline = Rgba8::new(0, 0, 0, if active { 142 } else { 96 });
     let fg_top = if active {
         Rgba8::new(255, 255, 255, 252)
@@ -1442,16 +1451,16 @@ fn draw_win7_button_glyph(
     };
 
     // Pass 1: 1px dark outline around the entire glyph silhouette.
-    for y in 0..GH {
-        for x in 0..GW {
-            if mask[y][x] {
+    for py_i in 0..pad_h {
+        for px_i in 0..pad_w {
+            if mask[py_i][px_i] {
                 continue;
             }
             let mut touches = false;
-            let y0 = y.saturating_sub(1);
-            let y1 = (y + 1).min(GH - 1);
-            let x0 = x.saturating_sub(1);
-            let x1 = (x + 1).min(GW - 1);
+            let y0 = py_i.saturating_sub(1);
+            let y1 = (py_i + 1).min(pad_h - 1);
+            let x0 = px_i.saturating_sub(1);
+            let x1 = (px_i + 1).min(pad_w - 1);
             for ny in y0..=y1 {
                 for nx in x0..=x1 {
                     if mask[ny][nx] {
@@ -1464,8 +1473,8 @@ fn draw_win7_button_glyph(
                 }
             }
             if touches {
-                let px = ox + x as i32;
-                let py = oy + y as i32;
+                let px = ox - 1 + px_i as i32;
+                let py = oy - 1 + py_i as i32;
                 if clip.contains(px, py) {
                     out.blend_pixel(px, py, outline);
                 }
@@ -1474,10 +1483,10 @@ fn draw_win7_button_glyph(
     }
 
     // Pass 2: 2px beveled white foreground.
-    for y in 0..GH {
-        let fg = if y < GH / 2 { fg_top } else { fg_bot };
-        for x in 0..GW {
-            if !mask[y][x] {
+    for y in 0..glyph_h {
+        let fg = if y < glyph_h / 2 { fg_top } else { fg_bot };
+        for x in 0..glyph_w {
+            if !mask[y + 1][x + 1] {
                 continue;
             }
             let px = ox + x as i32;
@@ -1590,24 +1599,24 @@ fn draw_win7_caption_capsule(
                 match btn_state {
                     ButtonState::Hover => {
                         if upper {
-                            Rgba8::new(0xFC, 0xA8, 0x9C, 240).lerp(Rgba8::new(0xF0, 0x6E, 0x5E, 238), top_t)
+                            Rgba8::new(0xF2, 0x54, 0x48, 246).lerp(Rgba8::new(0xE0, 0x36, 0x2B, 246), top_t)
                         } else {
-                            Rgba8::new(0xD8, 0x36, 0x26, 248).lerp(Rgba8::new(0xF0, 0x5A, 0x48, 246), bottom_lift)
+                            Rgba8::new(0xCC, 0x22, 0x18, 252).lerp(Rgba8::new(0xEB, 0x42, 0x34, 250), bottom_lift)
                         }
                     }
                     ButtonState::Pressed => {
                         if upper {
-                            Rgba8::new(0xB8, 0x48, 0x3C, 244).lerp(Rgba8::new(0x9E, 0x2A, 0x20, 246), top_t)
+                            Rgba8::new(0xA8, 0x22, 0x1A, 246).lerp(Rgba8::new(0x96, 0x14, 0x0C, 248), top_t)
                         } else {
-                            Rgba8::new(0x88, 0x1E, 0x16, 248).lerp(Rgba8::new(0xA3, 0x28, 0x1E, 248), bottom_lift)
+                            Rgba8::new(0x7E, 0x10, 0x0A, 250).lerp(Rgba8::new(0x96, 0x14, 0x0C, 250), bottom_lift)
                         }
                     }
                     _ => {
                         if spec.active {
                             if upper {
-                                Rgba8::new(0xE8, 0x94, 0x90, 212).lerp(Rgba8::new(0xD4, 0x66, 0x64, 210), top_t)
+                                Rgba8::new(0xE4, 0x58, 0x4E, 236).lerp(Rgba8::new(0xCF, 0x2C, 0x22, 236), top_t)
                             } else {
-                                Rgba8::new(0xB8, 0x42, 0x40, 224).lerp(Rgba8::new(0xC7, 0x50, 0x50, 224), bottom_lift)
+                                Rgba8::new(0xB8, 0x1B, 0x12, 244).lerp(Rgba8::new(0xD2, 0x3A, 0x2E, 244), bottom_lift)
                             }
                         } else if upper {
                             Rgba8::new(255, 255, 255, 92).lerp(Rgba8::new(235, 240, 246, 72), top_t)
@@ -1667,19 +1676,29 @@ fn draw_win7_caption_capsule(
                 }
             }
 
-            // Subtle 1px outer capsule hairline (rgba(0,0,0,0.42)) + inner glass specular
-            // rim + crisp 1px inter-button dividers. Skip top row ring0 so the capsule sits
-            // flush under the window's top outer border without doubling over y = bounds.y + 1.
-            let ring0 = if y == cap.y { 0.0 } else { sdf_ring_coverage(sdf, 0.0) };
-            let ring1 = sdf_ring_coverage(sdf, 1.0);
+            // Subtle 1px outer capsule hairline (rgba(0,0,0,0.42)) + crisp 1px top/side
+            // white inner glass highlight + crisp 1px inter-button dividers. Skip top row
+            // outer hairline between capsule sides so the capsule sits flush under the
+            // window's top outer border and carries a 1px white top inner highlight.
+            let on_top_inner = y == cap.y && x > cap.x && x < cap.right() - 1;
+            let ring0 = if on_top_inner {
+                0.0
+            } else {
+                sdf_ring_coverage(sdf, 0.0)
+            };
+            let ring1 = if y == cap.y + 1 && x > cap.x + 1 && x < cap.right() - 2 {
+                0.0
+            } else {
+                sdf_ring_coverage(sdf, 1.0)
+            };
             if ring0 > 0.0 {
                 out.blend_pixel(x, y, Rgba8::new(0, 0, 0, (ring0 * 107.0) as u8));
             } else if x == metrics.max_btn.x || x == metrics.close_btn.x {
                 out.blend_pixel(x, y, Rgba8::new(0, 0, 0, (92.0 * cov) as u8));
-            } else if x == metrics.max_btn.x + 1 || x == metrics.close_btn.x + 1 {
-                out.blend_pixel(x, y, Rgba8::new(255, 255, 255, (110.0 * cov) as u8));
+            } else if on_top_inner || x == metrics.max_btn.x + 1 || x == metrics.close_btn.x + 1 {
+                out.blend_pixel(x, y, Rgba8::new(255, 255, 255, (135.0 * cov) as u8));
             } else if ring1 > 0.0 {
-                out.blend_pixel(x, y, Rgba8::new(255, 255, 255, (ring1 * 115.0) as u8));
+                out.blend_pixel(x, y, Rgba8::new(255, 255, 255, (ring1 * 125.0) as u8));
             }
         }
     }
@@ -1757,17 +1776,17 @@ pub fn render_win7_udwm_window_with_sprites(
     let r_top = (metrics.corner_radius_top as f32).min(max_r);
     let r_bot = (metrics.corner_radius_bottom as f32).min(max_r);
 
-    // Subtle real uDWM Aero frame edges (no chunky double-black border):
-    // outer 1px dark edge: rgba(0, 0, 0, 0.42) active (107) / 0.27 inactive (68)
-    // inner 1px glass specular highlight: rgba(255, 255, 255, 0.55) active (140) / 0.36 inactive (92)
-    let outer_dark_a = if spec.active { 107.0f32 } else { 68.0f32 };
-    let inner_spec_a = if spec.active { 140.0f32 } else { 92.0f32 };
-    let client_dark_a = if spec.active { 76u8 } else { 48u8 };
-    let client_light_a = if spec.active { 110u8 } else { 72u8 };
+    // Clean Windows 7 Aero frame edges (zero double white/blue bottom border):
+    // outer 1px dark edge (#283848), 1px subtle inner glass specular highlight,
+    // uniform frosted Aero glass, and 1px crisp dark client edge.
+    let outer_dark_a = if spec.active { 168.0f32 } else { 108.0f32 };
+    let inner_spec_a = if spec.active { 125.0f32 } else { 82.0f32 };
+    let client_dark_a = if spec.active { 112u8 } else { 68u8 };
+    let client_light_a = if spec.active { 96u8 } else { 64u8 };
 
     let cr = metrics.client_rect;
 
-    // 3. Shade non-client Aero Glass pixels + subtle 1px outer + 1px inner specular border.
+    // 3. Shade non-client Aero Glass pixels + 1px dark outer + 1px subtle inner highlight.
     for y in region.y..region.bottom() {
         let ly = (y - win.y) as f32 + 0.5;
         for x in region.x..region.right() {
@@ -1787,12 +1806,16 @@ pub fn render_win7_udwm_window_with_sprites(
             let glass_a = (cov * 255.0 + 0.5) as u8;
             out.blend_pixel(x, y, Rgba8::new(glass.r, glass.g, glass.b, glass_a));
 
-            // Outer 1px dark edge rgba(0, 0, 0, 0.42).
+            // Outer 1px dark edge (#283848).
             let ring0 = sdf_ring_coverage(sdf, 0.0);
             if ring0 > 0.0 {
-                out.blend_pixel(x, y, Rgba8::new(0, 0, 0, (ring0 * outer_dark_a + 0.5) as u8));
+                out.blend_pixel(
+                    x,
+                    y,
+                    Rgba8::new(0x28, 0x38, 0x48, (ring0 * outer_dark_a + 0.5) as u8),
+                );
             }
-            // Inner 1px glass specular highlight rgba(255, 255, 255, 0.55).
+            // Inner 1px subtle glass specular highlight.
             let ring1 = sdf_ring_coverage(sdf, 1.0);
             if ring1 > 0.0 {
                 out.blend_pixel(
@@ -1802,7 +1825,9 @@ pub fn render_win7_udwm_window_with_sprites(
                 );
             }
 
-            // Subtle inner client-well hairline: 1px soft dark edge + 1px glass specular rim.
+            // Crisp 1px dark client-well edge on all 4 sides. Omit the extra bright
+            // horizontal stripe at y == cr.bottom() + 1 so the 8px bottom frame stays
+            // uniform frosted Aero glass without a double white/blue border.
             if !cr.is_empty() {
                 let on_client_dark = ((x >= cr.x - 1 && x <= cr.right())
                     && (y == cr.y - 1 || y == cr.bottom()))
@@ -1812,8 +1837,8 @@ pub fn render_win7_udwm_window_with_sprites(
                     out.blend_pixel(x, y, Rgba8::new(0, 0, 0, client_dark_a));
                 } else {
                     let on_client_light = ((x >= cr.x - 2 && x <= cr.right() + 1)
-                        && (y == cr.y - 2 || y == cr.bottom() + 1))
-                        || ((y >= cr.y - 2 && y <= cr.bottom() + 1)
+                        && y == cr.y - 2)
+                        || ((y >= cr.y - 2 && y <= cr.bottom())
                             && (x == cr.x - 2 || x == cr.right() + 1));
                     if on_client_light {
                         out.blend_pixel(x, y, Rgba8::new(255, 255, 255, client_light_a));
@@ -2088,7 +2113,13 @@ fn draw_win7_start_orb(
 }
 
 /// Render a `60x38` Windows 7 glass taskbar tile with dynamic Color Hot-Track spotlight.
+/// Pinned-closed buttons (not active, not multi-window grouped, and not hovered/pressed)
+/// render unboxed on the bare Aero Glass taskbar without a glass tile outline.
 fn draw_win7_taskbar_button(out: &mut Surface, rect: Rect, btn: &Win7TaskbarButton, clip: Rect) {
+    let is_interactive = matches!(btn.state, ButtonState::Hover | ButtonState::Pressed);
+    if !btn.active && btn.grouped_count <= 1 && !is_interactive {
+        return;
+    }
     let draw_rect = rect.intersect(clip).clamp_to_bounds(out.width, out.height);
     if draw_rect.is_empty() {
         return;
@@ -2873,5 +2904,143 @@ mod tests {
         }
         draw_tray_chevron(&mut fb_hover, w, h, cx, cy, true, WIN10_DARK_TRAY_CHEVRON_COLOR, true);
         assert!(px_at(&fb_hover, cx, cy - 6).r > 60, "active_bg pill must brighten interior");
+    }
+
+    #[test]
+    fn caption_glyphs_are_centered_and_close_button_is_rich_crimson() {
+        let bounds = Rect::new(20, 20, 280, 160);
+        let m = Win7FrameMetrics::compute(bounds, false);
+
+        // Verify mathematical horizontal and vertical centering of _, [], and X glyphs.
+        let check_centered = |btn: Rect, kind: u8, expected_w: i32, expected_h: i32| {
+            let mut surf = Surface::new(320, 200, Rgba8::new(32, 32, 32, 255));
+            draw_win7_button_glyph(&mut surf, btn, btn, kind, true, false);
+            let mut min_x = i32::MAX;
+            let mut max_x = i32::MIN;
+            let mut min_y = i32::MAX;
+            let mut max_y = i32::MIN;
+            for y in btn.y..btn.bottom() {
+                for x in btn.x..btn.right() {
+                    let p = surf.get_pixel(x, y);
+                    if p.r >= 210 && p.g >= 210 && p.b >= 210 {
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+            let gw = max_x - min_x + 1;
+            let gh = max_y - min_y + 1;
+            assert_eq!(gw, expected_w, "kind={kind} glyph width");
+            assert_eq!(gh, expected_h, "kind={kind} glyph height");
+            assert_eq!(min_x, btn.x + (btn.w - gw) / 2, "kind={kind} horizontal centering");
+            assert_eq!(min_y, btn.y + (btn.h - gh) / 2, "kind={kind} vertical centering");
+        };
+
+        check_centered(m.min_btn, 0, 8, 2);
+        check_centered(m.max_btn, 1, 10, 8);
+        check_centered(m.close_btn, 2, 9, 8);
+
+        // Verify rich crimson active Close button (not washed-out pink) and pressed darkening.
+        let bg = Surface::new(320, 200, Rgba8::new(80, 120, 165, 255));
+        let mut out_act = bg.clone();
+        let mut out_press = bg.clone();
+        let mut scratch = GaussianBlurScratch::new();
+        let mut spec_act = Win7WindowSpec::new(bounds, true, "Test");
+        spec_act.draw_shadow = false;
+        let mut spec_press = spec_act.clone();
+        spec_press.buttons.close = ButtonState::Pressed;
+
+        render_win7_udwm_window(&bg, &mut out_act, &spec_act, None, &mut scratch);
+        render_win7_udwm_window(&bg, &mut out_press, &spec_press, None, &mut scratch);
+
+        let close_top = out_act.get_pixel(m.close_btn.x + 6, m.close_btn.y + 4);
+        let close_bot = out_act.get_pixel(m.close_btn.x + 6, m.close_btn.y + 13);
+        let close_pressed = out_press.get_pixel(m.close_btn.x + 6, m.close_btn.y + 13);
+        assert!(
+            close_top.r >= 190 && close_top.r > close_top.g + 100 && close_top.r > close_top.b + 100,
+            "active Close top half must be rich crimson, got {close_top:?}"
+        );
+        assert!(
+            close_bot.r >= 175 && close_bot.r > close_bot.g + 120 && close_bot.r > close_bot.b + 120,
+            "active Close bottom half must be rich crimson, got {close_bot:?}"
+        );
+        assert!(
+            close_pressed.r < close_bot.r,
+            "pressed Close ({close_pressed:?}) must darken relative to active rest ({close_bot:?})"
+        );
+    }
+
+    #[test]
+    fn bottom_frame_has_no_duplicate_bright_border_stripe() {
+        let bg = Surface::new(320, 200, Rgba8::new(90, 130, 170, 255));
+        let mut out = bg.clone();
+        let mut scratch = GaussianBlurScratch::new();
+        let bounds = Rect::new(20, 20, 260, 150);
+        let mut spec = Win7WindowSpec::new(bounds, true, "Clean");
+        spec.draw_shadow = false;
+        spec.colorization.colorization_glass_reflection_intensity = 0;
+
+        let m = render_win7_udwm_window(&bg, &mut out, &spec, None, &mut scratch);
+        let cr = m.client_rect;
+        let mid_x = bounds.x + 120;
+
+        let client_dark = out.get_pixel(mid_x, cr.bottom());
+        let glass_row1 = out.get_pixel(mid_x, cr.bottom() + 1);
+        let glass_row2 = out.get_pixel(mid_x, cr.bottom() + 2);
+        let inner_hi = out.get_pixel(mid_x, bounds.bottom() - 2);
+        let outer_dark = out.get_pixel(mid_x, bounds.bottom() - 1);
+
+        assert_eq!(
+            glass_row1, glass_row2,
+            "row immediately below client edge must be uniform frosted glass, not a duplicate bright stripe"
+        );
+        assert!(client_dark.b < glass_row1.b, "1px crisp dark client edge intact");
+        assert!(inner_hi.b > glass_row1.b, "1px subtle inner glass highlight intact");
+        assert!(outer_dark.b < glass_row1.b, "1px dark outer #283848 edge intact");
+    }
+
+    #[test]
+    fn pinned_closed_taskbar_button_is_unboxed() {
+        let bg = Surface::win7_harmony_wallpaper(360, 100);
+        let mut out_empty = bg.clone();
+        let mut out_pinned_0 = bg.clone();
+        let mut out_pinned_1 = bg.clone();
+        let mut out_hovered = bg.clone();
+        let mut scratch = GaussianBlurScratch::new();
+
+        let mut pinned_0 = Win7TaskbarButton::new(Rgba8::new(60, 160, 240, 255), false);
+        pinned_0.grouped_count = 0;
+        let pinned_1 = Win7TaskbarButton::new(Rgba8::new(60, 160, 240, 255), false);
+        let mut hovered = pinned_0;
+        hovered.state = ButtonState::Hover;
+
+        let pinned_0_arr = [pinned_0];
+        let pinned_1_arr = [pinned_1];
+        let hovered_arr = [hovered];
+
+        let spec_empty = Win7TaskbarSpec::bottom_bar(360, 100, &[]);
+        let spec_pinned_0 = Win7TaskbarSpec::bottom_bar(360, 100, &pinned_0_arr);
+        let spec_pinned_1 = Win7TaskbarSpec::bottom_bar(360, 100, &pinned_1_arr);
+        let spec_hovered = Win7TaskbarSpec::bottom_bar(360, 100, &hovered_arr);
+
+        render_win7_taskbar(&bg, &mut out_empty, &spec_empty, None, &mut scratch);
+        render_win7_taskbar(&bg, &mut out_pinned_0, &spec_pinned_0, None, &mut scratch);
+        render_win7_taskbar(&bg, &mut out_pinned_1, &spec_pinned_1, None, &mut scratch);
+        render_win7_taskbar(&bg, &mut out_hovered, &spec_hovered, None, &mut scratch);
+
+        assert_eq!(
+            out_pinned_0.pixels, out_empty.pixels,
+            "inactive pinned-closed button (grouped_count=0) must render unboxed"
+        );
+        assert_eq!(
+            out_pinned_1.pixels, out_empty.pixels,
+            "inactive non-hovered button (grouped_count=1) must render unboxed"
+        );
+        assert_ne!(
+            out_hovered.pixels, out_empty.pixels,
+            "hovered taskbar button must still draw the glass tile and Color Hot-Track"
+        );
     }
 }

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 294: Exact Windows 7 `aero.msstyles` and `ExplorerFrame.dll` hover,
+//! Exact Windows 7 `aero.msstyles` and `ExplorerFrame.dll` hover,
 //! pressed, selected, hot-selected, unfocused-selected, and animated
 //! transition states.
 //!

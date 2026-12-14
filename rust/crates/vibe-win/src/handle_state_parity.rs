@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 317: Win32 Handle & Draw-Call State-Machine Parity Engine.
+//! Win32 Handle & Draw-Call State-Machine Parity Engine.
 //!
 //! Tracks, audits, and verifies every Windows Kernel/USER/GDI handle
 //! (`HWND`, `HDC`, `HFONT`, `HBRUSH`, `HPEN`, `HICON`, `HMENU`, `HCURSOR`,

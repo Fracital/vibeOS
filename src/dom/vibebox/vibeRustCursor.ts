@@ -1,9 +1,6 @@
-// The guest's cursor as the browser's own cursor over a vibeDOS RS display. The machine Worker reports
-// which cursor the guest shows (vibeRustGuestPointer.ts): a system cursor by name, drawn from the
-// guest's own images in public/vibedos-boot/cursors-<set> (cursors.json has size and hot spot), or a
-// Win16/9x cursor image read from guest memory. The image goes to CSS `cursor` at the display's
-// scale, so the OS composites it at the hardware pointer with no page frame of lag. Until the guest's
-// cursor is known a Windows guest shows its era's arrow (user32's IDC_ARROW, or aero_arrow from 7 on).
+// Maps guest cursor state (system cursor name from public/vibedos-boot/cursors-<set> or
+// Win16/9x bitmap from guest memory) to CSS `cursor` at display scale for hardware compositing.
+// Falls back to the era arrow (user32 IDC_ARROW or aero_arrow on Win7+) until known.
 
 interface CursorBitmap {
 	url: string;
@@ -29,8 +26,8 @@ const AERO_ARROW: CursorBitmap = { url: '/vibedos-boot/cursor-aero-arrow.png', w
 // Chromium refuses cursor images above 128 CSS px
 const CSS_CURSOR_MAX = 128;
 
-// Authentic Windows cursor drop shadows (SPI_SETCURSORSHADOW, introduced in Windows 2000).
-// Win 3.1 / 95 / 98 / ME / NT 4.0 ('nt4') never drew cursor shadows.
+// Windows cursor drop shadows (SPI_SETCURSORSHADOW, Windows 2000+).
+// Win 3.1 / 95 / 98 / ME / NT 4.0 ('nt4') did not draw cursor shadows.
 const SHADOW_ERAS = new Set(['win2k', 'xp', 'win7', 'win81', 'win10', 'win11']);
 
 export function eraUsesCursorShadow(era: string | null): boolean {
@@ -38,8 +35,8 @@ export function eraUsesCursorShadow(era: string | null): boolean {
 	return SHADOW_ERAS.has(era.trim().toLowerCase());
 }
 
-// Real Windows XOR-inverts ibeam and cross over black CMD windows; CSS url() cannot XOR-invert,
-// so composite a crisp 1px white outer halo (#FFFFFF, alpha 220/255) around opaque dark pixels.
+// Windows XOR-inverts ibeam and cross over dark windows; CSS url() cannot XOR-invert,
+// so composite a 1px white outer halo (#FFFFFF, alpha 220/255) around opaque dark pixels.
 export function cursorNeedsWhiteHalo(name: string | null | undefined): boolean {
 	if (!name) return false;
 	const n = name.trim().toLowerCase();
@@ -302,8 +299,7 @@ export class RustCursor {
 			this.setElementCursor(el, 'default');
 			return;
 		}
-		// Never shrink the Windows cursor below 1:1 native size when the VM viewport is smaller
-		// than the guest resolution (a shrunk cursor looks tiny and broken compared to real VMs).
+		// Never shrink below 1:1 native size when the VM viewport is smaller than guest resolution.
 		const minNativeScale = Math.max(1, this.scale);
 		const effScale = Math.min(
 			minNativeScale,

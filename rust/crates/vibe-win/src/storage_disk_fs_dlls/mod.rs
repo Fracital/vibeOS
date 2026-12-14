@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 137: Zero-dependency safe Rust rewrite of 16 Windows Storage, Volume,
-//! Virtual Disk, ZIP/CAB, Backup, and Filesystem Utility DLLs:
+//! Windows Storage, Volume, Virtual Disk, ZIP/CAB, Backup, and Filesystem Utility DLLs:
 //! `fmifs.dll`, `ifsutil.dll`, `untfs.dll`, `ufat.dll`, `vdsutil.dll`,
 //! `vssapi.dll`, `virtdisk.dll`, `fveapi.dll`, `srclient.dll`, `wbengine.dll`,
 //! `zipfldr.dll`, `cabview.dll`, `cscapi.dll`, `davclnt.dll`, `efsadu.dll`,

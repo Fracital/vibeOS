@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 290: Authentic Per-Edition Taskbar Hover Interactions & Live Window
+//! Authentic Per-Edition Taskbar Hover Interactions & Live Window
 //! Thumbnail Previews (`Win31` through `Win11`).
 //!
 //! Covers all 12 Windows editions:

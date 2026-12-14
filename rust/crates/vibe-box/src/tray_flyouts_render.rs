@@ -332,7 +332,7 @@ pub struct TraySlotParams {
 ///   (`#C0C0C0`/`#808080`/`#000000` with blue sound waves), teal/green
 ///   (`#008080`/`#00FF00`) dual-monitor network icon, no hover box at rest or
 ///   hover, classic sunken 3D bevel when pressed.
-/// - `WinXp` (Luna): vibrant blue-silver speaker and dual-monitor Ethernet
+/// - `WinXp` (Luna): blue-silver speaker and dual-monitor Ethernet
 ///   (`#1B65C7`/`#52A5FF`/`#FFFFFF`) with subtle Luna hover glow pill.
 /// - `Win7` (Vista/7 Aero): pure-white `#FFFFFF` monochrome-glass speaker and
 ///   Ethernet monitor+cable icon with 1px `#102030` drop shadow, frosted Aero
@@ -569,7 +569,7 @@ fn draw_era_tray_speaker_16(
             }
         }
         FlyoutEra::WinXp => {
-            // XP Luna vibrant blue-silver speaker (#1B65C7 / #52A5FF / #FFFFFF)
+            // XP Luna blue-silver speaker (#1B65C7 / #52A5FF / #FFFFFF)
             let xp_blue = [0x1B, 0x65, 0xC7, 0xFF];
             let xp_sky = [0x52, 0xA5, 0xFF, 0xFF];
             let white = [0xFF, 0xFF, 0xFF, 0xFF];

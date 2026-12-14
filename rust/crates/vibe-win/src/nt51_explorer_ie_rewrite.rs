@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 312: Ground-up NT 5.1 File Explorer, Internet Explorer, Control Panel,
+//! NT 5.1 File Explorer, Internet Explorer, Control Panel,
 //! `winver.exe` About Windows dialog, `Folder Options` property sheet, and
 //! 500ms `TTDT_INITIAL` Tooltip Delay Controller.
 //!
@@ -634,7 +634,7 @@ impl Nt51FileExplorer {
                                     VfsNode::file(
                                         "Notes.txt",
                                         "2026-12-13 09:05",
-                                        "Wave 312 Explorer notes.\r\n",
+                                        "Explorer notes.\r\n",
                                     ),
                                     VfsNode::file(
                                         "startup.bat",
@@ -3296,7 +3296,7 @@ mod tests {
 
         // Create folder and file
         assert!(ex.create_folder("Projects").is_ok());
-        assert!(ex.create_file("todo.txt", "Ship Wave 312").is_ok());
+        assert!(ex.create_file("todo.txt", "Ship explorer notes").is_ok());
 
         // Double-click text file opens in Notepad
         let act = ex.double_click_item("todo.txt");
@@ -3304,7 +3304,7 @@ mod tests {
             act,
             ExplorerOpenAction::OpenInNotepad(
                 "C:\\Users\\Darcy Reed\\Documents\\todo.txt".to_string(),
-                "Ship Wave 312".to_string(),
+                "Ship explorer notes".to_string(),
             )
         );
 

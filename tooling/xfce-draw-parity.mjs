@@ -24,10 +24,6 @@ const WEIGHTS = {
   status: 10,
 };
 
-// ---------------------------------------------------------------------------
-// File system & scanning helpers
-// ---------------------------------------------------------------------------
-
 const fileCache = new Map();
 
 function readText(relPath) {
@@ -137,10 +133,6 @@ function checkNoInventedBranding(files) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// PORT_STATUS.md parser (supports checkboxes, markdown tables, narrative notes)
-// ---------------------------------------------------------------------------
-
 function sanitizeAscii(str) {
   return String(str)
     .replace(/[\u2013\u2014]/g, '-')
@@ -169,7 +161,6 @@ function parsePortStatus(relPath, options = {}) {
   let excluded = 0;
   const openItems = [];
 
-  // 1. Checkbox items: - [x], - [ ], - [-] / - [~]
   const cbDone = [];
   const cbOpen = [];
   const cbExcl = [];
@@ -183,7 +174,6 @@ function parsePortStatus(relPath, options = {}) {
     }
   }
 
-  // 2. Markdown table rows with DONE / not done / BLOCKED / Partial / FAIL
   let tblDone = 0;
   let tblOpen = 0;
   const tblOpenItems = [];
@@ -214,7 +204,6 @@ function parsePortStatus(relPath, options = {}) {
     }
   }
 
-  // Choose primary structured count mode
   if (options.preferTable && (tblDone + tblOpen > 0)) {
     done = tblDone;
     open = tblOpen;
@@ -233,8 +222,7 @@ function parsePortStatus(relPath, options = {}) {
     open = tblOpen;
     openItems.push(...tblOpenItems);
   } else {
-    // 3. Narrative status file (e.g. thunar, mousepad, terminal, notifyd)
-    // Count milestone/slice/stage headings as verified work, and explicit open/pending/not-equivalent lines as gaps.
+    // Narrative status file: count stage/milestone entries as done and explicit gap markers as open.
     const verifiedRe = /^(?:###\s+(?:Stage|Milestone)|-\s+(?:Translated|Node:\s+\d+\/\d+\s+passed|All\s+\d+|.*slice:))/i;
     const gapRe = /\b(?:remain(?:s)?\s+open|still\s+pending|Not\s+equivalent|browser\s+gate\s+pending|not\s+provided|not\s+yet\s+implemented|Missing:|pixel\s+pair.*not\s+passed|FAIL,)\b/i;
 
@@ -247,13 +235,11 @@ function parsePortStatus(relPath, options = {}) {
         openItems.push(sanitizeAscii(trimmed.replace(/^[-*#]+\s*/, '').slice(0, 96)));
       }
     }
-    // Ensure a sensible baseline if file exists with narrative documentation
     if (done === 0 && open === 0) {
       done = 1;
     }
   }
 
-  // Also check explicit "No real-session pixel pair has passed" or "Not equivalent" callouts
   if (/No real-session pixel pair has passed/i.test(text) && !openItems.some((i) => /pixel/i.test(i))) {
     openItems.push('Real-session pixel pair gate not yet passed');
   }
@@ -271,10 +257,6 @@ function parsePortStatus(relPath, options = {}) {
     openItems: openItems.slice(0, 8),
   };
 }
-
-// ---------------------------------------------------------------------------
-// Component audit definitions (11 XFCE 4.18 / GTK3 components)
-// ---------------------------------------------------------------------------
 
 function auditComponents() {
   const components = [];
@@ -425,7 +407,6 @@ function auditComponents() {
         }
       }
     }
-    // Fallback to counting translated whisker modules if section header differs
     if (whiskerDone + whiskerOpen === 0) {
       whiskerDone = files.length;
       whiskerOpen = 0;
@@ -1476,10 +1457,6 @@ function auditComponents() {
   return components;
 }
 
-// ---------------------------------------------------------------------------
-// Scoring & formatting
-// ---------------------------------------------------------------------------
-
 function scoreDimension(checks) {
   if (!checks || checks.length === 0) return { pct: 100, passed: 0, total: 0, failed: [] };
   const passed = checks.filter((c) => c.passed).length;
@@ -1636,10 +1613,6 @@ function formatTable(report) {
 
   return lines.join('\n');
 }
-
-// ---------------------------------------------------------------------------
-// CLI entry
-// ---------------------------------------------------------------------------
 
 const args = process.argv.slice(2);
 let outPath = '/tmp/xfce-parity-scorecard.json';

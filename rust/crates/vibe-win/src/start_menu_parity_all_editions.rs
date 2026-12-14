@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 228: 1:1 IDA + NT 5.1 Start Menu parity engine across all Windows editions.
+//! IDA + NT 5.1 Start Menu parity engine across all Windows editions.
 //!
 //! Verified directly against:
 //! - NT 5.1 XPSP1 `shell/explorer/explorer.rc` (`MENU_START`, `MENU_STARTPANECONTEXT`,

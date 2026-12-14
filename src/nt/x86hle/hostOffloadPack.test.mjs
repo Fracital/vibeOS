@@ -224,7 +224,7 @@ test('HostCryptoZipOffload: live vibe-hot.wasm SHA-256, HMAC, AES-256-CBC, DPAPI
 
 	// HMAC-SHA256 verified against node:crypto
 	const hmacKey = enc.encode('host-offload-hmac-key');
-	const hmacMsg = enc.encode('vibeOS Wave 53 crypto offload payload');
+	const hmacMsg = enc.encode('vibeOS crypto offload payload');
 	const expectedHmac = crypto.createHmac('sha256', hmacKey).update(hmacMsg).digest('hex');
 	assert.equal(Buffer.from(wasmOffload.hmacSha256(hmacKey, hmacMsg)).toString('hex'), expectedHmac);
 	assert.equal(Buffer.from(jsOffload.hmacSha256(hmacKey, hmacMsg)).toString('hex'), expectedHmac);
@@ -245,7 +245,7 @@ test('HostCryptoZipOffload: live vibe-hot.wasm SHA-256, HMAC, AES-256-CBC, DPAPI
 
 	// DPAPI protect/unprotect (live WASM + JS fallback)
 	const secret = enc.encode('dpapi-session-token-999');
-	const entropy = enc.encode('wave53-entropy');
+	const entropy = enc.encode('dpapi-offload-entropy');
 	const blobWasm = wasmOffload.dpapiProtect(secret, 'Host Offload Key', entropy, 0x04);
 	assert.ok(blobWasm);
 	const unpWasm = wasmOffload.dpapiUnprotect(blobWasm, entropy, 0);

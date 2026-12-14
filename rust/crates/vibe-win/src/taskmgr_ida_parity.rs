@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 274: 1:1 NT 5.1, Windows 7, Windows 10, and Windows 11 Task Manager
+//! NT 5.1, Windows 7, Windows 10, and Windows 11 Task Manager
 //! (`taskmgr.exe`) draw-call and interactive engine.
 //!
 //! Verified directly against:

@@ -3442,6 +3442,8 @@ pub struct NativeWinEngine {
     volume_pct: u8,
     volume_muted: bool,
     win7_blur_scratch: GaussianBlurScratch,
+    frame_scratch: Surface,
+    live_bg_scratch: Surface,
     hovered_taskbar_btn: Option<usize>,
     active_preview_layout: Option<PreviewLayout>,
     active_preview_btn_idx: Option<usize>,
@@ -3736,6 +3738,8 @@ impl NativeWinEngine {
             volume_pct: 72,
             volume_muted: false,
             win7_blur_scratch: GaussianBlurScratch::new(),
+            frame_scratch: Surface::new(0, 0, Rgba8::new(0, 0, 0, 0)),
+            live_bg_scratch: Surface::new(0, 0, Rgba8::new(0, 0, 0, 0)),
             hovered_taskbar_btn: None,
             active_preview_layout: None,
             active_preview_btn_idx: None,
@@ -6433,7 +6437,7 @@ impl NativeWinEngine {
             }
         }
 
-        // 0b. Check active Conhost Properties dialog (Wave 300)
+        // Active Conhost Properties modal intercepts clicks before desktop/windows.
         if let Some((cmd_win_id, mut dlg)) = self.conhost_props_dialog.take() {
             let ox = ((self.width as i32) - (PROPERTIES_DIALOG_WIDTH as i32)) / 2;
             let oy = ((self.height as i32 - self.taskbar_height()) - (PROPERTIES_DIALOG_HEIGHT as i32)) / 2;
@@ -9663,6 +9667,7 @@ impl NativeWinEngine {
     fn draw_windows(&mut self, surf: &mut Surface) {
         let focused = self.focused_win;
         let mut blur_scratch = std::mem::take(&mut self.win7_blur_scratch);
+        let mut live_bg = std::mem::replace(&mut self.live_bg_scratch, Surface::new(0, 0, Rgba8::new(0, 0, 0, 0)));
 
         let mut win_idx = 0;
         while win_idx < self.windows.len() {
@@ -9865,7 +9870,11 @@ impl NativeWinEngine {
 
                     // Blur the live composited backdrop behind this window (wallpaper + icons + lower windows)
                     // and composite real `aero.msstyles` STREAM 971 caption buttons & glyphs.
-                    let live_bg = surf.clone();
+                    if live_bg.width != surf.width || live_bg.height != surf.height {
+                        live_bg = surf.clone();
+                    } else {
+                        live_bg.pixels.copy_from_slice(&surf.pixels);
+                    }
                     let sprite_atlas = match (&self.win7_cap_buttons, &self.win7_sprites) {
                         (Some(caps), Some(raw)) => Some(caps.as_atlas(raw)),
                         _ => None,
@@ -9982,8 +9991,7 @@ impl NativeWinEngine {
                     }
                 }
                 WindowsEdition::Win8 | WindowsEdition::Win81 => {
-                    // Wave 306: authentic Windows 8.1 flat colored frame via `win81_metro_exact::render_win81_window_frame_rgba32`
-                    // (horizontally centered title, 8px flat colored borders, 45x20 always-red Close + 26x20 Min/Max).
+                    // Windows 8.1 flat colored frame (centered title, 8px borders, 45x20 red Close + 26x20 Min/Max).
                     draw_drop_shadow(surf, b, 0.0, 14, if active { 86 } else { 46 });
                     let to_win81_btn = |st: ButtonState| match st {
                         ButtonState::Pressed => Win81CaptionButtonState::Pressed,
@@ -10174,6 +10182,7 @@ impl NativeWinEngine {
             win_idx += 1;
         }
         self.win7_blur_scratch = blur_scratch;
+        self.live_bg_scratch = live_bg;
     }
 
     fn draw_window_client(&self, surf: &mut Surface, win: &NativeWindow, client: DwmRect, active: bool) {
@@ -12802,9 +12811,7 @@ impl NativeWinEngine {
                 // Centered pinned icons + active pill indicators (Light Mica)
                 self.draw_modern_pinned_icons(surf, true);
 
-                // Right-side Win11 Light Mica system tray with live dynamic clock,
-                // every tray element centered on the vertical centerline of the 48px taskbar
-                // via Wave 302 `render_tray_icon_slot_rgba32`.
+                // Win11 Light Mica system tray with live clock centered on the 48px taskbar centerline.
                 let right = self.width as i32;
                 let bw = surf.width as usize;
                 let bh = surf.height as usize;
@@ -13139,7 +13146,12 @@ impl NativeWinEngine {
                     _ => None,
                 };
 
-                let live_bg = surf.clone();
+                let mut live_bg = std::mem::replace(&mut self.live_bg_scratch, Surface::new(0, 0, Rgba8::new(0, 0, 0, 0)));
+                if live_bg.width != surf.width || live_bg.height != surf.height {
+                    live_bg = surf.clone();
+                } else {
+                    live_bg.pixels.copy_from_slice(&surf.pixels);
+                }
                 let mut blur_scratch = std::mem::take(&mut self.win7_blur_scratch);
                 let _ = render_win7_taskbar_with_sprites(
                     &live_bg,
@@ -13150,6 +13162,7 @@ impl NativeWinEngine {
                     sprite_atlas.as_ref(),
                 );
                 self.win7_blur_scratch = blur_scratch;
+                self.live_bg_scratch = live_bg;
 
                 // Ensure the 54x54 Win7 Start Orb overflows 7px above taskbar_y (y = ty - 7) even in procedural mode.
                 if spec.start_orb_rgba.is_none() {
@@ -13175,9 +13188,8 @@ impl NativeWinEngine {
                         );
                     }
                 }
-                // Render every Win 7 / Vista Superbar slot via Wave 291 `vibe_win::taskbar_items_exact`:
-                // unboxed pinned at rest, cursor-tracking dominant-color radial glow on hover,
-                // frosted glass pill inactive, luminous glass pill active, and stacked right-edge tabs for 2+ windows.
+                // Win 7 / Vista Superbar slots: unboxed pinned at rest, cursor-tracking radial glow on hover,
+                // frosted glass pills for running apps, and stacked right-edge tabs for 2+ windows.
                 let items_ed = if self.edition == WindowsEdition::WinVista {
                     TaskbarItemsEdition::WinVista
                 } else {
@@ -13231,8 +13243,7 @@ impl NativeWinEngine {
                     }
                 });
 
-                // Win7/Vista system tray icons + live dynamic clock centered on the 40px taskbar vertical centerline
-                // via Wave 302 `render_tray_icon_slot_rgba32`.
+                // Win7/Vista system tray icons + live clock centered on the 40px taskbar centerline.
                 let right = self.width as i32;
                 let bw = surf.width as usize;
                 let bh = surf.height as usize;
@@ -15967,7 +15978,7 @@ impl NativeWinEngine {
         }
     }
 
-    fn draw_start_menu(&self, surf: &mut Surface) {
+    fn draw_start_menu(&mut self, surf: &mut Surface) {
         if !self.is_start_menu_open() {
             return;
         }
@@ -16103,14 +16114,21 @@ impl NativeWinEngine {
                 return;
             }
             WindowsEdition::Win81 => {
-                // Wave 306: full-screen Windows 8.1 Metro Start Screen above the taskbar
-                // rendered via `vibe_win::win81_metro_exact::render_win81_start_screen_rgba32`.
-                let mut screen = self.win81_start_screen.clone();
-                screen.resize(self.width as i32, taskbar_y.max(160));
-                screen.user_name = user.to_string();
-                let area = DwmRect::new(0, 0, self.width as i32, taskbar_y.max(160));
+                // Full-screen Windows 8.1 Metro Start Screen above the taskbar.
+                let sh = taskbar_y.max(160);
+                self.win81_start_screen.resize(self.width as i32, sh);
+                let active_name = self
+                    .multi_user
+                    .active_session()
+                    .map(|s| s.token.username.as_str())
+                    .unwrap_or("Darcy Reed");
+                if self.win81_start_screen.user_name != active_name {
+                    self.win81_start_screen.user_name.clear();
+                    self.win81_start_screen.user_name.push_str(active_name);
+                }
+                let area = DwmRect::new(0, 0, self.width as i32, sh);
                 with_argb32_rect(surf, area, |fb, fb_w, fb_h, _ox, _oy| {
-                    render_win81_start_screen_rgba32(fb, fb_w, fb_h, &screen);
+                    render_win81_start_screen_rgba32(fb, fb_w, fb_h, &self.win81_start_screen);
                 });
                 if !self.start_search_query.is_empty() {
                     // Right-side Win 8.1 Search charm flyout pane with live query & filtered apps
@@ -16608,7 +16626,7 @@ impl NativeWinEngine {
                     draw_ui_glyph_centered(surf, UiGlyph::ChevronRight, ap_circ, 10, 1.8, Rgba8::new(255, 255, 255, 255));
                 }
 
-                // Right column (190px, #D3E5FA) with Wave 288 real PE icons
+                // Right column (190px, #D3E5FA)
                 let rx = menu.x + 194;
                 let rw = menu.w - 198;
                 let xp_places: [(i32, &str, bool, bool, Option<&RgbaSprite>); 11] = [
@@ -16758,7 +16776,7 @@ impl NativeWinEngine {
                     }
                     let fg = if highlighted { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(0, 0, 0, 255) };
 
-                    // Classic 24x24 icon per item (Wave 288 real PE icons)
+                    // Classic 24x24 item icon
                     let icon_sp: Option<&RgbaSprite> = match label {
                         "Windows Update" => self.assets.icon_browser.as_ref().or(self.assets.icon_network.as_ref()),
                         "Programs" => self.assets.icon_progman_group.as_ref().or(self.assets.icon_folder.as_ref()),
@@ -17099,7 +17117,7 @@ impl Engine for NativeWinEngine {
         if released {
             return;
         }
-        // Route Escape / Enter / Ctrl+Tab to active Conhost Properties dialog (Wave 300)
+        // Route Escape / Enter / Ctrl+Tab to active Conhost Properties dialog.
         if let Some((cmd_win_id, mut dlg)) = self.conhost_props_dialog.take() {
             let action = match code {
                 0x01 => dlg.handle_key_escape(),
@@ -17814,7 +17832,7 @@ impl Engine for NativeWinEngine {
             let _ = matches!(tray.hit_test(self.mouse_x, self.mouse_y), TrayHitTarget::StartButton);
         }
 
-        // Track hovered taskbar button for live per-era hover previews (Wave 290).
+        // Track hovered taskbar button for live per-era hover previews.
         if self.is_start_menu_open()
             || self.popup_menu.is_some()
             || self.drag_win.is_some()
@@ -18253,7 +18271,12 @@ impl Engine for NativeWinEngine {
             );
             self.wallpaper_dirty = false;
         }
-        let mut frame = self.wallpaper.clone();
+        let mut frame = std::mem::replace(&mut self.frame_scratch, Surface::new(0, 0, Rgba8::new(0, 0, 0, 0)));
+        if frame.width != self.wallpaper.width || frame.height != self.wallpaper.height {
+            frame = self.wallpaper.clone();
+        } else {
+            frame.pixels.copy_from_slice(&self.wallpaper.pixels);
+        }
         self.draw_desktop_icons(&mut frame);
         self.draw_windows(&mut frame);
         if let Some(snap_r) = self.snap_preview_rect {
@@ -18271,7 +18294,6 @@ impl Engine for NativeWinEngine {
                 }
             }
         }
-        // Draw Start Menu BEFORE Taskbar so Start Menu drop shadow NEVER bleeds over the taskbar border.
         // Draw taskbar before Start Menu so Win7/Vista Aero Glass taskbar blur samples
         // wallpaper/windows instead of bleeding the dark Start Menu into y >= taskbar_y.
         self.draw_taskbar(&mut frame);
@@ -18480,6 +18502,7 @@ impl Engine for NativeWinEngine {
                 }
             }
         }
+        self.frame_scratch = frame;
         (self.width, self.height)
     }
 
@@ -20088,9 +20111,6 @@ fn draw_xp_luna_button(
     draw_text_ft(surf, tx, r.y + (r.h - 12) / 2, font, px, label, Rgba8::new(0, 0, 0, 255), r.right() - 2);
 }
 
-/// Draw Windows 7 Aero title glow using real `STREAM 971` Part 55 `title_text_glow`
-/// (falling back to Wave 252's C1-continuous elliptical Gaussian cloud) behind crisp
-/// Segoe UI `#000000` (active) / `#202020` (inactive) caption text.
 #[allow(dead_code, clippy::too_many_arguments)]
 /// Render a 60x38 Windows 7 Aero Glass taskbar tile for a running or hovered/pressed app.
 fn draw_win7_taskbar_glass_tile(surf: &mut Surface, rect: DwmRect, btn: &Win7TaskbarButton) {
@@ -20151,8 +20171,10 @@ fn draw_win7_taskbar_glass_tile(surf: &mut Surface, rect: DwmRect, btn: &Win7Tas
     }
 }
 
-/// Draw a crisp 16x16 wired Ethernet monitor + network cable icon for the notification area
-/// (matching our single `vibeDOS Virtual Ethernet Adapter`, zero fake Wi-Fi bars).
+thread_local! {
+    static ARGB32_SCRATCH: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Runs `f` against an ARGB32 (`0xAARRGGBB`) copy of horizontal rows `y0..y0+h` from `surf`,
 /// then copies the modified rows back into `surf.pixels` (RGBA8).
 fn with_argb32_strip(surf: &mut Surface, y0: i32, h: i32, f: impl FnOnce(&mut [u32], u32, u32)) {
@@ -20166,31 +20188,41 @@ fn with_argb32_strip(surf: &mut Surface, y0: i32, h: i32, f: impl FnOnce(&mut [u
         return;
     }
     let w = surf.width as usize;
-    let mut buf = Vec::with_capacity(w * sh);
-    for py in sy0..sy1 {
-        let row_byte = py * w * 4;
-        for px in 0..w {
-            let o = row_byte + px * 4;
-            let r = surf.pixels[o] as u32;
-            let g = surf.pixels[o + 1] as u32;
-            let b = surf.pixels[o + 2] as u32;
-            let a = surf.pixels[o + 3] as u32;
-            buf.push((a << 24) | (r << 16) | (g << 8) | b);
+    let total = w * sh;
+    ARGB32_SCRATCH.with(|cell| {
+        let mut fallback = Vec::new();
+        let mut borrowed = cell.try_borrow_mut().ok();
+        let buf: &mut Vec<u32> = match borrowed.as_deref_mut() {
+            Some(b) => b,
+            None => &mut fallback,
+        };
+        buf.clear();
+        buf.reserve(total);
+        for py in sy0..sy1 {
+            let row_byte = py * w * 4;
+            for px in 0..w {
+                let o = row_byte + px * 4;
+                let r = surf.pixels[o] as u32;
+                let g = surf.pixels[o + 1] as u32;
+                let b = surf.pixels[o + 2] as u32;
+                let a = surf.pixels[o + 3] as u32;
+                buf.push((a << 24) | (r << 16) | (g << 8) | b);
+            }
         }
-    }
-    f(&mut buf, surf.width, sh as u32);
-    for (dy, py) in (sy0..sy1).enumerate() {
-        let row_byte = py * w * 4;
-        let row_u32 = dy * w;
-        for px in 0..w {
-            let c = buf[row_u32 + px];
-            let o = row_byte + px * 4;
-            surf.pixels[o] = ((c >> 16) & 0xFF) as u8;
-            surf.pixels[o + 1] = ((c >> 8) & 0xFF) as u8;
-            surf.pixels[o + 2] = (c & 0xFF) as u8;
-            surf.pixels[o + 3] = 255;
+        f(buf.as_mut_slice(), surf.width, sh as u32);
+        for (dy, py) in (sy0..sy1).enumerate() {
+            let row_byte = py * w * 4;
+            let row_u32 = dy * w;
+            for px in 0..w {
+                let c = buf[row_u32 + px];
+                let o = row_byte + px * 4;
+                surf.pixels[o] = ((c >> 16) & 0xFF) as u8;
+                surf.pixels[o + 1] = ((c >> 8) & 0xFF) as u8;
+                surf.pixels[o + 2] = (c & 0xFF) as u8;
+                surf.pixels[o + 3] = 255;
+            }
         }
-    }
+    });
 }
 
 /// Runs `f` against an ARGB32 (`0xAARRGGBB`) copy of `rect` clipped to `surf`,
@@ -20215,31 +20247,41 @@ fn with_argb32_rect(
         return;
     }
     let sw = surf.width as usize;
-    let mut buf = Vec::with_capacity(rw * rh);
-    for py in sy0 as usize..sy1 as usize {
-        let row_byte = py * sw * 4;
-        for px in sx0 as usize..sx1 as usize {
-            let o = row_byte + px * 4;
-            let r = surf.pixels[o] as u32;
-            let g = surf.pixels[o + 1] as u32;
-            let b = surf.pixels[o + 2] as u32;
-            let a = surf.pixels[o + 3] as u32;
-            buf.push((a << 24) | (r << 16) | (g << 8) | b);
+    let total = rw * rh;
+    ARGB32_SCRATCH.with(|cell| {
+        let mut fallback = Vec::new();
+        let mut borrowed = cell.try_borrow_mut().ok();
+        let buf: &mut Vec<u32> = match borrowed.as_deref_mut() {
+            Some(b) => b,
+            None => &mut fallback,
+        };
+        buf.clear();
+        buf.reserve(total);
+        for py in sy0 as usize..sy1 as usize {
+            let row_byte = py * sw * 4;
+            for px in sx0 as usize..sx1 as usize {
+                let o = row_byte + px * 4;
+                let r = surf.pixels[o] as u32;
+                let g = surf.pixels[o + 1] as u32;
+                let b = surf.pixels[o + 2] as u32;
+                let a = surf.pixels[o + 3] as u32;
+                buf.push((a << 24) | (r << 16) | (g << 8) | b);
+            }
         }
-    }
-    f(&mut buf, rw as u32, rh as u32, sx0, sy0);
-    for (dy, py) in (sy0 as usize..sy1 as usize).enumerate() {
-        let row_byte = py * sw * 4;
-        let row_u32 = dy * rw;
-        for (dx, px) in (sx0 as usize..sx1 as usize).enumerate() {
-            let c = buf[row_u32 + dx];
-            let o = row_byte + px * 4;
-            surf.pixels[o] = ((c >> 16) & 0xFF) as u8;
-            surf.pixels[o + 1] = ((c >> 8) & 0xFF) as u8;
-            surf.pixels[o + 2] = (c & 0xFF) as u8;
-            surf.pixels[o + 3] = 255;
+        f(buf.as_mut_slice(), rw as u32, rh as u32, sx0, sy0);
+        for (dy, py) in (sy0 as usize..sy1 as usize).enumerate() {
+            let row_byte = py * sw * 4;
+            let row_u32 = dy * rw;
+            for (dx, px) in (sx0 as usize..sx1 as usize).enumerate() {
+                let c = buf[row_u32 + dx];
+                let o = row_byte + px * 4;
+                surf.pixels[o] = ((c >> 16) & 0xFF) as u8;
+                surf.pixels[o + 1] = ((c >> 8) & 0xFF) as u8;
+                surf.pixels[o + 2] = (c & 0xFF) as u8;
+                surf.pixels[o + 3] = 255;
+            }
         }
-    }
+    });
 }
 
 fn to_desktop_icons_edition(ed: WindowsEdition) -> DesktopIconsEdition {
@@ -20962,7 +21004,7 @@ fn draw_xp_waving_flag_rect_aa(surf: &mut Surface, r: DwmRect) {
         }
     }
 
-    // Pass 2: 4x4 supersampled vibrant 4-color waving flag
+    // Pass 2: 4x4 supersampled 4-color waving flag
     for py in 0..r.h {
         for px in 0..r.w {
             let mut r_acc = 0.0f32;
@@ -22743,7 +22785,7 @@ mod tests {
     }
 
     #[test]
-    fn wave194_powershell_and_all_extra_inbox_apps_live() {
+    fn powershell_and_all_extra_inbox_apps_live() {
         let mut eng = NativeWinEngine::from_preset("tiny10", "");
         let mut desktop_px = Vec::new();
         let (dw, dh) = eng.render(&mut desktop_px);
@@ -22924,7 +22966,7 @@ mod tests {
     }
 
     #[test]
-    fn wave251_classic_aliased_fonts_and_per_edition_explorer_parity() {
+    fn classic_aliased_fonts_and_per_edition_explorer_parity() {
         // 1. Strict era-locked fonts: Classic editions MUST use 1-bit aliased Classic* fonts (never Segoe UI).
         for ed in [
             WindowsEdition::Win31,
@@ -22987,7 +23029,7 @@ mod tests {
     }
 
     #[test]
-    fn wave266_real_xp_luna_sprites_and_explorer_go_button() {
+    fn real_xp_luna_sprites_and_explorer_go_button() {
         // 1. Verify RealXpLunaSprites loads real NT 5.1 Luna Blue BMPs when present on disk.
         if std::path::Path::new(NT51_LUNA_BLUE_DIR).is_dir() {
             let lr = real_xp_luna_sprites().expect("RealXpLunaSprites must load from NT5.1 luna/blue");
@@ -23070,7 +23112,7 @@ mod tests {
     }
 
     #[test]
-    fn wave267_exact_xp_start_flag_idb143_and_user_tile() {
+    fn exact_xp_start_flag_idb143_and_user_tile() {
         let mut eng = NativeWinEngine::new(WindowsEdition::WinXp);
         eng.captured_atlas = None;
         let exp_id = eng.open_explorer_at(ExplorerLocation::Computer);
@@ -23110,7 +23152,7 @@ mod tests {
     }
 
     #[test]
-    fn wave271_caption_capture_classic_start_win10_start_and_nt51_calc() {
+    fn caption_capture_classic_start_win10_start_and_nt51_calc() {
         // 1. Real Windows dwp.c caption button Press-Hold-Drag-Cancel
         for ed in [WindowsEdition::Win2000, WindowsEdition::WinXp, WindowsEdition::Win7, WindowsEdition::Win10] {
             let mut eng = NativeWinEngine::new(ed);
@@ -23240,7 +23282,7 @@ mod tests {
     }
 
     #[test]
-    fn wave276_mega_fix_parity_and_interactions() {
+    fn desktop_identity_parity_and_interactions() {
         // 1. Darcy Reed identity on XP & Win7
         let mut xp = NativeWinEngine::new(WindowsEdition::WinXp);
         xp.captured_atlas = None;
@@ -23388,7 +23430,7 @@ mod tests {
     }
 
     #[test]
-    fn wave282_text_gamma_box_icons_avatar_tray_tearoff_scrollbars() {
+    fn text_gamma_box_icons_avatar_tray_tearoff_scrollbars() {
         // 1. Real user avatar loaded from public/electron-apps/claude/avatar.png
         let av = real_user_avatar_photo().expect("public/electron-apps/claude/avatar.png must load");
         assert!(av.width >= 48 && av.height >= 48, "avatar must be at least 48x48, got {}x{}", av.width, av.height);
@@ -23508,7 +23550,7 @@ mod tests {
     }
 
     #[test]
-    fn wave286_win7_aero_perfection_and_app_parity() {
+    fn win7_aero_rendering_and_app_parity() {
         // 1. Notepad opens completely empty (zero hardcoded demo text)
         {
             let mut eng = NativeWinEngine::new(WindowsEdition::Win7);
@@ -23698,7 +23740,7 @@ mod tests {
     }
 
     #[test]
-    fn wave289_visual_parity_polish_and_live_taskbar_previews() {
+    fn visual_parity_and_live_taskbar_previews() {
         // 1. ZERO taskbar overlap on ALL editions: start_menu_rect.y + h <= taskbar_y
         for ed in [
             WindowsEdition::Win95,
@@ -23806,7 +23848,7 @@ mod tests {
     }
 
     #[test]
-    fn wave296_desktop_drag_modes_transitions_and_scrollbars() {
+    fn desktop_drag_modes_transitions_and_scrollbars() {
         // 1. Desktop Icon Drag-and-Drop (4px threshold + ghost preview + double-click open),
         //    Rubber-band marquee multi-select, Per-edition selection outlines, and 1:1 desktop context menus.
         {
@@ -24064,7 +24106,7 @@ mod tests {
     }
 
     #[test]
-    fn wave324_icons_program_files_cpl_links_and_tooltip_delay() {
+    fn icons_program_files_cpl_links_and_tooltip_delay() {
         let mut eng = NativeWinEngine::new(WindowsEdition::Win10);
         eng.set_host_cursor_active(true);
 

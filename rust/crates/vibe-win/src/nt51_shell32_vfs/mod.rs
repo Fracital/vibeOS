@@ -1,11 +1,8 @@
 #![forbid(unsafe_code)]
 
-//! Wave 224: Clean, independent 1:1 Rust implementation of NT 5.1 `shell32`
-//! Namespace (`idlist.cpp`), Recycle Bin (`bitbuck.h`, `bitbuck.c`),
+//! NT 5.1 `shell32` Namespace (`idlist.cpp`), Recycle Bin (`bitbuck.h`, `bitbuck.c`),
 //! `SHFileOperation` (`copy.h`, `copy.c`), and `ShellExecuteEx` /
-//! `AssocQueryString` (`shlexec.h`, `shlexec2.c`, `fassoc.cpp`).
-//!
-//! Zero `std::` imports (`core` + `alloc` only) and `#![forbid(unsafe_code)]`.
+//! `AssocQueryString` (`shlexec.h`, `shlexec2.c`, `fassoc.cpp`), using `core` + `alloc` only.
 //!
 //! Submodules:
 //! - [`pidl_namespace`]: `SHITEMID`, `ITEMIDLIST`/`Pidl`, PIDL algebra

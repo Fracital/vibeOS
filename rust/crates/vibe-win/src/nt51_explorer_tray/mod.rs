@@ -1,10 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! Wave 212: Clean, independent 1:1 Rust implementation of NT 5.1 non-client
-//! drawing (`ntuser`) and Explorer taskbar, tray, and Start Menu layout
-//! (`shell/explorer`).
-//!
-//! Zero `std::` imports (`core` + `alloc` only) and `#![forbid(unsafe_code)]`.
+//! NT 5.1 non-client drawing (`ntuser`) and Explorer taskbar, tray, and Start Menu
+//! layout (`shell/explorer`), using `core` + `alloc` only.
 //!
 //! Submodules:
 //! - [`nc_draw`]: RGBA32 `draw_edge`, `draw_frame_control`, `draw_caption`,

@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 148: Zero-dependency safe Rust implementation of 14 Installer, MSI,
-//! Trust, Servicing, and Activation Windows binaries:
+//! Installer, MSI, Trust, Servicing, and Activation Windows binaries:
 //! `msi.dll`, `msihnd.dll`, `msiexec.exe`, `sfc.dll`, `sfc_os.dll`,
 //! `wintrust.dll`, `softpub.dll`, `cryptui.dll`, `appraiser.dll`,
 //! `dismapi.dll`, `wuapi.dll`, `wuauserv.dll`, `sppc.dll`, and `sppcext.dll`.

@@ -476,21 +476,21 @@ test('SCM bootAutoStartServicesParallel launches topological dependency waves co
 	const waves = scm.computeAutoStartWaves();
 	assert.ok(waves.length >= 4, `expected at least 4 dependency waves on Win7, got ${waves.length}`);
 
-	// Wave 0 holds independent roots (DcomLaunch, EventLog, PlugPlay).
+	// Tier 0 holds independent roots (DcomLaunch, EventLog, PlugPlay).
 	assert.ok(waves[0].includes('DcomLaunch'));
 	assert.ok(waves[0].includes('EventLog'));
 	assert.ok(waves[0].includes('PlugPlay'));
 
-	// Wave 1 unlocks RpcSs (after DcomLaunch) and Dhcp (after EventLog).
+	// Tier 1 unlocks RpcSs (after DcomLaunch) and Dhcp (after EventLog).
 	assert.ok(waves[1].includes('RpcSs'));
 	assert.ok(waves[1].includes('Dhcp'));
 
-	// Wave 2 unlocks Themes, AudioSrv, Dnscache, SamSs, LanmanWorkstation, CryptSvc, Schedule, SysMain.
+	// Tier 2 unlocks Themes, AudioSrv, Dnscache, SamSs, LanmanWorkstation, CryptSvc, Schedule, SysMain.
 	assert.ok(waves[2].includes('Themes'));
 	assert.ok(waves[2].includes('AudioSrv'));
 	assert.ok(waves[2].includes('Dnscache'));
 
-	// Wave 3 unlocks UxSms (after Themes).
+	// Tier 3 unlocks UxSms (after Themes).
 	assert.ok(waves[3].includes('UxSms'));
 
 	let inFlight = 0;

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 227: Complete, zero-invention, all-edition Windows Explorer parity model.
+//! All-edition Windows Explorer parity model.
 //!
 //! Verified directly against:
 //! - NT 5.1 XPSP1 `shell/browseui/browselc.rc` (`MENU_FULL`, `POPUP_EXPLORERBAR`,

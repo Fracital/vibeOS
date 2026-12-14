@@ -1,15 +1,13 @@
 #![forbid(unsafe_code)]
 
-//! Wave 124-145 native Windows DLL, driver, VxD, and type library registry entries
+//! Extended native Windows DLL, driver, VxD, and type library registry entries
 //! wired into `NativeDllRegistry` so guest processes resolve all system imports
 //! in Rust without loading Microsoft binaries from disk.
 
 use super::{NativeDllEntry, NativeDllSubsystem};
 
-pub(super) const WAVE_124_145_DLLS: &[NativeDllEntry] = &[
-    // =========================================================================
-    // Wave 124: csrss_subsystems (5 DLLs)
-    // =========================================================================
+pub(super) const EXTENDED_NATIVE_DLLS: &[NativeDllEntry] = &[
+    // csrss_subsystems (5 DLLs)
     NativeDllEntry {
         canonical_name: "csrsrv.dll",
         rust_module: "vibe_win::csrss_subsystems::csrsrv_basesrv",
@@ -73,9 +71,7 @@ pub(super) const WAVE_124_145_DLLS: &[NativeDllEntry] = &[
             "ConsoleSetTitle",
         ],
     },
-    // =========================================================================
-    // Wave 125: net_sec_core_dlls (18 DLLs)
-    // =========================================================================
+    // net_sec_core_dlls (18 DLLs)
     NativeDllEntry {
         canonical_name: "dhcpcsvc.dll",
         rust_module: "vibe_win::net_sec_core_dlls::net_providers",
@@ -302,9 +298,7 @@ pub(super) const WAVE_124_145_DLLS: &[NativeDllEntry] = &[
             "RasGetConnectStatusW",
         ],
     },
-    // =========================================================================
-    // Wave 126: shell_ui_legacy_dlls (14 DLLs)
-    // =========================================================================
+    // shell_ui_legacy_dlls (14 DLLs)
     NativeDllEntry {
         canonical_name: "shdocvw.dll",
         rust_module: "vibe_win::shell_ui_legacy_dlls::shell_dui_browse",
@@ -449,9 +443,7 @@ pub(super) const WAVE_124_145_DLLS: &[NativeDllEntry] = &[
         image_base: 0x7090_0000,
         exports: &["DllGetClassObject", "DllCanUnloadNow"],
     },
-    // =========================================================================
-    // Wave 128: win16_win9x_drivers (14 Win16 DRVs/DLLs + 14 Win9x VxDs = 28)
-    // =========================================================================
+    // win16_win9x_drivers (14 Win16 DRVs/DLLs + 14 Win9x VxDs = 28)
     NativeDllEntry {
         canonical_name: "comm.drv",
         rust_module: "vibe_win::win16_win9x_drivers::win16_drivers",
@@ -710,9 +702,7 @@ pub(super) const WAVE_124_145_DLLS: &[NativeDllEntry] = &[
             "ExAllocatePool",
         ],
     },
-    // =========================================================================
-    // Wave 129: modern_win10_11_dlls (19 DLLs)
-    // =========================================================================
+    // modern_win10_11_dlls (19 DLLs)
     NativeDllEntry {
         canonical_name: "twinapi.dll",
         rust_module: "vibe_win::modern_win10_11_dlls::winrt_appcore_storage",
@@ -889,9 +879,7 @@ pub(super) const WAVE_124_145_DLLS: &[NativeDllEntry] = &[
         image_base: 0x714c_0000,
         exports: &["DllGetActivationFactory", "XamlApplicationStart"],
     },
-    // =========================================================================
-    // Wave 130: media_codec_dlls (16 DLLs/DRVs)
-    // =========================================================================
+    // media_codec_dlls (16 DLLs/DRVs)
     NativeDllEntry {
         canonical_name: "avrt.dll",
         rust_module: "vibe_win::media_codec_dlls::audio_media_foundation",
@@ -1063,9 +1051,7 @@ pub(super) const WAVE_124_145_DLLS: &[NativeDllEntry] = &[
             "CMGetInfo",
         ],
     },
-    // =========================================================================
-    // Wave 135: crypto_cert_pki_dlls (18 DLLs)
-    // =========================================================================
+    // crypto_cert_pki_dlls (18 DLLs)
     NativeDllEntry {
         canonical_name: "crypt32.dll",
         rust_module: "vibe_win::crypto_cert_pki_dlls::crypt32_pki",
@@ -1250,9 +1236,7 @@ pub(super) const WAVE_124_145_DLLS: &[NativeDllEntry] = &[
         image_base: 0x71d4_0000,
         exports: &["KeyIsoServiceMain", "KeyIsoOpenKey"],
     },
-    // =========================================================================
-    // Wave 136: com_ole_rpc_dlls (14 DLLs/TLB)
-    // =========================================================================
+    // com_ole_rpc_dlls (14 DLLs/TLB)
     NativeDllEntry {
         canonical_name: "clbcatq.dll",
         rust_module: "vibe_win::com_ole_rpc_dlls::complus_esent",
@@ -1382,9 +1366,7 @@ pub(super) const WAVE_124_145_DLLS: &[NativeDllEntry] = &[
             "JetTerm",
         ],
     },
-    // =========================================================================
-    // Wave 137: storage_disk_fs_dlls (16 DLLs)
-    // =========================================================================
+    // storage_disk_fs_dlls (16 DLLs)
     NativeDllEntry {
         canonical_name: "fmifs.dll",
         rust_module: "vibe_win::storage_disk_fs_dlls::virtdisk_zip_fs",
@@ -1516,9 +1498,7 @@ pub(super) const WAVE_124_145_DLLS: &[NativeDllEntry] = &[
         image_base: 0x724c_0000,
         exports: &["EcOpenSubscriptionEnum", "EcOpenSubscription", "EcClose"],
     },
-    // =========================================================================
-    // Wave 138: directx_gpu_dlls (16 DLLs)
-    // =========================================================================
+    // directx_gpu_dlls (16 DLLs)
     NativeDllEntry {
         canonical_name: "d3d11.dll",
         rust_module: "vibe_win::directx_gpu_dlls::d3d11_warp_dxbc",
@@ -1685,9 +1665,7 @@ pub(super) const WAVE_124_145_DLLS: &[NativeDllEntry] = &[
             "D3DXCompileShader",
         ],
     },
-    // =========================================================================
-    // Wave 139: net_web_mgmt_dlls (16 DLLs)
-    // =========================================================================
+    // net_web_mgmt_dlls (16 DLLs)
     NativeDllEntry {
         canonical_name: "httpapi.dll",
         rust_module: "vibe_win::net_web_mgmt_dlls::http_websocket_net",
@@ -1867,9 +1845,7 @@ pub(super) const WAVE_124_145_DLLS: &[NativeDllEntry] = &[
             "NsiRpcRegisterChangeNotification",
         ],
     },
-    // =========================================================================
-    // Wave 144: accessibility_ime_dlls (1 new DLL; others already registered)
-    // =========================================================================
+    // accessibility_ime_dlls (1 additional DLL; others already registered)
     NativeDllEntry {
         canonical_name: "msutb.dll",
         rust_module: "vibe_win::accessibility_ime_dlls::langbar_daemons",
@@ -1877,9 +1853,7 @@ pub(super) const WAVE_124_145_DLLS: &[NativeDllEntry] = &[
         image_base: 0x72d0_0000,
         exports: &["GetLibTls", "ClosePopupTipbar", "DllGetClassObject"],
     },
-    // =========================================================================
-    // Wave 145: wmi_pnp_diag_dlls (10 new DLLs; powrprof/cfgmgr32/devobj/umpdc already registered)
-    // =========================================================================
+    // wmi_pnp_diag_dlls (10 additional DLLs; powrprof/cfgmgr32/devobj/umpdc already registered)
     NativeDllEntry {
         canonical_name: "wbemprox.dll",
         rust_module: "vibe_win::wmi_pnp_diag_dlls::wmi_stack",

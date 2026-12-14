@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 321: 1-by-1 NT 5.1 Program Parity Sweep for Notepad, WordPad, and Paint.
+//! NT 5.1 Notepad, WordPad, and Paint.
 //!
 //! Verified directly against `/home/dev/src/NT5.1/Source/XPSP1/NT/`:
 //! - `shell/osshell/accesory/notepad/{notepad.rc, notepad.h, notepad.dlg, notepad.c}`

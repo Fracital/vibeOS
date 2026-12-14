@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 315: Complete Windows Native App Catalog and Launcher
+//! Complete Windows Native App Catalog and Launcher
 //!
 //! Indexes the entire Windows native application catalog across Windows 3.1
 //! through Windows 11:
@@ -3099,7 +3099,7 @@ mod tests {
     use super::*;
     use alloc::collections::BTreeSet;
 
-    /// Required 36 core executable names explicitly specified for Wave 315.
+    /// Required 36 core executable names.
     const REQUIRED_EXE_NAMES: &[&str] = &[
         "idafree",
         "audacity",

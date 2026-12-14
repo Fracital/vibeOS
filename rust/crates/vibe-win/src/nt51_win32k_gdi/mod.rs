@@ -1,9 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 214: Independent 1:1 Rust NT 5.1 Win32k GDI and User core.
-//!
-//! Built `#![no_std]`-compatible (`core` + `alloc` only, zero `std::` imports)
-//! and `#![forbid(unsafe_code)]`.
+//! NT 5.1 Win32k GDI and User core (`core` + `alloc` only).
 //!
 //! Submodules:
 //! - [`rgnobj`]: Scanline-span `RgnObj` region engine (`NULLREGION`, `SIMPLEREGION`,

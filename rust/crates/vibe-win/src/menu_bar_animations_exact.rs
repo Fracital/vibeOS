@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 325: 1:1 Windows Menu Bar & Dropdown Menu Animation, Transition,
+//! Windows Menu Bar & Dropdown Menu Animation, Transition,
 //! and Exact Text-Alignment Engine.
 //!
 //! Reference: real Windows `user32.dll` (`NT5.1/windows/core/ntuser/kernel/mndraw.c`

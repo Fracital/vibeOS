@@ -52,8 +52,8 @@ pub enum StartupSource {
 }
 
 impl StartupSource {
-    /// Parallel wave index: RunOnce and ActiveSetup run in wave 0, Run keys in wave 1,
-    /// and Startup folder shortcuts in wave 2.
+    /// Parallel startup batch index: RunOnce and ActiveSetup run in stage 0, Run keys in stage 1,
+    /// and Startup folder shortcuts in stage 2.
     pub const fn wave_index(self) -> u8 {
         match self {
             Self::HklmRunOnce | Self::HkcuRunOnce | Self::ActiveSetup => 0,
@@ -502,7 +502,7 @@ mod tests {
         assert!(report.skipped_bloat.iter().any(|s| s == "OneDriveSetup"));
         assert!(report.skipped_bloat.iter().any(|s| s == "SecurityHealth"));
 
-        // RunOnce executed in wave 0 and consumed.
+        // RunOnce executed in stage 0 and consumed.
         assert_eq!(report.consumed_run_once, vec!["FirstBootMigrate".to_string()]);
         assert_eq!(report.parallel_batches.len(), 3);
         assert_eq!(report.parallel_batches[0].wave, 0);

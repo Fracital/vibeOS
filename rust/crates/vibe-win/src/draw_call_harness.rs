@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 239: Exhaustive all-edition Windows UI draw-call capture, state exerciser,
+//! All-edition Windows UI draw-call capture, state exerciser,
 //! and golden corpus harness.
 //!
 //! Captures multi-layer Windows UI draw calls across:

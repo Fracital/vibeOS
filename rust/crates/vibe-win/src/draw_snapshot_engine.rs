@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 243: Sub-Millisecond Binary Draw-Call & Handle Snapshot Engine (`VDSD`).
+//! Sub-Millisecond Binary Draw-Call & Handle Snapshot Engine (`VDSD`).
 //!
 //! Replaces static PNG desktop screenshots with a compact binary draw-call and
 //! OS handle snapshot format (`VDSD` v1) that serves two purposes:

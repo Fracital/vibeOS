@@ -1851,9 +1851,9 @@ fn glyph_sdf(glyph: UiGlyph, px: f32, py: f32, size: f32, stroke: f32) -> f32 {
             let cone_top = dist_point_to_segment(px, py, s * 0.33, s * 0.37, s * 0.52, s * 0.22);
             let cone_bot = dist_point_to_segment(px, py, s * 0.33, s * 0.63, s * 0.52, s * 0.78);
             let cone_front = dist_point_to_segment(px, py, s * 0.52, s * 0.22, s * 0.52, s * 0.78);
-            let wave1 = dist_point_to_arc(px, py, s * 0.52, cy, s * 0.17, -0.75, 0.75);
-            let wave2 = dist_point_to_arc(px, py, s * 0.52, cy, s * 0.31, -0.82, 0.82);
-            let strokes = cone_top.min(cone_bot).min(cone_front).min(wave1).min(wave2) - half_stroke;
+            let arc1 = dist_point_to_arc(px, py, s * 0.52, cy, s * 0.17, -0.75, 0.75);
+            let arc2 = dist_point_to_arc(px, py, s * 0.52, cy, s * 0.31, -0.82, 0.82);
+            let strokes = cone_top.min(cone_bot).min(cone_front).min(arc1).min(arc2) - half_stroke;
             back.min(strokes)
         }
         UiGlyph::Checkmark => {

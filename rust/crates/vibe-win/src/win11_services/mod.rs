@@ -169,29 +169,29 @@ impl Win11ServiceBootCoordinator {
     /// Returns the dependency-ordered parallel boot waves for Windows 11 critical services.
     pub fn wave_plan() -> Vec<Vec<Win11ServiceId>> {
         vec![
-            // Wave 0: RPC/DCOM foundation and Base Filtering Engine.
+            // Stage 0: RPC/DCOM foundation and Base Filtering Engine.
             vec![
                 Win11ServiceId::DcomLaunch,
                 Win11ServiceId::RpcSs,
                 Win11ServiceId::Bfe,
             ],
-            // Wave 1: Background task broker, user profiles, and network list manager.
+            // Stage 1: Background task broker, user profiles, and network list manager.
             vec![
                 Win11ServiceId::BrokerInfrastructure,
                 Win11ServiceId::ProfSvc,
                 Win11ServiceId::NlaSvc,
             ],
-            // Wave 2: In-memory StateRepository package store.
+            // Stage 2: In-memory StateRepository package store.
             vec![Win11ServiceId::StateRepository],
-            // Wave 3: AppX deployment and Windows Push Notifications.
+            // Stage 3: AppX deployment and Windows Push Notifications.
             vec![Win11ServiceId::AppXSvc, Win11ServiceId::WpnService],
         ]
     }
 
-    /// Boots all Windows 11 critical services in parallel dependency waves.
+    /// Boots all Windows 11 critical services in parallel dependency stages.
     ///
     /// Also registers default inbox shell background tasks in `BrokerInfrastructure`
-    /// once Wave 2/3 complete.
+    /// once stages 2 and 3 complete.
     pub fn boot_all_waves(&mut self) -> Vec<BootWaveRecord> {
         self.boot_waves.clear();
         let plan = Self::wave_plan();

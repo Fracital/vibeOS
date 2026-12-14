@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 320: Unified Windows Application Catalog & `davidly/ntvdm` DOS/Win16 Fusion.
+//! Unified Windows Application Catalog & `davidly/ntvdm` DOS/Win16 Fusion.
 //!
 //! Merges every Windows 95/98/ME/NT 4.0/2000/XP/Vista/7/8/8.1/10/11 application,
 //! all 104 real PE bundles from `public/app-bundles/index.json`, every portable

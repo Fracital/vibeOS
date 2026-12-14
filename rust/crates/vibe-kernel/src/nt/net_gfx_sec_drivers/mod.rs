@@ -1,4 +1,4 @@
-//! Wave 146: 20 Core Networking, Audio/Graphics (WDDM), and Security/Transaction
+//! Core Networking, Audio/Graphics (WDDM), and Security/Transaction
 //! `#![no_std]` NT Kernel `.sys` Drivers (`#![no_std]` + `alloc`):
 //!
 //! 1. `net_stack` (11 drivers):

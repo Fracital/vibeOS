@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 337: 1:1 Pure-Rust Port of StartAllBack's Shell Composition,
+//! Rust port of StartAllBack's Shell Composition,
 //! Buffered Animation, Start Orb, Remastered 7 Start Menu, and TaskBand Engine.
 //!
 //! Architecture ported 1:1 from StartAllBack (StartIsBack / StartAllBack 3.x):

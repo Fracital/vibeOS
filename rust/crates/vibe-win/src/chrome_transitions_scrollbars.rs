@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 281: Per-Edition Titlebar Button Hover/Press Transition Curves,
+//! Per-Edition Titlebar Button Hover/Press Transition Curves,
 //! Maximized Titlebar Tear-Off Restore Drag & Exact Windows Scrollbar
 //! Auto-Visibility/Chrome Engine.
 //!

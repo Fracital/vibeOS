@@ -1,4 +1,4 @@
-//! Wave 140 Part 2: Storage Class, Filter Manager, Filesystem, and RAS Tunnel Drivers
+//! Storage Class, Filter Manager, Filesystem, and RAS Tunnel Drivers
 //! (`#![no_std]` + `alloc`, zero external dependencies):
 //!
 //! 1. `StorageClassFsDrivers`:

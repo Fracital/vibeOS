@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 128: Zero-dependency `#![forbid(unsafe_code)]` 1:1 Rust rewrite of the
-//! top Win16 & Win9x `.DRV`, `.DLL`, and `.VXD` modules loaded across Windows
+//! Win16 & Win9x `.DRV`, `.DLL`, and `.VXD` modules loaded across Windows
 //! 1.01, 2.03, 3.0, 3.1, 95, 98, and ME.
 //!
 //! Submodules:

@@ -1,6 +1,6 @@
 {
   "schema": "vibeos.ie_golden_draw_bundle.v1",
-  "generated_by": "Wave 318 (ida-pro-mcp + NT 5.1 browseui/shdocvw)",
+  "generated_by": "ida-pro-mcp + NT 5.1 browseui/shdocvw",
   "generated_at": "2026-12-13",
   "viewport": [1024, 768],
   "ida_binary": {

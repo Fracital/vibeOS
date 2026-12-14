@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_by": "ida-pro-mcp (Wave 311)",
+  "generated_by": "ida-pro-mcp",
   "generated_at": "2026-12-13",
   "scope": "Win7 ExplorerFrame.dll, Win10 explorer.exe, Win11 explorer.exe (WinXP skipped per rule)",
   "binaries": {

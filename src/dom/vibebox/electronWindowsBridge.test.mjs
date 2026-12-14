@@ -1,0 +1,378 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const {
+	ELECTRON_WINDOWS_APPS,
+	ELECTRON_WINDOWS_APP_LIST,
+	ElectronWindowsHost,
+	clampWindowBounds,
+	resolveElectronWindowsApp,
+	resolveWindowsEditionChrome,
+} = await import('./electronWindowsBridge.ts');
+
+const publicDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../public');
+
+function createMockClassList(el) {
+	const set = new Set();
+	const sync = () => {
+		el._className = [...set].join(' ');
+	};
+	return {
+		add(...names) {
+			for (const n of names) {
+				if (n) set.add(n);
+			}
+			sync();
+		},
+		remove(...names) {
+			for (const n of names) set.delete(n);
+			sync();
+		},
+		toggle(name, force) {
+			if (force === undefined) {
+				if (set.has(name)) {
+					set.delete(name);
+					sync();
+					return false;
+				}
+				set.add(name);
+				sync();
+				return true;
+			}
+			if (force) set.add(name);
+			else set.delete(name);
+			sync();
+			return Boolean(force);
+		},
+		contains(name) {
+			return set.has(name);
+		},
+		setFromString(val) {
+			set.clear();
+			for (const part of String(val).split(/\s+/)) {
+				if (part) set.add(part);
+			}
+			sync();
+		},
+	};
+}
+
+function createMockDocument() {
+	const elementsById = new Map();
+	const docListeners = new Map();
+
+	function makeElement(tagName) {
+		const listeners = new Map();
+		const attrs = new Map();
+		const el = {
+			tagName: tagName.toUpperCase(),
+			ownerDocument: null,
+			parentNode: null,
+			children: [],
+			style: {},
+			dataset: {},
+			textContent: '',
+			_className: '',
+			_innerHTML: '',
+			clientWidth: 1280,
+			clientHeight: 800,
+			get className() {
+				return this._className;
+			},
+			set className(val) {
+				this.classList.setFromString(val);
+			},
+			get innerHTML() {
+				return this._innerHTML;
+			},
+			set innerHTML(val) {
+				this._innerHTML = String(val);
+				if (val === '') this.children.length = 0;
+			},
+			set id(val) {
+				this._id = val;
+				if (val) elementsById.set(val, this);
+			},
+			get id() {
+				return this._id ?? '';
+			},
+			appendChild(child) {
+				child.parentNode = this;
+				this.children.push(child);
+				return child;
+			},
+			remove() {
+				if (!this.parentNode) return;
+				const idx = this.parentNode.children.indexOf(this);
+				if (idx >= 0) this.parentNode.children.splice(idx, 1);
+				this.parentNode = null;
+			},
+			setAttribute(name, value) {
+				attrs.set(name, String(value));
+			},
+			getAttribute(name) {
+				return attrs.get(name) ?? null;
+			},
+			addEventListener(type, fn) {
+				const list = listeners.get(type) ?? [];
+				list.push(fn);
+				listeners.set(type, list);
+			},
+			removeEventListener(type, fn) {
+				const list = listeners.get(type);
+				if (!list) return;
+				const idx = list.indexOf(fn);
+				if (idx >= 0) list.splice(idx, 1);
+			},
+			dispatch(type, ev = {}) {
+				const list = listeners.get(type) ?? [];
+				for (const fn of [...list]) {
+					fn({
+						preventDefault() {},
+						stopPropagation() {},
+						button: 0,
+						...ev,
+					});
+				}
+			},
+			getBoundingClientRect() {
+				return { left: 0, top: 0, width: this.clientWidth, height: this.clientHeight };
+			},
+		};
+		el.classList = createMockClassList(el);
+		el.ownerDocument = doc;
+		return el;
+	}
+
+	const doc = {
+		head: null,
+		createElement(tag) {
+			return makeElement(tag);
+		},
+		getElementById(id) {
+			return elementsById.get(id) ?? null;
+		},
+		addEventListener(type, fn) {
+			const list = docListeners.get(type) ?? [];
+			list.push(fn);
+			docListeners.set(type, list);
+		},
+		removeEventListener(type, fn) {
+			const list = docListeners.get(type);
+			if (!list) return;
+			const idx = list.indexOf(fn);
+			if (idx >= 0) list.splice(idx, 1);
+		},
+	};
+	doc.head = makeElement('head');
+	return doc;
+}
+
+function collectText(node) {
+	let out = node.textContent ?? '';
+	for (const child of node.children ?? []) {
+		out += ' ' + collectText(child);
+	}
+	return out;
+}
+
+function findAll(node, predicate, out = []) {
+	if (predicate(node)) out.push(node);
+	for (const child of node.children ?? []) {
+		findAll(child, predicate, out);
+	}
+	return out;
+}
+
+test('ELECTRON_WINDOWS_APPS defines all 7 apps with valid public assets and Windows paths', () => {
+	const expectedIds = [
+		'vscode',
+		'claude',
+		'cursor',
+		'opencode',
+		'antigravity',
+		'vesktop',
+		'prism-launcher',
+	];
+	assert.deepEqual(
+		ELECTRON_WINDOWS_APP_LIST.map((a) => a.id),
+		expectedIds
+	);
+
+	for (const id of expectedIds) {
+		const spec = ELECTRON_WINDOWS_APPS[id];
+		assert.ok(spec, `missing app ${id}`);
+		assert.ok(spec.title.length > 0);
+		assert.ok(spec.guestPath.startsWith('C:\\Program Files\\'), `${id} guestPath must be under Program Files`);
+		assert.ok(spec.defaultWidth >= spec.minWidth);
+		assert.ok(spec.defaultHeight >= spec.minHeight);
+
+		const iconPath = join(publicDir, spec.iconUrl.replace(/^\//, ''));
+		assert.ok(existsSync(iconPath), `icon missing on disk for ${id}: ${iconPath}`);
+
+		if (spec.swUrl) {
+			const swPath = join(publicDir, spec.swUrl.replace(/^\//, ''));
+			assert.ok(existsSync(swPath), `service worker missing on disk for ${id}: ${swPath}`);
+		}
+	}
+
+	assert.equal(ELECTRON_WINDOWS_APPS.vscode.bootUrl, '/electron-apps/vscode/app/index.html');
+	assert.equal(ELECTRON_WINDOWS_APPS.opencode.bootUrl, '/electron-apps/opencode/app/boot.html');
+	assert.equal(ELECTRON_WINDOWS_APPS.vesktop.bootUrl, '/electron-apps/vesktop/app.asar');
+	assert.ok(existsSync(join(publicDir, 'electron-apps/vscode/app/index.html')));
+	assert.ok(existsSync(join(publicDir, 'electron-apps/opencode/app/boot.html')));
+	assert.ok(existsSync(join(publicDir, 'electron-apps/vesktop/app.asar')));
+});
+
+test('resolveElectronWindowsApp resolves IDs, aliases, and C:\\Program Files\\ paths', () => {
+	assert.equal(resolveElectronWindowsApp('vscode')?.id, 'vscode');
+	assert.equal(resolveElectronWindowsApp('Code.exe')?.id, 'vscode');
+	assert.equal(
+		resolveElectronWindowsApp('"C:\\Program Files\\Microsoft VS Code\\Code.exe"')?.id,
+		'vscode'
+	);
+	assert.equal(resolveElectronWindowsApp('claude')?.id, 'claude');
+	assert.equal(resolveElectronWindowsApp('cursor.exe')?.id, 'cursor');
+	assert.equal(resolveElectronWindowsApp('opencode')?.id, 'opencode');
+	assert.equal(resolveElectronWindowsApp('antigravity')?.id, 'antigravity');
+	assert.equal(resolveElectronWindowsApp('discord')?.id, 'vesktop');
+	assert.equal(resolveElectronWindowsApp('vesktop.exe')?.id, 'vesktop');
+	assert.equal(resolveElectronWindowsApp('prism-launcher')?.id, 'prism-launcher');
+	assert.equal(resolveElectronWindowsApp('prismlauncher.exe')?.id, 'prism-launcher');
+	assert.equal(resolveElectronWindowsApp('minecraft')?.id, 'prism-launcher');
+	assert.equal(resolveElectronWindowsApp('unknown-app'), null);
+	assert.equal(resolveElectronWindowsApp(''), null);
+});
+
+test('resolveWindowsEditionChrome maps all 15 Windows editions (0..=14) to exact era chrome and metrics', () => {
+	const expected = [
+		[0, 'win31', 'vbe-era-win31', 0, 20, 0, true],
+		[1, 'win9x', 'vbe-era-win9x', 28, 20, 0, false],
+		[2, 'win9x', 'vbe-era-win9x', 28, 20, 0, false],
+		[3, 'win9x', 'vbe-era-win9x', 28, 20, 0, false],
+		[4, 'win9x', 'vbe-era-win9x', 28, 20, 0, false],
+		[5, 'win9x', 'vbe-era-win9x', 28, 20, 0, false],
+		[6, 'winxp', 'vbe-era-winxp', 30, 28, 8, false],
+		[7, 'win7', 'vbe-era-win7', 40, 30, 6, false],
+		[8, 'win7', 'vbe-era-win7', 40, 30, 6, false],
+		[9, 'win81', 'vbe-era-win81', 40, 28, 0, true],
+		[10, 'win81', 'vbe-era-win81', 40, 28, 0, true],
+		[11, 'win10', 'vbe-era-win10', 40, 30, 0, false],
+		[12, 'win11', 'vbe-era-win11', 48, 32, 8, false],
+		[13, 'win101', 'vbe-era-win101', 0, 20, 0, true],
+		[14, 'win101', 'vbe-era-win101', 0, 20, 0, true],
+	];
+
+	for (const [id, era, chromeClass, taskbarHeight, titlebarHeight, cornerRadius, centeredTitle] of expected) {
+		const m = resolveWindowsEditionChrome(id);
+		assert.equal(m.editionId, id, `editionId mismatch for ${id}`);
+		assert.equal(m.era, era, `era mismatch for ${id}`);
+		assert.equal(m.chromeClass, chromeClass, `chromeClass mismatch for ${id}`);
+		assert.equal(m.taskbarHeight, taskbarHeight, `taskbarHeight mismatch for ${id}`);
+		assert.equal(m.titlebarHeight, titlebarHeight, `titlebarHeight mismatch for ${id}`);
+		assert.equal(m.cornerRadius, cornerRadius, `cornerRadius mismatch for ${id}`);
+		assert.equal(m.centeredTitle, centeredTitle, `centeredTitle mismatch for ${id}`);
+	}
+
+	// Win 8.1 specifically uses 45x20 red Close button.
+	const win81 = resolveWindowsEditionChrome(10);
+	assert.equal(win81.closeButtonWidth, 45);
+	assert.equal(win81.closeButtonHeight, 20);
+});
+
+test('clampWindowBounds keeps titlebar reachable and above guest taskbar', () => {
+	const win11 = resolveWindowsEditionChrome(12);
+	const clamped = clampWindowBounds(
+		{ x: 50, y: 900, width: 900, height: 600 },
+		1280,
+		800,
+		win11
+	);
+	assert.ok(clamped.y <= 800 - win11.taskbarHeight - win11.titlebarHeight);
+	assert.ok(clamped.y >= 0);
+	assert.equal(clamped.width, 900);
+	assert.equal(clamped.height, 600);
+});
+
+test('ElectronWindowsHost opens all 7 apps across all 15 editions with controls, sandboxed iframes, and Prism Launcher UI', () => {
+	const doc = createMockDocument();
+	const screen = doc.createElement('div');
+	screen.className = 'vibebox-screen';
+	screen.clientWidth = 1280;
+	screen.clientHeight = 800;
+
+	const host = new ElectronWindowsHost(screen);
+	assert.equal(screen.children.length, 1);
+	assert.equal(screen.children[0].dataset.electronWindowsOverlay, 'true');
+	assert.ok(doc.getElementById('vbe-electron-windows-style'));
+
+	// Verify opening every app across every edition 0..=14.
+	for (let editionId = 0; editionId <= 14; editionId++) {
+		const expectedChrome = resolveWindowsEditionChrome(editionId);
+		const appSpec = ELECTRON_WINDOWS_APP_LIST[editionId % ELECTRON_WINDOWS_APP_LIST.length];
+		const handle = host.openApp(appSpec.id, editionId);
+		assert.ok(handle, `failed to open ${appSpec.id} on edition ${editionId}`);
+		assert.equal(handle.appId, appSpec.id);
+		assert.equal(handle.editionId, editionId);
+		assert.ok(handle.element.classList.contains(expectedChrome.chromeClass));
+
+		const resizeHandles = findAll(handle.element, (n) => Boolean(n.dataset?.resizeDir));
+		assert.equal(resizeHandles.length, 8, 'expected 8-edge resize handles');
+
+		if (appSpec.id === 'prism-launcher') {
+			const text = collectText(handle.element);
+			assert.ok(text.includes('1.21.4 Fabric'));
+			assert.ok(text.includes('1.20.4 Forge'));
+			assert.ok(text.includes('1.12.2 Modpack'));
+			assert.ok(text.includes('Beta 1.7.3'));
+			assert.ok(text.includes('Darcy Reed'));
+			assert.ok(text.includes('Launch'));
+			assert.ok(text.includes('Add Instance'));
+			assert.ok(text.includes('Mods'));
+			assert.ok(text.includes('Settings'));
+		} else {
+			const iframes = findAll(handle.element, (n) => n.tagName === 'IFRAME');
+			assert.equal(iframes.length, 1);
+			assert.equal(
+				iframes[0].getAttribute('sandbox'),
+				'allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads'
+			);
+			assert.equal(iframes[0].src, appSpec.iframeUrl ?? appSpec.bootUrl);
+		}
+		handle.close();
+	}
+
+	// Verify Z-order focus, minimize/restore, maximize/restore above taskbar, closeAll, dispose.
+	const w1 = host.openApp('vscode', 12);
+	const w2 = host.openApp('prism-launcher', 12);
+	assert.ok(w1 && w2);
+	assert.equal(host.getWindows().length, 2);
+	assert.ok(Number(w2.element.style.zIndex) > Number(w1.element.style.zIndex));
+
+	w1.focus();
+	assert.ok(Number(w1.element.style.zIndex) > Number(w2.element.style.zIndex));
+
+	w1.toggleMaximize();
+	assert.equal(w1.isMaximized(), true);
+	assert.deepEqual(w1.getBounds(), { x: 0, y: 0, width: 1280, height: 800 - 48 });
+
+	w1.toggleMaximize();
+	assert.equal(w1.isMaximized(), false);
+
+	w2.minimize();
+	assert.equal(w2.isMinimized(), true);
+	assert.ok(w2.element.classList.contains('vbe-minimized'));
+	w2.restore();
+	assert.equal(w2.isMinimized(), false);
+	assert.ok(!w2.element.classList.contains('vbe-minimized'));
+
+	host.closeAll();
+	assert.equal(host.getWindows().length, 0);
+
+	host.dispose();
+	assert.equal(screen.children.length, 0);
+	assert.equal(host.openApp('vscode', 11), null);
+});

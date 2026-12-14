@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 149: Zero-dependency safe Rust rewrite of 14 Imaging, Fonts,
-//! DirectComposition, Color, and Media Foundation Windows DLLs:
+//! Imaging, Fonts, DirectComposition, Color, and Media Foundation Windows DLLs:
 //! `windowscodecs.dll`, `windowscodecsext.dll`, `t2embed.dll`, `fontsub.dll`,
 //! `dcomp.dll`, `dxva2.dll`, `evr.dll`, `mf.dll`, `mfreadwrite.dll`,
 //! `mfcore.dll`, `wmploc.dll`, `wmvcore.dll`, `icm32.dll`, and

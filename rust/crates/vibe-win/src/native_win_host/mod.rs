@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 mod extended_dlls;
-use extended_dlls::WAVE_124_145_DLLS;
+use extended_dlls::EXTENDED_NATIVE_DLLS;
 
 /// Functional subsystem owning a built-in native Rust DLL implementation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1141,7 +1141,7 @@ impl NativeDllRegistry {
     /// Builds the registry with every built-in Rust Windows DLL and API-Set v6 alias.
     pub fn new() -> Self {
         let mut dlls = BTreeMap::new();
-        for entry in BUILTIN_DLLS.iter().chain(WAVE_124_145_DLLS.iter()) {
+        for entry in BUILTIN_DLLS.iter().chain(EXTENDED_NATIVE_DLLS.iter()) {
             dlls.insert(entry.canonical_name, *entry);
         }
         let mut apiset_aliases = BTreeMap::new();
@@ -1342,7 +1342,7 @@ pub enum NativeExeKind {
     CertUtil,
     GpUpdate,
     W32Tm,
-    // Wave 131: sys_services_exes (22 new; sihost.exe & fontdrvhost.exe already present)
+    // sys_services_exes (sihost.exe & fontdrvhost.exe registered above)
     SearchIndexer,
     SearchHost,
     SpoolSv,
@@ -1365,7 +1365,7 @@ pub enum NativeExeKind {
     TextInputHost,
     LockApp,
     WidgetService,
-    // Wave 144: accessibility_ime_dlls (4 new; ctfmon.exe already present)
+    // accessibility_ime_dlls (ctfmon.exe registered above)
     TabTip,
     Osk,
     Narrator,
@@ -2033,9 +2033,7 @@ const BUILTIN_EXES: &[NativeExeDescriptor] = &[
         required_dlls: &["kernel32.dll", "advapi32.dll", "ws2_32.dll"],
         is_gui: false,
     },
-    // =========================================================================
-    // Wave 131: sys_services_exes (22 new; sihost.exe & fontdrvhost.exe above)
-    // =========================================================================
+    // sys_services_exes (sihost.exe & fontdrvhost.exe above)
     NativeExeDescriptor {
         canonical_name: "searchindexer.exe",
         kind: NativeExeKind::SearchIndexer,
@@ -2282,9 +2280,7 @@ const BUILTIN_EXES: &[NativeExeDescriptor] = &[
         ],
         is_gui: false,
     },
-    // =========================================================================
-    // Wave 144: accessibility_ime_dlls (4 new; ctfmon.exe already above)
-    // =========================================================================
+    // accessibility_ime_dlls (ctfmon.exe above)
     NativeExeDescriptor {
         canonical_name: "tabtip.exe",
         kind: NativeExeKind::TabTip,
@@ -3175,7 +3171,7 @@ mod tests {
         let host = NativeWindowsHost::new(WindowsEdition::Win11);
         let all_dll_entries: Vec<&NativeDllEntry> = BUILTIN_DLLS
             .iter()
-            .chain(WAVE_124_145_DLLS.iter())
+            .chain(EXTENDED_NATIVE_DLLS.iter())
             .collect();
 
         let mut seen_dll_names = BTreeSet::new();
@@ -3230,7 +3226,7 @@ mod tests {
     }
 
     #[test]
-    fn all_14_wave_124_145_suites_binaries_registered_and_resolved_natively() {
+    fn all_extended_suites_binaries_registered_and_resolved_natively() {
         let mut host = NativeWindowsHost::new(WindowsEdition::Win11);
 
         let suite_dlls: &[(&str, &[&str])] = &[
@@ -3406,7 +3402,7 @@ mod tests {
     }
 
     #[test]
-    fn cross_edition_wave_124_145_dispatch_zero_real_exes() {
+    fn cross_edition_extended_dispatch_zero_real_exes() {
         let edition_scenarios: &[(WindowsEdition, &[(&str, &str)], &[&str])] = &[
             (
                 WindowsEdition::Win31,
@@ -3599,7 +3595,7 @@ mod tests {
     }
 
     #[test]
-    fn wave_124_145_compat_and_apiset_forwarders_resolve_natively() {
+    fn extended_compat_and_apiset_forwarders_resolve_natively() {
         let mut host = NativeWindowsHost::new(WindowsEdition::Win11);
         let aliases = [
             ("supervga.drv", "BitBlt", "display.drv"),

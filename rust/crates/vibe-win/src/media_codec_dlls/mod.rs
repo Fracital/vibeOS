@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 130: Zero-dependency safe Rust rewrite of the top missing Windows Multimedia,
-//! Audio, Video, Print Spooler, and Color Management DLLs:
+//! Windows Multimedia, Audio, Video, Print Spooler, and Color Management DLLs:
 //! `avrt.dll`, `mmdevapi.dll`, `audioses.dll`, `wdmaud.drv`, `msacm32.dll`, `midimap.dll`,
 //! `avifil32.dll`, `msvfw32.dll`, `quartz.dll`, `mfplat.dll`, `mf.dll`,
 //! `winspool.drv`, `localspl.dll`, `spoolss.dll`, `mscms.dll`, and `icm32.dll`.

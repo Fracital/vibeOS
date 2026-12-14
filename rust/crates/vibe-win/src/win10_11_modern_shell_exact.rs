@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 
-//! Wave 316: IDA-grounded 1:1 Windows 10 and Windows 11 Modern Shell
+//! IDA-grounded Windows 10 and Windows 11 Modern Shell
 //! (Taskbar, Start Menu, Search, Action Center / Quick Settings, and Icon Grids).
 //!
 //! Every layout metric and color/animation constant is grounded directly in
-//! `tooling/golden-draws/ida-ground-truth.json` (Wave 311 IDA Pro extraction from
+//! `tooling/golden-draws/ida-ground-truth.json` (IDA Pro extraction from
 //! `win10/pe/explorer.exe` and `win11/pe/explorer.exe`):
 //!
 //! - **Windows 10 (`explorer.exe`, x86, imagebase `0x400000`)**:

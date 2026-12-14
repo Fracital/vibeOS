@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 278: Exhaustive All-Edition Context Menu Draw Calls & Task Manager
+//! All-Edition Context Menu Draw Calls & Task Manager
 //! Context Menu Parity Audit.
 //!
 //! Verified directly against `/home/dev/src/NT5.1/Source/XPSP1/NT/`:

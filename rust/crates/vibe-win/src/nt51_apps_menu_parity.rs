@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 231: 1:1 NT 5.1 parity sweep of menus, accelerators, dialogs, and command
+//! NT 5.1 menus, accelerators, dialogs, and command
 //! dispatch for Notepad, Task Manager, Calculator, Paint, Registry Editor, and
 //! Control Panel.
 //!
@@ -194,7 +194,7 @@ pub struct DialogSpec {
     pub control_ids: &'static [u16],
 }
 
-/// Inbox application identifier covered by Wave 231.
+/// Inbox application identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InboxApp {
     Notepad,

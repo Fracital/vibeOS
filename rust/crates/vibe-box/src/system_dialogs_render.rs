@@ -1709,7 +1709,7 @@ impl DisplaySettingsDialog {
         if self.wallpaper_scroll > max_scroll {
             self.wallpaper_scroll = max_scroll;
         }
-        let mut wallpaper_rows = Vec::new();
+        let mut wallpaper_rows = Vec::with_capacity(visible_rows.min(WallpaperPreset::ALL.len()));
         for row_i in 0..visible_rows {
             let item_idx = self.wallpaper_scroll + row_i;
             if item_idx >= WallpaperPreset::ALL.len() {

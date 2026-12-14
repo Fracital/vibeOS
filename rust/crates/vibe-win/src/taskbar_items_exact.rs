@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 291: Exact Per-Edition Taskbar Button & Pinned-vs-Open Visual State
+//! Exact Per-Edition Taskbar Button & Pinned-vs-Open Visual State
 //! Rendering, Windows 7 Color-Hot-Tracking Glow, Multi-Window Stacks,
 //! Click-to-Minimize/Restore & Jump Lists.
 //!
@@ -2365,8 +2365,7 @@ pub fn handle_taskbar_item_click(
 // Captured Draw Calls IR (`emit_taskbar_item_draw_calls`)
 // ============================================================================
 
-/// Structured draw-call IR for taskbar item parity verification and the
-/// Mona Lisa draw-call corpus.
+/// Structured draw-call IR for taskbar item parity verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DrawCall {
     FillRect {

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 334: StartAllBack Compatibility Shims for vibeDOS (`uxtheme.dll`,
+//! StartAllBack Compatibility Shims for vibeDOS (`uxtheme.dll`,
 //! `user32.dll`, buffered animations, and `HKCU\Software\StartIsBack`).
 //!
 //! Provides zero-unsafe, `core` + `alloc` implementations of the undocumented

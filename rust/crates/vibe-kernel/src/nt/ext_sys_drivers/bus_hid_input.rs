@@ -1,4 +1,4 @@
-//! Wave 140 Part 1: Bus, Power, KMDF, WMI, PS/2, USB, and HID Input Drivers
+//! Bus, Power, KMDF, WMI, PS/2, USB, and HID Input Drivers
 //! (`#![no_std]` + `alloc`, zero external dependencies):
 //!
 //! 1. `AcpiPciBusDrivers`:

@@ -1,10 +1,8 @@
 #![forbid(unsafe_code)]
 
-//! Wave 218: Exact Windows Draw-Call Emitters for Explorer (`explorer.exe`),
-//! Taskbar, Start Menu, Desktop, and Window Chrome across Classic (95/98/2000),
-//! Windows XP Luna, Vista/7 Aero, and Windows 10/11.
-//!
-//! Zero `std::` imports (`core` + `alloc` only) and `#![forbid(unsafe_code)]`.
+//! Windows draw-call emitters for Explorer (`explorer.exe`), Taskbar, Start Menu,
+//! Desktop, and Window Chrome across Classic (95/98/2000), Windows XP Luna,
+//! Vista/7 Aero, and Windows 10/11 (`core` + `alloc` only).
 //!
 //! Submodules:
 //! - [`draw_op`]: Self-contained `ShellDrawOp` GDI/UxTheme command enum and

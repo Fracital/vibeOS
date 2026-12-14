@@ -1,4 +1,4 @@
-//! Correctness and parity tests for Wave 82 hot-loop JIT optimizations:
+//! Correctness and parity tests for hot-loop JIT optimizations:
 //! 1. Return address stack (RAS) CALL/RET direct chaining (polymorphic, cross-page machine mode,
 //!    deep recursion > 16, stack-modified mispredicted RET).
 //! 2. Intra-block dead EFLAGS elimination and loop-invariant dead lazy-flags elimination

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Wave 323: 1-by-1 Program Parity Sweep for NT 5.1 Administrative Tools:
+//! NT 5.1 Administrative Tools:
 //! Registry Editor (`regedit.exe`), Device Manager (`devmgr.dll`),
 //! Services (`services.msc` / `filemgmt.dll`), Event Viewer (`eventvwr.msc` / `els.dll`),
 //! and Disk Management (`diskmgmt.msc` / `dmdskmgr.dll`).
