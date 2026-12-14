@@ -9032,7 +9032,7 @@ impl NativeWinWasm {
 					) {
 						draw_classic_bevel_rect(&mut self.framebuffer, r, btn_bg, is_active);
 					} else {
-						self.framebuffer.fill_rect(r, btn_bg);
+						blend_fill_rect(&mut self.framebuffer, r, btn_bg);
 						draw_rect_outline(&mut self.framebuffer, r, btn_border);
 					}
 					let label = truncate_to_width(&win.title, r.w - 14);
@@ -9237,11 +9237,11 @@ fn draw_taskbar_bg(surf: &mut Surface, width: i32, tb_y: i32, tb_h: i32, edition
 			surf.fill_rect(Rect::new(0, tb_y, width, 1), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
 		}
 		WindowsEdition::Win11 => {
-			surf.fill_rect(Rect::new(0, tb_y, width, tb_h), Rgba8::new(0xF3, 0xF4, 0xF6, 0xF0));
+			blend_fill_rect(surf, Rect::new(0, tb_y, width, tb_h), Rgba8::new(0xF3, 0xF4, 0xF6, 0xF0));
 			surf.fill_rect(Rect::new(0, tb_y, width, 1), Rgba8::new(0xD8, 0xDC, 0xE2, 0xFF));
 		}
 		_ => {
-			surf.fill_rect(Rect::new(0, tb_y, width, tb_h), Rgba8::new(0x14, 0x18, 0x20, 0xF2));
+			blend_fill_rect(surf, Rect::new(0, tb_y, width, tb_h), Rgba8::new(0x14, 0x18, 0x20, 0xF2));
 			surf.fill_rect(Rect::new(0, tb_y, width, 1), Rgba8::new(0x2A, 0x34, 0x44, 0xFF));
 		}
 	}
@@ -11614,7 +11614,7 @@ fn draw_desktop_icon(
 			_ => Rgba8::new(0x60, 0x80, 0xB0, 0xFF),
 		};
 		surf.fill_rect(Rect::new(ix, iy, 32, 28), badge_col);
-		surf.fill_rect(Rect::new(ix + 2, iy + 2, 28, 4), Rgba8::new(0xFF, 0xFF, 0xFF, 0x70));
+		blend_fill_rect(surf, Rect::new(ix + 2, iy + 2, 28, 4), Rgba8::new(0xFF, 0xFF, 0xFF, 0x70));
 		draw_rect_outline(surf, Rect::new(ix, iy, 32, 28), Rgba8::new(0x10, 0x18, 0x24, 0xA0));
 	}
 
@@ -13879,10 +13879,17 @@ fn draw_rect_outline(surf: &mut Surface, r: Rect, col: Rgba8) {
 	if r.w <= 0 || r.h <= 0 {
 		return;
 	}
-	surf.fill_rect(Rect::new(r.x, r.y, r.w, 1), col);
-	surf.fill_rect(Rect::new(r.x, r.y + r.h - 1, r.w, 1), col);
-	surf.fill_rect(Rect::new(r.x, r.y, 1, r.h), col);
-	surf.fill_rect(Rect::new(r.x + r.w - 1, r.y, 1, r.h), col);
+	if col.a < 0xFF {
+		blend_fill_rect(surf, Rect::new(r.x, r.y, r.w, 1), col);
+		blend_fill_rect(surf, Rect::new(r.x, r.y + r.h - 1, r.w, 1), col);
+		blend_fill_rect(surf, Rect::new(r.x, r.y + 1, 1, (r.h - 2).max(0)), col);
+		blend_fill_rect(surf, Rect::new(r.x + r.w - 1, r.y + 1, 1, (r.h - 2).max(0)), col);
+	} else {
+		surf.fill_rect(Rect::new(r.x, r.y, r.w, 1), col);
+		surf.fill_rect(Rect::new(r.x, r.y + r.h - 1, r.w, 1), col);
+		surf.fill_rect(Rect::new(r.x, r.y, 1, r.h), col);
+		surf.fill_rect(Rect::new(r.x + r.w - 1, r.y, 1, r.h), col);
+	}
 }
 
 fn rect_contains(r: Rect, x: i32, y: i32) -> bool {
@@ -16172,5 +16179,175 @@ mod tests {
 		w11.handle_mouse(run_btn.x + run_btn.w / 2, run_btn.y + run_btn.h / 2, 1);
 		w11.handle_mouse(run_btn.x + run_btn.w / 2, run_btn.y + run_btn.h / 2, 0);
 		assert!(w11.windows.iter().any(|w| w.app == WasmAppKind::RunDialog));
+	}
+
+	#[test]
+	fn all_12_editions_boot_resize_and_resume_pixel_parity() {
+		fn luma_stddev(pixels: &[u8]) -> f64 {
+			let n = (pixels.len() / 4) as f64;
+			if n == 0.0 {
+				return 0.0;
+			}
+			let mut sum = 0.0f64;
+			let mut sum_sq = 0.0f64;
+			for px in pixels.chunks_exact(4) {
+				let y = (0.2126 * px[0] as f64 + 0.7152 * px[1] as f64 + 0.0722 * px[2] as f64) / 255.0;
+				sum += y;
+				sum_sq += y * y;
+			}
+			let mean = sum / n;
+			(sum_sq / n - mean * mean).max(0.0).sqrt()
+		}
+
+		fn region_non_black_ratio(surf: &Surface, x0: u32, y0: u32, x1: u32, y1: u32) -> f64 {
+			let mut total = 0usize;
+			let mut non_black = 0usize;
+			for y in y0..y1 {
+				for x in x0..x1 {
+					let c = surf.get_pixel(x as i32, y as i32);
+					total += 1;
+					if c.a == 0xFF && (c.r > 4 || c.g > 4 || c.b > 4) {
+						non_black += 1;
+					}
+				}
+			}
+			if total == 0 {
+				0.0
+			} else {
+				non_black as f64 / total as f64
+			}
+		}
+
+		let editions: [(&str, WindowsEdition, ClassicSubEdition); 12] = [
+			("win101", WindowsEdition::Win31, ClassicSubEdition::Win101),
+			("win31", WindowsEdition::Win31, ClassicSubEdition::None),
+			("win95", WindowsEdition::Win95, ClassicSubEdition::None),
+			("win98", WindowsEdition::Win98, ClassicSubEdition::None),
+			("winme", WindowsEdition::WinMe, ClassicSubEdition::None),
+			("winnt4", WindowsEdition::WinNt4, ClassicSubEdition::None),
+			("win2k", WindowsEdition::Win2000, ClassicSubEdition::None),
+			("winxp", WindowsEdition::WinXp, ClassicSubEdition::None),
+			("win7", WindowsEdition::Win7, ClassicSubEdition::None),
+			("win81", WindowsEdition::Win81, ClassicSubEdition::None),
+			("win10", WindowsEdition::Win10, ClassicSubEdition::None),
+			("win11", WindowsEdition::Win11, ClassicSubEdition::None),
+		];
+
+		for (label, ed, sub) in editions {
+			let mut host = NativeWinWasm::new_with_sub(ed, sub, 1024, 768);
+			assert_eq!(host.width, 1024, "{label}: initial width");
+			assert_eq!(host.height, 768, "{label}: initial height");
+			assert_eq!(host.framebuffer.width, 1024, "{label}: framebuffer width");
+			assert_eq!(host.framebuffer.height, 768, "{label}: framebuffer height");
+			assert_eq!(host.framebuffer.pixels.len(), 1024 * 768 * 4, "{label}: framebuffer byte len");
+
+			let boot_stddev = luma_stddev(&host.framebuffer.pixels);
+			assert!(
+				boot_stddev > 0.02,
+				"{label}: boot frame appears blank/flat (luma stddev={boot_stddev:.4})"
+			);
+
+			// Every pixel must have opaque alpha and all four quadrants must be painted.
+			if let Some((idx, px)) = host
+				.framebuffer
+				.pixels
+				.chunks_exact(4)
+				.enumerate()
+				.find(|(_, px)| px[3] != 0xFF)
+			{
+				let x = idx % 1024;
+				let y = idx / 1024;
+				panic!("{label}: found non-opaque pixel at ({x},{y}) = {px:?}");
+			}
+			assert!(
+				region_non_black_ratio(&host.framebuffer, 512, 384, 1024, 768) > 0.50,
+				"{label}: bottom-right quadrant looks blank/clipped at 1024x768"
+			);
+
+			let tb_h = taskbar_height_for(ed);
+			if tb_h > 0 {
+				let tb_y0 = (768 - tb_h) as u32;
+				let mut tb_diff = 0usize;
+				for x in 0..1024u32 {
+					if host.framebuffer.get_pixel(x as i32, (tb_y0 + tb_h as u32 / 2) as i32)
+						!= host.wallpaper.get_pixel(x as i32, (tb_y0 + tb_h as u32 / 2) as i32)
+					{
+						tb_diff += 1;
+					}
+				}
+				assert!(
+					tb_diff > 512,
+					"{label}: taskbar strip did not render distinctly over wallpaper (diff={tb_diff})"
+				);
+			} else {
+				assert!(
+					!host.windows.is_empty(),
+					"{label}: expected initial classic shell window"
+				);
+			}
+
+			let boot_pixels = host.framebuffer.pixels.clone();
+
+			// Deterministic resume at 1024x768.
+			host.render_internal();
+			assert_eq!(
+				host.framebuffer.pixels, boot_pixels,
+				"{label}: render_internal() was not 100% deterministic on resume"
+			);
+
+			// Resize up to 1280x800 and verify full viewport redraw with zero top-left clipping.
+			host.resize(1280, 800);
+			host.render_internal();
+			assert_eq!(host.width, 1280, "{label}: resized width");
+			assert_eq!(host.height, 800, "{label}: resized height");
+			assert_eq!(host.framebuffer.width, 1280, "{label}: resized fb width");
+			assert_eq!(host.framebuffer.height, 800, "{label}: resized fb height");
+			assert_eq!(host.framebuffer.pixels.len(), 1280 * 800 * 4, "{label}: resized fb bytes");
+			let resized_stddev = luma_stddev(&host.framebuffer.pixels);
+			assert!(
+				resized_stddev > 0.02,
+				"{label}: 1280x800 frame blank/flat (luma stddev={resized_stddev:.4})"
+			);
+			let right_strip = region_non_black_ratio(&host.framebuffer, 1024, 0, 1280, 800);
+			let bottom_strip = region_non_black_ratio(&host.framebuffer, 0, 768, 1280, 800);
+			assert!(
+				right_strip > 0.50,
+				"{label}: right expanded strip [1024..1280] clipped/blank (non_black={right_strip:.3})"
+			);
+			assert!(
+				bottom_strip > 0.50,
+				"{label}: bottom expanded strip [768..800] clipped/blank (non_black={bottom_strip:.3})"
+			);
+			if tb_h > 0 {
+				let tb_mid_y = 800 - tb_h / 2;
+				let mut right_tb_diff = 0usize;
+				for x in 1024..1280i32 {
+					if host.framebuffer.get_pixel(x, tb_mid_y) != host.wallpaper.get_pixel(x, tb_mid_y) {
+						right_tb_diff += 1;
+					}
+				}
+				assert!(
+					right_tb_diff > 128,
+					"{label}: taskbar did not extend across resized right strip (diff={right_tb_diff})"
+				);
+			}
+
+			// Resize back to 1024x768 and verify exact 100% pixel identity with initial boot frame.
+			host.resize(1024, 768);
+			host.render_internal();
+			assert_eq!(host.width, 1024, "{label}: restored width");
+			assert_eq!(host.height, 768, "{label}: restored height");
+			assert_eq!(
+				host.framebuffer.pixels, boot_pixels,
+				"{label}: resize 1024x768 -> 1280x800 -> 1024x768 diverged from initial boot pixels"
+			);
+
+			// Second resume render stays 100% pixel-identical.
+			host.render_internal();
+			assert_eq!(
+				host.framebuffer.pixels, boot_pixels,
+				"{label}: post-resize resume render diverged"
+			);
+		}
 	}
 }

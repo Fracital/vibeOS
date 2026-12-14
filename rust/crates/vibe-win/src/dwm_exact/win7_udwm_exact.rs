@@ -2057,12 +2057,12 @@ fn draw_win7_start_orb(
                 }
             }
 
-            // 4. Subtle metallic outer edge + crisp inner glass Fresnel ring (not a flat dark ring).
-            if dist > radius - 1.1 {
-                let rim_t = ((dist - (radius - 1.1)) / 1.1).clamp(0.0, 1.0);
-                r *= 1.0 - 0.58 * rim_t;
-                g *= 1.0 - 0.54 * rim_t;
-                b *= 1.0 - 0.48 * rim_t;
+            // 4. Crisp dark Aero outer rim (#0A1C2E) + inner glass Fresnel ring.
+            if dist > radius - 1.5 {
+                let rim_t = ((dist - (radius - 1.5)) / 1.5).clamp(0.0, 1.0);
+                r = r * (1.0 - 0.85 * rim_t) + 10.0 * 0.85 * rim_t;
+                g = g * (1.0 - 0.85 * rim_t) + 28.0 * 0.85 * rim_t;
+                b = b * (1.0 - 0.85 * rim_t) + 46.0 * 0.85 * rim_t;
             } else if dist > radius - 2.4 {
                 let inner_t = 1.0 - abs_f32(dist - (radius - 1.75)) / 0.65;
                 let sheen = inner_t.clamp(0.0, 1.0) * (0.45 + 0.35 * (1.0 - ny).clamp(0.0, 1.0));
@@ -2254,17 +2254,22 @@ pub fn render_win7_taskbar_with_sprites(
     let mut blurred = Surface::new(desktop_bg.width, desktop_bg.height, Rgba8::default());
     gaussian_blur_2pass_dirty(desktop_bg, &mut blurred, region, scratch);
 
-    // 2. Shade taskbar glass + top 1px dark line + 1px white specular highlight.
+    // 2. Shade taskbar glass with smoked Aero Superbar tint + top 1px dark line + 1px white specular highlight.
+    let bar_h = spec.bounds.h.max(1) as f32;
     for y in region.y..region.bottom() {
+        let t = ((y - spec.bounds.y) as f32 / bar_h).clamp(0.0, 1.0);
+        let smoke_a = (112.0 + 26.0 * t).round() as u8;
+        let smoke = Rgba8::new(6, 18, 34, smoke_a);
         for x in region.x..region.right() {
             let bg_px = blurred.get_pixel(x, y);
             let glass = shade_win7_glass_pixel(bg_px, &spec.colorization, true, x, y);
             out.set_pixel(x, y, glass);
+            out.blend_pixel(x, y, smoke);
 
             if y == spec.bounds.y {
-                out.blend_pixel(x, y, Rgba8::new(0, 0, 0, 158));
+                out.blend_pixel(x, y, Rgba8::new(0, 0, 0, 178));
             } else if y == spec.bounds.y + 1 {
-                out.blend_pixel(x, y, Rgba8::new(255, 255, 255, 153));
+                out.blend_pixel(x, y, Rgba8::new(255, 255, 255, 160));
             }
         }
     }

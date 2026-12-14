@@ -86,9 +86,16 @@
 		},
 		"vapp-cmd@winxp": {
 			"appId": "vapp-cmd@winxp",
-			"bins": [],
+			"bins": [
+				{
+					"osId": "winxp",
+					"name": "cmd.exe",
+					"preferArch": "x86"
+				}
+			],
 			"urls": [
-				"https://pages.eli.gift/vibedos/catalogs/apps/cmd.manifest.json.br"
+				"https://pages.eli.gift/vibedos/catalogs/apps/cmd.manifest.json.br",
+				"https://pages.eli.gift/vibedos/catalogs/apps/cmd.vapp.br"
 			],
 			"extraUrls": []
 		},

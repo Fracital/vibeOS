@@ -59,6 +59,7 @@ pub mod clr_scripting;
 pub mod cmd_conhost_exact;
 pub mod com_ole_rpc_dlls;
 pub mod comctl32_exact;
+pub mod compat_win32_dlls;
 pub mod conhost_properties_exact;
 pub mod console;
 pub mod context_menus_exact_all_editions;

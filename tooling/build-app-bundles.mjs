@@ -365,7 +365,8 @@ async function collectEntries(key, launch) {
 				// not brotli
 			}
 		}
-		// a portable app archive: its PE files get their AOT modules too
+		// a portable app archive: its PE files get their AOT modules too, and ensure its
+		// companion .vapp.br archive is fetched if the trace omitted it
 		if (/\.manifest\.json\.br$/.test(abs)) {
 			try {
 				const manifest = JSON.parse(brotliDecompressSync(body).toString('utf8'));
@@ -373,6 +374,16 @@ async function collectEntries(key, launch) {
 				const versions = manifest.versions ?? [];
 				const ver = versions.find((v) => v.versionId === versionHint) ?? versions.filter((v) => v.osId === versionHint).at(-1) ?? versions.at(-1);
 				for (const f of ver?.files ?? []) if ((f.role === 'exe' || f.role === 'dll') && f.sha256) peShas.add(f.sha256);
+				if (key.startsWith('vapp-') && manifest.vappUrl) {
+					const vappAbs = new URL(manifest.vappUrl, ORIGIN).href.replace(ORIGIN, '');
+					const vappId = `url:${vappAbs}`;
+					if (!entries.has(vappId) && !urls.includes(manifest.vappUrl)) {
+						const vappBody = await fetchBody(vappAbs.startsWith('/') ? ORIGIN + vappAbs : vappAbs);
+						if (vappBody) {
+							entries.set(vappId, { id: vappId, stored: vappBody, meta: { kind: 'url', url: vappAbs } });
+						}
+					}
+				}
 			} catch {
 				// not a manifest after all
 			}

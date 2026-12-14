@@ -9832,6 +9832,27 @@ impl NativeWinEngine {
             }
 
             if let Some(sp) = self.sprite_for_desktop_item(icon) {
+                if !is_classic_or_xp {
+                    for &(ox, oy, a) in &[
+                        (-1, 1, 220u8),
+                        (1, 1, 235u8),
+                        (0, 2, 240u8),
+                        (1, 2, 240u8),
+                        (2, 2, 220u8),
+                        (1, 3, 210u8),
+                        (2, 3, 195u8),
+                    ] {
+                        blit_sprite_tinted(
+                            surf,
+                            sp,
+                            glyph_r.x + ox,
+                            glyph_r.y + oy,
+                            icon_sz,
+                            icon_sz,
+                            Rgba8::new(0, 0, 0, a),
+                        );
+                    }
+                }
                 blit_sprite_scaled(surf, sp, glyph_r.x, glyph_r.y, icon_sz, icon_sz);
             } else {
                 fill_rounded_rect_aa(
@@ -9874,7 +9895,30 @@ impl NativeWinEngine {
                 } else if icon.selected && is_classic_or_xp {
                     draw_text_ft(surf, tx, ty, font_style, font_px, line, Rgba8::new(255, 255, 255, 255), surf.width as i32 - 2);
                 } else {
-                    draw_text_shadow_ft(
+                    for &(ox, oy, a) in &[(-1, 1, 230u8), (0, 1, 245u8), (1, 1, 245u8), (0, 2, 225u8), (1, 2, 225u8)] {
+                        draw_text_ft(
+                            surf,
+                            tx + ox,
+                            ty + oy,
+                            font_style,
+                            font_px,
+                            line,
+                            Rgba8::new(0, 0, 0, a),
+                            surf.width as i32 - 2,
+                        );
+                    }
+                    let label_shadow = DrawShadowTextParams {
+                        enabled: true,
+                        kernel: ShadowKernelSize::Gaussian3x3,
+                        primary_offset_x: 0,
+                        primary_offset_y: 1,
+                        secondary_offset_x: 1,
+                        secondary_offset_y: 1,
+                        secondary_weight: 185,
+                        shadow_color: Rgba8::new(0, 0, 0, 235),
+                        intensity_fp8: 480,
+                    };
+                    draw_text_shadow_gaussian_ft(
                         surf,
                         tx,
                         ty,
@@ -9882,7 +9926,7 @@ impl NativeWinEngine {
                         font_px,
                         line,
                         dm.label_color,
-                        Rgba8::new(0, 0, 0, 185),
+                        &label_shadow,
                         surf.width as i32 - 2,
                     );
                 }
@@ -13702,19 +13746,19 @@ impl NativeWinEngine {
 
                 // Light rounded Search pill
                 let pill = DwmRect::new(start.x + start.w + 6, ty + 9, 136, 30);
-                fill_rounded_rect_aa(surf, pill, 15.0, 15.0, 15.0, 15.0, Rgba8::new(255, 255, 255, 244));
-                stroke_rounded_rect_aa(surf, pill, 15.0, 15.0, 15.0, 15.0, Rgba8::new(0, 0, 0, 56));
+                fill_rounded_rect_aa(surf, pill, 15.0, 15.0, 15.0, 15.0, Rgba8::new(255, 255, 255, 255));
+                stroke_rounded_rect_aa(surf, pill, 15.0, 15.0, 15.0, 15.0, Rgba8::new(138, 138, 138, 255));
                 draw_icon_glyph_ft_or_sdf(
                     surf,
                     FontStyle::SegoeFluentIcons,
                     0xE721,
                     UiGlyph::SearchMagnifier,
                     DwmRect::new(pill.x + 10, pill.y + 6, 18, 18),
-                    13.0,
-                    1.5,
-                    Rgba8::new(32, 32, 32, 255),
+                    13.5,
+                    1.8,
+                    Rgba8::new(26, 26, 26, 255),
                 );
-                draw_text_ft(surf, pill.x + 34, pill.y + 8, FontStyle::UiRegular, 12.0, "Search", Rgba8::new(48, 48, 48, 255), pill.right() - 8);
+                draw_text_ft(surf, pill.x + 34, pill.y + 8, FontStyle::UiRegular, 12.0, "Search", Rgba8::new(32, 32, 32, 255), pill.right() - 8);
 
                 // Task View button
                 let tv = DwmRect::new(pill.right() + 6, ty + 4, 40, 40);
@@ -14462,15 +14506,25 @@ impl NativeWinEngine {
                 let wifi_x = tray_x + diag_left + left_pad;
                 let vol_x = wifi_x + 16 + icon_gap;
                 let clk_x = vol_x + 16 + icons_to_clock_gap;
-                if let Some(sp) = self.assets.tray_wifi.as_ref() {
-                    blit_sprite_auto_contrast(surf, sp, wifi_x, xp_icon_y, 16, 16, Rgba8::new(255, 255, 255, 255));
+                let xp_shadow = Rgba8::new(11, 58, 112, 215);
+                let xp_white = Rgba8::new(255, 255, 255, 255);
+                let chev_x = tray_x + diag_left;
+                let chev_r = DwmRect::new(chev_x, ty + (th - 12) / 2, 10, 12);
+                draw_ui_glyph_centered(surf, UiGlyph::ChevronRight, DwmRect::new(chev_r.x + 1, chev_r.y + 1, chev_r.w, chev_r.h), 9, 1.5, xp_shadow);
+                draw_ui_glyph_centered(surf, UiGlyph::ChevronRight, chev_r, 9, 1.5, xp_white);
+                if let Some(sp) = self.assets.icon_ethernet_tray.as_ref().or(self.assets.tray_wifi.as_ref()) {
+                    blit_sprite_tinted(surf, sp, wifi_x + 1, xp_icon_y + 1, 16, 16, xp_shadow);
+                    blit_sprite_tinted(surf, sp, wifi_x, xp_icon_y, 16, 16, xp_white);
                 } else {
-                    draw_ui_glyph_centered(surf, UiGlyph::Wifi, DwmRect::new(wifi_x, xp_icon_y, 16, 16), 13, 1.4, Rgba8::new(255, 255, 255, 255));
+                    draw_ui_glyph_centered(surf, UiGlyph::Wifi, DwmRect::new(wifi_x + 1, xp_icon_y + 1, 16, 16), 13, 1.5, xp_shadow);
+                    draw_ui_glyph_centered(surf, UiGlyph::Wifi, DwmRect::new(wifi_x, xp_icon_y, 16, 16), 13, 1.5, xp_white);
                 }
                 if let Some(sp) = self.assets.tray_volume.as_ref() {
-                    blit_sprite_auto_contrast(surf, sp, vol_x, xp_icon_y, 16, 16, Rgba8::new(255, 255, 255, 255));
+                    blit_sprite_tinted(surf, sp, vol_x + 1, xp_icon_y + 1, 16, 16, xp_shadow);
+                    blit_sprite_tinted(surf, sp, vol_x, xp_icon_y, 16, 16, xp_white);
                 } else {
-                    draw_ui_glyph_centered(surf, UiGlyph::Speaker, DwmRect::new(vol_x, xp_icon_y, 16, 16), 13, 1.4, Rgba8::new(255, 255, 255, 255));
+                    draw_ui_glyph_centered(surf, UiGlyph::Speaker, DwmRect::new(vol_x + 1, xp_icon_y + 1, 16, 16), 13, 1.5, xp_shadow);
+                    draw_ui_glyph_centered(surf, UiGlyph::Speaker, DwmRect::new(vol_x, xp_icon_y, 16, 16), 13, 1.5, xp_white);
                 }
                 let xp_clock_y = center_text_y(tray_r, xp_font, tb_metrics.clock_time_font_px);
                 draw_text_ft(surf, clk_x, xp_clock_y, xp_font, tb_metrics.clock_time_font_px, &clock_time, Rgba8::new(255, 255, 255, 255), self.width as i32 - right_pad + 4);
@@ -14550,29 +14604,44 @@ impl NativeWinEngine {
                 }
 
                 // Classic 1px EDGE_SUNKEN system tray well (#D4D0C8 with #808080 top/left, #FFFFFF bottom/right):
-                // height = taskbar_h - 6 (y = taskbar_y + 3), 8px left pad + 16px speaker + 6px gap + clock + 10px right pad, 2px outer right margin.
+                // height = taskbar_h - 6 (y = taskbar_y + 3), 6px left pad + 16px network + 4px gap + 16px speaker + 6px gap + clock + 8px right pad, 2px outer right margin.
                 let (cls_clk_w, _, _) = measure_text_ft(reg_f, 11.0, &clock_time);
                 let cls_clk_w_i32 = cls_clk_w.ceil() as i32;
                 let tray_h = (th - 6).max(18);
-                let tray_w = (8 + 16 + 6 + cls_clk_w_i32 + 10).max(92);
+                let tray_w = (6 + 16 + 4 + 16 + 6 + cls_clk_w_i32 + 8).max(114);
                 let tray_rect = DwmRect::new(self.width as i32 - 2 - tray_w, ty + 3, tray_w, tray_h);
                 surf.fill_rect(tray_rect, face);
                 draw_classic_sunken_1px(surf, tray_rect);
-                let spk_y = tray_rect.y + (tray_rect.h - 16) / 2;
+                let icon_y = tray_rect.y + (tray_rect.h - 16) / 2;
+                let net_x = tray_rect.x + 6;
+                let spk_x = net_x + 16 + 4;
+                let classic_fg = Rgba8::new(24, 24, 24, 255);
+                if let Some(sp) = self.assets.icon_ethernet_tray.as_ref().or(self.assets.tray_wifi.as_ref()) {
+                    blit_sprite_tinted(surf, sp, net_x, icon_y, 16, 16, classic_fg);
+                } else {
+                    draw_ui_glyph_centered(
+                        surf,
+                        UiGlyph::Wifi,
+                        DwmRect::new(net_x, icon_y, 16, 16),
+                        13,
+                        1.4,
+                        classic_fg,
+                    );
+                }
                 if let Some(sp) = self.assets.tray_volume.as_ref() {
-                    blit_sprite_auto_contrast(surf, sp, tray_rect.x + 8, spk_y, 16, 16, Rgba8::new(24, 24, 24, 255));
+                    blit_sprite_tinted(surf, sp, spk_x, icon_y, 16, 16, classic_fg);
                 } else {
                     draw_ui_glyph_centered(
                         surf,
                         UiGlyph::Speaker,
-                        DwmRect::new(tray_rect.x + 8, spk_y, 16, 16),
+                        DwmRect::new(spk_x, icon_y, 16, 16),
                         13,
-                        1.3,
-                        Rgba8::new(32, 32, 32, 255),
+                        1.4,
+                        classic_fg,
                     );
                 }
                 let clk_y = center_text_y(tray_rect, reg_f, 11.0);
-                draw_text_ft(surf, tray_rect.x + 8 + 16 + 6, clk_y, reg_f, 11.0, &clock_time, Rgba8::new(0, 0, 0, 255), tray_rect.right() - 10 + 4);
+                draw_text_ft(surf, spk_x + 16 + 6, clk_y, reg_f, 11.0, &clock_time, Rgba8::new(0, 0, 0, 255), tray_rect.right() - 8 + 4);
             }
         }
     }
@@ -19658,8 +19727,9 @@ impl Engine for NativeWinEngine {
         self.desktop_icon_mgr.work_area_w = w as i32;
         self.desktop_icon_mgr.work_area_h = work_h;
         for win in &mut self.windows {
-            win.bounds.w = win.bounds.w.min(w as i32 - 16).max(240);
-            win.bounds.h = win.bounds.h.min(work_h - 16).max(140);
+            let margin = if win.app == NativeAppKind::MsDosExecutive { 8 } else { 16 };
+            win.bounds.w = win.bounds.w.min(w as i32 - margin).max(240);
+            win.bounds.h = win.bounds.h.min(work_h - margin).max(140);
             win.bounds.x = win.bounds.x.clamp(0, (w as i32 - win.bounds.w).max(0));
             win.bounds.y = win.bounds.y.clamp(0, (work_h - win.bounds.h).max(0));
         }

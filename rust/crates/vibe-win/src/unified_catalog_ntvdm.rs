@@ -449,7 +449,7 @@ pub const APP_BUNDLE_INDEX: &[AppBundleRecord] = &[
     AppBundleRecord { bundle_key: "vapp-cavestory@win2k", app_id: "cavestory", edition_tag: "win2k", bytes: 1_704_087, entries: 9, is_hle_desktop: false },
     AppBundleRecord { bundle_key: "vapp-charmap@winxp", app_id: "charmap", edition_tag: "winxp", bytes: 375_129, entries: 8, is_hle_desktop: false },
     AppBundleRecord { bundle_key: "vapp-cinebench@win2k-2000", app_id: "cinebench", edition_tag: "win2k-2000", bytes: 6_115_631, entries: 5, is_hle_desktop: false },
-    AppBundleRecord { bundle_key: "vapp-cmd@winxp", app_id: "cmd", edition_tag: "winxp", bytes: 159_459, entries: 3, is_hle_desktop: false },
+    AppBundleRecord { bundle_key: "vapp-cmd@winxp", app_id: "cmd", edition_tag: "winxp", bytes: 260_167, entries: 4, is_hle_desktop: false },
     AppBundleRecord { bundle_key: "vapp-dev-cpp@win2k", app_id: "dev-cpp", edition_tag: "win2k", bytes: 24_576_907, entries: 68, is_hle_desktop: false },
     AppBundleRecord { bundle_key: "vapp-dxdiag@winxp", app_id: "dxdiag", edition_tag: "winxp", bytes: 1_337_122, entries: 6, is_hle_desktop: false },
     AppBundleRecord { bundle_key: "vapp-everything@win7", app_id: "everything", edition_tag: "win7", bytes: 3_893_270, entries: 7, is_hle_desktop: false },

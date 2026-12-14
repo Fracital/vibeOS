@@ -280,7 +280,7 @@ function parsePeBinary(buf) {
 
 function scanImplementedDlls(dir, exts) {
 	const dlls = new Set();
-	const re = /["'`]([a-zA-Z0-9_.\-+]+\.(?:dll|drv|ocx|cpl))["'`]/gi;
+	const re = /["'`]([a-zA-Z0-9_.\-+]+\.(?:dll|drv|ocx|cpl|bpl))["'`]/gi;
 	for (const file of walkFiles(dir, exts)) {
 		if (file.endsWith('.test.mjs') || file.endsWith('.test.ts')) continue;
 		const content = readFileSync(file, 'utf8');
@@ -528,7 +528,7 @@ function validateAllVabBundles() {
 						source: 'vab-bin',
 						bytes: decoded,
 					});
-				} else if (/\.(dll|wll|drv|ocx|cpl)$/i.test(baseName)) {
+				} else if (/\.(dll|wll|drv|ocx|cpl|bpl)$/i.test(baseName)) {
 					bundledDlls.add(baseName);
 				}
 			} else if (ent.kind === 'url') {
@@ -553,7 +553,7 @@ function validateAllVabBundles() {
 				for (const f of ver.files ?? []) {
 					const rel = (f.relPath ?? f.targetPath ?? '').replace(/\\/g, '/');
 					const baseName = rel.replace(/^.*\//, '').toLowerCase();
-					if (/\.(dll|wll|drv|ocx|cpl)$/i.test(baseName)) {
+					if (/\.(dll|wll|drv|ocx|cpl|bpl)$/i.test(baseName)) {
 						bundledDlls.add(baseName);
 					}
 					if (baseName.endsWith('.exe') || f.role === 'exe') {

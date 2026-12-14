@@ -32,6 +32,7 @@ pub const API_SET_SCHEMA_V6_TABLE: &[(&str, &str)] = &[
     // Core OS API Sets (api-ms-win-core-*) -> kernelbase.dll / kernel32.dll /
     // ntdll.dll / combase.dll / shcore.dll / advapi32.dll / rpcrt4.dll / ws2_32.dll
     // -----------------------------------------------------------------------
+    ("api-ms-win-base-util", "advapi32.dll"),
     ("api-ms-win-core-apiquery", "ntdll.dll"),
     ("api-ms-win-core-appinit", "kernelbase.dll"),
     ("api-ms-win-core-atoms", "kernel32.dll"),
@@ -72,6 +73,7 @@ pub const API_SET_SCHEMA_V6_TABLE: &[(&str, &str)] = &[
     ("api-ms-win-core-localization-obsolete", "kernelbase.dll"),
     ("api-ms-win-core-marshal", "combase.dll"),
     ("api-ms-win-core-memory", "kernelbase.dll"),
+    ("api-ms-win-core-misc", "kernelbase.dll"),
     ("api-ms-win-core-namedpipe", "kernelbase.dll"),
     ("api-ms-win-core-namedpipe-ansi", "kernel32.dll"),
     ("api-ms-win-core-namespace", "kernelbase.dll"),
@@ -260,7 +262,10 @@ pub const API_SET_SCHEMA_V6_TABLE: &[(&str, &str)] = &[
     ("ext-ms-win-advapi32-registry", "advapi32.dll"),
     ("ext-ms-win-advapi32-safer", "advapi32.dll"),
     ("ext-ms-win-advapi32-shutdown", "advapi32.dll"),
+    ("ext-ms-win-appmodel-shellexecute", "shell32.dll"),
     ("ext-ms-win-bcrypt-primitives", "bcrypt.dll"),
+    ("ext-ms-win-branding-winbrand", "winbrand.dll"),
+    ("ext-ms-win-cmd-util", "cmdext.dll"),
     ("ext-ms-win-com-clbcatq", "combase.dll"),
     ("ext-ms-win-com-coml2", "ole32.dll"),
     ("ext-ms-win-com-ole32", "ole32.dll"),
@@ -436,6 +441,10 @@ pub fn schema_v6_lookup(stem: &str) -> Option<&'static str> {
     // 2. Structured prefix fallback for sub-contracts and newer Win11 revisions.
     if stem.starts_with("api-ms-win-crt-") {
         return Some("ucrtbase.dll");
+    }
+
+    if stem.starts_with("api-ms-win-base-") {
+        return Some("advapi32.dll");
     }
 
     if let Some(rest) = stem.strip_prefix("api-ms-win-core-") {
@@ -639,6 +648,67 @@ pub fn schema_v6_lookup(stem: &str) -> Option<&'static str> {
     if stem.starts_with("ext-ms-win-wtsapi32-") {
         return Some("wtsapi32.dll");
     }
+    if stem.starts_with("ext-ms-win-branding-") {
+        return Some("winbrand.dll");
+    }
+    if stem.starts_with("ext-ms-win-cmd-") {
+        return Some("cmdext.dll");
+    }
+    if stem.starts_with("ext-ms-win-appmodel-shellexecute") {
+        return Some("shell32.dll");
+    }
+    if stem.starts_with("ext-ms-win-appmodel-") {
+        return Some("kernelbase.dll");
+    }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_windows_cmd_and_notepad_apisets() {
+        assert_eq!(schema_v6_lookup("api-ms-win-base-util"), Some("advapi32.dll"));
+        assert_eq!(schema_v6_lookup("api-ms-win-core-misc"), Some("kernelbase.dll"));
+        assert_eq!(
+            schema_v6_lookup("ext-ms-win-appmodel-shellexecute"),
+            Some("shell32.dll")
+        );
+        assert_eq!(
+            schema_v6_lookup("ext-ms-win-branding-winbrand"),
+            Some("winbrand.dll")
+        );
+        assert_eq!(schema_v6_lookup("ext-ms-win-cmd-util"), Some("cmdext.dll"));
+    }
+
+    #[test]
+    fn resolves_prefix_fallbacks_for_new_contracts() {
+        assert_eq!(schema_v6_lookup("api-ms-win-base-future"), Some("advapi32.dll"));
+        assert_eq!(
+            schema_v6_lookup("ext-ms-win-branding-extended"),
+            Some("winbrand.dll")
+        );
+        assert_eq!(schema_v6_lookup("ext-ms-win-cmd-ext"), Some("cmdext.dll"));
+        assert_eq!(
+            schema_v6_lookup("ext-ms-win-appmodel-state"),
+            Some("kernelbase.dll")
+        );
+    }
+
+    #[test]
+    fn table_has_no_duplicate_contract_stems() {
+        let mut seen = alloc::collections::BTreeSet::new();
+        for &(contract, host) in API_SET_SCHEMA_V6_TABLE {
+            assert!(
+                seen.insert(contract),
+                "duplicate api-set contract stem: {contract}"
+            );
+            assert!(
+                host.ends_with(".dll"),
+                "api-set host must end with .dll: {host}"
+            );
+        }
+    }
 }
