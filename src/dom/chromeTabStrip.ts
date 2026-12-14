@@ -27,6 +27,7 @@ const reorderHysteresis = 7;
 const settleDuration = 175;
 const edgeScrollZone = 30;
 const minReadableTabContent = 72;
+const pinnedTabContentWidth = 32;
 const maxTabContentWidth = 212;
 const australisWingMargin = 14;
 const australisOverlap = 1;
@@ -168,11 +169,16 @@ export class VibeChromeTabs extends ChromeTabs {
 
 		const currentIndex = this.tabEls.indexOf(drag.tab);
 		if(currentIndex < 0)return;
+		const tabs = this.tabEls;
+		const isPinned = drag.tab.hasAttribute('data-pinned');
+		const pinnedCount = tabs.filter((t) => t.hasAttribute('data-pinned')).length;
+		const minIndex = isPinned ? 0 : pinnedCount;
+		const maxIndex = isPinned ? Math.max(0, pinnedCount - 1) : tabs.length - 1;
 		const centers = drag.slotCenters;
 		const pointerCenter = drag.position + drag.tabWidth / 2;
 		let destination = currentIndex;
 		let shortestDistance = Math.abs(pointerCenter - centers[currentIndex]);
-		for(let index = 0; index < centers.length; index++){
+		for(let index = minIndex; index <= maxIndex; index++){
 			const distance = Math.abs(pointerCenter - centers[index]);
 			if(distance < shortestDistance){
 				shortestDistance = distance;
@@ -218,6 +224,33 @@ export class VibeChromeTabs extends ChromeTabs {
 		const before = this.el.scrollLeft;
 		this.el.scrollLeft += amount;
 		if(this.el.scrollLeft !== before)event.preventDefault();
+	};
+
+	private readonly onMouseDown = (event: MouseEvent) => {
+		if(event.button !== 1 || !(event.target instanceof Element))return;
+		const tab = event.target.closest<HTMLElement>('.chrome-tab');
+		if(!tab || !this.tabContentEl.contains(tab))return;
+		// Suppress browser autoscroll so middle-click cleanly closes the tab.
+		event.preventDefault();
+	};
+
+	private readonly onAuxClick = (event: MouseEvent) => {
+		if(event.button !== 1 || !(event.target instanceof Element))return;
+		const tab = event.target.closest<HTMLElement>('.chrome-tab');
+		if(!tab || !this.tabContentEl.contains(tab))return;
+		event.preventDefault();
+		event.stopPropagation();
+		const closeEl = tab.querySelector<HTMLElement>('.chrome-tab-close');
+		if(closeEl)closeEl.click();
+		else this.removeTab(tab);
+	};
+
+	private readonly onDblClick = (event: MouseEvent) => {
+		if(event.button !== 0 || !(event.target instanceof Element))return;
+		if(event.target.closest('.chrome-tab, button, a, input'))return;
+		event.preventDefault();
+		event.stopPropagation();
+		this.el.dispatchEvent(new CustomEvent('tabStripDblClick', { bubbles: true }));
 	};
 
 	private interruptSettle(): void {
@@ -313,6 +346,9 @@ export class VibeChromeTabs extends ChromeTabs {
 	setupEvents(): void {
 		window.addEventListener('resize', this.onResize);
 		this.el.addEventListener('pointerdown', this.onPointerDown, true);
+		this.el.addEventListener('mousedown', this.onMouseDown);
+		this.el.addEventListener('auxclick', this.onAuxClick);
+		this.el.addEventListener('dblclick', this.onDblClick);
 		window.addEventListener('pointermove', this.onPointerMove, true);
 		window.addEventListener('pointerup', this.onPointerUp, true);
 		window.addEventListener('pointercancel', this.onPointerCancel, true);
@@ -326,18 +362,52 @@ export class VibeChromeTabs extends ChromeTabs {
 	// This replaces upstream Draggabilly event handlers, not Chrome Tabs layout.
 	setupDraggabilly(): void {}
 
+	isTabPinned(tab: HTMLElement): boolean {
+		return tab.hasAttribute('data-pinned');
+	}
+
+	get pinnedCount(): number {
+		return this.tabEls.filter((tab) => tab.hasAttribute('data-pinned')).length;
+	}
+
+	setTabPinned(tab: HTMLElement, pinned: boolean): void {
+		this.cancelDrag();
+		this.interruptSettle();
+		const currentIndex = this.tabEls.indexOf(tab);
+		if(currentIndex < 0 || this.isTabPinned(tab) === pinned)return;
+		const otherPinned = this.tabEls.filter((entry) => entry !== tab && entry.hasAttribute('data-pinned')).length;
+		tab.toggleAttribute('data-pinned', pinned);
+		const targetIndex = otherPinned;
+		if(currentIndex !== targetIndex){
+			super.animateTabMove(tab, currentIndex, targetIndex);
+		}
+		this.layoutTabs();
+	}
+
 	get tabContentWidths(): number[] {
-		const numberOfTabs = this.tabEls.length;
+		const tabs = this.tabEls;
+		const numberOfTabs = tabs.length;
 		if(!numberOfTabs)return [];
+		const pinnedCount = tabs.filter((tab) => tab.hasAttribute('data-pinned')).length;
+		const unpinnedCount = numberOfTabs - pinnedCount;
 		const tabsContentWidth = this.tabContentEl.clientWidth;
 		const cumulativeOverlap = (numberOfTabs - 1) * australisOverlap;
-		const targetWidth = (tabsContentWidth - (2 * australisWingMargin) + cumulativeOverlap) / numberOfTabs;
-		const clamped = Math.max(minReadableTabContent, Math.min(maxTabContentWidth, targetWidth));
-		const floored = Math.floor(clamped);
-		const totalUsingTarget = (floored * numberOfTabs) + (2 * australisWingMargin) - cumulativeOverlap;
-		let extraRemaining = Math.max(0, tabsContentWidth - totalUsingTarget);
+		const pinnedTotal = pinnedCount * pinnedTabContentWidth;
+		let floored = minReadableTabContent;
+		let extraRemaining = 0;
+		if(unpinnedCount > 0){
+			const targetWidth = (tabsContentWidth - (2 * australisWingMargin) + cumulativeOverlap - pinnedTotal) / unpinnedCount;
+			const clamped = Math.max(minReadableTabContent, Math.min(maxTabContentWidth, targetWidth));
+			floored = Math.floor(clamped);
+			const totalUsingTarget = pinnedTotal + (floored * unpinnedCount) + (2 * australisWingMargin) - cumulativeOverlap;
+			extraRemaining = Math.max(0, tabsContentWidth - totalUsingTarget);
+		}
 		const widths: number[] = [];
 		for(let i = 0; i < numberOfTabs; i++){
+			if(tabs[i].hasAttribute('data-pinned')){
+				widths.push(pinnedTabContentWidth);
+				continue;
+			}
 			const extra = floored < maxTabContentWidth && extraRemaining > 0 ? 1 : 0;
 			widths.push(floored + extra);
 			if(extraRemaining > 0)extraRemaining -= 1;
@@ -373,26 +443,33 @@ export class VibeChromeTabs extends ChromeTabs {
 		// surface beside the close button. Scroll rather than crush tab targets.
 		const tabs = this.tabEls;
 		const count = tabs.length;
+		const pinnedCount = tabs.filter((tab) => tab.hasAttribute('data-pinned')).length;
+		const unpinnedCount = count - pinnedCount;
 		this.tabContentEl.style.minWidth = count
-			? `${count * (minReadableTabContent - australisOverlap) + australisWingMargin * 2 + australisOverlap}px`
+			? `${pinnedCount * (pinnedTabContentWidth - australisOverlap) + unpinnedCount * (minReadableTabContent - australisOverlap) + australisWingMargin * 2 + australisOverlap}px`
 			: '';
 		const widths = this.tabContentWidths;
 		const positions = this.australisTabPositions();
 		let lastRight = 0;
 		tabs.forEach((tabEl, i) => {
-			const contentWidth = widths[i] ?? minReadableTabContent;
+			const pinned = tabEl.hasAttribute('data-pinned');
+			const contentWidth = widths[i] ?? (pinned ? pinnedTabContentWidth : minReadableTabContent);
 			const width = contentWidth + (2 * australisWingMargin);
 			tabEl.style.width = `${width}px`;
-			tabEl.toggleAttribute('is-small', contentWidth < tabSizeSmall);
-			tabEl.toggleAttribute('is-smaller', contentWidth < tabSizeSmaller);
-			tabEl.toggleAttribute('is-mini', contentWidth < tabSizeMini);
+			tabEl.toggleAttribute('is-small', !pinned && contentWidth < tabSizeSmall);
+			tabEl.toggleAttribute('is-smaller', !pinned && contentWidth < tabSizeSmaller);
+			tabEl.toggleAttribute('is-mini', !pinned && contentWidth < tabSizeMini);
 			lastRight = (positions[i] ?? 0) + width;
 		});
 		const instanceId = this.el.getAttribute('data-chrome-tabs-instance-id') ?? '0';
+		const scope = `.chrome-tabs[data-chrome-tabs-instance-id="${instanceId}"]`;
 		let styleHTML = '';
 		positions.forEach((position, i) => {
-			styleHTML += `.chrome-tabs[data-chrome-tabs-instance-id="${instanceId}"] .chrome-tab:nth-child(${i + 1}){transform:translate3d(${position}px,0,0)}`;
+			styleHTML += `${scope} .chrome-tab:nth-child(${i + 1}){transform:translate3d(${position}px,0,0)}`;
 		});
+		styleHTML += `${scope} .chrome-tab[data-pinned] .chrome-tab-title,${scope} .chrome-tab[data-pinned] .chrome-tab-close{display:none!important}`;
+		styleHTML += `${scope} .chrome-tab[data-pinned] .chrome-tab-content{justify-content:center;padding-left:4px;padding-right:4px}`;
+		styleHTML += `${scope} .chrome-tab[data-pinned] .chrome-tab-favicon{margin-left:0;margin-right:0}`;
 		if(this.styleEl)this.styleEl.textContent = styleHTML;
 		this.syncAdjacentActive();
 		const host = this.el.parentElement;
@@ -451,6 +528,9 @@ export class VibeChromeTabs extends ChromeTabs {
 		this.interruptSettle();
 		window.removeEventListener('resize', this.onResize);
 		this.el.removeEventListener('pointerdown', this.onPointerDown, true);
+		this.el.removeEventListener('mousedown', this.onMouseDown);
+		this.el.removeEventListener('auxclick', this.onAuxClick);
+		this.el.removeEventListener('dblclick', this.onDblClick);
 		window.removeEventListener('pointermove', this.onPointerMove, true);
 		window.removeEventListener('pointerup', this.onPointerUp, true);
 		window.removeEventListener('pointercancel', this.onPointerCancel, true);

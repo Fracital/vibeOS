@@ -9,6 +9,108 @@
 
 use super::engine::{BlockKind, BrowserSession, SecurityZone};
 use super::{BrowserChromeFamily, BrowserEdition, Rect, Rgba};
+use crate::ported::rounded_corners_sdf::{
+    fill_rounded_rect_sdf_rgba32, stroke_rounded_rect_sdf_rgba32, CornerRadii,
+    Rect as SdfRect, Rgba as SdfRgba,
+};
+use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
+
+const EDGE_TAB_STRIP_H: i32 = 38;
+const EDGE_NAV_TOOLBAR_H: i32 = 42;
+const EDGE_FAVORITES_BAR_H: i32 = 28;
+
+struct EdgeFavoriteBarItem {
+    label: &'static str,
+    url: &'static str,
+    badge_color: u32,
+    monogram: &'static str,
+    rect: Rect,
+}
+
+fn edge_favorites_bar_items(width: i32) -> Vec<EdgeFavoriteBarItem> {
+    let fav_y = EDGE_TAB_STRIP_H + EDGE_NAV_TOOLBAR_H;
+    let defs: [(&str, &str, u32, &str); 4] = [
+        ("vibeOS", "https://vibeos.dev", 0x0067C0, "V"),
+        ("GitHub", "https://github.com", 0x24292F, "G"),
+        ("Docs", "https://vibeos.dev/docs", 0x0284C7, "D"),
+        ("New Tab", "edge://newtab", 0x0D9488, "N"),
+    ];
+    let style = TextStyle::regular(11.0);
+    let mut items = Vec::with_capacity(defs.len());
+    let mut x = 10;
+    for (label, url, badge_color, monogram) in defs {
+        let text_w = measure_text_px(label, style).max((label.len() as i32) * 6);
+        let item_w = 24 + text_w + 10;
+        if x + item_w > width - 8 {
+            break;
+        }
+        items.push(EdgeFavoriteBarItem {
+            label,
+            url,
+            badge_color,
+            monogram,
+            rect: Rect::new(x, fav_y + 3, item_w, EDGE_FAVORITES_BAR_H - 6),
+        });
+        x += item_w + 6;
+    }
+    items
+}
+
+struct EdgeNtpQuickLink {
+    label: &'static str,
+    url: &'static str,
+    accent: u32,
+    monogram: &'static str,
+    rect: Rect,
+}
+
+struct EdgeNtpLayout {
+    brand_y: i32,
+    search_pill: Rect,
+    cards: Vec<EdgeNtpQuickLink>,
+}
+
+fn compute_edge_ntp_layout(vp: Rect) -> EdgeNtpLayout {
+    let cx = vp.x + vp.w / 2;
+    let pill_w = ((vp.w * 56) / 100).clamp(220, 520).min((vp.w - 32).max(160));
+    let pill_h = 42;
+    let top_margin = ((vp.h - 210) / 3).clamp(18, 72);
+    let brand_y = vp.y + top_margin;
+    let search_y = brand_y + 36;
+    let search_pill = Rect::new(cx - pill_w / 2, search_y, pill_w, pill_h);
+
+    let defs: [(&str, &str, u32, &str); 4] = [
+        ("vibeOS", "https://vibeos.dev", 0x0067C0, "V"),
+        ("GitHub", "https://github.com", 0x24292F, "GH"),
+        ("Docs", "https://vibeos.dev/docs", 0x0284C7, "D"),
+        ("MSN", "https://www.msn.com", 0x0D9488, "M"),
+    ];
+    let gap = 14;
+    let avail_w = (vp.w - 32).max(200);
+    let card_w = ((avail_w - gap * 3) / 4).clamp(64, 100);
+    let card_h = 84;
+    let total_w = card_w * 4 + gap * 3;
+    let start_x = cx - total_w / 2;
+    let cards_y = search_pill.bottom() + 24;
+
+    let mut cards = Vec::with_capacity(defs.len());
+    for (idx, (label, url, accent, monogram)) in defs.iter().enumerate() {
+        let rx = start_x + (idx as i32) * (card_w + gap);
+        cards.push(EdgeNtpQuickLink {
+            label,
+            url,
+            accent: *accent,
+            monogram,
+            rect: Rect::new(rx, cards_y, card_w, card_h),
+        });
+    }
+
+    EdgeNtpLayout {
+        brand_y,
+        search_pill,
+        cards,
+    }
+}
 
 /// Classic IE 5/6 six-item menu bar labels.
 pub const IE6_MENU_LABELS: [&str; 6] = ["File", "Edit", "View", "Favorites", "Tools", "Help"];
@@ -371,23 +473,26 @@ pub fn compute_chrome_layout(
             }
         }
         BrowserChromeFamily::FluentEdge => {
-            // Two-row Fluent Microsoft Edge chrome:
-            // Row 1 (36px): rounded tabs with close 'x' + '+' new tab button.
-            // Row 2 (42px): Back/Forward/Reload, rounded omnibox pill with lock
-            // icon + Favorites star, Extensions, Profile ("Darcy Reed"), "...".
-            let tab_h = 36;
-            let nav_h = 42;
+            // Three-row Fluent Microsoft Edge chrome:
+            // Row 1 (38px): Tab Search chevron + 8px top-rounded active tab + '+' new tab button.
+            // Row 2 (42px): Circular Back/Forward/Reload, 14px full-pill omnibox with lock icon
+            //               and Favorites star, Extensions, Profile ("Darcy Reed"), "...".
+            // Row 3 (28px): Favorites Bar (vibeOS, GitHub, Docs, New Tab).
+            let tab_h = EDGE_TAB_STRIP_H;
+            let nav_h = EDGE_NAV_TOOLBAR_H;
+            let fav_h = EDGE_FAVORITES_BAR_H;
             let tab_strip_rect = Some(Rect::new(0, 0, w, tab_h));
 
             let tab_count = session.tabs.len().max(1);
             let new_tab_w = 28;
-            let max_tabs_w = (w - new_tab_w - 20).max(80);
-            let each_tab_w = (max_tabs_w / tab_count as i32).clamp(90, 210);
+            let tab_start_x = 42;
+            let max_tabs_w = (w - tab_start_x - new_tab_w - 16).max(80);
+            let each_tab_w = (max_tabs_w / tab_count as i32).clamp(90, 220);
             let mut tabs = Vec::with_capacity(session.tabs.len());
-            let mut tx = 8;
+            let mut tx = tab_start_x;
             for (idx, t) in session.tabs.iter().enumerate() {
-                let rect = Rect::new(tx, 6, each_tab_w - 4, tab_h - 6);
-                let close_rect = Rect::new(rect.right() - 20, rect.y + 8, 14, 14);
+                let rect = Rect::new(tx, 6, each_tab_w - 2, tab_h - 6);
+                let close_rect = Rect::new(rect.right() - 22, rect.y + 9, 14, 14);
                 tabs.push(TabLayout {
                     index: idx,
                     rect,
@@ -397,17 +502,17 @@ pub fn compute_chrome_layout(
                 });
                 tx += each_tab_w;
             }
-            let new_tab_rect = Some(Rect::new(tx + 2, 8, new_tab_w, 24));
+            let new_tab_rect = Some(Rect::new(tx + 4, 8, new_tab_w, 24));
 
             let toolbar_rect = Rect::new(0, tab_h, w, nav_h);
             let back_rect = Rect::new(8, tab_h + 7, 28, 28);
             let fwd_rect = Rect::new(38, tab_h + 7, 28, 28);
             let reload_rect = Rect::new(68, tab_h + 7, 28, 28);
 
-            let more_rect = Rect::new(w - 34, tab_h + 7, 26, 28);
-            let profile_w = 92;
+            let more_rect = Rect::new(w - 36, tab_h + 7, 28, 28);
+            let profile_w = if w >= 520 { 96 } else { 28 };
             let profile_rect = Rect::new(more_rect.x - profile_w - 6, tab_h + 7, profile_w, 28);
-            let ext_rect = Rect::new(profile_rect.x - 32, tab_h + 7, 26, 28);
+            let ext_rect = Rect::new(profile_rect.x - 32, tab_h + 7, 28, 28);
 
             let pill_x = reload_rect.right() + 10;
             let pill_w = (ext_rect.x - pill_x - 10).max(120);
@@ -443,7 +548,7 @@ pub fn compute_chrome_layout(
                     kind: ToolbarButtonKind::Extensions,
                     rect: ext_rect,
                     enabled: true,
-                    circular: false,
+                    circular: true,
                 },
                 ToolbarButtonLayout {
                     kind: ToolbarButtonKind::Profile,
@@ -455,11 +560,11 @@ pub fn compute_chrome_layout(
                     kind: ToolbarButtonKind::MoreMenu,
                     rect: more_rect,
                     enabled: true,
-                    circular: false,
+                    circular: true,
                 },
             ];
 
-            let vp_y = tab_h + nav_h;
+            let vp_y = tab_h + nav_h + fav_h;
             BrowserChromeLayout {
                 edition: session.edition,
                 family,
@@ -606,6 +711,27 @@ pub fn handle_click(
 ) -> BrowserAction {
     let layout = compute_chrome_layout(session, width, height);
     let Some(target) = hit_test(&layout, x, y) else {
+        if layout.family == BrowserChromeFamily::FluentEdge {
+            for item in edge_favorites_bar_items(layout.width) {
+                if item.rect.contains_point(x, y) {
+                    session.navigate(item.url);
+                    return BrowserAction::Navigated(session.active_tab().url.clone());
+                }
+            }
+            if session.active_tab().url.eq_ignore_ascii_case("edge://newtab") {
+                let ntp = compute_edge_ntp_layout(layout.viewport_rect);
+                if ntp.search_pill.contains_point(x, y) {
+                    session.address_focused = true;
+                    return BrowserAction::FocusedAddressBar;
+                }
+                for card in ntp.cards {
+                    if card.rect.contains_point(x, y) {
+                        session.navigate(card.url);
+                        return BrowserAction::Navigated(session.active_tab().url.clone());
+                    }
+                }
+            }
+        }
         session.open_menu_index = None;
         session.address_focused = false;
         return BrowserAction::NoOp;
@@ -1062,93 +1188,179 @@ fn render_fluent_edge(
     } else {
         Rgba::from_hex(0xDEE1E6)
     };
+    let toolbar_bg = if is_win11 {
+        Rgba::from_hex(0xF7F7F7)
+    } else {
+        Rgba::from_hex(0xFFFFFF)
+    };
+    let divider_color = if is_win11 {
+        Rgba::from_hex(0xC5CEDB)
+    } else {
+        Rgba::from_hex(0xC4C8CE)
+    };
+    let top_hairline = if is_win11 {
+        Rgba::from_hex(0xD6DEE8)
+    } else {
+        Rgba::from_hex(0xD5D8DE)
+    };
+
     if let Some(ts) = layout.tab_strip_rect {
         fb.fill_rect(ts, strip_bg);
     }
 
-    // Fluent rounded tabs
-    for tab in &layout.tabs {
-        let bg = if tab.active {
-            Rgba::from_hex(0xFFFFFF)
-        } else if is_win11 {
-            Rgba::from_hex(0xD8E2EE)
-        } else {
-            Rgba::from_hex(0xCFD4DC)
-        };
-        fb.fill_rounded_rect(tab.rect, 8, bg);
-        let title = truncate_to_width(&tab.title, tab.rect.w - 30, 6);
-        fb.draw_text(
-            tab.rect.x + 10,
-            tab.rect.y + 11,
-            &title,
-            Rgba::from_hex(0x1F1F1F),
-            1,
-            tab.active,
-            false,
-        );
-        fb.draw_text(
-            tab.close_rect.x + 4,
-            tab.close_rect.y + 3,
-            "x",
-            Rgba::from_hex(0x5F6368),
-            1,
-            false,
-            false,
-        );
-    }
-
-    // '+' new tab button
-    if let Some(nt) = layout.new_tab_rect {
-        fb.fill_rounded_rect(nt, 6, Rgba::from_hex(0xCFD6DF));
-        fb.draw_text(nt.x + 11, nt.y + 8, "+", Rgba::from_hex(0x1F1F1F), 1, true, false);
-    }
-
-    // Fluent navigation row
-    fb.fill_rect(layout.toolbar_rect, Rgba::from_hex(0xFFFFFF));
-    fb.hline(
-        0,
-        layout.toolbar_rect.right(),
-        layout.toolbar_rect.bottom() - 1,
-        Rgba::from_hex(0xE1E3E6),
+    // Left Tab Search chevron button
+    let tab_search_rect = Rect::new(8, 7, 26, 24);
+    fb.fill_rounded_rect_sdf(
+        tab_search_rect,
+        CornerRadii::uniform(6.0),
+        Rgba::new(0, 0, 0, if is_win11 { 12 } else { 14 }),
     );
+    let scx = tab_search_rect.x as f32 + tab_search_rect.w as f32 * 0.5;
+    let scy = tab_search_rect.y as f32 + tab_search_rect.h as f32 * 0.5;
+    let chevron_col = Rgba::from_hex(0x42464D);
+    fb.draw_aa_line(scx - 4.0, scy - 1.5, scx, scy + 2.5, 1.4, chevron_col);
+    fb.draw_aa_line(scx, scy + 2.5, scx + 4.0, scy - 1.5, 1.4, chevron_col);
+    fb.vline(38, 12, 26, divider_color);
 
-    // Rounded omnibox pill
+    // Fluent tabs: active tab has smooth 8px top-only SDF rounding merged into the toolbar
+    let mut active_tab_rect: Option<Rect> = None;
+    for (idx, tab) in layout.tabs.iter().enumerate() {
+        if tab.active {
+            active_tab_rect = Some(tab.rect);
+            let tab_radii = CornerRadii::top_only(8.0);
+            fb.fill_rounded_rect_sdf(tab.rect, tab_radii, toolbar_bg);
+            fb.stroke_rounded_rect_sdf(tab.rect, tab_radii, 1.0, Rgba::new(0, 0, 0, 22));
+            // Clear bottom border row so active tab merges cleanly into toolbar
+            fb.hline(
+                tab.rect.x + 1,
+                tab.rect.right() - 1,
+                tab.rect.bottom() - 1,
+                toolbar_bg,
+            );
+        } else {
+            let next_active = layout
+                .tabs
+                .get(idx + 1)
+                .map(|t| t.active)
+                .unwrap_or(false);
+            if !next_active {
+                fb.vline(tab.rect.right() + 1, 13, 25, divider_color);
+            }
+        }
+
+        // Small rounded site favicon badge
+        let fav_badge = Rect::new(tab.rect.x + 10, tab.rect.y + 10, 12, 12);
+        let badge_col = if tab.active {
+            Rgba::from_hex(0x0078D4)
+        } else {
+            Rgba::from_hex(0x6B8299)
+        };
+        fb.fill_rounded_rect_sdf(fav_badge, CornerRadii::uniform(3.0), badge_col);
+        fb.fill_rounded_rect_sdf(
+            Rect::new(fav_badge.x + 3, fav_badge.y + 3, 6, 6),
+            CornerRadii::uniform(3.0),
+            Rgba::from_hex(0x7EE3F0),
+        );
+
+        // Tab title via ported::text_render
+        let title_x = tab.rect.x + 28;
+        let title_clip = (tab.close_rect.x - 4).max(title_x);
+        let title_style = TextStyle::new(12.0, tab.active, false, false);
+        let title_color = if tab.active {
+            Rgba::from_hex(0x1F1F1F)
+        } else {
+            Rgba::from_hex(0x494D54)
+        };
+        let title = truncate_to_width_styled(&tab.title, title_clip - title_x, title_style);
+        fb.draw_text_styled(
+            title_x,
+            tab.rect.y + 10,
+            &title,
+            title_color,
+            title_style,
+            title_clip,
+        );
+
+        // Crisp vector 'x' close icon
+        let ccx = tab.close_rect.x as f32 + tab.close_rect.w as f32 * 0.5;
+        let ccy = tab.close_rect.y as f32 + tab.close_rect.h as f32 * 0.5;
+        let x_col = Rgba::from_hex(0x5F6368);
+        fb.draw_aa_line(ccx - 3.0, ccy - 3.0, ccx + 3.0, ccy + 3.0, 1.3, x_col);
+        fb.draw_aa_line(ccx + 3.0, ccy - 3.0, ccx - 3.0, ccy + 3.0, 1.3, x_col);
+    }
+
+    // Crisp '+' New Tab button
+    if let Some(nt) = layout.new_tab_rect {
+        fb.fill_rounded_rect_sdf(nt, CornerRadii::uniform(12.0), Rgba::new(0, 0, 0, 12));
+        let ncx = nt.x as f32 + nt.w as f32 * 0.5;
+        let ncy = nt.y as f32 + nt.h as f32 * 0.5;
+        let plus_col = Rgba::from_hex(0x3C4043);
+        fb.draw_aa_line(ncx - 4.5, ncy, ncx + 4.5, ncy, 1.5, plus_col);
+        fb.draw_aa_line(ncx, ncy - 4.5, ncx, ncy + 4.5, 1.5, plus_col);
+    }
+
+    // Fluent navigation toolbar
+    fb.fill_rect(layout.toolbar_rect, toolbar_bg);
+    // Top hairline everywhere except beneath the active tab
+    if let Some(at) = active_tab_rect {
+        fb.hline(0, at.x + 1, layout.toolbar_rect.y, top_hairline);
+        fb.hline(
+            at.right() - 1,
+            layout.toolbar_rect.right(),
+            layout.toolbar_rect.y,
+            top_hairline,
+        );
+    } else {
+        fb.hline(0, layout.toolbar_rect.right(), layout.toolbar_rect.y, top_hairline);
+    }
+
+    // Smooth 14px full-pill Omnibox (#EFEFEF idle / #FFFFFF focused with #0067C0 2px focus ring)
     let pill = layout.address_input_rect;
+    let pill_radii = CornerRadii::uniform(14.0);
     let pill_bg = if session.address_focused {
         Rgba::from_hex(0xFFFFFF)
     } else {
-        Rgba::from_hex(0xF1F3F4)
+        Rgba::from_hex(0xEFEFEF)
     };
-    fb.fill_rounded_rect(pill, 14, pill_bg);
+    fb.fill_rounded_rect_sdf(pill, pill_radii, pill_bg);
     if session.address_focused {
-        fb.stroke_rect(pill, Rgba::from_hex(0x0067C0));
+        fb.stroke_rounded_rect_sdf(pill, pill_radii, 2.0, Rgba::from_hex(0x0067C0));
+    } else {
+        fb.stroke_rounded_rect_sdf(pill, pill_radii, 1.0, Rgba::new(0, 0, 0, 18));
     }
 
-    // Lock icon on left of omnibox pill
+    // Padlock security icon on left of omnibox pill
     if let Some(lr) = layout.lock_icon_rect {
         let lock_color = if session.active_tab().is_https {
             Rgba::from_hex(0x107C10)
         } else {
             Rgba::from_hex(0x5F6368)
         };
-        draw_lock_icon(fb, lr.x + lr.w / 2, lr.y + lr.h / 2, lock_color);
+        draw_edge_padlock_icon(fb, lr, lock_color);
     }
 
-    // URL inside omnibox pill
+    // Clean URL text inside omnibox pill via ported::text_render
     let url_x = pill.x + 30;
-    let url_max_w = (pill.right() - 34 - url_x).max(20);
-    let url_txt = truncate_to_width(&session.active_tab().address_input, url_max_w, 6);
-    fb.draw_text(
+    let url_clip = layout
+        .favorite_star_rect
+        .map(|s| s.x - 6)
+        .unwrap_or(pill.right() - 12);
+    let url_style = TextStyle::regular(12.0);
+    let url_txt = truncate_to_width_styled(
+        &session.active_tab().address_input,
+        (url_clip - url_x).max(20),
+        url_style,
+    );
+    fb.draw_text_styled(
         url_x,
-        pill.y + 10,
+        pill.y + 8,
         &url_txt,
         Rgba::from_hex(0x202124),
-        1,
-        false,
-        false,
+        url_style,
+        url_clip,
     );
 
-    // Favorites star inside right side of omnibox pill
+    // Bookmark star icon inside right side of omnibox pill
     if let Some(sr) = layout.favorite_star_rect {
         let is_fav = session.is_favorite(&session.active_tab().url);
         let star_color = if is_fav {
@@ -1156,48 +1368,106 @@ fn render_fluent_edge(
         } else {
             Rgba::from_hex(0x5F6368)
         };
-        draw_toolbar_icon(
+        draw_edge_star_icon(
             fb,
-            ToolbarButtonKind::Favorites,
-            sr.x + sr.w / 2,
-            sr.y + sr.h / 2,
+            sr.x as f32 + sr.w as f32 * 0.5,
+            sr.y as f32 + sr.h as f32 * 0.5,
+            6.0,
             star_color,
+            is_fav,
         );
     }
 
-    // Back, Forward, Reload, Extensions, Profile ("Darcy Reed"), "..."
+    // Back, Forward, Reload, Extensions, Profile ("DR" / "Darcy Reed"), "..."
     for btn in &layout.toolbar_buttons {
-        let cx = btn.rect.x + btn.rect.w / 2;
-        let cy = btn.rect.y + btn.rect.h / 2;
+        let cx = btn.rect.x as f32 + btn.rect.w as f32 * 0.5;
+        let cy = btn.rect.y as f32 + btn.rect.h as f32 * 0.5;
         match btn.kind {
+            ToolbarButtonKind::Back | ToolbarButtonKind::Forward | ToolbarButtonKind::Refresh => {
+                if btn.enabled {
+                    fb.fill_rounded_rect_sdf(
+                        btn.rect,
+                        CornerRadii::uniform(14.0),
+                        Rgba::new(0, 0, 0, 10),
+                    );
+                }
+                let color = if btn.enabled {
+                    Rgba::from_hex(0x3C4043)
+                } else {
+                    Rgba::from_hex(0xB4B8BF)
+                };
+                match btn.kind {
+                    ToolbarButtonKind::Back => draw_edge_arrow_icon(fb, cx, cy, true, color),
+                    ToolbarButtonKind::Forward => draw_edge_arrow_icon(fb, cx, cy, false, color),
+                    ToolbarButtonKind::Refresh => draw_edge_reload_icon(fb, cx, cy, color),
+                    _ => {}
+                }
+            }
+            ToolbarButtonKind::Extensions => {
+                fb.fill_rounded_rect_sdf(
+                    btn.rect,
+                    CornerRadii::uniform(14.0),
+                    Rgba::new(0, 0, 0, 8),
+                );
+                draw_edge_puzzle_icon(fb, cx, cy, Rgba::from_hex(0x3C4043));
+            }
             ToolbarButtonKind::Profile => {
-                fb.fill_rounded_rect(btn.rect, 14, Rgba::from_hex(0xEFF3F8));
-                fb.fill_circle(btn.rect.x + 14, cy, 10, Rgba::from_hex(0x0067C0));
-                fb.draw_text(
-                    btn.rect.x + 9,
-                    cy - 3,
+                let pill_r = CornerRadii::uniform(14.0);
+                let chip_bg = if is_win11 {
+                    Rgba::from_hex(0xEAF0F7)
+                } else {
+                    Rgba::from_hex(0xEFEFEF)
+                };
+                fb.fill_rounded_rect_sdf(btn.rect, pill_r, chip_bg);
+                fb.stroke_rounded_rect_sdf(btn.rect, pill_r, 1.0, Rgba::new(0, 0, 0, 14));
+
+                let avatar_rect = Rect::new(btn.rect.x + 3, btn.rect.y + 3, 22, 22);
+                fb.fill_rounded_rect_sdf(
+                    avatar_rect,
+                    CornerRadii::uniform(11.0),
+                    Rgba::from_hex(0x0067C0),
+                );
+                let init_style = TextStyle::bold(10.0);
+                let init_w = measure_text_px("DR", init_style);
+                let init_x = avatar_rect.x + (avatar_rect.w - init_w) / 2;
+                fb.draw_text_styled(
+                    init_x,
+                    avatar_rect.y + 7,
                     "DR",
                     Rgba::from_hex(0xFFFFFF),
-                    1,
-                    true,
-                    false,
+                    init_style,
+                    avatar_rect.right(),
                 );
-                let name = truncate_to_width(&session.profile_name, btn.rect.w - 30, 6);
-                fb.draw_text(
-                    btn.rect.x + 28,
-                    cy - 3,
-                    &name,
-                    Rgba::from_hex(0x1F1F1F),
-                    1,
-                    false,
-                    false,
-                );
+
+                if btn.rect.w > 40 {
+                    let name_x = avatar_rect.right() + 5;
+                    let name_clip = btn.rect.right() - 5;
+                    let name_style = TextStyle::regular(11.0);
+                    let name = truncate_to_width_styled(
+                        &session.profile_name,
+                        (name_clip - name_x).max(0),
+                        name_style,
+                    );
+                    fb.draw_text_styled(
+                        name_x,
+                        btn.rect.y + 9,
+                        &name,
+                        Rgba::from_hex(0x1F1F1F),
+                        name_style,
+                        name_clip,
+                    );
+                }
             }
             ToolbarButtonKind::MoreMenu => {
+                fb.fill_rounded_rect_sdf(
+                    btn.rect,
+                    CornerRadii::uniform(14.0),
+                    Rgba::new(0, 0, 0, 8),
+                );
                 let dot = Rgba::from_hex(0x3C4043);
-                fb.fill_rect(Rect::new(cx - 7, cy - 1, 3, 3), dot);
-                fb.fill_rect(Rect::new(cx - 1, cy - 1, 3, 3), dot);
-                fb.fill_rect(Rect::new(cx + 5, cy - 1, 3, 3), dot);
+                for dx in [-5.0_f32, 0.0, 5.0] {
+                    fb.fill_aa_circle(cx + dx, cy, 1.4, dot);
+                }
             }
             _ => {
                 let color = if btn.enabled {
@@ -1205,10 +1475,315 @@ fn render_fluent_edge(
                 } else {
                     Rgba::from_hex(0xB8BDC4)
                 };
-                draw_toolbar_icon(fb, btn.kind, cx, cy, color);
+                draw_toolbar_icon(fb, btn.kind, cx as i32, cy as i32, color);
             }
         }
     }
+
+    // Favorites Bar (vibeOS, GitHub, Docs, New Tab)
+    let fav_bar = Rect::new(
+        0,
+        EDGE_TAB_STRIP_H + EDGE_NAV_TOOLBAR_H,
+        layout.width,
+        EDGE_FAVORITES_BAR_H,
+    );
+    fb.fill_rect(fav_bar, toolbar_bg);
+    fb.hline(0, fav_bar.right(), fav_bar.bottom() - 1, Rgba::from_hex(0xE1E3E6));
+
+    let fav_style = TextStyle::regular(11.0);
+    let mono_style = TextStyle::bold(9.0);
+    for item in edge_favorites_bar_items(layout.width) {
+        fb.fill_rounded_rect_sdf(item.rect, CornerRadii::uniform(6.0), Rgba::new(0, 0, 0, 7));
+        let badge = Rect::new(item.rect.x + 5, item.rect.y + 4, 14, 14);
+        fb.fill_rounded_rect_sdf(
+            badge,
+            CornerRadii::uniform(4.0),
+            Rgba::from_hex(item.badge_color),
+        );
+        let mw = measure_text_px(item.monogram, mono_style);
+        fb.draw_text_styled(
+            badge.x + (badge.w - mw) / 2,
+            badge.y + 3,
+            item.monogram,
+            Rgba::from_hex(0xFFFFFF),
+            mono_style,
+            badge.right(),
+        );
+        fb.draw_text_styled(
+            badge.right() + 6,
+            item.rect.y + 6,
+            item.label,
+            Rgba::from_hex(0x2B2E33),
+            fav_style,
+            item.rect.right() - 4,
+        );
+    }
+}
+
+fn render_edge_new_tab_page(fb: &mut Framebuffer, session: &BrowserSession, vp: Rect) {
+    let is_win11 = session.edition == BrowserEdition::Win11;
+    let (bg_top, bg_bot) = if is_win11 {
+        (Rgba::from_hex(0xEDF3FA), Rgba::from_hex(0xF8FAFC))
+    } else {
+        (Rgba::from_hex(0xF3F5F8), Rgba::from_hex(0xFFFFFF))
+    };
+    fb.fill_vertical_gradient(vp, bg_top, bg_bot);
+
+    let ntp = compute_edge_ntp_layout(vp);
+    let cx = vp.x + vp.w / 2;
+
+    // Microsoft Edge brand header
+    let brand_text = "Microsoft Edge";
+    let brand_style = TextStyle::bold(18.0);
+    let brand_w = measure_text_px(brand_text, brand_style);
+    let mark_w = 22;
+    let header_x = cx - (mark_w + 10 + brand_w) / 2;
+    let my = ntp.brand_y + 2;
+    fb.fill_rounded_rect_sdf(
+        Rect::new(header_x, my, 9, 9),
+        CornerRadii::uniform(2.0),
+        Rgba::from_hex(0xF25022),
+    );
+    fb.fill_rounded_rect_sdf(
+        Rect::new(header_x + 11, my, 9, 9),
+        CornerRadii::uniform(2.0),
+        Rgba::from_hex(0x7FBA00),
+    );
+    fb.fill_rounded_rect_sdf(
+        Rect::new(header_x, my + 11, 9, 9),
+        CornerRadii::uniform(2.0),
+        Rgba::from_hex(0x00A4EF),
+    );
+    fb.fill_rounded_rect_sdf(
+        Rect::new(header_x + 11, my + 11, 9, 9),
+        CornerRadii::uniform(2.0),
+        Rgba::from_hex(0xFFB900),
+    );
+    fb.draw_text_styled(
+        header_x + mark_w + 10,
+        ntp.brand_y + 3,
+        brand_text,
+        Rgba::from_hex(0x1F2937),
+        brand_style,
+        vp.right() - 12,
+    );
+
+    // Centered rounded search pill with soft elevation halo
+    let pill = ntp.search_pill;
+    let pill_radii = CornerRadii::uniform(21.0);
+    fb.fill_rounded_rect_sdf(
+        Rect::new(pill.x, pill.y + 2, pill.w, pill.h),
+        pill_radii,
+        Rgba::new(0, 0, 0, 14),
+    );
+    fb.fill_rounded_rect_sdf(pill, pill_radii, Rgba::from_hex(0xFFFFFF));
+    fb.stroke_rounded_rect_sdf(pill, pill_radii, 1.0, Rgba::new(0, 0, 0, 24));
+
+    // Magnifying glass vector icon on left of search pill
+    let scx = pill.x as f32 + 22.0;
+    let scy = pill.y as f32 + pill.h as f32 * 0.5 - 1.0;
+    let glass_col = Rgba::from_hex(0x5F6368);
+    fb.draw_aa_arc(scx, scy, 5.2, 1.5, 0.0, std::f32::consts::TAU, glass_col);
+    fb.draw_aa_line(scx + 3.8, scy + 3.8, scx + 7.5, scy + 7.5, 1.6, glass_col);
+
+    // Search placeholder text
+    let search_style = TextStyle::regular(13.0);
+    fb.draw_text_styled(
+        pill.x + 40,
+        pill.y + 14,
+        "Search the web",
+        Rgba::from_hex(0x6B7280),
+        search_style,
+        pill.right() - 46,
+    );
+
+    // Right blue search action badge inside pill
+    let go_badge = Rect::new(pill.right() - 35, pill.y + 6, 30, 30);
+    fb.fill_rounded_rect_sdf(
+        go_badge,
+        CornerRadii::uniform(15.0),
+        Rgba::from_hex(0x0067C0),
+    );
+    draw_edge_arrow_icon(
+        fb,
+        go_badge.x as f32 + 15.0,
+        go_badge.y as f32 + 15.0,
+        false,
+        Rgba::from_hex(0xFFFFFF),
+    );
+
+    // 4 Quick-Link cards with SDF rounded corners
+    let card_radii = CornerRadii::uniform(10.0);
+    let tile_radii = CornerRadii::uniform(8.0);
+    let card_label_style = TextStyle::regular(11.0);
+    let tile_mono_style = TextStyle::bold(14.0);
+    for card in &ntp.cards {
+        if card.rect.bottom() > vp.bottom() - 4 {
+            continue;
+        }
+        fb.fill_rounded_rect_sdf(
+            Rect::new(card.rect.x, card.rect.y + 2, card.rect.w, card.rect.h),
+            card_radii,
+            Rgba::new(0, 0, 0, 12),
+        );
+        fb.fill_rounded_rect_sdf(card.rect, card_radii, Rgba::from_hex(0xFFFFFF));
+        fb.stroke_rounded_rect_sdf(card.rect, card_radii, 1.0, Rgba::from_hex(0xE2E6EC));
+
+        let tile_size = 36;
+        let tile = Rect::new(
+            card.rect.x + (card.rect.w - tile_size) / 2,
+            card.rect.y + 14,
+            tile_size,
+            tile_size,
+        );
+        fb.fill_rounded_rect_sdf(tile, tile_radii, Rgba::from_hex(card.accent));
+        let mw = measure_text_px(card.monogram, tile_mono_style);
+        fb.draw_text_styled(
+            tile.x + (tile.w - mw) / 2,
+            tile.y + 11,
+            card.monogram,
+            Rgba::from_hex(0xFFFFFF),
+            tile_mono_style,
+            tile.right(),
+        );
+
+        let lw = measure_text_px(card.label, card_label_style);
+        let lx = card.rect.x + ((card.rect.w - lw) / 2).max(4);
+        fb.draw_text_styled(
+            lx,
+            tile.bottom() + 10,
+            card.label,
+            Rgba::from_hex(0x1F1F1F),
+            card_label_style,
+            card.rect.right() - 4,
+        );
+    }
+}
+
+fn draw_edge_arrow_icon(fb: &mut Framebuffer, cx: f32, cy: f32, left: bool, color: Rgba) {
+    let dir = if left { -1.0_f32 } else { 1.0_f32 };
+    let tip_x = cx + dir * 5.2;
+    let tail_x = cx - dir * 5.2;
+    fb.draw_aa_line(tail_x, cy, tip_x, cy, 1.5, color);
+    fb.draw_aa_line(tip_x, cy, tip_x - dir * 4.0, cy - 4.0, 1.5, color);
+    fb.draw_aa_line(tip_x, cy, tip_x - dir * 4.0, cy + 4.0, 1.5, color);
+}
+
+fn draw_edge_reload_icon(fb: &mut Framebuffer, cx: f32, cy: f32, color: Rgba) {
+    let r = 5.4_f32;
+    let start = -0.35_f32;
+    let sweep = std::f32::consts::TAU * 0.78;
+    fb.draw_aa_arc(cx, cy, r, 1.5, start, sweep, color);
+    let end_angle = start;
+    let tip_x = cx + r * end_angle.cos();
+    let tip_y = cy + r * end_angle.sin();
+    fb.draw_aa_line(tip_x, tip_y, tip_x - 3.6, tip_y - 0.6, 1.5, color);
+    fb.draw_aa_line(tip_x, tip_y, tip_x + 0.5, tip_y - 3.6, 1.5, color);
+}
+
+fn draw_edge_padlock_icon(fb: &mut Framebuffer, rect: Rect, color: Rgba) {
+    let cx = rect.x as f32 + rect.w as f32 * 0.5;
+    let cy = rect.y as f32 + rect.h as f32 * 0.5;
+    // Upper shackle arc (pi .. 2*pi)
+    fb.draw_aa_arc(
+        cx,
+        cy - 2.2,
+        2.8,
+        1.4,
+        std::f32::consts::PI,
+        std::f32::consts::PI,
+        color,
+    );
+    fb.draw_aa_line(cx - 2.8, cy - 2.2, cx - 2.8, cy - 0.2, 1.4, color);
+    fb.draw_aa_line(cx + 2.8, cy - 2.2, cx + 2.8, cy - 0.2, 1.4, color);
+    // Rounded lock body
+    let body = Rect::new(cx as i32 - 4, cy as i32 - 1, 9, 7);
+    fb.fill_rounded_rect_sdf(body, CornerRadii::uniform(1.8), color);
+}
+
+fn draw_edge_star_icon(
+    fb: &mut Framebuffer,
+    cx: f32,
+    cy: f32,
+    outer_r: f32,
+    color: Rgba,
+    filled: bool,
+) {
+    let inner_r = outer_r * 0.44;
+    let mut pts = [(0.0_f32, 0.0_f32); 10];
+    for (i, pt) in pts.iter_mut().enumerate() {
+        let angle = -std::f32::consts::FRAC_PI_2 + (i as f32) * (std::f32::consts::PI / 5.0);
+        let r = if i % 2 == 0 { outer_r } else { inner_r };
+        *pt = (cx + r * angle.cos(), cy + r * angle.sin());
+    }
+    if filled {
+        let min_x = (cx - outer_r - 1.0).floor() as i32;
+        let max_x = (cx + outer_r + 1.0).ceil() as i32;
+        let min_y = (cy - outer_r - 1.0).floor() as i32;
+        let max_y = (cy + outer_r + 1.0).ceil() as i32;
+        for py in min_y..=max_y {
+            let fy = py as f32 + 0.5;
+            for px in min_x..=max_x {
+                let fx = px as f32 + 0.5;
+                if point_in_polygon(fx, fy, &pts) {
+                    fb.set_pixel(px, py, color);
+                }
+            }
+        }
+    }
+    for i in 0..10 {
+        let (x0, y0) = pts[i];
+        let (x1, y1) = pts[(i + 1) % 10];
+        fb.draw_aa_line(x0, y0, x1, y1, 1.2, color);
+    }
+}
+
+fn point_in_polygon(px: f32, py: f32, pts: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let n = pts.len();
+    let mut j = n - 1;
+    for i in 0..n {
+        let (xi, yi) = pts[i];
+        let (xj, yj) = pts[j];
+        let intersects = ((yi > py) != (yj > py))
+            && (px < (xj - xi) * (py - yi) / ((yj - yi) + 1e-6) + xi);
+        if intersects {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+fn draw_edge_puzzle_icon(fb: &mut Framebuffer, cx: f32, cy: f32, color: Rgba) {
+    let body = Rect::new(cx as i32 - 5, cy as i32 - 3, 9, 8);
+    fb.fill_rounded_rect_sdf(body, CornerRadii::uniform(1.8), color);
+    fb.fill_aa_circle(cx - 0.5, cy - 4.2, 2.2, color);
+    fb.fill_aa_circle(cx + 4.8, cy + 0.8, 2.2, color);
+}
+
+fn truncate_to_width_styled(text: &str, max_px: i32, style: TextStyle) -> String {
+    if max_px <= 0 {
+        return String::new();
+    }
+    if measure_text_px(text, style) <= max_px {
+        return text.to_string();
+    }
+    let ellipsis = "...";
+    let ellipsis_w = measure_text_px(ellipsis, style);
+    if max_px <= ellipsis_w {
+        return String::new();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        out.push(ch);
+        if measure_text_px(&out, style) + ellipsis_w > max_px {
+            out.pop();
+            break;
+        }
+    }
+    out.push_str(ellipsis);
+    out
 }
 
 fn render_document_viewport(
@@ -1217,6 +1792,12 @@ fn render_document_viewport(
     layout: &BrowserChromeLayout,
 ) {
     let vp = layout.viewport_rect;
+    if layout.family == BrowserChromeFamily::FluentEdge
+        && session.active_tab().url.eq_ignore_ascii_case("edge://newtab")
+    {
+        render_edge_new_tab_page(fb, session, vp);
+        return;
+    }
     fb.fill_rect(vp, Rgba::from_hex(0xFFFFFF));
 
     let tab = session.active_tab();
@@ -1566,6 +2147,189 @@ impl Framebuffer {
                 }
             }
         }
+    }
+
+    fn fill_rounded_rect_sdf(&mut self, rect: Rect, radii: CornerRadii, color: Rgba) {
+        if rect.is_empty() || color.a == 0 {
+            return;
+        }
+        fill_rounded_rect_sdf_rgba32(
+            &mut self.pixels,
+            self.w.max(0) as u32,
+            self.h.max(0) as u32,
+            SdfRect::new(rect.x, rect.y, rect.w, rect.h),
+            radii,
+            SdfRgba::new(color.r, color.g, color.b, color.a),
+        );
+    }
+
+    fn stroke_rounded_rect_sdf(
+        &mut self,
+        rect: Rect,
+        radii: CornerRadii,
+        thickness: f32,
+        color: Rgba,
+    ) {
+        if rect.is_empty() || thickness <= 0.0 || color.a == 0 {
+            return;
+        }
+        stroke_rounded_rect_sdf_rgba32(
+            &mut self.pixels,
+            self.w.max(0) as u32,
+            self.h.max(0) as u32,
+            SdfRect::new(rect.x, rect.y, rect.w, rect.h),
+            radii,
+            thickness,
+            SdfRgba::new(color.r, color.g, color.b, color.a),
+        );
+    }
+
+    #[inline]
+    fn blend_pixel(&mut self, x: i32, y: i32, color: Rgba, cov: f32) {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return;
+        }
+        let sa = (color.a as f32 / 255.0) * cov.clamp(0.0, 1.0);
+        if sa <= 0.0 {
+            return;
+        }
+        let idx = ((y * self.w + x) * 4) as usize;
+        if sa >= 1.0 {
+            self.pixels[idx] = color.r;
+            self.pixels[idx + 1] = color.g;
+            self.pixels[idx + 2] = color.b;
+            self.pixels[idx + 3] = 255;
+            return;
+        }
+        let inv = 1.0 - sa;
+        self.pixels[idx] = (color.r as f32 * sa + self.pixels[idx] as f32 * inv + 0.5) as u8;
+        self.pixels[idx + 1] =
+            (color.g as f32 * sa + self.pixels[idx + 1] as f32 * inv + 0.5) as u8;
+        self.pixels[idx + 2] =
+            (color.b as f32 * sa + self.pixels[idx + 2] as f32 * inv + 0.5) as u8;
+        self.pixels[idx + 3] = 255;
+    }
+
+    fn fill_aa_circle(&mut self, cx: f32, cy: f32, radius: f32, color: Rgba) {
+        let min_x = (cx - radius - 1.0).floor() as i32;
+        let max_x = (cx + radius + 1.0).ceil() as i32;
+        let min_y = (cy - radius - 1.0).floor() as i32;
+        let max_y = (cy + radius + 1.0).ceil() as i32;
+        for y in min_y..=max_y {
+            let dy = y as f32 + 0.5 - cy;
+            for x in min_x..=max_x {
+                let dx = x as f32 + 0.5 - cx;
+                let dist = (dx * dx + dy * dy).sqrt() - radius;
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_pixel(x, y, color, cov);
+                }
+            }
+        }
+    }
+
+    fn draw_aa_line(
+        &mut self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        thickness: f32,
+        color: Rgba,
+    ) {
+        let half_t = thickness * 0.5;
+        let pad = half_t + 1.5;
+        let min_x = (x0.min(x1) - pad).floor() as i32;
+        let max_x = (x0.max(x1) + pad).ceil() as i32;
+        let min_y = (y0.min(y1) - pad).floor() as i32;
+        let max_y = (y0.max(y1) + pad).ceil() as i32;
+        let vx = x1 - x0;
+        let vy = y1 - y0;
+        let len2 = vx * vx + vy * vy;
+        for y in min_y..=max_y {
+            let py = y as f32 + 0.5;
+            for x in min_x..=max_x {
+                let px = x as f32 + 0.5;
+                let t = if len2 > 1e-6 {
+                    (((px - x0) * vx + (py - y0) * vy) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let dx = px - (x0 + t * vx);
+                let dy = py - (y0 + t * vy);
+                let dist = (dx * dx + dy * dy).sqrt() - half_t;
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_pixel(x, y, color, cov);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_aa_arc(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        thickness: f32,
+        start_rad: f32,
+        sweep_rad: f32,
+        color: Rgba,
+    ) {
+        let half_t = thickness * 0.5;
+        let pad = radius + half_t + 1.5;
+        let min_x = (cx - pad).floor() as i32;
+        let max_x = (cx + pad).ceil() as i32;
+        let min_y = (cy - pad).floor() as i32;
+        let max_y = (cy + pad).ceil() as i32;
+        let full_circle = sweep_rad >= std::f32::consts::TAU - 1e-4;
+        for y in min_y..=max_y {
+            let dy = y as f32 + 0.5 - cy;
+            for x in min_x..=max_x {
+                let dx = x as f32 + 0.5 - cx;
+                let r = (dx * dx + dy * dy).sqrt();
+                let ring_dist = (r - radius).abs() - half_t;
+                if ring_dist > 1.0 {
+                    continue;
+                }
+                if !full_circle {
+                    let mut ang = dy.atan2(dx) - start_rad;
+                    ang = ang.rem_euclid(std::f32::consts::TAU);
+                    if ang > sweep_rad {
+                        continue;
+                    }
+                }
+                let cov = (0.5 - ring_dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_pixel(x, y, color, cov);
+                }
+            }
+        }
+    }
+
+    fn draw_text_styled(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        color: Rgba,
+        style: TextStyle,
+        clip_right: i32,
+    ) {
+        if text.is_empty() || clip_right <= x {
+            return;
+        }
+        draw_text_rgba32(
+            &mut self.pixels,
+            self.w.max(0) as usize,
+            x,
+            y,
+            text,
+            [color.r, color.g, color.b, color.a],
+            style,
+            clip_right.min(self.w),
+        );
     }
 
     fn draw_text(

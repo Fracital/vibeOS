@@ -110,7 +110,9 @@ const USAGE: &str = "usage:
   vibebox run [options] <preset|snapshot.vds[.br]> [steps]
   vibebox hmr <preset> [--window] [--engine=rust|legacy] [--wasm]
                            shorthand for `vibebox run --hot` plus optional live WASM watcher
-  vibebox test [target]    run repo test suites (all, rust, win, kernel, jit, dev, hot, ts, ui)
+  vibebox test [target]    run repo test suites (all, rust, win, kernel, jit, dev, hot, ts, ui, replays)
+  vibebox replay [verify|list|generate]
+                           verify, list, or regenerate Windows edition boot/interactive replays
   vibebox watch [--wasm]   watch rust/crates/ and rebuild vibe-hot.wasm / vibe-core.wasm on save
   vibebox capture-ui <preset> [--out DIR]
                            capture real Windows UI draw calls and interactive state patches
@@ -862,7 +864,8 @@ fn main() -> ExitCode {
 			}
 		},
 		Some("hmr") => hot_rust::cmd_hmr(&args[1..]),
-		Some("test") => hot_rust::cmd_test(&args[1..]),
+		Some("test") => cmd_test_with_replays(&args[1..]),
+		Some("replay") => cmd_replay(&args[1..]),
 		Some("watch") => hot_rust::cmd_watch(&args[1..]),
 		Some("capture-ui") => match ui_capture::cmd_capture_ui(&args[1..]) {
 			Ok(()) => ExitCode::SUCCESS,
@@ -913,4 +916,226 @@ fn main() -> ExitCode {
 			ExitCode::from(2)
 		}
 	}
+}
+
+fn run_node_tooling_script(script_rel: &str, extra_args: &[String]) -> ExitCode {
+	let root = repo_root();
+	let script_path = root.join(script_rel);
+	match Command::new("node")
+		.arg(&script_path)
+		.args(extra_args)
+		.current_dir(&root)
+		.status()
+	{
+		Ok(status) => match status.code() {
+			Some(0) => ExitCode::SUCCESS,
+			Some(code) => ExitCode::from(code.clamp(1, 255) as u8),
+			None => ExitCode::FAILURE,
+		},
+		Err(e) => {
+			eprintln!("vibebox replay: failed to run node {}: {e}", script_path.display());
+			ExitCode::FAILURE
+		}
+	}
+}
+
+fn cmd_test_with_replays(args: &[String]) -> ExitCode {
+	if args.iter().any(|a| a == "-h" || a == "--help") {
+		let _ = hot_rust::cmd_test(args);
+		eprintln!("  extra target: replays (runs node tooling/verify-windows-replays.mjs; included in 'all')");
+		return ExitCode::SUCCESS;
+	}
+	let wants_all = args.iter().any(|a| a == "all");
+	let wants_replays = args.iter().any(|a| a == "replays");
+	if !wants_all && !wants_replays {
+		return hot_rust::cmd_test(args);
+	}
+	let filtered: Vec<String> = args.iter().filter(|a| a.as_str() != "replays").cloned().collect();
+	let mut ok = true;
+	if !filtered.is_empty() {
+		if hot_rust::cmd_test(&filtered) != ExitCode::SUCCESS {
+			ok = false;
+		}
+	}
+	println!("[test] running 'replays'...");
+	let t0 = Instant::now();
+	let replay_rc = run_node_tooling_script("tooling/verify-windows-replays.mjs", &[]);
+	if replay_rc == ExitCode::SUCCESS {
+		println!("[test] PASS replays ({:.2} s)", t0.elapsed().as_secs_f64());
+	} else {
+		eprintln!("[test] FAIL replays ({:.2} s)", t0.elapsed().as_secs_f64());
+		ok = false;
+	}
+	if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+fn cmd_replay(args: &[String]) -> ExitCode {
+	match args.first().map(String::as_str) {
+		Some("verify") => run_node_tooling_script("tooling/verify-windows-replays.mjs", &args[1..]),
+		Some("generate") => run_node_tooling_script("tooling/run-parallel-replays-bench.mjs", &args[1..]),
+		Some("list") | None => cmd_replay_list(),
+		Some("-h" | "--help") => {
+			println!(
+				"usage: vibebox replay <verify|list|generate>\n\
+				  verify    run node tooling/verify-windows-replays.mjs\n\
+				  list      print edition table from replays/index.json\n\
+				  generate  run node tooling/run-parallel-replays-bench.mjs"
+			);
+			ExitCode::SUCCESS
+		}
+		Some(other) => {
+			eprintln!("vibebox replay: unknown subcommand '{other}' (expected verify, list, or generate)");
+			ExitCode::from(2)
+		}
+	}
+}
+
+fn json_extract_str(block: &str, key: &str) -> Option<String> {
+	let needle = format!("\"{key}\"");
+	let pos = block.find(&needle)?;
+	let rest = &block[pos + needle.len()..];
+	let colon = rest.find(':')?;
+	let after_colon = rest[colon + 1..].trim_start();
+	let after_quote = after_colon.strip_prefix('"')?;
+	let end = after_quote.find('"')?;
+	Some(after_quote[..end].to_string())
+}
+
+fn json_extract_u64(block: &str, key: &str) -> Option<u64> {
+	let needle = format!("\"{key}\"");
+	let pos = block.find(&needle)?;
+	let rest = &block[pos + needle.len()..];
+	let colon = rest.find(':')?;
+	let digits: String = rest[colon + 1..]
+		.trim_start()
+		.chars()
+		.take_while(|c| c.is_ascii_digit())
+		.collect();
+	digits.parse::<u64>().ok()
+}
+
+fn json_extract_object<'a>(block: &'a str, key: &str) -> Option<&'a str> {
+	let needle = format!("\"{key}\"");
+	let pos = block.find(&needle)?;
+	let rest = &block[pos + needle.len()..];
+	let open = rest.find('{')?;
+	let bytes = rest.as_bytes();
+	let mut depth = 0usize;
+	let mut in_str = false;
+	let mut escaped = false;
+	for i in open..bytes.len() {
+		let b = bytes[i];
+		if in_str {
+			if escaped {
+				escaped = false;
+			} else if b == b'\\' {
+				escaped = true;
+			} else if b == b'"' {
+				in_str = false;
+			}
+			continue;
+		}
+		match b {
+			b'"' => in_str = true,
+			b'{' => depth += 1,
+			b'}' => {
+				depth = depth.saturating_sub(1);
+				if depth == 0 {
+					return Some(&rest[open..=i]);
+				}
+			}
+			_ => {}
+		}
+	}
+	None
+}
+
+fn cmd_replay_list() -> ExitCode {
+	let index_path = repo_root().join("replays/index.json");
+	let raw = match std::fs::read_to_string(&index_path) {
+		Ok(s) => s,
+		Err(e) => {
+			eprintln!("vibebox replay list: failed to read {}: {e}", index_path.display());
+			return ExitCode::FAILURE;
+		}
+	};
+	let Some(editions_pos) = raw.find("\"editions\"") else {
+		eprintln!("vibebox replay list: missing 'editions' array in {}", index_path.display());
+		return ExitCode::FAILURE;
+	};
+	let after_editions = &raw[editions_pos..];
+	let Some(arr_start) = after_editions.find('[') else {
+		eprintln!("vibebox replay list: malformed 'editions' array");
+		return ExitCode::FAILURE;
+	};
+	let arr_slice = &after_editions[arr_start + 1..];
+	let mut edition_blocks: Vec<&str> = Vec::new();
+	let bytes = arr_slice.as_bytes();
+	let mut depth = 0usize;
+	let mut obj_start = None;
+	let mut in_str = false;
+	let mut escaped = false;
+	for i in 0..bytes.len() {
+		let b = bytes[i];
+		if in_str {
+			if escaped {
+				escaped = false;
+			} else if b == b'\\' {
+				escaped = true;
+			} else if b == b'"' {
+				in_str = false;
+			}
+			continue;
+		}
+		match b {
+			b'"' => in_str = true,
+			b'{' => {
+				if depth == 0 {
+					obj_start = Some(i);
+				}
+				depth += 1;
+			}
+			b'}' => {
+				depth = depth.saturating_sub(1);
+				if depth == 0 {
+					if let Some(s) = obj_start.take() {
+						edition_blocks.push(&arr_slice[s..=i]);
+					}
+				}
+			}
+			b']' if depth == 0 => break,
+			_ => {}
+		}
+	}
+
+	let total_files = json_extract_u64(&raw, "replayFileCount").unwrap_or(0);
+	let total_bytes = json_extract_u64(&raw, "totalBytes").unwrap_or(0);
+	println!(
+		"Windows Replays ({} editions, {} files, {:.2} MiB):",
+		edition_blocks.len(),
+		total_files,
+		total_bytes as f64 / (1024.0 * 1024.0)
+	);
+	println!(
+		"{:<8} {:<16} {:>9} {:>8} {:>8} {:>10} {:>8} {:>8}",
+		"EDITION", "NAME", "BOOT_MS", "BOOT_WIN", "BOOT_API", "INTER_MS", "INT_WIN", "INT_API"
+	);
+	println!("{}", "-".repeat(82));
+	for blk in edition_blocks {
+		let ed = json_extract_str(blk, "edition").unwrap_or_else(|| "?".to_string());
+		let name = json_extract_str(blk, "name").unwrap_or_else(|| "?".to_string());
+		let boot = json_extract_object(blk, "boot").unwrap_or("");
+		let inter = json_extract_object(blk, "interactive").unwrap_or("");
+		let boot_ms = json_extract_u64(boot, "durationMs").unwrap_or(0);
+		let boot_win = json_extract_u64(boot, "windowCount").unwrap_or(0);
+		let boot_api = json_extract_u64(boot, "apiCallCount").unwrap_or(0);
+		let inter_ms = json_extract_u64(inter, "durationMs").unwrap_or(0);
+		let inter_win = json_extract_u64(inter, "windowCount").unwrap_or(0);
+		let inter_api = json_extract_u64(inter, "apiCallCount").unwrap_or(0);
+		println!(
+			"{:<8} {:<16} {:>9} {:>8} {:>8} {:>10} {:>8} {:>8}",
+			ed, name, boot_ms, boot_win, boot_api, inter_ms, inter_win, inter_api
+		);
+	}
+	ExitCode::SUCCESS
 }

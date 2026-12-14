@@ -1,13 +1,34 @@
+#![forbid(unsafe_code)]
+
 //! RGBA32 software renderer and WCAG contrast verifier for modern (Win10/Win11)
 //! and legacy (Classic/XP/Win7) context menus.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::ported::rounded_corners_sdf::{
+    draw_elevation_layers_rgba32, draw_elevation_shadow_rgba32, fill_rounded_rect_sdf_rgba32,
+    stroke_rounded_rect_sdf_rgba32, CornerRadii, ElevationPreset, Rect as SdfRect, Rgba as SdfRgba,
+    ShadowLayer,
+};
+
 use super::{
     ContextMenuState, MenuEra, MenuIcon, MenuItem, MenuMetrics, MenuTheme, OpenMenuLevel, Rect,
     Rgba, TooltipState,
 };
+
+/// Half-width for 1.5px anti-aliased Fluent vector icon and indicator strokes.
+const ICON_STROKE_HALF: f32 = 0.75;
+
+#[inline]
+const fn to_sdf_rect(r: Rect) -> SdfRect {
+    SdfRect::new(r.x, r.y, r.w, r.h)
+}
+
+#[inline]
+const fn to_sdf_rgba(c: Rgba) -> SdfRgba {
+    SdfRgba::new(c.r, c.g, c.b, c.a)
+}
 
 /// WCAG 2.1 contrast verification summary for a [`MenuEra`] theme.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,7 +80,9 @@ pub fn render_context_menu_rgba32(
     if !state.open || width == 0 || height == 0 {
         return;
     }
-    let expected = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+    let expected = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
     if pixels.len() < expected {
         return;
     }
@@ -160,169 +183,181 @@ impl<'a> Canvas<'a> {
     }
 
     fn stroke_rect(&mut self, rect: Rect, color: Rgba) {
-        if color.a == 0 || rect.w <= 0 || rect.h <= 0 {
+        if color.a == 0 || rect.w <= 0 || rect.h <= 0 || self.width <= 0 || self.height <= 0 {
             return;
         }
-        self.fill_rect(Rect::new(rect.x, rect.y, rect.w, 1), color);
-        self.fill_rect(Rect::new(rect.x, rect.bottom() - 1, rect.w, 1), color);
-        if rect.h > 2 {
-            self.fill_rect(Rect::new(rect.x, rect.y + 1, 1, rect.h - 2), color);
-            self.fill_rect(
-                Rect::new(rect.right() - 1, rect.y + 1, 1, rect.h - 2),
-                color,
-            );
-        }
+        stroke_rounded_rect_sdf_rgba32(
+            self.pixels,
+            self.width as u32,
+            self.height as u32,
+            to_sdf_rect(rect),
+            CornerRadii::ZERO,
+            1.0,
+            to_sdf_rgba(color),
+        );
     }
 
-    /// Anti-aliased rounded rectangle fill using a corner signed-distance field.
+    /// Subpixel anti-aliased rounded rectangle fill via the shared DWM SDF primitive.
     fn fill_rounded_rect(&mut self, rect: Rect, radius: i32, color: Rgba) {
-        if color.a == 0 || rect.w <= 0 || rect.h <= 0 {
+        if color.a == 0 || rect.w <= 0 || rect.h <= 0 || self.width <= 0 || self.height <= 0 {
             return;
         }
-        if radius <= 0 {
-            self.fill_rect(rect, color);
-            return;
-        }
-        let r = radius.min(rect.w / 2).min(rect.h / 2) as f32;
-        let x0 = rect.x.max(0);
-        let y0 = rect.y.max(0);
-        let x1 = rect.right().min(self.width);
-        let y1 = rect.bottom().min(self.height);
-
-        let left = rect.x as f32 + r;
-        let right = rect.right() as f32 - r;
-        let top = rect.y as f32 + r;
-        let bottom = rect.bottom() as f32 - r;
-
-        for py in y0..y1 {
-            let cy = py as f32 + 0.5;
-            let dy = if cy < top {
-                top - cy
-            } else if cy > bottom {
-                cy - bottom
-            } else {
-                0.0
-            };
-            for px in x0..x1 {
-                let cx = px as f32 + 0.5;
-                let dx = if cx < left {
-                    left - cx
-                } else if cx > right {
-                    cx - right
-                } else {
-                    0.0
-                };
-                if dx == 0.0 || dy == 0.0 {
-                    self.blend_pixel(px, py, color);
-                } else {
-                    let dist = sqrt_f32(dx * dx + dy * dy);
-                    let cov = (r + 0.5 - dist).clamp(0.0, 1.0);
-                    if cov > 0.0 {
-                        let a = ((color.a as f32) * cov + 0.5) as u8;
-                        self.blend_pixel(px, py, color.with_alpha(a));
-                    }
-                }
-            }
-        }
+        let radii = if radius > 0 {
+            CornerRadii::uniform(radius as f32)
+        } else {
+            CornerRadii::ZERO
+        };
+        fill_rounded_rect_sdf_rgba32(
+            self.pixels,
+            self.width as u32,
+            self.height as u32,
+            to_sdf_rect(rect),
+            radii,
+            to_sdf_rgba(color),
+        );
     }
 
-    /// Anti-aliased 1px rounded rectangle border stroke.
+    /// Single-pass anti-aliased 1px rounded rectangle border stroke via the shared DWM SDF primitive.
     fn stroke_rounded_rect(&mut self, rect: Rect, radius: i32, color: Rgba) {
-        if color.a == 0 || rect.w <= 0 || rect.h <= 0 {
+        if color.a == 0 || rect.w <= 0 || rect.h <= 0 || self.width <= 0 || self.height <= 0 {
             return;
         }
-        if radius <= 0 {
-            self.stroke_rect(rect, color);
-            return;
-        }
-        let r = radius.min(rect.w / 2).min(rect.h / 2) as f32;
-        let x0 = rect.x.max(0);
-        let y0 = rect.y.max(0);
-        let x1 = rect.right().min(self.width);
-        let y1 = rect.bottom().min(self.height);
-
-        let left = rect.x as f32 + r;
-        let right = rect.right() as f32 - r;
-        let top = rect.y as f32 + r;
-        let bottom = rect.bottom() as f32 - r;
-
-        for py in y0..y1 {
-            let cy = py as f32 + 0.5;
-            let dy = if cy < top {
-                top - cy
-            } else if cy > bottom {
-                cy - bottom
-            } else {
-                0.0
-            };
-            for px in x0..x1 {
-                let cx = px as f32 + 0.5;
-                let dx = if cx < left {
-                    left - cx
-                } else if cx > right {
-                    cx - right
-                } else {
-                    0.0
-                };
-
-                let signed_dist = if dx > 0.0 && dy > 0.0 {
-                    sqrt_f32(dx * dx + dy * dy) - r
-                } else {
-                    let d_left = rect.x as f32 - cx;
-                    let d_right = cx - rect.right() as f32;
-                    let d_top = rect.y as f32 - cy;
-                    let d_bottom = cy - rect.bottom() as f32;
-                    d_left.max(d_right).max(d_top).max(d_bottom)
-                };
-
-                // 1px stroke centered inside the outer edge: signed_dist in [-1.0, 0.0].
-                if signed_dist <= 0.5 && signed_dist >= -1.5 {
-                    let outer = (0.5 - signed_dist).clamp(0.0, 1.0);
-                    let inner = (signed_dist + 1.5).clamp(0.0, 1.0);
-                    let cov = outer.min(inner);
-                    if cov > 0.0 {
-                        let a = ((color.a as f32) * cov + 0.5) as u8;
-                        self.blend_pixel(px, py, color.with_alpha(a));
-                    }
-                }
-            }
-        }
+        let radii = if radius > 0 {
+            CornerRadii::uniform(radius as f32)
+        } else {
+            CornerRadii::ZERO
+        };
+        stroke_rounded_rect_sdf_rgba32(
+            self.pixels,
+            self.width as u32,
+            self.height as u32,
+            to_sdf_rect(rect),
+            radii,
+            1.0,
+            to_sdf_rgba(color),
+        );
     }
 
-    /// Multi-layer soft drop shadow around a rectangle.
+    /// Smooth analytic Gaussian elevation shadow around a menu panel.
     fn draw_drop_shadow(
         &mut self,
         rect: Rect,
         radius: i32,
+        era: MenuEra,
         blur: i32,
         offset_y: i32,
         color: Rgba,
     ) {
-        if blur <= 0 || color.a == 0 {
+        if blur <= 0
+            || color.a == 0
+            || rect.w <= 0
+            || rect.h <= 0
+            || self.width <= 0
+            || self.height <= 0
+        {
             return;
         }
-        // Render 4 concentric translucent layers for a smooth Gaussian-like falloff.
-        let layers = [
-            (blur, 0.16_f32),
-            ((blur * 2) / 3, 0.24_f32),
-            (blur / 3, 0.34_f32),
-            (1, 0.42_f32),
-        ];
-        for (spread, weight) in layers {
-            if spread <= 0 {
-                continue;
+        let radii = if radius > 0 {
+            CornerRadii::uniform(radius as f32)
+        } else {
+            CornerRadii::ZERO
+        };
+        match era {
+            MenuEra::Win11Light | MenuEra::Win11Dark => {
+                draw_elevation_shadow_rgba32(
+                    self.pixels,
+                    self.width as u32,
+                    self.height as u32,
+                    to_sdf_rect(rect),
+                    radii,
+                    ElevationPreset::Win11MenuFlyout,
+                );
             }
-            let alpha = ((color.a as f32) * weight * 0.45) as u8;
-            if alpha == 0 {
-                continue;
+            MenuEra::Win10Light | MenuEra::Win10Dark => {
+                draw_elevation_shadow_rgba32(
+                    self.pixels,
+                    self.width as u32,
+                    self.height as u32,
+                    to_sdf_rect(rect),
+                    radii,
+                    ElevationPreset::Win10FluentMenu,
+                );
             }
-            let sr = Rect::new(
-                rect.x - spread,
-                rect.y - spread + offset_y,
-                rect.w + spread * 2,
-                rect.h + spread * 2,
-            );
-            self.fill_rounded_rect(sr, radius + spread / 2, color.with_alpha(alpha));
+            _ => {
+                let layer =
+                    ShadowLayer::new(0.0, offset_y as f32, blur as f32, to_sdf_rgba(color));
+                draw_elevation_layers_rgba32(
+                    self.pixels,
+                    self.width as u32,
+                    self.height as u32,
+                    to_sdf_rect(rect),
+                    radii,
+                    &[layer],
+                );
+            }
+        }
+    }
+
+    /// Smooth analytic Gaussian elevation shadow for floating tooltips.
+    fn draw_tooltip_shadow(&mut self, rect: Rect, radius: i32, blur: f32, offset_y: f32, color: Rgba) {
+        if blur <= 0.0
+            || color.a == 0
+            || rect.w <= 0
+            || rect.h <= 0
+            || self.width <= 0
+            || self.height <= 0
+        {
+            return;
+        }
+        let radii = if radius > 0 {
+            CornerRadii::uniform(radius as f32)
+        } else {
+            CornerRadii::ZERO
+        };
+        let layer = ShadowLayer::new(0.0, offset_y, blur, to_sdf_rgba(color));
+        draw_elevation_layers_rgba32(
+            self.pixels,
+            self.width as u32,
+            self.height as u32,
+            to_sdf_rect(rect),
+            radii,
+            &[layer],
+        );
+    }
+
+    /// Single-pass anti-aliased SDF rasterizer over `[origin_x, origin_x + w) x [origin_y, origin_y + h)`.
+    ///
+    /// Evaluating the combined icon or glyph SDF in one pass guarantees smooth edges
+    /// and zero double-blended pixels at stroke joints and intersections.
+    fn fill_sdf_aa(
+        &mut self,
+        origin_x: i32,
+        origin_y: i32,
+        w: i32,
+        h: i32,
+        color: Rgba,
+        sdf: impl Fn(f32, f32) -> f32,
+    ) {
+        if color.a == 0 || w <= 0 || h <= 0 {
+            return;
+        }
+        let x0 = origin_x.max(0);
+        let y0 = origin_y.max(0);
+        let x1 = (origin_x + w).min(self.width);
+        let y1 = (origin_y + h).min(self.height);
+        for py in y0..y1 {
+            let ly = (py - origin_y) as f32 + 0.5;
+            for px in x0..x1 {
+                let lx = (px - origin_x) as f32 + 0.5;
+                let dist = sdf(lx, ly);
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let a = ((color.a as f32) * cov + 0.5) as u8;
+                    if a > 0 {
+                        self.blend_pixel(px, py, color.with_alpha(a));
+                    }
+                }
+            }
         }
     }
 
@@ -341,16 +376,80 @@ impl<'a> Canvas<'a> {
     }
 }
 
-/// Pure-core Newton-Raphson square root for `f32`.
-fn sqrt_f32(v: f32) -> f32 {
-    if v <= 0.0 {
-        return 0.0;
-    }
-    let mut x = v;
-    for _ in 0..6 {
-        x = 0.5 * (x + v / x);
-    }
-    x
+/// Unsigned distance from point `(px, py)` to line segment `(ax, ay)-(bx, by)`.
+#[inline]
+fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let pax = px - ax;
+    let pay = py - ay;
+    let bax = bx - ax;
+    let bay = by - ay;
+    let denom = bax * bax + bay * bay;
+    let h = if denom > 0.0 {
+        ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dx = pax - bax * h;
+    let dy = pay - bay * h;
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Signed distance to a round-capped stroke segment of width `2.0 * half_w`.
+#[inline]
+fn sd_stroke_segment(
+    px: f32,
+    py: f32,
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    half_w: f32,
+) -> f32 {
+    sd_segment(px, py, ax, ay, bx, by) - half_w
+}
+
+/// Signed distance to a filled circle centered at `(cx, cy)` with radius `r`.
+#[inline]
+fn sd_circle(px: f32, py: f32, cx: f32, cy: f32, r: f32) -> f32 {
+    let dx = px - cx;
+    let dy = py - cy;
+    (dx * dx + dy * dy).sqrt() - r
+}
+
+/// Signed distance to a stroked circular ring centered at `(cx, cy)` with radius `r`.
+#[inline]
+fn sd_ring(px: f32, py: f32, cx: f32, cy: f32, r: f32, half_w: f32) -> f32 {
+    sd_circle(px, py, cx, cy, r).abs() - half_w
+}
+
+/// Signed distance to an axis-aligned rounded box `[x0, x1] x [y0, y1]` with radius `r`.
+#[inline]
+fn sd_rounded_box(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> f32 {
+    let hw = (x1 - x0) * 0.5;
+    let hh = (y1 - y0) * 0.5;
+    let cx = x0 + hw;
+    let cy = y0 + hh;
+    let cr = r.clamp(0.0, hw.min(hh));
+    let qx = (px - cx).abs() - (hw - cr);
+    let qy = (py - cy).abs() - (hh - cr);
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - cr
+}
+
+/// Signed distance to a stroked rounded box outline of width `2.0 * half_w`.
+#[inline]
+fn sd_stroke_rounded_box(
+    px: f32,
+    py: f32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    r: f32,
+    half_w: f32,
+) -> f32 {
+    sd_rounded_box(px, py, x0, y0, x1, y1, r).abs() - half_w
 }
 
 fn render_level(
@@ -364,10 +463,11 @@ fn render_level(
 ) {
     let rect = level.rect;
 
-    // 1. Multi-layer drop shadow.
+    // 1. Smooth SDF Gaussian elevation drop shadow.
     canvas.draw_drop_shadow(
         rect,
         metrics.corner_radius,
+        theme.era,
         metrics.shadow_radius,
         metrics.shadow_offset_y,
         theme.shadow_color,
@@ -607,11 +707,12 @@ fn draw_separator(canvas: &mut Canvas<'_>, rect: Rect, theme: &MenuTheme, metric
 
 fn draw_chevron(canvas: &mut Canvas<'_>, cx: i32, cy: i32, color: Rgba, modern_thin: bool) {
     if modern_thin {
-        // Sleek Win10/Win11 thin `>` chevron (4px half-height).
-        for i in 0..=3 {
-            canvas.blend_pixel(cx - 2 + i, cy - 3 + i, color);
-            canvas.blend_pixel(cx - 2 + i, cy + 3 - i, color);
-        }
+        // Crisp 1.5px anti-aliased Win10/Win11 `>` submenu chevron.
+        canvas.fill_sdf_aa(cx - 5, cy - 5, 10, 10, color, |lx, ly| {
+            let d1 = sd_stroke_segment(lx, ly, 3.25, 1.5, 6.75, 5.0, ICON_STROKE_HALF);
+            let d2 = sd_stroke_segment(lx, ly, 6.75, 5.0, 3.25, 8.5, ICON_STROKE_HALF);
+            d1.min(d2)
+        });
     } else {
         // Classic/XP/Win7 filled right-pointing triangle.
         for col in 0..4 {
@@ -644,7 +745,7 @@ fn render_tooltip(
         x = (canvas.width - w - 2).max(2);
     }
     let rect = Rect::new(x, y, w, h);
-    canvas.draw_drop_shadow(rect, 4, 6, 2, theme.shadow_color);
+    canvas.draw_tooltip_shadow(rect, 4, 6.0, 2.0, theme.shadow_color);
     canvas.fill_rounded_rect(rect, 4, theme.tooltip_bg);
     canvas.stroke_rounded_rect(rect, 4, theme.tooltip_border);
     canvas.draw_text(
@@ -657,190 +758,331 @@ fn render_tooltip(
     );
 }
 
-/// Draws a crisp 16x16 monochrome icon at `(x, y)`.
+/// Draws a crisp 16x16 anti-aliased 1.5px vector icon at `(x, y)`.
 fn draw_icon(canvas: &mut Canvas<'_>, x: i32, y: i32, icon: MenuIcon, color: Rgba) {
-    let px = |c: &mut Canvas<'_>, dx: i32, dy: i32| {
-        c.blend_pixel(x + dx, y + dy, color);
-    };
-    let hline = |c: &mut Canvas<'_>, dx: i32, dy: i32, len: i32| {
-        for i in 0..len {
-            c.blend_pixel(x + dx + i, y + dy, color);
-        }
-    };
-    let vline = |c: &mut Canvas<'_>, dx: i32, dy: i32, len: i32| {
-        for i in 0..len {
-            c.blend_pixel(x + dx, y + dy + i, color);
-        }
-    };
-    let box_outline = |c: &mut Canvas<'_>, dx: i32, dy: i32, w: i32, h: i32| {
-        hline(c, dx, dy, w);
-        hline(c, dx, dy + h - 1, w);
-        vline(c, dx, dy, h);
-        vline(c, dx + w - 1, dy, h);
-    };
+    let hw = ICON_STROKE_HALF;
 
     match icon {
         MenuIcon::None => {}
         MenuIcon::Cut => {
-            // Scissors: two bottom rings + crossed blades.
-            box_outline(canvas, 2, 10, 4, 4);
-            box_outline(canvas, 10, 10, 4, 4);
-            for i in 0..8 {
-                px(canvas, 5 + i, 10 - i);
-                px(canvas, 10 - i, 10 - i);
-            }
+            // Fluent scissors: two circular bottom rings + crossed diagonal blades.
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let r1 = sd_ring(lx, ly, 4.25, 11.75, 2.25, hw);
+                let r2 = sd_ring(lx, ly, 11.75, 11.75, 2.25, hw);
+                let b1 = sd_stroke_segment(lx, ly, 5.75, 10.0, 12.25, 2.5, hw);
+                let b2 = sd_stroke_segment(lx, ly, 10.25, 10.0, 3.75, 2.5, hw);
+                r1.min(r2).min(b1).min(b2)
+            });
         }
         MenuIcon::Copy | MenuIcon::CopyPath => {
-            // Two overlapping document sheets.
-            box_outline(canvas, 5, 2, 8, 10);
-            vline(canvas, 3, 5, 9);
-            hline(canvas, 3, 13, 8);
-            px(canvas, 4, 5);
-            px(canvas, 10, 12);
+            // Two overlapping rounded document sheets with clean front occlusion.
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let front_box = sd_rounded_box(lx, ly, 5.25, 2.25, 13.25, 11.75, 1.5);
+                let front_stroke = front_box.abs() - hw;
+                let back_stroke = sd_stroke_rounded_box(lx, ly, 2.75, 4.75, 10.75, 13.75, 1.5, hw);
+                let back_clipped = back_stroke.max(-front_box);
+                front_stroke.min(back_clipped)
+            });
         }
         MenuIcon::Paste => {
-            box_outline(canvas, 3, 3, 10, 11);
-            hline(canvas, 6, 2, 4);
-            hline(canvas, 5, 7, 6);
-            hline(canvas, 5, 10, 5);
+            // Rounded clipboard with top clasp and two document lines.
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let board = sd_stroke_rounded_box(lx, ly, 3.0, 3.5, 13.0, 13.75, 1.5, hw);
+                let clasp = sd_stroke_rounded_box(lx, ly, 5.75, 2.0, 10.25, 4.25, 0.75, hw);
+                let l1 = sd_stroke_segment(lx, ly, 5.25, 7.75, 10.75, 7.75, hw);
+                let l2 = sd_stroke_segment(lx, ly, 5.25, 10.5, 9.5, 10.5, hw);
+                board.min(clasp).min(l1).min(l2)
+            });
         }
         MenuIcon::Rename => {
-            // Text box + I-beam cursor.
-            box_outline(canvas, 2, 4, 12, 8);
-            vline(canvas, 10, 2, 12);
-            hline(canvas, 9, 2, 3);
-            hline(canvas, 9, 13, 3);
-            hline(canvas, 4, 8, 4);
+            // Fluent rename: rounded text box broken cleanly by a vertical I-beam cursor.
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let box_s = sd_stroke_rounded_box(lx, ly, 2.25, 4.75, 13.75, 11.25, 1.5, hw);
+                let box_gapped = box_s.max(1.65 - (lx - 10.5).abs());
+                let stem = sd_stroke_segment(lx, ly, 10.5, 2.25, 10.5, 13.75, hw);
+                let top_s = sd_stroke_segment(lx, ly, 8.75, 2.25, 12.25, 2.25, hw);
+                let bot_s = sd_stroke_segment(lx, ly, 8.75, 13.75, 12.25, 13.75, hw);
+                let text_bar = sd_stroke_segment(lx, ly, 4.5, 8.0, 7.25, 8.0, hw);
+                box_gapped.min(stem).min(top_s).min(bot_s).min(text_bar)
+            });
         }
         MenuIcon::Share => {
-            // Box with upward-right share arrow.
-            vline(canvas, 2, 6, 8);
-            hline(canvas, 2, 13, 11);
-            vline(canvas, 12, 9, 5);
-            for i in 0..6 {
-                px(canvas, 7 + i, 8 - i);
-            }
-            hline(canvas, 9, 2, 4);
-            vline(canvas, 12, 2, 4);
+            // Fluent share: open-corner rounded box + upward-right arrow.
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let tray = sd_stroke_rounded_box(lx, ly, 2.25, 5.25, 12.25, 13.75, 1.75, hw);
+                let cutout = sd_rounded_box(lx, ly, 7.25, 2.0, 15.0, 8.75, 0.0);
+                let tray_open = tray.max(-cutout);
+                let shaft = sd_stroke_segment(lx, ly, 7.25, 8.75, 13.25, 2.75, hw);
+                let head_h = sd_stroke_segment(lx, ly, 9.25, 2.75, 13.25, 2.75, hw);
+                let head_v = sd_stroke_segment(lx, ly, 13.25, 2.75, 13.25, 6.75, hw);
+                tray_open.min(shaft).min(head_h).min(head_v)
+            });
         }
         MenuIcon::Delete => {
-            // Trash can with lid and vertical ribs.
-            hline(canvas, 6, 2, 4);
-            hline(canvas, 3, 4, 10);
-            box_outline(canvas, 4, 5, 8, 9);
-            vline(canvas, 6, 7, 5);
-            vline(canvas, 9, 7, 5);
+            // Fluent trash can: top handle, lid bar, rounded bin body, and two vertical ribs.
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let handle = sd_stroke_segment(lx, ly, 6.0, 2.25, 10.0, 2.25, hw);
+                let lid = sd_stroke_segment(lx, ly, 2.75, 4.25, 13.25, 4.25, hw);
+                let body = sd_stroke_rounded_box(lx, ly, 4.0, 4.25, 12.0, 13.75, 1.5, hw);
+                let rib_l = sd_stroke_segment(lx, ly, 6.5, 6.75, 6.5, 11.25, hw);
+                let rib_r = sd_stroke_segment(lx, ly, 9.5, 6.75, 9.5, 11.25, hw);
+                handle.min(lid).min(body).min(rib_l).min(rib_r)
+            });
         }
         MenuIcon::Open => {
-            box_outline(canvas, 2, 3, 12, 10);
-            hline(canvas, 2, 5, 12);
-            hline(canvas, 5, 8, 6);
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let frame = sd_stroke_rounded_box(lx, ly, 2.25, 3.0, 13.75, 13.0, 1.5, hw);
+                let bar = sd_stroke_segment(lx, ly, 2.25, 5.75, 13.75, 5.75, hw);
+                let content = sd_stroke_segment(lx, ly, 5.25, 9.25, 10.75, 9.25, hw);
+                frame.min(bar).min(content)
+            });
         }
         MenuIcon::Folder | MenuIcon::NewFolder => {
-            hline(canvas, 2, 3, 5);
-            px(canvas, 7, 4);
-            box_outline(canvas, 2, 4, 12, 9);
-            if icon == MenuIcon::NewFolder {
-                hline(canvas, 6, 8, 5);
-                vline(canvas, 8, 6, 5);
-            }
+            let is_new = icon == MenuIcon::NewFolder;
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let tab = sd_stroke_segment(lx, ly, 2.25, 3.25, 6.5, 3.25, hw);
+                let slope = sd_stroke_segment(lx, ly, 6.5, 3.25, 8.0, 4.75, hw);
+                let body = sd_stroke_rounded_box(lx, ly, 2.25, 4.75, 13.75, 13.0, 1.25, hw);
+                let mut d = tab.min(slope).min(body);
+                if is_new {
+                    let plus_h = sd_stroke_segment(lx, ly, 6.0, 8.75, 10.0, 8.75, hw);
+                    let plus_v = sd_stroke_segment(lx, ly, 8.0, 6.75, 8.0, 10.75, hw);
+                    d = d.min(plus_h).min(plus_v);
+                }
+                d
+            });
         }
         MenuIcon::Properties | MenuIcon::Settings => {
-            box_outline(canvas, 3, 2, 10, 12);
-            hline(canvas, 5, 5, 6);
-            hline(canvas, 5, 8, 6);
-            hline(canvas, 5, 11, 4);
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let frame = sd_stroke_rounded_box(lx, ly, 3.0, 2.25, 13.0, 13.75, 1.5, hw);
+                let l1 = sd_stroke_segment(lx, ly, 5.25, 5.5, 10.75, 5.5, hw);
+                let l2 = sd_stroke_segment(lx, ly, 5.25, 8.25, 10.75, 8.25, hw);
+                let l3 = sd_stroke_segment(lx, ly, 5.25, 11.0, 9.0, 11.0, hw);
+                frame.min(l1).min(l2).min(l3)
+            });
         }
         MenuIcon::Refresh => {
-            hline(canvas, 5, 3, 6);
-            vline(canvas, 3, 5, 6);
-            hline(canvas, 5, 12, 6);
-            vline(canvas, 12, 5, 5);
-            hline(canvas, 10, 5, 3);
-            vline(canvas, 12, 3, 3);
+            // Smooth circular refresh arrow with open top-right gap + arrowhead.
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let ring = sd_ring(lx, ly, 8.0, 8.0, 4.75, hw);
+                let gap = sd_rounded_box(lx, ly, 9.5, 1.0, 15.0, 6.5, 0.0);
+                let arc = ring.max(-gap);
+                let ah1 = sd_stroke_segment(lx, ly, 9.75, 5.5, 12.75, 5.5, hw);
+                let ah2 = sd_stroke_segment(lx, ly, 12.75, 2.5, 12.75, 5.5, hw);
+                arc.min(ah1).min(ah2)
+            });
         }
         MenuIcon::Sort => {
-            vline(canvas, 5, 3, 10);
-            px(canvas, 4, 4);
-            px(canvas, 6, 4);
-            vline(canvas, 10, 3, 10);
-            px(canvas, 9, 11);
-            px(canvas, 11, 11);
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let up_stem = sd_stroke_segment(lx, ly, 5.25, 3.0, 5.25, 13.0, hw);
+                let up_l = sd_stroke_segment(lx, ly, 3.25, 5.0, 5.25, 3.0, hw);
+                let up_r = sd_stroke_segment(lx, ly, 7.25, 5.0, 5.25, 3.0, hw);
+                let dn_stem = sd_stroke_segment(lx, ly, 10.75, 3.0, 10.75, 13.0, hw);
+                let dn_l = sd_stroke_segment(lx, ly, 8.75, 11.0, 10.75, 13.0, hw);
+                let dn_r = sd_stroke_segment(lx, ly, 12.75, 11.0, 10.75, 13.0, hw);
+                up_stem
+                    .min(up_l)
+                    .min(up_r)
+                    .min(dn_stem)
+                    .min(dn_l)
+                    .min(dn_r)
+            });
         }
         MenuIcon::View => {
-            box_outline(canvas, 2, 3, 5, 4);
-            box_outline(canvas, 9, 3, 5, 4);
-            box_outline(canvas, 2, 9, 5, 4);
-            box_outline(canvas, 9, 9, 5, 4);
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let tl = sd_stroke_rounded_box(lx, ly, 2.5, 2.75, 6.75, 6.75, 1.0, hw);
+                let tr = sd_stroke_rounded_box(lx, ly, 9.25, 2.75, 13.5, 6.75, 1.0, hw);
+                let bl = sd_stroke_rounded_box(lx, ly, 2.5, 9.25, 6.75, 13.25, 1.0, hw);
+                let br = sd_stroke_rounded_box(lx, ly, 9.25, 9.25, 13.5, 13.25, 1.0, hw);
+                tl.min(tr).min(bl).min(br)
+            });
         }
         MenuIcon::Terminal => {
-            box_outline(canvas, 2, 3, 12, 10);
-            px(canvas, 4, 6);
-            px(canvas, 5, 7);
-            px(canvas, 6, 8);
-            px(canvas, 5, 9);
-            px(canvas, 4, 10);
-            hline(canvas, 8, 10, 4);
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let frame = sd_stroke_rounded_box(lx, ly, 2.25, 3.0, 13.75, 13.0, 1.5, hw);
+                let p1 = sd_stroke_segment(lx, ly, 4.75, 6.25, 7.0, 8.25, hw);
+                let p2 = sd_stroke_segment(lx, ly, 7.0, 8.25, 4.75, 10.25, hw);
+                let cur = sd_stroke_segment(lx, ly, 8.5, 10.25, 11.5, 10.25, hw);
+                frame.min(p1).min(p2).min(cur)
+            });
         }
         MenuIcon::Edit => {
-            for i in 0..8 {
-                px(canvas, 4 + i, 11 - i);
-                px(canvas, 5 + i, 11 - i);
-            }
-            hline(canvas, 3, 12, 3);
+            // Smooth diagonal pencil stroke + tip.
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let body = sd_stroke_segment(lx, ly, 4.5, 11.5, 12.25, 3.75, hw * 1.25);
+                let tip = sd_stroke_segment(lx, ly, 3.0, 13.0, 4.5, 11.5, hw);
+                body.min(tip)
+            });
         }
         MenuIcon::Checkmark => {
-            for i in 0..3 {
-                px(canvas, 3 + i, 8 + i);
-            }
-            for i in 0..6 {
-                px(canvas, 6 + i, 10 - i);
-            }
+            // Crisp 1.5px anti-aliased checkmark vector stroke.
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let d1 = sd_stroke_segment(lx, ly, 3.0, 8.25, 6.25, 11.5, hw);
+                let d2 = sd_stroke_segment(lx, ly, 6.25, 11.5, 13.0, 4.5, hw);
+                d1.min(d2)
+            });
         }
         MenuIcon::RadioBullet => {
-            for dy in 6..10 {
-                for dx in 6..10 {
-                    px(canvas, dx, dy);
-                }
-            }
+            // Smooth anti-aliased filled circular radio dot.
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| sd_circle(lx, ly, 8.0, 8.0, 2.75));
         }
         MenuIcon::ShowMore => {
-            // Classic menu window + pop-out arrow.
-            box_outline(canvas, 2, 4, 9, 9);
-            hline(canvas, 4, 7, 5);
-            hline(canvas, 4, 10, 5);
-            hline(canvas, 9, 2, 5);
-            vline(canvas, 13, 2, 5);
-            for i in 0..4 {
-                px(canvas, 9 + i, 6 - i);
-            }
+            // Classic menu card + smooth pop-out arrow.
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let card = sd_stroke_rounded_box(lx, ly, 2.25, 4.5, 10.5, 13.25, 1.25, hw);
+                let l1 = sd_stroke_segment(lx, ly, 4.25, 7.5, 8.25, 7.5, hw);
+                let l2 = sd_stroke_segment(lx, ly, 4.25, 10.25, 8.25, 10.25, hw);
+                let shaft = sd_stroke_segment(lx, ly, 9.25, 6.75, 13.5, 2.5, hw);
+                let ah_h = sd_stroke_segment(lx, ly, 9.75, 2.5, 13.5, 2.5, hw);
+                let ah_v = sd_stroke_segment(lx, ly, 13.5, 2.5, 13.5, 6.25, hw);
+                card.min(l1).min(l2).min(shaft).min(ah_h).min(ah_v)
+            });
         }
         MenuIcon::Pin => {
-            hline(canvas, 5, 3, 6);
-            vline(canvas, 6, 4, 4);
-            vline(canvas, 9, 4, 4);
-            hline(canvas, 4, 8, 8);
-            vline(canvas, 7, 9, 5);
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let top = sd_stroke_segment(lx, ly, 5.25, 3.0, 10.75, 3.0, hw);
+                let left = sd_stroke_segment(lx, ly, 6.25, 3.0, 5.75, 8.25, hw);
+                let right = sd_stroke_segment(lx, ly, 9.75, 3.0, 10.25, 8.25, hw);
+                let base = sd_stroke_segment(lx, ly, 4.0, 8.25, 12.0, 8.25, hw);
+                let needle = sd_stroke_segment(lx, ly, 8.0, 8.25, 8.0, 13.5, hw);
+                top.min(left).min(right).min(base).min(needle)
+            });
         }
         MenuIcon::Compress => {
-            box_outline(canvas, 3, 2, 10, 12);
-            for i in (3..12).step_by(2) {
-                px(canvas, 7, i);
-                px(canvas, 8, i + 1);
-            }
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let frame = sd_stroke_rounded_box(lx, ly, 3.0, 2.25, 13.0, 13.75, 1.5, hw);
+                let z1 = sd_stroke_segment(lx, ly, 7.25, 4.25, 8.75, 5.25, hw);
+                let z2 = sd_stroke_segment(lx, ly, 8.75, 6.75, 7.25, 7.75, hw);
+                let z3 = sd_stroke_segment(lx, ly, 7.25, 9.25, 8.75, 10.25, hw);
+                frame.min(z1).min(z2).min(z3)
+            });
         }
         MenuIcon::Personalize => {
-            box_outline(canvas, 2, 3, 12, 10);
-            for i in 0..5 {
-                px(canvas, 4 + i, 10 - i);
-            }
-            hline(canvas, 9, 6, 3);
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let frame = sd_stroke_rounded_box(lx, ly, 2.25, 3.0, 13.75, 13.0, 1.5, hw);
+                let brush = sd_stroke_segment(lx, ly, 4.75, 10.5, 9.25, 6.0, hw);
+                let swatch = sd_stroke_segment(lx, ly, 9.25, 6.0, 11.75, 6.0, hw);
+                frame.min(brush).min(swatch)
+            });
         }
         MenuIcon::Display => {
-            box_outline(canvas, 2, 3, 12, 8);
-            vline(canvas, 7, 11, 2);
-            vline(canvas, 8, 11, 2);
-            hline(canvas, 5, 13, 6);
+            canvas.fill_sdf_aa(x, y, 16, 16, color, |lx, ly| {
+                let screen = sd_stroke_rounded_box(lx, ly, 2.25, 2.75, 13.75, 10.5, 1.5, hw);
+                let stand = sd_stroke_segment(lx, ly, 8.0, 10.5, 8.0, 13.25, hw);
+                let foot = sd_stroke_segment(lx, ly, 5.0, 13.25, 11.0, 13.25, hw);
+                screen.min(stand).min(foot)
+            });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ported::modern_context_menu::{ContextMenuModel, ContextTarget, MenuKey};
+
+    fn pixel_rgb(buf: &[u8], width: u32, x: i32, y: i32) -> [u8; 3] {
+        let off = ((y as usize) * (width as usize) + (x as usize)) * 4;
+        [buf[off], buf[off + 1], buf[off + 2]]
+    }
+
+    #[test]
+    fn win11_panel_corners_and_elevation_shadow_are_smooth() {
+        let model = ContextMenuModel::for_shell_item(MenuEra::Win11Light, ContextTarget::File);
+        let mut state = ContextMenuState::new(MenuEra::Win11Light, model);
+        state.open_at(32, 32, 480, 480);
+        state.on_key_down(MenuKey::Down);
+
+        let bg = Rgba::rgb(0x40, 0x80, 0xC0);
+        let buf = render_context_menu_to_vec(&state, 480, 480, bg);
+        let r = state.levels[0].rect;
+
+        // Top-left corner pixel (r.x, r.y) is outside the 8px rounded corner,
+        // so it must not be painted with the opaque light card surface.
+        let corner = pixel_rgb(&buf, 480, r.x, r.y);
+        assert!(
+            corner[0] < 0xB0,
+            "expected rounded top-left corner outside 8px arc, got {:?}",
+            corner
+        );
+
+        // Along the 8px corner diagonal, there must be intermediate anti-aliased shades.
+        let mut saw_aa = false;
+        for d in 0..=8 {
+            let px = pixel_rgb(&buf, 480, r.x + d, r.y + d);
+            if px[0] > 0x60 && px[0] < 0xE0 {
+                saw_aa = true;
+            }
+        }
+        assert!(saw_aa, "expected smooth anti-aliased pixels on Win11 8px corner arc");
+
+        // Directly below the bottom edge, the smooth elevation shadow should gently darken the backdrop.
+        let below = pixel_rgb(&buf, 480, r.x + r.w / 2, r.bottom() + 2);
+        assert!(
+            below[0] < bg.r && below[2] < bg.b,
+            "expected soft Win11 elevation shadow below panel: {:?} vs bg {:?}",
+            below,
+            [bg.r, bg.g, bg.b]
+        );
+    }
+
+    #[test]
+    fn vector_icons_checkmark_radio_and_chevron_have_subpixel_aa() {
+        let icons = [
+            MenuIcon::Cut,
+            MenuIcon::Copy,
+            MenuIcon::Rename,
+            MenuIcon::Share,
+            MenuIcon::Delete,
+            MenuIcon::Checkmark,
+            MenuIcon::RadioBullet,
+        ];
+
+        for icon in icons {
+            let mut pixels = vec![0u8; 24 * 24 * 4];
+            let mut canvas = Canvas {
+                pixels: &mut pixels,
+                width: 24,
+                height: 24,
+            };
+            draw_icon(&mut canvas, 4, 4, icon, Rgba::WHITE);
+
+            let mut opaque = 0usize;
+            let mut partial = 0usize;
+            for px in pixels.chunks_exact(4) {
+                if px[3] == 255 {
+                    opaque += 1;
+                } else if px[3] > 0 {
+                    partial += 1;
+                }
+            }
+            assert!(
+                opaque > 0 && partial > 0,
+                "expected crisp anti-aliased strokes for {:?} (opaque={}, partial={})",
+                icon,
+                opaque,
+                partial
+            );
+        }
+
+        // Modern submenu chevron must also have smooth anti-aliased edges.
+        let mut pixels = vec![0u8; 24 * 24 * 4];
+        let mut canvas = Canvas {
+            pixels: &mut pixels,
+            width: 24,
+            height: 24,
+        };
+        draw_chevron(&mut canvas, 12, 12, Rgba::WHITE, true);
+        let partial = pixels
+            .chunks_exact(4)
+            .filter(|px| px[3] > 0 && px[3] < 255)
+            .count();
+        let opaque = pixels.chunks_exact(4).filter(|px| px[3] == 255).count();
+        assert!(
+            opaque > 0 && partial > 0,
+            "expected smooth anti-aliased modern chevron (opaque={}, partial={})",
+            opaque,
+            partial
+        );
     }
 }

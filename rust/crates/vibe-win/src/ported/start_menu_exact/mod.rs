@@ -14,6 +14,7 @@ extern crate alloc;
 pub mod animations;
 pub mod banner;
 pub mod metrics;
+pub mod profile_menu;
 
 pub use animations::{
     ease_cubic_out, ease_fluent_decelerate, ease_win11_spring_out,

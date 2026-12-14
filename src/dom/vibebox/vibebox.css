@@ -1497,10 +1497,23 @@
 	max-width: 100%;
 	max-height: 100%;
 	object-fit: contain;
-	image-rendering: pixelated;
-	image-rendering: crisp-edges;
+	image-rendering: auto;
 	user-select: none;
 	-webkit-user-select: none;
+}
+
+/* Nearest-neighbor scaling is restricted to explicit retro DOS/VGA shader modes so
+   native Windows text, rounded corners, icons, and context menus stay smooth on HiDPI. */
+.vibebox-screen canvas[data-shader-mode='nearest']:not(.vbc-native-win-canvas):not(.vbc-shell-overlay-canvas):not(.vbc-shell-popup-canvas),
+.vibebox-canvas[data-shader-mode='nearest'] {
+	image-rendering: pixelated;
+	image-rendering: crisp-edges;
+}
+
+.vbc-native-win-canvas,
+.vbc-shell-overlay-canvas,
+.vbc-shell-popup-canvas {
+	image-rendering: auto;
 }
 
 .vibebox-viewport.vibebox-scaled .vibebox-screen canvas:not(.vibebox-seamless-canvas):not(.vibebox-guest-window) {
@@ -2261,8 +2274,7 @@
 	object-fit: contain;
 	background: transparent;
 	pointer-events: none;
-	image-rendering: pixelated;
-	image-rendering: crisp-edges;
+	image-rendering: auto;
 	z-index: 3;
 }
 

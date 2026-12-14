@@ -9,19 +9,24 @@
 
 use crate::ported::text_render::{draw_text_rgba32, TextStyle};
 
-pub mod calc;
-pub mod mspaint;
-pub mod notepad;
-pub mod taskmgr;
 pub mod applets;
+pub mod calc;
 pub mod cmd;
+pub mod cpl;
 pub mod dwm;
+pub mod emu_parity_oracle;
 pub mod explorer;
 pub mod gaps;
 pub mod iexplore;
+pub mod modern;
+pub mod mspaint;
+pub mod notepad;
 pub mod powershell;
 pub mod regedit;
+pub mod runtime_guard;
 pub mod shell32;
+pub mod subsystems;
+pub mod taskmgr;
 pub mod thirdparty;
 pub mod uxtheme;
 pub mod wordpad;
@@ -280,6 +285,311 @@ impl RecompDialogTree {
         }
         buf
     }
+
+    /// Renders every visible Win32 child `HWND` in exact Z-order using per-edition
+    /// `uxtheme::draw_theme_background_rgba32` and `uxtheme::draw_theme_text_rgba32`
+    /// across all 7 Windows visual eras (Windows 3.1 to Windows 11).
+    pub fn render_rgba32_themed(
+        &self,
+        width: u32,
+        height: u32,
+        era: uxtheme::ThemeEra,
+    ) -> Vec<u8> {
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        let pal = era.palette();
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&pal.window_bg);
+        }
+
+        for c in &self.children {
+            if !c.visible {
+                continue;
+            }
+            let r = uxtheme::ThemeRect::new(c.rect.x, c.rect.y, c.rect.w, c.rect.h);
+            if r.is_empty() {
+                continue;
+            }
+            let base_state = if !c.enabled {
+                uxtheme::ControlState::Disabled
+            } else if c.checked {
+                uxtheme::ControlState::Checked
+            } else {
+                uxtheme::ControlState::Normal
+            };
+            let label = if c.text.is_empty() {
+                None
+            } else {
+                Some(c.text.as_str())
+            };
+
+            if c.class_name.eq_ignore_ascii_case("BUTTON") {
+                let bs_type = c.style & 0x0000_000F;
+                let (part, state) = match bs_type {
+                    0x01 => {
+                        let st = if !c.enabled {
+                            uxtheme::ControlState::Disabled
+                        } else if c.checked {
+                            uxtheme::ControlState::Checked
+                        } else {
+                            uxtheme::ControlState::Defaulted
+                        };
+                        (uxtheme::ThemePart::Button, st)
+                    }
+                    0x02 | 0x03 | 0x05 | 0x06 => (uxtheme::ThemePart::CheckBox, base_state),
+                    0x04 | 0x09 => (uxtheme::ThemePart::RadioButton, base_state),
+                    0x07 => (uxtheme::ThemePart::GroupBox, base_state),
+                    _ => (uxtheme::ThemePart::Button, base_state),
+                };
+                uxtheme::draw_theme_background_rgba32(
+                    &mut buf, w, h, era, part, state, r, label, 0,
+                );
+            } else if c.class_name.eq_ignore_ascii_case("EDIT") {
+                uxtheme::draw_theme_background_rgba32(
+                    &mut buf,
+                    w,
+                    h,
+                    era,
+                    uxtheme::ThemePart::Edit,
+                    base_state,
+                    r,
+                    label,
+                    0,
+                );
+            } else if c.class_name.eq_ignore_ascii_case("COMBOBOX") {
+                uxtheme::draw_theme_background_rgba32(
+                    &mut buf,
+                    w,
+                    h,
+                    era,
+                    uxtheme::ThemePart::ComboBox,
+                    base_state,
+                    r,
+                    label,
+                    0,
+                );
+            } else if c.class_name.eq_ignore_ascii_case("SysTabControl32") {
+                let tab_state = if !c.enabled {
+                    uxtheme::ControlState::Disabled
+                } else {
+                    uxtheme::ControlState::Checked
+                };
+                if r.h > 28 {
+                    let tab_h = 22.min(r.h);
+                    let pane_r = PxRect {
+                        x: r.x,
+                        y: r.y + tab_h - 1,
+                        w: r.w,
+                        h: (r.h - tab_h + 1).max(1),
+                    };
+                    fill_rect(&mut buf, w, h, pane_r, pal.window_bg);
+                    draw_rect_border(&mut buf, w, h, pane_r, pal.border);
+                    let tab_w = (r.w / 3).clamp(48, 120).min(r.w);
+                    let tab_r = uxtheme::ThemeRect::new(r.x, r.y, tab_w, tab_h);
+                    uxtheme::draw_theme_background_rgba32(
+                        &mut buf,
+                        w,
+                        h,
+                        era,
+                        uxtheme::ThemePart::TabItem,
+                        tab_state,
+                        tab_r,
+                        label,
+                        0,
+                    );
+                } else {
+                    uxtheme::draw_theme_background_rgba32(
+                        &mut buf,
+                        w,
+                        h,
+                        era,
+                        uxtheme::ThemePart::TabItem,
+                        tab_state,
+                        r,
+                        label,
+                        0,
+                    );
+                }
+            } else if c.class_name.eq_ignore_ascii_case("SysListView32") {
+                uxtheme::draw_theme_background_rgba32(
+                    &mut buf,
+                    w,
+                    h,
+                    era,
+                    uxtheme::ThemePart::Edit,
+                    base_state,
+                    r,
+                    None,
+                    0,
+                );
+                if r.w > 4 && r.h >= 22 {
+                    let hdr_h = 18.min(r.h - 2);
+                    let hdr_r = uxtheme::ThemeRect::new(r.x + 1, r.y + 1, r.w - 2, hdr_h);
+                    let hdr_state = if c.enabled {
+                        uxtheme::ControlState::Normal
+                    } else {
+                        uxtheme::ControlState::Disabled
+                    };
+                    let hdr_label = if r.h < 40 { label } else { None };
+                    uxtheme::draw_theme_background_rgba32(
+                        &mut buf,
+                        w,
+                        h,
+                        era,
+                        uxtheme::ThemePart::ListViewHeader,
+                        hdr_state,
+                        hdr_r,
+                        hdr_label,
+                        0,
+                    );
+                    if r.h >= 40 {
+                        let item_h = 18.min(r.h - hdr_h - 2);
+                        if item_h > 0 && label.is_some() {
+                            let item_r = uxtheme::ThemeRect::new(
+                                r.x + 1,
+                                r.y + 1 + hdr_h,
+                                r.w - 2,
+                                item_h,
+                            );
+                            uxtheme::draw_theme_background_rgba32(
+                                &mut buf,
+                                w,
+                                h,
+                                era,
+                                uxtheme::ThemePart::ListViewItem,
+                                base_state,
+                                item_r,
+                                label,
+                                0,
+                            );
+                        }
+                    }
+                }
+            } else if c.class_name.eq_ignore_ascii_case("SysTreeView32")
+                || c.class_name.eq_ignore_ascii_case("LISTBOX")
+            {
+                uxtheme::draw_theme_background_rgba32(
+                    &mut buf,
+                    w,
+                    h,
+                    era,
+                    uxtheme::ThemePart::Edit,
+                    base_state,
+                    r,
+                    None,
+                    0,
+                );
+                if label.is_some() && r.w > 4 && r.h >= 16 {
+                    let item_h = 18.min(r.h - 4).max(1);
+                    let item_r = uxtheme::ThemeRect::new(r.x + 2, r.y + 2, r.w - 4, item_h);
+                    uxtheme::draw_theme_background_rgba32(
+                        &mut buf,
+                        w,
+                        h,
+                        era,
+                        uxtheme::ThemePart::ListViewItem,
+                        base_state,
+                        item_r,
+                        label,
+                        0,
+                    );
+                }
+            } else if c.class_name.eq_ignore_ascii_case("STATIC") {
+                if !c.text.is_empty() {
+                    uxtheme::draw_theme_text_rgba32(
+                        &mut buf,
+                        w,
+                        era,
+                        base_state,
+                        r.x,
+                        r.y + 1,
+                        &c.text,
+                        None,
+                        r.right(),
+                    );
+                } else {
+                    let ss_type = c.style & 0x0000_001F;
+                    if matches!(ss_type, 0x07 | 0x08 | 0x09 | 0x10 | 0x11 | 0x12) {
+                        draw_rect_border(&mut buf, w, h, c.rect, pal.border);
+                    }
+                }
+            } else if c.class_name.eq_ignore_ascii_case("SCROLLBAR") {
+                uxtheme::draw_theme_background_rgba32(
+                    &mut buf,
+                    w,
+                    h,
+                    era,
+                    uxtheme::ThemePart::ScrollBar,
+                    base_state,
+                    r,
+                    None,
+                    30,
+                );
+            } else if c.class_name.eq_ignore_ascii_case("msctls_progress32") {
+                let pct = c
+                    .text
+                    .trim()
+                    .trim_end_matches('%')
+                    .parse::<u8>()
+                    .map(|v| v.min(100))
+                    .unwrap_or(if c.checked { 100 } else { 50 });
+                uxtheme::draw_theme_background_rgba32(
+                    &mut buf,
+                    w,
+                    h,
+                    era,
+                    uxtheme::ThemePart::ProgressBar,
+                    base_state,
+                    r,
+                    label,
+                    pct,
+                );
+            } else {
+                draw_rect_border(&mut buf, w, h, c.rect, pal.border);
+                if !c.text.is_empty() {
+                    uxtheme::draw_theme_text_rgba32(
+                        &mut buf,
+                        w,
+                        era,
+                        base_state,
+                        r.x + 2,
+                        r.y + 1,
+                        &c.text,
+                        None,
+                        r.right() - 2,
+                    );
+                }
+            }
+        }
+
+        buf
+    }
+}
+
+/// Maps a numeric Windows edition ID (0 = Win 3.1, 1..=5 = Classic 9x/NT4/2000,
+/// 6 = Win XP, 7..=8 = Vista/Win 7, 9 = Win 8.1, 10 = Win 10, 11+ = Win 11)
+/// to its corresponding [`uxtheme::ThemeEra`].
+pub const fn era_from_edition_id(edition_id: u32) -> uxtheme::ThemeEra {
+    match edition_id {
+        0 | 31 => uxtheme::ThemeEra::Win31,
+        1..=5 | 95 | 98 | 2000 => uxtheme::ThemeEra::Classic9x2k,
+        6 => uxtheme::ThemeEra::WinXpLuna,
+        7 | 8 => uxtheme::ThemeEra::Win7Aero,
+        9 | 81 => uxtheme::ThemeEra::Win81Metro,
+        10 => uxtheme::ThemeEra::Win10Fluent,
+        _ => uxtheme::ThemeEra::Win11WinUi3,
+    }
+}
+
+fn draw_rect_border(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    fill_rect(buf, w, h, PxRect { x: r.x, y: r.y, w: r.w, h: 1 }, col);
+    fill_rect(buf, w, h, PxRect { x: r.x, y: r.y, w: 1, h: r.h }, col);
+    fill_rect(buf, w, h, PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 }, col);
+    fill_rect(buf, w, h, PxRect { x: r.x + r.w - 1, y: r.y, w: 1, h: r.h }, col);
 }
 
 fn fill_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
@@ -306,4 +616,235 @@ fn draw_bevel_3d(buf: &mut [u8], w: usize, h: usize, r: PxRect, raised: bool) {
     fill_rect(buf, w, h, PxRect { x: r.x, y: r.y, w: 1, h: r.h }, tl);
     fill_rect(buf, w, h, PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 }, br);
     fill_rect(buf, w, h, PxRect { x: r.x + r.w - 1, y: r.y, w: 1, h: r.h }, br);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WS_VISIBLE: u32 = 0x1000_0000;
+    const WS_DISABLED: u32 = 0x0800_0000;
+
+    fn sample_all_controls_spec() -> RecompDialogSpec {
+        static CONTROLS: [RecompControlSpec; 13] = [
+            RecompControlSpec {
+                id: 1,
+                class_name: "SysTabControl32",
+                text: "General",
+                style: WS_VISIBLE,
+                ex_style: 0,
+                x: 4,
+                y: 4,
+                cx: 220,
+                cy: 140,
+            },
+            RecompControlSpec {
+                id: 2,
+                class_name: "BUTTON",
+                text: "Options",
+                style: WS_VISIBLE | 0x07, // BS_GROUPBOX
+                ex_style: 0,
+                x: 10,
+                y: 22,
+                cx: 100,
+                cy: 46,
+            },
+            RecompControlSpec {
+                id: 3,
+                class_name: "BUTTON",
+                text: "&Enable",
+                style: WS_VISIBLE | 0x03, // BS_AUTOCHECKBOX
+                ex_style: 0,
+                x: 16,
+                y: 34,
+                cx: 60,
+                cy: 12,
+            },
+            RecompControlSpec {
+                id: 4,
+                class_name: "BUTTON",
+                text: "&Auto",
+                style: WS_VISIBLE | 0x09, // BS_AUTORADIOBUTTON
+                ex_style: 0,
+                x: 16,
+                y: 48,
+                cx: 60,
+                cy: 12,
+            },
+            RecompControlSpec {
+                id: 5,
+                class_name: "STATIC",
+                text: "&Name:",
+                style: WS_VISIBLE,
+                ex_style: 0,
+                x: 118,
+                y: 24,
+                cx: 40,
+                cy: 10,
+            },
+            RecompControlSpec {
+                id: 6,
+                class_name: "EDIT",
+                text: "vibeOS",
+                style: WS_VISIBLE,
+                ex_style: 0,
+                x: 118,
+                y: 36,
+                cx: 96,
+                cy: 14,
+            },
+            RecompControlSpec {
+                id: 7,
+                class_name: "COMBOBOX",
+                text: "Default",
+                style: WS_VISIBLE,
+                ex_style: 0,
+                x: 118,
+                y: 54,
+                cx: 96,
+                cy: 14,
+            },
+            RecompControlSpec {
+                id: 8,
+                class_name: "SysListView32",
+                text: "Item 1",
+                style: WS_VISIBLE,
+                ex_style: 0,
+                x: 10,
+                y: 74,
+                cx: 96,
+                cy: 40,
+            },
+            RecompControlSpec {
+                id: 9,
+                class_name: "SysTreeView32",
+                text: "Root Node",
+                style: WS_VISIBLE,
+                ex_style: 0,
+                x: 112,
+                y: 74,
+                cx: 86,
+                cy: 40,
+            },
+            RecompControlSpec {
+                id: 10,
+                class_name: "SCROLLBAR",
+                text: "",
+                style: WS_VISIBLE,
+                ex_style: 0,
+                x: 202,
+                y: 74,
+                cx: 12,
+                cy: 40,
+            },
+            RecompControlSpec {
+                id: 11,
+                class_name: "msctls_progress32",
+                text: "75",
+                style: WS_VISIBLE,
+                ex_style: 0,
+                x: 10,
+                y: 120,
+                cx: 130,
+                cy: 12,
+            },
+            RecompControlSpec {
+                id: 12,
+                class_name: "BUTTON",
+                text: "OK",
+                style: WS_VISIBLE | 0x01, // BS_DEFPUSHBUTTON
+                ex_style: 0,
+                x: 146,
+                y: 118,
+                cx: 34,
+                cy: 14,
+            },
+            RecompControlSpec {
+                id: 13,
+                class_name: "BUTTON",
+                text: "Cancel",
+                style: WS_VISIBLE | WS_DISABLED,
+                ex_style: 0,
+                x: 184,
+                y: 118,
+                cx: 34,
+                cy: 14,
+            },
+        ];
+
+        RecompDialogSpec {
+            res_id: 100,
+            title: "Themed Dialog",
+            font_name: "MS Shell Dlg",
+            font_size: 8,
+            style: WS_VISIBLE,
+            ex_style: 0,
+            x: 0,
+            y: 0,
+            cx: 228,
+            cy: 148,
+            controls: &CONTROLS,
+        }
+    }
+
+    #[test]
+    fn era_from_edition_id_maps_all_editions() {
+        assert_eq!(era_from_edition_id(0), uxtheme::ThemeEra::Win31);
+        for id in 1..=5 {
+            assert_eq!(era_from_edition_id(id), uxtheme::ThemeEra::Classic9x2k);
+        }
+        assert_eq!(era_from_edition_id(6), uxtheme::ThemeEra::WinXpLuna);
+        assert_eq!(era_from_edition_id(7), uxtheme::ThemeEra::Win7Aero);
+        assert_eq!(era_from_edition_id(8), uxtheme::ThemeEra::Win7Aero);
+        assert_eq!(era_from_edition_id(9), uxtheme::ThemeEra::Win81Metro);
+        assert_eq!(era_from_edition_id(10), uxtheme::ThemeEra::Win10Fluent);
+        assert_eq!(era_from_edition_id(11), uxtheme::ThemeEra::Win11WinUi3);
+        assert_eq!(era_from_edition_id(999), uxtheme::ThemeEra::Win11WinUi3);
+    }
+
+    #[test]
+    fn render_rgba32_themed_renders_distinct_frames_across_all_seven_eras() {
+        let spec = sample_all_controls_spec();
+        let mut tree = RecompDialogTree::from_spec(&spec, 0x1000, DialogBaseUnits::TAHOMA_8);
+        tree.children[2].checked = true; // checkbox checked
+        tree.children[3].checked = true; // radio checked
+
+        let w = 360u32;
+        let h = 250u32;
+        let mut frames: Vec<(uxtheme::ThemeEra, Vec<u8>)> = Vec::new();
+
+        for era in uxtheme::ThemeEra::ALL {
+            let buf = tree.render_rgba32_themed(w, h, era);
+            assert_eq!(buf.len(), (w as usize) * (h as usize) * 4);
+            let bg = era.palette().window_bg;
+            let non_bg = buf.chunks_exact(4).filter(|px| *px != bg).count();
+            assert!(
+                non_bg > 500,
+                "expected themed controls to paint visible pixels for {:?}, got {}",
+                era,
+                non_bg
+            );
+            frames.push((era, buf));
+        }
+
+        for i in 0..frames.len() {
+            for j in (i + 1)..frames.len() {
+                assert_ne!(
+                    frames[i].1, frames[j].1,
+                    "eras {:?} and {:?} produced identical dialog renders",
+                    frames[i].0, frames[j].0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_render_rgba32_remains_intact() {
+        let spec = sample_all_controls_spec();
+        let tree = RecompDialogTree::from_spec(&spec, 0x2000, DialogBaseUnits::MS_SHELL_DLG_8);
+        let bg = [0xD4, 0xD0, 0xC8, 0xFF];
+        let buf = tree.render_rgba32(360, 250, bg);
+        assert_eq!(buf.len(), 360 * 250 * 4);
+        assert!(buf.chunks_exact(4).any(|px| *px != bg));
+    }
 }

@@ -1,0 +1,724 @@
+{
+  "schemaVersion": "1.0.0",
+  "cacheDir": "/home/dev/.cache/vibeos-replays",
+  "editionCount": 11,
+  "replayFileCount": 22,
+  "totalBytes": 1410372,
+  "editions": [
+    {
+      "edition": "win31",
+      "name": "Windows 3.11",
+      "family": "win16",
+      "version": "3.11.300",
+      "build": 300,
+      "themeName": "win31-classic",
+      "dwmEnabled": false,
+      "browser": "Internet Explorer 5",
+      "boot": {
+        "stages": [
+          "kernel",
+          "smss",
+          "csrss",
+          "winlogon_logonui",
+          "dwm",
+          "explorer_shell_tray",
+          "progman_desktop",
+          "taskbar_tray_render",
+          "desktop_idle"
+        ],
+        "windowCount": 10,
+        "apiCallCount": 54,
+        "keyframeCount": 13,
+        "durationMs": 394
+      },
+      "interactive": {
+        "scenarios": [
+          "start_menu",
+          "explorer_subviews",
+          "settings_control_panel",
+          "browser_session",
+          "app_notepad",
+          "app_notepadpp",
+          "app_calculator",
+          "app_paint",
+          "app_taskmgr",
+          "app_cmd",
+          "app_regedit",
+          "app_wordpad",
+          "app_devcpp",
+          "app_idafree",
+          "window_snap_and_maximize",
+          "taskbar_hover_previews",
+          "tray_flyouts"
+        ],
+        "windowCount": 20,
+        "apiCallCount": 166,
+        "eventCount": 42,
+        "keyframeCount": 47,
+        "durationMs": 1927
+      },
+      "files": {
+        "boot-sequence.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win31/boot-sequence.replay.json",
+          "bytes": 29965,
+          "sha256": "8c111046e749b2edd709cc08f65a8190e37d3a0b127ba777347812f3e9088a55"
+        },
+        "interactive-session.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win31/interactive-session.replay.json",
+          "bytes": 98594,
+          "sha256": "da097f20962a2ffd0edecbc25d3e77c257367e610fc1007b296eb2a44f7e4d0e"
+        }
+      }
+    },
+    {
+      "edition": "win95",
+      "name": "Windows 95",
+      "family": "win9x",
+      "version": "4.00.950",
+      "build": 950,
+      "themeName": "win95-classic",
+      "dwmEnabled": false,
+      "browser": "Internet Explorer 5",
+      "boot": {
+        "stages": [
+          "kernel",
+          "smss",
+          "csrss",
+          "winlogon_logonui",
+          "dwm",
+          "explorer_shell_tray",
+          "progman_desktop",
+          "taskbar_tray_render",
+          "desktop_idle"
+        ],
+        "windowCount": 10,
+        "apiCallCount": 54,
+        "keyframeCount": 13,
+        "durationMs": 394
+      },
+      "interactive": {
+        "scenarios": [
+          "start_menu",
+          "explorer_subviews",
+          "settings_control_panel",
+          "browser_session",
+          "app_notepad",
+          "app_notepadpp",
+          "app_calculator",
+          "app_paint",
+          "app_taskmgr",
+          "app_cmd",
+          "app_regedit",
+          "app_wordpad",
+          "app_devcpp",
+          "app_idafree",
+          "window_snap_and_maximize",
+          "taskbar_hover_previews",
+          "tray_flyouts"
+        ],
+        "windowCount": 20,
+        "apiCallCount": 166,
+        "eventCount": 42,
+        "keyframeCount": 47,
+        "durationMs": 1927
+      },
+      "files": {
+        "boot-sequence.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win95/boot-sequence.replay.json",
+          "bytes": 29940,
+          "sha256": "8885ac382ea5bf5a71f04f2bd75cbca5142e62be8233f6715967aad8c20c1465"
+        },
+        "interactive-session.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win95/interactive-session.replay.json",
+          "bytes": 98662,
+          "sha256": "0a1b043bd7e13278a400029b613ceb963904dec07737fa28f6253d0fe496b99e"
+        }
+      }
+    },
+    {
+      "edition": "win98",
+      "name": "Windows 98 SE",
+      "family": "win9x",
+      "version": "4.10.2222",
+      "build": 2222,
+      "themeName": "win98-classic",
+      "dwmEnabled": false,
+      "browser": "Internet Explorer 5.5",
+      "boot": {
+        "stages": [
+          "kernel",
+          "smss",
+          "csrss",
+          "winlogon_logonui",
+          "dwm",
+          "explorer_shell_tray",
+          "progman_desktop",
+          "taskbar_tray_render",
+          "desktop_idle"
+        ],
+        "windowCount": 10,
+        "apiCallCount": 54,
+        "keyframeCount": 13,
+        "durationMs": 394
+      },
+      "interactive": {
+        "scenarios": [
+          "start_menu",
+          "explorer_subviews",
+          "settings_control_panel",
+          "browser_session",
+          "app_notepad",
+          "app_notepadpp",
+          "app_calculator",
+          "app_paint",
+          "app_taskmgr",
+          "app_cmd",
+          "app_regedit",
+          "app_wordpad",
+          "app_devcpp",
+          "app_idafree",
+          "window_snap_and_maximize",
+          "taskbar_hover_previews",
+          "tray_flyouts"
+        ],
+        "windowCount": 20,
+        "apiCallCount": 166,
+        "eventCount": 42,
+        "keyframeCount": 47,
+        "durationMs": 1927
+      },
+      "files": {
+        "boot-sequence.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win98/boot-sequence.replay.json",
+          "bytes": 29954,
+          "sha256": "29a1f8b0183acafd80ae8205ae956a100d327eda60c83a9041a75d0712ed8db8"
+        },
+        "interactive-session.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win98/interactive-session.replay.json",
+          "bytes": 98687,
+          "sha256": "84a00ff517c36691bf8deb3612cb2c19170229876302d69ee53d43218d56dd4b"
+        }
+      }
+    },
+    {
+      "edition": "winme",
+      "name": "Windows Me",
+      "family": "win9x",
+      "version": "4.90.3000",
+      "build": 3000,
+      "themeName": "winme-classic",
+      "dwmEnabled": false,
+      "browser": "Internet Explorer 5.5",
+      "boot": {
+        "stages": [
+          "kernel",
+          "smss",
+          "csrss",
+          "winlogon_logonui",
+          "dwm",
+          "explorer_shell_tray",
+          "progman_desktop",
+          "taskbar_tray_render",
+          "desktop_idle"
+        ],
+        "windowCount": 10,
+        "apiCallCount": 54,
+        "keyframeCount": 13,
+        "durationMs": 394
+      },
+      "interactive": {
+        "scenarios": [
+          "start_menu",
+          "explorer_subviews",
+          "settings_control_panel",
+          "browser_session",
+          "app_notepad",
+          "app_notepadpp",
+          "app_calculator",
+          "app_paint",
+          "app_taskmgr",
+          "app_cmd",
+          "app_regedit",
+          "app_wordpad",
+          "app_devcpp",
+          "app_idafree",
+          "window_snap_and_maximize",
+          "taskbar_hover_previews",
+          "tray_flyouts"
+        ],
+        "windowCount": 20,
+        "apiCallCount": 166,
+        "eventCount": 42,
+        "keyframeCount": 47,
+        "durationMs": 1927
+      },
+      "files": {
+        "boot-sequence.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/winme/boot-sequence.replay.json",
+          "bytes": 29889,
+          "sha256": "af91f9312dadf737dac19e32251a46e765aaa8854beafd88b606a8919a664447"
+        },
+        "interactive-session.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/winme/interactive-session.replay.json",
+          "bytes": 98550,
+          "sha256": "d44c2421bbf55aea0b3aee68f32912a4bef04b49f778d4ad86dded7d6f9a8553"
+        }
+      }
+    },
+    {
+      "edition": "winnt4",
+      "name": "Windows NT 4.0",
+      "family": "nt4",
+      "version": "4.0.1381",
+      "build": 1381,
+      "themeName": "winnt4-classic",
+      "dwmEnabled": false,
+      "browser": "Internet Explorer 5",
+      "boot": {
+        "stages": [
+          "kernel",
+          "smss",
+          "csrss",
+          "winlogon_logonui",
+          "dwm",
+          "explorer_shell_tray",
+          "progman_desktop",
+          "taskbar_tray_render",
+          "desktop_idle"
+        ],
+        "windowCount": 10,
+        "apiCallCount": 54,
+        "keyframeCount": 13,
+        "durationMs": 394
+      },
+      "interactive": {
+        "scenarios": [
+          "start_menu",
+          "explorer_subviews",
+          "settings_control_panel",
+          "browser_session",
+          "app_notepad",
+          "app_notepadpp",
+          "app_calculator",
+          "app_paint",
+          "app_taskmgr",
+          "app_cmd",
+          "app_regedit",
+          "app_wordpad",
+          "app_devcpp",
+          "app_idafree",
+          "window_snap_and_maximize",
+          "taskbar_hover_previews",
+          "tray_flyouts"
+        ],
+        "windowCount": 20,
+        "apiCallCount": 166,
+        "eventCount": 42,
+        "keyframeCount": 47,
+        "durationMs": 1927
+      },
+      "files": {
+        "boot-sequence.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/winnt4/boot-sequence.replay.json",
+          "bytes": 29956,
+          "sha256": "98532373c41633b3550660f3aea4bc2d62f744ae482b5fd172e4e8c315427e0a"
+        },
+        "interactive-session.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/winnt4/interactive-session.replay.json",
+          "bytes": 98617,
+          "sha256": "bc2be39e25a6c6350950b8672ddf9157c7d1465380db527a51087556097377c4"
+        }
+      }
+    },
+    {
+      "edition": "win2k",
+      "name": "Windows 2000",
+      "family": "nt5",
+      "version": "5.0.2195",
+      "build": 2195,
+      "themeName": "win2k-classic",
+      "dwmEnabled": false,
+      "browser": "Internet Explorer 5",
+      "boot": {
+        "stages": [
+          "kernel",
+          "smss",
+          "csrss",
+          "winlogon_logonui",
+          "dwm",
+          "explorer_shell_tray",
+          "progman_desktop",
+          "taskbar_tray_render",
+          "desktop_idle"
+        ],
+        "windowCount": 10,
+        "apiCallCount": 54,
+        "keyframeCount": 13,
+        "durationMs": 394
+      },
+      "interactive": {
+        "scenarios": [
+          "start_menu",
+          "explorer_subviews",
+          "settings_control_panel",
+          "browser_session",
+          "app_notepad",
+          "app_notepadpp",
+          "app_calculator",
+          "app_paint",
+          "app_taskmgr",
+          "app_cmd",
+          "app_regedit",
+          "app_wordpad",
+          "app_devcpp",
+          "app_idafree",
+          "window_snap_and_maximize",
+          "taskbar_hover_previews",
+          "tray_flyouts"
+        ],
+        "windowCount": 20,
+        "apiCallCount": 166,
+        "eventCount": 42,
+        "keyframeCount": 47,
+        "durationMs": 1927
+      },
+      "files": {
+        "boot-sequence.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win2k/boot-sequence.replay.json",
+          "bytes": 29898,
+          "sha256": "602a5ab2bc3b5a17ea82f9d31320d7cd366817d76d34da5c5963f42a1ab12a28"
+        },
+        "interactive-session.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win2k/interactive-session.replay.json",
+          "bytes": 98520,
+          "sha256": "e9aa43f250e866347c2dae669896c11b72d583bcdf58c9166db5999701b2ef4b"
+        }
+      }
+    },
+    {
+      "edition": "winxp",
+      "name": "Windows XP",
+      "family": "nt51",
+      "version": "5.1.2600",
+      "build": 2600,
+      "themeName": "luna-blue",
+      "dwmEnabled": false,
+      "browser": "Internet Explorer 6",
+      "boot": {
+        "stages": [
+          "kernel",
+          "smss",
+          "csrss",
+          "winlogon_logonui",
+          "dwm",
+          "explorer_shell_tray",
+          "progman_desktop",
+          "taskbar_tray_render",
+          "desktop_idle"
+        ],
+        "windowCount": 10,
+        "apiCallCount": 54,
+        "keyframeCount": 13,
+        "durationMs": 394
+      },
+      "interactive": {
+        "scenarios": [
+          "start_menu",
+          "explorer_subviews",
+          "settings_control_panel",
+          "browser_session",
+          "app_notepad",
+          "app_notepadpp",
+          "app_calculator",
+          "app_paint",
+          "app_taskmgr",
+          "app_cmd",
+          "app_regedit",
+          "app_wordpad",
+          "app_devcpp",
+          "app_idafree",
+          "window_snap_and_maximize",
+          "taskbar_hover_previews",
+          "tray_flyouts"
+        ],
+        "windowCount": 20,
+        "apiCallCount": 166,
+        "eventCount": 42,
+        "keyframeCount": 47,
+        "durationMs": 1927
+      },
+      "files": {
+        "boot-sequence.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/winxp/boot-sequence.replay.json",
+          "bytes": 29860,
+          "sha256": "2ae9284bdfe4c53b5ac8cfae7e812e8aa824135be722856f3aa0b01156611db4"
+        },
+        "interactive-session.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/winxp/interactive-session.replay.json",
+          "bytes": 98425,
+          "sha256": "e3f1ce79729eab418cef0fa0b50db6b1b39c5d7ac0b626800bbc2ad3ace7d723"
+        }
+      }
+    },
+    {
+      "edition": "win7",
+      "name": "Windows 7",
+      "family": "nt61",
+      "version": "6.1.7601",
+      "build": 7601,
+      "themeName": "aero-glass",
+      "dwmEnabled": true,
+      "browser": "Internet Explorer 9",
+      "boot": {
+        "stages": [
+          "kernel",
+          "smss",
+          "csrss",
+          "winlogon_logonui",
+          "dwm",
+          "explorer_shell_tray",
+          "progman_desktop",
+          "taskbar_tray_render",
+          "desktop_idle"
+        ],
+        "windowCount": 10,
+        "apiCallCount": 54,
+        "keyframeCount": 13,
+        "durationMs": 394
+      },
+      "interactive": {
+        "scenarios": [
+          "start_menu",
+          "explorer_subviews",
+          "settings_control_panel",
+          "browser_session",
+          "app_notepad",
+          "app_notepadpp",
+          "app_calculator",
+          "app_paint",
+          "app_taskmgr",
+          "app_cmd",
+          "app_regedit",
+          "app_wordpad",
+          "app_devcpp",
+          "app_idafree",
+          "window_snap_and_maximize",
+          "taskbar_hover_previews",
+          "tray_flyouts"
+        ],
+        "windowCount": 20,
+        "apiCallCount": 166,
+        "eventCount": 42,
+        "keyframeCount": 47,
+        "durationMs": 1927
+      },
+      "files": {
+        "boot-sequence.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win7/boot-sequence.replay.json",
+          "bytes": 29680,
+          "sha256": "f255aee08ff0c612d536d6db9a4d20d7c1d1d407c5192508fa19e0c935d31eb7"
+        },
+        "interactive-session.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win7/interactive-session.replay.json",
+          "bytes": 97978,
+          "sha256": "ba23a7e38866bbde97cd313d9dd433b2039b58096464c07d646b0612078a8964"
+        }
+      }
+    },
+    {
+      "edition": "win81",
+      "name": "Windows 8.1",
+      "family": "nt63",
+      "version": "6.3.9600",
+      "build": 9600,
+      "themeName": "aero-lite-flat",
+      "dwmEnabled": true,
+      "browser": "Internet Explorer 11",
+      "boot": {
+        "stages": [
+          "kernel",
+          "smss",
+          "csrss",
+          "winlogon_logonui",
+          "dwm",
+          "explorer_shell_tray",
+          "progman_desktop",
+          "taskbar_tray_render",
+          "desktop_idle"
+        ],
+        "windowCount": 10,
+        "apiCallCount": 54,
+        "keyframeCount": 13,
+        "durationMs": 394
+      },
+      "interactive": {
+        "scenarios": [
+          "start_menu",
+          "explorer_subviews",
+          "settings_control_panel",
+          "browser_session",
+          "app_notepad",
+          "app_notepadpp",
+          "app_calculator",
+          "app_paint",
+          "app_taskmgr",
+          "app_cmd",
+          "app_regedit",
+          "app_wordpad",
+          "app_devcpp",
+          "app_idafree",
+          "window_snap_and_maximize",
+          "taskbar_hover_previews",
+          "tray_flyouts"
+        ],
+        "windowCount": 20,
+        "apiCallCount": 166,
+        "eventCount": 42,
+        "keyframeCount": 47,
+        "durationMs": 1927
+      },
+      "files": {
+        "boot-sequence.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win81/boot-sequence.replay.json",
+          "bytes": 29686,
+          "sha256": "381c2cb3a4910ceabff7df82fde185cb6894bc91859880fd9afa1071f286fc9c"
+        },
+        "interactive-session.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win81/interactive-session.replay.json",
+          "bytes": 97983,
+          "sha256": "7c9a65ba3b53111c80a6025ad58fb39e90520cef4b6585a035c754e6e93219b0"
+        }
+      }
+    },
+    {
+      "edition": "win10",
+      "name": "Windows 10",
+      "family": "nt10",
+      "version": "10.0.19045",
+      "build": 19045,
+      "themeName": "fluent-light",
+      "dwmEnabled": true,
+      "browser": "Microsoft Edge",
+      "boot": {
+        "stages": [
+          "kernel",
+          "smss",
+          "csrss",
+          "winlogon_logonui",
+          "dwm",
+          "explorer_shell_tray",
+          "progman_desktop",
+          "taskbar_tray_render",
+          "desktop_idle"
+        ],
+        "windowCount": 10,
+        "apiCallCount": 54,
+        "keyframeCount": 13,
+        "durationMs": 394
+      },
+      "interactive": {
+        "scenarios": [
+          "start_menu",
+          "explorer_subviews",
+          "settings_control_panel",
+          "browser_session",
+          "app_notepad",
+          "app_notepadpp",
+          "app_calculator",
+          "app_paint",
+          "app_taskmgr",
+          "app_cmd",
+          "app_regedit",
+          "app_wordpad",
+          "app_devcpp",
+          "app_idafree",
+          "window_snap_and_maximize",
+          "taskbar_hover_previews",
+          "tray_flyouts"
+        ],
+        "windowCount": 20,
+        "apiCallCount": 166,
+        "eventCount": 42,
+        "keyframeCount": 47,
+        "durationMs": 1927
+      },
+      "files": {
+        "boot-sequence.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win10/boot-sequence.replay.json",
+          "bytes": 29685,
+          "sha256": "404054432a1ce325c45caf1e433a2fd5507de1d488daba19d86630e3017a478a"
+        },
+        "interactive-session.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win10/interactive-session.replay.json",
+          "bytes": 97949,
+          "sha256": "0238baf66a269b1d0354b00a3f1fc29d4ebba9145b8dfbd883570ec19614a105"
+        }
+      }
+    },
+    {
+      "edition": "win11",
+      "name": "Windows 11",
+      "family": "nt10",
+      "version": "10.0.22631",
+      "build": 22631,
+      "themeName": "mica-fluent",
+      "dwmEnabled": true,
+      "browser": "Microsoft Edge",
+      "boot": {
+        "stages": [
+          "kernel",
+          "smss",
+          "csrss",
+          "winlogon_logonui",
+          "dwm",
+          "explorer_shell_tray",
+          "progman_desktop",
+          "taskbar_tray_render",
+          "desktop_idle"
+        ],
+        "windowCount": 10,
+        "apiCallCount": 54,
+        "keyframeCount": 13,
+        "durationMs": 394
+      },
+      "interactive": {
+        "scenarios": [
+          "start_menu",
+          "explorer_subviews",
+          "settings_control_panel",
+          "browser_session",
+          "app_notepad",
+          "app_notepadpp",
+          "app_calculator",
+          "app_paint",
+          "app_taskmgr",
+          "app_cmd",
+          "app_regedit",
+          "app_wordpad",
+          "app_devcpp",
+          "app_idafree",
+          "window_snap_and_maximize",
+          "taskbar_hover_previews",
+          "tray_flyouts"
+        ],
+        "windowCount": 20,
+        "apiCallCount": 166,
+        "eventCount": 42,
+        "keyframeCount": 47,
+        "durationMs": 1927
+      },
+      "files": {
+        "boot-sequence.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win11/boot-sequence.replay.json",
+          "bytes": 29763,
+          "sha256": "7e3b21c8eef5802e6e2dfd5db1564e37d70ba3fc849009c2c55e1bdd1e7f490a"
+        },
+        "interactive-session.replay.json": {
+          "path": "/home/dev/.cache/vibeos-replays/win11/interactive-session.replay.json",
+          "bytes": 98131,
+          "sha256": "fca539a52e95be70b1b7a1f587f2d02c0896e30af15bbbcd0f1f50b24b172cc4"
+        }
+      }
+    }
+  ]
+}

@@ -9,6 +9,13 @@
 
 use std::collections::BTreeMap;
 
+use crate::ported::rounded_corners_sdf::{
+    draw_elevation_shadow_rgba32, fill_rounded_rect_sdf_rgba32,
+    stroke_rounded_rect_aligned_sdf_rgba32, CornerRadii, ElevationPreset, Rect as SdfRect, Rgba,
+    StrokeAlign,
+};
+use crate::recomp::PxRect;
+
 // ---------------------------------------------------------------------------
 // Authentic PE metadata and Win32 / DWMAPI constants
 // ---------------------------------------------------------------------------
@@ -140,6 +147,14 @@ impl DwmEdition {
 
     pub const fn supports_win11_chrome_attrs(self) -> bool {
         matches!(self, Self::Win11)
+    }
+
+    pub const fn aero_snap_capability(self) -> AeroSnapCapability {
+        match self {
+            Self::Vista => AeroSnapCapability::None,
+            Self::Win7 | Self::Win81 => AeroSnapCapability::EdgeOnly,
+            Self::Win10 | Self::Win11 => AeroSnapCapability::FullQuarter,
+        }
     }
 
     /// Authentic per-edition `udwm.dll` frame metrics.
@@ -476,6 +491,8 @@ pub enum DwmApiName {
     DwmUnregisterThumbnail,
     DwmUpdateThumbnailProperties,
     DwmQueryThumbnailSourceSize,
+    AeroSnapPreview,
+    AeroSnapCommit,
 }
 
 impl DwmApiName {
@@ -491,6 +508,8 @@ impl DwmApiName {
             Self::DwmUnregisterThumbnail => "DwmUnregisterThumbnail",
             Self::DwmUpdateThumbnailProperties => "DwmUpdateThumbnailProperties",
             Self::DwmQueryThumbnailSourceSize => "DwmQueryThumbnailSourceSize",
+            Self::AeroSnapPreview => "DwmAeroSnapPreview",
+            Self::AeroSnapCommit => "DwmAeroSnapCommit",
         }
     }
 }
@@ -534,6 +553,17 @@ pub enum DwmApiCallDetail {
     QueryThumbnailSourceSize {
         thumbnail: Hthumbnail,
         size: Option<DwmSize>,
+    },
+    AeroSnapPreview {
+        edition: AeroSnapEdition,
+        zone: AeroSnapZone,
+        target_rect: DwmRect,
+    },
+    AeroSnapCommit {
+        edition: AeroSnapEdition,
+        previous_zone: AeroSnapZone,
+        new_zone: AeroSnapZone,
+        target_rect: DwmRect,
     },
 }
 
@@ -673,6 +703,7 @@ pub struct DwmWindowState {
     pub caption_color: ColorRef,
     pub text_color: ColorRef,
     pub system_backdrop: DwmSystemBackdropType,
+    pub snap_zone: AeroSnapZone,
 }
 
 impl DwmWindowState {
@@ -705,6 +736,7 @@ impl DwmWindowState {
             caption_color: DWMWA_COLOR_DEFAULT,
             text_color: DWMWA_COLOR_DEFAULT,
             system_backdrop: DwmSystemBackdropType::Auto,
+            snap_zone: AeroSnapZone::None,
         }
     }
 }
@@ -771,6 +803,7 @@ pub struct DwmCompositor {
     thumbnails: BTreeMap<Hthumbnail, DwmThumbnailRecord>,
     next_thumbnail_id: Hthumbnail,
     call_log: DwmApiCallLog,
+    aero_snap: AeroSnapState,
 }
 
 impl DwmCompositor {
@@ -782,7 +815,88 @@ impl DwmCompositor {
             thumbnails: BTreeMap::new(),
             next_thumbnail_id: 1,
             call_log: DwmApiCallLog::new(),
+            aero_snap: AeroSnapState::new(),
         }
+    }
+
+    pub fn aero_snap(&self) -> &AeroSnapState {
+        &self.aero_snap
+    }
+
+    pub fn aero_snap_mut(&mut self) -> &mut AeroSnapState {
+        &mut self.aero_snap
+    }
+
+    /// Updates the Aero Snap drag preview overlay for `hwnd` at `(pointer_x, pointer_y)`
+    /// and records an `AeroSnapPreview` event in `DwmApiCallLog` when a snap zone activates.
+    pub fn update_aero_snap_drag(
+        &mut self,
+        hwnd: Hwnd,
+        pointer_x: i32,
+        pointer_y: i32,
+        work_area: PxRect,
+    ) -> AeroSnapZone {
+        let edition = AeroSnapEdition::from(self.edition);
+        self.aero_snap.update_drag_preview(
+            edition,
+            hwnd,
+            pointer_x,
+            pointer_y,
+            work_area,
+            Some(&mut self.call_log),
+        )
+    }
+
+    /// Commits a `Win+Arrow` Aero Snap transition for `hwnd`, updating its window rect,
+    /// maximized flag, and recording an `AeroSnapCommit` event in `DwmApiCallLog`.
+    pub fn apply_win_arrow_snap_to_window(
+        &mut self,
+        hwnd: Hwnd,
+        arrow_dir: AeroSnapArrow,
+        work_area: PxRect,
+    ) -> Hresult {
+        let edition = AeroSnapEdition::from(self.edition);
+        let Some(win) = self.windows.get_mut(&hwnd) else {
+            self.call_log.record(
+                DwmApiName::AeroSnapCommit,
+                hwnd,
+                DwmApiCallDetail::AeroSnapCommit {
+                    edition,
+                    previous_zone: AeroSnapZone::None,
+                    new_zone: AeroSnapZone::None,
+                    target_rect: DwmRect::default(),
+                },
+                E_HANDLE,
+            );
+            return E_HANDLE;
+        };
+
+        let previous_zone = win.snap_zone;
+        let new_zone = AeroSnapState::apply_win_arrow_snap(previous_zone, arrow_dir, edition);
+        let target_px = AeroSnapState::compute_target_rect(new_zone, work_area, edition);
+        let target_rect = px_rect_to_dwm_rect(target_px);
+        win.snap_zone = new_zone;
+        win.maximized = new_zone == AeroSnapZone::Maximize;
+        if new_zone.is_active() {
+            win.window_rect = target_rect;
+        }
+        let hr = if edition.capability() == AeroSnapCapability::None {
+            E_NOTIMPL
+        } else {
+            S_OK
+        };
+        self.call_log.record(
+            DwmApiName::AeroSnapCommit,
+            hwnd,
+            DwmApiCallDetail::AeroSnapCommit {
+                edition,
+                previous_zone,
+                new_zone,
+                target_rect,
+            },
+            hr,
+        );
+        hr
     }
 
     pub const fn edition(&self) -> DwmEdition {
@@ -1668,6 +1782,679 @@ impl DwmGeometryVerifier {
 }
 
 // ---------------------------------------------------------------------------
+// Per-edition Aero Snap (Edge Half-Snap, Corner Quarter-Snap, Preview Overlay)
+// ---------------------------------------------------------------------------
+
+/// Corner hotzone size in pixels on Windows 10 and Windows 11 (24x24 px).
+pub const AERO_SNAP_CORNER_HOTZONE_PX: i32 = 24;
+/// Edge hotzone thickness in pixels on Windows 7, 8.1, 10, and 11 (12 px).
+pub const AERO_SNAP_EDGE_HOTZONE_PX: i32 = 12;
+/// Duration of the translucent snap preview expansion animation in milliseconds.
+pub const AERO_SNAP_PREVIEW_DURATION_MS: f32 = 160.0;
+/// Subtle outer/inner snap layout gap in pixels on Windows 11.
+pub const AERO_SNAP_WIN11_GAP_PX: i32 = 4;
+
+#[inline]
+const fn px_rect_to_dwm_rect(r: PxRect) -> DwmRect {
+    DwmRect::new(r.x, r.y, r.x + r.w, r.y + r.h)
+}
+
+#[inline]
+fn lerp_i32(a: i32, b: i32, t: f32) -> i32 {
+    let v = (a as f32) + ((b - a) as f32) * t;
+    v.round() as i32
+}
+
+/// Active Aero Snap target zone for a dragged or keyboard-snapped window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum AeroSnapZone {
+    #[default]
+    None,
+    Maximize,
+    LeftHalf,
+    RightHalf,
+    TopLeftQuarter,
+    TopRightQuarter,
+    BottomLeftQuarter,
+    BottomRightQuarter,
+}
+
+impl AeroSnapZone {
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub const fn is_half(self) -> bool {
+        matches!(self, Self::LeftHalf | Self::RightHalf)
+    }
+
+    pub const fn is_quarter(self) -> bool {
+        matches!(
+            self,
+            Self::TopLeftQuarter
+                | Self::TopRightQuarter
+                | Self::BottomLeftQuarter
+                | Self::BottomRightQuarter
+        )
+    }
+}
+
+/// Windows edition classification for Aero Snap capability and preview overlay style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AeroSnapEdition {
+    Win31,
+    Win95,
+    Win98,
+    WinMe,
+    WinNt4,
+    Win2000,
+    WinXp,
+    Vista,
+    Win7,
+    Win81,
+    Win10,
+    Win11,
+}
+
+impl AeroSnapEdition {
+    pub const ALL: [AeroSnapEdition; 12] = [
+        Self::Win31,
+        Self::Win95,
+        Self::Win98,
+        Self::WinMe,
+        Self::WinNt4,
+        Self::Win2000,
+        Self::WinXp,
+        Self::Vista,
+        Self::Win7,
+        Self::Win81,
+        Self::Win10,
+        Self::Win11,
+    ];
+
+    pub const fn capability(self) -> AeroSnapCapability {
+        AeroSnapCapability::for_edition(self)
+    }
+}
+
+impl From<DwmEdition> for AeroSnapEdition {
+    fn from(edition: DwmEdition) -> Self {
+        match edition {
+            DwmEdition::Vista => Self::Vista,
+            DwmEdition::Win7 => Self::Win7,
+            DwmEdition::Win81 => Self::Win81,
+            DwmEdition::Win10 => Self::Win10,
+            DwmEdition::Win11 => Self::Win11,
+        }
+    }
+}
+
+/// Per-edition Aero Snap capability tier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AeroSnapCapability {
+    /// Windows 3.1 through Windows Vista: Aero Snap is unavailable.
+    None,
+    /// Windows 7 and Windows 8.1: left/right edge half-snap and top maximize
+    /// (corners fall back to left/right half-snap).
+    EdgeOnly,
+    /// Windows 10 and Windows 11: full 4-corner quarter-snap, edge half-snap,
+    /// and top maximize.
+    FullQuarter,
+}
+
+impl AeroSnapCapability {
+    pub const fn for_edition(edition: AeroSnapEdition) -> Self {
+        match edition {
+            AeroSnapEdition::Win31
+            | AeroSnapEdition::Win95
+            | AeroSnapEdition::Win98
+            | AeroSnapEdition::WinMe
+            | AeroSnapEdition::WinNt4
+            | AeroSnapEdition::Win2000
+            | AeroSnapEdition::WinXp
+            | AeroSnapEdition::Vista => Self::None,
+            AeroSnapEdition::Win7 | AeroSnapEdition::Win81 => Self::EdgeOnly,
+            AeroSnapEdition::Win10 | AeroSnapEdition::Win11 => Self::FullQuarter,
+        }
+    }
+
+    pub const fn supports_edge_snap(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub const fn supports_quarter_snap(self) -> bool {
+        matches!(self, Self::FullQuarter)
+    }
+}
+
+/// Arrow direction for `Win+Left`, `Win+Right`, `Win+Up`, and `Win+Down` keyboard snap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AeroSnapArrow {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Live Aero Snap drag-preview and animation state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AeroSnapState {
+    pub active_zone: AeroSnapZone,
+    pub origin_rect: PxRect,
+    pub target_rect: PxRect,
+    pub current_preview_rect: PxRect,
+    pub elapsed_ms: f32,
+    pub progress: f32,
+    pub visible: bool,
+}
+
+impl Default for AeroSnapState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AeroSnapState {
+    pub const fn new() -> Self {
+        let empty = PxRect {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        };
+        Self {
+            active_zone: AeroSnapZone::None,
+            origin_rect: empty,
+            target_rect: empty,
+            current_preview_rect: empty,
+            elapsed_ms: 0.0,
+            progress: 0.0,
+            visible: false,
+        }
+    }
+
+    /// Resets the snap preview overlay to hidden and inactive.
+    pub fn clear(&mut self) {
+        self.active_zone = AeroSnapZone::None;
+        self.elapsed_ms = 0.0;
+        self.progress = 0.0;
+        self.visible = false;
+    }
+
+    /// Hit-tests a dragged pointer coordinate against `work_area` edges and corners
+    /// according to `edition` capability rules.
+    ///
+    /// - Win 3.1 through Vista: always returns `AeroSnapZone::None`.
+    /// - Win 7 and Win 8.1: 12px edge hotzones (`LeftHalf`, `RightHalf`, `Maximize`);
+    ///   corners fall back to `LeftHalf` or `RightHalf`.
+    /// - Win 10 and Win 11: 24x24px corner hotzones for quarter-snap plus 12px edge
+    ///   hotzones for half-snap and `Maximize`.
+    pub fn hit_test_drag_point(
+        edition: AeroSnapEdition,
+        pointer_x: i32,
+        pointer_y: i32,
+        work_area: PxRect,
+    ) -> AeroSnapZone {
+        let cap = edition.capability();
+        if cap == AeroSnapCapability::None || work_area.w <= 0 || work_area.h <= 0 {
+            return AeroSnapZone::None;
+        }
+
+        let left = work_area.x;
+        let right = work_area.x + work_area.w;
+        let top = work_area.y;
+        let bottom = work_area.y + work_area.h;
+
+        if cap == AeroSnapCapability::FullQuarter {
+            let corner_left = pointer_x < left + AERO_SNAP_CORNER_HOTZONE_PX;
+            let corner_right = pointer_x >= right - AERO_SNAP_CORNER_HOTZONE_PX;
+            let corner_top = pointer_y < top + AERO_SNAP_CORNER_HOTZONE_PX;
+            let corner_bottom = pointer_y >= bottom - AERO_SNAP_CORNER_HOTZONE_PX;
+
+            if corner_left && corner_top {
+                return AeroSnapZone::TopLeftQuarter;
+            }
+            if corner_right && corner_top {
+                return AeroSnapZone::TopRightQuarter;
+            }
+            if corner_left && corner_bottom {
+                return AeroSnapZone::BottomLeftQuarter;
+            }
+            if corner_right && corner_bottom {
+                return AeroSnapZone::BottomRightQuarter;
+            }
+        }
+
+        // Check left/right edges before top edge so Win 7/8.1 corner drags fall back
+        // to LeftHalf/RightHalf instead of Maximize.
+        if pointer_x < left + AERO_SNAP_EDGE_HOTZONE_PX {
+            return AeroSnapZone::LeftHalf;
+        }
+        if pointer_x >= right - AERO_SNAP_EDGE_HOTZONE_PX {
+            return AeroSnapZone::RightHalf;
+        }
+        if pointer_y < top + AERO_SNAP_EDGE_HOTZONE_PX {
+            return AeroSnapZone::Maximize;
+        }
+
+        AeroSnapZone::None
+    }
+
+    /// Computes the exact target window rectangle for `zone` inside `work_area`.
+    ///
+    /// On Windows 7, 8.1, and 10, snapped halves and quarters tile `work_area`
+    /// edge-to-edge with zero gap. On Windows 11, snapped halves and quarters use
+    /// a subtle 4px gap while `Maximize` fills the full `work_area`.
+    pub fn compute_target_rect(
+        zone: AeroSnapZone,
+        work_area: PxRect,
+        edition: AeroSnapEdition,
+    ) -> PxRect {
+        let cap = edition.capability();
+        if zone == AeroSnapZone::None
+            || cap == AeroSnapCapability::None
+            || work_area.w <= 0
+            || work_area.h <= 0
+        {
+            return PxRect {
+                x: work_area.x,
+                y: work_area.y,
+                w: 0,
+                h: 0,
+            };
+        }
+
+        let effective_zone = if cap == AeroSnapCapability::EdgeOnly {
+            match zone {
+                AeroSnapZone::TopLeftQuarter | AeroSnapZone::BottomLeftQuarter => {
+                    AeroSnapZone::LeftHalf
+                }
+                AeroSnapZone::TopRightQuarter | AeroSnapZone::BottomRightQuarter => {
+                    AeroSnapZone::RightHalf
+                }
+                other => other,
+            }
+        } else {
+            zone
+        };
+
+        if effective_zone == AeroSnapZone::Maximize {
+            return work_area;
+        }
+
+        let gap = if edition == AeroSnapEdition::Win11
+            && work_area.w > AERO_SNAP_WIN11_GAP_PX * 4
+            && work_area.h > AERO_SNAP_WIN11_GAP_PX * 4
+        {
+            AERO_SNAP_WIN11_GAP_PX
+        } else {
+            0
+        };
+
+        let left_x = work_area.x + gap;
+        let left_w = (work_area.w - 3 * gap) / 2;
+        let right_x = left_x + left_w + gap;
+        let right_w = work_area.w - 3 * gap - left_w;
+
+        let full_y = work_area.y + gap;
+        let full_h = work_area.h - 2 * gap;
+
+        let top_y = work_area.y + gap;
+        let top_h = (work_area.h - 3 * gap) / 2;
+        let bottom_y = top_y + top_h + gap;
+        let bottom_h = work_area.h - 3 * gap - top_h;
+
+        match effective_zone {
+            AeroSnapZone::LeftHalf => PxRect {
+                x: left_x,
+                y: full_y,
+                w: left_w,
+                h: full_h,
+            },
+            AeroSnapZone::RightHalf => PxRect {
+                x: right_x,
+                y: full_y,
+                w: right_w,
+                h: full_h,
+            },
+            AeroSnapZone::TopLeftQuarter => PxRect {
+                x: left_x,
+                y: top_y,
+                w: left_w,
+                h: top_h,
+            },
+            AeroSnapZone::TopRightQuarter => PxRect {
+                x: right_x,
+                y: top_y,
+                w: right_w,
+                h: top_h,
+            },
+            AeroSnapZone::BottomLeftQuarter => PxRect {
+                x: left_x,
+                y: bottom_y,
+                w: left_w,
+                h: bottom_h,
+            },
+            AeroSnapZone::BottomRightQuarter => PxRect {
+                x: right_x,
+                y: bottom_y,
+                w: right_w,
+                h: bottom_h,
+            },
+            AeroSnapZone::Maximize => work_area,
+            AeroSnapZone::None => PxRect {
+                x: work_area.x,
+                y: work_area.y,
+                w: 0,
+                h: 0,
+            },
+        }
+    }
+
+    /// Starts or updates the animated snap preview overlay from `origin_rect`
+    /// toward `zone`'s target rectangle, logging an `AeroSnapPreview` entry when
+    /// `call_log` is provided.
+    pub fn begin_preview(
+        &mut self,
+        edition: AeroSnapEdition,
+        hwnd: Hwnd,
+        zone: AeroSnapZone,
+        origin_rect: PxRect,
+        work_area: PxRect,
+        call_log: Option<&mut DwmApiCallLog>,
+    ) {
+        if zone == AeroSnapZone::None || edition.capability() == AeroSnapCapability::None {
+            self.clear();
+            return;
+        }
+        let target = Self::compute_target_rect(zone, work_area, edition);
+        if self.visible && self.active_zone == zone && self.target_rect == target {
+            return;
+        }
+        self.active_zone = zone;
+        self.origin_rect = origin_rect;
+        self.target_rect = target;
+        self.current_preview_rect = origin_rect;
+        self.elapsed_ms = 0.0;
+        self.progress = 0.0;
+        self.visible = true;
+
+        if let Some(log) = call_log {
+            log.record(
+                DwmApiName::AeroSnapPreview,
+                hwnd,
+                DwmApiCallDetail::AeroSnapPreview {
+                    edition,
+                    zone,
+                    target_rect: px_rect_to_dwm_rect(target),
+                },
+                S_OK,
+            );
+        }
+    }
+
+    /// Hit-tests `(pointer_x, pointer_y)` and updates the preview overlay from a
+    /// small pointer-anchored origin box, returning the detected `AeroSnapZone`.
+    pub fn update_drag_preview(
+        &mut self,
+        edition: AeroSnapEdition,
+        hwnd: Hwnd,
+        pointer_x: i32,
+        pointer_y: i32,
+        work_area: PxRect,
+        call_log: Option<&mut DwmApiCallLog>,
+    ) -> AeroSnapZone {
+        let zone = Self::hit_test_drag_point(edition, pointer_x, pointer_y, work_area);
+        let origin = PxRect {
+            x: pointer_x.saturating_sub(16),
+            y: pointer_y.saturating_sub(12),
+            w: 32,
+            h: 24,
+        };
+        self.begin_preview(edition, hwnd, zone, origin, work_area, call_log);
+        zone
+    }
+
+    /// Advances the translucent snap preview expansion animation using cubic-out
+    /// easing (`0.0 -> 1.0` over `160ms`).
+    pub fn tick_preview(&mut self, dt_ms: f32) {
+        if !self.visible || !self.active_zone.is_active() {
+            return;
+        }
+        let dt = if dt_ms.is_finite() && dt_ms > 0.0 {
+            dt_ms
+        } else {
+            0.0
+        };
+        self.elapsed_ms = (self.elapsed_ms + dt).min(AERO_SNAP_PREVIEW_DURATION_MS);
+        let t = (self.elapsed_ms / AERO_SNAP_PREVIEW_DURATION_MS).clamp(0.0, 1.0);
+        let inv = 1.0 - t;
+        self.progress = 1.0 - inv * inv * inv;
+
+        self.current_preview_rect = PxRect {
+            x: lerp_i32(self.origin_rect.x, self.target_rect.x, self.progress),
+            y: lerp_i32(self.origin_rect.y, self.target_rect.y, self.progress),
+            w: lerp_i32(self.origin_rect.w, self.target_rect.w, self.progress).max(0),
+            h: lerp_i32(self.origin_rect.h, self.target_rect.h, self.progress).max(0),
+        };
+    }
+
+    /// Renders the edition-authentic translucent snap preview overlay into an
+    /// RGBA32 framebuffer (`stride_px * height * 4` bytes).
+    ///
+    /// - Win 7 Aero: translucent icy-blue glass (`rgba(160, 210, 255, 0x38)`) +
+    ///   2px glossy white/blue Aero border with 6px SDF rounded corners.
+    /// - Win 8.1 / Win 10 Fluent: translucent light glass (`rgba(255, 255, 255, 0x28)`) +
+    ///   crisp 1px white/gray border.
+    /// - Win 11 Mica: 8px SDF rounded translucent Mica preview (`rgba(255, 255, 255, 0x34)`) +
+    ///   subtle 1px border + soft elevation shadow.
+    pub fn render_snap_preview_rgba32(
+        &self,
+        buf: &mut [u8],
+        stride_px: usize,
+        height: usize,
+        edition: AeroSnapEdition,
+    ) {
+        if !self.visible
+            || !self.active_zone.is_active()
+            || edition.capability() == AeroSnapCapability::None
+        {
+            return;
+        }
+        let r = self.current_preview_rect;
+        if r.w <= 0 || r.h <= 0 || stride_px == 0 || height == 0 {
+            return;
+        }
+        let expected = stride_px.saturating_mul(height).saturating_mul(4);
+        if buf.len() < expected {
+            return;
+        }
+
+        let w_u32 = stride_px as u32;
+        let h_u32 = height as u32;
+        let sdf_rect = SdfRect::new(r.x, r.y, r.w, r.h);
+
+        match edition {
+            AeroSnapEdition::Win7 => {
+                let radii = CornerRadii::uniform(6.0);
+                fill_rounded_rect_sdf_rgba32(
+                    buf,
+                    w_u32,
+                    h_u32,
+                    sdf_rect,
+                    radii,
+                    Rgba::new(160, 210, 255, 0x38),
+                );
+                stroke_rounded_rect_aligned_sdf_rgba32(
+                    buf,
+                    w_u32,
+                    h_u32,
+                    sdf_rect,
+                    radii,
+                    2.0,
+                    StrokeAlign::Inner,
+                    Rgba::new(220, 240, 255, 0xDC),
+                );
+            }
+            AeroSnapEdition::Win81 | AeroSnapEdition::Win10 => {
+                let radii = CornerRadii::ZERO;
+                fill_rounded_rect_sdf_rgba32(
+                    buf,
+                    w_u32,
+                    h_u32,
+                    sdf_rect,
+                    radii,
+                    Rgba::new(255, 255, 255, 0x28),
+                );
+                stroke_rounded_rect_aligned_sdf_rgba32(
+                    buf,
+                    w_u32,
+                    h_u32,
+                    sdf_rect,
+                    radii,
+                    1.0,
+                    StrokeAlign::Inner,
+                    Rgba::new(235, 235, 235, 0xC8),
+                );
+            }
+            AeroSnapEdition::Win11 => {
+                let radii = CornerRadii::uniform(8.0);
+                draw_elevation_shadow_rgba32(
+                    buf,
+                    w_u32,
+                    h_u32,
+                    sdf_rect,
+                    radii,
+                    ElevationPreset::Win11WindowInactive,
+                );
+                fill_rounded_rect_sdf_rgba32(
+                    buf,
+                    w_u32,
+                    h_u32,
+                    sdf_rect,
+                    radii,
+                    Rgba::new(255, 255, 255, 0x34),
+                );
+                stroke_rounded_rect_aligned_sdf_rgba32(
+                    buf,
+                    w_u32,
+                    h_u32,
+                    sdf_rect,
+                    radii,
+                    1.0,
+                    StrokeAlign::Inner,
+                    Rgba::new(255, 255, 255, 0x88),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// Computes the next `AeroSnapZone` for a `Win+Left/Right/Up/Down` shortcut
+    /// transition according to `edition` capability rules.
+    pub const fn apply_win_arrow_snap(
+        current_zone: AeroSnapZone,
+        arrow_dir: AeroSnapArrow,
+        edition: AeroSnapEdition,
+    ) -> AeroSnapZone {
+        let cap = edition.capability();
+        if matches!(cap, AeroSnapCapability::None) {
+            return AeroSnapZone::None;
+        }
+        let quarters = matches!(cap, AeroSnapCapability::FullQuarter);
+
+        match arrow_dir {
+            AeroSnapArrow::Left => match current_zone {
+                AeroSnapZone::None | AeroSnapZone::Maximize => AeroSnapZone::LeftHalf,
+                AeroSnapZone::RightHalf => AeroSnapZone::None,
+                AeroSnapZone::TopRightQuarter => {
+                    if quarters {
+                        AeroSnapZone::TopLeftQuarter
+                    } else {
+                        AeroSnapZone::LeftHalf
+                    }
+                }
+                AeroSnapZone::BottomRightQuarter => {
+                    if quarters {
+                        AeroSnapZone::BottomLeftQuarter
+                    } else {
+                        AeroSnapZone::LeftHalf
+                    }
+                }
+                AeroSnapZone::LeftHalf
+                | AeroSnapZone::TopLeftQuarter
+                | AeroSnapZone::BottomLeftQuarter => AeroSnapZone::LeftHalf,
+            },
+            AeroSnapArrow::Right => match current_zone {
+                AeroSnapZone::None | AeroSnapZone::Maximize => AeroSnapZone::RightHalf,
+                AeroSnapZone::LeftHalf => AeroSnapZone::None,
+                AeroSnapZone::TopLeftQuarter => {
+                    if quarters {
+                        AeroSnapZone::TopRightQuarter
+                    } else {
+                        AeroSnapZone::RightHalf
+                    }
+                }
+                AeroSnapZone::BottomLeftQuarter => {
+                    if quarters {
+                        AeroSnapZone::BottomRightQuarter
+                    } else {
+                        AeroSnapZone::RightHalf
+                    }
+                }
+                AeroSnapZone::RightHalf
+                | AeroSnapZone::TopRightQuarter
+                | AeroSnapZone::BottomRightQuarter => AeroSnapZone::RightHalf,
+            },
+            AeroSnapArrow::Up => match current_zone {
+                AeroSnapZone::None | AeroSnapZone::Maximize => AeroSnapZone::Maximize,
+                AeroSnapZone::LeftHalf => {
+                    if quarters {
+                        AeroSnapZone::TopLeftQuarter
+                    } else {
+                        AeroSnapZone::Maximize
+                    }
+                }
+                AeroSnapZone::RightHalf => {
+                    if quarters {
+                        AeroSnapZone::TopRightQuarter
+                    } else {
+                        AeroSnapZone::Maximize
+                    }
+                }
+                AeroSnapZone::BottomLeftQuarter => AeroSnapZone::LeftHalf,
+                AeroSnapZone::BottomRightQuarter => AeroSnapZone::RightHalf,
+                AeroSnapZone::TopLeftQuarter | AeroSnapZone::TopRightQuarter => {
+                    AeroSnapZone::Maximize
+                }
+            },
+            AeroSnapArrow::Down => match current_zone {
+                AeroSnapZone::Maximize | AeroSnapZone::None => AeroSnapZone::None,
+                AeroSnapZone::LeftHalf => {
+                    if quarters {
+                        AeroSnapZone::BottomLeftQuarter
+                    } else {
+                        AeroSnapZone::None
+                    }
+                }
+                AeroSnapZone::RightHalf => {
+                    if quarters {
+                        AeroSnapZone::BottomRightQuarter
+                    } else {
+                        AeroSnapZone::None
+                    }
+                }
+                AeroSnapZone::TopLeftQuarter => AeroSnapZone::LeftHalf,
+                AeroSnapZone::TopRightQuarter => AeroSnapZone::RightHalf,
+                AeroSnapZone::BottomLeftQuarter | AeroSnapZone::BottomRightQuarter => {
+                    AeroSnapZone::None
+                }
+            },
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
 
@@ -2062,5 +2849,530 @@ mod tests {
             .violations
             .iter()
             .any(|v| v.contains("Win11 corner radius mismatch")));
+    }
+
+    #[test]
+    fn aero_snap_capability_matrix_all_editions() {
+        let none_editions = [
+            AeroSnapEdition::Win31,
+            AeroSnapEdition::Win95,
+            AeroSnapEdition::Win98,
+            AeroSnapEdition::WinMe,
+            AeroSnapEdition::WinNt4,
+            AeroSnapEdition::Win2000,
+            AeroSnapEdition::WinXp,
+            AeroSnapEdition::Vista,
+        ];
+        for ed in none_editions {
+            assert_eq!(ed.capability(), AeroSnapCapability::None);
+            assert!(!ed.capability().supports_edge_snap());
+            assert!(!ed.capability().supports_quarter_snap());
+        }
+
+        for ed in [AeroSnapEdition::Win7, AeroSnapEdition::Win81] {
+            assert_eq!(ed.capability(), AeroSnapCapability::EdgeOnly);
+            assert!(ed.capability().supports_edge_snap());
+            assert!(!ed.capability().supports_quarter_snap());
+        }
+
+        for ed in [AeroSnapEdition::Win10, AeroSnapEdition::Win11] {
+            assert_eq!(ed.capability(), AeroSnapCapability::FullQuarter);
+            assert!(ed.capability().supports_edge_snap());
+            assert!(ed.capability().supports_quarter_snap());
+        }
+
+        assert_eq!(
+            DwmEdition::Vista.aero_snap_capability(),
+            AeroSnapCapability::None
+        );
+        assert_eq!(
+            DwmEdition::Win7.aero_snap_capability(),
+            AeroSnapCapability::EdgeOnly
+        );
+        assert_eq!(
+            DwmEdition::Win81.aero_snap_capability(),
+            AeroSnapCapability::EdgeOnly
+        );
+        assert_eq!(
+            DwmEdition::Win10.aero_snap_capability(),
+            AeroSnapCapability::FullQuarter
+        );
+        assert_eq!(
+            DwmEdition::Win11.aero_snap_capability(),
+            AeroSnapCapability::FullQuarter
+        );
+    }
+
+    #[test]
+    fn aero_snap_hit_test_drag_point_editions_and_corners() {
+        let work = PxRect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1040,
+        };
+
+        // Pre-Win 7 editions never trigger snap.
+        for ed in [
+            AeroSnapEdition::Win31,
+            AeroSnapEdition::Win95,
+            AeroSnapEdition::Win98,
+            AeroSnapEdition::WinMe,
+            AeroSnapEdition::WinNt4,
+            AeroSnapEdition::Win2000,
+            AeroSnapEdition::WinXp,
+            AeroSnapEdition::Vista,
+        ] {
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 0, 0, work),
+                AeroSnapZone::None
+            );
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 960, 2, work),
+                AeroSnapZone::None
+            );
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 1919, 500, work),
+                AeroSnapZone::None
+            );
+        }
+
+        // Win 7 and Win 8.1: edge-only (12px); corners fall back to LeftHalf / RightHalf.
+        for ed in [AeroSnapEdition::Win7, AeroSnapEdition::Win81] {
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 4, 4, work),
+                AeroSnapZone::LeftHalf
+            );
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 1916, 4, work),
+                AeroSnapZone::RightHalf
+            );
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 4, 1036, work),
+                AeroSnapZone::LeftHalf
+            );
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 1916, 1036, work),
+                AeroSnapZone::RightHalf
+            );
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 960, 6, work),
+                AeroSnapZone::Maximize
+            );
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 11, 500, work),
+                AeroSnapZone::LeftHalf
+            );
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 12, 500, work),
+                AeroSnapZone::None
+            );
+            // Outside 12px edge even if within 24x24 corner box.
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 20, 20, work),
+                AeroSnapZone::None
+            );
+        }
+
+        // Win 10 and Win 11: 24x24px corner hotzones + 12px edge hotzones.
+        for ed in [AeroSnapEdition::Win10, AeroSnapEdition::Win11] {
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 23, 23, work),
+                AeroSnapZone::TopLeftQuarter
+            );
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 1896, 23, work),
+                AeroSnapZone::TopRightQuarter
+            );
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 23, 1016, work),
+                AeroSnapZone::BottomLeftQuarter
+            );
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 1896, 1016, work),
+                AeroSnapZone::BottomRightQuarter
+            );
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 5, 500, work),
+                AeroSnapZone::LeftHalf
+            );
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 1915, 500, work),
+                AeroSnapZone::RightHalf
+            );
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 960, 5, work),
+                AeroSnapZone::Maximize
+            );
+            assert_eq!(
+                AeroSnapState::hit_test_drag_point(ed, 500, 500, work),
+                AeroSnapZone::None
+            );
+        }
+    }
+
+    #[test]
+    fn aero_snap_compute_target_rect_exact_and_win11_gap() {
+        let work = PxRect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1040,
+        };
+
+        // Win 10: exact tiling with zero gap.
+        let tl = AeroSnapState::compute_target_rect(
+            AeroSnapZone::TopLeftQuarter,
+            work,
+            AeroSnapEdition::Win10,
+        );
+        let tr = AeroSnapState::compute_target_rect(
+            AeroSnapZone::TopRightQuarter,
+            work,
+            AeroSnapEdition::Win10,
+        );
+        let bl = AeroSnapState::compute_target_rect(
+            AeroSnapZone::BottomLeftQuarter,
+            work,
+            AeroSnapEdition::Win10,
+        );
+        let br = AeroSnapState::compute_target_rect(
+            AeroSnapZone::BottomRightQuarter,
+            work,
+            AeroSnapEdition::Win10,
+        );
+        assert_eq!(
+            tl,
+            PxRect {
+                x: 0,
+                y: 0,
+                w: 960,
+                h: 520
+            }
+        );
+        assert_eq!(
+            tr,
+            PxRect {
+                x: 960,
+                y: 0,
+                w: 960,
+                h: 520
+            }
+        );
+        assert_eq!(
+            bl,
+            PxRect {
+                x: 0,
+                y: 520,
+                w: 960,
+                h: 520
+            }
+        );
+        assert_eq!(
+            br,
+            PxRect {
+                x: 960,
+                y: 520,
+                w: 960,
+                h: 520
+            }
+        );
+        assert_eq!(
+            AeroSnapState::compute_target_rect(
+                AeroSnapZone::Maximize,
+                work,
+                AeroSnapEdition::Win10
+            ),
+            work
+        );
+
+        // Win 7 falls back quarter zones to left/right half.
+        assert_eq!(
+            AeroSnapState::compute_target_rect(
+                AeroSnapZone::TopLeftQuarter,
+                work,
+                AeroSnapEdition::Win7
+            ),
+            PxRect {
+                x: 0,
+                y: 0,
+                w: 960,
+                h: 1040
+            }
+        );
+        assert_eq!(
+            AeroSnapState::compute_target_rect(
+                AeroSnapZone::BottomRightQuarter,
+                work,
+                AeroSnapEdition::Win7
+            ),
+            PxRect {
+                x: 960,
+                y: 0,
+                w: 960,
+                h: 1040
+            }
+        );
+
+        // Win 11 applies subtle 4px gap between snapped panes while Maximize fills work area.
+        let w11_l = AeroSnapState::compute_target_rect(
+            AeroSnapZone::LeftHalf,
+            work,
+            AeroSnapEdition::Win11,
+        );
+        let w11_r = AeroSnapState::compute_target_rect(
+            AeroSnapZone::RightHalf,
+            work,
+            AeroSnapEdition::Win11,
+        );
+        assert_eq!(w11_l.x, AERO_SNAP_WIN11_GAP_PX);
+        assert_eq!(w11_l.y, AERO_SNAP_WIN11_GAP_PX);
+        assert_eq!(w11_r.x - (w11_l.x + w11_l.w), AERO_SNAP_WIN11_GAP_PX);
+        assert_eq!(w11_r.x + w11_r.w + AERO_SNAP_WIN11_GAP_PX, work.w);
+        assert_eq!(
+            AeroSnapState::compute_target_rect(
+                AeroSnapZone::Maximize,
+                work,
+                AeroSnapEdition::Win11
+            ),
+            work
+        );
+
+        // Vista returns empty rect.
+        let vista_r = AeroSnapState::compute_target_rect(
+            AeroSnapZone::LeftHalf,
+            work,
+            AeroSnapEdition::Vista,
+        );
+        assert_eq!(vista_r.w, 0);
+        assert_eq!(vista_r.h, 0);
+    }
+
+    #[test]
+    fn aero_snap_tick_preview_cubic_out_animation() {
+        let work = PxRect {
+            x: 0,
+            y: 0,
+            w: 1600,
+            h: 900,
+        };
+        let origin = PxRect {
+            x: 10,
+            y: 10,
+            w: 40,
+            h: 30,
+        };
+        let mut snap = AeroSnapState::new();
+        snap.begin_preview(
+            AeroSnapEdition::Win11,
+            HWND_MAIN,
+            AeroSnapZone::LeftHalf,
+            origin,
+            work,
+            None,
+        );
+        assert!(snap.visible);
+        assert_eq!(snap.progress, 0.0);
+        assert_eq!(snap.current_preview_rect, origin);
+
+        // Halfway through 160ms (80ms): cubic-out progress = 1 - 0.5^3 = 0.875.
+        snap.tick_preview(80.0);
+        assert!((snap.progress - 0.875).abs() < 1e-5);
+        assert!(snap.current_preview_rect.w > origin.w);
+        assert!(snap.current_preview_rect.w < snap.target_rect.w);
+
+        // Complete animation at >= 160ms.
+        snap.tick_preview(100.0);
+        assert!((snap.progress - 1.0).abs() < 1e-6);
+        assert_eq!(snap.current_preview_rect, snap.target_rect);
+    }
+
+    #[test]
+    fn aero_snap_render_preview_rgba32_win7_win10_win11() {
+        let w = 128usize;
+        let h = 128usize;
+        let work = PxRect {
+            x: 0,
+            y: 0,
+            w: 128,
+            h: 128,
+        };
+        let target = PxRect {
+            x: 16,
+            y: 16,
+            w: 96,
+            h: 96,
+        };
+
+        let make_ready = |ed: AeroSnapEdition| {
+            let mut s = AeroSnapState::new();
+            s.begin_preview(ed, HWND_MAIN, AeroSnapZone::LeftHalf, target, work, None);
+            s.current_preview_rect = target;
+            s.progress = 1.0;
+            s
+        };
+
+        // Win 7 Aero: icy-blue interior (B > R) and 6px rounded corners (corner pixel untouched).
+        let mut buf_w7 = vec![0u8; w * h * 4];
+        make_ready(AeroSnapEdition::Win7).render_snap_preview_rgba32(
+            &mut buf_w7,
+            w,
+            h,
+            AeroSnapEdition::Win7,
+        );
+        let center_idx = (64 * w + 64) * 4;
+        assert!(buf_w7[center_idx + 2] > buf_w7[center_idx]);
+        assert!(buf_w7[center_idx + 3] > 0);
+        // Exact top-left corner of rect (16, 16) is outside the 6px rounded arc.
+        let corner_idx = (16 * w + 16) * 4;
+        assert_eq!(buf_w7[corner_idx + 3], 0);
+        // Border pixel on straight top edge (64, 16) has higher alpha than interior fill.
+        let border_idx = (16 * w + 64) * 4;
+        assert!(buf_w7[border_idx + 3] > buf_w7[center_idx + 3]);
+
+        // Win 10 Fluent: sharp corners (corner pixel (16, 16) is drawn) and neutral white glass.
+        let mut buf_w10 = vec![0u8; w * h * 4];
+        make_ready(AeroSnapEdition::Win10).render_snap_preview_rgba32(
+            &mut buf_w10,
+            w,
+            h,
+            AeroSnapEdition::Win10,
+        );
+        assert!(buf_w10[corner_idx + 3] > 0);
+        assert_eq!(buf_w10[center_idx], buf_w10[center_idx + 1]);
+        assert_eq!(buf_w10[center_idx + 1], buf_w10[center_idx + 2]);
+        assert!(buf_w10[center_idx + 3] > 0);
+
+        // Win 11 Mica: 8px rounded corners + soft elevation shadow outside rect.
+        let mut buf_w11 = vec![0u8; w * h * 4];
+        make_ready(AeroSnapEdition::Win11).render_snap_preview_rgba32(
+            &mut buf_w11,
+            w,
+            h,
+            AeroSnapEdition::Win11,
+        );
+        assert!(buf_w11[center_idx + 3] > 0);
+        // Shadow exists below the bottom edge (x=64, y=114, 2px below rect bottom=112).
+        let shadow_idx = (114 * w + 64) * 4;
+        assert!(buf_w11[shadow_idx + 3] > 0);
+        // Vista renders nothing.
+        let mut buf_vista = vec![0u8; w * h * 4];
+        let mut snap_v = AeroSnapState::new();
+        snap_v.visible = true;
+        snap_v.active_zone = AeroSnapZone::LeftHalf;
+        snap_v.current_preview_rect = target;
+        snap_v.render_snap_preview_rgba32(&mut buf_vista, w, h, AeroSnapEdition::Vista);
+        assert!(buf_vista.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn aero_snap_win_arrow_transitions_and_call_log() {
+        // Win 10 / Win 11 full quarter-snap transitions.
+        for ed in [AeroSnapEdition::Win10, AeroSnapEdition::Win11] {
+            assert_eq!(
+                AeroSnapState::apply_win_arrow_snap(AeroSnapZone::None, AeroSnapArrow::Up, ed),
+                AeroSnapZone::Maximize
+            );
+            assert_eq!(
+                AeroSnapState::apply_win_arrow_snap(AeroSnapZone::None, AeroSnapArrow::Left, ed),
+                AeroSnapZone::LeftHalf
+            );
+            assert_eq!(
+                AeroSnapState::apply_win_arrow_snap(AeroSnapZone::LeftHalf, AeroSnapArrow::Up, ed),
+                AeroSnapZone::TopLeftQuarter
+            );
+            assert_eq!(
+                AeroSnapState::apply_win_arrow_snap(
+                    AeroSnapZone::LeftHalf,
+                    AeroSnapArrow::Down,
+                    ed
+                ),
+                AeroSnapZone::BottomLeftQuarter
+            );
+            assert_eq!(
+                AeroSnapState::apply_win_arrow_snap(
+                    AeroSnapZone::TopLeftQuarter,
+                    AeroSnapArrow::Down,
+                    ed
+                ),
+                AeroSnapZone::LeftHalf
+            );
+            assert_eq!(
+                AeroSnapState::apply_win_arrow_snap(
+                    AeroSnapZone::TopLeftQuarter,
+                    AeroSnapArrow::Right,
+                    ed
+                ),
+                AeroSnapZone::TopRightQuarter
+            );
+            assert_eq!(
+                AeroSnapState::apply_win_arrow_snap(
+                    AeroSnapZone::RightHalf,
+                    AeroSnapArrow::Left,
+                    ed
+                ),
+                AeroSnapZone::None
+            );
+        }
+
+        // Win 7 / Win 8.1: no quarter zones; LeftHalf + Up maximizes, LeftHalf + Down restores.
+        for ed in [AeroSnapEdition::Win7, AeroSnapEdition::Win81] {
+            assert_eq!(
+                AeroSnapState::apply_win_arrow_snap(AeroSnapZone::LeftHalf, AeroSnapArrow::Up, ed),
+                AeroSnapZone::Maximize
+            );
+            assert_eq!(
+                AeroSnapState::apply_win_arrow_snap(
+                    AeroSnapZone::LeftHalf,
+                    AeroSnapArrow::Down,
+                    ed
+                ),
+                AeroSnapZone::None
+            );
+        }
+
+        // Pre-Win 7: always None.
+        assert_eq!(
+            AeroSnapState::apply_win_arrow_snap(
+                AeroSnapZone::None,
+                AeroSnapArrow::Left,
+                AeroSnapEdition::WinXp
+            ),
+            AeroSnapZone::None
+        );
+
+        // Compositor integration logs both AeroSnapPreview and AeroSnapCommit into DwmApiCallLog.
+        let mut dwm = DwmCompositor::new(DwmEdition::Win11);
+        dwm.register_window(HWND_MAIN, sample_window_rect(), sample_client_rect());
+        let work = PxRect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1040,
+        };
+        let zone = dwm.update_aero_snap_drag(HWND_MAIN, 8, 8, work);
+        assert_eq!(zone, AeroSnapZone::TopLeftQuarter);
+        assert!(dwm.aero_snap().visible);
+
+        assert_eq!(
+            dwm.apply_win_arrow_snap_to_window(HWND_MAIN, AeroSnapArrow::Left, work),
+            S_OK
+        );
+        assert_eq!(
+            dwm.apply_win_arrow_snap_to_window(HWND_MAIN, AeroSnapArrow::Up, work),
+            S_OK
+        );
+        assert_eq!(
+            dwm.window(HWND_MAIN).unwrap().snap_zone,
+            AeroSnapZone::TopLeftQuarter
+        );
+        assert!(dwm
+            .call_log()
+            .verify_exact_order(&[
+                DwmApiName::AeroSnapPreview,
+                DwmApiName::AeroSnapCommit,
+                DwmApiName::AeroSnapCommit,
+            ])
+            .is_ok());
     }
 }

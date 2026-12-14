@@ -51,14 +51,27 @@ use crate::engine::{CpuState, Engine, EngineProfileProbe, RunStats};
 use crate::native_win_fx::{
     AltTabItem, WIN7_AERO_BLUE, WIN10_ACCENT_BLUE, WIN11_ACCENT_BLUE,
     render_alt_tab_overlay, render_snap_layouts_flyout,
-    render_snap_preview_overlay,
 };
 use crate::tray_flyouts_render::{
-    ClockCalendarState, FlyoutEra, FlyoutFontStyle, FlyoutRect, NetworkFlyoutState,
-    TrayOverflowState, TraySlotIcon, TraySlotParams, TraySlotState, VolumeFlyoutState,
-    render_clock_calendar_flyout, render_network_flyout, render_tray_icon_slot_rgba32,
-    render_tray_overflow_flyout, render_volume_flyout,
+    FlyoutEra, FlyoutFontStyle, FlyoutRect, TrayOverflowState, TraySlotIcon, TraySlotParams,
+    TraySlotState, render_tray_icon_slot_rgba32, render_tray_overflow_flyout,
 };
+use vibe_win::ported::tray_flyouts::calendar::{
+    CalendarClickAction, CalendarFlyoutState, TrayFlyoutEra,
+    handle_click as handle_calendar_flyout_click, render_calendar_flyout_rgba32,
+};
+use vibe_win::ported::tray_flyouts::icon_resample::{
+    Rect as TrayResampleRect, blit_rgba_bilinear_premul, place_context_menu_rect,
+};
+use vibe_win::ported::tray_flyouts::network::{
+    NetworkEra, NetworkFlyoutAction, NetworkFlyoutState,
+    handle_click as handle_network_flyout_click, render_network_flyout_rgba32,
+};
+use vibe_win::ported::tray_flyouts::volume_mixer::{
+    VolumeEra, VolumeFlyoutState, render_volume_flyout_rgba32,
+};
+use vibe_win::recomp::PxRect;
+use vibe_win::recomp::dwm::compositor::{AeroSnapEdition, AeroSnapState};
 use crate::system_dialogs_render::{
     ClickItemsMode, DialogEra, DialogFontStyle, DisplayApplyAction,
     DisplaySettingsDialog, FileIconKind, FilePropertiesData, FilePropertiesDialog,
@@ -95,7 +108,7 @@ use vibe_win::taskbar_preview_exact::{
 use vibe_win::window_snap_aero_fx::{Rect as FxRect, SnapLayoutKind, layout_slot_rects};
 use vibe_win::desktop_icons_exact::{
     DesktopContextMenuItem, DesktopDragState, DesktopIconItem, DesktopIconManager,
-    DesktopIconVisualState, DesktopItemKind, DesktopMenuCommand, DesktopRect,
+    DesktopIconSize, DesktopIconVisualState, DesktopItemKind, DesktopMenuCommand, DesktopRect,
     WindowsEdition as DesktopIconsEdition, desktop_context_menu_for_edition,
     render_desktop_icon_selection_rgba32, render_marquee_selection_rgba32,
 };
@@ -4014,12 +4027,16 @@ pub struct NativeWinEngine {
     search_selected_idx: usize,
     search_recent: Vec<String>,
     snap_preview_rect: Option<DwmRect>,
+    aero_snap_state: AeroSnapState,
     snap_layouts_win: Option<u32>,
     snap_layouts_hover: Option<(SnapLayoutKind, usize)>,
     clock_flyout_open: bool,
     volume_flyout_open: bool,
     network_flyout_open: bool,
     tray_overflow_open: bool,
+    calendar_flyout: CalendarFlyoutState,
+    volume_flyout: VolumeFlyoutState,
+    network_flyout: NetworkFlyoutState,
     volume_pct: u8,
     volume_muted: bool,
     win7_blur_scratch: GaussianBlurScratch,
@@ -4032,6 +4049,7 @@ pub struct NativeWinEngine {
     conhost_config: ConhostConfig,
     conhost_props_dialog: Option<(u32, ConhostPropertiesDialog)>,
     host_cursor_active: bool,
+    tiny7_basic_theme: bool,
     ticks: u64,
 }
 
@@ -4039,15 +4057,26 @@ impl NativeWinEngine {
     pub fn from_preset(title: &str, snapshot: &str) -> Self {
         let edition = edition_from_preset(title, snapshot);
         let sub_edition = classic_sub_edition_from_preset(title, snapshot);
-        Self::new_with_sub_edition(edition, sub_edition)
+        let combined = format!("{} {}", title, snapshot).to_ascii_lowercase();
+        let tiny7_basic_theme = edition == WindowsEdition::Win7 && combined.contains("tiny7");
+        Self::new_with_options(edition, sub_edition, tiny7_basic_theme)
     }
 
     #[allow(dead_code)]
     pub fn new(edition: WindowsEdition) -> Self {
-        Self::new_with_sub_edition(edition, ClassicSubEdition::None)
+        Self::new_with_options(edition, ClassicSubEdition::None, false)
     }
 
+    #[allow(dead_code)]
     pub fn new_with_sub_edition(edition: WindowsEdition, sub_edition: ClassicSubEdition) -> Self {
+        Self::new_with_options(edition, sub_edition, false)
+    }
+
+    fn new_with_options(
+        edition: WindowsEdition,
+        sub_edition: ClassicSubEdition,
+        tiny7_basic_theme: bool,
+    ) -> Self {
         let t0 = Instant::now();
         let width = DEFAULT_WIDTH;
         let height = DEFAULT_HEIGHT;
@@ -4114,21 +4143,41 @@ impl NativeWinEngine {
             _ => None,
         };
         let captured_atlas = capture_preset.and_then(CapturedUiAtlas::load);
-        let wallpaper = build_wallpaper(edition, width, height, &assets);
+        let wallpaper = if tiny7_basic_theme {
+            build_tiny7_experience_wallpaper(width, height)
+        } else {
+            build_wallpaper(edition, width, height, &assets)
+        };
 
         let computer_label = match edition {
             WindowsEdition::Win81 | WindowsEdition::Win10 | WindowsEdition::Win11 => "This PC",
             WindowsEdition::Win7 | WindowsEdition::Win8 | WindowsEdition::WinVista => "Computer",
             _ => "My Computer",
         };
-        let (grid_ox, grid_oy, cell_h) = Self::desktop_icon_grid_origin_and_step(edition);
-        let shortcuts = if matches!(
+        let (grid_ox, grid_oy, cell_h) = if tiny7_basic_theme {
+            (-8, 6, 112)
+        } else {
+            Self::desktop_icon_grid_origin_and_step(edition)
+        };
+        let shortcuts = if edition == WindowsEdition::Win2000 {
+            vec![
+                DesktopShortcut { id: 6, label: "My Documents", app: NativeAppKind::Explorer, x: grid_ox, y: grid_oy, selected: false },
+                DesktopShortcut { id: 1, label: computer_label, app: NativeAppKind::Explorer, x: grid_ox, y: grid_oy + cell_h, selected: false },
+                DesktopShortcut { id: 8, label: "My Network Places", app: NativeAppKind::Explorer, x: grid_ox, y: grid_oy + cell_h * 2, selected: false },
+                DesktopShortcut { id: 2, label: "Recycle Bin", app: NativeAppKind::Explorer, x: grid_ox, y: grid_oy + cell_h * 3, selected: false },
+                DesktopShortcut { id: 7, label: "Internet Explorer", app: NativeAppKind::InternetExplorer, x: grid_ox, y: grid_oy + cell_h * 4, selected: false },
+            ]
+        } else if tiny7_basic_theme {
+            vec![
+                DesktopShortcut { id: 1, label: computer_label, app: NativeAppKind::Explorer, x: grid_ox, y: grid_oy, selected: false },
+                DesktopShortcut { id: 2, label: "Recycle Bin", app: NativeAppKind::Explorer, x: grid_ox, y: grid_oy + cell_h, selected: false },
+            ]
+        } else if matches!(
             edition,
             WindowsEdition::Win95
                 | WindowsEdition::Win98
                 | WindowsEdition::WinMe
                 | WindowsEdition::WinNt4
-                | WindowsEdition::Win2000
                 | WindowsEdition::WinXp
         ) {
             vec![
@@ -4136,6 +4185,13 @@ impl NativeWinEngine {
                 DesktopShortcut { id: 6, label: "My Documents", app: NativeAppKind::Explorer, x: grid_ox, y: grid_oy + cell_h, selected: false },
                 DesktopShortcut { id: 2, label: "Recycle Bin", app: NativeAppKind::Explorer, x: grid_ox, y: grid_oy + cell_h * 2, selected: false },
                 DesktopShortcut { id: 7, label: "Internet Explorer", app: NativeAppKind::InternetExplorer, x: grid_ox, y: grid_oy + cell_h * 3, selected: false },
+            ]
+        } else if matches!(edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+            vec![
+                DesktopShortcut { id: 1, label: computer_label, app: NativeAppKind::Explorer, x: grid_ox, y: grid_oy, selected: false },
+                DesktopShortcut { id: 2, label: "Recycle Bin", app: NativeAppKind::Explorer, x: grid_ox, y: grid_oy + cell_h, selected: false },
+                DesktopShortcut { id: 3, label: "Command Prompt", app: NativeAppKind::CmdPrompt, x: grid_ox, y: grid_oy + cell_h * 2, selected: false },
+                DesktopShortcut { id: 4, label: "Notepad", app: NativeAppKind::Notepad, x: grid_ox, y: grid_oy + cell_h * 3, selected: false },
             ]
         } else {
             vec![
@@ -4206,16 +4262,27 @@ impl NativeWinEngine {
         // - Win10: File Explorer, Notepad, Command Prompt, real Win10 Task Manager (no XP IE6!)
         // - Win11: File Explorer, Notepad, Command Prompt, real Win11 Fluent Task Manager (no IE!)
         let pinned_items = match edition {
+            WindowsEdition::Win2000 => vec![
+                PinnedTaskItem { app: NativeAppKind::Explorer, icon_kind: PinnedIconKind::Explorer },
+                PinnedTaskItem { app: NativeAppKind::InternetExplorer, icon_kind: PinnedIconKind::Browser },
+                PinnedTaskItem { app: NativeAppKind::CmdPrompt, icon_kind: PinnedIconKind::Cmd },
+            ],
             WindowsEdition::WinXp => vec![
                 PinnedTaskItem { app: NativeAppKind::Explorer, icon_kind: PinnedIconKind::Explorer },
                 PinnedTaskItem { app: NativeAppKind::InternetExplorer, icon_kind: PinnedIconKind::Browser },
                 PinnedTaskItem { app: NativeAppKind::CmdPrompt, icon_kind: PinnedIconKind::Cmd },
             ],
-            WindowsEdition::WinVista | WindowsEdition::Win7 => vec![
-                PinnedTaskItem { app: NativeAppKind::InternetExplorer, icon_kind: PinnedIconKind::Browser },
-                PinnedTaskItem { app: NativeAppKind::Explorer, icon_kind: PinnedIconKind::Explorer },
-                PinnedTaskItem { app: NativeAppKind::Notepad, icon_kind: PinnedIconKind::Notepad },
-            ],
+            WindowsEdition::WinVista | WindowsEdition::Win7 => {
+                if tiny7_basic_theme {
+                    Vec::new()
+                } else {
+                    vec![
+                        PinnedTaskItem { app: NativeAppKind::InternetExplorer, icon_kind: PinnedIconKind::Browser },
+                        PinnedTaskItem { app: NativeAppKind::Explorer, icon_kind: PinnedIconKind::Explorer },
+                        PinnedTaskItem { app: NativeAppKind::Notepad, icon_kind: PinnedIconKind::Notepad },
+                    ]
+                }
+            }
             WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win11 => vec![
                 PinnedTaskItem { app: NativeAppKind::Explorer, icon_kind: PinnedIconKind::Explorer },
                 PinnedTaskItem { app: NativeAppKind::Notepad, icon_kind: PinnedIconKind::Notepad },
@@ -4228,8 +4295,11 @@ impl NativeWinEngine {
         let mut desktop_icon_mgr = DesktopIconManager::new(
             to_desktop_icons_edition(edition),
             width as i32,
-            (height as i32 - TaskbarMetrics::for_edition(edition).height).max(128),
+            (height as i32 - if tiny7_basic_theme { 30 } else { TaskbarMetrics::for_edition(edition).height }).max(128),
         );
+        if tiny7_basic_theme {
+            desktop_icon_mgr.icon_size = DesktopIconSize::Large;
+        }
         desktop_icon_mgr.grid_origin_x = grid_ox;
         desktop_icon_mgr.grid_origin_y = grid_oy;
         let mut desktop_icon_apps: HashMap<u64, NativeAppKind> = HashMap::new();
@@ -4240,6 +4310,7 @@ impl NativeWinEngine {
                 6 => DesktopIconItem::system(sc.id as u64, sc.label, DesktopItemKind::SystemDocuments, 1, 1000 + idx as u64),
                 2 => DesktopIconItem::system(sc.id as u64, sc.label, DesktopItemKind::SystemRecycleBin, 2, 1000 + idx as u64),
                 7 => DesktopIconItem::system(sc.id as u64, sc.label, DesktopItemKind::SystemBrowser, 3, 1000 + idx as u64),
+                8 => DesktopIconItem::system(sc.id as u64, sc.label, DesktopItemKind::SystemNetwork, 4, 1000 + idx as u64),
                 _ => DesktopIconItem::new(
                     sc.id as u64,
                     sc.label,
@@ -4250,6 +4321,12 @@ impl NativeWinEngine {
                 ),
             };
             desktop_icon_mgr.add_icon(item);
+            if edition == WindowsEdition::Win2000 || tiny7_basic_theme {
+                if let Some(added) = desktop_icon_mgr.icons.last_mut() {
+                    added.x = sc.x;
+                    added.y = sc.y;
+                }
+            }
         }
 
         let mut engine = Self {
@@ -4326,12 +4403,36 @@ impl NativeWinEngine {
                 "readme.txt".to_string(),
             ],
             snap_preview_rect: None,
+            aero_snap_state: AeroSnapState::new(),
             snap_layouts_win: None,
             snap_layouts_hover: None,
             clock_flyout_open: false,
             volume_flyout_open: false,
             network_flyout_open: false,
             tray_overflow_open: false,
+            calendar_flyout: {
+                let (yr, mo, dy, hr, mn, sc) = live_datetime_parts();
+                CalendarFlyoutState::new(
+                    tray_calendar_era_for_edition(edition),
+                    yr,
+                    mo as u8,
+                    dy as u8,
+                    hr as u8,
+                    mn as u8,
+                    sc as u8,
+                )
+            },
+            volume_flyout: {
+                let mut vf = VolumeFlyoutState::new(tray_volume_era_for_edition(edition));
+                vf.set_master_volume(72);
+                vf
+            },
+            network_flyout: {
+                let mut nf = NetworkFlyoutState::new(tray_network_era_for_edition(edition));
+                nf.set_volume(72);
+                nf.open = false;
+                nf
+            },
             volume_pct: 72,
             volume_muted: false,
             win7_blur_scratch: GaussianBlurScratch::new(),
@@ -4344,6 +4445,7 @@ impl NativeWinEngine {
             conhost_config: ConhostConfig::default(),
             conhost_props_dialog: None,
             host_cursor_active: false,
+            tiny7_basic_theme,
             ticks: 0,
         };
 
@@ -4358,9 +4460,12 @@ impl NativeWinEngine {
         engine
     }
 
-    /// Exact desktop icon grid origin `(12, 10)` and `SM_CYICONSPACING = 75` across editions.
-    fn desktop_icon_grid_origin_and_step(_edition: WindowsEdition) -> (i32, i32, i32) {
-        (12, 10, 75)
+    /// Exact desktop icon grid origin and `SM_CYICONSPACING = 75` across editions.
+    fn desktop_icon_grid_origin_and_step(edition: WindowsEdition) -> (i32, i32, i32) {
+        match edition {
+            WindowsEdition::Win2000 => (0, 0, 75),
+            _ => (12, 10, 75),
+        }
     }
 
     fn desktop_icon_cell_size(_edition: WindowsEdition) -> (i32, i32) {
@@ -4483,6 +4588,8 @@ impl NativeWinEngine {
         self.volume_flyout_open = false;
         self.network_flyout_open = false;
         self.tray_overflow_open = false;
+        self.network_flyout.open = false;
+        self.volume_flyout.end_drag();
     }
 
     #[allow(dead_code)]
@@ -4491,6 +4598,13 @@ impl NativeWinEngine {
         self.close_all_tray_flyouts();
         self.clock_flyout_open = next;
         if next {
+            let (yr, mo, dy, hr, mn, sc) = live_datetime_parts();
+            self.calendar_flyout.year = yr;
+            self.calendar_flyout.month = mo as u8;
+            self.calendar_flyout.day = dy as u8;
+            self.calendar_flyout.hour = hr as u8;
+            self.calendar_flyout.minute = mn as u8;
+            self.calendar_flyout.second = sc as u8;
             self.set_start_menu_open(false);
             self.popup_menu = None;
         }
@@ -4503,6 +4617,8 @@ impl NativeWinEngine {
         self.close_all_tray_flyouts();
         self.volume_flyout_open = next;
         if next {
+            self.volume_flyout.set_master_volume(self.volume_pct);
+            self.volume_flyout.muted = self.volume_muted;
             self.set_start_menu_open(false);
             self.popup_menu = None;
         }
@@ -4514,11 +4630,46 @@ impl NativeWinEngine {
         let next = !self.network_flyout_open;
         self.close_all_tray_flyouts();
         self.network_flyout_open = next;
+        self.network_flyout.open = next;
         if next {
+            self.network_flyout.set_volume(self.volume_pct);
             self.set_start_menu_open(false);
             self.popup_menu = None;
         }
         self.network_flyout_open
+    }
+
+    fn calendar_flyout_rect(&self) -> DwmRect {
+        let (fw, fh) = self.calendar_flyout.era.default_size();
+        let work_h = (self.height as i32 - self.taskbar_height()).max(120);
+        let margin = if self.edition == WindowsEdition::Win11 { 12 } else { 4 };
+        let x = (self.width as i32 - fw as i32 - margin).max(0);
+        let y = (work_h - fh as i32 - margin).max(0);
+        DwmRect::new(x, y, fw as i32, fh as i32)
+    }
+
+    fn volume_flyout_rect(&self) -> DwmRect {
+        let (fw, fh) = self.volume_flyout.preferred_size();
+        let work_h = (self.height as i32 - self.taskbar_height()).max(120);
+        let margin = if self.edition == WindowsEdition::Win11 { 12 } else { 4 };
+        let vol_r = self.taskbar_volume_rect();
+        let anchor_right = if vol_r.w > 0 {
+            (vol_r.right() + 24).min(self.width as i32 - margin)
+        } else {
+            self.width as i32 - margin
+        };
+        let x = (anchor_right - fw as i32).clamp(0, (self.width as i32 - fw as i32).max(0));
+        let y = (work_h - fh as i32 - margin).max(0);
+        DwmRect::new(x, y, fw as i32, fh as i32)
+    }
+
+    fn network_flyout_rect(&self) -> DwmRect {
+        let (fw, fh) = self.network_flyout.era.default_dimensions();
+        let work_h = (self.height as i32 - self.taskbar_height()).max(120);
+        let margin = if self.edition == WindowsEdition::Win11 { 12 } else { 4 };
+        let x = (self.width as i32 - fw - margin).max(0);
+        let y = (work_h - fh - margin).max(0);
+        DwmRect::new(x, y, fw, fh)
     }
 
     #[allow(dead_code)]
@@ -4600,32 +4751,13 @@ impl NativeWinEngine {
         }
     }
 
-    fn supports_aero_snap(&self) -> bool {
-        matches!(
-            self.edition,
-            WindowsEdition::WinVista
-                | WindowsEdition::Win7
-                | WindowsEdition::Win8
-                | WindowsEdition::Win81
-                | WindowsEdition::Win10
-                | WindowsEdition::Win11
-        )
-    }
-
-    fn snap_target_for_cursor(&self, x: i32, y: i32) -> Option<DwmRect> {
-        if !self.supports_aero_snap() {
-            return None;
-        }
-        let w = self.width as i32;
+    fn aero_snap_work_area(&self) -> PxRect {
         let work_h = (self.height as i32 - self.taskbar_height()).max(120);
-        if x <= 12 {
-            Some(DwmRect::new(0, 0, w / 2, work_h))
-        } else if x >= w - 12 {
-            Some(DwmRect::new(w / 2, 0, w - w / 2, work_h))
-        } else if y <= 8 {
-            Some(DwmRect::new(0, 0, w, work_h))
-        } else {
-            None
+        PxRect {
+            x: 0,
+            y: 0,
+            w: self.width as i32,
+            h: work_h,
         }
     }
 
@@ -5547,6 +5679,7 @@ impl NativeWinEngine {
         match self.edition {
             WindowsEdition::Win31 => 0,
             WindowsEdition::Win11 => 48,
+            WindowsEdition::Win7 if self.tiny7_basic_theme => 30,
             WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win7 | WindowsEdition::WinVista => 40,
             WindowsEdition::WinXp => 30,
             _ => 28,
@@ -5566,10 +5699,12 @@ impl NativeWinEngine {
                 DwmRect::new(x, ty + 4, 40, 40)
             }
             WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => DwmRect::new(0, ty, 48, th),
+            WindowsEdition::Win7 if self.tiny7_basic_theme => DwmRect::new(0, ty, 54, th),
             WindowsEdition::Win7 | WindowsEdition::WinVista => {
                 DwmRect::new(0, ty, WIN7_START_ORB_W, WIN7_START_ORB_H)
             }
             WindowsEdition::WinXp => DwmRect::new(0, ty, 98, th),
+            WindowsEdition::Win2000 => DwmRect::new(2, ty + 4, 55, 22),
             _ => DwmRect::new(2, ty + 4, 54, 22),
         }
     }
@@ -5639,6 +5774,19 @@ impl NativeWinEngine {
                     .map(|&item| {
                         let r = DwmRect::new(x, ty + 3, 24, 24);
                         x += 26;
+                        (item, r)
+                    })
+                    .collect()
+            }
+            WindowsEdition::Win2000 => {
+                // Quick Launch icons (3 compact 22x22 slots after Start + etched divider + gripper)
+                let mut x = start.right() + 14;
+                self.pinned_items
+                    .iter()
+                    .take(3)
+                    .map(|&item| {
+                        let r = DwmRect::new(x, ty + 4, 22, 22);
+                        x += 23;
                         (item, r)
                     })
                     .collect()
@@ -6477,10 +6625,17 @@ impl NativeWinEngine {
 
     fn open_popup_clamped(&mut self, mut menu: PopupMenu) {
         let mh = menu.height();
-        let max_x = (self.width as i32 - menu.w - 4).max(4);
-        let max_y = (self.height as i32 - self.taskbar_height() - mh - 4).max(4);
-        menu.x = menu.x.clamp(4, max_x);
-        menu.y = menu.y.clamp(4, max_y);
+        let th = self.taskbar_height();
+        let screen = TrayResampleRect::new(0, 0, self.width as i32, self.height as i32);
+        let taskbar = TrayResampleRect::new(
+            0,
+            (self.height as i32 - th).max(0),
+            self.width as i32,
+            th,
+        );
+        let placed = place_context_menu_rect(menu.x, menu.y, menu.w, mh, screen, taskbar);
+        menu.x = placed.x;
+        menu.y = placed.y;
         self.popup_menu = Some(menu);
         self.popup_submenu = None;
     }
@@ -6511,21 +6666,36 @@ impl NativeWinEngine {
             source_menu_idx: None,
         };
         let sh = sub.height();
-        if sub.x + sub.w > self.width as i32 - 4 {
-            sub.x = (parent.x - sub.w + 4).max(4);
-        }
-        let max_y = (self.height as i32 - self.taskbar_height() - sh - 4).max(4);
-        sub.y = sub.y.clamp(4, max_y);
+        let th = self.taskbar_height();
+        let screen = TrayResampleRect::new(0, 0, self.width as i32, self.height as i32);
+        let taskbar = TrayResampleRect::new(
+            0,
+            (self.height as i32 - th).max(0),
+            self.width as i32,
+            th,
+        );
+        let anchor_x = if sub.x + sub.w > self.width as i32 {
+            (parent.x - sub.w + 4).max(0)
+        } else {
+            sub.x
+        };
+        let placed = place_context_menu_rect(anchor_x, sub.y, sub.w, sh, screen, taskbar);
+        sub.x = placed.x;
+        sub.y = placed.y;
         self.popup_submenu = Some((parent_idx, sub));
     }
 
     /// Advances smooth Win 7 hover/selection transitions, Win 11 scrollbar pill expansion,
-    /// and the Win32 `TTDT_INITIAL` (500ms) tooltip hover timer by `dt_ms`.
+    /// Aero Snap preview animation, and the Win32 `TTDT_INITIAL` (500ms) tooltip hover timer by `dt_ms`.
     pub fn tick(&mut self, dt_ms: f32) -> bool {
         self.has_ticked = true;
         let prev_hover = self.hover_elapsed_ms;
         self.hover_elapsed_ms = (self.hover_elapsed_ms + dt_ms.max(0.0)).min(10_000.0);
         let mut active = self.hover_transitions.tick(dt_ms);
+        if self.aero_snap_state.visible && self.aero_snap_state.progress < 1.0 {
+            self.aero_snap_state.tick_preview(dt_ms);
+            active = true;
+        }
         if prev_hover < self.tooltip_delay_ms && self.hover_elapsed_ms >= self.tooltip_delay_ms {
             active = true;
         }
@@ -8632,29 +8802,71 @@ impl NativeWinEngine {
             return;
         }
 
-        // Dismiss open tray flyouts when clicking outside the bottom-right flyout zone.
-        if self.clock_flyout_open
-            || self.volume_flyout_open
-            || self.network_flyout_open
-            || self.tray_overflow_open
-        {
-            let work_h = (self.height as i32 - th).max(120);
-            let flyout_zone = DwmRect::new((self.width as i32 - 380).max(0), (work_h - 440).max(0), 380, 440);
-            if flyout_zone.contains(x, y) {
-                if self.volume_flyout_open {
-                    // Clicking inside volume flyout toggles mute/adjusts volume live
-                    if y >= work_h - 72 {
-                        self.volume_muted = !self.volume_muted;
-                    } else {
-                        let rel = ((x - (self.width as i32 - 320)).clamp(0, 260) * 100 / 260) as u8;
-                        self.volume_pct = rel.max(5);
-                        self.volume_muted = false;
+        // Route clicks inside open tray flyouts or dismiss when clicking outside.
+        if self.clock_flyout_open {
+            let cal_rect = self.calendar_flyout_rect();
+            if cal_rect.contains(x, y) {
+                let action = handle_calendar_flyout_click(
+                    &mut self.calendar_flyout,
+                    x - cal_rect.x,
+                    y - cal_rect.y,
+                    cal_rect.w as u32,
+                    cal_rect.h as u32,
+                );
+                if action == CalendarClickAction::OpenDateTimeSettings {
+                    self.close_all_tray_flyouts();
+                    self.open_app(NativeAppKind::DisplaySettings);
+                }
+                return;
+            }
+            self.close_all_tray_flyouts();
+        } else if self.volume_flyout_open {
+            let vol_rect = self.volume_flyout_rect();
+            if vol_rect.contains(x, y) {
+                let _ = self.volume_flyout.handle_click(
+                    x - vol_rect.x,
+                    y - vol_rect.y,
+                    vol_rect.w as u32,
+                    vol_rect.h as u32,
+                );
+                self.volume_pct = self.volume_flyout.master_volume;
+                self.volume_muted = self.volume_flyout.muted;
+                self.network_flyout.set_volume(self.volume_pct);
+                return;
+            }
+            self.close_all_tray_flyouts();
+        } else if self.network_flyout_open {
+            let net_rect = self.network_flyout_rect();
+            if net_rect.contains(x, y) {
+                let sdf_r = SdfRect::new(net_rect.x, net_rect.y, net_rect.w, net_rect.h);
+                if let Some(action) = handle_network_flyout_click(&mut self.network_flyout, x, y, sdf_r) {
+                    match action {
+                        NetworkFlyoutAction::CloseFlyout => {
+                            self.close_all_tray_flyouts();
+                        }
+                        NetworkFlyoutAction::SetVolume(v) => {
+                            self.volume_pct = v;
+                            self.volume_flyout.set_master_volume(v);
+                        }
+                        NetworkFlyoutAction::OpenNetworkSettings
+                        | NetworkFlyoutAction::OpenPowerSettings
+                        | NetworkFlyoutAction::OpenNetworkAndSharingCenter => {
+                            self.close_all_tray_flyouts();
+                            self.open_app(NativeAppKind::DisplaySettings);
+                        }
+                        _ => {}
                     }
                 }
                 return;
-            } else {
-                self.close_all_tray_flyouts();
             }
+            self.close_all_tray_flyouts();
+        } else if self.tray_overflow_open {
+            let work_h = (self.height as i32 - th).max(120);
+            let flyout_zone = DwmRect::new((self.width as i32 - 380).max(0), (work_h - 240).max(0), 380, 240);
+            if flyout_zone.contains(x, y) {
+                return;
+            }
+            self.close_all_tray_flyouts();
         }
 
         // Check open windows top-to-bottom.
@@ -12305,22 +12517,26 @@ impl NativeWinEngine {
         if th <= 0 {
             return Vec::new();
         }
-        // Win7/10/11 combine running windows with pinned taskbar icons.
+        // Win7 (Aero)/10/11 combine running windows with pinned taskbar icons.
         if matches!(
             self.edition,
             WindowsEdition::WinVista
-                | WindowsEdition::Win7
                 | WindowsEdition::Win8
                 | WindowsEdition::Win81
                 | WindowsEdition::Win10
                 | WindowsEdition::Win11
-        ) {
+        ) || (self.edition == WindowsEdition::Win7 && !self.tiny7_basic_theme)
+        {
             return Vec::new();
         }
         let ty = self.height as i32 - th;
         let start = self.start_button_rect();
         let mut x = if self.edition == WindowsEdition::WinXp {
             start.x + start.w + 96
+        } else if self.edition == WindowsEdition::Win2000 {
+            start.right() + 92
+        } else if self.edition == WindowsEdition::Win7 && self.tiny7_basic_theme {
+            start.right() + 4
         } else {
             // Classic: Start (54px) + 3px gap + 2px etched separator + 2px gap + 3px gripper + 4px gap
             start.right() + 14
@@ -17363,6 +17579,94 @@ impl NativeWinEngine {
                 // 1px #404040 vertical divider + 5px Show Desktop strip at far right
                 surf.fill_rect(DwmRect::new(right - 6, ty, 1, th), Rgba8::new(0x40, 0x40, 0x40, 255));
             }
+            WindowsEdition::Win7 if self.tiny7_basic_theme => {
+                // Windows 7 Basic 30px small-icon taskbar (matching Tiny 7 eXPerience shell).
+                let right = self.width as i32;
+                let mouse_down = (self.prev_buttons & 1) != 0;
+                let start_orb_state = if start_open || (start_hover && mouse_down) {
+                    ButtonState::Pressed
+                } else if start_hover {
+                    ButtonState::Hover
+                } else {
+                    ButtonState::Normal
+                };
+                // Main steel-blue Basic bar fill + 2px top bevel (#434D58 outer, #CAD9EA inner).
+                surf.fill_rect(bar, Rgba8::new(167, 192, 220, 255));
+                surf.fill_rect(DwmRect::new(0, ty, right, 1), Rgba8::new(67, 77, 88, 255));
+                surf.fill_rect(DwmRect::new(0, ty + 1, right, 1), Rgba8::new(202, 217, 234, 255));
+
+                // Left orb backdrop cap (0..54) and right tray well (right-115..right-15).
+                let left_cap = DwmRect::new(0, ty + 2, 54.min(right), (th - 2).max(0));
+                surf.fill_rect(left_cap, Rgba8::new(129, 148, 170, 255));
+                let sd_w = 15;
+                let tray_w = 100.min((right - sd_w).max(0));
+                let tray_x = (right - sd_w - tray_w).max(0);
+                surf.fill_rect(DwmRect::new(tray_x, ty + 2, tray_w, (th - 2).max(0)), Rgba8::new(129, 148, 170, 255));
+                surf.fill_rect(DwmRect::new(tray_x, ty + 2, 1, (th - 2).max(0)), Rgba8::new(98, 114, 134, 255));
+                surf.fill_rect(DwmRect::new(tray_x + 1, ty + 2, 1, (th - 2).max(0)), Rgba8::new(186, 206, 228, 255));
+
+                // Show Desktop sliver at far right (15px wide).
+                let sd_rect = DwmRect::new(right - sd_w, ty + 1, sd_w, (th - 1).max(0));
+                let sd_bg = if sd_rect.contains(self.mouse_x, self.mouse_y) {
+                    Rgba8::new(112, 128, 146, 255)
+                } else {
+                    Rgba8::new(89, 102, 117, 255)
+                };
+                surf.fill_rect(sd_rect, sd_bg);
+                surf.fill_rect(DwmRect::new(sd_rect.x, ty + 1, 1, (th - 1).max(0)), Rgba8::new(76, 87, 100, 255));
+                surf.fill_rect(DwmRect::new(sd_rect.x + 1, ty + 2, 1, (th - 2).max(0)), Rgba8::new(150, 166, 184, 255));
+
+                // 36x36 Start orb centered at (9, ty - 3) so it peeks 3px above the 30px taskbar.
+                let orb_idx = match start_orb_state {
+                    ButtonState::Pressed => 2,
+                    ButtonState::Hover => 1,
+                    _ => 0,
+                };
+                if let Some(orb_sp) = self.win7_sprites.as_ref().and_then(|s| s.start_orb[orb_idx].as_ref()) {
+                    blit_sprite_scaled(surf, orb_sp, 9, ty - 3, 36, 36);
+                } else {
+                    self.draw_win7_start_orb_overlay(surf, ty, start_orb_state);
+                }
+
+                // Running window buttons on Basic taskbar (empty at boot).
+                let ui_f = edition_ui_regular(self.edition);
+                for (win_id, rect) in self.taskbar_window_rects() {
+                    let Some(win) = self.windows.iter().find(|w| w.id == win_id) else {
+                        continue;
+                    };
+                    let active = Some(win_id) == self.focused_win && !win.minimized;
+                    let hover = rect.contains(self.mouse_x, self.mouse_y);
+                    let btn_bg = if active {
+                        Rgba8::new(224, 236, 248, 255)
+                    } else if hover {
+                        Rgba8::new(196, 216, 238, 255)
+                    } else {
+                        Rgba8::new(152, 178, 208, 255)
+                    };
+                    fill_rounded_rect_aa(surf, rect, 2.0, 2.0, 2.0, 2.0, btn_bg);
+                    stroke_rounded_rect_aa(surf, rect, 2.0, 2.0, 2.0, 2.0, Rgba8::new(82, 102, 126, 255));
+                    if let Some(sp) = self.sprite_for_app_16(win.app) {
+                        blit_sprite_scaled(surf, sp, rect.x + 5, rect.y + (rect.h - 16) / 2, 16, 16);
+                    }
+                    let tb_ty = center_text_y(rect, ui_f, 11.0);
+                    draw_text_ft(surf, rect.x + 25, tb_ty, ui_f, 11.0, &win.title, Rgba8::new(20, 28, 38, 255), rect.right() - 4);
+                }
+
+                // Single-line white clock centered vertically in the 30px Basic tray well.
+                let (clk_w, _, _) = measure_text_ft(FontStyle::UiRegular, 11.5, &clock_time);
+                let clk_x = (right - sd_w - 10 - clk_w.ceil() as i32).max(tray_x + 4);
+                let clk_y = center_text_y(DwmRect::new(tray_x, ty + 2, tray_w, th - 2), FontStyle::UiRegular, 11.5);
+                draw_text_ft(
+                    surf,
+                    clk_x,
+                    clk_y,
+                    FontStyle::UiRegular,
+                    11.5,
+                    &clock_time,
+                    Rgba8::new(255, 255, 255, 255),
+                    right - sd_w - 4,
+                );
+            }
             WindowsEdition::Win7 | WindowsEdition::WinVista => {
                 let mouse_down = (self.prev_buttons & 1) != 0;
                 let entries = self.win7_taskbar_entries();
@@ -17737,7 +18041,7 @@ impl NativeWinEngine {
                         fill_rounded_rect_aa(surf, rect, 3.0, 3.0, 3.0, 3.0, Rgba8::new(255, 255, 255, 42));
                     }
                     if let Some(sp) = self.sprite_for_pinned(item.icon_kind) {
-                        blit_sprite_scaled(surf, sp, rect.x + 4, rect.y + 4, 16, 16);
+                        blit_taskbar_icon_bilinear(surf, sp, rect.x + 4, rect.y + 4, 16, 16);
                     }
                 }
                 // Subtle Quick Launch separator
@@ -17803,7 +18107,7 @@ impl NativeWinEngine {
                     }
                     let ofs = if active { 1 } else { 0 };
                     if let Some(sp) = self.sprite_for_app_16(win.app) {
-                        blit_sprite_scaled(surf, sp, rect.x + 6 + ofs, rect.y + (rect.h - 16) / 2 + ofs, 16, 16);
+                        blit_taskbar_icon_bilinear(surf, sp, rect.x + 6 + ofs, rect.y + (rect.h - 16) / 2 + ofs, 16, 16);
                     }
                     let tb_ty = center_text_y(rect, xp_font, 11.0) + ofs;
                     draw_text_ft(surf, rect.x + 26 + ofs, tb_ty, xp_font, 11.0, &win.title, Rgba8::new(255, 255, 255, 255), rect.right() - 6);
@@ -17869,10 +18173,10 @@ impl NativeWinEngine {
             _ => {
                 // Classic Windows 95/98/Me/NT4/2000 28px 3D beveled taskbar:
                 // 1px face top line + 1px #FFFFFF inner highlight (2px total top bevel).
-                let face = if matches!(self.edition, WindowsEdition::Win2000 | WindowsEdition::WinMe) {
-                    Rgba8::new(212, 208, 200, 255)
-                } else {
-                    Rgba8::new(192, 192, 192, 255)
+                let face = match self.edition {
+                    WindowsEdition::Win2000 => Rgba8::new(195, 199, 203, 255),
+                    WindowsEdition::WinMe => Rgba8::new(212, 208, 200, 255),
+                    _ => Rgba8::new(192, 192, 192, 255),
                 };
                 let reg_f = edition_ui_regular(self.edition);
                 let bold_f = edition_ui_bold(self.edition);
@@ -17880,7 +18184,7 @@ impl NativeWinEngine {
                 surf.fill_rect(DwmRect::new(0, ty, self.width as i32, 1), face);
                 surf.fill_rect(DwmRect::new(0, ty + 1, self.width as i32, 1), Rgba8::new(255, 255, 255, 255));
 
-                // Start button: 54x22 at (2, ty + 4) with 2px EDGE_RAISED + 16x16 flag + centered bold "Start"
+                // Start button: 54x22 (55x22 on Win2K) at (2, ty + 4) with 2px EDGE_RAISED + 16x16 flag + bold "Start"
                 surf.fill_rect(start, face);
                 if start_open {
                     draw_classic_edge_sunken(surf, start, face);
@@ -17889,7 +18193,7 @@ impl NativeWinEngine {
                 }
                 let start_ofs = if start_open { 1 } else { 0 };
                 if let Some(sp) = self.assets.icon_start_flag.as_ref() {
-                    blit_sprite_scaled(surf, sp, start.x + 4 + start_ofs, start.y + 3 + start_ofs, 16, 16);
+                    blit_taskbar_icon_bilinear(surf, sp, start.x + 4 + start_ofs, start.y + 3 + start_ofs, 16, 16);
                 } else {
                     draw_classic_win95_2000_flag_16x16(surf, start.x + 4 + start_ofs, start.y + 3 + start_ofs);
                 }
@@ -17897,14 +18201,35 @@ impl NativeWinEngine {
 
                 // 2px vertical etched separator + 3px raised gripper bar
                 let sep_x = start.right() + 3;
-                surf.fill_rect(DwmRect::new(sep_x, ty + 4, 1, 22), Rgba8::new(128, 128, 128, 255));
+                surf.fill_rect(DwmRect::new(sep_x, ty + 4, 1, 22), Rgba8::new(134, 138, 142, 255));
                 surf.fill_rect(DwmRect::new(sep_x + 1, ty + 4, 1, 22), Rgba8::new(255, 255, 255, 255));
                 let grip_r = DwmRect::new(sep_x + 4, ty + 6, 3, 18);
                 surf.fill_rect(grip_r, face);
                 surf.fill_rect(DwmRect::new(grip_r.x, grip_r.y, grip_r.w, 1), Rgba8::new(255, 255, 255, 255));
                 surf.fill_rect(DwmRect::new(grip_r.x, grip_r.y, 1, grip_r.h), Rgba8::new(255, 255, 255, 255));
-                surf.fill_rect(DwmRect::new(grip_r.x, grip_r.bottom() - 1, grip_r.w, 1), Rgba8::new(128, 128, 128, 255));
-                surf.fill_rect(DwmRect::new(grip_r.right() - 1, grip_r.y, 1, grip_r.h), Rgba8::new(128, 128, 128, 255));
+                surf.fill_rect(DwmRect::new(grip_r.x, grip_r.bottom() - 1, grip_r.w, 1), Rgba8::new(134, 138, 142, 255));
+                surf.fill_rect(DwmRect::new(grip_r.right() - 1, grip_r.y, 1, grip_r.h), Rgba8::new(134, 138, 142, 255));
+
+                if self.edition == WindowsEdition::Win2000 {
+                    // Win2K Quick Launch icons at x=71, 94, 117 (16x16: Show Desktop, Internet Explorer,
+                    // Outlook Express) + trailing separator before task buttons.
+                    let ql_items = self.pinned_taskbar_rects();
+                    for (idx, (_item, rect)) in ql_items.iter().enumerate() {
+                        if rect.contains(self.mouse_x, self.mouse_y) {
+                            draw_classic_edge_raised(surf, *rect, face, false);
+                        }
+                        let ix = rect.x + 3;
+                        let iy = rect.y + 3;
+                        match idx {
+                            0 => draw_win2k_quick_launch_show_desktop_16x16(surf, ix, iy),
+                            1 => draw_win2k_quick_launch_ie_16x16(surf, ix, iy),
+                            _ => draw_win2k_quick_launch_outlook_16x16(surf, ix, iy),
+                        }
+                    }
+                    let sep2_x = start.right() + 84;
+                    surf.fill_rect(DwmRect::new(sep2_x, ty + 4, 1, 22), Rgba8::new(134, 138, 142, 255));
+                    surf.fill_rect(DwmRect::new(sep2_x + 1, ty + 4, 1, 22), Rgba8::new(255, 255, 255, 255));
+                }
 
                 for (win_id, rect) in self.taskbar_window_rects() {
                     let Some(win) = self.windows.iter().find(|w| w.id == win_id) else {
@@ -17926,7 +18251,7 @@ impl NativeWinEngine {
                     }
                     let ofs = if active { 1 } else { 0 };
                     if let Some(sp) = self.sprite_for_app_16(win.app) {
-                        blit_sprite_scaled(surf, sp, rect.x + 4 + ofs, rect.y + 3 + ofs, 16, 16);
+                        blit_taskbar_icon_bilinear(surf, sp, rect.x + 4 + ofs, rect.y + 3 + ofs, 16, 16);
                     }
                     let btn_font = if active { bold_f } else { reg_f };
                     let text_max_x = rect.right() - 4;
@@ -17960,70 +18285,79 @@ impl NativeWinEngine {
                     );
                 }
 
-                // Classic 1px EDGE_SUNKEN system tray well (#D4D0C8 with #808080 top/left, #FFFFFF bottom/right):
-                // height = taskbar_h - 6 (y = taskbar_y + 3), 6px left pad + 16px network + 4px gap + 16px speaker + 6px gap + clock + 8px right pad, 2px outer right margin.
+                // Classic 1px EDGE_SUNKEN system tray well.
                 let (cls_clk_w, _, _) = measure_text_ft(reg_f, 11.0, &clock_time);
                 let cls_clk_w_i32 = cls_clk_w.ceil() as i32;
-                let tray_h = (th - 6).max(18);
-                let tray_w = (6 + 16 + 4 + 16 + 6 + cls_clk_w_i32 + 8).max(114);
-                let tray_rect = DwmRect::new(self.width as i32 - 2 - tray_w, ty + 3, tray_w, tray_h);
-                surf.fill_rect(tray_rect, face);
-                draw_classic_sunken_1px(surf, tray_rect);
-                let icon_y = tray_rect.y + (tray_rect.h - 16) / 2;
-                let net_x = tray_rect.x + 6;
-                let spk_x = net_x + 16 + 4;
-                let classic_fg = Rgba8::new(24, 24, 24, 255);
-                // Helper: only tint pure-white monochrome glyph masks; keep full-color classic sprites untinted
-                // so Win2K tray icons render with visible foreground strokes instead of solid black silhouettes.
-                let is_white_monochrome = |sp: &RgbaSprite| -> bool {
-                    let mut opaque = 0usize;
-                    let mut bright_gray = 0usize;
-                    for px in sp.pixels.chunks_exact(4) {
-                        if px[3] > 64 {
-                            opaque += 1;
-                            let max_c = px[0].max(px[1]).max(px[2]);
-                            let min_c = px[0].min(px[1]).min(px[2]);
-                            if min_c >= 220 && (max_c - min_c) <= 18 {
-                                bright_gray += 1;
+                if self.edition == WindowsEdition::Win2000 {
+                    // Win2K clean sunken clock well (71x22 at y = ty + 4, 2px right margin).
+                    let tray_h = (th - 6).max(18);
+                    let tray_w = (cls_clk_w_i32 + 20).max(71);
+                    let tray_rect = DwmRect::new(self.width as i32 - 2 - tray_w, ty + 4, tray_w, tray_h);
+                    surf.fill_rect(tray_rect, face);
+                    draw_classic_sunken_1px(surf, tray_rect);
+                    let clk_x = tray_rect.x + ((tray_rect.w - cls_clk_w_i32) / 2).max(4);
+                    let clk_y = center_text_y(tray_rect, reg_f, 11.0);
+                    draw_text_ft(surf, clk_x, clk_y, reg_f, 11.0, &clock_time, Rgba8::new(0, 0, 0, 255), tray_rect.right() - 3);
+                } else {
+                    let tray_h = (th - 6).max(18);
+                    let tray_w = (6 + 16 + 4 + 16 + 6 + cls_clk_w_i32 + 8).max(114);
+                    let tray_rect = DwmRect::new(self.width as i32 - 2 - tray_w, ty + 3, tray_w, tray_h);
+                    surf.fill_rect(tray_rect, face);
+                    draw_classic_sunken_1px(surf, tray_rect);
+                    let icon_y = tray_rect.y + (tray_rect.h - 16) / 2;
+                    let net_x = tray_rect.x + 6;
+                    let spk_x = net_x + 16 + 4;
+                    let classic_fg = Rgba8::new(24, 24, 24, 255);
+                    let is_white_monochrome = |sp: &RgbaSprite| -> bool {
+                        let mut opaque = 0usize;
+                        let mut bright_gray = 0usize;
+                        for px in sp.pixels.chunks_exact(4) {
+                            if px[3] > 64 {
+                                opaque += 1;
+                                let max_c = px[0].max(px[1]).max(px[2]);
+                                let min_c = px[0].min(px[1]).min(px[2]);
+                                if min_c >= 220 && (max_c - min_c) <= 18 {
+                                    bright_gray += 1;
+                                }
                             }
                         }
-                    }
-                    opaque > 0 && bright_gray * 10 >= opaque * 9
-                };
-                if let Some(sp) = self.assets.icon_ethernet_tray.as_ref().or(self.assets.tray_wifi.as_ref()) {
-                    if is_white_monochrome(sp) {
-                        blit_sprite_tinted(surf, sp, net_x, icon_y, 16, 16, classic_fg);
+                        opaque > 0 && bright_gray * 10 >= opaque * 9
+                    };
+                    if let Some(sp) = self.assets.icon_ethernet_tray.as_ref().or(self.assets.tray_wifi.as_ref()) {
+                        if is_white_monochrome(sp) {
+                            blit_sprite_tinted(surf, sp, net_x, icon_y, 16, 16, classic_fg);
+                        } else {
+                            blit_sprite_scaled(surf, sp, net_x, icon_y, 16, 16);
+                        }
                     } else {
-                        blit_sprite_scaled(surf, sp, net_x, icon_y, 16, 16);
+                        draw_ui_glyph_centered(
+                            surf,
+                            UiGlyph::Wifi,
+                            DwmRect::new(net_x, icon_y, 16, 16),
+                            13,
+                            1.4,
+                            classic_fg,
+                        );
                     }
-                } else {
-                    draw_ui_glyph_centered(
-                        surf,
-                        UiGlyph::Wifi,
-                        DwmRect::new(net_x, icon_y, 16, 16),
-                        13,
-                        1.4,
-                        classic_fg,
-                    );
-                }
-                if let Some(sp) = self.assets.tray_volume.as_ref() {
-                    if is_white_monochrome(sp) {
-                        blit_sprite_tinted(surf, sp, spk_x, icon_y, 16, 16, classic_fg);
+                    if let Some(sp) = self.assets.tray_volume.as_ref() {
+                        if is_white_monochrome(sp) {
+                            blit_sprite_tinted(surf, sp, spk_x, icon_y, 16, 16, classic_fg);
+                        } else {
+                            blit_sprite_scaled(surf, sp, spk_x, icon_y, 16, 16);
+                        }
                     } else {
-                        blit_sprite_scaled(surf, sp, spk_x, icon_y, 16, 16);
+                        draw_ui_glyph_centered(
+                            surf,
+                            UiGlyph::Speaker,
+                            DwmRect::new(spk_x, icon_y, 16, 16),
+                            13,
+                            1.4,
+                            classic_fg,
+                        );
                     }
-                } else {
-                    draw_ui_glyph_centered(
-                        surf,
-                        UiGlyph::Speaker,
-                        DwmRect::new(spk_x, icon_y, 16, 16),
-                        13,
-                        1.4,
-                        classic_fg,
-                    );
+                    let clk_y = center_text_y(tray_rect, reg_f, 11.0);
+                    draw_text_ft(surf, spk_x + 16 + 6, clk_y, reg_f, 11.0, &clock_time, Rgba8::new(0, 0, 0, 255), tray_rect.right() - 8 + 4);
                 }
-                let clk_y = center_text_y(tray_rect, reg_f, 11.0);
-                draw_text_ft(surf, spk_x + 16 + 6, clk_y, reg_f, 11.0, &clock_time, Rgba8::new(0, 0, 0, 255), tray_rect.right() - 8 + 4);
             }
         }
     }
@@ -18100,7 +18434,7 @@ impl NativeWinEngine {
     #[allow(dead_code)]
     fn draw_tray_ethernet_or_pe(&self, surf: &mut Surface, r: DwmRect, fg: Rgba8, dark_shadow: bool) {
         if let Some(sp) = self.assets.icon_ethernet_tray.as_ref() {
-            blit_sprite_scaled(surf, sp, r.x, r.y, r.w as u32, r.h as u32);
+            blit_taskbar_icon_bilinear(surf, sp, r.x, r.y, r.w as u32, r.h as u32);
         } else {
             draw_tray_ethernet_icon(surf, r, fg, dark_shadow);
         }
@@ -23071,7 +23405,37 @@ impl Engine for NativeWinEngine {
                             w.bounds.y = (self.mouse_y - oy).clamp(0, (work_h - 32).max(0));
                         }
                     }
-                    self.snap_preview_rect = self.snap_target_for_cursor(self.mouse_x, self.mouse_y);
+                    let snap_ed = to_aero_snap_edition(self.edition);
+                    let work_area = self.aero_snap_work_area();
+                    let zone = self.aero_snap_state.update_drag_preview(
+                        snap_ed,
+                        win_id,
+                        self.mouse_x,
+                        self.mouse_y,
+                        work_area,
+                        None,
+                    );
+                    if zone.is_active() {
+                        if self.aero_snap_state.progress == 0.0 {
+                            self.aero_snap_state.tick_preview(40.0);
+                        }
+                        let tr = self.aero_snap_state.target_rect;
+                        self.snap_preview_rect = Some(DwmRect::new(tr.x, tr.y, tr.w, tr.h));
+                    } else {
+                        self.aero_snap_state.clear();
+                        self.snap_preview_rect = None;
+                    }
+                } else if self.volume_flyout_open && self.volume_flyout.active_drag.is_some() {
+                    let vol_rect = self.volume_flyout_rect();
+                    let _ = self.volume_flyout.handle_drag(
+                        self.mouse_x - vol_rect.x,
+                        self.mouse_y - vol_rect.y,
+                        vol_rect.w as u32,
+                        vol_rect.h as u32,
+                    );
+                    self.volume_pct = self.volume_flyout.master_volume;
+                    self.volume_muted = self.volume_flyout.muted;
+                    self.network_flyout.set_volume(self.volume_pct);
                 } else if let Some(drag) = self.active_scrollbar_drag {
                     let sb_ed = to_scrollbar_edition(self.edition);
                     if let Some(w) = self.windows.iter_mut().find(|w| w.id == drag.win_id) {
@@ -23203,7 +23567,9 @@ impl Engine for NativeWinEngine {
                     }
                 }
             }
+            self.aero_snap_state.clear();
             self.snap_preview_rect = None;
+            self.volume_flyout.end_drag();
             if let Some((win_id, is_right)) = self.paint_drag.take() {
                 if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
                     w.paint.end_stroke(is_right);
@@ -23368,13 +23734,17 @@ impl Engine for NativeWinEngine {
             }
         }
         if self.wallpaper_dirty || self.wallpaper.width != self.width || self.wallpaper.height != self.height {
-            self.wallpaper = build_wallpaper_with_override(
-                self.edition,
-                self.width,
-                self.height,
-                &self.assets,
-                self.wallpaper_override,
-            );
+            self.wallpaper = if self.tiny7_basic_theme && self.wallpaper_override.is_none() {
+                build_tiny7_experience_wallpaper(self.width, self.height)
+            } else {
+                build_wallpaper_with_override(
+                    self.edition,
+                    self.width,
+                    self.height,
+                    &self.assets,
+                    self.wallpaper_override,
+                )
+            };
             self.wallpaper_dirty = false;
         }
         let mut frame = std::mem::replace(&mut self.frame_scratch, Surface::new(0, 0, Rgba8::new(0, 0, 0, 0)));
@@ -23385,8 +23755,15 @@ impl Engine for NativeWinEngine {
         }
         self.draw_desktop_icons(&mut frame);
         self.draw_windows(&mut frame);
-        if let Some(snap_r) = self.snap_preview_rect {
-            render_snap_preview_overlay(&mut frame, self.edition, snap_r, 0.88);
+        if self.aero_snap_state.visible && self.aero_snap_state.active_zone.is_active() {
+            let fw = frame.width as usize;
+            let fh = frame.height as usize;
+            self.aero_snap_state.render_snap_preview_rgba32(
+                &mut frame.pixels,
+                fw,
+                fh,
+                to_aero_snap_edition(self.edition),
+            );
         }
         if self.edition == WindowsEdition::Win11 {
             if let Some(wid) = self.snap_layouts_win {
@@ -23446,72 +23823,47 @@ impl Engine for NativeWinEngine {
         };
         if self.clock_flyout_open {
             let (year, month, day, hour, min, sec) = live_datetime_parts();
-            let state = ClockCalendarState {
-                today_year: year,
-                today_month: month as u8,
-                today_day: day as u8,
-                view_year: year,
-                view_month: month as u8,
-                selected_day: None,
-                hour: hour as u8,
-                minute: min as u8,
-                second: sec as u8,
-                settings_hovered: false,
-                light_theme: is_light_flyout,
-            };
-            let fw = frame.width as usize;
-            let fh = frame.height as usize;
-            let _ = render_clock_calendar_flyout(
-                &mut frame.pixels,
-                fw,
-                fh,
-                flyout_era,
-                self.width as i32 - 8,
-                work_h,
-                &state,
-                Some(&mut draw_flyout_text),
+            let mut cal_state = self.calendar_flyout.clone();
+            cal_state.year = year;
+            cal_state.month = month as u8;
+            cal_state.day = day as u8;
+            cal_state.hour = hour as u8;
+            cal_state.minute = min as u8;
+            cal_state.second = sec as u8;
+            let cal_rect = self.calendar_flyout_rect();
+            let cal_rgba = render_calendar_flyout_rgba32(
+                &cal_state,
+                cal_rect.w as u32,
+                cal_rect.h as u32,
             );
+            blit_rgba_buf(&mut frame, cal_rect, &cal_rgba, cal_rect.w as u32, cal_rect.h as u32);
         }
         if self.volume_flyout_open {
-            let state = VolumeFlyoutState {
-                volume: self.volume_pct,
-                muted: self.volume_muted,
-                light_theme: is_light_flyout,
-                ..VolumeFlyoutState::default()
-            };
-            let fw = frame.width as usize;
-            let fh = frame.height as usize;
-            let vol_r = self.taskbar_volume_rect();
-            let anchor_x = if vol_r.w > 0 { vol_r.right() + 24 } else { self.width as i32 - 8 };
-            let _ = render_volume_flyout(
-                &mut frame.pixels,
-                fw,
-                fh,
-                flyout_era,
-                anchor_x,
-                work_h,
-                &state,
-                Some(&mut draw_flyout_text),
+            let mut vol_state = self.volume_flyout.clone();
+            vol_state.set_master_volume(self.volume_pct);
+            vol_state.muted = self.volume_muted;
+            let vol_rect = self.volume_flyout_rect();
+            let mut vol_rgba = vec![0u8; (vol_rect.w as usize) * (vol_rect.h as usize) * 4];
+            render_volume_flyout_rgba32(
+                &vol_state,
+                &mut vol_rgba,
+                vol_rect.w as u32,
+                vol_rect.h as u32,
             );
+            blit_rgba_buf(&mut frame, vol_rect, &vol_rgba, vol_rect.w as u32, vol_rect.h as u32);
         }
         if self.network_flyout_open {
-            let state = NetworkFlyoutState {
-                light_theme: is_light_flyout,
-                ..NetworkFlyoutState::default()
-            };
-            let fw = frame.width as usize;
-            let fh = frame.height as usize;
-            let net_r = self.taskbar_network_rect();
-            let anchor_x = if net_r.w > 0 { net_r.right() + 48 } else { self.width as i32 - 8 };
-            let _ = render_network_flyout(
+            let mut net_state = self.network_flyout.clone();
+            net_state.open = true;
+            let net_rect = self.network_flyout_rect();
+            let fw = frame.width;
+            let fh = frame.height;
+            render_network_flyout_rgba32(
                 &mut frame.pixels,
                 fw,
                 fh,
-                flyout_era,
-                anchor_x,
-                work_h,
-                &state,
-                Some(&mut draw_flyout_text),
+                SdfRect::new(net_rect.x, net_rect.y, net_rect.w, net_rect.h),
+                &net_state,
             );
         }
         if self.tray_overflow_open {
@@ -23927,10 +24279,73 @@ fn build_wallpaper(edition: WindowsEdition, width: u32, height: u32, assets: &Wi
         WindowsEdition::Win95 | WindowsEdition::Win98 | WindowsEdition::WinNt4 => {
             Surface::new(width, height, Rgba8::new(0, 128, 128, 255))
         }
-        WindowsEdition::Win2000 | WindowsEdition::WinMe => Surface::new(width, height, Rgba8::new(58, 110, 165, 255)),
+        WindowsEdition::Win2000 => Surface::new(width, height, Rgba8::new(85, 170, 170, 255)),
+        WindowsEdition::WinMe => Surface::new(width, height, Rgba8::new(58, 110, 165, 255)),
         WindowsEdition::WinVista | WindowsEdition::Win7 => Surface::win7_harmony_wallpaper(width, height),
         _ => Surface::new(width, height, Rgba8::new(16, 46, 92, 255)),
     }
+}
+
+/// Resolution-independent procedural dark spectrum wallpaper for Tiny 7 (eXPerience).
+fn build_tiny7_experience_wallpaper(width: u32, height: u32) -> Surface {
+    const ROWS: usize = 9;
+    const COLS: usize = 17;
+    const GRID: [[(u8, u8, u8); COLS]; ROWS] = [
+        [(  0,  0, 85), (  0,  0, 85), (  0,  0, 41), (  0,  0,  0), (  0,  0,  0), (  0,  0,  0), (  0,  0,  0), (  0,  0,  0), (  0,  0,  0), (  0,  0,  0), ( 15,  0,  0), ( 31,  0,  0), ( 33,  0,  0), ( 13,  0,  0), (  0,  0, 39), (  0,  0, 73), (  0,  0, 85)],
+        [(  0,  0,113), (  0,  0,113), (  1,  0, 65), (  0,  0, 18), (  0,  0,  0), (  0,  0,  0), (  0,  0,  0), (  0,  0,  0), (  0,  0,  0), ( 15,  0,  0), ( 42,  0,  0), ( 59,  0,  0), ( 63,  0,  0), ( 42,  0, 19), (  0,  0, 63), (  0,  0,100), (  0,  0,113)],
+        [(  0, 15,110), (  0, 15,110), (  0, 16, 98), (  0, 15, 47), (  0, 12,  0), (  0, 10,  0), (  0,  7,  0), (  0,  0,  0), (  5,  0,  0), ( 48,  0,  0), ( 79,  0,  0), ( 98,  0,  0), (102,  0,  0), ( 77,  0, 47), ( 14,  0, 98), (  0,  0,131), (  0,  0,146)],
+        [(  0, 35,178), (  0, 41,165), (  0, 45,130), (  0, 45, 78), (  0, 43, 16), (  0, 41,  0), (  0, 37,  0), (  0, 29,  0), ( 35, 12,  0), ( 81,  0,  0), (117,  0,  0), (138,  0,  0), (139,  0, 20), (116,  0, 77), ( 48,  0,131), (  0,  1,164), (  0, 26,179)],
+        [(  0, 64,188), (  0, 70,184), (  0, 76,160), (  0, 78,109), (  0, 77, 45), (  0, 74,  0), (  0, 69,  0), (  1, 59,  0), ( 69, 42,  0), (118, 12,  0), (155,  0,  0), (173,  0,  0), (175,  0, 48), (151,  0,110), ( 84,  0,162), (  0, 29,185), (  0, 54,189)],
+        [(  0, 93,189), (  0,101,189), (  0,109,180), (  0,111,139), (  0,112, 75), (  0,109,  4), (  0,101,  0), ( 34, 90,  0), (105, 73,  0), (153, 45,  0), (182,  0,  0), (186,  0, 14), (187,  0, 78), (176,  0,141), (119, 19,180), (  0, 61,188), (  0, 83,189)],
+        [(  0,125,191), (  0,134,190), (  0,143,187), (  0,146,164), (  0,145,106), (  0,143, 32), (  0,135,  0), ( 72,124,  0), (138,103,  0), (178, 77,  0), (188, 38,  0), (189,  0, 43), (189,  0,109), (186, 11,167), (148, 55,187), ( 29, 92,189), (  0,113,189)],
+        [(  0,158,189), (  0,168,189), (  0,176,190), (  0,179,180), (  0,178,138), (  0,174, 65), (  7,167,  0), ( 89,140,  0), (156,121,  0), (183, 92,  0), (189, 59,  0), (189, 24, 60), (189, 12,126), (189, 54,182), (169, 88,190), ( 64,124,187), (  0,146,189)],
+        [(  0,185,190), (  0,187,189), (  0,189,189), (  0,189,187), (  0,189,161), (  0,189, 95), ( 41,187, 22), ( 89,140,  0), (156,121,  0), (183, 92,  0), (189, 59,  0), (189, 24, 60), (189, 12,126), (188, 92,186), (180,123,190), ( 95,155,189), (  0,177,189)],
+    ];
+    let mut surf = Surface::new(width, height, Rgba8::new(0, 0, 0, 255));
+    let w_denom = (width.saturating_sub(1)).max(1) as f32;
+    let h_denom = (height.saturating_sub(1)).max(1) as f32;
+    for y in 0..height {
+        let fy = (y as f32 / h_denom) * (ROWS - 1) as f32;
+        let r0 = (fy.floor() as usize).min(ROWS - 2);
+        let r1 = r0 + 1;
+        let ty = fy - r0 as f32;
+        for x in 0..width {
+            let fx = (x as f32 / w_denom) * (COLS - 1) as f32;
+            let c0 = (fx.floor() as usize).min(COLS - 2);
+            let c1 = c0 + 1;
+            let tx = fx - c0 as f32;
+            let p00 = GRID[r0][c0];
+            let p10 = GRID[r0][c1];
+            let p01 = GRID[r1][c0];
+            let p11 = GRID[r1][c1];
+            let lerp = |a: u8, b: u8, c: u8, d: u8| -> u8 {
+                let top = a as f32 + (b as f32 - a as f32) * tx;
+                let bot = c as f32 + (d as f32 - c as f32) * tx;
+                (top + (bot - top) * ty).round().clamp(0.0, 255.0) as u8
+            };
+            let idx = ((y * width + x) * 4) as usize;
+            surf.pixels[idx] = lerp(p00.0, p10.0, p01.0, p11.0);
+            surf.pixels[idx + 1] = lerp(p00.1, p10.1, p01.1, p11.1);
+            surf.pixels[idx + 2] = lerp(p00.2, p10.2, p01.2, p11.2);
+            surf.pixels[idx + 3] = 255;
+        }
+    }
+    if width >= 480 && height >= 360 {
+        let wx = ((width as f32) * 0.145).round() as i32;
+        let wy = ((height as f32) * 0.055).round() as i32;
+        let font_px = ((height as f32) * 0.075).clamp(28.0, 64.0);
+        draw_text_ft(
+            &mut surf,
+            wx,
+            wy,
+            FontStyle::UiBold,
+            font_px,
+            "eXPerience",
+            Rgba8::new(38, 34, 34, 210),
+            width as i32 - 16,
+        );
+    }
+    surf
 }
 
 // ---------------------------------------------------------------------------
@@ -24294,6 +24709,173 @@ fn downsample_sprite_box_premul(sp: &RgbaSprite, dw: u32, dh: u32) -> RgbaSprite
         height: dh,
         pixels: out,
     }
+}
+
+fn tray_calendar_era_for_edition(ed: WindowsEdition) -> TrayFlyoutEra {
+    match ed {
+        WindowsEdition::Win11 => TrayFlyoutEra::Win11Mica,
+        WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
+            TrayFlyoutEra::Win10Fluent
+        }
+        WindowsEdition::Win7 | WindowsEdition::WinVista => TrayFlyoutEra::Win7Aero,
+        _ => TrayFlyoutEra::Classic2kXp,
+    }
+}
+
+fn tray_volume_era_for_edition(ed: WindowsEdition) -> VolumeEra {
+    match ed {
+        WindowsEdition::Win11 => VolumeEra::Win11Mica,
+        WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
+            VolumeEra::Win10Fluent
+        }
+        WindowsEdition::Win7 | WindowsEdition::WinVista => VolumeEra::Win7Aero,
+        _ => VolumeEra::Classic2kXp,
+    }
+}
+
+fn tray_network_era_for_edition(ed: WindowsEdition) -> NetworkEra {
+    match ed {
+        WindowsEdition::Win11 => NetworkEra::Win11Mica,
+        WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
+            NetworkEra::Win10Fluent
+        }
+        WindowsEdition::Win7 | WindowsEdition::WinVista => NetworkEra::Win7Aero,
+        _ => NetworkEra::Classic2kXp,
+    }
+}
+
+fn to_aero_snap_edition(ed: WindowsEdition) -> AeroSnapEdition {
+    match ed {
+        WindowsEdition::Win31 => AeroSnapEdition::Win31,
+        WindowsEdition::Win95 => AeroSnapEdition::Win95,
+        WindowsEdition::Win98 => AeroSnapEdition::Win98,
+        WindowsEdition::WinMe => AeroSnapEdition::WinMe,
+        WindowsEdition::WinNt4 => AeroSnapEdition::WinNt4,
+        WindowsEdition::Win2000 => AeroSnapEdition::Win2000,
+        WindowsEdition::WinXp => AeroSnapEdition::WinXp,
+        WindowsEdition::WinVista => AeroSnapEdition::Vista,
+        WindowsEdition::Win7 => AeroSnapEdition::Win7,
+        WindowsEdition::Win8 | WindowsEdition::Win81 => AeroSnapEdition::Win81,
+        WindowsEdition::Win10 => AeroSnapEdition::Win10,
+        WindowsEdition::Win11 => AeroSnapEdition::Win11,
+    }
+}
+
+fn blit_taskbar_icon_bilinear(
+    surf: &mut Surface,
+    sp: &RgbaSprite,
+    dx: i32,
+    dy: i32,
+    dw: u32,
+    dh: u32,
+) {
+    blit_rgba_bilinear_premul(
+        &mut surf.pixels,
+        surf.width,
+        surf.height,
+        dx,
+        dy,
+        dw,
+        dh,
+        &sp.pixels,
+        sp.width,
+        sp.height,
+    );
+}
+
+fn draw_win2k_quick_launch_show_desktop_16x16(surf: &mut Surface, x: i32, y: i32) {
+    let outline = Rgba8::new(32, 32, 32, 255);
+    let blotter = Rgba8::new(24, 136, 136, 255);
+    let blotter_hi = Rgba8::new(64, 184, 176, 255);
+    let paper = Rgba8::new(255, 255, 248, 255);
+    let rule = Rgba8::new(152, 168, 192, 255);
+    let pencil_body = Rgba8::new(244, 196, 36, 255);
+    let pencil_tip = Rgba8::new(36, 96, 196, 255);
+
+    // Teal desk blotter base.
+    surf.fill_rect(DwmRect::new(x + 1, y + 6, 14, 9), outline);
+    surf.fill_rect(DwmRect::new(x + 2, y + 7, 12, 7), blotter);
+    surf.fill_rect(DwmRect::new(x + 2, y + 7, 12, 1), blotter_hi);
+
+    // White notepad sheet on top of blotter.
+    surf.fill_rect(DwmRect::new(x + 3, y + 2, 9, 10), outline);
+    surf.fill_rect(DwmRect::new(x + 4, y + 3, 7, 8), paper);
+    surf.fill_rect(DwmRect::new(x + 5, y + 5, 5, 1), rule);
+    surf.fill_rect(DwmRect::new(x + 5, y + 7, 5, 1), rule);
+    surf.fill_rect(DwmRect::new(x + 5, y + 9, 4, 1), rule);
+
+    // Diagonal yellow pencil with blue cap.
+    for i in 0..7 {
+        let px = x + 7 + i;
+        let py = y + 9 - i;
+        surf.set_pixel(px, py, pencil_body);
+        surf.set_pixel(px + 1, py, outline);
+        surf.set_pixel(px, py + 1, outline);
+    }
+    surf.set_pixel(x + 13, y + 2, pencil_tip);
+    surf.set_pixel(x + 14, y + 2, pencil_tip);
+    surf.set_pixel(x + 6, y + 10, outline);
+}
+
+fn draw_win2k_quick_launch_ie_16x16(surf: &mut Surface, x: i32, y: i32) {
+    let blue_dark = Rgba8::new(18, 66, 152, 255);
+    let blue_mid = Rgba8::new(36, 118, 220, 255);
+    let blue_hi = Rgba8::new(112, 184, 250, 255);
+    let gold = Rgba8::new(252, 208, 36, 255);
+    let gold_shadow = Rgba8::new(196, 136, 8, 255);
+
+    // Lowercase blue 'e' body.
+    surf.fill_rect(DwmRect::new(x + 4, y + 2, 8, 12), blue_dark);
+    surf.fill_rect(DwmRect::new(x + 3, y + 4, 10, 8), blue_dark);
+    surf.fill_rect(DwmRect::new(x + 5, y + 3, 6, 10), blue_mid);
+    surf.fill_rect(DwmRect::new(x + 4, y + 5, 8, 6), blue_mid);
+    surf.fill_rect(DwmRect::new(x + 5, y + 3, 5, 2), blue_hi);
+    // Inner 'e' counter and crossbar.
+    surf.fill_rect(DwmRect::new(x + 6, y + 5, 4, 2), Rgba8::new(212, 208, 200, 255));
+    surf.fill_rect(DwmRect::new(x + 4, y + 7, 9, 2), blue_dark);
+    surf.fill_rect(DwmRect::new(x + 5, y + 7, 7, 1), blue_hi);
+    surf.fill_rect(DwmRect::new(x + 6, y + 9, 6, 2), Rgba8::new(212, 208, 200, 255));
+    surf.fill_rect(DwmRect::new(x + 5, y + 11, 6, 2), blue_mid);
+
+    // Golden diagonal orbit swash across the 'e'.
+    let orbit: [(i32, i32); 13] = [
+        (1, 12), (2, 11), (3, 10), (4, 9), (5, 8), (6, 7),
+        (8, 6), (10, 5), (11, 4), (12, 3), (13, 2), (14, 2), (2, 13),
+    ];
+    for (ox, oy) in orbit {
+        surf.set_pixel(x + ox, y + oy, gold);
+        surf.set_pixel(x + ox, (y + oy + 1).min(y + 15), gold_shadow);
+    }
+}
+
+fn draw_win2k_quick_launch_outlook_16x16(surf: &mut Surface, x: i32, y: i32) {
+    let outline = Rgba8::new(40, 48, 64, 255);
+    let env_white = Rgba8::new(252, 252, 246, 255);
+    let env_shade = Rgba8::new(208, 212, 220, 255);
+    let arrow_blue = Rgba8::new(28, 104, 216, 255);
+    let arrow_cyan = Rgba8::new(80, 184, 248, 255);
+    let accent_gold = Rgba8::new(244, 196, 36, 255);
+
+    // Sweeping blue arc behind envelope.
+    surf.fill_rect(DwmRect::new(x + 1, y + 3, 5, 2), arrow_blue);
+    surf.fill_rect(DwmRect::new(x + 2, y + 2, 6, 1), arrow_cyan);
+    surf.fill_rect(DwmRect::new(x + 1, y + 5, 3, 2), arrow_cyan);
+
+    // 3D envelope body.
+    surf.fill_rect(DwmRect::new(x + 3, y + 5, 11, 8), outline);
+    surf.fill_rect(DwmRect::new(x + 4, y + 6, 9, 6), env_white);
+    surf.fill_rect(DwmRect::new(x + 4, y + 10, 9, 2), env_shade);
+
+    // Envelope V-flap lines.
+    for i in 0..5 {
+        surf.set_pixel(x + 4 + i, y + 6 + i, outline);
+        surf.set_pixel(x + 12 - i, y + 6 + i, outline);
+    }
+
+    // Bottom-right gold/blue express swoosh.
+    surf.fill_rect(DwmRect::new(x + 9, y + 12, 6, 2), arrow_blue);
+    surf.fill_rect(DwmRect::new(x + 11, y + 11, 4, 1), accent_gold);
+    surf.set_pixel(x + 14, y + 10, accent_gold);
 }
 
 fn blit_sprite_scaled(surf: &mut Surface, sp: &RgbaSprite, dx: i32, dy: i32, dw: u32, dh: u32) {
@@ -28267,7 +28849,7 @@ mod tests {
             let mut px = Vec::new();
             let (w, h) = w2k.render(&mut px);
             let top_right = px[(20 * w + (w - 20)) as usize].to_le_bytes();
-            assert_eq!((top_right[0], top_right[1], top_right[2]), (58, 110, 165), "Win2000 desktop must be #3A6EA5 steel blue");
+            assert_eq!((top_right[0], top_right[1], top_right[2]), (85, 170, 170), "Win2000 desktop must be #55AAAA teal");
             save_rgba_u32_png("/tmp/parity3-win2k.png", w, h, &px);
         }
     }
@@ -28321,11 +28903,15 @@ mod tests {
             // Drag to left screen edge (x <= 12) -> live snap preview activates
             w11.mouse_abs(6, 200, 1);
             assert!(w11.snap_preview_rect.is_some(), "Dragging to left edge must activate Aero Snap preview");
-            // Release -> snaps to exact left half of work area
+            // Release -> snaps to Win 11 left half of work area (with 4px snap gap)
             w11.mouse_abs(6, 200, 0);
             let snapped = w11.windows.iter().find(|w| w.id == exp_id).unwrap().bounds;
-            let work_h = DEFAULT_HEIGHT as i32 - w11.taskbar_height();
-            assert_eq!(snapped, DwmRect::new(0, 0, DEFAULT_WIDTH as i32 / 2, work_h));
+            let expected = AeroSnapState::compute_target_rect(
+                vibe_win::recomp::dwm::compositor::AeroSnapZone::LeftHalf,
+                w11.aero_snap_work_area(),
+                AeroSnapEdition::Win11,
+            );
+            assert_eq!(snapped, DwmRect::new(expected.x, expected.y, expected.w, expected.h));
             assert!(w11.snap_preview_rect.is_none());
 
             // Drag away from snapped window -> restores original pre-snap size

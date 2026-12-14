@@ -2939,7 +2939,21 @@ export class BrowserWindow extends EventEmitterShim {
 
 		this.mountView((container) => {
 			const frame = document.createElement('iframe');
-			frame.src = url;
+			const isExternalHttp =
+				/^https?:\/\//i.test(url) &&
+				(typeof window === 'undefined' || !url.startsWith(window.location.origin));
+			const mountProxied = (
+				globalThis as unknown as {
+					__vibeosMountProxiedWebview?: (
+						iframe: HTMLIFrameElement,
+						targetUrl: string,
+						isActive: () => boolean
+					) => Promise<() => void>;
+				}
+			).__vibeosMountProxiedWebview;
+			if (!isExternalHttp || typeof mountProxied !== 'function') {
+				frame.src = url;
+			}
 			frame.title = this.title;
 			frame.style.width = '100%';
 			frame.style.height = '100%';
@@ -2958,6 +2972,15 @@ export class BrowserWindow extends EventEmitterShim {
 					// Ignore cross-origin frames.
 				}
 			});
+			if (isExternalHttp && typeof mountProxied === 'function') {
+				let alive = true;
+				void mountProxied(frame, url, () => alive && !this.isDestroyed()).catch(() => {
+					if (alive && !this.isDestroyed() && !frame.src) frame.src = url;
+				});
+				this.once('closed', () => {
+					alive = false;
+				});
+			}
 			this.currentIframe = frame;
 			container.replaceChildren(frame);
 			this.bindFramelessDragInFrame(frame);

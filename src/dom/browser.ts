@@ -414,8 +414,21 @@ export async function stompFetch(url: string, init: StompFetchInit = {}): Promis
 setProxyFetch((url, init) => stompFetch(url, init));
 // Expose the Stomp proxy fetch lazily on globalThis so src/electron/wispNet.ts
 // stays out of the boot bundle until an Electron app is launched.
-(globalThis as unknown as { __vibeosWispProxyFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__vibeosWispProxyFetch =
-	(url, init) => stompFetch(url, init as StompFetchInit);
+(globalThis as unknown as {
+	__vibeosWispProxyFetch?: (url: string, init?: RequestInit) => Promise<Response>;
+	__vibeosMountProxiedWebview?: (
+		iframe: HTMLIFrameElement,
+		url: string,
+		isActive: () => boolean
+	) => Promise<() => void>;
+}).__vibeosWispProxyFetch = (url, init) => stompFetch(url, init as StompFetchInit);
+(globalThis as unknown as {
+	__vibeosMountProxiedWebview?: (
+		iframe: HTMLIFrameElement,
+		url: string,
+		isActive: () => boolean
+	) => Promise<() => void>;
+}).__vibeosMountProxiedWebview = mountProxiedWebview;
 
 // External webview windows share the same Stomp controller and transport as vibeBrowser.
 // A direct remote iframe would bypass the proxy and often fail to render at all.
@@ -502,6 +515,7 @@ interface BrowserTab {
 	lastMetadataUrl: string | null;
 	metadataTimer: number;
 	closed: boolean;
+	pinned: boolean;
 	// the host's tab this one shows (an embedded desktop), and what stops following it
 	host: HostTab | null;
 	unbindHost: (() => void) | null;
@@ -1286,7 +1300,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			let readingList = loadReadingList();
 			const visitHistory: HistoryEntry[] = [];
 			const downloadsList: Array<{ name: string; url: string; time: number }> = [];
-			const recentlyClosed: Array<{url: string | null; title: string; icon: string}> = [];
+			const MAX_CLOSED_TABS = 25;
+			const closedTabs: Array<{url: string | null; title: string; icon: string}> = [];
 			let menubarPinned = false;
 			let menubarTempVisible = false;
 			let activeMenubarId: string | null = null;
@@ -1346,14 +1361,57 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				const positions = chromeTabs.tabEls;
 				tabs.sort((a, b) => positions.indexOf(a.button) - positions.indexOf(b.button));
 			};
+			const setTabPinned = (tab: BrowserTab, pinned: boolean) => {
+				if (closed || tab.closed || tab.pinned === pinned) return;
+				tab.pinned = pinned;
+				chromeTabs.setTabPinned(tab.button, pinned);
+				syncTabOrder();
+			};
 			const moveTab = (moving: BrowserTab, destination: number): boolean => {
 				const oldIndex = tabs.indexOf(moving);
-				const targetIndex = Math.max(0, Math.min(tabs.length - 1, destination));
+				const pinnedCount = tabs.filter((item) => !item.closed && item.pinned).length;
+				const minIndex = moving.pinned ? 0 : pinnedCount;
+				const maxIndex = moving.pinned ? Math.max(0, pinnedCount - 1) : tabs.length - 1;
+				const targetIndex = Math.max(minIndex, Math.min(maxIndex, destination));
 				if(oldIndex < 0 || targetIndex === oldIndex || moving.closed)return false;
 				chromeTabs.animateTabMove(moving.button, oldIndex, targetIndex);
 				return true;
 			};
+			const reopenClosedTab = () => {
+				const last = closedTabs.shift();
+				if (!last) return;
+				const restored = createTab(last.url || undefined, true);
+				if (restored && !last.url && last.title) {
+					restored.title = last.title;
+					updateTab(restored);
+				}
+			};
 			tabList.addEventListener('tabReorder', syncTabOrder);
+			tabList.addEventListener('tabStripDblClick', () => createTab());
+			// Prevent the titlebar double-click maximize handler from firing when double-clicking
+			// empty space in the tab strip to open a new tab; single-click drag still moves the window.
+			let lastEmptyStripPress = { time: -Infinity, x: 0, y: 0 };
+			tabArea.addEventListener('pointerdown', (event) => {
+				if (event.button !== 0 || !(event.target instanceof Element)) return;
+				if (event.target.closest('.chrome-tab, button, a, input, .vo-window-controls')) {
+					lastEmptyStripPress = { time: -Infinity, x: 0, y: 0 };
+					return;
+				}
+				const near = Math.hypot(event.clientX - lastEmptyStripPress.x, event.clientY - lastEmptyStripPress.y) <= 6;
+				if (event.timeStamp - lastEmptyStripPress.time <= 400 && near) {
+					lastEmptyStripPress = { time: -Infinity, x: 0, y: 0 };
+					event.stopPropagation();
+				} else {
+					lastEmptyStripPress = { time: event.timeStamp, x: event.clientX, y: event.clientY };
+				}
+			});
+			tabStrip.addEventListener('dblclick', (event) => {
+				if (event.button !== 0 || !(event.target instanceof Element)) return;
+				if (event.target.closest('.chrome-tab, button, a, input, .vo-window-controls')) return;
+				event.preventDefault();
+				event.stopPropagation();
+				createTab();
+			});
 			const openGesture = (event: MouseEvent, destination: string): boolean => {
 				if(event.button !== 1 && !event.ctrlKey && !event.metaKey && !event.shiftKey)return false;
 				const url = resolveAddress(destination);
@@ -2215,8 +2273,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				}
 				const lastUrl = tabUrl(tab);
 				if(!transferring){
-					recentlyClosed.unshift({url: lastUrl && /^https?:\/\//i.test(lastUrl) ? lastUrl : null, title: tab.title, icon: tab.favicon});
-					recentlyClosed.splice(8);
+					closedTabs.unshift({url: lastUrl && /^https?:\/\//i.test(lastUrl) ? lastUrl : null, title: tab.title, icon: tab.favicon});
+					closedTabs.splice(MAX_CLOSED_TABS);
 				}
 				const index = tabs.indexOf(tab);
 				if (tab.metadataTimer) {
@@ -2287,6 +2345,11 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				const separator = document.createElement('div');
 				separator.className = 'vibe-browser-tab-menu-separator';
 				separator.setAttribute('role', 'separator');
+				const tabIndex = tabs.indexOf(tab);
+				const closableOtherTabs = tabs.filter((other) => other !== tab && !other.closed && !other.pinned);
+				const closableRightTabs = tabIndex >= 0
+					? tabs.slice(tabIndex + 1).filter((other) => !other.closed && !other.pinned)
+					: [];
 				tabMenu.replaceChildren(
 					entry('New Tab', () => createTab()),
 					entry('Reload', () => {
@@ -2299,20 +2362,24 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					entry('Duplicate', () => {
 						const duplicate = createTab(tabUrl(tab) || undefined, true);
 						if(!duplicate)return;
+						syncTabOrder();
 						const from = chromeTabs.tabEls.indexOf(duplicate.button);
-						const after = tabs.indexOf(tab) + 1;
-						if(from !== after)chromeTabs.animateTabMove(duplicate.button, from, after);
+						const pinnedCount = tabs.filter((item) => !item.closed && item.pinned).length;
+						const after = tab.pinned ? pinnedCount : Math.max(pinnedCount, tabs.indexOf(tab) + 1);
+						if(from >= 0 && from !== after)chromeTabs.animateTabMove(duplicate.button, from, after);
+						syncTabOrder();
 					}),
+					entry(tab.pinned ? 'Unpin Tab' : 'Pin Tab', () => setTabPinned(tab, !tab.pinned)),
 					separator,
-					entry('Close', () => closeTab(tab)),
+					entry('Close Tab', () => closeTab(tab)),
 					entry('Close Other Tabs', () => {
-						for(const other of [...tabs])if(other !== tab && !other.closed)closeTab(other);
-						switchTab(tab);
-					}, tabs.length <= 1),
-					entry('Reopen Closed Tab', () => {
-						const last = recentlyClosed.shift();
-						if(last)createTab(last.url || undefined);
-					}, recentlyClosed.length === 0),
+						for(const other of closableOtherTabs)if(!other.closed)closeTab(other);
+						if(!tab.closed)switchTab(tab);
+					}, closableOtherTabs.length === 0),
+					entry('Close Tabs to the Right', () => {
+						for(const rightTab of closableRightTabs)if(!rightTab.closed)closeTab(rightTab);
+					}, closableRightTabs.length === 0),
+					entry('Reopen Closed Tab', () => reopenClosedTab(), closedTabs.length === 0),
 				);
 				tabMenu.hidden = false;
 				window.dispatchEvent(new CustomEvent('vibeos:dismiss-context-menus', { detail: { source: tabMenu } }));
@@ -2448,9 +2515,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				restoreText.textContent = 'Restore Previous Session';
 				restoreBtn.append(createLauncherSvg('restore'), restoreText);
 				restoreBtn.addEventListener('click', () => {
-					if (recentlyClosed.length) {
-						const last = recentlyClosed.shift();
-						if (last) createTab(last.url || undefined, true);
+					if (closedTabs.length) {
+						reopenClosedTab();
 					} else if (visitHistory.length) {
 						void navigate(tab, visitHistory[0].url);
 					} else {
@@ -2549,7 +2615,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					id, button, label, icon, close, panel, iframe, home, errorPage,
 					frame: null, owner: null, runner: null, connection: null, frameNavigate: null, frameLoad: null, bridgeLoad: null,
 					innerDocument: null, url: null, title: AUSTRALIS_START_TITLE,
-					favicon: foxFaviconDataUrl, request: 0, metadataRequest: 0, lastMetadataUrl: null, metadataTimer: 0, closed: false,
+					favicon: foxFaviconDataUrl, request: 0, metadataRequest: 0, lastMetadataUrl: null, metadataTimer: 0, closed: false, pinned: false,
 					host: null, unbindHost: null,
 				};
 				tab.bridgeLoad = () => attachDocument(tab);
@@ -2564,15 +2630,6 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					switchTab(tab);
 				});
 				button.addEventListener('contextmenu', (event) => openTabMenu(tab, event));
-				button.addEventListener('mousedown', (event) => {
-					if(event.button === 1)event.preventDefault();
-				});
-				button.addEventListener('auxclick', (event) => {
-					if(event.button !== 1)return;
-					event.preventDefault();
-					event.stopPropagation();
-					closeTab(tab);
-				});
 				button.addEventListener('dragover', (event) => {
 					if(event.dataTransfer?.types.includes('text/uri-list'))event.preventDefault();
 				});
@@ -2803,11 +2860,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					}
 				} else if (kind === 'history') {
 					header.textContent = 'Recent History';
-					if (recentlyClosed.length) {
-						addActionItem('Reopen Closed Tab', () => {
-							const last = recentlyClosed.shift();
-							if (last) createTab(last.url || undefined);
-						}, undefined, 'Ctrl+Shift+T');
+					if (closedTabs.length) {
+						addActionItem('Reopen Closed Tab', () => reopenClosedTab(), undefined, 'Ctrl+Shift+T');
 						const sep = document.createElement('div');
 						sep.className = 'vibe-browser-popover-sep';
 						body.append(sep);
@@ -2997,10 +3051,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					addItem('Forward', () => void command('forward'), 'Alt+Right', forward.disabled);
 					addItem('Home', () => { if (active) goHome(active); }, 'Alt+Home');
 					addSep();
-					addItem('Reopen Closed Tab', () => {
-						const last = recentlyClosed.shift();
-						if (last) createTab(last.url || undefined);
-					}, 'Ctrl+Shift+T', recentlyClosed.length === 0);
+					addItem('Reopen Closed Tab', () => reopenClosedTab(), 'Ctrl+Shift+T', closedTabs.length === 0);
 					if (visitHistory.length) {
 						addSep();
 						for (const entry of visitHistory.slice(0, 10)) {
@@ -3224,8 +3275,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				if(!ctrl || event.altKey)return;
 				if(key === 't' && event.shiftKey){
 					handled();
-					const last = recentlyClosed.shift();
-						if(last)createTab(last.url || undefined);
+					reopenClosedTab();
 				}else if(key === 't'){
 					handled();
 					createTab();
@@ -3235,11 +3285,13 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				}else if(key === 'w' && active){
 					handled();
 					closeTab(active);
-				}else if(key === 'tab' && active && tabs.length > 1){
+				}else if(key === 'tab' && active){
 					handled();
-					syncTabOrder();
-					const index = tabs.indexOf(active);
-					switchTab(tabs[(index + tabs.length + (event.shiftKey ? -1 : 1)) % tabs.length]);
+					if(tabs.length > 1){
+						syncTabOrder();
+						const index = tabs.indexOf(active);
+						switchTab(tabs[(index + tabs.length + (event.shiftKey ? -1 : 1)) % tabs.length]);
+					}
 				}else if(event.shiftKey && (key === 'pageup' || key === 'pagedown') && active){
 					handled();
 					syncTabOrder();
@@ -3247,7 +3299,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				}else if(key >= '1' && key <= '9' && !event.shiftKey){
 					handled();
 					syncTabOrder();
-					const index = key === '9' ? tabs.length - 1 : Math.min(tabs.length - 1, Number(key) - 1);
+					const index = key === '9' ? tabs.length - 1 : Number(key) - 1;
 					if(tabs[index])switchTab(tabs[index]);
 				}else if(key === 'l'){
 					handled();
@@ -3550,8 +3602,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					if (key === 'newTab') createTab();
 					else if (key === 'closeTab' && active) closeTab(active);
 					else if (key === 'restoreTab') {
-						const last = recentlyClosed.shift();
-						if (last) createTab(last.url || undefined);
+						reopenClosedTab();
 					} else void command('reload', key === 'hardReload');
 				},
 				release: () => {
@@ -3614,7 +3665,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 						const bounds = tab.getBoundingClientRect();
 						return clientX < bounds.left + bounds.width / 2;
 					});
-					const at = insertion === -1 ? tabs.length : insertion;
+					const pinnedCount = tabs.filter(tab => !tab.closed && tab.pinned).length;
+					const at = Math.max(pinnedCount, insertion === -1 ? tabs.length : insertion);
 					for(let i = 0; i < items.length; i++){
 						const item = items[i];
 						const tab = createTab(item.url ?? undefined, true, item);

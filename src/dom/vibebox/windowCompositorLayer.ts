@@ -764,7 +764,7 @@ export class WindowCompositorLayer {
 		canvas.style.position = 'absolute';
 		canvas.style.pointerEvents = 'auto';
 		canvas.style.display = 'block';
-		canvas.style.imageRendering = 'pixelated';
+		canvas.style.imageRendering = 'auto';
 		canvas.style.zIndex = String(rec.entry.zIndex);
 
 		const onPointerDown = (ev: Event): void => {
@@ -830,7 +830,7 @@ export class WindowCompositorLayer {
 		canvas.style.position = 'absolute';
 		canvas.style.pointerEvents = 'auto';
 		canvas.style.display = 'block';
-		canvas.style.imageRendering = 'pixelated';
+		canvas.style.imageRendering = 'auto';
 		canvas.style.zIndex = String(COMPOSITOR_Z_SHELL_OVERLAY);
 
 		const forward = (

@@ -18,8 +18,49 @@ import {
 	type NativeWindowDescriptor,
 	type ShellOverlayState,
 } from './windowCompositorLayer';
+import { WinSystemAudio, type WinSoundEvent } from './winSystemAudio';
+import {
+	winGuestStorage,
+	type WinGuestIconPosition,
+	type WinGuestPrefs,
+	type WinGuestStorage,
+} from './winGuestPersistence';
+import {
+	validateReplayDocument,
+	verifyLiveSessionAgainstReplay,
+	type LiveSessionTraceSample,
+	type ReplayDriftFinding,
+	type WindowsBootReplay,
+} from './winReplayOracle';
 
 export type WinCursorEraSet = 'nt4' | 'win2k' | 'xp' | 'win7' | 'win81' | 'win10' | 'win11';
+
+export interface NativeReplayVerificationResult {
+	ok: boolean;
+	edition: string;
+	sample: LiveSessionTraceSample;
+	schemaFindings: ReplayDriftFinding[];
+	driftFindings: ReplayDriftFinding[];
+	findings: ReplayDriftFinding[];
+}
+
+type GlobalVerifyReplayFn = (
+	replayDoc: WindowsBootReplay,
+	extraSample?: Partial<LiveSessionTraceSample>
+) => NativeReplayVerificationResult;
+
+interface VibeOsReplayGlobal {
+	__vibeosVerifyReplay?: GlobalVerifyReplayFn;
+}
+
+const GUEST_PERSIST_DEBOUNCE_MS = 400;
+const GUEST_NOTEPAD_DRAFT_PATH = 'notepad/unsaved.txt';
+const SHUTDOWN_AUDIO_DISPOSE_DELAY_MS = 1200;
+
+function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
+	const handle = timer as unknown as { unref?: () => void };
+	handle.unref?.();
+}
 
 interface NativeWinWasmExports {
 	memory: WebAssembly.Memory;
@@ -42,6 +83,17 @@ interface NativeWinWasmExports {
 	vibe_native_win_cursor_name_len?(handle: number): number;
 	vibe_native_win_set_wallpaper_rgba?(handle: number, ptr: number, width: number, height: number): number;
 	vibe_native_win_set_icon_rgba?(handle: number, iconId: number, ptr: number, width: number, height: number): number;
+	vibe_native_win_set_msstyles_part_rgba?(
+		handle: number,
+		partId: number,
+		ptr: number,
+		width: number,
+		height: number,
+		ml: number,
+		mr: number,
+		mt: number,
+		mb: number
+	): number;
 	vibe_native_win_set_font_atlas_rgba?(
 		handle: number,
 		ptr: number,
@@ -260,6 +312,185 @@ export function iconSlugForEdition(editionId: number): string {
 		default:
 			return 'win10';
 	}
+}
+
+export function appIconUrl(appId: string, size: 16 | 24 | 32 | 48 = 48): string {
+	return `/icons/windows-real/apps/${appId}-${size}.png`;
+}
+
+export function appIconUrls(appId: string, preferredSize: 16 | 24 | 32 | 48 = 48): string[] {
+	const fallbackOrder: Record<16 | 24 | 32 | 48, (16 | 24 | 32 | 48)[]> = {
+		16: [16, 24, 32, 48],
+		24: [24, 32, 16, 48],
+		32: [32, 48, 24, 16],
+		48: [48, 32, 24, 16],
+	};
+	return [
+		...fallbackOrder[preferredSize].map((s) => appIconUrl(appId, s)),
+		`/icons/windows-real/apps/${appId}.png`,
+	];
+}
+
+export interface AppIconManifestEntry {
+	bundle: string;
+	exe: string;
+	nativeSizes: string[];
+	path: string;
+	sizes: Record<string, string>;
+}
+
+export type AppIconManifest = Record<string, AppIconManifestEntry>;
+
+let cachedAppIconManifest: Promise<AppIconManifest | null> | null = null;
+
+export function loadAppIconManifest(): Promise<AppIconManifest | null> {
+	if (cachedAppIconManifest) return cachedAppIconManifest;
+	cachedAppIconManifest = (async () => {
+		if (typeof fetch !== 'function') return null;
+		try {
+			const res = await fetch(assetUrl('/icons/windows-real/apps/manifest.json'));
+			if (!res.ok) return null;
+			return (await res.json()) as AppIconManifest;
+		} catch {
+			return null;
+		}
+	})();
+	return cachedAppIconManifest;
+}
+
+export async function resolveAppIconUrl(appId: string, size: 16 | 24 | 32 | 48 = 48): Promise<string | null> {
+	const manifest = await loadAppIconManifest();
+	const entry = manifest?.[appId];
+	if (!entry) return null;
+	return entry.sizes?.[String(size)] ?? entry.path ?? null;
+}
+
+export const MSSTYLES_PART_TASKBAR_STRIP = 0;
+export const MSSTYLES_PART_START_BUTTON = 1;
+export const MSSTYLES_PART_PUSH_BUTTON = 2;
+export const MSSTYLES_PART_PUSH_BUTTON_HOVER = 3;
+export const MSSTYLES_PART_PUSH_BUTTON_PRESSED = 4;
+export const MSSTYLES_PART_WINDOW_CAPTION = 5;
+export const MSSTYLES_PART_TASKBAND_ITEM = 6;
+export const MSSTYLES_PART_START_BUTTON_HOVER = 7;
+export const MSSTYLES_PART_START_BUTTON_PRESSED = 8;
+
+export interface MsstylesManifestPart {
+	file: string;
+	role: string;
+	sourceType?: string;
+	msstylesClass?: string;
+	partId?: number;
+	stateId?: number;
+	width: number;
+	height: number;
+	frameWidth?: number;
+	frameHeight?: number;
+	imageCount?: number;
+	imageLayout?: 'vertical' | 'horizontal';
+	sizingType?: string;
+	sizingMargins: [number, number, number, number];
+	contentMargins?: [number, number, number, number];
+}
+
+export interface MsstylesManifestTheme {
+	edition: string;
+	partCount: number;
+	parts: Record<string, MsstylesManifestPart>;
+}
+
+export interface MsstylesManifest {
+	schemaVersion: number;
+	totalParts: number;
+	themes: Record<string, MsstylesManifestTheme>;
+}
+
+export interface NativeMsstylesPartSpec {
+	partId: number;
+	name: string;
+	url: string;
+	width: number;
+	height: number;
+	sizingMargins: [number, number, number, number];
+}
+
+let cachedMsstylesManifest: Promise<MsstylesManifest | null> | null = null;
+
+export function loadMsstylesManifest(): Promise<MsstylesManifest | null> {
+	if (cachedMsstylesManifest) return cachedMsstylesManifest;
+	cachedMsstylesManifest = (async () => {
+		if (typeof fetch !== 'function') return null;
+		try {
+			const res = await fetch(assetUrl('/icons/windows-real/msstyles/manifest.json'));
+			if (!res.ok) return null;
+			return (await res.json()) as MsstylesManifest;
+		} catch {
+			return null;
+		}
+	})();
+	return cachedMsstylesManifest;
+}
+
+export function msstylesPartSpecsForEdition(editionId: number, manifest: MsstylesManifest): NativeMsstylesPartSpec[] {
+	const slug = iconSlugForEdition(editionId);
+	const theme = manifest.themes?.[slug];
+	const aeroTheme = editionId === 7 || editionId === 8 ? manifest.themes?.['win7-aero'] : undefined;
+	if (!theme && !aeroTheme) return [];
+
+	const specs: NativeMsstylesPartSpec[] = [];
+	const pushPart = (partId: number, name: string, part: MsstylesManifestPart | undefined): void => {
+		if (!part || !part.file) return;
+		const m = Array.isArray(part.sizingMargins) && part.sizingMargins.length >= 4
+			? part.sizingMargins
+			: ([0, 0, 0, 0] as [number, number, number, number]);
+		specs.push({
+			partId,
+			name,
+			url: `/icons/windows-real/msstyles/${part.file}`,
+			width: Math.max(1, Math.round(Number(part.width) || 0)),
+			height: Math.max(1, Math.round(Number(part.height) || 0)),
+			sizingMargins: [
+				Math.max(0, Math.round(Number(m[0]) || 0)),
+				Math.max(0, Math.round(Number(m[1]) || 0)),
+				Math.max(0, Math.round(Number(m[2]) || 0)),
+				Math.max(0, Math.round(Number(m[3]) || 0)),
+			],
+		});
+	};
+
+	const parts = theme?.parts;
+	const aeroParts = aeroTheme?.parts;
+
+	// Taskbar strip 9-slice part.
+	pushPart(
+		MSSTYLES_PART_TASKBAR_STRIP,
+		'taskbar-strip',
+		parts?.['taskbar-bottom'] ?? parts?.['taskbar-basic-bottom']
+	);
+
+	// Start button / orb 9-slice parts.
+	pushPart(
+		MSSTYLES_PART_START_BUTTON,
+		'start-button',
+		aeroParts?.['start-orb-normal'] ?? parts?.['startpanel-top']
+	);
+	pushPart(MSSTYLES_PART_START_BUTTON_HOVER, 'start-button-hover', aeroParts?.['start-orb-hover']);
+	pushPart(MSSTYLES_PART_START_BUTTON_PRESSED, 'start-button-pressed', aeroParts?.['start-orb-pressed']);
+
+	// Push button 9-slice parts (multi-state strip or per-state sprites).
+	pushPart(
+		MSSTYLES_PART_PUSH_BUTTON,
+		'push-button',
+		parts?.['button-push'] ?? parts?.['button-normal']
+	);
+	pushPart(MSSTYLES_PART_PUSH_BUTTON_HOVER, 'push-button-hover', parts?.['button-hover']);
+	pushPart(MSSTYLES_PART_PUSH_BUTTON_PRESSED, 'push-button-pressed', parts?.['button-pressed']);
+
+	// Window caption and taskband button 9-slice parts when available for the edition.
+	pushPart(MSSTYLES_PART_WINDOW_CAPTION, 'window-caption', parts?.['window-caption']);
+	pushPart(MSSTYLES_PART_TASKBAND_ITEM, 'taskband-item', parts?.['taskband-item']);
+
+	return specs;
 }
 
 export function iconSpecsForEdition(editionId: number): NativeIconSpec[] {
@@ -492,23 +723,23 @@ export function iconSpecsForEdition(editionId: number): NativeIconSpec[] {
 		{
 			iconId: 50,
 			name: 'vapp-notepadpp',
-			urls: ['/icons/windows-real/apps/vapp-notepadpp.png'],
-			maxW: 48,
-			maxH: 48,
+			urls: appIconUrls('vapp-notepadpp', isClassic32 || isWin31 ? 32 : 48),
+			maxW: isClassic32 || isWin31 ? 32 : 48,
+			maxH: isClassic32 || isWin31 ? 32 : 48,
 		},
 		{
 			iconId: 51,
 			name: 'vapp-dev-cpp',
-			urls: ['/icons/windows-real/apps/vapp-dev-cpp.png'],
-			maxW: 48,
-			maxH: 48,
+			urls: appIconUrls('vapp-dev-cpp', isClassic32 || isWin31 ? 32 : 48),
+			maxW: isClassic32 || isWin31 ? 32 : 48,
+			maxH: isClassic32 || isWin31 ? 32 : 48,
 		},
 		{
 			iconId: 52,
 			name: 'vapp-idafree',
-			urls: ['/icons/windows-real/apps/vapp-idafree.png'],
-			maxW: 48,
-			maxH: 48,
+			urls: appIconUrls('vapp-idafree', isClassic32 || isWin31 ? 32 : 48),
+			maxW: isClassic32 || isWin31 ? 32 : 48,
+			maxH: isClassic32 || isWin31 ? 32 : 48,
 		},
 		...(editionId === 7 || editionId === 8
 			? [
@@ -630,6 +861,9 @@ export function smallIconSpecsForEdition(editionId: number): NativeIconSpec[] {
 		{ iconId: 17, name: 'hard-disk', urls: small('hard-disk'), maxW: 16, maxH: 16 },
 		{ iconId: 18, name: 'cd-drive', urls: small('cd-drive'), maxW: 16, maxH: 16 },
 		{ iconId: 19, name: 'floppy', urls: small('floppy'), maxW: 16, maxH: 16 },
+		{ iconId: 50, name: 'vapp-notepadpp', urls: appIconUrls('vapp-notepadpp', 16), maxW: 16, maxH: 16 },
+		{ iconId: 51, name: 'vapp-dev-cpp', urls: appIconUrls('vapp-dev-cpp', 16), maxW: 16, maxH: 16 },
+		{ iconId: 52, name: 'vapp-idafree', urls: appIconUrls('vapp-idafree', 16), maxW: 16, maxH: 16 },
 	];
 }
 
@@ -955,6 +1189,7 @@ const cachedFontAtlases = new Map<string, Promise<RasterizedFontAtlas | null>>()
 const cachedMonoFontAtlases = new Map<string, Promise<RasterizedMonoFontAtlas | null>>();
 const cachedWallpapers = new Map<string, Promise<DecodedRgbaImage | null>>();
 const cachedIcons = new Map<string, Promise<DecodedRgbaImage | null>>();
+const cachedMsstylesParts = new Map<string, Promise<DecodedRgbaImage | null>>();
 
 function loadEraFontFace(spec: EraFontSpec): Promise<boolean> {
 	let p = cachedFontFaces.get(spec.key);
@@ -1151,6 +1386,17 @@ async function loadFirstIconRgba(urls: string[], maxW = 48, maxH = 48): Promise<
 	return null;
 }
 
+function loadMsstylesPartRgba(url: string, nativeW: number, nativeH: number): Promise<DecodedRgbaImage | null> {
+	let p = cachedMsstylesParts.get(url);
+	if (p) return p;
+	// Decode at native bitmap dimensions so 9-slice sizingMargins stay pixel-exact.
+	const maxW = Math.max(1024, nativeW);
+	const maxH = Math.max(1024, nativeH);
+	p = decodeImageRgba(url, maxW, maxH);
+	cachedMsstylesParts.set(url, p);
+	return p;
+}
+
 function loadNativeWinWasmModule(): Promise<WebAssembly.Module> {
 	if (cachedNativeModule) return cachedNativeModule;
 	cachedNativeModule = (async () => {
@@ -1211,6 +1457,21 @@ export class VibeNativeWinSession implements VmSession {
 	private compositor: WindowCompositorLayer | null = null;
 	private readonly trackedElectronWindows = new Map<string, ElectronWindowsHandle>();
 	private readonly statusDecoder = new TextDecoder();
+	private readonly systemAudio: WinSystemAudio;
+	private startupChimePending = false;
+	private audioUnlocked = false;
+	private audioShutdownDisposeTimer: ReturnType<typeof setTimeout> | null = null;
+	private readonly guestStorage: WinGuestStorage = winGuestStorage;
+	private persistedPrefs: WinGuestPrefs = {};
+	private persistedNotepadText: string | null = null;
+	private prefsPersistTimer: ReturnType<typeof setTimeout> | null = null;
+	private notepadPersistTimer: ReturnType<typeof setTimeout> | null = null;
+	private prefsDirty = false;
+	private notepadDirty = false;
+	private lastStartOpen = false;
+	private lastContextMenuOpen = false;
+	private lastTrayFlyout = 'none';
+	private boundVerifyReplay: GlobalVerifyReplayFn | null = null;
 	private forwardNativePointer:
 		| ((
 				type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel' | 'wheel' | 'contextmenu',
@@ -1221,7 +1482,9 @@ export class VibeNativeWinSession implements VmSession {
 	constructor(config: VmConfig) {
 		this.vmId = config.id;
 		this.config = config;
+		this.editionId = nativeWinEditionIdForVm(config);
 		this.audioMuted = !config.audioEnabled;
+		this.systemAudio = new WinSystemAudio({ muted: this.audioMuted });
 		this.cursorEraSet = cursorEraSetForVm(config);
 		const isAeroEra =
 			this.cursorEraSet === 'win7' ||
@@ -1246,6 +1509,224 @@ export class VibeNativeWinSession implements VmSession {
 
 	getWindowCompositor(): WindowCompositorLayer | null {
 		return this.compositor;
+	}
+
+	playSystemSound(event: WinSoundEvent): boolean {
+		if (this.destroyed || this.audioMuted) return false;
+		try {
+			return this.systemAudio.play(iconSlugForEdition(this.editionId), event);
+		} catch {
+			return false;
+		}
+	}
+
+	getPersistedPrefs(): WinGuestPrefs {
+		return { ...this.persistedPrefs };
+	}
+
+	updatePersistedPrefs(patch: Partial<WinGuestPrefs>): void {
+		if (this.destroyed) return;
+		this.persistedPrefs = {
+			...this.persistedPrefs,
+			...patch,
+		};
+		this.schedulePersistPrefs();
+	}
+
+	updateDesktopIconPositions(positions: Record<string, WinGuestIconPosition>): void {
+		if (this.destroyed) return;
+		this.persistedPrefs = {
+			...this.persistedPrefs,
+			iconPositions: {
+				...(this.persistedPrefs.iconPositions ?? {}),
+				...positions,
+			},
+		};
+		this.schedulePersistPrefs();
+	}
+
+	getNotepadDraft(): string | null {
+		return this.persistedNotepadText;
+	}
+
+	saveNotepadDraft(text: string | null): void {
+		if (this.destroyed) return;
+		this.persistedNotepadText = text;
+		this.schedulePersistNotepad();
+	}
+
+	verifyAgainstReplay(
+		replayDoc: WindowsBootReplay,
+		extraSample?: Partial<LiveSessionTraceSample>
+	): NativeReplayVerificationResult {
+		const activeEdition = iconSlugForEdition(this.editionId);
+		const chrome = resolveWindowsEditionChrome(this.editionId);
+		const sample: LiveSessionTraceSample = {
+			edition: extraSample?.edition ?? activeEdition,
+			taskbarHeight: extraSample?.taskbarHeight ?? chrome.taskbarHeight,
+			titlebarHeight: extraSample?.titlebarHeight ?? chrome.titlebarHeight,
+			hwndClasses: extraSample?.hwndClasses,
+			apiCalls: extraSample?.apiCalls,
+		};
+		const schemaFindings = validateReplayDocument(replayDoc);
+		const driftFindings = verifyLiveSessionAgainstReplay(replayDoc, sample);
+		const expectedEdition = replayDoc?.edition?.id ?? 'unknown';
+		if (expectedEdition !== 'unknown' && sample.edition !== expectedEdition) {
+			driftFindings.unshift({
+				severity: 'error',
+				code: 'METRIC_DRIFT',
+				edition: expectedEdition,
+				detail: `Active edition drift: live="${sample.edition}" vs replay="${expectedEdition}"`,
+			});
+		}
+		const findings = [...schemaFindings, ...driftFindings];
+		const result: NativeReplayVerificationResult = {
+			ok: findings.length === 0,
+			edition: sample.edition,
+			sample,
+			schemaFindings,
+			driftFindings,
+			findings,
+		};
+		if (findings.length > 0) {
+			console.warn(`[vibeos-replay] ${findings.length} drift finding(s) for ${sample.edition}:`, findings);
+		}
+		return result;
+	}
+
+	private hasUserActivation(): boolean {
+		if (this.audioUnlocked) return true;
+		if (typeof navigator === 'undefined') return false;
+		const nav = navigator as { userActivation?: { hasBeenActive?: boolean } };
+		return nav.userActivation?.hasBeenActive === true;
+	}
+
+	private unlockSystemAudio(): void {
+		if (this.destroyed) return;
+		this.audioUnlocked = true;
+		if (this.audioMuted) return;
+		try {
+			this.systemAudio.resume();
+		} catch {
+			// Ignore autoplay or headless AudioContext resume errors.
+		}
+		if (this.startupChimePending && this.running) {
+			this.startupChimePending = false;
+			this.playSystemSound('startup');
+		}
+	}
+
+	private clearAudioShutdownDisposeTimer(): void {
+		if (this.audioShutdownDisposeTimer !== null) {
+			clearTimeout(this.audioShutdownDisposeTimer);
+			this.audioShutdownDisposeTimer = null;
+		}
+	}
+
+	private registerReplayVerifier(): void {
+		const host = globalThis as unknown as VibeOsReplayGlobal;
+		this.boundVerifyReplay = (replayDoc, extraSample) => this.verifyAgainstReplay(replayDoc, extraSample);
+		host.__vibeosVerifyReplay = this.boundVerifyReplay;
+	}
+
+	private unregisterReplayVerifier(): void {
+		const host = globalThis as unknown as VibeOsReplayGlobal;
+		if (this.boundVerifyReplay && host.__vibeosVerifyReplay === this.boundVerifyReplay) {
+			delete host.__vibeosVerifyReplay;
+		}
+		this.boundVerifyReplay = null;
+	}
+
+	private async hydrateGuestPersistence(editionId: number): Promise<void> {
+		const slug = iconSlugForEdition(editionId);
+		const [prefsResult, notepadResult] = await Promise.allSettled([
+			this.guestStorage.loadPrefs(slug),
+			this.guestStorage.loadFile(slug, GUEST_NOTEPAD_DRAFT_PATH),
+		]);
+		if (this.destroyed || this.editionId !== editionId) return;
+
+		if (prefsResult.status === 'fulfilled' && prefsResult.value && typeof prefsResult.value === 'object') {
+			const loaded = prefsResult.value;
+			this.persistedPrefs = this.prefsDirty ? { ...loaded, ...this.persistedPrefs } : { ...loaded };
+			if (!this.prefsDirty) {
+				if (
+					typeof loaded.wallpaperPreset === 'number' &&
+					Number.isFinite(loaded.wallpaperPreset) &&
+					(loaded.wallpaperPreset | 0) !== this.lastWallpaperPreset
+				) {
+					this.lastWallpaperPreset = loaded.wallpaperPreset | 0;
+					this.uploadRealWallpaper(editionId, this.lastWallpaperPreset);
+				} else if (typeof loaded.wallpaperUrl === 'string' && loaded.wallpaperUrl.length > 0) {
+					this.uploadWallpaperUrl(loaded.wallpaperUrl, editionId);
+				}
+			}
+		}
+
+		if (notepadResult.status === 'fulfilled' && notepadResult.value instanceof Uint8Array && !this.notepadDirty) {
+			this.persistedNotepadText = this.statusDecoder.decode(notepadResult.value);
+		}
+	}
+
+	private schedulePersistPrefs(): void {
+		this.prefsDirty = true;
+		if (this.prefsPersistTimer !== null) {
+			clearTimeout(this.prefsPersistTimer);
+		}
+		this.prefsPersistTimer = setTimeout(() => {
+			this.prefsPersistTimer = null;
+			void this.persistPrefsNow();
+		}, GUEST_PERSIST_DEBOUNCE_MS);
+		unrefTimer(this.prefsPersistTimer);
+	}
+
+	private schedulePersistNotepad(): void {
+		this.notepadDirty = true;
+		if (this.notepadPersistTimer !== null) {
+			clearTimeout(this.notepadPersistTimer);
+		}
+		this.notepadPersistTimer = setTimeout(() => {
+			this.notepadPersistTimer = null;
+			void this.persistNotepadNow();
+		}, GUEST_PERSIST_DEBOUNCE_MS);
+		unrefTimer(this.notepadPersistTimer);
+	}
+
+	private persistPrefsNow(): Promise<void> {
+		if (this.prefsPersistTimer !== null) {
+			clearTimeout(this.prefsPersistTimer);
+			this.prefsPersistTimer = null;
+		}
+		this.prefsDirty = false;
+		const slug = iconSlugForEdition(this.editionId);
+		const snapshot: WinGuestPrefs = { ...this.persistedPrefs };
+		return this.guestStorage.savePrefs(slug, snapshot).catch(() => {
+			// Ignore storage quota or private browsing errors so rendering is never interrupted.
+		});
+	}
+
+	private persistNotepadNow(): Promise<void> {
+		if (this.notepadPersistTimer !== null) {
+			clearTimeout(this.notepadPersistTimer);
+			this.notepadPersistTimer = null;
+		}
+		this.notepadDirty = false;
+		const slug = iconSlugForEdition(this.editionId);
+		const draft = this.persistedNotepadText;
+		if (draft === null) {
+			return this.guestStorage.deleteFile(slug, GUEST_NOTEPAD_DRAFT_PATH).catch(() => {});
+		}
+		return this.guestStorage.saveFile(slug, GUEST_NOTEPAD_DRAFT_PATH, draft).catch(() => {
+			// Ignore storage quota or private browsing errors so rendering is never interrupted.
+		});
+	}
+
+	private flushGuestPersistence(): void {
+		if (this.prefsPersistTimer !== null || this.prefsDirty) {
+			void this.persistPrefsNow();
+		}
+		if (this.notepadPersistTimer !== null || this.notepadDirty) {
+			void this.persistNotepadNow();
+		}
 	}
 
 	async start(screenContainer: HTMLElement, callbacks: VmSessionCallbacks = {}): Promise<void> {
@@ -1295,14 +1776,27 @@ export class VibeNativeWinSession implements VmSession {
 			this.uploadMonoFontAtlas(editionId);
 			this.uploadRealWallpaper(editionId, 0);
 			this.uploadRealIcons(editionId);
+			this.uploadMsstylesParts(editionId);
 			this.syncWallClock();
+			this.clearAudioShutdownDisposeTimer();
+			this.systemAudio.setMuted(this.audioMuted);
+			this.registerReplayVerifier();
+			void this.hydrateGuestPersistence(editionId);
 			this.callbacks.onScreenSize?.(this.width, this.height, true);
 			this.scheduleLoop();
 			callbacks.onProgress?.('Running', 1);
+			if (this.hasUserActivation()) {
+				this.startupChimePending = false;
+				this.playSystemSound('startup');
+			} else {
+				this.startupChimePending = true;
+			}
 			callbacks.onReady?.();
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
 			this.running = false;
+			this.startupChimePending = false;
+			this.playSystemSound('critical');
 			vibeBoxStore.setState(this.vmId, 'aborted');
 			this.callbacks.onError?.(`vibeDOS Native (WASM) failed to start: ${msg}`);
 		}
@@ -1523,6 +2017,35 @@ export class VibeNativeWinSession implements VmSession {
 		});
 	}
 
+	private uploadWallpaperUrl(url: string, expectedEditionId: number): void {
+		const wasm = this.wasm;
+		const handle = this.handle;
+		if (!wasm || !handle || typeof wasm.vibe_native_win_set_wallpaper_rgba !== 'function') return;
+		void loadWallpaperRgba(url).then((decoded) => {
+			if (!decoded || this.destroyed || this.wasm !== wasm || this.handle !== handle) return;
+			if (this.editionId !== expectedEditionId) return;
+			const setWallpaper = wasm.vibe_native_win_set_wallpaper_rgba;
+			if (typeof setWallpaper !== 'function') return;
+			const len = decoded.rgba.byteLength;
+			if (len === 0) return;
+			const ptr = wasm.vibe_alloc(len);
+			if (!ptr) return;
+			try {
+				new Uint8Array(wasm.memory.buffer, ptr, len).set(decoded.rgba);
+				setWallpaper(handle, ptr, decoded.width, decoded.height);
+				if (this.running) this.paintFrame(false);
+			} catch {
+				// Ignore wallpaper upload failures if WASM memory was torn down.
+			} finally {
+				try {
+					wasm.vibe_free(ptr, len);
+				} catch {
+					// Ignore free errors if WASM instance was torn down.
+				}
+			}
+		});
+	}
+
 	private syncWallpaperPreset(): void {
 		const wasm = this.wasm;
 		if (!wasm || !this.handle || typeof wasm.vibe_native_win_wallpaper_preset !== 'function') return;
@@ -1530,6 +2053,11 @@ export class VibeNativeWinSession implements VmSession {
 		if (nextPreset === this.lastWallpaperPreset) return;
 		this.lastWallpaperPreset = nextPreset;
 		this.uploadRealWallpaper(this.editionId, nextPreset);
+		this.persistedPrefs = {
+			...this.persistedPrefs,
+			wallpaperPreset: nextPreset,
+		};
+		this.schedulePersistPrefs();
 	}
 
 	private pollHostLaunch(): void {
@@ -1564,6 +2092,7 @@ export class VibeNativeWinSession implements VmSession {
 					});
 			if (handle) {
 				this.registerElectronWindow(handle);
+				this.playSystemSound('menuPopup');
 			}
 		}
 	}
@@ -1655,15 +2184,27 @@ export class VibeNativeWinSession implements VmSession {
 					}))
 				: [];
 			const metrics = resolveWindowsEditionChrome(this.editionId);
+			const startOpen = Boolean(parsed.startOpen);
+			const contextMenuOpen = Boolean(parsed.contextMenuOpen);
+			const trayFlyout = parsed.trayFlyout ?? 'none';
 			const shellState: ShellOverlayState = {
 				taskbarHeight: metrics.taskbarHeight,
-				startOpen: Boolean(parsed.startOpen),
+				startOpen,
 				searchOpen: Boolean(parsed.searchOpen),
 				startAllPrograms: Boolean(parsed.startAllPrograms),
-				contextMenuOpen: Boolean(parsed.contextMenuOpen),
-				trayFlyout: parsed.trayFlyout ?? 'none',
+				contextMenuOpen,
+				trayFlyout,
 				popupRects: Array.isArray(parsed.popupRects) ? parsed.popupRects : undefined,
 			};
+			if ((startOpen && !this.lastStartOpen) || (contextMenuOpen && !this.lastContextMenuOpen)) {
+				this.playSystemSound('menuPopup');
+			}
+			if (trayFlyout !== 'none' && trayFlyout !== this.lastTrayFlyout) {
+				this.playSystemSound('notify');
+			}
+			this.lastStartOpen = startOpen;
+			this.lastContextMenuOpen = contextMenuOpen;
+			this.lastTrayFlyout = trayFlyout;
 			compositor.syncNativeWindows(nativeWins);
 			compositor.syncShellOverlay(shellState);
 		} catch {
@@ -1691,6 +2232,7 @@ export class VibeNativeWinSession implements VmSession {
 		if (!wasm || !handle || typeof wasm.vibe_native_win_set_icon_rgba !== 'function') return;
 		void loadEditionIconManifest(editionId);
 		void loadCplIconManifest(editionId);
+		void loadAppIconManifest();
 		const specs = iconSpecsForEdition(editionId);
 		void Promise.allSettled(
 			specs.map(async (spec) => {
@@ -1720,6 +2262,47 @@ export class VibeNativeWinSession implements VmSession {
 			if (this.destroyed || this.wasm !== wasm || this.handle !== handle || !this.running) return;
 			const uploaded = results.some((r) => r.status === 'fulfilled' && r.value);
 			if (uploaded) this.paintFrame(false);
+		});
+	}
+
+	private uploadMsstylesParts(editionId: number): void {
+		const wasm = this.wasm;
+		const handle = this.handle;
+		if (!wasm || !handle || typeof wasm.vibe_native_win_set_msstyles_part_rgba !== 'function') return;
+		void loadMsstylesManifest().then((manifest) => {
+			if (!manifest || this.destroyed || this.wasm !== wasm || this.handle !== handle) return;
+			const specs = msstylesPartSpecsForEdition(editionId, manifest);
+			if (specs.length === 0) return;
+			void Promise.allSettled(
+				specs.map(async (spec) => {
+					const decoded = await loadMsstylesPartRgba(spec.url, spec.width, spec.height);
+					if (!decoded || this.destroyed || this.wasm !== wasm || this.handle !== handle) return false;
+					const setPart = wasm.vibe_native_win_set_msstyles_part_rgba;
+					if (typeof setPart !== 'function') return false;
+					const len = decoded.rgba.byteLength;
+					if (len === 0) return false;
+					const ptr = wasm.vibe_alloc(len);
+					if (!ptr) return false;
+					try {
+						new Uint8Array(wasm.memory.buffer, ptr, len).set(decoded.rgba);
+						const [ml, mr, mt, mb] = spec.sizingMargins;
+						setPart(handle, spec.partId, ptr, decoded.width, decoded.height, ml, mr, mt, mb);
+						return true;
+					} catch {
+						return false;
+					} finally {
+						try {
+							wasm.vibe_free(ptr, len);
+						} catch {
+							// Ignore free errors if WASM instance was torn down.
+						}
+					}
+				})
+			).then((results) => {
+				if (this.destroyed || this.wasm !== wasm || this.handle !== handle || !this.running) return;
+				const uploaded = results.some((r) => r.status === 'fulfilled' && r.value);
+				if (uploaded) this.paintFrame(false);
+			});
 		});
 	}
 
@@ -1832,6 +2415,7 @@ export class VibeNativeWinSession implements VmSession {
 		};
 		const keydown = (ev: KeyboardEvent): void => {
 			if (!isKeyTargetActive(ev)) return;
+			this.unlockSystemAudio();
 			// Open Command Prompt inside the native desktop on Win+R.
 			if (ev.metaKey && ev.code === 'KeyR') {
 				ev.preventDefault();
@@ -1946,6 +2530,7 @@ export class VibeNativeWinSession implements VmSession {
 		const onButtons = (ev: PointerEvent): void => {
 			let nextButtons = typeof ev.buttons === 'number' ? ev.buttons & 7 : this.buttons;
 			if (ev.type === 'pointerdown') {
+				this.unlockSystemAudio();
 				container.focus({ preventScroll: true });
 				nextButtons |= pointerButtonBit(ev.button);
 				attachWindowDrag();
@@ -2076,8 +2661,10 @@ export class VibeNativeWinSession implements VmSession {
 	}
 
 	async stop(): Promise<void> {
+		const wasRunning = this.running;
 		this.running = false;
 		this.paused = false;
+		this.startupChimePending = false;
 		if (this.rafId) {
 			cancelAnimationFrame(this.rafId);
 			this.rafId = 0;
@@ -2085,6 +2672,20 @@ export class VibeNativeWinSession implements VmSession {
 		if (this.paintRafId) {
 			cancelAnimationFrame(this.paintRafId);
 			this.paintRafId = 0;
+		}
+		this.flushGuestPersistence();
+		this.clearAudioShutdownDisposeTimer();
+		if (wasRunning && !this.audioMuted) {
+			this.playSystemSound('shutdown');
+			this.audioShutdownDisposeTimer = setTimeout(() => {
+				this.audioShutdownDisposeTimer = null;
+				if (!this.running) {
+					this.systemAudio.dispose();
+				}
+			}, SHUTDOWN_AUDIO_DISPOSE_DELAY_MS);
+			unrefTimer(this.audioShutdownDisposeTimer);
+		} else {
+			this.systemAudio.dispose();
 		}
 		this.resetCursor();
 		vibeBoxStore.setState(this.vmId, 'powered-off');
@@ -2136,6 +2737,7 @@ export class VibeNativeWinSession implements VmSession {
 				this.uploadMonoFontAtlas(editionId);
 				this.uploadRealWallpaper(editionId, 0);
 				this.uploadRealIcons(editionId);
+				this.uploadMsstylesParts(editionId);
 			}
 		} catch {
 			this.handle = 0;
@@ -2216,8 +2818,10 @@ export class VibeNativeWinSession implements VmSession {
 			const pid = this.wasm.vibe_native_win_launch(this.handle, ptr, encoded.length);
 			this.paintFrame(false);
 			this.pollHostLaunch();
+			this.playSystemSound(pid >= 0 ? 'menuPopup' : 'exclamation');
 			return pid;
 		} catch {
+			this.playSystemSound('critical');
 			return -1;
 		} finally {
 			try {
@@ -2246,6 +2850,11 @@ export class VibeNativeWinSession implements VmSession {
 
 	setAudioMuted(muted: boolean): void {
 		this.audioMuted = muted;
+		this.systemAudio.setMuted(muted);
+		if (!muted && this.startupChimePending && this.audioUnlocked && this.running && !this.destroyed) {
+			this.startupChimePending = false;
+			this.playSystemSound('startup');
+		}
 	}
 
 	setCableConnected(_connected: boolean): void {}
@@ -2356,11 +2965,20 @@ export class VibeNativeWinSession implements VmSession {
 		};
 	}
 
+	async dispose(): Promise<void> {
+		return this.destroy();
+	}
+
 	async destroy(): Promise<void> {
 		if (this.destroyed) return;
 		this.destroyed = true;
 		this.running = false;
 		this.paused = false;
+		this.startupChimePending = false;
+		this.clearAudioShutdownDisposeTimer();
+		this.flushGuestPersistence();
+		this.systemAudio.dispose();
+		this.unregisterReplayVerifier();
 		if (this.rafId) {
 			cancelAnimationFrame(this.rafId);
 			this.rafId = 0;

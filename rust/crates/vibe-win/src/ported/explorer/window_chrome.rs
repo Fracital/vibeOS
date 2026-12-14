@@ -6,6 +6,8 @@
 //! and `vibe-wasm`, delegating all text output to [`crate::ported::text_render`]
 //! so hosts get anti-aliased TrueType glyphs automatically.
 
+use std::cmp::Ordering;
+
 pub use crate::ported::edition_app_variants::{Rect, Rgba};
 use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
 
@@ -70,6 +72,7 @@ pub struct ExplorerHitZones {
     pub nav_rects: Vec<(usize, Rect)>,
     pub item_rects: Vec<(usize, Rect)>,
     pub command_btns: Vec<(String, Rect)>,
+    pub column_header_rects: Vec<(usize, Rect)>,
 }
 
 impl Default for ExplorerHitZones {
@@ -83,16 +86,219 @@ impl Default for ExplorerHitZones {
             nav_rects: Vec::new(),
             item_rects: Vec::new(),
             command_btns: Vec::new(),
+            column_header_rects: Vec::new(),
         }
     }
 }
 
+/// Sorts Explorer items in place using Windows Explorer column sorting rules.
+///
+/// Folders always stay grouped together: first when `ascending` is true and
+/// last when `ascending` is false. Column indices follow the standard order:
+/// - `0`: case-insensitive natural Name sort
+/// - `1`: Date modified sort
+/// - `2`: Type sort
+/// - `3`: Numeric Size sort (`B`, `KB`, `MB`, `GB`, `TB`)
+pub fn sort_explorer_items(items: &mut [ExplorerItem], col: usize, ascending: bool) {
+    items.sort_by(|a, b| {
+        let dir_ord = if ascending {
+            b.is_dir.cmp(&a.is_dir)
+        } else {
+            a.is_dir.cmp(&b.is_dir)
+        };
+        if dir_ord != Ordering::Equal {
+            return dir_ord;
+        }
+        let primary = match col {
+            1 => compare_date_modified(&a.date_modified, &b.date_modified),
+            2 => natural_cmp_ignore_case(&a.item_type, &b.item_type),
+            3 => parse_size_bytes(&a.size_label).cmp(&parse_size_bytes(&b.size_label)),
+            _ => natural_cmp_ignore_case(&a.name, &b.name),
+        };
+        let directed = if ascending { primary } else { primary.reverse() };
+        directed.then_with(|| natural_cmp_ignore_case(&a.name, &b.name))
+    });
+}
+
+/// Case-insensitive natural string comparison (Windows `StrCmpLogicalW` style).
+fn natural_cmp_ignore_case(a: &str, b: &str) -> Ordering {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let mut i = 0;
+    let mut j = 0;
+
+    while i < ab.len() && j < bb.len() {
+        let ca = ab[i];
+        let cb = bb[j];
+        if ca.is_ascii_digit() && cb.is_ascii_digit() {
+            let i_start = i;
+            while i < ab.len() && ab[i].is_ascii_digit() {
+                i += 1;
+            }
+            let j_start = j;
+            while j < bb.len() && bb[j].is_ascii_digit() {
+                j += 1;
+            }
+            let da = &ab[i_start..i];
+            let db = &bb[j_start..j];
+            let ta = trim_leading_zeros(da);
+            let tb = trim_leading_zeros(db);
+            let ord = ta
+                .len()
+                .cmp(&tb.len())
+                .then_with(|| ta.cmp(tb))
+                .then_with(|| da.len().cmp(&db.len()));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        } else {
+            let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            i += 1;
+            j += 1;
+        }
+    }
+
+    ab.len().cmp(&bb.len()).then_with(|| a.cmp(b))
+}
+
+#[inline]
+fn trim_leading_zeros(digits: &[u8]) -> &[u8] {
+    let first_nonzero = digits.iter().position(|&b| b != b'0').unwrap_or(digits.len());
+    &digits[first_nonzero..]
+}
+
+/// Parses common Explorer date strings (`MM/DD/YYYY HH:MM AM/PM` or `YYYY-MM-DD HH:MM`)
+/// into a sortable `(year, month, day, hour24, minute)` tuple.
+fn parse_date_key(s: &str) -> Option<(u32, u8, u8, u8, u8)> {
+    let mut parts = s.split_whitespace();
+    let date_part = parts.next()?;
+    let (year, month, day) = if let Some((m_s, rest)) = date_part.split_once('/') {
+        let (d_s, y_s) = rest.split_once('/')?;
+        (y_s.parse::<u32>().ok()?, m_s.parse::<u8>().ok()?, d_s.parse::<u8>().ok()?)
+    } else if let Some((y_s, rest)) = date_part.split_once('-') {
+        let (m_s, d_s) = rest.split_once('-')?;
+        (y_s.parse::<u32>().ok()?, m_s.parse::<u8>().ok()?, d_s.parse::<u8>().ok()?)
+    } else {
+        return None;
+    };
+
+    let (mut hour, minute) = if let Some(time_part) = parts.next() {
+        let mut t = time_part.split(':');
+        let h = t.next()?.parse::<u8>().ok()?;
+        let m = t.next().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+        (h, m)
+    } else {
+        (0, 0)
+    };
+
+    if let Some(meridiem) = parts.next() {
+        if meridiem.eq_ignore_ascii_case("AM") {
+            if hour == 12 {
+                hour = 0;
+            }
+        } else if meridiem.eq_ignore_ascii_case("PM") && hour < 12 {
+            hour = hour.saturating_add(12);
+        }
+    }
+
+    Some((year, month, day, hour, minute))
+}
+
+fn compare_date_modified(a: &str, b: &str) -> Ordering {
+    match (parse_date_key(a), parse_date_key(b)) {
+        (Some(ka), Some(kb)) => ka.cmp(&kb),
+        (Some(_), None) => Ordering::Greater,
+        (None, Some(_)) => Ordering::Less,
+        (None, None) => natural_cmp_ignore_case(a, b),
+    }
+}
+
+/// Parses human-readable file size labels (`512 B`, `2 KB`, `1.5 MB`, `4 GB`) into bytes.
+fn parse_size_bytes(label: &str) -> u64 {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+
+    let mut num_end = 0;
+    for (idx, ch) in trimmed.char_indices() {
+        if ch.is_ascii_digit() || ch == '.' || ch == ',' {
+            num_end = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if num_end == 0 {
+        return 0;
+    }
+
+    let num_str: String = trimmed[..num_end].chars().filter(|&c| c != ',').collect();
+    let unit = trimmed[num_end..].trim();
+    let mult: u64 = if unit.is_empty()
+        || unit.eq_ignore_ascii_case("B")
+        || unit.eq_ignore_ascii_case("BYTE")
+        || unit.eq_ignore_ascii_case("BYTES")
+    {
+        1
+    } else if unit.eq_ignore_ascii_case("KB")
+        || unit.eq_ignore_ascii_case("K")
+        || unit.eq_ignore_ascii_case("KIB")
+    {
+        1024
+    } else if unit.eq_ignore_ascii_case("MB")
+        || unit.eq_ignore_ascii_case("M")
+        || unit.eq_ignore_ascii_case("MIB")
+    {
+        1024 * 1024
+    } else if unit.eq_ignore_ascii_case("GB")
+        || unit.eq_ignore_ascii_case("G")
+        || unit.eq_ignore_ascii_case("GIB")
+    {
+        1024 * 1024 * 1024
+    } else if unit.eq_ignore_ascii_case("TB")
+        || unit.eq_ignore_ascii_case("T")
+        || unit.eq_ignore_ascii_case("TIB")
+    {
+        1024 * 1024 * 1024 * 1024
+    } else {
+        1
+    };
+
+    if let Ok(int_val) = num_str.parse::<u64>() {
+        int_val.saturating_mul(mult)
+    } else if let Ok(float_val) = num_str.parse::<f64>() {
+        if float_val.is_finite() && float_val > 0.0 {
+            (float_val * (mult as f64)).round() as u64
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+}
+
 /// Renders a complete File Explorer client frame for `vm.era` into an RGBA32 buffer
-/// (`width * height * 4` bytes) and returns all interactive hit zones.
+/// (`width * height * 4` bytes) with default ascending Name sort indicator.
 pub fn render_explorer_window_rgba32(
     vm: &ExplorerViewModel<'_>,
     width: u32,
     height: u32,
+) -> (Vec<u8>, ExplorerHitZones) {
+    render_explorer_window_sorted_rgba32(vm, width, height, 0, true)
+}
+
+/// Renders a complete File Explorer client frame for `vm.era` into an RGBA32 buffer
+/// (`width * height * 4` bytes), drawing an ascending or descending sort chevron on
+/// `sort_col` and returning all interactive hit zones including `column_header_rects`.
+pub fn render_explorer_window_sorted_rgba32(
+    vm: &ExplorerViewModel<'_>,
+    width: u32,
+    height: u32,
+    sort_col: usize,
+    sort_asc: bool,
 ) -> (Vec<u8>, ExplorerHitZones) {
     let mut zones = ExplorerHitZones::default();
     if width == 0 || height == 0 {
@@ -100,12 +306,12 @@ pub fn render_explorer_window_rgba32(
     }
     let mut surface = Surface::new(width, height);
     match vm.era {
-        ExplorerEra::Win31FileManager => render_win31(&mut surface, vm, &mut zones),
-        ExplorerEra::Classic9x2k => render_classic_9x2k(&mut surface, vm, &mut zones),
-        ExplorerEra::WinXpLuna => render_winxp_luna(&mut surface, vm, &mut zones),
-        ExplorerEra::Win7Aero => render_win7_aero(&mut surface, vm, &mut zones),
-        ExplorerEra::Win81_10Ribbon => render_win81_10_ribbon(&mut surface, vm, &mut zones),
-        ExplorerEra::Win11WinUi3 => render_win11_winui3(&mut surface, vm, &mut zones),
+        ExplorerEra::Win31FileManager => render_win31(&mut surface, vm, &mut zones, sort_col, sort_asc),
+        ExplorerEra::Classic9x2k => render_classic_9x2k(&mut surface, vm, &mut zones, sort_col, sort_asc),
+        ExplorerEra::WinXpLuna => render_winxp_luna(&mut surface, vm, &mut zones, sort_col, sort_asc),
+        ExplorerEra::Win7Aero => render_win7_aero(&mut surface, vm, &mut zones, sort_col, sort_asc),
+        ExplorerEra::Win81_10Ribbon => render_win81_10_ribbon(&mut surface, vm, &mut zones, sort_col, sort_asc),
+        ExplorerEra::Win11WinUi3 => render_win11_winui3(&mut surface, vm, &mut zones, sort_col, sort_asc),
     }
     (surface.pixels, zones)
 }
@@ -404,6 +610,21 @@ impl Surface {
         }
     }
 
+    fn draw_sort_chevron(&mut self, cx: i32, cy: i32, ascending: bool, color: Rgba) {
+        if ascending {
+            for row in 0..4 {
+                let y = cy - 2 + row;
+                self.draw_hline(cx - row, cx + row, y, color);
+            }
+        } else {
+            for row in 0..4 {
+                let y = cy - 1 + row;
+                let half = 3 - row;
+                self.draw_hline(cx - half, cx + half, y, color);
+            }
+        }
+    }
+
     fn draw_magnifying_glass(&mut self, cx: i32, cy: i32, color: Rgba) {
         for dy in -3..=3 {
             for dx in -3..=3 {
@@ -519,6 +740,8 @@ fn draw_details_list_view(
     hover_bg: Rgba,
     folder_style: FolderIconStyle,
     rounded_rows: u8,
+    sort_col: usize,
+    sort_asc: bool,
 ) {
     if list_rect.w < 20 || list_rect.h < 24 {
         return;
@@ -541,15 +764,39 @@ fn draw_details_list_view(
 
     let hdr_style = TextStyle::regular(11.0);
     let hdr_ty = header_r.y + (header_h - 11).max(0) / 2;
+    let chevron_cy = header_r.y + header_h / 2;
+    let chevron_color = Rgba::from_hex(0x4A4A4A);
     for i in 0..4 {
+        // Map visual column index to logical sort column (0=Name, 1=Date, 2=Type, 3=Size).
+        let logical_col = if size_second {
+            match i {
+                1 => 3,
+                3 => 1,
+                other => other,
+            }
+        } else {
+            i
+        };
+        let hdr_col_rect = Rect::new(col_x[i], header_r.y, (col_r[i] - col_x[i]).max(1), header_h);
+        zones.column_header_rects.push((logical_col, hdr_col_rect));
+
+        let is_active_sort = logical_col == sort_col;
+        let text_max_x = if is_active_sort && hdr_col_rect.w >= 24 {
+            col_r[i] - 18
+        } else {
+            col_r[i] - 4
+        };
         s.draw_text(
             col_x[i] + 6,
             hdr_ty,
             columns[i],
             Rgba::from_hex(0x333333),
             hdr_style,
-            col_r[i] - 4,
+            text_max_x,
         );
+        if is_active_sort && hdr_col_rect.w >= 16 {
+            s.draw_sort_chevron(col_r[i] - 10, chevron_cy, sort_asc, chevron_color);
+        }
         if i > 0 {
             s.draw_vline(col_x[i], header_r.y + 3, header_r.bottom() - 4, header_border);
         }
@@ -640,7 +887,13 @@ fn draw_details_list_view(
 }
 
 /// Era 1: Windows 3.1 File Manager (`winfile.exe`).
-fn render_win31(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &mut ExplorerHitZones) {
+fn render_win31(
+    s: &mut Surface,
+    vm: &ExplorerViewModel<'_>,
+    zones: &mut ExplorerHitZones,
+    sort_col: usize,
+    sort_asc: bool,
+) {
     let w = s.w;
     let h = s.h;
     s.fill_rect(Rect::new(0, 0, w, h), Rgba::from_hex(0xC0C0C0));
@@ -781,6 +1034,8 @@ fn render_win31(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &mut Explore
         Rgba::from_hex(0xE8E8E8),
         FolderIconStyle::Classic,
         0,
+        sort_col,
+        sort_asc,
     );
 
     // Flat status bar.
@@ -798,7 +1053,13 @@ fn render_win31(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &mut Explore
 }
 
 /// Era 2: Windows 95 / 98 / 2000 Classic Explorer.
-fn render_classic_9x2k(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &mut ExplorerHitZones) {
+fn render_classic_9x2k(
+    s: &mut Surface,
+    vm: &ExplorerViewModel<'_>,
+    zones: &mut ExplorerHitZones,
+    sort_col: usize,
+    sort_asc: bool,
+) {
     let w = s.w;
     let h = s.h;
     let face = Rgba::from_hex(0xD4D0C8);
@@ -968,6 +1229,8 @@ fn render_classic_9x2k(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &mut 
         Rgba::from_hex(0xEAEAF0),
         FolderIconStyle::Classic,
         0,
+        sort_col,
+        sort_asc,
     );
 
     // 2-part sunken status bar.
@@ -982,7 +1245,13 @@ fn render_classic_9x2k(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &mut 
 }
 
 /// Era 3: Windows XP Luna Explorer with `shellstyle.dll` blue gradient Common Tasks accordion.
-fn render_winxp_luna(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &mut ExplorerHitZones) {
+fn render_winxp_luna(
+    s: &mut Surface,
+    vm: &ExplorerViewModel<'_>,
+    zones: &mut ExplorerHitZones,
+    sort_col: usize,
+    sort_asc: bool,
+) {
     let w = s.w;
     let h = s.h;
     let luna_bg = Rgba::from_hex(0xECE9D8);
@@ -1187,6 +1456,8 @@ fn render_winxp_luna(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &mut Ex
         Rgba::from_hex(0xEEF3FB),
         FolderIconStyle::XpLuna,
         0,
+        sort_col,
+        sort_asc,
     );
 
     // Status bar.
@@ -1198,7 +1469,13 @@ fn render_winxp_luna(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &mut Ex
 }
 
 /// Era 4: Windows 7 Aero Glass Explorer (`FolderBandModuleInner` + `NamespaceTreeControl` + Details Pane).
-fn render_win7_aero(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &mut ExplorerHitZones) {
+fn render_win7_aero(
+    s: &mut Surface,
+    vm: &ExplorerViewModel<'_>,
+    zones: &mut ExplorerHitZones,
+    sort_col: usize,
+    sort_asc: bool,
+) {
     let w = s.w;
     let h = s.h;
     s.fill_rect(Rect::new(0, 0, w, h), Rgba::from_hex(0xFFFFFF));
@@ -1349,6 +1626,8 @@ fn render_win7_aero(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &mut Exp
         Rgba::from_hex(0xEDF5FF),
         FolderIconStyle::Aero,
         2,
+        sort_col,
+        sort_asc,
     );
 
     // Pale-blue bottom Details Pane.
@@ -1362,7 +1641,13 @@ fn render_win7_aero(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &mut Exp
 }
 
 /// Era 5: Windows 8.1 / 10 Flat `UIRibbonCommandBar` Explorer.
-fn render_win81_10_ribbon(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &mut ExplorerHitZones) {
+fn render_win81_10_ribbon(
+    s: &mut Surface,
+    vm: &ExplorerViewModel<'_>,
+    zones: &mut ExplorerHitZones,
+    sort_col: usize,
+    sort_asc: bool,
+) {
     let w = s.w;
     let h = s.h;
     s.fill_rect(Rect::new(0, 0, w, h), Rgba::from_hex(0xFFFFFF));
@@ -1529,6 +1814,8 @@ fn render_win81_10_ribbon(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &m
         Rgba::from_hex(0xE5F3FF),
         FolderIconStyle::Aero,
         0,
+        sort_col,
+        sort_asc,
     );
 
     let status_r = Rect::new(0, h - status_h, w, status_h);
@@ -1538,7 +1825,13 @@ fn render_win81_10_ribbon(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &m
 }
 
 /// Era 6: Windows 11 WinUI 3 Mica Explorer.
-fn render_win11_winui3(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &mut ExplorerHitZones) {
+fn render_win11_winui3(
+    s: &mut Surface,
+    vm: &ExplorerViewModel<'_>,
+    zones: &mut ExplorerHitZones,
+    sort_col: usize,
+    sort_asc: bool,
+) {
     let w = s.w;
     let h = s.h;
     s.fill_rect(Rect::new(0, 0, w, h), Rgba::from_hex(0xFFFFFF));
@@ -1746,6 +2039,8 @@ fn render_win11_winui3(s: &mut Surface, vm: &ExplorerViewModel<'_>, zones: &mut 
         Rgba::from_hex(0xF5F5F5),
         FolderIconStyle::Fluent,
         4,
+        sort_col,
+        sort_asc,
     );
 
     // Clean status bar.
@@ -1917,5 +2212,249 @@ mod tests {
         assert_eq!(rgba.len(), 640 * 400 * 4);
         // With scroll_y = 40 and row_h = 28, item 0 is scrolled above viewport.
         assert!(zones.item_rects.iter().all(|&(idx, _)| idx >= 1));
+    }
+
+    #[test]
+    fn column_header_rects_populated_and_hit_testable_in_all_6_eras() {
+        let items = sample_items();
+        let navs = ["Desktop", "Documents", "This PC"];
+        let w = 800u32;
+        let h = 520u32;
+        let bounds = Rect::new(0, 0, w as i32, h as i32);
+
+        for era in ExplorerEra::ALL {
+            let vm = ExplorerViewModel {
+                era,
+                current_path: "C:\\Users\\vida",
+                address_text: "C:\\Users\\vida",
+                search_text: "",
+                nav_items: &navs,
+                items: &items,
+                status_text: "3 items",
+                can_back: true,
+                can_forward: false,
+                active_tab_title: "vida",
+                hover_pos: None,
+                scroll_y: 0,
+            };
+            let (_rgba, zones) = render_explorer_window_sorted_rgba32(&vm, w, h, 0, true);
+            assert_eq!(
+                zones.column_header_rects.len(),
+                4,
+                "expected 4 column headers for {era:?}"
+            );
+
+            let mut seen_cols = HashSet::new();
+            for &(col, r) in &zones.column_header_rects {
+                assert!(col < 4, "invalid col index {col} for {era:?}");
+                assert!(seen_cols.insert(col), "duplicate col {col} for {era:?}");
+                assert!(bounds.contains_rect(r), "col {col} out of bounds for {era:?}: {r:?}");
+                assert!(r.w > 10 && r.h >= 16, "col {col} too small for {era:?}: {r:?}");
+                // Hit-test center point hits this exact column and no other.
+                let cx = r.x + r.w / 2;
+                let cy = r.y + r.h / 2;
+                let hits: Vec<usize> = zones
+                    .column_header_rects
+                    .iter()
+                    .filter(|&&(_, hr)| hr.contains_point(cx, cy))
+                    .map(|&(c, _)| c)
+                    .collect();
+                assert_eq!(hits, vec![col], "center hit mismatch for {era:?} col {col}");
+            }
+            assert_eq!(seen_cols.len(), 4);
+        }
+    }
+
+    #[test]
+    fn sort_explorer_items_groups_folders_and_sorts_naturally() {
+        let mut items = vec![
+            ExplorerItem {
+                name: "file10.txt".to_string(),
+                is_dir: false,
+                date_modified: "12/14/2026 03:00 PM".to_string(),
+                item_type: "Text Document".to_string(),
+                size_label: "10 KB".to_string(),
+                selected: false,
+            },
+            ExplorerItem {
+                name: "file2.txt".to_string(),
+                is_dir: false,
+                date_modified: "12/13/2026 09:00 AM".to_string(),
+                item_type: "Text Document".to_string(),
+                size_label: "2 KB".to_string(),
+                selected: false,
+            },
+            ExplorerItem {
+                name: "beta".to_string(),
+                is_dir: true,
+                date_modified: "12/12/2026 08:00 AM".to_string(),
+                item_type: "File folder".to_string(),
+                size_label: String::new(),
+                selected: false,
+            },
+            ExplorerItem {
+                name: "Alpha".to_string(),
+                is_dir: true,
+                date_modified: "12/14/2026 05:00 AM".to_string(),
+                item_type: "File folder".to_string(),
+                size_label: String::new(),
+                selected: false,
+            },
+        ];
+
+        // Ascending Name: folders first (Alpha, beta), then natural file order (file2.txt, file10.txt).
+        sort_explorer_items(&mut items, 0, true);
+        let asc_names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(asc_names, vec!["Alpha", "beta", "file2.txt", "file10.txt"]);
+
+        // Descending Name: files first (file10.txt, file2.txt), then folders last (beta, Alpha).
+        sort_explorer_items(&mut items, 0, false);
+        let desc_names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(desc_names, vec!["file10.txt", "file2.txt", "beta", "Alpha"]);
+
+        // Ascending Date modified: folders first by date (beta 12/12 < Alpha 12/14), then files by date.
+        sort_explorer_items(&mut items, 1, true);
+        let date_names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(date_names, vec!["beta", "Alpha", "file2.txt", "file10.txt"]);
+    }
+
+    #[test]
+    fn sort_explorer_items_numeric_size_and_type() {
+        let mut items = vec![
+            ExplorerItem {
+                name: "big.iso".to_string(),
+                is_dir: false,
+                date_modified: "12/14/2026 01:00 PM".to_string(),
+                item_type: "Disc Image File".to_string(),
+                size_label: "2 GB".to_string(),
+                selected: false,
+            },
+            ExplorerItem {
+                name: "medium.bin".to_string(),
+                is_dir: false,
+                date_modified: "12/14/2026 01:00 PM".to_string(),
+                item_type: "BIN File".to_string(),
+                size_label: "1 MB".to_string(),
+                selected: false,
+            },
+            ExplorerItem {
+                name: "tiny.cfg".to_string(),
+                is_dir: false,
+                date_modified: "12/14/2026 01:00 PM".to_string(),
+                item_type: "CFG File".to_string(),
+                size_label: "512 B".to_string(),
+                selected: false,
+            },
+            ExplorerItem {
+                name: "small.txt".to_string(),
+                is_dir: false,
+                date_modified: "12/14/2026 01:00 PM".to_string(),
+                item_type: "Text Document".to_string(),
+                size_label: "2 KB".to_string(),
+                selected: false,
+            },
+            ExplorerItem {
+                name: "Docs".to_string(),
+                is_dir: true,
+                date_modified: "12/14/2026 01:00 PM".to_string(),
+                item_type: "File folder".to_string(),
+                size_label: String::new(),
+                selected: false,
+            },
+        ];
+
+        // Col 3 ascending: folder first, then 512 B < 2 KB < 1 MB < 2 GB.
+        sort_explorer_items(&mut items, 3, true);
+        let asc_sizes: Vec<&str> = items.iter().map(|i| i.size_label.as_str()).collect();
+        assert_eq!(asc_sizes, vec!["", "512 B", "2 KB", "1 MB", "2 GB"]);
+
+        // Col 3 descending: 2 GB > 1 MB > 2 KB > 512 B, then folder last.
+        sort_explorer_items(&mut items, 3, false);
+        let desc_sizes: Vec<&str> = items.iter().map(|i| i.size_label.as_str()).collect();
+        assert_eq!(desc_sizes, vec!["2 GB", "1 MB", "2 KB", "512 B", ""]);
+
+        // Col 2 ascending: folder first, then BIN File < CFG File < Disc Image File < Text Document.
+        sort_explorer_items(&mut items, 2, true);
+        let types: Vec<&str> = items.iter().map(|i| i.item_type.as_str()).collect();
+        assert_eq!(
+            types,
+            vec!["File folder", "BIN File", "CFG File", "Disc Image File", "Text Document"]
+        );
+    }
+
+    #[test]
+    fn sort_chevron_renders_distinctly_for_direction_and_column() {
+        let items = sample_items();
+        let navs = ["Home", "This PC"];
+        let w = 800u32;
+        let h = 480u32;
+
+        for era in ExplorerEra::ALL {
+            let vm = ExplorerViewModel {
+                era,
+                current_path: "C:\\",
+                address_text: "C:\\",
+                search_text: "",
+                nav_items: &navs,
+                items: &items,
+                status_text: "3 items",
+                can_back: false,
+                can_forward: false,
+                active_tab_title: "C:\\",
+                hover_pos: None,
+                scroll_y: 0,
+            };
+
+            let (rgba_asc, zones_asc) = render_explorer_window_sorted_rgba32(&vm, w, h, 0, true);
+            let (rgba_desc, _) = render_explorer_window_sorted_rgba32(&vm, w, h, 0, false);
+            let (rgba_size, _) = render_explorer_window_sorted_rgba32(&vm, w, h, 3, true);
+
+            // Ascending vs descending chevron on col 0 must differ inside col 0 header rect.
+            let col0 = zones_asc
+                .column_header_rects
+                .iter()
+                .find(|&&(c, _)| c == 0)
+                .map(|&(_, r)| r)
+                .expect("col 0 header rect");
+            let mut diff_dir_px = 0usize;
+            for y in col0.y..col0.bottom() {
+                for x in col0.x..col0.right() {
+                    let idx = ((y as usize) * (w as usize) + (x as usize)) * 4;
+                    if rgba_asc[idx..idx + 4] != rgba_desc[idx..idx + 4] {
+                        diff_dir_px += 1;
+                    }
+                }
+            }
+            assert!(
+                diff_dir_px >= 6,
+                "expected ascending/descending chevron difference in col 0 for {era:?}, got {diff_dir_px} px"
+            );
+
+            // Moving sort_col from 0 to 3 must render chevron pixels inside col 3 header rect.
+            let col3 = zones_asc
+                .column_header_rects
+                .iter()
+                .find(|&&(c, _)| c == 3)
+                .map(|&(_, r)| r)
+                .expect("col 3 header rect");
+            let mut diff_col3_px = 0usize;
+            for y in col3.y..col3.bottom() {
+                for x in col3.x..col3.right() {
+                    let idx = ((y as usize) * (w as usize) + (x as usize)) * 4;
+                    if rgba_asc[idx..idx + 4] != rgba_size[idx..idx + 4] {
+                        diff_col3_px += 1;
+                    }
+                }
+            }
+            assert!(
+                diff_col3_px >= 10,
+                "expected sort chevron pixels in col 3 for {era:?}, got {diff_col3_px} px"
+            );
+
+            // Backward compatibility: render_explorer_window_rgba32 == sorted(0, true).
+            let (rgba_compat, zones_compat) = render_explorer_window_rgba32(&vm, w, h);
+            assert_eq!(rgba_compat, rgba_asc);
+            assert_eq!(zones_compat, zones_asc);
+        }
     }
 }
