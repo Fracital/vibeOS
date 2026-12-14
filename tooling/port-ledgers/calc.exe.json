@@ -1,0 +1,3847 @@
+{
+  "schemaVersion": 1,
+  "binary": "calc.exe",
+  "sourceKind": "nt51-source",
+  "sourcePath": "/home/dev/src/NT5.1/Source/XPSP1/NT/shell/osshell/accesory/calc",
+  "generatedAt": "2026-12-14T03:02:42.334Z",
+  "summary": {
+    "sourceFiles": 23,
+    "rcFiles": 1,
+    "functions": 64,
+    "wndProcs": 4,
+    "wmMessages": 12,
+    "commandIds": 84,
+    "dialogs": 4,
+    "menus": 4,
+    "menuItems": 37,
+    "strings": 85,
+    "imports": 0
+  },
+  "functions": [
+    {
+      "name": "WinMain",
+      "file": "calc.c",
+      "line": 143,
+      "signature": "int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow)",
+      "isWndProc": false
+    },
+    {
+      "name": "TtoL",
+      "file": "calc.c",
+      "line": 302,
+      "signature": "LPTSTR TtoL( LPTSTR psz, LONG *pl )",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseCmdLine",
+      "file": "calc.c",
+      "line": 314,
+      "signature": "void ParseCmdLine( LPSTR pszCmdA )",
+      "isWndProc": false
+    },
+    {
+      "name": "InitializeWindowClass",
+      "file": "calc.c",
+      "line": 418,
+      "signature": "BOOL InitializeWindowClass( HINSTANCE hPrevInstance )",
+      "isWndProc": false
+    },
+    {
+      "name": "InitialOneTimeOnlySetup",
+      "file": "calc.c",
+      "line": 448,
+      "signature": "void InitialOneTimeOnlySetup()",
+      "isWndProc": false
+    },
+    {
+      "name": "EverythingResettingNumberSetup",
+      "file": "calc.c",
+      "line": 481,
+      "signature": "void EverythingResettingNumberSetup()",
+      "isWndProc": false
+    },
+    {
+      "name": "InitSciCalc",
+      "file": "calc.c",
+      "line": 515,
+      "signature": "VOID APIENTRY InitSciCalc(BOOL bViewChange)",
+      "isWndProc": false
+    },
+    {
+      "name": "CIO_vClearNSec",
+      "file": "input.c",
+      "line": 27,
+      "signature": "void CIO_vClearNSec( PCALCNUMSEC pcns )",
+      "isWndProc": false
+    },
+    {
+      "name": "CIO_vClear",
+      "file": "input.c",
+      "line": 34,
+      "signature": "void CIO_vClear(PCALCINPUTOBJ pcio)",
+      "isWndProc": false
+    },
+    {
+      "name": "CIO_vConvertToNumObj",
+      "file": "input.c",
+      "line": 44,
+      "signature": "void CIO_vConvertToNumObj(PHNUMOBJ phnoNum, PCALCINPUTOBJ pcio)",
+      "isWndProc": false
+    },
+    {
+      "name": "CIO_vConvertToString",
+      "file": "input.c",
+      "line": 65,
+      "signature": "void CIO_vConvertToString(LPTSTR *ppszOut, PCALCINPUTOBJ pcio, int nRadix)",
+      "isWndProc": false
+    },
+    {
+      "name": "CIO_bAddDigit",
+      "file": "input.c",
+      "line": 122,
+      "signature": "BOOL CIO_bAddDigit(PCALCINPUTOBJ pcio, int iValue)",
+      "isWndProc": false
+    },
+    {
+      "name": "CIO_vToggleSign",
+      "file": "input.c",
+      "line": 194,
+      "signature": "void CIO_vToggleSign(PCALCINPUTOBJ pcio)",
+      "isWndProc": false
+    },
+    {
+      "name": "CIO_bAddDecimalPt",
+      "file": "input.c",
+      "line": 215,
+      "signature": "BOOL CIO_bAddDecimalPt(PCALCINPUTOBJ pcio)",
+      "isWndProc": false
+    },
+    {
+      "name": "CIO_bExponent",
+      "file": "input.c",
+      "line": 235,
+      "signature": "BOOL CIO_bExponent(PCALCINPUTOBJ pcio)",
+      "isWndProc": false
+    },
+    {
+      "name": "CIO_bBackspace",
+      "file": "input.c",
+      "line": 252,
+      "signature": "BOOL CIO_bBackspace(PCALCINPUTOBJ pcio)",
+      "isWndProc": false
+    },
+    {
+      "name": "CIO_vUpdateDecimalSymbol",
+      "file": "input.c",
+      "line": 292,
+      "signature": "void CIO_vUpdateDecimalSymbol(PCALCINPUTOBJ pcio, TCHAR chLastDP)",
+      "isWndProc": false
+    },
+    {
+      "name": "SetWaitCursor",
+      "file": "scicomm.c",
+      "line": 38,
+      "signature": "BOOL SetWaitCursor( BOOL fOn )",
+      "isWndProc": false
+    },
+    {
+      "name": "ProcessCommands",
+      "file": "scicomm.c",
+      "line": 52,
+      "signature": "VOID NEAR ProcessCommands(WPARAM wParam)",
+      "isWndProc": false
+    },
+    {
+      "name": "RealProcessCommands",
+      "file": "scicomm.c",
+      "line": 77,
+      "signature": "VOID NEAR RealProcessCommands(WPARAM wParam)",
+      "isWndProc": false
+    },
+    {
+      "name": "SetDisplayText",
+      "file": "scicomm.c",
+      "line": 725,
+      "signature": "BOOL SetDisplayText(HWND hDlg, LPCTSTR szText)",
+      "isWndProc": false
+    },
+    {
+      "name": "DisplayNum",
+      "file": "scidisp.c",
+      "line": 67,
+      "signature": "void DisplayNum(void)",
+      "isWndProc": false
+    },
+    {
+      "name": "WatchDogThread",
+      "file": "scidisp.c",
+      "line": 209,
+      "signature": "DWORD WINAPI WatchDogThread( LPVOID pvParam )",
+      "isWndProc": false
+    },
+    {
+      "name": "TimeCalc",
+      "file": "scidisp.c",
+      "line": 261,
+      "signature": "void TimeCalc( BOOL fStart )",
+      "isWndProc": false
+    },
+    {
+      "name": "KillTimeCalc",
+      "file": "scidisp.c",
+      "line": 305,
+      "signature": "void KillTimeCalc( void )",
+      "isWndProc": false
+    },
+    {
+      "name": "TimeOutDlgProc",
+      "file": "scidisp.c",
+      "line": 330,
+      "signature": "INT_PTR CALLBACK TimeOutDlgProc( HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam )",
+      "isWndProc": true
+    },
+    {
+      "name": "TimeOutMessageBox",
+      "file": "scidisp.c",
+      "line": 365,
+      "signature": "INT_PTR TimeOutMessageBox( void )",
+      "isWndProc": false
+    },
+    {
+      "name": "DigitGroupingStringToGroupingNum",
+      "file": "scidisp.c",
+      "line": 393,
+      "signature": "UINT DigitGroupingStringToGroupingNum(PTSTR szGrouping)",
+      "isWndProc": false
+    },
+    {
+      "name": "GroupDigits",
+      "file": "scidisp.c",
+      "line": 446,
+      "signature": "void GroupDigits(TCHAR sep, UINT nGrouping, BOOL bIsNumNegative, PTSTR szDisplay, PTSTR szSepDisplay)",
+      "isWndProc": false
+    },
+    {
+      "name": "SciCalcFunctions",
+      "file": "scifunc.c",
+      "line": 46,
+      "signature": "VOID APIENTRY SciCalcFunctions (PHNUMOBJ phnoNum, DWORD wOp)",
+      "isWndProc": false
+    },
+    {
+      "name": "DisplayError",
+      "file": "scifunc.c",
+      "line": 334,
+      "signature": "VOID APIENTRY DisplayError (INT nError)",
+      "isWndProc": false
+    },
+    {
+      "name": "IsValidID",
+      "file": "scikeys.c",
+      "line": 91,
+      "signature": "BOOL IsValidID( int iID )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetKeyColor",
+      "file": "scikeys.c",
+      "line": 100,
+      "signature": "COLORREF GetKeyColor( int iID )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetHelpID",
+      "file": "scikeys.c",
+      "line": 113,
+      "signature": "ULONG_PTR GetHelpID( int iID )",
+      "isWndProc": false
+    },
+    {
+      "name": "QuickLog2",
+      "file": "scimath.c",
+      "line": 49,
+      "signature": "int QuickLog2( int iNum )",
+      "isWndProc": false
+    },
+    {
+      "name": "UpdateMaxIntDigits",
+      "file": "scimath.c",
+      "line": 87,
+      "signature": "void UpdateMaxIntDigits()",
+      "isWndProc": false
+    },
+    {
+      "name": "BaseOrPrecisionChanged",
+      "file": "scimath.c",
+      "line": 110,
+      "signature": "void BaseOrPrecisionChanged( void )",
+      "isWndProc": false
+    },
+    {
+      "name": "NumObjInvert",
+      "file": "scimath.c",
+      "line": 139,
+      "signature": "void NumObjInvert( PHNUMOBJ phno )",
+      "isWndProc": false
+    },
+    {
+      "name": "NumObjAntiLog10",
+      "file": "scimath.c",
+      "line": 148,
+      "signature": "void NumObjAntiLog10( PHNUMOBJ phno )",
+      "isWndProc": false
+    },
+    {
+      "name": "NumObjNot",
+      "file": "scimath.c",
+      "line": 157,
+      "signature": "void NumObjNot( PHNUMOBJ phno )",
+      "isWndProc": false
+    },
+    {
+      "name": "NumObjSin",
+      "file": "scimath.c",
+      "line": 176,
+      "signature": "void NumObjSin( PHNUMOBJ phno )",
+      "isWndProc": false
+    },
+    {
+      "name": "NumObjCos",
+      "file": "scimath.c",
+      "line": 184,
+      "signature": "void NumObjCos( PHNUMOBJ phno )",
+      "isWndProc": false
+    },
+    {
+      "name": "NumObjTan",
+      "file": "scimath.c",
+      "line": 192,
+      "signature": "void NumObjTan( PHNUMOBJ phno )",
+      "isWndProc": false
+    },
+    {
+      "name": "NumObjSetIntValue",
+      "file": "scimath.c",
+      "line": 207,
+      "signature": "void NumObjSetIntValue( PHNUMOBJ phnol, LONG i )",
+      "isWndProc": false
+    },
+    {
+      "name": "NumObjGetSzValue",
+      "file": "scimath.c",
+      "line": 215,
+      "signature": "void NumObjGetSzValue( LPTSTR *ppszNum, HNUMOBJ hnoNum, INT nRadix, NUMOBJ_FMT fmt )",
+      "isWndProc": false
+    },
+    {
+      "name": "MemErrorMessage",
+      "file": "scimenu.c",
+      "line": 47,
+      "signature": "VOID NEAR PASCAL MemErrorMessage(VOID)",
+      "isWndProc": false
+    },
+    {
+      "name": "MenuFunctions",
+      "file": "scimenu.c",
+      "line": 53,
+      "signature": "VOID APIENTRY MenuFunctions(DWORD nFunc)",
+      "isWndProc": false
+    },
+    {
+      "name": "DoOperation",
+      "file": "scioper.c",
+      "line": 30,
+      "signature": "void DoOperation (INT nOperation, HNUMOBJ *phnoNum, HNUMOBJ hnoX)",
+      "isWndProc": false
+    },
+    {
+      "name": "FireUpPopupMenu",
+      "file": "sciproc.c",
+      "line": 42,
+      "signature": "BOOL FireUpPopupMenu( HWND hwnd, HINSTANCE hInstanceWin, LPARAM lParam)",
+      "isWndProc": false
+    },
+    {
+      "name": "CalcWndProc",
+      "file": "sciproc.c",
+      "line": 61,
+      "signature": "LRESULT APIENTRY CalcWndProc ( HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)",
+      "isWndProc": true
+    },
+    {
+      "name": "SubDispEditProc",
+      "file": "sciproc.c",
+      "line": 283,
+      "signature": "LRESULT CALLBACK SubDispEditProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)",
+      "isWndProc": true
+    },
+    {
+      "name": "ActivateButtons",
+      "file": "sciset.c",
+      "line": 34,
+      "signature": "void ActivateButtons()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetRadix",
+      "file": "sciset.c",
+      "line": 76,
+      "signature": "VOID NEAR SetRadix(DWORD wRadix)",
+      "isWndProc": false
+    },
+    {
+      "name": "SetBox",
+      "file": "sciset.c",
+      "line": 137,
+      "signature": "VOID NEAR SetBox (int id, BOOL bOnOff)",
+      "isWndProc": false
+    },
+    {
+      "name": "SwitchModes",
+      "file": "sciset.c",
+      "line": 149,
+      "signature": "void SwitchModes(DWORD wRadix, int nDecMode, int nHexMode)",
+      "isWndProc": false
+    },
+    {
+      "name": "SetStat",
+      "file": "scistat.c",
+      "line": 57,
+      "signature": "VOID APIENTRY SetStat (BOOL bOnOff)",
+      "isWndProc": false
+    },
+    {
+      "name": "StatBoxProc",
+      "file": "scistat.c",
+      "line": 109,
+      "signature": "INT_PTR FAR APIENTRY StatBoxProc ( HWND hStatBox, UINT iMessage, WPARAM wParam, LPARAM lParam)",
+      "isWndProc": true
+    },
+    {
+      "name": "StatFunctions",
+      "file": "scistat.c",
+      "line": 259,
+      "signature": "VOID APIENTRY StatFunctions (WPARAM wParam)",
+      "isWndProc": false
+    },
+    {
+      "name": "StatAlloc",
+      "file": "scistat.c",
+      "line": 425,
+      "signature": "LONG NEAR StatAlloc (WORD wType, DWORD dwSize)",
+      "isWndProc": false
+    },
+    {
+      "name": "StatError",
+      "file": "scistat.c",
+      "line": 443,
+      "signature": "VOID NEAR StatError (VOID)",
+      "isWndProc": false
+    },
+    {
+      "name": "UToDecT",
+      "file": "unifunc.c",
+      "line": 27,
+      "signature": "TCHAR *UToDecT( UINT value, TCHAR *sz)",
+      "isWndProc": false
+    },
+    {
+      "name": "MyAtof",
+      "file": "unifunc.c",
+      "line": 48,
+      "signature": "double MyAtof( const WCHAR *string )",
+      "isWndProc": false
+    },
+    {
+      "name": "MyGcvt",
+      "file": "unifunc.c",
+      "line": 56,
+      "signature": "WCHAR *MyGcvt( double value, int digits, WCHAR *buffer )",
+      "isWndProc": false
+    },
+    {
+      "name": "vAssert",
+      "file": "wassert.c",
+      "line": 18,
+      "signature": "void vAssert(TCHAR * pszExp, TCHAR * pszFile, int iLine)",
+      "isWndProc": false
+    }
+  ],
+  "wmMessages": [
+    {
+      "message": "WM_CLOSE",
+      "sites": [
+        {
+          "file": "sciproc.c",
+          "line": 159,
+          "handler": "CalcWndProc",
+          "kind": "case"
+        },
+        {
+          "file": "scistat.c",
+          "line": 142,
+          "handler": "StatBoxProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_COMMAND",
+      "sites": [
+        {
+          "file": "scidisp.c",
+          "line": 354,
+          "handler": "TimeOutDlgProc",
+          "kind": "case"
+        },
+        {
+          "file": "sciproc.c",
+          "line": 129,
+          "handler": "CalcWndProc",
+          "kind": "case"
+        },
+        {
+          "file": "scistat.c",
+          "line": 154,
+          "handler": "StatBoxProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_CONTEXTMENU",
+      "sites": [
+        {
+          "file": "sciproc.c",
+          "line": 83,
+          "handler": "CalcWndProc",
+          "kind": "case"
+        },
+        {
+          "file": "scistat.c",
+          "line": 138,
+          "handler": "StatBoxProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_CTLCOLORSTATIC",
+      "sites": [
+        {
+          "file": "sciproc.c",
+          "line": 202,
+          "handler": "CalcWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_DESTROY",
+      "sites": [
+        {
+          "file": "scistat.c",
+          "line": 145,
+          "handler": "StatBoxProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_HELP",
+      "sites": [
+        {
+          "file": "sciproc.c",
+          "line": 125,
+          "handler": "CalcWndProc",
+          "kind": "case"
+        },
+        {
+          "file": "scistat.c",
+          "line": 130,
+          "handler": "StatBoxProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_INITDIALOG",
+      "sites": [
+        {
+          "file": "scidisp.c",
+          "line": 336,
+          "handler": "TimeOutDlgProc",
+          "kind": "case"
+        },
+        {
+          "file": "scistat.c",
+          "line": 149,
+          "handler": "StatBoxProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_INITMENUPOPUP",
+      "sites": [
+        {
+          "file": "sciproc.c",
+          "line": 72,
+          "handler": "CalcWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_NOTIFY",
+      "sites": [
+        {
+          "file": "sciproc.c",
+          "line": 179,
+          "handler": "CalcWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_SETTINGCHANGE",
+      "sites": [
+        {
+          "file": "sciproc.c",
+          "line": 215,
+          "handler": "CalcWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_SIZE",
+      "sites": [
+        {
+          "file": "sciproc.c",
+          "line": 228,
+          "handler": "CalcWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_SYSCOMMAND",
+      "sites": [
+        {
+          "file": "sciproc.c",
+          "line": 172,
+          "handler": "CalcWndProc",
+          "kind": "case"
+        }
+      ]
+    }
+  ],
+  "commandIds": [
+    {
+      "id": "IDABORT",
+      "numericValue": null,
+      "sites": [
+        {
+          "file": "wassert.c",
+          "line": 28,
+          "handler": "vAssert",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_ADD",
+      "numericValue": 92,
+      "sites": [
+        {
+          "file": "scioper.c",
+          "line": 66,
+          "handler": "DoOperation",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_AND",
+      "numericValue": 86,
+      "sites": [
+        {
+          "file": "scioper.c",
+          "line": 40,
+          "handler": "DoOperation",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_AVE",
+      "numericValue": 118,
+      "sites": [
+        {
+          "file": "scistat.c",
+          "line": 311,
+          "handler": "StatFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_B_SUM",
+      "numericValue": 119,
+      "sites": [
+        {
+          "file": "scistat.c",
+          "line": 312,
+          "handler": "StatFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_BACK",
+      "numericValue": 83,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 397,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_BIN",
+      "numericValue": 309,
+      "sites": [
+        {
+          "file": "scikeys.c",
+          "line": 128,
+          "handler": "GetHelpID",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_BYTE",
+      "numericValue": 313,
+      "sites": [
+        {
+          "file": "scikeys.c",
+          "line": 142,
+          "handler": "GetHelpID",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_CAD",
+      "numericValue": 405,
+      "sites": [
+        {
+          "file": "scistat.c",
+          "line": 234,
+          "handler": "StatBoxProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_CD",
+      "numericValue": 404,
+      "sites": [
+        {
+          "file": "scistat.c",
+          "line": 188,
+          "handler": "StatBoxProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_CENTR",
+      "numericValue": 82,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 373,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_CHOP",
+      "numericValue": 96,
+      "sites": [
+        {
+          "file": "scifunc.c",
+          "line": 52,
+          "handler": "SciCalcFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_CLEAR",
+      "numericValue": 81,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 360,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_CLOSEP",
+      "numericValue": 123,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 465,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_COM",
+      "numericValue": 97,
+      "sites": [
+        {
+          "file": "scifunc.c",
+          "line": 66,
+          "handler": "SciCalcFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_COS",
+      "numericValue": 99,
+      "sites": [
+        {
+          "file": "scifunc.c",
+          "line": 132,
+          "handler": "SciCalcFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_CUB",
+      "numericValue": 105,
+      "sites": [
+        {
+          "file": "scifunc.c",
+          "line": 208,
+          "handler": "SciCalcFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_DATA",
+      "numericValue": 121,
+      "sites": [
+        {
+          "file": "scistat.c",
+          "line": 266,
+          "handler": "StatFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_DEC",
+      "numericValue": 307,
+      "sites": [
+        {
+          "file": "scikeys.c",
+          "line": 124,
+          "handler": "GetHelpID",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_DEG",
+      "numericValue": 314,
+      "sites": [
+        {
+          "file": "scikeys.c",
+          "line": 130,
+          "handler": "GetHelpID",
+          "kind": "case"
+        },
+        {
+          "file": "scimenu.c",
+          "line": 271,
+          "handler": "MenuFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_DEV",
+      "numericValue": 120,
+      "sites": [
+        {
+          "file": "scistat.c",
+          "line": 356,
+          "handler": "StatFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_DISPLAY",
+      "numericValue": 403,
+      "sites": [
+        {
+          "file": "scikeys.c",
+          "line": 148,
+          "handler": "GetHelpID",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_DIV",
+      "numericValue": 90,
+      "sites": [
+        {
+          "file": "scioper.c",
+          "line": 80,
+          "handler": "DoOperation",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_DMS",
+      "numericValue": 108,
+      "sites": [
+        {
+          "file": "scifunc.c",
+          "line": 264,
+          "handler": "SciCalcFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_DWORD",
+      "numericValue": 311,
+      "sites": [
+        {
+          "file": "scikeys.c",
+          "line": 138,
+          "handler": "GetHelpID",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_EQU",
+      "numericValue": 112,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 414,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_EXP",
+      "numericValue": 117,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 689,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_FAC",
+      "numericValue": 106,
+      "sites": [
+        {
+          "file": "scifunc.c",
+          "line": 260,
+          "handler": "SciCalcFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_FE",
+      "numericValue": 110,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 683,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_FOCUS",
+      "numericValue": 411,
+      "sites": [
+        {
+          "file": "scistat.c",
+          "line": 182,
+          "handler": "StatBoxProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_GRAD",
+      "numericValue": 316,
+      "sites": [
+        {
+          "file": "scikeys.c",
+          "line": 134,
+          "handler": "GetHelpID",
+          "kind": "case"
+        },
+        {
+          "file": "scimenu.c",
+          "line": 273,
+          "handler": "MenuFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_HEX",
+      "numericValue": 306,
+      "sites": [
+        {
+          "file": "scikeys.c",
+          "line": 122,
+          "handler": "GetHelpID",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_HYP",
+      "numericValue": 141,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 714,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        },
+        {
+          "file": "scikeys.c",
+          "line": 146,
+          "handler": "GetHelpID",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_INV",
+      "numericValue": 140,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 710,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        },
+        {
+          "file": "scikeys.c",
+          "line": 144,
+          "handler": "GetHelpID",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_LN",
+      "numericValue": 101,
+      "sites": [
+        {
+          "file": "scifunc.c",
+          "line": 238,
+          "handler": "SciCalcFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_LOG",
+      "numericValue": 102,
+      "sites": [
+        {
+          "file": "scifunc.c",
+          "line": 237,
+          "handler": "SciCalcFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_LSHF",
+      "numericValue": 89,
+      "sites": [
+        {
+          "file": "scioper.c",
+          "line": 59,
+          "handler": "DoOperation",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_MCLEAR",
+      "numericValue": 113,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 654,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_MEMTEXT",
+      "numericValue": 401,
+      "sites": [
+        {
+          "file": "scikeys.c",
+          "line": 150,
+          "handler": "GetHelpID",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_MOD",
+      "numericValue": 94,
+      "sites": [
+        {
+          "file": "scioper.c",
+          "line": 81,
+          "handler": "DoOperation",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_MPLUS",
+      "numericValue": 116,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 645,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_MUL",
+      "numericValue": 91,
+      "sites": [
+        {
+          "file": "scioper.c",
+          "line": 76,
+          "handler": "DoOperation",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_OCT",
+      "numericValue": 308,
+      "sites": [
+        {
+          "file": "scikeys.c",
+          "line": 126,
+          "handler": "GetHelpID",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_OPENP",
+      "numericValue": 122,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 464,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_OR",
+      "numericValue": 87,
+      "sites": [
+        {
+          "file": "scioper.c",
+          "line": 44,
+          "handler": "DoOperation",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_PARTEXT",
+      "numericValue": 402,
+      "sites": [
+        {
+          "file": "scikeys.c",
+          "line": 152,
+          "handler": "GetHelpID",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_PERCENT",
+      "numericValue": 109,
+      "sites": [
+        {
+          "file": "scifunc.c",
+          "line": 71,
+          "handler": "SciCalcFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_PI",
+      "numericValue": 111,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 667,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_PNT",
+      "numericValue": 85,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 699,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_PWR",
+      "numericValue": 95,
+      "sites": [
+        {
+          "file": "scioper.c",
+          "line": 98,
+          "handler": "DoOperation",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_QWORD",
+      "numericValue": 310,
+      "sites": [
+        {
+          "file": "scikeys.c",
+          "line": 136,
+          "handler": "GetHelpID",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_RAD",
+      "numericValue": 315,
+      "sites": [
+        {
+          "file": "scikeys.c",
+          "line": 132,
+          "handler": "GetHelpID",
+          "kind": "case"
+        },
+        {
+          "file": "scimenu.c",
+          "line": 272,
+          "handler": "MenuFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_REC",
+      "numericValue": 107,
+      "sites": [
+        {
+          "file": "scifunc.c",
+          "line": 192,
+          "handler": "SciCalcFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_RECALL",
+      "numericValue": 114,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 638,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_SIGN",
+      "numericValue": 80,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 627,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_SIN",
+      "numericValue": 98,
+      "sites": [
+        {
+          "file": "scifunc.c",
+          "line": 100,
+          "handler": "SciCalcFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_SQR",
+      "numericValue": 104,
+      "sites": [
+        {
+          "file": "scifunc.c",
+          "line": 196,
+          "handler": "SciCalcFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_SQRT",
+      "numericValue": 103,
+      "sites": [
+        {
+          "file": "scifunc.c",
+          "line": 197,
+          "handler": "SciCalcFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_STAT",
+      "numericValue": 84,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 390,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_STORE",
+      "numericValue": 115,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 653,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_SUB",
+      "numericValue": 93,
+      "sites": [
+        {
+          "file": "scioper.c",
+          "line": 70,
+          "handler": "DoOperation",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_TAN",
+      "numericValue": 100,
+      "sites": [
+        {
+          "file": "scifunc.c",
+          "line": 162,
+          "handler": "SciCalcFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_WORD",
+      "numericValue": 312,
+      "sites": [
+        {
+          "file": "scikeys.c",
+          "line": 140,
+          "handler": "GetHelpID",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_XOR",
+      "numericValue": 88,
+      "sites": [
+        {
+          "file": "scioper.c",
+          "line": 48,
+          "handler": "DoOperation",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDIGNORE",
+      "numericValue": null,
+      "sites": [
+        {
+          "file": "wassert.c",
+          "line": 36,
+          "handler": "vAssert",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_ABOUT",
+      "numericValue": 302,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 350,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        },
+        {
+          "file": "scimenu.c",
+          "line": 305,
+          "handler": "MenuFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_BIN",
+      "numericValue": 309,
+      "sites": [
+        {
+          "file": "sciset.c",
+          "line": 104,
+          "handler": "SetRadix",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_BYTE",
+      "numericValue": 313,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 554,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_COPY",
+      "numericValue": 300,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 348,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        },
+        {
+          "file": "scimenu.c",
+          "line": 118,
+          "handler": "MenuFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_DEC",
+      "numericValue": 307,
+      "sites": [
+        {
+          "file": "sciset.c",
+          "line": 102,
+          "handler": "SetRadix",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_DEG",
+      "numericValue": 314,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 555,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_DWORD",
+      "numericValue": 311,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 552,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_GRAD",
+      "numericValue": 316,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 557,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_HELPTOPICS",
+      "numericValue": 317,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 354,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        },
+        {
+          "file": "scimenu.c",
+          "line": 354,
+          "handler": "MenuFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_HEX",
+      "numericValue": 306,
+      "sites": [
+        {
+          "file": "sciset.c",
+          "line": 101,
+          "handler": "SetRadix",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_OCT",
+      "numericValue": 308,
+      "sites": [
+        {
+          "file": "sciset.c",
+          "line": 103,
+          "handler": "SetRadix",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_PASTE",
+      "numericValue": 301,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 349,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        },
+        {
+          "file": "scimenu.c",
+          "line": 143,
+          "handler": "MenuFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_QWORD",
+      "numericValue": 310,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 551,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_RAD",
+      "numericValue": 315,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 556,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_SC",
+      "numericValue": 304,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 351,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        },
+        {
+          "file": "scimenu.c",
+          "line": 312,
+          "handler": "MenuFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_SSC",
+      "numericValue": 305,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 352,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        },
+        {
+          "file": "scimenu.c",
+          "line": 313,
+          "handler": "MenuFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_USE_SEPARATOR",
+      "numericValue": 303,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 353,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        },
+        {
+          "file": "scimenu.c",
+          "line": 334,
+          "handler": "MenuFunctions",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDM_WORD",
+      "numericValue": 312,
+      "sites": [
+        {
+          "file": "scicomm.c",
+          "line": 553,
+          "handler": "RealProcessCommands",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDRETRY",
+      "numericValue": null,
+      "sites": [
+        {
+          "file": "wassert.c",
+          "line": 32,
+          "handler": "vAssert",
+          "kind": "case"
+        }
+      ]
+    }
+  ],
+  "resources": {
+    "dialogs": [
+      {
+        "id": "IDD_SCIENTIFIC",
+        "kind": "DIALOGEX",
+        "file": "calc.rc",
+        "line": 30,
+        "caption": "Calculator",
+        "x": 32768,
+        "y": 0,
+        "width": 316,
+        "height": 164,
+        "style": "WS_MINIMIZEBOX | WS_CAPTION | WS_SYSMENU",
+        "font": "8, \"MS Shell Dlg\"",
+        "controls": [
+          {
+            "type": "EDITTEXT",
+            "text": "",
+            "id": "IDC_DISPLAY",
+            "x": 5,
+            "y": 1,
+            "width": 305,
+            "height": 14,
+            "style": "ES_RIGHT | ES_READONLY"
+          },
+          {
+            "type": "CONTROL",
+            "text": "Hyp",
+            "id": "IDC_HYP",
+            "className": "Button",
+            "style": "BS_AUTOCHECKBOX | WS_TABSTOP",
+            "x": 49,
+            "y": 41,
+            "width": 34,
+            "height": 10
+          },
+          {
+            "type": "CONTROL",
+            "text": "Inv",
+            "id": "IDC_INV",
+            "className": "Button",
+            "style": "BS_AUTOCHECKBOX | WS_TABSTOP",
+            "x": 8,
+            "y": 41,
+            "width": 34,
+            "height": 10
+          },
+          {
+            "type": "GROUPBOX",
+            "text": "",
+            "id": "IDC_STATIC",
+            "x": 5,
+            "y": 34,
+            "width": 84,
+            "height": 20,
+            "style": "0"
+          },
+          {
+            "type": "CONTROL",
+            "text": "Sta",
+            "id": "IDC_STAT",
+            "className": "Button",
+            "style": "0",
+            "x": 5,
+            "y": 60,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "RADIOBUTTON",
+            "text": "Hex",
+            "id": "IDC_HEX",
+            "x": 8,
+            "y": 21,
+            "width": 30,
+            "height": 10,
+            "style": "WS_TABSTOP"
+          },
+          {
+            "type": "RADIOBUTTON",
+            "text": "Dec",
+            "id": "IDC_DEC",
+            "x": 41,
+            "y": 21,
+            "width": 30,
+            "height": 10,
+            "style": "WS_TABSTOP"
+          },
+          {
+            "type": "RADIOBUTTON",
+            "text": "Oct",
+            "id": "IDC_OCT",
+            "x": 74,
+            "y": 21,
+            "width": 30,
+            "height": 10,
+            "style": "WS_TABSTOP"
+          },
+          {
+            "type": "RADIOBUTTON",
+            "text": "Bin",
+            "id": "IDC_BIN",
+            "x": 107,
+            "y": 21,
+            "width": 30,
+            "height": 10,
+            "style": "WS_TABSTOP"
+          },
+          {
+            "type": "GROUPBOX",
+            "text": "",
+            "id": "IDC_STATIC",
+            "x": 5,
+            "y": 14,
+            "width": 141,
+            "height": 20,
+            "style": "0"
+          },
+          {
+            "type": "GROUPBOX",
+            "text": "",
+            "id": "IDC_STATIC",
+            "x": 147,
+            "y": 14,
+            "width": 163,
+            "height": 20,
+            "style": "0"
+          },
+          {
+            "type": "RADIOBUTTON",
+            "text": "Degrees",
+            "id": "IDC_DEG",
+            "x": 150,
+            "y": 21,
+            "width": 41,
+            "height": 10,
+            "style": "WS_TABSTOP"
+          },
+          {
+            "type": "RADIOBUTTON",
+            "text": "Radians",
+            "id": "IDC_RAD",
+            "x": 204,
+            "y": 21,
+            "width": 41,
+            "height": 10,
+            "style": "WS_TABSTOP"
+          },
+          {
+            "type": "RADIOBUTTON",
+            "text": "Grads",
+            "id": "IDC_GRAD",
+            "x": 258,
+            "y": 21,
+            "width": 41,
+            "height": 10,
+            "style": "WS_TABSTOP"
+          },
+          {
+            "type": "RADIOBUTTON",
+            "text": "Qword",
+            "id": "IDC_QWORD",
+            "x": 150,
+            "y": 21,
+            "width": 38,
+            "height": 10,
+            "style": "WS_TABSTOP"
+          },
+          {
+            "type": "RADIOBUTTON",
+            "text": "Dword",
+            "id": "IDC_DWORD",
+            "x": 190,
+            "y": 21,
+            "width": 38,
+            "height": 10,
+            "style": "WS_TABSTOP"
+          },
+          {
+            "type": "RADIOBUTTON",
+            "text": "Word",
+            "id": "IDC_WORD",
+            "x": 230,
+            "y": 21,
+            "width": 38,
+            "height": 10,
+            "style": "WS_TABSTOP"
+          },
+          {
+            "type": "RADIOBUTTON",
+            "text": "Byte",
+            "id": "IDC_BYTE",
+            "x": 270,
+            "y": 21,
+            "width": 38,
+            "height": 10,
+            "style": "WS_TABSTOP"
+          },
+          {
+            "type": "CONTROL",
+            "text": "Ave",
+            "id": "IDC_AVE",
+            "className": "Button",
+            "style": "0",
+            "x": 5,
+            "y": 80,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "Sum",
+            "id": "IDC_B_SUM",
+            "className": "Button",
+            "style": "0",
+            "x": 5,
+            "y": 100,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "s",
+            "id": "IDC_DEV",
+            "className": "Button",
+            "style": "0",
+            "x": 5,
+            "y": 120,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "Dat",
+            "id": "IDC_DATA",
+            "className": "Button",
+            "style": "0",
+            "x": 5,
+            "y": 140,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "F-E",
+            "id": "IDC_FE",
+            "className": "Button",
+            "style": "0",
+            "x": 38,
+            "y": 60,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "dms",
+            "id": "IDC_DMS",
+            "className": "Button",
+            "style": "0",
+            "x": 38,
+            "y": 80,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "sin",
+            "id": "IDC_SIN",
+            "className": "Button",
+            "style": "0",
+            "x": 38,
+            "y": 100,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "cos",
+            "id": "IDC_COS",
+            "className": "Button",
+            "style": "0",
+            "x": 38,
+            "y": 120,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "tan",
+            "id": "IDC_TAN",
+            "className": "Button",
+            "style": "0",
+            "x": 38,
+            "y": 140,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "(",
+            "id": "IDC_OPENP",
+            "className": "Button",
+            "style": "0",
+            "x": 64,
+            "y": 60,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "Exp",
+            "id": "IDC_EXP",
+            "className": "Button",
+            "style": "0",
+            "x": 64,
+            "y": 80,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "x^y",
+            "id": "IDC_PWR",
+            "className": "Button",
+            "style": "0",
+            "x": 64,
+            "y": 100,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "x^3",
+            "id": "IDC_CUB",
+            "className": "Button",
+            "style": "0",
+            "x": 64,
+            "y": 120,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "x^2",
+            "id": "IDC_SQR",
+            "className": "Button",
+            "style": "0",
+            "x": 64,
+            "y": 140,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": ")",
+            "id": "IDC_CLOSEP",
+            "className": "Button",
+            "style": "0",
+            "x": 90,
+            "y": 60,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "ln",
+            "id": "IDC_LN",
+            "className": "Button",
+            "style": "0",
+            "x": 90,
+            "y": 80,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "log",
+            "id": "IDC_LOG",
+            "className": "Button",
+            "style": "0",
+            "x": 90,
+            "y": 100,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "n!",
+            "id": "IDC_FAC",
+            "className": "Button",
+            "style": "0",
+            "x": 90,
+            "y": 120,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "1/x",
+            "id": "IDC_REC",
+            "className": "Button",
+            "style": "0",
+            "x": 90,
+            "y": 140,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "MC",
+            "id": "IDC_MCLEAR",
+            "className": "Button",
+            "style": "0",
+            "x": 123,
+            "y": 60,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "MR",
+            "id": "IDC_RECALL",
+            "className": "Button",
+            "style": "0",
+            "x": 123,
+            "y": 80,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "MS",
+            "id": "IDC_STORE",
+            "className": "Button",
+            "style": "0",
+            "x": 123,
+            "y": 100,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "M+",
+            "id": "IDC_MPLUS",
+            "className": "Button",
+            "style": "0",
+            "x": 123,
+            "y": 120,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "pi",
+            "id": "IDC_PI",
+            "className": "Button",
+            "style": "0",
+            "x": 123,
+            "y": 140,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "7",
+            "id": "IDC_7",
+            "className": "Button",
+            "style": "0",
+            "x": 156,
+            "y": 60,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "4",
+            "id": "IDC_4",
+            "className": "Button",
+            "style": "0",
+            "x": 156,
+            "y": 80,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "1",
+            "id": "IDC_1",
+            "className": "Button",
+            "style": "0",
+            "x": 156,
+            "y": 100,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "0",
+            "id": "IDC_0",
+            "className": "Button",
+            "style": "0",
+            "x": 156,
+            "y": 120,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "A",
+            "id": "IDC_A",
+            "className": "Button",
+            "style": "0",
+            "x": 156,
+            "y": 140,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "8",
+            "id": "IDC_8",
+            "className": "Button",
+            "style": "0",
+            "x": 182,
+            "y": 60,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "5",
+            "id": "IDC_5",
+            "className": "Button",
+            "style": "0",
+            "x": 182,
+            "y": 80,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "2",
+            "id": "IDC_2",
+            "className": "Button",
+            "style": "0",
+            "x": 182,
+            "y": 100,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "+/-",
+            "id": "IDC_SIGN",
+            "className": "Button",
+            "style": "0",
+            "x": 182,
+            "y": 120,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "B",
+            "id": "IDC_B",
+            "className": "Button",
+            "style": "0",
+            "x": 182,
+            "y": 140,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "9",
+            "id": "IDC_9",
+            "className": "Button",
+            "style": "0",
+            "x": 208,
+            "y": 60,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "6",
+            "id": "IDC_6",
+            "className": "Button",
+            "style": "0",
+            "x": 208,
+            "y": 80,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "3",
+            "id": "IDC_3",
+            "className": "Button",
+            "style": "0",
+            "x": 208,
+            "y": 100,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": ".",
+            "id": "IDC_PNT",
+            "className": "Button",
+            "style": "0",
+            "x": 208,
+            "y": 120,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "C",
+            "id": "IDC_C",
+            "className": "Button",
+            "style": "0",
+            "x": 208,
+            "y": 140,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "/",
+            "id": "IDC_DIV",
+            "className": "Button",
+            "style": "0",
+            "x": 234,
+            "y": 60,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "*",
+            "id": "IDC_MUL",
+            "className": "Button",
+            "style": "0",
+            "x": 234,
+            "y": 80,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "-",
+            "id": "IDC_SUB",
+            "className": "Button",
+            "style": "0",
+            "x": 234,
+            "y": 100,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "+",
+            "id": "IDC_ADD",
+            "className": "Button",
+            "style": "0",
+            "x": 234,
+            "y": 120,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "D",
+            "id": "IDC_D",
+            "className": "Button",
+            "style": "0",
+            "x": 234,
+            "y": 140,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "Mod",
+            "id": "IDC_MOD",
+            "className": "Button",
+            "style": "0",
+            "x": 260,
+            "y": 60,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "OR",
+            "id": "IDC_OR",
+            "className": "Button",
+            "style": "0",
+            "x": 260,
+            "y": 80,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "Lsh",
+            "id": "IDC_LSHF",
+            "className": "Button",
+            "style": "0",
+            "x": 260,
+            "y": 100,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "=",
+            "id": "IDC_EQU",
+            "className": "Button",
+            "style": "0",
+            "x": 260,
+            "y": 120,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "E",
+            "id": "IDC_E",
+            "className": "Button",
+            "style": "0",
+            "x": 260,
+            "y": 140,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "And",
+            "id": "IDC_AND",
+            "className": "Button",
+            "style": "0",
+            "x": 286,
+            "y": 60,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "Xor",
+            "id": "IDC_XOR",
+            "className": "Button",
+            "style": "0",
+            "x": 286,
+            "y": 80,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "Not",
+            "id": "IDC_COM",
+            "className": "Button",
+            "style": "0",
+            "x": 286,
+            "y": 100,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "Int",
+            "id": "IDC_CHOP",
+            "className": "Button",
+            "style": "0",
+            "x": 286,
+            "y": 120,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "F",
+            "id": "IDC_F",
+            "className": "Button",
+            "style": "0",
+            "x": 286,
+            "y": 140,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "Backspace",
+            "id": "IDC_BACK",
+            "className": "Button",
+            "style": "0",
+            "x": 177,
+            "y": 38,
+            "width": 43,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "CE",
+            "id": "IDC_CENTR",
+            "className": "Button",
+            "style": "0",
+            "x": 222,
+            "y": 38,
+            "width": 43,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "C",
+            "id": "IDC_CLEAR",
+            "className": "Button",
+            "style": "0",
+            "x": 267,
+            "y": 38,
+            "width": 43,
+            "height": 18
+          },
+          {
+            "type": "CTEXT",
+            "text": "",
+            "id": "IDC_MEMTEXT",
+            "x": 126,
+            "y": 38,
+            "width": 18,
+            "height": 16,
+            "style": "SS_NOTIFY | SS_CENTERIMAGE"
+          },
+          {
+            "type": "CTEXT",
+            "text": "",
+            "id": "IDC_PARTEXT",
+            "x": 93,
+            "y": 38,
+            "width": 18,
+            "height": 16,
+            "style": "SS_NOTIFY | SS_CENTERIMAGE"
+          },
+          {
+            "type": "LTEXT",
+            "text": "",
+            "id": "IDC_SIZERCONTROL",
+            "x": 0,
+            "y": 162,
+            "width": 1,
+            "height": 1,
+            "style": ""
+          }
+        ]
+      },
+      {
+        "id": "IDD_STANDARD",
+        "kind": "DIALOGEX",
+        "file": "calc.rc",
+        "line": 144,
+        "caption": "Calculator",
+        "x": 32768,
+        "y": 0,
+        "width": 169,
+        "height": 129,
+        "style": "WS_MINIMIZEBOX | WS_CAPTION | WS_SYSMENU",
+        "font": "8, \"MS Shell Dlg\"",
+        "controls": [
+          {
+            "type": "EDITTEXT",
+            "text": "",
+            "id": "IDC_DISPLAY",
+            "x": 5,
+            "y": 1,
+            "width": 159,
+            "height": 14,
+            "style": "ES_RIGHT | ES_READONLY"
+          },
+          {
+            "type": "CONTROL",
+            "text": "MC",
+            "id": "IDC_MCLEAR",
+            "className": "Button",
+            "style": "0",
+            "x": 5,
+            "y": 45,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "MR",
+            "id": "IDC_RECALL",
+            "className": "Button",
+            "style": "0",
+            "x": 5,
+            "y": 65,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "MS",
+            "id": "IDC_STORE",
+            "className": "Button",
+            "style": "0",
+            "x": 5,
+            "y": 85,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "M+",
+            "id": "IDC_MPLUS",
+            "className": "Button",
+            "style": "0",
+            "x": 5,
+            "y": 105,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "7",
+            "id": "IDC_7",
+            "className": "Button",
+            "style": "0",
+            "x": 36,
+            "y": 45,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "4",
+            "id": "IDC_4",
+            "className": "Button",
+            "style": "0",
+            "x": 36,
+            "y": 65,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "1",
+            "id": "IDC_1",
+            "className": "Button",
+            "style": "0",
+            "x": 36,
+            "y": 85,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "0",
+            "id": "IDC_0",
+            "className": "Button",
+            "style": "0",
+            "x": 36,
+            "y": 105,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "8",
+            "id": "IDC_8",
+            "className": "Button",
+            "style": "0",
+            "x": 62,
+            "y": 45,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "5",
+            "id": "IDC_5",
+            "className": "Button",
+            "style": "0",
+            "x": 62,
+            "y": 65,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "2",
+            "id": "IDC_2",
+            "className": "Button",
+            "style": "0",
+            "x": 62,
+            "y": 85,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "+/-",
+            "id": "IDC_SIGN",
+            "className": "Button",
+            "style": "0",
+            "x": 62,
+            "y": 105,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "9",
+            "id": "IDC_9",
+            "className": "Button",
+            "style": "0",
+            "x": 88,
+            "y": 45,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "6",
+            "id": "IDC_6",
+            "className": "Button",
+            "style": "0",
+            "x": 88,
+            "y": 65,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "3",
+            "id": "IDC_3",
+            "className": "Button",
+            "style": "0",
+            "x": 88,
+            "y": 85,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": ".",
+            "id": "IDC_PNT",
+            "className": "Button",
+            "style": "0",
+            "x": 88,
+            "y": 105,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "/",
+            "id": "IDC_DIV",
+            "className": "Button",
+            "style": "0",
+            "x": 114,
+            "y": 45,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "*",
+            "id": "IDC_MUL",
+            "className": "Button",
+            "style": "0",
+            "x": 114,
+            "y": 65,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "-",
+            "id": "IDC_SUB",
+            "className": "Button",
+            "style": "0",
+            "x": 114,
+            "y": 85,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "+",
+            "id": "IDC_ADD",
+            "className": "Button",
+            "style": "0",
+            "x": 114,
+            "y": 105,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "=",
+            "id": "IDC_EQU",
+            "className": "Button",
+            "style": "0",
+            "x": 140,
+            "y": 105,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "Backspace",
+            "id": "IDC_BACK",
+            "className": "Button",
+            "style": "0",
+            "x": 36,
+            "y": 23,
+            "width": 42,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "CE",
+            "id": "IDC_CENTR",
+            "className": "Button",
+            "style": "0",
+            "x": 80,
+            "y": 23,
+            "width": 41,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "C",
+            "id": "IDC_CLEAR",
+            "className": "Button",
+            "style": "0",
+            "x": 123,
+            "y": 23,
+            "width": 41,
+            "height": 18
+          },
+          {
+            "type": "CTEXT",
+            "text": "",
+            "id": "IDC_MEMTEXT",
+            "x": 8,
+            "y": 24,
+            "width": 18,
+            "height": 16,
+            "style": "SS_NOTIFY | SS_CENTERIMAGE"
+          },
+          {
+            "type": "CONTROL",
+            "text": "1/x",
+            "id": "IDC_REC",
+            "className": "Button",
+            "style": "0",
+            "x": 140,
+            "y": 85,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "sqt",
+            "id": "IDC_SQRT",
+            "className": "Button",
+            "style": "0",
+            "x": 140,
+            "y": 45,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "CONTROL",
+            "text": "%",
+            "id": "IDC_PERCENT",
+            "className": "Button",
+            "style": "0",
+            "x": 140,
+            "y": 65,
+            "width": 24,
+            "height": 18
+          },
+          {
+            "type": "LTEXT",
+            "text": "",
+            "id": "IDC_SIZERCONTROL",
+            "x": 0,
+            "y": 127,
+            "width": 1,
+            "height": 1,
+            "style": ""
+          }
+        ]
+      },
+      {
+        "id": "IDD_SB",
+        "kind": "DIALOG",
+        "file": "calc.rc",
+        "line": 185,
+        "caption": "Statistics Box",
+        "x": 80,
+        "y": 80,
+        "width": 146,
+        "height": 86,
+        "style": "WS_POPUP | WS_CAPTION | WS_SYSMENU",
+        "font": "8, \"MS Shell Dlg\"",
+        "controls": [
+          {
+            "type": "LISTBOX",
+            "text": "",
+            "id": "IDC_STATLIST",
+            "x": 3,
+            "y": 3,
+            "width": 140,
+            "height": 50,
+            "style": "WS_VSCROLL"
+          },
+          {
+            "type": "DEFPUSHBUTTON",
+            "text": "&RET",
+            "id": "IDC_FOCUS",
+            "x": 4,
+            "y": 58,
+            "width": 28,
+            "height": 14,
+            "style": ""
+          },
+          {
+            "type": "PUSHBUTTON",
+            "text": "&LOAD",
+            "id": "IDC_LOAD",
+            "x": 40,
+            "y": 58,
+            "width": 28,
+            "height": 14,
+            "style": ""
+          },
+          {
+            "type": "PUSHBUTTON",
+            "text": "&CD",
+            "id": "IDC_CD",
+            "x": 76,
+            "y": 58,
+            "width": 28,
+            "height": 14,
+            "style": ""
+          },
+          {
+            "type": "PUSHBUTTON",
+            "text": "C&AD",
+            "id": "IDC_CAD",
+            "x": 112,
+            "y": 58,
+            "width": 28,
+            "height": 14,
+            "style": ""
+          },
+          {
+            "type": "RTEXT",
+            "text": "n=",
+            "id": "IDC_NTEXT",
+            "x": 0,
+            "y": 76,
+            "width": 74,
+            "height": 8,
+            "style": ""
+          },
+          {
+            "type": "LTEXT",
+            "text": "0",
+            "id": "IDC_NUMTEXT",
+            "x": 74,
+            "y": 76,
+            "width": 32,
+            "height": 8,
+            "style": ""
+          }
+        ]
+      },
+      {
+        "id": "IDD_TIMEOUT",
+        "kind": "DIALOG",
+        "file": "calc.rc",
+        "line": 200,
+        "caption": "Calculator",
+        "x": 8,
+        "y": 18,
+        "width": 240,
+        "height": 70,
+        "style": "DS_MODALFRAME | WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU",
+        "font": "8, \"MS Shell Dlg\"",
+        "controls": [
+          {
+            "type": "ICON",
+            "text": "",
+            "id": "32515",
+            "x": -1,
+            "y": 6,
+            "width": 6,
+            "height": 20,
+            "style": "20"
+          },
+          {
+            "type": "LTEXT",
+            "text": "The requested operation may take a very long time to complete.",
+            "id": "-1",
+            "x": 34,
+            "y": 4,
+            "width": 198,
+            "height": 20,
+            "style": ""
+          },
+          {
+            "type": "LTEXT",
+            "text": "Do you want to let the calculation continue, or stop the operation now?",
+            "id": "-1",
+            "x": 34,
+            "y": 31,
+            "width": 198,
+            "height": 20,
+            "style": ""
+          },
+          {
+            "type": "DEFPUSHBUTTON",
+            "text": "&Continue",
+            "id": "IDRETRY",
+            "x": 73,
+            "y": 52,
+            "width": 40,
+            "height": 14,
+            "style": ""
+          },
+          {
+            "type": "PUSHBUTTON",
+            "text": "&Stop",
+            "id": "IDCANCEL",
+            "x": 119,
+            "y": 52,
+            "width": 40,
+            "height": 14,
+            "style": ""
+          }
+        ]
+      }
+    ],
+    "menus": [
+      {
+        "id": "IDM_CALCMENU",
+        "kind": "MENU",
+        "file": "calc.rc",
+        "line": 229,
+        "items": [
+          {
+            "kind": "POPUP",
+            "text": "&Edit",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Copy\\tCtrl+C",
+                "id": "IDM_COPY",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Paste\\tCtrl+V",
+                "id": "IDM_PASTE",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "&View",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "S&tandard",
+                "id": "IDM_SSC",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Scientific",
+                "id": "IDM_SC",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "D&igit grouping",
+                "id": "IDM_USE_SEPARATOR",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "&Help",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Help Topics ",
+                "id": "IDM_HELPTOPICS",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&About Calculator",
+                "id": "IDM_ABOUT",
+                "flags": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "IDM_DECCALCMENU",
+        "kind": "MENU",
+        "file": "calc.rc",
+        "line": 252,
+        "items": [
+          {
+            "kind": "POPUP",
+            "text": "&Edit",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Copy\\tCtrl+C",
+                "id": "IDM_COPY",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Paste\\tCtrl+V",
+                "id": "IDM_PASTE",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "&View",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "S&tandard",
+                "id": "IDM_SSC",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Scientific",
+                "id": "IDM_SC",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Hex\\tF5",
+                "id": "IDM_HEX",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Decimal\\tF6",
+                "id": "IDM_DEC",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Octal\\tF7",
+                "id": "IDM_OCT",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Binary\\tF8",
+                "id": "IDM_BIN",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "D&egrees\\tF2",
+                "id": "IDM_DEG",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Radians\\tF3",
+                "id": "IDM_RAD",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Grads\\tF4",
+                "id": "IDM_GRAD",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "D&igit grouping",
+                "id": "IDM_USE_SEPARATOR",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "&Help",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Help Topics ",
+                "id": "IDM_HELPTOPICS",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&About Calculator",
+                "id": "IDM_ABOUT",
+                "flags": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "IDM_HEXCALCMENU",
+        "kind": "MENU",
+        "file": "calc.rc",
+        "line": 284,
+        "items": [
+          {
+            "kind": "POPUP",
+            "text": "&Edit",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Copy\\tCtrl+C",
+                "id": "IDM_COPY",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Paste\\tCtrl+V",
+                "id": "IDM_PASTE",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "&View",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "S&tandard",
+                "id": "IDM_SSC",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Scientific",
+                "id": "IDM_SC",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Hex\\tF5",
+                "id": "IDM_HEX",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Decimal\\tF6",
+                "id": "IDM_DEC",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Octal\\tF7",
+                "id": "IDM_OCT",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Binary\\tF8",
+                "id": "IDM_BIN",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Qword\\tF12",
+                "id": "IDM_QWORD",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "Dwo&rd\\tF2",
+                "id": "IDM_DWORD",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Word\\tF3",
+                "id": "IDM_WORD",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "B&yte\\tF4",
+                "id": "IDM_BYTE",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "D&igit grouping",
+                "id": "IDM_USE_SEPARATOR",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "&Help",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Help Topics ",
+                "id": "IDM_HELPTOPICS",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&About Calculator",
+                "id": "IDM_ABOUT",
+                "flags": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "IDM_HELPPOPUP",
+        "kind": "MENU",
+        "file": "calc.rc",
+        "line": 317,
+        "items": [
+          {
+            "kind": "POPUP",
+            "text": "",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&What's This?",
+                "id": "8",
+                "flags": []
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "strings": [
+      {
+        "id": "IDS_FIRSTKEY",
+        "numericId": 0,
+        "text": "+/-"
+      },
+      {
+        "id": "1",
+        "numericId": 1,
+        "text": "C"
+      },
+      {
+        "id": "2",
+        "numericId": 2,
+        "text": "CE"
+      },
+      {
+        "id": "3",
+        "numericId": 3,
+        "text": "Backspace"
+      },
+      {
+        "id": "4",
+        "numericId": 4,
+        "text": "Sta"
+      },
+      {
+        "id": "IDS_DECIMAL",
+        "numericId": 5,
+        "text": "."
+      },
+      {
+        "id": "6",
+        "numericId": 6,
+        "text": "And"
+      },
+      {
+        "id": "7",
+        "numericId": 7,
+        "text": "Or"
+      },
+      {
+        "id": "8",
+        "numericId": 8,
+        "text": "Xor"
+      },
+      {
+        "id": "9",
+        "numericId": 9,
+        "text": "Lsh"
+      },
+      {
+        "id": "10",
+        "numericId": 10,
+        "text": "/"
+      },
+      {
+        "id": "11",
+        "numericId": 11,
+        "text": "*"
+      },
+      {
+        "id": "12",
+        "numericId": 12,
+        "text": "+"
+      },
+      {
+        "id": "13",
+        "numericId": 13,
+        "text": "-"
+      },
+      {
+        "id": "14",
+        "numericId": 14,
+        "text": "Mod"
+      },
+      {
+        "id": "15",
+        "numericId": 15,
+        "text": "x^y"
+      },
+      {
+        "id": "16",
+        "numericId": 16,
+        "text": "Int"
+      },
+      {
+        "id": "17",
+        "numericId": 17,
+        "text": "Not"
+      },
+      {
+        "id": "18",
+        "numericId": 18,
+        "text": "sin"
+      },
+      {
+        "id": "19",
+        "numericId": 19,
+        "text": "cos"
+      },
+      {
+        "id": "20",
+        "numericId": 20,
+        "text": "tan"
+      },
+      {
+        "id": "21",
+        "numericId": 21,
+        "text": "ln"
+      },
+      {
+        "id": "22",
+        "numericId": 22,
+        "text": "log"
+      },
+      {
+        "id": "23",
+        "numericId": 23,
+        "text": "sqrt"
+      },
+      {
+        "id": "24",
+        "numericId": 24,
+        "text": "x^2"
+      },
+      {
+        "id": "25",
+        "numericId": 25,
+        "text": "x^3"
+      },
+      {
+        "id": "26",
+        "numericId": 26,
+        "text": "n!"
+      },
+      {
+        "id": "27",
+        "numericId": 27,
+        "text": "1/x"
+      },
+      {
+        "id": "28",
+        "numericId": 28,
+        "text": "dms"
+      },
+      {
+        "id": "29",
+        "numericId": 29,
+        "text": "%"
+      },
+      {
+        "id": "30",
+        "numericId": 30,
+        "text": "F-E"
+      },
+      {
+        "id": "31",
+        "numericId": 31,
+        "text": "pi"
+      },
+      {
+        "id": "32",
+        "numericId": 32,
+        "text": "="
+      },
+      {
+        "id": "33",
+        "numericId": 33,
+        "text": "MC"
+      },
+      {
+        "id": "34",
+        "numericId": 34,
+        "text": "MR"
+      },
+      {
+        "id": "35",
+        "numericId": 35,
+        "text": "MS"
+      },
+      {
+        "id": "36",
+        "numericId": 36,
+        "text": "M+"
+      },
+      {
+        "id": "37",
+        "numericId": 37,
+        "text": "Exp"
+      },
+      {
+        "id": "38",
+        "numericId": 38,
+        "text": "Ave"
+      },
+      {
+        "id": "39",
+        "numericId": 39,
+        "text": "Sum"
+      },
+      {
+        "id": "40",
+        "numericId": 40,
+        "text": "s"
+      },
+      {
+        "id": "41",
+        "numericId": 41,
+        "text": "Dat"
+      },
+      {
+        "id": "42",
+        "numericId": 42,
+        "text": "("
+      },
+      {
+        "id": "43",
+        "numericId": 43,
+        "text": ")"
+      },
+      {
+        "id": "44",
+        "numericId": 44,
+        "text": "0"
+      },
+      {
+        "id": "45",
+        "numericId": 45,
+        "text": "1"
+      },
+      {
+        "id": "46",
+        "numericId": 46,
+        "text": "2"
+      },
+      {
+        "id": "47",
+        "numericId": 47,
+        "text": "3"
+      },
+      {
+        "id": "48",
+        "numericId": 48,
+        "text": "4"
+      },
+      {
+        "id": "49",
+        "numericId": 49,
+        "text": "5"
+      },
+      {
+        "id": "50",
+        "numericId": 50,
+        "text": "6"
+      },
+      {
+        "id": "51",
+        "numericId": 51,
+        "text": "7"
+      },
+      {
+        "id": "52",
+        "numericId": 52,
+        "text": "8"
+      },
+      {
+        "id": "53",
+        "numericId": 53,
+        "text": "9"
+      },
+      {
+        "id": "54",
+        "numericId": 54,
+        "text": "A"
+      },
+      {
+        "id": "55",
+        "numericId": 55,
+        "text": "B"
+      },
+      {
+        "id": "56",
+        "numericId": 56,
+        "text": "C"
+      },
+      {
+        "id": "57",
+        "numericId": 57,
+        "text": "D"
+      },
+      {
+        "id": "58",
+        "numericId": 58,
+        "text": "E"
+      },
+      {
+        "id": "59",
+        "numericId": 59,
+        "text": "F"
+      },
+      {
+        "id": "IDS_RADIX",
+        "numericId": 60,
+        "text": "Hex"
+      },
+      {
+        "id": "61",
+        "numericId": 61,
+        "text": "Dec"
+      },
+      {
+        "id": "62",
+        "numericId": 62,
+        "text": "Oct"
+      },
+      {
+        "id": "63",
+        "numericId": 63,
+        "text": "Bin"
+      },
+      {
+        "id": "IDS_HEX_MODES",
+        "numericId": 64,
+        "text": "Qword"
+      },
+      {
+        "id": "65",
+        "numericId": 65,
+        "text": "Dword"
+      },
+      {
+        "id": "66",
+        "numericId": 66,
+        "text": "Word"
+      },
+      {
+        "id": "67",
+        "numericId": 67,
+        "text": "Byte"
+      },
+      {
+        "id": "IDS_DEC_MODES",
+        "numericId": 68,
+        "text": "Degrees"
+      },
+      {
+        "id": "69",
+        "numericId": 69,
+        "text": "Radians"
+      },
+      {
+        "id": "70",
+        "numericId": 70,
+        "text": "Grads"
+      },
+      {
+        "id": "IDS_ERRORS",
+        "numericId": 71,
+        "text": "Cannot divide by zero."
+      },
+      {
+        "id": "72",
+        "numericId": 72,
+        "text": "Invalid input for function."
+      },
+      {
+        "id": "73",
+        "numericId": 73,
+        "text": "Result of function is undefined."
+      },
+      {
+        "id": "74",
+        "numericId": 74,
+        "text": "Error: Positive Infinity."
+      },
+      {
+        "id": "75",
+        "numericId": 75,
+        "text": "Error: Negative Infinity."
+      },
+      {
+        "id": "76",
+        "numericId": 76,
+        "text": "Operation was canceled."
+      },
+      {
+        "id": "IDS_OUTOFMEM",
+        "numericId": 77,
+        "text": "Calc does not have enough memory to continue."
+      },
+      {
+        "id": "IDS_TIMEOUT",
+        "numericId": 78,
+        "text": "The requested function may take a very long time to complete.\\rDo you want to abort the operation now?"
+      },
+      {
+        "id": "IDS_HELPFILE",
+        "numericId": 79,
+        "text": "calc.hlp"
+      },
+      {
+        "id": "IDS_NOPASTE",
+        "numericId": 80,
+        "text": "Cannot open Clipboard."
+      },
+      {
+        "id": "IDS_STATMEM",
+        "numericId": 81,
+        "text": "There is not enough memory for data.\\rClose one or more programs, and then try again."
+      },
+      {
+        "id": "IDS_CHMHELPFILE",
+        "numericId": 82,
+        "text": "calc.chm"
+      },
+      {
+        "id": "IDS_CALC",
+        "numericId": 83,
+        "text": "Calculator"
+      },
+      {
+        "id": "IDS_NOMEM",
+        "numericId": 84,
+        "text": "Not Enough Memory"
+      }
+    ]
+  },
+  "imports": []
+}

@@ -1,0 +1,2074 @@
+{
+  "schemaVersion": 1,
+  "binary": "cmd.exe",
+  "sourceKind": "nt51-source",
+  "sourcePath": "/home/dev/src/NT5.1/Source/XPSP1/NT/base/cmd",
+  "generatedAt": "2026-12-14T03:02:42.440Z",
+  "summary": {
+    "sourceFiles": 44,
+    "rcFiles": 1,
+    "functions": 292,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 0
+  },
+  "functions": [
+    {
+      "name": "ChkStack",
+      "file": "cbatch.c",
+      "line": 110,
+      "signature": "int ChkStack (PVOID pFixed, STACK_USE *pStackUse )",
+      "isWndProc": false
+    },
+    {
+      "name": "BatAbort",
+      "file": "cbatch.c",
+      "line": 220,
+      "signature": "void BatAbort ()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetBat",
+      "file": "cbatch.c",
+      "line": 753,
+      "signature": "int SetBat(struct cmdnode *n, PTCHAR fp)",
+      "isWndProc": false
+    },
+    {
+      "name": "eEcho",
+      "file": "cbatch.c",
+      "line": 1333,
+      "signature": "int eEcho( struct cmdnode *n )",
+      "isWndProc": false
+    },
+    {
+      "name": "FvarRestore",
+      "file": "cbatch.c",
+      "line": 1398,
+      "signature": "void FvarRestore()",
+      "isWndProc": false
+    },
+    {
+      "name": "eFor",
+      "file": "cbatch.c",
+      "line": 1430,
+      "signature": "int eFor(struct fornode *pForNode)",
+      "isWndProc": false
+    },
+    {
+      "name": "FRecurseWork",
+      "file": "cbatch.c",
+      "line": 1655,
+      "signature": "FRecurseWork( TCHAR *path, TCHAR *filepart, struct fornode *pForNode, PCPYINFO fsinfo, int i, TCHAR *argtoks )",
+      "isWndProc": false
+    },
+    {
+      "name": "FParseWork",
+      "file": "cbatch.c",
+      "line": 1757,
+      "signature": "FParseWork( struct fornode *pForNode, int i, BOOL bFirstLoop )",
+      "isWndProc": false
+    },
+    {
+      "name": "FLoopWork",
+      "file": "cbatch.c",
+      "line": 2290,
+      "signature": "FLoopWork( struct fornode *pForNode, PCPYINFO fsinfo, int i, TCHAR *argtoks, BOOL bFirstLoop )",
+      "isWndProc": false
+    },
+    {
+      "name": "eIf",
+      "file": "cbatch.c",
+      "line": 3156,
+      "signature": "int eIf(struct ifnode *pIfNode)",
+      "isWndProc": false
+    },
+    {
+      "name": "EndAllLocals",
+      "file": "cbatch.c",
+      "line": 3730,
+      "signature": "void EndAllLocals( struct batdata *bdat )",
+      "isWndProc": false
+    },
+    {
+      "name": "ElclWork",
+      "file": "cbatch.c",
+      "line": 3775,
+      "signature": "void ElclWork( struct batdata *bdat )",
+      "isWndProc": false
+    },
+    {
+      "name": "eBreak",
+      "file": "cbatch.c",
+      "line": 4002,
+      "signature": "int eBreak(struct cmdnode *n)",
+      "isWndProc": false
+    },
+    {
+      "name": "ReadBufFromFile",
+      "file": "cbatch.c",
+      "line": 4017,
+      "signature": "BOOL ReadBufFromFile( HANDLE h, TCHAR *pBuf, int cch, int *pcch)",
+      "isWndProc": false
+    },
+    {
+      "name": "ReadBufFromConsole",
+      "file": "cbatch.c",
+      "line": 4071,
+      "signature": "BOOL ReadBufFromConsole( HANDLE h, TCHAR* pBuf, int cch, int *pcch)",
+      "isWndProc": false
+    },
+    {
+      "name": "ReadBufFromInput",
+      "file": "cbatch.c",
+      "line": 4313,
+      "signature": "BOOL ReadBufFromInput( HANDLE h, TCHAR *pBuf, int cch, int *pcch)",
+      "isWndProc": false
+    },
+    {
+      "name": "CmdGetUserDefaultLCID",
+      "file": "cclock.c",
+      "line": 52,
+      "signature": "LCID CmdGetUserDefaultLCID( void )",
+      "isWndProc": false
+    },
+    {
+      "name": "InitLocale",
+      "file": "cclock.c",
+      "line": 74,
+      "signature": "VOID InitLocale( VOID )",
+      "isWndProc": false
+    },
+    {
+      "name": "SetDateTime",
+      "file": "cclock.c",
+      "line": 184,
+      "signature": "BOOLEAN SetDateTime( IN LPSYSTEMTIME OsDateAndTime )",
+      "isWndProc": false
+    },
+    {
+      "name": "ConverttmToFILETIME",
+      "file": "cclock.c",
+      "line": 1175,
+      "signature": "VOID ConverttmToFILETIME ( struct tm *Time, LPFILETIME FileTime )",
+      "isWndProc": false
+    },
+    {
+      "name": "ConvertFILETIMETotm",
+      "file": "cclock.c",
+      "line": 1226,
+      "signature": "VOID ConvertFILETIMETotm ( LPFILETIME FileTime, struct tm *Time )",
+      "isWndProc": false
+    },
+    {
+      "name": "Deb",
+      "file": "cdebug.c",
+      "line": 127,
+      "signature": "void Deb(ULONG MsgGroup, ULONG MsgLevel, CHAR *msg, ...)",
+      "isWndProc": false
+    },
+    {
+      "name": "SetLastRetCodeIfError",
+      "file": "cenv.c",
+      "line": 45,
+      "signature": "unsigned SetLastRetCodeIfError( unsigned RetCode )",
+      "isWndProc": false
+    },
+    {
+      "name": "SetPromptUser",
+      "file": "cenv.c",
+      "line": 229,
+      "signature": "int SetPromptUser(TCHAR *tas)",
+      "isWndProc": false
+    },
+    {
+      "name": "MyGetEnvVarPtr",
+      "file": "cenv.c",
+      "line": 605,
+      "signature": "const TCHAR * MyGetEnvVarPtr(TCHAR *varname)",
+      "isWndProc": false
+    },
+    {
+      "name": "DisplayEnv",
+      "file": "cenv.c",
+      "line": 653,
+      "signature": "int DisplayEnv()",
+      "isWndProc": false
+    },
+    {
+      "name": "CopyEnv",
+      "file": "cenv.c",
+      "line": 822,
+      "signature": "struct envdata *CopyEnv()",
+      "isWndProc": false
+    },
+    {
+      "name": "ResetEnv",
+      "file": "cenv.c",
+      "line": 876,
+      "signature": "void ResetEnv( struct envdata *env)",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEnvCb",
+      "file": "cenv.c",
+      "line": 927,
+      "signature": "ULONG GetEnvCb( TCHAR *penv )",
+      "isWndProc": false
+    },
+    {
+      "name": "APerformUnaryOperation",
+      "file": "cenv.c",
+      "line": 975,
+      "signature": "VOID APerformUnaryOperation( PPARSESTATE State, TCHAR Op, LONG Value )",
+      "isWndProc": false
+    },
+    {
+      "name": "APerformArithmeticOperation",
+      "file": "cenv.c",
+      "line": 997,
+      "signature": "VOID APerformArithmeticOperation( PPARSESTATE State, TCHAR Op, LONG Left, LONG Right )",
+      "isWndProc": false
+    },
+    {
+      "name": "AGetValue",
+      "file": "cenv.c",
+      "line": 1056,
+      "signature": "LONG AGetValue( PTCHAR Start, PTCHAR End )",
+      "isWndProc": false
+    },
+    {
+      "name": "ASetValue",
+      "file": "cenv.c",
+      "line": 1075,
+      "signature": "DWORD ASetValue( PTCHAR Start, PTCHAR End, LONG Value )",
+      "isWndProc": false
+    },
+    {
+      "name": "ASkipWhiteSpace",
+      "file": "cenv.c",
+      "line": 1111,
+      "signature": "BOOL ASkipWhiteSpace( PPARSESTATE State )",
+      "isWndProc": false
+    },
+    {
+      "name": "ANextChar",
+      "file": "cenv.c",
+      "line": 1120,
+      "signature": "TCHAR ANextChar( PPARSESTATE State )",
+      "isWndProc": false
+    },
+    {
+      "name": "AParseVariable",
+      "file": "cenv.c",
+      "line": 1126,
+      "signature": "BOOL AParseVariable( PPARSESTATE State, PTCHAR *FirstChar, PTCHAR *EndOfName )",
+      "isWndProc": false
+    },
+    {
+      "name": "AParseExpr",
+      "file": "cenv.c",
+      "line": 1161,
+      "signature": "PARSESTATE AParseExpr( PARSESTATE State )",
+      "isWndProc": false
+    },
+    {
+      "name": "AParseAssign",
+      "file": "cenv.c",
+      "line": 1181,
+      "signature": "PARSESTATE AParseAssign( PARSESTATE State )",
+      "isWndProc": false
+    },
+    {
+      "name": "AParseOrLogExpr",
+      "file": "cenv.c",
+      "line": 1277,
+      "signature": "PARSESTATE AParseOrLogExpr( PARSESTATE State )",
+      "isWndProc": false
+    },
+    {
+      "name": "AParseXorLogExpr",
+      "file": "cenv.c",
+      "line": 1297,
+      "signature": "PARSESTATE AParseXorLogExpr( PARSESTATE State )",
+      "isWndProc": false
+    },
+    {
+      "name": "AParseAndLogExpr",
+      "file": "cenv.c",
+      "line": 1317,
+      "signature": "PARSESTATE AParseAndLogExpr( PARSESTATE State )",
+      "isWndProc": false
+    },
+    {
+      "name": "AParseShiftExpr",
+      "file": "cenv.c",
+      "line": 1337,
+      "signature": "PARSESTATE AParseShiftExpr( PARSESTATE State )",
+      "isWndProc": false
+    },
+    {
+      "name": "AParseAddExpr",
+      "file": "cenv.c",
+      "line": 1363,
+      "signature": "PARSESTATE AParseAddExpr( PARSESTATE State )",
+      "isWndProc": false
+    },
+    {
+      "name": "AParseMultExpr",
+      "file": "cenv.c",
+      "line": 1383,
+      "signature": "PARSESTATE AParseMultExpr( PARSESTATE State )",
+      "isWndProc": false
+    },
+    {
+      "name": "AParseUnaryExpr",
+      "file": "cenv.c",
+      "line": 1406,
+      "signature": "PARSESTATE AParseUnaryExpr( PARSESTATE State )",
+      "isWndProc": false
+    },
+    {
+      "name": "SetArithWork",
+      "file": "cenv.c",
+      "line": 1483,
+      "signature": "int SetArithWork(TCHAR *tas)",
+      "isWndProc": false
+    },
+    {
+      "name": "RestoreCurrentDirectories",
+      "file": "cext.c",
+      "line": 238,
+      "signature": "VOID RestoreCurrentDirectories( VOID )",
+      "isWndProc": false
+    },
+    {
+      "name": "ExecPgm",
+      "file": "cext.c",
+      "line": 350,
+      "signature": "int ExecPgm( IN struct cmdnode *n, IN TCHAR *onb, IN unsigned int ai, IN unsigned int wf, IN TCHAR * argptr, IN TCHAR * fnptr, IN TCHAR * tptr )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetProcessSubsystemType",
+      "file": "cext.c",
+      "line": 1758,
+      "signature": "WORD GetProcessSubsystemType( HANDLE hProcess )",
+      "isWndProc": false
+    },
+    {
+      "name": "ErrorDisplayAndJump",
+      "file": "cfile.c",
+      "line": 58,
+      "signature": "void ErrorDisplayAndJump( unsigned int errmsg )",
+      "isWndProc": false
+    },
+    {
+      "name": "GreatestLength",
+      "file": "cfile.c",
+      "line": 83,
+      "signature": "BOOL GreatestLength( TCHAR *pPath, int *pCch )",
+      "isWndProc": false
+    },
+    {
+      "name": "RestoreSavedDirectory",
+      "file": "cfile.c",
+      "line": 174,
+      "signature": "void RestoreSavedDirectory( void )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetPromptOkay",
+      "file": "cfile.c",
+      "line": 183,
+      "signature": "BOOL GetPromptOkay( const TCHAR *arg, BOOL *promptokay )",
+      "isWndProc": false
+    },
+    {
+      "name": "MyMoveFile",
+      "file": "cfile.c",
+      "line": 801,
+      "signature": "BOOL MyMoveFile( TCHAR *src, TCHAR *dst, BOOL *promptokay, BOOL *file_moved )",
+      "isWndProc": false
+    },
+    {
+      "name": "eTitle",
+      "file": "cfile.c",
+      "line": 1136,
+      "signature": "int eTitle ( IN struct cmdnode *pcmdnode )",
+      "isWndProc": false
+    },
+    {
+      "name": "TyWork",
+      "file": "cinfo.c",
+      "line": 133,
+      "signature": "int TyWork(TCHAR *fspec)",
+      "isWndProc": false
+    },
+    {
+      "name": "eVersion",
+      "file": "cinfo.c",
+      "line": 410,
+      "signature": "int eVersion( struct cmdnode *n )",
+      "isWndProc": false
+    },
+    {
+      "name": "ZScanA",
+      "file": "cinfo.c",
+      "line": 637,
+      "signature": "int ZScanA(BOOL flag, PCHAR buf, PULONG buflen, PULONG skip)",
+      "isWndProc": false
+    },
+    {
+      "name": "Handler",
+      "file": "cinit.c",
+      "line": 122,
+      "signature": "Handler( IN ULONG CtrlType )",
+      "isWndProc": false
+    },
+    {
+      "name": "Init",
+      "file": "cinit.c",
+      "line": 213,
+      "signature": "BOOL Init( TCHAR *InitialCmds[] )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetRegistryValues",
+      "file": "cinit.c",
+      "line": 387,
+      "signature": "void GetRegistryValues( TCHAR *InitialCmds[] )",
+      "isWndProc": false
+    },
+    {
+      "name": "CheckSwitches",
+      "file": "cinit.c",
+      "line": 563,
+      "signature": "void CheckSwitches( TCHAR *InitialCmds[], TCHAR *nptr )",
+      "isWndProc": false
+    },
+    {
+      "name": "SetUpEnvironment",
+      "file": "cinit.c",
+      "line": 878,
+      "signature": "void SetUpEnvironment(void)",
+      "isWndProc": false
+    },
+    {
+      "name": "ResetCtrlC",
+      "file": "cinit.c",
+      "line": 957,
+      "signature": "VOID ResetCtrlC()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetCtrlC",
+      "file": "cinit.c",
+      "line": 966,
+      "signature": "VOID SetCtrlC()",
+      "isWndProc": false
+    },
+    {
+      "name": "CMDexit",
+      "file": "cinit.c",
+      "line": 976,
+      "signature": "void CMDexit(int rc)",
+      "isWndProc": false
+    },
+    {
+      "name": "GetVersionString",
+      "file": "cinit.c",
+      "line": 989,
+      "signature": "VOID GetVersionString( IN OUT PTCHAR VersionString, IN ULONG Length )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetByte",
+      "file": "clex.c",
+      "line": 496,
+      "signature": "TCHAR GetByte()",
+      "isWndProc": false
+    },
+    {
+      "name": "UnGetByte",
+      "file": "clex.c",
+      "line": 542,
+      "signature": "void UnGetByte()",
+      "isWndProc": false
+    },
+    {
+      "name": "EditLine",
+      "file": "clex.c",
+      "line": 550,
+      "signature": "int EditLine( CRTHANDLE CrtHandle, TCHAR *Buffer, int MaxLength, int *ReturnLength )",
+      "isWndProc": false
+    },
+    {
+      "name": "FillBuf",
+      "file": "clex.c",
+      "line": 610,
+      "signature": "void FillBuf()",
+      "isWndProc": false
+    },
+    {
+      "name": "PrintPrompt",
+      "file": "clex.c",
+      "line": 870,
+      "signature": "void PrintPrompt()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsData",
+      "file": "clex.c",
+      "line": 1183,
+      "signature": "int IsData()",
+      "isWndProc": false
+    },
+    {
+      "name": "SubVar",
+      "file": "clex.c",
+      "line": 1214,
+      "signature": "void SubVar()",
+      "isWndProc": false
+    },
+    {
+      "name": "main",
+      "file": "cmd.c",
+      "line": 165,
+      "signature": "int __cdecl main()",
+      "isWndProc": false
+    },
+    {
+      "name": "CmdDelayHook",
+      "file": "cmd.c",
+      "line": 460,
+      "signature": "FARPROC WINAPI CmdDelayHook( UINT dliNotify, PDelayLoadInfo pdli )",
+      "isWndProc": false
+    },
+    {
+      "name": "Dispatch",
+      "file": "cmd.c",
+      "line": 490,
+      "signature": "int Dispatch( IN int RioType, IN struct node *pnodeCmdTree )",
+      "isWndProc": false
+    },
+    {
+      "name": "SetRedir",
+      "file": "cmd.c",
+      "line": 705,
+      "signature": "int SetRedir( IN struct node *pnodeCmdTree, IN int RioType )",
+      "isWndProc": false
+    },
+    {
+      "name": "AddRedir",
+      "file": "cmd.c",
+      "line": 990,
+      "signature": "AddRedir( IN struct cmdnode *pcmdnodeOriginal, IN struct cmdnode *pcmdnodeNew )",
+      "isWndProc": false
+    },
+    {
+      "name": "ResetRedir",
+      "file": "cmd.c",
+      "line": 1156,
+      "signature": "void ResetRedir()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindFixAndRun",
+      "file": "cmd.c",
+      "line": 1220,
+      "signature": "int FindFixAndRun ( IN struct cmdnode *pcmdnode )",
+      "isWndProc": false
+    },
+    {
+      "name": "FindAndFix",
+      "file": "cmd.c",
+      "line": 1443,
+      "signature": "int FindAndFix ( IN struct cmdnode *pcmdnode, IN PTCHAR pbCmdFlags )",
+      "isWndProc": false
+    },
+    {
+      "name": "UnParse",
+      "file": "cmd.c",
+      "line": 1634,
+      "signature": "int UnParse( IN struct node *pnode, IN PTCHAR pbCmdBuf )",
+      "isWndProc": false
+    },
+    {
+      "name": "UnBuild",
+      "file": "cmd.c",
+      "line": 1690,
+      "signature": "UnBuild( IN struct node *pnode, IN PTCHAR pbCmdBuf )",
+      "isWndProc": false
+    },
+    {
+      "name": "UnDuRd",
+      "file": "cmd.c",
+      "line": 1948,
+      "signature": "void UnDuRd( IN struct node *pnode, IN PTCHAR pbCmdBuf )",
+      "isWndProc": false
+    },
+    {
+      "name": "SPutC",
+      "file": "cmd.c",
+      "line": 1999,
+      "signature": "void SPutC( IN PTCHAR pbCmdBuf, IN PTCHAR pszInput, IN int flg )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCmdPolicy",
+      "file": "cmd.c",
+      "line": 2357,
+      "signature": "VOID GetCmdPolicy(INT * iDisabled)",
+      "isWndProc": false
+    },
+    {
+      "name": "DumpBytes",
+      "file": "cmd.c",
+      "line": 2401,
+      "signature": "void DumpBytes( PBYTE Bytes, ULONG Length )",
+      "isWndProc": false
+    },
+    {
+      "name": "DumpTchars",
+      "file": "cmd.c",
+      "line": 2424,
+      "signature": "void DumpTchars( PTCHAR Chars, ULONG Length )",
+      "isWndProc": false
+    },
+    {
+      "name": "IsDrive",
+      "file": "cmdproto.h",
+      "line": 573,
+      "signature": "__inline BOOL IsDrive( LPCTSTR Path )",
+      "isWndProc": false
+    },
+    {
+      "name": "CmdSetThreadUILanguage",
+      "file": "cmdproto.h",
+      "line": 580,
+      "signature": "__inline VOID WINAPI CmdSetThreadUILanguage( WORD wReserved )",
+      "isWndProc": false
+    },
+    {
+      "name": "MemChk1",
+      "file": "cmem.c",
+      "line": 57,
+      "signature": "MemChk1( IN PDSTACK pdstk )",
+      "isWndProc": false
+    },
+    {
+      "name": "MemChkBk",
+      "file": "cmem.c",
+      "line": 93,
+      "signature": "MemChkBk( IN PDSTACK pdstk )",
+      "isWndProc": false
+    },
+    {
+      "name": "MemChkAll",
+      "file": "cmem.c",
+      "line": 140,
+      "signature": "MemChkAll()",
+      "isWndProc": false
+    },
+    {
+      "name": "FreeBigBuf",
+      "file": "cmem.c",
+      "line": 159,
+      "signature": "void FreeBigBuf( int BigBufID )",
+      "isWndProc": false
+    },
+    {
+      "name": "FreeStack",
+      "file": "cmem.c",
+      "line": 193,
+      "signature": "void FreeStack( IN ULONG n )",
+      "isWndProc": false
+    },
+    {
+      "name": "FreeStr",
+      "file": "cmem.c",
+      "line": 237,
+      "signature": "void FreeStr( IN PTCHAR pbFree )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetBigBuf",
+      "file": "cmem.c",
+      "line": 328,
+      "signature": "PVOID GetBigBuf( IN ULONG CbMaxToAllocate, IN ULONG CbMinToAllocate, OUT unsigned int *CbAllocated, IN int BigBufID )",
+      "isWndProc": false
+    },
+    {
+      "name": "mknode",
+      "file": "cmem.c",
+      "line": 422,
+      "signature": "struct node *mknode()",
+      "isWndProc": false
+    },
+    {
+      "name": "mkstr",
+      "file": "cmem.c",
+      "line": 467,
+      "signature": "void* mkstr( IN int cbNew )",
+      "isWndProc": false
+    },
+    {
+      "name": "dupstr",
+      "file": "cmem.c",
+      "line": 527,
+      "signature": "TCHAR * dupstr( TCHAR *String )",
+      "isWndProc": false
+    },
+    {
+      "name": "gmkstr",
+      "file": "cmem.c",
+      "line": 547,
+      "signature": "void* gmkstr( IN int cbNew )",
+      "isWndProc": false
+    },
+    {
+      "name": "resize",
+      "file": "cmem.c",
+      "line": 591,
+      "signature": "void* resize ( IN void* pv, IN unsigned int cbNew )",
+      "isWndProc": false
+    },
+    {
+      "name": "DoCompleteInitialize",
+      "file": "complete.c",
+      "line": 62,
+      "signature": "void DoCompleteInitialize( VOID )",
+      "isWndProc": false
+    },
+    {
+      "name": "DoComplete",
+      "file": "complete.c",
+      "line": 75,
+      "signature": "int DoComplete( TCHAR *buffer, int len, int maxlen, int bForward, int bPathCompletion, int bTouched)",
+      "isWndProc": false
+    },
+    {
+      "name": "CompleteDir",
+      "file": "complete.c",
+      "line": 227,
+      "signature": "int CompleteDir( TCHAR *pFileSpecBuffer, int bPathCompletion, int nFileStart )",
+      "isWndProc": false
+    },
+    {
+      "name": "DisableProcessedOutput",
+      "file": "console.c",
+      "line": 33,
+      "signature": "VOID DisableProcessedOutput( IN PSCREEN pscr )",
+      "isWndProc": false
+    },
+    {
+      "name": "EnableProcessedOutput",
+      "file": "console.c",
+      "line": 42,
+      "signature": "VOID EnableProcessedOutput( IN PSCREEN pscr )",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenScreen",
+      "file": "console.c",
+      "line": 50,
+      "signature": "STATUS OpenScreen( OUT PSCREEN *pscreen )",
+      "isWndProc": false
+    },
+    {
+      "name": "WriteString",
+      "file": "console.c",
+      "line": 130,
+      "signature": "STATUS WriteString( IN PSCREEN pscr, IN PTCHAR pszString )",
+      "isWndProc": false
+    },
+    {
+      "name": "WriteMsgString",
+      "file": "console.c",
+      "line": 161,
+      "signature": "STATUS WriteMsgString( IN PSCREEN pscr, IN ULONG MsgNum, IN ULONG NumOfArgs, ... )",
+      "isWndProc": false
+    },
+    {
+      "name": "WriteFmtString",
+      "file": "console.c",
+      "line": 261,
+      "signature": "STATUS WriteFmtString( IN PSCREEN pscr, IN PTCHAR pszFmt, IN PVOID pszString )",
+      "isWndProc": false
+    },
+    {
+      "name": "WriteEol",
+      "file": "console.c",
+      "line": 333,
+      "signature": "STATUS WriteEol( IN PSCREEN pscr )",
+      "isWndProc": false
+    },
+    {
+      "name": "CheckPause",
+      "file": "console.c",
+      "line": 528,
+      "signature": "VOID CheckPause( IN PSCREEN pscr )",
+      "isWndProc": false
+    },
+    {
+      "name": "SetTab",
+      "file": "console.c",
+      "line": 565,
+      "signature": "VOID SetTab( IN PSCREEN pscr, IN ULONG ccol )",
+      "isWndProc": false
+    },
+    {
+      "name": "WriteTab",
+      "file": "console.c",
+      "line": 606,
+      "signature": "STATUS WriteTab( IN PSCREEN pscr )",
+      "isWndProc": false
+    },
+    {
+      "name": "PipeErr",
+      "file": "cop.c",
+      "line": 453,
+      "signature": "void PipeErr()",
+      "isWndProc": false
+    },
+    {
+      "name": "PipeWait",
+      "file": "cop.c",
+      "line": 524,
+      "signature": "PipeWait()",
+      "isWndProc": false
+    },
+    {
+      "name": "BreakPipes",
+      "file": "cop.c",
+      "line": 607,
+      "signature": "void BreakPipes()",
+      "isWndProc": false
+    },
+    {
+      "name": "eCls",
+      "file": "cother.c",
+      "line": 45,
+      "signature": "int eCls( struct cmdnode *n )",
+      "isWndProc": false
+    },
+    {
+      "name": "eExit",
+      "file": "cother.c",
+      "line": 129,
+      "signature": "int eExit( struct cmdnode *n )",
+      "isWndProc": false
+    },
+    {
+      "name": "eVerify",
+      "file": "cother.c",
+      "line": 197,
+      "signature": "int eVerify( struct cmdnode *n )",
+      "isWndProc": false
+    },
+    {
+      "name": "VerifyWork",
+      "file": "cother.c",
+      "line": 205,
+      "signature": "int VerifyWork( struct cmdnode *n )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSetVerMode",
+      "file": "cother.c",
+      "line": 248,
+      "signature": "BOOLEAN GetSetVerMode( BYTE newmode )",
+      "isWndProc": false
+    },
+    {
+      "name": "eColor",
+      "file": "cother.c",
+      "line": 260,
+      "signature": "int eColor( struct cmdnode *n )",
+      "isWndProc": false
+    },
+    {
+      "name": "SetColor",
+      "file": "cother.c",
+      "line": 306,
+      "signature": "int SetColor( WORD attr )",
+      "isWndProc": false
+    },
+    {
+      "name": "DumpParseTree",
+      "file": "cparse.c",
+      "line": 130,
+      "signature": "void DumpParseTree( struct node *n, int pad)",
+      "isWndProc": false
+    },
+    {
+      "name": "DuOp",
+      "file": "cparse.c",
+      "line": 220,
+      "signature": "void DuOp(TCHAR *op, struct node *n, int pad)",
+      "isWndProc": false
+    },
+    {
+      "name": "DuRd",
+      "file": "cparse.c",
+      "line": 236,
+      "signature": "void DuRd(struct node *n)",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseStatement",
+      "file": "cparse.c",
+      "line": 353,
+      "signature": "struct node *ParseStatement(int type)",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseFor",
+      "file": "cparse.c",
+      "line": 409,
+      "signature": "struct node *ParseFor()",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseIf",
+      "file": "cparse.c",
+      "line": 582,
+      "signature": "struct node *ParseIf()",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseRem",
+      "file": "cparse.c",
+      "line": 679,
+      "signature": "struct node *ParseRem()",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseS0",
+      "file": "cparse.c",
+      "line": 756,
+      "signature": "struct node *ParseS0()",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseS1",
+      "file": "cparse.c",
+      "line": 806,
+      "signature": "struct node *ParseS1()",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseS2",
+      "file": "cparse.c",
+      "line": 827,
+      "signature": "struct node *ParseS2()",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseS3",
+      "file": "cparse.c",
+      "line": 848,
+      "signature": "struct node *ParseS3()",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseS4",
+      "file": "cparse.c",
+      "line": 874,
+      "signature": "struct node *ParseS4()",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseS5",
+      "file": "cparse.c",
+      "line": 1029,
+      "signature": "struct node *ParseS5()",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseCmd",
+      "file": "cparse.c",
+      "line": 1319,
+      "signature": "struct node *ParseCmd()",
+      "isWndProc": false
+    },
+    {
+      "name": "BuildArgList",
+      "file": "cparse.c",
+      "line": 1638,
+      "signature": "TCHAR *BuildArgList()",
+      "isWndProc": false
+    },
+    {
+      "name": "PError",
+      "file": "cparse.c",
+      "line": 1845,
+      "signature": "void PError()",
+      "isWndProc": false
+    },
+    {
+      "name": "PSError",
+      "file": "cparse.c",
+      "line": 1870,
+      "signature": "void PSError( )",
+      "isWndProc": false
+    },
+    {
+      "name": "ChdirWork",
+      "file": "cpath.c",
+      "line": 343,
+      "signature": "int ChdirWork( TCHAR *tas )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDirStackDepth",
+      "file": "cpath.c",
+      "line": 390,
+      "signature": "int GetDirStackDepth(void)",
+      "isWndProc": false
+    },
+    {
+      "name": "PushStr",
+      "file": "cpath.c",
+      "line": 396,
+      "signature": "int PushStr ( PTCHAR pszString )",
+      "isWndProc": false
+    },
+    {
+      "name": "PopStr",
+      "file": "cpath.c",
+      "line": 420,
+      "signature": "PTCHAR PopStr ()",
+      "isWndProc": false
+    },
+    {
+      "name": "DumpStrStack",
+      "file": "cpath.c",
+      "line": 462,
+      "signature": "VOID DumpStrStack()",
+      "isWndProc": false
+    },
+    {
+      "name": "PushCurDir",
+      "file": "cpath.c",
+      "line": 473,
+      "signature": "BOOLEAN PushCurDir()",
+      "isWndProc": false
+    },
+    {
+      "name": "parse_args",
+      "file": "cpparse.c",
+      "line": 67,
+      "signature": "void parse_args( PTCHAR args, PCPYINFO source, PCPYINFO dest)",
+      "isWndProc": false
+    },
+    {
+      "name": "handle_switch",
+      "file": "cpparse.c",
+      "line": 210,
+      "signature": "void handle_switch( TCHAR *tas, PCPYINFO source, PCPYINFO dest, int parse_state, int *current_copy_mode, PBOOL ShortNameSwitch, PBOOL RestartableSwitch, PBOOL PromptOnOverwrite )",
+      "isWndProc": false
+    },
+    {
+      "name": "found_file",
+      "file": "cpparse.c",
+      "line": 275,
+      "signature": "int found_file( PTCHAR token, int parse_state, PCPYINFO *source, PCPYINFO *dest, int *num_sources, int *all_sources_wild, int mode)",
+      "isWndProc": false
+    },
+    {
+      "name": "copy",
+      "file": "cpwork.c",
+      "line": 106,
+      "signature": "int copy(TCHAR *args)",
+      "isWndProc": false
+    },
+    {
+      "name": "CopyProgressRtn",
+      "file": "cpwork.c",
+      "line": 238,
+      "signature": "DWORD WINAPI CopyProgressRtn( LARGE_INTEGER TotalFileSize, LARGE_INTEGER TotalBytesTransferred, LARGE_INTEGER StreamSize, LARGE_INTEGER StreamBytesTransferred, DWORD dwStreamNumber, DWORD dwCallbackReason, HANDLE hSourceFile, HANDLE hDestinationFile, BOOL ReallyRestartable )",
+      "isWndProc": false
+    },
+    {
+      "name": "do_normal_copy",
+      "file": "cpwork.c",
+      "line": 298,
+      "signature": "int do_normal_copy( PCPYINFO source, PCPYINFO dest)",
+      "isWndProc": false
+    },
+    {
+      "name": "NewCpyInfo",
+      "file": "cpwork.c",
+      "line": 1758,
+      "signature": "PCPYINFO NewCpyInfo( VOID )",
+      "isWndProc": false
+    },
+    {
+      "name": "close_dest",
+      "file": "cpwork.c",
+      "line": 1809,
+      "signature": "void close_dest( PCPYINFO source, PCPYINFO dest, TCHAR *curr_dest, CRTHANDLE destptr, LPFILETIME src_dateTime )",
+      "isWndProc": false
+    },
+    {
+      "name": "get_dest_name",
+      "file": "cpwork.c",
+      "line": 1869,
+      "signature": "int get_dest_name( PCPYINFO source, PCPYINFO dest, TCHAR *dest_name, unsigned sizbufr, BOOL checkmeta )",
+      "isWndProc": false
+    },
+    {
+      "name": "wildcard_rename",
+      "file": "cpwork.c",
+      "line": 2060,
+      "signature": "unsigned wildcard_rename( TCHAR *OutputBuffer, const TCHAR *dest, const TCHAR *source, ULONG sizbufr )",
+      "isWndProc": false
+    },
+    {
+      "name": "open_for_append",
+      "file": "cpwork.c",
+      "line": 2605,
+      "signature": "CRTHANDLE open_for_append( PTCHAR filename, PCPYINFO source, PCHAR buf_seg, ULONG buf_len)",
+      "isWndProc": false
+    },
+    {
+      "name": "WinEditName",
+      "file": "cpwork.c",
+      "line": 2669,
+      "signature": "DWORD WinEditName( const TCHAR *pSrc, const TCHAR *pEd, TCHAR *pRes, const unsigned ResBufLen )",
+      "isWndProc": false
+    },
+    {
+      "name": "MyWriteFile",
+      "file": "cpwork.c",
+      "line": 2812,
+      "signature": "BOOL MyWriteFile( CRTHANDLE fh, CONST VOID *rgb, DWORD cb, LPDWORD lpcb )",
+      "isWndProc": false
+    },
+    {
+      "name": "Abort",
+      "file": "csig.c",
+      "line": 73,
+      "signature": "void Abort( void )",
+      "isWndProc": false
+    },
+    {
+      "name": "CtrlCAbort",
+      "file": "csig.c",
+      "line": 84,
+      "signature": "void CtrlCAbort( )",
+      "isWndProc": false
+    },
+    {
+      "name": "CheckCtrlC",
+      "file": "csig.c",
+      "line": 114,
+      "signature": "void CheckCtrlC ( )",
+      "isWndProc": false
+    },
+    {
+      "name": "ExitAbort",
+      "file": "csig.c",
+      "line": 126,
+      "signature": "void ExitAbort( IN ULONG rcExitCode )",
+      "isWndProc": false
+    },
+    {
+      "name": "SigCleanUp",
+      "file": "csig.c",
+      "line": 159,
+      "signature": "void SigCleanUp()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsDriveNameOnly",
+      "file": "ctools1.c",
+      "line": 355,
+      "signature": "BOOLEAN IsDriveNameOnly ( IN PTCHAR psz )",
+      "isWndProc": false
+    },
+    {
+      "name": "OnOffCheck",
+      "file": "ctools2.c",
+      "line": 120,
+      "signature": "int OnOffCheck( TCHAR *str, int flag )",
+      "isWndProc": false
+    },
+    {
+      "name": "PutStdOut",
+      "file": "ctools2.c",
+      "line": 265,
+      "signature": "PutStdOut(unsigned int MsgNum, unsigned int NumOfArgs, ...)",
+      "isWndProc": false
+    },
+    {
+      "name": "PutStdErr",
+      "file": "ctools2.c",
+      "line": 299,
+      "signature": "int PutStdErr(unsigned int MsgNum, unsigned int NumOfArgs, ...)",
+      "isWndProc": false
+    },
+    {
+      "name": "FindMsg",
+      "file": "ctools2.c",
+      "line": 313,
+      "signature": "int FindMsg(unsigned MsgNum, PTCHAR NullArg, unsigned NumOfArgs, va_list *arglist)",
+      "isWndProc": false
+    },
+    {
+      "name": "BeginHelpPause",
+      "file": "ctools2.c",
+      "line": 450,
+      "signature": "void BeginHelpPause( void )",
+      "isWndProc": false
+    },
+    {
+      "name": "EndHelpPause",
+      "file": "ctools2.c",
+      "line": 462,
+      "signature": "void EndHelpPause( void )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCursorDiff",
+      "file": "ctools2.c",
+      "line": 499,
+      "signature": "DWORD GetCursorDiff(CONSOLE_SCREEN_BUFFER_INFO* ConInfo, CONSOLE_SCREEN_BUFFER_INFO* ConCurrentInfo)",
+      "isWndProc": false
+    },
+    {
+      "name": "PutMsg",
+      "file": "ctools2.c",
+      "line": 506,
+      "signature": "int PutMsg(unsigned int MsgNum, CRTHANDLE Handle, unsigned int NumOfArgs, va_list *arglist)",
+      "isWndProc": false
+    },
+    {
+      "name": "InSetList",
+      "file": "ctools2.c",
+      "line": 810,
+      "signature": "unsigned long InSetList( IN CRTHANDLE fh )",
+      "isWndProc": false
+    },
+    {
+      "name": "Cdup",
+      "file": "ctools2.c",
+      "line": 851,
+      "signature": "CRTHANDLE Cdup( CRTHANDLE fh )",
+      "isWndProc": false
+    },
+    {
+      "name": "Cdup2",
+      "file": "ctools2.c",
+      "line": 885,
+      "signature": "CRTHANDLE Cdup2( CRTHANDLE fh1, CRTHANDLE fh2)",
+      "isWndProc": false
+    },
+    {
+      "name": "Cclose",
+      "file": "ctools2.c",
+      "line": 933,
+      "signature": "int Cclose( CRTHANDLE fh )",
+      "isWndProc": false
+    },
+    {
+      "name": "SetList",
+      "file": "ctools2.c",
+      "line": 979,
+      "signature": "void SetList( IN CRTHANDLE fh )",
+      "isWndProc": false
+    },
+    {
+      "name": "FindCmd",
+      "file": "ctools2.c",
+      "line": 1047,
+      "signature": "int FindCmd( int entries, const TCHAR *sname, TCHAR *sflags)",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseLabel",
+      "file": "ctools2.c",
+      "line": 1232,
+      "signature": "void ParseLabel( TCHAR *lab, TCHAR buf[], ULONG cbBufMax, BOOLEAN flag )",
+      "isWndProc": false
+    },
+    {
+      "name": "EatWS",
+      "file": "ctools2.c",
+      "line": 1316,
+      "signature": "PTCHAR EatWS( TCHAR *str, TCHAR *spec )",
+      "isWndProc": false
+    },
+    {
+      "name": "IsValidDrv",
+      "file": "ctools2.c",
+      "line": 1354,
+      "signature": "IsValidDrv(TCHAR drv)",
+      "isWndProc": false
+    },
+    {
+      "name": "IsDriveLocked",
+      "file": "ctools2.c",
+      "line": 1394,
+      "signature": "IsDriveLocked( TCHAR drv )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetMsg",
+      "file": "ctools2.c",
+      "line": 1486,
+      "signature": "PTCHAR GetMsg(unsigned MsgNum, ...)",
+      "isWndProc": false
+    },
+    {
+      "name": "StripQuotes",
+      "file": "ctools2.c",
+      "line": 1788,
+      "signature": "TCHAR * StripQuotes( TCHAR *wrkstr )",
+      "isWndProc": false
+    },
+    {
+      "name": "SkipWhiteSpace",
+      "file": "ctools2.c",
+      "line": 1810,
+      "signature": "TCHAR * SkipWhiteSpace( TCHAR *String )",
+      "isWndProc": false
+    },
+    {
+      "name": "PromptUser",
+      "file": "ctools2.c",
+      "line": 1821,
+      "signature": "ULONG PromptUser ( IN PTCHAR szArg, IN ULONG msgId, IN ULONG responseDataId )",
+      "isWndProc": false
+    },
+    {
+      "name": "eSpecialHelp",
+      "file": "ctools2.c",
+      "line": 1992,
+      "signature": "int eSpecialHelp( IN struct cmdnode *pcmdnode )",
+      "isWndProc": false
+    },
+    {
+      "name": "CheckHelp",
+      "file": "ctools2.c",
+      "line": 2013,
+      "signature": "BOOLEAN CheckHelp ( IN ULONG jmptblidx, IN PTCHAR pszTok, IN BOOL fDisplay )",
+      "isWndProc": false
+    },
+    {
+      "name": "TokBufCheckHelp",
+      "file": "ctools2.c",
+      "line": 2110,
+      "signature": "BOOLEAN TokBufCheckHelp( IN PTCHAR pszTokBuf, IN ULONG jmptblidx )",
+      "isWndProc": false
+    },
+    {
+      "name": "CheckHelpSwitch",
+      "file": "ctools2.c",
+      "line": 2134,
+      "signature": "BOOLEAN CheckHelpSwitch ( IN ULONG jmptblidx, IN PTCHAR pszTok )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTitle",
+      "file": "ctools2.c",
+      "line": 2147,
+      "signature": "PTCHAR GetTitle( IN struct cmdnode *pcmdnode )",
+      "isWndProc": false
+    },
+    {
+      "name": "SetConTitle",
+      "file": "ctools2.c",
+      "line": 2175,
+      "signature": "VOID SetConTitle( IN PTCHAR pszTitle )",
+      "isWndProc": false
+    },
+    {
+      "name": "ResetConTitle",
+      "file": "ctools2.c",
+      "line": 2222,
+      "signature": "VOID ResetConTitle( IN PTCHAR pszTitle )",
+      "isWndProc": false
+    },
+    {
+      "name": "ResetConsoleMode",
+      "file": "ctools2.c",
+      "line": 2261,
+      "signature": "void ResetConsoleMode( void )",
+      "isWndProc": false
+    },
+    {
+      "name": "mytcsnset",
+      "file": "ctools2.c",
+      "line": 2310,
+      "signature": "void mytcsnset ( PTCHAR string, TCHAR val, int count )",
+      "isWndProc": false
+    },
+    {
+      "name": "FullPath",
+      "file": "ctools3.c",
+      "line": 51,
+      "signature": "int FullPath( TCHAR *buf, TCHAR *fname, ULONG sizpath )",
+      "isWndProc": false
+    },
+    {
+      "name": "FileIsDevice",
+      "file": "ctools3.c",
+      "line": 120,
+      "signature": "int FileIsDevice( CRTHANDLE fh )",
+      "isWndProc": false
+    },
+    {
+      "name": "FileIsPipe",
+      "file": "ctools3.c",
+      "line": 165,
+      "signature": "int FileIsPipe( CRTHANDLE fh )",
+      "isWndProc": false
+    },
+    {
+      "name": "FileIsRemote",
+      "file": "ctools3.c",
+      "line": 175,
+      "signature": "int FileIsRemote( LPTSTR FileName )",
+      "isWndProc": false
+    },
+    {
+      "name": "FileIsConsole",
+      "file": "ctools3.c",
+      "line": 193,
+      "signature": "int FileIsConsole(CRTHANDLE fh)",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDir",
+      "file": "ctools3.c",
+      "line": 249,
+      "signature": "int GetDir(TCHAR *str, TCHAR dlet)",
+      "isWndProc": false
+    },
+    {
+      "name": "FixupPath",
+      "file": "ctools3.c",
+      "line": 279,
+      "signature": "BOOL FixupPath( TCHAR *path, BOOL fShortNames )",
+      "isWndProc": false
+    },
+    {
+      "name": "ChangeDirectory",
+      "file": "ctools3.c",
+      "line": 374,
+      "signature": "int ChangeDirectory( TCHAR *newdir, CHANGE_OP op )",
+      "isWndProc": false
+    },
+    {
+      "name": "ChangeDir2",
+      "file": "ctools3.c",
+      "line": 595,
+      "signature": "int ChangeDir2( TCHAR *newdir, BOOL CurrentDrive )",
+      "isWndProc": false
+    },
+    {
+      "name": "ChangeDir",
+      "file": "ctools3.c",
+      "line": 623,
+      "signature": "int ChangeDir( TCHAR *newdir )",
+      "isWndProc": false
+    },
+    {
+      "name": "FixPChar",
+      "file": "ctools3.c",
+      "line": 811,
+      "signature": "void FixPChar(TCHAR *str, TCHAR PChar)",
+      "isWndProc": false
+    },
+    {
+      "name": "FlushKB",
+      "file": "ctools3.c",
+      "line": 842,
+      "signature": "void FlushKB()",
+      "isWndProc": false
+    },
+    {
+      "name": "DriveIsFixed",
+      "file": "ctools3.c",
+      "line": 870,
+      "signature": "int DriveIsFixed( TCHAR *drive_ptr )",
+      "isWndProc": false
+    },
+    {
+      "name": "CmdPutChars",
+      "file": "ctools3.c",
+      "line": 891,
+      "signature": "int CmdPutChars( PTCHAR String, int Length )",
+      "isWndProc": false
+    },
+    {
+      "name": "CmdPutString",
+      "file": "ctools3.c",
+      "line": 957,
+      "signature": "int CmdPutString( PTCHAR String )",
+      "isWndProc": false
+    },
+    {
+      "name": "cmd_printf",
+      "file": "ctools3.c",
+      "line": 966,
+      "signature": "int cmd_printf( TCHAR *fmt, ... )",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseRmDirParms",
+      "file": "del.c",
+      "line": 37,
+      "signature": "STATUS ParseRmDirParms ( IN PTCHAR pszCmdLine, OUT PDRP pdrp )",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseDelParms",
+      "file": "del.c",
+      "line": 203,
+      "signature": "STATUS ParseDelParms ( IN PTCHAR pszCmdLine, OUT PDRP pdrp )",
+      "isWndProc": false
+    },
+    {
+      "name": "DelWork",
+      "file": "del.c",
+      "line": 409,
+      "signature": "int DelWork ( TCHAR *pszCmdLine )",
+      "isWndProc": false
+    },
+    {
+      "name": "NewEraseFile",
+      "file": "del.c",
+      "line": 503,
+      "signature": "STATUS NewEraseFile ( IN PFS CurrentFS, IN PFF CurrentFF, IN PSCREEN pscr, IN PVOID Data )",
+      "isWndProc": false
+    },
+    {
+      "name": "DelPatterns",
+      "file": "del.c",
+      "line": 653,
+      "signature": "STATUS DelPatterns ( IN PDRP pdpr )",
+      "isWndProc": false
+    },
+    {
+      "name": "RemoveDirectoryForce",
+      "file": "del.c",
+      "line": 749,
+      "signature": "STATUS RemoveDirectoryForce( PTCHAR pszDirectory )",
+      "isWndProc": false
+    },
+    {
+      "name": "RmDirSlashS",
+      "file": "del.c",
+      "line": 815,
+      "signature": "STATUS RmDirSlashS( IN PTCHAR pszDirectory, OUT PBOOL AllEntriesDeleted )",
+      "isWndProc": false
+    },
+    {
+      "name": "RdWork",
+      "file": "del.c",
+      "line": 997,
+      "signature": "int RdWork ( TCHAR *pszCmdLine )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetWildPattern",
+      "file": "del.c",
+      "line": 1127,
+      "signature": "PTCHAR GetWildPattern( IN ULONG cpatdsc, IN PPATDSC ppatdsc )",
+      "isWndProc": false
+    },
+    {
+      "name": "Dir",
+      "file": "dir.c",
+      "line": 188,
+      "signature": "int Dir ( TCHAR *pszCmdLine )",
+      "isWndProc": false
+    },
+    {
+      "name": "SetTimeType",
+      "file": "dir.c",
+      "line": 360,
+      "signature": "STATUS SetTimeType( IN PTCHAR pszTok, OUT PDRP pdrp )",
+      "isWndProc": false
+    },
+    {
+      "name": "SetAttribs",
+      "file": "dir.c",
+      "line": 430,
+      "signature": "STATUS SetAttribs( IN PTCHAR pszTok, OUT PDRP pdrp )",
+      "isWndProc": false
+    },
+    {
+      "name": "SetSortDesc",
+      "file": "dir.c",
+      "line": 535,
+      "signature": "STATUS SetSortDesc( IN PTCHAR pszTok, OUT PDRP pdrp )",
+      "isWndProc": false
+    },
+    {
+      "name": "ParseDirParms",
+      "file": "dir.c",
+      "line": 647,
+      "signature": "STATUS ParseDirParms ( IN PTCHAR pszCmdLine, OUT PDRP pdrp )",
+      "isWndProc": false
+    },
+    {
+      "name": "SetWildCards",
+      "file": "dir.c",
+      "line": 980,
+      "signature": "PTCHAR SetWildCards ( IN PTCHAR pszInPattern, IN BOOLEAN fFatDrive )",
+      "isWndProc": false
+    },
+    {
+      "name": "IsFATDrive",
+      "file": "dir.c",
+      "line": 1062,
+      "signature": "BOOLEAN IsFATDrive ( IN PTCHAR pszPath )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDrive",
+      "file": "dir.c",
+      "line": 1137,
+      "signature": "BOOLEAN GetDrive( IN PTCHAR pszPattern, OUT PTCHAR szDrive )",
+      "isWndProc": false
+    },
+    {
+      "name": "PrintPatterns",
+      "file": "dir.c",
+      "line": 1233,
+      "signature": "STATUS PrintPatterns ( IN PDRP pdpr )",
+      "isWndProc": false
+    },
+    {
+      "name": "CmpName",
+      "file": "dir.c",
+      "line": 1451,
+      "signature": "int _cdecl CmpName( const void *elem1, const void *elem2 )",
+      "isWndProc": false
+    },
+    {
+      "name": "CmpExt",
+      "file": "dir.c",
+      "line": 1475,
+      "signature": "int _cdecl CmpExt( const void *pszElem1, const void *pszElem2 )",
+      "isWndProc": false
+    },
+    {
+      "name": "CmpTime",
+      "file": "dir.c",
+      "line": 1529,
+      "signature": "int _cdecl CmpTime( const void *pszElem1, const void *pszElem2 )",
+      "isWndProc": false
+    },
+    {
+      "name": "CmpSize",
+      "file": "dir.c",
+      "line": 1578,
+      "signature": "int _cdecl CmpSize( const void * pszElem1, const void * pszElem2 )",
+      "isWndProc": false
+    },
+    {
+      "name": "CmpType",
+      "file": "dir.c",
+      "line": 1613,
+      "signature": "int _cdecl CmpType( const void *pszElem1, const void *pszElem2 )",
+      "isWndProc": false
+    },
+    {
+      "name": "SortCompare",
+      "file": "dir.c",
+      "line": 1640,
+      "signature": "int _cdecl SortCompare( IN const void * elem1, IN const void * elem2 )",
+      "isWndProc": false
+    },
+    {
+      "name": "SortFileList",
+      "file": "dir.c",
+      "line": 1684,
+      "signature": "VOID SortFileList( IN PFS pfsFiles, IN PSORTDESC prgsrtdscLocal, IN ULONG dwTimeTypeLocal )",
+      "isWndProc": false
+    },
+    {
+      "name": "NewDisplayFileListHeader",
+      "file": "display.c",
+      "line": 70,
+      "signature": "STATUS NewDisplayFileListHeader( IN PFS FileSpec, IN PSCREEN pscr, IN PVOID Data )",
+      "isWndProc": false
+    },
+    {
+      "name": "NewDisplayFile",
+      "file": "display.c",
+      "line": 118,
+      "signature": "STATUS NewDisplayFile( IN PFS FileSpec, IN PFF CurrentFF, IN PSCREEN pscr, IN PVOID Data )",
+      "isWndProc": false
+    },
+    {
+      "name": "NewDisplayFileList",
+      "file": "display.c",
+      "line": 281,
+      "signature": "STATUS NewDisplayFileList( IN PFS FileSpec, IN PSCREEN pscr, IN PVOID Data )",
+      "isWndProc": false
+    },
+    {
+      "name": "DisplayBare",
+      "file": "display.c",
+      "line": 456,
+      "signature": "STATUS DisplayBare ( IN PSCREEN pscr, IN ULONG rgfSwitches, IN PTCHAR pszDir, IN PWIN32_FIND_DATA pdata )",
+      "isWndProc": false
+    },
+    {
+      "name": "SetDotForm",
+      "file": "display.c",
+      "line": 538,
+      "signature": "VOID SetDotForm ( IN PTCHAR pszFileName, IN ULONG rgfSwitches )",
+      "isWndProc": false
+    },
+    {
+      "name": "DisplayDotForm",
+      "file": "display.c",
+      "line": 590,
+      "signature": "STATUS DisplayDotForm ( IN PSCREEN pscr, IN ULONG rgfSwitches, IN PTCHAR pszFileName, IN PWIN32_FIND_DATA pdata )",
+      "isWndProc": false
+    },
+    {
+      "name": "DisplaySpacedForm",
+      "file": "display.c",
+      "line": 634,
+      "signature": "STATUS DisplaySpacedForm( IN PSCREEN pscr, IN ULONG rgfSwitches, IN PTCHAR pszName, IN PWIN32_FIND_DATA pdata )",
+      "isWndProc": false
+    },
+    {
+      "name": "DisplayOldRest",
+      "file": "display.c",
+      "line": 765,
+      "signature": "STATUS DisplayOldRest( IN PSCREEN pscr, IN ULONG dwTimeType, IN ULONG rgfSwitches, IN PWIN32_FIND_DATA pdata )",
+      "isWndProc": false
+    },
+    {
+      "name": "DisplayTimeDate",
+      "file": "display.c",
+      "line": 821,
+      "signature": "STATUS DisplayTimeDate ( IN PSCREEN pscr, IN ULONG dwTimeType, IN ULONG rgfSwitches, IN PWIN32_FIND_DATA pdata )",
+      "isWndProc": false
+    },
+    {
+      "name": "DisplayNewRest",
+      "file": "display.c",
+      "line": 896,
+      "signature": "STATUS DisplayNewRest( IN PSCREEN pscr, IN ULONG dwTimeType, IN ULONG rgfSwitches, IN PWIN32_FIND_DATA pdata )",
+      "isWndProc": false
+    },
+    {
+      "name": "DisplayWide",
+      "file": "display.c",
+      "line": 989,
+      "signature": "STATUS DisplayWide ( IN PSCREEN pscr, IN ULONG rgfSwitches, IN PWIN32_FIND_DATA pdata )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetMaxCbFileSize",
+      "file": "display.c",
+      "line": 1050,
+      "signature": "USHORT GetMaxCbFileSize( IN PFS pfsFiles )",
+      "isWndProc": false
+    },
+    {
+      "name": "DisplayFileSizes",
+      "file": "display.c",
+      "line": 1103,
+      "signature": "STATUS DisplayFileSizes( IN PSCREEN pscr, IN PLARGE_INTEGER cbFileTotal, IN ULONG cffTotal, IN ULONG rgfSwitches )",
+      "isWndProc": false
+    },
+    {
+      "name": "DisplayTotals",
+      "file": "display.c",
+      "line": 1142,
+      "signature": "STATUS DisplayTotals( IN PSCREEN pscr, IN ULONG cffTotal, IN PLARGE_INTEGER cbFileTotal, IN ULONG rgfSwitches )",
+      "isWndProc": false
+    },
+    {
+      "name": "DisplayDiskFreeSpace",
+      "file": "display.c",
+      "line": 1188,
+      "signature": "STATUS DisplayDiskFreeSpace( IN PSCREEN pscr, IN PTCHAR pszDrive, IN ULONG rgfSwitches, IN ULONG DirectoryCount )",
+      "isWndProc": false
+    },
+    {
+      "name": "DisplayVolInfo",
+      "file": "display.c",
+      "line": 1269,
+      "signature": "STATUS DisplayVolInfo( IN PSCREEN pscr, IN PTCHAR pszDrive )",
+      "isWndProc": false
+    },
+    {
+      "name": "FormatFileSize",
+      "file": "display.c",
+      "line": 1354,
+      "signature": "ULONG FormatFileSize( IN DWORD rgfSwitches, IN PLARGE_INTEGER FileSize, IN DWORD Width, OUT PTCHAR FormattedSize )",
+      "isWndProc": false
+    },
+    {
+      "name": "SetErrorMode",
+      "file": "dos/dos.c",
+      "line": 8,
+      "signature": "BOOL APIENTRY SetErrorMode( BOOL bMode )",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapSize",
+      "file": "dos/libc.c",
+      "line": 21,
+      "signature": "DWORD APIENTRY HeapSize( HANDLE hHeap, LPSTR lpMem )",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapDestroy",
+      "file": "dos/libc.c",
+      "line": 36,
+      "signature": "BOOL HeapDestroy( HANDLE hHeap )",
+      "isWndProc": false
+    },
+    {
+      "name": "setjmp",
+      "file": "dos/libc.c",
+      "line": 47,
+      "signature": "int _cdecl setjmp(jmp_buf env)",
+      "isWndProc": false
+    },
+    {
+      "name": "IsDosAttribMatch",
+      "file": "ffirst.c",
+      "line": 66,
+      "signature": "BOOL IsDosAttribMatch( IN PWIN32_FIND_DATA pffBuf, IN ULONG attr )",
+      "isWndProc": false
+    },
+    {
+      "name": "IsNtAttribMatch",
+      "file": "ffirst.c",
+      "line": 85,
+      "signature": "BOOL IsNtAttribMatch( PWIN32_FIND_DATA pffBuf, ULONG attr )",
+      "isWndProc": false
+    },
+    {
+      "name": "f_how_many",
+      "file": "ffirst.c",
+      "line": 110,
+      "signature": "int f_how_many( PTCHAR fspec, ULONG attr )",
+      "isWndProc": false
+    },
+    {
+      "name": "FindFirst",
+      "file": "ffirst.c",
+      "line": 169,
+      "signature": "BOOLEAN FindFirst( IN BOOL(* fctAttribMatch) (PWIN32_FIND_DATA pffBuf, ULONG attr), IN PTCHAR fspec, IN ULONG attr, IN PWIN32_FIND_DATA pffBuf, OUT PHANDLE phandle )",
+      "isWndProc": false
+    },
+    {
+      "name": "FindFirstNt",
+      "file": "ffirst.c",
+      "line": 236,
+      "signature": "BOOLEAN FindFirstNt( IN PTCHAR fspec, IN PWIN32_FIND_DATA pffBuf, OUT PHANDLE phandle )",
+      "isWndProc": false
+    },
+    {
+      "name": "ffirst",
+      "file": "ffirst.c",
+      "line": 247,
+      "signature": "BOOLEAN ffirst( PTCHAR fspec, ULONG attr, PWIN32_FIND_DATA pffBuf, PHANDLE phandle )",
+      "isWndProc": false
+    },
+    {
+      "name": "FindNextNt",
+      "file": "ffirst.c",
+      "line": 279,
+      "signature": "BOOLEAN FindNextNt ( IN PWIN32_FIND_DATA pffBuf, IN HANDLE handle )",
+      "isWndProc": false
+    },
+    {
+      "name": "fnext",
+      "file": "ffirst.c",
+      "line": 291,
+      "signature": "BOOLEAN fnext ( IN PWIN32_FIND_DATA pffBuf, IN ULONG attr, IN HANDLE handle )",
+      "isWndProc": false
+    },
+    {
+      "name": "FindNext",
+      "file": "ffirst.c",
+      "line": 301,
+      "signature": "BOOLEAN FindNext ( IN BOOL(* fctAttribMatch) (PWIN32_FIND_DATA pffBuf, ULONG attr), IN PWIN32_FIND_DATA pffBuf, IN ULONG attr, IN HANDLE handle )",
+      "isWndProc": false
+    },
+    {
+      "name": "hstoi",
+      "file": "hstoi.c",
+      "line": 25,
+      "signature": "hstoi( TCHAR *s )",
+      "isWndProc": false
+    },
+    {
+      "name": "IncCoord",
+      "file": "readcon.c",
+      "line": 54,
+      "signature": "void IncCoord( COORD* coord, int nDelta )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetOffsetCoord",
+      "file": "readcon.c",
+      "line": 74,
+      "signature": "void GetOffsetCoord( TCHAR* pBuf, int nOffset, COORD* coord )",
+      "isWndProc": false
+    },
+    {
+      "name": "ScrollTo",
+      "file": "readcon.c",
+      "line": 100,
+      "signature": "int ScrollTo( TCHAR* pBuf, COORD* coord )",
+      "isWndProc": false
+    },
+    {
+      "name": "AdjCursor",
+      "file": "readcon.c",
+      "line": 149,
+      "signature": "void AdjCursor( TCHAR* pBuf )",
+      "isWndProc": false
+    },
+    {
+      "name": "AdjCursorSize",
+      "file": "readcon.c",
+      "line": 164,
+      "signature": "void AdjCursorSize( void )",
+      "isWndProc": false
+    },
+    {
+      "name": "AdvancePos",
+      "file": "readcon.c",
+      "line": 176,
+      "signature": "void AdvancePos( TCHAR* pBuf, int nDelta, DWORD dwKeyState )",
+      "isWndProc": false
+    },
+    {
+      "name": "ShowBuf",
+      "file": "readcon.c",
+      "line": 212,
+      "signature": "void ShowBuf( TCHAR* pBuf, int nFromPos )",
+      "isWndProc": false
+    },
+    {
+      "name": "ShiftBuffer",
+      "file": "readcon.c",
+      "line": 272,
+      "signature": "void ShiftBuffer( TCHAR* pBuf, int cch, int nFrom, int nDelta )",
+      "isWndProc": false
+    },
+    {
+      "name": "LoadHistory",
+      "file": "readcon.c",
+      "line": 298,
+      "signature": "void LoadHistory( TCHAR* pBuf, int cch, TCHAR* pHist )",
+      "isWndProc": false
+    },
+    {
+      "name": "SearchHist",
+      "file": "readcon.c",
+      "line": 327,
+      "signature": "void SearchHist( TCHAR* pBuf, int cch )",
+      "isWndProc": false
+    },
+    {
+      "name": "ProcessKey",
+      "file": "readcon.c",
+      "line": 377,
+      "signature": "BOOL ProcessKey( const KEY_EVENT_RECORD* keyEvent, TCHAR* pBuf, int cch, DWORD dwCtrlWakeupMask, PBOOL bWakeupKeyHit )",
+      "isWndProc": false
+    },
+    {
+      "name": "Win95ReadConsoleA",
+      "file": "readcon.c",
+      "line": 577,
+      "signature": "BOOL Win95ReadConsoleA( HANDLE hIn, LPSTR pBuf, DWORD cch, LPDWORD pcch, LPVOID lpReserved )",
+      "isWndProc": false
+    },
+    {
+      "name": "getparam",
+      "file": "start.c",
+      "line": 31,
+      "signature": "STATUS getparam( IN BOOL LeadingSwitChar, IN OUT TCHAR **chptr, OUT TCHAR *param, IN int maxlen )",
+      "isWndProc": false
+    },
+    {
+      "name": "Start",
+      "file": "start.c",
+      "line": 140,
+      "signature": "int Start( IN PTCHAR pszCmdLine )",
+      "isWndProc": false
+    },
+    {
+      "name": "InitializeDbcsLeadCharTable",
+      "file": "string.c",
+      "line": 47,
+      "signature": "VOID InitializeDbcsLeadCharTable( )",
+      "isWndProc": false
+    },
+    {
+      "name": "mystrchr",
+      "file": "string.c",
+      "line": 115,
+      "signature": "TCHAR * mystrchr(TCHAR const *string, TCHAR c)",
+      "isWndProc": false
+    },
+    {
+      "name": "mystrrchr",
+      "file": "string.c",
+      "line": 135,
+      "signature": "TCHAR * mystrrchr(TCHAR const *string, TCHAR c)",
+      "isWndProc": false
+    },
+    {
+      "name": "BuildFSFromPatterns",
+      "file": "tree.c",
+      "line": 29,
+      "signature": "STATUS BuildFSFromPatterns ( IN PDRP pdpr, IN BOOLEAN fPrintErrors, IN BOOLEAN fAddWild, OUT PFS * ppfs )",
+      "isWndProc": false
+    },
+    {
+      "name": "AppendPath",
+      "file": "tree.c",
+      "line": 265,
+      "signature": "STATUS AppendPath( OUT PTCHAR Buffer, IN ULONG BufferCount, IN PTCHAR Prefix, IN PTCHAR Suffix )",
+      "isWndProc": false
+    },
+    {
+      "name": "ExpandAndApplyToFS",
+      "file": "tree.c",
+      "line": 293,
+      "signature": "STATUS ExpandAndApplyToFS( IN PFS FileSpec, IN PSCREEN pscr, IN ULONG AttribMask, IN ULONG AttribValues, IN PVOID Data OPTIONAL, IN VOID (*ErrorFunction) (STATUS, PTCHAR, PVOID) OPTIONAL, IN STATUS (*PreScanFunction) (PFS, PSCREEN, PVOID) OPTIONAL, IN STATUS (*ScanFunction) (PFS, PFF, PSCREEN, PVOID) OPTIONAL, IN STATUS (*PostScanFunction) (PFS, PSCREEN, PVOID) OPTIONAL )",
+      "isWndProc": false
+    },
+    {
+      "name": "WalkTree",
+      "file": "tree.c",
+      "line": 609,
+      "signature": "STATUS WalkTree( IN PFS FileSpec, IN PSCREEN pscr, IN ULONG AttribMask, IN ULONG AttribValues, IN BOOL Recurse, IN PVOID Data OPTIONAL, IN VOID (*ErrorFunction) (STATUS, PTCHAR, PVOID) OPTIONAL, IN STATUS (*PreScanFunction) (PFS, PSCREEN, PVOID) OPTIONAL, IN STATUS (*ScanFunction) (PFS, PFF, PSCREEN, PVOID) OPTIONAL, IN STATUS (*PostScanFunction) (PFS, PSCREEN, PVOID) OPTIONAL )",
+      "isWndProc": false
+    }
+  ],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": []
+}

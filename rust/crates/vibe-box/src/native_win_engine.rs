@@ -234,6 +234,7 @@ pub enum NativeAppKind {
     TaskbarProperties,
     FileProperties,
     TurnOffComputer,
+    HelpAndSupport,
 }
 
 impl NativeAppKind {
@@ -297,6 +298,14 @@ impl NativeAppKind {
                 WindowsEdition::WinXp => "Turn off computer",
                 _ => "Shut Down Windows",
             },
+            Self::HelpAndSupport => match edition {
+                WindowsEdition::Win10 | WindowsEdition::Win11 => "Get Help",
+                WindowsEdition::Win7 | WindowsEdition::WinVista | WindowsEdition::Win8 | WindowsEdition::Win81 => {
+                    "Windows Help and Support"
+                }
+                WindowsEdition::WinXp => "Help and Support Center",
+                _ => "Windows Help",
+            },
         }
     }
 
@@ -326,6 +335,7 @@ impl NativeAppKind {
             Self::TaskbarProperties => "explorer.exe",
             Self::FileProperties => "explorer.exe",
             Self::TurnOffComputer => "explorer.exe",
+            Self::HelpAndSupport => "helppane.exe",
         }
     }
 }
@@ -2503,6 +2513,7 @@ struct NativeWindow {
     title: String,
     bounds: DwmRect,
     pre_snap_bounds: Option<DwmRect>,
+    pre_max_bounds: Option<DwmRect>,
     minimized: bool,
     cmd_lines: Vec<String>,
     cmd_input: String,
@@ -3410,6 +3421,74 @@ impl Win7CompositedCaptionButtons {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchFilterTab {
+    All,
+    Apps,
+    Documents,
+    Web,
+    More,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchMatchCategory {
+    App,
+    Settings,
+    Document,
+}
+
+impl SearchMatchCategory {
+    fn label(self) -> &'static str {
+        match self {
+            Self::App => "App",
+            Self::Settings => "Control panel",
+            Self::Document => "Document",
+        }
+    }
+
+    fn section_header(self) -> &'static str {
+        match self {
+            Self::App => "Apps",
+            Self::Settings => "Settings",
+            Self::Document => "Documents",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SearchActionTarget {
+    App(NativeAppKind),
+    ExplorerLoc(ExplorerLocation),
+    Document {
+        name: &'static str,
+        folder: ExplorerLocation,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct SearchEntry {
+    title: &'static str,
+    subtitle: &'static str,
+    keywords: &'static str,
+    category: SearchMatchCategory,
+    icon_app: NativeAppKind,
+    target: SearchActionTarget,
+}
+
+#[derive(Clone, Debug)]
+struct SearchFlyoutLayout {
+    panel: DwmRect,
+    input_rect: Option<DwmRect>,
+    tabs: Vec<(SearchFilterTab, &'static str, DwmRect)>,
+    top_app_tiles: Vec<(usize, DwmRect)>,
+    recent_rows: Vec<(usize, DwmRect)>,
+    result_rows: Vec<(usize, DwmRect)>,
+    preview_pane: Option<DwmRect>,
+    action_open: Option<DwmRect>,
+    action_admin: Option<DwmRect>,
+    action_location: Option<DwmRect>,
+}
+
 pub struct NativeWinEngine {
     edition: WindowsEdition,
     sub_edition: ClassicSubEdition,
@@ -3470,6 +3549,11 @@ pub struct NativeWinEngine {
     start_all_programs: bool,
     start_search_query: String,
     start_shutdown_flyout: bool,
+    search_open: bool,
+    search_query: String,
+    search_tab: SearchFilterTab,
+    search_selected_idx: usize,
+    search_recent: Vec<String>,
     snap_preview_rect: Option<DwmRect>,
     snap_layouts_win: Option<u32>,
     snap_layouts_hover: Option<(SnapLayoutKind, usize)>,
@@ -3769,6 +3853,16 @@ impl NativeWinEngine {
             start_all_programs: false,
             start_search_query: String::new(),
             start_shutdown_flyout: false,
+            search_open: false,
+            search_query: String::new(),
+            search_tab: SearchFilterTab::All,
+            search_selected_idx: 0,
+            search_recent: vec![
+                "Notepad".to_string(),
+                "File Explorer".to_string(),
+                "Command Prompt".to_string(),
+                "readme.txt".to_string(),
+            ],
             snap_preview_rect: None,
             snap_layouts_win: None,
             snap_layouts_hover: None,
@@ -4004,7 +4098,7 @@ impl NativeWinEngine {
         match self.edition {
             WindowsEdition::Win11 => DwmRect::new(right - 160, ty + 8, 66, 32),
             WindowsEdition::Win10 => DwmRect::new(right - 138, ty, 24, th),
-            WindowsEdition::Win8 | WindowsEdition::Win81 => DwmRect::new(right - 156, ty, 58, th),
+            WindowsEdition::Win8 | WindowsEdition::Win81 => DwmRect::new(right - 132, ty, 24, th),
             WindowsEdition::Win7 | WindowsEdition::WinVista => DwmRect::new(right - 154, ty, 54, th),
             WindowsEdition::WinXp => DwmRect::new(right - 112, ty, 48, th),
             _ => DwmRect::new(right - 96, ty + 3, 24, th - 6),
@@ -4021,7 +4115,7 @@ impl NativeWinEngine {
         match self.edition {
             WindowsEdition::Win11 => DwmRect::new(right - 160, ty + 8, 28, 32),
             WindowsEdition::Win10 => DwmRect::new(right - 162, ty, 24, th),
-            WindowsEdition::Win8 | WindowsEdition::Win81 => DwmRect::new(right - 190, ty, 24, th),
+            WindowsEdition::Win8 | WindowsEdition::Win81 => DwmRect::new(right - 156, ty, 24, th),
             WindowsEdition::Win7 | WindowsEdition::WinVista => DwmRect::new(right - 150, ty, 22, th),
             WindowsEdition::WinXp => DwmRect::new(right - 106, ty, 18, th),
             _ => DwmRect::new(0, 0, 0, 0),
@@ -4037,9 +4131,8 @@ impl NativeWinEngine {
         let right = self.width as i32;
         match self.edition {
             WindowsEdition::Win11 => DwmRect::new(right - 186, ty + 8, 20, 32),
-            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
-                DwmRect::new(right - 214, ty, 22, th)
-            }
+            WindowsEdition::Win10 => DwmRect::new(right - 186, ty, 24, th),
+            WindowsEdition::Win8 | WindowsEdition::Win81 => DwmRect::new(right - 180, ty, 24, th),
             WindowsEdition::Win7 | WindowsEdition::WinVista => DwmRect::new(right - 172, ty, 20, th),
             _ => DwmRect::new(0, 0, 0, 0),
         }
@@ -4078,10 +4171,11 @@ impl NativeWinEngine {
         let work_h = (self.height as i32 - self.taskbar_height()).max(120);
         let w_full = self.width as i32;
         if let Some(win) = self.windows.iter_mut().find(|w| w.id == id) {
-            if let Some(orig) = win.pre_snap_bounds.take() {
+            if let Some(orig) = win.pre_max_bounds.take() {
                 win.bounds = orig;
             } else {
-                win.pre_snap_bounds = Some(win.bounds);
+                let save = win.pre_snap_bounds.take().unwrap_or(win.bounds);
+                win.pre_max_bounds = Some(save);
                 win.bounds = DwmRect::new(0, 0, w_full, work_h);
             }
         }
@@ -4117,6 +4211,7 @@ impl NativeWinEngine {
     }
 
     pub fn toggle_start_menu(&mut self) -> bool {
+        self.close_search_flyout();
         match &mut self.shell {
             ShellHost::Modern { start, .. } => start.toggle() == StartVisibility::Open,
             ShellHost::Classic { host } => {
@@ -4130,7 +4225,9 @@ impl NativeWinEngine {
     }
 
     fn set_start_menu_open(&mut self, open: bool) {
-        if !open {
+        if open {
+            self.close_search_flyout();
+        } else {
             self.start_all_programs = false;
             self.start_search_query.clear();
             self.start_shutdown_flyout = false;
@@ -4142,6 +4239,811 @@ impl NativeWinEngine {
             }
             ShellHost::Classic { host } => {
                 host.start_menu_open = open && self.edition != WindowsEdition::Win31;
+            }
+        }
+    }
+
+    fn close_search_flyout(&mut self) {
+        self.search_open = false;
+        self.search_query.clear();
+        self.search_selected_idx = 0;
+    }
+
+    fn search_caret_visible(&self) -> bool {
+        (self.ticks / 30) % 2 == 0
+    }
+
+    fn taskbar_search_rect(&self) -> Option<DwmRect> {
+        let th = self.taskbar_height();
+        if th <= 0 {
+            return None;
+        }
+        let ty = self.height as i32 - th;
+        match self.edition {
+            WindowsEdition::Win10 => Some(DwmRect::new(48, ty + 2, 240, 36)),
+            WindowsEdition::Win11 => {
+                let start = self.start_button_rect();
+                Some(DwmRect::new(start.x + start.w + 6, ty + 9, 136, 30))
+            }
+            _ => None,
+        }
+    }
+
+    fn search_catalog(&self) -> Vec<SearchEntry> {
+        vec![
+            SearchEntry {
+                title: "Notepad",
+                subtitle: "notepad.exe",
+                keywords: "notepad text editor txt note",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::Notepad,
+                target: SearchActionTarget::App(NativeAppKind::Notepad),
+            },
+            SearchEntry {
+                title: "File Explorer",
+                subtitle: "explorer.exe",
+                keywords: "file explorer files folders this pc computer drive",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::Explorer,
+                target: SearchActionTarget::App(NativeAppKind::Explorer),
+            },
+            SearchEntry {
+                title: "Command Prompt",
+                subtitle: "cmd.exe",
+                keywords: "cmd command prompt terminal shell dos console",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::CmdPrompt,
+                target: SearchActionTarget::App(NativeAppKind::CmdPrompt),
+            },
+            SearchEntry {
+                title: "Task Manager",
+                subtitle: "taskmgr.exe",
+                keywords: "task manager taskmgr processes cpu performance",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::TaskManager,
+                target: SearchActionTarget::App(NativeAppKind::TaskManager),
+            },
+            SearchEntry {
+                title: "Settings",
+                subtitle: "Control panel",
+                keywords: "settings control panel system preferences",
+                category: SearchMatchCategory::Settings,
+                icon_app: NativeAppKind::DisplaySettings,
+                target: SearchActionTarget::ExplorerLoc(ExplorerLocation::ControlPanel),
+            },
+            SearchEntry {
+                title: "Calculator",
+                subtitle: "calc.exe",
+                keywords: "calculator calc math",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::Calculator,
+                target: SearchActionTarget::App(NativeAppKind::Calculator),
+            },
+            SearchEntry {
+                title: "Paint",
+                subtitle: "mspaint.exe",
+                keywords: "paint mspaint draw image bitmap",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::Paint,
+                target: SearchActionTarget::App(NativeAppKind::Paint),
+            },
+            SearchEntry {
+                title: "Windows PowerShell",
+                subtitle: "powershell.exe",
+                keywords: "powershell pwsh terminal script shell",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::PowerShell,
+                target: SearchActionTarget::App(NativeAppKind::PowerShell),
+            },
+            SearchEntry {
+                title: "WordPad",
+                subtitle: "wordpad.exe",
+                keywords: "wordpad write rtf document",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::WordPad,
+                target: SearchActionTarget::App(NativeAppKind::WordPad),
+            },
+            SearchEntry {
+                title: "Registry Editor",
+                subtitle: "regedit.exe",
+                keywords: "registry editor regedit hkey",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::Regedit,
+                target: SearchActionTarget::App(NativeAppKind::Regedit),
+            },
+            SearchEntry {
+                title: "System Information",
+                subtitle: "msinfo32.exe",
+                keywords: "system information msinfo32 specs hardware",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::MsInfo32,
+                target: SearchActionTarget::App(NativeAppKind::MsInfo32),
+            },
+            SearchEntry {
+                title: "Event Viewer",
+                subtitle: "eventvwr.msc",
+                keywords: "event viewer logs system application",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::EventVwr,
+                target: SearchActionTarget::App(NativeAppKind::EventVwr),
+            },
+            SearchEntry {
+                title: "Performance Monitor",
+                subtitle: "perfmon.exe",
+                keywords: "performance monitor perfmon resource monitor resmon",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::PerfMon,
+                target: SearchActionTarget::App(NativeAppKind::PerfMon),
+            },
+            SearchEntry {
+                title: "Character Map",
+                subtitle: "charmap.exe",
+                keywords: "character map charmap unicode symbols",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::CharMap,
+                target: SearchActionTarget::App(NativeAppKind::CharMap),
+            },
+            SearchEntry {
+                title: "DirectX Diagnostic Tool",
+                subtitle: "dxdiag.exe",
+                keywords: "dxdiag directx graphics audio diagnostic",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::DxDiag,
+                target: SearchActionTarget::App(NativeAppKind::DxDiag),
+            },
+            SearchEntry {
+                title: "Internet Explorer",
+                subtitle: "iexplore.exe",
+                keywords: "internet explorer browser web edge",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::InternetExplorer,
+                target: SearchActionTarget::App(NativeAppKind::InternetExplorer),
+            },
+            SearchEntry {
+                title: "About Windows",
+                subtitle: "winver.exe",
+                keywords: "winver about windows version build",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::AboutWindows,
+                target: SearchActionTarget::App(NativeAppKind::AboutWindows),
+            },
+            SearchEntry {
+                title: "Control Panel",
+                subtitle: "control.exe",
+                keywords: "control panel settings applets",
+                category: SearchMatchCategory::Settings,
+                icon_app: NativeAppKind::DisplaySettings,
+                target: SearchActionTarget::ExplorerLoc(ExplorerLocation::ControlPanel),
+            },
+            SearchEntry {
+                title: "Personalization",
+                subtitle: "desk.cpl",
+                keywords: "personalization display properties wallpaper theme background",
+                category: SearchMatchCategory::Settings,
+                icon_app: NativeAppKind::DisplaySettings,
+                target: SearchActionTarget::App(NativeAppKind::DisplaySettings),
+            },
+            SearchEntry {
+                title: "Folder Options",
+                subtitle: "Control panel",
+                keywords: "folder options explorer click view",
+                category: SearchMatchCategory::Settings,
+                icon_app: NativeAppKind::FolderOptions,
+                target: SearchActionTarget::App(NativeAppKind::FolderOptions),
+            },
+            SearchEntry {
+                title: "Taskbar Settings",
+                subtitle: "Control panel",
+                keywords: "taskbar settings start menu properties",
+                category: SearchMatchCategory::Settings,
+                icon_app: NativeAppKind::TaskbarProperties,
+                target: SearchActionTarget::App(NativeAppKind::TaskbarProperties),
+            },
+            SearchEntry {
+                title: "readme.txt",
+                subtitle: "C:\\Users\\Darcy Reed\\Documents",
+                keywords: "readme txt document text file",
+                category: SearchMatchCategory::Document,
+                icon_app: NativeAppKind::Notepad,
+                target: SearchActionTarget::Document {
+                    name: "readme.txt",
+                    folder: ExplorerLocation::Documents,
+                },
+            },
+            SearchEntry {
+                title: "notes.txt",
+                subtitle: "C:\\Users\\Darcy Reed\\Documents",
+                keywords: "notes txt document text file",
+                category: SearchMatchCategory::Document,
+                icon_app: NativeAppKind::Notepad,
+                target: SearchActionTarget::Document {
+                    name: "notes.txt",
+                    folder: ExplorerLocation::Documents,
+                },
+            },
+        ]
+    }
+
+    fn search_top_apps(&self) -> Vec<SearchEntry> {
+        self.search_catalog().into_iter().take(7).collect()
+    }
+
+    fn search_recent_entries(&self) -> Vec<SearchEntry> {
+        let catalog = self.search_catalog();
+        let mut out = Vec::new();
+        for name in &self.search_recent {
+            if let Some(entry) = catalog.iter().find(|e| e.title.eq_ignore_ascii_case(name)) {
+                out.push(entry.clone());
+            }
+        }
+        out
+    }
+
+    fn search_matches(&self) -> Vec<SearchEntry> {
+        let q = self.search_query.trim().to_ascii_lowercase();
+        if self.search_tab == SearchFilterTab::Web {
+            return Vec::new();
+        }
+        let mut scored: Vec<(u8, usize, SearchEntry)> = Vec::new();
+        for (idx, entry) in self.search_catalog().into_iter().enumerate() {
+            let cat_ok = match self.search_tab {
+                SearchFilterTab::All | SearchFilterTab::More => true,
+                SearchFilterTab::Apps => entry.category == SearchMatchCategory::App,
+                SearchFilterTab::Documents => entry.category == SearchMatchCategory::Document,
+                SearchFilterTab::Web => false,
+            };
+            if !cat_ok {
+                continue;
+            }
+            if q.is_empty() {
+                scored.push((0, idx, entry));
+                continue;
+            }
+            let title_l = entry.title.to_ascii_lowercase();
+            let sub_l = entry.subtitle.to_ascii_lowercase();
+            let kw_l = entry.keywords.to_ascii_lowercase();
+            if title_l.starts_with(&q) {
+                scored.push((0, idx, entry));
+            } else if title_l.contains(&q) {
+                scored.push((1, idx, entry));
+            } else if sub_l.contains(&q) || kw_l.contains(&q) {
+                scored.push((2, idx, entry));
+            }
+        }
+        scored.sort_by_key(|(rank, idx, _)| (*rank, *idx));
+        scored.into_iter().map(|(_, _, e)| e).collect()
+    }
+
+    fn execute_search_entry(&mut self, entry: &SearchEntry, open_location: bool) {
+        self.search_recent.retain(|r| !r.eq_ignore_ascii_case(entry.title));
+        self.search_recent.insert(0, entry.title.to_string());
+        self.search_recent.truncate(5);
+
+        if open_location {
+            let folder = match &entry.target {
+                SearchActionTarget::Document { folder, .. } => *folder,
+                SearchActionTarget::ExplorerLoc(loc) => *loc,
+                SearchActionTarget::App(_) => ExplorerLocation::System32Dir,
+            };
+            self.open_explorer_at(folder);
+        } else {
+            match &entry.target {
+                SearchActionTarget::App(app) => {
+                    self.open_app(*app);
+                }
+                SearchActionTarget::ExplorerLoc(loc) => {
+                    self.open_explorer_at(*loc);
+                }
+                SearchActionTarget::Document { name, .. } => {
+                    let wid = self.open_app(NativeAppKind::Notepad);
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == wid) {
+                        w.title = format!("{name} - Notepad");
+                        w.notepad_lines = vec![
+                            format!("File: {name}"),
+                            "vibeOS native Windows desktop session.".to_string(),
+                        ];
+                    }
+                }
+            }
+        }
+        self.close_search_flyout();
+    }
+
+    fn search_flyout_layout(&self) -> SearchFlyoutLayout {
+        let th = self.taskbar_height();
+        let ty = self.height as i32 - th;
+        let is_win11 = self.edition == WindowsEdition::Win11;
+
+        let panel = if is_win11 {
+            let w = 640.min(self.width as i32 - 24).max(380);
+            let h = 540.min(ty - 24).max(300);
+            let x = ((self.width as i32 - w) / 2).max(8);
+            let y = (ty - h - 12).max(8);
+            DwmRect::new(x, y, w, h)
+        } else {
+            let w = 620.min(self.width as i32 - 16).max(360);
+            let h = 520.min(ty - 8).max(300);
+            let x = 0;
+            let y = (ty - h).max(4);
+            DwmRect::new(x, y, w, h)
+        };
+
+        let (input_rect, tab_y) = if is_win11 {
+            let ir = DwmRect::new(panel.x + 20, panel.y + 18, panel.w - 40, 34);
+            (Some(ir), ir.bottom() + 12)
+        } else {
+            (None, panel.y + 12)
+        };
+
+        let tab_specs: &[(SearchFilterTab, &str)] = if is_win11 {
+            &[
+                (SearchFilterTab::All, "All"),
+                (SearchFilterTab::Apps, "Apps"),
+                (SearchFilterTab::Documents, "Documents"),
+                (SearchFilterTab::Web, "Web"),
+            ]
+        } else {
+            &[
+                (SearchFilterTab::All, "All"),
+                (SearchFilterTab::Apps, "Apps"),
+                (SearchFilterTab::Documents, "Documents"),
+                (SearchFilterTab::Web, "Web"),
+                (SearchFilterTab::More, "More"),
+            ]
+        };
+
+        let mut tabs = Vec::with_capacity(tab_specs.len());
+        let mut tx = panel.x + 18;
+        for &(tab, label) in tab_specs {
+            let (tw_f, _, _) = measure_text_ft(FontStyle::UiRegular, 12.0, label);
+            let tw = (tw_f.ceil() as i32) + if is_win11 { 22 } else { 18 };
+            tabs.push((tab, label, DwmRect::new(tx, tab_y, tw, 26)));
+            tx += tw + if is_win11 { 8 } else { 4 };
+        }
+
+        let content_top = tab_y + 36;
+        let mut top_app_tiles = Vec::new();
+        let mut recent_rows = Vec::new();
+        let mut result_rows = Vec::new();
+        let mut preview_pane = None;
+        let mut action_open = None;
+        let mut action_admin = None;
+        let mut action_location = None;
+
+        let query_empty = self.search_query.trim().is_empty();
+        if query_empty && self.search_tab == SearchFilterTab::All {
+            let top_apps = self.search_top_apps();
+            let cols = 4.min(top_apps.len().max(1));
+            let pad = 18;
+            let gap = 10;
+            let tile_w = ((panel.w - pad * 2 - gap * (cols as i32 - 1)) / cols as i32).clamp(80, 140);
+            let tile_h = 68;
+            let tiles_y = content_top + 22;
+            for i in 0..top_apps.len() {
+                let row = (i / cols) as i32;
+                let col = (i % cols) as i32;
+                let r = DwmRect::new(
+                    panel.x + pad + col * (tile_w + gap),
+                    tiles_y + row * (tile_h + gap),
+                    tile_w,
+                    tile_h,
+                );
+                if r.bottom() < panel.bottom() - 12 {
+                    top_app_tiles.push((i, r));
+                }
+            }
+            let rows_used = ((top_apps.len() + cols - 1) / cols) as i32;
+            let recent_top = tiles_y + rows_used * (tile_h + gap) + 28;
+            let recents = self.search_recent_entries();
+            for i in 0..recents.len() {
+                let r = DwmRect::new(panel.x + 18, recent_top + (i as i32) * 34, panel.w - 36, 30);
+                if r.bottom() < panel.bottom() - 10 {
+                    recent_rows.push((i, r));
+                }
+            }
+        } else {
+            let matches = self.search_matches();
+            let left_w = ((panel.w as f32) * 0.54) as i32;
+            let left_x = panel.x + 12;
+            let mut cy = content_top + 20;
+            let mut last_cat: Option<SearchMatchCategory> = None;
+
+            for (idx, entry) in matches.iter().enumerate() {
+                if idx == 0 {
+                    let r = DwmRect::new(left_x, cy, left_w - 20, 48);
+                    if r.bottom() < panel.bottom() - 10 {
+                        result_rows.push((idx, r));
+                    }
+                    cy += 58;
+                } else {
+                    if last_cat != Some(entry.category) {
+                        cy += 20;
+                        last_cat = Some(entry.category);
+                    }
+                    let r = DwmRect::new(left_x, cy, left_w - 20, 32);
+                    if r.bottom() >= panel.bottom() - 10 {
+                        break;
+                    }
+                    result_rows.push((idx, r));
+                    cy += 34;
+                }
+            }
+
+            let right_x = panel.x + left_w;
+            let right_w = panel.w - left_w - 12;
+            let pane = DwmRect::new(right_x, content_top, right_w.max(120), (panel.bottom() - content_top - 12).max(120));
+            preview_pane = Some(pane);
+            if !matches.is_empty() {
+                let btn_y = pane.y + 114;
+                let btn_w = (pane.w - 24).max(80);
+                action_open = Some(DwmRect::new(pane.x + 12, btn_y, btn_w, 30));
+                action_admin = Some(DwmRect::new(pane.x + 12, btn_y + 34, btn_w, 30));
+                action_location = Some(DwmRect::new(pane.x + 12, btn_y + 68, btn_w, 30));
+            }
+        }
+
+        SearchFlyoutLayout {
+            panel,
+            input_rect,
+            tabs,
+            top_app_tiles,
+            recent_rows,
+            result_rows,
+            preview_pane,
+            action_open,
+            action_admin,
+            action_location,
+        }
+    }
+
+    fn handle_search_flyout_click(&mut self, x: i32, y: i32) -> bool {
+        let layout = self.search_flyout_layout();
+        if !layout.panel.contains(x, y) {
+            self.close_search_flyout();
+            return false;
+        }
+        for (tab, _, r) in &layout.tabs {
+            if r.contains(x, y) {
+                self.search_tab = *tab;
+                self.search_selected_idx = 0;
+                return true;
+            }
+        }
+        if let Some(ir) = layout.input_rect {
+            if ir.contains(x, y) {
+                return true;
+            }
+        }
+        if self.search_query.trim().is_empty() && self.search_tab == SearchFilterTab::All {
+            let top_apps = self.search_top_apps();
+            for (idx, r) in &layout.top_app_tiles {
+                if r.contains(x, y) {
+                    if let Some(entry) = top_apps.get(*idx) {
+                        self.execute_search_entry(entry, false);
+                    }
+                    return true;
+                }
+            }
+            let recents = self.search_recent_entries();
+            for (idx, r) in &layout.recent_rows {
+                if r.contains(x, y) {
+                    if let Some(entry) = recents.get(*idx) {
+                        self.execute_search_entry(entry, false);
+                    }
+                    return true;
+                }
+            }
+            return true;
+        }
+
+        let matches = self.search_matches();
+        if !matches.is_empty() {
+            let sel = self.search_selected_idx.min(matches.len() - 1);
+            if let Some(r) = layout.action_open {
+                if r.contains(x, y) {
+                    self.execute_search_entry(&matches[sel], false);
+                    return true;
+                }
+            }
+            if let Some(r) = layout.action_admin {
+                if r.contains(x, y) {
+                    self.execute_search_entry(&matches[sel], false);
+                    return true;
+                }
+            }
+            if let Some(r) = layout.action_location {
+                if r.contains(x, y) {
+                    self.execute_search_entry(&matches[sel], true);
+                    return true;
+                }
+            }
+            for (idx, r) in &layout.result_rows {
+                if r.contains(x, y) {
+                    if self.search_selected_idx == *idx {
+                        self.execute_search_entry(&matches[*idx], false);
+                    } else {
+                        self.search_selected_idx = *idx;
+                    }
+                    return true;
+                }
+            }
+        }
+        true
+    }
+
+    fn draw_search_flyout(&self, surf: &mut Surface) {
+        if !self.search_open || !matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+            return;
+        }
+        let layout = self.search_flyout_layout();
+        let is_win11 = self.edition == WindowsEdition::Win11;
+        let panel = layout.panel;
+
+        let (bg, border, fg_primary, fg_muted, card_bg, hover_bg, accent, divider) = if is_win11 {
+            (
+                Rgba8::new(0xF3, 0xF3, 0xF3, 0xF8),
+                Rgba8::new(0xD6, 0xD6, 0xD6, 0xFF),
+                Rgba8::new(0x18, 0x18, 0x18, 0xFF),
+                Rgba8::new(0x5E, 0x5E, 0x5E, 0xFF),
+                Rgba8::new(0xFA, 0xFA, 0xFA, 0xFF),
+                Rgba8::new(0xE8, 0xF0, 0xFA, 0xFF),
+                Rgba8::new(0x00, 0x67, 0xC0, 0xFF),
+                Rgba8::new(0xE0, 0xE0, 0xE0, 0xFF),
+            )
+        } else {
+            (
+                Rgba8::new(0x1F, 0x1F, 0x1F, 0xF8),
+                Rgba8::new(0x3D, 0x3D, 0x3D, 0xFF),
+                Rgba8::new(0xF5, 0xF5, 0xF5, 0xFF),
+                Rgba8::new(0xAA, 0xAA, 0xAA, 0xFF),
+                Rgba8::new(0x2B, 0x2B, 0x2B, 0xFF),
+                Rgba8::new(0x38, 0x38, 0x38, 0xFF),
+                Rgba8::new(0x00, 0x78, 0xD7, 0xFF),
+                Rgba8::new(0x36, 0x36, 0x36, 0xFF),
+            )
+        };
+
+        if is_win11 {
+            fill_rounded_rect_aa(
+                surf,
+                DwmRect::new(panel.x + 2, panel.y + 4, panel.w, panel.h),
+                8.0, 8.0, 8.0, 8.0,
+                Rgba8::new(0, 0, 0, 44),
+            );
+            fill_rounded_rect_aa(surf, panel, 8.0, 8.0, 8.0, 8.0, bg);
+            stroke_rounded_rect_aa(surf, panel, 8.0, 8.0, 8.0, 8.0, border);
+        } else {
+            fill_rect_alpha(surf, DwmRect::new(panel.x + 2, panel.y + 3, panel.w, panel.h), Rgba8::new(0, 0, 0, 56));
+            fill_rect_alpha(surf, panel, bg);
+            stroke_rect(surf, panel, border);
+        }
+
+        // Win 11 top rounded search input pill
+        if let Some(ir) = layout.input_rect {
+            fill_rounded_rect_aa(surf, ir, 17.0, 17.0, 17.0, 17.0, Rgba8::new(255, 255, 255, 255));
+            stroke_rounded_rect_aa(surf, ir, 17.0, 17.0, 17.0, 17.0, Rgba8::new(208, 208, 208, 255));
+            surf.fill_rect(DwmRect::new(ir.x + 14, ir.bottom() - 2, (ir.w - 28).max(8), 2), accent);
+            draw_icon_glyph_ft_or_sdf(
+                surf,
+                FontStyle::SegoeFluentIcons,
+                0xE721,
+                UiGlyph::SearchMagnifier,
+                DwmRect::new(ir.x + 10, ir.y + 8, 18, 18),
+                13.5,
+                1.6,
+                accent,
+            );
+            let text_x = ir.x + 34;
+            let text_y = center_text_y(ir, FontStyle::UiRegular, 12.5);
+            if self.search_query.is_empty() {
+                draw_text_ft(surf, text_x, text_y, FontStyle::UiRegular, 12.5, "Type here to search", fg_muted, ir.right() - 12);
+                if self.search_caret_visible() {
+                    surf.fill_rect(DwmRect::new(text_x, ir.y + 8, 1, ir.h - 16), fg_primary);
+                }
+            } else {
+                draw_text_ft(surf, text_x, text_y, FontStyle::UiRegular, 12.5, &self.search_query, fg_primary, ir.right() - 12);
+                if self.search_caret_visible() {
+                    let (qw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.5, &self.search_query);
+                    let cx = (text_x + qw.ceil() as i32 + 1).min(ir.right() - 10);
+                    surf.fill_rect(DwmRect::new(cx, ir.y + 8, 1, ir.h - 16), fg_primary);
+                }
+            }
+        }
+
+        // Filter tab strip
+        for (tab, label, r) in &layout.tabs {
+            let active = *tab == self.search_tab;
+            let hovered = r.contains(self.mouse_x, self.mouse_y);
+            if is_win11 {
+                if active {
+                    fill_rounded_rect_aa(surf, *r, 13.0, 13.0, 13.0, 13.0, accent);
+                } else if hovered {
+                    fill_rounded_rect_aa(surf, *r, 13.0, 13.0, 13.0, 13.0, hover_bg);
+                } else {
+                    fill_rounded_rect_aa(surf, *r, 13.0, 13.0, 13.0, 13.0, card_bg);
+                    stroke_rounded_rect_aa(surf, *r, 13.0, 13.0, 13.0, 13.0, divider);
+                }
+                let col = if active { Rgba8::new(255, 255, 255, 255) } else { fg_primary };
+                let (tw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.0, label);
+                draw_text_ft(
+                    surf,
+                    r.x + (r.w - tw.ceil() as i32) / 2,
+                    center_text_y(*r, FontStyle::UiRegular, 12.0),
+                    FontStyle::UiRegular,
+                    12.0,
+                    label,
+                    col,
+                    r.right() - 4,
+                );
+            } else {
+                if hovered && !active {
+                    fill_rect_alpha(surf, *r, Rgba8::new(255, 255, 255, 18));
+                }
+                let style = if active { FontStyle::UiBold } else { FontStyle::UiRegular };
+                let col = if active { fg_primary } else { fg_muted };
+                let (tw, _, _) = measure_text_ft(style, 12.0, label);
+                draw_text_ft(
+                    surf,
+                    r.x + (r.w - tw.ceil() as i32) / 2,
+                    center_text_y(*r, style, 12.0),
+                    style,
+                    12.0,
+                    label,
+                    col,
+                    r.right() - 2,
+                );
+                if active {
+                    surf.fill_rect(DwmRect::new(r.x + 2, r.bottom() - 3, r.w - 4, 3), accent);
+                }
+            }
+        }
+
+        let tab_bottom = layout.tabs.first().map(|(_, _, r)| r.bottom() + 4).unwrap_or(panel.y + 42);
+        surf.fill_rect(DwmRect::new(panel.x + 12, tab_bottom, panel.w - 24, 1), divider);
+
+        let query_empty = self.search_query.trim().is_empty();
+        if query_empty && self.search_tab == SearchFilterTab::All {
+            draw_text_ft(surf, panel.x + 18, tab_bottom + 8, FontStyle::UiBold, 12.5, "Top apps", fg_primary, panel.right() - 18);
+            let top_apps = self.search_top_apps();
+            for (idx, r) in &layout.top_app_tiles {
+                let Some(entry) = top_apps.get(*idx) else { continue };
+                let hovered = r.contains(self.mouse_x, self.mouse_y);
+                let selected = self.search_selected_idx == *idx;
+                let fill = if hovered || selected { hover_bg } else { card_bg };
+                if is_win11 {
+                    fill_rounded_rect_aa(surf, *r, 6.0, 6.0, 6.0, 6.0, fill);
+                    stroke_rounded_rect_aa(surf, *r, 6.0, 6.0, 6.0, 6.0, if selected { accent } else { divider });
+                } else {
+                    surf.fill_rect(*r, fill);
+                    stroke_rect(surf, *r, if selected { accent } else { divider });
+                }
+                if let Some(sp) = self.sprite_for_app(entry.icon_app) {
+                    blit_sprite_scaled(surf, sp, r.x + (r.w - 24) / 2, r.y + 10, 24, 24);
+                }
+                let (tw, _, _) = measure_text_ft(FontStyle::UiRegular, 11.0, entry.title);
+                let lx = (r.x + (r.w - tw.ceil() as i32) / 2).max(r.x + 4);
+                draw_text_ft(surf, lx, r.y + 42, FontStyle::UiRegular, 11.0, entry.title, fg_primary, r.right() - 4);
+            }
+
+            if let Some((_, first_recent)) = layout.recent_rows.first() {
+                draw_text_ft(surf, panel.x + 18, first_recent.y - 20, FontStyle::UiBold, 12.5, "Recent", fg_primary, panel.right() - 18);
+            }
+            let recents = self.search_recent_entries();
+            for (idx, r) in &layout.recent_rows {
+                let Some(entry) = recents.get(*idx) else { continue };
+                if r.contains(self.mouse_x, self.mouse_y) {
+                    if is_win11 {
+                        fill_rounded_rect_aa(surf, *r, 4.0, 4.0, 4.0, 4.0, hover_bg);
+                    } else {
+                        surf.fill_rect(*r, hover_bg);
+                    }
+                }
+                if let Some(sp) = self.sprite_for_app_16(entry.icon_app) {
+                    blit_sprite_scaled(surf, sp, r.x + 8, r.y + 7, 16, 16);
+                }
+                draw_text_ft(surf, r.x + 32, center_text_y(*r, FontStyle::UiRegular, 12.0), FontStyle::UiRegular, 12.0, entry.title, fg_primary, r.right() - 8);
+            }
+            return;
+        }
+
+        // Filtered results + right-hand Action Preview Pane
+        let matches = self.search_matches();
+        if self.search_tab == SearchFilterTab::Web {
+            draw_text_ft(surf, panel.x + 18, tab_bottom + 12, FontStyle::UiBold, 12.5, "Web", fg_primary, panel.right() - 18);
+            let msg = if query_empty {
+                "Type to search the web".to_string()
+            } else {
+                format!("Search the web for \"{}\"", self.search_query.trim())
+            };
+            draw_text_ft(surf, panel.x + 18, tab_bottom + 36, FontStyle::UiRegular, 12.0, &msg, fg_muted, panel.right() - 18);
+            return;
+        }
+
+        if matches.is_empty() {
+            draw_text_ft(surf, panel.x + 18, tab_bottom + 14, FontStyle::UiBold, 12.5, "No results found", fg_primary, panel.right() - 18);
+            let hint = format!("No local apps, settings, or documents matched \"{}\".", self.search_query.trim());
+            draw_text_ft(surf, panel.x + 18, tab_bottom + 36, FontStyle::UiRegular, 11.5, &hint, fg_muted, panel.right() - 18);
+            return;
+        }
+
+        let sel = self.search_selected_idx.min(matches.len() - 1);
+        draw_text_ft(surf, panel.x + 14, tab_bottom + 8, FontStyle::UiBold, 12.0, "Best match", fg_primary, panel.right() - 14);
+
+        let mut last_cat: Option<SearchMatchCategory> = None;
+        for (idx, r) in &layout.result_rows {
+            let Some(entry) = matches.get(*idx) else { continue };
+            if *idx > 0 && last_cat != Some(entry.category) {
+                draw_text_ft(surf, r.x + 4, r.y - 16, FontStyle::UiBold, 11.0, entry.category.section_header(), fg_muted, r.right());
+                last_cat = Some(entry.category);
+            }
+            let is_sel = *idx == sel;
+            let hovered = r.contains(self.mouse_x, self.mouse_y);
+            if is_sel {
+                let c = if is_win11 { hover_bg } else { accent };
+                if is_win11 {
+                    fill_rounded_rect_aa(surf, *r, 5.0, 5.0, 5.0, 5.0, c);
+                } else {
+                    surf.fill_rect(*r, c);
+                }
+            } else if hovered {
+                if is_win11 {
+                    fill_rounded_rect_aa(surf, *r, 5.0, 5.0, 5.0, 5.0, hover_bg);
+                } else {
+                    surf.fill_rect(*r, hover_bg);
+                }
+            }
+            let row_fg = if is_sel && !is_win11 { Rgba8::new(255, 255, 255, 255) } else { fg_primary };
+            let row_sub = if is_sel && !is_win11 { Rgba8::new(224, 236, 248, 255) } else { fg_muted };
+            let icon_sz: i32 = if *idx == 0 { 28 } else { 18 };
+            if let Some(sp) = self.sprite_for_app(entry.icon_app) {
+                blit_sprite_scaled(surf, sp, r.x + 8, r.y + (r.h - icon_sz) / 2, icon_sz as u32, icon_sz as u32);
+            }
+            if *idx == 0 {
+                draw_text_ft(surf, r.x + 44, r.y + 8, FontStyle::UiBold, 12.5, entry.title, row_fg, r.right() - 8);
+                draw_text_ft(surf, r.x + 44, r.y + 26, FontStyle::UiRegular, 11.0, entry.category.label(), row_sub, r.right() - 8);
+            } else {
+                draw_text_ft(surf, r.x + 34, center_text_y(*r, FontStyle::UiRegular, 12.0), FontStyle::UiRegular, 12.0, entry.title, row_fg, r.right() - 8);
+            }
+        }
+
+        // Right-hand Action Preview Pane
+        if let Some(pane) = layout.preview_pane {
+            if is_win11 {
+                fill_rounded_rect_aa(surf, pane, 6.0, 6.0, 6.0, 6.0, card_bg);
+                stroke_rounded_rect_aa(surf, pane, 6.0, 6.0, 6.0, 6.0, divider);
+            } else {
+                surf.fill_rect(pane, card_bg);
+                stroke_rect(surf, pane, divider);
+            }
+            let entry = &matches[sel];
+            if let Some(sp) = self.sprite_for_app(entry.icon_app) {
+                blit_sprite_scaled(surf, sp, pane.x + (pane.w - 32) / 2, pane.y + 18, 32, 32);
+            }
+            let (tw, _, _) = measure_text_ft(FontStyle::UiBold, 13.0, entry.title);
+            let tx = (pane.x + (pane.w - tw.ceil() as i32) / 2).max(pane.x + 8);
+            draw_text_ft(surf, tx, pane.y + 58, FontStyle::UiBold, 13.0, entry.title, fg_primary, pane.right() - 8);
+            let type_s = entry.category.label();
+            let (sw, _, _) = measure_text_ft(FontStyle::UiRegular, 11.0, type_s);
+            let sx = (pane.x + (pane.w - sw.ceil() as i32) / 2).max(pane.x + 8);
+            draw_text_ft(surf, sx, pane.y + 78, FontStyle::UiRegular, 11.0, type_s, fg_muted, pane.right() - 8);
+
+            surf.fill_rect(DwmRect::new(pane.x + 12, pane.y + 100, (pane.w - 24).max(20), 1), divider);
+
+            let actions: [(Option<DwmRect>, &str); 3] = [
+                (layout.action_open, "Open"),
+                (layout.action_admin, "Run as administrator"),
+                (layout.action_location, "Open file location"),
+            ];
+            for (opt_r, label) in actions {
+                let Some(ar) = opt_r else { continue };
+                if ar.contains(self.mouse_x, self.mouse_y) {
+                    if is_win11 {
+                        fill_rounded_rect_aa(surf, ar, 4.0, 4.0, 4.0, 4.0, hover_bg);
+                    } else {
+                        surf.fill_rect(ar, hover_bg);
+                    }
+                }
+                draw_text_ft(surf, ar.x + 10, center_text_y(ar, FontStyle::UiRegular, 12.0), FontStyle::UiRegular, 12.0, label, fg_primary, ar.right() - 8);
             }
         }
     }
@@ -4388,7 +5290,7 @@ impl NativeWinEngine {
             "Help",
             None,
             false,
-            Some(PopupMenuAction::OpenApp(NativeAppKind::AboutWindows)),
+            Some(PopupMenuAction::OpenApp(NativeAppKind::HelpAndSupport)),
         ));
         y += row_h;
         rows.push((
@@ -4606,6 +5508,7 @@ impl NativeWinEngine {
                 for (dy, loc) in places {
                     out.push((DwmRect::new(rx, menu.y + dy, rw, 23), PopupMenuAction::OpenExplorerAt(loc)));
                 }
+                out.push((DwmRect::new(rx, menu.y + 284, rw, 23), PopupMenuAction::OpenApp(NativeAppKind::HelpAndSupport)));
                 out.push((DwmRect::new(rx, menu.y + 332, rw, 23), PopupMenuAction::OpenApp(NativeAppKind::RunDialog)));
                 out.push((
                     DwmRect::new(menu.x + 6, menu.bottom() - 72, 178, 28),
@@ -4639,7 +5542,7 @@ impl NativeWinEngine {
                 for (dy, loc) in places {
                     out.push((DwmRect::new(rx, menu.y + dy, rw, 24), PopupMenuAction::OpenExplorerAt(loc)));
                 }
-                out.push((DwmRect::new(rx, menu.y + 290, rw, 24), PopupMenuAction::OpenApp(NativeAppKind::RunDialog)));
+                out.push((DwmRect::new(rx, menu.y + 290, rw, 24), PopupMenuAction::OpenApp(NativeAppKind::HelpAndSupport)));
             }
             WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
                 // Left rail clickable targets (Documents, Settings, Power)
@@ -4782,6 +5685,7 @@ impl NativeWinEngine {
                     (356, 214)
                 }
             }
+            NativeAppKind::HelpAndSupport => (600, 440),
         };
         let w = dw.min(self.width as i32 - 8).max(240);
         let h = dh.min(work_h - 8).max(156);
@@ -4876,6 +5780,7 @@ impl NativeWinEngine {
             title,
             bounds: DwmRect::new(x, y, w, h),
             pre_snap_bounds: None,
+            pre_max_bounds: None,
             minimized: false,
             cmd_lines,
             cmd_input: String::new(),
@@ -4982,26 +5887,39 @@ impl NativeWinEngine {
                 let m = Win7FrameMetrics::compute(b, maximized);
                 (m.min_btn, m.max_btn, m.close_btn, m.client_rect, m.caption_height)
             }
-            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
-                let tb_h = 32;
-                let bw = 46;
-                let bh = 31;
+            WindowsEdition::Win8 | WindowsEdition::Win81 => {
+                let tb_h = 30;
+                let border = 8;
                 let by = b.y + 1;
-                let close = DwmRect::new(b.x + b.w - 1 - bw, by, bw, bh);
-                let max = DwmRect::new(close.x - bw, by, bw, bh);
-                let min = DwmRect::new(max.x - bw, by, bw, bh);
-                let client = DwmRect::new(b.x + 1, b.y + tb_h, (b.w - 2).max(1), (b.h - tb_h - 1).max(1));
+                let bh = 20;
+                let close = DwmRect::new(b.x + b.w - border - 45, by, 45, bh);
+                let max = DwmRect::new(close.x - 26, by, 26, bh);
+                let min = DwmRect::new(max.x - 26, by, 26, bh);
+                let client = DwmRect::new(
+                    b.x + border,
+                    b.y + tb_h,
+                    (b.w - border * 2).max(1),
+                    (b.h - tb_h - border).max(1),
+                );
                 (min, max, close, client, tb_h)
             }
-            WindowsEdition::Win11 => {
+            WindowsEdition::Win10 | WindowsEdition::Win11 => {
+                let work_h = (self.height as i32 - self.taskbar_height()).max(120);
+                let maximized = b.x == 0 && b.y == 0 && b.w == self.width as i32 && b.h == work_h;
+                let border = if maximized { 0 } else { 1 };
                 let tb_h = 32;
                 let bw = 46;
-                let bh = 31;
-                let by = b.y + 1;
-                let close = DwmRect::new(b.x + b.w - 1 - bw, by, bw, bh);
+                let bh = tb_h - border;
+                let by = b.y + border;
+                let close = DwmRect::new(b.x + b.w - border - bw, by, bw, bh);
                 let max = DwmRect::new(close.x - bw, by, bw, bh);
                 let min = DwmRect::new(max.x - bw, by, bw, bh);
-                let client = DwmRect::new(b.x + 1, b.y + tb_h, (b.w - 2).max(1), (b.h - tb_h - 1).max(1));
+                let client = DwmRect::new(
+                    b.x + border,
+                    b.y + tb_h,
+                    (b.w - border * 2).max(1),
+                    (b.h - tb_h - border).max(1),
+                );
                 (min, max, close, client, tb_h)
             }
             WindowsEdition::Win31 => {
@@ -5018,7 +5936,8 @@ impl NativeWinEngine {
             }
             _ => {
                 let m = FrameMetrics::for_style(self.dwm_style(), b, false);
-                (m.min_btn, m.max_btn, m.close_btn, m.client_rect, m.titlebar_height as i32)
+                let tb_h = (m.client_rect.y - b.y).max(m.titlebar_height as i32);
+                (m.min_btn, m.max_btn, m.close_btn, m.client_rect, tb_h)
             }
         }
     }
@@ -5332,6 +6251,7 @@ impl NativeWinEngine {
             self.hover_transitions.clear_pressed();
         }
         if self.is_start_menu_open()
+            || self.search_open
             || self.popup_menu.is_some()
             || self.alt_tab_active
             || self.clock_flyout_open
@@ -6204,7 +7124,7 @@ impl NativeWinEngine {
             ],
             5 => vec![
                 // Help
-                PopupMenuItem::item("Help and Support Center", "F1", PopupMenuAction::NoOp),
+                PopupMenuItem::item("Help and Support Center", "F1", PopupMenuAction::OpenApp(NativeAppKind::HelpAndSupport)),
                 PopupMenuItem::sep(),
                 PopupMenuItem::item("About Windows", "", PopupMenuAction::OpenApp(NativeAppKind::AboutWindows)),
             ],
@@ -6225,7 +7145,7 @@ impl NativeWinEngine {
             ],
             7 => vec![
                 // Win11 + New menu
-                PopupMenuItem::item("Folder", "", PopupMenuAction::NoOp),
+                PopupMenuItem::item("Folder", "", PopupMenuAction::ExplorerNewFolder(win_id)),
                 PopupMenuItem::item("Shortcut", "", PopupMenuAction::NoOp),
                 PopupMenuItem::sep(),
                 PopupMenuItem::item("Text Document", "", PopupMenuAction::OpenApp(NativeAppKind::Notepad)),
@@ -6599,8 +7519,29 @@ impl NativeWinEngine {
         if start_rect.w > 0 && start_rect.contains(x, y) {
             self.captured_start_btn = true;
             self.close_all_tray_flyouts();
+            self.close_search_flyout();
             self.toggle_start_menu();
             return;
+        }
+
+        if let Some(sr) = self.taskbar_search_rect() {
+            if sr.contains(x, y) {
+                self.close_all_tray_flyouts();
+                self.set_start_menu_open(false);
+                self.popup_menu = None;
+                if self.edition == WindowsEdition::Win11 && self.search_open {
+                    self.close_search_flyout();
+                } else {
+                    self.search_open = true;
+                }
+                return;
+            }
+        }
+
+        if self.search_open {
+            if self.handle_search_flyout_click(x, y) {
+                return;
+            }
         }
 
         if self.is_start_menu_open() {
@@ -6789,10 +7730,13 @@ impl NativeWinEngine {
                 return;
             }
             self.close_all_tray_flyouts();
-            // Win7/Vista: Show Desktop 15px glass sliver on far right toggles minimize/restore all windows.
-            if matches!(self.edition, WindowsEdition::Win7 | WindowsEdition::WinVista)
-                && x >= self.width as i32 - WIN7_SHOW_DESKTOP_W
-            {
+            // Show Desktop sliver on far right toggles minimize/restore all windows (Win7/Vista 15px, Win8/8.1/10/11 6px).
+            let show_desktop_w = match self.edition {
+                WindowsEdition::Win7 | WindowsEdition::WinVista => WIN7_SHOW_DESKTOP_W,
+                WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win10 | WindowsEdition::Win11 => 6,
+                _ => 0,
+            };
+            if show_desktop_w > 0 && x >= self.width as i32 - show_desktop_w {
                 let any_visible = self.windows.iter().any(|w| !w.minimized);
                 for w in &mut self.windows {
                     w.minimized = any_visible;
@@ -8721,6 +9665,36 @@ impl NativeWinEngine {
     }
 
     fn handle_char_input(&mut self, ch: char) {
+        if self.search_open {
+            match ch {
+                '\r' | '\n' => {
+                    let chosen = if self.search_query.trim().is_empty() && self.search_tab == SearchFilterTab::All {
+                        let top = self.search_top_apps();
+                        top.get(self.search_selected_idx.min(top.len().saturating_sub(1))).cloned()
+                    } else {
+                        let matches = self.search_matches();
+                        matches.get(self.search_selected_idx.min(matches.len().saturating_sub(1))).cloned()
+                    };
+                    if let Some(entry) = chosen {
+                        self.execute_search_entry(&entry, false);
+                    } else {
+                        self.close_search_flyout();
+                    }
+                }
+                '\x08' => {
+                    self.search_query.pop();
+                    self.search_selected_idx = 0;
+                }
+                c if !c.is_control() => {
+                    if self.search_query.len() < 64 {
+                        self.search_query.push(c);
+                        self.search_selected_idx = 0;
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.is_start_menu_open()
             && matches!(
                 self.edition,
@@ -9244,8 +10218,17 @@ impl NativeWinEngine {
                             PopupMenuItem::item("Modify...", "Enter", PopupMenuAction::RegeditEditValue(win_id)),
                             PopupMenuItem::item("Delete", "Del", PopupMenuAction::RegeditDelete(win_id)),
                         ],
-                        _ => vec![
+                        2 => vec![
                             PopupMenuItem::item("Refresh", "F5", PopupMenuAction::NoOp),
+                        ],
+                        3 => vec![
+                            PopupMenuItem::disabled("Add to Favorites...", ""),
+                            PopupMenuItem::disabled("Remove Favorite...", ""),
+                        ],
+                        _ => vec![
+                            PopupMenuItem::item("Help Topics", "F1", PopupMenuAction::OpenApp(NativeAppKind::HelpAndSupport)),
+                            PopupMenuItem::sep(),
+                            PopupMenuItem::item("About Registry Editor", "", PopupMenuAction::OpenApp(NativeAppKind::AboutWindows)),
                         ],
                     };
                     self.open_popup_clamped(PopupMenu {
@@ -9707,7 +10690,7 @@ impl NativeWinEngine {
                 .get("administrative-tools")
                 .or(self.assets.icon_control_panel.as_ref())
                 .or(self.assets.icon_computer.as_ref()),
-            NativeAppKind::AboutWindows | NativeAppKind::DxDiag => {
+            NativeAppKind::AboutWindows | NativeAppKind::DxDiag | NativeAppKind::HelpAndSupport => {
                 self.assets.icon_computer.as_ref().or(self.assets.icon_start_flag.as_ref())
             }
         }
@@ -9749,7 +10732,7 @@ impl NativeWinEngine {
                 .assets
                 .cpl_icon_16(&["administrative-tools"])
                 .or_else(|| self.assets.icon_16(&["control-panel", "computer"])),
-            NativeAppKind::AboutWindows | NativeAppKind::DxDiag => {
+            NativeAppKind::AboutWindows | NativeAppKind::DxDiag | NativeAppKind::HelpAndSupport => {
                 self.assets.icon_16(&["computer", "information"])
             }
         };
@@ -9833,15 +10816,20 @@ impl NativeWinEngine {
 
             if let Some(sp) = self.sprite_for_desktop_item(icon) {
                 if !is_classic_or_xp {
-                    for &(ox, oy, a) in &[
-                        (-1, 1, 220u8),
-                        (1, 1, 235u8),
-                        (0, 2, 240u8),
-                        (1, 2, 240u8),
-                        (2, 2, 220u8),
-                        (1, 3, 210u8),
-                        (2, 3, 195u8),
-                    ] {
+                    let sprite_shadows: &[(i32, i32, u8)] = if self.edition == WindowsEdition::Win11 {
+                        &[(0, 1, 55u8), (0, 2, 38u8)]
+                    } else {
+                        &[
+                            (-1, 1, 220u8),
+                            (1, 1, 235u8),
+                            (0, 2, 240u8),
+                            (1, 2, 240u8),
+                            (2, 2, 220u8),
+                            (1, 3, 210u8),
+                            (2, 3, 195u8),
+                        ]
+                    };
+                    for &(ox, oy, a) in sprite_shadows {
                         blit_sprite_tinted(
                             surf,
                             sp,
@@ -9894,6 +10882,29 @@ impl NativeWinEngine {
                     draw_text_ft(surf, tx, ty, font_style, font_px, line, dm.label_color, surf.width as i32 - 2);
                 } else if icon.selected && is_classic_or_xp {
                     draw_text_ft(surf, tx, ty, font_style, font_px, line, Rgba8::new(255, 255, 255, 255), surf.width as i32 - 2);
+                } else if self.edition == WindowsEdition::Win11 {
+                    let label_shadow = DrawShadowTextParams {
+                        enabled: true,
+                        kernel: ShadowKernelSize::Gaussian3x3,
+                        primary_offset_x: 0,
+                        primary_offset_y: 1,
+                        secondary_offset_x: 0,
+                        secondary_offset_y: 2,
+                        secondary_weight: 90,
+                        shadow_color: Rgba8::new(0, 0, 0, 115),
+                        intensity_fp8: 220,
+                    };
+                    draw_text_shadow_gaussian_ft(
+                        surf,
+                        tx,
+                        ty,
+                        font_style,
+                        font_px,
+                        line,
+                        dm.label_color,
+                        &label_shadow,
+                        surf.width as i32 - 2,
+                    );
                 } else {
                     for &(ox, oy, a) in &[(-1, 1, 230u8), (0, 1, 245u8), (1, 1, 245u8), (0, 2, 225u8), (1, 2, 225u8)] {
                         draw_text_ft(
@@ -10108,7 +11119,7 @@ impl NativeWinEngine {
                     );
 
                     // Real 21x21 Luna captionbutton.bmp / closebutton.bmp + real 13x13 glyphs (with fallback)
-                    let is_maximized = win.pre_snap_bounds.is_some();
+                    let is_maximized = win.pre_max_bounds.is_some();
                     let max_kind = if is_maximized { 3 } else { 1 };
                     let drew_real_btns = if let Some(lr) = luna_real {
                         if let (Some(cap_bg), Some(cls_bg)) = (lr.caption_button.as_ref(), lr.close_button.as_ref()) {
@@ -10304,13 +11315,19 @@ impl NativeWinEngine {
                 }
                 WindowsEdition::Win8 | WindowsEdition::Win81 => {
                     // Windows 8.1 flat colored frame (centered title, 8px borders, 45x20 red Close + 26x20 Min/Max).
-                    draw_drop_shadow(surf, b, 0.0, 14, if active { 86 } else { 46 });
+                    let work_h = (self.height as i32 - self.taskbar_height()).max(120);
+                    let is_maximized = win.pre_max_bounds.is_some()
+                        || (b.x == 0 && b.y == 0 && b.w == self.width as i32 && b.h == work_h);
+                    if !is_maximized {
+                        draw_drop_shadow(surf, b, 0.0, 14, if active { 86 } else { 46 });
+                    }
                     let to_win81_btn = |st: ButtonState| match st {
                         ButtonState::Pressed => Win81CaptionButtonState::Pressed,
                         ButtonState::Hover => Win81CaptionButtonState::Hovered,
                         _ => Win81CaptionButtonState::Normal,
                     };
                     let mut params = Win81WindowFrameParams::new(0, 0, b.w, b.h, &win.title, active);
+                    params.maximized = is_maximized;
                     params.min_state = to_win81_btn(min_state);
                     params.max_state = to_win81_btn(max_state);
                     params.close_state = to_win81_btn(close_state);
@@ -10324,30 +11341,44 @@ impl NativeWinEngine {
                     }
                 }
                 WindowsEdition::Win10 => {
-                    draw_drop_shadow(surf, b, 0.0, 16, if active { 96 } else { 50 });
+                    let work_h = (self.height as i32 - self.taskbar_height()).max(120);
+                    let is_maximized = win.pre_max_bounds.is_some()
+                        || (b.x == 0 && b.y == 0 && b.w == self.width as i32 && b.h == work_h);
+                    if !is_maximized {
+                        draw_drop_shadow(surf, b, 0.0, 16, if active { 96 } else { 50 });
+                    }
                     let tb_bg = if active { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(242, 242, 242, 255) };
                     surf.fill_rect(b, tb_bg);
-                    let border_col = if active { Rgba8::new(0, 120, 215, 255) } else { Rgba8::new(112, 112, 112, 255) };
-                    stroke_rect(surf, b, border_col);
+                    if !is_maximized {
+                        let border_col = if active { Rgba8::new(0, 120, 215, 255) } else { Rgba8::new(112, 112, 112, 255) };
+                        stroke_rect(surf, b, border_col);
+                    }
 
-                    let icon_r = FrameMetrics::icon_rect(DwmStyle::Acrylic10, b, false);
+                    let icon_r = FrameMetrics::icon_rect(DwmStyle::Acrylic10, b, is_maximized);
                     if let Some(sp) = self.sprite_for_app_16(win.app) {
                         blit_sprite_scaled(surf, sp, icon_r.x, icon_r.y, icon_r.w as u32, icon_r.h as u32);
                     }
                     let title_col = if active { Rgba8::new(16, 16, 16, 255) } else { Rgba8::new(112, 112, 112, 255) };
                     draw_text_ft(surf, b.x + 30, b.y + 9, FontStyle::UiRegular, 12.0, &win.title, title_col, min_btn.x - 8);
 
-                    let max_kind = if win.pre_snap_bounds.is_some() { 3 } else { 1 };
-                    draw_modern_caption_btn_for(surf, min_btn, 0, min_state, false, FontStyle::SegoeMdl2);
-                    draw_modern_caption_btn_for(surf, max_btn, max_kind, max_state, false, FontStyle::SegoeMdl2);
-                    draw_modern_caption_btn_for(surf, close_btn, 2, close_state, false, FontStyle::SegoeMdl2);
+                    let max_kind = if is_maximized { 3 } else { 1 };
+                    draw_modern_caption_btn_for(surf, min_btn, 0, min_state, false, active, FontStyle::SegoeMdl2);
+                    draw_modern_caption_btn_for(surf, max_btn, max_kind, max_state, false, active, FontStyle::SegoeMdl2);
+                    draw_modern_caption_btn_for(surf, close_btn, 2, close_state, false, active, FontStyle::SegoeMdl2);
                 }
                 WindowsEdition::Win11 => {
                     // Light Mica window matching Windows 11 Light Bloom desktop
-                    draw_drop_shadow(surf, b, 8.0, 20, if active { 104 } else { 54 });
+                    let work_h = (self.height as i32 - self.taskbar_height()).max(120);
+                    let is_maximized = win.pre_max_bounds.is_some()
+                        || (b.x == 0 && b.y == 0 && b.w == self.width as i32 && b.h == work_h);
                     let mica_bg = if active { Rgba8::new(238, 243, 249, 255) } else { Rgba8::new(243, 243, 243, 255) };
-                    fill_rounded_rect_aa(surf, b, 8.0, 8.0, 8.0, 8.0, mica_bg);
-                    stroke_rounded_rect_aa(surf, b, 8.0, 8.0, 8.0, 8.0, Rgba8::new(0, 0, 0, if active { 34 } else { 20 }));
+                    if is_maximized {
+                        surf.fill_rect(b, mica_bg);
+                    } else {
+                        draw_drop_shadow(surf, b, 8.0, 20, if active { 82 } else { 44 });
+                        fill_rounded_rect_aa(surf, b, 8.0, 8.0, 8.0, 8.0, mica_bg);
+                        stroke_rounded_rect_aa(surf, b, 8.0, 8.0, 8.0, 8.0, Rgba8::new(0, 0, 0, if active { 34 } else { 20 }));
+                    }
 
                     if win.app == NativeAppKind::Explorer {
                         // Win11 Light Mica Explorer Tabs bar in titlebar
@@ -10367,7 +11398,7 @@ impl NativeWinEngine {
                         }
                         draw_icon_glyph_ft_or_sdf(surf, FontStyle::SegoeFluentIcons, 0xE710, UiGlyph::Plus, plus_r, 12.0, 1.4, Rgba8::new(48, 48, 48, 255));
                     } else {
-                        let icon_r = FrameMetrics::icon_rect(DwmStyle::Mica11, b, false);
+                        let icon_r = FrameMetrics::icon_rect(DwmStyle::Mica11, b, is_maximized);
                         if let Some(sp) = self.sprite_for_app_16(win.app) {
                             blit_sprite_scaled(surf, sp, icon_r.x, icon_r.y, icon_r.w as u32, icon_r.h as u32);
                         }
@@ -10375,10 +11406,10 @@ impl NativeWinEngine {
                         draw_text_ft(surf, b.x + 30, b.y + 9, FontStyle::UiRegular, 12.0, &win.title, title_col, min_btn.x - 8);
                     }
 
-                    let max_kind = if win.pre_snap_bounds.is_some() { 3 } else { 1 };
-                    draw_modern_caption_btn_for(surf, min_btn, 0, min_state, false, FontStyle::SegoeFluentIcons);
-                    draw_modern_caption_btn_for(surf, max_btn, max_kind, max_state, false, FontStyle::SegoeFluentIcons);
-                    draw_modern_caption_btn_for(surf, close_btn, 2, close_state, false, FontStyle::SegoeFluentIcons);
+                    let max_kind = if is_maximized { 3 } else { 1 };
+                    draw_modern_caption_btn_for(surf, min_btn, 0, min_state, false, active, FontStyle::SegoeFluentIcons);
+                    draw_modern_caption_btn_for(surf, max_btn, max_kind, max_state, false, active, FontStyle::SegoeFluentIcons);
+                    draw_modern_caption_btn_for(surf, close_btn, 2, close_state, false, active, FontStyle::SegoeFluentIcons);
                 }
                 WindowsEdition::Win31 => {
                     // Authentic Windows 1.01/2.03/3.0/3.1 bordered window: left [-] system box + right [▼][▲]
@@ -10459,7 +11490,7 @@ impl NativeWinEngine {
                     }
                     let title_fg = if active { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(212, 208, 200, 255) };
                     draw_text_ft(surf, b.x + border + 20, b.y + border + 3, edition_ui_bold(self.edition), 11.0, &win.title, title_fg, min_btn.x - 4);
-                    let max_kind = if win.pre_snap_bounds.is_some() { 3 } else { 1 };
+                    let max_kind = if win.pre_max_bounds.is_some() { 3 } else { 1 };
                     for (btn, kind, st) in [
                         (min_btn, 0u8, min_state),
                         (max_btn, max_kind, max_state),
@@ -10673,6 +11704,9 @@ impl NativeWinEngine {
             }
             NativeAppKind::AboutWindows => {
                 self.draw_about_windows_client(surf, win, client);
+            }
+            NativeAppKind::HelpAndSupport => {
+                self.draw_help_and_support_client(surf, client);
             }
             NativeAppKind::Regedit => {
                 self.draw_regedit_client(surf, win, client);
@@ -11792,6 +12826,73 @@ impl NativeWinEngine {
             let (tw, _, _) = measure_text_ft(if is_default { bold_f } else { reg_f }, 11.5, label);
             let tx = btn_r.x + ((btn_r.w as f32 - tw) * 0.5).round() as i32;
             draw_text_ft(surf, tx, btn_r.y + 5, if is_default { bold_f } else { reg_f }, 11.5, label, txt_col, btn_r.right() - 2);
+        }
+    }
+
+    fn draw_help_and_support_client(&self, surf: &mut Surface, client: DwmRect) {
+        let is_classic = is_classic_edition(self.edition);
+        let is_xp = self.edition == WindowsEdition::WinXp;
+        let bg = if is_classic {
+            Rgba8::new(255, 255, 255, 255)
+        } else {
+            Rgba8::new(248, 250, 253, 255)
+        };
+        surf.fill_rect(client, bg);
+
+        let hdr = DwmRect::new(client.x, client.y, client.w, 56);
+        let hdr_col = match self.edition {
+            WindowsEdition::Win11 | WindowsEdition::Win10 => Rgba8::new(0, 103, 192, 255),
+            WindowsEdition::Win8 | WindowsEdition::Win81 => Rgba8::new(0, 114, 198, 255),
+            WindowsEdition::Win7 | WindowsEdition::WinVista => Rgba8::new(28, 92, 168, 255),
+            WindowsEdition::WinXp => Rgba8::new(36, 94, 219, 255),
+            _ => Rgba8::new(0, 0, 128, 255),
+        };
+        surf.fill_rect(hdr, hdr_col);
+        let bold_f = edition_ui_bold(self.edition);
+        let reg_f = edition_ui_regular(self.edition);
+        let (banner_title, _, _) = winver_details(self.edition, self.sub_edition);
+        draw_text_ft(
+            surf,
+            hdr.x + 18,
+            hdr.y + 10,
+            bold_f,
+            16.0,
+            NativeAppKind::HelpAndSupport.title(self.edition),
+            Rgba8::new(255, 255, 255, 255),
+            hdr.right() - 16,
+        );
+        draw_text_ft(
+            surf,
+            hdr.x + 18,
+            hdr.y + 32,
+            reg_f,
+            11.5,
+            banner_title,
+            Rgba8::new(224, 236, 252, 255),
+            hdr.right() - 16,
+        );
+
+        let topics: &[(&str, &str)] = &[
+            ("Getting started with Windows", "Learn how to navigate the desktop, Start menu, taskbar, and windows."),
+            ("Working with files and folders", "Browse drives in File Explorer, switch views, and create new folders."),
+            ("Customizing your display", "Change desktop wallpaper, screen resolution, and taskbar settings."),
+            ("Keyboard shortcuts", "Use Alt+Tab, Ctrl+Shift+N, Alt+F4, and F1 across built-in applications."),
+            ("System tools and diagnostics", "Inspect processes in Task Manager, edit settings in Registry Editor, or open Command Prompt."),
+        ];
+        let mut y = hdr.bottom() + 18;
+        let heading_col = if is_xp || is_classic {
+            Rgba8::new(0, 51, 153, 255)
+        } else {
+            Rgba8::new(0, 90, 158, 255)
+        };
+        let body_col = Rgba8::new(56, 60, 68, 255);
+        for (title, desc) in topics {
+            if y + 48 > client.bottom() - 12 {
+                break;
+            }
+            draw_text_ft(surf, client.x + 22, y, bold_f, 12.5, title, heading_col, client.right() - 20);
+            draw_text_ft(surf, client.x + 22, y + 18, reg_f, 11.5, desc, body_col, client.right() - 20);
+            y += 52;
         }
     }
 
@@ -13746,8 +14847,13 @@ impl NativeWinEngine {
 
                 // Light rounded Search pill
                 let pill = DwmRect::new(start.x + start.w + 6, ty + 9, 136, 30);
+                let pill_border = if self.search_open {
+                    Rgba8::new(0x00, 0x67, 0xC0, 255)
+                } else {
+                    Rgba8::new(138, 138, 138, 255)
+                };
                 fill_rounded_rect_aa(surf, pill, 15.0, 15.0, 15.0, 15.0, Rgba8::new(255, 255, 255, 255));
-                stroke_rounded_rect_aa(surf, pill, 15.0, 15.0, 15.0, 15.0, Rgba8::new(138, 138, 138, 255));
+                stroke_rounded_rect_aa(surf, pill, 15.0, 15.0, 15.0, 15.0, pill_border);
                 draw_icon_glyph_ft_or_sdf(
                     surf,
                     FontStyle::SegoeFluentIcons,
@@ -13756,9 +14862,14 @@ impl NativeWinEngine {
                     DwmRect::new(pill.x + 10, pill.y + 6, 18, 18),
                     13.5,
                     1.8,
-                    Rgba8::new(26, 26, 26, 255),
+                    if self.search_open { Rgba8::new(0x00, 0x67, 0xC0, 255) } else { Rgba8::new(26, 26, 26, 255) },
                 );
-                draw_text_ft(surf, pill.x + 34, pill.y + 8, FontStyle::UiRegular, 12.0, "Search", Rgba8::new(32, 32, 32, 255), pill.right() - 8);
+                let pill_text = if self.search_open && !self.search_query.is_empty() {
+                    self.search_query.as_str()
+                } else {
+                    "Search"
+                };
+                draw_text_ft(surf, pill.x + 34, pill.y + 8, FontStyle::UiRegular, 12.0, pill_text, Rgba8::new(32, 32, 32, 255), pill.right() - 8);
 
                 // Task View button
                 let tv = DwmRect::new(pill.right() + 6, ty + 4, 40, 40);
@@ -13883,7 +14994,12 @@ impl NativeWinEngine {
                     // Authentic 240x36 white "Type here to search" box at x=48, y=ty+2
                     let sb = DwmRect::new(48, ty + 2, 240, 36);
                     surf.fill_rect(sb, Rgba8::new(255, 255, 255, 255));
-                    stroke_rect(surf, sb, Rgba8::new(212, 212, 212, 255));
+                    if self.search_open {
+                        stroke_rect(surf, sb, Rgba8::new(0x00, 0x78, 0xD7, 255));
+                        surf.fill_rect(DwmRect::new(sb.x + 1, sb.bottom() - 2, sb.w - 2, 1), Rgba8::new(0x00, 0x78, 0xD7, 255));
+                    } else {
+                        stroke_rect(surf, sb, Rgba8::new(212, 212, 212, 255));
+                    }
                     draw_icon_glyph_ft_or_sdf(
                         surf,
                         FontStyle::SegoeMdl2,
@@ -13892,9 +15008,21 @@ impl NativeWinEngine {
                         DwmRect::new(sb.x + 12, sb.y + 9, 18, 18),
                         14.0,
                         1.5,
-                        Rgba8::new(56, 56, 56, 255),
+                        if self.search_open { Rgba8::new(0x00, 0x78, 0xD7, 255) } else { Rgba8::new(56, 56, 56, 255) },
                     );
-                    draw_text_ft(surf, sb.x + 38, sb.y + 10, FontStyle::UiRegular, 13.0, "Type here to search", Rgba8::new(92, 92, 92, 255), sb.right() - 8);
+                    if self.search_open && !self.search_query.is_empty() {
+                        draw_text_ft(surf, sb.x + 38, sb.y + 10, FontStyle::UiRegular, 13.0, &self.search_query, Rgba8::new(18, 18, 18, 255), sb.right() - 10);
+                        if self.search_caret_visible() {
+                            let (qw, _, _) = measure_text_ft(FontStyle::UiRegular, 13.0, &self.search_query);
+                            let cx = (sb.x + 38 + qw.ceil() as i32 + 1).min(sb.right() - 6);
+                            surf.fill_rect(DwmRect::new(cx, sb.y + 8, 1, sb.h - 16), Rgba8::new(18, 18, 18, 255));
+                        }
+                    } else {
+                        draw_text_ft(surf, sb.x + 38, sb.y + 10, FontStyle::UiRegular, 13.0, "Type here to search", Rgba8::new(92, 92, 92, 255), sb.right() - 8);
+                        if self.search_open && self.search_caret_visible() {
+                            surf.fill_rect(DwmRect::new(sb.x + 38, sb.y + 8, 1, sb.h - 16), Rgba8::new(18, 18, 18, 255));
+                        }
+                    }
 
                     // 48x40 Task View button at x=288
                     let tv = DwmRect::new(288, ty, 48, th);
@@ -14367,7 +15495,7 @@ impl NativeWinEngine {
                         let sheen = DwmRect::new(start.x, start.y + 1, start.w - 4, 4);
                         fill_rounded_rect_aa(surf, sheen, 0.0, 6.0, 0.0, 0.0, Rgba8::new(186, 242, 186, 72));
                     } else {
-                        surf.fill_rect(DwmRect::new(start.x, start.y + 1, start.w - 8, 2), Rgba8::new(14, 58, 14, 150));
+                        fill_rect_alpha(surf, DwmRect::new(start.x, start.y + 1, start.w - 8, 2), Rgba8::new(14, 58, 14, 150));
                     }
                     stroke_rounded_rect_aa(surf, start, 0.0, 10.0, 10.0, 0.0, Rgba8::new(22, 86, 22, 230));
                     let ofs = if start_pressed { 1 } else { 0 };
@@ -14404,8 +15532,8 @@ impl NativeWinEngine {
                     }
                 }
                 // Subtle Quick Launch separator
-                surf.fill_rect(DwmRect::new(start.right() + 90, ty + 5, 1, th - 10), Rgba8::new(16, 56, 148, 220));
-                surf.fill_rect(DwmRect::new(start.right() + 91, ty + 5, 1, th - 10), Rgba8::new(82, 148, 248, 180));
+                fill_rect_alpha(surf, DwmRect::new(start.right() + 90, ty + 5, 1, th - 10), Rgba8::new(16, 56, 148, 220));
+                fill_rect_alpha(surf, DwmRect::new(start.right() + 91, ty + 5, 1, th - 10), Rgba8::new(82, 148, 248, 180));
 
                 // Open window Luna buttons (prefer real taskbandbutton.bmp 6-frame strip)
                 let xp_font = edition_ui_regular(self.edition);
@@ -14452,10 +15580,10 @@ impl NativeWinEngine {
                         };
                         fill_rounded_multistop_vgrad_aa(surf, rect, 3.0, 3.0, 3.0, 3.0, &stops);
                         if active {
-                            surf.fill_rect(DwmRect::new(rect.x + 2, rect.y + 1, (rect.w - 4).max(0), 1), Rgba8::new(14, 44, 112, 220));
-                            surf.fill_rect(DwmRect::new(rect.x + 1, rect.y + 2, 1, (rect.h - 4).max(0)), Rgba8::new(14, 44, 112, 200));
+                            fill_rect_alpha(surf, DwmRect::new(rect.x + 2, rect.y + 1, (rect.w - 4).max(0), 1), Rgba8::new(14, 44, 112, 220));
+                            fill_rect_alpha(surf, DwmRect::new(rect.x + 1, rect.y + 2, 1, (rect.h - 4).max(0)), Rgba8::new(14, 44, 112, 200));
                         } else {
-                            surf.fill_rect(DwmRect::new(rect.x + 2, rect.y + 1, (rect.w - 4).max(0), 1), Rgba8::new(168, 208, 255, 160));
+                            fill_rect_alpha(surf, DwmRect::new(rect.x + 2, rect.y + 1, (rect.w - 4).max(0), 1), Rgba8::new(168, 208, 255, 160));
                         }
                         stroke_rounded_rect_aa(
                             surf,
@@ -14780,6 +15908,7 @@ impl NativeWinEngine {
 
     fn draw_taskbar_hover_preview(&mut self, surf: &mut Surface) {
         if self.is_start_menu_open()
+            || self.search_open
             || self.popup_menu.is_some()
             || self.drag_win.is_some()
             || self.alt_tab_active
@@ -15821,7 +16950,7 @@ impl NativeWinEngine {
         // Right end of Address Bar: History dropdown (▾) + 1px divider + Refresh (↻) button
         let hist_r = DwmRect::new(addr_r.right() - 38, addr_r.y + 2, 15, addr_r.h - 4);
         draw_ui_glyph_centered(surf, UiGlyph::ChevronDown, hist_r, 8, 1.3, Rgba8::new(56, 72, 92, 240));
-        surf.fill_rect(DwmRect::new(addr_r.right() - 22, addr_r.y + 3, 1, addr_r.h - 6), Rgba8::new(0x5A, 0x6E, 0x82, 120));
+        fill_rect_alpha(surf, DwmRect::new(addr_r.right() - 22, addr_r.y + 3, 1, addr_r.h - 6), Rgba8::new(0x5A, 0x6E, 0x82, 120));
         let ref_r = DwmRect::new(addr_r.right() - 20, addr_r.y + 2, 18, addr_r.h - 4);
         draw_ui_glyph_centered(surf, UiGlyph::Refresh, ref_r, 12, 1.35, Rgba8::new(42, 86, 142, 245));
 
@@ -15959,7 +17088,7 @@ impl NativeWinEngine {
         draw_ui_glyph_centered(surf, UiGlyph::ChevronDown, DwmRect::new(view_btn.right() - 12, view_btn.y + 4, 10, view_btn.h - 8), 7, 1.3, cmd_text_col);
         // Preview pane toggle: mini window outline with right split pane
         let px_r = DwmRect::new(prev_btn.x + 4, prev_btn.y + (prev_btn.h - 12) / 2, 14, 12);
-        surf.fill_rect(px_r, Rgba8::new(255, 255, 255, 240));
+        fill_rect_alpha(surf, px_r, Rgba8::new(255, 255, 255, 240));
         stroke_rect(surf, px_r, Rgba8::new(62, 104, 152, 255));
         surf.fill_rect(DwmRect::new(px_r.x + 1, px_r.y + 1, px_r.w - 2, 2), Rgba8::new(82, 146, 214, 255));
         surf.fill_rect(DwmRect::new(px_r.right() - 5, px_r.y + 3, 4, px_r.h - 4), Rgba8::new(178, 212, 246, 255));
@@ -16496,7 +17625,7 @@ impl NativeWinEngine {
             Rgba8::new(0xE4, 0xEB, 0xF2, 255)
         };
         surf.fill_rect(pane, bg);
-        surf.fill_rect(DwmRect::new(pane.right() - 1, pane.y, 1, pane.h), div);
+        fill_rect_alpha(surf, DwmRect::new(pane.right() - 1, pane.y, 1, pane.h), div);
 
         let items = nav_tree_entries(self.edition);
         let row_h = 21;
@@ -16653,6 +17782,15 @@ impl NativeWinEngine {
         }
 
         if exp.view_mode == ExplorerViewMode::Details && exp.location != ExplorerLocation::Computer && exp.location != ExplorerLocation::ControlPanel {
+            let col_name_w = 190;
+            let col_date_w = 132;
+            let col_type_w = 116;
+            let col_name_x = content.x + 8;
+            let col_date_x = col_name_x + col_name_w;
+            let col_type_x = col_date_x + col_date_w;
+            let col_size_x = col_type_x + col_type_w;
+            let col_size_w = (content.right() - col_size_x - 8).max(56);
+
             if is_xp {
                 // Authentic XP Luna HEADER bar (#ECE9D8 with warm #E2DECD bottom border & orange #E3914F hover accent)
                 let hdr_bar = DwmRect::new(content.x, content.y, content.w, 22);
@@ -16660,9 +17798,10 @@ impl NativeWinEngine {
                 surf.fill_rect(DwmRect::new(hdr_bar.x, hdr_bar.bottom() - 3, hdr_bar.w, 2), Rgba8::new(226, 222, 205, 255)); // #E2DECD
                 surf.fill_rect(DwmRect::new(hdr_bar.x, hdr_bar.bottom() - 1, hdr_bar.w, 1), Rgba8::new(214, 210, 194, 255));
                 let cols = [
-                    ("Name", content.x, 224),
-                    ("Type", content.x + 224, 156),
-                    ("Size", content.x + 380, (content.w - 380).max(60)),
+                    ("Name", col_name_x, col_name_w),
+                    ("Date modified", col_date_x, col_date_w),
+                    ("Type", col_type_x, col_type_w),
+                    ("Size", col_size_x, col_size_w),
                 ];
                 for (label, cx, cw) in cols {
                     let cr = DwmRect::new(cx, hdr_bar.y, cw, hdr_bar.h);
@@ -16670,7 +17809,8 @@ impl NativeWinEngine {
                         fill_vgradient(surf, cr, Rgba8::new(255, 255, 253, 255), Rgba8::new(250, 248, 243, 255));
                         surf.fill_rect(DwmRect::new(cr.x, cr.bottom() - 3, cr.w, 2), Rgba8::new(227, 145, 79, 255)); // #E3914F hover accent
                     }
-                    draw_text_ft(surf, cr.x + 8, cr.y + 5, ui_reg, 11.0, label, Rgba8::new(16, 16, 16, 255), cr.right() - 4);
+                    let tx = if label == "Name" { cr.x + 28 } else { cr.x + 6 };
+                    draw_text_ft(surf, tx, cr.y + 5, ui_reg, 11.0, label, Rgba8::new(16, 16, 16, 255), cr.right() - 4);
                     // Vertical column divider
                     surf.fill_rect(DwmRect::new(cr.right() - 2, cr.y + 3, 1, cr.h - 7), Rgba8::new(203, 199, 184, 255));
                     surf.fill_rect(DwmRect::new(cr.right() - 1, cr.y + 3, 1, cr.h - 7), Rgba8::new(255, 255, 255, 255));
@@ -16680,24 +17820,27 @@ impl NativeWinEngine {
                 let hdr_bar = DwmRect::new(content.x + 2, content.y + 2, (content.w - 4).max(40), 20);
                 surf.fill_rect(hdr_bar, chrome_bg);
                 let cols = [
-                    ("Name", hdr_bar.x, 220),
-                    ("Type", hdr_bar.x + 220, 152),
-                    ("Size", hdr_bar.x + 372, (hdr_bar.w - 372).max(56)),
+                    ("Name", col_name_x, col_name_w),
+                    ("Date modified", col_date_x, col_date_w),
+                    ("Type", col_type_x, col_type_w),
+                    ("Size", col_size_x, col_size_w),
                 ];
                 for (label, cx, cw) in cols {
                     let cr = DwmRect::new(cx, hdr_bar.y, cw, hdr_bar.h);
                     draw_classic_edge_raised(surf, cr, chrome_bg, false);
-                    draw_text_ft(surf, cr.x + 6, cr.y + 4, ui_reg, ui_px, label, Rgba8::new(0, 0, 0, 255), cr.right() - 4);
+                    let tx = if label == "Name" { cr.x + 28 } else { cr.x + 6 };
+                    draw_text_ft(surf, tx, cr.y + 4, ui_reg, ui_px, label, Rgba8::new(0, 0, 0, 255), cr.right() - 4);
                 }
             } else {
                 let hy = content.y + 8;
-                draw_text_ft(surf, content.x + 34, hy, ui_bold, 11.5, "Name", text_secondary, content.x + 220);
-                draw_text_ft(surf, content.x + 230, hy, ui_bold, 11.5, "Type", text_secondary, content.x + 380);
-                draw_text_ft(surf, content.x + 390, hy, ui_bold, 11.5, "Size", text_secondary, content.right() - 8);
-                surf.fill_rect(DwmRect::new(content.x + 8, hy + 18, content.w - 16, 1), line_col);
+                draw_text_ft(surf, col_name_x + 28, hy, ui_bold, 11.5, "Name", text_secondary, col_date_x - 4);
+                draw_text_ft(surf, col_date_x + 6, hy, ui_bold, 11.5, "Date modified", text_secondary, col_type_x - 4);
+                draw_text_ft(surf, col_type_x + 6, hy, ui_bold, 11.5, "Type", text_secondary, col_size_x - 4);
+                draw_text_ft(surf, col_size_x + 6, hy, ui_bold, 11.5, "Size", text_secondary, content.right() - 8);
+                fill_rect_alpha(surf, DwmRect::new(content.x + 8, hy + 18, content.w - 16, 1), line_col);
             }
             let rects = layout_explorer_entries(content, exp, entries, self.edition);
-            let list_top = content.y + 22;
+            let list_top = content.y + 28;
             for (idx, (entry, raw_r)) in entries.iter().zip(rects.iter()).enumerate() {
                 let r = DwmRect::new(raw_r.x - win.scroll_x, raw_r.y - win.scroll_y, raw_r.w, raw_r.h);
                 if r.bottom() <= list_top || r.y >= eff_bottom - 2 {
@@ -16746,7 +17889,7 @@ impl NativeWinEngine {
                     } else {
                         Rgba8::new(229, 243, 255, 255)
                     };
-                    surf.fill_rect(row_clip, hi);
+                    fill_rect_alpha(surf, row_clip, hi);
                 }
                 if r.x + 6 >= content.x && r.x + 22 <= eff_right {
                     let sp = entry
@@ -16760,9 +17903,14 @@ impl NativeWinEngine {
                 let row_fg = if (is_xp || is_classic) && selected { Rgba8::new(255, 255, 255, 255) } else { text_primary };
                 let row_sub = if (is_xp || is_classic) && selected { Rgba8::new(232, 240, 255, 255) } else { text_secondary };
                 let row_ty = center_text_y(r, ui_reg, ui_px);
-                draw_text_ft(surf, r.x + 28, row_ty, ui_reg, ui_px, &entry.label, row_fg, (r.x + 220).min(eff_right - 4));
-                draw_text_ft(surf, r.x + 224, row_ty, ui_reg, ui_px, entry.type_str, row_sub, (r.x + 374).min(eff_right - 4));
-                draw_text_ft(surf, r.x + 384, row_ty, ui_reg, ui_px, entry.size_str, row_sub, (r.right() - 22).min(eff_right - 4));
+                let cell_name_x = col_name_x - win.scroll_x;
+                let cell_date_x = col_date_x - win.scroll_x;
+                let cell_type_x = col_type_x - win.scroll_x;
+                let cell_size_x = col_size_x - win.scroll_x;
+                draw_text_ft(surf, cell_name_x + 28, row_ty, ui_reg, ui_px, &entry.label, row_fg, (cell_date_x - 4).min(eff_right - 4));
+                draw_text_ft(surf, cell_date_x + 6, row_ty, ui_reg, ui_px, entry.date_modified(), row_sub, (cell_type_x - 4).min(eff_right - 4));
+                draw_text_ft(surf, cell_type_x + 6, row_ty, ui_reg, ui_px, entry.type_str, row_sub, (cell_size_x - 4).min(eff_right - 4));
+                draw_text_ft(surf, cell_size_x + 6, row_ty, ui_reg, ui_px, entry.size_str, row_sub, (r.right() - 8).min(eff_right - 4));
             }
             if let Some(ref m) = scroll_metrics {
                 self.draw_window_scrollbars(surf, win, m);
@@ -16793,7 +17941,7 @@ impl NativeWinEngine {
                         let (gw, _, _) = measure_text_ft(ui_reg, ui_px, entry.group);
                         let lx = content.x + 14 + gw.round() as i32 + 8;
                         if lx < eff_right - 14 {
-                            surf.fill_rect(DwmRect::new(lx, gy + 7, eff_right - 14 - lx, 1), line_col);
+                            fill_rect_alpha(surf, DwmRect::new(lx, gy + 7, eff_right - 14 - lx, 1), line_col);
                         }
                     }
                 }
@@ -17047,18 +18195,22 @@ impl NativeWinEngine {
 
     fn draw_single_popup_menu(&self, surf: &mut Surface, menu: &PopupMenu, active_sub_idx: Option<usize>) {
         let mr = menu.rect();
+        let is_win11 = self.edition == WindowsEdition::Win11;
         if menu.dark {
-            draw_drop_shadow(surf, mr, 6.0, 12, 120);
+            draw_drop_shadow(surf, mr, 6.0, 12, if is_win11 { 72 } else { 120 });
             fill_rounded_rect_aa(surf, mr, 6.0, 6.0, 6.0, 6.0, Rgba8::new(40, 44, 52, 248));
             stroke_rounded_rect_aa(surf, mr, 6.0, 6.0, 6.0, 6.0, Rgba8::new(255, 255, 255, 34));
         } else if menu.rounded {
-            draw_drop_shadow(surf, mr, 3.0, 10, 90);
-            fill_rounded_rect_aa(surf, mr, 3.0, 3.0, 3.0, 3.0, Rgba8::new(244, 245, 247, 255));
-            stroke_rounded_rect_aa(surf, mr, 3.0, 3.0, 3.0, 3.0, Rgba8::new(152, 156, 164, 255));
+            draw_drop_shadow(surf, mr, if is_win11 { 6.0 } else { 3.0 }, 10, if is_win11 { 48 } else { 90 });
+            let rad = if is_win11 { 6.0 } else { 3.0 };
+            fill_rounded_rect_aa(surf, mr, rad, rad, rad, rad, Rgba8::new(244, 245, 247, 255));
+            stroke_rounded_rect_aa(surf, mr, rad, rad, rad, rad, if is_win11 { Rgba8::new(0, 0, 0, 28) } else { Rgba8::new(152, 156, 164, 255) });
             // Classic Win7 left icon gutter line
-            surf.fill_rect(DwmRect::new(mr.x + 26, mr.y + 3, 1, mr.h - 6), Rgba8::new(220, 224, 230, 255));
+            if !is_win11 {
+                surf.fill_rect(DwmRect::new(mr.x + 26, mr.y + 3, 1, mr.h - 6), Rgba8::new(220, 224, 230, 255));
+            }
         } else {
-            draw_drop_shadow(surf, mr, 0.0, 6, 70);
+            draw_drop_shadow(surf, mr, 0.0, 6, if is_win11 { 44 } else { 70 });
             surf.fill_rect(mr, Rgba8::new(255, 255, 255, 255));
             stroke_rect(surf, mr, Rgba8::new(128, 128, 128, 255));
         }
@@ -17069,7 +18221,7 @@ impl NativeWinEngine {
             if it.separator {
                 let sy = ir.y + ir.h / 2;
                 let sep_c = if menu.dark { Rgba8::new(255, 255, 255, 26) } else { Rgba8::new(212, 214, 218, 255) };
-                surf.fill_rect(DwmRect::new(ir.x + 6, sy, ir.w - 12, 1), sep_c);
+                fill_rect_alpha(surf, DwmRect::new(ir.x + 6, sy, ir.w - 12, 1), sep_c);
                 continue;
             }
             let hover = it.enabled && (ir.contains(self.mouse_x, self.mouse_y) || active_sub_idx == Some(idx));
@@ -17139,7 +18291,7 @@ impl NativeWinEngine {
         match self.edition {
             WindowsEdition::Win11 => {
                 // Light Mica Start Menu (#F3F3F3 / #FFFFFF rounded card) matching Light Bloom desktop
-                draw_drop_shadow_above_y(surf, menu, 8.0, 22, 105, taskbar_y);
+                draw_drop_shadow_above_y(surf, menu, 8.0, 20, 64, taskbar_y);
                 fill_rounded_rect_aa(surf, menu, 8.0, 8.0, 8.0, 8.0, Rgba8::new(243, 243, 243, 246));
                 stroke_rounded_rect_aa(surf, menu, 8.0, 8.0, 8.0, 8.0, Rgba8::new(0, 0, 0, 28));
                 // White rounded Search pill
@@ -17244,7 +18396,7 @@ impl NativeWinEngine {
                 // Bottom Light Mica User + Power footer (#EAEAEA with crisp SegoeIcons / SDF Power glyph)
                 let footer = DwmRect::new(menu.x, menu.bottom() - 52, menu.w, 52);
                 fill_rounded_rect_aa(surf, footer, 0.0, 0.0, 8.0, 8.0, Rgba8::new(234, 234, 234, 248));
-                surf.fill_rect(DwmRect::new(footer.x, footer.y, footer.w, 1), Rgba8::new(0, 0, 0, 18));
+                fill_rect_alpha(surf, DwmRect::new(footer.x, footer.y, footer.w, 1), Rgba8::new(0, 0, 0, 18));
                 let av11 = DwmRect::new(footer.x + 26, footer.y + 12, 28, 28);
                 if let Some(av_sp) = real_user_avatar_photo() {
                     blit_sprite_scaled_circle(surf, av_sp, av11);
@@ -17282,7 +18434,7 @@ impl NativeWinEngine {
                     // Right-side Win 8.1 Search charm flyout pane with live query & filtered apps
                     let pane_w = 340.min(self.width as i32 - 40);
                     let pane = DwmRect::new(self.width as i32 - pane_w, 0, pane_w, taskbar_y);
-                    surf.fill_rect(pane, Rgba8::new(24, 24, 32, 248));
+                    fill_rect_alpha(surf, pane, Rgba8::new(24, 24, 32, 248));
                     surf.fill_rect(DwmRect::new(pane.x, pane.y, 1, pane.h), Rgba8::new(0, 120, 215, 255));
                     draw_text_ft(surf, pane.x + 24, 24, FontStyle::UiRegular, 20.0, "Search", Rgba8::new(255, 255, 255, 255), pane.right() - 24);
                     let sb = DwmRect::new(pane.x + 24, 62, pane.w - 48, 32);
@@ -17547,8 +18699,8 @@ impl NativeWinEngine {
                     (264, "Default Programs"),
                     (290, "Help and Support"),
                 ];
-                surf.fill_rect(DwmRect::new(rx + 4, menu.y + 172, rw - 8, 1), Rgba8::new(255, 255, 255, 48));
-                surf.fill_rect(DwmRect::new(rx + 4, menu.y + 206, rw - 8, 1), Rgba8::new(255, 255, 255, 48));
+                fill_rect_alpha(surf, DwmRect::new(rx + 4, menu.y + 172, rw - 8, 1), Rgba8::new(255, 255, 255, 48));
+                fill_rect_alpha(surf, DwmRect::new(rx + 4, menu.y + 206, rw - 8, 1), Rgba8::new(255, 255, 255, 48));
                 for (dy, label) in right_places {
                     let pr = DwmRect::new(rx, menu.y + dy, rw, 24);
                     if pr.contains(self.mouse_x, self.mouse_y) {
@@ -17570,7 +18722,7 @@ impl NativeWinEngine {
                 stroke_rounded_rect_aa(surf, sd_btn, 3.0, 3.0, 3.0, 3.0, Rgba8::new(196, 224, 252, 210));
                 let sd_ty = center_text_y(sd_btn, FontStyle::UiRegular, 11.5);
                 draw_text_shadow_ft(surf, sd_btn.x + 12, sd_ty, FontStyle::UiRegular, 11.5, "Shut down", Rgba8::new(255, 255, 255, 255), Rgba8::new(0, 0, 0, 150), sd_btn.right() - 22);
-                surf.fill_rect(DwmRect::new(sd_btn.right() - 20, sd_btn.y + 2, 1, sd_btn.h - 4), Rgba8::new(196, 224, 252, 160));
+                fill_rect_alpha(surf, DwmRect::new(sd_btn.right() - 20, sd_btn.y + 2, 1, sd_btn.h - 4), Rgba8::new(196, 224, 252, 160));
                 draw_ui_glyph_centered(surf, UiGlyph::ChevronRight, DwmRect::new(sd_btn.right() - 20, sd_btn.y, 20, sd_btn.h), 9, 1.5, Rgba8::new(255, 255, 255, 255));
 
                 // Open [Shut down | ▸] split button flyout menu
@@ -17832,7 +18984,7 @@ impl NativeWinEngine {
                     ];
                     fill_rounded_multistop_vgrad_aa(surf, ftr, 0.0, 0.0, 0.0, 0.0, &ftr_stops);
                     surf.fill_rect(DwmRect::new(ftr.x + 1, ftr.y, ftr.w - 2, 1), Rgba8::new(22, 70, 168, 255));
-                    surf.fill_rect(DwmRect::new(ftr.x + 1, ftr.y + 1, ftr.w - 2, 1), Rgba8::new(98, 152, 246, 200));
+                    fill_rect_alpha(surf, DwmRect::new(ftr.x + 1, ftr.y + 1, ftr.w - 2, 1), Rgba8::new(98, 152, 246, 200));
                 }
 
                 let logoff_r = DwmRect::new(ftr.right() - 242, ftr.y + (footer_h - 24) / 2, 24, 24);
@@ -18068,6 +19220,7 @@ impl NativeWinEngine {
             return;
         }
         if self.is_start_menu_open()
+            || self.search_open
             || self.popup_menu.is_some()
             || self.drag_win.is_some()
             || self.alt_tab_active
@@ -18204,6 +19357,8 @@ impl Engine for NativeWinEngine {
             || self.captured_caption_btn.is_some()
             || self.captured_start_btn
             || self.popup_menu.is_some()
+            || self.popup_submenu.is_some()
+            || self.search_open
             || self.is_start_menu_open()
             || y >= self.height as i32 - self.taskbar_height()
         {
@@ -18216,21 +19371,38 @@ impl Engine for NativeWinEngine {
             if !w.bounds.contains(x, y) {
                 continue;
             }
-            let client = DwmRect::new(
-                w.bounds.x + 4,
-                w.bounds.y + 30,
-                (w.bounds.w - 8).max(0),
-                (w.bounds.h - 34).max(0),
-            );
-            if client.contains(x, y)
-                && matches!(
-                    w.app,
-                    NativeAppKind::Notepad
-                        | NativeAppKind::CmdPrompt
-                        | NativeAppKind::PowerShell
-                        | NativeAppKind::RunDialog
-                )
-            {
+            let (_, _, _, client, _) = self.window_layout(w.bounds);
+            let sb_w = 17;
+            let text_rect = match w.app {
+                NativeAppKind::Notepad => {
+                    let menubar_h = 23;
+                    let status_h = if w.notepad.show_status_bar { 20 } else { 0 };
+                    DwmRect::new(
+                        client.x,
+                        client.y + menubar_h,
+                        (client.w - sb_w).max(0),
+                        (client.h - menubar_h - status_h).max(0),
+                    )
+                }
+                NativeAppKind::WordPad => {
+                    let chrome_top = 74;
+                    let status_h = 20;
+                    DwmRect::new(
+                        client.x,
+                        client.y + chrome_top,
+                        (client.w - sb_w).max(0),
+                        (client.h - chrome_top - status_h).max(0),
+                    )
+                }
+                NativeAppKind::CmdPrompt | NativeAppKind::PowerShell => {
+                    DwmRect::new(client.x, client.y, (client.w - sb_w).max(0), client.h.max(0))
+                }
+                NativeAppKind::RunDialog => {
+                    DwmRect::new(client.x + 56, client.y + 62, (client.w - 72).max(0), 24)
+                }
+                _ => DwmRect::new(0, 0, 0, 0),
+            };
+            if text_rect.w > 0 && text_rect.h > 0 && text_rect.contains(x, y) {
                 return Some("text");
             }
             return Some("default");
@@ -18586,6 +19758,8 @@ impl Engine for NativeWinEngine {
                 self.close_all_tray_flyouts();
             } else if self.popup_menu.is_some() {
                 self.popup_menu = None;
+            } else if self.search_open {
+                self.close_search_flyout();
             } else if self.is_start_menu_open() {
                 self.set_start_menu_open(false);
             } else if let Some(fid) = self.focused_win {
@@ -18621,8 +19795,39 @@ impl Engine for NativeWinEngine {
             }
             return;
         }
+        if self.search_open {
+            match code {
+                0x48 => {
+                    let count = if self.search_query.trim().is_empty() && self.search_tab == SearchFilterTab::All {
+                        self.search_top_apps().len()
+                    } else {
+                        self.search_matches().len()
+                    };
+                    if count > 0 {
+                        self.search_selected_idx = if self.search_selected_idx == 0 {
+                            count - 1
+                        } else {
+                            self.search_selected_idx - 1
+                        };
+                    }
+                    return;
+                }
+                0x50 => {
+                    let count = if self.search_query.trim().is_empty() && self.search_tab == SearchFilterTab::All {
+                        self.search_top_apps().len()
+                    } else {
+                        self.search_matches().len()
+                    };
+                    if count > 0 {
+                        self.search_selected_idx = (self.search_selected_idx + 1) % count;
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         // Navigation, Function, and Numpad keys for focused app
-        if !self.is_start_menu_open() {
+        if !self.is_start_menu_open() && !self.search_open {
             if let Some(fid) = self.focused_win {
                 let app = self.windows.iter().find(|w| w.id == fid).map(|w| w.app);
                 // Numpad keys on Calculator
@@ -19029,6 +20234,7 @@ impl Engine for NativeWinEngine {
 
         // Track hovered taskbar button for live per-era hover previews.
         if self.is_start_menu_open()
+            || self.search_open
             || self.popup_menu.is_some()
             || self.drag_win.is_some()
             || self.alt_tab_active
@@ -19152,7 +20358,7 @@ impl Engine for NativeWinEngine {
                     if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
                         // Maximized/snapped titlebar tear-off restore drag: once dragged >= 4px,
                         // restore bounds proportionally anchored under the cursor and continue dragging smoothly.
-                        if let Some(orig) = w.pre_snap_bounds {
+                        if let Some(orig) = w.pre_max_bounds.or(w.pre_snap_bounds) {
                             let dx = (self.mouse_x - ox - w.bounds.x).abs();
                             let dy = (self.mouse_y - oy - w.bounds.y).abs();
                             if dx >= 4 || dy >= 4 {
@@ -19162,6 +20368,7 @@ impl Engine for NativeWinEngine {
                                 oy = 12;
                                 w.bounds.w = orig.w;
                                 w.bounds.h = orig.h;
+                                w.pre_max_bounds = None;
                                 w.pre_snap_bounds = None;
                                 self.drag_win = Some((win_id, ox, oy));
                                 w.bounds.x = (self.mouse_x - ox).clamp(0, (self.width as i32 - w.bounds.w).max(0));
@@ -19493,6 +20700,7 @@ impl Engine for NativeWinEngine {
         // wallpaper/windows instead of bleeding the dark Start Menu into y >= taskbar_y.
         self.draw_taskbar(&mut frame);
         self.draw_start_menu(&mut frame);
+        self.draw_search_flyout(&mut frame);
         self.draw_taskbar_hover_preview(&mut frame);
         let work_h = (self.height as i32 - self.taskbar_height()).max(120);
         let ui_font = edition_ui_regular(self.edition);
@@ -21837,6 +23045,7 @@ fn draw_modern_caption_btn_for(
     kind: u8,
     state: ButtonState,
     dark: bool,
+    active: bool,
     icon_font: FontStyle,
 ) {
     let hover = state == ButtonState::Hover;
@@ -21849,7 +23058,7 @@ fn draw_modern_caption_btn_for(
         } else {
             Rgba8::new(0, 0, 0, 42)
         };
-        surf.fill_rect(r, bg);
+        fill_rect_alpha(surf, r, bg);
     } else if hover {
         let bg = if kind == 2 {
             Rgba8::new(232, 17, 35, 255)
@@ -21858,10 +23067,16 @@ fn draw_modern_caption_btn_for(
         } else {
             Rgba8::new(0, 0, 0, 22)
         };
-        surf.fill_rect(r, bg);
+        fill_rect_alpha(surf, r, bg);
     }
     let fg = if (hover || pressed) && kind == 2 {
         Rgba8::new(255, 255, 255, 255)
+    } else if !active && !hover && !pressed {
+        if dark {
+            Rgba8::new(150, 154, 162, 220)
+        } else {
+            Rgba8::new(138, 138, 138, 220)
+        }
     } else if dark {
         Rgba8::new(235, 238, 244, 255)
     } else {
@@ -21870,7 +23085,7 @@ fn draw_modern_caption_btn_for(
     let (cp, glyph) = match kind {
         0 => (0xE921_u32, UiGlyph::Minimize),
         1 => (0xE922_u32, UiGlyph::Maximize),
-        3 => (0xE923_u32, UiGlyph::Maximize),
+        3 => (0xE923_u32, UiGlyph::Restore),
         _ => (0xE8BB_u32, UiGlyph::Close),
     };
     draw_icon_glyph_ft_or_sdf(surf, icon_font, cp, glyph, r, 10.0, 1.15, fg);
@@ -22022,7 +23237,7 @@ fn draw_modern_caption_btn(surf: &mut Surface, r: DwmRect, kind: u8, state: Butt
         } else {
             Rgba8::new(0, 0, 0, 42)
         };
-        surf.fill_rect(r, bg);
+        fill_rect_alpha(surf, r, bg);
     } else if hover {
         let bg = if kind == 2 {
             Rgba8::new(232, 17, 35, 255)
@@ -22031,7 +23246,7 @@ fn draw_modern_caption_btn(surf: &mut Surface, r: DwmRect, kind: u8, state: Butt
         } else {
             Rgba8::new(0, 0, 0, 22)
         };
-        surf.fill_rect(r, bg);
+        fill_rect_alpha(surf, r, bg);
     }
     let fg = if (hover || pressed) && kind == 2 {
         Rgba8::new(255, 255, 255, 255)
@@ -22043,6 +23258,7 @@ fn draw_modern_caption_btn(surf: &mut Surface, r: DwmRect, kind: u8, state: Butt
     let glyph = match kind {
         0 => UiGlyph::Minimize,
         1 => UiGlyph::Maximize,
+        3 => UiGlyph::Restore,
         _ => UiGlyph::Close,
     };
     draw_ui_glyph_centered(surf, glyph, r, 11, 1.2, fg);
@@ -22246,8 +23462,14 @@ fn fill_vgradient(surf: &mut Surface, r: DwmRect, top: Rgba8, bottom: Rgba8) {
     for y in clamped.y..clamped.bottom() {
         let t = ((y - r.y) as f32 / h).clamp(0.0, 1.0);
         let c = top.lerp(bottom, t);
-        for x in clamped.x..clamped.right() {
-            surf.set_pixel(x, y, c);
+        if c.a == 255 {
+            for x in clamped.x..clamped.right() {
+                surf.set_pixel(x, y, c);
+            }
+        } else if c.a > 0 {
+            for x in clamped.x..clamped.right() {
+                surf.blend_pixel(x, y, c);
+            }
         }
     }
 }
@@ -22258,7 +23480,12 @@ fn fill_hgradient(surf: &mut Surface, r: DwmRect, left: Rgba8, right: Rgba8) {
     for y in clamped.y..clamped.bottom() {
         for x in clamped.x..clamped.right() {
             let t = ((x - r.x) as f32 / w).clamp(0.0, 1.0);
-            surf.set_pixel(x, y, left.lerp(right, t));
+            let c = left.lerp(right, t);
+            if c.a == 255 {
+                surf.set_pixel(x, y, c);
+            } else if c.a > 0 {
+                surf.blend_pixel(x, y, c);
+            }
         }
     }
 }
@@ -22269,11 +23496,17 @@ fn stroke_rect(surf: &mut Surface, r: DwmRect, col: Rgba8) {
     }
     for x in r.x..(r.x + r.w) {
         surf.blend_pixel(x, r.y, col);
-        surf.blend_pixel(x, r.y + r.h - 1, col);
+        if r.h > 1 {
+            surf.blend_pixel(x, r.y + r.h - 1, col);
+        }
     }
-    for y in r.y..(r.y + r.h) {
-        surf.blend_pixel(r.x, y, col);
-        surf.blend_pixel(r.x + r.w - 1, y, col);
+    if r.h > 2 {
+        for y in (r.y + 1)..(r.y + r.h - 1) {
+            surf.blend_pixel(r.x, y, col);
+            if r.w > 1 {
+                surf.blend_pixel(r.x + r.w - 1, y, col);
+            }
+        }
     }
 }
 
@@ -22777,6 +24010,16 @@ struct ExplorerEntry {
 }
 
 impl ExplorerEntry {
+    fn date_modified(&self) -> &'static str {
+        match self.type_str {
+            "File folder" => "12/14/2026 3:10 PM",
+            "Text Document" => "12/14/2026 2:45 PM",
+            "Application" => "10/20/2026 9:00 AM",
+            "Local Disk" | "CD Drive" => "",
+            _ => "12/10/2026 11:30 AM",
+        }
+    }
+
     fn cpl(label: &'static str, cpl_icon_key: &'static str, fallback: ExplorerEntryIcon) -> Self {
         Self {
             label: label.into(),
@@ -24897,7 +26140,7 @@ mod tests {
         eng.toggle_maximize_window(wid);
         {
             let w = eng.windows.iter().find(|w| w.id == wid).unwrap();
-            assert_eq!(w.pre_snap_bounds, Some(orig));
+            assert_eq!(w.pre_max_bounds, Some(orig));
             assert_eq!(w.bounds.w, eng.width as i32);
         }
         // Press down at 75% across maximized titlebar
@@ -24907,7 +26150,7 @@ mod tests {
         // Drag 2px (< 4px): must stay maximized
         eng.mouse_abs(grab_x + 2, grab_y + 2, 1);
         assert!(
-            eng.windows.iter().find(|w| w.id == wid).unwrap().pre_snap_bounds.is_some(),
+            eng.windows.iter().find(|w| w.id == wid).unwrap().pre_max_bounds.is_some(),
             "Drag < 4px must keep window maximized"
         );
         // Drag 12px down (>= 4px): must restore to orig size proportionally anchored under cursor
@@ -24915,7 +26158,7 @@ mod tests {
         let drop_y = grab_y + 12;
         eng.mouse_abs(drop_x, drop_y, 1);
         let w = eng.windows.iter().find(|w| w.id == wid).unwrap();
-        assert!(w.pre_snap_bounds.is_none(), "Drag >= 4px must restore maximized window");
+        assert!(w.pre_max_bounds.is_none(), "Drag >= 4px must restore maximized window");
         assert_eq!((w.bounds.w, w.bounds.h), (orig.w, orig.h));
         let expected_x = drop_x - (0.75 * orig.w as f32).round() as i32;
         assert!(

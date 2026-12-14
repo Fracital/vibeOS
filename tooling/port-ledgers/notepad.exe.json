@@ -1,0 +1,2117 @@
+{
+  "schemaVersion": 1,
+  "binary": "notepad.exe",
+  "sourceKind": "nt51-source",
+  "sourcePath": "/home/dev/src/NT5.1/Source/XPSP1/NT/shell/osshell/accesory/notepad",
+  "generatedAt": "2026-12-14T03:02:42.325Z",
+  "summary": {
+    "sourceFiles": 11,
+    "rcFiles": 3,
+    "functions": 79,
+    "wndProcs": 6,
+    "wmMessages": 21,
+    "commandIds": 27,
+    "dialogs": 4,
+    "menus": 1,
+    "menuItems": 23,
+    "strings": 46,
+    "imports": 0
+  },
+  "functions": [
+    {
+      "name": "putu",
+      "file": "mkuni/mkuni.c",
+      "line": 71,
+      "signature": "void putu(FILE*pf, TCHAR c)",
+      "isWndProc": false
+    },
+    {
+      "name": "putust",
+      "file": "mkuni/mkuni.c",
+      "line": 92,
+      "signature": "void putust(FILE*pf, LPTSTR pc)",
+      "isWndProc": false
+    },
+    {
+      "name": "main",
+      "file": "mkuni/mkuni.c",
+      "line": 107,
+      "signature": "int _cdecl main(int argc, char**argv)",
+      "isWndProc": false
+    },
+    {
+      "name": "DisplayFont",
+      "file": "notepad.c",
+      "line": 182,
+      "signature": "VOID DisplayFont( LOGFONT* pf )",
+      "isWndProc": false
+    },
+    {
+      "name": "FreeGlobal",
+      "file": "notepad.c",
+      "line": 214,
+      "signature": "void NEAR PASCAL FreeGlobal()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetPageSetupDefaults",
+      "file": "notepad.c",
+      "line": 230,
+      "signature": "VOID PASCAL SetPageSetupDefaults( VOID )",
+      "isWndProc": false
+    },
+    {
+      "name": "NPSize",
+      "file": "notepad.c",
+      "line": 264,
+      "signature": "void NPSize (int cxNew, int cyNew)",
+      "isWndProc": false
+    },
+    {
+      "name": "NpSaveDialogHookProc",
+      "file": "notepad.c",
+      "line": 293,
+      "signature": "UINT_PTR APIENTRY NpSaveDialogHookProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)",
+      "isWndProc": true
+    },
+    {
+      "name": "NpOpenDialogHookProc",
+      "file": "notepad.c",
+      "line": 387,
+      "signature": "UINT_PTR APIENTRY NpOpenDialogHookProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)",
+      "isWndProc": true
+    },
+    {
+      "name": "GotoAndScrollInView",
+      "file": "notepad.c",
+      "line": 545,
+      "signature": "VOID GotoAndScrollInView( INT OneBasedLineNumber )",
+      "isWndProc": false
+    },
+    {
+      "name": "NPCommand",
+      "file": "notepad.c",
+      "line": 564,
+      "signature": "INT NPCommand( HWND hwnd, WPARAM wParam, LPARAM lParam )",
+      "isWndProc": false
+    },
+    {
+      "name": "FileDragOpen",
+      "file": "notepad.c",
+      "line": 998,
+      "signature": "void FileDragOpen(void)",
+      "isWndProc": false
+    },
+    {
+      "name": "doDrop",
+      "file": "notepad.c",
+      "line": 1032,
+      "signature": "void doDrop (WPARAM wParam, HWND hwnd)",
+      "isWndProc": false
+    },
+    {
+      "name": "CheckSave",
+      "file": "notepad.c",
+      "line": 1047,
+      "signature": "BOOL FAR CheckSave (BOOL fSysModal)",
+      "isWndProc": false
+    },
+    {
+      "name": "NPWndProc",
+      "file": "notepad.c",
+      "line": 1148,
+      "signature": "LRESULT FAR NPWndProc( HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)",
+      "isWndProc": true
+    },
+    {
+      "name": "SkipProgramName",
+      "file": "notepad.c",
+      "line": 1439,
+      "signature": "LPTSTR SkipProgramName (LPTSTR lpCmdLine)",
+      "isWndProc": false
+    },
+    {
+      "name": "WinMain",
+      "file": "notepad.c",
+      "line": 1464,
+      "signature": "INT WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpAnsiCmdLine, INT cmdShow)",
+      "isWndProc": false
+    },
+    {
+      "name": "UpdateStatusBar",
+      "file": "notepad.c",
+      "line": 1547,
+      "signature": "VOID UpdateStatusBar( BOOL fForceStatus )",
+      "isWndProc": false
+    },
+    {
+      "name": "WinEventFunc",
+      "file": "notepad.c",
+      "line": 1576,
+      "signature": "VOID CALLBACK WinEventFunc(HWINEVENTHOOK hWinEventHook, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD dwEventThread, DWORD dwmsEventTime)",
+      "isWndProc": false
+    },
+    {
+      "name": "SetTitle",
+      "file": "notepad.c",
+      "line": 1585,
+      "signature": "void FAR SetTitle( TCHAR *sz )",
+      "isWndProc": false
+    },
+    {
+      "name": "PFileInPath",
+      "file": "notepad.c",
+      "line": 1680,
+      "signature": "LPTSTR PASCAL far PFileInPath( LPTSTR sz)",
+      "isWndProc": false
+    },
+    {
+      "name": "NpResetMenu",
+      "file": "notepad.c",
+      "line": 1703,
+      "signature": "VOID NpResetMenu( HWND hwnd )",
+      "isWndProc": false
+    },
+    {
+      "name": "NpWinIniChange",
+      "file": "notepad.c",
+      "line": 1763,
+      "signature": "void FAR NpWinIniChange(VOID)",
+      "isWndProc": false
+    },
+    {
+      "name": "MergeStrings",
+      "file": "notepad.c",
+      "line": 1771,
+      "signature": "BOOL MergeStrings( TCHAR *szSrc, TCHAR *szMerge, TCHAR *szDst)",
+      "isWndProc": false
+    },
+    {
+      "name": "AlertBox",
+      "file": "notepad.c",
+      "line": 1810,
+      "signature": "INT FAR AlertBox( HWND hwndParent, TCHAR *szCaption, TCHAR *szText1, TCHAR *szText2, UINT style)",
+      "isWndProc": false
+    },
+    {
+      "name": "SignalCommDlgError",
+      "file": "notepad.c",
+      "line": 1872,
+      "signature": "BOOL SignalCommDlgError(VOID)",
+      "isWndProc": false
+    },
+    {
+      "name": "ReplaceSel",
+      "file": "notepad.c",
+      "line": 1928,
+      "signature": "VOID ReplaceSel( BOOL bView )",
+      "isWndProc": false
+    },
+    {
+      "name": "GotoDlgProc",
+      "file": "notepad.c",
+      "line": 1997,
+      "signature": "INT_PTR CALLBACK GotoDlgProc(HWND hDlg,UINT message,WPARAM wParam,LPARAM lParam)",
+      "isWndProc": true
+    },
+    {
+      "name": "fDetermineFileType",
+      "file": "notepad.c",
+      "line": 2109,
+      "signature": "NP_FILETYPE fDetermineFileType(LPBYTE lpFileContents, UINT iSize)",
+      "isWndProc": false
+    },
+    {
+      "name": "InsertDateTime",
+      "file": "npdate.c",
+      "line": 11,
+      "signature": "VOID FAR InsertDateTime (BOOL fCrlf)",
+      "isWndProc": false
+    },
+    {
+      "name": "ReverseEndian",
+      "file": "npfile.c",
+      "line": 24,
+      "signature": "VOID ReverseEndian( PTCHAR lpDst, PTCHAR lpSrc, DWORD nChars )",
+      "isWndProc": false
+    },
+    {
+      "name": "AnsiWriteFile",
+      "file": "npfile.c",
+      "line": 46,
+      "signature": "BOOL AnsiWriteFile(HANDLE hFile, UINT uCodePage, DWORD dwFlags, LPVOID lpBuffer, DWORD nChars)",
+      "isWndProc": false
+    },
+    {
+      "name": "ClearFmt",
+      "file": "npfile.c",
+      "line": 147,
+      "signature": "VOID ClearFmt(VOID)",
+      "isWndProc": false
+    },
+    {
+      "name": "RestoreFmt",
+      "file": "npfile.c",
+      "line": 167,
+      "signature": "VOID RestoreFmt(VOID)",
+      "isWndProc": false
+    },
+    {
+      "name": "SaveFile",
+      "file": "npfile.c",
+      "line": 194,
+      "signature": "BOOL FAR SaveFile (HWND hwndParent, TCHAR *szFileSave, BOOL fSaveAs )",
+      "isWndProc": false
+    },
+    {
+      "name": "LoadFile",
+      "file": "npfile.c",
+      "line": 401,
+      "signature": "BOOL FAR LoadFile (TCHAR * sz, INT typeFlag )",
+      "isWndProc": false
+    },
+    {
+      "name": "New",
+      "file": "npfile.c",
+      "line": 866,
+      "signature": "void FAR New (BOOL fCheck)",
+      "isWndProc": false
+    },
+    {
+      "name": "AddExt",
+      "file": "npfile.c",
+      "line": 908,
+      "signature": "void FAR AddExt( TCHAR* sz )",
+      "isWndProc": false
+    },
+    {
+      "name": "AlertUser_FileFail",
+      "file": "npfile.c",
+      "line": 951,
+      "signature": "VOID FAR AlertUser_FileFail( LPTSTR szFileName )",
+      "isWndProc": false
+    },
+    {
+      "name": "RegWriteInt",
+      "file": "npinit.c",
+      "line": 42,
+      "signature": "VOID RegWriteInt( HKEY hKey, PTCHAR pszKey, INT iValue )",
+      "isWndProc": false
+    },
+    {
+      "name": "RegWriteString",
+      "file": "npinit.c",
+      "line": 49,
+      "signature": "VOID RegWriteString( HKEY hKey, PTCHAR pszKey, PTCHAR pszValue )",
+      "isWndProc": false
+    },
+    {
+      "name": "RegGetInt",
+      "file": "npinit.c",
+      "line": 59,
+      "signature": "DWORD RegGetInt( HKEY hKey, PTCHAR pszKey, DWORD dwDefault )",
+      "isWndProc": false
+    },
+    {
+      "name": "RegGetString",
+      "file": "npinit.c",
+      "line": 85,
+      "signature": "VOID RegGetString( HKEY hKey, PTCHAR pszKey, PTCHAR pszDefault, PTCHAR pszResult, INT iCharLen )",
+      "isWndProc": false
+    },
+    {
+      "name": "SaveGlobals",
+      "file": "npinit.c",
+      "line": 114,
+      "signature": "VOID SaveGlobals(VOID)",
+      "isWndProc": false
+    },
+    {
+      "name": "GetGlobals",
+      "file": "npinit.c",
+      "line": 174,
+      "signature": "VOID GetGlobals( VOID )",
+      "isWndProc": false
+    },
+    {
+      "name": "lstrncmpi",
+      "file": "npinit.c",
+      "line": 272,
+      "signature": "static INT lstrncmpi( PTCHAR sz1, PTCHAR sz2 )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFileName",
+      "file": "npinit.c",
+      "line": 293,
+      "signature": "LPTSTR GetFileName( LPTSTR lpFileName, LPTSTR lpCmdLine )",
+      "isWndProc": false
+    },
+    {
+      "name": "SizeStrings",
+      "file": "npinit.c",
+      "line": 362,
+      "signature": "INT SizeStrings(HANDLE hInstance)",
+      "isWndProc": false
+    },
+    {
+      "name": "InitStrings",
+      "file": "npinit.c",
+      "line": 397,
+      "signature": "BOOL InitStrings (HANDLE hInstance)",
+      "isWndProc": false
+    },
+    {
+      "name": "SkipBlanks",
+      "file": "npinit.c",
+      "line": 449,
+      "signature": "PTCHAR SkipBlanks( PTCHAR pszText )",
+      "isWndProc": false
+    },
+    {
+      "name": "ProcessSetupOption",
+      "file": "npinit.c",
+      "line": 459,
+      "signature": "BOOL ProcessSetupOption (LPTSTR lpszCmdLine)",
+      "isWndProc": false
+    },
+    {
+      "name": "ProcessShellOptions",
+      "file": "npinit.c",
+      "line": 558,
+      "signature": "BOOL ProcessShellOptions (LPTSTR lpszCmdLine, int cmdShow)",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateFilter",
+      "file": "npinit.c",
+      "line": 684,
+      "signature": "VOID CreateFilter(PTCHAR szFilterSpec )",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumProc",
+      "file": "npinit.c",
+      "line": 720,
+      "signature": "int CALLBACK EnumProc( LOGFONT* pLf, TEXTMETRIC* pTm, DWORD dwType, LPARAM lpData )",
+      "isWndProc": false
+    },
+    {
+      "name": "NPInit",
+      "file": "npinit.c",
+      "line": 734,
+      "signature": "INT FAR NPInit (HANDLE hInstance, HANDLE hPrevInstance, LPTSTR lpCmdLine, INT cmdShow)",
+      "isWndProc": false
+    },
+    {
+      "name": "NPRegister",
+      "file": "npinit.c",
+      "line": 1073,
+      "signature": "BOOL NPRegister (HANDLE hInstance)",
+      "isWndProc": false
+    },
+    {
+      "name": "InitLocale",
+      "file": "npinit.c",
+      "line": 1111,
+      "signature": "void FAR InitLocale (void)",
+      "isWndProc": false
+    },
+    {
+      "name": "ReverseScan",
+      "file": "npmisc.c",
+      "line": 13,
+      "signature": "LPTSTR ReverseScan( LPTSTR lpSource, LPTSTR lpLast, LPTSTR lpSearch, BOOL fCaseSensitive )",
+      "isWndProc": false
+    },
+    {
+      "name": "ForwardScan",
+      "file": "npmisc.c",
+      "line": 72,
+      "signature": "LPTSTR ForwardScan(LPTSTR lpSource, LPTSTR lpSearch, BOOL fCaseSensitive )",
+      "isWndProc": false
+    },
+    {
+      "name": "Search",
+      "file": "npmisc.c",
+      "line": 124,
+      "signature": "BOOL Search (TCHAR * szKey)",
+      "isWndProc": false
+    },
+    {
+      "name": "NpReCreate",
+      "file": "npmisc.c",
+      "line": 258,
+      "signature": "BOOL NpReCreate( long style )",
+      "isWndProc": false
+    },
+    {
+      "name": "AbortProc",
+      "file": "npprint.c",
+      "line": 75,
+      "signature": "BOOL CALLBACK AbortProc(HDC hPrintDC, INT reserved)",
+      "isWndProc": false
+    },
+    {
+      "name": "AbortDlgProc",
+      "file": "npprint.c",
+      "line": 94,
+      "signature": "INT_PTR CALLBACK AbortDlgProc( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)",
+      "isWndProc": true
+    },
+    {
+      "name": "PrintHeaderFooter",
+      "file": "npprint.c",
+      "line": 134,
+      "signature": "INT PrintHeaderFooter (HDC hDC, INT nHF)",
+      "isWndProc": false
+    },
+    {
+      "name": "GetResolutions",
+      "file": "npprint.c",
+      "line": 183,
+      "signature": "VOID GetResolutions(HDC hPrintDC)",
+      "isWndProc": false
+    },
+    {
+      "name": "GetMoreText",
+      "file": "npprint.c",
+      "line": 208,
+      "signature": "VOID GetMoreText( INT linenum, PTCHAR pStartText, PTCHAR* ppsStr, PTCHAR* ppEOL )",
+      "isWndProc": false
+    },
+    {
+      "name": "ShowMargins",
+      "file": "npprint.c",
+      "line": 224,
+      "signature": "VOID ShowMargins( HDC hPrintDC )",
+      "isWndProc": false
+    },
+    {
+      "name": "PrintLogFont",
+      "file": "npprint.c",
+      "line": 243,
+      "signature": "VOID PrintLogFont( LOGFONT lf )",
+      "isWndProc": false
+    },
+    {
+      "name": "GetPrinterDCviaDialog",
+      "file": "npprint.c",
+      "line": 269,
+      "signature": "HDC GetPrinterDCviaDialog( VOID )",
+      "isWndProc": false
+    },
+    {
+      "name": "NpPrint",
+      "file": "npprint.c",
+      "line": 361,
+      "signature": "INT NpPrint( PRINT_DIALOG_TYPE type)",
+      "isWndProc": false
+    },
+    {
+      "name": "NpPrintGivenDC",
+      "file": "npprint.c",
+      "line": 391,
+      "signature": "INT NpPrintGivenDC( HDC hPrintDC )",
+      "isWndProc": false
+    },
+    {
+      "name": "DestroyAbortWnd",
+      "file": "npprint.c",
+      "line": 816,
+      "signature": "VOID DestroyAbortWnd (void)",
+      "isWndProc": false
+    },
+    {
+      "name": "PageSetupHookProc",
+      "file": "npprint.c",
+      "line": 849,
+      "signature": "UINT_PTR CALLBACK PageSetupHookProc( HWND hWnd, UINT Message, WPARAM wParam, LPARAM lParam )",
+      "isWndProc": true
+    },
+    {
+      "name": "TranslateString",
+      "file": "npprint.c",
+      "line": 966,
+      "signature": "VOID TranslateString (TCHAR * src)",
+      "isWndProc": false
+    },
+    {
+      "name": "GetPrinterDC",
+      "file": "npprint.c",
+      "line": 1094,
+      "signature": "HANDLE GetPrinterDC (VOID)",
+      "isWndProc": false
+    },
+    {
+      "name": "GetNonDefPrinterDC",
+      "file": "npprint.c",
+      "line": 1154,
+      "signature": "HANDLE GetNonDefPrinterDC (VOID)",
+      "isWndProc": false
+    },
+    {
+      "name": "PrintIt",
+      "file": "npprint.c",
+      "line": 1210,
+      "signature": "void PrintIt(PRINT_DIALOG_TYPE type)",
+      "isWndProc": false
+    },
+    {
+      "name": "IsTextUTF8",
+      "file": "nputf.c",
+      "line": 33,
+      "signature": "INT IsTextUTF8( LPSTR lpstrInputStream, INT iLen )",
+      "isWndProc": false
+    },
+    {
+      "name": "IsInputTextUnicode",
+      "file": "nputf.c",
+      "line": 98,
+      "signature": "INT IsInputTextUnicode (LPSTR lpstrInputStream, INT iLen)",
+      "isWndProc": false
+    }
+  ],
+  "wmMessages": [
+    {
+      "message": "PWM_CHECK_HKL",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1353,
+          "handler": "NPWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_ACTIVATE",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1269,
+          "handler": "NPWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_ACTIVATEAPP",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1234,
+          "handler": "NPWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_APPCOMMAND",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1315,
+          "handler": "NPWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_CLOSE",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1202,
+          "handler": "NPWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_COMMAND",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 326,
+          "handler": "NpSaveDialogHookProc",
+          "kind": "case"
+        },
+        {
+          "file": "notepad.c",
+          "line": 421,
+          "handler": "NpOpenDialogHookProc",
+          "kind": "case"
+        },
+        {
+          "file": "notepad.c",
+          "line": 1324,
+          "handler": "NPWndProc",
+          "kind": "case"
+        },
+        {
+          "file": "notepad.c",
+          "line": 2034,
+          "handler": "GotoDlgProc",
+          "kind": "case"
+        },
+        {
+          "file": "npprint.c",
+          "line": 104,
+          "handler": "AbortDlgProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_CONTEXTMENU",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 347,
+          "handler": "NpSaveDialogHookProc",
+          "kind": "case"
+        },
+        {
+          "file": "notepad.c",
+          "line": 442,
+          "handler": "NpOpenDialogHookProc",
+          "kind": "case"
+        },
+        {
+          "file": "notepad.c",
+          "line": 2027,
+          "handler": "GotoDlgProc",
+          "kind": "case"
+        },
+        {
+          "file": "npprint.c",
+          "line": 899,
+          "handler": "PageSetupHookProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_DESTROY",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1198,
+          "handler": "NPWndProc",
+          "kind": "case"
+        },
+        {
+          "file": "npprint.c",
+          "line": 874,
+          "handler": "PageSetupHookProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_DROPFILES",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1349,
+          "handler": "NPWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_HELP",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 330,
+          "handler": "NpSaveDialogHookProc",
+          "kind": "case"
+        },
+        {
+          "file": "notepad.c",
+          "line": 425,
+          "handler": "NpOpenDialogHookProc",
+          "kind": "case"
+        },
+        {
+          "file": "notepad.c",
+          "line": 2022,
+          "handler": "GotoDlgProc",
+          "kind": "case"
+        },
+        {
+          "file": "npprint.c",
+          "line": 884,
+          "handler": "PageSetupHookProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_INITDIALOG",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 305,
+          "handler": "NpSaveDialogHookProc",
+          "kind": "case"
+        },
+        {
+          "file": "notepad.c",
+          "line": 400,
+          "handler": "NpOpenDialogHookProc",
+          "kind": "case"
+        },
+        {
+          "file": "notepad.c",
+          "line": 2010,
+          "handler": "GotoDlgProc",
+          "kind": "case"
+        },
+        {
+          "file": "npprint.c",
+          "line": 109,
+          "handler": "AbortDlgProc",
+          "kind": "case"
+        },
+        {
+          "file": "npprint.c",
+          "line": 863,
+          "handler": "PageSetupHookProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_INITMENU",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1306,
+          "handler": "NPWndProc",
+          "kind": "case"
+        },
+        {
+          "file": "npprint.c",
+          "line": 116,
+          "handler": "AbortDlgProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_INITMENUPOPUP",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1168,
+          "handler": "NPWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_INPUTLANGCHANGEREQUEST",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1500,
+          "handler": "WinMain",
+          "kind": "if-eq"
+        }
+      ]
+    },
+    {
+      "message": "WM_KILLFOCUS",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1194,
+          "handler": "NPWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_NOTIFY",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 473,
+          "handler": "NpOpenDialogHookProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_QUERYENDSESSION",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1221,
+          "handler": "NPWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_SETFOCUS",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1187,
+          "handler": "NPWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_SIZE",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1283,
+          "handler": "NPWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_SYSCOMMAND",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1173,
+          "handler": "NPWndProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "message": "WM_WININICHANGE",
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 1342,
+          "handler": "NPWndProc",
+          "kind": "case"
+        }
+      ]
+    }
+  ],
+  "commandIds": [
+    {
+      "id": "ID_EDIT",
+      "numericValue": 15,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 891,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDC_GOTO",
+      "numericValue": 258,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 2040,
+          "handler": "GotoDlgProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDCANCEL",
+      "numericValue": null,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 2079,
+          "handler": "GotoDlgProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "IDOK",
+      "numericValue": null,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 2044,
+          "handler": "GotoDlgProc",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_ABOUT",
+      "numericValue": 65,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 785,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_CLEAR",
+      "numericValue": null,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 800,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_COPY",
+      "numericValue": null,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 799,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_CUT",
+      "numericValue": null,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 798,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_DATETIME",
+      "numericValue": 26,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 816,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_EXIT",
+      "numericValue": 7,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 579,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_FIND",
+      "numericValue": 21,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 749,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_FINDNEXT",
+      "numericValue": 22,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 741,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_GOTO",
+      "numericValue": 24,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 765,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_HELP",
+      "numericValue": 64,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 794,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_NEW",
+      "numericValue": 1,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 583,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_OPEN",
+      "numericValue": 2,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 587,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_PAGESETUP",
+      "numericValue": 5,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 898,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_PASTE",
+      "numericValue": null,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 805,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_PRINT",
+      "numericValue": 6,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 894,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_REPLACE",
+      "numericValue": 23,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 725,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_SAVE",
+      "numericValue": 3,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 646,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_SAVEAS",
+      "numericValue": 4,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 656,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_SELECTALL",
+      "numericValue": 25,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 713,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_SETFONT",
+      "numericValue": 33,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 927,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_STATUSBAR",
+      "numericValue": 27,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 871,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_UNDO",
+      "numericValue": 16,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 820,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    },
+    {
+      "id": "M_WW",
+      "numericValue": 32,
+      "sites": [
+        {
+          "file": "notepad.c",
+          "line": 824,
+          "handler": "NPCommand",
+          "kind": "case"
+        }
+      ]
+    }
+  ],
+  "resources": {
+    "dialogs": [
+      {
+        "id": "IDD_ABORTPRINT",
+        "kind": "DIALOG",
+        "file": "notepad.dlg",
+        "line": 6,
+        "caption": "Notepad",
+        "x": 20,
+        "y": 20,
+        "width": 200,
+        "height": 64,
+        "style": "WS_POPUPWINDOW | DS_MODALFRAME | WS_VISIBLE | WS_CAPTION | WS_SYSMENU",
+        "font": "8 \"MS Shell Dlg\"",
+        "controls": [
+          {
+            "type": "DEFPUSHBUTTON",
+            "text": "Cancel",
+            "id": "IDCANCEL",
+            "x": 84,
+            "y": 44,
+            "width": 32,
+            "height": 14,
+            "style": "GRP"
+          },
+          {
+            "type": "CTEXT",
+            "text": "Now Printing",
+            "id": "-1",
+            "x": 0,
+            "y": 8,
+            "width": 200,
+            "height": 8,
+            "style": ""
+          },
+          {
+            "type": "CTEXT",
+            "text": "",
+            "id": "ID_FILENAME",
+            "x": 0,
+            "y": 18,
+            "width": 200,
+            "height": 8,
+            "style": "SS_PATHELLIPSIS | SS_CENTER"
+          },
+          {
+            "type": "CTEXT",
+            "text": "",
+            "id": "ID_PAGENUMBER",
+            "x": 0,
+            "y": 28,
+            "width": 200,
+            "height": 8,
+            "style": "SS_CENTER"
+          }
+        ]
+      },
+      {
+        "id": "NpEncodingDialog",
+        "kind": "DIALOG",
+        "file": "notepad.dlg",
+        "line": 17,
+        "caption": "",
+        "x": 30,
+        "y": 17,
+        "width": 300,
+        "height": 22,
+        "style": "WS_CHILD | DS_3DLOOK | WS_CLIPSIBLINGS | DS_CONTEXTHELP | DS_CONTROL",
+        "font": "8, \"MS Shell Dlg\"",
+        "controls": [
+          {
+            "type": "CONTROL",
+            "text": "&Encoding:",
+            "id": "IDC_ENCODING",
+            "className": "static\" SS_LEFT",
+            "style": "68",
+            "x": 1,
+            "y": 40,
+            "width": 40,
+            "height": null
+          },
+          {
+            "type": "COMBOBOX",
+            "text": "",
+            "id": "IDC_FILETYPE",
+            "x": 130,
+            "y": 0,
+            "width": 164,
+            "height": 100,
+            "style": "CBS_DROPDOWNLIST | WS_VSCROLL | WS_GROUP | WS_TABSTOP"
+          }
+        ]
+      },
+      {
+        "id": "IDD_PAGESETUP",
+        "kind": "DIALOG",
+        "file": "notepad.dlg",
+        "line": 25,
+        "caption": "Page Setup",
+        "x": 0,
+        "y": 0,
+        "width": 356,
+        "height": 196,
+        "style": "DS_MODALFRAME | 4L | WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU | DS_CONTEXTHELP",
+        "font": "8, \"MS Shell Dlg\"",
+        "controls": [
+          {
+            "type": "GROUPBOX",
+            "text": "Paper",
+            "id": "1073",
+            "x": 8,
+            "y": 8,
+            "width": 224,
+            "height": 56,
+            "style": "WS_GROUP"
+          },
+          {
+            "type": "LTEXT",
+            "text": "Si&ze:",
+            "id": "1089",
+            "x": 16,
+            "y": 24,
+            "width": 36,
+            "height": 8,
+            "style": ""
+          },
+          {
+            "type": "COMBOBOX",
+            "text": "",
+            "id": "1137",
+            "x": 64,
+            "y": 23,
+            "width": 160,
+            "height": 160,
+            "style": "CBS_DROPDOWNLIST | CBS_SORT | WS_VSCROLL | WS_GROUP | WS_TABSTOP"
+          },
+          {
+            "type": "LTEXT",
+            "text": "&Source:",
+            "id": "1090",
+            "x": 16,
+            "y": 45,
+            "width": 36,
+            "height": 8,
+            "style": ""
+          },
+          {
+            "type": "COMBOBOX",
+            "text": "",
+            "id": "1138",
+            "x": 64,
+            "y": 42,
+            "width": 160,
+            "height": 160,
+            "style": "CBS_DROPDOWNLIST | CBS_SORT | WS_VSCROLL | WS_GROUP | WS_TABSTOP"
+          },
+          {
+            "type": "GROUPBOX",
+            "text": "Orientation",
+            "id": "1072",
+            "x": 8,
+            "y": 69,
+            "width": 64,
+            "height": 56,
+            "style": "WS_GROUP"
+          },
+          {
+            "type": "CONTROL",
+            "text": "P&ortrait",
+            "id": "1056",
+            "className": "Button",
+            "style": "BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP",
+            "x": 16,
+            "y": 82,
+            "width": 52,
+            "height": 12
+          },
+          {
+            "type": "CONTROL",
+            "text": "L&andscape",
+            "id": "1057",
+            "className": "Button",
+            "style": "BS_AUTORADIOBUTTON",
+            "x": 16,
+            "y": 103,
+            "width": 52,
+            "height": 12
+          },
+          {
+            "type": "GROUPBOX",
+            "text": "Margins",
+            "id": "1075",
+            "x": 80,
+            "y": 69,
+            "width": 152,
+            "height": 56,
+            "style": "WS_GROUP"
+          },
+          {
+            "type": "LTEXT",
+            "text": "&Left:",
+            "id": "1102",
+            "x": 88,
+            "y": 85,
+            "width": 32,
+            "height": 8,
+            "style": ""
+          },
+          {
+            "type": "EDITTEXT",
+            "text": "",
+            "id": "1155",
+            "x": 120,
+            "y": 82,
+            "width": 28,
+            "height": 12,
+            "style": "WS_GROUP"
+          },
+          {
+            "type": "LTEXT",
+            "text": "&Right:",
+            "id": "1103",
+            "x": 164,
+            "y": 85,
+            "width": 32,
+            "height": 8,
+            "style": ""
+          },
+          {
+            "type": "EDITTEXT",
+            "text": "",
+            "id": "1157",
+            "x": 196,
+            "y": 82,
+            "width": 28,
+            "height": 12,
+            "style": "WS_GROUP"
+          },
+          {
+            "type": "LTEXT",
+            "text": "&Top:",
+            "id": "1104",
+            "x": 88,
+            "y": 104,
+            "width": 32,
+            "height": 8,
+            "style": ""
+          },
+          {
+            "type": "EDITTEXT",
+            "text": "",
+            "id": "1156",
+            "x": 120,
+            "y": 103,
+            "width": 28,
+            "height": 12,
+            "style": "WS_GROUP"
+          },
+          {
+            "type": "LTEXT",
+            "text": "&Bottom:",
+            "id": "1105",
+            "x": 164,
+            "y": 104,
+            "width": 32,
+            "height": 8,
+            "style": ""
+          },
+          {
+            "type": "EDITTEXT",
+            "text": "",
+            "id": "1158",
+            "x": 196,
+            "y": 103,
+            "width": 28,
+            "height": 12,
+            "style": "WS_GROUP"
+          },
+          {
+            "type": "LTEXT",
+            "text": "&Header:",
+            "id": "ID_HEADER_LABEL",
+            "x": 8,
+            "y": 135,
+            "width": 29,
+            "height": 8,
+            "style": ""
+          },
+          {
+            "type": "EDITTEXT",
+            "text": "",
+            "id": "ID_HEADER",
+            "x": 56,
+            "y": 134,
+            "width": 174,
+            "height": 12,
+            "style": "ES_AUTOHSCROLL"
+          },
+          {
+            "type": "LTEXT",
+            "text": "&Footer:",
+            "id": "ID_FOOTER_LABEL",
+            "x": 8,
+            "y": 154,
+            "width": 29,
+            "height": 8,
+            "style": ""
+          },
+          {
+            "type": "EDITTEXT",
+            "text": "",
+            "id": "ID_FOOTER",
+            "x": 56,
+            "y": 153,
+            "width": 174,
+            "height": 12,
+            "style": "ES_AUTOHSCROLL"
+          },
+          {
+            "type": "DEFPUSHBUTTON",
+            "text": "OK",
+            "id": "IDOK",
+            "x": 190,
+            "y": 174,
+            "width": 50,
+            "height": 14,
+            "style": "WS_GROUP"
+          },
+          {
+            "type": "PUSHBUTTON",
+            "text": "Cancel",
+            "id": "IDCANCEL",
+            "x": 244,
+            "y": 174,
+            "width": 50,
+            "height": 14,
+            "style": ""
+          },
+          {
+            "type": "PUSHBUTTON",
+            "text": "&Printer...",
+            "id": "1026",
+            "x": 298,
+            "y": 174,
+            "width": 50,
+            "height": 14,
+            "style": ""
+          },
+          {
+            "type": "GROUPBOX",
+            "text": "Preview",
+            "id": "-1",
+            "x": 240,
+            "y": 8,
+            "width": 108,
+            "height": 158,
+            "style": ""
+          },
+          {
+            "type": "CONTROL",
+            "text": "",
+            "id": "1080",
+            "className": "Static",
+            "style": "SS_WHITERECT",
+            "x": 254,
+            "y": 46,
+            "width": 80,
+            "height": 80
+          },
+          {
+            "type": "CONTROL",
+            "text": "",
+            "id": "1081",
+            "className": "Static",
+            "style": "SS_GRAYRECT",
+            "x": 334,
+            "y": 50,
+            "width": 4,
+            "height": 80
+          },
+          {
+            "type": "CONTROL",
+            "text": "",
+            "id": "1082",
+            "className": "Static",
+            "style": "SS_GRAYRECT",
+            "x": 262,
+            "y": 122,
+            "width": 80,
+            "height": 4
+          }
+        ]
+      },
+      {
+        "id": "IDD_GOTODIALOG",
+        "kind": "DIALOG",
+        "file": "notepad.dlg",
+        "line": 64,
+        "caption": "Goto line",
+        "x": 0,
+        "y": 0,
+        "width": 180,
+        "height": 57,
+        "style": "DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_CONTEXTHELP",
+        "font": "8, \"MS Shell Dlg\"",
+        "controls": [
+          {
+            "type": "LTEXT",
+            "text": "&Line Number:",
+            "id": "1200",
+            "x": 7,
+            "y": 9,
+            "width": 50,
+            "height": 10,
+            "style": ""
+          },
+          {
+            "type": "EDITTEXT",
+            "text": "",
+            "id": "IDC_GOTO",
+            "x": 55,
+            "y": 7,
+            "width": 57,
+            "height": 12,
+            "style": "ES_AUTOHSCROLL"
+          },
+          {
+            "type": "DEFPUSHBUTTON",
+            "text": "OK",
+            "id": "IDOK",
+            "x": 7,
+            "y": 34,
+            "width": 50,
+            "height": 14,
+            "style": ""
+          },
+          {
+            "type": "PUSHBUTTON",
+            "text": "Cancel",
+            "id": "IDCANCEL",
+            "x": 78,
+            "y": 34,
+            "width": 50,
+            "height": 14,
+            "style": ""
+          }
+        ]
+      }
+    ],
+    "menus": [
+      {
+        "id": "ID_MENUBAR",
+        "kind": "MENU",
+        "file": "notepad.rc",
+        "line": 18,
+        "items": [
+          {
+            "kind": "POPUP",
+            "text": "&File",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&New\\tCtrl+N",
+                "id": "M_NEW",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Open...\\tCtrl+O",
+                "id": "M_OPEN",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Save\\tCtrl+S",
+                "id": "M_SAVE",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "Save &As...",
+                "id": "M_SAVEAS",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "Page Set&up...",
+                "id": "M_PAGESETUP",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Print...\\tCtrl+P",
+                "id": "M_PRINT",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "E&xit",
+                "id": "M_EXIT",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "&Edit",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Undo\\tCtrl+Z",
+                "id": "M_UNDO",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "Cu&t\\tCtrl+X",
+                "id": "M_CUT",
+                "flags": [
+                  "GRAYED"
+                ]
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Copy\\tCtrl+C",
+                "id": "M_COPY",
+                "flags": [
+                  "GRAYED"
+                ]
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Paste\\tCtrl+V",
+                "id": "M_PASTE",
+                "flags": [
+                  "GRAYED"
+                ]
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "De&lete\\tDel",
+                "id": "M_CLEAR",
+                "flags": [
+                  "GRAYED"
+                ]
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Find...\\tCtrl+F",
+                "id": "M_FIND",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "Find &Next\\tF3",
+                "id": "M_FINDNEXT",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Replace...\\tCtrl+H",
+                "id": "M_REPLACE",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Go To...\\tCtrl+G",
+                "id": "M_GOTO",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "Select &All\\tCtrl+A",
+                "id": "M_SELECTALL",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "Time/&Date\\tF5",
+                "id": "M_DATETIME",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "F&ormat",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Word Wrap",
+                "id": "M_WW",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Font...",
+                "id": "M_SETFONT",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "&View",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Status Bar",
+                "id": "M_STATUSBAR",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "&Help",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Help Topics",
+                "id": "M_HELP",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&About Notepad",
+                "id": "M_ABOUT",
+                "flags": []
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "strings": [
+      {
+        "id": "IDS_MERGE1",
+        "numericId": 16,
+        "text": "%%"
+      },
+      {
+        "id": "IDS_DISKERROR",
+        "numericId": 1,
+        "text": "Cannot open the %% file.\\n\\nMake sure a disk is in the drive you specified."
+      },
+      {
+        "id": "IDS_FNF",
+        "numericId": 2,
+        "text": "Cannot find the %% file.\\n\\nDo you want to create a new file?"
+      },
+      {
+        "id": "IDS_SCBC",
+        "numericId": 3,
+        "text": "The text in the %% file has changed.\\n\\nDo you want to save the changes?"
+      },
+      {
+        "id": "IDS_UNTITLED",
+        "numericId": 4,
+        "text": "Untitled"
+      },
+      {
+        "id": "IDS_NOTEPAD",
+        "numericId": 5,
+        "text": " - Notepad"
+      },
+      {
+        "id": "IDS_CFS",
+        "numericId": 6,
+        "text": "Cannot find \"%%\""
+      },
+      {
+        "id": "IDS_ERRSPACE",
+        "numericId": 7,
+        "text": "Not enough memory available to complete this operation. Quit one or more applications to increase available memory, and then try again."
+      },
+      {
+        "id": "IDS_FTL",
+        "numericId": 8,
+        "text": "The %% file is too large for Notepad.\\n\\nUse another editor to edit the file."
+      },
+      {
+        "id": "IDS_NN",
+        "numericId": 9,
+        "text": "Notepad"
+      },
+      {
+        "id": "IDS_COMMDLGINIT",
+        "numericId": 10,
+        "text": "Failed to Initialize File Dialogs. Change the Filename and try again."
+      },
+      {
+        "id": "IDS_PRINTDLGINIT",
+        "numericId": 11,
+        "text": "Failed to Initialize Print Dialogs. Make sure that your printer is connected properly and use Control Panel to verify that the printer is configured properly."
+      },
+      {
+        "id": "IDS_CANTPRINT",
+        "numericId": 12,
+        "text": "Cannot print the %% file. Be sure that your printer is connected properly and use Control Panel to verify that the printer is configured properly."
+      },
+      {
+        "id": "IDS_NVF",
+        "numericId": 13,
+        "text": "Not a valid file name."
+      },
+      {
+        "id": "IDS_CREATEERR",
+        "numericId": 14,
+        "text": "Cannot create the %% file.\\n\\nMake sure that the path and filename are correct."
+      },
+      {
+        "id": "IDS_NOWW",
+        "numericId": 15,
+        "text": "Cannot carry out the Word Wrap command because there is too much text in the file."
+      },
+      {
+        "id": "IDS_HELPFILE",
+        "numericId": 17,
+        "text": "notepad.hlp"
+      },
+      {
+        "id": "IDS_HEADER",
+        "numericId": 18,
+        "text": "&f"
+      },
+      {
+        "id": "IDS_FOOTER",
+        "numericId": 19,
+        "text": "Page &p"
+      },
+      {
+        "id": "IDS_ACCESSDENY",
+        "numericId": 26,
+        "text": "%%\\nYou do not have permission to open this file.  See the owner of the file or an administrator to obtain permission."
+      },
+      {
+        "id": "IDS_ANSITEXT",
+        "numericId": 20,
+        "text": "Text Documents (*.txt)"
+      },
+      {
+        "id": "IDS_ALLFILES",
+        "numericId": 21,
+        "text": "All Files "
+      },
+      {
+        "id": "IDS_OPENCAPTION",
+        "numericId": 22,
+        "text": "Open"
+      },
+      {
+        "id": "IDS_SAVECAPTION",
+        "numericId": 23,
+        "text": "Save As"
+      },
+      {
+        "id": "IDS_CANNOTQUIT",
+        "numericId": 24,
+        "text": "You cannot quit Windows because the Save As dialog\\nbox in Notepad is open.  Switch to Notepad, close this\\ndialog box, and then try quitting Windows again."
+      },
+      {
+        "id": "IDS_LOADDRVFAIL",
+        "numericId": 25,
+        "text": "Cannot access your printer.\\nBe sure that your printer is connected properly and use Control Panel to verify that the printer is configured properly."
+      },
+      {
+        "id": "IDS_ERRUNICODE",
+        "numericId": 27,
+        "text": "%%\\n This file contains characters in Unicode format which will be lost if you save this file as an ANSI encoded text file. To keep the Unicode information, click Cancel below and then select one of the Unicode options from the Encoding drop down list. Continue?"
+      },
+      {
+        "id": "IDS_FONTTOOBIG",
+        "numericId": 28,
+        "text": "Page too small to print one line.\\nTry printing using smaller font."
+      },
+      {
+        "id": "IDS_COMMDLGERR",
+        "numericId": 29,
+        "text": "Common Dialog error (0x%04x)"
+      },
+      {
+        "id": "IDS_LINEERROR",
+        "numericId": 30,
+        "text": "Notepad - Goto Line"
+      },
+      {
+        "id": "IDS_LINETOOLARGE",
+        "numericId": 31,
+        "text": "Line number out of range"
+      },
+      {
+        "id": "IDS_FT_ANSI",
+        "numericId": 32,
+        "text": "ANSI"
+      },
+      {
+        "id": "IDS_FT_UNICODE",
+        "numericId": 33,
+        "text": "Unicode"
+      },
+      {
+        "id": "IDS_FT_UNICODEBE",
+        "numericId": 34,
+        "text": "Unicode big endian"
+      },
+      {
+        "id": "IDS_FT_UTF8",
+        "numericId": 35,
+        "text": "UTF-8"
+      },
+      {
+        "id": "IDS_CURRENT_PAGE",
+        "numericId": 36,
+        "text": "Page %d"
+      },
+      {
+        "id": "IDS_LINECOL",
+        "numericId": 37,
+        "text": "   Ln %d, Col %d  "
+      },
+      {
+        "id": "IDS_COMPRESSED_FILE",
+        "numericId": 38,
+        "text": " Compressed,"
+      },
+      {
+        "id": "IDS_ENCRYPTED_FILE",
+        "numericId": 39,
+        "text": " Encrypted,"
+      },
+      {
+        "id": "IDS_HIDDEN_FILE",
+        "numericId": 40,
+        "text": " Hidden,"
+      },
+      {
+        "id": "IDS_OFFLINE_FILE",
+        "numericId": 41,
+        "text": " Offline,"
+      },
+      {
+        "id": "IDS_READONLY_FILE",
+        "numericId": 42,
+        "text": " ReadOnly,"
+      },
+      {
+        "id": "IDS_SYSTEM_FILE",
+        "numericId": 43,
+        "text": " System,"
+      },
+      {
+        "id": "IDS_FILE",
+        "numericId": 44,
+        "text": " File"
+      },
+      {
+        "id": "IDS_TEXT_FRIENDLY_NAME",
+        "numericId": 469,
+        "text": "Text Document"
+      },
+      {
+        "id": "IDS_LETTERS",
+        "numericId": 45,
+        "text": "fFpPtTdDcCrRlL"
+      }
+    ]
+  },
+  "imports": []
+}

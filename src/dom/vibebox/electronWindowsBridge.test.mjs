@@ -10,11 +10,20 @@ const {
 	ELECTRON_WINDOWS_APPS,
 	ELECTRON_WINDOWS_APP_LIST,
 	ElectronWindowsHost,
+	IFRAME_CURSOR_STYLE_ID,
+	buildEditionCursorStylesheet,
 	clampWindowBounds,
+	cursorEraSetForEdition,
+	cursorShapeForResizeDir,
+	defaultEditionCursorCssVars,
+	injectWindowsCursorIntoIframe,
 	parseSourceMetadata,
+	resolveElectronAppBootPlan,
 	resolveElectronWindowsApp,
 	resolveWindowsEditionChrome,
+	waitForServiceWorkerActive,
 } = await import('./electronWindowsBridge.ts');
+const { RustCursor } = await import('./vibeRustCursor.ts');
 
 const publicDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../public');
 
@@ -118,6 +127,9 @@ function createMockDocument() {
 			},
 			getAttribute(name) {
 				return attrs.get(name) ?? null;
+			},
+			removeAttribute(name) {
+				attrs.delete(name);
 			},
 			addEventListener(type, fn) {
 				const list = listeners.get(type) ?? [];
@@ -300,7 +312,7 @@ test('clampWindowBounds keeps titlebar reachable and above guest taskbar', () =>
 	assert.equal(clamped.height, 600);
 });
 
-test('ElectronWindowsHost opens all 7 apps across all 15 editions with controls, sandboxed iframes, and Prism Launcher UI', () => {
+test('ElectronWindowsHost opens all 7 apps across all 15 editions with controls, non-sandboxed iframes, and Prism Launcher UI', () => {
 	const doc = createMockDocument();
 	const screen = doc.createElement('div');
 	screen.className = 'vibebox-screen';
@@ -339,10 +351,13 @@ test('ElectronWindowsHost opens all 7 apps across all 15 editions with controls,
 		} else {
 			const iframes = findAll(handle.element, (n) => n.tagName === 'IFRAME');
 			assert.equal(iframes.length, 1);
+			assert.equal(iframes[0].getAttribute('sandbox'), null);
 			assert.equal(
-				iframes[0].getAttribute('sandbox'),
-				'allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads'
+				iframes[0].getAttribute('allow'),
+				'clipboard-read; clipboard-write; fullscreen; cross-origin-isolated'
 			);
+			assert.ok(iframes[0].classList.contains('vbe-iframe'));
+			assert.ok(iframes[0].classList.contains('vbe-frame'));
 			assert.equal(iframes[0].src, appSpec.iframeUrl ?? appSpec.bootUrl);
 		}
 		handle.close();
@@ -407,4 +422,177 @@ test('ELECTRON_WINDOWS_APPS payload, manifest, source, license, and stamp URLs e
 			);
 		}
 	}
+});
+
+test('resolveElectronAppBootPlan and waitForServiceWorkerActive handle all 6 Electron apps and SW activation', async () => {
+	const vscodePlan = resolveElectronAppBootPlan(ELECTRON_WINDOWS_APPS.vscode, 's-vs');
+	assert.equal(vscodePlan.launchMode, 'vscode-desktop');
+	assert.equal(vscodePlan.swUrl, '/electron-apps/vscode/app/sw.js');
+	assert.equal(vscodePlan.swScope, '/electron-apps/vscode/app/');
+	assert.equal(vscodePlan.entryUrl, '/electron-apps/vscode/app/index.html?session=s-vs');
+	assert.equal(vscodePlan.requiresHostBridge, true);
+	assert.equal(vscodePlan.requiresAsarRuntime, true);
+
+	const claudePlan = resolveElectronAppBootPlan(ELECTRON_WINDOWS_APPS.claude, 's-cl');
+	assert.equal(claudePlan.launchMode, 'claude-ion-asar');
+	assert.equal(claudePlan.swUrl, '/electron-apps/claude/app/sw.js');
+	assert.equal(claudePlan.entryUrl, '/electron-apps/claude/app/index.html?session=s-cl');
+	assert.equal(claudePlan.requiresAsarRuntime, true);
+
+	const cursorPlan = resolveElectronAppBootPlan(ELECTRON_WINDOWS_APPS.cursor);
+	assert.equal(cursorPlan.launchMode, 'cursor-desktop');
+	assert.equal(
+		cursorPlan.entryUrl,
+		'/electron-apps/cursor/app/out/vs/code/electron-sandbox/workbench/workbench.html'
+	);
+	assert.equal(cursorPlan.requiresHostBridge, true);
+
+	const opencodePlan = resolveElectronAppBootPlan(ELECTRON_WINDOWS_APPS.opencode, 's-oc');
+	assert.equal(opencodePlan.launchMode, 'opencode-asar');
+	assert.equal(opencodePlan.entryUrl, '/electron-apps/opencode/app/boot.html?session=s-oc');
+	assert.equal(opencodePlan.requiresAsarRuntime, true);
+
+	const agPlan = resolveElectronAppBootPlan(ELECTRON_WINDOWS_APPS.antigravity, 's-ag');
+	assert.equal(agPlan.launchMode, 'antigravity-jetski');
+	assert.equal(agPlan.entryUrl, '/electron-apps/antigravity/app/index.html?session=s-ag');
+	assert.equal(agPlan.requiresHostBridge, true);
+
+	const vesktopPlan = resolveElectronAppBootPlan(ELECTRON_WINDOWS_APPS.vesktop);
+	assert.equal(vesktopPlan.launchMode, 'vesktop-asar');
+	assert.equal(vesktopPlan.swUrl, null);
+	assert.equal(vesktopPlan.requiresAsarRuntime, true);
+
+	// Verify waitForServiceWorkerActive waits for installing -> activated transition.
+	const listeners = new Set();
+	const fakeWorker = {
+		state: 'installing',
+		addEventListener(_type, fn) {
+			listeners.add(fn);
+		},
+		removeEventListener(_type, fn) {
+			listeners.delete(fn);
+		},
+	};
+	let resolved = false;
+	const waitPromise = waitForServiceWorkerActive({ installing: fakeWorker, waiting: null, active: null }, 1000).then(
+		() => {
+			resolved = true;
+		}
+	);
+	await Promise.resolve();
+	assert.equal(resolved, false);
+	fakeWorker.state = 'activated';
+	for (const fn of [...listeners]) fn();
+	await waitPromise;
+	assert.equal(resolved, true);
+	assert.equal(listeners.size, 0);
+});
+
+test('ElectronWindowsHost wires RustCursor across chrome, resize handles, inputs, pointerleave, close, and same-origin iframes', async () => {
+	const doc = createMockDocument();
+	const screen = doc.createElement('div');
+	screen.className = 'vibebox-screen';
+	screen.clientWidth = 1280;
+	screen.clientHeight = 800;
+
+	const shapeCalls = [];
+	const rustCursor = new RustCursor(() => screen, true, true, false, 'win11');
+	const origShape = rustCursor.shape.bind(rustCursor);
+	rustCursor.shape = (set, name, hidden) => {
+		shapeCalls.push({ set, name, hidden });
+		return origShape(set, name, hidden);
+	};
+
+	const iframeDoc = createMockDocument();
+	let launchedAppId = null;
+	let mountedIframe = null;
+	const host = new ElectronWindowsHost(screen, {
+		cursor: rustCursor,
+		launchElectronApp: async (appId, api, spec) => {
+			launchedAppId = appId;
+			api.openWindow({
+				title: spec.title,
+				render(win) {
+					const frame = doc.createElement('iframe');
+					frame.setAttribute('sandbox', 'allow-scripts');
+					frame.contentDocument = iframeDoc;
+					win.content.appendChild(frame);
+					mountedIframe = frame;
+					return () => {
+						frame.remove();
+					};
+				},
+			});
+		},
+	});
+
+	const handle = host.openApp('claude', 12);
+	assert.ok(handle);
+	await Promise.resolve();
+	await Promise.resolve();
+
+	assert.equal(launchedAppId, 'claude');
+	assert.ok(mountedIframe);
+	assert.equal(mountedIframe.getAttribute('sandbox'), null);
+	assert.equal(
+		mountedIframe.getAttribute('allow'),
+		'clipboard-read; clipboard-write; fullscreen; cross-origin-isolated'
+	);
+	assert.ok(handle.element.classList.contains('vbe-window'));
+
+	// Edition cursor CSS custom properties are populated on the window element.
+	const expectedVars = defaultEditionCursorCssVars(12);
+	assert.equal(cursorEraSetForEdition(12), 'win11');
+	assert.equal(cursorEraSetForEdition(6), 'xp');
+	assert.equal(cursorEraSetForEdition(1), 'nt4');
+	assert.equal(handle.element.style['--vbe-cursor-arrow'], expectedVars.arrow);
+	assert.equal(handle.element.style['--vbe-cursor-sizenwse'], expectedVars.sizenwse);
+
+	// Same-origin iframe receives injected Windows edition cursor stylesheet on load.
+	mountedIframe.dispatch('load');
+	const injectedStyle = iframeDoc.getElementById(IFRAME_CURSOR_STYLE_ID);
+	assert.ok(injectedStyle, 'expected Windows cursor stylesheet injected into same-origin iframe');
+	assert.ok(injectedStyle.textContent.includes('--vbe-cursor-arrow:'));
+	assert.ok(injectedStyle.textContent.includes('/vibedos-boot/cursors-win11/'));
+
+	// Resize handle hover switches RustCursor to exact Windows resize shape and resets on leave.
+	const seHandle = findAll(handle.element, (n) => n.dataset?.resizeDir === 'se')[0];
+	assert.ok(seHandle);
+	assert.equal(cursorShapeForResizeDir('se'), 'sizenwse');
+	assert.equal(cursorShapeForResizeDir('ne'), 'sizenesw');
+	assert.equal(cursorShapeForResizeDir('e'), 'sizewe');
+	assert.equal(cursorShapeForResizeDir('n'), 'sizens');
+
+	seHandle.dispatch('pointerenter');
+	assert.equal(host.getActiveCursorShape(), 'sizenwse');
+	assert.equal(shapeCalls.at(-1)?.set, 'win11');
+	assert.equal(shapeCalls.at(-1)?.name, 'sizenwse');
+
+	// Text input hover switches RustCursor to ibeam.
+	const fakeInput = doc.createElement('input');
+	fakeInput.type = 'text';
+	handle.element.dispatch('pointermove', { target: fakeInput });
+	assert.equal(host.getActiveCursorShape(), 'ibeam');
+	assert.equal(shapeCalls.at(-1)?.name, 'ibeam');
+
+	// pointerleave resets cleanly to arrow (never stuck on resize or ibeam).
+	handle.element.dispatch('pointerleave');
+	assert.equal(host.getActiveCursorShape(), 'arrow');
+	assert.equal(shapeCalls.at(-1)?.name, 'arrow');
+
+	// Closing a window while hovered on a resize handle also resets cursor cleanly.
+	seHandle.dispatch('pointerenter');
+	assert.equal(host.getActiveCursorShape(), 'sizenwse');
+	handle.close();
+	assert.equal(host.getActiveCursorShape(), 'arrow');
+	assert.equal(shapeCalls.at(-1)?.name, 'arrow');
+
+	// Verify helper stylesheet builder and direct injection helper.
+	const xpCss = buildEditionCursorStylesheet(defaultEditionCursorCssVars(6));
+	assert.ok(xpCss.includes('/vibedos-boot/cursors-xp/'));
+	const xpDoc = createMockDocument();
+	assert.equal(injectWindowsCursorIntoIframe({ contentDocument: xpDoc }, 6), true);
+	assert.ok(xpDoc.getElementById(IFRAME_CURSOR_STYLE_ID)?.textContent.includes('cursors-xp'));
+
+	host.dispose();
 });

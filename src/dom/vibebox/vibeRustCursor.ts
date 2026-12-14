@@ -442,6 +442,120 @@ function hashCursorRgba(rgba: Uint8Array): number {
 	return h >>> 0;
 }
 
+const systemCursorCssCache = new Map<string, Promise<string>>();
+
+function renderCursorBitmapToCss(
+	bmp: CursorBitmap,
+	era: string | null,
+	fallbackKeyword: string
+): Promise<string> {
+	const hx = Math.max(0, Math.min(CSS_CURSOR_MAX - 1, Math.round(bmp.hotX)));
+	const hy = Math.max(0, Math.min(CSS_CURSOR_MAX - 1, Math.round(bmp.hotY)));
+	const rawCss = `url("${bmp.url}") ${hx} ${hy}, ${fallbackKeyword}`;
+	if (typeof Image === 'undefined' || typeof document === 'undefined') {
+		return Promise.resolve(rawCss);
+	}
+	return new Promise<string>((resolve) => {
+		const img = new Image();
+		img.onload = () => {
+			try {
+				const w = Math.max(1, Math.min(CSS_CURSOR_MAX, Math.round(bmp.width)));
+				const h = Math.max(1, Math.min(CSS_CURSOR_MAX, Math.round(bmp.height)));
+				const wantsHalo = cursorNeedsWhiteHalo(bmp.name);
+				const wantsShadow = eraUsesCursorShadow(era);
+				let source: CanvasImageSource = img;
+				if (wantsHalo) {
+					const hc = document.createElement('canvas');
+					hc.width = w;
+					hc.height = h;
+					const hcx = hc.getContext('2d');
+					if (hcx) {
+						hcx.drawImage(img, 0, 0, w, h);
+						try {
+							const imgData = hcx.getImageData(0, 0, w, h);
+							const haloed = applyWhiteCursorHalo(imgData.data, w, h);
+							hcx.putImageData(new ImageData(haloed, w, h), 0, 0);
+							source = hc;
+						} catch {
+							// Keep original image on read error.
+						}
+					}
+				}
+				const c = document.createElement('canvas');
+				c.width = w;
+				c.height = h;
+				const cx = c.getContext('2d');
+				if (!cx) {
+					resolve(rawCss);
+					return;
+				}
+				cx.imageSmoothingEnabled = false;
+				cx.drawImage(source, 0, 0, w, h);
+				if (wantsShadow) {
+					let alreadyShadowed = false;
+					try {
+						alreadyShadowed = hasBakedCursorShadow(cx.getImageData(0, 0, w, h).data);
+					} catch {
+						alreadyShadowed = false;
+					}
+					if (!alreadyShadowed) {
+						cx.clearRect(0, 0, w, h);
+						cx.save();
+						cx.shadowColor = 'rgba(0, 0, 0, 0.30)';
+						cx.shadowOffsetX = 2;
+						cx.shadowOffsetY = 3;
+						cx.shadowBlur = 2;
+						cx.drawImage(source, 0, 0, w, h);
+						cx.restore();
+					}
+				}
+				resolve(`url("${c.toDataURL('image/png')}") ${hx} ${hy}, ${fallbackKeyword}`);
+			} catch {
+				resolve(rawCss);
+			}
+		};
+		img.onerror = () => resolve(fallbackKeyword);
+		img.src = bmp.url;
+	});
+}
+
+export function resolveSystemCursorCss(
+	set: string,
+	name: string,
+	fallbackKeyword = 'default',
+	scheme: CursorScheme = 'normal'
+): Promise<string> {
+	const normSet = set.trim().toLowerCase();
+	const normName = name.trim().toLowerCase();
+	const key = `${normSet}|${scheme}|${normName}|${fallbackKeyword}`;
+	let pending = systemCursorCssCache.get(key);
+	if (!pending) {
+		pending = Promise.all([
+			loadSet(normSet),
+			scheme === 'normal' ? Promise.resolve(null) : loadCursorFiles(normSet),
+		])
+			.then(([entries, files]) => {
+				const entry = resolveCursorVariant(normName, scheme, entries, files);
+				if (!entry) return fallbackKeyword;
+				return renderCursorBitmapToCss(
+					{
+						url: `/vibedos-boot/cursors-${normSet}/${entry.file ?? `${normName}.png`}`,
+						width: entry.width,
+						height: entry.height,
+						hotX: entry.hotX,
+						hotY: entry.hotY,
+						name: normName,
+					},
+					normSet,
+					fallbackKeyword
+				);
+			})
+			.catch(() => fallbackKeyword);
+		systemCursorCssCache.set(key, pending);
+	}
+	return pending;
+}
+
 export class RustCursor {
 	private current: CursorBitmap | null = null;
 	private era: string | null = null;
@@ -457,6 +571,7 @@ export class RustCursor {
 	private readonly css = new Map<string, string | null>();
 	private seq = 0;
 	private scale = 1;
+	private lastAppliedCss = 'default';
 
 	// `windows`: the guest is a Windows that draws an arrow (DOS keeps the browser's own pointer
 	// until the guest's cursor is known); `aero`: Windows 7 or later; `guestDrawsCursor`: the
@@ -579,17 +694,31 @@ export class RustCursor {
 		return this.known && this.current !== null;
 	}
 
+	getLastAppliedCss(): string {
+		return this.lastAppliedCss;
+	}
+
+	private applyStyleCursor(el: HTMLElement, value: string): void {
+		if (!el.style) return;
+		if (typeof el.style.setProperty === 'function') {
+			el.style.setProperty('cursor', value, 'important');
+		} else {
+			el.style.cursor = value;
+		}
+	}
+
 	private setElementCursor(el: HTMLElement, value: string): void {
+		this.lastAppliedCss = value;
 		// Use inline !important on the canvas and enclosing VM viewport containers so
 		// stylesheet rules or 1px bottom letterbox gaps never revert to the host vibeOS cursor.
-		el.style.setProperty('cursor', value, 'important');
+		this.applyStyleCursor(el, value);
 		if (typeof el.closest === 'function') {
 			const screen = el.closest<HTMLElement>('.vibebox-screen');
-			if (screen) screen.style.setProperty('cursor', value, 'important');
+			if (screen) this.applyStyleCursor(screen, value);
 			const viewport = el.closest<HTMLElement>('.vibebox-viewport');
-			if (viewport) viewport.style.setProperty('cursor', value, 'important');
+			if (viewport) this.applyStyleCursor(viewport, value);
 			const central = el.closest<HTMLElement>('.vibebox-runtime-central');
-			if (central) central.style.setProperty('cursor', value, 'important');
+			if (central) this.applyStyleCursor(central, value);
 		}
 	}
 
@@ -637,6 +766,13 @@ export class RustCursor {
 		}
 		const seq = this.seq;
 		const appliedScale = this.scale;
+		if (typeof Image === 'undefined') {
+			const value = `url("${bmp.url}") ${hx} ${hy}, default`;
+			if (this.css.size > 64) this.css.clear();
+			this.css.set(key, value);
+			this.setElementCursor(el, value);
+			return;
+		}
 		const img = new Image();
 		img.onload = () => {
 			let source: CanvasImageSource = img;

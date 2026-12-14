@@ -795,6 +795,13 @@ pub struct WindowsAssetPack {
     pub cursor_arrow: Option<RgbaSprite>,
     pub icon_task_view: Option<RgbaSprite>,
     pub icon_powershell: Option<RgbaSprite>,
+    pub icon_vscode: Option<RgbaSprite>,
+    pub icon_claude: Option<RgbaSprite>,
+    pub icon_cursor: Option<RgbaSprite>,
+    pub icon_opencode: Option<RgbaSprite>,
+    pub icon_antigravity: Option<RgbaSprite>,
+    pub icon_vesktop: Option<RgbaSprite>,
+    pub icon_prism_launcher: Option<RgbaSprite>,
     // Prebaked Lanczos icon thumbnails loaded from public/icons/windows-real/thumbnails/manifest.json
     pub thumb_icons_16: HashMap<String, RgbaSprite>,
     pub thumb_icons_32: HashMap<String, RgbaSprite>,
@@ -1632,6 +1639,16 @@ impl WindowsAssetPack {
             .or_else(|| load_common("search.png"));
         pack.icon_task_view = load_common("task-view.png");
         pack.icon_powershell = load_common("powershell.png").or_else(|| pack.icon_cmd.clone());
+        let load_public = |rel: &str| -> Option<RgbaSprite> {
+            public_dir.as_ref().and_then(|p| RgbaSprite::load_file(&p.join(rel)))
+        };
+        pack.icon_vscode = load_public("electron-apps/vscode/icon.png");
+        pack.icon_claude = load_public("electron-apps/claude/icon.png");
+        pack.icon_cursor = load_public("electron-apps/cursor/icon.png");
+        pack.icon_opencode = load_public("electron-apps/opencode/icon.png");
+        pack.icon_antigravity = load_public("electron-apps/antigravity/icon.png");
+        pack.icon_vesktop = load_public("electron-apps/vesktop/icon.png");
+        pack.icon_prism_launcher = load_public("icons/minecraft-1.12.2.png");
 
         // Prebaked Lanczos icon thumbnails indexed by public/icons/windows-real/thumbnails/manifest.json
         if let Some(ref r) = real_root {

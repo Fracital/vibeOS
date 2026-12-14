@@ -107,6 +107,10 @@ const onMove = (event: PointerEvent): void => {
 		stopDrag(false);
 		return;
 	}
+	if(session.floating && event.buttons === 0){
+		stopDrag(true, event.clientX);
+		return;
+	}
 	if(!session.moved && Math.hypot(event.clientX - session.startX, event.clientY - session.startY) >= dragDistance){
 		session.moved = true;
 	}
@@ -137,7 +141,9 @@ const onKeyDown = (event: KeyboardEvent): void => {
 	stopDrag(false);
 };
 
-const onBlur = (): void => stopDrag(false);
+const onBlur = (): void => {
+	if(drag && !drag.floating)stopDrag(false);
+};
 
 const beginDrag = (session: DockDrag): void => {
 	stopDrag(false);

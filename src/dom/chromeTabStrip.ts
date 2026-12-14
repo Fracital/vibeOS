@@ -119,7 +119,9 @@ export class VibeChromeTabs extends ChromeTabs {
 		drag.lastX = event.clientX;
 		const outsideSide = event.clientX < drag.viewportLeft - tearSideThreshold ||
 			event.clientX > drag.viewportRight + tearSideThreshold;
-		if(Math.abs(event.clientY - drag.startY) >= tearOffThreshold || outsideSide){
+		const singleTabMove = this.tabEls.length <= 1 &&
+			Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= dragThreshold;
+		if(singleTabMove || Math.abs(event.clientY - drag.startY) >= tearOffThreshold || outsideSide){
 			const tabEl = drag.tab;
 			const {pointerId, grabOffset} = drag;
 			this.finishDrag(true);

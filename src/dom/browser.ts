@@ -572,7 +572,7 @@ const createOpenAppIcon = (): SVGSVGElement => createOmniboxSvg([
 	'M13.5 2.5L7.5 8.5',
 ]);
 
-const AUSTRALIS_START_TITLE = 'Mozilla Firefox Start Page';
+const AUSTRALIS_START_TITLE = 'vibeBrowser Start Page';
 const READING_LIST_KEY = 'vibeos-browser-reading-list';
 
 interface ReadingListItem {
@@ -713,7 +713,7 @@ const createInfoIcon = (): SVGSVGElement => createSvgIcon(
 
 let nextStartLogoId = 0;
 
-function createAustralisFoxLogo(): SVGSVGElement {
+function createVibeBrowserLogo(): SVGSVGElement {
 	const id = ++nextStartLogoId;
 	const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
 	svg.setAttribute('viewBox', '0 0 180 180');
@@ -723,24 +723,17 @@ function createAustralisFoxLogo(): SVGSVGElement {
 	svg.setAttribute('aria-hidden', 'true');
 	svg.innerHTML = [
 		'<defs>',
-		`<radialGradient id="fx-shadow-${id}" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="rgba(0,0,0,0.22)"/><stop offset="70%" stop-color="rgba(0,0,0,0.06)"/><stop offset="100%" stop-color="rgba(0,0,0,0)"/></radialGradient>`,
-		`<radialGradient id="fx-globe-${id}" cx="42%" cy="28%" r="65%"><stop offset="0%" stop-color="#6ce0ff"/><stop offset="28%" stop-color="#22a7f0"/><stop offset="66%" stop-color="#0d54a8"/><stop offset="100%" stop-color="#062259"/></radialGradient>`,
-		`<radialGradient id="fx-gloss-${id}" cx="44%" cy="18%" r="48%"><stop offset="0%" stop-color="rgba(255,255,255,0.68)"/><stop offset="55%" stop-color="rgba(255,255,255,0.14)"/><stop offset="100%" stop-color="rgba(255,255,255,0)"/></radialGradient>`,
-		`<linearGradient id="fx-body-${id}" x1="18%" y1="8%" x2="82%" y2="94%"><stop offset="0%" stop-color="#ffaa22"/><stop offset="35%" stop-color="#f76314"/><stop offset="72%" stop-color="#df320a"/><stop offset="100%" stop-color="#9e1206"/></linearGradient>`,
-		`<linearGradient id="fx-head-${id}" x1="12%" y1="12%" x2="88%" y2="88%"><stop offset="0%" stop-color="#ffbf2f"/><stop offset="50%" stop-color="#f66213"/><stop offset="100%" stop-color="#cb2708"/></linearGradient>`,
-		`<linearGradient id="fx-tail-${id}" x1="60%" y1="5%" x2="35%" y2="95%"><stop offset="0%" stop-color="#fff99e"/><stop offset="32%" stop-color="#ffd52e"/><stop offset="68%" stop-color="#ff7d14"/><stop offset="100%" stop-color="#dc2d09"/></linearGradient>`,
+		`<radialGradient id="vb-shadow-${id}" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="rgba(0,0,0,0.22)"/><stop offset="70%" stop-color="rgba(0,0,0,0.06)"/><stop offset="100%" stop-color="rgba(0,0,0,0)"/></radialGradient>`,
+		`<radialGradient id="vb-ring-${id}" cx="35%" cy="25%" r="72%"><stop offset="0%" stop-color="#3b82f6"/><stop offset="55%" stop-color="#1d4ed8"/><stop offset="100%" stop-color="#0f172a"/></radialGradient>`,
+		`<linearGradient id="vb-needle-${id}" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#e0f2fe"/></linearGradient>`,
 		'</defs>',
-		`<ellipse cx="90" cy="164" rx="54" ry="8" fill="url(#fx-shadow-${id})"/>`,
-		`<circle cx="92" cy="88" r="64" fill="url(#fx-globe-${id})"/>`,
-		'<path d="M58 46c12-10 30-15 47-11 10 3 18 9 23 18-6-2-14-1-19 5-4 5-2 12-8 16-7 5-18 3-24 9-5 5-4 13-11 17-7 4-17 0-21-7-5-11 0-34 13-47z" fill="rgba(16,138,219,0.45)"/>',
-		'<path d="M112 72c10 1 19 8 23 18 3 9 0 21-7 28-6 6-15 10-23 9 2-7 8-12 8-20 0-8-8-14-7-22 1-5 3-10 6-13z" fill="rgba(10,64,138,0.5)"/>',
-		`<ellipse cx="89" cy="54" rx="46" ry="26" fill="url(#fx-gloss-${id})"/>`,
-		`<path d="M46 32c-22 18-32 49-23 78 10 34 45 55 81 48 34-6 58-36 57-71-1-24-14-46-35-58 10 18 13 41 4 62-9 22-33 34-57 29-19-4-32-20-31-39 1-16 11-29 26-34-7-2-15-1-22 3 2-8 5-14 7-19-3 1-5 1-7 1z" fill="url(#fx-body-${id})"/>`,
-		`<path d="M126 30c15 12 27 32 28 56 1 30-18 56-47 64-17 5-35 3-49-4 17 4 36 0 51-11 18-14 27-37 24-60-2-16-8-31-7-45z" fill="url(#fx-tail-${id})"/>`,
-		'<path d="M138 41c7 11 11 26 9 41-2 17-12 33-26 42 11-11 18-26 19-42 1-14-2-28-2-41z" fill="#fff7a8" opacity="0.72"/>',
-		`<path d="M47 26l11 20c8-4 18-4 27-1l11-10-4 16c6 4 11 10 13 17-8 2-15 5-20 11-5 6-7 14-5 21 3 10 13 16 24 14 7-1 13-5 17-10-6 1-12 0-17-3-5-3-8-9-7-15 1-6 6-11 12-12 5-1 11 0 15 4-1-12-8-24-19-30-7-4-16-5-24-4L47 26z" fill="url(#fx-head-${id})"/>`,
-		'<path d="M87 62c5 1 10 4 13 8-4 1-8 3-11 6-3-4-4-9-2-14z" fill="#ffd95a" opacity="0.85"/>',
-		'<path d="M62 112c11 8 27 11 41 6 11-4 20-12 26-22-4 14-14 27-29 32-16 6-35 2-46-11 2-2 5-4 8-5z" fill="rgba(120,12,0,0.34)"/>',
+		`<ellipse cx="90" cy="164" rx="52" ry="7" fill="url(#vb-shadow-${id})"/>`,
+		`<circle cx="90" cy="88" r="64" fill="url(#vb-ring-${id})"/>`,
+		'<circle cx="90" cy="88" r="54" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2"/>',
+		'<ellipse cx="90" cy="88" rx="28" ry="54" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="1.5"/>',
+		'<line x1="36" y1="88" x2="144" y2="88" stroke="rgba(255,255,255,0.18)" stroke-width="1.5"/>',
+		`<path d="M58 62 L90 124 L122 62 L106 62 L90 95 L74 62 Z" fill="url(#vb-needle-${id})"/>`,
+		'<circle cx="90" cy="52" r="5" fill="#7dd3fc"/>',
 	].join('');
 	return svg;
 }
@@ -928,7 +921,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			const identityBadge = document.createElement('button');
 			identityBadge.type = 'button';
 			identityBadge.className = 'vibe-browser-identity is-brand';
-			identityBadge.title = 'Mozilla Firefox Start Page';
+			identityBadge.title = 'vibeBrowser Start Page';
 			identityBadge.setAttribute('aria-label', 'Site identity');
 			const address = document.createElement('input');
 			address.type = 'text';
@@ -1670,7 +1663,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					img.width = 16;
 					img.height = 16;
 					const label = document.createElement('span');
-					label.textContent = 'Firefox';
+					label.textContent = 'vibeBrowser';
 					identityBadge.append(img, label);
 					identityBadge.title = AUSTRALIS_START_TITLE;
 					return;
@@ -1759,7 +1752,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 						installPwa.textContent = 'Install PWA';
 					}
 				}
-				win.setTitle(active.title === AUSTRALIS_START_TITLE ? `${AUSTRALIS_START_TITLE} - Mozilla Firefox` : `${active.title} - Mozilla Firefox`);
+				win.setTitle(active.title === AUSTRALIS_START_TITLE ? 'vibeBrowser' : `${active.title} - vibeBrowser`);
 			};
 			const updateTab = (tab: BrowserTab) => {
 				chromeTabs.updateTab(tab.button, {title: tab.title, favicon: tab.favicon});
@@ -2364,11 +2357,11 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 
 				const wordmark = document.createElement('div');
 				wordmark.className = 'vibe-australis-wordmark';
-				wordmark.textContent = 'mozilla';
+				wordmark.textContent = 'vibeBrowser';
 
 				const hero = document.createElement('div');
 				hero.className = 'vibe-australis-hero';
-				const logo = createAustralisFoxLogo();
+				const logo = createVibeBrowserLogo();
 
 				const searchForm = document.createElement('form');
 				searchForm.className = 'vibe-australis-start-search';
@@ -2405,7 +2398,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				const snippetText = document.createElement('p');
 				snippetText.className = 'vibe-australis-snippet-text';
 				snippetText.append(
-					document.createTextNode('Thanks for choosing Firefox! To get the most out of your browser, learn more about the '),
+					document.createTextNode('vibeBrowser is ready. Browse through Stomp or explore '),
 				);
 				const featuresLink = document.createElement('button');
 				featuresLink.type = 'button';
@@ -2884,7 +2877,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 						}
 					}
 				} else if (kind === 'sync') {
-					header.textContent = 'Firefox Sync';
+					header.textContent = 'vibeBrowser Sync';
 					const info = document.createElement('div');
 					info.className = 'vibe-browser-popover-empty';
 					info.textContent = 'Bookmarks and reading list are stored locally in your vibeOS profile.';
@@ -2900,10 +2893,10 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					addActionItem('Reset Zoom (100%)', () => adjustZoom('reset'));
 					addActionItem('Go to Start Page', () => { if (active) goHome(active); });
 				} else if (kind === 'about') {
-					header.textContent = 'Mozilla Firefox (Australis)';
+					header.textContent = 'vibeBrowser';
 					const info = document.createElement('div');
 					info.className = 'vibe-browser-popover-empty';
-					info.textContent = 'Firefox 52 ESR Australis UI powered by vibeBrowser and Stomp proxy. Press Alt for the classic menu bar, Ctrl+T for a new tab, Ctrl+F to find, or Ctrl+Shift+B for the bookmarks toolbar.';
+					info.textContent = 'vibeBrowser with integrated Stomp web proxy. Press Alt for the classic menu bar, Ctrl+T for a new tab, Ctrl+F to find, or Ctrl+Shift+B for the bookmarks toolbar.';
 					body.append(info);
 				}
 
@@ -3048,10 +3041,10 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					addSep();
 					addItem('Options', () => openToolbarPopover('options', menuToggle));
 				} else if (menuId === 'help') {
-					addItem('Firefox Start Page', () => { if (active) goHome(active); });
+					addItem('vibeBrowser Start Page', () => { if (active) goHome(active); });
 					addItem('Latest Features', () => openToolbarPopover('about', menuToggle));
 					addSep();
-					addItem('About Firefox', () => openToolbarPopover('about', menuToggle));
+					addItem('About vibeBrowser', () => openToolbarPopover('about', menuToggle));
 				}
 
 				menuBarDropdown.hidden = false;
@@ -3645,6 +3638,11 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				}>).detail;
 				const tab = tabs.find(item => item.button === detail.tabEl && !item.closed);
 				if(!tab)return;
+				const openTabs = tabs.filter(item => !item.closed);
+				if (openTabs.length <= 1) {
+					floatBrowserWindow(group, detail.pointerId, detail.clientX, detail.clientY, detail.grabOffset);
+					return;
+				}
 				const transferred = snapshot(tab);
 				const detached = launchBrowser(api, transferred.url ?? undefined, {initialTab: transferred});
 				const detachedGroup = browserDockGroups.get(detached.element);

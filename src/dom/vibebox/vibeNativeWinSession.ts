@@ -8,7 +8,16 @@ import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
 import { VIBE_CORE_WASM_URL } from './vibeRustEngine';
 import { RustCursor } from './vibeRustCursor';
-import { ElectronWindowsHost } from './electronWindowsBridge';
+import {
+	ElectronWindowsHost,
+	resolveWindowsEditionChrome,
+	type ElectronWindowsHandle,
+} from './electronWindowsBridge';
+import {
+	WindowCompositorLayer,
+	type NativeWindowDescriptor,
+	type ShellOverlayState,
+} from './windowCompositorLayer';
 
 export type WinCursorEraSet = 'nt4' | 'win2k' | 'xp' | 'win7' | 'win81' | 'win10' | 'win11';
 
@@ -418,6 +427,55 @@ export function iconSpecsForEdition(editionId: number): NativeIconSpec[] {
 			iconId: 26,
 			name: 'powershell',
 			urls: ['/icons/windows-real/common/powershell.png'],
+			maxW: 48,
+			maxH: 48,
+		},
+		{
+			iconId: 43,
+			name: 'vscode',
+			urls: ['/electron-apps/vscode/icon.png'],
+			maxW: 48,
+			maxH: 48,
+		},
+		{
+			iconId: 44,
+			name: 'claude',
+			urls: ['/electron-apps/claude/icon.png'],
+			maxW: 48,
+			maxH: 48,
+		},
+		{
+			iconId: 45,
+			name: 'cursor',
+			urls: ['/electron-apps/cursor/icon.png'],
+			maxW: 48,
+			maxH: 48,
+		},
+		{
+			iconId: 46,
+			name: 'opencode',
+			urls: ['/electron-apps/opencode/icon.png'],
+			maxW: 48,
+			maxH: 48,
+		},
+		{
+			iconId: 47,
+			name: 'antigravity',
+			urls: ['/electron-apps/antigravity/icon.png'],
+			maxW: 48,
+			maxH: 48,
+		},
+		{
+			iconId: 48,
+			name: 'vesktop',
+			urls: ['/electron-apps/vesktop/icon.png'],
+			maxW: 48,
+			maxH: 48,
+		},
+		{
+			iconId: 49,
+			name: 'prism-launcher',
+			urls: ['/icons/minecraft-1.12.2.png'],
 			maxW: 48,
 			maxH: 48,
 		},
@@ -1044,6 +1102,15 @@ export class VibeNativeWinSession implements VmSession {
 	private lastCursorShape: string | null = null;
 	private editionId = 11;
 	private lastWallpaperPreset = 0;
+	private compositor: WindowCompositorLayer | null = null;
+	private readonly trackedElectronWindows = new Map<string, ElectronWindowsHandle>();
+	private readonly statusDecoder = new TextDecoder();
+	private forwardNativePointer:
+		| ((
+				type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel' | 'wheel' | 'contextmenu',
+				ev: Event
+		  ) => void)
+		| null = null;
 
 	constructor(config: VmConfig) {
 		this.vmId = config.id;
@@ -1069,6 +1136,10 @@ export class VibeNativeWinSession implements VmSession {
 	getHostFps(): number {
 		if (!this.running || this.paused) return 0;
 		return this.hostFps > 0 ? this.hostFps : 60;
+	}
+
+	getWindowCompositor(): WindowCompositorLayer | null {
+		return this.compositor;
 	}
 
 	async start(screenContainer: HTMLElement, callbacks: VmSessionCallbacks = {}): Promise<void> {
@@ -1146,6 +1217,9 @@ export class VibeNativeWinSession implements VmSession {
 					this.fpsWindowStart = now;
 					this.fpsWindowTicks = 0;
 				}
+				if (this.trackedElectronWindows.size > 0) {
+					this.syncTrackedElectronWindows();
+				}
 				if (this.wasm.vibe_native_win_tick(this.handle, dt) !== 0) {
 					this.paintFrame(false);
 				}
@@ -1195,9 +1269,16 @@ export class VibeNativeWinSession implements VmSession {
 		const copy = new Uint8ClampedArray(bytes);
 		copy.set(view);
 		ctx.putImageData(new ImageData(copy, w, h), 0, 0);
+		if (this.compositor && (this.trackedElectronWindows.size > 0 || this.compositor.isCompositingActive())) {
+			this.syncCompositorState();
+			if (this.compositor.isCompositingActive()) {
+				this.compositor.compositeFrame({ data: copy, width: w, height: h });
+			}
+		}
 		this.paintedFrames++;
 		if (force || sizeChanged) {
 			this.updateCursorScale();
+			this.compositor?.updateLayout();
 		}
 	}
 
@@ -1332,7 +1413,113 @@ export class VibeNativeWinSession implements VmSession {
 			}
 		}
 		if (appId) {
-			ElectronWindowsHost.openApp(appId, this.editionId, this.container);
+			const handle = ElectronWindowsHost.openApp(appId, this.editionId, this.container, {
+				cursor: this.cursor,
+			});
+			if (handle) {
+				this.registerElectronWindow(handle);
+			}
+		}
+	}
+
+	private registerElectronWindow(handle: ElectronWindowsHandle): void {
+		this.trackedElectronWindows.set(handle.id, handle);
+		if (!this.compositor) return;
+		this.compositor.registerIframe({
+			id: handle.id,
+			element: handle.element,
+			bounds: handle.getBounds(),
+			minimized: handle.isMinimized(),
+			visible: !handle.isMinimized(),
+		});
+		if (this.running) {
+			this.paintFrame(false);
+		}
+	}
+
+	private syncTrackedElectronWindows(): void {
+		const compositor = this.compositor;
+		if (!compositor || this.trackedElectronWindows.size === 0) return;
+		for (const [id, handle] of [...this.trackedElectronWindows.entries()]) {
+			const connected =
+				typeof handle.element.isConnected === 'boolean'
+					? handle.element.isConnected
+					: Boolean(handle.element.parentNode);
+			if (!connected) {
+				this.trackedElectronWindows.delete(id);
+				compositor.unregisterIframe(id);
+				continue;
+			}
+			compositor.updateIframe(id, {
+				bounds: handle.getBounds(),
+				minimized: handle.isMinimized(),
+				visible: !handle.isMinimized(),
+			});
+		}
+	}
+
+	private syncCompositorState(): void {
+		const compositor = this.compositor;
+		if (!compositor) return;
+		this.syncTrackedElectronWindows();
+		if (!compositor.isCompositingActive()) return;
+
+		const wasm = this.wasm;
+		if (!wasm || !this.handle) return;
+		if (
+			typeof wasm.vibe_native_win_status_json !== 'function' ||
+			typeof wasm.vibe_native_win_status_ptr !== 'function'
+		) {
+			return;
+		}
+		try {
+			const len = wasm.vibe_native_win_status_json(this.handle) | 0;
+			if (len <= 0) return;
+			const ptr = wasm.vibe_native_win_status_ptr(this.handle) >>> 0;
+			if (!ptr) return;
+			const bytes = new Uint8Array(wasm.memory.buffer, ptr, len);
+			const parsed = JSON.parse(this.statusDecoder.decode(bytes)) as {
+				startOpen?: boolean;
+				searchOpen?: boolean;
+				startAllPrograms?: boolean;
+				contextMenuOpen?: boolean;
+				trayFlyout?: string;
+				windows?: Array<{
+					id: number | string;
+					app?: string;
+					title?: string;
+					x: number;
+					y: number;
+					width: number;
+					height: number;
+					minimized?: boolean;
+					maximized?: boolean;
+				}>;
+			};
+			const nativeWins: NativeWindowDescriptor[] = Array.isArray(parsed.windows)
+				? parsed.windows.map((w) => ({
+						id: String(w.id),
+						app: w.app,
+						title: w.title,
+						bounds: { x: w.x, y: w.y, width: w.width, height: w.height },
+						minimized: Boolean(w.minimized),
+						maximized: Boolean(w.maximized),
+						visible: !w.minimized,
+					}))
+				: [];
+			const metrics = resolveWindowsEditionChrome(this.editionId);
+			const shellState: ShellOverlayState = {
+				taskbarHeight: metrics.taskbarHeight,
+				startOpen: Boolean(parsed.startOpen),
+				searchOpen: Boolean(parsed.searchOpen),
+				startAllPrograms: Boolean(parsed.startAllPrograms),
+				contextMenuOpen: Boolean(parsed.contextMenuOpen),
+				trayFlyout: parsed.trayFlyout ?? 'none',
+			};
+			compositor.syncNativeWindows(nativeWins);
+			compositor.syncShellOverlay(shellState);
+		} catch {
+			// Ignore transient JSON parse or WASM memory read failures during teardown.
 		}
 	}
 
@@ -1683,15 +1870,44 @@ export class VibeNativeWinSession implements VmSession {
 		canvas.addEventListener('wheel', onWheel, { passive: false });
 		canvas.addEventListener('contextmenu', onContext);
 
+		this.forwardNativePointer = (type, ev) => {
+			if (type === 'pointerdown' || type === 'pointerup') {
+				onButtons(ev as PointerEvent);
+			} else if (type === 'pointermove') {
+				onMove(ev as PointerEvent);
+			} else if (type === 'pointercancel') {
+				releaseButtons();
+			} else if (type === 'wheel') {
+				onWheel(ev as WheelEvent);
+			} else if (type === 'contextmenu') {
+				onContext(ev);
+			}
+		};
+		this.compositor = new WindowCompositorLayer({
+			container,
+			baseCanvas: canvas,
+			callbacks: {
+				onNativePointerEvent: (type, ev) => {
+					this.forwardNativePointer?.(type, ev);
+				},
+			},
+		});
+
 		let ro: ResizeObserver | null = null;
 		if (typeof ResizeObserver !== 'undefined') {
-			ro = new ResizeObserver(() => this.updateCursorScale());
+			ro = new ResizeObserver(() => {
+				this.updateCursorScale();
+				this.compositor?.updateLayout();
+			});
 			ro.observe(canvas);
 		}
 
 		this.cleanup.push(() => {
 			detachWindowDrag();
 			ro?.disconnect();
+			this.forwardNativePointer = null;
+			this.compositor?.dispose();
+			this.compositor = null;
 			window.removeEventListener('keydown', keydown, true);
 			window.removeEventListener('keyup', keyup, true);
 			window.removeEventListener('blur', onBlur);
@@ -2006,6 +2222,7 @@ export class VibeNativeWinSession implements VmSession {
 			this.paintRafId = 0;
 		}
 		this.detachDisplay();
+		this.trackedElectronWindows.clear();
 		ElectronWindowsHost.closeAll(this.container);
 		if (this.wasm && this.handle) {
 			this.wasm.vibe_native_win_destroy(this.handle);

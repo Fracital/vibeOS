@@ -3,6 +3,9 @@
 // inside era-accurate draggable, resizable, minimizable, maximizable Windows window chrome
 // directly over the vibeBox VM viewport across Windows 1.01 through Windows 11.
 
+import type { DesktopAPI, DesktopWindow, WindowSpec } from '../types.ts';
+import { RustCursor, resolveSystemCursorCss } from './vibeRustCursor.ts';
+
 export type ElectronWindowsAppId =
 	| 'vscode'
 	| 'claude'
@@ -12,9 +15,19 @@ export type ElectronWindowsAppId =
 	| 'vesktop'
 	| 'prism-launcher';
 
+export type ElectronAppLaunchMode =
+	| 'vscode-desktop'
+	| 'claude-ion-asar'
+	| 'cursor-desktop'
+	| 'opencode-asar'
+	| 'antigravity-jetski'
+	| 'vesktop-asar'
+	| 'prism-builtin';
+
 export interface ElectronWindowsAppSpec {
 	readonly id: ElectronWindowsAppId;
 	readonly title: string;
+	readonly launchMode: ElectronAppLaunchMode;
 	readonly bootUrl: string;
 	readonly bootScriptUrl: string | null;
 	readonly iframeUrl: string | null;
@@ -38,6 +51,7 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 	vscode: Object.freeze({
 		id: 'vscode',
 		title: 'Visual Studio Code',
+		launchMode: 'vscode-desktop',
 		bootUrl: '/electron-apps/vscode/app/index.html',
 		bootScriptUrl: '/electron-apps/vscode/app/boot.js',
 		iframeUrl: '/electron-apps/vscode/app/index.html',
@@ -65,6 +79,7 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 	claude: Object.freeze({
 		id: 'claude',
 		title: 'Claude',
+		launchMode: 'claude-ion-asar',
 		bootUrl: '/electron-apps/claude/app/index.html',
 		bootScriptUrl: '/electron-apps/claude/app/boot.js',
 		iframeUrl: '/electron-apps/claude/app/index.html',
@@ -92,9 +107,10 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 	cursor: Object.freeze({
 		id: 'cursor',
 		title: 'Cursor',
-		bootUrl: '/electron-apps/cursor/app/index.html',
+		launchMode: 'cursor-desktop',
+		bootUrl: '/electron-apps/cursor/app/out/vs/code/electron-sandbox/workbench/workbench.html',
 		bootScriptUrl: null,
-		iframeUrl: '/electron-apps/cursor/app/index.html',
+		iframeUrl: '/electron-apps/cursor/app/out/vs/code/electron-sandbox/workbench/workbench.html',
 		swUrl: '/electron-apps/cursor/app/sw.js',
 		manifestUrl: '/electron-apps/cursor/bundle-manifest.json',
 		payloadUrls: Object.freeze(['/electron-apps/cursor/desktop.asar.gz']),
@@ -113,6 +129,7 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 	opencode: Object.freeze({
 		id: 'opencode',
 		title: 'OpenCode',
+		launchMode: 'opencode-asar',
 		bootUrl: '/electron-apps/opencode/app/boot.html',
 		bootScriptUrl: null,
 		iframeUrl: '/electron-apps/opencode/app/boot.html',
@@ -134,6 +151,7 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 	antigravity: Object.freeze({
 		id: 'antigravity',
 		title: 'Antigravity 2.0',
+		launchMode: 'antigravity-jetski',
 		bootUrl: '/electron-apps/antigravity/app/index.html',
 		bootScriptUrl: '/electron-apps/antigravity/app/boot.js',
 		iframeUrl: '/electron-apps/antigravity/app/index.html',
@@ -158,6 +176,7 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 	vesktop: Object.freeze({
 		id: 'vesktop',
 		title: 'Vesktop',
+		launchMode: 'vesktop-asar',
 		bootUrl: '/electron-apps/vesktop/app.asar',
 		bootScriptUrl: null,
 		iframeUrl: 'https://discord.com/app',
@@ -179,6 +198,7 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsAppId, Electr
 	'prism-launcher': Object.freeze({
 		id: 'prism-launcher',
 		title: 'Prism Launcher',
+		launchMode: 'prism-builtin',
 		bootUrl: 'internal://prism-launcher',
 		bootScriptUrl: null,
 		iframeUrl: null,
@@ -419,8 +439,246 @@ export interface ElectronWindowsHandle {
 	getBounds(): WindowBounds;
 }
 
+export interface ElectronAppBootPlan {
+	readonly appId: ElectronWindowsAppId;
+	readonly launchMode: ElectronAppLaunchMode;
+	readonly swUrl: string | null;
+	readonly swScope: string | null;
+	readonly entryUrl: string;
+	readonly requiresHostBridge: boolean;
+	readonly requiresAsarRuntime: boolean;
+}
+
+export function resolveElectronAppBootPlan(
+	spec: ElectronWindowsAppSpec,
+	sessionId?: string
+): ElectronAppBootPlan {
+	const swScope = spec.swUrl ? spec.swUrl.slice(0, spec.swUrl.lastIndexOf('/') + 1) : null;
+	const baseEntry = spec.iframeUrl ?? spec.bootUrl;
+	const needsSessionParam =
+		spec.id === 'claude' || spec.id === 'opencode' || spec.id === 'antigravity' || spec.id === 'vscode';
+	const entryUrl =
+		sessionId && needsSessionParam && baseEntry.startsWith('/')
+			? `${baseEntry}${baseEntry.includes('?') ? '&' : '?'}session=${encodeURIComponent(sessionId)}`
+			: baseEntry;
+	return {
+		appId: spec.id,
+		launchMode: spec.launchMode,
+		swUrl: spec.swUrl,
+		swScope,
+		entryUrl,
+		requiresHostBridge:
+			spec.id === 'vscode' ||
+			spec.id === 'claude' ||
+			spec.id === 'cursor' ||
+			spec.id === 'opencode' ||
+			spec.id === 'antigravity',
+		requiresAsarRuntime:
+			spec.id === 'vscode' ||
+			spec.id === 'claude' ||
+			spec.id === 'cursor' ||
+			spec.id === 'opencode' ||
+			spec.id === 'vesktop',
+	};
+}
+
+export function waitForServiceWorkerActive(
+	reg: ServiceWorkerRegistration,
+	timeoutMs = 4000
+): Promise<void> {
+	if (reg.active && reg.active.state === 'activated') {
+		return Promise.resolve();
+	}
+	const worker = reg.installing ?? reg.waiting ?? reg.active;
+	if (!worker || worker.state === 'activated') {
+		return Promise.resolve();
+	}
+	return new Promise<void>((resolve) => {
+		let done = false;
+		const finish = (): void => {
+			if (done) return;
+			done = true;
+			clearTimeout(timer);
+			worker.removeEventListener('statechange', onState);
+			resolve();
+		};
+		const onState = (): void => {
+			if (worker.state === 'activated' || worker.state === 'redundant') {
+				finish();
+			}
+		};
+		const timer = setTimeout(finish, timeoutMs);
+		worker.addEventListener('statechange', onState);
+		if (worker.state === 'activated' || worker.state === 'redundant') {
+			finish();
+		}
+	});
+}
+
+export type EditionCursorEraSet = 'nt4' | 'win2k' | 'xp' | 'win7' | 'win81' | 'win10' | 'win11';
+
+export interface EditionCursorCssVars {
+	readonly eraSet: EditionCursorEraSet;
+	readonly arrow: string;
+	readonly ibeam: string;
+	readonly hand: string;
+	readonly sizens: string;
+	readonly sizewe: string;
+	readonly sizenwse: string;
+	readonly sizenesw: string;
+	readonly wait: string;
+}
+
+export function cursorEraSetForEdition(editionId: number): EditionCursorEraSet {
+	switch (editionId) {
+		case 0:
+		case 1:
+		case 2:
+		case 3:
+		case 4:
+		case 13:
+		case 14:
+		case 15:
+			return 'nt4';
+		case 5:
+			return 'win2k';
+		case 6:
+			return 'xp';
+		case 7:
+		case 8:
+			return 'win7';
+		case 9:
+		case 10:
+			return 'win81';
+		case 12:
+			return 'win11';
+		case 11:
+		default:
+			return 'win10';
+	}
+}
+
+export function isAeroCursorEra(eraSet: EditionCursorEraSet): boolean {
+	return eraSet === 'win7' || eraSet === 'win81' || eraSet === 'win10' || eraSet === 'win11';
+}
+
+export function defaultEditionCursorCssVars(editionId: number): EditionCursorCssVars {
+	const eraSet = cursorEraSetForEdition(editionId);
+	const aero = isAeroCursorEra(eraSet);
+	const arrowFile = aero ? 'aero_arrow.png' : 'arrow.png';
+	const base = `/vibedos-boot/cursors-${eraSet}`;
+	return {
+		eraSet,
+		arrow: `url("${base}/${arrowFile}") 0 0, default`,
+		ibeam: `url("${base}/ibeam.png") 8 9, text`,
+		hand: aero ? `url("${base}/aero_link.png") 6 0, pointer` : `url("${base}/${arrowFile}") 0 0, pointer`,
+		sizens: `url("${base}/${aero ? 'aero_ns.png' : 'sizens.png'}") 8 8, ns-resize`,
+		sizewe: `url("${base}/${aero ? 'aero_ew.png' : 'sizewe.png'}") 8 8, ew-resize`,
+		sizenwse: `url("${base}/${aero ? 'aero_nwse.png' : 'sizenwse.png'}") 8 8, nwse-resize`,
+		sizenesw: `url("${base}/${aero ? 'aero_nesw.png' : 'sizenesw.png'}") 8 8, nesw-resize`,
+		wait: `url("${base}/${aero ? 'aero_busy.png' : 'wait.png'}") 16 16, wait`,
+	};
+}
+
+const editionCursorVarsCache = new Map<EditionCursorEraSet, Promise<EditionCursorCssVars>>();
+
+export function resolveEditionCursorCssVars(editionId: number): Promise<EditionCursorCssVars> {
+	const eraSet = cursorEraSetForEdition(editionId);
+	const hit = editionCursorVarsCache.get(eraSet);
+	if (hit) return hit;
+	const fallback = defaultEditionCursorCssVars(editionId);
+	const pending = (async (): Promise<EditionCursorCssVars> => {
+		if (typeof fetch !== 'function') return fallback;
+		const [arrow, ibeam, hand, sizens, sizewe, sizenwse, sizenesw, wait] = await Promise.all([
+			resolveSystemCursorCss(eraSet, 'arrow', 'default'),
+			resolveSystemCursorCss(eraSet, 'ibeam', 'text'),
+			resolveSystemCursorCss(eraSet, 'hand', 'pointer'),
+			resolveSystemCursorCss(eraSet, 'sizens', 'ns-resize'),
+			resolveSystemCursorCss(eraSet, 'sizewe', 'ew-resize'),
+			resolveSystemCursorCss(eraSet, 'sizenwse', 'nwse-resize'),
+			resolveSystemCursorCss(eraSet, 'sizenesw', 'nesw-resize'),
+			resolveSystemCursorCss(eraSet, 'wait', 'wait'),
+		]);
+		return {
+			eraSet,
+			arrow: arrow === 'default' ? fallback.arrow : arrow,
+			ibeam: ibeam === 'text' ? fallback.ibeam : ibeam,
+			hand: hand === 'pointer' ? fallback.hand : hand,
+			sizens: sizens === 'ns-resize' ? fallback.sizens : sizens,
+			sizewe: sizewe === 'ew-resize' ? fallback.sizewe : sizewe,
+			sizenwse: sizenwse === 'nwse-resize' ? fallback.sizenwse : sizenwse,
+			sizenesw: sizenesw === 'nesw-resize' ? fallback.sizenesw : sizenesw,
+			wait: wait === 'wait' ? fallback.wait : wait,
+		};
+	})();
+	editionCursorVarsCache.set(eraSet, pending);
+	return pending;
+}
+
+export const IFRAME_CURSOR_STYLE_ID = 'vbe-windows-cursor-style';
+
+export function buildEditionCursorStylesheet(vars: EditionCursorCssVars): string {
+	return [
+		':root {',
+		`  --vbe-cursor-arrow: ${vars.arrow};`,
+		`  --vbe-cursor-ibeam: ${vars.ibeam};`,
+		`  --vbe-cursor-hand: ${vars.hand};`,
+		`  --vbe-cursor-sizens: ${vars.sizens};`,
+		`  --vbe-cursor-sizewe: ${vars.sizewe};`,
+		`  --vbe-cursor-sizenwse: ${vars.sizenwse};`,
+		`  --vbe-cursor-sizenesw: ${vars.sizenesw};`,
+		`  --vbe-cursor-wait: ${vars.wait};`,
+		'}',
+		'html, body, button, [role="button"], select, label {',
+		'  cursor: var(--vbe-cursor-arrow, default) !important;',
+		'}',
+		'input[type="text"], input[type="search"], input[type="url"], input[type="email"], input[type="password"], input[type="number"], input:not([type]), textarea, [contenteditable="true"], .monaco-editor .view-lines, .xterm-screen {',
+		'  cursor: var(--vbe-cursor-ibeam, text) !important;',
+		'}',
+		'a, a *, [role="link"] {',
+		'  cursor: var(--vbe-cursor-hand, pointer) !important;',
+		'}',
+		'.monaco-sash.vertical {',
+		'  cursor: var(--vbe-cursor-sizewe, ew-resize) !important;',
+		'}',
+		'.monaco-sash.horizontal {',
+		'  cursor: var(--vbe-cursor-sizens, ns-resize) !important;',
+		'}',
+	].join('\n');
+}
+
+export function injectWindowsCursorIntoIframe(
+	iframe: HTMLIFrameElement,
+	editionId: number,
+	vars?: EditionCursorCssVars | null
+): boolean {
+	try {
+		const doc = iframe.contentDocument;
+		if (!doc || !doc.head) return false;
+		const resolvedVars = vars ?? defaultEditionCursorCssVars(editionId);
+		const cssText = buildEditionCursorStylesheet(resolvedVars);
+		let styleEl =
+			typeof doc.getElementById === 'function' ? doc.getElementById(IFRAME_CURSOR_STYLE_ID) : null;
+		if (!styleEl) {
+			styleEl = doc.createElement('style');
+			styleEl.id = IFRAME_CURSOR_STYLE_ID;
+			doc.head.appendChild(styleEl);
+		}
+		styleEl.textContent = cssText;
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 export interface ElectronWindowsHostOptions {
 	onWindowChange?: (windows: readonly ElectronWindowsHandle[]) => void;
+	cursor?: RustCursor | null;
+	launchElectronApp?: (
+		appId: ElectronWindowsAppId,
+		api: DesktopAPI,
+		spec: ElectronWindowsAppSpec
+	) => Promise<void>;
 }
 
 // Matches edition_with_sub_from_id(id: u32) in rust/crates/vibe-wasm/src/native_win.rs.
@@ -723,14 +981,15 @@ const OVERLAY_CSS = `
 .vbe-overlay-layer.vbe-dragging iframe {
 	pointer-events: none !important;
 }
-.vbe-win {
+.vbe-win,
+.vbe-window {
 	position: absolute;
 	pointer-events: auto;
 	display: flex;
 	flex-direction: column;
 	box-sizing: border-box;
 	overflow: hidden;
-	cursor: default;
+	cursor: var(--vbe-cursor-arrow, default);
 }
 .vbe-win.vbe-minimized {
 	display: none !important;
@@ -744,7 +1003,7 @@ const OVERLAY_CSS = `
 	align-items: center;
 	flex-shrink: 0;
 	box-sizing: border-box;
-	cursor: default;
+	cursor: var(--vbe-cursor-arrow, default);
 	user-select: none;
 	overflow: hidden;
 }
@@ -785,7 +1044,7 @@ const OVERLAY_CSS = `
 	font-family: inherit;
 	font-size: 11px;
 	line-height: 1;
-	cursor: default !important;
+	cursor: var(--vbe-cursor-arrow, default) !important;
 	outline: none;
 }
 .vbe-body {
@@ -795,14 +1054,31 @@ const OVERLAY_CSS = `
 	overflow: hidden;
 	display: flex;
 	flex-direction: column;
+	cursor: var(--vbe-cursor-arrow, default);
 }
-.vbe-iframe {
+.vbe-iframe,
+.vbe-frame {
 	position: absolute;
 	inset: 0;
 	width: 100%;
 	height: 100%;
 	border: 0;
 	display: block;
+	cursor: var(--vbe-cursor-arrow, default);
+}
+.vbe-boot-status {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	width: 100%;
+	height: 100%;
+	color: #d8dee9;
+	font-size: 12px;
+	text-align: center;
+	padding: 16px;
+	box-sizing: border-box;
 }
 
 /* 8-edge resize handles */
@@ -814,14 +1090,14 @@ const OVERLAY_CSS = `
 .vbe-win.vbe-maximized .vbe-resize {
 	display: none;
 }
-.vbe-resize-n { top: 0; left: 6px; right: 6px; height: 5px; cursor: n-resize; }
-.vbe-resize-s { bottom: 0; left: 6px; right: 6px; height: 5px; cursor: s-resize; }
-.vbe-resize-w { left: 0; top: 6px; bottom: 6px; width: 5px; cursor: w-resize; }
-.vbe-resize-e { right: 0; top: 6px; bottom: 6px; width: 5px; cursor: e-resize; }
-.vbe-resize-nw { top: 0; left: 0; width: 8px; height: 8px; cursor: nw-resize; }
-.vbe-resize-ne { top: 0; right: 0; width: 8px; height: 8px; cursor: ne-resize; }
-.vbe-resize-sw { bottom: 0; left: 0; width: 8px; height: 8px; cursor: sw-resize; }
-.vbe-resize-se { bottom: 0; right: 0; width: 8px; height: 8px; cursor: se-resize; }
+.vbe-resize-n { top: 0; left: 6px; right: 6px; height: 5px; cursor: var(--vbe-cursor-sizens, ns-resize) !important; }
+.vbe-resize-s { bottom: 0; left: 6px; right: 6px; height: 5px; cursor: var(--vbe-cursor-sizens, ns-resize) !important; }
+.vbe-resize-w { left: 0; top: 6px; bottom: 6px; width: 5px; cursor: var(--vbe-cursor-sizewe, ew-resize) !important; }
+.vbe-resize-e { right: 0; top: 6px; bottom: 6px; width: 5px; cursor: var(--vbe-cursor-sizewe, ew-resize) !important; }
+.vbe-resize-nw { top: 0; left: 0; width: 8px; height: 8px; cursor: var(--vbe-cursor-sizenwse, nwse-resize) !important; }
+.vbe-resize-ne { top: 0; right: 0; width: 8px; height: 8px; cursor: var(--vbe-cursor-sizenesw, nesw-resize) !important; }
+.vbe-resize-sw { bottom: 0; left: 0; width: 8px; height: 8px; cursor: var(--vbe-cursor-sizenesw, nesw-resize) !important; }
+.vbe-resize-se { bottom: 0; right: 0; width: 8px; height: 8px; cursor: var(--vbe-cursor-sizenwse, nwse-resize) !important; }
 
 /* Minimized tray strip (bottom-left above taskbar) */
 .vbe-min-tray {
@@ -845,7 +1121,7 @@ const OVERLAY_CSS = `
 	background: rgba(24, 28, 36, 0.9);
 	border: 1px solid rgba(255, 255, 255, 0.22);
 	border-radius: 3px;
-	cursor: default !important;
+	cursor: var(--vbe-cursor-arrow, default) !important;
 }
 .vbe-min-pill:hover {
 	background: rgba(44, 52, 66, 0.95);
@@ -1201,12 +1477,16 @@ const OVERLAY_CSS = `
 	color: #e6e9ef;
 	font-family: "Segoe UI", Tahoma, Arial, sans-serif;
 	font-size: 12px;
-	cursor: default;
+	cursor: var(--vbe-cursor-arrow, default);
 }
 .vbe-prism button {
-	cursor: default !important;
+	cursor: var(--vbe-cursor-arrow, default) !important;
 	font-family: inherit;
 	font-size: 12px;
+}
+.vbe-prism input,
+.vbe-prism textarea {
+	cursor: var(--vbe-cursor-ibeam, text) !important;
 }
 .vbe-prism-toolbar {
 	display: flex;
@@ -1788,7 +2068,119 @@ function buildPrismLauncherView(doc: Document): HTMLElement {
 	return root;
 }
 
-type ResizeDirection = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+export type ResizeDirection = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+
+export function cursorShapeForResizeDir(
+	dir: ResizeDirection
+): 'sizens' | 'sizewe' | 'sizenwse' | 'sizenesw' {
+	switch (dir) {
+		case 'n':
+		case 's':
+			return 'sizens';
+		case 'e':
+		case 'w':
+			return 'sizewe';
+		case 'nw':
+		case 'se':
+			return 'sizenwse';
+		case 'ne':
+		case 'sw':
+			return 'sizenesw';
+	}
+}
+
+function setCssCustomProperty(el: HTMLElement, name: string, value: string): void {
+	if (!el.style) return;
+	if (typeof el.style.setProperty === 'function') {
+		el.style.setProperty(name, value);
+	} else {
+		(el.style as unknown as Record<string, string>)[name] = value;
+	}
+}
+
+function applyEditionCursorVarsToElement(el: HTMLElement, vars: EditionCursorCssVars): void {
+	setCssCustomProperty(el, '--vbe-cursor-arrow', vars.arrow);
+	setCssCustomProperty(el, '--vbe-cursor-ibeam', vars.ibeam);
+	setCssCustomProperty(el, '--vbe-cursor-hand', vars.hand);
+	setCssCustomProperty(el, '--vbe-cursor-sizens', vars.sizens);
+	setCssCustomProperty(el, '--vbe-cursor-sizewe', vars.sizewe);
+	setCssCustomProperty(el, '--vbe-cursor-sizenwse', vars.sizenwse);
+	setCssCustomProperty(el, '--vbe-cursor-sizenesw', vars.sizenesw);
+	setCssCustomProperty(el, '--vbe-cursor-wait', vars.wait);
+}
+
+function isTextInputTarget(target: EventTarget | null): boolean {
+	if (!target || typeof target !== 'object') return false;
+	const el = target as Partial<HTMLElement> & { type?: string };
+	const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+	if (tag === 'TEXTAREA') return true;
+	if (tag === 'INPUT') {
+		const t = typeof el.type === 'string' ? el.type.toLowerCase() : 'text';
+		return (
+			t === '' ||
+			t === 'text' ||
+			t === 'search' ||
+			t === 'url' ||
+			t === 'email' ||
+			t === 'password' ||
+			t === 'number'
+		);
+	}
+	if (typeof el.getAttribute === 'function' && el.getAttribute('contenteditable') === 'true') {
+		return true;
+	}
+	return false;
+}
+
+const ELECTRON_IFRAME_ALLOW = 'clipboard-read; clipboard-write; fullscreen; cross-origin-isolated';
+
+async function launchRealElectronApp(
+	appId: ElectronWindowsAppId,
+	api: DesktopAPI,
+	spec: ElectronWindowsAppSpec
+): Promise<void> {
+	switch (appId) {
+		case 'vscode': {
+			const { launchVSCode } = await import('../../electron/vscodeLauncher');
+			await launchVSCode(api, { icon: spec.iconUrl });
+			return;
+		}
+		case 'claude': {
+			const { launchClaudeDesktop } = await import('../../electron/claudeDesktopShim');
+			await launchClaudeDesktop(api, []);
+			return;
+		}
+		case 'cursor': {
+			const { launchCursor } = await import('../../electron/cursorLauncher');
+			await launchCursor(api, { icon: spec.iconUrl });
+			return;
+		}
+		case 'opencode': {
+			const { launchOpenCodeDesktop } = await import('../../electron/opencodeLauncher');
+			await launchOpenCodeDesktop(api, []);
+			return;
+		}
+		case 'antigravity': {
+			const { launchAntigravityNative } = await import('../../electron/antigravityLauncher');
+			await launchAntigravityNative(api, []);
+			return;
+		}
+		case 'vesktop': {
+			const { launchAsarApp } = await import('../../electron/loader');
+			await launchAsarApp(api, spec.bootUrl, {
+				appId: 'vesktop',
+				name: spec.title,
+				icon: spec.iconUrl,
+				fallbackUrl: 'https://discord.com/app',
+				width: spec.defaultWidth,
+				height: spec.defaultHeight,
+			});
+			return;
+		}
+		default:
+			return;
+	}
+}
 
 interface ManagedWindow {
 	readonly id: string;
@@ -1796,14 +2188,22 @@ interface ManagedWindow {
 	readonly editionId: number;
 	readonly metrics: WindowsEditionChromeMetrics;
 	readonly el: HTMLElement;
+	readonly titleEl: HTMLElement;
+	readonly iconEl: HTMLImageElement;
+	readonly body: HTMLElement;
+	readonly capButtons: HTMLElement;
 	readonly maxBtn: HTMLButtonElement;
 	readonly handle: ElectronWindowsHandle;
 	bounds: WindowBounds;
 	restoreBounds: WindowBounds | null;
 	minimized: boolean;
 	maximized: boolean;
+	keepAbove: boolean;
 	zIndex: number;
 	minPill: HTMLButtonElement | null;
+	cursorVars: EditionCursorCssVars;
+	stateListeners: Set<(state: { maximized: boolean; focused: boolean }) => void>;
+	trackedIframes: Set<HTMLIFrameElement>;
 	cleanupFns: Array<() => void>;
 }
 
@@ -1815,13 +2215,16 @@ export class ElectronWindowsHost {
 	static openApp(
 		appId: string,
 		editionId: number,
-		container?: HTMLElement | null
+		container?: HTMLElement | null,
+		options?: ElectronWindowsHostOptions
 	): ElectronWindowsHandle | null {
 		if (!container) return null;
 		let host = ElectronWindowsHost.hostsByContainer.get(container);
 		if (!host || host.disposed) {
-			host = new ElectronWindowsHost(container);
+			host = new ElectronWindowsHost(container, options);
 			ElectronWindowsHost.hostsByContainer.set(container, host);
+		} else if (options?.cursor && !host.externalCursor) {
+			host.setCursor(options.cursor);
 		}
 		return host.openApp(appId, editionId);
 	}
@@ -1840,6 +2243,13 @@ export class ElectronWindowsHost {
 	private readonly minTray: HTMLElement;
 	private readonly windows = new Map<string, ManagedWindow>();
 	private readonly onWindowChange?: (windows: readonly ElectronWindowsHandle[]) => void;
+	private readonly launchElectronAppOverride?: ElectronWindowsHostOptions['launchElectronApp'];
+	private externalCursor: RustCursor | null = null;
+	private ownedCursor: RustCursor | null = null;
+	private ownedCursorEraSet: EditionCursorEraSet | null = null;
+	private activeCursorTarget: HTMLElement | null = null;
+	private activeCursorShape: string | null = null;
+	private activeEditionId = 11;
 	private nextZ = 10;
 	private nextSeq = 1;
 	private activeId: string | null = null;
@@ -1849,6 +2259,8 @@ export class ElectronWindowsHost {
 		this.container = container;
 		this.doc = container.ownerDocument ?? document;
 		this.onWindowChange = options.onWindowChange;
+		this.launchElectronAppOverride = options.launchElectronApp;
+		this.externalCursor = options.cursor ?? null;
 
 		ensureOverlayStyles(this.doc);
 
@@ -1871,11 +2283,323 @@ export class ElectronWindowsHost {
 		container.appendChild(this.overlay);
 	}
 
-	openApp(appId: string, editionId: number): ElectronWindowsHandle | null {
-		if (this.disposed) return null;
-		const spec = resolveElectronWindowsApp(appId);
-		if (!spec) return null;
+	setCursor(cursor: RustCursor | null): void {
+		this.externalCursor = cursor;
+	}
 
+	getActiveCursor(): RustCursor | null {
+		return this.externalCursor ?? this.ownedCursor;
+	}
+
+	getActiveCursorShape(): string | null {
+		return this.activeCursorShape;
+	}
+
+	private ensureCursorForEdition(editionId: number, targetEl: HTMLElement): RustCursor {
+		this.activeEditionId = editionId;
+		this.activeCursorTarget = targetEl;
+		if (this.externalCursor) {
+			return this.externalCursor;
+		}
+		const eraSet = cursorEraSetForEdition(editionId);
+		if (!this.ownedCursor || this.ownedCursorEraSet !== eraSet) {
+			this.ownedCursorEraSet = eraSet;
+			this.ownedCursor = new RustCursor(
+				() => this.activeCursorTarget ?? this.overlay,
+				true,
+				isAeroCursorEra(eraSet),
+				false,
+				eraSet
+			);
+		}
+		return this.ownedCursor;
+	}
+
+	private setWindowCursorShape(win: ManagedWindow, shape: string): void {
+		if (this.disposed) return;
+		const eraSet = cursorEraSetForEdition(win.editionId);
+		this.activeCursorShape = shape;
+		const cursor = this.ensureCursorForEdition(win.editionId, win.el);
+		cursor.shape(eraSet, shape, false);
+	}
+
+	private resetWindowCursor(win?: ManagedWindow): void {
+		const editionId = win ? win.editionId : this.activeEditionId;
+		const eraSet = cursorEraSetForEdition(editionId);
+		this.activeCursorShape = 'arrow';
+		this.activeCursorTarget = this.container;
+		const cursor = this.externalCursor ?? this.ownedCursor;
+		if (cursor) {
+			cursor.shape(eraSet, 'arrow', false);
+		}
+		if (win?.el.style) {
+			if (typeof win.el.style.removeProperty === 'function') {
+				win.el.style.removeProperty('cursor');
+			} else {
+				win.el.style.cursor = '';
+			}
+		}
+	}
+
+	private configureElectronIframe(win: ManagedWindow, iframe: HTMLIFrameElement): void {
+		if (win.trackedIframes.has(iframe)) return;
+		win.trackedIframes.add(iframe);
+		iframe.classList.add('vbe-iframe', 'vbe-frame');
+		if (typeof iframe.removeAttribute === 'function') {
+			iframe.removeAttribute('sandbox');
+		}
+		iframe.setAttribute('allow', ELECTRON_IFRAME_ALLOW);
+		iframe.dataset.electronApp = win.spec.id;
+		const applyIframeCursor = (): void => {
+			injectWindowsCursorIntoIframe(iframe, win.editionId, win.cursorVars);
+		};
+		iframe.addEventListener('load', applyIframeCursor);
+		win.cleanupFns.push(() => {
+			iframe.removeEventListener('load', applyIframeCursor);
+			win.trackedIframes.delete(iframe);
+		});
+		applyIframeCursor();
+	}
+
+	private attachBodyIframeObserver(win: ManagedWindow): void {
+		const scan = (): void => {
+			if (typeof win.body.querySelectorAll === 'function') {
+				const frames = win.body.querySelectorAll('iframe');
+				for (let i = 0; i < frames.length; i++) {
+					this.configureElectronIframe(win, frames[i] as HTMLIFrameElement);
+				}
+			} else {
+				const walk = (node: HTMLElement): void => {
+					if (node.tagName === 'IFRAME') {
+						this.configureElectronIframe(win, node as HTMLIFrameElement);
+					}
+					const kids = node.children ?? [];
+					for (let i = 0; i < kids.length; i++) {
+						walk(kids[i] as HTMLElement);
+					}
+				};
+				walk(win.body);
+			}
+		};
+		scan();
+		if (typeof MutationObserver === 'function' && win.body instanceof Node) {
+			const observer = new MutationObserver(() => scan());
+			observer.observe(win.body, { childList: true, subtree: true });
+			win.cleanupFns.push(() => observer.disconnect());
+		}
+	}
+
+	private createDesktopWindowAdapter(managed: ManagedWindow): DesktopWindow {
+		const winId = managed.id;
+		const self = this;
+		const desktopWin: DesktopWindow = {
+			element: managed.el,
+			content: managed.body,
+			controls: managed.capButtons,
+			setTitle(title: string): void {
+				const clean = title.trim() || managed.spec.title;
+				managed.titleEl.textContent = clean;
+				if (managed.minPill) {
+					const span = managed.minPill.children?.[1];
+					if (span) span.textContent = clean;
+				}
+			},
+			setIcon(iconUrl: string): void {
+				if (iconUrl) {
+					managed.iconEl.src = iconUrl;
+				}
+			},
+			setAppId(): void {},
+			setSize(width: number, height: number): void {
+				if (managed.maximized) return;
+				const { width: vpW, height: vpH } = self.getViewportSize();
+				managed.bounds = clampWindowBounds(
+					{ ...managed.bounds, width, height },
+					vpW,
+					vpH,
+					managed.metrics,
+					managed.spec.minWidth,
+					managed.spec.minHeight
+				);
+				self.applyBounds(managed);
+			},
+			setGeometryHints(): void {},
+			attachClientPaint() {
+				return {
+					beginFrame() {
+						return undefined;
+					},
+					presentComplete() {
+						return false;
+					},
+					invalidate() {},
+					dispose() {},
+				};
+			},
+			focus(): void {
+				self.focusWindow(winId);
+			},
+			minimize(): void {
+				self.minimizeWindow(winId);
+			},
+			toggleMaximize(): void {
+				self.toggleMaximizeWindow(winId);
+			},
+			isMaximized(): boolean {
+				return managed.maximized;
+			},
+			isFocused(): boolean {
+				return self.activeId === winId && !managed.minimized;
+			},
+			onStateChange(listener: (state: { maximized: boolean; focused: boolean }) => void): () => void {
+				managed.stateListeners.add(listener);
+				return () => {
+					managed.stateListeners.delete(listener);
+				};
+			},
+			bindDrag(handleEl: HTMLElement): () => void {
+				const onDown = (ev: PointerEvent): void => {
+					if (ev.button !== 0) return;
+					ev.preventDefault();
+					self.focusWindow(winId);
+					self.beginDrag(managed, ev);
+				};
+				handleEl.addEventListener('pointerdown', onDown);
+				return () => handleEl.removeEventListener('pointerdown', onDown);
+			},
+			beginMoveResize(): void {},
+			setKeepAbove(above: boolean): void {
+				managed.keepAbove = Boolean(above);
+			},
+			isKeepAbove(): boolean {
+				return managed.keepAbove;
+			},
+			bindTitlebar(handleEl: HTMLElement): () => void {
+				const stopDrag = desktopWin.bindDrag(handleEl);
+				const onDbl = (ev: MouseEvent): void => {
+					ev.preventDefault();
+					self.toggleMaximizeWindow(winId);
+				};
+				handleEl.addEventListener('dblclick', onDbl);
+				return () => {
+					stopDrag();
+					handleEl.removeEventListener('dblclick', onDbl);
+				};
+			},
+			close(): void {
+				self.closeWindow(winId);
+			},
+			setBounds(left: number, top: number, width: number, height: number): void {
+				if (managed.maximized) return;
+				const { width: vpW, height: vpH } = self.getViewportSize();
+				managed.bounds = clampWindowBounds(
+					{ x: left, y: top, width, height },
+					vpW,
+					vpH,
+					managed.metrics,
+					managed.spec.minWidth,
+					managed.spec.minHeight
+				);
+				self.applyBounds(managed);
+			},
+			moveBy(dx: number, dy: number): void {
+				if (managed.maximized) return;
+				desktopWin.setBounds(
+					managed.bounds.x + dx,
+					managed.bounds.y + dy,
+					managed.bounds.width,
+					managed.bounds.height
+				);
+			},
+			setTransientFor(): void {},
+			setModal(): void {},
+		};
+		return desktopWin;
+	}
+
+	private createEmbeddedDesktopApi(primary: ManagedWindow): DesktopAPI {
+		let primaryUsed = false;
+		const mountSpecIntoWindow = (target: ManagedWindow, winSpec: WindowSpec): DesktopWindow => {
+			if (winSpec.title) {
+				target.titleEl.textContent = winSpec.title;
+			}
+			if (winSpec.icon) {
+				target.iconEl.src = winSpec.icon;
+			}
+			target.body.innerHTML = '';
+			const desktopWin = this.createDesktopWindowAdapter(target);
+			const cleanup = winSpec.render(desktopWin);
+			if (typeof cleanup === 'function') {
+				target.cleanupFns.push(() => {
+					try {
+						cleanup();
+					} catch {
+						// Ignore launcher cleanup errors during teardown.
+					}
+				});
+			}
+			this.attachBodyIframeObserver(target);
+			this.setWindowCursorShape(target, 'arrow');
+			return desktopWin;
+		};
+
+		const api: DesktopAPI = {
+			openWindow: (winSpec: WindowSpec): DesktopWindow => {
+				if (!primaryUsed && this.windows.has(primary.id)) {
+					primaryUsed = true;
+					return mountSpecIntoWindow(primary, winSpec);
+				}
+				const child = this.createWindowShell(
+					{
+						...primary.spec,
+						title: winSpec.title || primary.spec.title,
+						iconUrl: winSpec.icon || primary.spec.iconUrl,
+						defaultWidth: winSpec.width ?? primary.spec.defaultWidth,
+						defaultHeight: winSpec.height ?? primary.spec.defaultHeight,
+						minWidth: winSpec.minWidth ?? primary.spec.minWidth,
+						minHeight: winSpec.minHeight ?? primary.spec.minHeight,
+					},
+					primary.editionId
+				);
+				return mountSpecIntoWindow(child, winSpec);
+			},
+			openWebApp: (title: string, url: string, icon?: string, width?: number, height?: number): DesktopWindow => {
+				return api.openWindow({
+					title,
+					icon,
+					width,
+					height,
+					render: (win) => {
+						const iframe = this.doc.createElement('iframe');
+						iframe.className = 'vbe-iframe vbe-frame';
+						iframe.setAttribute('allow', ELECTRON_IFRAME_ALLOW);
+						iframe.title = title;
+						iframe.src = url;
+						win.content.appendChild(iframe);
+						return () => {
+							iframe.src = 'about:blank';
+							iframe.remove();
+						};
+					},
+				});
+			},
+			openBrowser: (url?: string): void => {
+				if (!url) return;
+				if (typeof window !== 'undefined' && typeof window.open === 'function') {
+					window.open(url, '_blank', 'noopener');
+				}
+			},
+			openEmulator(): void {},
+			openAppManager(): void {},
+			changeWallpaper(): void {},
+			getWallpaper(): string {
+				return '';
+			},
+		};
+		return api;
+	}
+
+	private createWindowShell(spec: ElectronWindowsAppSpec, editionId: number): ManagedWindow {
 		const metrics = resolveWindowsEditionChrome(editionId);
 		const { width: vpW, height: vpH } = this.getViewportSize();
 		const cascade = (this.windows.size % 6) * 24;
@@ -1897,11 +2621,15 @@ export class ElectronWindowsHost {
 
 		const winId = `${spec.id}-${this.nextSeq++}`;
 		const el = this.doc.createElement('div');
-		el.className = `vbe-win ${metrics.chromeClass} vbe-active`;
+		el.className = `vbe-win vbe-window ${metrics.chromeClass} vbe-active`;
 		el.dataset.vbeWinId = winId;
 		el.dataset.vbeAppId = spec.id;
 		el.dataset.vbeEdition = String(metrics.editionId);
 		el.dataset.vbeEra = metrics.era;
+
+		const initialCursorVars = defaultEditionCursorCssVars(metrics.editionId);
+		applyEditionCursorVarsToElement(el, initialCursorVars);
+		applyEditionCursorVarsToElement(this.overlay, initialCursorVars);
 
 		const titlebar = this.doc.createElement('div');
 		titlebar.className = 'vbe-titlebar';
@@ -1952,24 +2680,6 @@ export class ElectronWindowsHost {
 		body.className = 'vbe-body';
 		body.style.background = spec.backgroundColor;
 
-		if (spec.id === 'prism-launcher') {
-			body.appendChild(buildPrismLauncherView(this.doc));
-		} else {
-			const iframe = this.doc.createElement('iframe');
-			iframe.className = 'vbe-iframe';
-			iframe.setAttribute(
-				'sandbox',
-				'allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads'
-			);
-			iframe.setAttribute('allow', 'clipboard-read; clipboard-write; fullscreen');
-			iframe.style.background = spec.backgroundColor;
-			iframe.dataset.electronApp = spec.id;
-			iframe.title = spec.title;
-			const targetUrl = spec.iframeUrl ?? spec.bootUrl;
-			this.ensureServiceWorkerAndLoad(spec, iframe, targetUrl);
-			body.appendChild(iframe);
-		}
-
 		el.appendChild(titlebar);
 		el.appendChild(body);
 
@@ -1979,14 +2689,22 @@ export class ElectronWindowsHost {
 			editionId: metrics.editionId,
 			metrics,
 			el,
+			titleEl,
+			iconEl: icon,
+			body,
+			capButtons,
 			maxBtn,
 			handle: null as unknown as ElectronWindowsHandle,
 			bounds: initBounds,
 			restoreBounds: null,
 			minimized: false,
 			maximized: false,
+			keepAbove: false,
 			zIndex: this.nextZ++,
 			minPill: null,
+			cursorVars: initialCursorVars,
+			stateListeners: new Set(),
+			trackedIframes: new Set(),
 			cleanupFns: [],
 		};
 
@@ -2006,11 +2724,23 @@ export class ElectronWindowsHost {
 		};
 		(managed as { handle: ElectronWindowsHandle }).handle = handle;
 
-		// Add 8-edge resize handles.
+		// Resolve haloed + shadowed edition cursor bitmaps asynchronously and update chrome + iframes.
+		void resolveEditionCursorCssVars(metrics.editionId).then((resolved) => {
+			if (this.disposed || !this.windows.has(winId)) return;
+			managed.cursorVars = resolved;
+			applyEditionCursorVarsToElement(el, resolved);
+			applyEditionCursorVarsToElement(this.overlay, resolved);
+			for (const frame of managed.trackedIframes) {
+				injectWindowsCursorIntoIframe(frame, managed.editionId, resolved);
+			}
+		});
+
+		// Add 8-edge resize handles with edition-authentic resize cursor shapes.
 		for (const dir of RESIZE_DIRECTIONS) {
 			const edge = this.doc.createElement('div');
 			edge.className = `vbe-resize vbe-resize-${dir}`;
 			edge.dataset.resizeDir = dir;
+			const resizeShape = cursorShapeForResizeDir(dir);
 			const onEdgeDown = (ev: PointerEvent): void => {
 				if (ev.button !== 0 || managed.maximized) return;
 				ev.preventDefault();
@@ -2018,17 +2748,51 @@ export class ElectronWindowsHost {
 				this.focusWindow(winId);
 				this.beginResize(managed, dir, ev);
 			};
+			const onEdgeEnter = (): void => {
+				if (!managed.maximized) {
+					this.setWindowCursorShape(managed, resizeShape);
+				}
+			};
+			const onEdgeLeave = (): void => {
+				this.setWindowCursorShape(managed, 'arrow');
+			};
 			edge.addEventListener('pointerdown', onEdgeDown);
-			managed.cleanupFns.push(() => edge.removeEventListener('pointerdown', onEdgeDown));
+			edge.addEventListener('pointerenter', onEdgeEnter);
+			edge.addEventListener('pointerleave', onEdgeLeave);
+			managed.cleanupFns.push(() => {
+				edge.removeEventListener('pointerdown', onEdgeDown);
+				edge.removeEventListener('pointerenter', onEdgeEnter);
+				edge.removeEventListener('pointerleave', onEdgeLeave);
+			});
 			el.appendChild(edge);
 		}
 
-		// Focus on any click inside window chrome.
+		// Sync Windows edition cursor across window chrome, inputs, and clean reset on pointerleave.
 		const onWinPointerDown = (): void => {
 			this.focusWindow(winId);
 		};
+		const onWinPointerMove = (ev: PointerEvent): void => {
+			const target = ev.target as Partial<HTMLElement> | null;
+			const resizeDir = target?.dataset?.resizeDir as ResizeDirection | undefined;
+			if (resizeDir && !managed.maximized) {
+				this.setWindowCursorShape(managed, cursorShapeForResizeDir(resizeDir));
+			} else if (isTextInputTarget(ev.target)) {
+				this.setWindowCursorShape(managed, 'ibeam');
+			} else {
+				this.setWindowCursorShape(managed, 'arrow');
+			}
+		};
+		const onWinPointerLeave = (): void => {
+			this.resetWindowCursor(managed);
+		};
 		el.addEventListener('pointerdown', onWinPointerDown);
-		managed.cleanupFns.push(() => el.removeEventListener('pointerdown', onWinPointerDown));
+		el.addEventListener('pointermove', onWinPointerMove);
+		el.addEventListener('pointerleave', onWinPointerLeave);
+		managed.cleanupFns.push(() => {
+			el.removeEventListener('pointerdown', onWinPointerDown);
+			el.removeEventListener('pointermove', onWinPointerMove);
+			el.removeEventListener('pointerleave', onWinPointerLeave);
+		});
 
 		// Caption button actions (prevent drag from starting on caption buttons).
 		const stopProp = (ev: Event): void => ev.stopPropagation();
@@ -2079,6 +2843,8 @@ export class ElectronWindowsHost {
 		this.updateMinTrayPosition(metrics.taskbarHeight);
 		this.applyBounds(managed);
 		this.focusWindow(winId);
+		this.setWindowCursorShape(managed, 'arrow');
+
 		if (spec.sourceUrl || spec.manifestUrl) {
 			void loadElectronAppMetadata(spec.id).then((meta) => {
 				if (this.disposed || !this.windows.has(winId)) return;
@@ -2091,8 +2857,65 @@ export class ElectronWindowsHost {
 				}
 			});
 		}
+
+		return managed;
+	}
+
+	openApp(appId: string, editionId: number): ElectronWindowsHandle | null {
+		if (this.disposed) return null;
+		const spec = resolveElectronWindowsApp(appId);
+		if (!spec) return null;
+
+		const managed = this.createWindowShell(spec, editionId);
+		const { body } = managed;
+
+		if (spec.id === 'prism-launcher') {
+			body.appendChild(buildPrismLauncherView(this.doc));
+		} else if (
+			this.launchElectronAppOverride ||
+			(typeof window !== 'undefined' && typeof document !== 'undefined' && this.doc === document)
+		) {
+			const status = this.doc.createElement('div');
+			status.className = 'vbe-boot-status';
+			status.textContent = `Starting ${spec.title}...`;
+			body.appendChild(status);
+			this.setWindowCursorShape(managed, 'wait');
+
+			const embeddedApi = this.createEmbeddedDesktopApi(managed);
+			const launcher = this.launchElectronAppOverride ?? launchRealElectronApp;
+			void launcher(spec.id, embeddedApi, spec)
+				.then(() => {
+					if (!this.disposed && this.windows.has(managed.id)) {
+						managed.el.style.opacity = '';
+						this.setWindowCursorShape(managed, 'arrow');
+					}
+				})
+				.catch((err: unknown) => {
+					if (this.disposed || !this.windows.has(managed.id)) return;
+					managed.el.style.opacity = '';
+					this.setWindowCursorShape(managed, 'arrow');
+					const msg = err instanceof Error ? err.message : String(err);
+					body.innerHTML = '';
+					const errBox = this.doc.createElement('div');
+					errBox.className = 'vbe-boot-status';
+					errBox.textContent = `Failed to start ${spec.title}: ${msg}`;
+					body.appendChild(errBox);
+				});
+		} else {
+			const iframe = this.doc.createElement('iframe');
+			iframe.className = 'vbe-iframe vbe-frame';
+			iframe.setAttribute('allow', ELECTRON_IFRAME_ALLOW);
+			iframe.style.background = spec.backgroundColor;
+			iframe.dataset.electronApp = spec.id;
+			iframe.title = spec.title;
+			const plan = resolveElectronAppBootPlan(spec);
+			this.configureElectronIframe(managed, iframe);
+			this.ensureServiceWorkerAndLoad(spec, iframe, plan.entryUrl);
+			body.appendChild(iframe);
+		}
+
 		this.emitChange();
-		return handle;
+		return managed.handle;
 	}
 
 	getWindows(): readonly ElectronWindowsHandle[] {
@@ -2104,6 +2927,7 @@ export class ElectronWindowsHost {
 			this.closeWindow(id, false);
 		}
 		this.activeId = null;
+		this.resetWindowCursor();
 		this.emitChange();
 	}
 
@@ -2123,7 +2947,8 @@ export class ElectronWindowsHost {
 		if (spec.swUrl && nav?.serviceWorker && typeof nav.serviceWorker.register === 'function') {
 			const scope = spec.swUrl.slice(0, spec.swUrl.lastIndexOf('/') + 1);
 			void nav.serviceWorker
-				.register(spec.swUrl, { scope })
+				.register(spec.swUrl, { scope, updateViaCache: 'none' })
+				.then((reg) => waitForServiceWorkerActive(reg))
 				.catch(() => {
 					// Load iframe even if SW registration fails in non-secure or test contexts.
 				})
@@ -2164,6 +2989,9 @@ export class ElectronWindowsHost {
 			const isActive = m.id === winId && !m.minimized;
 			m.el.classList.toggle('vbe-active', isActive);
 			m.el.classList.toggle('vbe-inactive', !isActive);
+			for (const listener of m.stateListeners) {
+				listener({ maximized: m.maximized, focused: isActive });
+			}
 		}
 		target.el.style.zIndex = String(target.zIndex);
 	}
@@ -2260,10 +3088,13 @@ export class ElectronWindowsHost {
 	private closeWindow(winId: string, emit = true): void {
 		const win = this.windows.get(winId);
 		if (!win) return;
+		this.resetWindowCursor(win);
 		for (const fn of win.cleanupFns) {
 			fn();
 		}
 		win.cleanupFns.length = 0;
+		win.stateListeners.clear();
+		win.trackedIframes.clear();
 		if (win.minPill) {
 			win.minPill.remove();
 			win.minPill = null;
@@ -2368,6 +3199,7 @@ export class ElectronWindowsHost {
 
 		const onUp = (): void => {
 			this.overlay.classList.remove('vbe-dragging');
+			this.resetWindowCursor(win);
 			this.doc.removeEventListener('pointermove', onMove);
 			this.doc.removeEventListener('pointerup', onUp);
 			this.doc.removeEventListener('pointercancel', onUp);
@@ -2383,6 +3215,7 @@ export class ElectronWindowsHost {
 		const startClientY = startEv.clientY;
 		const start = { ...win.bounds };
 		this.overlay.classList.add('vbe-dragging');
+		this.setWindowCursorShape(win, cursorShapeForResizeDir(dir));
 
 		const onMove = (ev: PointerEvent): void => {
 			const dx = ev.clientX - startClientX;
@@ -2419,6 +3252,7 @@ export class ElectronWindowsHost {
 
 		const onUp = (): void => {
 			this.overlay.classList.remove('vbe-dragging');
+			this.resetWindowCursor(win);
 			this.doc.removeEventListener('pointermove', onMove);
 			this.doc.removeEventListener('pointerup', onUp);
 			this.doc.removeEventListener('pointercancel', onUp);

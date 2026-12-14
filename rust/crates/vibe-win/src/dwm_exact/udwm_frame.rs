@@ -191,7 +191,7 @@ impl FrameMetrics {
                 let border = if maximized { 0 } else { 1 };
                 let titlebar_h = 32i32;
                 let btn_w = 46i32;
-                let btn_h = 32i32;
+                let btn_h = titlebar_h - border;
                 let close_x = bounds.right() - border - btn_w;
                 let max_x = close_x - btn_w;
                 let min_x = max_x - btn_w;
@@ -227,7 +227,7 @@ impl FrameMetrics {
                 let border = if maximized { 0 } else { 1 };
                 let titlebar_h = 32i32;
                 let btn_w = 46i32;
-                let btn_h = 32i32;
+                let btn_h = titlebar_h - border;
                 let close_x = bounds.right() - border - btn_w;
                 let max_x = close_x - btn_w;
                 let min_x = max_x - btn_w;

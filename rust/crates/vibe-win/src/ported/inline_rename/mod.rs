@@ -1,0 +1,23 @@
+#![forbid(unsafe_code)]
+
+//! 1:1 port of Windows NT 5.1 `SHRename` / `LVM_EDITLABEL` inline shortcut and
+//! file renaming (`shell/comctl32/v6/lvicon.c` + `shell/shell32/path.c` +
+//! `shell/shell32/shlexec.c`).
+
+pub mod editor;
+
+pub use editor::{
+    initial_selection_range, is_illegal_filename_char, is_reserved_dos_device_name,
+    validate_filename, BalloonTip, InlineRenameEditor, KeyModifiers, RenameDrawCall,
+    RenameErrorKind, RenameOutcome, RenameRect, RenameSession, RenameThemeEra,
+    RenameValidationError, BALLOON_TIMEOUT_MS, CARET_BLINK_MS, COLOR_BALLOON_BG,
+    COLOR_BALLOON_BORDER, COLOR_BLACK, COLOR_CLASSIC_BORDER, COLOR_SELECTION_BG,
+    COLOR_VISTA7_BORDER, COLOR_WHITE, COLOR_WIN10_BORDER, COLOR_WIN11_ACCENT, COLOR_WIN11_BORDER,
+    COLOR_WIN11_TEXT, COLOR_XP_BORDER, EMPTY_NAME_TOOLTIP, EM_GETSEL, EM_HIDEBALLOONTIP,
+    EM_LIMITTEXT, EM_SETSEL, EM_SHOWBALLOONTIP, ILLEGAL_CHARS_TOOLTIP, ILLEGAL_FILENAME_CHARS,
+    LVM_CANCELEDITLABEL, LVM_EDITLABEL, LVM_EDITLABELA, LVM_EDITLABELW, LVM_FIRST,
+    LVM_GETEDITCONTROL, LVN_BEGINLABELEDIT, LVN_BEGINLABELEDITA, LVN_BEGINLABELEDITW,
+    LVN_ENDLABELEDIT, LVN_ENDLABELEDITA, LVN_ENDLABELEDITW, LVN_FIRST, MAX_FILENAME_LEN,
+    RESERVED_DEVICE_NAME_TOOLTIP, RESERVED_DOS_DEVICE_NAMES, VK_A, VK_BACK, VK_C, VK_DELETE,
+    VK_END, VK_ESCAPE, VK_F2, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_V, VK_X,
+};

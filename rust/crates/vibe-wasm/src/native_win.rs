@@ -94,6 +94,13 @@ const ICON_ID_AERO_CAP_CLOSE_NORMAL: u32 = 39;
 const ICON_ID_AERO_CAP_CLOSE_HOVER: u32 = 40;
 const ICON_ID_AERO_CAP_CLOSE_PRESSED: u32 = 41;
 const ICON_ID_AERO_CAP_CLOSE_INACTIVE: u32 = 42;
+const ICON_ID_VSCODE: u32 = 43;
+const ICON_ID_CLAUDE: u32 = 44;
+const ICON_ID_CURSOR: u32 = 45;
+const ICON_ID_OPENCODE: u32 = 46;
+const ICON_ID_ANTIGRAVITY: u32 = 47;
+const ICON_ID_VESKTOP: u32 = 48;
+const ICON_ID_PRISM_LAUNCHER: u32 = 49;
 
 const WINDOW_ANIM_DURATION_MS: f32 = 150.0;
 const TOOLTIP_INITIAL_DELAY_MS: f32 = 500.0;
@@ -2301,6 +2308,10 @@ enum ContextAction {
 	WindowMaximize,
 	WindowClose,
 	NotepadNew,
+	NotepadOpen,
+	NotepadSave,
+	NotepadWordWrap,
+	NotepadStatusBar,
 	NotepadAbout,
 	NoOp,
 }
@@ -2400,6 +2411,9 @@ struct NativeWasmWindow {
 	paint: Option<PaintState>,
 	wordpad: WordPadState,
 	regedit: Option<RegeditState>,
+	notepad_word_wrap: bool,
+	notepad_show_status_bar: bool,
+	notepad_file_path: Option<String>,
 }
 
 fn start_menu_item_label(default_label: &'static str, app: WasmAppKind, edition: WindowsEdition) -> &'static str {
@@ -2662,6 +2676,75 @@ fn edition_uses_aa_font(edition: WindowsEdition) -> bool {
 }
 
 /// Self-contained Windows desktop host exposed over the `vibe-wasm` C ABI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchFilterTab {
+	All,
+	Apps,
+	Documents,
+	Web,
+	More,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchMatchCategory {
+	App,
+	Settings,
+	Document,
+}
+
+impl SearchMatchCategory {
+	fn label(self) -> &'static str {
+		match self {
+			Self::App => "App",
+			Self::Settings => "Control panel",
+			Self::Document => "Document",
+		}
+	}
+
+	fn section_header(self) -> &'static str {
+		match self {
+			Self::App => "Apps",
+			Self::Settings => "Settings",
+			Self::Document => "Documents",
+		}
+	}
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SearchActionTarget {
+	App(WasmAppKind),
+	HostApp(&'static str),
+	ExplorerLoc(ExplorerLoc),
+	Document {
+		name: &'static str,
+		folder: ExplorerLoc,
+	},
+}
+
+#[derive(Clone, Debug)]
+struct SearchEntry {
+	title: &'static str,
+	subtitle: &'static str,
+	keywords: &'static str,
+	category: SearchMatchCategory,
+	icon_app: WasmAppKind,
+	target: SearchActionTarget,
+}
+
+#[derive(Clone, Debug)]
+struct SearchFlyoutLayout {
+	panel: Rect,
+	input_rect: Option<Rect>,
+	tabs: Vec<(SearchFilterTab, &'static str, Rect)>,
+	top_app_tiles: Vec<(usize, Rect)>,
+	recent_rows: Vec<(usize, Rect)>,
+	result_rows: Vec<(usize, Rect)>,
+	preview_pane: Option<Rect>,
+	action_open: Option<Rect>,
+	action_admin: Option<Rect>,
+	action_location: Option<Rect>,
+}
+
 pub struct NativeWinWasm {
 	edition: WindowsEdition,
 	sub_edition: ClassicSubEdition,
@@ -2713,6 +2796,13 @@ pub struct NativeWinWasm {
 	pointer_y: i32,
 	buttons: u8,
 	start_open: bool,
+	search_open: bool,
+	task_view_open: bool,
+	virtual_files: HashMap<String, Vec<String>>,
+	search_query: String,
+	search_tab: SearchFilterTab,
+	search_selected_idx: usize,
+	search_recent: Vec<String>,
 	start_all_programs: bool,
 	start_category: Option<StartCategory>,
 	start_selected_idx: Option<usize>,
@@ -2825,6 +2915,18 @@ impl NativeWinWasm {
 			pointer_y: (h / 2) as i32,
 			buttons: 0,
 			start_open: false,
+			search_open: false,
+			task_view_open: false,
+			virtual_files: HashMap::new(),
+			search_query: String::new(),
+			search_tab: SearchFilterTab::All,
+			search_selected_idx: 0,
+			search_recent: vec![
+				"Notepad".to_string(),
+				"File Explorer".to_string(),
+				"Command Prompt".to_string(),
+				"readme.txt".to_string(),
+			],
 			start_all_programs: false,
 			start_category: None,
 			start_selected_idx: None,
@@ -3003,6 +3105,9 @@ impl NativeWinWasm {
 			paint,
 			wordpad: WordPadState::default(),
 			regedit,
+			notepad_word_wrap: false,
+			notepad_show_status_bar: true,
+			notepad_file_path: None,
 		};
 		self.windows.push(win);
 		self.active_win_id = Some(id);
@@ -3311,6 +3416,7 @@ impl NativeWinWasm {
 			self.active_flyout = target;
 		}
 		self.start_open = false;
+		self.search_open = false;
 		self.dirty = true;
 	}
 
@@ -3394,7 +3500,11 @@ impl NativeWinWasm {
 	}
 
 	fn pointer_in_interactive_chrome(&self, x: i32, y: i32) -> bool {
-		if self.context_menu.is_some() || self.start_open || self.open_menubar.is_some() {
+		if self.context_menu.is_some()
+			|| self.start_open
+			|| self.search_open
+			|| self.open_menubar.is_some()
+		{
 			return true;
 		}
 		let tb_h = taskbar_height_for(self.edition);
@@ -3433,6 +3543,939 @@ impl NativeWinWasm {
 		self.start_hover_right = None;
 		self.win7_start_preview_icon = None;
 		self.start_sub_selected_idx = 0;
+	}
+
+	fn close_search_flyout(&mut self) {
+		self.search_open = false;
+		self.search_query.clear();
+		self.search_selected_idx = 0;
+	}
+
+	fn search_caret_visible(&self) -> bool {
+		((self.elapsed_ms / 500.0) as u64) % 2 == 0
+	}
+
+	fn search_catalog(&self) -> Vec<SearchEntry> {
+		vec![
+			SearchEntry {
+				title: "Notepad",
+				subtitle: "notepad.exe",
+				keywords: "notepad text editor txt note",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::Notepad,
+				target: SearchActionTarget::App(WasmAppKind::Notepad),
+			},
+			SearchEntry {
+				title: "File Explorer",
+				subtitle: "explorer.exe",
+				keywords: "file explorer files folders this pc computer drive",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::Explorer,
+				target: SearchActionTarget::App(WasmAppKind::Explorer),
+			},
+			SearchEntry {
+				title: "Command Prompt",
+				subtitle: "cmd.exe",
+				keywords: "cmd command prompt terminal shell dos console",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::CmdPrompt,
+				target: SearchActionTarget::App(WasmAppKind::CmdPrompt),
+			},
+			SearchEntry {
+				title: "Task Manager",
+				subtitle: "taskmgr.exe",
+				keywords: "task manager taskmgr processes cpu performance",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::TaskManager,
+				target: SearchActionTarget::App(WasmAppKind::TaskManager),
+			},
+			SearchEntry {
+				title: "Settings",
+				subtitle: "Control panel",
+				keywords: "settings control panel system preferences",
+				category: SearchMatchCategory::Settings,
+				icon_app: WasmAppKind::ControlPanel,
+				target: SearchActionTarget::App(WasmAppKind::ControlPanel),
+			},
+			SearchEntry {
+				title: "Calculator",
+				subtitle: "calc.exe",
+				keywords: "calculator calc math",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::Calculator,
+				target: SearchActionTarget::App(WasmAppKind::Calculator),
+			},
+			SearchEntry {
+				title: "Paint",
+				subtitle: "mspaint.exe",
+				keywords: "paint mspaint draw image bitmap",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::Paint,
+				target: SearchActionTarget::App(WasmAppKind::Paint),
+			},
+			SearchEntry {
+				title: "Windows PowerShell",
+				subtitle: "powershell.exe",
+				keywords: "powershell pwsh terminal script shell",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::PowerShell,
+				target: SearchActionTarget::App(WasmAppKind::PowerShell),
+			},
+			SearchEntry {
+				title: "WordPad",
+				subtitle: "wordpad.exe",
+				keywords: "wordpad write rtf document",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::WordPad,
+				target: SearchActionTarget::App(WasmAppKind::WordPad),
+			},
+			SearchEntry {
+				title: "Registry Editor",
+				subtitle: "regedit.exe",
+				keywords: "registry editor regedit hkey",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::RegEdit,
+				target: SearchActionTarget::App(WasmAppKind::RegEdit),
+			},
+			SearchEntry {
+				title: "System Information",
+				subtitle: "msinfo32.exe",
+				keywords: "system information msinfo32 specs hardware",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::SystemInfo,
+				target: SearchActionTarget::App(WasmAppKind::SystemInfo),
+			},
+			SearchEntry {
+				title: "About Windows",
+				subtitle: "winver.exe",
+				keywords: "winver about windows version build",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::WinVer,
+				target: SearchActionTarget::App(WasmAppKind::WinVer),
+			},
+			SearchEntry {
+				title: "Help and Support",
+				subtitle: "HelpPane.exe",
+				keywords: "help support manual",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::HelpAndSupport,
+				target: SearchActionTarget::App(WasmAppKind::HelpAndSupport),
+			},
+			SearchEntry {
+				title: "Control Panel",
+				subtitle: "control.exe",
+				keywords: "control panel settings applets",
+				category: SearchMatchCategory::Settings,
+				icon_app: WasmAppKind::ControlPanel,
+				target: SearchActionTarget::App(WasmAppKind::ControlPanel),
+			},
+			SearchEntry {
+				title: "Personalization",
+				subtitle: "desk.cpl",
+				keywords: "personalization display properties wallpaper theme background",
+				category: SearchMatchCategory::Settings,
+				icon_app: WasmAppKind::DisplayProperties,
+				target: SearchActionTarget::App(WasmAppKind::DisplayProperties),
+			},
+			SearchEntry {
+				title: "Folder Options",
+				subtitle: "Control panel",
+				keywords: "folder options explorer click view",
+				category: SearchMatchCategory::Settings,
+				icon_app: WasmAppKind::FolderOptions,
+				target: SearchActionTarget::App(WasmAppKind::FolderOptions),
+			},
+			SearchEntry {
+				title: "Network and Internet",
+				subtitle: "Control panel",
+				keywords: "network internet ethernet wifi adapter",
+				category: SearchMatchCategory::Settings,
+				icon_app: WasmAppKind::ControlPanel,
+				target: SearchActionTarget::ExplorerLoc(ExplorerLoc::NetworkStatus),
+			},
+			SearchEntry {
+				title: "Programs and Features",
+				subtitle: "Control panel",
+				keywords: "programs features apps installed uninstall",
+				category: SearchMatchCategory::Settings,
+				icon_app: WasmAppKind::ControlPanel,
+				target: SearchActionTarget::ExplorerLoc(ExplorerLoc::ProgramFilesDir),
+			},
+			SearchEntry {
+				title: "Visual Studio Code",
+				subtitle: "C:\\Program Files\\VSCode",
+				keywords: "visual studio code vscode ide editor electron",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::Notepad,
+				target: SearchActionTarget::HostApp("vscode"),
+			},
+			SearchEntry {
+				title: "Claude",
+				subtitle: "C:\\Program Files\\Claude",
+				keywords: "claude desktop ai electron",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::HelpAndSupport,
+				target: SearchActionTarget::HostApp("claude"),
+			},
+			SearchEntry {
+				title: "Cursor",
+				subtitle: "C:\\Program Files\\Cursor",
+				keywords: "cursor ide editor ai electron",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::Notepad,
+				target: SearchActionTarget::HostApp("cursor"),
+			},
+			SearchEntry {
+				title: "OpenCode",
+				subtitle: "C:\\Program Files\\OpenCode",
+				keywords: "opencode ide code electron",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::CmdPrompt,
+				target: SearchActionTarget::HostApp("opencode"),
+			},
+			SearchEntry {
+				title: "Antigravity",
+				subtitle: "C:\\Program Files\\Antigravity",
+				keywords: "antigravity ide electron",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::SystemInfo,
+				target: SearchActionTarget::HostApp("antigravity"),
+			},
+			SearchEntry {
+				title: "Vesktop",
+				subtitle: "C:\\Program Files\\Vesktop",
+				keywords: "vesktop discord chat electron",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::HelpAndSupport,
+				target: SearchActionTarget::HostApp("vesktop"),
+			},
+			SearchEntry {
+				title: "Prism Launcher",
+				subtitle: "C:\\Program Files\\PrismLauncher",
+				keywords: "prism launcher minecraft game",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::Explorer,
+				target: SearchActionTarget::HostApp("prism-launcher"),
+			},
+			SearchEntry {
+				title: "readme.txt",
+				subtitle: "C:\\Users\\Darcy Reed\\Documents",
+				keywords: "readme txt document text file",
+				category: SearchMatchCategory::Document,
+				icon_app: WasmAppKind::Notepad,
+				target: SearchActionTarget::Document {
+					name: "readme.txt",
+					folder: ExplorerLoc::DocumentsDir,
+				},
+			},
+			SearchEntry {
+				title: "notes.txt",
+				subtitle: "C:\\Users\\Darcy Reed\\Documents",
+				keywords: "notes txt document text file",
+				category: SearchMatchCategory::Document,
+				icon_app: WasmAppKind::Notepad,
+				target: SearchActionTarget::Document {
+					name: "notes.txt",
+					folder: ExplorerLoc::DocumentsDir,
+				},
+			},
+			SearchEntry {
+				title: "vibeos-notes.txt",
+				subtitle: "C:\\Users\\Darcy Reed\\Downloads",
+				keywords: "vibeos notes txt download document",
+				category: SearchMatchCategory::Document,
+				icon_app: WasmAppKind::Notepad,
+				target: SearchActionTarget::Document {
+					name: "vibeos-notes.txt",
+					folder: ExplorerLoc::DownloadsDir,
+				},
+			},
+		]
+	}
+
+	fn search_top_apps(&self) -> Vec<SearchEntry> {
+		self.search_catalog().into_iter().take(7).collect()
+	}
+
+	fn search_recent_entries(&self) -> Vec<SearchEntry> {
+		let catalog = self.search_catalog();
+		let mut out = Vec::new();
+		for name in &self.search_recent {
+			if let Some(entry) = catalog.iter().find(|e| e.title.eq_ignore_ascii_case(name)) {
+				out.push(entry.clone());
+			}
+		}
+		out
+	}
+
+	fn search_matches(&self) -> Vec<SearchEntry> {
+		let q = self.search_query.trim().to_ascii_lowercase();
+		if self.search_tab == SearchFilterTab::Web {
+			return Vec::new();
+		}
+		let mut scored: Vec<(u8, usize, SearchEntry)> = Vec::new();
+		for (idx, entry) in self.search_catalog().into_iter().enumerate() {
+			let cat_ok = match self.search_tab {
+				SearchFilterTab::All | SearchFilterTab::More => true,
+				SearchFilterTab::Apps => entry.category == SearchMatchCategory::App,
+				SearchFilterTab::Documents => entry.category == SearchMatchCategory::Document,
+				SearchFilterTab::Web => false,
+			};
+			if !cat_ok {
+				continue;
+			}
+			if q.is_empty() {
+				scored.push((0, idx, entry));
+				continue;
+			}
+			let title_l = entry.title.to_ascii_lowercase();
+			let sub_l = entry.subtitle.to_ascii_lowercase();
+			let kw_l = entry.keywords.to_ascii_lowercase();
+			if title_l.starts_with(&q) {
+				scored.push((0, idx, entry));
+			} else if title_l.contains(&q) {
+				scored.push((1, idx, entry));
+			} else if sub_l.contains(&q) || kw_l.contains(&q) {
+				scored.push((2, idx, entry));
+			}
+		}
+		scored.sort_by_key(|(rank, idx, _)| (*rank, *idx));
+		scored.into_iter().map(|(_, _, e)| e).collect()
+	}
+
+	fn execute_search_entry(&mut self, entry: &SearchEntry, open_location: bool) {
+		self.search_recent.retain(|r| !r.eq_ignore_ascii_case(entry.title));
+		self.search_recent.insert(0, entry.title.to_string());
+		self.search_recent.truncate(5);
+
+		if open_location {
+			let folder = match &entry.target {
+				SearchActionTarget::Document { folder, .. } => *folder,
+				SearchActionTarget::HostApp(_) => ExplorerLoc::ProgramFilesDir,
+				SearchActionTarget::ExplorerLoc(loc) => *loc,
+				SearchActionTarget::App(_) => ExplorerLoc::System32Dir,
+			};
+			let wid = self.launch_app(WasmAppKind::Explorer);
+			if let Some(pos) = self.windows.iter().position(|w| w.id == wid) {
+				self.set_explorer_loc(pos, folder, false);
+			}
+		} else {
+			match &entry.target {
+				SearchActionTarget::App(app) => {
+					self.launch_app(*app);
+				}
+				SearchActionTarget::HostApp(host_id) => {
+					self.enqueue_host_launch(host_id);
+				}
+				SearchActionTarget::ExplorerLoc(loc) => {
+					let wid = self.launch_app(WasmAppKind::Explorer);
+					if let Some(pos) = self.windows.iter().position(|w| w.id == wid) {
+						self.set_explorer_loc(pos, *loc, false);
+					}
+				}
+				SearchActionTarget::Document { name, .. } => {
+					self.open_notepad_file(name);
+				}
+			}
+		}
+		self.close_search_flyout();
+		self.dirty = true;
+	}
+
+	fn search_flyout_layout(&self) -> SearchFlyoutLayout {
+		let tb_h = taskbar_height_for(self.edition);
+		let tb_y = self.height as i32 - tb_h;
+		let is_win11 = self.edition == WindowsEdition::Win11;
+
+		let panel = if is_win11 {
+			let w = 640.min(self.width as i32 - 24).max(380);
+			let h = 540.min(tb_y - 24).max(300);
+			let x = ((self.width as i32 - w) / 2).max(8);
+			let y = (tb_y - h - 12).max(8);
+			Rect::new(x, y, w, h)
+		} else {
+			let w = 620.min(self.width as i32 - 16).max(360);
+			let h = 520.min(tb_y - 8).max(300);
+			let x = 0;
+			let y = (tb_y - h).max(4);
+			Rect::new(x, y, w, h)
+		};
+
+		let (input_rect, tab_y) = if is_win11 {
+			let ir = Rect::new(panel.x + 20, panel.y + 18, panel.w - 40, 34);
+			(Some(ir), ir.y + ir.h + 12)
+		} else {
+			(None, panel.y + 12)
+		};
+
+		let tab_specs: &[(SearchFilterTab, &str)] = if is_win11 {
+			&[
+				(SearchFilterTab::All, "All"),
+				(SearchFilterTab::Apps, "Apps"),
+				(SearchFilterTab::Documents, "Documents"),
+				(SearchFilterTab::Web, "Web"),
+			]
+		} else {
+			&[
+				(SearchFilterTab::All, "All"),
+				(SearchFilterTab::Apps, "Apps"),
+				(SearchFilterTab::Documents, "Documents"),
+				(SearchFilterTab::Web, "Web"),
+				(SearchFilterTab::More, "More"),
+			]
+		};
+
+		let mut tabs = Vec::with_capacity(tab_specs.len());
+		let mut tx = panel.x + 18;
+		for &(tab, label) in tab_specs {
+			let tw = measure_text(label) + if is_win11 { 22 } else { 18 };
+			tabs.push((tab, label, Rect::new(tx, tab_y, tw, 26)));
+			tx += tw + if is_win11 { 8 } else { 4 };
+		}
+
+		let content_top = tab_y + 36;
+		let mut top_app_tiles = Vec::new();
+		let mut recent_rows = Vec::new();
+		let mut result_rows = Vec::new();
+		let mut preview_pane = None;
+		let mut action_open = None;
+		let mut action_admin = None;
+		let mut action_location = None;
+
+		let query_empty = self.search_query.trim().is_empty();
+		if query_empty && self.search_tab == SearchFilterTab::All {
+			let top_apps = self.search_top_apps();
+			let cols = 4.min(top_apps.len().max(1));
+			let pad = 18;
+			let gap = 10;
+			let tile_w = ((panel.w - pad * 2 - gap * (cols as i32 - 1)) / cols as i32).clamp(80, 140);
+			let tile_h = 68;
+			let tiles_y = content_top + 22;
+			for i in 0..top_apps.len() {
+				let row = (i / cols) as i32;
+				let col = (i % cols) as i32;
+				let r = Rect::new(
+					panel.x + pad + col * (tile_w + gap),
+					tiles_y + row * (tile_h + gap),
+					tile_w,
+					tile_h,
+				);
+				if r.y + r.h < panel.y + panel.h - 12 {
+					top_app_tiles.push((i, r));
+				}
+			}
+			let rows_used = ((top_apps.len() + cols - 1) / cols) as i32;
+			let recent_top = tiles_y + rows_used * (tile_h + gap) + 28;
+			let recents = self.search_recent_entries();
+			for i in 0..recents.len() {
+				let r = Rect::new(panel.x + 18, recent_top + (i as i32) * 34, panel.w - 36, 30);
+				if r.y + r.h < panel.y + panel.h - 10 {
+					recent_rows.push((i, r));
+				}
+			}
+		} else {
+			let matches = self.search_matches();
+			let left_w = ((panel.w as f32) * 0.54) as i32;
+			let left_x = panel.x + 12;
+			let mut cy = content_top + 20;
+			let mut last_cat: Option<SearchMatchCategory> = None;
+
+			for (idx, entry) in matches.iter().enumerate() {
+				if idx == 0 {
+					let r = Rect::new(left_x, cy, left_w - 20, 48);
+					if r.y + r.h < panel.y + panel.h - 10 {
+						result_rows.push((idx, r));
+					}
+					cy += 58;
+				} else {
+					if last_cat != Some(entry.category) {
+						cy += 20;
+						last_cat = Some(entry.category);
+					}
+					let r = Rect::new(left_x, cy, left_w - 20, 32);
+					if r.y + r.h >= panel.y + panel.h - 10 {
+						break;
+					}
+					result_rows.push((idx, r));
+					cy += 34;
+				}
+			}
+
+			let right_x = panel.x + left_w;
+			let right_w = panel.w - left_w - 12;
+			let pane = Rect::new(right_x, content_top, right_w.max(120), (panel.y + panel.h - content_top - 12).max(120));
+			preview_pane = Some(pane);
+			if !matches.is_empty() {
+				let btn_y = pane.y + 114;
+				let btn_w = (pane.w - 24).max(80);
+				action_open = Some(Rect::new(pane.x + 12, btn_y, btn_w, 30));
+				action_admin = Some(Rect::new(pane.x + 12, btn_y + 34, btn_w, 30));
+				action_location = Some(Rect::new(pane.x + 12, btn_y + 68, btn_w, 30));
+			}
+		}
+
+		SearchFlyoutLayout {
+			panel,
+			input_rect,
+			tabs,
+			top_app_tiles,
+			recent_rows,
+			result_rows,
+			preview_pane,
+			action_open,
+			action_admin,
+			action_location,
+		}
+	}
+
+	fn handle_search_flyout_click(&mut self, x: i32, y: i32) -> bool {
+		let layout = self.search_flyout_layout();
+		if !rect_contains(layout.panel, x, y) {
+			self.close_search_flyout();
+			self.dirty = true;
+			return false;
+		}
+		for (tab, _, r) in &layout.tabs {
+			if rect_contains(*r, x, y) {
+				self.search_tab = *tab;
+				self.search_selected_idx = 0;
+				self.dirty = true;
+				return true;
+			}
+		}
+		if let Some(ir) = layout.input_rect {
+			if rect_contains(ir, x, y) {
+				self.dirty = true;
+				return true;
+			}
+		}
+		if self.search_query.trim().is_empty() && self.search_tab == SearchFilterTab::All {
+			let top_apps = self.search_top_apps();
+			for (idx, r) in &layout.top_app_tiles {
+				if rect_contains(*r, x, y) {
+					if let Some(entry) = top_apps.get(*idx) {
+						self.execute_search_entry(entry, false);
+					}
+					return true;
+				}
+			}
+			let recents = self.search_recent_entries();
+			for (idx, r) in &layout.recent_rows {
+				if rect_contains(*r, x, y) {
+					if let Some(entry) = recents.get(*idx) {
+						self.execute_search_entry(entry, false);
+					}
+					return true;
+				}
+			}
+			return true;
+		}
+
+		let matches = self.search_matches();
+		if !matches.is_empty() {
+			let sel = self.search_selected_idx.min(matches.len() - 1);
+			if let Some(r) = layout.action_open {
+				if rect_contains(r, x, y) {
+					self.execute_search_entry(&matches[sel], false);
+					return true;
+				}
+			}
+			if let Some(r) = layout.action_admin {
+				if rect_contains(r, x, y) {
+					self.execute_search_entry(&matches[sel], false);
+					return true;
+				}
+			}
+			if let Some(r) = layout.action_location {
+				if rect_contains(r, x, y) {
+					self.execute_search_entry(&matches[sel], true);
+					return true;
+				}
+			}
+			for (idx, r) in &layout.result_rows {
+				if rect_contains(*r, x, y) {
+					if self.search_selected_idx == *idx {
+						self.execute_search_entry(&matches[*idx], false);
+					} else {
+						self.search_selected_idx = *idx;
+						self.dirty = true;
+					}
+					return true;
+				}
+			}
+		}
+		true
+	}
+
+	fn handle_search_key(&mut self, code: u8) -> bool {
+		match code {
+			0x01 => {
+				self.close_search_flyout();
+				self.dirty = true;
+				true
+			}
+			0x0E => {
+				self.search_query.pop();
+				self.search_selected_idx = 0;
+				self.dirty = true;
+				true
+			}
+			0x48 => {
+				let count = if self.search_query.trim().is_empty() && self.search_tab == SearchFilterTab::All {
+					self.search_top_apps().len()
+				} else {
+					self.search_matches().len()
+				};
+				if count > 0 {
+					self.search_selected_idx = if self.search_selected_idx == 0 {
+						count - 1
+					} else {
+						self.search_selected_idx - 1
+					};
+					self.dirty = true;
+				}
+				true
+			}
+			0x50 => {
+				let count = if self.search_query.trim().is_empty() && self.search_tab == SearchFilterTab::All {
+					self.search_top_apps().len()
+				} else {
+					self.search_matches().len()
+				};
+				if count > 0 {
+					self.search_selected_idx = (self.search_selected_idx + 1) % count;
+					self.dirty = true;
+				}
+				true
+			}
+			0x1C => {
+				let chosen = if self.search_query.trim().is_empty() && self.search_tab == SearchFilterTab::All {
+					let top = self.search_top_apps();
+					top.get(self.search_selected_idx.min(top.len().saturating_sub(1))).cloned()
+				} else {
+					let matches = self.search_matches();
+					matches.get(self.search_selected_idx.min(matches.len().saturating_sub(1))).cloned()
+				};
+				if let Some(entry) = chosen {
+					self.execute_search_entry(&entry, false);
+				} else {
+					self.close_search_flyout();
+					self.dirty = true;
+				}
+				true
+			}
+			_ => {
+				if let Some(ch) = scancode_to_ascii(code, self.shift_held) {
+					if !ch.is_control() && self.search_query.len() < 64 {
+						self.search_query.push(ch);
+						self.search_selected_idx = 0;
+						self.dirty = true;
+					}
+					return true;
+				}
+				false
+			}
+		}
+	}
+
+	fn draw_search_flyout(&mut self) {
+		let layout = self.search_flyout_layout();
+		let is_win11 = self.edition == WindowsEdition::Win11;
+		let panel = layout.panel;
+
+		let (bg, border, fg_primary, fg_muted, card_bg, hover_bg, accent, divider) = if is_win11 {
+			(
+				Rgba8::new(0xF3, 0xF3, 0xF3, 0xF8),
+				Rgba8::new(0xD6, 0xD6, 0xD6, 0xFF),
+				Rgba8::new(0x18, 0x18, 0x18, 0xFF),
+				Rgba8::new(0x5E, 0x5E, 0x5E, 0xFF),
+				Rgba8::new(0xFA, 0xFA, 0xFA, 0xFF),
+				Rgba8::new(0xE8, 0xF0, 0xFA, 0xFF),
+				Rgba8::new(0x00, 0x67, 0xC0, 0xFF),
+				Rgba8::new(0xE0, 0xE0, 0xE0, 0xFF),
+			)
+		} else {
+			(
+				Rgba8::new(0x1F, 0x1F, 0x1F, 0xF8),
+				Rgba8::new(0x3D, 0x3D, 0x3D, 0xFF),
+				Rgba8::new(0xF5, 0xF5, 0xF5, 0xFF),
+				Rgba8::new(0xAA, 0xAA, 0xAA, 0xFF),
+				Rgba8::new(0x2B, 0x2B, 0x2B, 0xFF),
+				Rgba8::new(0x38, 0x38, 0x38, 0xFF),
+				Rgba8::new(0x00, 0x78, 0xD7, 0xFF),
+				Rgba8::new(0x36, 0x36, 0x36, 0xFF),
+			)
+		};
+
+		// Drop shadow
+		let shadow_a = if is_win11 { 0x1E } else { 0x30 };
+		blend_fill_rect(
+			&mut self.framebuffer,
+			Rect::new(panel.x + 2, panel.y + 4, panel.w, panel.h),
+			Rgba8::new(0x00, 0x00, 0x00, shadow_a),
+		);
+		blend_fill_rect(&mut self.framebuffer, panel, bg);
+		draw_rect_outline(&mut self.framebuffer, panel, border);
+
+		// Win 11 top search input pill
+		if let Some(ir) = layout.input_rect {
+			self.framebuffer.fill_rect(ir, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+			draw_rect_outline(&mut self.framebuffer, ir, Rgba8::new(0xD0, 0xD0, 0xD0, 0xFF));
+			self.framebuffer.fill_rect(Rect::new(ir.x + 2, ir.y + ir.h - 2, ir.w - 4, 2), accent);
+			let mx = ir.x + 15;
+			let my = ir.y + ir.h / 2 - 1;
+			let glass = Rgba8::new(0x2A, 0x2A, 0x2A, 0xFF);
+			for dy in -4..=4i32 {
+				for dx in -4..=4i32 {
+					let d2 = dx * dx + dy * dy;
+					if (12..=20).contains(&d2) {
+						self.framebuffer.set_pixel(mx + dx, my + dy, glass);
+					}
+				}
+			}
+			for step in 3..=6i32 {
+				self.framebuffer.set_pixel(mx - step, my + step, glass);
+			}
+			let text_x = ir.x + 32;
+			let text_y = ir.y + ((ir.h - 11) / 2).max(2);
+			if self.search_query.is_empty() {
+				draw_text_clipped(
+					&mut self.framebuffer,
+					text_x,
+					text_y,
+					ir.x + ir.w - 10,
+					"Type here to search",
+					fg_muted,
+				);
+				if self.search_caret_visible() {
+					self.framebuffer.fill_rect(Rect::new(text_x, ir.y + 7, 1, ir.h - 14), fg_primary);
+				}
+			} else {
+				let clipped = truncate_to_width(&self.search_query, (ir.w - 46).max(20));
+				draw_text_clipped(&mut self.framebuffer, text_x, text_y, ir.x + ir.w - 10, &clipped, fg_primary);
+				if self.search_caret_visible() {
+					let cx = (text_x + measure_text(&clipped) + 1).min(ir.x + ir.w - 8);
+					self.framebuffer.fill_rect(Rect::new(cx, ir.y + 7, 1, ir.h - 14), fg_primary);
+				}
+			}
+		}
+
+		// Filter tab strip
+		for (tab, label, r) in &layout.tabs {
+			let active = *tab == self.search_tab;
+			let hovered = rect_contains(*r, self.pointer_x, self.pointer_y);
+			if is_win11 {
+				if active {
+					self.framebuffer.fill_rect(*r, accent);
+				} else if hovered {
+					self.framebuffer.fill_rect(*r, hover_bg);
+				} else {
+					self.framebuffer.fill_rect(*r, card_bg);
+					draw_rect_outline(&mut self.framebuffer, *r, divider);
+				}
+				let col = if active { Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF) } else { fg_primary };
+				let tw = measure_text(label);
+				draw_text(
+					&mut self.framebuffer,
+					r.x + (r.w - tw) / 2,
+					r.y + ((r.h - 11) / 2).max(2),
+					label,
+					col,
+				);
+			} else {
+				if hovered && !active {
+					blend_fill_rect(&mut self.framebuffer, *r, Rgba8::new(0xFF, 0xFF, 0xFF, 0x12));
+				}
+				let col = if active { fg_primary } else { fg_muted };
+				let tw = measure_text(label);
+				if active {
+					draw_text_bold(
+						&mut self.framebuffer,
+						r.x + (r.w - tw) / 2,
+						r.y + ((r.h - 11) / 2).max(2),
+						label,
+						col,
+					);
+					self.framebuffer.fill_rect(Rect::new(r.x + 2, r.y + r.h - 3, r.w - 4, 3), accent);
+				} else {
+					draw_text(
+						&mut self.framebuffer,
+						r.x + (r.w - tw) / 2,
+						r.y + ((r.h - 11) / 2).max(2),
+						label,
+						col,
+					);
+				}
+			}
+		}
+
+		let tab_bottom = layout.tabs.first().map(|(_, _, r)| r.y + r.h + 4).unwrap_or(panel.y + 42);
+		self.framebuffer.fill_rect(Rect::new(panel.x + 12, tab_bottom, panel.w - 24, 1), divider);
+
+		let query_empty = self.search_query.trim().is_empty();
+		if query_empty && self.search_tab == SearchFilterTab::All {
+			draw_text_bold(&mut self.framebuffer, panel.x + 18, tab_bottom + 10, "Top apps", fg_primary);
+			let top_apps = self.search_top_apps();
+			for (idx, r) in &layout.top_app_tiles {
+				let Some(entry) = top_apps.get(*idx) else {
+					continue;
+				};
+				let hovered = rect_contains(*r, self.pointer_x, self.pointer_y);
+				let selected = self.search_selected_idx == *idx;
+				self.framebuffer.fill_rect(*r, if hovered || selected { hover_bg } else { card_bg });
+				if selected {
+					draw_rect_outline(&mut self.framebuffer, *r, accent);
+				} else {
+					draw_rect_outline(&mut self.framebuffer, *r, divider);
+				}
+				let icon_r = Rect::new(r.x + (r.w - 24) / 2, r.y + 10, 24, 24);
+				let drew_host = search_entry_icon_id(entry)
+					.map(|id| try_blit_real_icon(&mut self.framebuffer, &self.real_icons, id, icon_r))
+					.unwrap_or(false);
+				if !drew_host && !try_blit_app_icon(&mut self.framebuffer, &self.real_icons, entry.icon_app, icon_r) {
+					draw_taskbar_app_glyph(&mut self.framebuffer, icon_r, entry.icon_app, &self.real_icons);
+				}
+				let lbl = truncate_to_width(entry.title, r.w - 10);
+				let lw = measure_text(&lbl);
+				draw_text(
+					&mut self.framebuffer,
+					r.x + (r.w - lw) / 2,
+					r.y + 42,
+					&lbl,
+					fg_primary,
+				);
+			}
+
+			if let Some((_, first_recent)) = layout.recent_rows.first() {
+				draw_text_bold(&mut self.framebuffer, panel.x + 18, first_recent.y - 20, "Recent", fg_primary);
+			}
+			let recents = self.search_recent_entries();
+			for (idx, r) in &layout.recent_rows {
+				let Some(entry) = recents.get(*idx) else {
+					continue;
+				};
+				let hovered = rect_contains(*r, self.pointer_x, self.pointer_y);
+				if hovered {
+					self.framebuffer.fill_rect(*r, hover_bg);
+				}
+				let icon_r = Rect::new(r.x + 6, r.y + 5, 20, 20);
+				let drew_host = search_entry_icon_id(entry)
+					.map(|id| try_blit_real_icon(&mut self.framebuffer, &self.real_icons, id, icon_r))
+					.unwrap_or(false);
+				if !drew_host && !try_blit_app_icon(&mut self.framebuffer, &self.real_icons, entry.icon_app, icon_r) {
+					draw_taskbar_app_glyph(&mut self.framebuffer, icon_r, entry.icon_app, &self.real_icons);
+				}
+				draw_text_clipped(&mut self.framebuffer, r.x + 34, r.y + 9, r.x + r.w - 10, entry.title, fg_primary);
+			}
+			return;
+		}
+
+		// Filtered results + right-hand Action Preview Pane
+		let matches = self.search_matches();
+		if self.search_tab == SearchFilterTab::Web {
+			let msg = if query_empty {
+				"Type to search the web".to_string()
+			} else {
+				format!("Search the web for \"{}\"", self.search_query.trim())
+			};
+			draw_text_bold(&mut self.framebuffer, panel.x + 18, tab_bottom + 14, "Web", fg_primary);
+			draw_text_clipped(&mut self.framebuffer, panel.x + 18, tab_bottom + 38, panel.x + panel.w - 18, &msg, fg_muted);
+			return;
+		}
+
+		if matches.is_empty() {
+			draw_text_bold(&mut self.framebuffer, panel.x + 18, tab_bottom + 16, "No results found", fg_primary);
+			let hint = format!("No local apps, settings, or documents matched \"{}\".", self.search_query.trim());
+			draw_text_clipped(&mut self.framebuffer, panel.x + 18, tab_bottom + 38, panel.x + panel.w - 18, &hint, fg_muted);
+			return;
+		}
+
+		let sel = self.search_selected_idx.min(matches.len() - 1);
+		draw_text_bold(&mut self.framebuffer, panel.x + 14, tab_bottom + 10, "Best match", fg_primary);
+
+		let mut last_cat: Option<SearchMatchCategory> = None;
+		for (idx, r) in &layout.result_rows {
+			let Some(entry) = matches.get(*idx) else {
+				continue;
+			};
+			if *idx > 0 && last_cat != Some(entry.category) {
+				draw_text_bold(
+					&mut self.framebuffer,
+					r.x + 4,
+					r.y - 16,
+					entry.category.section_header(),
+					fg_muted,
+				);
+				last_cat = Some(entry.category);
+			}
+			let is_sel = *idx == sel;
+			let hovered = rect_contains(*r, self.pointer_x, self.pointer_y);
+			if is_sel {
+				self.framebuffer.fill_rect(*r, if is_win11 { hover_bg } else { accent });
+			} else if hovered {
+				self.framebuffer.fill_rect(*r, hover_bg);
+			}
+			let row_fg = if is_sel && !is_win11 {
+				Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF)
+			} else {
+				fg_primary
+			};
+			let row_sub = if is_sel && !is_win11 {
+				Rgba8::new(0xE0, 0xEC, 0xF8, 0xFF)
+			} else {
+				fg_muted
+			};
+			let icon_sz = if *idx == 0 { 28 } else { 20 };
+			let icon_r = Rect::new(r.x + 8, r.y + (r.h - icon_sz) / 2, icon_sz, icon_sz);
+			let drew_host = search_entry_icon_id(entry)
+				.map(|id| try_blit_real_icon(&mut self.framebuffer, &self.real_icons, id, icon_r))
+				.unwrap_or(false);
+			if !drew_host && !try_blit_app_icon(&mut self.framebuffer, &self.real_icons, entry.icon_app, icon_r) {
+				draw_taskbar_app_glyph(&mut self.framebuffer, icon_r, entry.icon_app, &self.real_icons);
+			}
+			if *idx == 0 {
+				draw_text_bold(&mut self.framebuffer, r.x + 44, r.y + 9, &truncate_to_width(entry.title, r.w - 52), row_fg);
+				draw_text_clipped(&mut self.framebuffer, r.x + 44, r.y + 26, r.x + r.w - 8, entry.category.label(), row_sub);
+			} else {
+				draw_text_clipped(&mut self.framebuffer, r.x + 36, r.y + 10, r.x + r.w - 8, entry.title, row_fg);
+			}
+		}
+
+		// Right-hand Action Preview Pane
+		if let Some(pane) = layout.preview_pane {
+			self.framebuffer.fill_rect(pane, card_bg);
+			draw_rect_outline(&mut self.framebuffer, pane, divider);
+
+			let entry = &matches[sel];
+			let icon_r = Rect::new(pane.x + (pane.w - 32) / 2, pane.y + 18, 32, 32);
+			let drew_host = search_entry_icon_id(entry)
+				.map(|id| try_blit_real_icon(&mut self.framebuffer, &self.real_icons, id, icon_r))
+				.unwrap_or(false);
+			if !drew_host && !try_blit_app_icon(&mut self.framebuffer, &self.real_icons, entry.icon_app, icon_r) {
+				draw_taskbar_app_glyph(&mut self.framebuffer, icon_r, entry.icon_app, &self.real_icons);
+			}
+			let title_s = truncate_to_width(entry.title, pane.w - 20);
+			let tw = measure_text(&title_s);
+			draw_text_bold(&mut self.framebuffer, pane.x + (pane.w - tw) / 2, pane.y + 60, &title_s, fg_primary);
+			let type_s = entry.category.label();
+			let sw = measure_text(type_s);
+			draw_text(&mut self.framebuffer, pane.x + (pane.w - sw) / 2, pane.y + 78, type_s, fg_muted);
+
+			self.framebuffer.fill_rect(Rect::new(pane.x + 12, pane.y + 100, (pane.w - 24).max(20), 1), divider);
+
+			let actions: [(Option<Rect>, &str); 3] = [
+				(layout.action_open, "Open"),
+				(layout.action_admin, "Run as administrator"),
+				(layout.action_location, "Open file location"),
+			];
+			for (opt_r, label) in actions {
+				let Some(ar) = opt_r else { continue };
+				if rect_contains(ar, self.pointer_x, self.pointer_y) {
+					self.framebuffer.fill_rect(ar, hover_bg);
+				}
+				draw_text_clipped(&mut self.framebuffer, ar.x + 10, ar.y + 9, ar.x + ar.w - 8, label, fg_primary);
+			}
+		}
 	}
 
 	fn open_context_menu(&mut self, x: i32, y: i32, target_win_id: Option<u32>, items: Vec<ContextMenuItem>) {
@@ -3820,6 +4863,74 @@ impl NativeWinWasm {
 						self.windows[pos].cursor_row = 0;
 						self.windows[pos].cursor_col = 0;
 						self.windows[pos].select_all = false;
+						self.windows[pos].notepad_file_path = None;
+						self.windows[pos].title = if self.windows[pos].app == WasmAppKind::WordPad {
+							"Document - WordPad".to_string()
+						} else {
+							"Untitled - Notepad".to_string()
+						};
+					}
+				}
+			}
+			ContextAction::NotepadOpen => {
+				if let Some(id) = target_win_id {
+					if let Some(pos) = self.windows.iter().position(|w| w.id == id) {
+						const VIRTUAL_FILES: [&str; 4] = [
+							"C:\\Users\\Darcy Reed\\Documents\\readme.txt",
+							"C:\\Windows\\win.ini",
+							"C:\\Users\\Darcy Reed\\Documents\\notes.txt",
+							"C:\\Users\\Darcy Reed\\Downloads\\vibeos-notes.txt",
+						];
+						let cur_idx = self.windows[pos]
+							.notepad_file_path
+							.as_deref()
+							.and_then(|p| VIRTUAL_FILES.iter().position(|f| f.eq_ignore_ascii_case(p)))
+							.map(|i| (i + 1) % VIRTUAL_FILES.len())
+							.unwrap_or(0);
+						let path = VIRTUAL_FILES[cur_idx];
+						let fname = path.rsplit('\\').next().unwrap_or(path);
+						let lines = self.virtual_file_lines(fname);
+						self.notepad_push_undo(pos);
+						self.windows[pos].lines = lines;
+						self.windows[pos].cursor_row = 0;
+						self.windows[pos].cursor_col = 0;
+						self.windows[pos].select_all = false;
+						self.windows[pos].notepad_file_path = Some(path.to_string());
+						self.windows[pos].title = format!("{fname} - Notepad");
+					}
+				}
+			}
+			ContextAction::NotepadSave => {
+				if let Some(id) = target_win_id {
+					if let Some(pos) = self.windows.iter().position(|w| w.id == id) {
+						let path = self.windows[pos]
+							.notepad_file_path
+							.clone()
+							.unwrap_or_else(|| "C:\\Users\\Darcy Reed\\Documents\\notes.txt".to_string());
+						let fname = path.rsplit('\\').next().unwrap_or("notes.txt").to_string();
+						let saved_lines = self.windows[pos].lines.clone();
+						self.virtual_files.insert(fname.to_ascii_lowercase(), saved_lines);
+						self.windows[pos].notepad_file_path = Some(path);
+						let clean_title = self.windows[pos].title.trim_start_matches('*').to_string();
+						if clean_title.starts_with("Untitled") {
+							self.windows[pos].title = format!("{fname} - Notepad");
+						} else {
+							self.windows[pos].title = clean_title;
+						}
+					}
+				}
+			}
+			ContextAction::NotepadWordWrap => {
+				if let Some(id) = target_win_id {
+					if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+						w.notepad_word_wrap = !w.notepad_word_wrap;
+					}
+				}
+			}
+			ContextAction::NotepadStatusBar => {
+				if let Some(id) = target_win_id {
+					if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+						w.notepad_show_status_bar = !w.notepad_show_status_bar;
 					}
 				}
 			}
@@ -3862,32 +4973,59 @@ impl NativeWinWasm {
 		self.dirty = true;
 	}
 
-	fn open_notepad_file(&mut self, filename: &str) {
+	fn virtual_file_lines(&self, filename: &str) -> Vec<String> {
+		let base = filename.rsplit(['\\', '/']).next().unwrap_or(filename);
+		let key = base.to_ascii_lowercase();
+		if let Some(saved) = self.virtual_files.get(&key) {
+			return saved.clone();
+		}
 		let ed_name = self.effective_edition_name().to_string();
+		match key.as_str() {
+			"win.ini" => vec![
+				"; for 16-bit app support".to_string(),
+				"[fonts]".to_string(),
+				"[extensions]".to_string(),
+				"[mci extensions]".to_string(),
+				"[files]".to_string(),
+				"[Mail]".to_string(),
+				"MAPI=1".to_string(),
+			],
+			"readme.txt" => vec![
+				format!("{} ({})", ed_name, DEFAULT_USER_NAME),
+				"vibeOS native Windows desktop session.".to_string(),
+				"Network adapter: vibeDOS Virtual Ethernet Adapter (10.0.2.15)".to_string(),
+			],
+			"notes.txt" => vec![
+				"vibeOS Notes".to_string(),
+				"Saved in C:\\Users\\Darcy Reed\\Documents\\notes.txt".to_string(),
+			],
+			"vibeos-notes.txt" => vec![
+				"vibeOS Downloads Note".to_string(),
+				"C:\\Users\\Darcy Reed\\Downloads\\vibeos-notes.txt".to_string(),
+			],
+			_ => vec![
+				format!("File: {filename}"),
+				String::new(),
+				"Opened from File Explorer in vibeOS.".to_string(),
+			],
+		}
+	}
+
+	fn open_notepad_file(&mut self, filename: &str) {
+		let lines = self.virtual_file_lines(filename);
+		let base = filename.rsplit(['\\', '/']).next().unwrap_or(filename);
+		let full_path = if filename.contains('\\') {
+			filename.to_string()
+		} else if base.eq_ignore_ascii_case("win.ini") {
+			format!("C:\\Windows\\{base}")
+		} else {
+			format!("C:\\Users\\Darcy Reed\\Documents\\{base}")
+		};
 		let id = self.launch_app(WasmAppKind::Notepad);
 		if let Some(win) = self.windows.iter_mut().find(|w| w.id == id) {
-			win.title = format!("{filename} - Notepad");
-			win.lines = match filename.to_ascii_lowercase().as_str() {
-				"win.ini" => vec![
-					"; for 16-bit app support".to_string(),
-					"[fonts]".to_string(),
-					"[extensions]".to_string(),
-					"[mci extensions]".to_string(),
-					"[files]".to_string(),
-					"[Mail]".to_string(),
-					"MAPI=1".to_string(),
-				],
-				"readme.txt" => vec![
-					format!("{} ({})", ed_name, DEFAULT_USER_NAME),
-					"vibeOS native Windows desktop session.".to_string(),
-					"Network adapter: vibeDOS Virtual Ethernet Adapter (10.0.2.15)".to_string(),
-				],
-				_ => vec![
-					format!("File: {filename}"),
-					String::new(),
-					"Opened from File Explorer in vibeOS.".to_string(),
-				],
-			};
+			win.title = format!("{base} - Notepad");
+			win.lines = lines;
+			win.notepad_file_path = Some(full_path);
 			win.cursor_row = 0;
 			win.cursor_col = 0;
 		}
@@ -4040,7 +5178,7 @@ impl NativeWinWasm {
 						return;
 					}
 					"User Accounts" => {
-						self.launch_app(WasmAppKind::WinVer);
+						self.set_explorer_loc(pos, ExplorerLoc::UserProfileDir, true);
 						return;
 					}
 					"Clock, Language, and Region" => {
@@ -4246,6 +5384,22 @@ impl NativeWinWasm {
 			}
 			return 0; // arrow
 		}
+		if self.search_open && self.edition == WindowsEdition::Win11 {
+			let layout = self.search_flyout_layout();
+			if let Some(ir) = layout.input_rect {
+				if rect_contains(ir, x, y) {
+					return 1; // ibeam
+				}
+			}
+		}
+		if self.open_menubar.is_some()
+			|| self.context_menu.is_some()
+			|| self.start_open
+			|| self.search_open
+			|| self.task_view_open
+		{
+			return 0; // arrow over any open menu, flyout, Start Menu, Search, or Task View
+		}
 		for win in self.windows.iter().rev() {
 			if win.minimized {
 				continue;
@@ -4284,14 +5438,31 @@ impl NativeWinWasm {
 			if rect_contains(m.client_rect, x, y) {
 				let rx = x - m.client_rect.x;
 				let ry = y - m.client_rect.y;
+				let sb_w = ScrollbarMetrics::for_edition(to_scrollbar_edition(self.edition)).thickness;
 				return match win.app {
 					WasmAppKind::Notepad => {
-						if ry >= 22 && ry < m.client_rect.h - 22 { 1 } else { 0 }
+						let status_h = if win.notepad_show_status_bar { 22 } else { 0 };
+						if ry >= 22 && ry < m.client_rect.h - status_h && rx >= 0 && rx < m.client_rect.w - sb_w {
+							1
+						} else {
+							0
+						}
 					}
 					WasmAppKind::WordPad => {
-						if ry >= 44 && ry < m.client_rect.h - 22 { 1 } else { 0 }
+						let status_h = if win.notepad_show_status_bar { 22 } else { 0 };
+						if ry >= 44 && ry < m.client_rect.h - status_h && rx >= 0 && rx < m.client_rect.w - sb_w {
+							1
+						} else {
+							0
+						}
 					}
-					WasmAppKind::CmdPrompt | WasmAppKind::PowerShell => 1,
+					WasmAppKind::CmdPrompt | WasmAppKind::PowerShell => {
+						if rx >= 0 && rx < m.client_rect.w - sb_w && ry >= 0 && ry < m.client_rect.h {
+							1
+						} else {
+							0
+						}
+					}
 					WasmAppKind::HelpAndSupport => {
 						if ry >= 50 && ry < 76 && rx >= 16 && rx < m.client_rect.w - 48 {
 							1
@@ -4431,6 +5602,7 @@ impl NativeWinWasm {
 			let tb_h_now = taskbar_height_for(self.edition);
 			let tb_y_now = self.height as i32 - tb_h_now;
 			let over_overlay = self.start_open
+				|| self.search_open
 				|| self.context_menu.is_some()
 				|| self.active_flyout != TrayFlyout::None
 				|| (tb_h_now > 0 && self.pointer_y >= tb_y_now)
@@ -4921,6 +6093,58 @@ impl NativeWinWasm {
 			let tb_h = taskbar_height_for(self.edition);
 			let tb_y = self.height as i32 - tb_h;
 
+			if self.task_view_open && (tb_h == 0 || self.pointer_y < tb_y) {
+				let work_h = if tb_h > 0 { tb_y } else { self.height as i32 };
+				let cols = 3i32.min((self.windows.len() as i32).max(1));
+				let card_w = ((self.width as i32 - 80 - (cols - 1) * 20) / cols).clamp(160, 280);
+				let card_h = 156i32;
+				let total_w = cols * card_w + (cols - 1) * 20;
+				let start_x = ((self.width as i32 - total_w) / 2).max(24);
+				let start_y = 72i32;
+				let mut picked: Option<u32> = None;
+				let mut close_id: Option<u32> = None;
+				for (i, w) in self.windows.iter().enumerate() {
+					let col = (i as i32) % cols;
+					let row = (i as i32) / cols;
+					let cx = start_x + col * (card_w + 20);
+					let cy = start_y + row * (card_h + 24);
+					if cy + card_h > work_h - 16 {
+						break;
+					}
+					let card_r = Rect::new(cx, cy, card_w, card_h);
+					let close_r = Rect::new(cx + card_w - 24, cy + 4, 20, 20);
+					if rect_contains(close_r, self.pointer_x, self.pointer_y) {
+						close_id = Some(w.id);
+						break;
+					}
+					if rect_contains(card_r, self.pointer_x, self.pointer_y) {
+						picked = Some(w.id);
+						break;
+					}
+				}
+				if let Some(cid) = close_id {
+					self.windows.retain(|w| w.id != cid);
+					if self.active_win_id == Some(cid) {
+						self.active_win_id = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
+					}
+					if self.windows.is_empty() {
+						self.task_view_open = false;
+					}
+				} else if let Some(pid) = picked {
+					if let Some(pos) = self.windows.iter().position(|w| w.id == pid) {
+						let mut w = self.windows.remove(pos);
+						w.minimized = false;
+						self.windows.push(w);
+						self.active_win_id = Some(pid);
+					}
+					self.task_view_open = false;
+				} else {
+					self.task_view_open = false;
+				}
+				self.dirty = true;
+				return true;
+			}
+
 			// Win7/Vista Start Orb overflows 7px above the 40px taskbar.
 			if tb_h > 0
 				&& self.is_win7_or_vista()
@@ -5027,6 +6251,7 @@ impl NativeWinWasm {
 					if rect_contains(start_r, self.pointer_x, self.pointer_y) {
 						let next = !self.start_open;
 						self.close_start_menu();
+						self.close_search_flyout();
 						self.start_open = next;
 						self.active_flyout = TrayFlyout::None;
 						if let Some(ctrl) = self.start_ctrl.as_mut() {
@@ -5036,16 +6261,20 @@ impl NativeWinWasm {
 						return true;
 					}
 					if search_r.w > 0 && rect_contains(search_r, self.pointer_x, self.pointer_y) {
-						self.launch_app(WasmAppKind::RunDialog);
 						self.close_start_menu();
 						self.active_flyout = TrayFlyout::None;
+						self.context_menu = None;
+						self.search_open = true;
 						self.dirty = true;
 						return true;
 					}
 					if rect_contains(task_view_r, self.pointer_x, self.pointer_y) {
-						self.execute_context_action(ContextAction::TaskbarCascade, None);
+						self.task_view_open = !self.task_view_open;
 						self.close_start_menu();
+						self.close_search_flyout();
 						self.active_flyout = TrayFlyout::None;
+						self.context_menu = None;
+						self.dirty = true;
 						return true;
 					}
 					let entries = self.win7_taskbar_entries();
@@ -5074,6 +6303,7 @@ impl NativeWinWasm {
 								self.launch_app(entry.app);
 							}
 							self.close_start_menu();
+							self.close_search_flyout();
 							self.active_flyout = TrayFlyout::None;
 							self.dirty = true;
 							return true;
@@ -5081,6 +6311,7 @@ impl NativeWinWasm {
 						sx += 48;
 					}
 					self.close_start_menu();
+					self.close_search_flyout();
 					self.active_flyout = TrayFlyout::None;
 					self.dirty = true;
 					return true;
@@ -5093,15 +6324,22 @@ impl NativeWinWasm {
 						Win11TaskbarHit::StartButton => {
 							let next = !self.start_open;
 							self.close_start_menu();
+							self.close_search_flyout();
 							self.start_open = next;
 							self.active_flyout = TrayFlyout::None;
 							self.dirty = true;
 							return true;
 						}
 						Win11TaskbarHit::SearchButton => {
+							let next = !self.search_open;
 							self.close_start_menu();
-							self.start_open = true;
 							self.active_flyout = TrayFlyout::None;
+							self.context_menu = None;
+							if next {
+								self.search_open = true;
+							} else {
+								self.close_search_flyout();
+							}
 							self.dirty = true;
 							return true;
 						}
@@ -5129,6 +6367,7 @@ impl NativeWinWasm {
 								}
 							}
 							self.close_start_menu();
+							self.close_search_flyout();
 							self.active_flyout = TrayFlyout::None;
 							self.dirty = true;
 							return true;
@@ -5145,6 +6384,15 @@ impl NativeWinWasm {
 							self.toggle_tray_flyout(TrayFlyout::Clock);
 							return true;
 						}
+						Win11TaskbarHit::TaskViewButton => {
+							self.task_view_open = !self.task_view_open;
+							self.close_start_menu();
+							self.close_search_flyout();
+							self.active_flyout = TrayFlyout::None;
+							self.context_menu = None;
+							self.dirty = true;
+							return true;
+						}
 						Win11TaskbarHit::ShowDesktop => {
 							let any_visible = self.windows.iter().any(|w| !w.minimized);
 							for w in &mut self.windows {
@@ -5156,12 +6404,14 @@ impl NativeWinWasm {
 								self.windows.last().map(|w| w.id)
 							};
 							self.close_start_menu();
+							self.close_search_flyout();
 							self.active_flyout = TrayFlyout::None;
 							self.dirty = true;
 							return true;
 						}
 						_ => {
 							self.close_start_menu();
+							self.close_search_flyout();
 							self.active_flyout = TrayFlyout::None;
 							self.dirty = true;
 							return true;
@@ -5244,6 +6494,17 @@ impl NativeWinWasm {
 				}
 				self.active_flyout = TrayFlyout::None;
 				self.dirty = true;
+			}
+
+			if self.task_view_open {
+				self.task_view_open = false;
+				self.dirty = true;
+				return true;
+			}
+			if self.search_open {
+				if self.handle_search_flyout_click(self.pointer_x, self.pointer_y) {
+					return true;
+				}
 			}
 
 			if self.start_open {
@@ -5441,17 +6702,22 @@ impl NativeWinWasm {
 									self.launch_app(*app);
 								}
 							} else {
-								let places_apps = [
-									WasmAppKind::Explorer,
-									WasmAppKind::Explorer,
-									WasmAppKind::Explorer,
-									WasmAppKind::ControlPanel,
-									WasmAppKind::CmdPrompt,
-									WasmAppKind::TaskManager,
+								let places_targets: [(WasmAppKind, Option<ExplorerLoc>); 6] = [
+									(WasmAppKind::Explorer, Some(ExplorerLoc::DocumentsDir)),
+									(WasmAppKind::Explorer, Some(ExplorerLoc::PicturesDir)),
+									(WasmAppKind::Explorer, Some(ExplorerLoc::Computer)),
+									(WasmAppKind::ControlPanel, None),
+									(WasmAppKind::CmdPrompt, None),
+									(WasmAppKind::TaskManager, None),
 								];
 								let idx = (rel_y / 28) as usize;
-								if let Some(app) = places_apps.get(idx) {
-									self.launch_app(*app);
+								if let Some((app, loc_opt)) = places_targets.get(idx) {
+									let id = self.launch_app(*app);
+									if let Some(loc) = loc_opt {
+										if let Some(pos) = self.windows.iter().position(|w| w.id == id) {
+											self.set_explorer_loc(pos, *loc, false);
+										}
+									}
 								}
 							}
 						}
@@ -5467,7 +6733,20 @@ impl NativeWinWasm {
 							if rel_y >= 0 {
 								let idx = (rel_y / WIN7_START_RIGHT_ROW_H) as usize;
 								if let Some((_, _, app)) = WIN7_START_PLACES.get(idx) {
-									self.launch_app(*app);
+									let id = self.launch_app(*app);
+									let loc_opt = match idx {
+										0 => Some(ExplorerLoc::UserProfileDir),
+										1 => Some(ExplorerLoc::DocumentsDir),
+										2 => Some(ExplorerLoc::PicturesDir),
+										3 => Some(ExplorerLoc::MusicDir),
+										4 => Some(ExplorerLoc::Computer),
+										_ => None,
+									};
+									if let Some(loc) = loc_opt {
+										if let Some(pos) = self.windows.iter().position(|w| w.id == id) {
+											self.set_explorer_loc(pos, loc, false);
+										}
+									}
 								}
 							}
 						} else {
@@ -5925,7 +7204,9 @@ impl NativeWinWasm {
 						return;
 					}
 				}
-				let list_y0 = header_h + 8;
+				let has_col_header = app == WasmAppKind::Explorer
+					&& self.windows[pos].explorer_loc != ExplorerLoc::ControlPanel;
+				let list_y0 = header_h + if has_col_header { 24 } else { 8 };
 				if ry >= list_y0 {
 					let row = ((ry - list_y0) / 24) as usize;
 					let entries = Self::explorer_entries_for(&self.windows[pos]);
@@ -6537,7 +7818,7 @@ impl NativeWinWasm {
 			""
 		};
 
-		if verb == "cls" || verb == "clear" {
+		if verb == "cls" || verb == "clear" || verb == "clear-host" {
 			self.windows[pos].lines.clear();
 			self.windows[pos].cmd_scroll = 0;
 			self.windows[pos].cmd_auto_scroll = true;
@@ -6627,14 +7908,43 @@ impl NativeWinWasm {
 					out_lines.push("TREE      Graphically displays the directory structure.".to_string());
 					out_lines.push("VER       Displays the Windows version.".to_string());
 				}
-				"echo" | "echo." => {
+				"echo" | "echo." | "write-output" => {
 					if verb == "echo." {
 						out_lines.push(String::new());
 					} else if rest.is_empty() {
 						out_lines.push("ECHO is on.".to_string());
 					} else {
-						out_lines.push(rest.to_string());
+						out_lines.push(rest.trim_matches('"').trim_matches('\'').to_string());
 					}
+				}
+				"hostname" => {
+					out_lines.push("WINDOWS-PC".to_string());
+				}
+				"pwd" | "get-location" => {
+					out_lines.push(String::new());
+					out_lines.push("Path".to_string());
+					out_lines.push("----".to_string());
+					out_lines.push(cwd.clone());
+				}
+				"type" | "cat" | "get-content" => {
+					if rest.is_empty() {
+						out_lines.push("The syntax of the command is incorrect.".to_string());
+					} else {
+						let fname = rest.trim_matches('"').trim_matches('\'');
+						for l in self.virtual_file_lines(fname) {
+							out_lines.push(l);
+						}
+					}
+				}
+				"systeminfo" => {
+					let (maj, min, build) = effective_version_tuple(self.edition, self.sub_edition);
+					out_lines.push("Host Name:                 WINDOWS-PC".to_string());
+					out_lines.push(format!("OS Name:                   {}", self.effective_edition_name()));
+					out_lines.push(format!("OS Version:                {}.{}.{} N/A Build {}", maj, min, build, build));
+					out_lines.push("OS Manufacturer:           Microsoft Corporation".to_string());
+					out_lines.push(format!("Registered Owner:          {}", DEFAULT_USER_NAME));
+					out_lines.push("System Type:               x64-based PC".to_string());
+					out_lines.push("Total Physical Memory:     8,192 MB".to_string());
 				}
 				"cd" | "chdir" => {
 					if rest.is_empty() {
@@ -6658,7 +7968,7 @@ impl NativeWinWasm {
 						self.windows[pos].cmd_cwd = format!("{}\\{}", base, rest.replace('/', "\\"));
 					}
 				}
-				"dir" => {
+				"dir" | "ls" | "get-childitem" => {
 					let target_dir = if rest.is_empty() {
 						cwd.clone()
 					} else {
@@ -6713,7 +8023,7 @@ impl NativeWinWasm {
 					out_lines.push(format!("USERPROFILE={}", user_profile_dir(self.edition)));
 					out_lines.push("WINDIR=C:\\Windows".to_string());
 				}
-				"tasklist" => {
+				"tasklist" | "ps" | "get-process" => {
 					out_lines.push("Image Name                     PID Session Name     Mem Usage".to_string());
 					out_lines.push("========================= ======== ================ =========".to_string());
 					out_lines.push("System Idle Process              0 Services              24 K".to_string());
@@ -6782,9 +8092,9 @@ impl NativeWinWasm {
 					if let Some(target_app) = WasmAppKind::from_command_name(&verb) {
 						spawn_app = Some(target_app);
 					} else if app == WasmAppKind::PowerShell {
-						let res = run_powershell(&mut self.ps_env, &[&trimmed]);
+						let res = run_powershell(&mut self.ps_env, &["-Command", &trimmed]);
 						for l in res.stdout.replace("\r\n", "\n").split('\n') {
-							if !l.is_empty() {
+							if !l.is_empty() && l.trim() != trimmed {
 								out_lines.push(l.to_string());
 							}
 						}
@@ -6795,11 +8105,19 @@ impl NativeWinWasm {
 						}
 					} else {
 						let batch_path = format!("{}\\interactive.cmd", user_profile_dir(self.edition));
-						let res = self.cmd.run_batch(&trimmed, &batch_path, &[]);
+						let silent_script = format!("@echo off\r\n{}", trimmed);
+						let res = self.cmd.run_batch(&silent_script, &batch_path, &[]);
+						let echo_match = format!("{}>{}", cwd, trimmed);
 						for l in res.stdout.replace("\r\n", "\n").split('\n') {
-							if !l.is_empty() {
-								out_lines.push(l.to_string());
+							let lt = l.trim();
+							if lt.is_empty()
+								|| lt.eq_ignore_ascii_case("@echo off")
+								|| lt == trimmed
+								|| lt.eq_ignore_ascii_case(&echo_match)
+							{
+								continue;
 							}
+							out_lines.push(l.to_string());
 						}
 						for l in res.stderr.replace("\r\n", "\n").split('\n') {
 							if !l.is_empty() {
@@ -6931,6 +8249,16 @@ impl NativeWinWasm {
 				self.dirty = true;
 				return true;
 			}
+			if self.task_view_open {
+				self.task_view_open = false;
+				self.dirty = true;
+				return true;
+			}
+			if self.search_open {
+				self.close_search_flyout();
+				self.dirty = true;
+				return true;
+			}
 			if self.start_open {
 				if self.start_category.is_some() {
 					self.start_category = None;
@@ -7039,6 +8367,10 @@ impl NativeWinWasm {
 					}
 				}
 			}
+		}
+
+		if self.search_open {
+			return self.handle_search_key(code as u8);
 		}
 
 		if self.start_open {
@@ -8052,6 +9384,7 @@ impl NativeWinWasm {
 		if self.dragging.is_some()
 			|| self.context_menu.is_some()
 			|| self.start_open
+			|| self.search_open
 			|| self.active_flyout != TrayFlyout::None
 			|| self.open_menubar.is_some()
 			|| (self.buttons & 1) != 0
@@ -8363,7 +9696,7 @@ impl NativeWinWasm {
 		}
 
 		let active_id = self.active_win_id;
-		let caret_on = ((self.elapsed_ms / 500.0) as u64) % 2 == 0;
+		let caret_on = ((self.elapsed_ms / 530.0) as u64) % 2 == 0;
 		for win_idx in 0..self.windows.len() {
 			if self.windows[win_idx].minimized {
 				continue;
@@ -8905,7 +10238,15 @@ impl NativeWinWasm {
 				draw_win10_start_button(&mut self.framebuffer, start_r, self.start_open, start_hover);
 				if search_r.w > 0 {
 					let search_hover = rect_contains(search_r, self.pointer_x, self.pointer_y);
-					draw_win10_search_box(&mut self.framebuffer, search_r, search_hover);
+					let caret_on = self.search_caret_visible();
+					draw_win10_search_box(
+						&mut self.framebuffer,
+						search_r,
+						search_hover,
+						self.search_open,
+						&self.search_query,
+						caret_on,
+					);
 				}
 				let tv_hover = rect_contains(task_view_r, self.pointer_x, self.pointer_y);
 				draw_win10_task_view_button(&mut self.framebuffer, task_view_r, tv_hover);
@@ -9123,6 +10464,102 @@ impl NativeWinWasm {
 				}
 			}
 
+			if self.search_open && matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+				self.draw_search_flyout();
+			}
+
+			if self.task_view_open {
+				let work_h = if tb_h > 0 { tb_y } else { self.height as i32 };
+				blend_fill_rect(
+					&mut self.framebuffer,
+					Rect::new(0, 0, self.width as i32, work_h),
+					Rgba8::new(0x10, 0x14, 0x1C, 0xC8),
+				);
+				draw_text_bold(
+					&mut self.framebuffer,
+					32,
+					26,
+					"Task View",
+					Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF),
+				);
+				if self.windows.is_empty() {
+					draw_text(
+						&mut self.framebuffer,
+						32,
+						64,
+						"No open windows",
+						Rgba8::new(0xC8, 0xD2, 0xE0, 0xFF),
+					);
+				} else {
+					let cols = 3i32.min(self.windows.len() as i32);
+					let card_w = ((self.width as i32 - 80 - (cols - 1) * 20) / cols).clamp(160, 280);
+					let card_h = 156i32;
+					let total_w = cols * card_w + (cols - 1) * 20;
+					let start_x = ((self.width as i32 - total_w) / 2).max(24);
+					let start_y = 72i32;
+					for (i, w) in self.windows.iter().enumerate() {
+						let col = (i as i32) % cols;
+						let row = (i as i32) / cols;
+						let cx = start_x + col * (card_w + 20);
+						let cy = start_y + row * (card_h + 24);
+						if cy + card_h > work_h - 16 {
+							break;
+						}
+						let card_r = Rect::new(cx, cy, card_w, card_h);
+						let hovered = rect_contains(card_r, self.pointer_x, self.pointer_y);
+						let bg = if hovered {
+							Rgba8::new(0x2E, 0x38, 0x4A, 0xF0)
+						} else {
+							Rgba8::new(0x20, 0x26, 0x32, 0xE8)
+						};
+						blend_fill_rect(&mut self.framebuffer, card_r, bg);
+						draw_rect_outline(
+							&mut self.framebuffer,
+							card_r,
+							if hovered {
+								Rgba8::new(0x60, 0xB4, 0xFF, 0xFF)
+							} else {
+								Rgba8::new(0x52, 0x5C, 0x6E, 0xFF)
+							},
+						);
+						let ic_r = Rect::new(cx + 10, cy + 8, 16, 16);
+						if !try_blit_app_icon(&mut self.framebuffer, &self.real_icons, w.app, ic_r) {
+							draw_taskbar_app_glyph(&mut self.framebuffer, ic_r, w.app, &self.real_icons);
+						}
+						let title = truncate_to_width(&w.title, (card_w - 60).max(40));
+						draw_text(
+							&mut self.framebuffer,
+							cx + 32,
+							cy + 10,
+							&title,
+							Rgba8::new(0xF2, 0xF6, 0xFF, 0xFF),
+						);
+						let close_r = Rect::new(cx + card_w - 24, cy + 4, 20, 20);
+						if rect_contains(close_r, self.pointer_x, self.pointer_y) {
+							self.framebuffer.fill_rect(close_r, Rgba8::new(0xC4, 0x2B, 0x1C, 0xFF));
+						}
+						draw_text(
+							&mut self.framebuffer,
+							close_r.x + 6,
+							close_r.y + 4,
+							"X",
+							Rgba8::new(0xF0, 0xF0, 0xF0, 0xFF),
+						);
+						let preview_r = Rect::new(cx + 10, cy + 32, card_w - 20, card_h - 42);
+						self.framebuffer.fill_rect(preview_r, Rgba8::new(0xF6, 0xF8, 0xFC, 0xFF));
+						draw_rect_outline(&mut self.framebuffer, preview_r, Rgba8::new(0x9A, 0xA6, 0xB8, 0xFF));
+						draw_text_clipped(
+							&mut self.framebuffer,
+							preview_r.x + 8,
+							preview_r.y + 10,
+							preview_r.x + preview_r.w - 8,
+							&w.exe,
+							Rgba8::new(0x30, 0x38, 0x48, 0xFF),
+						);
+					}
+				}
+			}
+
 			if self.active_flyout != TrayFlyout::None {
 				let fr = self.tray_flyout_rect(tb_y, tb_h);
 				draw_tray_flyout(
@@ -9173,6 +10610,7 @@ impl NativeWinWasm {
 			"height": self.height,
 			"frames": self.frame_count,
 			"startOpen": self.start_open,
+			"searchOpen": self.search_open,
 			"startAllPrograms": self.start_all_programs,
 			"contextMenuOpen": self.context_menu.is_some(),
 			"trayFlyout": self.active_flyout.tag(),
@@ -9446,7 +10884,7 @@ fn draw_soft_menu_shadow(surf: &mut Surface, rect: Rect, is_classic: bool, max_y
 	if is_classic || rect.w <= 0 || rect.h <= 0 {
 		return;
 	}
-	const ALPHAS: [u8; 4] = [0x3C, 0x24, 0x13, 0x07];
+	const ALPHAS: [u8; 4] = [0x24, 0x16, 0x0C, 0x05];
 	let limit_y = max_y.min(surf.height as i32);
 	let right = rect.x + rect.w;
 	let bottom = rect.y + rect.h;
@@ -9502,6 +10940,28 @@ fn draw_aero_right_hover_pill(surf: &mut Surface, r: Rect) {
 	}
 }
 
+fn host_app_icon_id(host_id: &str) -> Option<u32> {
+	match host_id.trim().to_ascii_lowercase().as_str() {
+		"vscode" | "code" | "vs code" | "visual studio code" => Some(ICON_ID_VSCODE),
+		"claude" | "claude-desktop" => Some(ICON_ID_CLAUDE),
+		"cursor" => Some(ICON_ID_CURSOR),
+		"opencode" | "opencode-desktop" => Some(ICON_ID_OPENCODE),
+		"antigravity" => Some(ICON_ID_ANTIGRAVITY),
+		"vesktop" | "discord" => Some(ICON_ID_VESKTOP),
+		"prism-launcher" | "prism" | "prismlauncher" | "prism launcher" | "prism launcher (mc)" | "minecraft" => {
+			Some(ICON_ID_PRISM_LAUNCHER)
+		}
+		_ => None,
+	}
+}
+
+fn search_entry_icon_id(entry: &SearchEntry) -> Option<u32> {
+	match entry.target {
+		SearchActionTarget::HostApp(hid) => host_app_icon_id(hid),
+		_ => None,
+	}
+}
+
 fn app_icon_id(app: WasmAppKind) -> u32 {
 	match app {
 		WasmAppKind::Explorer => ICON_ID_EXPLORER,
@@ -9522,9 +10982,27 @@ fn app_icon_id(app: WasmAppKind) -> u32 {
 }
 
 fn explorer_entry_icon_id(name: &str, detail: &str, app: WasmAppKind) -> u32 {
+	if let Some(id) = host_app_icon_id(detail).or_else(|| host_app_icon_id(name)) {
+		return id;
+	}
 	let lower = name.to_ascii_lowercase();
 	if app == WasmAppKind::ControlPanel {
 		return ICON_ID_CONTROL_PANEL;
+	}
+	if lower.contains("vs code") || lower.contains("visual studio code") {
+		return ICON_ID_VSCODE;
+	} else if lower.contains("claude") {
+		return ICON_ID_CLAUDE;
+	} else if lower.contains("cursor") {
+		return ICON_ID_CURSOR;
+	} else if lower.contains("opencode") {
+		return ICON_ID_OPENCODE;
+	} else if lower.contains("antigravity") {
+		return ICON_ID_ANTIGRAVITY;
+	} else if lower.contains("vesktop") {
+		return ICON_ID_VESKTOP;
+	} else if lower.contains("prism") {
+		return ICON_ID_PRISM_LAUNCHER;
 	}
 	if lower.contains("local disk") || lower.contains("(c:)") || detail.contains("Local Disk") {
 		ICON_ID_HARD_DISK
@@ -9748,17 +11226,33 @@ fn draw_win10_start_button(surf: &mut Surface, r: Rect, open: bool, hovered: boo
 	}
 }
 
-fn draw_win10_search_box(surf: &mut Surface, r: Rect, hovered: bool) {
-	let bg = if hovered {
+fn draw_win10_search_box(
+	surf: &mut Surface,
+	r: Rect,
+	hovered: bool,
+	focused: bool,
+	query: &str,
+	caret_on: bool,
+) {
+	let bg = if focused || hovered {
 		Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF)
 	} else {
 		Rgba8::new(0xF2, 0xF2, 0xF2, 0xFF)
 	};
 	surf.fill_rect(r, bg);
-	draw_rect_outline(surf, r, Rgba8::new(0xCC, 0xCC, 0xCC, 0xFF));
+	if focused {
+		draw_rect_outline(surf, r, Rgba8::new(0x00, 0x78, 0xD7, 0xFF));
+		surf.fill_rect(Rect::new(r.x + 1, r.y + r.h - 2, (r.w - 2).max(1), 1), Rgba8::new(0x00, 0x78, 0xD7, 0xFF));
+	} else {
+		draw_rect_outline(surf, r, Rgba8::new(0xCC, 0xCC, 0xCC, 0xFF));
+	}
 	let mx = r.x + 16;
 	let my = r.y + r.h / 2 - 2;
-	let glass_col = Rgba8::new(0x28, 0x28, 0x28, 0xFF);
+	let glass_col = if focused {
+		Rgba8::new(0x00, 0x78, 0xD7, 0xFF)
+	} else {
+		Rgba8::new(0x28, 0x28, 0x28, 0xFF)
+	};
 	for dy in -5..=5i32 {
 		for dx in -5..=5i32 {
 			let d2 = dx * dx + dy * dy;
@@ -9771,14 +11265,34 @@ fn draw_win10_search_box(surf: &mut Surface, r: Rect, hovered: bool) {
 		surf.set_pixel(mx - step, my + step, glass_col);
 		surf.set_pixel(mx - step + 1, my + step, glass_col);
 	}
-	let label = truncate_to_width("Type here to search", (r.w - 40).max(20));
-	draw_text(
-		surf,
-		r.x + 32,
-		r.y + ((r.h - 11) / 2).max(2),
-		&label,
-		Rgba8::new(0x44, 0x44, 0x44, 0xFF),
-	);
+	let text_x = r.x + 32;
+	let text_y = r.y + ((r.h - 11) / 2).max(2);
+	if query.is_empty() {
+		let label = truncate_to_width("Type here to search", (r.w - 40).max(20));
+		draw_text(
+			surf,
+			text_x,
+			text_y,
+			&label,
+			Rgba8::new(0x44, 0x44, 0x44, 0xFF),
+		);
+		if focused && caret_on {
+			surf.fill_rect(Rect::new(text_x, r.y + 7, 1, (r.h - 14).max(10)), Rgba8::new(0x11, 0x11, 0x11, 0xFF));
+		}
+	} else {
+		let label = truncate_to_width(query, (r.w - 44).max(20));
+		draw_text(
+			surf,
+			text_x,
+			text_y,
+			&label,
+			Rgba8::new(0x11, 0x11, 0x11, 0xFF),
+		);
+		if focused && caret_on {
+			let cx = (text_x + measure_text(&label) + 1).min(r.x + r.w - 6);
+			surf.fill_rect(Rect::new(cx, r.y + 7, 1, (r.h - 14).max(10)), Rgba8::new(0x11, 0x11, 0x11, 0xFF));
+		}
+	}
 }
 
 fn draw_win10_task_view_button(surf: &mut Surface, r: Rect, hovered: bool) {
@@ -9908,7 +11422,8 @@ fn window_menubar_items(
 		WasmAppKind::Notepad | WasmAppKind::WordPad => match menu_idx {
 			0 => vec![
 				ContextMenuItem { label: "New", action: ContextAction::NotepadNew, separator_before: false },
-				ContextMenuItem { label: "Save (Ctrl+S)", action: ContextAction::NoOp, separator_before: false },
+				ContextMenuItem { label: "Open...", action: ContextAction::NotepadOpen, separator_before: false },
+				ContextMenuItem { label: "Save (Ctrl+S)", action: ContextAction::NotepadSave, separator_before: false },
 				ContextMenuItem { label: "Exit", action: ContextAction::WindowClose, separator_before: true },
 			],
 			1 => vec![
@@ -9920,11 +11435,19 @@ fn window_menubar_items(
 				ContextMenuItem { label: "Select All (Ctrl+A)", action: ContextAction::EditSelectAll, separator_before: true },
 			],
 			2 => vec![
-				ContextMenuItem { label: "Word Wrap", action: ContextAction::NoOp, separator_before: false },
+				ContextMenuItem {
+					label: if win.notepad_word_wrap { "* Word Wrap" } else { "Word Wrap" },
+					action: ContextAction::NotepadWordWrap,
+					separator_before: false,
+				},
 				ContextMenuItem { label: "Font...", action: ContextAction::NoOp, separator_before: false },
 			],
 			3 => vec![
-				ContextMenuItem { label: "* Status Bar", action: ContextAction::NoOp, separator_before: false },
+				ContextMenuItem {
+					label: if win.notepad_show_status_bar { "* Status Bar" } else { "Status Bar" },
+					action: ContextAction::NotepadStatusBar,
+					separator_before: false,
+				},
 			],
 			_ => vec![
 				ContextMenuItem { label: "About Windows", action: ContextAction::NotepadAbout, separator_before: false },
@@ -10142,7 +11665,7 @@ fn draw_menubar_dropdown(
 	if is_classic {
 		draw_classic_bevel_rect(surf, r, bg, false);
 	} else {
-		surf.fill_rect(r, bg);
+		blend_fill_rect(surf, r, bg);
 		draw_rect_outline(surf, r, border);
 	}
 	for (i, item) in items.iter().enumerate() {
@@ -11005,7 +12528,7 @@ fn draw_start_menu(
 	}
 
 	if matches!(edition, WindowsEdition::WinVista | WindowsEdition::Win7) {
-		surf.fill_rect(mr, Rgba8::new(0x1A, 0x36, 0x56, 0xEB));
+		blend_fill_rect(surf, mr, Rgba8::new(0x1A, 0x36, 0x56, 0xEB));
 		draw_rect_outline(surf, mr, Rgba8::new(0x88, 0xB8, 0xE4, 0xE0));
 		let left_w = WIN7_START_LEFT_W;
 		let left_pane = Rect::new(mr.x + 8, mr.y + 8, left_w, mr.h - 46);
@@ -11101,7 +12624,7 @@ fn draw_start_menu(
 		if real_icons.contains_key(&frame_icon_id) || real_icons.contains_key(&ICON_ID_USER_AVATAR) {
 			let av_r = Rect::new(rx + (WIN7_START_RIGHT_W - 54) / 2, (mr.y - 22).max(4), 54, 54);
 			draw_soft_menu_shadow(surf, av_r, false, menu_shadow_max_y(surf, edition));
-			surf.fill_rect(av_r, Rgba8::new(0xE8, 0xF2, 0xFC, 0xE8));
+			blend_fill_rect(surf, av_r, Rgba8::new(0xE8, 0xF2, 0xFC, 0xE8));
 			draw_rect_outline(surf, av_r, Rgba8::new(0x9C, 0xC4, 0xE8, 0xFF));
 			draw_rect_outline(
 				surf,
@@ -11318,16 +12841,23 @@ fn draw_start_submenu(
 		edition_has_no_menu_shadow(edition),
 		menu_shadow_max_y(surf, edition),
 	);
-	surf.fill_rect(r, bg);
+	blend_fill_rect(surf, r, bg);
 	draw_rect_outline(surf, r, border);
-	for (i, (label, app, _)) in cat.items().iter().enumerate() {
+	for (i, (label, app, host_id)) in cat.items().iter().enumerate() {
 		let iy = r.y + 6 + (i as i32) * 24;
 		let item_r = Rect::new(r.x + 3, iy, r.w - 6, 22);
 		let hovered = rect_contains(item_r, pointer.0, pointer.1) || i == selected_idx;
 		if hovered {
 			surf.fill_rect(item_r, hi_bg);
 		}
-		draw_app_icon_16(surf, item_r.x + 4, item_r.y + 3, *app, real_icons);
+		let ic_dst = Rect::new(item_r.x + 4, item_r.y + 3, 16, 16);
+		let drew_host = host_id
+			.and_then(host_app_icon_id)
+			.map(|id| try_blit_real_icon(surf, real_icons, id, ic_dst))
+			.unwrap_or(false);
+		if !drew_host {
+			draw_app_icon_16(surf, item_r.x + 4, item_r.y + 3, *app, real_icons);
+		}
 		draw_text(surf, item_r.x + 24, item_r.y + 5, label, if hovered { hi_fg } else { fg });
 	}
 }
@@ -11386,7 +12916,7 @@ fn draw_context_menu(
 	if is_classic {
 		draw_classic_bevel_rect(surf, r, bg, false);
 	} else {
-		surf.fill_rect(r, bg);
+		blend_fill_rect(surf, r, bg);
 		draw_rect_outline(surf, r, border);
 	}
 	for (i, item) in cm.items.iter().enumerate() {
@@ -11589,12 +13119,16 @@ fn draw_desktop_icon(
 	let ix = icon.rect.x + (icon.rect.w - 32) / 2;
 	let iy = icon.rect.y + 4;
 	let icon_dst = Rect::new(ix, iy, 32, 32);
-	let primary_id = if icon.label == "This PC" || icon.label == "Computer" || icon.label == "My Computer" {
+	let primary_id = if let Some(hid) = icon.host_app_id.and_then(host_app_icon_id) {
+		hid
+	} else if icon.label == "This PC" || icon.label == "Computer" || icon.label == "My Computer" {
 		ICON_ID_COMPUTER
 	} else {
 		app_icon_id(icon.app)
 	};
-	let drew_real = if icon.app == WasmAppKind::PowerShell {
+	let drew_real = if icon.host_app_id.is_some() {
+		try_blit_real_icon(surf, real_icons, primary_id, icon_dst)
+	} else if icon.app == WasmAppKind::PowerShell {
 		try_blit_app_icon(surf, real_icons, WasmAppKind::PowerShell, icon_dst)
 	} else {
 		try_blit_real_icon(surf, real_icons, primary_id, icon_dst)
@@ -11641,11 +13175,12 @@ fn draw_desktop_icon(
 			let box_r = Rect::new((lx - 2).max(icon.rect.x), ly - 1, (lw + 4).min(icon.rect.w), 12);
 			surf.fill_rect(box_r, label_bg);
 			draw_text(surf, lx, ly, text, label_fg);
+		} else if edition == WindowsEdition::Win11 {
+			draw_text(surf, lx, ly + 1, text, Rgba8::new(0x00, 0x00, 0x00, 0x73));
+			draw_text(surf, lx, ly, text, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
 		} else {
 			draw_text(surf, lx, ly + 1, text, Rgba8::new(0x00, 0x00, 0x00, 0x73));
-			draw_text(surf, lx + 1, ly, text, Rgba8::new(0x00, 0x00, 0x00, 0x73));
-			draw_text(surf, lx + 1, ly + 1, text, Rgba8::new(0x00, 0x00, 0x00, 0xCC));
-			draw_text(surf, lx + 2, ly + 2, text, Rgba8::new(0x00, 0x00, 0x00, 0x59));
+			draw_text(surf, lx + 1, ly + 1, text, Rgba8::new(0x00, 0x00, 0x00, 0x80));
 			draw_text(surf, lx, ly, text, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
 		}
 	}
@@ -11817,11 +13352,14 @@ fn render_window_client(
 						}
 					}
 				}
-				if caret_on && abs_idx == prompt_start_idx {
-					let cur = win.cmd_cursor.min(win.input_buf.len());
-					let before_cur = format!("{}{}", prompt_prefix, &win.input_buf[..cur]);
-					let cx = cr.x + 8 + measure_text_mono(&before_cur).min(max_w);
-					surf.fill_rect(Rect::new(cx, ty + 12, 7, 2), fg);
+				let cur = win.cmd_cursor.min(win.input_buf.len());
+				let cols_per_row = (max_w / adv).max(1) as usize;
+				let total_col = prompt_prefix.chars().count() + win.input_buf[..cur].chars().count();
+				let caret_row = prompt_start_idx + (total_col / cols_per_row);
+				let caret_col = total_col % cols_per_row;
+				if caret_on && abs_idx == caret_row {
+					let cx = cr.x + 8 + (caret_col as i32) * adv;
+					surf.fill_rect(Rect::new(cx, ty + line_h - 3, adv, 3), fg);
 				}
 				ty += line_h;
 			}
@@ -11883,7 +13421,7 @@ fn render_window_client(
 				);
 			}
 
-			let status_h = 22;
+			let status_h = if win.notepad_show_status_bar { 22 } else { 0 };
 			let is_notepad = win.app == WasmAppKind::Notepad;
 			let doc_vp = Rect::new(cr.x, cr.y + menu_h, cr.w.max(1), (cr.h - menu_h - status_h).max(32));
 			let content_h = (win.lines.len() as i32) * 16 + 16;
@@ -11954,7 +13492,20 @@ fn render_window_client(
 					Rgba8::new(0x14, 0x14, 0x14, 0xFF)
 				};
 				if is_notepad {
-					draw_text_mono_clipped(surf, tx, ty, cr.x + doc_w - 6, line, text_col);
+					if win.notepad_word_wrap {
+						let wrapped = wrap_console_line(line, (doc_w - 18).max(40));
+						for (wi, wline) in wrapped.iter().enumerate() {
+							if ty + 14 > doc_vp.y + doc_vp.h {
+								break;
+							}
+							draw_text_mono_clipped(surf, tx, ty, cr.x + doc_w - 6, wline, text_col);
+							if wi + 1 < wrapped.len() {
+								ty += 16;
+							}
+						}
+					} else {
+						draw_text_mono_clipped(surf, tx, ty, cr.x + doc_w - 6, line, text_col);
+					}
 				} else if lfmt.bold {
 					draw_text_bold(surf, tx, ty, line, text_col);
 				} else {
@@ -11989,18 +13540,20 @@ fn render_window_client(
 				pointer,
 			);
 
-			let sy = cr.y + cr.h - status_h;
-			surf.fill_rect(Rect::new(cr.x, sy, cr.w, status_h), Rgba8::new(0xF2, 0xF4, 0xF8, 0xFF));
-			surf.fill_rect(Rect::new(cr.x, sy, cr.w, 1), Rgba8::new(0xD4, 0xDA, 0xE4, 0xFF));
-			let status_str = format!("Ln {}, Col {}", cur_row + 1, win.cursor_col + 1);
-			let sw = measure_text(&status_str);
-			draw_text(
-				surf,
-				(cr.x + cr.w - sw - 16).max(cr.x + 8),
-				sy + 5,
-				&status_str,
-				Rgba8::new(0x28, 0x28, 0x28, 0xFF),
-			);
+			if status_h > 0 {
+				let sy = cr.y + cr.h - status_h;
+				surf.fill_rect(Rect::new(cr.x, sy, cr.w, status_h), Rgba8::new(0xF2, 0xF4, 0xF8, 0xFF));
+				surf.fill_rect(Rect::new(cr.x, sy, cr.w, 1), Rgba8::new(0xD4, 0xDA, 0xE4, 0xFF));
+				let status_str = format!("Ln {}, Col {}", cur_row + 1, win.cursor_col + 1);
+				let sw = measure_text(&status_str);
+				draw_text(
+					surf,
+					(cr.x + cr.w - sw - 16).max(cr.x + 8),
+					sy + 5,
+					&status_str,
+					Rgba8::new(0x28, 0x28, 0x28, 0xFF),
+				);
+			}
 		}
 		WasmAppKind::TaskManager => {
 			if edition == WindowsEdition::Win11 {
@@ -12166,20 +13719,20 @@ fn render_window_client(
 				);
 				let back_r = Rect::new(cr.x + 8, cr.y + 5, 22, 22);
 				let fwd_r = Rect::new(cr.x + 34, cr.y + 5, 22, 22);
-				surf.fill_rect(back_r, Rgba8::new(0x2A, 0x74, 0xC8, 0xD8));
+				blend_fill_rect(surf, back_r, Rgba8::new(0x2A, 0x74, 0xC8, 0xD8));
 				draw_rect_outline(surf, back_r, Rgba8::new(0xC8, 0xE4, 0xFF, 0xE0));
 				draw_text(surf, back_r.x + 7, back_r.y + 5, "<", Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
-				surf.fill_rect(fwd_r, Rgba8::new(0x36, 0x62, 0x98, 0xB8));
+				blend_fill_rect(surf, fwd_r, Rgba8::new(0x36, 0x62, 0x98, 0xB8));
 				draw_rect_outline(surf, fwd_r, Rgba8::new(0xB0, 0xD0, 0xEC, 0xC0));
 				draw_text(surf, fwd_r.x + 7, fwd_r.y + 5, ">", Rgba8::new(0xE4, 0xF0, 0xFF, 0xFF));
 				let search_w = (cr.w / 4).clamp(96, 170);
 				let addr_w = (cr.w - 74 - search_w).max(80);
 				let addr_r = Rect::new(cr.x + 64, cr.y + 5, addr_w, 22);
 				let search_r = Rect::new(addr_r.x + addr_r.w + 6, cr.y + 5, search_w - 6, 22);
-				surf.fill_rect(addr_r, Rgba8::new(0xF6, 0xFA, 0xFF, 0xE4));
+				blend_fill_rect(surf, addr_r, Rgba8::new(0xF6, 0xFA, 0xFF, 0xE4));
 				draw_rect_outline(surf, addr_r, Rgba8::new(0x64, 0x84, 0xA8, 0xE0));
 				draw_text(surf, addr_r.x + 8, addr_r.y + 5, win.explorer_loc.path_label(edition), Rgba8::new(0x14, 0x1C, 0x28, 0xFF));
-				surf.fill_rect(search_r, Rgba8::new(0xF6, 0xFA, 0xFF, 0xDC));
+				blend_fill_rect(surf, search_r, Rgba8::new(0xF6, 0xFA, 0xFF, 0xDC));
 				draw_rect_outline(surf, search_r, Rgba8::new(0x64, 0x84, 0xA8, 0xD0));
 				draw_text(surf, search_r.x + 8, search_r.y + 5, "Search", Rgba8::new(0x58, 0x68, 0x7A, 0xFF));
 				surf.fill_rect(Rect::new(cr.x, cr.y + 32, cr.w, 24), Rgba8::new(0xEC, 0xF2, 0xF8, 0xFF));
@@ -12360,8 +13913,45 @@ fn render_window_client(
 			}
 
 			let entries = NativeWinWasm::explorer_entries_for(win);
-			for (i, (name, detail, _)) in entries.iter().enumerate() {
-				let ry = cr.y + header_h + 8 + (i as i32) * 24;
+			let has_col_header =
+				win.app == WasmAppKind::Explorer && win.explorer_loc != ExplorerLoc::ControlPanel;
+			let col_hdr_h = if has_col_header { 22 } else { 0 };
+			let name_w = ((list_w * 38) / 100).clamp(110, 260);
+			let date_w = ((list_w * 24) / 100).clamp(80, 145);
+			let type_w = ((list_w * 24) / 100).clamp(76, 150);
+			let c0 = list_x;
+			let c1 = (c0 + name_w).min(list_x + list_w);
+			let c2 = (c1 + date_w).min(list_x + list_w);
+			let c3 = (c2 + type_w).min(list_x + list_w);
+			let c4 = list_x + list_w;
+
+			if has_col_header {
+				let hdr_y = cr.y + header_h;
+				let hdr_bg = Rgba8::new(0xF4, 0xF6, 0xF9, 0xFF);
+				let hdr_div = Rgba8::new(0xD8, 0xDC, 0xE2, 0xFF);
+				let hdr_fg = Rgba8::new(0x46, 0x4E, 0x58, 0xFF);
+				surf.fill_rect(Rect::new(list_x, hdr_y, list_w, col_hdr_h), hdr_bg);
+				surf.fill_rect(Rect::new(list_x, hdr_y + col_hdr_h - 1, list_w, 1), hdr_div);
+				for &cx in &[c1, c2, c3] {
+					if cx > list_x + 4 && cx < c4 - 4 {
+						surf.fill_rect(Rect::new(cx, hdr_y + 3, 1, col_hdr_h - 6), hdr_div);
+					}
+				}
+				draw_text_clipped(surf, c0 + 12, hdr_y + 5, c1 - 6, "Name", hdr_fg);
+				if c2 > c1 + 12 {
+					draw_text_clipped(surf, c1 + 8, hdr_y + 5, c2 - 6, "Date modified", hdr_fg);
+				}
+				if c3 > c2 + 12 {
+					draw_text_clipped(surf, c2 + 8, hdr_y + 5, c3 - 6, "Type", hdr_fg);
+				}
+				if c4 > c3 + 12 {
+					draw_text_clipped(surf, c3 + 8, hdr_y + 5, c4 - 6, "Size", hdr_fg);
+				}
+			}
+
+			let list_y0 = cr.y + header_h + if has_col_header { col_hdr_h + 2 } else { 8 };
+			for (i, (name, detail, next_loc)) in entries.iter().enumerate() {
+				let ry = list_y0 + (i as i32) * 24;
 				if ry + 20 >= cr.y + cr.h {
 					break;
 				}
@@ -12371,12 +13961,17 @@ fn render_window_client(
 					} else {
 						Rgba8::new(0xD8, 0xEA, 0xFC, 0xFF)
 					};
-					surf.fill_rect(Rect::new(list_x + 6, ry, (list_w - 12).max(20), 22), sel_bg);
+					surf.fill_rect(Rect::new(list_x + 4, ry, (list_w - 8).max(20), 22), sel_bg);
 				}
 				let row_fg = if i == win.selected_row && edition == WindowsEdition::WinXp {
 					rgb_to_rgba8(luna_engine.metrics().sys_colors.highlight_text)
 				} else {
 					Rgba8::new(0x16, 0x16, 0x16, 0xFF)
+				};
+				let meta_fg = if i == win.selected_row && edition == WindowsEdition::WinXp {
+					rgb_to_rgba8(luna_engine.metrics().sys_colors.highlight_text)
+				} else {
+					Rgba8::new(0x52, 0x58, 0x62, 0xFF)
 				};
 				let ic_id = explorer_entry_icon_id(name, detail, win.app);
 				let has_ic = try_blit_real_icon(
@@ -12386,11 +13981,42 @@ fn render_window_client(
 					Rect::new(list_x + 12, ry + 3, 16, 16),
 				);
 				let tx = if has_ic { list_x + 32 } else { list_x + 14 };
-				let raw = format!("{}  -  {}", name, detail);
-				let row_text = truncate_to_width(&raw, (list_x + list_w - tx - 10).max(40));
-				draw_text(surf, tx, ry + 5, row_text, row_fg);
+				if has_col_header {
+					let (col_type, col_size) = if let Some((t, s)) = detail.split_once(" - ") {
+						(t.trim(), s.trim())
+					} else if next_loc.is_some() || detail.to_ascii_lowercase().contains("folder") {
+						(detail.as_str(), "")
+					} else if host_app_icon_id(detail).is_some() || detail.ends_with(".exe") {
+						("Application", "")
+					} else {
+						(detail.as_str(), "")
+					};
+					let col_date = "12/13/2026 9:00 AM";
+					let name_shown = truncate_to_width(name, (c1 - tx - 6).max(20));
+					draw_text_clipped(surf, tx, ry + 5, c1 - 6, &name_shown, row_fg);
+					if c2 > c1 + 12 {
+						let date_shown = truncate_to_width(col_date, (c2 - c1 - 12).max(16));
+						draw_text_clipped(surf, c1 + 8, ry + 5, c2 - 6, &date_shown, meta_fg);
+					}
+					if c3 > c2 + 12 {
+						let type_shown = truncate_to_width(col_type, (c3 - c2 - 12).max(16));
+						draw_text_clipped(surf, c2 + 8, ry + 5, c3 - 6, &type_shown, meta_fg);
+					}
+					if c4 > c3 + 12 && !col_size.is_empty() {
+						let size_shown = truncate_to_width(col_size, (c4 - c3 - 12).max(16));
+						draw_text_clipped(surf, c3 + 8, ry + 5, c4 - 6, &size_shown, meta_fg);
+					}
+				} else {
+					let name_shown = truncate_to_width(name, ((list_w / 2) - 24).max(40));
+					draw_text_clipped(surf, tx, ry + 5, list_x + list_w / 2, &name_shown, row_fg);
+					let detail_x = list_x + (list_w / 2).max(150) + 8;
+					if detail_x < c4 - 16 {
+						let detail_shown = truncate_to_width(detail, (c4 - detail_x - 8).max(20));
+						draw_text_clipped(surf, detail_x, ry + 5, c4 - 6, &detail_shown, meta_fg);
+					}
+				}
 			}
-			let list_vp = Rect::new(list_x, cr.y + header_h, list_w, (cr.h - header_h).max(1));
+			let list_vp = Rect::new(list_x, cr.y + header_h + col_hdr_h, list_w, (cr.h - header_h - col_hdr_h).max(1));
 			let list_content_h = (entries.len() as i32) * 24 + 16;
 			draw_exact_window_scrollbars(
 				surf,
@@ -15072,7 +16698,7 @@ mod tests {
 		let exp = host.windows.last().unwrap().clone();
 		let m = host.window_chrome_metrics(exp.bounds, exp.maximized);
 		let row0_x = m.client_rect.x + 200;
-		let row0_y = m.client_rect.y + 66;
+		let row0_y = m.client_rect.y + 84;
 		// First click -> selects row 0, MUST stay in Computer!
 		host.handle_mouse(row0_x, row0_y, 1);
 		host.handle_mouse(row0_x, row0_y, 0);
@@ -15649,6 +17275,25 @@ mod tests {
 		assert_eq!(host.cursor_code(), 4);
 		host.handle_mouse(b.x + 80, b.y + 80, 0);
 		assert_eq!(host.cursor_code(), 1);
+
+		// Notepad menu bar MUST return IDC_ARROW (0), while Notepad text body returns IDC_IBEAM (1);
+		// any open menu bar dropdown, context menu, Start Menu, or Search Flyout returns IDC_ARROW (0).
+		let np_id = host.launch_app(WasmAppKind::Notepad);
+		let np = host.windows.iter().find(|w| w.id == np_id).unwrap().clone();
+		let np_m = host.window_chrome_metrics(np.bounds, np.maximized);
+		host.handle_mouse(np_m.client_rect.x + 16, np_m.client_rect.y + 10, 0);
+		assert_eq!(host.cursor_code(), 0, "Notepad menu bar must use IDC_ARROW");
+		host.handle_mouse(np_m.client_rect.x + 40, np_m.client_rect.y + 44, 0);
+		assert_eq!(host.cursor_code(), 1, "Notepad text body must use IDC_IBEAM");
+		host.open_menubar = Some(MenuBarOpenState { win_id: np_id, menu_idx: 0, selected_item: None });
+		assert_eq!(host.cursor_code(), 0, "Open menu bar dropdown must force IDC_ARROW");
+		host.open_menubar = None;
+		host.start_open = true;
+		assert_eq!(host.cursor_code(), 0, "Open Start Menu must force IDC_ARROW");
+		host.start_open = false;
+		host.search_open = true;
+		assert_eq!(host.cursor_code(), 0, "Open Search Flyout must force IDC_ARROW");
+		host.search_open = false;
 	}
 
 	#[test]
@@ -16349,5 +17994,85 @@ mod tests {
 				"{label}: post-resize resume render diverged"
 			);
 		}
+	}
+
+	#[test]
+	fn win10_and_win11_search_opens_real_search_flyout_never_run_dialog() {
+		// Windows 10: clicking taskbar search_r opens SearchUI flyout, never RunDialog.
+		let mut w10 = NativeWinWasm::new(WindowsEdition::Win10, 1280, 720);
+		w10.render_internal();
+		let tb_h = taskbar_height_for(WindowsEdition::Win10);
+		let tb_y = w10.height as i32 - tb_h;
+		let (_, search_r, _, _) = w10.win10_taskbar_rects(tb_y, tb_h);
+		assert!(search_r.w > 0, "Win 10 taskbar must have a visible search box");
+
+		let sx = search_r.x + search_r.w / 2;
+		let sy = search_r.y + search_r.h / 2;
+		w10.handle_mouse(sx, sy, 1);
+		w10.handle_mouse(sx, sy, 0);
+		assert!(w10.search_open, "Clicking Win 10 taskbar search_r must open search_open");
+		assert!(!w10.start_open, "Opening Win 10 Search must keep start_open false");
+		assert!(
+			!w10.windows.iter().any(|w| w.app == WasmAppKind::RunDialog),
+			"Win 10 Search must never open RunDialog"
+		);
+
+		// Typing "note" updates search_query and filters Best match to Notepad.
+		for sc in [0x31u32, 0x18, 0x14, 0x12] {
+			w10.handle_key(sc, true);
+			w10.handle_key(sc, false);
+		}
+		assert_eq!(w10.search_query, "note");
+		let matches = w10.search_matches();
+		assert!(!matches.is_empty(), "Typing 'note' must produce matches");
+		assert_eq!(matches[0].title, "Notepad", "Top match for 'note' must be Notepad");
+		w10.render_internal();
+
+		// Pressing Enter launches Notepad and closes search_open.
+		w10.handle_key(0x1C, true);
+		w10.handle_key(0x1C, false);
+		assert!(!w10.search_open, "Pressing Enter in Search must close search_open");
+		assert!(
+			w10.windows.iter().any(|w| w.app == WasmAppKind::Notepad),
+			"Pressing Enter on 'note' must launch Notepad"
+		);
+		assert!(
+			!w10.windows.iter().any(|w| w.app == WasmAppKind::RunDialog),
+			"Launching from Search must never create RunDialog"
+		);
+
+		// Re-open Search and verify Escape closes search_open cleanly.
+		w10.handle_mouse(sx, sy, 1);
+		w10.handle_mouse(sx, sy, 0);
+		assert!(w10.search_open);
+		w10.handle_key(0x01, true);
+		w10.handle_key(0x01, false);
+		assert!(!w10.search_open, "Pressing Escape must close search_open");
+
+		// Windows 11: clicking centered taskbar Search pill opens SearchHost flyout, never RunDialog or Start.
+		let mut w11 = NativeWinWasm::new(WindowsEdition::Win11, 1280, 720);
+		w11.render_internal();
+		let (cfg, _) = w11.build_win11_taskbar_config();
+		let layout = compute_win11_taskbar_layout(&cfg);
+		let pill = layout.search_slot_rect;
+		let px = pill.x + pill.w / 2;
+		let py = pill.y + pill.h / 2;
+		w11.handle_mouse(px, py, 1);
+		w11.handle_mouse(px, py, 0);
+		assert!(w11.search_open, "Clicking Win 11 Search pill must open search_open");
+		assert!(!w11.start_open, "Clicking Win 11 Search pill must not open Start menu");
+		assert!(
+			!w11.windows.iter().any(|w| w.app == WasmAppKind::RunDialog),
+			"Win 11 Search must never open RunDialog"
+		);
+		for sc in [0x31u32, 0x18, 0x14, 0x12] {
+			w11.handle_key(sc, true);
+			w11.handle_key(sc, false);
+		}
+		assert_eq!(w11.search_query, "note");
+		w11.render_internal();
+		w11.handle_key(0x01, true);
+		w11.handle_key(0x01, false);
+		assert!(!w11.search_open, "Escape must close Win 11 Search flyout");
 	}
 }
