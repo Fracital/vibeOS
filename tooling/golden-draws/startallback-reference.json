@@ -1,0 +1,623 @@
+{
+  "source": {
+    "package": "StartAllBack 3.9.29",
+    "unpacked_dir": "/tmp/startallback-unpacked",
+    "binary": "StartAllBackX64.dll",
+    "imagebase": "0x180000000",
+    "extracted_date": "2026-12-14"
+  },
+  "orbs": {
+    "Windows 7.orb": {
+      "format": "PE32+ DLL (RT_BITMAP 32bpp DIBs, 3 vertical states: Normal/Hot/Pressed)",
+      "dpi_resources": [
+        {
+          "res_id": 6805,
+          "dpi_range": "<120 (96 DPI / 100%)",
+          "sheet_px": [
+            54,
+            162
+          ],
+          "frame_px": [
+            54,
+            54
+          ],
+          "states": 3
+        },
+        {
+          "res_id": 6806,
+          "dpi_range": "120-143 (120 DPI / 125%)",
+          "sheet_px": [
+            66,
+            198
+          ],
+          "frame_px": [
+            66,
+            66
+          ],
+          "states": 3
+        },
+        {
+          "res_id": 6807,
+          "dpi_range": "144-191 (144 DPI / 150%)",
+          "sheet_px": [
+            81,
+            243
+          ],
+          "frame_px": [
+            81,
+            81
+          ],
+          "states": 3
+        },
+        {
+          "res_id": 6808,
+          "dpi_range": ">=192 (192 DPI / 200%, MulDiv scaled >192)",
+          "sheet_px": [
+            106,
+            318
+          ],
+          "frame_px": [
+            106,
+            106
+          ],
+          "states": 3
+        }
+      ],
+      "thin_taskbar_overhang_rule": "If taskbar_height < (36 * orb_height / 54), shift orb Y by +2px (bottom) or -2px (top)",
+      "hover_animation": {
+        "anim_id": 5,
+        "duration_ms": 200,
+        "range": [
+          0,
+          1000
+        ],
+        "blend": "BitBlt state 0 (Normal), GdiAlphaBlend state 1 (Hot) with alpha = MulDiv(anim_val, 255, 1000), commit via UpdateLayeredWindow (ULW_ALPHA=2); Pressed immediately cancels anim 5 and blits state 2"
+      }
+    },
+    "e1evenorb-pr.png": {
+      "format": "PNG RGBA",
+      "sheet_px": [
+        216,
+        648
+      ],
+      "frame_px": [
+        216,
+        216
+      ],
+      "states": 3,
+      "scaled_base_px": [
+        54,
+        162
+      ]
+    },
+    "w8logo.svg": {
+      "format": "SVG",
+      "viewBox": "-103.5 -85.5 256 256",
+      "size_bytes": 713
+    },
+    "clover.svg": {
+      "format": "SVG",
+      "viewBox": "0 0 256 256",
+      "size_bytes": 1834
+    }
+  },
+  "ribbon_svgs": {
+    "theme_light_count": 22,
+    "theme_dark_count": 20,
+    "theme_light": [
+      "Windows.AddRemovePrograms.svg",
+      "Windows.Computer.Manage.svg",
+      "Windows.CopyToMenu.svg",
+      "Windows.MoveToMenu.svg",
+      "Windows.MultiVerb.cmd.svg",
+      "Windows.MultiVerb.cmdPromptAsAdministrator.svg",
+      "Windows.RibbonPermissionsDialog.svg",
+      "Windows.shareprivate.svg",
+      "accessmedia.svg",
+      "easyaccess.svg",
+      "windows.SystemProperties.svg",
+      "windows.edit.svg",
+      "windows.email.svg",
+      "windows.folderoptions.svg",
+      "windows.help.svg",
+      "windows.layout.svg",
+      "windows.open.svg",
+      "windows.openControlPanel.svg",
+      "windows.pastelink.svg",
+      "windows.removeproperties.svg",
+      "windows.slideshow.svg",
+      "windows.troubleshoot.svg"
+    ],
+    "theme_dark": [
+      "Windows.AddRemovePrograms.svg",
+      "Windows.Computer.Manage.svg",
+      "Windows.CopyToMenu.svg",
+      "Windows.MoveToMenu.svg",
+      "Windows.MultiVerb.cmd.svg",
+      "Windows.MultiVerb.cmdPromptAsAdministrator.svg",
+      "Windows.RibbonPermissionsDialog.svg",
+      "Windows.shareprivate.svg",
+      "accessmedia.svg",
+      "easyaccess.svg",
+      "windows.SystemProperties.svg",
+      "windows.folderoptions.svg",
+      "windows.help.svg",
+      "windows.layout.svg",
+      "windows.open.svg",
+      "windows.opencontrolpanel.svg",
+      "windows.pastelink.svg",
+      "windows.removeproperties.svg",
+      "windows.slideshow.svg",
+      "windows.troubleshoot.svg"
+    ]
+  },
+  "animations": {
+    "engine_va": "0x180075AF0",
+    "lookup_va": "0x180075DF8",
+    "fixed_point_range": [
+      0,
+      1000
+    ],
+    "durations_ms": {
+      "id_1_flash_cycle": 5000,
+      "id_2_3_7_progress_glow": 750,
+      "id_4_active_pill": 90,
+      "id_5_orb_and_hover_default": 200,
+      "id_8_long_fade": 1000,
+      "id_11_micro_press": 116
+    },
+    "user_picture_hover_swap": {
+      "wnd_class": "Desktop User Picture",
+      "init_va": "0x1800970A0",
+      "wndproc_va": "0x180096F54",
+      "compose_va": "0x180096208",
+      "fade_delay_ms": 400,
+      "fade_in_ms": 250,
+      "fade_out_ms": 250,
+      "frame_bitmaps": {
+        "7013": {
+          "dpi": "<=117",
+          "frame_px": [
+            64,
+            64
+          ],
+          "avatar_px": [
+            48,
+            48
+          ],
+          "bezel_px": 8
+        },
+        "7014": {
+          "dpi": "118-140",
+          "frame_px": [
+            80,
+            80
+          ],
+          "avatar_px": [
+            60,
+            60
+          ],
+          "bezel_px": 10
+        },
+        "7015": {
+          "dpi": "141-180",
+          "frame_px": [
+            96,
+            96
+          ],
+          "avatar_px": [
+            72,
+            72
+          ],
+          "bezel_px": 12
+        },
+        "7016": {
+          "dpi": ">180",
+          "frame_px": [
+            128,
+            128
+          ],
+          "avatar_px": [
+            96,
+            96
+          ],
+          "bezel_px": 16
+        }
+      },
+      "frameless_fallback": "Circular ellipse clip (GdipFillEllipseI) at (frame_size - 4) px"
+    }
+  },
+  "start_menu": {
+    "theme_loader_va": "0x18004D4A4",
+    "blur_and_glass_va": "0x180017510",
+    "pane_paint_va": "0x18004DA58",
+    "margins_and_search_va": "0x18004E968",
+    "logoff_create_va": "0x180031504",
+    "logoff_layout_va": "0x1800310C0",
+    "logoff_paint_va": "0x180030464",
+    "more_programs_create_va": "0x1800336F0",
+    "search_results_theme_va": "0x18003FE74",
+    "glass_modes": {
+      "classic_aero": "DwmExtendFrameIntoClientArea or DwmEnableBlurBehindWindow with CreateRectRgn(-1,-1,0,0)",
+      "wca_accent_policy_19": {
+        "StartMenuBlur_0": "ACCENT_ENABLE_TRANSPARENTGRADIENT (2)",
+        "StartMenuBlur_1": "ACCENT_ENABLE_ACRYLICBLURBEHIND (4), AccentFlags=0x1F1 (17 | 0x1E0)",
+        "StartMenuBlur_2_default": "ACCENT_ENABLE_ACRYLICBLURBEHIND (4), AccentFlags=0x1F3 (19 | 0x1E0)",
+        "StartMenuBlur_3": "Custom Mica/tinted backdrop",
+        "default_alpha": "128 (if EnableTransparency) else 255",
+        "default_tint": "25% blend of system accent with #FFFFFF (dark) or #B0B0B0 (light)"
+      }
+    },
+    "win7_metrics_96dpi": {
+      "total_default_size": [
+        406,
+        440
+      ],
+      "left_proglist_size": [
+        261,
+        383
+      ],
+      "left_proglist_content_margins": [
+        9,
+        2,
+        11,
+        0
+      ],
+      "left_more_programs_size": [
+        261,
+        30
+      ],
+      "left_search_bar_size": [
+        261,
+        54
+      ],
+      "left_search_content_margins": [
+        20,
+        17,
+        11,
+        19
+      ],
+      "left_search_default_height": 24,
+      "right_user_pane_size": [
+        145,
+        75
+      ],
+      "right_places_list_size": [
+        150,
+        332
+      ],
+      "right_places_content_margins": [
+        5,
+        4,
+        0,
+        0
+      ],
+      "right_logoff_bar_size": [
+        150,
+        54
+      ],
+      "right_logoff_content_margins": [
+        5,
+        2,
+        11,
+        19
+      ],
+      "shutdown_split_button_parts": {
+        "main_button_part": "37 (38 extended/dark), 3 states (Normal=1, Hot=2, Pressed=3), 24x72 PNG, sizing [4,3,4,4], content [8,8,2,3]",
+        "dropdown_arrow_part": "23 (24 extended/dark), 3 states (Normal=1, Hot=2, Pressed=3), 23x72 PNG + DPI glyphs (6x27/7x33/8x39)",
+        "icon_size_px": 16,
+        "icon_text_gap_px": 5,
+        "text_flags": "DTT_COMPOSITED (0x2000) via DrawThemeTextEx"
+      },
+      "search_box_class": {
+        "part_1_frame": {
+          "states": 4,
+          "png": "9x92",
+          "sizing_margins": [
+            3,
+            5,
+            5,
+            5
+          ],
+          "content_margins": [
+            2,
+            2,
+            1,
+            1
+          ]
+        },
+        "part_2_button": {
+          "states": 3,
+          "dpi_pngs": {
+            "96": "18x54",
+            "120": "22x66",
+            "144": "27x81",
+            "192": "36x108"
+          }
+        },
+        "part_3_glyph": {
+          "states": 1,
+          "dpi_pngs": {
+            "96": "16x16",
+            "120": "22x22",
+            "144": "27x27",
+            "192": "32x32"
+          }
+        }
+      }
+    },
+    "plain8_metrics_96dpi": {
+      "total_default_size": [
+        470,
+        440
+      ],
+      "left_proglist_size": [
+        311,
+        383
+      ],
+      "right_places_list_size": [
+        195,
+        332
+      ],
+      "right_logoff_bar_size": [
+        195,
+        54
+      ],
+      "has_dark_class": "StartPanelDark::StartPanelPriv"
+    }
+  },
+  "taskbar": {
+    "blur_and_accent_va": "0x18007C274",
+    "bg_wndproc_va": "0x18005E704",
+    "bg_win11_segment_va": "0x18004F604",
+    "bg_classic_edge_va": "0x18004F3F8",
+    "taskband_paint_loop_va": "0x1800669DC",
+    "taskband_group_va": "0x180062508",
+    "taskband_item_render_va": "0x1800606D0",
+    "fluent_palette_va": "0x18004FD24",
+    "orb_load_va": "0x18009538C",
+    "orb_create_va": "0x180094FC8",
+    "orb_wndproc_va": "0x180094024",
+    "orb_render_va": "0x180094A04",
+    "orb_hover_anim_va": "0x180094F24",
+    "edge_to_theme_part": {
+      "top": 1,
+      "left": 2,
+      "bottom": 3,
+      "right": 4,
+      "win11_segmented_pill": 5
+    },
+    "win11_segmented_metrics": {
+      "segment_inset_px": 4,
+      "item_corner_radius_px": 8,
+      "stack_edge_tab_px": 5,
+      "stack_edge_alpha_scale": "225/255",
+      "indicator_pill_height_px": {
+        "win10": 2,
+        "win11": 3
+      },
+      "indicator_pill_inset_px": 6,
+      "indicator_pill_radius_px": 2,
+      "unthemed_edge_highlight_argb": "0x60606060"
+    },
+    "fluent_item_colors_argb": {
+      "hover_light": "0x66FFFFFF",
+      "hover_dark": "0x19FFFFFF",
+      "open_inactive_light": "0x33FFFFFF",
+      "open_inactive_dark": "0x0CFFFFFF",
+      "active_light": "0x99FFFFFF",
+      "active_dark": "0x33FFFFFF",
+      "active_hover_light": "0x66FFFFFF",
+      "active_hover_dark": "0x99FFFFFF",
+      "flash_attention": "0xFFFF7200",
+      "progress_normal": "0xFF4DE639",
+      "progress_paused": "0xFFFFF000",
+      "progress_error": "0xFFFF0000",
+      "inactive_pill_light": "0xCC606060",
+      "inactive_pill_dark": "0xC1C1C1C1"
+    },
+    "taskband_msstyles_parts": {
+      "part_5_single_item": {
+        "states": 10,
+        "png": "60x400",
+        "sizing": [
+          3,
+          3,
+          3,
+          3
+        ],
+        "content": [
+          10,
+          10,
+          4,
+          4
+        ],
+        "flash_color": "#ff7e00",
+        "hot_color": "#33c2ff"
+      },
+      "part_6_stack_2": {
+        "states": 7,
+        "png": "60x280",
+        "sizing": [
+          3,
+          3,
+          3,
+          3
+        ],
+        "content": [
+          10,
+          0,
+          4,
+          4
+        ]
+      },
+      "part_7_stack_3plus": {
+        "states": 7,
+        "png": "60x280",
+        "sizing": [
+          3,
+          3,
+          3,
+          3
+        ],
+        "content": [
+          10,
+          0,
+          4,
+          4
+        ]
+      },
+      "part_8_stack_right": {
+        "states": 7,
+        "png": "60x280",
+        "sizing": [
+          3,
+          3,
+          3,
+          3
+        ],
+        "content": [
+          10,
+          2,
+          4,
+          4
+        ]
+      },
+      "part_13_14_overflow_arrows": {
+        "states": 3,
+        "png": "8x120",
+        "sizing": [
+          7,
+          0,
+          4,
+          35
+        ]
+      },
+      "show_desktop_button": {
+        "w7_width_px": 14,
+        "plain8_width_px": 10,
+        "states": 3,
+        "png": "17x120"
+      },
+      "tray_clock": {
+        "states": 3,
+        "png": "55x87",
+        "sizing": [
+          2,
+          2,
+          14,
+          14
+        ],
+        "content": [
+          5,
+          4,
+          0,
+          0
+        ],
+        "text_color": "#ffffff"
+      }
+    }
+  },
+  "explorer": {
+    "frame_style_loader_va": "0x180006BE8",
+    "navbar_glass_hook_va": "0x1800073A4",
+    "navbar_glass_subclass_va": "0x180006F14",
+    "dwm_extend_frame_va": "0x180006DD4",
+    "mica_and_caption": {
+      "win11_backdrop_attr": "DWMWA_SYSTEMBACKDROP_TYPE (38) = DWMSBT_MAINWINDOW (2)",
+      "legacy_mica_attr": "DWMWA_MICA_EFFECT (1029) = 1",
+      "caption_color_attr": "DWMWA_CAPTION_COLOR (35) = DWMWA_COLOR_NONE (-2)",
+      "navbar_bottom_divider_px": 1,
+      "navbar_bottom_divider_argb": "0x30808080",
+      "tabbed_explorer_fill_dark_argb": "0x753D3D3D",
+      "tabbed_explorer_fill_light_argb": "0xB3FFFFFF",
+      "theme_classes": [
+        "BBComposited",
+        "InactiveBBComposited",
+        "MaxBBComposited",
+        "MaxInactiveBBComposited",
+        "BBComposited::Toolbar",
+        "AddressBand",
+        "SearchBox",
+        "AeroWizard",
+        "Explorer::Tooltip",
+        "Explorer::ItemsView",
+        "Explorer::TreeView",
+        "DarkMode_Explorer::ScrollBar"
+      ]
+    }
+  },
+  "msstyles_summary": {
+    "Windows 7.msstyles": {
+      "class_count": 27,
+      "classes": [
+        "documentation",
+        "sizevariant.NormalSize",
+        "sizevariant.Default",
+        "colorvariant.NormalColor",
+        "globals",
+        "sysmetrics",
+        "StartPanelPriv",
+        "StartPanelComposited::StartPanelPriv",
+        "StartPanelCompositedBottom::StartPanelPriv",
+        "timingfunction",
+        "animations",
+        "Taskbar2Composited::TaskBar",
+        "Taskband2Composited::TaskBand2",
+        "TrayNotifyHoriz::Button",
+        "TrayNotifyHorizOpen::Button",
+        "TrayNotifyVert::Button",
+        "TrayNotifyVertOpen::Button",
+        "TrayNotify::Clock",
+        "TrayNotify::Toolbar",
+        "ShowDesktop::Button",
+        "VerticalShowDesktop::Button",
+        "TaskbandExtendedUI",
+        "TrayNotifyHorizHCWhite::Button",
+        "TrayNotifyHorizOpenHCWhite::Button",
+        "TrayNotifyVertHCWhite::Button",
+        "TrayNotifyVertOpenHCWhite::Button",
+        "SearchBox"
+      ],
+      "variant_records": 780,
+      "png_count": 125,
+      "bitmaps": {
+        "7013": "64x64@32bpp",
+        "7014": "80x80@32bpp",
+        "7015": "96x96@32bpp",
+        "7016": "128x128@32bpp"
+      }
+    },
+    "Plain8.msstyles": {
+      "class_count": 23,
+      "classes": [
+        "documentation",
+        "sizevariant.NormalSize",
+        "sizevariant.Default",
+        "colorvariant.NormalColor",
+        "globals",
+        "sysmetrics",
+        "StartPanelPriv",
+        "StartPanelComposited::StartPanelPriv",
+        "StartPanelCompositedBottom::StartPanelPriv",
+        "timingfunction",
+        "animations",
+        "Taskbar2Composited::TaskBar",
+        "Taskband2Composited::TaskBand2",
+        "TrayNotifyHoriz::Button",
+        "TrayNotifyHorizOpen::Button",
+        "TrayNotifyVert::Button",
+        "TrayNotifyVertOpen::Button",
+        "TrayNotify::Clock",
+        "TrayNotify::Toolbar",
+        "ShowDesktop::Button",
+        "VerticalShowDesktop::Button",
+        "TaskbandExtendedUI",
+        "StartPanelDark::StartPanelPriv"
+      ],
+      "variant_records": 1076,
+      "png_count": 161,
+      "bitmaps": {}
+    }
+  }
+}

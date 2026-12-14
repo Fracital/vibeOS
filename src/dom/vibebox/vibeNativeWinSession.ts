@@ -39,6 +39,13 @@ interface NativeWinWasmExports {
 		atlasH: number,
 		widthsPtr: number
 	): number;
+	vibe_native_win_set_mono_font_atlas_rgba?(
+		handle: number,
+		ptr: number,
+		atlasW: number,
+		atlasH: number,
+		cellW: number
+	): number;
 	vibe_native_win_wallpaper_preset?(handle: number): number;
 	vibe_native_win_set_clock?(
 		handle: number,
@@ -461,6 +468,13 @@ interface RasterizedFontAtlas {
 	widths: Uint8Array;
 }
 
+interface RasterizedMonoFontAtlas {
+	atlasW: number;
+	atlasH: number;
+	cellW: number;
+	rgba: Uint8Array;
+}
+
 interface EraFontSpec {
 	key: string;
 	family: string;
@@ -498,9 +512,29 @@ function eraFontSpecForEdition(editionId: number): EraFontSpec | null {
 	};
 }
 
+function eraMonoFontSpecForEdition(editionId: number): EraFontSpec {
+	if (editionId <= 6) {
+		return {
+			key: 'lucon-12',
+			family: 'VibeWinLucon',
+			url: '/fonts/win/lucon.ttf',
+			sizePx: 12,
+			fallback: '"Lucida Console", "Courier New", monospace',
+		};
+	}
+	return {
+		key: 'consola-13',
+		family: 'VibeWinConsolas',
+		url: '/fonts/win/consola.ttf',
+		sizePx: 13,
+		fallback: '"Consolas", "Lucida Console", monospace',
+	};
+}
+
 let cachedNativeModule: Promise<WebAssembly.Module> | null = null;
 const cachedFontFaces = new Map<string, Promise<boolean>>();
 const cachedFontAtlases = new Map<string, Promise<RasterizedFontAtlas | null>>();
+const cachedMonoFontAtlases = new Map<string, Promise<RasterizedMonoFontAtlas | null>>();
 const cachedWallpapers = new Map<string, Promise<DecodedRgbaImage | null>>();
 const cachedIcons = new Map<string, Promise<DecodedRgbaImage | null>>();
 
@@ -572,6 +606,50 @@ function getOrBuildFontAtlas(editionId: number): Promise<RasterizedFontAtlas | n
 		}
 	})();
 	cachedFontAtlases.set(spec.key, p);
+	return p;
+}
+
+function getOrBuildMonoFontAtlas(editionId: number): Promise<RasterizedMonoFontAtlas | null> {
+	const spec = eraMonoFontSpecForEdition(editionId);
+	let p = cachedMonoFontAtlases.get(spec.key);
+	if (p) return p;
+	p = (async () => {
+		if (typeof document === 'undefined') return null;
+		const loaded = await loadEraFontFace(spec);
+		try {
+			const cellW = 16;
+			const cellH = 20;
+			const count = 95;
+			const atlasW = count * cellW;
+			const atlasH = cellH;
+			const canvas = document.createElement('canvas');
+			canvas.width = atlasW;
+			canvas.height = atlasH;
+			const ctx = canvas.getContext('2d');
+			if (!ctx) return null;
+			ctx.clearRect(0, 0, atlasW, atlasH);
+			ctx.font = loaded
+				? `${spec.sizePx}px "${spec.family}", ${spec.fallback}`
+				: `${spec.sizePx}px ${spec.fallback}`;
+			ctx.fillStyle = '#ffffff';
+			ctx.textBaseline = 'alphabetic';
+			ctx.textAlign = 'left';
+			for (let i = 1; i < count; i++) {
+				const ch = String.fromCharCode(32 + i);
+				ctx.fillText(ch, i * cellW, 13);
+			}
+			const img = ctx.getImageData(0, 0, atlasW, atlasH).data;
+			return {
+				atlasW,
+				atlasH,
+				cellW,
+				rgba: new Uint8Array(img.buffer, img.byteOffset, img.byteLength),
+			};
+		} catch {
+			return null;
+		}
+	})();
+	cachedMonoFontAtlases.set(spec.key, p);
 	return p;
 }
 
@@ -767,6 +845,7 @@ export class VibeNativeWinSession implements VmSession {
 			this.paused = false;
 			this.paintFrame(true);
 			this.uploadFontAtlas(editionId);
+			this.uploadMonoFontAtlas(editionId);
 			this.uploadRealWallpaper(editionId, 0);
 			this.uploadRealIcons(editionId);
 			this.syncWallClock();
@@ -884,6 +963,34 @@ export class VibeNativeWinSession implements VmSession {
 			} finally {
 				try {
 					wasm.vibe_free(widthsPtr, widthsLen);
+					wasm.vibe_free(rgbaPtr, rgbaLen);
+				} catch {
+					// Ignore free errors if WASM instance was torn down.
+				}
+			}
+		});
+	}
+
+	private uploadMonoFontAtlas(editionId: number): void {
+		const wasm = this.wasm;
+		const handle = this.handle;
+		if (!wasm || !handle || typeof wasm.vibe_native_win_set_mono_font_atlas_rgba !== 'function') return;
+		void getOrBuildMonoFontAtlas(editionId).then((atlas) => {
+			if (!atlas || this.destroyed || this.wasm !== wasm || this.handle !== handle) return;
+			const setMonoAtlas = wasm.vibe_native_win_set_mono_font_atlas_rgba;
+			if (typeof setMonoAtlas !== 'function') return;
+			const rgbaLen = atlas.rgba.byteLength;
+			if (rgbaLen === 0 || atlas.cellW <= 0) return;
+			const rgbaPtr = wasm.vibe_alloc(rgbaLen);
+			if (!rgbaPtr) return;
+			try {
+				new Uint8Array(wasm.memory.buffer, rgbaPtr, rgbaLen).set(atlas.rgba);
+				setMonoAtlas(handle, rgbaPtr, atlas.atlasW, atlas.atlasH, atlas.cellW);
+				if (this.running) this.paintFrame(false);
+			} catch {
+				// Ignore mono font atlas upload failures if WASM memory was torn down.
+			} finally {
+				try {
 					wasm.vibe_free(rgbaPtr, rgbaLen);
 				} catch {
 					// Ignore free errors if WASM instance was torn down.
@@ -1346,6 +1453,7 @@ export class VibeNativeWinSession implements VmSession {
 				this.lastWallpaperPreset = 0;
 				this.paintFrame(true);
 				this.uploadFontAtlas(editionId);
+			this.uploadMonoFontAtlas(editionId);
 				this.uploadRealWallpaper(editionId, 0);
 				this.uploadRealIcons(editionId);
 			}
