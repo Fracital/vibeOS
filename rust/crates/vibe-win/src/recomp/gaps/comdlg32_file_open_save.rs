@@ -1452,7 +1452,14 @@ pub struct ExplorerFileDialog {
     pub def_ext_override: Option<String>,
     pub hook_reject_file_ok: bool,
     pub help_requested: bool,
+    pub filter_dropdown_open: bool,
+    pub look_in_dropdown_open: bool,
 }
+
+const COMBO_CLOSED_H: i32 = 20;
+const DROPDOWN_ITEM_H: i32 = 18;
+const FILE_LIST_HEADER_H: i32 = 18;
+const FILE_LIST_ROW_H: i32 = 18;
 
 impl ExplorerFileDialog {
     /// Instantiates a new `GetOpenFileNameW` or `GetSaveFileNameW` dialog from `OpenFileNameW`,
@@ -1557,6 +1564,8 @@ impl ExplorerFileDialog {
             def_ext_override: None,
             hook_reject_file_ok: false,
             help_requested: false,
+            filter_dropdown_open: false,
+            look_in_dropdown_open: false,
         };
 
         dlg.dlg_proc(WM_INITDIALOG, 0, 0, &mut vfs.clone());
@@ -1945,7 +1954,10 @@ impl ExplorerFileDialog {
                 true
             }
             VK_ESCAPE => {
-                if self.pending_prompt.is_some() {
+                if self.filter_dropdown_open || self.look_in_dropdown_open {
+                    self.filter_dropdown_open = false;
+                    self.look_in_dropdown_open = false;
+                } else if self.pending_prompt.is_some() {
                     self.pending_prompt = None;
                 } else {
                     self.outcome = DialogOutcome::Cancelled;
@@ -1989,11 +2001,135 @@ impl ExplorerFileDialog {
         }
     }
 
+    /// Bounding rectangle of the open `cmb1` ("Files of type:") dropdown popup, if open.
+    pub fn filter_dropdown_rect(&self) -> Option<PxRect> {
+        if !self.filter_dropdown_open || self.filters.is_empty() {
+            return None;
+        }
+        let r = self.control_rect(CMB1)?;
+        let list_h = (self.filters.len() as i32 * DROPDOWN_ITEM_H + 2).max(DROPDOWN_ITEM_H + 2);
+        let max_y = self.tree.client_size.h.max(r.y + COMBO_CLOSED_H + list_h);
+        let y = if r.y + COMBO_CLOSED_H + list_h <= max_y {
+            r.y + COMBO_CLOSED_H
+        } else {
+            (r.y - list_h).max(2)
+        };
+        Some(PxRect {
+            x: r.x,
+            y,
+            w: r.w,
+            h: list_h,
+        })
+    }
+
+    /// Bounding rectangle of the open `cmb2` ("Look in:") dropdown popup, if open.
+    pub fn look_in_dropdown_rect(&self) -> Option<PxRect> {
+        if !self.look_in_dropdown_open || self.look_in_entries.is_empty() {
+            return None;
+        }
+        let r = self.control_rect(CMB2)?;
+        let list_h =
+            (self.look_in_entries.len() as i32 * DROPDOWN_ITEM_H + 2).max(DROPDOWN_ITEM_H + 2);
+        Some(PxRect {
+            x: r.x,
+            y: r.y + COMBO_CLOSED_H,
+            w: r.w,
+            h: list_h,
+        })
+    }
+
+    fn hit_test_interactive_control(&self, x: i32, y: i32) -> Option<u32> {
+        self.tree
+            .children
+            .iter()
+            .rev()
+            .find(|c| {
+                if !c.visible || !c.enabled || c.control_id == IDC_NAV_TOOLBAR {
+                    return false;
+                }
+                let hit_rect = match c.control_id {
+                    CMB1 | CMB2 | CMB13 => PxRect {
+                        x: c.rect.x,
+                        y: c.rect.y,
+                        w: c.rect.w,
+                        h: COMBO_CLOSED_H.min(c.rect.h.max(18)),
+                    },
+                    _ => c.rect,
+                };
+                hit_rect.contains(x, y)
+            })
+            .map(|c| c.control_id)
+    }
+
     fn handle_click(&mut self, x: i32, y: i32, double_click: bool, vfs: &mut FileDialogVfs) -> bool {
-        let Some(cid) = self.tree.hit_test_control(x, y) else {
+        // 1. If the "Files of type:" dropdown popup is open, intercept clicks on it first.
+        if self.filter_dropdown_open {
+            if let Some(popup) = self.filter_dropdown_rect() {
+                if popup.contains(x, y) {
+                    let idx = ((y - popup.y - 1).max(0) / DROPDOWN_ITEM_H) as usize;
+                    self.filter_dropdown_open = false;
+                    if idx < self.filters.len() {
+                        return self.set_filter_index(idx, vfs);
+                    }
+                    return true;
+                }
+            }
+            if let Some(r) = self.control_rect(CMB1) {
+                let header = PxRect {
+                    x: r.x,
+                    y: r.y,
+                    w: r.w,
+                    h: COMBO_CLOSED_H.min(r.h.max(18)),
+                };
+                if header.contains(x, y) {
+                    self.filter_dropdown_open = false;
+                    return true;
+                }
+            }
+            self.filter_dropdown_open = false;
+        }
+
+        // 2. If the "Look in:" dropdown popup is open, intercept clicks on it first.
+        if self.look_in_dropdown_open {
+            if let Some(popup) = self.look_in_dropdown_rect() {
+                if popup.contains(x, y) {
+                    let idx = ((y - popup.y - 1).max(0) / DROPDOWN_ITEM_H) as usize;
+                    self.look_in_dropdown_open = false;
+                    if let Some(target) = self.look_in_entries.get(idx).cloned() {
+                        return self.navigate_to(&target, vfs);
+                    }
+                    return true;
+                }
+            }
+            if let Some(r) = self.control_rect(CMB2) {
+                let header = PxRect {
+                    x: r.x,
+                    y: r.y,
+                    w: r.w,
+                    h: COMBO_CLOSED_H.min(r.h.max(18)),
+                };
+                if header.contains(x, y) {
+                    self.look_in_dropdown_open = false;
+                    return true;
+                }
+            }
+            self.look_in_dropdown_open = false;
+        }
+
+        let Some(cid) = self.hit_test_interactive_control(x, y) else {
             return false;
         };
         match cid {
+            CMB1 => {
+                self.filter_dropdown_open = !self.filters.is_empty();
+                self.look_in_dropdown_open = false;
+                true
+            }
+            CMB2 => {
+                self.look_in_dropdown_open = !self.look_in_entries.is_empty();
+                self.filter_dropdown_open = false;
+                true
+            }
             IDOK | IDCANCEL | PSH_HELP | CHX1 | IDTB_BACK | IDTB_UP | IDTB_NEWFOLDER
             | IDTB_VIEWMENU => {
                 self.handle_wm_command(cid, BN_CLICKED, 0, vfs)
@@ -2009,10 +2145,13 @@ impl ExplorerFileDialog {
             }
             LST1 => {
                 if let Some(rect) = self.control_rect(LST1) {
-                    let header_h = if self.view_mode == FileListViewMode::Details { 18 } else { 2 };
-                    let row_h = 16;
-                    if y >= rect.y + header_h {
-                        let idx = ((y - rect.y - header_h) / row_h) as usize;
+                    let top_offset = if self.view_mode == FileListViewMode::Details {
+                        1 + FILE_LIST_HEADER_H
+                    } else {
+                        1
+                    };
+                    if y >= rect.y + top_offset {
+                        let idx = ((y - rect.y - top_offset) / FILE_LIST_ROW_H) as usize;
                         if idx < self.visible_items.len() {
                             self.select_item(idx, false);
                             if double_click {
@@ -2537,7 +2676,7 @@ impl ExplorerFileDialog {
             let mut cur_y = rect.y + inset;
 
             if self.view_mode == FileListViewMode::Details && rect.h > 22 {
-                let hdr_h = 18;
+                let hdr_h = FILE_LIST_HEADER_H;
                 let hdr_tr = ThemeRect::new(inner_x, cur_y, inner_w, hdr_h);
                 uxtheme::draw_theme_background_rgba32(
                     buf,
@@ -2622,7 +2761,7 @@ impl ExplorerFileDialog {
                 ),
             };
 
-            let row_h = 18;
+            let row_h = FILE_LIST_ROW_H;
             let col_size_x = inner_x + (inner_w * 56) / 100;
             let col_type_x = inner_x + (inner_w * 76) / 100;
             for (idx, item) in self.visible_items.iter().enumerate() {
@@ -2695,6 +2834,74 @@ impl ExplorerFileDialog {
                     );
                 }
                 cur_y += row_h;
+            }
+        }
+
+        // 5b. Open "Files of type:" (cmb1) or "Look in:" (cmb2) dropdown popup overlay.
+        let (dd_sel_bg, dd_sel_fg) = match era {
+            ThemeEra::Win31 => ([0x00, 0x00, 0x80, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF]),
+            ThemeEra::Classic9x2k => ([0x0A, 0x24, 0x6A, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF]),
+            ThemeEra::WinXpLuna => ([0x31, 0x6A, 0xC5, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF]),
+            ThemeEra::Win7Aero => ([0xCB, 0xE8, 0xF6, 0xFF], [0x00, 0x00, 0x00, 0xFF]),
+            ThemeEra::Win81Metro | ThemeEra::Win10Fluent | ThemeEra::Win11WinUi3 => {
+                ([0xCC, 0xE8, 0xFF, 0xFF], [0x00, 0x00, 0x00, 0xFF])
+            }
+        };
+        if let Some(popup) = self.filter_dropdown_rect() {
+            fill_rect(buf, w, h, popup, [0xFF, 0xFF, 0xFF, 0xFF]);
+            draw_outline_1px(buf, w, h, popup, pal.border);
+            for (idx, filt) in self.filters.iter().enumerate() {
+                let item_r = PxRect {
+                    x: popup.x + 1,
+                    y: popup.y + 1 + (idx as i32) * DROPDOWN_ITEM_H,
+                    w: (popup.w - 2).max(1),
+                    h: DROPDOWN_ITEM_H,
+                };
+                let selected = idx == self.active_filter_index;
+                if selected {
+                    fill_rect(buf, w, h, item_r, dd_sel_bg);
+                }
+                let fg = if selected { dd_sel_fg } else { pal.control_text };
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    item_r.x + 4,
+                    item_r.y + 3,
+                    &filt.description,
+                    fg,
+                    TextStyle::regular(11.0),
+                    item_r.x + item_r.w - 4,
+                );
+            }
+        }
+        if let Some(popup) = self.look_in_dropdown_rect() {
+            fill_rect(buf, w, h, popup, [0xFF, 0xFF, 0xFF, 0xFF]);
+            draw_outline_1px(buf, w, h, popup, pal.border);
+            for (idx, path) in self.look_in_entries.iter().enumerate() {
+                let item_r = PxRect {
+                    x: popup.x + 1,
+                    y: popup.y + 1 + (idx as i32) * DROPDOWN_ITEM_H,
+                    w: (popup.w - 2).max(1),
+                    h: DROPDOWN_ITEM_H,
+                };
+                let selected = path.eq_ignore_ascii_case(&self.current_dir);
+                if selected {
+                    fill_rect(buf, w, h, item_r, dd_sel_bg);
+                }
+                let indent = (idx as i32 * 8).min(48);
+                draw_icon_folder_16(buf, w, h, item_r.x + 3 + indent, item_r.y + 1);
+                let fg = if selected { dd_sel_fg } else { pal.control_text };
+                let label = folder_display_name(path);
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    item_r.x + 22 + indent,
+                    item_r.y + 3,
+                    &label,
+                    fg,
+                    TextStyle::regular(11.0),
+                    item_r.x + item_r.w - 4,
+                );
             }
         }
 
@@ -3781,5 +3988,177 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn interactive_mouse_navigation_filter_dropdown_ok_cancel_and_rgba32_diffs() {
+        let mut session = Comdlg32Session::default();
+        let ofn = OpenFileNameW {
+            lpstr_filter: Some(
+                "All Files (*.*)\0*.*\0Text Documents (*.txt)\0*.txt\0Rich Text (*.rtf)\0*.rtf\0\0"
+                    .to_string(),
+            ),
+            n_filter_index: 1,
+            flags: OFN_EXPLORER | OFN_FILEMUSTEXIST,
+            ..OpenFileNameW::default()
+        };
+        let mut dlg = session.begin_open_file_name_w(ofn).unwrap();
+        let mut vfs = session.vfs.clone();
+        let w = 560u32;
+        let h = 400u32;
+
+        let click_lparam = |x: i32, y: i32| -> isize {
+            (((y as u32) << 16) | (x as u32 & 0xFFFF)) as isize
+        };
+        let diff_px = |a: &[u8], b: &[u8]| -> usize {
+            a.chunks_exact(4)
+                .zip(b.chunks_exact(4))
+                .filter(|(p, q)| p != q)
+                .count()
+        };
+
+        let frame_initial = dlg.render_rgba32(w, h);
+        assert_eq!(
+            dlg.current_dir,
+            "C:\\Documents and Settings\\User\\My Documents"
+        );
+        assert!(dlg.visible_items.iter().any(|e| e.name == "My Pictures" && e.is_dir));
+        assert!(dlg.visible_items.iter().any(|e| e.name == "letter.rtf"));
+
+        // 1. Double-click "My Pictures" folder row in LST1 -> navigates into subfolder.
+        let lst_rect = dlg.control_rect(LST1).unwrap();
+        let dir_idx = dlg
+            .visible_items
+            .iter()
+            .position(|e| e.name == "My Pictures" && e.is_dir)
+            .unwrap();
+        let dir_y = lst_rect.y + 1 + (dir_idx as i32) * FILE_LIST_ROW_H + FILE_LIST_ROW_H / 2;
+        assert!(dlg.dlg_proc(
+            WM_LBUTTONDBLCLK,
+            0,
+            click_lparam(lst_rect.x + 30, dir_y),
+            &mut vfs
+        ));
+        assert_eq!(
+            dlg.current_dir,
+            "C:\\Documents and Settings\\User\\My Documents\\My Pictures"
+        );
+        let frame_in_subfolder = dlg.render_rgba32(w, h);
+        assert!(
+            diff_px(&frame_initial, &frame_in_subfolder) > 200,
+            "navigating into subfolder should visibly update RGBA32 frame"
+        );
+
+        // 2. Click Up-one-level toolbar button (IDTB_UP) -> returns to My Documents.
+        let up_rect = dlg.control_rect(IDTB_UP).unwrap();
+        assert!(dlg.dlg_proc(
+            WM_LBUTTONDOWN,
+            0,
+            click_lparam(up_rect.x + up_rect.w / 2, up_rect.y + up_rect.h / 2),
+            &mut vfs
+        ));
+        assert_eq!(
+            dlg.current_dir,
+            "C:\\Documents and Settings\\User\\My Documents"
+        );
+        let frame_back_up = dlg.render_rgba32(w, h);
+        assert!(
+            diff_px(&frame_in_subfolder, &frame_back_up) > 200,
+            "clicking Up-one-level button should visibly update RGBA32 frame"
+        );
+
+        // 3. Click "Files of type:" (CMB1) -> opens filter dropdown popup.
+        let cmb1_rect = dlg.control_rect(CMB1).unwrap();
+        assert!(dlg.dlg_proc(
+            WM_LBUTTONDOWN,
+            0,
+            click_lparam(cmb1_rect.x + 20, cmb1_rect.y + COMBO_CLOSED_H / 2),
+            &mut vfs
+        ));
+        assert!(dlg.filter_dropdown_open);
+        let popup_rect = dlg.filter_dropdown_rect().expect("filter popup should be open");
+        let frame_dropdown_open = dlg.render_rgba32(w, h);
+        assert!(
+            diff_px(&frame_back_up, &frame_dropdown_open) > 200,
+            "opening Files of type dropdown should visibly update RGBA32 frame"
+        );
+
+        // 4. Click filter index 1 ("Text Documents (*.txt)") in open dropdown.
+        let filt_y = popup_rect.y + 1 + DROPDOWN_ITEM_H + DROPDOWN_ITEM_H / 2;
+        assert!(dlg.dlg_proc(
+            WM_LBUTTONDOWN,
+            0,
+            click_lparam(popup_rect.x + 20, filt_y),
+            &mut vfs
+        ));
+        assert!(!dlg.filter_dropdown_open);
+        assert_eq!(dlg.active_filter_index, 1);
+        assert!(!dlg.visible_items.iter().any(|e| e.name == "letter.rtf"));
+        assert!(dlg.visible_items.iter().any(|e| e.name == "readme.txt"));
+        let frame_filtered = dlg.render_rgba32(w, h);
+        assert!(
+            diff_px(&frame_back_up, &frame_filtered) > 100,
+            "applying Files of type filter should visibly update RGBA32 frame"
+        );
+
+        // 5. Single-click "readme.txt" row in LST1 -> populates "File name:" edit box.
+        let file_idx = dlg
+            .visible_items
+            .iter()
+            .position(|e| e.name == "readme.txt")
+            .unwrap();
+        let file_y = lst_rect.y + 1 + (file_idx as i32) * FILE_LIST_ROW_H + FILE_LIST_ROW_H / 2;
+        assert!(dlg.dlg_proc(
+            WM_LBUTTONDOWN,
+            0,
+            click_lparam(lst_rect.x + 30, file_y),
+            &mut vfs
+        ));
+        assert_eq!(dlg.file_name_text, "readme.txt");
+        assert_eq!(
+            dlg.tree
+                .children
+                .iter()
+                .find(|c| c.control_id == CMB13)
+                .unwrap()
+                .text,
+            "readme.txt"
+        );
+        let frame_selected = dlg.render_rgba32(w, h);
+        assert!(
+            diff_px(&frame_filtered, &frame_selected) > 100,
+            "selecting file in list should highlight row and populate File name box"
+        );
+
+        // 6. Click Open (IDOK) -> returns full resolved path.
+        let ok_rect = dlg.control_rect(IDOK).unwrap();
+        assert!(dlg.dlg_proc(
+            WM_LBUTTONDOWN,
+            0,
+            click_lparam(ok_rect.x + ok_rect.w / 2, ok_rect.y + ok_rect.h / 2),
+            &mut vfs
+        ));
+        assert_eq!(dlg.outcome, DialogOutcome::Accepted);
+        assert_eq!(
+            dlg.ofn.lpstr_file,
+            "C:\\Documents and Settings\\User\\My Documents\\readme.txt"
+        );
+
+        // 7. Save As Cancel button click closes cleanly without mutating caller path.
+        let save_ofn = OpenFileNameW {
+            lpstr_file: "initial.txt".to_string(),
+            flags: OFN_EXPLORER,
+            ..OpenFileNameW::default()
+        };
+        let mut save_dlg = session.begin_save_file_name_w(save_ofn).unwrap();
+        let cancel_rect = save_dlg.control_rect(IDCANCEL).unwrap();
+        assert!(save_dlg.dlg_proc(
+            WM_LBUTTONDOWN,
+            0,
+            click_lparam(cancel_rect.x + cancel_rect.w / 2, cancel_rect.y + cancel_rect.h / 2),
+            &mut vfs
+        ));
+        assert_eq!(save_dlg.outcome, DialogOutcome::Cancelled);
+        assert_eq!(save_dlg.ofn.lpstr_file, "initial.txt");
     }
 }

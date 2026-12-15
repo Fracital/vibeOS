@@ -150,6 +150,7 @@ pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 pub const WM_USER: u32 = 0x0400;
 pub const WM_CHOOSEFONT_GETLOGFONT: u32 = WM_USER + 1;
 pub const WM_CHOOSEFONT_SETLOGFONT: u32 = WM_USER + 101;
@@ -1787,7 +1788,12 @@ impl ChooseFontDialog {
             WM_LBUTTONDOWN => {
                 let x = (lparam & 0xFFFF) as i16 as i32;
                 let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-                self.handle_lbuttondown(x, y)
+                self.handle_lbutton(x, y, false)
+            }
+            WM_LBUTTONDBLCLK => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.handle_lbutton(x, y, true)
             }
             WM_PAINT => DlgProcResult::handled(self.outcome),
             _ => DlgProcResult::unhandled(self.outcome),
@@ -1907,7 +1913,7 @@ impl ChooseFontDialog {
         DlgProcResult::handled(self.outcome)
     }
 
-    fn handle_lbuttondown(&mut self, x: i32, y: i32) -> DlgProcResult {
+    fn handle_lbutton(&mut self, x: i32, y: i32, double_click: bool) -> DlgProcResult {
         // Hit-test controls in reverse Z-order, skipping groupboxes so inner controls receive clicks.
         let hit = self
             .tree
@@ -1938,6 +1944,8 @@ impl ChooseFontDialog {
             return DlgProcResult::unhandled(self.outcome);
         };
 
+        let list_notify = if double_click { CBN_DBLCLK } else { CBN_SELCHANGE };
+
         match control_id {
             IDOK | IDCANCEL | PSH3 | PSH_HELP | CHX1 | CHX2 => {
                 self.handle_wm_command(control_id, BN_CLICKED, 0)
@@ -1945,10 +1953,20 @@ impl ChooseFontDialog {
             CMB1 => {
                 let list_top = rect.y + SIMPLE_COMBO_EDIT_H + 2;
                 if y >= list_top {
+                    let sb_x = rect.x + rect.w - SCROLLBAR_W - 2;
+                    if x >= sb_x && rect.w > SCROLLBAR_W + 4 {
+                        let mid_y = list_top + (rect.y + rect.h - list_top) / 2;
+                        if y < mid_y {
+                            self.font_scroll_top = self.font_scroll_top.saturating_sub(1);
+                        } else if self.font_scroll_top + 1 < self.fonts.len() {
+                            self.font_scroll_top += 1;
+                        }
+                        return DlgProcResult::handled(self.outcome);
+                    }
                     let row = ((y - list_top) / LIST_ROW_H) as usize;
                     let idx = self.font_scroll_top + row;
                     if idx < self.fonts.len() {
-                        return self.handle_wm_command(CMB1, CBN_SELCHANGE, idx as isize);
+                        return self.handle_wm_command(CMB1, list_notify, idx as isize);
                     }
                 }
                 DlgProcResult::handled(self.outcome)
@@ -1958,7 +1976,7 @@ impl ChooseFontDialog {
                 if y >= list_top {
                     let row = ((y - list_top) / LIST_ROW_H) as usize;
                     if row < self.styles.len() {
-                        return self.handle_wm_command(CMB2, CBN_SELCHANGE, row as isize);
+                        return self.handle_wm_command(CMB2, list_notify, row as isize);
                     }
                 }
                 DlgProcResult::handled(self.outcome)
@@ -1966,10 +1984,20 @@ impl ChooseFontDialog {
             CMB3 => {
                 let list_top = rect.y + SIMPLE_COMBO_EDIT_H + 2;
                 if y >= list_top {
+                    let sb_x = rect.x + rect.w - SCROLLBAR_W - 2;
+                    if x >= sb_x && rect.w > SCROLLBAR_W + 4 {
+                        let mid_y = list_top + (rect.y + rect.h - list_top) / 2;
+                        if y < mid_y {
+                            self.size_scroll_top = self.size_scroll_top.saturating_sub(1);
+                        } else if self.size_scroll_top + 1 < self.sizes.len() {
+                            self.size_scroll_top += 1;
+                        }
+                        return DlgProcResult::handled(self.outcome);
+                    }
                     let row = ((y - list_top) / LIST_ROW_H) as usize;
                     let idx = self.size_scroll_top + row;
                     if idx < self.sizes.len() {
-                        return self.handle_wm_command(CMB3, CBN_SELCHANGE, idx as isize);
+                        return self.handle_wm_command(CMB3, list_notify, idx as isize);
                     }
                 }
                 DlgProcResult::handled(self.outcome)
@@ -3034,5 +3062,254 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn interactive_mouse_font_style_size_effects_live_sample_and_ok_commit() {
+        use crate::ported::text_render::install_host_text_renderer;
+
+        fn mock_host_measure(text: &str, style: TextStyle) -> i32 {
+            let base = (style.size_px * 0.55).round().max(4.0) as i32;
+            let pitch = if style.mono { base + 2 } else { base };
+            (text.chars().count() as i32) * pitch
+        }
+
+        fn mock_host_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            style: TextStyle,
+            max_x: i32,
+        ) {
+            let h = buf.len() / (stride_px.max(1) * 4);
+            let glyph_h = (style.size_px.round() as i32).clamp(6, 28);
+            let adv = if style.mono {
+                (style.size_px * 0.55).round().max(4.0) as i32 + 2
+            } else {
+                (style.size_px * 0.55).round().max(4.0) as i32
+            };
+            let stroke = if style.bold { 2 } else { 1 };
+            let mut cx = x;
+            for ch in text.chars() {
+                if cx >= max_x {
+                    break;
+                }
+                if !ch.is_whitespace() {
+                    let slant_max = if style.italic { 2 } else { 0 };
+                    for dy in 0..glyph_h {
+                        let slant = if slant_max > 0 {
+                            (glyph_h - 1 - dy) * slant_max / glyph_h.max(1)
+                        } else {
+                            0
+                        };
+                        let py = y + dy;
+                        if py < 0 || py >= h as i32 {
+                            continue;
+                        }
+                        for dx in 0..stroke {
+                            let px = cx + slant + dx;
+                            if px >= 0 && px < max_x && px < stride_px as i32 {
+                                let off = (py as usize * stride_px + px as usize) * 4;
+                                if off + 4 <= buf.len() {
+                                    buf[off..off + 4].copy_from_slice(&rgba);
+                                }
+                            }
+                        }
+                    }
+                }
+                cx += adv;
+            }
+        }
+
+        let _host_guard = install_host_text_renderer(mock_host_draw, mock_host_measure);
+
+        let cf = ChooseFontW {
+            flags: CF_SCREENFONTS | CF_EFFECTS,
+            ..ChooseFontW::default()
+        };
+        let mut dlg = ChooseFontDialog::new(cf, 0x9200, DialogBaseUnits::TAHOMA_8).unwrap();
+        let (w, h) = dlg.client_dimensions();
+        let stc5_rect = dlg
+            .tree
+            .children
+            .iter()
+            .find(|c| c.control_id == STC5)
+            .unwrap()
+            .rect;
+
+        let click_lparam = |x: i32, y: i32| -> isize {
+            (((y as u32) << 16) | (x as u32 & 0xFFFF)) as isize
+        };
+        let sample_crop = |frame: &[u8]| -> Vec<u8> {
+            let mut out = Vec::new();
+            for y in stc5_rect.y..(stc5_rect.y + stc5_rect.h) {
+                for x in stc5_rect.x..(stc5_rect.x + stc5_rect.w) {
+                    let idx = ((y as usize) * (w as usize) + (x as usize)) * 4;
+                    out.extend_from_slice(&frame[idx..idx + 4]);
+                }
+            }
+            out
+        };
+        let diff_px = |a: &[u8], b: &[u8]| -> usize {
+            a.chunks_exact(4)
+                .zip(b.chunks_exact(4))
+                .filter(|(p, q)| p != q)
+                .count()
+        };
+
+        let sample_initial = sample_crop(&dlg.render_rgba32(w, h));
+
+        // 1. Click a fixed-pitch font family in CMB1 (Courier New) -> live AaBbYyZz sample updates.
+        let cmb1_rect = dlg
+            .tree
+            .children
+            .iter()
+            .find(|c| c.control_id == CMB1)
+            .unwrap()
+            .rect;
+        let courier_idx = dlg
+            .fonts
+            .iter()
+            .position(|f| f.face_name.eq_ignore_ascii_case("Courier New"))
+            .expect("Courier New should be in default catalog");
+        dlg.font_scroll_top = courier_idx.saturating_sub(1);
+        let courier_row = courier_idx - dlg.font_scroll_top;
+        let cmb1_y = cmb1_rect.y + SIMPLE_COMBO_EDIT_H + 2 + (courier_row as i32) * LIST_ROW_H + 4;
+        assert!(
+            dlg.handle_message(WM_LBUTTONDOWN, 0, click_lparam(cmb1_rect.x + 12, cmb1_y))
+                .handled
+        );
+        assert_eq!(dlg.working_log_font.face_name_str(), "Courier New");
+        let sample_after_font = sample_crop(&dlg.render_rgba32(w, h));
+        assert!(
+            diff_px(&sample_initial, &sample_after_font) > 10,
+            "selecting Courier New should visibly change AaBbYyZz sample preview"
+        );
+
+        // 2. Click Italic, Bold, Bold Italic in CMB2 -> live AaBbYyZz sample updates on each.
+        let cmb2_rect = dlg
+            .tree
+            .children
+            .iter()
+            .find(|c| c.control_id == CMB2)
+            .unwrap()
+            .rect;
+        let mut prev_sample = sample_after_font;
+        for (style_name, expect_weight, expect_italic) in [
+            ("Italic", FW_NORMAL, 1u8),
+            ("Bold", FW_BOLD, 0u8),
+            ("Bold Italic", FW_BOLD, 1u8),
+        ] {
+            let row = dlg
+                .styles
+                .iter()
+                .position(|s| s.name.eq_ignore_ascii_case(style_name))
+                .expect("standard style should exist");
+            let sy = cmb2_rect.y + SIMPLE_COMBO_EDIT_H + 2 + (row as i32) * LIST_ROW_H + 4;
+            assert!(
+                dlg.handle_message(WM_LBUTTONDOWN, 0, click_lparam(cmb2_rect.x + 12, sy))
+                    .handled
+            );
+            assert_eq!(dlg.working_log_font.lf_weight, expect_weight);
+            assert_eq!(dlg.working_log_font.lf_italic, expect_italic);
+            let cur_sample = sample_crop(&dlg.render_rgba32(w, h));
+            assert!(
+                diff_px(&prev_sample, &cur_sample) > 5,
+                "selecting style {style_name} should visibly change AaBbYyZz sample preview"
+            );
+            prev_sample = cur_sample;
+        }
+
+        // 3. Click a larger size (16 pt) in CMB3 -> live AaBbYyZz sample updates.
+        let cmb3_rect = dlg
+            .tree
+            .children
+            .iter()
+            .find(|c| c.control_id == CMB3)
+            .unwrap()
+            .rect;
+        let size16_idx = dlg.sizes.iter().position(|&pt| pt == 16).unwrap();
+        dlg.size_scroll_top = size16_idx.saturating_sub(2);
+        let size_row = size16_idx - dlg.size_scroll_top;
+        let cmb3_y = cmb3_rect.y + SIMPLE_COMBO_EDIT_H + 2 + (size_row as i32) * LIST_ROW_H + 4;
+        assert!(
+            dlg.handle_message(WM_LBUTTONDOWN, 0, click_lparam(cmb3_rect.x + 8, cmb3_y))
+                .handled
+        );
+        assert_eq!(dlg.working_point_size_tenths, 160);
+        let sample_after_size = sample_crop(&dlg.render_rgba32(w, h));
+        assert!(
+            diff_px(&prev_sample, &sample_after_size) > 10,
+            "selecting 16pt size should visibly change AaBbYyZz sample preview"
+        );
+
+        // 4. Click Strikeout (CHX1) and Underline (CHX2) checkboxes -> live toggle + sample diff.
+        let chx1_rect = dlg
+            .tree
+            .children
+            .iter()
+            .find(|c| c.control_id == CHX1)
+            .unwrap()
+            .rect;
+        assert!(
+            dlg.handle_message(
+                WM_LBUTTONDOWN,
+                0,
+                click_lparam(chx1_rect.x + 6, chx1_rect.y + 4),
+            )
+            .handled
+        );
+        assert_eq!(dlg.working_log_font.lf_strike_out, 1);
+        let sample_after_strike = sample_crop(&dlg.render_rgba32(w, h));
+        assert!(
+            diff_px(&sample_after_size, &sample_after_strike) > 10,
+            "toggling Strikeout should visibly draw strikeout line in AaBbYyZz sample"
+        );
+
+        let chx2_rect = dlg
+            .tree
+            .children
+            .iter()
+            .find(|c| c.control_id == CHX2)
+            .unwrap()
+            .rect;
+        assert!(
+            dlg.handle_message(
+                WM_LBUTTONDOWN,
+                0,
+                click_lparam(chx2_rect.x + 6, chx2_rect.y + 4),
+            )
+            .handled
+        );
+        assert_eq!(dlg.working_log_font.lf_underline, 1);
+        let sample_after_underline = sample_crop(&dlg.render_rgba32(w, h));
+        assert!(
+            diff_px(&sample_after_strike, &sample_after_underline) > 10,
+            "toggling Underline should visibly draw underline in AaBbYyZz sample"
+        );
+
+        // 5. Click OK (IDOK) -> commits full selected LOGFONTW.
+        let ok_rect = dlg
+            .tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDOK)
+            .unwrap()
+            .rect;
+        let ok_res = dlg.handle_message(
+            WM_LBUTTONDOWN,
+            0,
+            click_lparam(ok_rect.x + ok_rect.w / 2, ok_rect.y + ok_rect.h / 2),
+        );
+        assert_eq!(ok_res.outcome, ChooseFontOutcome::Ok);
+        assert_eq!(dlg.cf.log_font.face_name_str(), "Courier New");
+        assert_eq!(dlg.cf.log_font.lf_weight, FW_BOLD);
+        assert_eq!(dlg.cf.log_font.lf_italic, 1);
+        assert_eq!(dlg.cf.log_font.lf_strike_out, 1);
+        assert_eq!(dlg.cf.log_font.lf_underline, 1);
+        assert_eq!(dlg.cf.i_point_size, 160);
     }
 }

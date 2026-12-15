@@ -216,6 +216,9 @@ const REPRESENTATIVE_APPS = [
 	{ id: 'mspaint', cmd: 'mspaint.exe', label: 'Paint' },
 	{ id: 'taskmgr', cmd: 'taskmgr.exe', label: 'Task Manager' },
 	{ id: 'control', cmd: 'control.exe', label: 'Control Panel' },
+	{ id: 'regedit', cmd: 'regedit.exe', label: 'Registry Editor' },
+	{ id: 'cmd', cmd: 'cmd.exe', label: 'Command Prompt', allowDarkClient: true },
+	{ id: 'wordpad', cmd: 'wordpad.exe', label: 'WordPad' },
 ];
 
 const APP_CAPTURE_DEFAULT_W = 1024;
@@ -1148,7 +1151,8 @@ function captureAppPng(edition, cmd, width, height, basePng, appPng) {
 	};
 }
 
-function checkAppCorruption(appImg, bbox) {
+function checkAppCorruption(appImg, bbox, app = null) {
+	const allowDarkClient = Boolean(app && app.allowDarkClient);
 	const insetX = bbox.w > 24 ? 4 : 0;
 	const insetY = bbox.h > 24 ? 4 : 0;
 	const x0 = bbox.x + insetX;
@@ -1201,24 +1205,56 @@ function checkAppCorruption(appImg, bbox) {
 
 	const pureBlackRatio = Number((pureBlackPx / totalPx).toFixed(4));
 	const magentaRatio = Number((magentaPx / totalPx).toFixed(4));
-	const ok =
-		corruptMagentaTiles === 0 &&
-		magentaRatio < 0.01 &&
-		corruptBlackTiles === 0 &&
-		pureBlackRatio < 0.35;
+
+	let darkClientCheck = null;
+	let blackOk = corruptBlackTiles === 0 && pureBlackRatio < 0.35;
+	if (allowDarkClient) {
+		// Dark console apps (such as cmd.exe) intentionally render a black client background.
+		// Verify the client area below the title bar still renders crisp light prompt text
+		// rather than a dead solid-black window.
+		const clientX0 = bbox.x + Math.min(8, Math.floor(bbox.w * 0.05));
+		const clientY0 = bbox.y + Math.min(34, Math.floor(bbox.h * 0.2));
+		const clientW = Math.max(1, bbox.w - Math.min(16, Math.floor(bbox.w * 0.1)));
+		const clientH = Math.max(1, bbox.y + bbox.h - 6 - clientY0);
+		let brightTextPx = 0;
+		for (let y = clientY0; y < clientY0 + clientH; y++) {
+			const row = y * appImg.width;
+			for (let x = clientX0; x < clientX0 + clientW; x++) {
+				const p = (row + x) * 4;
+				const luma = 0.299 * appImg.rgba[p] + 0.587 * appImg.rgba[p + 1] + 0.114 * appImg.rgba[p + 2];
+				if (luma >= 140) brightTextPx++;
+			}
+		}
+		const clientTextEdge = regionEdgeEnergy(appImg, clientX0, clientY0, clientW, clientH);
+		const promptContrastOk =
+			brightTextPx >= 20 &&
+			clientTextEdge.highContrastEdges >= 30 &&
+			clientTextEdge.maxContrast >= 120;
+		darkClientCheck = {
+			brightTextPx,
+			clientHighContrastEdges: clientTextEdge.highContrastEdges,
+			clientMaxContrast: clientTextEdge.maxContrast,
+			promptContrastOk,
+		};
+		blackOk = pureBlackRatio < 0.96 && promptContrastOk;
+	}
+
+	const ok = corruptMagentaTiles === 0 && magentaRatio < 0.01 && blackOk;
 
 	return {
 		ok,
+		allowDarkClient,
 		pureBlackPx,
 		pureBlackRatio,
 		magentaPx,
 		magentaRatio,
 		corruptBlackTiles,
 		corruptMagentaTiles,
+		darkClientCheck,
 	};
 }
 
-function analyzeAppCapture(baseImg, appImg, edition) {
+function analyzeAppCapture(baseImg, appImg, edition, app = null) {
 	const w = appImg.width;
 	const h = appImg.height;
 	const tbH = edition.hasTaskbar ? edition.expectedTaskbarH : 0;
@@ -1284,7 +1320,7 @@ function analyzeAppCapture(baseImg, appImg, edition) {
 	const textEdge = regionEdgeEnergy(appImg, bbox.x, bbox.y, bbox.w, bbox.h);
 	const textContrastOk = textEdge.highContrastEdges >= 40 && textEdge.maxContrast >= 60;
 
-	const corruption = checkAppCorruption(appImg, bbox);
+	const corruption = checkAppCorruption(appImg, bbox, app);
 	const ok = diffFromDesktopOk && nonBlankOk && textContrastOk && corruption.ok;
 
 	return {
@@ -1484,7 +1520,7 @@ function main() {
 					});
 					continue;
 				}
-				const analysis = analyzeAppCapture(cap.baseImg, cap.appImg, edition);
+				const analysis = analyzeAppCapture(cap.baseImg, cap.appImg, edition, app);
 				if (!analysis.ok) appFailures++;
 				appResults.push({
 					edition: edition.id,

@@ -11374,23 +11374,26 @@ impl NativeWinEngine {
         }
 
         // Check live taskbar hover preview popup (click-to-focus card or Close X button).
+        // Classic/XP tooltip layouts are non-interactive and must not intercept clicks.
         if let Some(layout) = self.active_preview_layout.clone() {
-            match layout.hit_test(x, y) {
-                PreviewHit::CloseButton(win_id) => {
-                    self.close_window(win_id);
-                    self.hovered_taskbar_btn = None;
-                    self.active_preview_layout = None;
-                    self.active_preview_btn_idx = None;
-                    return;
+            if layout.visible && layout.style.has_thumbnails() {
+                match layout.hit_test(x, y) {
+                    PreviewHit::CloseButton(win_id) => {
+                        self.close_window(win_id);
+                        self.hovered_taskbar_btn = None;
+                        self.active_preview_layout = None;
+                        self.active_preview_btn_idx = None;
+                        return;
+                    }
+                    PreviewHit::Card(win_id) => {
+                        self.focus_window(win_id);
+                        self.hovered_taskbar_btn = None;
+                        self.active_preview_layout = None;
+                        self.active_preview_btn_idx = None;
+                        return;
+                    }
+                    PreviewHit::None => {}
                 }
-                PreviewHit::Card(win_id) => {
-                    self.focus_window(win_id);
-                    self.hovered_taskbar_btn = None;
-                    self.active_preview_layout = None;
-                    self.active_preview_btn_idx = None;
-                    return;
-                }
-                PreviewHit::None => {}
             }
         }
 
@@ -22108,7 +22111,7 @@ impl NativeWinEngine {
                             surf.height,
                             SdfRect::new(cr.x, cr.y, cr.w, cr.h),
                             SdfCornerRadii::uniform(4.0),
-                            SdfRgba::new(196, 43, 28, 255),
+                            SdfRgba::new(0xE8, 0x11, 0x23, 255),
                         );
                     }
                     draw_icon_glyph_ft_or_sdf(
@@ -22182,6 +22185,27 @@ impl NativeWinEngine {
                     surf.pixels[o + 1] = ((c >> 8) & 0xFF) as u8;
                     surf.pixels[o + 2] = (c & 0xFF) as u8;
                     surf.pixels[o + 3] = 255;
+                }
+            }
+            if layout.style.has_thumbnails() {
+                for (item_layout, cap) in layout.items.iter().zip(captured.iter()) {
+                    if cap.close_hovered && !item_layout.close_rect.is_empty() {
+                        let cr = item_layout.close_rect;
+                        surf.fill_rect(
+                            DwmRect::new(cr.x, cr.y, cr.w, cr.h),
+                            Rgba8::new(0xE8, 0x11, 0x23, 255),
+                        );
+                        draw_icon_glyph_ft_or_sdf(
+                            surf,
+                            FontStyle::SegoeFluentIcons,
+                            0xE8BB,
+                            UiGlyph::Close,
+                            DwmRect::new(cr.x, cr.y, cr.w, cr.h),
+                            9.0,
+                            1.3,
+                            Rgba8::new(255, 255, 255, 255),
+                        );
+                    }
                 }
             }
             for (rect, text, font_family, font_pt, color_argb) in &deferred_text {
@@ -27833,6 +27857,7 @@ impl Engine for NativeWinEngine {
             self.active_preview_layout = None;
             self.active_preview_btn_idx = None;
         } else {
+            let tb_y = self.height as i32 - self.taskbar_height();
             let targets = self.taskbar_hover_targets();
             if let Some(idx) = targets
                 .iter()
@@ -27840,11 +27865,15 @@ impl Engine for NativeWinEngine {
             {
                 self.hovered_taskbar_btn = Some(idx);
                 self.active_preview_btn_idx = Some(idx);
-            } else if self
-                .active_preview_layout
-                .as_ref()
-                .is_some_and(|l| l.visible && l.outer_rect.contains(self.mouse_x, self.mouse_y))
-            {
+            } else if self.active_preview_layout.as_ref().is_some_and(|l| {
+                l.visible
+                    && l.style.has_thumbnails()
+                    && (l.outer_rect.contains(self.mouse_x, self.mouse_y)
+                        || (self.mouse_x >= l.outer_rect.x
+                            && self.mouse_x < l.outer_rect.right()
+                            && self.mouse_y >= l.outer_rect.bottom()
+                            && self.mouse_y <= tb_y))
+            }) {
                 self.hovered_taskbar_btn = self.active_preview_btn_idx;
             } else {
                 self.hovered_taskbar_btn = None;
@@ -36575,5 +36604,189 @@ mod tests {
         assert!(run_eng.windows.iter().any(|w| w.app == NativeAppKind::RunDialog));
         send_key(&mut run_eng, 0x01); // Escape
         assert!(!run_eng.windows.iter().any(|w| w.app == NativeAppKind::RunDialog));
+    }
+
+    #[test]
+    fn taskbar_hover_thumbnail_preview_parity_and_edition_gating() {
+        // 1. Modern editions (Win7, Win8.1, Win10, Win11): live thumbnail preview popup,
+        //    click-to-focus/restore, red (#E81123) Close X hover highlight, click-X-to-close,
+        //    and strict viewport clamping.
+        for ed in [
+            WindowsEdition::Win7,
+            WindowsEdition::Win81,
+            WindowsEdition::Win10,
+            WindowsEdition::Win11,
+        ] {
+            let mut eng = NativeWinEngine::new(ed);
+            eng.captured_atlas = None;
+            eng.request_display_resize(1024, 768);
+            let win_id = eng.open_app(NativeAppKind::Notepad);
+
+            // Minimize the window so click-to-focus also proves restore works.
+            if let Some(w) = eng.windows.iter_mut().find(|w| w.id == win_id) {
+                w.minimized = true;
+            }
+            eng.focused_win = None;
+
+            let targets = eng.taskbar_hover_targets();
+            let (btn_rect, _) = targets
+                .iter()
+                .find(|(_, ids)| ids.contains(&win_id))
+                .cloned()
+                .unwrap_or_else(|| panic!("{ed:?}: Notepad taskbar target must exist"));
+
+            // Unhovered baseline frame
+            eng.mouse_abs(10, 10, 0);
+            let mut fb_base = Vec::new();
+            eng.render(&mut fb_base);
+            assert!(eng.active_preview_layout.is_none());
+
+            // Hover running taskbar button -> live thumbnail popup renders above button
+            eng.mouse_abs(btn_rect.x + btn_rect.w / 2, btn_rect.y + btn_rect.h / 2, 0);
+            let mut fb_hover = Vec::new();
+            let (fw, fh) = eng.render(&mut fb_hover);
+            assert_ne!(fb_base, fb_hover, "{ed:?}: hover preview must draw onto framebuffer");
+            let layout = eng
+                .active_preview_layout
+                .clone()
+                .unwrap_or_else(|| panic!("{ed:?}: expected active PreviewLayout"));
+            assert!(layout.visible, "{ed:?}: preview layout must be visible");
+            assert!(
+                layout.style.has_thumbnails(),
+                "{ed:?}: modern edition must use thumbnail style, got {:?}",
+                layout.style
+            );
+            assert_eq!(layout.items.len(), 1);
+            let item = layout.items[0];
+            assert_eq!(item.window_id, win_id);
+            assert!(!item.thumb_draw_rect.is_empty(), "{ed:?}: thumb_draw_rect must be non-empty");
+            assert!(!item.close_rect.is_empty(), "{ed:?}: close_rect must be non-empty");
+            assert!(
+                layout.outer_rect.x >= 0
+                    && layout.outer_rect.y >= 0
+                    && layout.outer_rect.right() <= fw as i32
+                    && layout.outer_rect.bottom() <= fh as i32,
+                "{ed:?}: preview card must clamp inside viewport: {:?}",
+                layout.outer_rect
+            );
+
+            // Hover Close X inside card -> must stay open and highlight red (#E81123)
+            let cx = item.close_rect.x + item.close_rect.w / 2;
+            let cy = item.close_rect.y + item.close_rect.h / 2;
+            eng.mouse_abs(cx, cy, 0);
+            let mut fb_close_hover = Vec::new();
+            eng.render(&mut fb_close_hover);
+            let has_red_highlight = (item.close_rect.y..item.close_rect.bottom()).any(|py| {
+                (item.close_rect.x..item.close_rect.right()).any(|px| {
+                    let [r, g, b, _] =
+                        fb_close_hover[(py as usize) * (fw as usize) + (px as usize)].to_le_bytes();
+                    r == 0xE8 && g == 0x11 && b == 0x23
+                })
+            });
+            assert!(
+                has_red_highlight,
+                "{ed:?}: hovering preview Close X must paint #E81123 red highlight"
+            );
+
+            // Click thumbnail card body -> restores + focuses window and dismisses preview
+            let bx = item.thumb_draw_rect.x + item.thumb_draw_rect.w / 2;
+            let by = item.thumb_draw_rect.y + item.thumb_draw_rect.h / 2;
+            eng.mouse_abs(bx, by, 1);
+            eng.mouse_abs(bx, by, 0);
+            let focused_win = eng.windows.iter().find(|w| w.id == win_id).expect("window still open");
+            assert!(!focused_win.minimized, "{ed:?}: clicking card must restore minimized window");
+            assert_eq!(eng.focused_win, Some(win_id), "{ed:?}: clicking card must focus window");
+            assert!(
+                eng.active_preview_layout.is_none(),
+                "{ed:?}: clicking card must dismiss preview"
+            );
+
+            // Re-hover taskbar button, then click Close X -> closes window cleanly
+            eng.mouse_abs(btn_rect.x + btn_rect.w / 2, btn_rect.y + btn_rect.h / 2, 0);
+            eng.render(&mut fb_hover);
+            let close_r = eng
+                .active_preview_layout
+                .as_ref()
+                .expect("preview re-opened")
+                .items[0]
+                .close_rect;
+            eng.mouse_abs(close_r.x + close_r.w / 2, close_r.y + close_r.h / 2, 1);
+            eng.mouse_abs(close_r.x + close_r.w / 2, close_r.y + close_r.h / 2, 0);
+            assert!(
+                eng.windows.iter().all(|w| w.id != win_id),
+                "{ed:?}: clicking Close X must close window cleanly"
+            );
+            assert!(
+                eng.active_preview_layout.is_none(),
+                "{ed:?}: clicking Close X must dismiss preview"
+            );
+
+            // Narrow viewport clamping check (480x320, left-edge Explorer button)
+            let mut narrow = NativeWinEngine::new(ed);
+            narrow.captured_atlas = None;
+            narrow.request_display_resize(480, 320);
+            let nw_id = narrow.open_app(NativeAppKind::Explorer);
+            let n_targets = narrow.taskbar_hover_targets();
+            let (nr, _) = n_targets
+                .iter()
+                .find(|(r, ids)| {
+                    ids.contains(&nw_id)
+                        && r.x >= 0
+                        && r.x + r.w / 2 < narrow.width as i32
+                })
+                .cloned()
+                .unwrap_or_else(|| panic!("{ed:?}: Explorer taskbar target must fit in narrow viewport"));
+            narrow.mouse_abs(nr.x + nr.w / 2, nr.y + nr.h / 2, 0);
+            let mut fb_n = Vec::new();
+            let (nw, nh) = narrow.render(&mut fb_n);
+            let n_layout = narrow
+                .active_preview_layout
+                .as_ref()
+                .unwrap_or_else(|| panic!("{ed:?}: narrow viewport preview layout"));
+            assert!(
+                n_layout.outer_rect.x >= 0
+                    && n_layout.outer_rect.y >= 0
+                    && n_layout.outer_rect.right() <= nw as i32
+                    && n_layout.outer_rect.bottom() <= nh as i32,
+                "{ed:?}: narrow preview card must stay strictly within {}x{}: {:?}",
+                nw,
+                nh,
+                n_layout.outer_rect
+            );
+        }
+
+        // 2. Classic and XP editions NEVER show thumbnail preview cards (tooltip-only).
+        for ed in [
+            WindowsEdition::Win95,
+            WindowsEdition::Win98,
+            WindowsEdition::WinMe,
+            WindowsEdition::Win2000,
+            WindowsEdition::WinXp,
+        ] {
+            let mut eng = NativeWinEngine::new(ed);
+            eng.captured_atlas = None;
+            eng.request_display_resize(1024, 768);
+            let win_id = eng.open_app(NativeAppKind::Notepad);
+            let targets = eng.taskbar_hover_targets();
+            let (btn_rect, _) = targets
+                .iter()
+                .find(|(_, ids)| ids.contains(&win_id))
+                .cloned()
+                .unwrap_or_else(|| panic!("{ed:?}: Notepad taskbar button must exist"));
+            eng.mouse_abs(btn_rect.x + btn_rect.w / 2, btn_rect.y + btn_rect.h / 2, 0);
+            let mut fb = Vec::new();
+            eng.render(&mut fb);
+            if let Some(layout) = eng.active_preview_layout.as_ref() {
+                assert!(
+                    !layout.style.has_thumbnails() && layout.style.is_tooltip(),
+                    "{ed:?}: Classic/XP must be tooltip-only, got {:?}",
+                    layout.style
+                );
+                for item in &layout.items {
+                    assert!(item.close_rect.is_empty(), "{ed:?}: tooltip must have no close button");
+                    assert!(item.thumb_draw_rect.is_empty(), "{ed:?}: tooltip must have no thumbnail");
+                }
+            }
+        }
     }
 }
