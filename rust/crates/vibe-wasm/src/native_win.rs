@@ -51,6 +51,8 @@ use vibe_win::ported::display_personalization::{
 use vibe_win::ported::dwm_snap_anim::{
 	self, DwmSnapLayoutsFlyout, Rect as DwmSnapRect, WindowsEdition as DwmSnapEdition,
 };
+use vibe_win::recomp::PxRect as AeroPxRect;
+use vibe_win::recomp::dwm::compositor::{AeroSnapEdition, AeroSnapState, AeroSnapZone};
 use vibe_win::ported::edition_app_variants::calc_variants::{
 	self, CalcEdition, HistoryPanelHit, IDC_HISTORY_TOGGLE, compute_calc_history_panel_layout,
 	compute_calc_layout, render_calc_variant_with_history_rgba32,
@@ -621,6 +623,23 @@ fn to_dwm_snap_edition(ed: WindowsEdition) -> DwmSnapEdition {
 		WindowsEdition::Win81 => DwmSnapEdition::Win81,
 		WindowsEdition::Win10 => DwmSnapEdition::Win10,
 		WindowsEdition::Win11 => DwmSnapEdition::Win11,
+	}
+}
+
+fn to_aero_snap_edition(ed: WindowsEdition) -> AeroSnapEdition {
+	match ed {
+		WindowsEdition::Win31 => AeroSnapEdition::Win31,
+		WindowsEdition::Win95 => AeroSnapEdition::Win95,
+		WindowsEdition::Win98 => AeroSnapEdition::Win98,
+		WindowsEdition::WinMe => AeroSnapEdition::WinMe,
+		WindowsEdition::WinNt4 => AeroSnapEdition::WinNt4,
+		WindowsEdition::Win2000 => AeroSnapEdition::Win2000,
+		WindowsEdition::WinXp => AeroSnapEdition::WinXp,
+		WindowsEdition::WinVista => AeroSnapEdition::Vista,
+		WindowsEdition::Win7 => AeroSnapEdition::Win7,
+		WindowsEdition::Win8 | WindowsEdition::Win81 => AeroSnapEdition::Win81,
+		WindowsEdition::Win10 => AeroSnapEdition::Win10,
+		WindowsEdition::Win11 => AeroSnapEdition::Win11,
 	}
 }
 
@@ -3840,6 +3859,24 @@ fn hit_test_resize_edges(bounds: Rect, x: i32, y: i32, edge: i32) -> u8 {
 	mask
 }
 
+fn resize_edges_cursor_code(edges: u8) -> u32 {
+	let near_l = (edges & RESIZE_EDGE_LEFT) != 0;
+	let near_r = (edges & RESIZE_EDGE_RIGHT) != 0;
+	let near_t = (edges & RESIZE_EDGE_TOP) != 0;
+	let near_b = (edges & RESIZE_EDGE_BOTTOM) != 0;
+	if (near_l && near_t) || (near_r && near_b) {
+		5 // sizenwse
+	} else if (near_r && near_t) || (near_l && near_b) {
+		6 // sizenesw
+	} else if near_l || near_r {
+		3 // sizewe
+	} else if near_t || near_b {
+		4 // sizens
+	} else {
+		0 // arrow
+	}
+}
+
 fn window_min_size(app: WasmAppKind) -> (i32, i32) {
 	match app {
 		WasmAppKind::TaskManager => (360, 280),
@@ -4022,6 +4059,8 @@ pub struct NativeWinWasm {
 	resizing: Option<WindowResizeState>,
 	maximized_drag_pending: Option<(u32, i32, i32)>,
 	last_titlebar_click: Option<(u32, f64, i32, i32)>,
+	aero_snap_state: AeroSnapState,
+	snap_preview_rect: Option<Rect>,
 	open_menubar: Option<MenuBarOpenState>,
 	painting_win: Option<u32>,
 	cmd_selecting_win: Option<u32>,
@@ -4197,6 +4236,8 @@ impl NativeWinWasm {
 			resizing: None,
 			maximized_drag_pending: None,
 			last_titlebar_click: None,
+			aero_snap_state: AeroSnapState::new(),
+			snap_preview_rect: None,
 			open_menubar: None,
 			painting_win: None,
 			cmd_selecting_win: None,
@@ -7133,6 +7174,10 @@ impl NativeWinWasm {
 		self.profile_menu.close_menu();
 		self.dragging = None;
 		self.resizing = None;
+		self.maximized_drag_pending = None;
+		self.last_titlebar_click = None;
+		self.aero_snap_state.clear();
+		self.snap_preview_rect = None;
 		self.dragging_icon = None;
 		self.desktop_marquee = None;
 		self.desktop_marquee_base_selection.clear();
@@ -9516,6 +9561,9 @@ impl NativeWinWasm {
 		if pos >= self.windows.len() {
 			return;
 		}
+		if !self.windows[pos].resizable && !self.windows[pos].maximized {
+			return;
+		}
 		let win_id = self.windows[pos].id;
 		let from_rect = self.effective_bounds(&self.windows[pos]);
 		if !self.windows[pos].maximized {
@@ -9528,6 +9576,15 @@ impl NativeWinWasm {
 		self.windows[pos].anim_from = Some((from_rect, to_rect, 0.0));
 		self.emit_exe_resize_event(win_id);
 		self.dirty = true;
+	}
+
+	fn aero_snap_work_area(&self) -> AeroPxRect {
+		AeroPxRect {
+			x: 0,
+			y: 0,
+			w: self.width as i32,
+			h: self.desktop_work_area_bottom().max(120),
+		}
 	}
 
 	fn supports_keyboard_aero_snap(&self) -> bool {
@@ -9846,6 +9903,9 @@ impl NativeWinWasm {
 		if self.locked {
 			return 0;
 		}
+		if let Some(rz) = self.resizing {
+			return resize_edges_cursor_code(rz.edges);
+		}
 		let x = self.pointer_x;
 		let y = self.pointer_y;
 		let tb_h = taskbar_height_for(self.edition);
@@ -9886,22 +9946,9 @@ impl NativeWinWasm {
 				continue;
 			}
 			if win.resizable && !win.maximized {
-				let edge = 5;
-				let near_l = (x - b.x) < edge;
-				let near_r = (b.x + b.w - 1 - x) < edge;
-				let near_t = (y - b.y) < edge;
-				let near_b = (b.y + b.h - 1 - y) < edge;
-				if (near_l && near_t) || (near_r && near_b) {
-					return 5; // sizenwse
-				}
-				if (near_r && near_t) || (near_l && near_b) {
-					return 6; // sizenesw
-				}
-				if near_l || near_r {
-					return 3; // sizewe
-				}
-				if near_t || near_b {
-					return 4; // sizens
+				let resize_edges = hit_test_resize_edges(b, x, y, 6);
+				if resize_edges != 0 {
+					return resize_edges_cursor_code(resize_edges);
 				}
 			}
 			let m = self.window_chrome_metrics(b, win.maximized);
@@ -10552,8 +10599,34 @@ impl NativeWinWasm {
 				}
 				self.dirty = true;
 			}
-			if self.dragging.is_some() {
-				self.dragging = None;
+			if let Some((win_id, _, _)) = self.dragging.take() {
+				if let Some(target) = self.snap_preview_rect.take() {
+					let is_max_zone = self.aero_snap_state.active_zone == AeroSnapZone::Maximize;
+					let mut resized = false;
+					if let Some(win) = self.windows.iter_mut().find(|w| w.id == win_id) {
+						if is_max_zone {
+							if let Some(orig) = win.pre_snap_bounds.take() {
+								win.bounds = orig;
+							}
+							win.maximized = true;
+							win.anim_from = None;
+							win.invalidate_frame_cache();
+							resized = true;
+						} else {
+							win.pre_snap_bounds.get_or_insert(win.bounds);
+							win.maximized = false;
+							win.bounds = target;
+							win.anim_from = None;
+							win.invalidate_frame_cache();
+							resized = true;
+						}
+					}
+					if resized {
+						self.emit_exe_resize_event(win_id);
+					}
+				}
+				self.aero_snap_state.clear();
+				self.snap_preview_rect = None;
 				self.dirty = true;
 			}
 			if self.resizing.is_some() {
@@ -11233,16 +11306,20 @@ impl NativeWinWasm {
 					let mut right = rz.start_bounds.x + rz.start_bounds.w;
 					let mut bottom = rz.start_bounds.y + rz.start_bounds.h;
 					if (rz.edges & RESIZE_EDGE_LEFT) != 0 {
-						left = (rz.start_bounds.x + dx).clamp(0, right - min_w);
+						let max_left = (right - min_w).clamp(0, (max_screen_w - 64).max(0));
+						left = (rz.start_bounds.x + dx).clamp(0, max_left);
 					}
 					if (rz.edges & RESIZE_EDGE_RIGHT) != 0 {
-						right = (rz.start_bounds.x + rz.start_bounds.w + dx).clamp(left + min_w, max_screen_w);
+						right = (rz.start_bounds.x + rz.start_bounds.w + dx)
+							.clamp(left + min_w, max_screen_w.max(left + min_w));
 					}
 					if (rz.edges & RESIZE_EDGE_TOP) != 0 {
-						top = (rz.start_bounds.y + dy).clamp(0, bottom - min_h);
+						let max_top = (bottom - min_h).clamp(0, (max_screen_h - 32).max(0));
+						top = (rz.start_bounds.y + dy).clamp(0, max_top);
 					}
 					if (rz.edges & RESIZE_EDGE_BOTTOM) != 0 {
-						bottom = (rz.start_bounds.y + rz.start_bounds.h + dy).clamp(top + min_h, max_screen_h);
+						bottom = (rz.start_bounds.y + rz.start_bounds.h + dy)
+							.clamp(top + min_h, max_screen_h.max(top + min_h));
 					}
 					let next = Rect::new(left, top, (right - left).max(min_w), (bottom - top).max(min_h));
 					if next != win.bounds {
@@ -11263,6 +11340,8 @@ impl NativeWinWasm {
 			if let Some((win_id, start_x, start_y)) = self.maximized_drag_pending {
 				if (self.pointer_x - start_x).abs() >= 4 || (self.pointer_y - start_y).abs() >= 4 {
 					self.maximized_drag_pending = None;
+					self.last_titlebar_click = None;
+					let work_bottom = self.desktop_work_area_bottom();
 					if let Some(pos) = self.windows.iter().position(|w| w.id == win_id) {
 						let max_b = self.effective_bounds(&self.windows[pos]);
 						let frac_x = ((self.pointer_x - max_b.x) as f32 / max_b.w.max(1) as f32).clamp(0.0, 1.0);
@@ -11270,28 +11349,92 @@ impl NativeWinWasm {
 						let new_x = (self.pointer_x as f32 - frac_x * orig_w as f32)
 							.round()
 							.clamp(0.0, (self.width as i32 - 64).max(0) as f32) as i32;
-						let new_y = (self.pointer_y - 14).clamp(0, (self.height as i32 - 48).max(0));
+						let new_y = (self.pointer_y - 14).clamp(0, (work_bottom - 32).max(0));
 						let win = &mut self.windows[pos];
 						win.maximized = false;
 						win.anim_from = None;
 						win.bounds.x = new_x;
 						win.bounds.y = new_y;
+						win.invalidate_frame_cache();
 						self.dragging = Some((win_id, self.pointer_x - new_x, self.pointer_y - new_y));
+						self.emit_exe_resize_event(win_id);
 						self.dirty = true;
 					}
 				}
 				return self.dirty;
 			}
-			if let Some((win_id, ox, oy)) = self.dragging {
+			if let Some((win_id, mut ox, mut oy)) = self.dragging {
+				let work_bottom = self.desktop_work_area_bottom();
+				let mut can_aero_snap = false;
+				let mut moved = false;
+				let mut unsnapped = false;
 				if let Some(win) = self.windows.iter_mut().find(|w| w.id == win_id) {
-					let nx = (self.pointer_x - ox).clamp(0, (self.width as i32 - 64).max(0));
-					let ny = (self.pointer_y - oy).clamp(0, (self.height as i32 - 48).max(0));
-					if win.bounds.x != nx || win.bounds.y != ny {
-						win.bounds.x = nx;
-						win.bounds.y = ny;
-						win.anim_from = None;
-						self.dirty = true;
+					if let Some(orig) = win.pre_snap_bounds {
+						let dx = (self.pointer_x - ox - win.bounds.x).abs();
+						let dy = (self.pointer_y - oy - win.bounds.y).abs();
+						if dx >= 4 || dy >= 4 {
+							let frac_x = (ox as f32 / win.bounds.w.max(1) as f32).clamp(0.05, 0.95);
+							ox = ((frac_x * orig.w as f32).round() as i32).clamp(24, (orig.w - 48).max(24));
+							oy = 14;
+							win.bounds.w = orig.w;
+							win.bounds.h = orig.h;
+							win.pre_snap_bounds = None;
+							win.bounds.x = (self.pointer_x - ox).clamp(0, (self.width as i32 - 64).max(0));
+							win.bounds.y = (self.pointer_y - oy).clamp(0, (work_bottom - 32).max(0));
+							win.anim_from = None;
+							win.invalidate_frame_cache();
+							self.dragging = Some((win_id, ox, oy));
+							moved = true;
+							unsnapped = true;
+							self.dirty = true;
+						}
+					} else {
+						let nx = (self.pointer_x - ox).clamp(0, (self.width as i32 - 64).max(0));
+						let ny = (self.pointer_y - oy).clamp(0, (work_bottom - 32).max(0));
+						if win.bounds.x != nx || win.bounds.y != ny {
+							win.bounds.x = nx;
+							win.bounds.y = ny;
+							win.anim_from = None;
+							moved = true;
+							self.dirty = true;
+						}
 					}
+					can_aero_snap = win.resizable && !win.maximized;
+				}
+				if unsnapped {
+					self.emit_exe_resize_event(win_id);
+				}
+				if moved {
+					self.last_titlebar_click = None;
+				}
+				if can_aero_snap {
+					let snap_ed = to_aero_snap_edition(self.edition);
+					let work_area = self.aero_snap_work_area();
+					let zone = self.aero_snap_state.update_drag_preview(
+						snap_ed,
+						win_id,
+						self.pointer_x,
+						self.pointer_y,
+						work_area,
+						None,
+					);
+					if zone.is_active() {
+						if self.aero_snap_state.progress == 0.0 {
+							self.aero_snap_state.tick_preview(40.0);
+						}
+						let tr = self.aero_snap_state.target_rect;
+						self.snap_preview_rect = Some(Rect::new(tr.x, tr.y, tr.w, tr.h));
+						self.dirty = true;
+					} else {
+						if self.snap_preview_rect.is_some() {
+							self.dirty = true;
+						}
+						self.aero_snap_state.clear();
+						self.snap_preview_rect = None;
+					}
+				} else {
+					self.aero_snap_state.clear();
+					self.snap_preview_rect = None;
 				}
 				return self.dirty;
 			}
@@ -16081,6 +16224,10 @@ impl NativeWinWasm {
 				self.mem_history[39] = (30 + (self.windows.len() as u8 * 3).min(40)).min(88);
 				self.dirty = true;
 			}
+			if self.aero_snap_state.visible && self.aero_snap_state.progress < 1.0 {
+				self.aero_snap_state.tick_preview(dt_ms as f32);
+				self.dirty = true;
+			}
 			for win in &mut self.windows {
 				if let Some((from, to, elapsed)) = win.anim_from {
 					let next = elapsed + dt_ms as f32;
@@ -18534,6 +18681,17 @@ impl NativeWinWasm {
 			}
 		}
 
+		if self.aero_snap_state.visible && self.aero_snap_state.active_zone.is_active() {
+			let fw = self.framebuffer.width as usize;
+			let fh = self.framebuffer.height as usize;
+			self.aero_snap_state.render_snap_preview_rgba32(
+				&mut self.framebuffer.pixels,
+				fw,
+				fh,
+				to_aero_snap_edition(self.edition),
+			);
+		}
+
 		if self.edition == WindowsEdition::Win11 && self.snap_layouts_flyout.open {
 			if let Some(wid) = self.snap_layouts_win {
 				if self
@@ -20563,6 +20721,8 @@ impl NativeWinWasm {
 		self.resizing = None;
 		self.maximized_drag_pending = None;
 		self.last_titlebar_click = None;
+		self.aero_snap_state.clear();
+		self.snap_preview_rect = None;
 		self.open_menubar = None;
 		self.painting_win = None;
 		self.cmd_selecting_win = None;
@@ -34542,6 +34702,165 @@ mod tests {
 			leg.handle_key(0x34, false);
 			leg.handle_key(0xE05B, false);
 			assert!(!leg.emoji_picker_open, "{legacy_ed:?}: Win+. must NOT open modern Emoji Picker");
+		}
+	}
+
+	#[test]
+	fn window_resize_8_edges_titlebar_dblclick_and_aero_snap() {
+		// 1. All 8 resize edges/corners cursor shapes + SE and W interactive resize + min-size clamp.
+		let mut host = NativeWinWasm::new(WindowsEdition::Win11, 1024, 768);
+		let work_bottom = host.desktop_work_area_bottom();
+		let wid = host.launch_app(WasmAppKind::Notepad);
+		let orig = Rect::new(200, 140, 480, 320);
+		if let Some(w) = host.windows.iter_mut().find(|w| w.id == wid) {
+			w.bounds = orig;
+			w.anim_from = None;
+		}
+		let (min_w, _min_h) = window_min_size(WasmAppKind::Notepad);
+
+		// Verify all 8 resize hit zones report the correct Win32 cursor code on hover:
+		// 3=SIZEWE, 4=SIZENS, 5=SIZENWSE, 6=SIZENESW.
+		let edge_probes = [
+			(orig.x + orig.w / 2, orig.y + 1, 4),
+			(orig.x + orig.w / 2, orig.y + orig.h - 2, 4),
+			(orig.x + 1, orig.y + orig.h / 2, 3),
+			(orig.x + orig.w - 2, orig.y + orig.h / 2, 3),
+			(orig.x + 1, orig.y + 1, 5),
+			(orig.x + orig.w - 2, orig.y + orig.h - 2, 5),
+			(orig.x + orig.w - 2, orig.y + 1, 6),
+			(orig.x + 1, orig.y + orig.h - 2, 6),
+		];
+		for (px, py, want_code) in edge_probes {
+			host.handle_mouse(px, py, 0);
+			assert_eq!(
+				host.cursor_code(),
+				want_code,
+				"hover at ({px},{py}) must report cursor code {want_code}"
+			);
+		}
+
+		// Resize from bottom-right (SE) corner by (+90, +60).
+		let se_x = orig.x + orig.w - 2;
+		let se_y = orig.y + orig.h - 2;
+		host.handle_mouse(se_x, se_y, 1);
+		assert_eq!(host.cursor_code(), 5);
+		host.handle_mouse(se_x + 90, se_y + 60, 1);
+		host.handle_mouse(se_x + 90, se_y + 60, 0);
+		let after_se = host.windows.iter().find(|w| w.id == wid).unwrap().bounds;
+		assert_eq!(after_se, Rect::new(orig.x, orig.y, orig.w + 90, orig.h + 60));
+
+		// Resize from left (W) border rightward past min-width clamp.
+		let w_x = after_se.x + 1;
+		let w_y = after_se.y + after_se.h / 2;
+		host.handle_mouse(w_x, w_y, 1);
+		assert_eq!(host.cursor_code(), 3);
+		host.handle_mouse(w_x + 500, w_y, 1);
+		host.handle_mouse(w_x + 500, w_y, 0);
+		let after_w_min = host.windows.iter().find(|w| w.id == wid).unwrap().bounds;
+		assert_eq!(after_w_min.w, min_w, "W border resize must clamp to min_w={min_w}");
+		assert_eq!(
+			after_w_min.x + after_w_min.w,
+			after_se.x + after_se.w,
+			"W border resize must keep right edge pinned"
+		);
+		assert!(after_w_min.x >= 0 && after_w_min.x < host.width as i32);
+		assert!(after_w_min.y >= 0 && after_w_min.y < work_bottom);
+
+		// Resize from left (W) border leftward by -80px.
+		let w2_x = after_w_min.x + 1;
+		let w2_y = after_w_min.y + after_w_min.h / 2;
+		host.handle_mouse(w2_x, w2_y, 1);
+		host.handle_mouse(w2_x - 80, w2_y, 1);
+		host.handle_mouse(w2_x - 80, w2_y, 0);
+		let after_w_grow = host.windows.iter().find(|w| w.id == wid).unwrap().bounds;
+		assert_eq!(after_w_grow.x, after_w_min.x - 80);
+		assert_eq!(after_w_grow.w, after_w_min.w + 80);
+
+		// 2. Titlebar double-click Maximize -> full work area, double-click again -> exact pre-maximize bounds.
+		let pre_dbl = after_w_grow;
+		let tx = pre_dbl.x + 120;
+		let ty = pre_dbl.y + 14;
+		host.handle_mouse(tx, ty, 1);
+		host.handle_mouse(tx, ty, 0);
+		assert!(!host.windows.iter().find(|w| w.id == wid).unwrap().maximized);
+		host.tick(100.0);
+		host.handle_mouse(tx + 1, ty, 1);
+		host.handle_mouse(tx + 1, ty, 0);
+		host.tick(200.0);
+		{
+			let w = host.windows.iter().find(|w| w.id == wid).unwrap();
+			assert!(w.maximized);
+			assert_eq!(host.effective_bounds(w), Rect::new(0, 0, 1024, work_bottom));
+		}
+		// Double-click maximized titlebar to restore exact pre-maximize bounds.
+		host.handle_mouse(400, 14, 1);
+		host.handle_mouse(400, 14, 0);
+		host.tick(100.0);
+		host.handle_mouse(401, 14, 1);
+		host.handle_mouse(401, 14, 0);
+		host.tick(200.0);
+		{
+			let w = host.windows.iter().find(|w| w.id == wid).unwrap();
+			assert!(!w.maximized);
+			assert_eq!(host.effective_bounds(w), pre_dbl);
+		}
+
+		// 3. Win11 & Win7: Aero Snap drag-to-top Maximize & drag-down Unmaximize.
+		for ed in [WindowsEdition::Win11, WindowsEdition::Win7] {
+			let mut snap_host = NativeWinWasm::new(ed, 1024, 768);
+			let wb = snap_host.desktop_work_area_bottom();
+			let swid = snap_host.launch_app(WasmAppKind::Notepad);
+			let sb = Rect::new(220, 120, 500, 340);
+			if let Some(w) = snap_host.windows.iter_mut().find(|w| w.id == swid) {
+				w.bounds = sb;
+				w.anim_from = None;
+			}
+			// Drag titlebar to top screen edge (y <= 2) -> Aero Snap preview -> maximizes on release.
+			snap_host.handle_mouse(sb.x + 140, sb.y + 14, 1);
+			snap_host.handle_mouse(500, 1, 1);
+			assert_eq!(
+				snap_host.snap_preview_rect,
+				Some(Rect::new(0, 0, 1024, wb)),
+				"{ed:?}: dragging to y <= 2 must preview full-work-area Aero Snap outline"
+			);
+			snap_host.handle_mouse(500, 1, 0);
+			{
+				let w = snap_host.windows.iter().find(|w| w.id == swid).unwrap();
+				assert!(w.maximized, "{ed:?}: releasing at y <= 2 must maximize window");
+				assert_eq!(snap_host.effective_bounds(w), Rect::new(0, 0, 1024, wb));
+			}
+			assert!(snap_host.snap_preview_rect.is_none());
+
+			// Drag maximized titlebar downward by 16px (>= 8px) -> un-maximizes smoothly under cursor.
+			let grab_x = 512;
+			let grab_y = 14;
+			snap_host.handle_mouse(grab_x, grab_y, 1);
+			snap_host.handle_mouse(grab_x, grab_y + 16, 1);
+			{
+				let w = snap_host.windows.iter().find(|w| w.id == swid).unwrap();
+				assert!(!w.maximized, "{ed:?}: dragging maximized titlebar down must un-maximize");
+				assert_eq!((w.bounds.w, w.bounds.h), (sb.w, sb.h));
+				assert!(w.bounds.x <= grab_x && grab_x <= w.bounds.x + w.bounds.w);
+			}
+			snap_host.handle_mouse(grab_x, grab_y + 16, 0);
+		}
+
+		// 4. WinXP: dragging to top edge (y <= 2) must NOT Aero-Snap or maximize.
+		let mut xp = NativeWinWasm::new(WindowsEdition::WinXp, 1024, 768);
+		let xwid = xp.launch_app(WasmAppKind::Notepad);
+		let xb = Rect::new(220, 120, 500, 340);
+		if let Some(w) = xp.windows.iter_mut().find(|w| w.id == xwid) {
+			w.bounds = xb;
+			w.anim_from = None;
+		}
+		xp.handle_mouse(xb.x + 140, xb.y + 14, 1);
+		xp.handle_mouse(500, 1, 1);
+		assert!(xp.snap_preview_rect.is_none(), "WinXP must NOT preview Aero Snap on top-edge drag");
+		xp.handle_mouse(500, 1, 0);
+		{
+			let w = xp.windows.iter().find(|w| w.id == xwid).unwrap();
+			assert!(!w.maximized, "WinXP must NOT maximize on top-edge drag");
+			assert_eq!((w.bounds.w, w.bounds.h), (xb.w, xb.h));
 		}
 	}
 }

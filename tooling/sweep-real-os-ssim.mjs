@@ -232,6 +232,8 @@ const REPRESENTATIVE_APPS = [
 	{ id: 'snippingtool', cmd: 'snippingtool.exe', label: 'Snipping Tool' },
 	{ id: 'diskmgmt', cmd: 'diskmgmt.msc', label: 'Disk Management' },
 	{ id: 'spider', cmd: 'spider.exe', label: 'Spider Solitaire' },
+	{ id: 'mplay32', cmd: 'mplay32.exe', label: 'Media Player' },
+	{ id: 'msconfig', cmd: 'msconfig.exe', label: 'System Configuration' },
 ];
 
 const APP_CAPTURE_DEFAULT_W = 1024;

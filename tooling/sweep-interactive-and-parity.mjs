@@ -1012,6 +1012,127 @@ function runSection1Interactive() {
 			String(err),
 		);
 	}
+
+	// 1i. Clipboard History (Win+V) & Emoji Picker (Win+.) Flyouts across win11, win10, win7, and winxp
+	try {
+		const flyoutFailures = [];
+		const editionEvidence = [];
+		const W = 1280;
+		const H = 720;
+		const editions = [
+			{ id: 'win11', tbH: 48, expectModernFlyouts: true },
+			{ id: 'win10', tbH: 40, expectModernFlyouts: true },
+			{ id: 'win7', tbH: 40, expectModernFlyouts: false },
+			{ id: 'winxp', tbH: 30, expectModernFlyouts: false },
+		];
+
+		for (const cfg of editions) {
+			const s = createWasmSession(cfg.id, W, H);
+			const frameClean = s.renderCopy();
+			const workH = H - cfg.tbH;
+			// Probe the bottom-right desktop flyout zone (340x376 / 340x320 panels anchored at right edge above taskbar),
+			// clear of the left-side Start menu if Win key toggles it on legacy editions.
+			const probeX = W - 400;
+			const probeY = Math.max(0, workH - 420);
+			const probeW = 400;
+			const probeH = workH - probeY;
+
+			// 1) Win+V (0x5B + 0x2F): Clipboard History flyout
+			s.key(0x5b, true);
+			s.key(0x2f, true);
+			s.tick(16);
+			s.key(0x2f, false);
+			s.key(0x5b, false);
+			s.tick(16);
+			const frameAfterClip = s.renderCopy();
+			const clipDiff = diffRegion(frameClean, frameAfterClip, probeX, probeY, probeW, probeH, 6);
+
+			// Dismiss with Escape (0x01)
+			s.tapKey(0x01);
+			s.tick(16);
+			const frameAfterClipEsc = s.renderCopy();
+			const clipEscResidual = diffRegion(frameClean, frameAfterClipEsc, 0, 0, W, H, 2);
+
+			// 2) Win+. (0x5B + 0x34): Emoji & Symbols Picker flyout
+			s.key(0x5b, true);
+			s.key(0x34, true);
+			s.tick(16);
+			s.key(0x34, false);
+			s.key(0x5b, false);
+			s.tick(16);
+			const frameAfterEmoji = s.renderCopy();
+			const emojiDiff = diffRegion(frameClean, frameAfterEmoji, probeX, probeY, probeW, probeH, 6);
+
+			// Dismiss with Escape (0x01)
+			s.tapKey(0x01);
+			s.tick(16);
+			const frameAfterEmojiEsc = s.renderCopy();
+			const emojiEscResidual = diffRegion(frameClean, frameAfterEmojiEsc, 0, 0, W, H, 2);
+
+			editionEvidence.push({
+				edition: cfg.id,
+				probeRect: { x: probeX, y: probeY, w: probeW, h: probeH },
+				clipDiffPx: clipDiff.changed,
+				clipEscResidualPx: clipEscResidual.changed,
+				emojiDiffPx: emojiDiff.changed,
+				emojiEscResidualPx: emojiEscResidual.changed,
+			});
+
+			if (cfg.expectModernFlyouts) {
+				if (clipDiff.changed < 500) {
+					flyoutFailures.push(
+						`${cfg.id}: Win+V did not open Clipboard History flyout (diffPx=${clipDiff.changed})`,
+					);
+				}
+				if (clipEscResidual.changed > 0) {
+					flyoutFailures.push(
+						`${cfg.id}: Escape did not cleanly dismiss Clipboard History flyout (${clipEscResidual.changed} residual px)`,
+					);
+				}
+				if (emojiDiff.changed < 500) {
+					flyoutFailures.push(
+						`${cfg.id}: Win+. did not open Emoji & Symbols Picker flyout (diffPx=${emojiDiff.changed})`,
+					);
+				}
+				if (emojiEscResidual.changed > 0) {
+					flyoutFailures.push(
+						`${cfg.id}: Escape did not cleanly dismiss Emoji & Symbols Picker flyout (${emojiEscResidual.changed} residual px)`,
+					);
+				}
+			} else {
+				if (clipDiff.changed > 0) {
+					flyoutFailures.push(
+						`${cfg.id}: Win+V unexpectedly altered flyout zone on legacy edition (${clipDiff.changed} changed px)`,
+					);
+				}
+				if (emojiDiff.changed > 0) {
+					flyoutFailures.push(
+						`${cfg.id}: Win+. unexpectedly altered flyout zone on legacy edition (${emojiDiff.changed} changed px)`,
+					);
+				}
+			}
+			s.destroy();
+		}
+
+		record(
+			SECTION,
+			'1i-clipboard-history-and-emoji-picker',
+			'Clipboard History (Win+V) & Emoji Picker (Win+.) flyouts + Esc dismiss',
+			flyoutFailures.length === 0,
+			flyoutFailures.length === 0
+				? 'Win+V and Win+. opened flyouts and Esc restored 0 residual px on win11/win10; win7/winxp stayed historically clean (0 changed px)'
+				: flyoutFailures.join('; '),
+			{ editions: editionEvidence, failures: flyoutFailures },
+		);
+	} catch (err) {
+		record(
+			SECTION,
+			'1i-clipboard-history-and-emoji-picker',
+			'Clipboard History (Win+V) & Emoji Picker (Win+.) flyouts + Esc dismiss',
+			false,
+			String(err),
+		);
+	}
 }
 
 // ---------------------------------------------------------------------------
