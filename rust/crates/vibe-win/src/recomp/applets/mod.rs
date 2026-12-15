@@ -15,4 +15,5 @@ pub mod winxp_osk;
 pub mod winxp_pinball;
 pub mod winxp_sndvol32;
 pub mod winxp_spider;
+pub mod winxp_winhlp32;
 pub mod winxp_winver;

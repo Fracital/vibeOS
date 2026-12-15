@@ -40,6 +40,7 @@ globalThis.window ??= globalThis;
 globalThis.document ??= { createElement: () => ({}), addEventListener: () => {}, removeEventListener: () => {} };
 
 const {
+	OpfsNativeWinSnapshotStorage,
 	VibeNativeWinSession,
 	cursorEraSetForVm,
 	filterClearType3xRowToRgba,
@@ -50,6 +51,7 @@ const {
 	thresholdAliased1BitAtlasRgba,
 	wallpaperUrlForEdition,
 } = await import('./vibeNativeWinSession.ts');
+const { VibeRustSession } = await import('./vibeRustEngine.ts');
 const { vbOsIconFile } = await import('./model.ts');
 const { join } = await import('node:path');
 
@@ -758,4 +760,225 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 		globalThis.requestAnimationFrame = prevRaf;
 		globalThis.cancelAnimationFrame = prevCancelRaf;
 	}
+});
+
+test('VibeNativeWinSession saveNativeSnapshot and restoreNativeSnapshot copy WASM memory and roundtrip via saveState/restoreState', async () => {
+	const mem = new WebAssembly.Memory({ initial: 4 });
+	const memU8 = new Uint8Array(mem.buffer);
+	const vbs2Payload = new Uint8Array([0x56, 0x42, 0x53, 0x32, 0x01, 0x00, 0x02, 0x00, 0xde, 0xad, 0xbe, 0xef]);
+	const snapOffset = 512;
+	memU8.set(vbs2Payload, snapOffset);
+
+	let nextAlloc = 2048;
+	const allocs = [];
+	const frees = [];
+	let restoredBytes = null;
+	let wasmW = 1024;
+	let wasmH = 768;
+
+	const session = new VibeNativeWinSession({
+		id: 'test-native-vbs2-roundtrip',
+		name: 'Windows XP',
+		presetKey: 'vibedos-winxp',
+		osFamily: 'win2k',
+		memoryMb: 512,
+		cpuCount: 2,
+		audioEnabled: false,
+	});
+	session.wasm = {
+		memory: mem,
+		vibe_alloc: (len) => {
+			const ptr = nextAlloc;
+			nextAlloc += len + 16;
+			allocs.push({ ptr, len });
+			return ptr;
+		},
+		vibe_free: (ptr, len) => {
+			frees.push({ ptr, len });
+		},
+		vibe_native_win_width: () => wasmW,
+		vibe_native_win_height: () => wasmH,
+		vibe_native_win_save_snapshot: () => vbs2Payload.byteLength,
+		vibe_native_win_snapshot_ptr: () => snapOffset,
+		vibe_native_win_restore_snapshot: (_h, ptr, len) => {
+			restoredBytes = new Uint8Array(mem.buffer, ptr, len).slice();
+			wasmW = 1280;
+			wasmH = 800;
+			return 0;
+		},
+	};
+	session.handle = 7;
+
+	const saved = session.saveNativeSnapshot();
+	assert.ok(saved instanceof Uint8Array);
+	assert.deepEqual(Array.from(saved), Array.from(vbs2Payload));
+
+	// Mutating WASM linear memory after save must not alter the returned snapshot copy.
+	memU8.fill(0, snapOffset, snapOffset + vbs2Payload.byteLength);
+	assert.deepEqual(Array.from(saved), Array.from(vbs2Payload));
+
+	assert.equal(session.restoreNativeSnapshot(saved), true);
+	assert.deepEqual(Array.from(restoredBytes), Array.from(vbs2Payload));
+	assert.deepEqual(session.getNativeDisplaySize(), { width: 1280, height: 800, isGraphical: true });
+	assert.equal(allocs.length, 1);
+	assert.deepEqual(frees, allocs);
+
+	// saveState / restoreState delegate cleanly to the VBS2 native snapshot ABI.
+	memU8.set(vbs2Payload, snapOffset);
+	const stateBuf = await session.saveState();
+	assert.ok(stateBuf instanceof ArrayBuffer);
+	assert.deepEqual(Array.from(new Uint8Array(stateBuf)), Array.from(vbs2Payload));
+	await session.restoreState(stateBuf);
+	assert.equal(allocs.length, 2);
+	assert.deepEqual(frees, allocs);
+});
+
+test('VibeNativeWinSession handles zero-length, out-of-bounds, and corrupt VBS2 snapshots safely', async () => {
+	const mem = new WebAssembly.Memory({ initial: 1 });
+	let allocCalls = 0;
+	let freeCalls = 0;
+	let restoreCalls = 0;
+	let saveLen = 0;
+	let savePtr = 128;
+	let restoreRc = -1;
+	let allocResult = 1024;
+
+	const session = new VibeNativeWinSession({
+		id: 'test-native-vbs2-errors',
+		name: 'Windows 7',
+		presetKey: 'vibedos-tiny7',
+		osFamily: 'win7',
+		memoryMb: 512,
+		cpuCount: 2,
+		audioEnabled: false,
+	});
+	session.wasm = {
+		memory: mem,
+		vibe_alloc: () => {
+			allocCalls++;
+			return allocResult;
+		},
+		vibe_free: () => {
+			freeCalls++;
+		},
+		vibe_native_win_save_snapshot: () => saveLen,
+		vibe_native_win_snapshot_ptr: () => savePtr,
+		vibe_native_win_restore_snapshot: () => {
+			restoreCalls++;
+			return restoreRc;
+		},
+	};
+	session.handle = 3;
+
+	// Zero-length save returns null.
+	saveLen = 0;
+	assert.equal(session.saveNativeSnapshot(), null);
+
+	// Null pointer save returns null.
+	saveLen = 16;
+	savePtr = 0;
+	assert.equal(session.saveNativeSnapshot(), null);
+
+	// Out-of-bounds pointer+length save returns null.
+	saveLen = 64;
+	savePtr = mem.buffer.byteLength - 8;
+	assert.equal(session.saveNativeSnapshot(), null);
+
+	// Zero-length restore returns false without touching WASM allocator.
+	assert.equal(session.restoreNativeSnapshot(new Uint8Array(0)), false);
+	assert.equal(allocCalls, 0);
+	assert.equal(restoreCalls, 0);
+
+	// Corrupt payload rejected by WASM (rc = -1) returns false and frees allocated buffer.
+	restoreRc = -1;
+	assert.equal(session.restoreNativeSnapshot(new Uint8Array([0x00, 0x01, 0x02, 0x03])), false);
+	assert.equal(allocCalls, 1);
+	assert.equal(restoreCalls, 1);
+	assert.equal(freeCalls, 1);
+
+	// Allocator OOM (ptr = 0) returns false cleanly without calling restore or free.
+	allocResult = 0;
+	assert.equal(session.restoreNativeSnapshot(new Uint8Array([0x56, 0x42, 0x53, 0x32])), false);
+	assert.equal(allocCalls, 2);
+	assert.equal(restoreCalls, 1);
+	assert.equal(freeCalls, 1);
+
+	// Empty ArrayBuffer passed to restoreState rejects cleanly.
+	await assert.rejects(() => session.restoreState(new ArrayBuffer(0)), /non-empty VBS2/);
+});
+
+test('VibeNativeWinSession and VibeRustSession gracefully fall back when snapshot WASM exports are missing', () => {
+	const mem = new WebAssembly.Memory({ initial: 1 });
+	const session = new VibeNativeWinSession({
+		id: 'test-native-missing-exports',
+		name: 'Windows 10',
+		presetKey: 'vibedos-tiny10',
+		osFamily: 'win10',
+		memoryMb: 512,
+		cpuCount: 2,
+		audioEnabled: false,
+	});
+	// Simulate an older cached vibe-core.wasm without VBS2 snapshot exports.
+	session.wasm = {
+		memory: mem,
+		vibe_alloc: () => 256,
+		vibe_free: () => {},
+	};
+	session.handle = 5;
+
+	assert.equal(session.saveNativeSnapshot(), null);
+	assert.equal(session.restoreNativeSnapshot(new Uint8Array([0x56, 0x42, 0x53, 0x32])), false);
+
+	const rustSession = new VibeRustSession({
+		id: 'test-rust-no-native-snap',
+		name: 'MS-DOS 6.22',
+		presetKey: 'vibedos-msdos',
+		osFamily: 'dos',
+		memoryMb: 16,
+		cpuCount: 1,
+		audioEnabled: false,
+	});
+	assert.equal(rustSession.saveNativeSnapshot(), null);
+	assert.equal(rustSession.restoreNativeSnapshot(new Uint8Array([0x56, 0x42, 0x53, 0x32])), false);
+});
+
+test('OpfsNativeWinSnapshotStorage falls back to in-memory storage when OPFS throws SecurityError and roundtrips persisted snapshots', async () => {
+	const storage = new OpfsNativeWinSnapshotStorage(async () => {
+		throw new DOMException('OPFS blocked in Private Browsing', 'SecurityError');
+	});
+
+	const mem = new WebAssembly.Memory({ initial: 2 });
+	const payload = new Uint8Array([0x56, 0x42, 0x53, 0x32, 0x02, 0x00, 0xaa, 0x55, 0x10, 0x20]);
+	new Uint8Array(mem.buffer, 256, payload.byteLength).set(payload);
+	let restored = null;
+
+	const session = new VibeNativeWinSession({
+		id: 'test-opfs-fallback-vm',
+		name: 'Windows 11',
+		presetKey: 'vibedos-tiny11',
+		osFamily: 'win11',
+		memoryMb: 512,
+		cpuCount: 2,
+		audioEnabled: false,
+	});
+	session.nativeSnapshotStorage = storage;
+	session.wasm = {
+		memory: mem,
+		vibe_alloc: () => 1024,
+		vibe_free: () => {},
+		vibe_native_win_save_snapshot: () => payload.byteLength,
+		vibe_native_win_snapshot_ptr: () => 256,
+		vibe_native_win_restore_snapshot: (_h, ptr, len) => {
+			restored = new Uint8Array(mem.buffer, ptr, len).slice();
+			return 0;
+		},
+	};
+	session.handle = 9;
+
+	assert.equal(await session.persistNativeSnapshot(), true);
+	assert.equal(await session.restorePersistedNativeSnapshot(), true);
+	assert.deepEqual(Array.from(restored), Array.from(payload));
+
+	assert.equal(await session.clearPersistedNativeSnapshot(), true);
+	assert.equal(await session.restorePersistedNativeSnapshot(), false);
 });

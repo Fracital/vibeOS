@@ -1098,72 +1098,88 @@ impl CaptionButtons {
     }
 }
 
-/// Minimal 5x7 uppercase/ASCII bitmap rasterizer for zero-dependency caption/tray text.
+/// Renders caption/tray text into `surface` via `crate::ported::text_render::draw_text_rgba32`
+/// (host TrueType when registered, shared fallback otherwise), strictly clipped to `clip`.
 pub fn draw_ascii_text(
     surface: &mut RgbaSurface,
     clip: Rect,
-    mut x: i32,
+    x: i32,
     y: i32,
     text: &str,
     color: u32,
 ) {
-    for ch in text.bytes() {
-        if x >= clip.right {
-            break;
-        }
-        let glyph = ascii_glyph_5x7(ch);
-        for (row_idx, &bits) in glyph.iter().enumerate() {
-            let py = y + row_idx as i32;
-            if py < clip.top || py >= clip.bottom {
-                continue;
-            }
-            for col in 0..5 {
-                if (bits & (1 << (4 - col))) != 0 {
-                    let px = x + col;
-                    if px >= clip.left && px < clip.right {
-                        surface.set_pixel(px, py, color);
-                    }
-                }
-            }
-        }
-        x += 6;
+    let alpha = rgba_a(color);
+    if text.is_empty() || surface.width == 0 || surface.height == 0 || alpha == 0 {
+        return;
     }
-}
 
-fn ascii_glyph_5x7(b: u8) -> [u8; 7] {
-    match b.to_ascii_uppercase() {
-        b'0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
-        b'1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        b'2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
-        b'3' => [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
-        b'4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
-        b'5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
-        b'6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
-        b'7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-        b'8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
-        b'9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
-        b':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
-        b'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        b'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
-        b'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
-        b'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
-        b'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
-        b'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
-        b'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
-        b'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        b'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        b'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
-        b'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
-        b'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
-        b'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        b'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
-        b'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
-        b'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
-        b'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        b'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        b'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
-        b' ' => [0; 7],
-        _ => [0x0E, 0x11, 0x01, 0x06, 0x04, 0x00, 0x04],
+    let surf_w = surface.width as i32;
+    let surf_h = surface.height as i32;
+    let clip_x0 = clip.left.clamp(0, surf_w);
+    let clip_x1 = clip.right.clamp(clip_x0, surf_w);
+    let clip_y0 = clip.top.clamp(0, surf_h);
+    let clip_y1 = clip.bottom.clamp(clip_y0, surf_h);
+    if clip_x0 >= clip_x1 || clip_y0 >= clip_y1 || x >= clip_x1 {
+        return;
+    }
+
+    let style = crate::ported::text_render::TextStyle::regular(11.0);
+    let text_w = crate::ported::text_render::measure_text_px(text, style).max(1);
+    let band_x0 = (x - 2).clamp(clip_x0, clip_x1);
+    let band_x1 = (x + text_w + 4).clamp(band_x0, clip_x1);
+    let band_y0 = (y - 3).clamp(clip_y0, clip_y1);
+    let band_y1 = (y + 18).clamp(band_y0, clip_y1);
+    let local_w = (band_x1 - band_x0) as usize;
+    let local_h = (band_y1 - band_y0) as usize;
+    if local_w == 0 || local_h == 0 {
+        return;
+    }
+
+    let stride = surface.width as usize;
+    let mut rgba_band = vec![0u8; local_w * local_h * 4];
+    for ly in 0..local_h {
+        let fy = (band_y0 as usize) + ly;
+        let row_src = fy * stride;
+        let row_dst = ly * local_w * 4;
+        for lx in 0..local_w {
+            let fx = (band_x0 as usize) + lx;
+            let px = surface.pixels.get(row_src + fx).copied().unwrap_or(0);
+            let dst = row_dst + lx * 4;
+            rgba_band[dst] = rgba_r(px);
+            rgba_band[dst + 1] = rgba_g(px);
+            rgba_band[dst + 2] = rgba_b(px);
+            rgba_band[dst + 3] = rgba_a(px);
+        }
+    }
+
+    let fg = [rgba_r(color), rgba_g(color), rgba_b(color), alpha];
+    crate::ported::text_render::draw_text_rgba32(
+        &mut rgba_band,
+        local_w,
+        x - band_x0,
+        y - band_y0,
+        text,
+        fg,
+        style,
+        (clip_x1 - band_x0).max(0),
+    );
+
+    for ly in 0..local_h {
+        let fy = (band_y0 as usize) + ly;
+        let row_dst = fy * stride;
+        let row_src = ly * local_w * 4;
+        for lx in 0..local_w {
+            let fx = (band_x0 as usize) + lx;
+            if let Some(slot) = surface.pixels.get_mut(row_dst + fx) {
+                let src = row_src + lx * 4;
+                *slot = rgba(
+                    rgba_band[src],
+                    rgba_band[src + 1],
+                    rgba_band[src + 2],
+                    rgba_band[src + 3],
+                );
+            }
+        }
     }
 }
 
@@ -1525,4 +1541,61 @@ fn hit_test_caption(
         }
     }
     HTCAPTION
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    static MOCK_DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static MOCK_MEASURE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    fn mock_draw(
+        buf: &mut [u8],
+        stride_px: usize,
+        x: i32,
+        y: i32,
+        text: &str,
+        rgba_fg: [u8; 4],
+        _style: crate::ported::text_render::TextStyle,
+        max_x: i32,
+    ) {
+        MOCK_DRAW_CALLS.fetch_add(1, Ordering::SeqCst);
+        let h = (buf.len() / (stride_px * 4)) as i32;
+        let span = (text.chars().count() as i32 * 7).min((max_x - x).max(0));
+        for dx in 0..span {
+            let px = x + dx;
+            let py = y + 2;
+            if px >= 0 && px < stride_px as i32 && py >= 0 && py < h {
+                let off = ((py as usize) * stride_px + (px as usize)) * 4;
+                buf[off..off + 4].copy_from_slice(&rgba_fg);
+            }
+        }
+    }
+
+    fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+        MOCK_MEASURE_CALLS.fetch_add(1, Ordering::SeqCst);
+        (text.chars().count() as i32) * 7
+    }
+
+    #[test]
+    fn draw_ascii_text_invokes_host_truetype_renderer_and_respects_clip() {
+        MOCK_DRAW_CALLS.store(0, Ordering::SeqCst);
+        MOCK_MEASURE_CALLS.store(0, Ordering::SeqCst);
+
+        let bg = rgb(0x10, 0x20, 0x30);
+        let fg = rgb(0xF0, 0xE0, 0xD0);
+        let mut surface = RgbaSurface::new(120, 32, bg);
+        let clip = Rect::new(8, 4, 48, 24);
+
+        let _guard =
+            crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+        draw_ascii_text(&mut surface, clip, 10, 8, "Notepad", fg);
+
+        assert_eq!(MOCK_DRAW_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(MOCK_MEASURE_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(surface.get_pixel(12, 10), Some(fg));
+        assert_eq!(surface.get_pixel(50, 10), Some(bg));
+    }
 }

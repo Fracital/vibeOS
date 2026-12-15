@@ -4442,72 +4442,82 @@ pub fn hit_test_ime_popup(layout: &ImePopupLayout, x: i32, y: i32) -> ImePopupHi
     ImePopupHit::None
 }
 
-/// Minimal 5x7 bitmap glyph rows (MSB = leftmost pixel) for digits, punctuation, and arrows.
-fn bitmap_glyph_5x7(ch: char) -> [u8; 7] {
-    match ch {
-        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
-        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
-        '3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
-        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
-        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
-        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
-        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
-        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
-        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
-        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
-        '<' => [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
-        '>' => [0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08],
-        'A' | 'a' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        ' ' => [0x00; 7],
-        _ if ch.is_ascii() => {
-            // Deterministic 5x7 stroke signature derived from the ASCII codepoint.
-            let b = ch as u8;
-            [
-                0x0E,
-                ((b & 0x1F) | 0x11) & 0x1F,
-                (((b >> 2) & 0x1F) | 0x10) & 0x1F,
-                0x1F,
-                (((b >> 1) & 0x1F) | 0x01) & 0x1F,
-                ((b & 0x1F) | 0x11) & 0x1F,
-                0x0E,
-            ]
-        }
-        _ => {
-            // CJK / Hangul / Kana ideograph stroke matrix derived deterministically from codepoint.
-            let cp = ch as u32;
-            [
-                0x1F,
-                0x15 | ((cp as u8) & 0x0A),
-                0x1F,
-                0x11 | (((cp >> 4) as u8) & 0x0E),
-                0x1F,
-                0x15 | (((cp >> 8) as u8) & 0x0A),
-                0x11,
-            ]
+/// Renders IME popup text into an ARGB32 (`0xAARRGGBB`) `ImePopupSurface` via
+/// `crate::ported::text_render::draw_text_rgba32` (host TrueType when registered,
+/// shared fallback otherwise).
+fn draw_ime_text(surface: &mut ImePopupSurface, x: i32, y: i32, text: &str, color: u32) {
+    let alpha = ((color >> 24) & 0xFF) as u8;
+    if text.is_empty() || surface.width == 0 || surface.height == 0 || alpha == 0 {
+        return;
+    }
+
+    let surf_w = surface.width as i32;
+    let surf_h = surface.height as i32;
+    if x >= surf_w {
+        return;
+    }
+
+    let style = crate::ported::text_render::TextStyle::regular(11.0);
+    let text_w = crate::ported::text_render::measure_text_px(text, style).max(1);
+    let band_x0 = (x - 2).clamp(0, surf_w);
+    let band_x1 = (x + text_w + 4).clamp(band_x0, surf_w);
+    let band_y0 = (y - 3).clamp(0, surf_h);
+    let band_y1 = (y + 18).clamp(band_y0, surf_h);
+    let local_w = (band_x1 - band_x0) as usize;
+    let local_h = (band_y1 - band_y0) as usize;
+    if local_w == 0 || local_h == 0 {
+        return;
+    }
+
+    let stride = surface.width as usize;
+    let mut rgba_band = vec![0u8; local_w * local_h * 4];
+    for ly in 0..local_h {
+        let fy = (band_y0 as usize) + ly;
+        let row_src = fy * stride;
+        let row_dst = ly * local_w * 4;
+        for lx in 0..local_w {
+            let fx = (band_x0 as usize) + lx;
+            let px = surface.pixels.get(row_src + fx).copied().unwrap_or(0);
+            let off = row_dst + lx * 4;
+            rgba_band[off] = ((px >> 16) & 0xFF) as u8;
+            rgba_band[off + 1] = ((px >> 8) & 0xFF) as u8;
+            rgba_band[off + 2] = (px & 0xFF) as u8;
+            rgba_band[off + 3] = ((px >> 24) & 0xFF) as u8;
         }
     }
-}
 
-fn draw_text_5x7(surface: &mut ImePopupSurface, mut x: i32, y: i32, text: &str, color: u32) {
-    for ch in text.chars() {
-        let rows = bitmap_glyph_5x7(ch);
-        let wide = !ch.is_ascii();
-        for (ry, &bits) in rows.iter().enumerate() {
-            for rx in 0..5 {
-                if (bits & (1 << (4 - rx))) != 0 {
-                    if wide {
-                        let px = x + rx * 2;
-                        let py = y + (ry as i32) * 2;
-                        surface.fill_rect(px, py, 2, 2, color);
-                    } else {
-                        surface.set_pixel(x + rx, y + ry as i32, color);
-                    }
-                }
+    let fg = [
+        ((color >> 16) & 0xFF) as u8,
+        ((color >> 8) & 0xFF) as u8,
+        (color & 0xFF) as u8,
+        alpha,
+    ];
+    crate::ported::text_render::draw_text_rgba32(
+        &mut rgba_band,
+        local_w,
+        x - band_x0,
+        y - band_y0,
+        text,
+        fg,
+        style,
+        (surf_w - band_x0).max(0),
+    );
+
+    for ly in 0..local_h {
+        let fy = (band_y0 as usize) + ly;
+        let row_dst = fy * stride;
+        let row_src = ly * local_w * 4;
+        for lx in 0..local_w {
+            let fx = (band_x0 as usize) + lx;
+            if let Some(slot) = surface.pixels.get_mut(row_dst + fx) {
+                let off = row_src + lx * 4;
+                let r = rgba_band[off] as u32;
+                let g = rgba_band[off + 1] as u32;
+                let b = rgba_band[off + 2] as u32;
+                let a = rgba_band[off + 3] as u32;
+                *slot = (a << 24) | (r << 16) | (g << 8) | b;
             }
         }
-        x += char_display_width_px(ch);
     }
 }
 
@@ -4544,7 +4554,7 @@ pub fn render_ime_popup(layout: &ImePopupLayout, palette: &ImePopupPalette) -> I
 
     // Mode badge on the left edge ("あ", "ア", "中", "한", "A")
     surface.fill_rect(cx + 1, cy + 1, 20, ch - 2, palette.badge_bg);
-    draw_text_5x7(&mut surface, cx + 4, cy + 5, layout.mode_badge, palette.badge_fg);
+    draw_ime_text(&mut surface, cx + 4, cy + 5, layout.mode_badge, palette.badge_fg);
 
     // Composition text + clause underlines + caret
     let text_x0 = cx + 25;
@@ -4558,7 +4568,7 @@ pub fn render_ime_popup(layout: &ImePopupLayout, palette: &ImePopupPalette) -> I
     }
     char_x_offsets.push(cur_x);
 
-    draw_text_5x7(&mut surface, text_x0, text_y, &layout.comp_text, palette.text);
+    draw_ime_text(&mut surface, text_x0, text_y, &layout.comp_text, palette.text);
 
     for span in &layout.clauses {
         let sx = char_x_offsets.get(span.start_char).copied().unwrap_or(text_x0);
@@ -4601,8 +4611,8 @@ pub fn render_ime_popup(layout: &ImePopupLayout, palette: &ImePopupPalette) -> I
                 (palette.text, palette.number_fg)
             };
             let num_label = format!("{}.", row.display_number);
-            draw_text_5x7(&mut surface, rx + 4, ry + 6, &num_label, num_fg);
-            draw_text_5x7(&mut surface, rx + 22, ry + 3, &row.text, fg);
+            draw_ime_text(&mut surface, rx + 4, ry + 6, &num_label, num_fg);
+            draw_ime_text(&mut surface, rx + 22, ry + 3, &row.text, fg);
         }
 
         // Footer bar with "< 1/2 >" pagination indicator
@@ -4612,7 +4622,7 @@ pub fn render_ime_popup(layout: &ImePopupLayout, palette: &ImePopupPalette) -> I
         surface.fill_rect(lx + 1, fy, cr.width - 2, 1, palette.border);
 
         if let Some(prev) = layout.prev_page_rect {
-            draw_text_5x7(
+            draw_ime_text(
                 &mut surface,
                 prev.x - min_x + 5,
                 prev.y - min_y + 4,
@@ -4623,10 +4633,10 @@ pub fn render_ime_popup(layout: &ImePopupLayout, palette: &ImePopupPalette) -> I
         let page_label = format!("{}/{}", layout.page_index + 1, layout.page_count.max(1));
         let label_w = text_display_width_px(&page_label);
         let center_x = lx + (cr.width - label_w) / 2;
-        draw_text_5x7(&mut surface, center_x, fy + 5, &page_label, palette.footer_fg);
+        draw_ime_text(&mut surface, center_x, fy + 5, &page_label, palette.footer_fg);
 
         if let Some(next) = layout.next_page_rect {
-            draw_text_5x7(
+            draw_ime_text(
                 &mut surface,
                 next.x - min_x + 6,
                 next.y - min_y + 4,
@@ -5849,5 +5859,80 @@ mod tests {
         assert!(!dlg.shift_cancels_caps_lock);
         assert!(dlg.handle_command(IDC_BTN_KEY_SETTINGS, &mut pipe, Some(&mut wm), hwnd));
         assert!(dlg.shift_cancels_caps_lock);
+    }
+
+    #[test]
+    fn render_ime_popup_invokes_host_truetype_text_renderer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static MEASURE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            max_x: i32,
+        ) {
+            DRAW_CALLS.fetch_add(1, Ordering::SeqCst);
+            let h = (buf.len() / (stride_px * 4)) as i32;
+            let span = (text.chars().count() as i32 * 6).min((max_x - x).max(0));
+            for dx in 0..span {
+                let px = x + dx;
+                let py = y + 2;
+                if px >= 0 && px < stride_px as i32 && py >= 0 && py < h {
+                    let off = ((py as usize) * stride_px + (px as usize)) * 4;
+                    buf[off..off + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
+
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            MEASURE_CALLS.fetch_add(1, Ordering::SeqCst);
+            (text.chars().count() as i32) * 6
+        }
+
+        DRAW_CALLS.store(0, Ordering::SeqCst);
+        MEASURE_CALLS.store(0, Ordering::SeqCst);
+
+        use crate::ui_dlls::imm32::ImmPoint;
+
+        let (mut wm, hwnd) = make_wm_and_window();
+        let mut pipe = KbdImePipeline::new();
+        pipe.load_keyboard_layout_w(Some(&mut wm), 1, hwnd, "00000411", KLF_ACTIVATE);
+        let himc = pipe.imm_get_context(hwnd as Hwnd).unwrap();
+        pipe.imm_set_open_status(himc, true);
+        pipe.imm_set_composition_window(
+            himc,
+            CompositionForm {
+                style: 0x0002,
+                current_pos: ImmPoint { x: 40, y: 40 },
+                ..CompositionForm::default()
+            },
+        );
+        let none = make_key_state(&[], &[]);
+        for vk in [VK_N, VK_I, VK_H, VK_O, VK_N, VK_SPACE] {
+            pipe.translate_message(&mut wm, 1, &keydown_msg(hwnd, vk), &none);
+        }
+        let layout = pipe.compute_ime_popup_layout(himc, 1, 640, 480);
+
+        let _guard =
+            crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+        let palette = ImePopupPalette::default();
+        let surf = render_ime_popup(&layout, &palette);
+
+        assert!(surf.width > 0 && surf.height > 0);
+        assert!(
+            DRAW_CALLS.load(Ordering::SeqCst) >= 5,
+            "expected host TrueType draw_text_rgba32 calls for badge, composition, candidates, and footer"
+        );
+        assert!(
+            MEASURE_CALLS.load(Ordering::SeqCst) >= 5,
+            "expected host TrueType measure_text_px calls"
+        );
+        assert!(surf.pixels.contains(&palette.text));
     }
 }

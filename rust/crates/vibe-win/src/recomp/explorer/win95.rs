@@ -11,8 +11,8 @@
 #![forbid(unsafe_code)]
 
 use crate::ported::text_render::{
-    draw_text_rgba32, install_font_smoothing_mode, measure_text_px, TextStyle,
-    WindowsFontSmoothingMode,
+    draw_text_rgba32, has_host_text_renderer, install_font_smoothing_mode, measure_text_px,
+    TextStyle, WindowsFontSmoothingMode,
 };
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
@@ -2637,6 +2637,66 @@ fn draw_win95_start_banner(buf: &mut [u8], w: usize, h: usize, banner_r: PxRect)
     if banner_r.w < 14 || banner_r.h < 32 {
         return;
     }
+
+    if has_host_text_renderer() {
+        let scratch_w = banner_r.h as usize;
+        let scratch_h = banner_r.w as usize;
+        let mut scratch = vec![0u8; scratch_w * scratch_h * 4];
+        let segments: [(&str, bool, [u8; 4]); 2] = [
+            ("Windows ", true, WIN95_COLOR_3DFACE),
+            ("95", false, WIN95_COLOR_CAPTION_TEXT),
+        ];
+        let mut cx = 6i32;
+        let cy = 3i32;
+        for (text, bold, rgba) in segments {
+            let style = TextStyle::new(14.0, bold, false, false);
+            draw_text_rgba32(
+                &mut scratch,
+                scratch_w,
+                cx,
+                cy,
+                text,
+                rgba,
+                style,
+                scratch_w as i32,
+            );
+            cx += measure_text_px(text, style);
+        }
+
+        // Composite horizontal scratch text rotated 90 degrees CCW onto the vertical banner.
+        for sy in 0..scratch_h {
+            let px = banner_r.x + sy as i32;
+            if px < 0 || px >= w as i32 || px < banner_r.x || px >= banner_r.x + banner_r.w {
+                continue;
+            }
+            for sx in 0..scratch_w {
+                let sidx = (sy * scratch_w + sx) * 4;
+                let sa = scratch[sidx + 3];
+                if sa == 0 {
+                    continue;
+                }
+                let py = banner_r.y + banner_r.h - 1 - sx as i32;
+                if py < 0 || py >= h as i32 || py < banner_r.y || py >= banner_r.y + banner_r.h {
+                    continue;
+                }
+                let didx = ((py as usize) * w + (px as usize)) * 4;
+                if didx + 4 > buf.len() {
+                    continue;
+                }
+                let a = sa as u32;
+                let inv = 255 - a;
+                buf[didx] =
+                    ((scratch[sidx] as u32 * a + buf[didx] as u32 * inv + 127) / 255) as u8;
+                buf[didx + 1] =
+                    ((scratch[sidx + 1] as u32 * a + buf[didx + 1] as u32 * inv + 127) / 255) as u8;
+                buf[didx + 2] =
+                    ((scratch[sidx + 2] as u32 * a + buf[didx + 2] as u32 * inv + 127) / 255) as u8;
+                buf[didx + 3] = buf[didx + 3].max(sa);
+            }
+        }
+        return;
+    }
+
     let base_x = banner_r.x + (banner_r.w - 14) / 2;
     let mut cursor_y = banner_r.y + banner_r.h - 6;
 
@@ -3503,5 +3563,74 @@ mod tests {
             px_at(&buf, w, 240, 15 + WIN95_TITLEBAR_HEIGHT as u32),
             WIN95_COLOR_3DFACE
         );
+    }
+
+    #[test]
+    fn win95_start_banner_uses_host_truetype_renderer_rotated_90_ccw() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static BANNER_DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static BANNER_MEASURE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            _style: TextStyle,
+            max_x: i32,
+        ) {
+            if text == "Windows " || text == "95" {
+                BANNER_DRAW_CALLS.fetch_add(1, Ordering::SeqCst);
+            }
+            let h = (buf.len() / (stride_px * 4)) as i32;
+            let span = (text.chars().count() as i32 * 8).min((max_x - x).max(0));
+            for dx in 0..span {
+                let px = x + dx;
+                let py = y + 4;
+                if px >= 0 && px < stride_px as i32 && py >= 0 && py < h {
+                    let off = ((py as usize) * stride_px + (px as usize)) * 4;
+                    buf[off..off + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
+
+        fn mock_measure(text: &str, _style: TextStyle) -> i32 {
+            if text == "Windows " || text == "95" {
+                BANNER_MEASURE_CALLS.fetch_add(1, Ordering::SeqCst);
+            }
+            (text.chars().count() as i32) * 8
+        }
+
+        BANNER_DRAW_CALLS.store(0, Ordering::SeqCst);
+        BANNER_MEASURE_CALLS.store(0, Ordering::SeqCst);
+
+        let mut exp = Win95ExplorerRecomp::win_main("");
+        assert!(exp.wm_command(IDM_START_CLICK));
+
+        let _guard =
+            crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+        let (w, h) = (640u32, 480u32);
+        let buf = exp.render_rgba32(w, h);
+
+        assert_eq!(BANNER_DRAW_CALLS.load(Ordering::SeqCst), 2);
+        assert_eq!(BANNER_MEASURE_CALLS.load(Ordering::SeqCst), 2);
+
+        let taskbar_y = h - WIN95_TASKBAR_HEIGHT as u32;
+        let mut silver_px = 0usize;
+        let mut white_px = 0usize;
+        for y in (taskbar_y - 180)..(taskbar_y - 4) {
+            for x in 4..(4 + WIN95_START_BANNER_WIDTH as u32) {
+                let px = px_at(&buf, w, x, y);
+                if px == WIN95_COLOR_3DFACE {
+                    silver_px += 1;
+                } else if px == WIN95_COLOR_CAPTION_TEXT {
+                    white_px += 1;
+                }
+            }
+        }
+        assert!(silver_px > 20, "expected rotated host TrueType 'Windows ' pixels");
+        assert!(white_px > 10, "expected rotated host TrueType '95' pixels");
     }
 }

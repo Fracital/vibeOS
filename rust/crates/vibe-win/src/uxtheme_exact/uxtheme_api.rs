@@ -576,16 +576,21 @@ pub fn DrawThemeTextEx(
     };
     let pal = EraPalette::for_era(th.era);
 
-    let char_count = psz_text.chars().count() as i32;
-    let glyph_w = 5;
-    let glyph_h = 7;
-    let advance = 6;
-    let text_w = if char_count > 0 {
-        char_count * advance - 1
+    let style = crate::ported::text_render::TextStyle::regular(11.0);
+    let (text_w, text_h) = if crate::ported::text_render::has_host_text_renderer() {
+        (
+            crate::ported::text_render::measure_text_px(psz_text, style).max(0),
+            12,
+        )
     } else {
-        0
+        let char_count = psz_text.chars().count() as i32;
+        let w = if char_count > 0 {
+            char_count * 6 - 1
+        } else {
+            0
+        };
+        (w, 7)
     };
-    let text_h = glyph_h;
 
     let calc_only = (dw_text_flags & DT_CALCRECT) != 0
         || p_options
@@ -644,18 +649,19 @@ pub fn DrawThemeTextEx(
         let mask_h = (text_h + glow_size * 2).max(1) as usize;
         let mut mask = vec![0u8; mask_w * mask_h];
 
-        for (idx, ch) in psz_text.chars().enumerate() {
-            let bits = glyph_5x7(ch);
-            let gx = glow_size + idx as i32 * advance;
-            for (row, &row_bits) in bits.iter().enumerate() {
-                for col in 0..glyph_w {
-                    if (row_bits & (1 << (4 - col))) != 0 {
-                        let mx = (gx + col) as usize;
-                        let my = (glow_size + row as i32) as usize;
-                        mask[my * mask_w + mx] = 255;
-                    }
-                }
-            }
+        let mut mask_rgba = vec![0u8; mask_w * mask_h * 4];
+        crate::ported::text_render::draw_text_rgba32(
+            &mut mask_rgba,
+            mask_w,
+            glow_size,
+            glow_size,
+            psz_text,
+            [255, 255, 255, 255],
+            style,
+            mask_w as i32,
+        );
+        for (dst_slot, px) in mask.iter_mut().zip(mask_rgba.chunks_exact(4)) {
+            *dst_slot = px[3];
         }
 
         let r = glow_size;
@@ -701,21 +707,62 @@ pub fn DrawThemeTextEx(
         }
     }
 
-    // Pass 2: Crisp 5x7 foreground glyphs.
+    // Pass 2: Foreground glyphs via host TrueType renderer (or shared fallback).
     let clip = p_rect.intersect(dst.bounds());
-    for (idx, ch) in psz_text.chars().enumerate() {
-        let bits = glyph_5x7(ch);
-        let gx = start_x + idx as i32 * advance;
-        for (row, &row_bits) in bits.iter().enumerate() {
-            let py = start_y + row as i32;
-            if py < clip.top || py >= clip.bottom {
-                continue;
+    if !psz_text.is_empty() && !clip.is_empty() && text_color.a > 0 {
+        let band_x0 = (start_x - 2).clamp(clip.left, clip.right);
+        let band_x1 = (start_x + text_w + 4).clamp(band_x0, clip.right);
+        let band_y0 = (start_y - 3).clamp(clip.top, clip.bottom);
+        let band_y1 = (start_y + text_h + 8).clamp(band_y0, clip.bottom);
+        let local_w = (band_x1 - band_x0) as usize;
+        let local_h = (band_y1 - band_y0) as usize;
+        if local_w > 0 && local_h > 0 {
+            let stride = dst.width as usize;
+            let mut rgba_band = vec![0u8; local_w * local_h * 4];
+            for ly in 0..local_h {
+                let fy = (band_y0 as usize) + ly;
+                let row_src = fy * stride;
+                let row_dst = ly * local_w * 4;
+                for lx in 0..local_w {
+                    let fx = (band_x0 as usize) + lx;
+                    let px = dst
+                        .pixels
+                        .get(row_src + fx)
+                        .copied()
+                        .unwrap_or(Rgba32::TRANSPARENT);
+                    let off = row_dst + lx * 4;
+                    rgba_band[off] = px.r;
+                    rgba_band[off + 1] = px.g;
+                    rgba_band[off + 2] = px.b;
+                    rgba_band[off + 3] = px.a;
+                }
             }
-            for col in 0..glyph_w {
-                if (row_bits & (1 << (4 - col))) != 0 {
-                    let px = gx + col;
-                    if px >= clip.left && px < clip.right {
-                        dst.blend_pixel(px, py, text_color);
+
+            crate::ported::text_render::draw_text_rgba32(
+                &mut rgba_band,
+                local_w,
+                start_x - band_x0,
+                start_y - band_y0,
+                psz_text,
+                [text_color.r, text_color.g, text_color.b, text_color.a],
+                style,
+                (clip.right - band_x0).max(0),
+            );
+
+            for ly in 0..local_h {
+                let fy = (band_y0 as usize) + ly;
+                let row_dst = fy * stride;
+                let row_src = ly * local_w * 4;
+                for lx in 0..local_w {
+                    let fx = (band_x0 as usize) + lx;
+                    if let Some(slot) = dst.pixels.get_mut(row_dst + fx) {
+                        let off = row_src + lx * 4;
+                        *slot = Rgba32::rgba(
+                            rgba_band[off],
+                            rgba_band[off + 1],
+                            rgba_band[off + 2],
+                            rgba_band[off + 3],
+                        );
                     }
                 }
             }
@@ -1289,53 +1336,104 @@ pub fn BufferedPaintClear(
     S_OK
 }
 
-// ============================================================================
-// Minimal Built-In 5x7 ASCII Bitmap Font for DrawThemeText / DrawThemeTextEx
-// ============================================================================
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn glyph_5x7(ch: char) -> [u8; 7] {
-    match ch.to_ascii_uppercase() {
-        ' ' => [0, 0, 0, 0, 0, 0, 0],
-        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
-        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
-        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
-        ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
-        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
-        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
-        '3' => [0x1F, 0x02, 0x04, 0x06, 0x01, 0x11, 0x0E],
-        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
-        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
-        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
-        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
-        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
-        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
-        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
-        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
-        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
-        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
-        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
-        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        'J' => [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
-        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
-        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
-        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
-        'N' => [0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11],
-        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
-        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
-        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
-        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
-        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
-        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
-        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
-        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
-        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
-        _ => [0x1F, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1F],
+    static MOCK_DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static MOCK_MEASURE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    fn mock_draw(
+        buf: &mut [u8],
+        stride_px: usize,
+        x: i32,
+        y: i32,
+        text: &str,
+        rgba: [u8; 4],
+        _style: crate::ported::text_render::TextStyle,
+        max_x: i32,
+    ) {
+        MOCK_DRAW_CALLS.fetch_add(1, Ordering::SeqCst);
+        let h = (buf.len() / (stride_px * 4)) as i32;
+        let span = (text.chars().count() as i32 * 8).min((max_x - x).max(0));
+        for dx in 0..span {
+            let px = x + dx;
+            let py = y + 3;
+            if px >= 0 && px < stride_px as i32 && py >= 0 && py < h {
+                let off = ((py as usize) * stride_px + (px as usize)) * 4;
+                buf[off..off + 4].copy_from_slice(&rgba);
+            }
+        }
+    }
+
+    fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+        MOCK_MEASURE_CALLS.fetch_add(1, Ordering::SeqCst);
+        (text.chars().count() as i32) * 8
+    }
+
+    #[test]
+    fn draw_theme_text_ex_invokes_host_truetype_renderer_for_glow_and_foreground() {
+        MOCK_DRAW_CALLS.store(0, Ordering::SeqCst);
+        MOCK_MEASURE_CALLS.store(0, Ordering::SeqCst);
+
+        let _guard =
+            crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+
+        let mut state = UxThemeState::new(ThemeEra::Win7Aero);
+        let h_win = OpenThemeData(&mut state, 0x500, "WINDOW");
+        assert_ne!(h_win, 0);
+
+        let mut calc_rect = Rect::from_xywh(10, 8, 0, 0);
+        assert_eq!(
+            DrawThemeTextEx(
+                &state,
+                h_win,
+                &mut Surface32::new(160, 40, Rgba32::BLACK),
+                WP_CAPTION,
+                1,
+                "AERO",
+                DT_SINGLELINE | DT_CALCRECT,
+                &mut calc_rect,
+                None,
+            ),
+            S_OK
+        );
+        assert_eq!(calc_rect.width(), 32);
+
+        let mut surface = Surface32::new(160, 40, Rgba32::rgb(20, 40, 70));
+        let mut draw_rect = Rect::from_xywh(10, 8, 120, 20);
+        let opts = DTTOPTS {
+            dw_flags: DTT_TEXTCOLOR | DTT_GLOWSIZE | DTT_COMPOSITED,
+            cr_text: Rgba32::rgb(12, 14, 16).to_colorref(),
+            i_glow_size: 4,
+            f_composited: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            DrawThemeTextEx(
+                &state,
+                h_win,
+                &mut surface,
+                WP_CAPTION,
+                1,
+                "AERO",
+                DT_SINGLELINE | DT_VCENTER,
+                &mut draw_rect,
+                Some(&opts),
+            ),
+            S_OK
+        );
+
+        assert!(
+            MOCK_MEASURE_CALLS.load(Ordering::SeqCst) >= 2,
+            "expected host measure callback for DT_CALCRECT and render"
+        );
+        assert_eq!(
+            MOCK_DRAW_CALLS.load(Ordering::SeqCst),
+            2,
+            "expected host draw callback for both glow mask and foreground text"
+        );
+        assert_eq!(surface.get_pixel(12, 15), Some(Rgba32::rgb(12, 14, 16)));
     }
 }

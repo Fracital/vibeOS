@@ -51,6 +51,14 @@ type EngineWorkerEvent =
 export const VIBE_CORE_WASM_URL = '/vibedos-wasm/vibe-core.wasm';
 export const VIBE_CORE_MT_WASM_URL = '/vibedos-wasm/vibe-core-mt.wasm';
 
+export interface NativeSnapshotController {
+	saveNativeSnapshot(): Uint8Array | null;
+	restoreNativeSnapshot(bytes: Uint8Array): boolean;
+	persistNativeSnapshot?(): Promise<boolean>;
+	restorePersistedNativeSnapshot?(): Promise<boolean>;
+	clearPersistedNativeSnapshot?(): Promise<boolean>;
+}
+
 // wasm32 Vec capacity ceiling (isize::MAX == 2 GiB - 1 == 2047 MiB).
 export const WASM32_MAX_GUEST_RAM_MB = 2047;
 
@@ -1429,6 +1437,15 @@ export class VibeRustSession implements VmSession {
 		this.seamlessFrame = { width: img.width, height: img.height, rgba: img.data };
 		this.seamlessFrameAt = this.paintedFrames;
 		return this.seamlessFrame;
+	}
+
+	// VBS2 native-win snapshots apply to VibeNativeWinSession; x86 worker sessions use VDS1 snapshots.
+	saveNativeSnapshot(): Uint8Array | null {
+		return null;
+	}
+
+	restoreNativeSnapshot(_bytes: Uint8Array): boolean {
+		return false;
 	}
 
 	async saveState(): Promise<ArrayBuffer> {

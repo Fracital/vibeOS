@@ -931,6 +931,8 @@ pub struct WinXpMPlay32Recomp {
     pub last_error_string_id: Option<u32>,
     pub last_mci_command: Option<String>,
     pub closed: bool,
+    pub seek_dragging: bool,
+    pub anim_tick: u32,
 }
 
 impl Default for WinXpMPlay32Recomp {
@@ -994,6 +996,8 @@ impl Default for WinXpMPlay32Recomp {
             last_error_string_id: None,
             last_mci_command: None,
             closed: false,
+            seek_dragging: false,
+            anim_tick: 0,
         }
     }
 }
@@ -1709,19 +1713,362 @@ impl WinXpMPlay32Recomp {
             .map(|a| a.cmd)
     }
 
-    /// Renders the active modal dialog (or a classic 3D face background if none is open).
+    /// Advances active playback by `delta_ms` ticks and updates animation state.
+    pub fn tick(&mut self, delta_ms: u32) -> bool {
+        if self.gw_status != MCI_MODE_PLAY {
+            return false;
+        }
+        self.anim_tick = self.anim_tick.wrapping_add(1);
+        let step = delta_ms.max(1);
+        let media_end = self.gdw_media_start.saturating_add(self.gdw_media_length);
+        let stop_at = if self.gf_just_played_sel {
+            self.sel_end.unwrap_or(media_end).min(media_end)
+        } else {
+            media_end
+        };
+        if self.gdw_media_length == 0 {
+            return true;
+        }
+        let next = self.position.saturating_add(step);
+        if next >= stop_at {
+            if (self.gw_options & IDC_OPT_AUTO_REPEAT) != 0 {
+                self.position = if self.gf_just_played_sel {
+                    self.sel_start.unwrap_or(self.gdw_media_start)
+                } else {
+                    self.gdw_media_start
+                };
+            } else {
+                self.gw_status = MCI_MODE_STOP;
+                self.position = if (self.gw_options & IDC_OPT_AUTO_REWIND) != 0 {
+                    self.gdw_media_start
+                } else {
+                    stop_at
+                };
+                if self.gf_close_after_playing {
+                    self.closed = true;
+                }
+            }
+        } else {
+            self.position = next;
+        }
+        true
+    }
+
+    /// Returns `(x, y, w, h)` of the interactive seekbar groove for `(width, height)`.
+    pub fn seekbar_rect(width: u32, height: u32) -> (i32, i32, i32, i32) {
+        let w = (width as i32 - 24).max(40);
+        let y = (height as i32 - 74).max(46);
+        (12, y, w, 14)
+    }
+
+    /// Returns `(x, y, w, h)` of transport button `index` (`0..6`: Play, Pause, Stop, Eject, <<, >>).
+    pub fn transport_button_rect(index: usize, height: u32) -> (i32, i32, i32, i32) {
+        let y = (height as i32 - 52).max(66);
+        (12 + (index as i32) * 52, y, 48, 22)
+    }
+
+    /// Seeks the timeline position from a client pixel `x` coordinate on the seekbar.
+    pub fn seek_to_pixel(&mut self, x: i32, width: u32) -> bool {
+        if self.gdw_media_length == 0 {
+            return false;
+        }
+        let (sx, _, sw, _) = Self::seekbar_rect(width, 160);
+        if sw <= 0 {
+            return false;
+        }
+        let rel = (x - sx).clamp(0, sw) as u64;
+        let offset = (rel * (self.gdw_media_length as u64)) / (sw as u64);
+        self.position = self.gdw_media_start.saturating_add(offset as u32);
+        true
+    }
+
+    /// Handles a left mouse button press on the seekbar or transport buttons.
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if self.active_dialog.is_some() {
+            return false;
+        }
+        let (sx, sy, sw, sh) = Self::seekbar_rect(width, height);
+        if x >= sx && x <= sx + sw && y >= sy - 2 && y <= sy + sh + 2 {
+            self.seek_dragging = true;
+            return self.seek_to_pixel(x, width);
+        }
+        let cmds = [IDT_PLAY, IDT_PAUSE, IDT_STOP, IDT_EJECT, IDT_RWD, IDT_FWD];
+        for (i, &cmd) in cmds.iter().enumerate() {
+            let (bx, by, bw, bh) = Self::transport_button_rect(i, height);
+            if x >= bx && x < bx + bw && y >= by && y < by + bh {
+                return self.wm_command(cmd);
+            }
+        }
+        false
+    }
+
+    /// Handles pointer motion while dragging the seekbar thumb.
+    pub fn wm_mousemove(&mut self, x: i32, _y: i32, width: u32, _height: u32) -> bool {
+        if !self.seek_dragging {
+            return false;
+        }
+        self.seek_to_pixel(x, width)
+    }
+
+    /// Ends any active seekbar drag.
+    pub fn wm_lbuttonup(&mut self) -> bool {
+        if self.seek_dragging {
+            self.seek_dragging = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Renders the active modal dialog or the interactive Media Player client surface to RGBA32.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
         let bg = [0xD4, 0xD0, 0xC8, 0xFF];
         if let Some(dlg) = &self.active_dialog {
-            dlg.render_rgba32(width, height, bg)
-        } else {
-            let mut buf = vec![0u8; (width as usize) * (height as usize) * 4];
-            for px in buf.chunks_exact_mut(4) {
-                px.copy_from_slice(&bg);
+            return dlg.render_rgba32(width, height, bg);
+        }
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        if w == 0 || h == 0 {
+            return buf;
+        }
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&bg);
+        }
+
+        let c_black = [0x00, 0x00, 0x00, 0xFF];
+        let c_white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let c_shadow = [0x80, 0x80, 0x80, 0xFF];
+        let c_dark = [0x40, 0x40, 0x40, 0xFF];
+        let c_accent = [0x0A, 0x24, 0x6A, 0xFF];
+        let c_sel = [0x3A, 0x6E, 0xA5, 0xFF];
+
+        // 1. Classic menu bar.
+        mplay_fill_rect(&mut buf, w, h, 0, 0, w as i32, 20, bg);
+        mplay_fill_rect(&mut buf, w, h, 0, 19, w as i32, 1, c_shadow);
+        let mut mx = 8i32;
+        for item in ["File", "Edit", "Device", "Scale", "Help"] {
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                mx,
+                4,
+                item,
+                c_black,
+                crate::ported::text_render::TextStyle::regular(11.0),
+                (w as i32 - 4).max(mx),
+            );
+            mx += (item.len() as i32) * 7 + 14;
+        }
+
+        // 2. Media stage / live animated playback visualizer.
+        let (sx, sy, sw, sh) = Self::seekbar_rect(width, height);
+        let stage_x = 12i32;
+        let stage_y = 26i32;
+        let stage_w = (w as i32 - 24).max(40);
+        let stage_h = (sy - stage_y - 8).max(16);
+        mplay_draw_sunken(&mut buf, w, h, stage_x, stage_y, stage_w, stage_h, c_shadow, c_white);
+        mplay_fill_rect(
+            &mut buf,
+            w,
+            h,
+            stage_x + 1,
+            stage_y + 1,
+            (stage_w - 2).max(0),
+            (stage_h - 2).max(0),
+            [0x10, 0x16, 0x24, 0xFF],
+        );
+
+        let bar_count = 16i32;
+        let inner_w = (stage_w - 16).max(bar_count);
+        let bar_step = (inner_w / bar_count).max(2);
+        let bar_w = (bar_step - 2).max(1);
+        let max_bar_h = (stage_h - 10).max(4);
+        for i in 0..bar_count {
+            let phase = self
+                .anim_tick
+                .wrapping_mul(5)
+                .wrapping_add(self.position / 10)
+                .wrapping_add((i as u32).wrapping_mul(7));
+            let level = if self.gw_status == MCI_MODE_PLAY {
+                (((phase % 13) as i32) * max_bar_h) / 12
+            } else if self.gw_status == MCI_MODE_PAUSE {
+                max_bar_h / 3
+            } else {
+                2
             }
-            buf
+            .clamp(2, max_bar_h);
+            let bx = stage_x + 8 + i * bar_step;
+            let by = stage_y + stage_h - 4 - level;
+            let bar_col = if self.gw_status == MCI_MODE_PLAY {
+                [0x30, 0xD0, 0x70, 0xFF]
+            } else if self.gw_status == MCI_MODE_PAUSE {
+                [0xD8, 0xB4, 0x38, 0xFF]
+            } else {
+                [0x46, 0x58, 0x72, 0xFF]
+            };
+            mplay_fill_rect(&mut buf, w, h, bx, by, bar_w, level, bar_col);
+        }
+
+        // 3. Seekbar groove, selection highlight, progress fill, and thumb.
+        mplay_draw_sunken(&mut buf, w, h, sx, sy, sw, sh, c_shadow, c_white);
+        mplay_fill_rect(&mut buf, w, h, sx + 1, sy + 1, (sw - 2).max(0), (sh - 2).max(0), c_white);
+        if self.gdw_media_length > 0 {
+            let usable = (sw - 2).max(1) as u64;
+            let len = self.gdw_media_length as u64;
+            if let (Some(sel_s), Some(sel_e)) = (self.sel_start, self.sel_end) {
+                if sel_e > sel_s {
+                    let s_off = sel_s.saturating_sub(self.gdw_media_start) as u64;
+                    let e_off = sel_e.saturating_sub(self.gdw_media_start).min(self.gdw_media_length) as u64;
+                    let x0 = sx + 1 + ((s_off * usable) / len) as i32;
+                    let x1 = sx + 1 + ((e_off * usable) / len) as i32;
+                    mplay_fill_rect(&mut buf, w, h, x0, sy + 2, (x1 - x0).max(1), sh - 4, [0xB0, 0xC8, 0xE8, 0xFF]);
+                }
+            }
+            let pos_off = self.position.saturating_sub(self.gdw_media_start).min(self.gdw_media_length) as u64;
+            let fill_w = ((pos_off * usable) / len) as i32;
+            if fill_w > 0 {
+                mplay_fill_rect(&mut buf, w, h, sx + 1, sy + 2, fill_w, sh - 4, c_sel);
+            }
+            let thumb_x = (sx + 1 + fill_w - 4).clamp(sx, sx + sw - 8);
+            mplay_draw_raised(&mut buf, w, h, thumb_x, sy - 2, 8, sh + 4, bg, c_white, c_dark);
+        }
+
+        // 4. Transport buttons.
+        let labels = ["Play", "Pause", "Stop", "Eject", "<<", ">>"];
+        let active_modes = [
+            Some(MCI_MODE_PLAY),
+            Some(MCI_MODE_PAUSE),
+            Some(MCI_MODE_STOP),
+            Some(MCI_MODE_OPEN),
+            None,
+            None,
+        ];
+        for (i, &lbl) in labels.iter().enumerate() {
+            let (bx, by, bw, bh) = Self::transport_button_rect(i, height);
+            if bx + bw > w as i32 - 4 {
+                break;
+            }
+            let pressed = active_modes[i] == Some(self.gw_status);
+            if pressed {
+                mplay_fill_rect(&mut buf, w, h, bx, by, bw, bh, c_accent);
+                mplay_draw_sunken(&mut buf, w, h, bx, by, bw, bh, c_dark, c_white);
+            } else {
+                mplay_draw_raised(&mut buf, w, h, bx, by, bw, bh, bg, c_white, c_dark);
+            }
+            let fg = if pressed { c_white } else { c_black };
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                bx + 8,
+                by + 5,
+                lbl,
+                fg,
+                crate::ported::text_render::TextStyle::regular(11.0),
+                bx + bw - 2,
+            );
+        }
+
+        // 5. Status bar.
+        let status_y = (h as i32 - 22).max(0);
+        mplay_fill_rect(&mut buf, w, h, 0, status_y, w as i32, 22, bg);
+        mplay_draw_sunken(&mut buf, w, h, 4, status_y + 2, (w as i32 - 8).max(8), 18, c_shadow, c_white);
+        let state_label = match self.gw_status {
+            MCI_MODE_PLAY => "Playing",
+            MCI_MODE_PAUSE => "Paused",
+            MCI_MODE_STOP => "Stopped",
+            MCI_MODE_OPEN => "Ejected",
+            _ => "Ready",
+        };
+        let media_name = if !self.cmdline_file.is_empty() {
+            self.cmdline_file.as_str()
+        } else if self.gw_cur_device > 0 {
+            self.devices
+                .get((self.gw_cur_device - 1) as usize)
+                .map(|d| d.name.as_str())
+                .unwrap_or("Media")
+        } else {
+            "No device"
+        };
+        let status = format!(
+            "{media_name} - {state_label} ({}/{})",
+            self.position, self.gdw_media_length
+        );
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            10,
+            status_y + 6,
+            &status,
+            c_black,
+            crate::ported::text_render::TextStyle::regular(11.0),
+            (w as i32 - 8).max(10),
+        );
+
+        buf
+    }
+}
+
+fn mplay_fill_rect(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    rgba: [u8; 4],
+) {
+    if rw <= 0 || rh <= 0 {
+        return;
+    }
+    let x0 = x.max(0) as usize;
+    let y0 = y.max(0) as usize;
+    let x1 = (x + rw).min(w as i32).max(0) as usize;
+    let y1 = (y + rh).min(h as i32).max(0) as usize;
+    for py in y0..y1 {
+        let row = py * w * 4;
+        for px in x0..x1 {
+            let idx = row + px * 4;
+            buf[idx..idx + 4].copy_from_slice(&rgba);
         }
     }
+}
+
+fn mplay_draw_sunken(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    tl: [u8; 4],
+    br: [u8; 4],
+) {
+    mplay_fill_rect(buf, w, h, x, y, rw, 1, tl);
+    mplay_fill_rect(buf, w, h, x, y, 1, rh, tl);
+    mplay_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, br);
+    mplay_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, br);
+}
+
+fn mplay_draw_raised(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    face: [u8; 4],
+    tl: [u8; 4],
+    br: [u8; 4],
+) {
+    mplay_fill_rect(buf, w, h, x, y, rw, rh, face);
+    mplay_fill_rect(buf, w, h, x, y, rw, 1, tl);
+    mplay_fill_rect(buf, w, h, x, y, 1, rh, tl);
+    mplay_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, br);
+    mplay_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, br);
 }
 
 fn set_radio_group(tree: &mut RecompDialogTree, first: u32, last: u32, checked_id: u32) {
@@ -1902,5 +2249,97 @@ mod tests {
         assert!(embed.gf_run_with_embedding_flag);
         assert!(embed.gf_play_only);
         assert!(embed.cmdline_file.is_empty());
+    }
+
+    #[test]
+    fn live_playback_ticks_seekbar_drag_and_frame_diffs() {
+        let mut app = WinXpMPlay32Recomp::from_cmdline("\"C:\\Media\\demo.avi\"");
+        assert!(app.open_device(1)); // Video for Windows, length 1000
+        let (w, h) = (360u32, 160u32);
+
+        let frame_stopped = app.render_rgba32(w, h);
+        assert_eq!(frame_stopped.len(), (w * h * 4) as usize);
+
+        // Click Play button and verify state + frame change.
+        let (px, py, _, _) = WinXpMPlay32Recomp::transport_button_rect(0, h);
+        assert!(app.wm_lbuttondown(px + 6, py + 6, w, h));
+        assert_eq!(app.gw_status, MCI_MODE_PLAY);
+        let frame_play0 = app.render_rgba32(w, h);
+        assert_ne!(frame_stopped, frame_play0, "Play must change rendered frame");
+
+        // Advance playback ticks and verify distinct RGBA32 frames on each tick.
+        assert!(app.tick(100));
+        assert_eq!(app.position, 100);
+        let frame_tick1 = app.render_rgba32(w, h);
+        assert_ne!(frame_play0, frame_tick1, "Tick 1 must update RGBA32 frame");
+
+        assert!(app.tick(100));
+        assert_eq!(app.position, 200);
+        let frame_tick2 = app.render_rgba32(w, h);
+        assert_ne!(frame_tick1, frame_tick2, "Tick 2 must update RGBA32 frame");
+
+        // Pause halts tick progression and updates button/visualizer frame.
+        let (pux, puy, _, _) = WinXpMPlay32Recomp::transport_button_rect(1, h);
+        assert!(app.wm_lbuttondown(pux + 6, puy + 6, w, h));
+        assert_eq!(app.gw_status, MCI_MODE_PAUSE);
+        assert!(!app.tick(100));
+        assert_eq!(app.position, 200);
+        let frame_paused = app.render_rgba32(w, h);
+        assert_ne!(frame_tick2, frame_paused, "Pause must update rendered frame");
+
+        // Seekbar drag moves position live and changes RGBA32 output.
+        let (sx, sy, sw, _) = WinXpMPlay32Recomp::seekbar_rect(w, h);
+        assert!(app.wm_lbuttondown(sx + sw / 2, sy + 4, w, h));
+        assert!(app.seek_dragging);
+        let pos_mid = app.position;
+        assert!(pos_mid >= 450 && pos_mid <= 550);
+        assert!(app.wm_mousemove(sx + (sw * 3) / 4, sy + 4, w, h));
+        assert!(app.position > pos_mid);
+        assert!(app.wm_lbuttonup());
+        assert!(!app.seek_dragging);
+        let frame_seeked = app.render_rgba32(w, h);
+        assert_ne!(frame_paused, frame_seeked, "Seekbar drag must change rendered frame");
+
+        // Stop rewinds to start and changes rendered frame.
+        let (stx, sty, _, _) = WinXpMPlay32Recomp::transport_button_rect(2, h);
+        assert!(app.wm_lbuttondown(stx + 6, sty + 6, w, h));
+        assert_eq!(app.gw_status, MCI_MODE_STOP);
+        assert_eq!(app.position, 0);
+        let frame_stop2 = app.render_rgba32(w, h);
+        assert_ne!(frame_seeked, frame_stop2);
+    }
+
+    #[test]
+    fn mplay32_invokes_host_truetype_text_renderer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride: usize,
+            _x: i32,
+            _y: i32,
+            text: &str,
+            _rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _clip: i32,
+        ) {
+            if !text.is_empty() {
+                CALLS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+
+        CALLS.store(0, Ordering::SeqCst);
+        let mut app = WinXpMPlay32Recomp::default();
+        app.open_device(1);
+        let _guard = crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+        let _ = app.render_rgba32(360, 160);
+        drop(_guard);
+        assert!(
+            CALLS.load(Ordering::SeqCst) > 0,
+            "winxp_mplay32 must render text via draw_text_rgba32"
+        );
     }
 }

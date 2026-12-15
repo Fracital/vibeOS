@@ -817,6 +817,27 @@ pub struct AdvScanDraft {
     pub scan_key_vk: u16,
 }
 
+/// Virtual key event emitted when a key on the On-Screen Keyboard is clicked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OskKeyEvent {
+    pub label: &'static str,
+    pub vk: u16,
+    pub ch: Option<char>,
+    pub shift: bool,
+    pub caps_lock: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+/// Interactive 5-row QWERTY key layout for the On-Screen Keyboard client area.
+pub const OSK_KEY_ROWS: &[&[&str]] = &[
+    &["Esc", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "Bksp"],
+    &["Tab", "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "[", "]"],
+    &["Caps", "a", "s", "d", "f", "g", "h", "j", "k", "l", ";", "'", "Ent"],
+    &["Shft", "z", "x", "c", "v", "b", "n", "m", ",", ".", "/", "Shft"],
+    &["Ctrl", "Alt", "Space", "Alt", "Ctrl"],
+];
+
 /// Reassembled Windows XP `osk.exe` runtime state.
 #[derive(Clone, Debug)]
 pub struct WinXpOskRecomp {
@@ -850,6 +871,13 @@ pub struct WinXpOskRecomp {
     pub child_dialog: Option<RecompDialogTree>,
     pub typing_draft: Option<TypingModeDraft>,
     pub adv_scan_draft: Option<AdvScanDraft>,
+    pub shift_active: bool,
+    pub caps_lock_active: bool,
+    pub ctrl_active: bool,
+    pub alt_active: bool,
+    pub last_pressed_key: Option<String>,
+    pub typed_text: String,
+    pub emitted_events: Vec<OskKeyEvent>,
     next_dialog_hwnd: u32,
 }
 
@@ -898,6 +926,13 @@ impl WinXpOskRecomp {
             child_dialog: None,
             typing_draft: None,
             adv_scan_draft: None,
+            shift_active: false,
+            caps_lock_active: false,
+            ctrl_active: false,
+            alt_active: false,
+            last_pressed_key: None,
+            typed_text: String::new(),
+            emitted_events: Vec::new(),
             next_dialog_hwnd: root_hwnd + 0x1000,
         }
     }
@@ -1359,26 +1394,468 @@ impl WinXpOskRecomp {
         }
     }
 
-    /// Renders the active dialog (or an empty Win32 client surface) to RGBA32.
-    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
-        if let Some(dlg) = self.active_dialog() {
-            return dlg.render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]);
+    /// Returns whether the given keycap label should render in its pressed/toggled highlight state.
+    pub fn is_key_highlighted(&self, label: &str) -> bool {
+        match label {
+            "Shft" => self.shift_active,
+            "Caps" => self.caps_lock_active,
+            "Ctrl" => self.ctrl_active,
+            "Alt" => self.alt_active,
+            _ => self.last_pressed_key.as_deref() == Some(label),
         }
-        let tree = RecompDialogTree {
-            dialog_res_id: 0,
-            root_hwnd: self.root_hwnd,
-            title: self.title.clone(),
-            client_size: PxRect {
-                x: 0,
-                y: 0,
-                w: width as i32,
-                h: height as i32,
-            },
-            base_units: DialogBaseUnits::MS_SHELL_DLG_8,
-            children: Vec::new(),
-        };
-        tree.render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF])
     }
+
+    /// Computes the client rectangle of a keycap on the interactive keyboard layout.
+    pub fn key_rect(&self, target_label: &str, width: u32, height: u32) -> Option<PxRect> {
+        let w = width as i32;
+        let h = height as i32;
+        let key_h = 26i32;
+        for (r_idx, row) in OSK_KEY_ROWS.iter().enumerate() {
+            let ky = 50 + (r_idx as i32) * (key_h + 4);
+            if ky + key_h > h - 4 {
+                break;
+            }
+            let rects = osk_row_rects(row, w, ky, key_h);
+            for (lbl, rect) in rects {
+                if lbl.eq_ignore_ascii_case(target_label) {
+                    return Some(rect);
+                }
+            }
+        }
+        None
+    }
+
+    /// Presses a virtual key by keycap label, updating modifier toggles and emitting an `OskKeyEvent`.
+    pub fn press_key_by_label(&mut self, label: &str) -> Option<OskKeyEvent> {
+        let canonical = OSK_KEY_ROWS
+            .iter()
+            .flat_map(|row| row.iter().copied())
+            .find(|k| k.eq_ignore_ascii_case(label))?;
+
+        match canonical {
+            "Shft" => {
+                self.shift_active = !self.shift_active;
+                self.last_pressed_key = Some("Shft".to_string());
+                let ev = OskKeyEvent {
+                    label: "Shft",
+                    vk: 0x10,
+                    ch: None,
+                    shift: self.shift_active,
+                    caps_lock: self.caps_lock_active,
+                    ctrl: self.ctrl_active,
+                    alt: self.alt_active,
+                };
+                self.emitted_events.push(ev.clone());
+                return Some(ev);
+            }
+            "Caps" => {
+                self.caps_lock_active = !self.caps_lock_active;
+                self.last_pressed_key = Some("Caps".to_string());
+                let ev = OskKeyEvent {
+                    label: "Caps",
+                    vk: 0x14,
+                    ch: None,
+                    shift: self.shift_active,
+                    caps_lock: self.caps_lock_active,
+                    ctrl: self.ctrl_active,
+                    alt: self.alt_active,
+                };
+                self.emitted_events.push(ev.clone());
+                return Some(ev);
+            }
+            "Ctrl" => {
+                self.ctrl_active = !self.ctrl_active;
+                self.last_pressed_key = Some("Ctrl".to_string());
+                let ev = OskKeyEvent {
+                    label: "Ctrl",
+                    vk: 0x11,
+                    ch: None,
+                    shift: self.shift_active,
+                    caps_lock: self.caps_lock_active,
+                    ctrl: self.ctrl_active,
+                    alt: self.alt_active,
+                };
+                self.emitted_events.push(ev.clone());
+                return Some(ev);
+            }
+            "Alt" => {
+                self.alt_active = !self.alt_active;
+                self.last_pressed_key = Some("Alt".to_string());
+                let ev = OskKeyEvent {
+                    label: "Alt",
+                    vk: 0x12,
+                    ch: None,
+                    shift: self.shift_active,
+                    caps_lock: self.caps_lock_active,
+                    ctrl: self.ctrl_active,
+                    alt: self.alt_active,
+                };
+                self.emitted_events.push(ev.clone());
+                return Some(ev);
+            }
+            _ => {}
+        }
+
+        let shift = self.shift_active;
+        let caps = self.caps_lock_active;
+        let ctrl = self.ctrl_active;
+        let alt = self.alt_active;
+        let (vk, ch) = osk_label_to_vk_and_char(canonical, shift, caps);
+
+        self.last_pressed_key = Some(canonical.to_string());
+        if !ctrl && !alt {
+            match canonical {
+                "Bksp" => {
+                    self.typed_text.pop();
+                }
+                "Space" => self.typed_text.push(' '),
+                "Tab" => self.typed_text.push('\t'),
+                "Ent" => self.typed_text.push('\n'),
+                _ => {
+                    if let Some(c) = ch {
+                        self.typed_text.push(c);
+                    }
+                }
+            }
+        }
+
+        // One-shot modifiers release automatically after a non-modifier key click.
+        self.shift_active = false;
+        self.ctrl_active = false;
+        self.alt_active = false;
+
+        let ev = OskKeyEvent {
+            label: canonical,
+            vk,
+            ch,
+            shift,
+            caps_lock: caps,
+            ctrl,
+            alt,
+        };
+        self.emitted_events.push(ev.clone());
+        Some(ev)
+    }
+
+    /// Drains and returns all emitted virtual key events since the last call.
+    pub fn take_emitted_events(&mut self) -> Vec<OskKeyEvent> {
+        std::mem::take(&mut self.emitted_events)
+    }
+
+    /// Handles a left mouse click at client pixel `(x, y)` on the interactive keyboard surface.
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if self.active_dialog().is_some() {
+            return false;
+        }
+        let w = width as i32;
+        let h = height as i32;
+        let key_h = 26i32;
+        for (r_idx, row) in OSK_KEY_ROWS.iter().enumerate() {
+            let ky = 50 + (r_idx as i32) * (key_h + 4);
+            if ky + key_h > h - 4 {
+                break;
+            }
+            if y >= ky && y < ky + key_h {
+                for (lbl, rect) in osk_row_rects(row, w, ky, key_h) {
+                    if rect.contains(x, y) {
+                        return self.press_key_by_label(lbl).is_some();
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Renders the active dialog or the interactive On-Screen Keyboard surface to RGBA32.
+    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let bg = [0xD4, 0xD0, 0xC8, 0xFF];
+        if let Some(dlg) = self.active_dialog() {
+            return dlg.render_rgba32(width, height, bg);
+        }
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        if w == 0 || h == 0 {
+            return buf;
+        }
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&bg);
+        }
+
+        let c_black = [0x00, 0x00, 0x00, 0xFF];
+        let c_white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let c_shadow = [0x80, 0x80, 0x80, 0xFF];
+        let c_dark = [0x40, 0x40, 0x40, 0xFF];
+        let c_hi_bg = [0x0A, 0x24, 0x6A, 0xFF];
+
+        // 1. Menu bar.
+        osk_fill_rect(&mut buf, w, h, 0, 0, w as i32, 20, bg);
+        osk_fill_rect(&mut buf, w, h, 0, 19, w as i32, 1, c_shadow);
+        let mut mx = 8i32;
+        for item in ["File", "Keyboard", "Settings", "Help"] {
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                mx,
+                4,
+                item,
+                c_black,
+                crate::ported::text_render::TextStyle::regular(11.0),
+                (w as i32 - 4).max(mx),
+            );
+            mx += (item.len() as i32) * 7 + 14;
+        }
+
+        // 2. Typed preview + modifier status strip.
+        let strip_w = (w as i32 - 16).max(24);
+        osk_draw_sunken(&mut buf, w, h, 8, 24, strip_w, 20, c_shadow, c_white);
+        osk_fill_rect(&mut buf, w, h, 9, 25, (strip_w - 2).max(0), 18, c_white);
+        let mut mods = String::new();
+        if self.shift_active {
+            mods.push_str("[SHIFT] ");
+        }
+        if self.caps_lock_active {
+            mods.push_str("[CAPS] ");
+        }
+        if self.ctrl_active {
+            mods.push_str("[CTRL] ");
+        }
+        if self.alt_active {
+            mods.push_str("[ALT] ");
+        }
+        let strip_text = if self.typed_text.is_empty() && mods.is_empty() {
+            "Click keys to type...".to_string()
+        } else {
+            format!("{mods}{}", self.typed_text)
+        };
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            14,
+            28,
+            &strip_text,
+            c_black,
+            crate::ported::text_render::TextStyle::regular(11.0),
+            (8 + strip_w - 4).max(14),
+        );
+
+        // 3. Five interactive key rows with pressed/toggled visual highlights.
+        let key_h = 26i32;
+        let upper = self.shift_active ^ self.caps_lock_active;
+        for (r_idx, row) in OSK_KEY_ROWS.iter().enumerate() {
+            let ky = 50 + (r_idx as i32) * (key_h + 4);
+            if ky + key_h > h as i32 - 4 {
+                break;
+            }
+            for (lbl, rect) in osk_row_rects(row, w as i32, ky, key_h) {
+                let highlighted = self.is_key_highlighted(lbl);
+                if highlighted {
+                    osk_fill_rect(&mut buf, w, h, rect.x, rect.y, rect.w, rect.h, c_hi_bg);
+                    osk_draw_sunken(
+                        &mut buf, w, h, rect.x, rect.y, rect.w, rect.h, c_dark, c_white,
+                    );
+                } else {
+                    osk_draw_raised(
+                        &mut buf, w, h, rect.x, rect.y, rect.w, rect.h, bg, c_white, c_dark,
+                    );
+                }
+                let display_lbl = if lbl.len() == 1 {
+                    let ch = lbl.chars().next().unwrap_or(' ');
+                    if ch.is_ascii_alphabetic() {
+                        if upper {
+                            ch.to_ascii_uppercase().to_string()
+                        } else {
+                            ch.to_string()
+                        }
+                    } else if self.shift_active {
+                        osk_shifted_symbol(ch).to_string()
+                    } else {
+                        ch.to_string()
+                    }
+                } else {
+                    lbl.to_string()
+                };
+                let fg = if highlighted { c_white } else { c_black };
+                crate::ported::text_render::draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    rect.x + 4,
+                    rect.y + 7,
+                    &display_lbl,
+                    fg,
+                    crate::ported::text_render::TextStyle::regular(11.0),
+                    rect.x + rect.w - 2,
+                );
+            }
+        }
+
+        buf
+    }
+}
+
+fn osk_key_weight(label: &str) -> i32 {
+    match label {
+        "Space" => 6,
+        "Bksp" | "Shft" | "Caps" | "Ent" => 2,
+        "Tab" | "Ctrl" | "Alt" => 2,
+        _ => 1,
+    }
+}
+
+fn osk_row_rects<'a>(row: &'a [&'a str], width: i32, ky: i32, key_h: i32) -> Vec<(&'a str, PxRect)> {
+    let total_units: i32 = row.iter().map(|k| osk_key_weight(k)).sum::<i32>().max(1);
+    let gap = 3i32;
+    let avail = (width - 16 - gap * ((row.len() as i32) - 1).max(0)).max(total_units * 8);
+    let mut x = 8i32;
+    let mut out = Vec::with_capacity(row.len());
+    for (idx, &lbl) in row.iter().enumerate() {
+        let units = osk_key_weight(lbl);
+        let kw = if idx + 1 == row.len() {
+            (width - 8 - x).max(16)
+        } else {
+            ((avail * units) / total_units).max(16)
+        };
+        if x + kw > width - 2 {
+            break;
+        }
+        out.push((
+            lbl,
+            PxRect {
+                x,
+                y: ky,
+                w: kw,
+                h: key_h,
+            },
+        ));
+        x += kw + gap;
+    }
+    out
+}
+
+fn osk_shifted_symbol(ch: char) -> char {
+    match ch {
+        '1' => '!',
+        '2' => '@',
+        '3' => '#',
+        '4' => '$',
+        '5' => '%',
+        '6' => '^',
+        '7' => '&',
+        '8' => '*',
+        '9' => '(',
+        '0' => ')',
+        '-' => '_',
+        '=' => '+',
+        '[' => '{',
+        ']' => '}',
+        ';' => ':',
+        '\'' => '"',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        other => other,
+    }
+}
+
+fn osk_label_to_vk_and_char(label: &str, shift: bool, caps: bool) -> (u16, Option<char>) {
+    match label {
+        "Esc" => (0x1B, None),
+        "Bksp" => (0x08, None),
+        "Tab" => (0x09, Some('\t')),
+        "Ent" => (0x0D, Some('\n')),
+        "Space" => (0x20, Some(' ')),
+        _ => {
+            if let Some(ch) = label.chars().next() {
+                if ch.is_ascii_alphabetic() {
+                    let up = ch.to_ascii_uppercase();
+                    let out = if shift ^ caps { up } else { ch.to_ascii_lowercase() };
+                    return (up as u16, Some(out));
+                }
+                if ch.is_ascii_digit() {
+                    let out = if shift { osk_shifted_symbol(ch) } else { ch };
+                    return (ch as u16, Some(out));
+                }
+                let vk = match ch {
+                    '-' => 0xBD,
+                    '=' => 0xBB,
+                    '[' => 0xDB,
+                    ']' => 0xDD,
+                    ';' => 0xBA,
+                    '\'' => 0xDE,
+                    ',' => 0xBC,
+                    '.' => 0xBE,
+                    '/' => 0xBF,
+                    _ => ch as u16,
+                };
+                let out = if shift { osk_shifted_symbol(ch) } else { ch };
+                (vk, Some(out))
+            } else {
+                (0, None)
+            }
+        }
+    }
+}
+
+fn osk_fill_rect(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    rgba: [u8; 4],
+) {
+    if rw <= 0 || rh <= 0 {
+        return;
+    }
+    let x0 = x.max(0) as usize;
+    let y0 = y.max(0) as usize;
+    let x1 = (x + rw).min(w as i32).max(0) as usize;
+    let y1 = (y + rh).min(h as i32).max(0) as usize;
+    for py in y0..y1 {
+        let row = py * w * 4;
+        for px in x0..x1 {
+            let idx = row + px * 4;
+            buf[idx..idx + 4].copy_from_slice(&rgba);
+        }
+    }
+}
+
+fn osk_draw_sunken(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    tl: [u8; 4],
+    br: [u8; 4],
+) {
+    osk_fill_rect(buf, w, h, x, y, rw, 1, tl);
+    osk_fill_rect(buf, w, h, x, y, 1, rh, tl);
+    osk_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, br);
+    osk_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, br);
+}
+
+fn osk_draw_raised(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    face: [u8; 4],
+    tl: [u8; 4],
+    br: [u8; 4],
+) {
+    osk_fill_rect(buf, w, h, x, y, rw, rh, face);
+    osk_fill_rect(buf, w, h, x, y, rw, 1, tl);
+    osk_fill_rect(buf, w, h, x, y, 1, rh, tl);
+    osk_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, br);
+    osk_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, br);
 }
 
 fn format_seconds_label(ms: u32) -> String {
@@ -1635,5 +2112,91 @@ mod tests {
         assert_eq!(osk.active_dialog().unwrap().dialog_res_id, IDD_ABOUT);
         assert!(osk.dialog_command(IDOK, 0));
         assert!(osk.active_dialog().is_none());
+    }
+
+    #[test]
+    fn interactive_modifiers_visual_highlight_key_emission_and_host_text() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride: usize,
+            _x: i32,
+            _y: i32,
+            text: &str,
+            _rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _clip: i32,
+        ) {
+            if !text.is_empty() {
+                CALLS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+
+        let mut osk = WinXpOskRecomp::default();
+        let (w, h) = (560u32, 220u32);
+        let frame_base = osk.render_rgba32(w, h);
+        assert_eq!(frame_base.len(), (w * h * 4) as usize);
+
+        // 1. Toggle Shift via click -> highlights Shift key and updates RGBA32 frame.
+        let r_shift = osk.key_rect("Shft", w, h).expect("Shift rect");
+        assert!(osk.wm_lbuttondown(r_shift.x + 4, r_shift.y + 4, w, h));
+        assert!(osk.shift_active);
+        assert!(osk.is_key_highlighted("Shft"));
+        let frame_shift = osk.render_rgba32(w, h);
+        assert_ne!(frame_base, frame_shift, "Shift toggle must highlight key in RGBA32");
+
+        // Click 'a' with Shift active -> emits uppercase 'A' (VK 0x41) and releases Shift.
+        let r_a = osk.key_rect("a", w, h).expect("a rect");
+        assert!(osk.wm_lbuttondown(r_a.x + 4, r_a.y + 4, w, h));
+        assert!(!osk.shift_active);
+        assert_eq!(osk.typed_text, "A");
+        let events = osk.take_emitted_events();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].vk, b'A' as u16);
+        assert_eq!(events[1].ch, Some('A'));
+        assert!(events[1].shift);
+
+        // 2. Toggle CapsLock -> stays latched across multiple keys.
+        let r_caps = osk.key_rect("Caps", w, h).expect("Caps rect");
+        assert!(osk.wm_lbuttondown(r_caps.x + 4, r_caps.y + 4, w, h));
+        assert!(osk.caps_lock_active);
+        let frame_caps = osk.render_rgba32(w, h);
+        assert_ne!(frame_shift, frame_caps, "CapsLock toggle must change RGBA32 frame");
+
+        let r_b = osk.key_rect("b", w, h).expect("b rect");
+        assert!(osk.wm_lbuttondown(r_b.x + 4, r_b.y + 4, w, h));
+        assert!(osk.caps_lock_active);
+        assert_eq!(osk.typed_text, "AB");
+
+        // 3. Toggle Ctrl and Alt modifiers -> emits chord event and auto-releases.
+        let r_ctrl = osk.key_rect("Ctrl", w, h).expect("Ctrl rect");
+        let r_alt = osk.key_rect("Alt", w, h).expect("Alt rect");
+        assert!(osk.wm_lbuttondown(r_ctrl.x + 4, r_ctrl.y + 4, w, h));
+        assert!(osk.wm_lbuttondown(r_alt.x + 4, r_alt.y + 4, w, h));
+        assert!(osk.ctrl_active && osk.alt_active);
+        let frame_mods = osk.render_rgba32(w, h);
+        assert_ne!(frame_caps, frame_mods, "Ctrl+Alt toggles must change RGBA32 frame");
+
+        let r_c = osk.key_rect("c", w, h).expect("c rect");
+        assert!(osk.wm_lbuttondown(r_c.x + 4, r_c.y + 4, w, h));
+        assert!(!osk.ctrl_active && !osk.alt_active);
+        let chord_events = osk.take_emitted_events();
+        let last = chord_events.last().expect("emitted chord event");
+        assert_eq!(last.vk, b'C' as u16);
+        assert!(last.ctrl && last.alt);
+
+        // 4. Verify host TrueType text renderer is invoked.
+        CALLS.store(0, Ordering::SeqCst);
+        let _guard = crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+        let _ = osk.render_rgba32(w, h);
+        drop(_guard);
+        assert!(
+            CALLS.load(Ordering::SeqCst) > 0,
+            "winxp_osk must render text via draw_text_rgba32"
+        );
     }
 }

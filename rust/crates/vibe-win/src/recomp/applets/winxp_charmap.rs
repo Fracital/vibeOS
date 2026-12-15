@@ -1068,6 +1068,20 @@ impl WinXpCharmap {
         }
     }
 
+    /// Cycles to the next font in `SYSTEM_FONTS` (wrapping around to index 0).
+    pub fn cycle_font(&mut self) -> bool {
+        if SYSTEM_FONTS.is_empty() {
+            return false;
+        }
+        let current = SYSTEM_FONTS
+            .iter()
+            .position(|f| f.face_name.eq_ignore_ascii_case(&self.font_name))
+            .unwrap_or(0);
+        let next = (current + 1) % SYSTEM_FONTS.len();
+        let entry = &SYSTEM_FONTS[next];
+        self.select_font(entry.face_name, entry.is_symbol)
+    }
+
     /// Opens the font combobox dropdown list.
     pub fn open_font_dropdown(&mut self) {
         self.font_dropdown_open = true;
@@ -3389,5 +3403,100 @@ mod tests {
         // Small and zero viewports never panic.
         assert!(app.render_rgba32(0, 0).is_empty());
         assert_eq!(app.render_rgba32(64, 64).len(), 64 * 64 * 4);
+    }
+
+    #[test]
+    fn interactive_font_cycle_glyph_zoom_select_copy_and_host_text() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride: usize,
+            _x: i32,
+            _y: i32,
+            text: &str,
+            _rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _clip: i32,
+        ) {
+            if !text.is_empty() {
+                CALLS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+
+        let mut app = WinXpCharmap::new();
+        let (w, h) = (460u32, 480u32);
+        let initial_font = app.font_name.clone();
+        let frame0 = app.render_rgba32(w, h);
+
+        // 1. Font dropdown open + click item + cycle_font().
+        app.toggle_font_dropdown();
+        assert!(app.font_dropdown_open);
+        let frame_dd = app.render_rgba32(w, h);
+        assert_ne!(frame0, frame_dd, "Opening font dropdown must change RGBA32 frame");
+
+        let (dx, dy, _, _) = app.font_dropdown_rect();
+        assert!(app.wm_lbuttondown(dx + 20, dy + 1 + FONT_DROPDOWN_ITEM_H + 4));
+        assert!(!app.font_dropdown_open);
+        assert_ne!(app.font_name, initial_font);
+        let font_after_click = app.font_name.clone();
+        assert!(app.cycle_font());
+        assert_ne!(app.font_name, font_after_click);
+        let frame_cycled = app.render_rgba32(w, h);
+        assert_ne!(frame0, frame_cycled, "Cycling font must change RGBA32 frame");
+
+        // 2. Click a glyph cell -> selects and displays zoomed preview.
+        let (cx, cy, cw, ch) = app.cell_rect(4, 1).expect("cell (4,1)");
+        assert!(app.wm_lbuttondown(cx + cw / 2, cy + ch / 2));
+        let picked = app.selected_char().expect("selected glyph");
+        assert!(app.zoom_popup_active);
+        assert!(app.zoom_popup_rect().is_some());
+        let frame_zoom = app.render_rgba32(w, h);
+        assert_ne!(frame_cycled, frame_zoom, "Glyph zoom popup must change RGBA32 frame");
+
+        // 3. Click Select button -> appends glyph to Characters to copy.
+        let sel_rect = app
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_SELECT)
+            .expect("Select button")
+            .rect;
+        assert!(app.wm_lbuttondown(sel_rect.x + 6, sel_rect.y + 6));
+        assert_eq!(app.characters_to_copy(), picked.to_string());
+        let frame_selected = app.render_rgba32(w, h);
+        assert_ne!(frame_zoom, frame_selected);
+
+        // Pick a second glyph and Select it too.
+        assert!(app.click_grid_cell(5, 1));
+        let picked2 = app.selected_char().expect("second glyph");
+        assert!(app.select_current_char());
+        let expected = format!("{picked}{picked2}");
+        assert_eq!(app.characters_to_copy(), expected);
+
+        // 4. Click Copy button -> updates clipboard_text and clipboard_rtf.
+        let copy_rect = app
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_COPY)
+            .expect("Copy button")
+            .rect;
+        assert!(app.wm_lbuttondown(copy_rect.x + 6, copy_rect.y + 6));
+        assert_eq!(app.clipboard, expected);
+        assert!(!app.clipboard_rtf().is_empty());
+
+        // 5. Verify host TrueType text renderer is invoked.
+        CALLS.store(0, Ordering::SeqCst);
+        let _guard = crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+        let _ = app.render_rgba32(w, h);
+        drop(_guard);
+        assert!(
+            CALLS.load(Ordering::SeqCst) > 0,
+            "winxp_charmap must invoke host text renderer via draw_text_rgba32"
+        );
     }
 }

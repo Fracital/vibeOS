@@ -17,8 +17,8 @@
 #![forbid(unsafe_code)]
 
 use crate::ported::text_render::{
-    draw_text_rgba32, install_font_smoothing_mode, measure_text_px, TextStyle,
-    WindowsFontSmoothingMode,
+    draw_text_rgba32, has_host_text_renderer, install_font_smoothing_mode, measure_text_px,
+    TextStyle, WindowsFontSmoothingMode,
 };
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
@@ -2812,6 +2812,65 @@ fn draw_winnt4_start_banner(buf: &mut [u8], w: usize, h: usize, banner_r: PxRect
         return;
     }
 
+    if has_host_text_renderer() {
+        let scratch_w = banner_r.h as usize;
+        let scratch_h = banner_r.w as usize;
+        let mut scratch = vec![0u8; scratch_w * scratch_h * 4];
+        let segments: [(&str, f32, bool, i32, [u8; 4]); 3] = [
+            ("Windows ", 14.0, true, 3, WINNT4_COLOR_3DFACE),
+            ("NT ", 14.0, true, 3, WINNT4_COLOR_CAPTION_TEXT),
+            ("Workstation", 11.0, false, 5, WINNT4_COLOR_3DLIGHT),
+        ];
+        let mut cx = 6i32;
+        for (text, size_px, bold, cy, rgba) in segments {
+            let style = TextStyle::new(size_px, bold, false, false);
+            draw_text_rgba32(
+                &mut scratch,
+                scratch_w,
+                cx,
+                cy,
+                text,
+                rgba,
+                style,
+                scratch_w as i32,
+            );
+            cx += measure_text_px(text, style);
+        }
+
+        // Composite horizontal scratch text rotated 90 degrees CCW onto the vertical banner.
+        for sy in 0..scratch_h {
+            let px = banner_r.x + sy as i32;
+            if px < 0 || px >= w as i32 || px < banner_r.x || px >= banner_r.x + banner_r.w {
+                continue;
+            }
+            for sx in 0..scratch_w {
+                let sidx = (sy * scratch_w + sx) * 4;
+                let sa = scratch[sidx + 3];
+                if sa == 0 {
+                    continue;
+                }
+                let py = banner_r.y + banner_r.h - 1 - sx as i32;
+                if py < 0 || py >= h as i32 || py < banner_r.y || py >= banner_r.y + banner_r.h {
+                    continue;
+                }
+                let didx = ((py as usize) * w + (px as usize)) * 4;
+                if didx + 4 > buf.len() {
+                    continue;
+                }
+                let a = sa as u32;
+                let inv = 255 - a;
+                buf[didx] =
+                    ((scratch[sidx] as u32 * a + buf[didx] as u32 * inv + 127) / 255) as u8;
+                buf[didx + 1] =
+                    ((scratch[sidx + 1] as u32 * a + buf[didx + 1] as u32 * inv + 127) / 255) as u8;
+                buf[didx + 2] =
+                    ((scratch[sidx + 2] as u32 * a + buf[didx + 2] as u32 * inv + 127) / 255) as u8;
+                buf[didx + 3] = buf[didx + 3].max(sa);
+            }
+        }
+        return;
+    }
+
     let base_x_2x = banner_r.x + (banner_r.w - 14) / 2;
     let base_x_1x = banner_r.x + (banner_r.w - 7) / 2;
     let mut cursor_y = banner_r.y + banner_r.h - 6;
@@ -3965,6 +4024,82 @@ mod tests {
         assert_eq!(
             px_at(&desktop_buf, w, 260, 15 + WINNT4_TITLEBAR_HEIGHT as u32),
             WINNT4_COLOR_3DFACE
+        );
+    }
+
+    #[test]
+    fn winnt4_start_banner_uses_host_truetype_renderer_rotated_90_ccw() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static BANNER_DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static BANNER_MEASURE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            _style: TextStyle,
+            max_x: i32,
+        ) {
+            if matches!(text, "Windows " | "NT " | "Workstation") {
+                BANNER_DRAW_CALLS.fetch_add(1, Ordering::SeqCst);
+            }
+            let h = (buf.len() / (stride_px * 4)) as i32;
+            let span = (text.chars().count() as i32 * 6).min((max_x - x).max(0));
+            for dx in 0..span {
+                let px = x + dx;
+                let py = y + 4;
+                if px >= 0 && px < stride_px as i32 && py >= 0 && py < h {
+                    let off = ((py as usize) * stride_px + (px as usize)) * 4;
+                    buf[off..off + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
+
+        fn mock_measure(text: &str, _style: TextStyle) -> i32 {
+            if matches!(text, "Windows " | "NT " | "Workstation") {
+                BANNER_MEASURE_CALLS.fetch_add(1, Ordering::SeqCst);
+            }
+            (text.chars().count() as i32) * 6
+        }
+
+        BANNER_DRAW_CALLS.store(0, Ordering::SeqCst);
+        BANNER_MEASURE_CALLS.store(0, Ordering::SeqCst);
+
+        let mut app = WinNt4ExplorerRecomp::new();
+        assert!(app.tray_command(TRAYCMD_START_CLICK));
+
+        let _guard =
+            crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+        let (w, h) = (640u32, 480u32);
+        let buf = app.render_rgba32(w, h);
+
+        assert_eq!(BANNER_DRAW_CALLS.load(Ordering::SeqCst), 3);
+        assert_eq!(BANNER_MEASURE_CALLS.load(Ordering::SeqCst), 3);
+
+        let taskbar_y = h - WINNT4_TASKBAR_HEIGHT as u32;
+        let mut windows_silver = 0usize;
+        let mut nt_white = 0usize;
+        let mut workstation_light = 0usize;
+        for y in (taskbar_y - 200)..(taskbar_y - 4) {
+            for x in 4..(4 + WINNT4_START_BANNER_WIDTH as u32) {
+                let px = px_at(&buf, w, x, y);
+                if px == WINNT4_COLOR_3DFACE {
+                    windows_silver += 1;
+                } else if px == WINNT4_COLOR_CAPTION_TEXT {
+                    nt_white += 1;
+                } else if px == WINNT4_COLOR_3DLIGHT {
+                    workstation_light += 1;
+                }
+            }
+        }
+        assert!(windows_silver > 20, "expected rotated host TrueType 'Windows ' pixels");
+        assert!(nt_white > 10, "expected rotated host TrueType 'NT ' pixels");
+        assert!(
+            workstation_light > 20,
+            "expected rotated host TrueType 'Workstation' pixels"
         );
     }
 }

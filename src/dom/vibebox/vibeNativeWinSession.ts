@@ -1,13 +1,14 @@
 // Zero-emulation 100% Rust Windows desktop session (vibedos-native) backed by vibe-win in vibe-wasm.
 // Runs in both desktop vibebox and web browsers without any x86 emulator or Microsoft EXE/DLL binaries.
 import { assetUrl } from '../types';
+import { createMemoryDirectoryHandle, safeGetOpfsDirectory } from '../opfs';
 import { loadAppBundleIndex, type AppBundleIndex } from '../../nt/appBundles';
 import { computePaintedVideoRect, mapClientToGuestCoords } from './core/mouseSync';
 import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
 import { domCodeToPs2Scancodes } from './vibeDosProtocol';
 import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
-import { VIBE_CORE_WASM_URL } from './vibeRustEngine';
+import { VIBE_CORE_WASM_URL, type NativeSnapshotController } from './vibeRustEngine';
 import { RustCursor } from './vibeRustCursor';
 import {
 	ElectronWindowsHost,
@@ -149,6 +150,9 @@ interface NativeWinWasmExports {
 	): number;
 	vibe_native_win_clear_exe_surface?(handle: number, winId: number): number;
 	vibe_native_win_poll_exe_events?(handle: number, outPtr: number, maxLen: number): number;
+	vibe_native_win_save_snapshot?(handle: number): number;
+	vibe_native_win_snapshot_ptr?(handle: number): number;
+	vibe_native_win_restore_snapshot?(handle: number, ptr: number, len: number): number;
 }
 
 export function nativeWinEditionIdForVm(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 'name'>): number {
@@ -1602,7 +1606,114 @@ function loadNativeWinWasmModule(): Promise<WebAssembly.Module> {
 	return cachedNativeModule;
 }
 
-export class VibeNativeWinSession implements VmSession {
+const NATIVE_SNAPSHOT_DIR = 'vibebox-native-snapshots';
+const NATIVE_SNAPSHOT_EXT = '.vbs2';
+
+export interface NativeWinSnapshotStorage {
+	save(key: string, bytes: Uint8Array): Promise<boolean>;
+	load(key: string): Promise<Uint8Array | null>;
+	clear(key: string): Promise<boolean>;
+}
+
+function sanitizeSnapshotStorageKey(key: string): string {
+	const cleaned = key.trim().replace(/[^a-zA-Z0-9._-]/g, '_');
+	return cleaned.length > 0 ? cleaned.slice(0, 96) : 'default';
+}
+
+export class OpfsNativeWinSnapshotStorage implements NativeWinSnapshotStorage {
+	private rootPromise: Promise<FileSystemDirectoryHandle> | null = null;
+	private memoryFallback: FileSystemDirectoryHandle | null = null;
+	private readonly getOpfsRoot: () => Promise<FileSystemDirectoryHandle | null>;
+
+	constructor(getOpfsRoot: () => Promise<FileSystemDirectoryHandle | null> = safeGetOpfsDirectory) {
+		this.getOpfsRoot = getOpfsRoot;
+	}
+
+	private async getRootDir(): Promise<FileSystemDirectoryHandle> {
+		if (!this.rootPromise) {
+			this.rootPromise = (async () => {
+				try {
+					const opfs = await this.getOpfsRoot();
+					if (opfs) return opfs;
+				} catch {
+					// Private browsing or blocked OPFS falls back to ephemeral in-memory storage.
+				}
+				if (!this.memoryFallback) {
+					this.memoryFallback = createMemoryDirectoryHandle(NATIVE_SNAPSHOT_DIR);
+				}
+				return this.memoryFallback;
+			})();
+		}
+		return this.rootPromise;
+	}
+
+	private async getSnapshotDir(create: boolean): Promise<FileSystemDirectoryHandle | null> {
+		try {
+			const root = await this.getRootDir();
+			return await root.getDirectoryHandle(NATIVE_SNAPSHOT_DIR, { create });
+		} catch {
+			return null;
+		}
+	}
+
+	async save(key: string, bytes: Uint8Array): Promise<boolean> {
+		if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return false;
+		const fileName = `${sanitizeSnapshotStorageKey(key)}${NATIVE_SNAPSHOT_EXT}`;
+		try {
+			const dir = await this.getSnapshotDir(true);
+			if (!dir) return false;
+			const fh = await dir.getFileHandle(fileName, { create: true });
+			const writable = await fh.createWritable();
+			try {
+				const copy = new Uint8Array(bytes.byteLength);
+				copy.set(bytes);
+				await writable.write(copy);
+				await writable.close();
+				return true;
+			} catch {
+				try {
+					await writable.abort();
+				} catch {
+					// Ignore abort failure on already closed stream.
+				}
+				return false;
+			}
+		} catch {
+			return false;
+		}
+	}
+
+	async load(key: string): Promise<Uint8Array | null> {
+		const fileName = `${sanitizeSnapshotStorageKey(key)}${NATIVE_SNAPSHOT_EXT}`;
+		try {
+			const dir = await this.getSnapshotDir(false);
+			if (!dir) return null;
+			const fh = await dir.getFileHandle(fileName, { create: false });
+			const file = await fh.getFile();
+			const buf = await file.arrayBuffer();
+			if (buf.byteLength === 0) return null;
+			return new Uint8Array(buf);
+		} catch {
+			return null;
+		}
+	}
+
+	async clear(key: string): Promise<boolean> {
+		const fileName = `${sanitizeSnapshotStorageKey(key)}${NATIVE_SNAPSHOT_EXT}`;
+		try {
+			const dir = await this.getSnapshotDir(false);
+			if (!dir) return false;
+			await dir.removeEntry(fileName);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+}
+
+export const nativeWinSnapshotStorage = new OpfsNativeWinSnapshotStorage();
+
+export class VibeNativeWinSession implements VmSession, NativeSnapshotController {
 	readonly vmId: string;
 	readonly config: VmConfig;
 	readonly engine = 'vibedos' as const;
@@ -1664,6 +1775,7 @@ export class VibeNativeWinSession implements VmSession {
 	private audioUnlocked = false;
 	private audioShutdownDisposeTimer: ReturnType<typeof setTimeout> | null = null;
 	private readonly guestStorage: WinGuestStorage = winGuestStorage;
+	private nativeSnapshotStorage: NativeWinSnapshotStorage = nativeWinSnapshotStorage;
 	private persistedPrefs: WinGuestPrefs = {};
 	private persistedNotepadText: string | null = null;
 	private prefsPersistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1992,7 +2104,11 @@ export class VibeNativeWinSession implements VmSession {
 		}
 	}
 
-	async start(screenContainer: HTMLElement, callbacks: VmSessionCallbacks = {}): Promise<void> {
+	async start(
+		screenContainer: HTMLElement,
+		callbacks: VmSessionCallbacks = {},
+		options?: { cold?: boolean }
+	): Promise<void> {
 		this.callbacks = callbacks;
 		this.container = screenContainer;
 		this.destroyed = false;
@@ -2030,6 +2146,10 @@ export class VibeNativeWinSession implements VmSession {
 			}
 			const startHandle = this.handle;
 			this.clearWasmWallpaper();
+			if (!options?.cold) {
+				await this.restorePersistedNativeSnapshot();
+				if (this.destroyed || this.handle !== startHandle) return;
+			}
 			this.width = wasm.vibe_native_win_width(this.handle) || this.width;
 			this.height = wasm.vibe_native_win_height(this.handle) || this.height;
 
@@ -3331,6 +3451,7 @@ export class VibeNativeWinSession implements VmSession {
 			this.paintRafId = 0;
 		}
 		this.flushGuestPersistence();
+		void this.persistNativeSnapshot();
 		this.exeCoExecutor.dispose();
 		this.clearAudioShutdownDisposeTimer();
 		if (wasRunning && !this.audioMuted) {
@@ -3381,6 +3502,7 @@ export class VibeNativeWinSession implements VmSession {
 		this.keyTracker.releaseAll();
 		this.exeCoExecutor.setEnabled(false);
 		this.exeCoExecutor.setEnabled(this.exeReplacementDefault);
+		void this.clearPersistedNativeSnapshot();
 		if (!this.wasm || !this.handle) return;
 		try {
 			const editionId = nativeWinEditionIdForVm(this.config);
@@ -3665,12 +3787,119 @@ export class VibeNativeWinSession implements VmSession {
 		return this.lastScreenshot;
 	}
 
-	async saveState(): Promise<ArrayBuffer> {
-		throw new Error('vibeDOS Native (100% Rust) runs statelessly from vibe-win without x86 VDS snapshots.');
+	private nativeSnapshotStorageKey(): string {
+		return this.vmId || iconSlugForEdition(this.editionId);
 	}
 
-	async restoreState(_buf: ArrayBuffer): Promise<void> {
-		throw new Error('vibeDOS Native (100% Rust) does not restore x86 VDS snapshots.');
+	private syncPostNativeSnapshotRestore(): void {
+		const wasm = this.wasm;
+		if (!wasm || !this.handle) return;
+		if (typeof wasm.vibe_native_win_width === 'function') {
+			const w = wasm.vibe_native_win_width(this.handle) | 0;
+			if (w > 0) this.width = w;
+		}
+		if (typeof wasm.vibe_native_win_height === 'function') {
+			const h = wasm.vibe_native_win_height(this.handle) | 0;
+			if (h > 0) this.height = h;
+		}
+		this.syncWallpaperPreset();
+		this.syncWasmVolume();
+		this.paintFrame(true);
+	}
+
+	saveNativeSnapshot(): Uint8Array | null {
+		if (this.destroyed || !this.wasm || !this.handle) return null;
+		const wasm = this.wasm;
+		if (
+			!wasm.memory ||
+			typeof wasm.vibe_native_win_save_snapshot !== 'function' ||
+			typeof wasm.vibe_native_win_snapshot_ptr !== 'function'
+		) {
+			return null;
+		}
+		try {
+			const len = wasm.vibe_native_win_save_snapshot(this.handle) >>> 0;
+			if (len === 0) return null;
+			const ptr = wasm.vibe_native_win_snapshot_ptr(this.handle) >>> 0;
+			const memLen = wasm.memory.buffer.byteLength;
+			if (!ptr || ptr + len > memLen) return null;
+			const out = new Uint8Array(len);
+			out.set(new Uint8Array(wasm.memory.buffer, ptr, len));
+			return out;
+		} catch {
+			return null;
+		}
+	}
+
+	restoreNativeSnapshot(bytes: Uint8Array): boolean {
+		if (this.destroyed || !this.wasm || !this.handle) return false;
+		if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return false;
+		const wasm = this.wasm;
+		if (
+			!wasm.memory ||
+			typeof wasm.vibe_native_win_restore_snapshot !== 'function' ||
+			typeof wasm.vibe_alloc !== 'function' ||
+			typeof wasm.vibe_free !== 'function'
+		) {
+			return false;
+		}
+		const len = bytes.byteLength;
+		let ptr = 0;
+		try {
+			ptr = wasm.vibe_alloc(len) >>> 0;
+			if (!ptr || ptr + len > wasm.memory.buffer.byteLength) return false;
+			new Uint8Array(wasm.memory.buffer, ptr, len).set(bytes);
+			const rc = wasm.vibe_native_win_restore_snapshot(this.handle, ptr, len) | 0;
+			if (rc !== 0) return false;
+			this.syncPostNativeSnapshotRestore();
+			return true;
+		} catch {
+			return false;
+		} finally {
+			if (ptr) {
+				try {
+					wasm.vibe_free(ptr, len);
+				} catch {
+					// Ignore free errors if WASM instance was torn down.
+				}
+			}
+		}
+	}
+
+	async persistNativeSnapshot(): Promise<boolean> {
+		const bytes = this.saveNativeSnapshot();
+		if (!bytes || bytes.byteLength === 0) return false;
+		return this.nativeSnapshotStorage.save(this.nativeSnapshotStorageKey(), bytes);
+	}
+
+	async restorePersistedNativeSnapshot(): Promise<boolean> {
+		if (this.destroyed || !this.wasm || !this.handle) return false;
+		const bytes = await this.nativeSnapshotStorage.load(this.nativeSnapshotStorageKey());
+		if (!bytes || bytes.byteLength === 0 || this.destroyed) return false;
+		return this.restoreNativeSnapshot(bytes);
+	}
+
+	async clearPersistedNativeSnapshot(): Promise<boolean> {
+		return this.nativeSnapshotStorage.clear(this.nativeSnapshotStorageKey());
+	}
+
+	async saveState(): Promise<ArrayBuffer> {
+		const bytes = this.saveNativeSnapshot();
+		if (!bytes) {
+			throw new Error('vibeDOS Native snapshot save is unavailable or failed.');
+		}
+		const copy = new Uint8Array(bytes.byteLength);
+		copy.set(bytes);
+		return copy.buffer;
+	}
+
+	async restoreState(buf: ArrayBuffer): Promise<void> {
+		if (!(buf instanceof ArrayBuffer) || buf.byteLength === 0) {
+			throw new Error('vibeDOS Native snapshot restore requires a non-empty VBS2 buffer.');
+		}
+		if (!this.restoreNativeSnapshot(new Uint8Array(buf))) {
+			throw new Error('vibeDOS Native failed to restore VBS2 snapshot.');
+		}
 	}
 
 	getStats(): VmSessionStats {
@@ -3694,12 +3923,16 @@ export class VibeNativeWinSession implements VmSession {
 
 	async destroy(): Promise<void> {
 		if (this.destroyed) return;
+		const finalSnapshot = this.saveNativeSnapshot();
 		this.destroyed = true;
 		this.running = false;
 		this.paused = false;
 		this.startupChimePending = false;
 		this.clearAudioShutdownDisposeTimer();
 		this.flushGuestPersistence();
+		if (finalSnapshot && finalSnapshot.byteLength > 0) {
+			void this.nativeSnapshotStorage.save(this.nativeSnapshotStorageKey(), finalSnapshot);
+		}
 		this.exeCoExecutor.dispose();
 		this.systemAudio.dispose();
 		this.unregisterReplayVerifier();
