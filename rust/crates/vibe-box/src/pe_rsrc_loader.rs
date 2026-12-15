@@ -738,6 +738,7 @@ pub struct WindowsAssetPack {
     pub icon_control_panel: Option<RgbaSprite>,
     pub icon_network: Option<RgbaSprite>,
     pub icon_browser: Option<RgbaSprite>,
+    pub icon_mail: Option<RgbaSprite>,
     pub icon_calc: Option<RgbaSprite>,
     pub icon_mspaint: Option<RgbaSprite>,
     pub icon_settings: Option<RgbaSprite>,
@@ -1367,6 +1368,58 @@ impl WindowsAssetPack {
                 })
             })
             .or_else(|| pack.icon_network.clone());
+        pack.icon_mail = real_root.as_ref().and_then(|r| {
+            let candidates: &[&str] = match edition {
+                WindowsEdition::WinVista
+                | WindowsEdition::Win7
+                | WindowsEdition::Win8
+                | WindowsEdition::Win81
+                | WindowsEdition::Win10
+                | WindowsEdition::Win11 => &[
+                    "apps/vapp-windows-mail-32.png",
+                    "apps/vapp-outlook-express-32.png",
+                    "apps/vapp-outlook-express.png",
+                ],
+                _ => &[
+                    "apps/vapp-outlook-express-32.png",
+                    "apps/vapp-outlook-express.png",
+                    "cpl/win95/mail-32.png",
+                ],
+            };
+            for rel in candidates {
+                let p = r.join(rel);
+                if let Some(s) = RgbaSprite::load_file(&p) {
+                    return Some(s);
+                }
+            }
+            None
+        });
+        if let Some(ref r) = real_root {
+            let mail_16_candidates: &[&str] = match edition {
+                WindowsEdition::WinVista
+                | WindowsEdition::Win7
+                | WindowsEdition::Win8
+                | WindowsEdition::Win81
+                | WindowsEdition::Win10
+                | WindowsEdition::Win11 => &[
+                    "apps/vapp-windows-mail-16.png",
+                    "apps/vapp-outlook-express-16.png",
+                ],
+                _ => &[
+                    "apps/vapp-outlook-express-16.png",
+                    "cpl/win95/mail-16.png",
+                ],
+            };
+            for rel in mail_16_candidates {
+                let p = r.join(rel);
+                if let Some(sp) = RgbaSprite::load_file(&p) {
+                    pack.icons_16.entry("outlook-express".to_string()).or_insert_with(|| sp.clone());
+                    pack.icons_16.entry("msimn".to_string()).or_insert_with(|| sp.clone());
+                    pack.icons_16.entry("mail".to_string()).or_insert(sp);
+                    break;
+                }
+            }
+        }
         pack.icon_settings = load_common("settings.png").or_else(|| pack.icon_control_panel.clone());
         pack.icon_logoff = load_from_any(&["logoff.png"]);
         pack.icon_shutdown = load_from_any(&["shutdown.png", "shut-down-32.png"]);

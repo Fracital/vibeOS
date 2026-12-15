@@ -605,7 +605,9 @@ test('ElectronWindowsHost wires RustCursor across chrome, resize handles, inputs
 	const expectedVars = defaultEditionCursorCssVars(12);
 	assert.equal(cursorEraSetForEdition(12), 'win11');
 	assert.equal(cursorEraSetForEdition(6), 'xp');
-	assert.equal(cursorEraSetForEdition(1), 'nt4');
+	assert.equal(cursorEraSetForEdition(0), 'win31');
+	assert.equal(cursorEraSetForEdition(1), 'win9x');
+	assert.equal(cursorEraSetForEdition(4), 'nt4');
 	assert.equal(handle.element.style['--vbe-cursor-arrow'], expectedVars.arrow);
 	assert.equal(handle.element.style['--vbe-cursor-sizenwse'], expectedVars.sizenwse);
 

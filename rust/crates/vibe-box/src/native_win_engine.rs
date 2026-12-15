@@ -4829,7 +4829,7 @@ impl NativeWinEngine {
             start_items.push(StartMenuItem {
                 label: "E-mail",
                 subtitle: "Outlook Express",
-                app: NativeAppKind::InternetExplorer,
+                app: NativeAppKind::Recomp(RecompAppId::OutlookExpress),
             });
         }
         start_items.extend([
@@ -6842,20 +6842,20 @@ impl NativeWinEngine {
                 let rx = menu.x + 248;
                 let rw = menu.w - 256;
                 let places = [
-                    (40, ExplorerLocation::UserHome),
-                    (66, ExplorerLocation::Documents),
-                    (92, ExplorerLocation::Pictures),
-                    (118, ExplorerLocation::Music),
-                    (144, ExplorerLocation::Documents), // Games
-                    (178, ExplorerLocation::Computer),
-                    (212, ExplorerLocation::ControlPanel),
-                    (238, ExplorerLocation::ControlPanel),
-                    (264, ExplorerLocation::ControlPanel),
+                    (50, ExplorerLocation::UserHome),
+                    (76, ExplorerLocation::Documents),
+                    (102, ExplorerLocation::Pictures),
+                    (128, ExplorerLocation::Music),
+                    (154, ExplorerLocation::Documents), // Games
+                    (188, ExplorerLocation::Computer),
+                    (222, ExplorerLocation::ControlPanel),
+                    (248, ExplorerLocation::ControlPanel),
+                    (274, ExplorerLocation::ControlPanel),
                 ];
                 for (dy, loc) in places {
                     out.push((DwmRect::new(rx, menu.y + dy, rw, 24), PopupMenuAction::OpenExplorerAt(loc)));
                 }
-                out.push((DwmRect::new(rx, menu.y + 290, rw, 24), PopupMenuAction::OpenApp(NativeAppKind::HelpAndSupport)));
+                out.push((DwmRect::new(rx, menu.y + 300, rw, 24), PopupMenuAction::OpenApp(NativeAppKind::HelpAndSupport)));
             }
             WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
                 // Left rail clickable targets (Documents, Settings, Power)
@@ -14192,6 +14192,11 @@ impl NativeWinEngine {
                 .icon_notepad
                 .as_ref()
                 .or(self.assets.icon_cmd.as_ref()),
+            NativeAppKind::Recomp(RecompAppId::OutlookExpress) => self
+                .assets
+                .icon_mail
+                .as_ref()
+                .or(self.assets.icon_browser.as_ref()),
             NativeAppKind::Recomp(_) | NativeAppKind::CatalogHost(_) => self
                 .assets
                 .icon_computer
@@ -14242,6 +14247,9 @@ impl NativeWinEngine {
                 self.assets.icon_16(&["computer", "information"])
             }
             NativeAppKind::DevCpp => self.assets.icon_16(&["devcpp", "notepad", "cmd"]),
+            NativeAppKind::Recomp(RecompAppId::OutlookExpress) => {
+                self.assets.icon_16(&["outlook-express", "msimn", "mail"])
+            }
             NativeAppKind::Recomp(_) | NativeAppKind::CatalogHost(_) => {
                 self.assets.icon_16(&["computer", "cmd", "notepad"])
             }
@@ -20038,7 +20046,17 @@ impl NativeWinEngine {
                         match idx {
                             0 => draw_win2k_quick_launch_show_desktop_16x16(surf, ix, iy),
                             1 => draw_win2k_quick_launch_ie_16x16(surf, ix, iy),
-                            _ => draw_win2k_quick_launch_outlook_16x16(surf, ix, iy),
+                            _ => {
+                                if let Some(sp) = self
+                                    .assets
+                                    .icon_16(&["outlook-express", "msimn", "mail"])
+                                    .or(self.assets.icon_mail.as_ref())
+                                {
+                                    blit_sprite_scaled(surf, sp, ix, iy, 16, 16);
+                                } else {
+                                    draw_win2k_quick_launch_outlook_16x16(surf, ix, iy);
+                                }
+                            }
                         }
                     }
                     let sep2_x = start.right() + 84;
@@ -23536,26 +23554,26 @@ impl NativeWinEngine {
                 }
                 draw_ui_glyph_centered(surf, UiGlyph::SearchMagnifier, DwmRect::new(sb.right() - 22, sb.y + 4, 16, 16), 12, 1.4, Rgba8::new(66, 118, 186, 255));
 
-                // Right translucent Aero column: 56x56 glossy Aero user avatar frame straddling top edge
+                // Right translucent Aero column: 68x68 glossy Aero Glass beveled user avatar frame straddling top edge
                 let rx = menu.x + 248;
                 let rw = menu.w - 256;
-                let av = DwmRect::new(rx + (rw - 56) / 2, (menu.y - 24).max(4), 56, 56);
+                let av = DwmRect::new(rx + (rw - 68) / 2, (menu.y - 24).max(4), 68, 68);
                 draw_win7_user_avatar_frame(surf, av);
 
                 let right_places = [
-                    (40, user),
-                    (66, "Documents"),
-                    (92, "Pictures"),
-                    (118, "Music"),
-                    (144, "Games"),
-                    (178, "Computer"),
-                    (212, "Control Panel"),
-                    (238, "Devices and Printers"),
-                    (264, "Default Programs"),
-                    (290, "Help and Support"),
+                    (50, user),
+                    (76, "Documents"),
+                    (102, "Pictures"),
+                    (128, "Music"),
+                    (154, "Games"),
+                    (188, "Computer"),
+                    (222, "Control Panel"),
+                    (248, "Devices and Printers"),
+                    (274, "Default Programs"),
+                    (300, "Help and Support"),
                 ];
-                fill_rect_alpha(surf, DwmRect::new(rx + 4, menu.y + 172, rw - 8, 1), Rgba8::new(255, 255, 255, 48));
-                fill_rect_alpha(surf, DwmRect::new(rx + 4, menu.y + 206, rw - 8, 1), Rgba8::new(255, 255, 255, 48));
+                fill_rect_alpha(surf, DwmRect::new(rx + 4, menu.y + 182, rw - 8, 1), Rgba8::new(255, 255, 255, 48));
+                fill_rect_alpha(surf, DwmRect::new(rx + 4, menu.y + 216, rw - 8, 1), Rgba8::new(255, 255, 255, 48));
                 for (dy, label) in right_places {
                     let pr = DwmRect::new(rx, menu.y + dy, rw, 24);
                     if pr.contains(self.mouse_x, self.mouse_y) {
@@ -28574,33 +28592,41 @@ fn draw_classic_marlett_glyph(surf: &mut Surface, r: DwmRect, kind: u8, pressed:
     }
 }
 
-/// Renders the authentic 56x56 glossy Windows 7 Aero Start Menu user avatar picture frame
-/// straddling the top edge of the right pane (beveled glass outer rim + inner photo tile + portrait).
+/// Renders the authentic 68x68 glossy Windows 7 Aero Start Menu user avatar picture frame
+/// straddling the top edge of the right pane (translucent beveled Aero glass outer frame + 48x48 photo tile).
 fn draw_win7_user_avatar_frame(surf: &mut Surface, av: DwmRect) {
-    // Authentic StartMenuAero::UserPicture translucent frosted glass bevel frame:
-    // soft drop shadow + 1px dark #182838 outer rim + 4px translucent Aero glass bevel
-    // with top-left white sheen + 1px inner hairline framing the 48x48 photo.
-    draw_drop_shadow(surf, av, 5.0, 10, 72);
+    // Authentic StartMenuAero::UserPicture 68x68 translucent frosted glass bevel frame:
+    // subtle drop shadow + 1px dark outer border + bright inner glass highlight bevel +
+    // translucent Aero glass surround (10px bezel around the 48x48 user avatar photo).
+    draw_drop_shadow(surf, av, 6.0, 10, 80);
     let glass_stops = [
-        (0.00, Rgba8::new(236, 246, 255, 165)),
-        (0.42, Rgba8::new(168, 206, 240, 128)),
-        (0.55, Rgba8::new(112, 156, 202, 132)),
-        (1.00, Rgba8::new(186, 220, 248, 152)),
+        (0.00, Rgba8::new(242, 250, 255, 178)),
+        (0.38, Rgba8::new(176, 212, 244, 138)),
+        (0.54, Rgba8::new(118, 162, 208, 142)),
+        (1.00, Rgba8::new(192, 224, 250, 162)),
     ];
-    fill_rounded_multistop_vgrad_aa(surf, av, 5.0, 5.0, 5.0, 5.0, &glass_stops);
-    // Subtle top-left glass sheen highlight
-    let sheen = DwmRect::new(av.x + 2, av.y + 2, av.w - 4, (av.h / 3).max(4));
-    fill_rounded_rect_aa(surf, sheen, 3.0, 3.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 58));
-    // 1px dark #182838 outer rim + 1px translucent white inner glass rim
-    stroke_rounded_rect_aa(surf, av, 5.0, 5.0, 5.0, 5.0, Rgba8::new(0x18, 0x28, 0x38, 228));
-    let inner_rim = DwmRect::new(av.x + 1, av.y + 1, av.w - 2, av.h - 2);
-    stroke_rounded_rect_aa(surf, inner_rim, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 172));
+    fill_rounded_multistop_vgrad_aa(surf, av, 6.0, 6.0, 6.0, 6.0, &glass_stops);
+    // Subtle upper-half Aero glass reflection sheen across the bezel
+    let sheen = DwmRect::new(av.x + 2, av.y + 2, (av.w - 4).max(1), (av.h / 3).max(6));
+    fill_rounded_rect_aa(surf, sheen, 4.0, 4.0, 0.0, 0.0, Rgba8::new(255, 255, 255, 68));
+    // 1px dark outer border + 1px bright inner glass highlight bevel + soft secondary highlight
+    stroke_rounded_rect_aa(surf, av, 6.0, 6.0, 6.0, 6.0, Rgba8::new(0x16, 0x26, 0x36, 232));
+    let inner_rim = DwmRect::new(av.x + 1, av.y + 1, (av.w - 2).max(1), (av.h - 2).max(1));
+    stroke_rounded_rect_aa(surf, inner_rim, 5.0, 5.0, 5.0, 5.0, Rgba8::new(255, 255, 255, 196));
+    let inner_rim2 = DwmRect::new(av.x + 2, av.y + 2, (av.w - 4).max(1), (av.h - 4).max(1));
+    stroke_rounded_rect_aa(surf, inner_rim2, 4.0, 4.0, 4.0, 4.0, Rgba8::new(230, 244, 255, 84));
 
-    // Inner 48x48 portrait tile framed by 4px translucent Aero glass bevel + 1px inner hairline
-    let tile = DwmRect::new(av.x + 4, av.y + 4, av.w - 8, av.h - 8);
+    // Inner 48x48 portrait tile centered inside the 68x68 Aero glass bezel (10px inset on each side)
+    let tile_sz = 48.min((av.w - 8).max(16)).min((av.h - 8).max(16));
+    let inset_x = (av.w - tile_sz) / 2;
+    let inset_y = (av.h - tile_sz) / 2;
+    let tile = DwmRect::new(av.x + inset_x, av.y + inset_y, tile_sz, tile_sz);
+    // Recessed glass well lip framing the 48x48 photo
+    let well_outer = DwmRect::new(tile.x - 1, tile.y - 1, tile.w + 2, tile.h + 2);
+    stroke_rect(surf, well_outer, Rgba8::new(255, 255, 255, 148));
     if let Some(av_sp) = real_user_avatar_photo() {
         blit_sprite_scaled(surf, av_sp, tile.x, tile.y, tile.w as u32, tile.h as u32);
-        stroke_rect(surf, tile, Rgba8::new(0x18, 0x28, 0x38, 160));
+        stroke_rect(surf, tile, Rgba8::new(0x14, 0x24, 0x36, 180));
     } else {
         let bg_stops = [
             (0.00, Rgba8::new(186, 226, 255, 255)),

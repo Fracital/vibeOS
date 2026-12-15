@@ -1,0 +1,86 @@
+{
+	"arrow": {
+		"resource": 32512,
+		"width": 32,
+		"height": 32,
+		"hotX": 0,
+		"hotY": 0
+	},
+	"ibeam": {
+		"resource": 32513,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 16
+	},
+	"wait": {
+		"resource": 32514,
+		"width": 32,
+		"height": 32,
+		"hotX": 16,
+		"hotY": 16
+	},
+	"cross": {
+		"resource": 32515,
+		"width": 32,
+		"height": 32,
+		"hotX": 15,
+		"hotY": 16
+	},
+	"uparrow": {
+		"resource": 32516,
+		"width": 32,
+		"height": 32,
+		"hotX": 7,
+		"hotY": 0
+	},
+	"sizenwse": {
+		"resource": 32642,
+		"width": 32,
+		"height": 32,
+		"hotX": 7,
+		"hotY": 6
+	},
+	"sizenesw": {
+		"resource": 32643,
+		"width": 32,
+		"height": 32,
+		"hotX": 24,
+		"hotY": 6
+	},
+	"sizewe": {
+		"resource": 32644,
+		"width": 32,
+		"height": 32,
+		"hotX": 17,
+		"hotY": 8
+	},
+	"sizens": {
+		"resource": 32645,
+		"width": 32,
+		"height": 32,
+		"hotX": 14,
+		"hotY": 10
+	},
+	"sizeall": {
+		"resource": 32646,
+		"width": 32,
+		"height": 32,
+		"hotX": 14,
+		"hotY": 16
+	},
+	"icon": {
+		"resource": 32641,
+		"width": 32,
+		"height": 32,
+		"hotX": 8,
+		"hotY": 8
+	},
+	"hand": {
+		"resource": 5001,
+		"width": 32,
+		"height": 32,
+		"hotX": 6,
+		"hotY": 0
+	}
+}

@@ -1,4 +1,34 @@
 {
+  "vapp-atomicftp": {
+    "bundle": "vapp-atomicftp@win2k",
+    "exe": "Atomic FTP Server.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-atomicftp.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-atomicftp-16.png",
+      "24": "/icons/windows-real/apps/vapp-atomicftp-24.png",
+      "32": "/icons/windows-real/apps/vapp-atomicftp-32.png",
+      "48": "/icons/windows-real/apps/vapp-atomicftp-48.png"
+    }
+  },
+  "vapp-atomicweb": {
+    "bundle": "vapp-atomicweb@win2k",
+    "exe": "Atomic Web Server.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-atomicweb.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-atomicweb-16.png",
+      "24": "/icons/windows-real/apps/vapp-atomicweb-24.png",
+      "32": "/icons/windows-real/apps/vapp-atomicweb-32.png",
+      "48": "/icons/windows-real/apps/vapp-atomicweb-48.png"
+    }
+  },
   "vapp-audacity": {
     "bundle": "vapp-audacity@win2k",
     "exe": "audacity.exe",
@@ -156,6 +186,20 @@
       "48": "/icons/windows-real/apps/vapp-explorer-48.png"
     }
   },
+  "vapp-fasm": {
+    "bundle": "vapp-fasm@win95-17332",
+    "exe": "FASMW.ICO",
+    "nativeSizes": [
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-fasm.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-fasm-16.png",
+      "24": "/icons/windows-real/apps/vapp-fasm-24.png",
+      "32": "/icons/windows-real/apps/vapp-fasm-32.png",
+      "48": "/icons/windows-real/apps/vapp-fasm-48.png"
+    }
+  },
   "vapp-foxit": {
     "bundle": "vapp-foxit@win7",
     "exe": "Foxit Reader.exe",
@@ -292,6 +336,22 @@
       "48": "/icons/windows-real/apps/vapp-inkscape-48.png"
     }
   },
+  "vapp-internet-explorer": {
+    "bundle": "vapp-internet-explorer@win2k",
+    "exe": "IEXPLORE.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-internet-explorer.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-internet-explorer-16.png",
+      "24": "/icons/windows-real/apps/vapp-internet-explorer-24.png",
+      "32": "/icons/windows-real/apps/vapp-internet-explorer-32.png",
+      "48": "/icons/windows-real/apps/vapp-internet-explorer-48.png"
+    }
+  },
   "vapp-jasspa": {
     "bundle": "vapp-jasspa@win2k",
     "exe": "mecw32.exe",
@@ -415,6 +475,21 @@
       "48": "/icons/windows-real/apps/vapp-mshearts-48.png"
     }
   },
+  "vapp-msn-gaming-zone": {
+    "bundle": "vapp-msn-gaming-zone@winme",
+    "exe": "CHKRZM.EXE",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-msn-gaming-zone.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-msn-gaming-zone-16.png",
+      "24": "/icons/windows-real/apps/vapp-msn-gaming-zone-24.png",
+      "32": "/icons/windows-real/apps/vapp-msn-gaming-zone-32.png",
+      "48": "/icons/windows-real/apps/vapp-msn-gaming-zone-48.png"
+    }
+  },
   "vapp-mspaint": {
     "bundle": "vapp-mspaint@winxp",
     "exe": "mspaint.exe",
@@ -512,6 +587,21 @@
       "48": "/icons/windows-real/apps/vapp-notepadpp-48.png"
     }
   },
+  "vapp-online-services": {
+    "bundle": "vapp-online-services@winme",
+    "exe": "MSNLOGO.ICO",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-online-services.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-online-services-16.png",
+      "24": "/icons/windows-real/apps/vapp-online-services-24.png",
+      "32": "/icons/windows-real/apps/vapp-online-services-32.png",
+      "48": "/icons/windows-real/apps/vapp-online-services-48.png"
+    }
+  },
   "vapp-oracle-java": {
     "bundle": "vapp-oracle-java@win7",
     "exe": "VBoxTray.exe",
@@ -548,6 +638,21 @@
       "24": "/icons/windows-real/apps/vapp-outlook-express-24.png",
       "32": "/icons/windows-real/apps/vapp-outlook-express-32.png",
       "48": "/icons/windows-real/apps/vapp-outlook-express-48.png"
+    }
+  },
+  "vapp-pce": {
+    "bundle": "vapp-pce@win2k",
+    "exe": "pce-ibmpc.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32"
+    ],
+    "path": "/icons/windows-real/apps/vapp-pce.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-pce-16.png",
+      "24": "/icons/windows-real/apps/vapp-pce-24.png",
+      "32": "/icons/windows-real/apps/vapp-pce-32.png",
+      "48": "/icons/windows-real/apps/vapp-pce-48.png"
     }
   },
   "vapp-picoxt": {
@@ -814,6 +919,22 @@
       "48": "/icons/windows-real/apps/vapp-windows-mail-48.png"
     }
   },
+  "vapp-windows-media-player": {
+    "bundle": "vapp-windows-media-player@winxp",
+    "exe": "wmplayer.exe",
+    "nativeSizes": [
+      "16x16",
+      "32x32",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-windows-media-player.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-windows-media-player-16.png",
+      "24": "/icons/windows-real/apps/vapp-windows-media-player-24.png",
+      "32": "/icons/windows-real/apps/vapp-windows-media-player-32.png",
+      "48": "/icons/windows-real/apps/vapp-windows-media-player-48.png"
+    }
+  },
   "vapp-windows-messaging": {
     "bundle": "vapp-windows-messaging@win95",
     "exe": "SCANPST.EXE",
@@ -897,6 +1018,21 @@
       "24": "/icons/windows-real/apps/vapp-winrar-24.png",
       "32": "/icons/windows-real/apps/vapp-winrar-32.png",
       "48": "/icons/windows-real/apps/vapp-winrar-48.png"
+    }
+  },
+  "vapp-winver": {
+    "bundle": "vapp-winver@winxp",
+    "exe": "winver.exe",
+    "nativeSizes": [
+      "16x16",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/vapp-winver.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/vapp-winver-16.png",
+      "24": "/icons/windows-real/apps/vapp-winver-24.png",
+      "32": "/icons/windows-real/apps/vapp-winver-32.png",
+      "48": "/icons/windows-real/apps/vapp-winver-48.png"
     }
   },
   "vapp-winzip": {
@@ -1469,6 +1605,21 @@
       "24": "/icons/windows-real/apps/winxp-spider-24.png",
       "32": "/icons/windows-real/apps/winxp-spider-32.png",
       "48": "/icons/windows-real/apps/winxp-spider-48.png"
+    }
+  },
+  "winxp-winver": {
+    "bundle": "winxp-winver@winxp",
+    "exe": "winver.exe",
+    "nativeSizes": [
+      "16x16",
+      "48x48"
+    ],
+    "path": "/icons/windows-real/apps/winxp-winver.png",
+    "sizes": {
+      "16": "/icons/windows-real/apps/winxp-winver-16.png",
+      "24": "/icons/windows-real/apps/winxp-winver-24.png",
+      "32": "/icons/windows-real/apps/winxp-winver-32.png",
+      "48": "/icons/windows-real/apps/winxp-winver-48.png"
     }
   },
   "winxp-wordpad": {

@@ -214,10 +214,10 @@ test('VibeNativeWinSession.requestGuestResize resizes wasm, canvas, repaints, an
 
 test('cursorEraSetForVm, mapNativeCursorName, and wallpaperUrlForEdition cover all Windows eras with files on disk', () => {
 	const eraCases = [
-		[{ presetKey: 'vibedos-win31', osFamily: 'win31', name: 'Windows 3.1' }, 'nt4', null],
-		[{ presetKey: 'vibedos-win95', osFamily: 'win95', name: 'Windows 95' }, 'nt4', null],
-		[{ presetKey: 'vibedos-win98', osFamily: 'win98', name: 'Windows 98' }, 'nt4', null],
-		[{ presetKey: 'vibedos-winme', osFamily: 'winme', name: 'Windows ME' }, 'nt4', null],
+		[{ presetKey: 'vibedos-win31', osFamily: 'win31', name: 'Windows 3.1' }, 'win31', null],
+		[{ presetKey: 'vibedos-win95', osFamily: 'win95', name: 'Windows 95' }, 'win9x', null],
+		[{ presetKey: 'vibedos-win98', osFamily: 'win98', name: 'Windows 98' }, 'win9x', null],
+		[{ presetKey: 'vibedos-winme', osFamily: 'winme', name: 'Windows ME' }, 'win9x', null],
 		[{ presetKey: 'vibedos-winnt4', osFamily: 'winnt4', name: 'Windows NT 4.0' }, 'nt4', null],
 		[{ presetKey: 'vibedos-win2k', osFamily: 'win2k', name: 'Windows 2000' }, 'win2k', null],
 		[{ presetKey: 'vibedos-winxp', osFamily: 'winxp', name: 'Windows XP' }, 'xp', '/icons/windows-real/wallpapers/winxp-bliss.jpg'],

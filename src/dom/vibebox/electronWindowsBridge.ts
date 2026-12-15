@@ -522,7 +522,7 @@ export function waitForServiceWorkerActive(
 	});
 }
 
-export type EditionCursorEraSet = 'nt4' | 'win2k' | 'xp' | 'win7' | 'win81' | 'win10' | 'win11';
+export type EditionCursorEraSet = 'win31' | 'win9x' | 'nt4' | 'win2k' | 'xp' | 'win7' | 'win81' | 'win10' | 'win11';
 
 export interface EditionCursorCssVars {
 	readonly eraSet: EditionCursorEraSet;
@@ -539,13 +539,15 @@ export interface EditionCursorCssVars {
 export function cursorEraSetForEdition(editionId: number): EditionCursorEraSet {
 	switch (editionId) {
 		case 0:
-		case 1:
-		case 2:
-		case 3:
-		case 4:
 		case 13:
 		case 14:
 		case 15:
+			return 'win31';
+		case 1:
+		case 2:
+		case 3:
+			return 'win9x';
+		case 4:
 			return 'nt4';
 		case 5:
 			return 'win2k';

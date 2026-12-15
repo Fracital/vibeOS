@@ -2940,6 +2940,7 @@ impl StartCategory {
 				("Task Manager", WasmAppKind::TaskManager, None),
 				("Control Panel", WasmAppKind::ControlPanel, None),
 				("Registry Editor", WasmAppKind::RegEdit, None),
+				("Services", WasmAppKind::ControlPanel, Some("services.msc")),
 				("System Information", WasmAppKind::SystemInfo, None),
 				("Windows PowerShell", WasmAppKind::PowerShell, None),
 				("Run...", WasmAppKind::RunDialog, None),
@@ -3651,6 +3652,7 @@ impl SearchMatchCategory {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SearchActionTarget {
 	App(WasmAppKind),
+	CatalogCmd(&'static str),
 	HostApp(&'static str),
 	ExplorerLoc(ExplorerLoc),
 	Document {
@@ -5546,6 +5548,14 @@ impl NativeWinWasm {
 				target: SearchActionTarget::HostApp("vapp-dev-cpp"),
 			},
 			SearchEntry {
+				title: "Services",
+				subtitle: "services.msc",
+				keywords: "services msc mmc administrative system tools background",
+				category: SearchMatchCategory::App,
+				icon_app: WasmAppKind::ControlPanel,
+				target: SearchActionTarget::CatalogCmd("services.msc"),
+			},
+			SearchEntry {
 				title: "readme.txt",
 				subtitle: "C:\\Users\\Darcy Reed\\Documents",
 				keywords: "readme txt document text file",
@@ -5641,7 +5651,7 @@ impl NativeWinWasm {
 				SearchActionTarget::Document { folder, .. } => *folder,
 				SearchActionTarget::HostApp(_) => ExplorerLoc::ProgramFilesDir,
 				SearchActionTarget::ExplorerLoc(loc) => *loc,
-				SearchActionTarget::App(_) => ExplorerLoc::System32Dir,
+				SearchActionTarget::App(_) | SearchActionTarget::CatalogCmd(_) => ExplorerLoc::System32Dir,
 			};
 			let wid = self.launch_app(WasmAppKind::Explorer);
 			if let Some(pos) = self.windows.iter().position(|w| w.id == wid) {
@@ -5651,6 +5661,9 @@ impl NativeWinWasm {
 			match &entry.target {
 				SearchActionTarget::App(app) => {
 					self.launch_app(*app);
+				}
+				SearchActionTarget::CatalogCmd(cmd) => {
+					self.launch(cmd);
 				}
 				SearchActionTarget::HostApp(host_id) => {
 					self.enqueue_host_launch(host_id);
@@ -7361,6 +7374,9 @@ impl NativeWinWasm {
 			"regedit" => {
 				self.launch_app(WasmAppKind::RegEdit);
 			}
+			"services" | "services.msc" => {
+				self.launch("services.msc");
+			}
 			"sysinfo" | "msinfo32" => {
 				self.launch_app(WasmAppKind::SystemInfo);
 			}
@@ -8636,7 +8652,7 @@ impl NativeWinWasm {
 				}
 			}
 			EraTaskMgrAction::OpenServices => {
-				self.launch_app(WasmAppKind::ControlPanel);
+				self.launch("services.msc");
 			}
 			_ => {}
 		}
@@ -10496,7 +10512,11 @@ impl NativeWinWasm {
 						let idx = ((self.pointer_y - sub_r.y - 6).max(0) / 24) as usize;
 						if let Some((_, app, host_id)) = cat.items().get(idx) {
 							if let Some(hid) = host_id {
-								self.enqueue_host_launch(hid);
+								if resolve_catalog_launch(hid, self.edition_id()).is_some() {
+									self.launch(hid);
+								} else {
+									self.enqueue_host_launch(hid);
+								}
 							} else {
 								self.launch_app(*app);
 							}
@@ -12821,7 +12841,11 @@ impl NativeWinWasm {
 					0x1C => {
 						if let Some((_, app, host_id)) = items.get(self.start_sub_selected_idx) {
 							if let Some(hid) = host_id {
-								self.enqueue_host_launch(hid);
+								if resolve_catalog_launch(hid, self.edition_id()).is_some() {
+									self.launch(hid);
+								} else {
+									self.enqueue_host_launch(hid);
+								}
 							} else {
 								self.launch_app(*app);
 							}
@@ -26294,6 +26318,41 @@ mod tests {
 				"launching {name} must queue host app, not open fake Notepad/SystemInfo"
 			);
 		}
+	}
+
+	#[test]
+	fn start_menu_services_launches_services_msc_recomp() {
+		let sys_items = StartCategory::SystemTools.items();
+		let svc_idx = sys_items
+			.iter()
+			.position(|(lbl, _, cmd)| *lbl == "Services" && *cmd == Some("services.msc"))
+			.expect("Services item in StartCategory::SystemTools");
+
+		let mut host = NativeWinWasm::new(WindowsEdition::Win7, 1024, 768);
+		let tb_y = host.height as i32 - taskbar_height_for(host.edition);
+		host.start_open = true;
+		host.start_all_programs = true;
+		host.start_category = Some(StartCategory::SystemTools);
+
+		let sub_r = host.start_submenu_rect(tb_y, StartCategory::SystemTools);
+		let click_x = sub_r.x + 30;
+		let click_y = sub_r.y + 6 + (svc_idx as i32) * 24 + 10;
+		host.handle_mouse(click_x, click_y, 1);
+		host.handle_mouse(click_x, click_y, 0);
+
+		let svc_win = host
+			.windows
+			.iter()
+			.find(|w| w.exe.eq_ignore_ascii_case("services.msc"))
+			.expect("clicking Services in System Tools should open services.msc");
+		assert!(svc_win.pure_recomp_window);
+		assert!(svc_win.recomp_app.is_some());
+		assert!(
+			host.search_catalog()
+				.iter()
+				.any(|e| e.title == "Services" && e.subtitle == "services.msc"),
+			"Services must be present in Start search catalog"
+		);
 	}
 
 	#[test]

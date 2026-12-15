@@ -910,9 +910,9 @@ impl StartMenuMetrics {
         shadow_spread_px: 12,
         search_bar_height: 36,
         all_programs_height: 30,
-        user_frame_size: 64,
+        user_frame_size: 68,
         user_icon_size: 48,
-        user_frame_protrude_px: 20,
+        user_frame_protrude_px: 24,
         shutdown_button_width: 84,
         shutdown_chevron_width: 24,
         shutdown_button_height: 24,
@@ -1938,8 +1938,8 @@ mod tests {
         let initial = menu.user_picture_render_state(0, taskbar_y);
         assert_eq!(initial.inner_icon_rect.width, 48);
         assert_eq!(initial.inner_icon_rect.height, 48);
-        assert_eq!(initial.frame_rect.width, 64);
-        assert_eq!(initial.frame_rect.height, 64);
+        assert_eq!(initial.frame_rect.width, 68);
+        assert_eq!(initial.frame_rect.height, 68);
         assert_eq!(initial.to_target, UserPictureTarget::DarcyReedAvatar);
         assert!(approx_eq(initial.to_alpha, 1.0, 1e-6));
 

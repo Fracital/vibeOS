@@ -41,15 +41,19 @@ pub fn cursor_era_for_preset(id: &str) -> Option<&'static str> {
 		|| s.contains("win30")
 		|| s.contains("win31")
 		|| s.contains("windows 3")
-		|| s.contains("win95")
+	{
+		return Some("win31");
+	}
+	if s.contains("win95")
 		|| s.contains("windows 95")
 		|| s.contains("win98")
 		|| s.contains("windows 98")
 		|| s.contains("winme")
 		|| s.contains("windows me")
-		|| s.contains("winnt")
-		|| s.contains("windows nt")
 	{
+		return Some("win9x");
+	}
+	if s.contains("winnt") || s.contains("windows nt") {
 		return Some("nt4");
 	}
 	if s.contains("win2k") || s.contains("windows 2000") {
@@ -726,7 +730,7 @@ pub fn apply_cursor_halo_if_needed(win_name: &str, decoded: &DecodedCursor) -> D
 /// Returns true if the given Windows cursor era renders an OS cursor drop shadow
 /// (`SPI_SETCURSORSHADOW`, introduced in Windows 2000).
 ///
-/// Windows 3.1 / 95 / 98 / ME / NT 4.0 (`"nt4"`) never drew cursor shadows.
+/// Windows 3.1 (`"win31"`), 95/98/ME (`"win9x"`), and NT 4.0 (`"nt4"`) never drew cursor shadows.
 pub fn era_uses_cursor_shadow(era: &str) -> bool {
 	matches!(
 		era.trim().to_ascii_lowercase().as_str(),
@@ -1036,13 +1040,13 @@ mod tests {
 
 	#[test]
 	fn cursor_era_for_preset_maps_all_windows_eras_and_excludes_non_windows() {
-		assert_eq!(cursor_era_for_preset("win101"), Some("nt4"));
-		assert_eq!(cursor_era_for_preset("win203"), Some("nt4"));
-		assert_eq!(cursor_era_for_preset("win30"), Some("nt4"));
-		assert_eq!(cursor_era_for_preset("win31"), Some("nt4"));
-		assert_eq!(cursor_era_for_preset("win95"), Some("nt4"));
-		assert_eq!(cursor_era_for_preset("win98"), Some("nt4"));
-		assert_eq!(cursor_era_for_preset("winme"), Some("nt4"));
+		assert_eq!(cursor_era_for_preset("win101"), Some("win31"));
+		assert_eq!(cursor_era_for_preset("win203"), Some("win31"));
+		assert_eq!(cursor_era_for_preset("win30"), Some("win31"));
+		assert_eq!(cursor_era_for_preset("win31"), Some("win31"));
+		assert_eq!(cursor_era_for_preset("win95"), Some("win9x"));
+		assert_eq!(cursor_era_for_preset("win98"), Some("win9x"));
+		assert_eq!(cursor_era_for_preset("winme"), Some("win9x"));
 		assert_eq!(cursor_era_for_preset("winnt31"), Some("nt4"));
 		assert_eq!(cursor_era_for_preset("winnt4"), Some("nt4"));
 		assert_eq!(cursor_era_for_preset("Windows NT 4.0"), Some("nt4"));
@@ -1117,8 +1121,8 @@ mod tests {
 	}
 
 	#[test]
-	fn all_seven_cursor_sets_parse_and_decode_arrow_and_crop_strips() {
-		for era in ["nt4", "win2k", "xp", "win7", "win81", "win10", "win11"] {
+	fn all_nine_cursor_sets_parse_and_decode_arrow_and_crop_strips() {
+		for era in ["win31", "win9x", "nt4", "win2k", "xp", "win7", "win81", "win10", "win11"] {
 			let dir = find_cursor_set_dir(era)
 				.unwrap_or_else(|| panic!("missing public/vibedos-boot/cursors-{era}/cursors.json"));
 			let text = std::fs::read_to_string(dir.join("cursors.json"))
@@ -1166,6 +1170,8 @@ mod tests {
 
 	#[test]
 	fn era_uses_cursor_shadow_matches_windows_history() {
+		assert!(!era_uses_cursor_shadow("win31"));
+		assert!(!era_uses_cursor_shadow("win9x"));
 		assert!(!era_uses_cursor_shadow("nt4"));
 		assert!(!era_uses_cursor_shadow(""));
 		assert!(!era_uses_cursor_shadow("msdos"));
@@ -1262,7 +1268,7 @@ mod tests {
 		let arrow_halo = apply_cursor_halo_if_needed("arrow", &arrow);
 		assert_eq!(arrow_halo.rgba, arrow.rgba, "arrow must not receive white halo");
 
-		for era in ["nt4", "xp", "win7", "win10", "win11"] {
+		for era in ["win31", "win9x", "nt4", "xp", "win7", "win10", "win11"] {
 			let ibeam = load_cursor_rgba(era, "ibeam")
 				.unwrap_or_else(|| panic!("{era} ibeam should load"));
 			let haloed = apply_cursor_halo_if_needed("ibeam", &ibeam);
@@ -1336,7 +1342,7 @@ mod tests {
 		}
 
 		// Eras with empty or absent files.json fall back cleanly to cursors.json.
-		for era in ["nt4", "win2k", "xp", "win81", "win10"] {
+		for era in ["win31", "win9x", "nt4", "win2k", "xp", "win81", "win10"] {
 			let arrow = load_cursor_rgba_for_scheme(era, "arrow", CursorScheme::ExtraLarge)
 				.unwrap_or_else(|| panic!("{era} arrow should fall back cleanly"));
 			assert!(arrow.width >= 16 && arrow.height >= 16);

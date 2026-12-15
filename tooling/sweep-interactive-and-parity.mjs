@@ -1243,16 +1243,102 @@ function collectRustFiles(dirOrFile) {
 function runSection5DataAndCatalog() {
 	const SECTION = '5. Data Authenticity & Catalog Completeness';
 
-	// 5a. Assert NO invented "Recent images" catalog remains in display_personalization, uwp_photos, native_win.rs, native_win_engine.rs
+	// 5a. Assert real wallpaper-backed recent_wallpapers in display_personalization/state.rs
+	//     (referencing real files in public/icons/windows-real/wallpapers/, no invented Clouds)
+	//     AND zero invented placeholder recent image names across mspaint_win7, uwp_photos,
+	//     native_win.rs, and native_win_engine.rs.
 	try {
-		const scanTargets = [
-			path.join(REPO_ROOT, 'rust', 'crates', 'vibe-win', 'src', 'ported', 'display_personalization'),
+		const issues = [];
+		const statePath = path.join(
+			REPO_ROOT,
+			'rust',
+			'crates',
+			'vibe-win',
+			'src',
+			'ported',
+			'display_personalization',
+			'state.rs',
+		);
+		const stateSrc = fs.readFileSync(statePath, 'utf8');
+		const wallpapersDir = path.join(ICONS_ROOT, 'wallpapers');
+
+		// Map WallpaperSpec ids to their authentic files in public/icons/windows-real/wallpapers/
+		const realWallpaperFilesById = {
+			win11_bloom: 'win11-img0.jpg',
+			win10_hero: 'win10-img0.jpg',
+			win81_lines: 'win81-img0.jpg',
+			win7_harmony: 'win7-img0.jpg',
+			bliss: 'winxp-bliss.jpg',
+		};
+
+		// Extract ordered WALLPAPERS ids from state.rs
+		const wpBlockMatch = stateSrc.match(/pub const WALLPAPERS:\s*\[WallpaperSpec;\s*\d+\]\s*=\s*\[([\s\S]*?)\n\];/);
+		const wallpaperIds = [];
+		if (!wpBlockMatch) {
+			issues.push('display_personalization/state.rs: WALLPAPERS table not found');
+		} else {
+			for (const m of wpBlockMatch[1].matchAll(/id:\s*"([^"]+)"/g)) {
+				wallpaperIds.push(m[1]);
+			}
+		}
+
+		// Extract FLUENT_RECENT_WALLPAPERS indices
+		const recentConstMatch = stateSrc.match(/pub const FLUENT_RECENT_WALLPAPERS:\s*\[usize;\s*\d+\]\s*=\s*\[([^\]]+)\];/);
+		const recentIndices = [];
+		if (!recentConstMatch) {
+			issues.push('display_personalization/state.rs: FLUENT_RECENT_WALLPAPERS not found');
+		} else {
+			for (const tok of recentConstMatch[1].split(',')) {
+				const trimmed = tok.trim();
+				if (trimmed.length > 0) {
+					recentIndices.push(Number.parseInt(trimmed, 10));
+				}
+			}
+		}
+
+		if (!/pub recent_wallpapers:\s*Vec<usize>/.test(stateSrc)) {
+			issues.push('display_personalization/state.rs: DisplayPersonalizationState.recent_wallpapers field missing');
+		}
+
+		const verifiedWallpapers = [];
+		if (recentIndices.length === 0) {
+			issues.push('display_personalization/state.rs: FLUENT_RECENT_WALLPAPERS is empty');
+		} else {
+			for (const idx of recentIndices) {
+				const wpId = wallpaperIds[idx];
+				if (!wpId) {
+					issues.push(`FLUENT_RECENT_WALLPAPERS index ${idx} out of bounds (WALLPAPERS len=${wallpaperIds.length})`);
+					continue;
+				}
+				if (wpId === 'clouds') {
+					issues.push(`FLUENT_RECENT_WALLPAPERS includes invented/procedural Clouds (index ${idx})`);
+					continue;
+				}
+				const file = realWallpaperFilesById[wpId];
+				if (!file) {
+					issues.push(`FLUENT_RECENT_WALLPAPERS index ${idx} ('${wpId}') is not mapped to a real wallpaper file`);
+					continue;
+				}
+				const abs = path.join(wallpapersDir, file);
+				if (!fs.existsSync(abs) || fs.statSync(abs).size === 0) {
+					issues.push(`real wallpaper asset missing or empty: public/icons/windows-real/wallpapers/${file}`);
+					continue;
+				}
+				verifiedWallpapers.push(`${wpId}->${file}`);
+			}
+		}
+
+		// Scan mspaint_win7.rs, uwp_photos.rs, native_win.rs, native_win_engine.rs for invented placeholder image names
+		const placeholderTargets = [
+			path.join(REPO_ROOT, 'rust', 'crates', 'vibe-win', 'src', 'recomp', 'modern', 'mspaint_win7.rs'),
 			path.join(REPO_ROOT, 'rust', 'crates', 'vibe-win', 'src', 'recomp', 'modern', 'uwp_photos.rs'),
 			path.join(REPO_ROOT, 'rust', 'crates', 'vibe-wasm', 'src', 'native_win.rs'),
 			path.join(REPO_ROOT, 'rust', 'crates', 'vibe-box', 'src', 'native_win_engine.rs'),
 		];
-		const hits = [];
-		for (const target of scanTargets) {
+		const inventedImageRe =
+			/\b(Sample\.png|Diagram\.bmp|Vacation\.jpg|Beach\.jpg|Sunset\.jpg|Family\.jpg|Mountain\.jpg|Sketch\.png|Drawing\.bmp|Photo1\.jpg|Image1\.png)\b/i;
+		const placeholderHits = [];
+		for (const target of placeholderTargets) {
 			for (const file of collectRustFiles(target)) {
 				const lines = fs.readFileSync(file, 'utf8').split('\n');
 				let inTests = false;
@@ -1262,24 +1348,28 @@ function runSection5DataAndCatalog() {
 						inTests = true;
 					}
 					if (inTests || trimmed.startsWith('//') || trimmed.startsWith('assert')) continue;
-					if (/Recent images/i.test(lines[i])) {
-						hits.push(`${path.relative(REPO_ROOT, file)}:${i + 1}: ${trimmed}`);
+					if (inventedImageRe.test(lines[i])) {
+						placeholderHits.push(`${path.relative(REPO_ROOT, file)}:${i + 1}: ${trimmed}`);
 					}
 				}
 			}
 		}
+		if (placeholderHits.length > 0) {
+			issues.push(`Found ${placeholderHits.length} invented placeholder image name(s): ${placeholderHits.join(' | ')}`);
+		}
+
 		record(
 			SECTION,
 			'5a-no-invented-recent-images',
-			'No invented "Recent images" catalog in personalization/photos/native_win',
-			hits.length === 0,
-			hits.length === 0
-				? '0 occurrences of "Recent images" across display_personalization, uwp_photos, native_win, native_win_engine'
-				: `Found ${hits.length} invented "Recent images" hit(s): ${hits.join(' | ')}`,
-			{ hits },
+			'Real recent_wallpapers & zero invented placeholder image names',
+			issues.length === 0,
+			issues.length === 0
+				? `Verified ${verifiedWallpapers.length} real recent_wallpapers (${verifiedWallpapers.join(', ')}) and 0 invented placeholder images`
+				: issues.join('; '),
+			{ verifiedWallpapers, placeholderHits, issues },
 		);
 	} catch (err) {
-		record(SECTION, '5a-no-invented-recent-images', 'No invented "Recent images" catalog', false, String(err));
+		record(SECTION, '5a-no-invented-recent-images', 'Real recent_wallpapers & zero invented placeholder image names', false, String(err));
 	}
 
 	// 5b. Assert full Windows .exe catalog is exposed in Start Menu / Taskbar / Desktop in native_win.rs and native_win_engine.rs

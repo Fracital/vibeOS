@@ -27,8 +27,66 @@ const AERO_ARROW: CursorBitmap = { url: '/vibedos-boot/cursor-aero-arrow.png', w
 const CSS_CURSOR_MAX = 128;
 
 // Windows cursor drop shadows (SPI_SETCURSORSHADOW, Windows 2000+).
-// Win 3.1 / 95 / 98 / ME / NT 4.0 ('nt4') did not draw cursor shadows.
+// Win 3.1 ('win31'), Win 95/98/ME ('win9x'), and NT 4.0 ('nt4') did not draw cursor shadows.
 const SHADOW_ERAS = new Set(['win2k', 'xp', 'win7', 'win81', 'win10', 'win11']);
+
+export function cursorEraForPreset(id: string | null | undefined): string | null {
+	if (!id) return null;
+	const s = id.trim().toLowerCase();
+	if (!s) return null;
+	for (const nonWin of [
+		'msdos', 'freedos', 'drdos', 'freegem', 'psychdos', 'cpm', 'reactos', 'elks',
+		'openbsd', 'linux', 'ubuntu', 'debian', 'alpine', 'kolibri', 'haiku', 'serenity',
+		'redox', 'bsd', 'minix', 'plan9',
+	]) {
+		if (s.includes(nonWin)) return null;
+	}
+	if (
+		s.includes('win101') ||
+		s.includes('windows 1.') ||
+		s.includes('win203') ||
+		s.includes('windows 2.') ||
+		s.includes('win30') ||
+		s.includes('win31') ||
+		s.includes('windows 3')
+	) {
+		return 'win31';
+	}
+	if (
+		s.includes('win95') ||
+		s.includes('windows 95') ||
+		s.includes('win98') ||
+		s.includes('windows 98') ||
+		s.includes('winme') ||
+		s.includes('windows me')
+	) {
+		return 'win9x';
+	}
+	if (s.includes('winnt') || s.includes('windows nt')) return 'nt4';
+	if (s.includes('win2k') || s.includes('windows 2000')) return 'win2k';
+	if (s.includes('winxp') || s.includes('windows xp') || s.includes('sandboxp')) return 'xp';
+	if (
+		s.includes('winvista') ||
+		s.includes('vista') ||
+		s.includes('tiny7') ||
+		s.includes('win7') ||
+		s.includes('windows 7')
+	) {
+		return 'win7';
+	}
+	if (
+		s.includes('tiny81') ||
+		s.includes('win81') ||
+		s.includes('windows 8.1') ||
+		s.includes('win8') ||
+		s.includes('windows 8')
+	) {
+		return 'win81';
+	}
+	if (s.includes('tiny11') || s.includes('win11') || s.includes('windows 11')) return 'win11';
+	if (s.includes('tiny10') || s.includes('win10') || s.includes('windows 10')) return 'win10';
+	return null;
+}
 
 export function eraUsesCursorShadow(era: string | null): boolean {
 	if (!era) return false;

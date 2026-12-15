@@ -42,7 +42,7 @@ import {
 } from './winSnapshotResume';
 import { VibeExeCoExecutor } from './vibeExeCoExecutor';
 
-export type WinCursorEraSet = 'nt4' | 'win2k' | 'xp' | 'win7' | 'win81' | 'win10' | 'win11';
+export type WinCursorEraSet = 'win31' | 'win9x' | 'nt4' | 'win2k' | 'xp' | 'win7' | 'win81' | 'win10' | 'win11';
 
 export interface NativeReplayVerificationResult {
 	ok: boolean;
@@ -182,9 +182,11 @@ export function nativeWinEditionIdForVm(vm: Pick<VmConfig, 'presetKey' | 'osFami
 export function cursorEraSetForVm(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 'name'>): WinCursorEraSet {
 	switch (nativeWinEditionIdForVm(vm)) {
 		case 0:
+			return 'win31';
 		case 1:
 		case 2:
 		case 3:
+			return 'win9x';
 		case 4:
 			return 'nt4';
 		case 5:
