@@ -730,18 +730,18 @@ pub fn compute_layout(state: &ControlPanelState, viewport: Rect) -> ControlPanel
             } else {
                 // XP Home: "Pick a category" + 2-column 10-category grid (`gridlayout(5,2)`)
                 let directive_rect = Rect::new(
-                    content_rect.x + 24,
-                    content_rect.y + 20 - scroll_y,
-                    content_rect.w - 48,
+                    content_rect.x + 16,
+                    content_rect.y + 18 - scroll_y,
+                    content_rect.w - 32,
                     28,
                 );
                 let cols: usize = 2;
-                let pad_x = 24;
-                let gap_x = 16;
-                let gap_y = 14;
+                let pad_x = 16;
+                let gap_x = 12;
+                let gap_y = 12;
                 let col_w = ((content_rect.w - pad_x * 2 - gap_x) / 2).max(180);
                 let row_h = 64;
-                let grid_top = directive_rect.bottom() + 18;
+                let grid_top = directive_rect.bottom() + 16;
 
                 let mut categories = Vec::with_capacity(XP_CATEGORIES.len());
                 let mut max_bottom = grid_top;
@@ -752,16 +752,16 @@ pub fn compute_layout(state: &ControlPanelState, viewport: Rect) -> ControlPanel
                     let cy = grid_top + (row as i32) * (row_h + gap_y);
                     let cell_rect = Rect::new(cx, cy, col_w, row_h);
                     let icon_rect = Rect::new(
-                        cx + 4,
+                        cx + 2,
                         cy + (row_h - XP_CATEGORY_ICON_SIZE) / 2,
                         XP_CATEGORY_ICON_SIZE,
                         XP_CATEGORY_ICON_SIZE,
                     );
                     let label_rect = Rect::new(
-                        icon_rect.right() + 10,
-                        cy + 12,
-                        (col_w - XP_CATEGORY_ICON_SIZE - 18).max(60),
-                        row_h - 24,
+                        icon_rect.right() + 8,
+                        cy + 5,
+                        (col_w - XP_CATEGORY_ICON_SIZE - 12).max(60),
+                        row_h - 10,
                     );
                     max_bottom = max_bottom.max(cell_rect.bottom() + scroll_y + 20);
                     categories.push(XpCategoryCell {
@@ -891,12 +891,38 @@ pub fn compute_layout(state: &ControlPanelState, viewport: Rect) -> ControlPanel
             } else {
                 // Modern Home: 2-column 8-category grid (4 rows x 2 columns)
                 let cols: usize = 2;
-                let pad_x = 28;
-                let gap_x = 24;
-                let gap_y = 18;
+                let pad_x = 16;
+                let gap_x = 14;
+                let gap_y = 16;
                 let col_w = ((content_rect.w - pad_x * 2 - gap_x) / 2).max(200);
-                let row_h = 104;
+                let base_row_h = 104;
                 let grid_top = content_rect.y + 12 - scroll_y;
+                let text_w = (col_w - MODERN_CATEGORY_ICON_SIZE - 14).max(80);
+                let title_style = crate::ported::text_render::TextStyle::regular(14.0);
+                let task_style = crate::ported::text_render::TextStyle::regular(11.0);
+
+                // Compute per-row heights so wrapped titles or sublinks never clip or overlap.
+                let num_rows = (MODERN_CATEGORIES.len() + cols - 1) / cols;
+                let mut row_heights = vec![base_row_h; num_rows];
+                for (i, cat) in MODERN_CATEGORIES.iter().enumerate() {
+                    let row = i / cols;
+                    let title_lines = estimate_wrapped_lines(cat.title, text_w, title_style);
+                    let title_h = if title_lines <= 1 { 22 } else { title_lines * 17 + 4 };
+                    let mut needed_h = 4 + title_h + 4;
+                    for task in cat.tasks {
+                        let task_lines = estimate_wrapped_lines(task.title, text_w, task_style);
+                        let task_h = if task_lines <= 1 { 18 } else { task_lines * 14 + 4 };
+                        needed_h += task_h + 2;
+                    }
+                    row_heights[row] = row_heights[row].max(needed_h + 4);
+                }
+
+                let mut row_tops = Vec::with_capacity(num_rows);
+                let mut ry = grid_top;
+                for &rh in &row_heights {
+                    row_tops.push(ry);
+                    ry += rh + gap_y;
+                }
 
                 let mut categories = Vec::with_capacity(MODERN_CATEGORIES.len());
                 let mut max_bottom = grid_top;
@@ -904,24 +930,33 @@ pub fn compute_layout(state: &ControlPanelState, viewport: Rect) -> ControlPanel
                     let col = i % cols;
                     let row = i / cols;
                     let cx = content_rect.x + pad_x + (col as i32) * (col_w + gap_x);
-                    let cy = grid_top + (row as i32) * (row_h + gap_y);
+                    let cy = row_tops[row];
+                    let row_h = row_heights[row];
                     let cell_rect = Rect::new(cx, cy, col_w, row_h);
-                    let icon_rect = Rect::new(cx + 4, cy + 4, MODERN_CATEGORY_ICON_SIZE, MODERN_CATEGORY_ICON_SIZE);
-                    let text_x = icon_rect.right() + 12;
-                    let text_w = (col_w - MODERN_CATEGORY_ICON_SIZE - 20).max(80);
-                    let title_rect = Rect::new(text_x, cy + 4, text_w, 22);
+                    let icon_rect = Rect::new(
+                        cx + 2,
+                        cy + 4,
+                        MODERN_CATEGORY_ICON_SIZE,
+                        MODERN_CATEGORY_ICON_SIZE,
+                    );
+                    let text_x = icon_rect.right() + 10;
+                    let title_lines = estimate_wrapped_lines(cat.title, text_w, title_style);
+                    let title_h = if title_lines <= 1 { 22 } else { title_lines * 17 + 4 };
+                    let title_rect = Rect::new(text_x, cy + 4, text_w, title_h);
 
                     let mut tasks = Vec::with_capacity(cat.tasks.len());
                     let mut ty = title_rect.bottom() + 4;
                     for task in cat.tasks {
+                        let task_lines = estimate_wrapped_lines(task.title, text_w, task_style);
+                        let task_h = if task_lines <= 1 { 18 } else { task_lines * 14 + 4 };
                         tasks.push(CategoryTaskItem {
                             title: task.title,
                             cpl_file: task.cpl_file,
                             applet_id: task.applet_id,
                             task_args: task.task_args,
-                            rect: Rect::new(text_x, ty, text_w, 18),
+                            rect: Rect::new(text_x, ty, text_w, task_h),
                         });
-                        ty += 20;
+                        ty += task_h + 2;
                     }
 
                     max_bottom = max_bottom.max(cell_rect.bottom() + scroll_y + 16);
@@ -1245,6 +1280,36 @@ impl ControlPanelLayout {
             }
         }
     }
+}
+
+/// Estimate how many lines `text` wraps into within `max_width` using word breaks.
+fn estimate_wrapped_lines(
+    text: &str,
+    max_width: i32,
+    style: crate::ported::text_render::TextStyle,
+) -> i32 {
+    if max_width <= 0 || crate::ported::text_render::measure_text_px(text, style) <= max_width {
+        return 1;
+    }
+    let mut lines = 0i32;
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if current.is_empty() {
+            current.push_str(word);
+        } else {
+            let candidate = format!("{current} {word}");
+            if crate::ported::text_render::measure_text_px(&candidate, style) <= max_width {
+                current = candidate;
+            } else {
+                lines += 1;
+                current = word.to_string();
+            }
+        }
+    }
+    if !current.is_empty() {
+        lines += 1;
+    }
+    lines.max(1)
 }
 
 /// Helper to keep unused import check clean when `CategoryTaskSpec` is re-exported.

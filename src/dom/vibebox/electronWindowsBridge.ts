@@ -708,6 +708,8 @@ export interface ElectronWindowsSoundEvent {
 
 export interface ElectronWindowsHostOptions {
 	onWindowChange?: (windows: readonly ElectronWindowsHandle[]) => void;
+	onWindowCreated?: (handle: ElectronWindowsHandle) => void;
+	onWindowFocused?: (winId: string) => void;
 	onSoundEvent?: (event: ElectronWindowsSoundEvent) => void;
 	onClipboardCopy?: (text: string, appId: ElectronWindowsAppId) => void;
 	cursor?: RustCursor | null;
@@ -1605,7 +1607,11 @@ const OVERLAY_CSS = `
 .vbe-era-win81 .vbe-titlebar {
 	height: 28px;
 	padding: 0 2px;
+	background: #6da4d6;
 	color: #111111;
+}
+.vbe-era-win81.vbe-inactive .vbe-titlebar {
+	background: #ebebeb;
 }
 .vbe-era-win81 .vbe-titlebar-title {
 	position: absolute;
@@ -1704,10 +1710,12 @@ const OVERLAY_CSS = `
 .vbe-era-win11 .vbe-titlebar {
 	height: 32px;
 	padding-left: 10px;
+	background: rgba(243, 243, 243, 0.96);
 	color: #1c1c1c;
 	border-bottom: 1px solid rgba(0, 0, 0, 0.06);
 }
 .vbe-era-win11.vbe-inactive .vbe-titlebar {
+	background: rgba(247, 247, 247, 0.98);
 	color: #707070;
 }
 .vbe-era-win11 .vbe-titlebar-title {
@@ -2072,6 +2080,12 @@ export class ElectronWindowsHost {
 			if (options?.hotResumeTable && !host.hotResumeTable) {
 				host.setHotResumeHandleTable(options.hotResumeTable);
 			}
+			if (options?.onWindowCreated) {
+				host.onWindowCreated = options.onWindowCreated;
+			}
+			if (options?.onWindowFocused) {
+				host.onWindowFocused = options.onWindowFocused;
+			}
 		}
 		return host.openApp(appId, editionId);
 	}
@@ -2094,8 +2108,21 @@ export class ElectronWindowsHost {
 			if (options?.hotResumeTable && !host.hotResumeTable) {
 				host.setHotResumeHandleTable(options.hotResumeTable);
 			}
+			if (options?.onWindowCreated) {
+				host.onWindowCreated = options.onWindowCreated;
+			}
+			if (options?.onWindowFocused) {
+				host.onWindowFocused = options.onWindowFocused;
+			}
 		}
 		return host.openVabBundleApp(bundleId, editionId);
+	}
+
+	static getHandles(container?: HTMLElement | null): ElectronWindowsHandle[] {
+		if (!container) return [];
+		const host = ElectronWindowsHost.hostsByContainer.get(container);
+		if (!host || host.disposed) return [];
+		return host.getHandles();
 	}
 
 	static closeAll(container?: HTMLElement | null): void {
@@ -2112,6 +2139,8 @@ export class ElectronWindowsHost {
 	private readonly minTray: HTMLElement;
 	private readonly windows = new Map<string, ManagedWindow>();
 	private readonly onWindowChange?: (windows: readonly ElectronWindowsHandle[]) => void;
+	private onWindowCreated?: (handle: ElectronWindowsHandle) => void;
+	private onWindowFocused?: (winId: string) => void;
 	private readonly onSoundEvent?: (event: ElectronWindowsSoundEvent) => void;
 	private readonly onClipboardCopy?: (text: string, appId: ElectronWindowsAppId) => void;
 	private readonly launchElectronAppOverride?: ElectronWindowsHostOptions['launchElectronApp'];
@@ -2133,6 +2162,8 @@ export class ElectronWindowsHost {
 		this.container = container;
 		this.doc = container.ownerDocument ?? document;
 		this.onWindowChange = options.onWindowChange;
+		this.onWindowCreated = options.onWindowCreated;
+		this.onWindowFocused = options.onWindowFocused;
 		this.onSoundEvent = options.onSoundEvent;
 		this.onClipboardCopy = options.onClipboardCopy;
 		this.launchElectronAppOverride = options.launchElectronApp;
@@ -2169,6 +2200,10 @@ export class ElectronWindowsHost {
 
 	setHotResumeHandleTable(table: HotResumeHandleTable | null): void {
 		this.hotResumeTable = table;
+	}
+
+	getHandles(): ElectronWindowsHandle[] {
+		return [...this.windows.values()].map((m) => m.handle);
 	}
 
 	private allocateWin32Hwnd(spec: ElectronWindowsAppSpec, bounds: WindowBounds): number {
@@ -2872,7 +2907,12 @@ export class ElectronWindowsHost {
 		}
 
 		// Sync Windows edition cursor across window chrome, inputs, links, and clean reset on pointerleave.
-		const onWinPointerDown = (): void => {
+		// Capture phase ensures clicking inner widgets/canvases that call stopPropagation still raises this window.
+		const onWinPointerDown = (ev: PointerEvent): void => {
+			const target = ev.target as Partial<Element> | null;
+			if (typeof target?.closest === 'function' && target.closest('.vbe-cap-buttons')) {
+				return;
+			}
 			this.focusWindow(winId);
 		};
 		const onWinPointerMove = (ev: PointerEvent): void => {
@@ -2908,12 +2948,12 @@ export class ElectronWindowsHost {
 				// A failing clipboard bridge listener must not disrupt copy operations.
 			}
 		};
-		el.addEventListener('pointerdown', onWinPointerDown);
+		el.addEventListener('pointerdown', onWinPointerDown, true);
 		el.addEventListener('pointermove', onWinPointerMove);
 		el.addEventListener('pointerleave', onWinPointerLeave);
 		el.addEventListener('copy', onWinCopy);
 		managed.cleanupFns.push(() => {
-			el.removeEventListener('pointerdown', onWinPointerDown);
+			el.removeEventListener('pointerdown', onWinPointerDown, true);
 			el.removeEventListener('pointermove', onWinPointerMove);
 			el.removeEventListener('pointerleave', onWinPointerLeave);
 			el.removeEventListener('copy', onWinCopy);
@@ -2967,6 +3007,7 @@ export class ElectronWindowsHost {
 		this.overlay.appendChild(el);
 		this.updateMinTrayPosition(metrics.taskbarHeight);
 		this.applyBounds(managed);
+		this.onWindowCreated?.(managed.handle);
 		this.focusWindow(winId);
 		this.setWindowCursorShape(managed, 'arrow');
 
@@ -3183,6 +3224,7 @@ export class ElectronWindowsHost {
 			}
 		}
 		target.el.style.zIndex = String(target.zIndex);
+		this.onWindowFocused?.(winId);
 	}
 
 	private minimizeWindow(winId: string): void {

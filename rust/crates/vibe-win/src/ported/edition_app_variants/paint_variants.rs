@@ -535,40 +535,53 @@ pub fn render_paint_variant_rgba32(
                 (grp.rect.h - 16).max(0),
             );
             if inner.w >= 18 && inner.h >= 18 {
-                let ribbon_tools: &[u16] = match grp.name {
-                    "Tools" => &[636, 623, 622, 637, 639, 638],
-                    "Shapes" => &[624, 628, 643, 641, 634, 632],
-                    "Brushes" => &[640, 627],
-                    "Image" => &[620, 621],
-                    _ => &[],
-                };
-                if !ribbon_tools.is_empty() {
-                    let cols: i32 = if ribbon_tools.len() > 2 { 3 } else { 2 };
-                    let rows: i32 = if ribbon_tools.len() > 3 { 2 } else { 1 };
-                    let cell_w = (inner.w / cols).min(26);
-                    let cell_h = (inner.h / rows).min(24);
-                    let grid_w = cell_w * cols;
-                    let grid_h = cell_h * rows;
-                    let gx0 = inner.x + (inner.w - grid_w).max(0) / 2;
-                    let gy0 = inner.y + (inner.h - grid_h).max(0) / 2;
-                    for (idx, &tid) in ribbon_tools.iter().enumerate() {
-                        let col = (idx as i32) % cols;
-                        let row = (idx as i32) / cols;
-                        let cell = Rect::new(gx0 + col * cell_w, gy0 + row * cell_h, cell_w - 1, cell_h - 1);
-                        if cell.w >= 16 && cell.h >= 16 {
-                            if tid == active_tool_id {
-                                let hi_fill = if layout.kind == PaintChromeKind::Win11MicaPillRibbon {
-                                    Rgba::from_hex(0xE0EEF9)
-                                } else {
-                                    Rgba::from_hex(0xCDE4F7)
-                                };
-                                let hi_border = Rgba::from_hex(0x62A2E4);
-                                canvas.fill_rounded_rect(cell, 3, hi_fill);
-                                canvas.stroke_rounded_rect(cell, 3, hi_border);
+                match grp.name {
+                    "Clipboard" => {
+                        draw_ribbon_clipboard_group(&mut canvas, inner, layout.kind == PaintChromeKind::Win11MicaPillRibbon);
+                    }
+                    "Size" => {
+                        draw_ribbon_size_group(&mut canvas, inner, 1, layout.kind == PaintChromeKind::Win11MicaPillRibbon);
+                    }
+                    "Layers" => {
+                        draw_ribbon_layers_group(&mut canvas, inner, true, layout.kind == PaintChromeKind::Win11MicaPillRibbon);
+                    }
+                    _ => {
+                        let ribbon_tools: &[u16] = match grp.name {
+                            "Tools" => &[636, 623, 622, 637, 639, 638],
+                            "Shapes" => &[624, 628, 643, 641, 634, 632],
+                            "Brushes" => &[640, 627],
+                            "Image" => &[620, 621],
+                            _ => &[],
+                        };
+                        if !ribbon_tools.is_empty() {
+                            let cols: i32 = if ribbon_tools.len() > 2 { 3 } else { 2 };
+                            let rows: i32 = if ribbon_tools.len() > 3 { 2 } else { 1 };
+                            let cell_w = (inner.w / cols).min(26);
+                            let cell_h = (inner.h / rows).min(24);
+                            let grid_w = cell_w * cols;
+                            let grid_h = cell_h * rows;
+                            let gx0 = inner.x + (inner.w - grid_w).max(0) / 2;
+                            let gy0 = inner.y + (inner.h - grid_h).max(0) / 2;
+                            for (idx, &tid) in ribbon_tools.iter().enumerate() {
+                                let col = (idx as i32) % cols;
+                                let row = (idx as i32) / cols;
+                                let cell = Rect::new(gx0 + col * cell_w, gy0 + row * cell_h, cell_w - 1, cell_h - 1);
+                                if cell.w >= 16 && cell.h >= 16 {
+                                    if tid == active_tool_id {
+                                        let hi_fill = if layout.kind == PaintChromeKind::Win11MicaPillRibbon {
+                                            Rgba::from_hex(0xE0EEF9)
+                                        } else {
+                                            Rgba::from_hex(0xCDE4F7)
+                                        };
+                                        let hi_border = Rgba::from_hex(0x62A2E4);
+                                        canvas.fill_rounded_rect(cell, 3, hi_fill);
+                                        canvas.stroke_rounded_rect(cell, 3, hi_border);
+                                    }
+                                    let ix = cell.x + (cell.w - 16) / 2;
+                                    let iy = cell.y + (cell.h - 16) / 2;
+                                    draw_paint_tool_icon(&mut canvas, tid, ix, iy, cell);
+                                }
                             }
-                            let ix = cell.x + (cell.w - 16) / 2;
-                            let iy = cell.y + (cell.h - 16) / 2;
-                            draw_paint_tool_icon(&mut canvas, tid, ix, iy, cell);
                         }
                     }
                 }
@@ -1049,6 +1062,234 @@ pub fn draw_paint_tool_icon_rgba32(
     draw_paint_tool_icon(&mut canvas, tool_id, ox, oy, clip_rect);
 }
 
+fn draw_ribbon_clipboard_group(canvas: &mut Canvas<'_>, inner: Rect, is_win11: bool) {
+    let show_mini = inner.w >= 40;
+    let paste_area = if show_mini {
+        Rect::new(inner.x, inner.y, (inner.w * 54) / 100, inner.h)
+    } else {
+        inner
+    };
+
+    // Paste clipboard icon centered in paste_area.
+    let bw = 18.min((paste_area.w - 4).max(10));
+    let bh = 22.min((paste_area.h - 4).max(12));
+    let bx = paste_area.x + (paste_area.w - bw) / 2 - 2;
+    let by = paste_area.y + (paste_area.h - bh) / 2;
+    let board = Rect::new(bx, by + 2, bw, (bh - 2).max(8));
+    canvas.fill_rounded_rect(board, 2, Rgba::from_hex(0xD4A15A));
+    canvas.stroke_rounded_rect(board, 2, Rgba::from_hex(0x7A4A20));
+    // Metallic clip at top center of clipboard.
+    let clip_w = (bw / 2).clamp(6, 10);
+    let clip_r = Rect::new(board.x + (board.w - clip_w) / 2, by, clip_w, 5);
+    canvas.fill_rect(clip_r, Rgba::from_hex(0xC6CED6));
+    canvas.stroke_rect(clip_r, Rgba::from_hex(0x4E5B68));
+    // Overlapping white paper sheet on bottom-right of clipboard.
+    let pw = (bw - 3).max(8);
+    let ph = (bh - 6).max(8);
+    let paper = Rect::new(board.x + 5, board.y + 5, pw, ph);
+    canvas.fill_rect(paper, Rgba::from_hex(0xFFFFFF));
+    canvas.stroke_rect(paper, Rgba::from_hex(0x4A607A));
+    let line_col = Rgba::from_hex(0x6E8FB8);
+    for row in 0..3 {
+        let ly = paper.y + 3 + row * 3;
+        if ly < paper.bottom() - 2 {
+            let lw = if row == 2 { (paper.w - 7).max(3) } else { (paper.w - 5).max(4) };
+            canvas.draw_hline(paper.x + 2, paper.x + 2 + lw, ly, line_col);
+        }
+    }
+
+    if !show_mini {
+        return;
+    }
+
+    // Mini Cut (scissors) & Copy (dual sheets) stacked on right side.
+    let mx = paste_area.right() + 2;
+    let mw = (inner.right() - mx).max(14);
+    let mh = (inner.h / 2 - 1).max(12);
+    let cut_r = Rect::new(mx, inner.y + 1, mw, mh);
+    let copy_r = Rect::new(mx, inner.y + mh + 2, mw, (inner.bottom() - (inner.y + mh + 2)).max(12));
+
+    let pill_bg = if is_win11 {
+        Rgba::from_hex(0xF6F8FB)
+    } else {
+        Rgba::from_hex(0xEEF4FB)
+    };
+    let pill_bd = Rgba::from_hex(0xC8D4E2);
+    canvas.fill_rounded_rect(cut_r, 2, pill_bg);
+    canvas.stroke_rounded_rect(cut_r, 2, pill_bd);
+    canvas.fill_rounded_rect(copy_r, 2, pill_bg);
+    canvas.stroke_rounded_rect(copy_r, 2, pill_bd);
+
+    // Cut: scissors blades + two finger loops.
+    let scx = cut_r.x + cut_r.w / 2;
+    let scy = cut_r.y + cut_r.h / 2;
+    let blade = Rgba::from_hex(0x465260);
+    let loop_col = Rgba::from_hex(0x1B6EC2);
+    for d in -4..=4 {
+        canvas.put_pixel(scx + d, scy + d / 2, blade);
+        canvas.put_pixel(scx + d, scy - d / 2, blade);
+    }
+    // Pivot
+    canvas.put_pixel(scx, scy, Rgba::from_hex(0x18202C));
+    // Two handle loops on left side
+    let top_loop = Rect::new(scx - 6, scy - 5, 4, 4);
+    let bot_loop = Rect::new(scx - 6, scy + 1, 4, 4);
+    canvas.stroke_rect(top_loop, loop_col);
+    canvas.stroke_rect(bot_loop, loop_col);
+
+    // Copy: dual overlapping document sheets.
+    let ccx = copy_r.x + copy_r.w / 2;
+    let ccy = copy_r.y + copy_r.h / 2;
+    let back_sheet = Rect::new(ccx - 6, ccy - 5, 8, 9);
+    let front_sheet = Rect::new(ccx - 2, ccy - 3, 8, 9);
+    let sheet_bd = Rgba::from_hex(0x465B76);
+    canvas.fill_rect(back_sheet, Rgba::from_hex(0xEEF4FC));
+    canvas.stroke_rect(back_sheet, sheet_bd);
+    canvas.fill_rect(front_sheet, Rgba::from_hex(0xFFFFFF));
+    canvas.stroke_rect(front_sheet, sheet_bd);
+    canvas.draw_hline(front_sheet.x + 2, front_sheet.right() - 3, front_sheet.y + 3, line_col);
+    canvas.draw_hline(front_sheet.x + 2, front_sheet.right() - 3, front_sheet.y + 5, line_col);
+}
+
+fn draw_ribbon_size_group(
+    canvas: &mut Canvas<'_>,
+    inner: Rect,
+    active_idx: usize,
+    is_win11: bool,
+) {
+    let thicknesses: [i32; 4] = [1, 3, 5, 8];
+    let rows = 4i32;
+    let row_h = (inner.h / rows).max(6);
+    let total_h = row_h * rows;
+    let y0 = inner.y + (inner.h - total_h).max(0) / 2;
+
+    for (idx, &raw_th) in thicknesses.iter().enumerate() {
+        let ry = y0 + (idx as i32) * row_h;
+        let row_r = Rect::new(inner.x + 1, ry, (inner.w - 2).max(8), (row_h - 1).max(5));
+        let is_active = idx == active_idx;
+        if is_active {
+            let hi_fill = if is_win11 {
+                Rgba::from_hex(0xDCEBF9)
+            } else {
+                Rgba::from_hex(0xCDE4F7)
+            };
+            let hi_border = if is_win11 {
+                Rgba::from_hex(0x0067C0)
+            } else {
+                Rgba::from_hex(0x3399FF)
+            };
+            canvas.fill_rounded_rect(row_r, 2, hi_fill);
+            canvas.stroke_rounded_rect(row_r, 2, hi_border);
+        }
+        let bar_h = raw_th.min((row_r.h - 2).max(1));
+        let bar_w = (row_r.w - 8).max(4);
+        let bar_x = row_r.x + (row_r.w - bar_w) / 2;
+        let bar_y = row_r.y + (row_r.h - bar_h) / 2;
+        let bar_col = if is_active {
+            Rgba::from_hex(0x0E3D7A)
+        } else {
+            Rgba::from_hex(0x222B38)
+        };
+        canvas.fill_rect(Rect::new(bar_x, bar_y, bar_w, bar_h), bar_col);
+    }
+}
+
+fn draw_diamond_sheet(
+    canvas: &mut Canvas<'_>,
+    cx: i32,
+    cy: i32,
+    rx: i32,
+    ry: i32,
+    fill: Rgba,
+    outline: Rgba,
+) {
+    for dy in -ry..=ry {
+        let span = ((rx * (ry - dy.abs())) / ry.max(1)).max(0);
+        let y = cy + dy;
+        canvas.draw_hline(cx - span, cx + span, y, fill);
+        canvas.put_pixel(cx - span, y, outline);
+        canvas.put_pixel(cx + span, y, outline);
+    }
+}
+
+fn draw_ribbon_layers_group(
+    canvas: &mut Canvas<'_>,
+    inner: Rect,
+    active: bool,
+    is_win11: bool,
+) {
+    let pill_w = inner.w.min(44).max(20);
+    let pill_h = inner.h.min(40).max(20);
+    let pill = Rect::new(
+        inner.x + (inner.w - pill_w) / 2,
+        inner.y + (inner.h - pill_h) / 2,
+        pill_w,
+        pill_h,
+    );
+    let fill = if active {
+        if is_win11 {
+            Rgba::from_hex(0xE0EEF9)
+        } else {
+            Rgba::from_hex(0xCDE4F7)
+        }
+    } else {
+        Rgba::from_hex(0xF6F8FA)
+    };
+    let border = if active {
+        Rgba::from_hex(0x0067C0)
+    } else {
+        Rgba::from_hex(0xC4CDD8)
+    };
+    canvas.fill_rounded_rect(pill, 4, fill);
+    canvas.stroke_rounded_rect(pill, 4, border);
+    if active {
+        // Fluent active accent indicator bar along bottom of pill.
+        let bar_w = (pill.w / 2).max(10);
+        canvas.fill_rect(
+            Rect::new(pill.x + (pill.w - bar_w) / 2, pill.bottom() - 3, bar_w, 2),
+            Rgba::from_hex(0x0067C0),
+        );
+    }
+
+    let cx = pill.x + pill.w / 2;
+    let cy = pill.y + pill.h / 2 - 1;
+    let rx = (pill.w / 3).clamp(7, 12);
+    let ry = (rx / 2).clamp(4, 6);
+
+    // Bottom layer diamond
+    draw_diamond_sheet(
+        canvas,
+        cx,
+        cy + 6,
+        rx,
+        ry,
+        Rgba::from_hex(0xA6C4E4),
+        Rgba::from_hex(0x3B6699),
+    );
+    // Middle layer diamond
+    draw_diamond_sheet(
+        canvas,
+        cx,
+        cy + 1,
+        rx,
+        ry,
+        Rgba::from_hex(0x5A9AE0),
+        Rgba::from_hex(0x1E5490),
+    );
+    // Top active layer diamond
+    draw_diamond_sheet(
+        canvas,
+        cx,
+        cy - 4,
+        rx,
+        ry,
+        Rgba::from_hex(0x0067C0),
+        Rgba::from_hex(0x00417A),
+    );
+    // Subtle specular highlight on top diamond center
+    canvas.draw_hline(cx - 2, cx + 2, cy - 4, Rgba::from_hex(0x88C8FF));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1174,6 +1415,46 @@ mod tests {
                     colored_pixels >= 10,
                     "edition {ed:?} Ribbon Tools group expected colored icon pixels, got {colored_pixels}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn ribbon_clipboard_size_and_layers_groups_have_crisp_non_blank_interiors() {
+        let client = Rect::new(0, 0, 800, 600);
+        for ed in [PaintEdition::Win7Aero, PaintEdition::Win11Fluent] {
+            let layout = compute_paint_layout(ed, client);
+            let mut fb = vec![0u8; 800 * 600 * 4];
+            render_paint_variant_rgba32(
+                &layout,
+                636,
+                Rgba::from_hex(0x000000),
+                Rgba::from_hex(0xFFFFFF),
+                &mut fb,
+                800,
+                600,
+            );
+            for target_name in ["Clipboard", "Size", "Layers"] {
+                if let Some(grp) = layout.ribbon_groups.iter().find(|g| g.name == target_name) {
+                    let inner = Rect::new(
+                        grp.rect.x + 3,
+                        grp.rect.y + 3,
+                        (grp.rect.w - 6).max(0),
+                        (grp.rect.h - 16).max(0),
+                    );
+                    let mut distinct = HashSet::new();
+                    for y in inner.y..inner.bottom() {
+                        for x in inner.x..inner.right() {
+                            let p = ((y as usize) * 800 + (x as usize)) * 4;
+                            distinct.insert((fb[p], fb[p + 1], fb[p + 2]));
+                        }
+                    }
+                    assert!(
+                        distinct.len() >= 4,
+                        "edition {ed:?} group {target_name} interior looks blank (only {} colors)",
+                        distinct.len()
+                    );
+                }
             }
         }
     }

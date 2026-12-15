@@ -5,10 +5,43 @@
 //! PORT-REF: control.exe:shell32/ctrlfldr.cpp:CControlPanelViewCallback::MessageSFVCB
 
 use super::applets::icon_asset_path;
+use super::icons::draw_control_panel_icon;
 use super::layout::{
     compute_layout, ControlPanelBodyLayout, ModernHeaderLayout, XpCommonTasksPane,
 };
 use super::{ControlPanelEdition, ControlPanelState, Rect, Rgba};
+
+/// Semantic vector icon stem for each of the 10 Windows XP Control Panel categories.
+fn xp_category_vector_stem(category_index: usize, fallback: &'static str) -> &'static str {
+    match category_index {
+        0 => "category-appearance",
+        1 => "category-network-internet",
+        2 => "category-programs",
+        3 => "category-sounds",
+        4 => "category-performance",
+        5 => "category-printers-hardware",
+        6 => "category-user-accounts",
+        7 => "category-clock-region",
+        8 => "category-accessibility",
+        9 => "category-security-center",
+        _ => fallback,
+    }
+}
+
+/// Semantic vector icon stem for each of the 8 Modern (Win7/8.1/10/11) Control Panel categories.
+fn modern_category_vector_stem(category_index: usize, fallback: &'static str) -> &'static str {
+    match category_index {
+        0 => "category-system-security",
+        1 => "category-network-internet",
+        2 => "category-hardware-sound",
+        3 => "category-programs",
+        4 => "category-user-accounts",
+        5 => "category-appearance",
+        6 => "category-clock-region",
+        7 => "category-accessibility",
+        _ => fallback,
+    }
+}
 
 /// Horizontal text alignment for draw calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -408,7 +441,7 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
                 calls.push(DrawCall::Icon {
                     rect: cat.icon_rect,
                     path: icon_asset_path(edition, cat.icon_stem, 32),
-                    stem: cat.icon_stem,
+                    stem: xp_category_vector_stem(cat.category_index, cat.icon_stem),
                     size: 48,
                 });
                 calls.push(DrawCall::Text {
@@ -441,7 +474,7 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
             calls.push(DrawCall::Icon {
                 rect: detail.banner_icon_rect,
                 path: icon_asset_path(edition, detail.banner_icon_stem, 32),
-                stem: detail.banner_icon_stem,
+                stem: xp_category_vector_stem(detail.category_index, detail.banner_icon_stem),
                 size: 32,
             });
             calls.push(DrawCall::Text {
@@ -528,7 +561,7 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
                 calls.push(DrawCall::Icon {
                     rect: cat.icon_rect,
                     path: icon_asset_path(edition, cat.icon_stem, 32),
-                    stem: cat.icon_stem,
+                    stem: modern_category_vector_stem(cat.category_index, cat.icon_stem),
                     size: 48,
                 });
                 calls.push(DrawCall::Text {
@@ -567,7 +600,7 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
             calls.push(DrawCall::Icon {
                 rect: detail.icon_rect,
                 path: icon_asset_path(edition, detail.icon_stem, 32),
-                stem: detail.icon_stem,
+                stem: modern_category_vector_stem(detail.category_index, detail.icon_stem),
                 size: 48,
             });
             calls.push(DrawCall::Text {
@@ -728,16 +761,28 @@ pub fn render_control_panel_rgba32(
                 draw_line(&mut buf, w, h, *x0, *y0, *x1, *y1, *color);
             }
             DrawCall::Icon { rect, stem, .. } => {
-                draw_icon_badge(&mut buf, w, h, *rect, stem);
+                draw_control_panel_icon(&mut buf, w, h, *rect, stem);
             }
             DrawCall::Text {
                 rect,
                 text,
                 color,
+                font_size,
+                bold,
                 align,
                 ..
             } => {
-                draw_text_in_rect(&mut buf, w, h, *rect, text, *color, *align);
+                draw_text_in_rect(
+                    &mut buf,
+                    w,
+                    h,
+                    *rect,
+                    text,
+                    *color,
+                    *font_size,
+                    *bold,
+                    *align,
+                );
             }
         }
     }
@@ -842,29 +887,42 @@ fn draw_line(buf: &mut [u8], w: usize, h: usize, x0: i32, y0: i32, x1: i32, y1: 
     }
 }
 
-fn draw_icon_badge(buf: &mut [u8], w: usize, h: usize, rect: Rect, stem: &str) {
-    let mut hash: u32 = 2166136261;
-    for b in stem.bytes() {
-        hash ^= b as u32;
-        hash = hash.wrapping_mul(16777619);
+fn wrap_text_lines(
+    text: &str,
+    max_width: i32,
+    style: crate::ported::text_render::TextStyle,
+) -> Vec<String> {
+    if max_width <= 0 {
+        return vec![text.to_string()];
     }
-    let accent = Rgba::rgb(
-        64 + ((hash & 0x7F) as u8),
-        80 + (((hash >> 8) & 0x7F) as u8),
-        112 + (((hash >> 16) & 0x7F) as u8),
-    );
-    let inner = Rect::new(rect.x + 2, rect.y + 2, (rect.w - 4).max(1), (rect.h - 4).max(1));
-    fill_rect(buf, w, h, inner, accent);
-    let highlight = accent.lerp(COLOR_WHITE, 128);
-    fill_rect(
-        buf,
-        w,
-        h,
-        Rect::new(inner.x + 2, inner.y + 2, (inner.w - 4).max(1), (inner.h / 3).max(1)),
-        highlight,
-    );
+    if crate::ported::text_render::measure_text_px(text, style) <= max_width {
+        return vec![text.to_string()];
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if current.is_empty() {
+            current.push_str(word);
+        } else {
+            let candidate = format!("{current} {word}");
+            if crate::ported::text_render::measure_text_px(&candidate, style) <= max_width {
+                current = candidate;
+            } else {
+                lines.push(current);
+                current = word.to_string();
+            }
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        lines.push(text.to_string());
+    }
+    lines
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_text_in_rect(
     buf: &mut [u8],
     w: usize,
@@ -872,27 +930,66 @@ fn draw_text_in_rect(
     rect: Rect,
     text: &str,
     color: Rgba,
+    font_size: u16,
+    bold: bool,
     align: TextAlign,
 ) {
     if rect.is_empty() || text.is_empty() {
         return;
     }
-    let style = crate::ported::text_render::TextStyle::regular(11.0);
-    let total_w = crate::ported::text_render::measure_text_px(text, style);
-    let cx = match align {
-        TextAlign::Left => rect.x,
-        TextAlign::Center => rect.x + ((rect.w - total_w) / 2).max(0),
-        TextAlign::Right => (rect.right() - total_w).max(rect.x),
+    let size_px = (font_size.clamp(10, 18)) as f32;
+    let style = crate::ported::text_render::TextStyle {
+        size_px,
+        bold,
+        italic: false,
+        mono: false,
     };
-    let cy = rect.y + ((rect.h - 11) / 2).max(0);
-    crate::ported::text_render::draw_text_rgba32(
-        buf,
-        w,
-        cx,
-        cy,
-        text,
-        [color.r, color.g, color.b, color.a],
-        style,
-        rect.right(),
-    );
+    let line_h = (font_size.clamp(10, 18) as i32) + 3;
+    let total_w = crate::ported::text_render::measure_text_px(text, style);
+    let can_wrap = total_w > rect.w && rect.h >= line_h * 2 - 2;
+
+    if !can_wrap {
+        let cx = match align {
+            TextAlign::Left => rect.x,
+            TextAlign::Center => rect.x + ((rect.w - total_w) / 2).max(0),
+            TextAlign::Right => (rect.right() - total_w).max(rect.x),
+        };
+        let cy = rect.y + ((rect.h - font_size as i32) / 2).max(0);
+        crate::ported::text_render::draw_text_rgba32(
+            buf,
+            w,
+            cx,
+            cy,
+            text,
+            [color.r, color.g, color.b, color.a],
+            style,
+            rect.right(),
+        );
+        return;
+    }
+
+    let lines = wrap_text_lines(text, rect.w, style);
+    let max_lines = (rect.h / line_h).max(1) as usize;
+    let visible = lines.len().min(max_lines);
+    let block_h = (visible as i32) * line_h;
+    let start_y = rect.y + ((rect.h - block_h) / 2).max(0);
+    for (idx, line) in lines.iter().take(visible).enumerate() {
+        let lw = crate::ported::text_render::measure_text_px(line, style);
+        let cx = match align {
+            TextAlign::Left => rect.x,
+            TextAlign::Center => rect.x + ((rect.w - lw) / 2).max(0),
+            TextAlign::Right => (rect.right() - lw).max(rect.x),
+        };
+        let cy = start_y + (idx as i32) * line_h;
+        crate::ported::text_render::draw_text_rgba32(
+            buf,
+            w,
+            cx,
+            cy,
+            line,
+            [color.r, color.g, color.b, color.a],
+            style,
+            rect.right(),
+        );
+    }
 }

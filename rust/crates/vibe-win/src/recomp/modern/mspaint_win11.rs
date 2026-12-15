@@ -4648,17 +4648,7 @@ impl Win11MsPaintRecomp {
                 false,
             );
             draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, dec_r, "-", false);
-            let size_txt = format!("{}p", self.stroke_size);
-            draw_text_rgba32(
-                &mut buf,
-                w,
-                lbl_r.x + 2,
-                lbl_r.y + 5,
-                &size_txt,
-                pal.text_primary,
-                TextStyle::regular(11.0),
-                lbl_r.x + lbl_r.w,
-            );
+            draw_win11_size_bars(&mut buf, w, h, lbl_r, &pal, self.stroke_size as u32);
             draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, inc_r, "+", false);
         }
 
@@ -4680,18 +4670,46 @@ impl Win11MsPaintRecomp {
             draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, bg_r, "Remove BG", false);
         }
 
-        // Layers side panel toggle button
-        let layers_label = format!("Layers ({})", self.layers.len());
-        draw_fluent_button(
+        // Layers side panel toggle button with stacked-layers diamond vector icon + active state
+        draw_fluent_pill(&mut buf, w, h, &pal, layout.layers_toggle_rect, self.show_layers_panel, 5.0);
+        if self.show_layers_panel {
+            let bar_w = (layout.layers_toggle_rect.w / 2).max(16);
+            fill_rect(
+                &mut buf,
+                w,
+                h,
+                PxRect {
+                    x: layout.layers_toggle_rect.x + (layout.layers_toggle_rect.w - bar_w) / 2,
+                    y: layout.layers_toggle_rect.y + layout.layers_toggle_rect.h - 3,
+                    w: bar_w,
+                    h: 2,
+                },
+                pal.accent,
+            );
+        }
+        draw_win11_layers_icon(
             &mut buf,
             w,
             h,
-            era,
+            PxRect {
+                x: layout.layers_toggle_rect.x,
+                y: layout.layers_toggle_rect.y + 2,
+                w: layout.layers_toggle_rect.w,
+                h: 24,
+            },
             &pal,
-            is_dark,
-            layout.layers_toggle_rect,
-            &layers_label,
             self.show_layers_panel,
+        );
+        let layers_label = format!("Layers ({})", self.layers.len());
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            layout.layers_toggle_rect.x + 10,
+            layout.layers_toggle_rect.y + 26,
+            &layers_label,
+            pal.text_primary,
+            TextStyle::regular(9.5),
+            layout.layers_toggle_rect.x + layout.layers_toggle_rect.w - 3,
         );
 
         // 4. Canvas Viewport & Zoomed Composited Multi-Layer Canvas
@@ -5788,6 +5806,128 @@ fn draw_win11_delete_icon(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u
     let cy = r.y as f32 + r.h as f32 * 0.5;
     draw_aa_segment_buf(buf, w, h, cx - 3.2, cy - 3.2, cx + 3.2, cy + 3.2, 0.8, col);
     draw_aa_segment_buf(buf, w, h, cx + 3.2, cy - 3.2, cx - 3.2, cy + 3.2, 0.8, col);
+}
+
+fn draw_win11_size_bars(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    pal: &FluentPalette,
+    stroke_size: u32,
+) {
+    let sizes: [u32; 4] = [1, 3, 5, 8];
+    let active_idx = sizes
+        .iter()
+        .enumerate()
+        .min_by_key(|&(_, &s)| s.abs_diff(stroke_size))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let row_h = (r.h / 4).max(5);
+    let y0 = r.y + (r.h - row_h * 4) / 2;
+    let bar_heights: [i32; 4] = [1, 2, 3, 4];
+    for (idx, &bh) in bar_heights.iter().enumerate() {
+        let ry = y0 + idx as i32 * row_h;
+        let is_active = idx == active_idx;
+        if is_active {
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect { x: r.x + 1, y: ry, w: (r.w - 2).max(4), h: row_h },
+                pal.card_selected,
+            );
+        }
+        let bw = (r.w - 6).max(4);
+        let bx = r.x + (r.w - bw) / 2;
+        let by = ry + (row_h - bh) / 2;
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect { x: bx, y: by, w: bw, h: bh },
+            if is_active { pal.accent } else { pal.text_primary },
+        );
+    }
+}
+
+fn draw_win11_layers_icon(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    pal: &FluentPalette,
+    active: bool,
+) {
+    let cx = r.x as f32 + r.w as f32 * 0.5;
+    let cy = r.y as f32 + r.h as f32 * 0.5;
+    let rx = 10.0f32;
+    let ry = 4.6f32;
+
+    let bot_col = if active {
+        [0x88, 0xB6, 0xE6, 0xFF]
+    } else {
+        pal.border
+    };
+    let mid_col = if active {
+        [0x4A, 0x90, 0xDC, 0xFF]
+    } else {
+        pal.text_secondary
+    };
+    let top_fill = if active {
+        pal.accent
+    } else {
+        pal.card_bg
+    };
+    let top_stroke = if active {
+        [0x00, 0x45, 0x82, 0xFF]
+    } else {
+        pal.text_primary
+    };
+
+    // Bottom sheet chevron
+    let bot_pts = [
+        (cx - rx, cy + 4.0),
+        (cx, cy + 4.0 + ry),
+        (cx + rx, cy + 4.0),
+    ];
+    draw_aa_polyline_buf(buf, w, h, &bot_pts, 0.9, bot_col);
+
+    // Middle sheet chevron
+    let mid_pts = [
+        (cx - rx, cy + 0.5),
+        (cx, cy + 0.5 + ry),
+        (cx + rx, cy + 0.5),
+    ];
+    draw_aa_polyline_buf(buf, w, h, &mid_pts, 0.95, mid_col);
+
+    // Top diamond sheet (filled + outlined)
+    let top_cy = cy - 3.5;
+    for dy_i in -4..=4 {
+        let dy = dy_i as f32;
+        let span = rx * (1.0 - (dy.abs() / ry)).max(0.0);
+        if span > 0.2 {
+            draw_aa_segment_buf(
+                buf,
+                w,
+                h,
+                cx - span,
+                top_cy + dy,
+                cx + span,
+                top_cy + dy,
+                0.55,
+                top_fill,
+            );
+        }
+    }
+    let diamond = [
+        (cx, top_cy - ry),
+        (cx + rx, top_cy),
+        (cx, top_cy + ry),
+        (cx - rx, top_cy),
+        (cx, top_cy - ry),
+    ];
+    draw_aa_polyline_buf(buf, w, h, &diamond, 0.85, top_stroke);
 }
 
 fn fill_checkerboard(buf: &mut [u8], w: usize, h: usize, r: PxRect, is_dark: bool) {

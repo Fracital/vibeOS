@@ -5252,16 +5252,22 @@ impl WinXpWordPadRecomp {
             };
             fill_px_rect(&mut buf, w, h, drop_r, face);
             draw_bevel_rect(&mut buf, w, h, drop_r, true);
-            draw_text_rgba32(
-                &mut buf,
-                w,
-                drop_r.x + 3,
-                drop_r.y + 3,
-                "v",
-                black,
-                TextStyle::regular(10.0),
-                drop_r.x + drop_r.w,
-            );
+            // Crisp downward dropdown triangle
+            for row in 0..4 {
+                let tw = 7 - row * 2;
+                fill_px_rect(
+                    &mut buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: drop_r.x + (drop_r.w - tw) / 2,
+                        y: drop_r.y + 7 + row,
+                        w: tw,
+                        h: 1,
+                    },
+                    black,
+                );
+            }
 
             // Font size combobox
             let mut size_r = self.formatbar_button_rect(FormatBarButton::SizeCombo);
@@ -5287,16 +5293,21 @@ impl WinXpWordPadRecomp {
             };
             fill_px_rect(&mut buf, w, h, sdrop_r, face);
             draw_bevel_rect(&mut buf, w, h, sdrop_r, true);
-            draw_text_rgba32(
-                &mut buf,
-                w,
-                sdrop_r.x + 3,
-                sdrop_r.y + 3,
-                "v",
-                black,
-                TextStyle::regular(10.0),
-                sdrop_r.x + sdrop_r.w,
-            );
+            for row in 0..4 {
+                let tw = 7 - row * 2;
+                fill_px_rect(
+                    &mut buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: sdrop_r.x + (sdrop_r.w - tw) / 2,
+                        y: sdrop_r.y + 7 + row,
+                        w: tw,
+                        h: 1,
+                    },
+                    black,
+                );
+            }
 
             // B / I / U toggle buttons
             let biu: &[(FormatBarButton, &str, bool, TextStyle, bool)] = &[
@@ -5536,6 +5547,52 @@ impl WinXpWordPadRecomp {
                         black,
                     );
                 }
+            }
+            // Left indent markers (top first-line downward triangle + bottom hanging upward triangle)
+            let left_px = (track.x + (self.para_format.left_indent_twips / 15).max(0))
+                .clamp(track.x + 4, (track.x + track.w - 12).max(track.x + 4));
+            let marker_fill = [0xD4, 0xD0, 0xC8, 0xFF];
+            let marker_edge = [0x40, 0x40, 0x40, 0xFF];
+            for row in 0..5 {
+                let half = 4 - row;
+                fill_px_rect(
+                    &mut buf,
+                    w,
+                    h,
+                    PxRect { x: left_px - half, y: track.y + row, w: half * 2 + 1, h: 1 },
+                    if row == 0 { marker_edge } else { marker_fill },
+                );
+                fill_px_rect(&mut buf, w, h, PxRect { x: left_px - half, y: track.y + row, w: 1, h: 1 }, marker_edge);
+                fill_px_rect(&mut buf, w, h, PxRect { x: left_px + half, y: track.y + row, w: 1, h: 1 }, marker_edge);
+            }
+            for row in 0..5 {
+                let half = row;
+                let py = track.y + track.h - 5 + row;
+                fill_px_rect(
+                    &mut buf,
+                    w,
+                    h,
+                    PxRect { x: left_px - half, y: py, w: half * 2 + 1, h: 1 },
+                    if row == 4 { marker_edge } else { marker_fill },
+                );
+                fill_px_rect(&mut buf, w, h, PxRect { x: left_px - half, y: py, w: 1, h: 1 }, marker_edge);
+                fill_px_rect(&mut buf, w, h, PxRect { x: left_px + half, y: py, w: 1, h: 1 }, marker_edge);
+            }
+            // Right indent marker (bottom upward triangle)
+            let right_px = (track.x + track.w - 5 - (self.para_format.right_indent_twips / 15).max(0))
+                .clamp(left_px + 8, (track.x + track.w - 5).max(left_px + 8));
+            for row in 0..5 {
+                let half = row;
+                let py = track.y + track.h - 5 + row;
+                fill_px_rect(
+                    &mut buf,
+                    w,
+                    h,
+                    PxRect { x: right_px - half, y: py, w: half * 2 + 1, h: 1 },
+                    if row == 4 { marker_edge } else { marker_fill },
+                );
+                fill_px_rect(&mut buf, w, h, PxRect { x: right_px - half, y: py, w: 1, h: 1 }, marker_edge);
+                fill_px_rect(&mut buf, w, h, PxRect { x: right_px + half, y: py, w: 1, h: 1 }, marker_edge);
             }
             y_cursor += 22;
         }

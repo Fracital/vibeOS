@@ -694,7 +694,10 @@ export function launchIsolatedIde(
 			win.content.style.overflow = 'hidden';
 			win.content.style.position = 'relative';
 			win.content.style.background = bg;
-			if (options.frameless) {
+			const isFramedWindowsHost =
+				Boolean(win.element.classList?.contains('vbe-win') || win.element.classList?.contains('vbe-window')) &&
+				!win.element.classList?.contains('vbe-frameless');
+			if (options.frameless && !isFramedWindowsHost) {
 				win.element.style.background = bg;
 			}
 

@@ -908,3 +908,77 @@ test('ElectronWindowsHost preserves resize cursor during pointer drag, supports 
 
 	host.dispose();
 });
+
+test('ElectronWindowsHost notifies onWindowCreated and onWindowFocused for child windows (e.g. Minecraft 1.12.2 spawned by Prism Launcher) so z-order switches cleanly', async () => {
+	const doc = createMockDocument();
+	const screen = doc.createElement('div');
+	screen.className = 'vibebox-screen';
+	screen.clientWidth = 1280;
+	screen.clientHeight = 800;
+
+	const createdIds = [];
+	const focusedIds = [];
+	let launchGameFn = null;
+
+	const host = new ElectronWindowsHost(screen, {
+		onWindowCreated: (handle) => {
+			createdIds.push(handle.id);
+		},
+		onWindowFocused: (winId) => {
+			focusedIds.push(winId);
+		},
+		launchElectronApp: async (_appId, api) => {
+			api.openWindow({
+				title: 'Minecraft Launcher',
+				render: () => {
+					launchGameFn = () =>
+						api.openWindow({
+							title: 'Minecraft 1.12.2',
+							render: () => () => {},
+						});
+					return () => {};
+				},
+			});
+		},
+	});
+
+	const launcher = host.openApp('prism-launcher', 12);
+	assert.ok(launcher);
+	await Promise.resolve();
+	await Promise.resolve();
+	assert.equal(typeof launchGameFn, 'function');
+
+	// Spawn child window (Minecraft 1.12.2) from the launcher's embedded DesktopAPI.
+	const mcWin = launchGameFn();
+	assert.ok(mcWin);
+	assert.equal(createdIds.length, 2, 'both launcher and child Minecraft 1.12.2 must fire onWindowCreated');
+	const handles = host.getHandles();
+	assert.equal(handles.length, 2);
+	const mcHandle = handles.find((h) => h.id !== launcher.id);
+	assert.ok(mcHandle);
+	assert.equal(focusedIds.at(-1), mcHandle.id);
+
+	// Initially Minecraft 1.12.2 is on top of the launcher.
+	assert.ok(
+		Number(mcHandle.element.style.zIndex) > Number(launcher.element.style.zIndex),
+		'newly spawned Minecraft 1.12.2 should start above launcher'
+	);
+
+	// Focusing the launcher MUST notify onWindowFocused and raise launcher strictly above Minecraft 1.12.2.
+	launcher.focus();
+	assert.equal(focusedIds.at(-1), launcher.id);
+	assert.ok(
+		Number(launcher.element.style.zIndex) > Number(mcHandle.element.style.zIndex),
+		`expected launcher z (${launcher.element.style.zIndex}) > mc z (${mcHandle.element.style.zIndex}) after focusing launcher`
+	);
+
+	// Focusing Minecraft 1.12.2 again raises it back above the launcher.
+	mcHandle.focus();
+	assert.equal(focusedIds.at(-1), mcHandle.id);
+	assert.ok(
+		Number(mcHandle.element.style.zIndex) > Number(launcher.element.style.zIndex),
+		'focusing Minecraft 1.12.2 must raise it back above launcher'
+	);
+
+	host.dispose();
+});

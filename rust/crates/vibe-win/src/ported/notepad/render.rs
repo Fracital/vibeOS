@@ -722,6 +722,7 @@ pub fn handle_mouse_down(
                     if item.enabled {
                         if let Some(cmd_id) = item.id {
                             state.active_menu = None;
+                            state.hovered_dropdown_item = None;
                             np_command(state, cmd_id, formatted_time_date);
                             return MouseHitResult::MenuCommand(cmd_id);
                         }
@@ -739,9 +740,12 @@ pub fn handle_mouse_down(
             if item.rect.contains(x, y) {
                 if state.active_menu == Some(item.index) {
                     state.active_menu = None;
+                    state.hovered_dropdown_item = None;
                     return MouseHitResult::MenuClosed;
                 }
                 state.active_menu = Some(item.index);
+                state.hovered_menu = Some(item.index);
+                state.hovered_dropdown_item = None;
                 state.is_dragging = false;
                 return MouseHitResult::MenuOpened(item.index);
             }
@@ -834,11 +838,40 @@ pub fn handle_mouse_move(
 ) -> MouseHitResult {
     let layout = compute_chrome_layout(state, state.client_width, state.client_height);
 
+    // Track menu bar hover highlight even when no dropdown is open.
+    let next_hovered_menu = if layout.menu_bar_rect.contains(x, y) {
+        layout
+            .menu_items
+            .iter()
+            .find(|item| item.rect.contains(x, y))
+            .map(|item| item.index)
+    } else {
+        None
+    };
+    state.hovered_menu = next_hovered_menu;
+
+    // Track open dropdown item hover highlight.
+    state.hovered_dropdown_item = if let Some(drop_rect) = layout.active_dropdown_rect {
+        if drop_rect.contains(x, y) {
+            layout
+                .active_dropdown_items
+                .iter()
+                .enumerate()
+                .find(|(_, item)| !item.is_separator && item.enabled && item.rect.contains(x, y))
+                .map(|(idx, _)| idx)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     // Classic Win32 menu bar hover switching when a popup is already open.
     if state.active_menu.is_some() && layout.menu_bar_rect.contains(x, y) {
         for item in &layout.menu_items {
             if item.rect.contains(x, y) && state.active_menu != Some(item.index) {
                 state.active_menu = Some(item.index);
+                state.hovered_dropdown_item = None;
                 return MouseHitResult::MenuOpened(item.index);
             }
         }
@@ -1148,8 +1181,13 @@ pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> V
     );
     for item in &layout.menu_items {
         let is_active = state.active_menu == Some(item.index);
+        let is_hovered = !is_active && state.hovered_menu == Some(item.index);
         if is_active {
             fill_rect(&mut buf, stride, h, item.rect, COL_SEL_BG);
+        } else if is_hovered {
+            // Subtle raised highlight on hovered top-level menu bar button.
+            fill_rect(&mut buf, stride, h, item.rect, [0xE5, 0xF3, 0xFF, 0xFF]);
+            draw_rect_outline(&mut buf, stride, h, item.rect, [0x99, 0xD1, 0xFF, 0xFF]);
         }
         let fg = if is_active { COL_SEL_FG } else { COL_TEXT_FG };
         draw_text_rgba32(
@@ -1321,7 +1359,7 @@ pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> V
     if let Some(drop_rect) = layout.active_dropdown_rect {
         fill_rect(&mut buf, stride, h, drop_rect, COL_CHROME_BG);
         draw_rect_outline(&mut buf, stride, h, drop_rect, COL_MENU_BORDER);
-        for item in &layout.active_dropdown_items {
+        for (idx, item) in layout.active_dropdown_items.iter().enumerate() {
             if item.is_separator {
                 let sy = item.rect.y + item.rect.h / 2;
                 fill_rect(
@@ -1333,10 +1371,16 @@ pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> V
                 );
                 continue;
             }
-            let fg = if item.enabled {
-                COL_TEXT_FG
-            } else {
+            let is_hovered = item.enabled && state.hovered_dropdown_item == Some(idx);
+            if is_hovered {
+                fill_rect(&mut buf, stride, h, item.rect, COL_SEL_BG);
+            }
+            let fg = if !item.enabled {
                 COL_TEXT_DISABLED
+            } else if is_hovered {
+                COL_SEL_FG
+            } else {
+                COL_TEXT_FG
             };
             if item.checked {
                 draw_text_rgba32(

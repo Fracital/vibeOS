@@ -10,7 +10,8 @@
 //           (win31, win95, win98, win2k) at 1024x640 with real TrueType font atlases,
 //           real JPG wallpapers, open apps (File Explorer, Taskbar Settings, Calculator,
 //           Notepad, MSPaint, Task Manager, Command Prompt, Browser / Edge, Control Panel,
-//           Settings / Display, WordPad, Registry Editor), and Win11 taskbar grouping check.
+//           Settings / Display, WordPad, Registry Editor, Minesweeper, Solitaire,
+//           Character Map, Volume Mixer), and Win11 taskbar grouping check.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -1981,6 +1982,14 @@ function buildApps3Collage(rows) {
 	);
 }
 
+function buildApps4Collage(rows) {
+	return buildCollageGrid(
+		rows,
+		['MINESWEEPER', 'SOLITAIRE', 'CHARMAP', 'VOLUME MIXER'],
+		(row) => [row.winmineImg, row.solImg, row.charmapImg, row.sndvolImg]
+	);
+}
+
 function buildClassicCollage(rows) {
 	return buildCollageGrid(
 		rows,
@@ -2037,6 +2046,7 @@ function runGate3LiveWasm(tsConsts) {
 	const appsCollageRows = [];
 	const apps2CollageRows = [];
 	const apps3CollageRows = [];
+	const apps4CollageRows = [];
 	const generatedFiles = [];
 
 	for (const ed of EDITIONS) {
@@ -2431,6 +2441,39 @@ function runGate3LiveWasm(tsConsts) {
 				(t, a) => a.includes('regedit') || t.includes('registry editor') || t.includes('regedit')
 			);
 
+			// Assertion 3i: Additional flagship inbox apps (Minesweeper, Solitaire, Character Map, Volume Mixer)
+			// on clean populated sessions for apps4-collage.png with client-area health verification.
+			const winmineRes = auditCleanApp(
+				'winmine.exe',
+				'winmine',
+				(t, a) =>
+					a.includes('winmine') ||
+					a.includes('minesweeper') ||
+					t.includes('minesweeper') ||
+					t.includes('winmine')
+			);
+			const solRes = auditCleanApp(
+				'sol.exe',
+				'sol',
+				(t, a) => a === 'sol' || a.includes('solitaire') || t.includes('solitaire')
+			);
+			const charmapRes = auditCleanApp(
+				'charmap.exe',
+				'charmap',
+				(t, a) => a.includes('charmap') || t.includes('character map') || t.includes('charmap')
+			);
+			const sndvolRes = auditCleanApp(
+				'sndvol32.exe',
+				'sndvol',
+				(t, a) =>
+					a.includes('sndvol') ||
+					a.includes('volume') ||
+					a.includes('sound') ||
+					t.includes('volume') ||
+					t.includes('sound') ||
+					t.includes('mixer')
+			);
+
 			// Assertion 3f (Win11): Launching 2 Notepad windows groups cleanly without duplicating taskbar slots
 			let taskbarGroupingCheck = null;
 			if (ed.slug === 'win11') {
@@ -2496,6 +2539,10 @@ function runGate3LiveWasm(tsConsts) {
 				deskRes.check.pass &&
 				wordpadRes.check.pass &&
 				regeditRes.check.pass &&
+				winmineRes.check.pass &&
+				solRes.check.pass &&
+				charmapRes.check.pass &&
+				sndvolRes.check.pass &&
 				(taskbarGroupingCheck ? taskbarGroupingCheck.pass : true);
 			editionResults.push({
 				slug: ed.slug,
@@ -2517,6 +2564,10 @@ function runGate3LiveWasm(tsConsts) {
 				deskCheck: deskRes.check,
 				wordpadCheck: wordpadRes.check,
 				regeditCheck: regeditRes.check,
+				winmineCheck: winmineRes.check,
+				solCheck: solRes.check,
+				charmapCheck: charmapRes.check,
+				sndvolCheck: sndvolRes.check,
 				taskbarGroupingCheck,
 				pass: editionPass,
 			});
@@ -2550,6 +2601,14 @@ function runGate3LiveWasm(tsConsts) {
 				deskImg: deskRes.img,
 				wordpadImg: wordpadRes.img,
 				regeditImg: regeditRes.img,
+			});
+
+			apps4CollageRows.push({
+				label: ed.label,
+				winmineImg: winmineRes.img,
+				solImg: solRes.img,
+				charmapImg: charmapRes.img,
+				sndvolImg: sndvolRes.img,
 			});
 		} finally {
 			session.destroy();
@@ -2714,6 +2773,11 @@ function runGate3LiveWasm(tsConsts) {
 	writePng(apps3CollagePath, apps3CollageImg);
 	generatedFiles.push(apps3CollagePath);
 
+	const apps4CollageImg = buildApps4Collage(apps4CollageRows);
+	const apps4CollagePath = path.join(OUT_DIR, 'apps4-collage.png');
+	writePng(apps4CollagePath, apps4CollageImg);
+	generatedFiles.push(apps4CollagePath);
+
 	const classicCollageImg = buildClassicCollage(classicCollageRows);
 	const classicCollagePath = path.join(OUT_DIR, 'classic-collage.png');
 	writePng(classicCollagePath, classicCollageImg);
@@ -2728,6 +2792,7 @@ function runGate3LiveWasm(tsConsts) {
 		appsCollagePath,
 		apps2CollagePath,
 		apps3CollagePath,
+		apps4CollagePath,
 		classicCollagePath,
 	};
 }
@@ -2798,6 +2863,10 @@ function main() {
 		console.log(`           desk:            ${r.deskCheck.pass ? 'PASS' : 'FAIL'} (${r.deskCheck.detail})`);
 		console.log(`           wordpad:         ${r.wordpadCheck.pass ? 'PASS' : 'FAIL'} (${r.wordpadCheck.detail})`);
 		console.log(`           regedit:         ${r.regeditCheck.pass ? 'PASS' : 'FAIL'} (${r.regeditCheck.detail})`);
+		console.log(`           winmine:         ${r.winmineCheck.pass ? 'PASS' : 'FAIL'} (${r.winmineCheck.detail})`);
+		console.log(`           sol:             ${r.solCheck.pass ? 'PASS' : 'FAIL'} (${r.solCheck.detail})`);
+		console.log(`           charmap:         ${r.charmapCheck.pass ? 'PASS' : 'FAIL'} (${r.charmapCheck.detail})`);
+		console.log(`           sndvol:          ${r.sndvolCheck.pass ? 'PASS' : 'FAIL'} (${r.sndvolCheck.detail})`);
 		if (r.taskbarGroupingCheck) {
 			console.log(`           taskbarGrouping: ${r.taskbarGroupingCheck.pass ? 'PASS' : 'FAIL'} (${r.taskbarGroupingCheck.detail})`);
 		}
@@ -2823,6 +2892,7 @@ function main() {
 	console.log(`Apps Collage:    ${gate3.appsCollagePath}`);
 	console.log(`Apps2 Collage:   ${gate3.apps2CollagePath}`);
 	console.log(`Apps3 Collage:   ${gate3.apps3CollagePath}`);
+	console.log(`Apps4 Collage:   ${gate3.apps4CollagePath}`);
 	console.log(`Classic Collage: ${gate3.classicCollagePath}`);
 	console.log('');
 

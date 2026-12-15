@@ -2779,13 +2779,18 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		const isVab =
 			resolved.toLowerCase().startsWith('vapp-') ||
 			Boolean(this.cachedBundleIndex?.bundles?.[resolved]);
+		const hostOptions = {
+			cursor: this.cursor,
+			onWindowCreated: (created: ElectronWindowsHandle) => {
+				this.registerElectronWindow(created);
+			},
+			onWindowFocused: (winId: string) => {
+				this.compositor?.focusIframe(winId);
+			},
+		};
 		const handle = isVab
-			? ElectronWindowsHost.openVabBundleApp(resolved, this.editionId, this.container, {
-					cursor: this.cursor,
-				})
-			: ElectronWindowsHost.openApp(resolved, this.editionId, this.container, {
-					cursor: this.cursor,
-				});
+			? ElectronWindowsHost.openVabBundleApp(resolved, this.editionId, this.container, hostOptions)
+			: ElectronWindowsHost.openApp(resolved, this.editionId, this.container, hostOptions);
 		if (handle) {
 			this.registerElectronWindow(handle);
 			this.playSystemSound('menuPopup');
@@ -2801,12 +2806,13 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 				if (!asyncResolved || asyncResolved === resolved) return;
 				const retryHandle =
 					asyncResolved.toLowerCase().startsWith('vapp-') || Boolean(idx?.bundles?.[asyncResolved])
-						? ElectronWindowsHost.openVabBundleApp(asyncResolved, this.editionId, this.container, {
-								cursor: this.cursor,
-							})
-						: ElectronWindowsHost.openApp(asyncResolved, this.editionId, this.container, {
-								cursor: this.cursor,
-							});
+						? ElectronWindowsHost.openVabBundleApp(
+								asyncResolved,
+								this.editionId,
+								this.container,
+								hostOptions
+							)
+						: ElectronWindowsHost.openApp(asyncResolved, this.editionId, this.container, hostOptions);
 				if (retryHandle) {
 					this.registerElectronWindow(retryHandle);
 					this.playSystemSound('menuPopup');
@@ -2817,6 +2823,7 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 	}
 
 	private registerElectronWindow(handle: ElectronWindowsHandle): void {
+		const alreadyTracked = this.trackedElectronWindows.has(handle.id);
 		this.trackedElectronWindows.set(handle.id, handle);
 		if (!this.compositor) return;
 		this.compositor.registerIframe({
@@ -2826,14 +2833,20 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			minimized: handle.isMinimized(),
 			visible: !handle.isMinimized(),
 		});
-		if (this.running) {
+		if (!alreadyTracked && this.running) {
 			this.paintFrame(false);
 		}
 	}
 
 	private syncTrackedElectronWindows(): void {
 		const compositor = this.compositor;
-		if (!compositor || this.trackedElectronWindows.size === 0) return;
+		if (!compositor) return;
+		for (const handle of ElectronWindowsHost.getHandles(this.container)) {
+			if (!this.trackedElectronWindows.has(handle.id)) {
+				this.registerElectronWindow(handle);
+			}
+		}
+		if (this.trackedElectronWindows.size === 0) return;
 		for (const [id, handle] of [...this.trackedElectronWindows.entries()]) {
 			const connected =
 				typeof handle.element.isConnected === 'boolean'

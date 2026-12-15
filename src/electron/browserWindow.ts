@@ -1542,15 +1542,34 @@ export class BrowserWindow extends EventEmitterShim {
 		});
 	}
 
+	private isHostWindowFrameless(win: DesktopWindow): boolean {
+		const cl = win.element?.classList;
+		if (cl) {
+			if (cl.contains('vo-window-frameless') || cl.contains('vbe-frameless')) {
+				return true;
+			}
+			// Framed host shells (.vbe-win/.vbe-window in ElectronWindowsHost or framed .vo-window)
+			// keep their own titlebar and chrome; overwriting win.element styles would hide the
+			// titlebar background while leaving caption buttons and title text floating.
+			if (cl.contains('vbe-win') || cl.contains('vbe-window') || cl.contains('vo-window')) {
+				return false;
+			}
+		}
+		return this.isFrameless();
+	}
+
 	private applyWindowStyle(win: DesktopWindow): void {
+		const hostFrameless = this.isHostWindowFrameless(win);
 		if (this.transparent) {
-			win.element.style.background = 'transparent';
-			win.element.style.boxShadow = 'none';
-			win.element.style.border = 'none';
-			win.content.style.background = 'transparent';
+			if (hostFrameless) {
+				win.element.style.background = 'transparent';
+				win.element.style.boxShadow = 'none';
+				win.element.style.border = 'none';
+				win.content.style.background = 'transparent';
+			}
 		} else if (this.backgroundColor) {
 			win.content.style.backgroundColor = this.backgroundColor;
-			if (this.isFrameless()) {
+			if (hostFrameless) {
 				win.element.style.background = this.backgroundColor;
 			}
 		}
@@ -3669,7 +3688,7 @@ export class BrowserWindow extends EventEmitterShim {
 		this.backgroundColor = color;
 		if (this.desktopWindow && !this.destroyed) {
 			this.desktopWindow.content.style.backgroundColor = color;
-			if (this.isFrameless() && !this.transparent) {
+			if (this.isHostWindowFrameless(this.desktopWindow) && !this.transparent) {
 				this.desktopWindow.element.style.background = color;
 			}
 		}

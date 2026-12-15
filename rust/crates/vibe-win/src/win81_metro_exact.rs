@@ -462,7 +462,9 @@ pub fn render_win81_window_frame_rgba32(
         );
     }
 
-    // 4. Top-left 16x16 window icon.
+    // 4. Top-left 16x16 window icon (only drawn when caller provides icon_rgba;
+    // when None, leave the slot as clean titlebar background so the host WM can
+    // composite the real app icon without a placeholder icon poking out behind it).
     let title_metrics = win81_title_metrics(x, y, w, params.title);
     if let Some(icon) = params.icon_rgba {
         if icon.len() >= (WIN81_WINDOW_ICON_SIZE * WIN81_WINDOW_ICON_SIZE) as usize {
@@ -476,23 +478,7 @@ pub fn render_win81_window_frame_rgba32(
                 title_metrics.icon_rect.x,
                 title_metrics.icon_rect.y,
             );
-        } else {
-            draw_default_win81_window_icon(
-                fb,
-                fb_w,
-                fb_h,
-                title_metrics.icon_rect.x,
-                title_metrics.icon_rect.y,
-            );
         }
-    } else {
-        draw_default_win81_window_icon(
-            fb,
-            fb_w,
-            fb_h,
-            title_metrics.icon_rect.x,
-            title_metrics.icon_rect.y,
-        );
     }
 
     // 5. Horizontally centered window title text clipped to the band between icon and buttons.
@@ -642,12 +628,6 @@ fn render_win81_close_button(
         put_pixel(fb, fb_w, fb_h, x0 + 7 - i, y0 + i, 0xFFFF_FFFF);
         put_pixel(fb, fb_w, fb_h, x0 + 8 - i, y0 + i, 0xFFFF_FFFF);
     }
-}
-
-fn draw_default_win81_window_icon(fb: &mut [u32], fb_w: u32, fb_h: u32, x: i32, y: i32) {
-    fill_rect(fb, fb_w, fb_h, x + 1, y + 2, 14, 12, 0xFFFF_FFFF);
-    fill_rect(fb, fb_w, fb_h, x + 1, y + 2, 14, 3, 0xFF00_78D7);
-    stroke_rect_1px(fb, fb_w, fb_h, x + 1, y + 2, 14, 12, 0xFF33_5C85);
 }
 
 // ============================================================================
@@ -2090,6 +2070,45 @@ mod tests {
         assert_eq!(
             pixel_at(&fb, fb_w, close_r.x + 2, close_r.y + 2),
             WIN81_CLOSE_HOVER_BG
+        );
+    }
+
+    #[test]
+    fn test_win81_no_duplicate_placeholder_icon_when_icon_rgba_none() {
+        let fb_w = 480u32;
+        let fb_h = 260u32;
+        let mut fb = vec![0xFF00_0000u32; (fb_w * fb_h) as usize];
+
+        let mut params = Win81WindowFrameParams::new(20, 20, 420, 240, "Calculator", true);
+        let metrics = win81_title_metrics(20, 20, 420, "Calculator");
+        render_win81_window_frame_rgba32(&mut fb, fb_w, fb_h, &params);
+
+        // With icon_rgba = None, the 16x16 icon slot stays clean titlebar background so the
+        // host window manager can draw the real app icon without a second icon behind it.
+        for dy in 0..metrics.icon_rect.h {
+            for dx in 0..metrics.icon_rect.w {
+                assert_eq!(
+                    pixel_at(
+                        &fb,
+                        fb_w,
+                        metrics.icon_rect.x + dx,
+                        metrics.icon_rect.y + dy
+                    ),
+                    WIN81_ACTIVE_SKY_BLUE,
+                    "expected clean titlebar background at ({}, {})",
+                    dx,
+                    dy
+                );
+            }
+        }
+
+        // With icon_rgba = Some(&icon), the provided 16x16 icon is blitted into icon_rect.
+        let custom_icon = vec![0xFF12_3456u32; 16 * 16];
+        params.icon_rgba = Some(&custom_icon);
+        render_win81_window_frame_rgba32(&mut fb, fb_w, fb_h, &params);
+        assert_eq!(
+            pixel_at(&fb, fb_w, metrics.icon_rect.x + 4, metrics.icon_rect.y + 4),
+            0xFF12_3456u32
         );
     }
 

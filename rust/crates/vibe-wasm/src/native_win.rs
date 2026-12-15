@@ -4810,6 +4810,12 @@ impl NativeWinWasm {
 		if w == 0 || h == 0 || rgba.len() != expected_len {
 			return false;
 		}
+		// Reject completely transparent frames (every pixel alpha == 0) so a
+		// background x86 co-executor modal dialog or cleared GDI surface never
+		// turns the window client area invisible over the wallpaper.
+		if !rgba.chunks_exact(4).any(|px| px[3] != 0) {
+			return false;
+		}
 		let Some(win) = self.windows.iter_mut().find(|win| win.id == win_id) else {
 			return false;
 		};
@@ -6311,9 +6317,10 @@ impl NativeWinWasm {
 			let bounds = self.effective_bounds(win);
 			if rect_contains(bounds, x, y) {
 				let m = self.window_chrome_metrics(bounds, win.maximized);
-				let bar_h = window_menubar_height(win.app, self.edition);
-				if bar_h > 0 && y >= m.client_rect.y && y < m.client_rect.y + bar_h {
-					return true;
+				if let Some(mb_rect) = window_menubar_rect(win.app, self.edition, m.client_rect) {
+					if rect_contains(mb_rect, x, y) {
+						return true;
+					}
 				}
 				return y < bounds.y + m.titlebar_height;
 			}
@@ -10754,7 +10761,10 @@ impl NativeWinWasm {
 				return match win.app {
 					WasmAppKind::Notepad => {
 						let status_h = if win.notepad_show_status_bar { 22 } else { 0 };
-						if ry >= 22 && ry < m.client_rect.h - status_h && rx >= 0 && rx < m.client_rect.w - sb_w {
+						let editor_top = window_menubar_rect(win.app, self.edition, m.client_rect)
+							.map(|mb| (mb.y + mb.h) - m.client_rect.y)
+							.unwrap_or(22);
+						if ry >= editor_top && ry < m.client_rect.h - status_h && rx >= 0 && rx < m.client_rect.w - sb_w {
 							1
 						} else {
 							0
@@ -11493,38 +11503,41 @@ impl NativeWinWasm {
 					let bounds = self.effective_bounds(win);
 					let metrics = self.window_chrome_metrics(bounds, win.maximized);
 					let cr = metrics.client_rect;
-					let bar_h = window_menubar_height(win.app, self.edition);
-					if bar_h > 0
-						&& self.pointer_x >= cr.x
-						&& self.pointer_x < cr.x + cr.w
-						&& self.pointer_y >= cr.y
-						&& self.pointer_y < cr.y + bar_h
-					{
-						let rx = self.pointer_x - cr.x;
-						let headers = window_menubar_headers(win.app, self.edition);
-						if let Some(new_idx) = headers
-							.iter()
-							.position(|(_, hx, hw)| rx >= *hx && rx < *hx + *hw)
-						{
-							if new_idx != mb.menu_idx {
-								self.open_menubar = Some(MenuBarOpenState {
-									win_id: mb.win_id,
-									menu_idx: new_idx,
-									selected_item: None,
-								});
-								self.dirty = true;
+					if let Some(mb_rect) = window_menubar_rect(win.app, self.edition, cr) {
+						if rect_contains(mb_rect, self.pointer_x, self.pointer_y) {
+							let rx = self.pointer_x - mb_rect.x;
+							let headers = window_menubar_headers(win.app, self.edition);
+							if let Some(new_idx) = headers
+								.iter()
+								.position(|(_, hx, hw)| rx >= *hx && rx < *hx + *hw)
+							{
+								if new_idx != mb.menu_idx {
+									self.open_menubar = Some(MenuBarOpenState {
+										win_id: mb.win_id,
+										menu_idx: new_idx,
+										selected_item: None,
+									});
+									self.dirty = true;
+								}
 							}
-						}
-					} else if let Some(drop_r) = self.menubar_dropdown_rect(win, cr, mb.menu_idx) {
-						if rect_contains(drop_r, self.pointer_x, self.pointer_y) {
-							let items = window_menubar_items(win, mb.menu_idx, self.edition);
-							let row = ((self.pointer_y - drop_r.y - 4).max(0) / ContextMenuState::ITEM_H) as usize;
-							let next_sel = if row < items.len() { Some(row) } else { None };
-							if next_sel != mb.selected_item {
+						} else if let Some(drop_r) = self.menubar_dropdown_rect(win, cr, mb.menu_idx) {
+							if rect_contains(drop_r, self.pointer_x, self.pointer_y) {
+								let items = window_menubar_items(win, mb.menu_idx, self.edition);
+								let row = ((self.pointer_y - drop_r.y - 4).max(0) / ContextMenuState::ITEM_H) as usize;
+								let next_sel = if row < items.len() { Some(row) } else { None };
+								if next_sel != mb.selected_item {
+									self.open_menubar = Some(MenuBarOpenState {
+										win_id: mb.win_id,
+										menu_idx: mb.menu_idx,
+										selected_item: next_sel,
+									});
+									self.dirty = true;
+								}
+							} else if mb.selected_item.is_some() {
 								self.open_menubar = Some(MenuBarOpenState {
 									win_id: mb.win_id,
 									menu_idx: mb.menu_idx,
-									selected_item: next_sel,
+									selected_item: None,
 								});
 								self.dirty = true;
 							}
@@ -12378,30 +12391,49 @@ impl NativeWinWasm {
 							return true;
 						}
 					}
-					let bar_h = window_menubar_height(win.app, self.edition);
-					if bar_h > 0
-						&& self.pointer_x >= cr.x
-						&& self.pointer_x < cr.x + cr.w
-						&& self.pointer_y >= cr.y
-						&& self.pointer_y < cr.y + bar_h
-					{
-						let rx = self.pointer_x - cr.x;
-						let headers = window_menubar_headers(win.app, self.edition);
-						if let Some(clicked_idx) = headers
-							.iter()
-							.position(|(_, hx, hw)| rx >= *hx && rx < *hx + *hw)
-						{
-							if clicked_idx == mb.menu_idx {
-								self.open_menubar = None;
-							} else {
-								self.open_menubar = Some(MenuBarOpenState {
-									win_id: mb.win_id,
-									menu_idx: clicked_idx,
-									selected_item: None,
-								});
+					if let Some(mb_rect) = window_menubar_rect(win.app, self.edition, cr) {
+						if rect_contains(mb_rect, self.pointer_x, self.pointer_y) {
+							if win.app == WasmAppKind::Notepad && self.edition == WindowsEdition::Win11 {
+								let np_layout = compute_notepad_layout(
+									notepad_edition_for(self.edition),
+									VariantRect::new(0, 0, cr.w.max(1), cr.h.max(1)),
+									1,
+								);
+								if let Some(gear_vr) = np_layout.settings_gear_rect {
+									let gear_r = Rect::new(cr.x + gear_vr.x, cr.y + gear_vr.y, gear_vr.w, gear_vr.h);
+									if rect_contains(gear_r, self.pointer_x, self.pointer_y) {
+										if mb.menu_idx == 3 {
+											self.open_menubar = None;
+										} else {
+											self.open_menubar = Some(MenuBarOpenState {
+												win_id: mb.win_id,
+												menu_idx: 3,
+												selected_item: None,
+											});
+										}
+										self.dirty = true;
+										return true;
+									}
+								}
 							}
-							self.dirty = true;
-							return true;
+							let rx = self.pointer_x - mb_rect.x;
+							let headers = window_menubar_headers(win.app, self.edition);
+							if let Some(clicked_idx) = headers
+								.iter()
+								.position(|(_, hx, hw)| rx >= *hx && rx < *hx + *hw)
+							{
+								if clicked_idx == mb.menu_idx {
+									self.open_menubar = None;
+								} else {
+									self.open_menubar = Some(MenuBarOpenState {
+										win_id: mb.win_id,
+										menu_idx: clicked_idx,
+										selected_item: None,
+									});
+								}
+								self.dirty = true;
+								return true;
+							}
 						}
 					}
 				}
@@ -13482,9 +13514,9 @@ impl NativeWinWasm {
 		let Some(pos) = self.windows.iter().position(|w| w.id == win_id) else {
 			return;
 		};
-		self.emit_exe_pointer_event(win_id, "down", rx, ry, self.buttons);
 		self.windows[pos].invalidate_frame_cache();
 		if self.windows[pos].pure_recomp_window {
+			self.emit_exe_pointer_event(win_id, "down", rx, ry, self.buttons);
 			if let Some(recomp) = self.windows[pos].recomp_app.as_ref().cloned() {
 				let changed = recomp
 					.borrow_mut()
@@ -13497,25 +13529,50 @@ impl NativeWinWasm {
 			}
 		}
 		let app = self.windows[pos].app;
-		let bar_h = window_menubar_height(app, self.edition);
-		if bar_h > 0 && ry < bar_h {
-			let headers = window_menubar_headers(app, self.edition);
-			if let Some(menu_idx) = headers
-				.iter()
-				.position(|(_, hx, hw)| rx >= *hx && rx < *hx + *hw)
-			{
-				self.open_menubar = Some(MenuBarOpenState {
-					win_id,
-					menu_idx,
-					selected_item: None,
-				});
-				self.context_menu = None;
-				self.close_start_menu();
-				self.active_flyout = TrayFlyout::None;
-				self.dirty = true;
-				return;
+		if let Some(mb_rect) = window_menubar_rect(app, self.edition, cr) {
+			if rect_contains(mb_rect, self.pointer_x, self.pointer_y) {
+				if app == WasmAppKind::Notepad && self.edition == WindowsEdition::Win11 {
+					let np_layout = compute_notepad_layout(
+						notepad_edition_for(self.edition),
+						VariantRect::new(0, 0, cr.w.max(1), cr.h.max(1)),
+						1,
+					);
+					if let Some(gear_vr) = np_layout.settings_gear_rect {
+						let gear_r = Rect::new(cr.x + gear_vr.x, cr.y + gear_vr.y, gear_vr.w, gear_vr.h);
+						if rect_contains(gear_r, self.pointer_x, self.pointer_y) {
+							self.open_menubar = Some(MenuBarOpenState {
+								win_id,
+								menu_idx: 3,
+								selected_item: None,
+							});
+							self.context_menu = None;
+							self.close_start_menu();
+							self.active_flyout = TrayFlyout::None;
+							self.dirty = true;
+							return;
+						}
+					}
+				}
+				let mb_rx = self.pointer_x - mb_rect.x;
+				let headers = window_menubar_headers(app, self.edition);
+				if let Some(menu_idx) = headers
+					.iter()
+					.position(|(_, hx, hw)| mb_rx >= *hx && mb_rx < *hx + *hw)
+				{
+					self.open_menubar = Some(MenuBarOpenState {
+						win_id,
+						menu_idx,
+						selected_item: None,
+					});
+					self.context_menu = None;
+					self.close_start_menu();
+					self.active_flyout = TrayFlyout::None;
+					self.dirty = true;
+					return;
+				}
 			}
 		}
+		self.emit_exe_pointer_event(win_id, "down", rx, ry, self.buttons);
 		match app {
 			WasmAppKind::TaskManager => {
 				if let Some(action) = self.windows[pos]
@@ -17774,20 +17831,21 @@ impl NativeWinWasm {
 	}
 
 	fn menubar_dropdown_rect(&self, win: &NativeWasmWindow, cr: Rect, menu_idx: usize) -> Option<Rect> {
-		let bar_h = window_menubar_height(win.app, self.edition);
-		if bar_h <= 0 {
-			return None;
-		}
-		let headers = window_menubar_headers(win.app, self.edition);
-		let (_, hx, _) = *headers.get(menu_idx)?;
+		let mb_rect = window_menubar_rect(win.app, self.edition, cr)?;
 		let items = window_menubar_items(win, menu_idx, self.edition);
 		if items.is_empty() {
 			return None;
 		}
 		let width = 168;
 		let h = 8 + (items.len() as i32) * ContextMenuState::ITEM_H;
-		let dx = (cr.x + hx).clamp(2, (self.width as i32 - width - 2).max(2));
-		let dy = (cr.y + bar_h).clamp(2, (self.height as i32 - h - 2).max(2));
+		let dx = if win.app == WasmAppKind::Notepad && self.edition == WindowsEdition::Win11 && menu_idx == 3 {
+			(mb_rect.x + mb_rect.w - width - 6).clamp(2, (self.width as i32 - width - 2).max(2))
+		} else {
+			let headers = window_menubar_headers(win.app, self.edition);
+			let (_, hx, _) = *headers.get(menu_idx)?;
+			(mb_rect.x + hx).clamp(2, (self.width as i32 - width - 2).max(2))
+		};
+		let dy = (mb_rect.y + mb_rect.h).clamp(2, (self.height as i32 - h - 2).max(2));
 		Some(Rect::new(dx, dy, width, h))
 	}
 
@@ -17874,6 +17932,7 @@ impl NativeWinWasm {
 		kind: CaptionBtnKind,
 		rect: Rect,
 		active: bool,
+		suppress_hover: bool,
 	) -> ButtonState {
 		if let Some((cap_id, cap_kind)) = self.captured_caption_btn {
 			if cap_id == win_id && cap_kind == kind && rect_contains(rect, self.pointer_x, self.pointer_y) {
@@ -17881,7 +17940,7 @@ impl NativeWinWasm {
 			} else {
 				ButtonState::Normal
 			}
-		} else if rect_contains(rect, self.pointer_x, self.pointer_y) {
+		} else if !suppress_hover && rect_contains(rect, self.pointer_x, self.pointer_y) {
 			if (self.buttons & 1) != 0 {
 				ButtonState::Normal
 			} else {
@@ -17900,6 +17959,7 @@ impl NativeWinWasm {
 		kind: CaptionBtnKind,
 		rect: Rect,
 		active: bool,
+		suppress_hover: bool,
 	) -> LunaPartState {
 		if let Some((cap_id, cap_kind)) = self.captured_caption_btn {
 			if cap_id == win_id && cap_kind == kind && rect_contains(rect, self.pointer_x, self.pointer_y) {
@@ -17909,7 +17969,7 @@ impl NativeWinWasm {
 			} else {
 				LunaPartState::Inactive
 			}
-		} else if rect_contains(rect, self.pointer_x, self.pointer_y) {
+		} else if !suppress_hover && rect_contains(rect, self.pointer_x, self.pointer_y) {
 			if (self.buttons & 1) != 0 {
 				if active { LunaPartState::Normal } else { LunaPartState::Inactive }
 			} else {
@@ -18225,9 +18285,9 @@ impl NativeWinWasm {
 						);
 					}
 
-					let min_st = self.luna_button_state_for(win_id, CaptionBtnKind::Minimize, m.min_btn, active);
-					let max_st = self.luna_button_state_for(win_id, CaptionBtnKind::Maximize, m.max_btn, active);
-					let close_st = self.luna_button_state_for(win_id, CaptionBtnKind::Close, m.close_btn, active);
+					let min_st = self.luna_button_state_for(win_id, CaptionBtnKind::Minimize, m.min_btn, active, suppress_win_hover);
+					let max_st = self.luna_button_state_for(win_id, CaptionBtnKind::Maximize, m.max_btn, active, suppress_win_hover);
+					let close_st = self.luna_button_state_for(win_id, CaptionBtnKind::Close, m.close_btn, active, suppress_win_hover);
 					let max_part = if win_maximized {
 						LunaPart::WpRestoreButton
 					} else {
@@ -18269,9 +18329,9 @@ impl NativeWinWasm {
 					spec.colorization = self.win7_colorization;
 					spec.draw_shadow = !win_maximized;
 					spec.buttons = CaptionButtonStates {
-						minimize: self.caption_button_state_for(win_id, CaptionBtnKind::Minimize, m.min_btn, active),
-						maximize: self.caption_button_state_for(win_id, CaptionBtnKind::Maximize, m.max_btn, active),
-						close: self.caption_button_state_for(win_id, CaptionBtnKind::Close, m.close_btn, active),
+						minimize: self.caption_button_state_for(win_id, CaptionBtnKind::Minimize, m.min_btn, active, suppress_win_hover),
+						maximize: self.caption_button_state_for(win_id, CaptionBtnKind::Maximize, m.max_btn, active, suppress_win_hover),
+						close: self.caption_button_state_for(win_id, CaptionBtnKind::Close, m.close_btn, active, suppress_win_hover),
 					};
 					let get_icon = |id: u32| {
 						self.real_icons.get(&id).map(|(w, h, px)| (px.as_slice(), *w, *h))
@@ -18428,9 +18488,9 @@ impl NativeWinWasm {
 					};
 					spec.maximized = win_maximized;
 					spec.buttons = CaptionButtonStates {
-						minimize: self.caption_button_state_for(win_id, CaptionBtnKind::Minimize, pre_m.min_btn, active),
-						maximize: self.caption_button_state_for(win_id, CaptionBtnKind::Maximize, pre_m.max_btn, active),
-						close: self.caption_button_state_for(win_id, CaptionBtnKind::Close, pre_m.close_btn, active),
+						minimize: self.caption_button_state_for(win_id, CaptionBtnKind::Minimize, pre_m.min_btn, active, suppress_win_hover),
+						maximize: self.caption_button_state_for(win_id, CaptionBtnKind::Maximize, pre_m.max_btn, active, suppress_win_hover),
+						close: self.caption_button_state_for(win_id, CaptionBtnKind::Close, pre_m.close_btn, active, suppress_win_hover),
 					};
 					spec.title_width = (measure_text(&self.windows[win_idx].title) as u32).max(64);
 					let metrics = render_window_frame(
@@ -21795,15 +21855,17 @@ impl NativeWinWasm {
 			"dllCount": summary.registered_dll_count,
 			"exeCount": summary.registered_exe_count,
 			"processCount": summary.active_processes,
-			"windows": self.windows.iter().map(|w| serde_json::json!({
+			"windows": self.windows.iter().map(|w| {
+				let eff = self.effective_bounds(w);
+				serde_json::json!({
 				"id": w.id,
 				"app": w.app.tag(),
 				"title": w.title,
 				"exe": w.exe,
-				"x": w.bounds.x,
-				"y": w.bounds.y,
-				"width": w.bounds.w,
-				"height": w.bounds.h,
+				"x": eff.x,
+				"y": eff.y,
+				"width": eff.w,
+				"height": eff.h,
 				"minimized": w.minimized,
 				"maximized": w.maximized,
 				"resizable": w.resizable,
@@ -21812,7 +21874,8 @@ impl NativeWinWasm {
 				"exeFramesRendered": w.exe_frames_rendered,
 				"nativePortTicks": w.native_port_ticks,
 				"vabBundleId": w.vab_bundle_id,
-			})).collect::<Vec<_>>(),
+			})
+			}).collect::<Vec<_>>(),
 		})
 		.to_string();
 		self.status_json.len()
@@ -24074,15 +24137,43 @@ fn window_menubar_height(app: WasmAppKind, edition: WindowsEdition) -> i32 {
 	}
 }
 
+fn window_menubar_rect(app: WasmAppKind, edition: WindowsEdition, cr: Rect) -> Option<Rect> {
+	if app == WasmAppKind::Notepad {
+		let np_ed = notepad_edition_for(edition);
+		let layout = compute_notepad_layout(np_ed, VariantRect::new(0, 0, cr.w.max(1), cr.h.max(1)), 1);
+		let mb = layout.menu_bar_rect;
+		return Some(Rect::new(cr.x + mb.x, cr.y + mb.y, mb.w, mb.h));
+	}
+	let bar_h = window_menubar_height(app, edition);
+	if bar_h > 0 {
+		Some(Rect::new(cr.x, cr.y, cr.w, bar_h))
+	} else {
+		None
+	}
+}
+
 fn window_menubar_headers(app: WasmAppKind, edition: WindowsEdition) -> Vec<(&'static str, i32, i32)> {
 	match app {
-		WasmAppKind::Notepad => vec![
-			("File", 4, 34),
-			("Edit", 38, 36),
-			("Format", 74, 52),
-			("View", 126, 40),
-			("Help", 166, 38),
-		],
+		WasmAppKind::Notepad => match edition {
+			WindowsEdition::Win11 => vec![
+				("File", 4, 34),
+				("Edit", 40, 36),
+				("View", 78, 40),
+			],
+			WindowsEdition::Win31 => vec![
+				("File", 4, 34),
+				("Edit", 38, 36),
+				("Search", 74, 52),
+				("Help", 126, 38),
+			],
+			_ => vec![
+				("File", 4, 34),
+				("Edit", 38, 36),
+				("Format", 74, 52),
+				("View", 126, 40),
+				("Help", 166, 38),
+			],
+		},
 		WasmAppKind::WordPad => {
 			if wordpad_chrome_for(edition) == WordPadChromeMode::Ribbon {
 				Vec::new()
@@ -24141,10 +24232,117 @@ fn window_menubar_headers(app: WasmAppKind, edition: WindowsEdition) -> Vec<(&'s
 fn window_menubar_items(
 	win: &NativeWasmWindow,
 	menu_idx: usize,
-	_edition: WindowsEdition,
+	edition: WindowsEdition,
 ) -> Vec<ContextMenuItem> {
 	match win.app {
-		WasmAppKind::Notepad | WasmAppKind::WordPad => match menu_idx {
+		WasmAppKind::Notepad => {
+			if edition == WindowsEdition::Win11 {
+				match menu_idx {
+					0 => vec![
+						ContextMenuItem::item("&New\tCtrl+N", ContextAction::NotepadNew),
+						ContextMenuItem::item("&Open...\tCtrl+O", ContextAction::NotepadOpen),
+						ContextMenuItem::item("&Save\tCtrl+S", ContextAction::NotepadSave),
+						ContextMenuItem::item("Save &As...", ContextAction::NotepadSaveAs),
+						ContextMenuItem::item("E&xit", ContextAction::WindowClose).sep(),
+					],
+					1 => {
+						let can_undo = !win.undo_stack.is_empty();
+						vec![
+							ContextMenuItem::item("&Undo\tCtrl+Z", ContextAction::EditUndo).with_enabled(can_undo),
+							ContextMenuItem::item("Cu&t\tCtrl+X", ContextAction::EditCut).sep(),
+							ContextMenuItem::item("&Copy\tCtrl+C", ContextAction::EditCopy),
+							ContextMenuItem::item("&Paste\tCtrl+V", ContextAction::EditPaste),
+							ContextMenuItem::item("De&lete\tDel", ContextAction::EditDelete),
+							ContextMenuItem::item("&Find...\tCtrl+F", ContextAction::NotepadFind).sep(),
+							ContextMenuItem::item("&Replace...\tCtrl+H", ContextAction::NotepadReplace),
+							ContextMenuItem::item("Select &All\tCtrl+A", ContextAction::EditSelectAll).sep(),
+						]
+					}
+					2 => vec![
+						ContextMenuItem::item("&Status Bar", ContextAction::NotepadStatusBar)
+							.with_checked(win.notepad_show_status_bar),
+						ContextMenuItem::item("&Word Wrap", ContextAction::NotepadWordWrap)
+							.with_checked(win.notepad_word_wrap),
+						ContextMenuItem::item("&Font...", ContextAction::NotepadFont).sep(),
+						ContextMenuItem::item("&About Notepad", ContextAction::NotepadAbout).sep(),
+					],
+					_ => vec![
+						ContextMenuItem::item("&Word Wrap", ContextAction::NotepadWordWrap)
+							.with_checked(win.notepad_word_wrap),
+						ContextMenuItem::item("&Status Bar", ContextAction::NotepadStatusBar)
+							.with_checked(win.notepad_show_status_bar),
+						ContextMenuItem::item("&Font...", ContextAction::NotepadFont).sep(),
+						ContextMenuItem::item("&About Notepad", ContextAction::NotepadAbout).sep(),
+					],
+				}
+			} else if edition == WindowsEdition::Win31 {
+				match menu_idx {
+					0 => vec![
+						ContextMenuItem::item("&New\tCtrl+N", ContextAction::NotepadNew),
+						ContextMenuItem::item("&Open...\tCtrl+O", ContextAction::NotepadOpen),
+						ContextMenuItem::item("&Save\tCtrl+S", ContextAction::NotepadSave),
+						ContextMenuItem::item("Save &As...", ContextAction::NotepadSaveAs),
+						ContextMenuItem::item("E&xit", ContextAction::WindowClose).sep(),
+					],
+					1 => {
+						let can_undo = !win.undo_stack.is_empty();
+						vec![
+							ContextMenuItem::item("&Undo\tCtrl+Z", ContextAction::EditUndo).with_enabled(can_undo),
+							ContextMenuItem::item("Cu&t\tCtrl+X", ContextAction::EditCut).sep(),
+							ContextMenuItem::item("&Copy\tCtrl+C", ContextAction::EditCopy),
+							ContextMenuItem::item("&Paste\tCtrl+V", ContextAction::EditPaste),
+							ContextMenuItem::item("De&lete\tDel", ContextAction::EditDelete),
+							ContextMenuItem::item("Select &All\tCtrl+A", ContextAction::EditSelectAll).sep(),
+						]
+					}
+					2 => vec![
+						ContextMenuItem::item("&Find...\tCtrl+F", ContextAction::NotepadFind),
+						ContextMenuItem::item("&Replace...\tCtrl+H", ContextAction::NotepadReplace),
+					],
+					_ => vec![
+						ContextMenuItem::item("&Contents", ContextAction::OpenHelpSupport),
+						ContextMenuItem::item("&About Notepad...", ContextAction::NotepadAbout).sep(),
+					],
+				}
+			} else {
+				match menu_idx {
+					0 => vec![
+						ContextMenuItem::item("&New\tCtrl+N", ContextAction::NotepadNew),
+						ContextMenuItem::item("&Open...\tCtrl+O", ContextAction::NotepadOpen),
+						ContextMenuItem::item("&Save\tCtrl+S", ContextAction::NotepadSave),
+						ContextMenuItem::item("Save &As...", ContextAction::NotepadSaveAs),
+						ContextMenuItem::item("E&xit", ContextAction::WindowClose).sep(),
+					],
+					1 => {
+						let can_undo = !win.undo_stack.is_empty();
+						vec![
+							ContextMenuItem::item("&Undo\tCtrl+Z", ContextAction::EditUndo).with_enabled(can_undo),
+							ContextMenuItem::item("Cu&t\tCtrl+X", ContextAction::EditCut).sep(),
+							ContextMenuItem::item("&Copy\tCtrl+C", ContextAction::EditCopy),
+							ContextMenuItem::item("&Paste\tCtrl+V", ContextAction::EditPaste),
+							ContextMenuItem::item("De&lete\tDel", ContextAction::EditDelete),
+							ContextMenuItem::item("&Find...\tCtrl+F", ContextAction::NotepadFind).sep(),
+							ContextMenuItem::item("&Replace...\tCtrl+H", ContextAction::NotepadReplace),
+							ContextMenuItem::item("Select &All\tCtrl+A", ContextAction::EditSelectAll).sep(),
+						]
+					}
+					2 => vec![
+						ContextMenuItem::item("&Word Wrap", ContextAction::NotepadWordWrap)
+							.with_checked(win.notepad_word_wrap),
+						ContextMenuItem::item("&Font...", ContextAction::NotepadFont),
+					],
+					3 => vec![
+						ContextMenuItem::item("&Status Bar", ContextAction::NotepadStatusBar)
+							.with_checked(win.notepad_show_status_bar),
+					],
+					_ => vec![
+						ContextMenuItem::item("View &Help", ContextAction::OpenHelpSupport),
+						ContextMenuItem::item("&About Notepad", ContextAction::NotepadAbout).sep(),
+					],
+				}
+			}
+		}
+		WasmAppKind::WordPad => match menu_idx {
 			0 => vec![
 				ContextMenuItem::item("&New\tCtrl+N", ContextAction::NotepadNew),
 				ContextMenuItem::item("&Open...\tCtrl+O", ContextAction::NotepadOpen),
@@ -24312,33 +24510,104 @@ fn draw_window_menubar_headers(
 	open_menu_idx: Option<usize>,
 	pointer: (i32, i32),
 ) {
-	let bar_h = window_menubar_height(app, edition);
-	if bar_h <= 0 {
+	if let Some(bar_rect) = window_menubar_rect(app, edition, cr) {
+		draw_window_menubar_headers_at(surf, bar_rect, app, edition, open_menu_idx, pointer);
+	}
+}
+
+fn draw_window_menubar_headers_at(
+	surf: &mut Surface,
+	bar_rect: Rect,
+	app: WasmAppKind,
+	edition: WindowsEdition,
+	open_menu_idx: Option<usize>,
+	pointer: (i32, i32),
+) {
+	if bar_rect.w <= 0 || bar_rect.h <= 0 {
 		return;
 	}
 	let headers = window_menubar_headers(app, edition);
+	let is_classic = matches!(
+		edition,
+		WindowsEdition::Win31
+			| WindowsEdition::Win95
+			| WindowsEdition::Win98
+			| WindowsEdition::WinMe
+			| WindowsEdition::WinNt4
+			| WindowsEdition::Win2000
+	);
 	let (hi_bg, hi_border, hi_fg) = menubar_highlight_colors(edition);
 	for (idx, (label, hx, hw)) in headers.iter().enumerate() {
-		let hr = Rect::new(cr.x + *hx, cr.y + 1, *hw, bar_h - 2);
+		let hr = Rect::new(
+			bar_rect.x + *hx,
+			bar_rect.y + if edition == WindowsEdition::Win11 { 3 } else { 1 },
+			*hw,
+			(bar_rect.h - if edition == WindowsEdition::Win11 { 6 } else { 2 }).max(14),
+		);
 		let is_open = open_menu_idx == Some(idx);
 		let is_hot = rect_contains(hr, pointer.0, pointer.1);
-		if is_open || is_hot {
-			surf.fill_rect(hr, hi_bg);
+		let fg = if edition == WindowsEdition::Win11 {
+			if is_open {
+				blend_rounded_rect(
+					surf,
+					hr,
+					4,
+					Rgba8::new(0xE0, 0xE0, 0xE0, 0xFF),
+					Rgba8::new(0xD2, 0xD2, 0xD2, 0xFF),
+				);
+			} else if is_hot {
+				blend_rounded_rect(
+					surf,
+					hr,
+					4,
+					Rgba8::new(0xEA, 0xEA, 0xEA, 0xFF),
+					Rgba8::new(0xDF, 0xDF, 0xDF, 0xFF),
+				);
+			}
+			Rgba8::new(0x1A, 0x1A, 0x1A, 0xFF)
+		} else if is_classic {
+			if is_open {
+				surf.fill_rect(hr, Rgba8::new(0x0A, 0x24, 0x6A, 0xFF));
+				Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF)
+			} else if is_hot {
+				// Classic Win9x/2000 raised 3D bevel hover on menu bar items.
+				surf.fill_rect(hr, Rgba8::new(0xDF, 0xDB, 0xD3, 0xFF));
+				surf.fill_rect(Rect::new(hr.x, hr.y, hr.w, 1), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+				surf.fill_rect(Rect::new(hr.x, hr.y, 1, hr.h), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+				surf.fill_rect(Rect::new(hr.x, hr.y + hr.h - 1, hr.w, 1), Rgba8::new(0x80, 0x80, 0x80, 0xFF));
+				surf.fill_rect(Rect::new(hr.x + hr.w - 1, hr.y, 1, hr.h), Rgba8::new(0x80, 0x80, 0x80, 0xFF));
+				Rgba8::new(0x10, 0x10, 0x10, 0xFF)
+			} else {
+				Rgba8::new(0x18, 0x18, 0x18, 0xFF)
+			}
+		} else if is_open || is_hot {
+			let fill = if is_open && edition == WindowsEdition::Win10 {
+				Rgba8::new(0xCC, 0xE8, 0xFF, 0xFF)
+			} else if is_open && matches!(edition, WindowsEdition::WinVista | WindowsEdition::Win7 | WindowsEdition::Win8 | WindowsEdition::Win81) {
+				Rgba8::new(0xC4, 0xDE, 0xF8, 0xFF)
+			} else {
+				hi_bg
+			};
+			surf.fill_rect(hr, fill);
 			if let Some(bcol) = hi_border {
 				draw_rect_outline(surf, hr, bcol);
 			}
-		}
-		let fg = if is_open || is_hot {
 			hi_fg
 		} else {
 			Rgba8::new(0x18, 0x18, 0x18, 0xFF)
 		};
-		draw_text(surf, hr.x + 5, cr.y + ((bar_h - 11) / 2).max(3), label, fg);
+		let text_y = bar_rect.y + ((bar_rect.h - 11) / 2).max(3);
+		draw_text(surf, hr.x + 5, text_y, label, fg);
 	}
 }
 
 fn menubar_highlight_colors(edition: WindowsEdition) -> (Rgba8, Option<Rgba8>, Rgba8) {
 	match edition {
+		WindowsEdition::Win11 => (
+			Rgba8::new(0xEA, 0xEA, 0xEA, 0xFF),
+			Some(Rgba8::new(0xDF, 0xDF, 0xDF, 0xFF)),
+			Rgba8::new(0x1A, 0x1A, 0x1A, 0xFF),
+		),
 		WindowsEdition::WinXp => (
 			Rgba8::new(0x31, 0x6A, 0xC5, 0xFF),
 			None,
@@ -24354,7 +24623,7 @@ fn menubar_highlight_colors(edition: WindowsEdition) -> (Rgba8, Option<Rgba8>, R
 			None,
 			Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF),
 		),
-		WindowsEdition::WinVista | WindowsEdition::Win7 => (
+		WindowsEdition::WinVista | WindowsEdition::Win7 | WindowsEdition::Win8 | WindowsEdition::Win81 => (
 			Rgba8::new(0xD8, 0xEA, 0xFC, 0xFF),
 			Some(Rgba8::new(0x7D, 0xA2, 0xCE, 0xFF)),
 			Rgba8::new(0x10, 0x18, 0x24, 0xFF),
@@ -24541,9 +24810,13 @@ fn draw_menu_panel(
 				|| open_submenu == Some(i)
 				|| rect_contains(ir, pointer.0, pointer.1));
 		if hovered {
-			surf.fill_rect(ir, hi_bg);
-			if let Some(bcol) = hi_border {
-				draw_rect_outline(surf, ir, bcol);
+			if edition == WindowsEdition::Win11 {
+				blend_rounded_rect(surf, ir, 4, hi_bg, hi_border.unwrap_or(hi_bg));
+			} else {
+				surf.fill_rect(ir, hi_bg);
+				if let Some(bcol) = hi_border {
+					draw_rect_outline(surf, ir, bcol);
+				}
 			}
 		}
 		let text_col = if !item.enabled {
@@ -27090,29 +27363,84 @@ fn render_window_client(
 					let fmt = &wp.active_format;
 					let align = wp.current_alignment();
 					let bullet = wp.current_bulleted();
-					draw_text(surf, cr.x + 10, strip_y + 4, &fmt.font_family, Rgba8::new(0x18, 0x24, 0x38, 0xFF));
-					draw_text(surf, cr.x + 124, strip_y + 4, &format!("{}pt", fmt.font_pt), Rgba8::new(0x18, 0x24, 0x38, 0xFF));
-					let rbtns: [(&str, i32, i32, bool); 9] = [
-						("B", 8, 24, fmt.bold),
-						("I", 36, 24, fmt.italic),
-						("U", 64, 24, fmt.underline),
-						("A-", 96, 26, false),
-						("A+", 126, 26, false),
-						("* ", 162, 32, bullet),
-						("L", 204, 24, align == PortedParagraphAlignment::Left),
-						("C", 232, 24, align == PortedParagraphAlignment::Center),
-						("R", 260, 24, align == PortedParagraphAlignment::Right),
+					// Font family & size comboboxes
+					let font_box = Rect::new(cr.x + 8, strip_y + 3, 108, 16);
+					surf.fill_rect(font_box, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+					draw_rect_outline(surf, font_box, Rgba8::new(0xAE, 0xBC, 0xCE, 0xFF));
+					draw_text(
+						surf,
+						font_box.x + 4,
+						font_box.y + 3,
+						&truncate_to_width(&fmt.font_family, font_box.w - 18),
+						Rgba8::new(0x18, 0x24, 0x38, 0xFF),
+					);
+					for row in 0..3 {
+						let tw = 5 - row * 2;
+						surf.fill_rect(
+							Rect::new(font_box.x + font_box.w - 9 + row, font_box.y + 6 + row, tw, 1),
+							Rgba8::new(0x38, 0x46, 0x58, 0xFF),
+						);
+					}
+					let size_box = Rect::new(cr.x + 120, strip_y + 3, 34, 16);
+					surf.fill_rect(size_box, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+					draw_rect_outline(surf, size_box, Rgba8::new(0xAE, 0xBC, 0xCE, 0xFF));
+					draw_text(
+						surf,
+						size_box.x + 4,
+						size_box.y + 3,
+						&format!("{}", fmt.font_pt),
+						Rgba8::new(0x18, 0x24, 0x38, 0xFF),
+					);
+					for row in 0..3 {
+						let tw = 5 - row * 2;
+						surf.fill_rect(
+							Rect::new(size_box.x + size_box.w - 9 + row, size_box.y + 6 + row, tw, 1),
+							Rgba8::new(0x38, 0x46, 0x58, 0xFF),
+						);
+					}
+					// Vertical divider between Font and Paragraph groups
+					surf.fill_rect(
+						Rect::new(cr.x + 157, strip_y + 4, 1, strip_h - 8),
+						Rgba8::new(0xC6, 0xD0, 0xDE, 0xFF),
+					);
+					surf.fill_rect(
+						Rect::new(cr.x + 290, strip_y + 4, 1, strip_h - 8),
+						Rgba8::new(0xC6, 0xD0, 0xDE, 0xFF),
+					);
+					let rbtns: [(u8, i32, i32, bool); 9] = [
+						(0, 8, 24, fmt.bold),
+						(1, 36, 24, fmt.italic),
+						(2, 64, 24, fmt.underline),
+						(3, 96, 26, false),
+						(4, 126, 26, false),
+						(5, 162, 32, bullet),
+						(6, 204, 24, align == PortedParagraphAlignment::Left),
+						(7, 232, 24, align == PortedParagraphAlignment::Center),
+						(8, 260, 24, align == PortedParagraphAlignment::Right),
 					];
-					for (lbl, bx, bw, active_btn) in rbtns {
+					for (kind, bx, bw, active_btn) in rbtns {
 						let br = Rect::new(cr.x + bx, strip_y + 22, bw, 20);
 						surf.fill_rect(
 							br,
 							if active_btn { Rgba8::new(0xC4, 0xDC, 0xF8, 0xFF) } else { Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF) },
 						);
-						draw_rect_outline(surf, br, Rgba8::new(0xA4, 0xB4, 0xC8, 0xFF));
-						draw_text(surf, br.x + 6, br.y + 4, lbl, Rgba8::new(0x14, 0x20, 0x30, 0xFF));
+						draw_rect_outline(
+							surf,
+							br,
+							if active_btn { Rgba8::new(0x38, 0x84, 0xD8, 0xFF) } else { Rgba8::new(0xA4, 0xB4, 0xC8, 0xFF) },
+						);
+						draw_wordpad_fmt_button_icon(surf, br, kind, Rgba8::new(0x14, 0x20, 0x30, 0xFF));
 					}
-					draw_text(surf, cr.x + 300, strip_y + 26, "Font | Paragraph", Rgba8::new(0x5A, 0x68, 0x7C, 0xFF));
+					draw_text(surf, cr.x + 206, strip_y + 5, "Paragraph", Rgba8::new(0x52, 0x62, 0x78, 0xFF));
+					draw_text(surf, cr.x + 298, strip_y + 5, "Font", Rgba8::new(0x52, 0x62, 0x78, 0xFF));
+					// Strikethrough preview chip in right margin
+					let strike_r = Rect::new(cr.x + 298, strip_y + 22, 26, 20);
+					if strike_r.x + strike_r.w < cr.x + cr.w - 4 {
+						surf.fill_rect(strike_r, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+						draw_rect_outline(surf, strike_r, Rgba8::new(0xA4, 0xB4, 0xC8, 0xFF));
+						draw_text(surf, strike_r.x + 6, strike_r.y + 4, "ab", Rgba8::new(0x14, 0x20, 0x30, 0xFF));
+						surf.fill_rect(Rect::new(strike_r.x + 4, strike_r.y + 10, 18, 1), Rgba8::new(0x14, 0x20, 0x30, 0xFF));
+					}
 				} else {
 					// Classic NT 5.1 WordPad: 6 menus + Standard Toolbar + Formatting Toolbar
 					surf.fill_rect(Rect::new(cr.x, cr.y, cr.w, 22), Rgba8::new(0xF0, 0xEE, 0xE6, 0xFF));
@@ -27142,33 +27470,42 @@ fn render_window_client(
 						let fmt = &wp.active_format;
 						let align = wp.current_alignment();
 						let bullet = wp.current_bulleted();
-						let btns: [(&str, i32, i32, bool); 9] = [
-							("B", 8, 24, fmt.bold),
-							("I", 36, 24, fmt.italic),
-							("U", 64, 24, fmt.underline),
-							("A-", 96, 26, false),
-							("A+", 126, 26, false),
-							("* ", 162, 32, bullet),
-							("L", 204, 24, align == PortedParagraphAlignment::Left),
-							("C", 232, 24, align == PortedParagraphAlignment::Center),
-							("R", 260, 24, align == PortedParagraphAlignment::Right),
+						let btns: [(u8, i32, i32, bool); 9] = [
+							(0, 8, 24, fmt.bold),
+							(1, 36, 24, fmt.italic),
+							(2, 64, 24, fmt.underline),
+							(3, 96, 26, false),
+							(4, 126, 26, false),
+							(5, 162, 32, bullet),
+							(6, 204, 24, align == PortedParagraphAlignment::Left),
+							(7, 232, 24, align == PortedParagraphAlignment::Center),
+							(8, 260, 24, align == PortedParagraphAlignment::Right),
 						];
-						for (lbl, bx, bw, active_btn) in btns {
+						for (kind, bx, bw, active_btn) in btns {
 							let br = Rect::new(fr.x + bx, fr.y + 3, bw, (fr.h - 6).max(16));
 							surf.fill_rect(
 								br,
 								if active_btn { Rgba8::new(0xB8, 0xD4, 0xF4, 0xFF) } else { Rgba8::new(0xF8, 0xFA, 0xFC, 0xFF) },
 							);
-							draw_rect_outline(surf, br, Rgba8::new(0xA4, 0xB0, 0xC4, 0xFF));
-							draw_text(surf, br.x + 6, br.y + 3, lbl, Rgba8::new(0x18, 0x20, 0x2C, 0xFF));
+							draw_rect_outline(
+								surf,
+								br,
+								if active_btn { Rgba8::new(0x38, 0x84, 0xD8, 0xFF) } else { Rgba8::new(0xA4, 0xB0, 0xC4, 0xFF) },
+							);
+							draw_wordpad_fmt_button_icon(surf, br, kind, Rgba8::new(0x18, 0x20, 0x2C, 0xFF));
 						}
-						draw_text(
-							surf,
-							fr.x + 296,
-							fr.y + 6,
-							&format!("{} {}pt", fmt.font_family, fmt.font_pt),
-							Rgba8::new(0x20, 0x28, 0x38, 0xFF),
-						);
+						let fbox = Rect::new(fr.x + 294, fr.y + 3, (fr.w - 302).clamp(60, 148), (fr.h - 6).max(16));
+						if fbox.x + fbox.w <= fr.x + fr.w - 2 {
+							surf.fill_rect(fbox, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+							draw_rect_outline(surf, fbox, Rgba8::new(0xA4, 0xB0, 0xC4, 0xFF));
+							draw_text(
+								surf,
+								fbox.x + 4,
+								fbox.y + 3,
+								&truncate_to_width(&format!("{} {}pt", fmt.font_family, fmt.font_pt), fbox.w - 8),
+								Rgba8::new(0x20, 0x28, 0x38, 0xFF),
+							);
+						}
 					}
 				}
 
@@ -27199,6 +27536,33 @@ fn render_window_client(
 								surf.fill_rect(Rect::new(tx, track_r.y + 7, 1, 3), Rgba8::new(0x90, 0x90, 0x90, 0xFF));
 							}
 						}
+					}
+					// Left indent markers (top downward first-line triangle + bottom upward hanging triangle)
+					let li_x = track_r.x + 5;
+					let tri_fill = Rgba8::new(0xE2, 0xE6, 0xEE, 0xFF);
+					let tri_edge = Rgba8::new(0x48, 0x54, 0x64, 0xFF);
+					for row in 0..5 {
+						let half = 4 - row;
+						let py = track_r.y + row;
+						surf.fill_rect(Rect::new(li_x - half, py, half * 2 + 1, 1), if row == 0 { tri_edge } else { tri_fill });
+						surf.set_pixel(li_x - half, py, tri_edge);
+						surf.set_pixel(li_x + half, py, tri_edge);
+					}
+					for row in 0..5 {
+						let half = row;
+						let py = track_r.y + track_r.h - 5 + row;
+						surf.fill_rect(Rect::new(li_x - half, py, half * 2 + 1, 1), if row == 4 { tri_edge } else { tri_fill });
+						surf.set_pixel(li_x - half, py, tri_edge);
+						surf.set_pixel(li_x + half, py, tri_edge);
+					}
+					// Right indent marker (bottom upward triangle)
+					let ri_x = track_r.x + track_r.w - 6;
+					for row in 0..5 {
+						let half = row;
+						let py = track_r.y + track_r.h - 5 + row;
+						surf.fill_rect(Rect::new(ri_x - half, py, half * 2 + 1, 1), if row == 4 { tri_edge } else { tri_fill });
+						surf.set_pixel(ri_x - half, py, tri_edge);
+						surf.set_pixel(ri_x + half, py, tri_edge);
 					}
 					surf.fill_rect(Rect::new(ruler_r.x, ruler_r.y + ruler_r.h - 1, ruler_r.w, 1), Rgba8::new(0xC0, 0xC0, 0xB8, 0xFF));
 				}
@@ -27295,6 +27659,48 @@ fn render_window_client(
 			scratch_rgba.fill(0);
 			render_notepad_variant_rgba32(&layout, &win.title, &status_str, scratch_rgba, cw, ch);
 			blit_rgba32_rect(surf, cr, scratch_rgba, cw, ch);
+
+			// Paint interactive edition-authentic menu bar headers with hover/open highlight.
+			let mb_rect = Rect::new(
+				cr.x + layout.menu_bar_rect.x,
+				cr.y + layout.menu_bar_rect.y,
+				layout.menu_bar_rect.w,
+				layout.menu_bar_rect.h,
+			);
+			let mb_bg = Rgba8::new(layout.chrome_bg.r, layout.chrome_bg.g, layout.chrome_bg.b, 0xFF);
+			surf.fill_rect(mb_rect, mb_bg);
+			if mb_rect.h > 0 {
+				surf.fill_rect(
+					Rect::new(mb_rect.x, mb_rect.y + mb_rect.h - 1, mb_rect.w, 1),
+					Rgba8::new(0xD8, 0xD8, 0xD8, 0xFF),
+				);
+			}
+			draw_window_menubar_headers_at(surf, mb_rect, win.app, edition, open_menu_idx, pointer);
+			if let Some(gear_vr) = layout.settings_gear_rect {
+				let gear_r = Rect::new(cr.x + gear_vr.x, cr.y + gear_vr.y, gear_vr.w, gear_vr.h);
+				let gear_open = open_menu_idx == Some(3);
+				let gear_hot = rect_contains(gear_r, pointer.0, pointer.1);
+				if gear_open {
+					blend_rounded_rect(
+						surf,
+						gear_r,
+						4,
+						Rgba8::new(0xE0, 0xE0, 0xE0, 0xFF),
+						Rgba8::new(0xD2, 0xD2, 0xD2, 0xFF),
+					);
+				} else if gear_hot {
+					blend_rounded_rect(
+						surf,
+						gear_r,
+						4,
+						Rgba8::new(0xEA, 0xEA, 0xEA, 0xFF),
+						Rgba8::new(0xDF, 0xDF, 0xDF, 0xFF),
+					);
+				}
+				let gx = gear_r.x + (gear_r.w - 6).max(0) / 2;
+				let gy = gear_r.y + (gear_r.h - 10).max(0) / 2;
+				draw_text(surf, gx, gy, "*", Rgba8::new(0x2A, 0x2A, 0x2A, 0xFF));
+			}
 
 			let extra_h = if !win.notepad_show_status_bar {
 				layout.status_bar_rect.map(|r| r.h).unwrap_or(0)
@@ -27411,6 +27817,23 @@ fn render_window_client(
 					win.cached_frame_rgba = rgba;
 					win.cached_frame_w = cw;
 					win.cached_frame_h = ch;
+				}
+			}
+			if let Some(mb_rect) = window_menubar_rect(win.app, edition, cr) {
+				let mb_hot = open_menu_idx.is_some() || rect_contains(mb_rect, pointer.0, pointer.1);
+				if mb_hot {
+					let mb_bg = match edition {
+						WindowsEdition::Win31
+						| WindowsEdition::Win95
+						| WindowsEdition::Win98
+						| WindowsEdition::WinMe
+						| WindowsEdition::WinNt4
+						| WindowsEdition::Win2000 => Rgba8::new(0xD4, 0xD0, 0xC8, 0xFF),
+						WindowsEdition::WinXp => Rgba8::new(0xEC, 0xE9, 0xD8, 0xFF),
+						_ => Rgba8::new(0xF5, 0xF6, 0xF7, 0xFF),
+					};
+					surf.fill_rect(Rect::new(mb_rect.x, mb_rect.y, mb_rect.w, (mb_rect.h - 1).max(1)), mb_bg);
+					draw_window_menubar_headers_at(surf, mb_rect, win.app, edition, open_menu_idx, pointer);
 				}
 			}
 		}
@@ -27758,6 +28181,10 @@ fn render_window_client(
 				surf.fill_rect(split_r, Rgba8::new(0xD8, 0xDC, 0xE4, 0xFF));
 
 				// Left SysTreeView32 pane
+				let modern_chevrons = matches!(
+					edition,
+					WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win10 | WindowsEdition::Win11
+				);
 				let tree_rows = reg.visible_tree_rows();
 				for (i, row) in tree_rows.iter().enumerate() {
 					let ry = tree_r.y + 4 + (i as i32) * 18;
@@ -27766,16 +28193,70 @@ fn render_window_client(
 					}
 					let indent = (row.depth as i32) * 14;
 					let box_x = tree_r.x + 6 + indent;
-					if row.has_children {
-						let b = Rect::new(box_x, ry + 4, 9, 9);
-						surf.fill_rect(b, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
-						draw_rect_outline(surf, b, Rgba8::new(0x78, 0x78, 0x78, 0xFF));
-						surf.fill_rect(Rect::new(b.x + 2, b.y + 4, 5, 1), Rgba8::new(0x18, 0x18, 0x18, 0xFF));
-						if !row.expanded {
-							surf.fill_rect(Rect::new(b.x + 4, b.y + 2, 1, 5), Rgba8::new(0x18, 0x18, 0x18, 0xFF));
+					let icon_x = box_x + 12;
+					let lbl_x = icon_x + 16;
+
+					// Classic dotted guide lines (WinXP / Win7 and earlier)
+					if !modern_chevrons && row.depth > 0 {
+						let parent_gx = tree_r.x + 6 + ((row.depth as i32) - 1) * 14 + 4;
+						let mid_y = ry + 8;
+						let next_continues = tree_rows
+							.get(i + 1)
+							.map(|nr| nr.depth >= row.depth)
+							.unwrap_or(false);
+						let v_end = if next_continues { ry + 18 } else { mid_y + 1 };
+						let dot_col = Rgba8::new(0x90, 0x94, 0x9C, 0xFF);
+						let mut gy = ry;
+						while gy < v_end {
+							surf.set_pixel(parent_gx, gy, dot_col);
+							gy += 2;
+						}
+						let mut gx = parent_gx;
+						while gx < icon_x - 1 {
+							surf.set_pixel(gx, mid_y, dot_col);
+							gx += 2;
 						}
 					}
-					let lbl_x = box_x + 14;
+
+					if row.has_children {
+						if modern_chevrons {
+							// Crisp Win8.1/10/11 expand/collapse chevron
+							let ch_col = if row.expanded {
+								Rgba8::new(0x28, 0x38, 0x4C, 0xFF)
+							} else {
+								Rgba8::new(0x5A, 0x66, 0x76, 0xFF)
+							};
+							if row.expanded {
+								// Down-right chevron (v)
+								for d in 0..4 {
+									surf.set_pixel(box_x + 1 + d, ry + 7 + d, ch_col);
+									surf.set_pixel(box_x + 7 - d, ry + 7 + d, ch_col);
+								}
+							} else {
+								// Right chevron (>)
+								for d in 0..4 {
+									surf.set_pixel(box_x + 3 + d, ry + 5 + d, ch_col);
+									surf.set_pixel(box_x + 3 + d, ry + 11 - d, ch_col);
+								}
+							}
+						} else {
+							let b = Rect::new(box_x, ry + 4, 9, 9);
+							surf.fill_rect(b, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+							draw_rect_outline(surf, b, Rgba8::new(0x78, 0x78, 0x78, 0xFF));
+							surf.fill_rect(Rect::new(b.x + 2, b.y + 4, 5, 1), Rgba8::new(0x18, 0x18, 0x18, 0xFF));
+							if !row.expanded {
+								surf.fill_rect(Rect::new(b.x + 4, b.y + 2, 1, 5), Rgba8::new(0x18, 0x18, 0x18, 0xFF));
+							}
+						}
+					}
+
+					// Crisp Computer monitor icon (depth 0) or golden-yellow Windows folder icon (hives/subkeys)
+					if row.depth == 0 {
+						draw_regedit_computer_icon(surf, icon_x, ry + 2);
+					} else {
+						draw_regedit_folder_icon(surf, icon_x, ry + 3, row.expanded || row.selected);
+					}
+
 					if row.selected {
 						surf.fill_rect(
 							Rect::new(lbl_x - 2, ry, (tree_r.x + tree_r.w - lbl_x - 2).max(20), 17),
@@ -31101,6 +31582,110 @@ fn taskmgr_era_for(edition: WindowsEdition) -> TaskMgrEra {
 		WindowsEdition::WinVista | WindowsEdition::Win7 => TaskMgrEra::WinVista7Aero,
 		WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win10 => TaskMgrEra::Win81_10Fluent,
 		WindowsEdition::Win11 => TaskMgrEra::Win11WinUi3,
+	}
+}
+
+fn draw_wordpad_fmt_button_icon(surf: &mut Surface, r: Rect, kind: u8, ink: Rgba8) {
+	let cx = r.x + r.w / 2;
+	let cy = r.y + r.h / 2;
+	match kind {
+		0 => {
+			// Bold B
+			draw_text_bold(surf, cx - 3, cy - 5, "B", ink);
+		}
+		1 => {
+			// Italic slanted I with serifs
+			surf.fill_rect(Rect::new(cx - 1, cy - 5, 5, 1), ink);
+			surf.fill_rect(Rect::new(cx - 3, cy + 4, 5, 1), ink);
+			for dy in -4..=4 {
+				let x = cx - dy / 3;
+				surf.set_pixel(x, cy + dy, ink);
+				surf.set_pixel(x + 1, cy + dy, ink);
+			}
+		}
+		2 => {
+			// Underline U
+			draw_text(surf, cx - 3, cy - 6, "U", ink);
+			surf.fill_rect(Rect::new(cx - 4, cy + 4, 9, 1), ink);
+		}
+		3 => {
+			// Shrink font (A + small down arrow)
+			draw_text(surf, cx - 6, cy - 5, "A", ink);
+			surf.fill_rect(Rect::new(cx + 2, cy - 2, 5, 1), ink);
+			surf.fill_rect(Rect::new(cx + 3, cy - 1, 3, 1), ink);
+			surf.set_pixel(cx + 4, cy, ink);
+		}
+		4 => {
+			// Grow font (A + small up arrow)
+			draw_text(surf, cx - 6, cy - 5, "A", ink);
+			surf.set_pixel(cx + 4, cy - 3, ink);
+			surf.fill_rect(Rect::new(cx + 3, cy - 2, 3, 1), ink);
+			surf.fill_rect(Rect::new(cx + 2, cy - 1, 5, 1), ink);
+		}
+		5 => {
+			// Bulleted list (3 bullet dots + 3 lines)
+			for row in 0..3 {
+				let py = cy - 4 + row * 4;
+				surf.fill_rect(Rect::new(cx - 8, py, 2, 2), ink);
+				surf.fill_rect(Rect::new(cx - 4, py + 1, 12, 1), ink);
+			}
+		}
+		6..=8 => {
+			// Alignment lines: Left (6), Center (7), Right (8)
+			for row in 0..4 {
+				let lw = if row % 2 == 0 { 12 } else { 8 };
+				let lx = match kind {
+					6 => cx - 6,
+					7 => cx - lw / 2,
+					_ => cx + 6 - lw,
+				};
+				surf.fill_rect(Rect::new(lx, cy - 5 + row * 3, lw, 1), ink);
+			}
+		}
+		_ => {}
+	}
+}
+
+fn draw_regedit_computer_icon(surf: &mut Surface, x: i32, y: i32) {
+	let bezel = Rgba8::new(0x4E, 0x5A, 0x68, 0xFF);
+	let screen = Rgba8::new(0x36, 0x7A, 0xC4, 0xFF);
+	let screen_hi = Rgba8::new(0x78, 0xB8, 0xF0, 0xFF);
+	let stand = Rgba8::new(0x68, 0x72, 0x80, 0xFF);
+	surf.fill_rect(Rect::new(x, y, 13, 9), bezel);
+	surf.fill_rect(Rect::new(x + 1, y + 1, 11, 7), screen);
+	surf.fill_rect(Rect::new(x + 2, y + 2, 9, 1), screen_hi);
+	surf.fill_rect(Rect::new(x + 5, y + 9, 3, 2), stand);
+	surf.fill_rect(Rect::new(x + 2, y + 11, 9, 2), bezel);
+}
+
+fn draw_regedit_folder_icon(surf: &mut Surface, x: i32, y: i32, open: bool) {
+	let outline = Rgba8::new(0x88, 0x6B, 0x1E, 0xFF);
+	let back_fill = Rgba8::new(0xE6, 0xBD, 0x45, 0xFF);
+	let front_fill = if open {
+		Rgba8::new(0xFF, 0xE6, 0x7A, 0xFF)
+	} else {
+		Rgba8::new(0xF6, 0xD2, 0x56, 0xFF)
+	};
+	let hi_edge = Rgba8::new(0xFF, 0xF5, 0xB8, 0xFF);
+	// Folder tab
+	surf.fill_rect(Rect::new(x + 1, y + 1, 5, 2), back_fill);
+	surf.fill_rect(Rect::new(x + 1, y, 5, 1), outline);
+	surf.set_pixel(x, y + 1, outline);
+	surf.set_pixel(x + 6, y + 1, outline);
+	if open {
+		surf.fill_rect(Rect::new(x + 1, y + 2, 10, 4), back_fill);
+		surf.fill_rect(Rect::new(x, y + 2, 12, 1), outline);
+		surf.fill_rect(Rect::new(x, y + 2, 1, 9), outline);
+		// Open angled front flap
+		surf.fill_rect(Rect::new(x + 1, y + 5, 12, 6), front_fill);
+		surf.fill_rect(Rect::new(x + 1, y + 5, 12, 1), hi_edge);
+		surf.fill_rect(Rect::new(x + 1, y + 4, 12, 1), outline);
+		surf.fill_rect(Rect::new(x, y + 10, 13, 1), outline);
+		surf.fill_rect(Rect::new(x + 12, y + 4, 1, 7), outline);
+	} else {
+		surf.fill_rect(Rect::new(x, y + 2, 13, 9), front_fill);
+		surf.fill_rect(Rect::new(x + 1, y + 3, 11, 1), hi_edge);
+		draw_rect_outline(surf, Rect::new(x, y + 2, 13, 9), outline);
 	}
 }
 
@@ -38454,6 +39039,101 @@ mod tests {
 			assert!(
 				colorful_px >= 500,
 				"{edition:?} Start Menu must render colorful icons (colorful_px={colorful_px})"
+			);
+		}
+	}
+
+	#[test]
+	fn notepad_menubar_hover_navigation_and_about_keep_window_visible() {
+		for edition in [
+			WindowsEdition::Win11,
+			WindowsEdition::Win10,
+			WindowsEdition::Win7,
+			WindowsEdition::WinXp,
+			WindowsEdition::Win98,
+		] {
+			let mut host = NativeWinWasm::new(edition, 1024, 768);
+			let np_id = host.launch_app(WasmAppKind::Notepad);
+			host.render_internal();
+
+			let np_bounds = host.windows.iter().find(|w| w.id == np_id).unwrap().bounds;
+			let m = host.window_chrome_metrics(np_bounds, false);
+			let cr = m.client_rect;
+			let mb_rect = window_menubar_rect(WasmAppKind::Notepad, edition, cr)
+				.expect("Notepad must have a menubar rect");
+			let headers = window_menubar_headers(WasmAppKind::Notepad, edition);
+			assert!(!headers.is_empty());
+
+			// 1. Hovering over "File" header marks dirty and visually changes pixels.
+			let (_, hx, hw) = headers[0];
+			let hover_x = mb_rect.x + hx + hw / 2;
+			let hover_y = mb_rect.y + mb_rect.h / 2;
+			let sample_x = mb_rect.x + hx + 2;
+			let sample_y = mb_rect.y + mb_rect.h / 2;
+			let before_px = host.framebuffer.get_pixel(sample_x, sample_y);
+			host.dirty = false;
+			assert!(
+				host.handle_mouse(hover_x, hover_y, 0),
+				"{edition:?}: hovering over Notepad menu button must mark dirty"
+			);
+			host.render_internal();
+			let after_px = host.framebuffer.get_pixel(sample_x, sample_y);
+			assert_ne!(
+				before_px, after_px,
+				"{edition:?}: hovering over Notepad menu button must change highlight pixels"
+			);
+
+			// 2. Click last menu header ("View" on Win11, "Help" on others), navigate to About,
+			//    and verify Notepad stays visible (not minimized, not removed, non-empty bounds).
+			let last_idx = headers.len() - 1;
+			let (_, lhx, lhw) = headers[last_idx];
+			let click_x = mb_rect.x + lhx + lhw / 2;
+			let click_y = mb_rect.y + mb_rect.h / 2;
+			host.handle_mouse(click_x, click_y, 1);
+			host.handle_mouse(click_x, click_y, 0);
+			assert_eq!(host.open_menubar.map(|s| s.menu_idx), Some(last_idx));
+			host.render_internal();
+
+			let drop_r = host
+				.menubar_dropdown_rect(
+					host.windows.iter().find(|w| w.id == np_id).unwrap(),
+					cr,
+					last_idx,
+				)
+				.expect("dropdown rect must exist");
+			let items = window_menubar_items(
+				host.windows.iter().find(|w| w.id == np_id).unwrap(),
+				last_idx,
+				edition,
+			);
+			let about_idx = items
+				.iter()
+				.position(|it| it.action == ContextAction::NotepadAbout)
+				.expect("Notepad menu must contain About item");
+			let about_y = drop_r.y + 4 + (about_idx as i32) * ContextMenuState::ITEM_H + ContextMenuState::ITEM_H / 2;
+			let about_x = drop_r.x + drop_r.w / 2;
+			host.handle_mouse(about_x, about_y, 0);
+			host.handle_mouse(about_x, about_y, 1);
+			host.handle_mouse(about_x, about_y, 0);
+			host.render_internal();
+
+			let np_after = host
+				.windows
+				.iter()
+				.find(|w| w.id == np_id)
+				.expect("Notepad window must remain open after clicking About");
+			assert!(!np_after.minimized, "Notepad must not be minimized after clicking About");
+			assert!(np_after.bounds.w > 0 && np_after.bounds.h > 0);
+			assert!(
+				host.windows.iter().any(|w| w.app == WasmAppKind::WinVer && !w.minimized),
+				"{edition:?}: About dialog window must open visibly"
+			);
+
+			// 3. Reject completely transparent real-exe surface pushes so Notepad never turns invisible.
+			let blank = vec![0u8; 32 * 32 * 4];
+			assert!(
+				!host.set_exe_surface(np_id, 32, 32, blank),
+				"all-transparent exe surface must be rejected"
 			);
 		}
 	}

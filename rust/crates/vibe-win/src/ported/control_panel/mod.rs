@@ -10,6 +10,7 @@
 //! PORT-REF: control.exe:shell32/cpnamespc.cpp:CCplNamespace
 
 pub mod applets;
+pub mod icons;
 pub mod layout;
 pub mod render;
 
@@ -1761,6 +1762,119 @@ mod tests {
                 "edition {:?} must invoke host measure_text_px",
                 edition
             );
+        }
+    }
+
+    #[test]
+    fn category_icons_render_distinct_multicolor_vectors_across_editions() {
+        use std::collections::HashSet;
+
+        for edition in [
+            ControlPanelEdition::WinXp,
+            ControlPanelEdition::Win7,
+            ControlPanelEdition::Win81,
+            ControlPanelEdition::Win10,
+            ControlPanelEdition::Win11,
+        ] {
+            let state = ControlPanelState::new(edition);
+            let w = 800u32;
+            let h = 600u32;
+            let buf = render_control_panel_rgba32(&state, w, h);
+            let calls = emit_draw_calls(&state, Rect::new(0, 0, w as i32, h as i32));
+            let mut icon_hashes: Vec<(&'static str, u64)> = Vec::new();
+
+            for call in &calls {
+                if let DrawCall::Icon { rect, stem, .. } = call {
+                    let mut unique_colors: HashSet<[u8; 3]> = HashSet::new();
+                    let mut hash: u64 = 14695981039346656037;
+                    for y in rect.y.max(0)..rect.bottom().min(h as i32) {
+                        for x in rect.x.max(0)..rect.right().min(w as i32) {
+                            let idx = ((y as usize) * (w as usize) + (x as usize)) * 4;
+                            let rgb = [buf[idx], buf[idx + 1], buf[idx + 2]];
+                            unique_colors.insert(rgb);
+                            for b in rgb {
+                                hash ^= b as u64;
+                                hash = hash.wrapping_mul(1099511628211);
+                            }
+                        }
+                    }
+                    // Anti-aliased multi-color vector icons have far more than 3 unique colors
+                    // (a flat colored square with highlight only had 3: white + accent + highlight).
+                    assert!(
+                        unique_colors.len() >= 12,
+                        "edition {:?} icon '{}' rendered only {} unique colors (expected rich anti-aliased vector)",
+                        edition,
+                        stem,
+                        unique_colors.len()
+                    );
+                    icon_hashes.push((stem, hash));
+                }
+            }
+            assert!(
+                !icon_hashes.is_empty(),
+                "edition {:?} must emit category icons",
+                edition
+            );
+            // Every category icon in the edition home view must be visually distinct.
+            let unique_hashes: HashSet<u64> = icon_hashes.iter().map(|(_, h)| *h).collect();
+            assert_eq!(
+                unique_hashes.len(),
+                icon_hashes.len(),
+                "edition {:?} had duplicate category icon bitmaps: {:?}",
+                edition,
+                icon_hashes
+            );
+        }
+    }
+
+    #[test]
+    fn modern_category_sublinks_do_not_clip_at_standard_or_narrow_viewports() {
+        for width in [560i32, 620, 800] {
+            let state = ControlPanelState::new(ControlPanelEdition::Win10);
+            let viewport = Rect::new(0, 0, width, 560);
+            let layout = compute_layout(&state, viewport);
+            if let ControlPanelBodyLayout::ModernCategoryHome { categories, .. } = &layout.body {
+                let task_style = crate::ported::text_render::TextStyle::regular(11.0);
+                for cat in categories {
+                    for task in &cat.tasks {
+                        let w_px =
+                            crate::ported::text_render::measure_text_px(task.title, task_style);
+                        if w_px > task.rect.w {
+                            assert!(
+                                task.rect.h >= 28,
+                                "width {}: task '{}' ({}px > {}px) must allocate multi-line rect height, got {}",
+                                width,
+                                task.title,
+                                w_px,
+                                task.rect.w,
+                                task.rect.h
+                            );
+                        }
+                    }
+                }
+                // Verify no two category cells overlap vertically or horizontally.
+                for i in 0..categories.len() {
+                    for j in (i + 1)..categories.len() {
+                        let a = categories[i].cell_rect;
+                        let b = categories[j].cell_rect;
+                        let overlaps = a.x < b.right()
+                            && a.right() > b.x
+                            && a.y < b.bottom()
+                            && a.bottom() > b.y;
+                        assert!(
+                            !overlaps,
+                            "width {}: category cells {} and {} overlap: {:?} vs {:?}",
+                            width,
+                            i,
+                            j,
+                            a,
+                            b
+                        );
+                    }
+                }
+            } else {
+                panic!("expected ModernCategoryHome for Win10");
+            }
         }
     }
 }

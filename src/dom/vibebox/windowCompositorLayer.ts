@@ -366,12 +366,16 @@ export class WindowCompositorLayer {
 		};
 
 		const cleanupFns: Array<() => void> = [];
-		const onPointerDown = (): void => {
+		const onPointerDown = (ev: Event): void => {
+			const target = ev?.target as Partial<Element> | null | undefined;
+			if (typeof target?.closest === 'function' && target.closest('.vbe-cap-buttons')) {
+				return;
+			}
 			this.focusIframe(desc.id);
 		};
 		if (typeof desc.element.addEventListener === 'function') {
-			desc.element.addEventListener('pointerdown', onPointerDown);
-			cleanupFns.push(() => desc.element.removeEventListener('pointerdown', onPointerDown));
+			desc.element.addEventListener('pointerdown', onPointerDown, true);
+			cleanupFns.push(() => desc.element.removeEventListener('pointerdown', onPointerDown, true));
 		}
 
 		this.iframeWindows.set(desc.id, {

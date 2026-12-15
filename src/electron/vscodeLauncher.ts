@@ -1825,7 +1825,13 @@ async function launchVSCodeWebFallback(
 			desktopWindowRef = desktopWin;
 			// Keep invisible until the VS Code workbench mounts so there is no blank flash.
 			desktopWin.element.style.opacity = '0';
-			desktopWin.element.style.background = '#1e1e1e';
+			const isFramedWindowsHost =
+				Boolean(
+					desktopWin.element.classList?.contains('vbe-win') || desktopWin.element.classList?.contains('vbe-window')
+				) && !desktopWin.element.classList?.contains('vbe-frameless');
+			if (!isFramedWindowsHost) {
+				desktopWin.element.style.background = '#1e1e1e';
+			}
 
 			const wrap = document.createElement('div');
 			wrap.style.cssText = 'position:relative;width:100%;height:100%;background:#1e1e1e;overflow:hidden;';

@@ -502,16 +502,49 @@ pub fn render_wordpad_variant_rgba32(
     if let Some(std_tb) = layout.standard_toolbar_rect {
         canvas.fill_rect(std_tb, layout.chrome_bg);
         canvas.draw_hline(std_tb.x, std_tb.right() - 1, std_tb.bottom() - 1, Rgba::from_hex(0xA0A0A0));
-        canvas.draw_text(std_tb.x + 8, std_tb.y + 8, "New Open Save Print Cut Copy Paste", Rgba::from_hex(0x202020), 1);
+        let mut bx = std_tb.x + 6;
+        for kind in 0..7 {
+            let br = Rect::new(bx, std_tb.y + 3, 22, (std_tb.h - 6).max(16));
+            if br.right() > std_tb.right() - 4 {
+                break;
+            }
+            canvas.fill_rect(br, Rgba::from_hex(0xF6F6F2));
+            canvas.draw_bevel_raised(br);
+            draw_wordpad_std_icon(&mut canvas, br, kind);
+            bx += 25;
+            if kind == 2 || kind == 3 {
+                canvas.draw_vline(bx, std_tb.y + 4, std_tb.bottom() - 5, Rgba::from_hex(0xB4B4AC));
+                bx += 5;
+            }
+        }
     }
     if let Some(fmt_tb) = layout.format_toolbar_rect {
         canvas.fill_rect(fmt_tb, layout.chrome_bg);
         canvas.draw_hline(fmt_tb.x, fmt_tb.right() - 1, fmt_tb.bottom() - 1, Rgba::from_hex(0xA0A0A0));
-        let font_combo = Rect::new(fmt_tb.x + 6, fmt_tb.y + 3, 110.min(fmt_tb.w / 3), fmt_tb.h - 6);
+        let font_combo = Rect::new(fmt_tb.x + 6, fmt_tb.y + 3, 114.min(fmt_tb.w / 3), (fmt_tb.h - 6).max(16));
         canvas.fill_rect(font_combo, Rgba::from_hex(0xFFFFFF));
         canvas.draw_bevel_sunken(font_combo);
         canvas.draw_text(font_combo.x + 4, font_combo.y + 5, "Times New Roman", Rgba::from_hex(0x000000), 1);
-        canvas.draw_text(font_combo.right() + 10, fmt_tb.y + 8, "10  B I U", Rgba::from_hex(0x000000), 1);
+        let size_combo = Rect::new(font_combo.right() + 4, fmt_tb.y + 3, 34, (fmt_tb.h - 6).max(16));
+        canvas.fill_rect(size_combo, Rgba::from_hex(0xFFFFFF));
+        canvas.draw_bevel_sunken(size_combo);
+        canvas.draw_text(size_combo.x + 5, size_combo.y + 5, "10", Rgba::from_hex(0x000000), 1);
+
+        let mut fx = size_combo.right() + 8;
+        for fmt_btn in 0..8 {
+            let br = Rect::new(fx, fmt_tb.y + 3, 21, (fmt_tb.h - 6).max(16));
+            if br.right() > fmt_tb.right() - 4 {
+                break;
+            }
+            canvas.fill_rect(br, Rgba::from_hex(0xF6F6F2));
+            canvas.draw_bevel_raised(br);
+            draw_wordpad_fmt_icon(&mut canvas, br, fmt_btn, Rgba::from_hex(0x18202C));
+            fx += 23;
+            if fmt_btn == 3 || fmt_btn == 6 {
+                canvas.draw_vline(fx, fmt_tb.y + 4, fmt_tb.bottom() - 5, Rgba::from_hex(0xB4B4AC));
+                fx += 5;
+            }
+        }
     }
 
     if let Some(rib_r) = layout.ribbon_rect {
@@ -520,33 +553,78 @@ pub fn render_wordpad_variant_rgba32(
         } else {
             canvas.fill_rect(rib_r, layout.chrome_bg);
         }
+        canvas.draw_hline(rib_r.x, rib_r.right() - 1, rib_r.bottom() - 1, Rgba::from_hex(0xC5CCD4));
         let count = layout.ribbon_groups.len().max(1) as i32;
         let gw = (rib_r.w - 8) / count;
         for (i, name) in layout.ribbon_groups.iter().enumerate() {
             let gx = rib_r.x + 4 + (i as i32) * gw;
             canvas.draw_vline(gx + gw - 1, rib_r.y + 4, rib_r.bottom() - 4, Rgba::from_hex(0xC8D1DC));
-            canvas.draw_text(gx + 6, rib_r.bottom() - 12, name, Rgba::from_hex(0x4A4A4A), 1);
+            let lbl_w = (name.chars().count() as i32) * 6;
+            let lx = gx + (gw - lbl_w).max(4) / 2;
+            canvas.draw_text(lx, rib_r.bottom() - 11, name, Rgba::from_hex(0x4A5868), 1);
+            let inner = Rect::new(gx + 4, rib_r.y + 4, (gw - 10).max(16), (rib_r.h - 18).max(16));
+            draw_wordpad_ribbon_group_content(&mut canvas, inner, name);
         }
     }
 
-    // Horizontal ruler with inch tick marks.
-    canvas.fill_rect(layout.ruler_rect, Rgba::from_hex(0xF7F7F7));
+    // Horizontal ruler with numbered inch marks, graduated ticks, and left/right indent triangles.
+    canvas.fill_rect(layout.ruler_rect, Rgba::from_hex(0xEAEDF2));
     canvas.draw_hline(
         layout.ruler_rect.x,
         layout.ruler_rect.right() - 1,
         layout.ruler_rect.bottom() - 1,
-        Rgba::from_hex(0xB0B0B0),
+        Rgba::from_hex(0xB0B8C4),
     );
-    let mut rx = layout.ruler_rect.x + 12;
-    while rx < layout.ruler_rect.right() - 8 {
-        let tick_h = if (rx - layout.ruler_rect.x) % 48 == 12 { 8 } else { 4 };
-        canvas.draw_vline(
-            rx,
-            layout.ruler_rect.bottom() - tick_h,
-            layout.ruler_rect.bottom() - 1,
-            Rgba::from_hex(0x606060),
-        );
+    let track = Rect::new(
+        layout.ruler_rect.x + 14,
+        layout.ruler_rect.y + 3,
+        (layout.ruler_rect.w - 28).max(40),
+        (layout.ruler_rect.h - 6).max(12),
+    );
+    canvas.fill_rect(track, Rgba::from_hex(0xFFFFFF));
+    canvas.stroke_rect(track, Rgba::from_hex(0xB4BCC8));
+    let mut step = 1i32;
+    let mut rx = track.x + 12;
+    while rx < track.right() - 6 {
+        if step % 8 == 0 {
+            let inch = (step / 8).to_string();
+            canvas.draw_text(rx - 2, track.y + 3, &inch, Rgba::from_hex(0x283240), 1);
+            canvas.draw_vline(rx, track.bottom() - 3, track.bottom() - 1, Rgba::from_hex(0x404854));
+        } else {
+            let tick_h = if step % 4 == 0 { 6 } else if step % 2 == 0 { 4 } else { 2 };
+            canvas.draw_vline(
+                rx,
+                track.bottom() - tick_h - 1,
+                track.bottom() - 1,
+                Rgba::from_hex(0x687280),
+            );
+        }
         rx += 12;
+        step += 1;
+    }
+    // Left first-line indent (top downward triangle) & hanging indent (bottom upward triangle)
+    let li_x = track.x + 2;
+    for dy in 0..5 {
+        let half = 4 - dy;
+        canvas.draw_hline(li_x - half + 4, li_x + half + 4, track.y + dy, Rgba::from_hex(0xD8DCE4));
+        canvas.put_pixel(li_x - half + 4, track.y + dy, Rgba::from_hex(0x485464));
+        canvas.put_pixel(li_x + half + 4, track.y + dy, Rgba::from_hex(0x485464));
+    }
+    for dy in 0..5 {
+        let half = dy;
+        let py = track.bottom() - 5 + dy;
+        canvas.draw_hline(li_x - half + 4, li_x + half + 4, py, Rgba::from_hex(0xD8DCE4));
+        canvas.put_pixel(li_x - half + 4, py, Rgba::from_hex(0x485464));
+        canvas.put_pixel(li_x + half + 4, py, Rgba::from_hex(0x485464));
+    }
+    // Right indent triangle (bottom upward triangle)
+    let ri_x = track.right() - 6;
+    for dy in 0..5 {
+        let half = dy;
+        let py = track.bottom() - 5 + dy;
+        canvas.draw_hline(ri_x - half, ri_x + half, py, Rgba::from_hex(0xD8DCE4));
+        canvas.put_pixel(ri_x - half, py, Rgba::from_hex(0x485464));
+        canvas.put_pixel(ri_x + half, py, Rgba::from_hex(0x485464));
     }
 
     // Document viewport.
@@ -569,4 +647,182 @@ pub fn render_wordpad_variant_rgba32(
         layout.status_bar_rect.y,
         Rgba::from_hex(0xC0C0C0),
     );
+}
+
+fn draw_wordpad_std_icon(canvas: &mut Canvas<'_>, r: Rect, kind: usize) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    let ink = Rgba::from_hex(0x283444);
+    match kind {
+        0 => {
+            // New blank page
+            let p = Rect::new(cx - 5, cy - 6, 10, 12);
+            canvas.fill_rect(p, Rgba::from_hex(0xFFFFFF));
+            canvas.stroke_rect(p, ink);
+        }
+        1 => {
+            // Open yellow folder
+            canvas.fill_rect(Rect::new(cx - 5, cy - 5, 5, 2), Rgba::from_hex(0xF0C850));
+            let f = Rect::new(cx - 6, cy - 3, 12, 8);
+            canvas.fill_rect(f, Rgba::from_hex(0xF5D46A));
+            canvas.stroke_rect(f, Rgba::from_hex(0x886820));
+        }
+        2 => {
+            // Save floppy disk
+            let d = Rect::new(cx - 5, cy - 5, 11, 11);
+            canvas.fill_rect(d, Rgba::from_hex(0x3B6EB5));
+            canvas.stroke_rect(d, Rgba::from_hex(0x1E3F6E));
+            canvas.fill_rect(Rect::new(cx - 3, cy - 5, 7, 4), Rgba::from_hex(0xFFFFFF));
+        }
+        3 => {
+            // Print
+            let b = Rect::new(cx - 6, cy - 2, 12, 6);
+            canvas.fill_rect(b, Rgba::from_hex(0xC8CED6));
+            canvas.stroke_rect(b, ink);
+            canvas.fill_rect(Rect::new(cx - 4, cy - 5, 8, 4), Rgba::from_hex(0xFFFFFF));
+            canvas.stroke_rect(Rect::new(cx - 4, cy - 5, 8, 4), ink);
+        }
+        4 => {
+            // Cut scissors
+            for d in -4..=4 {
+                canvas.put_pixel(cx + d, cy + d / 2, ink);
+                canvas.put_pixel(cx + d, cy - d / 2, ink);
+            }
+            canvas.stroke_rect(Rect::new(cx - 6, cy - 4, 3, 3), Rgba::from_hex(0x1B6EC2));
+            canvas.stroke_rect(Rect::new(cx - 6, cy + 1, 3, 3), Rgba::from_hex(0x1B6EC2));
+        }
+        5 => {
+            // Copy dual sheets
+            canvas.fill_rect(Rect::new(cx - 5, cy - 5, 7, 8), Rgba::from_hex(0xEEF4FC));
+            canvas.stroke_rect(Rect::new(cx - 5, cy - 5, 7, 8), ink);
+            canvas.fill_rect(Rect::new(cx - 2, cy - 3, 7, 8), Rgba::from_hex(0xFFFFFF));
+            canvas.stroke_rect(Rect::new(cx - 2, cy - 3, 7, 8), ink);
+        }
+        _ => {
+            // Paste clipboard
+            canvas.fill_rect(Rect::new(cx - 5, cy - 5, 9, 11), Rgba::from_hex(0xD4A15A));
+            canvas.stroke_rect(Rect::new(cx - 5, cy - 5, 9, 11), Rgba::from_hex(0x7A4A20));
+            canvas.fill_rect(Rect::new(cx - 2, cy - 2, 7, 8), Rgba::from_hex(0xFFFFFF));
+            canvas.stroke_rect(Rect::new(cx - 2, cy - 2, 7, 8), ink);
+        }
+    }
+}
+
+fn draw_wordpad_fmt_icon(canvas: &mut Canvas<'_>, r: Rect, kind: usize, ink: Rgba) {
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    match kind {
+        0 => {
+            // Bold B (double-struck)
+            canvas.draw_text(cx - 3, cy - 4, "B", ink, 1);
+            canvas.draw_text(cx - 2, cy - 4, "B", ink, 1);
+        }
+        1 => {
+            // Italic I (slanted diagonal + serifs)
+            canvas.draw_hline(cx - 1, cx + 3, cy - 4, ink);
+            canvas.draw_hline(cx - 3, cx + 1, cy + 4, ink);
+            for dy in -4..=4 {
+                let x = cx - dy / 3;
+                canvas.put_pixel(x, cy + dy, ink);
+            }
+        }
+        2 => {
+            // Underline U
+            canvas.draw_text(cx - 3, cy - 5, "U", ink, 1);
+            canvas.draw_hline(cx - 4, cx + 4, cy + 4, ink);
+        }
+        3 => {
+            // Strikethrough S/ab
+            canvas.draw_text(cx - 3, cy - 4, "S", ink, 1);
+            canvas.draw_hline(cx - 5, cx + 5, cy, ink);
+        }
+        4..=6 => {
+            // Alignment lines: Left (4), Center (5), Right (6)
+            for row in 0..4 {
+                let lw = if row % 2 == 0 { 11 } else { 7 };
+                let lx = match kind {
+                    4 => cx - 5,
+                    5 => cx - lw / 2,
+                    _ => cx + 6 - lw,
+                };
+                canvas.draw_hline(lx, lx + lw - 1, cy - 4 + row * 3, ink);
+            }
+        }
+        _ => {
+            // Bullets
+            for row in 0..3 {
+                let py = cy - 4 + row * 4;
+                canvas.fill_rect(Rect::new(cx - 5, py, 2, 2), ink);
+                canvas.draw_hline(cx - 1, cx + 5, py + 1, ink);
+            }
+        }
+    }
+}
+
+fn draw_wordpad_ribbon_group_content(canvas: &mut Canvas<'_>, inner: Rect, name: &str) {
+    let ink = Rgba::from_hex(0x1E2A3A);
+    let btn_bg = Rgba::from_hex(0xFAFCFF);
+    let btn_bd = Rgba::from_hex(0xBDCADB);
+    match name {
+        "Clipboard" => {
+            let paste_r = Rect::new(inner.x + 2, inner.y + 2, 24.min(inner.w / 2), (inner.h - 4).max(16));
+            canvas.fill_rounded_rect(paste_r, 2, btn_bg);
+            canvas.stroke_rounded_rect(paste_r, 2, btn_bd);
+            draw_wordpad_std_icon(canvas, paste_r, 6);
+            if inner.w >= 54 {
+                let mx = paste_r.right() + 3;
+                let mw = (inner.right() - mx - 2).min(24).max(14);
+                let mh = ((inner.h - 6) / 2).max(12);
+                let cut_r = Rect::new(mx, inner.y + 2, mw, mh);
+                let copy_r = Rect::new(mx, inner.y + mh + 4, mw, mh);
+                canvas.fill_rounded_rect(cut_r, 2, btn_bg);
+                canvas.stroke_rounded_rect(cut_r, 2, btn_bd);
+                draw_wordpad_std_icon(canvas, cut_r, 4);
+                canvas.fill_rounded_rect(copy_r, 2, btn_bg);
+                canvas.stroke_rounded_rect(copy_r, 2, btn_bd);
+                draw_wordpad_std_icon(canvas, copy_r, 5);
+            }
+        }
+        "Font" => {
+            let combo_w = (inner.w - 4).min(88).max(24);
+            let combo = Rect::new(inner.x + 2, inner.y + 2, combo_w, 16);
+            canvas.fill_rect(combo, Rgba::from_hex(0xFFFFFF));
+            canvas.stroke_rect(combo, btn_bd);
+            canvas.draw_text(combo.x + 4, combo.y + 4, "Calibri", ink, 1);
+            let mut bx = inner.x + 2;
+            let by = inner.y + 22;
+            if by + 16 <= inner.bottom() {
+                for k in 0..4 {
+                    let br = Rect::new(bx, by, 18, 16);
+                    if br.right() > inner.right() {
+                        break;
+                    }
+                    canvas.fill_rounded_rect(br, 2, btn_bg);
+                    canvas.stroke_rounded_rect(br, 2, btn_bd);
+                    draw_wordpad_fmt_icon(canvas, br, k, ink);
+                    bx += 20;
+                }
+            }
+        }
+        "Paragraph" => {
+            let mut bx = inner.x + 2;
+            let by = inner.y + 10;
+            for k in [7usize, 4, 5, 6] {
+                let br = Rect::new(bx, by, 19, 18);
+                if br.right() > inner.right() {
+                    break;
+                }
+                canvas.fill_rounded_rect(br, 2, btn_bg);
+                canvas.stroke_rounded_rect(br, 2, btn_bd);
+                draw_wordpad_fmt_icon(canvas, br, k, ink);
+                bx += 21;
+            }
+        }
+        _ => {
+            let icon_r = Rect::new(inner.x + (inner.w - 22).max(0) / 2, inner.y + 6, 22, 22);
+            canvas.fill_rounded_rect(icon_r, 3, btn_bg);
+            canvas.stroke_rounded_rect(icon_r, 3, btn_bd);
+            draw_wordpad_std_icon(canvas, icon_r, if name == "Insert" { 0 } else { 1 });
+        }
+    }
 }

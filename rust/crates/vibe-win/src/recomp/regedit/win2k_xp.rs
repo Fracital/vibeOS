@@ -3643,54 +3643,52 @@ impl Win2kXpRegEditRecomp {
     }
 
     fn draw_folder_icon(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, open: bool) {
-        let outline = [0x80, 0x68, 0x20, 0xFF];
-        let fill = if open {
-            [0xFF, 0xE8, 0x88, 0xFF]
+        let outline = [0x88, 0x6B, 0x1E, 0xFF];
+        let back_fill = [0xE6, 0xBD, 0x45, 0xFF];
+        let front_fill = if open {
+            [0xFF, 0xE6, 0x7A, 0xFF]
         } else {
-            [0xF0, 0xCE, 0x58, 0xFF]
+            [0xF6, 0xD2, 0x56, 0xFF]
         };
-        // Folder tab
-        Self::fill_rect(buf, w, h, PxRect { x: x + 1, y: y + 1, w: 5, h: 2 }, fill);
+        let hi_edge = [0xFF, 0xF5, 0xB8, 0xFF];
+        // Back folder tab + body
+        Self::fill_rect(buf, w, h, PxRect { x: x + 1, y: y + 1, w: 5, h: 2 }, back_fill);
         Self::draw_hline(buf, w, h, x + 1, y, 5, outline);
-        // Folder body
-        let body = PxRect { x, y: y + 2, w: 13, h: 9 };
-        Self::fill_rect(buf, w, h, body, fill);
-        Self::draw_hline(buf, w, h, x, y + 2, 13, outline);
-        Self::draw_hline(buf, w, h, x, y + 10, 13, outline);
-        Self::draw_vline(buf, w, h, x, y + 2, 9, outline);
-        Self::draw_vline(buf, w, h, x + 12, y + 2, 9, outline);
+        Self::put_px(buf, w, h, x, y + 1, outline);
+        Self::put_px(buf, w, h, x + 6, y + 1, outline);
+        if open {
+            // Back sheet visible behind open flap
+            Self::fill_rect(buf, w, h, PxRect { x: x + 1, y: y + 2, w: 10, h: 4 }, back_fill);
+            Self::draw_hline(buf, w, h, x, y + 2, 12, outline);
+            Self::draw_vline(buf, w, h, x, y + 2, 9, outline);
+            // Angled front open flap
+            let flap = PxRect { x: x + 1, y: y + 5, w: 12, h: 6 };
+            Self::fill_rect(buf, w, h, flap, front_fill);
+            Self::draw_hline(buf, w, h, x + 1, y + 5, 12, hi_edge);
+            Self::draw_hline(buf, w, h, x + 1, y + 4, 12, outline);
+            Self::draw_hline(buf, w, h, x, y + 10, 13, outline);
+            Self::draw_vline(buf, w, h, x + 12, y + 4, 7, outline);
+        } else {
+            let body = PxRect { x, y: y + 2, w: 13, h: 9 };
+            Self::fill_rect(buf, w, h, body, front_fill);
+            Self::draw_hline(buf, w, h, x + 1, y + 3, 11, hi_edge);
+            Self::draw_hline(buf, w, h, x, y + 2, 13, outline);
+            Self::draw_hline(buf, w, h, x, y + 10, 13, outline);
+            Self::draw_vline(buf, w, h, x, y + 2, 9, outline);
+            Self::draw_vline(buf, w, h, x + 12, y + 2, 9, outline);
+        }
     }
 
     fn draw_computer_icon(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32) {
-        // CRT monitor bezel + blue screen + base
-        Self::fill_rect(
-            buf,
-            w,
-            h,
-            PxRect { x: x + 1, y, w: 11, h: 8 },
-            [0x80, 0x80, 0x80, 0xFF],
-        );
-        Self::fill_rect(
-            buf,
-            w,
-            h,
-            PxRect { x: x + 2, y: y + 1, w: 9, h: 6 },
-            [0x3A, 0x6E, 0xA5, 0xFF],
-        );
-        Self::fill_rect(
-            buf,
-            w,
-            h,
-            PxRect { x: x + 4, y: y + 8, w: 5, h: 2 },
-            [0x60, 0x60, 0x60, 0xFF],
-        );
-        Self::fill_rect(
-            buf,
-            w,
-            h,
-            PxRect { x: x + 1, y: y + 10, w: 11, h: 2 },
-            [0x80, 0x80, 0x80, 0xFF],
-        );
+        // Monitor outer bezel + screen + highlight + stand + base
+        let bezel = [0x4E, 0x5A, 0x68, 0xFF];
+        let screen = [0x36, 0x7A, 0xC4, 0xFF];
+        let screen_hi = [0x78, 0xB8, 0xF0, 0xFF];
+        Self::fill_rect(buf, w, h, PxRect { x, y, w: 13, h: 9 }, bezel);
+        Self::fill_rect(buf, w, h, PxRect { x: x + 1, y: y + 1, w: 11, h: 7 }, screen);
+        Self::draw_hline(buf, w, h, x + 2, y + 2, 9, screen_hi);
+        Self::fill_rect(buf, w, h, PxRect { x: x + 5, y: y + 9, w: 3, h: 2 }, [0x68, 0x72, 0x80, 0xFF]);
+        Self::fill_rect(buf, w, h, PxRect { x: x + 2, y: y + 11, w: 9, h: 2 }, bezel);
     }
 
     fn draw_value_icon(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, is_string: bool) {
@@ -4021,13 +4019,34 @@ impl Win2kXpRegEditRecomp {
             let is_selected = key_idx == self.selected_key_index;
             let has_kids = self.key_has_children(key_idx);
 
+            let guide_col = [0x90, 0x90, 0x90, 0xFF];
+            if depth > 0 {
+                // Vertical dotted guide line along parent column + horizontal dotted branch
+                let parent_guide_x = 6 + (depth - 1) * 14 + 4;
+                let mid_y = ry + 8;
+                let next_has_same_or_deeper = visible
+                    .get(self.tree_scroll + row_idx + 1)
+                    .map(|&nk| Self::key_depth(&self.keys[nk].path) as i32 >= depth)
+                    .unwrap_or(false);
+                let v_end = if next_has_same_or_deeper {
+                    ry + Self::ROW_HEIGHT
+                } else {
+                    mid_y + 1
+                };
+                let mut gy = ry;
+                while gy < v_end {
+                    Self::put_px(&mut buf, w, h, parent_guide_x, gy, guide_col);
+                    gy += 2;
+                }
+                let mut gx = parent_guide_x;
+                while gx < icon_x - 1 {
+                    Self::put_px(&mut buf, w, h, gx, mid_y, guide_col);
+                    gx += 2;
+                }
+            }
+
             if has_kids {
                 Self::draw_plus_minus_box(&mut buf, w, h, toggle_x, ry + 4, node.expanded);
-            } else if depth > 0 {
-                // Dotted horizontal connector stub for leaf keys
-                for dx in (0..9).step_by(2) {
-                    Self::put_px(&mut buf, w, h, toggle_x + 2 + dx, ry + 8, [0x80, 0x80, 0x80, 0xFF]);
-                }
             }
 
             if depth == 0 {

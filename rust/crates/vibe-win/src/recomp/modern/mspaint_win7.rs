@@ -4249,52 +4249,10 @@ impl Win7PaintRecomp {
 
         match self.active_tab {
             RibbonTab::Home | RibbonTab::Text => {
-                // Clipboard group.
-                draw_theme_background_rgba32(
-                    buf,
-                    w,
-                    h,
-                    ThemeEra::Win7Aero,
-                    ThemePart::Button,
-                    if self.clipboard_rgba.is_some() {
-                        ControlState::Normal
-                    } else {
-                        ControlState::Disabled
-                    },
-                    to_theme_rect(layout.home_paste),
-                    Some("Paste"),
-                    0,
-                );
-                draw_theme_background_rgba32(
-                    buf,
-                    w,
-                    h,
-                    ThemeEra::Win7Aero,
-                    ThemePart::Button,
-                    if self.selection_rect.is_some() {
-                        ControlState::Normal
-                    } else {
-                        ControlState::Disabled
-                    },
-                    to_theme_rect(layout.home_cut),
-                    Some("Cut"),
-                    0,
-                );
-                draw_theme_background_rgba32(
-                    buf,
-                    w,
-                    h,
-                    ThemeEra::Win7Aero,
-                    ThemePart::Button,
-                    if self.selection_rect.is_some() {
-                        ControlState::Normal
-                    } else {
-                        ControlState::Disabled
-                    },
-                    to_theme_rect(layout.home_copy),
-                    Some("Copy"),
-                    0,
-                );
+                // Clipboard group: Paste clipboard icon + Cut (scissors) & Copy (dual sheets) mini icons.
+                draw_win7_paste_button(buf, w, h, layout.home_paste, self.clipboard_rgba.is_some());
+                draw_win7_cut_button(buf, w, h, layout.home_cut, self.selection_rect.is_some());
+                draw_win7_copy_button(buf, w, h, layout.home_copy, self.selection_rect.is_some());
                 draw_text_rgba32(buf, w, 24, label_y, "Clipboard", label_col, TextStyle::regular(10.0), 100);
                 draw_ribbon_divider(buf, w, h, 100, layout.ribbon_body.y + 4, layout.ribbon_body.h - 8);
 
@@ -4479,19 +4437,9 @@ impl Win7PaintRecomp {
                 draw_text_rgba32(buf, w, 408, label_y, "Shapes", label_col, TextStyle::regular(10.0), 500);
                 draw_ribbon_divider(buf, w, h, 504, layout.ribbon_body.y + 4, layout.ribbon_body.h - 8);
 
-                // Size button.
-                let size_lbl = format!("{}px", self.stroke_width_px);
-                draw_theme_background_rgba32(
-                    buf,
-                    w,
-                    h,
-                    ThemeEra::Win7Aero,
-                    ThemePart::Button,
-                    ControlState::Normal,
-                    to_theme_rect(layout.size_button),
-                    Some(&size_lbl),
-                    0,
-                );
+                // Size selector: 4 graduated horizontal stroke-thickness bars (1px, 3px, 5px, 8px)
+                // with active selection highlight.
+                draw_win7_size_selector(buf, w, h, layout.size_button, self.stroke_width_px);
                 draw_text_rgba32(buf, w, 518, label_y, "Size", label_col, TextStyle::regular(10.0), 550);
                 draw_ribbon_divider(buf, w, h, 552, layout.ribbon_body.y + 4, layout.ribbon_body.h - 8);
 
@@ -5727,6 +5675,237 @@ fn draw_win7_tool_icon(buf: &mut [u8], w: usize, h: usize, tool: PaintTool, rect
             );
         }
         _ => {}
+    }
+}
+
+fn draw_win7_paste_button(buf: &mut [u8], w: usize, h: usize, rect: PxRect, enabled: bool) {
+    let fill = if enabled {
+        [0xF7, 0xFA, 0xFE, 0xFF]
+    } else {
+        [0xF0, 0xF4, 0xFA, 0xFF]
+    };
+    let border = if enabled {
+        [0xB9, 0xCB, 0xDF, 0xFF]
+    } else {
+        [0xCC, 0xD6, 0xE2, 0xFF]
+    };
+    draw_aa_rounded_rect(
+        buf,
+        w,
+        h,
+        rect.x as f32,
+        rect.y as f32,
+        (rect.x + rect.w - 1) as f32,
+        (rect.y + rect.h - 1) as f32,
+        3.5,
+        0.6,
+        Some(border),
+        Some(fill),
+    );
+    // Clipboard board
+    let bx = rect.x + 8;
+    let by = rect.y + 9;
+    let board = PxRect { x: bx, y: by, w: 20, h: 25 };
+    draw_aa_rounded_rect(
+        buf,
+        w,
+        h,
+        board.x as f32,
+        board.y as f32,
+        (board.x + board.w - 1) as f32,
+        (board.y + board.h - 1) as f32,
+        2.0,
+        0.7,
+        Some([0x7A, 0x4A, 0x20, 0xFF]),
+        Some([0xD4, 0xA1, 0x5A, 0xFF]),
+    );
+    // Metallic clip at top center
+    let clip = PxRect { x: bx + 5, y: by - 3, w: 10, h: 6 };
+    fill_rect(buf, w, h, clip, [0xC6, 0xCE, 0xD6, 0xFF]);
+    stroke_rect(buf, w, h, clip, [0x4E, 0x5B, 0x68, 0xFF]);
+    // Overlapping white paper sheet with text lines
+    let paper = PxRect { x: bx + 6, y: by + 7, w: 18, h: 21 };
+    fill_rect(buf, w, h, paper, [0xFF, 0xFF, 0xFF, 0xFF]);
+    stroke_rect(buf, w, h, paper, [0x4A, 0x60, 0x7A, 0xFF]);
+    let line_col = [0x6E, 0x8F, 0xB8, 0xFF];
+    for row in 0..4 {
+        let lw = if row == 3 { 8 } else { 12 };
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect { x: paper.x + 3, y: paper.y + 4 + row * 4, w: lw, h: 1 },
+            line_col,
+        );
+    }
+    let text_col = if enabled {
+        [0x1E, 0x39, 0x5B, 0xFF]
+    } else {
+        [0x5A, 0x6E, 0x86, 0xFF]
+    };
+    draw_text_rgba32(
+        buf,
+        w,
+        rect.x + 7,
+        rect.y + 44,
+        "Paste",
+        text_col,
+        TextStyle::regular(10.0),
+        rect.x + rect.w - 2,
+    );
+}
+
+fn draw_win7_cut_button(buf: &mut [u8], w: usize, h: usize, rect: PxRect, enabled: bool) {
+    let fill = [0xF7, 0xFA, 0xFE, 0xFF];
+    let border = [0xB9, 0xCB, 0xDF, 0xFF];
+    draw_aa_rounded_rect(
+        buf,
+        w,
+        h,
+        rect.x as f32,
+        rect.y as f32,
+        (rect.x + rect.w - 1) as f32,
+        (rect.y + rect.h - 1) as f32,
+        3.0,
+        0.55,
+        Some(border),
+        Some(fill),
+    );
+    // Mini scissors icon on left side
+    let cx = rect.x as f32 + 10.5;
+    let cy = rect.y as f32 + rect.h as f32 * 0.5;
+    let blade = [0x46, 0x52, 0x60, 0xFF];
+    let loop_col = [0x1B, 0x6E, 0xC2, 0xFF];
+    draw_aa_segment(buf, w, h, cx - 2.0, cy - 2.5, cx + 5.0, cy + 3.5, 0.65, blade);
+    draw_aa_segment(buf, w, h, cx - 2.0, cy + 2.5, cx + 5.0, cy - 3.5, 0.65, blade);
+    draw_aa_ellipse(buf, w, h, cx - 6.5, cy - 5.0, cx - 2.0, cy - 0.5, 0.65, Some(loop_col), None);
+    draw_aa_ellipse(buf, w, h, cx - 6.5, cy + 0.5, cx - 2.0, cy + 5.0, 0.65, Some(loop_col), None);
+    let text_col = if enabled {
+        [0x1E, 0x39, 0x5B, 0xFF]
+    } else {
+        [0x5A, 0x6E, 0x86, 0xFF]
+    };
+    draw_text_rgba32(
+        buf,
+        w,
+        rect.x + 19,
+        rect.y + 4,
+        "Cut",
+        text_col,
+        TextStyle::regular(10.0),
+        rect.x + rect.w - 2,
+    );
+}
+
+fn draw_win7_copy_button(buf: &mut [u8], w: usize, h: usize, rect: PxRect, enabled: bool) {
+    let fill = [0xF7, 0xFA, 0xFE, 0xFF];
+    let border = [0xB9, 0xCB, 0xDF, 0xFF];
+    draw_aa_rounded_rect(
+        buf,
+        w,
+        h,
+        rect.x as f32,
+        rect.y as f32,
+        (rect.x + rect.w - 1) as f32,
+        (rect.y + rect.h - 1) as f32,
+        3.0,
+        0.55,
+        Some(border),
+        Some(fill),
+    );
+    // Dual overlapping document sheets on left side
+    let sx = rect.x + 4;
+    let sy = rect.y + 3;
+    let bd = [0x46, 0x5B, 0x76, 0xFF];
+    let back = PxRect { x: sx, y: sy, w: 8, h: 10 };
+    let front = PxRect { x: sx + 4, y: sy + 3, w: 8, h: 10 };
+    fill_rect(buf, w, h, back, [0xEE, 0xF4, 0xFC, 0xFF]);
+    stroke_rect(buf, w, h, back, bd);
+    fill_rect(buf, w, h, front, [0xFF, 0xFF, 0xFF, 0xFF]);
+    stroke_rect(buf, w, h, front, bd);
+    let line_col = [0x6E, 0x8F, 0xB8, 0xFF];
+    fill_rect(buf, w, h, PxRect { x: front.x + 2, y: front.y + 3, w: 4, h: 1 }, line_col);
+    fill_rect(buf, w, h, PxRect { x: front.x + 2, y: front.y + 6, w: 4, h: 1 }, line_col);
+    let text_col = if enabled {
+        [0x1E, 0x39, 0x5B, 0xFF]
+    } else {
+        [0x5A, 0x6E, 0x86, 0xFF]
+    };
+    draw_text_rgba32(
+        buf,
+        w,
+        rect.x + 18,
+        rect.y + 4,
+        "Copy",
+        text_col,
+        TextStyle::regular(10.0),
+        rect.x + rect.w - 2,
+    );
+}
+
+fn draw_win7_size_selector(buf: &mut [u8], w: usize, h: usize, rect: PxRect, stroke_width_px: u32) {
+    draw_aa_rounded_rect(
+        buf,
+        w,
+        h,
+        rect.x as f32,
+        rect.y as f32,
+        (rect.x + rect.w - 1) as f32,
+        (rect.y + rect.h - 1) as f32,
+        3.5,
+        0.6,
+        Some([0xB9, 0xCB, 0xDF, 0xFF]),
+        Some([0xF7, 0xFA, 0xFE, 0xFF]),
+    );
+    let sizes: [u32; 4] = [1, 3, 5, 8];
+    let active_idx = sizes
+        .iter()
+        .enumerate()
+        .min_by_key(|&(_, &s)| s.abs_diff(stroke_width_px))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let pad = 3;
+    let row_h = ((rect.h - pad * 2) / 4).max(10);
+    let y0 = rect.y + (rect.h - row_h * 4) / 2;
+    for (idx, &sz) in sizes.iter().enumerate() {
+        let ry = y0 + idx as i32 * row_h;
+        let row_r = PxRect {
+            x: rect.x + 3,
+            y: ry + 1,
+            w: (rect.w - 6).max(8),
+            h: (row_h - 2).max(8),
+        };
+        let is_active = idx == active_idx;
+        if is_active {
+            draw_aa_rounded_rect(
+                buf,
+                w,
+                h,
+                row_r.x as f32,
+                row_r.y as f32,
+                (row_r.x + row_r.w - 1) as f32,
+                (row_r.y + row_r.h - 1) as f32,
+                2.5,
+                0.6,
+                Some([0x33, 0x99, 0xFF, 0xFF]),
+                Some([0xC9, 0xE2, 0xFC, 0xFF]),
+            );
+        }
+        let bar_h = (sz as i32).min((row_r.h - 2).max(1));
+        let bar_w = (row_r.w - 6).max(4);
+        let bar_x = row_r.x + (row_r.w - bar_w) / 2;
+        let bar_y = row_r.y + (row_r.h - bar_h) / 2;
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect { x: bar_x, y: bar_y, w: bar_w, h: bar_h },
+            if is_active {
+                [0x0E, 0x3D, 0x7A, 0xFF]
+            } else {
+                [0x22, 0x2B, 0x38, 0xFF]
+            },
+        );
     }
 }
 
