@@ -2,6 +2,7 @@
 import type { AsarArchive } from './asar';
 import { createNativeModuleShims } from './nativeModuleShims';
 import { wispFetch } from './wispNet';
+import type { StompVMInterface } from '../runtime/stompRealmAdapter';
 
 export interface NodeShimsOptions {
 	appId: string;
@@ -12,6 +13,7 @@ export interface NodeShimsOptions {
 	argv?: string[];
 	openExternal?: (url: string) => Promise<void> | void;
 	requireResolver?: (id: string, fromPath?: string) => unknown;
+	stompVM?: StompVMInterface;
 }
 
 export interface NodeProcessShim {
@@ -3472,29 +3474,38 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 		}
 	}
 
-	const vmMod = {
-		Script: VmScriptShim,
-		createContext: (contextObject?: Record<string, unknown>) => {
-			const ctx = contextObject && typeof contextObject === 'object' ? contextObject : {};
-			vmContexts.add(ctx);
-			return ctx;
-		},
-		isContext: (obj: unknown): boolean => typeof obj === 'object' && obj !== null && vmContexts.has(obj),
-		runInThisContext: (code: string): unknown => (0, eval)(String(code)),
-		runInContext: (code: string, contextifiedObject: Record<string, unknown>): unknown =>
-			runInContextHelper(code, contextifiedObject),
-		runInNewContext: (code: string, contextObject?: Record<string, unknown>): unknown => {
-			const ctx = contextObject && typeof contextObject === 'object' ? contextObject : {};
-			vmContexts.add(ctx);
-			return runInContextHelper(code, ctx);
-		},
-		compileFunction: (code: string, params: string[] = []): ((...args: unknown[]) => unknown) => {
-			return new Function(...params, String(code)) as (...args: unknown[]) => unknown;
-		},
-		constants: {
-			USE_MAIN_CONTEXT_DEFAULT_LOADER: Symbol.for('vm.USE_MAIN_CONTEXT_DEFAULT_LOADER'),
-		},
-	};
+	const delegatedStompVm = options.stompVM;
+	const vmMod = delegatedStompVm
+		? {
+				...delegatedStompVm,
+				loadStompVM: () => import('../runtime/stompRealmAdapter').then((m) => m.default.createStompVM()),
+				createStompRealm: () => import('../runtime/stompRealmAdapter').then((m) => m.default.createStompRealm()),
+			}
+		: {
+				Script: VmScriptShim,
+				createContext: (contextObject?: Record<string, unknown>) => {
+					const ctx = contextObject && typeof contextObject === 'object' ? contextObject : {};
+					vmContexts.add(ctx);
+					return ctx;
+				},
+				isContext: (obj: unknown): boolean => typeof obj === 'object' && obj !== null && vmContexts.has(obj),
+				runInThisContext: (code: string): unknown => (0, eval)(String(code)),
+				runInContext: (code: string, contextifiedObject: Record<string, unknown>): unknown =>
+					runInContextHelper(code, contextifiedObject),
+				runInNewContext: (code: string, contextObject?: Record<string, unknown>): unknown => {
+					const ctx = contextObject && typeof contextObject === 'object' ? contextObject : {};
+					vmContexts.add(ctx);
+					return runInContextHelper(code, ctx);
+				},
+				compileFunction: (code: string, params: string[] = []): ((...args: unknown[]) => unknown) => {
+					return new Function(...params, String(code)) as (...args: unknown[]) => unknown;
+				},
+				loadStompVM: () => import('../runtime/stompRealmAdapter').then((m) => m.default.createStompVM()),
+				createStompRealm: () => import('../runtime/stompRealmAdapter').then((m) => m.default.createStompRealm()),
+				constants: {
+					USE_MAIN_CONTEXT_DEFAULT_LOADER: Symbol.for('vm.USE_MAIN_CONTEXT_DEFAULT_LOADER'),
+				},
+			};
 
 	const workerThreadsMod = {
 		isMainThread: true,

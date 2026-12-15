@@ -386,10 +386,13 @@ mod tests {
         assert_eq!(w11.draft.fluent_wallpaper_fit, FluentWallpaperFit::Tile);
         assert_eq!(w11.draft.wallpaper_position, WallpaperPosition::Tile);
 
-        // Verify all 5 recent wallpaper thumbnails are clickable.
+        // Verify all 5 recent wallpaper thumbnails are clickable and reflect MRU selection.
+        assert_eq!(w11.recent_wallpapers[0], 6); // Win11 default Bloom first
+        assert!(!w11.recent_wallpapers.contains(&1), "invented Clouds must not appear in recent images");
         for &wp_idx in &FLUENT_RECENT_WALLPAPERS {
             let act = click_target(&mut w11, 720, 500, HitTarget::FluentWallpaperThumb(wp_idx));
             assert_eq!(w11.draft.wallpaper_index, wp_idx);
+            assert_eq!(w11.recent_wallpapers[0], wp_idx);
             let _ = act;
         }
 

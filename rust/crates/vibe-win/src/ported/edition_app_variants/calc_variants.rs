@@ -6,6 +6,8 @@
 //! across all 7 distinct Windows Calculator eras:
 //! Win 3.1, Win 9x/2000, Win XP Luna, Win 7 Aero, Win 8.1 Metro, Win 10 UWP, and Win 11 Fluent.
 
+use crate::ported::text_render::{draw_text_rgba32, has_host_text_renderer, measure_text_px, TextStyle};
+
 use super::{Canvas, Rect, Rgba};
 
 // Authentic NT 5.1 calc.exe control IDs (resource.h).
@@ -37,9 +39,12 @@ pub const IDC_6: u16 = 130;
 pub const IDC_7: u16 = 131;
 pub const IDC_8: u16 = 132;
 pub const IDC_9: u16 = 133;
-// Extended IDs introduced in Win 7 Aero (M-) and Win 10/11 UWP (Mv memory flyout).
+// Extended IDs introduced in Win 7 Aero (M-) and Win 10/11 UWP (Mv memory flyout, chrome, history).
 pub const IDC_MMINUS: u16 = 142;
 pub const IDC_MEMLIST: u16 = 143;
+pub const IDC_HAMBURGER: u16 = 144;
+pub const IDC_HISTORY_TOGGLE: u16 = 145;
+pub const IDC_HISTORY_CLEAR: u16 = 146;
 
 /// All 7 distinct Windows Calculator editions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -187,6 +192,22 @@ impl CalcLayout {
     /// Returns the button at client point `(x, y)`, if any.
     pub fn hit_test(&self, x: i32, y: i32) -> Option<&CalcButtonSpec> {
         self.buttons.iter().find(|b| b.rect.contains_point(x, y))
+    }
+
+    /// Returns the chrome header button control ID (`IDC_HAMBURGER` or `IDC_HISTORY_TOGGLE`)
+    /// at client point `(x, y)`, if any.
+    pub fn hit_test_chrome(&self, x: i32, y: i32) -> Option<u16> {
+        if let Some(hr) = self.chrome.hamburger_rect {
+            if hr.contains_point(x, y) {
+                return Some(IDC_HAMBURGER);
+            }
+        }
+        if let Some(hist) = self.chrome.history_btn_rect {
+            if hist.contains_point(x, y) {
+                return Some(IDC_HISTORY_TOGGLE);
+            }
+        }
+        None
     }
 
     /// Returns the button with the given command ID, if present.
@@ -918,6 +939,226 @@ fn compute_uwp_fluent_calc(edition: CalcEdition, client_rect: Rect) -> CalcLayou
     }
 }
 
+#[inline]
+fn text_line_h(style: TextStyle) -> i32 {
+    if has_host_text_renderer() {
+        (style.size_px.round() as i32).max(9)
+    } else {
+        let s = if style.size_px <= 14.0 {
+            1
+        } else if style.size_px <= 22.0 {
+            2
+        } else {
+            ((style.size_px / 9.0).round() as i32).max(1)
+        };
+        7 * s
+    }
+}
+
+#[inline]
+fn rgba_arr(c: Rgba) -> [u8; 4] {
+    [c.r, c.g, c.b, c.a]
+}
+
+#[inline]
+fn blend_pixel_aa(
+    pixels: &mut [u8],
+    width: i32,
+    height: i32,
+    x: i32,
+    y: i32,
+    rgba: [u8; 4],
+    cov: f32,
+) {
+    if x < 0 || y < 0 || x >= width || y >= height || cov <= 0.001 {
+        return;
+    }
+    let a = ((rgba[3] as f32 / 255.0) * cov.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let inv = 1.0 - a;
+    let idx = ((y as usize) * (width as usize) + (x as usize)) * 4;
+    if idx + 3 >= pixels.len() {
+        return;
+    }
+    pixels[idx] = (rgba[0] as f32 * a + pixels[idx] as f32 * inv).round() as u8;
+    pixels[idx + 1] = (rgba[1] as f32 * a + pixels[idx + 1] as f32 * inv).round() as u8;
+    pixels[idx + 2] = (rgba[2] as f32 * a + pixels[idx + 2] as f32 * inv).round() as u8;
+    pixels[idx + 3] = 0xFF;
+}
+
+/// Signed-distance antialiased capsule segment stroke (crisp subpixel edges).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_aa_line(
+    pixels: &mut [u8],
+    width: i32,
+    height: i32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    thickness: f32,
+    rgba: [u8; 4],
+) {
+    let half_t = (thickness * 0.5).max(0.45);
+    let pad = half_t + 1.5;
+    let min_x = (x0.min(x1) - pad).floor() as i32;
+    let max_x = (x0.max(x1) + pad).ceil() as i32;
+    let min_y = (y0.min(y1) - pad).floor() as i32;
+    let max_y = (y0.max(y1) + pad).ceil() as i32;
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let len_sq = dx * dx + dy * dy;
+
+    for py in min_y..=max_y {
+        let fy = py as f32 + 0.5;
+        for px in min_x..=max_x {
+            let fx = px as f32 + 0.5;
+            let t = if len_sq > 1e-6 {
+                (((fx - x0) * dx + (fy - y0) * dy) / len_sq).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let cx = x0 + t * dx;
+            let cy = y0 + t * dy;
+            let dist = ((fx - cx) * (fx - cx) + (fy - cy) * (fy - cy)).sqrt();
+            let cov = (half_t + 0.5 - dist).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                blend_pixel_aa(pixels, width, height, px, py, rgba, cov);
+            }
+        }
+    }
+}
+
+/// Signed-distance antialiased circular arc stroke (angles in degrees, 0 = right, 90 = down).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_aa_arc(
+    pixels: &mut [u8],
+    width: i32,
+    height: i32,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    thickness: f32,
+    start_deg: f32,
+    sweep_deg: f32,
+    rgba: [u8; 4],
+) {
+    let half_t = (thickness * 0.5).max(0.45);
+    let pad = radius + half_t + 1.5;
+    let min_x = (cx - pad).floor() as i32;
+    let max_x = (cx + pad).ceil() as i32;
+    let min_y = (cy - pad).floor() as i32;
+    let max_y = (cy + pad).ceil() as i32;
+
+    let norm = |mut d: f32| -> f32 {
+        while d < 0.0 {
+            d += 360.0;
+        }
+        while d >= 360.0 {
+            d -= 360.0;
+        }
+        d
+    };
+    let s_norm = norm(start_deg);
+
+    for py in min_y..=max_y {
+        let fy = py as f32 + 0.5;
+        for px in min_x..=max_x {
+            let fx = px as f32 + 0.5;
+            let vx = fx - cx;
+            let vy = fy - cy;
+            let dist = (vx * vx + vy * vy).sqrt();
+            let radial_dist = (dist - radius).abs();
+            if radial_dist > half_t + 1.0 {
+                continue;
+            }
+            let ang = norm(vy.atan2(vx).to_degrees());
+            let rel = norm(ang - s_norm);
+            let inside_sweep = rel <= sweep_deg;
+            let cov = if inside_sweep {
+                (half_t + 0.5 - radial_dist).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if cov > 0.0 {
+                blend_pixel_aa(pixels, width, height, px, py, rgba, cov);
+            }
+        }
+    }
+}
+
+/// Draws a crisp antialiased 3-bar hamburger navigation icon centered in `rect`.
+pub(crate) fn draw_hamburger_icon_aa(
+    pixels: &mut [u8],
+    width: i32,
+    height: i32,
+    rect: Rect,
+    color: [u8; 4],
+) {
+    let cx = rect.x as f32 + rect.w as f32 * 0.5;
+    let cy = rect.y as f32 + rect.h as f32 * 0.5;
+    let half_w = ((rect.w as f32) * 0.28).clamp(5.0, 8.0);
+    let gap = 4.2f32;
+    for dy in [-gap, 0.0, gap] {
+        draw_aa_line(
+            pixels,
+            width,
+            height,
+            cx - half_w,
+            cy + dy,
+            cx + half_w,
+            cy + dy,
+            1.45,
+            color,
+        );
+    }
+}
+
+/// Draws a crisp antialiased History clock + counterclockwise arrow icon centered in `rect`.
+pub(crate) fn draw_history_icon_aa(
+    pixels: &mut [u8],
+    width: i32,
+    height: i32,
+    rect: Rect,
+    color: [u8; 4],
+) {
+    let cx = rect.x as f32 + rect.w as f32 * 0.5;
+    let cy = rect.y as f32 + rect.h as f32 * 0.5;
+    let r = ((rect.w.min(rect.h) as f32) * 0.27).clamp(5.0, 7.5);
+    // 295-degree circular ring leaving an opening at upper-left for the counterclockwise arrow.
+    draw_aa_arc(pixels, width, height, cx, cy, r, 1.4, -125.0, 300.0, color);
+    // Counterclockwise arrowhead at upper-left tip (~-125 deg).
+    let tip_angle = (-125.0f32).to_radians();
+    let tip_x = cx + r * tip_angle.cos();
+    let tip_y = cy + r * tip_angle.sin();
+    draw_aa_line(pixels, width, height, tip_x, tip_y, tip_x + 3.4, tip_y - 0.5, 1.35, color);
+    draw_aa_line(pixels, width, height, tip_x, tip_y, tip_x + 0.2, tip_y - 3.3, 1.35, color);
+    // Clock hands: vertical minute hand + horizontal-down hour hand.
+    draw_aa_line(pixels, width, height, cx, cy - r * 0.58, cx, cy, 1.35, color);
+    draw_aa_line(pixels, width, height, cx, cy, cx + r * 0.48, cy + r * 0.22, 1.35, color);
+}
+
+/// Draws a crisp antialiased trash-can clear icon centered in `rect`.
+pub(crate) fn draw_trash_icon_aa(
+    pixels: &mut [u8],
+    width: i32,
+    height: i32,
+    rect: Rect,
+    color: [u8; 4],
+) {
+    let cx = rect.x as f32 + rect.w as f32 * 0.5;
+    let cy = rect.y as f32 + rect.h as f32 * 0.5;
+    // Lid + handle
+    draw_aa_line(pixels, width, height, cx - 5.5, cy - 4.0, cx + 5.5, cy - 4.0, 1.3, color);
+    draw_aa_line(pixels, width, height, cx - 2.0, cy - 6.0, cx + 2.0, cy - 6.0, 1.3, color);
+    // Can body
+    draw_aa_line(pixels, width, height, cx - 4.2, cy - 3.5, cx - 3.4, cy + 5.5, 1.25, color);
+    draw_aa_line(pixels, width, height, cx + 4.2, cy - 3.5, cx + 3.4, cy + 5.5, 1.25, color);
+    draw_aa_line(pixels, width, height, cx - 3.4, cy + 5.5, cx + 3.4, cy + 5.5, 1.25, color);
+    // Vertical ribs
+    draw_aa_line(pixels, width, height, cx - 1.4, cy - 1.5, cx - 1.2, cy + 3.8, 1.1, color);
+    draw_aa_line(pixels, width, height, cx + 1.4, cy - 1.5, cx + 1.2, cy + 3.8, 1.1, color);
+}
+
 /// Renders a complete Calculator variant into an RGBA32 framebuffer (`width * height * 4`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_calc_variant_rgba32(
@@ -938,197 +1179,486 @@ pub fn render_calc_variant_rgba32(
         return;
     }
 
-    let mut canvas = Canvas::new(pixels, width as i32, height as i32);
+    let stride_px = width as usize;
+    let iw = width as i32;
+    let ih = height as i32;
 
-    // 1. Window client background.
-    canvas.fill_rect(layout.client_rect, layout.window_bg);
+    {
+        let mut canvas = Canvas::new(pixels, iw, ih);
 
-    // 2. Top chrome (Win32 menubar or UWP/Fluent header bar).
-    canvas.fill_rect(layout.chrome.bar_rect, layout.chrome.bar_bg);
+        // 1. Window client background.
+        canvas.fill_rect(layout.client_rect, layout.window_bg);
+
+        // 2. Top chrome background & dividers.
+        canvas.fill_rect(layout.chrome.bar_rect, layout.chrome.bar_bg);
+        match layout.chrome.kind {
+            CalcChromeKind::ClassicMenuBar => {
+                canvas.draw_hline(
+                    layout.chrome.bar_rect.x,
+                    layout.chrome.bar_rect.right() - 1,
+                    layout.chrome.bar_rect.bottom() - 1,
+                    Rgba::from_hex(0xA0A0A0),
+                );
+            }
+            CalcChromeKind::UwpHeaderBar => {
+                let pill_hover = Rgba::from_hex(0xE6E6E6);
+                let pill_press = Rgba::from_hex(0xDADADA);
+                if let Some(hr) = layout.chrome.hamburger_rect {
+                    if pressed_id == Some(IDC_HAMBURGER) {
+                        canvas.fill_rounded_rect(hr, 4, pill_press);
+                    } else if hovered_id == Some(IDC_HAMBURGER) {
+                        canvas.fill_rounded_rect(hr, 4, pill_hover);
+                    }
+                }
+                if let Some(hist_r) = layout.chrome.history_btn_rect {
+                    if pressed_id == Some(IDC_HISTORY_TOGGLE) {
+                        canvas.fill_rounded_rect(hist_r, 4, pill_press);
+                    } else if hovered_id == Some(IDC_HISTORY_TOGGLE) {
+                        canvas.fill_rounded_rect(hist_r, 4, pill_hover);
+                    }
+                }
+            }
+        }
+
+        // 3. Display readout chrome & memory indicator box.
+        let disp = &layout.display;
+        if disp.bg_top != disp.bg_bottom {
+            canvas.fill_vertical_gradient(disp.rect, disp.bg_top, disp.bg_bottom);
+        } else {
+            canvas.fill_rect(disp.rect, disp.bg_top);
+        }
+        if disp.sunken_3d {
+            canvas.draw_bevel_sunken(disp.rect);
+        } else if disp.border_color != disp.bg_top {
+            canvas.stroke_rect(disp.rect, disp.border_color);
+        }
+        if let Some(mem_r) = disp.memory_indicator_rect {
+            canvas.fill_rect(mem_r, layout.window_bg);
+            canvas.draw_bevel_sunken(mem_r);
+        }
+
+        // 4. Button shapes & borders.
+        for btn in &layout.buttons {
+            let is_pressed = pressed_id == Some(btn.id);
+            let is_hovered = hovered_id == Some(btn.id);
+
+            let (top_c, bot_c) = if is_pressed {
+                (
+                    btn.bg_bottom.lerp(Rgba::from_hex(0x000000), 28),
+                    btn.bg_bottom.lerp(Rgba::from_hex(0x000000), 16),
+                )
+            } else if is_hovered {
+                (btn.hover_bg, btn.hover_bg.lerp(btn.bg_bottom, 64))
+            } else {
+                (btn.bg_top, btn.bg_bottom)
+            };
+
+            let border_c = if is_hovered {
+                btn.hover_border
+            } else {
+                btn.border_color
+            };
+
+            match btn.style {
+                CalcButtonStyle::FlatBlackFrame => {
+                    canvas.fill_rect(btn.rect, top_c);
+                    canvas.stroke_rect(btn.rect, border_c);
+                }
+                CalcButtonStyle::ClassicBevel3D => {
+                    canvas.fill_rect(btn.rect, top_c);
+                    if is_pressed {
+                        canvas.draw_bevel_sunken(btn.rect);
+                    } else {
+                        canvas.draw_bevel_raised(btn.rect);
+                    }
+                }
+                CalcButtonStyle::XpLunaRounded => {
+                    canvas.fill_rounded_vertical_gradient(btn.rect, btn.corner_radius, top_c, bot_c);
+                    canvas.stroke_rounded_rect(btn.rect, btn.corner_radius, border_c);
+                    if is_hovered {
+                        canvas.stroke_rounded_rect(btn.rect.inset(1, 1), 2, btn.hover_border);
+                    }
+                }
+                CalcButtonStyle::AeroGlossy => {
+                    canvas.fill_rounded_vertical_gradient(btn.rect, btn.corner_radius, top_c, bot_c);
+                    let glass_h = (btn.rect.h / 2).max(1);
+                    let glass_rect = Rect::new(
+                        btn.rect.x + 1,
+                        btn.rect.y + 1,
+                        (btn.rect.w - 2).max(1),
+                        glass_h,
+                    );
+                    canvas.fill_rect(glass_rect, Rgba::from_hex_alpha(0xFFFFFF, 72));
+                    canvas.stroke_rounded_rect(btn.rect, btn.corner_radius, border_c);
+                }
+                CalcButtonStyle::MetroFlat => {
+                    canvas.fill_rect(btn.rect, top_c);
+                    canvas.stroke_rect(btn.rect, border_c);
+                }
+                CalcButtonStyle::UwpFlatTile => {
+                    canvas.fill_rect(btn.rect, top_c);
+                    if is_hovered {
+                        canvas.stroke_rect(btn.rect, border_c);
+                    }
+                }
+                CalcButtonStyle::FluentMicaCard => {
+                    if let Some(shadow) = btn.shadow_color {
+                        let sh_y = btn.rect.bottom() - 1;
+                        canvas.draw_hline(
+                            btn.rect.x + btn.corner_radius as i32,
+                            btn.rect.right() - 1 - btn.corner_radius as i32,
+                            sh_y,
+                            shadow,
+                        );
+                    }
+                    canvas.fill_rounded_rect(btn.rect, btn.corner_radius, top_c);
+                    if border_c != top_c {
+                        canvas.stroke_rounded_rect(btn.rect, btn.corner_radius, border_c);
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Crisp TrueType text & antialiased vector icons (replaces blocky 5x7 bitmap text/icons).
+    let bar_fg = rgba_arr(layout.chrome.bar_text);
     match layout.chrome.kind {
         CalcChromeKind::ClassicMenuBar => {
-            canvas.draw_hline(
-                layout.chrome.bar_rect.x,
-                layout.chrome.bar_rect.right() - 1,
-                layout.chrome.bar_rect.bottom() - 1,
-                Rgba::from_hex(0xA0A0A0),
-            );
+            let style = TextStyle::regular(11.0);
+            let lh = text_line_h(style);
             let mut cursor_x = layout.chrome.bar_rect.x + 8;
-            let text_y = layout.chrome.bar_rect.y + (layout.chrome.bar_rect.h - 7).max(0) / 2;
+            let text_y = layout.chrome.bar_rect.y + (layout.chrome.bar_rect.h - lh).max(0) / 2;
             for item in layout.chrome.menu_items {
-                canvas.draw_text(cursor_x, text_y, item, layout.chrome.bar_text, 1);
-                cursor_x += (item.chars().count() as i32) * 6 + 14;
+                let tw = measure_text_px(item, style);
+                draw_text_rgba32(
+                    pixels,
+                    stride_px,
+                    cursor_x,
+                    text_y,
+                    item,
+                    bar_fg,
+                    style,
+                    layout.chrome.bar_rect.right() - 4,
+                );
+                cursor_x += tw + 14;
             }
         }
         CalcChromeKind::UwpHeaderBar => {
             if let Some(hr) = layout.chrome.hamburger_rect {
-                let cx = hr.x + (hr.w - 12).max(0) / 2;
-                let cy = hr.y + (hr.h - 9).max(0) / 2;
-                for row in [0, 4, 8] {
-                    canvas.draw_hline(cx, cx + 11, cy + row, layout.chrome.bar_text);
-                }
+                draw_hamburger_icon_aa(pixels, iw, ih, hr, bar_fg);
             }
             if let Some(tr) = layout.chrome.mode_title_rect {
-                let ty = tr.y + (tr.h - 14).max(0) / 2;
-                canvas.draw_text(tr.x + 2, ty, "Standard", layout.chrome.bar_text, 2);
+                let style = TextStyle::bold(17.0);
+                let lh = text_line_h(style);
+                let ty = tr.y + (tr.h - lh).max(0) / 2;
+                draw_text_rgba32(pixels, stride_px, tr.x + 2, ty, "Standard", bar_fg, style, tr.right());
             }
             if let Some(hist_r) = layout.chrome.history_btn_rect {
-                let cx = hist_r.x + hist_r.w / 2;
-                let cy = hist_r.y + hist_r.h / 2;
-                let box_r = Rect::new(cx - 5, cy - 5, 11, 11);
-                canvas.stroke_rounded_rect(box_r, 4, layout.chrome.bar_text);
-                canvas.draw_vline(cx, cy - 3, cy, layout.chrome.bar_text);
-                canvas.draw_hline(cx, cx + 3, cy, layout.chrome.bar_text);
+                draw_history_icon_aa(pixels, iw, ih, hist_r, bar_fg);
             }
         }
     }
 
-    // 3. Display readout + optional expression history + optional classic memory indicator box.
+    // Display expression history + result digits.
     let disp = &layout.display;
-    if disp.bg_top != disp.bg_bottom {
-        canvas.fill_vertical_gradient(disp.rect, disp.bg_top, disp.bg_bottom);
-    } else {
-        canvas.fill_rect(disp.rect, disp.bg_top);
-    }
-    if disp.sunken_3d {
-        canvas.draw_bevel_sunken(disp.rect);
-    } else if disp.border_color != disp.bg_top {
-        canvas.stroke_rect(disp.rect, disp.border_color);
-    }
-
     if let Some(hist_r) = disp.history_rect {
         if !history_text.is_empty() {
-            let text_w = (history_text.chars().count() as i32) * 6;
-            let tx = (hist_r.right() - text_w - 2).max(hist_r.x);
-            let ty = hist_r.y + (hist_r.h - 7).max(0) / 2;
-            canvas.draw_text(tx, ty, history_text, disp.history_text_color, 1);
+            let h_style = TextStyle::regular((disp.history_font_px as f32).clamp(10.0, 14.0));
+            let tw = measure_text_px(history_text, h_style);
+            let lh = text_line_h(h_style);
+            let tx = (hist_r.right() - tw - 4).max(hist_r.x + 2);
+            let ty = hist_r.y + (hist_r.h - lh).max(0) / 2;
+            draw_text_rgba32(
+                pixels,
+                stride_px,
+                tx,
+                ty,
+                history_text,
+                rgba_arr(disp.history_text_color),
+                h_style,
+                hist_r.right() - 2,
+            );
         }
     }
 
-    let result_scale = if disp.result_font_px >= 36 {
-        3
-    } else if disp.result_font_px >= 20 {
-        2
-    } else {
-        1
-    };
-    let res_char_w = 6 * result_scale;
-    let res_char_h = 7 * result_scale;
-    let res_w = (display_text.chars().count() as i32) * res_char_w;
+    let max_disp_w = (disp.rect.w - 12).max(20);
+    let mut res_px = (disp.result_font_px as f32).clamp(13.0, 38.0);
+    let mut res_style = TextStyle::bold(res_px);
+    while res_px > 13.0 && measure_text_px(display_text, res_style) > max_disp_w {
+        res_px = (res_px - 2.0).max(13.0);
+        res_style = TextStyle::bold(res_px);
+    }
+    let res_w = measure_text_px(display_text, res_style);
+    let res_h = text_line_h(res_style);
     let res_x = (disp.rect.right() - res_w - 6).max(disp.rect.x + 4);
     let res_y = if let Some(hist_r) = disp.history_rect {
-        hist_r.bottom() + (disp.rect.bottom() - hist_r.bottom() - res_char_h).max(0) / 2
+        hist_r.bottom() + (disp.rect.bottom() - hist_r.bottom() - res_h).max(0) / 2
     } else {
-        disp.rect.y + (disp.rect.h - res_char_h).max(0) / 2
+        disp.rect.y + (disp.rect.h - res_h).max(0) / 2
     };
-    canvas.draw_text(res_x, res_y, display_text, disp.text_color, result_scale);
+    draw_text_rgba32(
+        pixels,
+        stride_px,
+        res_x,
+        res_y,
+        display_text,
+        rgba_arr(disp.text_color),
+        res_style,
+        disp.rect.right() - 2,
+    );
 
     if let Some(mem_r) = disp.memory_indicator_rect {
-        canvas.fill_rect(mem_r, layout.window_bg);
-        canvas.draw_bevel_sunken(mem_r);
         if memory_set {
-            let mx = mem_r.x + (mem_r.w - 5).max(0) / 2;
-            let my = mem_r.y + (mem_r.h - 7).max(0) / 2;
-            canvas.draw_text(mx, my, "M", Rgba::from_hex(0x000000), 1);
+            let m_style = TextStyle::bold(11.0);
+            let mw = measure_text_px("M", m_style);
+            let mh = text_line_h(m_style);
+            let mx = mem_r.x + (mem_r.w - mw).max(0) / 2;
+            let my = mem_r.y + (mem_r.h - mh).max(0) / 2;
+            draw_text_rgba32(pixels, stride_px, mx, my, "M", [0, 0, 0, 255], m_style, mem_r.right());
         }
     }
 
-    // 4. Buttons.
+    // Button labels (crisp TrueType).
     for btn in &layout.buttons {
         let is_pressed = pressed_id == Some(btn.id);
         let is_hovered = hovered_id == Some(btn.id);
-
-        let (top_c, bot_c) = if is_pressed {
-            (
-                btn.bg_bottom.lerp(Rgba::from_hex(0x000000), 28),
-                btn.bg_bottom.lerp(Rgba::from_hex(0x000000), 16),
-            )
-        } else if is_hovered {
-            (btn.hover_bg, btn.hover_bg.lerp(btn.bg_bottom, 64))
-        } else {
-            (btn.bg_top, btn.bg_bottom)
-        };
-
-        let border_c = if is_hovered {
-            btn.hover_border
-        } else {
-            btn.border_color
-        };
-
-        match btn.style {
-            CalcButtonStyle::FlatBlackFrame => {
-                canvas.fill_rect(btn.rect, top_c);
-                canvas.stroke_rect(btn.rect, border_c);
-            }
-            CalcButtonStyle::ClassicBevel3D => {
-                canvas.fill_rect(btn.rect, top_c);
-                if is_pressed {
-                    canvas.draw_bevel_sunken(btn.rect);
-                } else {
-                    canvas.draw_bevel_raised(btn.rect);
-                }
-            }
-            CalcButtonStyle::XpLunaRounded => {
-                canvas.fill_rounded_vertical_gradient(btn.rect, btn.corner_radius, top_c, bot_c);
-                canvas.stroke_rounded_rect(btn.rect, btn.corner_radius, border_c);
-                if is_hovered {
-                    canvas.stroke_rounded_rect(btn.rect.inset(1, 1), 2, btn.hover_border);
-                }
-            }
-            CalcButtonStyle::AeroGlossy => {
-                canvas.fill_rounded_vertical_gradient(btn.rect, btn.corner_radius, top_c, bot_c);
-                // Top-half Aero glass reflection highlight.
-                let glass_h = (btn.rect.h / 2).max(1);
-                let glass_rect = Rect::new(
-                    btn.rect.x + 1,
-                    btn.rect.y + 1,
-                    (btn.rect.w - 2).max(1),
-                    glass_h,
-                );
-                canvas.fill_rect(glass_rect, Rgba::from_hex_alpha(0xFFFFFF, 72));
-                canvas.stroke_rounded_rect(btn.rect, btn.corner_radius, border_c);
-            }
-            CalcButtonStyle::MetroFlat => {
-                canvas.fill_rect(btn.rect, top_c);
-                canvas.stroke_rect(btn.rect, border_c);
-            }
-            CalcButtonStyle::UwpFlatTile => {
-                canvas.fill_rect(btn.rect, top_c);
-                if is_hovered {
-                    canvas.stroke_rect(btn.rect, border_c);
-                }
-            }
-            CalcButtonStyle::FluentMicaCard => {
-                if let Some(shadow) = btn.shadow_color {
-                    let sh_y = btn.rect.bottom() - 1;
-                    canvas.draw_hline(
-                        btn.rect.x + btn.corner_radius as i32,
-                        btn.rect.right() - 1 - btn.corner_radius as i32,
-                        sh_y,
-                        shadow,
-                    );
-                }
-                canvas.fill_rounded_rect(btn.rect, btn.corner_radius, top_c);
-                if border_c != top_c {
-                    canvas.stroke_rounded_rect(btn.rect, btn.corner_radius, border_c);
-                }
-            }
-        }
-
         let fg = if layout.edition == CalcEdition::Win10Uwp
             && btn.role == CalcButtonRole::Equals
             && is_hovered
         {
-            Rgba::from_hex(0xFFFFFF)
+            [0xFF, 0xFF, 0xFF, 0xFF]
         } else {
-            btn.text_color
+            rgba_arr(btn.text_color)
         };
-
-        let label_len = btn.label.chars().count() as i32;
-        let label_w = label_len * 6 - 1;
+        let is_digit = btn.role == CalcButtonRole::Digit;
+        let base_sz = if btn.rect.h >= 40 {
+            if is_digit { 15.0 } else { 13.0 }
+        } else if btn.rect.h >= 28 {
+            if is_digit { 13.0 } else { 11.5 }
+        } else {
+            10.5
+        };
+        let style = if is_digit || btn.role == CalcButtonRole::Equals {
+            TextStyle::bold(base_sz)
+        } else {
+            TextStyle::regular(base_sz)
+        };
+        let lw = measure_text_px(btn.label, style);
+        let lh = text_line_h(style);
         let shift = if is_pressed { 1 } else { 0 };
-        let tx = btn.rect.x + (btn.rect.w - label_w).max(0) / 2 + shift;
-        let ty = btn.rect.y + (btn.rect.h - 7).max(0) / 2 + shift;
-        canvas.draw_text(tx, ty, btn.label, fg, 1);
+        let tx = btn.rect.x + (btn.rect.w - lw).max(0) / 2 + shift;
+        let ty = btn.rect.y + (btn.rect.h - lh).max(0) / 2 + shift;
+        draw_text_rgba32(
+            pixels,
+            stride_px,
+            tx,
+            ty,
+            btn.label,
+            fg,
+            style,
+            btn.rect.right() - 1,
+        );
+    }
+}
+
+/// Interactive hit result inside the Calculator History flyout panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryPanelHit {
+    Entry(usize),
+    Clear,
+    InsidePanel,
+    Outside,
+}
+
+/// Computed pixel geometry for the Calculator History flyout overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalcHistoryPanelLayout {
+    pub panel_rect: Rect,
+    pub entry_rects: Vec<(usize, Rect)>,
+    pub clear_btn_rect: Option<Rect>,
+}
+
+impl CalcHistoryPanelLayout {
+    pub fn hit_test(&self, x: i32, y: i32) -> HistoryPanelHit {
+        if let Some(cr) = self.clear_btn_rect {
+            if cr.contains_point(x, y) {
+                return HistoryPanelHit::Clear;
+            }
+        }
+        for &(idx, r) in &self.entry_rects {
+            if r.contains_point(x, y) {
+                return HistoryPanelHit::Entry(idx);
+            }
+        }
+        if self.panel_rect.contains_point(x, y) {
+            HistoryPanelHit::InsidePanel
+        } else {
+            HistoryPanelHit::Outside
+        }
+    }
+}
+
+/// Computes responsive pixel geometry for the History flyout panel covering the keypad zone.
+pub fn compute_calc_history_panel_layout(
+    layout: &CalcLayout,
+    entry_count: usize,
+) -> CalcHistoryPanelLayout {
+    let top = layout.display.rect.bottom().min(layout.client_rect.y + layout.client_rect.h / 3);
+    let panel_rect = Rect::new(
+        layout.client_rect.x,
+        top,
+        layout.client_rect.w,
+        (layout.client_rect.bottom() - top).max(60),
+    );
+    let footer_h = 34;
+    let header_h = 26;
+    let list_top = panel_rect.y + header_h + 4;
+    let list_bottom = panel_rect.bottom() - footer_h - 4;
+    let row_h = 44;
+    let mut entry_rects = Vec::new();
+    let mut y = list_top;
+    for i in 0..entry_count {
+        if y + row_h > list_bottom {
+            break;
+        }
+        entry_rects.push((i, Rect::new(panel_rect.x + 8, y, (panel_rect.w - 16).max(20), row_h)));
+        y += row_h + 4;
+    }
+    let clear_btn_rect = if entry_count > 0 {
+        Some(Rect::new(
+            panel_rect.right() - 38,
+            panel_rect.bottom() - footer_h + 2,
+            30,
+            28,
+        ))
+    } else {
+        None
+    };
+    CalcHistoryPanelLayout {
+        panel_rect,
+        entry_rects,
+        clear_btn_rect,
+    }
+}
+
+/// Renders Calculator plus an optional interactive History flyout panel showing
+/// `(expression, result)` entries and a crisp AA Clear button.
+#[allow(clippy::too_many_arguments)]
+pub fn render_calc_variant_with_history_rgba32(
+    layout: &CalcLayout,
+    display_text: &str,
+    history_text: &str,
+    history_open: bool,
+    history_entries: &[(String, String)],
+    hovered_id: Option<u16>,
+    pressed_id: Option<u16>,
+    hovered_history_idx: Option<usize>,
+    memory_set: bool,
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+) {
+    render_calc_variant_rgba32(
+        layout,
+        display_text,
+        history_text,
+        hovered_id,
+        pressed_id,
+        memory_set,
+        pixels,
+        width,
+        height,
+    );
+    if !history_open {
+        return;
+    }
+
+    let stride_px = width as usize;
+    let iw = width as i32;
+    let ih = height as i32;
+    let panel = compute_calc_history_panel_layout(layout, history_entries.len());
+
+    {
+        let mut canvas = Canvas::new(pixels, iw, ih);
+        // Elevated flyout surface with subtle top border.
+        canvas.fill_rect(panel.panel_rect, Rgba::from_hex(0xF9F9F9));
+        canvas.draw_hline(
+            panel.panel_rect.x,
+            panel.panel_rect.right() - 1,
+            panel.panel_rect.y,
+            Rgba::from_hex(0xD4D4D4),
+        );
+        for &(idx, r) in &panel.entry_rects {
+            if hovered_history_idx == Some(idx) {
+                canvas.fill_rounded_rect(r, 4, Rgba::from_hex(0xEAEAEA));
+            }
+        }
+        if let Some(cr) = panel.clear_btn_rect {
+            if hovered_id == Some(IDC_HISTORY_CLEAR) {
+                canvas.fill_rounded_rect(cr, 4, Rgba::from_hex(0xE6E6E6));
+            }
+        }
+    }
+
+    // Header title
+    let hdr_style = TextStyle::bold(12.0);
+    draw_text_rgba32(
+        pixels,
+        stride_px,
+        panel.panel_rect.x + 12,
+        panel.panel_rect.y + 7,
+        "History",
+        [0x1A, 0x1A, 0x1A, 0xFF],
+        hdr_style,
+        panel.panel_rect.right() - 12,
+    );
+
+    if history_entries.is_empty() {
+        let empty_style = TextStyle::regular(12.0);
+        draw_text_rgba32(
+            pixels,
+            stride_px,
+            panel.panel_rect.x + 12,
+            panel.panel_rect.y + 38,
+            "There's no history yet",
+            [0x66, 0x66, 0x66, 0xFF],
+            empty_style,
+            panel.panel_rect.right() - 12,
+        );
+    } else {
+        let expr_style = TextStyle::regular(11.0);
+        let val_style = TextStyle::bold(16.0);
+        for &(idx, r) in &panel.entry_rects {
+            if let Some((expr, val)) = history_entries.get(idx) {
+                let ew = measure_text_px(expr, expr_style);
+                let ex = (r.right() - ew - 8).max(r.x + 4);
+                draw_text_rgba32(
+                    pixels,
+                    stride_px,
+                    ex,
+                    r.y + 4,
+                    expr,
+                    [0x66, 0x66, 0x66, 0xFF],
+                    expr_style,
+                    r.right() - 4,
+                );
+                let vw = measure_text_px(val, val_style);
+                let vx = (r.right() - vw - 8).max(r.x + 4);
+                draw_text_rgba32(
+                    pixels,
+                    stride_px,
+                    vx,
+                    r.y + 20,
+                    val,
+                    [0x11, 0x11, 0x11, 0xFF],
+                    val_style,
+                    r.right() - 4,
+                );
+            }
+        }
+    }
+
+    if let Some(cr) = panel.clear_btn_rect {
+        draw_trash_icon_aa(pixels, iw, ih, cr, [0x22, 0x22, 0x22, 0xFF]);
     }
 }

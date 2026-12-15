@@ -44,6 +44,9 @@ const portModule = /\/src\/xfce\/(?!screenshooter\/|fastfetch\/(?:tests|tools)\/
 // so electron -> d.[hash].js and e.[hash].js -> electron -> d.[hash].js stay
 // strictly acyclic for tooling/immutable-assets dependencyOrder.
 const electronModule = /\/src\/electron\/(?!wispNet\.ts$)/;
+const stompRealmAdapterModule = /\/src\/runtime\/stompRealmAdapter\.ts$/;
+const stompRealmCoreModule = /\/src\/runtime\/stompRealmCore\.ts$/;
+const stompViewportModule = /\/src\/runtime\/stompViewport\.ts$/;
 const gitModule = /\/node_modules\/isomorphic-git\//;
 const entryOnlyModule = /(?:\/src\/pages\/index\.astro|\/src\/dom\/(?:desktop|apps)\.ts$)/;
 // Separate-origin vibeDOS host page and emulator runtime stay out of the main
@@ -213,6 +216,9 @@ export default defineConfig({
 											!textModule.test(id) &&
 											!portModule.test(id) &&
 											!electronModule.test(id) &&
+											!stompRealmAdapterModule.test(id) &&
+											!stompRealmCoreModule.test(id) &&
+											!stompViewportModule.test(id) &&
 											!gitModule.test(id) &&
 											!vibeDosBrotliModule.test(id) &&
 											!vibeDosHostModule.test(id) &&
@@ -220,6 +226,9 @@ export default defineConfig({
 											!entryOnlyModule.test(id),
 										priority: 2,
 									},
+									{name: 'stomp-realm-core', test: stompRealmCoreModule, priority: 3},
+									{name: 'stomp-viewport', test: stompViewportModule, priority: 3},
+									{name: 'stomp-realm-adapter', test: stompRealmAdapterModule, priority: 3},
 									{name: 'electron', test: electronModule, priority: 1},
 								],
 							},

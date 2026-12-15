@@ -252,6 +252,7 @@ fn native_app_to_recomp_id(app: NativeAppKind, edition: WindowsEdition) -> Optio
         {
             Some(RecompAppId::Settings)
         }
+        NativeAppKind::DevCpp => Some(RecompAppId::DevCpp),
         _ => None,
     }
 }
@@ -546,6 +547,7 @@ pub enum NativeAppKind {
     FileProperties,
     TurnOffComputer,
     HelpAndSupport,
+    DevCpp,
 }
 
 impl NativeAppKind {
@@ -620,6 +622,7 @@ impl NativeAppKind {
                 WindowsEdition::WinXp => "Help and Support Center",
                 _ => "Windows Help",
             },
+            Self::DevCpp => "Dev-C++ 4.9.9.2",
         }
     }
 
@@ -650,7 +653,20 @@ impl NativeAppKind {
             Self::FileProperties => "explorer.exe",
             Self::TurnOffComputer => "explorer.exe",
             Self::HelpAndSupport => "helppane.exe",
+            Self::DevCpp => "devcpp.exe",
         }
+    }
+
+    fn is_resizable(self) -> bool {
+        !matches!(
+            self,
+            Self::RunDialog
+                | Self::AboutWindows
+                | Self::FolderOptions
+                | Self::TaskbarProperties
+                | Self::FileProperties
+                | Self::TurnOffComputer
+        )
     }
 }
 
@@ -2872,6 +2888,7 @@ struct NativeWindow {
     bounds: DwmRect,
     pre_snap_bounds: Option<DwmRect>,
     pre_max_bounds: Option<DwmRect>,
+    resizable: bool,
     minimized: bool,
     cmd_lines: Vec<String>,
     cmd_input: String,
@@ -3360,7 +3377,8 @@ fn text_gamma_luts() -> &'static ([u8; 256], [u8; 256]) {
     LUTS.get_or_init(|| {
         let mut classic_xp = [0u8; 256];
         let mut modern = [0u8; 256];
-        for i in 1..256 {
+        // Drop sub-threshold fringe coverages (1..4) so gamma boosting never leaves stray edge pixels.
+        for i in 4..256 {
             let n = i as f32 / 255.0;
             classic_xp[i] = (n.powf(0.68) * 255.0).round().clamp(0.0, 255.0) as u8;
             modern[i] = (n.powf(0.80) * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -3665,7 +3683,7 @@ fn draw_text_shadow_gaussian_ft(
                         continue;
                     }
                     let a = line_shadow[row + sx];
-                    if a > 0 {
+                    if a > 2 {
                         surf.blend_pixel(px_x, py, Rgba8::new(sc.r, sc.g, sc.b, a));
                     }
                 }
@@ -3675,7 +3693,8 @@ fn draw_text_shadow_gaussian_ft(
 
     // Pass 3: Blit all foreground glyphs on top of the completed line shadow.
     let (lut_classic_xp, lut_modern) = text_gamma_luts();
-    let use_classic_xp = style.is_aliased()
+    let is_aliased = style.is_aliased();
+    let use_classic_xp = is_aliased
         || matches!(
             style,
             FontStyle::TahomaRegular
@@ -3696,7 +3715,11 @@ fn draw_text_shadow_gaussian_ft(
                     continue;
                 }
                 let raw_cov = g.cov[(yy * g.w + xx) as usize];
-                let cov = cov_lut[raw_cov as usize];
+                let cov = if is_aliased {
+                    if raw_cov >= 128 { 255 } else { 0 }
+                } else {
+                    cov_lut[raw_cov as usize]
+                };
                 if cov != 0 {
                     let a = ((cov as u32 * col.a as u32 + 127) / 255) as u8;
                     if a > 0 {
@@ -4189,6 +4212,7 @@ pub struct NativeWinEngine {
     has_ticked: bool,
     prev_buttons: u8,
     drag_win: Option<(u32, i32, i32)>,
+    resize_win: Option<(u32, u8, i32, i32, DwmRect)>,
     captured_caption_btn: Option<(u32, CaptionBtn)>,
     captured_start_btn: bool,
     captured_calc_btn: Option<(u32, &'static str)>,
@@ -4196,6 +4220,7 @@ pub struct NativeWinEngine {
     clipboard_text: String,
     paint_drag: Option<(u32, bool)>,
     last_clicked_icon: Option<u32>,
+    last_clicked_icon_time: Option<Instant>,
     shift_down: bool,
     ctrl_down: bool,
     alt_down: bool,
@@ -4584,6 +4609,7 @@ impl NativeWinEngine {
             has_ticked: false,
             prev_buttons: 0,
             drag_win: None,
+            resize_win: None,
             captured_caption_btn: None,
             captured_start_btn: false,
             captured_calc_btn: None,
@@ -4591,6 +4617,7 @@ impl NativeWinEngine {
             clipboard_text: String::new(),
             paint_drag: None,
             last_clicked_icon: None,
+            last_clicked_icon_time: None,
             shift_down: false,
             ctrl_down: false,
             alt_down: false,
@@ -5213,6 +5240,14 @@ impl NativeWinEngine {
                 category: SearchMatchCategory::App,
                 icon_app: NativeAppKind::PowerShell,
                 target: SearchActionTarget::App(NativeAppKind::PowerShell),
+            },
+            SearchEntry {
+                title: "Dev-C++",
+                subtitle: "devcpp.exe",
+                keywords: "devcpp dev-cpp dev-c++ bloodshed ide c++ compiler mingw",
+                category: SearchMatchCategory::App,
+                icon_app: NativeAppKind::DevCpp,
+                target: SearchActionTarget::App(NativeAppKind::DevCpp),
             },
             SearchEntry {
                 title: "WordPad",
@@ -6230,7 +6265,9 @@ impl NativeWinEngine {
                 ("Paint", false, "paint", PopupMenuAction::OpenApp(NativeAppKind::Paint)),
                 ("Calculator", false, "calc", PopupMenuAction::OpenApp(NativeAppKind::Calculator)),
                 ("Windows Explorer", false, "explorer", PopupMenuAction::OpenApp(NativeAppKind::Explorer)),
-                ("WordPad", false, "notepad", PopupMenuAction::OpenApp(NativeAppKind::WordPad)),
+                ("WordPad", false, "wordpad", PopupMenuAction::OpenApp(NativeAppKind::WordPad)),
+                ("Task Manager", false, "taskmgr", PopupMenuAction::OpenApp(NativeAppKind::TaskManager)),
+                ("Dev-C++", false, "devcpp", PopupMenuAction::OpenApp(NativeAppKind::DevCpp)),
             ],
             ClassicStartSubmenu::Settings => vec![
                 ("Control Panel", false, "cpl", PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel)),
@@ -6612,6 +6649,7 @@ impl NativeWinEngine {
                 }
             }
             NativeAppKind::HelpAndSupport => (600, 440),
+            NativeAppKind::DevCpp => (820, 560),
         };
         let w = dw.min(self.width as i32 - 8).max(240);
         let h = dh.min(work_h - 8).max(156);
@@ -6718,6 +6756,7 @@ impl NativeWinEngine {
             bounds: DwmRect::new(x, y, w, h),
             pre_snap_bounds: None,
             pre_max_bounds: None,
+            resizable: app.is_resizable(),
             minimized: false,
             cmd_lines,
             cmd_input: String::new(),
@@ -9274,6 +9313,31 @@ impl NativeWinEngine {
             }
             self.focus_window(id);
 
+            // Interactive 8-edge border resize for resizable non-maximized windows (including Task Manager).
+            let can_resize = self
+                .windows
+                .iter()
+                .find(|w| w.id == id)
+                .is_some_and(|w| w.resizable && w.pre_max_bounds.is_none());
+            if can_resize {
+                let border = 6;
+                let mut edge: u8 = 0;
+                if x < bounds.x + border {
+                    edge |= 1; // left
+                } else if x >= bounds.right() - border {
+                    edge |= 2; // right
+                }
+                if y < bounds.y + border {
+                    edge |= 4; // top
+                } else if y >= bounds.bottom() - border {
+                    edge |= 8; // bottom
+                }
+                if edge != 0 {
+                    self.resize_win = Some((id, edge, x, y, bounds));
+                    return;
+                }
+            }
+
             // Win11 Explorer tab bar '+' button in titlebar
             if app == NativeAppKind::Explorer && self.edition == WindowsEdition::Win11 {
                 let plus_rect = DwmRect::new(bounds.x + 218, bounds.y + 6, 26, 22);
@@ -9402,6 +9466,7 @@ impl NativeWinEngine {
         self.sync_shortcuts_from_mgr();
         if hit_icon.is_none() {
             self.last_clicked_icon = None;
+            self.last_clicked_icon_time = None;
             self.focused_win = None;
         }
     }
@@ -10663,9 +10728,11 @@ impl NativeWinEngine {
             "bliss" => WallpaperPreset::Bliss,
             "azul" => WallpaperPreset::Azul,
             "autumn" => WallpaperPreset::Autumn,
-            "harmony" => WallpaperPreset::HarmonyWin7,
-            "hero" => WallpaperPreset::HeroWin10,
-            "bloom" => WallpaperPreset::BloomWin11,
+            "win7_harmony" | "harmony" => WallpaperPreset::HarmonyWin7,
+            "win81_lines" => WallpaperPreset::LinesAndColorsWin81,
+            "win10_hero" | "hero" => WallpaperPreset::HeroWin10,
+            "win11_bloom" | "bloom" => WallpaperPreset::BloomWin11,
+            "win2k_blue" => WallpaperPreset::Win2000Blue,
             "none" => WallpaperPreset::None,
             _ => WallpaperPreset::TealClassic,
         };
@@ -11897,6 +11964,7 @@ impl NativeWinEngine {
             ("Calculator", NativeAppKind::Calculator),
             ("WordPad", NativeAppKind::WordPad),
             ("Task Manager", NativeAppKind::TaskManager),
+            ("Dev-C++", NativeAppKind::DevCpp),
             ("Registry Editor", NativeAppKind::Regedit),
             ("Display Properties", NativeAppKind::DisplaySettings),
             ("Folder Options", NativeAppKind::FolderOptions),
@@ -12441,6 +12509,10 @@ impl NativeWinEngine {
             "shutdown" => {
                 self.open_app(NativeAppKind::TurnOffComputer);
                 Some("Turn off computer")
+            }
+            "devcpp" | "dev-cpp" | "dev-c++" | "dev c++" | "devcpp.exe" => {
+                self.open_app(NativeAppKind::DevCpp);
+                Some("Dev-C++")
             }
             _ => None,
         }
@@ -13040,6 +13112,11 @@ impl NativeWinEngine {
             NativeAppKind::AboutWindows | NativeAppKind::DxDiag | NativeAppKind::HelpAndSupport => {
                 self.assets.icon_computer.as_ref().or(self.assets.icon_start_flag.as_ref())
             }
+            NativeAppKind::DevCpp => self
+                .assets
+                .icon_notepad
+                .as_ref()
+                .or(self.assets.icon_cmd.as_ref()),
         }
     }
 
@@ -13051,7 +13128,9 @@ impl NativeWinEngine {
             NativeAppKind::Notepad => self.assets.icon_16(&["notepad"]),
             NativeAppKind::WordPad => self.assets.icon_16(&["wordpad", "notepad"]),
             NativeAppKind::Explorer => self.assets.icon_16(&["explorer", "folder"]),
-            NativeAppKind::TaskManager | NativeAppKind::PerfMon => self.assets.icon_16(&["taskmgr"]),
+            NativeAppKind::TaskManager | NativeAppKind::PerfMon => {
+                self.assets.icon_16(&["taskmgr", "task-manager"])
+            }
             NativeAppKind::ProgramManager | NativeAppKind::MsDosExecutive | NativeAppKind::MsInfo32 => {
                 self.assets.icon_16(&["progman", "computer"])
             }
@@ -13082,6 +13161,7 @@ impl NativeWinEngine {
             NativeAppKind::AboutWindows | NativeAppKind::DxDiag | NativeAppKind::HelpAndSupport => {
                 self.assets.icon_16(&["computer", "information"])
             }
+            NativeAppKind::DevCpp => self.assets.icon_16(&["devcpp", "notepad", "cmd"]),
         };
         small.or_else(|| self.sprite_for_app(app))
     }
@@ -14508,6 +14588,19 @@ impl NativeWinEngine {
             }
             NativeAppKind::HelpAndSupport => {
                 self.draw_help_and_support_client(surf, win, client);
+            }
+            NativeAppKind::DevCpp => {
+                surf.fill_rect(client, Rgba8::new(240, 240, 240, 255));
+                draw_text_ft(
+                    surf,
+                    client.x + 12,
+                    client.y + 12,
+                    FontStyle::UiRegular,
+                    12.0,
+                    "Dev-C++ 4.9.9.2",
+                    Rgba8::new(24, 24, 24, 255),
+                    client.right() - 8,
+                );
             }
             NativeAppKind::Regedit => {
                 self.draw_regedit_client(surf, win, client);
@@ -22079,16 +22172,16 @@ impl NativeWinEngine {
                     (DwmRect::new(tx + 234, menu.y + 40, 110, 96), accent, "Notepad", self.assets.icon_notepad.as_ref()),
                     (DwmRect::new(tx, menu.y + 142, 110, 96), accent, "Calculator", self.assets.icon_calc.as_ref()),
                     (DwmRect::new(tx + 116, menu.y + 142, 112, 96), accent, "Paint", self.assets.icon_mspaint.as_ref()),
-                    (DwmRect::new(tx + 234, menu.y + 142, 110, 96), accent_dark, "WordPad", self.assets.icon_notepad.as_ref()),
+                    (DwmRect::new(tx + 234, menu.y + 142, 110, 96), accent_dark, "WordPad", self.sprite_for_app(NativeAppKind::WordPad)),
                 ];
                 let ey = menu.y + 274;
                 draw_text_ft(surf, tx, menu.y + 250, FontStyle::UiRegular, 12.5, "Explore", Rgba8::new(232, 236, 244, 255), menu.right() - 12);
                 let explore_tiles: [(DwmRect, Rgba8, &str, Option<&RgbaSprite>); 5] = [
-                    (DwmRect::new(tx, ey, 110, 92), accent, "Command Prompt", self.assets.icon_cmd.as_ref()),
-                    (DwmRect::new(tx + 116, ey, 112, 92), accent_dark, "PowerShell", self.assets.icon_cmd.as_ref()),
+                    (DwmRect::new(tx, ey, 110, 92), accent, "Command Prompt", self.sprite_for_app(NativeAppKind::CmdPrompt)),
+                    (DwmRect::new(tx + 116, ey, 112, 92), accent_dark, "PowerShell", self.sprite_for_app(NativeAppKind::PowerShell)),
                     (DwmRect::new(tx + 234, ey, 110, 92), accent, "Control Panel", self.assets.icon_control_panel.as_ref()),
-                    (DwmRect::new(tx, ey + 98, 228, 78), accent, "Task Manager", self.assets.icon_taskmgr.as_ref()),
-                    (DwmRect::new(tx + 234, ey + 98, 110, 78), accent_dark, "Registry Editor", self.assets.icon_settings.as_ref().or(self.assets.icon_control_panel.as_ref())),
+                    (DwmRect::new(tx, ey + 98, 228, 78), accent, "Task Manager", self.sprite_for_app(NativeAppKind::TaskManager)),
+                    (DwmRect::new(tx + 234, ey + 98, 110, 78), accent_dark, "Registry Editor", self.sprite_for_app(NativeAppKind::Regedit)),
                 ];
                 for (tr, bg, label, sp) in glance_tiles.into_iter().chain(explore_tiles.into_iter()) {
                     surf.fill_rect(tr, bg);
@@ -22724,6 +22817,9 @@ impl NativeWinEngine {
                             "cmd" => self.assets.icon_cmd.as_ref(),
                             "browser" => self.assets.icon_browser.as_ref(),
                             "notepad" => self.assets.icon_notepad.as_ref(),
+                            "wordpad" => self.sprite_for_app(NativeAppKind::WordPad),
+                            "taskmgr" => self.sprite_for_app(NativeAppKind::TaskManager),
+                            "devcpp" => self.sprite_for_app(NativeAppKind::DevCpp),
                             "paint" => self.assets.icon_mspaint.as_ref(),
                             "calc" => self.assets.icon_calc.as_ref(),
                             "explorer" => self.assets.icon_explorer.as_ref(),
@@ -24001,7 +24097,36 @@ impl Engine for NativeWinEngine {
                     }
                 }
             } else if left_now && left_prev {
-                if let Some((win_id, mut ox, mut oy)) = self.drag_win {
+                if let Some((win_id, edge, sx, sy, orig)) = self.resize_win {
+                    let work_h = (self.height as i32 - self.taskbar_height()).max(160);
+                    let dx = self.mouse_x - sx;
+                    let dy = self.mouse_y - sy;
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                        let min_w = 240;
+                        let min_h = 156;
+                        let mut nx = orig.x;
+                        let mut ny = orig.y;
+                        let mut nw = orig.w;
+                        let mut nh = orig.h;
+                        if (edge & 1) != 0 {
+                            let max_dx = (orig.w - min_w).max(0);
+                            let clamped_dx = dx.clamp(-orig.x, max_dx);
+                            nx = orig.x + clamped_dx;
+                            nw = orig.w - clamped_dx;
+                        } else if (edge & 2) != 0 {
+                            nw = (orig.w + dx).clamp(min_w, (self.width as i32 - orig.x).max(min_w));
+                        }
+                        if (edge & 4) != 0 {
+                            let max_dy = (orig.h - min_h).max(0);
+                            let clamped_dy = dy.clamp(-orig.y, max_dy);
+                            ny = orig.y + clamped_dy;
+                            nh = orig.h - clamped_dy;
+                        } else if (edge & 8) != 0 {
+                            nh = (orig.h + dy).clamp(min_h, (work_h - orig.y).max(min_h));
+                        }
+                        w.bounds = DwmRect::new(nx, ny, nw, nh);
+                    }
+                } else if let Some((win_id, mut ox, mut oy)) = self.drag_win {
                     let work_h = (self.height as i32 - self.taskbar_height()).max(120);
                     if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
                         // Maximized/snapped titlebar tear-off restore drag: once dragged >= 4px,
@@ -24074,11 +24199,17 @@ impl Engine for NativeWinEngine {
                     }
                 } else if self.desktop_icon_mgr.drag_state.is_some() {
                     self.desktop_icon_mgr.update_drag(self.mouse_x, self.mouse_y);
+                    if self.desktop_icon_mgr.drag_ghost_offset().is_some() {
+                        // Once an icon drag crosses the drag threshold, suppress double-click launch.
+                        self.last_clicked_icon = None;
+                        self.last_clicked_icon_time = None;
+                    }
                     self.sync_shortcuts_from_mgr();
                 }
             }
         } else if (!left_now && left_prev) || (!right_now && right_prev) {
             if !left_now && left_prev {
+                self.resize_win = None;
                 if let Some(drag) = self.active_scrollbar_drag.take() {
                     if let Some(w) = self.windows.iter_mut().find(|w| w.id == drag.win_id) {
                         match drag.orientation {
@@ -24115,14 +24246,22 @@ impl Engine for NativeWinEngine {
                     self.desktop_icon_mgr.end_drag(self.mouse_x, self.mouse_y, self.width as i32, work_h);
                     self.sync_shortcuts_from_mgr();
                     if let Some(icon_id) = click_icon_id {
-                        if self.last_clicked_icon == Some(icon_id as u32) {
+                        let now = Instant::now();
+                        let is_dbl = self.last_clicked_icon == Some(icon_id as u32)
+                            && self
+                                .last_clicked_icon_time
+                                .is_some_and(|t| now.duration_since(t) <= std::time::Duration::from_millis(500));
+                        if is_dbl {
                             self.last_clicked_icon = None;
+                            self.last_clicked_icon_time = None;
                             self.open_desktop_icon(icon_id);
                         } else {
                             self.last_clicked_icon = Some(icon_id as u32);
+                            self.last_clicked_icon_time = Some(now);
                         }
                     } else {
                         self.last_clicked_icon = None;
+                        self.last_clicked_icon_time = None;
                     }
                 }
                 self.captured_start_btn = false;
@@ -24238,8 +24377,11 @@ impl Engine for NativeWinEngine {
                 self.desktop_icon_mgr.hovered_id = None;
             }
 
-            // Scrollbar hover tracking across scrollable windows
-            self.update_scrollbar_hover();
+            // Scrollbar hover tracking across scrollable windows (blocked while a menu/submenu is open)
+            let menu_occluding = self.popup_menu.is_some() || self.popup_submenu.is_some();
+            if !menu_occluding {
+                self.update_scrollbar_hover();
+            }
 
             // Classic Start Menu cascading submenu hover tracking
             if self.is_start_menu_open() && self.is_classic_start_menu() {
@@ -24253,7 +24395,7 @@ impl Engine for NativeWinEngine {
                     }
                 }
             }
-            if self.edition == WindowsEdition::Win11 && self.drag_win.is_none() {
+            if self.edition == WindowsEdition::Win11 && self.drag_win.is_none() && !menu_occluding {
             // Win 11 Snap Layouts: hovering over a window's Maximize button opens the 6-grid flyout
             let top_max = self
                 .windows
@@ -24378,6 +24520,20 @@ impl Engine for NativeWinEngine {
         } else {
             frame.pixels.copy_from_slice(&self.wallpaper.pixels);
         }
+        // Block hover propagation to underlying Explorer/desktop/taskbar UI when pointer is over an open menu or submenu.
+        let over_open_menu = self
+            .popup_menu
+            .as_ref()
+            .is_some_and(|m| m.rect().contains(self.mouse_x, self.mouse_y))
+            || self
+                .popup_submenu
+                .as_ref()
+                .is_some_and(|(_, m)| m.rect().contains(self.mouse_x, self.mouse_y));
+        let saved_mouse = (self.mouse_x, self.mouse_y);
+        if over_open_menu {
+            self.mouse_x = i32::MIN / 2;
+            self.mouse_y = i32::MIN / 2;
+        }
         self.draw_desktop_icons(&mut frame);
         self.draw_windows(&mut frame);
         if self.aero_snap_state.visible && self.aero_snap_state.active_zone.is_active() {
@@ -24405,6 +24561,10 @@ impl Engine for NativeWinEngine {
         // Draw taskbar before Start Menu so Win7/Vista Aero Glass taskbar blur samples
         // wallpaper/windows instead of bleeding the dark Start Menu into y >= taskbar_y.
         self.draw_taskbar(&mut frame);
+        if over_open_menu {
+            self.mouse_x = saved_mouse.0;
+            self.mouse_y = saved_mouse.1;
+        }
         self.draw_start_menu(&mut frame);
         self.draw_search_flyout(&mut frame);
         self.draw_taskbar_hover_preview(&mut frame);
@@ -24792,11 +24952,45 @@ fn build_wallpaper_with_override(
         return build_wallpaper(edition, width, height, assets);
     };
     let bg_col = Rgba8::new(bg[0], bg[1], bg[2], 255);
+    let apply_sprite_wallpaper = |wp: &RgbaSprite| -> Surface {
+        let mut s = Surface::new(width, height, bg_col);
+        match pos {
+            WallpaperPosition::Stretch => {
+                let scaled = wp.resize_cover(width, height);
+                return Surface { width: scaled.width, height: scaled.height, pixels: scaled.pixels };
+            }
+            WallpaperPosition::Center => {
+                let dx = (width as i32 - wp.width as i32) / 2;
+                let dy = (height as i32 - wp.height as i32) / 2;
+                blit_sprite_scaled(&mut s, wp, dx, dy, wp.width, wp.height);
+            }
+            WallpaperPosition::Tile => {
+                let tw = wp.width.max(1) as i32;
+                let th = wp.height.max(1) as i32;
+                let mut y = 0;
+                while y < height as i32 {
+                    let mut x = 0;
+                    while x < width as i32 {
+                        blit_sprite_scaled(&mut s, wp, x, y, wp.width, wp.height);
+                        x += tw;
+                    }
+                    y += th;
+                }
+            }
+        }
+        s
+    };
     match preset {
         WallpaperPreset::None => Surface::new(width, height, bg_col),
         WallpaperPreset::TealClassic => Surface::new(width, height, Rgba8::new(0, 128, 128, 255)),
         WallpaperPreset::Win2000Blue => Surface::new(width, height, Rgba8::new(58, 110, 165, 255)),
-        WallpaperPreset::HarmonyWin7 => Surface::win7_harmony_wallpaper(width, height),
+        WallpaperPreset::HarmonyWin7 => {
+            if let Some(wp) = WindowsAssetPack::load_wallpaper_file("win7-img0.jpg") {
+                apply_sprite_wallpaper(&wp)
+            } else {
+                Surface::win7_harmony_wallpaper(width, height)
+            }
+        }
         WallpaperPreset::Azul => {
             let mut s = Surface::new(width, height, bg_col);
             fill_vgradient(&mut s, DwmRect::new(0, 0, width as i32, height as i32), Rgba8::new(16, 98, 198, 255), Rgba8::new(112, 196, 248, 255));
@@ -24808,48 +25002,37 @@ fn build_wallpaper_with_override(
             s
         }
         WallpaperPreset::HeroWin10 => {
-            let mut s = Surface::new(width, height, bg_col);
-            fill_vgradient(&mut s, DwmRect::new(0, 0, width as i32, height as i32), Rgba8::new(8, 28, 66, 255), Rgba8::new(24, 108, 196, 255));
-            s
+            if let Some(wp) = WindowsAssetPack::load_wallpaper_file("win10-img0.jpg") {
+                apply_sprite_wallpaper(&wp)
+            } else {
+                let mut s = Surface::new(width, height, bg_col);
+                fill_vgradient(&mut s, DwmRect::new(0, 0, width as i32, height as i32), Rgba8::new(8, 28, 66, 255), Rgba8::new(24, 108, 196, 255));
+                s
+            }
         }
         WallpaperPreset::BloomWin11 => {
-            let mut s = Surface::new(width, height, bg_col);
-            fill_vgradient(&mut s, DwmRect::new(0, 0, width as i32, height as i32), Rgba8::new(14, 48, 118, 255), Rgba8::new(98, 172, 248, 255));
-            s
+            if let Some(wp) = WindowsAssetPack::load_wallpaper_file("win11-img0.jpg") {
+                apply_sprite_wallpaper(&wp)
+            } else {
+                let mut s = Surface::new(width, height, bg_col);
+                fill_vgradient(&mut s, DwmRect::new(0, 0, width as i32, height as i32), Rgba8::new(14, 48, 118, 255), Rgba8::new(98, 172, 248, 255));
+                s
+            }
         }
         WallpaperPreset::LinesAndColorsWin81 => {
-            let mut s = Surface::new(width, height, bg_col);
-            fill_vgradient(&mut s, DwmRect::new(0, 0, width as i32, height as i32), Rgba8::new(246, 180, 26, 255), Rgba8::new(200, 62, 122, 255));
-            s
+            if let Some(wp) = WindowsAssetPack::load_wallpaper_file("win81-img0.jpg") {
+                apply_sprite_wallpaper(&wp)
+            } else {
+                let mut s = Surface::new(width, height, bg_col);
+                fill_vgradient(&mut s, DwmRect::new(0, 0, width as i32, height as i32), Rgba8::new(246, 180, 26, 255), Rgba8::new(200, 62, 122, 255));
+                s
+            }
         }
         WallpaperPreset::Bliss | WallpaperPreset::WindowsXp => {
-            if let Some(ref wp) = assets.wallpaper {
-                let mut s = Surface::new(width, height, bg_col);
-                match pos {
-                    WallpaperPosition::Stretch => {
-                        let scaled = wp.resize_cover(width, height);
-                        return Surface { width: scaled.width, height: scaled.height, pixels: scaled.pixels };
-                    }
-                    WallpaperPosition::Center => {
-                        let dx = (width as i32 - wp.width as i32) / 2;
-                        let dy = (height as i32 - wp.height as i32) / 2;
-                        blit_sprite_scaled(&mut s, wp, dx, dy, wp.width, wp.height);
-                    }
-                    WallpaperPosition::Tile => {
-                        let tw = wp.width.max(1) as i32;
-                        let th = wp.height.max(1) as i32;
-                        let mut y = 0;
-                        while y < height as i32 {
-                            let mut x = 0;
-                            while x < width as i32 {
-                                blit_sprite_scaled(&mut s, wp, x, y, wp.width, wp.height);
-                                x += tw;
-                            }
-                            y += th;
-                        }
-                    }
-                }
-                s
+            if let Some(wp) = WindowsAssetPack::load_wallpaper_file("winxp-bliss.jpg") {
+                apply_sprite_wallpaper(&wp)
+            } else if let Some(ref wp) = assets.wallpaper {
+                apply_sprite_wallpaper(wp)
             } else {
                 build_wallpaper(edition, width, height, assets)
             }

@@ -39,8 +39,10 @@ use vibe_win::ported::display_personalization::{
 };
 use vibe_win::ported::dwm_snap_anim;
 use vibe_win::ported::edition_app_variants::calc_variants::{
-	self, CalcEdition, compute_calc_layout, render_calc_variant_rgba32,
+	self, CalcEdition, HistoryPanelHit, IDC_HISTORY_TOGGLE, compute_calc_history_panel_layout,
+	compute_calc_layout, render_calc_variant_with_history_rgba32,
 };
+use vibe_win::full_app_catalog::{CatalogLaunchDispatch, resolve_launch as resolve_catalog_launch};
 use vibe_win::ported::edition_app_variants::notepad_wordpad_variants::{
 	NotepadEdition, compute_notepad_layout, format_notepad_status_bar, render_notepad_variant_rgba32,
 };
@@ -1008,7 +1010,7 @@ impl WasmAppKind {
 			"prism" | "prism-launcher" | "prismlauncher" | "minecraft" => Some("prism-launcher"),
 			"vapp-idafree" | "idafree" | "ida" | "ida64" | "ida free" => Some("vapp-idafree"),
 			"vapp-notepadpp" | "notepadpp" | "notepad++" => Some("vapp-notepadpp"),
-			"vapp-dev-cpp" | "devcpp" | "dev-cpp" | "dev-c++" => Some("vapp-dev-cpp"),
+			"vapp-dev-cpp" | "vapp-dev-cpp@win2k" | "devcpp" | "dev-cpp" | "dev-c++" | "devc++" | "dev c++" => Some("vapp-dev-cpp"),
 			_ => None,
 		}
 	}
@@ -1640,6 +1642,8 @@ struct CalcState {
 	scientific: bool,
 	radix: CalcRadix,
 	memory: f64,
+	history: Vec<(String, String)>,
+	history_open: bool,
 }
 
 impl Default for CalcState {
@@ -1652,6 +1656,8 @@ impl Default for CalcState {
 			scientific: false,
 			radix: CalcRadix::Dec,
 			memory: 0.0,
+			history: Vec::new(),
+			history_open: false,
 		}
 	}
 }
@@ -1739,10 +1745,14 @@ impl CalcState {
 				let sci = self.scientific;
 				let rad = self.radix;
 				let mem = self.memory;
+				let hist = core::mem::take(&mut self.history);
+				let hist_open = self.history_open;
 				*self = Self::default();
 				self.scientific = sci;
 				self.radix = rad;
 				self.memory = mem;
+				self.history = hist;
+				self.history_open = hist_open;
 			}
 			"BS" => {
 				if !self.reset_on_digit {
@@ -1902,9 +1912,16 @@ impl CalcState {
 			}
 			'=' => {
 				if let Some(op) = self.pending_op.take() {
+					let lhs = self.accumulator;
 					let cur = self.current_value();
-					self.accumulator = apply_calc_op(self.accumulator, cur, op);
+					self.accumulator = apply_calc_op(lhs, cur, op);
 					self.set_value(self.accumulator);
+					let expr = format!("{} {} {} =", format_calc_value(lhs), op, format_calc_value(cur));
+					let res = self.display.clone();
+					self.history.insert(0, (expr, res));
+					if self.history.len() > 20 {
+						self.history.truncate(20);
+					}
 				}
 				self.reset_on_digit = true;
 			}
@@ -3065,6 +3082,7 @@ struct NativeWasmWindow {
 	anim_from: Option<(Rect, Rect, f32)>,
 	maximized: bool,
 	minimized: bool,
+	resizable: bool,
 	lines: Vec<String>,
 	input_buf: String,
 	cmd_cursor: usize,
@@ -3524,6 +3542,59 @@ struct DesktopIconDrag {
 	active: bool,
 }
 
+const RESIZE_EDGE_LEFT: u8 = 1;
+const RESIZE_EDGE_RIGHT: u8 = 2;
+const RESIZE_EDGE_TOP: u8 = 4;
+const RESIZE_EDGE_BOTTOM: u8 = 8;
+
+#[derive(Clone, Copy, Debug)]
+struct WindowResizeState {
+	win_id: u32,
+	edges: u8,
+	start_x: i32,
+	start_y: i32,
+	start_bounds: Rect,
+}
+
+fn hit_test_resize_edges(bounds: Rect, x: i32, y: i32, edge: i32) -> u8 {
+	if !rect_contains(bounds, x, y) {
+		return 0;
+	}
+	let mut mask = 0u8;
+	if (x - bounds.x) < edge {
+		mask |= RESIZE_EDGE_LEFT;
+	}
+	if (bounds.x + bounds.w - 1 - x) < edge {
+		mask |= RESIZE_EDGE_RIGHT;
+	}
+	if (y - bounds.y) < edge {
+		mask |= RESIZE_EDGE_TOP;
+	}
+	if (bounds.y + bounds.h - 1 - y) < edge {
+		mask |= RESIZE_EDGE_BOTTOM;
+	}
+	mask
+}
+
+fn window_min_size(app: WasmAppKind) -> (i32, i32) {
+	match app {
+		WasmAppKind::TaskManager => (360, 280),
+		WasmAppKind::Explorer | WasmAppKind::ControlPanel | WasmAppKind::InternetExplorer => (360, 240),
+		WasmAppKind::Paint | WasmAppKind::WordPad | WasmAppKind::RegEdit => (320, 220),
+		_ => (240, 160),
+	}
+}
+
+fn app_is_resizable(app: WasmAppKind) -> bool {
+	!matches!(
+		app,
+		WasmAppKind::Calculator
+			| WasmAppKind::RunDialog
+			| WasmAppKind::WinVer
+			| WasmAppKind::FolderOptions
+	)
+}
+
 pub struct NativeWinWasm {
 	edition: WindowsEdition,
 	sub_edition: ClassicSubEdition,
@@ -3584,6 +3655,7 @@ pub struct NativeWinWasm {
 	next_win_id: u32,
 	active_win_id: Option<u32>,
 	dragging: Option<(u32, i32, i32)>,
+	resizing: Option<WindowResizeState>,
 	maximized_drag_pending: Option<(u32, i32, i32)>,
 	last_titlebar_click: Option<(u32, f64, i32, i32)>,
 	open_menubar: Option<MenuBarOpenState>,
@@ -3627,7 +3699,7 @@ pub struct NativeWinWasm {
 	dirty: bool,
 	frame_count: u64,
 	elapsed_ms: f64,
-	last_icon_click: Option<(usize, f64)>,
+	last_icon_click: Option<(usize, f64, i32, i32)>,
 	last_explorer_click: Option<(u32, usize, f64)>,
 	last_cpl_click: Option<(u32, i32, i32, f64)>,
 	last_progman_click: Option<(u32, usize, f64)>,
@@ -3727,6 +3799,7 @@ impl NativeWinWasm {
 			next_win_id: 1,
 			active_win_id: None,
 			dragging: None,
+			resizing: None,
 			maximized_drag_pending: None,
 			last_titlebar_click: None,
 			open_menubar: None,
@@ -3982,6 +4055,7 @@ impl NativeWinWasm {
 			anim_from: None,
 			maximized: false,
 			minimized: false,
+			resizable: app_is_resizable(app),
 			lines,
 			input_buf: String::new(),
 			cmd_cursor: 0,
@@ -4174,6 +4248,9 @@ impl NativeWinWasm {
 		}
 		self.width = w;
 		self.height = h;
+		self.cached_desktop_key = 0;
+		self.cached_desktop_rgba.clear();
+		self.glass_blur_surface = Surface::new(1, 1, Rgba8::new(0, 0, 0, 255));
 		self.rebuild_wallpaper();
 		self.framebuffer = self.wallpaper.clone();
 		self.reflow_desktop_icons();
@@ -4200,13 +4277,56 @@ impl NativeWinWasm {
 			return -1;
 		}
 		let first_tok = trimmed.split_whitespace().next().unwrap_or(trimmed);
+		// Prefer dedicated WasmAppKind builtins first, then full_app_catalog Recomp apps
+		// (so Dev-C++, Notepad++, Audacity, EventVwr, Services, DiskMgmt, etc. open
+		// natively in-process instead of falling back to cmd.exe), then host VAB bundles.
+		if let Some(app) = WasmAppKind::from_command_name(first_tok) {
+			let outcome = self.session.launch(app.exe_name());
+			self.open_app_window(app);
+			return outcome.pid as i32;
+		}
+		if let Some(plan) = resolve_catalog_launch(first_tok, self.edition_id())
+			.or_else(|| resolve_catalog_launch(trimmed, self.edition_id()))
+		{
+			match plan.primary {
+				CatalogLaunchDispatch::Recomp(recomp_id) => {
+					let ed_id = self.edition_id();
+					let outcome = self.session.launch(plan.entry.exe_name);
+					let wid = self.open_app_window(WasmAppKind::ControlPanel);
+					if let Some(win) = self.windows.iter_mut().find(|w| w.id == wid) {
+						win.title = plan.entry.display_name.to_string();
+						win.exe = plan.entry.exe_name.to_string();
+						win.resizable = true;
+						win.recomp_app = Some(Rc::new(RefCell::new(
+							RecompAppInstance::open(recomp_id, ed_id),
+						)));
+					}
+					return outcome.pid as i32;
+				}
+				CatalogLaunchDispatch::HostBundle(bundle_id) => {
+					self.enqueue_host_launch(bundle_id);
+					return 0;
+				}
+				CatalogLaunchDispatch::ShellBuiltin("explorer") => {
+					let outcome = self.session.launch("explorer.exe");
+					self.open_app_window(WasmAppKind::Explorer);
+					return outcome.pid as i32;
+				}
+				CatalogLaunchDispatch::ShellBuiltin("control") => {
+					let outcome = self.session.launch("control.exe");
+					self.open_app_window(WasmAppKind::ControlPanel);
+					return outcome.pid as i32;
+				}
+				CatalogLaunchDispatch::ShellBuiltin(_) => {}
+			}
+		}
 		if let Some(host_id) = WasmAppKind::host_app_id_for_command(first_tok)
 			.or_else(|| WasmAppKind::host_app_id_for_command(trimmed))
 		{
 			self.enqueue_host_launch(host_id);
 			return 0;
 		}
-		let app = WasmAppKind::from_command_name(first_tok).unwrap_or_else(|| {
+		let app = {
 			let lower = trimmed.to_ascii_lowercase();
 			if lower.contains("powershell") || lower.contains("pwsh") {
 				WasmAppKind::PowerShell
@@ -4229,7 +4349,7 @@ impl NativeWinWasm {
 			} else {
 				WasmAppKind::CmdPrompt
 			}
-		});
+		};
 		let outcome = self.session.launch(app.exe_name());
 		self.open_app_window(app);
 		outcome.pid as i32
@@ -6420,7 +6540,9 @@ impl NativeWinWasm {
 				}
 			}
 			other => {
-				if let Some(app) = WasmAppKind::from_command_name(other) {
+				if let Some(host_id) = WasmAppKind::host_app_id_for_command(other) {
+					self.enqueue_host_launch(host_id);
+				} else if let Some(app) = WasmAppKind::from_command_name(other) {
 					self.launch_app(app);
 				} else {
 					self.launch_app(WasmAppKind::Explorer);
@@ -6643,6 +6765,8 @@ impl NativeWinWasm {
 	}
 
 	fn rebuild_wallpaper(&mut self) {
+		self.cached_desktop_key = 0;
+		self.cached_desktop_rgba.clear();
 		if self.wallpaper_preset != WallpaperPreset::NoneSolid {
 			if let Some((preset, sw, sh, ref rgba)) = self.wallpaper_rgba {
 				if preset == self.wallpaper_preset
@@ -6651,24 +6775,56 @@ impl NativeWinWasm {
 					&& rgba.len() >= (sw as usize * sh as usize * 4)
 				{
 					let mut surf = Surface::new(self.width, self.height, Rgba8::new(0, 0, 0, 255));
-					let dw = self.width as f64;
-					let dh = self.height as f64;
-					let scale = (dw / sw as f64).max(dh / sh as f64);
+					let dw = self.width.max(1) as f64;
+					let dh = self.height.max(1) as f64;
+					let sw_f = sw as f64;
+					let sh_f = sh as f64;
+					let scale = (dw / sw_f).max(dh / sh_f);
 					let vis_w = dw / scale;
 					let vis_h = dh / scale;
-					let off_x = ((sw as f64 - vis_w) * 0.5).max(0.0);
-					let off_y = ((sh as f64 - vis_h) * 0.5).max(0.0);
+					let off_x = ((sw_f - vis_w) * 0.5).max(0.0);
+					let off_y = ((sh_f - vis_h) * 0.5).max(0.0);
+					let max_sx = (sw - 1) as f64;
+					let max_sy = (sh - 1) as f64;
 					for y in 0..self.height {
-						let sy = (off_y + (y as f64 + 0.5) / scale).clamp(0.0, (sh - 1) as f64) as u32;
-						let srow = (sy * sw) as usize;
+						let fy = (off_y + (y as f64 + 0.5) / scale - 0.5).clamp(0.0, max_sy);
+						let y0 = fy.floor() as u32;
+						let y1 = (y0 + 1).min(sh - 1);
+						let wy = fy - y0 as f64;
+						let row0 = (y0 * sw) as usize;
+						let row1 = (y1 * sw) as usize;
 						for x in 0..self.width {
-							let sx = (off_x + (x as f64 + 0.5) / scale).clamp(0.0, (sw - 1) as f64) as u32;
-							let idx = (srow + sx as usize) * 4;
-							surf.set_pixel(
-								x as i32,
-								y as i32,
-								Rgba8::new(rgba[idx], rgba[idx + 1], rgba[idx + 2], 0xFF),
-							);
+							let fx = (off_x + (x as f64 + 0.5) / scale - 0.5).clamp(0.0, max_sx);
+							let x0 = fx.floor() as u32;
+							let x1 = (x0 + 1).min(sw - 1);
+							let wx = fx - x0 as f64;
+							let i00 = (row0 + x0 as usize) * 4;
+							let i10 = (row0 + x1 as usize) * 4;
+							let i01 = (row1 + x0 as usize) * 4;
+							let i11 = (row1 + x1 as usize) * 4;
+							let w00 = (1.0 - wx) * (1.0 - wy);
+							let w10 = wx * (1.0 - wy);
+							let w01 = (1.0 - wx) * wy;
+							let w11 = wx * wy;
+							let r = (rgba[i00] as f64 * w00
+								+ rgba[i10] as f64 * w10
+								+ rgba[i01] as f64 * w01
+								+ rgba[i11] as f64 * w11
+								+ 0.5)
+								.clamp(0.0, 255.0) as u8;
+							let g = (rgba[i00 + 1] as f64 * w00
+								+ rgba[i10 + 1] as f64 * w10
+								+ rgba[i01 + 1] as f64 * w01
+								+ rgba[i11 + 1] as f64 * w11
+								+ 0.5)
+								.clamp(0.0, 255.0) as u8;
+							let b = (rgba[i00 + 2] as f64 * w00
+								+ rgba[i10 + 2] as f64 * w10
+								+ rgba[i01 + 2] as f64 * w01
+								+ rgba[i11 + 2] as f64 * w11
+								+ 0.5)
+								.clamp(0.0, 255.0) as u8;
+							surf.set_pixel(x as i32, y as i32, Rgba8::new(r, g, b, 0xFF));
 						}
 					}
 					self.wallpaper = surf;
@@ -6756,6 +6912,47 @@ impl NativeWinWasm {
 		let max_adv = cell_w.min(255) as u8;
 		for adv in &mut clamped_widths {
 			*adv = (*adv).clamp(1, max_adv);
+		}
+		// Scrub disconnected right-edge neighbor glyph bleed (for example 'j' with a negative
+		// left side-bearing spilling into the right end of narrow cell 'i' in a shared strip).
+		let cw_u = cell_w as usize;
+		let ch_u = atlas_h as usize;
+		let aw_u = atlas_w as usize;
+		for (idx, &adv_u8) in clamped_widths.iter().enumerate() {
+			let adv = adv_u8 as usize;
+			if adv + 2 >= cw_u {
+				continue;
+			}
+			let x0 = idx * cw_u;
+			let mut has_ink_in_adv = false;
+			'ink_scan: for row in 0..ch_u {
+				let row_base = row * aw_u + x0;
+				for col in 0..=adv.min(cw_u - 1) {
+					if cov_rgb[row_base + col] != [0, 0, 0] {
+						has_ink_in_adv = true;
+						break 'ink_scan;
+					}
+				}
+			}
+			if !has_ink_in_adv {
+				continue;
+			}
+			let mut gap_col: Option<usize> = None;
+			for col in (adv + 1)..cw_u {
+				let col_empty = (0..ch_u).all(|row| cov_rgb[row * aw_u + x0 + col] == [0, 0, 0]);
+				if col_empty {
+					gap_col = Some(col);
+					break;
+				}
+			}
+			if let Some(start_clear) = gap_col {
+				for row in 0..ch_u {
+					let row_base = row * aw_u + x0;
+					for col in start_clear..cw_u {
+						cov_rgb[row_base + col] = [0, 0, 0];
+					}
+				}
+			}
 		}
 		let uploaded = Some(Rc::new(UploadedFontAtlas {
 			atlas_w,
@@ -7314,6 +7511,18 @@ impl NativeWinWasm {
 		self.dirty = true;
 	}
 
+	fn has_active_overlay(&self) -> bool {
+		self.open_menubar.is_some()
+			|| self.context_menu.is_some()
+			|| self.start_open
+			|| self.search_open
+			|| self.task_view_open
+			|| self.active_flyout != TrayFlyout::None
+			|| self.profile_menu.open
+			|| self.active_file_dialog.is_some()
+			|| self.active_font_dialog.is_some()
+	}
+
 	pub fn cursor_code(&self) -> u32 {
 		let x = self.pointer_x;
 		let y = self.pointer_y;
@@ -7354,7 +7563,7 @@ impl NativeWinWasm {
 			if !rect_contains(b, x, y) {
 				continue;
 			}
-			if !win.maximized {
+			if win.resizable && !win.maximized {
 				let edge = 5;
 				let near_l = (x - b.x) < edge;
 				let near_r = (b.x + b.w - 1 - x) < edge;
@@ -7641,10 +7850,7 @@ impl NativeWinWasm {
 		if self.pointer_x != prev_x || self.pointer_y != prev_y {
 			let tb_h_now = taskbar_height_for(self.edition);
 			let tb_y_now = self.height as i32 - tb_h_now;
-			let over_overlay = self.start_open
-				|| self.search_open
-				|| self.context_menu.is_some()
-				|| self.active_flyout != TrayFlyout::None
+			let over_overlay = self.has_active_overlay()
 				|| (tb_h_now > 0 && self.pointer_y >= tb_y_now)
 				|| self
 					.windows
@@ -7891,6 +8097,17 @@ impl NativeWinWasm {
 						cell_h - 2,
 					);
 					self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
+					// Finishing an icon drag must never arm or trigger a double-click launch.
+					self.last_icon_click = None;
+				} else if !drag.active && self.explorer_single_click && drag.idx < self.desktop_icons.len() {
+					let app = self.desktop_icons[drag.idx].app;
+					let host_id = self.desktop_icons[drag.idx].host_app_id;
+					if let Some(hid) = host_id {
+						self.enqueue_host_launch(hid);
+					} else {
+						self.launch_app(app);
+					}
+					self.last_icon_click = None;
 				}
 				self.dirty = true;
 			}
@@ -7910,6 +8127,10 @@ impl NativeWinWasm {
 			}
 			if self.dragging.is_some() {
 				self.dragging = None;
+				self.dirty = true;
+			}
+			if self.resizing.is_some() {
+				self.resizing = None;
 				self.dirty = true;
 			}
 			if self.maximized_drag_pending.is_some() {
@@ -8309,12 +8530,47 @@ impl NativeWinWasm {
 						|| (self.pointer_y - drag.start_y).abs() >= 4)
 				{
 					drag.active = true;
+					self.last_icon_click = None;
 				}
 				self.dragging_icon = Some(drag);
 				if drag.active {
 					self.dirty = true;
 					return true;
 				}
+			}
+			if let Some(rz) = self.resizing {
+				if let Some(win) = self.windows.iter_mut().find(|w| w.id == rz.win_id && !w.maximized) {
+					let dx = self.pointer_x - rz.start_x;
+					let dy = self.pointer_y - rz.start_y;
+					let (min_w, min_h) = window_min_size(win.app);
+					let tb_h = taskbar_height_for(self.edition);
+					let max_screen_w = self.width as i32;
+					let max_screen_h = (self.height as i32 - tb_h).max(min_h);
+					let mut left = rz.start_bounds.x;
+					let mut top = rz.start_bounds.y;
+					let mut right = rz.start_bounds.x + rz.start_bounds.w;
+					let mut bottom = rz.start_bounds.y + rz.start_bounds.h;
+					if (rz.edges & RESIZE_EDGE_LEFT) != 0 {
+						left = (rz.start_bounds.x + dx).clamp(0, right - min_w);
+					}
+					if (rz.edges & RESIZE_EDGE_RIGHT) != 0 {
+						right = (rz.start_bounds.x + rz.start_bounds.w + dx).clamp(left + min_w, max_screen_w);
+					}
+					if (rz.edges & RESIZE_EDGE_TOP) != 0 {
+						top = (rz.start_bounds.y + dy).clamp(0, bottom - min_h);
+					}
+					if (rz.edges & RESIZE_EDGE_BOTTOM) != 0 {
+						bottom = (rz.start_bounds.y + rz.start_bounds.h + dy).clamp(top + min_h, max_screen_h);
+					}
+					let next = Rect::new(left, top, (right - left).max(min_w), (bottom - top).max(min_h));
+					if next != win.bounds {
+						win.bounds = next;
+						win.anim_from = None;
+						win.invalidate_frame_cache();
+						self.dirty = true;
+					}
+				}
+				return true;
 			}
 			// Maximized tear-off drag: >= 4px movement while left button held on a maximized titlebar
 			// immediately restores pre-max bounds proportionally anchored under the cursor.
@@ -9267,6 +9523,24 @@ impl NativeWinWasm {
 					self.dirty = true;
 					return true;
 				}
+				if win.resizable && !win.maximized {
+					let resize_edges = hit_test_resize_edges(bounds, self.pointer_x, self.pointer_y, 6);
+					if resize_edges != 0 {
+						win.anim_from = None;
+						self.resizing = Some(WindowResizeState {
+							win_id: id,
+							edges: resize_edges,
+							start_x: self.pointer_x,
+							start_y: self.pointer_y,
+							start_bounds: bounds,
+						});
+						self.last_titlebar_click = None;
+						self.windows.push(win);
+						self.active_win_id = Some(id);
+						self.dirty = true;
+						return true;
+					}
+				}
 				let title_rect = Rect::new(bounds.x, bounds.y, bounds.w, metrics.titlebar_height);
 				if rect_contains(title_rect, self.pointer_x, self.pointer_y) {
 					let is_double = self
@@ -9318,10 +9592,14 @@ impl NativeWinWasm {
 			if let Some(idx) = clicked_icon {
 				let is_double = self
 					.last_icon_click
-					.map(|(prev_idx, prev_ms)| prev_idx == idx && (self.elapsed_ms - prev_ms) <= 600.0)
+					.map(|(prev_idx, prev_ms, prev_x, prev_y)| {
+						prev_idx == idx
+							&& (self.elapsed_ms - prev_ms) <= 600.0
+							&& (self.pointer_x - prev_x).abs() <= 4
+							&& (self.pointer_y - prev_y).abs() <= 4
+					})
 					.unwrap_or(false);
-				self.last_icon_click = Some((idx, self.elapsed_ms));
-				if self.explorer_single_click || is_double {
+				if is_double && !self.explorer_single_click {
 					let app = self.desktop_icons[idx].app;
 					let host_id = self.desktop_icons[idx].host_app_id;
 					if let Some(hid) = host_id {
@@ -9330,7 +9608,9 @@ impl NativeWinWasm {
 						self.launch_app(app);
 					}
 					self.last_icon_click = None;
+					self.dragging_icon = None;
 				} else {
+					self.last_icon_click = Some((idx, self.elapsed_ms, self.pointer_x, self.pointer_y));
 					let r = self.desktop_icons[idx].rect;
 					self.dragging_icon = Some(DesktopIconDrag {
 						idx,
@@ -9769,7 +10049,27 @@ impl NativeWinWasm {
 					}
 				} else {
 					let layout = compute_calc_layout(calc_ed, VariantRect::new(0, 0, cr.w.max(1), cr.h.max(1)));
-					if let Some(btn) = layout.hit_test(rx, ry) {
+					if layout.hit_test_chrome(rx, ry) == Some(IDC_HISTORY_TOGGLE) {
+						self.windows[pos].calc.history_open = !self.windows[pos].calc.history_open;
+					} else if self.windows[pos].calc.history_open {
+						let panel = compute_calc_history_panel_layout(&layout, self.windows[pos].calc.history.len());
+						match panel.hit_test(rx, ry) {
+							HistoryPanelHit::Clear => {
+								self.windows[pos].calc.history.clear();
+							}
+							HistoryPanelHit::Entry(idx) => {
+								if let Some((_, res)) = self.windows[pos].calc.history.get(idx).cloned() {
+									self.windows[pos].calc.display = res;
+									self.windows[pos].calc.reset_on_digit = true;
+								}
+								self.windows[pos].calc.history_open = false;
+							}
+							HistoryPanelHit::InsidePanel => {}
+							HistoryPanelHit::Outside => {
+								self.windows[pos].calc.history_open = false;
+							}
+						}
+					} else if let Some(btn) = layout.hit_test(rx, ry) {
 						if let Some(cmd) = calc_cmd_for_control_id(btn.id) {
 							self.windows[pos].calc.press_cmd(cmd);
 						}
@@ -12677,8 +12977,14 @@ impl NativeWinWasm {
 			ported_host_measure_text,
 		);
 
-		if self.wallpaper_cache.as_ref().map(|(w, h, _)| (*w, *h)) != Some((self.width, self.height)) {
+		if self.wallpaper_cache.as_ref().map(|(w, h, _)| (*w, *h)) != Some((self.width, self.height))
+			|| self.wallpaper.width != self.width
+			|| self.wallpaper.height != self.height
+		{
 			self.rebuild_wallpaper();
+		}
+		if self.framebuffer.width != self.width || self.framebuffer.height != self.height {
+			self.framebuffer = self.wallpaper.clone();
 		}
 
 		// 60fps Desktop Layer Cache: cache wallpaper + desktop icons + text shadows.
@@ -12787,6 +13093,7 @@ impl NativeWinWasm {
 
 		let active_id = self.active_win_id;
 		let caret_on = ((self.elapsed_ms / 530.0) as u64) % 2 == 0;
+		let overlay_active = self.has_active_overlay();
 		for win_idx in 0..self.windows.len() {
 			if self.windows[win_idx].minimized {
 				continue;
@@ -12796,6 +13103,15 @@ impl NativeWinWasm {
 			let win_maximized = self.windows[win_idx].maximized;
 			let win_app = self.windows[win_idx].app;
 			let active = active_id == Some(win_id);
+			let occluded_by_upper = self.windows[win_idx + 1..].iter().any(|upper| {
+				!upper.minimized && rect_contains(self.effective_bounds(upper), self.pointer_x, self.pointer_y)
+			});
+			let suppress_win_hover = overlay_active || occluded_by_upper;
+			let client_pointer = if suppress_win_hover {
+				(-10_000, -10_000)
+			} else {
+				(self.pointer_x, self.pointer_y)
+			};
 			let saved_corners = save_window_corner_patches(
 				&self.framebuffer,
 				bounds,
@@ -13030,7 +13346,10 @@ impl NativeWinWasm {
 							} else {
 								Win81CaptionButtonState::Normal
 							}
-						} else if rect_contains(rr, self.pointer_x, self.pointer_y) && (self.buttons & 1) == 0 {
+						} else if !suppress_win_hover
+							&& rect_contains(rr, self.pointer_x, self.pointer_y)
+							&& (self.buttons & 1) == 0
+						{
 							Win81CaptionButtonState::Hovered
 						} else {
 							Win81CaptionButtonState::Normal
@@ -13140,7 +13459,7 @@ impl NativeWinWasm {
 					&self.mem_history,
 					&self.real_icons,
 					open_menu_idx,
-					(self.pointer_x, self.pointer_y),
+					client_pointer,
 					&mut self.scratch_rgba,
 				);
 			}
@@ -13505,14 +13824,43 @@ impl NativeWinWasm {
 					layout_out = Some(render_win11_taskbar_rgba32(argb, w, h, &render_cfg));
 				});
 				if let Some(layout) = layout_out {
-					for (slot, entry) in layout.app_slots.iter().zip(entries.iter()) {
+					let is_dark_tb = matches!(cfg.theme, vibe_win::win10_11_modern_shell_exact::ShellThemeMode::Dark);
+					for (idx, (slot, entry)) in layout.app_slots.iter().zip(entries.iter()).enumerate() {
 						let ir = Rect::new(
 							slot.icon_rect.x,
 							slot.icon_rect.y,
 							slot.icon_rect.w,
 							slot.icon_rect.h,
 						);
-						try_blit_app_icon(&mut self.framebuffer, &self.real_icons, entry.app, ir);
+						let has_real = entry.app == WasmAppKind::PowerShell
+							|| self.real_icons.contains_key(&app_icon_id(entry.app));
+						if has_real {
+							// Clear the crude placeholder square drawn by render_win11_taskbar_rgba32
+							// before blitting the real PNG icon so colored edges never peek through.
+							let item_active = cfg
+								.items
+								.get(idx)
+								.map(|it| it.state == TaskbarAppState::RunningActive)
+								.unwrap_or(false);
+							let item_hover = cfg.items.get(idx).map(|it| it.hover).unwrap_or(false);
+							let clear_col = if is_dark_tb {
+								if item_active {
+									Rgba8::new(0x36, 0x36, 0x36, 0xFF)
+								} else if item_hover {
+									Rgba8::new(0x2D, 0x2D, 0x2D, 0xFF)
+								} else {
+									Rgba8::new(0x20, 0x20, 0x20, 0xFF)
+								}
+							} else if item_active {
+								Rgba8::new(0xFA, 0xFA, 0xFA, 0xFF)
+							} else if item_hover {
+								Rgba8::new(0xF6, 0xF6, 0xF6, 0xFF)
+							} else {
+								Rgba8::new(0xF3, 0xF3, 0xF3, 0xFF)
+							};
+							self.framebuffer.fill_rect(ir, clear_col);
+							try_blit_app_icon(&mut self.framebuffer, &self.real_icons, entry.app, ir);
+						}
 					}
 					// Vertically centered crisp ClearType Win 11 tray clock and date.
 					let pill = layout.clock_bell_pill_rect;
@@ -13776,21 +14124,93 @@ impl NativeWinWasm {
 					}
 					WindowsEdition::Win10 => {
 						let start_state = &self.win10_start;
+						let mut layout_out = None;
 						with_argb32_surface(target_surf, &mut self.argb_scratch, |argb, w, h| {
-							render_win10_start_rgba32(argb, w, h, start_state, tb_h);
+							layout_out = Some(render_win10_start_rgba32(argb, w, h, start_state, tb_h));
 						});
+						if let Some(layout) = layout_out {
+							let dark = matches!(start_state.theme, vibe_win::win10_11_modern_shell_exact::ShellThemeMode::Dark);
+							let row_bg = if dark { Rgba8::new(0x1F, 0x1F, 0x1F, 0xFF) } else { Rgba8::new(0xF2, 0xF2, 0xF2, 0xFF) };
+							let row_hover = if dark { Rgba8::new(0x3B, 0x3B, 0x3B, 0xFF) } else { Rgba8::new(0xDA, 0xDA, 0xDA, 0xFF) };
+							let in_search = start_state.mode == vibe_win::win10_11_modern_shell_exact::Win10StartMode::SearchResults
+								|| !start_state.search_query.is_empty();
+							if in_search {
+								for &(idx, rect) in &layout.search_result_rows {
+									if let Some(app) = start_state.all_apps.get(idx) {
+										let ir = Rect::new(rect.x + 6, rect.y + 6, 24, 24);
+										let bg = if start_state.hovered_hit == Win10StartHit::SearchResult(idx) { row_hover } else { row_bg };
+										overlay_shell_app_real_icon(target_surf, &self.real_icons, app.icon, &app.id, ir, bg);
+									}
+								}
+							} else {
+								for &(idx, rect) in &layout.all_app_rows {
+									if let Some(app) = start_state.all_apps.get(idx) {
+										let ir = Rect::new(rect.x + 4, rect.y + 4, 24, 24);
+										let bg = if start_state.hovered_hit == Win10StartHit::AllApp(idx) { row_hover } else { row_bg };
+										overlay_shell_app_real_icon(target_surf, &self.real_icons, app.icon, &app.id, ir, bg);
+									}
+								}
+								for &(idx, rect) in &layout.tile_rects {
+									if let Some(tile) = start_state.live_tiles.get(idx) {
+										let ir = Rect::new(rect.x + (rect.w - 32) / 2, rect.y + 22, 32, 32);
+										let bg = Rgba8::new(
+											((tile.bg_argb >> 16) & 0xFF) as u8,
+											((tile.bg_argb >> 8) & 0xFF) as u8,
+											(tile.bg_argb & 0xFF) as u8,
+											0xFF,
+										);
+										overlay_shell_app_real_icon(target_surf, &self.real_icons, tile.icon, &tile.id, ir, bg);
+									}
+								}
+							}
+						}
 					}
 					WindowsEdition::Win11 => {
 						let start_state = &self.win11_start;
+						let mut layout_out = None;
 						with_argb32_surface(target_surf, &mut self.argb_scratch, |argb, w, h| {
-							render_win11_start_rgba32(
+							layout_out = Some(render_win11_start_rgba32(
 								argb,
 								w,
 								h,
 								start_state,
 								Win11TaskbarAlignment::Center,
-							);
+							));
 						});
+						if let Some(layout) = layout_out {
+							let dark = matches!(start_state.theme, vibe_win::win10_11_modern_shell_exact::ShellThemeMode::Dark);
+							let panel_bg = if dark { Rgba8::new(0x24, 0x24, 0x24, 0xFF) } else { Rgba8::new(0xF3, 0xF3, 0xF3, 0xFF) };
+							let hover_bg = if dark { Rgba8::new(0x36, 0x36, 0x36, 0xFF) } else { Rgba8::new(0xE6, 0xE6, 0xE6, 0xFF) };
+							let effective_view = if !start_state.search_query.is_empty() {
+								vibe_win::win10_11_modern_shell_exact::Win11StartView::SearchResults
+							} else {
+								start_state.view
+							};
+							if effective_view == vibe_win::win10_11_modern_shell_exact::Win11StartView::Pinned {
+								for &(idx, rect) in &layout.pinned_slots {
+									if let Some(app) = start_state.pinned_apps.get(idx) {
+										let ir = Rect::new(rect.x + (rect.w - 32) / 2, rect.y + 12, 32, 32);
+										let bg = if start_state.hovered_hit == Win11StartHit::PinnedApp(idx) { hover_bg } else { panel_bg };
+										overlay_shell_app_real_icon(target_surf, &self.real_icons, app.icon, &app.id, ir, bg);
+									}
+								}
+								for &(idx, rect) in &layout.recommended_slots {
+									if let Some(rec) = start_state.recommended_items.get(idx) {
+										let ir = Rect::new(rect.x + 8, rect.y + 9, 28, 28);
+										let bg = if start_state.hovered_hit == Win11StartHit::RecommendedItem(idx) { hover_bg } else { panel_bg };
+										overlay_shell_app_real_icon(target_surf, &self.real_icons, rec.icon, &rec.id, ir, bg);
+									}
+								}
+							} else {
+								for &(idx, rect) in &layout.all_app_rows {
+									if let Some(app) = start_state.all_apps.get(idx) {
+										let ir = Rect::new(rect.x + 8, rect.y + 6, 24, 24);
+										let bg = if start_state.hovered_hit == Win11StartHit::AllAppRow(idx) { hover_bg } else { panel_bg };
+										overlay_shell_app_real_icon(target_surf, &self.real_icons, app.icon, &app.id, ir, bg);
+									}
+								}
+							}
+						}
 					}
 					_ => {
 						draw_start_menu(
@@ -14164,6 +14584,7 @@ impl NativeWinWasm {
 				"height": w.bounds.h,
 				"minimized": w.minimized,
 				"maximized": w.maximized,
+				"resizable": w.resizable,
 			})).collect::<Vec<_>>(),
 		})
 		.to_string();
@@ -14488,7 +14909,7 @@ fn host_app_icon_id(host_id: &str) -> Option<u32> {
 		}
 		"vapp-idafree" | "idafree" | "ida free" => Some(ICON_ID_IDAFREE),
 		"vapp-notepadpp" | "notepadpp" | "notepad++" => Some(ICON_ID_NOTEPADPP),
-		"vapp-dev-cpp" | "devcpp" | "dev-cpp" | "dev-c++" => Some(ICON_ID_DEVCPP),
+		"vapp-dev-cpp" | "vapp-dev-cpp@win2k" | "devcpp" | "dev-cpp" | "dev-c++" | "devc++" | "dev c++" => Some(ICON_ID_DEVCPP),
 		_ => None,
 	}
 }
@@ -14713,6 +15134,45 @@ fn try_blit_app_icon(
 		return true;
 	}
 	try_blit_real_icon(surf, real_icons, app_icon_id(app), dst)
+}
+
+fn shell_app_icon_to_wasm_app(icon: ShellAppIcon) -> Option<WasmAppKind> {
+	match icon {
+		ShellAppIcon::FileExplorer | ShellAppIcon::Photos => Some(WasmAppKind::Explorer),
+		ShellAppIcon::CommandPrompt | ShellAppIcon::Terminal => Some(WasmAppKind::CmdPrompt),
+		ShellAppIcon::PowerShell => Some(WasmAppKind::PowerShell),
+		ShellAppIcon::Notepad | ShellAppIcon::Document => Some(WasmAppKind::Notepad),
+		ShellAppIcon::Calculator => Some(WasmAppKind::Calculator),
+		ShellAppIcon::Paint | ShellAppIcon::SnippingTool => Some(WasmAppKind::Paint),
+		ShellAppIcon::TaskManager => Some(WasmAppKind::TaskManager),
+		ShellAppIcon::Settings => Some(WasmAppKind::ControlPanel),
+		ShellAppIcon::Edge => Some(WasmAppKind::InternetExplorer),
+		_ => None,
+	}
+}
+
+fn overlay_shell_app_real_icon(
+	surf: &mut Surface,
+	real_icons: &HashMap<u32, (u32, u32, Vec<u8>)>,
+	icon: ShellAppIcon,
+	app_id: &str,
+	dst: Rect,
+	clear_bg: Rgba8,
+) {
+	if let Some(hid) = host_app_icon_id(app_id) {
+		if real_icons.contains_key(&hid) {
+			surf.fill_rect(dst, clear_bg);
+			let _ = try_blit_real_icon(surf, real_icons, hid, dst);
+			return;
+		}
+	}
+	if let Some(app) = shell_app_icon_to_wasm_app(icon) {
+		let has_real = app == WasmAppKind::PowerShell || real_icons.contains_key(&app_icon_id(app));
+		if has_real {
+			surf.fill_rect(dst, clear_bg);
+			let _ = try_blit_app_icon(surf, real_icons, app, dst);
+		}
+	}
 }
 
 fn draw_win10_taskbar_bg(surf: &mut Surface, width: i32, tb_y: i32, tb_h: i32) {
@@ -17812,11 +18272,19 @@ fn render_window_client(
 		WasmAppKind::Explorer => {
 			let cw = cr.w.max(1) as u32;
 			let ch = cr.h.max(1) as u32;
-			let hover_rel = if rect_contains(cr, pointer.0, pointer.1) {
+			let raw_hover_rel = if rect_contains(cr, pointer.0, pointer.1) {
 				Some((pointer.0 - cr.x, pointer.1 - cr.y))
 			} else {
 				None
 			};
+			let over_breadcrumb_menu = win.explorer_nav.open_breadcrumb_dropdown.is_some()
+				&& raw_hover_rel.map_or(false, |(rx, ry)| {
+					win.explorer_hit_zones
+						.breadcrumb_dropdown_rects
+						.iter()
+						.any(|(_, r)| rx >= r.x && ry >= r.y && rx < r.x + r.w && ry < r.y + r.h)
+				});
+			let hover_rel = if over_breadcrumb_menu { None } else { raw_hover_rel };
 			let zones_ready = win.explorer_hit_zones_size == (cr.w, cr.h)
 				&& !win.explorer_hit_zones.address_bar.is_empty();
 			let hovered_zone_idx = if zones_ready {
@@ -17956,7 +18424,9 @@ fn render_window_client(
 					String::new()
 				};
 				let hovered_id = if rect_contains(cr, pointer.0, pointer.1) {
-					layout.hit_test(pointer.0 - cr.x, pointer.1 - cr.y).map(|b| b.id)
+					layout
+						.hit_test_chrome(pointer.0 - cr.x, pointer.1 - cr.y)
+						.or_else(|| layout.hit_test(pointer.0 - cr.x, pointer.1 - cr.y).map(|b| b.id))
 				} else {
 					None
 				};
@@ -17968,6 +18438,8 @@ fn render_window_client(
 				key = fnv1a_mix_u64(key, ch as u64);
 				key = fnv1a_mix_bytes(key, win.calc.display.as_bytes());
 				key = fnv1a_mix_bytes(key, history_text.as_bytes());
+				key = fnv1a_mix_u64(key, win.calc.history_open as u64);
+				key = fnv1a_mix_u64(key, win.calc.history.len() as u64);
 				key = fnv1a_mix_u64(key, memory_set as u64);
 				key = fnv1a_mix_u64(key, hovered_id.map(|id| id as u64 + 1).unwrap_or(0));
 				key = fnv1a_mix_u64(key, win.cached_frame_rev);
@@ -17981,11 +18453,14 @@ fn render_window_client(
 				} else {
 					win.cached_frame_rgba.resize(expected_len, 0);
 					win.cached_frame_rgba.fill(0);
-					render_calc_variant_rgba32(
+					render_calc_variant_with_history_rgba32(
 						&layout,
 						&win.calc.display,
 						&history_text,
+						win.calc.history_open,
+						&win.calc.history,
 						hovered_id,
+						None,
 						None,
 						memory_set,
 						&mut win.cached_frame_rgba,
@@ -24186,5 +24661,136 @@ mod tests {
 			assert!(vibe_native_win_cursor_name_len(ptr) >= 4);
 			let _ = vibe_native_win_wheel(ptr, 1);
 		}
+	}
+
+	#[test]
+	fn wallpaper_fills_entire_framebuffer_height_across_resizes() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win11, 1024, 768);
+		let mut wp = vec![0u8; 64 * 40 * 4];
+		for chunk in wp.chunks_exact_mut(4) {
+			chunk.copy_from_slice(&[0x24, 0x6C, 0xC8, 0xFF]);
+		}
+		assert!(host.set_wallpaper_rgba(64, 40, wp));
+		for &(rw, rh) in &[(1024u32, 768u32), (1280, 720), (800, 900)] {
+			host.resize(rw, rh);
+			host.render_internal();
+			assert_eq!(host.wallpaper.width, rw);
+			assert_eq!(host.wallpaper.height, rh);
+			assert_eq!(host.framebuffer.height, rh);
+			let bottom_px = host.wallpaper.get_pixel((rw / 2) as i32, (rh - 1) as i32);
+			assert_eq!(bottom_px, Rgba8::new(0x24, 0x6C, 0xC8, 0xFF));
+		}
+	}
+
+	#[test]
+	fn font_atlas_scrubs_neighbor_glyph_bleed_for_antigravity() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win11, 640, 480);
+		let cell_w = 16u32;
+		let atlas_w = cell_w * FONT_ATLAS_CHAR_COUNT as u32;
+		let atlas_h = 20u32;
+		let mut rgba = vec![0u8; (atlas_w * atlas_h * 4) as usize];
+		let mut widths = [7u8; FONT_ATLAS_CHAR_COUNT];
+		let i_idx = (b'i' - FONT_ATLAS_FIRST_CHAR) as usize;
+		widths[i_idx] = 3;
+		// Real stem of 'i' at col=1, row=6.
+		let stem_off = ((6 * atlas_w as usize) + (i_idx * cell_w as usize) + 1) * 4;
+		rgba[stem_off..stem_off + 4].copy_from_slice(&[255, 255, 255, 255]);
+		// Simulated negative-left-bearing bleed from 'j' into col=15 of cell 'i'.
+		let bleed_off = ((14 * atlas_w as usize) + (i_idx * cell_w as usize) + 15) * 4;
+		rgba[bleed_off..bleed_off + 4].copy_from_slice(&[255, 255, 255, 220]);
+
+		assert!(host.set_font_atlas_rgba(atlas_w, atlas_h, &rgba, &widths));
+		let mut surf = Surface::new(64, 32, Rgba8::new(0, 0, 0, 255));
+		{
+			let _g = FontAtlasGuard::push(host.font_atlas.clone(), None);
+			draw_text_clipped(&mut surf, 10, 10, 60, "i", Rgba8::new(255, 255, 255, 255));
+		}
+		// Stem at dx=11, dy=10-2+6=14 must render; scrubbed bleed at dx=25, dy=22 must be 0.
+		assert_eq!(surf.get_pixel(11, 14).r, 255);
+		assert_eq!(surf.get_pixel(25, 22).r, 0);
+	}
+
+	#[test]
+	fn dragging_desktop_icon_never_launches_it() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win11, 1024, 768);
+		let win_count_before = host.windows.len();
+		let icon_rect = host.desktop_icons[0].rect;
+		let sx = icon_rect.x + icon_rect.w / 2;
+		let sy = icon_rect.y + icon_rect.h / 2;
+
+		// Drag 1: mousedown -> move 80px -> mouseup.
+		host.handle_mouse(sx, sy, 1);
+		host.handle_mouse(sx + 80, sy + 20, 1);
+		host.handle_mouse(sx + 80, sy + 20, 0);
+		assert_eq!(host.windows.len(), win_count_before);
+		assert!(host.last_icon_click.is_none());
+
+		// Immediate second click/drag on the moved icon within double-click window must NOT launch.
+		let moved = host.desktop_icons[0].rect;
+		let mx = moved.x + moved.w / 2;
+		let my = moved.y + moved.h / 2;
+		host.handle_mouse(mx, my, 1);
+		host.handle_mouse(mx + 60, my, 1);
+		host.handle_mouse(mx + 60, my, 0);
+		assert_eq!(host.windows.len(), win_count_before);
+		assert!(host.take_host_launch().is_none());
+	}
+
+	#[test]
+	fn open_menu_overlay_suppresses_hover_underneath() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win10, 1024, 768);
+		let exp_id = host.launch_app(WasmAppKind::Explorer);
+		host.render_internal();
+		let exp_win = host.windows.iter().find(|w| w.id == exp_id).unwrap();
+		let bounds = host.effective_bounds(exp_win);
+		let cr = host.window_chrome_metrics(bounds, exp_win.maximized).client_rect;
+		let target_x = cr.x + 120;
+		let target_y = cr.y + 120;
+
+		// Open an Explorer menubar dropdown overlay and move pointer over the Explorer body.
+		host.open_menubar = Some(MenuBarOpenState {
+			win_id: exp_id,
+			menu_idx: 0,
+			selected_item: None,
+		});
+		host.handle_mouse(target_x, target_y, 0);
+		assert!(host.has_active_overlay());
+		assert_eq!(host.hovered_desktop_icon, None);
+		host.render_internal();
+	}
+
+	#[test]
+	fn task_manager_is_resizable_and_devcpp_launches() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win11, 1024, 768);
+		let tm_id = host.launch_app(WasmAppKind::TaskManager);
+		let tm_idx = host.windows.iter().position(|w| w.id == tm_id).unwrap();
+		assert!(host.windows[tm_idx].resizable);
+		let orig = host.windows[tm_idx].bounds;
+
+		// Grab bottom-right resize corner and drag +80px, +50px.
+		let edge_x = orig.x + orig.w - 2;
+		let edge_y = orig.y + orig.h - 2;
+		host.handle_mouse(edge_x, edge_y, 0);
+		assert_eq!(host.cursor_code(), 5);
+		host.handle_mouse(edge_x, edge_y, 1);
+		assert!(host.resizing.is_some());
+		host.handle_mouse(edge_x + 80, edge_y + 50, 1);
+		host.handle_mouse(edge_x + 80, edge_y + 50, 0);
+		assert!(host.resizing.is_none());
+		let resized = host.windows.iter().find(|w| w.id == tm_id).unwrap().bounds;
+		assert_eq!(resized.w, orig.w + 80);
+		assert_eq!(resized.h, orig.h + 50);
+
+		// Dev-C++ launch aliases open a real native RecompAppInstance window in-process.
+		for cmd in ["devcpp", "dev-c++", "devc++", "dev c++", "vapp-dev-cpp@win2k"] {
+			let pid = host.launch(cmd);
+			assert!(pid > 0, "expected native Dev-C++ pid > 0 for {cmd}, got {pid}");
+			assert!(
+				host.windows.iter().any(|w| w.exe.eq_ignore_ascii_case("devcpp.exe") && w.recomp_app.is_some()),
+				"expected native Dev-C++ window for {cmd}"
+			);
+		}
+		host.launch_modern_shell_app_id("devcpp");
+		assert_eq!(host.take_host_launch().as_deref(), Some("vapp-dev-cpp"));
 	}
 }

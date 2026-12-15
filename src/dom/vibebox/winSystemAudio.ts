@@ -98,10 +98,12 @@ const WIN2K_SCHEME: EraWavMap = {
 	deviceDisconnect: u('win2k/hardware-remove.wav'),
 };
 
+// Default sound scheme for Windows 8.1, 10, and 11.
+// Real Windows 8/8.1/10/11 leave logon, logoff, shutdown, menuPopup, minimize,
+// and maximize unassigned (silent) in the default scheme. Windows 8.1 and 10
+// also leave startup disabled by default; only Windows 11 enables its own
+// startup chime by default.
 const WIN_MODERN_COMMON: EraWavMap = {
-	logon: u('win11/logon.wav'),
-	logoff: u('win7/logoff.wav'),
-	shutdown: u('win7/shutdown.wav'),
 	default: u('win11/background.wav'),
 	ding: u('win11/background.wav'),
 	exclamation: u('win11/background.wav'),
@@ -110,7 +112,6 @@ const WIN_MODERN_COMMON: EraWavMap = {
 	asterisk: u('win11/background.wav'),
 	notify: u('win11/notify.wav'),
 	balloon: u('win11/notify.wav'),
-	menuPopup: u('win7/menu.wav'),
 	navClick: u('win7/nav-click.wav'),
 	recycle: u('win7/recycle.wav'),
 	hardwareInsert: u('win11/hardware-insert.wav'),
@@ -118,8 +119,6 @@ const WIN_MODERN_COMMON: EraWavMap = {
 	deviceConnect: u('win11/hardware-insert.wav'),
 	deviceDisconnect: u('win11/hardware-remove.wav'),
 	uac: u('win11/foreground.wav'),
-	minimize: u('win7/minimize.wav'),
-	maximize: u('win7/restore.wav'),
 };
 
 const ERA_WAV_FILES: Readonly<Record<WinAudioEditionId, EraWavMap>> = {
@@ -208,11 +207,9 @@ const ERA_WAV_FILES: Readonly<Record<WinAudioEditionId, EraWavMap>> = {
 	},
 	win81: {
 		...WIN_MODERN_COMMON,
-		startup: u('win7/startup.wav'),
 	},
 	win10: {
 		...WIN_MODERN_COMMON,
-		startup: u('win7/startup.wav'),
 	},
 	win11: {
 		...WIN_MODERN_COMMON,
@@ -220,8 +217,8 @@ const ERA_WAV_FILES: Readonly<Record<WinAudioEditionId, EraWavMap>> = {
 	},
 };
 
-// Map loose edition strings (for example "xp", "windows-11", "nt4", "8.1") onto
-// the 11 canonical Windows editions.
+// Map loose edition strings (for example "xp", "tiny10", "windows-11", "nt4", "8.1")
+// onto the 11 canonical Windows editions.
 export function normalizeWinAudioEdition(editionId: string | null | undefined): WinAudioEditionId {
 	if (editionId == null || editionId === '') return 'win10';
 	const raw = editionId.trim().toLowerCase();
@@ -240,17 +237,51 @@ export function normalizeWinAudioEdition(editionId: string | null | undefined): 
 	) {
 		return raw;
 	}
+	// Check 16-bit Windows versions before "11"/"10" so "win311" and "win101"
+	// do not match Windows 11 or Windows 10.
+	if (
+		raw === '31' ||
+		raw === '311' ||
+		raw.includes('win101') ||
+		raw.includes('windows 1.') ||
+		raw.includes('windows-1.') ||
+		raw.includes('win203') ||
+		raw.includes('windows 2.') ||
+		raw.includes('windows-2.') ||
+		raw.includes('win30') ||
+		raw.includes('win31') ||
+		raw.includes('windows 3') ||
+		raw.includes('windows-3') ||
+		raw.includes('3.1')
+	) {
+		return 'win31';
+	}
 	if (raw.includes('11')) return 'win11';
 	if (raw.includes('10')) return 'win10';
-	if (raw.includes('81') || raw.includes('8.1') || raw.includes('win8')) return 'win81';
+	if (
+		raw.includes('81') ||
+		raw.includes('8.1') ||
+		raw.includes('win8') ||
+		raw.includes('windows 8') ||
+		raw.includes('windows-8')
+	) {
+		return 'win81';
+	}
 	if (raw.includes('7') || raw.includes('vista')) return 'win7';
 	if (raw.includes('xp')) return 'winxp';
 	if (raw.includes('2k') || raw.includes('2000')) return 'win2k';
 	if (raw.includes('nt')) return 'winnt4';
-	if (raw === 'me' || raw.includes('winme') || raw.includes('millennium')) return 'winme';
+	if (
+		raw === 'me' ||
+		raw.includes('winme') ||
+		raw.includes('windows me') ||
+		raw.includes('windows-me') ||
+		raw.includes('millennium')
+	) {
+		return 'winme';
+	}
 	if (raw.includes('98')) return 'win98';
 	if (raw.includes('95')) return 'win95';
-	if (raw.includes('31') || raw.includes('3.1')) return 'win31';
 	return 'win10';
 }
 

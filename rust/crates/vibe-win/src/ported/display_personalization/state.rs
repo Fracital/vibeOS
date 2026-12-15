@@ -924,9 +924,10 @@ impl FluentWallpaperFit {
     }
 }
 
-/// Recent wallpaper thumbnail indices shown in Windows 10 / 11 Settings -> Personalization:
-/// Bloom (6), Hero (5), Harmony (4), Bliss (3), Clouds (1).
-pub const FLUENT_RECENT_WALLPAPERS: [usize; 5] = [6, 5, 4, 3, 1];
+/// Real wallpaper indices backed by actual assets in `public/icons/windows-real/wallpapers/`:
+/// Bloom (6, win11-img0.jpg), Hero (5, win10-img0.jpg), Lines and Colors (8, win81-img0.jpg),
+/// Harmony (4, win7-img0.jpg), Bliss (3, winxp-bliss.jpg).
+pub const FLUENT_RECENT_WALLPAPERS: [usize; 5] = [6, 5, 8, 4, 3];
 
 /// Authentic top-level Windows 10 / 11 Settings categories backed by
 /// `settings_win10::SettingsWin10Recomp` and `settings_win11::Win11SettingsRecomp`.
@@ -1196,6 +1197,8 @@ pub struct DisplayPersonalizationState {
     pub fit_dropdown_open: bool,
     pub selected_monitor: u8,
     pub hovered_hit: Option<HitTarget>,
+    /// Most-recently-selected real wallpaper indices (subset of `FLUENT_RECENT_WALLPAPERS`).
+    pub recent_wallpapers: Vec<usize>,
     pub win10_settings: settings_win10::SettingsWin10Recomp,
     pub win11_settings: settings_win11::Win11SettingsRecomp,
 }
@@ -1214,6 +1217,7 @@ impl PartialEq for DisplayPersonalizationState {
             && self.fit_dropdown_open == other.fit_dropdown_open
             && self.selected_monitor == other.selected_monitor
             && self.hovered_hit == other.hovered_hit
+            && self.recent_wallpapers == other.recent_wallpapers
     }
 }
 
@@ -1230,6 +1234,16 @@ impl DisplayPersonalizationState {
         win11_settings.navigate_to(settings_win11::SettingsPage::PersonalizationBackground);
         win11_settings.set_dark_mode(initial.fluent_mode == FluentAppMode::Dark);
 
+        let mut recent_wallpapers = Vec::with_capacity(FLUENT_RECENT_WALLPAPERS.len());
+        if FLUENT_RECENT_WALLPAPERS.contains(&initial.wallpaper_index) {
+            recent_wallpapers.push(initial.wallpaper_index);
+        }
+        for &idx in &FLUENT_RECENT_WALLPAPERS {
+            if !recent_wallpapers.contains(&idx) {
+                recent_wallpapers.push(idx);
+            }
+        }
+
         Self {
             edition,
             active_tab: DisplayTab::Themes,
@@ -1243,9 +1257,19 @@ impl DisplayPersonalizationState {
             fit_dropdown_open: false,
             selected_monitor: 1,
             hovered_hit: None,
+            recent_wallpapers,
             win10_settings,
             win11_settings,
         }
+    }
+
+    pub fn record_recent_wallpaper(&mut self, index: usize) {
+        if !FLUENT_RECENT_WALLPAPERS.contains(&index) {
+            return;
+        }
+        self.recent_wallpapers.retain(|&i| i != index);
+        self.recent_wallpapers.insert(0, index);
+        self.recent_wallpapers.truncate(FLUENT_RECENT_WALLPAPERS.len());
     }
 
     pub fn set_tab(&mut self, tab: DisplayTab) {
@@ -1258,6 +1282,7 @@ impl DisplayPersonalizationState {
             self.draft.theme_index = index;
             self.draft.wallpaper_index = preset.wallpaper_index;
             self.draft.color_scheme_index = preset.color_scheme_index;
+            self.record_recent_wallpaper(preset.wallpaper_index);
             self.refresh_dirty();
         }
     }
@@ -1265,6 +1290,7 @@ impl DisplayPersonalizationState {
     pub fn select_wallpaper(&mut self, index: usize) {
         if index < WALLPAPERS.len() {
             self.draft.wallpaper_index = index;
+            self.record_recent_wallpaper(index);
             self.refresh_dirty();
         }
     }
@@ -1315,6 +1341,7 @@ impl DisplayPersonalizationState {
             self.draft.aero_glass_color_index = theme.glass_color_index;
             self.draft.wallpaper_index = theme.wallpaper_index;
             self.draft.color_scheme_index = if theme.is_classic { 0 } else { 1 };
+            self.record_recent_wallpaper(theme.wallpaper_index);
             self.refresh_dirty();
         }
     }

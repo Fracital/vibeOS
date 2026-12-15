@@ -1,6 +1,7 @@
 // Zero-emulation 100% Rust Windows desktop session (vibedos-native) backed by vibe-win in vibe-wasm.
 // Runs in both desktop vibebox and web browsers without any x86 emulator or Microsoft EXE/DLL binaries.
 import { assetUrl } from '../types';
+import { loadAppBundleIndex, type AppBundleIndex } from '../../nt/appBundles';
 import { computePaintedVideoRect, mapClientToGuestCoords } from './core/mouseSync';
 import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
 import { domCodeToPs2Scancodes } from './vibeDosProtocol';
@@ -375,6 +376,47 @@ export async function resolveAppIconUrl(appId: string, size: 16 | 24 | 32 | 48 =
 	const entry = manifest?.[appId];
 	if (!entry) return null;
 	return entry.sizes?.[String(size)] ?? entry.path ?? null;
+}
+
+/**
+ * Resolves a Windows executable name, catalog ID, or bundle slug (e.g.
+ * `audacity.exe`, `doukutsu.exe`, `winamp`, `vapp-dev-cpp@win2k`) into the
+ * matching host launch token (`vapp-*` bundle key or Electron/builtin ID).
+ */
+export function resolveCatalogHostLaunchId(
+	rawAppId: string,
+	bundleIndex: AppBundleIndex | null,
+	iconManifest: AppIconManifest | null
+): string {
+	const trimmed = rawAppId.trim().replace(/^["']|["']$/g, '');
+	if (!trimmed) return '';
+	const lower = trimmed.toLowerCase();
+	if (lower.startsWith('vapp-')) {
+		return trimmed;
+	}
+	const bundles = bundleIndex?.bundles;
+	if (bundles) {
+		if (bundles[trimmed]) return trimmed;
+		const exactBundle = Object.keys(bundles).find((k) => k.toLowerCase() === lower);
+		if (exactBundle) return exactBundle;
+	}
+	const base = lower.split(/[\\/]/).pop() ?? lower;
+	const stem = base.replace(/\.(exe|com|msc|cpl|bat|cmd)$/i, '');
+	if (iconManifest) {
+		for (const [slug, entry] of Object.entries(iconManifest)) {
+			const exeLower = entry.exe.trim().toLowerCase();
+			const exeStem = exeLower.replace(/\.(exe|com|msc|cpl|bat|cmd)$/i, '');
+			if (exeLower === base || exeStem === stem || slug.toLowerCase() === `vapp-${stem}`) {
+				return entry.bundle || slug;
+			}
+		}
+	}
+	if (bundles) {
+		const vappPrefix = `vapp-${stem}@`;
+		const matched = Object.keys(bundles).find((k) => k.toLowerCase().startsWith(vappPrefix));
+		if (matched) return matched;
+	}
+	return trimmed;
 }
 
 export const MSSTYLES_PART_TASKBAR_STRIP = 0;
@@ -1363,7 +1405,13 @@ function getOrBuildFontAtlas(
 			}
 			for (let i = 1; i < count; i++) {
 				const ch = String.fromCharCode(32 + i);
-				ctx.fillText(ch, Math.round(i * cellW), Math.round(baselineY));
+				const cellX = Math.round(i * cellW);
+				ctx.save();
+				ctx.beginPath();
+				ctx.rect(cellX, 0, cellW, atlasH);
+				ctx.clip();
+				ctx.fillText(ch, cellX, Math.round(baselineY));
+				ctx.restore();
 			}
 			const img = ctx.getImageData(0, 0, canvas.width, atlasH).data;
 			const rawBytes = new Uint8Array(img.buffer, img.byteOffset, img.byteLength);
@@ -1418,7 +1466,13 @@ function getOrBuildMonoFontAtlas(editionId: number): Promise<RasterizedMonoFontA
 			}
 			for (let i = 1; i < count; i++) {
 				const ch = String.fromCharCode(32 + i);
-				ctx.fillText(ch, Math.round(i * cellW), 13);
+				const cellX = Math.round(i * cellW);
+				ctx.save();
+				ctx.beginPath();
+				ctx.rect(cellX, 0, cellW, atlasH);
+				ctx.clip();
+				ctx.fillText(ch, cellX, 13);
+				ctx.restore();
 			}
 			const img = ctx.getImageData(0, 0, canvas.width, atlasH).data;
 			const rawBytes = new Uint8Array(img.buffer, img.byteOffset, img.byteLength);
@@ -1583,6 +1637,8 @@ export class VibeNativeWinSession implements VmSession {
 	private lastCursorShape: string | null = null;
 	private editionId = 11;
 	private lastWallpaperPreset = 0;
+	private cachedBundleIndex: AppBundleIndex | null = null;
+	private cachedAppIconManifest: AppIconManifest | null = null;
 	private compositor: WindowCompositorLayer | null = null;
 	private readonly trackedElectronWindows = new Map<string, ElectronWindowsHandle>();
 	private readonly statusDecoder = new TextDecoder();
@@ -2390,19 +2446,56 @@ export class VibeNativeWinSession implements VmSession {
 			}
 		}
 		if (appId) {
-			this.recordHotResumeAppLaunch(appId);
-			const handle = appId.toLowerCase().startsWith('vapp-')
-				? ElectronWindowsHost.openVabBundleApp(appId, this.editionId, this.container, {
-						cursor: this.cursor,
-					})
-				: ElectronWindowsHost.openApp(appId, this.editionId, this.container, {
-						cursor: this.cursor,
-					});
-			if (handle) {
-				this.registerElectronWindow(handle);
-				this.playSystemSound('menuPopup');
-			}
+			this.launchHostBridgeApp(appId);
 		}
+	}
+
+	private launchHostBridgeApp(appId: string): boolean {
+		const resolved = resolveCatalogHostLaunchId(
+			appId,
+			this.cachedBundleIndex,
+			this.cachedAppIconManifest
+		);
+		if (!resolved) return false;
+		this.recordHotResumeAppLaunch(resolved);
+		const isVab =
+			resolved.toLowerCase().startsWith('vapp-') ||
+			Boolean(this.cachedBundleIndex?.bundles?.[resolved]);
+		const handle = isVab
+			? ElectronWindowsHost.openVabBundleApp(resolved, this.editionId, this.container, {
+					cursor: this.cursor,
+				})
+			: ElectronWindowsHost.openApp(resolved, this.editionId, this.container, {
+					cursor: this.cursor,
+				});
+		if (handle) {
+			this.registerElectronWindow(handle);
+			this.playSystemSound('menuPopup');
+			return true;
+		}
+		// If manifests were still loading, resolve asynchronously and retry once.
+		if (!this.cachedBundleIndex || !this.cachedAppIconManifest) {
+			void Promise.all([loadAppBundleIndex(), loadAppIconManifest()]).then(([idx, icons]) => {
+				if (this.destroyed) return;
+				this.cachedBundleIndex = idx;
+				this.cachedAppIconManifest = icons;
+				const asyncResolved = resolveCatalogHostLaunchId(appId, idx, icons);
+				if (!asyncResolved || asyncResolved === resolved) return;
+				const retryHandle =
+					asyncResolved.toLowerCase().startsWith('vapp-') || Boolean(idx?.bundles?.[asyncResolved])
+						? ElectronWindowsHost.openVabBundleApp(asyncResolved, this.editionId, this.container, {
+								cursor: this.cursor,
+							})
+						: ElectronWindowsHost.openApp(asyncResolved, this.editionId, this.container, {
+								cursor: this.cursor,
+							});
+				if (retryHandle) {
+					this.registerElectronWindow(retryHandle);
+					this.playSystemSound('menuPopup');
+				}
+			});
+		}
+		return false;
 	}
 
 	private registerElectronWindow(handle: ElectronWindowsHandle): void {
@@ -2551,7 +2644,12 @@ export class VibeNativeWinSession implements VmSession {
 		if (!wasm || !handle || typeof wasm.vibe_native_win_set_icon_rgba !== 'function') return;
 		void loadEditionIconManifest(editionId);
 		void loadCplIconManifest(editionId);
-		void loadAppIconManifest();
+		void loadAppIconManifest().then((m) => {
+			if (!this.destroyed) this.cachedAppIconManifest = m;
+		});
+		void loadAppBundleIndex().then((idx) => {
+			if (!this.destroyed) this.cachedBundleIndex = idx;
+		});
 		const specs = iconSpecsForEdition(editionId);
 		void Promise.allSettled(
 			specs.map(async (spec) => {
@@ -3259,6 +3357,26 @@ export class VibeNativeWinSession implements VmSession {
 				// Ignore free errors if WASM instance was torn down.
 			}
 		}
+	}
+
+	/**
+	 * Launches any Windows `.exe`, catalog ID, or `vapp-*` bundle.
+	 * Tries the native Rust recomp engine in WASM first and falls back to the
+	 * host VAB app-bundle / Electron bridge when WASM does not own the binary.
+	 */
+	async launchCatalogApp(appIdOrExe: string): Promise<number> {
+		const trimmed = appIdOrExe.trim();
+		if (!trimmed) return -1;
+		const pid = await this.launchNativeCommand(trimmed);
+		if (pid >= 0) return pid;
+		if (!this.cachedBundleIndex || !this.cachedAppIconManifest) {
+			const [idx, icons] = await Promise.all([loadAppBundleIndex(), loadAppIconManifest()]);
+			if (!this.destroyed) {
+				this.cachedBundleIndex = idx;
+				this.cachedAppIconManifest = icons;
+			}
+		}
+		return this.launchHostBridgeApp(trimmed) ? 1 : -1;
 	}
 
 	getInstructionCounter(): number {

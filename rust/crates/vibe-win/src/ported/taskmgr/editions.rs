@@ -1390,8 +1390,8 @@ fn compute_win9x_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrLa
         }
     }
 
-    let btn_gap = 10;
-    let bw = ((w - pad * 2 - btn_gap * 2) / 3).max(76);
+    let btn_gap = 8;
+    let bw = ((w - pad * 2 - btn_gap * 2) / 3).max(52);
     let by = content_rect.bottom() + pad;
     let buttons = vec![
         EraButtonHit {
@@ -1411,7 +1411,7 @@ fn compute_win9x_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrLa
         EraButtonHit {
             id: EraButtonId::Cancel,
             label: "Cancel",
-            rect: EraRect::new(pad + (bw + btn_gap) * 2, by, bw, btn_h),
+            rect: EraRect::new(pad + (bw + btn_gap) * 2, by, (w - pad - (pad + (bw + btn_gap) * 2)).max(44), btn_h),
             uac_shield: false,
             leaf_icon: false,
         },
@@ -1455,18 +1455,21 @@ fn compute_win10_fewer_details_layout(
     }
 
     let by = h - footer_h + 7;
+    let avail_w = (w - pad * 2 - 8).max(80);
+    let more_w = 114.min(avail_w * 58 / 100);
+    let end_w = 86.min(avail_w - more_w);
     let buttons = vec![
         EraButtonHit {
             id: EraButtonId::FewerMoreDetails,
             label: "v More details",
-            rect: EraRect::new(pad, by, 114, 24),
+            rect: EraRect::new(pad, by, more_w, 24),
             uac_shield: false,
             leaf_icon: false,
         },
         EraButtonHit {
             id: EraButtonId::EndTask,
             label: "End task",
-            rect: EraRect::new(w - pad - 86, by, 86, 24),
+            rect: EraRect::new(w - pad - end_w, by, end_w, 24),
             uac_shield: false,
             leaf_icon: false,
         },
@@ -1558,14 +1561,16 @@ fn compute_tabbed_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrL
     let mut row_rects = Vec::new();
 
     if state.active_tab == EraTab::Performance && state.era == TaskMgrEra::Win81_10Fluent {
-        let side_w = 148.min(content_rect.w / 3);
-        let item_h = 44;
+        let side_w = 148.min((content_rect.w / 3).max(64));
+        let res_count = (PerfResource::ALL.len() as i32).max(1);
+        let item_gap = 4;
+        let item_h = ((content_rect.h - 8 - (res_count - 1) * item_gap) / res_count).clamp(20, 44);
         for (idx, &res) in PerfResource::ALL.iter().enumerate() {
-            let iy = content_rect.y + 4 + (idx as i32) * (item_h + 4);
+            let iy = content_rect.y + 4 + (idx as i32) * (item_h + item_gap);
             if iy + item_h <= content_rect.bottom() {
                 perf_sidebar_items.push((
                     res,
-                    EraRect::new(content_rect.x + 4, iy, side_w - 8, item_h),
+                    EraRect::new(content_rect.x + 4, iy, (side_w - 8).max(40), item_h),
                 ));
             }
         }
@@ -1612,29 +1617,42 @@ fn compute_tabbed_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrL
 
     let by = content_rect.bottom() + 6;
     let mut buttons = Vec::new();
+    let avail_footer_w = (w - pad * 2).max(60);
 
     match state.era {
         TaskMgrEra::Win81_10Fluent => {
+            let has_right = matches!(
+                state.active_tab,
+                EraTab::Processes | EraTab::Details | EraTab::Performance
+            );
+            let right_desired = if state.active_tab == EraTab::Performance { 156 } else { 86 };
+            let left_w = if has_right {
+                118.min(((avail_footer_w - 6) * 44 / 100).max(40))
+            } else {
+                118.min(avail_footer_w)
+            };
             buttons.push(EraButtonHit {
                 id: EraButtonId::FewerMoreDetails,
                 label: "^ Fewer details",
-                rect: EraRect::new(pad, by, 118, 24),
+                rect: EraRect::new(pad, by, left_w, 24),
                 uac_shield: false,
                 leaf_icon: false,
             });
             if matches!(state.active_tab, EraTab::Processes | EraTab::Details) {
+                let rw = right_desired.min((avail_footer_w - left_w - 6).max(40));
                 buttons.push(EraButtonHit {
                     id: EraButtonId::EndTask,
                     label: "End task",
-                    rect: EraRect::new(w - pad - 86, by, 86, 24),
+                    rect: EraRect::new(w - pad - rw, by, rw, 24),
                     uac_shield: false,
                     leaf_icon: false,
                 });
             } else if state.active_tab == EraTab::Performance {
+                let rw = right_desired.min((avail_footer_w - left_w - 6).max(48));
                 buttons.push(EraButtonHit {
                     id: EraButtonId::ResourceMonitor,
                     label: "Open Resource Monitor",
-                    rect: EraRect::new(w - pad - 156, by, 156, 24),
+                    rect: EraRect::new(w - pad - rw, by, rw, 24),
                     uac_shield: false,
                     leaf_icon: false,
                 });
@@ -1642,11 +1660,11 @@ fn compute_tabbed_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrL
         }
         _ => match state.active_tab {
             EraTab::Applications => {
-                let bw = 82;
                 let gap = 6;
+                let bw = 82.min(((avail_footer_w - gap * 2) / 3).max(40));
                 let x3 = w - pad - bw;
                 let x2 = x3 - gap - bw;
-                let x1 = x2 - gap - bw;
+                let x1 = (x2 - gap - bw).max(pad);
                 buttons.push(EraButtonHit {
                     id: EraButtonId::EndTask,
                     label: "End Task",
@@ -1670,11 +1688,14 @@ fn compute_tabbed_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrL
                 });
             }
             EraTab::Processes => {
+                let mut right_w = 96.min(avail_footer_w);
                 if state.era == TaskMgrEra::WinVista7Aero {
+                    let left_w = 210.min(((avail_footer_w - 6) * 66 / 100).max(60));
+                    right_w = 96.min((avail_footer_w - left_w - 6).max(44));
                     buttons.push(EraButtonHit {
                         id: EraButtonId::ShowAllUsers,
                         label: "Show processes from all users",
-                        rect: EraRect::new(pad, by, 210, 23),
+                        rect: EraRect::new(pad, by, left_w, 23),
                         uac_shield: true,
                         leaf_icon: false,
                     });
@@ -1682,27 +1703,29 @@ fn compute_tabbed_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrL
                 buttons.push(EraButtonHit {
                     id: EraButtonId::EndProcess,
                     label: "End Process",
-                    rect: EraRect::new(w - pad - 96, by, 96, 23),
+                    rect: EraRect::new(w - pad - right_w, by, right_w, 23),
                     uac_shield: false,
                     leaf_icon: false,
                 });
             }
             EraTab::Performance => {
                 if state.era == TaskMgrEra::WinVista7Aero {
+                    let rw = 134.min(avail_footer_w);
                     buttons.push(EraButtonHit {
                         id: EraButtonId::ResourceMonitor,
                         label: "Resource Monitor...",
-                        rect: EraRect::new(w - pad - 134, by, 134, 23),
+                        rect: EraRect::new(w - pad - rw, by, rw, 23),
                         uac_shield: false,
                         leaf_icon: false,
                     });
                 }
             }
             EraTab::Services => {
+                let rw = 92.min(avail_footer_w);
                 buttons.push(EraButtonHit {
                     id: EraButtonId::ServicesMsc,
                     label: "Services...",
-                    rect: EraRect::new(w - pad - 92, by, 92, 23),
+                    rect: EraRect::new(w - pad - rw, by, rw, 23),
                     uac_shield: false,
                     leaf_icon: false,
                 });
@@ -1732,51 +1755,74 @@ fn compute_tabbed_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrL
 
 fn compute_win11_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrLayout {
     let top_h = 44;
-    let rail_w = if state.nav_expanded { 164 } else { 48 };
-    let nav_rail_rect = Some(EraRect::new(0, top_h, rail_w, h - top_h));
+    let effective_expanded = state.nav_expanded && w >= 460;
+    let rail_w = if effective_expanded {
+        164.min((w / 3).max(48))
+    } else {
+        48
+    };
+    let nav_rail_rect = Some(EraRect::new(0, top_h, rail_w, (h - top_h).max(40)));
     let hamburger_rect = Some(EraRect::new(8, 8, 32, 28));
 
-    let search_w = (w - rail_w - 40).clamp(180, 380);
-    let search_x = rail_w + ((w - rail_w - search_w) / 2).max(12);
+    let max_search_w = (w - rail_w - 20).max(60);
+    let search_w = (w - rail_w - 40).clamp(60, 380).min(max_search_w);
+    let search_x = rail_w + ((w - rail_w - search_w) / 2).max(8);
     let search_bar_rect = Some(EraRect::new(search_x, 8, search_w, 28));
 
     let mut tabs = Vec::new();
     let tab_list = state.era.tabs();
     let tab_count = (tab_list.len() as i32).max(1);
-    let avail_rail_h = (h - top_h - 16).max(tab_count * 22);
-    let item_h = ((avail_rail_h / tab_count) - 2).clamp(20, 34);
+    let avail_rail_h = (h - top_h - 16).max(tab_count * 16);
+    let item_h = ((avail_rail_h / tab_count) - 2).clamp(16, 34);
     for (idx, &tab) in tab_list.iter().enumerate() {
         let iy = top_h + 8 + (idx as i32) * (item_h + 2);
-        tabs.push(EraTabHit {
-            tab,
-            rect: EraRect::new(6, iy, rail_w - 12, item_h),
-        });
+        if iy + item_h <= h {
+            tabs.push(EraTabHit {
+                tab,
+                rect: EraRect::new(6, iy, (rail_w - 12).max(24), item_h),
+            });
+        }
     }
 
     let cmd_h = 38;
-    let command_bar_rect = Some(EraRect::new(rail_w + 10, top_h + 6, w - rail_w - 20, cmd_h));
+    let cmd_w = (w - rail_w - 20).max(80);
+    let command_bar_rect = Some(EraRect::new(rail_w + 10, top_h + 6, cmd_w, cmd_h));
 
     let mut buttons = Vec::new();
-    let bx = rail_w + 18;
+    let bx = rail_w + 16;
     let by = top_h + 12;
+    let avail_btn_w = (cmd_w - 12).max(60);
+    let btn_gap = 6;
+    let desired = [102i32, 78, 128];
+    let desired_total: i32 = desired.iter().sum::<i32>() + btn_gap * 2;
+    let scale = if desired_total > avail_btn_w {
+        (avail_btn_w - btn_gap * 2).max(48) as f32 / desired.iter().sum::<i32>() as f32
+    } else {
+        1.0
+    };
+    let w0 = ((desired[0] as f32 * scale).floor() as i32).max(24);
+    let w1 = ((desired[1] as f32 * scale).floor() as i32).max(22);
+    let w2 = ((desired[2] as f32 * scale).floor() as i32)
+        .max(24)
+        .min((bx + avail_btn_w - (bx + w0 + btn_gap + w1 + btn_gap)).max(20));
     buttons.push(EraButtonHit {
         id: EraButtonId::NewTask,
         label: "Run new task",
-        rect: EraRect::new(bx, by, 102, 26),
+        rect: EraRect::new(bx, by, w0, 26),
         uac_shield: false,
         leaf_icon: false,
     });
     buttons.push(EraButtonHit {
         id: EraButtonId::EndTask,
         label: "End task",
-        rect: EraRect::new(bx + 110, by, 78, 26),
+        rect: EraRect::new(bx + w0 + btn_gap, by, w1, 26),
         uac_shield: false,
         leaf_icon: false,
     });
     buttons.push(EraButtonHit {
         id: EraButtonId::EfficiencyMode,
         label: "Efficiency mode",
-        rect: EraRect::new(bx + 196, by, 128, 26),
+        rect: EraRect::new(bx + w0 + btn_gap + w1 + btn_gap, by, w2, 26),
         uac_shield: false,
         leaf_icon: true,
     });
@@ -1784,7 +1830,7 @@ fn compute_win11_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrLa
     let content_rect = EraRect::new(
         rail_w + 10,
         top_h + cmd_h + 14,
-        (w - rail_w - 20).max(120),
+        cmd_w,
         (h - top_h - cmd_h - 24).max(64),
     );
 
@@ -1794,14 +1840,16 @@ fn compute_win11_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrLa
     let mut row_rects = Vec::new();
 
     if state.active_tab == EraTab::Performance {
-        let side_w = 148.min(content_rect.w / 3);
-        let ph = 44;
+        let side_w = 148.min((content_rect.w / 3).max(56));
+        let res_count = (PerfResource::ALL.len() as i32).max(1);
+        let p_gap = 4;
+        let ph = ((content_rect.h - 12 - (res_count - 1) * p_gap) / res_count).clamp(18, 44);
         for (idx, &res) in PerfResource::ALL.iter().enumerate() {
-            let iy = content_rect.y + 8 + (idx as i32) * (ph + 6);
-            if iy + ph <= content_rect.bottom() - 4 {
+            let iy = content_rect.y + 6 + (idx as i32) * (ph + p_gap);
+            if iy + ph <= content_rect.bottom() - 2 {
                 perf_sidebar_items.push((
                     res,
-                    EraRect::new(content_rect.x + 8, iy, side_w - 12, ph),
+                    EraRect::new(content_rect.x + 6, iy, (side_w - 10).max(36), ph),
                 ));
             }
         }
@@ -2476,12 +2524,13 @@ fn render_performance_tab(
         TaskMgrEra::WinNt4_2k | TaskMgrEra::WinXpLuna | TaskMgrEra::WinVista7Aero
     ) {
         // Classic green-on-black CPU & Memory history grids with crisp labels.
-        let lbl_h = 16;
-        let half_h = ((c.h - 28 - lbl_h * 2) / 2).max(32);
+        let lbl_h = 15;
+        let half_h = ((c.h - 24 - lbl_h * 2) / 2).max(16);
         let cpu_last = state.cpu_history.last().copied().unwrap_or(0);
         let mem_last = state.mem_history.last().copied().unwrap_or(0);
 
-        let cpu_lbl_rect = EraRect::new(c.x + 10, c.y + 6, (c.w - 20).max(40), lbl_h);
+        let box_w = (c.w - 20).max(24);
+        let cpu_lbl_rect = EraRect::new(c.x + 10, c.y + 4, box_w, lbl_h);
         draw_cell_text(
             buf,
             w,
@@ -2492,10 +2541,10 @@ fn render_performance_tab(
             false,
             0,
         );
-        let cpu_box = EraRect::new(c.x + 10, cpu_lbl_rect.bottom() + 2, c.w - 20, half_h);
+        let cpu_box = EraRect::new(c.x + 10, cpu_lbl_rect.bottom() + 2, box_w, half_h);
         draw_classic_perf_graph(buf, w, h, cpu_box, &state.cpu_history, [0x00, 0xFF, 0x00, 0xFF]);
 
-        let mem_lbl_rect = EraRect::new(c.x + 10, cpu_box.bottom() + 6, (c.w - 20).max(40), lbl_h);
+        let mem_lbl_rect = EraRect::new(c.x + 10, cpu_box.bottom() + 4, box_w, lbl_h);
         draw_cell_text(
             buf,
             w,
@@ -2506,7 +2555,9 @@ fn render_performance_tab(
             false,
             0,
         );
-        let mem_box = EraRect::new(c.x + 10, mem_lbl_rect.bottom() + 2, c.w - 20, half_h);
+        let mem_top = mem_lbl_rect.bottom() + 2;
+        let mem_h = (c.bottom() - 4 - mem_top).clamp(12, half_h);
+        let mem_box = EraRect::new(c.x + 10, mem_top, box_w, mem_h);
         draw_classic_perf_graph(buf, w, h, mem_box, &state.mem_history, [0xFF, 0xFF, 0x00, 0xFF]);
     } else {
         // Modern Win 8.1/10/11 sparkline sidebar + large right-hand graph.
@@ -2570,9 +2621,9 @@ fn render_performance_tab(
 
         let main_graph = EraRect::new(
             graph_x,
-            c.y + 30,
-            (c.right() - graph_x - 10).max(60),
-            (c.h - 40).max(60),
+            c.y + 28,
+            (c.right() - graph_x - 8).max(20),
+            (c.h - 34).max(20),
         );
         let hdr_rect = EraRect::new(main_graph.x, c.y + 6, main_graph.w, 20);
         let samples = match state.selected_perf {
@@ -2643,20 +2694,39 @@ fn draw_modern_graph_bars(
     if samples.is_empty() || r.w <= 4 || r.h <= 4 {
         return;
     }
-    let step = ((r.w - 4) / (samples.len() as i32).max(1)).max(2);
-    for (i, &val) in samples.iter().enumerate() {
-        let pct = (val as i32).min(100);
-        let bar_h = ((r.h - 4) * pct / 100).max(2);
-        let bx = r.x + 2 + (i as i32) * step;
-        if bx + 2 < r.right() {
-            fill_rect(
-                buf,
-                w,
-                h,
-                EraRect::new(bx, r.bottom() - 2 - bar_h, (step - 1).max(1), 2),
-                color,
-            );
+    let inner_w = (r.w - 4) as usize;
+    let inner_h = (r.h - 4).max(1);
+    let n = samples.len();
+    // Scale samples smoothly across 100% of inner_w at any resized width.
+    let area_color = [color[0], color[1], color[2], 42];
+    for px in 0..inner_w {
+        let t = if inner_w <= 1 {
+            0.0
+        } else {
+            (px as f32) / ((inner_w - 1) as f32) * ((n.saturating_sub(1)) as f32)
+        };
+        let idx0 = (t.floor() as usize).min(n - 1);
+        let idx1 = (idx0 + 1).min(n - 1);
+        let frac = t - (idx0 as f32);
+        let val = (samples[idx0] as f32) * (1.0 - frac) + (samples[idx1] as f32) * frac;
+        let pct = val.clamp(0.0, 100.0);
+        let bar_h = ((inner_h as f32) * pct / 100.0).round() as i32;
+        let bar_h = bar_h.clamp(1, inner_h);
+        let bx = r.x + 2 + px as i32;
+        let top_y = r.bottom() - 2 - bar_h;
+        // Subtle fill under the curve (alpha-blended) + crisp 2px curve stroke.
+        for y in (top_y + 2)..(r.bottom() - 2) {
+            if bx >= 0 && y >= 0 && (bx as usize) < w && (y as usize) < h {
+                let o = ((y as usize) * w + (bx as usize)) * 4;
+                let a = area_color[3] as u32;
+                let inv = 255 - a;
+                buf[o] = ((area_color[0] as u32 * a + buf[o] as u32 * inv) / 255) as u8;
+                buf[o + 1] = ((area_color[1] as u32 * a + buf[o + 1] as u32 * inv) / 255) as u8;
+                buf[o + 2] = ((area_color[2] as u32 * a + buf[o + 2] as u32 * inv) / 255) as u8;
+                buf[o + 3] = 0xFF;
+            }
         }
+        fill_rect(buf, w, h, EraRect::new(bx, top_y, 1, 2.min(bar_h)), color);
     }
 }
 
@@ -3104,6 +3174,73 @@ mod tests {
                 assert_eq!(px.len(), 680 * 440 * 4);
                 let non_uniform = px.chunks_exact(4).any(|p| p != &px[0..4]);
                 assert!(non_uniform, "rendered tab {:?} in {:?} should not be blank", target_tab, era);
+            }
+        }
+    }
+
+    #[test]
+    fn responsive_resize_across_all_eras_and_viewports() {
+        let sizes = [(240, 180), (320, 240), (480, 360), (800, 600), (1440, 900)];
+        for era in TaskMgrEra::ALL {
+            for &(w, h) in &sizes {
+                let mut s = EraTaskMgrState::with_sample_data(era);
+                let tabs_to_check: Vec<EraTab> = if era.tabs().is_empty() {
+                    vec![s.active_tab]
+                } else {
+                    vec![
+                        era.tabs()[0],
+                        if era.tabs().contains(&EraTab::Performance) {
+                            EraTab::Performance
+                        } else {
+                            era.tabs()[0]
+                        },
+                    ]
+                };
+                for tab in tabs_to_check {
+                    s.active_tab = tab;
+                    let layout = compute_era_taskmgr_layout(&s, w, h);
+                    assert_eq!(layout.width, w);
+                    assert_eq!(layout.height, h);
+                    assert!(
+                        layout.content_rect.right() <= w && layout.content_rect.bottom() <= h,
+                        "{era:?} {tab:?} at {w}x{h}: content_rect {:?} overflowed",
+                        layout.content_rect
+                    );
+                    if let Some(sb) = layout.search_bar_rect {
+                        assert!(sb.right() <= w, "{era:?} at {w}x{h}: search_bar overflowed");
+                    }
+                    for pair in layout.buttons.windows(2) {
+                        if pair[0].rect.y == pair[1].rect.y {
+                            assert!(
+                                pair[0].rect.right() <= pair[1].rect.x + 1,
+                                "{era:?} {tab:?} at {w}x{h}: buttons {:?} and {:?} overlapped",
+                                pair[0].label,
+                                pair[1].label
+                            );
+                        }
+                    }
+                    for btn in &layout.buttons {
+                        assert!(
+                            btn.rect.x >= 0 && btn.rect.right() <= w,
+                            "{era:?} {tab:?} at {w}x{h}: button {:?} ({:?}) overflowed",
+                            btn.label,
+                            btn.rect
+                        );
+                    }
+                    for col in &layout.header_columns {
+                        assert!(
+                            col.rect.right() <= w,
+                            "{era:?} {tab:?} at {w}x{h}: column {:?} overflowed",
+                            col.label
+                        );
+                    }
+                    let px = render_era_taskmgr_rgba32(&s, w as u32, h as u32);
+                    assert_eq!(px.len(), (w as usize) * (h as usize) * 4);
+                    assert!(
+                        px.chunks_exact(4).any(|p| p != &px[0..4]),
+                        "{era:?} {tab:?} at {w}x{h} rendered blank"
+                    );
+                }
             }
         }
     }

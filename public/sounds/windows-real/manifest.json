@@ -157,10 +157,6 @@
       "maximize": "/sounds/windows-real/win7/restore.wav"
     },
     "win81": {
-      "startup": "/sounds/windows-real/win7/startup.wav",
-      "logon": "/sounds/windows-real/win11/logon.wav",
-      "logoff": "/sounds/windows-real/win7/logoff.wav",
-      "shutdown": "/sounds/windows-real/win7/shutdown.wav",
       "default": "/sounds/windows-real/win11/background.wav",
       "ding": "/sounds/windows-real/win11/background.wav",
       "exclamation": "/sounds/windows-real/win11/background.wav",
@@ -169,22 +165,15 @@
       "asterisk": "/sounds/windows-real/win11/background.wav",
       "notify": "/sounds/windows-real/win11/notify.wav",
       "balloon": "/sounds/windows-real/win11/notify.wav",
-      "menuPopup": "/sounds/windows-real/win7/menu.wav",
       "navClick": "/sounds/windows-real/win7/nav-click.wav",
       "recycle": "/sounds/windows-real/win7/recycle.wav",
       "hardwareInsert": "/sounds/windows-real/win11/hardware-insert.wav",
       "hardwareRemove": "/sounds/windows-real/win11/hardware-remove.wav",
       "deviceConnect": "/sounds/windows-real/win11/hardware-insert.wav",
       "deviceDisconnect": "/sounds/windows-real/win11/hardware-remove.wav",
-      "uac": "/sounds/windows-real/win11/foreground.wav",
-      "minimize": "/sounds/windows-real/win7/minimize.wav",
-      "maximize": "/sounds/windows-real/win7/restore.wav"
+      "uac": "/sounds/windows-real/win11/foreground.wav"
     },
     "win10": {
-      "startup": "/sounds/windows-real/win7/startup.wav",
-      "logon": "/sounds/windows-real/win11/logon.wav",
-      "logoff": "/sounds/windows-real/win7/logoff.wav",
-      "shutdown": "/sounds/windows-real/win7/shutdown.wav",
       "default": "/sounds/windows-real/win11/background.wav",
       "ding": "/sounds/windows-real/win11/background.wav",
       "exclamation": "/sounds/windows-real/win11/background.wav",
@@ -193,22 +182,16 @@
       "asterisk": "/sounds/windows-real/win11/background.wav",
       "notify": "/sounds/windows-real/win11/notify.wav",
       "balloon": "/sounds/windows-real/win11/notify.wav",
-      "menuPopup": "/sounds/windows-real/win7/menu.wav",
       "navClick": "/sounds/windows-real/win7/nav-click.wav",
       "recycle": "/sounds/windows-real/win7/recycle.wav",
       "hardwareInsert": "/sounds/windows-real/win11/hardware-insert.wav",
       "hardwareRemove": "/sounds/windows-real/win11/hardware-remove.wav",
       "deviceConnect": "/sounds/windows-real/win11/hardware-insert.wav",
       "deviceDisconnect": "/sounds/windows-real/win11/hardware-remove.wav",
-      "uac": "/sounds/windows-real/win11/foreground.wav",
-      "minimize": "/sounds/windows-real/win7/minimize.wav",
-      "maximize": "/sounds/windows-real/win7/restore.wav"
+      "uac": "/sounds/windows-real/win11/foreground.wav"
     },
     "win11": {
       "startup": "/sounds/windows-real/win11/startup.wav",
-      "logon": "/sounds/windows-real/win11/logon.wav",
-      "logoff": "/sounds/windows-real/win7/logoff.wav",
-      "shutdown": "/sounds/windows-real/win7/shutdown.wav",
       "default": "/sounds/windows-real/win11/background.wav",
       "ding": "/sounds/windows-real/win11/background.wav",
       "exclamation": "/sounds/windows-real/win11/background.wav",
@@ -217,16 +200,13 @@
       "asterisk": "/sounds/windows-real/win11/background.wav",
       "notify": "/sounds/windows-real/win11/notify.wav",
       "balloon": "/sounds/windows-real/win11/notify.wav",
-      "menuPopup": "/sounds/windows-real/win7/menu.wav",
       "navClick": "/sounds/windows-real/win7/nav-click.wav",
       "recycle": "/sounds/windows-real/win7/recycle.wav",
       "hardwareInsert": "/sounds/windows-real/win11/hardware-insert.wav",
       "hardwareRemove": "/sounds/windows-real/win11/hardware-remove.wav",
       "deviceConnect": "/sounds/windows-real/win11/hardware-insert.wav",
       "deviceDisconnect": "/sounds/windows-real/win11/hardware-remove.wav",
-      "uac": "/sounds/windows-real/win11/foreground.wav",
-      "minimize": "/sounds/windows-real/win7/minimize.wav",
-      "maximize": "/sounds/windows-real/win7/restore.wav"
+      "uac": "/sounds/windows-real/win11/foreground.wav"
     }
   },
   "files": {

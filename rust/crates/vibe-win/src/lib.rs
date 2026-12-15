@@ -92,6 +92,7 @@ pub mod explorer_menus_exact;
 pub mod explorer_pages_exact;
 pub mod explorer_parity_all_editions;
 pub mod explorer_shell;
+pub mod full_app_catalog;
 pub mod gdi32_hot;
 pub mod gdi_full;
 pub mod gdiplus_comdlg_usp;

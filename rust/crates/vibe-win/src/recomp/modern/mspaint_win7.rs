@@ -1995,10 +1995,7 @@ impl Win7PaintRecomp {
             text_state: TextToolState::default(),
             last_save_format: ImageSaveFormat::Png,
             last_wallpaper_style: None,
-            recent_pictures: vec![
-                "C:\\Users\\User\\Pictures\\Sample.png".to_string(),
-                "C:\\Users\\User\\Pictures\\Diagram.bmp".to_string(),
-            ],
+            recent_pictures: Vec::new(),
             canvas_width: w,
             canvas_height: h,
             canvas_rgba,
@@ -2479,7 +2476,7 @@ impl Win7PaintRecomp {
             ID_FILE_OPEN => {
                 self.paint_menu_open = false;
                 if let Some(first) = self.recent_pictures.first().cloned() {
-                    let name = first.rsplit('\\').next().unwrap_or("Sample.png");
+                    let name = first.rsplit('\\').next().unwrap_or("Untitled.png");
                     self.document_name = name.to_string();
                 }
                 self.dirty = false;
@@ -2491,6 +2488,10 @@ impl Win7PaintRecomp {
                 if self.document_name == "Untitled" {
                     self.document_name = format!("Untitled{}", self.last_save_format.extension());
                 }
+                let saved_path = format!("C:\\Users\\User\\Pictures\\{}", self.document_name);
+                self.recent_pictures.retain(|p| p != &saved_path);
+                self.recent_pictures.insert(0, saved_path);
+                self.recent_pictures.truncate(8);
                 true
             }
             ID_FILE_SAVE_AS | ID_FILE_SAVE_OTHER => {
@@ -2503,6 +2504,10 @@ impl Win7PaintRecomp {
                 self.document_name = "Untitled.png".to_string();
                 self.dirty = false;
                 self.paint_menu_open = false;
+                let saved_path = format!("C:\\Users\\User\\Pictures\\{}", self.document_name);
+                self.recent_pictures.retain(|p| p != &saved_path);
+                self.recent_pictures.insert(0, saved_path);
+                self.recent_pictures.truncate(8);
                 true
             }
             ID_FILE_SAVE_JPG => {
@@ -2510,6 +2515,10 @@ impl Win7PaintRecomp {
                 self.document_name = "Untitled.jpg".to_string();
                 self.dirty = false;
                 self.paint_menu_open = false;
+                let saved_path = format!("C:\\Users\\User\\Pictures\\{}", self.document_name);
+                self.recent_pictures.retain(|p| p != &saved_path);
+                self.recent_pictures.insert(0, saved_path);
+                self.recent_pictures.truncate(8);
                 true
             }
             ID_FILE_SAVE_BMP => {
@@ -4856,6 +4865,18 @@ impl Win7PaintRecomp {
             TextStyle::regular(11.0),
             recent_pane.x + recent_pane.w - 4,
         );
+        if self.recent_pictures.is_empty() {
+            draw_text_rgba32(
+                buf,
+                w,
+                recent_pane.x + 8,
+                recent_pane.y + 26,
+                "(No recent pictures)",
+                [0x6E, 0x76, 0x82, 0xFF],
+                TextStyle::regular(11.0),
+                recent_pane.x + recent_pane.w - 4,
+            );
+        }
         for (i, path) in self.recent_pictures.iter().enumerate() {
             let short = path.rsplit('\\').next().unwrap_or(path);
             let label = format!("{} {}", i + 1, short);

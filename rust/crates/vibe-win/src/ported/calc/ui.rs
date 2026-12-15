@@ -4,6 +4,10 @@
 //! placement, and software RGBA32 renderer for ported Windows Calculator
 //! (Standard, Scientific, and Programmer views).
 
+use crate::ported::edition_app_variants::{
+    calc_variants::{draw_history_icon_aa, draw_trash_icon_aa},
+    Rect as VariantRect,
+};
 use crate::ported::text_render::{
     draw_text_rgba32, has_host_text_renderer, measure_text_px, TextStyle,
 };
@@ -210,6 +214,10 @@ pub struct CalcLayout {
     pub controls: Vec<LaidOutControl>,
     pub bit_panel_rect: Option<CalcRect>,
     pub bit_cells: Vec<BitCell>,
+    pub history_btn_rect: CalcRect,
+    pub history_panel_rect: Option<CalcRect>,
+    pub history_entry_rects: Vec<(usize, CalcRect)>,
+    pub history_clear_rect: Option<CalcRect>,
 }
 
 /// Converts a Win32 `COLORREF` (`0x00BBGGRR`) into straight RGBA `[R, G, B, 255]`.
@@ -420,12 +428,60 @@ impl CalcLayout {
             (None, Vec::new())
         };
 
+        let disp_rect = controls
+            .iter()
+            .find(|c| c.visible && c.id == IDC_DISPLAY)
+            .map(|c| c.rect)
+            .unwrap_or_else(|| CalcRect::new(6, 4, (vw - 12).max(40), 22));
+        let hb_size = (disp_rect.h - 2).clamp(14, 22);
+        let history_btn_rect = CalcRect::new(
+            disp_rect.x + 2,
+            disp_rect.y + ((disp_rect.h - hb_size) / 2).max(0),
+            hb_size,
+            hb_size,
+        );
+
+        let (history_panel_rect, history_entry_rects, history_clear_rect) = if win.history_open {
+            let top = disp_rect.bottom() + 2;
+            let panel = CalcRect::new(4, top, (vw - 8).max(40), (vh - top - 4).max(48));
+            let header_h = 20;
+            let footer_h = 26;
+            let row_h = 30;
+            let mut entries = Vec::new();
+            let mut y = panel.y + header_h + 2;
+            let list_bottom = panel.bottom() - footer_h - 2;
+            for idx in 0..win.history.entries().len().min(20) {
+                if y + row_h > list_bottom {
+                    break;
+                }
+                entries.push((idx, CalcRect::new(panel.x + 4, y, (panel.w - 8).max(20), row_h)));
+                y += row_h + 2;
+            }
+            let clear_rect = if !win.history.entries().is_empty() {
+                Some(CalcRect::new(
+                    panel.right() - 28,
+                    panel.bottom() - footer_h + 2,
+                    24,
+                    22,
+                ))
+            } else {
+                None
+            };
+            (Some(panel), entries, clear_rect)
+        } else {
+            (None, Vec::new(), None)
+        };
+
         Self {
             viewport_w: vw,
             viewport_h: vh,
             controls,
             bit_panel_rect,
             bit_cells,
+            history_btn_rect,
+            history_panel_rect,
+            history_entry_rects,
+            history_clear_rect,
         }
     }
 
@@ -434,8 +490,27 @@ impl CalcLayout {
         self.controls.iter().find(|c| c.visible && c.id == id)
     }
 
-    /// Hit-test a client coordinate `(x, y)` against visible, enabled interactive controls.
+    /// Hit-test a client coordinate `(x, y)` against visible, enabled interactive controls,
+    /// including the History toggle button and open History flyout entries/Clear button.
     pub fn hit_test(&self, x: i32, y: i32) -> Option<u16> {
+        if self.history_btn_rect.contains(x, y) {
+            return Some(IDC_HISTORY_TOGGLE);
+        }
+        if let Some(panel) = self.history_panel_rect {
+            if let Some(clear_r) = self.history_clear_rect {
+                if clear_r.contains(x, y) {
+                    return Some(IDC_HISTORY_CLEAR);
+                }
+            }
+            for &(idx, r) in &self.history_entry_rects {
+                if r.contains(x, y) {
+                    return Some(IDC_HISTORY_ENTRY_BASE + idx as u16);
+                }
+            }
+            if panel.contains(x, y) {
+                return None;
+            }
+        }
         for ctrl in self.controls.iter().rev() {
             if !ctrl.visible || !ctrl.enabled || !is_interactive_kind(ctrl.kind) {
                 continue;
@@ -732,6 +807,99 @@ pub fn render_calc_rgba32(win: &CalcWindow, buf: &mut [u8], stride_px: usize, he
                 }
             }
             ControlKind::GroupBox | ControlKind::LText => {}
+        }
+    }
+
+    // Crisp antialiased History toggle button inside the left edge of the display bar.
+    let hb = layout.history_btn_rect;
+    if win.history_open || win.pressed_control == Some(IDC_HISTORY_TOGGLE) {
+        fill_rect(buf, stride_px, height, hb, [222, 232, 245, 255]);
+    } else if win.hovered_control == Some(IDC_HISTORY_TOGGLE) {
+        fill_rect(buf, stride_px, height, hb, [238, 240, 244, 255]);
+    }
+    draw_history_icon_aa(
+        buf,
+        stride_px as i32,
+        height as i32,
+        VariantRect::new(hb.x, hb.y, hb.w, hb.h),
+        [32, 32, 32, 255],
+    );
+
+    // Interactive History flyout panel when toggled open.
+    if let Some(panel) = layout.history_panel_rect {
+        fill_rect(buf, stride_px, height, panel, [249, 249, 249, 255]);
+        draw_bevel(buf, stride_px, height, panel, [160, 160, 160, 255], [96, 96, 96, 255]);
+        let hdr_style = TextStyle::bold(11.0);
+        draw_text_rgba32(
+            buf,
+            stride_px,
+            panel.x + 8,
+            panel.y + 4,
+            "History",
+            [24, 24, 24, 255],
+            hdr_style,
+            panel.right() - 8,
+        );
+        if win.history.entries().is_empty() {
+            draw_text_rgba32(
+                buf,
+                stride_px,
+                panel.x + 8,
+                panel.y + 28,
+                "There's no history yet",
+                [102, 102, 102, 255],
+                TextStyle::regular(11.0),
+                panel.right() - 8,
+            );
+        } else {
+            let expr_style = TextStyle::regular(10.0);
+            let res_style = TextStyle::bold(12.0);
+            for &(idx, r) in &layout.history_entry_rects {
+                let entry_id = IDC_HISTORY_ENTRY_BASE + idx as u16;
+                if win.hovered_control == Some(entry_id) || win.pressed_control == Some(entry_id) {
+                    fill_rect(buf, stride_px, height, r, [230, 238, 248, 255]);
+                }
+                if let Some(entry) = win.history.entries().get(idx) {
+                    let ew = measure_text_px(&entry.expression, expr_style);
+                    let ex = (r.right() - ew - 4).max(r.x + 4);
+                    draw_text_rgba32(
+                        buf,
+                        stride_px,
+                        ex,
+                        r.y + 2,
+                        &entry.expression,
+                        [96, 96, 96, 255],
+                        expr_style,
+                        r.right() - 2,
+                    );
+                    let rw = measure_text_px(&entry.result_text, res_style);
+                    let rx = (r.right() - rw - 4).max(r.x + 4);
+                    draw_text_rgba32(
+                        buf,
+                        stride_px,
+                        rx,
+                        r.y + 14,
+                        &entry.result_text,
+                        [16, 16, 16, 255],
+                        res_style,
+                        r.right() - 2,
+                    );
+                }
+            }
+        }
+        if let Some(clear_r) = layout.history_clear_rect {
+            if win.hovered_control == Some(IDC_HISTORY_CLEAR)
+                || win.pressed_control == Some(IDC_HISTORY_CLEAR)
+            {
+                fill_rect(buf, stride_px, height, clear_r, [232, 232, 232, 255]);
+            }
+            draw_trash_icon_aa(
+                buf,
+                stride_px as i32,
+                height as i32,
+                VariantRect::new(clear_r.x, clear_r.y, clear_r.w, clear_r.h),
+                [32, 32, 32, 255],
+            );
         }
     }
 }

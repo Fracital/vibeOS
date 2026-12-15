@@ -79,6 +79,11 @@ pub const IDC_BACK: u16 = 83;
 pub const IDC_STAT: u16 = 84;
 pub const IDC_PNT: u16 = 85;
 
+// Modern History flyout control IDs (Win 10/11 Calculator extension).
+pub const IDC_HISTORY_TOGGLE: u16 = 410;
+pub const IDC_HISTORY_CLEAR: u16 = 411;
+pub const IDC_HISTORY_ENTRY_BASE: u16 = 420;
+
 // Binary operators: IDC_AND..=IDC_PWR (86..=95)
 // PORT-REF: calc.exe:resource.h:IDC_AND
 pub const IDC_AND: u16 = 86;

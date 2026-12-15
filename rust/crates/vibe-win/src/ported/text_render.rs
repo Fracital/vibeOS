@@ -254,6 +254,22 @@ pub fn blend_cleartype_rgb_pixel(
         return;
     }
 
+    // When blending onto a fully transparent destination pixel (for example an icon
+    // drag ghost or animated Start Menu layer), write straight-alpha coverage cleanly
+    // instead of blending RGB subpixels against opaque black (which causes dark
+    // double-premultiplied fringes when the layer is later alpha-composited).
+    if dst[3] == 0 {
+        let avg_cov = (cov_rgb[0] as u32 + cov_rgb[1] as u32 + cov_rgb[2] as u32 + 1) / 3;
+        let sa = (avg_cov * fg[3] as u32 + 127) / 255;
+        if sa > 0 {
+            dst[0] = fg[0];
+            dst[1] = fg[1];
+            dst[2] = fg[2];
+            dst[3] = sa.min(255) as u8;
+        }
+        return;
+    }
+
     let srgb_to_lin = srgb_to_linear_lut();
     let lin_to_srgb = linear_to_srgb_lut();
     let fg_alpha = fg[3] as f32 / 255.0;

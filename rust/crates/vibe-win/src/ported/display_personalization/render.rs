@@ -14,7 +14,7 @@ use super::state::{
     DisplayPersonalizationState, DisplayTab, FluentAppMode, FluentNavSection, FluentWallpaperFit,
     HitRegion, HitTarget, ModernSettingsCategory, ScreenSaverKind, WallpaperPattern,
     WallpaperPosition, WallpaperSpec, AERO_GLASS_COLORS, AERO_THEMES, CLASSIC_THEMES,
-    COLOR_SCHEMES, FLUENT_ACCENT_SWATCHES, FLUENT_RECENT_WALLPAPERS, STANDARD_RESOLUTIONS,
+    COLOR_SCHEMES, FLUENT_ACCENT_SWATCHES, STANDARD_RESOLUTIONS,
     WALLPAPERS,
 };
 use super::{Rect, Rgba};
@@ -2323,7 +2323,7 @@ fn build_fluent_settings(
         });
     }
 
-    // 5 clickable recent-wallpaper thumbnail tiles (Bloom, Hero, Harmony, Bliss, Clouds)
+    // Clickable recent-wallpaper thumbnail tiles backed by real vibeOS wallpaper assets
     let wp_y = preview.bottom() + 14;
     calls.push(DrawCall::Text {
         rect: Rect::new(cx, wp_y, cw, 14),
@@ -2337,7 +2337,7 @@ fn build_fluent_settings(
     let tw = 82;
     let th = 48;
     let tgap = 8;
-    for (slot, &wp_idx) in FLUENT_RECENT_WALLPAPERS.iter().enumerate() {
+    for (slot, &wp_idx) in state.recent_wallpapers.iter().enumerate() {
         let Some(item) = WALLPAPERS.get(wp_idx) else {
             continue;
         };

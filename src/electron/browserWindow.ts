@@ -526,6 +526,7 @@ export class BrowserWindow extends EventEmitterShim {
 	private windowMenu: unknown = null;
 	private win32Hwnd: number | null = null;
 	private windowOpenHandler: ((details: { url: string }) => { action: 'allow' | 'deny' }) | null = null;
+	private activeStompViewport: import('../runtime/stompRealmAdapter').StompViewportHandle | null = null;
 
 	public readonly webPreferences: WebPreferences;
 	public readonly webContents: WebContents;
@@ -957,6 +958,14 @@ export class BrowserWindow extends EventEmitterShim {
 		this.focused = false;
 		this.cleanupProxiedWebview();
 		this.cleanupPreloadHook();
+		if (this.activeStompViewport) {
+			try {
+				this.activeStompViewport.dispose();
+			} catch {
+				// Ignore viewport teardown errors during window close.
+			}
+			this.activeStompViewport = null;
+		}
 		this.currentDragCleanup?.();
 		this.currentDragCleanup = null;
 		this.hideAltMenuBar();
@@ -3112,6 +3121,41 @@ export class BrowserWindow extends EventEmitterShim {
 		this.webContents.emit('dom-ready');
 		this.webContents.emit('did-finish-load');
 		this.webContents.emit('did-stop-loading');
+	}
+
+	// Lazily mount a no-iframe <stomp-viewport> inside this BrowserWindow with automatic
+	// freeze on minimize/hide and deterministic dispose on window close.
+	public async mountStompViewport(
+		options?: import('../runtime/stompRealmAdapter').StompViewportOptions,
+	): Promise<import('../runtime/stompRealmAdapter').StompViewportHandle> {
+		if (this.destroyed) {
+			throw new Error('Cannot mount StompViewport on a destroyed BrowserWindow');
+		}
+		if (this.activeStompViewport) {
+			this.activeStompViewport.dispose();
+			this.activeStompViewport = null;
+		}
+		const { default: adapter } = await import('../runtime/stompRealmAdapter');
+		let containerEl: HTMLElement | null = null;
+		this.mountView((container) => {
+			containerEl = container;
+			return () => {
+				if (this.activeStompViewport) {
+					this.activeStompViewport.dispose();
+					this.activeStompViewport = null;
+				}
+			};
+		});
+		if (!containerEl) {
+			throw new Error('BrowserWindow failed to provide a content container for StompViewport');
+		}
+		const handle = await adapter.mountStompViewport(
+			containerEl as unknown as import('../runtime/stompRealmAdapter').StompViewportElementLike,
+			options,
+		);
+		handle.bindWindowLifecycle(this);
+		this.activeStompViewport = handle;
+		return handle;
 	}
 
 	public mountView(renderFn: BrowserWindowRenderFn): DesktopWindow {

@@ -218,6 +218,79 @@ pub const ALL_RECOMP_APP_IDS: &[RecompAppId] = &[
     RecompAppId::PhotoViewer,
 ];
 
+impl RecompAppId {
+    /// Resolves an executable name, path, catalog ID, or bundle alias (for example
+    /// `"devcpp"`, `"devcpp.exe"`, `"dev-cpp"`, `"dev-c++"`, `"vapp-dev-cpp"`,
+    /// `"C:\\Dev-Cpp\\devcpp.exe"`) into its corresponding `RecompAppId`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        let trimmed = name.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            return None;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let basename = lower.rsplit(['\\', '/']).next().unwrap_or(&lower);
+        let without_ver = basename.split('@').next().unwrap_or(basename);
+        let stem = without_ver.strip_suffix(".exe").unwrap_or(without_ver);
+        let stem = stem.strip_prefix("vapp-").unwrap_or(stem);
+        match stem {
+            "calc" | "calculator" => Some(Self::Calculator),
+            "notepad" => Some(Self::Notepad),
+            "taskmgr" | "task manager" | "task_manager" => Some(Self::TaskManager),
+            "mspaint" | "paint" => Some(Self::Paint),
+            "regedit" => Some(Self::RegEdit),
+            "wordpad" | "write" => Some(Self::WordPad),
+            "cmd" | "command" | "command.com" => Some(Self::CmdPrompt),
+            "powershell" | "pwsh" | "wt" | "windowsterminal" | "terminal" => Some(Self::PowerShell),
+            "settings" | "control" => Some(Self::Settings),
+            "msedge" | "edge" | "iexplore" => Some(Self::Edge),
+            "winmine" | "minesweeper" => Some(Self::Minesweeper),
+            "freecell" => Some(Self::FreeCell),
+            "sol" | "solitaire" => Some(Self::Solitaire),
+            "spider" => Some(Self::Spider),
+            "mshearts" | "hearts" => Some(Self::Hearts),
+            "pinball" => Some(Self::Pinball),
+            "charmap" => Some(Self::CharMap),
+            "sndvol32" | "sndvol" => Some(Self::SndVol32),
+            "osk" => Some(Self::Osk),
+            "mplay32" => Some(Self::MPlay32),
+            "clipbrd" => Some(Self::Clipbrd),
+            "winver" => Some(Self::WinVer),
+            "dxdiag" => Some(Self::DxDiag),
+            "appwiz.cpl" | "appwiz" => Some(Self::AppWizCpl),
+            "main.cpl" => Some(Self::MainCpl),
+            "ncpa.cpl" => Some(Self::NcpaCpl),
+            "services.msc" | "services" => Some(Self::ServicesMsc),
+            "msconfig" => Some(Self::MsConfig),
+            "eventvwr.msc" | "eventvwr" => Some(Self::EventVwr),
+            "diskmgmt.msc" | "diskmgmt" => Some(Self::DiskMgmt),
+            "intl.cpl" => Some(Self::IntlCpl),
+            "powercfg.cpl" | "powercfg" => Some(Self::PowerCfg),
+            "firewall.cpl" => Some(Self::FirewallCpl),
+            "winfile" => Some(Self::WinFile),
+            "progman" => Some(Self::ProgMan),
+            "notepad++" | "notepadpp" => Some(Self::NotepadPlusPlus),
+            "devcpp" | "dev-cpp" | "dev-c++" | "devc++" | "dev c++" | "dev_cpp" => Some(Self::DevCpp),
+            "idag" | "idafree" | "ida" | "ida64" => Some(Self::IdaFree),
+            "winrar" => Some(Self::WinRar),
+            "everything" => Some(Self::Everything),
+            "foxit" | "foxit reader" => Some(Self::Foxit),
+            "audacity" => Some(Self::Audacity),
+            "blender" => Some(Self::Blender),
+            "inkscape" => Some(Self::Inkscape),
+            "cavestory" | "doukutsu" => Some(Self::CaveStory),
+            "milkytracker" => Some(Self::MilkyTracker),
+            "freeciv" => Some(Self::Freeciv),
+            "fasm" | "fasmw" => Some(Self::Fasm),
+            "hypertrm" => Some(Self::HyperTrm),
+            "moviemk" | "moviemaker" | "movie-maker" => Some(Self::MovieMaker),
+            "msimn" | "outlook-express" => Some(Self::OutlookExpress),
+            "wmplayer" | "wmp" => Some(Self::Wmp),
+            "photoviewer" => Some(Self::PhotoViewer),
+            _ => None,
+        }
+    }
+}
+
 /// Interactive console viewport state wrapping a real `cmd.exe` or `powershell.exe` state machine.
 #[derive(Debug)]
 pub struct ConsoleShellState<T> {
@@ -909,7 +982,10 @@ impl RecompAppInstance {
             RecompAppInner::WinFile(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::ProgMan(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::NotepadPlusPlus(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::DevCpp(app) => copy_frame(buf, &app.render_rgba32(w, h)),
+            RecompAppInner::DevCpp(app) => {
+                app.wm_size(w as i32, h as i32);
+                copy_frame(buf, &app.render_rgba32(w, h));
+            }
             RecompAppInner::IdaFree(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::WinRar(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::Everything(app) => copy_frame(buf, &app.render_rgba32(w, h)),
@@ -1024,6 +1100,10 @@ impl RecompAppInstance {
                 app.wnd_proc(WM_LBUTTONDOWN, 1, lp_isize),
                 crate::recomp::cpl::progman_exe::WndProcResult::Unhandled
             ),
+            RecompAppInner::DevCpp(app) => {
+                app.wm_size(w as i32, h as i32);
+                app.handle_mouse_click(x, y)
+            }
             RecompAppInner::Audacity(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
             RecompAppInner::Blender(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
             RecompAppInner::Inkscape(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
@@ -1300,6 +1380,13 @@ impl RecompAppInstance {
             RecompAppInner::OutlookExpress(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
             RecompAppInner::Wmp(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
             RecompAppInner::PhotoViewer(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
+            RecompAppInner::DevCpp(app) => {
+                if let Some(c) = ch {
+                    app.handle_char(c)
+                } else {
+                    app.handle_key_down(vk as u16, false, false, false)
+                }
+            }
             RecompAppInner::Everything(app) => {
                 if let Some(c) = ch {
                     app.dispatch_message(WM_CHAR, c as u32, 0)
@@ -2126,5 +2213,42 @@ mod tests {
         assert!(note.handle_key('A' as u32, Some('A')));
         assert!(note.handle_key('B' as u32, Some('B')));
         assert!(note.handle_key(VK_BACK, None));
+    }
+
+    #[test]
+    fn devcpp_resolves_launches_renders_and_handles_input() {
+        for alias in [
+            "devcpp",
+            "devcpp.exe",
+            "dev-cpp",
+            "dev-c++",
+            "Dev-C++",
+            "dev c++",
+            "vapp-dev-cpp",
+            "vapp-dev-cpp@win2k",
+            "C:\\Dev-Cpp\\devcpp.exe",
+        ] {
+            assert_eq!(
+                RecompAppId::from_name(alias),
+                Some(RecompAppId::DevCpp),
+                "alias {:?} should resolve to RecompAppId::DevCpp",
+                alias
+            );
+        }
+
+        let mut ide = RecompAppInstance::open(RecompAppId::DevCpp, 6);
+        assert_eq!(ide.source_pe(), "devcpp.exe");
+        assert_eq!(ide.title(), "Dev-C++");
+
+        let mut buf = vec![0u8; 800 * 600 * 4];
+        ide.render_rgba32(&mut buf, 800, 600);
+        assert!(buf.chunks_exact(4).any(|px| px != &buf[0..4]));
+
+        // Typing into the Dev-C++ editor and clicking inside the IDE must be handled.
+        assert!(ide.handle_key('i' as u32, Some('i')));
+        assert!(ide.handle_key('n' as u32, Some('n')));
+        assert!(ide.handle_key('t' as u32, Some('t')));
+        assert!(ide.handle_key(VK_RETURN, None));
+        assert!(ide.handle_click(300, 200, 800, 600));
     }
 }

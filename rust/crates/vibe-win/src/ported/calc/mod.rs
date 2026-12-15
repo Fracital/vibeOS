@@ -841,4 +841,114 @@ mod tests {
         win.click(IDC_BIN);
         assert_eq!(win.engine.display_trimmed(), "1111010");
     }
+
+    #[test]
+    fn calc_history_recording_toggle_click_restore_clear_and_crisp_render() {
+        let mut win = CalcWindow::with_view(CalcView::Standard);
+        assert!(!win.history_open);
+        assert!(win.history.entries().is_empty());
+
+        // Evaluate 12 + 34 = 46
+        for ch in ['1', '2', '+', '3', '4', '='] {
+            assert!(win.key_char(ch));
+        }
+        assert_eq!(win.engine.display_trimmed(), "46.");
+        assert_eq!(win.history.entries().len(), 1);
+        assert_eq!(win.history.entries()[0].expression, "12 + 34 =");
+        assert_eq!(win.history.entries()[0].result_text, "46");
+
+        // Evaluate 9 * 7 = 63 (newest entry at index 0)
+        for ch in ['9', '*', '7', '='] {
+            assert!(win.key_char(ch));
+        }
+        assert_eq!(win.engine.display_trimmed(), "63.");
+        assert_eq!(win.history.entries().len(), 2);
+        assert_eq!(win.history.entries()[0].result_text, "63");
+        assert_eq!(win.history.entries()[1].result_text, "46");
+
+        // Click the History toggle button to open the flyout
+        let layout_closed = win.layout();
+        let (hx, hy) = layout_closed.history_btn_rect.center();
+        assert_eq!(win.hit_test(hx, hy), Some(IDC_HISTORY_TOGGLE));
+        win.mouse_down(hx, hy);
+        assert_eq!(win.mouse_up(hx, hy), Some(IDC_HISTORY_TOGGLE));
+        assert!(win.history_open);
+
+        // Render closed vs open and confirm the flyout visibly renders
+        let w = win.viewport_width as usize;
+        let h = win.viewport_height as usize;
+        let mut fb_open = vec![0u8; w * h * 4];
+        win.render_rgba32(&mut fb_open, w, h);
+        assert!(fb_open.chunks_exact(4).any(|p| p != &fb_open[0..4]));
+
+        // Click the second history entry ("46") to restore it into the display
+        let layout_open = win.layout();
+        assert!(layout_open.history_panel_rect.is_some());
+        assert_eq!(layout_open.history_entry_rects.len(), 2);
+        let (_, entry1_rect) = layout_open.history_entry_rects[1];
+        let (ex, ey) = entry1_rect.center();
+        assert_eq!(win.hit_test(ex, ey), Some(IDC_HISTORY_ENTRY_BASE + 1));
+        win.mouse_down(ex, ey);
+        assert_eq!(win.mouse_up(ex, ey), Some(IDC_HISTORY_ENTRY_BASE + 1));
+        assert!(!win.history_open);
+        assert_eq!(win.engine.display_trimmed(), "46.");
+
+        // Reopen History and click the Clear button
+        win.mouse_down(hx, hy);
+        win.mouse_up(hx, hy);
+        assert!(win.history_open);
+        let clear_r = win.layout().history_clear_rect.expect("clear button visible");
+        let (cx, cy) = clear_r.center();
+        assert_eq!(win.hit_test(cx, cy), Some(IDC_HISTORY_CLEAR));
+        win.mouse_down(cx, cy);
+        assert_eq!(win.mouse_up(cx, cy), Some(IDC_HISTORY_CLEAR));
+        assert!(win.history.entries().is_empty());
+
+        // Verify Win11 calc_variants crisp AA chrome hit-test & history flyout rendering
+        use crate::ported::edition_app_variants::{
+            calc_variants::{
+                compute_calc_history_panel_layout, compute_calc_layout,
+                render_calc_variant_with_history_rgba32, CalcEdition, HistoryPanelHit,
+                IDC_HAMBURGER, IDC_HISTORY_TOGGLE as VAR_HIST_ID,
+            },
+            Rect as VarRect,
+        };
+        let vlayout = compute_calc_layout(CalcEdition::Win11Fluent, VarRect::new(0, 0, 320, 500));
+        let hbtn = vlayout.chrome.history_btn_rect.expect("Win11 history button");
+        assert_eq!(
+            vlayout.hit_test_chrome(hbtn.x + hbtn.w / 2, hbtn.y + hbtn.h / 2),
+            Some(VAR_HIST_ID)
+        );
+        let ham = vlayout.chrome.hamburger_rect.expect("Win11 hamburger button");
+        assert_eq!(
+            vlayout.hit_test_chrome(ham.x + ham.w / 2, ham.y + ham.h / 2),
+            Some(IDC_HAMBURGER)
+        );
+        let entries = vec![
+            ("12 + 34 =".to_string(), "46".to_string()),
+            ("9 * 7 =".to_string(), "63".to_string()),
+        ];
+        let panel = compute_calc_history_panel_layout(&vlayout, entries.len());
+        let (_, r0) = panel.entry_rects[0];
+        assert_eq!(panel.hit_test(r0.x + 4, r0.y + 4), HistoryPanelHit::Entry(0));
+        let cr = panel.clear_btn_rect.expect("variant clear button");
+        assert_eq!(panel.hit_test(cr.x + 4, cr.y + 4), HistoryPanelHit::Clear);
+
+        let mut vbuf = vec![0u8; 320 * 500 * 4];
+        render_calc_variant_with_history_rgba32(
+            &vlayout,
+            "63",
+            "9 * 7 =",
+            true,
+            &entries,
+            Some(VAR_HIST_ID),
+            None,
+            Some(0),
+            false,
+            &mut vbuf,
+            320,
+            500,
+        );
+        assert!(vbuf.chunks_exact(4).any(|p| p != &vbuf[0..4]));
+    }
 }

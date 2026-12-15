@@ -2768,7 +2768,63 @@ fn build_classic_programs_tree_for_edition(edition: StartMenuEdition) -> Vec<Sta
         }
     }
 
+    append_full_catalog_folders(&mut tree, edition);
     tree
+}
+
+fn edition_id_for_start_menu(edition: StartMenuEdition) -> u32 {
+    match edition {
+        StartMenuEdition::Win95 => 1,
+        StartMenuEdition::Win98 => 2,
+        StartMenuEdition::WinMe => 3,
+        StartMenuEdition::WinNt4 => 4,
+        StartMenuEdition::Win2000 => 5,
+        StartMenuEdition::WinXp => 6,
+        StartMenuEdition::WinVista => 7,
+        StartMenuEdition::Win7 => 8,
+        StartMenuEdition::Win81 => 10,
+        StartMenuEdition::Win10 => 11,
+        StartMenuEdition::Win11 => 12,
+    }
+}
+
+fn catalog_entry_to_start_menu_item(entry: crate::full_app_catalog::FullCatalogEntry) -> StartMenuItem {
+    let id = format!("catalog_{}", entry.id);
+    let command = entry.host_bundle_id.unwrap_or(entry.exe_name);
+    StartMenuItem::action_item(
+        &id,
+        entry.display_name,
+        entry.icon_slug,
+        None,
+        entry.exe_name,
+        StartMenuAction::LaunchApp {
+            app_id: entry.id.to_string(),
+            command: command.to_string(),
+            args: Vec::new(),
+        },
+    )
+}
+
+fn append_full_catalog_folders(tree: &mut Vec<StartMenuItem>, edition: StartMenuEdition) {
+    let groups = crate::full_app_catalog::all_apps_grouped(edition_id_for_start_menu(edition));
+    for section in groups {
+        let children: Vec<StartMenuItem> = section
+            .entries
+            .into_iter()
+            .map(catalog_entry_to_start_menu_item)
+            .collect();
+        if children.is_empty() {
+            continue;
+        }
+        tree.push(StartMenuItem::submenu_item(
+            section.folder_id,
+            section.label,
+            "folder",
+            None,
+            section.label,
+            children,
+        ));
+    }
 }
 
 fn build_mru_submenu_items(recent_documents: &[RecentDocument]) -> Vec<StartMenuItem> {
@@ -3318,6 +3374,7 @@ fn build_aero_all_programs_tree_for_edition(edition: StartMenuEdition) -> Vec<St
             "xpsrchvw.exe",
         ));
     }
+    append_full_catalog_folders(&mut tree, edition);
     tree
 }
 
@@ -4160,117 +4217,107 @@ fn build_win81_blueprint(
 }
 
 fn build_alphabetical_all_apps() -> Vec<AlphabeticalAppSection> {
-    vec![
-        AlphabeticalAppSection {
-            header: "#".to_string(),
-            items: vec![app_item("app_3dviewer", "3D Viewer", "3dviewer", "3dviewer.exe")],
-        },
-        AlphabeticalAppSection {
-            header: "A".to_string(),
-            items: vec![app_item("app_alarms", "Alarms & Clock", "alarms", "ms-clock:")],
-        },
-        AlphabeticalAppSection {
-            header: "C".to_string(),
-            items: vec![
-                app_item("app_calc", "Calculator", "calc", "calc.exe"),
-                app_item("app_calendar", "Calendar", "calendar", "outlookcal:"),
-                app_item("app_cmd", "Command Prompt", "cmd", "cmd.exe"),
+    let mut sections: Vec<AlphabeticalAppSection> = Vec::new();
+    let mut push_to_bucket = |header: &str, item: StartMenuItem| {
+        if let Some(sec) = sections.iter_mut().find(|s| s.header == header) {
+            if !sec
+                .items
+                .iter()
+                .any(|existing| existing.display_label.eq_ignore_ascii_case(&item.display_label))
+            {
+                sec.items.push(item);
+            }
+        } else {
+            sections.push(AlphabeticalAppSection {
+                header: header.to_string(),
+                items: vec![item],
+            });
+        }
+    };
+
+    // Preserve authentic Win10/11 inbox & UWP entries.
+    push_to_bucket("#", app_item("app_3dviewer", "3D Viewer", "3dviewer", "3dviewer.exe"));
+    push_to_bucket("A", app_item("app_alarms", "Alarms & Clock", "alarms", "ms-clock:"));
+    push_to_bucket("C", app_item("app_calc", "Calculator", "calc", "calc.exe"));
+    push_to_bucket("C", app_item("app_calendar", "Calendar", "calendar", "outlookcal:"));
+    push_to_bucket("C", app_item("app_cmd", "Command Prompt", "cmd", "cmd.exe"));
+    push_to_bucket("F", app_item("app_explorer", "File Explorer", "explorer", "explorer.exe"));
+    push_to_bucket("M", app_item("app_mail", "Mail", "mail", "outlookmail:"));
+    push_to_bucket("M", app_item("app_edge", "Microsoft Edge", "msedge", "msedge.exe"));
+    push_to_bucket("M", app_item("app_store", "Microsoft Store", "msstore", "ms-windows-store:"));
+    push_to_bucket("N", app_item("app_notepad", "Notepad", "notepad", "notepad.exe"));
+    push_to_bucket("P", app_item("app_mspaint", "Paint", "mspaint", "mspaint.exe"));
+    push_to_bucket("P", app_item("app_photos", "Photos", "photos", "ms-photos:"));
+    push_to_bucket(
+        "S",
+        StartMenuItem::action_item(
+            "app_settings",
+            "Settings",
+            "settings",
+            None,
+            "Opens Windows Settings.",
+            StartMenuAction::OpenSettings {
+                uri: "ms-settings:".to_string(),
+            },
+        ),
+    );
+    push_to_bucket("T", app_item("app_taskmgr", "Task Manager", "taskmgr", "taskmgr.exe"));
+
+    // Populate the full Windows EXE and app-bundle catalog alphabetically.
+    for alpha in crate::full_app_catalog::all_apps_alphabetical(11) {
+        let header = alpha.header.to_string();
+        for entry in alpha.entries {
+            push_to_bucket(&header, catalog_entry_to_start_menu_item(entry));
+        }
+    }
+
+    push_to_bucket(
+        "W",
+        StartMenuItem::submenu_item(
+            "folder_win_accessories",
+            "Windows Accessories",
+            "folder",
+            None,
+            "Windows Accessories folder.",
+            vec![
+                app_item("app_notepad_acc", "Notepad", "notepad", "notepad.exe"),
+                app_item("app_paint_acc", "Paint", "mspaint", "mspaint.exe"),
+                app_item("app_wordpad_acc", "WordPad", "wordpad", "wordpad.exe"),
             ],
-        },
-        AlphabeticalAppSection {
-            header: "F".to_string(),
-            items: vec![app_item(
-                "app_explorer",
-                "File Explorer",
-                "explorer",
-                "explorer.exe",
-            )],
-        },
-        AlphabeticalAppSection {
-            header: "M".to_string(),
-            items: vec![
-                app_item("app_mail", "Mail", "mail", "outlookmail:"),
-                app_item("app_edge", "Microsoft Edge", "msedge", "msedge.exe"),
-                app_item("app_store", "Microsoft Store", "msstore", "ms-windows-store:"),
-            ],
-        },
-        AlphabeticalAppSection {
-            header: "N".to_string(),
-            items: vec![app_item("app_notepad", "Notepad", "notepad", "notepad.exe")],
-        },
-        AlphabeticalAppSection {
-            header: "P".to_string(),
-            items: vec![
-                app_item("app_mspaint", "Paint", "mspaint", "mspaint.exe"),
-                app_item("app_photos", "Photos", "photos", "ms-photos:"),
-            ],
-        },
-        AlphabeticalAppSection {
-            header: "S".to_string(),
-            items: vec![StartMenuItem::action_item(
-                "app_settings",
-                "Settings",
-                "settings",
-                None,
-                "Opens Windows Settings.",
-                StartMenuAction::OpenSettings {
-                    uri: "ms-settings:".to_string(),
-                },
-            )],
-        },
-        AlphabeticalAppSection {
-            header: "T".to_string(),
-            items: vec![app_item(
-                "app_taskmgr",
-                "Task Manager",
-                "taskmgr",
-                "taskmgr.exe",
-            )],
-        },
-        AlphabeticalAppSection {
-            header: "W".to_string(),
-            items: vec![
-                StartMenuItem::submenu_item(
-                    "folder_win_accessories",
-                    "Windows Accessories",
-                    "folder",
-                    None,
-                    "Windows Accessories folder.",
-                    vec![
-                        app_item("app_notepad_acc", "Notepad", "notepad", "notepad.exe"),
-                        app_item("app_paint_acc", "Paint", "mspaint", "mspaint.exe"),
-                        app_item("app_wordpad_acc", "WordPad", "wordpad", "wordpad.exe"),
-                    ],
+        ),
+    );
+    push_to_bucket(
+        "W",
+        StartMenuItem::submenu_item(
+            "folder_win_system",
+            "Windows System",
+            "folder",
+            None,
+            "Windows System folder.",
+            vec![
+                app_item("app_cmd_sys", "Command Prompt", "cmd", "cmd.exe"),
+                StartMenuItem::action_item(
+                    "app_cpl_sys",
+                    "Control Panel",
+                    "control_panel",
+                    Some(cmd_id::IDM_CONTROLS),
+                    "Opens Control Panel.",
+                    StartMenuAction::OpenControlPanel { applet_id: None },
                 ),
-                StartMenuItem::submenu_item(
-                    "folder_win_system",
-                    "Windows System",
-                    "folder",
-                    None,
-                    "Windows System folder.",
-                    vec![
-                        app_item("app_cmd_sys", "Command Prompt", "cmd", "cmd.exe"),
-                        StartMenuItem::action_item(
-                            "app_cpl_sys",
-                            "Control Panel",
-                            "control_panel",
-                            Some(cmd_id::IDM_CONTROLS),
-                            "Opens Control Panel.",
-                            StartMenuAction::OpenControlPanel { applet_id: None },
-                        ),
-                        StartMenuItem::action_item(
-                            "app_run_sys",
-                            "Run",
-                            "run",
-                            Some(cmd_id::IDM_FILERUN),
-                            "Opens the Run dialog.",
-                            StartMenuAction::OpenRunDialog,
-                        ),
-                    ],
+                StartMenuItem::action_item(
+                    "app_run_sys",
+                    "Run",
+                    "run",
+                    Some(cmd_id::IDM_FILERUN),
+                    "Opens the Run dialog.",
+                    StartMenuAction::OpenRunDialog,
                 ),
             ],
-        },
-    ]
+        ),
+    );
+
+    sections.sort_by(|a, b| a.header.cmp(&b.header));
+    sections
 }
 
 fn attach_jump_lists_to_sections(
@@ -4708,45 +4755,26 @@ pub fn run_live_search(
 
     let mut results = Vec::new();
 
-    // 1. Programs / Apps catalog.
-    let programs: [(&str, &str, &str); 20] = [
-        ("sr_notepad", "Notepad", "notepad.exe"),
-        ("sr_paint", "Paint", "mspaint.exe"),
-        ("sr_calc", "Calculator", "calc.exe"),
-        ("sr_cmd", "Command Prompt", "cmd.exe"),
-        ("sr_wordpad", "WordPad", "wordpad.exe"),
-        ("sr_taskmgr", "Task Manager", "taskmgr.exe"),
-        ("sr_explorer", "Windows Explorer", "explorer.exe"),
-        ("sr_iexplore", "Internet Explorer", "iexplore.exe"),
-        ("sr_edge", "Microsoft Edge", "msedge.exe"),
-        ("sr_snipping", "Snipping Tool", "SnippingTool.exe"),
-        ("sr_charmap", "Character Map", "charmap.exe"),
-        ("sr_msinfo32", "System Information", "msinfo32.exe"),
-        ("sr_terminal", "Terminal", "wt.exe"),
-        ("sr_powershell", "Windows PowerShell", "powershell.exe"),
-        ("sr_regedit", "Registry Editor", "regedit.exe"),
-        ("sr_mstsc", "Remote Desktop Connection", "mstsc.exe"),
-        ("sr_eventvwr", "Event Viewer", "eventvwr.msc"),
-        ("sr_services", "Services", "services.msc"),
-        ("sr_dxdiag", "DirectX Diagnostic Tool", "dxdiag.exe"),
-        ("sr_wmplayer", "Windows Media Player", "wmplayer.exe"),
-    ];
-
-    for (id, title, exe) in programs {
-        if let Some(score) = match_score(title, exe, &q) {
-            results.push(SearchResult {
-                id: id.to_string(),
-                title: title.to_string(),
-                subtitle: exe.to_string(),
-                category: SearchResultCategory::Programs,
-                score: score + 20,
-                action: StartMenuAction::LaunchApp {
-                    app_id: id.to_string(),
-                    command: exe.to_string(),
-                    args: Vec::new(),
-                },
-            });
-        }
+    // 1. Full Windows EXE & App-Bundle catalog search.
+    let ed_id = edition_id_for_start_menu(edition);
+    let catalog_hits = crate::full_app_catalog::search_catalog(&q, ed_id, 64);
+    for (idx, entry) in catalog_hits.into_iter().enumerate() {
+        let base_score = match_score(entry.display_name, entry.exe_name, &q).unwrap_or(50);
+        // Prefer shorter exact/prefix matches (e.g. "Notepad" ahead of "Notepad++").
+        let rank_bonus = (64usize.saturating_sub(idx)) as u32;
+        let command = entry.host_bundle_id.unwrap_or(entry.exe_name);
+        results.push(SearchResult {
+            id: format!("sr_{}", entry.id),
+            title: entry.display_name.to_string(),
+            subtitle: entry.exe_name.to_string(),
+            category: SearchResultCategory::Programs,
+            score: base_score + 20 + rank_bonus,
+            action: StartMenuAction::LaunchApp {
+                app_id: entry.id.to_string(),
+                command: command.to_string(),
+                args: Vec::new(),
+            },
+        });
     }
 
     // 2. Control Panel applets and authentic Windows 8.1/10/11 ms-settings:* URIs.
@@ -5495,5 +5523,52 @@ mod tests {
                 StartMenuAction::OpenControlPanel { applet_id: Some(a) } if a == "desk.cpl"
             )
         }));
+    }
+
+    #[test]
+    fn start_menu_exposes_full_windows_exe_catalog_across_editions() {
+        let w11 = StartMenuState::new(StartMenuEdition::Win11, "User").blueprint();
+        let all_titles: Vec<&str> = w11
+            .win10_all_apps
+            .iter()
+            .flat_map(|sec| sec.items.iter().map(|i| i.display_label.as_str()))
+            .collect();
+        assert!(all_titles.len() >= 100, "expected 100+ all apps, got {}", all_titles.len());
+        for expected in [
+            "Dev-C++",
+            "Notepad++",
+            "Audacity",
+            "IDA Free",
+            "Blender",
+            "Inkscape",
+            "Cave Story",
+            "DOOM (Win32)",
+            "Minesweeper",
+            "FreeCell",
+            "Solitaire",
+            "Everything",
+            "MilkyTracker",
+        ] {
+            assert!(
+                all_titles.contains(&expected),
+                "missing {} from Win11 All Apps",
+                expected
+            );
+        }
+
+        let w7 = StartMenuState::new(StartMenuEdition::Win7, "User").blueprint();
+        let flat_w7: Vec<&str> = w7
+            .all_programs_tree
+            .iter()
+            .flat_map(|item| item.children.iter().map(|c| c.display_label.as_str()))
+            .collect();
+        assert!(flat_w7.contains(&"Audacity"));
+        assert!(flat_w7.contains(&"DOOM (Win32)"));
+        assert!(flat_w7.contains(&"Dev-C++"));
+
+        for query in ["audacity", "blender", "doom", "idafree", "cavestory", "milkytracker"] {
+            let hits = run_live_search(StartMenuEdition::Win10, query, &[]);
+            assert!(!hits.is_empty(), "live search missed catalog app: {}", query);
+        }
     }
 }

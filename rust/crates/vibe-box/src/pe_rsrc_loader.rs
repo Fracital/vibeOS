@@ -1211,6 +1211,16 @@ impl WindowsAssetPack {
         None
     }
 
+    pub fn load_wallpaper_file(filename: &str) -> Option<RgbaSprite> {
+        let public_dir = find_public_dir()?;
+        let path = public_dir
+            .join("icons")
+            .join("windows-real")
+            .join("wallpapers")
+            .join(filename);
+        RgbaSprite::load_file(&path)
+    }
+
     fn load_uncached(edition: WindowsEdition) -> Self {
         let mut pack = Self::default();
         let slug = edition_slug(edition);
@@ -1318,6 +1328,27 @@ impl WindowsAssetPack {
             real_root.as_ref().and_then(|r| RgbaSprite::load_file(&r.join("winxp").join("mspaint.png")))
         });
         pack.icon_taskmgr = load_from_any(&["taskmgr.png", "taskmgr-32.png", "taskmgr-16.png"])
+            .or_else(|| {
+                real_root.as_ref().and_then(|r| {
+                    let order: &[&str] = match edition {
+                        WindowsEdition::Win11 => &["win11", "win10", "win7", "winxp"],
+                        WindowsEdition::Win10 => &["win10", "win11", "win7", "winxp"],
+                        WindowsEdition::Win8 | WindowsEdition::Win81 => &["win81", "win7", "win10"],
+                        WindowsEdition::Win7 | WindowsEdition::WinVista => &["win7", "winxp", "win10"],
+                        WindowsEdition::WinXp => &["winxp", "win7", "win2k"],
+                        _ => &["win2k", "win98", "win95", "winxp"],
+                    };
+                    for dir in order {
+                        for name in ["taskmgr.png", "taskmgr-32.png", "taskmgr-16.png"] {
+                            let p = r.join(dir).join(name);
+                            if let Some(s) = RgbaSprite::load_file(&p) {
+                                return Some(s);
+                            }
+                        }
+                    }
+                    None
+                })
+            })
             .or_else(|| pack.icon_control_panel.clone());
         pack.icon_browser = load_from_any(&["browser.png", "iexplore-32.png"])
             .or_else(|| pack.icon_network.clone());

@@ -9,7 +9,7 @@
 
 use super::engine::{CalcEngine, CalcView, C_NUM_MAX_DIGITS};
 use super::rc::*;
-use super::stat_and_math::flip_the_bit;
+use super::stat_and_math::{flip_the_bit, CalcHistory};
 use super::ui::{native_pixel_size, render_calc_rgba32, CalcLayout};
 
 // Win32 message constants used by CalcWndProc (sciproc.c)
@@ -125,6 +125,10 @@ pub struct CalcWindow {
     pub pressed_control: Option<u16>,
     pub hovered_control: Option<u16>,
     pub pressed_bit: Option<u32>,
+    pub history: CalcHistory,
+    pub history_open: bool,
+    pending_expr_lhs: Option<String>,
+    pending_expr_op: Option<&'static str>,
 }
 
 impl CalcWindow {
@@ -153,6 +157,10 @@ impl CalcWindow {
             pressed_control: None,
             hovered_control: None,
             pressed_bit: None,
+            history: CalcHistory::default(),
+            history_open: false,
+            pending_expr_lhs: None,
+            pending_expr_op: None,
         };
         win.sync_view_resources();
         win
@@ -349,8 +357,55 @@ impl CalcWindow {
                 }
 
                 // Ignore notify commands originating from display/indicator text controls.
+                if id == IDC_HISTORY_TOGGLE {
+                    self.toggle_history();
+                    return 0;
+                }
+                if id == IDC_HISTORY_CLEAR {
+                    self.clear_history();
+                    return 0;
+                }
+                if (IDC_HISTORY_ENTRY_BASE..IDC_HISTORY_ENTRY_BASE + 20).contains(&id) {
+                    let idx = (id - IDC_HISTORY_ENTRY_BASE) as usize;
+                    self.select_history_entry(idx);
+                    return 0;
+                }
                 if id != IDC_DISPLAY && id != IDC_MEMTEXT && id != IDC_PARTEXT {
+                    let op_sym = match id {
+                        IDC_ADD => Some("+"),
+                        IDC_SUB => Some("-"),
+                        IDC_MUL => Some("*"),
+                        IDC_DIV => Some("/"),
+                        IDC_MOD => Some("Mod"),
+                        IDC_PWR => Some("^"),
+                        IDC_AND => Some("And"),
+                        IDC_OR => Some("Or"),
+                        IDC_XOR => Some("Xor"),
+                        _ => None,
+                    };
+                    if let Some(sym) = op_sym {
+                        let lhs = self.engine.display_trimmed().trim_end_matches('.').to_string();
+                        self.pending_expr_lhs = Some(lhs);
+                        self.pending_expr_op = Some(sym);
+                    } else if id == IDC_CLEAR {
+                        self.pending_expr_lhs = None;
+                        self.pending_expr_op = None;
+                    }
+                    let pre_rhs = if id == IDC_EQU {
+                        Some(self.engine.display_trimmed().trim_end_matches('.').to_string())
+                    } else {
+                        None
+                    };
                     self.engine.process_command(id);
+                    if id == IDC_EQU && !self.engine.b_error {
+                        let res = self.engine.display_trimmed().trim_end_matches('.').to_string();
+                        let rhs = pre_rhs.unwrap_or_else(|| res.clone());
+                        let expr = match (self.pending_expr_lhs.take(), self.pending_expr_op.take()) {
+                            (Some(lhs), Some(op)) => format!("{lhs} {op} {rhs} ="),
+                            _ => format!("{rhs} ="),
+                        };
+                        self.history.push(expr, res, self.engine.ghno_num.clone());
+                    }
                     self.sync_view_resources();
                 }
                 0
@@ -654,6 +709,51 @@ impl CalcWindow {
         None
     }
 
+    /// Toggles the History flyout panel open or closed.
+    pub fn toggle_history(&mut self) {
+        self.history_open = !self.history_open;
+    }
+
+    /// Clears all recorded calculation history entries.
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+    }
+
+    /// Restores the result of the history entry at `index` into the calculator display
+    /// and closes the History flyout panel. Returns `true` if `index` existed.
+    pub fn select_history_entry(&mut self, index: usize) -> bool {
+        let Some(entry) = self.history.entries().get(index).cloned() else {
+            return false;
+        };
+        self.engine.process_command(IDC_CLEAR);
+        self.pending_expr_lhs = None;
+        self.pending_expr_op = None;
+        let mut neg = false;
+        for ch in entry.result_text.chars() {
+            match ch {
+                '-' => neg = true,
+                '0'..='9' => {
+                    let digit = (ch as u8 - b'0') as u16;
+                    self.engine.process_command(IDC_0 + digit);
+                }
+                '.' => {
+                    self.engine.process_command(IDC_PNT);
+                }
+                'A'..='F' | 'a'..='f' if self.engine.n_radix == 16 => {
+                    let upper = ch.to_ascii_uppercase() as u8;
+                    self.engine.process_command(IDC_A + (upper - b'A') as u16);
+                }
+                _ => {}
+            }
+        }
+        if neg {
+            self.engine.process_command(IDC_SIGN);
+        }
+        self.history_open = false;
+        self.sync_view_resources();
+        true
+    }
+
     /// Handle left mouse button release at client pixel `(x, y)`.
     /// Fires the pressed control command (or flips the pressed bit in Programmer mode)
     /// only when released over the same enabled target.
@@ -668,6 +768,14 @@ impl CalcWindow {
             if pressed_id == released_id {
                 self.click(released_id);
                 return Some(released_id);
+            }
+        }
+        if self.history_open && hit_ctrl.is_none() {
+            if let Some(panel) = layout.history_panel_rect {
+                if !panel.contains(x, y) && !layout.history_btn_rect.contains(x, y) {
+                    self.history_open = false;
+                    return None;
+                }
             }
         }
         if let (Some(pressed_bit), Some(released_bit)) = (prev_bit, layout.hit_test_bit(x, y)) {
