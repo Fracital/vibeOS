@@ -1,7 +1,46 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.')) {
+			const parentDir = context.parentURL ? dirname(fileURLToPath(context.parentURL)) : process.cwd();
+			if (specifier.endsWith('.js')) {
+				const tsPath = resolve(parentDir, specifier.slice(0, -3) + '.ts');
+				if (existsSync(tsPath)) {
+					return next(specifier.slice(0, -3) + '.ts', context);
+				}
+			}
+			if (!/\.[a-z]+$/i.test(specifier)) {
+				const tsPath = resolve(parentDir, specifier + '.ts');
+				if (existsSync(tsPath)) {
+					return next(specifier + '.ts', context);
+				}
+				const indexTsPath = resolve(parentDir, specifier, 'index.ts');
+				if (existsSync(indexTsPath)) {
+					return next(specifier + '/index.ts', context);
+				}
+			}
+		}
+		return next(specifier, context);
+	},
+	load(url, context, next) {
+		if (url.split('?')[0].endsWith('.css')) {
+			return { format: 'module', shortCircuit: true, source: 'export default "";' };
+		}
+		return next(url, context);
+	},
+});
+
+globalThis.window ??= globalThis;
+globalThis.document ??= { createElement: () => ({}), addEventListener: () => {}, removeEventListener: () => {} };
 
 import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts.ts';
+const { winMetaShortcutScancode } = await import('./vibeRustEngine.ts');
 
 function makeKeyEvent(overrides) {
 	let prevented = false;
@@ -252,4 +291,27 @@ test('Alt+Space, Alt+Tab, F2, and F5 emit clean PS/2 Set-1 scancodes with preven
 		assert.equal(up.prevented, true);
 	}
 	assert.equal(tracker.hasHeldKeys(), false);
+});
+
+test('winMetaShortcutScancode forwards Win+Tab, Win+D, and Win+Arrow PS/2 Set-1 sequences', () => {
+	const expected = [
+		['Tab', 'Tab', [0xe0, 0x5b, 0x0f, 0x8f, 0xe0, 0xdb]],
+		['KeyD', 'd', [0xe0, 0x5b, 0x20, 0xa0, 0xe0, 0xdb]],
+		['ArrowLeft', 'ArrowLeft', [0xe0, 0x5b, 0xe0, 0x4b, 0xe0, 0xcb, 0xe0, 0xdb]],
+		['ArrowRight', 'ArrowRight', [0xe0, 0x5b, 0xe0, 0x4d, 0xe0, 0xcd, 0xe0, 0xdb]],
+		['ArrowUp', 'ArrowUp', [0xe0, 0x5b, 0xe0, 0x48, 0xe0, 0xc8, 0xe0, 0xdb]],
+		['ArrowDown', 'ArrowDown', [0xe0, 0x5b, 0xe0, 0x50, 0xe0, 0xd0, 0xe0, 0xdb]],
+	];
+
+	for (const [code, key, bytes] of expected) {
+		const { ev } = makeKeyEvent({ code, key, metaKey: true });
+		assert.deepEqual(winMetaShortcutScancode(ev), bytes, `Win+${code} scancodes`);
+
+		// Must not match without Meta or when Ctrl/Alt are also held.
+		assert.equal(winMetaShortcutScancode(makeKeyEvent({ code, key, metaKey: false }).ev), null);
+		assert.equal(winMetaShortcutScancode(makeKeyEvent({ code, key, metaKey: true, ctrlKey: true }).ev), null);
+		assert.equal(winMetaShortcutScancode(makeKeyEvent({ code, key, metaKey: true, altKey: true }).ev), null);
+	}
+
+	assert.equal(winMetaShortcutScancode(makeKeyEvent({ code: 'KeyQ', key: 'q', metaKey: true }).ev), null);
 });

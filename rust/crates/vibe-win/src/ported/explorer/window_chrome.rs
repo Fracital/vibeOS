@@ -159,6 +159,49 @@ pub struct NavTreeNode {
     pub expanded: bool,
 }
 
+/// An item deleted from an Explorer folder and held in the Recycle Bin with its
+/// original parent folder path so it can be restored or permanently emptied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecycledExplorerItem {
+    /// Normalized original parent folder path (for example `"C:\\Windows"` or `"Desktop"`).
+    pub original_path: String,
+    /// Original item metadata (name, is_dir, type, size, date_modified).
+    pub item: ExplorerItem,
+    /// Timestamp string shown in the Recycle Bin's Date Deleted column.
+    pub date_deleted: String,
+}
+
+/// Active F2 inline rename session for the selected item in `current_path`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExplorerInlineRename {
+    /// Original name of the item being renamed.
+    pub original_name: String,
+    /// Current editable text buffer.
+    pub buffer: String,
+    /// Caret position as a character index in `buffer`.
+    pub caret: usize,
+    /// Optional active selection range `(start, end)` as character indices.
+    pub selection: Option<(usize, usize)>,
+}
+
+/// Result of dispatching a keyboard shortcut or character input to [`ExplorerNavState`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExplorerKeyAction {
+    None,
+    Copied(String),
+    Cut(String),
+    Pasted(String),
+    DeletedToRecycleBin(String),
+    PermanentlyDeleted(String),
+    CreatedNewFolder(String),
+    InlineRenameStarted(String),
+    InlineRenameUpdated(String),
+    InlineRenameCommitted(String),
+    InlineRenameCancelled,
+    SelectionChanged(String),
+    NavigatedUp(String),
+}
+
 /// Lightweight, serializable interactive Explorer navigation and pane state
 /// usable directly by `vibe-wasm` and `vibe-box`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +244,10 @@ pub struct ExplorerNavState {
     pub collapsed_groups: Vec<String>,
     /// Last item or folder path opened via the Ribbon/Command Bar `Properties` action.
     pub properties_target: Option<String>,
+    /// Items deleted to the Recycle Bin, recording their original folder path.
+    pub recycle_bin: Vec<RecycledExplorerItem>,
+    /// Active F2 inline rename editor session for the selected item.
+    pub inline_rename: Option<ExplorerInlineRename>,
 }
 
 impl Default for ExplorerNavState {
@@ -246,6 +293,8 @@ impl ExplorerNavState {
             sort_overridden: false,
             collapsed_groups: Vec::new(),
             properties_target: None,
+            recycle_bin: Vec::new(),
+            inline_rename: None,
         }
     }
 
@@ -397,6 +446,7 @@ impl ExplorerNavState {
         self.forward_stack.clear();
         self.selected_item = None;
         self.properties_target = None;
+        self.inline_rename = None;
         true
     }
 
@@ -410,6 +460,7 @@ impl ExplorerNavState {
         self.forward_stack.push(curr);
         self.selected_item = None;
         self.properties_target = None;
+        self.inline_rename = None;
         true
     }
 
@@ -423,6 +474,7 @@ impl ExplorerNavState {
         self.back_stack.push(curr);
         self.selected_item = None;
         self.properties_target = None;
+        self.inline_rename = None;
         true
     }
 
@@ -503,6 +555,13 @@ impl ExplorerNavState {
 
     /// Selects an item by name in the current folder for command bar operations.
     pub fn select_item(&mut self, name: &str) {
+        if self
+            .inline_rename
+            .as_ref()
+            .is_some_and(|r| !r.original_name.eq_ignore_ascii_case(name))
+        {
+            self.inline_rename = None;
+        }
         self.selected_item = Some(name.to_string());
     }
 
@@ -587,6 +646,7 @@ impl ExplorerNavState {
 
     /// Creates a new `"New folder"` (or `"New folder (2)"`, etc.) in `current_path`.
     pub fn create_new_folder(&mut self) -> String {
+        self.inline_rename = None;
         let dir_key = self.current_dir_key();
         let name = self.unique_name_in_dir(&dir_key, "New folder");
         self.deleted_entries
@@ -599,6 +659,9 @@ impl ExplorerNavState {
 
     /// Stores the selected item (or first visible item) into `clipboard_entry` as Copy.
     pub fn clipboard_copy(&mut self) -> bool {
+        if is_recycle_bin_path(&self.current_path) {
+            return false;
+        }
         let Some(name) = self.target_item_name() else {
             return false;
         };
@@ -611,6 +674,9 @@ impl ExplorerNavState {
 
     /// Stores the selected item (or first visible item) into `clipboard_entry` as Cut.
     pub fn clipboard_cut(&mut self) -> bool {
+        if is_recycle_bin_path(&self.current_path) {
+            return false;
+        }
         let Some(name) = self.target_item_name() else {
             return false;
         };
@@ -623,6 +689,9 @@ impl ExplorerNavState {
 
     /// Pastes `clipboard_entry` into `current_path` (copying or moving when cut).
     pub fn clipboard_paste(&mut self) -> Option<String> {
+        if is_recycle_bin_path(&self.current_path) {
+            return None;
+        }
         let (src_full, is_cut) = self.clipboard_entry.clone()?;
         let (src_dir, src_name) = split_explorer_parent_and_name(&src_full);
         if src_name.is_empty() {
@@ -670,10 +739,41 @@ impl ExplorerNavState {
         Some(dst_name)
     }
 
-    /// Deletes the selected item (or first visible item) from `current_path`.
+    /// Moves the selected item (or first visible item) into the Recycle Bin with
+    /// its original folder path recorded. When already inside `Recycle Bin`,
+    /// permanently removes the selected recycled item.
     pub fn delete_selected(&mut self) -> Option<String> {
-        let name = self.target_item_name()?;
+        self.inline_rename = None;
         let dir_key = self.current_dir_key();
+        if is_recycle_bin_path(&dir_key) {
+            let idx = self
+                .selected_item
+                .as_deref()
+                .and_then(|sel| {
+                    self.recycle_bin
+                        .iter()
+                        .position(|r| r.item.name.eq_ignore_ascii_case(sel))
+                })
+                .or_else(|| (!self.recycle_bin.is_empty()).then_some(0))?;
+            let removed = self.recycle_bin.remove(idx);
+            if self
+                .selected_item
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&removed.item.name))
+            {
+                self.selected_item = None;
+            }
+            return Some(removed.item.name);
+        }
+
+        let name = self.target_item_name()?;
+        let mut deleted_item = self
+            .resolved_items_for_path(&dir_key, &explorer_entries_for_path(&dir_key, 11))
+            .into_iter()
+            .find(|it| it.name.eq_ignore_ascii_case(&name))
+            .unwrap_or_else(|| dir_item(&name, "12/14/2026 04:15 AM"));
+        deleted_item.selected = false;
+
         self.custom_entries.retain(|(d, it)| {
             !(d.eq_ignore_ascii_case(&dir_key) && it.name.eq_ignore_ascii_case(&name))
         });
@@ -682,7 +782,18 @@ impl ExplorerNavState {
             .iter()
             .any(|(d, n)| d.eq_ignore_ascii_case(&dir_key) && n.eq_ignore_ascii_case(&name))
         {
-            self.deleted_entries.push((dir_key, name.clone()));
+            self.deleted_entries.push((dir_key.clone(), name.clone()));
+        }
+        self.recycle_bin.push(RecycledExplorerItem {
+            original_path: dir_key.clone(),
+            item: deleted_item,
+            date_deleted: "12/15/2026 09:00 AM".to_string(),
+        });
+        if let Some((ref clip_path, true)) = self.clipboard_entry {
+            let full = join_explorer_path(&dir_key, &name);
+            if clip_path.eq_ignore_ascii_case(&full) {
+                self.clipboard_entry = None;
+            }
         }
         if self
             .selected_item
@@ -694,6 +805,89 @@ impl ExplorerNavState {
         Some(name)
     }
 
+    fn restore_recycled_entry(&mut self, entry: RecycledExplorerItem) -> (String, String) {
+        let orig_dir = normalize_explorer_path(&entry.original_path);
+        let orig_name = entry.item.name.clone();
+        let already_present = self
+            .entry_names_in_dir(&orig_dir)
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(&orig_name));
+
+        if !already_present {
+            self.deleted_entries.retain(|(d, n)| {
+                !(d.eq_ignore_ascii_case(&orig_dir) && n.eq_ignore_ascii_case(&orig_name))
+            });
+            let now_present = self
+                .entry_names_in_dir(&orig_dir)
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&orig_name));
+            if !now_present {
+                let mut restored = entry.item;
+                restored.selected = false;
+                self.custom_entries.push((orig_dir.clone(), restored));
+            }
+            (orig_dir, orig_name)
+        } else {
+            let dst_name = self.unique_name_in_dir(&orig_dir, &orig_name);
+            let mut restored = entry.item;
+            restored.name = dst_name.clone();
+            restored.selected = false;
+            self.custom_entries.push((orig_dir.clone(), restored));
+            (orig_dir, dst_name)
+        }
+    }
+
+    /// Restores the selected item (or first item) from the Recycle Bin back to
+    /// its recorded original folder. Returns `(original_folder, restored_name)`.
+    pub fn restore_selected(&mut self) -> Option<(String, String)> {
+        let idx = self
+            .selected_item
+            .as_deref()
+            .and_then(|sel| {
+                self.recycle_bin
+                    .iter()
+                    .position(|r| r.item.name.eq_ignore_ascii_case(sel))
+            })
+            .or_else(|| (!self.recycle_bin.is_empty()).then_some(0))?;
+        let entry = self.recycle_bin.remove(idx);
+        let old_name = entry.item.name.clone();
+        let restored = self.restore_recycled_entry(entry);
+        if self
+            .selected_item
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case(&old_name))
+        {
+            self.selected_item = None;
+        }
+        Some(restored)
+    }
+
+    /// Restores every item in the Recycle Bin back to its recorded original folder.
+    /// Returns the number of restored items.
+    pub fn restore_all_recycle_bin(&mut self) -> usize {
+        let entries = std::mem::take(&mut self.recycle_bin);
+        let count = entries.len();
+        for entry in entries {
+            self.restore_recycled_entry(entry);
+        }
+        if is_recycle_bin_path(&self.current_path) {
+            self.selected_item = None;
+        }
+        count
+    }
+
+    /// Permanently clears all items from the Recycle Bin. Returns the number of
+    /// items removed.
+    pub fn empty_recycle_bin(&mut self) -> usize {
+        let count = self.recycle_bin.len();
+        self.recycle_bin.clear();
+        if is_recycle_bin_path(&self.current_path) {
+            self.selected_item = None;
+            self.inline_rename = None;
+        }
+        count
+    }
+
     /// Renames an item in `current_path` from `old_name` to `new_name`.
     pub fn rename_item(&mut self, old_name: &str, new_name: &str) -> bool {
         let trimmed = new_name.trim();
@@ -701,6 +895,16 @@ impl ExplorerNavState {
             return false;
         }
         let dir_key = self.current_dir_key();
+        if is_recycle_bin_path(&dir_key) {
+            return false;
+        }
+        if self
+            .entry_names_in_dir(&dir_key)
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(trimmed) && !n.eq_ignore_ascii_case(old_name))
+        {
+            return false;
+        }
         for (d, it) in &mut self.custom_entries {
             if d.eq_ignore_ascii_case(&dir_key) && it.name.eq_ignore_ascii_case(old_name) {
                 it.name = trimmed.to_string();
@@ -734,6 +938,340 @@ impl ExplorerNavState {
         }
     }
 
+    /// Returns whether an F2 inline rename session is currently active.
+    pub fn is_renaming(&self) -> bool {
+        self.inline_rename.is_some()
+    }
+
+    /// Starts an F2 inline rename session on the currently selected item (or
+    /// first visible item) in `current_path`. Selects the filename stem for
+    /// files and the full name for folders.
+    pub fn begin_inline_rename(&mut self) -> bool {
+        let dir_key = self.current_dir_key();
+        if is_recycle_bin_path(&dir_key) {
+            return false;
+        }
+        let Some(name) = self.target_item_name() else {
+            return false;
+        };
+        let is_dir = self
+            .resolved_items_for_path(&dir_key, &explorer_entries_for_path(&dir_key, 11))
+            .into_iter()
+            .find(|it| it.name.eq_ignore_ascii_case(&name))
+            .is_some_and(|it| it.is_dir);
+        let (sel_start, sel_end) =
+            crate::ported::inline_rename::initial_selection_range(&name, !is_dir);
+        self.selected_item = Some(name.clone());
+        self.inline_rename = Some(ExplorerInlineRename {
+            original_name: name.clone(),
+            buffer: name,
+            caret: sel_end,
+            selection: (sel_end > sel_start).then_some((sel_start, sel_end)),
+        });
+        true
+    }
+
+    /// Replaces the active inline rename buffer with `text` and moves the caret to the end.
+    pub fn inline_rename_set_text(&mut self, text: &str) -> bool {
+        let Some(ref mut r) = self.inline_rename else {
+            return false;
+        };
+        r.buffer = text.to_string();
+        r.caret = r.buffer.chars().count();
+        r.selection = None;
+        true
+    }
+
+    /// Inserts a typed character into the active inline rename buffer, replacing
+    /// any active selection range.
+    pub fn inline_rename_input_char(&mut self, ch: char) -> bool {
+        if ch.is_control() {
+            return false;
+        }
+        let Some(ref mut r) = self.inline_rename else {
+            return false;
+        };
+        let mut chars: Vec<char> = r.buffer.chars().collect();
+        if let Some((s, e)) = r.selection.take() {
+            let start = s.min(chars.len());
+            let end = e.min(chars.len());
+            chars.splice(start..end, std::iter::once(ch));
+            r.caret = start + 1;
+        } else {
+            let pos = r.caret.min(chars.len());
+            chars.insert(pos, ch);
+            r.caret = pos + 1;
+        }
+        r.buffer = chars.into_iter().collect();
+        true
+    }
+
+    /// Deletes the active selection or the character before the caret during inline rename.
+    pub fn inline_rename_backspace(&mut self) -> bool {
+        let Some(ref mut r) = self.inline_rename else {
+            return false;
+        };
+        let mut chars: Vec<char> = r.buffer.chars().collect();
+        if let Some((s, e)) = r.selection.take() {
+            let start = s.min(chars.len());
+            let end = e.min(chars.len());
+            chars.drain(start..end);
+            r.caret = start;
+        } else if r.caret > 0 && r.caret <= chars.len() {
+            chars.remove(r.caret - 1);
+            r.caret -= 1;
+        } else {
+            return false;
+        }
+        r.buffer = chars.into_iter().collect();
+        true
+    }
+
+    /// Deletes the active selection or the character at the caret during inline rename.
+    pub fn inline_rename_delete_char(&mut self) -> bool {
+        let Some(ref mut r) = self.inline_rename else {
+            return false;
+        };
+        let mut chars: Vec<char> = r.buffer.chars().collect();
+        if let Some((s, e)) = r.selection.take() {
+            let start = s.min(chars.len());
+            let end = e.min(chars.len());
+            chars.drain(start..end);
+            r.caret = start;
+        } else if r.caret < chars.len() {
+            chars.remove(r.caret);
+        } else {
+            return false;
+        }
+        r.buffer = chars.into_iter().collect();
+        true
+    }
+
+    /// Commits the active F2 inline rename session after validating the filename.
+    /// Returns the committed item name, or `None` if validation failed or no
+    /// rename session was active.
+    pub fn commit_inline_rename(&mut self) -> Option<String> {
+        let rename = self.inline_rename.take()?;
+        let valid = match crate::ported::inline_rename::validate_filename(&rename.buffer) {
+            Ok(name) => name,
+            Err(_) => return None,
+        };
+        if valid.eq_ignore_ascii_case(&rename.original_name) {
+            self.selected_item = Some(rename.original_name.clone());
+            return Some(rename.original_name);
+        }
+        if self.rename_item(&rename.original_name, &valid) {
+            Some(valid)
+        } else {
+            None
+        }
+    }
+
+    /// Cancels the active F2 inline rename session, leaving the item name unchanged.
+    pub fn cancel_inline_rename(&mut self) -> bool {
+        self.inline_rename.take().is_some()
+    }
+
+    /// Dispatches a typed character (`WM_CHAR`) to the active inline rename editor.
+    pub fn handle_char(&mut self, ch: char) -> ExplorerKeyAction {
+        if self.inline_rename_input_char(ch) {
+            let buf = self
+                .inline_rename
+                .as_ref()
+                .map(|r| r.buffer.clone())
+                .unwrap_or_default();
+            ExplorerKeyAction::InlineRenameUpdated(buf)
+        } else {
+            ExplorerKeyAction::None
+        }
+    }
+
+    /// Dispatches a Win32 virtual-key press (`WM_KEYDOWN`) for Explorer keyboard
+    /// shortcuts: `Ctrl+C` (Copy), `Ctrl+X` (Cut), `Ctrl+V` (Paste),
+    /// `Ctrl+Shift+N` (New folder), `Delete` (move to Recycle Bin / permanent delete
+    /// inside Recycle Bin), `F2` (inline rename), `Enter`/`Escape` (commit/cancel
+    /// inline rename), `Backspace` (go up), and `Up`/`Down` (row selection).
+    pub fn handle_key_down(
+        &mut self,
+        vk: u32,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+    ) -> ExplorerKeyAction {
+        const VK_BACK: u32 = 0x08;
+        const VK_RETURN: u32 = 0x0D;
+        const VK_ESCAPE: u32 = 0x1B;
+        const VK_END: u32 = 0x23;
+        const VK_HOME: u32 = 0x24;
+        const VK_LEFT: u32 = 0x25;
+        const VK_UP: u32 = 0x26;
+        const VK_RIGHT: u32 = 0x27;
+        const VK_DOWN: u32 = 0x28;
+        const VK_DELETE: u32 = 0x2E;
+        const VK_A: u32 = 0x41;
+        const VK_C: u32 = 0x43;
+        const VK_N: u32 = 0x4E;
+        const VK_V: u32 = 0x56;
+        const VK_X: u32 = 0x58;
+        const VK_F2: u32 = 0x71;
+
+        if self.inline_rename.is_some() {
+            match vk {
+                VK_RETURN => {
+                    return match self.commit_inline_rename() {
+                        Some(name) => ExplorerKeyAction::InlineRenameCommitted(name),
+                        None => ExplorerKeyAction::InlineRenameCancelled,
+                    };
+                }
+                VK_ESCAPE => {
+                    self.cancel_inline_rename();
+                    return ExplorerKeyAction::InlineRenameCancelled;
+                }
+                VK_BACK => {
+                    if self.inline_rename_backspace() {
+                        let buf = self
+                            .inline_rename
+                            .as_ref()
+                            .map(|r| r.buffer.clone())
+                            .unwrap_or_default();
+                        return ExplorerKeyAction::InlineRenameUpdated(buf);
+                    }
+                    return ExplorerKeyAction::None;
+                }
+                VK_DELETE => {
+                    if self.inline_rename_delete_char() {
+                        let buf = self
+                            .inline_rename
+                            .as_ref()
+                            .map(|r| r.buffer.clone())
+                            .unwrap_or_default();
+                        return ExplorerKeyAction::InlineRenameUpdated(buf);
+                    }
+                    return ExplorerKeyAction::None;
+                }
+                VK_LEFT => {
+                    if let Some(ref mut r) = self.inline_rename {
+                        r.selection = None;
+                        r.caret = r.caret.saturating_sub(1);
+                        return ExplorerKeyAction::InlineRenameUpdated(r.buffer.clone());
+                    }
+                }
+                VK_RIGHT => {
+                    if let Some(ref mut r) = self.inline_rename {
+                        let len = r.buffer.chars().count();
+                        r.selection = None;
+                        r.caret = (r.caret + 1).min(len);
+                        return ExplorerKeyAction::InlineRenameUpdated(r.buffer.clone());
+                    }
+                }
+                VK_HOME => {
+                    if let Some(ref mut r) = self.inline_rename {
+                        r.selection = None;
+                        r.caret = 0;
+                        return ExplorerKeyAction::InlineRenameUpdated(r.buffer.clone());
+                    }
+                }
+                VK_END => {
+                    if let Some(ref mut r) = self.inline_rename {
+                        let len = r.buffer.chars().count();
+                        r.selection = None;
+                        r.caret = len;
+                        return ExplorerKeyAction::InlineRenameUpdated(r.buffer.clone());
+                    }
+                }
+                VK_A if ctrl && !shift && !alt => {
+                    if let Some(ref mut r) = self.inline_rename {
+                        let len = r.buffer.chars().count();
+                        r.selection = (len > 0).then_some((0, len));
+                        r.caret = len;
+                        return ExplorerKeyAction::InlineRenameUpdated(r.buffer.clone());
+                    }
+                }
+                _ => return ExplorerKeyAction::None,
+            }
+            return ExplorerKeyAction::None;
+        }
+
+        if ctrl && !shift && !alt {
+            match vk {
+                VK_C => {
+                    if self.clipboard_copy() {
+                        if let Some(name) = self.selected_item.clone() {
+                            return ExplorerKeyAction::Copied(name);
+                        }
+                    }
+                }
+                VK_X => {
+                    if self.clipboard_cut() {
+                        if let Some(name) = self.selected_item.clone() {
+                            return ExplorerKeyAction::Cut(name);
+                        }
+                    }
+                }
+                VK_V => {
+                    if let Some(name) = self.clipboard_paste() {
+                        return ExplorerKeyAction::Pasted(name);
+                    }
+                }
+                _ => {}
+            }
+            return ExplorerKeyAction::None;
+        }
+
+        if ctrl && shift && !alt && vk == VK_N {
+            if !is_recycle_bin_path(&self.current_path) {
+                let name = self.create_new_folder();
+                return ExplorerKeyAction::CreatedNewFolder(name);
+            }
+            return ExplorerKeyAction::None;
+        }
+
+        if !ctrl && !shift && !alt {
+            match vk {
+                VK_DELETE => {
+                    let in_bin = is_recycle_bin_path(&self.current_path);
+                    if let Some(name) = self.delete_selected() {
+                        return if in_bin {
+                            ExplorerKeyAction::PermanentlyDeleted(name)
+                        } else {
+                            ExplorerKeyAction::DeletedToRecycleBin(name)
+                        };
+                    }
+                }
+                VK_F2 => {
+                    if self.begin_inline_rename() {
+                        if let Some(ref r) = self.inline_rename {
+                            return ExplorerKeyAction::InlineRenameStarted(r.original_name.clone());
+                        }
+                    }
+                }
+                VK_BACK => {
+                    if self.go_up() {
+                        return ExplorerKeyAction::NavigatedUp(self.current_path.clone());
+                    }
+                }
+                VK_UP | VK_DOWN => {
+                    let names = self.entry_names_in_dir(&self.current_dir_key());
+                    if !names.is_empty() {
+                        let cur_idx = self.selected_item.as_deref().and_then(|sel| {
+                            names.iter().position(|n| n.eq_ignore_ascii_case(sel))
+                        });
+                        let next_idx = match (cur_idx, vk) {
+                            (None, _) => 0,
+                            (Some(i), VK_UP) => i.saturating_sub(1),
+                            (Some(i), _) => (i + 1).min(names.len() - 1),
+                        };
+                        let name = names[next_idx].clone();
+                        self.selected_item = Some(name.clone());
+                        return ExplorerKeyAction::SelectionChanged(name);
+                    }
+                }
+                _ => {}
+            }
+        }
+        ExplorerKeyAction::None
+    }
+
     /// Opens Properties for the selected item (or current folder) and ensures
     /// the Details pane is visible.
     pub fn open_properties(&mut self) -> Option<String> {
@@ -754,12 +1292,39 @@ impl ExplorerNavState {
 
     /// Merges `base_items` for `dir_path` with user-created, renamed, and deleted
     /// entries stored on this state, and applies sort order when `sort_overridden`.
+    /// When `dir_path` is `Recycle Bin`, lists all recycled items with their
+    /// original location and deletion timestamp.
     pub fn resolved_items_for_path(
         &self,
         dir_path: &str,
         base_items: &[ExplorerItem],
     ) -> Vec<ExplorerItem> {
         let dir_key = normalize_explorer_path(dir_path);
+        if is_recycle_bin_path(&dir_key) {
+            let mut out: Vec<ExplorerItem> = self
+                .recycle_bin
+                .iter()
+                .map(|entry| ExplorerItem {
+                    name: entry.item.name.clone(),
+                    is_dir: entry.item.is_dir,
+                    date_modified: entry.date_deleted.clone(),
+                    item_type: entry.original_path.clone(),
+                    size_label: entry.item.size_label.clone(),
+                    selected: false,
+                })
+                .collect();
+            if let Some(ref sel) = self.selected_item {
+                if out.iter().any(|it| it.name.eq_ignore_ascii_case(sel)) {
+                    for it in &mut out {
+                        it.selected = it.name.eq_ignore_ascii_case(sel);
+                    }
+                }
+            }
+            if self.sort_overridden {
+                sort_explorer_items(&mut out, self.sort_col, self.sort_asc);
+            }
+            return out;
+        }
         let mut out: Vec<ExplorerItem> = Vec::with_capacity(base_items.len() + 4);
         for item in base_items {
             let renamed = self
@@ -1434,8 +1999,19 @@ pub fn apply_explorer_hit(nav: &mut ExplorerNavState, hit: &ExplorerHitZone) -> 
                 nav.clipboard_paste().is_some()
             } else if lbl.eq_ignore_ascii_case("delete") {
                 nav.delete_selected().is_some()
+            } else if lbl.eq_ignore_ascii_case("restore")
+                || lbl.eq_ignore_ascii_case("restore item")
+                || lbl.eq_ignore_ascii_case("restore the selected items")
+            {
+                nav.restore_selected().is_some()
+            } else if lbl.eq_ignore_ascii_case("restore all")
+                || lbl.eq_ignore_ascii_case("restore all items")
+            {
+                nav.restore_all_recycle_bin() > 0
+            } else if lbl.eq_ignore_ascii_case("empty recycle bin") {
+                nav.empty_recycle_bin() > 0
             } else if lbl.eq_ignore_ascii_case("rename") {
-                nav.rename_selected().is_some()
+                nav.begin_inline_rename()
             } else if lbl.eq_ignore_ascii_case("properties") {
                 nav.open_properties().is_some()
             } else if lbl.eq_ignore_ascii_case("sort") {
@@ -1485,6 +2061,15 @@ fn is_this_pc_path(path: &str) -> bool {
     norm.eq_ignore_ascii_case("This PC")
         || norm.eq_ignore_ascii_case("Computer")
         || norm.eq_ignore_ascii_case("My Computer")
+}
+
+/// Returns whether `path` refers to the virtual Recycle Bin shell folder.
+#[inline]
+pub fn is_recycle_bin_path(path: &str) -> bool {
+    let norm = trim_explorer_path_slice(path);
+    norm.eq_ignore_ascii_case("Recycle Bin")
+        || norm.eq_ignore_ascii_case("C:\\$Recycle.Bin")
+        || norm.eq_ignore_ascii_case("$Recycle.Bin")
 }
 
 fn join_explorer_path(dir: &str, name: &str) -> String {
@@ -1570,7 +2155,8 @@ pub fn parent_explorer_path(path: &str) -> Option<String> {
     let lower = norm.to_ascii_lowercase();
     match lower.as_str() {
         "desktop" | "quick access" | "favorites" | "home" | "network" => return None,
-        "this pc" | "my computer" | "computer" => return Some("Desktop".to_string()),
+        "this pc" | "my computer" | "computer" | "recycle bin" | "$recycle.bin"
+        | "c:\\$recycle.bin" => return Some("Desktop".to_string()),
         "documents" | "my documents" | "downloads" | "pictures" | "music" | "videos" => {
             return Some("This PC".to_string());
         }
@@ -2567,10 +3153,11 @@ fn render_explorer_internal(
         let sc = if nav.sort_overridden { nav.sort_col } else { sort_col };
         let sa = if nav.sort_overridden { nav.sort_asc } else { sort_asc };
         let cur_path = trim_explorer_path_slice(vm.current_path);
-        let has_dir_mutations = nav
-            .custom_entries
-            .iter()
-            .any(|(d, _)| trim_explorer_path_slice(d).eq_ignore_ascii_case(cur_path))
+        let has_dir_mutations = is_recycle_bin_path(cur_path)
+            || nav
+                .custom_entries
+                .iter()
+                .any(|(d, _)| trim_explorer_path_slice(d).eq_ignore_ascii_case(cur_path))
             || nav
                 .deleted_entries
                 .iter()
@@ -3657,7 +4244,9 @@ impl Surface {
             self.draw_vline(ox + 10, oy + 2, oy + 13, accent);
             self.draw_hline(ox + 8, ox + 12, oy + 2, accent);
             self.draw_hline(ox + 8, ox + 12, oy + 13, accent);
-        } else if key.eq_ignore_ascii_case("delete") {
+        } else if key.eq_ignore_ascii_case("delete")
+            || key.eq_ignore_ascii_case("empty recycle bin")
+        {
             // Crisp trash can with lid, handle, and vertical ribs.
             self.draw_hline(ox + 6, ox + 9, oy + 2, fg);
             self.draw_hline(ox + 3, ox + 12, oy + 4, fg);
@@ -3666,6 +4255,17 @@ impl Surface {
             self.draw_hline(ox + 4, ox + 11, oy + 13, fg);
             self.draw_vline(ox + 6, oy + 6, oy + 11, fg);
             self.draw_vline(ox + 9, oy + 6, oy + 11, fg);
+        } else if key.eq_ignore_ascii_case("restore")
+            || key.eq_ignore_ascii_case("restore all")
+        {
+            // Curved undo/restore arrow pointing back up-left.
+            self.draw_hline(ox + 4, ox + 11, oy + 5, accent);
+            self.draw_vline(ox + 11, oy + 5, oy + 11, accent);
+            self.draw_hline(ox + 6, ox + 11, oy + 11, accent);
+            self.put_px(ox + 5, oy + 4, accent);
+            self.put_px(ox + 6, oy + 3, accent);
+            self.put_px(ox + 5, oy + 6, accent);
+            self.put_px(ox + 6, oy + 7, accent);
         } else if key.eq_ignore_ascii_case("properties") {
             // Document sheet with blue header bar and property lines.
             let page = Rect::new(ox + 2, oy + 2, 12, 12);
@@ -3857,6 +4457,16 @@ fn draw_details_list_view(
     ];
     let col_r = [col_x[1], col_x[2], col_x[3], list_rect.right()];
 
+    let in_recycle_bin = is_recycle_bin_path(vm.current_path);
+    let eff_columns = if in_recycle_bin {
+        if size_second {
+            ["Name", "Size", "Original Location", "Date Deleted"]
+        } else {
+            ["Name", "Date Deleted", "Original Location", "Size"]
+        }
+    } else {
+        columns
+    };
     let hdr_style = TextStyle::regular(11.0);
     let hdr_ty = header_r.y + (header_h - 11).max(0) / 2;
     let chevron_cy = header_r.y + header_h / 2;
@@ -3885,7 +4495,7 @@ fn draw_details_list_view(
         s.draw_text(
             col_x[i] + 6,
             hdr_ty,
-            columns[i],
+            eff_columns[i],
             Rgba::from_hex(0x333333),
             hdr_style,
             text_max_x,
@@ -3952,12 +4562,24 @@ fn draw_details_list_view(
             }
         }
 
-        let fg = if item.selected {
+        let is_cut_source = cfg
+            .nav
+            .and_then(|n| n.clipboard_entry.as_ref())
+            .is_some_and(|(clip_path, is_cut)| {
+                *is_cut
+                    && clip_path
+                        .eq_ignore_ascii_case(&join_explorer_path(vm.current_path, &item.name))
+            });
+        let fg = if is_cut_source {
+            Rgba::from_hex(0x888888)
+        } else if item.selected {
             sel_fg
         } else {
             Rgba::from_hex(0x1A1A1A)
         };
-        let sub_fg = if item.selected {
+        let sub_fg = if is_cut_source {
+            Rgba::from_hex(0x999999)
+        } else if item.selected {
             sel_fg
         } else {
             Rgba::from_hex(0x555555)
@@ -3974,7 +4596,61 @@ fn draw_details_list_view(
         );
 
         let ty = row_rect.y + (row_rect.h - 11).max(0) / 2;
-        s.draw_text(row_rect.x + 26, ty, &item.name, fg, row_style, col_r[0] - 6);
+        let active_rename = cfg
+            .nav
+            .and_then(|n| n.inline_rename.as_ref())
+            .filter(|r| r.original_name.eq_ignore_ascii_case(&item.name));
+        if let Some(rename) = active_rename {
+            let edit_x = row_rect.x + 24;
+            let edit_w = (col_r[0] - edit_x - 4).max(40);
+            let edit_r = Rect::new(edit_x, row_rect.y + 1, edit_w, (row_rect.h - 2).max(14));
+            let border_col = match vm.era {
+                ExplorerEra::Win11WinUi3 => Rgba::from_hex(0x0067C0),
+                ExplorerEra::Win81_10Ribbon => Rgba::from_hex(0x0078D4),
+                ExplorerEra::Win7Aero | ExplorerEra::WinXpLuna => Rgba::from_hex(0x3399FF),
+                ExplorerEra::Classic9x2k | ExplorerEra::Win31FileManager => {
+                    Rgba::from_hex(0x0A246A)
+                }
+            };
+            s.fill_rect(edit_r, Rgba::from_hex(0xFFFFFF));
+            s.stroke_rect(edit_r, border_col);
+            let text_x = edit_r.x + 3;
+            let text_max = edit_r.right() - 3;
+            if let Some((sel_s, sel_e)) = rename.selection {
+                if sel_e > sel_s {
+                    let prefix: String = rename.buffer.chars().take(sel_s).collect();
+                    let selected_str: String = rename
+                        .buffer
+                        .chars()
+                        .skip(sel_s)
+                        .take(sel_e - sel_s)
+                        .collect();
+                    let sx = text_x + measure_text_px(&prefix, row_style);
+                    let sw = measure_text_px(&selected_str, row_style).max(2);
+                    let sel_r = Rect::new(
+                        sx,
+                        edit_r.y + 2,
+                        sw.min((text_max - sx).max(0)),
+                        (edit_r.h - 4).max(10),
+                    );
+                    s.fill_rect(sel_r, Rgba::from_hex(0x0078D7));
+                }
+            }
+            s.draw_text(
+                text_x,
+                ty,
+                &rename.buffer,
+                Rgba::from_hex(0x111111),
+                row_style,
+                text_max,
+            );
+            let caret_prefix: String = rename.buffer.chars().take(rename.caret).collect();
+            let caret_x = (text_x + measure_text_px(&caret_prefix, row_style))
+                .min(edit_r.right() - 2);
+            s.draw_vline(caret_x, edit_r.y + 2, edit_r.bottom() - 3, Rgba::from_hex(0x111111));
+        } else {
+            s.draw_text(row_rect.x + 26, ty, &item.name, fg, row_style, col_r[0] - 6);
+        }
 
         if size_second {
             // Classic / XP order: Name | Size | Type | Date Modified
@@ -6009,7 +6685,12 @@ fn render_win7_aero(
     s.draw_hline(0, w - 1, cmd_r.bottom() - 1, Rgba::from_hex(0xBAC9DB));
     let mut cx = 10;
     let cmd_right_limit = (w - 175).max(120);
-    for cmd in ["Organize", "New folder", "Cut", "Copy", "Paste", "Delete", "View"] {
+    let win7_cmds: &[&str] = if is_recycle_bin_path(vm.current_path) {
+        &["Organize", "Restore", "Empty Recycle Bin", "Delete", "View"]
+    } else {
+        &["Organize", "New folder", "Cut", "Copy", "Paste", "Delete", "View"]
+    };
+    for &cmd in win7_cmds {
         let cw = measure_text_px(cmd, style) + 30;
         if cx + cw > cmd_right_limit {
             break;
@@ -6205,20 +6886,22 @@ fn render_win81_10_ribbon(
     s.fill_rect(rib_r, Rgba::from_hex(0xF5F6F7));
     s.draw_hline(0, w - 1, rib_r.bottom() - 1, Rgba::from_hex(0xDADADA));
     let mut cx = 8;
-    for (idx, cmd) in [
-        "New folder",
-        "Cut",
-        "Copy",
-        "Paste",
-        "Delete",
-        "Rename",
-        "Properties",
-        "Sort",
-        "View",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let ribbon_cmds: &[&str] = if is_recycle_bin_path(vm.current_path) {
+        &["Restore", "Empty Recycle Bin", "Delete", "Properties", "Sort", "View"]
+    } else {
+        &[
+            "New folder",
+            "Cut",
+            "Copy",
+            "Paste",
+            "Delete",
+            "Rename",
+            "Properties",
+            "Sort",
+            "View",
+        ]
+    };
+    for (idx, &cmd) in ribbon_cmds.iter().enumerate() {
         let cw = measure_text_px(cmd, style) + 30;
         if cx + cw > w - 8 {
             break;
@@ -6600,12 +7283,12 @@ fn render_win11_winui3(
     s.fill_rect(cmd_r, Rgba::from_hex(0xF5F7FA));
     s.draw_hline(0, w - 1, cmd_r.bottom() - 1, Rgba::from_hex(0xE5E5E5));
     let mut cx = 10;
-    for (idx, cmd) in [
-        "+ New", "Cut", "Copy", "Paste", "Rename", "Delete", "Sort", "View", "Share",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let win11_cmds: &[&str] = if is_recycle_bin_path(vm.current_path) {
+        &["Restore", "Empty Recycle Bin", "Delete", "Sort", "View"]
+    } else {
+        &["+ New", "Cut", "Copy", "Paste", "Rename", "Delete", "Sort", "View", "Share"]
+    };
+    for (idx, &cmd) in win11_cmds.iter().enumerate() {
         let cw = measure_text_px(cmd, style) + 32;
         if cx + cw > w - 8 {
             break;
@@ -8308,5 +8991,384 @@ mod tests {
         assert_eq!(up_hit, Some(ExplorerHitZone::UpButton));
         assert!(apply_explorer_hit(&mut nav, up_hit.as_ref().unwrap()));
         assert_eq!(nav.current_path, "C:\\Program Files");
+    }
+
+    fn count_rgba32_diff_pixels(a: &[u8], b: &[u8]) -> usize {
+        assert_eq!(a.len(), b.len());
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(pa, pb)| pa != pb)
+            .count()
+    }
+
+    fn render_explorer_test_frame(
+        nav: &ExplorerNavState,
+        era: ExplorerEra,
+        edition_id: u32,
+        w: u32,
+        h: u32,
+    ) -> (Vec<u8>, ExplorerHitZones) {
+        let items = explorer_entries_for_path(&nav.current_path, edition_id);
+        let vm = ExplorerViewModel {
+            era,
+            current_path: &nav.current_path,
+            address_text: &nav.current_path,
+            search_text: "",
+            nav_items: &[],
+            items: &items,
+            status_text: "items",
+            can_back: nav.can_go_back(),
+            can_forward: nav.can_go_forward(),
+            active_tab_title: "Explorer",
+            hover_pos: None,
+            scroll_y: 0,
+        };
+        render_explorer_window_interactive_rgba32(&vm, nav, edition_id, w, h, 0, true)
+    }
+
+    #[test]
+    fn clipboard_copy_cut_paste_shortcuts_and_rgba32_frame_diff() {
+        const VK_C: u32 = 0x43;
+        const VK_V: u32 = 0x56;
+        const VK_X: u32 = 0x58;
+
+        let mut nav = ExplorerNavState::new("C:\\Windows");
+        nav.select_item("notepad.exe");
+        let (frame_initial, _) =
+            render_explorer_test_frame(&nav, ExplorerEra::Win11WinUi3, 11, 960, 560);
+
+        // Ctrl+C copies notepad.exe, Ctrl+V in same folder duplicates with " - Copy" suffix.
+        assert_eq!(
+            nav.handle_key_down(VK_C, true, false, false),
+            ExplorerKeyAction::Copied("notepad.exe".to_string())
+        );
+        assert_eq!(
+            nav.clipboard_entry,
+            Some(("C:\\Windows\\notepad.exe".to_string(), false))
+        );
+        assert_eq!(
+            nav.handle_key_down(VK_V, true, false, false),
+            ExplorerKeyAction::Pasted("notepad.exe - Copy".to_string())
+        );
+        assert_eq!(
+            nav.handle_key_down(VK_V, true, false, false),
+            ExplorerKeyAction::Pasted("notepad.exe - Copy (2)".to_string())
+        );
+
+        let win_items = nav.resolved_items(&explorer_entries_for_path("C:\\Windows", 11));
+        assert!(win_items.iter().any(|i| i.name == "notepad.exe"));
+        assert!(win_items.iter().any(|i| i.name == "notepad.exe - Copy"));
+        assert!(win_items.iter().any(|i| i.name == "notepad.exe - Copy (2)"));
+        let (frame_after_copy, _) =
+            render_explorer_test_frame(&nav, ExplorerEra::Win11WinUi3, 11, 960, 560);
+        assert!(
+            count_rgba32_diff_pixels(&frame_initial, &frame_after_copy) > 100,
+            "expected visible RGBA32 diff after Ctrl+C / Ctrl+V duplicate"
+        );
+
+        // Ctrl+X marks win.ini as Cut (dimmed in source), then Ctrl+V in Desktop moves it.
+        nav.select_item("win.ini");
+        let (frame_before_cut, _) =
+            render_explorer_test_frame(&nav, ExplorerEra::Win11WinUi3, 11, 960, 560);
+        assert_eq!(
+            nav.handle_key_down(VK_X, true, false, false),
+            ExplorerKeyAction::Cut("win.ini".to_string())
+        );
+        assert_eq!(
+            nav.clipboard_entry,
+            Some(("C:\\Windows\\win.ini".to_string(), true))
+        );
+        let (frame_cut_dimmed, _) =
+            render_explorer_test_frame(&nav, ExplorerEra::Win11WinUi3, 11, 960, 560);
+        assert!(
+            count_rgba32_diff_pixels(&frame_before_cut, &frame_cut_dimmed) > 20,
+            "expected Cut source item dimming RGBA32 diff"
+        );
+
+        assert!(nav.navigate_to("Desktop"));
+        let (desktop_before, _) =
+            render_explorer_test_frame(&nav, ExplorerEra::Win11WinUi3, 11, 960, 560);
+        assert_eq!(
+            nav.handle_key_down(VK_V, true, false, false),
+            ExplorerKeyAction::Pasted("win.ini".to_string())
+        );
+        assert_eq!(nav.clipboard_entry, None);
+
+        let desktop_items = nav.resolved_items(&explorer_entries_for_path("Desktop", 11));
+        assert!(desktop_items.iter().any(|i| i.name == "win.ini"));
+        let win_after_move =
+            nav.resolved_items_for_path("C:\\Windows", &explorer_entries_for_path("C:\\Windows", 11));
+        assert!(
+            !win_after_move.iter().any(|i| i.name == "win.ini"),
+            "Cut + Paste should clear item from source folder"
+        );
+        let (desktop_after, _) =
+            render_explorer_test_frame(&nav, ExplorerEra::Win11WinUi3, 11, 960, 560);
+        assert!(
+            count_rgba32_diff_pixels(&desktop_before, &desktop_after) > 80,
+            "expected Desktop RGBA32 diff after Cut + Paste move"
+        );
+    }
+
+    #[test]
+    fn delete_moves_to_recycle_bin_restore_and_empty_with_rgba32_diff() {
+        const VK_DELETE: u32 = 0x2E;
+
+        let mut nav = ExplorerNavState::new("C:\\Windows");
+        nav.select_item("notepad.exe");
+        assert_eq!(
+            nav.handle_key_down(VK_DELETE, false, false, false),
+            ExplorerKeyAction::DeletedToRecycleBin("notepad.exe".to_string())
+        );
+        assert!(
+            !nav.resolved_items(&explorer_entries_for_path("C:\\Windows", 11))
+                .iter()
+                .any(|i| i.name == "notepad.exe")
+        );
+        assert_eq!(nav.recycle_bin.len(), 1);
+        assert_eq!(nav.recycle_bin[0].original_path, "C:\\Windows");
+        assert_eq!(nav.recycle_bin[0].item.name, "notepad.exe");
+
+        // Also create and delete a custom folder on Desktop.
+        assert!(nav.navigate_to("Desktop"));
+        let created = nav.create_new_folder();
+        assert_eq!(created, "New folder");
+        assert_eq!(
+            nav.handle_key_down(VK_DELETE, false, false, false),
+            ExplorerKeyAction::DeletedToRecycleBin("New folder".to_string())
+        );
+        assert_eq!(nav.recycle_bin.len(), 2);
+        assert_eq!(nav.recycle_bin[1].original_path, "Desktop");
+
+        // Navigate to Recycle Bin: lists both deleted items with Original Location.
+        assert!(nav.navigate_to("Recycle Bin"));
+        assert!(is_recycle_bin_path(&nav.current_path));
+        assert_eq!(parent_explorer_path("Recycle Bin").as_deref(), Some("Desktop"));
+        let bin_items = nav.resolved_items(&[]);
+        assert_eq!(bin_items.len(), 2);
+        assert_eq!(bin_items[0].name, "notepad.exe");
+        assert_eq!(bin_items[0].item_type, "C:\\Windows");
+        assert_eq!(bin_items[1].name, "New folder");
+        assert_eq!(bin_items[1].item_type, "Desktop");
+
+        nav.select_item("notepad.exe");
+        let (frame_two_items, zones_bin) =
+            render_explorer_test_frame(&nav, ExplorerEra::Win11WinUi3, 11, 960, 560);
+
+        // Click "Restore" command button: moves notepad.exe back to C:\Windows.
+        let restore_rect = zones_bin
+            .command_btns
+            .iter()
+            .find(|(l, _)| l.eq_ignore_ascii_case("Restore"))
+            .map(|(_, r)| *r)
+            .expect("Restore button should render in Recycle Bin");
+        let restore_hit = hit_test_explorer(
+            &zones_bin,
+            restore_rect.x + restore_rect.w / 2,
+            restore_rect.y + restore_rect.h / 2,
+        )
+        .expect("Restore hit");
+        assert!(apply_explorer_hit(&mut nav, &restore_hit));
+        assert_eq!(nav.recycle_bin.len(), 1);
+        assert!(
+            nav.resolved_items_for_path(
+                "C:\\Windows",
+                &explorer_entries_for_path("C:\\Windows", 11)
+            )
+            .iter()
+            .any(|i| i.name == "notepad.exe"),
+            "Restored notepad.exe should reappear in C:\\Windows"
+        );
+        let (frame_one_item, zones_after_restore) =
+            render_explorer_test_frame(&nav, ExplorerEra::Win11WinUi3, 11, 960, 560);
+        assert!(
+            count_rgba32_diff_pixels(&frame_two_items, &frame_one_item) > 100,
+            "expected RGBA32 diff after Restore from Recycle Bin"
+        );
+
+        // Click "Empty Recycle Bin" button: clears remaining item.
+        let empty_rect = zones_after_restore
+            .command_btns
+            .iter()
+            .find(|(l, _)| l.eq_ignore_ascii_case("Empty Recycle Bin"))
+            .map(|(_, r)| *r)
+            .expect("Empty Recycle Bin button should render in Recycle Bin");
+        let empty_hit = hit_test_explorer(
+            &zones_after_restore,
+            empty_rect.x + empty_rect.w / 2,
+            empty_rect.y + empty_rect.h / 2,
+        )
+        .expect("Empty Recycle Bin hit");
+        assert!(apply_explorer_hit(&mut nav, &empty_hit));
+        assert!(nav.recycle_bin.is_empty());
+        assert!(nav.resolved_items(&[]).is_empty());
+
+        let (frame_empty, _) =
+            render_explorer_test_frame(&nav, ExplorerEra::Win11WinUi3, 11, 960, 560);
+        assert!(
+            count_rgba32_diff_pixels(&frame_one_item, &frame_empty) > 80,
+            "expected RGBA32 diff after Empty Recycle Bin"
+        );
+
+        // Delete inside Recycle Bin permanently removes the selected item.
+        assert!(nav.navigate_to("Desktop"));
+        nav.select_item("ReadMe.md");
+        assert_eq!(
+            nav.handle_key_down(VK_DELETE, false, false, false),
+            ExplorerKeyAction::DeletedToRecycleBin("ReadMe.md".to_string())
+        );
+        assert!(nav.navigate_to("Recycle Bin"));
+        nav.select_item("ReadMe.md");
+        assert_eq!(
+            nav.handle_key_down(VK_DELETE, false, false, false),
+            ExplorerKeyAction::PermanentlyDeleted("ReadMe.md".to_string())
+        );
+        assert!(nav.recycle_bin.is_empty());
+    }
+
+    #[test]
+    fn new_folder_ctrl_shift_n_numbering_and_selection() {
+        const VK_N: u32 = 0x4E;
+
+        let mut nav = ExplorerNavState::new("Documents");
+        let (frame_before, _) =
+            render_explorer_test_frame(&nav, ExplorerEra::Win81_10Ribbon, 10, 960, 560);
+
+        assert_eq!(
+            nav.handle_key_down(VK_N, true, true, false),
+            ExplorerKeyAction::CreatedNewFolder("New folder".to_string())
+        );
+        assert_eq!(nav.selected_item.as_deref(), Some("New folder"));
+
+        assert_eq!(
+            nav.handle_key_down(VK_N, true, true, false),
+            ExplorerKeyAction::CreatedNewFolder("New folder (2)".to_string())
+        );
+        assert_eq!(nav.selected_item.as_deref(), Some("New folder (2)"));
+
+        assert_eq!(
+            nav.handle_key_down(VK_N, true, true, false),
+            ExplorerKeyAction::CreatedNewFolder("New folder (3)".to_string())
+        );
+        assert_eq!(nav.selected_item.as_deref(), Some("New folder (3)"));
+
+        let (frame_after, zones) =
+            render_explorer_test_frame(&nav, ExplorerEra::Win81_10Ribbon, 10, 960, 560);
+        assert!(
+            count_rgba32_diff_pixels(&frame_before, &frame_after) > 150,
+            "expected RGBA32 diff after Ctrl+Shift+N folder creation"
+        );
+
+        // Ribbon "New folder" button increments to "New folder (4)" and selects it.
+        let new_btn = zones
+            .command_btns
+            .iter()
+            .find(|(l, _)| l.eq_ignore_ascii_case("New folder"))
+            .map(|(_, r)| *r)
+            .expect("Ribbon New folder button");
+        let hit = hit_test_explorer(&zones, new_btn.x + new_btn.w / 2, new_btn.y + new_btn.h / 2)
+            .expect("Ribbon New folder hit");
+        assert!(apply_explorer_hit(&mut nav, &hit));
+        assert_eq!(nav.selected_item.as_deref(), Some("New folder (4)"));
+
+        let items = nav.resolved_items(&explorer_entries_for_path("Documents", 10));
+        for expected in ["New folder", "New folder (2)", "New folder (3)", "New folder (4)"] {
+            assert!(
+                items.iter().any(|it| it.name == expected),
+                "missing expected folder '{expected}'"
+            );
+        }
+    }
+
+    #[test]
+    fn f2_inline_rename_commit_escape_and_rgba32_frame_diff() {
+        const VK_F2: u32 = 0x71;
+        const VK_RETURN: u32 = 0x0D;
+        const VK_ESCAPE: u32 = 0x1B;
+
+        let mut nav = ExplorerNavState::new("Documents");
+        nav.select_item("todo.txt");
+        let (frame_idle, _) =
+            render_explorer_test_frame(&nav, ExplorerEra::Win11WinUi3, 11, 960, 560);
+
+        // Press F2: starts inline rename with stem "todo" selected (0..4).
+        assert_eq!(
+            nav.handle_key_down(VK_F2, false, false, false),
+            ExplorerKeyAction::InlineRenameStarted("todo.txt".to_string())
+        );
+        assert!(nav.is_renaming());
+        let rename = nav.inline_rename.as_ref().expect("inline rename active");
+        assert_eq!(rename.buffer, "todo.txt");
+        assert_eq!(rename.selection, Some((0, 4)));
+
+        let (frame_editing, _) =
+            render_explorer_test_frame(&nav, ExplorerEra::Win11WinUi3, 11, 960, 560);
+        assert!(
+            count_rgba32_diff_pixels(&frame_idle, &frame_editing) > 60,
+            "expected inline rename edit box RGBA32 diff on F2"
+        );
+
+        // Typing replaces selected stem while keeping ".txt"; Escape cancels cleanly.
+        for ch in "sprint".chars() {
+            nav.handle_char(ch);
+        }
+        assert_eq!(
+            nav.inline_rename.as_ref().map(|r| r.buffer.as_str()),
+            Some("sprint.txt")
+        );
+        assert_eq!(
+            nav.handle_key_down(VK_ESCAPE, false, false, false),
+            ExplorerKeyAction::InlineRenameCancelled
+        );
+        assert!(!nav.is_renaming());
+        let items_after_esc = nav.resolved_items(&explorer_entries_for_path("Documents", 11));
+        assert!(items_after_esc.iter().any(|i| i.name == "todo.txt"));
+        assert!(!items_after_esc.iter().any(|i| i.name == "sprint.txt"));
+        let (frame_after_esc, _) =
+            render_explorer_test_frame(&nav, ExplorerEra::Win11WinUi3, 11, 960, 560);
+        assert_eq!(
+            count_rgba32_diff_pixels(&frame_idle, &frame_after_esc),
+            0,
+            "Escape should restore exact pre-rename RGBA32 frame"
+        );
+
+        // Press F2 again, type "plan", press Enter -> commits "plan.txt".
+        assert_eq!(
+            nav.handle_key_down(VK_F2, false, false, false),
+            ExplorerKeyAction::InlineRenameStarted("todo.txt".to_string())
+        );
+        for ch in "plan".chars() {
+            nav.handle_char(ch);
+        }
+        assert_eq!(
+            nav.handle_key_down(VK_RETURN, false, false, false),
+            ExplorerKeyAction::InlineRenameCommitted("plan.txt".to_string())
+        );
+        assert!(!nav.is_renaming());
+        assert_eq!(nav.selected_item.as_deref(), Some("plan.txt"));
+
+        let items_after_commit = nav.resolved_items(&explorer_entries_for_path("Documents", 11));
+        assert!(items_after_commit.iter().any(|i| i.name == "plan.txt"));
+        assert!(!items_after_commit.iter().any(|i| i.name == "todo.txt"));
+
+        let (frame_committed, _) =
+            render_explorer_test_frame(&nav, ExplorerEra::Win11WinUi3, 11, 960, 560);
+        assert!(
+            count_rgba32_diff_pixels(&frame_idle, &frame_committed) > 40,
+            "expected RGBA32 diff after F2 Enter commit"
+        );
+
+        // Illegal characters (e.g. ':') are rejected on Enter without corrupting name.
+        assert_eq!(
+            nav.handle_key_down(VK_F2, false, false, false),
+            ExplorerKeyAction::InlineRenameStarted("plan.txt".to_string())
+        );
+        nav.inline_rename_set_text("bad:name.txt");
+        assert_eq!(
+            nav.handle_key_down(VK_RETURN, false, false, false),
+            ExplorerKeyAction::InlineRenameCancelled
+        );
+        let items_after_invalid = nav.resolved_items(&explorer_entries_for_path("Documents", 11));
+        assert!(items_after_invalid.iter().any(|i| i.name == "plan.txt"));
     }
 }

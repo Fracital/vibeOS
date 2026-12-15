@@ -3230,6 +3230,7 @@ struct NativeWasmWindow {
 	title: String,
 	exe: String,
 	bounds: Rect,
+	pre_snap_bounds: Option<Rect>,
 	anim_from: Option<(Rect, Rect, f32)>,
 	maximized: bool,
 	minimized: bool,
@@ -3854,6 +3855,7 @@ pub struct NativeWinWasm {
 	task_view_open: bool,
 	virtual_desktops: Vec<String>,
 	active_desktop: usize,
+	show_desktop_minimized: Vec<u32>,
 	virtual_files: HashMap<String, Vec<String>>,
 	search_query: String,
 	search_tab: SearchFilterTab,
@@ -4009,6 +4011,7 @@ impl NativeWinWasm {
 			task_view_open: false,
 			virtual_desktops: vec!["Desktop 1".to_string()],
 			active_desktop: 0,
+			show_desktop_minimized: Vec::new(),
 			virtual_files: HashMap::new(),
 			search_query: String::new(),
 			search_tab: SearchFilterTab::All,
@@ -4471,6 +4474,7 @@ impl NativeWinWasm {
 				bw.min(max_w),
 				bh.min(max_h),
 			),
+			pre_snap_bounds: None,
 			anim_from: None,
 			maximized: false,
 			minimized: false,
@@ -4548,6 +4552,7 @@ impl NativeWinWasm {
 		};
 		self.windows.push(win);
 		self.active_win_id = Some(id);
+		self.show_desktop_minimized.clear();
 		self.clear_desktop_icon_selection();
 		if emit_open {
 			self.emit_exe_open_event(id);
@@ -5375,6 +5380,7 @@ impl NativeWinWasm {
 			return;
 		}
 		self.active_desktop = idx;
+		self.show_desktop_minimized.clear();
 		self.active_win_id = self
 			.windows
 			.iter()
@@ -8615,10 +8621,169 @@ impl NativeWinWasm {
 		}
 		let win_id = self.windows[pos].id;
 		let from_rect = self.effective_bounds(&self.windows[pos]);
+		if !self.windows[pos].maximized {
+			if let Some(orig) = self.windows[pos].pre_snap_bounds.take() {
+				self.windows[pos].bounds = orig;
+			}
+		}
 		self.windows[pos].maximized = !self.windows[pos].maximized;
 		let to_rect = self.target_bounds(&self.windows[pos]);
 		self.windows[pos].anim_from = Some((from_rect, to_rect, 0.0));
 		self.emit_exe_resize_event(win_id);
+		self.dirty = true;
+	}
+
+	fn supports_keyboard_aero_snap(&self) -> bool {
+		matches!(
+			self.edition,
+			WindowsEdition::WinVista
+				| WindowsEdition::Win7
+				| WindowsEdition::Win8
+				| WindowsEdition::Win81
+				| WindowsEdition::Win10
+				| WindowsEdition::Win11
+		)
+	}
+
+	fn toggle_show_desktop(&mut self) {
+		self.close_start_menu();
+		self.close_task_view();
+		self.close_search_flyout();
+		self.context_menu = None;
+		self.open_menubar = None;
+		self.active_flyout = TrayFlyout::None;
+		let visible_ids: Vec<u32> = self
+			.windows
+			.iter()
+			.filter(|w| !w.minimized && w.desktop_idx == self.active_desktop)
+			.map(|w| w.id)
+			.collect();
+		if !visible_ids.is_empty() {
+			self.show_desktop_minimized = visible_ids;
+			for w in &mut self.windows {
+				if w.desktop_idx == self.active_desktop && !w.minimized {
+					w.minimized = true;
+				}
+			}
+			self.active_win_id = None;
+		} else if !self.show_desktop_minimized.is_empty() {
+			let to_restore = std::mem::take(&mut self.show_desktop_minimized);
+			for w in &mut self.windows {
+				if w.desktop_idx == self.active_desktop && to_restore.contains(&w.id) {
+					w.minimized = false;
+				}
+			}
+			self.active_win_id = self
+				.windows
+				.iter()
+				.rev()
+				.find(|w| !w.minimized && w.desktop_idx == self.active_desktop)
+				.map(|w| w.id);
+		}
+		self.dirty = true;
+	}
+
+	fn handle_win_arrow_snap(&mut self, code: u32) {
+		if !self.supports_keyboard_aero_snap() {
+			return;
+		}
+		let Some(fid) = self.active_win_id else {
+			return;
+		};
+		let tb_h = taskbar_height_for(self.edition);
+		let work_w = self.width as i32;
+		let work_h = (self.height as i32 - tb_h).max(120);
+		let half_w = work_w / 2;
+		let Some(pos) = self
+			.windows
+			.iter()
+			.position(|w| w.id == fid && !w.minimized && w.desktop_idx == self.active_desktop)
+		else {
+			return;
+		};
+		let mut resized = false;
+		match code {
+			0x4B => {
+				if !self.windows[pos].resizable {
+					return;
+				}
+				let win = &mut self.windows[pos];
+				if win.maximized {
+					win.maximized = false;
+				}
+				win.pre_snap_bounds.get_or_insert(win.bounds);
+				win.bounds = Rect::new(0, 0, half_w, work_h);
+				win.anim_from = None;
+				win.invalidate_frame_cache();
+				resized = true;
+			}
+			0x4D => {
+				if !self.windows[pos].resizable {
+					return;
+				}
+				let win = &mut self.windows[pos];
+				if win.maximized {
+					win.maximized = false;
+				}
+				win.pre_snap_bounds.get_or_insert(win.bounds);
+				win.bounds = Rect::new(half_w, 0, work_w - half_w, work_h);
+				win.anim_from = None;
+				win.invalidate_frame_cache();
+				resized = true;
+			}
+			0x48 => {
+				if !self.windows[pos].resizable {
+					return;
+				}
+				let win = &mut self.windows[pos];
+				let is_bottom_half = !win.maximized
+					&& win.pre_snap_bounds.is_some()
+					&& win.bounds.y >= work_h / 2 - 2
+					&& win.bounds.y + win.bounds.h >= work_h - 2;
+				if is_bottom_half {
+					if let Some(orig) = win.pre_snap_bounds.take() {
+						win.bounds = orig;
+					}
+					win.anim_from = None;
+					win.invalidate_frame_cache();
+					resized = true;
+				} else if !win.maximized {
+					if let Some(orig) = win.pre_snap_bounds.take() {
+						win.bounds = orig;
+					}
+					win.maximized = true;
+					win.anim_from = None;
+					win.invalidate_frame_cache();
+					resized = true;
+				}
+			}
+			0x50 => {
+				let win = &mut self.windows[pos];
+				if win.maximized {
+					win.maximized = false;
+					win.anim_from = None;
+					win.invalidate_frame_cache();
+					resized = true;
+				} else if let Some(orig) = win.pre_snap_bounds.take() {
+					win.bounds = orig;
+					win.anim_from = None;
+					win.invalidate_frame_cache();
+					resized = true;
+				} else {
+					win.minimized = true;
+					self.active_win_id = self
+						.windows
+						.iter()
+						.rev()
+						.find(|w| !w.minimized && w.desktop_idx == self.active_desktop)
+						.map(|w| w.id);
+				}
+			}
+			_ => {}
+		}
+		if resized {
+			self.emit_exe_resize_event(fid);
+		}
 		self.dirty = true;
 	}
 
@@ -10176,18 +10341,7 @@ impl NativeWinWasm {
 				}
 				if let Some(sd) = tray.show_desktop {
 					if rect_contains(sd, self.pointer_x, self.pointer_y) {
-						let any_visible = self.windows.iter().any(|w| !w.minimized);
-						for w in &mut self.windows {
-							w.minimized = any_visible;
-						}
-						self.active_win_id = if any_visible {
-							None
-						} else {
-							self.windows.last().map(|w| w.id)
-						};
-						self.close_start_menu();
-						self.active_flyout = TrayFlyout::None;
-						self.dirty = true;
+						self.toggle_show_desktop();
 						return true;
 					}
 				}
@@ -12546,6 +12700,17 @@ impl NativeWinWasm {
 				self.dirty = true;
 				return true;
 			}
+		}
+
+		if self.win_held && code == 0x20 {
+			self.toggle_show_desktop();
+			return true;
+		}
+
+		if self.win_held && matches!(code, 0x4B | 0x4D | 0x48 | 0x50) {
+			self.close_start_menu();
+			self.handle_win_arrow_snap(code);
+			return true;
 		}
 
 		if self.shutdown_dialog_open {
@@ -17029,10 +17194,10 @@ impl NativeWinWasm {
 			});
 		}
 
-		// Encode extended desktop + window state into VBS2_REGION_SHELL_DESKTOP ("NWW1" v1).
+		// Encode extended desktop + window state into VBS2_REGION_SHELL_DESKTOP ("NWW1" v2).
 		let mut desktop_blob = Vec::with_capacity(256 + self.windows.len() * 64);
 		desktop_blob.extend_from_slice(b"NWW1");
-		desktop_blob.extend_from_slice(&1u16.to_le_bytes());
+		desktop_blob.extend_from_slice(&2u16.to_le_bytes());
 		desktop_blob.push(vbs2_wasm_sub_edition_to_u8(self.sub_edition));
 		desktop_blob.push(self.wallpaper_preset.id() as u8);
 		desktop_blob.extend_from_slice(&self.active_win_id.unwrap_or(0).to_le_bytes());
@@ -17065,10 +17230,16 @@ impl NativeWinWasm {
 			desktop_blob.extend_from_slice(&win.id.to_le_bytes());
 			let wflags = (u8::from(win.maximized))
 				| (u8::from(win.minimized) << 1)
-				| (u8::from(win.resizable) << 2);
+				| (u8::from(win.resizable) << 2)
+				| (u8::from(win.pre_snap_bounds.is_some()) << 3);
 			desktop_blob.push(wflags);
 			for v in [win.bounds.x, win.bounds.y, win.bounds.w, win.bounds.h] {
 				desktop_blob.extend_from_slice(&v.to_le_bytes());
+			}
+			if let Some(r) = win.pre_snap_bounds {
+				for v in [r.x, r.y, r.w, r.h] {
+					desktop_blob.extend_from_slice(&v.to_le_bytes());
+				}
 			}
 			if win.app == WasmAppKind::Notepad {
 				let line_count = win.lines.len().min(u16::MAX as usize) as u16;
@@ -17082,7 +17253,19 @@ impl NativeWinWasm {
 			} else {
 				desktop_blob.extend_from_slice(&0u16.to_le_bytes());
 			}
+			let desktop_idx = win.desktop_idx.min(u16::MAX as usize) as u16;
+			desktop_blob.extend_from_slice(&desktop_idx.to_le_bytes());
 		}
+		let vd_count = self.virtual_desktops.len().min(u16::MAX as usize) as u16;
+		desktop_blob.extend_from_slice(&vd_count.to_le_bytes());
+		for vd_name in self.virtual_desktops.iter().take(vd_count as usize) {
+			let raw = vd_name.as_bytes();
+			let len = raw.len().min(u16::MAX as usize) as u16;
+			desktop_blob.extend_from_slice(&len.to_le_bytes());
+			desktop_blob.extend_from_slice(&raw[..len as usize]);
+		}
+		let active_vd = self.active_desktop.min(u16::MAX as usize) as u16;
+		desktop_blob.extend_from_slice(&active_vd.to_le_bytes());
 
 		let snap = Vbs2Snapshot {
 			edition: Vbs2EditionMeta {
@@ -17182,6 +17365,7 @@ impl NativeWinWasm {
 		self.start_open = false;
 		self.search_open = false;
 		self.task_view_open = false;
+		self.show_desktop_minimized.clear();
 		self.start_all_programs = false;
 		self.start_category = None;
 		self.start_selected_idx = None;
@@ -17207,6 +17391,14 @@ impl NativeWinWasm {
 			self.desktop_sort_mode = d.desktop_sort_mode;
 			self.taskbar_locked = d.taskbar_locked;
 			self.apply_wallpaper_preset(d.wallpaper_preset);
+			if d.virtual_desktops.is_empty() {
+				self.virtual_desktops = vec!["Desktop 1".to_string()];
+			} else {
+				self.virtual_desktops = d.virtual_desktops.clone();
+			}
+			self.active_desktop = d
+				.active_desktop
+				.min(self.virtual_desktops.len().saturating_sub(1));
 
 			for (idx, (lbl, rect)) in d.icon_positions.iter().enumerate() {
 				if let Some(icon) = self
@@ -17221,6 +17413,8 @@ impl NativeWinWasm {
 			}
 		} else {
 			self.apply_wallpaper_preset(WallpaperPreset::EditionDefault);
+			self.virtual_desktops = vec!["Desktop 1".to_string()];
+			self.active_desktop = 0;
 		}
 
 		// Always clear desktop icon selection on restore.
@@ -17234,6 +17428,7 @@ impl NativeWinWasm {
 		let mut sorted_windows = snap.windows.clone();
 		sorted_windows.sort_by_key(|w| w.order);
 		let mut max_win_id = 0u32;
+		let max_vd = self.virtual_desktops.len().saturating_sub(1);
 		for (idx, wrec) in sorted_windows.iter().enumerate() {
 			let app = decode_wasm_app_kind(&wrec.class_name).unwrap_or(WasmAppKind::Explorer);
 			let _ = self.open_app_window_internal(app, false);
@@ -17249,9 +17444,11 @@ impl NativeWinWasm {
 						.or_else(|| e.windows.get(idx))
 				}) {
 					win.bounds = wext.bounds;
+					win.pre_snap_bounds = wext.pre_snap_bounds;
 					win.maximized = wext.maximized;
 					win.minimized = wext.minimized;
 					win.resizable = wext.resizable;
+					win.desktop_idx = wext.desktop_idx.min(max_vd);
 					if win.app == WasmAppKind::Notepad && !wext.notepad_lines.is_empty() {
 						win.lines = wext.notepad_lines.clone();
 					}
@@ -17262,8 +17459,10 @@ impl NativeWinWasm {
 						wrec.w as i32,
 						wrec.h as i32,
 					);
+					win.pre_snap_bounds = None;
 					win.maximized = false;
 					win.minimized = false;
+					win.desktop_idx = 0;
 				}
 				win.invalidate_frame_cache();
 			}
@@ -17274,7 +17473,7 @@ impl NativeWinWasm {
 		self.active_win_id = desired_focus.filter(|&fid| {
 			self.windows
 				.iter()
-				.any(|w| w.id == fid && !w.minimized)
+				.any(|w| w.id == fid && !w.minimized && w.desktop_idx == self.active_desktop)
 		});
 		self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
 		self.dirty = true;
@@ -17296,6 +17495,8 @@ struct WasmDesktopExt {
 	taskbar_locked: bool,
 	icon_positions: Vec<(String, Rect)>,
 	windows: Vec<WasmWindowExt>,
+	virtual_desktops: Vec<String>,
+	active_desktop: usize,
 }
 
 struct WasmWindowExt {
@@ -17303,7 +17504,9 @@ struct WasmWindowExt {
 	maximized: bool,
 	minimized: bool,
 	resizable: bool,
+	desktop_idx: usize,
 	bounds: Rect,
+	pre_snap_bounds: Option<Rect>,
 	notepad_lines: Vec<String>,
 }
 
@@ -17482,7 +17685,7 @@ fn parse_wasm_desktop_blob(data: &[u8]) -> Result<WasmDesktopExt, String> {
 		return Err("VBS2 wasm desktop blob magic mismatch".to_string());
 	}
 	let version = read_u16(&mut cur)?;
-	if version != 1 {
+	if version != 1 && version != 2 {
 		return Err(format!("VBS2 wasm desktop blob unsupported version {version}"));
 	}
 	let sub_edition = vbs2_wasm_sub_edition_from_u8(read_u8(&mut cur)?);
@@ -17521,10 +17724,20 @@ fn parse_wasm_desktop_blob(data: &[u8]) -> Result<WasmDesktopExt, String> {
 		let maximized = (wflags & 1) != 0;
 		let minimized = (wflags & 2) != 0;
 		let resizable = (wflags & 4) != 0;
+		let has_pre_snap = (wflags & 8) != 0;
 		let bx = read_i32(&mut cur)?;
 		let by = read_i32(&mut cur)?;
 		let bw = read_i32(&mut cur)?;
 		let bh = read_i32(&mut cur)?;
+		let pre_snap_bounds = if has_pre_snap {
+			let sx = read_i32(&mut cur)?;
+			let sy = read_i32(&mut cur)?;
+			let sw = read_i32(&mut cur)?;
+			let sh = read_i32(&mut cur)?;
+			Some(Rect::new(sx, sy, sw, sh))
+		} else {
+			None
+		};
 		let line_count = read_u16(&mut cur)? as usize;
 		let mut notepad_lines = Vec::with_capacity(line_count);
 		for _ in 0..line_count {
@@ -17534,15 +17747,42 @@ fn parse_wasm_desktop_blob(data: &[u8]) -> Result<WasmDesktopExt, String> {
 				.map_err(|_| "VBS2 notepad line invalid UTF-8".to_string())?;
 			notepad_lines.push(s.to_string());
 		}
+		let desktop_idx = if version >= 2 {
+			read_u16(&mut cur)? as usize
+		} else {
+			0
+		};
 		windows.push(WasmWindowExt {
 			id,
 			maximized,
 			minimized,
 			resizable,
+			desktop_idx,
 			bounds: Rect::new(bx, by, bw, bh),
+			pre_snap_bounds,
 			notepad_lines,
 		});
 	}
+
+	let (virtual_desktops, active_desktop) = if version >= 2 {
+		let vd_count = read_u16(&mut cur)? as usize;
+		let mut vds = Vec::with_capacity(vd_count);
+		for _ in 0..vd_count {
+			let len = read_u16(&mut cur)? as usize;
+			let raw = take(&mut cur, len)?;
+			let s = std::str::from_utf8(raw)
+				.map_err(|_| "VBS2 virtual desktop name invalid UTF-8".to_string())?;
+			vds.push(s.to_string());
+		}
+		let active_vd = read_u16(&mut cur)? as usize;
+		if vds.is_empty() {
+			(vec!["Desktop 1".to_string()], 0)
+		} else {
+			(vds, active_vd)
+		}
+	} else {
+		(vec!["Desktop 1".to_string()], 0)
+	};
 
 	Ok(WasmDesktopExt {
 		sub_edition,
@@ -17558,6 +17798,8 @@ fn parse_wasm_desktop_blob(data: &[u8]) -> Result<WasmDesktopExt, String> {
 		taskbar_locked,
 		icon_positions,
 		windows,
+		virtual_desktops,
+		active_desktop,
 	})
 }
 
@@ -29318,5 +29560,193 @@ mod tests {
 			let after_esc = host.framebuffer.pixels.clone();
 			assert_ne!(before_esc, after_esc, "{preset}: Escape dismiss must diff RGBA32 frame");
 		}
+	}
+
+	#[test]
+	fn win_d_show_desktop_toggle() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win10, 1024, 768);
+		let id_np = host.open_app_window_internal(WasmAppKind::Notepad, false);
+		let id_cmd = host.open_app_window_internal(WasmAppKind::CmdPrompt, false);
+		let id_min = host.open_app_window_internal(WasmAppKind::Paint, false);
+		if let Some(w) = host.windows.iter_mut().find(|w| w.id == id_min) {
+			w.minimized = true;
+		}
+		host.active_win_id = Some(id_cmd);
+
+		let d2 = host.create_virtual_desktop();
+		assert_eq!(d2, 1);
+		let id_d2 = host.open_app_window_internal(WasmAppKind::Calculator, false);
+		host.switch_virtual_desktop(0);
+		host.active_win_id = Some(id_cmd);
+
+		let press_win_d = |h: &mut NativeWinWasm| {
+			h.handle_key(0x5B, true);
+			h.handle_key(0x20, true);
+			h.handle_key(0x20, false);
+			h.handle_key(0x5B, false);
+		};
+
+		// First Win+D: minimize all non-minimized windows on Desktop 1.
+		press_win_d(&mut host);
+		assert!(host.windows.iter().find(|w| w.id == id_np).unwrap().minimized);
+		assert!(host.windows.iter().find(|w| w.id == id_cmd).unwrap().minimized);
+		assert!(host.windows.iter().find(|w| w.id == id_min).unwrap().minimized);
+		assert!(
+			!host.windows.iter().find(|w| w.id == id_d2).unwrap().minimized,
+			"Windows on inactive virtual desktop must remain untouched"
+		);
+		assert_eq!(host.active_win_id, None);
+		assert_eq!(host.show_desktop_minimized, vec![id_np, id_cmd]);
+
+		// Second Win+D: restore only the windows minimized by Show Desktop.
+		press_win_d(&mut host);
+		assert!(!host.windows.iter().find(|w| w.id == id_np).unwrap().minimized);
+		assert!(!host.windows.iter().find(|w| w.id == id_cmd).unwrap().minimized);
+		assert!(
+			host.windows.iter().find(|w| w.id == id_min).unwrap().minimized,
+			"Previously minimized window must stay minimized on restore"
+		);
+		assert_eq!(host.active_win_id, Some(id_cmd));
+		assert!(host.show_desktop_minimized.is_empty());
+
+		// Win+D then open a new window: next Win+D minimizes the new window instead of restoring old ones.
+		press_win_d(&mut host);
+		let id_new = host.open_app_window_internal(WasmAppKind::Explorer, false);
+		assert!(host.show_desktop_minimized.is_empty());
+		press_win_d(&mut host);
+		assert!(host.windows.iter().find(|w| w.id == id_new).unwrap().minimized);
+		assert_eq!(host.show_desktop_minimized, vec![id_new]);
+	}
+
+	#[test]
+	fn win_arrow_keyboard_aero_snap_and_edition_gating() {
+		let send_win_key = |h: &mut NativeWinWasm, sc: u32| {
+			h.handle_key(0x5B, true);
+			h.handle_key(sc, true);
+			h.handle_key(sc, false);
+			h.handle_key(0x5B, false);
+		};
+
+		// Active on Vista/7/8.1/10/11.
+		for ed in [
+			WindowsEdition::WinVista,
+			WindowsEdition::Win7,
+			WindowsEdition::Win81,
+			WindowsEdition::Win10,
+			WindowsEdition::Win11,
+		] {
+			let mut host = NativeWinWasm::new(ed, 1024, 768);
+			let id = host.open_app_window_internal(WasmAppKind::Notepad, false);
+			let orig = Rect::new(120, 80, 480, 320);
+			if let Some(w) = host.windows.iter_mut().find(|w| w.id == id) {
+				w.bounds = orig;
+			}
+			host.active_win_id = Some(id);
+			let work_w = host.width as i32;
+			let work_h = (host.height as i32 - taskbar_height_for(ed)).max(120);
+			let half_w = work_w / 2;
+
+			// Win+Left -> left half, saves pre_snap_bounds.
+			send_win_key(&mut host, 0x4B);
+			let w = host.windows.iter().find(|w| w.id == id).unwrap();
+			assert_eq!(w.bounds, Rect::new(0, 0, half_w, work_h), "{ed:?}: Win+Left");
+			assert_eq!(w.pre_snap_bounds, Some(orig), "{ed:?}: Win+Left saves pre_snap_bounds");
+			assert!(!w.maximized);
+
+			// Win+Right -> right half, keeps original pre_snap_bounds.
+			send_win_key(&mut host, 0x4D);
+			let w = host.windows.iter().find(|w| w.id == id).unwrap();
+			assert_eq!(w.bounds, Rect::new(half_w, 0, work_w - half_w, work_h), "{ed:?}: Win+Right");
+			assert_eq!(w.pre_snap_bounds, Some(orig), "{ed:?}: Win+Right keeps orig pre_snap_bounds");
+
+			// Win+Up -> maximize (restores orig into bounds so unmaximize returns to orig).
+			send_win_key(&mut host, 0x48);
+			let w = host.windows.iter().find(|w| w.id == id).unwrap();
+			assert!(w.maximized, "{ed:?}: Win+Up must maximize");
+			assert_eq!(w.bounds, orig, "{ed:?}: Win+Up preserves orig restore bounds");
+			assert_eq!(w.pre_snap_bounds, None);
+
+			// Win+Down -> unmaximize back to orig.
+			send_win_key(&mut host, 0x50);
+			let w = host.windows.iter().find(|w| w.id == id).unwrap();
+			assert!(!w.maximized, "{ed:?}: Win+Down must unmaximize");
+			assert_eq!(w.bounds, orig, "{ed:?}: Win+Down restores orig");
+			assert!(!w.minimized);
+
+			// Win+Down when already normal -> minimize.
+			send_win_key(&mut host, 0x50);
+			let w = host.windows.iter().find(|w| w.id == id).unwrap();
+			assert!(w.minimized, "{ed:?}: Win+Down normal must minimize");
+
+			// Restore and verify Win+Left -> Win+Down unsnaps back to orig.
+			if let Some(w) = host.windows.iter_mut().find(|w| w.id == id) {
+				w.minimized = false;
+			}
+			host.active_win_id = Some(id);
+			send_win_key(&mut host, 0x4B);
+			send_win_key(&mut host, 0x50);
+			let w = host.windows.iter().find(|w| w.id == id).unwrap();
+			assert_eq!(w.bounds, orig, "{ed:?}: Win+Down unsnap");
+			assert_eq!(w.pre_snap_bounds, None);
+			assert!(!w.minimized);
+
+			// Verify Win+Up restores from bottom-half snap.
+			if let Some(w) = host.windows.iter_mut().find(|w| w.id == id) {
+				w.pre_snap_bounds = Some(orig);
+				w.bounds = Rect::new(0, work_h / 2, work_w, work_h - work_h / 2);
+			}
+			send_win_key(&mut host, 0x48);
+			let w = host.windows.iter().find(|w| w.id == id).unwrap();
+			assert_eq!(w.bounds, orig, "{ed:?}: Win+Up from bottom-half restores orig");
+			assert_eq!(w.pre_snap_bounds, None);
+			assert!(!w.maximized);
+		}
+
+		// No-op on Win1.0-XP editions.
+		for ed in [WindowsEdition::Win31, WindowsEdition::Win95, WindowsEdition::WinXp] {
+			let mut host = NativeWinWasm::new(ed, 1024, 768);
+			let id = host.open_app_window_internal(WasmAppKind::Notepad, false);
+			let orig = Rect::new(100, 70, 440, 300);
+			if let Some(w) = host.windows.iter_mut().find(|w| w.id == id) {
+				w.bounds = orig;
+			}
+			host.active_win_id = Some(id);
+			for sc in [0x4B, 0x4D, 0x48, 0x50] {
+				send_win_key(&mut host, sc);
+				let w = host.windows.iter().find(|w| w.id == id).unwrap();
+				assert_eq!(w.bounds, orig, "{ed:?}: Win+Arrow {sc:#x} must be a no-op");
+				assert!(!w.maximized, "{ed:?}: Win+Arrow {sc:#x} must not maximize");
+				assert!(!w.minimized, "{ed:?}: Win+Arrow {sc:#x} must not minimize");
+				assert_eq!(w.pre_snap_bounds, None);
+			}
+		}
+	}
+
+	#[test]
+	fn vbs2_virtual_desktops_roundtrip() {
+		let mut src = NativeWinWasm::new(WindowsEdition::Win11, 1024, 768);
+		let id_d1 = src.open_app_window_internal(WasmAppKind::Notepad, false);
+		let d2 = src.create_virtual_desktop();
+		assert_eq!(d2, 1);
+		let id_d2 = src.open_app_window_internal(WasmAppKind::CmdPrompt, false);
+		let d3 = src.create_virtual_desktop();
+		assert_eq!(d3, 2);
+		let id_d3 = src.open_app_window_internal(WasmAppKind::Calculator, false);
+		src.switch_virtual_desktop(1);
+		src.active_win_id = Some(id_d2);
+
+		let bytes = src.save_snapshot().expect("save_snapshot must succeed");
+		let mut dst = NativeWinWasm::new(WindowsEdition::Win10, 800, 600);
+		dst.restore_snapshot(&bytes).expect("restore_snapshot must succeed");
+
+		assert_eq!(
+			dst.virtual_desktops,
+			vec!["Desktop 1".to_string(), "Desktop 2".to_string(), "Desktop 3".to_string()]
+		);
+		assert_eq!(dst.active_desktop, 1);
+		assert_eq!(dst.active_win_id, Some(id_d2));
+		assert_eq!(dst.windows.iter().find(|w| w.id == id_d1).unwrap().desktop_idx, 0);
+		assert_eq!(dst.windows.iter().find(|w| w.id == id_d2).unwrap().desktop_idx, 1);
+		assert_eq!(dst.windows.iter().find(|w| w.id == id_d3).unwrap().desktop_idx, 2);
 	}
 }

@@ -51,6 +51,38 @@ type EngineWorkerEvent =
 export const VIBE_CORE_WASM_URL = '/vibedos-wasm/vibe-core.wasm';
 export const VIBE_CORE_MT_WASM_URL = '/vibedos-wasm/vibe-core-mt.wasm';
 
+// PS/2 Set-1 scancode sequences for Win+<key> accelerators forwarded directly to the guest
+// (LWin 0xE0 0x5B + key make + key break + LWin break 0xE0 0xDB) so the host OS/browser
+// does not hijack Win+S (Search), Win+R (Run), Win+E (Explorer), Win+Tab (Task View),
+// Win+D (Show Desktop), or Win+Arrow (Aero Snap).
+export function winMetaShortcutScancode(
+	ev: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey'>
+): number[] | null {
+	if (!ev.metaKey || ev.ctrlKey || ev.altKey) return null;
+	switch (ev.code) {
+		case 'KeyS':
+			return [0xe0, 0x5b, 0x1f, 0x9f, 0xe0, 0xdb];
+		case 'KeyR':
+			return [0xe0, 0x5b, 0x13, 0x93, 0xe0, 0xdb];
+		case 'KeyE':
+			return [0xe0, 0x5b, 0x12, 0x92, 0xe0, 0xdb];
+		case 'Tab':
+			return [0xe0, 0x5b, 0x0f, 0x8f, 0xe0, 0xdb];
+		case 'KeyD':
+			return [0xe0, 0x5b, 0x20, 0xa0, 0xe0, 0xdb];
+		case 'ArrowLeft':
+			return [0xe0, 0x5b, 0xe0, 0x4b, 0xe0, 0xcb, 0xe0, 0xdb];
+		case 'ArrowRight':
+			return [0xe0, 0x5b, 0xe0, 0x4d, 0xe0, 0xcd, 0xe0, 0xdb];
+		case 'ArrowUp':
+			return [0xe0, 0x5b, 0xe0, 0x48, 0xe0, 0xc8, 0xe0, 0xdb];
+		case 'ArrowDown':
+			return [0xe0, 0x5b, 0xe0, 0x50, 0xe0, 0xd0, 0xe0, 0xdb];
+		default:
+			return null;
+	}
+}
+
 export interface NativeSnapshotController {
 	saveNativeSnapshot(): Uint8Array | null;
 	restoreNativeSnapshot(bytes: Uint8Array): boolean;
@@ -860,24 +892,14 @@ export class VibeRustSession implements VmSession {
 			return true;
 		};
 		const hostKey = this.config.hostKey || 'ControlRight';
-		// PS/2 Set-1 make scancodes for Win+<key> accelerators forwarded directly to the guest
-		// (LWin 0xE0 0x5B + key make + key break + LWin break 0xE0 0xDB) so the browser does not
-		// hijack Win+S (Search), Win+R (Run), or Win+E (Explorer).
-		const winMetaShortcutScancode = (ev: KeyboardEvent): number | null => {
-			if (!ev.metaKey || ev.ctrlKey || ev.altKey) return null;
-			if (ev.code === 'KeyS') return 0x1f;
-			if (ev.code === 'KeyR') return 0x13;
-			if (ev.code === 'KeyE') return 0x12;
-			return null;
-		};
 		const keydown = (ev: KeyboardEvent): void => {
 			if (!isKeyTargetActive(ev)) return;
-			const winSc = winMetaShortcutScancode(ev);
-			if (winSc !== null) {
+			const winCodes = winMetaShortcutScancode(ev);
+			if (winCodes !== null) {
 				ev.preventDefault();
 				ev.stopPropagation();
 				if (!ev.repeat) {
-					this.sendBytes([0xe0, 0x5b, winSc, winSc | 0x80, 0xe0, 0xdb]);
+					this.sendBytes(winCodes);
 				}
 				return;
 			}

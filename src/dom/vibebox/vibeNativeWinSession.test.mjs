@@ -496,7 +496,7 @@ test('VibeNativeWinSession.hydrateGuestPersistence ignores stale wallpaper prese
 	assert.deepEqual(uploadCalls, [{ ed: 8, preset: 6 }]);
 });
 
-test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents autoscroll/auxclick, and forwards Win+S/R/E, Alt+Space/Tab/F4, F2, F5, Ctrl+H, and paste', async () => {
+test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents autoscroll/auxclick, and forwards Win+S/R/E/Tab/D/Arrows, Alt+Space/Tab/F4, F2, F5, Ctrl+H, and paste', async () => {
 	const prevImageData = globalThis.ImageData;
 	const prevHtmlElement = globalThis.HTMLElement;
 	const prevWinAdd = globalThis.window.addEventListener;
@@ -655,14 +655,20 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 			return { prevented, stopped };
 		};
 
-		// 2. Win+S, Win+R, Win+E forward clean LWin (0xE05B) + key make/break + LWin break and preventDefault.
-		for (const [code, sc] of [
-			['KeyS', 0x1f],
-			['KeyR', 0x13],
-			['KeyE', 0x12],
+		// 2. Win+S/R/E/Tab/D/Arrows forward clean LWin (0xE05B) + key make/break + LWin break and preventDefault.
+		for (const [code, key, sc] of [
+			['KeyS', 's', 0x1f],
+			['KeyR', 'r', 0x13],
+			['KeyE', 'e', 0x12],
+			['Tab', 'Tab', 0x0f],
+			['KeyD', 'd', 0x20],
+			['ArrowLeft', 'ArrowLeft', 0xe04b],
+			['ArrowRight', 'ArrowRight', 0xe04d],
+			['ArrowUp', 'ArrowUp', 0xe048],
+			['ArrowDown', 'ArrowDown', 0xe050],
 		]) {
 			keyCalls.length = 0;
-			const d = fireKey(onKeyDown, { code, key: code.slice(-1).toLowerCase(), metaKey: true });
+			const d = fireKey(onKeyDown, { code, key, metaKey: true });
 			assert.equal(d.prevented, true, `Win+${code} keydown must preventDefault`);
 			assert.equal(d.stopped, true, `Win+${code} keydown must stopPropagation`);
 			assert.deepEqual(keyCalls, [
@@ -671,13 +677,15 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 				{ scancode: sc, pressed: 0 },
 				{ scancode: 0xe05b, pressed: 0 },
 			]);
-			// Repeat must still preventDefault without re-emitting.
+			// Repeat must still preventDefault and stopPropagation without re-emitting.
 			keyCalls.length = 0;
-			const rep = fireKey(onKeyDown, { code, key: code.slice(-1).toLowerCase(), metaKey: true, repeat: true });
+			const rep = fireKey(onKeyDown, { code, key, metaKey: true, repeat: true });
 			assert.equal(rep.prevented, true);
+			assert.equal(rep.stopped, true);
 			assert.deepEqual(keyCalls, []);
-			const u = fireKey(onKeyUp, { code, key: code.slice(-1).toLowerCase(), metaKey: true });
+			const u = fireKey(onKeyUp, { code, key, metaKey: true });
 			assert.equal(u.prevented, true);
+			assert.equal(u.stopped, true);
 		}
 
 		// 3. Alt+Space forwards AltLeft (0x38) + Space (0x39) and releases cleanly.
