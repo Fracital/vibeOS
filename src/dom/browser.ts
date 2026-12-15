@@ -21,11 +21,12 @@ import { openVibeosApp } from './appRegistry';
 import { defaultStompBookmarks, loadBrowserBookmarks, saveBrowserBookmarks } from './bookmarks';
 import type { BrowserBookmark } from './bookmarks';
 import { getRelayUrl, resolveRelayUrl } from './relayEndpoints';
+import { createStompTransportConfig, type StompTransportDescriptor } from './holyWispClient';
 
 interface StompConstructor {
 	new (options: {
 		serviceworker: ServiceWorkerRegistration;
-		transport: { module: string; options: { wisp: string }[] };
+		transport: StompTransportDescriptor;
 		directory: string;
 		codec: string;
 		onOpen(url: string, source?: StompFrame): void;
@@ -247,7 +248,7 @@ function getController(): Promise<StompControllerInstance> {
 		const registration = await Constructor.register(stompDirectory, { assets: { serviceWorker: stompServiceWorker } });
 		const controller = new Constructor({
 			serviceworker: registration,
-			transport: { module: `${stompDirectory}epoxy/index.mjs`, options: [{ wisp: await resolveRelayUrl() }] },
+			transport: createStompTransportConfig(await resolveRelayUrl()),
 			directory: stompDirectory,
 			codec: 'xor',
 			onOpen: (url, source) => openFromProxy(url, source),

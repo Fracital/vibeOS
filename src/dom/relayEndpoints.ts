@@ -23,15 +23,29 @@ export function isKnownRelay(url: string | null | undefined): boolean {
 
 export const RELAY_OVERRIDE_KEY = 'vibeos.relay.override';
 
+declare const __VIBEOS_DEV_RELAY__: string | undefined;
+
 // a ws:// or wss:// URL in local storage under RELAY_OVERRIDE_KEY replaces every endpoint, for
-// testing against a dev relay; read on each call so setting it applies to the next connection
+// testing against a dev relay; falls back to VIBEOS_DEV_RELAY when launched via dev:wisp.
 export function getRelayOverride(): string | null {
 	try {
 		const store = (globalThis as { localStorage?: Storage }).localStorage;
 		const v = store?.getItem(RELAY_OVERRIDE_KEY)?.trim();
-		return v && /^wss?:\/\/\S+$/i.test(v) ? v : null;
+		if (v && /^wss?:\/\/\S+$/i.test(v)) return v;
 	} catch {
-		return null;
+		// Safari Private Mode or sandboxed iframes can throw on localStorage access.
+	}
+	const devGlobal = (globalThis as { __VIBEOS_DEV_RELAY__?: string }).__VIBEOS_DEV_RELAY__;
+	const devRelay = (typeof __VIBEOS_DEV_RELAY__ === 'string' ? __VIBEOS_DEV_RELAY__ : devGlobal)?.trim();
+	return devRelay && /^wss?:\/\/\S+$/i.test(devRelay) ? devRelay : null;
+}
+
+// Detect WebTransport availability without throwing on Safari/iOS/older WebViews.
+export function supportsWebTransport(): boolean {
+	try {
+		return typeof (globalThis as { WebTransport?: unknown }).WebTransport === 'function';
+	} catch {
+		return false;
 	}
 }
 

@@ -1,10 +1,11 @@
-@sysce/stomp 4.2.0-nightly.202612101719.g9824cb8 (npm)
-built from commit 9824cb86f14971842329ccfbfd9e7ae60d171856 of https://github.com/Fracital/powerMouse
+@sysce/stomp 4.2.0 (local build from https://github.com/Fracital/powerMouse)
+built from commit 9824cb86f14971842329ccfbfd9e7ae60d171856
 (dist/ without the source maps, the type declarations and the ES module
 entry points controller.mjs, omnibox.mjs and snapshot.mjs, which vibeOS does
 not load; direct.mjs and rewriter.mjs are included for direct no-SW Stomp
-loading and the standalone portable JS rewriter; build.json is the build's
-own stamp)
+loading and the standalone portable JS rewriter; the pure-TS Wisp/HTTP
+transport bundle is vendored at transport.mjs as the single shared client
+runtime; build.json is the build's own stamp)
 
 vibeos-isolation-sw.js is vibeOS's own service worker wrapper, not part of
 this upstream build; it loads the unmodified serviceWorker.js.

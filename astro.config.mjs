@@ -251,6 +251,7 @@ export default defineConfig({
 			__VIBEOS_COMMITS__: JSON.stringify(buildCommits()),
 			// the site is never the embedded desktop (src/dom/embed.ts, docs/EMBED.md)
 			__VIBEOS_EMBED__: 'false',
+			__VIBEOS_DEV_RELAY__: JSON.stringify(process.env.VIBEOS_DEV_RELAY || ''),
 		},
 		plugins: [pixopsChunk, vibeKernelHmrPlugin(), {
 			name: 'vibeos-cross-origin-isolation',

@@ -38,6 +38,7 @@ const keyAssets = [
 	'scripts/stomp/Controller.js',
 	'scripts/stomp/serviceWorker.js',
 	'scripts/stomp/transportWorker.js',
+	'scripts/stomp/transport.mjs',
 	'scripts/stomp/epoxy/index.mjs',
 	'scripts/stomp/SOURCE',
 	'scripts/v86/libv86.js',

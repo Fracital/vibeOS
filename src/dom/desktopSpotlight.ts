@@ -1,7 +1,7 @@
 // Desktop spotlight widget powered by vendored zero-SW Stomp DirectLoader in scripts/stomp/.
 import './desktopSpotlight.css';
 import { assetUrl } from './types';
-import { resolveRelayUrl } from './relayEndpoints';
+import { resolveRelayUrl, supportsWebTransport } from './relayEndpoints';
 
 interface DirectTransportResponse {
 	body: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string | null;
@@ -415,12 +415,14 @@ async function createWorkerTransport(workerUrl: string, epoxyUrl: string): Promi
 		}
 	};
 
+	const resolvedFallbackUrl = new URL(assetUrl(`${STOMP_DIR}epoxy/index.mjs`), location.href).href;
 	try {
 		await withTimeout(
 			workerRpc.call('init', {
 				module: resolvedEpoxyUrl,
-				options: [{ wisp: await resolveRelayUrl() }],
-				webTransport: true,
+				options: [{ wisp: await resolveRelayUrl(), webTransport: supportsWebTransport() }],
+				fallbackModule: resolvedFallbackUrl,
+				webTransport: supportsWebTransport(),
 				transparentDomains: AD_TRANSPARENT_DOMAINS,
 			}),
 			'Transport worker init',
@@ -884,7 +886,7 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 		try {
 			const directUrl = assetUrl(`${STOMP_DIR}direct.mjs`);
 			const workerUrl = assetUrl(`${STOMP_DIR}transportWorker.js`);
-			const epoxyUrl = assetUrl(`${STOMP_DIR}epoxy/index.mjs`);
+			const epoxyUrl = assetUrl(`${STOMP_DIR}transport.mjs`);
 			const [directMod, workerTransport] = await Promise.all([
 				import(/* @vite-ignore */ directUrl) as Promise<DirectModuleExports>,
 				createWorkerTransport(workerUrl, epoxyUrl),

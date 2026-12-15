@@ -267,7 +267,11 @@ html, body {
 			var registration = await Ctor.register(STOMP_DIR, { assets: { serviceWorker: STOMP_SW } });
 			var controller = new Ctor({
 				serviceworker: registration,
-				transport: { module: STOMP_DIR + 'epoxy/index.mjs', options: [{ wisp: relayUrl }] },
+				transport: {
+					module: STOMP_DIR + 'transport.mjs',
+					options: [{ wisp: relayUrl, webTransport: typeof WebTransport === 'function' }],
+					fallbackModule: STOMP_DIR + 'epoxy/index.mjs',
+				},
 				directory: STOMP_DIR,
 				codec: 'xor',
 				onOpen: function (targetUrl) {
