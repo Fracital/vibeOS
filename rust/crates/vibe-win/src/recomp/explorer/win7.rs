@@ -2237,12 +2237,13 @@ const WIN7_COLOR_CLOSE_BOT: [u8; 4] = [0xA4, 0x20, 0x15, 0xF8];
 // Aero Superbar & Peek sliver colors.
 const WIN7_COLOR_TASKBAR_TOP: [u8; 4] = [0x20, 0x45, 0x68, 0xC8];
 const WIN7_COLOR_TASKBAR_BOT: [u8; 4] = [0x0D, 0x23, 0x38, 0xDC];
-const WIN7_COLOR_TASKBAR_OUTER_EDGE: [u8; 4] = [0x09, 0x18, 0x26, 0xEB];
-const WIN7_COLOR_TASKBAR_INNER_EDGE: [u8; 4] = [0xB4, 0xDC, 0xFA, 0xA0];
-const WIN7_COLOR_PEEK_IDLE_TOP: [u8; 4] = [0x6B, 0x99, 0xC2, 0x9E];
-const WIN7_COLOR_PEEK_IDLE_BOT: [u8; 4] = [0x35, 0x5B, 0x80, 0xB4];
-const WIN7_COLOR_PEEK_ACTIVE_TOP: [u8; 4] = [0xB8, 0xE4, 0xFF, 0xDC];
-const WIN7_COLOR_PEEK_ACTIVE_BOT: [u8; 4] = [0x6E, 0xB8, 0xF0, 0xE6];
+// Authentic Aero glass top dual-border: 1px dark outer #000000 (~45% alpha) + 1px light inner #FFFFFF (~35% alpha).
+const WIN7_COLOR_TASKBAR_OUTER_EDGE: [u8; 4] = [0x00, 0x00, 0x00, 0x73];
+const WIN7_COLOR_TASKBAR_INNER_EDGE: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x59];
+const WIN7_COLOR_PEEK_IDLE_TOP: [u8; 4] = [0x6B, 0x99, 0xC2, 0x78];
+const WIN7_COLOR_PEEK_IDLE_BOT: [u8; 4] = [0x35, 0x5B, 0x80, 0x8C];
+const WIN7_COLOR_PEEK_ACTIVE_TOP: [u8; 4] = [0xB8, 0xE4, 0xFF, 0xCC];
+const WIN7_COLOR_PEEK_ACTIVE_BOT: [u8; 4] = [0x6E, 0xB8, 0xF0, 0xD8];
 
 // Aero dialog controls palette.
 const WIN7_COLOR_BTN_BORDER: [u8; 4] = [0x70, 0x70, 0x70, 0xFF];
@@ -3783,8 +3784,16 @@ fn draw_win7_superbar(buf: &mut [u8], w: usize, h: usize, exp: &Win7ExplorerReco
         TaskbarEdge::Bottom | TaskbarEdge::Top => {
             let clock_text = exp.tray_clock_hwnd.text.as_str();
             let clock_style = TextStyle::regular(11.0);
-            let clock_w = measure_text_px(clock_text, clock_style).max(52) + 16;
-            let notify_w = (clock_w + 56).min((bar_r.w - orb_r.w - peek_r.w - 8).max(0));
+            let date_style = TextStyle::regular(10.0);
+            let clock_text_w = measure_text_px(clock_text, clock_style);
+            let date_text_w = if bar_r.h >= 36 {
+                measure_text_px("12/14/2026", date_style)
+            } else {
+                0
+            };
+            let clock_w = clock_text_w.max(date_text_w).max(52) + 14;
+            // 74px icon strip (8px left pad + 18px chevron + 20px net + 20px speaker + 8px gap).
+            let notify_w = (clock_w + 74).min((bar_r.w - orb_r.w - peek_r.w - 8).max(0));
             let notify_x = peek_r.x - notify_w;
             if notify_w >= 48 {
                 let notify_r = PxRect {
@@ -3954,58 +3963,225 @@ fn draw_win7_aero_peek_sliver(
     if r.w <= 0 || r.h <= 0 {
         return;
     }
+    // Keep the outer 1px taskbar edge crisp while tinting the glass sliver body inside.
+    let body = match edge {
+        TaskbarEdge::Bottom => PxRect {
+            x: r.x,
+            y: r.y + 1,
+            w: r.w,
+            h: (r.h - 1).max(0),
+        },
+        TaskbarEdge::Top => PxRect {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: (r.h - 1).max(0),
+        },
+        TaskbarEdge::Left => PxRect {
+            x: r.x,
+            y: r.y,
+            w: (r.w - 1).max(0),
+            h: r.h,
+        },
+        TaskbarEdge::Right => PxRect {
+            x: r.x + 1,
+            y: r.y,
+            w: (r.w - 1).max(0),
+            h: r.h,
+        },
+    };
     let (top, bot) = if active {
         (WIN7_COLOR_PEEK_ACTIVE_TOP, WIN7_COLOR_PEEK_ACTIVE_BOT)
     } else {
         (WIN7_COLOR_PEEK_IDLE_TOP, WIN7_COLOR_PEEK_IDLE_BOT)
     };
-    blend_vgrad(buf, w, h, r, top, bot);
+    blend_vgrad(buf, w, h, body, top, bot);
 
-    // Upper-half glass sheen.
-    let sheen_h = (r.h / 2).max(1);
+    // Upper-half glass sheen + subtle hover highlight glow when active.
+    let sheen_h = (body.h / 2).max(1);
     blend_rect(
         buf,
         w,
         h,
         PxRect {
-            x: r.x,
-            y: r.y,
-            w: r.w,
+            x: body.x,
+            y: body.y,
+            w: body.w,
             h: sheen_h,
         },
-        [0xFF, 0xFF, 0xFF, if active { 0x44 } else { 0x24 }],
+        [0xFF, 0xFF, 0xFF, if active { 0x48 } else { 0x22 }],
     );
+    if active && body.w > 2 && body.h > 4 {
+        let glow_h = (body.h / 3).max(2);
+        blend_vgrad(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: body.x + 1,
+                y: body.y + body.h - glow_h,
+                w: (body.w - 2).max(1),
+                h: glow_h,
+            },
+            [0xE0, 0xF6, 0xFF, 0x18],
+            [0xE0, 0xF6, 0xFF, 0x5A],
+        );
+    }
 
-    // Crisp 1px dark divider + 1px bright icy inner highlight along the leading edge.
+    // Crisp 1px dark outer divider + 1px light inner highlight along leading and trailing edges.
     match edge {
         TaskbarEdge::Bottom | TaskbarEdge::Top => {
-            blend_vline(buf, w, h, r.x, r.y, r.h, WIN7_COLOR_TASKBAR_OUTER_EDGE);
+            blend_vline(buf, w, h, r.x, body.y, body.h, WIN7_COLOR_TASKBAR_OUTER_EDGE);
             if r.w > 2 {
                 blend_vline(
                     buf,
                     w,
                     h,
                     r.x + 1,
-                    r.y + 1,
-                    (r.h - 2).max(0),
-                    [0xD8, 0xF0, 0xFF, if active { 0xE0 } else { 0x98 }],
+                    body.y,
+                    body.h,
+                    [0xFF, 0xFF, 0xFF, if active { 0xA8 } else { 0x59 }],
+                );
+            }
+            if r.w > 3 {
+                blend_vline(
+                    buf,
+                    w,
+                    h,
+                    r.x + r.w - 1,
+                    body.y,
+                    body.h,
+                    [0xFF, 0xFF, 0xFF, if active { 0x64 } else { 0x2C }],
                 );
             }
         }
         TaskbarEdge::Left | TaskbarEdge::Right => {
-            blend_hline(buf, w, h, r.x, r.y, r.w, WIN7_COLOR_TASKBAR_OUTER_EDGE);
+            blend_hline(buf, w, h, body.x, r.y, body.w, WIN7_COLOR_TASKBAR_OUTER_EDGE);
             if r.h > 2 {
                 blend_hline(
                     buf,
                     w,
                     h,
-                    r.x + 1,
+                    body.x,
                     r.y + 1,
-                    (r.w - 2).max(0),
-                    [0xD8, 0xF0, 0xFF, if active { 0xE0 } else { 0x98 }],
+                    body.w,
+                    [0xFF, 0xFF, 0xFF, if active { 0xA8 } else { 0x59 }],
+                );
+            }
+            if r.h > 3 {
+                blend_hline(
+                    buf,
+                    w,
+                    h,
+                    body.x,
+                    r.y + r.h - 1,
+                    body.w,
+                    [0xFF, 0xFF, 0xFF, if active { 0x64 } else { 0x2C }],
                 );
             }
         }
+    }
+}
+
+/// Blends a 1px rounded-corner Aero glass outline (omits the 4 outer corner pixels).
+fn blend_rounded_rect_1px(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
+    if r.w < 3 || r.h < 3 {
+        blend_rect_1px(buf, w, h, r, col);
+        return;
+    }
+    blend_hline(buf, w, h, r.x + 1, r.y, r.w - 2, col);
+    blend_hline(buf, w, h, r.x + 1, r.y + r.h - 1, r.w - 2, col);
+    blend_vline(buf, w, h, r.x, r.y + 1, r.h - 2, col);
+    blend_vline(buf, w, h, r.x + r.w - 1, r.y + 1, r.h - 2, col);
+}
+
+/// Renders an authentic Windows 7 Superbar button glass frame and bottom-centered
+/// Color Hot-Track radial glow for active and pinned taskbar tiles.
+fn draw_win7_taskbar_tile_glass_frame(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    tile_r: PxRect,
+    accent: [u8; 4],
+    is_active: bool,
+) {
+    if tile_r.w < 4 || tile_r.h < 4 {
+        return;
+    }
+    let inner = PxRect {
+        x: tile_r.x + 1,
+        y: tile_r.y + 1,
+        w: tile_r.w - 2,
+        h: tile_r.h - 2,
+    };
+
+    if is_active {
+        // Active Superbar Aero Glass tile with upper specular gloss and translucent body.
+        blend_vgrad(
+            buf,
+            w,
+            h,
+            inner,
+            [0xC8, 0xE6, 0xFF, 0x76],
+            [0x5E, 0x9A, 0xCE, 0x7E],
+        );
+        blend_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: inner.x,
+                y: inner.y,
+                w: inner.w,
+                h: (inner.h / 2).max(1),
+            },
+            [0xFF, 0xFF, 0xFF, 0x26],
+        );
+    } else {
+        // Subtle pinned tile glass sheen ready for hover radial glow.
+        blend_vgrad(
+            buf,
+            w,
+            h,
+            inner,
+            [0xFF, 0xFF, 0xFF, 0x1A],
+            [0xD8, 0xEC, 0xFF, 0x0A],
+        );
+    }
+
+    // Bottom-centered Color Hot-Track radial glow tinted by the app icon accent.
+    let cx = inner.x as f32 + inner.w as f32 * 0.5;
+    let cy = inner.y as f32 + inner.h as f32 * 0.92;
+    let rx = (inner.w as f32 * 0.62).max(1.0);
+    let ry = (inner.h as f32 * 0.78).max(1.0);
+    let peak_alpha = if is_active { 92.0 } else { 26.0 };
+    let y0 = inner.y.max(0);
+    let y1 = (inner.y + inner.h).min(h as i32);
+    let x0 = inner.x.max(0);
+    let x1 = (inner.x + inner.w).min(w as i32);
+    for py in y0..y1 {
+        let dy = (py as f32 - cy) / ry;
+        let dy2 = dy * dy;
+        for px in x0..x1 {
+            let dx = (px as f32 - cx) / rx;
+            let dist2 = dx * dx + dy2;
+            if dist2 < 1.0 {
+                let falloff = 1.0 - dist2;
+                let a = (falloff * falloff * peak_alpha).clamp(0.0, 255.0) as u8;
+                if a > 0 {
+                    blend_px(buf, w, h, px, py, [accent[0], accent[1], accent[2], a]);
+                }
+            }
+        }
+    }
+
+    // Dual 1px Aero glass frame (soft dark outer rim + bright inner highlight bevel).
+    if is_active {
+        blend_rounded_rect_1px(buf, w, h, tile_r, [0x00, 0x00, 0x00, 0x73]);
+        blend_rect_1px(buf, w, h, inner, [0xFF, 0xFF, 0xFF, 0x6C]);
+    } else {
+        blend_rounded_rect_1px(buf, w, h, tile_r, [0x00, 0x00, 0x00, 0x34]);
+        blend_rect_1px(buf, w, h, inner, [0xFF, 0xFF, 0xFF, 0x2A]);
     }
 }
 
@@ -4044,33 +4220,7 @@ fn draw_win7_superbar_tasks_horizontal(
             w: tile_w,
             h: tile_h,
         };
-        if is_active {
-            // Active Superbar Aero Glass tile with bright translucent sheen and crisp 1px rim.
-            blend_vgrad(
-                buf,
-                w,
-                h,
-                tile_r,
-                [0xB8, 0xE0, 0xFF, 0x7E],
-                [0x5E, 0x9A, 0xCE, 0x8E],
-            );
-            blend_rect_1px(buf, w, h, tile_r, [0x0C, 0x20, 0x33, 0xD8]);
-            blend_rect_1px(
-                buf,
-                w,
-                h,
-                PxRect {
-                    x: tile_r.x + 1,
-                    y: tile_r.y + 1,
-                    w: tile_r.w - 2,
-                    h: tile_r.h - 2,
-                },
-                [0xEC, 0xF8, 0xFF, 0xA8],
-            );
-        } else {
-            // Subtle hover-ready pinned slot tint.
-            blend_rect(buf, w, h, tile_r, [0xFF, 0xFF, 0xFF, 0x10]);
-        }
+        draw_win7_taskbar_tile_glass_frame(buf, w, h, tile_r, accent, is_active);
 
         // App glyph inside tile.
         let icon_x = if never_combine {
@@ -4138,19 +4288,36 @@ fn draw_win7_tray_notify_horizontal(
     r: PxRect,
     exp: &Win7ExplorerRecomp,
 ) {
-    // Subtle dark glass tray inset.
-    blend_rect(buf, w, h, r, [0x09, 0x1B, 0x2C, 0x42]);
+    // Subtle dark glass tray inset preserving the top 2px taskbar dual-border.
+    let inset_y = if exp.edge == TaskbarEdge::Bottom { r.y + 2 } else { r.y };
+    let inset_h = (r.h - 2).max(1);
+    blend_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: r.x,
+            y: inset_y,
+            w: r.w,
+            h: inset_h,
+        },
+        [0x09, 0x1B, 0x2C, 0x36],
+    );
     let cy = r.y + r.h / 2;
 
-    // Upward notification overflow chevron (^).
+    // Evenly spaced tray icon slots (18px chevron + 20px network + 20px volume + 8px gap).
     let mut cx = r.x + 8;
-    for i in 0..4 {
-        put_px(buf, w, h, cx + i, cy + 2 - i, [0xE6, 0xF4, 0xFF, 0xFF]);
-        put_px(buf, w, h, cx + 6 - i, cy + 2 - i, [0xE6, 0xF4, 0xFF, 0xFF]);
-    }
-    cx += 16;
 
-    // Mini network signal bars + volume speaker icon.
+    // 1. Upward notification overflow chevron (^) centered in 18px slot.
+    let chev_x = cx + 5;
+    for i in 0..4 {
+        put_px(buf, w, h, chev_x + i, cy + 2 - i, [0xE6, 0xF4, 0xFF, 0xFF]);
+        put_px(buf, w, h, chev_x + 6 - i, cy + 2 - i, [0xE6, 0xF4, 0xFF, 0xFF]);
+    }
+    cx += 18;
+
+    // 2. Mini network signal bars (4 ascending bars) centered in 20px slot.
+    let net_x = cx + 4;
     for bar in 0..4 {
         let bh = 3 + bar * 2;
         fill_rect(
@@ -4158,7 +4325,7 @@ fn draw_win7_tray_notify_horizontal(
             w,
             h,
             PxRect {
-                x: cx + bar * 3,
+                x: net_x + bar * 3,
                 y: cy + 5 - bh,
                 w: 2,
                 h: bh,
@@ -4166,48 +4333,59 @@ fn draw_win7_tray_notify_horizontal(
             [0xEC, 0xF6, 0xFF, 0xFF],
         );
     }
-    cx += 16;
+    cx += 20;
 
-    // Speaker glyph.
-    fill_rect(buf, w, h, PxRect { x: cx, y: cy - 2, w: 3, h: 4 }, [0xEC, 0xF6, 0xFF, 0xFF]);
-    vline(buf, w, h, cx + 3, cy - 3, 6, [0xEC, 0xF6, 0xFF, 0xFF]);
-    vline(buf, w, h, cx + 4, cy - 4, 8, [0xEC, 0xF6, 0xFF, 0xFF]);
-    cx += 12;
+    // 3. Volume speaker + subtle sound wave arcs centered in 20px slot.
+    let spk_x = cx + 5;
+    fill_rect(buf, w, h, PxRect { x: spk_x, y: cy - 2, w: 3, h: 4 }, [0xEC, 0xF6, 0xFF, 0xFF]);
+    vline(buf, w, h, spk_x + 3, cy - 3, 6, [0xEC, 0xF6, 0xFF, 0xFF]);
+    vline(buf, w, h, spk_x + 4, cy - 4, 8, [0xEC, 0xF6, 0xFF, 0xFF]);
+    blend_vline(buf, w, h, spk_x + 6, cy - 2, 4, [0xD8, 0xEE, 0xFF, 0xD0]);
+    blend_vline(buf, w, h, spk_x + 8, cy - 3, 6, [0xD8, 0xEE, 0xFF, 0x98]);
+    cx += 20 + 8;
 
-    // Crisp white Segoe UI clock (two lines with date on 40px taskbar, one line on 30px).
+    // 4. Crisp white Segoe UI clock centered in the remaining clock area before the Peek sliver.
+    let clock_area_right = (r.x + r.w - 6).max(cx + 1);
+    let clock_area_w = (clock_area_right - cx).max(1);
     let clock_text = exp.tray_clock_hwnd.text.as_str();
     let clock_style = TextStyle::regular(11.0);
+    let clock_tw = measure_text_px(clock_text, clock_style);
+    let clock_x = cx + ((clock_area_w - clock_tw) / 2).max(0);
     if r.h >= 36 {
+        let date_text = "12/14/2026";
+        let date_style = TextStyle::regular(10.0);
+        let date_tw = measure_text_px(date_text, date_style);
+        let date_x = cx + ((clock_area_w - date_tw) / 2).max(0);
         draw_text_rgba32(
             buf,
             w,
-            cx,
+            clock_x,
             r.y + 6,
             clock_text,
             [0xFF, 0xFF, 0xFF, 0xFF],
             clock_style,
-            r.x + r.w - 4,
+            clock_area_right,
         );
         draw_text_rgba32(
             buf,
             w,
-            cx,
+            date_x,
             r.y + 21,
-            "12/14/2026",
+            date_text,
             [0xEB, 0xF4, 0xFF, 0xFF],
-            TextStyle::regular(10.0),
-            r.x + r.w - 4,
+            date_style,
+            clock_area_right,
         );
     } else {
         draw_text_rgba32(
             buf,
             w,
-            cx,
+            clock_x,
             r.y + (r.h - 10) / 2,
             clock_text,
             [0xFF, 0xFF, 0xFF, 0xFF],
             clock_style,
-            r.x + r.w - 4,
+            clock_area_right,
         );
     }
 }
@@ -5234,6 +5412,47 @@ mod tests {
         assert!(
             lum(inner_top) > lum(outer_top) + 120,
             "inner 1px white highlight border should be noticeably brighter than outer rim: inner={inner_top:?} outer={outer_top:?}"
+        );
+    }
+
+    #[test]
+    fn superbar_aero_dual_border_pinned_tile_glow_and_tray_spacing() {
+        let exp = Win7ExplorerRecomp::new(1024, 768);
+        assert_eq!(exp.taskbar_thickness(), 40);
+        let rgba = exp.render_rgba32(1024, 768);
+        let bar_r = effective_taskbar_rect(&exp, 1024, 768);
+        assert_eq!(bar_r, PxRect { x: 0, y: 728, w: 1024, h: 40 });
+
+        // Top Aero glass dual-border: 1px dark outer (#000000 ~45% alpha) + 1px light inner (#FFFFFF ~35% alpha).
+        assert_eq!(WIN7_COLOR_TASKBAR_OUTER_EDGE, [0x00, 0x00, 0x00, 0x73]);
+        assert_eq!(WIN7_COLOR_TASKBAR_INNER_EDGE, [0xFF, 0xFF, 0xFF, 0x59]);
+        let lum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
+        let sample_x = 420;
+        let outer_px = px_at(&rgba, 1024, sample_x, bar_r.y);
+        let inner_px = px_at(&rgba, 1024, sample_x, bar_r.y + 1);
+        let body_px = px_at(&rgba, 1024, sample_x, bar_r.y + 4);
+        assert!(
+            lum(inner_px) > lum(outer_px) + 60,
+            "taskbar 1px white inner border must be brighter than 1px dark outer border: inner={inner_px:?} outer={outer_px:?}"
+        );
+        assert!(
+            lum(inner_px) > lum(body_px),
+            "taskbar 1px white inner border must stand out above taskbar glass body: inner={inner_px:?} body={body_px:?}"
+        );
+
+        // Pinned taskbar tile (Internet Explorer, index 0) should show radial accent glow + glass rim.
+        let tile0_x = 58;
+        let tile0_top = px_at(&rgba, 1024, tile0_x + 28, bar_r.y + 4);
+        let tile0_bot = px_at(&rgba, 1024, tile0_x + 28, bar_r.y + 34);
+        assert_ne!(tile0_top, tile0_bot, "pinned tile should have vertical/radial glass shading");
+
+        // Show Desktop peek sliver is 15px wide on far right with crisp leading divider.
+        let peek_x = 1024 - WIN7_AERO_PEEK_SLIVER_W;
+        let peek_div = px_at(&rgba, 1024, peek_x, bar_r.y + 20);
+        let peek_hi = px_at(&rgba, 1024, peek_x + 1, bar_r.y + 20);
+        assert!(
+            lum(peek_hi) > lum(peek_div) + 40,
+            "Show Desktop sliver should have dark outer divider + light inner highlight: div={peek_div:?} hi={peek_hi:?}"
         );
     }
 }

@@ -2627,6 +2627,7 @@ impl ProgmanExeRecomp {
         let mut mx = inset + 8;
         for top in MENU_PROGMAN_MAIN {
             let label = top.text.replace('&', "");
+            let style = TextStyle::regular(11.0);
             draw_text_rgba32(
                 &mut buf,
                 w,
@@ -2634,10 +2635,36 @@ impl ProgmanExeRecomp {
                 menu_y + 5,
                 &label,
                 WIN31_TEXT_RGBA,
-                TextStyle::regular(11.0),
+                style,
                 iw - inset - 2,
             );
-            mx += measure_text_px(&label, TextStyle::regular(11.0)).max(24) + 14;
+            // Draw authentic Win3.1 1px mnemonic underline under the '&'-prefixed letter.
+            if let Some(amp_idx) = top.text.find('&') {
+                let prefix = &top.text[..amp_idx];
+                if let Some(mnem_ch) = top.text[amp_idx + 1..].chars().next() {
+                    let prefix_w = if prefix.is_empty() {
+                        0
+                    } else {
+                        measure_text_px(prefix, style)
+                    };
+                    let mut ch_buf = [0u8; 4];
+                    let ch_str = mnem_ch.encode_utf8(&mut ch_buf);
+                    let ch_w = measure_text_px(ch_str, style).max(5);
+                    fill_rect(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: mx + prefix_w,
+                            y: menu_y + 16,
+                            w: ch_w,
+                            h: 1,
+                        },
+                        WIN31_TEXT_RGBA,
+                    );
+                }
+            }
+            mx += measure_text_px(&label, style).max(24) + 14;
         }
 
         // 3. MDI Client workspace

@@ -3267,12 +3267,12 @@ impl SettingsWin10Recomp {
                             }
                             if active {
                                 let bar = PxRect {
-                                    x: item.rect.x,
-                                    y: item.rect.y + 6,
+                                    x: item.rect.x + 2,
+                                    y: item.rect.y + 8,
                                     w: 4,
-                                    h: item.rect.h - 12,
+                                    h: (item.rect.h - 16).max(8),
                                 };
-                                fill_rect(&mut buf, w, h, bar, accent);
+                                fill_rounded_rect(&mut buf, w, h, bar, accent, 2);
                             }
                             draw_text_rgba32(
                                 &mut buf,
@@ -3408,6 +3408,61 @@ impl SettingsWin10Recomp {
         }
 
         let (part, checked, label) = self.control_visual_meta(cid);
+        if part == ThemePart::CheckBox {
+            let hovered = self.hovered_target == Some(HitTarget::Control(cid));
+            let row_bg = if self.dark_mode {
+                if hovered {
+                    [0x2F, 0x2F, 0x2F, 0xFF]
+                } else {
+                    [0x26, 0x26, 0x26, 0xFF]
+                }
+            } else if hovered {
+                [0xEC, 0xEC, 0xEC, 0xFF]
+            } else {
+                [0xF6, 0xF6, 0xF6, 0xFF]
+            };
+            let fg = if self.dark_mode {
+                [0xF3, 0xF3, 0xF3, 0xFF]
+            } else {
+                [0x1A, 0x1A, 0x1A, 0xFF]
+            };
+            let border = if self.dark_mode {
+                [0x50, 0x50, 0x50, 0xFF]
+            } else {
+                [0x7A, 0x7A, 0x7A, 0xFF]
+            };
+            fill_rounded_rect(buf, w, h, rect, row_bg, 4);
+            let switch_w = 40;
+            let switch_h = 20;
+            let switch_rect = PxRect {
+                x: rect.x + rect.w - switch_w - 38,
+                y: rect.y + ((rect.h - switch_h) / 2).max(2),
+                w: switch_w,
+                h: switch_h,
+            };
+            draw_text_rgba32(
+                buf,
+                w,
+                rect.x + 10,
+                rect.y + ((rect.h - 14) / 2).max(2),
+                &label,
+                fg,
+                TextStyle::regular(12.0),
+                switch_rect.x - 8,
+            );
+            draw_fluent_toggle_switch(buf, w, h, switch_rect, checked, accent, border, self.dark_mode);
+            draw_text_rgba32(
+                buf,
+                w,
+                switch_rect.x + switch_rect.w + 8,
+                rect.y + ((rect.h - 12) / 2).max(2),
+                if checked { "On" } else { "Off" },
+                fg,
+                TextStyle::regular(11.0),
+                rect.x + rect.w - 4,
+            );
+            return;
+        }
         let state = if checked {
             ControlState::Checked
         } else {
@@ -3424,15 +3479,6 @@ impl SettingsWin10Recomp {
             Some(&label),
             0,
         );
-        if checked && part == ThemePart::CheckBox {
-            let dot = PxRect {
-                x: rect.x + rect.w - 14,
-                y: rect.y + 10,
-                w: 8,
-                h: 8,
-            };
-            fill_rect(buf, w, h, dot, accent);
-        }
     }
 
     fn control_visual_meta(&self, cid: u32) -> (ThemePart, bool, String) {
@@ -3620,6 +3666,103 @@ fn fill_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
             buf[i..i + 4].copy_from_slice(&col);
         }
     }
+}
+
+fn fill_rounded_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4], radius: i32) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(w as i32);
+    let y1 = (r.y + r.h).min(h as i32);
+    let r2 = rad * rad;
+    for py in y0..y1 {
+        let dy_top = (r.y + rad - py).max(0);
+        let dy_bot = (py - (r.y + r.h - 1 - rad)).max(0);
+        let dy = dy_top.max(dy_bot);
+        let row = (py as usize) * w * 4;
+        for px in x0..x1 {
+            if dy > 0 {
+                let dx_left = (r.x + rad - px).max(0);
+                let dx_right = (px - (r.x + r.w - 1 - rad)).max(0);
+                let dx = dx_left.max(dx_right);
+                if dx * dx + dy * dy > r2 {
+                    continue;
+                }
+            }
+            let i = row + (px as usize) * 4;
+            buf[i..i + 4].copy_from_slice(&col);
+        }
+    }
+}
+
+fn fill_circle(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, radius: i32, col: [u8; 4]) {
+    if radius <= 0 {
+        return;
+    }
+    let r2 = radius * radius;
+    let y0 = (cy - radius).max(0);
+    let y1 = (cy + radius + 1).min(h as i32);
+    let x0 = (cx - radius).max(0);
+    let x1 = (cx + radius + 1).min(w as i32);
+    for py in y0..y1 {
+        let dy = py - cy;
+        let row = (py as usize) * w * 4;
+        for px in x0..x1 {
+            let dx = px - cx;
+            if dx * dx + dy * dy <= r2 {
+                let i = row + (px as usize) * 4;
+                buf[i..i + 4].copy_from_slice(&col);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_fluent_toggle_switch(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    rect: PxRect,
+    on: bool,
+    accent: [u8; 4],
+    border: [u8; 4],
+    dark: bool,
+) {
+    let radius = rect.h / 2;
+    if on {
+        fill_rounded_rect(buf, w, h, rect, accent, radius);
+    } else {
+        fill_rounded_rect(buf, w, h, rect, border, radius);
+        let inner = PxRect {
+            x: rect.x + 1,
+            y: rect.y + 1,
+            w: (rect.w - 2).max(1),
+            h: (rect.h - 2).max(1),
+        };
+        let track_off = if dark {
+            [0x2B, 0x2B, 0x2B, 0xFF]
+        } else {
+            [0xFF, 0xFF, 0xFF, 0xFF]
+        };
+        fill_rounded_rect(buf, w, h, inner, track_off, (radius - 1).max(0));
+    }
+    let knob_cx = if on {
+        rect.x + rect.w - radius
+    } else {
+        rect.x + radius
+    };
+    let knob_cy = rect.y + radius;
+    let knob_col = if on {
+        [0xFF, 0xFF, 0xFF, 0xFF]
+    } else if dark {
+        [0xD0, 0xD0, 0xD0, 0xFF]
+    } else {
+        [0x33, 0x33, 0x33, 0xFF]
+    };
+    fill_circle(buf, w, h, knob_cx, knob_cy, (radius - 4).max(4), knob_col);
 }
 
 fn draw_rect_outline(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
@@ -3951,5 +4094,27 @@ mod tests {
             assert_eq!(fluent_buf.len(), 800 * 600 * 4);
             assert!(fluent_buf.chunks_exact(4).any(|px| px[3] == 0xFF));
         }
+    }
+
+    #[test]
+    fn fluent_toggle_switch_click_updates_state_and_frame() {
+        let mut app = SettingsWin10Recomp::new();
+        app.open_category(SettingsCategory::System);
+        let fb_before = app.render_fluent_rgba32(800, 600);
+        let layout = app.layout(800, 600);
+        let nl = layout
+            .items
+            .iter()
+            .find(|i| i.target == HitTarget::Control(IDC_SYS_NIGHT_LIGHT))
+            .expect("Night light toggle rect");
+        assert!(!app.night_light);
+        assert_eq!(
+            app.on_mouse_down(800, 600, nl.rect.x + 12, nl.rect.y + 10),
+            Some(HitTarget::Control(IDC_SYS_NIGHT_LIGHT))
+        );
+        app.on_mouse_up(800, 600, nl.rect.x + 12, nl.rect.y + 10);
+        assert!(app.night_light);
+        let fb_after = app.render_fluent_rgba32(800, 600);
+        assert_ne!(fb_before, fb_after);
     }
 }

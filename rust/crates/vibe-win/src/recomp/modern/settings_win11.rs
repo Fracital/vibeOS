@@ -5884,7 +5884,7 @@ impl Win11SettingsRecomp {
                     w: 3,
                     h: 16,
                 };
-                fill_rect(&mut buf, w, h, pill, accent);
+                fill_rounded_rect(&mut buf, w, h, pill, accent, 1);
             } else if hovered {
                 fill_rounded_rect(&mut buf, w, h, *rect, card_hover, 5);
             }
@@ -6826,16 +6826,23 @@ fn draw_win11_toggle_switch(
     border: [u8; 4],
     dark: bool,
 ) {
-    let track = if on {
-        accent
-    } else if dark {
-        [0x3B, 0x3B, 0x3B, 0xFF]
+    let radius = rect.h / 2;
+    if on {
+        fill_rounded_rect(buf, w, h, rect, accent, radius);
     } else {
-        [0xE9, 0xE9, 0xE9, 0xFF]
-    };
-    fill_rounded_rect(buf, w, h, rect, track, rect.h / 2);
-    if !on {
-        stroke_rect(buf, w, h, rect, border);
+        let track = if dark {
+            [0x3B, 0x3B, 0x3B, 0xFF]
+        } else {
+            [0xE9, 0xE9, 0xE9, 0xFF]
+        };
+        fill_rounded_rect(buf, w, h, rect, border, radius);
+        let inner = PxRect {
+            x: rect.x + 1,
+            y: rect.y + 1,
+            w: (rect.w - 2).max(1),
+            h: (rect.h - 2).max(1),
+        };
+        fill_rounded_rect(buf, w, h, inner, track, (radius - 1).max(0));
     }
     let knob_cx = if on {
         rect.x + rect.w - rect.h / 2

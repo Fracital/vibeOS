@@ -22,7 +22,7 @@ use crate::recomp::uxtheme::{
     ThemeRect,
 };
 use crate::recomp::{
-    DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
+    DialogBaseUnits, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
 };
 
@@ -2220,16 +2220,31 @@ impl TaskbarSettingsRecomp {
                 0,
             );
         } else {
-            let track_bg = if checked { pal.accent } else { [0xC8, 0xCC, 0xD2, 0xFF] };
-            fill_rect(buf, w, h, ctl_rect, track_bg);
-            stroke_rect(buf, w, h, ctl_rect, pal.border);
-            let knob_x = if checked {
-                ctl_rect.x + ctl_rect.w - 18
+            let radius = ctl_rect.h / 2;
+            if checked {
+                fill_rounded_rect(buf, w, h, ctl_rect, pal.accent, radius);
             } else {
-                ctl_rect.x + 4
+                fill_rounded_rect(buf, w, h, ctl_rect, pal.border, radius);
+                let inner = TsRect::new(
+                    ctl_rect.x + 1,
+                    ctl_rect.y + 1,
+                    (ctl_rect.w - 2).max(1),
+                    (ctl_rect.h - 2).max(1),
+                );
+                fill_rounded_rect(buf, w, h, inner, [0xE6, 0xE8, 0xEC, 0xFF], (radius - 1).max(0));
+            }
+            let knob_cx = if checked {
+                ctl_rect.x + ctl_rect.w - radius
+            } else {
+                ctl_rect.x + radius
             };
-            let knob = TsRect::new(knob_x, ctl_rect.y + 4, 14, ctl_rect.h - 8);
-            fill_rect(buf, w, h, knob, [0xFF, 0xFF, 0xFF, 0xFF]);
+            let knob_cy = ctl_rect.y + radius;
+            let knob_col = if checked {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            } else {
+                [0x5C, 0x60, 0x68, 0xFF]
+            };
+            fill_circle(buf, w, h, knob_cx, knob_cy, (radius - 4).max(4), knob_col);
         }
     }
 
@@ -2344,6 +2359,77 @@ fn fill_rect(buf: &mut [u8], stride_px: usize, height_px: usize, r: TsRect, rgba
     }
 }
 
+fn fill_rounded_rect(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    r: TsRect,
+    rgba: [u8; 4],
+    radius: i32,
+) {
+    if r.w <= 0 || r.h <= 0 || stride_px == 0 || height_px == 0 {
+        return;
+    }
+    let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(stride_px as i32);
+    let y1 = (r.y + r.h).min(height_px as i32);
+    let r2 = rad * rad;
+    for py in y0..y1 {
+        let dy_top = (r.y + rad - py).max(0);
+        let dy_bot = (py - (r.y + r.h - 1 - rad)).max(0);
+        let dy = dy_top.max(dy_bot);
+        let row = (py as usize) * stride_px;
+        for px in x0..x1 {
+            if dy > 0 {
+                let dx_left = (r.x + rad - px).max(0);
+                let dx_right = (px - (r.x + r.w - 1 - rad)).max(0);
+                let dx = dx_left.max(dx_right);
+                if dx * dx + dy * dy > r2 {
+                    continue;
+                }
+            }
+            let off = (row + px as usize) * 4;
+            if off + 4 <= buf.len() {
+                buf[off..off + 4].copy_from_slice(&rgba);
+            }
+        }
+    }
+}
+
+fn fill_circle(
+    buf: &mut [u8],
+    stride_px: usize,
+    height_px: usize,
+    cx: i32,
+    cy: i32,
+    radius: i32,
+    rgba: [u8; 4],
+) {
+    if radius <= 0 || stride_px == 0 || height_px == 0 {
+        return;
+    }
+    let r2 = radius * radius;
+    let y0 = (cy - radius).max(0);
+    let y1 = (cy + radius + 1).min(height_px as i32);
+    let x0 = (cx - radius).max(0);
+    let x1 = (cx + radius + 1).min(stride_px as i32);
+    for py in y0..y1 {
+        let dy = py - cy;
+        let row = (py as usize) * stride_px;
+        for px in x0..x1 {
+            let dx = px - cx;
+            if dx * dx + dy * dy <= r2 {
+                let off = (row + px as usize) * 4;
+                if off + 4 <= buf.len() {
+                    buf[off..off + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
+    }
+}
+
 fn stroke_rect(buf: &mut [u8], stride_px: usize, height_px: usize, r: TsRect, rgba: [u8; 4]) {
     if r.w <= 0 || r.h <= 0 {
         return;
@@ -2373,6 +2459,7 @@ fn stroke_rect(buf: &mut [u8], stride_px: usize, height_px: usize, r: TsRect, rg
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recomp::PxRect;
 
     #[test]
     fn dialog_specs_menus_accels_and_strings_are_populated() {

@@ -641,12 +641,13 @@ fn build_wallpaper(edition: WindowsEdition, sub: ClassicSubEdition, width: u32, 
 		}
 		(
 			WindowsEdition::Win95
-			| WindowsEdition::Win98
 			| WindowsEdition::WinMe
 			| WindowsEdition::WinNt4,
 			_,
 		) => Surface::new(width, height, Rgba8::new(0x00, 0x80, 0x80, 0xFF)),
-		(WindowsEdition::Win2000, _) => Surface::new(width, height, Rgba8::new(0x3A, 0x6E, 0xA5, 0xFF)),
+		(WindowsEdition::Win98 | WindowsEdition::Win2000, _) => {
+			Surface::new(width, height, Rgba8::new(0x55, 0xAA, 0xAA, 0xFF))
+		}
 		(WindowsEdition::WinXp, _) => {
 			let mut surf = Surface::new(width, height, Rgba8::new(0x3A, 0x7A, 0xD8, 0xFF));
 			let h = height.max(1) as f32;
@@ -15483,11 +15484,11 @@ impl NativeWinWasm {
 				}
 
 				let mut bx = start_rect.x + start_rect.w + 8;
-				if self.edition == WindowsEdition::Win2000 {
+				if matches!(self.edition, WindowsEdition::Win98 | WindowsEdition::Win2000) {
 					let ql_pitch = taskbar_pinned_pitch_px(self.edition);
 					self.framebuffer.fill_rect(
 						Rect::new(bx, tb_y + 4, 1, (tb_h - 8).max(8)),
-						Rgba8::new(0x80, 0x80, 0x80, 0xFF),
+						Rgba8::new(0x86, 0x8A, 0x8E, 0xFF),
 					);
 					self.framebuffer.fill_rect(
 						Rect::new(bx + 1, tb_y + 4, 1, (tb_h - 8).max(8)),
@@ -15495,12 +15496,12 @@ impl NativeWinWasm {
 					);
 					bx += 4;
 					for app in PINNED_APPS {
-						let pr = Rect::new(bx, tb_y + 3, ql_pitch - 2, (tb_h - 6).max(18));
+						let pr = Rect::new(bx, tb_y + 3, ql_pitch - 1, (tb_h - 6).max(18));
 						if rect_contains(pr, self.pointer_x, self.pointer_y) {
 							draw_classic_bevel_rect(
 								&mut self.framebuffer,
 								pr,
-								Rgba8::new(0xD4, 0xD0, 0xC8, 0xFF),
+								Rgba8::new(0xC3, 0xC7, 0xCB, 0xFF),
 								false,
 							);
 						}
@@ -15510,7 +15511,15 @@ impl NativeWinWasm {
 						}
 						bx += ql_pitch;
 					}
-					bx += 6;
+					self.framebuffer.fill_rect(
+						Rect::new(bx + 2, tb_y + 4, 1, (tb_h - 8).max(8)),
+						Rgba8::new(0x86, 0x8A, 0x8E, 0xFF),
+					);
+					self.framebuffer.fill_rect(
+						Rect::new(bx + 3, tb_y + 4, 1, (tb_h - 8).max(8)),
+						Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF),
+					);
+					bx += 8;
 				} else if matches!(
 					self.edition,
 					WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win11
@@ -16434,11 +16443,14 @@ fn draw_taskbar_bg(surf: &mut Surface, width: i32, tb_y: i32, tb_h: i32, edition
 				surf.fill_rect(Rect::new(0, tb_y + dy, width, 1), col);
 			}
 		}
+		WindowsEdition::Win98 | WindowsEdition::Win2000 => {
+			let face = Rgba8::new(0xC3, 0xC7, 0xCB, 0xFF);
+			surf.fill_rect(Rect::new(0, tb_y, width, tb_h), face);
+			surf.fill_rect(Rect::new(0, tb_y + 1, width, 1), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+		}
 		WindowsEdition::Win95
-		| WindowsEdition::Win98
 		| WindowsEdition::WinMe
-		| WindowsEdition::WinNt4
-		| WindowsEdition::Win2000 => {
+		| WindowsEdition::WinNt4 => {
 			surf.fill_rect(Rect::new(0, tb_y, width, tb_h), Rgba8::new(0xC0, 0xC0, 0xC0, 0xFF));
 			surf.fill_rect(Rect::new(0, tb_y, width, 1), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
 		}
@@ -16537,7 +16549,12 @@ fn draw_start_button(
 			);
 		}
 		_ => {
-			draw_classic_bevel_rect(surf, r, Rgba8::new(0xC0, 0xC0, 0xC0, 0xFF), open);
+			let face = if matches!(edition, WindowsEdition::Win98 | WindowsEdition::Win2000) {
+				Rgba8::new(0xC3, 0xC7, 0xCB, 0xFF)
+			} else {
+				Rgba8::new(0xC0, 0xC0, 0xC0, 0xFF)
+			};
+			draw_classic_bevel_rect(surf, r, face, open);
 			let shift = if open { 1 } else { 0 };
 			let flag_r = Rect::new(r.x + 3 + shift, start_menu_exact::vcenter_y(r.y, r.h, 16) + shift, 16, 16);
 			if !try_blit_real_icon(surf, real_icons, ICON_ID_START_FLAG, flag_r) {
@@ -17921,7 +17938,12 @@ fn draw_system_tray(
 	);
 	if is_classic {
 		let w = tray.well;
-		surf.fill_rect(w, Rgba8::new(0xC0, 0xC0, 0xC0, 0xFF));
+		let face = if matches!(edition, WindowsEdition::Win98 | WindowsEdition::Win2000) {
+			Rgba8::new(0xC3, 0xC7, 0xCB, 0xFF)
+		} else {
+			Rgba8::new(0xC0, 0xC0, 0xC0, 0xFF)
+		};
+		surf.fill_rect(w, face);
 		surf.fill_rect(Rect::new(w.x, w.y, w.w, 1), Rgba8::new(0x80, 0x80, 0x80, 0xFF));
 		surf.fill_rect(Rect::new(w.x, w.y, 1, w.h), Rgba8::new(0x80, 0x80, 0x80, 0xFF));
 		surf.fill_rect(Rect::new(w.x, w.y + w.h - 1, w.w, 1), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
@@ -19096,7 +19118,7 @@ fn taskbar_pinned_pitch_px(edition: WindowsEdition) -> i32 {
 		WindowsEdition::Win11 => 44,
 		WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => 48,
 		WindowsEdition::Win7 | WindowsEdition::WinVista => 56,
-		WindowsEdition::WinXp | WindowsEdition::Win2000 => 24,
+		WindowsEdition::Win98 | WindowsEdition::WinXp | WindowsEdition::Win2000 => 24,
 		_ => 24,
 	}
 }
@@ -19274,7 +19296,7 @@ fn build_desktop_icons(
 fn classic_desktop_tint(edition: WindowsEdition) -> Rgba8 {
 	match edition {
 		WindowsEdition::Win31 => Rgba8::new(0xC0, 0xC0, 0xC0, 0xFF),
-		WindowsEdition::Win2000 => Rgba8::new(0x3A, 0x6E, 0xA5, 0xFF),
+		WindowsEdition::Win98 | WindowsEdition::Win2000 => Rgba8::new(0x55, 0xAA, 0xAA, 0xFF),
 		_ => Rgba8::new(0x00, 0x80, 0x80, 0xFF),
 	}
 }
@@ -27516,5 +27538,35 @@ mod tests {
 		assert_eq!(clean, "Minimize");
 		assert_eq!(mn, Some(2));
 		assert_eq!(accel, Some("Alt+F9"));
+	}
+
+	#[test]
+	fn win98_and_win2k_desktop_color_taskbar_face_and_icon_grid_parity() {
+		for ed in [WindowsEdition::Win98, WindowsEdition::Win2000] {
+			let mut host = NativeWinWasm::new(ed, 640, 480);
+			host.render_internal();
+
+			// Default boot desktop background is #55AAAA (85, 170, 170).
+			assert_eq!(
+				host.framebuffer.get_pixel(600, 40),
+				Rgba8::new(0x55, 0xAA, 0xAA, 0xFF),
+				"{ed:?} default desktop background must be #55AAAA"
+			);
+
+			// 28px taskbar with #C3C7CB face and 1px white highlight at tb_y + 1.
+			let tb_h = taskbar_height_for(ed);
+			assert_eq!(tb_h, 28);
+			let tb_y = 480 - tb_h;
+			assert_eq!(host.framebuffer.get_pixel(320, tb_y), Rgba8::new(0xC3, 0xC7, 0xCB, 0xFF));
+			assert_eq!(host.framebuffer.get_pixel(320, tb_y + 1), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+			assert_eq!(host.framebuffer.get_pixel(320, tb_y + 14), Rgba8::new(0xC3, 0xC7, 0xCB, 0xFF));
+
+			// Quick Launch pitch is 24px and desktop icon grid uses 14px left margin with 75px rows.
+			assert_eq!(taskbar_pinned_pitch_px(ed), 24);
+			assert_eq!(desktop_icon_left_margin(ed), 14);
+			assert!(host.desktop_icons.len() >= 2);
+			assert_eq!(host.desktop_icons[0].rect.x, 14);
+			assert_eq!(host.desktop_icons[1].rect.y - host.desktop_icons[0].rect.y, 75);
+		}
 	}
 }

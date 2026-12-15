@@ -54,6 +54,7 @@ pub const IDA_STORE_ACCEL: u32 = 300;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_TIMER: u32 = 0x0113;
+pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_MOUSEWHEEL: u32 = 0x020A;
 
@@ -819,6 +820,7 @@ pub struct StoreState {
     pub signed_in: bool,
     pub account_name: &'static str,
     pub status_message: &'static str,
+    pub hovered_id: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -1117,6 +1119,7 @@ pub fn store_init() -> StoreState {
         signed_in: true,
         account_name: "Local User",
         status_message: "Ready",
+        hovered_id: 0,
     }
 }
 
@@ -2102,6 +2105,18 @@ impl StoreState {
                 let cmd_id = (wparam & 0xFFFF) as u32;
                 i32::from(store_dispatch_command(self, cmd_id)) as isize
             }
+            WM_MOUSEMOVE => {
+                let px = (lparam & 0xFFFF) as i16 as i32;
+                let py = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                let lay = self.compute_layout(width, height);
+                let hit = store_hit_test(self, &lay, px, py);
+                if self.hovered_id != hit {
+                    self.hovered_id = hit;
+                    1
+                } else {
+                    0
+                }
+            }
             WM_LBUTTONDOWN => {
                 let px = (lparam & 0xFFFF) as i16 as i32;
                 let py = ((lparam >> 16) & 0xFFFF) as i16 as i32;
@@ -2269,6 +2284,105 @@ fn stroke_rect_rgba(buf: &mut [u8], fb_w: usize, fb_h: usize, r: StoreRect, colo
     fill_rect_rgba(buf, fb_w, fb_h, StoreRect::new(r.x + r.w - 1, r.y, 1, r.h), color);
 }
 
+fn fill_rounded_rect_rgba(
+    buf: &mut [u8],
+    fb_w: usize,
+    fb_h: usize,
+    r: StoreRect,
+    color: [u8; 4],
+    radius: i32,
+) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
+    let x0 = r.x.max(0);
+    let y0 = r.y.max(0);
+    let x1 = (r.x + r.w).min(fb_w as i32);
+    let y1 = (r.y + r.h).min(fb_h as i32);
+    let r2 = rad * rad;
+    for py in y0..y1 {
+        let dy_top = (r.y + rad - py).max(0);
+        let dy_bot = (py - (r.y + r.h - 1 - rad)).max(0);
+        let dy = dy_top.max(dy_bot);
+        let row = (py as usize) * fb_w * 4;
+        for px in x0..x1 {
+            if dy > 0 {
+                let dx_left = (r.x + rad - px).max(0);
+                let dx_right = (px - (r.x + r.w - 1 - rad)).max(0);
+                let dx = dx_left.max(dx_right);
+                if dx * dx + dy * dy > r2 {
+                    continue;
+                }
+            }
+            let idx = row + (px as usize) * 4;
+            buf[idx..idx + 4].copy_from_slice(&color);
+        }
+    }
+}
+
+fn fill_circle_rgba(
+    buf: &mut [u8],
+    fb_w: usize,
+    fb_h: usize,
+    cx: i32,
+    cy: i32,
+    radius: i32,
+    color: [u8; 4],
+) {
+    if radius <= 0 {
+        return;
+    }
+    let r2 = radius * radius;
+    let y0 = (cy - radius).max(0);
+    let y1 = (cy + radius + 1).min(fb_h as i32);
+    let x0 = (cx - radius).max(0);
+    let x1 = (cx + radius + 1).min(fb_w as i32);
+    for py in y0..y1 {
+        let dy = py - cy;
+        let row = (py as usize) * fb_w * 4;
+        for px in x0..x1 {
+            let dx = px - cx;
+            if dx * dx + dy * dy <= r2 {
+                let idx = row + (px as usize) * 4;
+                buf[idx..idx + 4].copy_from_slice(&color);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_store_toggle_switch(
+    buf: &mut [u8],
+    fb_w: usize,
+    fb_h: usize,
+    rect: StoreRect,
+    on: bool,
+    pal: &StorePalette,
+) {
+    let radius = rect.h / 2;
+    if on {
+        fill_rounded_rect_rgba(buf, fb_w, fb_h, rect, pal.accent, radius);
+    } else {
+        fill_rounded_rect_rgba(buf, fb_w, fb_h, rect, pal.border, radius);
+        let inner = StoreRect::new(
+            rect.x + 1,
+            rect.y + 1,
+            (rect.w - 2).max(1),
+            (rect.h - 2).max(1),
+        );
+        fill_rounded_rect_rgba(buf, fb_w, fb_h, inner, pal.surface_alt, (radius - 1).max(0));
+    }
+    let knob_cx = if on {
+        rect.x + rect.w - radius
+    } else {
+        rect.x + radius
+    };
+    let knob_cy = rect.y + radius;
+    let knob_col = if on { pal.accent_text } else { pal.text_muted };
+    fill_circle_rgba(buf, fb_w, fb_h, knob_cx, knob_cy, (radius - 4).max(4), knob_col);
+}
+
 fn fill_gradient_h_rgba(
     buf: &mut [u8],
     fb_w: usize,
@@ -2349,27 +2463,31 @@ impl StoreState {
             StoreRect::new(lay.nav_rail.w - 1, lay.nav_rail.y, 1, lay.nav_rail.h),
             pal.border,
         );
-        const NAV_LABELS: [(StoreNavPage, &str); 6] = [
-            (StoreNavPage::Home, "Home"),
-            (StoreNavPage::Apps, "Apps"),
-            (StoreNavPage::Gaming, "Gaming"),
-            (StoreNavPage::Library, "Library"),
-            (StoreNavPage::Downloads, "Queue"),
-            (StoreNavPage::Settings, "Settings"),
+        const NAV_LABELS: [(StoreNavPage, u32, &str); 6] = [
+            (StoreNavPage::Home, ID_NAV_HOME, "Home"),
+            (StoreNavPage::Apps, ID_NAV_APPS, "Apps"),
+            (StoreNavPage::Gaming, ID_NAV_GAMING, "Gaming"),
+            (StoreNavPage::Library, ID_NAV_LIBRARY, "Library"),
+            (StoreNavPage::Downloads, ID_NAV_DOWNLOADS, "Queue"),
+            (StoreNavPage::Settings, ID_NAV_SETTINGS, "Settings"),
         ];
         let active_dl = store_active_download_count(self);
-        for (slot, (page, label)) in NAV_LABELS.iter().enumerate() {
+        for (slot, (page, nav_id, label)) in NAV_LABELS.iter().enumerate() {
             let r = store_nav_item_rect(&lay, slot);
             let is_active = self.nav_page == *page && self.view_mode == StoreViewMode::Page;
+            let is_hovered = self.hovered_id == *nav_id;
             if is_active {
-                fill_rect_rgba(&mut buf, w, h, r, pal.surface);
-                fill_rect_rgba(
+                fill_rounded_rect_rgba(&mut buf, w, h, r, pal.surface, 5);
+                fill_rounded_rect_rgba(
                     &mut buf,
                     w,
                     h,
-                    StoreRect::new(r.x, r.y + 10, 3, r.h - 20),
+                    StoreRect::new(r.x + 1, r.y + 10, 3, (r.h - 20).max(8)),
                     pal.accent,
+                    1,
                 );
+            } else if is_hovered {
+                fill_rounded_rect_rgba(&mut buf, w, h, r, pal.surface_alt, 5);
             }
             draw_text_rgba32(
                 &mut buf,
@@ -3048,17 +3166,17 @@ impl StoreState {
             draw_text_rgba32(buf, w, dp.x + 24, ry + 18, sub, pal.text_muted, TextStyle::regular(10.5), dp.x + dp.w - 130);
 
             let tog = store_settings_toggle_rect(lay, idx);
-            fill_rect_rgba(buf, w, h, tog, if *on { pal.accent } else { pal.surface_alt });
-            stroke_rect_rgba(buf, w, h, tog, pal.border);
+            let pill = StoreRect::new(tog.x, tog.y + ((tog.h - 20) / 2).max(0), 42.min(tog.w), 20);
+            draw_store_toggle_switch(buf, w, h, pill, *on, &pal);
             draw_text_rgba32(
                 buf,
                 w,
-                tog.x + 26,
+                pill.x + pill.w + 8,
                 tog.y + 8,
                 if *on { "On" } else { "Off" },
-                if *on { pal.accent_text } else { pal.text },
+                pal.text,
                 TextStyle::bold(11.0),
-                tog.x + tog.w - 6,
+                tog.x + tog.w + 20,
             );
         }
     }
@@ -3239,5 +3357,32 @@ mod tests {
         // Narrow viewport smoke test
         let narrow = st.render_rgba32(380, 320);
         assert_eq!(narrow.len(), 380 * 320 * 4);
+    }
+
+    #[test]
+    fn hover_and_settings_toggle_switches_update_state_and_frame() {
+        let mut st = store_init();
+        let lay = st.compute_layout(1024, 640);
+        let fb_idle = st.render_rgba32(1024, 640);
+
+        // Hover Apps nav item via WM_MOUSEMOVE -> updates hovered_id and frame.
+        let apps_nav = store_nav_item_rect(&lay, 1);
+        let lp_nav = (((apps_nav.y + 10) as isize) << 16) | ((apps_nav.x + 10) as isize);
+        assert_eq!(st.wnd_proc(WM_MOUSEMOVE, 0, lp_nav, 1024, 640), 1);
+        assert_eq!(st.hovered_id, ID_NAV_APPS);
+        let fb_hover = st.render_rgba32(1024, 640);
+        assert_ne!(fb_idle, fb_hover);
+
+        // Navigate to Settings and toggle Auto-update pill switch via WM_LBUTTONDOWN.
+        assert!(store_dispatch_command(&mut st, ID_NAV_SETTINGS));
+        let fb_settings_before = st.render_rgba32(1024, 640);
+        let lay_set = st.compute_layout(1024, 640);
+        let tog0 = store_settings_toggle_rect(&lay_set, 0);
+        let lp_tog = (((tog0.y + 8) as isize) << 16) | ((tog0.x + 10) as isize);
+        assert!(st.auto_update);
+        assert_eq!(st.wnd_proc(WM_LBUTTONDOWN, 0, lp_tog, 1024, 640), 1);
+        assert!(!st.auto_update);
+        let fb_settings_after = st.render_rgba32(1024, 640);
+        assert_ne!(fb_settings_before, fb_settings_after);
     }
 }

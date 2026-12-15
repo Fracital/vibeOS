@@ -4916,10 +4916,16 @@ impl NativeWinEngine {
                 (2, "Recycle Bin", NativeAppKind::Explorer),
                 (7, "Internet Explorer", NativeAppKind::InternetExplorer),
             ]
+        } else if edition == WindowsEdition::Win98 {
+            vec![
+                (1, computer_label, NativeAppKind::Explorer),
+                (6, "My Documents", NativeAppKind::Explorer),
+                (7, "Internet Explorer", NativeAppKind::InternetExplorer),
+                (2, "Recycle Bin", NativeAppKind::Explorer),
+            ]
         } else if matches!(
             edition,
-            WindowsEdition::Win98
-                | WindowsEdition::WinMe
+            WindowsEdition::WinMe
                 | WindowsEdition::WinNt4
                 | WindowsEdition::WinXp
         ) {
@@ -5005,7 +5011,7 @@ impl NativeWinEngine {
         // - Win10: File Explorer, Notepad, Command Prompt, real Win10 Task Manager (no XP IE6!)
         // - Win11: File Explorer, Notepad, Command Prompt, real Win11 Fluent Task Manager (no IE!)
         let pinned_items = match edition {
-            WindowsEdition::Win2000 => vec![
+            WindowsEdition::Win98 | WindowsEdition::Win2000 => vec![
                 PinnedTaskItem { app: NativeAppKind::Explorer, icon_kind: PinnedIconKind::Explorer },
                 PinnedTaskItem { app: NativeAppKind::InternetExplorer, icon_kind: PinnedIconKind::Browser },
                 PinnedTaskItem { app: NativeAppKind::CmdPrompt, icon_kind: PinnedIconKind::Cmd },
@@ -5064,7 +5070,7 @@ impl NativeWinEngine {
                 ),
             };
             desktop_icon_mgr.add_icon(item);
-            if edition == WindowsEdition::Win2000 || tiny7_basic_theme {
+            if matches!(edition, WindowsEdition::Win98 | WindowsEdition::Win2000) || tiny7_basic_theme {
                 if let Some(added) = desktop_icon_mgr.icons.last_mut() {
                     added.x = sc.x;
                     added.y = sc.y;
@@ -5246,8 +5252,11 @@ impl NativeWinEngine {
     }
 
     /// Exact desktop icon grid origin and `SM_CYICONSPACING = 75` across editions.
-    fn desktop_icon_grid_origin_and_step(_edition: WindowsEdition) -> (i32, i32, i32) {
-        (12, 10, 75)
+    fn desktop_icon_grid_origin_and_step(edition: WindowsEdition) -> (i32, i32, i32) {
+        match edition {
+            WindowsEdition::Win98 | WindowsEdition::Win2000 => (0, 0, 75),
+            _ => (12, 10, 75),
+        }
     }
 
     fn desktop_icon_cell_size(_edition: WindowsEdition) -> (i32, i32) {
@@ -6573,7 +6582,7 @@ impl NativeWinEngine {
                     })
                     .collect()
             }
-            WindowsEdition::Win2000 => {
+            WindowsEdition::Win98 | WindowsEdition::Win2000 => {
                 // Quick Launch icons (3 compact 22x22 slots after Start + etched divider + gripper)
                 let mut x = start.right() + 14;
                 self.pinned_items
@@ -14226,8 +14235,8 @@ impl NativeWinEngine {
         let start = self.start_button_rect();
         let mut x = if self.edition == WindowsEdition::WinXp {
             start.x + start.w + 96
-        } else if self.edition == WindowsEdition::Win2000 {
-            start.right() + 92
+        } else if matches!(self.edition, WindowsEdition::Win98 | WindowsEdition::Win2000) {
+            start.right() + 94
         } else if self.edition == WindowsEdition::Win7 && self.tiny7_basic_theme {
             start.right() + 4
         } else {
@@ -14510,7 +14519,7 @@ impl NativeWinEngine {
                 let tx = (cell.x + ((cell.w as f32 - w_line) * 0.5).round() as i32).max(2);
                 let ty = label_y + (line_idx as i32) * line_h;
                 if let Some(bg) = dm.opaque_label_bg {
-                    if !icon.selected && self.edition != WindowsEdition::Win2000 {
+                    if !icon.selected && !matches!(self.edition, WindowsEdition::Win98 | WindowsEdition::Win2000) {
                         let pill = DwmRect::new(tx - 2, ty - 1, w_line.ceil() as i32 + 4, line_h);
                         surf.fill_rect(pill, bg);
                     }
@@ -20123,7 +20132,7 @@ impl NativeWinEngine {
                 // Classic Windows 95/98/Me/NT4/2000 28px 3D beveled taskbar:
                 // 1px face top line + 1px #FFFFFF inner highlight (2px total top bevel).
                 let face = match self.edition {
-                    WindowsEdition::Win2000 => Rgba8::new(195, 199, 203, 255),
+                    WindowsEdition::Win98 | WindowsEdition::Win2000 => Rgba8::new(195, 199, 203, 255),
                     WindowsEdition::WinMe => Rgba8::new(212, 208, 200, 255),
                     _ => Rgba8::new(192, 192, 192, 255),
                 };
@@ -20150,7 +20159,11 @@ impl NativeWinEngine {
                 draw_text_ft(surf, start.x + 22 + start_ofs, center_text_y(start_inner, bold_f, 11.0) + start_ofs, bold_f, 11.0, "Start", Rgba8::new(0, 0, 0, 255), start.right() - 2);
 
                 // 2px vertical etched separator + 3px raised gripper bar
-                let sep_x = start.right() + 3;
+                let sep_x = if self.edition == WindowsEdition::Win98 {
+                    start.right() + 2
+                } else {
+                    start.right() + 3
+                };
                 surf.fill_rect(DwmRect::new(sep_x, ty + 4, 1, 22), Rgba8::new(134, 138, 142, 255));
                 surf.fill_rect(DwmRect::new(sep_x + 1, ty + 4, 1, 22), Rgba8::new(255, 255, 255, 255));
                 let grip_r = DwmRect::new(sep_x + 4, ty + 6, 3, 18);
@@ -20160,9 +20173,9 @@ impl NativeWinEngine {
                 surf.fill_rect(DwmRect::new(grip_r.x, grip_r.bottom() - 1, grip_r.w, 1), Rgba8::new(134, 138, 142, 255));
                 surf.fill_rect(DwmRect::new(grip_r.right() - 1, grip_r.y, 1, grip_r.h), Rgba8::new(134, 138, 142, 255));
 
-                if self.edition == WindowsEdition::Win2000 {
-                    // Win2K Quick Launch icons at x=71, 94, 117 (16x16: Show Desktop, Internet Explorer,
-                    // Outlook Express) + trailing separator before task buttons.
+                if matches!(self.edition, WindowsEdition::Win98 | WindowsEdition::Win2000) {
+                    // Win98 / Win2K Quick Launch icons (16x16: Show Desktop, Internet Explorer,
+                    // Outlook Express) + trailing etched separator + rebar gripper before task buttons.
                     let ql_items = self.pinned_taskbar_rects();
                     for (idx, (_item, rect)) in ql_items.iter().enumerate() {
                         if rect.contains(self.mouse_x, self.mouse_y) {
@@ -20186,9 +20199,19 @@ impl NativeWinEngine {
                             }
                         }
                     }
-                    let sep2_x = start.right() + 84;
+                    let sep2_x = if self.edition == WindowsEdition::Win98 {
+                        start.right() + 86
+                    } else {
+                        start.right() + 84
+                    };
                     surf.fill_rect(DwmRect::new(sep2_x, ty + 4, 1, 22), Rgba8::new(134, 138, 142, 255));
                     surf.fill_rect(DwmRect::new(sep2_x + 1, ty + 4, 1, 22), Rgba8::new(255, 255, 255, 255));
+                    let grip2_r = DwmRect::new(sep2_x + 4, ty + 6, 3, 18);
+                    surf.fill_rect(grip2_r, face);
+                    surf.fill_rect(DwmRect::new(grip2_r.x, grip2_r.y, grip2_r.w, 1), Rgba8::new(255, 255, 255, 255));
+                    surf.fill_rect(DwmRect::new(grip2_r.x, grip2_r.y, 1, grip2_r.h), Rgba8::new(255, 255, 255, 255));
+                    surf.fill_rect(DwmRect::new(grip2_r.x, grip2_r.bottom() - 1, grip2_r.w, 1), Rgba8::new(134, 138, 142, 255));
+                    surf.fill_rect(DwmRect::new(grip2_r.right() - 1, grip2_r.y, 1, grip2_r.h), Rgba8::new(134, 138, 142, 255));
                 }
 
                 for (win_id, rect) in self.taskbar_window_rects() {
@@ -20257,6 +20280,32 @@ impl NativeWinEngine {
                     draw_classic_sunken_1px(surf, tray_rect);
                     let tray_inner = DwmRect::new(tray_rect.x + 1, tray_rect.y + 1, (tray_rect.w - 2).max(1), (tray_rect.h - 2).max(1));
                     let clk_x = tray_inner.x + ((tray_inner.w - cls_clk_w_i32) / 2).max(3);
+                    let clk_y = center_text_y(tray_inner, reg_f, 11.0);
+                    draw_text_ft(surf, clk_x, clk_y, reg_f, 11.0, &clock_time, Rgba8::new(0, 0, 0, 255), tray_rect.right() - 2);
+                } else if self.edition == WindowsEdition::Win98 {
+                    // Win98 compact sunken tray well (81x22 at y = ty + 4, 1 tray icon + clock).
+                    let tray_h = (th - 6).max(18);
+                    let tray_w = (4 + 16 + 6 + cls_clk_w_i32 + 8).max(81);
+                    let tray_rect = DwmRect::new(self.width as i32 - 2 - tray_w, ty + 4, tray_w, tray_h);
+                    surf.fill_rect(tray_rect, face);
+                    draw_classic_sunken_1px(surf, tray_rect);
+                    let icon_x = tray_rect.x + 4;
+                    let icon_y = tray_rect.y + (tray_rect.h - 16) / 2;
+                    let classic_fg = Rgba8::new(24, 24, 24, 255);
+                    if let Some(sp) = self.assets.tray_volume.as_ref() {
+                        blit_sprite_scaled(surf, sp, icon_x, icon_y, 16, 16);
+                    } else {
+                        draw_ui_glyph_centered(
+                            surf,
+                            UiGlyph::Speaker,
+                            DwmRect::new(icon_x, icon_y, 16, 16),
+                            13,
+                            1.4,
+                            classic_fg,
+                        );
+                    }
+                    let tray_inner = DwmRect::new(tray_rect.x + 22, tray_rect.y + 1, (tray_rect.w - 24).max(1), (tray_rect.h - 2).max(1));
+                    let clk_x = tray_inner.x + ((tray_inner.w - cls_clk_w_i32) / 2).max(2);
                     let clk_y = center_text_y(tray_inner, reg_f, 11.0);
                     draw_text_ft(surf, clk_x, clk_y, reg_f, 11.0, &clock_time, Rgba8::new(0, 0, 0, 255), tray_rect.right() - 2);
                 } else {
@@ -26526,10 +26575,12 @@ fn build_wallpaper(edition: WindowsEdition, width: u32, height: u32, assets: &Wi
     }
     match edition {
         WindowsEdition::Win31 => Surface::new(width, height, Rgba8::new(192, 192, 192, 255)),
-        WindowsEdition::Win95 | WindowsEdition::Win98 | WindowsEdition::WinMe | WindowsEdition::WinNt4 => {
+        WindowsEdition::Win95 | WindowsEdition::WinMe | WindowsEdition::WinNt4 => {
             Surface::new(width, height, Rgba8::new(0, 128, 128, 255))
         }
-        WindowsEdition::Win2000 => Surface::new(width, height, Rgba8::new(58, 110, 165, 255)),
+        WindowsEdition::Win98 | WindowsEdition::Win2000 => {
+            Surface::new(width, height, Rgba8::new(85, 170, 170, 255))
+        }
         WindowsEdition::WinXp => {
             let mut s = Surface::new(width, height, Rgba8::new(58, 110, 165, 255));
             let horizon = ((height as f32) * 0.56).round() as i32;
@@ -31089,7 +31140,7 @@ mod tests {
             save_rgba_u32_png("/tmp/parity3-winxp-taskmgr.png", w, h, &px);
         }
 
-        // 3. Win 98 desktop (#008080 teal) + classic Start Menu + My Computer
+        // 3. Win 98 desktop (#55AAAA teal) + classic Start Menu + My Computer
         {
             let mut w98 = NativeWinEngine::from_preset("win98", "");
             let wid = w98.open_app(NativeAppKind::Explorer);
@@ -31102,7 +31153,7 @@ mod tests {
             let (w, h) = w98.render(&mut px);
             // Verify teal background pixel at top-right
             let top_right = px[(20 * w + (w - 20)) as usize].to_le_bytes();
-            assert_eq!((top_right[0], top_right[1], top_right[2]), (0, 128, 128), "Win98 desktop must be #008080 teal");
+            assert_eq!((top_right[0], top_right[1], top_right[2]), (85, 170, 170), "Win98 desktop must be #55AAAA teal");
             save_rgba_u32_png("/tmp/parity3-win98.png", w, h, &px);
         }
 
@@ -33060,6 +33111,53 @@ mod tests {
                 rgb_subpixel_count > 10,
                 "{mode:?} must produce true 3-channel RGB subpixel pixels, got {rgb_subpixel_count}"
             );
+        }
+    }
+
+    #[test]
+    fn win98_and_win2k_desktop_color_taskbar_quick_launch_and_icon_grid() {
+        for (preset, ed, expected_start_w) in [
+            ("win98", WindowsEdition::Win98, 54),
+            ("win2k", WindowsEdition::Win2000, 55),
+        ] {
+            let mut eng = NativeWinEngine::from_preset(preset, "");
+            eng.request_display_resize(640, 480);
+            let mut px = Vec::new();
+            let (w, h) = eng.render(&mut px);
+            assert_eq!((w, h), (640, 480));
+
+            // Desktop background is #55AAAA (85, 170, 170) matching real Win98/Win2K baselines.
+            let bg = px[(40 * w + (w - 40)) as usize].to_le_bytes();
+            assert_eq!(
+                (bg[0], bg[1], bg[2]),
+                (85, 170, 170),
+                "{preset} desktop background must be #55AAAA"
+            );
+
+            // 28px classic taskbar with #C3C7CB face and 1px white inner highlight at ty + 1.
+            assert_eq!(eng.taskbar_height(), 28);
+            let ty = h - 28;
+            let tb_top = px[(ty * w + (w / 2)) as usize].to_le_bytes();
+            let tb_hi = px[((ty + 1) * w + (w / 2)) as usize].to_le_bytes();
+            let tb_mid = px[((ty + 14) * w + (w / 2)) as usize].to_le_bytes();
+            assert_eq!((tb_top[0], tb_top[1], tb_top[2]), (195, 199, 203));
+            assert_eq!((tb_hi[0], tb_hi[1], tb_hi[2]), (255, 255, 255));
+            assert_eq!((tb_mid[0], tb_mid[1], tb_mid[2]), (195, 199, 203));
+
+            // Start button width and 3 Quick Launch slots.
+            let start = eng.start_button_rect();
+            assert_eq!(start.w, expected_start_w);
+            assert_eq!(start.h, 22);
+            let ql = eng.pinned_taskbar_rects();
+            assert_eq!(ql.len(), 3, "{preset} must expose 3 Quick Launch slots");
+            assert_eq!(ql[1].1.x - ql[0].1.x, 23, "{preset} Quick Launch pitch must be 23px");
+
+            // Desktop icon grid starts at (0, 0) with 75px vertical spacing.
+            assert_eq!(NativeWinEngine::desktop_icon_grid_origin_and_step(ed), (0, 0, 75));
+            assert!(eng.desktop_icon_mgr.icons.len() >= 4);
+            assert_eq!(eng.desktop_icon_mgr.icons[0].x, 0);
+            assert_eq!(eng.desktop_icon_mgr.icons[0].y, 0);
+            assert_eq!(eng.desktop_icon_mgr.icons[1].y - eng.desktop_icon_mgr.icons[0].y, 75);
         }
     }
 }

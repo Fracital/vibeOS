@@ -171,6 +171,9 @@ pub const IDM_OPEN_SETTINGS_PAGE: u32 = 41044;
 pub const IDM_OPEN_EXTENSIONS: u32 = 41045;
 pub const IDM_OPEN_COLLECTIONS: u32 = 41046;
 pub const IDM_CLOSE_FLYOUT: u32 = 41047;
+pub const IDM_OPEN_PROFILE_MENU: u32 = 41048;
+pub const IDM_PROFILE_TOGGLE_SYNC: u32 = 41049;
+pub const IDM_PROFILE_SWITCH: u32 = 41067;
 
 pub const IDM_ZOOM_IN: u32 = 41050;
 pub const IDM_ZOOM_OUT: u32 = 41051;
@@ -1783,6 +1786,7 @@ impl Default for EdgeSettings {
 #[derive(Clone, Debug)]
 pub enum ActiveFlyout {
     SettingsMenu,
+    ProfileMenu,
     Downloads(RecompDialogTree),
     History(RecompDialogTree),
     SettingsDialog(RecompDialogTree),
@@ -1794,7 +1798,7 @@ pub enum ActiveFlyout {
 impl ActiveFlyout {
     pub fn dialog_res_id(&self) -> Option<u32> {
         match self {
-            Self::SettingsMenu => None,
+            Self::SettingsMenu | Self::ProfileMenu => None,
             Self::Downloads(t)
             | Self::History(t)
             | Self::SettingsDialog(t)
@@ -1806,7 +1810,7 @@ impl ActiveFlyout {
 
     pub fn tree(&self) -> Option<&RecompDialogTree> {
         match self {
-            Self::SettingsMenu => None,
+            Self::SettingsMenu | Self::ProfileMenu => None,
             Self::Downloads(t)
             | Self::History(t)
             | Self::SettingsDialog(t)
@@ -1818,7 +1822,7 @@ impl ActiveFlyout {
 
     pub fn tree_mut(&mut self) -> Option<&mut RecompDialogTree> {
         match self {
-            Self::SettingsMenu => None,
+            Self::SettingsMenu | Self::ProfileMenu => None,
             Self::Downloads(t)
             | Self::History(t)
             | Self::SettingsDialog(t)
@@ -1876,6 +1880,7 @@ pub struct EdgeLayout {
     pub downloads_btn: PxRect,
     pub history_btn: PxRect,
     pub favorites_btn: PxRect,
+    pub profile_btn: PxRect,
     pub settings_menu_btn: PxRect,
     pub favorites_bar_rect: Option<PxRect>,
     pub favorite_items: Vec<(usize, PxRect)>,
@@ -1892,6 +1897,7 @@ pub struct EdgeLayout {
     pub devtools_tab_rects: Vec<(DevToolsTab, PxRect)>,
     pub flyout_rect: Option<PxRect>,
     pub menu_items: Vec<(u32, PxRect)>,
+    pub profile_menu_items: Vec<(u32, PxRect)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1913,6 +1919,7 @@ pub enum EdgeHitTarget {
     DownloadsButton,
     HistoryButton,
     FavoritesButton,
+    ProfileButton,
     SettingsMenuButton,
     FavoriteBarItem(usize),
     NewTabQuickLink(usize),
@@ -1921,6 +1928,7 @@ pub enum EdgeHitTarget {
     Sidebar,
     ContentArea,
     SettingsMenuItem(u32),
+    ProfileMenuItem(u32),
     FlyoutDialogControl(u32),
     FlyoutDialogFrame,
 }
@@ -1971,6 +1979,9 @@ pub struct EdgeWin11Recomp {
     pub active_devtools_tab: DevToolsTab,
     pub cookies_cleared_count: u32,
     pub cache_cleared_count: u32,
+    pub hovered_target: EdgeHitTarget,
+    pub profile_name: String,
+    pub profile_sync_enabled: bool,
     settings_backup: Option<EdgeSettings>,
 }
 
@@ -2108,6 +2119,9 @@ impl EdgeWin11Recomp {
             active_devtools_tab: DevToolsTab::Elements,
             cookies_cleared_count: 0,
             cache_cleared_count: 0,
+            hovered_target: EdgeHitTarget::None,
+            profile_name: "Personal".to_string(),
+            profile_sync_enabled: true,
             settings_backup: None,
         }
     }
@@ -2878,6 +2892,14 @@ impl EdgeWin11Recomp {
         }
     }
 
+    pub fn open_profile_menu(&mut self) {
+        if matches!(self.active_flyout, Some(ActiveFlyout::ProfileMenu)) {
+            self.active_flyout = None;
+        } else {
+            self.active_flyout = Some(ActiveFlyout::ProfileMenu);
+        }
+    }
+
     pub fn open_settings_dialog(&mut self) {
         self.settings_backup = Some(self.settings.clone());
         let tree = RecompDialogTree::from_spec(
@@ -3019,7 +3041,7 @@ impl EdgeWin11Recomp {
             return;
         };
         match flyout {
-            ActiveFlyout::SettingsMenu => {}
+            ActiveFlyout::SettingsMenu | ActiveFlyout::ProfileMenu => {}
             ActiveFlyout::AddFavorite(tree) => {
                 tree.set_dlg_item_text(IDC_FAV_NAME_EDIT, current_title);
                 tree.set_dlg_item_text(IDC_FAV_URL_EDIT, current_url);
@@ -3198,6 +3220,31 @@ impl EdgeWin11Recomp {
             }
             IDM_OPEN_SETTINGS_MENU => {
                 self.open_settings_menu();
+                true
+            }
+            IDM_OPEN_PROFILE_MENU => {
+                self.open_profile_menu();
+                true
+            }
+            IDM_PROFILE_TOGGLE_SYNC => {
+                self.profile_sync_enabled = !self.profile_sync_enabled;
+                self.active_flyout = None;
+                self.status_message = if self.profile_sync_enabled {
+                    format!("Sync enabled for {}", self.profile_name)
+                } else {
+                    format!("Sync paused for {}", self.profile_name)
+                };
+                true
+            }
+            IDM_PROFILE_SWITCH => {
+                self.in_private = false;
+                self.profile_name = if self.profile_name == "Personal" {
+                    "Work".to_string()
+                } else {
+                    "Personal".to_string()
+                };
+                self.active_flyout = None;
+                self.status_message = format!("Switched to {} profile", self.profile_name);
                 true
             }
             IDM_OPEN_SETTINGS_DIALOG => {
@@ -3668,27 +3715,33 @@ impl EdgeWin11Recomp {
         let reload_btn = PxRect { x: 72, y: btn_y, w: 28, h: 28 };
         let home_btn = PxRect { x: 104, y: btn_y, w: 28, h: 28 };
 
-        // Right toolbar hub buttons: Favorites, History, Downloads, Settings `...`.
+        // Right toolbar hub buttons: Favorites, History, Downloads, Profile, Settings `...`.
         let settings_menu_btn = PxRect {
-            x: (w - 36).max(160),
+            x: (w - 36).max(180),
+            y: btn_y,
+            w: 28,
+            h: 28,
+        };
+        let profile_btn = PxRect {
+            x: (settings_menu_btn.x - 32).max(168),
             y: btn_y,
             w: 28,
             h: 28,
         };
         let downloads_btn = PxRect {
-            x: (settings_menu_btn.x - 32).max(150),
+            x: (profile_btn.x - 32).max(156),
             y: btn_y,
             w: 28,
             h: 28,
         };
         let history_btn = PxRect {
-            x: (downloads_btn.x - 32).max(140),
+            x: (downloads_btn.x - 32).max(144),
             y: btn_y,
             w: 28,
             h: 28,
         };
         let favorites_btn = PxRect {
-            x: (history_btn.x - 32).max(130),
+            x: (history_btn.x - 32).max(132),
             y: btn_y,
             w: 28,
             h: 28,
@@ -3980,8 +4033,42 @@ impl EdgeWin11Recomp {
 
         // Active flyout or modal dialog geometry.
         let mut menu_items = Vec::new();
+        let mut profile_menu_items = Vec::new();
         let flyout_rect = match &self.active_flyout {
             None => None,
+            Some(ActiveFlyout::ProfileMenu) => {
+                let fw = 248;
+                let header_h = 68;
+                let cmds = [
+                    IDM_PROFILE_TOGGLE_SYNC,
+                    IDM_PROFILE_SWITCH,
+                    IDM_NEW_INPRIVATE,
+                    IDM_OPEN_SETTINGS_DIALOG,
+                ];
+                let fh = header_h + 8 + (cmds.len() as i32) * MENU_ITEM_HEIGHT + 8;
+                let fx = (profile_btn.x + profile_btn.w - fw).clamp(8, (w - fw - 8).max(8));
+                let fy = toolbar_y + TOOLBAR_HEIGHT + 2;
+                let rect = PxRect {
+                    x: fx,
+                    y: fy,
+                    w: fw,
+                    h: fh.min((h - fy - 8).max(100)),
+                };
+                let mut iy = fy + header_h + 6;
+                for cmd_id in cmds {
+                    let ir = PxRect {
+                        x: fx + 6,
+                        y: iy,
+                        w: fw - 12,
+                        h: MENU_ITEM_HEIGHT,
+                    };
+                    if ir.y + ir.h <= rect.y + rect.h {
+                        profile_menu_items.push((cmd_id, ir));
+                    }
+                    iy += MENU_ITEM_HEIGHT;
+                }
+                Some(rect)
+            }
             Some(ActiveFlyout::SettingsMenu) => {
                 let mut total_h = 8;
                 for item in MENU_SETTINGS_ELLIPSIS {
@@ -4071,6 +4158,7 @@ impl EdgeWin11Recomp {
             downloads_btn,
             history_btn,
             favorites_btn,
+            profile_btn,
             settings_menu_btn,
             favorites_bar_rect,
             favorite_items,
@@ -4087,6 +4175,7 @@ impl EdgeWin11Recomp {
             devtools_tab_rects,
             flyout_rect,
             menu_items,
+            profile_menu_items,
         }
     }
 
@@ -4101,6 +4190,14 @@ impl EdgeWin11Recomp {
                         for (cmd_id, ir) in &layout.menu_items {
                             if *cmd_id != 0 && ir.contains(x, y) {
                                 return EdgeHitTarget::SettingsMenuItem(*cmd_id);
+                            }
+                        }
+                        return EdgeHitTarget::FlyoutDialogFrame;
+                    }
+                    Some(ActiveFlyout::ProfileMenu) => {
+                        for (cmd_id, ir) in &layout.profile_menu_items {
+                            if ir.contains(x, y) {
+                                return EdgeHitTarget::ProfileMenuItem(*cmd_id);
                             }
                         }
                         return EdgeHitTarget::FlyoutDialogFrame;
@@ -4202,6 +4299,9 @@ impl EdgeWin11Recomp {
         if layout.downloads_btn.contains(x, y) {
             return EdgeHitTarget::DownloadsButton;
         }
+        if layout.profile_btn.contains(x, y) {
+            return EdgeHitTarget::ProfileButton;
+        }
         if layout.settings_menu_btn.contains(x, y) {
             return EdgeHitTarget::SettingsMenuButton;
         }
@@ -4233,10 +4333,32 @@ impl EdgeWin11Recomp {
         EdgeHitTarget::None
     }
 
+    pub fn handle_mouse_move(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        let target = self.hit_test(x, y, width, height);
+        if self.hovered_target != target {
+            self.hovered_target = target;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn handle_middle_click(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        match self.hit_test(x, y, width, height) {
+            EdgeHitTarget::Tab(idx) | EdgeHitTarget::TabClose(idx) => {
+                self.active_flyout = None;
+                self.hovered_target = EdgeHitTarget::None;
+                self.close_tab(idx)
+            }
+            _ => false,
+        }
+    }
+
     pub fn handle_click(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
         let target = self.hit_test(x, y, width, height);
         match target {
             EdgeHitTarget::SettingsMenuItem(cmd_id) => self.handle_command(cmd_id),
+            EdgeHitTarget::ProfileMenuItem(cmd_id) => self.handle_command(cmd_id),
             EdgeHitTarget::FlyoutDialogControl(ctrl_id) => {
                 self.handle_dialog_control_click(ctrl_id)
             }
@@ -4284,6 +4406,7 @@ impl EdgeWin11Recomp {
             EdgeHitTarget::FavoritesButton => self.handle_command(IDM_OPEN_FAVORITES_FLYOUT),
             EdgeHitTarget::HistoryButton => self.handle_command(IDM_OPEN_HISTORY),
             EdgeHitTarget::DownloadsButton => self.handle_command(IDM_OPEN_DOWNLOADS),
+            EdgeHitTarget::ProfileButton => self.handle_command(IDM_OPEN_PROFILE_MENU),
             EdgeHitTarget::SettingsMenuButton => self.handle_command(IDM_OPEN_SETTINGS_MENU),
             EdgeHitTarget::FavoriteBarItem(idx) | EdgeHitTarget::NewTabQuickLink(idx) => {
                 self.active_flyout = None;
@@ -4376,8 +4499,14 @@ impl EdgeWin11Recomp {
             for t in &layout.tabs {
                 let tab = &self.tabs[t.index];
                 let is_active = t.index == self.active_tab;
+                let is_hovered = matches!(
+                    self.hovered_target,
+                    EdgeHitTarget::Tab(i) | EdgeHitTarget::TabClose(i) if i == t.index
+                );
                 let fill = if is_active {
                     pal.active_tab_bg
+                } else if is_hovered {
+                    pal.tab_hover_bg
                 } else {
                     pal.inactive_tab_bg
                 };
@@ -4434,13 +4563,17 @@ impl EdgeWin11Recomp {
                     text_max,
                 );
                 if let Some(cr) = t.close_rect {
+                    let close_hovered = self.hovered_target == EdgeHitTarget::TabClose(t.index);
+                    if close_hovered {
+                        fill_rounded_rect(&mut buf, w, h, cr, 4, pal.close_hover_bg);
+                    }
                     draw_text_rgba32(
                         &mut buf,
                         w,
                         cr.x + 4,
                         cr.y + 2,
                         "x",
-                        pal.text_muted,
+                        if close_hovered { pal.text_primary } else { pal.text_muted },
                         TextStyle::regular(11.0),
                         cr.x + cr.w,
                     );
@@ -4448,7 +4581,12 @@ impl EdgeWin11Recomp {
             }
 
             // '+ New tab' row in vertical rail.
-            fill_rounded_rect(&mut buf, w, h, layout.new_tab_btn, 6, pal.toolbar_btn_bg);
+            let new_tab_bg = if self.hovered_target == EdgeHitTarget::NewTabButton {
+                pal.toolbar_hover_bg
+            } else {
+                pal.toolbar_btn_bg
+            };
+            fill_rounded_rect(&mut buf, w, h, layout.new_tab_btn, 6, new_tab_bg);
             stroke_rounded_rect(&mut buf, w, h, layout.new_tab_btn, 6, pal.border);
             draw_text_rgba32(
                 &mut buf,
@@ -4464,8 +4602,14 @@ impl EdgeWin11Recomp {
             for (pos, t) in layout.tabs.iter().enumerate() {
                 let tab = &self.tabs[t.index];
                 let is_active = t.index == self.active_tab;
+                let is_hovered = matches!(
+                    self.hovered_target,
+                    EdgeHitTarget::Tab(i) | EdgeHitTarget::TabClose(i) if i == t.index
+                );
                 let fill = if is_active {
                     pal.active_tab_bg
+                } else if is_hovered {
+                    pal.tab_hover_bg
                 } else {
                     pal.inactive_tab_bg
                 };
@@ -4547,13 +4691,17 @@ impl EdgeWin11Recomp {
                     );
                 }
                 if let Some(cr) = t.close_rect {
+                    let close_hovered = self.hovered_target == EdgeHitTarget::TabClose(t.index);
+                    if close_hovered {
+                        fill_rounded_rect(&mut buf, w, h, cr, 4, pal.close_hover_bg);
+                    }
                     draw_text_rgba32(
                         &mut buf,
                         w,
                         cr.x + 4,
                         cr.y + 2,
                         "x",
-                        pal.text_muted,
+                        if close_hovered { pal.text_primary } else { pal.text_muted },
                         TextStyle::regular(11.0),
                         cr.x + cr.w,
                     );
@@ -4561,7 +4709,12 @@ impl EdgeWin11Recomp {
             }
 
             // '+' New Tab button.
-            fill_rounded_rect(&mut buf, w, h, layout.new_tab_btn, 6, pal.toolbar_btn_bg);
+            let new_tab_bg = if self.hovered_target == EdgeHitTarget::NewTabButton {
+                pal.toolbar_hover_bg
+            } else {
+                pal.toolbar_btn_bg
+            };
+            fill_rounded_rect(&mut buf, w, h, layout.new_tab_btn, 6, new_tab_bg);
             draw_text_rgba32(
                 &mut buf,
                 w,
@@ -4735,15 +4888,43 @@ impl EdgeWin11Recomp {
             layout.favorite_star_btn.x + layout.favorite_star_btn.w,
         );
 
-        // Hub buttons (Favorites, History, Downloads, Settings `...`).
+        // Hub buttons (Favorites, History, Downloads, Profile, Settings `...`).
         let fav_open = matches!(self.active_flyout, Some(ActiveFlyout::AddFavorite(_)));
         let hist_open = matches!(self.active_flyout, Some(ActiveFlyout::History(_)));
         let dl_open = matches!(self.active_flyout, Some(ActiveFlyout::Downloads(_)));
+        let prof_open = matches!(self.active_flyout, Some(ActiveFlyout::ProfileMenu));
         let menu_open = matches!(self.active_flyout, Some(ActiveFlyout::SettingsMenu));
 
-        draw_toolbar_btn(&mut buf, w, h, layout.favorites_btn, "F", true, fav_open, &pal);
-        draw_toolbar_btn(&mut buf, w, h, layout.history_btn, "T", true, hist_open, &pal);
-        draw_toolbar_btn(&mut buf, w, h, layout.downloads_btn, "D", true, dl_open, &pal);
+        draw_toolbar_btn(
+            &mut buf,
+            w,
+            h,
+            layout.favorites_btn,
+            "F",
+            true,
+            fav_open || self.hovered_target == EdgeHitTarget::FavoritesButton,
+            &pal,
+        );
+        draw_toolbar_btn(
+            &mut buf,
+            w,
+            h,
+            layout.history_btn,
+            "T",
+            true,
+            hist_open || self.hovered_target == EdgeHitTarget::HistoryButton,
+            &pal,
+        );
+        draw_toolbar_btn(
+            &mut buf,
+            w,
+            h,
+            layout.downloads_btn,
+            "D",
+            true,
+            dl_open || self.hovered_target == EdgeHitTarget::DownloadsButton,
+            &pal,
+        );
         // Active download indicator dot on Downloads button.
         if self.downloads.iter().any(|d| d.status == DownloadStatus::InProgress) {
             fill_rounded_rect(
@@ -4760,7 +4941,57 @@ impl EdgeWin11Recomp {
                 pal.accent,
             );
         }
-        draw_toolbar_btn(&mut buf, w, h, layout.settings_menu_btn, "...", true, menu_open, &pal);
+        // Circular Fluent Profile avatar button.
+        let prof_hovered = self.hovered_target == EdgeHitTarget::ProfileButton;
+        let prof_bg = if prof_open || prof_hovered {
+            pal.toolbar_hover_bg
+        } else {
+            pal.toolbar_btn_bg
+        };
+        fill_rounded_rect(&mut buf, w, h, layout.profile_btn, 14, prof_bg);
+        let avatar_rect = PxRect {
+            x: layout.profile_btn.x + 3,
+            y: layout.profile_btn.y + 3,
+            w: layout.profile_btn.w - 6,
+            h: layout.profile_btn.h - 6,
+        };
+        let avatar_col = if self.in_private {
+            [0x4B, 0x3F, 0x8A, 0xFF]
+        } else {
+            pal.accent
+        };
+        fill_rounded_rect(&mut buf, w, h, avatar_rect, 11, avatar_col);
+        if prof_open || prof_hovered {
+            stroke_rounded_rect(&mut buf, w, h, layout.profile_btn, 14, pal.accent);
+        }
+        let avatar_initial = if self.in_private {
+            "I"
+        } else if self.profile_name.starts_with('W') {
+            "W"
+        } else {
+            "P"
+        };
+        let av_tw = measure_text_px(avatar_initial, TextStyle::bold(10.0));
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            avatar_rect.x + ((avatar_rect.w - av_tw) / 2).max(2),
+            avatar_rect.y + 5,
+            avatar_initial,
+            [0xFF, 0xFF, 0xFF, 0xFF],
+            TextStyle::bold(10.0),
+            avatar_rect.x + avatar_rect.w - 1,
+        );
+        draw_toolbar_btn(
+            &mut buf,
+            w,
+            h,
+            layout.settings_menu_btn,
+            "...",
+            true,
+            menu_open || self.hovered_target == EdgeHitTarget::SettingsMenuButton,
+            &pal,
+        );
 
         // 4. Favorites bar.
         if let Some(fbar) = layout.favorites_bar_rect {
@@ -5359,6 +5590,119 @@ impl EdgeWin11Recomp {
         );
 
         match &self.active_flyout {
+            Some(ActiveFlyout::ProfileMenu) => {
+                fill_rounded_rect(buf, w, h, frect, 8, pal.card_bg);
+                stroke_rounded_rect(buf, w, h, frect, 8, pal.border);
+
+                // Profile header with avatar circle, profile name, and sync pill.
+                let av = PxRect {
+                    x: frect.x + 14,
+                    y: frect.y + 14,
+                    w: 38,
+                    h: 38,
+                };
+                let av_col = if self.in_private {
+                    [0x4B, 0x3F, 0x8A, 0xFF]
+                } else {
+                    pal.accent
+                };
+                fill_rounded_rect(buf, w, h, av, 19, av_col);
+                let init = if self.in_private {
+                    "IP"
+                } else if self.profile_name.starts_with('W') {
+                    "W"
+                } else {
+                    "P"
+                };
+                let itw = measure_text_px(init, TextStyle::bold(13.0));
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    av.x + ((av.w - itw) / 2).max(2),
+                    av.y + 11,
+                    init,
+                    [0xFF, 0xFF, 0xFF, 0xFF],
+                    TextStyle::bold(13.0),
+                    av.x + av.w - 2,
+                );
+                let title = if self.in_private {
+                    "InPrivate"
+                } else {
+                    self.profile_name.as_str()
+                };
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    frect.x + 62,
+                    frect.y + 16,
+                    title,
+                    pal.text_primary,
+                    TextStyle::bold(13.0),
+                    frect.x + frect.w - 12,
+                );
+                let sync_text = if self.in_private {
+                    "Browsing privately"
+                } else if self.profile_sync_enabled {
+                    "Sync is on"
+                } else {
+                    "Sync is paused"
+                };
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    frect.x + 62,
+                    frect.y + 36,
+                    sync_text,
+                    if self.profile_sync_enabled && !self.in_private {
+                        pal.accent
+                    } else {
+                        pal.text_muted
+                    },
+                    TextStyle::regular(11.0),
+                    frect.x + frect.w - 12,
+                );
+                draw_hline(buf, w, h, frect.x + 10, frect.y + 66, frect.w - 20, pal.border);
+
+                for (cmd_id, ir) in &layout.profile_menu_items {
+                    if self.hovered_target == EdgeHitTarget::ProfileMenuItem(*cmd_id) {
+                        fill_rounded_rect(buf, w, h, *ir, 4, pal.toolbar_hover_bg);
+                    }
+                    let label = match *cmd_id {
+                        IDM_PROFILE_TOGGLE_SYNC => {
+                            if self.profile_sync_enabled {
+                                "Pause sync"
+                            } else {
+                                "Turn on sync"
+                            }
+                        }
+                        IDM_PROFILE_SWITCH => {
+                            if self.profile_name == "Personal" {
+                                "Switch to Work profile"
+                            } else {
+                                "Switch to Personal profile"
+                            }
+                        }
+                        IDM_NEW_INPRIVATE => {
+                            if self.in_private {
+                                "Exit InPrivate mode"
+                            } else {
+                                "Browse in InPrivate"
+                            }
+                        }
+                        _ => "Manage profile settings",
+                    };
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        ir.x + 10,
+                        ir.y + 6,
+                        label,
+                        pal.text_primary,
+                        TextStyle::regular(11.5),
+                        ir.x + ir.w - 8,
+                    );
+                }
+            }
             Some(ActiveFlyout::SettingsMenu) => {
                 fill_rounded_rect(buf, w, h, frect, 8, pal.card_bg);
                 stroke_rounded_rect(buf, w, h, frect, 8, pal.border);
@@ -5380,6 +5724,10 @@ impl EdgeWin11Recomp {
                     };
                     if ir.y + ir.h > frect.y + frect.h {
                         break;
+                    }
+                    if item.id != 0 && self.hovered_target == EdgeHitTarget::SettingsMenuItem(item.id)
+                    {
+                        fill_rounded_rect(buf, w, h, ir, 4, pal.toolbar_hover_bg);
                     }
                     let (label, shortcut) = match item.text.split_once('\t') {
                         Some((l, s)) => (l, Some(s)),
@@ -5737,8 +6085,11 @@ struct EdgePalette {
     tab_strip_right: [u8; 4],
     active_tab_bg: [u8; 4],
     inactive_tab_bg: [u8; 4],
+    tab_hover_bg: [u8; 4],
     toolbar_bg: [u8; 4],
     toolbar_btn_bg: [u8; 4],
+    toolbar_hover_bg: [u8; 4],
+    close_hover_bg: [u8; 4],
     omnibox_bg: [u8; 4],
     chip_bg: [u8; 4],
     content_bg: [u8; 4],
@@ -5758,8 +6109,11 @@ impl EdgePalette {
                 tab_strip_right: [0x1D, 0x22, 0x35, 0xFF],
                 active_tab_bg: [0x33, 0x31, 0x42, 0xFF],
                 inactive_tab_bg: [0x26, 0x24, 0x34, 0xFF],
+                tab_hover_bg: [0x3B, 0x38, 0x4E, 0xFF],
                 toolbar_bg: [0x33, 0x31, 0x42, 0xFF],
                 toolbar_btn_bg: [0x3D, 0x3B, 0x4E, 0xFF],
+                toolbar_hover_bg: [0x4B, 0x48, 0x60, 0xFF],
+                close_hover_bg: [0x58, 0x54, 0x6E, 0xFF],
                 omnibox_bg: [0x22, 0x20, 0x2E, 0xFF],
                 chip_bg: [0x3C, 0x3A, 0x4D, 0xFF],
                 content_bg: [0x1B, 0x1A, 0x24, 0xFF],
@@ -5776,8 +6130,11 @@ impl EdgePalette {
                 tab_strip_right: if mica { [0x28, 0x25, 0x2E, 0xFF] } else { [0x1E, 0x1E, 0x1E, 0xFF] },
                 active_tab_bg: [0x3B, 0x3B, 0x3B, 0xFF],
                 inactive_tab_bg: [0x2B, 0x2B, 0x2B, 0xFF],
+                tab_hover_bg: [0x36, 0x36, 0x36, 0xFF],
                 toolbar_bg: [0x3B, 0x3B, 0x3B, 0xFF],
                 toolbar_btn_bg: [0x45, 0x45, 0x45, 0xFF],
+                toolbar_hover_bg: [0x52, 0x52, 0x52, 0xFF],
+                close_hover_bg: [0x5E, 0x5E, 0x5E, 0xFF],
                 omnibox_bg: [0x2B, 0x2B, 0x2B, 0xFF],
                 chip_bg: [0x44, 0x44, 0x44, 0xFF],
                 content_bg: [0x1F, 0x1F, 0x1F, 0xFF],
@@ -5794,8 +6151,11 @@ impl EdgePalette {
                 tab_strip_right: if mica { [0xEC, 0xE9, 0xF5, 0xFF] } else { [0xE8, 0xE8, 0xE8, 0xFF] },
                 active_tab_bg: [0xFF, 0xFF, 0xFF, 0xFF],
                 inactive_tab_bg: [0xDE, 0xE5, 0xEE, 0xFF],
+                tab_hover_bg: [0xEA, 0xF0, 0xF7, 0xFF],
                 toolbar_bg: [0xFF, 0xFF, 0xFF, 0xFF],
                 toolbar_btn_bg: [0xF3, 0xF4, 0xF6, 0xFF],
+                toolbar_hover_bg: [0xE5, 0xE9, 0xF0, 0xFF],
+                close_hover_bg: [0xD4, 0xDA, 0xE2, 0xFF],
                 omnibox_bg: [0xF3, 0xF5, 0xF8, 0xFF],
                 chip_bg: [0xF3, 0xF4, 0xF6, 0xFF],
                 content_bg: [0xF7, 0xF9, 0xFC, 0xFF],
@@ -6728,5 +7088,71 @@ mod tests {
         assert!(edge.handle_dialog_control_click(IDOK));
         assert_eq!(edge.cookies_cleared_count, 1);
         assert_eq!(edge.cache_cleared_count, 1);
+    }
+
+    #[test]
+    fn tab_hover_middle_click_close_and_profile_menu() {
+        let mut edge = EdgeWin11Recomp::new();
+        edge.new_tab("https://github.com");
+        edge.new_tab("https://learn.microsoft.com");
+        let w = 1024;
+        let h = 640;
+
+        let fb_idle = edge.render_rgba32(w, h);
+        let lay = edge.compute_layout(w, h);
+        assert_eq!(lay.tabs.len(), 3);
+
+        // Hover inactive tab 0 -> updates hovered_target and changes rendered frame.
+        let t0 = lay.tabs[0];
+        assert!(edge.handle_mouse_move(t0.rect.x + 12, t0.rect.y + 12, w, h));
+        assert_eq!(edge.hovered_target, EdgeHitTarget::Tab(0));
+        let fb_tab_hover = edge.render_rgba32(w, h);
+        assert_ne!(fb_idle, fb_tab_hover);
+
+        // Hover tab 0 close button -> renders close hover pill.
+        let cr0 = t0.close_rect.expect("unpinned tab close rect");
+        assert!(edge.handle_mouse_move(cr0.x + 4, cr0.y + 4, w, h));
+        assert_eq!(edge.hovered_target, EdgeHitTarget::TabClose(0));
+        let fb_close_hover = edge.render_rgba32(w, h);
+        assert_ne!(fb_tab_hover, fb_close_hover);
+
+        // Middle-click tab 1 closes it directly.
+        let t1 = lay.tabs[1];
+        assert!(edge.handle_middle_click(t1.rect.x + 20, t1.rect.y + 12, w, h));
+        assert_eq!(edge.tabs.len(), 2);
+
+        // Click Profile avatar button -> opens ProfileMenu flyout and diffs frame.
+        let lay2 = edge.compute_layout(w, h);
+        let pb = lay2.profile_btn;
+        assert_eq!(edge.hit_test(pb.x + 10, pb.y + 10, w, h), EdgeHitTarget::ProfileButton);
+        assert!(edge.handle_click(pb.x + 10, pb.y + 10, w, h));
+        assert!(matches!(edge.active_flyout, Some(ActiveFlyout::ProfileMenu)));
+        let fb_profile = edge.render_rgba32(w, h);
+        assert_ne!(fb_idle, fb_profile);
+
+        // Toggle sync via ProfileMenu item click.
+        assert!(edge.profile_sync_enabled);
+        let lay3 = edge.compute_layout(w, h);
+        let (_, sync_r) = lay3
+            .profile_menu_items
+            .iter()
+            .copied()
+            .find(|(id, _)| *id == IDM_PROFILE_TOGGLE_SYNC)
+            .expect("sync menu item");
+        assert!(edge.handle_click(sync_r.x + 10, sync_r.y + 8, w, h));
+        assert!(!edge.profile_sync_enabled);
+        assert!(edge.active_flyout.is_none());
+
+        // Re-open ProfileMenu and switch to Work profile.
+        assert!(edge.handle_click(pb.x + 10, pb.y + 10, w, h));
+        let lay4 = edge.compute_layout(w, h);
+        let (_, switch_r) = lay4
+            .profile_menu_items
+            .iter()
+            .copied()
+            .find(|(id, _)| *id == IDM_PROFILE_SWITCH)
+            .expect("switch profile item");
+        assert!(edge.handle_click(switch_r.x + 10, switch_r.y + 8, w, h));
+        assert_eq!(edge.profile_name, "Work");
     }
 }
