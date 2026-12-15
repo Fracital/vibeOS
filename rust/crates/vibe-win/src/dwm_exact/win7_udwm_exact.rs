@@ -1627,20 +1627,23 @@ fn draw_win7_caption_capsule(
         if let Some((rgba, sw, sh)) = min_sprite {
             blit_rgba32_sprite(out, rgba, sw, sh, metrics.min_btn, draw_rect);
         } else {
-            draw_win7_button_glyph(out, metrics.min_btn, draw_rect, 0, spec.active, spec.maximized);
+            let min_active = spec.active && spec.buttons.minimize != ButtonState::Disabled;
+            draw_win7_button_glyph(out, metrics.min_btn, draw_rect, 0, min_active, spec.maximized);
         }
     }
     if spec.has_maximize {
         if let Some((rgba, sw, sh)) = max_sprite {
             blit_rgba32_sprite(out, rgba, sw, sh, metrics.max_btn, draw_rect);
         } else {
-            draw_win7_button_glyph(out, metrics.max_btn, draw_rect, 1, spec.active, spec.maximized);
+            let max_active = spec.active && spec.buttons.maximize != ButtonState::Disabled;
+            draw_win7_button_glyph(out, metrics.max_btn, draw_rect, 1, max_active, spec.maximized);
         }
     }
     if let Some((rgba, sw, sh)) = close_sprite {
         blit_rgba32_sprite(out, rgba, sw, sh, metrics.close_btn, draw_rect);
     } else {
-        draw_win7_button_glyph(out, metrics.close_btn, draw_rect, 2, spec.active, spec.maximized);
+        let close_active = spec.active && spec.buttons.close != ButtonState::Disabled;
+        draw_win7_button_glyph(out, metrics.close_btn, draw_rect, 2, close_active, spec.maximized);
     }
 }
 

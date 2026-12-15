@@ -1170,64 +1170,147 @@ pub fn DwmDefWindowProc(
         WM_NCMOUSEMOVE => {
             let ht = wparam as LRESULT;
             let prev = win.buttons;
-            win.buttons.minimize = if ht == HTMINBUTTON && win.has_minimize {
-                CaptionButtonState::Hover
-            } else {
-                CaptionButtonState::Normal
+            let next_state = |cur: CaptionButtonState, btn_ht: LRESULT, present: bool| {
+                if cur == CaptionButtonState::Disabled {
+                    return CaptionButtonState::Disabled;
+                }
+                if !present {
+                    return CaptionButtonState::Normal;
+                }
+                if let Some(cap) = win.captured_caption_button {
+                    // While a caption button is captured, dragging outside cancels Pressed
+                    // and sibling buttons do not enter Hover; dragging back restores Pressed.
+                    if cap == btn_ht && ht == btn_ht {
+                        CaptionButtonState::Pressed
+                    } else {
+                        CaptionButtonState::Normal
+                    }
+                } else if ht == btn_ht {
+                    CaptionButtonState::Hover
+                } else {
+                    CaptionButtonState::Normal
+                }
             };
-            win.buttons.maximize = if ht == HTMAXBUTTON && win.has_maximize {
-                CaptionButtonState::Hover
-            } else {
-                CaptionButtonState::Normal
-            };
-            win.buttons.close = if ht == HTCLOSE {
-                CaptionButtonState::Hover
-            } else {
-                CaptionButtonState::Normal
-            };
+            win.buttons.minimize = next_state(win.buttons.minimize, HTMINBUTTON, win.has_minimize);
+            win.buttons.maximize = next_state(win.buttons.maximize, HTMAXBUTTON, win.has_maximize);
+            win.buttons.close = next_state(win.buttons.close, HTCLOSE, true);
             if win.buttons != prev {
                 win.mark_dirty(metrics.caption_button_bounds_screen);
             }
-            matches!(ht, HTMINBUTTON | HTMAXBUTTON | HTCLOSE)
+            win.captured_caption_button.is_some()
+                || matches!(ht, HTMINBUTTON | HTMAXBUTTON | HTCLOSE)
         }
         WM_NCLBUTTONDOWN => {
             let ht = wparam as LRESULT;
-            let handled = match ht {
-                HTMINBUTTON if win.has_minimize => {
-                    win.buttons.minimize = CaptionButtonState::Pressed;
-                    true
+            win.last_activated_caption_button = None;
+            let prev = win.buttons;
+            let mut captured = None;
+            match ht {
+                HTMINBUTTON
+                    if win.has_minimize && win.buttons.minimize != CaptionButtonState::Disabled =>
+                {
+                    captured = Some(HTMINBUTTON);
                 }
-                HTMAXBUTTON if win.has_maximize => {
-                    win.buttons.maximize = CaptionButtonState::Pressed;
-                    true
+                HTMAXBUTTON
+                    if win.has_maximize && win.buttons.maximize != CaptionButtonState::Disabled =>
+                {
+                    captured = Some(HTMAXBUTTON);
                 }
-                HTCLOSE => {
-                    win.buttons.close = CaptionButtonState::Pressed;
-                    true
+                HTCLOSE if win.buttons.close != CaptionButtonState::Disabled => {
+                    captured = Some(HTCLOSE);
                 }
-                _ => false,
-            };
-            if handled {
-                win.mark_dirty(metrics.caption_button_bounds_screen);
+                _ => {}
             }
-            handled
+            win.captured_caption_button = captured;
+            if let Some(cap) = captured {
+                if win.buttons.minimize != CaptionButtonState::Disabled {
+                    win.buttons.minimize = if cap == HTMINBUTTON {
+                        CaptionButtonState::Pressed
+                    } else {
+                        CaptionButtonState::Normal
+                    };
+                }
+                if win.buttons.maximize != CaptionButtonState::Disabled {
+                    win.buttons.maximize = if cap == HTMAXBUTTON {
+                        CaptionButtonState::Pressed
+                    } else {
+                        CaptionButtonState::Normal
+                    };
+                }
+                if win.buttons.close != CaptionButtonState::Disabled {
+                    win.buttons.close = if cap == HTCLOSE {
+                        CaptionButtonState::Pressed
+                    } else {
+                        CaptionButtonState::Normal
+                    };
+                }
+                if win.buttons != prev {
+                    win.mark_dirty(metrics.caption_button_bounds_screen);
+                }
+                true
+            } else {
+                false
+            }
         }
         WM_NCLBUTTONUP => {
             let ht = wparam as LRESULT;
             let prev = win.buttons;
-            win.buttons.minimize = CaptionButtonState::Normal;
-            win.buttons.maximize = CaptionButtonState::Normal;
-            win.buttons.close = CaptionButtonState::Normal;
+            let captured = win.captured_caption_button.take();
+            let activated = match captured {
+                Some(HTMINBUTTON)
+                    if ht == HTMINBUTTON
+                        && win.has_minimize
+                        && win.buttons.minimize != CaptionButtonState::Disabled =>
+                {
+                    true
+                }
+                Some(HTMAXBUTTON)
+                    if ht == HTMAXBUTTON
+                        && win.has_maximize
+                        && win.buttons.maximize != CaptionButtonState::Disabled =>
+                {
+                    true
+                }
+                Some(HTCLOSE)
+                    if ht == HTCLOSE && win.buttons.close != CaptionButtonState::Disabled =>
+                {
+                    true
+                }
+                _ => false,
+            };
+            win.last_activated_caption_button = if activated { Some(ht) } else { None };
+            *pl_result = if activated { ht } else { 0 };
+
+            let release_state = |cur: CaptionButtonState, btn_ht: LRESULT, present: bool| {
+                if cur == CaptionButtonState::Disabled {
+                    CaptionButtonState::Disabled
+                } else if present && ht == btn_ht {
+                    CaptionButtonState::Hover
+                } else {
+                    CaptionButtonState::Normal
+                }
+            };
+            win.buttons.minimize =
+                release_state(win.buttons.minimize, HTMINBUTTON, win.has_minimize);
+            win.buttons.maximize =
+                release_state(win.buttons.maximize, HTMAXBUTTON, win.has_maximize);
+            win.buttons.close = release_state(win.buttons.close, HTCLOSE, true);
             if win.buttons != prev {
                 win.mark_dirty(metrics.caption_button_bounds_screen);
             }
-            matches!(ht, HTMINBUTTON | HTMAXBUTTON | HTCLOSE)
+            activated
         }
         WM_NCMOUSELEAVE => {
             let prev = win.buttons;
-            win.buttons.minimize = CaptionButtonState::Normal;
-            win.buttons.maximize = CaptionButtonState::Normal;
-            win.buttons.close = CaptionButtonState::Normal;
+            if win.buttons.minimize != CaptionButtonState::Disabled {
+                win.buttons.minimize = CaptionButtonState::Normal;
+            }
+            if win.buttons.maximize != CaptionButtonState::Disabled {
+                win.buttons.maximize = CaptionButtonState::Normal;
+            }
+            if win.buttons.close != CaptionButtonState::Disabled {
+                win.buttons.close = CaptionButtonState::Normal;
+            }
             if win.buttons != prev {
                 win.mark_dirty(metrics.caption_button_bounds_screen);
             }

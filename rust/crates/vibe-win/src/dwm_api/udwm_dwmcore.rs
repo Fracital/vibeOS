@@ -981,6 +981,10 @@ pub struct CTopLevelWindow {
     pub has_maximize: bool,
     pub z_order: i32,
     pub buttons: CaptionButtons,
+    /// Hit-test code (`HTMINBUTTON` / `HTMAXBUTTON` / `HTCLOSE`) currently captured on mousedown.
+    pub captured_caption_button: Option<isize>,
+    /// Hit-test code fired on the most recent matching `WM_NCLBUTTONUP` (never set on mousedown).
+    pub last_activated_caption_button: Option<isize>,
 
     // Standard DWMWA_* attributes (1..=38).
     pub nc_rendering_policy: u32,
@@ -1035,6 +1039,8 @@ impl CTopLevelWindow {
             has_maximize: true,
             z_order: 0,
             buttons: CaptionButtons::default(),
+            captured_caption_button: None,
+            last_activated_caption_button: None,
             nc_rendering_policy: 0, // DWMNCRP_USEWINDOWSTYLE
             transitions_force_disabled: false,
             allow_nc_paint: true,

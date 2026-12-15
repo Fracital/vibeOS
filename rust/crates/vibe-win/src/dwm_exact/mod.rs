@@ -23,7 +23,8 @@ pub use aero_blur::{
     box_blur_3pass_dirty, box_radii_for_sigma, win7_glass_reflection_streak,
 };
 pub use udwm_frame::{
-    ButtonState, CaptionButtonStates, DwmStyle, FrameMetrics, Win31FrameMetrics, WindowFrameSpec,
+    ButtonState, CaptionButtonAction, CaptionButtonController, CaptionButtonId,
+    CaptionButtonStates, DwmStyle, FrameMetrics, Win31FrameMetrics, WindowFrameSpec,
     render_acrylic_frame, render_aero_frame, render_classic_frame, render_mica_frame,
     render_win31_frame, render_window_frame,
 };
@@ -242,10 +243,15 @@ mod tests {
         assert_eq!(m.corner_radius_top, 8);
         assert_eq!(m.corner_radius_bottom, 8);
         assert_eq!(m.min_btn.w, 46);
-        assert_eq!(m.min_btn.h, 32);
+        assert_eq!(m.min_btn.h, 31);
         assert_eq!(m.max_btn.w, 46);
         assert_eq!(m.close_btn.w, 46);
-        assert_eq!(m.close_btn.h, 32);
+        assert_eq!(m.close_btn.h, 31);
+        assert_eq!(m.close_btn.bottom(), m.client_rect.y);
+
+        // Maximized Win 11 frame drops 1px border so caption buttons span the full 32px height.
+        let m_max = FrameMetrics::for_style(DwmStyle::Mica11, bounds, true);
+        assert_eq!(m_max.close_btn.h, 32);
 
         // Outside 8px rounded top-left corner stays untouched wallpaper.
         assert_eq!(out.get_pixel(bounds.x, bounds.y), wp.get_pixel(bounds.x, bounds.y));
@@ -268,7 +274,8 @@ mod tests {
         let spec = WindowFrameSpec::win10_acrylic(Rect::new(10, 10, 200, 120), true, true);
         let m = render_acrylic_frame(&bg, &mut out, &spec, None, &mut scratch);
         assert_eq!(m.close_btn.w, 46);
-        assert_eq!(m.close_btn.h, 32);
+        assert_eq!(m.close_btn.h, 31);
+        assert_eq!(m.close_btn.bottom(), m.client_rect.y);
 
         // Procedural noise grain must produce subtle non-zero pixel-to-pixel variation.
         let mut distinct = 0u32;
@@ -356,7 +363,8 @@ mod tests {
         assert_eq!(m10.border_left, 1);
         assert_eq!(m10.titlebar_height, 32);
         assert_eq!(m10.close_btn.w, 46);
-        assert_eq!(m10.close_btn.h, 32);
+        assert_eq!(m10.close_btn.h, 31);
+        assert_eq!(m10.close_btn.bottom(), m10.client_rect.y);
         assert_eq!(
             FrameMetrics::icon_rect(DwmStyle::Acrylic10, bounds, false),
             Rect::new(bounds.x + 8, bounds.y + 8, 16, 16)
@@ -367,5 +375,280 @@ mod tests {
         let spec10_in = WindowFrameSpec::win10_acrylic(bounds, false, false);
         render_acrylic_frame(&bg, &mut out10_in, &spec10_in, None, &mut scratch);
         assert_eq!(out10_in.get_pixel(bounds.x, bounds.y), Rgba8::new(0xaa, 0xaa, 0xaa, 255));
+    }
+
+    #[test]
+    fn caption_buttons_mouseup_only_activation_and_drag_out_cancel_all_styles() {
+        let bounds = Rect::new(20, 20, 320, 200);
+        for style in [
+            DwmStyle::Classic,
+            DwmStyle::AeroGlass7,
+            DwmStyle::Acrylic10,
+            DwmStyle::Mica11,
+        ] {
+            let m = FrameMetrics::for_style(style, bounds, false);
+            let min_pt = (m.min_btn.x + m.min_btn.w / 2, m.min_btn.y + m.min_btn.h / 2);
+            let max_pt = (m.max_btn.x + m.max_btn.w / 2, m.max_btn.y + m.max_btn.h / 2);
+            let close_pt = (
+                m.close_btn.x + m.close_btn.w / 2,
+                m.close_btn.y + m.close_btn.h / 2,
+            );
+            let outside_pt = (bounds.x + 12, bounds.y + 12);
+
+            let hit = |pt: (i32, i32)| m.hit_test_caption_button(pt.0, pt.1, true, true);
+            assert_eq!(hit(min_pt), Some(CaptionButtonId::Minimize));
+            assert_eq!(hit(max_pt), Some(CaptionButtonId::Maximize));
+            assert_eq!(hit(close_pt), Some(CaptionButtonId::Close));
+            assert_eq!(hit(outside_pt), None);
+
+            let mut ctrl = CaptionButtonController::new();
+
+            // Hover Close -> Hover state, no capture.
+            assert!(ctrl.on_mouse_move(hit(close_pt)));
+            assert_eq!(ctrl.states.close, ButtonState::Hover);
+            assert_eq!(ctrl.states.maximize, ButtonState::Normal);
+            assert_eq!(ctrl.states.minimize, ButtonState::Normal);
+
+            // Mousedown on Close -> Pressed state, NO action fired on mousedown.
+            assert_eq!(ctrl.on_mouse_down(hit(close_pt)), None);
+            assert_eq!(ctrl.states.close, ButtonState::Pressed);
+            assert_eq!(ctrl.captured, Some(CaptionButtonId::Close));
+
+            // Drag outside onto titlebar -> Pressed canceled, no sibling hovered.
+            assert!(ctrl.on_mouse_move(hit(outside_pt)));
+            assert_eq!(ctrl.states.close, ButtonState::Normal);
+            assert_eq!(ctrl.states.maximize, ButtonState::Normal);
+
+            // Drag onto Maximize while still holding Close -> Maximize does NOT hover.
+            ctrl.on_mouse_move(hit(max_pt));
+            assert_eq!(ctrl.states.close, ButtonState::Normal);
+            assert_eq!(ctrl.states.maximize, ButtonState::Normal);
+
+            // Release over Maximize (outside captured Close) -> NO action fired.
+            assert_eq!(ctrl.on_mouse_up(hit(max_pt), false), None);
+            assert_eq!(ctrl.captured, None);
+            assert_eq!(ctrl.states.maximize, ButtonState::Hover);
+
+            // Press Close, drag outside, drag back inside, release inside -> fires Close.
+            assert_eq!(ctrl.on_mouse_down(hit(close_pt)), None);
+            assert_eq!(ctrl.states.close, ButtonState::Pressed);
+            ctrl.on_mouse_move(hit(outside_pt));
+            assert_eq!(ctrl.states.close, ButtonState::Normal);
+            ctrl.on_mouse_move(hit(close_pt));
+            assert_eq!(ctrl.states.close, ButtonState::Pressed);
+            assert_eq!(
+                ctrl.on_mouse_up(hit(close_pt), false),
+                Some(CaptionButtonAction::Close)
+            );
+            assert_eq!(ctrl.states.close, ButtonState::Hover);
+
+            // Maximize vs Restore action based on maximized flag.
+            assert_eq!(ctrl.on_mouse_down(hit(max_pt)), None);
+            assert_eq!(
+                ctrl.on_mouse_up(hit(max_pt), false),
+                Some(CaptionButtonAction::Maximize)
+            );
+            assert_eq!(ctrl.on_mouse_down(hit(max_pt)), None);
+            assert_eq!(
+                ctrl.on_mouse_up(hit(max_pt), true),
+                Some(CaptionButtonAction::Restore)
+            );
+
+            // Minimize mouseup activation.
+            assert_eq!(ctrl.on_mouse_down(hit(min_pt)), None);
+            assert_eq!(
+                ctrl.on_mouse_up(hit(min_pt), false),
+                Some(CaptionButtonAction::Minimize)
+            );
+
+            // Disabled button ignores hover, press, and release.
+            ctrl.set_disabled(CaptionButtonId::Maximize, true);
+            ctrl.on_mouse_move(hit(max_pt));
+            assert_eq!(ctrl.states.maximize, ButtonState::Disabled);
+            assert_eq!(ctrl.on_mouse_down(hit(max_pt)), None);
+            assert_eq!(ctrl.states.maximize, ButtonState::Disabled);
+            assert_eq!(ctrl.on_mouse_up(hit(max_pt), false), None);
+            assert_eq!(ctrl.states.maximize, ButtonState::Disabled);
+        }
+
+        // Win 3.1 hit-testing and mouseup-only activation for min/max buttons.
+        let m31 = Win31FrameMetrics::compute(bounds, false);
+        let min31 = (m31.min_btn.x + 9, m31.min_btn.y + 9);
+        let max31 = (m31.max_btn.x + 9, m31.max_btn.y + 9);
+        assert_eq!(
+            m31.hit_test_caption_button(min31.0, min31.1, true, true),
+            Some(CaptionButtonId::Minimize)
+        );
+        assert_eq!(
+            m31.hit_test_caption_button(max31.0, max31.1, true, true),
+            Some(CaptionButtonId::Maximize)
+        );
+        let mut ctrl31 = CaptionButtonController::new();
+        assert_eq!(
+            ctrl31.on_mouse_down(m31.hit_test_caption_button(max31.0, max31.1, true, true)),
+            None
+        );
+        assert_eq!(ctrl31.states.maximize, ButtonState::Pressed);
+        ctrl31.on_mouse_move(None);
+        assert_eq!(ctrl31.states.maximize, ButtonState::Normal);
+        assert_eq!(ctrl31.on_mouse_up(None, false), None);
+    }
+
+    #[test]
+    fn caption_glyphs_centered_zero_off_by_one_and_rgba32_state_diffs() {
+        let bounds = Rect::new(20, 20, 320, 200);
+        let bg = Surface::new(360, 240, Rgba8::new(36, 78, 128, 255));
+        let mut scratch = BlurScratch::new();
+
+        // Helper: find horizontal bounding box of pixels differing from a uniform background
+        // inside a button interior (inset by `pad` pixels from edges).
+        let glyph_x_bounds = |surf: &Surface, btn: Rect, pad: i32, predicate: &dyn Fn(Rgba8) -> bool| -> (i32, i32) {
+            let mut min_x = i32::MAX;
+            let mut max_x = i32::MIN;
+            for y in (btn.y + pad)..(btn.bottom() - pad) {
+                for x in (btn.x + pad)..(btn.right() - pad) {
+                    if predicate(surf.get_pixel(x, y)) {
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                    }
+                }
+            }
+            (min_x, max_x)
+        };
+
+        // 1. Win10/11 Modern MDL2 glyphs on hovered Close (#E81123) and normal Min/Max/Restore.
+        for (style, maximized) in [
+            (DwmStyle::Acrylic10, false),
+            (DwmStyle::Acrylic10, true),
+            (DwmStyle::Mica11, false),
+            (DwmStyle::Mica11, true),
+        ] {
+            let mut spec_norm = if style == DwmStyle::Mica11 {
+                WindowFrameSpec::win11_mica(bounds, true, false)
+            } else {
+                WindowFrameSpec::win10_acrylic(bounds, true, false)
+            };
+            spec_norm.maximized = maximized;
+
+            let mut spec_hover = spec_norm;
+            spec_hover.buttons.close = ButtonState::Hover;
+            spec_hover.buttons.minimize = ButtonState::Hover;
+
+            let mut spec_press = spec_norm;
+            spec_press.buttons.close = ButtonState::Pressed;
+
+            let mut out_norm = bg.clone();
+            let mut out_hover = bg.clone();
+            let mut out_press = bg.clone();
+            let m = render_window_frame(style, &bg, &mut out_norm, &spec_norm, None, &mut scratch);
+            render_window_frame(style, &bg, &mut out_hover, &spec_hover, None, &mut scratch);
+            render_window_frame(style, &bg, &mut out_press, &spec_press, None, &mut scratch);
+
+            // Distinct RGBA32 buffers across Normal, Hover, Pressed.
+            assert_ne!(out_norm.pixels, out_hover.pixels);
+            assert_ne!(out_hover.pixels, out_press.pixels);
+            assert_ne!(out_norm.pixels, out_press.pixels);
+
+            // Exact #E81123 Close hover and #F1707A Close pressed interior pixels.
+            assert_eq!(
+                out_hover.get_pixel(m.close_btn.x + 6, m.close_btn.y + 15),
+                Rgba8::new(0xe8, 0x11, 0x23, 255)
+            );
+            assert_eq!(
+                out_press.get_pixel(m.close_btn.x + 6, m.close_btn.y + 15),
+                Rgba8::new(0xf1, 0x70, 0x7a, 255)
+            );
+
+            // Close white X glyph centered horizontally inside 46px button (exact 0px skew).
+            let (cx0, cx1) = glyph_x_bounds(&out_hover, m.close_btn, 2, &|px| {
+                px.r > 240 && px.g > 240 && px.b > 240
+            });
+            let left_margin = cx0 - m.close_btn.x;
+            let right_margin = (m.close_btn.right() - 1) - cx1;
+            assert_eq!(
+                left_margin, right_margin,
+                "Modern Close X must be centered with 0px skew: left={left_margin}, right={right_margin}"
+            );
+        }
+
+        // 2. Win7 Aero pill: Normal vs Hover vs Pressed + Restore double-box + symmetric Close X.
+        let mut aero_norm = WindowFrameSpec::win7_default(bounds, true);
+        let mut aero_hover = aero_norm;
+        aero_hover.buttons.close = ButtonState::Hover;
+        aero_hover.buttons.minimize = ButtonState::Hover;
+        let mut aero_press = aero_norm;
+        aero_press.buttons.close = ButtonState::Pressed;
+        aero_norm.maximized = false;
+        let mut aero_restore = aero_norm;
+        aero_restore.maximized = true;
+
+        let mut out_a_norm = bg.clone();
+        let mut out_a_hover = bg.clone();
+        let mut out_a_press = bg.clone();
+        let mut out_a_rest = bg.clone();
+        let ma = render_aero_frame(&bg, &mut out_a_norm, &aero_norm, None, &mut scratch);
+        render_aero_frame(&bg, &mut out_a_hover, &aero_hover, None, &mut scratch);
+        render_aero_frame(&bg, &mut out_a_press, &aero_press, None, &mut scratch);
+        render_aero_frame(&bg, &mut out_a_rest, &aero_restore, None, &mut scratch);
+
+        assert_ne!(out_a_norm.pixels, out_a_hover.pixels);
+        assert_ne!(out_a_hover.pixels, out_a_press.pixels);
+        assert_ne!(out_a_norm.pixels, out_a_rest.pixels);
+
+        // Aero Close X (9px wide inside 49px button -> 20px left, 20px right: exact 0px skew).
+        let (ax0, ax1) = glyph_x_bounds(&out_a_press, ma.close_btn, 2, &|px| {
+            px.r > 235 && px.g > 235 && px.b > 235
+        });
+        let a_left = ax0 - ma.close_btn.x;
+        let a_right = (ma.close_btn.right() - 1) - ax1;
+        assert_eq!(
+            a_left, a_right,
+            "Win7 Aero Close X must be centered with 0px skew: left={a_left}, right={a_right}"
+        );
+
+        // 3. Classic Win95/98/ME/2K Marlett glyph centering for Min (`_`), Restore, and Close (`X`).
+        let mut cls_norm = WindowFrameSpec::win7_default(bounds, true);
+        let mut cls_max = cls_norm;
+        cls_max.maximized = true;
+        let mut cls_press = cls_norm;
+        cls_press.buttons.close = ButtonState::Pressed;
+        let mut cls_dis = cls_norm;
+        cls_dis.buttons.maximize = ButtonState::Disabled;
+
+        let mut out_c_norm = bg.clone();
+        let mut out_c_max = bg.clone();
+        let mut out_c_press = bg.clone();
+        let mut out_c_dis = bg.clone();
+        let mc = render_classic_frame(&mut out_c_norm, &cls_norm, None);
+        let mc_max = render_classic_frame(&mut out_c_max, &cls_max, None);
+        render_classic_frame(&mut out_c_press, &cls_press, None);
+        render_classic_frame(&mut out_c_dis, &cls_dis, None);
+
+        assert_ne!(out_c_norm.pixels, out_c_press.pixels);
+        assert_ne!(out_c_norm.pixels, out_c_dis.pixels);
+        assert_ne!(out_c_norm.pixels, out_c_max.pixels);
+
+        let is_black = |px: Rgba8| px == Rgba8::new(0, 0, 0, 255);
+        // Classic Minimize 6px bar inside 16px button -> 5px left, 5px right.
+        let (mn0, mn1) = glyph_x_bounds(&out_c_norm, mc.min_btn, 2, &is_black);
+        assert_eq!(mn0 - mc.min_btn.x, (mc.min_btn.right() - 1) - mn1);
+        // Classic Restore 8px double-box inside 16px button -> 4px left, 4px right.
+        let (rs0, rs1) = glyph_x_bounds(&out_c_max, mc_max.max_btn, 2, &is_black);
+        assert_eq!(rs0 - mc_max.max_btn.x, (mc_max.max_btn.right() - 1) - rs1);
+
+        // 4. Win 3.1: Normal vs Pressed vs Maximized (double-triangle Restore) RGBA32 diffs.
+        let mut out_31_norm = bg.clone();
+        let mut out_31_press = bg.clone();
+        let mut out_31_rest = bg.clone();
+        cls_norm.maximized = false;
+        let mut w31_press = cls_norm;
+        w31_press.buttons.maximize = ButtonState::Pressed;
+        let mut w31_rest = cls_norm;
+        w31_rest.maximized = true;
+        render_win31_frame(&mut out_31_norm, &cls_norm, None);
+        render_win31_frame(&mut out_31_press, &w31_press, None);
+        render_win31_frame(&mut out_31_rest, &w31_rest, None);
+        assert_ne!(out_31_norm.pixels, out_31_press.pixels);
+        assert_ne!(out_31_norm.pixels, out_31_rest.pixels);
     }
 }

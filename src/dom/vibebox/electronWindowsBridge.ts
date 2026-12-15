@@ -606,27 +606,31 @@ export function resolveEditionCursorCssVars(editionId: number): Promise<EditionC
 	const fallback = defaultEditionCursorCssVars(editionId);
 	const pending = (async (): Promise<EditionCursorCssVars> => {
 		if (typeof fetch !== 'function') return fallback;
-		const [arrow, ibeam, hand, sizens, sizewe, sizenwse, sizenesw, wait] = await Promise.all([
-			resolveSystemCursorCss(eraSet, 'arrow', 'default'),
-			resolveSystemCursorCss(eraSet, 'ibeam', 'text'),
-			resolveSystemCursorCss(eraSet, 'hand', 'pointer'),
-			resolveSystemCursorCss(eraSet, 'sizens', 'ns-resize'),
-			resolveSystemCursorCss(eraSet, 'sizewe', 'ew-resize'),
-			resolveSystemCursorCss(eraSet, 'sizenwse', 'nwse-resize'),
-			resolveSystemCursorCss(eraSet, 'sizenesw', 'nesw-resize'),
-			resolveSystemCursorCss(eraSet, 'wait', 'wait'),
-		]);
-		return {
-			eraSet,
-			arrow: arrow === 'default' ? fallback.arrow : arrow,
-			ibeam: ibeam === 'text' ? fallback.ibeam : ibeam,
-			hand: hand === 'pointer' ? fallback.hand : hand,
-			sizens: sizens === 'ns-resize' ? fallback.sizens : sizens,
-			sizewe: sizewe === 'ew-resize' ? fallback.sizewe : sizewe,
-			sizenwse: sizenwse === 'nwse-resize' ? fallback.sizenwse : sizenwse,
-			sizenesw: sizenesw === 'nesw-resize' ? fallback.sizenesw : sizenesw,
-			wait: wait === 'wait' ? fallback.wait : wait,
-		};
+		try {
+			const [arrow, ibeam, hand, sizens, sizewe, sizenwse, sizenesw, wait] = await Promise.all([
+				resolveSystemCursorCss(eraSet, 'arrow', 'default'),
+				resolveSystemCursorCss(eraSet, 'ibeam', 'text'),
+				resolveSystemCursorCss(eraSet, 'hand', 'pointer'),
+				resolveSystemCursorCss(eraSet, 'sizens', 'ns-resize'),
+				resolveSystemCursorCss(eraSet, 'sizewe', 'ew-resize'),
+				resolveSystemCursorCss(eraSet, 'sizenwse', 'nwse-resize'),
+				resolveSystemCursorCss(eraSet, 'sizenesw', 'nesw-resize'),
+				resolveSystemCursorCss(eraSet, 'wait', 'wait'),
+			]);
+			return {
+				eraSet,
+				arrow: arrow === 'default' ? fallback.arrow : arrow,
+				ibeam: ibeam === 'text' ? fallback.ibeam : ibeam,
+				hand: hand === 'pointer' ? fallback.hand : hand,
+				sizens: sizens === 'ns-resize' ? fallback.sizens : sizens,
+				sizewe: sizewe === 'ew-resize' ? fallback.sizewe : sizewe,
+				sizenwse: sizenwse === 'nwse-resize' ? fallback.sizenwse : sizenwse,
+				sizenesw: sizenesw === 'nesw-resize' ? fallback.sizenesw : sizenesw,
+				wait: wait === 'wait' ? fallback.wait : wait,
+			};
+		} catch {
+			return fallback;
+		}
 	})();
 	editionCursorVarsCache.set(eraSet, pending);
 	return pending;
@@ -688,8 +692,24 @@ export function injectWindowsCursorIntoIframe(
 	}
 }
 
+export type ElectronWindowsSoundEventKind =
+	| 'open'
+	| 'close'
+	| 'minimize'
+	| 'maximize'
+	| 'restore'
+	| 'error';
+
+export interface ElectronWindowsSoundEvent {
+	readonly kind: ElectronWindowsSoundEventKind;
+	readonly appId: ElectronWindowsAppId;
+	readonly editionId: number;
+}
+
 export interface ElectronWindowsHostOptions {
 	onWindowChange?: (windows: readonly ElectronWindowsHandle[]) => void;
+	onSoundEvent?: (event: ElectronWindowsSoundEvent) => void;
+	onClipboardCopy?: (text: string, appId: ElectronWindowsAppId) => void;
 	cursor?: RustCursor | null;
 	hotResumeTable?: HotResumeHandleTable | null;
 	launchElectronApp?: (
@@ -1886,6 +1906,17 @@ function isTextInputTarget(target: EventTarget | null): boolean {
 	return false;
 }
 
+function isLinkTarget(target: EventTarget | null): boolean {
+	if (!target || typeof target !== 'object') return false;
+	const el = target as Partial<HTMLElement>;
+	const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+	if (tag === 'A') return true;
+	if (typeof el.getAttribute === 'function' && el.getAttribute('role') === 'link') {
+		return true;
+	}
+	return false;
+}
+
 const ELECTRON_IFRAME_ALLOW = 'clipboard-read; clipboard-write; fullscreen';
 
 /**
@@ -2034,8 +2065,13 @@ export class ElectronWindowsHost {
 		if (!host || host.disposed) {
 			host = new ElectronWindowsHost(container, options);
 			ElectronWindowsHost.hostsByContainer.set(container, host);
-		} else if (options?.cursor && !host.externalCursor) {
-			host.setCursor(options.cursor);
+		} else {
+			if (options?.cursor && !host.externalCursor) {
+				host.setCursor(options.cursor);
+			}
+			if (options?.hotResumeTable && !host.hotResumeTable) {
+				host.setHotResumeHandleTable(options.hotResumeTable);
+			}
 		}
 		return host.openApp(appId, editionId);
 	}
@@ -2051,8 +2087,13 @@ export class ElectronWindowsHost {
 		if (!host || host.disposed) {
 			host = new ElectronWindowsHost(container, options);
 			ElectronWindowsHost.hostsByContainer.set(container, host);
-		} else if (options?.cursor && !host.externalCursor) {
-			host.setCursor(options.cursor);
+		} else {
+			if (options?.cursor && !host.externalCursor) {
+				host.setCursor(options.cursor);
+			}
+			if (options?.hotResumeTable && !host.hotResumeTable) {
+				host.setHotResumeHandleTable(options.hotResumeTable);
+			}
 		}
 		return host.openVabBundleApp(bundleId, editionId);
 	}
@@ -2071,6 +2112,8 @@ export class ElectronWindowsHost {
 	private readonly minTray: HTMLElement;
 	private readonly windows = new Map<string, ManagedWindow>();
 	private readonly onWindowChange?: (windows: readonly ElectronWindowsHandle[]) => void;
+	private readonly onSoundEvent?: (event: ElectronWindowsSoundEvent) => void;
+	private readonly onClipboardCopy?: (text: string, appId: ElectronWindowsAppId) => void;
 	private readonly launchElectronAppOverride?: ElectronWindowsHostOptions['launchElectronApp'];
 	private hotResumeTable: HotResumeHandleTable | null = null;
 	private nextWin32Hwnd = 0x00020000;
@@ -2079,6 +2122,7 @@ export class ElectronWindowsHost {
 	private ownedCursorEraSet: EditionCursorEraSet | null = null;
 	private activeCursorTarget: HTMLElement | null = null;
 	private activeCursorShape: string | null = null;
+	private pointerOpActive = false;
 	private activeEditionId = 11;
 	private nextZ = 10;
 	private nextSeq = 1;
@@ -2089,6 +2133,8 @@ export class ElectronWindowsHost {
 		this.container = container;
 		this.doc = container.ownerDocument ?? document;
 		this.onWindowChange = options.onWindowChange;
+		this.onSoundEvent = options.onSoundEvent;
+		this.onClipboardCopy = options.onClipboardCopy;
 		this.launchElectronAppOverride = options.launchElectronApp;
 		this.externalCursor = options.cursor ?? null;
 		this.hotResumeTable = options.hotResumeTable ?? null;
@@ -2480,6 +2526,68 @@ export class ElectronWindowsHost {
 		return desktopWin;
 	}
 
+	private emitSoundEvent(kind: ElectronWindowsSoundEventKind, appId: ElectronWindowsAppId, editionId: number): void {
+		if (!this.onSoundEvent) return;
+		try {
+			this.onSoundEvent({ kind, appId, editionId });
+		} catch {
+			// A failing sound listener must not disrupt window lifecycle actions.
+		}
+	}
+
+	private createClosedDesktopWindowStub(managed: ManagedWindow): DesktopWindow {
+		return {
+			element: managed.el,
+			content: managed.body,
+			controls: managed.capButtons,
+			setTitle(): void {},
+			setIcon(): void {},
+			setAppId(): void {},
+			setSize(): void {},
+			setGeometryHints(): void {},
+			attachClientPaint() {
+				return {
+					beginFrame() {
+						return undefined;
+					},
+					presentComplete() {
+						return false;
+					},
+					invalidate() {},
+					dispose() {},
+				};
+			},
+			focus(): void {},
+			minimize(): void {},
+			toggleMaximize(): void {},
+			isMaximized(): boolean {
+				return false;
+			},
+			isFocused(): boolean {
+				return false;
+			},
+			onStateChange(): () => void {
+				return () => {};
+			},
+			bindDrag(): () => void {
+				return () => {};
+			},
+			beginMoveResize(): void {},
+			setKeepAbove(): void {},
+			isKeepAbove(): boolean {
+				return false;
+			},
+			bindTitlebar(): () => void {
+				return () => {};
+			},
+			close(): void {},
+			setBounds(): void {},
+			moveBy(): void {},
+			setTransientFor(): void {},
+			setModal(): void {},
+		};
+	}
+
 	private createEmbeddedDesktopApi(primary: ManagedWindow): DesktopAPI {
 		let primaryUsed = false;
 		const mountSpecIntoWindow = (target: ManagedWindow, winSpec: WindowSpec): DesktopWindow => {
@@ -2508,6 +2616,10 @@ export class ElectronWindowsHost {
 
 		const api: DesktopAPI = {
 			openWindow: (winSpec: WindowSpec): DesktopWindow => {
+				if (this.disposed || (!primaryUsed && !this.windows.has(primary.id))) {
+					// Primary window was closed or host was disposed before launcher mounted.
+					return this.createClosedDesktopWindowStub(primary);
+				}
 				if (!primaryUsed && this.windows.has(primary.id)) {
 					primaryUsed = true;
 					return mountSpecIntoWindow(primary, winSpec);
@@ -2711,15 +2823,19 @@ export class ElectronWindowsHost {
 		(managed as { handle: ElectronWindowsHandle }).handle = handle;
 
 		// Resolve haloed + shadowed edition cursor bitmaps asynchronously and update chrome + iframes.
-		void resolveEditionCursorCssVars(metrics.editionId).then((resolved) => {
-			if (this.disposed || !this.windows.has(winId)) return;
-			managed.cursorVars = resolved;
-			applyEditionCursorVarsToElement(el, resolved);
-			applyEditionCursorVarsToElement(this.overlay, resolved);
-			for (const frame of managed.trackedIframes) {
-				injectWindowsCursorIntoIframe(frame, managed.editionId, resolved);
-			}
-		});
+		void resolveEditionCursorCssVars(metrics.editionId)
+			.then((resolved) => {
+				if (this.disposed || !this.windows.has(winId)) return;
+				managed.cursorVars = resolved;
+				applyEditionCursorVarsToElement(el, resolved);
+				applyEditionCursorVarsToElement(this.overlay, resolved);
+				for (const frame of managed.trackedIframes) {
+					injectWindowsCursorIntoIframe(frame, managed.editionId, resolved);
+				}
+			})
+			.catch(() => {
+				// Fallback edition cursor vars are already applied synchronously.
+			});
 
 		// Add 8-edge resize handles with edition-authentic resize cursor shapes.
 		for (const dir of RESIZE_DIRECTIONS) {
@@ -2735,12 +2851,14 @@ export class ElectronWindowsHost {
 				this.beginResize(managed, dir, ev);
 			};
 			const onEdgeEnter = (): void => {
-				if (!managed.maximized) {
+				if (!managed.maximized && !this.pointerOpActive) {
 					this.setWindowCursorShape(managed, resizeShape);
 				}
 			};
 			const onEdgeLeave = (): void => {
-				this.setWindowCursorShape(managed, 'arrow');
+				if (!this.pointerOpActive) {
+					this.setWindowCursorShape(managed, 'arrow');
+				}
 			};
 			edge.addEventListener('pointerdown', onEdgeDown);
 			edge.addEventListener('pointerenter', onEdgeEnter);
@@ -2753,31 +2871,52 @@ export class ElectronWindowsHost {
 			el.appendChild(edge);
 		}
 
-		// Sync Windows edition cursor across window chrome, inputs, and clean reset on pointerleave.
+		// Sync Windows edition cursor across window chrome, inputs, links, and clean reset on pointerleave.
 		const onWinPointerDown = (): void => {
 			this.focusWindow(winId);
 		};
 		const onWinPointerMove = (ev: PointerEvent): void => {
+			if (this.pointerOpActive) return;
 			const target = ev.target as Partial<HTMLElement> | null;
 			const resizeDir = target?.dataset?.resizeDir as ResizeDirection | undefined;
 			if (resizeDir && !managed.maximized) {
 				this.setWindowCursorShape(managed, cursorShapeForResizeDir(resizeDir));
 			} else if (isTextInputTarget(ev.target)) {
 				this.setWindowCursorShape(managed, 'ibeam');
+			} else if (isLinkTarget(ev.target)) {
+				this.setWindowCursorShape(managed, 'hand');
 			} else {
 				this.setWindowCursorShape(managed, 'arrow');
 			}
 		};
 		const onWinPointerLeave = (): void => {
-			this.resetWindowCursor(managed);
+			if (!this.pointerOpActive) {
+				this.resetWindowCursor(managed);
+			}
+		};
+		const onWinCopy = (ev: Event): void => {
+			if (!this.onClipboardCopy) return;
+			const clipEv = ev as ClipboardEvent;
+			const text =
+				clipEv.clipboardData?.getData('text/plain') ||
+				this.doc.defaultView?.getSelection?.()?.toString() ||
+				'';
+			if (!text) return;
+			try {
+				this.onClipboardCopy(text, spec.id);
+			} catch {
+				// A failing clipboard bridge listener must not disrupt copy operations.
+			}
 		};
 		el.addEventListener('pointerdown', onWinPointerDown);
 		el.addEventListener('pointermove', onWinPointerMove);
 		el.addEventListener('pointerleave', onWinPointerLeave);
+		el.addEventListener('copy', onWinCopy);
 		managed.cleanupFns.push(() => {
 			el.removeEventListener('pointerdown', onWinPointerDown);
 			el.removeEventListener('pointermove', onWinPointerMove);
 			el.removeEventListener('pointerleave', onWinPointerLeave);
+			el.removeEventListener('copy', onWinCopy);
 		});
 
 		// Caption button actions (prevent drag from starting on caption buttons).
@@ -2832,16 +2971,20 @@ export class ElectronWindowsHost {
 		this.setWindowCursorShape(managed, 'arrow');
 
 		if ((spec.sourceUrl || spec.manifestUrl) && spec.id in ELECTRON_WINDOWS_APPS) {
-			void loadElectronAppMetadata(spec.id as ElectronWindowsBuiltinAppId).then((meta) => {
-				if (this.disposed || !this.windows.has(winId)) return;
-				if (meta.version) {
-					el.dataset.appVersion = meta.version;
-					titlebar.title = `${spec.title} (${meta.version})`;
-				}
-				if (meta.commit) {
-					el.dataset.appCommit = meta.commit;
-				}
-			});
+			void loadElectronAppMetadata(spec.id as ElectronWindowsBuiltinAppId)
+				.then((meta) => {
+					if (this.disposed || !this.windows.has(winId)) return;
+					if (meta.version) {
+						el.dataset.appVersion = meta.version;
+						titlebar.title = `${spec.title} (${meta.version})`;
+					}
+					if (meta.commit) {
+						el.dataset.appCommit = meta.commit;
+					}
+				})
+				.catch(() => {
+					// Metadata provenance is optional and must not produce unhandled rejections.
+				});
 		}
 
 		return managed;
@@ -2878,6 +3021,7 @@ export class ElectronWindowsHost {
 					if (this.disposed || !this.windows.has(managed.id)) return;
 					managed.el.style.opacity = '';
 					this.setWindowCursorShape(managed, 'arrow');
+					this.emitSoundEvent('error', spec.id, managed.editionId);
 					const msg = err instanceof Error ? err.message : String(err);
 					body.innerHTML = '';
 					const errBox = this.doc.createElement('div');
@@ -2903,6 +3047,7 @@ export class ElectronWindowsHost {
 			body.appendChild(iframe);
 		}
 
+		this.emitSoundEvent('open', spec.id, managed.editionId);
 		this.emitChange();
 		return managed.handle;
 	}
@@ -2933,6 +3078,10 @@ export class ElectronWindowsHost {
 		if (this.disposed) return;
 		this.disposed = true;
 		this.closeAll();
+		this.ownedCursor = null;
+		this.ownedCursorEraSet = null;
+		this.activeCursorTarget = null;
+		this.pointerOpActive = false;
 		this.overlay.remove();
 		if (typeof globalThis !== 'undefined') {
 			const g = globalThis as unknown as { __vibeosActiveWindowsHost?: ElectronWindowsHost };
@@ -2954,7 +3103,9 @@ export class ElectronWindowsHost {
 			return;
 		}
 		const loadFrame = (): void => {
-			if (this.disposed || iframe.dataset.vbeRecursionBlocked === 'true') return;
+			if (this.disposed || (win && !this.windows.has(win.id)) || iframe.dataset.vbeRecursionBlocked === 'true') {
+				return;
+			}
 			const stopProxy = this.mountIframeUrl(
 				iframe,
 				targetUrl,
@@ -3023,8 +3174,12 @@ export class ElectronWindowsHost {
 				m.zIndex += TOPMOST_Z_OFFSET;
 				m.el.style.zIndex = String(m.zIndex);
 			}
-			for (const listener of m.stateListeners) {
-				listener({ maximized: m.maximized, focused: isActive });
+			for (const listener of [...m.stateListeners]) {
+				try {
+					listener({ maximized: m.maximized, focused: isActive });
+				} catch {
+					// A failing state listener must not disrupt window focus transitions.
+				}
 			}
 		}
 		target.el.style.zIndex = String(target.zIndex);
@@ -3047,7 +3202,7 @@ export class ElectronWindowsHost {
 			img.src = win.iconEl.src || win.spec.iconUrl;
 			img.alt = '';
 			const label = this.doc.createElement('span');
-			label.textContent = win.spec.title;
+			label.textContent = win.titleEl.textContent || win.spec.title;
 			pill.appendChild(img);
 			pill.appendChild(label);
 			pill.addEventListener('click', () => this.restoreWindow(win.id));
@@ -3055,15 +3210,25 @@ export class ElectronWindowsHost {
 			this.minTray.appendChild(pill);
 		}
 
+		for (const listener of [...win.stateListeners]) {
+			try {
+				listener({ maximized: win.maximized, focused: false });
+			} catch {
+				// Ignore state listener errors on minimize.
+			}
+		}
+
 		if (this.activeId === winId) {
 			this.focusTopVisibleWindow();
 		}
+		this.emitSoundEvent('minimize', win.spec.id, win.editionId);
 		this.emitChange();
 	}
 
 	private restoreWindow(winId: string): void {
 		const win = this.windows.get(winId);
 		if (!win) return;
+		let changed = false;
 		if (win.minimized) {
 			win.minimized = false;
 			win.el.classList.remove('vbe-minimized');
@@ -3071,6 +3236,7 @@ export class ElectronWindowsHost {
 				win.minPill.remove();
 				win.minPill = null;
 			}
+			changed = true;
 		} else if (win.maximized && win.restoreBounds) {
 			win.maximized = false;
 			win.el.classList.remove('vbe-maximized');
@@ -3087,8 +3253,12 @@ export class ElectronWindowsHost {
 			);
 			win.restoreBounds = null;
 			this.applyBounds(win);
+			changed = true;
 		}
 		this.focusWindow(winId);
+		if (changed) {
+			this.emitSoundEvent('restore', win.spec.id, win.editionId);
+		}
 		this.emitChange();
 	}
 
@@ -3116,6 +3286,7 @@ export class ElectronWindowsHost {
 		};
 		this.applyBounds(win);
 		this.focusWindow(winId);
+		this.emitSoundEvent('maximize', win.spec.id, win.editionId);
 		this.emitChange();
 	}
 
@@ -3123,10 +3294,14 @@ export class ElectronWindowsHost {
 		const win = this.windows.get(winId);
 		if (!win) return;
 		this.resetWindowCursor(win);
-		for (const fn of win.cleanupFns) {
-			fn();
+		const cleanups = win.cleanupFns.splice(0, win.cleanupFns.length);
+		for (const fn of cleanups) {
+			try {
+				fn();
+			} catch {
+				// One failing cleanup must not skip remaining teardown callbacks.
+			}
 		}
-		win.cleanupFns.length = 0;
 		win.stateListeners.clear();
 		win.trackedIframes.clear();
 		if (win.minPill) {
@@ -3138,6 +3313,7 @@ export class ElectronWindowsHost {
 		if (this.activeId === winId) {
 			this.focusTopVisibleWindow();
 		}
+		this.emitSoundEvent('close', win.spec.id, win.editionId);
 		if (emit) {
 			this.emitChange();
 		}
@@ -3197,6 +3373,7 @@ export class ElectronWindowsHost {
 		let tearingFromMax = win.maximized;
 		const overlayRect = this.overlay.getBoundingClientRect();
 
+		this.pointerOpActive = true;
 		this.overlay.classList.add('vbe-dragging');
 
 		const onMove = (ev: PointerEvent): void => {
@@ -3243,6 +3420,14 @@ export class ElectronWindowsHost {
 				);
 				startBounds = { ...win.bounds };
 				this.applyBounds(win);
+				for (const listener of [...win.stateListeners]) {
+					try {
+						listener({ maximized: false, focused: this.activeId === win.id && !win.minimized });
+					} catch {
+						// Ignore state listener errors during tear-off restore.
+					}
+				}
+				this.emitChange();
 				return;
 			}
 
@@ -3267,6 +3452,7 @@ export class ElectronWindowsHost {
 		const cleanupDrag = (): void => {
 			if (cleanedUp) return;
 			cleanedUp = true;
+			this.pointerOpActive = false;
 			this.overlay.classList.remove('vbe-dragging');
 			this.resetWindowCursor(win);
 			this.doc.removeEventListener('pointermove', onMove);
@@ -3293,6 +3479,7 @@ export class ElectronWindowsHost {
 		const startClientX = startEv.clientX;
 		const startClientY = startEv.clientY;
 		const start = { ...win.bounds };
+		this.pointerOpActive = true;
 		this.overlay.classList.add('vbe-dragging');
 		this.setWindowCursorShape(win, cursorShapeForResizeDir(dir));
 
@@ -3333,6 +3520,7 @@ export class ElectronWindowsHost {
 		const cleanupResize = (): void => {
 			if (cleanedUp) return;
 			cleanedUp = true;
+			this.pointerOpActive = false;
 			this.overlay.classList.remove('vbe-dragging');
 			this.resetWindowCursor(win);
 			this.doc.removeEventListener('pointermove', onMove);

@@ -739,3 +739,172 @@ test('vapp-* bundles (vapp-dev-cpp, vapp-notepadpp, vapp-idafree, aliases, and c
 
 	host.dispose();
 });
+
+test('ElectronWindowsHost prevents zombie windows on early close and bridges sound + clipboard events safely', async () => {
+	const doc = createMockDocument();
+	const screen = doc.createElement('div');
+	screen.className = 'vibebox-screen';
+	screen.clientWidth = 1280;
+	screen.clientHeight = 800;
+
+	const sounds = [];
+	const copied = [];
+	let releaseLauncher = null;
+	let renderCalledAfterClose = false;
+
+	const host = new ElectronWindowsHost(screen, {
+		onSoundEvent: (ev) => {
+			sounds.push(ev);
+			if (ev.kind === 'minimize') {
+				throw new Error('simulated sound listener error');
+			}
+		},
+		onClipboardCopy: (text, appId) => {
+			copied.push({ text, appId });
+			if (text === 'boom') {
+				throw new Error('simulated clipboard listener error');
+			}
+		},
+		launchElectronApp: async (appId, api, spec) => {
+			if (appId === 'vscode') {
+				await new Promise((r) => {
+					releaseLauncher = r;
+				});
+				api.openWindow({
+					title: spec.title,
+					render() {
+						renderCalledAfterClose = true;
+					},
+				});
+				return;
+			}
+			if (appId === 'cursor') {
+				throw new Error('simulated launch failure');
+			}
+			api.openWindow({
+				title: spec.title,
+				render(win) {
+					win.setTitle('Claude Dynamic Title');
+					return () => {};
+				},
+			});
+		},
+	});
+
+	// 1. Closing a window before async launcher calls api.openWindow must not spawn a zombie window.
+	const earlyWin = host.openApp('vscode', 12);
+	assert.ok(earlyWin);
+	earlyWin.close();
+	assert.equal(host.getWindows().length, 0);
+	assert.ok(releaseLauncher);
+	releaseLauncher();
+	await Promise.resolve();
+	await Promise.resolve();
+	assert.equal(renderCalledAfterClose, false, 'render() must not run for a window closed before mount');
+	assert.equal(host.getWindows().length, 0, 'closed window must not respawn as a zombie');
+
+	// 2. Failing launcher resets cursor to arrow, shows error box, and emits error sound event.
+	const failWin = host.openApp('cursor', 11);
+	assert.ok(failWin);
+	await Promise.resolve();
+	await Promise.resolve();
+	assert.equal(host.getActiveCursorShape(), 'arrow');
+	assert.ok(collectText(failWin.element).includes('Failed to start Cursor: simulated launch failure'));
+	assert.ok(sounds.some((s) => s.kind === 'error' && s.appId === 'cursor'));
+	failWin.close();
+
+	// 3. Sound events, clipboard copy bridging, dynamic minimized pill title, and state notifications.
+	const okWin = host.openApp('claude', 12);
+	assert.ok(okWin);
+	await Promise.resolve();
+	await Promise.resolve();
+
+	okWin.element.dispatch('copy', {
+		clipboardData: {
+			getData(type) {
+				return type === 'text/plain' ? 'copied from claude' : '';
+			},
+		},
+	});
+	okWin.element.dispatch('copy', {
+		clipboardData: {
+			getData() {
+				return 'boom';
+			},
+		},
+	});
+	assert.deepEqual(copied, [
+		{ text: 'copied from claude', appId: 'claude' },
+		{ text: 'boom', appId: 'claude' },
+	]);
+
+	okWin.toggleMaximize();
+	okWin.toggleMaximize();
+	okWin.minimize();
+	const pill = findAll(screen, (n) => n.classList.contains('vbe-min-pill'))[0];
+	assert.ok(pill);
+	assert.ok(collectText(pill).includes('Claude Dynamic Title'), 'minimized pill should use updated window title');
+	okWin.restore();
+	okWin.close();
+
+	const kinds = sounds.filter((s) => s.appId === 'claude').map((s) => s.kind);
+	assert.deepEqual(kinds, ['open', 'maximize', 'restore', 'minimize', 'restore', 'close']);
+
+	host.dispose();
+});
+
+test('ElectronWindowsHost preserves resize cursor during pointer drag, supports link hand cursor, and runs all cleanups on mid-drag close', async () => {
+	const doc = createMockDocument();
+	const screen = doc.createElement('div');
+	screen.className = 'vibebox-screen';
+	screen.clientWidth = 1280;
+	screen.clientHeight = 800;
+
+	let launcherCleanupRan = false;
+	let stateFocusedOnMin = null;
+	const host = new ElectronWindowsHost(screen, {
+		launchElectronApp: async (_appId, api, spec) => {
+			api.openWindow({
+				title: spec.title,
+				render(win) {
+					win.onStateChange((st) => {
+						stateFocusedOnMin = st.focused;
+					});
+					return () => {
+						launcherCleanupRan = true;
+					};
+				},
+			});
+		},
+	});
+
+	const handle = host.openApp('opencode', 12);
+	assert.ok(handle);
+	await Promise.resolve();
+	await Promise.resolve();
+
+	// Hovering a link element switches cursor to hand.
+	const fakeLink = doc.createElement('a');
+	handle.element.dispatch('pointermove', { target: fakeLink });
+	assert.equal(host.getActiveCursorShape(), 'hand');
+
+	// Minimizing notifies state listeners with focused=false even when no other window exists.
+	handle.minimize();
+	assert.equal(stateFocusedOnMin, false);
+	handle.restore();
+
+	// Starting a resize locks cursor shape against body pointermove until resize finishes.
+	const seHandle = findAll(handle.element, (n) => n.dataset?.resizeDir === 'se')[0];
+	assert.ok(seHandle);
+	seHandle.dispatch('pointerdown', { button: 0, clientX: 500, clientY: 500 });
+	assert.equal(host.getActiveCursorShape(), 'sizenwse');
+	handle.element.dispatch('pointermove', { target: handle.element });
+	assert.equal(host.getActiveCursorShape(), 'sizenwse', 'body pointermove must not clobber active resize cursor');
+
+	// Closing mid-resize must run BOTH cleanupResize AND launcherCleanup without skipping due to array splice.
+	handle.close();
+	assert.equal(launcherCleanupRan, true, 'launcher cleanup must run even when closing mid-resize');
+	assert.equal(host.getActiveCursorShape(), 'arrow');
+
+	host.dispose();
+});

@@ -2381,6 +2381,76 @@ mod tests {
     }
 
     #[test]
+    fn all_eras_caption_button_hover_and_pressed_colors() {
+        // Win 3.1 / 95 / 98 / ME / 2000: static classic faces.
+        for ed in [
+            WindowsEdition::Win31,
+            WindowsEdition::Win95,
+            WindowsEdition::Win98,
+            WindowsEdition::WinMe,
+            WindowsEdition::Win2000,
+        ] {
+            let mut a = CaptionButtonAnimator::new(ed);
+            a.tick(16.0, Some(CaptionButton::Close), None);
+            let hov = a.blended_button_colors(ed, CaptionButton::Close, true);
+            assert_eq!(hov.glow_alpha, 0.0);
+            if matches!(ed, WindowsEdition::WinMe | WindowsEdition::Win2000) {
+                assert_eq!(hov.bg_rgba, Rgba::rgb(212, 208, 200));
+            } else {
+                assert_eq!(hov.bg_rgba, Rgba::rgb(192, 192, 192));
+            }
+        }
+
+        // Win XP Luna: glossy terracotta Close hover/press, blue Min/Max hover/press.
+        let mut xp = CaptionButtonAnimator::new(WindowsEdition::WinXp);
+        xp.tick(100.0, Some(CaptionButton::Close), None);
+        let xp_close_hov = xp.blended_button_colors(WindowsEdition::WinXp, CaptionButton::Close, true);
+        assert_eq!(xp_close_hov.bg_rgba, Rgba::rgb(250, 110, 74));
+        xp.tick(16.0, Some(CaptionButton::Close), Some(CaptionButton::Close));
+        let xp_close_prs = xp.blended_button_colors(WindowsEdition::WinXp, CaptionButton::Close, true);
+        assert_eq!(xp_close_prs.bg_rgba, Rgba::rgb(180, 52, 22));
+
+        // Win 7 Aero: red Close glow and blue/cyan Min/Max glow.
+        let mut w7 = CaptionButtonAnimator::new(WindowsEdition::Win7);
+        w7.tick(200.0, Some(CaptionButton::Close), None);
+        let w7_close = w7.blended_button_colors(WindowsEdition::Win7, CaptionButton::Close, true);
+        assert!(w7_close.glow_rgba.r > 240 && w7_close.glow_rgba.b < 80 && w7_close.glow_alpha > 0.9);
+        w7.tick(200.0, Some(CaptionButton::Maximize), None);
+        let w7_max = w7.blended_button_colors(WindowsEdition::Win7, CaptionButton::Maximize, true);
+        assert!(w7_max.glow_rgba.b > 240 && w7_max.glow_rgba.r < 100 && w7_max.glow_alpha > 0.85);
+
+        // Win 8 / 8.1: flat crimson Close hover (#E04343) and pressed (#993D3D), blue Min/Max hover.
+        let mut w8 = CaptionButtonAnimator::new(WindowsEdition::Win8);
+        w8.tick(150.0, Some(CaptionButton::Close), None);
+        assert_eq!(
+            w8.blended_button_colors(WindowsEdition::Win8, CaptionButton::Close, true).bg_rgba,
+            Rgba::rgb(224, 67, 67)
+        );
+        w8.tick(50.0, Some(CaptionButton::Close), Some(CaptionButton::Close));
+        assert_eq!(
+            w8.blended_button_colors(WindowsEdition::Win8, CaptionButton::Close, true).bg_rgba,
+            Rgba::rgb(153, 61, 61)
+        );
+        w8.tick(150.0, Some(CaptionButton::Minimize), None);
+        assert_eq!(
+            w8.blended_button_colors(WindowsEdition::Win8, CaptionButton::Minimize, true).bg_rgba,
+            Rgba::rgb(54, 101, 179)
+        );
+
+        // Win 10 & Win 11 Fluent: exact #E81123 Close hover and #F1707A Close pressed.
+        for ed in [WindowsEdition::Win10, WindowsEdition::Win11] {
+            let mut fl = CaptionButtonAnimator::new(ed);
+            fl.tick(160.0, Some(CaptionButton::Close), None);
+            let hov = fl.blended_button_colors(ed, CaptionButton::Close, true);
+            assert_eq!(hov.bg_rgba, Rgba::rgb(0xE8, 0x11, 0x23));
+            assert_eq!(hov.fg_rgba, Rgba::WHITE);
+            fl.tick(60.0, Some(CaptionButton::Close), Some(CaptionButton::Close));
+            let prs = fl.blended_button_colors(ed, CaptionButton::Close, true);
+            assert_eq!(prs.bg_rgba, Rgba::rgb(0xF1, 0x70, 0x7A));
+        }
+    }
+
+    #[test]
     fn maximized_tear_off_ignores_small_clicks_and_restores_proportionally() {
         let mut drag = MaximizedTearOffDrag::new();
         let max_b = RectI32::new(0, 0, 1920, 1040);

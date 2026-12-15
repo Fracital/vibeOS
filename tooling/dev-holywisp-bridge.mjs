@@ -27,6 +27,7 @@ const STREAM_UDP = 0x02;
 const CLOSE_NORMAL = 0x02;
 const CLOSE_NETWORK_ERR = 0x03;
 const CLOSE_UNREACHABLE = 0x43;
+const MAX_WS_FRAME_BYTES = 16 * 1024 * 1024;
 
 export const DEFAULT_UPSTREAMS = ['wss://wisp.baby/', 'wss://holywisp.fracit.al/'];
 export const DEFAULT_VIRTUAL_LOOPBACK_IPS = ['10.88.0.1', '198.18.0.1'];
@@ -140,7 +141,7 @@ function createWsPeer(socket) {
 	let onClose = null;
 
 	function sendFrame(opcode, payload = Buffer.alloc(0)) {
-		if (closed || socket.destroyed) return;
+		if (closed || socket.destroyed || socket.writableEnded) return;
 		const len = payload.length;
 		let header;
 		if (len < 126) {
@@ -158,12 +159,19 @@ function createWsPeer(socket) {
 			header[1] = 127;
 			header.writeBigUInt64BE(BigInt(len), 2);
 		}
-		socket.write(Buffer.concat([header, payload]));
+		try {
+			socket.write(Buffer.concat([header, payload]));
+		} catch {
+			finish();
+		}
 	}
 
 	function finish() {
 		if (closed) return;
 		closed = true;
+		rx = Buffer.alloc(0);
+		fragChunks = [];
+		fragOpcode = 0;
 		onClose?.();
 	}
 
@@ -171,8 +179,9 @@ function createWsPeer(socket) {
 	let fragChunks = [];
 
 	socket.on('data', (chunk) => {
+		if (closed) return;
 		rx = rx.length ? Buffer.concat([rx, chunk]) : chunk;
-		while (rx.length >= 2) {
+		while (!closed && rx.length >= 2) {
 			const b0 = rx[0];
 			const b1 = rx[1];
 			const fin = (b0 & 0x80) !== 0;
@@ -186,8 +195,21 @@ function createWsPeer(socket) {
 				offset = 4;
 			} else if (payloadLen === 127) {
 				if (rx.length < 10) return;
-				payloadLen = Number(rx.readBigUInt64BE(2));
+				const bigLen = rx.readBigUInt64BE(2);
+				if (bigLen > BigInt(MAX_WS_FRAME_BYTES)) {
+					sendFrame(0x08, Buffer.alloc(0));
+					socket.destroy();
+					finish();
+					return;
+				}
+				payloadLen = Number(bigLen);
 				offset = 10;
+			}
+			if (payloadLen > MAX_WS_FRAME_BYTES) {
+				sendFrame(0x08, Buffer.alloc(0));
+				socket.destroy();
+				finish();
+				return;
 			}
 			const maskLen = masked ? 4 : 0;
 			if (rx.length < offset + maskLen + payloadLen) return;
@@ -220,8 +242,9 @@ function createWsPeer(socket) {
 				if (fin) {
 					const full = Buffer.concat(fragChunks);
 					fragChunks = [];
-					if (fragOpcode === 0x02) onBinary?.(full);
+					const op = fragOpcode;
 					fragOpcode = 0;
+					if (op === 0x02) onBinary?.(full);
 				}
 			} else if (!fin) {
 				fragOpcode = opcode;
@@ -255,11 +278,57 @@ function createWsPeer(socket) {
 	};
 }
 
-function openUpstreamSocket(upstreams, protocols, timeoutMs = 4000) {
+function openUpstreamSocket(upstreams, protocols, timeoutMs = 4000, signal = null) {
 	return new Promise((resolve, reject) => {
+		if (signal?.aborted) {
+			reject(new Error('Upstream connection aborted'));
+			return;
+		}
 		let idx = 0;
+		let activeWs = null;
+		let activeTimer = null;
+		let finished = false;
+
+		const detachWs = (ws) => {
+			if (!ws) return;
+			ws.onopen = null;
+			ws.onerror = null;
+			ws.onclose = null;
+			ws.onmessage = null;
+		};
+
+		const closeWsSafe = (ws) => {
+			if (!ws) return;
+			detachWs(ws);
+			try {
+				ws.close();
+			} catch {
+				// ignore
+			}
+		};
+
+		const onAbort = () => {
+			if (finished) return;
+			finished = true;
+			if (activeTimer) {
+				clearTimeout(activeTimer);
+				activeTimer = null;
+			}
+			closeWsSafe(activeWs);
+			activeWs = null;
+			reject(new Error('Upstream connection aborted'));
+		};
+		signal?.addEventListener('abort', onAbort, { once: true });
+
 		const tryNext = () => {
+			if (finished) return;
+			if (signal?.aborted) {
+				onAbort();
+				return;
+			}
 			if (idx >= upstreams.length) {
+				finished = true;
+				signal?.removeEventListener('abort', onAbort);
 				reject(new Error(`All upstream Wisp relays failed (${upstreams.join(', ')})`));
 				return;
 			}
@@ -271,6 +340,7 @@ function openUpstreamSocket(upstreams, protocols, timeoutMs = 4000) {
 				tryNext();
 				return;
 			}
+			activeWs = ws;
 			ws.binaryType = 'arraybuffer';
 			let settled = false;
 			const earlyPackets = [];
@@ -286,20 +356,23 @@ function openUpstreamSocket(upstreams, protocols, timeoutMs = 4000) {
 				else earlyPackets.push(data);
 			};
 			const timer = setTimeout(() => {
-				if (settled) return;
+				if (settled || finished) return;
 				settled = true;
-				try {
-					ws.close();
-				} catch {
-					// ignore
-				}
+				activeTimer = null;
+				if (activeWs === ws) activeWs = null;
+				closeWsSafe(ws);
 				tryNext();
 			}, timeoutMs);
+			activeTimer = timer;
 
 			ws.onopen = () => {
-				if (settled) return;
+				if (settled || finished) return;
 				settled = true;
+				finished = true;
 				clearTimeout(timer);
+				activeTimer = null;
+				activeWs = null;
+				signal?.removeEventListener('abort', onAbort);
 				resolve({
 					ws,
 					url,
@@ -312,15 +385,21 @@ function openUpstreamSocket(upstreams, protocols, timeoutMs = 4000) {
 				});
 			};
 			ws.onerror = () => {
-				if (settled) return;
+				if (settled || finished) return;
 				settled = true;
 				clearTimeout(timer);
+				activeTimer = null;
+				if (activeWs === ws) activeWs = null;
+				closeWsSafe(ws);
 				tryNext();
 			};
 			ws.onclose = () => {
-				if (settled) return;
+				if (settled || finished) return;
 				settled = true;
 				clearTimeout(timer);
+				activeTimer = null;
+				if (activeWs === ws) activeWs = null;
+				detachWs(ws);
 				tryNext();
 			};
 		};
@@ -351,10 +430,13 @@ export async function startHolyWispBridge(options = {}) {
 			role: 'vibeos-holywisp-bridge',
 			upstreams,
 			virtualMappings: mappings,
+			activeClients: activeCleanups.size,
 		}));
 	});
 
+	const upstreamTimeoutMs = options.upstreamTimeoutMs ?? 4000;
 	const activeSockets = new Set();
+	const activeCleanups = new Set();
 	server.on('upgrade', (req, socket) => {
 		activeSockets.add(socket);
 		socket.once('close', () => activeSockets.delete(socket));
@@ -377,19 +459,30 @@ export async function startHolyWispBridge(options = {}) {
 		if (requestedProtocols.length > 0) {
 			headers.push(`Sec-WebSocket-Protocol: ${requestedProtocols[0]}`);
 		}
-		socket.write(`${headers.join('\r\n')}\r\n\r\n`);
-		socket.setNoDelay(true);
+		try {
+			socket.write(`${headers.join('\r\n')}\r\n\r\n`);
+			socket.setNoDelay(true);
+		} catch {
+			socket.destroy();
+			return;
+		}
 
 		const client = createWsPeer(socket);
 		const localStreams = new Map();
+		const upstreamAbort = new AbortController();
 		let upstreamWs = null;
 		let upstreamReady = false;
+		let upstreamFailed = false;
 		const upstreamQueue = [];
 		let clientClosed = false;
 
 		const cleanup = () => {
 			if (clientClosed) return;
 			clientClosed = true;
+			activeCleanups.delete(cleanup);
+			upstreamAbort.abort();
+			upstreamReady = false;
+			upstreamQueue.length = 0;
 			for (const [, entry] of localStreams) {
 				try {
 					entry.close();
@@ -399,27 +492,74 @@ export async function startHolyWispBridge(options = {}) {
 			}
 			localStreams.clear();
 			if (upstreamWs) {
+				const ws = upstreamWs;
+				upstreamWs = null;
+				ws.onclose = null;
+				ws.onerror = null;
+				ws.onmessage = null;
 				try {
-					upstreamWs.close();
+					ws.close();
 				} catch {
 					// ignore
 				}
-				upstreamWs = null;
 			}
 		};
+		activeCleanups.add(cleanup);
 
 		const openLocalStream = (streamId, streamType, target) => {
+			if (clientClosed) return;
+			const existing = localStreams.get(streamId);
+			if (existing) {
+				localStreams.delete(streamId);
+				try {
+					existing.close();
+				} catch {
+					// ignore
+				}
+			}
+
 			if (streamType === STREAM_UDP) {
 				if (target.kind !== 'inet') {
 					client.sendBinary(makeWispClose(streamId, CLOSE_UNREACHABLE));
 					return;
 				}
-				const udp = dgram.createSocket('udp4');
+				let udp;
+				try {
+					udp = dgram.createSocket(net.isIPv6(target.host) ? 'udp6' : 'udp4');
+				} catch {
+					client.sendBinary(makeWispClose(streamId, CLOSE_UNREACHABLE));
+					return;
+				}
+				let closed = false;
+				let bound = false;
+				const pending = [];
+				const sendDatagram = (data) => {
+					if (closed) return;
+					try {
+						udp.send(data, target.port, target.host, (err) => {
+							if (err) failStream(CLOSE_NETWORK_ERR);
+						});
+					} catch {
+						failStream(CLOSE_NETWORK_ERR);
+					}
+				};
+				const failStream = (reason) => {
+					if (closed) return;
+					if (localStreams.delete(streamId)) {
+						client.sendBinary(makeWispClose(streamId, reason));
+					}
+					entry.close();
+				};
 				const entry = {
 					write(data) {
-						udp.send(data, target.port, target.host);
+						if (closed) return;
+						if (bound) sendDatagram(data);
+						else pending.push(Buffer.from(data));
 					},
 					close() {
+						if (closed) return;
+						closed = true;
+						pending.length = 0;
 						try {
 							udp.close();
 						} catch {
@@ -429,15 +569,20 @@ export async function startHolyWispBridge(options = {}) {
 				};
 				localStreams.set(streamId, entry);
 				udp.on('message', (msg) => {
-					client.sendBinary(makeWispData(streamId, msg));
+					if (!closed && !clientClosed) {
+						client.sendBinary(makeWispData(streamId, msg));
+					}
 				});
 				udp.on('error', () => {
-					localStreams.delete(streamId);
-					client.sendBinary(makeWispClose(streamId, CLOSE_NETWORK_ERR));
-					entry.close();
+					failStream(bound ? CLOSE_NETWORK_ERR : CLOSE_UNREACHABLE);
 				});
 				udp.bind(0, () => {
+					if (closed || clientClosed || localStreams.get(streamId) !== entry) return;
+					bound = true;
 					client.sendBinary(makeWispContinue(streamId, 128));
+					while (pending.length > 0 && !closed) {
+						sendDatagram(pending.shift());
+					}
 				});
 				return;
 			}
@@ -447,85 +592,151 @@ export async function startHolyWispBridge(options = {}) {
 				return;
 			}
 
-			const sock = target.kind === 'unix'
-				? net.createConnection({ path: target.path })
-				: net.createConnection({ host: target.host, port: target.port });
+			let sock;
+			try {
+				sock = target.kind === 'unix'
+					? net.createConnection({ path: target.path })
+					: net.createConnection({ host: target.host, port: target.port });
+			} catch {
+				client.sendBinary(makeWispClose(streamId, CLOSE_UNREACHABLE));
+				return;
+			}
 			let connected = false;
+			let closed = false;
 			const pending = [];
 			const entry = {
 				write(data) {
+					if (closed || sock.destroyed || sock.writableEnded) return;
 					if (connected) sock.write(data);
-					else pending.push(data);
+					else pending.push(Buffer.from(data));
 				},
 				close() {
+					if (closed) return;
+					closed = true;
+					pending.length = 0;
 					sock.destroy();
 				},
 			};
 			localStreams.set(streamId, entry);
 
 			sock.on('connect', () => {
+				if (closed || clientClosed || localStreams.get(streamId) !== entry) {
+					entry.close();
+					return;
+				}
 				connected = true;
-				sock.setNoDelay(true);
+				if (target.kind === 'inet') sock.setNoDelay(true);
 				client.sendBinary(makeWispContinue(streamId, 128));
-				for (const buf of pending) sock.write(buf);
+				for (const buf of pending) {
+					if (closed || sock.destroyed || sock.writableEnded) break;
+					sock.write(buf);
+				}
 				pending.length = 0;
 			});
 			sock.on('data', (chunk) => {
-				client.sendBinary(makeWispData(streamId, chunk));
+				if (!closed && !clientClosed) {
+					client.sendBinary(makeWispData(streamId, chunk));
+				}
 			});
 			sock.on('end', () => {
 				if (localStreams.delete(streamId)) {
 					client.sendBinary(makeWispClose(streamId, CLOSE_NORMAL));
 				}
+				closed = true;
 			});
 			sock.on('error', () => {
 				if (localStreams.delete(streamId)) {
 					client.sendBinary(makeWispClose(streamId, connected ? CLOSE_NETWORK_ERR : CLOSE_UNREACHABLE));
 				}
+				closed = true;
+				pending.length = 0;
+				sock.destroy();
 			});
 			sock.on('close', () => {
 				if (localStreams.delete(streamId)) {
 					client.sendBinary(makeWispClose(streamId, CLOSE_NORMAL));
 				}
+				closed = true;
+				pending.length = 0;
 			});
 		};
 
-		const forwardToUpstream = (pkt) => {
-			if (upstreamReady && upstreamWs && upstreamWs.readyState === WebSocket.OPEN) {
-				upstreamWs.send(pkt);
-			} else {
-				upstreamQueue.push(pkt);
+		const failQueuedConnects = () => {
+			while (upstreamQueue.length > 0) {
+				const queued = upstreamQueue.shift();
+				if (queued && queued.length >= 5 && queued[0] === PKT_CONNECT) {
+					client.sendBinary(makeWispClose(u32le(queued, 1), CLOSE_UNREACHABLE));
+				}
 			}
+		};
+
+		const forwardToUpstream = (pkt) => {
+			if (clientClosed) return;
+			if (upstreamReady && upstreamWs && upstreamWs.readyState === WebSocket.OPEN) {
+				try {
+					upstreamWs.send(pkt);
+				} catch {
+					upstreamReady = false;
+					if (!clientClosed) client.close();
+				}
+				return;
+			}
+			if (upstreamFailed) {
+				if (pkt.length >= 5 && pkt[0] === PKT_CONNECT) {
+					client.sendBinary(makeWispClose(u32le(pkt, 1), CLOSE_UNREACHABLE));
+				}
+				return;
+			}
+			upstreamQueue.push(pkt);
 		};
 
 		// Connect transparently to upstream holyWisp; if upstream is unavailable,
 		// still complete a local Wisp v1 handshake so virtual local-IP sockets work offline.
-		openUpstreamSocket(upstreams, requestedProtocols)
+		openUpstreamSocket(upstreams, requestedProtocols, upstreamTimeoutMs, upstreamAbort.signal)
 			.then(({ ws, url, setMessageHandler }) => {
 				if (clientClosed) {
-					ws.close();
+					ws.onclose = null;
+					ws.onerror = null;
+					ws.onmessage = null;
+					try {
+						ws.close();
+					} catch {
+						// ignore
+					}
 					return;
 				}
 				upstreamWs = ws;
 				upstreamReady = true;
 				log(`upstream linked -> ${url}`);
-				while (upstreamQueue.length > 0) {
-					ws.send(upstreamQueue.shift());
+				while (upstreamQueue.length > 0 && !clientClosed) {
+					try {
+						ws.send(upstreamQueue.shift());
+					} catch {
+						upstreamReady = false;
+						client.close();
+						return;
+					}
 				}
 				setMessageHandler((data) => {
 					if (!clientClosed) client.sendBinary(data);
 				});
 				ws.onclose = () => {
+					upstreamWs = null;
+					upstreamReady = false;
 					if (!clientClosed) client.close();
 				};
 				ws.onerror = () => {
+					upstreamWs = null;
+					upstreamReady = false;
 					if (!clientClosed) client.close();
 				};
 			})
 			.catch((err) => {
 				if (clientClosed) return;
+				upstreamFailed = true;
 				log(`upstream unavailable (${err.message}); local virtual-IP sockets remain active`);
 				client.sendBinary(makeWispContinue(0, 128));
+				failQueuedConnects();
 			});
 
 		client.onBinary((pkt) => {
@@ -595,6 +806,14 @@ export async function startHolyWispBridge(options = {}) {
 		port: actualPort,
 		close: () =>
 			new Promise((resolve) => {
+				for (const fn of [...activeCleanups]) {
+					try {
+						fn();
+					} catch {
+						// ignore
+					}
+				}
+				activeCleanups.clear();
 				for (const s of activeSockets) s.destroy();
 				activeSockets.clear();
 				server.closeAllConnections?.();

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import dgram from 'node:dgram';
 import { unlinkSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -202,5 +203,192 @@ test('single vendored transport.mjs (WispClient + HolyWispTransport) routes loca
 		} catch {
 			// ignore
 		}
+	}
+});
+
+test('bridge routes local UDP virtual-IP sockets and propagates unreachable errors for closed TCP/Unix/UDP targets', async () => {
+	// 1. Local UDP echo server
+	const udpServer = dgram.createSocket('udp4');
+	udpServer.on('message', (msg, rinfo) => {
+		udpServer.send(Buffer.from(`LOCAL-UDP:${msg.toString('utf8')}`), rinfo.port, rinfo.address);
+	});
+	await new Promise((r) => udpServer.bind(0, '127.0.0.1', r));
+	const udpPort = udpServer.address().port;
+
+	// 2. Allocate an unused local TCP port (bind then close)
+	const probeServer = net.createServer();
+	await new Promise((r) => probeServer.listen(0, '127.0.0.1', r));
+	const closedTcpPort = probeServer.address().port;
+	await new Promise((r) => probeServer.close(r));
+
+	const missingUnixPath = join(tmpdir(), `vibeos-wisp-missing-${process.pid}-${Date.now()}.sock`);
+	const upstream = await startMockUpstreamWisp();
+	const bridge = await startHolyWispBridge({
+		host: '127.0.0.1',
+		port: 0,
+		quiet: true,
+		upstreams: [upstream.url],
+		mappings: [
+			parseVirtualMapping(`198.18.0.30:9000=127.0.0.1:${udpPort}`),
+			parseVirtualMapping(`198.18.0.31:9001=127.0.0.1:${closedTcpPort}`),
+			parseVirtualMapping(`198.18.0.32:80=unix:${missingUnixPath}`),
+		],
+	});
+
+	const transport = new HolyWispTransport({ wisp: bridge.url, webTransport: false });
+	try {
+		await transport.init();
+
+		// A. UDP round trip over mapped virtual IP
+		const udpReply = await new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error('UDP timeout')), 3000);
+			let sid = 0;
+			sid = transport.openUdpStream('198.18.0.30', 9000, {
+				onData: (data) => {
+					clearTimeout(timer);
+					transport.closeStream(sid);
+					resolve(new TextDecoder().decode(data));
+				},
+				onClose: (reason) => {
+					clearTimeout(timer);
+					reject(new Error(`UDP stream closed early (0x${reason.toString(16)})`));
+				},
+			});
+			transport.sendStreamData(sid, new TextEncoder().encode('ping-udp')).catch(reject);
+		});
+		assert.equal(udpReply, 'LOCAL-UDP:ping-udp');
+
+		// B. UDP to Unix mapping must cleanly close with CLOSE_UNREACHABLE (0x43)
+		const udpUnixCloseReason = await new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error('UDP-to-unix close timeout')), 3000);
+			transport.openUdpStream('198.18.0.32', 80, {
+				onData: () => {},
+				onClose: (reason) => {
+					clearTimeout(timer);
+					resolve(reason);
+				},
+			});
+		});
+		assert.equal(udpUnixCloseReason, 0x43);
+
+		// C. TCP to closed local port must cleanly close with CLOSE_UNREACHABLE (0x43)
+		const tcpErrReason = await new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error('TCP error close timeout')), 3000);
+			transport.openTcpStream('198.18.0.31', 9001, {
+				onData: () => {},
+				onClose: (reason) => {
+					clearTimeout(timer);
+					resolve(reason);
+				},
+			});
+		});
+		assert.equal(tcpErrReason, 0x43);
+
+		// D. TCP to missing Unix socket must cleanly close with CLOSE_UNREACHABLE (0x43)
+		const unixErrReason = await new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error('Unix error close timeout')), 3000);
+			transport.openTcpStream('198.18.0.32', 80, {
+				onData: () => {},
+				onClose: (reason) => {
+					clearTimeout(timer);
+					resolve(reason);
+				},
+			});
+		});
+		assert.equal(unixErrReason, 0x43);
+	} finally {
+		transport.close();
+		await bridge.close();
+		await upstream.close();
+		await new Promise((r) => udpServer.close(() => r()));
+	}
+});
+
+test('bridge offline mode keeps virtual-IP TCP working, rejects external streams with 0x43, and reports activeClients status', async () => {
+	const tcpSockets = new Set();
+	const tcpServer = net.createServer((sock) => {
+		tcpSockets.add(sock);
+		sock.once('close', () => tcpSockets.delete(sock));
+		sock.on('data', (chunk) => {
+			sock.write(Buffer.from(`OFFLINE-TCP:${chunk.toString('utf8')}`));
+		});
+	});
+	await new Promise((r) => tcpServer.listen(0, '127.0.0.1', r));
+	const tcpPort = tcpServer.address().port;
+
+	// Unused port so upstream WebSocket connection fails immediately
+	const deadUpstream = net.createServer();
+	await new Promise((r) => deadUpstream.listen(0, '127.0.0.1', r));
+	const deadPort = deadUpstream.address().port;
+	await new Promise((r) => deadUpstream.close(r));
+
+	const bridge = await startHolyWispBridge({
+		host: '127.0.0.1',
+		port: 0,
+		quiet: true,
+		upstreamTimeoutMs: 500,
+		upstreams: [`ws://127.0.0.1:${deadPort}/`],
+		mappings: [parseVirtualMapping(`198.18.0.40:8080=127.0.0.1:${tcpPort}`)],
+	});
+
+	const fetchStatus = async () => {
+		const res = await fetch(`http://127.0.0.1:${bridge.port}/`);
+		assert.equal(res.status, 200);
+		return res.json();
+	};
+
+	const transport = new HolyWispTransport({ wisp: bridge.url, webTransport: false });
+	try {
+		const before = await fetchStatus();
+		assert.equal(before.ok, true);
+		assert.equal(before.activeClients, 0);
+
+		await transport.init();
+		const during = await fetchStatus();
+		assert.equal(during.activeClients, 1);
+
+		// Local virtual-IP TCP still works offline
+		const reply = await new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error('Offline local TCP timeout')), 3000);
+			let sid = 0;
+			sid = transport.openTcpStream('198.18.0.40', 8080, {
+				onData: (data) => {
+					clearTimeout(timer);
+					transport.closeStream(sid);
+					resolve(new TextDecoder().decode(data));
+				},
+				onClose: (reason) => {
+					clearTimeout(timer);
+					reject(new Error(`Offline local TCP closed early (0x${reason.toString(16)})`));
+				},
+			});
+			transport.sendStreamData(sid, new TextEncoder().encode('still-alive')).catch(reject);
+		});
+		assert.equal(reply, 'OFFLINE-TCP:still-alive');
+
+		// External host must immediately fail with CLOSE_UNREACHABLE (0x43), never hang
+		const extCloseReason = await new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error('External stream hung in offline mode')), 3000);
+			transport.openTcpStream('example.com', 80, {
+				onData: () => {},
+				onClose: (reason) => {
+					clearTimeout(timer);
+					resolve(reason);
+				},
+			});
+		});
+		assert.equal(extCloseReason, 0x43);
+
+		transport.close();
+		await new Promise((r) => setTimeout(r, 30));
+		const after = await fetchStatus();
+		assert.equal(after.activeClients, 0);
+	} finally {
+		transport.close();
+		await bridge.close();
+		await new Promise((r) => {
+			for (const s of tcpSockets) s.destroy();
+			tcpServer.close(() => r());
+		});
 	}
 });

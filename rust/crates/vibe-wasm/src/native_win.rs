@@ -3233,6 +3233,7 @@ struct NativeWasmWindow {
 	anim_from: Option<(Rect, Rect, f32)>,
 	maximized: bool,
 	minimized: bool,
+	desktop_idx: usize,
 	resizable: bool,
 	lines: Vec<String>,
 	input_buf: String,
@@ -3851,6 +3852,8 @@ pub struct NativeWinWasm {
 	start_open: bool,
 	search_open: bool,
 	task_view_open: bool,
+	virtual_desktops: Vec<String>,
+	active_desktop: usize,
 	virtual_files: HashMap<String, Vec<String>>,
 	search_query: String,
 	search_tab: SearchFilterTab,
@@ -4004,6 +4007,8 @@ impl NativeWinWasm {
 			start_open: false,
 			search_open: false,
 			task_view_open: false,
+			virtual_desktops: vec!["Desktop 1".to_string()],
+			active_desktop: 0,
 			virtual_files: HashMap::new(),
 			search_query: String::new(),
 			search_tab: SearchFilterTab::All,
@@ -4469,6 +4474,7 @@ impl NativeWinWasm {
 			anim_from: None,
 			maximized: false,
 			minimized: false,
+			desktop_idx: self.active_desktop,
 			resizable: app_is_resizable(app),
 			lines,
 			input_buf: String::new(),
@@ -5079,6 +5085,7 @@ impl NativeWinWasm {
 		self.network_flyout.open = self.active_flyout == TrayFlyout::Network;
 		self.close_start_menu();
 		self.search_open = false;
+		self.task_view_open = false;
 		self.dirty = true;
 	}
 
@@ -5196,7 +5203,7 @@ impl NativeWinWasm {
 			}
 		}
 		for win in self.windows.iter().rev() {
-			if win.minimized {
+			if win.minimized || win.desktop_idx != self.active_desktop {
 				continue;
 			}
 			let bounds = self.effective_bounds(win);
@@ -5310,6 +5317,7 @@ impl NativeWinWasm {
 
 	fn open_search_flyout(&mut self) {
 		self.close_start_menu();
+		self.task_view_open = false;
 		self.active_flyout = TrayFlyout::None;
 		self.context_menu = None;
 		self.open_menubar = None;
@@ -5322,6 +5330,199 @@ impl NativeWinWasm {
 		self.search_open = false;
 		self.search_query.clear();
 		self.search_selected_idx = 0;
+	}
+
+	fn open_task_view(&mut self) {
+		if !matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+			return;
+		}
+		self.close_start_menu();
+		self.close_search_flyout();
+		self.active_flyout = TrayFlyout::None;
+		self.network_flyout.open = false;
+		self.context_menu = None;
+		self.open_menubar = None;
+		self.alt_tab_state = None;
+		self.task_view_open = true;
+	}
+
+	fn close_task_view(&mut self) {
+		self.task_view_open = false;
+	}
+
+	fn toggle_task_view(&mut self) {
+		if !matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+			return;
+		}
+		if self.task_view_open {
+			self.close_start_menu();
+			self.close_task_view();
+		} else {
+			self.open_task_view();
+		}
+	}
+
+	fn create_virtual_desktop(&mut self) -> usize {
+		let next_num = self.virtual_desktops.len() + 1;
+		self.virtual_desktops.push(format!("Desktop {}", next_num));
+		let idx = self.virtual_desktops.len() - 1;
+		self.switch_virtual_desktop(idx);
+		idx
+	}
+
+	fn switch_virtual_desktop(&mut self, idx: usize) {
+		if idx >= self.virtual_desktops.len() {
+			return;
+		}
+		self.active_desktop = idx;
+		self.active_win_id = self
+			.windows
+			.iter()
+			.rev()
+			.find(|w| !w.minimized && w.desktop_idx == idx)
+			.map(|w| w.id);
+	}
+
+	fn close_virtual_desktop(&mut self, idx: usize) {
+		if self.virtual_desktops.len() <= 1 || idx >= self.virtual_desktops.len() {
+			return;
+		}
+		self.virtual_desktops.remove(idx);
+		let fallback = idx.saturating_sub(1);
+		for w in &mut self.windows {
+			if w.desktop_idx == idx {
+				w.desktop_idx = fallback;
+			} else if w.desktop_idx > idx {
+				w.desktop_idx -= 1;
+			}
+		}
+		if self.active_desktop == idx {
+			self.active_desktop = fallback;
+		} else if self.active_desktop > idx {
+			self.active_desktop -= 1;
+		}
+		self.active_win_id = self
+			.windows
+			.iter()
+			.rev()
+			.find(|w| !w.minimized && w.desktop_idx == self.active_desktop)
+			.map(|w| w.id);
+	}
+
+	fn task_view_layout(&self) -> (Rect, Rect, Vec<(u32, Rect, Rect)>, Vec<(usize, Rect, Option<Rect>)>, Rect) {
+		let tb_h = taskbar_height_for(self.edition);
+		let work_h = if tb_h > 0 {
+			(self.height as i32 - tb_h).max(160)
+		} else {
+			self.height as i32
+		};
+		let overlay_rect = Rect::new(0, 0, self.width as i32, work_h);
+		let strip_h = 96i32.min(work_h / 3).max(68);
+		let strip_y = work_h - strip_h;
+		let strip_rect = Rect::new(0, strip_y, self.width as i32, strip_h);
+
+		let active_wins: Vec<&NativeWasmWindow> = self
+			.windows
+			.iter()
+			.filter(|w| w.desktop_idx == self.active_desktop)
+			.collect();
+		let mut window_cards = Vec::new();
+		if !active_wins.is_empty() {
+			let cols = 3i32.min(active_wins.len() as i32);
+			let card_w = ((self.width as i32 - 80 - (cols - 1) * 20) / cols).clamp(160, 280);
+			let avail_h = (strip_y - 76).max(120);
+			let card_h = 156i32.min(avail_h);
+			let total_w = cols * card_w + (cols - 1) * 20;
+			let start_x = ((self.width as i32 - total_w) / 2).max(24);
+			let start_y = 64i32;
+			for (i, w) in active_wins.iter().enumerate() {
+				let col = (i as i32) % cols;
+				let row = (i as i32) / cols;
+				let cx = start_x + col * (card_w + 20);
+				let cy = start_y + row * (card_h + 20);
+				if cy + card_h > strip_y - 12 {
+					break;
+				}
+				let card_r = Rect::new(cx, cy, card_w, card_h);
+				let close_r = Rect::new(cx + card_w - 24, cy + 4, 20, 20);
+				window_cards.push((w.id, card_r, close_r));
+			}
+		}
+
+		let desk_w = 136i32;
+		let desk_h = (strip_h - 24).clamp(48, 68);
+		let gap = 14i32;
+		let desk_y = strip_y + (strip_h - desk_h) / 2;
+		let mut dx = 24i32;
+		let can_close = self.virtual_desktops.len() > 1;
+		let mut desktop_cards = Vec::with_capacity(self.virtual_desktops.len());
+		for idx in 0..self.virtual_desktops.len() {
+			let r = Rect::new(dx, desk_y, desk_w, desk_h);
+			let close_r = if can_close {
+				Some(Rect::new(r.x + r.w - 18, r.y + 3, 15, 15))
+			} else {
+				None
+			};
+			desktop_cards.push((idx, r, close_r));
+			dx += desk_w + gap;
+		}
+		let new_desktop_rect = Rect::new(dx, desk_y, desk_w, desk_h);
+		(overlay_rect, strip_rect, window_cards, desktop_cards, new_desktop_rect)
+	}
+
+	fn handle_task_view_click(&mut self, x: i32, y: i32) -> bool {
+		let (_, strip_rect, window_cards, desktop_cards, new_desktop_rect) = self.task_view_layout();
+		if rect_contains(new_desktop_rect, x, y) {
+			self.create_virtual_desktop();
+			self.dirty = true;
+			return true;
+		}
+		for (idx, dr, close_opt) in desktop_cards {
+			if let Some(cr) = close_opt {
+				if rect_contains(cr, x, y) {
+					self.close_virtual_desktop(idx);
+					self.dirty = true;
+					return true;
+				}
+			}
+			if rect_contains(dr, x, y) {
+				self.switch_virtual_desktop(idx);
+				self.dirty = true;
+				return true;
+			}
+		}
+		for (wid, card_r, close_r) in window_cards {
+			if rect_contains(close_r, x, y) {
+				self.windows.retain(|w| w.id != wid);
+				if self.active_win_id == Some(wid) {
+					self.active_win_id = self
+						.windows
+						.iter()
+						.rev()
+						.find(|w| !w.minimized && w.desktop_idx == self.active_desktop)
+						.map(|w| w.id);
+				}
+				self.dirty = true;
+				return true;
+			}
+			if rect_contains(card_r, x, y) {
+				if let Some(pos) = self.windows.iter().position(|w| w.id == wid) {
+					let mut w = self.windows.remove(pos);
+					w.minimized = false;
+					self.active_desktop = w.desktop_idx;
+					self.windows.push(w);
+					self.active_win_id = Some(wid);
+				}
+				self.close_task_view();
+				self.dirty = true;
+				return true;
+			}
+		}
+		if !rect_contains(strip_rect, x, y) {
+			self.close_task_view();
+		}
+		self.dirty = true;
+		true
 	}
 
 	fn search_caret_visible(&self) -> bool {
@@ -8469,7 +8670,7 @@ impl NativeWinWasm {
 			return 0; // arrow over any open menu, flyout, Start Menu, Search, or Task View
 		}
 		for win in self.windows.iter().rev() {
-			if win.minimized {
+			if win.minimized || win.desktop_idx != self.active_desktop {
 				continue;
 			}
 			let b = self.effective_bounds(win);
@@ -9260,7 +9461,7 @@ impl NativeWinWasm {
 
 			let mut hit_idx: Option<usize> = None;
 			for i in (0..self.windows.len()).rev() {
-				if self.windows[i].minimized {
+				if self.windows[i].minimized || self.windows[i].desktop_idx != self.active_desktop {
 					continue;
 				}
 				let bounds = self.effective_bounds(&self.windows[i]);
@@ -9934,55 +10135,7 @@ impl NativeWinWasm {
 			let tb_y = self.height as i32 - tb_h;
 
 			if self.task_view_open && (tb_h == 0 || self.pointer_y < tb_y) {
-				let work_h = if tb_h > 0 { tb_y } else { self.height as i32 };
-				let cols = 3i32.min((self.windows.len() as i32).max(1));
-				let card_w = ((self.width as i32 - 80 - (cols - 1) * 20) / cols).clamp(160, 280);
-				let card_h = 156i32;
-				let total_w = cols * card_w + (cols - 1) * 20;
-				let start_x = ((self.width as i32 - total_w) / 2).max(24);
-				let start_y = 72i32;
-				let mut picked: Option<u32> = None;
-				let mut close_id: Option<u32> = None;
-				for (i, w) in self.windows.iter().enumerate() {
-					let col = (i as i32) % cols;
-					let row = (i as i32) / cols;
-					let cx = start_x + col * (card_w + 20);
-					let cy = start_y + row * (card_h + 24);
-					if cy + card_h > work_h - 16 {
-						break;
-					}
-					let card_r = Rect::new(cx, cy, card_w, card_h);
-					let close_r = Rect::new(cx + card_w - 24, cy + 4, 20, 20);
-					if rect_contains(close_r, self.pointer_x, self.pointer_y) {
-						close_id = Some(w.id);
-						break;
-					}
-					if rect_contains(card_r, self.pointer_x, self.pointer_y) {
-						picked = Some(w.id);
-						break;
-					}
-				}
-				if let Some(cid) = close_id {
-					self.windows.retain(|w| w.id != cid);
-					if self.active_win_id == Some(cid) {
-						self.active_win_id = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
-					}
-					if self.windows.is_empty() {
-						self.task_view_open = false;
-					}
-				} else if let Some(pid) = picked {
-					if let Some(pos) = self.windows.iter().position(|w| w.id == pid) {
-						let mut w = self.windows.remove(pos);
-						w.minimized = false;
-						self.windows.push(w);
-						self.active_win_id = Some(pid);
-					}
-					self.task_view_open = false;
-				} else {
-					self.task_view_open = false;
-				}
-				self.dirty = true;
-				return true;
+				return self.handle_task_view_click(self.pointer_x, self.pointer_y);
 			}
 
 			// Win7/Vista Start Orb overflows 7px above the 40px taskbar.
@@ -10094,6 +10247,7 @@ impl NativeWinWasm {
 						let next = !self.start_open;
 						self.close_start_menu();
 						self.close_search_flyout();
+						self.close_task_view();
 						self.set_start_open(next);
 						self.active_flyout = TrayFlyout::None;
 						if let Some(ctrl) = self.start_ctrl.as_mut() {
@@ -10110,11 +10264,7 @@ impl NativeWinWasm {
 						return true;
 					}
 					if rect_contains(task_view_r, self.pointer_x, self.pointer_y) {
-						self.task_view_open = !self.task_view_open;
-						self.close_start_menu();
-						self.close_search_flyout();
-						self.active_flyout = TrayFlyout::None;
-						self.context_menu = None;
+						self.toggle_task_view();
 						self.dirty = true;
 						return true;
 					}
@@ -10166,6 +10316,7 @@ impl NativeWinWasm {
 							let next = !self.start_open;
 							self.close_start_menu();
 							self.close_search_flyout();
+							self.close_task_view();
 							self.set_start_open(next);
 							self.active_flyout = TrayFlyout::None;
 							self.dirty = true;
@@ -10226,11 +10377,7 @@ impl NativeWinWasm {
 							return true;
 						}
 						Win11TaskbarHit::TaskViewButton => {
-							self.task_view_open = !self.task_view_open;
-							self.close_start_menu();
-							self.close_search_flyout();
-							self.active_flyout = TrayFlyout::None;
-							self.context_menu = None;
+							self.toggle_task_view();
 							self.dirty = true;
 							return true;
 						}
@@ -10678,7 +10825,7 @@ impl NativeWinWasm {
 
 			let mut hit_idx: Option<usize> = None;
 			for i in (0..self.windows.len()).rev() {
-				if self.windows[i].minimized {
+				if self.windows[i].minimized || self.windows[i].desktop_idx != self.active_desktop {
 					continue;
 				}
 				let bounds = self.effective_bounds(&self.windows[i]);
@@ -12388,6 +12535,14 @@ impl NativeWinWasm {
 				} else {
 					self.open_search_flyout();
 				}
+				self.dirty = true;
+				return true;
+			}
+		}
+
+		if self.win_held && code == 0x0F {
+			if matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+				self.toggle_task_view();
 				self.dirty = true;
 				return true;
 			}
@@ -14376,7 +14531,7 @@ impl NativeWinWasm {
 		}
 
 		for win in self.windows.iter().rev() {
-			if win.minimized {
+			if win.minimized || win.desktop_idx != self.active_desktop {
 				continue;
 			}
 			let b = self.effective_bounds(win);
@@ -14712,7 +14867,7 @@ impl NativeWinWasm {
 		let caret_on = ((self.elapsed_ms / 530.0) as u64) % 2 == 0;
 		let overlay_active = self.has_active_overlay();
 		for win_idx in 0..self.windows.len() {
-			if self.windows[win_idx].minimized {
+			if self.windows[win_idx].minimized || self.windows[win_idx].desktop_idx != self.active_desktop {
 				continue;
 			}
 			let bounds = self.effective_bounds(&self.windows[win_idx]);
@@ -14721,7 +14876,9 @@ impl NativeWinWasm {
 			let win_app = self.windows[win_idx].app;
 			let active = active_id == Some(win_id);
 			let occluded_by_upper = self.windows[win_idx + 1..].iter().any(|upper| {
-				!upper.minimized && rect_contains(self.effective_bounds(upper), self.pointer_x, self.pointer_y)
+				!upper.minimized
+					&& upper.desktop_idx == self.active_desktop
+					&& rect_contains(self.effective_bounds(upper), self.pointer_x, self.pointer_y)
 			});
 			let suppress_win_hover = overlay_active || occluded_by_upper;
 			let client_pointer = if suppress_win_hover {
@@ -15397,7 +15554,7 @@ impl NativeWinWasm {
 						caret_on,
 					);
 				}
-				let tv_hover = rect_contains(task_view_r, self.pointer_x, self.pointer_y);
+				let tv_hover = self.task_view_open || rect_contains(task_view_r, self.pointer_x, self.pointer_y);
 				draw_win10_task_view_button(&mut self.framebuffer, task_view_r, tv_hover);
 
 				let entries = self.win7_taskbar_entries();
@@ -15890,96 +16047,228 @@ impl NativeWinWasm {
 				self.draw_search_flyout();
 			}
 
-			if self.task_view_open {
-				let work_h = if tb_h > 0 { tb_y } else { self.height as i32 };
-				blend_fill_rect(
-					&mut self.framebuffer,
-					Rect::new(0, 0, self.width as i32, work_h),
-					Rgba8::new(0x10, 0x14, 0x1C, 0xC8),
-				);
+			if self.task_view_open && matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+				let (overlay_rect, strip_rect, window_cards, desktop_cards, new_desktop_rect) = self.task_view_layout();
+				let accent = if self.edition == WindowsEdition::Win11 {
+					Rgba8::new(0x60, 0xCD, 0xFF, 0xFF)
+				} else {
+					Rgba8::new(0x00, 0x78, 0xD7, 0xFF)
+				};
+				blend_fill_rect(&mut self.framebuffer, overlay_rect, Rgba8::new(0x10, 0x14, 0x1E, 0xCC));
+				let desk_name = self
+					.virtual_desktops
+					.get(self.active_desktop)
+					.map(String::as_str)
+					.unwrap_or("Desktop 1");
+				let header = format!("Task View  |  {}", desk_name);
 				draw_text_bold(
 					&mut self.framebuffer,
-					32,
-					26,
-					"Task View",
-					Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF),
+					28,
+					22,
+					&header,
+					Rgba8::new(0xF4, 0xF7, 0xFC, 0xFF),
 				);
-				if self.windows.is_empty() {
+				if window_cards.is_empty() {
 					draw_text(
 						&mut self.framebuffer,
-						32,
+						28,
 						64,
-						"No open windows",
+						"No open windows on this desktop",
 						Rgba8::new(0xC8, 0xD2, 0xE0, 0xFF),
 					);
 				} else {
-					let cols = 3i32.min(self.windows.len() as i32);
-					let card_w = ((self.width as i32 - 80 - (cols - 1) * 20) / cols).clamp(160, 280);
-					let card_h = 156i32;
-					let total_w = cols * card_w + (cols - 1) * 20;
-					let start_x = ((self.width as i32 - total_w) / 2).max(24);
-					let start_y = 72i32;
-					for (i, w) in self.windows.iter().enumerate() {
-						let col = (i as i32) % cols;
-						let row = (i as i32) / cols;
-						let cx = start_x + col * (card_w + 20);
-						let cy = start_y + row * (card_h + 24);
-						if cy + card_h > work_h - 16 {
-							break;
-						}
-						let card_r = Rect::new(cx, cy, card_w, card_h);
-						let hovered = rect_contains(card_r, self.pointer_x, self.pointer_y);
-						let bg = if hovered {
-							Rgba8::new(0x2E, 0x38, 0x4A, 0xF0)
-						} else {
-							Rgba8::new(0x20, 0x26, 0x32, 0xE8)
+					for (wid, card_r, close_r) in &window_cards {
+						let Some(w) = self.windows.iter().find(|win| win.id == *wid) else {
+							continue;
 						};
-						blend_fill_rect(&mut self.framebuffer, card_r, bg);
+						let hovered = rect_contains(*card_r, self.pointer_x, self.pointer_y);
+						let is_focused = self.active_win_id == Some(w.id);
+						let bg = if hovered {
+							Rgba8::new(0x2D, 0x37, 0x48, 0xF2)
+						} else {
+							Rgba8::new(0x1E, 0x24, 0x30, 0xEA)
+						};
+						blend_fill_rect(&mut self.framebuffer, *card_r, bg);
 						draw_rect_outline(
 							&mut self.framebuffer,
-							card_r,
-							if hovered {
-								Rgba8::new(0x60, 0xB4, 0xFF, 0xFF)
+							*card_r,
+							if hovered || is_focused {
+								accent
 							} else {
 								Rgba8::new(0x52, 0x5C, 0x6E, 0xFF)
 							},
 						);
-						let ic_r = Rect::new(cx + 10, cy + 8, 16, 16);
+						let ic_r = Rect::new(card_r.x + 8, card_r.y + 6, 16, 16);
 						if !try_blit_app_icon(&mut self.framebuffer, &self.real_icons, w.app, ic_r) {
 							draw_taskbar_app_glyph(&mut self.framebuffer, ic_r, w.app, &self.real_icons);
 						}
-						let title = truncate_to_width(&w.title, (card_w - 60).max(40));
+						let title = truncate_to_width(&w.title, (card_r.w - 60).max(40));
 						draw_text(
 							&mut self.framebuffer,
-							cx + 32,
-							cy + 10,
+							card_r.x + 30,
+							card_r.y + 8,
 							&title,
 							Rgba8::new(0xF2, 0xF6, 0xFF, 0xFF),
 						);
-						let close_r = Rect::new(cx + card_w - 24, cy + 4, 20, 20);
-						if rect_contains(close_r, self.pointer_x, self.pointer_y) {
-							self.framebuffer.fill_rect(close_r, Rgba8::new(0xC4, 0x2B, 0x1C, 0xFF));
+						if rect_contains(*close_r, self.pointer_x, self.pointer_y) {
+							self.framebuffer.fill_rect(*close_r, Rgba8::new(0xC4, 0x2B, 0x1C, 0xFF));
 						}
 						draw_text(
 							&mut self.framebuffer,
 							close_r.x + 6,
 							close_r.y + 4,
 							"X",
-							Rgba8::new(0xF0, 0xF0, 0xF0, 0xFF),
+							Rgba8::new(0xF5, 0xF5, 0xF5, 0xFF),
 						);
-						let preview_r = Rect::new(cx + 10, cy + 32, card_w - 20, card_h - 42);
-						self.framebuffer.fill_rect(preview_r, Rgba8::new(0xF6, 0xF8, 0xFC, 0xFF));
-						draw_rect_outline(&mut self.framebuffer, preview_r, Rgba8::new(0x9A, 0xA6, 0xB8, 0xFF));
+						// Mini window chrome preview inside the thumbnail card.
+						let preview_r = Rect::new(
+							card_r.x + 8,
+							card_r.y + 28,
+							(card_r.w - 16).max(24),
+							(card_r.h - 36).max(24),
+						);
+						self.framebuffer.fill_rect(preview_r, Rgba8::new(0xF4, 0xF6, 0xFA, 0xFF));
+						let mini_tb = Rect::new(preview_r.x, preview_r.y, preview_r.w, 16);
+						let tb_col = if is_focused {
+							Rgba8::new(0x28, 0x4E, 0x7A, 0xFF)
+						} else {
+							Rgba8::new(0x3B, 0x42, 0x52, 0xFF)
+						};
+						self.framebuffer.fill_rect(mini_tb, tb_col);
+						let dot_y = mini_tb.y + 5;
+						self.framebuffer.fill_rect(
+							Rect::new(mini_tb.x + mini_tb.w - 30, dot_y, 6, 6),
+							Rgba8::new(0xC8, 0xD0, 0xDC, 0xFF),
+						);
+						self.framebuffer.fill_rect(
+							Rect::new(mini_tb.x + mini_tb.w - 20, dot_y, 6, 6),
+							Rgba8::new(0xC8, 0xD0, 0xDC, 0xFF),
+						);
+						self.framebuffer.fill_rect(
+							Rect::new(mini_tb.x + mini_tb.w - 10, dot_y, 6, 6),
+							Rgba8::new(0xE0, 0x54, 0x4B, 0xFF),
+						);
 						draw_text_clipped(
 							&mut self.framebuffer,
 							preview_r.x + 8,
-							preview_r.y + 10,
+							preview_r.y + 24,
 							preview_r.x + preview_r.w - 8,
 							&w.exe,
 							Rgba8::new(0x30, 0x38, 0x48, 0xFF),
 						);
+						if preview_r.h >= 60 {
+							let lw = (preview_r.w - 20).max(16);
+							self.framebuffer.fill_rect(
+								Rect::new(preview_r.x + 8, preview_r.y + 42, lw, 4),
+								Rgba8::new(0xD8, 0xDE, 0xE8, 0xFF),
+							);
+							self.framebuffer.fill_rect(
+								Rect::new(preview_r.x + 8, preview_r.y + 52, (lw * 3) / 4, 4),
+								Rgba8::new(0xE2, 0xE7, 0xF0, 0xFF),
+							);
+						}
+						draw_rect_outline(&mut self.framebuffer, preview_r, Rgba8::new(0x9A, 0xA6, 0xB8, 0xFF));
 					}
 				}
+
+				// Virtual Desktop strip along the bottom of Task View.
+				blend_fill_rect(&mut self.framebuffer, strip_rect, Rgba8::new(0x0B, 0x0F, 0x18, 0xE8));
+				blend_fill_rect(
+					&mut self.framebuffer,
+					Rect::new(strip_rect.x, strip_rect.y, strip_rect.w, 1),
+					Rgba8::new(0xFF, 0xFF, 0xFF, 0x30),
+				);
+				for (idx, dr, close_opt) in &desktop_cards {
+					let active = *idx == self.active_desktop;
+					let hovered = rect_contains(*dr, self.pointer_x, self.pointer_y);
+					let bg = if active {
+						Rgba8::new(0x28, 0x3C, 0x58, 0xF4)
+					} else if hovered {
+						Rgba8::new(0x26, 0x2E, 0x3C, 0xEE)
+					} else {
+						Rgba8::new(0x1A, 0x20, 0x2B, 0xE6)
+					};
+					let border = if active {
+						accent
+					} else if hovered {
+						Rgba8::new(0x9A, 0xB2, 0xD0, 0xFF)
+					} else {
+						Rgba8::new(0x4C, 0x56, 0x6A, 0xFF)
+					};
+					blend_fill_rect(&mut self.framebuffer, *dr, bg);
+					draw_rect_outline(&mut self.framebuffer, *dr, border);
+					let name = self
+						.virtual_desktops
+						.get(*idx)
+						.map(String::as_str)
+						.unwrap_or("Desktop");
+					let max_x = close_opt.map(|cr| cr.x - 4).unwrap_or(dr.x + dr.w - 6);
+					draw_text_clipped(
+						&mut self.framebuffer,
+						dr.x + 8,
+						dr.y + 6,
+						max_x,
+						name,
+						Rgba8::new(0xF2, 0xF6, 0xFF, 0xFF),
+					);
+					let thumb = Rect::new(dr.x + 8, dr.y + 22, (dr.w - 16).max(16), (dr.h - 28).max(14));
+					self.framebuffer.fill_rect(
+						thumb,
+						if active {
+							Rgba8::new(0x1E, 0x57, 0x99, 0xFF)
+						} else {
+							Rgba8::new(0x28, 0x36, 0x4A, 0xFF)
+						},
+					);
+					let win_count = self.windows.iter().filter(|w| w.desktop_idx == *idx).count();
+					if win_count > 0 {
+						let badge = format!("{} win", win_count);
+						draw_text_clipped(
+							&mut self.framebuffer,
+							thumb.x + 6,
+							thumb.y + 6,
+							thumb.x + thumb.w - 4,
+							&badge,
+							Rgba8::new(0xE8, 0xF2, 0xFF, 0xFF),
+						);
+					}
+					if let Some(cr) = close_opt {
+						if rect_contains(*cr, self.pointer_x, self.pointer_y) {
+							self.framebuffer.fill_rect(*cr, Rgba8::new(0xC4, 0x2B, 0x1C, 0xFF));
+						}
+						draw_text(
+							&mut self.framebuffer,
+							cr.x + 4,
+							cr.y + 2,
+							"X",
+							Rgba8::new(0xF0, 0xF0, 0xF0, 0xFF),
+						);
+					}
+				}
+				// "+ New desktop" button card.
+				let new_hover = rect_contains(new_desktop_rect, self.pointer_x, self.pointer_y);
+				blend_fill_rect(
+					&mut self.framebuffer,
+					new_desktop_rect,
+					if new_hover {
+						Rgba8::new(0x2A, 0x34, 0x44, 0xF0)
+					} else {
+						Rgba8::new(0x1A, 0x20, 0x2B, 0xD8)
+					},
+				);
+				draw_rect_outline(
+					&mut self.framebuffer,
+					new_desktop_rect,
+					if new_hover { accent } else { Rgba8::new(0x5A, 0x66, 0x7A, 0xFF) },
+				);
+				draw_text_clipped(
+					&mut self.framebuffer,
+					new_desktop_rect.x + 16,
+					new_desktop_rect.y + (new_desktop_rect.h - 12) / 2,
+					new_desktop_rect.x + new_desktop_rect.w - 6,
+					"+ New desktop",
+					Rgba8::new(0xF2, 0xF6, 0xFF, 0xFF),
+				);
 			}
 
 			if self.active_flyout != TrayFlyout::None {
@@ -28928,5 +29217,106 @@ mod tests {
 		let last = corrupted.len() - 1;
 		corrupted[last] ^= 0xFF;
 		assert!(dst.restore_snapshot(&corrupted).is_err());
+	}
+
+	#[test]
+	fn win10_and_win11_task_view_and_virtual_desktops() {
+		for (preset, ed) in [("win10", WindowsEdition::Win10), ("win11", WindowsEdition::Win11)] {
+			let mut host = NativeWinWasm::new(ed, 1024, 768);
+			host.launch_app(WasmAppKind::Notepad);
+			let id_notepad = host.windows.last().unwrap().id;
+			host.launch_app(WasmAppKind::Calculator);
+			let id_calc = host.windows.last().unwrap().id;
+			assert_eq!(host.active_win_id, Some(id_calc));
+
+			host.render_internal();
+			let base_frame = host.framebuffer.pixels.clone();
+
+			// 1. Press Win+Tab to open Task View (closing Start/Search/tray flyouts) and diff RGBA32 frame.
+			host.set_start_open(true);
+			assert!(host.start_open);
+			host.handle_key(0x5B, true);
+			host.handle_key(0x0F, true);
+			host.handle_key(0x0F, false);
+			host.handle_key(0x5B, false);
+			assert!(host.task_view_open, "{preset}: Win+Tab must open Task View");
+			assert!(!host.start_open, "{preset}: Task View must close Start menu");
+			assert!(!host.search_open, "{preset}: Task View must close Search flyout");
+
+			host.render_internal();
+			let tv_open_frame = host.framebuffer.pixels.clone();
+			assert_ne!(base_frame, tv_open_frame, "{preset}: opening Task View must diff RGBA32 frame");
+
+			// 2. Press Win+Tab again to toggle Task View closed, then re-open via Win+Tab.
+			host.handle_key(0x5B, true);
+			host.handle_key(0x0F, true);
+			host.handle_key(0x0F, false);
+			host.handle_key(0x5B, false);
+			assert!(!host.task_view_open, "{preset}: second Win+Tab must close Task View");
+			assert!(!host.start_open, "{preset}: closing Task View via Win+Tab must not leave Start open");
+
+			host.handle_key(0x5B, true);
+			host.handle_key(0x0F, true);
+			host.handle_key(0x0F, false);
+			host.handle_key(0x5B, false);
+			assert!(host.task_view_open, "{preset}: Win+Tab must re-open Task View");
+
+			// 3. Click "+ New desktop" to create Desktop 2 and switch to it.
+			let (_, _, win_cards1, desk_cards1, new_desk_r) = host.task_view_layout();
+			assert_eq!(win_cards1.len(), 2, "{preset}: Desktop 1 must show 2 window cards");
+			assert_eq!(desk_cards1.len(), 1, "{preset}: initially 1 virtual desktop");
+			let ndx = new_desk_r.x + new_desk_r.w / 2;
+			let ndy = new_desk_r.y + new_desk_r.h / 2;
+			host.handle_mouse(ndx, ndy, 1);
+			host.handle_mouse(ndx, ndy, 0);
+			assert_eq!(host.virtual_desktops.len(), 2, "{preset}: + New desktop must create Desktop 2");
+			assert_eq!(host.virtual_desktops[1], "Desktop 2");
+			assert_eq!(host.active_desktop, 1, "{preset}: + New desktop must switch to Desktop 2");
+			assert!(host.task_view_open, "{preset}: Task View remains open after creating Desktop 2");
+
+			host.render_internal();
+			let desk2_frame = host.framebuffer.pixels.clone();
+			assert_ne!(tv_open_frame, desk2_frame, "{preset}: switching to Desktop 2 must diff RGBA32 frame");
+
+			// 4. Click Desktop 1 card to switch back to Desktop 1.
+			let (_, _, win_cards2, desk_cards2, _) = host.task_view_layout();
+			assert_eq!(win_cards2.len(), 0, "{preset}: Desktop 2 must have 0 window cards");
+			assert_eq!(desk_cards2.len(), 2, "{preset}: strip must show 2 desktop cards");
+			let d1_r = desk_cards2[0].1;
+			host.handle_mouse(d1_r.x + d1_r.w / 2, d1_r.y + d1_r.h / 2, 1);
+			host.handle_mouse(d1_r.x + d1_r.w / 2, d1_r.y + d1_r.h / 2, 0);
+			assert_eq!(host.active_desktop, 0, "{preset}: clicking Desktop 1 card must switch to Desktop 1");
+
+			// 5. Click Notepad window card to focus Notepad and close Task View.
+			let (_, _, win_cards3, _, _) = host.task_view_layout();
+			let (_, np_card_r, _) = win_cards3
+				.iter()
+				.copied()
+				.find(|(wid, _, _)| *wid == id_notepad)
+				.expect("Notepad card must be present on Desktop 1");
+			host.handle_mouse(np_card_r.x + np_card_r.w / 2, np_card_r.y + np_card_r.h / 2, 1);
+			host.handle_mouse(np_card_r.x + np_card_r.w / 2, np_card_r.y + np_card_r.h / 2, 0);
+			assert!(!host.task_view_open, "{preset}: clicking a window card must close Task View");
+			assert_eq!(host.active_win_id, Some(id_notepad), "{preset}: clicking Notepad card must focus Notepad");
+
+			host.render_internal();
+			let focused_frame = host.framebuffer.pixels.clone();
+			assert_ne!(tv_open_frame, focused_frame, "{preset}: focusing window and dismissing Task View must diff RGBA32 frame");
+
+			// 6. Re-open Task View and verify Escape dismisses cleanly and diffs RGBA32 frame.
+			host.handle_key(0x5B, true);
+			host.handle_key(0x0F, true);
+			host.handle_key(0x0F, false);
+			host.handle_key(0x5B, false);
+			assert!(host.task_view_open);
+			host.render_internal();
+			let before_esc = host.framebuffer.pixels.clone();
+			host.handle_key(0x01, true);
+			host.handle_key(0x01, false);
+			assert!(!host.task_view_open, "{preset}: Escape must close Task View");
+			host.render_internal();
+			let after_esc = host.framebuffer.pixels.clone();
+			assert_ne!(before_esc, after_esc, "{preset}: Escape dismiss must diff RGBA32 frame");
+		}
 	}
 }

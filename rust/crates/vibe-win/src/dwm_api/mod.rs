@@ -483,4 +483,59 @@ mod tests {
         assert!(r3.dirty_rects.contains(&DwmRect::new(900, 50, 300, 300)));
         assert_eq!(r3.pixels_drawn, 300 * 300 * 2);
     }
+
+    #[test]
+    fn dwm_def_window_proc_mouseup_only_drag_out_cancel_and_disabled() {
+        let mut dm = CDesktopManager::new(WindowsEdition::Windows11, DwmRect::new(0, 0, 1920, 1080));
+        let hwnd: HWND = 0x5001;
+        dm.register_window(hwnd, DwmRect::new(100, 100, 600, 400), 1);
+
+        let mut lres: LRESULT = 0;
+
+        // Hover Close -> Hover state, no capture, no activation.
+        assert!(DwmDefWindowProc(&mut dm, hwnd, WM_NCMOUSEMOVE, HTCLOSE as WPARAM, 0, &mut lres));
+        assert_eq!(dm.windows[&hwnd].buttons.close, CaptionButtonState::Hover);
+        assert_eq!(dm.windows[&hwnd].last_activated_caption_button, None);
+
+        // Mousedown Close -> Pressed state, captured, NO activation on mousedown.
+        assert!(DwmDefWindowProc(&mut dm, hwnd, WM_NCLBUTTONDOWN, HTCLOSE as WPARAM, 0, &mut lres));
+        assert_eq!(dm.windows[&hwnd].buttons.close, CaptionButtonState::Pressed);
+        assert_eq!(dm.windows[&hwnd].captured_caption_button, Some(HTCLOSE));
+        assert_eq!(dm.windows[&hwnd].last_activated_caption_button, None);
+
+        // Drag outside onto caption -> Pressed canceled; dragging onto Maximize does NOT hover Maximize.
+        assert!(DwmDefWindowProc(&mut dm, hwnd, WM_NCMOUSEMOVE, HTCAPTION as WPARAM, 0, &mut lres));
+        assert_eq!(dm.windows[&hwnd].buttons.close, CaptionButtonState::Normal);
+        assert!(DwmDefWindowProc(&mut dm, hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON as WPARAM, 0, &mut lres));
+        assert_eq!(dm.windows[&hwnd].buttons.close, CaptionButtonState::Normal);
+        assert_eq!(dm.windows[&hwnd].buttons.maximize, CaptionButtonState::Normal);
+
+        // Release outside (over Maximize) -> fires NO action.
+        assert!(!DwmDefWindowProc(&mut dm, hwnd, WM_NCLBUTTONUP, HTMAXBUTTON as WPARAM, 0, &mut lres));
+        assert_eq!(lres, 0);
+        assert_eq!(dm.windows[&hwnd].last_activated_caption_button, None);
+        assert_eq!(dm.windows[&hwnd].buttons.maximize, CaptionButtonState::Hover);
+
+        // Press Close -> drag out -> drag back -> release inside -> fires HTCLOSE.
+        assert!(DwmDefWindowProc(&mut dm, hwnd, WM_NCLBUTTONDOWN, HTCLOSE as WPARAM, 0, &mut lres));
+        assert_eq!(dm.windows[&hwnd].buttons.close, CaptionButtonState::Pressed);
+        assert!(DwmDefWindowProc(&mut dm, hwnd, WM_NCMOUSEMOVE, HTCAPTION as WPARAM, 0, &mut lres));
+        assert_eq!(dm.windows[&hwnd].buttons.close, CaptionButtonState::Normal);
+        assert!(DwmDefWindowProc(&mut dm, hwnd, WM_NCMOUSEMOVE, HTCLOSE as WPARAM, 0, &mut lres));
+        assert_eq!(dm.windows[&hwnd].buttons.close, CaptionButtonState::Pressed);
+        assert!(DwmDefWindowProc(&mut dm, hwnd, WM_NCLBUTTONUP, HTCLOSE as WPARAM, 0, &mut lres));
+        assert_eq!(lres, HTCLOSE);
+        assert_eq!(dm.windows[&hwnd].last_activated_caption_button, Some(HTCLOSE));
+        assert_eq!(dm.windows[&hwnd].buttons.close, CaptionButtonState::Hover);
+
+        // Disabled button preserves Disabled state across move, down, up, and leave.
+        dm.windows.get_mut(&hwnd).unwrap().buttons.minimize = CaptionButtonState::Disabled;
+        assert!(DwmDefWindowProc(&mut dm, hwnd, WM_NCMOUSEMOVE, HTMINBUTTON as WPARAM, 0, &mut lres));
+        assert_eq!(dm.windows[&hwnd].buttons.minimize, CaptionButtonState::Disabled);
+        assert!(!DwmDefWindowProc(&mut dm, hwnd, WM_NCLBUTTONDOWN, HTMINBUTTON as WPARAM, 0, &mut lres));
+        assert!(!DwmDefWindowProc(&mut dm, hwnd, WM_NCLBUTTONUP, HTMINBUTTON as WPARAM, 0, &mut lres));
+        assert_eq!(dm.windows[&hwnd].buttons.minimize, CaptionButtonState::Disabled);
+        assert!(!DwmDefWindowProc(&mut dm, hwnd, WM_NCMOUSELEAVE, 0, 0, &mut lres));
+        assert_eq!(dm.windows[&hwnd].buttons.minimize, CaptionButtonState::Disabled);
+    }
 }

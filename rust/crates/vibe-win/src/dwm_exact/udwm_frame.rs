@@ -40,12 +40,163 @@ pub enum ButtonState {
     Disabled,
 }
 
+/// Caption button identifier used for hit-testing and mouseup-only activation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CaptionButtonId {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+/// Window action emitted only on mouseup inside the captured caption button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CaptionButtonAction {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
 /// Caption button states for Minimize, Maximize/Restore, and Close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CaptionButtonStates {
     pub minimize: ButtonState,
     pub maximize: ButtonState,
     pub close: ButtonState,
+}
+
+impl CaptionButtonStates {
+    #[inline]
+    pub const fn get(&self, id: CaptionButtonId) -> ButtonState {
+        match id {
+            CaptionButtonId::Minimize => self.minimize,
+            CaptionButtonId::Maximize => self.maximize,
+            CaptionButtonId::Close => self.close,
+        }
+    }
+
+    #[inline]
+    pub fn set(&mut self, id: CaptionButtonId, state: ButtonState) {
+        match id {
+            CaptionButtonId::Minimize => self.minimize = state,
+            CaptionButtonId::Maximize => self.maximize = state,
+            CaptionButtonId::Close => self.close = state,
+        }
+    }
+}
+
+/// Era-agnostic caption button interaction controller implementing standard Win32
+/// mouseup-only activation, drag-out cancel, re-entry restore, and Disabled guards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CaptionButtonController {
+    pub states: CaptionButtonStates,
+    pub captured: Option<CaptionButtonId>,
+    pub hovered: Option<CaptionButtonId>,
+}
+
+impl CaptionButtonController {
+    pub const fn new() -> Self {
+        Self {
+            states: CaptionButtonStates {
+                minimize: ButtonState::Normal,
+                maximize: ButtonState::Normal,
+                close: ButtonState::Normal,
+            },
+            captured: None,
+            hovered: None,
+        }
+    }
+
+    /// Enable or disable a caption button. Disabling clears capture/hover for that button.
+    pub fn set_disabled(&mut self, id: CaptionButtonId, disabled: bool) {
+        if disabled {
+            self.states.set(id, ButtonState::Disabled);
+            if self.captured == Some(id) {
+                self.captured = None;
+            }
+            if self.hovered == Some(id) {
+                self.hovered = None;
+            }
+        } else if self.states.get(id) == ButtonState::Disabled {
+            self.states.set(id, ButtonState::Normal);
+        }
+    }
+
+    fn sync_visuals(&mut self) -> bool {
+        let prev = self.states;
+        for id in [
+            CaptionButtonId::Minimize,
+            CaptionButtonId::Maximize,
+            CaptionButtonId::Close,
+        ] {
+            if self.states.get(id) == ButtonState::Disabled {
+                continue;
+            }
+            let next = if let Some(cap) = self.captured {
+                if cap == id && self.hovered == Some(id) {
+                    ButtonState::Pressed
+                } else {
+                    ButtonState::Normal
+                }
+            } else if self.hovered == Some(id) {
+                ButtonState::Hover
+            } else {
+                ButtonState::Normal
+            };
+            self.states.set(id, next);
+        }
+        self.states != prev
+    }
+
+    /// Update hover/drag state when the pointer moves. Returns `true` if visual states changed.
+    pub fn on_mouse_move(&mut self, hit: Option<CaptionButtonId>) -> bool {
+        self.hovered = hit.filter(|&id| self.states.get(id) != ButtonState::Disabled);
+        self.sync_visuals()
+    }
+
+    /// Press left mouse button on `hit`. Sets `Pressed` and captures the button without
+    /// firing any action on mousedown (always returns `None`).
+    pub fn on_mouse_down(&mut self, hit: Option<CaptionButtonId>) -> Option<CaptionButtonAction> {
+        let valid = hit.filter(|&id| self.states.get(id) != ButtonState::Disabled);
+        self.hovered = valid;
+        self.captured = valid;
+        self.sync_visuals();
+        None
+    }
+
+    /// Release left mouse button on `hit`. Fires the action ONLY if the pointer is still
+    /// inside the same enabled button that was captured on mousedown.
+    pub fn on_mouse_up(
+        &mut self,
+        hit: Option<CaptionButtonId>,
+        maximized: bool,
+    ) -> Option<CaptionButtonAction> {
+        let cap = self.captured.take();
+        let valid_hit = hit.filter(|&id| self.states.get(id) != ButtonState::Disabled);
+        self.hovered = valid_hit;
+        self.sync_visuals();
+
+        match (cap, valid_hit) {
+            (Some(c), Some(h)) if c == h => Some(match c {
+                CaptionButtonId::Minimize => CaptionButtonAction::Minimize,
+                CaptionButtonId::Maximize => {
+                    if maximized {
+                        CaptionButtonAction::Restore
+                    } else {
+                        CaptionButtonAction::Maximize
+                    }
+                }
+                CaptionButtonId::Close => CaptionButtonAction::Close,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Pointer left the window frame. Cancels hover and visual Pressed state (preserving Disabled).
+    pub fn on_mouse_leave(&mut self) -> bool {
+        self.hovered = None;
+        self.sync_visuals()
+    }
 }
 
 /// Window frame specification passed to `uDWM` frame renderers.
@@ -317,6 +468,25 @@ impl FrameMetrics {
             DwmStyle::Acrylic10 | DwmStyle::Mica11 => Rect::new(bounds.x + 8, bounds.y + 8, 16, 16),
         }
     }
+
+    /// Exact caption button hit-testing in desktop surface coordinates.
+    pub fn hit_test_caption_button(
+        &self,
+        x: i32,
+        y: i32,
+        has_minimize: bool,
+        has_maximize: bool,
+    ) -> Option<CaptionButtonId> {
+        if self.close_btn.contains(x, y) {
+            Some(CaptionButtonId::Close)
+        } else if has_maximize && self.max_btn.contains(x, y) {
+            Some(CaptionButtonId::Maximize)
+        } else if has_minimize && self.min_btn.contains(x, y) {
+            Some(CaptionButtonId::Minimize)
+        } else {
+            None
+        }
+    }
 }
 
 /// Exact Windows 3.1 window frame geometry (`border = 3px`, `caption_h = 18px`,
@@ -376,6 +546,23 @@ impl Win31FrameMetrics {
             client_rect,
         }
     }
+
+    /// Exact Windows 3.1 caption button hit-testing (`min_btn`, `max_btn`).
+    pub fn hit_test_caption_button(
+        &self,
+        x: i32,
+        y: i32,
+        has_minimize: bool,
+        has_maximize: bool,
+    ) -> Option<CaptionButtonId> {
+        if has_maximize && self.max_btn.contains(x, y) {
+            Some(CaptionButtonId::Maximize)
+        } else if has_minimize && self.min_btn.contains(x, y) {
+            Some(CaptionButtonId::Minimize)
+        } else {
+            None
+        }
+    }
 }
 
 /// Signed distance to a rounded rectangle with independent top and bottom corner radii.
@@ -417,8 +604,8 @@ const MARLETT_MIN_9X9: [u16; 9] = [
     0b0_0000_0000,
     0b0_0000_0000,
     0b0_0000_0000,
-    0b0_1111_1100,
-    0b0_1111_1100,
+    0b0_0111_1110,
+    0b0_0111_1110,
 ];
 
 const MARLETT_MAX_9X9: [u16; 9] = [
@@ -434,15 +621,15 @@ const MARLETT_MAX_9X9: [u16; 9] = [
 ];
 
 const MARLETT_RESTORE_9X9: [u16; 9] = [
-    0b0_0111_1110,
-    0b0_0111_1110,
-    0b0_0100_0010,
-    0b1_1111_1010,
-    0b1_1111_1010,
-    0b1_0000_1110,
-    0b1_0000_1000,
-    0b1_0000_1000,
-    0b1_1111_1000,
+    0b0_0011_1111,
+    0b0_0011_1111,
+    0b0_0010_0001,
+    0b0_1111_1101,
+    0b0_1111_1101,
+    0b0_1000_0111,
+    0b0_1000_0100,
+    0b0_1000_0100,
+    0b0_1111_1100,
 ];
 
 const MARLETT_CLOSE_9X9: [u16; 9] = [
@@ -572,62 +759,130 @@ fn draw_modern_mdl2_glyph(
     }
 }
 
-/// Draw crisp 2px beveled white + 1px dark outline Aero caption glyphs clipped to `clip`.
+/// Draw crisp 2-pass mathematically centered Aero caption glyphs (1px dark outline +
+/// 2px white foreground) clipped to `clip`. Supports Minimize, Maximize, Restore, and Close.
 fn draw_caption_glyph(
     out: &mut Surface,
     btn: Rect,
     clip: Rect,
-    kind: u8, // 0 = min, 1 = max, 2 = close
+    kind: u8, // 0 = min, 1 = max/restore, 2 = close
+    maximized: bool,
     fg: Rgba8,
     shadow: Option<Rgba8>,
 ) {
-    let cx = btn.x + btn.w / 2;
-    let cy = btn.y + btn.h / 2;
+    const MAX_PAD_W: usize = 12;
+    const MAX_PAD_H: usize = 10;
+    let mut mask = [[false; MAX_PAD_W]; MAX_PAD_H];
 
-    let mut put = |x: i32, y: i32| {
-        if let Some(sh) = shadow {
-            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                let sx = x + dx;
-                let sy = y + dy;
-                if clip.contains(sx, sy) {
-                    out.blend_pixel(sx, sy, sh);
-                }
+    let (glyph_w, glyph_h): (usize, usize) = match kind {
+        // Minimize: crisp 8x2 bar centered inside the Aero pill button.
+        0 => {
+            for x in 0..8 {
+                mask[1][1 + x] = true;
+                mask[2][1 + x] = true;
             }
+            (8, 2)
         }
-        if clip.contains(x, y) {
-            out.blend_pixel(x, y, fg);
+        // Restore: crisp 10x8 overlapping double-box.
+        1 if maximized => {
+            for x in 3..=9 {
+                mask[1][1 + x] = true;
+                mask[2][1 + x] = true;
+            }
+            for y in 0..=5 {
+                mask[1 + y][1 + 8] = true;
+                mask[1 + y][1 + 9] = true;
+            }
+            mask[1 + 5][1 + 7] = true;
+            for x in 0..=6 {
+                mask[1 + 2][1 + x] = true;
+                mask[1 + 3][1 + x] = true;
+                mask[1 + 7][1 + x] = true;
+            }
+            for y in 2..=7 {
+                mask[1 + y][1] = true;
+                mask[1 + y][1 + 1] = true;
+                mask[1 + y][1 + 5] = true;
+                mask[1 + y][1 + 6] = true;
+            }
+            (10, 8)
+        }
+        // Maximize: crisp 10x8 hollow box with 2px top bar and 2px side walls.
+        1 => {
+            for x in 0..10 {
+                mask[1][1 + x] = true;
+                mask[2][1 + x] = true;
+                mask[1 + 7][1 + x] = true;
+            }
+            for y in 0..8 {
+                mask[1 + y][1] = true;
+                mask[1 + y][1 + 1] = true;
+                mask[1 + y][1 + 8] = true;
+                mask[1 + y][1 + 9] = true;
+            }
+            (10, 8)
+        }
+        // Close: symmetric 9x8 diagonal cross with 2px-wide strokes.
+        _ => {
+            for d in 0..8usize {
+                let y = 1 + d;
+                let x1 = 1 + d;
+                let x2 = 1 + (7 - d);
+                mask[y][x1] = true;
+                mask[y][x1 + 1] = true;
+                mask[y][x2] = true;
+                mask[y][x2 + 1] = true;
+            }
+            (9, 8)
         }
     };
 
-    match kind {
-        // Minimize bar: 9px wide, 2px tall
-        0 => {
-            for dx in -4..=4 {
-                put(cx + dx, cy + 2);
-                put(cx + dx, cy + 3);
+    let ox = btn.x + (btn.w - glyph_w as i32) / 2;
+    let oy = btn.y + (btn.h - glyph_h as i32) / 2;
+    let pad_w = glyph_w + 2;
+    let pad_h = glyph_h + 2;
+
+    if let Some(sh) = shadow {
+        for py_i in 0..pad_h {
+            for px_i in 0..pad_w {
+                if mask[py_i][px_i] {
+                    continue;
+                }
+                let mut touches = false;
+                let y0 = py_i.saturating_sub(1);
+                let y1 = (py_i + 1).min(pad_h - 1);
+                let x0 = px_i.saturating_sub(1);
+                let x1 = (px_i + 1).min(pad_w - 1);
+                for ny in y0..=y1 {
+                    for nx in x0..=x1 {
+                        if mask[ny][nx] {
+                            touches = true;
+                            break;
+                        }
+                    }
+                    if touches {
+                        break;
+                    }
+                }
+                if touches {
+                    let px = ox - 1 + px_i as i32;
+                    let py = oy - 1 + py_i as i32;
+                    if clip.contains(px, py) {
+                        out.blend_pixel(px, py, sh);
+                    }
+                }
             }
         }
-        // Maximize square: 9x8 with 2px top bar and 2px side walls
-        1 => {
-            for dx in -4..=4 {
-                put(cx + dx, cy - 4);
-                put(cx + dx, cy - 3);
-                put(cx + dx, cy + 3);
-            }
-            for dy in -3..=3 {
-                put(cx - 4, cy + dy);
-                put(cx - 3, cy + dy);
-                put(cx + 3, cy + dy);
-                put(cx + 4, cy + dy);
-            }
-        }
-        // Close X: crisp 9x9 diagonal cross with 2px strokes
-        _ => {
-            for d in -4..=4 {
-                put(cx + d, cy + d);
-                put(cx + d + 1, cy + d);
-                put(cx + d, cy - d);
-                put(cx + d + 1, cy - d);
+    }
+
+    for y in 0..glyph_h {
+        for x in 0..glyph_w {
+            if mask[y + 1][x + 1] {
+                let px = ox + x as i32;
+                let py = oy + y as i32;
+                if clip.contains(px, py) {
+                    out.blend_pixel(px, py, fg);
+                }
             }
         }
     }
@@ -768,15 +1023,51 @@ fn draw_win7_caption_pill(
         }
     }
 
-    let glyph_fg = Rgba8::new(255, 255, 255, 245);
-    let glyph_sh = Some(Rgba8::new(0, 0, 0, 145));
+    let glyph_fg_for = |state: ButtonState| {
+        if state == ButtonState::Disabled {
+            Rgba8::new(220, 228, 236, 110)
+        } else {
+            Rgba8::new(255, 255, 255, 245)
+        }
+    };
+    let glyph_sh_for = |state: ButtonState| {
+        if state == ButtonState::Disabled {
+            Some(Rgba8::new(0, 0, 0, 55))
+        } else {
+            Some(Rgba8::new(0, 0, 0, 145))
+        }
+    };
     if spec.has_minimize {
-        draw_caption_glyph(out, metrics.min_btn, draw_rect, 0, glyph_fg, glyph_sh);
+        draw_caption_glyph(
+            out,
+            metrics.min_btn,
+            draw_rect,
+            0,
+            spec.maximized,
+            glyph_fg_for(spec.buttons.minimize),
+            glyph_sh_for(spec.buttons.minimize),
+        );
     }
     if spec.has_maximize {
-        draw_caption_glyph(out, metrics.max_btn, draw_rect, 1, glyph_fg, glyph_sh);
+        draw_caption_glyph(
+            out,
+            metrics.max_btn,
+            draw_rect,
+            1,
+            spec.maximized,
+            glyph_fg_for(spec.buttons.maximize),
+            glyph_sh_for(spec.buttons.maximize),
+        );
     }
-    draw_caption_glyph(out, metrics.close_btn, draw_rect, 2, glyph_fg, glyph_sh);
+    draw_caption_glyph(
+        out,
+        metrics.close_btn,
+        draw_rect,
+        2,
+        spec.maximized,
+        glyph_fg_for(spec.buttons.close),
+        glyph_sh_for(spec.buttons.close),
+    );
 }
 
 /// Render a 1:1 pixel-exact Windows 7 `uDWM` Aero Glass window frame into `out`.
@@ -969,7 +1260,13 @@ fn draw_modern_caption_buttons(
             }
         }
 
-        let glyph_fg = if is_close && matches!(state, ButtonState::Hover | ButtonState::Pressed) {
+        let glyph_fg = if state == ButtonState::Disabled {
+            if spec.dark_mode {
+                Rgba8::new(158, 158, 158, 96)
+            } else {
+                Rgba8::new(138, 138, 138, 96)
+            }
+        } else if is_close && matches!(state, ButtonState::Hover | ButtonState::Pressed) {
             Rgba8::new(255, 255, 255, 255)
         } else if spec.dark_mode {
             if spec.active {
@@ -1266,9 +1563,32 @@ pub fn render_classic_frame(
         if !enabled {
             continue;
         }
+        let disabled = state == ButtonState::Disabled;
         let pressed = state == ButtonState::Pressed;
         draw_classic_bevel_button(out, rect, region, pressed);
-        draw_marlett_glyph(out, rect, region, kind, spec.maximized, pressed, glyph_fg);
+        if disabled {
+            // Classic Win32 embossed disabled glyph: white offset (+1,+1) under #808080 gray.
+            draw_marlett_glyph(
+                out,
+                rect,
+                region,
+                kind,
+                spec.maximized,
+                true,
+                Rgba8::new(0xff, 0xff, 0xff, 255),
+            );
+            draw_marlett_glyph(
+                out,
+                rect,
+                region,
+                kind,
+                spec.maximized,
+                false,
+                Rgba8::new(0x80, 0x80, 0x80, 255),
+            );
+        } else {
+            draw_marlett_glyph(out, rect, region, kind, spec.maximized, pressed, glyph_fg);
+        }
     }
 
     metrics
@@ -1338,8 +1658,14 @@ pub fn render_win31_frame(
         }
     }
 
-    // 18x18 Minimize (down triangle) and Maximize (up triangle) buttons.
-    let draw_tri_btn = |out: &mut Surface, btn: Rect, up: bool, pressed: bool| {
+    // 18x18 Minimize (down triangle) and Maximize/Restore (up or double triangle) buttons.
+    let draw_tri_btn = |out: &mut Surface,
+                        btn: Rect,
+                        up: bool,
+                        restore: bool,
+                        state: ButtonState| {
+        let disabled = state == ButtonState::Disabled;
+        let pressed = state == ButtonState::Pressed;
         let dr = btn.intersect(region);
         for y in dr.y..dr.bottom() {
             for x in dr.x..dr.right() {
@@ -1355,26 +1681,51 @@ pub fn render_win31_frame(
                 out.set_pixel(x, y, col);
             }
         }
-        // Crisp 7x4 centered triangle.
+        let glyph_col = if disabled { dark } else { black };
         let cx = btn.x + btn.w / 2 + if pressed { 1 } else { 0 };
         let cy = btn.y + btn.h / 2 + if pressed { 1 } else { 0 };
-        for row in 0..4i32 {
-            let half = if up { row } else { 3 - row };
-            let py = cy - 2 + row;
-            for dx in -half..=half {
-                let px = cx + dx;
-                if region.contains(px, py) {
-                    out.set_pixel(px, py, black);
+        if restore {
+            // Classic Win3.1 Restore double-headed triangle (up above, down below).
+            for row in 0..4i32 {
+                let half = row;
+                let py = cy - 5 + row;
+                for dx in -half..=half {
+                    let px = cx + dx;
+                    if region.contains(px, py) {
+                        out.set_pixel(px, py, glyph_col);
+                    }
+                }
+            }
+            for row in 0..4i32 {
+                let half = 3 - row;
+                let py = cy + 1 + row;
+                for dx in -half..=half {
+                    let px = cx + dx;
+                    if region.contains(px, py) {
+                        out.set_pixel(px, py, glyph_col);
+                    }
+                }
+            }
+        } else {
+            // Crisp 7x4 centered triangle.
+            for row in 0..4i32 {
+                let half = if up { row } else { 3 - row };
+                let py = cy - 2 + row;
+                for dx in -half..=half {
+                    let px = cx + dx;
+                    if region.contains(px, py) {
+                        out.set_pixel(px, py, glyph_col);
+                    }
                 }
             }
         }
     };
 
     if spec.has_minimize {
-        draw_tri_btn(out, m.min_btn, false, spec.buttons.minimize == ButtonState::Pressed);
+        draw_tri_btn(out, m.min_btn, false, false, spec.buttons.minimize);
     }
     if spec.has_maximize {
-        draw_tri_btn(out, m.max_btn, true, spec.buttons.maximize == ButtonState::Pressed);
+        draw_tri_btn(out, m.max_btn, true, spec.maximized, spec.buttons.maximize);
     }
 
     m

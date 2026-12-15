@@ -3213,6 +3213,7 @@ struct NativeWindow {
     pre_max_bounds: Option<DwmRect>,
     resizable: bool,
     minimized: bool,
+    desktop_idx: usize,
     cmd_lines: Vec<String>,
     cmd_input: String,
     cmd_cursor: usize,
@@ -4676,6 +4677,29 @@ struct SearchFlyoutLayout {
     action_location: Option<DwmRect>,
 }
 
+#[derive(Clone, Debug)]
+struct TaskViewWindowCard {
+    win_id: u32,
+    card_rect: DwmRect,
+    close_rect: DwmRect,
+}
+
+#[derive(Clone, Debug)]
+struct TaskViewDesktopCard {
+    desktop_idx: usize,
+    rect: DwmRect,
+    close_rect: Option<DwmRect>,
+}
+
+#[derive(Clone, Debug)]
+struct TaskViewLayout {
+    overlay_rect: DwmRect,
+    strip_rect: DwmRect,
+    window_cards: Vec<TaskViewWindowCard>,
+    desktop_cards: Vec<TaskViewDesktopCard>,
+    new_desktop_rect: DwmRect,
+}
+
 pub struct NativeWinEngine {
     edition: WindowsEdition,
     sub_edition: ClassicSubEdition,
@@ -4749,6 +4773,9 @@ pub struct NativeWinEngine {
     search_tab: SearchFilterTab,
     search_selected_idx: usize,
     search_recent: Vec<String>,
+    task_view_open: bool,
+    virtual_desktops: Vec<String>,
+    active_desktop: usize,
     snap_preview_rect: Option<DwmRect>,
     aero_snap_state: AeroSnapState,
     snap_layouts_win: Option<u32>,
@@ -5164,6 +5191,9 @@ impl NativeWinEngine {
                 "Command Prompt".to_string(),
                 "readme.txt".to_string(),
             ],
+            task_view_open: false,
+            virtual_desktops: vec!["Desktop 1".to_string()],
+            active_desktop: 0,
             snap_preview_rect: None,
             aero_snap_state: AeroSnapState::new(),
             snap_layouts_win: None,
@@ -5615,6 +5645,7 @@ impl NativeWinEngine {
 
     pub fn toggle_start_menu(&mut self) -> bool {
         self.close_search_flyout();
+        self.close_task_view();
         let now_open = match &mut self.shell {
             ShellHost::Modern { start, .. } => start.toggle() == StartVisibility::Open,
             ShellHost::Classic { host } => {
@@ -5642,6 +5673,7 @@ impl NativeWinEngine {
     fn set_start_menu_open(&mut self, open: bool) {
         if open {
             self.close_search_flyout();
+            self.close_task_view();
         } else {
             self.start_all_programs = false;
             self.start_search_query.clear();
@@ -5677,6 +5709,7 @@ impl NativeWinEngine {
     fn open_search_flyout(&mut self) {
         self.close_all_tray_flyouts();
         self.set_start_menu_open(false);
+        self.close_task_view();
         self.popup_menu = None;
         self.popup_submenu = None;
         self.search_open = true;
@@ -5708,6 +5741,215 @@ impl NativeWinEngine {
             }
             _ => None,
         }
+    }
+
+    fn taskbar_task_view_rect(&self) -> Option<DwmRect> {
+        let th = self.taskbar_height();
+        if th <= 0 {
+            return None;
+        }
+        let ty = self.height as i32 - th;
+        match self.edition {
+            WindowsEdition::Win10 => Some(DwmRect::new(288, ty, 48, th)),
+            WindowsEdition::Win11 => {
+                let start = self.start_button_rect();
+                let pill_right = start.x + start.w + 6 + 136;
+                Some(DwmRect::new(pill_right + 6, ty + 4, 40, 40))
+            }
+            _ => None,
+        }
+    }
+
+    fn open_task_view(&mut self) {
+        if !matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+            return;
+        }
+        self.close_all_tray_flyouts();
+        self.set_start_menu_open(false);
+        self.close_search_flyout();
+        self.popup_menu = None;
+        self.popup_submenu = None;
+        self.alt_tab_active = false;
+        self.snap_layouts_win = None;
+        self.snap_layouts_hover = None;
+        self.task_view_open = true;
+    }
+
+    fn close_task_view(&mut self) {
+        self.task_view_open = false;
+    }
+
+    fn toggle_task_view(&mut self) {
+        if !matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+            return;
+        }
+        if self.task_view_open {
+            self.close_task_view();
+        } else {
+            self.open_task_view();
+        }
+    }
+
+    fn create_virtual_desktop(&mut self) -> usize {
+        let next_num = self.virtual_desktops.len() + 1;
+        self.virtual_desktops.push(format!("Desktop {}", next_num));
+        let idx = self.virtual_desktops.len() - 1;
+        self.switch_virtual_desktop(idx);
+        idx
+    }
+
+    fn switch_virtual_desktop(&mut self, idx: usize) {
+        if idx >= self.virtual_desktops.len() {
+            return;
+        }
+        self.active_desktop = idx;
+        self.focused_win = self
+            .windows
+            .iter()
+            .rev()
+            .find(|w| !w.minimized && w.desktop_idx == idx)
+            .map(|w| w.id);
+    }
+
+    fn close_virtual_desktop(&mut self, idx: usize) {
+        if self.virtual_desktops.len() <= 1 || idx >= self.virtual_desktops.len() {
+            return;
+        }
+        self.virtual_desktops.remove(idx);
+        let fallback = idx.saturating_sub(1);
+        for w in &mut self.windows {
+            if w.desktop_idx == idx {
+                w.desktop_idx = fallback;
+            } else if w.desktop_idx > idx {
+                w.desktop_idx -= 1;
+            }
+        }
+        if self.active_desktop == idx {
+            self.active_desktop = fallback;
+        } else if self.active_desktop > idx {
+            self.active_desktop -= 1;
+        }
+        self.focused_win = self
+            .windows
+            .iter()
+            .rev()
+            .find(|w| !w.minimized && w.desktop_idx == self.active_desktop)
+            .map(|w| w.id);
+    }
+
+    fn task_view_layout(&self) -> TaskViewLayout {
+        let th = self.taskbar_height();
+        let work_h = (self.height as i32 - th).max(160);
+        let overlay_rect = DwmRect::new(0, 0, self.width as i32, work_h);
+        let strip_h = 96i32.min(work_h / 3).max(68);
+        let strip_y = work_h - strip_h;
+        let strip_rect = DwmRect::new(0, strip_y, self.width as i32, strip_h);
+
+        let active_wins: Vec<&NativeWindow> = self
+            .windows
+            .iter()
+            .filter(|w| w.desktop_idx == self.active_desktop)
+            .collect();
+        let mut window_cards = Vec::new();
+        if !active_wins.is_empty() {
+            let cols = 3i32.min(active_wins.len() as i32);
+            let card_w = ((self.width as i32 - 80 - (cols - 1) * 20) / cols).clamp(160, 280);
+            let avail_h = (strip_y - 76).max(120);
+            let card_h = 156i32.min(avail_h);
+            let total_w = cols * card_w + (cols - 1) * 20;
+            let start_x = ((self.width as i32 - total_w) / 2).max(24);
+            let start_y = 64i32;
+            for (i, w) in active_wins.iter().enumerate() {
+                let col = (i as i32) % cols;
+                let row = (i as i32) / cols;
+                let cx = start_x + col * (card_w + 20);
+                let cy = start_y + row * (card_h + 20);
+                if cy + card_h > strip_y - 12 {
+                    break;
+                }
+                let card_rect = DwmRect::new(cx, cy, card_w, card_h);
+                let close_rect = DwmRect::new(cx + card_w - 24, cy + 4, 20, 20);
+                window_cards.push(TaskViewWindowCard {
+                    win_id: w.id,
+                    card_rect,
+                    close_rect,
+                });
+            }
+        }
+
+        let desk_w = 136i32;
+        let desk_h = (strip_h - 24).clamp(48, 68);
+        let gap = 14i32;
+        let desk_y = strip_y + (strip_h - desk_h) / 2;
+        let mut dx = 24i32;
+        let can_close = self.virtual_desktops.len() > 1;
+        let mut desktop_cards = Vec::with_capacity(self.virtual_desktops.len());
+        for idx in 0..self.virtual_desktops.len() {
+            let r = DwmRect::new(dx, desk_y, desk_w, desk_h);
+            let close_rect = if can_close {
+                Some(DwmRect::new(r.x + r.w - 18, r.y + 3, 15, 15))
+            } else {
+                None
+            };
+            desktop_cards.push(TaskViewDesktopCard {
+                desktop_idx: idx,
+                rect: r,
+                close_rect,
+            });
+            dx += desk_w + gap;
+        }
+        let new_desktop_rect = DwmRect::new(dx, desk_y, desk_w, desk_h);
+
+        TaskViewLayout {
+            overlay_rect,
+            strip_rect,
+            window_cards,
+            desktop_cards,
+            new_desktop_rect,
+        }
+    }
+
+    fn handle_task_view_click(&mut self, x: i32, y: i32) -> bool {
+        if !self.task_view_open {
+            return false;
+        }
+        let th = self.taskbar_height();
+        let ty = self.height as i32 - th;
+        if th > 0 && y >= ty {
+            return false;
+        }
+        let layout = self.task_view_layout();
+        if layout.new_desktop_rect.contains(x, y) {
+            self.create_virtual_desktop();
+            return true;
+        }
+        for dc in &layout.desktop_cards {
+            if let Some(cr) = dc.close_rect {
+                if cr.contains(x, y) {
+                    self.close_virtual_desktop(dc.desktop_idx);
+                    return true;
+                }
+            }
+            if dc.rect.contains(x, y) {
+                self.switch_virtual_desktop(dc.desktop_idx);
+                return true;
+            }
+        }
+        for wc in &layout.window_cards {
+            if wc.close_rect.contains(x, y) {
+                self.close_window(wc.win_id);
+                return true;
+            }
+            if wc.card_rect.contains(x, y) {
+                self.focus_window(wc.win_id);
+                self.close_task_view();
+                return true;
+            }
+        }
+        if !layout.strip_rect.contains(x, y) {
+            self.close_task_view();
+        }
+        true
     }
 
     fn search_catalog(&self) -> Vec<SearchEntry> {
@@ -6501,6 +6743,268 @@ impl NativeWinEngine {
                 draw_text_ft(surf, ar.x + 10, center_text_y(ar, FontStyle::UiRegular, 12.0), FontStyle::UiRegular, 12.0, label, fg_primary, ar.right() - 8);
             }
         }
+    }
+
+    fn draw_task_view(&self, surf: &mut Surface) {
+        if !self.task_view_open || !matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+            return;
+        }
+        let layout = self.task_view_layout();
+        let is_win11 = self.edition == WindowsEdition::Win11;
+        let accent = if is_win11 {
+            Rgba8::new(0x60, 0xCD, 0xFF, 0xFF)
+        } else {
+            Rgba8::new(0x00, 0x78, 0xD7, 0xFF)
+        };
+
+        // Translucent dark backdrop covering the work area above the taskbar.
+        fill_rect_alpha(surf, layout.overlay_rect, Rgba8::new(0x10, 0x14, 0x1E, 0xCC));
+
+        // Top header showing Task View and current desktop name.
+        let desk_name = self
+            .virtual_desktops
+            .get(self.active_desktop)
+            .map(String::as_str)
+            .unwrap_or("Desktop 1");
+        let header = format!("Task View  |  {}", desk_name);
+        draw_text_ft(
+            surf,
+            28,
+            20,
+            FontStyle::UiBold,
+            15.0,
+            &header,
+            Rgba8::new(0xF4, 0xF7, 0xFC, 0xFF),
+            self.width as i32 - 28,
+        );
+
+        // Open window thumbnail cards for the active virtual desktop.
+        if layout.window_cards.is_empty() {
+            draw_text_ft(
+                surf,
+                28,
+                64,
+                FontStyle::UiRegular,
+                13.0,
+                "No open windows on this desktop",
+                Rgba8::new(0xC6, 0xD0, 0xE0, 0xFF),
+                self.width as i32 - 28,
+            );
+        } else {
+            for wc in &layout.window_cards {
+                let Some(win) = self.windows.iter().find(|w| w.id == wc.win_id) else {
+                    continue;
+                };
+                let hovered = wc.card_rect.contains(self.mouse_x, self.mouse_y);
+                let is_focused = self.focused_win == Some(win.id);
+                let card_bg = if hovered {
+                    Rgba8::new(0x2D, 0x37, 0x48, 0xF2)
+                } else {
+                    Rgba8::new(0x1E, 0x24, 0x30, 0xEA)
+                };
+                let card_border = if hovered || is_focused {
+                    accent
+                } else {
+                    Rgba8::new(0x52, 0x5D, 0x70, 0xFF)
+                };
+                if is_win11 {
+                    fill_rounded_rect_aa(surf, wc.card_rect, 6.0, 6.0, 6.0, 6.0, card_bg);
+                    stroke_rounded_rect_aa(surf, wc.card_rect, 6.0, 6.0, 6.0, 6.0, card_border);
+                } else {
+                    fill_rect_alpha(surf, wc.card_rect, card_bg);
+                    stroke_rect(surf, wc.card_rect, card_border);
+                }
+
+                // Card header: app icon, window title, and close X button.
+                if let Some(sp) = self.sprite_for_app(win.app) {
+                    blit_sprite_scaled(surf, sp, wc.card_rect.x + 8, wc.card_rect.y + 6, 16, 16);
+                }
+                draw_text_ft(
+                    surf,
+                    wc.card_rect.x + 30,
+                    wc.card_rect.y + 7,
+                    FontStyle::UiRegular,
+                    12.0,
+                    &win.title,
+                    Rgba8::new(0xF2, 0xF6, 0xFF, 0xFF),
+                    wc.close_rect.x - 6,
+                );
+                let close_hover = wc.close_rect.contains(self.mouse_x, self.mouse_y);
+                if close_hover {
+                    surf.fill_rect(wc.close_rect, Rgba8::new(0xC4, 0x2B, 0x1C, 0xFF));
+                }
+                draw_text_ft(
+                    surf,
+                    wc.close_rect.x + 6,
+                    wc.close_rect.y + 3,
+                    FontStyle::UiBold,
+                    11.5,
+                    "X",
+                    Rgba8::new(0xF5, 0xF5, 0xF5, 0xFF),
+                    wc.close_rect.right(),
+                );
+
+                // Mini window chrome preview inside the thumbnail card.
+                let preview = DwmRect::new(
+                    wc.card_rect.x + 8,
+                    wc.card_rect.y + 28,
+                    (wc.card_rect.w - 16).max(24),
+                    (wc.card_rect.h - 36).max(24),
+                );
+                surf.fill_rect(preview, Rgba8::new(0xF4, 0xF6, 0xFA, 0xFF));
+                let mini_tb = DwmRect::new(preview.x, preview.y, preview.w, 16);
+                let tb_col = if is_focused {
+                    Rgba8::new(0x28, 0x4E, 0x7A, 0xFF)
+                } else {
+                    Rgba8::new(0x3B, 0x42, 0x52, 0xFF)
+                };
+                surf.fill_rect(mini_tb, tb_col);
+                // Miniature caption control dots (min/max/close).
+                let dot_y = mini_tb.y + 5;
+                surf.fill_rect(DwmRect::new(mini_tb.right() - 30, dot_y, 6, 6), Rgba8::new(0xC8, 0xD0, 0xDC, 0xFF));
+                surf.fill_rect(DwmRect::new(mini_tb.right() - 20, dot_y, 6, 6), Rgba8::new(0xC8, 0xD0, 0xDC, 0xFF));
+                surf.fill_rect(DwmRect::new(mini_tb.right() - 10, dot_y, 6, 6), Rgba8::new(0xE0, 0x54, 0x4B, 0xFF));
+                draw_text_ft(
+                    surf,
+                    preview.x + 8,
+                    preview.y + 24,
+                    FontStyle::UiRegular,
+                    11.0,
+                    &win.title,
+                    Rgba8::new(0x30, 0x38, 0x48, 0xFF),
+                    preview.right() - 8,
+                );
+                // Subtle placeholder content lines for the mini client preview.
+                let line_w = (preview.w - 20).max(16);
+                if preview.h >= 60 {
+                    surf.fill_rect(DwmRect::new(preview.x + 8, preview.y + 44, line_w, 4), Rgba8::new(0xD8, 0xDE, 0xE8, 0xFF));
+                    surf.fill_rect(DwmRect::new(preview.x + 8, preview.y + 54, (line_w * 3) / 4, 4), Rgba8::new(0xE2, 0xE7, 0xF0, 0xFF));
+                }
+                stroke_rect(surf, preview, Rgba8::new(0x98, 0xA4, 0xB8, 0xFF));
+            }
+        }
+
+        // Virtual Desktop strip along the bottom of the Task View overlay.
+        fill_rect_alpha(surf, layout.strip_rect, Rgba8::new(0x0B, 0x0F, 0x18, 0xE8));
+        fill_rect_alpha(
+            surf,
+            DwmRect::new(layout.strip_rect.x, layout.strip_rect.y, layout.strip_rect.w, 1),
+            Rgba8::new(0xFF, 0xFF, 0xFF, 0x30),
+        );
+
+        for dc in &layout.desktop_cards {
+            let active = dc.desktop_idx == self.active_desktop;
+            let hovered = dc.rect.contains(self.mouse_x, self.mouse_y);
+            let bg = if active {
+                Rgba8::new(0x28, 0x3C, 0x58, 0xF4)
+            } else if hovered {
+                Rgba8::new(0x26, 0x2E, 0x3C, 0xEE)
+            } else {
+                Rgba8::new(0x1A, 0x20, 0x2B, 0xE6)
+            };
+            let border = if active {
+                accent
+            } else if hovered {
+                Rgba8::new(0x9A, 0xB2, 0xD0, 0xFF)
+            } else {
+                Rgba8::new(0x4C, 0x56, 0x6A, 0xFF)
+            };
+            if is_win11 {
+                fill_rounded_rect_aa(surf, dc.rect, 5.0, 5.0, 5.0, 5.0, bg);
+                stroke_rounded_rect_aa(surf, dc.rect, 5.0, 5.0, 5.0, 5.0, border);
+            } else {
+                fill_rect_alpha(surf, dc.rect, bg);
+                stroke_rect(surf, dc.rect, border);
+            }
+            let name = self
+                .virtual_desktops
+                .get(dc.desktop_idx)
+                .map(String::as_str)
+                .unwrap_or("Desktop");
+            let max_text_x = dc.close_rect.map(|cr| cr.x - 4).unwrap_or(dc.rect.right() - 6);
+            draw_text_ft(
+                surf,
+                dc.rect.x + 8,
+                dc.rect.y + 5,
+                if active { FontStyle::UiBold } else { FontStyle::UiRegular },
+                11.5,
+                name,
+                Rgba8::new(0xF2, 0xF6, 0xFF, 0xFF),
+                max_text_x,
+            );
+            // Mini desktop thumbnail preview inside the card.
+            let thumb = DwmRect::new(dc.rect.x + 8, dc.rect.y + 22, (dc.rect.w - 16).max(16), (dc.rect.h - 28).max(14));
+            surf.fill_rect(
+                thumb,
+                if active {
+                    Rgba8::new(0x1E, 0x57, 0x99, 0xFF)
+                } else {
+                    Rgba8::new(0x28, 0x36, 0x4A, 0xFF)
+                },
+            );
+            let win_count = self.windows.iter().filter(|w| w.desktop_idx == dc.desktop_idx).count();
+            if win_count > 0 {
+                let badge = format!("{} win", win_count);
+                draw_text_ft(
+                    surf,
+                    thumb.x + 6,
+                    thumb.y + 6,
+                    FontStyle::UiRegular,
+                    10.5,
+                    &badge,
+                    Rgba8::new(0xE8, 0xF2, 0xFF, 0xFF),
+                    thumb.right() - 4,
+                );
+            }
+            if let Some(cr) = dc.close_rect {
+                if cr.contains(self.mouse_x, self.mouse_y) {
+                    surf.fill_rect(cr, Rgba8::new(0xC4, 0x2B, 0x1C, 0xFF));
+                }
+                draw_text_ft(
+                    surf,
+                    cr.x + 4,
+                    cr.y + 1,
+                    FontStyle::UiBold,
+                    10.0,
+                    "X",
+                    Rgba8::new(0xF0, 0xF0, 0xF0, 0xFF),
+                    cr.right(),
+                );
+            }
+        }
+
+        // "+ New desktop" button card.
+        let new_r = layout.new_desktop_rect;
+        let new_hover = new_r.contains(self.mouse_x, self.mouse_y);
+        let new_bg = if new_hover {
+            Rgba8::new(0x2A, 0x34, 0x44, 0xF0)
+        } else {
+            Rgba8::new(0x1A, 0x20, 0x2B, 0xD8)
+        };
+        let new_border = if new_hover {
+            accent
+        } else {
+            Rgba8::new(0x5A, 0x66, 0x7A, 0xFF)
+        };
+        if is_win11 {
+            fill_rounded_rect_aa(surf, new_r, 5.0, 5.0, 5.0, 5.0, new_bg);
+            stroke_rounded_rect_aa(surf, new_r, 5.0, 5.0, 5.0, 5.0, new_border);
+        } else {
+            fill_rect_alpha(surf, new_r, new_bg);
+            stroke_rect(surf, new_r, new_border);
+        }
+        let new_label = "+ New desktop";
+        let (lw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.0, new_label);
+        draw_text_ft(
+            surf,
+            new_r.x + ((new_r.w - lw.ceil() as i32) / 2).max(6),
+            center_text_y(new_r, FontStyle::UiRegular, 12.0),
+            FontStyle::UiRegular,
+            12.0,
+            new_label,
+            Rgba8::new(0xF2, 0xF6, 0xFF, 0xFF),
+            new_r.right() - 4,
+        );
     }
 
     fn taskbar_height(&self) -> i32 {
@@ -7332,6 +7836,7 @@ impl NativeWinEngine {
             pre_max_bounds: None,
             resizable: app.is_resizable(),
             minimized: false,
+            desktop_idx: self.active_desktop,
             cmd_lines,
             cmd_input: String::new(),
             cmd_cursor: 0,
@@ -7425,6 +7930,7 @@ impl NativeWinEngine {
         if let Some(pos) = self.windows.iter().position(|w| w.id == id) {
             let mut win = self.windows.remove(pos);
             win.minimized = false;
+            self.active_desktop = win.desktop_idx;
             self.windows.push(win);
             self.focused_win = Some(id);
             self.clear_desktop_icon_selection();
@@ -7434,7 +7940,12 @@ impl NativeWinEngine {
     fn close_window(&mut self, id: u32) {
         self.windows.retain(|w| w.id != id);
         if self.focused_win == Some(id) {
-            self.focused_win = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
+            self.focused_win = self
+                .windows
+                .iter()
+                .rev()
+                .find(|w| !w.minimized && w.desktop_idx == self.active_desktop)
+                .map(|w| w.id);
         }
     }
 
@@ -7975,6 +8486,7 @@ impl NativeWinEngine {
         }
         if self.is_start_menu_open()
             || self.search_open
+            || self.task_view_open
             || self.popup_menu.is_some()
             || self.alt_tab_active
             || self.clock_flyout_open
@@ -9556,7 +10068,7 @@ impl NativeWinEngine {
             } else {
                 ContextMenuTarget::TaskbarEmpty
             }
-        } else if let Some(w) = self.windows.iter().rev().find(|w| !w.minimized && w.bounds.contains(x, y)) {
+        } else if let Some(w) = self.windows.iter().rev().find(|w| !w.minimized && w.desktop_idx == self.active_desktop && w.bounds.contains(x, y)) {
             let (_, _, _, _, tb_h) = self.window_layout(w.bounds);
             if y < w.bounds.y + tb_h {
                 ContextMenuTarget::WindowTitleBar {
@@ -9777,7 +10289,7 @@ impl NativeWinEngine {
             .windows
             .iter()
             .rev()
-            .find(|w| !w.minimized && w.bounds.contains(x, y))
+            .find(|w| !w.minimized && w.desktop_idx == self.active_desktop && w.bounds.contains(x, y))
             .map(|w| (w.id, w.app, w.bounds));
 
         if let Some((win_id, app, win_bounds)) = hit_win {
@@ -10156,6 +10668,19 @@ impl NativeWinEngine {
             }
         }
 
+        if let Some(tvr) = self.taskbar_task_view_rect() {
+            if tvr.contains(x, y) {
+                self.toggle_task_view();
+                return;
+            }
+        }
+
+        if self.task_view_open {
+            if self.handle_task_view_click(x, y) {
+                return;
+            }
+        }
+
         if self.search_open {
             if self.handle_search_flyout_click(x, y) {
                 return;
@@ -10481,7 +11006,7 @@ impl NativeWinEngine {
             .iter()
             .enumerate()
             .rev()
-            .find(|(_, w)| !w.minimized && w.bounds.contains(x, y))
+            .find(|(_, w)| !w.minimized && w.desktop_idx == self.active_desktop && w.bounds.contains(x, y))
             .map(|(idx, w)| (idx, w.id, w.bounds, w.app));
 
         if let Some((_, id, bounds, app)) = hit_win {
@@ -13201,6 +13726,9 @@ impl NativeWinEngine {
     }
 
     fn handle_char_input(&mut self, ch: char) {
+        if self.task_view_open {
+            return;
+        }
         if self.search_open {
             match ch {
                 '\r' | '\n' => {
@@ -14746,7 +15274,7 @@ impl NativeWinEngine {
 
         let mut win_idx = 0;
         while win_idx < self.windows.len() {
-            if self.windows[win_idx].minimized {
+            if self.windows[win_idx].minimized || self.windows[win_idx].desktop_idx != self.active_desktop {
                 win_idx += 1;
                 continue;
             }
@@ -19282,7 +19810,7 @@ impl NativeWinEngine {
 
                 // Task View button
                 let tv = DwmRect::new(pill.right() + 6, ty + 4, 40, 40);
-                if tv.contains(self.mouse_x, self.mouse_y) {
+                if self.task_view_open || tv.contains(self.mouse_x, self.mouse_y) {
                     fill_rounded_rect_aa(surf, tv, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 160));
                 }
                 if let Some(sp) = self.assets.icon_task_view.as_ref() {
@@ -19449,8 +19977,8 @@ impl NativeWinEngine {
 
                     // 48x40 Task View button at x=288
                     let tv = DwmRect::new(288, ty, 48, th);
-                    if tv.contains(self.mouse_x, self.mouse_y) {
-                        fill_rect_alpha(surf, tv, Rgba8::new(255, 255, 255, 24));
+                    if self.task_view_open || tv.contains(self.mouse_x, self.mouse_y) {
+                        fill_rect_alpha(surf, tv, Rgba8::new(255, 255, 255, if self.task_view_open { 40 } else { 24 }));
                     }
                     if let Some(sp) = self.assets.icon_task_view.as_ref() {
                         blit_sprite_tinted(surf, sp, tv.x + 15, tv.y + 11, 18, 18, Rgba8::new(238, 240, 244, 255));
@@ -20557,6 +21085,7 @@ impl NativeWinEngine {
     fn draw_taskbar_hover_preview(&mut self, surf: &mut Surface) {
         if self.is_start_menu_open()
             || self.search_open
+            || self.task_view_open
             || self.popup_menu.is_some()
             || self.drag_win.is_some()
             || self.alt_tab_active
@@ -24392,6 +24921,7 @@ impl NativeWinEngine {
         if self.prev_buttons != 0
             || self.is_start_menu_open()
             || self.search_open
+            || self.task_view_open
             || self.popup_menu.is_some()
             || self.drag_win.is_some()
             || self.alt_tab_active
@@ -24770,6 +25300,7 @@ impl NativeWinEngine {
         self.start_search_query.clear();
         self.start_shutdown_flyout = false;
         self.search_open = false;
+        self.task_view_open = false;
         self.snap_preview_rect = None;
         self.snap_layouts_win = None;
         self.snap_layouts_hover = None;
@@ -25262,13 +25793,14 @@ impl Engine for NativeWinEngine {
             || self.popup_menu.is_some()
             || self.popup_submenu.is_some()
             || self.search_open
+            || self.task_view_open
             || self.is_start_menu_open()
             || y >= self.height as i32 - self.taskbar_height()
         {
             return Some("default");
         }
         for w in self.windows.iter().rev() {
-            if w.minimized {
+            if w.minimized || w.desktop_idx != self.active_desktop {
                 continue;
             }
             if !w.bounds.contains(x, y) {
@@ -25769,7 +26301,7 @@ impl Engine for NativeWinEngine {
             return;
         }
         // Explorer keyboard shortcuts: Alt+Left (Back), Alt+Right (Forward), Alt+Up (Up), Backspace, F5 (Refresh)
-        if !self.is_start_menu_open() && !self.search_open {
+        if !self.is_start_menu_open() && !self.search_open && !self.task_view_open {
             if let Some(fid) = self.focused_win {
                 let is_explorer = self.windows.iter().any(|w| w.id == fid && w.app == NativeAppKind::Explorer);
                 if is_explorer {
@@ -25833,6 +26365,13 @@ impl Engine for NativeWinEngine {
             }
             return;
         }
+        // Win+Tab opens/toggles Win10/11 Task View
+        if code == 0x0F && self.win_down {
+            if matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+                self.toggle_task_view();
+                return;
+            }
+        }
         // Win+R opens authentic Run dialog
         if code == 0x13 && self.win_down {
             self.open_app(NativeAppKind::RunDialog);
@@ -25866,6 +26405,8 @@ impl Engine for NativeWinEngine {
             } else if self.popup_menu.is_some() {
                 self.popup_menu = None;
                 self.popup_submenu = None;
+            } else if self.task_view_open {
+                self.close_task_view();
             } else if self.search_open {
                 self.close_search_flyout();
             } else if self.is_start_menu_open() {
@@ -25938,7 +26479,7 @@ impl Engine for NativeWinEngine {
             }
         }
         // Navigation, Function, and Numpad keys for focused app
-        if !self.is_start_menu_open() && !self.search_open {
+        if !self.is_start_menu_open() && !self.search_open && !self.task_view_open {
             if let Some(fid) = self.focused_win {
                 let app = self.windows.iter().find(|w| w.id == fid).map(|w| w.app);
                 // Numpad keys on Calculator
@@ -26338,6 +26879,7 @@ impl Engine for NativeWinEngine {
         // Track hovered taskbar button for live per-era hover previews.
         if self.is_start_menu_open()
             || self.search_open
+            || self.task_view_open
             || self.popup_menu.is_some()
             || self.drag_win.is_some()
             || self.alt_tab_active
@@ -26920,6 +27462,7 @@ impl Engine for NativeWinEngine {
         }
         self.draw_start_menu(&mut frame);
         self.draw_search_flyout(&mut frame);
+        self.draw_task_view(&mut frame);
         self.draw_taskbar_hover_preview(&mut frame);
         let work_h = (self.height as i32 - self.taskbar_height()).max(120);
         let ui_font = edition_ui_regular(self.edition);
@@ -34327,6 +34870,107 @@ mod tests {
             let mut after_esc = Vec::new();
             eng.render(&mut after_esc);
             assert_ne!(before_esc, after_esc, "{preset}: Escape dismiss must change RGBA32 frame");
+        }
+    }
+
+    #[test]
+    fn win10_and_win11_task_view_and_virtual_desktops() {
+        for (preset, ed) in [("win10", WindowsEdition::Win10), ("win11", WindowsEdition::Win11)] {
+            let mut eng = NativeWinEngine::new(ed);
+            let _ = eng.request_display_resize(1024, 768);
+            let id_notepad = eng.open_app(NativeAppKind::Notepad);
+            let id_calc = eng.open_app(NativeAppKind::Calculator);
+            assert_eq!(eng.focused_win, Some(id_calc));
+
+            let mut base_frame = Vec::new();
+            eng.render(&mut base_frame);
+
+            // 1. Open Start menu, then press Win+Tab to open Task View and close Start.
+            eng.set_start_menu_open(true);
+            assert!(eng.is_start_menu_open());
+            eng.key(0x5B);
+            eng.key(0x0F);
+            eng.key(0x0F | 0x80);
+            eng.key(0x5B | 0x80);
+            assert!(eng.task_view_open, "{preset}: Win+Tab must open Task View");
+            assert!(!eng.is_start_menu_open(), "{preset}: Task View must close Start menu");
+            assert!(!eng.search_open, "{preset}: Task View must close Search flyout");
+
+            let mut tv_open_frame = Vec::new();
+            eng.render(&mut tv_open_frame);
+            assert_ne!(base_frame, tv_open_frame, "{preset}: opening Task View must change RGBA32 frame");
+
+            // 2. Win+Tab toggles Task View closed, and clicking taskbar Task View icon re-opens it.
+            eng.key(0x5B);
+            eng.key(0x0F);
+            eng.key(0x0F | 0x80);
+            eng.key(0x5B | 0x80);
+            assert!(!eng.task_view_open, "{preset}: second Win+Tab must close Task View");
+
+            let tvr = eng.taskbar_task_view_rect().expect("Win10/11 must have Task View taskbar rect");
+            let tvx = tvr.x + tvr.w / 2;
+            let tvy = tvr.y + tvr.h / 2;
+            eng.mouse_abs(tvx, tvy, 1);
+            eng.mouse_abs(tvx, tvy, 0);
+            assert!(eng.task_view_open, "{preset}: clicking taskbar Task View button must open Task View");
+
+            // 3. Click "+ New desktop" to create Desktop 2 and switch to it.
+            let layout1 = eng.task_view_layout();
+            assert_eq!(layout1.window_cards.len(), 2, "{preset}: Desktop 1 must show 2 window cards");
+            assert_eq!(layout1.desktop_cards.len(), 1, "{preset}: initially 1 virtual desktop");
+            let nd = layout1.new_desktop_rect;
+            eng.mouse_abs(nd.x + nd.w / 2, nd.y + nd.h / 2, 1);
+            eng.mouse_abs(nd.x + nd.w / 2, nd.y + nd.h / 2, 0);
+            assert_eq!(eng.virtual_desktops.len(), 2, "{preset}: + New desktop must add Desktop 2");
+            assert_eq!(eng.virtual_desktops[1], "Desktop 2");
+            assert_eq!(eng.active_desktop, 1, "{preset}: + New desktop must switch to Desktop 2");
+            assert!(eng.task_view_open, "{preset}: Task View stays open after creating Desktop 2");
+
+            let mut desk2_frame = Vec::new();
+            eng.render(&mut desk2_frame);
+            assert_ne!(tv_open_frame, desk2_frame, "{preset}: switching to Desktop 2 must change RGBA32 frame");
+
+            // 4. Click Desktop 1 card to switch back to Desktop 1.
+            let layout2 = eng.task_view_layout();
+            assert_eq!(layout2.window_cards.len(), 0, "{preset}: Desktop 2 must have 0 window cards");
+            assert_eq!(layout2.desktop_cards.len(), 2, "{preset}: strip must show 2 desktop cards");
+            let d1 = layout2.desktop_cards[0].rect;
+            eng.mouse_abs(d1.x + d1.w / 2, d1.y + d1.h / 2, 1);
+            eng.mouse_abs(d1.x + d1.w / 2, d1.y + d1.h / 2, 0);
+            assert_eq!(eng.active_desktop, 0, "{preset}: clicking Desktop 1 card must switch to Desktop 1");
+
+            // 5. Click Notepad window card to focus Notepad and close Task View.
+            let layout3 = eng.task_view_layout();
+            let np_card = layout3
+                .window_cards
+                .iter()
+                .find(|c| c.win_id == id_notepad)
+                .expect("Notepad card must be present on Desktop 1");
+            let cx = np_card.card_rect.x + np_card.card_rect.w / 2;
+            let cy = np_card.card_rect.y + np_card.card_rect.h / 2;
+            eng.mouse_abs(cx, cy, 1);
+            eng.mouse_abs(cx, cy, 0);
+            assert!(!eng.task_view_open, "{preset}: clicking a window card must close Task View");
+            assert_eq!(eng.focused_win, Some(id_notepad), "{preset}: clicking Notepad card must focus Notepad");
+
+            let mut focused_frame = Vec::new();
+            eng.render(&mut focused_frame);
+            assert_ne!(tv_open_frame, focused_frame, "{preset}: focusing window and dismissing Task View must diff RGBA32 frame");
+
+            // 6. Re-open Task View via Win+Tab and verify Escape dismisses it cleanly.
+            eng.key(0x5B);
+            eng.key(0x0F);
+            eng.key(0x0F | 0x80);
+            eng.key(0x5B | 0x80);
+            assert!(eng.task_view_open);
+            let mut before_esc = Vec::new();
+            eng.render(&mut before_esc);
+            eng.key(0x01);
+            eng.key(0x01 | 0x80);
+            assert!(!eng.task_view_open, "{preset}: Escape must close Task View");
+            let mut after_esc = Vec::new();
+            eng.render(&mut after_esc);
+            assert_ne!(before_esc, after_esc, "{preset}: Escape dismiss must diff RGBA32 frame");
         }
     }
 
