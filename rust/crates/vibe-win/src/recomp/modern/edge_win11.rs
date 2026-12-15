@@ -1981,6 +1981,7 @@ pub struct EdgeWin11Recomp {
     pub cache_cleared_count: u32,
     pub hovered_target: EdgeHitTarget,
     pub profile_name: String,
+    pub profile_email: String,
     pub profile_sync_enabled: bool,
     settings_backup: Option<EdgeSettings>,
 }
@@ -2120,7 +2121,8 @@ impl EdgeWin11Recomp {
             cookies_cleared_count: 0,
             cache_cleared_count: 0,
             hovered_target: EdgeHitTarget::None,
-            profile_name: "Personal".to_string(),
+            profile_name: "Darcy Reed".to_string(),
+            profile_email: "darcy.reed@vibeos.local".to_string(),
             profile_sync_enabled: true,
             settings_backup: None,
         }
@@ -3238,11 +3240,13 @@ impl EdgeWin11Recomp {
             }
             IDM_PROFILE_SWITCH => {
                 self.in_private = false;
-                self.profile_name = if self.profile_name == "Personal" {
-                    "Work".to_string()
+                if self.profile_name == "Darcy Reed" {
+                    self.profile_name = "Work".to_string();
+                    self.profile_email = "work@vibeos.local".to_string();
                 } else {
-                    "Personal".to_string()
-                };
+                    self.profile_name = "Darcy Reed".to_string();
+                    self.profile_email = "darcy.reed@vibeos.local".to_string();
+                }
                 self.active_flyout = None;
                 self.status_message = format!("Switched to {} profile", self.profile_name);
                 true
@@ -4037,8 +4041,8 @@ impl EdgeWin11Recomp {
         let flyout_rect = match &self.active_flyout {
             None => None,
             Some(ActiveFlyout::ProfileMenu) => {
-                let fw = 248;
-                let header_h = 68;
+                let fw = 264;
+                let header_h = 84;
                 let cmds = [
                     IDM_PROFILE_TOGGLE_SYNC,
                     IDM_PROFILE_SWITCH,
@@ -4966,20 +4970,22 @@ impl EdgeWin11Recomp {
         }
         let avatar_initial = if self.in_private {
             "I"
+        } else if self.profile_name == "Darcy Reed" {
+            "DR"
         } else if self.profile_name.starts_with('W') {
             "W"
         } else {
             "P"
         };
-        let av_tw = measure_text_px(avatar_initial, TextStyle::bold(10.0));
+        let av_tw = measure_text_px(avatar_initial, TextStyle::bold(9.5));
         draw_text_rgba32(
             &mut buf,
             w,
-            avatar_rect.x + ((avatar_rect.w - av_tw) / 2).max(2),
+            avatar_rect.x + ((avatar_rect.w - av_tw) / 2).max(1),
             avatar_rect.y + 5,
             avatar_initial,
             [0xFF, 0xFF, 0xFF, 0xFF],
-            TextStyle::bold(10.0),
+            TextStyle::bold(9.5),
             avatar_rect.x + avatar_rect.w - 1,
         );
         draw_toolbar_btn(
@@ -5594,21 +5600,23 @@ impl EdgeWin11Recomp {
                 fill_rounded_rect(buf, w, h, frect, 8, pal.card_bg);
                 stroke_rounded_rect(buf, w, h, frect, 8, pal.border);
 
-                // Profile header with avatar circle, profile name, and sync pill.
+                // Profile header with avatar circle, profile name, email, and sync pill.
                 let av = PxRect {
                     x: frect.x + 14,
-                    y: frect.y + 14,
-                    w: 38,
-                    h: 38,
+                    y: frect.y + 18,
+                    w: 40,
+                    h: 40,
                 };
                 let av_col = if self.in_private {
                     [0x4B, 0x3F, 0x8A, 0xFF]
                 } else {
                     pal.accent
                 };
-                fill_rounded_rect(buf, w, h, av, 19, av_col);
+                fill_rounded_rect(buf, w, h, av, 20, av_col);
                 let init = if self.in_private {
                     "IP"
+                } else if self.profile_name == "Darcy Reed" {
+                    "DR"
                 } else if self.profile_name.starts_with('W') {
                     "W"
                 } else {
@@ -5619,7 +5627,7 @@ impl EdgeWin11Recomp {
                     buf,
                     w,
                     av.x + ((av.w - itw) / 2).max(2),
-                    av.y + 11,
+                    av.y + 12,
                     init,
                     [0xFF, 0xFF, 0xFF, 0xFF],
                     TextStyle::bold(13.0),
@@ -5633,11 +5641,26 @@ impl EdgeWin11Recomp {
                 draw_text_rgba32(
                     buf,
                     w,
-                    frect.x + 62,
-                    frect.y + 16,
+                    frect.x + 64,
+                    frect.y + 14,
                     title,
                     pal.text_primary,
                     TextStyle::bold(13.0),
+                    frect.x + frect.w - 12,
+                );
+                let email_text = if self.in_private {
+                    "Temporary private session"
+                } else {
+                    self.profile_email.as_str()
+                };
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    frect.x + 64,
+                    frect.y + 34,
+                    email_text,
+                    pal.text_muted,
+                    TextStyle::regular(10.5),
                     frect.x + frect.w - 12,
                 );
                 let sync_text = if self.in_private {
@@ -5650,8 +5673,8 @@ impl EdgeWin11Recomp {
                 draw_text_rgba32(
                     buf,
                     w,
-                    frect.x + 62,
-                    frect.y + 36,
+                    frect.x + 64,
+                    frect.y + 52,
                     sync_text,
                     if self.profile_sync_enabled && !self.in_private {
                         pal.accent
@@ -5661,7 +5684,7 @@ impl EdgeWin11Recomp {
                     TextStyle::regular(11.0),
                     frect.x + frect.w - 12,
                 );
-                draw_hline(buf, w, h, frect.x + 10, frect.y + 66, frect.w - 20, pal.border);
+                draw_hline(buf, w, h, frect.x + 10, frect.y + 78, frect.w - 20, pal.border);
 
                 for (cmd_id, ir) in &layout.profile_menu_items {
                     if self.hovered_target == EdgeHitTarget::ProfileMenuItem(*cmd_id) {
@@ -5676,10 +5699,10 @@ impl EdgeWin11Recomp {
                             }
                         }
                         IDM_PROFILE_SWITCH => {
-                            if self.profile_name == "Personal" {
+                            if self.profile_name == "Darcy Reed" {
                                 "Switch to Work profile"
                             } else {
-                                "Switch to Personal profile"
+                                "Switch to Darcy Reed profile"
                             }
                         }
                         IDM_NEW_INPRIVATE => {
@@ -7143,7 +7166,7 @@ mod tests {
         assert!(!edge.profile_sync_enabled);
         assert!(edge.active_flyout.is_none());
 
-        // Re-open ProfileMenu and switch to Work profile.
+        // Re-open ProfileMenu and switch to Work profile and back to Darcy Reed.
         assert!(edge.handle_click(pb.x + 10, pb.y + 10, w, h));
         let lay4 = edge.compute_layout(w, h);
         let (_, switch_r) = lay4
@@ -7154,5 +7177,147 @@ mod tests {
             .expect("switch profile item");
         assert!(edge.handle_click(switch_r.x + 10, switch_r.y + 8, w, h));
         assert_eq!(edge.profile_name, "Work");
+        assert_eq!(edge.profile_email, "work@vibeos.local");
+    }
+
+    #[test]
+    fn edge_darcy_reed_profile_omnibox_nav_and_host_truetype_rendering() {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static DRAWN_EDGE_TEXTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            _style: TextStyle,
+            max_x: i32,
+        ) {
+            DRAWN_EDGE_TEXTS.with(|v| v.borrow_mut().push(text.to_string()));
+            if x >= 0 && y >= 0 && x < max_x && (x as usize) < stride_px {
+                let idx = (y as usize) * stride_px * 4 + (x as usize) * 4;
+                if idx + 3 < buf.len() {
+                    buf[idx..idx + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
+        fn mock_measure(text: &str, style: TextStyle) -> i32 {
+            ((text.chars().count() as f32) * style.size_px * 0.55) as i32
+        }
+
+        let mut edge = EdgeWin11Recomp::new();
+        assert_eq!(edge.profile_name, "Darcy Reed");
+        assert_eq!(edge.profile_email, "darcy.reed@vibeos.local");
+        assert!(edge.profile_sync_enabled);
+
+        let w = 1024;
+        let h = 640;
+
+        // Open new tab via + button, switch tabs, and middle-click close.
+        let lay0 = edge.compute_layout(w, h);
+        assert!(edge.handle_click(
+            lay0.new_tab_btn.x + 6,
+            lay0.new_tab_btn.y + 6,
+            w,
+            h
+        ));
+        assert_eq!(edge.tabs.len(), 2);
+        assert_eq!(edge.active_tab, 1);
+
+        let lay1 = edge.compute_layout(w, h);
+        let t0 = lay1.tabs[0];
+        assert!(edge.handle_click(t0.rect.x + 12, t0.rect.y + 12, w, h));
+        assert_eq!(edge.active_tab, 0);
+
+        // Omnibox click + typing + Enter navigation + Back/Forward/Reload.
+        let lay_nav = edge.compute_layout(w, h);
+        assert!(edge.handle_click(
+            lay_nav.omnibox_rect.x + 40,
+            lay_nav.omnibox_rect.y + 12,
+            w,
+            h
+        ));
+        assert!(edge.omnibox.focused);
+        for ch in "https://learn.microsoft.com".chars() {
+            assert!(edge.handle_key_char(ch));
+        }
+        assert!(edge.handle_key_down(VK_RETURN, false, false, false));
+        assert_eq!(
+            edge.current_tab().unwrap().url,
+            "https://learn.microsoft.com"
+        );
+        assert!(edge.current_tab().unwrap().can_go_back());
+
+        assert!(edge.handle_click(
+            lay_nav.back_btn.x + 10,
+            lay_nav.back_btn.y + 10,
+            w,
+            h
+        ));
+        assert_eq!(edge.current_tab().unwrap().url, "edge://newtab");
+        assert!(edge.handle_click(
+            lay_nav.forward_btn.x + 10,
+            lay_nav.forward_btn.y + 10,
+            w,
+            h
+        ));
+        assert_eq!(
+            edge.current_tab().unwrap().url,
+            "https://learn.microsoft.com"
+        );
+        let before_reload = edge.reload_count;
+        assert!(edge.handle_click(
+            lay_nav.reload_btn.x + 10,
+            lay_nav.reload_btn.y + 10,
+            w,
+            h
+        ));
+        assert_eq!(edge.reload_count, before_reload + 1);
+
+        // Middle-click closes second tab.
+        let lay_mid = edge.compute_layout(w, h);
+        let t1 = lay_mid.tabs[1];
+        assert!(edge.handle_middle_click(t1.rect.x + 12, t1.rect.y + 12, w, h));
+        assert_eq!(edge.tabs.len(), 1);
+
+        // Open Profile flyout and render under an installed host TrueType renderer.
+        let lay_prof = edge.compute_layout(w, h);
+        assert!(edge.handle_click(
+            lay_prof.profile_btn.x + 10,
+            lay_prof.profile_btn.y + 10,
+            w,
+            h
+        ));
+        assert!(matches!(edge.active_flyout, Some(ActiveFlyout::ProfileMenu)));
+
+        DRAWN_EDGE_TEXTS.with(|v| v.borrow_mut().clear());
+        let _guard = crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+        assert!(crate::ported::text_render::has_host_text_renderer());
+        let fb = edge.render_rgba32(w, h);
+        assert_eq!(fb.len(), (w as usize) * (h as usize) * 4);
+
+        DRAWN_EDGE_TEXTS.with(|v| {
+            let texts = v.borrow();
+            assert!(
+                texts.iter().any(|t| t == "Darcy Reed"),
+                "Profile flyout must draw Darcy Reed via host TrueType renderer"
+            );
+            assert!(
+                texts.iter().any(|t| t == "darcy.reed@vibeos.local"),
+                "Profile flyout must draw darcy.reed@vibeos.local via host TrueType renderer"
+            );
+            assert!(
+                texts.iter().any(|t| t == "Sync is on"),
+                "Profile flyout must draw Sync is on via host TrueType renderer"
+            );
+            assert!(
+                texts.iter().any(|t| t == "DR"),
+                "Profile avatar must draw DR via host TrueType renderer"
+            );
+        });
     }
 }

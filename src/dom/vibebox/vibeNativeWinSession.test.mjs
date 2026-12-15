@@ -693,7 +693,74 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 			assert.equal(u.stopped, true);
 		}
 
-		// 2b. Ctrl+Shift+Escape forwards LCtrl+LShift+Esc make/break with preventDefault, stopPropagation, and repeat suppression.
+		// 2b. Win+Shift+S (Screen Snip) forwards LWin+LShift+S make/break with preventDefault, stopPropagation, and repeat/keyup suppression.
+		keyCalls.length = 0;
+		const snipDown = fireKey(onKeyDown, { code: 'KeyS', key: 'S', metaKey: true, shiftKey: true });
+		assert.equal(snipDown.prevented, true);
+		assert.equal(snipDown.stopped, true);
+		assert.deepEqual(keyCalls, [
+			{ scancode: 0xe05b, pressed: 1 },
+			{ scancode: 0x2a, pressed: 1 },
+			{ scancode: 0x1f, pressed: 1 },
+			{ scancode: 0x1f, pressed: 0 },
+			{ scancode: 0x2a, pressed: 0 },
+			{ scancode: 0xe05b, pressed: 0 },
+		]);
+		keyCalls.length = 0;
+		const snipRepeat = fireKey(onKeyDown, { code: 'KeyS', key: 'S', metaKey: true, shiftKey: true, repeat: true });
+		assert.equal(snipRepeat.prevented, true);
+		assert.equal(snipRepeat.stopped, true);
+		assert.deepEqual(keyCalls, []);
+		const snipUp = fireKey(onKeyUp, { code: 'KeyS', key: 'S', metaKey: true, shiftKey: true });
+		assert.equal(snipUp.prevented, true);
+		assert.equal(snipUp.stopped, true);
+		assert.deepEqual(keyCalls, []);
+
+		// 2c. PrintScreen (and Alt+PrintScreen / Win+PrintScreen) forwards 0xE037 make/break with preventDefault, stopPropagation, and repeat/keyup suppression.
+		for (const [mods, expectedCalls] of [
+			[
+				{},
+				[
+					{ scancode: 0xe037, pressed: 1 },
+					{ scancode: 0xe037, pressed: 0 },
+				],
+			],
+			[
+				{ altKey: true },
+				[
+					{ scancode: 0x38, pressed: 1 },
+					{ scancode: 0xe037, pressed: 1 },
+					{ scancode: 0xe037, pressed: 0 },
+					{ scancode: 0x38, pressed: 0 },
+				],
+			],
+			[
+				{ metaKey: true },
+				[
+					{ scancode: 0xe05b, pressed: 1 },
+					{ scancode: 0xe037, pressed: 1 },
+					{ scancode: 0xe037, pressed: 0 },
+					{ scancode: 0xe05b, pressed: 0 },
+				],
+			],
+		]) {
+			keyCalls.length = 0;
+			const psDown = fireKey(onKeyDown, { code: 'PrintScreen', key: 'PrintScreen', ...mods });
+			assert.equal(psDown.prevented, true);
+			assert.equal(psDown.stopped, true);
+			assert.deepEqual(keyCalls, expectedCalls);
+			keyCalls.length = 0;
+			const psRepeat = fireKey(onKeyDown, { code: 'PrintScreen', key: 'PrintScreen', repeat: true, ...mods });
+			assert.equal(psRepeat.prevented, true);
+			assert.equal(psRepeat.stopped, true);
+			assert.deepEqual(keyCalls, []);
+			const psUp = fireKey(onKeyUp, { code: 'PrintScreen', key: 'PrintScreen', ...mods });
+			assert.equal(psUp.prevented, true);
+			assert.equal(psUp.stopped, true);
+			assert.deepEqual(keyCalls, []);
+		}
+
+		// 2d. Ctrl+Shift+Escape forwards LCtrl+LShift+Esc make/break with preventDefault, stopPropagation, and repeat suppression.
 		keyCalls.length = 0;
 		const cseDown = fireKey(onKeyDown, { code: 'Escape', key: 'Escape', ctrlKey: true, shiftKey: true });
 		assert.equal(cseDown.prevented, true);
@@ -1232,6 +1299,42 @@ test('VibeRustSession forwards Win+I and Ctrl+Shift+Escape with preventDefault, 
 		const winZUp = fireKey(onKeyUp, { code: 'KeyZ', key: 'z', metaKey: true });
 		assert.equal(winZUp.prevented, true);
 		assert.equal(winZUp.stopped, true);
+		assert.deepEqual(sentMessages, []);
+
+		// Win+Shift+S (Screen Snip) forwards [0xE0, 0x5B, 0x2A, 0x1F, 0x9F, 0xAA, 0xE0, 0xDB] once and suppresses repeats/keyup.
+		sentMessages.length = 0;
+		const snipDown = fireKey(onKeyDown, { code: 'KeyS', key: 'S', metaKey: true, shiftKey: true });
+		assert.equal(snipDown.prevented, true);
+		assert.equal(snipDown.stopped, true);
+		assert.deepEqual(sentMessages, [{ type: 'keys', bytes: [0xe0, 0x5b, 0x2a, 0x1f, 0x9f, 0xaa, 0xe0, 0xdb] }]);
+
+		sentMessages.length = 0;
+		const snipRepeat = fireKey(onKeyDown, { code: 'KeyS', key: 'S', metaKey: true, shiftKey: true, repeat: true });
+		assert.equal(snipRepeat.prevented, true);
+		assert.equal(snipRepeat.stopped, true);
+		assert.deepEqual(sentMessages, []);
+
+		const snipUp = fireKey(onKeyUp, { code: 'KeyS', key: 'S', metaKey: true, shiftKey: true });
+		assert.equal(snipUp.prevented, true);
+		assert.equal(snipUp.stopped, true);
+		assert.deepEqual(sentMessages, []);
+
+		// PrintScreen forwards [0xE0, 0x37, 0xE0, 0xB7] once and suppresses repeats/keyup.
+		sentMessages.length = 0;
+		const psDown = fireKey(onKeyDown, { code: 'PrintScreen', key: 'PrintScreen' });
+		assert.equal(psDown.prevented, true);
+		assert.equal(psDown.stopped, true);
+		assert.deepEqual(sentMessages, [{ type: 'keys', bytes: [0xe0, 0x37, 0xe0, 0xb7] }]);
+
+		sentMessages.length = 0;
+		const psRepeat = fireKey(onKeyDown, { code: 'PrintScreen', key: 'PrintScreen', repeat: true });
+		assert.equal(psRepeat.prevented, true);
+		assert.equal(psRepeat.stopped, true);
+		assert.deepEqual(sentMessages, []);
+
+		const psUp = fireKey(onKeyUp, { code: 'PrintScreen', key: 'PrintScreen' });
+		assert.equal(psUp.prevented, true);
+		assert.equal(psUp.stopped, true);
 		assert.deepEqual(sentMessages, []);
 
 		// Ctrl+Shift+Escape forwards [0x1D, 0x2A, 0x01, 0x81, 0xAA, 0x9D] once and suppresses repeats/keyup.

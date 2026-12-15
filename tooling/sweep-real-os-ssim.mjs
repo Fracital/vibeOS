@@ -222,6 +222,9 @@ const REPRESENTATIVE_APPS = [
 	{ id: 'winmine', cmd: 'winmine.exe', label: 'Minesweeper' },
 	{ id: 'charmap', cmd: 'charmap.exe', label: 'Character Map' },
 	{ id: 'msinfo32', cmd: 'msinfo32.exe', label: 'System Information' },
+	{ id: 'sol', cmd: 'sol.exe', label: 'Solitaire' },
+	{ id: 'osk', cmd: 'osk.exe', label: 'On-Screen Keyboard' },
+	{ id: 'winver', cmd: 'winver.exe', label: 'About Windows' },
 ];
 
 const APP_CAPTURE_DEFAULT_W = 1024;

@@ -3783,6 +3783,27 @@ struct DesktopIconDrag {
 	start_x: i32,
 	start_y: i32,
 	active: bool,
+	ctrl_click: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DesktopMarqueeState {
+	start_x: i32,
+	start_y: i32,
+	current_x: i32,
+	current_y: i32,
+	active: bool,
+	additive: bool,
+}
+
+impl DesktopMarqueeState {
+	fn clamped_rect(&self, max_w: i32, max_h: i32) -> Rect {
+		let x0 = self.start_x.min(self.current_x).clamp(0, max_w);
+		let y0 = self.start_y.min(self.current_y).clamp(0, max_h);
+		let x1 = self.start_x.max(self.current_x).clamp(0, max_w);
+		let y1 = self.start_y.max(self.current_y).clamp(0, max_h);
+		Rect::new(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
+	}
 }
 
 const RESIZE_EDGE_LEFT: u8 = 1;
@@ -3886,6 +3907,8 @@ pub struct NativeWinWasm {
 	desktop_icons: Vec<DesktopIcon>,
 	hovered_desktop_icon: Option<usize>,
 	dragging_icon: Option<DesktopIconDrag>,
+	desktop_marquee: Option<DesktopMarqueeState>,
+	desktop_marquee_base_selection: Vec<bool>,
 	captured_caption_btn: Option<(u32, CaptionBtnKind)>,
 	explorer_col_resizing: Option<u32>,
 	win81_start: Win81StartScreen,
@@ -4051,6 +4074,8 @@ impl NativeWinWasm {
 			desktop_icons,
 			hovered_desktop_icon: None,
 			dragging_icon: None,
+			desktop_marquee: None,
+			desktop_marquee_base_selection: Vec::new(),
 			captured_caption_btn: None,
 			explorer_col_resizing: None,
 			win81_start: Win81StartScreen::new(w as i32, h as i32),
@@ -4156,6 +4181,7 @@ impl NativeWinWasm {
 			_ => {}
 		}
 
+		host.reflow_desktop_icons();
 		host.render_internal();
 		host
 	}
@@ -4187,6 +4213,7 @@ impl NativeWinWasm {
 	}
 
 	fn enqueue_host_launch(&mut self, app_id: &str) {
+		self.clear_desktop_icon_selection();
 		self.pending_host_launch = Some(app_id.to_string());
 		self.dirty = true;
 	}
@@ -4667,21 +4694,41 @@ impl NativeWinWasm {
 		}
 	}
 
+	fn current_desktop_icon_cell_size(&self) -> (i32, i32) {
+		let (base_cw, base_ch, _) = desktop_icon_grid_metrics(self.edition);
+		match self.desktop_icon_size {
+			0 => (64, 66),
+			2 => (94, 102),
+			_ => (base_cw, base_ch),
+		}
+	}
+
+	fn desktop_work_area_bottom(&self) -> i32 {
+		let tb_h = taskbar_height_for(self.edition);
+		(self.height as i32 - tb_h).max(1)
+	}
+
 	fn reflow_desktop_icons(&mut self) {
 		if self.desktop_icons.is_empty() {
 			return;
 		}
-		let (cell_w, cell_h, _) = desktop_icon_grid_metrics(self.edition);
+		let (cell_w, cell_h) = self.current_desktop_icon_cell_size();
 		let left_margin = desktop_icon_left_margin(self.edition);
-		let tb_h = taskbar_height_for(self.edition);
-		let max_rows = ((self.height as i32 - tb_h - 16) / cell_h).max(1) as usize;
-		let max_x = (self.width as i32 - cell_w).max(left_margin);
+		let top_margin = 8;
+		let work_w = self.width as i32;
+		let work_bottom = self.desktop_work_area_bottom();
+		let icon_w = (cell_w - 2).clamp(1, work_w.max(1));
+		let icon_h = (cell_h - 2).clamp(1, work_bottom.max(1));
+		let max_rows = ((work_bottom - top_margin - icon_h).max(0) / cell_h + 1).max(1) as usize;
+		let max_cols = ((work_w - left_margin - icon_w).max(0) / cell_w + 1).max(1) as i32;
+		let max_x = (work_w - icon_w).max(0);
+		let max_y = (work_bottom - icon_h).max(0);
 		for (i, icon) in self.desktop_icons.iter_mut().enumerate() {
-			let col = (i / max_rows) as i32;
+			let col = ((i / max_rows) as i32).min(max_cols - 1);
 			let row = (i % max_rows) as i32;
-			let x = (left_margin + col * cell_w).min(max_x);
-			let y = 8 + row * cell_h;
-			icon.rect = Rect::new(x, y, cell_w - 2, cell_h - 2);
+			let x = (left_margin + col * cell_w).clamp(0, max_x);
+			let y = (top_margin + row * cell_h).clamp(0, max_y);
+			icon.rect = Rect::new(x, y, icon_w, icon_h);
 		}
 		self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
 	}
@@ -6881,6 +6928,8 @@ impl NativeWinWasm {
 		self.dragging = None;
 		self.resizing = None;
 		self.dragging_icon = None;
+		self.desktop_marquee = None;
+		self.desktop_marquee_base_selection.clear();
 		self.captured_caption_btn = None;
 		self.tooltip_hover_target = None;
 		self.hovered_taskbar_btn = None;
@@ -7318,21 +7367,7 @@ impl NativeWinWasm {
 	}
 
 	fn reflow_desktop_icons_for_size(&mut self) {
-		let (base_cw, base_ch, _) = desktop_icon_grid_metrics(self.edition);
-		let (cell_w, cell_h) = match self.desktop_icon_size {
-			0 => (64, 66),
-			2 => (94, 102),
-			_ => (base_cw, base_ch),
-		};
-		let tb_h = taskbar_height_for(self.edition);
-		let usable_h = (self.height as i32 - tb_h - 16).max(cell_h);
-		let rows_per_col = (usable_h / cell_h).max(1);
-		for (i, icon) in self.desktop_icons.iter_mut().enumerate() {
-			let col = (i as i32) / rows_per_col;
-			let row = (i as i32) % rows_per_col;
-			icon.rect = Rect::new(10 + col * cell_w, 10 + row * cell_h, cell_w - 4, cell_h - 4);
-		}
-		self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
+		self.reflow_desktop_icons();
 	}
 
 	fn sort_desktop_icons(&mut self, mode: u8) {
@@ -9497,6 +9532,7 @@ impl NativeWinWasm {
 			|| self.dragging.is_some()
 			|| self.resizing.is_some()
 			|| self.dragging_icon.is_some()
+			|| self.desktop_marquee.is_some()
 			|| self.has_active_overlay()
 		{
 			self.close_snap_layouts();
@@ -9949,6 +9985,7 @@ impl NativeWinWasm {
 				&& self.dragging.is_none()
 				&& self.resizing.is_none()
 				&& self.dragging_icon.is_none()
+				&& self.desktop_marquee.is_none()
 			{
 				let hit_client = self.windows.iter().rev().find_map(|w| {
 					if w.minimized {
@@ -10179,21 +10216,27 @@ impl NativeWinWasm {
 			}
 			if let Some(drag) = self.dragging_icon.take() {
 				if drag.active && drag.idx < self.desktop_icons.len() {
-					let (cell_w, cell_h, _) = desktop_icon_grid_metrics(self.edition);
+					let (cell_w, cell_h) = self.current_desktop_icon_cell_size();
 					let left_margin = desktop_icon_left_margin(self.edition);
-					let tb_h = taskbar_height_for(self.edition);
-					let max_rows = ((self.height as i32 - tb_h - 16) / cell_h).max(1);
-					let max_cols = ((self.width as i32 - left_margin) / cell_w).max(1);
+					let top_margin = 8;
+					let work_w = self.width as i32;
+					let work_bottom = self.desktop_work_area_bottom();
+					let icon_w = (cell_w - 2).clamp(1, work_w.max(1));
+					let icon_h = (cell_h - 2).clamp(1, work_bottom.max(1));
+					let max_rows = ((work_bottom - top_margin - icon_h).max(0) / cell_h + 1).max(1);
+					let max_cols = ((work_w - left_margin - icon_w).max(0) / cell_w + 1).max(1);
+					let max_x = (work_w - icon_w).max(0);
+					let max_y = (work_bottom - icon_h).max(0);
 					let drop_x = self.pointer_x - drag.offset_x;
 					let drop_y = self.pointer_y - drag.offset_y;
 					let pref_col = ((drop_x - left_margin + cell_w / 2) / cell_w).clamp(0, max_cols - 1);
-					let pref_row = ((drop_y - 8 + cell_h / 2) / cell_h).clamp(0, max_rows - 1);
+					let pref_row = ((drop_y - top_margin + cell_h / 2) / cell_h).clamp(0, max_rows - 1);
 					let mut best_slot = (pref_col, pref_row);
 					let mut best_dist = i64::MAX;
 					for col in 0..max_cols {
 						for row in 0..max_rows {
-							let slot_x = left_margin + col * cell_w;
-							let slot_y = 8 + row * cell_h;
+							let slot_x = (left_margin + col * cell_w).clamp(0, max_x);
+							let slot_y = (top_margin + row * cell_h).clamp(0, max_y);
 							let occupied = self.desktop_icons.iter().enumerate().any(|(j, ic)| {
 								j != drag.idx
 									&& (ic.rect.x - slot_x).abs() < cell_w / 2
@@ -10211,24 +10254,43 @@ impl NativeWinWasm {
 						}
 					}
 					let (best_col, best_row) = best_slot;
-					self.desktop_icons[drag.idx].rect = Rect::new(
-						left_margin + best_col * cell_w,
-						8 + best_row * cell_h,
-						cell_w - 2,
-						cell_h - 2,
-					);
+					let snap_x = (left_margin + best_col * cell_w).clamp(0, max_x);
+					let snap_y = (top_margin + best_row * cell_h).clamp(0, max_y);
+					self.desktop_icons[drag.idx].rect = Rect::new(snap_x, snap_y, icon_w, icon_h);
 					self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
 					// Finishing an icon drag must never arm or trigger a double-click launch.
 					self.last_icon_click = None;
-				} else if !drag.active && self.explorer_single_click && drag.idx < self.desktop_icons.len() {
-					let app = self.desktop_icons[drag.idx].app;
-					let host_id = self.desktop_icons[drag.idx].host_app_id;
-					if let Some(hid) = host_id {
-						self.enqueue_host_launch(hid);
-					} else {
-						self.launch_app(app);
+				} else if !drag.active && !drag.ctrl_click && drag.idx < self.desktop_icons.len() {
+					// Collapse multi-selection to the clicked icon when released without dragging.
+					let mut changed = false;
+					for (i, ic) in self.desktop_icons.iter_mut().enumerate() {
+						let want = i == drag.idx;
+						if ic.selected != want {
+							ic.selected = want;
+							changed = true;
+						}
 					}
-					self.last_icon_click = None;
+					if changed {
+						self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
+					}
+					if self.explorer_single_click {
+						let app = self.desktop_icons[drag.idx].app;
+						let host_id = self.desktop_icons[drag.idx].host_app_id;
+						if let Some(hid) = host_id {
+							self.enqueue_host_launch(hid);
+						} else {
+							self.launch_app(app);
+						}
+						self.clear_desktop_icon_selection();
+						self.last_icon_click = None;
+					}
+				}
+				self.dirty = true;
+			}
+			if let Some(marquee) = self.desktop_marquee.take() {
+				self.desktop_marquee_base_selection.clear();
+				if !marquee.active && !marquee.additive {
+					self.clear_desktop_icon_selection();
 				}
 				self.dirty = true;
 			}
@@ -10867,14 +10929,48 @@ impl NativeWinWasm {
 			}
 			if let Some(mut drag) = self.dragging_icon {
 				if !drag.active
-					&& ((self.pointer_x - drag.start_x).abs() >= 4
-						|| (self.pointer_y - drag.start_y).abs() >= 4)
+					&& ((self.pointer_x - drag.start_x).abs() > 8
+						|| (self.pointer_y - drag.start_y).abs() > 8)
 				{
 					drag.active = true;
 					self.last_icon_click = None;
 				}
 				self.dragging_icon = Some(drag);
 				if drag.active {
+					self.dirty = true;
+					return true;
+				}
+			}
+			if let Some(mut marquee) = self.desktop_marquee {
+				marquee.current_x = self.pointer_x;
+				marquee.current_y = self.pointer_y;
+				if !marquee.active
+					&& ((marquee.current_x - marquee.start_x).abs() >= 4
+						|| (marquee.current_y - marquee.start_y).abs() >= 4)
+				{
+					marquee.active = true;
+				}
+				self.desktop_marquee = Some(marquee);
+				if marquee.active {
+					let work_bottom = self.desktop_work_area_bottom();
+					let mr = marquee.clamped_rect(self.width as i32, work_bottom);
+					let mut changed = false;
+					for (i, ic) in self.desktop_icons.iter_mut().enumerate() {
+						let hit = rects_intersect(mr, ic.rect);
+						let base = if marquee.additive {
+							self.desktop_marquee_base_selection.get(i).copied().unwrap_or(false)
+						} else {
+							false
+						};
+						let want = base || hit;
+						if ic.selected != want {
+							ic.selected = want;
+							changed = true;
+						}
+					}
+					if changed {
+						self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
+					}
 					self.dirty = true;
 					return true;
 				}
@@ -11982,6 +12078,8 @@ impl NativeWinWasm {
 			}
 
 			if let Some(idx) = hit_idx {
+				self.desktop_marquee = None;
+				self.desktop_marquee_base_selection.clear();
 				self.clear_desktop_icon_selection();
 				let mut win = self.windows.remove(idx);
 				let bounds = self.effective_bounds(&win);
@@ -12087,44 +12185,85 @@ impl NativeWinWasm {
 					break;
 				}
 			}
-			for (i, icon) in self.desktop_icons.iter_mut().enumerate() {
-				icon.selected = clicked_icon == Some(i);
-			}
+			self.active_win_id = None;
+			self.desktop_marquee = None;
+			self.desktop_marquee_base_selection.clear();
 			if let Some(idx) = clicked_icon {
-				let is_double = self
-					.last_icon_click
-					.map(|(prev_idx, prev_ms, prev_x, prev_y)| {
-						prev_idx == idx
-							&& (self.elapsed_ms - prev_ms) <= 600.0
-							&& (self.pointer_x - prev_x).abs() <= 4
-							&& (self.pointer_y - prev_y).abs() <= 4
-					})
-					.unwrap_or(false);
-				if is_double && !self.explorer_single_click {
-					let app = self.desktop_icons[idx].app;
-					let host_id = self.desktop_icons[idx].host_app_id;
-					if let Some(hid) = host_id {
-						self.enqueue_host_launch(hid);
-					} else {
-						self.launch_app(app);
-					}
+				if self.ctrl_held {
+					self.desktop_icons[idx].selected = !self.desktop_icons[idx].selected;
+					self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
 					self.last_icon_click = None;
-					self.dragging_icon = None;
+					if self.desktop_icons[idx].selected {
+						let r = self.desktop_icons[idx].rect;
+						self.dragging_icon = Some(DesktopIconDrag {
+							idx,
+							offset_x: self.pointer_x - r.x,
+							offset_y: self.pointer_y - r.y,
+							start_x: self.pointer_x,
+							start_y: self.pointer_y,
+							active: false,
+							ctrl_click: true,
+						});
+					} else {
+						self.dragging_icon = None;
+					}
 				} else {
-					self.last_icon_click = Some((idx, self.elapsed_ms, self.pointer_x, self.pointer_y));
-					let r = self.desktop_icons[idx].rect;
-					self.dragging_icon = Some(DesktopIconDrag {
-						idx,
-						offset_x: self.pointer_x - r.x,
-						offset_y: self.pointer_y - r.y,
-						start_x: self.pointer_x,
-						start_y: self.pointer_y,
-						active: false,
-					});
+					let was_selected = self.desktop_icons[idx].selected;
+					if !was_selected {
+						for (i, icon) in self.desktop_icons.iter_mut().enumerate() {
+							icon.selected = i == idx;
+						}
+						self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
+					}
+					let is_double = self
+						.last_icon_click
+						.map(|(prev_idx, prev_ms, prev_x, prev_y)| {
+							prev_idx == idx
+								&& (self.elapsed_ms - prev_ms) <= 600.0
+								&& (self.pointer_x - prev_x).abs() <= 4
+								&& (self.pointer_y - prev_y).abs() <= 4
+						})
+						.unwrap_or(false);
+					if is_double && !self.explorer_single_click {
+						let app = self.desktop_icons[idx].app;
+						let host_id = self.desktop_icons[idx].host_app_id;
+						if let Some(hid) = host_id {
+							self.enqueue_host_launch(hid);
+						} else {
+							self.launch_app(app);
+						}
+						self.clear_desktop_icon_selection();
+						self.last_icon_click = None;
+						self.dragging_icon = None;
+					} else {
+						self.last_icon_click = Some((idx, self.elapsed_ms, self.pointer_x, self.pointer_y));
+						let r = self.desktop_icons[idx].rect;
+						self.dragging_icon = Some(DesktopIconDrag {
+							idx,
+							offset_x: self.pointer_x - r.x,
+							offset_y: self.pointer_y - r.y,
+							start_x: self.pointer_x,
+							start_y: self.pointer_y,
+							active: false,
+							ctrl_click: false,
+						});
+					}
 				}
 				self.dirty = true;
 				return true;
 			}
+			if !self.ctrl_held {
+				self.clear_desktop_icon_selection();
+			}
+			self.desktop_marquee_base_selection = self.desktop_icons.iter().map(|ic| ic.selected).collect();
+			self.desktop_marquee = Some(DesktopMarqueeState {
+				start_x: self.pointer_x,
+				start_y: self.pointer_y,
+				current_x: self.pointer_x,
+				current_y: self.pointer_y,
+				active: false,
+				additive: self.ctrl_held,
+			});
 			self.last_icon_click = None;
 			self.dirty = true;
 		}
@@ -14028,6 +14167,14 @@ impl NativeWinWasm {
 				self.dirty = true;
 				return true;
 			}
+			if self.desktop_marquee.is_some() || self.dragging_icon.is_some() {
+				self.desktop_marquee = None;
+				self.desktop_marquee_base_selection.clear();
+				self.dragging_icon = None;
+				self.clear_desktop_icon_selection();
+				self.dirty = true;
+				return true;
+			}
 			if let Some(id) = self.active_win_id {
 				if let Some(pos) = self.windows.iter().position(|w| w.id == id && !w.minimized) {
 					match self.windows[pos].app {
@@ -14045,6 +14192,10 @@ impl NativeWinWasm {
 						_ => {}
 					}
 				}
+			} else if self.desktop_icons.iter().any(|ic| ic.selected) {
+				self.clear_desktop_icon_selection();
+				self.dirty = true;
+				return true;
 			}
 			return false;
 		}
@@ -14401,6 +14552,14 @@ impl NativeWinWasm {
 		}
 
 		let Some(active_id) = self.active_win_id else {
+			if self.ctrl_held && !self.alt_held && !self.win_held && code == 0x1E && !self.desktop_icons.is_empty() {
+				for ic in &mut self.desktop_icons {
+					ic.selected = true;
+				}
+				self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
+				self.dirty = true;
+				return true;
+			}
 			return false;
 		};
 		let Some(pos) = self.windows.iter().position(|w| w.id == active_id && !w.minimized) else {
@@ -15750,6 +15909,7 @@ impl NativeWinWasm {
 			|| self.dragging.is_some()
 			|| self.resizing.is_some()
 			|| self.dragging_icon.is_some()
+			|| self.desktop_marquee.is_some()
 			|| self.alt_tab_state.is_some()
 			|| self.task_view_open
 		{
@@ -15807,6 +15967,7 @@ impl NativeWinWasm {
 			|| self.dragging.is_some()
 			|| self.resizing.is_some()
 			|| self.dragging_icon.is_some()
+			|| self.desktop_marquee.is_some()
 			|| self.alt_tab_state.is_some()
 			|| self.task_view_open
 		{
@@ -16489,6 +16650,67 @@ impl NativeWinWasm {
 						}
 					}
 					self.scratch_rgba = ghost_surf.pixels;
+				}
+			}
+		}
+		if let Some(marquee) = self.desktop_marquee {
+			if marquee.active {
+				let work_bottom = self.desktop_work_area_bottom();
+				let mr = marquee.clamped_rect(self.width as i32, work_bottom);
+				if mr.w > 0 && mr.h > 0 {
+					let is_classic_or_xp = matches!(
+						self.edition,
+						WindowsEdition::Win31
+							| WindowsEdition::Win95
+							| WindowsEdition::Win98
+							| WindowsEdition::WinMe
+							| WindowsEdition::WinNt4
+							| WindowsEdition::Win2000
+							| WindowsEdition::WinXp
+					);
+					if is_classic_or_xp {
+						if mr.w > 2 && mr.h > 2 {
+							blend_fill_rect(
+								&mut self.framebuffer,
+								Rect::new(mr.x + 1, mr.y + 1, mr.w - 2, mr.h - 2),
+								Rgba8::new(0x31, 0x6A, 0xC5, 48),
+							);
+						}
+						let border = Rgba8::new(0x31, 0x6A, 0xC5, 255);
+						let x0 = mr.x;
+						let y0 = mr.y;
+						let x1 = mr.x + mr.w;
+						let y1 = mr.y + mr.h;
+						for px in x0..x1 {
+							if ((px + y0) & 1) == 0 {
+								self.framebuffer.blend_pixel(px, y0, border);
+							}
+							if ((px + (y1 - 1)) & 1) == 0 {
+								self.framebuffer.blend_pixel(px, y1 - 1, border);
+							}
+						}
+						for py in y0..y1 {
+							if ((x0 + py) & 1) == 0 {
+								self.framebuffer.blend_pixel(x0, py, border);
+							}
+							if (((x1 - 1) + py) & 1) == 0 {
+								self.framebuffer.blend_pixel(x1 - 1, py, border);
+							}
+						}
+					} else {
+						if mr.w > 2 && mr.h > 2 {
+							blend_fill_rect(
+								&mut self.framebuffer,
+								Rect::new(mr.x + 1, mr.y + 1, mr.w - 2, mr.h - 2),
+								Rgba8::new(0x00, 0x78, 0xD7, 64),
+							);
+						}
+						let border = Rgba8::new(0x00, 0x78, 0xD7, 255);
+						self.framebuffer.fill_rect(Rect::new(mr.x, mr.y, mr.w, 1), border);
+						self.framebuffer.fill_rect(Rect::new(mr.x, mr.y + mr.h - 1, mr.w, 1), border);
+						self.framebuffer.fill_rect(Rect::new(mr.x, mr.y, 1, mr.h), border);
+						self.framebuffer.fill_rect(Rect::new(mr.x + mr.w - 1, mr.y, 1, mr.h), border);
+					}
 				}
 			}
 		}
@@ -18882,6 +19104,8 @@ impl NativeWinWasm {
 		self.active_preview_layout = None;
 		self.active_preview_btn_idx = None;
 		self.dragging_icon = None;
+		self.desktop_marquee = None;
+		self.desktop_marquee_base_selection.clear();
 		self.pending_host_launch = None;
 
 		if let Some(ref d) = ext {
@@ -18929,6 +19153,8 @@ impl NativeWinWasm {
 		self.active_preview_layout = None;
 		self.active_preview_btn_idx = None;
 		self.dragging_icon = None;
+		self.desktop_marquee = None;
+		self.desktop_marquee_base_selection.clear();
 
 		// Reconstruct open windows in exact saved Z-order (bottom to top).
 		let mut sorted_windows = snap.windows.clone();
@@ -24856,6 +25082,17 @@ fn draw_rect_outline(surf: &mut Surface, r: Rect, col: Rgba8) {
 
 fn rect_contains(r: Rect, x: i32, y: i32) -> bool {
 	x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+}
+
+fn rects_intersect(a: Rect, b: Rect) -> bool {
+	a.w > 0
+		&& a.h > 0
+		&& b.w > 0
+		&& b.h > 0
+		&& a.x < b.x + b.w
+		&& a.x + a.w > b.x
+		&& a.y < b.y + b.h
+		&& a.y + a.h > b.y
 }
 
 fn scancode_to_ascii(code: u8, shift: bool) -> Option<char> {
@@ -32194,5 +32431,151 @@ mod tests {
 				"{ed:?}: Win+Z must never open Snap Layouts"
 			);
 		}
+	}
+
+	#[test]
+	fn desktop_icon_marquee_selection_clearing_and_safe_drag() {
+		// 1. Marquee drag on empty desktop draws non-zero marquee pixels and selects intersecting icons.
+		for ed in [WindowsEdition::WinXp, WindowsEdition::Win7, WindowsEdition::Win11] {
+			let mut host = NativeWinWasm::new(ed, 800, 600);
+			let work_bottom = host.desktop_work_area_bottom();
+
+			assert!(host.desktop_icons.len() >= 2);
+			for ic in &host.desktop_icons {
+				assert!(
+					ic.rect.x >= 0
+						&& ic.rect.y >= 0
+						&& ic.rect.x + ic.rect.w <= host.width as i32
+						&& ic.rect.y + ic.rect.h <= work_bottom,
+					"{ed:?}: icon {:?} clips outside 0..{} x 0..{}",
+					ic.rect,
+					host.width,
+					work_bottom
+				);
+			}
+
+			host.render_internal();
+			let fb_before = host.framebuffer.pixels.clone();
+
+			let ic0 = host.desktop_icons[0].rect;
+			let ic1 = host.desktop_icons[1].rect;
+			let start_x = 600;
+			let start_y = 420;
+			let end_x = ic0.x + 10;
+			let end_y = ic0.y + 10;
+			host.handle_mouse(start_x, start_y, 1);
+			host.handle_mouse(end_x, end_y, 1);
+			assert!(
+				host.desktop_marquee.is_some_and(|m| m.active),
+				"{ed:?}: empty-desktop drag must activate marquee"
+			);
+			host.render_internal();
+			let fb_marquee = &host.framebuffer.pixels;
+
+			let mut changed_pixels = 0usize;
+			for py in 220..360 {
+				for px in 340..540 {
+					let off = (py * host.width as usize + px) * 4;
+					if fb_before[off..off + 3] != fb_marquee[off..off + 3] {
+						changed_pixels += 1;
+					}
+				}
+			}
+			assert!(
+				changed_pixels > 100,
+				"{ed:?}: marquee drag must draw non-zero marquee pixels, got {changed_pixels}"
+			);
+			assert!(
+				host.desktop_icons[0].selected && host.desktop_icons[1].selected,
+				"{ed:?}: marquee drag must live-select all intersecting icons"
+			);
+
+			// Selection remains after mouse-up.
+			host.handle_mouse(end_x, end_y, 0);
+			assert!(host.desktop_marquee.is_none());
+			let sel_count = host.desktop_icons.iter().filter(|ic| ic.selected).count();
+			assert!(sel_count >= 2, "{ed:?}: marquee selection must persist after mouse-up");
+
+			// Escape clears selection.
+			assert!(host.handle_key(0x01, true));
+			host.handle_key(0x01, false);
+			assert!(
+				host.desktop_icons.iter().all(|ic| !ic.selected),
+				"{ed:?}: Escape must clear desktop icon selection"
+			);
+
+			// Ctrl+A selects all desktop icons when desktop is focused.
+			host.handle_key(0x1D, true);
+			assert!(host.handle_key(0x1E, true));
+			host.handle_key(0x1E, false);
+			host.handle_key(0x1D, false);
+			assert!(
+				host.desktop_icons.iter().all(|ic| ic.selected),
+				"{ed:?}: Ctrl+A must select all desktop icons"
+			);
+
+			// Clicking empty desktop without dragging clears selection.
+			host.handle_mouse(620, 420, 1);
+			host.handle_mouse(620, 420, 0);
+			assert!(
+				host.desktop_icons.iter().all(|ic| !ic.selected),
+				"{ed:?}: clicking empty desktop must clear selection"
+			);
+
+			// Ctrl+Click toggles individual icon selection.
+			host.handle_key(0x1D, true);
+			host.handle_mouse(ic0.x + 20, ic0.y + 20, 1);
+			host.handle_mouse(ic0.x + 20, ic0.y + 20, 0);
+			host.handle_mouse(ic1.x + 20, ic1.y + 20, 1);
+			host.handle_mouse(ic1.x + 20, ic1.y + 20, 0);
+			assert!(host.desktop_icons[0].selected && host.desktop_icons[1].selected);
+			host.handle_mouse(ic0.x + 20, ic0.y + 20, 1);
+			host.handle_mouse(ic0.x + 20, ic0.y + 20, 0);
+			host.handle_key(0x1D, false);
+			assert!(!host.desktop_icons[0].selected && host.desktop_icons[1].selected);
+		}
+
+		// 2. Dragging an icon > 10px repositions cleanly inside work area without launching,
+		//    and double-clicking an icon launches the app and clears desktop icon selection.
+		let mut host = NativeWinWasm::new(WindowsEdition::Win10, 640, 420);
+		let work_bottom = host.desktop_work_area_bottom();
+		let orig = host.desktop_icons[0].rect;
+		let sx = orig.x + 20;
+		let sy = orig.y + 20;
+		host.handle_mouse(sx, sy, 1);
+		host.handle_mouse(sx + 180, sy + 90, 1);
+		assert!(
+			host.dragging_icon.is_some_and(|d| d.active),
+			"dragging icon > 10px must activate drag ghost"
+		);
+		host.handle_mouse(sx + 180, sy + 90, 0);
+		assert_eq!(host.windows.len(), 0, "dragging icon > 10px must not launch an app");
+		let moved = host.desktop_icons[0].rect;
+		assert_ne!((moved.x, moved.y), (orig.x, orig.y), "dragged icon must reposition");
+		for ic in &host.desktop_icons {
+			assert!(
+				ic.rect.x >= 0
+					&& ic.rect.y >= 0
+					&& ic.rect.x + ic.rect.w <= host.width as i32
+					&& ic.rect.y + ic.rect.h <= work_bottom,
+				"after drag, icon {:?} must stay strictly inside 0..{} x 0..{}",
+				ic.rect,
+				host.width,
+				work_bottom
+			);
+		}
+
+		// Double-click moved icon -> launches app and clears desktop icon selection.
+		let mx = moved.x + 20;
+		let my = moved.y + 20;
+		host.handle_mouse(mx, my, 1);
+		host.handle_mouse(mx, my, 0);
+		host.handle_mouse(mx, my, 1);
+		host.handle_mouse(mx, my, 0);
+		assert_eq!(host.windows.len(), 1, "double-click must launch app");
+		assert!(
+			host.desktop_icons.iter().all(|ic| !ic.selected),
+			"launching app via double-click must clear desktop icon selection"
+		);
 	}
 }

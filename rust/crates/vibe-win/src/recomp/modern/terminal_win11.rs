@@ -87,6 +87,7 @@ pub const IDM_RENAME_TAB: u32 = 40012;
 pub const IDM_REOPEN_CLOSED_TAB: u32 = 40013;
 pub const IDM_MOVE_TAB_LEFT: u32 = 40014;
 pub const IDM_MOVE_TAB_RIGHT: u32 = 40015;
+pub const IDM_NEW_TAB_AZURE: u32 = 40016;
 
 pub const IDM_SPLIT_AUTO: u32 = 40020;
 pub const IDM_SPLIT_RIGHT: u32 = 40021;
@@ -208,8 +209,9 @@ pub const ACCEL_TABLE: &[RecompAccel] = &[
     RecompAccel { virt: FVIRTKEY | FCONTROL | FSHIFT, key: b'T' as u16, cmd: IDM_NEW_TAB_DEFAULT as u16 },
     RecompAccel { virt: FVIRTKEY | FCONTROL | FSHIFT, key: b'1' as u16, cmd: IDM_NEW_TAB_POWERSHELL as u16 },
     RecompAccel { virt: FVIRTKEY | FCONTROL | FSHIFT, key: b'2' as u16, cmd: IDM_NEW_TAB_CMD as u16 },
-    RecompAccel { virt: FVIRTKEY | FCONTROL | FSHIFT, key: b'3' as u16, cmd: IDM_NEW_TAB_UBUNTU as u16 },
-    RecompAccel { virt: FVIRTKEY | FCONTROL | FSHIFT, key: b'4' as u16, cmd: IDM_NEW_TAB_BASH as u16 },
+    RecompAccel { virt: FVIRTKEY | FCONTROL | FSHIFT, key: b'3' as u16, cmd: IDM_NEW_TAB_AZURE as u16 },
+    RecompAccel { virt: FVIRTKEY | FCONTROL | FSHIFT, key: b'4' as u16, cmd: IDM_NEW_TAB_UBUNTU as u16 },
+    RecompAccel { virt: FVIRTKEY | FCONTROL | FSHIFT, key: b'5' as u16, cmd: IDM_NEW_TAB_BASH as u16 },
     RecompAccel { virt: FVIRTKEY | FCONTROL | FSHIFT, key: b'D' as u16, cmd: IDM_DUPLICATE_TAB as u16 },
     RecompAccel { virt: FVIRTKEY | FCONTROL | FSHIFT, key: b'W' as u16, cmd: IDM_CLOSE_PANE as u16 },
     RecompAccel { virt: FVIRTKEY | FCONTROL, key: 0x09, cmd: IDM_NEXT_TAB as u16 },
@@ -253,8 +255,9 @@ pub const MENU_SPLIT_SUBMENU: &[RecompMenuItem] = &[
 pub const MENU_NEW_TAB_DROPDOWN: &[RecompMenuItem] = &[
     RecompMenuItem { id: IDM_NEW_TAB_POWERSHELL, flags: MF_STRING, text: "Windows PowerShell\tCtrl+Shift+1", children: &[] },
     RecompMenuItem { id: IDM_NEW_TAB_CMD, flags: MF_STRING, text: "Command Prompt\tCtrl+Shift+2", children: &[] },
-    RecompMenuItem { id: IDM_NEW_TAB_UBUNTU, flags: MF_STRING, text: "Ubuntu\tCtrl+Shift+3", children: &[] },
-    RecompMenuItem { id: IDM_NEW_TAB_BASH, flags: MF_STRING, text: "Git Bash\tCtrl+Shift+4", children: &[] },
+    RecompMenuItem { id: IDM_NEW_TAB_AZURE, flags: MF_STRING, text: "Azure Cloud Shell\tCtrl+Shift+3", children: &[] },
+    RecompMenuItem { id: IDM_NEW_TAB_UBUNTU, flags: MF_STRING, text: "Ubuntu\tCtrl+Shift+4", children: &[] },
+    RecompMenuItem { id: IDM_NEW_TAB_BASH, flags: MF_STRING, text: "Git Bash\tCtrl+Shift+5", children: &[] },
     RecompMenuItem { id: 0, flags: MF_SEPARATOR, text: "", children: &[] },
     RecompMenuItem { id: IDM_SETTINGS_UI, flags: MF_STRING, text: "Settings\tCtrl+,", children: &[] },
     RecompMenuItem { id: IDM_SETTINGS_JSON, flags: MF_STRING, text: "Open JSON file\tCtrl+Shift+,", children: &[] },
@@ -655,14 +658,16 @@ pub fn lookup_scheme(name: &str) -> ColorScheme {
 pub enum ProfileKind {
     PowerShell,
     Cmd,
+    AzureCloudShell,
     Ubuntu,
     GitBash,
 }
 
 impl ProfileKind {
-    pub const ALL: [ProfileKind; 4] = [
+    pub const ALL: [ProfileKind; 5] = [
         Self::PowerShell,
         Self::Cmd,
+        Self::AzureCloudShell,
         Self::Ubuntu,
         Self::GitBash,
     ];
@@ -671,6 +676,7 @@ impl ProfileKind {
         match self {
             Self::PowerShell => GUID_POWERSHELL,
             Self::Cmd => GUID_CMD,
+            Self::AzureCloudShell => GUID_AZURE_CLOUD,
             Self::Ubuntu => GUID_UBUNTU,
             Self::GitBash => GUID_GIT_BASH,
         }
@@ -680,6 +686,7 @@ impl ProfileKind {
         match self {
             Self::PowerShell => "Windows PowerShell",
             Self::Cmd => "Command Prompt",
+            Self::AzureCloudShell => "Azure Cloud Shell",
             Self::Ubuntu => "Ubuntu",
             Self::GitBash => "Git Bash",
         }
@@ -689,6 +696,7 @@ impl ProfileKind {
         match self {
             Self::PowerShell => "powershell.exe",
             Self::Cmd => "cmd.exe",
+            Self::AzureCloudShell => "az.exe cloud-shell",
             Self::Ubuntu => "wsl.exe -d Ubuntu",
             Self::GitBash => r"C:\Program Files\Git\bin\bash.exe --login -i",
         }
@@ -698,6 +706,7 @@ impl ProfileKind {
         match self {
             Self::PowerShell => "PS",
             Self::Cmd => "C:",
+            Self::AzureCloudShell => "Az",
             Self::Ubuntu => "Ub",
             Self::GitBash => "$_",
         }
@@ -707,6 +716,7 @@ impl ProfileKind {
         match self {
             Self::PowerShell => [0x01, 0x78, 0xD4, 0xFF],
             Self::Cmd => [0x50, 0x50, 0x50, 0xFF],
+            Self::AzureCloudShell => [0x00, 0x78, 0xD4, 0xFF],
             Self::Ubuntu => [0xE9, 0x54, 0x20, 0xFF],
             Self::GitBash => [0xF0, 0x50, 0x33, 0xFF],
         }
@@ -714,8 +724,8 @@ impl ProfileKind {
 
     pub const fn default_cwd(self) -> &'static str {
         match self {
-            Self::PowerShell | Self::Cmd => r"C:\Users\User",
-            Self::Ubuntu => "/home/user",
+            Self::PowerShell | Self::Cmd => r"C:\Users\user",
+            Self::AzureCloudShell | Self::Ubuntu => "/home/user",
             Self::GitBash => "~",
         }
     }
@@ -824,6 +834,16 @@ impl TerminalPane {
                     style: LineStyle::Normal,
                 });
             }
+            ProfileKind::AzureCloudShell => {
+                lines.push(TerminalLine {
+                    text: "Azure Cloud Shell (Darcy Reed)".to_string(),
+                    style: LineStyle::Info,
+                });
+                lines.push(TerminalLine {
+                    text: "Signed in as darcy.reed@vibeos.local".to_string(),
+                    style: LineStyle::Normal,
+                });
+            }
             ProfileKind::Ubuntu => {
                 lines.push(TerminalLine {
                     text: "Welcome to Ubuntu 24.04.1 LTS (GNU/Linux 5.15.153.1-microsoft-standard-WSL2 x86_64)".to_string(),
@@ -897,15 +917,16 @@ impl TerminalPane {
         match self.profile {
             ProfileKind::PowerShell => format!("PS {}> ", self.cwd),
             ProfileKind::Cmd => format!("{}>", self.cwd),
+            ProfileKind::AzureCloudShell => format!("PS Azure:{}> ", self.cwd),
             ProfileKind::Ubuntu => {
                 let display = if self.cwd == "/home/user" {
                     "~"
                 } else {
                     self.cwd.as_str()
                 };
-                format!("user@vibeos:{}$ ", display)
+                format!("user@vibeos-pc:{}$ ", display)
             }
-            ProfileKind::GitBash => format!("user@vibeos MINGW64 {} $ ", self.cwd),
+            ProfileKind::GitBash => format!("user@vibeos-pc MINGW64 {} $ ", self.cwd),
         }
     }
 
@@ -957,8 +978,9 @@ impl TerminalPane {
             }
             "whoami" => {
                 let who = match self.profile {
-                    ProfileKind::PowerShell | ProfileKind::Cmd => r"vibeos\user",
-                    ProfileKind::Ubuntu | ProfileKind::GitBash => "user",
+                    ProfileKind::PowerShell | ProfileKind::Cmd => r"vibeos-pc\darcy reed",
+                    ProfileKind::AzureCloudShell => "darcy@Azure",
+                    ProfileKind::Ubuntu | ProfileKind::GitBash => "darcy",
                 };
                 self.lines.push(TerminalLine {
                     text: who.to_string(),
@@ -999,6 +1021,9 @@ impl TerminalPane {
                     ProfileKind::PowerShell | ProfileKind::Cmd => {
                         "Desktop   Documents   Downloads   Pictures   settings.json"
                     }
+                    ProfileKind::AzureCloudShell => {
+                        "clouddrive  .azure  scripts  README.md"
+                    }
                     ProfileKind::Ubuntu | ProfileKind::GitBash => {
                         "Desktop  Documents  Downloads  src  .bashrc  .profile"
                     }
@@ -1022,7 +1047,7 @@ impl TerminalPane {
                                 }
                             }
                         }
-                        ProfileKind::Ubuntu | ProfileKind::GitBash => {
+                        ProfileKind::AzureCloudShell | ProfileKind::Ubuntu | ProfileKind::GitBash => {
                             if let Some(pos) = self.cwd.rfind('/') {
                                 if pos == 0 {
                                     self.cwd = "/".to_string();
@@ -1053,6 +1078,7 @@ impl TerminalPane {
                 let shell_var = match self.profile {
                     ProfileKind::PowerShell => "SHELL=powershell.exe",
                     ProfileKind::Cmd => r"COMSPEC=C:\Windows\System32\cmd.exe",
+                    ProfileKind::AzureCloudShell => "AZURE_CLOUD_SHELL=1",
                     ProfileKind::Ubuntu => "SHELL=/bin/bash",
                     ProfileKind::GitBash => "SHELL=/usr/bin/bash",
                 };
@@ -1119,6 +1145,9 @@ impl TerminalPane {
                     }
                     ProfileKind::Cmd => {
                         format!("'{cmd}' is not recognized as an internal or external command.")
+                    }
+                    ProfileKind::AzureCloudShell => {
+                        format!("az: {cmd}: command not found")
                     }
                     ProfileKind::Ubuntu | ProfileKind::GitBash => {
                         format!("bash: {cmd}: command not found")
@@ -1657,6 +1686,7 @@ impl Default for TerminalSettings {
             profiles: vec![
                 TerminalProfile::default_for(ProfileKind::PowerShell),
                 TerminalProfile::default_for(ProfileKind::Cmd),
+                TerminalProfile::default_for(ProfileKind::AzureCloudShell),
                 TerminalProfile::default_for(ProfileKind::Ubuntu),
                 TerminalProfile::default_for(ProfileKind::GitBash),
             ],
@@ -1946,8 +1976,9 @@ pub struct PaletteAction {
 pub const PALETTE_ACTIONS: &[PaletteAction] = &[
     PaletteAction { label: "New tab (Windows PowerShell)", shortcut: "Ctrl+Shift+1", cmd_id: IDM_NEW_TAB_POWERSHELL },
     PaletteAction { label: "New tab (Command Prompt)", shortcut: "Ctrl+Shift+2", cmd_id: IDM_NEW_TAB_CMD },
-    PaletteAction { label: "New tab (Ubuntu)", shortcut: "Ctrl+Shift+3", cmd_id: IDM_NEW_TAB_UBUNTU },
-    PaletteAction { label: "New tab (Git Bash)", shortcut: "Ctrl+Shift+4", cmd_id: IDM_NEW_TAB_BASH },
+    PaletteAction { label: "New tab (Azure Cloud Shell)", shortcut: "Ctrl+Shift+3", cmd_id: IDM_NEW_TAB_AZURE },
+    PaletteAction { label: "New tab (Ubuntu)", shortcut: "Ctrl+Shift+4", cmd_id: IDM_NEW_TAB_UBUNTU },
+    PaletteAction { label: "New tab (Git Bash)", shortcut: "Ctrl+Shift+5", cmd_id: IDM_NEW_TAB_BASH },
     PaletteAction { label: "Split pane right", shortcut: "Alt+Shift++", cmd_id: IDM_SPLIT_RIGHT },
     PaletteAction { label: "Split pane down", shortcut: "Alt+Shift+-", cmd_id: IDM_SPLIT_DOWN },
     PaletteAction { label: "Toggle pane zoom", shortcut: "Ctrl+Shift+Z", cmd_id: IDM_TOGGLE_PANE_ZOOM },
@@ -2446,6 +2477,10 @@ impl WindowsTerminalWin11Recomp {
             }
             IDM_NEW_TAB_CMD => {
                 self.open_tab(ProfileKind::Cmd);
+                true
+            }
+            IDM_NEW_TAB_AZURE => {
+                self.open_tab(ProfileKind::AzureCloudShell);
                 true
             }
             IDM_NEW_TAB_UBUNTU => {
@@ -4929,6 +4964,7 @@ fn profile_for_new_tab_cmd(cmd_id: u32) -> Option<ProfileKind> {
     match cmd_id {
         IDM_NEW_TAB_POWERSHELL => Some(ProfileKind::PowerShell),
         IDM_NEW_TAB_CMD => Some(ProfileKind::Cmd),
+        IDM_NEW_TAB_AZURE => Some(ProfileKind::AzureCloudShell),
         IDM_NEW_TAB_UBUNTU => Some(ProfileKind::Ubuntu),
         IDM_NEW_TAB_BASH => Some(ProfileKind::GitBash),
         _ => None,
@@ -5749,5 +5785,167 @@ mod tests {
         assert!(wt.handle_click(dd.x + 5, dd.y + 5, w, h));
         let fb_dd = wt.render_rgba32(w, h);
         assert_ne!(fb_hover, fb_dd);
+    }
+
+    #[test]
+    fn wt_tabs_profile_dropdown_commands_history_and_host_truetype_rendering() {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static DRAWN_WT_CALLS: RefCell<Vec<(String, bool)>> = const { RefCell::new(Vec::new()) };
+        }
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            style: TextStyle,
+            max_x: i32,
+        ) {
+            DRAWN_WT_CALLS.with(|v| v.borrow_mut().push((text.to_string(), style.mono)));
+            if x >= 0 && y >= 0 && x < max_x && (x as usize) < stride_px {
+                let idx = (y as usize) * stride_px * 4 + (x as usize) * 4;
+                if idx + 3 < buf.len() {
+                    buf[idx..idx + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
+        fn mock_measure(text: &str, style: TextStyle) -> i32 {
+            ((text.chars().count() as f32) * style.size_px * 0.6) as i32
+        }
+
+        let mut wt = WindowsTerminalWin11Recomp::new();
+        let w = 960u32;
+        let h = 600u32;
+
+        // Open profile chevron dropdown and verify Windows PowerShell, Command Prompt, Azure Cloud Shell.
+        let lay0 = wt.compute_layout(w, h);
+        let dd = lay0.dropdown_btn.expect("profile chevron dropdown button");
+        assert!(wt.handle_click(dd.x + 5, dd.y + 5, w, h));
+        assert!(wt.dropdown_open);
+
+        let lay_dd = wt.compute_layout(w, h);
+        assert!(lay_dd
+            .dropdown_items
+            .iter()
+            .any(|i| i.cmd_id == IDM_NEW_TAB_POWERSHELL
+                && i.label.starts_with("Windows PowerShell")));
+        assert!(lay_dd
+            .dropdown_items
+            .iter()
+            .any(|i| i.cmd_id == IDM_NEW_TAB_CMD && i.label.starts_with("Command Prompt")));
+        let azure_item = lay_dd
+            .dropdown_items
+            .iter()
+            .find(|i| i.cmd_id == IDM_NEW_TAB_AZURE && i.label.starts_with("Azure Cloud Shell"))
+            .expect("Azure Cloud Shell in profile dropdown")
+            .rect;
+
+        // Click Azure Cloud Shell to open a new tab.
+        assert!(wt.handle_click(azure_item.x + 10, azure_item.y + 8, w, h));
+        assert_eq!(wt.tabs.len(), 2);
+        assert_eq!(
+            wt.current_tab().unwrap().active_profile(),
+            ProfileKind::AzureCloudShell
+        );
+
+        // Ctrl+Shift+T opens default tab, Ctrl+Shift+W closes active tab/pane.
+        assert!(wt.handle_accel(FVIRTKEY | FCONTROL | FSHIFT, b'T' as u16));
+        assert_eq!(wt.tabs.len(), 3);
+        assert!(wt.handle_accel(FVIRTKEY | FCONTROL | FSHIFT, b'W' as u16));
+        assert_eq!(wt.tabs.len(), 2);
+
+        // Middle-click tab 1 (Azure Cloud Shell) closes it; returns to tab 0 (PowerShell).
+        let lay_tabs = wt.compute_layout(w, h);
+        let tab1 = lay_tabs.tabs[1].tab_rect;
+        assert!(wt.handle_middle_click(tab1.x + 12, tab1.y + 12, w, h));
+        assert_eq!(wt.tabs.len(), 1);
+        assert_eq!(
+            wt.current_tab().unwrap().active_profile(),
+            ProfileKind::PowerShell
+        );
+
+        // Interactive command typing + Enter execution + Up/Down history.
+        let run_cmd = |wt: &mut WindowsTerminalWin11Recomp, cmd: &str| {
+            for ch in cmd.chars() {
+                assert!(wt.handle_key_char(ch));
+            }
+            assert!(wt.handle_enter());
+        };
+        run_cmd(&mut wt, "whoami");
+        assert!(wt
+            .active_pane()
+            .unwrap()
+            .lines
+            .iter()
+            .any(|l| l.text == r"vibeos-pc\darcy reed"));
+        run_cmd(&mut wt, "ver");
+        assert!(wt
+            .active_pane()
+            .unwrap()
+            .lines
+            .iter()
+            .any(|l| l.text.contains("Microsoft Windows")));
+        run_cmd(&mut wt, "dir");
+        assert!(wt
+            .active_pane()
+            .unwrap()
+            .lines
+            .iter()
+            .any(|l| l.text.contains("Desktop")));
+        run_cmd(&mut wt, "echo hello vibeos");
+        assert!(wt
+            .active_pane()
+            .unwrap()
+            .lines
+            .iter()
+            .any(|l| l.text == "hello vibeos"));
+        run_cmd(&mut wt, "help");
+        assert!(wt
+            .active_pane()
+            .unwrap()
+            .lines
+            .iter()
+            .any(|l| l.text.contains("Built-in commands")));
+
+        // History navigation: Up recalls previous commands, Down steps forward.
+        assert!(wt.handle_key_up());
+        assert_eq!(wt.active_pane().unwrap().input_buf, "help");
+        assert!(wt.handle_key_up());
+        assert_eq!(wt.active_pane().unwrap().input_buf, "echo hello vibeos");
+        assert!(wt.handle_key_down());
+        assert_eq!(wt.active_pane().unwrap().input_buf, "help");
+        assert!(wt.handle_key_down());
+        assert_eq!(wt.active_pane().unwrap().input_buf, "");
+
+        // Render under installed host TrueType renderer and verify monospace draws + output text.
+        DRAWN_WT_CALLS.with(|v| v.borrow_mut().clear());
+        let _guard = crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+        assert!(crate::ported::text_render::has_host_text_renderer());
+        let fb = wt.render_rgba32(w, h);
+        assert_eq!(fb.len(), (w as usize) * (h as usize) * 4);
+
+        DRAWN_WT_CALLS.with(|v| {
+            let calls = v.borrow();
+            assert!(
+                calls
+                    .iter()
+                    .any(|(t, mono)| *mono && t == r"vibeos-pc\darcy reed"),
+                "Terminal must render whoami output via host TrueType monospace renderer"
+            );
+            assert!(
+                calls
+                    .iter()
+                    .any(|(t, mono)| *mono && t == "hello vibeos"),
+                "Terminal must render echo output via host TrueType monospace renderer"
+            );
+        });
+
+        // cls clears screen buffer.
+        drop(_guard);
+        run_cmd(&mut wt, "cls");
+        assert!(wt.active_pane().unwrap().lines.is_empty());
     }
 }

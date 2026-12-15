@@ -1704,6 +1704,12 @@ impl RecompAppInstance {
                     app.handle_enter()
                 } else if vk == VK_BACK {
                     app.handle_backspace()
+                } else if vk == VK_UP {
+                    app.handle_key_up()
+                } else if vk == VK_DOWN {
+                    app.handle_key_down()
+                } else if vk == VK_ESCAPE {
+                    app.handle_escape()
                 } else if let Some(c) = ch {
                     app.handle_key_char(c)
                 } else {
@@ -1712,7 +1718,14 @@ impl RecompAppInstance {
             }
             RecompAppInner::SettingsWin10(app) => app.handle_key(vk as u16, false, false),
             RecompAppInner::SettingsWin11(app) => app.handle_accelerator(0, vk as u16),
-            RecompAppInner::EdgeWin11(app) => app.handle_accel(0, vk as u16),
+            RecompAppInner::EdgeWin11(app) => {
+                if let Some(c) = ch {
+                    if !c.is_control() && app.handle_key_char(c) {
+                        return true;
+                    }
+                }
+                app.handle_key_down(vk as u16, false, false, false)
+            }
             RecompAppInner::Minesweeper(app) => {
                 app.wm_keydown(vk as u16);
                 true

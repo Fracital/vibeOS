@@ -53,13 +53,19 @@ export const VIBE_CORE_MT_WASM_URL = '/vibedos-wasm/vibe-core-mt.wasm';
 
 // PS/2 Set-1 scancode sequences for Win+<key> accelerators forwarded directly to the guest
 // (LWin 0xE0 0x5B + key make + key break + LWin break 0xE0 0xDB) so the host OS/browser
-// does not hijack Win+S (Search), Win+R (Run), Win+E (Explorer), Win+Tab (Task View),
-// Win+D (Show Desktop), Win+L (Lock), Win+M (Minimize All), Win+X (Quick Link),
-// Win+I (Settings), Win+Z (Snap Layouts), or Win+Arrow (Aero Snap).
+// does not hijack Win+S (Search), Win+Shift+S (Screen Snip), Win+R (Run), Win+E (Explorer),
+// Win+Tab (Task View), Win+D (Show Desktop), Win+L (Lock), Win+M (Minimize All),
+// Win+X (Quick Link), Win+I (Settings), Win+Z (Snap Layouts), or Win+Arrow (Aero Snap).
 export function winMetaShortcutScancode(
-	ev: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey'>
+	ev: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey'> & { shiftKey?: boolean }
 ): number[] | null {
 	if (!ev.metaKey || ev.ctrlKey || ev.altKey) return null;
+	if (ev.shiftKey) {
+		if (ev.code === 'KeyS') {
+			return [0xe0, 0x5b, 0x2a, 0x1f, 0x9f, 0xaa, 0xe0, 0xdb];
+		}
+		return null;
+	}
 	switch (ev.code) {
 		case 'KeyS':
 			return [0xe0, 0x5b, 0x1f, 0x9f, 0xe0, 0xdb];
@@ -101,6 +107,24 @@ export function ctrlShiftEscShortcutScancode(
 ): number[] | null {
 	if (ev.ctrlKey && ev.shiftKey && !ev.altKey && !ev.metaKey && ev.code === 'Escape') {
 		return [0x1d, 0x2a, 0x01, 0x81, 0xaa, 0x9d];
+	}
+	return null;
+}
+
+// PS/2 Set-1 scancode sequence for PrintScreen (VK_SNAPSHOT: 0xE0 0x37 make, 0xE0 0xB7 break),
+// including Alt+PrintScreen (active window capture) and Win+PrintScreen (full screenshot).
+export function printScreenShortcutScancode(
+	ev: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>
+): number[] | null {
+	if (ev.code !== 'PrintScreen' || ev.ctrlKey || ev.shiftKey) return null;
+	if (ev.altKey && !ev.metaKey) {
+		return [0x38, 0xe0, 0x37, 0xe0, 0xb7, 0xb8];
+	}
+	if (ev.metaKey && !ev.altKey) {
+		return [0xe0, 0x5b, 0xe0, 0x37, 0xe0, 0xb7, 0xe0, 0xdb];
+	}
+	if (!ev.altKey && !ev.metaKey) {
+		return [0xe0, 0x37, 0xe0, 0xb7];
 	}
 	return null;
 }
@@ -936,6 +960,15 @@ export class VibeRustSession implements VmSession {
 				}
 				return;
 			}
+			const printScreenCodes = printScreenShortcutScancode(ev);
+			if (printScreenCodes !== null) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				if (!ev.repeat) {
+					this.sendBytes(printScreenCodes);
+				}
+				return;
+			}
 			const res = this.keyTracker.handleKeyDown(ev, { hostKey });
 			if (res.handled) {
 				ev.preventDefault();
@@ -945,7 +978,12 @@ export class VibeRustSession implements VmSession {
 		};
 		const keyup = (ev: KeyboardEvent): void => {
 			const active = isKeyTargetActive(ev);
-			if (active && (winMetaShortcutScancode(ev) !== null || ctrlShiftEscShortcutScancode(ev) !== null)) {
+			if (
+				active &&
+				(winMetaShortcutScancode(ev) !== null ||
+					ctrlShiftEscShortcutScancode(ev) !== null ||
+					printScreenShortcutScancode(ev) !== null)
+			) {
 				ev.preventDefault();
 				ev.stopPropagation();
 				return;

@@ -40,7 +40,9 @@ globalThis.window ??= globalThis;
 globalThis.document ??= { createElement: () => ({}), addEventListener: () => {}, removeEventListener: () => {} };
 
 import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts.ts';
-const { winMetaShortcutScancode, ctrlShiftEscShortcutScancode } = await import('./vibeRustEngine.ts');
+const { winMetaShortcutScancode, ctrlShiftEscShortcutScancode, printScreenShortcutScancode } = await import(
+	'./vibeRustEngine.ts'
+);
 
 function makeKeyEvent(overrides) {
 	let prevented = false;
@@ -319,6 +321,55 @@ test('winMetaShortcutScancode forwards Win+Tab, Win+D, Win+L, Win+M, Win+X, Win+
 	}
 
 	assert.equal(winMetaShortcutScancode(makeKeyEvent({ code: 'KeyQ', key: 'q', metaKey: true }).ev), null);
+
+	// Win+Shift+S (Screen Snip) emits LWin + LShift + S make/break; other Win+Shift+<key> return null.
+	assert.deepEqual(
+		winMetaShortcutScancode(makeKeyEvent({ code: 'KeyS', key: 'S', metaKey: true, shiftKey: true }).ev),
+		[0xe0, 0x5b, 0x2a, 0x1f, 0x9f, 0xaa, 0xe0, 0xdb]
+	);
+	assert.equal(
+		winMetaShortcutScancode(makeKeyEvent({ code: 'KeyS', key: 'S', metaKey: true, shiftKey: true, ctrlKey: true }).ev),
+		null
+	);
+	assert.equal(
+		winMetaShortcutScancode(makeKeyEvent({ code: 'KeyS', key: 'S', metaKey: true, shiftKey: true, altKey: true }).ev),
+		null
+	);
+	assert.equal(
+		winMetaShortcutScancode(makeKeyEvent({ code: 'KeyD', key: 'D', metaKey: true, shiftKey: true }).ev),
+		null
+	);
+});
+
+test('printScreenShortcutScancode forwards PrintScreen, Alt+PrintScreen, and Win+PrintScreen PS/2 Set-1 sequences', () => {
+	assert.deepEqual(
+		printScreenShortcutScancode(makeKeyEvent({ code: 'PrintScreen', key: 'PrintScreen' }).ev),
+		[0xe0, 0x37, 0xe0, 0xb7]
+	);
+	assert.deepEqual(
+		printScreenShortcutScancode(makeKeyEvent({ code: 'PrintScreen', key: 'PrintScreen', altKey: true }).ev),
+		[0x38, 0xe0, 0x37, 0xe0, 0xb7, 0xb8]
+	);
+	assert.deepEqual(
+		printScreenShortcutScancode(makeKeyEvent({ code: 'PrintScreen', key: 'PrintScreen', metaKey: true }).ev),
+		[0xe0, 0x5b, 0xe0, 0x37, 0xe0, 0xb7, 0xe0, 0xdb]
+	);
+
+	assert.equal(
+		printScreenShortcutScancode(makeKeyEvent({ code: 'PrintScreen', key: 'PrintScreen', ctrlKey: true }).ev),
+		null
+	);
+	assert.equal(
+		printScreenShortcutScancode(makeKeyEvent({ code: 'PrintScreen', key: 'PrintScreen', shiftKey: true }).ev),
+		null
+	);
+	assert.equal(
+		printScreenShortcutScancode(
+			makeKeyEvent({ code: 'PrintScreen', key: 'PrintScreen', altKey: true, metaKey: true }).ev
+		),
+		null
+	);
+	assert.equal(printScreenShortcutScancode(makeKeyEvent({ code: 'KeyP', key: 'p' }).ev), null);
 });
 
 test('ctrlShiftEscShortcutScancode forwards Ctrl+Shift+Escape PS/2 Set-1 sequence only for exact modifier combination', () => {
