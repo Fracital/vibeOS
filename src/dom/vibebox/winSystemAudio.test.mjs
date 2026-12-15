@@ -196,3 +196,147 @@ test('WinSystemAudio.play no-ops on unmapped win10 startup event', () => {
 	assert.equal(audio.play('tiny81', 'startup'), false);
 	audio.dispose();
 });
+
+test('WinSystemAudio handles suspended AudioContext and Firefox autoplay rejections without unhandled rejections', async () => {
+	const prevAudioContext = globalThis.AudioContext;
+	const prevFetch = globalThis.fetch;
+	const unhandled = [];
+	const onUnhandled = (reason) => unhandled.push(reason);
+	process.on('unhandledRejection', onUnhandled);
+
+	let allowResume = false;
+	let throwSyncResume = false;
+	let resumeCalls = 0;
+	let bufferStarts = 0;
+	let oscStarts = 0;
+	let fetchCalls = 0;
+
+	class FakeAudioContext {
+		constructor() {
+			this.state = 'suspended';
+			this.currentTime = 0;
+			this.destination = {};
+		}
+		createGain() {
+			return {
+				gain: {
+					value: 1,
+					setValueAtTime: () => {},
+					linearRampToValueAtTime: () => {},
+					exponentialRampToValueAtTime: () => {},
+					cancelScheduledValues: () => {},
+					setTargetAtTime: () => {},
+				},
+				connect: () => {},
+				disconnect: () => {},
+			};
+		}
+		createBiquadFilter() {
+			return {
+				type: 'bandpass',
+				frequency: { setValueAtTime: () => {} },
+				Q: { setValueAtTime: () => {} },
+				connect: () => {},
+				disconnect: () => {},
+			};
+		}
+		createOscillator() {
+			return {
+				type: 'square',
+				frequency: { setValueAtTime: () => {} },
+				connect: () => {},
+				disconnect: () => {},
+				start: () => {
+					oscStarts++;
+				},
+				stop: () => {},
+				onended: null,
+			};
+		}
+		createBufferSource() {
+			return {
+				buffer: null,
+				connect: () => {},
+				disconnect: () => {},
+				start: () => {
+					bufferStarts++;
+				},
+				stop: () => {},
+				onended: null,
+			};
+		}
+		async decodeAudioData() {
+			return { duration: 0.25 };
+		}
+		resume() {
+			resumeCalls++;
+			if (throwSyncResume) {
+				throw new Error('NotAllowedError: synchronous autoplay block');
+			}
+			if (!allowResume) {
+				return Promise.reject(new Error('NotAllowedError: autoplay blocked'));
+			}
+			this.state = 'running';
+			return Promise.resolve();
+		}
+		close() {
+			this.state = 'closed';
+			return Promise.reject(new Error('AlreadyClosed'));
+		}
+	}
+
+	globalThis.AudioContext = FakeAudioContext;
+	globalThis.fetch = async () => {
+		fetchCalls++;
+		return {
+			ok: true,
+			status: 200,
+			arrayBuffer: async () => new ArrayBuffer(16),
+		};
+	};
+
+	try {
+		const audio = new WinSystemAudio({ volume: 0.75, muted: false });
+
+		// 1. Autoplay blocked (rejected Promise from resume()): must not throw, must not schedule nodes, must not leak unhandled rejections.
+		assert.equal(audio.resume(), true);
+		assert.equal(audio.play('win11', 'startup'), true);
+		assert.equal(audio.playPcSpeakerBeep(750, 100), true);
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(unhandled.length, 0);
+		assert.equal(bufferStarts, 0);
+		assert.equal(oscStarts, 0);
+		assert.equal(fetchCalls, 1, 'WAV should still preload/decode while suspended');
+
+		// 2. Synchronous throw from resume() must also be swallowed cleanly.
+		throwSyncResume = true;
+		assert.equal(audio.resume(), true);
+		assert.equal(audio.play('win11', 'startup'), true);
+		assert.equal(audio.playPcSpeakerBeep(750, 100), true);
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(unhandled.length, 0);
+		assert.equal(bufferStarts, 0);
+		assert.equal(oscStarts, 0);
+
+		// 3. Once user gesture allows resume(), cached WAV and PC speaker beep play cleanly without refetching.
+		throwSyncResume = false;
+		allowResume = true;
+		assert.equal(audio.play('win11', 'startup'), true);
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(bufferStarts, 1);
+		assert.equal(fetchCalls, 1, 'cached WAV buffer should be reused after resume');
+
+		assert.equal(audio.playPcSpeakerBeep(880, 80), true);
+		assert.equal(oscStarts, 1);
+		assert.ok(resumeCalls >= 4);
+
+		// 4. dispose() handles rejected close() cleanly.
+		audio.dispose();
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(unhandled.length, 0);
+	} finally {
+		process.off('unhandledRejection', onUnhandled);
+		globalThis.AudioContext = prevAudioContext;
+		globalThis.fetch = prevFetch;
+	}
+});

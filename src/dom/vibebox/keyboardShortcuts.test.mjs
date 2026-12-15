@@ -77,6 +77,7 @@ test('Ctrl+A, Ctrl+C, Ctrl+V, Ctrl+X, Ctrl+Z, Ctrl+S, Ctrl+F, Ctrl+W, Ctrl+O, Ct
 		['KeyY', 'y', 0x15],
 		['KeyS', 's', 0x1f],
 		['KeyF', 'f', 0x21],
+		['KeyH', 'h', 0x23],
 		['KeyW', 'w', 0x11],
 		['KeyO', 'o', 0x18],
 		['KeyN', 'n', 0x31],
@@ -217,4 +218,38 @@ test('isEditableOrMenuTarget ignores .vo-window[role="dialog"] so VM windows rec
 
 	const inputEl = new FakeHTMLElement('INPUT', [], null, voWindow);
 	assert.equal(isEditableOrMenuTarget(inputEl), true);
+});
+
+test('Alt+Space, Alt+Tab, F2, and F5 emit clean PS/2 Set-1 scancodes with preventDefault', () => {
+	const tracker = new VmKeyboardTracker();
+
+	// Alt+Space (0x38 + 0x39)
+	const altSpaceDown = makeKeyEvent({ code: 'Space', key: ' ', altKey: true });
+	assert.deepEqual(dispatchKeyDown(tracker, altSpaceDown.ev).codes, [0x38, 0x39]);
+	assert.equal(altSpaceDown.prevented, true);
+	const altSpaceUp = makeKeyEvent({ code: 'Space', key: ' ', altKey: false });
+	assert.deepEqual(dispatchKeyUp(tracker, altSpaceUp.ev, true).codes, [0xb9, 0xb8]);
+	assert.equal(tracker.hasHeldKeys(), false);
+
+	// Alt+Tab (0x38 + 0x0F)
+	const altTabDown = makeKeyEvent({ code: 'Tab', key: 'Tab', altKey: true });
+	assert.deepEqual(dispatchKeyDown(tracker, altTabDown.ev).codes, [0x38, 0x0f]);
+	assert.equal(altTabDown.prevented, true);
+	const altTabUp = makeKeyEvent({ code: 'Tab', key: 'Tab', altKey: false });
+	assert.deepEqual(dispatchKeyUp(tracker, altTabUp.ev, true).codes, [0x8f, 0xb8]);
+	assert.equal(tracker.hasHeldKeys(), false);
+
+	// F2 (0x3C) and F5 (0x3F)
+	for (const [code, sc] of [
+		['F2', 0x3c],
+		['F5', 0x3f],
+	]) {
+		const down = makeKeyEvent({ code, key: code });
+		assert.deepEqual(dispatchKeyDown(tracker, down.ev).codes, [sc]);
+		assert.equal(down.prevented, true);
+		const up = makeKeyEvent({ code, key: code });
+		assert.deepEqual(dispatchKeyUp(tracker, up.ev, true).codes, [sc | 0x80]);
+		assert.equal(up.prevented, true);
+	}
+	assert.equal(tracker.hasHeldKeys(), false);
 });

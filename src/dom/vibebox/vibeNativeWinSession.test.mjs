@@ -493,3 +493,269 @@ test('VibeNativeWinSession.hydrateGuestPersistence ignores stale wallpaper prese
 	await session.hydrateGuestPersistence(8);
 	assert.deepEqual(uploadCalls, [{ ed: 8, preset: 6 }]);
 });
+
+test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents autoscroll/auxclick, and forwards Win+S/R/E, Alt+Space/Tab/F4, F2, F5, Ctrl+H, and paste', async () => {
+	const prevImageData = globalThis.ImageData;
+	const prevHtmlElement = globalThis.HTMLElement;
+	const prevWinAdd = globalThis.window.addEventListener;
+	const prevWinRemove = globalThis.window.removeEventListener;
+	const prevRaf = globalThis.requestAnimationFrame;
+	const prevCancelRaf = globalThis.cancelAnimationFrame;
+
+	const winListeners = new Map();
+	globalThis.HTMLElement = class FakeHTMLElement {};
+	globalThis.window.addEventListener = (type, fn) => winListeners.set(type, fn);
+	globalThis.window.removeEventListener = (type) => winListeners.delete(type);
+	globalThis.requestAnimationFrame = (cb) => {
+		cb(16.6);
+		return 1;
+	};
+	globalThis.cancelAnimationFrame = () => {};
+	globalThis.ImageData = class FakeImageData {
+		constructor(data, width, height) {
+			this.data = data;
+			this.width = width;
+			this.height = height;
+		}
+	};
+
+	try {
+		const session = new VibeNativeWinSession({
+			id: 'test-native-input-accel',
+			name: 'Windows 11',
+			presetKey: 'vibedos-tiny11',
+			osFamily: 'win11',
+			memoryMb: 512,
+			cpuCount: 2,
+			audioEnabled: false,
+		});
+
+		const canvasListeners = new Map();
+		const canvas = {
+			className: 'vibebox-canvas',
+			hidden: false,
+			width: 800,
+			height: 600,
+			style: { display: '', setProperty: () => {}, removeProperty: () => {} },
+			getContext: () => ({ putImageData: () => {} }),
+			getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+			closest: () => null,
+			addEventListener: (type, fn) => canvasListeners.set(type, fn),
+			removeEventListener: (type) => canvasListeners.delete(type),
+		};
+		const container = {
+			tabIndex: 0,
+			focus: () => {},
+			querySelector: (sel) => (sel === 'canvas.vibebox-canvas' ? canvas : null),
+			appendChild: () => {},
+			contains: () => true,
+		};
+
+		const mem = new WebAssembly.Memory({ initial: 128 });
+		const mouseCalls = [];
+		const keyCalls = [];
+		session.wasm = {
+			memory: mem,
+			vibe_native_win_width: () => 800,
+			vibe_native_win_height: () => 600,
+			vibe_native_win_render: () => 16,
+			vibe_native_win_mouse: (_h, x, y, buttons) => {
+				mouseCalls.push({ x, y, buttons });
+				return 1;
+			},
+			vibe_native_win_key: (_h, scancode, pressed) => {
+				keyCalls.push({ scancode, pressed });
+				return 1;
+			},
+			vibe_native_win_destroy: () => {},
+		};
+		session.handle = 1;
+		session.width = 800;
+		session.height = 600;
+		session.running = true;
+		session.attachDisplay(container);
+
+		const onDown = canvasListeners.get('pointerdown');
+		const onMove = canvasListeners.get('pointermove');
+		const onUp = canvasListeners.get('pointerup');
+		const onAux = canvasListeners.get('auxclick');
+		const onKeyDown = winListeners.get('keydown');
+		const onKeyUp = winListeners.get('keyup');
+		const onPaste = winListeners.get('paste');
+
+		assert.equal(typeof onAux, 'function');
+		assert.equal(typeof onKeyDown, 'function');
+		assert.equal(typeof onKeyUp, 'function');
+		assert.equal(typeof onPaste, 'function');
+
+		// 1. Middle-click tab close: button=1 / buttons=4 must be preserved and preventDefault called.
+		let downPrevented = false;
+		onDown({
+			type: 'pointerdown',
+			clientX: 120,
+			clientY: 42,
+			button: 1,
+			buttons: 4,
+			pointerId: 7,
+			preventDefault: () => {
+				downPrevented = true;
+			},
+		});
+		onMove({ clientX: 122, clientY: 42, buttons: 4 });
+		let upPrevented = false;
+		onUp({
+			type: 'pointerup',
+			clientX: 122,
+			clientY: 42,
+			button: 1,
+			buttons: 0,
+			pointerId: 7,
+			preventDefault: () => {
+				upPrevented = true;
+			},
+		});
+		let auxPrevented = false;
+		onAux({
+			button: 1,
+			preventDefault: () => {
+				auxPrevented = true;
+			},
+		});
+		assert.equal(downPrevented, true);
+		assert.equal(upPrevented, true);
+		assert.equal(auxPrevented, true);
+		assert.deepEqual(mouseCalls, [
+			{ x: 120, y: 42, buttons: 4 },
+			{ x: 122, y: 42, buttons: 4 },
+			{ x: 122, y: 42, buttons: 0 },
+		]);
+
+		const fireKey = (listener, overrides) => {
+			let prevented = false;
+			let stopped = false;
+			listener({
+				code: '',
+				key: '',
+				ctrlKey: false,
+				shiftKey: false,
+				altKey: false,
+				metaKey: false,
+				repeat: false,
+				target: null,
+				preventDefault: () => {
+					prevented = true;
+				},
+				stopPropagation: () => {
+					stopped = true;
+				},
+				...overrides,
+			});
+			return { prevented, stopped };
+		};
+
+		// 2. Win+S, Win+R, Win+E forward clean LWin (0xE05B) + key make/break + LWin break and preventDefault.
+		for (const [code, sc] of [
+			['KeyS', 0x1f],
+			['KeyR', 0x13],
+			['KeyE', 0x12],
+		]) {
+			keyCalls.length = 0;
+			const d = fireKey(onKeyDown, { code, key: code.slice(-1).toLowerCase(), metaKey: true });
+			assert.equal(d.prevented, true, `Win+${code} keydown must preventDefault`);
+			assert.equal(d.stopped, true, `Win+${code} keydown must stopPropagation`);
+			assert.deepEqual(keyCalls, [
+				{ scancode: 0xe05b, pressed: 1 },
+				{ scancode: sc, pressed: 1 },
+				{ scancode: sc, pressed: 0 },
+				{ scancode: 0xe05b, pressed: 0 },
+			]);
+			// Repeat must still preventDefault without re-emitting.
+			keyCalls.length = 0;
+			const rep = fireKey(onKeyDown, { code, key: code.slice(-1).toLowerCase(), metaKey: true, repeat: true });
+			assert.equal(rep.prevented, true);
+			assert.deepEqual(keyCalls, []);
+			const u = fireKey(onKeyUp, { code, key: code.slice(-1).toLowerCase(), metaKey: true });
+			assert.equal(u.prevented, true);
+		}
+
+		// 3. Alt+Space forwards AltLeft (0x38) + Space (0x39) and releases cleanly.
+		keyCalls.length = 0;
+		const altSpaceDown = fireKey(onKeyDown, { code: 'Space', key: ' ', altKey: true });
+		assert.equal(altSpaceDown.prevented, true);
+		assert.deepEqual(keyCalls, [
+			{ scancode: 0x38, pressed: 1 },
+			{ scancode: 0x39, pressed: 1 },
+		]);
+		keyCalls.length = 0;
+		const altSpaceUp = fireKey(onKeyUp, { code: 'Space', key: ' ', altKey: false });
+		assert.equal(altSpaceUp.prevented, true);
+		assert.deepEqual(keyCalls, [
+			{ scancode: 0x39, pressed: 0 },
+			{ scancode: 0x38, pressed: 0 },
+		]);
+
+		// 4. F2 (0x3C), F5 (0x3F), Alt+F4 (0x38+0x3E), Alt+Tab (0x38+0x0F), Ctrl+H (0x1D+0x23).
+		for (const [code, sc, mods] of [
+			['F2', 0x3c, {}],
+			['F5', 0x3f, {}],
+		]) {
+			keyCalls.length = 0;
+			const d = fireKey(onKeyDown, { code, key: code, ...mods });
+			const u = fireKey(onKeyUp, { code, key: code, ...mods });
+			assert.equal(d.prevented, true, `${code} must preventDefault`);
+			assert.equal(u.prevented, true);
+			assert.deepEqual(keyCalls, [
+				{ scancode: sc, pressed: 1 },
+				{ scancode: sc, pressed: 0 },
+			]);
+		}
+
+		keyCalls.length = 0;
+		const ctrlH = fireKey(onKeyDown, { code: 'KeyH', key: 'h', ctrlKey: true });
+		assert.equal(ctrlH.prevented, true);
+		assert.deepEqual(keyCalls, [
+			{ scancode: 0x1d, pressed: 1 },
+			{ scancode: 0x23, pressed: 1 },
+		]);
+		fireKey(onKeyUp, { code: 'KeyH', key: 'h', ctrlKey: false });
+
+		keyCalls.length = 0;
+		const altTab = fireKey(onKeyDown, { code: 'Tab', key: 'Tab', altKey: true });
+		assert.equal(altTab.prevented, true);
+		assert.deepEqual(keyCalls, [
+			{ scancode: 0x38, pressed: 1 },
+			{ scancode: 0x0f, pressed: 1 },
+			{ scancode: 0x0f, pressed: 0 },
+			{ scancode: 0x38, pressed: 0 },
+		]);
+
+		// 5. Browser paste event forwards plain text scancodes and prevents default.
+		keyCalls.length = 0;
+		let pastePrevented = false;
+		onPaste({
+			target: null,
+			clipboardData: { getData: (t) => (t === 'text/plain' ? 'hi' : '') },
+			preventDefault: () => {
+				pastePrevented = true;
+			},
+			stopPropagation: () => {},
+		});
+		await new Promise((r) => setTimeout(r, 0));
+		assert.equal(pastePrevented, true);
+		assert.deepEqual(keyCalls, [
+			{ scancode: 0x23, pressed: 1 },
+			{ scancode: 0x23, pressed: 0 },
+			{ scancode: 0x17, pressed: 1 },
+			{ scancode: 0x17, pressed: 0 },
+		]);
+
+		await session.stop();
+	} finally {
+		globalThis.ImageData = prevImageData;
+		globalThis.HTMLElement = prevHtmlElement;
+		globalThis.window.addEventListener = prevWinAdd;
+		globalThis.window.removeEventListener = prevWinRemove;
+		globalThis.requestAnimationFrame = prevRaf;
+		globalThis.cancelAnimationFrame = prevCancelRaf;
+	}
+});

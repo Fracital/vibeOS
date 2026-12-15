@@ -181,6 +181,12 @@ use vibe_win::chrome_transitions_scrollbars::{
     ScrollbarVisibility, WinScrollbarState, WindowsEdition as ScrollbarEdition,
     compute_scrollbar_visibility, render_scrollbar_corner_rgba32, render_scrollbar_rgba32,
 };
+use vibe_win::vbs2_snapshot::{
+    VBS2_HEAP_FLAG_DIRTY, VBS2_HEAP_FLAG_FIRST_PARTY, VBS2_REGION_SHELL_DESKTOP,
+    Vbs2EditionMeta, Vbs2FontSmoothingMode, Vbs2HeapRegion, Vbs2HotResumeApp,
+    Vbs2ShellHandles, Vbs2Snapshot, Vbs2WindowRecord, decode_vbs2_raw, edition_id_from_slug,
+    encode_vbs2_raw,
+};
 use vibe_win::ported::display_personalization::{
     DisplayChangeAction as PortedDisplayChangeAction, DisplayEdition as PortedDisplayEdition,
     DisplayPersonalizationState as PortedDisplayState,
@@ -24467,6 +24473,776 @@ impl NativeWinEngine {
             }
         }
     }
+
+    /// Serializes the active desktop, open windows (Z-order, bounds, maximize/minimize/snap state,
+    /// active focus), desktop icon positions, wallpaper override, and edition into a raw VBS2
+    /// snapshot container with IEEE CRC-32 verification.
+    pub fn save_snapshot(&self) -> Result<Vec<u8>, String> {
+        let slug = vbs2_slug_for_edition(self.edition);
+        let (maj, min, build) = self.edition.version_tuple();
+        let family = if self.edition == WindowsEdition::Win31 {
+            "win16"
+        } else if matches!(
+            self.edition,
+            WindowsEdition::Win95 | WindowsEdition::Win98 | WindowsEdition::WinMe
+        ) {
+            "win9x"
+        } else {
+            "winnt"
+        };
+        let font_smoothing_mode = match self.edition {
+            WindowsEdition::Win31
+            | WindowsEdition::Win95
+            | WindowsEdition::Win98
+            | WindowsEdition::WinMe
+            | WindowsEdition::WinNt4
+            | WindowsEdition::Win2000 => Vbs2FontSmoothingMode::Aliased1Bit,
+            WindowsEdition::WinXp | WindowsEdition::WinVista | WindowsEdition::Win7 => {
+                Vbs2FontSmoothingMode::ClearTypeGdiRgb
+            }
+            WindowsEdition::Win8
+            | WindowsEdition::Win81
+            | WindowsEdition::Win10
+            | WindowsEdition::Win11 => Vbs2FontSmoothingMode::DirectWriteClearType,
+        };
+        let dwm_enabled = matches!(
+            self.edition,
+            WindowsEdition::WinVista
+                | WindowsEdition::Win7
+                | WindowsEdition::Win8
+                | WindowsEdition::Win81
+                | WindowsEdition::Win10
+                | WindowsEdition::Win11
+        ) && !self.tiny7_basic_theme;
+        let uxtheme_enabled = !is_classic_edition(self.edition);
+        let titlebar_h: u8 = if is_classic_edition(self.edition) {
+            22
+        } else if matches!(
+            self.edition,
+            WindowsEdition::WinXp | WindowsEdition::WinVista | WindowsEdition::Win7
+        ) {
+            28
+        } else {
+            30
+        };
+        let (wallpaper_id, wallpaper_name) = match self.wallpaper_override {
+            Some((preset, _, _)) => (
+                format!("preset:{}", vbs2_wallpaper_preset_to_u8(preset)),
+                preset.label().to_string(),
+            ),
+            None => (
+                if self.tiny7_basic_theme {
+                    "tiny7-basic".to_string()
+                } else {
+                    "edition-default".to_string()
+                },
+                if self.tiny7_basic_theme {
+                    "Tiny7 Basic".to_string()
+                } else {
+                    "Edition Default".to_string()
+                },
+            ),
+        };
+
+        let mut windows = Vec::with_capacity(self.windows.len());
+        let mut hot_resume_apps = Vec::with_capacity(self.windows.len());
+        for (idx, win) in self.windows.iter().enumerate() {
+            let class_name = encode_native_app_kind(win.app);
+            windows.push(Vbs2WindowRecord {
+                hwnd: win.id,
+                parent_hwnd: 0,
+                pid: 0x1000 + win.id,
+                tid: 0x2000 + win.id,
+                order: idx as u16,
+                x: win.bounds.x.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                y: win.bounds.y.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                w: win.bounds.w.clamp(0, u16::MAX as i32) as u16,
+                h: win.bounds.h.clamp(0, u16::MAX as i32) as u16,
+                class_name: class_name.clone(),
+                title: win.title.clone(),
+            });
+            hot_resume_apps.push(Vbs2HotResumeApp {
+                default_hwnd: win.id,
+                app_id: class_name.clone(),
+                source_pe: win.app.exe_name().to_string(),
+                class_name,
+                title: win.title.clone(),
+            });
+        }
+
+        // Encode extended desktop + window state into VBS2_REGION_SHELL_DESKTOP ("NWD1" v1).
+        let mut desktop_blob = Vec::with_capacity(256 + self.windows.len() * 64);
+        desktop_blob.extend_from_slice(b"NWD1");
+        desktop_blob.extend_from_slice(&1u16.to_le_bytes());
+        desktop_blob.push(vbs2_sub_edition_to_u8(self.sub_edition));
+        desktop_blob.push(u8::from(self.tiny7_basic_theme));
+        desktop_blob.extend_from_slice(&self.ticks.to_le_bytes());
+        desktop_blob.extend_from_slice(&self.focused_win.unwrap_or(0).to_le_bytes());
+        desktop_blob.extend_from_slice(&self.mouse_x.to_le_bytes());
+        desktop_blob.extend_from_slice(&self.mouse_y.to_le_bytes());
+        match self.wallpaper_override {
+            Some((preset, pos, bg)) => {
+                desktop_blob.push(1);
+                desktop_blob.push(vbs2_wallpaper_preset_to_u8(preset));
+                desktop_blob.push(vbs2_wallpaper_pos_to_u8(pos));
+                desktop_blob.extend_from_slice(&bg);
+            }
+            None => {
+                desktop_blob.push(0);
+            }
+        }
+        desktop_blob.push(vbs2_icon_size_to_u8(self.desktop_icon_mgr.icon_size));
+        let desktop_flags = (u8::from(self.desktop_icon_mgr.auto_arrange))
+            | (u8::from(self.desktop_icon_mgr.align_to_grid) << 1)
+            | (u8::from(self.desktop_icon_mgr.show_desktop_icons) << 2);
+        desktop_blob.push(desktop_flags);
+        let icon_count = u16::try_from(self.desktop_icon_mgr.icons.len())
+            .map_err(|_| "too many desktop icons for VBS2 snapshot".to_string())?;
+        desktop_blob.extend_from_slice(&icon_count.to_le_bytes());
+        for icon in &self.desktop_icon_mgr.icons {
+            desktop_blob.extend_from_slice(&icon.id.to_le_bytes());
+            desktop_blob.extend_from_slice(&icon.x.to_le_bytes());
+            desktop_blob.extend_from_slice(&icon.y.to_le_bytes());
+        }
+        let win_ext_count = u16::try_from(self.windows.len())
+            .map_err(|_| "too many windows for VBS2 snapshot".to_string())?;
+        desktop_blob.extend_from_slice(&win_ext_count.to_le_bytes());
+        for win in &self.windows {
+            desktop_blob.extend_from_slice(&win.id.to_le_bytes());
+            let wflags = (u8::from(win.minimized))
+                | (u8::from(win.resizable) << 1)
+                | (u8::from(win.pre_max_bounds.is_some()) << 2)
+                | (u8::from(win.pre_snap_bounds.is_some()) << 3);
+            desktop_blob.push(wflags);
+            for v in [win.bounds.x, win.bounds.y, win.bounds.w, win.bounds.h] {
+                desktop_blob.extend_from_slice(&v.to_le_bytes());
+            }
+            if let Some(r) = win.pre_max_bounds {
+                for v in [r.x, r.y, r.w, r.h] {
+                    desktop_blob.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            if let Some(r) = win.pre_snap_bounds {
+                for v in [r.x, r.y, r.w, r.h] {
+                    desktop_blob.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            desktop_blob.extend_from_slice(&win.scroll_x.to_le_bytes());
+            desktop_blob.extend_from_slice(&win.scroll_y.to_le_bytes());
+            if win.app == NativeAppKind::Notepad {
+                let line_count = win.notepad_lines.len().min(u16::MAX as usize) as u16;
+                desktop_blob.extend_from_slice(&line_count.to_le_bytes());
+                for line in win.notepad_lines.iter().take(line_count as usize) {
+                    let raw = line.as_bytes();
+                    let len = raw.len().min(u16::MAX as usize) as u16;
+                    desktop_blob.extend_from_slice(&len.to_le_bytes());
+                    desktop_blob.extend_from_slice(&raw[..len as usize]);
+                }
+            } else {
+                desktop_blob.extend_from_slice(&0u16.to_le_bytes());
+            }
+        }
+
+        let snap = Vbs2Snapshot {
+            edition: Vbs2EditionMeta {
+                edition_id: edition_id_from_slug(slug),
+                id: slug.to_string(),
+                name: self.edition.display_name().to_string(),
+                family: family.to_string(),
+                version: format!("{maj}.{min}"),
+                build,
+                theme_name: if self.tiny7_basic_theme {
+                    "tiny7-basic".to_string()
+                } else {
+                    slug.to_string()
+                },
+                font_smoothing_mode,
+                dwm_enabled,
+                uxtheme_enabled,
+                viewport_w: self.width.min(u16::MAX as u32) as u16,
+                viewport_h: self.height.min(u16::MAX as u32) as u16,
+                taskbar_h: self.taskbar_height().clamp(0, u8::MAX as i32) as u8,
+                titlebar_h,
+                wallpaper_id,
+                wallpaper_name,
+                era_frame: slug.to_string(),
+            },
+            shell_handles: Vbs2ShellHandles {
+                tray: 0x0001_0002,
+                start_btn: 0x0001_0003,
+                task_band: 0x0001_0004,
+                tray_notify: 0x0001_0005,
+                tray_clock: 0x0001_0006,
+                progman: 0x0001_0007,
+                def_view: 0x0001_0008,
+                list_view: 0x0001_0009,
+            },
+            next_hwnd: self.next_win_id,
+            windows,
+            hot_resume_apps,
+            heap_regions: vec![Vbs2HeapRegion {
+                region_id: VBS2_REGION_SHELL_DESKTOP,
+                owner_hwnd: 0,
+                base_addr: 0,
+                flags: VBS2_HEAP_FLAG_DIRTY | VBS2_HEAP_FLAG_FIRST_PARTY,
+                name: "shell.desktop.state".to_string(),
+                data: desktop_blob,
+            }],
+        };
+
+        encode_vbs2_raw(&snap).map_err(|e| e.to_string())
+    }
+
+    /// Restores the desktop, wallpaper, edition, icon layout (with selection cleared), and open
+    /// windows from a raw VBS2 snapshot container produced by `save_snapshot`.
+    pub fn restore_snapshot(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let snap = decode_vbs2_raw(bytes).map_err(|e| e.to_string())?;
+        let target_edition = vbs2_edition_from_slug(&snap.edition.id)
+            .ok_or_else(|| format!("VBS2 unknown edition slug: {}", snap.edition.id))?;
+
+        let ext = snap
+            .heap_regions
+            .iter()
+            .find(|r| r.region_id == VBS2_REGION_SHELL_DESKTOP)
+            .map(|r| parse_native_win_desktop_blob(&r.data))
+            .transpose()?;
+
+        let target_sub = ext
+            .as_ref()
+            .map(|e| e.sub_edition)
+            .unwrap_or(ClassicSubEdition::None);
+        let target_tiny7 = ext.as_ref().map(|e| e.tiny7_basic_theme).unwrap_or(false);
+        let target_w = (snap.edition.viewport_w as u32).clamp(640, 3840);
+        let target_h = (snap.edition.viewport_h as u32).clamp(480, 2160);
+
+        if self.edition != target_edition
+            || self.sub_edition != target_sub
+            || self.tiny7_basic_theme != target_tiny7
+        {
+            *self = Self::new_with_options(target_edition, target_sub, target_tiny7);
+        }
+
+        if self.width != target_w || self.height != target_h {
+            self.width = target_w;
+            self.height = target_h;
+            match &mut self.shell {
+                ShellHost::Modern { tray, start, desktop } => {
+                    let ed = tray.edition;
+                    *tray = ShellTrayHost::new(ed, target_w as i32, target_h as i32, 96);
+                    start.update_geometry(
+                        target_w as i32,
+                        target_h as i32,
+                        tray.taskbar_height(),
+                        tray.start_rect(),
+                        96,
+                    );
+                    desktop.update_work_area(
+                        target_w as i32,
+                        target_h as i32,
+                        tray.taskbar_height(),
+                        96,
+                    );
+                }
+                ShellHost::Classic { host } => {
+                    host.handle_display_change(target_w as i32, target_h as i32);
+                }
+            }
+        }
+        let work_h = (self.height as i32 - self.taskbar_height()).max(160);
+        self.desktop_icon_mgr.work_area_w = self.width as i32;
+        self.desktop_icon_mgr.work_area_h = work_h;
+
+        // Clear existing windows and transient interactive state before rebuilding.
+        self.windows.clear();
+        self.focused_win = None;
+        self.popup_menu = None;
+        self.popup_submenu = None;
+        self.active_scrollbar_drag = None;
+        self.drag_win = None;
+        self.resize_win = None;
+        self.captured_caption_btn = None;
+        self.captured_start_btn = false;
+        self.captured_calc_btn = None;
+        self.classic_start_submenu = None;
+        self.paint_drag = None;
+        self.alt_tab_active = false;
+        self.start_all_programs = false;
+        self.start_search_query.clear();
+        self.start_shutdown_flyout = false;
+        self.search_open = false;
+        self.snap_preview_rect = None;
+        self.snap_layouts_win = None;
+        self.snap_layouts_hover = None;
+        self.clock_flyout_open = false;
+        self.volume_flyout_open = false;
+        self.network_flyout_open = false;
+        self.tray_overflow_open = false;
+        self.hovered_taskbar_btn = None;
+        self.active_preview_layout = None;
+        self.active_preview_btn_idx = None;
+        self.conhost_props_dialog = None;
+        self.set_start_menu_open(false);
+
+        if let Some(ref d) = ext {
+            self.ticks = d.ticks;
+            self.mouse_x = d.mouse_x.clamp(0, self.width as i32 - 1);
+            self.mouse_y = d.mouse_y.clamp(0, self.height as i32 - 1);
+            self.wallpaper_override = d.wallpaper_override;
+            self.desktop_icon_mgr.icon_size = d.desktop_icon_size;
+            self.desktop_icon_mgr.auto_arrange = d.auto_arrange;
+            self.desktop_icon_mgr.align_to_grid = d.align_to_grid;
+            self.desktop_icon_mgr.show_desktop_icons = d.show_desktop_icons;
+            for &(icon_id, ix, iy) in &d.icon_positions {
+                if let Some(item) = self
+                    .desktop_icon_mgr
+                    .icons
+                    .iter_mut()
+                    .find(|ic| ic.id == icon_id)
+                {
+                    item.x = ix;
+                    item.y = iy;
+                }
+            }
+        } else {
+            self.wallpaper_override = None;
+        }
+
+        // Always clear desktop icon selection, focus, hover, and drag state on restore.
+        for icon in &mut self.desktop_icon_mgr.icons {
+            icon.selected = false;
+        }
+        self.desktop_icon_mgr.focused_id = None;
+        self.desktop_icon_mgr.hovered_id = None;
+        self.desktop_icon_mgr.drag_state = None;
+        self.sync_shortcuts_from_mgr();
+
+        // Rebuild wallpaper surface immediately so restored frames match pre-save state.
+        self.wallpaper = if self.tiny7_basic_theme && self.wallpaper_override.is_none() {
+            build_tiny7_experience_wallpaper(self.width, self.height)
+        } else {
+            build_wallpaper_with_override(
+                self.edition,
+                self.width,
+                self.height,
+                &self.assets,
+                self.wallpaper_override,
+            )
+        };
+        self.wallpaper_dirty = false;
+
+        // Reconstruct open windows in exact saved Z-order (bottom to top).
+        let mut sorted_windows = snap.windows.clone();
+        sorted_windows.sort_by_key(|w| w.order);
+        let mut max_win_id = 0u32;
+        for (idx, wrec) in sorted_windows.iter().enumerate() {
+            let app = decode_native_app_kind(&wrec.class_name, self.edition)
+                .unwrap_or(NativeAppKind::Explorer);
+            let _ = self.open_app(app);
+            if let Some(win) = self.windows.last_mut() {
+                win.id = wrec.hwnd;
+                max_win_id = max_win_id.max(wrec.hwnd);
+                win.title = wrec.title.clone();
+                if let Some(wext) = ext.as_ref().and_then(|e| {
+                    e.windows
+                        .iter()
+                        .find(|ew| ew.id == wrec.hwnd)
+                        .or_else(|| e.windows.get(idx))
+                }) {
+                    win.bounds = wext.bounds;
+                    win.pre_max_bounds = wext.pre_max_bounds;
+                    win.pre_snap_bounds = wext.pre_snap_bounds;
+                    win.minimized = wext.minimized;
+                    win.resizable = wext.resizable;
+                    win.scroll_x = wext.scroll_x;
+                    win.scroll_y = wext.scroll_y;
+                    if win.app == NativeAppKind::Notepad && !wext.notepad_lines.is_empty() {
+                        win.notepad_lines = wext.notepad_lines.clone();
+                    }
+                } else {
+                    win.bounds = DwmRect::new(
+                        wrec.x as i32,
+                        wrec.y as i32,
+                        wrec.w as i32,
+                        wrec.h as i32,
+                    );
+                    win.pre_max_bounds = None;
+                    win.pre_snap_bounds = None;
+                    win.minimized = false;
+                }
+            }
+        }
+
+        self.next_win_id = snap.next_hwnd.max(max_win_id.saturating_add(1)).max(1);
+        let desired_focus = ext.as_ref().and_then(|e| e.focused_win);
+        self.focused_win = desired_focus.filter(|&fid| {
+            self.windows
+                .iter()
+                .any(|w| w.id == fid && !w.minimized)
+        });
+        Ok(())
+    }
+}
+
+struct NativeWinDesktopExt {
+    sub_edition: ClassicSubEdition,
+    tiny7_basic_theme: bool,
+    ticks: u64,
+    focused_win: Option<u32>,
+    mouse_x: i32,
+    mouse_y: i32,
+    wallpaper_override: Option<(WallpaperPreset, WallpaperPosition, [u8; 4])>,
+    desktop_icon_size: DesktopIconSize,
+    auto_arrange: bool,
+    align_to_grid: bool,
+    show_desktop_icons: bool,
+    icon_positions: Vec<(u64, i32, i32)>,
+    windows: Vec<NativeWinWindowExt>,
+}
+
+struct NativeWinWindowExt {
+    id: u32,
+    minimized: bool,
+    resizable: bool,
+    bounds: DwmRect,
+    pre_max_bounds: Option<DwmRect>,
+    pre_snap_bounds: Option<DwmRect>,
+    scroll_x: i32,
+    scroll_y: i32,
+    notepad_lines: Vec<String>,
+}
+
+fn vbs2_slug_for_edition(edition: WindowsEdition) -> &'static str {
+    match edition {
+        WindowsEdition::Win31 => "win31",
+        WindowsEdition::Win95 => "win95",
+        WindowsEdition::Win98 => "win98",
+        WindowsEdition::WinMe => "winme",
+        WindowsEdition::WinNt4 => "winnt4",
+        WindowsEdition::Win2000 => "win2k",
+        WindowsEdition::WinXp => "winxp",
+        WindowsEdition::WinVista => "winvista",
+        WindowsEdition::Win7 => "win7",
+        WindowsEdition::Win8 => "win8",
+        WindowsEdition::Win81 => "win81",
+        WindowsEdition::Win10 => "win10",
+        WindowsEdition::Win11 => "win11",
+    }
+}
+
+fn vbs2_edition_from_slug(slug: &str) -> Option<WindowsEdition> {
+    match slug {
+        "win31" => Some(WindowsEdition::Win31),
+        "win95" => Some(WindowsEdition::Win95),
+        "win98" => Some(WindowsEdition::Win98),
+        "winme" => Some(WindowsEdition::WinMe),
+        "winnt4" => Some(WindowsEdition::WinNt4),
+        "win2k" => Some(WindowsEdition::Win2000),
+        "winxp" => Some(WindowsEdition::WinXp),
+        "winvista" => Some(WindowsEdition::WinVista),
+        "win7" => Some(WindowsEdition::Win7),
+        "win8" => Some(WindowsEdition::Win8),
+        "win81" => Some(WindowsEdition::Win81),
+        "win10" => Some(WindowsEdition::Win10),
+        "win11" => Some(WindowsEdition::Win11),
+        _ => None,
+    }
+}
+
+fn vbs2_sub_edition_to_u8(sub: ClassicSubEdition) -> u8 {
+    match sub {
+        ClassicSubEdition::None => 0,
+        ClassicSubEdition::Win101 => 1,
+        ClassicSubEdition::Win203 => 2,
+        ClassicSubEdition::Win30 => 3,
+    }
+}
+
+fn vbs2_sub_edition_from_u8(v: u8) -> ClassicSubEdition {
+    match v {
+        1 => ClassicSubEdition::Win101,
+        2 => ClassicSubEdition::Win203,
+        3 => ClassicSubEdition::Win30,
+        _ => ClassicSubEdition::None,
+    }
+}
+
+fn vbs2_wallpaper_preset_to_u8(p: WallpaperPreset) -> u8 {
+    match p {
+        WallpaperPreset::Bliss => 0,
+        WallpaperPreset::WindowsXp => 1,
+        WallpaperPreset::HarmonyWin7 => 2,
+        WallpaperPreset::HeroWin10 => 3,
+        WallpaperPreset::BloomWin11 => 4,
+        WallpaperPreset::LinesAndColorsWin81 => 5,
+        WallpaperPreset::Azul => 6,
+        WallpaperPreset::Autumn => 7,
+        WallpaperPreset::TealClassic => 8,
+        WallpaperPreset::Win2000Blue => 9,
+        WallpaperPreset::None => 10,
+    }
+}
+
+fn vbs2_wallpaper_preset_from_u8(v: u8) -> WallpaperPreset {
+    match v {
+        0 => WallpaperPreset::Bliss,
+        1 => WallpaperPreset::WindowsXp,
+        2 => WallpaperPreset::HarmonyWin7,
+        3 => WallpaperPreset::HeroWin10,
+        4 => WallpaperPreset::BloomWin11,
+        5 => WallpaperPreset::LinesAndColorsWin81,
+        6 => WallpaperPreset::Azul,
+        7 => WallpaperPreset::Autumn,
+        8 => WallpaperPreset::TealClassic,
+        9 => WallpaperPreset::Win2000Blue,
+        _ => WallpaperPreset::None,
+    }
+}
+
+fn vbs2_wallpaper_pos_to_u8(p: WallpaperPosition) -> u8 {
+    match p {
+        WallpaperPosition::Stretch => 0,
+        WallpaperPosition::Tile => 1,
+        WallpaperPosition::Center => 2,
+    }
+}
+
+fn vbs2_wallpaper_pos_from_u8(v: u8) -> WallpaperPosition {
+    match v {
+        1 => WallpaperPosition::Tile,
+        2 => WallpaperPosition::Center,
+        _ => WallpaperPosition::Stretch,
+    }
+}
+
+fn vbs2_icon_size_to_u8(sz: DesktopIconSize) -> u8 {
+    match sz {
+        DesktopIconSize::Small => 0,
+        DesktopIconSize::Medium => 1,
+        DesktopIconSize::Large => 2,
+    }
+}
+
+fn vbs2_icon_size_from_u8(v: u8) -> DesktopIconSize {
+    match v {
+        0 => DesktopIconSize::Small,
+        2 => DesktopIconSize::Large,
+        _ => DesktopIconSize::Medium,
+    }
+}
+
+fn encode_native_app_kind(app: NativeAppKind) -> String {
+    match app {
+        NativeAppKind::CmdPrompt => "CmdPrompt".to_string(),
+        NativeAppKind::PowerShell => "PowerShell".to_string(),
+        NativeAppKind::Notepad => "Notepad".to_string(),
+        NativeAppKind::WordPad => "WordPad".to_string(),
+        NativeAppKind::Explorer => "Explorer".to_string(),
+        NativeAppKind::TaskManager => "TaskManager".to_string(),
+        NativeAppKind::ProgramManager => "ProgramManager".to_string(),
+        NativeAppKind::Paint => "Paint".to_string(),
+        NativeAppKind::Calculator => "Calculator".to_string(),
+        NativeAppKind::RunDialog => "RunDialog".to_string(),
+        NativeAppKind::AboutWindows => "AboutWindows".to_string(),
+        NativeAppKind::MsDosExecutive => "MsDosExecutive".to_string(),
+        NativeAppKind::Regedit => "Regedit".to_string(),
+        NativeAppKind::CharMap => "CharMap".to_string(),
+        NativeAppKind::MsInfo32 => "MsInfo32".to_string(),
+        NativeAppKind::DxDiag => "DxDiag".to_string(),
+        NativeAppKind::EventVwr => "EventVwr".to_string(),
+        NativeAppKind::PerfMon => "PerfMon".to_string(),
+        NativeAppKind::InternetExplorer => "InternetExplorer".to_string(),
+        NativeAppKind::DisplaySettings => "DisplaySettings".to_string(),
+        NativeAppKind::FolderOptions => "FolderOptions".to_string(),
+        NativeAppKind::TaskbarProperties => "TaskbarProperties".to_string(),
+        NativeAppKind::FileProperties => "FileProperties".to_string(),
+        NativeAppKind::TurnOffComputer => "TurnOffComputer".to_string(),
+        NativeAppKind::HelpAndSupport => "HelpAndSupport".to_string(),
+        NativeAppKind::DevCpp => "DevCpp".to_string(),
+        NativeAppKind::Recomp(rid) => format!("Recomp:{rid:?}"),
+        NativeAppKind::CatalogHost(tok) => format!("CatalogHost:{tok}"),
+    }
+}
+
+fn decode_native_app_kind(token: &str, edition: WindowsEdition) -> Option<NativeAppKind> {
+    match token {
+        "CmdPrompt" => Some(NativeAppKind::CmdPrompt),
+        "PowerShell" => Some(NativeAppKind::PowerShell),
+        "Notepad" => Some(NativeAppKind::Notepad),
+        "WordPad" => Some(NativeAppKind::WordPad),
+        "Explorer" => Some(NativeAppKind::Explorer),
+        "TaskManager" => Some(NativeAppKind::TaskManager),
+        "ProgramManager" => Some(NativeAppKind::ProgramManager),
+        "Paint" => Some(NativeAppKind::Paint),
+        "Calculator" => Some(NativeAppKind::Calculator),
+        "RunDialog" => Some(NativeAppKind::RunDialog),
+        "AboutWindows" => Some(NativeAppKind::AboutWindows),
+        "MsDosExecutive" => Some(NativeAppKind::MsDosExecutive),
+        "Regedit" => Some(NativeAppKind::Regedit),
+        "CharMap" => Some(NativeAppKind::CharMap),
+        "MsInfo32" => Some(NativeAppKind::MsInfo32),
+        "DxDiag" => Some(NativeAppKind::DxDiag),
+        "EventVwr" => Some(NativeAppKind::EventVwr),
+        "PerfMon" => Some(NativeAppKind::PerfMon),
+        "InternetExplorer" => Some(NativeAppKind::InternetExplorer),
+        "DisplaySettings" => Some(NativeAppKind::DisplaySettings),
+        "FolderOptions" => Some(NativeAppKind::FolderOptions),
+        "TaskbarProperties" => Some(NativeAppKind::TaskbarProperties),
+        "FileProperties" => Some(NativeAppKind::FileProperties),
+        "TurnOffComputer" => Some(NativeAppKind::TurnOffComputer),
+        "HelpAndSupport" => Some(NativeAppKind::HelpAndSupport),
+        "DevCpp" => Some(NativeAppKind::DevCpp),
+        other => {
+            if let Some(name) = other.strip_prefix("Recomp:") {
+                RecompAppInstance::all_app_ids()
+                    .iter()
+                    .copied()
+                    .find(|rid| format!("{rid:?}") == name)
+                    .map(NativeAppKind::Recomp)
+            } else if let Some(tok) = other.strip_prefix("CatalogHost:") {
+                vibe_win::full_app_catalog::lookup_entry(tok, edition_to_recomp_id(edition))
+                    .map(|e| NativeAppKind::CatalogHost(e.id))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn parse_native_win_desktop_blob(data: &[u8]) -> Result<NativeWinDesktopExt, String> {
+    let mut cur = 0usize;
+    let take = |cur: &mut usize, n: usize| -> Result<&[u8], String> {
+        let end = cur.checked_add(n).ok_or_else(|| "VBS2 desktop blob overflow".to_string())?;
+        if end > data.len() {
+            return Err("VBS2 desktop blob truncated".to_string());
+        }
+        let slice = &data[*cur..end];
+        *cur = end;
+        Ok(slice)
+    };
+    let read_u8 = |cur: &mut usize| -> Result<u8, String> { Ok(take(cur, 1)?[0]) };
+    let read_u16 = |cur: &mut usize| -> Result<u16, String> {
+        let b = take(cur, 2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    };
+    let read_u32 = |cur: &mut usize| -> Result<u32, String> {
+        let b = take(cur, 4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let read_i32 = |cur: &mut usize| -> Result<i32, String> {
+        let b = take(cur, 4)?;
+        Ok(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let read_u64 = |cur: &mut usize| -> Result<u64, String> {
+        let b = take(cur, 8)?;
+        Ok(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+    };
+    let read_rect = |cur: &mut usize| -> Result<DwmRect, String> {
+        Ok(DwmRect::new(
+            read_i32(cur)?,
+            read_i32(cur)?,
+            read_i32(cur)?,
+            read_i32(cur)?,
+        ))
+    };
+
+    let magic = take(&mut cur, 4)?;
+    if magic != b"NWD1" {
+        return Err("VBS2 desktop blob magic mismatch".to_string());
+    }
+    let version = read_u16(&mut cur)?;
+    if version != 1 {
+        return Err(format!("VBS2 desktop blob unsupported version {version}"));
+    }
+    let sub_edition = vbs2_sub_edition_from_u8(read_u8(&mut cur)?);
+    let tiny7_basic_theme = read_u8(&mut cur)? != 0;
+    let ticks = read_u64(&mut cur)?;
+    let focused_raw = read_u32(&mut cur)?;
+    let focused_win = if focused_raw == 0 { None } else { Some(focused_raw) };
+    let mouse_x = read_i32(&mut cur)?;
+    let mouse_y = read_i32(&mut cur)?;
+    let wp_present = read_u8(&mut cur)? != 0;
+    let wallpaper_override = if wp_present {
+        let preset = vbs2_wallpaper_preset_from_u8(read_u8(&mut cur)?);
+        let pos = vbs2_wallpaper_pos_from_u8(read_u8(&mut cur)?);
+        let bg_slice = take(&mut cur, 4)?;
+        Some((preset, pos, [bg_slice[0], bg_slice[1], bg_slice[2], bg_slice[3]]))
+    } else {
+        None
+    };
+    let desktop_icon_size = vbs2_icon_size_from_u8(read_u8(&mut cur)?);
+    let dflags = read_u8(&mut cur)?;
+    let auto_arrange = (dflags & 1) != 0;
+    let align_to_grid = (dflags & 2) != 0;
+    let show_desktop_icons = (dflags & 4) != 0;
+
+    let icon_count = read_u16(&mut cur)? as usize;
+    let mut icon_positions = Vec::with_capacity(icon_count);
+    for _ in 0..icon_count {
+        let id = read_u64(&mut cur)?;
+        let ix = read_i32(&mut cur)?;
+        let iy = read_i32(&mut cur)?;
+        icon_positions.push((id, ix, iy));
+    }
+
+    let win_count = read_u16(&mut cur)? as usize;
+    let mut windows = Vec::with_capacity(win_count);
+    for _ in 0..win_count {
+        let id = read_u32(&mut cur)?;
+        let wflags = read_u8(&mut cur)?;
+        let minimized = (wflags & 1) != 0;
+        let resizable = (wflags & 2) != 0;
+        let has_pre_max = (wflags & 4) != 0;
+        let has_pre_snap = (wflags & 8) != 0;
+        let bounds = read_rect(&mut cur)?;
+        let pre_max_bounds = if has_pre_max {
+            Some(read_rect(&mut cur)?)
+        } else {
+            None
+        };
+        let pre_snap_bounds = if has_pre_snap {
+            Some(read_rect(&mut cur)?)
+        } else {
+            None
+        };
+        let scroll_x = read_i32(&mut cur)?;
+        let scroll_y = read_i32(&mut cur)?;
+        let line_count = read_u16(&mut cur)? as usize;
+        let mut notepad_lines = Vec::with_capacity(line_count);
+        for _ in 0..line_count {
+            let len = read_u16(&mut cur)? as usize;
+            let raw = take(&mut cur, len)?;
+            let s = std::str::from_utf8(raw)
+                .map_err(|_| "VBS2 notepad line invalid UTF-8".to_string())?;
+            notepad_lines.push(s.to_string());
+        }
+        windows.push(NativeWinWindowExt {
+            id,
+            minimized,
+            resizable,
+            bounds,
+            pre_max_bounds,
+            pre_snap_bounds,
+            scroll_x,
+            scroll_y,
+            notepad_lines,
+        });
+    }
+
+    Ok(NativeWinDesktopExt {
+        sub_edition,
+        tiny7_basic_theme,
+        ticks,
+        focused_win,
+        mouse_x,
+        mouse_y,
+        wallpaper_override,
+        desktop_icon_size,
+        auto_arrange,
+        align_to_grid,
+        show_desktop_icons,
+        icon_positions,
+        windows,
+    })
 }
 
 impl Engine for NativeWinEngine {
@@ -26376,11 +27152,11 @@ impl Engine for NativeWinEngine {
     }
 
     fn save(&mut self) -> Option<Vec<u8>> {
-        None
+        self.save_snapshot().ok()
     }
 
-    fn load(&mut self, _vds: &[u8]) -> Result<(), String> {
-        Err("native engine does not use VDS1 x86 snapshots".into())
+    fn load(&mut self, vds: &[u8]) -> Result<(), String> {
+        self.restore_snapshot(vds)
     }
 
     fn extra_stats(&mut self) -> String {
@@ -33552,5 +34328,157 @@ mod tests {
             eng.render(&mut after_esc);
             assert_ne!(before_esc, after_esc, "{preset}: Escape dismiss must change RGBA32 frame");
         }
+    }
+
+    #[test]
+    fn vbs2_multi_app_snapshot_roundtrip_and_render_parity() {
+        let mut src = NativeWinEngine::new(WindowsEdition::Win7);
+        let _ = src.request_display_resize(1024, 768);
+
+        // Apply a non-default wallpaper override so wallpaper roundtrip is verified.
+        src.wallpaper_override = Some((
+            WallpaperPreset::Azul,
+            WallpaperPosition::Stretch,
+            [18, 52, 86, 255],
+        ));
+        src.wallpaper_dirty = true;
+
+        // Open 5 distinct apps with unique bounds, states, and Z-order.
+        let id_explorer = src.open_app(NativeAppKind::Explorer);
+        let id_notepad = src.open_app(NativeAppKind::Notepad);
+        let id_calc = src.open_app(NativeAppKind::Calculator);
+        let id_paint = src.open_app(NativeAppKind::Paint);
+        let id_taskmgr = src.open_app(NativeAppKind::TaskManager);
+
+        // Customize Explorer: maximized with explicit pre_max_bounds.
+        if let Some(w) = src.windows.iter_mut().find(|w| w.id == id_explorer) {
+            w.pre_max_bounds = Some(DwmRect::new(40, 30, 640, 420));
+            w.bounds = DwmRect::new(0, 0, 1024, 728);
+        }
+        // Customize Notepad: custom bounds and text lines.
+        if let Some(w) = src.windows.iter_mut().find(|w| w.id == id_notepad) {
+            w.bounds = DwmRect::new(110, 80, 480, 320);
+            w.notepad_lines = vec![
+                "VBS2 roundtrip line 1".to_string(),
+                "Second line preserved".to_string(),
+            ];
+        }
+        // Customize Paint: minimized.
+        if let Some(w) = src.windows.iter_mut().find(|w| w.id == id_paint) {
+            w.bounds = DwmRect::new(200, 120, 560, 400);
+            w.minimized = true;
+        }
+        // Customize Task Manager: snapped left with explicit pre_snap_bounds.
+        if let Some(w) = src.windows.iter_mut().find(|w| w.id == id_taskmgr) {
+            w.pre_snap_bounds = Some(DwmRect::new(150, 90, 468, 456));
+            w.bounds = DwmRect::new(0, 0, 512, 728);
+        }
+        // Customize Calculator: distinct position and raise to top + active focus.
+        if let Some(w) = src.windows.iter_mut().find(|w| w.id == id_calc) {
+            w.bounds = DwmRect::new(620, 140, 260, 322);
+        }
+        src.focus_window(id_calc);
+
+        // Move desktop icons to custom positions and verify selection is cleared on restore.
+        assert!(src.desktop_icon_mgr.icons.len() >= 2);
+        let icon0_id = src.desktop_icon_mgr.icons[0].id;
+        let icon1_id = src.desktop_icon_mgr.icons[1].id;
+        src.desktop_icon_mgr.icons[0].x = 420;
+        src.desktop_icon_mgr.icons[0].y = 180;
+        src.desktop_icon_mgr.icons[1].x = 540;
+        src.desktop_icon_mgr.icons[1].y = 260;
+        src.sync_shortcuts_from_mgr();
+
+        // Render pre-save reference frame (with clean unselected desktop icons).
+        let mut pre_frame = Vec::new();
+        let (pre_w, pre_h) = src.render(&mut pre_frame);
+        assert_eq!((pre_w, pre_h), (1024, 768));
+
+        // Select an icon right before saving to verify restore clears selection.
+        src.desktop_icon_mgr.icons[0].selected = true;
+        src.desktop_icon_mgr.focused_id = Some(icon0_id);
+        src.sync_shortcuts_from_mgr();
+
+        let snap_bytes = Engine::save(&mut src).expect("NativeWinEngine::save must return VBS2 bytes");
+        assert!(snap_bytes.len() > 64);
+        assert_eq!(&snap_bytes[0..4], b"VBS2");
+
+        // Restore into a completely different-edition engine (Win10) to verify edition + wallpaper restore.
+        let mut dst = NativeWinEngine::new(WindowsEdition::Win10);
+        Engine::load(&mut dst, &snap_bytes).expect("NativeWinEngine::load must restore VBS2 snapshot");
+
+        assert_eq!(dst.edition, WindowsEdition::Win7);
+        assert_eq!(dst.width, 1024);
+        assert_eq!(dst.height, 768);
+        assert_eq!(
+            dst.wallpaper_override,
+            Some((
+                WallpaperPreset::Azul,
+                WallpaperPosition::Stretch,
+                [18, 52, 86, 255],
+            ))
+        );
+        assert_eq!(dst.focused_win, Some(id_calc));
+
+        // Verify exact window count, Z-order, bounds, states, and Notepad lines.
+        let src_z: Vec<(u32, NativeAppKind)> = src.windows.iter().map(|w| (w.id, w.app)).collect();
+        let dst_z: Vec<(u32, NativeAppKind)> = dst.windows.iter().map(|w| (w.id, w.app)).collect();
+        assert_eq!(dst_z, src_z, "Window Z-order and IDs must match after restore");
+
+        let dst_exp = dst.windows.iter().find(|w| w.id == id_explorer).unwrap();
+        assert_eq!(dst_exp.pre_max_bounds, Some(DwmRect::new(40, 30, 640, 420)));
+        assert_eq!(dst_exp.bounds, DwmRect::new(0, 0, 1024, 728));
+
+        let dst_np = dst.windows.iter().find(|w| w.id == id_notepad).unwrap();
+        assert_eq!(dst_np.bounds, DwmRect::new(110, 80, 480, 320));
+        assert_eq!(
+            dst_np.notepad_lines,
+            vec![
+                "VBS2 roundtrip line 1".to_string(),
+                "Second line preserved".to_string(),
+            ]
+        );
+
+        let dst_paint = dst.windows.iter().find(|w| w.id == id_paint).unwrap();
+        assert!(dst_paint.minimized, "Minimized state must survive restore");
+
+        let dst_tm = dst.windows.iter().find(|w| w.id == id_taskmgr).unwrap();
+        assert_eq!(dst_tm.pre_snap_bounds, Some(DwmRect::new(150, 90, 468, 456)));
+        assert_eq!(dst_tm.bounds, DwmRect::new(0, 0, 512, 728));
+
+        // Verify custom desktop icon positions survived and selection was cleared.
+        let d_ic0 = dst.desktop_icon_mgr.icons.iter().find(|i| i.id == icon0_id).unwrap();
+        let d_ic1 = dst.desktop_icon_mgr.icons.iter().find(|i| i.id == icon1_id).unwrap();
+        assert_eq!((d_ic0.x, d_ic0.y), (420, 180));
+        assert_eq!((d_ic1.x, d_ic1.y), (540, 260));
+        assert!(
+            dst.desktop_icon_mgr.icons.iter().all(|i| !i.selected),
+            "Desktop icon selection must be cleared on restore"
+        );
+        assert_eq!(dst.desktop_icon_mgr.focused_id, None);
+        assert!(dst.shortcuts.iter().all(|s| !s.selected));
+
+        // Render post-restore frame and verify pixel parity against pre-save frame.
+        let mut post_frame = Vec::new();
+        let (post_w, post_h) = dst.render(&mut post_frame);
+        assert_eq!((post_w, post_h), (1024, 768));
+        assert_eq!(pre_frame.len(), post_frame.len());
+        let diff_px = pre_frame
+            .iter()
+            .zip(post_frame.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        // Allow at most the small taskbar clock region (< 0.05%) if a wall-clock minute ticked mid-test.
+        let max_clock_diff = (pre_frame.len() / 2000).max(1);
+        assert!(
+            diff_px <= max_clock_diff,
+            "Restored framebuffer diverged from pre-save frame by {diff_px} pixels (limit {max_clock_diff})"
+        );
+
+        // Verify corrupted VBS2 payload fails CRC-32 validation cleanly.
+        let mut corrupted = snap_bytes.clone();
+        let last = corrupted.len() - 1;
+        corrupted[last] ^= 0xFF;
+        assert!(dst.restore_snapshot(&corrupted).is_err());
     }
 }

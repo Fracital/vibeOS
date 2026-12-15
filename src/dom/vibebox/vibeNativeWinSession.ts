@@ -2959,21 +2959,33 @@ export class VibeNativeWinSession implements VmSession {
 			this.pollHostLaunch();
 			this.pollExeCoExecEvents();
 		};
+		// PS/2 Set-1 make scancodes for Win+<key> accelerators forwarded directly to the guest
+		// (LWin 0xE0 0x5B + key make + key break + LWin break 0xE0 0xDB) so the host OS/browser
+		// does not hijack Win+S (Search), Win+R (Run), or Win+E (Explorer).
+		const winMetaShortcutScancode = (ev: KeyboardEvent): number | null => {
+			if (!ev.metaKey || ev.ctrlKey || ev.altKey) return null;
+			if (ev.code === 'KeyS') return 0x1f;
+			if (ev.code === 'KeyR') return 0x13;
+			if (ev.code === 'KeyE') return 0x12;
+			return null;
+		};
 		const keydown = (ev: KeyboardEvent): void => {
 			if (!isKeyTargetActive(ev)) return;
 			this.unlockSystemAudio();
-			// Open Command Prompt inside the native desktop on Win+R.
-			if (ev.metaKey && ev.code === 'KeyR') {
+			const winSc = winMetaShortcutScancode(ev);
+			if (winSc !== null) {
 				ev.preventDefault();
 				ev.stopPropagation();
-				void this.launchNativeCommand('cmd.exe');
+				if (!ev.repeat) {
+					deliverScancodes([0xe0, 0x5b, winSc, winSc | 0x80, 0xe0, 0xdb]);
+				}
 				return;
 			}
-			// Keep Alt+Tab inside the native desktop so the browser does not steal focus.
-			if (ev.altKey && ev.code === 'Tab') {
+			// Keep Alt+Tab (and Alt+Shift+Tab) inside the native desktop so the browser does not steal focus.
+			if (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.code === 'Tab') {
 				ev.preventDefault();
 				ev.stopPropagation();
-				deliverScancodes([0x38, 0x0f, 0x8f, 0xb8]);
+				deliverScancodes(ev.shiftKey ? [0x2a, 0x38, 0x0f, 0x8f, 0xb8, 0xaa] : [0x38, 0x0f, 0x8f, 0xb8]);
 				return;
 			}
 			const res = this.keyTracker.handleKeyDown(ev, { hostKey });
@@ -2985,12 +2997,29 @@ export class VibeNativeWinSession implements VmSession {
 		};
 		const keyup = (ev: KeyboardEvent): void => {
 			const active = isKeyTargetActive(ev);
+			if (active && winMetaShortcutScancode(ev) !== null) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				return;
+			}
 			const res = this.keyTracker.handleKeyUp(ev, active, { hostKey });
 			if (res.handled) {
 				ev.preventDefault();
 				ev.stopPropagation();
 			}
 			if (res.codes.length > 0 && this.running && !this.paused) deliverScancodes(res.codes);
+		};
+		const onPaste = (ev: ClipboardEvent): void => {
+			if (!this.keyboardEnabled || !this.wasm || !this.handle || !this.running || this.paused) return;
+			const activeEl = document.activeElement;
+			const inVm = this.focused || Boolean(activeEl && container.contains(activeEl));
+			if (!inVm) return;
+			if (isEditableOrMenuTarget(ev.target) || isEditableOrMenuTarget(activeEl)) return;
+			const text = ev.clipboardData?.getData('text/plain') ?? '';
+			if (!text) return;
+			ev.preventDefault();
+			ev.stopPropagation();
+			void this.sendText(text.slice(0, 4096));
 		};
 
 		const fitMode = (): 'contain' | 'fill' =>
@@ -3141,6 +3170,9 @@ export class VibeNativeWinSession implements VmSession {
 		const onButtons = (ev: PointerEvent): void => {
 			let nextButtons = typeof ev.buttons === 'number' ? ev.buttons & 7 : this.buttons;
 			if (ev.type === 'pointerdown') {
+				// Prevent browser autoscroll/pan mode and X11 paste on middle-click so
+				// Edge and Win11 Notepad middle-click-to-close tabs receive bit 4 cleanly.
+				if (ev.button === 1) ev.preventDefault?.();
 				this.unlockSystemAudio();
 				container.focus({ preventScroll: true });
 				nextButtons |= pointerButtonBit(ev.button);
@@ -3151,6 +3183,7 @@ export class VibeNativeWinSession implements VmSession {
 					// Ignore synthetic or non-capturable pointer events so the click is still delivered.
 				}
 			} else if (ev.type === 'pointerup') {
+				if (ev.button === 1) ev.preventDefault?.();
 				nextButtons &= ~pointerButtonBit(ev.button);
 				if (nextButtons === 0) detachWindowDrag();
 				try {
@@ -3199,6 +3232,9 @@ export class VibeNativeWinSession implements VmSession {
 			}
 		};
 		const onContext = (ev: Event): void => ev.preventDefault();
+		const onAuxClick = (ev: MouseEvent): void => {
+			if (ev.button === 1) ev.preventDefault();
+		};
 		const onBlur = (): void => {
 			releaseButtons();
 			this.resetCursor();
@@ -3208,6 +3244,7 @@ export class VibeNativeWinSession implements VmSession {
 
 		window.addEventListener('keydown', keydown, true);
 		window.addEventListener('keyup', keyup, true);
+		window.addEventListener('paste', onPaste, true);
 		window.addEventListener('blur', onBlur);
 		canvas.addEventListener('pointermove', onMove);
 		canvas.addEventListener('pointerdown', onButtons);
@@ -3217,6 +3254,7 @@ export class VibeNativeWinSession implements VmSession {
 		canvas.addEventListener('lostpointercapture', onLostCapture);
 		canvas.addEventListener('wheel', onWheel, { passive: false });
 		canvas.addEventListener('contextmenu', onContext);
+		canvas.addEventListener('auxclick', onAuxClick);
 
 		this.forwardNativePointer = (type, ev) => {
 			if (type === 'pointerdown' || type === 'pointerup') {
@@ -3258,6 +3296,7 @@ export class VibeNativeWinSession implements VmSession {
 			this.compositor = null;
 			window.removeEventListener('keydown', keydown, true);
 			window.removeEventListener('keyup', keyup, true);
+			window.removeEventListener('paste', onPaste, true);
 			window.removeEventListener('blur', onBlur);
 			canvas.removeEventListener('pointermove', onMove);
 			canvas.removeEventListener('pointerdown', onButtons);
@@ -3267,6 +3306,7 @@ export class VibeNativeWinSession implements VmSession {
 			canvas.removeEventListener('lostpointercapture', onLostCapture);
 			canvas.removeEventListener('wheel', onWheel);
 			canvas.removeEventListener('contextmenu', onContext);
+			canvas.removeEventListener('auxclick', onAuxClick);
 		});
 	}
 

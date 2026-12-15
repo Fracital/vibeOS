@@ -473,6 +473,10 @@ function pointerEventToMouseKind(ev: CoExecPointerEvent): X86HleMouseKind {
 	if (ev.kind === 'down') {
 		if (ev.button === 2) return 'rdown';
 		if (ev.button === 1) return 'mdown';
+		if (ev.button === undefined && typeof ev.buttons === 'number') {
+			if ((ev.buttons & 4) !== 0) return 'mdown';
+			if ((ev.buttons & 2) !== 0) return 'rdown';
+		}
 		return 'ldown';
 	}
 	if (ev.kind === 'up') {
@@ -494,11 +498,28 @@ const SCANCODE_TO_VK: Readonly<Record<number, number>> = {
 	0x36: 0x10, // Right Shift
 	0x38: 0x12, // Alt
 	0x39: 0x20, // Space
+	0x3b: 0x70, // F1
+	0x3c: 0x71, // F2
+	0x3d: 0x72, // F3
+	0x3e: 0x73, // F4
+	0x3f: 0x74, // F5
+	0x40: 0x75, // F6
+	0x41: 0x76, // F7
+	0x42: 0x77, // F8
+	0x43: 0x78, // F9
+	0x44: 0x79, // F10
+	0x47: 0x24, // Home
 	0x48: 0x26, // Up
+	0x49: 0x21, // PageUp
 	0x4b: 0x25, // Left
 	0x4d: 0x27, // Right
+	0x4f: 0x23, // End
 	0x50: 0x28, // Down
+	0x51: 0x22, // PageDown
+	0x52: 0x2d, // Insert
 	0x53: 0x2e, // Delete
+	0x57: 0x7a, // F11
+	0x58: 0x7b, // F12
 };
 
 function resolveWin32KeyCode(ev: CoExecKeyEvent): number {

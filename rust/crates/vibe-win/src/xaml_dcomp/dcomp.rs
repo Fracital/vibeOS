@@ -1622,57 +1622,6 @@ fn merge_dirty_rects(rects: Vec<RectF>, viewport: RectF) -> Vec<RectF> {
     merged
 }
 
-/// Compact 5x7 ASCII glyph bitmap lookup (5 columns x 7 rows, MSB = left pixel).
-fn glyph_5x7(ch: char) -> [u8; 7] {
-    match ch.to_ascii_uppercase() {
-        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
-        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
-        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
-        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
-        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
-        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
-        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        'J' => [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
-        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
-        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
-        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
-        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
-        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
-        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
-        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
-        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
-        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
-        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
-        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
-        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
-        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
-        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
-        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
-        '3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
-        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
-        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
-        '6' => [0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E],
-        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
-        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E],
-        ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
-        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
-        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
-        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
-        '%' => [0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13],
-        '<' => [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
-        '>' => [0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08],
-        ' ' => [0x00; 7],
-        _ => [0x0E, 0x11, 0x01, 0x06, 0x04, 0x00, 0x04],
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn draw_bitmap_text(
     fb: &mut [u8],
@@ -1685,49 +1634,36 @@ fn draw_bitmap_text(
     scale: u32,
     clip: RectF,
 ) {
-    if color.a == 0 {
+    if color.a == 0 || text.is_empty() {
         return;
     }
-    let Some((cx0, cy0, cx1, cy1)) = clip.to_pixel_bounds(fb_w, fb_h) else {
+    let Some((_cx0, cy0, cx1, cy1)) = clip.to_pixel_bounds(fb_w, fb_h) else {
         return;
     };
     let s = scale.max(1) as i32;
-    let mut pen_x = x;
+    let size_px = if s <= 1 {
+        11.0
+    } else {
+        (11.0 * s as f32).min(48.0)
+    };
+    let style = crate::ported::text_render::TextStyle::regular(size_px);
+    let rgba = [color.r, color.g, color.b, color.a];
     let mut pen_y = y;
 
-    for ch in text.chars() {
-        if ch == '\n' {
-            pen_x = x;
-            pen_y += 9 * s;
-            continue;
+    for line in text.split('\n') {
+        if !line.is_empty() && pen_y < cy1 as i32 && pen_y + 16 * s > cy0 as i32 {
+            crate::ported::text_render::draw_text_rgba32(
+                fb,
+                fb_w as usize,
+                x,
+                pen_y,
+                line,
+                rgba,
+                style,
+                cx1 as i32,
+            );
         }
-        let rows = glyph_5x7(ch);
-        for (ry, &bits) in rows.iter().enumerate() {
-            for rx in 0..5 {
-                if (bits & (1 << (4 - rx))) != 0 {
-                    for sy in 0..s {
-                        let py = pen_y + (ry as i32) * s + sy;
-                        if py < cy0 as i32 || py >= cy1 as i32 {
-                            continue;
-                        }
-                        for sx in 0..s {
-                            let px = pen_x + rx * s + sx;
-                            if px < cx0 as i32 || px >= cx1 as i32 {
-                                continue;
-                            }
-                            let idx = ((py as u32 * fb_w + px as u32) * 4) as usize;
-                            let dst = Rgba32::new(fb[idx], fb[idx + 1], fb[idx + 2], fb[idx + 3]);
-                            let out = color.blend_over(dst);
-                            fb[idx] = out.r;
-                            fb[idx + 1] = out.g;
-                            fb[idx + 2] = out.b;
-                            fb[idx + 3] = out.a;
-                        }
-                    }
-                }
-            }
-        }
-        pen_x += 6 * s;
+        pen_y += 9 * s;
     }
 }
 
@@ -1899,5 +1835,48 @@ mod tests {
         assert_eq!(mica_px.a, 255);
         assert_eq!(acrylic_px.a, 255);
         assert!(mica_px.b >= mica_px.r, "Mica should pick up blue bloom tint");
+    }
+
+    #[test]
+    fn dcomp_text_routes_through_host_truetype_bridge() {
+        use std::cell::Cell;
+        thread_local! {
+            static DRAW_CALLS: Cell<usize> = const { Cell::new(0) };
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride: usize,
+            _x: i32,
+            _y: i32,
+            _text: &str,
+            _rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _max_x: i32,
+        ) {
+            DRAW_CALLS.with(|c| c.set(c.get() + 1));
+        }
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            (text.chars().count() as i32) * 7
+        }
+
+        DRAW_CALLS.with(|c| c.set(0));
+        let _guard = crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+        let mut fb = vec![0u8; 160 * 64 * 4];
+        draw_bitmap_text(
+            &mut fb,
+            160,
+            64,
+            8,
+            8,
+            "Line1\nLine2",
+            Rgba32::rgb(255, 255, 255),
+            1,
+            RectF::new(0.0, 0.0, 160.0, 64.0),
+        );
+        assert_eq!(
+            DRAW_CALLS.with(|c| c.get()),
+            2,
+            "DComp text must invoke host TrueType renderer for each line"
+        );
     }
 }

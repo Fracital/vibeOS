@@ -852,8 +852,27 @@ export class VibeRustSession implements VmSession {
 			return true;
 		};
 		const hostKey = this.config.hostKey || 'ControlRight';
+		// PS/2 Set-1 make scancodes for Win+<key> accelerators forwarded directly to the guest
+		// (LWin 0xE0 0x5B + key make + key break + LWin break 0xE0 0xDB) so the browser does not
+		// hijack Win+S (Search), Win+R (Run), or Win+E (Explorer).
+		const winMetaShortcutScancode = (ev: KeyboardEvent): number | null => {
+			if (!ev.metaKey || ev.ctrlKey || ev.altKey) return null;
+			if (ev.code === 'KeyS') return 0x1f;
+			if (ev.code === 'KeyR') return 0x13;
+			if (ev.code === 'KeyE') return 0x12;
+			return null;
+		};
 		const keydown = (ev: KeyboardEvent): void => {
 			if (!isKeyTargetActive(ev)) return;
+			const winSc = winMetaShortcutScancode(ev);
+			if (winSc !== null) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				if (!ev.repeat) {
+					this.sendBytes([0xe0, 0x5b, winSc, winSc | 0x80, 0xe0, 0xdb]);
+				}
+				return;
+			}
 			const res = this.keyTracker.handleKeyDown(ev, { hostKey });
 			if (res.handled) {
 				ev.preventDefault();
@@ -863,6 +882,11 @@ export class VibeRustSession implements VmSession {
 		};
 		const keyup = (ev: KeyboardEvent): void => {
 			const active = isKeyTargetActive(ev);
+			if (active && winMetaShortcutScancode(ev) !== null) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				return;
+			}
 			const res = this.keyTracker.handleKeyUp(ev, active, { hostKey });
 			if (res.handled) {
 				ev.preventDefault();
@@ -872,8 +896,21 @@ export class VibeRustSession implements VmSession {
 				this.sendBytes(res.codes);
 			}
 		};
+		const onPaste = (ev: ClipboardEvent): void => {
+			if (!this.keyboardEnabled || !this.worker || !this.running || this.paused) return;
+			const activeEl = document.activeElement;
+			const inVm = this.focused || Boolean(activeEl && container.contains(activeEl));
+			if (!inVm) return;
+			if (isEditableOrMenuTarget(ev.target) || isEditableOrMenuTarget(activeEl)) return;
+			const text = ev.clipboardData?.getData('text/plain') ?? '';
+			if (!text) return;
+			ev.preventDefault();
+			ev.stopPropagation();
+			void this.sendText(text.slice(0, 4096));
+		};
 		window.addEventListener('keydown', keydown, true);
 		window.addEventListener('keyup', keyup, true);
+		window.addEventListener('paste', onPaste, true);
 
 		// Outside Pointer Lock the host pointer's position goes to the worker in guest pixels, which
 		// puts it into the guest's own cursor position (vibeRustGuestPointer.ts), so the guest
@@ -916,9 +953,13 @@ export class VibeRustSession implements VmSession {
 			// Explicitly fold in ev.button on down/up so synthetic/touch/scrollbar clicks never lose button state.
 			let nextButtons = typeof ev.buttons === 'number' ? ev.buttons & 7 : this.buttons;
 			if (ev.type === 'pointerdown') {
+				// Prevent browser autoscroll/pan mode and X11 paste on middle-click so
+				// middle-click tab close forwards bit 4 cleanly to the guest.
+				if (ev.button === 1) ev.preventDefault?.();
 				container.focus({ preventScroll: true });
 				nextButtons |= pointerButtonBit(ev.button);
 			} else if (ev.type === 'pointerup') {
+				if (ev.button === 1) ev.preventDefault?.();
 				nextButtons &= ~pointerButtonBit(ev.button);
 			}
 			this.buttons = nextButtons;
@@ -958,12 +999,16 @@ export class VibeRustSession implements VmSession {
 			if (notches) this.send({ type: 'wheel', notches });
 		};
 		const onContext = (ev: Event): void => ev.preventDefault();
+		const onAuxClick = (ev: MouseEvent): void => {
+			if (ev.button === 1) ev.preventDefault();
+		};
 		canvas.addEventListener('pointermove', onMove);
 		canvas.addEventListener('pointerdown', onButtons);
 		canvas.addEventListener('pointerup', onButtons);
 		canvas.addEventListener('pointercancel', releaseButtons);
 		canvas.addEventListener('wheel', onWheel, { passive: false });
 		canvas.addEventListener('contextmenu', onContext);
+		canvas.addEventListener('auxclick', onAuxClick);
 		const onPointerLockChange = (): void => {
 			const locked = Boolean(this.canvas) && document.pointerLockElement === this.canvas;
 			this.syncHostDomCursor(!locked);
@@ -975,12 +1020,14 @@ export class VibeRustSession implements VmSession {
 		this.cleanup.push(() => {
 			window.removeEventListener('keydown', keydown, true);
 			window.removeEventListener('keyup', keyup, true);
+			window.removeEventListener('paste', onPaste, true);
 			cv.removeEventListener('pointermove', onMove);
 			cv.removeEventListener('pointerdown', onButtons);
 			cv.removeEventListener('pointerup', onButtons);
 			cv.removeEventListener('pointercancel', releaseButtons);
 			cv.removeEventListener('wheel', onWheel);
 			cv.removeEventListener('contextmenu', onContext);
+			cv.removeEventListener('auxclick', onAuxClick);
 			document.removeEventListener('mousemove', sendLockedMove);
 			document.removeEventListener('pointerlockchange', onPointerLockChange);
 			window.removeEventListener('blur', releaseOnBlur);

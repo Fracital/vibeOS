@@ -386,10 +386,8 @@ export class WinSystemAudio {
 		if (this.disposed) return false;
 		const ctx = this.ensureContext();
 		if (ctx == null) return false;
-		if (ctx.state === 'suspended') {
-			ctx.resume().catch(() => {
-				// Autoplay policies may still block until the next user gesture.
-			});
+		if (ctx.state !== 'running') {
+			void this.safeResume(ctx);
 		}
 		return true;
 	}
@@ -404,11 +402,23 @@ export class WinSystemAudio {
 		const ctx = this.ensureContext();
 		if (ctx == null || this.masterGain == null) return false;
 
-		if (ctx.state === 'suspended') {
-			ctx.resume().catch(() => {
-				// Ignore autoplay rejection so callers never see unhandled rejections.
-			});
+		if (ctx.state === 'running') {
+			return this.schedulePcSpeakerBeep(ctx, freqHz, durationMs);
 		}
+
+		// Defer scheduling until autoplay/gesture resume succeeds so suspended
+		// AudioContexts (e.g. Firefox autoplay policy) never queue delayed bursts
+		// or leak unended oscillators.
+		void this.safeResume(ctx).then((resumed) => {
+			if (!resumed || this.disposed || this.muted || this.volume <= 0) return;
+			if (this.ctx !== ctx || this.masterGain == null) return;
+			this.schedulePcSpeakerBeep(ctx, freqHz, durationMs);
+		});
+		return true;
+	}
+
+	private schedulePcSpeakerBeep(ctx: AudioContext, freqHz: number, durationMs: number): boolean {
+		if (this.masterGain == null) return false;
 
 		const freq = clampPitFrequency(freqHz);
 		const durationSec = clampBeepDurationMs(durationMs) / 1000;
@@ -473,20 +483,26 @@ export class WinSystemAudio {
 
 		const ctx = this.ensureContext();
 		if (ctx != null && this.masterGain != null && typeof fetch === 'function') {
-			if (ctx.state === 'suspended') {
-				ctx.resume().catch(() => {
-					// Ignore autoplay rejection so callers never see unhandled rejections.
-				});
-			}
-
 			const cached = this.decodedBuffers.get(url);
 			if (cached != null) {
-				this.playBuffer(ctx, cached);
+				if (ctx.state === 'running') {
+					this.playBuffer(ctx, cached);
+				} else {
+					void this.safeResume(ctx).then((resumed) => {
+						if (!resumed || this.disposed || this.muted || this.volume <= 0) return;
+						if (this.ctx !== ctx || this.masterGain == null) return;
+						this.playBuffer(ctx, cached);
+					});
+				}
 				return true;
 			}
 
-			void this.loadBuffer(ctx, url).then((buffer) => {
-				if (buffer == null || this.disposed || this.muted || this.volume <= 0) return;
+			// Preload/decode the WAV even while suspended so subsequent gesture-unlocked
+			// sounds play immediately, but only start playback once the context is running.
+			const resumePromise = this.safeResume(ctx);
+			const loadPromise = this.loadBuffer(ctx, url);
+			void Promise.all([resumePromise, loadPromise]).then(([resumed, buffer]) => {
+				if (!resumed || buffer == null || this.disposed || this.muted || this.volume <= 0) return;
 				if (this.ctx !== ctx || this.masterGain == null) return;
 				this.playBuffer(ctx, buffer);
 			});
@@ -537,14 +553,44 @@ export class WinSystemAudio {
 		const ctx = this.ctx;
 		this.ctx = null;
 		this.masterGain = null;
-		ctx.close().catch(() => {
-			// Ignore close errors on already-closed contexts.
-		});
+		try {
+			const closePromise = ctx.close?.();
+			if (closePromise != null && typeof closePromise.catch === 'function') {
+				closePromise.catch(() => {
+					// Ignore close errors on already-closed contexts.
+				});
+			}
+		} catch {
+			// Ignore synchronous close errors on restricted or mocked contexts.
+		}
+	}
+
+	private safeResume(ctx: AudioContext): Promise<boolean> {
+		if (this.disposed || ctx.state === 'closed') return Promise.resolve(false);
+		if (ctx.state === 'running') return Promise.resolve(true);
+		const isRunningNow = (): boolean => (ctx as { state: AudioContextState }).state === 'running';
+		try {
+			const resumePromise = ctx.resume?.();
+			if (resumePromise != null && typeof resumePromise.then === 'function') {
+				return Promise.resolve(resumePromise).then(
+					() => !this.disposed && this.ctx === ctx && isRunningNow(),
+					() => false,
+				);
+			}
+			return Promise.resolve(!this.disposed && this.ctx === ctx && isRunningNow());
+		} catch {
+			// Autoplay policies or restricted contexts may throw synchronously.
+			return Promise.resolve(false);
+		}
 	}
 
 	private ensureContext(): AudioContext | null {
 		if (this.disposed) return null;
-		if (this.ctx != null) return this.ctx;
+		if (this.ctx != null) {
+			if (this.ctx.state !== 'closed') return this.ctx;
+			this.ctx = null;
+			this.masterGain = null;
+		}
 		if (this.unavailable) return null;
 
 		const Ctor = resolveAudioContextCtor();
@@ -576,10 +622,14 @@ export class WinSystemAudio {
 
 	private syncMasterGain(): void {
 		const target = this.computeLinearGain();
-		if (this.ctx != null && this.masterGain != null) {
-			const now = this.ctx.currentTime;
-			this.masterGain.gain.cancelScheduledValues(now);
-			this.masterGain.gain.setTargetAtTime(target, now, 0.015);
+		if (this.ctx != null && this.masterGain != null && this.ctx.state !== 'closed') {
+			try {
+				const now = this.ctx.currentTime;
+				this.masterGain.gain.cancelScheduledValues(now);
+				this.masterGain.gain.setTargetAtTime(target, now, 0.015);
+			} catch {
+				// Ignore gain scheduling errors on restricted or closed contexts.
+			}
 		}
 		for (const el of this.activeElements) {
 			el.volume = target;
@@ -590,7 +640,8 @@ export class WinSystemAudio {
 		const existing = this.inflightLoads.get(url);
 		if (existing != null) return existing;
 
-		const promise = fetch(url)
+		const promise = Promise.resolve()
+			.then(() => fetch(url))
 			.then((res) => {
 				if (!res.ok) throw new Error(`HTTP ${res.status}`);
 				return res.arrayBuffer();
@@ -603,7 +654,9 @@ export class WinSystemAudio {
 				return buffer;
 			})
 			.catch(() => {
-				this.failedUrls.add(url);
+				if (!this.disposed && this.ctx === ctx) {
+					this.failedUrls.add(url);
+				}
 				return null;
 			})
 			.finally(() => {
