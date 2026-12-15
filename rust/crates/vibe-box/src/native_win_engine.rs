@@ -50,7 +50,7 @@ use vibe_win::win_inbox_apps_extra::wordpad::{CharFormat, ParagraphAlign, WordPa
 use crate::engine::{CpuState, Engine, EngineProfileProbe, RunStats};
 use crate::native_win_fx::{
     AltTabItem, WIN7_AERO_BLUE, WIN10_ACCENT_BLUE, WIN11_ACCENT_BLUE,
-    render_alt_tab_overlay, render_snap_layouts_flyout,
+    render_alt_tab_overlay,
 };
 use crate::tray_flyouts_render::{
     FlyoutEra, FlyoutFontStyle, FlyoutRect, TrayOverflowState, TraySlotIcon, TraySlotParams,
@@ -106,7 +106,9 @@ use vibe_win::taskbar_preview_exact::{
     PreviewHit, PreviewLayout, PreviewRect, ThumbnailItem,
     WindowsEdition as TaskbarPreviewEdition, render_taskbar_hover_preview_rgba32_with_text,
 };
-use vibe_win::window_snap_aero_fx::{Rect as FxRect, SnapLayoutKind, layout_slot_rects};
+use vibe_win::ported::dwm_snap_anim::{
+    DwmSnapLayoutsFlyout, Rect as DwmSnapRect, WindowsEdition as DwmSnapEdition,
+};
 use vibe_win::desktop_icons_exact::{
     DesktopContextMenuItem, DesktopDragState, DesktopIconItem, DesktopIconManager,
     DesktopIconSize, DesktopIconVisualState, DesktopItemKind, DesktopMenuCommand, DesktopRect,
@@ -4822,7 +4824,8 @@ pub struct NativeWinEngine {
     snap_preview_rect: Option<DwmRect>,
     aero_snap_state: AeroSnapState,
     snap_layouts_win: Option<u32>,
-    snap_layouts_hover: Option<(SnapLayoutKind, usize)>,
+    snap_layouts_flyout: DwmSnapLayoutsFlyout,
+    snap_layouts_keyboard_opened: bool,
     clock_flyout_open: bool,
     volume_flyout_open: bool,
     network_flyout_open: bool,
@@ -5243,7 +5246,8 @@ impl NativeWinEngine {
             snap_preview_rect: None,
             aero_snap_state: AeroSnapState::new(),
             snap_layouts_win: None,
-            snap_layouts_hover: None,
+            snap_layouts_flyout: DwmSnapLayoutsFlyout::new(),
+            snap_layouts_keyboard_opened: false,
             clock_flyout_open: false,
             volume_flyout_open: false,
             network_flyout_open: false,
@@ -6343,6 +6347,126 @@ impl NativeWinEngine {
         }
     }
 
+    fn close_snap_layouts(&mut self) {
+        self.snap_layouts_win = None;
+        self.snap_layouts_flyout.close();
+        self.snap_layouts_keyboard_opened = false;
+    }
+
+    fn snap_work_area(&self) -> DwmSnapRect {
+        let work_h = (self.height as i32 - self.taskbar_height()).max(120);
+        DwmSnapRect::new(0, 0, self.width as i32, work_h)
+    }
+
+    fn toggle_snap_layouts_for_focused(&mut self) -> bool {
+        let dwm_ed = to_dwm_snap_edition(self.edition);
+        if !dwm_ed.supports_snap_layouts() {
+            self.close_snap_layouts();
+            return false;
+        }
+        if self.snap_layouts_flyout.open {
+            self.close_snap_layouts();
+            return true;
+        }
+        let Some(fid) = self.focused_win else {
+            return false;
+        };
+        let Some(bounds) = self
+            .windows
+            .iter()
+            .find(|w| w.id == fid && !w.minimized && w.desktop_idx == self.active_desktop)
+            .map(|w| w.bounds)
+        else {
+            return false;
+        };
+        let (_, max_btn, _, _, _) = self.window_layout(bounds);
+        let max_rect = DwmSnapRect::new(max_btn.x, max_btn.y, max_btn.w, max_btn.h);
+        if let Some(flyout) = DwmSnapLayoutsFlyout::try_open(dwm_ed, max_rect, self.snap_work_area()) {
+            self.snap_layouts_win = Some(fid);
+            self.snap_layouts_flyout = flyout;
+            self.snap_layouts_keyboard_opened = true;
+            return true;
+        }
+        false
+    }
+
+    fn update_snap_layouts_hover(&mut self, menu_occluding: bool) {
+        let dwm_ed = to_dwm_snap_edition(self.edition);
+        if !dwm_ed.supports_snap_layouts()
+            || self.drag_win.is_some()
+            || self.resize_win.is_some()
+            || menu_occluding
+            || self.is_start_menu_open()
+            || self.search_open
+            || self.task_view_open
+            || self.alt_tab_active
+        {
+            self.close_snap_layouts();
+            return;
+        }
+
+        let mx = self.mouse_x;
+        let my = self.mouse_y;
+
+        if self.snap_layouts_flyout.open {
+            if let Some(wid) = self.snap_layouts_win {
+                if let Some(bounds) = self
+                    .windows
+                    .iter()
+                    .find(|w| w.id == wid && !w.minimized && w.desktop_idx == self.active_desktop)
+                    .map(|w| w.bounds)
+                {
+                    let (_, max_btn, _, _, _) = self.window_layout(bounds);
+                    let popup = self.snap_layouts_flyout.popup_rect;
+                    if popup.contains(mx, my) {
+                        self.snap_layouts_keyboard_opened = false;
+                        self.snap_layouts_flyout.on_pointer_move(mx, my);
+                        return;
+                    }
+                    if max_btn.contains(mx, my) {
+                        self.snap_layouts_keyboard_opened = false;
+                        self.snap_layouts_flyout.hovered_zone = None;
+                        return;
+                    }
+                    let bx = popup.x.min(max_btn.x);
+                    let by = popup.y.min(max_btn.y);
+                    let br = popup.right().max(max_btn.right());
+                    let bb = popup.bottom().max(max_btn.bottom());
+                    if mx >= bx && mx < br && my >= by && my < bb {
+                        self.snap_layouts_flyout.hovered_zone = None;
+                        return;
+                    }
+                    if self.snap_layouts_keyboard_opened {
+                        return;
+                    }
+                }
+            }
+            self.close_snap_layouts();
+        }
+
+        let hovered_max = self
+            .windows
+            .iter()
+            .rev()
+            .find(|w| !w.minimized && w.desktop_idx == self.active_desktop && w.bounds.contains(mx, my))
+            .and_then(|w| {
+                let (_, max_btn, _, _, _) = self.window_layout(w.bounds);
+                if w.resizable && max_btn.contains(mx, my) {
+                    Some((w.id, max_btn))
+                } else {
+                    None
+                }
+            });
+        if let Some((wid, max_btn)) = hovered_max {
+            let max_rect = DwmSnapRect::new(max_btn.x, max_btn.y, max_btn.w, max_btn.h);
+            if let Some(flyout) = DwmSnapLayoutsFlyout::try_open(dwm_ed, max_rect, self.snap_work_area()) {
+                self.snap_layouts_win = Some(wid);
+                self.snap_layouts_flyout = flyout;
+                self.snap_layouts_keyboard_opened = false;
+            }
+        }
+    }
+
     pub fn boot_elapsed(&self) -> Duration {
         self.boot_elapsed
     }
@@ -6509,8 +6633,7 @@ impl NativeWinEngine {
         self.popup_menu = None;
         self.popup_submenu = None;
         self.alt_tab_active = false;
-        self.snap_layouts_win = None;
-        self.snap_layouts_hover = None;
+        self.close_snap_layouts();
         self.task_view_open = true;
     }
 
@@ -11450,34 +11573,26 @@ impl NativeWinEngine {
             }
         }
         // 0. Check Win 11 Snap Layouts flyout click-to-snap first
-        if self.edition == WindowsEdition::Win11 {
-            if let Some(wid) = self.snap_layouts_win {
-                if let Some(bounds) = self.windows.iter().find(|w| w.id == wid && !w.minimized).map(|w| w.bounds) {
-                    let (_, max_btn, _, _, _) = self.window_layout(bounds);
-                    let (popup, slots) = snap_layouts_geometry(self.width, self.height, max_btn.right(), max_btn.bottom());
-                    if popup.contains(x, y) {
-                        for (kind, slot_idx, sr) in slots {
-                            if sr.contains(x, y) {
-                                let work_h = (self.height as i32 - self.taskbar_height()).max(120);
-                                let work_slots = layout_slot_rects(kind, FxRect::new(0, 0, self.width as i32, work_h));
-                                if let Some(ws) = work_slots.get(slot_idx) {
-                                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == wid) {
-                                        w.pre_snap_bounds.get_or_insert(w.bounds);
-                                        w.bounds = DwmRect::new(ws.x, ws.y, ws.width, ws.height);
-                                    }
-                                    self.focus_window(wid);
-                                }
-                                self.snap_layouts_win = None;
-                                self.snap_layouts_hover = None;
-                                return;
+        if self.edition == WindowsEdition::Win11 && self.snap_layouts_flyout.open {
+            if self.snap_layouts_flyout.popup_rect.contains(x, y) {
+                self.snap_layouts_flyout.on_pointer_move(x, y);
+                if let Some(target) = self.snap_layouts_flyout.commit_hovered() {
+                    if let Some(wid) = self.snap_layouts_win {
+                        if let Some(w) = self.windows.iter_mut().find(|w| w.id == wid) {
+                            if let Some(orig) = w.pre_max_bounds.take() {
+                                w.pre_snap_bounds = Some(orig);
+                            } else {
+                                w.pre_snap_bounds.get_or_insert(w.bounds);
                             }
+                            w.bounds = DwmRect::new(target.x, target.y, target.w, target.h);
                         }
-                        return;
+                        self.focus_window(wid);
                     }
+                    self.close_snap_layouts();
                 }
-                self.snap_layouts_win = None;
-                self.snap_layouts_hover = None;
+                return;
             }
+            self.close_snap_layouts();
         }
 
         // Active Conhost Properties modal intercepts clicks before desktop/windows.
@@ -26260,8 +26375,7 @@ impl NativeWinEngine {
         self.search_open = false;
         self.task_view_open = false;
         self.snap_preview_rect = None;
-        self.snap_layouts_win = None;
-        self.snap_layouts_hover = None;
+        self.close_snap_layouts();
         self.clock_flyout_open = false;
         self.volume_flyout_open = false;
         self.network_flyout_open = false;
@@ -27471,6 +27585,11 @@ impl Engine for NativeWinEngine {
             let _ = self.open_power_user_menu();
             return;
         }
+        // Win+Z toggles Windows 11 Snap Layouts flyout for the focused window (Win11 only)
+        if code == 0x2C && self.win_down {
+            let _ = self.toggle_snap_layouts_for_focused();
+            return;
+        }
         // Win+Arrow keyboard Aero Snap (Vista/7/8/8.1/10/11 only; no-op on Win1.0-XP)
         if self.win_down && matches!(code, 0x4B | 0x4D | 0x48 | 0x50) {
             self.handle_win_arrow_snap(code);
@@ -27479,9 +27598,8 @@ impl Engine for NativeWinEngine {
         if code == 0x01 {
             if self.alt_tab_active {
                 self.alt_tab_active = false;
-            } else if self.snap_layouts_win.is_some() {
-                self.snap_layouts_win = None;
-                self.snap_layouts_hover = None;
+            } else if self.snap_layouts_flyout.open {
+                self.close_snap_layouts();
             } else if self.clock_flyout_open
                 || self.volume_flyout_open
                 || self.network_flyout_open
@@ -28423,46 +28541,7 @@ impl Engine for NativeWinEngine {
                     }
                 }
             }
-            if self.edition == WindowsEdition::Win11 && self.drag_win.is_none() && !menu_occluding {
-            // Win 11 Snap Layouts: hovering over a window's Maximize button opens the 6-grid flyout
-            let top_max = self
-                .windows
-                .iter()
-                .rev()
-                .find(|w| !w.minimized)
-                .map(|w| (w.id, self.window_layout(w.bounds).1));
-            if let Some((wid, max_btn)) = top_max {
-                if max_btn.contains(self.mouse_x, self.mouse_y) {
-                    self.snap_layouts_win = Some(wid);
-                    self.snap_layouts_hover = None;
-                } else if self.snap_layouts_win == Some(wid) {
-                    let (popup, slots) = snap_layouts_geometry(self.width, self.height, max_btn.right(), max_btn.bottom());
-                    let bridge = DwmRect::new(
-                        popup.x,
-                        max_btn.y,
-                        popup.w.max(max_btn.right() - popup.x),
-                        popup.bottom() - max_btn.y,
-                    );
-                    if popup.contains(self.mouse_x, self.mouse_y) {
-                        self.snap_layouts_hover = slots
-                            .into_iter()
-                            .find(|(_, _, sr)| sr.contains(self.mouse_x, self.mouse_y))
-                            .map(|(k, z, _)| (k, z));
-                    } else if bridge.contains(self.mouse_x, self.mouse_y) {
-                        self.snap_layouts_hover = None;
-                    } else {
-                        self.snap_layouts_win = None;
-                        self.snap_layouts_hover = None;
-                    }
-                } else {
-                    self.snap_layouts_win = None;
-                    self.snap_layouts_hover = None;
-                }
-            } else {
-                self.snap_layouts_win = None;
-                self.snap_layouts_hover = None;
-            }
-            }
+            self.update_snap_layouts_hover(menu_occluding);
         }
 
         self.update_win7_hover_transitions(left_now);
@@ -28588,15 +28667,18 @@ impl Engine for NativeWinEngine {
                 to_aero_snap_edition(self.edition),
             );
         }
-        if self.edition == WindowsEdition::Win11 {
+        if self.edition == WindowsEdition::Win11 && self.snap_layouts_flyout.open {
             if let Some(wid) = self.snap_layouts_win {
-                if let Some(bounds) = self.windows.iter().find(|w| w.id == wid && !w.minimized).map(|w| w.bounds) {
-                    let (_, max_btn, _, _, _) = self.window_layout(bounds);
-                    let (hl, hz) = match self.snap_layouts_hover {
-                        Some((k, z)) => (Some(k), Some(z)),
-                        None => (None, None),
-                    };
-                    let _ = render_snap_layouts_flyout(&mut frame, true, max_btn.right(), max_btn.bottom(), hl, hz);
+                if self.windows.iter().any(|w| w.id == wid && !w.minimized && w.desktop_idx == self.active_desktop) {
+                    let fw = frame.width;
+                    let fh = frame.height;
+                    let _ = self.snap_layouts_flyout.render_rgba32(
+                        &mut frame.pixels,
+                        fw,
+                        fh,
+                        to_dwm_snap_edition(self.edition),
+                        false,
+                    );
                 }
             }
         }
@@ -29312,48 +29394,6 @@ fn live_clock_strings() -> (String, String) {
     (format!("{hour12}:{minute:02} {ampm}"), format!("{m}/{d}/{year}"))
 }
 
-fn snap_layouts_geometry(
-    surf_w: u32,
-    surf_h: u32,
-    anchor_x: i32,
-    anchor_y: i32,
-) -> (DwmRect, Vec<(SnapLayoutKind, usize, DwmRect)>) {
-    const COLS: i32 = 3;
-    const ROWS: i32 = 2;
-    const THUMB_W: i32 = 88;
-    const THUMB_H: i32 = 54;
-    const GAP: i32 = 12;
-    const PAD: i32 = 12;
-    const INNER_GAP: i32 = 4;
-
-    let popup_w = PAD * 2 + COLS * THUMB_W + (COLS - 1) * GAP;
-    let popup_h = PAD * 2 + ROWS * THUMB_H + (ROWS - 1) * GAP;
-    let max_x = (surf_w as i32 - popup_w - 4).max(0);
-    let max_y = (surf_h as i32 - popup_h - 4).max(0);
-    let px = (anchor_x - popup_w).clamp(4.min(max_x), max_x);
-    let py = (anchor_y + 4).clamp(4.min(max_y), max_y);
-    let popup = DwmRect::new(px, py, popup_w, popup_h);
-
-    let mut slots = Vec::with_capacity(18);
-    for (idx, &kind) in SnapLayoutKind::ALL.iter().enumerate() {
-        let col = (idx as i32) % COLS;
-        let row = (idx as i32) / COLS;
-        let gx = popup.x + PAD + col * (THUMB_W + GAP);
-        let gy = popup.y + PAD + row * (THUMB_H + GAP);
-        let fx_bounds = FxRect::new(gx, gy, THUMB_W, THUMB_H);
-        for (slot_idx, raw) in layout_slot_rects(kind, fx_bounds).into_iter().enumerate() {
-            let sr = DwmRect::new(
-                raw.x + INNER_GAP / 2,
-                raw.y + INNER_GAP / 2,
-                (raw.width - INNER_GAP).max(4),
-                (raw.height - INNER_GAP).max(4),
-            );
-            slots.push((kind, slot_idx, sr));
-        }
-    }
-    (popup, slots)
-}
-
 fn run_dialog_button_rects(client: DwmRect) -> (DwmRect, DwmRect, DwmRect) {
     let by = client.bottom() - 34;
     let bw = 74;
@@ -29630,6 +29670,24 @@ fn to_aero_snap_edition(ed: WindowsEdition) -> AeroSnapEdition {
         WindowsEdition::Win8 | WindowsEdition::Win81 => AeroSnapEdition::Win81,
         WindowsEdition::Win10 => AeroSnapEdition::Win10,
         WindowsEdition::Win11 => AeroSnapEdition::Win11,
+    }
+}
+
+fn to_dwm_snap_edition(ed: WindowsEdition) -> DwmSnapEdition {
+    match ed {
+        WindowsEdition::Win31 => DwmSnapEdition::Win31,
+        WindowsEdition::Win95 => DwmSnapEdition::Win95,
+        WindowsEdition::Win98 => DwmSnapEdition::Win98,
+        WindowsEdition::WinMe => DwmSnapEdition::WinMe,
+        WindowsEdition::WinNt4 => DwmSnapEdition::WinNt4,
+        WindowsEdition::Win2000 => DwmSnapEdition::Win2000,
+        WindowsEdition::WinXp => DwmSnapEdition::WinXp,
+        WindowsEdition::WinVista => DwmSnapEdition::WinVista,
+        WindowsEdition::Win7 => DwmSnapEdition::Win7,
+        WindowsEdition::Win8 => DwmSnapEdition::Win8,
+        WindowsEdition::Win81 => DwmSnapEdition::Win81,
+        WindowsEdition::Win10 => DwmSnapEdition::Win10,
+        WindowsEdition::Win11 => DwmSnapEdition::Win11,
     }
 }
 
@@ -37146,6 +37204,159 @@ mod tests {
             assert!(
                 eng.windows.iter().all(|w| w.id != win_id),
                 "{ed:?}: clicking Close in classic System Menu must close Notepad"
+            );
+        }
+    }
+
+    #[test]
+    fn win11_snap_layouts_hover_win_z_and_strict_edition_gating() {
+        // 1. Win11: Maximize-button hover opens flyout, renders Mica card, hover changes pixels,
+        //    clicking a zone snaps the window to the exact target rect, and mouse-away / Escape dismiss.
+        let mut eng = NativeWinEngine::new(WindowsEdition::Win11);
+        eng.captured_atlas = None;
+        eng.request_display_resize(1280, 720);
+        let win_id = eng.open_app(NativeAppKind::Notepad);
+        let tb_top = eng.height as i32 - eng.taskbar_height();
+
+        // Render baseline frame without flyout.
+        let mut base_frame = Vec::new();
+        eng.render(&mut base_frame);
+
+        let orig_bounds = eng.windows.iter().find(|w| w.id == win_id).unwrap().bounds;
+        let (_, max_btn, _, _, _) = eng.window_layout(orig_bounds);
+
+        // Hover over Maximize button -> flyout opens anchored below Maximize button and above taskbar.
+        eng.mouse_abs(max_btn.x + max_btn.w / 2, max_btn.y + max_btn.h / 2, 0);
+        assert!(eng.snap_layouts_flyout.open, "Win11 Maximize hover must open Snap Layouts flyout");
+        assert_eq!(eng.snap_layouts_win, Some(win_id));
+        let popup = eng.snap_layouts_flyout.popup_rect;
+        assert!(popup.w > 0 && popup.h > 0, "flyout popup_rect must be non-empty");
+        assert!(
+            popup.x >= 0 && popup.y >= 0 && popup.right() <= eng.width as i32 && popup.bottom() <= tb_top,
+            "flyout must stay inside work area above taskbar (tb_top={tb_top}): {popup:?}"
+        );
+
+        // Render with flyout open -> pixels inside popup_rect must differ from baseline.
+        let mut open_frame = Vec::new();
+        eng.render(&mut open_frame);
+        let w_u = eng.width as usize;
+        let mut card_diff = 0usize;
+        for py in popup.y..popup.bottom() {
+            for px in popup.x..popup.right() {
+                let idx = (py as usize) * w_u + (px as usize);
+                if open_frame[idx] != base_frame[idx] {
+                    card_diff += 1;
+                }
+            }
+        }
+        assert!(card_diff > 100, "Win11 Snap Layouts Mica card must render visible pixels, got {card_diff}");
+
+        // Move through the 4px bridge down into a zone -> stays open and highlights zone.
+        eng.mouse_abs(max_btn.x + max_btn.w / 2, max_btn.bottom() + 2, 0);
+        assert!(eng.snap_layouts_flyout.open, "moving through bridge must keep flyout open");
+
+        let zone = eng.snap_layouts_flyout.grids[0].zones[1]; // Split5050 right half
+        let zx = zone.preview_rect.x + zone.preview_rect.w / 2;
+        let zy = zone.preview_rect.y + zone.preview_rect.h / 2;
+        eng.mouse_abs(zx, zy, 0);
+        assert_eq!(
+            eng.snap_layouts_flyout.hovered_zone,
+            Some((zone.template, zone.zone_index)),
+            "hovering zone tile must set hovered_zone"
+        );
+
+        let mut hover_frame = Vec::new();
+        eng.render(&mut hover_frame);
+        let mut hover_diff = 0usize;
+        for py in zone.preview_rect.y..zone.preview_rect.bottom() {
+            for px in zone.preview_rect.x..zone.preview_rect.right() {
+                let idx = (py as usize) * w_u + (px as usize);
+                if hover_frame[idx] != open_frame[idx] {
+                    hover_diff += 1;
+                }
+            }
+        }
+        assert!(hover_diff > 20, "hovering a Snap Layouts zone must change rendered pixels, got {hover_diff}");
+
+        // Click zone -> snaps window to exact target_rect and closes flyout.
+        let expected_target = zone.target_rect;
+        eng.mouse_abs(zx, zy, 1);
+        eng.mouse_abs(zx, zy, 0);
+        assert!(!eng.snap_layouts_flyout.open, "clicking a zone must close flyout");
+        let snapped = eng.windows.iter().find(|w| w.id == win_id).unwrap();
+        assert_eq!(
+            snapped.bounds,
+            DwmRect::new(expected_target.x, expected_target.y, expected_target.w, expected_target.h),
+            "clicking zone must snap window to exact target_rect"
+        );
+        assert!(snapped.pre_max_bounds.is_none(), "snapped window must not remain maximized");
+
+        // Hover Maximize button again, then move far away -> flyout dismisses cleanly.
+        let (_, max_btn2, _, _, _) = eng.window_layout(snapped.bounds);
+        eng.mouse_abs(max_btn2.x + max_btn2.w / 2, max_btn2.y + max_btn2.h / 2, 0);
+        assert!(eng.snap_layouts_flyout.open);
+        eng.mouse_abs(10, 10, 0);
+        assert!(!eng.snap_layouts_flyout.open, "moving pointer away must dismiss hover-opened flyout");
+
+        // 2. Win+Z toggles flyout on Win11 and Escape dismisses it.
+        eng.key(0x5B);
+        eng.key(0x2C);
+        eng.key(0x2C | 0x80);
+        eng.key(0x5B | 0x80);
+        assert!(eng.snap_layouts_flyout.open, "Win+Z on Win11 must open Snap Layouts flyout");
+
+        // Win+Z again toggles it closed.
+        eng.key(0x5B);
+        eng.key(0x2C);
+        eng.key(0x2C | 0x80);
+        eng.key(0x5B | 0x80);
+        assert!(!eng.snap_layouts_flyout.open, "second Win+Z on Win11 must close Snap Layouts flyout");
+
+        // Open via Win+Z and dismiss via Escape.
+        eng.key(0x5B);
+        eng.key(0x2C);
+        eng.key(0x2C | 0x80);
+        eng.key(0x5B | 0x80);
+        assert!(eng.snap_layouts_flyout.open);
+        eng.key(0x01);
+        eng.key(0x01 | 0x80);
+        assert!(!eng.snap_layouts_flyout.open, "Escape must dismiss Snap Layouts flyout");
+
+        // 3. Strict non-Win11 gating: Win3.1 through Win10 must NEVER open on hover or Win+Z.
+        for ed in [
+            WindowsEdition::Win31,
+            WindowsEdition::Win95,
+            WindowsEdition::Win98,
+            WindowsEdition::WinMe,
+            WindowsEdition::WinNt4,
+            WindowsEdition::Win2000,
+            WindowsEdition::WinXp,
+            WindowsEdition::WinVista,
+            WindowsEdition::Win7,
+            WindowsEdition::Win8,
+            WindowsEdition::Win81,
+            WindowsEdition::Win10,
+        ] {
+            let mut non11 = NativeWinEngine::new(ed);
+            non11.captured_atlas = None;
+            non11.request_display_resize(1024, 768);
+            let wid = non11.open_app(NativeAppKind::Notepad);
+            let b = non11.windows.iter().find(|w| w.id == wid).unwrap().bounds;
+            let (_, mb, _, _, _) = non11.window_layout(b);
+
+            non11.mouse_abs(mb.x + mb.w / 2, mb.y + mb.h / 2, 0);
+            assert!(
+                !non11.snap_layouts_flyout.open,
+                "{ed:?}: Maximize hover must never open Snap Layouts"
+            );
+
+            non11.key(0x5B);
+            non11.key(0x2C);
+            non11.key(0x2C | 0x80);
+            non11.key(0x5B | 0x80);
+            assert!(
+                !non11.snap_layouts_flyout.open,
+                "{ed:?}: Win+Z must never open Snap Layouts"
             );
         }
     }

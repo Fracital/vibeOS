@@ -737,7 +737,7 @@ pub fn render_control_panel_rgba32(
                 align,
                 ..
             } => {
-                draw_text_5x7(&mut buf, w, h, *rect, text, *color, *align);
+                draw_text_in_rect(&mut buf, w, h, *rect, text, *color, *align);
             }
         }
     }
@@ -865,7 +865,7 @@ fn draw_icon_badge(buf: &mut [u8], w: usize, h: usize, rect: Rect, stem: &str) {
     );
 }
 
-fn draw_text_5x7(
+fn draw_text_in_rect(
     buf: &mut [u8],
     w: usize,
     _h: usize,
@@ -884,7 +884,7 @@ fn draw_text_5x7(
         TextAlign::Center => rect.x + ((rect.w - total_w) / 2).max(0),
         TextAlign::Right => (rect.right() - total_w).max(rect.x),
     };
-    let cy = rect.y + ((rect.h - 7) / 2).max(0);
+    let cy = rect.y + ((rect.h - 11) / 2).max(0);
     crate::ported::text_render::draw_text_rgba32(
         buf,
         w,

@@ -655,7 +655,7 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 			return { prevented, stopped };
 		};
 
-		// 2. Win+S/R/E/Tab/D/L/M/X/I/Arrows forward clean LWin (0xE05B) + key make/break + LWin break and preventDefault.
+		// 2. Win+S/R/E/Tab/D/L/M/X/I/Z/Arrows forward clean LWin (0xE05B) + key make/break + LWin break and preventDefault.
 		for (const [code, key, sc] of [
 			['KeyS', 's', 0x1f],
 			['KeyR', 'r', 0x13],
@@ -666,6 +666,7 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 			['KeyM', 'm', 0x32],
 			['KeyX', 'x', 0x2d],
 			['KeyI', 'i', 0x17],
+			['KeyZ', 'z', 0x2c],
 			['ArrowLeft', 'ArrowLeft', 0xe04b],
 			['ArrowRight', 'ArrowRight', 0xe04d],
 			['ArrowUp', 'ArrowUp', 0xe048],
@@ -1213,6 +1214,24 @@ test('VibeRustSession forwards Win+I and Ctrl+Shift+Escape with preventDefault, 
 		const winIUp = fireKey(onKeyUp, { code: 'KeyI', key: 'i', metaKey: true });
 		assert.equal(winIUp.prevented, true);
 		assert.equal(winIUp.stopped, true);
+		assert.deepEqual(sentMessages, []);
+
+		// Win+Z (Snap Layouts) forwards [0xE0, 0x5B, 0x2C, 0xAC, 0xE0, 0xDB] once and suppresses repeats/keyup.
+		sentMessages.length = 0;
+		const winZDown = fireKey(onKeyDown, { code: 'KeyZ', key: 'z', metaKey: true });
+		assert.equal(winZDown.prevented, true);
+		assert.equal(winZDown.stopped, true);
+		assert.deepEqual(sentMessages, [{ type: 'keys', bytes: [0xe0, 0x5b, 0x2c, 0xac, 0xe0, 0xdb] }]);
+
+		sentMessages.length = 0;
+		const winZRepeat = fireKey(onKeyDown, { code: 'KeyZ', key: 'z', metaKey: true, repeat: true });
+		assert.equal(winZRepeat.prevented, true);
+		assert.equal(winZRepeat.stopped, true);
+		assert.deepEqual(sentMessages, []);
+
+		const winZUp = fireKey(onKeyUp, { code: 'KeyZ', key: 'z', metaKey: true });
+		assert.equal(winZUp.prevented, true);
+		assert.equal(winZUp.stopped, true);
 		assert.deepEqual(sentMessages, []);
 
 		// Ctrl+Shift+Escape forwards [0x1D, 0x2A, 0x01, 0x81, 0xAA, 0x9D] once and suppresses repeats/keyup.

@@ -1707,4 +1707,60 @@ mod tests {
             ControlPanelLaunchTarget::RecompApp(RecompAppId::DiskMgmt)
         );
     }
+
+    #[test]
+    fn control_panel_uses_host_truetype_renderer_with_zero_bitmap_fallbacks() {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static DRAW_COUNT: RefCell<usize> = const { RefCell::new(0) };
+            static MEASURE_COUNT: RefCell<usize> = const { RefCell::new(0) };
+        }
+
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride_px: usize,
+            _x: i32,
+            _y: i32,
+            _text: &str,
+            _rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _max_x: i32,
+        ) {
+            DRAW_COUNT.with(|c| *c.borrow_mut() += 1);
+        }
+
+        fn mock_measure(text: &str, style: crate::ported::text_render::TextStyle) -> i32 {
+            MEASURE_COUNT.with(|c| *c.borrow_mut() += 1);
+            (text.chars().count() as f32 * style.size_px * 0.55).round() as i32
+        }
+
+        let _guard = crate::ported::text_render::install_host_text_renderer(
+            mock_draw,
+            mock_measure,
+        );
+
+        for edition in [
+            ControlPanelEdition::WinXp,
+            ControlPanelEdition::Win7,
+            ControlPanelEdition::Win10,
+            ControlPanelEdition::Win11,
+        ] {
+            DRAW_COUNT.with(|c| *c.borrow_mut() = 0);
+            MEASURE_COUNT.with(|c| *c.borrow_mut() = 0);
+            let state = ControlPanelState::new(edition);
+            let buf = render_control_panel_rgba32(&state, 800, 560);
+            assert_eq!(buf.len(), 800 * 560 * 4);
+            assert!(
+                DRAW_COUNT.with(|c| *c.borrow()) > 0,
+                "edition {:?} must invoke host draw_text_rgba32",
+                edition
+            );
+            assert!(
+                MEASURE_COUNT.with(|c| *c.borrow()) > 0,
+                "edition {:?} must invoke host measure_text_px",
+                edition
+            );
+        }
+    }
 }

@@ -447,4 +447,73 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn host_truetype_renderer_and_darcy_reed_accounts_across_fluent_settings() {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static DRAWN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+            static MEASURED: RefCell<usize> = const { RefCell::new(0) };
+        }
+
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _max_x: i32,
+        ) {
+            DRAWN.with(|d| d.borrow_mut().push(text.to_string()));
+            if x >= 0 && y >= 0 && stride_px > 0 {
+                let idx = (y as usize * stride_px + x as usize) * 4;
+                if idx + 3 < buf.len() {
+                    buf[idx..idx + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
+
+        fn mock_measure(text: &str, style: crate::ported::text_render::TextStyle) -> i32 {
+            MEASURED.with(|m| *m.borrow_mut() += 1);
+            (text.chars().count() as f32 * style.size_px * 0.55).round() as i32
+        }
+
+        let _guard = crate::ported::text_render::install_host_text_renderer(
+            mock_draw,
+            mock_measure,
+        );
+
+        let mut w11 = DisplayPersonalizationState::new(DisplayEdition::Win11);
+        DRAWN.with(|d| d.borrow_mut().clear());
+        MEASURED.with(|m| *m.borrow_mut() = 0);
+        let pers_px = render_display_personalization_rgba32(&w11, 760, 520);
+        let pers_drawn = DRAWN.with(|d| d.borrow().clone());
+        assert!(pers_drawn.iter().any(|s| s.contains("Darcy Reed")));
+        assert!(pers_drawn.iter().any(|s| s.contains("C:\\Users\\user")));
+        assert!(MEASURED.with(|m| *m.borrow()) > 0);
+
+        // Select wallpaper thumbnail and verify state + pixel change.
+        let alt_wp = w11.recent_wallpapers[1];
+        click_target(&mut w11, 760, 520, HitTarget::FluentWallpaperThumb(alt_wp));
+        let wp_px = render_display_personalization_rgba32(&w11, 760, 520);
+        assert_ne!(pers_px, wp_px);
+
+        // Navigate to Accounts and verify Darcy Reed + C:\Users\user rendered via host TrueType.
+        DRAWN.with(|d| d.borrow_mut().clear());
+        click_target(
+            &mut w11,
+            760,
+            520,
+            HitTarget::FluentSettingsCategory(ModernSettingsCategory::Accounts),
+        );
+        assert_eq!(w11.settings_category, ModernSettingsCategory::Accounts);
+        let acct_px = render_display_personalization_rgba32(&w11, 760, 520);
+        assert_ne!(wp_px, acct_px);
+        let acct_drawn = DRAWN.with(|d| d.borrow().clone());
+        assert!(acct_drawn.iter().any(|s| s.contains("Darcy Reed")));
+        assert!(acct_drawn.iter().any(|s| s.contains("C:\\Users\\user")));
+    }
 }

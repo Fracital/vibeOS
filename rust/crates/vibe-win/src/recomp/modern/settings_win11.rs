@@ -1841,6 +1841,7 @@ pub struct AccountProfile {
     pub display_name: String,
     pub email: String,
     pub role: String,
+    pub profile_path: String,
     pub avatar_initials: String,
     pub microsoft_account_linked: bool,
     pub windows_backup_enabled: bool,
@@ -1853,6 +1854,7 @@ impl Default for AccountProfile {
             display_name: "Darcy Reed".to_string(),
             email: "darcy.reed@vibeos.local".to_string(),
             role: "Administrator".to_string(),
+            profile_path: "C:\\Users\\user".to_string(),
             avatar_initials: "DR".to_string(),
             microsoft_account_linked: true,
             windows_backup_enabled: true,
@@ -2539,8 +2541,10 @@ pub enum SettingsHitTarget {
     DisplayRevertChanges,
     BrightnessDecrease,
     BrightnessIncrease,
+    BrightnessSlider(u8),
     SoundVolumeDecrease,
     SoundVolumeIncrease,
+    SoundVolumeSlider(u8),
     WindowsUpdateAction,
     ThemePreset(usize),
     AccentSwatch(usize),
@@ -2942,6 +2946,16 @@ impl Win11SettingsRecomp {
         self.rename_dialog_open = false;
         self.rename_error = None;
         self.modal_tree = None;
+    }
+
+    /// Sets System > Sound volume percentage directly (clamped 0 to 100).
+    pub fn set_sound_volume(&mut self, pct: u8) {
+        self.system.sound_volume_pct = pct.min(100);
+        if self.system.sound_volume_pct > 0 {
+            self.system.sound_muted = false;
+        }
+        self.last_status_message = format!("Volume set to {}%", self.system.sound_volume_pct);
+        self.sync_dialog_trees();
     }
 
     /// Adjusts System > Sound volume percentage (clamped 0 to 100) and unmutes on positive delta.
@@ -4407,8 +4421,12 @@ impl Win11SettingsRecomp {
                     id: IDC_SYS_CARD_ABOUT,
                     title: "Windows specifications".to_string(),
                     subtitle: format!(
-                        "{}, Version {}, OS build {}",
-                        self.system.os_edition, self.system.os_version, self.system.os_build
+                        "{}, Version {}, OS build {} | Registered to {} ({})",
+                        self.system.os_edition,
+                        self.system.os_version,
+                        self.system.os_build,
+                        self.account.display_name,
+                        self.account.profile_path
                     ),
                     value_badge: Some("Activated".to_string()),
                     toggle_state: None,
@@ -4725,8 +4743,11 @@ impl Win11SettingsRecomp {
                     id: IDC_ACCT_CARD_YOUR_INFO,
                     title: "Your info".to_string(),
                     subtitle: format!(
-                        "{} ({}) | {}",
-                        self.account.display_name, self.account.role, self.account.email
+                        "{} ({}) | {} | {}",
+                        self.account.display_name,
+                        self.account.role,
+                        self.account.email,
+                        self.account.profile_path
                     ),
                     value_badge: None,
                     toggle_state: None,
@@ -4785,9 +4806,15 @@ impl Win11SettingsRecomp {
                     id: IDC_ACCT_MSA_TOGGLE,
                     title: "Microsoft account link".to_string(),
                     subtitle: if self.account.microsoft_account_linked {
-                        format!("Signed in as {}", self.account.email)
+                        format!(
+                            "Signed in as {} ({})",
+                            self.account.email, self.account.profile_path
+                        )
                     } else {
-                        "Using a local Administrator account".to_string()
+                        format!(
+                            "Using a local Administrator account ({})",
+                            self.account.profile_path
+                        )
                     },
                     value_badge: None,
                     toggle_state: Some(self.account.microsoft_account_linked),
@@ -5491,6 +5518,12 @@ impl Win11SettingsRecomp {
                 return Some(SettingsHitTarget::DisplayRevertChanges);
             }
         }
+        if let Some(r) = layout.brightness_bar {
+            if r.contains(x, y) {
+                let pct = (((x - r.x) * 100) / r.w.max(1)).clamp(0, 100) as u8;
+                return Some(SettingsHitTarget::BrightnessSlider(pct));
+            }
+        }
         if let Some(r) = layout.brightness_dec {
             if r.contains(x, y) {
                 return Some(SettingsHitTarget::BrightnessDecrease);
@@ -5499,6 +5532,12 @@ impl Win11SettingsRecomp {
         if let Some(r) = layout.brightness_inc {
             if r.contains(x, y) {
                 return Some(SettingsHitTarget::BrightnessIncrease);
+            }
+        }
+        if let Some(r) = layout.sound_vol_bar {
+            if r.contains(x, y) {
+                let pct = (((x - r.x) * 100) / r.w.max(1)).clamp(0, 100) as u8;
+                return Some(SettingsHitTarget::SoundVolumeSlider(pct));
             }
         }
         if let Some(r) = layout.sound_vol_dec {
@@ -5597,8 +5636,16 @@ impl Win11SettingsRecomp {
             SettingsHitTarget::BrightnessIncrease => {
                 self.handle_wm_command(IDC_DISP_BRIGHTNESS_INC)
             }
+            SettingsHitTarget::BrightnessSlider(pct) => {
+                self.set_brightness(pct);
+                true
+            }
             SettingsHitTarget::SoundVolumeDecrease => self.handle_wm_command(IDC_SOUND_VOL_DEC),
             SettingsHitTarget::SoundVolumeIncrease => self.handle_wm_command(IDC_SOUND_VOL_INC),
+            SettingsHitTarget::SoundVolumeSlider(pct) => {
+                self.set_sound_volume(pct);
+                true
+            }
             SettingsHitTarget::WindowsUpdateAction => self.handle_wm_command(IDC_WU_CHECK_BTN),
             SettingsHitTarget::ThemePreset(idx) => {
                 self.apply_theme_preset(idx);
@@ -6071,6 +6118,11 @@ impl Win11SettingsRecomp {
                             None,
                             self.display.brightness_pct,
                         );
+                        let thumb_x =
+                            bar.x + (bar.w * self.display.brightness_pct as i32) / 100;
+                        let thumb_y = bar.y + bar.h / 2;
+                        fill_circle(&mut buf, w, h, thumb_x, thumb_y, 7, [0xFF, 0xFF, 0xFF, 0xFF]);
+                        fill_circle(&mut buf, w, h, thumb_x, thumb_y, 5, accent);
                     }
                     if let Some(dec) = layout.brightness_dec {
                         draw_theme_background_rgba32(
@@ -6116,6 +6168,11 @@ impl Win11SettingsRecomp {
                             TextStyle::bold(12.0),
                             bar.x - 8,
                         );
+                        let effective_vol = if self.system.sound_muted {
+                            0
+                        } else {
+                            self.system.sound_volume_pct
+                        };
                         draw_theme_background_rgba32(
                             &mut buf,
                             w,
@@ -6125,12 +6182,12 @@ impl Win11SettingsRecomp {
                             ControlState::Normal,
                             to_theme_rect(bar),
                             None,
-                            if self.system.sound_muted {
-                                0
-                            } else {
-                                self.system.sound_volume_pct
-                            },
+                            effective_vol,
                         );
+                        let thumb_x = bar.x + (bar.w * effective_vol as i32) / 100;
+                        let thumb_y = bar.y + bar.h / 2;
+                        fill_circle(&mut buf, w, h, thumb_x, thumb_y, 7, [0xFF, 0xFF, 0xFF, 0xFF]);
+                        fill_circle(&mut buf, w, h, thumb_x, thumb_y, 5, accent);
                     }
                     if let Some(dec) = layout.sound_vol_dec {
                         draw_theme_background_rgba32(
@@ -6349,9 +6406,15 @@ impl Win11SettingsRecomp {
                         hero.x + hero.w - 16,
                     );
                     let role_line = if self.account_session_locked {
-                        format!("{} | {} (Locked)", self.account.email, self.account.role)
+                        format!(
+                            "{} | {} | {} (Locked)",
+                            self.account.email, self.account.role, self.account.profile_path
+                        )
                     } else {
-                        format!("{} | {}", self.account.email, self.account.role)
+                        format!(
+                            "{} | {} | {}",
+                            self.account.email, self.account.role, self.account.profile_path
+                        )
                     };
                     draw_text_rgba32(
                         &mut buf,
@@ -7484,5 +7547,148 @@ mod tests {
             }
             prev_buf = buf;
         }
+    }
+
+    #[test]
+    fn sidebar_clicks_interactive_controls_identity_and_host_truetype_rendering() {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static DRAW_CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+            static MEASURE_CALLS: RefCell<usize> = const { RefCell::new(0) };
+        }
+
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            DRAW_CALLS.with(|c| c.borrow_mut().push(text.to_string()));
+            if x >= 0 && y >= 0 && stride_px > 0 {
+                let idx = (y as usize * stride_px + x as usize) * 4;
+                if idx + 3 < buf.len() {
+                    buf[idx..idx + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
+
+        fn mock_measure(text: &str, style: TextStyle) -> i32 {
+            MEASURE_CALLS.with(|c| *c.borrow_mut() += 1);
+            (text.chars().count() as f32 * style.size_px * 0.55).round() as i32
+        }
+
+        let _guard = crate::ported::text_render::install_host_text_renderer(
+            mock_draw,
+            mock_measure,
+        );
+
+        let mut app = Win11SettingsRecomp::new();
+        app.handle_wm_size(1024, 680);
+
+        // 1. Clicking all 11 Win11 sidebar categories switches pages and changes RGBA32 output.
+        let eleven = [
+            SettingsCategory::System,
+            SettingsCategory::Bluetooth,
+            SettingsCategory::Network,
+            SettingsCategory::Personalization,
+            SettingsCategory::Apps,
+            SettingsCategory::Accounts,
+            SettingsCategory::TimeLanguage,
+            SettingsCategory::Gaming,
+            SettingsCategory::Accessibility,
+            SettingsCategory::PrivacySecurity,
+            SettingsCategory::WindowsUpdate,
+        ];
+        let mut prev_frame = Vec::new();
+        for cat in eleven {
+            let layout = app.compute_layout(1024, 680);
+            let (_, nav_rect) = layout
+                .nav_items
+                .iter()
+                .find(|(c, _)| *c == cat)
+                .copied()
+                .expect("category present in nav rail");
+            assert!(app.handle_mouse_click(nav_rect.x + 12, nav_rect.y + 12));
+            assert_eq!(app.active_page, SettingsPage::Category(cat));
+            let frame = app.render_rgba32(1024, 680);
+            if !prev_frame.is_empty() {
+                assert_ne!(frame, prev_frame, "clicked category {:?} must change pixels", cat);
+            }
+            prev_frame = frame;
+        }
+
+        // 2. Accounts and System > About report Darcy Reed and C:\Users\user accurately.
+        assert_eq!(app.account.display_name, "Darcy Reed");
+        assert_eq!(app.account.profile_path, "C:\\Users\\user");
+        DRAW_CALLS.with(|c| c.borrow_mut().clear());
+        MEASURE_CALLS.with(|c| *c.borrow_mut() = 0);
+        app.navigate_to(SettingsPage::Category(SettingsCategory::Accounts));
+        let _ = app.render_rgba32(1024, 680);
+        let acct_drawn = DRAW_CALLS.with(|c| c.borrow().clone());
+        assert!(
+            acct_drawn.iter().any(|s| s.contains("Darcy Reed")),
+            "Accounts page must draw Darcy Reed via host TrueType renderer"
+        );
+        assert!(
+            acct_drawn.iter().any(|s| s.contains("C:\\Users\\user")),
+            "Accounts page must draw C:\\Users\\user via host TrueType renderer"
+        );
+        assert!(
+            MEASURE_CALLS.with(|c| *c.borrow()) > 0,
+            "Host measure_text_px must be invoked"
+        );
+
+        DRAW_CALLS.with(|c| c.borrow_mut().clear());
+        app.navigate_to(SettingsPage::SystemAbout);
+        let _ = app.render_rgba32(1024, 680);
+        let about_drawn = DRAW_CALLS.with(|c| c.borrow().clone());
+        assert!(
+            about_drawn.iter().any(|s| s.contains("Darcy Reed") && s.contains("C:\\Users\\user")),
+            "System > About must report Darcy Reed and C:\\Users\\user"
+        );
+
+        // 3. Interactive controls mutate state and change rendered RGBA32 output:
+        //    - Sound volume slider click
+        app.navigate_to(SettingsPage::SystemSound);
+        let before_vol = app.render_rgba32(1024, 680);
+        let sound_layout = app.compute_layout(1024, 680);
+        let vol_bar = sound_layout.sound_vol_bar.expect("sound volume slider bar");
+        assert!(app.handle_mouse_click(vol_bar.x + vol_bar.w / 4, vol_bar.y + vol_bar.h / 2));
+        assert!(app.system.sound_volume_pct <= 35);
+        let after_vol = app.render_rgba32(1024, 680);
+        assert_ne!(before_vol, after_vol);
+
+        //    - Display brightness slider click + Fluent toggle + resolution/scale dropdowns
+        app.navigate_to(SettingsPage::SystemDisplay);
+        let before_disp = app.render_rgba32(1024, 680);
+        let disp_layout = app.compute_layout(1024, 680);
+        let b_bar = disp_layout.brightness_bar.expect("brightness slider bar");
+        assert!(app.handle_mouse_click(b_bar.x + (b_bar.w * 3) / 4, b_bar.y + b_bar.h / 2));
+        let prev_res = app.display.resolution_index;
+        let prev_scale = app.display.scale_index;
+        assert!(app.handle_wm_command(IDC_DISP_RES_COMBO));
+        assert!(app.handle_wm_command(IDC_DISP_SCALE_COMBO));
+        assert_ne!(app.display.resolution_index, prev_res);
+        assert_ne!(app.display.scale_index, prev_scale);
+        let after_disp = app.render_rgba32(1024, 680);
+        assert_ne!(before_disp, after_disp);
+
+        //    - Personalization accent color swatch & dark mode toggle
+        app.navigate_to(SettingsPage::PersonalizationColors);
+        let before_col = app.render_rgba32(1024, 680);
+        let col_layout = app.compute_layout(1024, 680);
+        let (_, swatch_rect) = col_layout.accent_swatches[4];
+        assert!(app.handle_mouse_click(swatch_rect.x + 8, swatch_rect.y + 8));
+        assert_eq!(app.personalization.accent_color_index, 4);
+        let after_swatch = app.render_rgba32(1024, 680);
+        assert_ne!(before_col, after_swatch);
+        assert!(app.handle_wm_command(IDC_PERS_DARK_MODE_CHK));
+        let after_dark = app.render_rgba32(1024, 680);
+        assert_ne!(after_swatch, after_dark);
     }
 }

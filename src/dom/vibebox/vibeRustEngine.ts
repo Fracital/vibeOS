@@ -55,7 +55,7 @@ export const VIBE_CORE_MT_WASM_URL = '/vibedos-wasm/vibe-core-mt.wasm';
 // (LWin 0xE0 0x5B + key make + key break + LWin break 0xE0 0xDB) so the host OS/browser
 // does not hijack Win+S (Search), Win+R (Run), Win+E (Explorer), Win+Tab (Task View),
 // Win+D (Show Desktop), Win+L (Lock), Win+M (Minimize All), Win+X (Quick Link),
-// Win+I (Settings), or Win+Arrow (Aero Snap).
+// Win+I (Settings), Win+Z (Snap Layouts), or Win+Arrow (Aero Snap).
 export function winMetaShortcutScancode(
 	ev: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey'>
 ): number[] | null {
@@ -79,6 +79,8 @@ export function winMetaShortcutScancode(
 			return [0xe0, 0x5b, 0x2d, 0xad, 0xe0, 0xdb];
 		case 'KeyI':
 			return [0xe0, 0x5b, 0x17, 0x97, 0xe0, 0xdb];
+		case 'KeyZ':
+			return [0xe0, 0x5b, 0x2c, 0xac, 0xe0, 0xdb];
 		case 'ArrowLeft':
 			return [0xe0, 0x5b, 0xe0, 0x4b, 0xe0, 0xcb, 0xe0, 0xdb];
 		case 'ArrowRight':

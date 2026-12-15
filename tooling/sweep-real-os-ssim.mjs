@@ -219,6 +219,9 @@ const REPRESENTATIVE_APPS = [
 	{ id: 'regedit', cmd: 'regedit.exe', label: 'Registry Editor' },
 	{ id: 'cmd', cmd: 'cmd.exe', label: 'Command Prompt', allowDarkClient: true },
 	{ id: 'wordpad', cmd: 'wordpad.exe', label: 'WordPad' },
+	{ id: 'winmine', cmd: 'winmine.exe', label: 'Minesweeper' },
+	{ id: 'charmap', cmd: 'charmap.exe', label: 'Character Map' },
+	{ id: 'msinfo32', cmd: 'msinfo32.exe', label: 'System Information' },
 ];
 
 const APP_CAPTURE_DEFAULT_W = 1024;

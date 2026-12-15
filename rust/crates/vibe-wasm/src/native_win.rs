@@ -48,7 +48,9 @@ use vibe_win::ported::display_personalization::{
 	self, DisplayChangeAction, DisplayEdition, DisplayPersonalizationState,
 	DisplaySettingsSnapshot,
 };
-use vibe_win::ported::dwm_snap_anim;
+use vibe_win::ported::dwm_snap_anim::{
+	self, DwmSnapLayoutsFlyout, Rect as DwmSnapRect, WindowsEdition as DwmSnapEdition,
+};
 use vibe_win::ported::edition_app_variants::calc_variants::{
 	self, CalcEdition, HistoryPanelHit, IDC_HISTORY_TOGGLE, compute_calc_history_panel_layout,
 	compute_calc_layout, render_calc_variant_with_history_rgba32,
@@ -601,6 +603,24 @@ fn cmd_banner_lines(edition: WindowsEdition, sub: ClassicSubEdition) -> Vec<Stri
 			"(c) Microsoft Corporation. All rights reserved.".into(),
 			String::new(),
 		],
+	}
+}
+
+fn to_dwm_snap_edition(ed: WindowsEdition) -> DwmSnapEdition {
+	match ed {
+		WindowsEdition::Win31 => DwmSnapEdition::Win31,
+		WindowsEdition::Win95 => DwmSnapEdition::Win95,
+		WindowsEdition::Win98 => DwmSnapEdition::Win98,
+		WindowsEdition::WinMe => DwmSnapEdition::WinMe,
+		WindowsEdition::WinNt4 => DwmSnapEdition::WinNt4,
+		WindowsEdition::Win2000 => DwmSnapEdition::Win2000,
+		WindowsEdition::WinXp => DwmSnapEdition::WinXp,
+		WindowsEdition::WinVista => DwmSnapEdition::WinVista,
+		WindowsEdition::Win7 => DwmSnapEdition::Win7,
+		WindowsEdition::Win8 => DwmSnapEdition::Win8,
+		WindowsEdition::Win81 => DwmSnapEdition::Win81,
+		WindowsEdition::Win10 => DwmSnapEdition::Win10,
+		WindowsEdition::Win11 => DwmSnapEdition::Win11,
 	}
 }
 
@@ -3918,6 +3938,9 @@ pub struct NativeWinWasm {
 	taskbar_locked: bool,
 	pinned_taskbar_apps: Vec<WasmAppKind>,
 	alt_tab_state: Option<AltTabState>,
+	snap_layouts_win: Option<u32>,
+	snap_layouts_flyout: DwmSnapLayoutsFlyout,
+	snap_layouts_keyboard_opened: bool,
 	shutdown_dialog_open: bool,
 	find_replace_dialog: Option<FindReplaceDialogState>,
 	rename_explorer_target: Option<(u32, usize)>,
@@ -4085,6 +4108,9 @@ impl NativeWinWasm {
 			taskbar_locked: true,
 			pinned_taskbar_apps: PINNED_APPS.to_vec(),
 			alt_tab_state: None,
+			snap_layouts_win: None,
+			snap_layouts_flyout: DwmSnapLayoutsFlyout::new(),
+			snap_layouts_keyboard_opened: false,
 			shutdown_dialog_open: false,
 			find_replace_dialog: None,
 			rename_explorer_target: None,
@@ -9417,6 +9443,144 @@ impl NativeWinWasm {
 		self.dirty = true;
 	}
 
+	fn close_snap_layouts(&mut self) {
+		if self.snap_layouts_flyout.open || self.snap_layouts_win.is_some() {
+			self.snap_layouts_win = None;
+			self.snap_layouts_flyout.close();
+			self.snap_layouts_keyboard_opened = false;
+			self.dirty = true;
+		}
+	}
+
+	fn snap_work_area(&self) -> DwmSnapRect {
+		let tb_h = taskbar_height_for(self.edition);
+		let work_h = (self.height as i32 - tb_h).max(120);
+		DwmSnapRect::new(0, 0, self.width as i32, work_h)
+	}
+
+	fn toggle_snap_layouts_for_focused(&mut self) -> bool {
+		let dwm_ed = to_dwm_snap_edition(self.edition);
+		if !dwm_ed.supports_snap_layouts() {
+			self.close_snap_layouts();
+			return false;
+		}
+		if self.snap_layouts_flyout.open {
+			self.close_snap_layouts();
+			return true;
+		}
+		let Some(fid) = self.active_win_id else {
+			return false;
+		};
+		let Some((bounds, maximized)) = self
+			.windows
+			.iter()
+			.find(|w| w.id == fid && !w.minimized && w.desktop_idx == self.active_desktop)
+			.map(|w| (self.effective_bounds(w), w.maximized))
+		else {
+			return false;
+		};
+		let max_btn = self.window_chrome_metrics(bounds, maximized).max_btn;
+		let max_rect = DwmSnapRect::new(max_btn.x, max_btn.y, max_btn.w, max_btn.h);
+		if let Some(flyout) = DwmSnapLayoutsFlyout::try_open(dwm_ed, max_rect, self.snap_work_area()) {
+			self.snap_layouts_win = Some(fid);
+			self.snap_layouts_flyout = flyout;
+			self.snap_layouts_keyboard_opened = true;
+			self.dirty = true;
+			return true;
+		}
+		false
+	}
+
+	fn update_snap_layouts_hover(&mut self) {
+		let dwm_ed = to_dwm_snap_edition(self.edition);
+		if !dwm_ed.supports_snap_layouts()
+			|| self.dragging.is_some()
+			|| self.resizing.is_some()
+			|| self.dragging_icon.is_some()
+			|| self.has_active_overlay()
+		{
+			self.close_snap_layouts();
+			return;
+		}
+
+		let mx = self.pointer_x;
+		let my = self.pointer_y;
+
+		if self.snap_layouts_flyout.open {
+			if let Some(wid) = self.snap_layouts_win {
+				if let Some((bounds, maximized)) = self
+					.windows
+					.iter()
+					.find(|w| w.id == wid && !w.minimized && w.desktop_idx == self.active_desktop)
+					.map(|w| (self.effective_bounds(w), w.maximized))
+				{
+					let max_btn = self.window_chrome_metrics(bounds, maximized).max_btn;
+					let popup = self.snap_layouts_flyout.popup_rect;
+					if popup.contains(mx, my) {
+						let prev_hover = self.snap_layouts_flyout.hovered_zone;
+						self.snap_layouts_keyboard_opened = false;
+						self.snap_layouts_flyout.on_pointer_move(mx, my);
+						if self.snap_layouts_flyout.hovered_zone != prev_hover {
+							self.dirty = true;
+						}
+						return;
+					}
+					if rect_contains(max_btn, mx, my) {
+						self.snap_layouts_keyboard_opened = false;
+						if self.snap_layouts_flyout.hovered_zone.take().is_some() {
+							self.dirty = true;
+						}
+						return;
+					}
+					let max_r = max_btn.x + max_btn.w;
+					let max_b = max_btn.y + max_btn.h;
+					let bx = popup.x.min(max_btn.x);
+					let by = popup.y.min(max_btn.y);
+					let br = popup.right().max(max_r);
+					let bb = popup.bottom().max(max_b);
+					if mx >= bx && mx < br && my >= by && my < bb {
+						if self.snap_layouts_flyout.hovered_zone.take().is_some() {
+							self.dirty = true;
+						}
+						return;
+					}
+					if self.snap_layouts_keyboard_opened {
+						return;
+					}
+				}
+			}
+			self.close_snap_layouts();
+		}
+
+		let hovered_max = self
+			.windows
+			.iter()
+			.rev()
+			.find(|w| {
+				!w.minimized
+					&& w.desktop_idx == self.active_desktop
+					&& rect_contains(self.effective_bounds(w), mx, my)
+			})
+			.and_then(|w| {
+				let bounds = self.effective_bounds(w);
+				let max_btn = self.window_chrome_metrics(bounds, w.maximized).max_btn;
+				if w.resizable && rect_contains(max_btn, mx, my) {
+					Some((w.id, max_btn))
+				} else {
+					None
+				}
+			});
+		if let Some((wid, max_btn)) = hovered_max {
+			let max_rect = DwmSnapRect::new(max_btn.x, max_btn.y, max_btn.w, max_btn.h);
+			if let Some(flyout) = DwmSnapLayoutsFlyout::try_open(dwm_ed, max_rect, self.snap_work_area()) {
+				self.snap_layouts_win = Some(wid);
+				self.snap_layouts_flyout = flyout;
+				self.snap_layouts_keyboard_opened = false;
+				self.dirty = true;
+			}
+		}
+	}
+
 	fn has_active_overlay(&self) -> bool {
 		self.open_menubar.is_some()
 			|| self.context_menu.is_some()
@@ -9769,6 +9933,9 @@ impl NativeWinWasm {
 
 		self.update_tooltip_hover();
 		self.update_taskbar_preview_hover();
+		if (next_buttons & 1) == 0 {
+			self.update_snap_layouts_hover();
+		}
 
 		if (self.pointer_x != prev_x || self.pointer_y != prev_y)
 			&& (self.pointer_in_interactive_chrome(prev_x, prev_y)
@@ -10807,6 +10974,38 @@ impl NativeWinWasm {
 		}
 
 		if left_pressed {
+			if self.edition == WindowsEdition::Win11 && self.snap_layouts_flyout.open {
+				if self
+					.snap_layouts_flyout
+					.popup_rect
+					.contains(self.pointer_x, self.pointer_y)
+				{
+					self.snap_layouts_flyout
+						.on_pointer_move(self.pointer_x, self.pointer_y);
+					if let Some(target) = self.snap_layouts_flyout.commit_hovered() {
+						if let Some(wid) = self.snap_layouts_win {
+							if let Some(pos) = self.windows.iter().position(|w| w.id == wid) {
+								let mut win = self.windows.remove(pos);
+								if win.maximized {
+									win.maximized = false;
+								}
+								win.pre_snap_bounds.get_or_insert(win.bounds);
+								win.bounds = Rect::new(target.x, target.y, target.w, target.h);
+								win.anim_from = None;
+								win.invalidate_frame_cache();
+								self.windows.push(win);
+								self.active_win_id = Some(wid);
+								self.emit_exe_resize_event(wid);
+							}
+						}
+						self.close_snap_layouts();
+					}
+					self.dirty = true;
+					return true;
+				}
+				self.close_snap_layouts();
+			}
+
 			if self.shutdown_dialog_open {
 				let dw = 320;
 				let dh = 156;
@@ -13588,6 +13787,15 @@ impl NativeWinWasm {
 			}
 		}
 
+		if self.win_held && code == 0x2C {
+			if self.edition == WindowsEdition::Win11 {
+				self.close_start_menu();
+				self.toggle_snap_layouts_for_focused();
+				return true;
+			}
+			return false;
+		}
+
 		if self.win_held && matches!(code, 0x4B | 0x4D | 0x48 | 0x50) {
 			self.close_start_menu();
 			self.handle_win_arrow_snap(code);
@@ -13769,6 +13977,10 @@ impl NativeWinWasm {
 			if self.alt_tab_state.is_some() {
 				self.alt_tab_state = None;
 				self.dirty = true;
+				return true;
+			}
+			if self.snap_layouts_flyout.open {
+				self.close_snap_layouts();
 				return true;
 			}
 			if self.open_menubar.is_some() {
@@ -17738,6 +17950,26 @@ impl NativeWinWasm {
 			}
 		}
 
+		if self.edition == WindowsEdition::Win11 && self.snap_layouts_flyout.open {
+			if let Some(wid) = self.snap_layouts_win {
+				if self
+					.windows
+					.iter()
+					.any(|w| w.id == wid && !w.minimized && w.desktop_idx == self.active_desktop)
+				{
+					let fw = self.framebuffer.width;
+					let fh = self.framebuffer.height;
+					let _ = self.snap_layouts_flyout.render_rgba32(
+						&mut self.framebuffer.pixels,
+						fw,
+						fh,
+						to_dwm_snap_edition(self.edition),
+						false,
+					);
+				}
+			}
+		}
+
 		if let Some(cm) = self.context_menu.as_ref() {
 			draw_context_menu(
 				&mut self.framebuffer,
@@ -18300,6 +18532,11 @@ impl NativeWinWasm {
 			let sf = self.search_flyout_layout();
 			push_popup(&mut popup_rects, sf.panel);
 		}
+		if self.edition == WindowsEdition::Win11 && self.snap_layouts_flyout.open {
+			let r = self.snap_layouts_flyout.popup_rect;
+			push_popup(&mut popup_rects, Rect::new(r.x, r.y, r.w, r.h));
+		}
+
 		if let Some(cm) = self.context_menu.as_ref() {
 			push_popup(&mut popup_rects, cm.rect());
 		}
@@ -18635,6 +18872,7 @@ impl NativeWinWasm {
 		self.start_hover_right = None;
 		self.context_menu = None;
 		self.alt_tab_state = None;
+		self.close_snap_layouts();
 		self.shutdown_dialog_open = false;
 		self.find_replace_dialog = None;
 		self.rename_explorer_target = None;
@@ -31809,6 +32047,151 @@ mod tests {
 			assert!(
 				host.windows.iter().all(|w| w.id != win_id),
 				"{ed:?}: clicking Close in classic System Menu must close Notepad"
+			);
+		}
+	}
+
+	#[test]
+	fn win11_snap_layouts_hover_win_z_and_strict_edition_gating() {
+		// 1. Win11: Maximize-button hover opens flyout, renders Mica card, hover changes pixels,
+		//    clicking a zone snaps the window to exact target rect, and mouse-away / Escape dismiss.
+		let mut host = NativeWinWasm::new(WindowsEdition::Win11, 1280, 720);
+		let win_id = host.launch_app(WasmAppKind::Notepad);
+		let tb_top = host.height as i32 - taskbar_height_for(WindowsEdition::Win11);
+
+		host.render_internal();
+		let base_pixels = host.framebuffer.pixels.clone();
+
+		let orig_bounds = host.windows.iter().find(|w| w.id == win_id).unwrap().bounds;
+		let max_btn = host.window_chrome_metrics(orig_bounds, false).max_btn;
+
+		// Hover Maximize button -> opens flyout anchored below Maximize button and above taskbar.
+		host.handle_mouse(max_btn.x + max_btn.w / 2, max_btn.y + max_btn.h / 2, 0);
+		assert!(host.snap_layouts_flyout.open, "Win11 Maximize hover must open Snap Layouts flyout");
+		assert_eq!(host.snap_layouts_win, Some(win_id));
+		let popup = host.snap_layouts_flyout.popup_rect;
+		assert!(popup.w > 0 && popup.h > 0, "flyout popup_rect must be non-empty");
+		assert!(
+			popup.x >= 0 && popup.y >= 0 && popup.right() <= host.width as i32 && popup.bottom() <= tb_top,
+			"flyout must stay inside work area above taskbar (tb_top={tb_top}): {popup:?}"
+		);
+
+		host.render_internal();
+		let open_pixels = host.framebuffer.pixels.clone();
+		let w_u = host.width as usize;
+		let mut card_diff = 0usize;
+		for py in popup.y..popup.bottom() {
+			for px in popup.x..popup.right() {
+				let off = ((py as usize) * w_u + (px as usize)) * 4;
+				if open_pixels[off..off + 3] != base_pixels[off..off + 3] {
+					card_diff += 1;
+				}
+			}
+		}
+		assert!(card_diff > 100, "Win11 Snap Layouts Mica card must render visible pixels, got {card_diff}");
+
+		// Move through the 4px bridge into a zone -> stays open and highlights zone.
+		host.handle_mouse(max_btn.x + max_btn.w / 2, max_btn.y + max_btn.h + 2, 0);
+		assert!(host.snap_layouts_flyout.open, "moving through bridge must keep flyout open");
+
+		let zone = host.snap_layouts_flyout.grids[0].zones[1]; // Split5050 right half
+		let zx = zone.preview_rect.x + zone.preview_rect.w / 2;
+		let zy = zone.preview_rect.y + zone.preview_rect.h / 2;
+		host.handle_mouse(zx, zy, 0);
+		assert_eq!(
+			host.snap_layouts_flyout.hovered_zone,
+			Some((zone.template, zone.zone_index)),
+			"hovering zone tile must set hovered_zone"
+		);
+
+		host.render_internal();
+		let hover_pixels = host.framebuffer.pixels.clone();
+		let mut hover_diff = 0usize;
+		for py in zone.preview_rect.y..zone.preview_rect.bottom() {
+			for px in zone.preview_rect.x..zone.preview_rect.right() {
+				let off = ((py as usize) * w_u + (px as usize)) * 4;
+				if hover_pixels[off..off + 3] != open_pixels[off..off + 3] {
+					hover_diff += 1;
+				}
+			}
+		}
+		assert!(hover_diff > 20, "hovering a Snap Layouts zone must change rendered pixels, got {hover_diff}");
+
+		// Click zone -> snaps window to exact target_rect and closes flyout.
+		let expected_target = zone.target_rect;
+		host.handle_mouse(zx, zy, 1);
+		host.handle_mouse(zx, zy, 0);
+		assert!(!host.snap_layouts_flyout.open, "clicking a zone must close flyout");
+		let snapped = host.windows.iter().find(|w| w.id == win_id).unwrap();
+		assert_eq!(
+			snapped.bounds,
+			Rect::new(expected_target.x, expected_target.y, expected_target.w, expected_target.h),
+			"clicking zone must snap window to exact target_rect"
+		);
+		assert!(!snapped.maximized, "snapped window must not remain maximized");
+
+		// Hover Maximize button again, then move far away -> dismisses flyout cleanly.
+		let max_btn2 = host.window_chrome_metrics(snapped.bounds, snapped.maximized).max_btn;
+		host.handle_mouse(max_btn2.x + max_btn2.w / 2, max_btn2.y + max_btn2.h / 2, 0);
+		assert!(host.snap_layouts_flyout.open);
+		host.handle_mouse(10, 10, 0);
+		assert!(!host.snap_layouts_flyout.open, "moving pointer away must dismiss hover-opened flyout");
+
+		// 2. Win+Z toggles flyout on Win11 and Escape dismisses it.
+		host.handle_key(0x5B, true);
+		host.handle_key(0x2C, true);
+		host.handle_key(0x2C, false);
+		host.handle_key(0x5B, false);
+		assert!(host.snap_layouts_flyout.open, "Win+Z on Win11 must open Snap Layouts flyout");
+
+		host.handle_key(0x5B, true);
+		host.handle_key(0x2C, true);
+		host.handle_key(0x2C, false);
+		host.handle_key(0x5B, false);
+		assert!(!host.snap_layouts_flyout.open, "second Win+Z on Win11 must close Snap Layouts flyout");
+
+		host.handle_key(0x5B, true);
+		host.handle_key(0x2C, true);
+		host.handle_key(0x2C, false);
+		host.handle_key(0x5B, false);
+		assert!(host.snap_layouts_flyout.open);
+		host.handle_key(0x01, true);
+		host.handle_key(0x01, false);
+		assert!(!host.snap_layouts_flyout.open, "Escape must dismiss Snap Layouts flyout");
+
+		// 3. Strict non-Win11 gating: Win3.1 through Win10 must NEVER open on hover or Win+Z.
+		for ed in [
+			WindowsEdition::Win31,
+			WindowsEdition::Win95,
+			WindowsEdition::Win98,
+			WindowsEdition::WinMe,
+			WindowsEdition::WinNt4,
+			WindowsEdition::Win2000,
+			WindowsEdition::WinXp,
+			WindowsEdition::WinVista,
+			WindowsEdition::Win7,
+			WindowsEdition::Win8,
+			WindowsEdition::Win81,
+			WindowsEdition::Win10,
+		] {
+			let mut non11 = NativeWinWasm::new(ed, 1024, 768);
+			let wid = non11.launch_app(WasmAppKind::Notepad);
+			let w = non11.windows.iter().find(|w| w.id == wid).unwrap();
+			let mb = non11.window_chrome_metrics(w.bounds, w.maximized).max_btn;
+
+			non11.handle_mouse(mb.x + mb.w / 2, mb.y + mb.h / 2, 0);
+			assert!(
+				!non11.snap_layouts_flyout.open,
+				"{ed:?}: Maximize hover must never open Snap Layouts"
+			);
+
+			non11.handle_key(0x5B, true);
+			non11.handle_key(0x2C, true);
+			non11.handle_key(0x2C, false);
+			non11.handle_key(0x5B, false);
+			assert!(
+				!non11.snap_layouts_flyout.open,
+				"{ed:?}: Win+Z must never open Snap Layouts"
 			);
 		}
 	}

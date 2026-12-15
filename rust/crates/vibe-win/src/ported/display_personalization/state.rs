@@ -1533,8 +1533,13 @@ impl DisplayPersonalizationState {
                 } else {
                     FluentAppMode::Light
                 };
-                if self.draft.fluent_mode != next_mode {
+                let next_accent =
+                    self.win10_settings.accent_color_index % FLUENT_ACCENT_SWATCHES.len();
+                if self.draft.fluent_mode != next_mode
+                    || self.draft.fluent_accent_index != next_accent
+                {
                     self.draft.fluent_mode = next_mode;
+                    self.draft.fluent_accent_index = next_accent;
                     self.refresh_dirty();
                     return self.apply();
                 }
@@ -1549,8 +1554,13 @@ impl DisplayPersonalizationState {
                 } else {
                     FluentAppMode::Light
                 };
-                if self.draft.fluent_mode != next_mode {
+                let next_accent = self.win11_settings.personalization.accent_color_index
+                    % FLUENT_ACCENT_SWATCHES.len();
+                if self.draft.fluent_mode != next_mode
+                    || self.draft.fluent_accent_index != next_accent
+                {
                     self.draft.fluent_mode = next_mode;
+                    self.draft.fluent_accent_index = next_accent;
                     self.refresh_dirty();
                     return self.apply();
                 }

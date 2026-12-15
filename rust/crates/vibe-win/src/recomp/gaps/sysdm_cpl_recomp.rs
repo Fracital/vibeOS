@@ -3496,7 +3496,7 @@ pub struct SysdmConfig {
 impl Default for SysdmConfig {
     fn default() -> Self {
         Self {
-            registered_owner: "User".to_string(),
+            registered_owner: "Darcy Reed".to_string(),
             registered_org: "vibeOS".to_string(),
             product_id: "55274-640-2673064-23950".to_string(),
             cpu_brand: "Intel(R) Pentium(R) 4 CPU".to_string(),
@@ -3521,8 +3521,12 @@ impl Default for SysdmConfig {
                     max_mb: 1536,
                 },
             }],
-            user_name: "Administrator".to_string(),
+            user_name: "Darcy Reed".to_string(),
             user_vars: vec![
+                EnvVarRecord {
+                    name: "USERPROFILE".to_string(),
+                    value: "C:\\Users\\user".to_string(),
+                },
                 EnvVarRecord {
                     name: "TEMP".to_string(),
                     value: "%USERPROFILE%\\Local Settings\\Temp".to_string(),
@@ -3586,7 +3590,7 @@ impl Default for SysdmConfig {
             hw_profile_wait_forever: false,
             hw_profile_wait_seconds: 30,
             user_profiles: vec![UserProfileEntry {
-                account_name: "VIBEOS-PC\\Administrator".to_string(),
+                account_name: "VIBEOS-PC\\Darcy Reed (C:\\Users\\user)".to_string(),
                 size_kb: 24_576,
                 profile_type: UserProfileType::Local,
                 status: UserProfileType::Local,
@@ -5811,5 +5815,18 @@ mod tests {
         let (size, rgba) = sheet.render_active_rgba32([0xD4, 0xD0, 0xC8, 0xFF]);
         assert!(size.w > 0 && size.h > 0);
         assert_eq!(rgba.len(), (size.w as usize) * (size.h as usize) * 4);
+    }
+
+    #[test]
+    fn sysdm_default_identity_reports_darcy_reed_and_user_profile_path() {
+        let cfg = SysdmConfig::default();
+        assert_eq!(cfg.registered_owner, "Darcy Reed");
+        assert_eq!(cfg.user_name, "Darcy Reed");
+        assert!(cfg
+            .user_vars
+            .iter()
+            .any(|v| v.name == "USERPROFILE" && v.value == "C:\\Users\\user"));
+        assert!(cfg.user_profiles[0].account_name.contains("Darcy Reed"));
+        assert!(cfg.user_profiles[0].account_name.contains("C:\\Users\\user"));
     }
 }

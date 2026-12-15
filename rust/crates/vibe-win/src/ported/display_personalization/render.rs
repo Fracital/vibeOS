@@ -2041,12 +2041,16 @@ fn build_fluent_settings(
         });
         calls.push(DrawCall::Text {
             rect: Rect::new(44, 24, nav_w - 50, 12),
-            text: "Local Account".to_string(),
+            text: "C:\\Users\\user".to_string(),
             color: muted,
             font_size: 9,
             bold: false,
             underline: false,
             align: TextAlign::Left,
+        });
+        hits.push(HitRegion {
+            rect: Rect::new(8, 6, nav_w - 16, 34),
+            target: HitTarget::FluentSettingsCategory(ModernSettingsCategory::Accounts),
         });
         46
     } else {

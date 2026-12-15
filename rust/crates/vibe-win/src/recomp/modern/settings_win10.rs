@@ -112,6 +112,9 @@ pub const IDC_SYS_SCALE_COMBO: u32 = 1204;
 pub const IDC_SYS_RESOLUTION_COMBO: u32 = 1205;
 pub const IDC_SYS_FOCUS_ASSIST: u32 = 1206;
 pub const IDC_SYS_SLEEP_CYCLE: u32 = 1207;
+pub const IDC_SYS_SOUND_MUTE: u32 = 1208;
+pub const IDC_SYS_SOUND_VOL_DOWN: u32 = 1209;
+pub const IDC_SYS_SOUND_VOL_UP: u32 = 1210;
 
 // Devices page control IDs
 pub const IDC_DEV_BLUETOOTH_TOGGLE: u32 = 1300;
@@ -926,7 +929,7 @@ const ACCOUNTS_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: IDC_ACCT_DISPLAY_NAME,
         class_name: "STATIC",
-        text: "User",
+        text: "Darcy Reed",
         style: WS_CHILD | WS_VISIBLE | SS_LEFT,
         ex_style: 0,
         x: 16,
@@ -1893,9 +1896,14 @@ pub struct SettingsWin10Recomp {
     pub app_filter: String,
     pub app_sort: AppSortOrder,
 
+    // System settings
+    pub sound_volume_pct: u8,
+    pub sound_muted: bool,
+
     // Accounts settings
     pub user_name: String,
     pub account_email: String,
+    pub profile_path: String,
     pub is_admin: bool,
     pub signed_in_msa: bool,
     pub windows_hello_pin: bool,
@@ -2011,8 +2019,12 @@ impl SettingsWin10Recomp {
             app_filter: String::new(),
             app_sort: AppSortOrder::Name,
 
-            user_name: "Administrator".to_string(),
-            account_email: "local@vibeos.internal".to_string(),
+            sound_volume_pct: 72,
+            sound_muted: false,
+
+            user_name: "Darcy Reed".to_string(),
+            account_email: "darcy.reed@vibeos.local".to_string(),
+            profile_path: "C:\\Users\\user".to_string(),
             is_admin: true,
             signed_in_msa: false,
             windows_hello_pin: true,
@@ -2320,6 +2332,28 @@ impl SettingsWin10Recomp {
                     format!("Resolution: {}", DISPLAY_RESOLUTIONS[self.resolution_index]);
                 true
             }
+            IDC_SYS_SOUND_MUTE => {
+                self.sound_muted = !self.sound_muted;
+                self.status_message = if self.sound_muted {
+                    "Sound muted".to_string()
+                } else {
+                    format!("Sound unmuted ({}%)", self.sound_volume_pct)
+                };
+                true
+            }
+            IDC_SYS_SOUND_VOL_DOWN => {
+                self.sound_volume_pct = self.sound_volume_pct.saturating_sub(10);
+                self.status_message = format!("Volume {}%", self.sound_volume_pct);
+                true
+            }
+            IDC_SYS_SOUND_VOL_UP => {
+                self.sound_volume_pct = (self.sound_volume_pct.saturating_add(10)).min(100);
+                if self.sound_volume_pct > 0 {
+                    self.sound_muted = false;
+                }
+                self.status_message = format!("Volume {}%", self.sound_volume_pct);
+                true
+            }
             IDC_SYS_FOCUS_ASSIST => {
                 self.focus_assist = !self.focus_assist;
                 true
@@ -2512,7 +2546,7 @@ impl SettingsWin10Recomp {
             IDC_ACCT_SIGNIN_MSA => {
                 self.signed_in_msa = !self.signed_in_msa;
                 self.account_email = if self.signed_in_msa {
-                    "vida@outlook.com".to_string()
+                    "darcy.reed@vibeos.local".to_string()
                 } else {
                     "local@vibeos.internal".to_string()
                 };
@@ -2786,15 +2820,25 @@ impl SettingsWin10Recomp {
 
     fn category_interactive_controls(&self, cat: SettingsCategory) -> Vec<u32> {
         match cat {
-            SettingsCategory::System => vec![
-                IDC_SYS_NIGHT_LIGHT,
-                IDC_SYS_BRIGHTNESS_DOWN,
-                IDC_SYS_BRIGHTNESS_UP,
-                IDC_SYS_SCALE_COMBO,
-                IDC_SYS_RESOLUTION_COMBO,
-                IDC_SYS_FOCUS_ASSIST,
-                IDC_SYS_SLEEP_CYCLE,
-            ],
+            SettingsCategory::System => {
+                if self.active_subpage == SettingsSubPage::Sound {
+                    vec![
+                        IDC_SYS_SOUND_MUTE,
+                        IDC_SYS_SOUND_VOL_DOWN,
+                        IDC_SYS_SOUND_VOL_UP,
+                    ]
+                } else {
+                    vec![
+                        IDC_SYS_NIGHT_LIGHT,
+                        IDC_SYS_BRIGHTNESS_DOWN,
+                        IDC_SYS_BRIGHTNESS_UP,
+                        IDC_SYS_SCALE_COMBO,
+                        IDC_SYS_RESOLUTION_COMBO,
+                        IDC_SYS_FOCUS_ASSIST,
+                        IDC_SYS_SLEEP_CYCLE,
+                    ]
+                }
+            }
             SettingsCategory::Devices => vec![
                 IDC_DEV_BLUETOOTH_TOGGLE,
                 IDC_DEV_ADD_BLUETOOTH,
@@ -2996,11 +3040,11 @@ impl SettingsWin10Recomp {
             SettingsView::Category(SettingsCategory::Accounts) => {
                 tree.set_dlg_item_text(IDC_ACCT_DISPLAY_NAME, self.user_name.clone());
                 let role = if self.signed_in_msa {
-                    format!("Microsoft account ({})", self.account_email)
+                    format!("Microsoft account ({}) | {}", self.account_email, self.profile_path)
                 } else if self.is_admin {
-                    "Local Account, Administrator".to_string()
+                    format!("Local Account, Administrator | {}", self.profile_path)
                 } else {
-                    "Local Account, Standard User".to_string()
+                    format!("Local Account, Standard User | {}", self.profile_path)
                 };
                 tree.set_dlg_item_text(IDC_ACCT_ROLE_LABEL, role);
                 set_checked(&mut tree, IDC_ACCT_HELLO_PIN, self.windows_hello_pin);
@@ -3318,7 +3362,7 @@ impl SettingsWin10Recomp {
                     layout.content_rect.x + layout.content_rect.w,
                 );
 
-                // Progress bar for System brightness or Windows Update
+                // Progress bar / profile summary in content footer
                 if cat == SettingsCategory::System {
                     let bar = PxRect {
                         x: layout.content_rect.x,
@@ -3327,16 +3371,69 @@ impl SettingsWin10Recomp {
                         w: 260.min(layout.content_rect.w),
                         h: 16,
                     };
-                    draw_theme_background_rgba32(
+                    if self.active_subpage == SettingsSubPage::Sound {
+                        let vol = if self.sound_muted { 0 } else { self.sound_volume_pct };
+                        draw_theme_background_rgba32(
+                            &mut buf,
+                            w,
+                            h,
+                            ThemeEra::Win10Fluent,
+                            ThemePart::ProgressBar,
+                            ControlState::Normal,
+                            to_theme_rect(bar),
+                            Some("Master volume"),
+                            vol,
+                        );
+                    } else if self.active_subpage == SettingsSubPage::About {
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            bar.x,
+                            bar.y,
+                            &format!(
+                                "Registered owner: {} ({})",
+                                self.user_name, self.profile_path
+                            ),
+                            fg,
+                            TextStyle::regular(12.0),
+                            layout.content_rect.x + layout.content_rect.w,
+                        );
+                    } else {
+                        draw_theme_background_rgba32(
+                            &mut buf,
+                            w,
+                            h,
+                            ThemeEra::Win10Fluent,
+                            ThemePart::ProgressBar,
+                            ControlState::Normal,
+                            to_theme_rect(bar),
+                            Some("Brightness"),
+                            self.brightness_pct,
+                        );
+                    }
+                } else if cat == SettingsCategory::Accounts {
+                    let info_y = (layout.content_rect.y + layout.content_rect.h - 36)
+                        .max(layout.content_rect.y + 40);
+                    let role_str = if self.signed_in_msa {
+                        format!(
+                            "{} | Microsoft account ({}) | {}",
+                            self.user_name, self.account_email, self.profile_path
+                        )
+                    } else {
+                        format!(
+                            "{} | Local Account, Administrator | {}",
+                            self.user_name, self.profile_path
+                        )
+                    };
+                    draw_text_rgba32(
                         &mut buf,
                         w,
-                        h,
-                        ThemeEra::Win10Fluent,
-                        ThemePart::ProgressBar,
-                        ControlState::Normal,
-                        to_theme_rect(bar),
-                        Some("Brightness"),
-                        self.brightness_pct,
+                        layout.content_rect.x,
+                        info_y,
+                        &role_str,
+                        fg,
+                        TextStyle::bold(12.0),
+                        layout.content_rect.x + layout.content_rect.w,
                     );
                 } else if cat == SettingsCategory::UpdateSecurity {
                     let bar = PxRect {
@@ -3518,6 +3615,17 @@ impl SettingsWin10Recomp {
                 };
                 (ThemePart::Button, false, lbl)
             }
+            IDC_SYS_SOUND_MUTE => (ThemePart::CheckBox, self.sound_muted, "Mute audio".into()),
+            IDC_SYS_SOUND_VOL_DOWN => (
+                ThemePart::Button,
+                false,
+                format!("Volume - ({}%)", self.sound_volume_pct),
+            ),
+            IDC_SYS_SOUND_VOL_UP => (
+                ThemePart::Button,
+                false,
+                format!("Volume + ({}%)", self.sound_volume_pct),
+            ),
             IDC_DEV_BLUETOOTH_TOGGLE => (
                 ThemePart::CheckBox,
                 self.bluetooth_enabled,
@@ -4116,5 +4224,80 @@ mod tests {
         assert!(app.night_light);
         let fb_after = app.render_fluent_rgba32(800, 600);
         assert_ne!(fb_before, fb_after);
+    }
+
+    #[test]
+    fn darcy_reed_identity_sound_controls_and_host_truetype_rendering() {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static DRAWN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+            static MEASURED: RefCell<usize> = const { RefCell::new(0) };
+        }
+
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            DRAWN.with(|d| d.borrow_mut().push(text.to_string()));
+            if x >= 0 && y >= 0 && stride_px > 0 {
+                let idx = (y as usize * stride_px + x as usize) * 4;
+                if idx + 3 < buf.len() {
+                    buf[idx..idx + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
+
+        fn mock_measure(text: &str, style: TextStyle) -> i32 {
+            MEASURED.with(|m| *m.borrow_mut() += 1);
+            (text.chars().count() as f32 * style.size_px * 0.55).round() as i32
+        }
+
+        let _guard = crate::ported::text_render::install_host_text_renderer(
+            mock_draw,
+            mock_measure,
+        );
+
+        let mut app = SettingsWin10Recomp::new();
+        assert_eq!(app.user_name, "Darcy Reed");
+        assert_eq!(app.profile_path, "C:\\Users\\user");
+
+        // Render Home and verify host TrueType draw + measure are invoked.
+        DRAWN.with(|d| d.borrow_mut().clear());
+        MEASURED.with(|m| *m.borrow_mut() = 0);
+        let home_fb = app.render_fluent_rgba32(800, 600);
+        assert!(!DRAWN.with(|d| d.borrow().is_empty()));
+        assert!(MEASURED.with(|m| *m.borrow()) > 0);
+
+        // Render Accounts and verify Darcy Reed and C:\Users\user are rendered via host TrueType.
+        DRAWN.with(|d| d.borrow_mut().clear());
+        app.open_category(SettingsCategory::Accounts);
+        let acct_fb = app.render_fluent_rgba32(800, 600);
+        assert_ne!(home_fb, acct_fb);
+        let acct_text = DRAWN.with(|d| d.borrow().clone());
+        assert!(acct_text.iter().any(|s| s.contains("Darcy Reed")));
+        assert!(acct_text.iter().any(|s| s.contains("C:\\Users\\user")));
+
+        // Render System > About and verify Darcy Reed and C:\Users\user.
+        DRAWN.with(|d| d.borrow_mut().clear());
+        app.navigate_uri("ms-settings:about");
+        let _ = app.render_fluent_rgba32(800, 600);
+        let about_text = DRAWN.with(|d| d.borrow().clone());
+        assert!(about_text.iter().any(|s| s.contains("Darcy Reed") && s.contains("C:\\Users\\user")));
+
+        // Sound subpage volume controls mutate state and change rendered pixels.
+        app.navigate_uri("ms-settings:sound");
+        let vol_before = app.render_fluent_rgba32(800, 600);
+        assert_eq!(app.sound_volume_pct, 72);
+        assert!(app.handle_command(IDC_SYS_SOUND_VOL_DOWN));
+        assert_eq!(app.sound_volume_pct, 62);
+        let vol_after = app.render_fluent_rgba32(800, 600);
+        assert_ne!(vol_before, vol_after);
     }
 }
