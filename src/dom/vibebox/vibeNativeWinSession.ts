@@ -74,7 +74,7 @@ interface VibeOsReplayGlobal {
 const GUEST_PERSIST_DEBOUNCE_MS = 400;
 const GUEST_NOTEPAD_DRAFT_PATH = 'notepad/unsaved.txt';
 const SHUTDOWN_AUDIO_DISPOSE_DELAY_MS = 1200;
-const WALLPAPER_FRAME1_TIMEOUT_MS = 350;
+const WALLPAPER_FRAME1_TIMEOUT_MS = 600;
 const VBS2_MAGIC_0 = 0x56; // 'V'
 const VBS2_MAGIC_1 = 0x42; // 'B'
 const VBS2_MAGIC_2 = 0x53; // 'S'
@@ -459,6 +459,9 @@ export function resolveCatalogHostLaunchId(
 	return trimmed;
 }
 
+// Visual-style 9-slice part IDs matching rust/crates/vibe-wasm/src/native_win.rs (0..=8).
+// Exact parity with vibe-wasm prevents push-button sprites from colliding with
+// Start button or taskbar background slots on WinXP, Win8.1, Win10, and Win11.
 export const MSSTYLES_PART_TASKBAR_STRIP = 0;
 export const MSSTYLES_PART_START_BUTTON = 1;
 export const MSSTYLES_PART_PUSH_BUTTON = 2;
@@ -468,6 +471,15 @@ export const MSSTYLES_PART_WINDOW_CAPTION = 5;
 export const MSSTYLES_PART_TASKBAND_ITEM = 6;
 export const MSSTYLES_PART_START_BUTTON_HOVER = 7;
 export const MSSTYLES_PART_START_BUTTON_PRESSED = 8;
+
+// Semantic aliases mapped to the exact vibe-wasm ABI part IDs above.
+export const MSSTYLES_PART_TASKBAR_BG = MSSTYLES_PART_TASKBAR_STRIP;
+export const MSSTYLES_PART_START_BUTTON_NORMAL = MSSTYLES_PART_START_BUTTON;
+export const MSSTYLES_PART_START_BUTTON_HOT = MSSTYLES_PART_START_BUTTON_HOVER;
+export const MSSTYLES_PART_TASKBAND_BTN_NORMAL = MSSTYLES_PART_TASKBAND_ITEM;
+export const MSSTYLES_PART_PUSHBUTTON_NORMAL = MSSTYLES_PART_PUSH_BUTTON;
+export const MSSTYLES_PART_PUSHBUTTON_HOT = MSSTYLES_PART_PUSH_BUTTON_HOVER;
+export const MSSTYLES_PART_PUSHBUTTON_PRESSED = MSSTYLES_PART_PUSH_BUTTON_PRESSED;
 
 export interface MsstylesManifestPart {
 	file: string;
@@ -557,32 +569,27 @@ export function msstylesPartSpecsForEdition(editionId: number, manifest: Msstyle
 
 	// Taskbar strip 9-slice part.
 	pushPart(
-		MSSTYLES_PART_TASKBAR_STRIP,
+		MSSTYLES_PART_TASKBAR_BG,
 		'taskbar-strip',
 		parts?.['taskbar-bottom'] ?? parts?.['taskbar-basic-bottom']
 	);
 
-	// Start button / orb 9-slice parts.
-	pushPart(
-		MSSTYLES_PART_START_BUTTON,
-		'start-button',
-		aeroParts?.['start-orb-normal'] ?? parts?.['startpanel-top']
-	);
-	pushPart(MSSTYLES_PART_START_BUTTON_HOVER, 'start-button-hover', aeroParts?.['start-orb-hover']);
+	// Start button / orb 9-slice parts (Win7/Vista Aero orb only; never map
+	// startpanel-top or push-button sprites onto the Start button slot).
+	pushPart(MSSTYLES_PART_START_BUTTON_NORMAL, 'start-button', aeroParts?.['start-orb-normal']);
+	pushPart(MSSTYLES_PART_START_BUTTON_HOT, 'start-button-hover', aeroParts?.['start-orb-hover']);
 	pushPart(MSSTYLES_PART_START_BUTTON_PRESSED, 'start-button-pressed', aeroParts?.['start-orb-pressed']);
 
-	// Push button 9-slice parts (multi-state strip or per-state sprites).
-	pushPart(
-		MSSTYLES_PART_PUSH_BUTTON,
-		'push-button',
-		parts?.['button-push'] ?? parts?.['button-normal']
-	);
-	pushPart(MSSTYLES_PART_PUSH_BUTTON_HOVER, 'push-button-hover', parts?.['button-hover']);
-	pushPart(MSSTYLES_PART_PUSH_BUTTON_PRESSED, 'push-button-pressed', parts?.['button-pressed']);
+	// Taskband button 9-slice part when available for the edition.
+	pushPart(MSSTYLES_PART_TASKBAND_BTN_NORMAL, 'taskband-item', parts?.['taskband-item']);
 
-	// Window caption and taskband button 9-slice parts when available for the edition.
-	pushPart(MSSTYLES_PART_WINDOW_CAPTION, 'window-caption', parts?.['window-caption']);
-	pushPart(MSSTYLES_PART_TASKBAND_ITEM, 'taskband-item', parts?.['taskband-item']);
+	// Push button 9-slice parts (single-state sprites only; skip multi-frame strips).
+	const singlePushButton =
+		parts?.['button-normal'] ??
+		(parts?.['button-push'] && (parts['button-push'].imageCount ?? 1) === 1 ? parts['button-push'] : undefined);
+	pushPart(MSSTYLES_PART_PUSHBUTTON_NORMAL, 'push-button', singlePushButton);
+	pushPart(MSSTYLES_PART_PUSHBUTTON_HOT, 'push-button-hover', parts?.['button-hover']);
+	pushPart(MSSTYLES_PART_PUSHBUTTON_PRESSED, 'push-button-pressed', parts?.['button-pressed']);
 
 	return specs;
 }
@@ -737,13 +744,17 @@ export function iconSpecsForEdition(editionId: number): NativeIconSpec[] {
 			maxW: 54,
 			maxH: 54,
 		},
-		{
-			iconId: 24,
-			name: 'start-flag',
-			urls: uniq([p(slug, 'start-flag.png'), p('win2k', 'start-flag.png'), p('win95', 'start-flag.png')]),
-			maxW: 48,
-			maxH: 48,
-		},
+		...(isClassic32 || isWin31
+			? [
+					{
+						iconId: 24,
+						name: 'start-flag',
+						urls: uniq([p(slug, 'start-flag.png'), p('win2k', 'start-flag.png'), p('win95', 'start-flag.png')]),
+						maxW: 48,
+						maxH: 48,
+					},
+				]
+			: []),
 		{
 			iconId: 25,
 			name: 'about-banner',
@@ -1572,11 +1583,14 @@ function decodeImageRgba(url: string, maxW: number, maxH: number): Promise<Decod
 	});
 }
 
-function loadWallpaperRgba(url: string): Promise<DecodedRgbaImage | null> {
-	let p = cachedWallpapers.get(url);
+function loadWallpaperRgba(url: string, targetW = 1280, targetH = 720): Promise<DecodedRgbaImage | null> {
+	const maxW = Math.max(1280, Math.min(2560, Math.round(targetW)));
+	const maxH = Math.max(720, Math.min(2560, Math.round(targetH)));
+	const key = `${url}@${maxW}x${maxH}`;
+	let p = cachedWallpapers.get(key);
 	if (p) return p;
-	p = decodeImageRgba(url, 1280, 720);
-	cachedWallpapers.set(url, p);
+	p = decodeImageRgba(url, maxW, maxH);
+	cachedWallpapers.set(key, p);
 	return p;
 }
 
@@ -1767,6 +1781,8 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 	private lastWasmVolume: number | null = null;
 	private lastWasmMuted: boolean | null = null;
 	private wallpaperUploadSeq = 0;
+	private activeWallpaperUrl: string | null = null;
+	private activeWallpaperImage: DecodedRgbaImage | null = null;
 	private startedAt: number | null = null;
 	private width = 1024;
 	private height = 768;
@@ -2143,7 +2159,7 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			this.lastWallpaperPreset = 0;
 			const initialWallpaperUrl = wallpaperUrlForEdition(editionId);
 			const initialWallpaperDecode = initialWallpaperUrl
-				? loadWallpaperRgba(initialWallpaperUrl)
+				? loadWallpaperRgba(initialWallpaperUrl, this.width, this.height)
 				: Promise.resolve(null);
 
 			const mod = await loadNativeWinWasmModule();
@@ -2188,17 +2204,27 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			this.systemAudio.setMuted(this.audioMuted);
 			this.registerReplayVerifier();
 
-			// Upload authentic edition wallpaper before painting frame 1 (capped at 350ms so offline boot never stalls).
+			// Upload authentic edition wallpaper and real icons before painting frame 1
+			// (capped at WALLPAPER_FRAME1_TIMEOUT_MS so offline boot never stalls).
 			const wallpaperUpload = this.uploadWallpaperForEdition(editionId, 0, {
 				paintAfterUpload: false,
 				decodedPromise: initialWallpaperDecode,
 			});
-			const uploadedInTime = await this.awaitWithTimeout(wallpaperUpload, WALLPAPER_FRAME1_TIMEOUT_MS);
+			const iconsUpload = this.uploadRealIcons(editionId, { paintAfterUpload: false });
+			const assetsInTime = await this.awaitWithTimeout(
+				Promise.all([wallpaperUpload, iconsUpload]),
+				WALLPAPER_FRAME1_TIMEOUT_MS
+			);
 			if (this.destroyed || this.handle !== startHandle) return;
 
 			this.paintFrame(true);
-			if (!uploadedInTime) {
+			if (!assetsInTime) {
 				void wallpaperUpload.then((uploaded) => {
+					if (uploaded && !this.destroyed && this.running && this.handle === startHandle) {
+						this.paintFrame(false);
+					}
+				});
+				void iconsUpload.then((uploaded) => {
 					if (uploaded && !this.destroyed && this.running && this.handle === startHandle) {
 						this.paintFrame(false);
 					}
@@ -2207,7 +2233,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 
 			this.uploadFontAtlas(editionId);
 			this.uploadMonoFontAtlas(editionId);
-			this.uploadRealIcons(editionId);
 			this.uploadMsstylesParts(editionId);
 			void this.hydrateGuestPersistence(editionId);
 			void this.hydrateHotResumeTable(editionId);
@@ -2425,6 +2450,8 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 	}
 
 	private clearWasmWallpaper(): void {
+		this.activeWallpaperUrl = null;
+		this.activeWallpaperImage = null;
 		const wasm = this.wasm;
 		const handle = this.handle;
 		if (!wasm || !handle) return;
@@ -2437,6 +2464,68 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		} catch {
 			// Ignore clear errors if the WASM build does not support clearing custom wallpapers.
 		}
+	}
+
+	private uploadWallpaperRgbaToWasm(decoded: DecodedRgbaImage): boolean {
+		const wasm = this.wasm;
+		const handle = this.handle;
+		if (!wasm || !handle || typeof wasm.vibe_native_win_set_wallpaper_rgba !== 'function') return false;
+		const setWallpaper = wasm.vibe_native_win_set_wallpaper_rgba;
+		const len = decoded.rgba.byteLength;
+		if (len === 0) return false;
+		const ptr = wasm.vibe_alloc(len);
+		if (!ptr) return false;
+		try {
+			new Uint8Array(wasm.memory.buffer, ptr, len).set(decoded.rgba);
+			setWallpaper(handle, ptr, decoded.width, decoded.height);
+			return true;
+		} catch {
+			// Ignore wallpaper upload failures if WASM memory was torn down.
+			return false;
+		} finally {
+			try {
+				wasm.vibe_free(ptr, len);
+			} catch {
+				// Ignore free errors if WASM instance was torn down.
+			}
+		}
+	}
+
+	private reuploadActiveWallpaperOnResize(targetW: number, targetH: number): void {
+		if (this.destroyed || !this.wasm || !this.handle) return;
+		if (this.activeWallpaperImage) {
+			this.uploadWallpaperRgbaToWasm(this.activeWallpaperImage);
+		}
+		const url = this.activeWallpaperUrl;
+		if (!url) return;
+		if (
+			this.activeWallpaperImage &&
+			targetW <= this.activeWallpaperImage.width &&
+			targetH <= this.activeWallpaperImage.height
+		) {
+			return;
+		}
+		const wasm = this.wasm;
+		const handle = this.handle;
+		const expectedEditionId = this.editionId;
+		const seq = ++this.wallpaperUploadSeq;
+		void loadWallpaperRgba(url, targetW, targetH).then((decoded) => {
+			if (
+				!decoded ||
+				this.destroyed ||
+				this.wasm !== wasm ||
+				this.handle !== handle ||
+				this.editionId !== expectedEditionId ||
+				this.wallpaperUploadSeq !== seq ||
+				this.activeWallpaperUrl !== url
+			) {
+				return;
+			}
+			if (this.uploadWallpaperRgbaToWasm(decoded)) {
+				this.activeWallpaperImage = decoded;
+				if (this.running) this.paintFrame(false);
+			}
+		});
 	}
 
 	private awaitWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
@@ -2482,7 +2571,7 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			this.clearWasmWallpaper();
 			return false;
 		}
-		const decoded = await (options?.decodedPromise ?? loadWallpaperRgba(url));
+		const decoded = await (options?.decodedPromise ?? loadWallpaperRgba(url, this.width, this.height));
 		if (
 			!decoded ||
 			this.destroyed ||
@@ -2494,29 +2583,13 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		) {
 			return false;
 		}
-		const setWallpaper = wasm.vibe_native_win_set_wallpaper_rgba;
-		if (typeof setWallpaper !== 'function') return false;
-		const len = decoded.rgba.byteLength;
-		if (len === 0) return false;
-		const ptr = wasm.vibe_alloc(len);
-		if (!ptr) return false;
-		try {
-			new Uint8Array(wasm.memory.buffer, ptr, len).set(decoded.rgba);
-			setWallpaper(handle, ptr, decoded.width, decoded.height);
-			if (options?.paintAfterUpload !== false && this.running) {
-				this.paintFrame(false);
-			}
-			return true;
-		} catch {
-			// Ignore wallpaper upload failures if WASM memory was torn down.
-			return false;
-		} finally {
-			try {
-				wasm.vibe_free(ptr, len);
-			} catch {
-				// Ignore free errors if WASM instance was torn down.
-			}
+		if (!this.uploadWallpaperRgbaToWasm(decoded)) return false;
+		this.activeWallpaperUrl = url;
+		this.activeWallpaperImage = decoded;
+		if (options?.paintAfterUpload !== false && this.running) {
+			this.paintFrame(false);
 		}
+		return true;
 	}
 
 	private uploadWallpaperUrl(url: string, expectedEditionId: number): void {
@@ -2524,7 +2597,7 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		const handle = this.handle;
 		if (!wasm || !handle || typeof wasm.vibe_native_win_set_wallpaper_rgba !== 'function') return;
 		const seq = ++this.wallpaperUploadSeq;
-		void loadWallpaperRgba(url).then((decoded) => {
+		void loadWallpaperRgba(url, this.width, this.height).then((decoded) => {
 			if (
 				!decoded ||
 				this.destroyed ||
@@ -2535,24 +2608,10 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			) {
 				return;
 			}
-			const setWallpaper = wasm.vibe_native_win_set_wallpaper_rgba;
-			if (typeof setWallpaper !== 'function') return;
-			const len = decoded.rgba.byteLength;
-			if (len === 0) return;
-			const ptr = wasm.vibe_alloc(len);
-			if (!ptr) return;
-			try {
-				new Uint8Array(wasm.memory.buffer, ptr, len).set(decoded.rgba);
-				setWallpaper(handle, ptr, decoded.width, decoded.height);
+			if (this.uploadWallpaperRgbaToWasm(decoded)) {
+				this.activeWallpaperUrl = url;
+				this.activeWallpaperImage = decoded;
 				if (this.running) this.paintFrame(false);
-			} catch {
-				// Ignore wallpaper upload failures if WASM memory was torn down.
-			} finally {
-				try {
-					wasm.vibe_free(ptr, len);
-				} catch {
-					// Ignore free errors if WASM instance was torn down.
-				}
 			}
 		});
 	}
@@ -2897,10 +2956,13 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		);
 	}
 
-	private uploadRealIcons(editionId: number): void {
+	private async uploadRealIcons(
+		editionId: number,
+		options?: { paintAfterUpload?: boolean }
+	): Promise<boolean> {
 		const wasm = this.wasm;
 		const handle = this.handle;
-		if (!wasm || !handle || typeof wasm.vibe_native_win_set_icon_rgba !== 'function') return;
+		if (!wasm || !handle || typeof wasm.vibe_native_win_set_icon_rgba !== 'function') return false;
 		void loadEditionIconManifest(editionId);
 		void loadCplIconManifest(editionId);
 		void loadAppIconManifest().then((m) => {
@@ -2910,7 +2972,7 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			if (!this.destroyed) this.cachedBundleIndex = idx;
 		});
 		const specs = iconSpecsForEdition(editionId);
-		void Promise.allSettled(
+		const results = await Promise.allSettled(
 			specs.map(async (spec) => {
 				const decoded = await loadFirstIconRgba(spec.urls, spec.maxW ?? 48, spec.maxH ?? 48);
 				if (!decoded || this.destroyed || this.wasm !== wasm || this.handle !== handle) return false;
@@ -2934,11 +2996,13 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 					}
 				}
 			})
-		).then((results) => {
-			if (this.destroyed || this.wasm !== wasm || this.handle !== handle || !this.running) return;
-			const uploaded = results.some((r) => r.status === 'fulfilled' && r.value);
-			if (uploaded) this.paintFrame(false);
-		});
+		);
+		if (this.destroyed || this.wasm !== wasm || this.handle !== handle || !this.running) return false;
+		const uploaded = results.some((r) => r.status === 'fulfilled' && r.value);
+		if (uploaded && options?.paintAfterUpload !== false) {
+			this.paintFrame(false);
+		}
+		return uploaded;
 	}
 
 	private uploadMsstylesParts(editionId: number): void {
@@ -3569,15 +3633,27 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 				const hasEditionWallpaper =
 					Boolean(wallpaperUrlForEdition(editionId)) &&
 					typeof this.wasm.vibe_native_win_set_wallpaper_rgba === 'function';
-				if (hasEditionWallpaper) {
-					const wallpaperUpload = this.uploadWallpaperForEdition(editionId, 0, {
-						paintAfterUpload: false,
-					});
-					void this.awaitWithTimeout(wallpaperUpload, WALLPAPER_FRAME1_TIMEOUT_MS).then((uploadedInTime) => {
+				const hasRealIcons = typeof this.wasm.vibe_native_win_set_icon_rgba === 'function';
+				if (hasEditionWallpaper || hasRealIcons) {
+					const wallpaperUpload = hasEditionWallpaper
+						? this.uploadWallpaperForEdition(editionId, 0, { paintAfterUpload: false })
+						: Promise.resolve(false);
+					const iconsUpload = hasRealIcons
+						? this.uploadRealIcons(editionId, { paintAfterUpload: false })
+						: Promise.resolve(false);
+					void this.awaitWithTimeout(
+						Promise.all([wallpaperUpload, iconsUpload]),
+						WALLPAPER_FRAME1_TIMEOUT_MS
+					).then((assetsInTime) => {
 						if (this.destroyed || this.handle !== resetHandle) return;
 						this.paintFrame(true);
-						if (!uploadedInTime) {
+						if (!assetsInTime) {
 							void wallpaperUpload.then((uploaded) => {
+								if (uploaded && !this.destroyed && this.running && this.handle === resetHandle) {
+									this.paintFrame(false);
+								}
+							});
+							void iconsUpload.then((uploaded) => {
 								if (uploaded && !this.destroyed && this.running && this.handle === resetHandle) {
 									this.paintFrame(false);
 								}
@@ -3589,7 +3665,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 				}
 				this.uploadFontAtlas(editionId);
 				this.uploadMonoFontAtlas(editionId);
-				this.uploadRealIcons(editionId);
 				this.uploadMsstylesParts(editionId);
 				void this.hydrateHotResumeTable(editionId);
 			}
@@ -3781,6 +3856,7 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 				this.canvas.width = actualW;
 				this.canvas.height = actualH;
 			}
+			this.reuploadActiveWallpaperOnResize(actualW, actualH);
 			this.paintFrame(true, false);
 			this.pollExeCoExecEvents();
 			this.callbacks.onScreenSize?.(actualW, actualH, true);

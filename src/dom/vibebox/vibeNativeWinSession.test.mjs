@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,13 +40,25 @@ globalThis.window ??= globalThis;
 globalThis.document ??= { createElement: () => ({}), addEventListener: () => {}, removeEventListener: () => {} };
 
 const {
+	MSSTYLES_PART_PUSH_BUTTON,
+	MSSTYLES_PART_PUSH_BUTTON_HOVER,
+	MSSTYLES_PART_PUSH_BUTTON_PRESSED,
+	MSSTYLES_PART_PUSHBUTTON_NORMAL,
+	MSSTYLES_PART_START_BUTTON_HOT,
+	MSSTYLES_PART_START_BUTTON_NORMAL,
+	MSSTYLES_PART_START_BUTTON_PRESSED,
+	MSSTYLES_PART_TASKBAND_ITEM,
+	MSSTYLES_PART_TASKBAR_STRIP,
+	MSSTYLES_PART_WINDOW_CAPTION,
 	OpfsNativeWinSnapshotStorage,
 	VibeNativeWinSession,
 	cursorEraSetForVm,
 	filterClearType3xRowToRgba,
 	fontSmoothingModeForEdition,
+	iconSpecsForEdition,
 	isNativeWinPreset,
 	mapNativeCursorName,
+	msstylesPartSpecsForEdition,
 	nativeWinEditionIdForVm,
 	thresholdAliased1BitAtlasRgba,
 	wallpaperUrlForEdition,
@@ -1579,5 +1591,274 @@ test('VibeNativeWinSession forwards Win+1..9 and Alt+Space with preventDefault, 
 		globalThis.document.addEventListener = prevDocAdd;
 		globalThis.document.removeEventListener = prevDocRemove;
 		globalThis.ResizeObserver = prevResizeObserver;
+	}
+});
+
+test('iconSpecsForEdition resolves real high-res PNGs (>= 500 bytes for 48x48 icons) for WinXP, Win7, Win8.1, Win10, and Win11', () => {
+	const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+	const modernEditions = [
+		['winxp', 6],
+		['win7', 8],
+		['win81', 10],
+		['win10', 11],
+		['win11', 12],
+	];
+
+	for (const [label, editionId] of modernEditions) {
+		const specs = iconSpecsForEdition(editionId);
+		assert.ok(specs.length >= 30, `${label}: expected full desktop/shell/app icon coverage`);
+
+		for (const spec of specs) {
+			assert.ok(spec.urls.length > 0, `${label}/${spec.name}: expected at least one candidate URL`);
+			let resolvedUrl = null;
+			let fileBuf = null;
+			for (const url of spec.urls) {
+				const diskPath = join(publicDir, url.replace(/^\//, ''));
+				if (existsSync(diskPath)) {
+					resolvedUrl = url;
+					fileBuf = readFileSync(diskPath);
+					break;
+				}
+			}
+			assert.ok(
+				resolvedUrl && fileBuf,
+				`${label}/${spec.name} (id=${spec.iconId}): no candidate PNG found on disk (${spec.urls.join(', ')})`
+			);
+			assert.ok(
+				fileBuf.length >= 24 && fileBuf.subarray(0, 8).equals(PNG_MAGIC),
+				`${label}/${spec.name}: ${resolvedUrl} is not a valid PNG`
+			);
+			const width = fileBuf.readUInt32BE(16);
+			const height = fileBuf.readUInt32BE(20);
+			const isAeroCaptionChrome = spec.name.startsWith('aero-cap-');
+			if (!isAeroCaptionChrome) {
+				assert.ok(
+					fileBuf.length >= 500,
+					`${label}/${spec.name}: ${resolvedUrl} is too small (${fileBuf.length} bytes < 500)`
+				);
+				assert.ok(
+					width >= 32 && height >= 32,
+					`${label}/${spec.name}: ${resolvedUrl} dimensions ${width}x${height} are below 32x32`
+				);
+			}
+		}
+
+		// Verify real edition wallpaper also exists on disk.
+		const wpUrl = wallpaperUrlForEdition(editionId);
+		assert.ok(wpUrl, `${label}: expected wallpaperUrlForEdition(${editionId})`);
+		const wpPath = join(publicDir, wpUrl.replace(/^\//, ''));
+		assert.ok(existsSync(wpPath), `${label}: wallpaper missing on disk at ${wpUrl}`);
+	}
+});
+
+test('MSSTYLES_PART_* constants match vibe-wasm ABI and win81 never maps push-button sprites onto Start button', () => {
+	assert.equal(MSSTYLES_PART_TASKBAR_STRIP, 0);
+	assert.equal(MSSTYLES_PART_START_BUTTON_NORMAL, 1);
+	assert.equal(MSSTYLES_PART_PUSH_BUTTON, 2);
+	assert.equal(MSSTYLES_PART_PUSH_BUTTON_HOVER, 3);
+	assert.equal(MSSTYLES_PART_PUSH_BUTTON_PRESSED, 4);
+	assert.equal(MSSTYLES_PART_WINDOW_CAPTION, 5);
+	assert.equal(MSSTYLES_PART_TASKBAND_ITEM, 6);
+	assert.equal(MSSTYLES_PART_START_BUTTON_HOT, 7);
+	assert.equal(MSSTYLES_PART_START_BUTTON_PRESSED, 8);
+
+	const manifestPath = join(publicDir, 'icons/windows-real/msstyles/manifest.json');
+	const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+
+	for (const [label, editionId] of [
+		['winxp', 6],
+		['win7', 8],
+		['win81', 10],
+		['win10', 11],
+		['win11', 12],
+	]) {
+		const specs = msstylesPartSpecsForEdition(editionId, manifest);
+		for (const spec of specs) {
+			const diskPath = join(publicDir, spec.url.replace(/^\//, ''));
+			assert.ok(existsSync(diskPath), `${label}/${spec.name}: missing msstyles bitmap ${spec.url}`);
+			if (
+				spec.partId === MSSTYLES_PART_START_BUTTON_NORMAL ||
+				spec.partId === MSSTYLES_PART_START_BUTTON_HOT ||
+				spec.partId === MSSTYLES_PART_START_BUTTON_PRESSED
+			) {
+				assert.ok(
+					!spec.url.includes('button-normal') &&
+						!spec.url.includes('button-hover') &&
+						!spec.url.includes('button-pressed') &&
+						!spec.url.includes('button-push') &&
+						!spec.url.includes('startpanel-top'),
+					`${label}: Start button slot ${spec.partId} must never receive ${spec.url}`
+				);
+			}
+		}
+	}
+
+	const win81Specs = msstylesPartSpecsForEdition(10, manifest);
+	assert.equal(
+		win81Specs.some(
+			(s) =>
+				s.partId === MSSTYLES_PART_START_BUTTON_NORMAL ||
+				s.partId === MSSTYLES_PART_START_BUTTON_HOT ||
+				s.partId === MSSTYLES_PART_START_BUTTON_PRESSED
+		),
+		false,
+		'win81 must not upload a Start button bitmap (no grey push button on Start)'
+	);
+	assert.equal(
+		win81Specs.some((s) => s.partId === MSSTYLES_PART_PUSHBUTTON_NORMAL),
+		true,
+		'win81 should still upload push-button part on MSSTYLES_PART_PUSHBUTTON_NORMAL (9)'
+	);
+});
+
+test('VibeNativeWinSession awaits real wallpaper and icons before frame 1 and re-uploads wallpaper on resize', async () => {
+	const events = [];
+	const mem = new WebAssembly.Memory({ initial: 320 });
+	let allocCursor = 6 * 1024 * 1024;
+	let curW = 1024;
+	let curH = 640;
+
+	const prevImage = globalThis.Image;
+	const prevDocument = globalThis.document;
+	const prevFetch = globalThis.fetch;
+
+	globalThis.Image = class FakeImage {
+		crossOrigin = '';
+		naturalWidth = 64;
+		naturalHeight = 40;
+		width = 64;
+		height = 40;
+		onload = null;
+		onerror = null;
+		set src(value) {
+			this._src = value;
+			setTimeout(() => {
+				if (value.includes('wallpapers/')) {
+					this.naturalWidth = 1920;
+					this.naturalHeight = 1080;
+					this.width = 1920;
+					this.height = 1080;
+				} else {
+					this.naturalWidth = 32;
+					this.naturalHeight = 32;
+					this.width = 32;
+					this.height = 32;
+				}
+				this.onload?.();
+			}, 5);
+		}
+		get src() {
+			return this._src ?? '';
+		}
+	};
+	globalThis.document = {
+		createElement: () => ({
+			width: 0,
+			height: 0,
+			getContext: () => ({
+				drawImage: () => {},
+				getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4).fill(200) }),
+			}),
+		}),
+	};
+	globalThis.fetch = async () => ({ ok: false, status: 404, json: async () => ({}) });
+
+	try {
+		const session = new VibeNativeWinSession({
+			id: 'test-boot-wallpaper-resize',
+			name: 'Windows 11',
+			presetKey: 'vibedos-tiny11',
+			osFamily: 'win11',
+			engine: 'vibedos-native',
+			width: curW,
+			height: curH,
+		});
+
+		const fakeCanvas = {
+			width: curW,
+			height: curH,
+			style: { removeProperty: () => {} },
+			getBoundingClientRect: () => ({ left: 0, top: 0, width: curW, height: curH }),
+			closest: () => null,
+		};
+		const fakeCtx = {
+			createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+			putImageData: () => {},
+		};
+		const fakeWasm = {
+			memory: mem,
+			vibe_alloc: (len) => {
+				const ptr = allocCursor;
+				allocCursor += Math.ceil(len / 16) * 16;
+				return ptr;
+			},
+			vibe_free: () => {},
+			vibe_native_win_width: () => curW,
+			vibe_native_win_height: () => curH,
+			vibe_native_win_render: () => {
+				events.push(`render:${curW}x${curH}`);
+				return 16;
+			},
+			vibe_native_win_resize: (_h, w, h) => {
+				curW = w;
+				curH = h;
+				events.push(`resize:${w}x${h}`);
+				return 0;
+			},
+			vibe_native_win_set_wallpaper_rgba: (_h, _ptr, w, h) => {
+				events.push(`wallpaper:${w}x${h}`);
+				return 1;
+			},
+			vibe_native_win_set_icon_rgba: (_h, iconId) => {
+				events.push(`icon:${iconId}`);
+				return 1;
+			},
+		};
+
+		session.wasm = fakeWasm;
+		session.handle = 1;
+		session.editionId = 12;
+		session.width = curW;
+		session.height = curH;
+		session.running = true;
+		session.canvas = fakeCanvas;
+		session.ctx = fakeCtx;
+
+		// Simulate frame-1 asset upload sequencing (wallpaper + icons awaited before first paintFrame).
+		const wpUpload = session.uploadWallpaperForEdition(12, 0, { paintAfterUpload: false });
+		const iconUpload = session.uploadRealIcons(12, { paintAfterUpload: false });
+		const inTime = await session.awaitWithTimeout(Promise.all([wpUpload, iconUpload]), 600);
+		assert.ok(inTime, 'wallpaper and icons should finish within the 600ms frame-1 budget');
+		session.paintFrame(true);
+
+		const firstRenderIdx = events.findIndex((e) => e.startsWith('render:'));
+		const firstWallpaperIdx = events.findIndex((e) => e.startsWith('wallpaper:'));
+		const firstIconIdx = events.findIndex((e) => e.startsWith('icon:'));
+		assert.ok(firstWallpaperIdx >= 0 && firstWallpaperIdx < firstRenderIdx, 'real wallpaper must upload before frame 1 render');
+		assert.ok(firstIconIdx >= 0 && firstIconIdx < firstRenderIdx, 'real icons must upload before frame 1 render');
+
+		// Now resize to a larger viewport and verify real wallpaper is re-uploaded BEFORE the resize render.
+		const beforeResizeCount = events.length;
+		session.requestGuestResize(1600, 900);
+		const afterResizeEvents = events.slice(beforeResizeCount);
+		const resizeIdx = afterResizeEvents.indexOf('resize:1600x900');
+		const reuploadIdx = afterResizeEvents.findIndex((e) => e.startsWith('wallpaper:'));
+		const resizeRenderIdx = afterResizeEvents.indexOf('render:1600x900');
+		assert.ok(resizeIdx >= 0, 'expected wasm resize call');
+		assert.ok(
+			reuploadIdx > resizeIdx && reuploadIdx < resizeRenderIdx,
+			`expected active real wallpaper re-upload between resize and render, got: ${afterResizeEvents.join(', ')}`
+		);
+
+		// Wait briefly for the higher-resolution async decode (1600x900) to settle and upload.
+		await new Promise((r) => setTimeout(r, 30));
+		assert.ok(
+			events.some((e) => e === 'wallpaper:1600x900'),
+			`expected upscaled 1600x900 wallpaper upload after resize, got: ${events.filter((e) => e.startsWith('wallpaper:')).join(', ')}`
+		);
+	} finally {
+		globalThis.Image = prevImage;
+		globalThis.document = prevDocument;
+		globalThis.fetch = prevFetch;
 	}
 });

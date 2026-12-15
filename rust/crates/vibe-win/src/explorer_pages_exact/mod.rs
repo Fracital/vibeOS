@@ -89,7 +89,7 @@ mod tests {
             vec!["Name", "Type", "Total Size", "Free Space", "Comments"]
         );
 
-        // Windows 7: Computer, 2 groups, capacity bars including >90% red threshold on D:
+        // Windows 7: Computer, 2 groups, single local disk C: (no fake Data (D:) volume)
         let w7 = ExplorerWindowState::new_at(WindowsEdition::Win7, ExplorerPageKind::Computer);
         let w7_data = w7.current_page_data();
         assert_eq!(w7_data.title, "Computer");
@@ -99,12 +99,10 @@ mod tests {
             vec!["Hard Disk Drives", "Devices with Removable Storage"]
         );
         let c_drive = w7.model.drive_by_letter('C').unwrap();
-        let d_drive = w7.model.drive_by_letter('D').unwrap();
+        assert_eq!(c_drive.display_name, "Local Disk (C:)");
         assert!(!c_drive.is_low_space());
         assert_eq!(c_drive.bar_color(), UsageBarColor::Blue);
-        assert!(d_drive.is_low_space());
-        assert_eq!(d_drive.bar_color(), UsageBarColor::Red);
-        assert!(d_drive.usage_ratio() > 0.90);
+        assert!(w7.model.drive_by_letter('D').is_none());
 
         // Windows 10 / 11: This PC, Folders (6 user folders) + Devices and drives
         for ed in [WindowsEdition::Win81, WindowsEdition::Win10, WindowsEdition::Win11] {

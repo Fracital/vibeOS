@@ -1,0 +1,1788 @@
+#!/usr/bin/env node
+// Live Browser-Pipeline Visual Verification Harness for public/vibedos-wasm/vibe-core.wasm.
+// Pure Node.js ESM (zero external dependencies: node:fs, node:path, node:url, node:zlib).
+//
+// Runs three gates:
+//   Gate 1: TS vs Rust MSSTYLES_PART_* ABI parity
+//   Gate 2: Real Icon & Wallpaper Asset Quality Audit (public/icons/windows-real/...)
+//   Gate 3: Full Browser-Pipeline vibe-core.wasm rendering & interaction audit across
+//           winxp, win7, win81, win10, win11 at 1024x640 with real JPG wallpapers,
+//           Taskbar Settings verification, and Win11 taskbar grouping check.
+
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+const TS_SESSION_PATH = path.join(REPO_ROOT, 'src', 'dom', 'vibebox', 'vibeNativeWinSession.ts');
+const RUST_NATIVE_WIN_PATH = path.join(REPO_ROOT, 'rust', 'crates', 'vibe-wasm', 'src', 'native_win.rs');
+const WASM_PATH = path.join(REPO_ROOT, 'public', 'vibedos-wasm', 'vibe-core.wasm');
+const PUBLIC_DIR = path.join(REPO_ROOT, 'public');
+const ICONS_ROOT = path.join(PUBLIC_DIR, 'icons', 'windows-real');
+const WALLPAPERS_ROOT = path.join(ICONS_ROOT, 'wallpapers');
+const MSSTYLES_MANIFEST_PATH = path.join(ICONS_ROOT, 'msstyles', 'manifest.json');
+const OUT_DIR = '/tmp/vibeos-live-audit';
+
+const REQUIRED_WALLPAPERS = [
+	'winxp-bliss.jpg',
+	'win7-img0.jpg',
+	'win81-img0.jpg',
+	'win10-img0.jpg',
+	'win11-img0.jpg',
+];
+const MIN_WALLPAPER_BYTES = 20 * 1024;
+
+const WIDTH = 1024;
+const HEIGHT = 640;
+
+const EDITIONS = [
+	{
+		slug: 'winxp',
+		label: 'WinXP',
+		editionId: 6,
+		wallpaperFile: 'winxp-bliss.jpg',
+		taskbarHeight: 30,
+		startRect: { x: 0, y: HEIGHT - 30, w: 99, h: 30 },
+		startClick: { x: 49, y: HEIGHT - 15 },
+		icon0Click: { x: 36, y: 40 },
+		emptyTaskbarClick: { x: 700, y: HEIGHT - 15 },
+	},
+	{
+		slug: 'win7',
+		label: 'Win7',
+		editionId: 8,
+		wallpaperFile: 'win7-img0.jpg',
+		taskbarHeight: 40,
+		startRect: { x: 2, y: HEIGHT - 42, w: 54, h: 42 },
+		startClick: { x: 27, y: HEIGHT - 20 },
+		icon0Click: { x: 36, y: 40 },
+		emptyTaskbarClick: { x: 700, y: HEIGHT - 20 },
+	},
+	{
+		slug: 'win81',
+		label: 'Win8.1',
+		editionId: 10,
+		wallpaperFile: 'win81-img0.jpg',
+		taskbarHeight: 40,
+		startRect: { x: 0, y: HEIGHT - 40, w: 44, h: 40 },
+		startClick: { x: 22, y: HEIGHT - 20 },
+		icon0Click: { x: 36, y: 40 },
+		emptyTaskbarClick: { x: 700, y: HEIGHT - 20 },
+	},
+	{
+		slug: 'win10',
+		label: 'Win10',
+		editionId: 11,
+		wallpaperFile: 'win10-img0.jpg',
+		taskbarHeight: 40,
+		startRect: { x: 0, y: HEIGHT - 40, w: 48, h: 40 },
+		startClick: { x: 24, y: HEIGHT - 20 },
+		icon0Click: { x: 36, y: 40 },
+		emptyTaskbarClick: { x: 700, y: HEIGHT - 20 },
+	},
+	{
+		slug: 'win11',
+		label: 'Win11',
+		editionId: 12,
+		wallpaperFile: 'win11-img0.jpg',
+		taskbarHeight: 48,
+		// 3 system slots + 3 pinned apps = 6 slots * 40 + 5 * 4 = 260px centered in 1024px -> x=382
+		startRect: { x: 382, y: HEIGHT - 48 + 4, w: 40, h: 40 },
+		startClick: { x: 402, y: HEIGHT - 24 },
+		icon0Click: { x: 36, y: 40 },
+		emptyTaskbarClick: { x: 180, y: HEIGHT - 24 },
+	},
+];
+
+// ---------------------------------------------------------------------------
+// Pure-JS PNG Decoder & Encoder (node:zlib only)
+// ---------------------------------------------------------------------------
+
+const CRC32_TABLE = (() => {
+	const table = new Uint32Array(256);
+	for (let n = 0; n < 256; n++) {
+		let c = n;
+		for (let k = 0; k < 8; k++) {
+			c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+		}
+		table[n] = c >>> 0;
+	}
+	return table;
+})();
+
+function crc32(buf) {
+	let c = 0xffffffff;
+	for (let i = 0; i < buf.length; i++) {
+		c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+	}
+	return (c ^ 0xffffffff) >>> 0;
+}
+
+function paethPredictor(a, b, c) {
+	const p = a + b - c;
+	const pa = Math.abs(p - a);
+	const pb = Math.abs(p - b);
+	const pc = Math.abs(p - c);
+	if (pa <= pb && pa <= pc) return a;
+	if (pb <= pc) return b;
+	return c;
+}
+
+function decodePngBuffer(buf, sourceLabel = '<buffer>') {
+	if (
+		buf.length < 33 ||
+		buf[0] !== 0x89 ||
+		buf[1] !== 0x50 ||
+		buf[2] !== 0x4e ||
+		buf[3] !== 0x47 ||
+		buf[4] !== 0x0d ||
+		buf[5] !== 0x0a ||
+		buf[6] !== 0x1a ||
+		buf[7] !== 0x0a
+	) {
+		throw new Error(`Invalid PNG signature: ${sourceLabel}`);
+	}
+
+	let width = 0;
+	let height = 0;
+	let bitDepth = 8;
+	let colorType = 6;
+	let interlace = 0;
+	let palette = null;
+	let trns = null;
+	const idatChunks = [];
+
+	let off = 8;
+	while (off + 8 <= buf.length) {
+		const len = buf.readUInt32BE(off);
+		const type = buf.toString('ascii', off + 4, off + 8);
+		const dataStart = off + 8;
+		const dataEnd = dataStart + len;
+		if (dataEnd > buf.length) break;
+
+		if (type === 'IHDR') {
+			width = buf.readUInt32BE(dataStart);
+			height = buf.readUInt32BE(dataStart + 4);
+			bitDepth = buf[dataStart + 8];
+			colorType = buf[dataStart + 9];
+			interlace = buf[dataStart + 12];
+		} else if (type === 'PLTE') {
+			palette = buf.subarray(dataStart, dataEnd);
+		} else if (type === 'tRNS') {
+			trns = buf.subarray(dataStart, dataEnd);
+		} else if (type === 'IDAT') {
+			idatChunks.push(buf.subarray(dataStart, dataEnd));
+		} else if (type === 'IEND') {
+			break;
+		}
+		off = dataEnd + 4;
+	}
+
+	if (width <= 0 || height <= 0) {
+		throw new Error(`Invalid PNG dimensions (${width}x${height}): ${sourceLabel}`);
+	}
+	if (interlace !== 0) {
+		throw new Error(`Interlaced PNG not supported: ${sourceLabel}`);
+	}
+
+	const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+	const channels =
+		colorType === 6 ? 4 :
+		colorType === 2 ? 3 :
+		colorType === 4 ? 2 :
+		1;
+	const bitsPerPixel = channels * bitDepth;
+	const bpp = Math.max(1, Math.ceil(bitsPerPixel / 8));
+	const stride = Math.ceil((width * bitsPerPixel) / 8);
+	const recon = Buffer.alloc(height * stride);
+
+	for (let y = 0; y < height; y++) {
+		const rowOffset = y * (stride + 1);
+		const filter = raw[rowOffset];
+		const srcRow = rowOffset + 1;
+		const dstRow = y * stride;
+		const prevRow = (y - 1) * stride;
+
+		for (let i = 0; i < stride; i++) {
+			const x = raw[srcRow + i];
+			const a = i >= bpp ? recon[dstRow + i - bpp] : 0;
+			const b = y > 0 ? recon[prevRow + i] : 0;
+			const c = i >= bpp && y > 0 ? recon[prevRow + i - bpp] : 0;
+			let val = x;
+			if (filter === 1) val = (x + a) & 0xff;
+			else if (filter === 2) val = (x + b) & 0xff;
+			else if (filter === 3) val = (x + ((a + b) >> 1)) & 0xff;
+			else if (filter === 4) val = (x + paethPredictor(a, b, c)) & 0xff;
+			recon[dstRow + i] = val;
+		}
+	}
+
+	const rgba = new Uint8Array(width * height * 4);
+	if (bitDepth === 8) {
+		if (colorType === 6) {
+			rgba.set(recon.subarray(0, width * height * 4));
+		} else if (colorType === 2) {
+			const tR = trns && trns.length >= 6 ? trns.readUInt16BE(0) : -1;
+			const tG = trns && trns.length >= 6 ? trns.readUInt16BE(2) : -1;
+			const tB = trns && trns.length >= 6 ? trns.readUInt16BE(4) : -1;
+			for (let y = 0; y < height; y++) {
+				for (let x = 0; x < width; x++) {
+					const s = y * stride + x * 3;
+					const d = (y * width + x) * 4;
+					const r = recon[s];
+					const g = recon[s + 1];
+					const b = recon[s + 2];
+					rgba[d] = r;
+					rgba[d + 1] = g;
+					rgba[d + 2] = b;
+					rgba[d + 3] = (r === tR && g === tG && b === tB) ? 0 : 255;
+				}
+			}
+		} else if (colorType === 3 && palette) {
+			for (let y = 0; y < height; y++) {
+				for (let x = 0; x < width; x++) {
+					const idx = recon[y * stride + x];
+					const d = (y * width + x) * 4;
+					rgba[d] = palette[idx * 3] ?? 0;
+					rgba[d + 1] = palette[idx * 3 + 1] ?? 0;
+					rgba[d + 2] = palette[idx * 3 + 2] ?? 0;
+					rgba[d + 3] = trns && idx < trns.length ? trns[idx] : 255;
+				}
+			}
+		} else if (colorType === 4) {
+			for (let y = 0; y < height; y++) {
+				for (let x = 0; x < width; x++) {
+					const s = y * stride + x * 2;
+					const d = (y * width + x) * 4;
+					const v = recon[s];
+					rgba[d] = v;
+					rgba[d + 1] = v;
+					rgba[d + 2] = v;
+					rgba[d + 3] = recon[s + 1];
+				}
+			}
+		} else if (colorType === 0) {
+			const tV = trns && trns.length >= 2 ? trns.readUInt16BE(0) : -1;
+			for (let y = 0; y < height; y++) {
+				for (let x = 0; x < width; x++) {
+					const v = recon[y * stride + x];
+					const d = (y * width + x) * 4;
+					rgba[d] = v;
+					rgba[d + 1] = v;
+					rgba[d + 2] = v;
+					rgba[d + 3] = v === tV ? 0 : 255;
+				}
+			}
+		} else {
+			throw new Error(`Unsupported 8-bit PNG colorType=${colorType}: ${sourceLabel}`);
+		}
+	} else if (bitDepth === 16) {
+		for (let y = 0; y < height; y++) {
+			for (let x = 0; x < width; x++) {
+				const d = (y * width + x) * 4;
+				const s = y * stride + x * channels * 2;
+				if (colorType === 6) {
+					rgba[d] = recon[s];
+					rgba[d + 1] = recon[s + 2];
+					rgba[d + 2] = recon[s + 4];
+					rgba[d + 3] = recon[s + 6];
+				} else if (colorType === 2) {
+					rgba[d] = recon[s];
+					rgba[d + 1] = recon[s + 2];
+					rgba[d + 2] = recon[s + 4];
+					rgba[d + 3] = 255;
+				} else if (colorType === 4) {
+					const v = recon[s];
+					rgba[d] = v;
+					rgba[d + 1] = v;
+					rgba[d + 2] = v;
+					rgba[d + 3] = recon[s + 2];
+				} else {
+					const v = recon[s];
+					rgba[d] = v;
+					rgba[d + 1] = v;
+					rgba[d + 2] = v;
+					rgba[d + 3] = 255;
+				}
+			}
+		}
+	} else if ((bitDepth === 1 || bitDepth === 2 || bitDepth === 4) && (colorType === 3 || colorType === 0)) {
+		const mask = (1 << bitDepth) - 1;
+		const maxVal = mask;
+		for (let y = 0; y < height; y++) {
+			for (let x = 0; x < width; x++) {
+				const bitPos = x * bitDepth;
+				const byteVal = recon[y * stride + (bitPos >> 3)];
+				const shift = 8 - bitDepth - (bitPos & 7);
+				const idx = (byteVal >> shift) & mask;
+				const d = (y * width + x) * 4;
+				if (colorType === 3 && palette) {
+					rgba[d] = palette[idx * 3] ?? 0;
+					rgba[d + 1] = palette[idx * 3 + 1] ?? 0;
+					rgba[d + 2] = palette[idx * 3 + 2] ?? 0;
+					rgba[d + 3] = trns && idx < trns.length ? trns[idx] : 255;
+				} else {
+					const v = Math.round((idx * 255) / maxVal);
+					rgba[d] = v;
+					rgba[d + 1] = v;
+					rgba[d + 2] = v;
+					rgba[d + 3] = 255;
+				}
+			}
+		}
+	} else {
+		throw new Error(`Unsupported PNG bitDepth=${bitDepth} colorType=${colorType}: ${sourceLabel}`);
+	}
+
+	return { width, height, rgba };
+}
+
+function decodePngFile(filePath) {
+	return decodePngBuffer(fs.readFileSync(filePath), filePath);
+}
+
+function decodeJpgWallpaperRgba(filePath, width, height) {
+	const expectedBytes = width * height * 4;
+	const maxBuffer = expectedBytes + 1024 * 1024;
+	try {
+		const pyScript = [
+			'import sys',
+			'from PIL import Image',
+			'img = Image.open(sys.argv[1]).convert("RGBA").resize((int(sys.argv[2]), int(sys.argv[3])), Image.Resampling.LANCZOS)',
+			'sys.stdout.buffer.write(img.tobytes())',
+		].join('; ');
+		const raw = execFileSync('python3', ['-c', pyScript, filePath, String(width), String(height)], {
+			maxBuffer,
+			stdio: ['ignore', 'pipe', 'pipe'],
+		});
+		if (raw.length === expectedBytes) {
+			return { width, height, rgba: new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength) };
+		}
+	} catch {
+		// Fall back to ffmpeg if python3/PIL is unavailable.
+	}
+	const raw = execFileSync(
+		'ffmpeg',
+		[
+			'-v',
+			'error',
+			'-i',
+			filePath,
+			'-vf',
+			`scale=${width}:${height}:flags=lanczos`,
+			'-f',
+			'rawvideo',
+			'-pix_fmt',
+			'rgba',
+			'-',
+		],
+		{
+			maxBuffer,
+			stdio: ['ignore', 'pipe', 'pipe'],
+		}
+	);
+	if (raw.length !== expectedBytes) {
+		throw new Error(`Decoded wallpaper ${filePath} size ${raw.length} != expected ${expectedBytes}`);
+	}
+	return { width, height, rgba: new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength) };
+}
+
+function makePngChunk(type, data) {
+	const typeBuf = Buffer.from(type, 'ascii');
+	const lenBuf = Buffer.alloc(4);
+	lenBuf.writeUInt32BE(data.length, 0);
+	const crcInput = Buffer.concat([typeBuf, data]);
+	const crcBuf = Buffer.alloc(4);
+	crcBuf.writeUInt32BE(crc32(crcInput), 0);
+	return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function encodePng(width, height, rgba) {
+	const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+	const ihdr = Buffer.alloc(13);
+	ihdr.writeUInt32BE(width, 0);
+	ihdr.writeUInt32BE(height, 4);
+	ihdr[8] = 8; // bit depth
+	ihdr[9] = 6; // RGBA
+	ihdr[10] = 0;
+	ihdr[11] = 0;
+	ihdr[12] = 0;
+
+	const stride = width * 4;
+	const raw = Buffer.alloc(height * (stride + 1));
+	for (let y = 0; y < height; y++) {
+		raw[y * (stride + 1)] = 0; // filter None
+		const srcStart = y * stride;
+		raw.set(rgba.subarray(srcStart, srcStart + stride), y * (stride + 1) + 1);
+	}
+	const compressed = zlib.deflateSync(raw, { level: 6 });
+
+	return Buffer.concat([
+		sig,
+		makePngChunk('IHDR', ihdr),
+		makePngChunk('IDAT', compressed),
+		makePngChunk('IEND', Buffer.alloc(0)),
+	]);
+}
+
+function writePng(filePath, img) {
+	fs.mkdirSync(path.dirname(filePath), { recursive: true });
+	fs.writeFileSync(filePath, encodePng(img.width, img.height, img.rgba));
+}
+
+// ---------------------------------------------------------------------------
+// Image Manipulation & Minimal Bitmap Font (for collage labels)
+// ---------------------------------------------------------------------------
+
+function cropImage(img, x, y, w, h) {
+	const x0 = Math.max(0, Math.min(img.width - 1, Math.round(x)));
+	const y0 = Math.max(0, Math.min(img.height - 1, Math.round(y)));
+	const cw = Math.max(1, Math.min(img.width - x0, Math.round(w)));
+	const ch = Math.max(1, Math.min(img.height - y0, Math.round(h)));
+	const out = new Uint8Array(cw * ch * 4);
+	for (let row = 0; row < ch; row++) {
+		const srcOff = ((y0 + row) * img.width + x0) * 4;
+		out.set(img.rgba.subarray(srcOff, srcOff + cw * 4), row * cw * 4);
+	}
+	return { width: cw, height: ch, rgba: out };
+}
+
+function scaleNearest(img, factor) {
+	const f = Math.max(1, Math.round(factor));
+	const w = img.width * f;
+	const h = img.height * f;
+	const out = new Uint8Array(w * h * 4);
+	for (let y = 0; y < h; y++) {
+		const sy = Math.floor(y / f);
+		for (let x = 0; x < w; x++) {
+			const sx = Math.floor(x / f);
+			const s = (sy * img.width + sx) * 4;
+			const d = (y * w + x) * 4;
+			out[d] = img.rgba[s];
+			out[d + 1] = img.rgba[s + 1];
+			out[d + 2] = img.rgba[s + 2];
+			out[d + 3] = img.rgba[s + 3];
+		}
+	}
+	return { width: w, height: h, rgba: out };
+}
+
+function resizeBilinear(img, dstW, dstH) {
+	const w = Math.max(1, Math.round(dstW));
+	const h = Math.max(1, Math.round(dstH));
+	if (img.width === w && img.height === h) return img;
+	const out = new Uint8Array(w * h * 4);
+	const xRatio = img.width / w;
+	const yRatio = img.height / h;
+	for (let y = 0; y < h; y++) {
+		const fy = (y + 0.5) * yRatio - 0.5;
+		const y0 = Math.max(0, Math.min(img.height - 1, Math.floor(fy)));
+		const y1 = Math.max(0, Math.min(img.height - 1, y0 + 1));
+		const wy = Math.max(0, Math.min(1, fy - y0));
+		for (let x = 0; x < w; x++) {
+			const fx = (x + 0.5) * xRatio - 0.5;
+			const x0 = Math.max(0, Math.min(img.width - 1, Math.floor(fx)));
+			const x1 = Math.max(0, Math.min(img.width - 1, x0 + 1));
+			const wx = Math.max(0, Math.min(1, fx - x0));
+
+			const i00 = (y0 * img.width + x0) * 4;
+			const i10 = (y0 * img.width + x1) * 4;
+			const i01 = (y1 * img.width + x0) * 4;
+			const i11 = (y1 * img.width + x1) * 4;
+			const d = (y * w + x) * 4;
+
+			for (let c = 0; c < 4; c++) {
+				const top = img.rgba[i00 + c] * (1 - wx) + img.rgba[i10 + c] * wx;
+				const bot = img.rgba[i01 + c] * (1 - wx) + img.rgba[i11 + c] * wx;
+				out[d + c] = Math.round(top * (1 - wy) + bot * wy);
+			}
+		}
+	}
+	return { width: w, height: h, rgba: out };
+}
+
+function fillRect(img, x, y, w, h, r, g, b, a = 255) {
+	const x0 = Math.max(0, Math.round(x));
+	const y0 = Math.max(0, Math.round(y));
+	const x1 = Math.min(img.width, Math.round(x + w));
+	const y1 = Math.min(img.height, Math.round(y + h));
+	for (let py = y0; py < y1; py++) {
+		for (let px = x0; px < x1; px++) {
+			const d = (py * img.width + px) * 4;
+			img.rgba[d] = r;
+			img.rgba[d + 1] = g;
+			img.rgba[d + 2] = b;
+			img.rgba[d + 3] = a;
+		}
+	}
+}
+
+function blitImage(dst, src, dx, dy) {
+	for (let y = 0; y < src.height; y++) {
+		const ty = dy + y;
+		if (ty < 0 || ty >= dst.height) continue;
+		for (let x = 0; x < src.width; x++) {
+			const tx = dx + x;
+			if (tx < 0 || tx >= dst.width) continue;
+			const s = (y * src.width + x) * 4;
+			const d = (ty * dst.width + tx) * 4;
+			dst.rgba[d] = src.rgba[s];
+			dst.rgba[d + 1] = src.rgba[s + 1];
+			dst.rgba[d + 2] = src.rgba[s + 2];
+			dst.rgba[d + 3] = 255;
+		}
+	}
+}
+
+// 5x7 uppercase bitmap glyphs for collage headers
+const FONT_5X7 = {
+	' ': [0, 0, 0, 0, 0, 0, 0],
+	'.': [0, 0, 0, 0, 0, 12, 12],
+	'-': [0, 0, 0, 31, 0, 0, 0],
+	'/': [1, 2, 4, 8, 16, 0, 0],
+	':': [0, 12, 12, 0, 12, 12, 0],
+	'0': [14, 17, 19, 21, 25, 17, 14],
+	'1': [4, 12, 4, 4, 4, 4, 14],
+	'7': [31, 1, 2, 4, 8, 8, 8],
+	'8': [14, 17, 17, 14, 17, 17, 14],
+	A: [14, 17, 17, 31, 17, 17, 17],
+	B: [30, 17, 17, 30, 17, 17, 30],
+	C: [14, 17, 16, 16, 16, 17, 14],
+	D: [28, 18, 17, 17, 17, 18, 28],
+	E: [31, 16, 16, 30, 16, 16, 31],
+	F: [31, 16, 16, 30, 16, 16, 16],
+	G: [14, 17, 16, 23, 17, 17, 15],
+	H: [17, 17, 17, 31, 17, 17, 17],
+	I: [14, 4, 4, 4, 4, 4, 14],
+	K: [17, 18, 20, 24, 20, 18, 17],
+	L: [16, 16, 16, 16, 16, 16, 31],
+	M: [17, 27, 21, 21, 17, 17, 17],
+	N: [17, 25, 21, 19, 17, 17, 17],
+	O: [14, 17, 17, 17, 17, 17, 14],
+	P: [30, 17, 17, 30, 16, 16, 16],
+	R: [30, 17, 17, 30, 20, 18, 17],
+	S: [15, 16, 16, 14, 1, 1, 30],
+	T: [31, 4, 4, 4, 4, 4, 4],
+	U: [17, 17, 17, 17, 17, 17, 14],
+	V: [17, 17, 17, 17, 17, 10, 4],
+	W: [17, 17, 17, 21, 21, 27, 17],
+	X: [17, 17, 10, 4, 10, 17, 17],
+	Y: [17, 17, 10, 4, 4, 4, 4],
+};
+
+function drawLabel(img, text, x, y, r = 240, g = 244, b = 250, scale = 2) {
+	const up = text.toUpperCase();
+	let cx = x;
+	for (let i = 0; i < up.length; i++) {
+		const glyph = FONT_5X7[up[i]] ?? FONT_5X7[' '];
+		for (let row = 0; row < 7; row++) {
+			const bits = glyph[row];
+			for (let col = 0; col < 5; col++) {
+				if ((bits >> (4 - col)) & 1) {
+					fillRect(img, cx + col * scale, y + row * scale, scale, scale, r, g, b, 255);
+				}
+			}
+		}
+		cx += 6 * scale;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Gate 1: TS vs Rust MSSTYLES_PART_* ABI Parity
+// ---------------------------------------------------------------------------
+
+function parseTsMsstylesConstants(source) {
+	const map = new Map();
+	const re = /(?:export\s+)?const\s+(MSSTYLES_PART_[A-Z0-9_]+)\s*=\s*(\d+)\s*;/g;
+	let m;
+	while ((m = re.exec(source)) !== null) {
+		map.set(m[1], Number(m[2]));
+	}
+	return map;
+}
+
+function parseRustMsstylesConstants(source) {
+	const map = new Map();
+	const re = /(?:pub\s+)?const\s+(MSSTYLES_PART_[A-Z0-9_]+)\s*:\s*u32\s*=\s*(\d+)\s*;/g;
+	let m;
+	while ((m = re.exec(source)) !== null) {
+		map.set(m[1], Number(m[2]));
+	}
+	return map;
+}
+
+function resolveFirstKey(map, candidates) {
+	for (const name of candidates) {
+		if (map.has(name)) {
+			return { name, value: map.get(name) };
+		}
+	}
+	return null;
+}
+
+function runGate1MsstylesAbi() {
+	const tsSrc = fs.readFileSync(TS_SESSION_PATH, 'utf8');
+	const rustSrc = fs.readFileSync(RUST_NATIVE_WIN_PATH, 'utf8');
+	const tsConsts = parseTsMsstylesConstants(tsSrc);
+	const rustConsts = parseRustMsstylesConstants(rustSrc);
+
+	const requiredRoles = [
+		{
+			role: 'TASKBAR_STRIP',
+			tsNames: ['MSSTYLES_PART_TASKBAR_STRIP', 'MSSTYLES_PART_TASKBAR_BG'],
+			rustNames: ['MSSTYLES_PART_TASKBAR_STRIP', 'MSSTYLES_PART_TASKBAR_BG'],
+		},
+		{
+			role: 'START_BUTTON_NORMAL',
+			tsNames: ['MSSTYLES_PART_START_BUTTON_NORMAL', 'MSSTYLES_PART_START_BUTTON'],
+			rustNames: ['MSSTYLES_PART_START_BUTTON_NORMAL', 'MSSTYLES_PART_START_BUTTON'],
+		},
+		{
+			role: 'START_BUTTON_HOT',
+			tsNames: ['MSSTYLES_PART_START_BUTTON_HOT', 'MSSTYLES_PART_START_BUTTON_HOVER'],
+			rustNames: ['MSSTYLES_PART_START_BUTTON_HOT', 'MSSTYLES_PART_START_BUTTON_HOVER'],
+		},
+		{
+			role: 'START_BUTTON_PRESSED',
+			tsNames: ['MSSTYLES_PART_START_BUTTON_PRESSED'],
+			rustNames: ['MSSTYLES_PART_START_BUTTON_PRESSED'],
+		},
+		{
+			role: 'PUSH_BUTTON',
+			tsNames: ['MSSTYLES_PART_PUSH_BUTTON', 'MSSTYLES_PART_PUSHBUTTON_NORMAL', 'MSSTYLES_PART_PUSH_BUTTON_NORMAL'],
+			rustNames: ['MSSTYLES_PART_PUSH_BUTTON', 'MSSTYLES_PART_PUSHBUTTON_NORMAL', 'MSSTYLES_PART_PUSH_BUTTON_NORMAL'],
+		},
+		{
+			role: 'WINDOW_CAPTION',
+			tsNames: ['MSSTYLES_PART_WINDOW_CAPTION'],
+			rustNames: ['MSSTYLES_PART_WINDOW_CAPTION'],
+		},
+		{
+			role: 'TASKBAND_ITEM',
+			tsNames: ['MSSTYLES_PART_TASKBAND_ITEM', 'MSSTYLES_PART_TASKBAND_BTN_NORMAL'],
+			rustNames: ['MSSTYLES_PART_TASKBAND_ITEM', 'MSSTYLES_PART_TASKBAND_BTN_NORMAL'],
+		},
+	];
+
+	const checks = [];
+	let allPass = true;
+
+	for (const req of requiredRoles) {
+		const tsFound = resolveFirstKey(tsConsts, req.tsNames);
+		const rustFound = resolveFirstKey(rustConsts, req.rustNames);
+		const pass = Boolean(tsFound && rustFound && tsFound.value === rustFound.value);
+		if (!pass) allPass = false;
+		checks.push({
+			role: req.role,
+			tsName: tsFound ? tsFound.name : '<MISSING>',
+			tsVal: tsFound ? tsFound.value : null,
+			rustName: rustFound ? rustFound.name : '<MISSING>',
+			rustVal: rustFound ? rustFound.value : null,
+			pass,
+		});
+	}
+
+	return { pass: allPass, checks, tsConsts, rustConsts };
+}
+
+// ---------------------------------------------------------------------------
+// Gate 2: Real Icon Asset Quality Audit
+// ---------------------------------------------------------------------------
+
+function countDistinctOpaqueColors(rgba) {
+	const colors = new Set();
+	for (let i = 0; i < rgba.length; i += 4) {
+		if (rgba[i + 3] <= 16) continue;
+		const key = (rgba[i] << 16) | (rgba[i + 1] << 8) | rgba[i + 2];
+		colors.add(key);
+	}
+	return colors.size;
+}
+
+function runGate2IconQuality() {
+	const dirs = ['winxp', 'win7', 'win81', 'win10', 'win11'];
+	const failures = [];
+	let totalChecked = 0;
+
+	for (const dir of dirs) {
+		const fullDir = path.join(ICONS_ROOT, dir);
+		if (!fs.existsSync(fullDir)) {
+			failures.push({
+				file: `public/icons/windows-real/${dir}`,
+				reason: 'directory missing',
+				bytes: 0,
+				width: 0,
+				height: 0,
+				colors: 0,
+			});
+			continue;
+		}
+		const files = fs.readdirSync(fullDir).filter((f) => {
+			if (!f.endsWith('.png')) return false;
+			if (f.endsWith('-16.png') || f.endsWith('-tray.png')) return false;
+			return true;
+		}).sort();
+
+		for (const file of files) {
+			totalChecked++;
+			const abs = path.join(fullDir, file);
+			const rel = `public/icons/windows-real/${dir}/${file}`;
+			const stat = fs.statSync(abs);
+			const bytes = stat.size;
+
+			let decoded = null;
+			let decodeErr = null;
+			try {
+				decoded = decodePngFile(abs);
+			} catch (err) {
+				decodeErr = err instanceof Error ? err.message : String(err);
+			}
+
+			if (decodeErr || !decoded) {
+				failures.push({
+					file: rel,
+					reason: `PNG decode error: ${decodeErr}`,
+					bytes,
+					width: 0,
+					height: 0,
+					colors: 0,
+				});
+				continue;
+			}
+
+			const distinctColors = countDistinctOpaqueColors(decoded.rgba);
+			const reasons = [];
+			if (bytes < 500) {
+				reasons.push(`size ${bytes}B < 500B`);
+			}
+			if (distinctColors < 6) {
+				reasons.push(`distinct colors ${distinctColors} < 6`);
+			}
+			if (reasons.length > 0) {
+				failures.push({
+					file: rel,
+					reason: reasons.join(', '),
+					bytes,
+					width: decoded.width,
+					height: decoded.height,
+					colors: distinctColors,
+				});
+			}
+		}
+	}
+
+	let wallpapersChecked = 0;
+	for (const wpFile of REQUIRED_WALLPAPERS) {
+		wallpapersChecked++;
+		const abs = path.join(WALLPAPERS_ROOT, wpFile);
+		const rel = `public/icons/windows-real/wallpapers/${wpFile}`;
+		if (!fs.existsSync(abs)) {
+			failures.push({
+				file: rel,
+				reason: 'wallpaper file missing',
+				bytes: 0,
+				width: 0,
+				height: 0,
+				colors: 0,
+			});
+			continue;
+		}
+		const stat = fs.statSync(abs);
+		const bytes = stat.size;
+		const head = Buffer.alloc(2);
+		const fd = fs.openSync(abs, 'r');
+		try {
+			fs.readSync(fd, head, 0, 2, 0);
+		} finally {
+			fs.closeSync(fd);
+		}
+		const reasons = [];
+		if (head[0] !== 0xff || head[1] !== 0xd8) {
+			reasons.push('invalid JPEG header');
+		}
+		if (bytes < MIN_WALLPAPER_BYTES) {
+			reasons.push(`size ${bytes}B < ${MIN_WALLPAPER_BYTES}B`);
+		}
+		if (reasons.length > 0) {
+			failures.push({
+				file: rel,
+				reason: reasons.join(', '),
+				bytes,
+				width: 0,
+				height: 0,
+				colors: 0,
+			});
+		}
+	}
+
+	return {
+		pass: failures.length === 0,
+		totalChecked,
+		wallpapersChecked,
+		failures,
+	};
+}
+
+// ---------------------------------------------------------------------------
+// Browser-Pipeline Icon & MSSTYLES Specs (mirrors vibeNativeWinSession.ts)
+// ---------------------------------------------------------------------------
+
+function appIconUrls(appId, preferredSize = 48) {
+	const fallbackOrder = {
+		16: [16, 24, 32, 48],
+		24: [24, 32, 16, 48],
+		32: [32, 48, 24, 16],
+		48: [48, 32, 24, 16],
+	};
+	return [
+		...fallbackOrder[preferredSize].map((s) => `/icons/windows-real/apps/${appId}-${s}.png`),
+		`/icons/windows-real/apps/${appId}.png`,
+	];
+}
+
+function iconSpecsForEdition(editionId, slug) {
+	const p = (dir, file) => `/icons/windows-real/${dir}/${file}`;
+	const uniq = (list) => Array.from(new Set(list));
+	const standard = (base, classicBase = base) =>
+		uniq([p(slug, `${base}.png`), p(slug, `${classicBase}-32.png`), p('win7', `${base}.png`), p('winxp', `${base}.png`)]);
+
+	const specs = [
+		{ iconId: 0, name: 'computer', urls: standard('computer') },
+		{
+			iconId: 1,
+			name: 'recycle-bin-empty',
+			urls: uniq([p(slug, 'recycle-bin-empty.png'), p(slug, 'recycle-bin-32.png'), p('win7', 'recycle-bin-empty.png'), p('winxp', 'recycle-bin-empty.png')]),
+		},
+		{
+			iconId: 2,
+			name: 'cmd',
+			urls: uniq([p(slug, 'cmd.png'), p(slug, 'cmd-32.png'), p('win7', 'cmd.png'), p('winxp', 'cmd.png')]),
+		},
+		{ iconId: 3, name: 'notepad', urls: standard('notepad') },
+		{
+			iconId: 4,
+			name: 'explorer',
+			urls: uniq([p(slug, 'explorer.png'), p(slug, 'explorer-32.png'), p('win7', 'explorer.png'), p('winxp', 'folder.png')]),
+		},
+		{ iconId: 5, name: 'folder', urls: standard('folder') },
+		{ iconId: 6, name: 'control-panel', urls: standard('control-panel') },
+		{ iconId: 7, name: 'network', urls: standard('network') },
+		{ iconId: 8, name: 'calc', urls: standard('calc') },
+		{
+			iconId: 9,
+			name: 'mspaint',
+			urls: uniq([p(slug, 'mspaint.png'), p(slug, 'paint-32.png'), p('win7', 'mspaint.png'), p('winxp', 'mspaint.png')]),
+		},
+		{
+			iconId: 10,
+			name: 'taskmgr',
+			urls: uniq([p(slug, 'taskmgr.png'), p(slug, 'taskmgr-32.png'), p('win2k', 'taskmgr-32.png')]),
+		},
+		{
+			iconId: 11,
+			name: 'browser',
+			urls:
+				slug === 'win10' || slug === 'win11'
+					? uniq([p(slug, 'browser.png'), p('win11', 'browser.png'), p('win7', 'browser.png')])
+					: uniq([p(slug, 'browser.png'), p('win7', 'browser.png'), p(slug, 'iexplore-32.png'), p('win2k', 'iexplore-32.png')]),
+		},
+		{
+			iconId: 12,
+			name: 'run',
+			urls: uniq([p(slug, 'run.png'), p(slug, 'run-32.png'), p('win2k', 'run-32.png')]),
+		},
+		{
+			iconId: 13,
+			name: 'help',
+			urls: uniq([p(slug, 'help.png'), p(slug, 'help-32.png'), p('win2k', 'help-32.png')]),
+		},
+		{
+			iconId: 14,
+			name: 'search',
+			urls: uniq([p(slug, 'search.png'), p('common', 'search.png'), p('win2k', 'find-menu-32.png')]),
+		},
+		{
+			iconId: 15,
+			name: 'favorites',
+			urls: uniq([p(slug, 'favorites.png'), p(slug, 'favorites-32.png'), p(slug, 'user-folder.png'), p('win7', 'user-folder.png')]),
+		},
+		{
+			iconId: 16,
+			name: 'libraries',
+			urls: uniq([p(slug, 'libraries.png'), p(slug, 'libraries-32.png'), p(slug, 'user-folder.png'), p('win7', 'user-folder.png'), p(slug, 'folder.png')]),
+		},
+		{
+			iconId: 17,
+			name: 'hard-disk',
+			urls: uniq([p(slug, 'hard-disk.png'), p(slug, 'hard-disk-16.png'), p('win7', 'hard-disk-16.png'), p('winxp', 'hard-disk-16.png')]),
+		},
+		{
+			iconId: 18,
+			name: 'cd-drive',
+			urls: uniq([p(slug, 'cd-drive.png'), p(slug, 'cd-drive-32.png'), p(slug, 'cd-drive-16.png'), p('win7', 'cd-drive-16.png')]),
+		},
+		{
+			iconId: 19,
+			name: 'floppy',
+			urls: uniq([p(slug, 'floppy.png'), p(slug, 'floppy-32.png'), p(slug, 'floppy-16.png'), p('win7', 'floppy-16.png')]),
+		},
+		{ iconId: 20, name: 'user_avatar', urls: ['/electron-apps/claude/avatar.png'] },
+		{ iconId: 21, name: 'start-orb-normal', urls: ['/icons/windows-real/win7-aero/start-orb-normal.png'], maxW: 54, maxH: 54 },
+		{ iconId: 22, name: 'start-orb-hover', urls: ['/icons/windows-real/win7-aero/start-orb-hover.png'], maxW: 54, maxH: 54 },
+		{ iconId: 23, name: 'start-orb-pressed', urls: ['/icons/windows-real/win7-aero/start-orb-pressed.png'], maxW: 54, maxH: 54 },
+		{ iconId: 24, name: 'start-flag', urls: uniq([p(slug, 'start-flag.png'), p('win2k', 'start-flag.png'), p('win95', 'start-flag.png')]), maxW: 48, maxH: 48 },
+		{
+			iconId: 25,
+			name: 'about-banner',
+			urls:
+				slug === 'win11'
+					? ['/icons/windows-real/banners/win11-about-banner.png']
+					: slug === 'win10'
+						? ['/icons/windows-real/banners/win10-about-banner.png']
+						: slug === 'win81'
+							? ['/icons/windows-real/banners/win81-about-banner.png']
+							: ['/icons/windows-real/banners/win7-about-banner.png'],
+			maxW: 414,
+			maxH: 96,
+		},
+		{ iconId: 26, name: 'powershell', urls: ['/icons/windows-real/common/powershell.png'], maxW: 48, maxH: 48 },
+		{ iconId: 43, name: 'vscode', urls: ['/electron-apps/vscode/icon.png'], maxW: 48, maxH: 48 },
+		{ iconId: 44, name: 'claude', urls: ['/electron-apps/claude/icon.png'], maxW: 48, maxH: 48 },
+		{ iconId: 45, name: 'cursor', urls: ['/electron-apps/cursor/icon.png'], maxW: 48, maxH: 48 },
+		{ iconId: 46, name: 'opencode', urls: ['/electron-apps/opencode/icon.png'], maxW: 48, maxH: 48 },
+		{ iconId: 47, name: 'antigravity', urls: ['/electron-apps/antigravity/icon.png'], maxW: 48, maxH: 48 },
+		{ iconId: 48, name: 'vesktop', urls: ['/electron-apps/vesktop/icon.png'], maxW: 48, maxH: 48 },
+		{ iconId: 49, name: 'prism-launcher', urls: ['/icons/minecraft-1.12.2.png'], maxW: 48, maxH: 48 },
+		{ iconId: 50, name: 'vapp-notepadpp', urls: appIconUrls('vapp-notepadpp', 48), maxW: 48, maxH: 48 },
+		{ iconId: 51, name: 'vapp-dev-cpp', urls: appIconUrls('vapp-dev-cpp', 48), maxW: 48, maxH: 48 },
+		{ iconId: 52, name: 'vapp-idafree', urls: appIconUrls('vapp-idafree', 48), maxW: 48, maxH: 48 },
+	];
+
+	if (editionId === 7 || editionId === 8) {
+		specs.push(
+			{ iconId: 27, name: 'aero-cap-min-normal', urls: ['/icons/windows-real/win7-aero/caption-min-normal.png'], maxW: 32, maxH: 24 },
+			{ iconId: 28, name: 'aero-cap-min-hover', urls: ['/icons/windows-real/win7-aero/caption-min-hover.png'], maxW: 32, maxH: 24 },
+			{ iconId: 29, name: 'aero-cap-min-pressed', urls: ['/icons/windows-real/win7-aero/caption-min-pressed.png'], maxW: 32, maxH: 24 },
+			{ iconId: 30, name: 'aero-cap-min-inactive', urls: ['/icons/windows-real/win7-aero/caption-min-inactive.png'], maxW: 32, maxH: 24 },
+			{ iconId: 31, name: 'aero-cap-max-normal', urls: ['/icons/windows-real/win7-aero/caption-max-normal.png'], maxW: 32, maxH: 24 },
+			{ iconId: 32, name: 'aero-cap-max-hover', urls: ['/icons/windows-real/win7-aero/caption-max-hover.png'], maxW: 32, maxH: 24 },
+			{ iconId: 33, name: 'aero-cap-max-pressed', urls: ['/icons/windows-real/win7-aero/caption-max-pressed.png'], maxW: 32, maxH: 24 },
+			{ iconId: 34, name: 'aero-cap-max-inactive', urls: ['/icons/windows-real/win7-aero/caption-max-inactive.png'], maxW: 32, maxH: 24 },
+			{ iconId: 35, name: 'aero-cap-restore-normal', urls: ['/icons/windows-real/win7-aero/caption-restore-normal.png'], maxW: 32, maxH: 24 },
+			{ iconId: 36, name: 'aero-cap-restore-hover', urls: ['/icons/windows-real/win7-aero/caption-restore-hover.png'], maxW: 32, maxH: 24 },
+			{ iconId: 37, name: 'aero-cap-restore-pressed', urls: ['/icons/windows-real/win7-aero/caption-restore-pressed.png'], maxW: 32, maxH: 24 },
+			{ iconId: 38, name: 'aero-cap-restore-inactive', urls: ['/icons/windows-real/win7-aero/caption-restore-inactive.png'], maxW: 32, maxH: 24 },
+			{ iconId: 39, name: 'aero-cap-close-normal', urls: ['/icons/windows-real/win7-aero/caption-close-normal.png'], maxW: 48, maxH: 24 },
+			{ iconId: 40, name: 'aero-cap-close-hover', urls: ['/icons/windows-real/win7-aero/caption-close-hover.png'], maxW: 48, maxH: 24 },
+			{ iconId: 41, name: 'aero-cap-close-pressed', urls: ['/icons/windows-real/win7-aero/caption-close-pressed.png'], maxW: 48, maxH: 24 },
+			{ iconId: 42, name: 'aero-cap-close-inactive', urls: ['/icons/windows-real/win7-aero/caption-close-inactive.png'], maxW: 48, maxH: 24 }
+		);
+	}
+
+	return specs;
+}
+
+function msstylesPartSpecsForEdition(editionId, slug, manifest, tsConsts) {
+	const theme = manifest.themes?.[slug];
+	const aeroTheme = editionId === 7 || editionId === 8 ? manifest.themes?.['win7-aero'] : undefined;
+	if (!theme && !aeroTheme) return [];
+
+	const getTsId = (...names) => {
+		for (const n of names) {
+			if (tsConsts.has(n)) return tsConsts.get(n);
+		}
+		return null;
+	};
+
+	const specs = [];
+	const pushPart = (partId, name, part) => {
+		if (partId === null || !part || !part.file) return;
+		const m = Array.isArray(part.sizingMargins) && part.sizingMargins.length >= 4
+			? part.sizingMargins
+			: [0, 0, 0, 0];
+		specs.push({
+			partId,
+			name,
+			url: `/icons/windows-real/msstyles/${part.file}`,
+			width: Math.max(1, Math.round(Number(part.width) || 0)),
+			height: Math.max(1, Math.round(Number(part.height) || 0)),
+			sizingMargins: [
+				Math.max(0, Math.round(Number(m[0]) || 0)),
+				Math.max(0, Math.round(Number(m[1]) || 0)),
+				Math.max(0, Math.round(Number(m[2]) || 0)),
+				Math.max(0, Math.round(Number(m[3]) || 0)),
+			],
+		});
+	};
+
+	const parts = theme?.parts;
+	const aeroParts = aeroTheme?.parts;
+
+	pushPart(
+		getTsId('MSSTYLES_PART_TASKBAR_STRIP', 'MSSTYLES_PART_TASKBAR_BG'),
+		'taskbar-strip',
+		parts?.['taskbar-bottom'] ?? parts?.['taskbar-basic-bottom']
+	);
+	pushPart(
+		getTsId('MSSTYLES_PART_START_BUTTON_NORMAL', 'MSSTYLES_PART_START_BUTTON'),
+		'start-button',
+		aeroParts?.['start-orb-normal'] ?? parts?.['startpanel-top']
+	);
+	pushPart(
+		getTsId('MSSTYLES_PART_START_BUTTON_HOT', 'MSSTYLES_PART_START_BUTTON_HOVER'),
+		'start-button-hover',
+		aeroParts?.['start-orb-hover']
+	);
+	pushPart(
+		getTsId('MSSTYLES_PART_START_BUTTON_PRESSED'),
+		'start-button-pressed',
+		aeroParts?.['start-orb-pressed']
+	);
+	pushPart(
+		getTsId('MSSTYLES_PART_PUSH_BUTTON', 'MSSTYLES_PART_PUSHBUTTON_NORMAL', 'MSSTYLES_PART_PUSH_BUTTON_NORMAL'),
+		'push-button',
+		parts?.['button-push'] ?? parts?.['button-normal']
+	);
+	pushPart(
+		getTsId('MSSTYLES_PART_PUSH_BUTTON_HOVER', 'MSSTYLES_PART_PUSHBUTTON_HOT', 'MSSTYLES_PART_PUSH_BUTTON_HOT'),
+		'push-button-hover',
+		parts?.['button-hover']
+	);
+	pushPart(
+		getTsId('MSSTYLES_PART_PUSH_BUTTON_PRESSED', 'MSSTYLES_PART_PUSHBUTTON_PRESSED'),
+		'push-button-pressed',
+		parts?.['button-pressed']
+	);
+	pushPart(
+		getTsId('MSSTYLES_PART_WINDOW_CAPTION'),
+		'window-caption',
+		parts?.['window-caption']
+	);
+	pushPart(
+		getTsId('MSSTYLES_PART_TASKBAND_ITEM', 'MSSTYLES_PART_TASKBAND_BTN_NORMAL'),
+		'taskband-item',
+		parts?.['taskband-item']
+	);
+
+	return specs;
+}
+
+// ---------------------------------------------------------------------------
+// WASM Session Driver (exact live browser pipeline)
+// ---------------------------------------------------------------------------
+
+let cachedWasmModule = null;
+
+function createLiveWasmSession(editionId, width, height) {
+	if (!cachedWasmModule) {
+		const wasmBytes = fs.readFileSync(WASM_PATH);
+		cachedWasmModule = new WebAssembly.Module(wasmBytes);
+	}
+	let fakeNowMs = 1000;
+	const instance = new WebAssembly.Instance(cachedWasmModule, {
+		env: {
+			vibe_host_disk_read: () => 0,
+			vibe_host_now_ms: () => fakeNowMs,
+			vibe_host_wall_ms: () => 1765756800000 + fakeNowMs,
+		},
+	});
+	const ex = instance.exports;
+	const decoder = new TextDecoder();
+
+	const handle = ex.vibe_native_win_create(editionId, width, height);
+	if (!handle) {
+		throw new Error(`vibe_native_win_create(${editionId}, ${width}, ${height}) returned null`);
+	}
+
+	if (typeof ex.vibe_native_win_set_clock === 'function') {
+		ex.vibe_native_win_set_clock(handle, 2026, 12, 15, 12, 0);
+	}
+
+	const encoder = new TextEncoder();
+
+	function uploadWallpaperRgba(img) {
+		if (typeof ex.vibe_native_win_set_wallpaper_rgba !== 'function') return false;
+		const len = img.rgba.byteLength;
+		if (len === 0) return false;
+		const ptr = ex.vibe_alloc(len);
+		if (!ptr) return false;
+		try {
+			new Uint8Array(ex.memory.buffer, ptr, len).set(img.rgba);
+			ex.vibe_native_win_set_wallpaper_rgba(handle, ptr, img.width, img.height);
+			return true;
+		} finally {
+			ex.vibe_free(ptr, len);
+		}
+	}
+
+	function launch(cmd) {
+		if (typeof ex.vibe_native_win_launch !== 'function') return 0;
+		const bytes = encoder.encode(cmd);
+		const ptr = ex.vibe_alloc(bytes.length);
+		if (!ptr) return 0;
+		try {
+			new Uint8Array(ex.memory.buffer, ptr, bytes.length).set(bytes);
+			return ex.vibe_native_win_launch(handle, ptr, bytes.length);
+		} finally {
+			ex.vibe_free(ptr, bytes.length);
+		}
+	}
+
+	function uploadIconRgba(iconId, img) {
+		if (typeof ex.vibe_native_win_set_icon_rgba !== 'function') return false;
+		const len = img.rgba.byteLength;
+		if (len === 0) return false;
+		const ptr = ex.vibe_alloc(len);
+		if (!ptr) return false;
+		try {
+			new Uint8Array(ex.memory.buffer, ptr, len).set(img.rgba);
+			ex.vibe_native_win_set_icon_rgba(handle, iconId, ptr, img.width, img.height);
+			return true;
+		} finally {
+			ex.vibe_free(ptr, len);
+		}
+	}
+
+	function uploadMsstylesPartRgba(partId, img, margins) {
+		if (typeof ex.vibe_native_win_set_msstyles_part_rgba !== 'function') return false;
+		const len = img.rgba.byteLength;
+		if (len === 0) return false;
+		const ptr = ex.vibe_alloc(len);
+		if (!ptr) return false;
+		try {
+			new Uint8Array(ex.memory.buffer, ptr, len).set(img.rgba);
+			const [ml, mr, mt, mb] = margins;
+			ex.vibe_native_win_set_msstyles_part_rgba(handle, partId, ptr, img.width, img.height, ml, mr, mt, mb);
+			return true;
+		} finally {
+			ex.vibe_free(ptr, len);
+		}
+	}
+
+	function renderCopy() {
+		const ptr = ex.vibe_native_win_render(handle);
+		const w = ex.vibe_native_win_width(handle);
+		const h = ex.vibe_native_win_height(handle);
+		const rgba = new Uint8Array(w * h * 4);
+		rgba.set(new Uint8Array(ex.memory.buffer, ptr, w * h * 4));
+		return { width: w, height: h, rgba };
+	}
+
+	function getStatus() {
+		const len = ex.vibe_native_win_status_json(handle);
+		const ptr = ex.vibe_native_win_status_ptr(handle);
+		const slice = new Uint8Array(ex.memory.buffer, ptr, len);
+		return JSON.parse(decoder.decode(slice));
+	}
+
+	function mouse(x, y, buttons) {
+		return ex.vibe_native_win_mouse(handle, Math.round(x), Math.round(y), buttons);
+	}
+
+	function key(scancode, pressed) {
+		return ex.vibe_native_win_key(handle, scancode, pressed ? 1 : 0);
+	}
+
+	function tick(dtMs = 16) {
+		fakeNowMs += dtMs;
+		return ex.vibe_native_win_tick(handle, dtMs);
+	}
+
+	function settle(frames = 20, dtMs = 20) {
+		for (let i = 0; i < frames; i++) {
+			tick(dtMs);
+		}
+	}
+
+	function click(x, y, buttonMask = 1) {
+		mouse(x, y, 0);
+		tick(16);
+		mouse(x, y, buttonMask);
+		tick(16);
+		mouse(x, y, 0);
+		settle(16, 20);
+	}
+
+	function destroy() {
+		ex.vibe_native_win_destroy(handle);
+	}
+
+	return {
+		uploadWallpaperRgba,
+		launch,
+		uploadIconRgba,
+		uploadMsstylesPartRgba,
+		renderCopy,
+		getStatus,
+		mouse,
+		key,
+		tick,
+		settle,
+		click,
+		destroy,
+	};
+}
+
+function loadPublicPng(urlPath, maxW, maxH) {
+	const rel = urlPath.startsWith('/') ? urlPath.slice(1) : urlPath;
+	const abs = path.join(PUBLIC_DIR, rel);
+	if (!fs.existsSync(abs)) return null;
+	try {
+		const decoded = decodePngFile(abs);
+		if (maxW && maxH && (decoded.width > maxW || decoded.height > maxH)) {
+			const scale = Math.min(maxW / decoded.width, maxH / decoded.height);
+			return resizeBilinear(
+				decoded,
+				Math.max(1, Math.round(decoded.width * scale)),
+				Math.max(1, Math.round(decoded.height * scale))
+			);
+		}
+		return decoded;
+	} catch {
+		return null;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Visual & Behavioral Assertions
+// ---------------------------------------------------------------------------
+
+function diffFramesPct(a, b) {
+	const total = a.width * a.height;
+	let changed = 0;
+	for (let i = 0; i < a.rgba.length; i += 4) {
+		if (
+			Math.abs(a.rgba[i] - b.rgba[i]) > 6 ||
+			Math.abs(a.rgba[i + 1] - b.rgba[i + 1]) > 6 ||
+			Math.abs(a.rgba[i + 2] - b.rgba[i + 2]) > 6
+		) {
+			changed++;
+		}
+	}
+	return (changed * 100) / Math.max(1, total);
+}
+
+function analyzeStartButton(img, edition) {
+	const r = edition.startRect;
+	const crop = cropImage(img, r.x, r.y, r.w, r.h);
+	const total = crop.width * crop.height;
+
+	let greyCount = 0;
+	let greenCount = 0;
+	let blueCyanCount = 0;
+	let brightWhiteCount = 0;
+	let lumaSum = 0;
+	let lumaSqSum = 0;
+	const colorBuckets = new Set();
+
+	for (let i = 0; i < crop.rgba.length; i += 4) {
+		const red = crop.rgba[i];
+		const grn = crop.rgba[i + 1];
+		const blu = crop.rgba[i + 2];
+		const maxC = Math.max(red, grn, blu);
+		const minC = Math.min(red, grn, blu);
+		const sat = maxC - minC;
+		const luma = 0.299 * red + 0.587 * grn + 0.114 * blu;
+
+		lumaSum += luma;
+		lumaSqSum += luma * luma;
+		colorBuckets.add(((red >> 4) << 8) | ((grn >> 4) << 4) | (blu >> 4));
+
+		if (sat <= 12 && luma >= 120 && luma <= 225) {
+			greyCount++;
+		}
+		if (grn > red + 20 && grn > blu + 20 && grn >= 80) {
+			greenCount++;
+		}
+		if (blu > red + 18 && blu >= 95) {
+			blueCyanCount++;
+		}
+		if (red >= 210 && grn >= 210 && blu >= 210) {
+			brightWhiteCount++;
+		}
+	}
+
+	const meanLuma = lumaSum / Math.max(1, total);
+	const lumaStd = Math.sqrt(Math.max(0, lumaSqSum / Math.max(1, total) - meanLuma * meanLuma));
+	const greyPct = (greyCount * 100) / Math.max(1, total);
+	const greenPct = (greenCount * 100) / Math.max(1, total);
+	const blueCyanPct = (blueCyanCount * 100) / Math.max(1, total);
+	const whitePct = (brightWhiteCount * 100) / Math.max(1, total);
+
+	// Detect flat grey push-button overwrite (e.g. broken MSSTYLES_PART_START_BUTTON ABI)
+	const isFlatGrey = greyPct > 70 && greenPct < 2 && blueCyanPct < 2;
+
+	let eraPass = false;
+	let detail = '';
+
+	if (edition.slug === 'winxp') {
+		eraPass = !isFlatGrey && greenPct >= 25;
+		detail = `green=${greenPct.toFixed(1)}% grey=${greyPct.toFixed(1)}% std=${lumaStd.toFixed(1)}`;
+	} else if (edition.slug === 'win7') {
+		eraPass = !isFlatGrey && blueCyanPct >= 10 && colorBuckets.size >= 8;
+		detail = `blueCyan=${blueCyanPct.toFixed(1)}% grey=${greyPct.toFixed(1)}% buckets=${colorBuckets.size}`;
+	} else if (edition.slug === 'win81') {
+		eraPass = !isFlatGrey && (whitePct >= 2 || blueCyanPct >= 2) && lumaStd >= 14;
+		detail = `white=${whitePct.toFixed(1)}% blue=${blueCyanPct.toFixed(1)}% grey=${greyPct.toFixed(1)}% std=${lumaStd.toFixed(1)}`;
+	} else if (edition.slug === 'win10') {
+		eraPass = !isFlatGrey && (whitePct >= 2 || blueCyanPct >= 2) && lumaStd >= 14;
+		detail = `white=${whitePct.toFixed(1)}% blue=${blueCyanPct.toFixed(1)}% grey=${greyPct.toFixed(1)}% std=${lumaStd.toFixed(1)}`;
+	} else if (edition.slug === 'win11') {
+		eraPass = !isFlatGrey && blueCyanPct >= 4 && lumaStd >= 12;
+		detail = `blue=${blueCyanPct.toFixed(1)}% grey=${greyPct.toFixed(1)}% std=${lumaStd.toFixed(1)}`;
+	}
+
+	return {
+		pass: eraPass,
+		isFlatGrey,
+		detail,
+	};
+}
+
+function checkStartMenuContent(desktopImg, startImg, status) {
+	const diffPct = diffFramesPct(desktopImg, startImg);
+	const popups = Array.isArray(status.popupRects) ? status.popupRects : [];
+	let contentVariance = 0;
+
+	if (popups.length > 0) {
+		const p = popups[0];
+		const crop = cropImage(startImg, p.x, p.y, p.width, p.height);
+		const total = crop.width * crop.height;
+		let sum = 0;
+		let sq = 0;
+		for (let i = 0; i < crop.rgba.length; i += 4) {
+			const l = 0.299 * crop.rgba[i] + 0.587 * crop.rgba[i + 1] + 0.114 * crop.rgba[i + 2];
+			sum += l;
+			sq += l * l;
+		}
+		const mean = sum / Math.max(1, total);
+		contentVariance = Math.sqrt(Math.max(0, sq / Math.max(1, total) - mean * mean));
+	}
+
+	const pass = Boolean(status.startOpen) && diffPct >= 1.0 && contentVariance >= 8.0;
+	return {
+		pass,
+		detail: `startOpen=${Boolean(status.startOpen)} diff=${diffPct.toFixed(1)}% std=${contentVariance.toFixed(1)}`,
+	};
+}
+
+// ---------------------------------------------------------------------------
+// Collage Builder (5 rows x 3 cols: Desktop | Start | Right-Click/Properties)
+// ---------------------------------------------------------------------------
+
+function buildCollage(rows) {
+	const cellW = 512;
+	const cellH = 320;
+	const headerH = 26;
+	const pad = 6;
+	const cols = 3;
+
+	const totalW = pad + cols * (cellW + pad);
+	const totalH = pad + rows.length * (headerH + cellH + pad);
+	const canvas = {
+		width: totalW,
+		height: totalH,
+		rgba: new Uint8Array(totalW * totalH * 4),
+	};
+	fillRect(canvas, 0, 0, totalW, totalH, 18, 22, 30, 255);
+
+	const colTitles = ['DESKTOP', 'START', 'RCLICK / PROPERTIES'];
+
+	for (let r = 0; r < rows.length; r++) {
+		const row = rows[r];
+		const rowY = pad + r * (headerH + cellH + pad);
+		const imgs = [row.desktopImg, row.startImg, row.propsImg];
+
+		for (let c = 0; c < cols; c++) {
+			const cellX = pad + c * (cellW + pad);
+			fillRect(canvas, cellX, rowY, cellW, headerH, 32, 39, 52, 255);
+			drawLabel(canvas, `${row.label} - ${colTitles[c]}`, cellX + 8, rowY + 6, 235, 240, 250, 2);
+			const scaled = resizeBilinear(imgs[c], cellW, cellH);
+			blitImage(canvas, scaled, cellX, rowY + headerH);
+		}
+	}
+
+	return canvas;
+}
+
+// ---------------------------------------------------------------------------
+// Gate 3: Full Browser-Pipeline WASM Audit
+// ---------------------------------------------------------------------------
+
+function runGate3LiveWasm(tsConsts) {
+	fs.mkdirSync(OUT_DIR, { recursive: true });
+	const manifest = fs.existsSync(MSSTYLES_MANIFEST_PATH)
+		? JSON.parse(fs.readFileSync(MSSTYLES_MANIFEST_PATH, 'utf8'))
+		: { themes: {} };
+
+	const editionResults = [];
+	const collageRows = [];
+	const generatedFiles = [];
+
+	for (const ed of EDITIONS) {
+		const session = createLiveWasmSession(ed.editionId, WIDTH, HEIGHT);
+		try {
+			// 0. Decode and upload real edition JPG wallpaper at 1024x640 BEFORE rendering
+			const wpPath = path.join(WALLPAPERS_ROOT, ed.wallpaperFile);
+			const wpImg = decodeJpgWallpaperRgba(wpPath, WIDTH, HEIGHT);
+			const wallpaperUploaded = session.uploadWallpaperRgba(wpImg);
+
+			// 1. Upload real icons (identical order/mapping to vibeNativeWinSession.ts)
+			let iconsUploaded = 0;
+			const iconSpecs = iconSpecsForEdition(ed.editionId, ed.slug);
+			for (const spec of iconSpecs) {
+				for (const url of spec.urls) {
+					const decoded = loadPublicPng(url, spec.maxW ?? 48, spec.maxH ?? 48);
+					if (decoded && session.uploadIconRgba(spec.iconId, decoded)) {
+						iconsUploaded++;
+						break;
+					}
+				}
+			}
+
+			// 2. Upload real msstyles parts using exact TS MSSTYLES_PART_* IDs
+			let partsUploaded = 0;
+			const partSpecs = msstylesPartSpecsForEdition(ed.editionId, ed.slug, manifest, tsConsts);
+			for (const spec of partSpecs) {
+				const decoded = loadPublicPng(spec.url, spec.width, spec.height);
+				if (decoded && session.uploadMsstylesPartRgba(spec.partId, decoded, spec.sizingMargins)) {
+					partsUploaded++;
+				}
+			}
+
+			session.settle(8, 16);
+
+			// Capture desktop
+			const desktopImg = session.renderCopy();
+			const desktopPath = path.join(OUT_DIR, `${ed.slug}-desktop.png`);
+			writePng(desktopPath, desktopImg);
+			generatedFiles.push(desktopPath);
+
+			// Capture 2x magnified taskbar + Start button zoom
+			const tbCropH = Math.min(HEIGHT, ed.taskbarHeight + 16);
+			const taskbarCrop = cropImage(desktopImg, 0, HEIGHT - tbCropH, WIDTH, tbCropH);
+			const taskbarZoom = scaleNearest(taskbarCrop, 2);
+			const taskbarZoomPath = path.join(OUT_DIR, `${ed.slug}-taskbar-zoom.png`);
+			writePng(taskbarZoomPath, taskbarZoom);
+			generatedFiles.push(taskbarZoomPath);
+
+			// Assertion 3a: Start button visual check
+			const startBtnCheck = analyzeStartButton(desktopImg, ed);
+
+			// Assertion 3b: Click Start button center
+			session.click(ed.startClick.x, ed.startClick.y, 1);
+			const startStatus = session.getStatus();
+			const startImg = session.renderCopy();
+			const startPath = path.join(OUT_DIR, `${ed.slug}-start.png`);
+			writePng(startPath, startImg);
+			generatedFiles.push(startPath);
+
+			const startClickCheck = checkStartMenuContent(desktopImg, startImg, startStatus);
+
+			// Dismiss Start menu before right-click test
+			if (startStatus.startOpen) {
+				session.key(0x01, true); // Escape
+				session.key(0x01, false);
+				session.settle(16, 20);
+				if (session.getStatus().startOpen) {
+					session.click(ed.startClick.x, ed.startClick.y, 1);
+				}
+			}
+
+			// Assertion 3c: Right-click desktop icon 0 -> context menu -> click Properties
+			const beforePropsWindows = (session.getStatus().windows ?? []).length;
+			session.click(ed.icon0Click.x, ed.icon0Click.y, 2);
+			const rclickStatus = session.getStatus();
+			const rclickImg = session.renderCopy();
+			const rclickPath = path.join(OUT_DIR, `${ed.slug}-rclick-icon.png`);
+			writePng(rclickPath, rclickImg);
+			generatedFiles.push(rclickPath);
+
+			const rclickOpen = Boolean(rclickStatus.contextMenuOpen);
+			const popupRects = Array.isArray(rclickStatus.popupRects) ? rclickStatus.popupRects : [];
+			let propsOpened = false;
+			let propsWindowTitle = '';
+
+			if (rclickOpen && popupRects.length > 0) {
+				const menuRect = popupRects[popupRects.length - 1];
+				const clickX = Math.max(0, Math.min(WIDTH - 1, menuRect.x + Math.floor(menuRect.width / 2)));
+				// Find the actual bottom edge of the rendered context menu along clickX
+				// (modern Win10/Win11 menus are taller than classic ContextMenuState::rect).
+				let renderedBottom = menuRect.y + menuRect.height;
+				const searchBottom = Math.min(HEIGHT - ed.taskbarHeight - 2, menuRect.y + 320);
+				for (let y = menuRect.y; y < searchBottom; y++) {
+					const idx = (y * WIDTH + clickX) * 4;
+					const dr = Math.abs(rclickImg.rgba[idx] - desktopImg.rgba[idx]);
+					const dg = Math.abs(rclickImg.rgba[idx + 1] - desktopImg.rgba[idx + 1]);
+					const db = Math.abs(rclickImg.rgba[idx + 2] - desktopImg.rgba[idx + 2]);
+					if (dr + dg + db > 24) {
+						renderedBottom = y;
+					}
+				}
+				const clickY = Math.max(menuRect.y + 8, renderedBottom - 16);
+				session.click(clickX, clickY, 1);
+				const afterPropsStatus = session.getStatus();
+				const afterWins = Array.isArray(afterPropsStatus.windows) ? afterPropsStatus.windows : [];
+				if (afterWins.length > beforePropsWindows) {
+					const newest = afterWins[afterWins.length - 1];
+					propsWindowTitle = `${newest.title ?? ''} (${newest.app ?? ''})`;
+					const lower = `${newest.title ?? ''} ${newest.app ?? ''}`.toLowerCase();
+					propsOpened =
+						lower.includes('propert') ||
+						lower.includes('personaliz') ||
+						lower.includes('display') ||
+						lower.includes('system') ||
+						lower.includes('settings');
+				}
+			}
+
+			const propsImg = session.renderCopy();
+			const propsPath = path.join(OUT_DIR, `${ed.slug}-properties.png`);
+			writePng(propsPath, propsImg);
+			generatedFiles.push(propsPath);
+
+			const propsCheck = {
+				pass: rclickOpen && propsOpened,
+				detail: `menuOpen=${rclickOpen} propsOpened=${propsOpened}${propsWindowTitle ? ` win="${propsWindowTitle}"` : ''}`,
+			};
+
+			// Assertion 3d: Right-click empty taskbar -> click Taskbar settings / Properties -> opens Taskbar Settings (NOT Display Settings)
+			const beforeTbStatus = session.getStatus();
+			const beforeTbWindows = (beforeTbStatus.windows ?? []).length;
+			const beforeTbImg = session.renderCopy();
+			session.click(ed.emptyTaskbarClick.x, ed.emptyTaskbarClick.y, 2);
+			const tbRclickStatus = session.getStatus();
+			const tbRclickImg = session.renderCopy();
+			const tbMenuOpen = Boolean(tbRclickStatus.contextMenuOpen);
+			const tbPopupRects = Array.isArray(tbRclickStatus.popupRects) ? tbRclickStatus.popupRects : [];
+			let tbSettingsOpened = false;
+			let tbSettingsTitle = '';
+
+			if (tbMenuOpen && tbPopupRects.length > 0) {
+				const menuRect = tbPopupRects[tbPopupRects.length - 1];
+				const clickX = Math.max(0, Math.min(WIDTH - 1, menuRect.x + Math.floor(menuRect.width / 2)));
+				let renderedBottom = menuRect.y + menuRect.height;
+				const searchBottom = HEIGHT - ed.taskbarHeight - 1;
+				for (let y = Math.max(0, menuRect.y); y < searchBottom; y++) {
+					const idx = (y * WIDTH + clickX) * 4;
+					const dr = Math.abs(tbRclickImg.rgba[idx] - beforeTbImg.rgba[idx]);
+					const dg = Math.abs(tbRclickImg.rgba[idx + 1] - beforeTbImg.rgba[idx + 1]);
+					const db = Math.abs(tbRclickImg.rgba[idx + 2] - beforeTbImg.rgba[idx + 2]);
+					if (dr + dg + db > 24) {
+						renderedBottom = y;
+					}
+				}
+				const clickY = Math.max(menuRect.y + 8, renderedBottom - 16);
+				session.click(clickX, clickY, 1);
+				const afterTbStatus = session.getStatus();
+				const afterTbWins = Array.isArray(afterTbStatus.windows) ? afterTbStatus.windows : [];
+				if (afterTbWins.length > beforeTbWindows) {
+					const newest = afterTbWins[afterTbWins.length - 1];
+					const winTitle = String(newest.title ?? '');
+					const winApp = String(newest.app ?? '');
+					tbSettingsTitle = `${winTitle} (${winApp})`;
+					const lower = `${winTitle} ${winApp}`.toLowerCase();
+					const isDisplay = lower.includes('display') || winApp === 'display_properties';
+					tbSettingsOpened = lower.includes('taskbar') && !isDisplay;
+				}
+			}
+
+			const tbSettingsImg = session.renderCopy();
+			const tbSettingsPath = path.join(OUT_DIR, `${ed.slug}-taskbar-settings.png`);
+			writePng(tbSettingsPath, tbSettingsImg);
+			generatedFiles.push(tbSettingsPath);
+
+			const taskbarSettingsCheck = {
+				pass: tbMenuOpen && tbSettingsOpened,
+				detail: `menuOpen=${tbMenuOpen} taskbarSettings=${tbSettingsOpened}${tbSettingsTitle ? ` win="${tbSettingsTitle}"` : ''}`,
+			};
+
+			// Assertion 3e (Win11): Launching 2 Notepad windows groups cleanly without duplicating taskbar slots
+			let taskbarGroupingCheck = null;
+			if (ed.slug === 'win11') {
+				const grpSession = createLiveWasmSession(ed.editionId, WIDTH, HEIGHT);
+				try {
+					grpSession.uploadWallpaperRgba(wpImg);
+					for (const spec of iconSpecs) {
+						for (const url of spec.urls) {
+							const decoded = loadPublicPng(url, spec.maxW ?? 48, spec.maxH ?? 48);
+							if (decoded && grpSession.uploadIconRgba(spec.iconId, decoded)) break;
+						}
+					}
+					for (const spec of partSpecs) {
+						const decoded = loadPublicPng(spec.url, spec.width, spec.height);
+						if (decoded) grpSession.uploadMsstylesPartRgba(spec.partId, decoded, spec.sizingMargins);
+					}
+					grpSession.settle(8, 16);
+
+					grpSession.launch('notepad.exe');
+					grpSession.settle(12, 16);
+					const oneWinImg = grpSession.renderCopy();
+
+					grpSession.launch('notepad.exe');
+					grpSession.settle(12, 16);
+					const twoWinStatus = grpSession.getStatus();
+					const twoWinImg = grpSession.renderCopy();
+
+					const notepadCount = (twoWinStatus.windows ?? []).filter(
+						(w) => String(w.app ?? '').toLowerCase() === 'notepad'
+					).length;
+
+					// 7 slots centered in 1024px occupy x=360..664; 8 duplicated slots would expand into x=338..356 and x=668..686.
+					const tb1 = cropImage(oneWinImg, 0, HEIGHT - ed.taskbarHeight, WIDTH, ed.taskbarHeight);
+					const tb2 = cropImage(twoWinImg, 0, HEIGHT - ed.taskbarHeight, WIDTH, ed.taskbarHeight);
+					const left1 = cropImage(oneWinImg, 338, HEIGHT - 44, 18, 40);
+					const left2 = cropImage(twoWinImg, 338, HEIGHT - 44, 18, 40);
+					const right1 = cropImage(oneWinImg, 668, HEIGHT - 44, 18, 40);
+					const right2 = cropImage(twoWinImg, 668, HEIGHT - 44, 18, 40);
+
+					const tbDiffPct = diffFramesPct(tb1, tb2);
+					const leftEdgeDiffPct = diffFramesPct(left1, left2);
+					const rightEdgeDiffPct = diffFramesPct(right1, right2);
+					const groupedCleanly =
+						notepadCount === 2 &&
+						leftEdgeDiffPct < 2.0 &&
+						rightEdgeDiffPct < 2.0 &&
+						tbDiffPct < 5.0;
+
+					const grpZoomPath = path.join(OUT_DIR, 'win11-taskbar-grouping.png');
+					writePng(grpZoomPath, scaleNearest(tb2, 2));
+					generatedFiles.push(grpZoomPath);
+
+					taskbarGroupingCheck = {
+						pass: groupedCleanly,
+						detail: `notepads=${notepadCount} tbDiff=${tbDiffPct.toFixed(1)}% leftEdge=${leftEdgeDiffPct.toFixed(1)}% rightEdge=${rightEdgeDiffPct.toFixed(1)}%`,
+					};
+				} finally {
+					grpSession.destroy();
+				}
+			}
+
+			const editionPass =
+				wallpaperUploaded &&
+				startBtnCheck.pass &&
+				startClickCheck.pass &&
+				propsCheck.pass &&
+				taskbarSettingsCheck.pass &&
+				(taskbarGroupingCheck ? taskbarGroupingCheck.pass : true);
+			editionResults.push({
+				slug: ed.slug,
+				label: ed.label,
+				wallpaperUploaded,
+				iconsUploaded,
+				partsUploaded,
+				startBtnCheck,
+				startClickCheck,
+				propsCheck,
+				taskbarSettingsCheck,
+				taskbarGroupingCheck,
+				pass: editionPass,
+			});
+
+			collageRows.push({
+				label: ed.label,
+				desktopImg,
+				startImg,
+				propsImg: propsOpened ? propsImg : rclickImg,
+			});
+		} finally {
+			session.destroy();
+		}
+	}
+
+	const collageImg = buildCollage(collageRows);
+	const collagePath = path.join(OUT_DIR, 'collage.png');
+	writePng(collagePath, collageImg);
+	generatedFiles.push(collagePath);
+
+	return {
+		pass: editionResults.every((r) => r.pass),
+		editionResults,
+		generatedFiles,
+		collagePath,
+	};
+}
+
+// ---------------------------------------------------------------------------
+// Main Entry & Reporting
+// ---------------------------------------------------------------------------
+
+function padRight(str, len) {
+	const s = String(str);
+	return s.length >= len ? s : s + ' '.repeat(len - s.length);
+}
+
+function main() {
+	console.log('=== vibeOS Live WASM Visual Audit ===');
+	console.log(`WASM: ${WASM_PATH}`);
+	console.log(`Out:  ${OUT_DIR}`);
+	console.log('');
+
+	// Gate 1
+	const gate1 = runGate1MsstylesAbi();
+	console.log(`[Gate 1] TS vs Rust MSSTYLES_PART_* ABI Parity: ${gate1.pass ? 'PASS' : 'FAIL'}`);
+	console.log(
+		`  ${padRight('ROLE', 22)} ${padRight('TS CONSTANT', 38)} ${padRight('RUST CONSTANT', 38)} STATUS`
+	);
+	for (const c of gate1.checks) {
+		const tsCol = c.tsVal === null ? c.tsName : `${c.tsName}=${c.tsVal}`;
+		const rsCol = c.rustVal === null ? c.rustName : `${c.rustName}=${c.rustVal}`;
+		console.log(
+			`  ${padRight(c.role, 22)} ${padRight(tsCol, 38)} ${padRight(rsCol, 38)} ${c.pass ? 'PASS' : 'FAIL'}`
+		);
+	}
+	console.log('');
+
+	// Gate 2
+	const gate2 = runGate2IconQuality();
+	console.log(
+		`[Gate 2] Real Icon & Wallpaper Asset Quality Audit (${gate2.totalChecked} icons, ${gate2.wallpapersChecked} wallpapers checked, ${gate2.failures.length} failed): ${gate2.pass ? 'PASS' : 'FAIL'}`
+	);
+	for (const f of gate2.failures) {
+		console.log(
+			`  FAIL  ${padRight(f.file, 52)} ${f.width}x${f.height}  ${f.bytes}B  colors=${f.colors}  (${f.reason})`
+		);
+	}
+	console.log('');
+
+	// Gate 3
+	const gate3 = runGate3LiveWasm(gate1.tsConsts);
+	console.log(`[Gate 3] Live Browser-Pipeline vibe-core.wasm Audit: ${gate3.pass ? 'PASS' : 'FAIL'}`);
+	console.log(
+		`  ${padRight('EDITION', 9)} ${padRight('ASSETS', 18)} ${padRight('START BTN', 11)} ${padRight('START CLICK', 13)} ${padRight('RCLICK->PROPS', 15)} ${padRight('TB SETTINGS', 13)} OVERALL`
+	);
+	for (const r of gate3.editionResults) {
+		const assets = `w=${r.wallpaperUploaded ? 1 : 0} i=${r.iconsUploaded} m=${r.partsUploaded}`;
+		console.log(
+			`  ${padRight(r.label, 9)} ${padRight(assets, 18)} ${padRight(r.startBtnCheck.pass ? 'PASS' : 'FAIL', 11)} ${padRight(r.startClickCheck.pass ? 'PASS' : 'FAIL', 13)} ${padRight(r.propsCheck.pass ? 'PASS' : 'FAIL', 15)} ${padRight(r.taskbarSettingsCheck.pass ? 'PASS' : 'FAIL', 13)} ${r.pass ? 'PASS' : 'FAIL'}`
+		);
+		console.log(`           startBtn:        ${r.startBtnCheck.detail}`);
+		console.log(`           startClick:      ${r.startClickCheck.detail}`);
+		console.log(`           rclickProp:      ${r.propsCheck.detail}`);
+		console.log(`           taskbarSettings: ${r.taskbarSettingsCheck.detail}`);
+		if (r.taskbarGroupingCheck) {
+			console.log(`           taskbarGrouping: ${r.taskbarGroupingCheck.pass ? 'PASS' : 'FAIL'} (${r.taskbarGroupingCheck.detail})`);
+		}
+	}
+	console.log('');
+
+	console.log(`Generated ${gate3.generatedFiles.length} PNGs in ${OUT_DIR}`);
+	console.log(`Collage: ${gate3.collagePath}`);
+	console.log('');
+
+	const overallPass = gate1.pass && gate2.pass && gate3.pass;
+	console.log('=== SUMMARY ===');
+	console.log(`  Gate 1 (MSSTYLES ABI):   ${gate1.pass ? 'PASS' : 'FAIL'}`);
+	console.log(`  Gate 2 (Icon Quality):   ${gate2.pass ? 'PASS' : 'FAIL'}`);
+	console.log(`  Gate 3 (Live WASM UI):   ${gate3.pass ? 'PASS' : 'FAIL'}`);
+	console.log(`  OVERALL:                 ${overallPass ? 'PASS' : 'FAIL'}`);
+
+	process.exit(overallPass ? 0 : 1);
+}
+
+main();

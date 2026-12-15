@@ -2408,14 +2408,6 @@ pub fn explorer_entries_for_path(path: &str, edition_id: u32) -> Vec<ExplorerIte
                 size_label: "120 GB".to_string(),
                 selected: false,
             },
-            ExplorerItem {
-                name: "Data (D:)".to_string(),
-                is_dir: true,
-                date_modified: d.to_string(),
-                item_type: "Local Disk".to_string(),
-                size_label: "256 GB".to_string(),
-                selected: false,
-            },
         ],
         "quick access" | "favorites" | "home" => vec![
             dir_item("Desktop", d),
@@ -2425,7 +2417,10 @@ pub fn explorer_entries_for_path(path: &str, edition_id: u32) -> Vec<ExplorerIte
             dir_item("Program Files", d),
             dir_item("Windows", d),
         ],
-        "desktop" | "c:\\users\\darcy reed\\desktop" | "c:\\users\\vida\\desktop" => vec![
+        "desktop"
+        | "c:\\users\\user\\desktop"
+        | "c:\\users\\darcy reed\\desktop"
+        | "c:\\users\\vida\\desktop" => vec![
             dir_item("Projects", d),
             file_item("vibeOS Notes.txt", d, "Text Document", "4 KB"),
             file_item("Command Prompt.lnk", d, "Shortcut", "2 KB"),
@@ -2682,7 +2677,6 @@ pub fn explorer_tree_children(node_path: &str, edition_id: u32) -> Vec<(String, 
             ("Documents".to_string(), "C:\\Users\\user\\Documents".to_string()),
             ("Downloads".to_string(), "C:\\Users\\user\\Downloads".to_string()),
             ("Local Disk (C:)".to_string(), "C:\\".to_string()),
-            ("Data (D:)".to_string(), "D:\\".to_string()),
         ],
         "network" => vec![
             ("VIBEOS-PC".to_string(), "Network\\VIBEOS-PC".to_string()),
@@ -8448,7 +8442,25 @@ mod tests {
         let w = 960u32;
         let h = 580u32;
 
-        // Win 8.1/10 This PC: Folders (6) + Devices and drives (2) with blue #26A0DA bars.
+        // Win 8.1/10 This PC: Folders (6) + Devices and drives (1: Local Disk (C:)) with blue #26A0DA bar.
+        assert!(
+            items.iter().any(|i| i.name == "Local Disk (C:)"),
+            "default This PC must include Local Disk (C:)"
+        );
+        assert!(
+            !items.iter().any(|i| i.name == "Data (D:)"),
+            "default This PC must not include a fake Data (D:) drive"
+        );
+        let nav_children = explorer_tree_children("This PC", 10);
+        assert!(
+            nav_children.iter().any(|(label, path)| label == "Local Disk (C:)" && path == "C:\\"),
+            "This PC nav tree must include Local Disk (C:)"
+        );
+        assert!(
+            !nav_children.iter().any(|(label, path)| label == "Data (D:)" || path == "D:\\"),
+            "This PC nav tree must not include a fake Data (D:) drive"
+        );
+
         let mut nav10 = ExplorerNavState::new("This PC");
         let vm10 = ExplorerViewModel {
             era: ExplorerEra::Win81_10Ribbon,
@@ -8457,7 +8469,7 @@ mod tests {
             search_text: "",
             nav_items: &[],
             items: &items,
-            status_text: "8 items",
+            status_text: "7 items",
             can_back: false,
             can_forward: false,
             active_tab_title: "This PC",
@@ -8480,8 +8492,8 @@ mod tests {
         );
         assert_eq!(
             zones10.this_pc_tile_rects.len(),
-            8,
-            "expected 6 folder tiles + 2 drive tiles on Win 8.1/10 This PC"
+            7,
+            "expected 6 folder tiles + 1 drive tile on Win 8.1/10 This PC"
         );
 
         let (_, _, c_rect) = zones10
@@ -8490,12 +8502,10 @@ mod tests {
             .find(|(_, p, _)| p == "C:\\")
             .cloned()
             .expect("C:\\ drive tile rect");
-        let (_, _, d_rect) = zones10
-            .this_pc_tile_rects
-            .iter()
-            .find(|(_, p, _)| p == "D:\\")
-            .cloned()
-            .expect("D:\\ drive tile rect");
+        assert!(
+            !zones10.this_pc_tile_rects.iter().any(|(_, p, _)| p == "D:\\"),
+            "default This PC must not render a fake D:\\ drive tile"
+        );
 
         let count_bar_blue = |buf: &[u8], r: Rect| -> usize {
             let mut n = 0usize;
@@ -8511,18 +8521,9 @@ mod tests {
         };
 
         let c_blue_px = count_bar_blue(&rgba10, c_rect);
-        let d_blue_px = count_bar_blue(&rgba10, d_rect);
         assert!(
             c_blue_px >= 900,
             "expected prominent #26A0DA blue disk bar on C: (67% of 148x12), got {c_blue_px} px"
-        );
-        assert!(
-            d_blue_px >= 350,
-            "expected #26A0DA blue disk bar on D: (28% of 148x12), got {d_blue_px} px"
-        );
-        assert!(
-            c_blue_px > d_blue_px * 2,
-            "C: (67% used) should have more than 2x the blue bar pixels of D: (28% used): {c_blue_px} vs {d_blue_px}"
         );
 
         // Hovering C: tile highlights it in #E5F3FF.
@@ -8586,7 +8587,7 @@ mod tests {
         assert_eq!(
             zones_collapsed.this_pc_tile_rects.len(),
             6,
-            "collapsing Devices and drives hides the 2 drive tiles"
+            "collapsing Devices and drives hides the drive tile"
         );
 
         // Win 11 This PC also renders Devices and drives with #26A0DA bars.
