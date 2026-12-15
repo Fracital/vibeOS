@@ -474,4 +474,76 @@ line 2</pre>
         let frame1 = render_browser_rgba32(&session, 640, 400);
         assert_ne!(frame0, frame1);
     }
+
+    #[test]
+    fn edge_ntp_quick_links_and_bookmarks_render_vector_icons_not_letter_boxes() {
+        use std::cell::RefCell;
+        use std::collections::HashSet;
+
+        thread_local! {
+            static DRAWN_CHROME_TEXTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride_px: usize,
+            _x: i32,
+            _y: i32,
+            text: &str,
+            _rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _max_x: i32,
+        ) {
+            DRAWN_CHROME_TEXTS.with(|v| v.borrow_mut().push(text.to_string()));
+        }
+        fn mock_measure(text: &str, style: crate::ported::text_render::TextStyle) -> i32 {
+            ((text.chars().count() as f32) * style.size_px * 0.55) as i32
+        }
+
+        let session = BrowserSession::new(BrowserEdition::Win11);
+        let w = 960;
+        let h = 640;
+
+        DRAWN_CHROME_TEXTS.with(|v| v.borrow_mut().clear());
+        let fb = {
+            let _guard =
+                crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+            render_browser_rgba32(&session, w, h)
+        };
+        assert_eq!(fb.len(), (w * h * 4) as usize);
+
+        // Monogram letter boxes ("V", "GH", "D", "M", "G", "N") must never be drawn.
+        DRAWN_CHROME_TEXTS.with(|v| {
+            let texts = v.borrow();
+            for forbidden in ["V", "GH", "D", "M", "G", "N"] {
+                assert!(
+                    !texts.iter().any(|t| t == forbidden),
+                    "unexpected NTP or bookmarks monogram letter box drawn: {forbidden}"
+                );
+            }
+            assert!(texts.iter().any(|t| t == "vibeOS"));
+            assert!(texts.iter().any(|t| t == "GitHub"));
+            assert!(texts.iter().any(|t| t == "Docs"));
+            assert!(texts.iter().any(|t| t == "MSN"));
+            assert!(texts.iter().any(|t| t == "DR"));
+            assert!(texts.iter().any(|t| t == "Darcy Reed"));
+        });
+
+        // Verify the NTP quick-link band contains rich multi-color anti-aliased vector pixels.
+        let wi = w as i32;
+        let hi = h as i32;
+        let layout = compute_chrome_layout(&session, wi, hi);
+        let vp = layout.viewport_rect;
+        let mut distinct_colors = HashSet::new();
+        for py in (vp.y + 120).max(0)..(vp.y + 240).min(hi) {
+            for px in (wi / 4)..(wi * 3 / 4) {
+                let idx = ((py * wi + px) * 4) as usize;
+                distinct_colors.insert((fb[idx], fb[idx + 1], fb[idx + 2]));
+            }
+        }
+        assert!(
+            distinct_colors.len() >= 40,
+            "Edge NTP quick-link icons should render rich multi-color anti-aliased vectors, found {} colors",
+            distinct_colors.len()
+        );
+    }
 }

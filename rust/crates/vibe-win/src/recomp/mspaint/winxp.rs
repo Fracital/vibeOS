@@ -5387,7 +5387,21 @@ impl WinXpMsPaintRecomp {
                 fill_rect(&mut out, bx, by, 1, 22, top_c);
                 fill_rect(&mut out, bx, by + 21, 22, 1, bot_c);
                 fill_rect(&mut out, bx + 21, by, 1, 22, bot_c);
-                fill_rect(&mut out, bx + 8, by + 8, 6, 6, [0x20, 0x20, 0x20, 0xFF]);
+                let clip = crate::ported::edition_app_variants::Rect::new(
+                    (bx + 1) as i32,
+                    (by + 1) as i32,
+                    20,
+                    20,
+                );
+                crate::ported::edition_app_variants::paint_variants::draw_paint_tool_icon_rgba32(
+                    &mut out,
+                    w as u32,
+                    h as u32,
+                    idx as u16,
+                    (bx + 3) as i32,
+                    (by + 3) as i32,
+                    clip,
+                );
             }
         }
 

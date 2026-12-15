@@ -17,6 +17,10 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ported::rounded_corners_sdf::{
+    fill_rounded_rect_sdf_rgba32, stroke_rounded_rect_sdf_rgba32, CornerRadii, Rect as SdfRect,
+    Rgba as SdfRgba,
+};
 use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
 use crate::recomp::uxtheme::{
     draw_theme_background_rgba32, draw_theme_text_rgba32, ControlState, ThemeEra, ThemePart,
@@ -4756,12 +4760,48 @@ impl EdgeWin11Recomp {
 
         let can_back = self.current_tab().map(|t| t.can_go_back()).unwrap_or(false);
         let can_fwd = self.current_tab().map(|t| t.can_go_forward()).unwrap_or(false);
-        draw_toolbar_btn(&mut buf, w, h, layout.back_btn, "<", can_back, false, &pal);
-        draw_toolbar_btn(&mut buf, w, h, layout.forward_btn, ">", can_fwd, false, &pal);
-        draw_toolbar_btn(&mut buf, w, h, layout.reload_btn, "R", true, false, &pal);
-        draw_toolbar_btn(&mut buf, w, h, layout.home_btn, "H", true, false, &pal);
+        draw_toolbar_icon_btn(
+            &mut buf,
+            w,
+            h,
+            layout.back_btn,
+            ToolbarIconKind::Back,
+            can_back,
+            false,
+            &pal,
+        );
+        draw_toolbar_icon_btn(
+            &mut buf,
+            w,
+            h,
+            layout.forward_btn,
+            ToolbarIconKind::Forward,
+            can_fwd,
+            false,
+            &pal,
+        );
+        draw_toolbar_icon_btn(
+            &mut buf,
+            w,
+            h,
+            layout.reload_btn,
+            ToolbarIconKind::Reload,
+            true,
+            false,
+            &pal,
+        );
+        draw_toolbar_icon_btn(
+            &mut buf,
+            w,
+            h,
+            layout.home_btn,
+            ToolbarIconKind::Home,
+            true,
+            false,
+            &pal,
+        );
 
-        // Pill-shaped Omnibox using uxtheme Edit + Fluent rounded pill overlay.
+        // Pill-shaped Omnibox using uxtheme Edit + smooth SDF Fluent rounded pill overlay.
         draw_theme_background_rgba32(
             &mut buf,
             w,
@@ -4777,35 +4817,41 @@ impl EdgeWin11Recomp {
             None,
             0,
         );
-        fill_rounded_rect(&mut buf, w, h, layout.omnibox_rect, 15, pal.omnibox_bg);
-        let omni_border = if self.omnibox.focused {
-            pal.accent
+        fill_sdf_rounded_rect(&mut buf, w, h, layout.omnibox_rect, 15.0, pal.omnibox_bg);
+        let (omni_border, omni_stroke_w) = if self.omnibox.focused {
+            (pal.accent, 2.0)
         } else {
-            pal.border
+            (pal.border, 1.0)
         };
-        stroke_rounded_rect(&mut buf, w, h, layout.omnibox_rect, 15, omni_border);
-
-        // Security badge inside omnibox left.
-        let (sec_label, badge_color) = if let Some(tab) = self.current_tab() {
-            if tab.url.starts_with("edge://") {
-                ("EDGE", pal.accent)
-            } else if tab.is_secure {
-                ("HTTPS", [0x10, 0x7C, 0x10, 0xFF])
-            } else {
-                ("HTTP", [0xC4, 0x62, 0x00, 0xFF])
-            }
-        } else {
-            ("EDGE", pal.accent)
-        };
-        draw_text_rgba32(
+        stroke_sdf_rounded_rect(
             &mut buf,
             w,
-            layout.omnibox_rect.x + 12,
-            layout.omnibox_rect.y + 8,
-            sec_label,
-            badge_color,
-            TextStyle::bold(10.0),
-            layout.omnibox_rect.x + 56,
+            h,
+            layout.omnibox_rect,
+            15.0,
+            omni_stroke_w,
+            omni_border,
+        );
+
+        // Crisp vector padlock security icon inside omnibox left.
+        let lock_color = if let Some(tab) = self.current_tab() {
+            if tab.url.starts_with("edge://") {
+                pal.accent
+            } else if tab.is_secure {
+                [0x10, 0x7C, 0x10, 0xFF]
+            } else {
+                [0xC4, 0x62, 0x00, 0xFF]
+            }
+        } else {
+            pal.accent
+        };
+        draw_padlock_icon(
+            &mut buf,
+            w,
+            h,
+            layout.omnibox_rect.x as f32 + 18.0,
+            layout.omnibox_rect.y as f32 + layout.omnibox_rect.h as f32 * 0.5,
+            lock_color,
         );
 
         // Optional zoom indicator pill inside omnibox right (left of star).
@@ -4819,7 +4865,7 @@ impl EdgeWin11Recomp {
                 w: zw,
                 h: 20,
             };
-            fill_rounded_rect(&mut buf, w, h, zrect, 8, pal.chip_bg);
+            fill_sdf_rounded_rect(&mut buf, w, h, zrect, 8.0, pal.chip_bg);
             draw_text_rgba32(
                 &mut buf,
                 w,
@@ -4834,11 +4880,11 @@ impl EdgeWin11Recomp {
         }
 
         // Omnibox text + selection highlight or typing caret.
-        let text_x = layout.omnibox_rect.x + 56;
+        let text_x = layout.omnibox_rect.x + 34;
         let text_w = measure_text_px(&self.omnibox.text, TextStyle::regular(12.0));
         if self.omnibox.focused && self.omnibox.selected_all && !self.omnibox.text.is_empty() {
             let sel_w = text_w.min((omni_text_right - text_x).max(0));
-            fill_rounded_rect(
+            fill_sdf_rounded_rect(
                 &mut buf,
                 w,
                 h,
@@ -4848,7 +4894,7 @@ impl EdgeWin11Recomp {
                     w: sel_w + 4,
                     h: 20,
                 },
-                3,
+                3.0,
                 [pal.accent[0], pal.accent[1], pal.accent[2], 0x55],
             );
         }
@@ -4875,21 +4921,18 @@ impl EdgeWin11Recomp {
             );
         }
 
-        // Inline Favorites star button inside omnibox.
-        let star_color = if self.is_active_tab_favorited() {
-            pal.accent
-        } else {
-            pal.text_muted
-        };
-        draw_text_rgba32(
+        // Crisp vector Favorites star button inside omnibox.
+        let is_fav = self.is_active_tab_favorited();
+        let star_color = if is_fav { pal.accent } else { pal.text_muted };
+        draw_star_icon(
             &mut buf,
             w,
-            layout.favorite_star_btn.x + 7,
-            layout.favorite_star_btn.y + 5,
-            "*",
+            h,
+            layout.favorite_star_btn.x as f32 + layout.favorite_star_btn.w as f32 * 0.5,
+            layout.favorite_star_btn.y as f32 + layout.favorite_star_btn.h as f32 * 0.5,
+            6.0,
             star_color,
-            TextStyle::bold(13.0),
-            layout.favorite_star_btn.x + layout.favorite_star_btn.w,
+            is_fav,
         );
 
         // Hub buttons (Favorites, History, Downloads, Profile, Settings `...`).
@@ -4899,60 +4942,58 @@ impl EdgeWin11Recomp {
         let prof_open = matches!(self.active_flyout, Some(ActiveFlyout::ProfileMenu));
         let menu_open = matches!(self.active_flyout, Some(ActiveFlyout::SettingsMenu));
 
-        draw_toolbar_btn(
+        draw_toolbar_icon_btn(
             &mut buf,
             w,
             h,
             layout.favorites_btn,
-            "F",
+            ToolbarIconKind::Favorites,
             true,
             fav_open || self.hovered_target == EdgeHitTarget::FavoritesButton,
             &pal,
         );
-        draw_toolbar_btn(
+        draw_toolbar_icon_btn(
             &mut buf,
             w,
             h,
             layout.history_btn,
-            "T",
+            ToolbarIconKind::History,
             true,
             hist_open || self.hovered_target == EdgeHitTarget::HistoryButton,
             &pal,
         );
-        draw_toolbar_btn(
+        draw_toolbar_icon_btn(
             &mut buf,
             w,
             h,
             layout.downloads_btn,
-            "D",
+            ToolbarIconKind::Downloads,
             true,
             dl_open || self.hovered_target == EdgeHitTarget::DownloadsButton,
             &pal,
         );
         // Active download indicator dot on Downloads button.
         if self.downloads.iter().any(|d| d.status == DownloadStatus::InProgress) {
-            fill_rounded_rect(
+            fill_aa_circle(
                 &mut buf,
                 w,
                 h,
-                PxRect {
-                    x: layout.downloads_btn.x + 19,
-                    y: layout.downloads_btn.y + 3,
-                    w: 6,
-                    h: 6,
-                },
-                3,
+                layout.downloads_btn.x as f32 + 22.0,
+                layout.downloads_btn.y as f32 + 6.0,
+                3.0,
                 pal.accent,
             );
         }
-        // Circular Fluent Profile avatar button.
+        // Crisp circular Fluent Profile avatar button.
         let prof_hovered = self.hovered_target == EdgeHitTarget::ProfileButton;
         let prof_bg = if prof_open || prof_hovered {
             pal.toolbar_hover_bg
         } else {
             pal.toolbar_btn_bg
         };
-        fill_rounded_rect(&mut buf, w, h, layout.profile_btn, 14, prof_bg);
+        let pcx = layout.profile_btn.x as f32 + layout.profile_btn.w as f32 * 0.5;
+        let pcy = layout.profile_btn.y as f32 + layout.profile_btn.h as f32 * 0.5;
+        fill_aa_circle(&mut buf, w, h, pcx, pcy, 13.5, prof_bg);
         let avatar_rect = PxRect {
             x: layout.profile_btn.x + 3,
             y: layout.profile_btn.y + 3,
@@ -4964,9 +5005,32 @@ impl EdgeWin11Recomp {
         } else {
             pal.accent
         };
-        fill_rounded_rect(&mut buf, w, h, avatar_rect, 11, avatar_col);
+        fill_aa_circle(&mut buf, w, h, pcx, pcy, 10.6, avatar_col);
+        draw_aa_arc(
+            &mut buf,
+            w,
+            h,
+            pcx,
+            pcy,
+            10.2,
+            1.0,
+            0.0,
+            std::f32::consts::TAU,
+            [0xFF, 0xFF, 0xFF, 0x36],
+        );
         if prof_open || prof_hovered {
-            stroke_rounded_rect(&mut buf, w, h, layout.profile_btn, 14, pal.accent);
+            draw_aa_arc(
+                &mut buf,
+                w,
+                h,
+                pcx,
+                pcy,
+                13.0,
+                1.4,
+                0.0,
+                std::f32::consts::TAU,
+                pal.accent,
+            );
         }
         let avatar_initial = if self.in_private {
             "I"
@@ -4988,41 +5052,45 @@ impl EdgeWin11Recomp {
             TextStyle::bold(9.5),
             avatar_rect.x + avatar_rect.w - 1,
         );
-        draw_toolbar_btn(
+        draw_toolbar_icon_btn(
             &mut buf,
             w,
             h,
             layout.settings_menu_btn,
-            "...",
+            ToolbarIconKind::MoreMenu,
             true,
             menu_open || self.hovered_target == EdgeHitTarget::SettingsMenuButton,
             &pal,
         );
 
-        // 4. Favorites bar.
+        // 4. Favorites bar with crisp vector site favicons.
         if let Some(fbar) = layout.favorites_bar_rect {
             fill_rect_rgba(&mut buf, w, h, fbar, pal.toolbar_bg);
             draw_hline(&mut buf, w, h, 0, fbar.y + fbar.h - 1, width as i32, pal.border);
             for (idx, r) in &layout.favorite_items {
                 let fav = &self.favorites[*idx];
-                fill_rounded_rect(&mut buf, w, h, *r, 6, pal.chip_bg);
-                fill_rounded_rect(
+                fill_sdf_rounded_rect(&mut buf, w, h, *r, 6.0, pal.chip_bg);
+                let well = PxRect {
+                    x: r.x + 4,
+                    y: r.y + 3,
+                    w: 16,
+                    h: 16,
+                };
+                fill_sdf_rounded_rect(&mut buf, w, h, well, 4.0, pal.card_bg);
+                stroke_sdf_rounded_rect(&mut buf, w, h, well, 4.0, 1.0, pal.border);
+                draw_site_icon_for_favorite(
                     &mut buf,
                     w,
                     h,
-                    PxRect {
-                        x: r.x + 6,
-                        y: r.y + 7,
-                        w: 10,
-                        h: 10,
-                    },
-                    3,
-                    fav.badge_color,
+                    well.x as f32 + 8.0,
+                    well.y as f32 + 8.0,
+                    0.44,
+                    fav,
                 );
                 draw_text_rgba32(
                     &mut buf,
                     w,
-                    r.x + 20,
+                    r.x + 24,
                     r.y + 6,
                     &fav.title,
                     pal.text_primary,
@@ -5092,17 +5160,18 @@ impl EdgeWin11Recomp {
             }
         }
 
-        // 6. Optional Edge right sidebar.
+        // 6. Optional Edge right sidebar with vector tool icons.
         if let Some(sr) = layout.sidebar_rect {
             fill_rect_rgba(&mut buf, w, h, sr, pal.toolbar_bg);
             draw_vline(&mut buf, w, h, sr.x, sr.y, sr.h, pal.border);
-            let badges = [
-                ("C", [0x00, 0x78, 0xD4, 0xFF]),
-                ("S", [0x00, 0x82, 0x72, 0xFF]),
-                ("T", [0x74, 0x4D, 0xA9, 0xFF]),
-                ("O", [0xD8, 0x3B, 0x01, 0xFF]),
+            let badge_colors = [
+                [0x00, 0x78, 0xD4, 0xFF],
+                [0x00, 0x82, 0x72, 0xFF],
+                [0x74, 0x4D, 0xA9, 0xFF],
+                [0xD8, 0x3B, 0x01, 0xFF],
             ];
-            for (i, (glyph, color)) in badges.iter().enumerate() {
+            let white = [0xFF, 0xFF, 0xFF, 0xFF];
+            for (i, color) in badge_colors.iter().enumerate() {
                 let br = PxRect {
                     x: sr.x + 8,
                     y: sr.y + 12 + (i as i32) * 38,
@@ -5110,17 +5179,35 @@ impl EdgeWin11Recomp {
                     h: 28,
                 };
                 if br.y + br.h < sr.y + sr.h {
-                    fill_rounded_rect(&mut buf, w, h, br, 8, *color);
-                    draw_text_rgba32(
-                        &mut buf,
-                        w,
-                        br.x + 10,
-                        br.y + 7,
-                        glyph,
-                        [0xFF, 0xFF, 0xFF, 0xFF],
-                        TextStyle::bold(11.0),
-                        br.x + br.w,
-                    );
+                    fill_sdf_rounded_rect(&mut buf, w, h, br, 8.0, *color);
+                    let bcx = br.x as f32 + 14.0;
+                    let bcy = br.y as f32 + 14.0;
+                    match i {
+                        0 => {
+                            // Copilot / Discover swirl ring
+                            draw_aa_arc(&mut buf, w, h, bcx, bcy, 5.5, 1.8, -0.4, 4.8, white);
+                            fill_aa_circle(&mut buf, w, h, bcx + 2.2, bcy - 1.8, 1.8, [0x7E, 0xE3, 0xF0, 0xFF]);
+                        }
+                        1 => {
+                            // Search magnifying glass
+                            draw_aa_arc(&mut buf, w, h, bcx - 1.2, bcy - 1.2, 4.2, 1.5, 0.0, std::f32::consts::TAU, white);
+                            draw_aa_line(&mut buf, w, h, bcx + 1.8, bcy + 1.8, bcx + 5.2, bcy + 5.2, 1.6, white);
+                        }
+                        2 => {
+                            // Tools sliders
+                            draw_aa_line(&mut buf, w, h, bcx - 5.2, bcy - 3.0, bcx + 5.2, bcy - 3.0, 1.4, white);
+                            draw_aa_line(&mut buf, w, h, bcx - 5.2, bcy + 3.0, bcx + 5.2, bcy + 3.0, 1.4, white);
+                            fill_aa_circle(&mut buf, w, h, bcx - 2.0, bcy - 3.0, 2.0, white);
+                            fill_aa_circle(&mut buf, w, h, bcx + 2.0, bcy + 3.0, 2.0, white);
+                        }
+                        _ => {
+                            // Mail / Outlook envelope
+                            let env = PxRect { x: br.x + 7, y: br.y + 9, w: 14, h: 10 };
+                            stroke_sdf_rounded_rect(&mut buf, w, h, env, 1.5, 1.3, white);
+                            draw_aa_line(&mut buf, w, h, bcx - 6.0, bcy - 4.0, bcx, bcy + 0.8, 1.3, white);
+                            draw_aa_line(&mut buf, w, h, bcx + 6.0, bcy - 4.0, bcx, bcy + 0.8, 1.3, white);
+                        }
+                    }
                 }
             }
         }
@@ -5291,7 +5378,7 @@ impl EdgeWin11Recomp {
 
         match tab.kind {
             EdgePageKind::NewTab => {
-                // Microsoft Edge New Tab Page hero.
+                // Microsoft Edge New Tab Page hero with 4-color Fluent logo mark.
                 let hero_w = (rect.w - 80).clamp(240, 540);
                 let hero_x = rect.x + (rect.w - hero_w) / 2;
                 let hero_y = rect.y + 44;
@@ -5301,10 +5388,45 @@ impl EdgeWin11Recomp {
                 } else {
                     "Microsoft Edge"
                 };
+                if !self.in_private {
+                    let my = hero_y + 2;
+                    fill_sdf_rounded_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect { x: hero_x, y: my, w: 9, h: 9 },
+                        2.0,
+                        [0xF2, 0x50, 0x22, 0xFF],
+                    );
+                    fill_sdf_rounded_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect { x: hero_x + 11, y: my, w: 9, h: 9 },
+                        2.0,
+                        [0x7F, 0xBA, 0x00, 0xFF],
+                    );
+                    fill_sdf_rounded_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect { x: hero_x, y: my + 11, w: 9, h: 9 },
+                        2.0,
+                        [0x00, 0xA4, 0xEF, 0xFF],
+                    );
+                    fill_sdf_rounded_rect(
+                        buf,
+                        w,
+                        h,
+                        PxRect { x: hero_x + 11, y: my + 11, w: 9, h: 9 },
+                        2.0,
+                        [0xFF, 0xB9, 0x00, 0xFF],
+                    );
+                }
                 draw_text_rgba32(
                     buf,
                     w,
-                    hero_x,
+                    if self.in_private { hero_x } else { hero_x + 28 },
                     hero_y,
                     title,
                     pal.text_primary,
@@ -5312,28 +5434,57 @@ impl EdgeWin11Recomp {
                     hero_x + hero_w,
                 );
 
-                // Centered Bing search pill.
+                // Centered Fluent search pill with soft shadow, magnifying glass, and action button.
                 let search_rect = PxRect {
                     x: hero_x,
                     y: hero_y + 36,
                     w: hero_w,
                     h: 36,
                 };
-                fill_rounded_rect(buf, w, h, search_rect, 18, pal.card_bg);
-                stroke_rounded_rect(buf, w, h, search_rect, 18, pal.border);
+                fill_sdf_rounded_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: search_rect.x,
+                        y: search_rect.y + 2,
+                        w: search_rect.w,
+                        h: search_rect.h,
+                    },
+                    18.0,
+                    [0x00, 0x00, 0x00, 0x10],
+                );
+                fill_sdf_rounded_rect(buf, w, h, search_rect, 18.0, pal.card_bg);
+                stroke_sdf_rounded_rect(buf, w, h, search_rect, 18.0, 1.0, pal.border);
+
+                let scx = search_rect.x as f32 + 19.0;
+                let scy = search_rect.y as f32 + search_rect.h as f32 * 0.5 - 1.0;
+                draw_aa_arc(buf, w, h, scx, scy, 4.8, 1.4, 0.0, std::f32::consts::TAU, pal.text_muted);
+                draw_aa_line(buf, w, h, scx + 3.4, scy + 3.4, scx + 6.8, scy + 6.8, 1.5, pal.text_muted);
+
                 draw_text_rgba32(
                     buf,
                     w,
-                    search_rect.x + 16,
+                    search_rect.x + 34,
                     search_rect.y + 11,
                     &format!("Search the web with {}", self.settings.search_engine.label()),
                     pal.text_muted,
                     TextStyle::regular(12.0),
-                    search_rect.x + search_rect.w - 12,
+                    search_rect.x + search_rect.w - 38,
                 );
 
-                // Quick Links tiles row.
+                let go_cx = (search_rect.x + search_rect.w - 18) as f32;
+                let go_cy = search_rect.y as f32 + search_rect.h as f32 * 0.5;
+                fill_aa_circle(buf, w, h, go_cx, go_cy, 12.0, pal.accent);
+                draw_arrow_icon(buf, w, h, go_cx, go_cy, false, [0xFF, 0xFF, 0xFF, 0xFF]);
+
+                // Quick Links Fluent cards with centered anti-aliased vector site icons.
                 let tile_y = search_rect.y + 56;
+                let well_bg = if self.settings.theme.is_dark() || self.in_private {
+                    pal.chip_bg
+                } else {
+                    [0xF6, 0xF8, 0xFB, 0xFF]
+                };
                 for (i, fav) in self
                     .favorites
                     .iter()
@@ -5351,30 +5502,53 @@ impl EdgeWin11Recomp {
                         w: 84,
                         h: 76,
                     };
-                    fill_rounded_rect(buf, w, h, tile, 10, pal.card_bg);
-                    stroke_rounded_rect(buf, w, h, tile, 10, pal.border);
-                    fill_rounded_rect(
+                    // Two-step soft Fluent drop shadow
+                    fill_sdf_rounded_rect(
                         buf,
                         w,
                         h,
                         PxRect {
-                            x: tile.x + 28,
-                            y: tile.y + 14,
-                            w: 28,
-                            h: 28,
+                            x: tile.x,
+                            y: tile.y + 2,
+                            w: tile.w,
+                            h: tile.h,
                         },
-                        8,
-                        fav.badge_color,
+                        10.0,
+                        [0x00, 0x00, 0x00, 0x10],
                     );
+                    fill_sdf_rounded_rect(buf, w, h, tile, 10.0, pal.card_bg);
+                    stroke_sdf_rounded_rect(buf, w, h, tile, 10.0, 1.0, pal.border);
+
+                    let well = PxRect {
+                        x: tile.x + (tile.w - 36) / 2,
+                        y: tile.y + 10,
+                        w: 36,
+                        h: 36,
+                    };
+                    fill_sdf_rounded_rect(buf, w, h, well, 9.0, well_bg);
+                    stroke_sdf_rounded_rect(buf, w, h, well, 9.0, 1.0, pal.border);
+
+                    draw_site_icon_for_favorite(
+                        buf,
+                        w,
+                        h,
+                        well.x as f32 + well.w as f32 * 0.5,
+                        well.y as f32 + well.h as f32 * 0.5,
+                        0.95,
+                        fav,
+                    );
+
+                    let lw = measure_text_px(&fav.title, TextStyle::regular(11.0));
+                    let lx = tile.x + ((tile.w - lw) / 2).max(4);
                     draw_text_rgba32(
                         buf,
                         w,
-                        tile.x + 8,
+                        lx,
                         tile.y + 52,
                         &fav.title,
                         pal.text_primary,
                         TextStyle::regular(11.0),
-                        tile.x + tile.w - 6,
+                        tile.x + tile.w - 4,
                     );
                 }
 
@@ -6200,12 +6374,25 @@ fn to_theme_rect(r: PxRect) -> ThemeRect {
     ThemeRect::new(r.x, r.y, r.w, r.h)
 }
 
-fn draw_toolbar_btn(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolbarIconKind {
+    Back,
+    Forward,
+    Reload,
+    Home,
+    Favorites,
+    History,
+    Downloads,
+    MoreMenu,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_toolbar_icon_btn(
     buf: &mut [u8],
     w: usize,
     h: usize,
     r: PxRect,
-    glyph: &str,
+    icon: ToolbarIconKind,
     enabled: bool,
     active: bool,
     pal: &EdgePalette,
@@ -6233,7 +6420,7 @@ fn draw_toolbar_btn(
     } else {
         pal.toolbar_btn_bg
     };
-    fill_rounded_rect(buf, w, h, r, 6, bg);
+    fill_sdf_rounded_rect(buf, w, h, r, 14.0, bg);
     let fg = if active {
         [0xFF, 0xFF, 0xFF, 0xFF]
     } else if enabled {
@@ -6241,27 +6428,455 @@ fn draw_toolbar_btn(
     } else {
         pal.text_muted
     };
-    let tw = measure_text_px(glyph, TextStyle::bold(11.0));
-    let tx = r.x + ((r.w - tw) / 2).max(2);
-    draw_text_rgba32(buf, w, tx, r.y + 8, glyph, fg, TextStyle::bold(11.0), r.x + r.w - 2);
+    let cx = r.x as f32 + r.w as f32 * 0.5;
+    let cy = r.y as f32 + r.h as f32 * 0.5;
+    match icon {
+        ToolbarIconKind::Back => draw_arrow_icon(buf, w, h, cx, cy, true, fg),
+        ToolbarIconKind::Forward => draw_arrow_icon(buf, w, h, cx, cy, false, fg),
+        ToolbarIconKind::Reload => draw_reload_icon(buf, w, h, cx, cy, fg),
+        ToolbarIconKind::Home => {
+            draw_aa_line(buf, w, h, cx - 5.2, cy - 0.5, cx, cy - 5.4, 1.5, fg);
+            draw_aa_line(buf, w, h, cx, cy - 5.4, cx + 5.2, cy - 0.5, 1.5, fg);
+            draw_aa_line(buf, w, h, cx - 3.6, cy - 1.0, cx - 3.6, cy + 4.8, 1.5, fg);
+            draw_aa_line(buf, w, h, cx + 3.6, cy - 1.0, cx + 3.6, cy + 4.8, 1.5, fg);
+            draw_aa_line(buf, w, h, cx - 3.6, cy + 4.8, cx + 3.6, cy + 4.8, 1.5, fg);
+        }
+        ToolbarIconKind::Favorites => draw_star_icon(buf, w, h, cx, cy, 5.6, fg, active),
+        ToolbarIconKind::History => {
+            draw_aa_arc(buf, w, h, cx, cy, 5.2, 1.4, 0.0, std::f32::consts::TAU, fg);
+            draw_aa_line(buf, w, h, cx, cy - 3.2, cx, cy, 1.35, fg);
+            draw_aa_line(buf, w, h, cx, cy, cx + 2.8, cy + 1.4, 1.35, fg);
+        }
+        ToolbarIconKind::Downloads => {
+            draw_aa_line(buf, w, h, cx, cy - 5.0, cx, cy + 2.6, 1.5, fg);
+            draw_aa_line(buf, w, h, cx - 3.4, cy - 0.8, cx, cy + 2.8, 1.5, fg);
+            draw_aa_line(buf, w, h, cx + 3.4, cy - 0.8, cx, cy + 2.8, 1.5, fg);
+            draw_aa_line(buf, w, h, cx - 4.8, cy + 5.2, cx + 4.8, cy + 5.2, 1.5, fg);
+        }
+        ToolbarIconKind::MoreMenu => {
+            for dx in [-4.6_f32, 0.0, 4.6] {
+                fill_aa_circle(buf, w, h, cx + dx, cy, 1.35, fg);
+            }
+        }
+    }
 }
 
 fn draw_caption_buttons(
     buf: &mut [u8],
     w: usize,
-    _h: usize,
+    h: usize,
     layout: &EdgeLayout,
     fg: [u8; 4],
 ) {
-    let btns = [
-        (layout.caption_min, "_"),
-        (layout.caption_max, "[]"),
-        (layout.caption_close, "X"),
-    ];
-    for (r, label) in btns {
-        let tw = measure_text_px(label, TextStyle::regular(11.0));
-        let tx = r.x + ((r.w - tw) / 2).max(2);
-        draw_text_rgba32(buf, w, tx, r.y + 9, label, fg, TextStyle::regular(11.0), r.x + r.w - 2);
+    let min_cx = layout.caption_min.x as f32 + layout.caption_min.w as f32 * 0.5;
+    let min_cy = layout.caption_min.y as f32 + layout.caption_min.h as f32 * 0.5;
+    draw_aa_line(buf, w, h, min_cx - 5.0, min_cy + 1.0, min_cx + 5.0, min_cy + 1.0, 1.2, fg);
+
+    let max_cx = layout.caption_max.x as f32 + layout.caption_max.w as f32 * 0.5;
+    let max_cy = layout.caption_max.y as f32 + layout.caption_max.h as f32 * 0.5;
+    let max_box = PxRect {
+        x: (max_cx - 4.5).round() as i32,
+        y: (max_cy - 4.5).round() as i32,
+        w: 9,
+        h: 9,
+    };
+    stroke_sdf_rounded_rect(buf, w, h, max_box, 1.2, 1.15, fg);
+
+    let cls_cx = layout.caption_close.x as f32 + layout.caption_close.w as f32 * 0.5;
+    let cls_cy = layout.caption_close.y as f32 + layout.caption_close.h as f32 * 0.5;
+    draw_aa_line(buf, w, h, cls_cx - 4.5, cls_cy - 4.5, cls_cx + 4.5, cls_cy + 4.5, 1.25, fg);
+    draw_aa_line(buf, w, h, cls_cx + 4.5, cls_cy - 4.5, cls_cx - 4.5, cls_cy + 4.5, 1.25, fg);
+}
+
+fn fill_sdf_rounded_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, radius: f32, color: [u8; 4]) {
+    if r.w <= 0 || r.h <= 0 || color[3] == 0 {
+        return;
+    }
+    fill_rounded_rect_sdf_rgba32(
+        buf,
+        w as u32,
+        h as u32,
+        SdfRect::new(r.x, r.y, r.w, r.h),
+        CornerRadii::uniform(radius),
+        SdfRgba::new(color[0], color[1], color[2], color[3]),
+    );
+}
+
+fn stroke_sdf_rounded_rect(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    radius: f32,
+    thickness: f32,
+    color: [u8; 4],
+) {
+    if r.w <= 0 || r.h <= 0 || thickness <= 0.0 || color[3] == 0 {
+        return;
+    }
+    stroke_rounded_rect_sdf_rgba32(
+        buf,
+        w as u32,
+        h as u32,
+        SdfRect::new(r.x, r.y, r.w, r.h),
+        CornerRadii::uniform(radius),
+        thickness,
+        SdfRgba::new(color[0], color[1], color[2], color[3]),
+    );
+}
+
+#[inline]
+fn blend_pixel_cov(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, color: [u8; 4], cov: f32) {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+        return;
+    }
+    let sa = (color[3] as f32 / 255.0) * cov.clamp(0.0, 1.0);
+    if sa <= 0.0 {
+        return;
+    }
+    let idx = (y as usize * w + x as usize) * 4;
+    if sa >= 1.0 {
+        buf[idx] = color[0];
+        buf[idx + 1] = color[1];
+        buf[idx + 2] = color[2];
+        buf[idx + 3] = 255;
+        return;
+    }
+    let inv = 1.0 - sa;
+    buf[idx] = (color[0] as f32 * sa + buf[idx] as f32 * inv + 0.5) as u8;
+    buf[idx + 1] = (color[1] as f32 * sa + buf[idx + 1] as f32 * inv + 0.5) as u8;
+    buf[idx + 2] = (color[2] as f32 * sa + buf[idx + 2] as f32 * inv + 0.5) as u8;
+    buf[idx + 3] = 255;
+}
+
+fn fill_aa_circle(buf: &mut [u8], w: usize, h: usize, cx: f32, cy: f32, radius: f32, color: [u8; 4]) {
+    let min_x = (cx - radius - 1.0).floor() as i32;
+    let max_x = (cx + radius + 1.0).ceil() as i32;
+    let min_y = (cy - radius - 1.0).floor() as i32;
+    let max_y = (cy + radius + 1.0).ceil() as i32;
+    for y in min_y..=max_y {
+        let dy = y as f32 + 0.5 - cy;
+        for x in min_x..=max_x {
+            let dx = x as f32 + 0.5 - cx;
+            let dist = (dx * dx + dy * dy).sqrt() - radius;
+            let cov = (0.5 - dist).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                blend_pixel_cov(buf, w, h, x, y, color, cov);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_aa_line(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    thickness: f32,
+    color: [u8; 4],
+) {
+    let half_t = thickness * 0.5;
+    let pad = half_t + 1.5;
+    let min_x = (x0.min(x1) - pad).floor() as i32;
+    let max_x = (x0.max(x1) + pad).ceil() as i32;
+    let min_y = (y0.min(y1) - pad).floor() as i32;
+    let max_y = (y0.max(y1) + pad).ceil() as i32;
+    let vx = x1 - x0;
+    let vy = y1 - y0;
+    let len2 = vx * vx + vy * vy;
+    for y in min_y..=max_y {
+        let py = y as f32 + 0.5;
+        for x in min_x..=max_x {
+            let px = x as f32 + 0.5;
+            let t = if len2 > 1e-6 {
+                (((px - x0) * vx + (py - y0) * vy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let dx = px - (x0 + t * vx);
+            let dy = py - (y0 + t * vy);
+            let dist = (dx * dx + dy * dy).sqrt() - half_t;
+            let cov = (0.5 - dist).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                blend_pixel_cov(buf, w, h, x, y, color, cov);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_aa_arc(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    thickness: f32,
+    start_rad: f32,
+    sweep_rad: f32,
+    color: [u8; 4],
+) {
+    let half_t = thickness * 0.5;
+    let pad = radius + half_t + 1.5;
+    let min_x = (cx - pad).floor() as i32;
+    let max_x = (cx + pad).ceil() as i32;
+    let min_y = (cy - pad).floor() as i32;
+    let max_y = (cy + pad).ceil() as i32;
+    let full_circle = sweep_rad >= std::f32::consts::TAU - 1e-4;
+    for y in min_y..=max_y {
+        let dy = y as f32 + 0.5 - cy;
+        for x in min_x..=max_x {
+            let dx = x as f32 + 0.5 - cx;
+            let r = (dx * dx + dy * dy).sqrt();
+            let ring_dist = (r - radius).abs() - half_t;
+            if ring_dist > 1.0 {
+                continue;
+            }
+            if !full_circle {
+                let mut ang = dy.atan2(dx) - start_rad;
+                ang = ang.rem_euclid(std::f32::consts::TAU);
+                if ang > sweep_rad {
+                    continue;
+                }
+            }
+            let cov = (0.5 - ring_dist).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                blend_pixel_cov(buf, w, h, x, y, color, cov);
+            }
+        }
+    }
+}
+
+fn draw_arrow_icon(buf: &mut [u8], w: usize, h: usize, cx: f32, cy: f32, left: bool, color: [u8; 4]) {
+    let dir = if left { -1.0_f32 } else { 1.0_f32 };
+    let tip_x = cx + dir * 5.0;
+    let tail_x = cx - dir * 5.0;
+    draw_aa_line(buf, w, h, tail_x, cy, tip_x, cy, 1.5, color);
+    draw_aa_line(buf, w, h, tip_x, cy, tip_x - dir * 3.8, cy - 3.8, 1.5, color);
+    draw_aa_line(buf, w, h, tip_x, cy, tip_x - dir * 3.8, cy + 3.8, 1.5, color);
+}
+
+fn draw_reload_icon(buf: &mut [u8], w: usize, h: usize, cx: f32, cy: f32, color: [u8; 4]) {
+    let r = 5.2_f32;
+    let start = -0.55_f32;
+    let sweep = std::f32::consts::TAU * 0.78;
+    draw_aa_arc(buf, w, h, cx, cy, r, 1.5, start, sweep, color);
+    let tip_x = cx + r * start.cos();
+    let tip_y = cy + r * start.sin();
+    draw_aa_line(buf, w, h, tip_x, tip_y, tip_x - 3.5, tip_y - 0.2, 1.5, color);
+    draw_aa_line(buf, w, h, tip_x, tip_y, tip_x + 0.3, tip_y - 3.5, 1.5, color);
+}
+
+fn draw_padlock_icon(buf: &mut [u8], w: usize, h: usize, cx: f32, cy: f32, color: [u8; 4]) {
+    draw_aa_arc(
+        buf,
+        w,
+        h,
+        cx,
+        cy - 2.3,
+        2.7,
+        1.35,
+        std::f32::consts::PI,
+        std::f32::consts::PI,
+        color,
+    );
+    draw_aa_line(buf, w, h, cx - 2.7, cy - 2.3, cx - 2.7, cy - 0.2, 1.35, color);
+    draw_aa_line(buf, w, h, cx + 2.7, cy - 2.3, cx + 2.7, cy - 0.2, 1.35, color);
+    let body = PxRect {
+        x: cx as i32 - 4,
+        y: cy as i32 - 1,
+        w: 9,
+        h: 7,
+    };
+    fill_sdf_rounded_rect(buf, w, h, body, 1.8, color);
+    fill_aa_circle(buf, w, h, cx, cy + 2.3, 1.0, [0xFF, 0xFF, 0xFF, 0xD8]);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_star_icon(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: f32,
+    cy: f32,
+    outer_r: f32,
+    color: [u8; 4],
+    filled: bool,
+) {
+    let inner_r = outer_r * 0.44;
+    let mut pts = [(0.0_f32, 0.0_f32); 10];
+    for (i, pt) in pts.iter_mut().enumerate() {
+        let angle = -std::f32::consts::FRAC_PI_2 + (i as f32) * (std::f32::consts::PI / 5.0);
+        let r = if i % 2 == 0 { outer_r } else { inner_r };
+        *pt = (cx + r * angle.cos(), cy + r * angle.sin());
+    }
+    if filled {
+        let min_x = (cx - outer_r - 1.0).floor() as i32;
+        let max_x = (cx + outer_r + 1.0).ceil() as i32;
+        let min_y = (cy - outer_r - 1.0).floor() as i32;
+        let max_y = (cy + outer_r + 1.0).ceil() as i32;
+        for py in min_y..=max_y {
+            for px in min_x..=max_x {
+                let mut hits = 0u32;
+                for sy in [0.25_f32, 0.75] {
+                    for sx in [0.25_f32, 0.75] {
+                        if point_in_poly(px as f32 + sx, py as f32 + sy, &pts) {
+                            hits += 1;
+                        }
+                    }
+                }
+                if hits > 0 {
+                    blend_pixel_cov(buf, w, h, px, py, color, hits as f32 * 0.25);
+                }
+            }
+        }
+    }
+    for i in 0..10 {
+        let (x0, y0) = pts[i];
+        let (x1, y1) = pts[(i + 1) % 10];
+        draw_aa_line(buf, w, h, x0, y0, x1, y1, 1.15, color);
+    }
+}
+
+fn point_in_poly(px: f32, py: f32, pts: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let n = pts.len();
+    let mut j = n - 1;
+    for i in 0..n {
+        let (xi, yi) = pts[i];
+        let (xj, yj) = pts[j];
+        if ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / ((yj - yi) + 1e-6) + xi) {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+fn draw_site_icon_for_favorite(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    fav: &FavoriteItem,
+) {
+    let s = scale.max(0.35);
+    let url_lc = fav.url.to_ascii_lowercase();
+    let title_lc = fav.title.to_ascii_lowercase();
+
+    if url_lc.contains("github") || title_lc.contains("github") {
+        // Dark slate circular badge with white Octocat silhouette + blue spark
+        let r = 12.6 * s;
+        fill_aa_circle(buf, w, h, cx, cy, r, [0x24, 0x29, 0x2F, 0xFF]);
+        draw_aa_arc(
+            buf,
+            w,
+            h,
+            cx,
+            cy,
+            r - 0.5 * s,
+            1.0 * s,
+            0.0,
+            std::f32::consts::TAU,
+            [0x44, 0x4D, 0x56, 0xFF],
+        );
+        let white = [0xFF, 0xFF, 0xFF, 0xFF];
+        fill_aa_circle(buf, w, h, cx, cy - 1.2 * s, 5.4 * s, white);
+        fill_aa_circle(buf, w, h, cx - 4.0 * s, cy - 5.0 * s, 2.1 * s, white);
+        fill_aa_circle(buf, w, h, cx + 4.0 * s, cy - 5.0 * s, 2.1 * s, white);
+        fill_aa_circle(buf, w, h, cx, cy + 6.0 * s, 5.0 * s, white);
+        draw_aa_line(buf, w, h, cx - 3.0 * s, cy + 6.2 * s, cx - 7.2 * s, cy + 4.0 * s, 1.9 * s, white);
+        draw_aa_line(buf, w, h, cx - 7.2 * s, cy + 4.0 * s, cx - 8.4 * s, cy + 2.0 * s, 1.5 * s, white);
+        if s >= 0.7 {
+            fill_aa_circle(buf, w, h, cx - 2.0 * s, cy - 1.5 * s, 1.1 * s, [0x24, 0x29, 0x2F, 0xFF]);
+            fill_aa_circle(buf, w, h, cx + 2.0 * s, cy - 1.5 * s, 1.1 * s, [0x24, 0x29, 0x2F, 0xFF]);
+            fill_aa_circle(buf, w, h, cx + 8.2 * s, cy - 7.4 * s, 1.9 * s, [0x58, 0xA6, 0xFF, 0xFF]);
+        }
+    } else if url_lc.contains("msn.com") || title_lc == "msn" {
+        // Colorful 4-wing MSN butterfly icon
+        fill_aa_circle(buf, w, h, cx - 5.0 * s, cy - 3.6 * s, 5.6 * s, [0xF2, 0x50, 0x22, 0xFF]);
+        fill_aa_circle(buf, w, h, cx + 5.0 * s, cy - 3.6 * s, 5.6 * s, [0x7F, 0xBA, 0x00, 0xFF]);
+        fill_aa_circle(buf, w, h, cx - 4.2 * s, cy + 4.2 * s, 4.6 * s, [0x00, 0xA4, 0xEF, 0xFF]);
+        fill_aa_circle(buf, w, h, cx + 4.2 * s, cy + 4.2 * s, 4.6 * s, [0xFF, 0xB9, 0x00, 0xFF]);
+        fill_aa_circle(buf, w, h, cx - 5.4 * s, cy - 4.2 * s, 2.0 * s, [0xFF, 0xFF, 0xFF, 0x48]);
+        fill_aa_circle(buf, w, h, cx + 5.4 * s, cy - 4.2 * s, 2.0 * s, [0xFF, 0xFF, 0xFF, 0x48]);
+        draw_aa_line(buf, w, h, cx, cy - 5.5 * s, cx, cy + 6.2 * s, (2.1 * s).max(1.2), [0x1F, 0x29, 0x37, 0xFF]);
+        fill_aa_circle(buf, w, h, cx, cy - 5.5 * s, 1.4 * s, [0x1F, 0x29, 0x37, 0xFF]);
+    } else if url_lc.contains("docs")
+        || url_lc.contains("mozilla")
+        || url_lc.contains("learn.microsoft")
+        || title_lc.contains("docs")
+    {
+        // Crisp document/book icon with folded dog-ear corner and blue header
+        let pw = (18.0 * s).round().max(8.0) as i32;
+        let ph = (22.0 * s).round().max(10.0) as i32;
+        let page = PxRect {
+            x: (cx - pw as f32 * 0.5).round() as i32,
+            y: (cy - ph as f32 * 0.5).round() as i32,
+            w: pw,
+            h: ph,
+        };
+        fill_sdf_rounded_rect(buf, w, h, page, (2.5 * s).max(1.2), [0xFF, 0xFF, 0xFF, 0xFF]);
+        stroke_sdf_rounded_rect(buf, w, h, page, (2.5 * s).max(1.2), (1.3 * s).max(0.9), [0x02, 0x84, 0xC7, 0xFF]);
+        let fold = (5.8 * s).round().max(3.0) as i32;
+        let fold_r = PxRect {
+            x: page.x + page.w - fold - 1,
+            y: page.y + 1,
+            w: fold,
+            h: fold,
+        };
+        fill_sdf_rounded_rect(buf, w, h, fold_r, (1.4 * s).max(0.8), [0x38, 0xBD, 0xF8, 0xFF]);
+        let lx0 = page.x as f32 + 3.2 * s;
+        let lx1 = (page.x + page.w) as f32 - 3.2 * s;
+        let lx_short = page.x as f32 + (pw as f32 - fold as f32 - 2.8 * s).max(4.8 * s);
+        draw_aa_line(buf, w, h, lx0, page.y as f32 + 5.4 * s, lx_short, page.y as f32 + 5.4 * s, (1.9 * s).max(1.1), [0x00, 0x67, 0xC0, 0xFF]);
+        draw_aa_line(buf, w, h, lx0, page.y as f32 + 10.2 * s, lx1, page.y as f32 + 10.2 * s, (1.4 * s).max(1.0), [0x02, 0x84, 0xC7, 0xFF]);
+        draw_aa_line(buf, w, h, lx0, page.y as f32 + 14.2 * s, lx1 - 1.5 * s, page.y as f32 + 14.2 * s, (1.4 * s).max(1.0), [0x64, 0x74, 0x8B, 0xFF]);
+        draw_aa_line(buf, w, h, lx0, page.y as f32 + 18.0 * s, lx1 - 3.6 * s, page.y as f32 + 18.0 * s, (1.4 * s).max(1.0), [0x94, 0xA3, 0xB8, 0xFF]);
+    } else if url_lc.contains("bing.com") || title_lc == "bing" {
+        // Teal/cyan Bing ribbon emblem
+        let r = 12.2 * s;
+        fill_aa_circle(buf, w, h, cx, cy, r, [0x00, 0x83, 0x73, 0xFF]);
+        fill_aa_circle(buf, w, h, cx + 2.4 * s, cy + 2.2 * s, r * 0.65, [0x00, 0xB4, 0xD8, 0xFF]);
+        let white = [0xFF, 0xFF, 0xFF, 0xFF];
+        draw_aa_line(buf, w, h, cx - 3.4 * s, cy - 6.0 * s, cx - 3.4 * s, cy + 5.8 * s, (2.6 * s).max(1.3), white);
+        draw_aa_line(buf, w, h, cx - 3.0 * s, cy + 5.4 * s, cx + 4.8 * s, cy + 1.4 * s, (2.4 * s).max(1.2), white);
+        draw_aa_line(buf, w, h, cx + 4.8 * s, cy + 1.4 * s, cx + 0.6 * s, cy - 1.4 * s, (2.2 * s).max(1.1), [0x50, 0xE6, 0xFF, 0xFF]);
+    } else if url_lc.contains("office.com") || title_lc.contains("365") || title_lc.contains("office") {
+        // Coral-orange/amber Microsoft 365 Fluent ribbon emblem
+        let r = 12.2 * s;
+        fill_aa_circle(buf, w, h, cx, cy, r, [0xD8, 0x3B, 0x01, 0xFF]);
+        fill_aa_circle(buf, w, h, cx + 3.0 * s, cy - 3.0 * s, r * 0.56, [0xFF, 0x8C, 0x00, 0xFF]);
+        fill_aa_circle(buf, w, h, cx - 2.6 * s, cy + 3.2 * s, r * 0.48, [0xEB, 0x3C, 0x00, 0xFF]);
+        let white = [0xFF, 0xFF, 0xFF, 0xFF];
+        draw_aa_arc(buf, w, h, cx, cy, 5.4 * s, (2.2 * s).max(1.2), -2.4, 4.6, white);
+        fill_aa_circle(buf, w, h, cx + 4.4 * s, cy + 3.6 * s, 2.0 * s, [0xFF, 0xB9, 0x00, 0xFF]);
+    } else {
+        // Multi-color vibeOS / generic globe + 4-pane window emblem
+        let r = 12.6 * s;
+        fill_aa_circle(buf, w, h, cx, cy, r, fav.badge_color);
+        fill_aa_circle(buf, w, h, cx - 2.0 * s, cy - 2.0 * s, r * 0.72, [0x00, 0xA4, 0xEF, 0xFF]);
+        fill_aa_circle(buf, w, h, cx + 2.8 * s, cy + 2.8 * s, r * 0.54, [0x0D, 0x94, 0x88, 0xFF]);
+        let grid = [0xFF, 0xFF, 0xFF, 0xA8];
+        draw_aa_line(buf, w, h, cx - r * 0.82, cy, cx + r * 0.82, cy, 1.0 * s, grid);
+        draw_aa_arc(buf, w, h, cx, cy, r * 0.6, 1.0 * s, -0.9, 1.8, grid);
+        draw_aa_arc(buf, w, h, cx, cy, r * 0.6, 1.0 * s, std::f32::consts::PI - 0.9, 1.8, grid);
+        let pane = (4.0 * s).round().max(2.0) as i32;
+        let gap = (1.5 * s).round().max(1.0) as i32;
+        let ox = cx.round() as i32;
+        let oy = cy.round() as i32;
+        let pr = (1.0 * s).max(0.6);
+        fill_sdf_rounded_rect(buf, w, h, PxRect { x: ox - pane - gap / 2, y: oy - pane - gap / 2, w: pane, h: pane }, pr, [0xFF, 0xFF, 0xFF, 0xFF]);
+        fill_sdf_rounded_rect(buf, w, h, PxRect { x: ox + (gap + 1) / 2, y: oy - pane - gap / 2, w: pane, h: pane }, pr, [0xE0, 0xF7, 0xFF, 0xFF]);
+        fill_sdf_rounded_rect(buf, w, h, PxRect { x: ox - pane - gap / 2, y: oy + (gap + 1) / 2, w: pane, h: pane }, pr, [0xD6, 0xF5, 0xEA, 0xFF]);
+        fill_sdf_rounded_rect(buf, w, h, PxRect { x: ox + (gap + 1) / 2, y: oy + (gap + 1) / 2, w: pane, h: pane }, pr, [0xFF, 0xFF, 0xFF, 0xFF]);
     }
 }
 
@@ -7319,5 +7934,119 @@ mod tests {
                 "Profile avatar must draw DR via host TrueType renderer"
             );
         });
+    }
+
+    #[test]
+    fn ntp_quick_link_cards_render_multicolor_vector_icons_without_letter_boxes() {
+        use std::cell::RefCell;
+        use std::collections::HashSet;
+
+        thread_local! {
+            static DRAWN_NTP_TEXTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride_px: usize,
+            _x: i32,
+            _y: i32,
+            text: &str,
+            _rgba: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            DRAWN_NTP_TEXTS.with(|v| v.borrow_mut().push(text.to_string()));
+        }
+        fn mock_measure(text: &str, style: TextStyle) -> i32 {
+            ((text.chars().count() as f32) * style.size_px * 0.55) as i32
+        }
+
+        let mut edge = EdgeWin11Recomp::new();
+        let w = 1024;
+        let h = 640;
+        let layout = edge.compute_layout(w, h);
+        assert!(
+            layout.ntp_quick_links.len() >= 4,
+            "NTP should expose quick-link cards"
+        );
+
+        DRAWN_NTP_TEXTS.with(|v| v.borrow_mut().clear());
+        let fb = {
+            let _guard =
+                crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+            edge.render_rgba32(w, h)
+        };
+        assert_eq!(fb.len(), (w as usize) * (h as usize) * 4);
+
+        // Toolbar buttons and NTP quick-link tiles must not draw single-letter ASCII fallbacks.
+        DRAWN_NTP_TEXTS.with(|v| {
+            let texts = v.borrow();
+            for forbidden in ["<", ">", "R", "H", "*", "F", "T", "D", "V", "GH", "M", "..."] {
+                assert!(
+                    !texts.iter().any(|t| t == forbidden),
+                    "unexpected letter-box or ASCII icon fallback drawn: {forbidden}"
+                );
+            }
+            assert!(texts.iter().any(|t| t == "DR"));
+            assert!(texts.iter().any(|t| t == "Microsoft Edge"));
+        });
+
+        // Each NTP quick-link icon well must contain rich multi-color anti-aliased vector pixels.
+        for (fav_idx, tile) in &layout.ntp_quick_links {
+            let well_x = tile.x + (tile.w - 36) / 2;
+            let well_y = tile.y + 10;
+            let mut distinct_colors = HashSet::new();
+            for py in (well_y + 2)..(well_y + 34) {
+                for px in (well_x + 2)..(well_x + 34) {
+                    let idx = ((py as usize) * (w as usize) + (px as usize)) * 4;
+                    distinct_colors.insert((fb[idx], fb[idx + 1], fb[idx + 2]));
+                }
+            }
+            assert!(
+                distinct_colors.len() >= 12,
+                "NTP quick-link '{}' (idx {}) should render an anti-aliased multi-color vector icon, found only {} colors",
+                edge.favorites[*fav_idx].title,
+                fav_idx,
+                distinct_colors.len()
+            );
+        }
+
+        // Toolbar, omnibox, favorites star, quick-link click, and profile interactions all work.
+        let omni = layout.omnibox_rect;
+        assert!(edge.handle_click(omni.x + 50, omni.y + 14, w, h));
+        assert!(edge.omnibox.focused);
+        for ch in "https://vibeos.dev".chars() {
+            assert!(edge.handle_key_char(ch));
+        }
+        assert!(edge.handle_key_down(VK_RETURN, false, false, false));
+        assert_eq!(edge.current_tab().unwrap().url, "https://vibeos.dev");
+
+        let fb_before_star = edge.render_rgba32(w, h);
+        let lay_site = edge.compute_layout(w, h);
+        let star = lay_site.favorite_star_btn;
+        assert!(edge.handle_click(star.x + 10, star.y + 10, w, h));
+        assert!(edge.is_active_tab_favorited());
+        let fb_after_star = edge.render_rgba32(w, h);
+        assert_ne!(fb_before_star, fb_after_star);
+
+        // Navigate back to NTP and click a quick-link card.
+        assert!(edge.handle_click(
+            lay_site.back_btn.x + 10,
+            lay_site.back_btn.y + 10,
+            w,
+            h
+        ));
+        assert_eq!(edge.current_tab().unwrap().url, "edge://newtab");
+        let lay_ntp = edge.compute_layout(w, h);
+        let (first_fav_idx, first_tile) = lay_ntp.ntp_quick_links[0];
+        let expected_url = edge.favorites[first_fav_idx].url.clone();
+        assert!(edge.handle_click(first_tile.x + 42, first_tile.y + 38, w, h));
+        assert_eq!(edge.current_tab().unwrap().url, expected_url);
+
+        // Open and close Profile menu via circular DR avatar button.
+        let pb = lay_ntp.profile_btn;
+        assert!(edge.handle_click(pb.x + 10, pb.y + 10, w, h));
+        assert!(matches!(edge.active_flyout, Some(ActiveFlyout::ProfileMenu)));
+        assert!(edge.handle_click(pb.x + 10, pb.y + 10, w, h));
+        assert!(edge.active_flyout.is_none());
     }
 }

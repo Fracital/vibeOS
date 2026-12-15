@@ -19,36 +19,43 @@ const EDGE_TAB_STRIP_H: i32 = 38;
 const EDGE_NAV_TOOLBAR_H: i32 = 42;
 const EDGE_FAVORITES_BAR_H: i32 = 28;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EdgeSiteIconKind {
+    VibeOs,
+    GitHub,
+    Docs,
+    Msn,
+    NewTab,
+}
+
 struct EdgeFavoriteBarItem {
     label: &'static str,
     url: &'static str,
-    badge_color: u32,
-    monogram: &'static str,
+    icon: EdgeSiteIconKind,
     rect: Rect,
 }
 
 fn edge_favorites_bar_items(width: i32) -> Vec<EdgeFavoriteBarItem> {
     let fav_y = EDGE_TAB_STRIP_H + EDGE_NAV_TOOLBAR_H;
-    let defs: [(&str, &str, u32, &str); 4] = [
-        ("vibeOS", "https://vibeos.dev", 0x0067C0, "V"),
-        ("GitHub", "https://github.com", 0x24292F, "G"),
-        ("Docs", "https://vibeos.dev/docs", 0x0284C7, "D"),
-        ("New Tab", "edge://newtab", 0x0D9488, "N"),
+    let defs: [(&str, &str, EdgeSiteIconKind); 4] = [
+        ("vibeOS", "https://vibeos.dev", EdgeSiteIconKind::VibeOs),
+        ("GitHub", "https://github.com", EdgeSiteIconKind::GitHub),
+        ("Docs", "https://vibeos.dev/docs", EdgeSiteIconKind::Docs),
+        ("New Tab", "edge://newtab", EdgeSiteIconKind::NewTab),
     ];
     let style = TextStyle::regular(11.0);
     let mut items = Vec::with_capacity(defs.len());
     let mut x = 10;
-    for (label, url, badge_color, monogram) in defs {
+    for (label, url, icon) in defs {
         let text_w = measure_text_px(label, style).max((label.len() as i32) * 6);
-        let item_w = 24 + text_w + 10;
+        let item_w = 26 + text_w + 10;
         if x + item_w > width - 8 {
             break;
         }
         items.push(EdgeFavoriteBarItem {
             label,
             url,
-            badge_color,
-            monogram,
+            icon,
             rect: Rect::new(x, fav_y + 3, item_w, EDGE_FAVORITES_BAR_H - 6),
         });
         x += item_w + 6;
@@ -59,8 +66,7 @@ fn edge_favorites_bar_items(width: i32) -> Vec<EdgeFavoriteBarItem> {
 struct EdgeNtpQuickLink {
     label: &'static str,
     url: &'static str,
-    accent: u32,
-    monogram: &'static str,
+    icon: EdgeSiteIconKind,
     rect: Rect,
 }
 
@@ -79,11 +85,11 @@ fn compute_edge_ntp_layout(vp: Rect) -> EdgeNtpLayout {
     let search_y = brand_y + 36;
     let search_pill = Rect::new(cx - pill_w / 2, search_y, pill_w, pill_h);
 
-    let defs: [(&str, &str, u32, &str); 4] = [
-        ("vibeOS", "https://vibeos.dev", 0x0067C0, "V"),
-        ("GitHub", "https://github.com", 0x24292F, "GH"),
-        ("Docs", "https://vibeos.dev/docs", 0x0284C7, "D"),
-        ("MSN", "https://www.msn.com", 0x0D9488, "M"),
+    let defs: [(&str, &str, EdgeSiteIconKind); 4] = [
+        ("vibeOS", "https://vibeos.dev", EdgeSiteIconKind::VibeOs),
+        ("GitHub", "https://github.com", EdgeSiteIconKind::GitHub),
+        ("Docs", "https://vibeos.dev/docs", EdgeSiteIconKind::Docs),
+        ("MSN", "https://www.msn.com", EdgeSiteIconKind::Msn),
     ];
     let gap = 14;
     let avail_w = (vp.w - 32).max(200);
@@ -94,13 +100,12 @@ fn compute_edge_ntp_layout(vp: Rect) -> EdgeNtpLayout {
     let cards_y = search_pill.bottom() + 24;
 
     let mut cards = Vec::with_capacity(defs.len());
-    for (idx, (label, url, accent, monogram)) in defs.iter().enumerate() {
+    for (idx, (label, url, icon)) in defs.iter().enumerate() {
         let rx = start_x + (idx as i32) * (card_w + gap);
         cards.push(EdgeNtpQuickLink {
             label,
             url,
-            accent: *accent,
-            monogram,
+            icon: *icon,
             rect: Rect::new(rx, cards_y, card_w, card_h),
         });
     }
@@ -933,15 +938,15 @@ fn render_classic_ie(fb: &mut Framebuffer, session: &BrowserSession, layout: &Br
         let cy = btn.rect.y + 10;
         draw_toolbar_icon(fb, btn.kind, cx, cy, icon_color);
         let lbl = btn.kind.label();
-        let lbl_w = (lbl.len() as i32) * 6;
-        fb.draw_text(
-            btn.rect.x + (btn.rect.w - lbl_w) / 2,
+        let lbl_style = TextStyle::regular(11.0);
+        let lbl_w = measure_text_px(lbl, lbl_style);
+        fb.draw_text_styled(
+            btn.rect.x + ((btn.rect.w - lbl_w) / 2).max(1),
             btn.rect.y + 21,
             lbl,
             if btn.enabled { text_color } else { disabled_color },
-            1,
-            false,
-            false,
+            lbl_style,
+            btn.rect.right() - 1,
         );
     }
 
@@ -1082,30 +1087,38 @@ fn render_aero_ie(fb: &mut Framebuffer, session: &BrowserSession, layout: &Brows
     );
 
     // Integrated address bar
-    fb.fill_rounded_rect(layout.address_input_rect, 3, Rgba::from_hex(0xFFFFFF));
-    fb.stroke_rect(layout.address_input_rect, Rgba::from_hex(0x7A9BB8));
+    let addr_radii = CornerRadii::uniform(if is_win7 { 4.0 } else { 2.0 });
+    fb.fill_rounded_rect_sdf(layout.address_input_rect, addr_radii, Rgba::from_hex(0xFFFFFF));
+    fb.stroke_rounded_rect_sdf(
+        layout.address_input_rect,
+        addr_radii,
+        1.0,
+        Rgba::from_hex(0x7A9BB8),
+    );
     if session.active_tab().is_https {
         if let Some(lr) = layout.lock_icon_rect {
-            draw_lock_icon(fb, lr.x + lr.w / 2, lr.y + lr.h / 2, Rgba::from_hex(0x2E7D32));
+            draw_edge_padlock_icon(fb, lr, Rgba::from_hex(0x2E7D32));
         }
     }
-    let url_x = layout.address_input_rect.x + if session.active_tab().is_https { 20 } else { 6 };
-    let url_txt = truncate_to_width(
+    let url_x = layout.address_input_rect.x + if session.active_tab().is_https { 22 } else { 8 };
+    let url_clip = layout.address_input_rect.right() - 6;
+    let url_style = TextStyle::regular(11.0);
+    let url_txt = truncate_to_width_styled(
         &session.active_tab().address_input,
-        layout.address_input_rect.right() - url_x - 6,
-        6,
+        (url_clip - url_x).max(12),
+        url_style,
     );
-    fb.draw_text(
+    fb.draw_text_styled(
         url_x,
-        layout.address_input_rect.y + 8,
+        layout.address_input_rect.y + 7,
         &url_txt,
         Rgba::from_hex(0x111111),
-        1,
-        false,
-        false,
+        url_style,
+        url_clip,
     );
 
     // Inline tab strip
+    let tab_radii = CornerRadii::top_only(if is_win7 { 4.0 } else { 2.0 });
     for tab in &layout.tabs {
         let tab_bg = if tab.active {
             Rgba::from_hex(0xFFFFFF)
@@ -1114,32 +1127,34 @@ fn render_aero_ie(fb: &mut Framebuffer, session: &BrowserSession, layout: &Brows
         } else {
             Rgba::from_hex(0xDCE4EE)
         };
-        fb.fill_rounded_rect(tab.rect, 3, tab_bg);
-        fb.stroke_rect(tab.rect, Rgba::from_hex(0x7B99B8));
-        let title = truncate_to_width(&tab.title, tab.rect.w - 24, 6);
-        fb.draw_text(
+        fb.fill_rounded_rect_sdf(tab.rect, tab_radii, tab_bg);
+        fb.stroke_rounded_rect_sdf(tab.rect, tab_radii, 1.0, Rgba::from_hex(0x7B99B8));
+        let title_style = TextStyle::new(11.0, tab.active, false, false);
+        let title_clip = (tab.close_rect.x - 4).max(tab.rect.x + 6);
+        let title = truncate_to_width_styled(&tab.title, title_clip - (tab.rect.x + 6), title_style);
+        fb.draw_text_styled(
             tab.rect.x + 6,
-            tab.rect.y + 10,
+            tab.rect.y + 8,
             &title,
             Rgba::from_hex(0x111111),
-            1,
-            tab.active,
-            false,
+            title_style,
+            title_clip,
         );
-        fb.draw_text(
-            tab.close_rect.x + 3,
-            tab.close_rect.y + 3,
-            "x",
-            Rgba::from_hex(0x555555),
-            1,
-            false,
-            false,
-        );
+        let ccx = tab.close_rect.x as f32 + tab.close_rect.w as f32 * 0.5;
+        let ccy = tab.close_rect.y as f32 + tab.close_rect.h as f32 * 0.5;
+        let x_col = Rgba::from_hex(0x555F6B);
+        fb.draw_aa_line(ccx - 2.8, ccy - 2.8, ccx + 2.8, ccy + 2.8, 1.2, x_col);
+        fb.draw_aa_line(ccx + 2.8, ccy - 2.8, ccx - 2.8, ccy + 2.8, 1.2, x_col);
     }
     if let Some(nt) = layout.new_tab_rect {
-        fb.fill_rounded_rect(nt, 3, Rgba::from_hex(0xCFE2F5));
-        fb.stroke_rect(nt, Rgba::from_hex(0x7B99B8));
-        fb.draw_text(nt.x + 9, nt.y + 8, "+", Rgba::from_hex(0x1B3F66), 1, true, false);
+        let nt_radii = CornerRadii::uniform(if is_win7 { 4.0 } else { 2.0 });
+        fb.fill_rounded_rect_sdf(nt, nt_radii, Rgba::from_hex(0xCFE2F5));
+        fb.stroke_rounded_rect_sdf(nt, nt_radii, 1.0, Rgba::from_hex(0x7B99B8));
+        let ncx = nt.x as f32 + nt.w as f32 * 0.5;
+        let ncy = nt.y as f32 + nt.h as f32 * 0.5;
+        let plus_col = Rgba::from_hex(0x1B3F66);
+        fb.draw_aa_line(ncx - 4.0, ncy, ncx + 4.0, ncy, 1.4, plus_col);
+        fb.draw_aa_line(ncx, ncy - 4.0, ncx, ncy + 4.0, 1.4, plus_col);
     }
 
     // Circular Aero Back/Forward buttons + Refresh + Home/Favorites/Tools
@@ -1147,7 +1162,9 @@ fn render_aero_ie(fb: &mut Framebuffer, session: &BrowserSession, layout: &Brows
         let cx = btn.rect.x + btn.rect.w / 2;
         let cy = btn.rect.y + btn.rect.h / 2;
         if btn.circular {
-            let r = btn.rect.w / 2;
+            let r = btn.rect.w as f32 * 0.5;
+            let fcx = btn.rect.x as f32 + r;
+            let fcy = btn.rect.y as f32 + btn.rect.h as f32 * 0.5;
             let fill = if btn.enabled {
                 if is_win7 {
                     Rgba::from_hex(0x2F84D6)
@@ -1157,8 +1174,16 @@ fn render_aero_ie(fb: &mut Framebuffer, session: &BrowserSession, layout: &Brows
             } else {
                 Rgba::from_hex(0xB8C7D6)
             };
-            fb.fill_circle(cx, cy, r, fill);
-            fb.stroke_circle(cx, cy, r, Rgba::from_hex(0xFFFFFF));
+            fb.fill_aa_circle(fcx, fcy, r - 0.5, fill);
+            fb.draw_aa_arc(
+                fcx,
+                fcy,
+                r - 0.8,
+                1.2,
+                0.0,
+                std::f32::consts::TAU,
+                Rgba::new(255, 255, 255, 210),
+            );
             draw_toolbar_icon(fb, btn.kind, cx, cy, Rgba::from_hex(0xFFFFFF));
         } else {
             let fg = if btn.kind == ToolbarButtonKind::Favorites
@@ -1169,8 +1194,9 @@ fn render_aero_ie(fb: &mut Framebuffer, session: &BrowserSession, layout: &Brows
                 Rgba::from_hex(0x2B4C73)
             };
             if btn.kind == ToolbarButtonKind::Refresh {
-                fb.fill_rect(btn.rect, Rgba::from_hex(0xF5F8FC));
-                fb.stroke_rect(btn.rect, Rgba::from_hex(0x7A9BB8));
+                let r_radii = CornerRadii::uniform(3.0);
+                fb.fill_rounded_rect_sdf(btn.rect, r_radii, Rgba::from_hex(0xF5F8FC));
+                fb.stroke_rounded_rect_sdf(btn.rect, r_radii, 1.0, Rgba::from_hex(0x7A9BB8));
             }
             draw_toolbar_icon(fb, btn.kind, cx, cy, fg);
         }
@@ -1419,20 +1445,27 @@ fn render_fluent_edge(
                     Rgba::from_hex(0xEFEFEF)
                 };
                 fb.fill_rounded_rect_sdf(btn.rect, pill_r, chip_bg);
-                fb.stroke_rounded_rect_sdf(btn.rect, pill_r, 1.0, Rgba::new(0, 0, 0, 14));
+                fb.stroke_rounded_rect_sdf(btn.rect, pill_r, 1.0, Rgba::new(0, 0, 0, 16));
 
                 let avatar_rect = Rect::new(btn.rect.x + 3, btn.rect.y + 3, 22, 22);
-                fb.fill_rounded_rect_sdf(
-                    avatar_rect,
-                    CornerRadii::uniform(11.0),
-                    Rgba::from_hex(0x0067C0),
+                let acx = avatar_rect.x as f32 + 11.0;
+                let acy = avatar_rect.y as f32 + 11.0;
+                fb.fill_aa_circle(acx, acy, 10.6, Rgba::from_hex(0x0067C0));
+                fb.draw_aa_arc(
+                    acx,
+                    acy,
+                    10.2,
+                    1.0,
+                    0.0,
+                    std::f32::consts::TAU,
+                    Rgba::new(255, 255, 255, 48),
                 );
-                let init_style = TextStyle::bold(10.0);
+                let init_style = TextStyle::bold(9.5);
                 let init_w = measure_text_px("DR", init_style);
-                let init_x = avatar_rect.x + (avatar_rect.w - init_w) / 2;
+                let init_x = avatar_rect.x + ((avatar_rect.w - init_w) / 2).max(1);
                 fb.draw_text_styled(
                     init_x,
-                    avatar_rect.y + 7,
+                    avatar_rect.y + 6,
                     "DR",
                     Rgba::from_hex(0xFFFFFF),
                     init_style,
@@ -1441,7 +1474,7 @@ fn render_fluent_edge(
 
                 if btn.rect.w > 40 {
                     let name_x = avatar_rect.right() + 5;
-                    let name_clip = btn.rect.right() - 5;
+                    let name_clip = btn.rect.right() - 6;
                     let name_style = TextStyle::regular(11.0);
                     let name = truncate_to_width_styled(
                         &session.profile_name,
@@ -1450,7 +1483,7 @@ fn render_fluent_edge(
                     );
                     fb.draw_text_styled(
                         name_x,
-                        btn.rect.y + 9,
+                        btn.rect.y + 8,
                         &name,
                         Rgba::from_hex(0x1F1F1F),
                         name_style,
@@ -1491,23 +1524,22 @@ fn render_fluent_edge(
     fb.hline(0, fav_bar.right(), fav_bar.bottom() - 1, Rgba::from_hex(0xE1E3E6));
 
     let fav_style = TextStyle::regular(11.0);
-    let mono_style = TextStyle::bold(9.0);
     for item in edge_favorites_bar_items(layout.width) {
-        fb.fill_rounded_rect_sdf(item.rect, CornerRadii::uniform(6.0), Rgba::new(0, 0, 0, 7));
-        let badge = Rect::new(item.rect.x + 5, item.rect.y + 4, 14, 14);
-        fb.fill_rounded_rect_sdf(
+        fb.fill_rounded_rect_sdf(item.rect, CornerRadii::uniform(6.0), Rgba::new(0, 0, 0, 6));
+        let badge = Rect::new(item.rect.x + 4, item.rect.y + 3, 16, 16);
+        fb.fill_rounded_rect_sdf(badge, CornerRadii::uniform(4.0), Rgba::from_hex(0xFFFFFF));
+        fb.stroke_rounded_rect_sdf(
             badge,
             CornerRadii::uniform(4.0),
-            Rgba::from_hex(item.badge_color),
+            1.0,
+            Rgba::new(0, 0, 0, 14),
         );
-        let mw = measure_text_px(item.monogram, mono_style);
-        fb.draw_text_styled(
-            badge.x + (badge.w - mw) / 2,
-            badge.y + 3,
-            item.monogram,
-            Rgba::from_hex(0xFFFFFF),
-            mono_style,
-            badge.right(),
+        draw_edge_site_icon(
+            fb,
+            badge.x as f32 + badge.w as f32 * 0.5,
+            badge.y as f32 + badge.h as f32 * 0.5,
+            0.44,
+            item.icon,
         );
         fb.draw_text_styled(
             badge.right() + 6,
@@ -1612,51 +1644,267 @@ fn render_edge_new_tab_page(fb: &mut Framebuffer, session: &BrowserSession, vp: 
         Rgba::from_hex(0xFFFFFF),
     );
 
-    // 4 Quick-Link cards with SDF rounded corners
+    // 4 Quick-Link cards with crisp Fluent white cards and vector site icons
     let card_radii = CornerRadii::uniform(10.0);
-    let tile_radii = CornerRadii::uniform(8.0);
+    let well_radii = CornerRadii::uniform(9.0);
     let card_label_style = TextStyle::regular(11.0);
-    let tile_mono_style = TextStyle::bold(14.0);
     for card in &ntp.cards {
         if card.rect.bottom() > vp.bottom() - 4 {
             continue;
         }
+        // Soft two-step Fluent elevation shadow
         fb.fill_rounded_rect_sdf(
             Rect::new(card.rect.x, card.rect.y + 2, card.rect.w, card.rect.h),
             card_radii,
             Rgba::new(0, 0, 0, 12),
         );
+        fb.fill_rounded_rect_sdf(
+            Rect::new(card.rect.x, card.rect.y + 1, card.rect.w, card.rect.h),
+            card_radii,
+            Rgba::new(0, 0, 0, 7),
+        );
         fb.fill_rounded_rect_sdf(card.rect, card_radii, Rgba::from_hex(0xFFFFFF));
         fb.stroke_rounded_rect_sdf(card.rect, card_radii, 1.0, Rgba::from_hex(0xE2E6EC));
 
-        let tile_size = 36;
-        let tile = Rect::new(
-            card.rect.x + (card.rect.w - tile_size) / 2,
-            card.rect.y + 14,
-            tile_size,
-            tile_size,
+        // Subtle rounded icon well centered in the upper card area
+        let well_size = 38;
+        let well = Rect::new(
+            card.rect.x + (card.rect.w - well_size) / 2,
+            card.rect.y + 12,
+            well_size,
+            well_size,
         );
-        fb.fill_rounded_rect_sdf(tile, tile_radii, Rgba::from_hex(card.accent));
-        let mw = measure_text_px(card.monogram, tile_mono_style);
-        fb.draw_text_styled(
-            tile.x + (tile.w - mw) / 2,
-            tile.y + 11,
-            card.monogram,
-            Rgba::from_hex(0xFFFFFF),
-            tile_mono_style,
-            tile.right(),
-        );
+        fb.fill_rounded_rect_sdf(well, well_radii, Rgba::from_hex(0xF6F8FB));
+        fb.stroke_rounded_rect_sdf(well, well_radii, 1.0, Rgba::from_hex(0xE8EDF3));
+
+        let icx = well.x as f32 + well.w as f32 * 0.5;
+        let icy = well.y as f32 + well.h as f32 * 0.5;
+        draw_edge_site_icon(fb, icx, icy, 1.0, card.icon);
 
         let lw = measure_text_px(card.label, card_label_style);
         let lx = card.rect.x + ((card.rect.w - lw) / 2).max(4);
         fb.draw_text_styled(
             lx,
-            tile.bottom() + 10,
+            well.bottom() + 9,
             card.label,
-            Rgba::from_hex(0x1F1F1F),
+            Rgba::from_hex(0x1F2937),
             card_label_style,
             card.rect.right() - 4,
         );
+    }
+}
+
+fn draw_edge_site_icon(
+    fb: &mut Framebuffer,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    kind: EdgeSiteIconKind,
+) {
+    let s = scale.max(0.35);
+    match kind {
+        EdgeSiteIconKind::VibeOs => {
+            // Multi-color globe with Fluent 4-pane window highlight
+            let r = 13.0 * s;
+            fb.fill_aa_circle(cx, cy, r, Rgba::from_hex(0x0078D4));
+            fb.fill_aa_circle(cx - 2.2 * s, cy - 2.2 * s, r * 0.72, Rgba::from_hex(0x00A4EF));
+            fb.fill_aa_circle(cx + 3.0 * s, cy + 3.0 * s, r * 0.55, Rgba::from_hex(0x0D9488));
+            // Subtle crisp outer rim
+            fb.draw_aa_arc(
+                cx,
+                cy,
+                r - 0.5 * s,
+                1.1 * s,
+                0.0,
+                std::f32::consts::TAU,
+                Rgba::from_hex(0x005A9E),
+            );
+            // Globe latitude/longitude arcs
+            let grid_col = Rgba::new(255, 255, 255, 165);
+            fb.draw_aa_line(cx - r * 0.85, cy, cx + r * 0.85, cy, 1.0 * s, grid_col);
+            fb.draw_aa_arc(cx, cy, r * 0.62, 1.0 * s, -0.9, 1.8, grid_col);
+            fb.draw_aa_arc(cx, cy, r * 0.62, 1.0 * s, std::f32::consts::PI - 0.9, 1.8, grid_col);
+            // Crisp white 4-pane Fluent window emblem centered on globe
+            let pane = (4.2 * s).round().max(2.0) as i32;
+            let gap = (1.6 * s).round().max(1.0) as i32;
+            let ox = cx.round() as i32;
+            let oy = cy.round() as i32;
+            let pr = CornerRadii::uniform((1.0 * s).max(0.6));
+            let white = Rgba::from_hex(0xFFFFFF);
+            fb.fill_rounded_rect_sdf(Rect::new(ox - pane - gap / 2, oy - pane - gap / 2, pane, pane), pr, white);
+            fb.fill_rounded_rect_sdf(Rect::new(ox + (gap + 1) / 2, oy - pane - gap / 2, pane, pane), pr, Rgba::from_hex(0xE0F7FF));
+            fb.fill_rounded_rect_sdf(Rect::new(ox - pane - gap / 2, oy + (gap + 1) / 2, pane, pane), pr, Rgba::from_hex(0xD6F5EA));
+            fb.fill_rounded_rect_sdf(Rect::new(ox + (gap + 1) / 2, oy + (gap + 1) / 2, pane, pane), pr, white);
+        }
+        EdgeSiteIconKind::GitHub => {
+            // Dark slate circular badge with crisp white Octocat silhouette + code-branch node
+            let r = 13.0 * s;
+            fb.fill_aa_circle(cx, cy, r, Rgba::from_hex(0x24292F));
+            fb.draw_aa_arc(
+                cx,
+                cy,
+                r - 0.5 * s,
+                1.0 * s,
+                0.0,
+                std::f32::consts::TAU,
+                Rgba::from_hex(0x444D56),
+            );
+            let white = Rgba::from_hex(0xFFFFFF);
+            // Octocat head dome
+            fb.fill_aa_circle(cx, cy - 1.2 * s, 5.6 * s, white);
+            // Pointed cat ears (left and right)
+            fb.fill_aa_circle(cx - 4.2 * s, cy - 5.2 * s, 2.2 * s, white);
+            fb.fill_aa_circle(cx + 4.2 * s, cy - 5.2 * s, 2.2 * s, white);
+            // Rounded torso/shoulders
+            fb.fill_aa_circle(cx, cy + 6.2 * s, 5.2 * s, white);
+            // Curved tail on left
+            fb.draw_aa_line(
+                cx - 3.2 * s,
+                cy + 6.5 * s,
+                cx - 7.4 * s,
+                cy + 4.2 * s,
+                2.0 * s,
+                white,
+            );
+            fb.draw_aa_line(
+                cx - 7.4 * s,
+                cy + 4.2 * s,
+                cx - 8.6 * s,
+                cy + 2.2 * s,
+                1.6 * s,
+                white,
+            );
+            // Subtle dark eyes + cyan code-branch spark on upper-right rim
+            if s >= 0.7 {
+                fb.fill_aa_circle(cx - 2.1 * s, cy - 1.5 * s, 1.15 * s, Rgba::from_hex(0x24292F));
+                fb.fill_aa_circle(cx + 2.1 * s, cy - 1.5 * s, 1.15 * s, Rgba::from_hex(0x24292F));
+                fb.fill_aa_circle(cx + 8.6 * s, cy - 7.8 * s, 2.0 * s, Rgba::from_hex(0x58A6FF));
+            }
+        }
+        EdgeSiteIconKind::Docs => {
+            // Crisp document/book icon with folded dog-ear corner and blue header accent
+            let w = (19.0 * s).round().max(8.0) as i32;
+            let h = (23.0 * s).round().max(10.0) as i32;
+            let rx = (cx - w as f32 * 0.5).round() as i32;
+            let ry = (cy - h as f32 * 0.5).round() as i32;
+            let page = Rect::new(rx, ry, w, h);
+            let pr = CornerRadii::uniform((2.6 * s).max(1.2));
+            fb.fill_rounded_rect_sdf(page, pr, Rgba::from_hex(0xFFFFFF));
+            fb.stroke_rounded_rect_sdf(page, pr, (1.3 * s).max(0.9), Rgba::from_hex(0x0284C7));
+
+            // Folded top-right dog-ear accent
+            let fold = (6.0 * s).round().max(3.0) as i32;
+            let fold_rect = Rect::new(page.right() - fold - 1, page.y + 1, fold, fold);
+            fb.fill_rounded_rect_sdf(
+                fold_rect,
+                CornerRadii::uniform((1.4 * s).max(0.8)),
+                Rgba::from_hex(0x38BDF8),
+            );
+            fb.draw_aa_line(
+                fold_rect.x as f32,
+                fold_rect.y as f32,
+                fold_rect.right() as f32,
+                fold_rect.bottom() as f32,
+                (1.1 * s).max(0.8),
+                Rgba::from_hex(0x0369A1),
+            );
+
+            // Header bar and 3 crisp text lines
+            let lx0 = page.x as f32 + 3.4 * s;
+            let lx_short = page.x as f32 + (w as f32 - fold as f32 - 3.0 * s).max(5.0 * s);
+            let lx1 = page.right() as f32 - 3.4 * s;
+            fb.draw_aa_line(
+                lx0,
+                page.y as f32 + 5.6 * s,
+                lx_short,
+                page.y as f32 + 5.6 * s,
+                (2.0 * s).max(1.2),
+                Rgba::from_hex(0x0067C0),
+            );
+            fb.draw_aa_line(
+                lx0,
+                page.y as f32 + 10.6 * s,
+                lx1,
+                page.y as f32 + 10.6 * s,
+                (1.5 * s).max(1.0),
+                Rgba::from_hex(0x0284C7),
+            );
+            fb.draw_aa_line(
+                lx0,
+                page.y as f32 + 14.6 * s,
+                lx1 - 1.5 * s,
+                page.y as f32 + 14.6 * s,
+                (1.5 * s).max(1.0),
+                Rgba::from_hex(0x64748B),
+            );
+            fb.draw_aa_line(
+                lx0,
+                page.y as f32 + 18.6 * s,
+                lx1 - 4.0 * s,
+                page.y as f32 + 18.6 * s,
+                (1.5 * s).max(1.0),
+                Rgba::from_hex(0x94A3B8),
+            );
+        }
+        EdgeSiteIconKind::Msn => {
+            // Colorful 4-wing MSN butterfly icon
+            // Upper-left red-orange wing
+            fb.fill_aa_circle(cx - 5.2 * s, cy - 3.8 * s, 5.8 * s, Rgba::from_hex(0xF25022));
+            // Upper-right bright green wing
+            fb.fill_aa_circle(cx + 5.2 * s, cy - 3.8 * s, 5.8 * s, Rgba::from_hex(0x7FBA00));
+            // Lower-left sky blue wing
+            fb.fill_aa_circle(cx - 4.4 * s, cy + 4.4 * s, 4.8 * s, Rgba::from_hex(0x00A4EF));
+            // Lower-right golden yellow wing
+            fb.fill_aa_circle(cx + 4.4 * s, cy + 4.4 * s, 4.8 * s, Rgba::from_hex(0xFFB900));
+            // Soft inner wing highlights
+            fb.fill_aa_circle(cx - 5.6 * s, cy - 4.4 * s, 2.2 * s, Rgba::new(255, 255, 255, 72));
+            fb.fill_aa_circle(cx + 5.6 * s, cy - 4.4 * s, 2.2 * s, Rgba::new(255, 255, 255, 72));
+            // Sleek dark center butterfly body and antennae
+            fb.draw_aa_line(
+                cx,
+                cy - 5.8 * s,
+                cx,
+                cy + 6.6 * s,
+                (2.2 * s).max(1.2),
+                Rgba::from_hex(0x1F2937),
+            );
+            fb.fill_aa_circle(cx, cy - 5.8 * s, 1.5 * s, Rgba::from_hex(0x1F2937));
+            if s >= 0.65 {
+                fb.draw_aa_line(
+                    cx - 0.5 * s,
+                    cy - 6.8 * s,
+                    cx - 3.2 * s,
+                    cy - 10.4 * s,
+                    1.0 * s,
+                    Rgba::from_hex(0x374151),
+                );
+                fb.draw_aa_line(
+                    cx + 0.5 * s,
+                    cy - 6.8 * s,
+                    cx + 3.2 * s,
+                    cy - 10.4 * s,
+                    1.0 * s,
+                    Rgba::from_hex(0x374151),
+                );
+            }
+        }
+        EdgeSiteIconKind::NewTab => {
+            // Crisp teal-to-blue Fluent new-tab ring with white plus
+            let r = 12.2 * s;
+            fb.fill_aa_circle(cx, cy, r, Rgba::from_hex(0x0D9488));
+            fb.draw_aa_arc(
+                cx,
+                cy,
+                r - 1.2 * s,
+                2.0 * s,
+                -0.8,
+                std::f32::consts::PI,
+                Rgba::from_hex(0x00A4EF),
+            );
+            let white = Rgba::from_hex(0xFFFFFF);
+            fb.draw_aa_line(cx - 4.8 * s, cy, cx + 4.8 * s, cy, (2.0 * s).max(1.2), white);
+            fb.draw_aa_line(cx, cy - 4.8 * s, cx, cy + 4.8 * s, (2.0 * s).max(1.2), white);
+        }
     }
 }
 
@@ -1670,15 +1918,14 @@ fn draw_edge_arrow_icon(fb: &mut Framebuffer, cx: f32, cy: f32, left: bool, colo
 }
 
 fn draw_edge_reload_icon(fb: &mut Framebuffer, cx: f32, cy: f32, color: Rgba) {
-    let r = 5.4_f32;
-    let start = -0.35_f32;
+    let r = 5.3_f32;
+    let start = -0.55_f32;
     let sweep = std::f32::consts::TAU * 0.78;
     fb.draw_aa_arc(cx, cy, r, 1.5, start, sweep, color);
-    let end_angle = start;
-    let tip_x = cx + r * end_angle.cos();
-    let tip_y = cy + r * end_angle.sin();
-    fb.draw_aa_line(tip_x, tip_y, tip_x - 3.6, tip_y - 0.6, 1.5, color);
-    fb.draw_aa_line(tip_x, tip_y, tip_x + 0.5, tip_y - 3.6, 1.5, color);
+    let tip_x = cx + r * start.cos();
+    let tip_y = cy + r * start.sin();
+    fb.draw_aa_line(tip_x, tip_y, tip_x - 3.6, tip_y - 0.2, 1.5, color);
+    fb.draw_aa_line(tip_x, tip_y, tip_x + 0.3, tip_y - 3.6, 1.5, color);
 }
 
 fn draw_edge_padlock_icon(fb: &mut Framebuffer, rect: Rect, color: Rgba) {
@@ -1687,18 +1934,20 @@ fn draw_edge_padlock_icon(fb: &mut Framebuffer, rect: Rect, color: Rgba) {
     // Upper shackle arc (pi .. 2*pi)
     fb.draw_aa_arc(
         cx,
-        cy - 2.2,
-        2.8,
-        1.4,
+        cy - 2.3,
+        2.7,
+        1.35,
         std::f32::consts::PI,
         std::f32::consts::PI,
         color,
     );
-    fb.draw_aa_line(cx - 2.8, cy - 2.2, cx - 2.8, cy - 0.2, 1.4, color);
-    fb.draw_aa_line(cx + 2.8, cy - 2.2, cx + 2.8, cy - 0.2, 1.4, color);
+    fb.draw_aa_line(cx - 2.7, cy - 2.3, cx - 2.7, cy - 0.2, 1.35, color);
+    fb.draw_aa_line(cx + 2.7, cy - 2.3, cx + 2.7, cy - 0.2, 1.35, color);
     // Rounded lock body
     let body = Rect::new(cx as i32 - 4, cy as i32 - 1, 9, 7);
     fb.fill_rounded_rect_sdf(body, CornerRadii::uniform(1.8), color);
+    // Crisp keyhole center highlight
+    fb.fill_aa_circle(cx, cy + 2.3, 1.0, Rgba::new(255, 255, 255, 210));
 }
 
 fn draw_edge_star_icon(
@@ -1722,11 +1971,17 @@ fn draw_edge_star_icon(
         let min_y = (cy - outer_r - 1.0).floor() as i32;
         let max_y = (cy + outer_r + 1.0).ceil() as i32;
         for py in min_y..=max_y {
-            let fy = py as f32 + 0.5;
             for px in min_x..=max_x {
-                let fx = px as f32 + 0.5;
-                if point_in_polygon(fx, fy, &pts) {
-                    fb.set_pixel(px, py, color);
+                let mut hits = 0u32;
+                for sy in [0.25_f32, 0.75] {
+                    for sx in [0.25_f32, 0.75] {
+                        if point_in_polygon(px as f32 + sx, py as f32 + sy, &pts) {
+                            hits += 1;
+                        }
+                    }
+                }
+                if hits > 0 {
+                    fb.blend_pixel(px, py, color, hits as f32 * 0.25);
                 }
             }
         }
@@ -1734,7 +1989,7 @@ fn draw_edge_star_icon(
     for i in 0..10 {
         let (x0, y0) = pts[i];
         let (x1, y1) = pts[(i + 1) % 10];
-        fb.draw_aa_line(x0, y0, x1, y1, 1.2, color);
+        fb.draw_aa_line(x0, y0, x1, y1, 1.15, color);
     }
 }
 
@@ -1757,9 +2012,25 @@ fn point_in_polygon(px: f32, py: f32, pts: &[(f32, f32)]) -> bool {
 
 fn draw_edge_puzzle_icon(fb: &mut Framebuffer, cx: f32, cy: f32, color: Rgba) {
     let body = Rect::new(cx as i32 - 5, cy as i32 - 3, 9, 8);
-    fb.fill_rounded_rect_sdf(body, CornerRadii::uniform(1.8), color);
-    fb.fill_aa_circle(cx - 0.5, cy - 4.2, 2.2, color);
-    fb.fill_aa_circle(cx + 4.8, cy + 0.8, 2.2, color);
+    fb.stroke_rounded_rect_sdf(body, CornerRadii::uniform(1.8), 1.35, color);
+    fb.draw_aa_arc(
+        cx - 0.5,
+        cy - 4.0,
+        2.0,
+        1.35,
+        std::f32::consts::PI * 0.9,
+        std::f32::consts::PI * 1.2,
+        color,
+    );
+    fb.draw_aa_arc(
+        cx + 4.8,
+        cy + 1.0,
+        2.0,
+        1.35,
+        -std::f32::consts::FRAC_PI_2 * 0.9,
+        std::f32::consts::PI * 1.15,
+        color,
+    );
 }
 
 fn truncate_to_width_styled(text: &str, max_px: i32, style: TextStyle) -> String {
@@ -1897,70 +2168,57 @@ fn draw_toolbar_icon(
     cy: i32,
     color: Rgba,
 ) {
+    let fcx = cx as f32 + 0.5;
+    let fcy = cy as f32 + 0.5;
     match kind {
         ToolbarButtonKind::Back => {
-            fb.fill_rect(Rect::new(cx - 4, cy - 1, 9, 3), color);
-            for d in 0..5 {
-                fb.fill_rect(Rect::new(cx - 5 + d, cy - d, 2, d * 2 + 1), color);
-            }
+            draw_edge_arrow_icon(fb, fcx, fcy, true, color);
         }
         ToolbarButtonKind::Forward => {
-            fb.fill_rect(Rect::new(cx - 5, cy - 1, 9, 3), color);
-            for d in 0..5 {
-                fb.fill_rect(Rect::new(cx + 4 - d, cy - d, 2, d * 2 + 1), color);
-            }
+            draw_edge_arrow_icon(fb, fcx, fcy, false, color);
         }
         ToolbarButtonKind::Stop => {
-            for d in -4..=4 {
-                fb.fill_rect(Rect::new(cx + d, cy + d, 2, 2), color);
-                fb.fill_rect(Rect::new(cx + d, cy - d, 2, 2), color);
-            }
+            fb.draw_aa_line(fcx - 4.2, fcy - 4.2, fcx + 4.2, fcy + 4.2, 1.7, color);
+            fb.draw_aa_line(fcx + 4.2, fcy - 4.2, fcx - 4.2, fcy + 4.2, 1.7, color);
         }
         ToolbarButtonKind::Refresh => {
-            fb.stroke_circle(cx, cy, 5, color);
-            fb.fill_rect(Rect::new(cx + 3, cy - 5, 4, 4), color);
+            draw_edge_reload_icon(fb, fcx, fcy, color);
         }
         ToolbarButtonKind::Home => {
-            for d in 0..5 {
-                fb.hline(cx - d, cx + d + 1, cy - 5 + d, color);
-            }
-            fb.fill_rect(Rect::new(cx - 4, cy, 9, 5), color);
+            fb.draw_aa_line(fcx - 5.2, fcy - 0.5, fcx, fcy - 5.4, 1.5, color);
+            fb.draw_aa_line(fcx, fcy - 5.4, fcx + 5.2, fcy - 0.5, 1.5, color);
+            fb.draw_aa_line(fcx - 3.6, fcy - 1.0, fcx - 3.6, fcy + 4.8, 1.5, color);
+            fb.draw_aa_line(fcx + 3.6, fcy - 1.0, fcx + 3.6, fcy + 4.8, 1.5, color);
+            fb.draw_aa_line(fcx - 3.6, fcy + 4.8, fcx + 3.6, fcy + 4.8, 1.5, color);
         }
         ToolbarButtonKind::Search => {
-            fb.stroke_circle(cx - 2, cy - 2, 4, color);
-            for d in 0..4 {
-                fb.fill_rect(Rect::new(cx + 1 + d, cy + 1 + d, 2, 2), color);
-            }
+            fb.draw_aa_arc(fcx - 1.4, fcy - 1.4, 3.8, 1.4, 0.0, std::f32::consts::TAU, color);
+            fb.draw_aa_line(fcx + 1.4, fcy + 1.4, fcx + 4.8, fcy + 4.8, 1.6, color);
         }
         ToolbarButtonKind::Favorites => {
-            fb.fill_rect(Rect::new(cx - 1, cy - 5, 3, 11), color);
-            fb.fill_rect(Rect::new(cx - 5, cy - 1, 11, 3), color);
-            fb.fill_rect(Rect::new(cx - 3, cy - 3, 7, 7), color);
+            draw_edge_star_icon(fb, fcx, fcy, 5.4, color, true);
         }
         ToolbarButtonKind::History => {
-            fb.stroke_circle(cx, cy, 5, color);
-            fb.fill_rect(Rect::new(cx, cy - 3, 1, 4), color);
-            fb.fill_rect(Rect::new(cx, cy, 3, 1), color);
+            fb.draw_aa_arc(fcx, fcy, 5.0, 1.35, 0.0, std::f32::consts::TAU, color);
+            fb.draw_aa_line(fcx, fcy - 3.0, fcx, fcy, 1.3, color);
+            fb.draw_aa_line(fcx, fcy, fcx + 2.6, fcy + 1.2, 1.3, color);
         }
         ToolbarButtonKind::Tools => {
-            fb.stroke_circle(cx, cy, 4, color);
-            fb.fill_rect(Rect::new(cx - 1, cy - 6, 3, 2), color);
-            fb.fill_rect(Rect::new(cx - 1, cy + 5, 3, 2), color);
-            fb.fill_rect(Rect::new(cx - 6, cy - 1, 2, 3), color);
-            fb.fill_rect(Rect::new(cx + 5, cy - 1, 2, 3), color);
+            fb.draw_aa_arc(fcx, fcy, 3.4, 1.5, 0.0, std::f32::consts::TAU, color);
+            for i in 0..8 {
+                let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+                let x0 = fcx + 4.0 * ang.cos();
+                let y0 = fcy + 4.0 * ang.sin();
+                let x1 = fcx + 5.7 * ang.cos();
+                let y1 = fcy + 5.7 * ang.sin();
+                fb.draw_aa_line(x0, y0, x1, y1, 1.4, color);
+            }
         }
         ToolbarButtonKind::Extensions => {
-            fb.fill_rect(Rect::new(cx - 4, cy - 3, 9, 7), color);
-            fb.fill_circle(cx, cy - 4, 2, color);
-            fb.fill_circle(cx + 5, cy, 2, color);
+            draw_edge_puzzle_icon(fb, fcx, fcy, color);
         }
         ToolbarButtonKind::Profile | ToolbarButtonKind::MoreMenu => {}
     }
-}
-
-fn draw_lock_icon(fb: &mut Framebuffer, cx: i32, cy: i32, color: Rgba) {
-    fb.stroke_circle(cx, cy - 3, 3, color);
-    fb.fill_rect(Rect::new(cx - 4, cy - 1, 9, 6), color);
 }
 
 fn draw_zone_icon(fb: &mut Framebuffer, zone: SecurityZone, cx: i32, cy: i32) {
@@ -2056,39 +2314,6 @@ impl Framebuffer {
             let c = top.lerp(bottom, t);
             for x in x0..x1 {
                 self.set_pixel(x, y, c);
-            }
-        }
-    }
-
-    fn fill_rounded_rect(&mut self, rect: Rect, radius: i32, color: Rgba) {
-        if rect.is_empty() {
-            return;
-        }
-        let r = radius.min(rect.w / 2).min(rect.h / 2).max(0);
-        let r2 = r * r;
-        let x0 = rect.x.max(0);
-        let y0 = rect.y.max(0);
-        let x1 = rect.right().min(self.w);
-        let y1 = rect.bottom().min(self.h);
-        for y in y0..y1 {
-            let dy = if y < rect.y + r {
-                rect.y + r - y
-            } else if y >= rect.bottom() - r {
-                y - (rect.bottom() - r - 1)
-            } else {
-                0
-            };
-            for x in x0..x1 {
-                let dx = if x < rect.x + r {
-                    rect.x + r - x
-                } else if x >= rect.right() - r {
-                    x - (rect.right() - r - 1)
-                } else {
-                    0
-                };
-                if dx == 0 || dy == 0 || dx * dx + dy * dy <= r2 {
-                    self.set_pixel(x, y, color);
-                }
             }
         }
     }

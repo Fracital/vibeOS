@@ -8,10 +8,7 @@
 //! `RecompMenuItem` hierarchies, and RGBA32 rendering through `recomp::uxtheme`.
 
 use crate::ported::text_render::{draw_text_rgba32, TextStyle};
-use crate::recomp::uxtheme::{
-    draw_theme_background_rgba32, draw_theme_text_rgba32, ControlState, ThemeEra, ThemePart,
-    ThemeRect,
-};
+use crate::recomp::uxtheme::{draw_theme_text_rgba32, ControlState, ThemeEra};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
@@ -1489,12 +1486,20 @@ pub enum PaintTool {
     Magnifier,
     Brush,
     Line,
-    Rectangle,
+    Curve,
     Ellipse,
+    Rectangle,
+    RoundedRectangle,
+    Polygon,
+    Triangle,
+    RightTriangle,
+    Diamond,
+    Arrow,
+    Star,
 }
 
 impl PaintTool {
-    pub const ALL: [PaintTool; 11] = [
+    pub const ALL: [PaintTool; 19] = [
         Self::SelectRect,
         Self::Pencil,
         Self::Fill,
@@ -1504,23 +1509,56 @@ impl PaintTool {
         Self::Magnifier,
         Self::Brush,
         Self::Line,
-        Self::Rectangle,
+        Self::Curve,
         Self::Ellipse,
+        Self::Rectangle,
+        Self::RoundedRectangle,
+        Self::Polygon,
+        Self::Triangle,
+        Self::RightTriangle,
+        Self::Diamond,
+        Self::Arrow,
+        Self::Star,
     ];
+
+    pub const fn is_shape(self) -> bool {
+        matches!(
+            self,
+            Self::Line
+                | Self::Curve
+                | Self::Ellipse
+                | Self::Rectangle
+                | Self::RoundedRectangle
+                | Self::Polygon
+                | Self::Triangle
+                | Self::RightTriangle
+                | Self::Diamond
+                | Self::Arrow
+                | Self::Star
+        )
+    }
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::SelectRect => "Sel",
-            Self::Pencil => "Pen",
+            Self::SelectRect => "Select",
+            Self::Pencil => "Pencil",
             Self::Fill => "Fill",
-            Self::Text => "Txt",
-            Self::Eraser => "Ers",
-            Self::ColorPicker => "Pick",
+            Self::Text => "Text",
+            Self::Eraser => "Eraser",
+            Self::ColorPicker => "Picker",
             Self::Magnifier => "Zoom",
-            Self::Brush => "Brsh",
+            Self::Brush => "Brush",
             Self::Line => "Line",
-            Self::Rectangle => "Rect",
+            Self::Curve => "Curve",
             Self::Ellipse => "Oval",
+            Self::Rectangle => "Rect",
+            Self::RoundedRectangle => "Round",
+            Self::Polygon => "Poly",
+            Self::Triangle => "Tri",
+            Self::RightTriangle => "RTri",
+            Self::Diamond => "Diam",
+            Self::Arrow => "Arrow",
+            Self::Star => "Star",
         }
     }
 }
@@ -2398,6 +2436,9 @@ impl Win11MsPaintRecomp {
             PaintTool::Fill => {
                 return self.flood_fill(cx, cy, use_secondary);
             }
+            PaintTool::Text => {
+                return self.draw_text_at(cx, cy, "Text", use_secondary);
+            }
             _ => {}
         }
 
@@ -2529,36 +2570,10 @@ impl Win11MsPaintRecomp {
         filled: bool,
         use_secondary: bool,
     ) -> bool {
-        if self.layers.get(self.active_layer).is_none_or(|l| l.locked) {
-            return false;
-        }
-        self.push_undo();
-        let color = self.active_stroke_color(use_secondary);
-        let w = self.canvas_width as i32;
-        let h = self.canvas_height as i32;
-        let min_x = x0.min(x1).clamp(0, w - 1);
-        let max_x = x0.max(x1).clamp(0, w - 1);
-        let min_y = y0.min(y1).clamp(0, h - 1);
-        let max_y = y0.max(y1).clamp(0, h - 1);
-        let thickness = (self.stroke_size.max(1) as i32).min(8);
-        let layer = &mut self.layers[self.active_layer];
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                let on_edge = x - min_x < thickness
-                    || max_x - x < thickness
-                    || y - min_y < thickness
-                    || max_y - y < thickness;
-                if filled || on_edge {
-                    let idx = (y as usize * w as usize + x as usize) * 4;
-                    layer.pixels[idx..idx + 4].copy_from_slice(&color);
-                }
-            }
-        }
-        self.modified = true;
-        true
+        self.draw_shape(PaintTool::Rectangle, x0, y0, x1, y1, filled, use_secondary)
     }
 
-    /// Draws an ellipse (outline or filled) bounded by `(x0, y0)..=(x1, y1)` on the active layer.
+    /// Draws an anti-aliased ellipse (outline or filled) bounded by `(x0, y0)..=(x1, y1)` on the active layer.
     pub fn draw_ellipse(
         &mut self,
         x0: i32,
@@ -2568,46 +2583,72 @@ impl Win11MsPaintRecomp {
         filled: bool,
         use_secondary: bool,
     ) -> bool {
-        if self.layers.get(self.active_layer).is_none_or(|l| l.locked) {
+        self.draw_shape(PaintTool::Ellipse, x0, y0, x1, y1, filled, use_secondary)
+    }
+
+    /// Draws any Win11 Paint shape tool (`Line`, `Curve`, `Ellipse`, `Rectangle`,
+    /// `RoundedRectangle`, `Polygon`, `Triangle`, `RightTriangle`, `Diamond`, `Arrow`, `Star`)
+    /// with crisp anti-aliased geometry onto the active layer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_shape(
+        &mut self,
+        shape: PaintTool,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+        filled: bool,
+        use_secondary: bool,
+    ) -> bool {
+        if !shape.is_shape() || self.layers.get(self.active_layer).is_none_or(|l| l.locked) {
             return false;
         }
         self.push_undo();
         let color = self.active_stroke_color(use_secondary);
-        let w = self.canvas_width as i32;
-        let h = self.canvas_height as i32;
-        let min_x = x0.min(x1);
-        let max_x = x0.max(x1);
-        let min_y = y0.min(y1);
-        let max_y = y0.max(y1);
-        let rx = ((max_x - min_x) as f32 * 0.5).max(0.5);
-        let ry = ((max_y - min_y) as f32 * 0.5).max(0.5);
-        let cx = min_x as f32 + rx;
-        let cy = min_y as f32 + ry;
-        let stroke = (self.stroke_size.max(1) as f32).min(rx.min(ry).max(1.0));
-        let inner_rx = (rx - stroke).max(0.0);
-        let inner_ry = (ry - stroke).max(0.0);
+        let w = self.canvas_width as usize;
+        let h = self.canvas_height as usize;
+        let half_w = (self.stroke_size.max(1) as f32 * 0.5).max(0.55);
+        let fill_opt = if filled { Some(color) } else { None };
         let layer = &mut self.layers[self.active_layer];
-        for y in min_y.max(0)..=max_y.min(h - 1) {
-            for x in min_x.max(0)..=max_x.min(w - 1) {
-                let nx = (x as f32 + 0.5 - cx) / rx;
-                let ny = (y as f32 + 0.5 - cy) / ry;
-                let outer = nx * nx + ny * ny <= 1.0;
-                if !outer {
-                    continue;
-                }
-                let inside_hole = if filled || inner_rx <= 0.0 || inner_ry <= 0.0 {
-                    false
-                } else {
-                    let ix = (x as f32 + 0.5 - cx) / inner_rx;
-                    let iy = (y as f32 + 0.5 - cy) / inner_ry;
-                    ix * ix + iy * iy < 1.0
-                };
-                if !inside_hole {
-                    let idx = (y as usize * w as usize + x as usize) * 4;
-                    layer.pixels[idx..idx + 4].copy_from_slice(&color);
-                }
-            }
+        render_win11_shape_aa(
+            &mut layer.pixels,
+            w,
+            h,
+            shape,
+            x0 as f32 + 0.5,
+            y0 as f32 + 0.5,
+            x1 as f32 + 0.5,
+            y1 as f32 + 0.5,
+            half_w,
+            Some(color),
+            fill_opt,
+        );
+        self.modified = true;
+        true
+    }
+
+    /// Draws a custom closed anti-aliased polygon from explicit vertices onto the active layer.
+    pub fn draw_polygon_vertices(
+        &mut self,
+        vertices: &[(i32, i32)],
+        filled: bool,
+        use_secondary: bool,
+    ) -> bool {
+        if vertices.len() < 3 || self.layers.get(self.active_layer).is_none_or(|l| l.locked) {
+            return false;
         }
+        self.push_undo();
+        let color = self.active_stroke_color(use_secondary);
+        let w = self.canvas_width as usize;
+        let h = self.canvas_height as usize;
+        let half_w = (self.stroke_size.max(1) as f32 * 0.5).max(0.55);
+        let pts: Vec<(f32, f32)> = vertices
+            .iter()
+            .map(|&(x, y)| (x as f32 + 0.5, y as f32 + 0.5))
+            .collect();
+        let fill_opt = if filled { Some(color) } else { None };
+        let layer = &mut self.layers[self.active_layer];
+        draw_aa_polygon_layer(&mut layer.pixels, w, h, &pts, half_w, Some(color), fill_opt);
         self.modified = true;
         true
     }
@@ -2928,45 +2969,9 @@ impl Win11MsPaintRecomp {
         self.status_message = format!("Skewed canvas ({} deg H, {} deg V)", dh, dv);
     }
 
-    /// Draws a Bresenham line on the active layer.
+    /// Draws an anti-aliased line segment on the active layer.
     pub fn draw_line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, use_secondary: bool) -> bool {
-        if self.layers.get(self.active_layer).is_none_or(|l| l.locked) {
-            return false;
-        }
-        self.push_undo();
-        let color = self.active_stroke_color(use_secondary);
-        let w = self.canvas_width as i32;
-        let h = self.canvas_height as i32;
-        let layer = &mut self.layers[self.active_layer];
-
-        let mut x = x0;
-        let mut y = y0;
-        let dx = (x1 - x0).abs();
-        let sx = if x0 < x1 { 1 } else { -1 };
-        let dy = -(y1 - y0).abs();
-        let sy = if y0 < y1 { 1 } else { -1 };
-        let mut err = dx + dy;
-
-        loop {
-            if x >= 0 && y >= 0 && x < w && y < h {
-                let idx = (y as usize * w as usize + x as usize) * 4;
-                layer.pixels[idx..idx + 4].copy_from_slice(&color);
-            }
-            if x == x1 && y == y1 {
-                break;
-            }
-            let e2 = 2 * err;
-            if e2 >= dy {
-                err += dy;
-                x += sx;
-            }
-            if e2 <= dx {
-                err += dx;
-                y += sy;
-            }
-        }
-        self.modified = true;
-        true
+        self.draw_shape(PaintTool::Line, x0, y0, x1, y1, false, use_secondary)
     }
 
     /// Flood-fills contiguous matching pixels on the active layer.
@@ -3767,24 +3772,42 @@ impl Win11MsPaintRecomp {
             h: 24,
         };
 
-        // Tool buttons in Mica toolbar (2 rows)
+        // Tool buttons (8 core tools: 4 cols x 2 rows) and Shape buttons (11 shapes: 6 cols x 2 rows)
         let mut tool_rects = Vec::with_capacity(PaintTool::ALL.len());
-        for (idx, &tool) in PaintTool::ALL.iter().enumerate() {
-            let col = (idx % 6) as i32;
-            let row = (idx / 6) as i32;
-            tool_rects.push((
-                tool,
-                PxRect {
-                    x: 12 + col * 42,
-                    y: mica_toolbar.y + 8 + row * 31,
-                    w: 38,
-                    h: 27,
-                },
-            ));
+        let mut core_idx = 0i32;
+        let mut shape_idx = 0i32;
+        for &tool in &PaintTool::ALL {
+            if !tool.is_shape() {
+                let col = core_idx % 4;
+                let row = core_idx / 4;
+                tool_rects.push((
+                    tool,
+                    PxRect {
+                        x: 10 + col * 28,
+                        y: mica_toolbar.y + 6 + row * 28,
+                        w: 26,
+                        h: 26,
+                    },
+                ));
+                core_idx += 1;
+            } else {
+                let col = shape_idx % 6;
+                let row = shape_idx / 6;
+                tool_rects.push((
+                    tool,
+                    PxRect {
+                        x: 130 + col * 24,
+                        y: mica_toolbar.y + 6 + row * 26,
+                        w: 22,
+                        h: 24,
+                    },
+                ));
+                shape_idx += 1;
+            }
         }
 
         // 20-swatch Fluent color grid (10 columns x 2 rows)
-        let swatch_origin_x = 280;
+        let swatch_origin_x = 282;
         let mut swatch_rects = Vec::with_capacity(FLUENT_PALETTE.len());
         for idx in 0..FLUENT_PALETTE.len() {
             let col = (idx % 10) as i32;
@@ -3793,7 +3816,7 @@ impl Win11MsPaintRecomp {
                 idx,
                 PxRect {
                     x: swatch_origin_x + col * 24,
-                    y: mica_toolbar.y + 14 + row * 24,
+                    y: mica_toolbar.y + 10 + row * 24,
                     w: 20,
                     h: 20,
                 },
@@ -4304,19 +4327,15 @@ impl Win11MsPaintRecomp {
             HitRegion::Canvas { cx, cy } => {
                 self.open_menu_index = None;
                 self.cursor_canvas_pos = Some((cx, cy));
-                match self.active_tool {
-                    PaintTool::Line
-                    | PaintTool::Rectangle
-                    | PaintTool::Ellipse
-                    | PaintTool::SelectRect => {
-                        self.drag_anchor = Some((cx, cy));
-                        self.drag_last = Some((cx, cy));
-                    }
-                    _ => {
-                        self.paint_at(cx, cy, false);
-                        self.drag_anchor = Some((cx, cy));
-                        self.drag_last = Some((cx, cy));
-                    }
+                if self.active_tool.is_shape()
+                    || matches!(self.active_tool, PaintTool::SelectRect | PaintTool::Text)
+                {
+                    self.drag_anchor = Some((cx, cy));
+                    self.drag_last = Some((cx, cy));
+                } else {
+                    self.paint_at(cx, cy, false);
+                    self.drag_anchor = Some((cx, cy));
+                    self.drag_last = Some((cx, cy));
                 }
                 hit
             }
@@ -4398,20 +4417,12 @@ impl Win11MsPaintRecomp {
             _ => self.drag_last.unwrap_or((ax, ay)),
         };
         self.drag_last = None;
-        match self.active_tool {
-            PaintTool::Line => {
-                self.draw_line(ax, ay, end.0, end.1, false);
-            }
-            PaintTool::Rectangle => {
-                self.draw_rect(ax, ay, end.0, end.1, false, false);
-            }
-            PaintTool::Ellipse => {
-                self.draw_ellipse(ax, ay, end.0, end.1, false, false);
-            }
-            PaintTool::SelectRect => {
-                self.select_rect(ax, ay, end.0, end.1);
-            }
-            _ => {}
+        if self.active_tool.is_shape() {
+            self.draw_shape(self.active_tool, ax, ay, end.0, end.1, false, false);
+        } else if self.active_tool == PaintTool::SelectRect {
+            self.select_rect(ax, ay, end.0, end.1);
+        } else if self.active_tool == PaintTool::Text {
+            self.draw_text_at(ax.min(end.0), ay.min(end.1), "Text", false);
         }
     }
 
@@ -4509,22 +4520,63 @@ impl Win11MsPaintRecomp {
             w as i32,
             pal.border,
         );
-        // Subtle vertical divider between Tools and Colors
+        // Subtle vertical dividers between Tools, Shapes, and Colors
         draw_vline(
             &mut buf,
             w,
             h,
-            270,
+            124,
+            layout.mica_toolbar.y + 8,
+            layout.mica_toolbar.y + layout.mica_toolbar.h - 8,
+            pal.border,
+        );
+        draw_vline(
+            &mut buf,
+            w,
+            h,
+            276,
             layout.mica_toolbar.y + 8,
             layout.mica_toolbar.y + layout.mica_toolbar.h - 8,
             pal.border,
         );
 
-        // Tool buttons
+        // Tool & Shape buttons with subtle rounded Fluent pills and crisp anti-aliased 14-16px glyphs
         for &(tool, r) in &layout.tool_rects {
             let active = self.active_tool == tool;
-            draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, r, tool.label(), active);
+            draw_fluent_pill(&mut buf, w, h, &pal, r, active, 4.0);
+            draw_win11_tool_icon(&mut buf, w, h, tool, r, &pal, active);
         }
+        let group_y = layout.mica_toolbar.y + 62;
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            48,
+            group_y,
+            "Tools",
+            pal.text_secondary,
+            TextStyle::regular(10.0),
+            122,
+        );
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            182,
+            group_y,
+            "Shapes",
+            pal.text_secondary,
+            TextStyle::regular(10.0),
+            274,
+        );
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            382,
+            group_y,
+            "Colors",
+            pal.text_secondary,
+            TextStyle::regular(10.0),
+            518,
+        );
 
         // 20-swatch Fluent grid
         for &(idx, r) in &layout.swatch_rects {
@@ -4762,7 +4814,11 @@ impl Win11MsPaintRecomp {
                 lp.x + lp.w - 44,
             );
             if let Some(add_r) = layout.add_layer_rect {
-                draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, add_r, "+", false);
+                draw_fluent_pill(&mut buf, w, h, &pal, add_r, false, 4.5);
+                let cx = add_r.x as f32 + add_r.w as f32 * 0.5;
+                let cy = add_r.y as f32 + add_r.h as f32 * 0.5;
+                draw_aa_segment_buf(&mut buf, w, h, cx - 4.5, cy, cx + 4.5, cy, 0.85, pal.text_primary);
+                draw_aa_segment_buf(&mut buf, w, h, cx, cy - 4.5, cx, cy + 4.5, 0.85, pal.text_primary);
             }
 
             for card in &layout.layer_cards {
@@ -4773,14 +4829,34 @@ impl Win11MsPaintRecomp {
                 } else {
                     pal.card_bg
                 };
-                fill_rect(&mut buf, w, h, card.card_rect, bg);
-                draw_rect_outline(
+                draw_aa_rounded_rect_buf(
                     &mut buf,
                     w,
                     h,
-                    card.card_rect,
-                    if is_active { pal.accent } else { pal.border },
+                    card.card_rect.x as f32,
+                    card.card_rect.y as f32,
+                    (card.card_rect.x + card.card_rect.w - 1) as f32,
+                    (card.card_rect.y + card.card_rect.h - 1) as f32,
+                    6.0,
+                    0.6,
+                    Some(if is_active { pal.accent } else { pal.border }),
+                    Some(bg),
                 );
+                if is_active {
+                    draw_aa_rounded_rect_buf(
+                        &mut buf,
+                        w,
+                        h,
+                        (card.card_rect.x + 2) as f32,
+                        (card.card_rect.y + 10) as f32,
+                        (card.card_rect.x + 4) as f32,
+                        (card.card_rect.y + card.card_rect.h - 11) as f32,
+                        1.5,
+                        0.0,
+                        None,
+                        Some(pal.accent),
+                    );
+                }
 
                 // Mini transparency checkerboard + thumbnail of layer
                 fill_checkerboard(&mut buf, w, h, card.thumb_rect, is_dark);
@@ -4809,19 +4885,9 @@ impl Win11MsPaintRecomp {
                     card.visibility_rect.x - 4,
                 );
 
-                // Visibility eye toggle button
-                let vis_text = if layer.visible { "V" } else { "-" };
-                draw_fluent_button(
-                    &mut buf,
-                    w,
-                    h,
-                    era,
-                    &pal,
-                    is_dark,
-                    card.visibility_rect,
-                    vis_text,
-                    layer.visible,
-                );
+                // Visibility eye toggle button with crisp anti-aliased eye glyph
+                draw_fluent_pill(&mut buf, w, h, &pal, card.visibility_rect, layer.visible, 4.0);
+                draw_win11_eye_icon(&mut buf, w, h, card.visibility_rect, pal.text_primary, layer.visible);
 
                 // Opacity slider bar
                 draw_fluent_slider(
@@ -4838,20 +4904,13 @@ impl Win11MsPaintRecomp {
                 // Layer action buttons (Up / Down / Merge / Lock / Blend / Delete)
                 let (lock_rect, blend_rect) = Self::layer_card_extra_rects(card);
                 let blend_mode = self.layer_blend_mode(card.layer_index);
-                draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, card.move_up_rect, "^", false);
-                draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, card.move_down_rect, "v", false);
-                draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, card.merge_rect, "Mrg", false);
-                draw_fluent_button(
-                    &mut buf,
-                    w,
-                    h,
-                    era,
-                    &pal,
-                    is_dark,
-                    lock_rect,
-                    if layer.locked { "L" } else { "U" },
-                    layer.locked,
-                );
+                draw_fluent_pill(&mut buf, w, h, &pal, card.move_up_rect, false, 3.5);
+                draw_win11_chevron_icon(&mut buf, w, h, card.move_up_rect, pal.text_primary, true);
+                draw_fluent_pill(&mut buf, w, h, &pal, card.move_down_rect, false, 3.5);
+                draw_win11_chevron_icon(&mut buf, w, h, card.move_down_rect, pal.text_primary, false);
+                draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, card.merge_rect, "Merge", false);
+                draw_fluent_pill(&mut buf, w, h, &pal, lock_rect, layer.locked, 3.5);
+                draw_win11_lock_icon(&mut buf, w, h, lock_rect, pal.text_primary, layer.locked);
                 draw_fluent_button(
                     &mut buf,
                     w,
@@ -4863,7 +4922,8 @@ impl Win11MsPaintRecomp {
                     blend_mode.short_label(),
                     blend_mode != LayerBlendMode::Normal,
                 );
-                draw_fluent_button(&mut buf, w, h, era, &pal, is_dark, card.delete_rect, "X", false);
+                draw_fluent_pill(&mut buf, w, h, &pal, card.delete_rect, false, 3.5);
+                draw_win11_delete_icon(&mut buf, w, h, card.delete_rect, pal.text_secondary);
             }
         }
 
@@ -5037,8 +5097,44 @@ impl Win11MsPaintRecomp {
 // Pixel & Compositing Helpers
 // ---------------------------------------------------------------------------
 
-fn to_theme_rect(r: PxRect) -> ThemeRect {
-    ThemeRect::new(r.x, r.y, r.w, r.h)
+#[allow(clippy::too_many_arguments)]
+fn draw_fluent_pill(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    pal: &FluentPalette,
+    r: PxRect,
+    active: bool,
+    radius: f32,
+) {
+    let bg = if active { pal.card_selected } else { pal.card_bg };
+    let border = if active { pal.accent } else { pal.border };
+    draw_aa_rounded_rect_buf(
+        buf,
+        w,
+        h,
+        r.x as f32,
+        r.y as f32,
+        (r.x + r.w - 1) as f32,
+        (r.y + r.h - 1) as f32,
+        radius,
+        0.55,
+        Some(border),
+        Some(bg),
+    );
+    if active && r.w >= 12 {
+        draw_aa_segment_buf(
+            buf,
+            w,
+            h,
+            (r.x + 5) as f32,
+            (r.y + r.h - 2) as f32,
+            (r.x + r.w - 6) as f32,
+            (r.y + r.h - 2) as f32,
+            0.8,
+            pal.accent,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5046,55 +5142,28 @@ fn draw_fluent_button(
     buf: &mut [u8],
     w: usize,
     h: usize,
-    era: ThemeEra,
+    _era: ThemeEra,
     pal: &FluentPalette,
-    is_dark: bool,
+    _is_dark: bool,
     r: PxRect,
     label: &str,
     active: bool,
 ) {
-    if !is_dark {
-        let state = if active {
-            ControlState::Checked
-        } else {
-            ControlState::Normal
-        };
-        draw_theme_background_rgba32(
-            buf,
-            w,
-            h,
-            era,
-            ThemePart::Button,
-            state,
-            to_theme_rect(r),
-            Some(label),
-            0,
-        );
-        if active {
-            draw_rect_outline(buf, w, h, r, pal.accent);
-            draw_hline(buf, w, h, r.x + 4, r.y + r.h - 2, (r.w - 8).max(1), pal.accent);
-        }
-    } else {
-        let bg = if active { pal.card_selected } else { pal.card_bg };
-        let border = if active { pal.accent } else { pal.border };
-        fill_rect(buf, w, h, r, bg);
-        draw_rect_outline(buf, w, h, r, border);
-        if active {
-            draw_hline(buf, w, h, r.x + 4, r.y + r.h - 2, (r.w - 8).max(1), pal.accent);
-        }
-        let text_x = (r.x + 4).min(r.x + r.w - 2);
-        let text_y = r.y + ((r.h - 11).max(0)) / 2;
-        draw_text_rgba32(
-            buf,
-            w,
-            text_x,
-            text_y,
-            label,
-            pal.text_primary,
-            TextStyle::regular(11.0),
-            r.x + r.w - 2,
-        );
-    }
+    draw_fluent_pill(buf, w, h, pal, r, active, 4.5);
+    let font_px = if r.h <= 18 { 9.5 } else { 11.0 };
+    let est_w = (label.chars().count() as f32 * font_px * 0.54).round() as i32;
+    let text_x = (r.x + ((r.w - est_w) / 2).max(3)).min(r.x + r.w - 2);
+    let text_y = r.y + ((r.h - font_px.round() as i32).max(0)) / 2;
+    draw_text_rgba32(
+        buf,
+        w,
+        text_x,
+        text_y,
+        label,
+        pal.text_primary,
+        TextStyle::regular(font_px),
+        r.x + r.w - 2,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5102,61 +5171,623 @@ fn draw_fluent_slider(
     buf: &mut [u8],
     w: usize,
     h: usize,
-    era: ThemeEra,
+    _era: ThemeEra,
     pal: &FluentPalette,
-    is_dark: bool,
+    _is_dark: bool,
     r: PxRect,
     pct: u8,
 ) {
     let clamped = pct.min(100);
-    if !is_dark {
-        draw_theme_background_rgba32(
+    let cy = r.y as f32 + r.h as f32 * 0.5;
+    draw_aa_rounded_rect_buf(
+        buf,
+        w,
+        h,
+        r.x as f32,
+        cy - 2.0,
+        (r.x + r.w - 1) as f32,
+        cy + 2.0,
+        2.0,
+        0.0,
+        None,
+        Some(pal.border),
+    );
+    let fill_w = ((r.w * clamped as i32) / 100).clamp(0, r.w);
+    if fill_w > 1 {
+        draw_aa_rounded_rect_buf(
             buf,
             w,
             h,
-            era,
-            ThemePart::ProgressBar,
-            ControlState::Normal,
-            to_theme_rect(r),
+            r.x as f32,
+            cy - 2.0,
+            (r.x + fill_w) as f32,
+            cy + 2.0,
+            2.0,
+            0.0,
             None,
-            clamped,
-        );
-    } else {
-        let track_y = r.y + r.h / 2 - 2;
-        let track = PxRect {
-            x: r.x,
-            y: track_y,
-            w: r.w,
-            h: 4,
-        };
-        fill_rect(buf, w, h, track, pal.border);
-        let fill_w = ((r.w * clamped as i32) / 100).clamp(0, r.w);
-        fill_rect(
-            buf,
-            w,
-            h,
-            PxRect {
-                x: r.x,
-                y: track_y,
-                w: fill_w,
-                h: 4,
-            },
-            pal.accent,
-        );
-        let thumb_x = (r.x + fill_w - 3).clamp(r.x, r.x + r.w - 6);
-        fill_rect(
-            buf,
-            w,
-            h,
-            PxRect {
-                x: thumb_x,
-                y: r.y + 1,
-                w: 6,
-                h: (r.h - 2).max(4),
-            },
-            pal.text_primary,
+            Some(pal.accent),
         );
     }
+    let thumb_cx = (r.x + fill_w).clamp(r.x + 5, r.x + r.w - 5) as f32;
+    let tr = ((r.h as f32 * 0.42).clamp(3.5, 5.5)).min(r.w as f32 * 0.4);
+    draw_aa_ellipse_buf(
+        buf,
+        w,
+        h,
+        thumb_cx - tr,
+        cy - tr,
+        thumb_cx + tr,
+        cy + tr,
+        0.7,
+        Some(pal.accent),
+        Some(pal.card_bg),
+    );
+}
+
+#[inline]
+fn blend_pixel_layer_aa(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    col: [u8; 4],
+    cov: f32,
+) {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 || cov <= 0.001 {
+        return;
+    }
+    let idx = (y as usize * w + x as usize) * 4;
+    if idx + 3 >= buf.len() {
+        return;
+    }
+    let sa = ((col[3] as f32 / 255.0) * cov.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let da = buf[idx + 3] as f32 / 255.0;
+    let out_a = sa + da * (1.0 - sa);
+    if out_a <= 1e-4 {
+        return;
+    }
+    let inv = 1.0 - sa;
+    buf[idx] = ((col[0] as f32 * sa + buf[idx] as f32 * da * inv) / out_a).round() as u8;
+    buf[idx + 1] = ((col[1] as f32 * sa + buf[idx + 1] as f32 * da * inv) / out_a).round() as u8;
+    buf[idx + 2] = ((col[2] as f32 * sa + buf[idx + 2] as f32 * da * inv) / out_a).round() as u8;
+    buf[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+}
+
+#[inline]
+fn dist_to_segment_f(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let len2 = dx * dx + dy * dy;
+    if len2 <= 1e-6 {
+        return (px - x0).hypot(py - y0);
+    }
+    let t = (((px - x0) * dx + (py - y0) * dy) / len2).clamp(0.0, 1.0);
+    (px - (x0 + t * dx)).hypot(py - (y0 + t * dy))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_aa_segment_buf(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    half_w: f32,
+    col: [u8; 4],
+) {
+    let pad = half_w + 1.5;
+    let min_x = (x0.min(x1) - pad).floor().max(0.0) as i32;
+    let max_x = (x0.max(x1) + pad).ceil().min((w as i32).saturating_sub(1) as f32) as i32;
+    let min_y = (y0.min(y1) - pad).floor().max(0.0) as i32;
+    let max_y = (y0.max(y1) + pad).ceil().min((h as i32).saturating_sub(1) as f32) as i32;
+    for y in min_y..=max_y {
+        let py = y as f32 + 0.5;
+        for x in min_x..=max_x {
+            let px = x as f32 + 0.5;
+            let d = dist_to_segment_f(px, py, x0, y0, x1, y1);
+            let cov = (half_w + 0.5 - d).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                blend_pixel_layer_aa(buf, w, h, x, y, col, cov);
+            }
+        }
+    }
+}
+
+fn draw_aa_polyline_buf(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    pts: &[(f32, f32)],
+    half_w: f32,
+    col: [u8; 4],
+) {
+    if pts.len() < 2 {
+        return;
+    }
+    let mut min_xf = f32::INFINITY;
+    let mut max_xf = f32::NEG_INFINITY;
+    let mut min_yf = f32::INFINITY;
+    let mut max_yf = f32::NEG_INFINITY;
+    for &(px, py) in pts {
+        min_xf = min_xf.min(px);
+        max_xf = max_xf.max(px);
+        min_yf = min_yf.min(py);
+        max_yf = max_yf.max(py);
+    }
+    let pad = half_w + 1.5;
+    let min_x = (min_xf - pad).floor().max(0.0) as i32;
+    let max_x = (max_xf + pad).ceil().min((w as i32).saturating_sub(1) as f32) as i32;
+    let min_y = (min_yf - pad).floor().max(0.0) as i32;
+    let max_y = (max_yf + pad).ceil().min((h as i32).saturating_sub(1) as f32) as i32;
+    for y in min_y..=max_y {
+        let py = y as f32 + 0.5;
+        for x in min_x..=max_x {
+            let px = x as f32 + 0.5;
+            let mut min_d = f32::INFINITY;
+            for seg in pts.windows(2) {
+                let d = dist_to_segment_f(px, py, seg[0].0, seg[0].1, seg[1].0, seg[1].1);
+                if d < min_d {
+                    min_d = d;
+                }
+            }
+            let cov = (half_w + 0.5 - min_d).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                blend_pixel_layer_aa(buf, w, h, x, y, col, cov);
+            }
+        }
+    }
+}
+
+fn point_in_poly_f(px: f32, py: f32, pts: &[(f32, f32)]) -> bool {
+    let n = pts.len();
+    if n < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let (xi, yi) = pts[i];
+        let (xj, yj) = pts[j];
+        let intersects = ((yi > py) != (yj > py))
+            && (px < (xj - xi) * (py - yi) / ((yj - yi).abs().max(1e-6) * (yj - yi).signum()) + xi);
+        if intersects {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_aa_polygon_layer(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    pts: &[(f32, f32)],
+    half_w: f32,
+    outline: Option<[u8; 4]>,
+    fill: Option<[u8; 4]>,
+) {
+    if pts.len() < 3 {
+        return;
+    }
+    let mut min_xf = f32::INFINITY;
+    let mut max_xf = f32::NEG_INFINITY;
+    let mut min_yf = f32::INFINITY;
+    let mut max_yf = f32::NEG_INFINITY;
+    for &(px, py) in pts {
+        min_xf = min_xf.min(px);
+        max_xf = max_xf.max(px);
+        min_yf = min_yf.min(py);
+        max_yf = max_yf.max(py);
+    }
+    let pad = half_w + 1.5;
+    let min_x = (min_xf - pad).floor().max(0.0) as i32;
+    let max_x = (max_xf + pad).ceil().min((w as i32).saturating_sub(1) as f32) as i32;
+    let min_y = (min_yf - pad).floor().max(0.0) as i32;
+    let max_y = (max_yf + pad).ceil().min((h as i32).saturating_sub(1) as f32) as i32;
+    let n = pts.len();
+    for y in min_y..=max_y {
+        let py = y as f32 + 0.5;
+        for x in min_x..=max_x {
+            let px = x as f32 + 0.5;
+            let mut min_d = f32::INFINITY;
+            for i in 0..n {
+                let (x0, y0) = pts[i];
+                let (x1, y1) = pts[(i + 1) % n];
+                let d = dist_to_segment_f(px, py, x0, y0, x1, y1);
+                if d < min_d {
+                    min_d = d;
+                }
+            }
+            if let Some(fc) = fill {
+                let inside = point_in_poly_f(px, py, pts);
+                let sd = if inside { -min_d } else { min_d };
+                let fcov = (0.5 - sd).clamp(0.0, 1.0);
+                if fcov > 0.0 {
+                    blend_pixel_layer_aa(buf, w, h, x, y, fc, fcov);
+                }
+            }
+            if let Some(oc) = outline {
+                let scov = (half_w + 0.5 - min_d).clamp(0.0, 1.0);
+                if scov > 0.0 {
+                    blend_pixel_layer_aa(buf, w, h, x, y, oc, scov);
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_aa_ellipse_buf(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    half_w: f32,
+    outline: Option<[u8; 4]>,
+    fill: Option<[u8; 4]>,
+) {
+    let min_xf = x0.min(x1);
+    let max_xf = x0.max(x1);
+    let min_yf = y0.min(y1);
+    let max_yf = y0.max(y1);
+    let rx = ((max_xf - min_xf) * 0.5).max(0.75);
+    let ry = ((max_yf - min_yf) * 0.5).max(0.75);
+    let cx = (min_xf + max_xf) * 0.5;
+    let cy = (min_yf + max_yf) * 0.5;
+    let pad = half_w + 1.5;
+    let min_x = (min_xf - pad).floor().max(0.0) as i32;
+    let max_x = (max_xf + pad).ceil().min((w as i32).saturating_sub(1) as f32) as i32;
+    let min_y = (min_yf - pad).floor().max(0.0) as i32;
+    let max_y = (max_yf + pad).ceil().min((h as i32).saturating_sub(1) as f32) as i32;
+    for y in min_y..=max_y {
+        let ny = (y as f32 + 0.5 - cy) / ry;
+        for x in min_x..=max_x {
+            let nx = (x as f32 + 0.5 - cx) / rx;
+            let f = nx * nx + ny * ny - 1.0;
+            let gx = 2.0 * nx / rx;
+            let gy = 2.0 * ny / ry;
+            let grad = (gx * gx + gy * gy).sqrt().max(1e-3);
+            let sd = f / grad;
+            if let Some(fc) = fill {
+                let fcov = (0.5 - sd).clamp(0.0, 1.0);
+                if fcov > 0.0 {
+                    blend_pixel_layer_aa(buf, w, h, x, y, fc, fcov);
+                }
+            }
+            if let Some(oc) = outline {
+                let scov = (half_w + 0.5 - sd.abs()).clamp(0.0, 1.0);
+                if scov > 0.0 {
+                    blend_pixel_layer_aa(buf, w, h, x, y, oc, scov);
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_aa_rounded_rect_buf(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    radius: f32,
+    half_w: f32,
+    outline: Option<[u8; 4]>,
+    fill: Option<[u8; 4]>,
+) {
+    let min_xf = x0.min(x1);
+    let max_xf = x0.max(x1);
+    let min_yf = y0.min(y1);
+    let max_yf = y0.max(y1);
+    let hx = ((max_xf - min_xf) * 0.5).max(0.5);
+    let hy = ((max_yf - min_yf) * 0.5).max(0.5);
+    let cx = (min_xf + max_xf) * 0.5;
+    let cy = (min_yf + max_yf) * 0.5;
+    let r = radius.clamp(0.0, hx.min(hy));
+    let pad = half_w + 1.5;
+    let min_x = (min_xf - pad).floor().max(0.0) as i32;
+    let max_x = (max_xf + pad).ceil().min((w as i32).saturating_sub(1) as f32) as i32;
+    let min_y = (min_yf - pad).floor().max(0.0) as i32;
+    let max_y = (max_yf + pad).ceil().min((h as i32).saturating_sub(1) as f32) as i32;
+    for y in min_y..=max_y {
+        let qy = (y as f32 + 0.5 - cy).abs() - (hy - r);
+        for x in min_x..=max_x {
+            let qx = (x as f32 + 0.5 - cx).abs() - (hx - r);
+            let sd = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+            if let Some(fc) = fill {
+                let fcov = (0.5 - sd).clamp(0.0, 1.0);
+                if fcov > 0.0 {
+                    blend_pixel_layer_aa(buf, w, h, x, y, fc, fcov);
+                }
+            }
+            if let Some(oc) = outline {
+                let scov = (half_w + 0.5 - sd.abs()).clamp(0.0, 1.0);
+                if scov > 0.0 {
+                    blend_pixel_layer_aa(buf, w, h, x, y, oc, scov);
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_win11_shape_aa(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    shape: PaintTool,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    half_w: f32,
+    outline: Option<[u8; 4]>,
+    fill: Option<[u8; 4]>,
+) {
+    let min_x = x0.min(x1);
+    let max_x = x0.max(x1);
+    let min_y = y0.min(y1);
+    let max_y = y0.max(y1);
+    let bw = (max_x - min_x).max(1.0);
+    let bh = (max_y - min_y).max(1.0);
+    let cx = (min_x + max_x) * 0.5;
+    let cy = (min_y + max_y) * 0.5;
+
+    match shape {
+        PaintTool::Line => {
+            if let Some(oc) = outline {
+                draw_aa_segment_buf(buf, w, h, x0, y0, x1, y1, half_w, oc);
+            }
+        }
+        PaintTool::Curve => {
+            if let Some(oc) = outline {
+                let dx = x1 - x0;
+                let dy = y1 - y0;
+                let len = dx.hypot(dy).max(1.0);
+                let nx = -dy / len;
+                let ny = dx / len;
+                let bend = (len * 0.32).clamp(2.5, 48.0);
+                let p0 = (x0, y0);
+                let p1 = (x0 + dx * 0.33 + nx * bend, y0 + dy * 0.33 + ny * bend);
+                let p2 = (x0 + dx * 0.67 - nx * bend, y0 + dy * 0.67 - ny * bend);
+                let p3 = (x1, y1);
+                let steps = ((len * 0.5) as usize).clamp(16, 48);
+                let mut pts = Vec::with_capacity(steps + 1);
+                for i in 0..=steps {
+                    let t = i as f32 / steps as f32;
+                    let u = 1.0 - t;
+                    let px = u * u * u * p0.0
+                        + 3.0 * u * u * t * p1.0
+                        + 3.0 * u * t * t * p2.0
+                        + t * t * t * p3.0;
+                    let py = u * u * u * p0.1
+                        + 3.0 * u * u * t * p1.1
+                        + 3.0 * u * t * t * p2.1
+                        + t * t * t * p3.1;
+                    pts.push((px, py));
+                }
+                draw_aa_polyline_buf(buf, w, h, &pts, half_w, oc);
+            }
+        }
+        PaintTool::Ellipse => {
+            draw_aa_ellipse_buf(buf, w, h, min_x, min_y, max_x, max_y, half_w, outline, fill);
+        }
+        PaintTool::Rectangle => {
+            draw_aa_rounded_rect_buf(buf, w, h, min_x, min_y, max_x, max_y, 0.0, half_w, outline, fill);
+        }
+        PaintTool::RoundedRectangle => {
+            let radius = (bw.min(bh) * 0.24).clamp(1.8, 22.0);
+            draw_aa_rounded_rect_buf(buf, w, h, min_x, min_y, max_x, max_y, radius, half_w, outline, fill);
+        }
+        PaintTool::Polygon => {
+            let rx = bw * 0.5;
+            let ry = bh * 0.5;
+            let mut pts = Vec::with_capacity(5);
+            for i in 0..5 {
+                let a = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::TAU / 5.0;
+                pts.push((cx + rx * a.cos(), cy + ry * a.sin()));
+            }
+            draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
+        }
+        PaintTool::Triangle => {
+            let pts = [(cx, min_y), (max_x, max_y), (min_x, max_y)];
+            draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
+        }
+        PaintTool::RightTriangle => {
+            let pts = [(min_x, min_y), (max_x, max_y), (min_x, max_y)];
+            draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
+        }
+        PaintTool::Diamond => {
+            let pts = [(cx, min_y), (max_x, cy), (cx, max_y), (min_x, cy)];
+            draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
+        }
+        PaintTool::Arrow => {
+            let sx = min_x + bw * 0.54;
+            let t1 = min_y + bh * 0.28;
+            let t2 = min_y + bh * 0.72;
+            let pts = [
+                (min_x, t1),
+                (sx, t1),
+                (sx, min_y),
+                (max_x, cy),
+                (sx, max_y),
+                (sx, t2),
+                (min_x, t2),
+            ];
+            draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
+        }
+        PaintTool::Star => {
+            let rx = bw * 0.5;
+            let ry = bh * 0.5;
+            let mut pts = Vec::with_capacity(10);
+            for i in 0..10 {
+                let a = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::PI / 5.0;
+                let scale = if i % 2 == 0 { 1.0 } else { 0.42 };
+                pts.push((cx + rx * scale * a.cos(), cy + ry * scale * a.sin()));
+            }
+            draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
+        }
+        _ => {}
+    }
+}
+
+fn draw_win11_tool_icon(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    tool: PaintTool,
+    rect: PxRect,
+    pal: &FluentPalette,
+    active: bool,
+) {
+    let ink = if active { pal.accent } else { pal.text_primary };
+    if tool.is_shape() {
+        render_win11_shape_aa(
+            buf,
+            w,
+            h,
+            tool,
+            (rect.x + 4) as f32,
+            (rect.y + 5) as f32,
+            (rect.x + rect.w - 5) as f32,
+            (rect.y + rect.h - 6) as f32,
+            0.7,
+            Some(ink),
+            None,
+        );
+        return;
+    }
+    let cx = rect.x as f32 + rect.w as f32 * 0.5;
+    let cy = rect.y as f32 + rect.h as f32 * 0.5;
+    match tool {
+        PaintTool::SelectRect => {
+            let r = PxRect {
+                x: rect.x + 5,
+                y: rect.y + 5,
+                w: (rect.w - 10).max(4),
+                h: (rect.h - 10).max(4),
+            };
+            draw_dashed_rect_outline(buf, w, h, r, ink, pal.card_bg);
+        }
+        PaintTool::Pencil => {
+            draw_aa_segment_buf(buf, w, h, cx - 4.0, cy + 4.0, cx + 4.5, cy - 4.5, 1.9, [0xE6, 0xB4, 0x22, 0xFF]);
+            draw_aa_segment_buf(buf, w, h, cx - 4.0, cy + 4.0, cx + 4.5, cy - 4.5, 0.55, ink);
+            draw_aa_segment_buf(buf, w, h, cx - 6.0, cy + 6.0, cx - 3.5, cy + 3.5, 0.9, ink);
+        }
+        PaintTool::Fill => {
+            let bucket = [
+                (cx - 5.0, cy - 1.0),
+                (cx + 1.0, cy - 6.0),
+                (cx + 6.0, cy - 1.0),
+                (cx, cy + 4.5),
+            ];
+            draw_aa_polygon_layer(buf, w, h, &bucket, 0.7, Some(ink), None);
+            draw_aa_ellipse_buf(buf, w, h, cx - 6.5, cy + 1.0, cx - 2.5, cy + 6.5, 0.3, None, Some(pal.accent));
+        }
+        PaintTool::Text => {
+            draw_text_rgba32(
+                buf,
+                w,
+                (cx - 4.5).round() as i32,
+                (cy - 6.5).round() as i32,
+                "A",
+                ink,
+                TextStyle::bold(13.0),
+                rect.x + rect.w - 2,
+            );
+        }
+        PaintTool::Eraser => {
+            let body = [
+                (cx - 5.5, cy + 2.0),
+                (cx + 0.5, cy - 4.5),
+                (cx + 6.0, cy - 0.5),
+                (cx, cy + 5.5),
+            ];
+            draw_aa_polygon_layer(buf, w, h, &body, 0.65, Some(ink), Some([0xF0, 0xA2, 0xB4, 0xFF]));
+            draw_aa_segment_buf(buf, w, h, cx - 2.0, cy - 1.0, cx + 2.5, cy + 2.5, 0.6, ink);
+        }
+        PaintTool::ColorPicker => {
+            draw_aa_segment_buf(buf, w, h, cx - 5.0, cy + 5.0, cx + 2.0, cy - 2.0, 1.3, [0x78, 0x98, 0xC0, 0xFF]);
+            draw_aa_segment_buf(buf, w, h, cx - 5.5, cy + 5.5, cx - 3.5, cy + 3.5, 0.7, ink);
+            draw_aa_segment_buf(buf, w, h, cx + 1.5, cy - 1.5, cx + 5.0, cy - 5.0, 2.0, ink);
+        }
+        PaintTool::Magnifier => {
+            draw_aa_ellipse_buf(buf, w, h, cx - 6.0, cy - 6.0, cx + 2.5, cy + 2.5, 0.9, Some(ink), None);
+            draw_aa_segment_buf(buf, w, h, cx + 1.5, cy + 1.5, cx + 6.0, cy + 6.0, 1.2, ink);
+        }
+        PaintTool::Brush => {
+            draw_aa_segment_buf(buf, w, h, cx - 1.0, cy + 1.0, cx + 5.5, cy - 5.5, 1.4, [0x9C, 0x5B, 0x26, 0xFF]);
+            draw_aa_ellipse_buf(buf, w, h, cx - 6.5, cy + 0.5, cx - 0.5, cy + 6.5, 0.6, Some(ink), Some(pal.accent));
+        }
+        _ => {}
+    }
+}
+
+fn draw_win11_eye_icon(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4], visible: bool) {
+    let cx = r.x as f32 + r.w as f32 * 0.5;
+    let cy = r.y as f32 + r.h as f32 * 0.5;
+    draw_aa_ellipse_buf(buf, w, h, cx - 6.0, cy - 3.5, cx + 6.0, cy + 3.5, 0.7, Some(col), None);
+    draw_aa_ellipse_buf(buf, w, h, cx - 2.0, cy - 2.0, cx + 2.0, cy + 2.0, 0.4, None, Some(col));
+    if !visible {
+        draw_aa_segment_buf(buf, w, h, cx - 5.5, cy + 4.5, cx + 5.5, cy - 4.5, 0.9, col);
+    }
+}
+
+fn draw_win11_chevron_icon(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4], up: bool) {
+    let cx = r.x as f32 + r.w as f32 * 0.5;
+    let cy = r.y as f32 + r.h as f32 * 0.5;
+    let dy = if up { -2.2 } else { 2.2 };
+    draw_aa_segment_buf(buf, w, h, cx - 3.5, cy - dy, cx, cy + dy, 0.8, col);
+    draw_aa_segment_buf(buf, w, h, cx, cy + dy, cx + 3.5, cy - dy, 0.8, col);
+}
+
+fn draw_win11_lock_icon(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4], locked: bool) {
+    let cx = r.x as f32 + r.w as f32 * 0.5;
+    let cy = r.y as f32 + r.h as f32 * 0.5;
+    draw_aa_rounded_rect_buf(
+        buf,
+        w,
+        h,
+        cx - 4.0,
+        cy - 0.5,
+        cx + 4.0,
+        cy + 4.5,
+        1.2,
+        0.65,
+        Some(col),
+        if locked { Some(col) } else { None },
+    );
+    let shackle_shift = if locked { 0.0 } else { 1.5 };
+    draw_aa_ellipse_buf(
+        buf,
+        w,
+        h,
+        cx - 2.6 + shackle_shift,
+        cy - 4.5,
+        cx + 2.6 + shackle_shift,
+        cy + 0.5,
+        0.65,
+        Some(col),
+        None,
+    );
+}
+
+fn draw_win11_delete_icon(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
+    let cx = r.x as f32 + r.w as f32 * 0.5;
+    let cy = r.y as f32 + r.h as f32 * 0.5;
+    draw_aa_segment_buf(buf, w, h, cx - 3.2, cy - 3.2, cx + 3.2, cy + 3.2, 0.8, col);
+    draw_aa_segment_buf(buf, w, h, cx + 3.2, cy - 3.2, cx - 3.2, cy + 3.2, 0.8, col);
 }
 
 fn fill_checkerboard(buf: &mut [u8], w: usize, h: usize, r: PxRect, is_dark: bool) {
@@ -5884,5 +6515,101 @@ mod tests {
         let tr = layout.theme_toggle_rect;
         let sample_idx = ((tr.y as usize + 2) * 800 + (tr.x as usize + 2)) * 4;
         assert_eq!(&dark_frame[sample_idx..sample_idx + 4], &FluentPalette::DARK.card_bg);
+    }
+
+    #[test]
+    fn all_shapes_drag_fill_eraser_text_and_undo_redo_mutate_canvas_cleanly() {
+        let (win_w, win_h) = (960u32, 600u32);
+        let mut app = Win11MsPaintRecomp::new(160, 120);
+        let layout = app.compute_layout(win_w, win_h);
+        let cr = layout.canvas_rect;
+        let white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let count_non_white = |a: &Win11MsPaintRecomp| -> usize {
+            a.composite_canvas()
+                .chunks_exact(4)
+                .filter(|px| *px != white)
+                .count()
+        };
+
+        let shapes = [
+            PaintTool::Rectangle,
+            PaintTool::Ellipse,
+            PaintTool::Triangle,
+            PaintTool::RightTriangle,
+            PaintTool::Diamond,
+            PaintTool::Line,
+            PaintTool::Curve,
+            PaintTool::RoundedRectangle,
+            PaintTool::Polygon,
+            PaintTool::Arrow,
+            PaintTool::Star,
+        ];
+
+        app.color1 = [0x00, 0x67, 0xC0, 0xFF];
+        app.set_stroke_size(2);
+        for &shape in &shapes {
+            let &(_, tool_r) = layout
+                .tool_rects
+                .iter()
+                .find(|&&(t, _)| t == shape)
+                .expect("shape button must exist in Mica toolbar");
+            assert_eq!(
+                app.handle_click(win_w, win_h, tool_r.x + tool_r.w / 2, tool_r.y + tool_r.h / 2),
+                HitRegion::ToolButton(shape)
+            );
+            assert_eq!(app.active_tool, shape);
+
+            let before = app.composite_canvas();
+            app.handle_pointer_down(win_w, win_h, cr.x + 16, cr.y + 16);
+            app.handle_pointer_move(win_w, win_h, cr.x + 88, cr.y + 72);
+            app.handle_pointer_up(win_w, win_h, cr.x + 88, cr.y + 72);
+            assert_ne!(
+                app.composite_canvas(),
+                before,
+                "dragging {:?} must mutate canvas pixels",
+                shape
+            );
+            assert!(app.undo(), "undo after {:?} must succeed", shape);
+            assert_eq!(app.composite_canvas(), before, "undo must restore exact pixels");
+            assert!(app.redo(), "redo after {:?} must succeed", shape);
+            assert_ne!(app.composite_canvas(), before, "redo must reapply {:?}", shape);
+            assert!(app.undo());
+        }
+
+        // Fill bucket + Eraser + Undo/Redo.
+        app.color1 = [0xD1, 0x34, 0x38, 0xFF];
+        app.active_tool = PaintTool::Fill;
+        app.handle_pointer_down(win_w, win_h, cr.x + 20, cr.y + 20);
+        app.handle_pointer_up(win_w, win_h, cr.x + 20, cr.y + 20);
+        assert!(count_non_white(&app) > 10_000, "fill bucket must fill canvas");
+
+        let filled = app.composite_canvas();
+        app.active_tool = PaintTool::Eraser;
+        app.set_stroke_size(6);
+        app.handle_pointer_down(win_w, win_h, cr.x + 24, cr.y + 24);
+        app.handle_pointer_move(win_w, win_h, cr.x + 64, cr.y + 24);
+        app.handle_pointer_up(win_w, win_h, cr.x + 64, cr.y + 24);
+        assert_ne!(app.composite_canvas(), filled, "eraser drag must mutate canvas");
+
+        assert!(app.undo());
+        assert!(app.undo());
+        assert_eq!(count_non_white(&app), 0);
+
+        // Text tool interactive click + explicit TrueType text stamping + undo/redo.
+        app.color1 = [0x12, 0x12, 0x12, 0xFF];
+        app.set_stroke_size(5);
+        app.active_tool = PaintTool::Text;
+        app.handle_pointer_down(win_w, win_h, cr.x + 12, cr.y + 20);
+        app.handle_pointer_up(win_w, win_h, cr.x + 12, cr.y + 20);
+        let after_click_text = count_non_white(&app);
+        assert!(
+            after_click_text >= 12,
+            "Text tool click must render crisp TrueType glyphs (got {} pixels)",
+            after_click_text
+        );
+        assert!(app.draw_text_at(12, 54, "Win11", false));
+        assert!(count_non_white(&app) > after_click_text);
+        assert!(app.undo());
+        assert_eq!(count_non_white(&app), after_click_text);
     }
 }
