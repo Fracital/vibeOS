@@ -2,6 +2,7 @@
 // /home/user sync engine (vibeOS/ folder + .vibeos-inodes.json sidecar).
 import { fsError, GUEST_GID, GUEST_UID, S_IFDIR, S_IFREG, type GuestFsBackend, type GuestStat } from './guestFs';
 import type { GuestStatFs } from './guestVfs';
+import { safeGetOpfsDirectory } from './opfs';
 
 export const GDRIVE_MOUNT_PATH = '/mnt/gdrive';
 export const GDRIVE_STATE_FILE = '.vibeos-gdrive.json';
@@ -292,8 +293,8 @@ const loadPersistedState = (): PersistedDriveState => {
 
 const writeOpfsState = async (json: string): Promise<void> => {
 	try {
-		if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) return;
-		const root = await navigator.storage.getDirectory();
+		const root = await safeGetOpfsDirectory();
+		if (!root) return;
 		const handle = await root.getFileHandle(GDRIVE_STATE_FILE, { create: true });
 		const writable = await handle.createWritable();
 		await writable.write(json);
@@ -305,8 +306,8 @@ const writeOpfsState = async (json: string): Promise<void> => {
 
 const readOpfsState = async (): Promise<Partial<PersistedDriveState> | null> => {
 	try {
-		if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) return null;
-		const root = await navigator.storage.getDirectory();
+		const root = await safeGetOpfsDirectory();
+		if (!root) return null;
 		const handle = await root.getFileHandle(GDRIVE_STATE_FILE);
 		const file = await handle.getFile();
 		const text = await file.text();

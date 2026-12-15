@@ -246,11 +246,39 @@ export class NtRegistry {
 		});
 		this.setValue('HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion', 'RegisteredOwner', {
 			type: RegValueType.REG_SZ,
-			data: 'user',
+			data: 'Darcy Reed',
 		});
 		this.setValue('HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion', 'RegisteredOrganization', {
 			type: RegValueType.REG_SZ,
 			data: 'vibeOS / LiberNT',
+		});
+		this.setValue('HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon', 'DefaultUserName', {
+			type: RegValueType.REG_SZ,
+			data: 'user',
+		});
+		this.setValue('HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon', 'DisplayName', {
+			type: RegValueType.REG_SZ,
+			data: 'Darcy Reed',
+		});
+		const acctPicKey = 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\AccountPicture\\Users\\S-1-5-21-1001';
+		const acctPicGuestPath = 'C:\\ProgramData\\Microsoft\\User Account Pictures\\user.png';
+		for (const sz of ['Image32', 'Image40', 'Image48', 'Image96', 'Image192', 'Image448']) {
+			this.setValue(acctPicKey, sz, {
+				type: RegValueType.REG_SZ,
+				data: acctPicGuestPath,
+			});
+		}
+		this.setValue(acctPicKey, 'DisplayName', {
+			type: RegValueType.REG_SZ,
+			data: 'Darcy Reed',
+		});
+		this.setValue(acctPicKey, 'SourceAssetUrl', {
+			type: RegValueType.REG_SZ,
+			data: '/electron-apps/claude/avatar.png',
+		});
+		this.setValue('HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\AccountPicture', 'SourceId', {
+			type: RegValueType.REG_SZ,
+			data: acctPicGuestPath,
 		});
 
 		const envKey = 'HKLM\\System\\CurrentControlSet\\Control\\Session Manager\\Environment';

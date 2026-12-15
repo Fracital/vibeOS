@@ -8,6 +8,7 @@
 // inode metadata (modes, owners, times, symlinks) lives in one journal that is
 // replaced atomically and published with a generation token.
 import type { FSBackend } from '@nightnetwork/dusk';
+import { createMemoryDirectoryHandle, safeGetOpfsDirectory } from './opfs';
 
 export type FSCaller = NonNullable<Parameters<FSBackend['stat']>[1]>;
 export type FSMutation = Parameters<Parameters<FSBackend['subscribe']>[0]>[0];
@@ -83,6 +84,7 @@ export interface GuestFsBackend extends FSBackend {
 	// that follows reloads the journal if another context published since.
 	cachedInodes(): ReadonlyMap<string, Inode>;
 	usage(): Promise<{ used: number; quota: number | null }>;
+	readonly ephemeral?: boolean;
 }
 
 const metaName = '.vibeos-inodes.json';
@@ -237,10 +239,29 @@ const keysOf = (directory: FileSystemDirectoryHandle): AsyncIterable<string> =>
 	(directory as unknown as IterableDirectory).keys();
 
 export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promise<GuestFsBackend> => {
-	if (!navigator.locks) throw Error('The guest filesystem requires the Web Locks API');
-	const root = options.root ?? (await navigator.storage.getDirectory());
+	let ephemeral = false;
+	let root = options.root;
+	if (!root) {
+		const opfsRoot = await safeGetOpfsDirectory();
+		if (opfsRoot) {
+			root = opfsRoot;
+		} else {
+			root = createMemoryDirectoryHandle('');
+			ephemeral = true;
+		}
+	}
 	const lockName = options.lockName ?? 'vibeos-guest-fs';
 	const quota = options.quotaBytes ?? null;
+	const hasWebLocks = typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function';
+	let localLockChain: Promise<unknown> = Promise.resolve();
+	const acquireLock = <T>(mode: LockMode, task: () => Promise<T>): Promise<T> => {
+		if (hasWebLocks) {
+			return navigator.locks.request(lockName, { mode }, task) as unknown as Promise<T>;
+		}
+		const run = localLockChain.then(task, task);
+		localLockChain = run.catch(() => {});
+		return run;
+	};
 	let inodes = new Map<string, Inode>();
 	let generation: string | null = null;
 	let usedBytes = 0;
@@ -255,10 +276,10 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 		}
 	};
 	const locked = <T>(mode: LockMode, task: () => Promise<T>): Promise<T> =>
-		navigator.locks.request(lockName, { mode }, async () => {
+		acquireLock(mode, async () => {
 			await refresh();
 			return task();
-		}) as unknown as Promise<T>;
+		});
 	const shared = <T>(task: () => Promise<T>): Promise<T> => locked('shared', task);
 
 	// Group commit. Mutations that queue while the exclusive lock is requested or held run
@@ -275,7 +296,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 	let jobDirtied = false;
 	const runBatch = (): void => {
 		batchRequested = true;
-		void navigator.locks.request(lockName, { mode: 'exclusive' }, async () => {
+		void acquireLock('exclusive', async () => {
 			const settled: Array<{ job: Job; ok: boolean; value: unknown; dirtied: boolean }> = [];
 			try {
 				await refresh();
@@ -699,7 +720,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 
 	// First use in this origin: import Dusk's directory timestamps so the
 	// switch away from TFS keeps existing birth and modification times.
-	await navigator.locks.request(lockName, { mode: 'exclusive' }, async () => {
+	await acquireLock('exclusive', async () => {
 		await refresh();
 		let dirty = false;
 		if ((await readText(metaName)) === null) {
@@ -1208,6 +1229,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 			record.dirty = false;
 			if (written) emit({ type: 'write', path: record.path });
 		},
+		ephemeral,
 	};
 	return backend;
 };

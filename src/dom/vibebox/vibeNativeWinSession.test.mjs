@@ -263,8 +263,11 @@ test('fontSmoothingModeForEdition and ClearType/Aliased1Bit atlas filters produc
 	for (let ed = 6; ed <= 7; ed++) {
 		assert.equal(fontSmoothingModeForEdition(ed), 'cleartype-gdi-rgb');
 	}
-	for (let ed = 8; ed <= 13; ed++) {
+	for (let ed = 8; ed <= 12; ed++) {
 		assert.equal(fontSmoothingModeForEdition(ed), 'directwrite-cleartype');
+	}
+	for (let ed = 13; ed <= 15; ed++) {
+		assert.equal(fontSmoothingModeForEdition(ed), 'aliased-1bit');
 	}
 
 	// Hard 1-bit bi-level threshold at alpha >= 118.

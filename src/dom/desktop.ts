@@ -232,8 +232,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	registerPortalGuestFs(portalGuestFs);
 	installClipboardPage();
 	performance.mark('vibeos:desktop-boot');
-	// the full build does not present the HTML panels. They stay in the page
-	// for a failed native start, hidden until that failure.
+	// Full builds boot the native XFCE shell directly and keep the HTML panel hidden.
 	root.dataset.nativeShell = nativeEnabled ? 'booting' : 'legacy';
 	if(nativeEnabled)workarea = {top: 0, right: 0, bottom: 0, left: 0};
 	if(host){
@@ -1977,10 +1976,6 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		}
 		return next;
 	};
-	// the HTML shell shown because the native one has not taken over in time
-	// (bootFallbackMs below). The native shell still takes over once it paints.
-	let bootFallback = false;
-	let bootFallbackTimer = 0;
 	// a painted panel and desktop are a usable shell. Another shell surface
 	// (a second panel) that maps with them gets this long to paint as well,
 	// so it does not pop in a moment later, but it cannot hold the takeover.
@@ -1992,8 +1987,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const surfaces = [...shellSurfaces.values()];
 		const paintedNative = (port: 'panel'|'xfdesktop'): boolean => {
 			// The default-on list counts as well as the URL: with xfdesktop on
-			// by default its JS desktop painted but never counted, and a plain
-			// URL stayed on the HTML fallback shell.
+			// by default its JS desktop painted but never counted.
 			if(!nativePortSelected(new URLSearchParams(window.location.search), port))return false;
 			const kind = port === 'panel' ? 'dock' : 'desktop';
 			return [...root.querySelectorAll<HTMLElement>('[data-wm-kind="' + kind + '"] [data-vgtk-shell-painted="' + port + '"]')]
@@ -2009,9 +2003,6 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			return;
 		}
 		window.clearTimeout(companionTimer);
-		window.clearTimeout(bootFallbackTimer);
-		if(bootFallback)dismissMenus();
-		bootFallback = false;
 		nativeShellActive = true;
 		root.dataset.nativeShell = 'native';
 		performance.mark('vibeos:shell-native');
@@ -2117,12 +2108,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		if(nativeShellActive)applyWorkarea(nativePanelWorkarea());
 		maybeTakeOver();
 	};
-	const legacyShell = (): void => {
-		window.clearTimeout(bootFallbackTimer);
+	const hostShell = (): void => {
 		window.clearTimeout(companionTimer);
 		companionTimer = 0;
 		companionWaited = false;
-		bootFallback = false;
 		nativeShellPreparing = false;
 		nativeShellActive = false;
 		shellSurfaces.clear();
@@ -2137,33 +2126,14 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		if(state === 'starting'){
 			performance.mark('vibeos:shell-starting');
 			nativeShellPreparing = true;
-			// the HTML shell shown after the boot deadline stays until the takeover
-			if(!bootFallback)root.dataset.nativeShell = 'starting';
+			root.dataset.nativeShell = 'starting';
 			gtkWmLayoutChanged();
 			nativeShellChanged();
 			maybeTakeOver();
-		}else if(state === 'failed' || state === 'ended')legacyShell();
+		}else if(state === 'host'){
+			hostShell();
+		}
 	});
-	// The boot screen stays until the native panel and desktop paint, however
-	// long a cold start takes (12 to 22 s in Firefox on a busy host, more on a
-	// slow network). A start that has not painted them by this deadline is
-	// treated as stalled (a client that never connects to broadwayd was seen
-	// under ?kernel=c): the HTML shell shows, and the native shell still
-	// replaces it if it paints later.
-	const bootFallbackMs = 45000;
-	const showHtmlShellWhileNativeStarts = (): void => {
-		if(nativeShellActive || bootFallback)return;
-		if(root.dataset.nativeShell !== 'booting' && root.dataset.nativeShell !== 'starting')return;
-		bootFallback = true;
-		root.dataset.nativeShell = 'legacy';
-		performance.mark('vibeos:shell-fallback');
-		applyWorkarea(legacyWorkarea,true);
-		gtkWmLayoutChanged();
-		nativeShellChanged();
-		refreshApplicationMenu();
-		console.warn(`vibeOS: the native shell has not painted after ${bootFallbackMs / 1000}s; showing the HTML shell until it does`);
-	};
-	if(nativeEnabled)bootFallbackTimer = window.setTimeout(showHtmlShellWhileNativeStarts, bootFallbackMs);
 	const htmlWindow = (id: string): DesktopWindow | null => {
 		const win = [...windowHandles.values()].find(item => item.element.dataset.windowId === id);
 		return win && !win.element.hasAttribute('data-gtk-surface') ? win : null;
@@ -2676,7 +2646,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				directory: '/home/user/Desktop',
 			});
 		},
-		...(globalThis.crossOriginIsolated && typeof navigator.storage?.getDirectory === 'function' ? {
+		...(globalThis.crossOriginIsolated ? {
 			createFolder: () => {void createDesktopFile('folder');},
 			createFile: () => {void createDesktopFile('file');},
 			canPaste: () => guestClipboardGet() !== null,
@@ -3343,8 +3313,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				appsSynced,
 			]);
 		} catch(error) {
-			legacyShell();
-			console.warn('vibeOS: native shell startup failed; keeping the legacy shell', error);
+			console.error('vibeOS: native shell startup failed', error);
 		}
 	};
 	// Pre-warm vibe-hot.wasm and vibe-core-mt.wasm / vibe-core.wasm during browser idle time

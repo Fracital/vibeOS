@@ -1,5 +1,7 @@
-// PE32 .rsrc 3-level Resource Directory Table parser and decoders for
-// RT_BITMAP, RT_ICON/RT_GROUP_ICON, RT_MENU, RT_DIALOG, RT_STRING, and RT_ACCELERATOR.
+// PE32 .rsrc 3-level Resource Directory Table parser, 16-bit NE resource table parser,
+// dialog DLU helpers, and decoders for RT_BITMAP, RT_ICON/RT_GROUP_ICON (DIB and PNG),
+// RT_CURSOR/RT_GROUP_CURSOR, RT_MENU, RT_DIALOG, RT_STRING, RT_ACCELERATOR,
+// RT_VERSION, and RT_FONT/RT_FONTDIR.
 
 import type { PeImageInfo } from '../types';
 import type { GuestMemory } from './memory';
@@ -64,6 +66,93 @@ export interface DecodedBitmap {
 	width: number;
 	height: number;
 	rgba: Uint8ClampedArray;
+	format?: 'rgba' | 'png';
+	pngBytes?: Uint8Array;
+}
+
+export interface DecodedCursor {
+	hotspotX: number;
+	hotspotY: number;
+	width: number;
+	height: number;
+	rgba: Uint8ClampedArray;
+	format: 'rgba' | 'png';
+	pngBytes?: Uint8Array;
+}
+
+export interface ParsedFixedFileInfo {
+	signature: number;
+	strucVersion: number;
+	fileVersionMS: number;
+	fileVersionLS: number;
+	productVersionMS: number;
+	productVersionLS: number;
+	fileVersion: string;
+	productVersion: string;
+	fileFlagsMask: number;
+	fileFlags: number;
+	fileOS: number;
+	fileType: number;
+	fileSubtype: number;
+}
+
+export interface ParsedVersionInfo {
+	fixedFileInfo: ParsedFixedFileInfo | null;
+	fileVersion: string;
+	productVersion: string;
+	fileFlags: number;
+	fileOS: number;
+	fileType: number;
+	strings: Record<string, string>;
+	stringTables: Record<string, Record<string, string>>;
+}
+
+export interface ParsedFontResource {
+	id: number | string;
+	lang: number;
+	dfVersion: number;
+	dfSize: number;
+	dfPoints: number;
+	dfWeight: number;
+	dfItalic: boolean;
+	dfCharSet: number;
+	dfPixWidth: number;
+	dfPixHeight: number;
+	dfAvgWidth: number;
+	dfMaxWidth: number;
+	dfFaceOffset: number;
+	dfFace: string;
+	data: Uint8Array;
+}
+
+export interface NeResourceEntry {
+	type: number | string;
+	id: number | string;
+	offset: number;
+	length: number;
+	flags: number;
+	data: Uint8Array;
+}
+
+export interface NeResourceTable {
+	neOffset: number;
+	resourceTableOffset: number;
+	alignShift: number;
+	entries: NeResourceEntry[];
+	findResource(type: number | string, id: number | string): NeResourceEntry | null;
+	getByType(type: number | string): NeResourceEntry[];
+}
+
+export interface DialogFontSpec {
+	faceName?: string;
+	pointSize?: number;
+	lfHeight?: number;
+	dpi?: number;
+}
+
+export interface DialogBaseUnits {
+	baseX: number;
+	baseY: number;
 }
 
 export interface ParsedMenuItem {
@@ -482,7 +571,502 @@ function decodeDibInternal(data: Uint8Array, isIconXorMask: boolean): DibDecodeI
 
 export function decodeDibToRgba(data: Uint8Array, isIconXorMask = false): DecodedBitmap | null {
 	const decoded = decodeDibInternal(data, isIconXorMask);
-	return decoded ? decoded.bitmap : null;
+	return decoded ? { ...decoded.bitmap, format: 'rgba' } : null;
+}
+
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+
+export function isPngPayload(data: Uint8Array): boolean {
+	if (data.byteLength < 24) return false;
+	for (let i = 0; i < PNG_MAGIC.length; i++) {
+		if (data[i] !== PNG_MAGIC[i]) return false;
+	}
+	return true;
+}
+
+export function decodePngIconPayload(data: Uint8Array): DecodedBitmap | null {
+	if (!isPngPayload(data)) return null;
+	// Require IHDR chunk right after the 8-byte PNG signature + 4-byte chunk length.
+	if (data[12] !== 0x49 || data[13] !== 0x48 || data[14] !== 0x44 || data[15] !== 0x52) {
+		return null;
+	}
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	const width = view.getUint32(16, false);
+	const height = view.getUint32(20, false);
+	if (width === 0 || height === 0 || width > 16384 || height > 16384) return null;
+	return {
+		width,
+		height,
+		rgba: new Uint8ClampedArray(0),
+		format: 'png',
+		pngBytes: data.slice(),
+	};
+}
+
+export function decodeIconPayload(data: Uint8Array): DecodedBitmap | null {
+	if (isPngPayload(data)) {
+		return decodePngIconPayload(data);
+	}
+	if (data.byteLength < 12) return null;
+
+	const decoded = decodeDibInternal(data, true);
+	if (!decoded) return null;
+
+	const { width, height, rgba } = decoded.bitmap;
+	const andStride = Math.floor((width + 31) / 32) * 4;
+	const andBase = decoded.andMaskOffset;
+
+	if (!decoded.hasExplicitAlpha && andBase + andStride * height <= data.byteLength) {
+		for (let y = 0; y < height; y++) {
+			const rowOff = andBase + y * andStride;
+			const outY = decoded.topDown ? y : height - 1 - y;
+			for (let x = 0; x < width; x++) {
+				const maskBit = (data[rowOff + (x >>> 3)] >>> (7 - (x & 7))) & 1;
+				if (maskBit === 1) {
+					rgba[(outY * width + x) * 4 + 3] = 0;
+				}
+			}
+		}
+	}
+
+	return {
+		width,
+		height,
+		rgba,
+		format: 'rgba',
+	};
+}
+
+export function decodeCursorPayload(data: Uint8Array): DecodedCursor | null {
+	if (data.byteLength < 16) return null;
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	const hotspotX = view.getUint16(0, true);
+	const hotspotY = view.getUint16(2, true);
+	const decoded = decodeIconPayload(data.subarray(4));
+	if (!decoded) return null;
+	return {
+		hotspotX,
+		hotspotY,
+		width: decoded.width,
+		height: decoded.height,
+		rgba: decoded.rgba,
+		format: decoded.format ?? 'rgba',
+		...(decoded.pngBytes ? { pngBytes: decoded.pngBytes } : {}),
+	};
+}
+
+const VS_FFI_SIGNATURE = 0xfeef04bd;
+
+function formatVersionQuad(ms: number, ls: number): string {
+	return `${(ms >>> 16) & 0xffff}.${ms & 0xffff}.${(ls >>> 16) & 0xffff}.${ls & 0xffff}`;
+}
+
+function readUtf16Bounded(view: DataView, start: number, end: number): string {
+	let out = '';
+	let pos = start;
+	while (pos + 2 <= end && pos + 2 <= view.byteLength) {
+		const ch = view.getUint16(pos, true);
+		pos += 2;
+		if (ch === 0) break;
+		out += String.fromCharCode(ch);
+	}
+	return out;
+}
+
+export function parseVersionInfo(data: Uint8Array): ParsedVersionInfo | null {
+	if (data.byteLength < 6) return null;
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+
+	const rootLen = view.getUint16(0, true);
+	const rootValLen = view.getUint16(2, true);
+	const rootType = view.getUint16(4, true);
+	if (rootLen < 6) return null;
+	const rootEnd = Math.min(view.byteLength, rootLen);
+
+	const rootKey = readUtf16Z(view, 6);
+	let pos = align4(rootKey.nextOffset);
+
+	let fixedFileInfo: ParsedFixedFileInfo | null = null;
+	const valByteLen = rootType === 1 ? rootValLen * 2 : rootValLen;
+	if (valByteLen >= 52 && pos + 52 <= rootEnd) {
+		const signature = view.getUint32(pos, true);
+		if (signature === VS_FFI_SIGNATURE) {
+			const strucVersion = view.getUint32(pos + 4, true);
+			const fileVersionMS = view.getUint32(pos + 8, true);
+			const fileVersionLS = view.getUint32(pos + 12, true);
+			const productVersionMS = view.getUint32(pos + 16, true);
+			const productVersionLS = view.getUint32(pos + 20, true);
+			const fileFlagsMask = view.getUint32(pos + 24, true);
+			const fileFlags = view.getUint32(pos + 28, true);
+			const fileOS = view.getUint32(pos + 32, true);
+			const fileType = view.getUint32(pos + 36, true);
+			const fileSubtype = view.getUint32(pos + 40, true);
+			fixedFileInfo = {
+				signature,
+				strucVersion,
+				fileVersionMS,
+				fileVersionLS,
+				productVersionMS,
+				productVersionLS,
+				fileVersion: formatVersionQuad(fileVersionMS, fileVersionLS),
+				productVersion: formatVersionQuad(productVersionMS, productVersionLS),
+				fileFlagsMask,
+				fileFlags,
+				fileOS,
+				fileType,
+				fileSubtype,
+			};
+		}
+	}
+
+	pos = align4(pos + valByteLen);
+
+	const stringTables: Record<string, Record<string, string>> = {};
+
+	while (pos + 6 <= rootEnd) {
+		const childLen = view.getUint16(pos, true);
+		if (childLen < 6) break;
+		const childEnd = Math.min(rootEnd, pos + childLen);
+		const childValLen = view.getUint16(pos + 2, true);
+		const childType = view.getUint16(pos + 4, true);
+		const childKey = readUtf16Z(view, pos + 6);
+		let childPos = align4(childKey.nextOffset + (childType === 1 ? childValLen * 2 : childValLen));
+
+		if (childKey.text === 'StringFileInfo') {
+			while (childPos + 6 <= childEnd) {
+				const tblLen = view.getUint16(childPos, true);
+				if (tblLen < 6) break;
+				const tblEnd = Math.min(childEnd, childPos + tblLen);
+				const tblKey = readUtf16Z(view, childPos + 6);
+				const table: Record<string, string> = {};
+				let strPos = align4(tblKey.nextOffset);
+
+				while (strPos + 6 <= tblEnd) {
+					const strLen = view.getUint16(strPos, true);
+					if (strLen < 6) break;
+					const strEnd = Math.min(tblEnd, strPos + strLen);
+					const strValChars = view.getUint16(strPos + 2, true);
+					const strKey = readUtf16Z(view, strPos + 6);
+					const valStart = align4(strKey.nextOffset);
+					const valEnd = strValChars > 0 ? Math.min(strEnd, valStart + strValChars * 2) : valStart;
+					const value = valEnd > valStart ? readUtf16Bounded(view, valStart, valEnd) : '';
+					if (strKey.text.length > 0) {
+						table[strKey.text] = value;
+					}
+					const nextStrPos = align4(strEnd);
+					if (nextStrPos <= strPos) break;
+					strPos = nextStrPos;
+				}
+
+				if (tblKey.text.length > 0) {
+					stringTables[tblKey.text] = table;
+				}
+				const nextChildPos = align4(tblEnd);
+				if (nextChildPos <= childPos) break;
+				childPos = nextChildPos;
+			}
+		}
+
+		const nextPos = align4(childEnd);
+		if (nextPos <= pos) break;
+		pos = nextPos;
+	}
+
+	const tableKeys = Object.keys(stringTables);
+	const preferredTableKey =
+		tableKeys.find((k) => k.toUpperCase().startsWith('0409')) ?? tableKeys[0];
+	const strings: Record<string, string> = preferredTableKey
+		? { ...stringTables[preferredTableKey] }
+		: {};
+
+	return {
+		fixedFileInfo,
+		fileVersion: fixedFileInfo?.fileVersion ?? strings.FileVersion ?? '',
+		productVersion: fixedFileInfo?.productVersion ?? strings.ProductVersion ?? '',
+		fileFlags: fixedFileInfo?.fileFlags ?? 0,
+		fileOS: fixedFileInfo?.fileOS ?? 0,
+		fileType: fixedFileInfo?.fileType ?? 0,
+		strings,
+		stringTables,
+	};
+}
+
+function readAsciiZ(data: Uint8Array, offset: number): string {
+	if (offset <= 0 || offset >= data.byteLength) return '';
+	let out = '';
+	for (let i = offset; i < data.byteLength; i++) {
+		const b = data[i];
+		if (b === 0) break;
+		out += String.fromCharCode(b);
+	}
+	return out;
+}
+
+export function parseFntResource(
+	data: Uint8Array,
+	id: number | string = 0,
+	lang = 0,
+): ParsedFontResource | null {
+	if (data.byteLength < 117) return null;
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	const dfVersion = view.getUint16(0, true);
+	if (dfVersion === 0) return null;
+
+	const dfSize = view.getUint32(2, true);
+	const dfPoints = view.getUint16(68, true);
+	const dfItalic = data[80] !== 0;
+	const dfWeight = view.getUint16(83, true);
+	const dfCharSet = data[85];
+	const dfPixWidth = view.getUint16(86, true);
+	const dfPixHeight = view.getUint16(88, true);
+	const dfAvgWidth = view.getUint16(91, true);
+	const dfMaxWidth = view.getUint16(93, true);
+	const dfFaceOffset = view.getUint32(105, true);
+	const dfFace = readAsciiZ(data, dfFaceOffset);
+
+	return {
+		id,
+		lang,
+		dfVersion,
+		dfSize,
+		dfPoints,
+		dfWeight,
+		dfItalic,
+		dfCharSet,
+		dfPixWidth,
+		dfPixHeight,
+		dfAvgWidth,
+		dfMaxWidth,
+		dfFaceOffset,
+		dfFace,
+		data: data.slice(),
+	};
+}
+
+function parseFontDirFaceNames(data: Uint8Array): Map<number, string> {
+	const faces = new Map<number, string>();
+	if (data.byteLength < 2) return faces;
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	const count = view.getUint16(0, true);
+	let pos = 2;
+	for (let i = 0; i < count; i++) {
+		// Each DIRENTRY is fontOrdinal (u16) + 113-byte FONTDIRENTRY + szDeviceName\0 + szFaceName\0.
+		if (pos + 2 + 113 > data.byteLength) break;
+		const ordinal = view.getUint16(pos, true);
+		pos += 2 + 113;
+		while (pos < data.byteLength && data[pos] !== 0) pos++;
+		if (pos < data.byteLength) pos++; // skip NUL after szDeviceName
+		let face = '';
+		while (pos < data.byteLength && data[pos] !== 0) {
+			face += String.fromCharCode(data[pos++]);
+		}
+		if (pos < data.byteLength) pos++; // skip NUL after szFaceName
+		if (face) faces.set(ordinal, face);
+	}
+	return faces;
+}
+
+function readNeLengthPrefixedString(bytes: Uint8Array, offset: number): string {
+	if (offset < 0 || offset >= bytes.byteLength) return '';
+	const len = bytes[offset];
+	if (offset + 1 + len > bytes.byteLength) return '';
+	let out = '';
+	for (let i = 0; i < len; i++) {
+		out += String.fromCharCode(bytes[offset + 1 + i]);
+	}
+	return out;
+}
+
+export function parseNeResources(bytes: Uint8Array): NeResourceTable | null {
+	if (bytes.byteLength < 0x40) return null;
+	if (bytes[0] !== 0x4d || bytes[1] !== 0x5a) return null; // 'MZ'
+
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const neOffset = view.getUint32(0x3c, true);
+	if (neOffset < 0x40 || neOffset + 0x40 > bytes.byteLength) return null;
+	if (bytes[neOffset] !== 0x4e || bytes[neOffset + 1] !== 0x45) return null; // 'NE'
+
+	const neRsrcTab = view.getUint16(neOffset + 0x24, true);
+	const neResTab = view.getUint16(neOffset + 0x26, true);
+	const resourceTableOffset = neOffset + neRsrcTab;
+
+	const entries: NeResourceEntry[] = [];
+	const buildTable = (alignShift: number): NeResourceTable => ({
+		neOffset,
+		resourceTableOffset,
+		alignShift,
+		entries,
+		findResource(type: number | string, id: number | string): NeResourceEntry | null {
+			const normType = normalizeResourceKey(type);
+			const normId = normalizeResourceKey(id);
+			for (const entry of entries) {
+				const typeMatch =
+					typeof entry.type === 'number' && typeof normType === 'number'
+						? (entry.type >>> 0) === (normType >>> 0)
+						: typeof entry.type === 'string' && typeof normType === 'string'
+							? entry.type.toUpperCase() === normType.toUpperCase()
+							: false;
+				if (!typeMatch) continue;
+				const idMatch =
+					typeof entry.id === 'number' && typeof normId === 'number'
+						? (entry.id >>> 0) === (normId >>> 0)
+						: typeof entry.id === 'string' && typeof normId === 'string'
+							? entry.id.toUpperCase() === normId.toUpperCase()
+							: false;
+				if (idMatch) return entry;
+			}
+			return null;
+		},
+		getByType(type: number | string): NeResourceEntry[] {
+			const normType = normalizeResourceKey(type);
+			return entries.filter((entry) =>
+				typeof entry.type === 'number' && typeof normType === 'number'
+					? (entry.type >>> 0) === (normType >>> 0)
+					: typeof entry.type === 'string' && typeof normType === 'string'
+						? entry.type.toUpperCase() === normType.toUpperCase()
+						: false,
+			);
+		},
+	});
+
+	if (neRsrcTab === 0 || neRsrcTab === neResTab) {
+		return buildTable(0);
+	}
+	if (resourceTableOffset + 2 > bytes.byteLength) return null;
+
+	const tableEnd =
+		neResTab > neRsrcTab
+			? Math.min(bytes.byteLength, neOffset + neResTab)
+			: bytes.byteLength;
+
+	const alignShift = view.getUint16(resourceTableOffset, true);
+	if (alignShift > 30) return null;
+	const shiftMult = 2 ** alignShift;
+
+	let pos = resourceTableOffset + 2;
+	while (pos + 2 <= tableEnd) {
+		const rtTypeID = view.getUint16(pos, true);
+		if (rtTypeID === 0) break;
+		if (pos + 8 > tableEnd) break;
+		const rtResourceCount = view.getUint16(pos + 2, true);
+		pos += 8; // rtTypeID (2) + rtResourceCount (2) + rtReserved (4)
+
+		const typeKey: number | string =
+			(rtTypeID & 0x8000) !== 0
+				? rtTypeID & 0x7fff
+				: readNeLengthPrefixedString(bytes, resourceTableOffset + rtTypeID);
+
+		for (let i = 0; i < rtResourceCount; i++) {
+			if (pos + 12 > tableEnd) break;
+			const rnOffset = view.getUint16(pos, true);
+			const rnLength = view.getUint16(pos + 2, true);
+			const rnFlags = view.getUint16(pos + 4, true);
+			const rnID = view.getUint16(pos + 6, true);
+			pos += 12;
+
+			const idKey: number | string =
+				(rnID & 0x8000) !== 0
+					? rnID & 0x7fff
+					: readNeLengthPrefixedString(bytes, resourceTableOffset + rnID);
+
+			const offset = rnOffset * shiftMult;
+			const length = rnLength * shiftMult;
+			const data =
+				offset < bytes.byteLength
+					? bytes.subarray(offset, Math.min(bytes.byteLength, offset + length))
+					: new Uint8Array(0);
+
+			entries.push({
+				type: typeKey,
+				id: idKey,
+				offset,
+				length,
+				flags: rnFlags,
+				data,
+			});
+		}
+	}
+
+	return buildTable(alignShift);
+}
+
+// Authentic Win32 MulDiv rounding half away from zero.
+export function mulDiv(nNumber: number, nNumerator: number, nDenominator: number): number {
+	if (nDenominator === 0) return -1;
+	const prod = nNumber * nNumerator;
+	const absDen = Math.abs(nDenominator);
+	const sign = (prod < 0) !== (nDenominator < 0) ? -1 : 1;
+	return (sign * Math.floor((Math.abs(prod) + Math.floor(absDen / 2)) / absDen)) | 0;
+}
+
+interface DialogFontMetricProfile {
+	refPt: number;
+	baseX: number;
+	baseY: number;
+}
+
+const DIALOG_FONT_METRICS: Record<string, DialogFontMetricProfile> = {
+	'system': { refPt: 10, baseX: 8, baseY: 16 },
+	'ms shell dlg': { refPt: 8, baseX: 6, baseY: 13 },
+	'ms sans serif': { refPt: 8, baseX: 6, baseY: 13 },
+	'microsoft sans serif': { refPt: 8, baseX: 6, baseY: 13 },
+	'ms shell dlg 2': { refPt: 8, baseX: 6, baseY: 13 },
+	'tahoma': { refPt: 8, baseX: 6, baseY: 13 },
+	'segoe ui': { refPt: 9, baseX: 7, baseY: 15 },
+	'arial': { refPt: 8, baseX: 6, baseY: 14 },
+	'helvetica': { refPt: 8, baseX: 6, baseY: 14 },
+	'verdana': { refPt: 8, baseX: 6, baseY: 14 },
+	'courier new': { refPt: 9, baseX: 7, baseY: 15 },
+	'consolas': { refPt: 9, baseX: 7, baseY: 15 },
+	'fixedsys': { refPt: 9, baseX: 8, baseY: 15 },
+	'lucida console': { refPt: 9, baseX: 7, baseY: 15 },
+};
+
+export function computeDialogBaseUnits(spec?: DialogFontSpec | null): DialogBaseUnits {
+	const rawName = (spec?.faceName ?? '').trim().toLowerCase();
+	const dpi = spec?.dpi && spec.dpi > 0 ? spec.dpi : 96;
+
+	// A dialog without DS_SETFONT or an explicit font uses the System bitmap font (8x16).
+	const hasExplicitSize =
+		(spec?.pointSize !== undefined && spec.pointSize > 0) ||
+		(spec?.lfHeight !== undefined && spec.lfHeight !== 0);
+	if (!rawName && !hasExplicitSize) {
+		return {
+			baseX: Math.max(1, Math.round((8 * dpi) / 96)),
+			baseY: Math.max(1, Math.round((16 * dpi) / 96)),
+		};
+	}
+
+	const profile = DIALOG_FONT_METRICS[rawName] ?? DIALOG_FONT_METRICS['ms shell dlg'];
+
+	let effectivePt = profile.refPt;
+	if (spec?.pointSize !== undefined && spec.pointSize > 0) {
+		effectivePt = spec.pointSize;
+	} else if (spec?.lfHeight !== undefined && spec.lfHeight !== 0) {
+		// In Win32 LOGFONT, negative lfHeight = -MulDiv(pt, dpi, 72); round to nearest integer pt
+		// so standard 96-DPI heights (-11 -> 8pt, -12 -> 9pt, -16 -> 12pt) hit exact table entries.
+		const absPx = Math.abs(spec.lfHeight);
+		effectivePt = Math.max(1, Math.round((absPx * 72) / dpi));
+	}
+
+	const scale = (effectivePt / profile.refPt) * (dpi / 96);
+	return {
+		baseX: Math.max(1, Math.round(profile.baseX * scale)),
+		baseY: Math.max(1, Math.round(profile.baseY * scale)),
+	};
+}
+
+export function mapDialogRect(
+	rect: { left: number; top: number; right: number; bottom: number },
+	spec?: DialogFontSpec | null,
+): { left: number; top: number; right: number; bottom: number } {
+	const { baseX, baseY } = computeDialogBaseUnits(spec);
+	return {
+		left: mulDiv(rect.left, baseX, 4),
+		top: mulDiv(rect.top, baseY, 8),
+		right: mulDiv(rect.right, baseX, 4),
+		bottom: mulDiv(rect.bottom, baseY, 8),
+	};
 }
 
 function parseStandardMenuList(
@@ -1104,39 +1688,109 @@ export class ResourceTable {
 			const iconRes = this.findResource(RT_ICON, cand.id, lang);
 			if (!iconRes || iconRes.data.byteLength < 12) continue;
 
-			// Skip PNG-compressed Vista+ icons (magic 0x89 'P' 'N' 'G').
-			if (
-				iconRes.data[0] === 0x89 &&
-				iconRes.data[1] === 0x50 &&
-				iconRes.data[2] === 0x4e &&
-				iconRes.data[3] === 0x47
-			) {
-				continue;
-			}
-
-			const decoded = decodeDibInternal(iconRes.data, true);
-			if (!decoded) continue;
-
-			const { width, height, rgba } = decoded.bitmap;
-			const andStride = Math.floor((width + 31) / 32) * 4;
-			const andBase = decoded.andMaskOffset;
-
-			if (!decoded.hasExplicitAlpha && andBase + andStride * height <= iconRes.data.byteLength) {
-				for (let y = 0; y < height; y++) {
-					const rowOff = andBase + y * andStride;
-					const outY = decoded.topDown ? y : height - 1 - y;
-					for (let x = 0; x < width; x++) {
-						const maskBit = (iconRes.data[rowOff + (x >>> 3)] >>> (7 - (x & 7))) & 1;
-						if (maskBit === 1) {
-							rgba[(outY * width + x) * 4 + 3] = 0;
-						}
-					}
-				}
-			}
-
-			return decoded.bitmap;
+			const decoded = decodeIconPayload(iconRes.data);
+			if (decoded) return decoded;
 		}
 
 		return null;
+	}
+
+	loadCursorResource(nameOrId: number | string, lang?: number): DecodedCursor | null {
+		const groupRes = this.findResource(RT_GROUP_CURSOR, nameOrId, lang);
+		if (groupRes && groupRes.data.byteLength >= 6) {
+			const view = new DataView(
+				groupRes.data.buffer,
+				groupRes.data.byteOffset,
+				groupRes.data.byteLength,
+			);
+			const count = view.getUint16(4, true);
+
+			interface CursorCandidate {
+				width: number;
+				height: number;
+				bitCount: number;
+				id: number;
+			}
+
+			const candidates: CursorCandidate[] = [];
+			for (let i = 0; i < count; i++) {
+				const off = 6 + i * 14;
+				if (off + 14 > view.byteLength) break;
+				const width = view.getUint16(off, true);
+				const height = view.getUint16(off + 2, true);
+				const bitCount = view.getUint16(off + 6, true);
+				const id = view.getUint16(off + 12, true);
+				candidates.push({ width, height, bitCount, id });
+			}
+
+			candidates.sort((a, b) => {
+				const aPref = a.width === 32 && (a.height === 32 || a.height === 64) ? 1 : 0;
+				const bPref = b.width === 32 && (b.height === 32 || b.height === 64) ? 1 : 0;
+				if (aPref !== bPref) return bPref - aPref;
+				if (a.bitCount !== b.bitCount) return b.bitCount - a.bitCount;
+				return b.width * b.height - a.width * a.height;
+			});
+
+			for (const cand of candidates) {
+				const curRes = this.findResource(RT_CURSOR, cand.id, lang);
+				if (!curRes) continue;
+				const decoded = decodeCursorPayload(curRes.data);
+				if (decoded) return decoded;
+			}
+		}
+
+		// Direct RT_CURSOR lookup fallback when caller passes a cursor resource ID directly.
+		const directRes = this.findResource(RT_CURSOR, nameOrId, lang);
+		if (!directRes) return null;
+		return decodeCursorPayload(directRes.data);
+	}
+
+	loadVersionInfo(nameOrId?: number | string, lang?: number): ParsedVersionInfo | null {
+		let res =
+			nameOrId !== undefined
+				? this.findResource(RT_VERSION, nameOrId, lang)
+				: this.findResource(RT_VERSION, 1, lang);
+		if (!res && nameOrId === undefined) {
+			const firstVersion = this.entries.find((e) => e.type === RT_VERSION);
+			if (firstVersion) {
+				res = this.findResource(RT_VERSION, firstVersion.name, lang);
+			}
+		}
+		if (!res) return null;
+		return parseVersionInfo(res.data);
+	}
+
+	loadFontResources(lang?: number): ParsedFontResource[] {
+		const fontDirFaces = new Map<number, string>();
+		for (const entry of this.entries) {
+			if (entry.type !== RT_FONTDIR) continue;
+			if (lang !== undefined && lang !== 0 && entry.lang !== lang) continue;
+			const dirRes = this.findResource(RT_FONTDIR, entry.name, lang);
+			if (!dirRes) continue;
+			for (const [ord, face] of parseFontDirFaceNames(dirRes.data)) {
+				if (!fontDirFaces.has(ord)) fontDirFaces.set(ord, face);
+			}
+		}
+
+		const seenIds = new Set<string>();
+		const out: ParsedFontResource[] = [];
+		for (const entry of this.entries) {
+			if (entry.type !== RT_FONT) continue;
+			if (lang !== undefined && lang !== 0 && entry.lang !== lang) continue;
+			const key = `${typeof entry.name}:${String(entry.name)}`;
+			if (seenIds.has(key)) continue;
+			seenIds.add(key);
+
+			const res = this.findResource(RT_FONT, entry.name, lang);
+			if (!res) continue;
+			const parsed = parseFntResource(res.data, entry.name, entry.lang);
+			if (!parsed) continue;
+			if (!parsed.dfFace && typeof entry.name === 'number') {
+				const dirFace = fontDirFaces.get(entry.name);
+				if (dirFace) parsed.dfFace = dirFace;
+			}
+			out.push(parsed);
+		}
+		return out;
 	}
 }

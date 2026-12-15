@@ -8,6 +8,8 @@
 
 import type { X86Cpu } from './cpu';
 import type { GuestMemory } from './memory';
+import { NtRegistry } from '../registry';
+import { RegValueType, type RegValue } from '../types';
 
 export type ExplorerReadArgFn = (cpu: X86Cpu, index: number) => number;
 export type ExplorerReturnStdcallFn = (cpu: X86Cpu, retVal: number, argCount: number) => void;
@@ -23,7 +25,16 @@ const REGDB_E_CLASSNOTREG = 0x8004_0154;
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
+const ERROR_INVALID_HANDLE = 6;
+const ERROR_INVALID_PARAMETER = 87;
 const ERROR_INSUFFICIENT_BUFFER = 122;
+const ERROR_MORE_DATA = 234;
+
+const HKEY_CLASSES_ROOT = 0x8000_0000;
+const HKEY_CURRENT_USER = 0x8000_0001;
+const HKEY_LOCAL_MACHINE = 0x8000_0002;
+const HKEY_USERS = 0x8000_0003;
+const HKEY_CURRENT_CONFIG = 0x8000_0005;
 
 const PLATFORM_INTEGRATED = 2;
 const DRIVE_FIXED = 3;
@@ -40,6 +51,10 @@ interface ExplorerProcessState {
 	nextPowerNotifyHandle: number;
 	nextWnfSubHandle: number;
 	shRegValues: Map<string, { type: number; data: Uint8Array }>;
+	nextShRegHandle: number;
+	shRegHandles: Map<number, string>;
+	registry: NtRegistry | null;
+	externalHkeyResolver: ((hkey: number) => string | null) | null;
 }
 
 let processStateByMem = new WeakMap<GuestMemory, ExplorerProcessState>();
@@ -59,10 +74,182 @@ function getExplorerState(mem: GuestMemory): ExplorerProcessState {
 			nextPowerNotifyHandle: 0x0007_8000,
 			nextWnfSubHandle: 0x0007_c000,
 			shRegValues: new Map<string, { type: number; data: Uint8Array }>(),
+			nextShRegHandle: 0x6100_0004,
+			shRegHandles: new Map<number, string>(),
+			registry: null,
+			externalHkeyResolver: null,
 		};
 		processStateByMem.set(mem, st);
 	}
 	return st;
+}
+
+export function setExplorerRegistry(
+	mem: GuestMemory,
+	registry: NtRegistry,
+	externalHkeyResolver?: (hkey: number) => string | null,
+): void {
+	const st = getExplorerState(mem);
+	st.registry = registry;
+	st.externalHkeyResolver = externalHkeyResolver ?? null;
+}
+
+function getExplorerRegistry(mem: GuestMemory): NtRegistry {
+	const st = getExplorerState(mem);
+	if (!st.registry) {
+		st.registry = new NtRegistry();
+	}
+	return st.registry;
+}
+
+function resolveExplorerHkeyPrefix(mem: GuestMemory, hKeyRaw: number): string | null {
+	const hKey = hKeyRaw >>> 0;
+	switch (hKey) {
+		case HKEY_CLASSES_ROOT:
+			return 'HKCR';
+		case HKEY_CURRENT_USER:
+			return 'HKCU';
+		case HKEY_LOCAL_MACHINE:
+			return 'HKLM';
+		case HKEY_USERS:
+			return 'HKU';
+		case HKEY_CURRENT_CONFIG:
+			return 'HKLM\\System\\CurrentControlSet\\Hardware Profiles\\Current';
+		default: {
+			const st = getExplorerState(mem);
+			const own = st.shRegHandles.get(hKey);
+			if (own) return own;
+			if (st.externalHkeyResolver) {
+				const ext = st.externalHkeyResolver(hKey);
+				if (ext) return ext;
+			}
+			return null;
+		}
+	}
+}
+
+function encodeExplorerRegValue(val: RegValue, isWide: boolean): Uint8Array {
+	if (val.type === RegValueType.REG_SZ || val.type === RegValueType.REG_EXPAND_SZ) {
+		const str = typeof val.data === 'string' ? val.data : '';
+		if (isWide) {
+			const buf = new Uint8Array((str.length + 1) * 2);
+			const dv = new DataView(buf.buffer);
+			for (let i = 0; i < str.length; i++) dv.setUint16(i * 2, str.charCodeAt(i), true);
+			return buf;
+		}
+		const buf = new Uint8Array(str.length + 1);
+		for (let i = 0; i < str.length; i++) buf[i] = str.charCodeAt(i) & 0xff;
+		buf[str.length] = 0;
+		return buf;
+	}
+	if (val.type === RegValueType.REG_MULTI_SZ) {
+		const items = Array.isArray(val.data) ? val.data : [];
+		const joined = items.length === 0 ? '\0' : `${items.join('\0')}\0\0`;
+		if (isWide) {
+			const buf = new Uint8Array(joined.length * 2);
+			const dv = new DataView(buf.buffer);
+			for (let i = 0; i < joined.length; i++) dv.setUint16(i * 2, joined.charCodeAt(i), true);
+			return buf;
+		}
+		const buf = new Uint8Array(joined.length);
+		for (let i = 0; i < joined.length; i++) buf[i] = joined.charCodeAt(i) & 0xff;
+		return buf;
+	}
+	if (val.type === RegValueType.REG_DWORD) {
+		const buf = new Uint8Array(4);
+		new DataView(buf.buffer).setUint32(0, Number(val.data) >>> 0, true);
+		return buf;
+	}
+	if (val.type === RegValueType.REG_QWORD) {
+		const buf = new Uint8Array(8);
+		const v = typeof val.data === 'bigint' ? val.data : BigInt(Number(val.data) || 0);
+		new DataView(buf.buffer).setBigUint64(0, BigInt.asUintN(64, v), true);
+		return buf;
+	}
+	if (val.type === RegValueType.REG_BINARY || val.type === RegValueType.REG_NONE) {
+		return val.data instanceof Uint8Array ? val.data : new Uint8Array(0);
+	}
+	return new Uint8Array(0);
+}
+
+function explorerRegOpenKey(
+	mem: GuestMemory,
+	hKey: number,
+	lpSubKey: number,
+	phkResult: number,
+	isWide: boolean,
+	isEx: boolean,
+): number {
+	if (phkResult === 0 || !mem.isMapped(phkResult, 4)) {
+		return ERROR_INVALID_PARAMETER;
+	}
+	if (isEx) mem.writeU32(phkResult, 0);
+	const basePath = resolveExplorerHkeyPrefix(mem, hKey);
+	if (!basePath) {
+		return ERROR_INVALID_HANDLE;
+	}
+	let subKey = lpSubKey !== 0 ? (isWide ? mem.readWString(lpSubKey) : mem.readCString(lpSubKey)) : '';
+	if (!isEx && !subKey) {
+		mem.writeU32(phkResult, hKey >>> 0);
+		return ERROR_SUCCESS;
+	}
+	if ((hKey >>> 0) === HKEY_CLASSES_ROOT && subKey.startsWith('\\')) {
+		subKey = subKey.slice(1);
+	}
+	const fullPath = subKey ? `${basePath}\\${subKey}` : basePath;
+	const reg = getExplorerRegistry(mem);
+	if (!reg.hasKey(fullPath)) {
+		if (!isEx) mem.writeU32(phkResult, 0);
+		return ERROR_FILE_NOT_FOUND;
+	}
+	const st = getExplorerState(mem);
+	const handle = st.nextShRegHandle >>> 0;
+	st.nextShRegHandle = (st.nextShRegHandle + 4) >>> 0;
+	st.shRegHandles.set(handle, fullPath);
+	mem.writeU32(phkResult, handle);
+	return ERROR_SUCCESS;
+}
+
+function explorerRegQueryValueEx(
+	mem: GuestMemory,
+	hKey: number,
+	lpValueName: number,
+	lpType: number,
+	lpData: number,
+	lpcbData: number,
+	isWide: boolean,
+): number {
+	const keyPath = resolveExplorerHkeyPrefix(mem, hKey);
+	if (!keyPath) {
+		return ERROR_INVALID_HANDLE;
+	}
+	const valueName = lpValueName !== 0 ? (isWide ? mem.readWString(lpValueName) : mem.readCString(lpValueName)) : '';
+	const reg = getExplorerRegistry(mem);
+	const val = reg.queryValue(keyPath, valueName);
+	if (!val) {
+		return ERROR_FILE_NOT_FOUND;
+	}
+	if (lpType !== 0 && mem.isMapped(lpType, 4)) {
+		mem.writeU32(lpType, val.type);
+	}
+	const encoded = encodeExplorerRegValue(val, isWide);
+	const bufSize = lpcbData !== 0 && mem.isMapped(lpcbData, 4) ? mem.readU32(lpcbData) >>> 0 : 0;
+	if (lpcbData !== 0 && mem.isMapped(lpcbData, 4)) {
+		mem.writeU32(lpcbData, encoded.length);
+	}
+	if (lpData !== 0) {
+		if (bufSize < encoded.length) {
+			return ERROR_MORE_DATA;
+		}
+		mem.writeBytes(lpData, encoded);
+	}
+	return ERROR_SUCCESS;
+}
+
+function explorerRegCloseKey(mem: GuestMemory, hKey: number): number {
+	const st = getExplorerState(mem);
+	st.shRegHandles.delete(hKey >>> 0);
+	return ERROR_SUCCESS;
 }
 
 export function resetExplorerDllState(mem?: GuestMemory): void {
@@ -1691,24 +1878,41 @@ function dispatchShell32Ordinals(
 			returnStdcall(cpu, 0, 0);
 			return true;
 		}
-		case 'Ordinal#505': {
-			// SHRegCloseKey(HKEY hkey) -> 1 stdcall arg
-			returnStdcall(cpu, 0, 1);
+		case 'Ordinal#505':
+		case 'SHRegCloseKey': {
+			// LSTATUS SHRegCloseKey(HKEY hkey) -> 1 stdcall arg
+			const hkey = readArg(cpu, 0) >>> 0;
+			returnStdcall(cpu, explorerRegCloseKey(mem, hkey), 1);
 			return true;
 		}
 		case 'Ordinal#506':
-		case 'Ordinal#507': {
-			// SHRegOpenKeyA / SHRegOpenKeyW(HKEY, LPCSTR/LPCWSTR, PHKEY) -> 3 stdcall args, ERROR_FILE_NOT_FOUND (2)
-			const phk = readArg(cpu, 2);
-			if (phk !== 0) mem.writeU32(phk, 0);
-			returnStdcall(cpu, 2, 3);
+		case 'SHRegOpenKeyA':
+		case 'Ordinal#507':
+		case 'SHRegOpenKeyW': {
+			// LSTATUS SHRegOpenKeyA/W(HKEY hKey, LPCSTR/LPCWSTR lpSubKey, PHKEY phkResult) -> 3 stdcall args
+			const isWide = fn === 'Ordinal#507' || fn === 'SHRegOpenKeyW';
+			const hKey = readArg(cpu, 0) >>> 0;
+			const lpSubKey = readArg(cpu, 1) >>> 0;
+			const phk = readArg(cpu, 2) >>> 0;
+			const status = explorerRegOpenKey(mem, hKey, lpSubKey, phk, isWide, false);
+			returnStdcall(cpu, status, 3);
 			return true;
 		}
 		case 'Ordinal#509':
+		case 'SHRegQueryValueExA':
 		case 'Ordinal#511':
-			// SHRegQueryValueExA / SHRegQueryValueExW -> 6 stdcall args, ERROR_FILE_NOT_FOUND (2)
-			returnStdcall(cpu, 2, 6);
+		case 'SHRegQueryValueExW': {
+			// LSTATUS SHRegQueryValueExA/W(HKEY hKey, LPCSTR/LPCWSTR lpValueName, LPDWORD lpReserved, LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData) -> 6 stdcall args
+			const isWide = fn === 'Ordinal#511' || fn === 'SHRegQueryValueExW';
+			const hKey = readArg(cpu, 0) >>> 0;
+			const lpValueName = readArg(cpu, 1) >>> 0;
+			const lpType = readArg(cpu, 3) >>> 0;
+			const lpData = readArg(cpu, 4) >>> 0;
+			const lpcbData = readArg(cpu, 5) >>> 0;
+			const status = explorerRegQueryValueEx(mem, hKey, lpValueName, lpType, lpData, lpcbData, isWide);
+			returnStdcall(cpu, status, 6);
 			return true;
+		}
 		case 'FixupOptionalComponents':
 			returnStdcall(cpu, 0, 1);
 			return true;
@@ -3834,18 +4038,31 @@ function dispatchDwmRuntimeDll(
 			}
 			case 'RegOpenKeyExW':
 			case 'RegOpenKeyExA': {
+				const isWide = fn === 'RegOpenKeyExW';
+				const hKey = readArg(cpu, 0) >>> 0;
+				const lpSubKey = readArg(cpu, 1) >>> 0;
 				const phkResult = readArg(cpu, 4) >>> 0;
-				if (phkResult !== 0 && mem.isMapped(phkResult, 4)) mem.writeU32(phkResult, 0);
-				returnStdcall(cpu, ERROR_FILE_NOT_FOUND, 5);
+				const status = explorerRegOpenKey(mem, hKey, lpSubKey, phkResult, isWide, true);
+				returnStdcall(cpu, status, 5);
 				return true;
 			}
 			case 'RegQueryValueExW':
-			case 'RegQueryValueExA':
-				returnStdcall(cpu, ERROR_FILE_NOT_FOUND, 6);
+			case 'RegQueryValueExA': {
+				const isWide = fn === 'RegQueryValueExW';
+				const hKey = readArg(cpu, 0) >>> 0;
+				const lpValueName = readArg(cpu, 1) >>> 0;
+				const lpType = readArg(cpu, 3) >>> 0;
+				const lpData = readArg(cpu, 4) >>> 0;
+				const lpcbData = readArg(cpu, 5) >>> 0;
+				const status = explorerRegQueryValueEx(mem, hKey, lpValueName, lpType, lpData, lpcbData, isWide);
+				returnStdcall(cpu, status, 6);
 				return true;
-			case 'RegCloseKey':
-				returnStdcall(cpu, ERROR_SUCCESS, 1);
+			}
+			case 'RegCloseKey': {
+				const hKey = readArg(cpu, 0) >>> 0;
+				returnStdcall(cpu, explorerRegCloseKey(mem, hKey), 1);
 				return true;
+			}
 			default:
 				return false;
 		}

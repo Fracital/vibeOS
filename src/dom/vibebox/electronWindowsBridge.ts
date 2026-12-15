@@ -1884,7 +1884,7 @@ function isTextInputTarget(target: EventTarget | null): boolean {
 	return false;
 }
 
-const ELECTRON_IFRAME_ALLOW = 'clipboard-read; clipboard-write; fullscreen; cross-origin-isolated';
+const ELECTRON_IFRAME_ALLOW = 'clipboard-read; clipboard-write; fullscreen';
 
 /**
  * Returns true if `url` resolves to the host vibeOS shell root (for example `/` or `/index.html`),

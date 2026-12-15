@@ -670,7 +670,7 @@ const mirrorXfconf = (session: VibeosSessionApi): (() => void) => {
 	});
 };
 
-type NativeShellState = 'starting' | 'failed' | 'ended';
+type NativeShellState = 'starting' | 'host' | 'failed' | 'ended';
 let shellState: NativeShellState | 'native' | null = null;
 const publishShellState = (state: NativeShellState): void => {
 	shellState = state;
@@ -700,7 +700,7 @@ const afterShellStart = (): Promise<void> =>
 				};
 				const timer = window.setTimeout(done, shellHelpersMs);
 				window.addEventListener('vibeos:shell-native', done);
-				// failed or ended: the legacy shell, nothing to wait for
+				// host, failed or ended: nothing left to wait for
 				window.addEventListener('vibeos:native-shell-state', done);
 			});
 
@@ -1005,8 +1005,8 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 	iframe.className = 'vo-native-gtk-wm-frame vo-native-session-frame';
 	iframe.title = 'vibeOS native session';
 	// same origin on purpose: SharedArrayBuffer needs a cross-origin isolated
-	// frame, and an opaque sandbox origin is never isolated
-	iframe.allow = 'cross-origin-isolated';
+	// frame, and an opaque sandbox origin is never isolated. Same-origin frames
+	// inherit COOP/COEP isolation directly without an allow="cross-origin-isolated" attribute.
 	iframe.tabIndex = -1;
 	iframe.setAttribute('aria-hidden', 'true');
 	iframe.dataset.gtkWmApp = 'native-session';
@@ -1288,9 +1288,9 @@ export const startNativeShell = (api: DesktopAPI, appsReady?: Promise<void>): Pr
 		try {
 			if (vibeNativeHost()) {
 				if (appsReady) await appsReady;
-				// Reveal the desktop panel and refresh the Applications menu with
+				// Reveal the host desktop panel and refresh the Applications menu with
 				// the installed XFCE entries while keeping the host session alive.
-				publishShellState('ended');
+				publishShellState('host');
 				return;
 			}
 			const wasmShell = ['xfdesktop', 'xfce4-panel'].filter(
@@ -1308,7 +1308,7 @@ export const startNativeShell = (api: DesktopAPI, appsReady?: Promise<void>): Pr
 			throw error;
 		}
 	})().catch((error: unknown) => {
-		console.warn('vibeOS: the native shell could not start; keeping the legacy shell', error);
+		console.error('vibeOS: native shell failed to start', error);
 		if (!started) publishShellState('failed');
 	});
 	return shellAttempt;

@@ -774,9 +774,6 @@ const bootstrap = async (): Promise<VibeKernel> => {
 			'The browser kernel needs COOP/COEP cross-origin isolation and SharedArrayBuffer. Reload over HTTPS or localhost.'
 		);
 	}
-	if (typeof navigator.storage?.getDirectory !== 'function') {
-		throw Error('The Origin Private File System (OPFS) is unavailable in this browser.');
-	}
 	setPhase('loading', 'Loading the worker runtime');
 	// prewarm the WASM JS rewriter in the background without blocking boot
 	const jsRewriter = createJsRewriterBridge();
@@ -791,7 +788,11 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	// only asked for, not awaited: Firefox settles persist() when the user answers
 	// its permission prompt, so awaiting it held the kernel, and every step after
 	// it, until that click. The mount does not depend on the answer.
-	void navigator.storage.persist?.().catch(() => false);
+	try {
+		void navigator.storage?.persist?.().catch(() => false);
+	} catch {
+		// private browsing may throw synchronously when storage persistence is blocked
+	}
 	// The persistent mount is vibeOS's own OPFS backend (src/dom/guestFs.ts),
 	// wrapped in LiveEncryptedFs (transparent pass-through when unencrypted;
 	// kernel-level gocryptfs v2 parallel Worker encryption when enabled).

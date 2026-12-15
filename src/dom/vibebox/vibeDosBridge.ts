@@ -1815,8 +1815,8 @@ export class VibeDosSession implements VmSession {
 
 			const iframe = document.createElement('iframe');
 			iframe.className = 'vibebox-runner-frame';
-			// Set allow policy before src so browsers apply cross-origin-isolated delegation on initial load.
-			iframe.setAttribute('allow', 'cross-origin-isolated; fullscreen');
+			// Set allow policy before src for fullscreen support without unsupported cross-origin-isolated feature tokens.
+			iframe.setAttribute('allow', 'fullscreen');
 			iframe.src = target.url;
 			iframe.style.width = '100%';
 			iframe.style.height = '100%';

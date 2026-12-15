@@ -113,6 +113,7 @@ export class GVfsMetadataStore {
 	private updatedAt = 0;
 	private opfsTimer: ReturnType<typeof setTimeout> | null = null;
 	private opfsFlushPromise: Promise<void> | null = null;
+	private opfsUnavailable = false;
 
 	constructor(options: GVfsMetadataStoreOptions = {}) {
 		this.storage = options.storage !== undefined ? options.storage : defaultStorage();
@@ -213,7 +214,7 @@ export class GVfsMetadataStore {
 	}
 
 	private scheduleOpfsMirror(): void {
-		if (typeof navigator === 'undefined' || !navigator.storage || typeof navigator.storage.getDirectory !== 'function') {
+		if (this.opfsUnavailable || typeof navigator === 'undefined' || !navigator.storage || typeof navigator.storage.getDirectory !== 'function') {
 			return;
 		}
 		if (this.opfsTimer !== null) clearTimeout(this.opfsTimer);
@@ -224,12 +225,19 @@ export class GVfsMetadataStore {
 	}
 
 	async flushToOpfs(): Promise<void> {
-		if (typeof navigator === 'undefined' || !navigator.storage || typeof navigator.storage.getDirectory !== 'function') {
+		if (this.opfsUnavailable || typeof navigator === 'undefined' || !navigator.storage || typeof navigator.storage.getDirectory !== 'function') {
 			return;
 		}
 		const run = async (): Promise<void> => {
+			let root: FileSystemDirectoryHandle;
 			try {
-				const root = await navigator.storage.getDirectory();
+				root = await navigator.storage.getDirectory();
+			} catch {
+				// OPFS blocked (e.g. Firefox Private Browsing / ETP): disable further mirror writes
+				this.opfsUnavailable = true;
+				return;
+			}
+			try {
 				const handle = await root.getFileHandle(this.opfsFilename, { create: true });
 				const writable = await handle.createWritable();
 				await writable.write(this.serializePayload());
@@ -245,11 +253,18 @@ export class GVfsMetadataStore {
 	}
 
 	async hydrateFromOpfs(): Promise<void> {
-		if (typeof navigator === 'undefined' || !navigator.storage || typeof navigator.storage.getDirectory !== 'function') {
+		if (this.opfsUnavailable || typeof navigator === 'undefined' || !navigator.storage || typeof navigator.storage.getDirectory !== 'function') {
+			return;
+		}
+		let root: FileSystemDirectoryHandle;
+		try {
+			root = await navigator.storage.getDirectory();
+		} catch {
+			// OPFS blocked (e.g. Firefox Private Browsing / ETP): stay on localStorage/in-memory state
+			this.opfsUnavailable = true;
 			return;
 		}
 		try {
-			const root = await navigator.storage.getDirectory();
 			const handle = await root.getFileHandle(this.opfsFilename);
 			const file = await handle.getFile();
 			const text = await file.text();

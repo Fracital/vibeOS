@@ -368,7 +368,7 @@ test('ElectronWindowsHost opens all 7 apps across all 15 editions with SVG capti
 			assert.equal(iframes[0].getAttribute('sandbox'), null);
 			assert.equal(
 				iframes[0].getAttribute('allow'),
-				'clipboard-read; clipboard-write; fullscreen; cross-origin-isolated'
+				'clipboard-read; clipboard-write; fullscreen'
 			);
 			assert.ok(iframes[0].classList.contains('vbe-iframe'));
 			assert.ok(iframes[0].classList.contains('vbe-frame'));
@@ -597,7 +597,7 @@ test('ElectronWindowsHost wires RustCursor across chrome, resize handles, inputs
 	assert.equal(mountedIframe.getAttribute('sandbox'), null);
 	assert.equal(
 		mountedIframe.getAttribute('allow'),
-		'clipboard-read; clipboard-write; fullscreen; cross-origin-isolated'
+		'clipboard-read; clipboard-write; fullscreen'
 	);
 	assert.ok(handle.element.classList.contains('vbe-window'));
 

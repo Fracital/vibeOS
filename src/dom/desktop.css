@@ -45,8 +45,8 @@
 	pointer-events: none;
 }
 
-/* Hide the legacy HTML shell on full builds (booting, starting, native) so only
-   the real XFCE4 interface is shown; legacy fallback still uses it if native fails. */
+/* Hide the HTML shell chrome on full builds (booting, starting, native) so only
+   the native XFCE4 shell is shown. */
 #vibeos-root:is([data-native-shell='booting'], [data-native-shell='starting'], [data-native-shell='native'])
 	:is(
 		.vo-panel,

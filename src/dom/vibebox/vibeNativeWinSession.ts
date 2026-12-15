@@ -310,6 +310,9 @@ export interface NativeIconSpec {
 export function iconSlugForEdition(editionId: number): string {
 	switch (editionId) {
 		case 0:
+		case 13:
+		case 14:
+		case 15:
 			return 'win31';
 		case 1:
 			return 'win95';
@@ -1203,7 +1206,7 @@ export type WindowsFontSmoothingMode =
 	| 'directwrite-cleartype';
 
 export function fontSmoothingModeForEdition(editionId: number): WindowsFontSmoothingMode {
-	if (editionId <= 5) return 'aliased-1bit';
+	if (editionId <= 5 || (editionId >= 13 && editionId <= 15)) return 'aliased-1bit';
 	if (editionId <= 7) return 'cleartype-gdi-rgb';
 	return 'directwrite-cleartype';
 }
@@ -1273,7 +1276,7 @@ export function filterClearType3xRowToRgba(
 
 function eraFontSpecForEdition(editionId: number): EraFontSpec | null {
 	if (editionId < 0) return null;
-	if (editionId <= 4) {
+	if (editionId <= 4 || (editionId >= 13 && editionId <= 15)) {
 		return {
 			key: 'micross-11',
 			family: 'VibeWinMicross',
@@ -1303,7 +1306,7 @@ function eraFontSpecForEdition(editionId: number): EraFontSpec | null {
 }
 
 function eraMonoFontSpecForEdition(editionId: number): EraFontSpec {
-	if (editionId <= 5) {
+	if (editionId <= 5 || (editionId >= 13 && editionId <= 15)) {
 		return {
 			key: 'lucon-14',
 			family: 'VibeWinLucon',

@@ -2153,11 +2153,16 @@ export function generateWindowsDesktopId(edition: WinGuestEditionId): string {
 	return `PC-${randomWindowsOobeChars(6)}`;
 }
 
+export const DEFAULT_USER_AVATAR_URL = '/electron-apps/claude/avatar.png';
+export const DEFAULT_USER_AVATAR_GUEST_PATH = 'C:\\ProgramData\\Microsoft\\User Account Pictures\\user.png';
+
 export interface VmWindowsIdentity {
 	desktopId: string;
 	username: string;
 	displayName: string;
 	userProfilePath: string;
+	avatarUrl: string;
+	avatarGuestPath: string;
 }
 
 const VM_IDENTITY_MEM = new Map<string, VmWindowsIdentity>();
@@ -2167,8 +2172,12 @@ function syncGlobalVmIdentity(identity: VmWindowsIdentity): void {
 		__vibeosVmDesktopId?: string;
 		__vibeosVmUsername?: string;
 		__vibeosVmDisplayName?: string;
+		__vibeosVmAvatarUrl?: string;
+		__vibeosVmAvatarGuestPath?: string;
 	};
 	g.__vibeosVmDesktopId = identity.desktopId;
+	g.__vibeosVmAvatarUrl = identity.avatarUrl;
+	g.__vibeosVmAvatarGuestPath = identity.avatarGuestPath;
 	g.__vibeosVmUsername = identity.username;
 	g.__vibeosVmDisplayName = identity.displayName;
 }
@@ -2212,6 +2221,8 @@ export async function getOrCreateVmIdentity(
 		username,
 		displayName,
 		userProfilePath: `C:\\Users\\${username}`,
+		avatarUrl: DEFAULT_USER_AVATAR_URL,
+		avatarGuestPath: DEFAULT_USER_AVATAR_GUEST_PATH,
 	};
 	VM_IDENTITY_MEM.set(normKey, identity);
 	syncGlobalVmIdentity(identity);
@@ -2238,6 +2249,8 @@ export async function updateVmIdentity(
 		username,
 		displayName,
 		userProfilePath: `C:\\Users\\${username}`,
+		avatarUrl: current.avatarUrl || DEFAULT_USER_AVATAR_URL,
+		avatarGuestPath: current.avatarGuestPath || DEFAULT_USER_AVATAR_GUEST_PATH,
 	};
 	const prefs = await storage.loadPrefs(normKey).catch(() => ({} as WinGuestPrefs));
 	await storage.savePrefs(normKey, { ...prefs, desktopId, username, displayName }).catch(() => {});

@@ -54,7 +54,7 @@ import {
 	type ConhostInputRecord,
 	type ConhostSnapshot,
 } from './conhost';
-import { addRefExplorerThreadRef, tryDispatchExplorerDll } from './explorerDlls';
+import { addRefExplorerThreadRef, setExplorerRegistry, tryDispatchExplorerDll } from './explorerDlls';
 import { UwpRuntimeHost, tryDispatchUwpDll } from '../uwp/uwpDlls';
 import { NtdllRtlRuntime, tryDispatchRtl } from '../ntdll/rtl';
 import { NtdllHleBridge, isNtdllBridgeName } from '../ntdll/hleBridge';
@@ -75,7 +75,14 @@ import { InprocServerActivator } from '../com/inprocServer';
 import { Win32PipeManager, resolveWinDevicePath } from './winPipes';
 import { MsvcrtStdio } from './msvcrtStdio';
 import { UnifiedWindowsCrt, isCrtDll } from '../crt/index';
-import { decodeDibToRgba, parseDialogTemplate, type ParsedDialogTemplate } from './resources';
+import {
+	computeDialogBaseUnits,
+	decodeDibToRgba,
+	mulDiv,
+	parseDialogTemplate,
+	type DialogFontSpec,
+	type ParsedDialogTemplate,
+} from './resources';
 import { PROPSHEET_FRAME_PROC, PropertySheetEngine } from './propertySheet';
 import { WebView2Engine, type WebView2HostAdapter } from './webview2';
 import {
@@ -1079,6 +1086,8 @@ export interface GuestWindow {
 	textColor?: string;
 	fontHandle?: number;
 	font?: Win32FontSnapshot;
+	dialogFontName?: string;
+	dialogFontSize?: number;
 	ctlColorDirty?: boolean;
 	charFormat?: {
 		dwMask: number;
@@ -2183,6 +2192,7 @@ export class Win32HleSubsystem {
 		this.cssWallpaperOffload = Boolean(this.callbacks.onWallpaperChange);
 		this.moduleLookup = options.moduleLookup;
 		setAdvapiKeyResolver(kernel, (hkey) => this.regHandles.get(hkey)?.keyPath ?? null);
+		setExplorerRegistry(mem, kernel.registry, (hkey) => this.regHandles.get(hkey)?.keyPath ?? null);
 		this.mainModuleBase = (options.imageBase ?? 0x0040_0000) >>> 0;
 		this.compatProfile = options.compatProfile ?? 'winxp';
 		this.hostOffload = new HostOffloadManager({
@@ -12860,16 +12870,19 @@ export class Win32HleSubsystem {
 			}
 
 			case 'MapDialogRect': {
+				const hDlg = this.readArg(cpu, 0) >>> 0;
 				const lpRect = this.readArg(cpu, 1);
 				if (lpRect !== 0) {
+					const win = this.windows.get(hDlg);
+					const { baseX, baseY } = computeDialogBaseUnits(this.getDialogFontSpec(win));
 					const l = this.mem.readI32(lpRect);
 					const t = this.mem.readI32(lpRect + 4);
 					const r = this.mem.readI32(lpRect + 8);
 					const b = this.mem.readI32(lpRect + 12);
-					this.mem.writeU32(lpRect, Math.round((l * 6) / 4) | 0);
-					this.mem.writeU32(lpRect + 4, Math.round((t * 13) / 8) | 0);
-					this.mem.writeU32(lpRect + 8, Math.round((r * 6) / 4) | 0);
-					this.mem.writeU32(lpRect + 12, Math.round((b * 13) / 8) | 0);
+					this.mem.writeU32(lpRect, mulDiv(l, baseX, 4) >>> 0);
+					this.mem.writeU32(lpRect + 4, mulDiv(t, baseY, 8) >>> 0);
+					this.mem.writeU32(lpRect + 8, mulDiv(r, baseX, 4) >>> 0);
+					this.mem.writeU32(lpRect + 12, mulDiv(b, baseY, 8) >>> 0);
 				}
 				this.returnStdcall(cpu, 1, 2);
 				return;
@@ -18765,6 +18778,35 @@ export class Win32HleSubsystem {
 		this.returnStdcall(cpu, 1, 1);
 	}
 
+	private getDialogFontSpec(win: GuestWindow | undefined): DialogFontSpec {
+		if (!win) {
+			return { faceName: 'MS Shell Dlg', pointSize: 8 };
+		}
+		if (win.fontHandle) {
+			const obj = this.gdi.getObject(win.fontHandle);
+			if (obj && obj.kind === 'font') {
+				return {
+					faceName: obj.faceName || undefined,
+					lfHeight: obj.lfHeight ?? (obj.height > 0 ? -obj.height : undefined),
+				};
+			}
+		}
+		if (win.font && (win.font.faceName || win.font.heightPx > 0)) {
+			return {
+				faceName: win.font.faceName || undefined,
+				lfHeight: win.font.heightPx > 0 ? -win.font.heightPx : undefined,
+			};
+		}
+		if (win.dialogFontName || (win.dialogFontSize && win.dialogFontSize > 0)) {
+			return {
+				faceName: win.dialogFontName || undefined,
+				pointSize: win.dialogFontSize && win.dialogFontSize > 0 ? win.dialogFontSize : undefined,
+			};
+		}
+		// Dialog without DS_SETFONT / WM_SETFONT uses the System font (base units 8x16).
+		return { faceName: 'System' };
+	}
+
 	private createDialogWindowFromTemplate(
 		hInstance: number,
 		tpl: ParsedDialogTemplate | null,
@@ -18775,9 +18817,18 @@ export class Win32HleSubsystem {
 		const dlgHwnd = this.nextHwnd;
 		this.nextHwnd += 4;
 
-		// Standard MS Shell Dlg / Tahoma 8pt dialog unit conversion (baseX=6, baseY=13 -> x*1.5, y*1.625)
-		const dluX = (v: number): number => Math.round((v * 6) / 4);
-		const dluY = (v: number): number => Math.round((v * 13) / 8);
+		const hasTemplateFont = Boolean(tpl && (tpl.fontName || tpl.fontSize > 0));
+		const dialogFontSpec: DialogFontSpec = hasTemplateFont
+			? {
+				faceName: tpl?.fontName || undefined,
+				pointSize: tpl && tpl.fontSize > 0 ? tpl.fontSize : undefined,
+			}
+			: tpl
+				? { faceName: 'System' }
+				: { faceName: 'MS Shell Dlg', pointSize: 8 };
+		const { baseX, baseY } = computeDialogBaseUnits(dialogFontSpec);
+		const dluX = (v: number): number => mulDiv(v, baseX, 4);
+		const dluY = (v: number): number => mulDiv(v, baseY, 8);
 
 		const w = tpl && tpl.width > 0 ? Math.max(80, dluX(tpl.width)) : 320;
 		const h = tpl && tpl.height > 0 ? Math.max(40, dluY(tpl.height)) : 240;
@@ -18824,6 +18875,7 @@ export class Win32HleSubsystem {
 			userData: dwInitParam,
 			checkedState: 0,
 			extraBytes: dlgExtraBytes,
+			...(hasTemplateFont ? { dialogFontName: tpl?.fontName || undefined, dialogFontSize: tpl?.fontSize || undefined } : {}),
 		};
 		this.windows.set(dlgHwnd, dlgWin);
 

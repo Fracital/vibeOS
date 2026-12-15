@@ -422,3 +422,44 @@ test('explorerDlls: Aero IsCompositionActive, SHSetValueW/SHDeleteValueW, WNF/nt
 	assert.equal(h1.call('shell32.dll', 'SHGetFolderLocation', [0, 0, 0, 0, ppidl]).eax, 0);
 	assert.notEqual(h1.mem.readU32(ppidl), 0);
 });
+
+test('explorerDlls: SHRegOpenKeyW/SHRegQueryValueExW read live NtRegistry values', () => {
+	const h = createHarness();
+	const allocW = (s) => {
+		const p = h.mem.heapAlloc((s.length + 1) * 2, true);
+		h.mem.writeWString(p, s);
+		return p;
+	};
+	const HKEY_LOCAL_MACHINE = 0x8000_0002;
+	const HKEY_CURRENT_USER = 0x8000_0001;
+
+	// 1. Open HKLM\Software\Microsoft\Windows NT\CurrentVersion via shell32 Ordinal#507 (SHRegOpenKeyW)
+	const subKeyPtr = allocW('Software\\Microsoft\\Windows NT\\CurrentVersion');
+	const phk = h.mem.heapAlloc(4, true);
+	assert.equal(h.call('shell32.dll', 'Ordinal#507', [HKEY_LOCAL_MACHINE, subKeyPtr, phk]).eax, 0);
+	const hk = h.mem.readU32(phk);
+	assert.notEqual(hk, 0);
+
+	// 2. Query RegisteredOwner via shell32 Ordinal#511 (SHRegQueryValueExW)
+	const valNamePtr = allocW('RegisteredOwner');
+	const pType = h.mem.heapAlloc(4, true);
+	const outBuf = h.mem.heapAlloc(128, true);
+	const pcb = h.mem.heapAlloc(4, true);
+	h.mem.writeU32(pcb, 128);
+	assert.equal(h.call('shell32.dll', 'Ordinal#511', [hk, valNamePtr, 0, pType, outBuf, pcb]).eax, 0);
+	assert.equal(h.mem.readU32(pType), 1); // REG_SZ
+	assert.equal(h.mem.readWString(outBuf), 'Darcy Reed');
+	assert.equal(h.call('shell32.dll', 'Ordinal#505', [hk]).eax, 0);
+
+	// 3. Query HKCU\Software\Microsoft\Windows\CurrentVersion\AccountPicture SourceId
+	const acctKeyPtr = allocW('Software\\Microsoft\\Windows\\CurrentVersion\\AccountPicture');
+	const phk2 = h.mem.heapAlloc(4, true);
+	assert.equal(h.call('shell32.dll', 'SHRegOpenKeyW', [HKEY_CURRENT_USER, acctKeyPtr, phk2]).eax, 0);
+	const hk2 = h.mem.readU32(phk2);
+	assert.notEqual(hk2, 0);
+	const srcNamePtr = allocW('SourceId');
+	h.mem.writeU32(pcb, 128);
+	assert.equal(h.call('shell32.dll', 'SHRegQueryValueExW', [hk2, srcNamePtr, 0, pType, outBuf, pcb]).eax, 0);
+	assert.ok(h.mem.readWString(outBuf).length > 0);
+	assert.equal(h.call('shell32.dll', 'SHRegCloseKey', [hk2]).eax, 0);
+});
