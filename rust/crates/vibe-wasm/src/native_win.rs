@@ -6964,7 +6964,7 @@ impl NativeWinWasm {
 	}
 
 	fn search_flyout_layout(&self) -> SearchFlyoutLayout {
-		let tb_h = taskbar_height_for(self.edition);
+		let tb_h = self.taskbar_height();
 		let tb_y = self.height as i32 - tb_h;
 		let is_win11 = self.edition == WindowsEdition::Win11;
 
@@ -7912,7 +7912,7 @@ impl NativeWinWasm {
 			ContextMenuItem::item("Shut down or sign o&ut", ContextAction::StartShutDown),
 			ContextMenuItem::item("&Desktop", ContextAction::TaskbarShowDesktop),
 		];
-		let tb_h = taskbar_height_for(self.edition);
+		let tb_h = self.taskbar_height();
 		let tb_y = self.height as i32 - tb_h;
 		let sr = self.start_button_rect(tb_y, tb_h);
 		let menu_h = (items.len() as i32) * ContextMenuState::ITEM_H + 12;
@@ -10636,7 +10636,7 @@ impl NativeWinWasm {
 		}
 		let x = self.pointer_x;
 		let y = self.pointer_y;
-		let tb_h = taskbar_height_for(self.edition);
+		let tb_h = self.taskbar_height();
 		let tb_y = self.height as i32 - tb_h;
 		if tb_h > 0 && y >= tb_y {
 			// Real Windows only uses IDC_IBEAM inside the Win10 taskbar search input;
@@ -17292,7 +17292,7 @@ impl NativeWinWasm {
 			self.active_preview_btn_idx = None;
 			return;
 		}
-		let tb_h = taskbar_height_for(self.edition);
+		let tb_h = self.taskbar_height();
 		let tb_y = self.height as i32 - tb_h;
 		let targets = self.taskbar_hover_targets();
 		if let Some(idx) = targets
@@ -17384,8 +17384,8 @@ impl NativeWinWasm {
 		let (mx, my) = (self.pointer_x, self.pointer_y);
 		let fb_w = self.framebuffer.width as i32;
 		let fb_h = self.framebuffer.height as i32;
-		let mut captured: Vec<CapturedThumb> = Vec::with_capacity(win_ids.len());
-		for &wid in win_ids {
+		let mut captured: Vec<CapturedThumb> = Vec::with_capacity(win_ids.len().min(4));
+		for &wid in win_ids.iter().take(4) {
 			let Some(w) = self.windows.iter().find(|w| w.id == wid) else {
 				continue;
 			};
@@ -17558,7 +17558,7 @@ impl NativeWinWasm {
 		{
 			return None;
 		}
-		let tb_h = taskbar_height_for(self.edition);
+		let tb_h = self.taskbar_height();
 		let tb_y = self.height as i32 - tb_h;
 		if tb_h > 0 {
 			if self.is_win7_or_vista() {
@@ -21623,7 +21623,7 @@ impl NativeWinWasm {
 	pub fn build_status_json(&mut self) -> usize {
 		let summary = self.session.session_summary();
 		let (maj, min, build) = effective_version_tuple(self.edition, self.sub_edition);
-		let tb_h = taskbar_height_for(self.edition);
+		let tb_h = self.taskbar_height();
 		let tb_y = self.height as i32 - tb_h;
 		let mut popup_rects: Vec<serde_json::Value> = Vec::new();
 		let push_popup = |out: &mut Vec<serde_json::Value>, r: Rect| {
@@ -23344,8 +23344,18 @@ fn draw_win81_start_screen_crisp(
 		vibe_win::win81_metro_exact::Win81StartViewMode::StartTiles => "Start",
 		vibe_win::win81_metro_exact::Win81StartViewMode::AllApps => "Apps",
 	};
-	// Crisp TrueType Start / Apps heading (zero 5x7 blocky text).
-	draw_text_bold(surf, 56, 36, heading, white);
+	// Large Windows 8.1 38px Segoe UI Light Start / Apps heading via TrueType text renderer.
+	let sw = surf.width as usize;
+	ported_text_render::draw_text_rgba32(
+		&mut surf.pixels,
+		sw,
+		64,
+		34,
+		heading,
+		[white.r, white.g, white.b, white.a],
+		PortedTextStyle::regular(38.0),
+		(w / 2).max(260),
+	);
 
 	// Top-right user name, avatar, Power button, and Search button.
 	let av = start.avatar_rect();
@@ -29332,12 +29342,28 @@ fn select_ported_font_atlas(style: PortedTextStyle) -> Option<Rc<UploadedFontAtl
 	ACTIVE_FONT_ATLAS.with(|slot| slot.borrow().clone())
 }
 
+fn ported_atlas_upscale_factor(atlas: &UploadedFontAtlas, style: PortedTextStyle) -> f32 {
+	let cell_h = atlas.cell_h as f32;
+	if style.size_px > cell_h * 0.90 {
+		let base_px = (cell_h * 0.78).max(11.0);
+		(style.size_px / base_px).clamp(1.0, 6.0)
+	} else {
+		1.0
+	}
+}
+
 fn ported_host_measure_text(text: &str, style: PortedTextStyle) -> i32 {
 	if let Some(atlas) = select_ported_font_atlas(style) {
+		let scale = ported_atlas_upscale_factor(&atlas, style);
 		let mut w = 0i32;
 		for ch in text.chars() {
 			let b = if ch.is_ascii() { ch as u8 } else { b'?' };
-			w += atlas.advance_for(b);
+			let adv = atlas.advance_for(b);
+			w += if scale > 1.01 {
+				(adv as f32 * scale).round() as i32
+			} else {
+				adv
+			};
 		}
 		return w;
 	}
@@ -29373,9 +29399,83 @@ fn ported_host_draw_text(
 	let cell_w = atlas.cell_w as usize;
 	let cell_h = atlas.cell_h as usize;
 	let atlas_w = atlas.atlas_w as usize;
+	let scale = ported_atlas_upscale_factor(&atlas, style);
+	let mode = ported_text_render::current_font_smoothing_mode();
+
+	if scale > 1.01 {
+		let dst_cell_w = ((cell_w as f32) * scale).ceil() as usize;
+		let dst_cell_h = ((cell_h as f32) * scale).ceil() as usize;
+		let nominal_h = (style.size_px.round() as i32).max(12);
+		let y_off = y - ((dst_cell_h as i32 - nominal_h) / 2);
+		let inv_scale = 1.0 / scale;
+
+		for ch in text.chars() {
+			let b = if ch.is_ascii() { ch as u8 } else { b'?' };
+			let adv = (atlas.advance_for(b) as f32 * scale).round() as i32;
+			if x >= clip_right {
+				break;
+			}
+			if b > FONT_ATLAS_FIRST_CHAR && (b - FONT_ATLAS_FIRST_CHAR) < FONT_ATLAS_CHAR_COUNT as u8 {
+				let idx = (b - FONT_ATLAS_FIRST_CHAR) as usize;
+				let src_x0 = idx * cell_w;
+				for drow in 0..dst_cell_h {
+					let dy = y_off + drow as i32;
+					if dy < 0 || dy >= height {
+						continue;
+					}
+					let sy_f = ((drow as f32 + 0.5) * inv_scale - 0.5).clamp(0.0, (cell_h - 1) as f32);
+					let sy0 = sy_f.floor() as usize;
+					let sy1 = (sy0 + 1).min(cell_h - 1);
+					let wy = sy_f - sy0 as f32;
+					let wy0 = 1.0 - wy;
+					let row0 = sy0 * atlas_w + src_x0;
+					let row1 = sy1 * atlas_w + src_x0;
+					for dcol in 0..dst_cell_w {
+						let dx = x + dcol as i32;
+						if dx >= clip_right {
+							break;
+						}
+						if dx < 0 {
+							continue;
+						}
+						let sx_f = ((dcol as f32 + 0.5) * inv_scale - 0.5).clamp(0.0, (cell_w - 1) as f32);
+						let sx0 = sx_f.floor() as usize;
+						let sx1 = (sx0 + 1).min(cell_w - 1);
+						let wx = sx_f - sx0 as f32;
+						let wx0 = 1.0 - wx;
+						let c00 = atlas.cov_rgb[row0 + sx0];
+						let c10 = atlas.cov_rgb[row0 + sx1];
+						let c01 = atlas.cov_rgb[row1 + sx0];
+						let c11 = atlas.cov_rgb[row1 + sx1];
+						let mut cov_rgb = [0u8; 3];
+						for ch_i in 0..3 {
+							let top = c00[ch_i] as f32 * wx0 + c10[ch_i] as f32 * wx;
+							let bot = c01[ch_i] as f32 * wx0 + c11[ch_i] as f32 * wx;
+							cov_rgb[ch_i] = (top * wy0 + bot * wy).round().clamp(0.0, 255.0) as u8;
+						}
+						if cov_rgb == [0, 0, 0] {
+							continue;
+						}
+						let dst_idx = (dy as usize * stride_px + dx as usize) * 4;
+						if dst_idx + 3 >= buf.len() {
+							continue;
+						}
+						ported_text_render::blend_cleartype_rgb_pixel(
+							&mut buf[dst_idx..dst_idx + 4],
+							rgba,
+							cov_rgb,
+							mode,
+						);
+					}
+				}
+			}
+			x += adv;
+		}
+		return;
+	}
+
 	let nominal_h = (style.size_px.round() as i32).max(12);
 	let y_off = y - ((cell_h as i32 - nominal_h) / 2);
-	let mode = ported_text_render::current_font_smoothing_mode();
 
 	for ch in text.chars() {
 		let b = if ch.is_ascii() { ch as u8 } else { b'?' };
@@ -37644,5 +37744,148 @@ mod tests {
 			w7.windows.iter().any(|w| w.app == WasmAppKind::TaskbarSettings),
 			"Clicking 'Properties' on Win7 taskbar must open WasmAppKind::TaskbarSettings"
 		);
+	}
+
+	#[test]
+	fn win81_start_heading_scale_and_grouped_taskbar_thumbnail_strip() {
+		// 1. Win8.1 Start Screen "Start" heading renders tall (>= 24px vertical ink span, TrueType).
+		let mut w81 = NativeWinWasm::new(WindowsEdition::Win81, 1024, 768);
+		let cell_w = 24u32;
+		let cell_h = 28u32;
+		let atlas_w = FONT_ATLAS_CHAR_COUNT as u32 * cell_w;
+		let mut rgba = vec![0u8; (atlas_w * cell_h * 4) as usize];
+		let widths = [14u8; FONT_ATLAS_CHAR_COUNT];
+		for ch in [b'S', b't', b'a', b'r'] {
+			let idx = (ch - FONT_ATLAS_FIRST_CHAR) as usize;
+			let x0 = idx * cell_w as usize;
+			let (r_lo, r_hi) = if ch == b'S' { (4usize, 22usize) } else { (8usize, 22usize) };
+			for row in r_lo..=r_hi {
+				for col in 3..12 {
+					let alpha = if col == 3 || col == 11 { 140u8 } else { 255u8 };
+					let off = ((row * atlas_w as usize) + x0 + col) * 4;
+					rgba[off..off + 4].copy_from_slice(&[255, 255, 255, alpha]);
+				}
+			}
+		}
+		assert!(w81.set_font_atlas_variant_rgba(3, atlas_w, cell_h, &rgba, &widths));
+		w81.set_start_open(true);
+		w81.render_internal();
+
+		let mut min_y = i32::MAX;
+		let mut max_y = i32::MIN;
+		let mut aa_pixels = 0usize;
+		for y in 16..96i32 {
+			for x in 56..260i32 {
+				let p = w81.framebuffer.get_pixel(x, y);
+				if p.r >= 160 && p.g >= 180 && p.b >= 180 {
+					min_y = min_y.min(y);
+					max_y = max_y.max(y);
+				}
+				if (32..=230).contains(&p.r) && p.g > 70 && p.b > 85 {
+					aa_pixels += 1;
+				}
+			}
+		}
+		assert!(min_y <= max_y, "Win8.1 Start heading must render visible white ink");
+		let ink_span = max_y - min_y + 1;
+		assert!(
+			ink_span >= 24,
+			"Win8.1 Start heading vertical ink span must be >= 24px (got {ink_span}px, y={min_y}..={max_y})"
+		);
+		assert!(
+			aa_pixels > 0,
+			"Win8.1 Start heading must render antialiased TrueType pixels, not blocky 5x7"
+		);
+
+		// 2. Grouped taskbar hover thumbnail strip with 2 Notepad windows across modern editions.
+		for ed in [
+			WindowsEdition::Win7,
+			WindowsEdition::Win81,
+			WindowsEdition::Win10,
+			WindowsEdition::Win11,
+		] {
+			let mut host = NativeWinWasm::new(ed, 1024, 768);
+			let w1 = host.launch_app(WasmAppKind::Notepad);
+			let w2 = host.launch_app(WasmAppKind::Notepad);
+			// Focus w1 so w2 is not active before clicking the 2nd thumbnail card.
+			if let Some(pos) = host.windows.iter().position(|w| w.id == w1) {
+				let w = host.windows.remove(pos);
+				host.windows.push(w);
+				host.active_win_id = Some(w1);
+			}
+			host.render_internal();
+
+			let tb_y = host.height as i32 - host.taskbar_height();
+			let (btn_rect, ids) = host
+				.taskbar_hover_targets()
+				.into_iter()
+				.find(|(_, ids)| ids.contains(&w1) && ids.contains(&w2))
+				.unwrap_or_else(|| panic!("{ed:?}: expected grouped Notepad taskbar target with 2 windows"));
+			assert_eq!(ids, vec![w1, w2]);
+
+			// Hover grouped Notepad taskbar slot -> 2 side-by-side thumbnail cards above taskbar.
+			host.handle_mouse(btn_rect.x + btn_rect.w / 2, btn_rect.y + btn_rect.h / 2, 0);
+			host.render_internal();
+			let layout = host
+				.active_preview_layout
+				.clone()
+				.unwrap_or_else(|| panic!("{ed:?}: expected live taskbar thumbnail strip"));
+			assert!(layout.visible && layout.style.has_thumbnails());
+			assert_eq!(layout.items.len(), 2, "{ed:?}: expected 2 side-by-side thumbnail cards");
+			assert!(
+				layout.items[1].card_rect.x > layout.items[0].card_rect.x,
+				"{ed:?}: 2nd thumbnail card must be placed to the right of 1st card"
+			);
+			assert!(layout.outer_rect.x >= 0 && layout.outer_rect.right() <= host.width as i32);
+			assert!(layout.outer_rect.bottom() <= tb_y);
+
+			// Click 2nd thumbnail card -> focuses 2nd Notepad window and closes preview popup.
+			let c2 = layout.items[1].card_rect;
+			let cx = c2.x + c2.w / 2;
+			let cy = c2.y + c2.h / 2;
+			host.handle_mouse(cx, cy, 0);
+			host.render_internal();
+			host.handle_mouse(cx, cy, 1);
+			host.handle_mouse(cx, cy, 0);
+			assert_eq!(
+				host.active_win_id,
+				Some(w2),
+				"{ed:?}: clicking 2nd thumbnail card must focus 2nd Notepad window"
+			);
+			assert!(
+				host.active_preview_layout.is_none(),
+				"{ed:?}: clicking thumbnail card must dismiss preview popup"
+			);
+
+			// Re-hover grouped slot and click 1st card's Close X -> closes only w1.
+			host.handle_mouse(btn_rect.x + btn_rect.w / 2, btn_rect.y + btn_rect.h / 2, 0);
+			host.render_internal();
+			let layout2 = host.active_preview_layout.clone().expect("re-opened thumbnail strip");
+			let close1 = layout2.items[0].close_rect;
+			let x_cx = close1.x + close1.w / 2;
+			let x_cy = close1.y + close1.h / 2;
+			host.handle_mouse(x_cx, x_cy, 0);
+			host.render_internal();
+			host.handle_mouse(x_cx, x_cy, 1);
+			host.handle_mouse(x_cx, x_cy, 0);
+			assert!(!host.windows.iter().any(|w| w.id == w1), "{ed:?}: Close X must close w1");
+			assert!(host.windows.iter().any(|w| w.id == w2), "{ed:?}: Close X must keep w2 open");
+
+			// Opening 5 Notepad windows caps side-by-side thumbnail cards at 4 inside viewport width.
+			for _ in 0..4 {
+				host.launch_app(WasmAppKind::Notepad);
+			}
+			host.render_internal();
+			let (btn5, _) = host
+				.taskbar_hover_targets()
+				.into_iter()
+				.find(|(_, ids)| ids.len() == 5)
+				.unwrap_or_else(|| panic!("{ed:?}: expected grouped slot with 5 Notepad windows"));
+			host.handle_mouse(btn5.x + btn5.w / 2, btn5.y + btn5.h / 2, 0);
+			host.render_internal();
+			let layout5 = host.active_preview_layout.clone().expect("5-window thumbnail strip");
+			assert_eq!(layout5.items.len(), 4, "{ed:?}: thumbnail strip must cap at 4 cards");
+			assert!(layout5.outer_rect.x >= 0 && layout5.outer_rect.right() <= host.width as i32);
+		}
 	}
 }

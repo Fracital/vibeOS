@@ -7,7 +7,8 @@
 //   Gate 2: Real Icon & Wallpaper Asset Quality Audit (public/icons/windows-real/...)
 //   Gate 3: Full Browser-Pipeline vibe-core.wasm rendering & interaction audit across
 //           winxp, win7, win81, win10, win11 at 1024x640 with real JPG wallpapers,
-//           Taskbar Settings verification, and Win11 taskbar grouping check.
+//           open apps (File Explorer, Taskbar Settings, Calculator, Notepad),
+//           and Win11 taskbar grouping check.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -546,6 +547,8 @@ const FONT_5X7 = {
 	'-': [0, 0, 0, 31, 0, 0, 0],
 	'/': [1, 2, 4, 8, 16, 0, 0],
 	':': [0, 12, 12, 0, 12, 12, 0],
+	'(': [2, 4, 8, 8, 8, 4, 2],
+	')': [8, 4, 2, 2, 2, 4, 8],
 	'0': [14, 17, 19, 21, 25, 17, 14],
 	'1': [4, 12, 4, 4, 4, 4, 14],
 	'7': [31, 1, 2, 4, 8, 8, 8],
@@ -1371,16 +1374,104 @@ function checkStartMenuContent(desktopImg, startImg, status) {
 	};
 }
 
+function analyzeWindowClientArea(desktopImg, appImg, win) {
+	if (!win || win.minimized) {
+		return {
+			pass: false,
+			detail: 'window missing or minimized',
+		};
+	}
+	const wx = Math.round(Number(win.x) || 0);
+	const wy = Math.round(Number(win.y) || 0);
+	const ww = Math.round(Number(win.width) || 0);
+	const wh = Math.round(Number(win.height) || 0);
+	if (ww < 180 || wh < 120) {
+		return {
+			pass: false,
+			detail: `bounds too small (${ww}x${wh})`,
+		};
+	}
+
+	const insetX = Math.min(10, Math.floor(ww / 12));
+	const titleBarH = Math.min(34, Math.floor(wh / 5));
+	const insetBottom = Math.min(10, Math.floor(wh / 12));
+	const cx = Math.max(0, Math.min(appImg.width - 1, wx + insetX));
+	const cy = Math.max(0, Math.min(appImg.height - 1, wy + titleBarH));
+	const cw = Math.max(1, Math.min(appImg.width - cx, ww - insetX * 2));
+	const ch = Math.max(1, Math.min(appImg.height - cy, wh - titleBarH - insetBottom));
+
+	const clientApp = cropImage(appImg, cx, cy, cw, ch);
+	const clientDesktop = cropImage(desktopImg, cx, cy, cw, ch);
+	const diffPct = diffFramesPct(clientDesktop, clientApp);
+
+	const total = clientApp.width * clientApp.height;
+	let lumaSum = 0;
+	let lumaSqSum = 0;
+	let alphaBad = 0;
+	let magentaCount = 0;
+	let blackCount = 0;
+	let extremeJumpCount = 0;
+	const colorBuckets = new Set();
+
+	for (let y = 0; y < clientApp.height; y++) {
+		for (let x = 0; x < clientApp.width; x++) {
+			const i = (y * clientApp.width + x) * 4;
+			const r = clientApp.rgba[i];
+			const g = clientApp.rgba[i + 1];
+			const b = clientApp.rgba[i + 2];
+			const a = clientApp.rgba[i + 3];
+			if (a < 250) alphaBad++;
+			if (r >= 240 && g <= 15 && b >= 240) magentaCount++;
+			if (r <= 4 && g <= 4 && b <= 4) blackCount++;
+
+			const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+			lumaSum += luma;
+			lumaSqSum += luma * luma;
+			colorBuckets.add(((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
+
+			if (x + 1 < clientApp.width) {
+				const j = i + 4;
+				const dr = Math.abs(r - clientApp.rgba[j]);
+				const dg = Math.abs(g - clientApp.rgba[j + 1]);
+				const db = Math.abs(b - clientApp.rgba[j + 2]);
+				if (dr > 90 && dg > 90 && db > 90) {
+					extremeJumpCount++;
+				}
+			}
+		}
+	}
+
+	const meanLuma = lumaSum / Math.max(1, total);
+	const lumaStd = Math.sqrt(Math.max(0, lumaSqSum / Math.max(1, total) - meanLuma * meanLuma));
+	const magentaPct = (magentaCount * 100) / Math.max(1, total);
+	const blackPct = (blackCount * 100) / Math.max(1, total);
+	const noisePct = (extremeJumpCount * 100) / Math.max(1, total);
+
+	const pass =
+		diffPct >= 50.0 &&
+		lumaStd >= 8.0 &&
+		colorBuckets.size >= 6 &&
+		alphaBad === 0 &&
+		magentaPct < 1.0 &&
+		blackPct < 85.0 &&
+		noisePct < 35.0;
+
+	return {
+		pass,
+		detail: `rect=${ww}x${wh} diff=${diffPct.toFixed(1)}% std=${lumaStd.toFixed(1)} buckets=${colorBuckets.size} badA=${alphaBad} mag=${magentaPct.toFixed(2)}% noise=${noisePct.toFixed(1)}%`,
+	};
+}
+
 // ---------------------------------------------------------------------------
-// Collage Builder (5 rows x 3 cols: Desktop | Start | Right-Click/Properties)
+// Collage Builders
 // ---------------------------------------------------------------------------
 
-function buildCollage(rows) {
+function buildCollageGrid(rows, colTitles, getRowImages) {
 	const cellW = 512;
 	const cellH = 320;
 	const headerH = 26;
 	const pad = 6;
-	const cols = 3;
+	const cols = colTitles.length;
 
 	const totalW = pad + cols * (cellW + pad);
 	const totalH = pad + rows.length * (headerH + cellH + pad);
@@ -1391,12 +1482,10 @@ function buildCollage(rows) {
 	};
 	fillRect(canvas, 0, 0, totalW, totalH, 18, 22, 30, 255);
 
-	const colTitles = ['DESKTOP', 'START', 'RCLICK / PROPERTIES'];
-
 	for (let r = 0; r < rows.length; r++) {
 		const row = rows[r];
 		const rowY = pad + r * (headerH + cellH + pad);
-		const imgs = [row.desktopImg, row.startImg, row.propsImg];
+		const imgs = getRowImages(row);
 
 		for (let c = 0; c < cols; c++) {
 			const cellX = pad + c * (cellW + pad);
@@ -1408,6 +1497,41 @@ function buildCollage(rows) {
 	}
 
 	return canvas;
+}
+
+function buildCollage(rows) {
+	return buildCollageGrid(
+		rows,
+		['DESKTOP', 'START', 'RCLICK / PROPERTIES'],
+		(row) => [row.desktopImg, row.startImg, row.propsImg]
+	);
+}
+
+function buildAppsCollage(rows) {
+	return buildCollageGrid(
+		rows,
+		['FILE EXPLORER (THIS PC)', 'TASKBAR SETTINGS', 'CALCULATOR', 'NOTEPAD'],
+		(row) => [row.explorerImg, row.tbSettingsImg, row.calcImg, row.notepadImg]
+	);
+}
+
+function createPopulatedSession(ed, wpImg, decodedIcons, decodedParts) {
+	const session = createLiveWasmSession(ed.editionId, WIDTH, HEIGHT);
+	const wallpaperUploaded = session.uploadWallpaperRgba(wpImg);
+	let iconsUploaded = 0;
+	for (const item of decodedIcons) {
+		if (session.uploadIconRgba(item.iconId, item.img)) {
+			iconsUploaded++;
+		}
+	}
+	let partsUploaded = 0;
+	for (const item of decodedParts) {
+		if (session.uploadMsstylesPartRgba(item.partId, item.img, item.sizingMargins)) {
+			partsUploaded++;
+		}
+	}
+	session.settle(8, 16);
+	return { session, wallpaperUploaded, iconsUploaded, partsUploaded };
 }
 
 // ---------------------------------------------------------------------------
@@ -1422,41 +1546,46 @@ function runGate3LiveWasm(tsConsts) {
 
 	const editionResults = [];
 	const collageRows = [];
+	const appsCollageRows = [];
 	const generatedFiles = [];
 
 	for (const ed of EDITIONS) {
-		const session = createLiveWasmSession(ed.editionId, WIDTH, HEIGHT);
+		// Decode real edition JPG wallpaper, icons, and msstyles parts once per edition
+		const wpPath = path.join(WALLPAPERS_ROOT, ed.wallpaperFile);
+		const wpImg = decodeJpgWallpaperRgba(wpPath, WIDTH, HEIGHT);
+
+		const iconSpecs = iconSpecsForEdition(ed.editionId, ed.slug);
+		const decodedIcons = [];
+		for (const spec of iconSpecs) {
+			for (const url of spec.urls) {
+				const decoded = loadPublicPng(url, spec.maxW ?? 48, spec.maxH ?? 48);
+				if (decoded) {
+					decodedIcons.push({ iconId: spec.iconId, img: decoded });
+					break;
+				}
+			}
+		}
+
+		const partSpecs = msstylesPartSpecsForEdition(ed.editionId, ed.slug, manifest, tsConsts);
+		const decodedParts = [];
+		for (const spec of partSpecs) {
+			const decoded = loadPublicPng(spec.url, spec.width, spec.height);
+			if (decoded) {
+				decodedParts.push({
+					partId: spec.partId,
+					img: decoded,
+					sizingMargins: spec.sizingMargins,
+				});
+			}
+		}
+
+		const { session, wallpaperUploaded, iconsUploaded, partsUploaded } = createPopulatedSession(
+			ed,
+			wpImg,
+			decodedIcons,
+			decodedParts
+		);
 		try {
-			// 0. Decode and upload real edition JPG wallpaper at 1024x640 BEFORE rendering
-			const wpPath = path.join(WALLPAPERS_ROOT, ed.wallpaperFile);
-			const wpImg = decodeJpgWallpaperRgba(wpPath, WIDTH, HEIGHT);
-			const wallpaperUploaded = session.uploadWallpaperRgba(wpImg);
-
-			// 1. Upload real icons (identical order/mapping to vibeNativeWinSession.ts)
-			let iconsUploaded = 0;
-			const iconSpecs = iconSpecsForEdition(ed.editionId, ed.slug);
-			for (const spec of iconSpecs) {
-				for (const url of spec.urls) {
-					const decoded = loadPublicPng(url, spec.maxW ?? 48, spec.maxH ?? 48);
-					if (decoded && session.uploadIconRgba(spec.iconId, decoded)) {
-						iconsUploaded++;
-						break;
-					}
-				}
-			}
-
-			// 2. Upload real msstyles parts using exact TS MSSTYLES_PART_* IDs
-			let partsUploaded = 0;
-			const partSpecs = msstylesPartSpecsForEdition(ed.editionId, ed.slug, manifest, tsConsts);
-			for (const spec of partSpecs) {
-				const decoded = loadPublicPng(spec.url, spec.width, spec.height);
-				if (decoded && session.uploadMsstylesPartRgba(spec.partId, decoded, spec.sizingMargins)) {
-					partsUploaded++;
-				}
-			}
-
-			session.settle(8, 16);
-
 			// Capture desktop
 			const desktopImg = session.renderCopy();
 			const desktopPath = path.join(OUT_DIR, `${ed.slug}-desktop.png`);
@@ -1551,75 +1680,172 @@ function runGate3LiveWasm(tsConsts) {
 				detail: `menuOpen=${rclickOpen} propsOpened=${propsOpened}${propsWindowTitle ? ` win="${propsWindowTitle}"` : ''}`,
 			};
 
-			// Assertion 3d: Right-click empty taskbar -> click Taskbar settings / Properties -> opens Taskbar Settings (NOT Display Settings)
-			const beforeTbStatus = session.getStatus();
-			const beforeTbWindows = (beforeTbStatus.windows ?? []).length;
-			const beforeTbImg = session.renderCopy();
-			session.click(ed.emptyTaskbarClick.x, ed.emptyTaskbarClick.y, 2);
-			const tbRclickStatus = session.getStatus();
-			const tbRclickImg = session.renderCopy();
-			const tbMenuOpen = Boolean(tbRclickStatus.contextMenuOpen);
-			const tbPopupRects = Array.isArray(tbRclickStatus.popupRects) ? tbRclickStatus.popupRects : [];
+			// Assertion 3d: Right-click empty taskbar -> click Taskbar settings / Properties
+			// Runs on a clean populated session so the screenshot and client-area check have no overlap.
+			let tbMenuOpen = false;
 			let tbSettingsOpened = false;
 			let tbSettingsTitle = '';
+			let tbSettingsImg = desktopImg;
+			let tbClientCheck = { pass: false, detail: 'not opened' };
+			let tbInteractive = false;
+			let tbInteractDiffPct = 0;
+			const tbRun = createPopulatedSession(ed, wpImg, decodedIcons, decodedParts);
+			try {
+				const tbSession = tbRun.session;
+				const beforeTbWindows = (tbSession.getStatus().windows ?? []).length;
+				const beforeTbImg = tbSession.renderCopy();
+				tbSession.click(ed.emptyTaskbarClick.x, ed.emptyTaskbarClick.y, 2);
+				const tbRclickStatus = tbSession.getStatus();
+				const tbRclickImg = tbSession.renderCopy();
+				tbMenuOpen = Boolean(tbRclickStatus.contextMenuOpen);
+				const tbPopupRects = Array.isArray(tbRclickStatus.popupRects) ? tbRclickStatus.popupRects : [];
+				let tbWin = null;
 
-			if (tbMenuOpen && tbPopupRects.length > 0) {
-				const menuRect = tbPopupRects[tbPopupRects.length - 1];
-				const clickX = Math.max(0, Math.min(WIDTH - 1, menuRect.x + Math.floor(menuRect.width / 2)));
-				let renderedBottom = menuRect.y + menuRect.height;
-				const searchBottom = HEIGHT - ed.taskbarHeight - 1;
-				for (let y = Math.max(0, menuRect.y); y < searchBottom; y++) {
-					const idx = (y * WIDTH + clickX) * 4;
-					const dr = Math.abs(tbRclickImg.rgba[idx] - beforeTbImg.rgba[idx]);
-					const dg = Math.abs(tbRclickImg.rgba[idx + 1] - beforeTbImg.rgba[idx + 1]);
-					const db = Math.abs(tbRclickImg.rgba[idx + 2] - beforeTbImg.rgba[idx + 2]);
-					if (dr + dg + db > 24) {
-						renderedBottom = y;
-					}
-				}
-				const clickY = Math.max(menuRect.y + 8, renderedBottom - 16);
-				session.click(clickX, clickY, 1);
-				const afterTbStatus = session.getStatus();
-				const afterTbWins = Array.isArray(afterTbStatus.windows) ? afterTbStatus.windows : [];
-				if (afterTbWins.length > beforeTbWindows) {
-					const newest = afterTbWins[afterTbWins.length - 1];
-					const winTitle = String(newest.title ?? '');
-					const winApp = String(newest.app ?? '');
-					tbSettingsTitle = `${winTitle} (${winApp})`;
-					const lower = `${winTitle} ${winApp}`.toLowerCase();
-					const isDisplay = lower.includes('display') || winApp === 'display_properties';
-					tbSettingsOpened = lower.includes('taskbar') && !isDisplay;
-				}
-			}
-
-			const tbSettingsImg = session.renderCopy();
-			const tbSettingsPath = path.join(OUT_DIR, `${ed.slug}-taskbar-settings.png`);
-			writePng(tbSettingsPath, tbSettingsImg);
-			generatedFiles.push(tbSettingsPath);
-
-			const taskbarSettingsCheck = {
-				pass: tbMenuOpen && tbSettingsOpened,
-				detail: `menuOpen=${tbMenuOpen} taskbarSettings=${tbSettingsOpened}${tbSettingsTitle ? ` win="${tbSettingsTitle}"` : ''}`,
-			};
-
-			// Assertion 3e (Win11): Launching 2 Notepad windows groups cleanly without duplicating taskbar slots
-			let taskbarGroupingCheck = null;
-			if (ed.slug === 'win11') {
-				const grpSession = createLiveWasmSession(ed.editionId, WIDTH, HEIGHT);
-				try {
-					grpSession.uploadWallpaperRgba(wpImg);
-					for (const spec of iconSpecs) {
-						for (const url of spec.urls) {
-							const decoded = loadPublicPng(url, spec.maxW ?? 48, spec.maxH ?? 48);
-							if (decoded && grpSession.uploadIconRgba(spec.iconId, decoded)) break;
+				if (tbMenuOpen && tbPopupRects.length > 0) {
+					const menuRect = tbPopupRects[tbPopupRects.length - 1];
+					const clickX = Math.max(0, Math.min(WIDTH - 1, menuRect.x + Math.floor(menuRect.width / 2)));
+					let renderedBottom = menuRect.y + menuRect.height;
+					const searchBottom = HEIGHT - ed.taskbarHeight - 1;
+					for (let y = Math.max(0, menuRect.y); y < searchBottom; y++) {
+						const idx = (y * WIDTH + clickX) * 4;
+						const dr = Math.abs(tbRclickImg.rgba[idx] - beforeTbImg.rgba[idx]);
+						const dg = Math.abs(tbRclickImg.rgba[idx + 1] - beforeTbImg.rgba[idx + 1]);
+						const db = Math.abs(tbRclickImg.rgba[idx + 2] - beforeTbImg.rgba[idx + 2]);
+						if (dr + dg + db > 24) {
+							renderedBottom = y;
 						}
 					}
-					for (const spec of partSpecs) {
-						const decoded = loadPublicPng(spec.url, spec.width, spec.height);
-						if (decoded) grpSession.uploadMsstylesPartRgba(spec.partId, decoded, spec.sizingMargins);
+					const clickY = Math.max(menuRect.y + 8, renderedBottom - 16);
+					tbSession.click(clickX, clickY, 1);
+					const afterTbStatus = tbSession.getStatus();
+					const afterTbWins = Array.isArray(afterTbStatus.windows) ? afterTbStatus.windows : [];
+					if (afterTbWins.length > beforeTbWindows) {
+						tbWin = afterTbWins[afterTbWins.length - 1];
+						const winTitle = String(tbWin.title ?? '');
+						const winApp = String(tbWin.app ?? '');
+						tbSettingsTitle = `${winTitle} (${winApp})`;
+						const lower = `${winTitle} ${winApp}`.toLowerCase();
+						const isDisplay = lower.includes('display') || winApp === 'display_properties';
+						tbSettingsOpened = lower.includes('taskbar') && !isDisplay;
 					}
-					grpSession.settle(8, 16);
+				}
 
+				tbSettingsImg = tbSession.renderCopy();
+				const tbSettingsPath = path.join(OUT_DIR, `${ed.slug}-taskbar-settings.png`);
+				writePng(tbSettingsPath, tbSettingsImg);
+				generatedFiles.push(tbSettingsPath);
+
+				if (tbWin) {
+					tbClientCheck = analyzeWindowClientArea(desktopImg, tbSettingsImg, tbWin);
+					// Verify interactive settings window responds cleanly to clicking a control inside its client area
+					const probePoints = [
+						{ x: tbWin.x + Math.round(tbWin.width * 0.25), y: tbWin.y + Math.min(tbWin.height - 48, 120) },
+						{ x: tbWin.x + Math.round(tbWin.width * 0.78), y: tbWin.y + Math.min(tbWin.height - 48, 130) },
+						{ x: tbWin.x + Math.round(tbWin.width * 0.20), y: tbWin.y + Math.min(tbWin.height - 48, 95) },
+						{ x: tbWin.x + Math.round(tbWin.width * 0.85), y: tbWin.y + Math.min(tbWin.height - 48, 175) },
+					];
+					const beforeWinCrop = cropImage(tbSettingsImg, tbWin.x, tbWin.y, tbWin.width, tbWin.height);
+					for (const pt of probePoints) {
+						tbSession.click(pt.x, pt.y, 1);
+						const afterClickWins = tbSession.getStatus().windows ?? [];
+						const stillOpen = afterClickWins.some((w) => w.id === tbWin.id);
+						if (!stillOpen) {
+							tbInteractive = false;
+							break;
+						}
+						const afterClickImg = tbSession.renderCopy();
+						const afterWinCrop = cropImage(afterClickImg, tbWin.x, tbWin.y, tbWin.width, tbWin.height);
+						const delta = diffFramesPct(beforeWinCrop, afterWinCrop);
+						if (delta > tbInteractDiffPct) {
+							tbInteractDiffPct = delta;
+						}
+						if (delta >= 0.01) {
+							tbInteractive = true;
+							break;
+						}
+					}
+				}
+			} finally {
+				tbRun.session.destroy();
+			}
+
+			const taskbarSettingsCheck = {
+				pass: tbMenuOpen && tbSettingsOpened && tbClientCheck.pass && tbInteractive,
+				detail: `menuOpen=${tbMenuOpen} opened=${tbSettingsOpened} interactive=${tbInteractive}(${tbInteractDiffPct.toFixed(2)}%) ${tbClientCheck.detail}${tbSettingsTitle ? ` win="${tbSettingsTitle}"` : ''}`,
+			};
+
+			// Assertion 3e: File Explorer (This PC) opens cleanly with non-blank client area and zero corruption
+			let explorerOpened = false;
+			let explorerTitle = '';
+			let explorerImg = desktopImg;
+			let explorerClientCheck = { pass: false, detail: 'not opened' };
+			const expRun = createPopulatedSession(ed, wpImg, decodedIcons, decodedParts);
+			try {
+				const expSession = expRun.session;
+				expSession.launch('explorer.exe');
+				expSession.settle(16, 16);
+				const expStatus = expSession.getStatus();
+				const expWins = Array.isArray(expStatus.windows) ? expStatus.windows : [];
+				explorerImg = expSession.renderCopy();
+				const expPath = path.join(OUT_DIR, `${ed.slug}-explorer.png`);
+				writePng(expPath, explorerImg);
+				generatedFiles.push(expPath);
+
+				if (expWins.length > 0) {
+					const expWin = expWins[expWins.length - 1];
+					const winTitle = String(expWin.title ?? '');
+					const winApp = String(expWin.app ?? '');
+					explorerTitle = `${winTitle} (${winApp})`;
+					const lower = `${winTitle} ${winApp}`.toLowerCase();
+					explorerOpened =
+						lower.includes('explorer') ||
+						lower.includes('this pc') ||
+						lower.includes('computer') ||
+						lower.includes('file');
+					explorerClientCheck = analyzeWindowClientArea(desktopImg, explorerImg, expWin);
+				}
+			} finally {
+				expRun.session.destroy();
+			}
+
+			const explorerCheck = {
+				pass: explorerOpened && explorerClientCheck.pass,
+				detail: `opened=${explorerOpened} ${explorerClientCheck.detail}${explorerTitle ? ` win="${explorerTitle}"` : ''}`,
+			};
+
+			// Capture Calculator (calc.exe) and Notepad (notepad.exe) on clean populated sessions for apps-collage.png
+			let calcImg = desktopImg;
+			const calcRun = createPopulatedSession(ed, wpImg, decodedIcons, decodedParts);
+			try {
+				calcRun.session.launch('calc.exe');
+				calcRun.session.settle(16, 16);
+				calcImg = calcRun.session.renderCopy();
+				const calcPath = path.join(OUT_DIR, `${ed.slug}-calc.png`);
+				writePng(calcPath, calcImg);
+				generatedFiles.push(calcPath);
+			} finally {
+				calcRun.session.destroy();
+			}
+
+			let notepadImg = desktopImg;
+			const notepadRun = createPopulatedSession(ed, wpImg, decodedIcons, decodedParts);
+			try {
+				notepadRun.session.launch('notepad.exe');
+				notepadRun.session.settle(16, 16);
+				notepadImg = notepadRun.session.renderCopy();
+				const notepadPath = path.join(OUT_DIR, `${ed.slug}-notepad.png`);
+				writePng(notepadPath, notepadImg);
+				generatedFiles.push(notepadPath);
+			} finally {
+				notepadRun.session.destroy();
+			}
+
+			// Assertion 3f (Win11): Launching 2 Notepad windows groups cleanly without duplicating taskbar slots
+			let taskbarGroupingCheck = null;
+			if (ed.slug === 'win11') {
+				const grpRun = createPopulatedSession(ed, wpImg, decodedIcons, decodedParts);
+				const grpSession = grpRun.session;
+				try {
 					grpSession.launch('notepad.exe');
 					grpSession.settle(12, 16);
 					const oneWinImg = grpSession.renderCopy();
@@ -1669,6 +1895,7 @@ function runGate3LiveWasm(tsConsts) {
 				startClickCheck.pass &&
 				propsCheck.pass &&
 				taskbarSettingsCheck.pass &&
+				explorerCheck.pass &&
 				(taskbarGroupingCheck ? taskbarGroupingCheck.pass : true);
 			editionResults.push({
 				slug: ed.slug,
@@ -1680,6 +1907,7 @@ function runGate3LiveWasm(tsConsts) {
 				startClickCheck,
 				propsCheck,
 				taskbarSettingsCheck,
+				explorerCheck,
 				taskbarGroupingCheck,
 				pass: editionPass,
 			});
@@ -1689,6 +1917,14 @@ function runGate3LiveWasm(tsConsts) {
 				desktopImg,
 				startImg,
 				propsImg: propsOpened ? propsImg : rclickImg,
+			});
+
+			appsCollageRows.push({
+				label: ed.label,
+				explorerImg,
+				tbSettingsImg,
+				calcImg,
+				notepadImg,
 			});
 		} finally {
 			session.destroy();
@@ -1700,11 +1936,17 @@ function runGate3LiveWasm(tsConsts) {
 	writePng(collagePath, collageImg);
 	generatedFiles.push(collagePath);
 
+	const appsCollageImg = buildAppsCollage(appsCollageRows);
+	const appsCollagePath = path.join(OUT_DIR, 'apps-collage.png');
+	writePng(appsCollagePath, appsCollageImg);
+	generatedFiles.push(appsCollagePath);
+
 	return {
 		pass: editionResults.every((r) => r.pass),
 		editionResults,
 		generatedFiles,
 		collagePath,
+		appsCollagePath,
 	};
 }
 
@@ -1754,17 +1996,18 @@ function main() {
 	const gate3 = runGate3LiveWasm(gate1.tsConsts);
 	console.log(`[Gate 3] Live Browser-Pipeline vibe-core.wasm Audit: ${gate3.pass ? 'PASS' : 'FAIL'}`);
 	console.log(
-		`  ${padRight('EDITION', 9)} ${padRight('ASSETS', 18)} ${padRight('START BTN', 11)} ${padRight('START CLICK', 13)} ${padRight('RCLICK->PROPS', 15)} ${padRight('TB SETTINGS', 13)} OVERALL`
+		`  ${padRight('EDITION', 9)} ${padRight('ASSETS', 17)} ${padRight('START BTN', 11)} ${padRight('START CLICK', 13)} ${padRight('RCLICK->PROPS', 15)} ${padRight('TB SETTINGS', 13)} ${padRight('EXPLORER', 10)} OVERALL`
 	);
 	for (const r of gate3.editionResults) {
 		const assets = `w=${r.wallpaperUploaded ? 1 : 0} i=${r.iconsUploaded} m=${r.partsUploaded}`;
 		console.log(
-			`  ${padRight(r.label, 9)} ${padRight(assets, 18)} ${padRight(r.startBtnCheck.pass ? 'PASS' : 'FAIL', 11)} ${padRight(r.startClickCheck.pass ? 'PASS' : 'FAIL', 13)} ${padRight(r.propsCheck.pass ? 'PASS' : 'FAIL', 15)} ${padRight(r.taskbarSettingsCheck.pass ? 'PASS' : 'FAIL', 13)} ${r.pass ? 'PASS' : 'FAIL'}`
+			`  ${padRight(r.label, 9)} ${padRight(assets, 17)} ${padRight(r.startBtnCheck.pass ? 'PASS' : 'FAIL', 11)} ${padRight(r.startClickCheck.pass ? 'PASS' : 'FAIL', 13)} ${padRight(r.propsCheck.pass ? 'PASS' : 'FAIL', 15)} ${padRight(r.taskbarSettingsCheck.pass ? 'PASS' : 'FAIL', 13)} ${padRight(r.explorerCheck.pass ? 'PASS' : 'FAIL', 10)} ${r.pass ? 'PASS' : 'FAIL'}`
 		);
 		console.log(`           startBtn:        ${r.startBtnCheck.detail}`);
 		console.log(`           startClick:      ${r.startClickCheck.detail}`);
 		console.log(`           rclickProp:      ${r.propsCheck.detail}`);
 		console.log(`           taskbarSettings: ${r.taskbarSettingsCheck.detail}`);
+		console.log(`           explorer:        ${r.explorerCheck.detail}`);
 		if (r.taskbarGroupingCheck) {
 			console.log(`           taskbarGrouping: ${r.taskbarGroupingCheck.pass ? 'PASS' : 'FAIL'} (${r.taskbarGroupingCheck.detail})`);
 		}
@@ -1772,7 +2015,8 @@ function main() {
 	console.log('');
 
 	console.log(`Generated ${gate3.generatedFiles.length} PNGs in ${OUT_DIR}`);
-	console.log(`Collage: ${gate3.collagePath}`);
+	console.log(`Collage:      ${gate3.collagePath}`);
+	console.log(`Apps Collage: ${gate3.appsCollagePath}`);
 	console.log('');
 
 	const overallPass = gate1.pass && gate2.pass && gate3.pass;

@@ -24824,8 +24824,8 @@ impl NativeWinEngine {
 
         let prev_layout = self.active_preview_layout.as_ref();
         let (mx, my) = (self.mouse_x, self.mouse_y);
-        let mut captured: Vec<CapturedThumb> = Vec::with_capacity(win_ids.len());
-        for &wid in win_ids {
+        let mut captured: Vec<CapturedThumb> = Vec::with_capacity(win_ids.len().min(4));
+        for &wid in win_ids.iter().take(4) {
             let Some(w) = self.windows.iter().find(|w| w.id == wid) else {
                 continue;
             };
@@ -27546,8 +27546,8 @@ impl NativeWinEngine {
             vibe_win::win81_metro_exact::Win81StartViewMode::StartTiles => "Start",
             vibe_win::win81_metro_exact::Win81StartViewMode::AllApps => "Apps",
         };
-        // Crisp FreeType TrueType heading (zero 5x7 blocky bitmap text).
-        draw_text_ft(surf, 56, 28, FontStyle::UiRegular, 38.0, heading, white, (w / 2).max(200));
+        // Large Windows 8.1 38px Segoe UI Light Start / Apps heading via FreeType TrueType.
+        draw_text_ft(surf, 64, 34, FontStyle::UiRegular, 38.0, heading, white, (w / 2).max(260));
 
         // Top-right user name, avatar, Power button, and Search button.
         let av = start.avatar_rect();
@@ -31190,7 +31190,7 @@ impl Engine for NativeWinEngine {
             let targets = self.taskbar_hover_targets();
             if let Some(idx) = targets
                 .iter()
-                .position(|(r, _)| r.contains(self.mouse_x, self.mouse_y))
+                .position(|(r, ids)| !ids.is_empty() && r.contains(self.mouse_x, self.mouse_y))
             {
                 self.hovered_taskbar_btn = Some(idx);
                 self.active_preview_btn_idx = Some(idx);
@@ -41639,5 +41639,134 @@ mod tests {
             w7.windows.iter().any(|w| w.app == NativeAppKind::TaskbarSettings),
             "Clicking 'Properties' on Win7 taskbar must open NativeAppKind::TaskbarSettings"
         );
+    }
+
+    #[test]
+    fn win81_start_heading_scale_and_grouped_taskbar_thumbnail_strip() {
+        // 1. Win8.1 Start Screen "Start" heading renders tall (>= 24px vertical ink span, TrueType).
+        let mut w81 = NativeWinEngine::new(WindowsEdition::Win81);
+        w81.captured_atlas = None;
+        w81.request_display_resize(1024, 768);
+        w81.set_start_menu_open(true);
+        let mut fb = Vec::new();
+        let (fw, fh) = w81.render(&mut fb);
+        assert_eq!((fw, fh), (1024, 768));
+
+        let mut min_y = i32::MAX;
+        let mut max_y = i32::MIN;
+        let mut aa_pixels = 0usize;
+        for y in 16..96i32 {
+            for x in 56..260i32 {
+                let px = fb[(y as usize) * (fw as usize) + (x as usize)];
+                let r = ((px >> 16) & 0xFF) as u8;
+                let g = ((px >> 8) & 0xFF) as u8;
+                let b = (px & 0xFF) as u8;
+                if r >= 160 && g >= 180 && b >= 180 {
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+                if (32..=230).contains(&r) && g > 70 && b > 85 {
+                    aa_pixels += 1;
+                }
+            }
+        }
+        assert!(min_y <= max_y, "Win8.1 Start heading must render visible white ink");
+        let ink_span = max_y - min_y + 1;
+        assert!(
+            ink_span >= 24,
+            "Win8.1 Start heading vertical ink span must be >= 24px (got {ink_span}px, y={min_y}..={max_y})"
+        );
+        assert!(
+            aa_pixels > 0,
+            "Win8.1 Start heading must render antialiased TrueType pixels, not blocky 5x7"
+        );
+
+        // 2. Grouped taskbar hover thumbnail strip with 2 Notepad windows across modern editions.
+        for ed in [
+            WindowsEdition::Win7,
+            WindowsEdition::Win81,
+            WindowsEdition::Win10,
+            WindowsEdition::Win11,
+        ] {
+            let mut engine = NativeWinEngine::new(ed);
+            engine.captured_atlas = None;
+            engine.request_display_resize(1024, 768);
+            let w1 = engine.open_app(NativeAppKind::Notepad);
+            let w2 = engine.open_app(NativeAppKind::Notepad);
+            engine.focus_window(w1);
+            let _ = engine.render(&mut fb);
+
+            let tb_y = engine.height as i32 - engine.taskbar_height();
+            let (btn_rect, ids) = engine
+                .taskbar_hover_targets()
+                .into_iter()
+                .find(|(_, ids)| ids.contains(&w1) && ids.contains(&w2))
+                .unwrap_or_else(|| panic!("{ed:?}: expected grouped Notepad taskbar target with 2 windows"));
+            assert_eq!(ids, vec![w1, w2]);
+
+            // Hover grouped Notepad taskbar slot -> 2 side-by-side thumbnail cards above taskbar.
+            engine.mouse_abs(btn_rect.x + btn_rect.w / 2, btn_rect.y + btn_rect.h / 2, 0);
+            let _ = engine.render(&mut fb);
+            let layout = engine
+                .active_preview_layout
+                .clone()
+                .unwrap_or_else(|| panic!("{ed:?}: expected live taskbar thumbnail strip"));
+            assert!(layout.visible && layout.style.has_thumbnails());
+            assert_eq!(layout.items.len(), 2, "{ed:?}: expected 2 side-by-side thumbnail cards");
+            assert!(
+                layout.items[1].card_rect.x > layout.items[0].card_rect.x,
+                "{ed:?}: 2nd thumbnail card must be placed to the right of 1st card"
+            );
+            assert!(layout.outer_rect.x >= 0 && layout.outer_rect.right() <= engine.width as i32);
+            assert!(layout.outer_rect.bottom() <= tb_y);
+
+            // Click 2nd thumbnail card -> focuses 2nd Notepad window and closes preview popup.
+            let c2 = layout.items[1].card_rect;
+            let cx = c2.x + c2.w / 2;
+            let cy = c2.y + c2.h / 2;
+            engine.mouse_abs(cx, cy, 0);
+            let _ = engine.render(&mut fb);
+            engine.mouse_abs(cx, cy, 1);
+            engine.mouse_abs(cx, cy, 0);
+            assert_eq!(
+                engine.focused_win,
+                Some(w2),
+                "{ed:?}: clicking 2nd thumbnail card must focus 2nd Notepad window"
+            );
+            assert!(
+                engine.active_preview_layout.is_none(),
+                "{ed:?}: clicking thumbnail card must dismiss preview popup"
+            );
+
+            // Re-hover grouped slot and click 1st card's Close X -> closes only w1.
+            engine.mouse_abs(btn_rect.x + btn_rect.w / 2, btn_rect.y + btn_rect.h / 2, 0);
+            let _ = engine.render(&mut fb);
+            let layout2 = engine.active_preview_layout.clone().expect("re-opened thumbnail strip");
+            let close1 = layout2.items[0].close_rect;
+            let x_cx = close1.x + close1.w / 2;
+            let x_cy = close1.y + close1.h / 2;
+            engine.mouse_abs(x_cx, x_cy, 0);
+            let _ = engine.render(&mut fb);
+            engine.mouse_abs(x_cx, x_cy, 1);
+            engine.mouse_abs(x_cx, x_cy, 0);
+            assert!(!engine.windows.iter().any(|w| w.id == w1), "{ed:?}: Close X must close w1");
+            assert!(engine.windows.iter().any(|w| w.id == w2), "{ed:?}: Close X must keep w2 open");
+
+            // Opening 5 Notepad windows caps side-by-side thumbnail cards at 4 inside viewport width.
+            for _ in 0..4 {
+                engine.open_app(NativeAppKind::Notepad);
+            }
+            let _ = engine.render(&mut fb);
+            let (btn5, _) = engine
+                .taskbar_hover_targets()
+                .into_iter()
+                .find(|(_, ids)| ids.len() == 5)
+                .unwrap_or_else(|| panic!("{ed:?}: expected grouped slot with 5 Notepad windows"));
+            engine.mouse_abs(btn5.x + btn5.w / 2, btn5.y + btn5.h / 2, 0);
+            let _ = engine.render(&mut fb);
+            let layout5 = engine.active_preview_layout.clone().expect("5-window thumbnail strip");
+            assert_eq!(layout5.items.len(), 4, "{ed:?}: thumbnail strip must cap at 4 cards");
+            assert!(layout5.outer_rect.x >= 0 && layout5.outer_rect.right() <= engine.width as i32);
+        }
     }
 }
