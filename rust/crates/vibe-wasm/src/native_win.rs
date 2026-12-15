@@ -42,7 +42,10 @@ use vibe_win::ported::edition_app_variants::calc_variants::{
 	self, CalcEdition, HistoryPanelHit, IDC_HISTORY_TOGGLE, compute_calc_history_panel_layout,
 	compute_calc_layout, render_calc_variant_with_history_rgba32,
 };
-use vibe_win::full_app_catalog::{CatalogLaunchDispatch, resolve_launch as resolve_catalog_launch};
+use vibe_win::full_app_catalog::{
+	CatalogLaunchDispatch, lookup_entry as lookup_catalog_entry,
+	resolve_launch as resolve_catalog_launch,
+};
 use vibe_win::ported::edition_app_variants::notepad_wordpad_variants::{
 	NotepadEdition, compute_notepad_layout, format_notepad_status_bar, render_notepad_variant_rgba32,
 };
@@ -249,6 +252,7 @@ fn edition_id_for(edition: WindowsEdition) -> u32 {
 
 fn recomp_app_id_for(app: WasmAppKind) -> Option<RecompAppId> {
 	match app {
+		WasmAppKind::Explorer => Some(RecompAppId::WinFile),
 		WasmAppKind::Calculator => Some(RecompAppId::Calculator),
 		WasmAppKind::Notepad => Some(RecompAppId::Notepad),
 		WasmAppKind::TaskManager => Some(RecompAppId::TaskManager),
@@ -257,8 +261,16 @@ fn recomp_app_id_for(app: WasmAppKind) -> Option<RecompAppId> {
 		WasmAppKind::WordPad => Some(RecompAppId::WordPad),
 		WasmAppKind::CmdPrompt => Some(RecompAppId::CmdPrompt),
 		WasmAppKind::PowerShell => Some(RecompAppId::PowerShell),
-		WasmAppKind::SystemInfo => Some(RecompAppId::DxDiag),
+		WasmAppKind::ControlPanel => Some(RecompAppId::Settings),
 		WasmAppKind::DisplayProperties => Some(RecompAppId::Settings),
+		WasmAppKind::FolderOptions => Some(RecompAppId::Settings),
+		WasmAppKind::HelpAndSupport => Some(RecompAppId::WinVer),
+		WasmAppKind::WinVer => Some(RecompAppId::WinVer),
+		WasmAppKind::InternetExplorer => Some(RecompAppId::Edge),
+		WasmAppKind::SystemInfo => Some(RecompAppId::DxDiag),
+		WasmAppKind::ProgramManager => Some(RecompAppId::ProgMan),
+		WasmAppKind::MsDosExecutive => Some(RecompAppId::WinFile),
+		WasmAppKind::RunDialog => Some(RecompAppId::CmdPrompt),
 		WasmAppKind::RecompApplet(kind) => Some(match kind {
 			RecompAppletKind::Winmine => RecompAppId::Minesweeper,
 			RecompAppletKind::FreeCell => RecompAppId::FreeCell,
@@ -270,7 +282,31 @@ fn recomp_app_id_for(app: WasmAppKind) -> Option<RecompAppId> {
 			RecompAppletKind::Osk => RecompAppId::Osk,
 			RecompAppletKind::MPlay32 => RecompAppId::MPlay32,
 		}),
-		_ => None,
+	}
+}
+
+fn vab_bundle_id_for(exe_name: &str, edition_id: u32) -> Option<String> {
+	if let Some(entry) = lookup_catalog_entry(exe_name, edition_id) {
+		if let Some(bundle) = entry.host_bundle_id {
+			return Some(bundle.to_string());
+		}
+		return Some(entry.id.to_string());
+	}
+	let stem = exe_name
+		.trim()
+		.rsplit(['\\', '/'])
+		.next()
+		.unwrap_or("")
+		.to_ascii_lowercase();
+	let base = stem
+		.strip_suffix(".exe")
+		.or_else(|| stem.strip_suffix(".cpl"))
+		.or_else(|| stem.strip_suffix(".msc"))
+		.unwrap_or(&stem);
+	if base.is_empty() {
+		None
+	} else {
+		Some(base.to_string())
 	}
 }
 
@@ -3137,11 +3173,42 @@ struct NativeWasmWindow {
 	notepad_file_path: Option<String>,
 	recomp_applet: Option<Box<RecompAppletInstance>>,
 	recomp_app: Option<Rc<RefCell<RecompAppInstance>>>,
+	pure_recomp_window: bool,
+	exe_surface_rgba: Vec<u8>,
+	exe_surface_w: u32,
+	exe_surface_h: u32,
+	exe_surface_rev: u64,
+	exe_frames_rendered: u64,
+	native_port_ticks: u64,
+	exe_replacement_mode_primary: bool,
+	vab_bundle_id: Option<String>,
 }
 
 impl NativeWasmWindow {
 	fn invalidate_frame_cache(&mut self) {
 		self.cached_frame_rev = self.cached_frame_rev.wrapping_add(1);
+	}
+
+	fn has_live_exe_surface(&self) -> bool {
+		self.exe_surface_w > 0
+			&& self.exe_surface_h > 0
+			&& self.exe_surface_rgba.len()
+				== (self.exe_surface_w as usize) * (self.exe_surface_h as usize) * 4
+	}
+
+	fn active_renderer_tag(&self) -> &'static str {
+		if self.exe_replacement_mode_primary && self.has_live_exe_surface() {
+			"real_exe_vab"
+		} else if (self.pure_recomp_window
+			|| matches!(self.app, WasmAppKind::SystemInfo | WasmAppKind::RecompApplet(_)))
+			&& self.recomp_app.is_some()
+		{
+			"pe_recomp_lockstep"
+		} else if self.recomp_app.is_some() {
+			"native_port_recomp_lockstep"
+		} else {
+			"native_port_lockstep"
+		}
 	}
 }
 
@@ -3680,6 +3747,7 @@ pub struct NativeWinWasm {
 	win7_start_preview_icon: Option<u32>,
 	start_sub_selected_idx: usize,
 	pending_host_launch: Option<String>,
+	pending_exe_events: Vec<String>,
 	context_menu: Option<ContextMenuState>,
 	active_flyout: TrayFlyout,
 	calendar_flyout: CalendarFlyoutState,
@@ -3829,6 +3897,7 @@ impl NativeWinWasm {
 			win7_start_preview_icon: None,
 			start_sub_selected_idx: 0,
 			pending_host_launch: None,
+			pending_exe_events: Vec::new(),
 			context_menu: None,
 			active_flyout: TrayFlyout::None,
 			calendar_flyout: CalendarFlyoutState::new(calendar_era_for(edition), 2026, 1, 1, 12, 0, 0),
@@ -3897,7 +3966,218 @@ impl NativeWinWasm {
 		self.pending_host_launch.take()
 	}
 
+	fn push_exe_event(&mut self, event_json: String) {
+		if self.pending_exe_events.len() >= 2048 {
+			self.pending_exe_events.remove(0);
+		}
+		self.pending_exe_events.push(event_json);
+	}
+
+	fn emit_exe_open_event(&mut self, win_id: u32) {
+		let edition = self.effective_edition_name().to_string();
+		let Some(win) = self.windows.iter().find(|w| w.id == win_id) else {
+			return;
+		};
+		let bounds = self.effective_bounds(win);
+		let metrics = self.window_chrome_metrics(bounds, win.maximized);
+		let cr = metrics.client_rect;
+		let ev = serde_json::json!({
+			"type": "open",
+			"winId": win.id,
+			"exe": win.exe,
+			"bundleId": win.vab_bundle_id,
+			"title": win.title,
+			"edition": edition,
+			"width": cr.w.max(1),
+			"height": cr.h.max(1),
+		})
+		.to_string();
+		self.push_exe_event(ev);
+	}
+
+	fn emit_exe_resize_event(&mut self, win_id: u32) {
+		let edition = self.effective_edition_name().to_string();
+		let Some(win) = self.windows.iter().find(|w| w.id == win_id) else {
+			return;
+		};
+		let bounds = self.effective_bounds(win);
+		let metrics = self.window_chrome_metrics(bounds, win.maximized);
+		let cr = metrics.client_rect;
+		let ev = serde_json::json!({
+			"type": "resize",
+			"winId": win.id,
+			"exe": win.exe,
+			"bundleId": win.vab_bundle_id,
+			"edition": edition,
+			"width": cr.w.max(1),
+			"height": cr.h.max(1),
+		})
+		.to_string();
+		self.push_exe_event(ev);
+	}
+
+	fn emit_exe_pointer_event(
+		&mut self,
+		win_id: u32,
+		action: &str,
+		rx: i32,
+		ry: i32,
+		buttons: u8,
+	) {
+		let edition = self.effective_edition_name().to_string();
+		let Some(win) = self.windows.iter().find(|w| w.id == win_id) else {
+			return;
+		};
+		let ev = serde_json::json!({
+			"type": "pointer",
+			"action": action,
+			"winId": win.id,
+			"exe": win.exe,
+			"bundleId": win.vab_bundle_id,
+			"edition": edition,
+			"x": rx,
+			"y": ry,
+			"buttons": buttons,
+		})
+		.to_string();
+		self.push_exe_event(ev);
+	}
+
+	fn emit_exe_key_event(&mut self, win_id: u32, scancode: u32, pressed: bool) {
+		let edition = self.effective_edition_name().to_string();
+		let Some(win) = self.windows.iter().find(|w| w.id == win_id) else {
+			return;
+		};
+		let code = scancode & 0xFF;
+		let ch = if pressed && code <= 0xFF {
+			scancode_to_ascii(code as u8, self.shift_held).map(|c| c.to_string())
+		} else {
+			None
+		};
+		let ev = serde_json::json!({
+			"type": "key",
+			"winId": win.id,
+			"exe": win.exe,
+			"bundleId": win.vab_bundle_id,
+			"edition": edition,
+			"scancode": scancode,
+			"pressed": pressed,
+			"char": ch,
+			"shift": self.shift_held,
+			"ctrl": self.ctrl_held,
+			"alt": self.alt_held,
+		})
+		.to_string();
+		self.push_exe_event(ev);
+	}
+
+	fn emit_exe_close_event_for_window(&mut self, win: &NativeWasmWindow) {
+		let edition = self.effective_edition_name().to_string();
+		let ev = serde_json::json!({
+			"type": "close",
+			"winId": win.id,
+			"exe": win.exe,
+			"bundleId": win.vab_bundle_id,
+			"edition": edition,
+		})
+		.to_string();
+		self.push_exe_event(ev);
+	}
+
+	fn close_window_at(&mut self, pos: usize) -> Option<NativeWasmWindow> {
+		if pos >= self.windows.len() {
+			return None;
+		}
+		let removed = self.windows.remove(pos);
+		self.emit_exe_close_event_for_window(&removed);
+		Some(removed)
+	}
+
+	fn close_window_by_id(&mut self, id: u32) -> bool {
+		if let Some(pos) = self.windows.iter().position(|w| w.id == id) {
+			self.close_window_at(pos);
+			true
+		} else {
+			false
+		}
+	}
+
+	pub fn set_exe_surface(&mut self, win_id: u32, w: u32, h: u32, rgba: Vec<u8>) -> bool {
+		let Some(expected_len) = (w as usize)
+			.checked_mul(h as usize)
+			.and_then(|px| px.checked_mul(4))
+		else {
+			return false;
+		};
+		if w == 0 || h == 0 || rgba.len() != expected_len {
+			return false;
+		}
+		let Some(win) = self.windows.iter_mut().find(|win| win.id == win_id) else {
+			return false;
+		};
+		win.exe_surface_rgba = rgba;
+		win.exe_surface_w = w;
+		win.exe_surface_h = h;
+		win.exe_surface_rev = win.exe_surface_rev.wrapping_add(1);
+		win.invalidate_frame_cache();
+		self.dirty = true;
+		true
+	}
+
+	pub fn clear_exe_surface(&mut self, win_id: u32) -> bool {
+		let Some(win) = self.windows.iter_mut().find(|win| win.id == win_id) else {
+			return false;
+		};
+		win.exe_surface_rgba.clear();
+		win.exe_surface_w = 0;
+		win.exe_surface_h = 0;
+		win.exe_surface_rev = win.exe_surface_rev.wrapping_add(1);
+		win.invalidate_frame_cache();
+		self.dirty = true;
+		true
+	}
+
+	pub fn poll_exe_events_json(&mut self) -> String {
+		if self.pending_exe_events.is_empty() {
+			return "[]".to_string();
+		}
+		let drained: Vec<String> = self.pending_exe_events.drain(..).collect();
+		format!("[{}]", drained.join(","))
+	}
+
+	pub fn poll_exe_events_into(&mut self, out: &mut [u8]) -> usize {
+		if self.pending_exe_events.is_empty() || out.len() < 2 {
+			return 0;
+		}
+		let mut buf = String::from("[");
+		let mut count = 0usize;
+		for ev in &self.pending_exe_events {
+			let extra = if count == 0 { ev.len() } else { ev.len() + 1 };
+			if buf.len() + extra + 1 > out.len() {
+				break;
+			}
+			if count > 0 {
+				buf.push(',');
+			}
+			buf.push_str(ev);
+			count += 1;
+		}
+		if count == 0 {
+			return 0;
+		}
+		buf.push(']');
+		self.pending_exe_events.drain(..count);
+		let bytes = buf.as_bytes();
+		out[..bytes.len()].copy_from_slice(bytes);
+		bytes.len()
+	}
+
 	fn open_app_window(&mut self, app: WasmAppKind) -> u32 {
+		let id = self.open_app_window_internal(app, true);
+		id
+	}
+
+	fn open_app_window_internal(&mut self, app: WasmAppKind, emit_open: bool) -> u32 {
 		let eff_name = self.effective_edition_name();
 		let offset = (self.windows.len() as i32 % 5) * 24;
 		let (bx, by, bw, bh) = match app {
@@ -4116,10 +4396,22 @@ impl NativeWinWasm {
 			},
 			recomp_app: recomp_app_id_for(app)
 				.map(|aid| Rc::new(RefCell::new(RecompAppInstance::open(aid, self.edition_id())))),
+			pure_recomp_window: matches!(app, WasmAppKind::SystemInfo | WasmAppKind::RecompApplet(_)),
+			exe_surface_rgba: Vec::new(),
+			exe_surface_w: 0,
+			exe_surface_h: 0,
+			exe_surface_rev: 0,
+			exe_frames_rendered: 0,
+			native_port_ticks: 0,
+			exe_replacement_mode_primary: true,
+			vab_bundle_id: vab_bundle_id_for(app.exe_name(), self.edition_id()),
 		};
 		self.windows.push(win);
 		self.active_win_id = Some(id);
 		self.clear_desktop_icon_selection();
+		if emit_open {
+			self.emit_exe_open_event(id);
+		}
 		self.dirty = true;
 		id
 	}
@@ -4292,15 +4584,21 @@ impl NativeWinWasm {
 				CatalogLaunchDispatch::Recomp(recomp_id) => {
 					let ed_id = self.edition_id();
 					let outcome = self.session.launch(plan.entry.exe_name);
-					let wid = self.open_app_window(WasmAppKind::ControlPanel);
+					let wid = self.open_app_window_internal(WasmAppKind::ControlPanel, false);
 					if let Some(win) = self.windows.iter_mut().find(|w| w.id == wid) {
 						win.title = plan.entry.display_name.to_string();
 						win.exe = plan.entry.exe_name.to_string();
 						win.resizable = true;
+						win.pure_recomp_window = true;
+						win.vab_bundle_id = plan
+							.host_bundle_id
+							.map(|b| b.to_string())
+							.or_else(|| vab_bundle_id_for(plan.entry.exe_name, ed_id));
 						win.recomp_app = Some(Rc::new(RefCell::new(
 							RecompAppInstance::open(recomp_id, ed_id),
 						)));
 					}
+					self.emit_exe_open_event(wid);
 					return outcome.pid as i32;
 				}
 				CatalogLaunchDispatch::HostBundle(bundle_id) => {
@@ -7504,10 +7802,12 @@ impl NativeWinWasm {
 		if pos >= self.windows.len() {
 			return;
 		}
+		let win_id = self.windows[pos].id;
 		let from_rect = self.effective_bounds(&self.windows[pos]);
 		self.windows[pos].maximized = !self.windows[pos].maximized;
 		let to_rect = self.target_bounds(&self.windows[pos]);
 		self.windows[pos].anim_from = Some((from_rect, to_rect, 0.0));
+		self.emit_exe_resize_event(win_id);
 		self.dirty = true;
 	}
 
@@ -7848,6 +8148,30 @@ impl NativeWinWasm {
 		}
 
 		if self.pointer_x != prev_x || self.pointer_y != prev_y {
+			if !self.has_active_overlay()
+				&& self.dragging.is_none()
+				&& self.resizing.is_none()
+				&& self.dragging_icon.is_none()
+			{
+				let hit_client = self.windows.iter().rev().find_map(|w| {
+					if w.minimized {
+						return None;
+					}
+					let bounds = self.effective_bounds(w);
+					if !rect_contains(bounds, self.pointer_x, self.pointer_y) {
+						return None;
+					}
+					let cr = self.window_chrome_metrics(bounds, w.maximized).client_rect;
+					if rect_contains(cr, self.pointer_x, self.pointer_y) {
+						Some((w.id, self.pointer_x - cr.x, self.pointer_y - cr.y))
+					} else {
+						None
+					}
+				});
+				if let Some((hit_win_id, rx, ry)) = hit_client {
+					self.emit_exe_pointer_event(hit_win_id, "move", rx, ry, next_buttons);
+				}
+			}
 			let tb_h_now = taskbar_height_for(self.edition);
 			let tb_y_now = self.height as i32 - tb_h_now;
 			let over_overlay = self.has_active_overlay()
@@ -8022,7 +8346,7 @@ impl NativeWinWasm {
 					if rect_contains(btn_rect, self.pointer_x, self.pointer_y) {
 						match kind {
 							CaptionBtnKind::Close => {
-								self.windows.remove(pos);
+								self.close_window_at(pos);
 								self.active_win_id = self
 									.windows
 									.iter()
@@ -8135,6 +8459,26 @@ impl NativeWinWasm {
 			}
 			if self.maximized_drag_pending.is_some() {
 				self.maximized_drag_pending = None;
+			}
+			if !self.has_active_overlay() {
+				let hit_client = self.windows.iter().rev().find_map(|w| {
+					if w.minimized {
+						return None;
+					}
+					let bounds = self.effective_bounds(w);
+					if !rect_contains(bounds, self.pointer_x, self.pointer_y) {
+						return None;
+					}
+					let cr = self.window_chrome_metrics(bounds, w.maximized).client_rect;
+					if rect_contains(cr, self.pointer_x, self.pointer_y) {
+						Some((w.id, self.pointer_x - cr.x, self.pointer_y - cr.y))
+					} else {
+						None
+					}
+				});
+				if let Some((hit_win_id, rx, ry)) = hit_client {
+					self.emit_exe_pointer_event(hit_win_id, "up", rx, ry, next_buttons);
+				}
 			}
 		}
 
@@ -8539,6 +8883,7 @@ impl NativeWinWasm {
 				}
 			}
 			if let Some(rz) = self.resizing {
+				let mut did_resize = false;
 				if let Some(win) = self.windows.iter_mut().find(|w| w.id == rz.win_id && !w.maximized) {
 					let dx = self.pointer_x - rz.start_x;
 					let dy = self.pointer_y - rz.start_y;
@@ -8568,7 +8913,11 @@ impl NativeWinWasm {
 						win.anim_from = None;
 						win.invalidate_frame_cache();
 						self.dirty = true;
+						did_resize = true;
 					}
+				}
+				if did_resize {
+					self.emit_exe_resize_event(rz.win_id);
 				}
 				return true;
 			}
@@ -9640,7 +9989,20 @@ impl NativeWinWasm {
 		let Some(pos) = self.windows.iter().position(|w| w.id == win_id) else {
 			return;
 		};
+		self.emit_exe_pointer_event(win_id, "down", rx, ry, self.buttons);
 		self.windows[pos].invalidate_frame_cache();
+		if self.windows[pos].pure_recomp_window {
+			if let Some(recomp) = self.windows[pos].recomp_app.as_ref().cloned() {
+				let changed = recomp
+					.borrow_mut()
+					.handle_click(rx, ry, cr.w.max(1) as u32, cr.h.max(1) as u32);
+				if changed {
+					self.windows[pos].invalidate_frame_cache();
+					self.dirty = true;
+				}
+				return;
+			}
+		}
 		let app = self.windows[pos].app;
 		let bar_h = window_menubar_height(app, self.edition);
 		if bar_h > 0 && ry < bar_h {
@@ -11120,6 +11482,13 @@ impl NativeWinWasm {
 			return false;
 		}
 		if !pressed {
+			if !self.has_active_overlay() && !self.rename_editor.is_active() {
+				if let Some(active_id) = self.active_win_id {
+					if self.windows.iter().any(|w| w.id == active_id && !w.minimized) {
+						self.emit_exe_key_event(active_id, scancode, false);
+					}
+				}
+			}
 			return false;
 		}
 
@@ -11183,7 +11552,7 @@ impl NativeWinWasm {
 
 		if self.alt_held && code == 0x3E {
 			if let Some(active_id) = self.active_win_id {
-				self.windows.retain(|w| w.id != active_id);
+				self.close_window_by_id(active_id);
 				self.active_win_id = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
 				self.dirty = true;
 				return true;
@@ -11236,7 +11605,7 @@ impl NativeWinWasm {
 				if let Some(pos) = self.windows.iter().position(|w| w.id == id && !w.minimized) {
 					match self.windows[pos].app {
 						WasmAppKind::RunDialog | WasmAppKind::WinVer => {
-							self.windows.remove(pos);
+							self.close_window_at(pos);
 							self.active_win_id = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
 							self.dirty = true;
 							return true;
@@ -11464,6 +11833,35 @@ impl NativeWinWasm {
 			return false;
 		};
 		self.windows[pos].invalidate_frame_cache();
+		self.emit_exe_key_event(active_id, scancode, true);
+		if self.windows[pos].pure_recomp_window {
+			if let Some(recomp) = self.windows[pos].recomp_app.as_ref().cloned() {
+				let vk = match code {
+					0x0E => 0x08u32,
+					0x0F => 0x09u32,
+					0x1C => 0x0Du32,
+					0x01 => 0x1Bu32,
+					0x39 => 0x20u32,
+					0x48 => 0x26u32,
+					0x50 => 0x28u32,
+					0x4B => 0x25u32,
+					0x4D => 0x27u32,
+					0x53 => 0x2Eu32,
+					_ => 0u32,
+				};
+				let ch = if code <= 0xFF {
+					scancode_to_ascii(code as u8, self.shift_held)
+				} else {
+					None
+				};
+				let changed = recomp.borrow_mut().handle_key(vk, ch);
+				if changed {
+					self.windows[pos].invalidate_frame_cache();
+					self.dirty = true;
+				}
+				return changed;
+			}
+		}
 		let app = self.windows[pos].app;
 
 		match app {
@@ -14585,6 +14983,11 @@ impl NativeWinWasm {
 				"minimized": w.minimized,
 				"maximized": w.maximized,
 				"resizable": w.resizable,
+				"exeReplacementMode": if w.exe_replacement_mode_primary { "real_exe_primary" } else { "native_port_only" },
+				"activeRenderer": w.active_renderer_tag(),
+				"exeFramesRendered": w.exe_frames_rendered,
+				"nativePortTicks": w.native_port_ticks,
+				"vabBundleId": w.vab_bundle_id,
 			})).collect::<Vec<_>>(),
 		})
 		.to_string();
@@ -17809,6 +18212,56 @@ fn render_window_client(
 	pointer: (i32, i32),
 	scratch_rgba: &mut Vec<u8>,
 ) {
+	// Keep the native port tick counter synchronized in lockstep on every rendered frame.
+	win.native_port_ticks = win.native_port_ticks.wrapping_add(1);
+
+	// Priority 1: when the host real x86 .exe (.vab) surface is live, blit it as the primary
+	// renderer (scaling cleanly if dimensions differ) and record the rendered real-EXE frame.
+	if win.exe_replacement_mode_primary && win.has_live_exe_surface() {
+		blit_rgba32_scaled_rect(
+			surf,
+			cr,
+			&win.exe_surface_rgba,
+			win.exe_surface_w,
+			win.exe_surface_h,
+		);
+		win.exe_frames_rendered = win.exe_frames_rendered.wrapping_add(1);
+		return;
+	}
+
+	// Priority 2: for catalog-launched pure PE-recomp applications (Dev-C++, Notepad++, Audacity,
+	// EventVwr, Services, DiskMgmt, etc.) render the live PE-reassembled RecompAppInstance
+	// directly while waiting for the host .vab .exe surface.
+	if win.pure_recomp_window && !matches!(win.app, WasmAppKind::SystemInfo | WasmAppKind::RecompApplet(_)) {
+		if let Some(recomp) = win.recomp_app.as_ref() {
+			let cw = cr.w.max(1) as u32;
+			let ch = cr.h.max(1) as u32;
+			let mut key = 0xcbf2_9ce4_8422_2325u64;
+			key = fnv1a_mix_u64(key, edition as u64);
+			key = fnv1a_mix_u64(key, 0xCA7A_1060);
+			key = fnv1a_mix_u64(key, cw as u64);
+			key = fnv1a_mix_u64(key, ch as u64);
+			key = fnv1a_mix_u64(key, win.cached_frame_rev);
+			let expected_len = (cw as usize) * (ch as usize) * 4;
+			if win.cached_frame_key == key
+				&& win.cached_frame_w == cw
+				&& win.cached_frame_h == ch
+				&& win.cached_frame_rgba.len() == expected_len
+			{
+				blit_rgba32_rect(surf, cr, &win.cached_frame_rgba, cw, ch);
+			} else {
+				win.cached_frame_rgba.resize(expected_len, 0);
+				win.cached_frame_rgba.fill(0);
+				recomp.borrow_mut().render_rgba32(&mut win.cached_frame_rgba, cw, ch);
+				blit_rgba32_rect(surf, cr, &win.cached_frame_rgba, cw, ch);
+				win.cached_frame_key = key;
+				win.cached_frame_w = cw;
+				win.cached_frame_h = ch;
+			}
+			return;
+		}
+	}
+
 	match win.app {
 		WasmAppKind::CmdPrompt | WasmAppKind::PowerShell => {
 			let bg = rgba_from_rgb24(win.cmd_bg);
@@ -20976,6 +21429,76 @@ pub unsafe extern "C" fn vibe_native_win_take_host_launch(
 	n as u32
 }
 
+/// Uploads a live RGBA8 client surface (`w * h_px * 4` bytes) from the host real x86 `.exe`
+/// `.vab` co-executor for window `win_id`. Returns `0` on success or `-1` on invalid arguments.
+///
+/// # Safety
+/// `h` must come from `vibe_native_win_create*`; `ptr` must point to `w * h_px * 4` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_native_win_set_exe_surface(
+	h: *mut NativeWinWasm,
+	win_id: u32,
+	ptr: *const u8,
+	w: u32,
+	h_px: u32,
+) -> i32 {
+	let Some(host) = (unsafe { native_win(h) }) else {
+		return -1;
+	};
+	if ptr.is_null() || w == 0 || h_px == 0 {
+		return -1;
+	}
+	let Some(byte_len) = (w as usize)
+		.checked_mul(h_px as usize)
+		.and_then(|px| px.checked_mul(4))
+	else {
+		return -1;
+	};
+	let slice = unsafe { std::slice::from_raw_parts(ptr, byte_len) };
+	if host.set_exe_surface(win_id, w, h_px, slice.to_vec()) {
+		0
+	} else {
+		-1
+	}
+}
+
+/// Clears any uploaded real `.exe` RGBA surface for `win_id` and falls back to lockstep rendering.
+/// Returns `0` on success or `-1` if `win_id` is not found.
+///
+/// # Safety
+/// `h` must come from `vibe_native_win_create*`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_native_win_clear_exe_surface(
+	h: *mut NativeWinWasm,
+	win_id: u32,
+) -> i32 {
+	let Some(host) = (unsafe { native_win(h) }) else {
+		return -1;
+	};
+	if host.clear_exe_surface(win_id) { 0 } else { -1 }
+}
+
+/// Drains pending real-EXE lockstep co-execution events as a UTF-8 JSON array into `out_ptr`
+/// (up to `max_len` bytes) and returns the number of bytes written, or `0` if none.
+///
+/// # Safety
+/// `h` must come from `vibe_native_win_create*`; `out_ptr` must be writable for `max_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_native_win_poll_exe_events(
+	h: *mut NativeWinWasm,
+	out_ptr: *mut u8,
+	max_len: u32,
+) -> u32 {
+	let Some(host) = (unsafe { native_win(h) }) else {
+		return 0;
+	};
+	if out_ptr.is_null() || max_len < 2 {
+		return 0;
+	}
+	let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, max_len as usize) };
+	host.poll_exe_events_into(out) as u32
+}
+
 fn control_panel_edition_for(edition: WindowsEdition) -> ControlPanelEdition {
 	match edition {
 		WindowsEdition::Win31 | WindowsEdition::Win95 => ControlPanelEdition::Win95,
@@ -21468,6 +21991,49 @@ fn blit_rgba32_rect(surf: &mut Surface, dst: Rect, src: &[u8], src_w: u32, src_h
 				continue;
 			}
 			let sidx = ((dy as usize) * (src_w as usize) + (dx as usize)) * 4;
+			if sidx + 3 >= src.len() {
+				continue;
+			}
+			let a = src[sidx + 3];
+			if a == 0 {
+				continue;
+			}
+			let col = Rgba8::new(src[sidx], src[sidx + 1], src[sidx + 2], a);
+			if a == 255 {
+				surf.set_pixel(px, py, col);
+			} else {
+				surf.blend_pixel(px, py, col);
+			}
+		}
+	}
+}
+
+fn blit_rgba32_scaled_rect(surf: &mut Surface, dst: Rect, src: &[u8], src_w: u32, src_h: u32) {
+	if dst.w <= 0 || dst.h <= 0 || src_w == 0 || src_h == 0 {
+		return;
+	}
+	if dst.w as u32 == src_w && dst.h as u32 == src_h {
+		blit_rgba32_rect(surf, dst, src, src_w, src_h);
+		return;
+	}
+	let dst_w = dst.w as u64;
+	let dst_h = dst.h as u64;
+	let sw = src_w as u64;
+	let sh = src_h as u64;
+	for dy in 0..dst.h {
+		let py = dst.y + dy;
+		if py < 0 || py >= surf.height as i32 {
+			continue;
+		}
+		let sy = ((dy as u64 * sh) / dst_h).min(sh - 1) as usize;
+		let row_off = sy * (src_w as usize);
+		for dx in 0..dst.w {
+			let px = dst.x + dx;
+			if px < 0 || px >= surf.width as i32 {
+				continue;
+			}
+			let sx = ((dx as u64 * sw) / dst_w).min(sw - 1) as usize;
+			let sidx = (row_off + sx) * 4;
 			if sidx + 3 >= src.len() {
 				continue;
 			}
@@ -24792,5 +25358,232 @@ mod tests {
 		}
 		host.launch_modern_shell_app_id("devcpp");
 		assert_eq!(host.take_host_launch().as_deref(), Some("vapp-dev-cpp"));
+	}
+
+	#[test]
+	fn real_exe_primary_default_and_open_coexec_event_for_every_app() {
+		let mut host = NativeWinWasm::new(WindowsEdition::WinXp, 1024, 768);
+		let apps = [
+			WasmAppKind::Explorer,
+			WasmAppKind::Notepad,
+			WasmAppKind::Calculator,
+			WasmAppKind::Paint,
+			WasmAppKind::TaskManager,
+			WasmAppKind::WordPad,
+			WasmAppKind::RegEdit,
+			WasmAppKind::CmdPrompt,
+			WasmAppKind::PowerShell,
+			WasmAppKind::ControlPanel,
+			WasmAppKind::DisplayProperties,
+			WasmAppKind::HelpAndSupport,
+			WasmAppKind::InternetExplorer,
+			WasmAppKind::SystemInfo,
+			WasmAppKind::ProgramManager,
+			WasmAppKind::RecompApplet(RecompAppletKind::Winmine),
+		];
+		for app in apps {
+			let wid = host.launch_app(app);
+			let win = host.windows.iter().find(|w| w.id == wid).unwrap();
+			assert!(
+				win.exe_replacement_mode_primary,
+				"expected real_exe_primary default for {:?}",
+				app
+			);
+			assert!(
+				win.recomp_app.is_some(),
+				"expected PE-recomp instance for {:?}",
+				app
+			);
+			assert!(
+				win.vab_bundle_id.is_some(),
+				"expected vab_bundle_id for {:?}",
+				app
+			);
+		}
+		assert!(host.launch("devcpp") > 0);
+		host.render_internal();
+
+		let status_len = host.build_status_json();
+		assert!(status_len > 0);
+		let status: serde_json::Value = serde_json::from_str(&host.status_json).unwrap();
+		let wins = status["windows"].as_array().unwrap();
+		assert_eq!(wins.len(), apps.len() + 1);
+		for w in wins {
+			assert_eq!(w["exeReplacementMode"], "real_exe_primary");
+			assert!(w["activeRenderer"].as_str().is_some());
+			assert!(w["vabBundleId"].as_str().is_some());
+			assert!(w["nativePortTicks"].as_u64().unwrap() >= 1);
+			assert_eq!(w["exeFramesRendered"].as_u64().unwrap(), 0);
+		}
+
+		let events_json = host.poll_exe_events_json();
+		let events: Vec<serde_json::Value> = serde_json::from_str(&events_json).unwrap();
+		assert_eq!(events.len(), apps.len() + 1);
+		for ev in &events {
+			assert_eq!(ev["type"], "open");
+			assert!(ev["winId"].as_u64().unwrap() >= 1);
+			assert!(ev["exe"].as_str().is_some());
+			assert!(ev["bundleId"].as_str().is_some());
+			assert_eq!(ev["edition"], "Windows XP");
+		}
+		assert!(events.iter().any(|ev| ev["exe"] == "devcpp.exe"));
+	}
+
+	#[test]
+	fn real_exe_vab_surface_upload_renders_exact_pixels_and_lockstep_ticks() {
+		let host_ptr = vibe_native_win_create(6, 1024, 768);
+		assert!(!host_ptr.is_null());
+		let host = unsafe { &mut *host_ptr };
+
+		let win_id = host.launch_app(WasmAppKind::Notepad);
+		host.render_internal();
+		host.build_status_json();
+		let before: serde_json::Value = serde_json::from_str(&host.status_json).unwrap();
+		let w_before = before["windows"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.find(|w| w["id"].as_u64() == Some(win_id as u64))
+			.unwrap();
+		assert_eq!(w_before["exeReplacementMode"], "real_exe_primary");
+		assert_eq!(w_before["activeRenderer"], "native_port_recomp_lockstep");
+		assert_eq!(w_before["exeFramesRendered"], 0);
+		let ticks_before = w_before["nativePortTicks"].as_u64().unwrap();
+		assert!(ticks_before >= 1);
+
+		let win = host.windows.iter().find(|w| w.id == win_id).unwrap();
+		let bounds = host.effective_bounds(win);
+		let cr = host.window_chrome_metrics(bounds, win.maximized).client_rect;
+		let sw = cr.w.max(1) as u32;
+		let sh = cr.h.max(1) as u32;
+		let mut surface_rgba = vec![0u8; (sw as usize) * (sh as usize) * 4];
+		for px in surface_rgba.chunks_exact_mut(4) {
+			px[0] = 0x12;
+			px[1] = 0xAB;
+			px[2] = 0xCD;
+			px[3] = 0xFF;
+		}
+
+		let rc = unsafe {
+			vibe_native_win_set_exe_surface(host_ptr, win_id, surface_rgba.as_ptr(), sw, sh)
+		};
+		assert_eq!(rc, 0);
+
+		host.render_internal();
+		host.build_status_json();
+		let after: serde_json::Value = serde_json::from_str(&host.status_json).unwrap();
+		let w_after = after["windows"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.find(|w| w["id"].as_u64() == Some(win_id as u64))
+			.unwrap();
+		assert_eq!(w_after["activeRenderer"], "real_exe_vab");
+		assert_eq!(w_after["exeFramesRendered"], 1);
+		assert!(w_after["nativePortTicks"].as_u64().unwrap() > ticks_before);
+
+		// Verify exact real-EXE RGBA pixels landed inside the window client rect.
+		let sample_x = (cr.x + cr.w / 2) as usize;
+		let sample_y = (cr.y + cr.h / 2) as usize;
+		let fb_idx = (sample_y * host.width as usize + sample_x) * 4;
+		assert_eq!(
+			&host.framebuffer.pixels[fb_idx..fb_idx + 4],
+			&[0x12, 0xAB, 0xCD, 0xFF]
+		);
+
+		// Verify scaled surface upload (different dimensions) also renders exact color.
+		let small_rgba = vec![0xEE, 0x55, 0x22, 0xFF, 0xEE, 0x55, 0x22, 0xFF, 0xEE, 0x55, 0x22, 0xFF, 0xEE, 0x55, 0x22, 0xFF];
+		assert_eq!(
+			unsafe { vibe_native_win_set_exe_surface(host_ptr, win_id, small_rgba.as_ptr(), 2, 2) },
+			0
+		);
+		host.render_internal();
+		assert_eq!(
+			&host.framebuffer.pixels[fb_idx..fb_idx + 4],
+			&[0xEE, 0x55, 0x22, 0xFF]
+		);
+
+		// Clear surface and verify clean fallback to lockstep native port + recomp.
+		assert_eq!(unsafe { vibe_native_win_clear_exe_surface(host_ptr, win_id) }, 0);
+		host.build_status_json();
+		let cleared: serde_json::Value = serde_json::from_str(&host.status_json).unwrap();
+		let w_cleared = cleared["windows"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.find(|w| w["id"].as_u64() == Some(win_id as u64))
+			.unwrap();
+		assert_eq!(w_cleared["activeRenderer"], "native_port_recomp_lockstep");
+
+		unsafe { vibe_native_win_destroy(host_ptr) };
+	}
+
+	#[test]
+	fn real_exe_lockstep_pointer_key_resize_and_close_events() {
+		let host_ptr = vibe_native_win_create(10, 1024, 768);
+		assert!(!host_ptr.is_null());
+		let host = unsafe { &mut *host_ptr };
+
+		let np_id = host.launch_app(WasmAppKind::Notepad);
+		let _ = host.poll_exe_events_json();
+
+		let (cr, orig_bounds) = {
+			let win = host.windows.iter().find(|w| w.id == np_id).unwrap();
+			let bounds = host.effective_bounds(win);
+			(host.window_chrome_metrics(bounds, win.maximized).client_rect, bounds)
+		};
+
+		// Pointer move, down, up inside client area.
+		let cx = cr.x + 40;
+		let cy = cr.y + 40;
+		host.handle_mouse(cx, cy, 0);
+		host.handle_mouse(cx, cy, 1);
+		host.handle_mouse(cx, cy, 0);
+
+		// Key press and release ('a', scancode 0x1E) updates native Notepad AND emits co-exec key events.
+		host.handle_key(0x1E, true);
+		host.handle_key(0x1E, false);
+		let np_win = host.windows.iter().find(|w| w.id == np_id).unwrap();
+		assert!(np_win.lines.iter().any(|l| l.contains('a')));
+
+		// Resize drag on bottom-right corner.
+		let edge_x = orig_bounds.x + orig_bounds.w - 2;
+		let edge_y = orig_bounds.y + orig_bounds.h - 2;
+		host.handle_mouse(edge_x, edge_y, 0);
+		host.handle_mouse(edge_x, edge_y, 1);
+		host.handle_mouse(edge_x + 40, edge_y + 30, 1);
+		host.handle_mouse(edge_x + 40, edge_y + 30, 0);
+
+		// Close via Alt+F4.
+		host.handle_key(0x38, true);
+		host.handle_key(0x3E, true);
+		host.handle_key(0x3E, false);
+		host.handle_key(0x38, false);
+		assert!(host.windows.iter().all(|w| w.id != np_id));
+
+		// Drain via C ABI vibe_native_win_poll_exe_events.
+		let mut out = vec![0u8; 65536];
+		let n = unsafe {
+			vibe_native_win_poll_exe_events(host_ptr, out.as_mut_ptr(), out.len() as u32)
+		} as usize;
+		assert!(n > 2);
+		let json_str = std::str::from_utf8(&out[..n]).unwrap();
+		let events: Vec<serde_json::Value> = serde_json::from_str(json_str).unwrap();
+
+		assert!(events.iter().any(|e| e["type"] == "pointer" && e["action"] == "move" && e["winId"] == np_id));
+		assert!(events.iter().any(|e| e["type"] == "pointer" && e["action"] == "down" && e["winId"] == np_id));
+		assert!(events.iter().any(|e| e["type"] == "pointer" && e["action"] == "up" && e["winId"] == np_id));
+		assert!(events.iter().any(|e| e["type"] == "key" && e["pressed"] == true && e["char"] == "a" && e["winId"] == np_id));
+		assert!(events.iter().any(|e| e["type"] == "key" && e["pressed"] == false && e["winId"] == np_id));
+		assert!(events.iter().any(|e| e["type"] == "resize" && e["winId"] == np_id));
+		assert!(events.iter().any(|e| e["type"] == "close" && e["winId"] == np_id && e["exe"] == "notepad.exe"));
+
+		// Queue is now empty.
+		assert_eq!(
+			unsafe { vibe_native_win_poll_exe_events(host_ptr, out.as_mut_ptr(), out.len() as u32) },
+			0
+		);
+
+		unsafe { vibe_native_win_destroy(host_ptr) };
 	}
 }

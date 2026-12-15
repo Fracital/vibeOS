@@ -253,7 +253,146 @@ fn native_app_to_recomp_id(app: NativeAppKind, edition: WindowsEdition) -> Optio
             Some(RecompAppId::Settings)
         }
         NativeAppKind::DevCpp => Some(RecompAppId::DevCpp),
+        NativeAppKind::Recomp(rid) => Some(rid),
         _ => None,
+    }
+}
+
+/// Maps every `NativeAppKind` that has a backing `RecompAppId` (across all editions),
+/// including shell-hosted apps like Explorer (WinFile), PowerShell, Settings, and Edge.
+#[allow(dead_code)]
+pub fn recomp_app_id_for(app: NativeAppKind, edition: WindowsEdition) -> Option<RecompAppId> {
+    if let Some(rid) = native_app_to_recomp_id(app, edition) {
+        return Some(rid);
+    }
+    match app {
+        NativeAppKind::Explorer => Some(RecompAppId::WinFile),
+        NativeAppKind::PowerShell => Some(RecompAppId::PowerShell),
+        NativeAppKind::InternetExplorer => Some(RecompAppId::Edge),
+        NativeAppKind::DisplaySettings => Some(RecompAppId::Settings),
+        NativeAppKind::CatalogHost(token) => {
+            vibe_win::full_app_catalog::lookup_entry(token, edition_to_recomp_id(edition))
+                .and_then(|entry| entry.recomp_app_id)
+        }
+        _ => None,
+    }
+}
+
+fn recomp_id_title(rid: RecompAppId) -> &'static str {
+    match rid {
+        RecompAppId::Calculator => "Calculator",
+        RecompAppId::Notepad => "Untitled - Notepad",
+        RecompAppId::TaskManager => "Task Manager",
+        RecompAppId::Paint => "Untitled - Paint",
+        RecompAppId::RegEdit => "Registry Editor",
+        RecompAppId::WordPad => "Document - WordPad",
+        RecompAppId::CmdPrompt => "Command Prompt",
+        RecompAppId::PowerShell => "Windows PowerShell",
+        RecompAppId::Settings => "Settings",
+        RecompAppId::Edge => "Microsoft Edge",
+        RecompAppId::Minesweeper => "Minesweeper",
+        RecompAppId::Solitaire => "Solitaire",
+        RecompAppId::FreeCell => "FreeCell",
+        RecompAppId::Spider => "Spider Solitaire",
+        RecompAppId::Hearts => "The Microsoft Hearts Network",
+        RecompAppId::Pinball => "3D Pinball for Windows - Space Cadet",
+        RecompAppId::DxDiag => "DirectX Diagnostic Tool",
+        RecompAppId::CharMap => "Character Map",
+        RecompAppId::Clipbrd => "ClipBook Viewer",
+        RecompAppId::SndVol32 => "Volume Control",
+        RecompAppId::Osk => "On-Screen Keyboard",
+        RecompAppId::MPlay32 => "Media Player",
+        RecompAppId::SnippingTool => "Snipping Tool",
+        RecompAppId::WinVer => "About Windows",
+        RecompAppId::AppWizCpl => "Add or Remove Programs",
+        RecompAppId::MainCpl => "Mouse Properties",
+        RecompAppId::NcpaCpl => "Network Connections",
+        RecompAppId::ServicesMsc => "Services",
+        RecompAppId::MsConfig => "System Configuration Utility",
+        RecompAppId::EventVwr => "Event Viewer",
+        RecompAppId::DiskMgmt => "Disk Management",
+        RecompAppId::IntlCpl => "Regional and Language Options",
+        RecompAppId::PowerCfg => "Power Options Properties",
+        RecompAppId::FirewallCpl => "Windows Firewall",
+        RecompAppId::WinFile => "File Manager",
+        RecompAppId::ProgMan => "Program Manager",
+        RecompAppId::NotepadPlusPlus => "Notepad++",
+        RecompAppId::DevCpp => "Dev-C++",
+        RecompAppId::IdaFree => "IDA Freeware",
+        RecompAppId::WinRar => "WinRAR",
+        RecompAppId::Everything => "Everything",
+        RecompAppId::Foxit => "Foxit Reader",
+        RecompAppId::Audacity => "Audacity",
+        RecompAppId::Blender => "Blender",
+        RecompAppId::Inkscape => "Inkscape",
+        RecompAppId::CaveStory => "Cave Story (Doukutsu Monogatari)",
+        RecompAppId::MilkyTracker => "MilkyTracker",
+        RecompAppId::Freeciv => "Freeciv",
+        RecompAppId::Fasm => "flat assembler",
+        RecompAppId::HyperTrm => "HyperTerminal",
+        RecompAppId::MovieMaker => "Windows Movie Maker",
+        RecompAppId::OutlookExpress => "Outlook Express",
+        RecompAppId::Wmp => "Windows Media Player",
+        RecompAppId::PhotoViewer => "Windows Photo Viewer",
+    }
+}
+
+fn recomp_id_exe_name(rid: RecompAppId) -> &'static str {
+    match rid {
+        RecompAppId::Calculator => "calc.exe",
+        RecompAppId::Notepad => "notepad.exe",
+        RecompAppId::TaskManager => "taskmgr.exe",
+        RecompAppId::Paint => "mspaint.exe",
+        RecompAppId::RegEdit => "regedit.exe",
+        RecompAppId::WordPad => "wordpad.exe",
+        RecompAppId::CmdPrompt => "cmd.exe",
+        RecompAppId::PowerShell => "powershell.exe",
+        RecompAppId::Settings => "SystemSettings.exe",
+        RecompAppId::Edge => "msedge.exe",
+        RecompAppId::Minesweeper => "winmine.exe",
+        RecompAppId::Solitaire => "sol.exe",
+        RecompAppId::FreeCell => "freecell.exe",
+        RecompAppId::Spider => "spider.exe",
+        RecompAppId::Hearts => "mshearts.exe",
+        RecompAppId::Pinball => "pinball.exe",
+        RecompAppId::DxDiag => "dxdiag.exe",
+        RecompAppId::CharMap => "charmap.exe",
+        RecompAppId::Clipbrd => "clipbrd.exe",
+        RecompAppId::SndVol32 => "sndvol32.exe",
+        RecompAppId::Osk => "osk.exe",
+        RecompAppId::MPlay32 => "mplay32.exe",
+        RecompAppId::SnippingTool => "SnippingTool.exe",
+        RecompAppId::WinVer => "winver.exe",
+        RecompAppId::AppWizCpl => "appwiz.cpl",
+        RecompAppId::MainCpl => "main.cpl",
+        RecompAppId::NcpaCpl => "ncpa.cpl",
+        RecompAppId::ServicesMsc => "services.msc",
+        RecompAppId::MsConfig => "msconfig.exe",
+        RecompAppId::EventVwr => "eventvwr.msc",
+        RecompAppId::DiskMgmt => "diskmgmt.msc",
+        RecompAppId::IntlCpl => "intl.cpl",
+        RecompAppId::PowerCfg => "powercfg.cpl",
+        RecompAppId::FirewallCpl => "firewall.cpl",
+        RecompAppId::WinFile => "winfile.exe",
+        RecompAppId::ProgMan => "progman.exe",
+        RecompAppId::NotepadPlusPlus => "notepad++.exe",
+        RecompAppId::DevCpp => "devcpp.exe",
+        RecompAppId::IdaFree => "idag.exe",
+        RecompAppId::WinRar => "WinRAR.exe",
+        RecompAppId::Everything => "Everything.exe",
+        RecompAppId::Foxit => "Foxit Reader.exe",
+        RecompAppId::Audacity => "audacity.exe",
+        RecompAppId::Blender => "Blender.exe",
+        RecompAppId::Inkscape => "inkscape.exe",
+        RecompAppId::CaveStory => "Doukutsu.exe",
+        RecompAppId::MilkyTracker => "MilkyTracker.exe",
+        RecompAppId::Freeciv => "civclient.exe",
+        RecompAppId::Fasm => "FASMW.EXE",
+        RecompAppId::HyperTrm => "hypertrm.exe",
+        RecompAppId::MovieMaker => "moviemk.exe",
+        RecompAppId::OutlookExpress => "msimn.exe",
+        RecompAppId::Wmp => "wmplayer.exe",
+        RecompAppId::PhotoViewer => "PhotoViewer.dll",
     }
 }
 
@@ -423,6 +562,102 @@ fn blit_rgba_buf(surf: &mut Surface, dst: DwmRect, rgba: &[u8], src_w: u32, src_
     }
 }
 
+fn blit_rgba_buf_scaled(surf: &mut Surface, dst: DwmRect, rgba: &[u8], src_w: u32, src_h: u32) {
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    if sw == 0 || sh == 0 || dst.w <= 0 || dst.h <= 0 || rgba.len() < sw * sh * 4 {
+        return;
+    }
+    let dw = dst.w as usize;
+    let dh = dst.h as usize;
+    if sw == dw && sh == dh {
+        blit_rgba_buf(surf, dst, rgba, src_w, src_h);
+        return;
+    }
+    for py in 0..dh {
+        let sy = dst.y + py as i32;
+        if sy < 0 || sy >= surf.height as i32 {
+            continue;
+        }
+        let fy = if dh > 1 {
+            (py as f32) * ((sh.saturating_sub(1)) as f32) / ((dh - 1) as f32)
+        } else {
+            0.0
+        };
+        let y0 = (fy.floor() as usize).min(sh - 1);
+        let y1 = (y0 + 1).min(sh - 1);
+        let wy = fy - y0 as f32;
+        for px in 0..dw {
+            let sx = dst.x + px as i32;
+            if sx < 0 || sx >= surf.width as i32 {
+                continue;
+            }
+            let fx = if dw > 1 {
+                (px as f32) * ((sw.saturating_sub(1)) as f32) / ((dw - 1) as f32)
+            } else {
+                0.0
+            };
+            let x0 = (fx.floor() as usize).min(sw - 1);
+            let x1 = (x0 + 1).min(sw - 1);
+            let wx = fx - x0 as f32;
+
+            let i00 = (y0 * sw + x0) * 4;
+            let i10 = (y0 * sw + x1) * 4;
+            let i01 = (y1 * sw + x0) * 4;
+            let i11 = (y1 * sw + x1) * 4;
+
+            let w00 = (1.0 - wx) * (1.0 - wy);
+            let w10 = wx * (1.0 - wy);
+            let w01 = (1.0 - wx) * wy;
+            let w11 = wx * wy;
+
+            let r = (rgba[i00] as f32 * w00
+                + rgba[i10] as f32 * w10
+                + rgba[i01] as f32 * w01
+                + rgba[i11] as f32 * w11)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let g = (rgba[i00 + 1] as f32 * w00
+                + rgba[i10 + 1] as f32 * w10
+                + rgba[i01 + 1] as f32 * w01
+                + rgba[i11 + 1] as f32 * w11)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let b = (rgba[i00 + 2] as f32 * w00
+                + rgba[i10 + 2] as f32 * w10
+                + rgba[i01 + 2] as f32 * w01
+                + rgba[i11 + 2] as f32 * w11)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let a = (rgba[i00 + 3] as f32 * w00
+                + rgba[i10 + 3] as f32 * w10
+                + rgba[i01 + 3] as f32 * w01
+                + rgba[i11 + 3] as f32 * w11)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+
+            if a == 0 {
+                continue;
+            }
+            if a == 255 {
+                surf.set_pixel(sx, sy, Rgba8::new(r, g, b, 255));
+            } else {
+                let di = ((sy as usize) * (surf.width as usize) + (sx as usize)) * 4;
+                if di + 3 < surf.pixels.len() {
+                    let inv = 255 - a as u32;
+                    let sa = a as u32;
+                    surf.pixels[di] = ((r as u32 * sa + surf.pixels[di] as u32 * inv) / 255) as u8;
+                    surf.pixels[di + 1] =
+                        ((g as u32 * sa + surf.pixels[di + 1] as u32 * inv) / 255) as u8;
+                    surf.pixels[di + 2] =
+                        ((b as u32 * sa + surf.pixels[di + 2] as u32 * inv) / 255) as u8;
+                    surf.pixels[di + 3] = 255;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HelpOpenMode {
     Contents,
@@ -548,6 +783,8 @@ pub enum NativeAppKind {
     TurnOffComputer,
     HelpAndSupport,
     DevCpp,
+    Recomp(RecompAppId),
+    CatalogHost(&'static str),
 }
 
 impl NativeAppKind {
@@ -623,6 +860,8 @@ impl NativeAppKind {
                 _ => "Windows Help",
             },
             Self::DevCpp => "Dev-C++ 4.9.9.2",
+            Self::Recomp(rid) => recomp_id_title(rid),
+            Self::CatalogHost(bundle_id) => bundle_id,
         }
     }
 
@@ -654,6 +893,8 @@ impl NativeAppKind {
             Self::TurnOffComputer => "explorer.exe",
             Self::HelpAndSupport => "helppane.exe",
             Self::DevCpp => "devcpp.exe",
+            Self::Recomp(rid) => recomp_id_exe_name(rid),
+            Self::CatalogHost(bundle_id) => bundle_id,
         }
     }
 
@@ -2926,6 +3167,16 @@ struct NativeWindow {
     turnoff_dlg: Option<Box<TurnOffComputerDialog>>,
     edge_fluent: Option<Box<EdgeFluentApp>>,
     recomp_app: Option<RecompAppInstance>,
+    exe_surface_rgba: Vec<u8>,
+    exe_surface_w: u32,
+    exe_surface_h: u32,
+    #[allow(dead_code)]
+    exe_surface_rev: u64,
+    exe_frames_rendered: u64,
+    native_port_ticks: u64,
+    exe_replacement_primary: bool,
+    #[allow(dead_code)]
+    vab_bundle_id: Option<String>,
     scroll_y: i32,
     scroll_x: i32,
     vscroll_state: WinScrollbarState,
@@ -6650,6 +6901,26 @@ impl NativeWinEngine {
             }
             NativeAppKind::HelpAndSupport => (600, 440),
             NativeAppKind::DevCpp => (820, 560),
+            NativeAppKind::Recomp(rid) => {
+                if let Some(entry) = vibe_win::full_app_catalog::lookup_entry(
+                    recomp_id_exe_name(rid),
+                    edition_to_recomp_id(self.edition),
+                ) {
+                    (entry.default_window_size.0 as i32, entry.default_window_size.1 as i32)
+                } else {
+                    (740, 500)
+                }
+            }
+            NativeAppKind::CatalogHost(bundle_id) => {
+                if let Some(entry) = vibe_win::full_app_catalog::lookup_entry(
+                    bundle_id,
+                    edition_to_recomp_id(self.edition),
+                ) {
+                    (entry.default_window_size.0 as i32, entry.default_window_size.1 as i32)
+                } else {
+                    (760, 520)
+                }
+            }
         };
         let w = dw.min(self.width as i32 - 8).max(240);
         let h = dh.min(work_h - 8).max(156);
@@ -6807,6 +7078,22 @@ impl NativeWinEngine {
             .then(|| Box::new(EdgeFluentApp::new(w, h))),
             recomp_app: native_app_to_recomp_id(app, self.edition)
                 .map(|rid| RecompAppInstance::open(rid, edition_to_recomp_id(self.edition))),
+            exe_surface_rgba: Vec::new(),
+            exe_surface_w: 0,
+            exe_surface_h: 0,
+            exe_surface_rev: 0,
+            exe_frames_rendered: 0,
+            native_port_ticks: 0,
+            exe_replacement_primary: true,
+            vab_bundle_id: vibe_win::full_app_catalog::lookup_entry(
+                app.exe_name(),
+                edition_to_recomp_id(self.edition),
+            )
+            .and_then(|entry| entry.host_bundle_id.map(str::to_string))
+            .or_else(|| match app {
+                NativeAppKind::CatalogHost(bundle_id) => Some(bundle_id.to_string()),
+                _ => None,
+            }),
             scroll_y: 0,
             scroll_x: 0,
             vscroll_state: WinScrollbarState::new(
@@ -6846,6 +7133,99 @@ impl NativeWinEngine {
         if self.focused_win == Some(id) {
             self.focused_win = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
         }
+    }
+
+    /// Uploads a real `.exe` RGBA32 framebuffer for `win_id` to render as the primary
+    /// window client surface while the native port continues ticking in lockstep.
+    #[allow(dead_code)]
+    pub fn set_window_exe_surface(&mut self, win_id: u32, rgba: &[u8], w: u32, h: u32) -> bool {
+        if w == 0 || h == 0 {
+            return false;
+        }
+        let Some(expected) = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)) else {
+            return false;
+        };
+        if rgba.len() != expected {
+            return false;
+        }
+        let Some(win) = self.windows.iter_mut().find(|win| win.id == win_id) else {
+            return false;
+        };
+        win.exe_surface_rgba.clear();
+        win.exe_surface_rgba.extend_from_slice(rgba);
+        win.exe_surface_w = w;
+        win.exe_surface_h = h;
+        win.exe_surface_rev = win.exe_surface_rev.wrapping_add(1);
+        true
+    }
+
+    /// Clears the uploaded real `.exe` RGBA32 surface for `win_id`, falling back to the
+    /// lockstep `recomp_app` / native port renderer until a new frame is uploaded.
+    #[allow(dead_code)]
+    pub fn clear_window_exe_surface(&mut self, win_id: u32) -> bool {
+        let Some(win) = self.windows.iter_mut().find(|win| win.id == win_id) else {
+            return false;
+        };
+        win.exe_surface_rgba.clear();
+        win.exe_surface_w = 0;
+        win.exe_surface_h = 0;
+        win.exe_surface_rev = win.exe_surface_rev.wrapping_add(1);
+        true
+    }
+
+    fn open_recomp_app(
+        &mut self,
+        rid: RecompAppId,
+        catalog_entry: Option<vibe_win::full_app_catalog::FullCatalogEntry>,
+    ) -> u32 {
+        let kind = match rid {
+            RecompAppId::Calculator => NativeAppKind::Calculator,
+            RecompAppId::Notepad => NativeAppKind::Notepad,
+            RecompAppId::TaskManager => NativeAppKind::TaskManager,
+            RecompAppId::Paint => NativeAppKind::Paint,
+            RecompAppId::RegEdit => NativeAppKind::Regedit,
+            RecompAppId::WordPad => NativeAppKind::WordPad,
+            RecompAppId::CmdPrompt => NativeAppKind::CmdPrompt,
+            RecompAppId::PowerShell => NativeAppKind::PowerShell,
+            RecompAppId::Edge => NativeAppKind::InternetExplorer,
+            RecompAppId::CharMap => NativeAppKind::CharMap,
+            RecompAppId::DxDiag => NativeAppKind::DxDiag,
+            RecompAppId::EventVwr => NativeAppKind::EventVwr,
+            RecompAppId::ProgMan => NativeAppKind::ProgramManager,
+            RecompAppId::WinVer => NativeAppKind::AboutWindows,
+            RecompAppId::DevCpp => NativeAppKind::DevCpp,
+            other => NativeAppKind::Recomp(other),
+        };
+        let wid = self.open_app(kind);
+        if let Some(entry) = catalog_entry {
+            if let Some(win) = self.windows.iter_mut().find(|w| w.id == wid) {
+                if matches!(kind, NativeAppKind::Recomp(_)) {
+                    win.title = entry.display_name.to_string();
+                }
+                if let Some(bundle) = entry.host_bundle_id {
+                    win.vab_bundle_id = Some(bundle.to_string());
+                }
+            }
+        }
+        wid
+    }
+
+    fn open_catalog_host_app(
+        &mut self,
+        bundle_id: &'static str,
+        entry: vibe_win::full_app_catalog::FullCatalogEntry,
+    ) -> u32 {
+        let wid = self.open_app(NativeAppKind::CatalogHost(bundle_id));
+        if let Some(win) = self.windows.iter_mut().find(|w| w.id == wid) {
+            win.title = entry.display_name.to_string();
+            win.vab_bundle_id = Some(
+                entry
+                    .host_bundle_id
+                    .unwrap_or(bundle_id)
+                    .to_string(),
+            );
+        }
+        wid
     }
 
     fn dwm_style(&self) -> DwmStyle {
@@ -12514,7 +12894,31 @@ impl NativeWinEngine {
                 self.open_app(NativeAppKind::DevCpp);
                 Some("Dev-C++")
             }
-            _ => None,
+            _ => {
+                let ed_id = edition_to_recomp_id(self.edition);
+                let plan = vibe_win::full_app_catalog::resolve_launch(raw, ed_id)?;
+                match plan.primary {
+                    vibe_win::full_app_catalog::CatalogLaunchDispatch::ShellBuiltin("explorer") => {
+                        self.open_app(NativeAppKind::Explorer);
+                    }
+                    vibe_win::full_app_catalog::CatalogLaunchDispatch::ShellBuiltin("control") => {
+                        self.open_explorer_at(ExplorerLocation::ControlPanel);
+                    }
+                    vibe_win::full_app_catalog::CatalogLaunchDispatch::ShellBuiltin("run") => {
+                        self.open_app(NativeAppKind::RunDialog);
+                    }
+                    vibe_win::full_app_catalog::CatalogLaunchDispatch::ShellBuiltin(_) => {
+                        self.open_app(NativeAppKind::Explorer);
+                    }
+                    vibe_win::full_app_catalog::CatalogLaunchDispatch::Recomp(rid) => {
+                        self.open_recomp_app(rid, Some(plan.entry));
+                    }
+                    vibe_win::full_app_catalog::CatalogLaunchDispatch::HostBundle(bundle_id) => {
+                        self.open_catalog_host_app(bundle_id, plan.entry);
+                    }
+                }
+                Some(plan.entry.display_name)
+            }
         }
     }
 
@@ -13117,6 +13521,11 @@ impl NativeWinEngine {
                 .icon_notepad
                 .as_ref()
                 .or(self.assets.icon_cmd.as_ref()),
+            NativeAppKind::Recomp(_) | NativeAppKind::CatalogHost(_) => self
+                .assets
+                .icon_computer
+                .as_ref()
+                .or(self.assets.icon_cmd.as_ref()),
         }
     }
 
@@ -13162,6 +13571,9 @@ impl NativeWinEngine {
                 self.assets.icon_16(&["computer", "information"])
             }
             NativeAppKind::DevCpp => self.assets.icon_16(&["devcpp", "notepad", "cmd"]),
+            NativeAppKind::Recomp(_) | NativeAppKind::CatalogHost(_) => {
+                self.assets.icon_16(&["computer", "cmd", "notepad"])
+            }
         };
         small.or_else(|| self.sprite_for_app(app))
     }
@@ -13473,6 +13885,8 @@ impl NativeWinEngine {
                 win_idx += 1;
                 continue;
             }
+            self.windows[win_idx].native_port_ticks =
+                self.windows[win_idx].native_port_ticks.wrapping_add(1);
             let win_id = self.windows[win_idx].id;
             let win_app = self.windows[win_idx].app;
             let active = Some(win_id) == focused;
@@ -14124,7 +14538,37 @@ impl NativeWinEngine {
             // Render client area
             let ed = self.edition;
             let ed_id = edition_to_recomp_id(ed);
-            if is_self_framed_edge && b.w > 0 && b.h > 0 {
+            let has_exe_surface = {
+                let w = &self.windows[win_idx];
+                let expected = (w.exe_surface_w as usize)
+                    .checked_mul(w.exe_surface_h as usize)
+                    .and_then(|n| n.checked_mul(4));
+                w.exe_replacement_primary
+                    && w.exe_surface_w > 0
+                    && w.exe_surface_h > 0
+                    && !w.exe_surface_rgba.is_empty()
+                    && expected == Some(w.exe_surface_rgba.len())
+            };
+            let exe_dst = if is_self_framed_edge || is_self_framed_win31_progman {
+                b
+            } else {
+                client
+            };
+            if has_exe_surface && exe_dst.w > 0 && exe_dst.h > 0 {
+                let (ew, eh) = (
+                    self.windows[win_idx].exe_surface_w,
+                    self.windows[win_idx].exe_surface_h,
+                );
+                blit_rgba_buf_scaled(
+                    surf,
+                    exe_dst,
+                    &self.windows[win_idx].exe_surface_rgba,
+                    ew,
+                    eh,
+                );
+                self.windows[win_idx].exe_frames_rendered =
+                    self.windows[win_idx].exe_frames_rendered.wrapping_add(1);
+            } else if is_self_framed_edge && b.w > 0 && b.h > 0 {
                 let _smooth_guard =
                     install_font_smoothing_mode(WindowsFontSmoothingMode::from_edition_id(ed_id));
                 let ew = b.w as u32;
@@ -14589,7 +15033,7 @@ impl NativeWinEngine {
             NativeAppKind::HelpAndSupport => {
                 self.draw_help_and_support_client(surf, win, client);
             }
-            NativeAppKind::DevCpp => {
+            NativeAppKind::DevCpp | NativeAppKind::Recomp(_) | NativeAppKind::CatalogHost(_) => {
                 surf.fill_rect(client, Rgba8::new(240, 240, 240, 255));
                 draw_text_ft(
                     surf,
@@ -14597,7 +15041,7 @@ impl NativeWinEngine {
                     client.y + 12,
                     FontStyle::UiRegular,
                     12.0,
-                    "Dev-C++ 4.9.9.2",
+                    &win.title,
                     Rgba8::new(24, 24, 24, 255),
                     client.right() - 8,
                 );
@@ -31233,5 +31677,126 @@ mod tests {
         let mut autopop_fb = Vec::new();
         w2k.render(&mut autopop_fb);
         assert_eq!(base_fb, autopop_fb, "tooltip must hide after 5000ms autopop");
+    }
+
+    #[test]
+    fn real_exe_replacement_default_and_catalog_launch() {
+        let mut eng = NativeWinEngine::new(WindowsEdition::WinXp);
+        eng.captured_atlas = None;
+
+        // 1. Newly opened windows default to exe_replacement_primary == true.
+        let np_id = eng.open_app(NativeAppKind::Notepad);
+        let calc_id = eng.open_app(NativeAppKind::Calculator);
+        for wid in [np_id, calc_id] {
+            let win = eng.windows.iter().find(|w| w.id == wid).unwrap();
+            assert!(
+                win.exe_replacement_primary,
+                "newly opened window {wid} must default to exe_replacement_primary == true"
+            );
+            assert_eq!(win.exe_frames_rendered, 0);
+            assert_eq!(win.native_port_ticks, 0);
+        }
+
+        // Verify recomp_app_id_for covers shell and catalog NativeAppKinds.
+        assert_eq!(
+            recomp_app_id_for(NativeAppKind::Explorer, WindowsEdition::WinXp),
+            Some(RecompAppId::WinFile)
+        );
+        assert_eq!(
+            recomp_app_id_for(NativeAppKind::PowerShell, WindowsEdition::WinXp),
+            Some(RecompAppId::PowerShell)
+        );
+        assert_eq!(
+            recomp_app_id_for(NativeAppKind::InternetExplorer, WindowsEdition::Win11),
+            Some(RecompAppId::Edge)
+        );
+        assert_eq!(
+            recomp_app_id_for(NativeAppKind::DisplaySettings, WindowsEdition::Win11),
+            Some(RecompAppId::Settings)
+        );
+        assert_eq!(
+            recomp_app_id_for(NativeAppKind::Recomp(RecompAppId::Audacity), WindowsEdition::WinXp),
+            Some(RecompAppId::Audacity)
+        );
+
+        // 2. Upload a real .exe RGBA32 surface to the focused window (calc_id) and verify lockstep rendering.
+        assert!(!eng.set_window_exe_surface(calc_id, &[1, 2, 3], 2, 2));
+        assert!(!eng.set_window_exe_surface(999_999, &[255, 0, 255, 255], 1, 1));
+
+        let surf_w = 16u32;
+        let surf_h = 16u32;
+        let mut exe_rgba = vec![0u8; (surf_w * surf_h * 4) as usize];
+        for px in exe_rgba.chunks_exact_mut(4) {
+            px[0] = 0xD4;
+            px[1] = 0x22;
+            px[2] = 0x99;
+            px[3] = 0xFF;
+        }
+        assert!(eng.set_window_exe_surface(calc_id, &exe_rgba, surf_w, surf_h));
+
+        let mut fb = Vec::new();
+        let (fw, _fh) = eng.render(&mut fb);
+        let calc_win = eng.windows.iter().find(|w| w.id == calc_id).unwrap();
+        assert_eq!(calc_win.exe_frames_rendered, 1);
+        assert_eq!(calc_win.native_port_ticks, 1);
+        assert_eq!(calc_win.exe_surface_rev, 1);
+
+        let (_, _, _, client, _) = eng.window_layout(calc_win.bounds);
+        let sample_x = (client.x + client.w / 2) as usize;
+        let sample_y = (client.y + client.h / 2) as usize;
+        let packed = fb[sample_y * (fw as usize) + sample_x];
+        let r = (packed & 0xFF) as u8;
+        let g = ((packed >> 8) & 0xFF) as u8;
+        let b = ((packed >> 16) & 0xFF) as u8;
+        assert_eq!(
+            (r, g, b),
+            (0xD4, 0x22, 0x99),
+            "framebuffer client pixel must come from the uploaded real .exe surface"
+        );
+
+        // Second render increments both exe_frames_rendered and native_port_ticks in lockstep.
+        eng.render(&mut fb);
+        let calc_win = eng.windows.iter().find(|w| w.id == calc_id).unwrap();
+        assert_eq!(calc_win.exe_frames_rendered, 2);
+        assert_eq!(calc_win.native_port_ticks, 2);
+
+        // Clearing the surface falls back to native/recomp rendering while native_port_ticks still ticks.
+        assert!(eng.clear_window_exe_surface(calc_id));
+        eng.render(&mut fb);
+        let calc_win = eng.windows.iter().find(|w| w.id == calc_id).unwrap();
+        assert_eq!(calc_win.exe_frames_rendered, 2);
+        assert_eq!(calc_win.native_port_ticks, 3);
+
+        // 3. try_launch_named_app launches every requested catalog program cleanly.
+        for name in [
+            "devcpp",
+            "notepad++",
+            "audacity",
+            "services",
+            "diskmgmt",
+            "winmine",
+            "freecell",
+        ] {
+            let before = eng.windows.len();
+            let launched = eng.try_launch_named_app(name);
+            assert!(
+                launched.is_some(),
+                "try_launch_named_app({name:?}) must launch cleanly via full_app_catalog"
+            );
+            assert_eq!(
+                eng.windows.len(),
+                before + 1,
+                "try_launch_named_app({name:?}) must open a window"
+            );
+            let newest = eng.windows.last().unwrap();
+            assert!(
+                newest.exe_replacement_primary,
+                "launched window for {name:?} must default to exe_replacement_primary == true"
+            );
+            assert!(
+                newest.recomp_app.is_some(),
+                "launched window for {name:?} must have a backing recomp_app instance"
+            );
+        }
     }
 }

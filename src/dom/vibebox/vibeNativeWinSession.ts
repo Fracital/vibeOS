@@ -40,6 +40,7 @@ import {
 	type HotResumeAppAllocation,
 	type HotResumeTableSummary,
 } from './winSnapshotResume';
+import { VibeExeCoExecutor } from './vibeExeCoExecutor';
 
 export type WinCursorEraSet = 'nt4' | 'win2k' | 'xp' | 'win7' | 'win81' | 'win10' | 'win11';
 
@@ -139,6 +140,15 @@ interface NativeWinWasmExports {
 		minute: number
 	): number;
 	vibe_native_win_take_host_launch?(handle: number, outPtr: number, maxLen: number): number;
+	vibe_native_win_set_exe_surface?(
+		handle: number,
+		winId: number,
+		ptr: number,
+		width: number,
+		height: number
+	): number;
+	vibe_native_win_clear_exe_surface?(handle: number, winId: number): number;
+	vibe_native_win_poll_exe_events?(handle: number, outPtr: number, maxLen: number): number;
 }
 
 export function nativeWinEditionIdForVm(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 'name'>): number {
@@ -1591,8 +1601,10 @@ export class VibeNativeWinSession implements VmSession {
 	readonly vmId: string;
 	readonly config: VmConfig;
 	readonly engine = 'vibedos' as const;
+	readonly exeReplacementDefault = true;
 
 	private wasm: NativeWinWasmExports | null = null;
+	private readonly exeCoExecutor: VibeExeCoExecutor;
 	private handle = 0;
 	private callbacks: VmSessionCallbacks = {};
 	private container: HTMLElement | null = null;
@@ -1680,6 +1692,16 @@ export class VibeNativeWinSession implements VmSession {
 			this.cursorEraSet === 'win10' ||
 			this.cursorEraSet === 'win11';
 		this.cursor = new RustCursor(() => this.canvas, true, isAeroEra, false);
+		this.exeCoExecutor = new VibeExeCoExecutor({
+			enabled: this.exeReplacementDefault,
+			edition: iconSlugForEdition(this.editionId),
+			onSurface: (winId, rgba, w, h) => this.pushExeSurface(winId, rgba, w, h),
+			onClearSurface: (winId) => this.clearExeSurface(winId),
+		});
+	}
+
+	getExeCoExecutor(): VibeExeCoExecutor {
+		return this.exeCoExecutor;
 	}
 
 	getActiveEngine(): 'native' {
@@ -2084,6 +2106,7 @@ export class VibeNativeWinSession implements VmSession {
 				if (this.wasm.vibe_native_win_tick(this.handle, dt) !== 0) {
 					this.paintFrame(false);
 				}
+				this.pollExeCoExecEvents();
 			}
 			this.scheduleLoop();
 		});
@@ -2447,6 +2470,96 @@ export class VibeNativeWinSession implements VmSession {
 		}
 		if (appId) {
 			this.launchHostBridgeApp(appId);
+		}
+	}
+
+	private pushExeSurface(winId: number, rgba: Uint8Array, width: number, height: number): void {
+		const wasm = this.wasm;
+		const handle = this.handle;
+		if (
+			this.destroyed ||
+			!wasm ||
+			!handle ||
+			typeof wasm.vibe_native_win_set_exe_surface !== 'function' ||
+			typeof wasm.vibe_alloc !== 'function'
+		) {
+			return;
+		}
+		if (width <= 0 || height <= 0) return;
+		const byteLen = width * height * 4;
+		if (rgba.byteLength < byteLen) return;
+		const ptr = wasm.vibe_alloc(byteLen);
+		if (!ptr) return;
+		try {
+			new Uint8Array(wasm.memory.buffer, ptr, byteLen).set(
+				rgba.byteLength === byteLen ? rgba : rgba.subarray(0, byteLen)
+			);
+			wasm.vibe_native_win_set_exe_surface(handle, winId, ptr, width, height);
+			if (this.running) {
+				this.schedulePaint();
+			} else {
+				this.paintFrame(false);
+			}
+		} catch {
+			// Ignore surface upload errors if WASM memory was torn down.
+		} finally {
+			try {
+				wasm.vibe_free(ptr, byteLen);
+			} catch {
+				// Ignore free errors if WASM instance was torn down.
+			}
+		}
+	}
+
+	private clearExeSurface(winId: number): void {
+		const wasm = this.wasm;
+		const handle = this.handle;
+		if (this.destroyed || !wasm || !handle || typeof wasm.vibe_native_win_clear_exe_surface !== 'function') {
+			return;
+		}
+		try {
+			wasm.vibe_native_win_clear_exe_surface(handle, winId);
+			if (this.running) {
+				this.schedulePaint();
+			}
+		} catch {
+			// Ignore surface clear errors if WASM instance was torn down.
+		}
+	}
+
+	private pollExeCoExecEvents(): void {
+		const wasm = this.wasm;
+		const handle = this.handle;
+		if (
+			this.destroyed ||
+			!wasm ||
+			!handle ||
+			typeof wasm.vibe_native_win_poll_exe_events !== 'function' ||
+			typeof wasm.vibe_alloc !== 'function'
+		) {
+			return;
+		}
+		const maxLen = 32768;
+		const ptr = wasm.vibe_alloc(maxLen);
+		if (!ptr) return;
+		let eventsJson = '';
+		try {
+			const n = wasm.vibe_native_win_poll_exe_events(handle, ptr, maxLen) | 0;
+			if (n > 0) {
+				const bytes = new Uint8Array(wasm.memory.buffer, ptr, Math.min(n, maxLen));
+				eventsJson = this.statusDecoder.decode(bytes);
+			}
+		} catch {
+			eventsJson = '';
+		} finally {
+			try {
+				wasm.vibe_free(ptr, maxLen);
+			} catch {
+				// Ignore free errors if WASM instance was torn down.
+			}
+		}
+		if (eventsJson) {
+			this.exeCoExecutor.pollAndProcess(eventsJson);
 		}
 	}
 
@@ -2839,6 +2952,7 @@ export class VibeNativeWinSession implements VmSession {
 			}
 			if (dirty) this.paintFrame(false);
 			this.pollHostLaunch();
+			this.pollExeCoExecEvents();
 		};
 		const keydown = (ev: KeyboardEvent): void => {
 			if (!isKeyTargetActive(ev)) return;
@@ -2912,6 +3026,7 @@ export class VibeNativeWinSession implements VmSession {
 				this.syncWallpaperPreset();
 				this.syncWasmVolume();
 				this.pollHostLaunch();
+				this.pollExeCoExecEvents();
 			}
 			if (dirty && allowPaint) {
 				this.paintFrame(false);
@@ -3075,6 +3190,7 @@ export class VibeNativeWinSession implements VmSession {
 				if (this.wasm.vibe_native_win_wheel(this.handle, notches) !== 0) {
 					this.paintFrame(false);
 				}
+				this.pollExeCoExecEvents();
 			}
 		};
 		const onContext = (ev: Event): void => ev.preventDefault();
@@ -3170,6 +3286,7 @@ export class VibeNativeWinSession implements VmSession {
 			this.paintRafId = 0;
 		}
 		this.flushGuestPersistence();
+		this.exeCoExecutor.dispose();
 		this.clearAudioShutdownDisposeTimer();
 		if (wasRunning && !this.audioMuted) {
 			this.playSystemSound('shutdown');
@@ -3217,6 +3334,8 @@ export class VibeNativeWinSession implements VmSession {
 		this.cancelPendingMove();
 		this.buttons = 0;
 		this.keyTracker.releaseAll();
+		this.exeCoExecutor.setEnabled(false);
+		this.exeCoExecutor.setEnabled(this.exeReplacementDefault);
 		if (!this.wasm || !this.handle) return;
 		try {
 			const editionId = nativeWinEditionIdForVm(this.config);
@@ -3306,6 +3425,7 @@ export class VibeNativeWinSession implements VmSession {
 		}
 		if (dirty) this.paintFrame(false);
 		this.pollHostLaunch();
+		this.pollExeCoExecEvents();
 	}
 
 	async sendText(text: string): Promise<void> {
@@ -3345,6 +3465,7 @@ export class VibeNativeWinSession implements VmSession {
 			}
 			this.paintFrame(false);
 			this.pollHostLaunch();
+			this.pollExeCoExecEvents();
 			this.playSystemSound(pid >= 0 ? 'menuPopup' : 'exclamation');
 			return pid;
 		} catch {
@@ -3450,6 +3571,7 @@ export class VibeNativeWinSession implements VmSession {
 				this.canvas.height = actualH;
 			}
 			this.paintFrame(true, false);
+			this.pollExeCoExecEvents();
 			this.callbacks.onScreenSize?.(actualW, actualH, true);
 		}
 	}
@@ -3533,6 +3655,7 @@ export class VibeNativeWinSession implements VmSession {
 		this.startupChimePending = false;
 		this.clearAudioShutdownDisposeTimer();
 		this.flushGuestPersistence();
+		this.exeCoExecutor.dispose();
 		this.systemAudio.dispose();
 		this.unregisterReplayVerifier();
 		this.cancelPendingMove();

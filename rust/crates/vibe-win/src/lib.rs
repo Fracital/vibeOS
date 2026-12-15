@@ -84,6 +84,8 @@ pub mod dwm_api;
 pub mod dwm_exact;
 pub mod enterprise_mgmt;
 pub mod exe_hwnd_draw_parity;
+pub mod exe_replacement_engine;
+pub mod exe_sync_bugcheck;
 pub mod ported;
 pub mod recomp;
 pub mod explorer_classic;

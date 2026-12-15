@@ -1,0 +1,355 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.')) {
+			const parentDir = context.parentURL ? dirname(fileURLToPath(context.parentURL)) : process.cwd();
+			if (specifier.endsWith('.js')) {
+				const tsPath = resolve(parentDir, specifier.slice(0, -3) + '.ts');
+				if (existsSync(tsPath)) {
+					return next(specifier.slice(0, -3) + '.ts', context);
+				}
+			}
+			if (!/\.[a-z]+$/i.test(specifier)) {
+				const tsPath = resolve(parentDir, specifier + '.ts');
+				if (existsSync(tsPath)) {
+					return next(specifier + '.ts', context);
+				}
+				const indexTsPath = resolve(parentDir, specifier, 'index.ts');
+				if (existsSync(indexTsPath)) {
+					return next(specifier + '/index.ts', context);
+				}
+			}
+		}
+		return next(specifier, context);
+	},
+	load(url, context, next) {
+		if (url.split('?')[0].endsWith('.css')) {
+			return { format: 'module', shortCircuit: true, source: 'export default "";' };
+		}
+		return next(url, context);
+	},
+});
+
+globalThis.window ??= globalThis;
+globalThis.document ??= { createElement: () => ({}), addEventListener: () => {}, removeEventListener: () => {} };
+
+const {
+	VibeExeCoExecutor,
+	resolveExeBundle,
+	parseCoExecEventsJson,
+} = await import('./vibeExeCoExecutor.ts');
+const { VibeNativeWinSession } = await import('./vibeNativeWinSession.ts');
+
+const publicDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../public');
+const realBundleIndex = JSON.parse(readFileSync(join(publicDir, 'app-bundles', 'index.json'), 'utf8'));
+
+test('VibeExeCoExecutor and VibeNativeWinSession enable real-EXE co-execution by default', () => {
+	const coExec = new VibeExeCoExecutor({
+		onSurface: () => {},
+		loadBundleIndex: async () => realBundleIndex,
+	});
+	assert.equal(coExec.enabled, true);
+	assert.equal(coExec.exeReplacementDefault, true);
+	assert.equal(coExec.getActiveSessions().size, 0);
+	coExec.dispose();
+
+	const session = new VibeNativeWinSession({
+		id: 'test-coexec-default',
+		name: 'Windows XP',
+		presetKey: 'vibedos-winxp',
+		osFamily: 'winxp',
+		memoryMb: 512,
+		cpuCount: 2,
+		audioEnabled: false,
+	});
+	assert.equal(session.exeReplacementDefault, true);
+	assert.equal(session.getExeCoExecutor().enabled, true);
+	assert.equal(session.getExeCoExecutor().exeReplacementDefault, true);
+});
+
+test('resolveExeBundle resolves real .vab bundles for inbox and 3rd-party EXEs with edition fallbacks', () => {
+	const targets = [
+		{ exe: 'notepad.exe', edition: 'winxp', expectMatch: /notepad@/ },
+		{ exe: 'notepad.exe', edition: 'win10', expectMatch: /^win10-notepad@win10$/ },
+		{ exe: 'calc.exe', edition: 'winxp', expectMatch: /calc@/ },
+		{ exe: 'calc.exe', edition: 'win7', expectMatch: /^win7-calc@win7$/ },
+		{ exe: 'mspaint.exe', edition: 'winxp', expectMatch: /mspaint@winxp$/ },
+		{ exe: 'taskmgr.exe', edition: 'winxp', expectMatch: /taskmgr@winxp$/ },
+		{ exe: 'devcpp.exe', edition: 'winxp', expectMatch: /^vapp-dev-cpp@win2k$/ },
+		{ exe: 'notepad++.exe', edition: 'winxp', expectMatch: /^vapp-notepadpp@win2k$/ },
+		{ exe: 'audacity.exe', edition: 'winxp', expectMatch: /^vapp-audacity@win2k$/ },
+		{ exe: 'winmine.exe', edition: 'winxp', expectMatch: /winmine@winxp$/ },
+	];
+
+	for (const tc of targets) {
+		const resolved = resolveExeBundle(tc.exe, undefined, tc.edition, realBundleIndex);
+		assert.ok(resolved, `expected real .vab bundle for ${tc.exe} (${tc.edition})`);
+		assert.match(
+			resolved.bundleKey,
+			tc.expectMatch,
+			`unexpected bundle key ${resolved.bundleKey} for ${tc.exe} (${tc.edition})`
+		);
+		assert.ok(resolved.entry.url.endsWith('.vab'), `expected .vab URL for ${resolved.bundleKey}`);
+		const diskPath = join(publicDir, resolved.entry.url.replace(/^\/+/, ''));
+		assert.equal(existsSync(diskPath), true, `missing .vab file on disk: ${diskPath}`);
+	}
+
+	// Explicit bundleId takes precedence.
+	const explicit = resolveExeBundle('notepad.exe', 'win7-notepad@win7', 'winxp', realBundleIndex);
+	assert.equal(explicit?.bundleKey, 'win7-notepad@win7');
+
+	// Full Windows path normalization works.
+	const fullPath = resolveExeBundle('C:\\WINDOWS\\system32\\MSPAINT.EXE', undefined, 'win10', realBundleIndex);
+	assert.ok(fullPath);
+	assert.match(fullPath.bundleKey, /mspaint@winxp$/);
+});
+
+test('lockstep open -> frame callback -> setExeSurface -> pointer/key/resize forwarding -> close cleanup', async () => {
+	const surfaces = [];
+	const cleared = [];
+	const spawned = [];
+
+	let releaseBoot = null;
+	const bootGate = new Promise((resolve) => {
+		releaseBoot = resolve;
+	});
+
+	const executor = new VibeExeCoExecutor({
+		edition: 'winxp',
+		loadBundleIndex: async () => realBundleIndex,
+		onSurface: (winId, rgba, width, height) => {
+			surfaces.push({ winId, width, height, byteLength: rgba.byteLength, firstPixel: Array.from(rgba.slice(0, 4)) });
+		},
+		onClearSurface: (winId) => {
+			cleared.push(winId);
+		},
+		spawnBackend: async (req) => {
+			await bootGate;
+			const pointerLog = [];
+			const keyLog = [];
+			const resizeLog = [];
+			let disposed = false;
+
+			const record = {
+				req,
+				pointerLog,
+				keyLog,
+				resizeLog,
+				isDisposed: () => disposed,
+				emitFrame: (w, h, rgbaFill) => {
+					const rgba = new Uint8Array(w * h * 4);
+					for (let i = 0; i < rgba.length; i += 4) {
+						rgba[i] = rgbaFill[0];
+						rgba[i + 1] = rgbaFill[1];
+						rgba[i + 2] = rgbaFill[2];
+						rgba[i + 3] = rgbaFill[3];
+					}
+					req.onFrame(rgba, w, h);
+				},
+			};
+			spawned.push(record);
+
+			return {
+				sendPointer: (ev) => pointerLog.push(ev),
+				sendKey: (ev) => keyLog.push(ev),
+				resize: (width, height) => resizeLog.push({ width, height }),
+				dispose: () => {
+					disposed = true;
+				},
+			};
+		},
+	});
+
+	// Poll open + early pointer event (buffered while async boot is in flight).
+	const initialCount = executor.pollAndProcess(
+		JSON.stringify([
+			{ type: 'open', win_id: 7, exe: 'devcpp.exe', edition: 'winxp', width: 640, height: 480 },
+			{ type: 'pointer', win_id: 7, kind: 'move', x: 12, y: 34, buttons: 0 },
+		])
+	);
+	assert.equal(initialCount, 2);
+	assert.equal(executor.getActiveSessions().size, 1);
+
+	// Complete async boot and flush microtasks.
+	releaseBoot();
+	await new Promise((r) => setTimeout(r, 10));
+
+	assert.equal(spawned.length, 1);
+	assert.equal(spawned[0].req.resolved.bundleKey, 'vapp-dev-cpp@win2k');
+	// Buffered early pointer event was replayed in lockstep once booted.
+	assert.equal(spawned[0].pointerLog.length, 1);
+	assert.deepEqual(
+		{ x: spawned[0].pointerLog[0].x, y: spawned[0].pointerLog[0].y, kind: spawned[0].pointerLog[0].kind },
+		{ x: 12, y: 34, kind: 'move' }
+	);
+
+	// Emit a real .exe GDI framebuffer frame -> triggers onSurface(winId, rgba, w, h).
+	spawned[0].emitFrame(4, 3, [0x11, 0x22, 0x33, 0xff]);
+	assert.equal(surfaces.length, 1);
+	assert.deepEqual(surfaces[0], {
+		winId: 7,
+		width: 4,
+		height: 3,
+		byteLength: 48,
+		firstPixel: [0x11, 0x22, 0x33, 0xff],
+	});
+	assert.equal(executor.getSession(7)?.framesReceived, 1);
+	assert.equal(executor.getSession(7)?.status, 'running');
+
+	// Forward live pointer, key, and resize events in lockstep.
+	const liveCount = executor.pollAndProcess(
+		JSON.stringify({
+			events: [
+				{ type: 'pointer', winId: 7, kind: 'ldown', x: 100, y: 80, buttons: 1 },
+				{ type: 'key', winId: 7, kind: 'down', keyCode: 0x41, pressed: true },
+				{ type: 'resize', winId: 7, width: 800, height: 600 },
+			],
+		})
+	);
+	assert.equal(liveCount, 3);
+	assert.equal(spawned[0].pointerLog.length, 2);
+	assert.equal(spawned[0].keyLog.length, 1);
+	assert.equal(spawned[0].keyLog[0].keyCode, 0x41);
+	assert.deepEqual(spawned[0].resizeLog, [{ width: 800, height: 600 }]);
+
+	// Close deterministically disposes the backend, clears surface, and removes session.
+	assert.equal(executor.pollAndProcess(JSON.stringify([{ type: 'close', winId: 7 }])), 1);
+	assert.equal(spawned[0].isDisposed(), true);
+	assert.deepEqual(cleared, [7]);
+	assert.equal(executor.getActiveSessions().size, 0);
+
+	// Late frames after close are ignored.
+	spawned[0].emitFrame(4, 3, [0xff, 0x00, 0x00, 0xff]);
+	assert.equal(surfaces.length, 1);
+
+	executor.dispose();
+});
+
+test('VibeNativeWinSession wires WASM poll_exe_events and set_exe_surface into repaint and disposes on stop/destroy', async () => {
+	const session = new VibeNativeWinSession({
+		id: 'test-wasm-coexec',
+		name: 'Windows XP',
+		presetKey: 'vibedos-winxp',
+		osFamily: 'winxp',
+		memoryMb: 512,
+		cpuCount: 2,
+		audioEnabled: false,
+	});
+
+	const mem = new WebAssembly.Memory({ initial: 64 });
+	let allocCursor = 1024;
+	const setSurfaceCalls = [];
+	const clearSurfaceCalls = [];
+	let renderCalls = 0;
+	let putImageCalls = 0;
+	let pendingEventsJson = JSON.stringify([{ type: 'open', winId: 3, exe: 'notepad.exe', edition: 'winxp' }]);
+
+	const prevImageData = globalThis.ImageData;
+	globalThis.ImageData = class FakeImageData {
+		constructor(data, width, height) {
+			this.data = data;
+			this.width = width;
+			this.height = height;
+		}
+	};
+
+	try {
+		session.wasm = {
+			memory: mem,
+			vibe_alloc: (len) => {
+				const ptr = allocCursor;
+				allocCursor += Math.max(16, (len + 15) & ~15);
+				return ptr;
+			},
+			vibe_free: () => {},
+			vibe_native_win_width: () => 320,
+			vibe_native_win_height: () => 240,
+			vibe_native_win_render: () => {
+				renderCalls++;
+				return 16;
+			},
+			vibe_native_win_launch: () => 101,
+			vibe_native_win_destroy: () => {},
+			vibe_native_win_poll_exe_events: (_h, outPtr, maxLen) => {
+				if (!pendingEventsJson) return 0;
+				const enc = new TextEncoder().encode(pendingEventsJson);
+				pendingEventsJson = '';
+				const n = Math.min(enc.byteLength, maxLen);
+				new Uint8Array(mem.buffer, outPtr, n).set(enc.subarray(0, n));
+				return n;
+			},
+			vibe_native_win_set_exe_surface: (_h, winId, ptr, w, h) => {
+				const slice = new Uint8Array(mem.buffer, ptr, w * h * 4).slice();
+				setSurfaceCalls.push({ winId, w, h, firstPixel: Array.from(slice.slice(0, 4)) });
+				return 0;
+			},
+			vibe_native_win_clear_exe_surface: (_h, winId) => {
+				clearSurfaceCalls.push(winId);
+				return 0;
+			},
+		};
+		session.handle = 1;
+		session.canvas = { width: 320, height: 240 };
+		session.ctx = {
+			putImageData: () => {
+				putImageCalls++;
+			},
+		};
+
+		// Inject a deterministic co-exec backend onto the session's default exeCoExecutor.
+		let emitFrame = null;
+		let backendDisposed = false;
+		const coExec = session.getExeCoExecutor();
+		coExec.loadBundleIndexFn = async () => realBundleIndex;
+		coExec.spawnBackendFn = async (req) => {
+			emitFrame = (rgba, w, h) => req.onFrame(rgba, w, h);
+			return {
+				sendPointer: () => {},
+				sendKey: () => {},
+				resize: () => {},
+				dispose: () => {
+					backendDisposed = true;
+				},
+			};
+		};
+
+		const pid = await session.launchNativeCommand('notepad.exe');
+		assert.equal(pid, 101);
+		await new Promise((r) => setTimeout(r, 10));
+
+		assert.equal(typeof emitFrame, 'function');
+		const frame = new Uint8Array(2 * 2 * 4);
+		frame.set([0xde, 0xad, 0xbe, 0xff], 0);
+		emitFrame(frame, 2, 2);
+
+		assert.equal(setSurfaceCalls.length, 1);
+		assert.deepEqual(setSurfaceCalls[0], {
+			winId: 3,
+			w: 2,
+			h: 2,
+			firstPixel: [0xde, 0xad, 0xbe, 0xff],
+		});
+		assert.ok(renderCalls >= 2, 'expected repaint after setExeSurface');
+		assert.ok(putImageCalls >= 2, 'expected canvas putImageData after setExeSurface');
+
+		await session.stop();
+		assert.equal(backendDisposed, true);
+		assert.deepEqual(clearSurfaceCalls, [3]);
+		assert.equal(coExec.getActiveSessions().size, 0);
+	} finally {
+		globalThis.ImageData = prevImageData;
+	}
+});
+
+test('parseCoExecEventsJson handles malformed input gracefully', () => {
+	assert.deepEqual(parseCoExecEventsJson(''), []);
+	assert.deepEqual(parseCoExecEventsJson(null), []);
+	assert.deepEqual(parseCoExecEventsJson('{not json'), []);
+	assert.deepEqual(parseCoExecEventsJson('[{"type":"unknown","winId":1}]'), []);
+});
