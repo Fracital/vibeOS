@@ -16,8 +16,9 @@ pub mod layout;
 pub mod render;
 
 pub use layout::{
-    clamp_root_popup, compute_menu_layout, place_submenu_popup, HitTarget, MenuLayout,
-    MenuMetrics, QuickActionLayout, RowLayout,
+    clamp_root_popup, clamp_root_popup_in_work_area, compute_menu_layout, place_submenu_popup,
+    place_submenu_popup_in_work_area, HitTarget, MenuLayout, MenuMetrics, QuickActionLayout,
+    RowLayout,
 };
 pub use render::{
     render_context_menu_rgba32, render_context_menu_to_vec, verify_theme_wcag_contrast,
@@ -2301,6 +2302,7 @@ pub struct ContextMenuState {
     pub open: bool,
     pub screen_w: i32,
     pub screen_h: i32,
+    pub work_area: Rect,
     pub levels: Vec<OpenMenuLevel>,
     pub submenu_open_delay_ms: u32,
     pub submenu_close_delay_ms: u32,
@@ -2316,6 +2318,7 @@ impl ContextMenuState {
             open: false,
             screen_w: 1280,
             screen_h: 720,
+            work_area: Rect::new(0, 0, 1280, 720),
             levels: Vec::new(),
             submenu_open_delay_ms: 220,
             submenu_close_delay_ms: 300,
@@ -2334,15 +2337,31 @@ impl ContextMenuState {
 
     /// Opens the root menu at `(x, y)` clamped inside `(screen_w, screen_h)`.
     pub fn open_at(&mut self, x: i32, y: i32, screen_w: i32, screen_h: i32) {
-        self.screen_w = screen_w.max(1);
-        self.screen_h = screen_h.max(1);
+        let sw = screen_w.max(1);
+        let sh = screen_h.max(1);
+        self.open_at_in_work_area(x, y, Rect::new(0, 0, sw, sh));
+    }
+
+    /// Opens the root menu at `(x, y)` strictly clamped and edge-flipped inside
+    /// `work_area` (viewport minus taskbar) so neither the root menu nor any
+    /// cascaded submenu clips offscreen or overlaps the taskbar.
+    pub fn open_at_in_work_area(&mut self, x: i32, y: i32, work_area: Rect) {
+        let wa = Rect::new(
+            work_area.x,
+            work_area.y,
+            work_area.w.max(1),
+            work_area.h.max(1),
+        );
+        self.work_area = wa;
+        self.screen_w = wa.right().max(1);
+        self.screen_h = wa.bottom().max(1);
         let quick_actions = if self.era.is_win11() {
             self.model.quick_actions.as_slice()
         } else {
             &[]
         };
         let layout = compute_menu_layout(self.era, quick_actions, &self.model.items);
-        let rect = clamp_root_popup(x, y, layout.width, layout.height, self.screen_w, self.screen_h);
+        let rect = clamp_root_popup_in_work_area(x, y, layout.width, layout.height, wa);
         self.levels.clear();
         self.levels.push(OpenMenuLevel {
             rect,
@@ -2747,13 +2766,12 @@ impl ContextMenuState {
         };
 
         let sub_layout = compute_menu_layout(self.era, &[], &children);
-        let sub_rect = place_submenu_popup(
+        let sub_rect = place_submenu_popup_in_work_area(
             parent_rect,
             row_rect,
             sub_layout.width,
             sub_layout.height,
-            self.screen_w,
-            self.screen_h,
+            self.work_area,
             self.era,
         );
 

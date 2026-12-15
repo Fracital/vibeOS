@@ -256,11 +256,11 @@ impl MenuLayout {
     }
 }
 
-fn measure_text_px(text: &str, glyph_advance: i32) -> i32 {
+fn measure_text_px(text: &str, glyph_advance: i32, bold: bool) -> i32 {
     if crate::ported::text_render::has_host_text_renderer() {
         crate::ported::text_render::measure_text_px(
             text,
-            crate::ported::text_render::TextStyle::regular(11.0),
+            crate::ported::text_render::TextStyle::new(11.0, bold, false, false),
         )
     } else {
         (text.chars().count() as i32) * glyph_advance
@@ -292,18 +292,23 @@ pub fn compute_menu_layout(
             continue;
         }
         let display_label = super::parse_mnemonic(&item.label).display_text;
-        let label_w = measure_text_px(&display_label, m.glyph_advance);
+        let label_w = measure_text_px(&display_label, m.glyph_advance, item.default_bold);
         let shortcut_w = item
             .shortcut
             .as_deref()
-            .map(|s| m.shortcut_gap + measure_text_px(s, m.glyph_advance))
+            .map(|s| m.shortcut_gap + measure_text_px(s, m.glyph_advance, false))
             .unwrap_or(0);
+        let trailing_w = if item.is_submenu() {
+            m.chevron_gutter_w + m.right_text_padding
+        } else {
+            m.right_text_padding
+        };
         let row_w = m.row_inset_x * 2
             + m.icon_gutter_w
+            + 4
             + label_w
             + shortcut_w
-            + m.chevron_gutter_w
-            + m.right_text_padding;
+            + trailing_w;
         if row_w > content_w {
             content_w = row_w;
         }
@@ -408,6 +413,51 @@ pub fn compute_menu_layout(
     }
 }
 
+/// Clamps the root popup at `(x, y)` inside `work_area`, flipping left or
+/// upward when it would overflow the right or bottom edge so the menu never
+/// clips offscreen or overlaps a taskbar on any edge.
+pub fn clamp_root_popup_in_work_area(
+    x: i32,
+    y: i32,
+    menu_w: i32,
+    menu_h: i32,
+    work_area: Rect,
+) -> Rect {
+    let min_x = work_area.x;
+    let min_y = work_area.y;
+    let max_x = work_area.right();
+    let max_y = work_area.bottom();
+
+    let mut px = x;
+    let mut py = y;
+
+    if px + menu_w > max_x {
+        let flipped = x - menu_w;
+        px = if flipped >= min_x && flipped + menu_w <= max_x {
+            flipped
+        } else {
+            (max_x - menu_w).max(min_x)
+        };
+    }
+    if px < min_x {
+        px = min_x;
+    }
+
+    if py + menu_h > max_y {
+        let flipped = y - menu_h;
+        py = if flipped >= min_y && flipped + menu_h <= max_y {
+            flipped
+        } else {
+            (max_y - menu_h).max(min_y)
+        };
+    }
+    if py < min_y {
+        py = min_y;
+    }
+
+    Rect::new(px, py, menu_w, menu_h)
+}
+
 /// Clamps the root popup at `(x, y)` inside `(screen_w, screen_h)`, flipping
 /// left or upward when it would overflow the right or bottom edge.
 pub fn clamp_root_popup(
@@ -418,34 +468,55 @@ pub fn clamp_root_popup(
     screen_w: i32,
     screen_h: i32,
 ) -> Rect {
-    let mut px = x;
-    let mut py = y;
+    clamp_root_popup_in_work_area(x, y, menu_w, menu_h, Rect::new(0, 0, screen_w, screen_h))
+}
 
-    if px + menu_w > screen_w {
-        let flipped = x - menu_w;
-        px = if flipped >= 0 {
-            flipped
+/// Positions a cascading submenu adjacent to its parent item row inside
+/// `work_area`, flipping left on right-edge overflow and upward on bottom-edge
+/// overflow so the submenu never clips offscreen or overlaps the taskbar.
+pub fn place_submenu_popup_in_work_area(
+    parent_rect: Rect,
+    item_rect: Rect,
+    sub_w: i32,
+    sub_h: i32,
+    work_area: Rect,
+    era: MenuEra,
+) -> Rect {
+    let m = MenuMetrics::for_era(era);
+    let min_x = work_area.x;
+    let min_y = work_area.y;
+    let max_x = work_area.right();
+    let max_y = work_area.bottom();
+
+    let right_x = parent_rect.right() - m.submenu_overlap_x;
+    let mut px = if right_x + sub_w <= max_x {
+        right_x
+    } else {
+        let left_x = parent_rect.x - sub_w + m.submenu_overlap_x;
+        if left_x >= min_x {
+            left_x
         } else {
-            (screen_w - menu_w).max(0)
+            (max_x - sub_w).max(min_x)
+        }
+    };
+    if px < min_x {
+        px = min_x;
+    }
+
+    let mut py = item_rect.y - m.padding_y;
+    if py + sub_h > max_y {
+        let flipped_up = item_rect.bottom() + m.padding_y - sub_h;
+        py = if flipped_up >= min_y {
+            flipped_up
+        } else {
+            (max_y - sub_h).max(min_y)
         };
     }
-    if px < 0 {
-        px = 0;
+    if py < min_y {
+        py = min_y;
     }
 
-    if py + menu_h > screen_h {
-        let flipped = y - menu_h;
-        py = if flipped >= 0 {
-            flipped
-        } else {
-            (screen_h - menu_h).max(0)
-        };
-    }
-    if py < 0 {
-        py = 0;
-    }
-
-    Rect::new(px, py, menu_w, menu_h)
+    Rect::new(px, py, sub_w, sub_h)
 }
 
 /// Positions a cascading submenu adjacent to its parent item row, flipping to
@@ -459,26 +530,12 @@ pub fn place_submenu_popup(
     screen_h: i32,
     era: MenuEra,
 ) -> Rect {
-    let m = MenuMetrics::for_era(era);
-    let right_x = parent_rect.right() - m.submenu_overlap_x;
-    let px = if right_x + sub_w <= screen_w {
-        right_x
-    } else {
-        let left_x = parent_rect.x - sub_w + m.submenu_overlap_x;
-        if left_x >= 0 {
-            left_x
-        } else {
-            (screen_w - sub_w).max(0)
-        }
-    };
-
-    let mut py = item_rect.y - m.padding_y;
-    if py + sub_h > screen_h {
-        py = (screen_h - sub_h).max(0);
-    }
-    if py < 0 {
-        py = 0;
-    }
-
-    Rect::new(px, py, sub_w, sub_h)
+    place_submenu_popup_in_work_area(
+        parent_rect,
+        item_rect,
+        sub_w,
+        sub_h,
+        Rect::new(0, 0, screen_w, screen_h),
+        era,
+    )
 }

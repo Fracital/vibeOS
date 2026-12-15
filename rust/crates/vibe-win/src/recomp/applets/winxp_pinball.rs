@@ -2260,6 +2260,15 @@ pub struct WinxpPinballRecomp {
     pub no_time_loss: bool,
     pub quit_requested: bool,
     pub ball_launched: bool,
+    pub score: u32,
+    pub ball_number: u32,
+    pub ball_x: f32,
+    pub ball_y: f32,
+    pub ball_vx: f32,
+    pub ball_vy: f32,
+    pub left_flipper_up: bool,
+    pub right_flipper_up: bool,
+    pub bumper_hits: u32,
     pub extra_balls: u32,
     pub unlimited_balls: bool,
     pub gravity_well_active: bool,
@@ -2309,6 +2318,15 @@ impl WinxpPinballRecomp {
             no_time_loss: false,
             quit_requested: false,
             ball_launched: false,
+            score: 0,
+            ball_number: 1,
+            ball_x: 0.90,
+            ball_y: 0.84,
+            ball_vx: 0.0,
+            ball_vy: 0.0,
+            left_flipper_up: false,
+            right_flipper_up: false,
+            bumper_hits: 0,
             extra_balls: 0,
             unlimited_balls: false,
             gravity_well_active: false,
@@ -2556,9 +2574,53 @@ F3 to Resume")
         self.demo_mode = false;
         self.game_mode = GameMode::InGame;
         self.ball_launched = false;
+        self.score = 0;
+        self.ball_number = 1;
+        self.ball_x = 0.90;
+        self.ball_y = 0.84;
+        self.ball_vx = 0.0;
+        self.ball_vy = 0.0;
+        self.left_flipper_up = false;
+        self.right_flipper_up = false;
+        self.bumper_hits = 0;
         self.extra_balls = 0;
         self.rank_index = 0;
         self.info_text = load_string(26).unwrap_or("Player 1").to_string();
+    }
+
+    /// Launches the ball from the plunger lane into the upper bumper field.
+    pub fn launch_ball(&mut self) {
+        self.winmain_end_pause();
+        self.ball_launched = true;
+        self.ball_x = 0.52;
+        self.ball_y = 0.28;
+        self.ball_vx = -0.14;
+        self.ball_vy = -0.18;
+        self.bumper_hits = self.bumper_hits.saturating_add(1);
+        self.score = self.score.saturating_add(1500);
+    }
+
+    /// Activates the left (`left == true`) or right (`left == false`) flipper and steps ball physics.
+    pub fn trigger_flipper(&mut self, left: bool) {
+        if self.paused {
+            self.winmain_end_pause();
+        }
+        if !self.ball_launched {
+            self.launch_ball();
+        }
+        self.left_flipper_up = left;
+        self.right_flipper_up = !left;
+        self.ball_vx = if left { 0.16 } else { -0.16 };
+        self.ball_vy = -0.22;
+        self.ball_x = (self.ball_x + self.ball_vx).clamp(0.12, 0.84);
+        self.ball_y = (self.ball_y + self.ball_vy).clamp(0.16, 0.82);
+        if self.ball_y <= 0.30 {
+            self.ball_y = 0.42;
+            self.bumper_hits = self.bumper_hits.saturating_add(1);
+            self.score = self.score.saturating_add(750);
+        } else {
+            self.score = self.score.saturating_add(250);
+        }
     }
 
     /// Exact port of `_pb_toggle_demo@0` (`0x1015802`).
@@ -2660,8 +2722,7 @@ Player 1").to_string();
                 true
             }
             IDM_LAUNCH_BALL => {
-                self.winmain_end_pause();
-                self.ball_launched = true;
+                self.launch_ball();
                 true
             }
             IDM_PAUSE_RESUME => {
@@ -2742,7 +2803,11 @@ Player 1").to_string();
         if !repeat && !self.paused && !self.demo_mode && self.game_mode == GameMode::InGame {
             self.advance_bdoor_controller(vk);
             if vk == self.key_map.plunger {
-                self.ball_launched = true;
+                self.launch_ball();
+            } else if vk == self.key_map.left_flipper {
+                self.trigger_flipper(true);
+            } else if vk == self.key_map.right_flipper {
+                self.trigger_flipper(false);
             }
         }
         let handled = match vk {
@@ -2941,6 +3006,202 @@ Player 1").to_string();
                 _ => false,
             },
             _ => false,
+        }
+    }
+
+    /// Renders either the active modal dialog or the 3D Pinball Space Cadet playfield and HUD.
+    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        if let Some(dlg) = &self.active_dialog {
+            return dlg.render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]);
+        }
+        let w = width as usize;
+        let h = height as usize;
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; w * h * 4];
+        let bg = [0x0C, 0x10, 0x24, 0xFF];
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&bg);
+        }
+
+        let hud_w = ((w as i32) / 3).clamp(150, 210);
+        let table_w = (w as i32 - hud_w - 16).max(160);
+        let table_x = 8;
+        let table_y = 8;
+        let table_h = (h as i32 - 16).max(120);
+
+        // Space Cadet table deck and neon border.
+        pb_fill_rect(&mut buf, w, h, table_x, table_y, table_w, table_h, [0x14, 0x1A, 0x3E, 0xFF]);
+        pb_stroke_rect(&mut buf, w, h, table_x, table_y, table_w, table_h, [0x48, 0x80, 0xD8, 0xFF]);
+
+        // Right plunger lane divider.
+        let lane_x = table_x + (table_w * 86) / 100;
+        pb_fill_rect(&mut buf, w, h, lane_x, table_y + 36, 3, table_h - 44, [0x70, 0xA8, 0xF0, 0xFF]);
+
+        // 3 upper playfield bumpers.
+        let bumpers = [
+            (table_x + (table_w * 32) / 100, table_y + (table_h * 26) / 100),
+            (table_x + (table_w * 56) / 100, table_y + (table_h * 22) / 100),
+            (table_x + (table_w * 46) / 100, table_y + (table_h * 38) / 100),
+        ];
+        for (idx, &(bx, by)) in bumpers.iter().enumerate() {
+            let lit = self.bumper_hits > 0 && (self.bumper_hits as usize) % 3 == idx;
+            let color = if lit {
+                [0xFF, 0xE0, 0x40, 0xFF]
+            } else {
+                [0xD8, 0x40, 0x20, 0xFF]
+            };
+            pb_fill_circle(&mut buf, w, h, bx, by, 13, color);
+            pb_fill_circle(&mut buf, w, h, bx, by, 6, [0xFF, 0xFF, 0xE0, 0xFF]);
+        }
+
+        // Left and right flippers.
+        let flip_y = table_y + (table_h * 84) / 100;
+        let left_fx = table_x + (table_w * 20) / 100;
+        let right_fx = table_x + (table_w * 66) / 100;
+        let left_dy = if self.left_flipper_up { -10 } else { 8 };
+        let right_dy = if self.right_flipper_up { -10 } else { 8 };
+        pb_fill_rect(&mut buf, w, h, left_fx, flip_y + left_dy, 48, 8, [0xE0, 0xE0, 0xF0, 0xFF]);
+        pb_fill_rect(&mut buf, w, h, right_fx - 48, flip_y + right_dy, 48, 8, [0xE0, 0xE0, 0xF0, 0xFF]);
+
+        // Metallic pinball.
+        let ball_px = table_x + ((self.ball_x.clamp(0.05, 0.95) * table_w as f32) as i32);
+        let ball_py = table_y + ((self.ball_y.clamp(0.05, 0.95) * table_h as f32) as i32);
+        pb_fill_circle(&mut buf, w, h, ball_px, ball_py, 7, [0xD0, 0xD8, 0xE8, 0xFF]);
+        pb_fill_circle(&mut buf, w, h, ball_px - 2, ball_py - 2, 2, [0xFF, 0xFF, 0xFF, 0xFF]);
+
+        // Right-side Space Cadet HUD panel.
+        let hud_x = table_x + table_w + 8;
+        pb_fill_rect(&mut buf, w, h, hud_x, table_y, hud_w - 8, table_h, [0x10, 0x10, 0x18, 0xFF]);
+        pb_stroke_rect(&mut buf, w, h, hud_x, table_y, hud_w - 8, table_h, [0x50, 0x58, 0x70, 0xFF]);
+
+        let max_x = hud_x + hud_w - 14;
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            hud_x + 10,
+            table_y + 12,
+            "SPACE CADET",
+            [0x80, 0xC8, 0xFF, 0xFF],
+            crate::ported::text_render::TextStyle::bold(12.0),
+            max_x,
+        );
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            hud_x + 10,
+            table_y + 40,
+            "SCORE",
+            [0xB0, 0xB8, 0xD0, 0xFF],
+            crate::ported::text_render::TextStyle::regular(11.0),
+            max_x,
+        );
+        let score_str = score_string_format(self.score as i32);
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            hud_x + 10,
+            table_y + 58,
+            &score_str,
+            [0xFF, 0xD8, 0x30, 0xFF],
+            crate::ported::text_render::TextStyle::bold(14.0),
+            max_x,
+        );
+        let ball_line = format!("BALL: {}", self.ball_number);
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            hud_x + 10,
+            table_y + 92,
+            &ball_line,
+            [0xE0, 0xE8, 0xFF, 0xFF],
+            crate::ported::text_render::TextStyle::regular(11.0),
+            max_x,
+        );
+        let rank_line = format!("RANK: {}", self.rank_name());
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            hud_x + 10,
+            table_y + 114,
+            &rank_line,
+            [0x80, 0xFF, 0x90, 0xFF],
+            crate::ported::text_render::TextStyle::regular(11.0),
+            max_x,
+        );
+        let hits_line = format!("BUMPERS: {}", self.bumper_hits);
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            hud_x + 10,
+            table_y + 136,
+            &hits_line,
+            [0xE0, 0xE8, 0xFF, 0xFF],
+            crate::ported::text_render::TextStyle::regular(11.0),
+            max_x,
+        );
+        let status_line = if self.paused {
+            "PAUSED"
+        } else if self.ball_launched {
+            "IN PLAY"
+        } else {
+            "PRESS SPACE"
+        };
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            hud_x + 10,
+            table_y + 168,
+            status_line,
+            [0xFF, 0xC0, 0x60, 0xFF],
+            crate::ported::text_render::TextStyle::bold(11.0),
+            max_x,
+        );
+
+        buf
+    }
+}
+
+fn pb_fill_rect(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32, c: [u8; 4]) {
+    let x0 = x.max(0);
+    let y0 = y.max(0);
+    let x1 = (x + rw).min(w as i32);
+    let y1 = (y + rh).min(h as i32);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    for py in y0..y1 {
+        let row = (py as usize) * w;
+        for px in x0..x1 {
+            let off = (row + px as usize) * 4;
+            buf[off..off + 4].copy_from_slice(&c);
+        }
+    }
+}
+
+fn pb_stroke_rect(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32, c: [u8; 4]) {
+    if rw <= 0 || rh <= 0 {
+        return;
+    }
+    pb_fill_rect(buf, w, h, x, y, rw, 1, c);
+    pb_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, c);
+    pb_fill_rect(buf, w, h, x, y, 1, rh, c);
+    pb_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, c);
+}
+
+fn pb_fill_circle(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, r: i32, c: [u8; 4]) {
+    let r2 = r * r;
+    for dy in -r..=r {
+        for dx in -r..=r {
+            if dx * dx + dy * dy <= r2 {
+                let px = cx + dx;
+                let py = cy + dy;
+                if px >= 0 && py >= 0 && px < w as i32 && py < h as i32 {
+                    let off = ((py as usize) * w + (px as usize)) * 4;
+                    buf[off..off + 4].copy_from_slice(&c);
+                }
+            }
         }
     }
 }
@@ -3150,6 +3411,70 @@ mod tests {
         assert!(app.cheat_mode);
         assert!(app.wm_keydown(b'R' as u16, false));
         assert_eq!(app.rank_name(), "Lieutenant");
+    }
+
+    #[test]
+    fn live_scoring_flippers_f2_reset_host_text_and_frame_diffs() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride_px: usize,
+            _x: i32,
+            _y: i32,
+            text: &str,
+            _rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _max_x: i32,
+        ) {
+            if !text.is_empty() {
+                DRAW_CALLS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+
+        let mut app = WinxpPinballRecomp::new();
+        let frame_initial = app.render_rgba32(600, 416);
+
+        DRAW_CALLS.store(0, Ordering::SeqCst);
+        {
+            let _guard = crate::ported::text_render::install_host_text_renderer(
+                mock_draw,
+                mock_measure,
+            );
+            let _ = app.render_rgba32(600, 416);
+        }
+        assert!(
+            DRAW_CALLS.load(Ordering::SeqCst) > 0,
+            "Pinball must route HUD text through host TrueType renderer"
+        );
+
+        // Launch ball -> live score increments and frame updates.
+        assert!(app.wm_command(IDM_LAUNCH_BALL));
+        assert!(app.ball_launched);
+        assert!(app.score > 0);
+        let frame_after_launch = app.render_rgba32(600, 416);
+        assert_ne!(frame_initial, frame_after_launch);
+
+        // Left flipper -> score increases further and frame updates.
+        let prev_score = app.score;
+        app.trigger_flipper(true);
+        assert!(app.score > prev_score);
+        assert!(app.left_flipper_up);
+        let frame_after_flip = app.render_rgba32(600, 416);
+        assert_ne!(frame_after_launch, frame_after_flip);
+
+        // F2 resets score, ball, flippers, and restores initial frame.
+        assert!(app.wm_keydown(VK_F2, false));
+        assert_eq!(app.score, 0);
+        assert!(!app.ball_launched);
+        assert!(!app.left_flipper_up);
+        assert_eq!(app.bumper_hits, 0);
+        let frame_after_f2 = app.render_rgba32(600, 416);
+        assert_eq!(frame_initial, frame_after_f2);
     }
 }
 

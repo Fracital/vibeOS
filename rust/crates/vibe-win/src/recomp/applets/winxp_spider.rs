@@ -17,7 +17,7 @@
 #![forbid(unsafe_code)]
 
 use crate::recomp::{
-    DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
+    DialogBaseUnits, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
 };
 
@@ -1859,6 +1859,10 @@ impl WinXpSpiderRecomp {
                     self.minimized = true;
                     return 0;
                 }
+                if wparam == 0x0071 {
+                    let _ = self.wm_command(IDM_NEWGAME);
+                    return 0;
+                }
                 0
             }
             WM_COMMAND => {
@@ -1874,6 +1878,20 @@ impl WinXpSpiderRecomp {
         }
     }
 
+    /// Handles `WM_KEYDOWN` shortcuts (`F2` new game, `D` deal row, `M` hint, `Esc` minimize).
+    pub fn wm_keydown(&mut self, vk: u16) -> bool {
+        match vk {
+            0x0071 => self.wm_command(IDM_NEWGAME),
+            0x0044 => self.wm_command(IDM_DEAL),
+            0x004D => self.wm_command(IDM_HINT),
+            0x001B => {
+                self.minimized = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Translates a Win32 accelerator key using `ACCEL_MAIN` (`RT_ACCELERATOR` `102`).
     pub fn translate_accelerator(&self, virt: u16, key: u16) -> Option<u16> {
         let mask = virt & 0x7F;
@@ -1883,26 +1901,163 @@ impl WinXpSpiderRecomp {
             .map(|a| a.cmd)
     }
 
-    /// Renders either the active modal dialog or the green felt Spider Solitaire client area.
+    /// Renders either the active modal dialog or the green felt Spider Solitaire board.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
         if let Some(dlg) = &self.active_dialog {
             return dlg.render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]);
         }
-        let tree = RecompDialogTree {
-            dialog_res_id: 0,
-            root_hwnd: self.root_hwnd,
-            title: self.title.clone(),
-            client_size: PxRect {
-                x: 0,
-                y: 0,
-                w: width as i32,
-                h: height as i32,
-            },
-            base_units: DialogBaseUnits::MS_SHELL_DLG_8,
-            children: Vec::new(),
-        };
-        tree.render_rgba32(width, height, [0x00, 0x80, 0x00, 0xFF])
+        let w = width as usize;
+        let h = height as usize;
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; w * h * 4];
+        let felt = [0x00, 0x80, 0x00, 0xFF];
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&felt);
+        }
+
+        let card_w = ((w as i32 - 38) / 10).clamp(36, 71);
+        let card_h = ((card_w * 96) / 71).clamp(50, 96);
+        let col_gap = ((w as i32 - 16 - 10 * card_w) / 9).max(2);
+
+        // 10 tableau slots.
+        for (slot_idx, slot) in self.slots.iter().enumerate() {
+            let x = 8 + (slot_idx as i32) * (card_w + col_gap);
+            if slot.is_empty() {
+                sp_stroke_rect(&mut buf, w, h, x, 10, card_w, card_h, [0x00, 0x58, 0x00, 0xFF]);
+            } else {
+                let mut y = 10;
+                for card in slot {
+                    if card.shown {
+                        sp_draw_card_face(&mut buf, w, h, x, y, card_w, card_h, *card);
+                        y += 18;
+                    } else {
+                        sp_draw_card_back(&mut buf, w, h, x, y, card_w, card_h);
+                        y += 8;
+                    }
+                }
+            }
+        }
+
+        // Bottom strip: completed suit stacks (left), score box (center), stock deals (right).
+        let bottom_y = (h as i32 - card_h - 10).max(120);
+        let removed = self.suits_removed_total().min(8);
+        for i in 0..removed {
+            let x = 10 + (i as i32) * 14;
+            sp_draw_card_face(
+                &mut buf,
+                w,
+                h,
+                x,
+                bottom_y,
+                card_w,
+                card_h,
+                SpiderCard {
+                    suit: 3,
+                    val: 12,
+                    shown: true,
+                },
+            );
+        }
+
+        let score_w = 180;
+        let score_h = 54;
+        let score_x = (w as i32 - score_w) / 2;
+        let score_y = (h as i32 - score_h - 12).max(10);
+        sp_fill_rect(&mut buf, w, h, score_x, score_y, score_w, score_h, [0x00, 0x58, 0x00, 0xFF]);
+        sp_stroke_rect(&mut buf, w, h, score_x, score_y, score_w, score_h, [0x00, 0x38, 0x00, 0xFF]);
+        let score_line = format!("Score: {}", self.score);
+        let moves_line = format!("Moves: {}", self.moves);
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            score_x + 14,
+            score_y + 10,
+            &score_line,
+            [0xFF, 0xFF, 0xFF, 0xFF],
+            crate::ported::text_render::TextStyle::bold(11.0),
+            score_x + score_w - 6,
+        );
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            score_x + 14,
+            score_y + 30,
+            &moves_line,
+            [0xFF, 0xFF, 0xFF, 0xFF],
+            crate::ported::text_render::TextStyle::regular(11.0),
+            score_x + score_w - 6,
+        );
+
+        let deals_left = 5u32.saturating_sub(self.deals_done);
+        for i in 0..deals_left {
+            let x = w as i32 - card_w - 10 - (i as i32) * 10;
+            sp_draw_card_back(&mut buf, w, h, x, bottom_y, card_w, card_h);
+        }
+
+        buf
     }
+}
+
+fn sp_fill_rect(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32, c: [u8; 4]) {
+    let x0 = x.max(0);
+    let y0 = y.max(0);
+    let x1 = (x + rw).min(w as i32);
+    let y1 = (y + rh).min(h as i32);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    for py in y0..y1 {
+        let row = (py as usize) * w;
+        for px in x0..x1 {
+            let off = (row + px as usize) * 4;
+            buf[off..off + 4].copy_from_slice(&c);
+        }
+    }
+}
+
+fn sp_stroke_rect(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32, c: [u8; 4]) {
+    if rw <= 0 || rh <= 0 {
+        return;
+    }
+    sp_fill_rect(buf, w, h, x, y, rw, 1, c);
+    sp_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, c);
+    sp_fill_rect(buf, w, h, x, y, 1, rh, c);
+    sp_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, c);
+}
+
+fn sp_draw_card_back(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32) {
+    sp_fill_rect(buf, w, h, x + 1, y + 1, rw - 2, rh - 2, [0xFF, 0xFF, 0xFF, 0xFF]);
+    sp_stroke_rect(buf, w, h, x, y, rw, rh, [0x00, 0x00, 0x00, 0xFF]);
+    sp_fill_rect(buf, w, h, x + 3, y + 3, (rw - 6).max(0), (rh - 6).max(0), [0x14, 0x3C, 0x9C, 0xFF]);
+}
+
+fn sp_draw_card_face(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32, card: SpiderCard) {
+    const RANKS: [&str; 13] = [
+        "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K",
+    ];
+    const SUITS: [&str; 4] = ["C", "D", "H", "S"];
+    sp_fill_rect(buf, w, h, x + 1, y + 1, rw - 2, rh - 2, [0xFF, 0xFF, 0xFF, 0xFF]);
+    sp_stroke_rect(buf, w, h, x, y, rw, rh, [0x00, 0x00, 0x00, 0xFF]);
+    let ink = if matches!(card.suit, 1 | 2) {
+        [0xCC, 0x00, 0x00, 0xFF]
+    } else {
+        [0x10, 0x10, 0x10, 0xFF]
+    };
+    let r = RANKS.get(card.val as usize).copied().unwrap_or("?");
+    let s = SUITS.get(card.suit as usize).copied().unwrap_or("?");
+    let label = format!("{r}{s}");
+    crate::ported::text_render::draw_text_rgba32(
+        buf,
+        w,
+        x + 4,
+        y + 3,
+        &label,
+        ink,
+        crate::ported::text_render::TextStyle::bold(11.0),
+        x + rw - 2,
+    );
 }
 
 /// Reassembled `UpdateStatisticsDlgItems` (`0x10076C2`).
@@ -2150,5 +2305,63 @@ mod tests {
         assert_eq!(app.dialog_command(IDOK), Some(1));
         assert!(!app.game_over);
         assert_eq!(app.cards_on_table, 54);
+    }
+
+    #[test]
+    fn host_truetype_text_routing_f2_reset_and_frame_diffs() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride_px: usize,
+            _x: i32,
+            _y: i32,
+            text: &str,
+            _rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _max_x: i32,
+        ) {
+            if !text.is_empty() {
+                DRAW_CALLS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+
+        let mut app = WinXpSpiderRecomp::default();
+        app.set_next_seed(11);
+        app.new_game();
+        let frame_initial = app.render_rgba32(640, 480);
+
+        DRAW_CALLS.store(0, Ordering::SeqCst);
+        {
+            let _guard = crate::ported::text_render::install_host_text_renderer(
+                mock_draw,
+                mock_measure,
+            );
+            let _ = app.render_rgba32(640, 480);
+        }
+        assert!(
+            DRAW_CALLS.load(Ordering::SeqCst) > 0,
+            "Spider Solitaire must route text through host TrueType renderer"
+        );
+
+        // Dealing a new row updates table and produces a distinct RGBA32 frame.
+        assert!(app.deal_new_row());
+        assert_eq!(app.deals_done, 1);
+        let frame_after_deal = app.render_rgba32(640, 480);
+        assert_ne!(frame_initial, frame_after_deal);
+
+        // F2 resets score, moves, and deals_done, and updates the frame.
+        app.score = 480;
+        app.moves = 20;
+        assert!(app.wm_keydown(0x0071));
+        assert_eq!(app.score, 500);
+        assert_eq!(app.moves, 0);
+        assert_eq!(app.deals_done, 0);
+        let frame_after_f2 = app.render_rgba32(640, 480);
+        assert_ne!(frame_after_deal, frame_after_f2);
     }
 }

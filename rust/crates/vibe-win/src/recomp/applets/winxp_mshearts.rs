@@ -1376,6 +1376,18 @@ impl WinXpMsHeartsRecomp {
         }
     }
 
+    /// Handles `WM_KEYDOWN` shortcuts (`F2` new game, `F7` options, `F8` sound, `F9` score, `Esc` boss key).
+    pub fn wm_keydown(&mut self, vk: u16) -> bool {
+        match vk {
+            0x0071 => self.wm_command(IDM_NEWGAME),
+            0x0076 => self.wm_command(IDM_OPTIONS),
+            0x0077 => self.wm_command(IDM_SOUND),
+            0x0078 => self.wm_command(IDM_SCORE),
+            0x001B => self.wm_command(IDM_BOSSKEY),
+            _ => false,
+        }
+    }
+
     /// Translates a Win32 accelerator key using `ACCEL_HEARTSACCEL`.
     /// Strips the PE `0x80` (`FNOINVERT` / end-of-table) bit when comparing flags.
     pub fn translate_accelerator(&self, virt: u16, key: u16) -> Option<u16> {
@@ -1386,26 +1398,248 @@ impl WinXpMsHeartsRecomp {
             .map(|a| a.cmd)
     }
 
-    /// Renders either the active modal dialog or the Hearts green felt client area.
+    /// Renders either the active modal dialog or the Hearts table playfield.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
         if let Some(dlg) = &self.active_dialog {
             return dlg.render_rgba32(width, height, DIALOG_BG_RGBA);
         }
-        let tree = RecompDialogTree {
-            dialog_res_id: 0,
-            root_hwnd: self.root_hwnd,
-            title: self.title.clone(),
-            client_size: PxRect {
-                x: 0,
-                y: 0,
-                w: width as i32,
-                h: height as i32,
-            },
-            base_units: DialogBaseUnits::MS_SHELL_DLG_8,
-            children: Vec::new(),
-        };
-        tree.render_rgba32(width, height, FELT_BG_RGBA)
+        let w = width as usize;
+        let h = height as usize;
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; w * h * 4];
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&FELT_BG_RGBA);
+        }
+
+        let card_w = 56;
+        let card_h = 78;
+        let cx = w as i32 / 2;
+        let cy = h as i32 / 2;
+
+        // North hand (seat 2).
+        let north_count = self.hands[2].len().min(13) as i32;
+        let north_span = (north_count.saturating_sub(1)) * 16 + card_w;
+        let north_x0 = (cx - north_span / 2).max(10);
+        for (i, &card) in self.hands[2].iter().take(13).enumerate() {
+            let x = north_x0 + (i as i32) * 16;
+            if self.cheat_face_up {
+                ht_draw_card_face(&mut buf, w, h, x, 24, card_w, card_h, card);
+            } else {
+                ht_draw_card_back(&mut buf, w, h, x, 24, card_w, card_h);
+            }
+        }
+        let north_label = format!(
+            "{}: {}",
+            self.player_names[2],
+            self.total_scores[2] + self.hand_points[2]
+        );
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            (cx - 50).max(8),
+            6,
+            &north_label,
+            [0xFF, 0xFF, 0xFF, 0xFF],
+            crate::ported::text_render::TextStyle::bold(11.0),
+            w as i32 - 8,
+        );
+
+        // West hand (seat 1) and East hand (seat 3).
+        let west_label = format!(
+            "{}: {}",
+            self.player_names[1],
+            self.total_scores[1] + self.hand_points[1]
+        );
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            10,
+            (cy - 88).max(26),
+            &west_label,
+            [0xFF, 0xFF, 0xFF, 0xFF],
+            crate::ported::text_render::TextStyle::bold(11.0),
+            w as i32 / 3,
+        );
+        for (i, &card) in self.hands[1].iter().take(6).enumerate() {
+            let y = (cy - 66).max(44) + (i as i32) * 14;
+            if self.cheat_face_up {
+                ht_draw_card_face(&mut buf, w, h, 10, y, card_w, card_h, card);
+            } else {
+                ht_draw_card_back(&mut buf, w, h, 10, y, card_w, card_h);
+            }
+        }
+
+        let east_x = (w as i32 - card_w - 10).max(cx + 60);
+        let east_label = format!(
+            "{}: {}",
+            self.player_names[3],
+            self.total_scores[3] + self.hand_points[3]
+        );
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            (east_x - 24).max(cx + 20),
+            (cy - 88).max(26),
+            &east_label,
+            [0xFF, 0xFF, 0xFF, 0xFF],
+            crate::ported::text_render::TextStyle::bold(11.0),
+            w as i32 - 6,
+        );
+        for (i, &card) in self.hands[3].iter().take(6).enumerate() {
+            let y = (cy - 66).max(44) + (i as i32) * 14;
+            if self.cheat_face_up {
+                ht_draw_card_face(&mut buf, w, h, east_x, y, card_w, card_h, card);
+            } else {
+                ht_draw_card_back(&mut buf, w, h, east_x, y, card_w, card_h);
+            }
+        }
+
+        // Center trick cards (seats 0=South, 1=West, 2=North, 3=East).
+        let trick_pos = [
+            (cx - card_w / 2, cy - 6),
+            (cx - card_w - 14, cy - card_h / 2),
+            (cx - card_w / 2, cy - card_h + 6),
+            (cx + 14, cy - card_h / 2),
+        ];
+        for (seat, &(tx, ty)) in trick_pos.iter().enumerate() {
+            if let Some(card) = self.trick_cards[seat] {
+                ht_draw_card_face(&mut buf, w, h, tx, ty, card_w, card_h, card);
+            }
+        }
+
+        // Optional pass button in center.
+        if self.pass_button_visible && !self.pass_button_text.is_empty() {
+            let bw = 110;
+            let bh = 24;
+            let bx = cx - bw / 2;
+            let by = cy + 36;
+            ht_fill_rect(&mut buf, w, h, bx, by, bw, bh, DIALOG_BG_RGBA);
+            ht_stroke_rect(&mut buf, w, h, bx, by, bw, bh, [0x00, 0x00, 0x00, 0xFF]);
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                bx + 12,
+                by + 6,
+                &self.pass_button_text,
+                [0x00, 0x00, 0x00, 0xFF],
+                crate::ported::text_render::TextStyle::regular(11.0),
+                bx + bw - 6,
+            );
+        }
+
+        // South hand (seat 0).
+        let south_y = (h as i32 - card_h - 36).max(cy + 40);
+        let south_count = self.hands[0].len().min(13) as i32;
+        let south_span = (south_count.saturating_sub(1)) * 22 + card_w;
+        let south_x0 = (cx - south_span / 2).max(10);
+        for (i, &card) in self.hands[0].iter().take(13).enumerate() {
+            let x = south_x0 + (i as i32) * 22;
+            ht_draw_card_face(&mut buf, w, h, x, south_y, card_w, card_h, card);
+        }
+        let south_label = format!(
+            "{}: {}",
+            self.player_names[0],
+            self.total_scores[0] + self.hand_points[0]
+        );
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            (cx - 50).max(8),
+            (south_y - 16).max(8),
+            &south_label,
+            [0xFF, 0xFF, 0xFF, 0xFF],
+            crate::ported::text_render::TextStyle::bold(11.0),
+            w as i32 - 8,
+        );
+
+        // Bottom status strip.
+        let bar_h = 20;
+        if h as i32 > bar_h {
+            let bar_y = h as i32 - bar_h;
+            ht_fill_rect(&mut buf, w, h, 0, bar_y, w as i32, bar_h, DIALOG_BG_RGBA);
+            ht_fill_rect(&mut buf, w, h, 0, bar_y, w as i32, 1, [0x80, 0x80, 0x80, 0xFF]);
+            let status = if self.status_text.is_empty() {
+                format!("Tricks: {}/13", self.tricks_played)
+            } else {
+                self.status_text.clone()
+            };
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                8,
+                bar_y + 4,
+                &status,
+                [0x00, 0x00, 0x00, 0xFF],
+                crate::ported::text_render::TextStyle::regular(11.0),
+                w as i32 - 8,
+            );
+        }
+
+        buf
     }
+}
+
+fn ht_fill_rect(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32, c: [u8; 4]) {
+    let x0 = x.max(0);
+    let y0 = y.max(0);
+    let x1 = (x + rw).min(w as i32);
+    let y1 = (y + rh).min(h as i32);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    for py in y0..y1 {
+        let row = (py as usize) * w;
+        for px in x0..x1 {
+            let off = (row + px as usize) * 4;
+            buf[off..off + 4].copy_from_slice(&c);
+        }
+    }
+}
+
+fn ht_stroke_rect(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32, c: [u8; 4]) {
+    if rw <= 0 || rh <= 0 {
+        return;
+    }
+    ht_fill_rect(buf, w, h, x, y, rw, 1, c);
+    ht_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, c);
+    ht_fill_rect(buf, w, h, x, y, 1, rh, c);
+    ht_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, c);
+}
+
+fn ht_draw_card_back(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32) {
+    ht_fill_rect(buf, w, h, x + 1, y + 1, rw - 2, rh - 2, [0xFF, 0xFF, 0xFF, 0xFF]);
+    ht_stroke_rect(buf, w, h, x, y, rw, rh, [0x00, 0x00, 0x00, 0xFF]);
+    ht_fill_rect(buf, w, h, x + 3, y + 3, (rw - 6).max(0), (rh - 6).max(0), [0x14, 0x3C, 0x9C, 0xFF]);
+}
+
+fn ht_draw_card_face(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32, card: u8) {
+    const RANKS: [&str; 13] = [
+        "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K",
+    ];
+    const SUITS: [&str; 4] = ["C", "D", "H", "S"];
+    ht_fill_rect(buf, w, h, x + 1, y + 1, rw - 2, rh - 2, [0xFF, 0xFF, 0xFF, 0xFF]);
+    ht_stroke_rect(buf, w, h, x, y, rw, rh, [0x00, 0x00, 0x00, 0xFF]);
+    let suit = card % 4;
+    let ink = if matches!(suit, 1 | 2) {
+        [0xCC, 0x00, 0x00, 0xFF]
+    } else {
+        [0x10, 0x10, 0x10, 0xFF]
+    };
+    let r = RANKS.get((card / 4) as usize).copied().unwrap_or("?");
+    let s = SUITS.get(suit as usize).copied().unwrap_or("?");
+    let label = format!("{r}{s}");
+    crate::ported::text_render::draw_text_rgba32(
+        buf,
+        w,
+        x + 4,
+        y + 3,
+        &label,
+        ink,
+        crate::ported::text_render::TextStyle::bold(11.0),
+        x + rw - 2,
+    );
 }
 
 fn set_checked(tree: &mut RecompDialogTree, control_id: u32, checked: bool) {
@@ -1607,5 +1841,62 @@ mod tests {
         let winner = app.play_card(3, 8); // 3 of clubs wins
         assert_eq!(winner, Some(3));
         assert_eq!(app.hand_points[3], 14);
+    }
+
+    #[test]
+    fn host_truetype_text_routing_f2_reset_and_frame_diffs() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride_px: usize,
+            _x: i32,
+            _y: i32,
+            text: &str,
+            _rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _max_x: i32,
+        ) {
+            if !text.is_empty() {
+                DRAW_CALLS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+
+        let mut app = WinXpMsHeartsRecomp::default();
+        app.set_rng_seed(77);
+        assert!(app.wm_command(IDM_NEWGAME));
+        let frame_initial = app.render_rgba32(640, 480);
+
+        DRAW_CALLS.store(0, Ordering::SeqCst);
+        {
+            let _guard = crate::ported::text_render::install_host_text_renderer(
+                mock_draw,
+                mock_measure,
+            );
+            let _ = app.render_rgba32(640, 480);
+        }
+        assert!(
+            DRAW_CALLS.load(Ordering::SeqCst) > 0,
+            "Hearts must route text through host TrueType renderer"
+        );
+
+        // Playing a card from South updates trick area and produces a distinct RGBA32 frame.
+        let card0 = app.hands[0][0];
+        app.play_card(0, card0);
+        let frame_after_play = app.render_rgba32(640, 480);
+        assert_ne!(frame_initial, frame_after_play);
+
+        // F2 resets scores, hands, and trick state, updating the rendered frame.
+        app.total_scores = [26, 10, 5, 13];
+        assert!(app.wm_keydown(0x0071));
+        assert_eq!(app.total_scores, [0; 4]);
+        assert_eq!(app.trick_cards, [None; 4]);
+        assert_eq!(app.hands[0].len(), 13);
+        let frame_after_f2 = app.render_rgba32(640, 480);
+        assert_ne!(frame_after_play, frame_after_f2);
     }
 }

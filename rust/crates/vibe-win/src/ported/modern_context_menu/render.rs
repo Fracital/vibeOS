@@ -400,7 +400,17 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn draw_text(&mut self, x: i32, y: i32, text: &str, color: Rgba, _advance: i32, bold: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        color: Rgba,
+        _advance: i32,
+        bold: bool,
+        max_x: i32,
+    ) {
         let style = crate::ported::text_render::TextStyle::new(11.0, bold, false, false);
         crate::ported::text_render::draw_text_rgba32(
             self.pixels,
@@ -410,10 +420,11 @@ impl<'a> Canvas<'a> {
             text,
             [color.r, color.g, color.b, color.a],
             style,
-            self.width,
+            max_x.min(self.width),
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_text_with_mnemonic(
         &mut self,
         x: i32,
@@ -422,15 +433,20 @@ impl<'a> Canvas<'a> {
         color: Rgba,
         advance: i32,
         bold: bool,
+        max_x: i32,
     ) {
+        let clip_x = max_x.min(self.width);
         let parsed = super::parse_mnemonic(label);
-        self.draw_text(x, y, &parsed.display_text, color, advance, bold);
+        self.draw_text(x, y, &parsed.display_text, color, advance, bold, clip_x);
 
         if let Some(ch_idx) = parsed.mnemonic_char_index {
             let (prefix_w, glyph_w) =
                 measure_mnemonic_underline_span(&parsed.display_text, ch_idx, advance, bold);
-            let ul_w = glyph_w.max(3);
-            self.fill_rect(Rect::new(x + prefix_w, y + 10, ul_w, 1), color);
+            let ul_x = x + prefix_w;
+            let ul_w = glyph_w.max(3).min((clip_x - ul_x).max(0));
+            if ul_w > 0 {
+                self.fill_rect(Rect::new(ul_x, y + 10, ul_w, 1), color);
+            }
         }
     }
 }
@@ -761,6 +777,24 @@ fn render_level(
             );
         }
 
+        // Compute guaranteed non-overlapping horizontal clip bound for the label.
+        let shortcut_info = if item.is_submenu() {
+            None
+        } else {
+            item.shortcut.as_deref().map(|s| {
+                let sw = measure_text_px_for_style(s, metrics.glyph_advance, false);
+                let sx = rect.x + row.shortcut_right_x - sw;
+                (s, sx)
+            })
+        };
+        let label_max_x = if item.is_submenu() {
+            (rect.x + row.chevron_rect.x - 4).max(rect.x + row.label_x)
+        } else if let Some((_, sx)) = shortcut_info {
+            (sx - metrics.shortcut_gap).max(rect.x + row.label_x)
+        } else {
+            (rect.x + row.pill_rect.right() - metrics.right_text_padding).max(rect.x + row.label_x)
+        };
+
         // Draw item label (vertically centered 9px glyph height) with `&` mnemonic underline.
         let text_y = rect.y + row.rect.y + (row.rect.h - 9) / 2;
         if !item.enabled && theme.text_disabled_highlight.a > 0 {
@@ -771,6 +805,7 @@ fn render_level(
                 theme.text_disabled_highlight,
                 metrics.glyph_advance,
                 item.default_bold,
+                label_max_x + 1,
             );
         }
         canvas.draw_text_with_mnemonic(
@@ -780,6 +815,7 @@ fn render_level(
             fg_text,
             metrics.glyph_advance,
             item.default_bold,
+            label_max_x,
         );
 
         // Right-aligned shortcut hint or submenu chevron.
@@ -791,7 +827,7 @@ fn render_level(
                 fg_icon,
                 theme.era.has_modern_chevron(),
             );
-        } else if let Some(shortcut) = &item.shortcut {
+        } else if let Some((shortcut, sx)) = shortcut_info {
             let fg_shortcut = if !item.enabled {
                 theme.text_disabled
             } else if is_active {
@@ -799,8 +835,7 @@ fn render_level(
             } else {
                 theme.shortcut_text
             };
-            let sw = measure_text_px_for_style(shortcut, metrics.glyph_advance, false);
-            let sx = rect.x + row.shortcut_right_x - sw;
+            let shortcut_max_x = (rect.x + row.pill_rect.right() - 2).max(sx);
             if !item.enabled && theme.text_disabled_highlight.a > 0 {
                 canvas.draw_text(
                     sx + 1,
@@ -809,9 +844,18 @@ fn render_level(
                     theme.text_disabled_highlight,
                     metrics.glyph_advance,
                     false,
+                    shortcut_max_x + 1,
                 );
             }
-            canvas.draw_text(sx, text_y, shortcut, fg_shortcut, metrics.glyph_advance, false);
+            canvas.draw_text(
+                sx,
+                text_y,
+                shortcut,
+                fg_shortcut,
+                metrics.glyph_advance,
+                false,
+                shortcut_max_x,
+            );
         }
     }
 }
@@ -855,7 +899,7 @@ fn render_tooltip(
     theme: &MenuTheme,
     metrics: &MenuMetrics,
 ) {
-    let text_w = (tip.text.chars().count() as i32) * metrics.glyph_advance;
+    let text_w = measure_text_px_for_style(&tip.text, metrics.glyph_advance, false);
     let w = text_w + 14;
     let h = 24;
     let mut x = tip.anchor.x + (tip.anchor.w - w) / 2;
@@ -880,6 +924,7 @@ fn render_tooltip(
         theme.tooltip_text,
         metrics.glyph_advance,
         false,
+        rect.right() - 4,
     );
 }
 
@@ -1396,6 +1441,163 @@ mod tests {
             sub_center,
             [bg.r, bg.g, bg.b],
             "expected opened nested submenu to render over backdrop"
+        );
+    }
+
+    #[test]
+    fn work_area_edge_flipping_all_corners_and_taskbar_boundaries() {
+        let model = crate::ported::modern_context_menu::build_desktop_context_menu(
+            crate::ported::modern_context_menu::MenuEdition::Win11,
+            false,
+        );
+        let work_areas = [
+            Rect::new(0, 0, 1024, 768),  // full viewport
+            Rect::new(0, 0, 1024, 720),  // 48px bottom taskbar
+            Rect::new(0, 48, 1024, 720), // 48px top taskbar
+            Rect::new(64, 0, 960, 768),  // 64px left taskbar
+            Rect::new(0, 0, 960, 768),   // 64px right taskbar
+        ];
+
+        for wa in work_areas {
+            for (cx, cy) in [
+                (0, 0),
+                (1020, 0),
+                (0, 760),
+                (1020, 760),
+                (wa.right() - 4, wa.bottom() - 4),
+            ] {
+                let mut state = ContextMenuState::new(MenuEra::Win11Light, model.clone());
+                state.open_at_in_work_area(cx, cy, wa);
+                let root = state.levels[0].rect;
+                assert!(
+                    root.x >= wa.x && root.right() <= wa.right(),
+                    "root X out of work area {:?} for click ({cx},{cy}): {:?}",
+                    wa,
+                    root
+                );
+                assert!(
+                    root.y >= wa.y && root.bottom() <= wa.bottom(),
+                    "root Y out of work area {:?} for click ({cx},{cy}): {:?}",
+                    wa,
+                    root
+                );
+
+                // Open cascaded submenu and verify it also stays strictly inside work_area.
+                state.on_key_down(MenuKey::Down);
+                state.on_key_down(MenuKey::Right);
+                assert_eq!(state.levels.len(), 2);
+                let sub = state.levels[1].rect;
+                assert!(
+                    sub.x >= wa.x && sub.right() <= wa.right(),
+                    "submenu X out of work area {:?}: {:?}",
+                    wa,
+                    sub
+                );
+                assert!(
+                    sub.y >= wa.y && sub.bottom() <= wa.bottom(),
+                    "submenu Y out of work area {:?}: {:?}",
+                    wa,
+                    sub
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn non_overlapping_label_and_shortcut_columns_across_eras() {
+        let items = vec![
+            MenuItem::action("&Copy", 1).with_shortcut("Ctrl+C"),
+            MenuItem::action("&Rename", 2).with_shortcut("F2"),
+            MenuItem::action("&Delete", 3).with_shortcut("Del"),
+            MenuItem::action("&Close Window", 4).with_shortcut("Alt+F4"),
+        ];
+
+        for era in MenuEra::ALL {
+            let m = MenuMetrics::for_era(era);
+            let layout = crate::ported::modern_context_menu::compute_menu_layout(era, &[], &items);
+            for (item, row) in items.iter().zip(layout.rows.iter()) {
+                let parsed = crate::ported::modern_context_menu::parse_mnemonic(&item.label);
+                let label_w = measure_text_px_for_style(
+                    &parsed.display_text,
+                    m.glyph_advance,
+                    item.default_bold,
+                );
+                let shortcut = item.shortcut.as_deref().unwrap();
+                let shortcut_w = measure_text_px_for_style(shortcut, m.glyph_advance, false);
+                let shortcut_left_x = row.shortcut_right_x - shortcut_w;
+                assert!(
+                    row.label_x + label_w + m.shortcut_gap <= shortcut_left_x,
+                    "label/shortcut gap violated on {:?} for {:?}: label_end={}, shortcut_left={}",
+                    era,
+                    item.label,
+                    row.label_x + label_w,
+                    shortcut_left_x
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn host_truetype_renderer_is_used_for_context_menu_text() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        static CTX_DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static CTX_MEASURE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            max_x: i32,
+        ) {
+            CTX_DRAW_CALLS.fetch_add(1, Ordering::SeqCst);
+            let h = (buf.len() / (stride_px * 4)) as i32;
+            let w = (text.chars().count() as i32 * 7).min((max_x - x).max(0));
+            for dx in 0..w {
+                let px = x + dx;
+                let py = y + 3;
+                if px >= 0 && px < stride_px as i32 && py >= 0 && py < h {
+                    let off = ((py as usize) * stride_px + (px as usize)) * 4;
+                    buf[off] = rgba[0];
+                    buf[off + 1] = rgba[1];
+                    buf[off + 2] = rgba[2];
+                    buf[off + 3] = 255;
+                }
+            }
+        }
+
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            CTX_MEASURE_CALLS.fetch_add(1, Ordering::SeqCst);
+            (text.chars().count() as i32) * 7
+        }
+
+        CTX_DRAW_CALLS.store(0, Ordering::SeqCst);
+        CTX_MEASURE_CALLS.store(0, Ordering::SeqCst);
+
+        let _guard =
+            crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+
+        let model = ContextMenuModel::new(
+            crate::ported::modern_context_menu::ContextTarget::Desktop,
+            vec![
+                MenuItem::action("&Copy", 1).with_shortcut("Ctrl+C"),
+                MenuItem::action("&Close", 2).with_shortcut("Alt+F4"),
+            ],
+        );
+        let mut state = ContextMenuState::new(MenuEra::Classic, model);
+        state.open_at(16, 16, 400, 200);
+        let _buf = render_context_menu_to_vec(&state, 400, 200, Rgba::rgb(0x20, 0x20, 0x20));
+
+        assert!(
+            CTX_DRAW_CALLS.load(Ordering::SeqCst) >= 4,
+            "expected host TrueType draw_text_rgba32 calls for labels and shortcuts"
+        );
+        assert!(
+            CTX_MEASURE_CALLS.load(Ordering::SeqCst) >= 4,
+            "expected host TrueType measure_text_px calls during layout and mnemonic span"
         );
     }
 }

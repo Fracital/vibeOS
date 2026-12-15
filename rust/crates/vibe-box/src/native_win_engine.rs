@@ -5668,6 +5668,16 @@ impl NativeWinEngine {
         }
     }
 
+    fn open_search_flyout(&mut self) {
+        self.close_all_tray_flyouts();
+        self.set_start_menu_open(false);
+        self.popup_menu = None;
+        self.popup_submenu = None;
+        self.search_open = true;
+        self.search_tab = SearchFilterTab::All;
+        self.search_selected_idx = 0;
+    }
+
     fn close_search_flyout(&mut self) {
         self.search_open = false;
         self.search_query.clear();
@@ -5937,10 +5947,18 @@ impl NativeWinEngine {
             let kw_l = entry.keywords.to_ascii_lowercase();
             if title_l.starts_with(&q) {
                 scored.push((0, idx, entry));
-            } else if title_l.contains(&q) {
+            } else if title_l
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|w| w.starts_with(&q))
+                || sub_l.starts_with(&q)
+            {
                 scored.push((1, idx, entry));
-            } else if sub_l.contains(&q) || kw_l.contains(&q) {
+            } else if title_l.contains(&q) {
                 scored.push((2, idx, entry));
+            } else if kw_l.split_whitespace().any(|w| w.starts_with(&q)) {
+                scored.push((3, idx, entry));
+            } else if sub_l.contains(&q) || kw_l.contains(&q) {
+                scored.push((4, idx, entry));
             }
         }
         scored.sort_by_key(|(rank, idx, _)| (*rank, *idx));
@@ -6192,11 +6210,8 @@ impl NativeWinEngine {
             }
             for (idx, r) in &layout.result_rows {
                 if r.contains(x, y) {
-                    if self.search_selected_idx == *idx {
-                        self.execute_search_entry(&matches[*idx], false);
-                    } else {
-                        self.search_selected_idx = *idx;
-                    }
+                    self.search_selected_idx = *idx;
+                    self.execute_search_entry(&matches[*idx], false);
                     return true;
                 }
             }
@@ -6415,6 +6430,7 @@ impl NativeWinEngine {
                 let c = if is_win11 { hover_bg } else { accent };
                 if is_win11 {
                     fill_rounded_rect_aa(surf, *r, 5.0, 5.0, 5.0, 5.0, c);
+                    surf.fill_rect(DwmRect::new(r.x + 2, r.y + 8, 3, (r.h - 16).max(8)), accent);
                 } else {
                     surf.fill_rect(*r, c);
                 }
@@ -9059,9 +9075,7 @@ impl NativeWinEngine {
             }
             PopupMenuAction::OpenSearch => {
                 if self.taskbar_search_rect().is_some() {
-                    self.set_start_menu_open(false);
-                    self.search_open = true;
-                    self.search_selected_idx = 0;
+                    self.open_search_flyout();
                 } else {
                     self.open_app(NativeAppKind::Explorer);
                 }
@@ -10127,13 +10141,10 @@ impl NativeWinEngine {
 
         if let Some(sr) = self.taskbar_search_rect() {
             if sr.contains(x, y) {
-                self.close_all_tray_flyouts();
-                self.set_start_menu_open(false);
-                self.popup_menu = None;
                 if self.edition == WindowsEdition::Win11 && self.search_open {
                     self.close_search_flyout();
-                } else {
-                    self.search_open = true;
+                } else if !self.search_open {
+                    self.open_search_flyout();
                 }
                 return;
             }
@@ -24982,7 +24993,7 @@ impl Engine for NativeWinEngine {
             return;
         }
         // Explorer keyboard shortcuts: Alt+Left (Back), Alt+Right (Forward), Alt+Up (Up), Backspace, F5 (Refresh)
-        if !self.is_start_menu_open() {
+        if !self.is_start_menu_open() && !self.search_open {
             if let Some(fid) = self.focused_win {
                 let is_explorer = self.windows.iter().any(|w| w.id == fid && w.app == NativeAppKind::Explorer);
                 if is_explorer {
@@ -25051,6 +25062,19 @@ impl Engine for NativeWinEngine {
             self.open_app(NativeAppKind::RunDialog);
             return;
         }
+        // Win+S opens/toggles the Win10/11 Search flyout (or opens Search on other editions)
+        if code == 0x1F && self.win_down {
+            if matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+                if self.search_open {
+                    self.close_search_flyout();
+                } else {
+                    self.open_search_flyout();
+                }
+            } else {
+                self.execute_popup_action(PopupMenuAction::OpenSearch);
+            }
+            return;
+        }
         if code == 0x01 {
             if self.alt_tab_active {
                 self.alt_tab_active = false;
@@ -25104,6 +25128,9 @@ impl Engine for NativeWinEngine {
             return;
         }
         if self.search_open {
+            if self.alt_down || self.win_down {
+                return;
+            }
             match code {
                 0x48 => {
                     let count = if self.search_query.trim().is_empty() && self.search_tab == SearchFilterTab::All {
@@ -33411,6 +33438,119 @@ mod tests {
             // Release Alt: dismisses switcher cleanly.
             eng.key(0xB8);
             assert!(!eng.is_alt_tab_active(), "{preset}: releasing Alt must dismiss switcher");
+        }
+    }
+
+    #[test]
+    fn win10_and_win11_search_flyout_live_typing_ranking_selection_and_launch() {
+        for preset in ["win10", "win11"] {
+            let mut eng = NativeWinEngine::from_preset(preset, "");
+            // Open Explorer first so we also verify Backspace in Search is never stolen by Explorer.
+            let _exp = eng.open_app(NativeAppKind::Explorer);
+            let mut base_frame = Vec::new();
+            eng.render(&mut base_frame);
+
+            // 1. Open Search flyout via Win+S (0x5B down, 0x1F down, 0x1F up, 0x5B up).
+            eng.key(0x5B);
+            eng.key(0x1F);
+            eng.key(0x1F | 0x80);
+            eng.key(0x5B | 0x80);
+            assert!(eng.search_open, "{preset}: Win+S must open Search flyout");
+            assert!(!eng.is_start_menu_open(), "{preset}: Win+S must not leave Start menu open");
+            assert_eq!(eng.search_selected_idx, 0);
+
+            let mut open_frame = Vec::new();
+            eng.render(&mut open_frame);
+            assert_ne!(base_frame, open_frame, "{preset}: opening Search flyout must change RGBA32 frame");
+
+            // 2. Type "calcx", then Backspace to "calc", verifying live query and prefix ranking.
+            for sc in [0x2Eu8, 0x1E, 0x26, 0x2E, 0x2D] {
+                eng.key(sc);
+                eng.key(sc | 0x80);
+            }
+            assert_eq!(eng.search_query, "calcx", "{preset}: live typing must append to search_query");
+            eng.key(0x0E); // Backspace
+            eng.key(0x0E | 0x80);
+            assert_eq!(eng.search_query, "calc", "{preset}: Backspace must delete last char");
+            let calc_matches = eng.search_matches();
+            assert!(!calc_matches.is_empty(), "{preset}: 'calc' must match Calculator");
+            assert_eq!(calc_matches[0].title, "Calculator", "{preset}: prefix match Calculator must rank first");
+
+            let mut calc_frame = Vec::new();
+            eng.render(&mut calc_frame);
+            assert_ne!(open_frame, calc_frame, "{preset}: typing 'calc' must visibly update RGBA32 frame");
+
+            // 3. Press Enter to launch Calculator and close Search cleanly.
+            eng.key(0x1C);
+            eng.key(0x1C | 0x80);
+            assert!(!eng.search_open, "{preset}: Enter must close Search flyout");
+            assert!(eng.search_query.is_empty(), "{preset}: closing Search must clear query");
+            assert!(
+                eng.windows.iter().any(|w| w.app == NativeAppKind::Calculator),
+                "{preset}: Enter on 'calc' must launch Calculator"
+            );
+
+            // 4. Open Search via taskbar Search box/pill click, type "note", test Up/Down selection & RGBA32 diff.
+            let sr = eng.taskbar_search_rect().expect("Win10/11 must have taskbar search rect");
+            let sx = sr.x + sr.w / 2;
+            let sy = sr.y + sr.h / 2;
+            eng.mouse_abs(sx, sy, 1);
+            eng.mouse_abs(sx, sy, 0);
+            assert!(eng.search_open, "{preset}: clicking taskbar search box/pill must open Search");
+
+            for sc in [0x31u8, 0x18, 0x14, 0x12] {
+                eng.key(sc);
+                eng.key(sc | 0x80);
+            }
+            assert_eq!(eng.search_query, "note");
+            let note_matches = eng.search_matches();
+            assert!(note_matches.len() >= 2, "{preset}: 'note' must produce multiple matches");
+            assert_eq!(note_matches[0].title, "Notepad", "{preset}: prefix match Notepad must rank first");
+            assert_eq!(eng.search_selected_idx, 0);
+
+            let mut sel0_frame = Vec::new();
+            eng.render(&mut sel0_frame);
+
+            // Down arrow moves selection from 0 to 1 and visibly diffs RGBA32 frame.
+            eng.key(0x50);
+            eng.key(0x50 | 0x80);
+            assert_eq!(eng.search_selected_idx, 1, "{preset}: Down arrow must advance selection to 1");
+            let mut sel1_frame = Vec::new();
+            eng.render(&mut sel1_frame);
+            assert_ne!(sel0_frame, sel1_frame, "{preset}: Down arrow selection change must diff RGBA32 frame");
+
+            // Up arrow returns selection to 0.
+            eng.key(0x48);
+            eng.key(0x48 | 0x80);
+            assert_eq!(eng.search_selected_idx, 0, "{preset}: Up arrow must return selection to 0");
+
+            // Clicking the 2nd result row launches it directly and closes Search.
+            let layout = eng.search_flyout_layout();
+            assert!(layout.result_rows.len() >= 2, "{preset}: layout must expose >= 2 result rows");
+            let (row_idx, row_rect) = layout.result_rows[1];
+            assert_eq!(row_idx, 1);
+            let rx = row_rect.x + row_rect.w / 2;
+            let ry = row_rect.y + row_rect.h / 2;
+            let prev_wins = eng.windows.len();
+            eng.mouse_abs(rx, ry, 1);
+            eng.mouse_abs(rx, ry, 0);
+            assert!(!eng.search_open, "{preset}: clicking a result row must close Search flyout");
+            assert!(eng.windows.len() > prev_wins, "{preset}: clicking a result row must launch that entry");
+
+            // 5. Re-open via Win+S and verify Escape dismisses cleanly and diffs RGBA32 frame.
+            eng.key(0x5B);
+            eng.key(0x1F);
+            eng.key(0x1F | 0x80);
+            eng.key(0x5B | 0x80);
+            assert!(eng.search_open);
+            let mut before_esc = Vec::new();
+            eng.render(&mut before_esc);
+            eng.key(0x01);
+            eng.key(0x01 | 0x80);
+            assert!(!eng.search_open, "{preset}: Escape must dismiss Search flyout");
+            let mut after_esc = Vec::new();
+            eng.render(&mut after_esc);
+            assert_ne!(before_esc, after_esc, "{preset}: Escape dismiss must change RGBA32 frame");
         }
     }
 }

@@ -2826,78 +2826,17 @@ impl SolCanvas {
         }
     }
 
-    fn draw_text(&mut self, mut x: i32, y: i32, text: &str, color: [u8; 4]) {
-        if crate::ported::text_render::has_host_text_renderer() {
-            crate::ported::text_render::draw_text_rgba32(
-                &mut self.pixels,
-                self.w,
-                x,
-                y,
-                text,
-                color,
-                crate::ported::text_render::TextStyle::regular(11.0),
-                self.w as i32,
-            );
-            return;
-        }
-        for ch in text.chars() {
-            let glyph = glyph_5x7(ch);
-            for (ry, bits) in glyph.iter().enumerate() {
-                for rx in 0..5 {
-                    if (bits >> (4 - rx)) & 1 != 0 {
-                        self.set_px(x + rx, y + ry as i32, color);
-                    }
-                }
-            }
-            x += 6;
-        }
-    }
-}
-
-fn glyph_5x7(ch: char) -> [u8; 7] {
-    match ch.to_ascii_uppercase() {
-        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
-        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
-        '3' => [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
-        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
-        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
-        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
-        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
-        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
-        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
-        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
-        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
-        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
-        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
-        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
-        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        'J' => [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
-        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
-        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
-        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
-        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
-        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
-        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
-        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
-        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
-        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
-        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
-        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
-        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
-        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
-        ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
-        '$' => [0x04, 0x0F, 0x14, 0x0E, 0x05, 0x1E, 0x04],
-        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
-        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
-        '?' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
-        _ => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    fn draw_text(&mut self, x: i32, y: i32, text: &str, color: [u8; 4]) {
+        crate::ported::text_render::draw_text_rgba32(
+            &mut self.pixels,
+            self.w,
+            x,
+            y,
+            text,
+            color,
+            crate::ported::text_render::TextStyle::regular(11.0),
+            self.w as i32,
+        );
     }
 }
 
@@ -3345,5 +3284,61 @@ mod tests {
         let frame = sol.render_rgba32(w, h);
         assert_eq!(frame.len(), (w * h * 4) as usize);
         assert!(sol.render_rgba32(0, 0).is_empty());
+    }
+
+    #[test]
+    fn host_truetype_text_routing_and_frame_diffs() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride_px: usize,
+            _x: i32,
+            _y: i32,
+            text: &str,
+            _rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _max_x: i32,
+        ) {
+            if !text.is_empty() {
+                DRAW_CALLS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+
+        let mut sol = Win2kSolRecomp::new(0x1000);
+        let before = sol.render_rgba32(640, 480);
+
+        DRAW_CALLS.store(0, Ordering::SeqCst);
+        {
+            let _guard = crate::ported::text_render::install_host_text_renderer(
+                mock_draw,
+                mock_measure,
+            );
+            let _ = sol.render_rgba32(640, 480);
+        }
+        assert!(
+            DRAW_CALLS.load(Ordering::SeqCst) > 0,
+            "Solitaire must route text through host TrueType renderer"
+        );
+
+        // Draw from stock -> distinct frame.
+        assert!(sol.draw_from_stock());
+        let after_draw = sol.render_rgba32(640, 480);
+        assert_ne!(before, after_draw);
+
+        // Undo -> restores pre-draw frame.
+        assert!(sol.undo());
+        let after_undo = sol.render_rgba32(640, 480);
+        assert_eq!(before, after_undo);
+
+        // F2 new deal -> distinct frame from a different deal.
+        sol.game_number = 777;
+        assert!(sol.on_key_down(VK_F2));
+        let after_f2 = sol.render_rgba32(640, 480);
+        assert_ne!(before, after_f2);
     }
 }

@@ -13,7 +13,7 @@
 #![forbid(unsafe_code)]
 
 use crate::recomp::{
-    DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
+    DialogBaseUnits, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
 };
 
@@ -970,6 +970,66 @@ impl Win2kFreeCellRecomp {
         self.last_loss_seed = self.seed;
     }
 
+    /// Returns the card rank (`0` = Ace .. `12` = King) from the `cards.dll` byte ID.
+    pub const fn card_rank(card: u8) -> u8 {
+        card / 4
+    }
+
+    /// Returns the card suit (`0` = Clubs, `1` = Diamonds, `2` = Hearts, `3` = Spades).
+    pub const fn card_suit(card: u8) -> u8 {
+        card % 4
+    }
+
+    /// Returns true if the card is red (Diamonds or Hearts).
+    pub const fn card_is_red(card: u8) -> bool {
+        matches!(card % 4, 1 | 2)
+    }
+
+    /// Returns true if `moving` can legally stack onto `target` in a FreeCell cascade
+    /// (alternating color and one rank lower).
+    pub const fn can_stack_on_cascade(target: u8, moving: u8) -> bool {
+        Self::card_is_red(target) != Self::card_is_red(moving)
+            && Self::card_rank(target) == Self::card_rank(moving) + 1
+    }
+
+    /// Returns the maximum number of cards movable in a single FreeCell supermove.
+    pub fn max_supermove_cards(&self, to_empty_col: bool) -> usize {
+        let empty_fc = self.free_cells.iter().filter(|c| c.is_none()).count();
+        let empty_cols = self
+            .columns
+            .iter()
+            .filter(|c| c.is_empty())
+            .count()
+            .saturating_sub(usize::from(to_empty_col));
+        (empty_fc + 1) * (1usize << empty_cols.min(6))
+    }
+
+    /// Returns true if `card` can be placed onto foundation slot `f_idx` (`0..4`).
+    pub fn can_place_on_foundation(&self, card: u8, f_idx: usize) -> bool {
+        if f_idx >= 4 || card >= 52 {
+            return false;
+        }
+        match self.foundations[f_idx] {
+            None => Self::card_rank(card) == 0,
+            Some(top) => {
+                Self::card_suit(top) == Self::card_suit(card)
+                    && Self::card_rank(card) == Self::card_rank(top) + 1
+            }
+        }
+    }
+
+    fn find_foundation_for_card(&self, card: u8) -> Option<usize> {
+        (0..4).find(|&f_idx| self.can_place_on_foundation(card, f_idx))
+    }
+
+    fn check_victory_after_foundation(&mut self) {
+        if self.cards_left == 0 && self.game_in_progress {
+            self.game_in_progress = false;
+            self.stats.record_win();
+            self.open_dialog(IDD_YOUWIN);
+        }
+    }
+
     /// Moves the top card from tableau column `col_idx` (0..8) to the first empty free cell
     /// and pushes an undo step so `IDM_UNDO` (`F10`) can reverse it.
     pub fn move_column_top_to_freecell(&mut self, col_idx: usize) -> bool {
@@ -995,10 +1055,165 @@ impl Win2kFreeCellRecomp {
         true
     }
 
+    /// Moves a valid alternating-color descending run of `count` cards from `src_col` to `dst_col`.
+    pub fn move_column_to_column(&mut self, src_col: usize, dst_col: usize, count: usize) -> bool {
+        if src_col >= 8 || dst_col >= 8 || src_col == dst_col || count == 0 {
+            return false;
+        }
+        let src_len = self.columns[src_col].len();
+        if count > src_len {
+            return false;
+        }
+        let start = src_len - count;
+        let run = &self.columns[src_col][start..];
+        for pair in run.windows(2) {
+            if !Self::can_stack_on_cascade(pair[0], pair[1]) {
+                return false;
+            }
+        }
+        let to_empty = self.columns[dst_col].is_empty();
+        if count > self.max_supermove_cards(to_empty) {
+            return false;
+        }
+        if let Some(&dst_top) = self.columns[dst_col].last() {
+            if !Self::can_stack_on_cascade(dst_top, run[0]) {
+                return false;
+            }
+        }
+        let moved: Vec<u8> = self.columns[src_col].drain(start..).collect();
+        let dst_start = self.columns[dst_col].len();
+        self.columns[dst_col].extend_from_slice(&moved);
+        self.undo_steps.clear();
+        for i in 0..moved.len() {
+            self.undo_steps.push(UndoStep {
+                from_col: src_col + 1,
+                from_slot: start + i,
+                to_col: dst_col + 1,
+                to_slot: dst_start + i,
+            });
+        }
+        self.undo_enabled = true;
+        true
+    }
+
+    /// Moves the card in free cell `fc_idx` (`0..4`) onto tableau column `dst_col` (`0..8`).
+    pub fn move_freecell_to_column(&mut self, fc_idx: usize, dst_col: usize) -> bool {
+        if fc_idx >= 4 || dst_col >= 8 {
+            return false;
+        }
+        let Some(card) = self.free_cells[fc_idx] else {
+            return false;
+        };
+        if let Some(&dst_top) = self.columns[dst_col].last() {
+            if !Self::can_stack_on_cascade(dst_top, card) {
+                return false;
+            }
+        }
+        self.free_cells[fc_idx] = None;
+        let to_slot = self.columns[dst_col].len();
+        self.columns[dst_col].push(card);
+        self.undo_steps.clear();
+        self.undo_steps.push(UndoStep {
+            from_col: 0,
+            from_slot: fc_idx,
+            to_col: dst_col + 1,
+            to_slot,
+        });
+        self.undo_enabled = true;
+        true
+    }
+
+    /// Moves the top card of tableau column `src_col` (`0..8`) to a matching foundation slot.
+    pub fn move_column_to_foundation(&mut self, src_col: usize) -> bool {
+        if src_col >= 8 {
+            return false;
+        }
+        let Some(&card) = self.columns[src_col].last() else {
+            return false;
+        };
+        let Some(f_idx) = self.find_foundation_for_card(card) else {
+            return false;
+        };
+        self.columns[src_col].pop();
+        let from_slot = self.columns[src_col].len();
+        self.foundations[f_idx] = Some(card);
+        self.cards_left = self.cards_left.saturating_sub(1);
+        self.undo_steps.clear();
+        self.undo_steps.push(UndoStep {
+            from_col: src_col + 1,
+            from_slot,
+            to_col: 0,
+            to_slot: 4 + f_idx,
+        });
+        self.undo_enabled = true;
+        self.check_victory_after_foundation();
+        true
+    }
+
+    /// Moves the card in free cell `fc_idx` (`0..4`) to a matching foundation slot.
+    pub fn move_freecell_to_foundation(&mut self, fc_idx: usize) -> bool {
+        if fc_idx >= 4 {
+            return false;
+        }
+        let Some(card) = self.free_cells[fc_idx] else {
+            return false;
+        };
+        let Some(f_idx) = self.find_foundation_for_card(card) else {
+            return false;
+        };
+        self.free_cells[fc_idx] = None;
+        self.foundations[f_idx] = Some(card);
+        self.cards_left = self.cards_left.saturating_sub(1);
+        self.undo_steps.clear();
+        self.undo_steps.push(UndoStep {
+            from_col: 0,
+            from_slot: fc_idx,
+            to_col: 0,
+            to_slot: 4 + f_idx,
+        });
+        self.undo_enabled = true;
+        self.check_victory_after_foundation();
+        true
+    }
+
+    /// Handles double-clicking a tableau column: auto-moves to foundation if eligible,
+    /// otherwise moves the top card to an open free cell when `dblclick_to_freecell` is enabled.
+    pub fn double_click_column(&mut self, col_idx: usize) -> bool {
+        if self.move_column_to_foundation(col_idx) {
+            return true;
+        }
+        if self.options.dblclick_to_freecell {
+            return self.move_column_top_to_freecell(col_idx);
+        }
+        false
+    }
+
+    /// Handles double-clicking a free cell: auto-moves to foundation if eligible.
+    pub fn double_click_freecell(&mut self, fc_idx: usize) -> bool {
+        self.move_freecell_to_foundation(fc_idx)
+    }
+
     /// Reverses the last move group (`sub_1003FCD` / `IDM_UNDO`) and disables Undo.
     pub fn undo_last_move(&mut self) -> bool {
         if self.undo_steps.is_empty() {
             return false;
+        }
+        let same_col_transfer = self.undo_steps.len() > 1
+            && self.undo_steps[0].from_col >= 1
+            && self.undo_steps[0].to_col >= 1
+            && self.undo_steps.iter().all(|s| {
+                s.from_col == self.undo_steps[0].from_col && s.to_col == self.undo_steps[0].to_col
+            });
+        if same_col_transfer {
+            let from_idx = self.undo_steps[0].from_col - 1;
+            let to_idx = self.undo_steps[0].to_col - 1;
+            let count = self.undo_steps.len().min(self.columns[to_idx].len());
+            let split = self.columns[to_idx].len() - count;
+            let moved: Vec<u8> = self.columns[to_idx].drain(split..).collect();
+            self.columns[from_idx].extend_from_slice(&moved);
+            self.undo_steps.clear();
+            self.undo_enabled = false;
+            return true;
         }
         while let Some(step) = self.undo_steps.pop() {
             let card = if step.to_col == 0 {
@@ -1314,6 +1529,17 @@ impl Win2kFreeCellRecomp {
         }
     }
 
+    /// Handles `WM_KEYDOWN` shortcuts (`F2` new deal, `F3` select game, `F4` stats, `F10` undo).
+    pub fn wm_keydown(&mut self, vk: u16) -> bool {
+        match vk {
+            0x0071 => self.wm_command(IDM_NEWGAME),
+            0x0072 => self.wm_command(IDM_SELECTGAME),
+            0x0073 => self.wm_command(IDM_STATS),
+            0x0079 => self.wm_command(IDM_UNDO),
+            _ => false,
+        }
+    }
+
     /// Translates a Win32 accelerator key using `ACCEL_FREEMENU`.
     pub fn translate_accelerator(&self, virt: u16, key: u16) -> Option<u16> {
         let mask = virt & 0x7F;
@@ -1323,26 +1549,184 @@ impl Win2kFreeCellRecomp {
             .map(|a| a.cmd)
     }
 
-    /// Renders either the active modal dialog or the green felt FreeCell client area.
+    /// Renders either the active modal dialog or the green felt FreeCell playfield.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
         if let Some(dlg) = &self.active_dialog {
             return dlg.render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]);
         }
-        let tree = RecompDialogTree {
-            dialog_res_id: 0,
-            root_hwnd: self.root_hwnd,
-            title: self.title.clone(),
-            client_size: PxRect {
-                x: 0,
-                y: 0,
-                w: width as i32,
-                h: height as i32,
-            },
-            base_units: DialogBaseUnits::MS_SHELL_DLG_8,
-            children: Vec::new(),
-        };
-        tree.render_rgba32(width, height, [0x00, 0x80, 0x00, 0xFF])
+        let w = width as usize;
+        let h = height as usize;
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; w * h * 4];
+        let felt = [0x00, 0x80, 0x00, 0xFF];
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&felt);
+        }
+
+        let card_w = ((w as i32 - 36) / 8).clamp(44, 71);
+        let card_h = ((card_w * 96) / 71).clamp(60, 96);
+        let top_y = 10;
+
+        // 4 Free Cells on top-left.
+        for i in 0..4 {
+            let x = 8 + (i as i32) * (card_w + 3);
+            fc_draw_slot(&mut buf, w, h, x, top_y, card_w, card_h, None);
+            if let Some(card) = self.free_cells[i] {
+                fc_draw_card(&mut buf, w, h, x, top_y, card_w, card_h, card);
+            }
+        }
+
+        // Center King emblem box.
+        let king_x = (w as i32 - 36) / 2;
+        fc_fill_rect(&mut buf, w, h, king_x, top_y + 20, 36, 36, [0xC0, 0xC0, 0xC0, 0xFF]);
+        fc_stroke_rect(&mut buf, w, h, king_x, top_y + 20, 36, 36, [0x00, 0x00, 0x00, 0xFF]);
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            king_x + 12,
+            top_y + 32,
+            "K",
+            [0x80, 0x00, 0x00, 0xFF],
+            crate::ported::text_render::TextStyle::bold(12.0),
+            w as i32,
+        );
+
+        // 4 Foundations on top-right.
+        let right_base = (w as i32 - 8 - 4 * card_w - 9).max(king_x + 42);
+        for i in 0..4 {
+            let x = right_base + (i as i32) * (card_w + 3);
+            fc_draw_slot(&mut buf, w, h, x, top_y, card_w, card_h, Some("A"));
+            if let Some(card) = self.foundations[i] {
+                fc_draw_card(&mut buf, w, h, x, top_y, card_w, card_h, card);
+            }
+        }
+
+        // 8 Tableau columns.
+        let col_gap = ((w as i32 - 16 - 8 * card_w) / 7).max(2);
+        let tab_y = top_y + card_h + 14;
+        for (col_idx, col) in self.columns.iter().enumerate() {
+            let x = 8 + (col_idx as i32) * (card_w + col_gap);
+            if col.is_empty() {
+                fc_stroke_rect(&mut buf, w, h, x, tab_y, card_w, card_h, [0x00, 0x58, 0x00, 0xFF]);
+            } else {
+                for (row_idx, &card) in col.iter().enumerate() {
+                    let y = tab_y + (row_idx as i32) * 18;
+                    fc_draw_card(&mut buf, w, h, x, y, card_w, card_h, card);
+                }
+            }
+        }
+
+        // Bottom status strip with game number and cards remaining.
+        let bar_h = 20;
+        if h as i32 > bar_h {
+            let bar_y = h as i32 - bar_h;
+            fc_fill_rect(&mut buf, w, h, 0, bar_y, w as i32, bar_h, [0xD4, 0xD0, 0xC8, 0xFF]);
+            fc_fill_rect(&mut buf, w, h, 0, bar_y, w as i32, 1, [0x80, 0x80, 0x80, 0xFF]);
+            let status = format!("{}   Cards Left: {}", self.title, self.cards_left);
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                8,
+                bar_y + 4,
+                &status,
+                [0x00, 0x00, 0x00, 0xFF],
+                crate::ported::text_render::TextStyle::regular(11.0),
+                w as i32 - 8,
+            );
+        }
+
+        buf
     }
+}
+
+fn fc_fill_rect(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32, c: [u8; 4]) {
+    let x0 = x.max(0);
+    let y0 = y.max(0);
+    let x1 = (x + rw).min(w as i32);
+    let y1 = (y + rh).min(h as i32);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    for py in y0..y1 {
+        let row = (py as usize) * w;
+        for px in x0..x1 {
+            let off = (row + px as usize) * 4;
+            buf[off..off + 4].copy_from_slice(&c);
+        }
+    }
+}
+
+fn fc_stroke_rect(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32, c: [u8; 4]) {
+    if rw <= 0 || rh <= 0 {
+        return;
+    }
+    fc_fill_rect(buf, w, h, x, y, rw, 1, c);
+    fc_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, c);
+    fc_fill_rect(buf, w, h, x, y, 1, rh, c);
+    fc_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, c);
+}
+
+fn fc_draw_slot(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    watermark: Option<&str>,
+) {
+    fc_fill_rect(buf, w, h, x, y, rw, rh, [0x00, 0x6C, 0x00, 0xFF]);
+    fc_fill_rect(buf, w, h, x, y, rw, 1, [0x00, 0x40, 0x00, 0xFF]);
+    fc_fill_rect(buf, w, h, x, y, 1, rh, [0x00, 0x40, 0x00, 0xFF]);
+    fc_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, [0x00, 0xB0, 0x00, 0xFF]);
+    fc_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, [0x00, 0xB0, 0x00, 0xFF]);
+    if let Some(mark) = watermark {
+        crate::ported::text_render::draw_text_rgba32(
+            buf,
+            w,
+            x + rw / 2 - 4,
+            y + rh / 2 - 6,
+            mark,
+            [0x00, 0xA8, 0x00, 0xFF],
+            crate::ported::text_render::TextStyle::bold(11.0),
+            x + rw,
+        );
+    }
+}
+
+fn fc_card_label(card: u8) -> (&'static str, &'static str) {
+    const RANKS: [&str; 13] = [
+        "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K",
+    ];
+    const SUITS: [&str; 4] = ["C", "D", "H", "S"];
+    let r = RANKS.get((card / 4) as usize).copied().unwrap_or("?");
+    let s = SUITS.get((card % 4) as usize).copied().unwrap_or("?");
+    (r, s)
+}
+
+fn fc_draw_card(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32, card: u8) {
+    fc_fill_rect(buf, w, h, x + 1, y + 1, rw - 2, rh - 2, [0xFF, 0xFF, 0xFF, 0xFF]);
+    fc_stroke_rect(buf, w, h, x, y, rw, rh, [0x00, 0x00, 0x00, 0xFF]);
+    let ink = if Win2kFreeCellRecomp::card_is_red(card) {
+        [0xCC, 0x00, 0x00, 0xFF]
+    } else {
+        [0x10, 0x10, 0x10, 0xFF]
+    };
+    let (rank, suit) = fc_card_label(card);
+    let label = format!("{rank}{suit}");
+    crate::ported::text_render::draw_text_rgba32(
+        buf,
+        w,
+        x + 4,
+        y + 3,
+        &label,
+        ink,
+        crate::ported::text_render::TextStyle::bold(11.0),
+        x + rw - 2,
+    );
 }
 
 fn set_checked(tree: &mut RecompDialogTree, control_id: u32, checked: bool) {
@@ -1533,5 +1917,97 @@ mod tests {
         assert_eq!(fc.dialog_command(IDYES), Some(IDYES as i32));
         assert!(fc.select_game_pref);
         assert_eq!(fc.active_dialog().unwrap().dialog_res_id, IDD_GAMENUM);
+    }
+
+    #[test]
+    fn cascade_foundation_double_click_undo_f2_host_text_and_frame_diffs() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride_px: usize,
+            _x: i32,
+            _y: i32,
+            text: &str,
+            _rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _max_x: i32,
+        ) {
+            if !text.is_empty() {
+                DRAW_CALLS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+
+        let mut fc = Win2kFreeCellRecomp::default();
+        fc.deal_game(1);
+        for col in &mut fc.columns {
+            col.clear();
+        }
+        // Card IDs: rank = id / 4, suit = id % 4 (0=C, 1=D, 2=H, 3=S).
+        let six_hearts = 5 * 4 + 2;
+        let five_spades = 4 * 4 + 3;
+        let four_diamonds = 3 * 4 + 1;
+        let ace_clubs = 0;
+        let two_clubs = 4;
+
+        fc.columns[0].push(six_hearts);
+        fc.columns[1].push(five_spades);
+        fc.columns[1].push(four_diamonds);
+        fc.columns[2].push(two_clubs);
+        fc.columns[2].push(ace_clubs);
+        fc.cards_left = 5;
+
+        let frame_initial = fc.render_rgba32(640, 480);
+
+        // Host TrueType text routing check.
+        DRAW_CALLS.store(0, Ordering::SeqCst);
+        {
+            let _guard = crate::ported::text_render::install_host_text_renderer(
+                mock_draw,
+                mock_measure,
+            );
+            let _ = fc.render_rgba32(640, 480);
+        }
+        assert!(
+            DRAW_CALLS.load(Ordering::SeqCst) > 0,
+            "FreeCell must route text through host TrueType renderer"
+        );
+
+        // Invalid same-color stack rejected (6H onto 4D).
+        assert!(!fc.move_column_to_column(0, 1, 1));
+
+        // Valid 2-card alternating-color descending supermove: [5S, 4D] onto 6H.
+        assert!(fc.move_column_to_column(1, 0, 2));
+        assert_eq!(fc.columns[0], vec![six_hearts, five_spades, four_diamonds]);
+        assert!(fc.columns[1].is_empty());
+        let frame_after_cascade = fc.render_rgba32(640, 480);
+        assert_ne!(frame_initial, frame_after_cascade);
+
+        // Undo preserves exact 2-card order.
+        assert!(fc.undo_last_move());
+        assert_eq!(fc.columns[0], vec![six_hearts]);
+        assert_eq!(fc.columns[1], vec![five_spades, four_diamonds]);
+
+        // Double-click column 2 auto-moves Ace of Clubs, then Two of Clubs to foundation 0.
+        assert!(fc.double_click_column(2));
+        assert_eq!(fc.foundations[0], Some(ace_clubs));
+        assert_eq!(fc.cards_left, 4);
+        assert!(fc.double_click_column(2));
+        assert_eq!(fc.foundations[0], Some(two_clubs));
+        assert_eq!(fc.cards_left, 3);
+        let frame_after_found = fc.render_rgba32(640, 480);
+        assert_ne!(frame_initial, frame_after_found);
+
+        // F2 new deal resets board to 52 cards and changes rendered frame.
+        fc.set_next_random_game(42);
+        assert!(fc.wm_keydown(0x0071));
+        assert_eq!(fc.seed, 42);
+        assert_eq!(fc.cards_left, 52);
+        let frame_after_f2 = fc.render_rgba32(640, 480);
+        assert_ne!(frame_after_found, frame_after_f2);
     }
 }

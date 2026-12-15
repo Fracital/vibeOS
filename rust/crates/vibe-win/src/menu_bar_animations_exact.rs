@@ -694,9 +694,14 @@ pub fn parse_mnemonic(raw: &str) -> ParsedMnemonic {
     }
 }
 
-/// Measures the rendered pixel width of an ASCII display string.
+/// Measures the rendered pixel width of a display string using the shared
+/// host TrueType text renderer when installed (falling back to the built-in
+/// deterministic metrics otherwise).
 pub fn measure_text_px(text: &str) -> i32 {
-    (text.chars().count() as i32) * MENU_CHAR_ADVANCE
+    crate::ported::text_render::measure_text_px(
+        text,
+        crate::ported::text_render::TextStyle::regular(11.0),
+    )
 }
 
 /// Computes the exact vertically centered top Y coordinate for text of height
@@ -856,9 +861,85 @@ pub fn compute_popup_layout(
     }
 }
 
+/// Axis-aligned desktop work area (viewport minus taskbar) used for strict
+/// edge-flipping and clamping of popup menus and cascaded submenus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuWorkArea {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl MenuWorkArea {
+    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub const fn from_viewport(w: i32, h: i32) -> Self {
+        Self { x: 0, y: 0, w, h }
+    }
+
+    pub const fn right(self) -> i32 {
+        self.x + self.w
+    }
+
+    pub const fn bottom(self) -> i32 {
+        self.y + self.h
+    }
+}
+
 /// Computes the anchored origin for a top-level dropdown popup below its bar item.
 pub fn popup_origin_for_bar_item(bar_item: MenuBarItemRect) -> (i32, i32) {
     (bar_item.x, bar_item.y + bar_item.h)
+}
+
+/// Clamps and edge-flips a popup origin `(anchor_x, anchor_y)` inside `work_area`
+/// so the popup never clips offscreen or overlaps a taskbar on any edge.
+///
+/// When `anchor_h > 0` (menu-bar dropdown), vertical overflow flips the popup
+/// above the bar item (`anchor_y - anchor_h - popup_h`). When `anchor_h == 0`
+/// (cursor-anchored popup), vertical overflow flips upward (`anchor_y - popup_h`).
+pub fn clamp_popup_origin_in_work_area(
+    anchor_x: i32,
+    anchor_y: i32,
+    anchor_h: i32,
+    popup_w: i32,
+    popup_h: i32,
+    work_area: MenuWorkArea,
+) -> (i32, i32) {
+    let min_x = work_area.x;
+    let min_y = work_area.y;
+    let max_x = work_area.right();
+    let max_y = work_area.bottom();
+
+    let mut px = anchor_x;
+    if px + popup_w > max_x {
+        let flipped_left = anchor_x - popup_w;
+        px = if flipped_left >= min_x && flipped_left + popup_w <= max_x {
+            flipped_left
+        } else {
+            (max_x - popup_w).max(min_x)
+        };
+    }
+    if px < min_x {
+        px = min_x;
+    }
+
+    let mut py = anchor_y;
+    if py + popup_h > max_y {
+        let flipped_up = anchor_y - anchor_h.max(0) - popup_h;
+        py = if flipped_up >= min_y && flipped_up + popup_h <= max_y {
+            flipped_up
+        } else {
+            (max_y - popup_h).max(min_y)
+        };
+    }
+    if py < min_y {
+        py = min_y;
+    }
+
+    (px, py)
 }
 
 /// Computes the anchored origin for a cascaded submenu beside its parent popup row.
@@ -871,6 +952,53 @@ pub fn submenu_origin_for_parent_row(
         parent_layout.x + parent_layout.w - 3,
         parent_row.y - metrics.popup_pad_y,
     )
+}
+
+/// Positions a cascaded submenu beside `parent_row`, flipping to the left of
+/// `parent_layout` on right-edge overflow and flipping upward on bottom-edge
+/// overflow so the submenu stays strictly inside `work_area`.
+pub fn place_submenu_origin_in_work_area(
+    parent_layout: &PopupLayout,
+    parent_row: PopupItemRect,
+    sub_w: i32,
+    sub_h: i32,
+    metrics: MenuMetrics,
+    work_area: MenuWorkArea,
+) -> (i32, i32) {
+    let min_x = work_area.x;
+    let min_y = work_area.y;
+    let max_x = work_area.right();
+    let max_y = work_area.bottom();
+
+    let right_x = parent_layout.x + parent_layout.w - 3;
+    let mut px = if right_x + sub_w <= max_x {
+        right_x
+    } else {
+        let left_x = parent_layout.x - sub_w + 3;
+        if left_x >= min_x {
+            left_x
+        } else {
+            (max_x - sub_w).max(min_x)
+        }
+    };
+    if px < min_x {
+        px = min_x;
+    }
+
+    let mut py = parent_row.y - metrics.popup_pad_y;
+    if py + sub_h > max_y {
+        let flipped_up = parent_row.y + parent_row.h + metrics.popup_pad_y - sub_h;
+        py = if flipped_up >= min_y {
+            flipped_up
+        } else {
+            (max_y - sub_h).max(min_y)
+        };
+    }
+    if py < min_y {
+        py = min_y;
+    }
+
+    (px, py)
 }
 
 // ============================================================================
@@ -1878,7 +2006,27 @@ pub fn render_menu_bar_rgba32(
             pal.bar_text
         };
 
-        draw_bitmap_text(
+        let underline_idx = if show_mnemonics {
+            parsed.underline_index
+        } else {
+            None
+        };
+        let label_max_x = (rect.x + rect.w - 1).max(rect.text_x + text_offset_x);
+        if !entry.enabled && pal.popup_text_disabled_emboss != 0 {
+            draw_menu_text(
+                fb,
+                fb_w,
+                fb_h,
+                rect.text_x + text_offset_x + 1,
+                rect.text_y + text_offset_y + 1,
+                &parsed.display,
+                pal.popup_text_disabled_emboss,
+                1.0,
+                underline_idx,
+                label_max_x + 1,
+            );
+        }
+        draw_menu_text(
             fb,
             fb_w,
             fb_h,
@@ -1887,24 +2035,48 @@ pub fn render_menu_bar_rgba32(
             &parsed.display,
             text_color,
             1.0,
-            if show_mnemonics {
-                parsed.underline_index
-            } else {
-                None
-            },
+            underline_idx,
+            label_max_x,
         );
     }
 }
 
 /// Renders the active dropdown popup menu (plus any closing fade-out popup and
-/// any open cascaded submenu) into an RGBA32 (`0xAARRGGBB`) framebuffer.
+/// any open cascaded submenu) into an RGBA32 (`0xAARRGGBB`) framebuffer,
+/// strictly edge-flipped and clamped to the framebuffer viewport.
 pub fn render_popup_menu_rgba32(
     fb: &mut [u32],
     fb_w: usize,
     fb_h: usize,
     bar_x: i32,
     bar_y: i32,
+    bar_w: i32,
+    ctrl: &MenuBarController,
+) {
+    render_popup_menu_in_work_area_rgba32(
+        fb,
+        fb_w,
+        fb_h,
+        bar_x,
+        bar_y,
+        bar_w,
+        MenuWorkArea::from_viewport(fb_w as i32, fb_h as i32),
+        ctrl,
+    );
+}
+
+/// Renders the active dropdown popup menu (plus any closing fade-out popup and
+/// any open cascaded submenu) strictly clamped and edge-flipped inside `work_area`
+/// so menus never clip offscreen or overlap the taskbar.
+#[allow(clippy::too_many_arguments)]
+pub fn render_popup_menu_in_work_area_rgba32(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    bar_x: i32,
+    bar_y: i32,
     _bar_w: i32,
+    work_area: MenuWorkArea,
     ctrl: &MenuBarController,
 ) {
     let bar_rects = compute_menu_bar_layout(bar_x, bar_y, ctrl.metrics, &ctrl.entries);
@@ -1912,7 +2084,18 @@ pub fn render_popup_menu_rgba32(
     // 1. Render fading-out popup if present.
     if let Some((closing_idx, alpha)) = ctrl.closing_popup {
         if closing_idx < ctrl.entries.len() && alpha > 0.001 {
-            let (px, py) = popup_origin_for_bar_item(bar_rects[closing_idx]);
+            let bar_item = bar_rects[closing_idx];
+            let (raw_px, raw_py) = popup_origin_for_bar_item(bar_item);
+            let probe =
+                compute_popup_layout(raw_px, raw_py, ctrl.metrics, &ctrl.entries[closing_idx].items);
+            let (px, py) = clamp_popup_origin_in_work_area(
+                raw_px,
+                raw_py,
+                bar_item.h,
+                probe.w,
+                probe.h,
+                work_area,
+            );
             render_single_popup_rgba32(
                 fb,
                 fb_w,
@@ -1939,7 +2122,17 @@ pub fn render_popup_menu_rgba32(
         return;
     }
 
-    let (px, py) = popup_origin_for_bar_item(bar_rects[open_idx]);
+    let bar_item = bar_rects[open_idx];
+    let (raw_px, raw_py) = popup_origin_for_bar_item(bar_item);
+    let probe = compute_popup_layout(raw_px, raw_py, ctrl.metrics, &ctrl.entries[open_idx].items);
+    let (px, py) = clamp_popup_origin_in_work_area(
+        raw_px,
+        raw_py,
+        bar_item.h,
+        probe.w,
+        probe.h,
+        work_area,
+    );
     render_single_popup_rgba32(
         fb,
         fb_w,
@@ -1963,10 +2156,15 @@ pub fn render_popup_menu_rgba32(
             if parent_item.has_submenu() {
                 let parent_layout =
                     compute_popup_layout(px, py, ctrl.metrics, &ctrl.entries[open_idx].items);
-                let (sx, sy) = submenu_origin_for_parent_row(
+                let sub_probe =
+                    compute_popup_layout(0, 0, ctrl.metrics, &parent_item.submenu);
+                let (sx, sy) = place_submenu_origin_in_work_area(
                     &parent_layout,
                     parent_layout.items[sub_idx],
+                    sub_probe.w,
+                    sub_probe.h,
                     ctrl.metrics,
+                    work_area,
                 );
                 render_single_popup_rgba32(
                     fb,
@@ -2268,8 +2466,20 @@ fn render_single_popup_rgba32(
 
         // Primary label vertically centered at `row_y + (row_h - text_h) / 2`.
         let parsed = parse_mnemonic(&item.label);
+        let underline_idx = if show_mnemonics {
+            parsed.underline_index
+        } else {
+            None
+        };
+        let label_max_x = if !item.accelerator.is_empty() {
+            (row.accel_x - 8).max(row.label_x)
+        } else if item.has_submenu() {
+            (row.x + row.w - 14).max(row.label_x)
+        } else {
+            (row.x + row.w - 4).max(row.label_x)
+        };
         if !item.enabled && pal.popup_text_disabled_emboss != 0 {
-            draw_bitmap_text(
+            draw_menu_text(
                 fb,
                 fb_w,
                 fb_h,
@@ -2278,10 +2488,11 @@ fn render_single_popup_rgba32(
                 &parsed.display,
                 pal.popup_text_disabled_emboss,
                 alpha,
-                None,
+                underline_idx,
+                label_max_x + 1,
             );
         }
-        draw_bitmap_text(
+        draw_menu_text(
             fb,
             fb_w,
             fb_h,
@@ -2290,17 +2501,15 @@ fn render_single_popup_rgba32(
             &parsed.display,
             text_color,
             alpha,
-            if show_mnemonics {
-                parsed.underline_index
-            } else {
-                None
-            },
+            underline_idx,
+            label_max_x,
         );
 
         // Right-aligned accelerator text (`Ctrl+S`, `Alt+F4`) at exact same vertical center.
         if !item.accelerator.is_empty() {
+            let accel_max_x = (row.x + row.w - 4).max(row.accel_x);
             if !item.enabled && pal.popup_text_disabled_emboss != 0 {
-                draw_bitmap_text(
+                draw_menu_text(
                     fb,
                     fb_w,
                     fb_h,
@@ -2310,9 +2519,10 @@ fn render_single_popup_rgba32(
                     pal.popup_text_disabled_emboss,
                     alpha,
                     None,
+                    accel_max_x + 1,
                 );
             }
-            draw_bitmap_text(
+            draw_menu_text(
                 fb,
                 fb_w,
                 fb_h,
@@ -2322,14 +2532,25 @@ fn render_single_popup_rgba32(
                 text_color,
                 alpha,
                 None,
+                accel_max_x,
             );
         }
 
-        // Cascade submenu right arrow (`OBI_MENUARROW`).
+        // Cascade submenu right arrow (`OBI_MENUARROW` on Classic/XP/Aero, thin `>` on Win8.1/10/11).
         if item.has_submenu() {
             let arrow_x = row.x + row.w - 11;
             let arrow_y = centered_text_y(row.y, row.h, 7);
-            draw_submenu_arrow(fb, fb_w, fb_h, arrow_x, arrow_y, text_color, alpha);
+            let modern_chevron = edition.is_modern_flat() || edition == MenuEdition::Win11;
+            draw_submenu_arrow(
+                fb,
+                fb_w,
+                fb_h,
+                arrow_x,
+                arrow_y,
+                text_color,
+                alpha,
+                modern_chevron,
+            );
         }
     }
 }
@@ -2611,6 +2832,7 @@ fn draw_radio_bullet(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_submenu_arrow(
     fb: &mut [u32],
     fb_w: usize,
@@ -2619,11 +2841,21 @@ fn draw_submenu_arrow(
     y: i32,
     color: u32,
     alpha: f32,
+    modern_chevron: bool,
 ) {
-    for col in 0..4 {
-        let span = 3 - col;
-        for row in (3 - span)..=(3 + span) {
-            blend_pixel(fb, fb_w, fb_h, x + col, y + row, color, alpha);
+    if modern_chevron {
+        // Crisp 1px modern `>` chevron for Win8.1 / Win10 / Win11.
+        let pts = [(0, 0), (1, 1), (2, 2), (3, 3), (2, 4), (1, 5), (0, 6)];
+        for (dx, dy) in pts {
+            blend_pixel(fb, fb_w, fb_h, x + dx, y + dy, color, alpha);
+        }
+    } else {
+        // Classic / XP / Vista / Win7 filled right-pointing triangle (`OBI_MENUARROW`).
+        for col in 0..4 {
+            let span = 3 - col;
+            for row in (3 - span)..=(3 + span) {
+                blend_pixel(fb, fb_w, fb_h, x + col, y + row, color, alpha);
+            }
         }
     }
 }
@@ -2640,8 +2872,32 @@ fn sqrt_f32(v: f32) -> f32 {
     x
 }
 
+fn measure_mnemonic_underline_span(display_text: &str, ch_idx: usize) -> (i32, i32) {
+    let mut byte_start = display_text.len();
+    let mut byte_end = display_text.len();
+    for (i, (b, ch)) in display_text.char_indices().enumerate() {
+        if i == ch_idx {
+            byte_start = b;
+            byte_end = b + ch.len_utf8();
+            break;
+        }
+    }
+    let prefix = &display_text[..byte_start];
+    let ch_slice = &display_text[byte_start..byte_end];
+    let style = crate::ported::text_render::TextStyle::regular(11.0);
+    let prefix_w = crate::ported::text_render::measure_text_px(prefix, style);
+    let total_w = crate::ported::text_render::measure_text_px(&display_text[..byte_end], style);
+    let glyph_w = (total_w - prefix_w)
+        .max(crate::ported::text_render::measure_text_px(ch_slice, style))
+        .max(4);
+    (prefix_w, glyph_w)
+}
+
+/// Renders menu text via `crate::ported::text_render::draw_text_rgba32` (host
+/// TrueType when registered, shared fallback otherwise) into the `0xAARRGGBB`
+/// framebuffer `fb`, with exact proportional `&` mnemonic underline support.
 #[allow(clippy::too_many_arguments)]
-fn draw_bitmap_text(
+fn draw_menu_text(
     fb: &mut [u32],
     fb_w: usize,
     fb_h: usize,
@@ -2651,117 +2907,98 @@ fn draw_bitmap_text(
     color: u32,
     alpha: f32,
     underline_idx: Option<usize>,
+    max_x: i32,
 ) {
-    let mut cursor_x = x;
-    for (ci, ch) in text.chars().enumerate() {
-        let glyph = bitmap_glyph_5x7(ch);
-        for (row, &bits) in glyph.iter().enumerate() {
-            for col in 0..5 {
-                if (bits & (1 << (4 - col))) != 0 {
-                    blend_pixel(
-                        fb,
-                        fb_w,
-                        fb_h,
-                        cursor_x + col,
-                        y + row as i32,
-                        color,
-                        alpha,
-                    );
+    if text.is_empty() || fb_w == 0 || fb_h == 0 {
+        return;
+    }
+    let eff_a_f = (((color >> 24) & 0xFF) as f32 / 255.0) * alpha.clamp(0.0, 1.0);
+    if eff_a_f <= 0.001 {
+        return;
+    }
+    let eff_a = (eff_a_f * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+    if eff_a == 0 {
+        return;
+    }
+
+    let fb_w_i = fb_w as i32;
+    let fb_h_i = fb_h as i32;
+    let clip_x1 = max_x.min(fb_w_i);
+    if clip_x1 <= x {
+        return;
+    }
+
+    // Copy the tight affected band from `fb` (0xAARRGGBB) to RGBA8 so ClearType /
+    // TrueType host rendering blends accurately against the real menu surface.
+    let style = crate::ported::text_render::TextStyle::regular(11.0);
+    let text_w = crate::ported::text_render::measure_text_px(text, style).max(1);
+    let band_x0 = (x - 2).clamp(0, fb_w_i);
+    let band_x1 = (x + text_w + 4).min(clip_x1).clamp(band_x0, fb_w_i);
+    let band_y0 = (y - 3).clamp(0, fb_h_i);
+    let band_y1 = (y + MENU_TEXT_HEIGHT + 8).clamp(band_y0, fb_h_i);
+    let local_w = (band_x1 - band_x0) as usize;
+    let local_h = (band_y1 - band_y0) as usize;
+
+    if local_w > 0 && local_h > 0 {
+        let mut rgba_band = vec![0u8; local_w * local_h * 4];
+        for ly in 0..local_h {
+            let fy = (band_y0 as usize) + ly;
+            let row_fb = fy * fb_w;
+            let row_rgba = ly * local_w * 4;
+            for lx in 0..local_w {
+                let fx = (band_x0 as usize) + lx;
+                let px = fb.get(row_fb + fx).copied().unwrap_or(0);
+                let dst = row_rgba + lx * 4;
+                rgba_band[dst] = ((px >> 16) & 0xFF) as u8;
+                rgba_band[dst + 1] = ((px >> 8) & 0xFF) as u8;
+                rgba_band[dst + 2] = (px & 0xFF) as u8;
+                rgba_band[dst + 3] = ((px >> 24) & 0xFF) as u8;
+            }
+        }
+
+        let rgba = [
+            ((color >> 16) & 0xFF) as u8,
+            ((color >> 8) & 0xFF) as u8,
+            (color & 0xFF) as u8,
+            eff_a,
+        ];
+        crate::ported::text_render::draw_text_rgba32(
+            &mut rgba_band,
+            local_w,
+            x - band_x0,
+            y - band_y0,
+            text,
+            rgba,
+            style,
+            (clip_x1 - band_x0).max(0),
+        );
+
+        for ly in 0..local_h {
+            let fy = (band_y0 as usize) + ly;
+            let row_fb = fy * fb_w;
+            let row_rgba = ly * local_w * 4;
+            for lx in 0..local_w {
+                let fx = (band_x0 as usize) + lx;
+                if let Some(slot) = fb.get_mut(row_fb + fx) {
+                    let src = row_rgba + lx * 4;
+                    let r = rgba_band[src] as u32;
+                    let g = rgba_band[src + 1] as u32;
+                    let b = rgba_band[src + 2] as u32;
+                    let a = rgba_band[src + 3] as u32;
+                    *slot = (a << 24) | (r << 16) | (g << 8) | b;
                 }
             }
         }
-        if underline_idx == Some(ci) {
-            for col in 0..5 {
-                blend_pixel(
-                    fb,
-                    fb_w,
-                    fb_h,
-                    cursor_x + col,
-                    y + MENU_TEXT_HEIGHT - 1,
-                    color,
-                    alpha,
-                );
-            }
-        }
-        cursor_x += MENU_CHAR_ADVANCE;
     }
-}
 
-/// Compact 5x7 monochrome bitmap glyphs (7 rows, 5 LSBs per row) for crisp
-/// menu labels and accelerator shortcuts (`Ctrl+S`, `Alt+F4`, etc.).
-const fn bitmap_glyph_5x7(ch: char) -> [u8; 7] {
-    match ch {
-        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
-        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
-        'D' => [0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E],
-        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
-        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
-        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
-        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        'J' => [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C],
-        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
-        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
-        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
-        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
-        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
-        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
-        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
-        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
-        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
-        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
-        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
-        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
-        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
-        'a' => [0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F],
-        'b' => [0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x1E],
-        'c' => [0x00, 0x00, 0x0E, 0x10, 0x10, 0x11, 0x0E],
-        'd' => [0x01, 0x01, 0x0F, 0x11, 0x11, 0x11, 0x0F],
-        'e' => [0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E],
-        'f' => [0x06, 0x08, 0x1E, 0x08, 0x08, 0x08, 0x08],
-        'g' => [0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x0E],
-        'h' => [0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x11],
-        'i' => [0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E],
-        'j' => [0x02, 0x00, 0x06, 0x02, 0x02, 0x12, 0x0C],
-        'k' => [0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12],
-        'l' => [0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        'm' => [0x00, 0x00, 0x1A, 0x15, 0x15, 0x11, 0x11],
-        'n' => [0x00, 0x00, 0x1E, 0x11, 0x11, 0x11, 0x11],
-        'o' => [0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E],
-        'p' => [0x00, 0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10],
-        'q' => [0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x01],
-        'r' => [0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10],
-        's' => [0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E],
-        't' => [0x08, 0x08, 0x1E, 0x08, 0x08, 0x09, 0x06],
-        'u' => [0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0D],
-        'v' => [0x00, 0x00, 0x11, 0x11, 0x11, 0x0A, 0x04],
-        'w' => [0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0A],
-        'x' => [0x00, 0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11],
-        'y' => [0x00, 0x11, 0x11, 0x0F, 0x01, 0x11, 0x0E],
-        'z' => [0x00, 0x00, 0x1F, 0x02, 0x04, 0x08, 0x1F],
-        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
-        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
-        '3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
-        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
-        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
-        '6' => [0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E],
-        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
-        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E],
-        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
-        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
-        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
-        ',' => [0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08],
-        ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
-        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
-        '&' => [0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D],
-        ' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-        _ => [0x0E, 0x11, 0x02, 0x04, 0x04, 0x00, 0x04],
+    if let Some(ch_idx) = underline_idx {
+        let (prefix_w, glyph_w) = measure_mnemonic_underline_span(text, ch_idx);
+        let ul_x0 = x + prefix_w;
+        let ul_x1 = (ul_x0 + glyph_w.max(3)).min(clip_x1);
+        let ul_y = y + MENU_TEXT_HEIGHT - 1;
+        for px in ul_x0..ul_x1 {
+            blend_pixel(fb, fb_w, fb_h, px, ul_y, color, alpha);
+        }
     }
 }
 
@@ -3102,6 +3339,279 @@ mod tests {
                 .any(|&px| px != 0xFF202020);
             assert!(bar_changed, "menu bar rendered for {:?}", edition);
             assert!(popup_changed, "popup rendered for {:?}", edition);
+        }
+    }
+
+    #[test]
+    fn host_truetype_text_renderer_invoked_with_zero_5x7_fallback() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        static DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static MEASURE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            max_x: i32,
+        ) {
+            DRAW_CALLS.fetch_add(1, Ordering::SeqCst);
+            let h = (buf.len() / (stride_px * 4)) as i32;
+            let w = (text.chars().count() as i32 * 8).min((max_x - x).max(0));
+            for dx in 0..w {
+                let px = x + dx;
+                let py = y + 3;
+                if px >= 0 && px < stride_px as i32 && py >= 0 && py < h {
+                    let off = ((py as usize) * stride_px + (px as usize)) * 4;
+                    buf[off] = rgba[0];
+                    buf[off + 1] = rgba[1];
+                    buf[off + 2] = rgba[2];
+                    buf[off + 3] = 255;
+                }
+            }
+        }
+
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            MEASURE_CALLS.fetch_add(1, Ordering::SeqCst);
+            (text.chars().count() as i32) * 8
+        }
+
+        DRAW_CALLS.store(0, Ordering::SeqCst);
+        MEASURE_CALLS.store(0, Ordering::SeqCst);
+
+        let _guard =
+            crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+
+        let fb_w = 360usize;
+        let fb_h = 220usize;
+        let mut fb = vec![0xFF202020u32; fb_w * fb_h];
+        let mut ctrl = MenuBarController::new(MenuEdition::Win11, sample_entries());
+        ctrl.alt_mnemonics_visible = true;
+        ctrl.open_menu(0);
+        ctrl.tick(200.0);
+
+        render_menu_bar_rgba32(&mut fb, fb_w, fb_h, 0, 0, fb_w as i32, &ctrl);
+        render_popup_menu_rgba32(&mut fb, fb_w, fb_h, 0, 0, fb_w as i32, &ctrl);
+
+        assert!(
+            DRAW_CALLS.load(Ordering::SeqCst) >= 8,
+            "expected host TrueType draw_text_rgba32 calls for bar + popup labels and accelerators"
+        );
+        assert!(
+            MEASURE_CALLS.load(Ordering::SeqCst) >= 8,
+            "expected host TrueType measure_text_px calls during layout and mnemonic span"
+        );
+        assert_eq!(measure_text_px("Ctrl+C"), 48);
+    }
+
+    #[test]
+    fn edge_flipping_all_four_corners_and_taskbar_boundaries() {
+        let vp_w = 800;
+        let vp_h = 600;
+        let menu_w = 180;
+        let menu_h = 160;
+        let bar_h = 20;
+
+        // 1. All 4 viewport corners.
+        let vp = MenuWorkArea::from_viewport(vp_w, vp_h);
+        let corners = [
+            (0, 0),                   // top-left
+            (vp_w - 10, 0),           // top-right
+            (0, vp_h - 10),           // bottom-left
+            (vp_w - 10, vp_h - 10),   // bottom-right
+        ];
+        for (ax, ay) in corners {
+            let (px, py) = clamp_popup_origin_in_work_area(ax, ay, bar_h, menu_w, menu_h, vp);
+            assert!(px >= vp.x && px + menu_w <= vp.right(), "X out of bounds for ({ax},{ay}): {px}");
+            assert!(py >= vp.y && py + menu_h <= vp.bottom(), "Y out of bounds for ({ax},{ay}): {py}");
+        }
+
+        // Right-edge overflow flips left; bottom-edge overflow flips up.
+        let (br_x, br_y) = clamp_popup_origin_in_work_area(790, 590, 0, menu_w, menu_h, vp);
+        assert_eq!(br_x, 790 - menu_w);
+        assert_eq!(br_y, 590 - menu_h);
+
+        // 2. Taskbar boundaries on all 4 edges (40px taskbar).
+        let work_areas = [
+            MenuWorkArea::new(0, 0, 800, 560),   // bottom taskbar (y=560..600)
+            MenuWorkArea::new(0, 40, 800, 560),  // top taskbar (y=0..40)
+            MenuWorkArea::new(48, 0, 752, 600),  // left taskbar (x=0..48)
+            MenuWorkArea::new(0, 0, 752, 600),   // right taskbar (x=752..800)
+        ];
+        for wa in work_areas {
+            for (ax, ay) in [(0, 0), (795, 5), (5, 595), (795, 595), (740, 550)] {
+                let (px, py) = clamp_popup_origin_in_work_area(ax, ay, 0, menu_w, menu_h, wa);
+                assert!(
+                    px >= wa.x && px + menu_w <= wa.right(),
+                    "menu overlapped horizontal taskbar in {:?}: px={}",
+                    wa,
+                    px
+                );
+                assert!(
+                    py >= wa.y && py + menu_h <= wa.bottom(),
+                    "menu overlapped vertical taskbar in {:?}: py={}",
+                    wa,
+                    py
+                );
+            }
+        }
+
+        // 3. Cascaded submenu flips left and upward near bottom-right taskbar.
+        let m = MenuMetrics::for_edition(MenuEdition::Win11);
+        let bottom_tb_wa = MenuWorkArea::new(0, 0, 800, 560);
+        let parent_items = sample_entries().remove(0).items;
+        let parent_layout = compute_popup_layout(610, 410, m, &parent_items);
+        let sub_row = parent_layout.items[3];
+        let (sx, sy) = place_submenu_origin_in_work_area(
+            &parent_layout,
+            sub_row,
+            160,
+            120,
+            m,
+            bottom_tb_wa,
+        );
+        assert!(sx + 160 <= parent_layout.x + 3, "submenu should flip left of parent");
+        assert!(sx >= bottom_tb_wa.x);
+        assert!(sy >= bottom_tb_wa.y && sy + 120 <= bottom_tb_wa.bottom());
+    }
+
+    #[test]
+    fn non_overlapping_label_and_shortcut_columns_and_mnemonic_underlines() {
+        let items = vec![
+            MenuPopupItem::command(1, "&Copy", "Ctrl+C"),
+            MenuPopupItem::command(2, "&Rename File", "F2"),
+            MenuPopupItem::command(3, "&Delete Permanently", "Shift+Del"),
+            MenuPopupItem::command(4, "&Close Window", "Alt+F4"),
+        ];
+
+        for edition in MenuEdition::ALL {
+            let m = MenuMetrics::for_edition(edition);
+            let layout = compute_popup_layout(10, 24, m, &items);
+            for (item, row) in items.iter().zip(layout.items.iter()) {
+                let parsed = parse_mnemonic(&item.label);
+                let label_end = row.label_x + measure_text_px(&parsed.display);
+                let accel_w = measure_text_px(&item.accelerator);
+                assert!(
+                    label_end + 16 <= row.accel_x,
+                    "label/shortcut overlap on {:?} for {:?}: label_end={}, accel_x={}",
+                    edition,
+                    item.label,
+                    label_end,
+                    row.accel_x
+                );
+                assert!(
+                    row.accel_x + accel_w <= layout.x + layout.w - m.popup_pad_x,
+                    "accelerator overflows right border on {:?}",
+                    edition
+                );
+            }
+        }
+
+        // Verify mnemonic underline pixels render beneath '&' character across eras.
+        let fb_w = 260usize;
+        let fb_h = 180usize;
+        for edition in [
+            MenuEdition::Win95,
+            MenuEdition::WinXp,
+            MenuEdition::Win7,
+            MenuEdition::Win10,
+            MenuEdition::Win11,
+        ] {
+            let mut fb_no = vec![0xFF202020u32; fb_w * fb_h];
+            let mut fb_yes = vec![0xFF202020u32; fb_w * fb_h];
+
+            let mut ctrl_no = MenuBarController::new(edition, sample_entries());
+            ctrl_no.alt_mnemonics_visible = false;
+            ctrl_no.open_menu(0);
+            ctrl_no.tick(200.0);
+
+            let mut ctrl_yes = MenuBarController::new(edition, sample_entries());
+            ctrl_yes.alt_mnemonics_visible = true;
+            ctrl_yes.open_menu(0);
+            ctrl_yes.tick(200.0);
+
+            render_popup_menu_rgba32(&mut fb_no, fb_w, fb_h, 0, 0, fb_w as i32, &ctrl_no);
+            render_popup_menu_rgba32(&mut fb_yes, fb_w, fb_h, 0, 0, fb_w as i32, &ctrl_yes);
+
+            if matches!(edition, MenuEdition::Win95) {
+                // Classic Win95 always shows mnemonics regardless of Alt state.
+                assert_eq!(fb_no, fb_yes);
+            } else {
+                let diff = fb_no
+                    .iter()
+                    .zip(fb_yes.iter())
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert!(
+                    diff >= 10,
+                    "expected mnemonic underline pixel differences on {:?}, got {}",
+                    edition,
+                    diff
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn classic_disabled_emboss_checkmarks_radio_and_distinct_era_renders() {
+        let mut checked_item = MenuPopupItem::command(10, "&Status Bar", "");
+        checked_item.checked = true;
+        let mut radio_item = MenuPopupItem::command(11, "&Details", "");
+        radio_item.checked = true;
+        radio_item.is_radio = true;
+        let mut disabled_item = MenuPopupItem::command(12, "&Paste", "Ctrl+V");
+        disabled_item.enabled = false;
+        let sub_item = MenuPopupItem::submenu(
+            13,
+            "&Arrange Icons",
+            vec![MenuPopupItem::command(14, "By &Name", "")],
+        );
+
+        let entries = vec![MenuBarEntry::new(
+            1,
+            "&View",
+            vec![checked_item, radio_item, disabled_item, sub_item],
+        )];
+
+        let fb_w = 260usize;
+        let fb_h = 180usize;
+        let eras = [
+            MenuEdition::Win95,
+            MenuEdition::WinXp,
+            MenuEdition::Win7,
+            MenuEdition::Win10,
+            MenuEdition::Win11,
+        ];
+        let mut renders: Vec<(MenuEdition, Vec<u32>)> = Vec::new();
+        for edition in eras {
+            let mut fb = vec![0xFF181818u32; fb_w * fb_h];
+            let mut ctrl = MenuBarController::new(edition, entries.clone());
+            ctrl.alt_mnemonics_visible = true;
+            ctrl.open_menu(0);
+            ctrl.hovered_popup_idx = Some(0);
+            ctrl.tick(200.0);
+            render_menu_bar_rgba32(&mut fb, fb_w, fb_h, 0, 0, fb_w as i32, &ctrl);
+            render_popup_menu_rgba32(&mut fb, fb_w, fb_h, 0, 0, fb_w as i32, &ctrl);
+
+            if edition == MenuEdition::Win95 {
+                // Verify 1px white embossed drop shadow (0xFFFFFFFF) exists in disabled row.
+                let white_px = fb.iter().filter(|&&px| px == 0xFFFFFFFF).count();
+                assert!(white_px > 20, "expected Classic white bevel + disabled emboss pixels");
+            }
+            renders.push((edition, fb));
+        }
+
+        for i in 0..renders.len() {
+            for j in (i + 1)..renders.len() {
+                assert_ne!(
+                    renders[i].1, renders[j].1,
+                    "expected distinct RGBA32 renders for {:?} vs {:?}",
+                    renders[i].0, renders[j].0
+                );
+            }
         }
     }
 }

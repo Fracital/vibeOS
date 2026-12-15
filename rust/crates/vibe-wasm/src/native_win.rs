@@ -5300,6 +5300,16 @@ impl NativeWinWasm {
 		}
 	}
 
+	fn open_search_flyout(&mut self) {
+		self.close_start_menu();
+		self.active_flyout = TrayFlyout::None;
+		self.context_menu = None;
+		self.open_menubar = None;
+		self.search_open = true;
+		self.search_tab = SearchFilterTab::All;
+		self.search_selected_idx = 0;
+	}
+
 	fn close_search_flyout(&mut self) {
 		self.search_open = false;
 		self.search_query.clear();
@@ -5636,10 +5646,18 @@ impl NativeWinWasm {
 			let kw_l = entry.keywords.to_ascii_lowercase();
 			if title_l.starts_with(&q) {
 				scored.push((0, idx, entry));
-			} else if title_l.contains(&q) {
+			} else if title_l
+				.split(|c: char| !c.is_ascii_alphanumeric())
+				.any(|w| w.starts_with(&q))
+				|| sub_l.starts_with(&q)
+			{
 				scored.push((1, idx, entry));
-			} else if sub_l.contains(&q) || kw_l.contains(&q) {
+			} else if title_l.contains(&q) {
 				scored.push((2, idx, entry));
+			} else if kw_l.split_whitespace().any(|w| w.starts_with(&q)) {
+				scored.push((3, idx, entry));
+			} else if sub_l.contains(&q) || kw_l.contains(&q) {
+				scored.push((4, idx, entry));
 			}
 		}
 		scored.sort_by_key(|(rank, idx, _)| (*rank, *idx));
@@ -5900,12 +5918,8 @@ impl NativeWinWasm {
 			}
 			for (idx, r) in &layout.result_rows {
 				if rect_contains(*r, x, y) {
-					if self.search_selected_idx == *idx {
-						self.execute_search_entry(&matches[*idx], false);
-					} else {
-						self.search_selected_idx = *idx;
-						self.dirty = true;
-					}
+					self.search_selected_idx = *idx;
+					self.execute_search_entry(&matches[*idx], false);
 					return true;
 				}
 			}
@@ -5971,13 +5985,15 @@ impl NativeWinWasm {
 				true
 			}
 			_ => {
-				if let Some(ch) = scancode_to_ascii(code, self.shift_held) {
-					if !ch.is_control() && self.search_query.len() < 64 {
-						self.search_query.push(ch);
-						self.search_selected_idx = 0;
-						self.dirty = true;
+				if !self.ctrl_held && !self.alt_held && !self.win_held {
+					if let Some(ch) = scancode_to_ascii(code, self.shift_held) {
+						if !ch.is_control() && self.search_query.len() < 64 {
+							self.search_query.push(ch);
+							self.search_selected_idx = 0;
+							self.dirty = true;
+						}
+						return true;
 					}
-					return true;
 				}
 				false
 			}
@@ -6218,6 +6234,9 @@ impl NativeWinWasm {
 			let hovered = rect_contains(*r, self.pointer_x, self.pointer_y);
 			if is_sel {
 				self.framebuffer.fill_rect(*r, if is_win11 { hover_bg } else { accent });
+				if is_win11 {
+					self.framebuffer.fill_rect(Rect::new(r.x + 2, r.y + 8, 3, (r.h - 16).max(8)), accent);
+				}
 			} else if hovered {
 				self.framebuffer.fill_rect(*r, hover_bg);
 			}
@@ -6741,8 +6760,7 @@ impl NativeWinWasm {
 				}
 			}
 			ContextAction::StartSearch => {
-				self.search_open = true;
-				self.close_start_menu();
+				self.open_search_flyout();
 			}
 			ContextAction::StartRun => {
 				self.launch_app(WasmAppKind::RunDialog);
@@ -10077,10 +10095,9 @@ impl NativeWinWasm {
 						return true;
 					}
 					if search_r.w > 0 && rect_contains(search_r, self.pointer_x, self.pointer_y) {
-						self.close_start_menu();
-						self.active_flyout = TrayFlyout::None;
-						self.context_menu = None;
-						self.search_open = true;
+						if !self.search_open {
+							self.open_search_flyout();
+						}
 						self.dirty = true;
 						return true;
 					}
@@ -10148,12 +10165,12 @@ impl NativeWinWasm {
 						}
 						Win11TaskbarHit::SearchButton => {
 							let next = !self.search_open;
-							self.close_start_menu();
-							self.active_flyout = TrayFlyout::None;
-							self.context_menu = None;
 							if next {
-								self.search_open = true;
+								self.open_search_flyout();
 							} else {
+								self.close_start_menu();
+								self.active_flyout = TrayFlyout::None;
+								self.context_menu = None;
 								self.close_search_flyout();
 							}
 							self.dirty = true;
@@ -12353,6 +12370,19 @@ impl NativeWinWasm {
 			self.context_menu = None;
 			self.launch_app(WasmAppKind::RunDialog);
 			return true;
+		}
+
+		if self.win_held && code == 0x1F {
+			if matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+				if self.search_open {
+					self.close_start_menu();
+					self.close_search_flyout();
+				} else {
+					self.open_search_flyout();
+				}
+				self.dirty = true;
+				return true;
+			}
 		}
 
 		if self.shutdown_dialog_open {
@@ -27958,6 +27988,130 @@ mod tests {
 
 			host.handle_key(0x38, false); // Alt up dismisses switcher
 			assert!(host.alt_tab_state.is_none());
+		}
+	}
+
+	#[test]
+	fn win10_and_win11_search_flyout_live_typing_ranking_selection_and_launch() {
+		for ed in [WindowsEdition::Win10, WindowsEdition::Win11] {
+			let mut host = NativeWinWasm::new(ed, 1280, 720);
+			host.render_internal();
+			let base_frame = host.framebuffer.pixels.clone();
+
+			// 1. Open Search flyout via Win+S.
+			host.handle_key(0x5B, true);
+			host.handle_key(0x1F, true);
+			host.handle_key(0x1F, false);
+			host.handle_key(0x5B, false);
+			assert!(host.search_open, "{ed:?}: Win+S must open Search flyout");
+			assert!(!host.start_open, "{ed:?}: Win+S must keep Start menu closed");
+			assert_eq!(host.search_selected_idx, 0);
+
+			host.render_internal();
+			let open_frame = host.framebuffer.pixels.clone();
+			assert_ne!(base_frame, open_frame, "{ed:?}: opening Search flyout must change RGBA32 frame");
+
+			// 2. Type "calcx", then Backspace to "calc", verifying live query and prefix ranking.
+			for sc in [0x2Eu32, 0x1E, 0x26, 0x2E, 0x2D] {
+				host.handle_key(sc, true);
+				host.handle_key(sc, false);
+			}
+			assert_eq!(host.search_query, "calcx");
+			host.handle_key(0x0E, true); // Backspace
+			host.handle_key(0x0E, false);
+			assert_eq!(host.search_query, "calc");
+			let calc_matches = host.search_matches();
+			assert!(!calc_matches.is_empty(), "{ed:?}: 'calc' must match Calculator");
+			assert_eq!(calc_matches[0].title, "Calculator", "{ed:?}: prefix match Calculator must rank first");
+
+			host.render_internal();
+			let calc_frame = host.framebuffer.pixels.clone();
+			assert_ne!(open_frame, calc_frame, "{ed:?}: typing 'calc' must visibly update RGBA32 frame");
+
+			// 3. Press Enter to launch Calculator and close Search cleanly.
+			host.handle_key(0x1C, true);
+			host.handle_key(0x1C, false);
+			assert!(!host.search_open, "{ed:?}: Enter must close Search flyout");
+			assert!(host.search_query.is_empty(), "{ed:?}: closing Search must clear query");
+			assert!(
+				host.windows.iter().any(|w| w.app == WasmAppKind::Calculator),
+				"{ed:?}: Enter on 'calc' must launch Calculator"
+			);
+
+			// 4. Open Search via taskbar click, type "note", verify prefix ahead of substring, Up/Down selection & click launch.
+			if ed == WindowsEdition::Win10 {
+				let tb_h = taskbar_height_for(ed);
+				let tb_y = host.height as i32 - tb_h;
+				let (_, search_r, _, _) = host.win10_taskbar_rects(tb_y, tb_h);
+				let sx = search_r.x + search_r.w / 2;
+				let sy = search_r.y + search_r.h / 2;
+				host.handle_mouse(sx, sy, 1);
+				host.handle_mouse(sx, sy, 0);
+			} else {
+				let (cfg, _) = host.build_win11_taskbar_config();
+				let layout = compute_win11_taskbar_layout(&cfg);
+				let pill = layout.search_slot_rect;
+				let px = pill.x + pill.w / 2;
+				let py = pill.y + pill.h / 2;
+				host.handle_mouse(px, py, 1);
+				host.handle_mouse(px, py, 0);
+			}
+			assert!(host.search_open, "{ed:?}: clicking taskbar search must open Search");
+
+			for sc in [0x31u32, 0x18, 0x14, 0x12] {
+				host.handle_key(sc, true);
+				host.handle_key(sc, false);
+			}
+			assert_eq!(host.search_query, "note");
+			let note_matches = host.search_matches();
+			assert!(note_matches.len() >= 2, "{ed:?}: 'note' must produce multiple matches");
+			assert_eq!(note_matches[0].title, "Notepad", "{ed:?}: prefix match Notepad must rank first");
+			// Verify prefix match "Notepad" ranks ahead of substring match "vibeos-notes.txt".
+			let notepad_pos = note_matches.iter().position(|e| e.title == "Notepad").unwrap();
+			let substr_pos = note_matches.iter().position(|e| e.title == "vibeos-notes.txt").unwrap();
+			assert!(notepad_pos < substr_pos, "{ed:?}: prefix match must rank ahead of substring match");
+			assert_eq!(host.search_selected_idx, 0);
+
+			host.render_internal();
+			let sel0_frame = host.framebuffer.pixels.clone();
+
+			// Down arrow moves selection from 0 to 1 and visibly diffs RGBA32 frame.
+			host.handle_key(0x50, true);
+			host.handle_key(0x50, false);
+			assert_eq!(host.search_selected_idx, 1, "{ed:?}: Down arrow must advance selection to 1");
+			host.render_internal();
+			let sel1_frame = host.framebuffer.pixels.clone();
+			assert_ne!(sel0_frame, sel1_frame, "{ed:?}: Down arrow selection must diff RGBA32 frame");
+
+			// Up arrow returns selection to 0.
+			host.handle_key(0x48, true);
+			host.handle_key(0x48, false);
+			assert_eq!(host.search_selected_idx, 0, "{ed:?}: Up arrow must return selection to 0");
+
+			// Clicking a non-selected result row (index 1) launches that entry directly and closes Search.
+			let layout = host.search_flyout_layout();
+			assert!(layout.result_rows.len() >= 2);
+			let (row_idx, row_rect) = layout.result_rows[1];
+			assert_eq!(row_idx, 1);
+			let rx = row_rect.x + row_rect.w / 2;
+			let ry = row_rect.y + row_rect.h / 2;
+			host.handle_mouse(rx, ry, 1);
+			host.handle_mouse(rx, ry, 0);
+			assert!(!host.search_open, "{ed:?}: clicking a result row must close Search flyout");
+
+			// 5. Re-open via Win+S and verify Escape dismisses cleanly and diffs RGBA32 frame.
+			host.handle_key(0x5B, true);
+			host.handle_key(0x1F, true);
+			host.handle_key(0x1F, false);
+			host.handle_key(0x5B, false);
+			assert!(host.search_open);
+			host.render_internal();
+			let before_esc = host.framebuffer.pixels.clone();
+			host.handle_key(0x01, true);
+			host.handle_key(0x01, false);
+			assert!(!host.search_open, "{ed:?}: Escape must dismiss Search flyout");
+			host.render_internal();
+			assert_ne!(before_esc, host.framebuffer.pixels, "{ed:?}: Escape dismiss must change RGBA32 frame");
 		}
 	}
 }

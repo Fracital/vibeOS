@@ -2712,4 +2712,67 @@ mod tests {
         assert_eq!(count_color(&img_mono, [0xFF, 0xFF, 0x00, 0xFF]), 0);
         assert_eq!(count_color(&img_mono, [0x00, 0x00, 0xFF, 0xFF]), 0);
     }
+
+    #[test]
+    fn win_smiley_f2_smiley_reset_and_dialog_host_truetype_routing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride_px: usize,
+            _x: i32,
+            _y: i32,
+            text: &str,
+            _rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _max_x: i32,
+        ) {
+            if !text.is_empty() {
+                DRAW_CALLS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+
+        let mut game = make_deterministic_board(9, 9, &[(1, 1)]);
+        let client = game.client_size();
+        let (w, h) = (client.w as u32, client.h as u32);
+        let frame_start = game.render_rgba32(w, h);
+
+        // Revealing a zero-adjacent cell flood-fills all 80 safe cells -> Won + Cool smiley.
+        game.left_click_cell(9, 9);
+        assert_eq!(game.status, GameStatus::Won);
+        assert_eq!(game.smiley, SmileyState::Cool);
+        // Dismiss any high-score dialog to inspect the won board frame.
+        game.active_dialog = None;
+        let frame_won = game.render_rgba32(w, h);
+        assert_ne!(frame_start, frame_won);
+
+        // Clicking the smiley button resets to Playing + Normal smiley and distinct frame.
+        let sr = game.smiley_rect();
+        assert!(game.wm_lbuttondown(sr.x + 12, sr.y + 12));
+        assert!(game.wm_lbuttonup(sr.x + 12, sr.y + 12));
+        assert_eq!(game.status, GameStatus::Playing);
+        assert_eq!(game.smiley, SmileyState::Normal);
+        let frame_reset = game.render_rgba32(w, h);
+        assert_ne!(frame_won, frame_reset);
+
+        // Opening Best Times dialog routes dialog text through host TrueType renderer.
+        assert!(game.wm_command(IDM_BEST_TIMES));
+        assert!(game.active_dialog().is_some());
+        DRAW_CALLS.store(0, Ordering::SeqCst);
+        {
+            let _guard = crate::ported::text_render::install_host_text_renderer(
+                mock_draw,
+                mock_measure,
+            );
+            let _ = game.render_rgba32(320, 200);
+        }
+        assert!(
+            DRAW_CALLS.load(Ordering::SeqCst) > 0,
+            "Minesweeper dialogs must route text through host TrueType renderer"
+        );
+    }
 }
