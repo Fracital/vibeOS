@@ -14,7 +14,7 @@
 use super::canvas::{PaintCanvas, Rgba};
 use super::rc::*;
 use super::tools::{MouseButton, SelectionRect, ToolKind};
-use super::ui::{apply_tool_option, render_ui_frame, PaintUiLayout, UiHit};
+use super::ui::{apply_tool_option, render_ui_frame_scrolled, PaintUiLayout, UiHit};
 use super::MsPaintApp;
 
 // Standard Win32 and Paint-specific WM_* message constants
@@ -800,13 +800,15 @@ impl MsPaintWindowState {
         )
     }
 
-    /// Render the full interactive Paint UI frame (menus, toolbox, option well, palette, status bar, canvas).
+    /// Render the full interactive Paint UI frame (menus, toolbox, option well, palette, scrollbars, status bar, canvas).
     pub fn render_frame(&self) -> PaintCanvas {
-        render_ui_frame(
+        render_ui_frame_scrolled(
             self.client_size.0,
             self.client_size.1,
             &self.app,
             self.last_cursor,
+            self.scroll_x,
+            self.scroll_y,
         )
     }
 

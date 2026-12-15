@@ -606,6 +606,19 @@ impl VirtualRegistry {
         reg.add_value(cv, "CurrentBuild", "REG_SZ", "19045");
         reg.add_value(cv, "CurrentVersion", "REG_SZ", "6.3");
         reg.add_value(cv, "SystemRoot", "REG_SZ", "C:\\Windows");
+        reg.add_value(cv, "RegisteredOwner", "REG_SZ", "Darcy Reed");
+        let winlogon = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
+        reg.add_value(winlogon, "DefaultUserName", "REG_SZ", "user");
+        reg.add_value(winlogon, "DisplayName", "REG_SZ", "Darcy Reed");
+        let acct_pic = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AccountPicture\\Users\\S-1-5-21-1001";
+        reg.add_value(
+            acct_pic,
+            "Image96",
+            "REG_SZ",
+            "C:\\ProgramData\\Microsoft\\User Account Pictures\\user.png",
+        );
+        reg.add_value(acct_pic, "DisplayName", "REG_SZ", "Darcy Reed");
+        reg.add_value(acct_pic, "SourceAssetUrl", "REG_SZ", "/electron-apps/claude/avatar.png");
         reg
     }
 

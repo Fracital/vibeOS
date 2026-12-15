@@ -9,9 +9,9 @@ pub mod ui;
 pub mod wndproc;
 
 pub use ui::{
-    apply_tool_option, render_ui_frame, strip_mnemonic, tool_icon_16x16, tool_label,
-    ColorSwatchLayout, MenuBarItemLayout, OptionButtonLayout, PaintUiLayout, StatusPaneLayout,
-    ToolButtonLayout, ToolOptionValue, UiHit, UiRect,
+    apply_tool_option, render_ui_frame, render_ui_frame_scrolled, strip_mnemonic, tool_icon_16x16,
+    tool_label, ColorSwatchLayout, MenuBarItemLayout, OptionButtonLayout, PaintUiLayout,
+    StatusPaneLayout, ToolButtonLayout, ToolOptionValue, UiHit, UiRect, SCROLLBAR_SIZE,
 };
 pub use wndproc::{
     apply_flip_rotate, apply_image_attributes, apply_stretch_skew, edit_color_hook,
@@ -879,5 +879,61 @@ mod tests {
         assert_eq!(p.x, 10 + (100 - 29) / 2);
         assert_eq!(p.y, 20 + (20 - 7) / 2);
         assert_eq!(p.baseline_y, p.y + FONT_ASCENT);
+    }
+
+    #[test]
+    fn pencil_hides_line_width_options_scrollbars_and_status_bar_spacing() {
+        let mut win = MsPaintWindowState::new(640, 480);
+        win.client_size = (520, 380);
+        win.last_cursor = Some((128, 96));
+
+        // Pencil tool has an empty tool options box (always 1px in MS Paint).
+        win.app.tools.select_tool(ToolKind::Pencil);
+        let pencil_layout = win.ui_layout();
+        assert!(pencil_layout.option_well_rect.is_some());
+        assert!(
+            pencil_layout.option_items.is_empty(),
+            "Pencil must not show line-width options in the tool options well"
+        );
+
+        // Line tool shows stroke-width options; Rectangle shows fill-mode options.
+        win.app.tools.select_tool(ToolKind::Line);
+        let line_layout = win.ui_layout();
+        assert_eq!(line_layout.option_items.len(), 5);
+        assert!(matches!(
+            line_layout.option_items[0].value,
+            ToolOptionValue::StrokeWidth(1)
+        ));
+
+        win.app.tools.select_tool(ToolKind::Rectangle);
+        let rect_layout = win.ui_layout();
+        assert_eq!(rect_layout.option_items.len(), 3);
+
+        // Authentic canvas scrollbars surround the drawing viewport.
+        let vs = pencil_layout.vscroll_rect.expect("vertical canvas scrollbar");
+        let hs = pencil_layout.hscroll_rect.expect("horizontal canvas scrollbar");
+        assert_eq!(vs.width(), SCROLLBAR_SIZE);
+        assert_eq!(hs.height(), SCROLLBAR_SIZE);
+        assert!(pencil_layout.scroll_corner_rect.is_some());
+        assert!(pencil_layout.canvas_rect.right < vs.left);
+        assert!(pencil_layout.canvas_rect.bottom < hs.top);
+
+        // Status bar panes have clear inter-pane spacing and non-overlapping coordinate/dimension text.
+        assert_eq!(pencil_layout.status_panes.len(), 3);
+        let p0 = &pencil_layout.status_panes[0];
+        let p1 = &pencil_layout.status_panes[1];
+        let p2 = &pencil_layout.status_panes[2];
+        assert!(p1.rect.left - p0.rect.right >= 3);
+        assert!(p2.rect.left - p1.rect.right >= 3);
+        assert_eq!(p1.label, "128, 96");
+        assert_eq!(p2.label, "640x480");
+        assert!(p1.text.x >= p1.rect.left + 2);
+        assert!(p1.text.x + p1.text.width - 1 <= p1.rect.right - 2);
+        assert!(p2.text.x >= p2.rect.left + 2);
+        assert!(p2.text.x + p2.text.width - 1 <= p2.rect.right - 2);
+
+        // Rendered frame draws scrollbars and status bar cleanly.
+        let frame = win.render_frame();
+        assert_eq!((frame.width, frame.height), (520, 380));
     }
 }

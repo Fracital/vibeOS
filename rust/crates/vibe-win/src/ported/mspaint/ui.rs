@@ -20,6 +20,7 @@ pub const TOOL_ICON_SIZE: i32 = 16;
 pub const COLORBOX_HEIGHT: i32 = 44;
 pub const STATUSBAR_HEIGHT: i32 = 20;
 pub const SWATCH_SIZE: i32 = 16;
+pub const SCROLLBAR_SIZE: i32 = 17;
 
 /// Classic Win32 UI colors (NT 5.1 Classic Silver / 3D face).
 pub const UI_BG: Rgba = Rgba::from_rgb(212, 208, 200);
@@ -28,6 +29,7 @@ pub const UI_HIGHLIGHT: Rgba = Rgba::from_rgb(255, 255, 255);
 pub const UI_SHADOW: Rgba = Rgba::from_rgb(128, 128, 128);
 pub const UI_DARK_SHADOW: Rgba = Rgba::from_rgb(64, 64, 64);
 pub const UI_ACTIVE_BG: Rgba = Rgba::from_rgb(236, 233, 216);
+pub const UI_SCROLL_TRACK: Rgba = Rgba::from_rgb(243, 241, 232);
 pub const UI_SELECTION_BG: Rgba = Rgba::from_rgb(10, 36, 106);
 pub const UI_TEXT: Rgba = Rgba::from_rgb(0, 0, 0);
 
@@ -480,6 +482,9 @@ pub struct PaintUiLayout {
     pub statusbar_rect: Option<UiRect>,
     pub status_panes: Vec<StatusPaneLayout>,
     pub workspace_rect: UiRect,
+    pub vscroll_rect: Option<UiRect>,
+    pub hscroll_rect: Option<UiRect>,
+    pub scroll_corner_rect: Option<UiRect>,
     pub canvas_rect: UiRect,
     pub canvas_zoom: u8,
 }
@@ -534,13 +539,14 @@ impl PaintUiLayout {
 
         let mut status_panes = Vec::new();
         if let Some(sb) = statusbar_rect {
-            let right_w = 84.min(w / 4);
-            let mid_w = 84.min(w / 4);
-            let left_w = (w - mid_w - right_w - 6).max(20);
+            let max_side = ((w - 40) / 3).max(48);
+            let right_w = 104.min(max_side);
+            let mid_w = 104.min(max_side);
+            let left_w = (w - mid_w - right_w - 10).max(20);
 
             let p0 = UiRect::new(sb.left + 2, sb.top + 2, left_w, sb.height() - 4);
-            let p1 = UiRect::new(p0.right + 2, sb.top + 2, mid_w, sb.height() - 4);
-            let p2 = UiRect::new(p1.right + 2, sb.top + 2, right_w, sb.height() - 4);
+            let p1 = UiRect::new(p0.right + 4, sb.top + 2, mid_w, sb.height() - 4);
+            let p2 = UiRect::new(p1.right + 4, sb.top + 2, right_w, sb.height() - 4);
 
             let help_str = String::from(tool_label(app.tools.active_tool));
             let coord_str = match cursor_pos {
@@ -564,7 +570,7 @@ impl PaintUiLayout {
                 1,
                 TextAlignH::Left,
                 TextAlignV::Middle,
-                4,
+                6,
             );
             let t1 = align_text_in_rect(
                 p1.left,
@@ -575,7 +581,7 @@ impl PaintUiLayout {
                 1,
                 TextAlignH::Center,
                 TextAlignV::Middle,
-                2,
+                6,
             );
             let t2 = align_text_in_rect(
                 p2.left,
@@ -586,7 +592,7 @@ impl PaintUiLayout {
                 1,
                 TextAlignH::Center,
                 TextAlignV::Middle,
-                2,
+                6,
             );
             status_panes.push(StatusPaneLayout { rect: p0, label: help_str, text: t0 });
             status_panes.push(StatusPaneLayout { rect: p1, label: coord_str, text: t1 });
@@ -673,11 +679,40 @@ impl PaintUiLayout {
             }
         }
 
-        // 5. Workspace & canvas viewport
+        // 5. Workspace, authentic scrollbars, & canvas viewport
         let workspace_rect = UiRect::new(toolbox_w, body_top, (w - toolbox_w).max(1), body_h);
+        let show_scrollbars = workspace_rect.width() > SCROLLBAR_SIZE + 24
+            && workspace_rect.height() > SCROLLBAR_SIZE + 24;
+        let (vscroll_rect, hscroll_rect, scroll_corner_rect) = if show_scrollbars {
+            let vs = UiRect::new(
+                workspace_rect.right - SCROLLBAR_SIZE + 1,
+                workspace_rect.top,
+                SCROLLBAR_SIZE,
+                workspace_rect.height() - SCROLLBAR_SIZE,
+            );
+            let hs = UiRect::new(
+                workspace_rect.left,
+                workspace_rect.bottom - SCROLLBAR_SIZE + 1,
+                workspace_rect.width() - SCROLLBAR_SIZE,
+                SCROLLBAR_SIZE,
+            );
+            let corner = UiRect::new(
+                workspace_rect.right - SCROLLBAR_SIZE + 1,
+                workspace_rect.bottom - SCROLLBAR_SIZE + 1,
+                SCROLLBAR_SIZE,
+                SCROLLBAR_SIZE,
+            );
+            (Some(vs), Some(hs), Some(corner))
+        } else {
+            (None, None, None)
+        };
+        let sb_w = if show_scrollbars { SCROLLBAR_SIZE } else { 0 };
+        let sb_h = if show_scrollbars { SCROLLBAR_SIZE } else { 0 };
         let zoom = app.canvas.zoom.max(1);
-        let cw = (app.canvas.width as i32 * zoom as i32).min(workspace_rect.width().saturating_sub(8).max(1));
-        let ch = (app.canvas.height as i32 * zoom as i32).min(workspace_rect.height().saturating_sub(8).max(1));
+        let avail_w = (workspace_rect.width() - sb_w).saturating_sub(8).max(1);
+        let avail_h = (workspace_rect.height() - sb_h).saturating_sub(8).max(1);
+        let cw = (app.canvas.width as i32 * zoom as i32).min(avail_w);
+        let ch = (app.canvas.height as i32 * zoom as i32).min(avail_h);
         let canvas_rect = UiRect::new(workspace_rect.left + 4, workspace_rect.top + 4, cw, ch);
 
         Self {
@@ -695,6 +730,9 @@ impl PaintUiLayout {
             statusbar_rect,
             status_panes,
             workspace_rect,
+            vscroll_rect,
+            hscroll_rect,
+            scroll_corner_rect,
             canvas_rect,
             canvas_zoom: zoom,
         }
@@ -893,13 +931,140 @@ fn draw_bevel(surface: &mut PaintCanvas, r: UiRect, sunken: bool) {
     surface.draw_line_bresenham(r.right, r.top, r.right, r.bottom, br, 1);
 }
 
+fn draw_arrow_triangle(surface: &mut PaintCanvas, btn: UiRect, dir: u8) {
+    let cx = (btn.left + btn.right) / 2;
+    let cy = (btn.top + btn.bottom) / 2;
+    match dir {
+        0 => {
+            // Up
+            for row in 0..4 {
+                surface.draw_line_bresenham(cx - row, cy - 1 + row, cx + row, cy - 1 + row, UI_TEXT, 1);
+            }
+        }
+        1 => {
+            // Down
+            for row in 0..4 {
+                surface.draw_line_bresenham(cx - row, cy + 2 - row, cx + row, cy + 2 - row, UI_TEXT, 1);
+            }
+        }
+        2 => {
+            // Left
+            for col in 0..4 {
+                surface.draw_line_bresenham(cx - 1 + col, cy - col, cx - 1 + col, cy + col, UI_TEXT, 1);
+            }
+        }
+        _ => {
+            // Right
+            for col in 0..4 {
+                surface.draw_line_bresenham(cx + 2 - col, cy - col, cx + 2 - col, cy + col, UI_TEXT, 1);
+            }
+        }
+    }
+}
+
+fn draw_paint_vscrollbar(
+    surface: &mut PaintCanvas,
+    rect: UiRect,
+    scroll_y: i32,
+    content_h: i32,
+    viewport_h: i32,
+) {
+    fill_ui_rect(surface, rect, UI_SCROLL_TRACK);
+    let arrow_h = SCROLLBAR_SIZE.min(rect.height() / 2);
+    let up_btn = UiRect::new(rect.left, rect.top, rect.width(), arrow_h);
+    let dn_btn = UiRect::new(rect.left, rect.bottom - arrow_h + 1, rect.width(), arrow_h);
+    fill_ui_rect(surface, up_btn, UI_BG);
+    draw_bevel(surface, up_btn, false);
+    draw_arrow_triangle(surface, up_btn, 0);
+
+    fill_ui_rect(surface, dn_btn, UI_BG);
+    draw_bevel(surface, dn_btn, false);
+    draw_arrow_triangle(surface, dn_btn, 1);
+
+    let track_top = up_btn.bottom + 1;
+    let track_h = (dn_btn.top - track_top).max(0);
+    if track_h >= 8 {
+        let total = content_h.max(viewport_h).max(1);
+        let max_scroll = (total - viewport_h).max(0);
+        let thumb_h = if max_scroll == 0 {
+            track_h
+        } else {
+            (((viewport_h as i64) * (track_h as i64)) / (total as i64))
+                .clamp(16, track_h as i64) as i32
+        };
+        let travel = (track_h - thumb_h).max(0);
+        let thumb_y = if max_scroll == 0 {
+            track_top
+        } else {
+            track_top + (((scroll_y.clamp(0, max_scroll) as i64) * (travel as i64)) / (max_scroll as i64)) as i32
+        };
+        let thumb = UiRect::new(rect.left, thumb_y, rect.width(), thumb_h);
+        fill_ui_rect(surface, thumb, UI_BG);
+        draw_bevel(surface, thumb, false);
+    }
+}
+
+fn draw_paint_hscrollbar(
+    surface: &mut PaintCanvas,
+    rect: UiRect,
+    scroll_x: i32,
+    content_w: i32,
+    viewport_w: i32,
+) {
+    fill_ui_rect(surface, rect, UI_SCROLL_TRACK);
+    let arrow_w = SCROLLBAR_SIZE.min(rect.width() / 2);
+    let left_btn = UiRect::new(rect.left, rect.top, arrow_w, rect.height());
+    let right_btn = UiRect::new(rect.right - arrow_w + 1, rect.top, arrow_w, rect.height());
+    fill_ui_rect(surface, left_btn, UI_BG);
+    draw_bevel(surface, left_btn, false);
+    draw_arrow_triangle(surface, left_btn, 2);
+
+    fill_ui_rect(surface, right_btn, UI_BG);
+    draw_bevel(surface, right_btn, false);
+    draw_arrow_triangle(surface, right_btn, 3);
+
+    let track_left = left_btn.right + 1;
+    let track_w = (right_btn.left - track_left).max(0);
+    if track_w >= 8 {
+        let total = content_w.max(viewport_w).max(1);
+        let max_scroll = (total - viewport_w).max(0);
+        let thumb_w = if max_scroll == 0 {
+            track_w
+        } else {
+            (((viewport_w as i64) * (track_w as i64)) / (total as i64))
+                .clamp(16, track_w as i64) as i32
+        };
+        let travel = (track_w - thumb_w).max(0);
+        let thumb_x = if max_scroll == 0 {
+            track_left
+        } else {
+            track_left + (((scroll_x.clamp(0, max_scroll) as i64) * (travel as i64)) / (max_scroll as i64)) as i32
+        };
+        let thumb = UiRect::new(thumb_x, rect.top, thumb_w, rect.height());
+        fill_ui_rect(surface, thumb, UI_BG);
+        draw_bevel(surface, thumb, false);
+    }
+}
+
 /// Render a complete crisp NT 5.1 Paint UI frame (menu bar, 16-tool box with
-/// centered 16x16 icons, option well, 28-color palette, status bar, and canvas).
+/// centered 16x16 icons, option well, 28-color palette, scrollbars, status bar, and canvas).
 pub fn render_ui_frame(
     window_w: i32,
     window_h: i32,
     app: &MsPaintApp,
     cursor_pos: Option<(i32, i32)>,
+) -> PaintCanvas {
+    render_ui_frame_scrolled(window_w, window_h, app, cursor_pos, 0, 0)
+}
+
+/// Render a complete crisp NT 5.1 Paint UI frame with explicit canvas scroll offsets.
+pub fn render_ui_frame_scrolled(
+    window_w: i32,
+    window_h: i32,
+    app: &MsPaintApp,
+    cursor_pos: Option<(i32, i32)>,
+    scroll_x: i32,
+    scroll_y: i32,
 ) -> PaintCanvas {
     let layout = PaintUiLayout::compute(window_w, window_h, app, cursor_pos);
     let mut surface = PaintCanvas::new(layout.window_w as usize, layout.window_h as usize, UI_BG);
@@ -1079,22 +1244,37 @@ pub fn render_ui_frame(
         }
     }
 
-    // Canvas pixels (zoomed)
+    // Canvas pixels (zoomed and scrolled)
     let zoom = layout.canvas_zoom.max(1) as i32;
     let cr = layout.canvas_rect;
+    let sx_off = scroll_x.max(0);
+    let sy_off = scroll_y.max(0);
     for py in 0..cr.height() {
-        let sy = (py / zoom) as usize;
+        let sy = ((py + sy_off) / zoom) as usize;
         if sy >= app.canvas.height {
             break;
         }
         for px in 0..cr.width() {
-            let sx = (px / zoom) as usize;
+            let sx = ((px + sx_off) / zoom) as usize;
             if sx >= app.canvas.width {
                 break;
             }
             let c = app.canvas.pixels[sy * app.canvas.width + sx];
             surface.set_pixel(cr.left + px, cr.top + py, c);
         }
+    }
+
+    // Authentic canvas scrollbars around the drawing viewport
+    let content_w = (app.canvas.width as i32) * zoom;
+    let content_h = (app.canvas.height as i32) * zoom;
+    if let Some(vs) = layout.vscroll_rect {
+        draw_paint_vscrollbar(&mut surface, vs, sy_off, content_h, cr.height());
+    }
+    if let Some(hs) = layout.hscroll_rect {
+        draw_paint_hscrollbar(&mut surface, hs, sx_off, content_w, cr.width());
+    }
+    if let Some(corner) = layout.scroll_corner_rect {
+        fill_ui_rect(&mut surface, corner, UI_BG);
     }
 
     // Active selection or text box marquee
@@ -1131,7 +1311,7 @@ pub fn render_ui_frame(
             } else {
                 TextAlignH::Center
             };
-            let pad = if idx == 0 { 4 } else { 2 };
+            let pad = 6;
             surface.draw_text_in_rect(
                 pane.rect.left,
                 pane.rect.top,

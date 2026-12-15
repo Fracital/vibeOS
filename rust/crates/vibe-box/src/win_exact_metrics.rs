@@ -490,7 +490,6 @@ impl DesktopIconMetrics {
             },
             WindowsEdition::Win95
             | WindowsEdition::Win98
-            | WindowsEdition::WinMe
             | WindowsEdition::WinNt4 => Self {
                 icon_size: 32,
                 icon_visual_max_px: 32,
@@ -508,6 +507,29 @@ impl DesktopIconMetrics {
                 opaque_label_bg: Some(Rgba8::new(0, 128, 128, 255)),
                 selection_radius: 0,
                 selection_fill: Rgba8::new(0, 0, 128, 255),
+                selection_border: Rgba8::new(255, 255, 0, 180),
+                hover_fill: Rgba8::new(0, 0, 0, 0),
+                hover_border: Rgba8::new(0, 0, 0, 0),
+                shadow: DrawShadowTextParams::disabled(),
+            },
+            WindowsEdition::WinMe => Self {
+                icon_size: 32,
+                icon_visual_max_px: 32,
+                cell_width: 75,
+                cell_height: 75,
+                desktop_pad_left: 8,
+                desktop_pad_top: 8,
+                icon_to_label_gap: 4,
+                max_label_lines: 2,
+                label_wrap_width: 71,
+                label_line_height: 13,
+                font_family: "MS Sans Serif",
+                font_size_px: 11.0,
+                label_color: Rgba8::new(255, 255, 255, 255),
+                // Matches Windows Me default blue desktop (#3A6EA5) instead of Win95/98 teal.
+                opaque_label_bg: Some(Rgba8::new(58, 110, 165, 255)),
+                selection_radius: 0,
+                selection_fill: Rgba8::new(10, 36, 106, 255),
                 selection_border: Rgba8::new(255, 255, 0, 180),
                 hover_fill: Rgba8::new(0, 0, 0, 0),
                 hover_border: Rgba8::new(0, 0, 0, 0),
@@ -1613,6 +1635,7 @@ pub enum UiGlyph {
     ForwardArrow,
     UpArrow,
     ChevronDown,
+    ChevronLeft,
     ChevronRight,
     ChevronUp,
     SearchMagnifier,
@@ -1736,6 +1759,11 @@ fn glyph_sdf(glyph: UiGlyph, px: f32, py: f32, size: f32, stroke: f32) -> f32 {
         UiGlyph::ChevronUp => {
             let d1 = dist_point_to_segment(px, py, s * 0.22, s * 0.64, cx, s * 0.34);
             let d2 = dist_point_to_segment(px, py, cx, s * 0.34, s * 0.78, s * 0.64);
+            d1.min(d2) - half_stroke
+        }
+        UiGlyph::ChevronLeft => {
+            let d1 = dist_point_to_segment(px, py, s * 0.64, s * 0.22, s * 0.34, cy);
+            let d2 = dist_point_to_segment(px, py, s * 0.34, cy, s * 0.64, s * 0.78);
             d1.min(d2) - half_stroke
         }
         UiGlyph::ChevronRight => {

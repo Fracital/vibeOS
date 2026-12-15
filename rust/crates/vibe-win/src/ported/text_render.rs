@@ -35,14 +35,14 @@ pub enum WindowsFontSmoothingMode {
 impl WindowsFontSmoothingMode {
     /// Maps a Windows edition ID to its native font smoothing pipeline.
     ///
-    /// - `0..=5` (Win 3.1 through Win 2000): [`Self::Aliased1Bit`]
+    /// - `0..=5` (Win 3.1 through Win 2000) and `13..=15` (Win 1.01, 2.03, 3.0): [`Self::Aliased1Bit`]
     /// - `6..=7` (Win XP, Vista): [`Self::ClearTypeGdiRgb`]
-    /// - `8..=13` (Win 7 through Win 11): [`Self::DirectWriteClearType`]
+    /// - `8..=12` (Win 7 through Win 11): [`Self::DirectWriteClearType`]
     pub const fn from_edition_id(edition_id: u32) -> Self {
         match edition_id {
-            0..=5 => Self::Aliased1Bit,
+            0..=5 | 13..=15 => Self::Aliased1Bit,
             6..=7 => Self::ClearTypeGdiRgb,
-            8..=13 => Self::DirectWriteClearType,
+            8..=12 => Self::DirectWriteClearType,
             _ => Self::DirectWriteClearType,
         }
     }
@@ -213,8 +213,9 @@ pub fn apply_cleartype_5tap_fir(subpixels_3x: &[u8], width_px: usize, out_rgb: &
 
 /// Blends a single pixel using the requested [`WindowsFontSmoothingMode`].
 ///
-/// - [`WindowsFontSmoothingMode::Aliased1Bit`]: snaps average RGB coverage to
-///   bi-level 0% or 100% (`>= 128`) with zero intermediate gray fringe.
+/// - [`WindowsFontSmoothingMode::Aliased1Bit`]: snaps peak RGB coverage to
+///   bi-level 0% or 100% (`>= 88`) with zero intermediate gray fringe while
+///   preserving thin 1px vertical stems.
 /// - [`WindowsFontSmoothingMode::ClearTypeGdiRgb`]: gamma 1.8 sRGB per-channel
 ///   blending with enhanced contrast (`+0.35`) for dark-on-light text.
 /// - [`WindowsFontSmoothingMode::DirectWriteClearType`]: gamma 1.8 sRGB
@@ -231,8 +232,10 @@ pub fn blend_cleartype_rgb_pixel(
     }
 
     if mode == WindowsFontSmoothingMode::Aliased1Bit {
-        let lum = (cov_rgb[0] as u16 + cov_rgb[1] as u16 + cov_rgb[2] as u16) / 3;
-        if lum >= 128 {
+        // Use peak channel coverage at >= 88 so thin 1px vertical stems in Win 3.x
+        // icon labels never drop out while keeping strictly binary 1-bit edges.
+        let peak = cov_rgb[0].max(cov_rgb[1]).max(cov_rgb[2]);
+        if peak >= 88 {
             if fg[3] == 255 {
                 dst[0] = fg[0];
                 dst[1] = fg[1];
@@ -761,10 +764,16 @@ mod tests {
                 WindowsFontSmoothingMode::ClearTypeGdiRgb
             );
         }
-        for ed in 8..=13 {
+        for ed in 8..=12 {
             assert_eq!(
                 WindowsFontSmoothingMode::from_edition_id(ed),
                 WindowsFontSmoothingMode::DirectWriteClearType
+            );
+        }
+        for ed in 13..=15 {
+            assert_eq!(
+                WindowsFontSmoothingMode::from_edition_id(ed),
+                WindowsFontSmoothingMode::Aliased1Bit
             );
         }
 
@@ -803,12 +812,22 @@ mod tests {
                 [cov, cov, cov],
                 WindowsFontSmoothingMode::Aliased1Bit,
             );
-            if cov < 128 {
+            if cov < 88 {
                 assert_eq!(dst, bg, "below threshold cov={cov} must stay pure bg");
             } else {
                 assert_eq!(dst, fg, "at/above threshold cov={cov} must snap to pure fg");
             }
         }
+
+        // Thin 1px subpixel-aligned vertical stems must survive when peak channel >= 88.
+        let mut thin_stem = bg;
+        blend_cleartype_rgb_pixel(
+            &mut thin_stem,
+            fg,
+            [92, 44, 18],
+            WindowsFontSmoothingMode::Aliased1Bit,
+        );
+        assert_eq!(thin_stem, fg, "thin 1px vertical stem must snap to fg");
     }
 
     #[test]

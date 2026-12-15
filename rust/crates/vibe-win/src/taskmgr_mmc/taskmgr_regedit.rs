@@ -991,6 +991,36 @@ impl RegeditEngine {
             RegValue::Sz("19045".to_string()),
         );
         let _ = engine.set_value_raw(
+            r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            "RegisteredOwner",
+            RegValue::Sz("Darcy Reed".to_string()),
+        );
+        let _ = engine.set_value_raw(
+            r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+            "DefaultUserName",
+            RegValue::Sz("user".to_string()),
+        );
+        let _ = engine.set_value_raw(
+            r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+            "DisplayName",
+            RegValue::Sz("Darcy Reed".to_string()),
+        );
+        let _ = engine.set_value_raw(
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\S-1-5-21-1001",
+            "Image96",
+            RegValue::Sz(r"C:\ProgramData\Microsoft\User Account Pictures\user.png".to_string()),
+        );
+        let _ = engine.set_value_raw(
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\S-1-5-21-1001",
+            "DisplayName",
+            RegValue::Sz("Darcy Reed".to_string()),
+        );
+        let _ = engine.set_value_raw(
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\S-1-5-21-1001",
+            "SourceAssetUrl",
+            RegValue::Sz("/electron-apps/claude/avatar.png".to_string()),
+        );
+        let _ = engine.set_value_raw(
             r"HKCU\Control Panel\Desktop",
             "Wallpaper",
             RegValue::Sz(r"C:\Windows\Web\Wallpaper\Windows\img0.jpg".to_string()),

@@ -1290,13 +1290,25 @@ fn render_metro_tile(
     }
 
     // Bottom-left white tile label clipped cleanly inside the tile.
-    let label_clip = Win81Rect::new(r.x + 8, r.y + r.h - 24, r.w - 16, 20);
+    // On the Desktop tile, lift the label above the bottom mini-taskbar so it never
+    // overlaps the Start flag or taskbar icon squares.
+    let (label_y, label_clip) = if tile.is_desktop {
+        (
+            r.y + r.h - 28,
+            Win81Rect::new(r.x + 8, r.y + r.h - 30, r.w - 16, 18),
+        )
+    } else {
+        (
+            r.y + r.h - 20,
+            Win81Rect::new(r.x + 8, r.y + r.h - 24, r.w - 16, 20),
+        )
+    };
     draw_text_argb32_clipped(
         fb,
         fb_w,
         fb_h,
         r.x + 10,
-        r.y + r.h - 20,
+        label_y,
         &tile.label,
         0xFFFF_FFFF,
         TextStyle::regular(12.0),
@@ -1363,7 +1375,7 @@ fn render_all_apps_item(
 
 fn draw_desktop_tile_preview(fb: &mut [u32], fb_w: u32, fb_h: u32, r: Win81Rect) {
     // Classic Windows 8.1 bright cyan/blue wallpaper gradient + stylized geometric blooms.
-    let bar_h = 12;
+    let bar_h = 10;
     let wall_h = (r.h - bar_h).max(0);
     for dy in 0..wall_h {
         let t = if wall_h > 1 {
@@ -1383,12 +1395,44 @@ fn draw_desktop_tile_preview(fb: &mut [u32], fb_w: u32, fb_h: u32, r: Win81Rect)
         fill_rect(fb, fb_w, fb_h, rx, r.y + dy, 32, 1, 0xFF4C_B8E8);
         fill_rect(fb, fb_w, fb_h, rx + 38, r.y + dy, 14, 1, 0xFF8C_D9F8);
     }
-    // Miniature Windows 8.1 translucent-blue desktop taskbar along the bottom of the tile.
+    // Subtle dark gradient scrim directly above the mini-taskbar so the lifted white
+    // "Desktop" label stays crisp over the bright wallpaper without touching the taskbar.
+    let scrim_h = 26.min(wall_h);
+    let scrim_y0 = r.y + wall_h - scrim_h;
+    let x0 = r.x.max(0);
+    let x1 = (r.x + r.w).min(fb_w as i32);
+    if scrim_h > 0 && x0 < x1 {
+        let stride = fb_w as usize;
+        for dy in 0..scrim_h {
+            let py = scrim_y0 + dy;
+            if py < 0 || py >= fb_h as i32 {
+                continue;
+            }
+            let alpha = ((dy + 1) * 145) / scrim_h;
+            let inv = 255 - alpha;
+            let row_start = (py as usize) * stride;
+            for px in x0..x1 {
+                let idx = row_start + (px as usize);
+                if idx < fb.len() {
+                    let dst = fb[idx];
+                    let dr = ((dst >> 16) & 0xFF) as i32;
+                    let dg = ((dst >> 8) & 0xFF) as i32;
+                    let db = (dst & 0xFF) as i32;
+                    let nr = ((dr * inv + 8 * alpha) / 255) as u32;
+                    let ng = ((dg * inv + 24 * alpha) / 255) as u32;
+                    let nb = ((db * inv + 38 * alpha) / 255) as u32;
+                    fb[idx] = 0xFF00_0000 | (nr << 16) | (ng << 8) | nb;
+                }
+            }
+        }
+    }
+    // Miniature Windows 8.1 translucent-blue desktop taskbar cleanly along the very bottom.
     fill_rect(fb, fb_w, fb_h, r.x, r.y + wall_h, r.w, bar_h, 0xFF10_3F5C);
-    // Tiny Start flag and taskbar icon squares.
-    fill_rect(fb, fb_w, fb_h, r.x + 6, r.y + wall_h + 3, 6, 6, 0xFFFF_FFFF);
-    fill_rect(fb, fb_w, fb_h, r.x + 18, r.y + wall_h + 3, 6, 6, 0xFF42_A5F5);
-    fill_rect(fb, fb_w, fb_h, r.x + 28, r.y + wall_h + 3, 6, 6, 0xFFFF_CA28);
+    fill_rect(fb, fb_w, fb_h, r.x, r.y + wall_h, r.w, 1, 0xFF28_6488);
+    // Tiny Start flag and taskbar icon squares centered vertically in the bottom bar.
+    fill_rect(fb, fb_w, fb_h, r.x + 6, r.y + wall_h + 3, 5, 5, 0xFFFF_FFFF);
+    fill_rect(fb, fb_w, fb_h, r.x + 16, r.y + wall_h + 3, 5, 5, 0xFF42_A5F5);
+    fill_rect(fb, fb_w, fb_h, r.x + 25, r.y + wall_h + 3, 5, 5, 0xFFFF_CA28);
 }
 
 fn draw_tile_glyph(fb: &mut [u32], fb_w: u32, fb_h: u32, r: Win81Rect, glyph: Win81TileGlyph) {

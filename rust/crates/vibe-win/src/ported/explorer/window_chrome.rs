@@ -736,12 +736,23 @@ impl ExplorerNavState {
                 ("Computer", "This PC"),
                 ("Network", "Network"),
             ],
-            ExplorerEra::Win81_10Ribbon => vec![
-                ("Quick access", "Quick access"),
-                ("OneDrive", "C:\\Users\\user\\Documents"),
-                ("This PC", "This PC"),
-                ("Network", "Network"),
-            ],
+            ExplorerEra::Win81_10Ribbon => {
+                if is_win81_edition_id(edition_id) {
+                    vec![
+                        ("Favorites", "Favorites"),
+                        ("OneDrive", "C:\\Users\\user\\Documents"),
+                        ("This PC", "This PC"),
+                        ("Network", "Network"),
+                    ]
+                } else {
+                    vec![
+                        ("Quick access", "Quick access"),
+                        ("OneDrive", "C:\\Users\\user\\Documents"),
+                        ("This PC", "This PC"),
+                        ("Network", "Network"),
+                    ]
+                }
+            }
             ExplorerEra::Win11WinUi3 => vec![
                 ("Home", "Quick access"),
                 ("Gallery", "C:\\Users\\user\\Pictures"),
@@ -1240,6 +1251,14 @@ pub fn apply_explorer_hit(nav: &mut ExplorerNavState, hit: &ExplorerHitZone) -> 
                     nav.cycle_view_mode();
                     true
                 }
+                "view_details" => {
+                    nav.view_mode = ExplorerViewMode::Details;
+                    true
+                }
+                "view_large_icons" => {
+                    nav.view_mode = ExplorerViewMode::LargeIcons;
+                    true
+                }
                 "folders" => {
                     nav.toggle_nav_pane();
                     true
@@ -1305,6 +1324,10 @@ fn split_explorer_parent_and_name(full_path: &str) -> (String, String) {
 #[inline]
 fn is_modern_edition_id(edition_id: u32) -> bool {
     matches!(edition_id, 10 | 11 | 0x0a00 | 0x0b00)
+}
+
+fn is_win81_edition_id(edition_id: u32) -> bool {
+    matches!(edition_id, 9 | 81 | 0x0602 | 0x0603)
 }
 
 /// Normalizes a Windows Explorer path (slash normalization, drive root preservation,
@@ -4625,8 +4648,9 @@ fn draw_breadcrumb_dropdown_overlay(
     }
 }
 
-/// Renders compact `[Nav]`, `[Details]`, `[Preview]` pane toggle buttons at the right
-/// end of `bar_r` and records their hit rects on `zones`.
+/// Renders authentic compact bottom-right view-mode icon toggles (Details list lines
+/// icon + Large Icons grid icon) for Windows 8.1/10/11 status bars, or compact pane
+/// toggle buttons for earlier eras.
 fn draw_pane_toggle_buttons(
     s: &mut Surface,
     bar_r: Rect,
@@ -4638,6 +4662,73 @@ fn draw_pane_toggle_buttons(
     hover_bg: Rgba,
     fg: Rgba,
 ) {
+    if matches!(vm.era, ExplorerEra::Win81_10Ribbon | ExplorerEra::Win11WinUi3) {
+        if bar_r.w < 120 || bar_r.h < 14 {
+            return;
+        }
+        let btn_w = 22;
+        let btn_h = (bar_r.h - 4).clamp(14, 18);
+        let by = bar_r.y + (bar_r.h - btn_h) / 2;
+        let radius = if vm.era == ExplorerEra::Win11WinUi3 { 3 } else { 0 };
+        let details_active = matches!(cfg.view_mode, ExplorerViewMode::Auto | ExplorerViewMode::Details);
+        let grid_active = matches!(cfg.view_mode, ExplorerViewMode::LargeIcons | ExplorerViewMode::Tiles);
+
+        let grid_r = Rect::new(bar_r.right() - 6 - btn_w, by, btn_w, btn_h);
+        let details_r = Rect::new(grid_r.x - 2 - btn_w, by, btn_w, btn_h);
+
+        // Details view toggle: compact horizontal list lines icon.
+        if details_active {
+            if radius > 0 {
+                s.fill_rounded_rect(details_r, radius, active_bg);
+                s.stroke_rounded_rect(details_r, radius, active_border);
+            } else {
+                s.fill_rect(details_r, active_bg);
+                s.stroke_rect(details_r, active_border);
+            }
+        } else if is_hovered(vm.hover_pos, details_r) {
+            if radius > 0 {
+                s.fill_rounded_rect(details_r, radius, hover_bg);
+            } else {
+                s.fill_rect(details_r, hover_bg);
+            }
+        }
+        let dx = details_r.x + (details_r.w - 12) / 2;
+        let dy = details_r.y + (details_r.h - 10) / 2;
+        s.stroke_rect(Rect::new(dx, dy, 12, 10), fg);
+        for row in 0..3 {
+            let ry = dy + 2 + row * 3;
+            s.fill_rect(Rect::new(dx + 2, ry, 2, 1), fg);
+            s.fill_rect(Rect::new(dx + 5, ry, 5, 1), fg);
+        }
+        zones.command_btns.push(("view_details".to_string(), details_r));
+
+        // Large Icons / Thumbnails view toggle: compact 2x2 grid icon.
+        if grid_active {
+            if radius > 0 {
+                s.fill_rounded_rect(grid_r, radius, active_bg);
+                s.stroke_rounded_rect(grid_r, radius, active_border);
+            } else {
+                s.fill_rect(grid_r, active_bg);
+                s.stroke_rect(grid_r, active_border);
+            }
+        } else if is_hovered(vm.hover_pos, grid_r) {
+            if radius > 0 {
+                s.fill_rounded_rect(grid_r, radius, hover_bg);
+            } else {
+                s.fill_rect(grid_r, hover_bg);
+            }
+        }
+        let gx = grid_r.x + (grid_r.w - 10) / 2;
+        let gy = grid_r.y + (grid_r.h - 10) / 2;
+        for row in 0..2 {
+            for col in 0..2 {
+                s.stroke_rect(Rect::new(gx + col * 6, gy + row * 6, 4, 4), fg);
+            }
+        }
+        zones.command_btns.push(("view_large_icons".to_string(), grid_r));
+        return;
+    }
+
     if bar_r.w < 190 || bar_r.h < 14 {
         return;
     }
@@ -6008,7 +6099,12 @@ fn render_win81_10_ribbon(
         s.draw_vline(side_r.right() - 1, side_r.y, side_r.bottom() - 1, Rgba::from_hex(0xF0F0F0));
         zones.nav_pane_rect = Some(side_r);
 
-        let nav_rows = collect_nav_rows(vm, cfg, &["Quick access", "OneDrive", "This PC", "Network"]);
+        let fallback_roots = if is_win81_edition_id(cfg.edition_id) {
+            ["Favorites", "OneDrive", "This PC", "Network"]
+        } else {
+            ["Quick access", "OneDrive", "This PC", "Network"]
+        };
+        let nav_rows = collect_nav_rows(vm, cfg, &fallback_roots);
         for (idx, node) in nav_rows.iter().enumerate() {
             let ry = side_r.y + 6 + (idx as i32) * 24;
             if ry + 22 > side_r.bottom() {
@@ -6084,7 +6180,7 @@ fn render_win81_10_ribbon(
     let status_r = Rect::new(0, h - status_h, w, status_h);
     s.fill_rect(status_r, Rgba::from_hex(0xFFFFFF));
     s.draw_hline(0, w - 1, status_r.y, Rgba::from_hex(0xE5E5E5));
-    s.draw_text(10, status_r.y + 5, vm.status_text, Rgba::from_hex(0x333333), style, (w - 175).max(40));
+    s.draw_text(10, status_r.y + 5, vm.status_text, Rgba::from_hex(0x333333), style, (w - 64).max(40));
     draw_pane_toggle_buttons(
         s,
         status_r,
@@ -6388,7 +6484,7 @@ fn render_win11_winui3(
     let status_r = Rect::new(0, h - status_h, w, status_h);
     s.fill_rect(status_r, Rgba::from_hex(0xF3F5F8));
     s.draw_hline(0, w - 1, status_r.y, Rgba::from_hex(0xE5E5E5));
-    s.draw_text(12, status_r.y + 7, vm.status_text, Rgba::from_hex(0x444444), style, (w - 180).max(40));
+    s.draw_text(12, status_r.y + 7, vm.status_text, Rgba::from_hex(0x444444), style, (w - 64).max(40));
     draw_pane_toggle_buttons(
         s,
         status_r,
@@ -7091,19 +7187,31 @@ mod tests {
         assert!(zones_default.nav_pane_rect.is_some());
         assert!(zones_default.details_pane_rect.is_some());
         assert!(zones_default.preview_pane_rect.is_none());
-        assert!(zones_default.nav_pane_toggle_btn.is_some());
-        assert!(zones_default.details_pane_toggle_btn.is_some());
-        assert!(zones_default.preview_pane_toggle_btn.is_some());
-
-        // Hide Navigation Pane via toggle button hit test.
-        let nav_btn = zones_default.nav_pane_toggle_btn.unwrap();
-        let hit_nav = hit_test_explorer(
+        // Win 8.1/10/11 status bars use compact view-mode icon toggles instead of literal pane text buttons.
+        assert!(zones_default.nav_pane_toggle_btn.is_none());
+        assert!(zones_default.details_pane_toggle_btn.is_none());
+        assert!(zones_default.preview_pane_toggle_btn.is_none());
+        assert!(zones_default.command_btns.iter().any(|(lbl, _)| lbl == "view_details"));
+        let grid_btn = zones_default
+            .command_btns
+            .iter()
+            .find(|(lbl, _)| lbl == "view_large_icons")
+            .map(|(_, r)| *r)
+            .expect("Win11 status bar must include compact Large Icons view toggle");
+        let hit_grid = hit_test_explorer(
             &zones_default,
-            nav_btn.x + nav_btn.w / 2,
-            nav_btn.y + nav_btn.h / 2,
+            grid_btn.x + grid_btn.w / 2,
+            grid_btn.y + grid_btn.h / 2,
         );
-        assert_eq!(hit_nav, Some(ExplorerHitZone::ToggleNavPane));
-        apply_explorer_hit(&mut nav, hit_nav.as_ref().unwrap());
+        assert_eq!(
+            hit_grid,
+            Some(ExplorerHitZone::CommandButton {
+                label: "view_large_icons".to_string()
+            })
+        );
+
+        // Hide Navigation Pane cleanly.
+        nav.toggle_nav_pane();
 
         let (rgba_no_nav, zones_no_nav) =
             render_explorer_window_interactive_rgba32(&vm, &nav, 11, 920, 540, 0, true);
@@ -7119,7 +7227,7 @@ mod tests {
         assert!(zones_preview.details_pane_rect.is_none());
         assert_ne!(rgba_no_nav, rgba_preview);
 
-        // Also verify Win7 bottom Details Pane hides cleanly.
+        // Also verify Win7 command bar pane toggles and bottom Details Pane hide cleanly.
         let vm_win7 = ExplorerViewModel {
             era: ExplorerEra::Win7Aero,
             ..vm
@@ -7127,9 +7235,41 @@ mod tests {
         let mut nav7 = ExplorerNavState::new("C:\\Program Files");
         let (_, z7_on) = render_explorer_window_interactive_rgba32(&vm_win7, &nav7, 8, 920, 540, 0, true);
         assert!(z7_on.details_pane_rect.is_some());
+        assert!(z7_on.nav_pane_toggle_btn.is_some());
+        assert!(z7_on.details_pane_toggle_btn.is_some());
+        assert!(z7_on.preview_pane_toggle_btn.is_some());
+        let nav7_btn = z7_on.nav_pane_toggle_btn.unwrap();
+        let hit_nav7 = hit_test_explorer(
+            &z7_on,
+            nav7_btn.x + nav7_btn.w / 2,
+            nav7_btn.y + nav7_btn.h / 2,
+        );
+        assert_eq!(hit_nav7, Some(ExplorerHitZone::ToggleNavPane));
+        apply_explorer_hit(&mut nav7, hit_nav7.as_ref().unwrap());
         nav7.toggle_details_pane();
         let (_, z7_off) = render_explorer_window_interactive_rgba32(&vm_win7, &nav7, 8, 920, 540, 0, true);
+        assert!(z7_off.nav_pane_rect.is_none());
         assert!(z7_off.details_pane_rect.is_none());
+    }
+
+    #[test]
+    fn win81_nav_pane_shows_favorites_while_win10_shows_quick_access() {
+        let nav = ExplorerNavState::new("This PC");
+        let win81_nodes = nav.visible_nav_tree_nodes(ExplorerEra::Win81_10Ribbon, 9);
+        assert!(
+            win81_nodes.iter().any(|n| n.label == "Favorites"),
+            "Windows 8.1 navigation pane must show Favorites"
+        );
+        assert!(
+            !win81_nodes.iter().any(|n| n.label == "Quick access"),
+            "Windows 8.1 navigation pane must not show Windows 10 Quick access"
+        );
+
+        let win10_nodes = nav.visible_nav_tree_nodes(ExplorerEra::Win81_10Ribbon, 10);
+        assert!(
+            win10_nodes.iter().any(|n| n.label == "Quick access"),
+            "Windows 10 navigation pane must keep Quick access"
+        );
     }
 
     #[test]

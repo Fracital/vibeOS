@@ -2160,24 +2160,34 @@ fn draw_line_rgn(
 }
 
 #[inline]
+fn to_render_text_style(style: TextStyle) -> crate::ported::text_render::TextStyle {
+    let size_px = (style.font_height.max(8) as f32).clamp(8.0, 72.0);
+    crate::ported::text_render::TextStyle::new(size_px, style.bold, false, false)
+}
+
+#[inline]
 fn glyph_scale(style: TextStyle) -> i32 {
-    (style.font_height / 7).max(1) as i32
+    let size_px = to_render_text_style(style).size_px;
+    if size_px <= 14.0 {
+        1
+    } else if size_px <= 22.0 {
+        2
+    } else {
+        ((size_px / 9.0).round() as i32).max(1)
+    }
 }
 
 #[inline]
 fn glyph_cell_height(style: TextStyle) -> i32 {
-    7 * glyph_scale(style)
+    if crate::ported::text_render::has_host_text_renderer() {
+        (to_render_text_style(style).size_px.round() as i32).max(9)
+    } else {
+        7 * glyph_scale(style)
+    }
 }
 
 fn measure_text_width(text: &str, style: TextStyle) -> i32 {
-    let scale = glyph_scale(style);
-    let advance = 6 * scale;
-    let count = text.chars().count() as i32;
-    if count == 0 {
-        0
-    } else {
-        count * advance - scale + if style.bold { 1 } else { 0 }
-    }
+    crate::ported::text_render::measure_text_px(text, to_render_text_style(style))
 }
 
 /// Process Win32 `DrawText` `&` mnemonic prefixes unless `DT_NOPREFIX` is set.
@@ -2280,13 +2290,15 @@ fn draw_text_in_rect_rgn(
     draw_text_at_rgn(fb, fb_w, x, y, &final_text, style, &eff_clip);
 
     if let Some(u_idx) = underline_idx {
-        let scale = glyph_scale(style);
-        let ux = x + (u_idx as i32) * 6 * scale;
-        let uy = y + 7 * scale;
+        let prefix: String = final_text.chars().take(u_idx).collect();
+        let ch_str: String = final_text.chars().skip(u_idx).take(1).collect();
+        let ux = x + measure_text_width(&prefix, style);
+        let uw = measure_text_width(&ch_str, style).max(4);
+        let uy = y + th;
         fill_rect_rgn(
             fb,
             fb_w,
-            Rect::from_xywh(ux, uy, 5 * scale, scale),
+            Rect::from_xywh(ux, uy, uw, 1),
             style.color,
             Rop2::CopyPen,
             &eff_clip,
@@ -2303,92 +2315,50 @@ fn draw_text_at_rgn(
     style: TextStyle,
     clip: &ClipRegion,
 ) {
-    if clip.is_empty() || text.is_empty() {
+    if clip.is_empty() || text.is_empty() || fb_w == 0 {
         return;
     }
-    let scale = glyph_scale(style);
-    let mut cursor_x = x;
-
-    for ch in text.chars() {
-        let rows = glyph_5x7(ch);
-        for (row_idx, &bits) in rows.iter().enumerate() {
-            for col_idx in 0..5 {
-                if (bits & (1 << (4 - col_idx))) != 0 {
-                    let px = cursor_x + col_idx * scale;
-                    let py = y + (row_idx as i32) * scale;
-                    fill_rect_rgn(
-                        fb,
-                        fb_w,
-                        Rect::from_xywh(px, py, scale, scale),
-                        style.color,
-                        Rop2::CopyPen,
-                        clip,
-                    );
-                    if style.bold {
-                        fill_rect_rgn(
-                            fb,
-                            fb_w,
-                            Rect::from_xywh(px + 1, py, scale, scale),
-                            style.color,
-                            Rop2::CopyPen,
-                            clip,
-                        );
-                    }
-                }
-            }
-        }
-        cursor_x += 6 * scale;
+    let stride = fb_w as usize;
+    let fb_h = (fb.len() / (stride * 4)) as i32;
+    if fb_h <= 0 {
+        return;
     }
-}
+    let render_style = to_render_text_style(style);
+    let rgba = [style.color.r, style.color.g, style.color.b, style.color.a];
 
-/// Compact 5x7 uppercase/ASCII bitmap glyph table for `#![no_std]` text rasterization.
-fn glyph_5x7(ch: char) -> [u8; 7] {
-    match ch.to_ascii_uppercase() {
-        ' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
-        '&' => [0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D],
-        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
-        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
-        ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
-        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
-        '?' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
-        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
-        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
-        '3' => [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
-        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
-        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
-        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
-        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
-        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
-        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
-        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
-        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
-        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
-        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
-        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
-        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        'J' => [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
-        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
-        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
-        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
-        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
-        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
-        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
-        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
-        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
-        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
-        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
-        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
-        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
-        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
-        _ => [0x1F, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1F],
+    for &cr in clip.rects() {
+        let x0 = cr.left.max(0).min(fb_w as i32);
+        let y0 = cr.top.max(0).min(fb_h);
+        let x1 = cr.right.max(0).min(fb_w as i32);
+        let y1 = cr.bottom.max(0).min(fb_h);
+        if x0 >= x1 || y0 >= y1 {
+            continue;
+        }
+        let cw = (x1 - x0) as usize;
+        let ch = (y1 - y0) as usize;
+        let mut scratch = vec![0u8; cw * ch * 4];
+        for row in 0..ch {
+            let src_off = (((y0 as usize) + row) * stride + (x0 as usize)) * 4;
+            let dst_off = row * cw * 4;
+            scratch[dst_off..dst_off + cw * 4].copy_from_slice(&fb[src_off..src_off + cw * 4]);
+        }
+
+        crate::ported::text_render::draw_text_rgba32(
+            &mut scratch,
+            cw,
+            x - x0,
+            y - y0,
+            text,
+            rgba,
+            render_style,
+            cw as i32,
+        );
+
+        for row in 0..ch {
+            let dst_off = (((y0 as usize) + row) * stride + (x0 as usize)) * 4;
+            let src_off = row * cw * 4;
+            fb[dst_off..dst_off + cw * 4].copy_from_slice(&scratch[src_off..src_off + cw * 4]);
+        }
     }
 }
 

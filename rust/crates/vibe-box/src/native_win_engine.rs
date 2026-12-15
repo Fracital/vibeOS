@@ -717,6 +717,8 @@ pub fn edition_from_preset(title: &str, snapshot: &str) -> WindowsEdition {
         || combined.contains("win31")
         || combined.contains("windows 3.")
         || combined.contains("win30")
+        || combined.contains("winnt3")
+        || combined.contains("windows nt 3")
     {
         WindowsEdition::Win31
     } else if combined.contains("win95") || combined.contains("windows 95") {
@@ -725,12 +727,12 @@ pub fn edition_from_preset(title: &str, snapshot: &str) -> WindowsEdition {
         WindowsEdition::Win98
     } else if combined.contains("winme") || combined.contains("windows me") {
         WindowsEdition::WinMe
-    } else if combined.contains("winnt4")
-        || combined.contains("windows nt 4")
-        || combined.contains("winnt3")
-    {
+    } else if combined.contains("winnt4") || combined.contains("windows nt 4") {
         WindowsEdition::WinNt4
-    } else if combined.contains("win2k") || combined.contains("windows 2000") {
+    } else if combined.contains("win2k")
+        || combined.contains("windows 2000")
+        || combined.contains("reactos")
+    {
         WindowsEdition::Win2000
     } else if combined.contains("winxp") || combined.contains("windows xp") {
         WindowsEdition::WinXp
@@ -2949,6 +2951,7 @@ enum PopupMenuAction {
     CalcPaste(u32),
     CalcSetScientific(u32, bool),
     CalcToggleDigitGrouping(u32),
+    #[allow(dead_code)]
     ShowDesktop,
     CascadeWindows,
     OpenFileProperties(String, String, String, FileIconKind),
@@ -2990,6 +2993,34 @@ enum PopupMenuAction {
     RegeditExport(u32),
     RegeditRefresh(u32),
     OpenConhostProperties(u32),
+    RestoreWindow(u32),
+    MoveWindow(u32),
+    SizeWindow(u32),
+    MinimizeWindow(u32),
+    MaximizeWindow(u32),
+    TileWindowsHorizontal,
+    TileWindowsVertical,
+    MinimizeAllWindows,
+    ToggleLockTaskbar,
+    OpenSearch,
+    OpenClockFlyout,
+    OpenVolumeFlyout,
+    ToggleVolumeMute,
+    OpenNetworkFlyout,
+    NotepadOpen(u32),
+    NotepadFind(u32),
+    NotepadReplace(u32),
+    WordPadUndo(u32),
+    WordPadCut(u32),
+    WordPadCopy(u32),
+    WordPadPaste(u32),
+    WordPadDelete(u32),
+    WordPadSelectAll(u32),
+    RunDialogCut(u32),
+    RunDialogCopy(u32),
+    RunDialogPaste(u32),
+    RunDialogDelete(u32),
+    RunDialogSelectAll(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -3016,6 +3047,42 @@ impl PopupMenuItem {
             submenu: Vec::new(),
             action,
         }
+    }
+    fn item_with_state(
+        label: impl Into<String>,
+        shortcut: &'static str,
+        enabled: bool,
+        checked: bool,
+        radio: bool,
+        action: PopupMenuAction,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            shortcut,
+            separator: false,
+            enabled,
+            checked,
+            radio,
+            submenu: Vec::new(),
+            action: if enabled { action } else { PopupMenuAction::NoOp },
+        }
+    }
+    fn checked_item(
+        label: impl Into<String>,
+        shortcut: &'static str,
+        checked: bool,
+        action: PopupMenuAction,
+    ) -> Self {
+        Self::item_with_state(label, shortcut, true, checked, false, action)
+    }
+    #[allow(dead_code)]
+    fn radio_item(
+        label: impl Into<String>,
+        shortcut: &'static str,
+        selected: bool,
+        action: PopupMenuAction,
+    ) -> Self {
+        Self::item_with_state(label, shortcut, true, selected, true, action)
     }
     fn disabled(label: impl Into<String>, shortcut: &'static str) -> Self {
         Self {
@@ -3313,13 +3380,28 @@ fn resolve_font_path(style: FontStyle) -> Option<PathBuf> {
     let win_fonts = home.as_ref().map(|h| h.join(".cache/vibebox/fonts"));
     let pub_fonts = find_public_dir().map(|p| p.join("fonts"));
 
+    let mut win_font_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(ref wf) = win_fonts {
+        win_font_dirs.push(wf.clone());
+    }
+    if let Some(ref pf) = pub_fonts {
+        win_font_dirs.push(pf.join("win"));
+    } else {
+        win_font_dirs.push(PathBuf::from("public/fonts/win"));
+    }
+
+    let push_win_fonts = |candidates: &mut Vec<PathBuf>, names: &[&str]| {
+        for name in names {
+            for dir in &win_font_dirs {
+                candidates.push(dir.join(name));
+            }
+        }
+    };
+
     let mut candidates: Vec<PathBuf> = Vec::new();
     match style {
         FontStyle::UiRegular => {
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("segoeui.ttf"));
-                candidates.push(wf.join("tahoma.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["segoeui.ttf", "tahoma.ttf"]);
             if let Some(ref pf) = pub_fonts {
                 candidates.push(pf.join("open-sans/open-sans-latin-400-normal.woff2"));
                 candidates.push(pf.join("noto-sans/noto-sans-latin-400-normal.woff2"));
@@ -3328,10 +3410,7 @@ fn resolve_font_path(style: FontStyle) -> Option<PathBuf> {
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"));
         }
         FontStyle::UiBold => {
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("segoeuib.ttf"));
-                candidates.push(wf.join("tahomabd.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["segoeuib.ttf", "tahomabd.ttf"]);
             if let Some(ref pf) = pub_fonts {
                 candidates.push(pf.join("open-sans/open-sans-latin-700-normal.woff2"));
                 candidates.push(pf.join("noto-sans/noto-sans-latin-700-normal.woff2"));
@@ -3340,80 +3419,50 @@ fn resolve_font_path(style: FontStyle) -> Option<PathBuf> {
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"));
         }
         FontStyle::UiBoldItalic => {
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("segoeuiz.ttf"));
-                candidates.push(wf.join("segoeuib.ttf"));
-                candidates.push(wf.join("tahomabd.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["segoeuiz.ttf", "segoeuib.ttf", "tahomabd.ttf"]);
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf"));
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"));
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"));
         }
         FontStyle::ClassicRegular => {
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("tahoma.ttf"));
-                candidates.push(wf.join("micross.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["micross.ttf", "tahoma.ttf"]);
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"));
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"));
         }
         FontStyle::ClassicBold => {
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("tahomabd.ttf"));
-                candidates.push(wf.join("tahoma.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["tahomabd.ttf", "tahoma.ttf"]);
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"));
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"));
         }
         FontStyle::ClassicBoldItalic => {
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("tahomabd.ttf"));
-                candidates.push(wf.join("tahoma.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["tahomabd.ttf", "tahoma.ttf"]);
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf"));
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"));
         }
         FontStyle::ClassicMono => {
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("lucon.ttf"));
-                candidates.push(wf.join("consola.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["lucon.ttf", "consola.ttf"]);
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"));
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"));
         }
         FontStyle::TahomaRegular => {
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("tahoma.ttf"));
-                candidates.push(wf.join("micross.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["tahoma.ttf", "micross.ttf"]);
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"));
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"));
         }
         FontStyle::TahomaBold => {
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("tahomabd.ttf"));
-                candidates.push(wf.join("tahoma.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["tahomabd.ttf", "tahoma.ttf"]);
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"));
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"));
         }
         FontStyle::TahomaBoldItalic => {
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("framdit.ttf"));
-                candidates.push(wf.join("trebucbi.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["framdit.ttf", "trebucbi.ttf"]);
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf"));
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf"));
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("tahomabd.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["tahomabd.ttf"]);
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"));
         }
         FontStyle::Mono => {
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("consola.ttf"));
-                candidates.push(wf.join("lucon.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["consola.ttf", "lucon.ttf"]);
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf"));
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"));
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"));
@@ -3423,29 +3472,18 @@ fn resolve_font_path(style: FontStyle) -> Option<PathBuf> {
             }
         }
         FontStyle::MonoClassic => {
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("lucon.ttf"));
-                candidates.push(wf.join("consola.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["lucon.ttf", "consola.ttf"]);
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"));
             candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"));
         }
         FontStyle::SegoeMdl2 => {
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("segmdl2.ttf"));
-                candidates.push(wf.join("SegoeIcons.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["segmdl2.ttf", "SegoeIcons.ttf"]);
         }
         FontStyle::SegoeFluentIcons => {
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("SegoeIcons.ttf"));
-                candidates.push(wf.join("segmdl2.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["SegoeIcons.ttf", "segmdl2.ttf"]);
         }
         FontStyle::Marlett => {
-            if let Some(ref wf) = win_fonts {
-                candidates.push(wf.join("marlett.ttf"));
-            }
+            push_win_fonts(&mut candidates, &["marlett.ttf"]);
         }
     }
     candidates.into_iter().find(|p| p.is_file())
@@ -3728,6 +3766,90 @@ fn draw_text_ft(
     max_x: i32,
 ) {
     draw_text_ft_rgba_slice(&mut surf.pixels, surf.width, surf.height, x, y, style, px, text, col, max_x);
+}
+
+/// Truncates `text` to fit within `max_w` pixels, appending `"..."` when shortened.
+fn truncate_text_ellipsis(style: FontStyle, px: f32, text: &str, max_w: f32) -> String {
+    let (full_w, _, _) = measure_text_ft(style, px, text);
+    if full_w <= max_w {
+        return text.to_string();
+    }
+    let ellipsis = "...";
+    let (ell_w, _, _) = measure_text_ft(style, px, ellipsis);
+    if ell_w >= max_w {
+        return ellipsis.to_string();
+    }
+    let budget = max_w - ell_w;
+    let mut best_end = 0usize;
+    for (idx, ch) in text.char_indices() {
+        let next_end = idx + ch.len_utf8();
+        let (w, _, _) = measure_text_ft(style, px, &text[..next_end]);
+        if w <= budget {
+            best_end = next_end;
+        } else {
+            break;
+        }
+    }
+    let trimmed = text[..best_end].trim_end();
+    format!("{trimmed}{ellipsis}")
+}
+
+/// Parses a Win32 menu label containing `&` mnemonic markers (`&&` -> literal `&`).
+/// Returns `(clean_text, Option<(byte_start, byte_end, mnemonic_char)>)`.
+fn parse_mnemonic_label(raw: &str) -> (String, Option<(usize, usize, char)>) {
+    let mut clean = String::with_capacity(raw.len());
+    let mut mnemonic: Option<(usize, usize, char)> = None;
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '&' {
+            if let Some(&next) = chars.peek() {
+                chars.next();
+                if next == '&' {
+                    clean.push('&');
+                } else {
+                    let start = clean.len();
+                    clean.push(next);
+                    let end = clean.len();
+                    if mnemonic.is_none() {
+                        mnemonic = Some((start, end, next.to_ascii_lowercase()));
+                    }
+                }
+            }
+        } else {
+            clean.push(ch);
+        }
+    }
+    (clean, mnemonic)
+}
+
+/// Draws text with Win32 `&` mnemonic parsing and optional 1px underline under the hotkey glyph.
+fn draw_text_ft_mnemonic(
+    surf: &mut Surface,
+    x: i32,
+    y: i32,
+    style: FontStyle,
+    px: f32,
+    raw_text: &str,
+    col: Rgba8,
+    max_x: i32,
+    show_underline: bool,
+) {
+    let (clean, mnemonic) = parse_mnemonic_label(raw_text);
+    draw_text_ft(surf, x, y, style, px, &clean, col, max_x);
+    if show_underline {
+        if let Some((start, end, _)) = mnemonic {
+            let prefix = &clean[..start];
+            let glyph = &clean[start..end];
+            let (pw, _, _) = measure_text_ft(style, px, prefix);
+            let (gw, _, _) = measure_text_ft(style, px, glyph);
+            let ux = x + pw.round() as i32;
+            let uw = (gw.round() as i32).max(4).min((max_x - ux).max(0));
+            let uy = y + px.round() as i32 + 1;
+            if uw > 0 {
+                surf.fill_rect(DwmRect::new(ux, uy, uw, 1), col);
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -4477,6 +4599,7 @@ pub struct NativeWinEngine {
     alt_down: bool,
     alt_used_combo: bool,
     win_down: bool,
+    win_used_combo: bool,
     folder_options: FolderOptionsSettings,
     taskbar_settings: TaskbarSettings,
     wallpaper_override: Option<(WallpaperPreset, WallpaperPosition, [u8; 4])>,
@@ -4659,10 +4782,16 @@ impl NativeWinEngine {
                 (1, computer_label, NativeAppKind::Explorer),
                 (2, "Recycle Bin", NativeAppKind::Explorer),
             ]
+        } else if edition == WindowsEdition::Win95 {
+            vec![
+                (1, computer_label, NativeAppKind::Explorer),
+                (8, "Network Neighborhood", NativeAppKind::Explorer),
+                (2, "Recycle Bin", NativeAppKind::Explorer),
+                (7, "Internet Explorer", NativeAppKind::InternetExplorer),
+            ]
         } else if matches!(
             edition,
-            WindowsEdition::Win95
-                | WindowsEdition::Win98
+            WindowsEdition::Win98
                 | WindowsEdition::WinMe
                 | WindowsEdition::WinNt4
                 | WindowsEdition::WinXp
@@ -4874,6 +5003,7 @@ impl NativeWinEngine {
             alt_down: false,
             alt_used_combo: false,
             win_down: false,
+            win_used_combo: false,
             folder_options: FolderOptionsSettings::default(),
             taskbar_settings: TaskbarSettings::default(),
             wallpaper_override: None,
@@ -4934,7 +5064,7 @@ impl NativeWinEngine {
             hovered_taskbar_btn: None,
             active_preview_layout: None,
             active_preview_btn_idx: None,
-            win81_start_screen: Win81StartScreen::new(width as i32, (height as i32 - 40).max(160)),
+            win81_start_screen: Win81StartScreen::new(width as i32, (height as i32).max(160)),
             conhost_config: ConhostConfig::default(),
             conhost_props_dialog: None,
             host_cursor_active: false,
@@ -8380,11 +8510,22 @@ impl NativeWinEngine {
                 };
             }
             PopupMenuAction::CascadeWindows => {
+                let work_w = self.width as i32;
                 let work_h = (self.height as i32 - self.taskbar_height()).max(200);
+                let casc_w = ((work_w * 3) / 4).clamp(320, (work_w - 64).max(320));
+                let casc_h = ((work_h * 3) / 4).clamp(220, (work_h - 64).max(220));
                 for (i, w) in self.windows.iter_mut().enumerate() {
                     w.minimized = false;
+                    if let Some(orig) = w.pre_max_bounds.take() {
+                        w.bounds = orig;
+                    }
+                    w.pre_snap_bounds = None;
+                    if w.resizable {
+                        w.bounds.w = w.bounds.w.min(casc_w);
+                        w.bounds.h = w.bounds.h.min(casc_h);
+                    }
                     let off = ((i as i32) % 8) * 28;
-                    w.bounds.x = (24 + off).min((self.width as i32 - w.bounds.w - 8).max(8));
+                    w.bounds.x = (24 + off).min((work_w - w.bounds.w - 8).max(8));
                     w.bounds.y = (24 + off).min((work_h - w.bounds.h - 8).max(8));
                 }
             }
@@ -8660,7 +8801,354 @@ impl NativeWinEngine {
                 let dlg = ConhostPropertiesDialog::new(self.conhost_config.clone());
                 self.conhost_props_dialog = Some((win_id, dlg));
             }
+            PopupMenuAction::RestoreWindow(win_id) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                    w.minimized = false;
+                    if let Some(orig) = w.pre_max_bounds.take() {
+                        w.bounds = orig;
+                    } else if let Some(orig) = w.pre_snap_bounds.take() {
+                        w.bounds = orig;
+                    }
+                }
+                self.focus_window(win_id);
+            }
+            PopupMenuAction::MoveWindow(win_id) => {
+                self.focus_window(win_id);
+                if let Some(w) = self.windows.iter().find(|w| w.id == win_id && !w.minimized && w.pre_max_bounds.is_none()) {
+                    let (_, _, _, _, tb_h) = self.window_layout(w.bounds);
+                    self.drag_win = Some((win_id, (w.bounds.w / 2).max(16), (tb_h / 2).max(8)));
+                }
+            }
+            PopupMenuAction::SizeWindow(win_id) => {
+                self.focus_window(win_id);
+                if let Some(w) = self.windows.iter().find(|w| w.id == win_id && w.resizable && !w.minimized && w.pre_max_bounds.is_none()) {
+                    let b = w.bounds;
+                    self.resize_win = Some((win_id, 2 | 8, b.right(), b.bottom(), b));
+                }
+            }
+            PopupMenuAction::MinimizeWindow(win_id) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+                    w.minimized = true;
+                }
+                if self.focused_win == Some(win_id) {
+                    self.focused_win = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
+                }
+            }
+            PopupMenuAction::MaximizeWindow(win_id) => {
+                let is_max = self
+                    .windows
+                    .iter()
+                    .find(|w| w.id == win_id)
+                    .is_some_and(|w| w.pre_max_bounds.is_some());
+                if !is_max {
+                    self.toggle_maximize_window(win_id);
+                }
+                self.focus_window(win_id);
+            }
+            PopupMenuAction::TileWindowsHorizontal => {
+                let work_w = self.width as i32;
+                let work_h = (self.height as i32 - self.taskbar_height()).max(200);
+                let visible_indices: Vec<usize> = self
+                    .windows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, w)| !w.minimized)
+                    .map(|(i, _)| i)
+                    .collect();
+                let count = visible_indices.len();
+                if count > 0 {
+                    let tile_h = (work_h / count as i32).max(100);
+                    for (slot, win_idx) in visible_indices.into_iter().enumerate() {
+                        let w = &mut self.windows[win_idx];
+                        w.minimized = false;
+                        w.pre_max_bounds = None;
+                        w.pre_snap_bounds = None;
+                        let y = (slot as i32) * tile_h;
+                        let h = if slot + 1 == count { (work_h - y).max(100) } else { tile_h };
+                        w.bounds = DwmRect::new(0, y, work_w, h);
+                    }
+                }
+            }
+            PopupMenuAction::TileWindowsVertical => {
+                let work_w = self.width as i32;
+                let work_h = (self.height as i32 - self.taskbar_height()).max(200);
+                let visible_indices: Vec<usize> = self
+                    .windows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, w)| !w.minimized)
+                    .map(|(i, _)| i)
+                    .collect();
+                let count = visible_indices.len();
+                if count > 0 {
+                    let tile_w = (work_w / count as i32).max(160);
+                    for (slot, win_idx) in visible_indices.into_iter().enumerate() {
+                        let w = &mut self.windows[win_idx];
+                        w.minimized = false;
+                        w.pre_max_bounds = None;
+                        w.pre_snap_bounds = None;
+                        let x = (slot as i32) * tile_w;
+                        let width = if slot + 1 == count { (work_w - x).max(160) } else { tile_w };
+                        w.bounds = DwmRect::new(x, 0, width, work_h);
+                    }
+                }
+            }
+            PopupMenuAction::MinimizeAllWindows => {
+                for w in &mut self.windows {
+                    w.minimized = true;
+                }
+                self.focused_win = None;
+            }
+            PopupMenuAction::ToggleLockTaskbar => {
+                self.taskbar_settings.lock_taskbar = !self.taskbar_settings.lock_taskbar;
+            }
+            PopupMenuAction::OpenSearch => {
+                if self.taskbar_search_rect().is_some() {
+                    self.set_start_menu_open(false);
+                    self.search_open = true;
+                    self.search_selected_idx = 0;
+                } else {
+                    self.open_app(NativeAppKind::Explorer);
+                }
+            }
+            PopupMenuAction::OpenClockFlyout => {
+                if !self.clock_flyout_open {
+                    self.toggle_clock_flyout();
+                }
+            }
+            PopupMenuAction::OpenVolumeFlyout => {
+                if !self.volume_flyout_open {
+                    self.toggle_volume_flyout();
+                }
+            }
+            PopupMenuAction::ToggleVolumeMute => {
+                self.volume_muted = !self.volume_muted;
+                self.volume_flyout.muted = self.volume_muted;
+            }
+            PopupMenuAction::OpenNetworkFlyout => {
+                if !self.network_flyout_open {
+                    self.toggle_network_flyout();
+                }
+            }
+            PopupMenuAction::NotepadOpen(win_id) => {
+                let path = format!("{}\\Desktop\\notes.txt", self.active_profile_dir());
+                let loaded = self.cmd_runtime.host.fs.read_file(&path).ok().map(|b| {
+                    String::from_utf8_lossy(&b)
+                        .lines()
+                        .map(|l| l.to_string())
+                        .collect::<Vec<_>>()
+                });
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id && w.app == NativeAppKind::Notepad) {
+                    if let Some(lines) = loaded {
+                        w.notepad.undo_stack.push(w.notepad_lines.clone());
+                        w.notepad_lines = if lines.is_empty() { vec![String::new()] } else { lines };
+                        w.notepad.cursor_row = 0;
+                        w.notepad.cursor_col = 0;
+                        w.notepad.select_all = false;
+                        w.title = "notes.txt - Notepad".to_string();
+                    }
+                }
+            }
+            PopupMenuAction::NotepadFind(win_id) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id && w.app == NativeAppKind::Notepad) {
+                    w.notepad.select_all = false;
+                    w.notepad.cursor_row = 0;
+                    w.notepad.cursor_col = 0;
+                }
+            }
+            PopupMenuAction::NotepadReplace(win_id) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id && w.app == NativeAppKind::Notepad) {
+                    w.notepad.select_all = false;
+                }
+            }
+            PopupMenuAction::WordPadUndo(win_id) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id && w.app == NativeAppKind::WordPad) {
+                    if let Some(wp) = w.wordpad.as_mut() {
+                        let _ = wp.ported.undo();
+                    }
+                }
+            }
+            PopupMenuAction::WordPadCut(win_id) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id && w.app == NativeAppKind::WordPad) {
+                    if let Some(wp) = w.wordpad.as_mut() {
+                        let txt = wp.ported.plain_text();
+                        if !wp.ported.cut() {
+                            self.clipboard_text = txt;
+                            wp.ported.select_all();
+                            wp.ported.delete_selection();
+                        } else {
+                            self.clipboard_text = txt;
+                        }
+                    }
+                }
+            }
+            PopupMenuAction::WordPadCopy(win_id) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id && w.app == NativeAppKind::WordPad) {
+                    if let Some(wp) = w.wordpad.as_mut() {
+                        let _ = wp.ported.copy();
+                        self.clipboard_text = wp.ported.plain_text();
+                    }
+                }
+            }
+            PopupMenuAction::WordPadPaste(win_id) => {
+                let clip = self.clipboard_text.clone();
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id && w.app == NativeAppKind::WordPad) {
+                    if let Some(wp) = w.wordpad.as_mut() {
+                        if !clip.is_empty() {
+                            wp.ported.insert_text(&clip);
+                        } else {
+                            let _ = wp.ported.paste();
+                        }
+                    }
+                }
+            }
+            PopupMenuAction::WordPadDelete(win_id) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id && w.app == NativeAppKind::WordPad) {
+                    if let Some(wp) = w.wordpad.as_mut() {
+                        wp.ported.delete_selection();
+                    }
+                }
+            }
+            PopupMenuAction::WordPadSelectAll(win_id) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id && w.app == NativeAppKind::WordPad) {
+                    if let Some(wp) = w.wordpad.as_mut() {
+                        wp.ported.select_all();
+                    }
+                }
+            }
+            PopupMenuAction::RunDialogCut(win_id) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id && w.app == NativeAppKind::RunDialog) {
+                    self.clipboard_text = std::mem::take(&mut w.run_input);
+                    if let Some(dlg) = w.run_dlg.as_mut() {
+                        dlg.set_input(String::new());
+                    }
+                }
+            }
+            PopupMenuAction::RunDialogCopy(win_id) => {
+                if let Some(w) = self.windows.iter().find(|w| w.id == win_id && w.app == NativeAppKind::RunDialog) {
+                    self.clipboard_text = w.run_input.clone();
+                }
+            }
+            PopupMenuAction::RunDialogPaste(win_id) => {
+                let clip = self.clipboard_text.replace(['\r', '\n'], "");
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id && w.app == NativeAppKind::RunDialog) {
+                    w.run_input.push_str(&clip);
+                    let synced = w.run_input.clone();
+                    if let Some(dlg) = w.run_dlg.as_mut() {
+                        dlg.set_input(synced);
+                    }
+                }
+            }
+            PopupMenuAction::RunDialogDelete(win_id) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id && w.app == NativeAppKind::RunDialog) {
+                    w.run_input.clear();
+                    if let Some(dlg) = w.run_dlg.as_mut() {
+                        dlg.set_input(String::new());
+                    }
+                }
+            }
+            PopupMenuAction::RunDialogSelectAll(win_id) => {
+                self.focus_window(win_id);
+            }
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_taskbar_locked(&self) -> bool {
+        self.taskbar_settings.lock_taskbar
+    }
+
+    fn open_system_menu(&mut self, win_id: u32, x: i32, y: i32) {
+        let Some((app, resizable, minimized, is_maximized)) = self
+            .windows
+            .iter()
+            .find(|w| w.id == win_id)
+            .map(|w| (w.app, w.resizable, w.minimized, w.pre_max_bounds.is_some()))
+        else {
+            return;
+        };
+        let can_restore = is_maximized || minimized;
+        let can_move = !is_maximized && !minimized;
+        let can_size = resizable && !is_maximized && !minimized;
+        let can_minimize = !minimized;
+        let can_maximize = resizable && !is_maximized;
+
+        let mut items = vec![
+            PopupMenuItem::item_with_state(
+                "&Restore",
+                "",
+                can_restore,
+                false,
+                false,
+                PopupMenuAction::RestoreWindow(win_id),
+            ),
+            PopupMenuItem::item_with_state(
+                "&Move",
+                "",
+                can_move,
+                false,
+                false,
+                PopupMenuAction::MoveWindow(win_id),
+            ),
+            PopupMenuItem::item_with_state(
+                "&Size",
+                "",
+                can_size,
+                false,
+                false,
+                PopupMenuAction::SizeWindow(win_id),
+            ),
+            PopupMenuItem::item_with_state(
+                "Mi&nimize",
+                "",
+                can_minimize,
+                false,
+                false,
+                PopupMenuAction::MinimizeWindow(win_id),
+            ),
+            PopupMenuItem::item_with_state(
+                "Ma&ximize",
+                "",
+                can_maximize,
+                false,
+                false,
+                PopupMenuAction::MaximizeWindow(win_id),
+            ),
+            PopupMenuItem::sep(),
+        ];
+        if app == NativeAppKind::CmdPrompt {
+            items.push(PopupMenuItem::item(
+                "&Defaults",
+                "",
+                PopupMenuAction::OpenConhostProperties(win_id),
+            ));
+            items.push(PopupMenuItem::item(
+                "&Properties...",
+                "",
+                PopupMenuAction::OpenConhostProperties(win_id),
+            ));
+            items.push(PopupMenuItem::sep());
+        }
+        items.push(PopupMenuItem::item(
+            "&Close",
+            "Alt+F4",
+            PopupMenuAction::CloseWindow(win_id),
+        ));
+        let dark = false;
+        let rounded = matches!(
+            self.edition,
+            WindowsEdition::Win11 | WindowsEdition::Win7 | WindowsEdition::WinVista
+        );
+        self.open_popup_clamped(PopupMenu {
+            x,
+            y,
+            w: 192,
+            items,
+            dark,
+            rounded,
+            source_win: Some(win_id),
+            source_menu_idx: None,
+        });
     }
 
     fn open_help_and_support(&mut self, mode: HelpOpenMode) -> u32 {
@@ -8957,20 +9445,149 @@ impl NativeWinEngine {
             return;
         }
 
-        // 1. Taskbar right-click context menu
+        // 1. Taskbar, Start button, and System Tray right-click context menus
         if th > 0 && y >= self.height as i32 - th {
+            let props_label = if matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+                "Taskbar &settings"
+            } else {
+                "P&roperties"
+            };
+            if self.start_button_rect().contains(x, y) {
+                let items = vec![
+                    PopupMenuItem::item("&Open", "", PopupMenuAction::OpenExplorerAt(ExplorerLocation::Desktop)),
+                    PopupMenuItem::item("&Explore", "", PopupMenuAction::OpenApp(NativeAppKind::Explorer)),
+                    PopupMenuItem::item("&Search...", "", PopupMenuAction::OpenSearch),
+                    PopupMenuItem::item("&Run...", "Win+R", PopupMenuAction::OpenApp(NativeAppKind::RunDialog)),
+                    PopupMenuItem::sep(),
+                    PopupMenuItem::item("Tas&k Manager", "Ctrl+Shift+Esc", PopupMenuAction::OpenApp(NativeAppKind::TaskManager)),
+                    PopupMenuItem::sep(),
+                    PopupMenuItem::item("Shut do&wn...", "", PopupMenuAction::OpenApp(NativeAppKind::TurnOffComputer)),
+                ];
+                self.open_popup_clamped(PopupMenu {
+                    x,
+                    y: y - 196,
+                    w: 204,
+                    items,
+                    dark,
+                    rounded,
+                    source_win: None,
+                    source_menu_idx: None,
+                });
+                return;
+            }
+            let clock_r = self.taskbar_clock_rect();
+            if clock_r.w > 0 && clock_r.contains(x, y) {
+                let items = vec![
+                    PopupMenuItem::item("&Adjust date/time", "", PopupMenuAction::OpenClockFlyout),
+                    PopupMenuItem::sep(),
+                    PopupMenuItem::checked_item(
+                        "&Lock the taskbar",
+                        "",
+                        self.taskbar_settings.lock_taskbar,
+                        PopupMenuAction::ToggleLockTaskbar,
+                    ),
+                    PopupMenuItem::item(props_label, "", PopupMenuAction::OpenApp(NativeAppKind::TaskbarProperties)),
+                ];
+                self.open_popup_clamped(PopupMenu {
+                    x,
+                    y: y - 104,
+                    w: 196,
+                    items,
+                    dark,
+                    rounded,
+                    source_win: None,
+                    source_menu_idx: None,
+                });
+                return;
+            }
+            let vol_r = self.taskbar_volume_rect();
+            if vol_r.w > 0 && vol_r.contains(x, y) {
+                let mute_label = if self.volume_muted { "&Unmute" } else { "&Mute" };
+                let items = vec![
+                    PopupMenuItem::item("Open &Volume Mixer", "", PopupMenuAction::OpenVolumeFlyout),
+                    PopupMenuItem::item(mute_label, "", PopupMenuAction::ToggleVolumeMute),
+                    PopupMenuItem::sep(),
+                    PopupMenuItem::item("Sound &settings", "", PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel)),
+                ];
+                self.open_popup_clamped(PopupMenu {
+                    x,
+                    y: y - 104,
+                    w: 196,
+                    items,
+                    dark,
+                    rounded,
+                    source_win: None,
+                    source_menu_idx: None,
+                });
+                return;
+            }
+            let net_r = self.taskbar_network_rect();
+            if net_r.w > 0 && net_r.contains(x, y) {
+                let items = vec![
+                    PopupMenuItem::item("Open &Network settings", "", PopupMenuAction::OpenNetworkFlyout),
+                    PopupMenuItem::item("&Troubleshoot problems", "", PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel)),
+                ];
+                self.open_popup_clamped(PopupMenu {
+                    x,
+                    y: y - 64,
+                    w: 204,
+                    items,
+                    dark,
+                    rounded,
+                    source_win: None,
+                    source_menu_idx: None,
+                });
+                return;
+            }
+            let has_visible = self.windows.iter().any(|w| !w.minimized);
             let items = vec![
-                PopupMenuItem::item("Cascade Windows", "", PopupMenuAction::CascadeWindows),
-                PopupMenuItem::item("Show the Desktop", "", PopupMenuAction::ShowDesktop),
+                PopupMenuItem::item_with_state(
+                    "&Cascade windows",
+                    "",
+                    !self.windows.is_empty(),
+                    false,
+                    false,
+                    PopupMenuAction::CascadeWindows,
+                ),
+                PopupMenuItem::item_with_state(
+                    "Tile windows &horizontally",
+                    "",
+                    has_visible,
+                    false,
+                    false,
+                    PopupMenuAction::TileWindowsHorizontal,
+                ),
+                PopupMenuItem::item_with_state(
+                    "Tile windows &vertically",
+                    "",
+                    has_visible,
+                    false,
+                    false,
+                    PopupMenuAction::TileWindowsVertical,
+                ),
+                PopupMenuItem::item_with_state(
+                    "&Minimize all windows",
+                    "",
+                    has_visible,
+                    false,
+                    false,
+                    PopupMenuAction::MinimizeAllWindows,
+                ),
                 PopupMenuItem::sep(),
-                PopupMenuItem::item("Task Manager", "Ctrl+Shift+Esc", PopupMenuAction::OpenApp(NativeAppKind::TaskManager)),
+                PopupMenuItem::item("Tas&k Manager", "Ctrl+Shift+Esc", PopupMenuAction::OpenApp(NativeAppKind::TaskManager)),
                 PopupMenuItem::sep(),
-                PopupMenuItem::item("Properties", "", PopupMenuAction::OpenApp(NativeAppKind::TaskbarProperties)),
+                PopupMenuItem::checked_item(
+                    "&Lock the taskbar",
+                    "",
+                    self.taskbar_settings.lock_taskbar,
+                    PopupMenuAction::ToggleLockTaskbar,
+                ),
+                PopupMenuItem::item(props_label, "", PopupMenuAction::OpenApp(NativeAppKind::TaskbarProperties)),
             ];
             self.open_popup_clamped(PopupMenu {
                 x,
-                y: y - 140,
-                w: 196,
+                y: y - 220,
+                w: 224,
                 items,
                 dark,
                 rounded,
@@ -8986,10 +9603,15 @@ impl NativeWinEngine {
             .iter()
             .rev()
             .find(|w| !w.minimized && w.bounds.contains(x, y))
-            .map(|w| (w.id, w.app));
+            .map(|w| (w.id, w.app, w.bounds));
 
-        if let Some((win_id, app)) = hit_win {
+        if let Some((win_id, app, win_bounds)) = hit_win {
             self.focus_window(win_id);
+            let (_, _, _, _, tb_h) = self.window_layout(win_bounds);
+            if y < win_bounds.y + tb_h {
+                self.open_system_menu(win_id, x, y);
+                return;
+            }
             match app {
                 NativeAppKind::Explorer => {
                     let loc_label = self
@@ -9052,20 +9674,91 @@ impl NativeWinEngine {
                     return;
                 }
                 NativeAppKind::Notepad => {
+                    let (can_undo, has_text) = self
+                        .windows
+                        .iter()
+                        .find(|w| w.id == win_id)
+                        .map(|w| {
+                            (
+                                !w.notepad.undo_stack.is_empty(),
+                                w.notepad_lines.iter().any(|l| !l.is_empty()),
+                            )
+                        })
+                        .unwrap_or((false, false));
+                    let has_clip = !self.clipboard_text.is_empty();
                     let items = vec![
-                        PopupMenuItem::item("Undo", "Ctrl+Z", PopupMenuAction::NotepadUndo(win_id)),
+                        PopupMenuItem::item_with_state("&Undo", "Ctrl+Z", can_undo, false, false, PopupMenuAction::NotepadUndo(win_id)),
                         PopupMenuItem::sep(),
-                        PopupMenuItem::item("Cut", "Ctrl+X", PopupMenuAction::NotepadCut(win_id)),
-                        PopupMenuItem::item("Copy", "Ctrl+C", PopupMenuAction::NotepadCopy(win_id)),
-                        PopupMenuItem::item("Paste", "Ctrl+V", PopupMenuAction::NotepadPaste(win_id)),
-                        PopupMenuItem::item("Delete", "Del", PopupMenuAction::NotepadDelete(win_id)),
+                        PopupMenuItem::item_with_state("Cu&t", "Ctrl+X", has_text, false, false, PopupMenuAction::NotepadCut(win_id)),
+                        PopupMenuItem::item_with_state("&Copy", "Ctrl+C", has_text, false, false, PopupMenuAction::NotepadCopy(win_id)),
+                        PopupMenuItem::item_with_state("&Paste", "Ctrl+V", has_clip, false, false, PopupMenuAction::NotepadPaste(win_id)),
+                        PopupMenuItem::item_with_state("&Delete", "Del", has_text, false, false, PopupMenuAction::NotepadDelete(win_id)),
                         PopupMenuItem::sep(),
-                        PopupMenuItem::item("Select All", "Ctrl+A", PopupMenuAction::NotepadSelectAll(win_id)),
+                        PopupMenuItem::item_with_state("Select &All", "Ctrl+A", has_text, false, false, PopupMenuAction::NotepadSelectAll(win_id)),
                     ];
                     self.open_popup_clamped(PopupMenu {
                         x,
                         y,
-                        w: 176,
+                        w: 184,
+                        items,
+                        dark,
+                        rounded,
+                        source_win: Some(win_id),
+                        source_menu_idx: None,
+                    });
+                    return;
+                }
+                NativeAppKind::WordPad => {
+                    let has_text = self
+                        .windows
+                        .iter()
+                        .find(|w| w.id == win_id)
+                        .and_then(|w| w.wordpad.as_ref())
+                        .is_some_and(|wp| wp.ported.total_char_len() > 0);
+                    let has_clip = !self.clipboard_text.is_empty();
+                    let items = vec![
+                        PopupMenuItem::item("&Undo", "Ctrl+Z", PopupMenuAction::WordPadUndo(win_id)),
+                        PopupMenuItem::sep(),
+                        PopupMenuItem::item_with_state("Cu&t", "Ctrl+X", has_text, false, false, PopupMenuAction::WordPadCut(win_id)),
+                        PopupMenuItem::item_with_state("&Copy", "Ctrl+C", has_text, false, false, PopupMenuAction::WordPadCopy(win_id)),
+                        PopupMenuItem::item_with_state("&Paste", "Ctrl+V", has_clip, false, false, PopupMenuAction::WordPadPaste(win_id)),
+                        PopupMenuItem::item_with_state("&Delete", "Del", has_text, false, false, PopupMenuAction::WordPadDelete(win_id)),
+                        PopupMenuItem::sep(),
+                        PopupMenuItem::item_with_state("Select &All", "Ctrl+A", has_text, false, false, PopupMenuAction::WordPadSelectAll(win_id)),
+                    ];
+                    self.open_popup_clamped(PopupMenu {
+                        x,
+                        y,
+                        w: 184,
+                        items,
+                        dark,
+                        rounded,
+                        source_win: Some(win_id),
+                        source_menu_idx: None,
+                    });
+                    return;
+                }
+                NativeAppKind::RunDialog => {
+                    let has_text = self
+                        .windows
+                        .iter()
+                        .find(|w| w.id == win_id)
+                        .is_some_and(|w| !w.run_input.is_empty());
+                    let has_clip = !self.clipboard_text.is_empty();
+                    let items = vec![
+                        PopupMenuItem::disabled("&Undo", "Ctrl+Z"),
+                        PopupMenuItem::sep(),
+                        PopupMenuItem::item_with_state("Cu&t", "Ctrl+X", has_text, false, false, PopupMenuAction::RunDialogCut(win_id)),
+                        PopupMenuItem::item_with_state("&Copy", "Ctrl+C", has_text, false, false, PopupMenuAction::RunDialogCopy(win_id)),
+                        PopupMenuItem::item_with_state("&Paste", "Ctrl+V", has_clip, false, false, PopupMenuAction::RunDialogPaste(win_id)),
+                        PopupMenuItem::item_with_state("&Delete", "Del", has_text, false, false, PopupMenuAction::RunDialogDelete(win_id)),
+                        PopupMenuItem::sep(),
+                        PopupMenuItem::item_with_state("Select &All", "Ctrl+A", has_text, false, false, PopupMenuAction::RunDialogSelectAll(win_id)),
+                    ];
+                    self.open_popup_clamped(PopupMenu {
+                        x,
+                        y,
+                        w: 184,
                         items,
                         dark,
                         rounded,
@@ -9075,32 +9768,6 @@ impl NativeWinEngine {
                     return;
                 }
                 NativeAppKind::CmdPrompt => {
-                    let is_titlebar = self
-                        .windows
-                        .iter()
-                        .find(|w| w.id == win_id)
-                        .is_some_and(|w| {
-                            let (_, _, _, _, tb_h) = self.window_layout(w.bounds);
-                            y < w.bounds.y + tb_h
-                        });
-                    if is_titlebar {
-                        let items = vec![
-                            PopupMenuItem::item("Defaults", "", PopupMenuAction::OpenConhostProperties(win_id)),
-                            PopupMenuItem::item("Properties...", "", PopupMenuAction::OpenConhostProperties(win_id)),
-                            PopupMenuItem::sep(),
-                            PopupMenuItem::item("Close", "Alt+F4", PopupMenuAction::CloseWindow(win_id)),
-                        ];
-                        self.open_popup_clamped(PopupMenu {
-                            x,
-                            y,
-                            w: 184,
-                            items,
-                            dark,
-                            rounded,
-                            source_win: Some(win_id),
-                            source_menu_idx: None,
-                        });
-                    }
                     return;
                 }
                 _ => return,
@@ -9352,8 +10019,7 @@ impl NativeWinEngine {
             }
             if menu_rect.contains(x, y) {
                 if self.edition == WindowsEdition::Win81 {
-                    let taskbar_y = (self.height as i32 - self.taskbar_height()).max(160);
-                    self.win81_start_screen.resize(self.width as i32, taskbar_y);
+                    self.win81_start_screen.resize(self.width as i32, (self.height as i32).max(160));
                     match self.win81_start_screen.handle_click(x, y) {
                         Win81StartHit::Tile(id) => {
                             self.set_start_menu_open(false);
@@ -9741,6 +10407,11 @@ impl NativeWinEngine {
 
             let titlebar = DwmRect::new(bounds.x, bounds.y, bounds.w, tb_h);
             if titlebar.contains(x, y) {
+                let sys_icon_r = DwmRect::new(bounds.x + 2, bounds.y + 2, 24, (tb_h - 4).max(16));
+                if sys_icon_r.contains(x, y) {
+                    self.open_system_menu(id, bounds.x + 4, bounds.y + tb_h);
+                    return;
+                }
                 self.drag_win = Some((id, x - bounds.x, y - bounds.y));
                 return;
             }
@@ -19294,8 +19965,8 @@ impl NativeWinEngine {
                 let xp_white = Rgba8::new(255, 255, 255, 255);
                 let chev_x = tray_x + diag_left;
                 let chev_r = DwmRect::new(chev_x, ty + (th - 12) / 2, 10, 12);
-                draw_ui_glyph_centered(surf, UiGlyph::ChevronRight, DwmRect::new(chev_r.x + 1, chev_r.y + 1, chev_r.w, chev_r.h), 9, 1.5, xp_shadow);
-                draw_ui_glyph_centered(surf, UiGlyph::ChevronRight, chev_r, 9, 1.5, xp_white);
+                draw_ui_glyph_centered(surf, UiGlyph::ChevronLeft, DwmRect::new(chev_r.x + 1, chev_r.y + 1, chev_r.w, chev_r.h), 9, 1.5, xp_shadow);
+                draw_ui_glyph_centered(surf, UiGlyph::ChevronLeft, chev_r, 9, 1.5, xp_white);
                 if let Some(sp) = self.assets.icon_ethernet_tray.as_ref().or(self.assets.tray_wifi.as_ref()) {
                     blit_sprite_tinted(surf, sp, wifi_x + 1, xp_icon_y + 1, 16, 16, xp_shadow);
                     blit_sprite_tinted(surf, sp, wifi_x, xp_icon_y, 16, 16, xp_white);
@@ -20259,12 +20930,21 @@ impl NativeWinEngine {
             if m.source_win == Some(win.id) { m.source_menu_idx } else { None }
         });
         for (idx, (label, r)) in xp_explorer_menubar_rects(client).iter().enumerate() {
+            let mnemonic_label = match *label {
+                "File" => "&File",
+                "Edit" => "&Edit",
+                "View" => "&View",
+                "Favorites" => "F&avorites",
+                "Tools" => "&Tools",
+                "Help" => "&Help",
+                other => other,
+            };
             let hover = r.contains(self.mouse_x, self.mouse_y) || active_menu_idx == Some(idx);
             if hover {
                 surf.fill_rect(*r, sel_bg);
-                draw_text_ft(surf, r.x + 8, r.y + 5, xp_reg, xp_px, label, Rgba8::new(255, 255, 255, 255), r.right() - 2);
+                draw_text_ft_mnemonic(surf, r.x + 8, r.y + 5, xp_reg, xp_px, mnemonic_label, Rgba8::new(255, 255, 255, 255), r.right() - 2, true);
             } else {
-                draw_text_ft(surf, r.x + 8, r.y + 5, xp_reg, xp_px, label, Rgba8::new(0, 0, 0, 255), r.right() - 2);
+                draw_text_ft_mnemonic(surf, r.x + 8, r.y + 5, xp_reg, xp_px, mnemonic_label, Rgba8::new(0, 0, 0, 255), r.right() - 2, true);
             }
         }
         // Etched vertical divider + Windows flag emblem on right of menubar
@@ -20894,14 +21574,15 @@ impl NativeWinEngine {
             fill_vgradient(surf, mb, Rgba8::new(248, 250, 253, 255), Rgba8::new(229, 234, 245, 255));
             surf.fill_rect(DwmRect::new(mb.x, mb.bottom() - 1, mb.w, 1), Rgba8::new(196, 206, 222, 255));
             let mut mx = mb.x + 6;
-            for label in ["File", "Edit", "View", "Tools", "Help"] {
-                let (lw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.0, label);
+            for label in ["&File", "&Edit", "&View", "&Tools", "&Help"] {
+                let (clean, _) = parse_mnemonic_label(label);
+                let (lw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.0, &clean);
                 let mr = DwmRect::new(mx, mb.y + 2, lw.ceil() as i32 + 12, 18);
                 if mr.contains(self.mouse_x, self.mouse_y) {
                     fill_rounded_rect_aa(surf, mr, 2.0, 2.0, 2.0, 2.0, Rgba8::new(212, 232, 252, 220));
                     stroke_rounded_rect_aa(surf, mr, 2.0, 2.0, 2.0, 2.0, Rgba8::new(124, 174, 226, 220));
                 }
-                draw_text_ft(surf, mr.x + 6, mr.y + 3, FontStyle::UiRegular, 12.0, label, Rgba8::new(16, 22, 30, 255), mr.right());
+                draw_text_ft_mnemonic(surf, mr.x + 6, mr.y + 3, FontStyle::UiRegular, 12.0, label, Rgba8::new(16, 22, 30, 255), mr.right(), true);
                 mx += mr.w + 2;
             }
         }
@@ -21996,12 +22677,19 @@ impl NativeWinEngine {
         });
         let pm_bold = edition_ui_bold(self.edition);
         for (idx, (label, r)) in progman_menubar_rects(client).iter().enumerate() {
+            let mnemonic_label = match *label {
+                "File" => "&File",
+                "Options" => "&Options",
+                "Window" => "&Window",
+                "Help" => "&Help",
+                other => other,
+            };
             let hover = r.contains(self.mouse_x, self.mouse_y) || active_menu_idx == Some(idx);
             if hover {
                 surf.fill_rect(*r, Rgba8::new(0, 0, 128, 255));
-                draw_text_ft(surf, r.x + 8, r.y + 4, pm_bold, 11.0, label, Rgba8::new(255, 255, 255, 255), r.right());
+                draw_text_ft_mnemonic(surf, r.x + 8, r.y + 4, pm_bold, 11.0, mnemonic_label, Rgba8::new(255, 255, 255, 255), r.right(), true);
             } else {
-                draw_text_ft(surf, r.x + 8, r.y + 4, pm_bold, 11.0, label, Rgba8::new(0, 0, 0, 255), r.right());
+                draw_text_ft_mnemonic(surf, r.x + 8, r.y + 4, pm_bold, 11.0, mnemonic_label, Rgba8::new(0, 0, 0, 255), r.right(), true);
             }
         }
         surf.fill_rect(DwmRect::new(client.x, client.y + 21, client.w, 1), Rgba8::new(0, 0, 0, 255));
@@ -22137,7 +22825,8 @@ impl NativeWinEngine {
                                 if sub.separator {
                                     ModernMenuItem::separator()
                                 } else {
-                                    ModernMenuItem::action(sub.label.clone(), (ci + 1) as u32)
+                                    let (clean_sub, _) = parse_mnemonic_label(&sub.label);
+                                    ModernMenuItem::action(clean_sub, (ci + 1) as u32)
                                         .with_enabled(sub.enabled)
                                         .with_checked(sub.checked)
                                         .with_radio(sub.radio)
@@ -22145,10 +22834,12 @@ impl NativeWinEngine {
                                 }
                             })
                             .collect();
-                        ModernMenuItem::submenu(it.label.clone(), children)
+                        let (clean_lbl, _) = parse_mnemonic_label(&it.label);
+                        ModernMenuItem::submenu(clean_lbl, children)
                             .with_enabled(it.enabled)
                     } else {
-                        ModernMenuItem::action(it.label.clone(), (i + 1) as u32)
+                        let (clean_lbl, _) = parse_mnemonic_label(&it.label);
+                        ModernMenuItem::action(clean_lbl, (i + 1) as u32)
                             .with_enabled(it.enabled)
                             .with_checked(it.checked)
                             .with_radio(it.radio)
@@ -22232,16 +22923,45 @@ impl NativeWinEngine {
             };
             let menu_font = edition_ui_regular(self.edition);
             let menu_px = edition_ui_px(self.edition);
-            draw_text_ft(surf, tx, ir.y + 5, menu_font, menu_px, &it.label, fg, ir.right() - 24);
+            let sc_px = (menu_px - 1.0).max(10.0);
+            let shortcut_reserve = if it.shortcut.is_empty() {
+                8
+            } else if it.shortcut == ">" {
+                22
+            } else {
+                let (sw, _, _) = measure_text_ft(menu_font, sc_px, it.shortcut);
+                sw.round() as i32 + 16
+            };
+            let label_max_x = (ir.right() - shortcut_reserve).max(tx + 32);
+            if !it.enabled && !menu.dark && !menu.rounded {
+                // Classic Win32 3D etched disabled menu text highlight.
+                draw_text_ft_mnemonic(surf, tx + 1, ir.y + 6, menu_font, menu_px, &it.label, Rgba8::new(255, 255, 255, 255), label_max_x, true);
+            }
+            draw_text_ft_mnemonic(surf, tx, ir.y + 5, menu_font, menu_px, &it.label, fg, label_max_x, true);
             if !it.shortcut.is_empty() {
                 if it.shortcut == ">" {
-                    let sc = if hover && !menu.dark && !menu.rounded { Rgba8::new(255, 255, 255, 255) } else { Rgba8::new(108, 114, 126, 255) };
+                    let sc = if !it.enabled {
+                        fg
+                    } else if hover && !menu.dark && !menu.rounded {
+                        Rgba8::new(255, 255, 255, 255)
+                    } else {
+                        Rgba8::new(108, 114, 126, 255)
+                    };
                     draw_ui_glyph_centered(surf, UiGlyph::ChevronRight, DwmRect::new(ir.right() - 18, ir.y + 5, 12, 14), 9, 1.4, sc);
                 } else {
-                    let (sw, _, _) = measure_text_ft(menu_font, (menu_px - 1.0).max(10.0), it.shortcut);
-                    let sx = (ir.right() - 8 - sw.round() as i32).max(tx + 60);
-                    let sc = if hover && !menu.dark && !menu.rounded { Rgba8::new(230, 236, 248, 255) } else { Rgba8::new(128, 134, 146, 255) };
-                    draw_text_ft(surf, sx, ir.y + 6, menu_font, (menu_px - 1.0).max(10.0), it.shortcut, sc, ir.right() - 4);
+                    let (sw, _, _) = measure_text_ft(menu_font, sc_px, it.shortcut);
+                    let sx = (ir.right() - 8 - sw.round() as i32).max(tx + 48);
+                    let sc = if !it.enabled {
+                        fg
+                    } else if hover && !menu.dark && !menu.rounded {
+                        Rgba8::new(230, 236, 248, 255)
+                    } else {
+                        Rgba8::new(128, 134, 146, 255)
+                    };
+                    if !it.enabled && !menu.dark && !menu.rounded {
+                        draw_text_ft(surf, sx + 1, ir.y + 7, menu_font, sc_px, it.shortcut, Rgba8::new(255, 255, 255, 255), ir.right() - 4);
+                    }
+                    draw_text_ft(surf, sx, ir.y + 6, menu_font, sc_px, it.shortcut, sc, ir.right() - 4);
                 }
             }
         }
@@ -22372,9 +23092,10 @@ impl NativeWinEngine {
                     if let Some(sp) = self.sprite_for_app(item.app) {
                         blit_sprite_scaled(surf, sp, r.x + (r.w - 28) / 2, r.y + 8, 28, 28);
                     }
-                    let (lw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.0, item.label);
+                    let label_fit = truncate_text_ellipsis(FontStyle::UiRegular, 12.0, item.label, (r.w - 4).max(16) as f32);
+                    let (lw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.0, &label_fit);
                     let tx = (r.x + ((r.w as f32 - lw) * 0.5).round() as i32).max(r.x + 2);
-                    draw_text_ft(surf, tx, r.y + 42, FontStyle::UiRegular, 12.0, item.label, Rgba8::new(26, 26, 26, 255), r.right() - 2);
+                    draw_text_ft(surf, tx, r.y + 42, FontStyle::UiRegular, 12.0, &label_fit, Rgba8::new(26, 26, 26, 255), r.right() - 2);
                 }
 
                 let extra_pinned: [(&str, Option<&RgbaSprite>); 12] = [
@@ -22405,9 +23126,10 @@ impl NativeWinEngine {
                     if let Some(sp) = sp {
                         blit_sprite_scaled(surf, sp, r.x + (r.w - 28) / 2, r.y + 8, 28, 28);
                     }
-                    let (lw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.0, label);
+                    let label_fit = truncate_text_ellipsis(FontStyle::UiRegular, 12.0, label, (r.w - 4).max(16) as f32);
+                    let (lw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.0, &label_fit);
                     let tx = (r.x + ((r.w as f32 - lw) * 0.5).round() as i32).max(r.x + 2);
-                    draw_text_ft(surf, tx, r.y + 42, FontStyle::UiRegular, 12.0, label, Rgba8::new(26, 26, 26, 255), r.right() - 2);
+                    draw_text_ft(surf, tx, r.y + 42, FontStyle::UiRegular, 12.0, &label_fit, Rgba8::new(26, 26, 26, 255), r.right() - 2);
                 }
 
                 // Vertical pagination dots on right edge of Pinned grid
@@ -22463,8 +23185,8 @@ impl NativeWinEngine {
                 return;
             }
             WindowsEdition::Win81 => {
-                // Full-screen Windows 8.1 Metro Start Screen above the taskbar.
-                let sh = taskbar_y.max(160);
+                // Full-screen Windows 8.1 Metro Start Screen covering 0..self.height.
+                let sh = (self.height as i32).max(160);
                 self.win81_start_screen.resize(self.width as i32, sh);
                 let active_name = self
                     .multi_user
@@ -22482,7 +23204,7 @@ impl NativeWinEngine {
                 if !self.start_search_query.is_empty() {
                     // Right-side Win 8.1 Search charm flyout pane with live query & filtered apps
                     let pane_w = 340.min(self.width as i32 - 40);
-                    let pane = DwmRect::new(self.width as i32 - pane_w, 0, pane_w, taskbar_y);
+                    let pane = DwmRect::new(self.width as i32 - pane_w, 0, pane_w, sh);
                     fill_rect_alpha(surf, pane, Rgba8::new(24, 24, 32, 248));
                     surf.fill_rect(DwmRect::new(pane.x, pane.y, 1, pane.h), Rgba8::new(0, 120, 215, 255));
                     draw_text_ft(surf, pane.x + 24, 24, FontStyle::UiRegular, 20.0, "Search", Rgba8::new(255, 255, 255, 255), pane.right() - 24);
@@ -23612,11 +24334,98 @@ impl Engine for NativeWinEngine {
             return;
         }
         if code == 0x5B || code == 0x5C {
-            self.win_down = !released;
+            if !released {
+                if !self.win_down {
+                    self.win_used_combo = false;
+                }
+                self.win_down = true;
+            } else {
+                self.win_down = false;
+                if !self.win_used_combo && self.edition != WindowsEdition::Win31 {
+                    self.toggle_start_menu();
+                }
+                self.win_used_combo = false;
+            }
             return;
         }
         if released {
             return;
+        }
+        if self.win_down {
+            self.win_used_combo = true;
+        }
+        // Ctrl+Shift+Esc opens Task Manager directly.
+        if self.ctrl_down && self.shift_down && !self.alt_down && code == 0x01 {
+            self.open_app(NativeAppKind::TaskManager);
+            return;
+        }
+        // Mnemonic hotkey activation when a popup menu is open (without Ctrl/Alt).
+        if !self.ctrl_down && !self.alt_down && !self.win_down && self.popup_menu.is_some() && code != 0x01 {
+            if let Some(ch) = scancode_to_char(code, false) {
+                let target = ch.to_ascii_lowercase();
+                if let Some(action) = self.popup_menu.as_ref().and_then(|menu| {
+                    menu.items.iter().find_map(|it| {
+                        if !it.separator && it.enabled {
+                            let (_, mn) = parse_mnemonic_label(&it.label);
+                            if mn.is_some_and(|(_, _, c)| c == target) {
+                                return Some(it.action.clone());
+                            }
+                        }
+                        None
+                    })
+                }) {
+                    self.execute_popup_action(action);
+                    return;
+                }
+            }
+        }
+        // F10 activates the focused window's menu bar (or System Menu when none exists).
+        if code == 0x44 && !self.ctrl_down && !self.alt_down && !self.win_down {
+            if self.popup_menu.is_some() {
+                self.popup_menu = None;
+                self.popup_submenu = None;
+                return;
+            }
+            if let Some(fid) = self.focused_win {
+                let info = self.windows.iter().find(|w| w.id == fid).map(|w| (w.app, w.bounds));
+                if let Some((app, bounds)) = info {
+                    let (_, _, _, client, tb_h) = self.window_layout(bounds);
+                    match app {
+                        NativeAppKind::Explorer => {
+                            if let Some(w) = self.windows.iter_mut().find(|w| w.id == fid) {
+                                w.explorer.show_menu_bar = true;
+                            }
+                            self.open_explorer_dropdown(fid, 0, client.x + 4, client.y + 24);
+                        }
+                        NativeAppKind::ProgramManager => {
+                            self.open_progman_dropdown(fid, 0, client.x + 4, client.y + 22);
+                        }
+                        NativeAppKind::Notepad => {
+                            let items = vec![
+                                PopupMenuItem::item("&New", "Ctrl+N", PopupMenuAction::NotepadNew(fid)),
+                                PopupMenuItem::item("&Open...", "Ctrl+O", PopupMenuAction::NotepadOpen(fid)),
+                                PopupMenuItem::item("&Save", "Ctrl+S", PopupMenuAction::NotepadSave(fid)),
+                                PopupMenuItem::sep(),
+                                PopupMenuItem::item("E&xit", "Alt+F4", PopupMenuAction::CloseWindow(fid)),
+                            ];
+                            self.open_popup_clamped(PopupMenu {
+                                x: client.x + 4,
+                                y: client.y + 23,
+                                w: 184,
+                                items,
+                                dark: false,
+                                rounded: matches!(self.edition, WindowsEdition::Win11 | WindowsEdition::Win7 | WindowsEdition::WinVista),
+                                source_win: Some(fid),
+                                source_menu_idx: Some(0),
+                            });
+                        }
+                        _ => {
+                            self.open_system_menu(fid, bounds.x + 4, bounds.y + tb_h);
+                        }
+                    }
+                    return;
+                }
+            }
         }
         if self.rename_editor.is_active() {
             let mods = RenameKeyMods {
@@ -23705,38 +24514,21 @@ impl Engine for NativeWinEngine {
         }
         if self.alt_down {
             self.alt_used_combo = true;
-            // Alt+F4 closes active window
+            // Alt+F4 closes active window, or opens Shut Down dialog when no window is focused.
             if code == 0x3E {
                 if let Some(fid) = self.focused_win {
                     self.close_window(fid);
+                } else {
+                    self.open_app(NativeAppKind::TurnOffComputer);
                 }
                 return;
             }
-            // Alt+Space opens system menu (with Properties...) for focused Command Prompt
+            // Alt+Space opens authentic Win32 System Menu for any focused window.
             if code == 0x39 {
                 if let Some(fid) = self.focused_win {
-                    if let Some(b) = self
-                        .windows
-                        .iter()
-                        .find(|w| w.id == fid && w.app == NativeAppKind::CmdPrompt)
-                        .map(|w| w.bounds)
-                    {
-                        let items = vec![
-                            PopupMenuItem::item("Defaults", "", PopupMenuAction::OpenConhostProperties(fid)),
-                            PopupMenuItem::item("Properties...", "", PopupMenuAction::OpenConhostProperties(fid)),
-                            PopupMenuItem::sep(),
-                            PopupMenuItem::item("Close", "Alt+F4", PopupMenuAction::CloseWindow(fid)),
-                        ];
-                        self.open_popup_clamped(PopupMenu {
-                            x: b.x + 8,
-                            y: b.y + 30,
-                            w: 184,
-                            items,
-                            dark: false,
-                            rounded: matches!(self.edition, WindowsEdition::Win11 | WindowsEdition::Win7 | WindowsEdition::WinVista),
-                            source_win: Some(fid),
-                            source_menu_idx: None,
-                        });
+                    if let Some(b) = self.windows.iter().find(|w| w.id == fid).map(|w| w.bounds) {
+                        let (_, _, _, _, tb_h) = self.window_layout(b);
+                        self.open_system_menu(fid, b.x + 4, b.y + tb_h);
                         return;
                     }
                 }
@@ -23791,6 +24583,58 @@ impl Engine for NativeWinEngine {
                     }
                     (Some(NativeAppKind::Notepad), 0x1F) => {
                         self.execute_popup_action(PopupMenuAction::NotepadSave(fid));
+                        return;
+                    }
+                    (Some(NativeAppKind::Notepad), 0x18) => {
+                        self.execute_popup_action(PopupMenuAction::NotepadOpen(fid));
+                        return;
+                    }
+                    (Some(NativeAppKind::Notepad), 0x31) => {
+                        self.execute_popup_action(PopupMenuAction::NotepadNew(fid));
+                        return;
+                    }
+                    (Some(NativeAppKind::Notepad), 0x21) => {
+                        self.execute_popup_action(PopupMenuAction::NotepadFind(fid));
+                        return;
+                    }
+                    (Some(NativeAppKind::Notepad), 0x23) => {
+                        self.execute_popup_action(PopupMenuAction::NotepadReplace(fid));
+                        return;
+                    }
+                    (Some(NativeAppKind::WordPad), 0x1E) => {
+                        self.execute_popup_action(PopupMenuAction::WordPadSelectAll(fid));
+                        return;
+                    }
+                    (Some(NativeAppKind::WordPad), 0x2E) => {
+                        self.execute_popup_action(PopupMenuAction::WordPadCopy(fid));
+                        return;
+                    }
+                    (Some(NativeAppKind::WordPad), 0x2D) => {
+                        self.execute_popup_action(PopupMenuAction::WordPadCut(fid));
+                        return;
+                    }
+                    (Some(NativeAppKind::WordPad), 0x2F) => {
+                        self.execute_popup_action(PopupMenuAction::WordPadPaste(fid));
+                        return;
+                    }
+                    (Some(NativeAppKind::WordPad), 0x2C) => {
+                        self.execute_popup_action(PopupMenuAction::WordPadUndo(fid));
+                        return;
+                    }
+                    (Some(NativeAppKind::Explorer), 0x1E) => {
+                        self.execute_popup_action(PopupMenuAction::ExplorerSelectAll(fid));
+                        return;
+                    }
+                    (Some(NativeAppKind::Explorer), 0x21) => {
+                        self.execute_popup_action(PopupMenuAction::OpenSearch);
+                        return;
+                    }
+                    (Some(NativeAppKind::RunDialog), 0x2D) => {
+                        self.execute_popup_action(PopupMenuAction::RunDialogCut(fid));
+                        return;
+                    }
+                    (Some(NativeAppKind::RunDialog), 0x1E) => {
+                        self.execute_popup_action(PopupMenuAction::RunDialogSelectAll(fid));
                         return;
                     }
                     (Some(NativeAppKind::Calculator), 0x2E) => {
@@ -23931,13 +24775,20 @@ impl Engine for NativeWinEngine {
                 }
             }
         }
-        // Alt+Tab live task switcher
+        // Alt+Tab / Alt+Shift+Tab live task switcher
         if code == 0x0F && self.alt_down && !self.windows.is_empty() {
+            let n = self.windows.len();
             if !self.alt_tab_active {
                 self.alt_tab_active = true;
-                self.alt_tab_idx = if self.windows.len() > 1 { 1 } else { 0 };
+                self.alt_tab_idx = if n > 1 {
+                    if self.shift_down { n - 1 } else { 1 }
+                } else {
+                    0
+                };
+            } else if self.shift_down {
+                self.alt_tab_idx = (self.alt_tab_idx + n - 1) % n;
             } else {
-                self.alt_tab_idx = (self.alt_tab_idx + 1) % self.windows.len();
+                self.alt_tab_idx = (self.alt_tab_idx + 1) % n;
             }
             return;
         }
@@ -23960,6 +24811,7 @@ impl Engine for NativeWinEngine {
                 self.close_all_tray_flyouts();
             } else if self.popup_menu.is_some() {
                 self.popup_menu = None;
+                self.popup_submenu = None;
             } else if self.search_open {
                 self.close_search_flyout();
             } else if self.is_start_menu_open() {
@@ -25529,11 +26381,10 @@ fn build_wallpaper(edition: WindowsEdition, width: u32, height: u32, assets: &Wi
     }
     match edition {
         WindowsEdition::Win31 => Surface::new(width, height, Rgba8::new(192, 192, 192, 255)),
-        WindowsEdition::Win95 | WindowsEdition::Win98 | WindowsEdition::WinNt4 => {
+        WindowsEdition::Win95 | WindowsEdition::Win98 | WindowsEdition::WinMe | WindowsEdition::WinNt4 => {
             Surface::new(width, height, Rgba8::new(0, 128, 128, 255))
         }
-        WindowsEdition::Win2000 => Surface::new(width, height, Rgba8::new(85, 170, 170, 255)),
-        WindowsEdition::WinMe => Surface::new(width, height, Rgba8::new(58, 110, 165, 255)),
+        WindowsEdition::Win2000 => Surface::new(width, height, Rgba8::new(58, 110, 165, 255)),
         WindowsEdition::WinXp => {
             let mut s = Surface::new(width, height, Rgba8::new(58, 110, 165, 255));
             let horizon = ((height as f32) * 0.56).round() as i32;
@@ -29313,11 +30164,11 @@ fn calc_button_rects_for(client: DwmRect, scientific: bool) -> Vec<(&'static str
 fn taskmgr_tab_rects(client: DwmRect) -> [(&'static str, DwmRect); 5] {
     let y = client.y + 26;
     [
-        ("Applications", DwmRect::new(client.x + 10, y, 76, 20)),
-        ("Processes", DwmRect::new(client.x + 87, y, 66, 20)),
-        ("Performance", DwmRect::new(client.x + 154, y, 76, 20)),
-        ("Networking", DwmRect::new(client.x + 231, y, 70, 20)),
-        ("Users", DwmRect::new(client.x + 302, y, 48, 20)),
+        ("Applications", DwmRect::new(client.x + 10, y, 92, 20)),
+        ("Processes", DwmRect::new(client.x + 103, y, 66, 20)),
+        ("Performance", DwmRect::new(client.x + 170, y, 76, 20)),
+        ("Networking", DwmRect::new(client.x + 247, y, 70, 20)),
+        ("Users", DwmRect::new(client.x + 318, y, 48, 20)),
     ]
 }
 
@@ -31798,5 +32649,159 @@ mod tests {
                 "launched window for {name:?} must have a backing recomp_app instance"
             );
         }
+    }
+
+    #[test]
+    fn preset_routing_winnt3_and_reactos_and_winme_label_bg() {
+        assert_eq!(edition_from_preset("Windows NT 3.1", "winnt31.vds"), WindowsEdition::Win31);
+        assert_eq!(edition_from_preset("Windows NT 3.5", "winnt35.vds"), WindowsEdition::Win31);
+        assert_eq!(edition_from_preset("Windows NT 3.51", "winnt351.vds"), WindowsEdition::Win31);
+        assert_eq!(edition_from_preset("Windows NT 4.0", "winnt4.vds"), WindowsEdition::WinNt4);
+        assert_eq!(edition_from_preset("ReactOS", "reactos.vds"), WindowsEdition::Win2000);
+        assert_eq!(edition_from_preset("ReactOS 0.4", "reactos-live.vds"), WindowsEdition::Win2000);
+
+        let me_metrics = DesktopIconMetrics::for_edition(WindowsEdition::WinMe);
+        assert_eq!(
+            me_metrics.opaque_label_bg,
+            Some(Rgba8::new(58, 110, 165, 255)),
+            "WinMe desktop icon label background must match WinMe #3A6EA5 desktop blue"
+        );
+
+        let ell = truncate_text_ellipsis(FontStyle::UiRegular, 12.0, "Command Prompt", 76.0);
+        assert!(ell.ends_with("..."), "long Win11 pinned label must ellipsize cleanly, got {ell:?}");
+        let (clean, mn) = parse_mnemonic_label("Ma&ximize");
+        assert_eq!(clean, "Maximize");
+        assert_eq!(mn.map(|(_, _, c)| c), Some('x'));
+    }
+
+    #[test]
+    fn system_menu_alt_space_titlebar_click_and_right_click() {
+        let mut eng = NativeWinEngine::new(WindowsEdition::WinXp);
+        let wid = eng.open_app(NativeAppKind::Notepad);
+        eng.focus_window(wid);
+
+        // 1. Alt+Space opens System Menu with Restore disabled and Maximize enabled.
+        eng.key(0x38); // Alt down
+        eng.key(0x39); // Space down
+        eng.key(0x39 | 0x80);
+        eng.key(0x38 | 0x80);
+        assert!(eng.has_popup_menu(), "Alt+Space must open System Menu");
+        {
+            let menu = eng.popup_menu.as_ref().unwrap();
+            assert_eq!(menu.items[0].label, "&Restore");
+            assert!(!menu.items[0].enabled, "Restore must be disabled for normal window");
+            assert_eq!(menu.items[4].label, "Ma&ximize");
+            assert!(menu.items[4].enabled, "Maximize must be enabled for resizable window");
+            assert_eq!(menu.items[6].label, "&Close");
+            assert_eq!(menu.items[6].shortcut, "Alt+F4");
+        }
+
+        // Trigger Maximize via mnemonic 'x' key.
+        eng.key(0x2D); // 'x'
+        assert!(!eng.has_popup_menu());
+        assert!(
+            eng.windows.iter().find(|w| w.id == wid).unwrap().pre_max_bounds.is_some(),
+            "Maximize from System Menu must maximize window"
+        );
+
+        // 2. Titlebar right-click now shows Restore enabled and Maximize disabled.
+        let b = eng.windows.iter().find(|w| w.id == wid).unwrap().bounds;
+        eng.handle_right_down(b.x + 120, b.y + 10);
+        assert!(eng.has_popup_menu(), "Titlebar right-click must open System Menu");
+        {
+            let menu = eng.popup_menu.as_ref().unwrap();
+            assert!(menu.items[0].enabled, "Restore must be enabled when maximized");
+            assert!(!menu.items[4].enabled, "Maximize must be disabled when maximized");
+        }
+
+        // Trigger Restore via mnemonic 'r' key.
+        eng.key(0x13); // 'r'
+        assert!(
+            eng.windows.iter().find(|w| w.id == wid).unwrap().pre_max_bounds.is_none(),
+            "Restore from System Menu must restore window"
+        );
+
+        // 3. Titlebar top-left icon click opens System Menu.
+        let b2 = eng.windows.iter().find(|w| w.id == wid).unwrap().bounds;
+        eng.handle_left_down(b2.x + 10, b2.y + 10);
+        assert!(eng.has_popup_menu(), "Titlebar icon click must open System Menu");
+        assert_eq!(eng.popup_menu.as_ref().unwrap().items[0].label, "&Restore");
+
+        // Escape dismisses System Menu; Win key tap toggles Start Menu; F10 opens Notepad File menu.
+        eng.key(0x01);
+        assert!(!eng.has_popup_menu());
+        eng.key(0x5B);
+        eng.key(0x5B | 0x80);
+        assert!(eng.is_start_menu_open(), "Win key tap must toggle Start Menu open");
+        eng.key(0x5B);
+        eng.key(0x5B | 0x80);
+        assert!(!eng.is_start_menu_open(), "Second Win key tap must close Start Menu");
+        eng.key(0x44); // F10
+        assert!(eng.has_popup_menu(), "F10 must open focused window menu bar");
+    }
+
+    #[test]
+    fn taskbar_context_menu_cascade_tile_minimize_and_lock() {
+        let mut eng = NativeWinEngine::new(WindowsEdition::Win7);
+        let w1 = eng.open_app(NativeAppKind::Notepad);
+        let w2 = eng.open_app(NativeAppKind::Explorer);
+        let th = eng.taskbar_height();
+        let tb_y = eng.height as i32 - th / 2;
+
+        // Right-click empty taskbar area.
+        eng.handle_right_down(500, tb_y);
+        assert!(eng.has_popup_menu(), "Right-clicking taskbar must open taskbar context menu");
+        let labels: Vec<String> = eng
+            .popup_menu
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .filter(|it| !it.separator)
+            .map(|it| it.label.clone())
+            .collect();
+        assert!(labels.iter().any(|l| l.contains("Cascade windows")));
+        assert!(labels.iter().any(|l| l.contains("Tile windows &horizontally")));
+        assert!(labels.iter().any(|l| l.contains("Tile windows &vertically")));
+        assert!(labels.iter().any(|l| l.contains("Minimize all windows")));
+        assert!(labels.iter().any(|l| l.contains("Lock the taskbar")));
+
+        // Tile horizontally -> full width, stacked vertically.
+        eng.execute_popup_action(PopupMenuAction::TileWindowsHorizontal);
+        let b1 = eng.windows.iter().find(|w| w.id == w1).unwrap().bounds;
+        let b2 = eng.windows.iter().find(|w| w.id == w2).unwrap().bounds;
+        assert_eq!(b1.w, eng.width as i32);
+        assert_eq!(b2.w, eng.width as i32);
+        assert!(b2.y > b1.y, "Horizontal tile must stack windows vertically");
+
+        // Tile vertically -> side-by-side full height.
+        eng.execute_popup_action(PopupMenuAction::TileWindowsVertical);
+        let b1v = eng.windows.iter().find(|w| w.id == w1).unwrap().bounds;
+        let b2v = eng.windows.iter().find(|w| w.id == w2).unwrap().bounds;
+        assert_eq!(b1v.y, 0);
+        assert_eq!(b2v.y, 0);
+        assert!(b2v.x > b1v.x, "Vertical tile must arrange windows side-by-side");
+
+        // Cascade -> stepped x/y offsets.
+        eng.execute_popup_action(PopupMenuAction::CascadeWindows);
+        let b1c = eng.windows.iter().find(|w| w.id == w1).unwrap().bounds;
+        let b2c = eng.windows.iter().find(|w| w.id == w2).unwrap().bounds;
+        assert_eq!(b2c.x - b1c.x, 28);
+        assert_eq!(b2c.y - b1c.y, 28);
+
+        // Minimize all -> every window minimized.
+        eng.execute_popup_action(PopupMenuAction::MinimizeAllWindows);
+        assert!(eng.windows.iter().all(|w| w.minimized));
+
+        // Lock the taskbar toggles cleanly.
+        let before_lock = eng.is_taskbar_locked();
+        eng.execute_popup_action(PopupMenuAction::ToggleLockTaskbar);
+        assert_eq!(eng.is_taskbar_locked(), !before_lock);
+
+        // Start button right-click opens Start context menu.
+        let sr = eng.start_button_rect();
+        eng.handle_right_down(sr.x + sr.w / 2, sr.y + sr.h / 2);
+        assert!(eng.has_popup_menu(), "Right-clicking Start button must open Start context menu");
+        assert_eq!(eng.popup_menu.as_ref().unwrap().items[0].label, "&Open");
     }
 }

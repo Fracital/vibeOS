@@ -291,7 +291,8 @@ pub fn compute_menu_layout(
         if item.is_separator() {
             continue;
         }
-        let label_w = measure_text_px(&item.label, m.glyph_advance);
+        let display_label = super::parse_mnemonic(&item.label).display_text;
+        let label_w = measure_text_px(&display_label, m.glyph_advance);
         let shortcut_w = item
             .shortcut
             .as_deref()

@@ -1344,11 +1344,12 @@ impl NotepadState {
     }
 
     /// Toggles Status Bar visibility (`M_STATUSBAR`).
+    /// Enabling Status Bar is only allowed when Word Wrap is disabled.
     // PORT-REF: notepad.exe:notepad.c:NPCommand
     pub fn toggle_status_bar(&mut self) {
         if self.status_bar {
             self.status_bar = false;
-        } else {
+        } else if !self.word_wrap {
             self.status_bar = true;
             self.update_status_bar(true);
         }

@@ -677,4 +677,41 @@ mod tests {
         );
         assert_eq!(hit, target);
     }
+
+    #[test]
+    fn default_status_bar_hidden_client_edge_bevel_and_17px_scrollbars() {
+        let mut st = NotepadState::new();
+        st.client_width = 480;
+        st.client_height = 320;
+        assert!(!st.status_bar, "fresh Notepad launch must hide status bar by default");
+        assert!(!st.word_wrap);
+
+        let layout = compute_chrome_layout(&st, 480, 320);
+        assert!(layout.status_bar_rect.is_none());
+
+        let vs = layout.vscroll_rect.expect("vertical scrollbar present");
+        let hs = layout.hscroll_rect.expect("horizontal scrollbar present when word_wrap is off");
+        assert_eq!(vs.w, SCROLLBAR_SIZE);
+        assert_eq!(hs.h, SCROLLBAR_SIZE);
+        assert_eq!(SCROLLBAR_SIZE, 17);
+        assert!(layout.scroll_corner_rect.is_some());
+
+        // Editor rect is inset by 2px client edge bevel on top/left.
+        assert_eq!(layout.editor_rect.x, layout.editor_frame_rect.x + CLIENT_EDGE_WIDTH);
+        assert_eq!(layout.editor_rect.y, layout.editor_frame_rect.y + CLIENT_EDGE_WIDTH);
+
+        let fb = render_notepad_rgba32(&st, 480, 320);
+        // Check outer top-left sunken bevel pixel (#808080) and inner top-left (#404040).
+        let outer_idx = ((layout.editor_frame_rect.y as usize) * 480 + (layout.editor_frame_rect.x as usize)) * 4;
+        assert_eq!(&fb[outer_idx..outer_idx + 4], &[0x80, 0x80, 0x80, 0xFF]);
+        let inner_idx = (((layout.editor_frame_rect.y + 1) as usize) * 480 + ((layout.editor_frame_rect.x + 1) as usize)) * 4;
+        assert_eq!(&fb[inner_idx..inner_idx + 4], &[0x40, 0x40, 0x40, 0xFF]);
+
+        // Enabling word wrap hides the horizontal scrollbar and keeps vertical scrollbar.
+        st.toggle_word_wrap();
+        let wrapped_layout = compute_chrome_layout(&st, 480, 320);
+        assert!(wrapped_layout.vscroll_rect.is_some());
+        assert!(wrapped_layout.hscroll_rect.is_none());
+        assert!(wrapped_layout.scroll_corner_rect.is_none());
+    }
 }

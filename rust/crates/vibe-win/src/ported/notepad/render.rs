@@ -26,11 +26,21 @@ pub const EDITOR_PADDING_X: i32 = 4;
 pub const EDITOR_PADDING_Y: i32 = 4;
 /// Default tab stop width in characters (standard Win32 Edit control).
 pub const DEFAULT_TAB_WIDTH: usize = 8;
+/// Width of the classic `WS_EX_CLIENTEDGE` 2px sunken 3D bevel around the edit control.
+pub const CLIENT_EDGE_WIDTH: i32 = 2;
+/// Standard Win32 scrollbar thickness (`SM_CXVSCROLL` / `SM_CYHSCROLL` = 17px).
+pub const SCROLLBAR_SIZE: i32 = 17;
 
 /// Classic Win32 / Luna palette colors used by the software renderer.
 const COL_CHROME_BG: [u8; 4] = [0xEC, 0xE9, 0xD8, 0xFF];
 const COL_CHROME_BORDER: [u8; 4] = [0xAC, 0xA8, 0x99, 0xFF];
 const COL_CHROME_HIGHLIGHT: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
+const COL_EDGE_SHADOW: [u8; 4] = [0x80, 0x80, 0x80, 0xFF];
+const COL_EDGE_DKSHADOW: [u8; 4] = [0x40, 0x40, 0x40, 0xFF];
+const COL_EDGE_LIGHT: [u8; 4] = [0xF1, 0xEF, 0xE2, 0xFF];
+const COL_SCROLL_TRACK: [u8; 4] = [0xF3, 0xF1, 0xE8, 0xFF];
+const COL_SCROLL_FACE: [u8; 4] = [0xD4, 0xD0, 0xC8, 0xFF];
+const COL_SCROLL_ARROW: [u8; 4] = [0x20, 0x20, 0x20, 0xFF];
 const COL_EDITOR_BG: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
 const COL_TEXT_FG: [u8; 4] = [0x00, 0x00, 0x00, 0xFF];
 const COL_TEXT_DISABLED: [u8; 4] = [0x80, 0x80, 0x80, 0xFF];
@@ -199,7 +209,11 @@ pub struct NotepadChromeLayout {
     pub menu_items: Vec<MenuBarItemLayout>,
     pub active_dropdown_rect: Option<Rect>,
     pub active_dropdown_items: Vec<MenuDropdownItemLayout>,
+    pub editor_frame_rect: Rect,
     pub editor_rect: Rect,
+    pub vscroll_rect: Option<Rect>,
+    pub hscroll_rect: Option<Rect>,
+    pub scroll_corner_rect: Option<Rect>,
     pub status_bar_rect: Option<Rect>,
     pub status_text_x: i32,
     pub status_text_y: i32,
@@ -241,7 +255,62 @@ pub fn compute_chrome_layout(state: &NotepadState, width: i32, height: i32) -> N
     };
 
     let status_h = status_bar_rect.map_or(0, |r| r.h);
-    let editor_rect = Rect::new(0, menu_bar_rect.bottom(), w, (h - menu_h - status_h).max(1));
+    let editor_frame_rect = Rect::new(0, menu_bar_rect.bottom(), w, (h - menu_h - status_h).max(1));
+
+    // Inset by 2px WS_EX_CLIENTEDGE sunken bevel around the edit control area.
+    let bevel = if editor_frame_rect.w > CLIENT_EDGE_WIDTH * 2 + 2
+        && editor_frame_rect.h > CLIENT_EDGE_WIDTH * 2 + 2
+    {
+        CLIENT_EDGE_WIDTH
+    } else {
+        0
+    };
+    let inner_x = editor_frame_rect.x + bevel;
+    let inner_y = editor_frame_rect.y + bevel;
+    let inner_w = (editor_frame_rect.w - bevel * 2).max(1);
+    let inner_h = (editor_frame_rect.h - bevel * 2).max(1);
+
+    let show_vscroll = inner_w > SCROLLBAR_SIZE + 8 && inner_h > SCROLLBAR_SIZE * 2;
+    let show_hscroll = !state.word_wrap && inner_h > SCROLLBAR_SIZE + 8 && inner_w > SCROLLBAR_SIZE * 2;
+    let vs_w = if show_vscroll { SCROLLBAR_SIZE } else { 0 };
+    let hs_h = if show_hscroll { SCROLLBAR_SIZE } else { 0 };
+
+    let editor_rect = Rect::new(
+        inner_x,
+        inner_y,
+        (inner_w - vs_w).max(1),
+        (inner_h - hs_h).max(1),
+    );
+    let vscroll_rect = if show_vscroll {
+        Some(Rect::new(
+            inner_x + inner_w - SCROLLBAR_SIZE,
+            inner_y,
+            SCROLLBAR_SIZE,
+            (inner_h - hs_h).max(1),
+        ))
+    } else {
+        None
+    };
+    let hscroll_rect = if show_hscroll {
+        Some(Rect::new(
+            inner_x,
+            inner_y + inner_h - SCROLLBAR_SIZE,
+            (inner_w - vs_w).max(1),
+            SCROLLBAR_SIZE,
+        ))
+    } else {
+        None
+    };
+    let scroll_corner_rect = if show_vscroll && show_hscroll {
+        Some(Rect::new(
+            inner_x + inner_w - SCROLLBAR_SIZE,
+            inner_y + inner_h - SCROLLBAR_SIZE,
+            SCROLLBAR_SIZE,
+            SCROLLBAR_SIZE,
+        ))
+    } else {
+        None
+    };
 
     let (status_text_x, status_text_y) = if let Some(sb) = status_bar_rect {
         let st_w = measure_text_px(&state.status_text, metrics.status_style);
@@ -336,7 +405,11 @@ pub fn compute_chrome_layout(state: &NotepadState, width: i32, height: i32) -> N
         menu_items,
         active_dropdown_rect,
         active_dropdown_items,
+        editor_frame_rect,
         editor_rect,
+        vscroll_rect,
+        hscroll_rect,
+        scroll_corner_rect,
         status_bar_rect,
         status_text_x,
         status_text_y,
@@ -685,7 +758,56 @@ pub fn handle_mouse_down(
         state.active_menu = None;
     }
 
-    // 4. Click inside editor places caret or extends selection (with Shift) and starts drag.
+    // 4. Click inside scrollbars scrolls vertically or horizontally.
+    if let Some(vs) = layout.vscroll_rect {
+        if vs.contains(x, y) {
+            let metrics = compute_text_metrics(state);
+            let lines = layout_visual_lines(state, layout.editor_rect.w, &metrics);
+            let total_h = (lines.len() as i32) * metrics.line_height + metrics.padding_y * 2;
+            let max_scroll = (total_h - layout.editor_rect.h).max(0);
+            let arrow_h = SCROLLBAR_SIZE.min(vs.h / 2);
+            if y < vs.y + arrow_h {
+                state.scroll_y = (state.scroll_y - metrics.line_height).clamp(0, max_scroll);
+            } else if y >= vs.bottom() - arrow_h {
+                state.scroll_y = (state.scroll_y + metrics.line_height).clamp(0, max_scroll);
+            } else {
+                let mid = vs.y + vs.h / 2;
+                let page = (layout.editor_rect.h - metrics.line_height).max(metrics.line_height);
+                if y < mid {
+                    state.scroll_y = (state.scroll_y - page).clamp(0, max_scroll);
+                } else {
+                    state.scroll_y = (state.scroll_y + page).clamp(0, max_scroll);
+                }
+            }
+            return MouseHitResult::None;
+        }
+    }
+    if let Some(hs) = layout.hscroll_rect {
+        if hs.contains(x, y) && !state.word_wrap {
+            let metrics = compute_text_metrics(state);
+            let lines = layout_visual_lines(state, layout.editor_rect.w, &metrics);
+            let content_w = max_visual_line_width(&lines, &metrics) + metrics.padding_x * 2;
+            let max_scroll_x = (content_w - layout.editor_rect.w).max(0);
+            let arrow_w = SCROLLBAR_SIZE.min(hs.w / 2);
+            let step = 24;
+            if x < hs.x + arrow_w {
+                state.scroll_x = (state.scroll_x - step).clamp(0, max_scroll_x);
+            } else if x >= hs.right() - arrow_w {
+                state.scroll_x = (state.scroll_x + step).clamp(0, max_scroll_x);
+            } else {
+                let mid = hs.x + hs.w / 2;
+                let page = (layout.editor_rect.w - step).max(step);
+                if x < mid {
+                    state.scroll_x = (state.scroll_x - page).clamp(0, max_scroll_x);
+                } else {
+                    state.scroll_x = (state.scroll_x + page).clamp(0, max_scroll_x);
+                }
+            }
+            return MouseHitResult::None;
+        }
+    }
+
+    // 5. Click inside editor places caret or extends selection (with Shift) and starts drag.
     if layout.editor_rect.contains(x, y) {
         let metrics = compute_text_metrics(state);
         let pos = hit_test_editor_point(state, x, y, layout.editor_rect, &metrics);
@@ -817,8 +939,195 @@ fn draw_rect_outline(buf: &mut [u8], stride_px: usize, fb_h: i32, rect: Rect, rg
     );
 }
 
+fn max_visual_line_width(lines: &[VisualLine], metrics: &NotepadTextMetrics) -> i32 {
+    lines
+        .iter()
+        .map(|vl| measure_line_prefix_px(&vl.chars, vl.chars.len(), metrics))
+        .max()
+        .unwrap_or(0)
+}
+
+fn draw_sunken_client_edge(buf: &mut [u8], stride_px: usize, fb_h: i32, rect: Rect) {
+    if rect.w < 4 || rect.h < 4 {
+        return;
+    }
+    // Outer top/left: COLOR_3DSHADOW
+    fill_rect(buf, stride_px, fb_h, Rect::new(rect.x, rect.y, rect.w - 1, 1), COL_EDGE_SHADOW);
+    fill_rect(buf, stride_px, fb_h, Rect::new(rect.x, rect.y, 1, rect.h - 1), COL_EDGE_SHADOW);
+    // Outer bottom/right: COLOR_3DHILIGHT
+    fill_rect(buf, stride_px, fb_h, Rect::new(rect.x, rect.bottom() - 1, rect.w, 1), COL_CHROME_HIGHLIGHT);
+    fill_rect(buf, stride_px, fb_h, Rect::new(rect.right() - 1, rect.y, 1, rect.h), COL_CHROME_HIGHLIGHT);
+    // Inner top/left: COLOR_3DDKSHADOW
+    fill_rect(buf, stride_px, fb_h, Rect::new(rect.x + 1, rect.y + 1, rect.w - 3, 1), COL_EDGE_DKSHADOW);
+    fill_rect(buf, stride_px, fb_h, Rect::new(rect.x + 1, rect.y + 1, 1, rect.h - 3), COL_EDGE_DKSHADOW);
+    // Inner bottom/right: COLOR_3DLIGHT
+    fill_rect(buf, stride_px, fb_h, Rect::new(rect.x + 1, rect.bottom() - 2, rect.w - 2, 1), COL_EDGE_LIGHT);
+    fill_rect(buf, stride_px, fb_h, Rect::new(rect.right() - 2, rect.y + 1, 1, rect.h - 2), COL_EDGE_LIGHT);
+}
+
+fn draw_raised_bevel(buf: &mut [u8], stride_px: usize, fb_h: i32, rect: Rect) {
+    if rect.w < 2 || rect.h < 2 {
+        return;
+    }
+    fill_rect(buf, stride_px, fb_h, Rect::new(rect.x, rect.y, rect.w - 1, 1), COL_CHROME_HIGHLIGHT);
+    fill_rect(buf, stride_px, fb_h, Rect::new(rect.x, rect.y, 1, rect.h - 1), COL_CHROME_HIGHLIGHT);
+    fill_rect(buf, stride_px, fb_h, Rect::new(rect.x, rect.bottom() - 1, rect.w, 1), COL_EDGE_DKSHADOW);
+    fill_rect(buf, stride_px, fb_h, Rect::new(rect.right() - 1, rect.y, 1, rect.h), COL_EDGE_DKSHADOW);
+    if rect.w >= 4 && rect.h >= 4 {
+        fill_rect(buf, stride_px, fb_h, Rect::new(rect.x + 1, rect.y + 1, rect.w - 3, 1), COL_EDGE_LIGHT);
+        fill_rect(buf, stride_px, fb_h, Rect::new(rect.x + 1, rect.y + 1, 1, rect.h - 3), COL_EDGE_LIGHT);
+        fill_rect(buf, stride_px, fb_h, Rect::new(rect.x + 1, rect.bottom() - 2, rect.w - 2, 1), COL_EDGE_SHADOW);
+        fill_rect(buf, stride_px, fb_h, Rect::new(rect.right() - 2, rect.y + 1, 1, rect.h - 2), COL_EDGE_SHADOW);
+    }
+}
+
+fn draw_arrow_up(buf: &mut [u8], stride_px: usize, fb_h: i32, btn: Rect) {
+    let cx = btn.x + btn.w / 2;
+    let cy = btn.y + btn.h / 2 - 1;
+    for row in 0..4 {
+        fill_rect(
+            buf,
+            stride_px,
+            fb_h,
+            Rect::new(cx - row, cy + row, row * 2 + 1, 1),
+            COL_SCROLL_ARROW,
+        );
+    }
+}
+
+fn draw_arrow_down(buf: &mut [u8], stride_px: usize, fb_h: i32, btn: Rect) {
+    let cx = btn.x + btn.w / 2;
+    let cy = btn.y + btn.h / 2 + 2;
+    for row in 0..4 {
+        fill_rect(
+            buf,
+            stride_px,
+            fb_h,
+            Rect::new(cx - row, cy - row, row * 2 + 1, 1),
+            COL_SCROLL_ARROW,
+        );
+    }
+}
+
+fn draw_arrow_left(buf: &mut [u8], stride_px: usize, fb_h: i32, btn: Rect) {
+    let cx = btn.x + btn.w / 2 - 1;
+    let cy = btn.y + btn.h / 2;
+    for col in 0..4 {
+        fill_rect(
+            buf,
+            stride_px,
+            fb_h,
+            Rect::new(cx + col, cy - col, 1, col * 2 + 1),
+            COL_SCROLL_ARROW,
+        );
+    }
+}
+
+fn draw_arrow_right(buf: &mut [u8], stride_px: usize, fb_h: i32, btn: Rect) {
+    let cx = btn.x + btn.w / 2 + 2;
+    let cy = btn.y + btn.h / 2;
+    for col in 0..4 {
+        fill_rect(
+            buf,
+            stride_px,
+            fb_h,
+            Rect::new(cx - col, cy - col, 1, col * 2 + 1),
+            COL_SCROLL_ARROW,
+        );
+    }
+}
+
+fn draw_vscrollbar(
+    buf: &mut [u8],
+    stride_px: usize,
+    fb_h: i32,
+    rect: Rect,
+    scroll_y: i32,
+    content_h: i32,
+    viewport_h: i32,
+) {
+    fill_rect(buf, stride_px, fb_h, rect, COL_SCROLL_TRACK);
+    let arrow_h = SCROLLBAR_SIZE.min(rect.h / 2);
+    let up_btn = Rect::new(rect.x, rect.y, rect.w, arrow_h);
+    let dn_btn = Rect::new(rect.x, rect.bottom() - arrow_h, rect.w, arrow_h);
+    fill_rect(buf, stride_px, fb_h, up_btn, COL_SCROLL_FACE);
+    draw_raised_bevel(buf, stride_px, fb_h, up_btn);
+    draw_arrow_up(buf, stride_px, fb_h, up_btn);
+
+    fill_rect(buf, stride_px, fb_h, dn_btn, COL_SCROLL_FACE);
+    draw_raised_bevel(buf, stride_px, fb_h, dn_btn);
+    draw_arrow_down(buf, stride_px, fb_h, dn_btn);
+
+    let track_y = up_btn.bottom();
+    let track_h = (dn_btn.y - track_y).max(0);
+    if track_h >= 8 {
+        let total = content_h.max(viewport_h).max(1);
+        let max_scroll = (total - viewport_h).max(0);
+        let thumb_h = if max_scroll == 0 {
+            track_h
+        } else {
+            (((viewport_h as i64) * (track_h as i64)) / (total as i64))
+                .clamp(16, track_h as i64) as i32
+        };
+        let travel = (track_h - thumb_h).max(0);
+        let thumb_y = if max_scroll == 0 {
+            track_y
+        } else {
+            track_y + (((scroll_y.clamp(0, max_scroll) as i64) * (travel as i64)) / (max_scroll as i64)) as i32
+        };
+        let thumb = Rect::new(rect.x, thumb_y, rect.w, thumb_h);
+        fill_rect(buf, stride_px, fb_h, thumb, COL_SCROLL_FACE);
+        draw_raised_bevel(buf, stride_px, fb_h, thumb);
+    }
+}
+
+fn draw_hscrollbar(
+    buf: &mut [u8],
+    stride_px: usize,
+    fb_h: i32,
+    rect: Rect,
+    scroll_x: i32,
+    content_w: i32,
+    viewport_w: i32,
+) {
+    fill_rect(buf, stride_px, fb_h, rect, COL_SCROLL_TRACK);
+    let arrow_w = SCROLLBAR_SIZE.min(rect.w / 2);
+    let left_btn = Rect::new(rect.x, rect.y, arrow_w, rect.h);
+    let right_btn = Rect::new(rect.right() - arrow_w, rect.y, arrow_w, rect.h);
+    fill_rect(buf, stride_px, fb_h, left_btn, COL_SCROLL_FACE);
+    draw_raised_bevel(buf, stride_px, fb_h, left_btn);
+    draw_arrow_left(buf, stride_px, fb_h, left_btn);
+
+    fill_rect(buf, stride_px, fb_h, right_btn, COL_SCROLL_FACE);
+    draw_raised_bevel(buf, stride_px, fb_h, right_btn);
+    draw_arrow_right(buf, stride_px, fb_h, right_btn);
+
+    let track_x = left_btn.right();
+    let track_w = (right_btn.x - track_x).max(0);
+    if track_w >= 8 {
+        let total = content_w.max(viewport_w).max(1);
+        let max_scroll = (total - viewport_w).max(0);
+        let thumb_w = if max_scroll == 0 {
+            track_w
+        } else {
+            (((viewport_w as i64) * (track_w as i64)) / (total as i64))
+                .clamp(16, track_w as i64) as i32
+        };
+        let travel = (track_w - thumb_w).max(0);
+        let thumb_x = if max_scroll == 0 {
+            track_x
+        } else {
+            track_x + (((scroll_x.clamp(0, max_scroll) as i64) * (travel as i64)) / (max_scroll as i64)) as i32
+        };
+        let thumb = Rect::new(thumb_x, rect.y, thumb_w, rect.h);
+        fill_rect(buf, stride_px, fb_h, thumb, COL_SCROLL_FACE);
+        draw_raised_bevel(buf, stride_px, fb_h, thumb);
+    }
+}
+
 /// Renders the complete Notepad window (menu bar, editor text, selection, caret,
-/// status bar, and optional active dropdown menu) into an RGBA32 framebuffer.
+/// sunken WS_EX_CLIENTEDGE bevel, vertical/horizontal scrollbars, status bar,
+/// and optional active dropdown menu) into an RGBA32 framebuffer.
 pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> Vec<u8> {
     let w = width.max(1) as i32;
     let h = height.max(1) as i32;
@@ -855,7 +1164,8 @@ pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> V
         );
     }
 
-    // 2. Editor area background, text rows, selection highlight, and caret.
+    // 2. Editor area sunken WS_EX_CLIENTEDGE 2px bevel, background, text rows, selection highlight, and caret.
+    draw_sunken_client_edge(&mut buf, stride, h, layout.editor_frame_rect);
     let ed = layout.editor_rect;
     fill_rect(&mut buf, stride, h, ed, COL_EDITOR_BG);
 
@@ -960,6 +1270,19 @@ pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> V
         {
             fill_rect(&mut buf, stride, h, caret.caret_rect, COL_CARET);
         }
+    }
+
+    // 3b. Authentic vertical and horizontal scrollbars (17px track + arrows + proportional thumb).
+    let content_h = (lines.len() as i32) * metrics.line_height + metrics.padding_y * 2;
+    let content_w = max_visual_line_width(&lines, &metrics) + metrics.padding_x * 2;
+    if let Some(vs) = layout.vscroll_rect {
+        draw_vscrollbar(&mut buf, stride, h, vs, scroll_y, content_h, ed.h);
+    }
+    if let Some(hs) = layout.hscroll_rect {
+        draw_hscrollbar(&mut buf, stride, h, hs, scroll_x, content_w, ed.w);
+    }
+    if let Some(corner) = layout.scroll_corner_rect {
+        fill_rect(&mut buf, stride, h, corner, COL_CHROME_BG);
     }
 
     // 4. Status bar (when visible) with crisp vertical centering.

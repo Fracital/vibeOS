@@ -413,6 +413,67 @@ impl<'a> Canvas<'a> {
             self.width,
         );
     }
+
+    fn draw_text_with_mnemonic(
+        &mut self,
+        x: i32,
+        y: i32,
+        label: &str,
+        color: Rgba,
+        advance: i32,
+        bold: bool,
+    ) {
+        let parsed = super::parse_mnemonic(label);
+        self.draw_text(x, y, &parsed.display_text, color, advance, bold);
+
+        if let Some(ch_idx) = parsed.mnemonic_char_index {
+            let (prefix_w, glyph_w) =
+                measure_mnemonic_underline_span(&parsed.display_text, ch_idx, advance, bold);
+            let ul_w = glyph_w.max(3);
+            self.fill_rect(Rect::new(x + prefix_w, y + 10, ul_w, 1), color);
+        }
+    }
+}
+
+fn measure_text_px_for_style(text: &str, advance: i32, bold: bool) -> i32 {
+    if crate::ported::text_render::has_host_text_renderer() {
+        crate::ported::text_render::measure_text_px(
+            text,
+            crate::ported::text_render::TextStyle::new(11.0, bold, false, false),
+        )
+    } else {
+        (text.chars().count() as i32) * advance
+    }
+}
+
+fn measure_mnemonic_underline_span(
+    display_text: &str,
+    ch_idx: usize,
+    advance: i32,
+    bold: bool,
+) -> (i32, i32) {
+    let mut byte_start = display_text.len();
+    let mut byte_end = display_text.len();
+    for (i, (b, ch)) in display_text.char_indices().enumerate() {
+        if i == ch_idx {
+            byte_start = b;
+            byte_end = b + ch.len_utf8();
+            break;
+        }
+    }
+    let prefix = &display_text[..byte_start];
+    let ch_slice = &display_text[byte_start..byte_end];
+    if crate::ported::text_render::has_host_text_renderer() {
+        let style = crate::ported::text_render::TextStyle::new(11.0, bold, false, false);
+        let prefix_w = crate::ported::text_render::measure_text_px(prefix, style);
+        let total_w = crate::ported::text_render::measure_text_px(&display_text[..byte_end], style);
+        let glyph_w = (total_w - prefix_w)
+            .max(crate::ported::text_render::measure_text_px(ch_slice, style))
+            .max(advance.min(5));
+        (prefix_w, glyph_w)
+    } else {
+        ((ch_idx as i32) * advance, (advance - 1).max(4))
+    }
 }
 
 /// Unsigned distance from point `(px, py)` to line segment `(ax, ay)-(bx, by)`.
@@ -700,10 +761,10 @@ fn render_level(
             );
         }
 
-        // Draw item label (vertically centered 9px glyph height).
+        // Draw item label (vertically centered 9px glyph height) with `&` mnemonic underline.
         let text_y = rect.y + row.rect.y + (row.rect.h - 9) / 2;
         if !item.enabled && theme.text_disabled_highlight.a > 0 {
-            canvas.draw_text(
+            canvas.draw_text_with_mnemonic(
                 rect.x + row.label_x + 1,
                 text_y + 1,
                 &item.label,
@@ -712,7 +773,7 @@ fn render_level(
                 item.default_bold,
             );
         }
-        canvas.draw_text(
+        canvas.draw_text_with_mnemonic(
             rect.x + row.label_x,
             text_y,
             &item.label,
@@ -738,8 +799,18 @@ fn render_level(
             } else {
                 theme.shortcut_text
             };
-            let sw = (shortcut.chars().count() as i32) * metrics.glyph_advance;
+            let sw = measure_text_px_for_style(shortcut, metrics.glyph_advance, false);
             let sx = rect.x + row.shortcut_right_x - sw;
+            if !item.enabled && theme.text_disabled_highlight.a > 0 {
+                canvas.draw_text(
+                    sx + 1,
+                    text_y + 1,
+                    shortcut,
+                    theme.text_disabled_highlight,
+                    metrics.glyph_advance,
+                    false,
+                );
+            }
             canvas.draw_text(sx, text_y, shortcut, fg_shortcut, metrics.glyph_advance, false);
         }
     }
@@ -1250,5 +1321,81 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn mnemonic_underline_renders_beneath_mnemonic_character() {
+        let model_with = ContextMenuModel::new(
+            ContextTarget::Custom,
+            vec![MenuItem::action("&Restore", 1).with_shortcut("Alt+F4")],
+        );
+        let model_without = ContextMenuModel::new(
+            ContextTarget::Custom,
+            vec![MenuItem::action("Restore", 1).with_shortcut("Alt+F4")],
+        );
+
+        let mut st_with = ContextMenuState::new(MenuEra::Classic, model_with);
+        st_with.open_at(16, 16, 320, 200);
+        let mut st_without = ContextMenuState::new(MenuEra::Classic, model_without);
+        st_without.open_at(16, 16, 320, 200);
+
+        // Width must be identical because '&' is stripped during layout measurement.
+        assert_eq!(st_with.levels[0].rect.w, st_without.levels[0].rect.w);
+
+        let bg = Rgba::rgb(0x20, 0x20, 0x20);
+        let buf_with = render_context_menu_to_vec(&st_with, 320, 200, bg);
+        let buf_without = render_context_menu_to_vec(&st_without, 320, 200, bg);
+
+        let r = st_with.levels[0].rect;
+        let row = st_with.levels[0].layout.rows[0];
+        let text_y = r.y + row.rect.y + (row.rect.h - 9) / 2;
+        let ul_y = text_y + 10;
+        let ul_x = r.x + row.label_x;
+
+        // Underline row under 'R' must contain dark text color pixels in buf_with,
+        // and must differ from buf_without.
+        let mut underline_diffs = 0usize;
+        for dx in 0..5 {
+            let p_with = pixel_rgb(&buf_with, 320, ul_x + dx, ul_y);
+            let p_without = pixel_rgb(&buf_without, 320, ul_x + dx, ul_y);
+            if p_with != p_without {
+                underline_diffs += 1;
+            }
+        }
+        assert!(
+            underline_diffs >= 3,
+            "expected mnemonic underline pixels beneath 'R', got {} differing pixels",
+            underline_diffs
+        );
+    }
+
+    #[test]
+    fn disabled_embossed_highlight_on_classic_xp_and_nested_submenu_render() {
+        // Verify Classic and XP themes carry a non-transparent embossed highlight while Modern does not.
+        assert!(MenuTheme::for_era(MenuEra::Classic).text_disabled_highlight.a > 0);
+        assert!(MenuTheme::for_era(MenuEra::Xp).text_disabled_highlight.a > 0);
+        assert_eq!(MenuTheme::for_era(MenuEra::Win11Light).text_disabled_highlight.a, 0);
+
+        // Render desktop menu with nested submenu opened and verify both panels paint pixels.
+        let model = crate::ported::modern_context_menu::build_desktop_context_menu(
+            crate::ported::modern_context_menu::MenuEdition::Win11,
+            false,
+        );
+        let mut state = ContextMenuState::new(MenuEra::Win11Light, model);
+        state.open_at(24, 24, 640, 480);
+        // Hover first item ("&View" submenu) and open its submenu via Right key.
+        state.on_key_down(MenuKey::Down);
+        state.on_key_down(MenuKey::Right);
+        assert_eq!(state.levels.len(), 2, "expected nested submenu panel to open");
+
+        let bg = Rgba::rgb(0x10, 0x30, 0x50);
+        let buf = render_context_menu_to_vec(&state, 640, 480, bg);
+        let sub_rect = state.levels[1].rect;
+        let sub_center = pixel_rgb(&buf, 640, sub_rect.x + sub_rect.w / 2, sub_rect.y + sub_rect.h / 2);
+        assert_ne!(
+            sub_center,
+            [bg.r, bg.g, bg.b],
+            "expected opened nested submenu to render over backdrop"
+        );
     }
 }

@@ -272,6 +272,81 @@ impl ControlPanelViewMode {
     }
 }
 
+/// Authentic launch destination for a Control Panel applet or external task link.
+///
+/// Distinguishes dedicated ported Windows Control Panel dialogs and subsystems
+/// (such as Display Properties for `desk.cpl` and Help & Support for help links)
+/// from general `RecompAppId` launches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ControlPanelLaunchTarget {
+    /// Display Properties / Personalization (`desk.cpl`, `themes.cpl`, `colorcpl.exe`).
+    DisplayProperties,
+    /// Windows Help and Support (`HelpPane.exe` / `ported::help_support`).
+    HelpAndSupport,
+    /// System Properties (`sysdm.cpl`).
+    SystemProperties,
+    /// Date and Time Properties (`timedate.cpl`).
+    DateTimeProperties,
+    /// Taskbar and Start Menu Properties (`taskbar`).
+    TaskbarProperties,
+    /// User Accounts (`nusrmgr.cpl`).
+    UserAccounts,
+    /// Windows Update (`wuaucpl.cpl`).
+    WindowsUpdate,
+    /// Backing PE-reassembled application (`RecompAppId`).
+    RecompApp(RecompAppId),
+}
+
+impl ControlPanelLaunchTarget {
+    /// Returns the fallback [`RecompAppId`] when a host only dispatches `RecompAppId` values.
+    pub const fn fallback_recomp_app_id(self) -> RecompAppId {
+        match self {
+            Self::DisplayProperties
+            | Self::HelpAndSupport
+            | Self::TaskbarProperties
+            | Self::UserAccounts
+            | Self::WindowsUpdate => RecompAppId::Settings,
+            Self::SystemProperties => RecompAppId::DxDiag,
+            Self::DateTimeProperties => RecompAppId::IntlCpl,
+            Self::RecompApp(id) => id,
+        }
+    }
+}
+
+/// Resolve the authentic [`ControlPanelLaunchTarget`] for a Control Panel `.cpl` file and applet ID.
+pub fn applet_launch_target(cpl_file: &str, applet_id: &str) -> ControlPanelLaunchTarget {
+    let cpl = cpl_file.trim().to_ascii_lowercase();
+    let id = applet_id.trim().to_ascii_lowercase();
+
+    match cpl.as_str() {
+        "desk.cpl" | "themes.cpl" | "colorcpl.exe" => {
+            return ControlPanelLaunchTarget::DisplayProperties;
+        }
+        "timedate.cpl" => return ControlPanelLaunchTarget::DateTimeProperties,
+        "sysdm.cpl" => return ControlPanelLaunchTarget::SystemProperties,
+        "taskbar" => return ControlPanelLaunchTarget::TaskbarProperties,
+        "nusrmgr.cpl" => return ControlPanelLaunchTarget::UserAccounts,
+        "wuaucpl.cpl" => return ControlPanelLaunchTarget::WindowsUpdate,
+        "help" | "helppane.exe" | "helpctr.exe" => {
+            return ControlPanelLaunchTarget::HelpAndSupport;
+        }
+        _ => {}
+    }
+
+    match id.as_str() {
+        "desk" | "themes" | "display" | "personalize" | "color" => {
+            ControlPanelLaunchTarget::DisplayProperties
+        }
+        "help" | "help_support" => ControlPanelLaunchTarget::HelpAndSupport,
+        "timedate" => ControlPanelLaunchTarget::DateTimeProperties,
+        "sysdm" => ControlPanelLaunchTarget::SystemProperties,
+        "taskbar" => ControlPanelLaunchTarget::TaskbarProperties,
+        "passwords" | "users" | "nusrmgr" => ControlPanelLaunchTarget::UserAccounts,
+        "wuaucpl" | "update" | "windows_update" => ControlPanelLaunchTarget::WindowsUpdate,
+        _ => ControlPanelLaunchTarget::RecompApp(recomp_app_id_for_applet(cpl_file, applet_id)),
+    }
+}
+
 /// Resolve the real PE-reassembled [`RecompAppId`] for a Control Panel `.cpl` file and applet ID.
 ///
 /// Maps every official Control Panel applet across Windows 95 through Windows 11
@@ -292,7 +367,13 @@ pub fn recomp_app_id_for_applet(cpl_file: &str, applet_id: &str) -> RecompAppId 
         "mmsys.cpl" => return RecompAppId::SndVol32,
         "access.cpl" => return RecompAppId::Osk,
         "inetcpl.cpl" => return RecompAppId::Edge,
-        "srvmgr.cpl" | "admin" => return RecompAppId::ServicesMsc,
+        "srvmgr.cpl" | "services.msc" | "admin" => return RecompAppId::ServicesMsc,
+        "eventvwr.msc" => return RecompAppId::EventVwr,
+        "diskmgmt.msc" => return RecompAppId::DiskMgmt,
+        "msconfig.exe" => return RecompAppId::MsConfig,
+        "regedit.exe" => return RecompAppId::RegEdit,
+        "taskmgr.exe" => return RecompAppId::TaskManager,
+        "charmap.exe" => return RecompAppId::CharMap,
         "folder" => return RecompAppId::WinFile,
         "console.cpl" => return RecompAppId::CmdPrompt,
         "desk.cpl" | "themes.cpl" | "colorcpl.exe" | "taskbar" | "nusrmgr.cpl" | "wuaucpl.cpl" => {
@@ -313,6 +394,12 @@ pub fn recomp_app_id_for_applet(cpl_file: &str, applet_id: &str) -> RecompAppId 
         "access" => RecompAppId::Osk,
         "inetcpl" => RecompAppId::Edge,
         "services" | "admin" => RecompAppId::ServicesMsc,
+        "eventvwr" => RecompAppId::EventVwr,
+        "diskmgmt" => RecompAppId::DiskMgmt,
+        "msconfig" => RecompAppId::MsConfig,
+        "regedit" => RecompAppId::RegEdit,
+        "taskmgr" => RecompAppId::TaskManager,
+        "charmap" => RecompAppId::CharMap,
         "folder" => RecompAppId::WinFile,
         "console" => RecompAppId::CmdPrompt,
         _ => RecompAppId::Settings,
@@ -336,6 +423,40 @@ pub enum ControlPanelAction {
 }
 
 impl ControlPanelAction {
+    /// Returns the authentic [`ControlPanelLaunchTarget`] for this action, if any.
+    pub fn launch_target(&self) -> Option<ControlPanelLaunchTarget> {
+        match self {
+            Self::OpenCpl {
+                cpl_file,
+                applet_id,
+                ..
+            } => Some(applet_launch_target(cpl_file, applet_id)),
+            Self::OpenExternal(label) => {
+                let lower = label.to_ascii_lowercase();
+                if lower.contains("help") {
+                    Some(ControlPanelLaunchTarget::HelpAndSupport)
+                } else if lower.contains("update") {
+                    Some(ControlPanelLaunchTarget::WindowsUpdate)
+                } else if lower.contains("display")
+                    || lower.contains("theme")
+                    || lower.contains("personaliz")
+                {
+                    Some(ControlPanelLaunchTarget::DisplayProperties)
+                } else if lower.contains("printer") {
+                    Some(ControlPanelLaunchTarget::RecompApp(RecompAppId::MainCpl))
+                } else if lower.contains("computer")
+                    || lower.contains("network")
+                    || lower.contains("document")
+                {
+                    Some(ControlPanelLaunchTarget::RecompApp(RecompAppId::WinFile))
+                } else {
+                    Some(ControlPanelLaunchTarget::RecompApp(RecompAppId::Settings))
+                }
+            }
+            Self::None | Self::SwitchView(_) | Self::EnterCategory(_) | Self::BackToHome => None,
+        }
+    }
+
     /// Returns the real PE-reassembled [`RecompAppId`] to launch for this action, if any.
     pub fn recomp_app_id(&self) -> Option<RecompAppId> {
         match self {
@@ -344,21 +465,7 @@ impl ControlPanelAction {
                 applet_id,
                 ..
             } => Some(recomp_app_id_for_applet(cpl_file, applet_id)),
-            Self::OpenExternal(label) => {
-                let lower = label.to_ascii_lowercase();
-                if lower.contains("help") {
-                    Some(RecompAppId::WinVer)
-                } else if lower.contains("printer") {
-                    Some(RecompAppId::MainCpl)
-                } else if lower.contains("computer")
-                    || lower.contains("network")
-                    || lower.contains("document")
-                {
-                    Some(RecompAppId::WinFile)
-                } else {
-                    Some(RecompAppId::Settings)
-                }
-            }
+            Self::OpenExternal(_) => self.launch_target().map(ControlPanelLaunchTarget::fallback_recomp_app_id),
             Self::None | Self::SwitchView(_) | Self::EnterCategory(_) | Self::BackToHome => None,
         }
     }
@@ -1567,5 +1674,37 @@ mod tests {
             ControlPanelAction::BackToHome
         );
         assert_eq!(state.active_category, None);
+    }
+
+    #[test]
+    fn applet_launch_target_routes_desk_help_and_mmc_cleanly() {
+        assert_eq!(
+            applet_launch_target("desk.cpl", "desk"),
+            ControlPanelLaunchTarget::DisplayProperties
+        );
+        assert_eq!(
+            applet_launch_target("themes.cpl", "themes"),
+            ControlPanelLaunchTarget::DisplayProperties
+        );
+        assert_eq!(
+            ControlPanelAction::OpenExternal("Help and Support").launch_target(),
+            Some(ControlPanelLaunchTarget::HelpAndSupport)
+        );
+        assert_ne!(
+            ControlPanelAction::OpenExternal("Help and Support").recomp_app_id(),
+            Some(RecompAppId::WinVer)
+        );
+        assert_eq!(
+            ControlPanelAction::OpenExternal("Windows Update").launch_target(),
+            Some(ControlPanelLaunchTarget::WindowsUpdate)
+        );
+        assert_eq!(
+            applet_launch_target("eventvwr.msc", "eventvwr"),
+            ControlPanelLaunchTarget::RecompApp(RecompAppId::EventVwr)
+        );
+        assert_eq!(
+            applet_launch_target("diskmgmt.msc", "diskmgmt"),
+            ControlPanelLaunchTarget::RecompApp(RecompAppId::DiskMgmt)
+        );
     }
 }

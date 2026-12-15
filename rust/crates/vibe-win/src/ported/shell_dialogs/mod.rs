@@ -15,15 +15,36 @@
 //! PORT-REF: shell32.dll:about.c:ShellAboutW
 //! PORT-REF: shell32.dll:about.c:AboutDlgProc
 
+pub mod choose_color_dlg;
+pub mod find_replace_dlg;
 pub mod run_dlg;
+pub mod shutdown_dlg;
 pub mod winver_dlg;
 
+pub use choose_color_dlg::{
+    compute_choose_color_layout, hsl_to_rgb, render_choose_color_dialog_rgba32, rgb_to_hsl,
+    ChooseColorControlId, ChooseColorDialogState, ChooseColorEvent, ChooseColorKey,
+    ChooseColorLayout, ChooseColorOutcome, BASIC_COLORS_48, CHOOSE_COLOR_DEFAULT_HEIGHT,
+    CHOOSE_COLOR_DEFAULT_WIDTH,
+};
+pub use find_replace_dlg::{
+    compute_find_dialog_layout, compute_replace_dialog_layout, render_find_dialog_rgba32,
+    render_replace_dialog_rgba32, FindDialogLayout, FindDialogState, FindReplaceControlId,
+    FindReplaceEvent, FindReplaceKey, FindReplaceOutcome, ReplaceDialogLayout, ReplaceDialogState,
+    FIND_DLG_DEFAULT_HEIGHT, FIND_DLG_DEFAULT_WIDTH, REPLACE_DLG_DEFAULT_HEIGHT,
+    REPLACE_DLG_DEFAULT_WIDTH,
+};
 pub use run_dlg::{
     compute_run_dialog_layout, render_run_dialog_rgba32, BrowseFileEntry, BrowseFilePicker,
     RunControlId, RunDialogAction, RunDialogEvent, RunDialogLayout, RunDialogOutcome,
     RunDialogState, RunKey, DEFAULT_RUN_MRU, IDCANCEL, IDD_BROWSE, IDD_COMMAND, IDD_ICON,
     IDD_PROMPT, IDD_RUN, IDOK, MAX_RUN_MRU, RUN_DLG_BROWSE, RUN_DLG_CANCEL, RUN_DLG_DEFAULT_HEIGHT,
     RUN_DLG_DEFAULT_WIDTH, RUN_DLG_OK, RUN_DLG_OPEN_LABEL, RUN_DLG_PROMPT, RUN_DLG_TITLE,
+};
+pub use shutdown_dlg::{
+    compute_shutdown_dialog_layout, render_shutdown_dialog_rgba32, ShutDownAction,
+    ShutDownControlId, ShutDownDialogLayout, ShutDownDialogOutcome, ShutDownDialogState,
+    ShutDownEvent, ShutDownKey, SHUTDOWN_DLG_DEFAULT_HEIGHT, SHUTDOWN_DLG_DEFAULT_WIDTH,
 };
 pub use winver_dlg::{
     compute_winver_dialog_layout, format_number_with_commas, format_physical_memory_kb,
@@ -137,6 +158,9 @@ pub struct Rgba {
 }
 
 impl Rgba {
+    pub const BLACK: Self = Self::rgb(0, 0, 0);
+    pub const WHITE: Self = Self::rgb(255, 255, 255);
+
     pub const fn new(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self { r, g, b, a }
     }
@@ -3260,6 +3284,333 @@ mod tests {
         for i in 0..frames.len() {
             for j in (i + 1)..frames.len() {
                 assert_ne!(frames[i].1, frames[j].1);
+            }
+        }
+    }
+
+    #[test]
+    fn find_and_replace_dialogs_handle_events_and_render_all_eras() {
+        let mut find = FindDialogState::new(DialogEra::Win10);
+        assert!(!find.can_find());
+        for ch in "hello".chars() {
+            assert_eq!(
+                find.handle_event(
+                    FindReplaceEvent::KeyDown(FindReplaceKey::Char(ch)),
+                    FIND_DLG_DEFAULT_WIDTH,
+                    FIND_DLG_DEFAULT_HEIGHT,
+                ),
+                FindReplaceOutcome::Redraw
+            );
+        }
+        assert!(find.can_find());
+        let layout = compute_find_dialog_layout(FIND_DLG_DEFAULT_WIDTH, FIND_DLG_DEFAULT_HEIGHT);
+        // Toggle Match case and Direction Up via mouse click.
+        find.handle_event(
+            FindReplaceEvent::MouseDown {
+                x: layout.match_case_rect.x + 4,
+                y: layout.match_case_rect.y + 4,
+            },
+            FIND_DLG_DEFAULT_WIDTH,
+            FIND_DLG_DEFAULT_HEIGHT,
+        );
+        find.handle_event(
+            FindReplaceEvent::MouseUp {
+                x: layout.match_case_rect.x + 4,
+                y: layout.match_case_rect.y + 4,
+            },
+            FIND_DLG_DEFAULT_WIDTH,
+            FIND_DLG_DEFAULT_HEIGHT,
+        );
+        assert!(find.match_case);
+        find.handle_event(
+            FindReplaceEvent::MouseDown {
+                x: layout.dir_up_rect.x + 4,
+                y: layout.dir_up_rect.y + 4,
+            },
+            FIND_DLG_DEFAULT_WIDTH,
+            FIND_DLG_DEFAULT_HEIGHT,
+        );
+        find.handle_event(
+            FindReplaceEvent::MouseUp {
+                x: layout.dir_up_rect.x + 4,
+                y: layout.dir_up_rect.y + 4,
+            },
+            FIND_DLG_DEFAULT_WIDTH,
+            FIND_DLG_DEFAULT_HEIGHT,
+        );
+        assert!(find.search_up);
+
+        let out = find.handle_event(
+            FindReplaceEvent::KeyDown(FindReplaceKey::Enter),
+            FIND_DLG_DEFAULT_WIDTH,
+            FIND_DLG_DEFAULT_HEIGHT,
+        );
+        assert_eq!(
+            out,
+            FindReplaceOutcome::FindNext {
+                query: "hello".to_string(),
+                match_whole_word: false,
+                match_case: true,
+                search_up: true,
+            }
+        );
+
+        let mut replace = ReplaceDialogState::new(DialogEra::Win11).with_terms("foo", "bar");
+        let rlayout =
+            compute_replace_dialog_layout(REPLACE_DLG_DEFAULT_WIDTH, REPLACE_DLG_DEFAULT_HEIGHT);
+        replace.handle_event(
+            FindReplaceEvent::MouseDown {
+                x: rlayout.replace_all_btn_rect.x + 10,
+                y: rlayout.replace_all_btn_rect.y + 10,
+            },
+            REPLACE_DLG_DEFAULT_WIDTH,
+            REPLACE_DLG_DEFAULT_HEIGHT,
+        );
+        let rout = replace.handle_event(
+            FindReplaceEvent::MouseUp {
+                x: rlayout.replace_all_btn_rect.x + 10,
+                y: rlayout.replace_all_btn_rect.y + 10,
+            },
+            REPLACE_DLG_DEFAULT_WIDTH,
+            REPLACE_DLG_DEFAULT_HEIGHT,
+        );
+        assert_eq!(
+            rout,
+            FindReplaceOutcome::ReplaceAll {
+                query: "foo".to_string(),
+                replacement: "bar".to_string(),
+                match_whole_word: false,
+                match_case: false,
+            }
+        );
+
+        // Render both Find and Replace across all 5 eras and ensure distinct era chrome.
+        let mut find_frames = Vec::new();
+        let mut repl_frames = Vec::new();
+        for era in DialogEra::ALL {
+            let fs = FindDialogState::new(era).with_query("vibeOS");
+            let fb = render_find_dialog_rgba32(&fs, FIND_DLG_DEFAULT_WIDTH, FIND_DLG_DEFAULT_HEIGHT);
+            assert_eq!(fb.len(), (FIND_DLG_DEFAULT_WIDTH * FIND_DLG_DEFAULT_HEIGHT * 4) as usize);
+            find_frames.push(fb);
+
+            let rs = ReplaceDialogState::new(era).with_terms("old", "new");
+            let rb = render_replace_dialog_rgba32(
+                &rs,
+                REPLACE_DLG_DEFAULT_WIDTH,
+                REPLACE_DLG_DEFAULT_HEIGHT,
+            );
+            assert_eq!(
+                rb.len(),
+                (REPLACE_DLG_DEFAULT_WIDTH * REPLACE_DLG_DEFAULT_HEIGHT * 4) as usize
+            );
+            repl_frames.push(rb);
+        }
+        for i in 0..find_frames.len() {
+            for j in (i + 1)..find_frames.len() {
+                assert_ne!(find_frames[i], find_frames[j]);
+                assert_ne!(repl_frames[i], repl_frames[j]);
+            }
+        }
+    }
+
+    #[test]
+    fn shutdown_dialog_selects_actions_and_renders_across_editions() {
+        let mut state = ShutDownDialogState::new(WindowsEdition::Win11);
+        assert_eq!(state.selected_action(), ShutDownAction::ShutDown);
+        assert_eq!(
+            ShutDownAction::SignOut.label_for_era(DialogEra::Win11),
+            "Sign out"
+        );
+        assert_eq!(
+            ShutDownAction::SignOut.label_for_era(DialogEra::Xp),
+            "Log off"
+        );
+        assert_eq!(
+            ShutDownAction::Sleep.label_for_era(DialogEra::Classic),
+            "Stand by"
+        );
+
+        // Down arrow moves from ShutDown to Restart; Enter confirms Restart.
+        assert_eq!(
+            state.handle_event(
+                ShutDownEvent::KeyDown(ShutDownKey::Down),
+                SHUTDOWN_DLG_DEFAULT_WIDTH,
+                SHUTDOWN_DLG_DEFAULT_HEIGHT,
+            ),
+            ShutDownDialogOutcome::Redraw
+        );
+        assert_eq!(state.selected_action(), ShutDownAction::Restart);
+        assert_eq!(
+            state.handle_event(
+                ShutDownEvent::KeyDown(ShutDownKey::Enter),
+                SHUTDOWN_DLG_DEFAULT_WIDTH,
+                SHUTDOWN_DLG_DEFAULT_HEIGHT,
+            ),
+            ShutDownDialogOutcome::Confirm(ShutDownAction::Restart)
+        );
+
+        // Render across all 5 eras (including open dropdown on Win7).
+        let mut frames = Vec::new();
+        for era in DialogEra::ALL {
+            let mut s = ShutDownDialogState::for_era(era);
+            if era == DialogEra::Win7 {
+                s.dropdown_open = true;
+            }
+            let buf = render_shutdown_dialog_rgba32(
+                &s,
+                SHUTDOWN_DLG_DEFAULT_WIDTH,
+                SHUTDOWN_DLG_DEFAULT_HEIGHT,
+            );
+            assert_eq!(
+                buf.len(),
+                (SHUTDOWN_DLG_DEFAULT_WIDTH * SHUTDOWN_DLG_DEFAULT_HEIGHT * 4) as usize
+            );
+            frames.push(buf);
+        }
+        for i in 0..frames.len() {
+            for j in (i + 1)..frames.len() {
+                assert_ne!(frames[i], frames[j]);
+            }
+        }
+    }
+
+    #[test]
+    fn message_box_renders_all_four_icons_and_standard_button_sets() {
+        let combos = [
+            (MB_OK | MB_ICONINFORMATION, MessageBoxIcon::Information, vec![IDOK]),
+            (
+                MB_OKCANCEL | MB_ICONWARNING,
+                MessageBoxIcon::Warning,
+                vec![IDOK, IDCANCEL],
+            ),
+            (
+                MB_YESNO | MB_ICONQUESTION,
+                MessageBoxIcon::Question,
+                vec![IDYES, IDNO],
+            ),
+            (
+                MB_RETRYCANCEL | MB_ICONERROR,
+                MessageBoxIcon::Error,
+                vec![IDRETRY, IDCANCEL],
+            ),
+        ];
+
+        let mut buffers = Vec::new();
+        for (flags, expected_icon, expected_ids) in combos {
+            let state = MessageBoxState::new(
+                DialogEra::Win11,
+                "Verify MessageBoxW icon and button rendering.",
+                "vibeOS",
+                flags,
+            );
+            assert_eq!(state.icon, expected_icon);
+            let ids: Vec<u16> = state
+                .buttons
+                .button_defs()
+                .iter()
+                .map(|(id, _)| *id)
+                .collect();
+            assert_eq!(ids, expected_ids);
+
+            let (w, h) = state.recommended_size();
+            let buf = render_message_box_rgba32(&state, w, h);
+            assert_eq!(buf.len(), (w * h * 4) as usize);
+            buffers.push(buf);
+        }
+        for i in 0..buffers.len() {
+            for j in (i + 1)..buffers.len() {
+                assert_ne!(buffers[i], buffers[j]);
+            }
+        }
+    }
+
+    #[test]
+    fn choose_color_dialog_hsl_roundtrip_custom_colors_and_all_eras() {
+        // Basic HSL <-> RGB roundtrip sanity.
+        let (h, s, l) = rgb_to_hsl(0xFF, 0x00, 0x00);
+        assert_eq!(h, 0);
+        assert_eq!(s, 240);
+        assert_eq!(l, 120);
+        assert_eq!(hsl_to_rgb(h, s, l), (0xFF, 0x00, 0x00));
+
+        let mut dlg = ChooseColorDialogState::new(DialogEra::Win10, BASIC_COLORS_48[8]);
+        assert_eq!(dlg.selected_basic_index, Some(8));
+        assert_eq!(dlg.selected_color, Rgba::rgb(0xFF, 0x00, 0x00));
+
+        let layout =
+            compute_choose_color_layout(CHOOSE_COLOR_DEFAULT_WIDTH, CHOOSE_COLOR_DEFAULT_HEIGHT);
+        // Click Basic swatch #28 (pure blue 0x0000FF).
+        let sw = layout.basic_swatches[28];
+        dlg.handle_event(
+            ChooseColorEvent::MouseDown {
+                x: sw.x + 4,
+                y: sw.y + 4,
+            },
+            CHOOSE_COLOR_DEFAULT_WIDTH,
+            CHOOSE_COLOR_DEFAULT_HEIGHT,
+        );
+        assert_eq!(dlg.selected_color, Rgba::rgb(0x00, 0x00, 0xFF));
+
+        // Add to custom colors.
+        let add = layout.add_custom_btn_rect;
+        dlg.handle_event(
+            ChooseColorEvent::MouseDown {
+                x: add.x + 8,
+                y: add.y + 8,
+            },
+            CHOOSE_COLOR_DEFAULT_WIDTH,
+            CHOOSE_COLOR_DEFAULT_HEIGHT,
+        );
+        dlg.handle_event(
+            ChooseColorEvent::MouseUp {
+                x: add.x + 8,
+                y: add.y + 8,
+            },
+            CHOOSE_COLOR_DEFAULT_WIDTH,
+            CHOOSE_COLOR_DEFAULT_HEIGHT,
+        );
+        assert_eq!(dlg.custom_colors[0], Rgba::rgb(0x00, 0x00, 0xFF));
+
+        // Confirm with OK.
+        let ok = layout.ok_btn_rect;
+        dlg.handle_event(
+            ChooseColorEvent::MouseDown {
+                x: ok.x + 8,
+                y: ok.y + 8,
+            },
+            CHOOSE_COLOR_DEFAULT_WIDTH,
+            CHOOSE_COLOR_DEFAULT_HEIGHT,
+        );
+        assert_eq!(
+            dlg.handle_event(
+                ChooseColorEvent::MouseUp {
+                    x: ok.x + 8,
+                    y: ok.y + 8,
+                },
+                CHOOSE_COLOR_DEFAULT_WIDTH,
+                CHOOSE_COLOR_DEFAULT_HEIGHT,
+            ),
+            ChooseColorOutcome::Selected(Rgba::rgb(0x00, 0x00, 0xFF))
+        );
+
+        // Render across all 5 eras and ensure distinct era chrome.
+        let mut frames = Vec::new();
+        for era in DialogEra::ALL {
+            let s = ChooseColorDialogState::new(era, Rgba::rgb(0x00, 0x78, 0xD4));
+            let buf = render_choose_color_dialog_rgba32(
+                &s,
+                CHOOSE_COLOR_DEFAULT_WIDTH,
+                CHOOSE_COLOR_DEFAULT_HEIGHT,
+            );
+            assert_eq!(
+                buf.len(),
+                (CHOOSE_COLOR_DEFAULT_WIDTH * CHOOSE_COLOR_DEFAULT_HEIGHT * 4) as usize
+            );
+            frames.push(buf);
+        }
+        for i in 0..frames.len() {
+            for j in (i + 1)..frames.len() {
+                assert_ne!(frames[i], frames[j]);
             }
         }
     }

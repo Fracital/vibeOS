@@ -917,17 +917,8 @@ impl RecompAppInstance {
             RecompAppInner::SettingsWin11(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::IeWin2k(app) => render_win2k_ie(app, buf, w, h, era),
             RecompAppInner::EdgeWin11(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::Minesweeper(app) => render_winmine(app, buf, w, h, era),
-            RecompAppInner::Solitaire(app) => render_card_table(
-                app.active_dialog(),
-                buf,
-                w,
-                h,
-                era,
-                &["Game", "Help"],
-                "Solitaire",
-                7,
-            ),
+            RecompAppInner::Minesweeper(app) => copy_frame(buf, &app.render_rgba32(w, h)),
+            RecompAppInner::Solitaire(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::FreeCell(app) => render_card_table(
                 app.active_dialog(),
                 buf,
@@ -981,7 +972,10 @@ impl RecompAppInstance {
             RecompAppInner::FirewallCpl(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::WinFile(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::ProgMan(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::NotepadPlusPlus(app) => copy_frame(buf, &app.render_rgba32(w, h)),
+            RecompAppInner::NotepadPlusPlus(app) => {
+                app.wm_size(w, h);
+                copy_frame(buf, &app.render_rgba32(w, h));
+            }
             RecompAppInner::DevCpp(app) => {
                 app.wm_size(w as i32, h as i32);
                 copy_frame(buf, &app.render_rgba32(w, h));
@@ -990,7 +984,10 @@ impl RecompAppInstance {
             RecompAppInner::WinRar(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::Everything(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::Foxit(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::Audacity(app) => copy_frame(buf, &app.render_rgba32(w, h)),
+            RecompAppInner::Audacity(app) => {
+                app.wm_size(w as i32, h as i32);
+                copy_frame(buf, &app.render_rgba32(w, h));
+            }
             RecompAppInner::Blender(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::Inkscape(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::CaveStory(app) => copy_frame(buf, &app.render_rgba32(w, h)),
@@ -1032,15 +1029,14 @@ impl RecompAppInstance {
             }
             RecompAppInner::EdgeWin11(app) => app.handle_click(x, y, w, h),
             RecompAppInner::Minesweeper(app) => {
-                if y < 48 {
-                    app.click_smiley();
-                    true
-                } else {
-                    let col = ((x - 12).max(0) / 16) as usize;
-                    let row = ((y - 52).max(0) / 16) as usize;
-                    app.left_click_cell(col, row);
-                    true
-                }
+                let down = app.wm_lbuttondown(x, y);
+                let up = app.wm_lbuttonup(x, y);
+                down || up
+            }
+            RecompAppInner::Solitaire(app) => {
+                let down = app.on_mouse_down(x, y, w, h);
+                let up = app.on_mouse_up(x, y, w, h);
+                down || up
             }
             RecompAppInner::Spider(app) => app.handle_event(WM_LBUTTONDOWN, 1, lp32) != 0,
             RecompAppInner::Osk(app) => app.wnd_proc(WM_LBUTTONDOWN, 1, lp32),
@@ -1100,11 +1096,28 @@ impl RecompAppInstance {
                 app.wnd_proc(WM_LBUTTONDOWN, 1, lp_isize),
                 crate::recomp::cpl::progman_exe::WndProcResult::Unhandled
             ),
+            RecompAppInner::NotepadPlusPlus(app) => {
+                app.wm_size(w, h);
+                app.handle_mouse_click(x, y)
+            }
             RecompAppInner::DevCpp(app) => {
                 app.wm_size(w as i32, h as i32);
                 app.handle_mouse_click(x, y)
             }
-            RecompAppInner::Audacity(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
+            RecompAppInner::Audacity(app) => {
+                app.wm_size(w as i32, h as i32);
+                if let Some(cid) = app
+                    .active_dialog
+                    .as_ref()
+                    .and_then(|dlg| dlg.hit_test_control(x, y))
+                {
+                    return app.dialog_command(cid);
+                }
+                if let Some(cid) = app.main_window.hit_test_control(x, y) {
+                    return app.wm_command(cid as u16);
+                }
+                false
+            }
             RecompAppInner::Blender(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
             RecompAppInner::Inkscape(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
             RecompAppInner::CaveStory(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
@@ -1152,18 +1165,15 @@ impl RecompAppInstance {
                 }
             }
             RecompAppInner::NotepadWin11(app) => {
+                if vk == VK_BACK || vk == VK_RETURN || vk == VK_ESCAPE {
+                    return app.handle_key_down(vk as u16, false, false);
+                }
                 if let Some(c) = ch {
-                    if !c.is_control() || c == '\n' || c == '\t' {
-                        let s = c.to_string();
-                        app.insert_text(&s);
+                    if app.handle_char(c) {
                         return true;
                     }
                 }
-                if vk == VK_RETURN {
-                    app.insert_text("\n");
-                    return true;
-                }
-                false
+                app.handle_key_down(vk as u16, false, false)
             }
             RecompAppInner::WordPadWin2k(app) => {
                 let mut text = app.text().to_string();
@@ -1292,6 +1302,7 @@ impl RecompAppInstance {
                 app.wm_keydown(vk as u16);
                 true
             }
+            RecompAppInner::Solitaire(app) => app.on_key_down(vk),
             RecompAppInner::Pinball(app) => app.wm_keydown(vk as u16, false),
             RecompAppInner::WinVer(app) => match vk {
                 VK_RETURN => app.press_key(WinverKey::Enter),
@@ -1363,7 +1374,49 @@ impl RecompAppInstance {
                     app.dispatch_message(WM_KEYDOWN, vk, 0)
                 }
             }
-            RecompAppInner::Audacity(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
+            RecompAppInner::NotepadPlusPlus(app) => {
+                if vk == VK_BACK {
+                    let doc = app.active_doc();
+                    if doc.read_only {
+                        return false;
+                    }
+                    let sel_start = doc.sel_start.min(doc.text.len());
+                    let sel_end = doc.sel_end.min(doc.text.len());
+                    if sel_start < sel_end {
+                        app.set_selection(sel_start, sel_end);
+                        return app.insert_text("");
+                    }
+                    if sel_start > 0 {
+                        let mut prev = sel_start - 1;
+                        while prev > 0 && !doc.text.is_char_boundary(prev) {
+                            prev -= 1;
+                        }
+                        app.set_selection(prev, sel_start);
+                        return app.insert_text("");
+                    }
+                    return false;
+                }
+                if vk == VK_RETURN {
+                    return app.insert_text("\n");
+                }
+                if let Some(c) = ch {
+                    if !c.is_control() || c == '\n' || c == '\t' {
+                        let s = c.to_string();
+                        return app.insert_text(&s);
+                    }
+                }
+                if let Some(cmd) = app.translate_accelerator(0, vk as u16) {
+                    return app.wm_command(cmd as u32);
+                }
+                false
+            }
+            RecompAppInner::Audacity(app) => {
+                if vk == VK_ESCAPE && app.active_dialog.is_some() {
+                    app.close_dialog();
+                    return true;
+                }
+                app.translate_accelerator(0x01, vk as u16).is_some()
+            }
             RecompAppInner::Blender(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
             RecompAppInner::Inkscape(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
             RecompAppInner::CaveStory(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
@@ -1485,89 +1538,6 @@ fn draw_menu_bar(buf: &mut [u8], w: usize, h: usize, era: ThemeEra, items: &[&st
             w as i32 - 4,
         );
         x += (item.len() as i32) * 7 + 12;
-    }
-}
-
-fn render_winmine(app: &Win2kWinmineRecomp, buf: &mut [u8], w: u32, h: u32, era: ThemeEra) {
-    if let Some(dlg) = app.active_dialog() {
-        dlg.render_rgba32_themed_into(buf, w, h, era);
-        return;
-    }
-    let uw = w as usize;
-    let uh = h as usize;
-    fill_solid(buf, uw, uh, [0xC0, 0xC0, 0xC0, 0xFF]);
-    draw_menu_bar(buf, uw, uh, era, &["Game", "Help"]);
-
-    // Top LCD header: mine counter, smiley button, timer
-    let hdr = PxRect {
-        x: 8,
-        y: 26,
-        w: (w as i32 - 16).max(60),
-        h: 32,
-    };
-    draw_rect_1px(buf, uw, uh, hdr, [0x80, 0x80, 0x80, 0xFF]);
-    let left_lcd = PxRect { x: hdr.x + 6, y: hdr.y + 5, w: 42, h: 22 };
-    let right_lcd = PxRect { x: hdr.x + hdr.w - 48, y: hdr.y + 5, w: 42, h: 22 };
-    fill_px_rect(buf, uw, uh, left_lcd, [0x00, 0x00, 0x00, 0xFF]);
-    fill_px_rect(buf, uw, uh, right_lcd, [0x00, 0x00, 0x00, 0xFF]);
-    let mines_txt = format!("{:03}", app.mines_remaining.clamp(0, 999));
-    let time_txt = format!("{:03}", app.elapsed_seconds.min(999));
-    draw_text_rgba32(
-        buf,
-        uw,
-        left_lcd.x + 6,
-        left_lcd.y + 4,
-        &mines_txt,
-        [0xFF, 0x00, 0x00, 0xFF],
-        TextStyle::mono(13.0),
-        left_lcd.x + left_lcd.w - 2,
-    );
-    draw_text_rgba32(
-        buf,
-        uw,
-        right_lcd.x + 6,
-        right_lcd.y + 4,
-        &time_txt,
-        [0xFF, 0x00, 0x00, 0xFF],
-        TextStyle::mono(13.0),
-        right_lcd.x + right_lcd.w - 2,
-    );
-    let smiley = ThemeRect::new(hdr.x + hdr.w / 2 - 12, hdr.y + 4, 24, 24);
-    uxtheme::draw_theme_background_rgba32(
-        buf,
-        uw,
-        uh,
-        ThemeEra::Classic9x2k,
-        ThemePart::Button,
-        ControlState::Normal,
-        smiley,
-        Some(":)"),
-        0,
-    );
-
-    // Minefield cell grid
-    let cols = app.width.max(1) as i32;
-    let rows = app.height.max(1) as i32;
-    let cell = 16i32;
-    let gx = 10i32;
-    let gy = 64i32;
-    for r in 0..rows {
-        let cy = gy + r * cell;
-        if cy + cell > h as i32 - 4 {
-            break;
-        }
-        for c in 0..cols {
-            let cx = gx + c * cell;
-            if cx + cell > w as i32 - 4 {
-                break;
-            }
-            let cr = PxRect { x: cx, y: cy, w: cell, h: cell };
-            fill_px_rect(buf, uw, uh, cr, [0xC0, 0xC0, 0xC0, 0xFF]);
-            fill_px_rect(buf, uw, uh, PxRect { x: cx, y: cy, w: cell, h: 1 }, [0xFF, 0xFF, 0xFF, 0xFF]);
-            fill_px_rect(buf, uw, uh, PxRect { x: cx, y: cy, w: 1, h: cell }, [0xFF, 0xFF, 0xFF, 0xFF]);
-            fill_px_rect(buf, uw, uh, PxRect { x: cx, y: cy + cell - 1, w: cell, h: 1 }, [0x80, 0x80, 0x80, 0xFF]);
-            fill_px_rect(buf, uw, uh, PxRect { x: cx + cell - 1, y: cy, w: 1, h: cell }, [0x80, 0x80, 0x80, 0xFF]);
-        }
     }
 }
 
@@ -2250,5 +2220,68 @@ mod tests {
         assert!(ide.handle_key('t' as u32, Some('t')));
         assert!(ide.handle_key(VK_RETURN, None));
         assert!(ide.handle_click(300, 200, 800, 600));
+    }
+
+    #[test]
+    fn winmine_solitaire_notepad11_npp_audacity_render_and_handle_input() {
+        // 1. Minesweeper renders real board and updates framebuffer on cell click.
+        let mut mine = RecompAppInstance::open(RecompAppId::Minesweeper, 5);
+        let mut mine_before = vec![0u8; 240 * 240 * 4];
+        let mut mine_after = vec![0u8; 240 * 240 * 4];
+        mine.render_rgba32(&mut mine_before, 240, 240);
+        // Click cell (1, 1) at client (16, 60)
+        assert!(mine.handle_click(16, 60, 240, 240));
+        mine.render_rgba32(&mut mine_after, 240, 240);
+        assert_ne!(mine_before, mine_after, "Minesweeper click must update rendered board");
+        assert!(mine.handle_key(0x71, None)); // VK_F2 new game
+
+        // 2. Solitaire renders real Win2kSolRecomp green felt and handles stock click + F2.
+        let mut sol = RecompAppInstance::open(RecompAppId::Solitaire, 5);
+        let mut sol_before = vec![0u8; 640 * 480 * 4];
+        let mut sol_after = vec![0u8; 640 * 480 * 4];
+        sol.render_rgba32(&mut sol_before, 640, 480);
+        let layout = Win2kSolRecomp::compute_layout(640, 480, true);
+        let stock_x = layout.stock_rect.x + layout.stock_rect.w / 2;
+        let stock_y = layout.stock_rect.y + layout.stock_rect.h / 2;
+        assert!(sol.handle_click(stock_x, stock_y, 640, 480));
+        sol.render_rgba32(&mut sol_after, 640, 480);
+        assert_ne!(sol_before, sol_after, "Solitaire stock click must update rendered table");
+        assert!(sol.handle_key(0x71, None)); // VK_F2 deal
+
+        // 3. NotepadWin11 handles typing and VK_BACK deletion.
+        let mut np11 = RecompAppInstance::open(RecompAppId::Notepad, 11);
+        assert!(np11.handle_key('H' as u32, Some('H')));
+        assert!(np11.handle_key('i' as u32, Some('i')));
+        assert!(np11.handle_key(VK_BACK, None));
+        if let RecompAppInner::NotepadWin11(ref app) = np11.inner {
+            assert_eq!(app.text(), "H");
+        } else {
+            panic!("expected NotepadWin11 for edition 11");
+        }
+
+        // 4. Notepad++ handles click, typing, and VK_BACK.
+        let mut npp = RecompAppInstance::open(RecompAppId::NotepadPlusPlus, 6);
+        assert!(npp.handle_click(20, 38, 640, 480));
+        assert!(npp.handle_key('A' as u32, Some('A')));
+        assert!(npp.handle_key('B' as u32, Some('B')));
+        assert!(npp.handle_key(VK_BACK, None));
+        if let RecompAppInner::NotepadPlusPlus(ref app) = npp.inner {
+            assert!(app.active_doc().text.contains('A'));
+            assert!(!app.active_doc().text.ends_with('B'));
+        } else {
+            panic!("expected NotepadPlusPlus");
+        }
+
+        // 5. Audacity handles VK_SPACE play/stop accelerator and control click.
+        let mut aud = RecompAppInstance::open(RecompAppId::Audacity, 6);
+        assert!(aud.handle_key(VK_SPACE, Some(' ')));
+        if let RecompAppInner::Audacity(ref app) = aud.inner {
+            assert_ne!(
+                app.transport,
+                crate::recomp::thirdparty::audacity::TransportState::Stopped
+            );
+        } else {
+            panic!("expected Audacity");
+        }
     }
 }

@@ -2980,9 +2980,14 @@ impl StartCategory {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ContextAction {
 	DesktopView,
+	DesktopViewSize(u8),
 	DesktopSort,
+	DesktopSortBy(u8),
 	DesktopRefresh,
 	DesktopNewFolder,
+	DesktopNewTextDoc,
+	DesktopNewShortcut,
+	DesktopDisplaySettings,
 	DesktopProperties,
 	DesktopIconOpen(usize),
 	DesktopIconRename(usize),
@@ -2992,6 +2997,7 @@ enum ContextAction {
 	ExplorerPaste,
 	ExplorerNewFolder,
 	ExplorerDelete,
+	ExplorerRename,
 	ExplorerRefresh,
 	ExplorerProperties,
 	ExplorerFolderOptions,
@@ -3031,10 +3037,25 @@ enum ContextAction {
 	TaskMgrRefresh,
 	TaskbarTaskMgr,
 	TaskbarShowDesktop,
+	TaskbarMinimizeAll,
 	TaskbarCascade,
+	TaskbarTileHorizontal,
+	TaskbarTileVertical,
+	TaskbarLockToggle,
 	TaskbarProperties,
+	StartOpen,
+	StartExplore,
+	StartSearch,
+	StartRun,
+	StartShutDown,
+	TrayAdjustDateTime,
+	TrayVolumeMixer,
+	TrayNetworkSettings,
 	CmdPaste,
 	CmdClear,
+	WindowRestore,
+	WindowMove,
+	WindowSize,
 	WindowMinimize,
 	WindowMaximize,
 	WindowClose,
@@ -3042,6 +3063,8 @@ enum ContextAction {
 	NotepadOpen,
 	NotepadSave,
 	NotepadSaveAs,
+	NotepadFind,
+	NotepadReplace,
 	NotepadFont,
 	NotepadWordWrap,
 	NotepadStatusBar,
@@ -3062,6 +3085,49 @@ struct ContextMenuItem {
 	label: &'static str,
 	action: ContextAction,
 	separator_before: bool,
+	enabled: bool,
+	checked: bool,
+	radio: bool,
+	submenu: Vec<ContextMenuItem>,
+}
+
+impl ContextMenuItem {
+	fn item(label: &'static str, action: ContextAction) -> Self {
+		Self {
+			label,
+			action,
+			separator_before: false,
+			enabled: true,
+			checked: false,
+			radio: false,
+			submenu: Vec::new(),
+		}
+	}
+
+	fn sep(mut self) -> Self {
+		self.separator_before = true;
+		self
+	}
+
+	fn with_enabled(mut self, enabled: bool) -> Self {
+		self.enabled = enabled;
+		self
+	}
+
+	fn with_checked(mut self, checked: bool) -> Self {
+		self.checked = checked;
+		self
+	}
+
+	fn with_radio(mut self, radio: bool) -> Self {
+		self.radio = radio;
+		self
+	}
+
+	fn with_submenu(mut self, submenu: Vec<ContextMenuItem>) -> Self {
+		self.submenu = submenu;
+		self
+	}
 }
 
 #[derive(Clone, Debug)]
@@ -3071,6 +3137,9 @@ struct ContextMenuState {
 	width: i32,
 	target_win_id: Option<u32>,
 	items: Vec<ContextMenuItem>,
+	selected_item: Option<usize>,
+	open_submenu: Option<usize>,
+	sub_selected_item: Option<usize>,
 }
 
 impl ContextMenuState {
@@ -3080,6 +3149,42 @@ impl ContextMenuState {
 		let h = 8 + (self.items.len() as i32) * Self::ITEM_H;
 		Rect::new(self.x, self.y, self.width, h)
 	}
+
+	fn submenu_rect(&self, screen_w: i32, usable_h: i32) -> Option<Rect> {
+		let sub_idx = self.open_submenu?;
+		let item = self.items.get(sub_idx)?;
+		if item.submenu.is_empty() {
+			return None;
+		}
+		let sub_w = compute_menu_width(&item.submenu);
+		let sub_h = 8 + (item.submenu.len() as i32) * Self::ITEM_H;
+		let parent_r = self.rect();
+		let mut sx = parent_r.x + parent_r.w - 2;
+		if sx + sub_w > screen_w - 2 {
+			sx = (parent_r.x - sub_w + 2).max(2);
+		}
+		let mut sy = parent_r.y + (sub_idx as i32) * Self::ITEM_H;
+		if sy + sub_h > usable_h - 2 {
+			sy = (usable_h - sub_h - 2).max(2);
+		}
+		Some(Rect::new(sx, sy, sub_w, sub_h))
+	}
+}
+
+#[derive(Clone, Debug)]
+struct AltTabState {
+	window_ids: Vec<u32>,
+	selected_idx: usize,
+}
+
+#[derive(Clone, Debug)]
+struct FindReplaceDialogState {
+	win_id: u32,
+	replace_mode: bool,
+	find_query: String,
+	replace_text: String,
+	active_field: u8, // 0 = find, 1 = replace
+	status: String,
 }
 
 fn vga_color_rgb(nibble: u8) -> u32 {
@@ -3749,6 +3854,13 @@ pub struct NativeWinWasm {
 	pending_host_launch: Option<String>,
 	pending_exe_events: Vec<String>,
 	context_menu: Option<ContextMenuState>,
+	desktop_icon_size: u8,
+	desktop_sort_mode: u8,
+	taskbar_locked: bool,
+	alt_tab_state: Option<AltTabState>,
+	shutdown_dialog_open: bool,
+	find_replace_dialog: Option<FindReplaceDialogState>,
+	rename_explorer_target: Option<(u32, usize)>,
 	active_flyout: TrayFlyout,
 	calendar_flyout: CalendarFlyoutState,
 	volume_flyout: VolumeFlyoutState,
@@ -3899,6 +4011,13 @@ impl NativeWinWasm {
 			pending_host_launch: None,
 			pending_exe_events: Vec::new(),
 			context_menu: None,
+			desktop_icon_size: 1,
+			desktop_sort_mode: 0,
+			taskbar_locked: true,
+			alt_tab_state: None,
+			shutdown_dialog_open: false,
+			find_replace_dialog: None,
+			rename_explorer_target: None,
 			active_flyout: TrayFlyout::None,
 			calendar_flyout: CalendarFlyoutState::new(calendar_era_for(edition), 2026, 1, 1, 12, 0, 0),
 			volume_flyout: {
@@ -6155,13 +6274,18 @@ impl NativeWinWasm {
 		} else {
 			ResampleRect::new(0, 0, 0, 0)
 		};
+		let base_w = compute_menu_width(&items);
+		let base_h = 8 + (items.len() as i32) * ContextMenuState::ITEM_H;
 		let (width, height) = if let Some(era) = modern_menu_era_for(self.edition) {
 			let probe = ContextMenuState {
 				x,
 				y,
-				width: 168,
+				width: base_w,
 				target_win_id,
 				items: items.clone(),
+				selected_item: None,
+				open_submenu: None,
+				sub_selected_item: None,
 			};
 			let usable_h = (self.height as i32 - tb_h).max(1);
 			let modern = build_modern_context_menu(&probe, era, self.width as i32, usable_h, (x, y));
@@ -6169,10 +6293,10 @@ impl NativeWinWasm {
 				.levels
 				.first()
 				.map(|l| (l.rect.w, l.rect.h))
-				.unwrap_or((168, 8 + (items.len() as i32) * ContextMenuState::ITEM_H));
-			(mw.max(168), mh.max(8 + (items.len() as i32) * ContextMenuState::ITEM_H))
+				.unwrap_or((base_w, base_h));
+			(mw.max(base_w), mh.max(base_h))
 		} else {
-			(168, 8 + (items.len() as i32) * ContextMenuState::ITEM_H)
+			(base_w, base_h)
 		};
 		let placed = place_context_menu_rect(x, y, width, height, work_area, taskbar_rect);
 		self.context_menu = Some(ContextMenuState {
@@ -6181,6 +6305,9 @@ impl NativeWinWasm {
 			width,
 			target_win_id,
 			items,
+			selected_item: None,
+			open_submenu: None,
+			sub_selected_item: None,
 		});
 		self.close_start_menu();
 		self.active_flyout = TrayFlyout::None;
@@ -6188,22 +6315,358 @@ impl NativeWinWasm {
 		self.dirty = true;
 	}
 
+	fn open_system_menu(&mut self, win_id: u32, x: i32, y: i32) {
+		let Some(win) = self.windows.iter().find(|w| w.id == win_id) else {
+			return;
+		};
+		let can_restore = win.maximized || win.minimized;
+		let can_move = !win.maximized && !win.minimized;
+		let can_size = win.resizable && !win.maximized && !win.minimized;
+		let can_minimize = !win.minimized;
+		let can_maximize = win.resizable && !win.maximized;
+		let items = vec![
+			ContextMenuItem::item("&Restore", ContextAction::WindowRestore).with_enabled(can_restore),
+			ContextMenuItem::item("&Move", ContextAction::WindowMove).with_enabled(can_move),
+			ContextMenuItem::item("&Size", ContextAction::WindowSize).with_enabled(can_size),
+			ContextMenuItem::item("Mi&nimize", ContextAction::WindowMinimize).with_enabled(can_minimize),
+			ContextMenuItem::item("Ma&ximize", ContextAction::WindowMaximize).with_enabled(can_maximize),
+			ContextMenuItem::item("&Close\tAlt+F4", ContextAction::WindowClose).sep(),
+		];
+		self.open_context_menu(x, y, Some(win_id), items);
+	}
+
+	fn cascade_windows(&mut self) {
+		let tb_h = taskbar_height_for(self.edition);
+		let usable_w = (self.width as i32).max(200);
+		let usable_h = (self.height as i32 - tb_h).max(160);
+		for (i, w) in self.windows.iter_mut().enumerate() {
+			w.minimized = false;
+			w.maximized = false;
+			w.anim_from = None;
+			let off = (i as i32 % 8) * 26;
+			w.bounds.x = (32 + off).min((usable_w - 160).max(8));
+			w.bounds.y = (28 + off).min((usable_h - 140).max(8));
+			w.invalidate_frame_cache();
+		}
+		if let Some(last_id) = self.windows.last().map(|w| w.id) {
+			self.active_win_id = Some(last_id);
+		}
+		self.dirty = true;
+	}
+
+	fn tile_windows_horizontal(&mut self) {
+		let tb_h = taskbar_height_for(self.edition);
+		let usable_w = (self.width as i32).max(200);
+		let usable_h = (self.height as i32 - tb_h).max(160);
+		let mut indices: Vec<usize> = self
+			.windows
+			.iter()
+			.enumerate()
+			.filter(|(_, w)| !w.minimized)
+			.map(|(i, _)| i)
+			.collect();
+		if indices.is_empty() {
+			indices = (0..self.windows.len()).collect();
+		}
+		let count = indices.len();
+		if count == 0 {
+			return;
+		}
+		let strip_h = (usable_h / count as i32).max(100);
+		for (slot, idx) in indices.into_iter().enumerate() {
+			let w = &mut self.windows[idx];
+			w.minimized = false;
+			w.maximized = false;
+			w.anim_from = None;
+			let y = (slot as i32) * strip_h;
+			let h = if slot + 1 == count {
+				(usable_h - y).max(100)
+			} else {
+				strip_h
+			};
+			w.bounds = Rect::new(0, y, usable_w, h);
+			w.invalidate_frame_cache();
+		}
+		self.dirty = true;
+	}
+
+	fn tile_windows_vertical(&mut self) {
+		let tb_h = taskbar_height_for(self.edition);
+		let usable_w = (self.width as i32).max(200);
+		let usable_h = (self.height as i32 - tb_h).max(160);
+		let mut indices: Vec<usize> = self
+			.windows
+			.iter()
+			.enumerate()
+			.filter(|(_, w)| !w.minimized)
+			.map(|(i, _)| i)
+			.collect();
+		if indices.is_empty() {
+			indices = (0..self.windows.len()).collect();
+		}
+		let count = indices.len();
+		if count == 0 {
+			return;
+		}
+		let col_w = (usable_w / count as i32).max(140);
+		for (slot, idx) in indices.into_iter().enumerate() {
+			let w = &mut self.windows[idx];
+			w.minimized = false;
+			w.maximized = false;
+			w.anim_from = None;
+			let x = (slot as i32) * col_w;
+			let width = if slot + 1 == count {
+				(usable_w - x).max(140)
+			} else {
+				col_w
+			};
+			w.bounds = Rect::new(x, 0, width, usable_h);
+			w.invalidate_frame_cache();
+		}
+		self.dirty = true;
+	}
+
+	fn minimize_all_windows(&mut self) {
+		for w in &mut self.windows {
+			w.minimized = true;
+		}
+		self.active_win_id = None;
+		self.dirty = true;
+	}
+
+	fn reflow_desktop_icons_for_size(&mut self) {
+		let (base_cw, base_ch, _) = desktop_icon_grid_metrics(self.edition);
+		let (cell_w, cell_h) = match self.desktop_icon_size {
+			0 => (64, 66),
+			2 => (94, 102),
+			_ => (base_cw, base_ch),
+		};
+		let tb_h = taskbar_height_for(self.edition);
+		let usable_h = (self.height as i32 - tb_h - 16).max(cell_h);
+		let rows_per_col = (usable_h / cell_h).max(1);
+		for (i, icon) in self.desktop_icons.iter_mut().enumerate() {
+			let col = (i as i32) / rows_per_col;
+			let row = (i as i32) % rows_per_col;
+			icon.rect = Rect::new(10 + col * cell_w, 10 + row * cell_h, cell_w - 4, cell_h - 4);
+		}
+		self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
+	}
+
+	fn sort_desktop_icons(&mut self, mode: u8) {
+		self.desktop_sort_mode = mode;
+		match mode {
+			0 => self
+				.desktop_icons
+				.sort_by(|a, b| a.label.to_ascii_lowercase().cmp(&b.label.to_ascii_lowercase())),
+			1 => self
+				.desktop_icons
+				.sort_by(|a, b| b.label.len().cmp(&a.label.len()).then_with(|| a.label.cmp(&b.label))),
+			2 => self
+				.desktop_icons
+				.sort_by(|a, b| format!("{:?}", a.app).cmp(&format!("{:?}", b.app)).then_with(|| a.label.cmp(&b.label))),
+			_ => self.desktop_icons.reverse(),
+		}
+		self.reflow_desktop_icons_for_size();
+	}
+
+	fn add_desktop_item_icon(&mut self, label: String, app: WasmAppKind) {
+		let idx = self.desktop_icons.len();
+		self.desktop_icons.push(DesktopIcon {
+			label,
+			app,
+			host_app_id: None,
+			rect: Rect::new(10, 10 + (idx as i32) * 80, 72, 74),
+			selected: false,
+		});
+		self.reflow_desktop_icons_for_size();
+	}
+
+	fn begin_explorer_item_rename(&mut self, win_id: u32) {
+		let Some(win) = self.windows.iter().find(|w| w.id == win_id && w.app == WasmAppKind::Explorer) else {
+			return;
+		};
+		let row = win.selected_row;
+		let entries = Self::explorer_entries_for(win);
+		let Some((name, _, _)) = entries.get(row) else {
+			return;
+		};
+		let bounds = self.effective_bounds(win);
+		let metrics = self.window_chrome_metrics(bounds, win.maximized);
+		let cr = metrics.client_rect;
+		let edit_rect = win
+			.explorer_hit_zones
+			.item_rects
+			.iter()
+			.find(|&&(r_idx, _)| r_idx == row)
+			.map(|&(_, r)| RenameRect::new(cr.x + r.x, cr.y + r.y, r.w.max(120), r.h.max(20)))
+			.unwrap_or_else(|| RenameRect::new(cr.x + 140, cr.y + 80 + (row as i32) * 20, 160, 20));
+		self.rename_explorer_target = Some((win_id, row));
+		self.rename_editor
+			.begin_rename(0x8000_0000u64 | (win_id as u64), name, false, edit_rect);
+		self.dirty = true;
+	}
+
+	fn open_find_replace_dialog(&mut self, win_id: u32, replace_mode: bool) {
+		self.find_replace_dialog = Some(FindReplaceDialogState {
+			win_id,
+			replace_mode,
+			find_query: String::new(),
+			replace_text: String::new(),
+			active_field: 0,
+			status: String::new(),
+		});
+		self.context_menu = None;
+		self.open_menubar = None;
+		self.dirty = true;
+	}
+
+	fn execute_find_next(&mut self) -> bool {
+		let Some(dlg) = self.find_replace_dialog.as_mut() else {
+			return false;
+		};
+		if dlg.find_query.is_empty() {
+			dlg.status = "Enter text to find".to_string();
+			return false;
+		}
+		let query_lower = dlg.find_query.to_ascii_lowercase();
+		let win_id = dlg.win_id;
+		let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) else {
+			return false;
+		};
+		let n = w.lines.len();
+		if n == 0 {
+			return false;
+		}
+		let start_row = w.cursor_row.min(n - 1);
+		let start_col = (w.cursor_col + 1).min(w.lines[start_row].len());
+		for step in 0..=n {
+			let row = (start_row + step) % n;
+			let line_lower = w.lines[row].to_ascii_lowercase();
+			let search_from = if step == 0 { start_col } else { 0 };
+			if let Some(rel) = line_lower[search_from..].find(&query_lower) {
+				w.cursor_row = row;
+				w.cursor_col = search_from + rel;
+				w.select_all = false;
+				w.invalidate_frame_cache();
+				if let Some(d) = self.find_replace_dialog.as_mut() {
+					d.status = format!("Found at Ln {}, Col {}", row + 1, search_from + rel + 1);
+				}
+				self.dirty = true;
+				return true;
+			}
+		}
+		if let Some(d) = self.find_replace_dialog.as_mut() {
+			d.status = format!("Cannot find \"{}\"", d.find_query);
+		}
+		self.dirty = true;
+		false
+	}
+
+	fn execute_replace_current(&mut self) -> bool {
+		let Some((win_id, query, replacement)) = self
+			.find_replace_dialog
+			.as_ref()
+			.map(|d| (d.win_id, d.find_query.clone(), d.replace_text.clone()))
+		else {
+			return false;
+		};
+		if query.is_empty() {
+			return false;
+		}
+		let Some(pos) = self.windows.iter().position(|w| w.id == win_id) else {
+			return false;
+		};
+		let query_lower = query.to_ascii_lowercase();
+		let n = self.windows[pos].lines.len();
+		for row in 0..n {
+			let line_lower = self.windows[pos].lines[row].to_ascii_lowercase();
+			if let Some(col) = line_lower.find(&query_lower) {
+				self.notepad_push_undo(pos);
+				let w = &mut self.windows[pos];
+				w.lines[row].replace_range(col..col + query.len(), &replacement);
+				w.cursor_row = row;
+				w.cursor_col = col + replacement.len();
+				w.invalidate_frame_cache();
+				if let Some(d) = self.find_replace_dialog.as_mut() {
+					d.status = format!("Replaced at Ln {}", row + 1);
+				}
+				self.dirty = true;
+				return true;
+			}
+		}
+		if let Some(d) = self.find_replace_dialog.as_mut() {
+			d.status = format!("Cannot find \"{}\"", query);
+		}
+		self.dirty = true;
+		false
+	}
+
 	fn execute_context_action(&mut self, action: ContextAction, target_win_id: Option<u32>) {
 		match action {
-			ContextAction::DesktopView | ContextAction::DesktopSort | ContextAction::DesktopRefresh => {
+			ContextAction::DesktopView => {
+				self.desktop_icon_size = (self.desktop_icon_size + 1) % 3;
+				self.reflow_desktop_icons_for_size();
+			}
+			ContextAction::DesktopViewSize(sz) => {
+				self.desktop_icon_size = sz.min(2);
+				self.reflow_desktop_icons_for_size();
+			}
+			ContextAction::DesktopSort => {
+				let next = (self.desktop_sort_mode + 1) % 4;
+				self.sort_desktop_icons(next);
+			}
+			ContextAction::DesktopSortBy(mode) => {
+				self.sort_desktop_icons(mode);
+			}
+			ContextAction::DesktopRefresh => {
 				self.desktop_icons = build_desktop_icons(self.edition, self.sub_edition, self.height);
+				self.reflow_desktop_icons_for_size();
 			}
 			ContextAction::DesktopNewFolder => {
-				let id = self.launch_app(WasmAppKind::Explorer);
-				if let Some(pos) = self.windows.iter().position(|w| w.id == id) {
-					self.set_explorer_loc(pos, ExplorerLoc::UserProfileDir, false);
-					let n = self.windows[pos].explorer_extra_folders.len() + 1;
-					self.windows[pos]
-						.explorer_extra_folders
-						.push((ExplorerLoc::UserProfileDir, format!("New Folder ({n})")));
-				}
+				let n = self
+					.desktop_icons
+					.iter()
+					.filter(|ic| ic.label.starts_with("New Folder"))
+					.count()
+					+ 1;
+				let name = if n == 1 {
+					"New Folder".to_string()
+				} else {
+					format!("New Folder ({n})")
+				};
+				self.add_desktop_item_icon(name, WasmAppKind::Explorer);
 			}
-			ContextAction::DesktopProperties | ContextAction::TaskbarProperties => {
+			ContextAction::DesktopNewTextDoc => {
+				let n = self
+					.desktop_icons
+					.iter()
+					.filter(|ic| ic.label.starts_with("New Text Document"))
+					.count()
+					+ 1;
+				let name = if n == 1 {
+					"New Text Document.txt".to_string()
+				} else {
+					format!("New Text Document ({n}).txt")
+				};
+				self.virtual_files
+					.insert(name.to_ascii_lowercase(), vec![String::new()]);
+				self.add_desktop_item_icon(name, WasmAppKind::Notepad);
+			}
+			ContextAction::DesktopNewShortcut => {
+				let n = self
+					.desktop_icons
+					.iter()
+					.filter(|ic| ic.label.starts_with("New Shortcut"))
+					.count()
+					+ 1;
+				let name = if n == 1 {
+					"New Shortcut".to_string()
+				} else {
+					format!("New Shortcut ({n})")
+				};
+				self.add_desktop_item_icon(name, WasmAppKind::RunDialog);
+			}
+			ContextAction::DesktopDisplaySettings | ContextAction::DesktopProperties | ContextAction::TaskbarProperties => {
 				self.launch_app(WasmAppKind::DisplayProperties);
 			}
 			ContextAction::DesktopIconOpen(idx) => {
@@ -6232,14 +6695,53 @@ impl NativeWinWasm {
 					self.windows.last().map(|w| w.id)
 				};
 			}
+			ContextAction::TaskbarMinimizeAll => {
+				self.minimize_all_windows();
+			}
 			ContextAction::TaskbarCascade => {
-				for (i, w) in self.windows.iter_mut().enumerate() {
-					w.minimized = false;
-					w.maximized = false;
-					let off = (i as i32 % 8) * 26;
-					w.bounds.x = (48 + off).min((self.width as i32 - 160).max(8));
-					w.bounds.y = (36 + off).min((self.height as i32 - 140).max(8));
+				self.cascade_windows();
+			}
+			ContextAction::TaskbarTileHorizontal => {
+				self.tile_windows_horizontal();
+			}
+			ContextAction::TaskbarTileVertical => {
+				self.tile_windows_vertical();
+			}
+			ContextAction::TaskbarLockToggle => {
+				self.taskbar_locked = !self.taskbar_locked;
+			}
+			ContextAction::StartOpen => {
+				let id = self.launch_app(WasmAppKind::Explorer);
+				if let Some(pos) = self.windows.iter().position(|w| w.id == id) {
+					self.set_explorer_loc(pos, ExplorerLoc::UserProfileDir, false);
 				}
+			}
+			ContextAction::StartExplore => {
+				let id = self.launch_app(WasmAppKind::Explorer);
+				if let Some(pos) = self.windows.iter().position(|w| w.id == id) {
+					self.set_explorer_loc(pos, ExplorerLoc::Computer, false);
+				}
+			}
+			ContextAction::StartSearch => {
+				self.search_open = true;
+				self.close_start_menu();
+			}
+			ContextAction::StartRun => {
+				self.launch_app(WasmAppKind::RunDialog);
+			}
+			ContextAction::StartShutDown => {
+				self.shutdown_dialog_open = true;
+				self.close_start_menu();
+			}
+			ContextAction::TrayAdjustDateTime => {
+				self.active_flyout = TrayFlyout::Clock;
+			}
+			ContextAction::TrayVolumeMixer => {
+				self.active_flyout = TrayFlyout::Volume;
+			}
+			ContextAction::TrayNetworkSettings => {
+				self.active_flyout = TrayFlyout::Network;
+				self.network_flyout.open = true;
 			}
 			ContextAction::ExplorerOpen => {
 				if let Some(id) = target_win_id {
@@ -6261,6 +6763,7 @@ impl NativeWinWasm {
 					if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
 						let loc = w.explorer_loc;
 						w.explorer_extra_folders.push((loc, format!("{name} - Copy")));
+						w.invalidate_frame_cache();
 					}
 				}
 			}
@@ -6270,6 +6773,7 @@ impl NativeWinWasm {
 						let loc = w.explorer_loc;
 						let n = w.explorer_extra_folders.iter().filter(|(l, _)| *l == loc).count() + 1;
 						w.explorer_extra_folders.push((loc, format!("New Folder ({n})")));
+						w.invalidate_frame_cache();
 					}
 				}
 			}
@@ -6292,9 +6796,15 @@ impl NativeWinWasm {
 							}) {
 								w.explorer_extra_folders.remove(rm_pos);
 								w.selected_row = w.selected_row.saturating_sub(1);
+								w.invalidate_frame_cache();
 							}
 						}
 					}
+				}
+			}
+			ContextAction::ExplorerRename => {
+				if let Some(id) = target_win_id {
+					self.begin_explorer_item_rename(id);
 				}
 			}
 			ContextAction::ExplorerRefresh => {}
@@ -6564,6 +7074,26 @@ impl NativeWinWasm {
 					}
 				}
 			}
+			ContextAction::WindowRestore => {
+				if let Some(id) = target_win_id {
+					if let Some(pos) = self.windows.iter().position(|w| w.id == id) {
+						let w = &mut self.windows[pos];
+						w.maximized = false;
+						w.minimized = false;
+						w.anim_from = None;
+						w.invalidate_frame_cache();
+						self.active_win_id = Some(id);
+					}
+				}
+			}
+			ContextAction::WindowMove | ContextAction::WindowSize => {
+				if let Some(id) = target_win_id {
+					if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+						w.minimized = false;
+						self.active_win_id = Some(id);
+					}
+				}
+			}
 			ContextAction::WindowMinimize => {
 				if let Some(id) = target_win_id {
 					if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
@@ -6575,13 +7105,15 @@ impl NativeWinWasm {
 			ContextAction::WindowMaximize => {
 				if let Some(id) = target_win_id {
 					if let Some(pos) = self.windows.iter().position(|w| w.id == id) {
-						self.toggle_window_maximize(pos);
+						if self.windows[pos].resizable && !self.windows[pos].maximized {
+							self.toggle_window_maximize(pos);
+						}
 					}
 				}
 			}
 			ContextAction::WindowClose => {
 				if let Some(id) = target_win_id {
-					self.windows.retain(|w| w.id != id);
+					self.close_window_by_id(id);
 					if self.open_menubar.map(|m| m.win_id == id).unwrap_or(false) {
 						self.open_menubar = None;
 					}
@@ -6613,6 +7145,16 @@ impl NativeWinWasm {
 			ContextAction::NotepadSaveAs => {
 				if let Some(id) = target_win_id {
 					self.open_comdlg_file_dialog(id, FileDialogKind::Save);
+				}
+			}
+			ContextAction::NotepadFind => {
+				if let Some(id) = target_win_id {
+					self.open_find_replace_dialog(id, false);
+				}
+			}
+			ContextAction::NotepadReplace => {
+				if let Some(id) = target_win_id {
+					self.open_find_replace_dialog(id, true);
 				}
 			}
 			ContextAction::NotepadFont => {
@@ -6921,7 +7463,26 @@ impl NativeWinWasm {
 				target_id,
 				new_name,
 			} => {
-				if let Some(icon) = self.desktop_icons.get_mut(target_id as usize) {
+				if let Some((win_id, row)) = self.rename_explorer_target.take() {
+					if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
+						let base_len = w.explorer_loc.entries().len();
+						if row >= base_len {
+							let extra_idx = row - base_len;
+							let loc = w.explorer_loc;
+							let mut seen = 0usize;
+							for (l, name) in &mut w.explorer_extra_folders {
+								if *l == loc {
+									if seen == extra_idx {
+										*name = new_name.clone();
+										break;
+									}
+									seen += 1;
+								}
+							}
+						}
+						w.invalidate_frame_cache();
+					}
+				} else if let Some(icon) = self.desktop_icons.get_mut(target_id as usize) {
 					icon.label = new_name;
 				}
 				self.dirty = true;
@@ -6930,9 +7491,11 @@ impl NativeWinWasm {
 				self.clipboard = text;
 				self.dirty = true;
 			}
-			RenameOutcome::Cancelled
-			| RenameOutcome::Active
-			| RenameOutcome::InvalidName { .. } => {
+			RenameOutcome::Cancelled => {
+				self.rename_explorer_target = None;
+				self.dirty = true;
+			}
+			RenameOutcome::Active | RenameOutcome::InvalidName { .. } => {
 				self.dirty = true;
 			}
 		}
@@ -7821,6 +8384,9 @@ impl NativeWinWasm {
 			|| self.profile_menu.open
 			|| self.active_file_dialog.is_some()
 			|| self.active_font_dialog.is_some()
+			|| self.alt_tab_state.is_some()
+			|| self.shutdown_dialog_open
+			|| self.find_replace_dialog.is_some()
 	}
 
 	pub fn cursor_code(&self) -> u32 {
@@ -8482,9 +9048,47 @@ impl NativeWinWasm {
 			}
 		}
 
-		// Authentic Windows menu bar hover-switch tracking: once ANY top-level menu is open,
-		// hovering another menu header in that window immediately switches the dropdown.
+		// Authentic Windows menu bar hover-switch tracking and context menu submenu hover tracking.
 		if !left_pressed && !right_pressed {
+			if let Some(cm) = self.context_menu.as_mut() {
+				let tb_h = taskbar_height_for(self.edition);
+				let usable_h = (self.height as i32 - tb_h).max(1);
+				let sub_rect = cm.submenu_rect(self.width as i32, usable_h);
+				if let Some(sr) = sub_rect {
+					if rect_contains(sr, self.pointer_x, self.pointer_y) {
+						if let Some(sub_idx) = cm.open_submenu {
+							let sub_len = cm.items.get(sub_idx).map(|i| i.submenu.len()).unwrap_or(0);
+							let row = ((self.pointer_y - sr.y - 4).max(0) / ContextMenuState::ITEM_H) as usize;
+							let next_sub = if row < sub_len { Some(row) } else { None };
+							if cm.sub_selected_item != next_sub {
+								cm.sub_selected_item = next_sub;
+								self.dirty = true;
+							}
+						}
+					}
+				}
+				let mr = cm.rect();
+				if rect_contains(mr, self.pointer_x, self.pointer_y) {
+					let row = ((self.pointer_y - mr.y - 4).max(0) / ContextMenuState::ITEM_H) as usize;
+					if row < cm.items.len() {
+						if cm.selected_item != Some(row) {
+							cm.selected_item = Some(row);
+							self.dirty = true;
+						}
+						if !cm.items[row].submenu.is_empty() && cm.items[row].enabled {
+							if cm.open_submenu != Some(row) {
+								cm.open_submenu = Some(row);
+								cm.sub_selected_item = None;
+								self.dirty = true;
+							}
+						} else if cm.open_submenu.is_some() {
+							cm.open_submenu = None;
+							cm.sub_selected_item = None;
+							self.dirty = true;
+						}
+					}
+				}
+			}
 			if let Some(mb) = self.open_menubar {
 				if let Some(win) = self.windows.iter().find(|w| w.id == mb.win_id && !w.minimized) {
 					let bounds = self.effective_bounds(win);
@@ -8548,6 +9152,12 @@ impl NativeWinWasm {
 					let sr = self.start_button_rect(tb_y, tb_h);
 					rect_contains(sr, px, py)
 				};
+				let tray = self.tray_metrics(tb_y, tb_h);
+				let tray_hit = !start_hit
+					&& (rect_contains(tray.clock, px, py)
+						|| rect_contains(tray.volume, px, py)
+						|| rect_contains(tray.network, px, py)
+						|| rect_contains(tray.well, px, py));
 				let target = if start_hit {
 					ContextMenuTarget::StartButton
 				} else {
@@ -8558,18 +9168,43 @@ impl NativeWinWasm {
 					self.dirty = true;
 					return true;
 				}
+				let tb_props_label = match self.edition {
+					WindowsEdition::Win10 | WindowsEdition::Win11 => "Taskbar settings",
+					_ => "Properties",
+				};
 				let items = if start_hit {
 					vec![
-						ContextMenuItem { label: "Task Manager", action: ContextAction::TaskbarTaskMgr, separator_before: false },
-						ContextMenuItem { label: "Properties", action: ContextAction::TaskbarProperties, separator_before: true },
-						ContextMenuItem { label: "Show the Desktop", action: ContextAction::TaskbarShowDesktop, separator_before: true },
+						ContextMenuItem::item("&Open", ContextAction::StartOpen),
+						ContextMenuItem::item("&Explore", ContextAction::StartExplore),
+						ContextMenuItem::item("&Search...", ContextAction::StartSearch),
+						ContextMenuItem::item("&Run...", ContextAction::StartRun).sep(),
+						ContextMenuItem::item("Task Manager", ContextAction::TaskbarTaskMgr).sep(),
+						ContextMenuItem::item("Sh&ut Down...", ContextAction::StartShutDown).sep(),
+						ContextMenuItem::item("&Desktop", ContextAction::TaskbarShowDesktop).sep(),
+					]
+				} else if tray_hit {
+					vec![
+						ContextMenuItem::item("Adjust &date/time", ContextAction::TrayAdjustDateTime),
+						ContextMenuItem::item("Open &Volume Mixer", ContextAction::TrayVolumeMixer),
+						ContextMenuItem::item("Open &Network Settings", ContextAction::TrayNetworkSettings),
+						ContextMenuItem::item("Task Manager", ContextAction::TaskbarTaskMgr).sep(),
+						ContextMenuItem::item("&Lock the taskbar", ContextAction::TaskbarLockToggle)
+							.with_checked(self.taskbar_locked)
+							.sep(),
+						ContextMenuItem::item(tb_props_label, ContextAction::TaskbarProperties),
 					]
 				} else {
 					vec![
-						ContextMenuItem { label: "Task Manager", action: ContextAction::TaskbarTaskMgr, separator_before: false },
-						ContextMenuItem { label: "Show the Desktop", action: ContextAction::TaskbarShowDesktop, separator_before: false },
-						ContextMenuItem { label: "Cascade Windows", action: ContextAction::TaskbarCascade, separator_before: false },
-						ContextMenuItem { label: "Properties", action: ContextAction::TaskbarProperties, separator_before: true },
+						ContextMenuItem::item("&Cascade windows", ContextAction::TaskbarCascade),
+						ContextMenuItem::item("Tile windows &horizontally", ContextAction::TaskbarTileHorizontal),
+						ContextMenuItem::item("Tile windows &vertically", ContextAction::TaskbarTileVertical),
+						ContextMenuItem::item("&Show the desktop", ContextAction::TaskbarShowDesktop).sep(),
+						ContextMenuItem::item("&Minimize all windows", ContextAction::TaskbarMinimizeAll),
+						ContextMenuItem::item("Task Manager", ContextAction::TaskbarTaskMgr).sep(),
+						ContextMenuItem::item("&Lock the taskbar", ContextAction::TaskbarLockToggle)
+							.with_checked(self.taskbar_locked)
+							.sep(),
+						ContextMenuItem::item(tb_props_label, ContextAction::TaskbarProperties),
 					]
 				};
 				self.open_context_menu(px, py, None, items);
@@ -8610,12 +9245,7 @@ impl NativeWinWasm {
 						self.dirty = true;
 						return true;
 					}
-					let items = vec![
-						ContextMenuItem { label: "Minimize", action: ContextAction::WindowMinimize, separator_before: false },
-						ContextMenuItem { label: "Maximize / Restore", action: ContextAction::WindowMaximize, separator_before: false },
-						ContextMenuItem { label: "Close", action: ContextAction::WindowClose, separator_before: true },
-					];
-					self.open_context_menu(px, py, Some(win_id), items);
+					self.open_system_menu(win_id, px, py);
 					return true;
 				}
 
@@ -8729,54 +9359,83 @@ impl NativeWinWasm {
 				}
 
 				let items = match app {
-					WasmAppKind::Explorer => vec![
-						ContextMenuItem { label: "Open", action: ContextAction::ExplorerOpen, separator_before: false },
-						ContextMenuItem { label: "Cut", action: ContextAction::ExplorerCut, separator_before: true },
-						ContextMenuItem { label: "Copy", action: ContextAction::ExplorerCopy, separator_before: false },
-						ContextMenuItem { label: "Paste", action: ContextAction::ExplorerPaste, separator_before: false },
-						ContextMenuItem { label: "New Folder", action: ContextAction::ExplorerNewFolder, separator_before: true },
-						ContextMenuItem { label: "Delete", action: ContextAction::ExplorerDelete, separator_before: false },
-						ContextMenuItem { label: "Refresh", action: ContextAction::ExplorerRefresh, separator_before: true },
-						ContextMenuItem { label: "Properties", action: ContextAction::ExplorerProperties, separator_before: false },
-					],
-					WasmAppKind::Notepad | WasmAppKind::WordPad => vec![
-						ContextMenuItem { label: "Undo", action: ContextAction::EditUndo, separator_before: false },
-						ContextMenuItem { label: "Cut", action: ContextAction::EditCut, separator_before: true },
-						ContextMenuItem { label: "Copy", action: ContextAction::EditCopy, separator_before: false },
-						ContextMenuItem { label: "Paste", action: ContextAction::EditPaste, separator_before: false },
-						ContextMenuItem { label: "Delete", action: ContextAction::EditDelete, separator_before: false },
-						ContextMenuItem { label: "Select All", action: ContextAction::EditSelectAll, separator_before: true },
-					],
-					WasmAppKind::TaskManager => {
+					WasmAppKind::Explorer => {
+						let can_paste = self.explorer_clipboard.is_some();
 						if matches!(target, ContextMenuTarget::ExplorerItem { .. }) {
 							vec![
-								ContextMenuItem { label: "End Process", action: ContextAction::TaskMgrEndProcess, separator_before: false },
-								ContextMenuItem { label: "End Process Tree", action: ContextAction::TaskMgrEndProcessTree, separator_before: false },
-								ContextMenuItem { label: "Set Priority", action: ContextAction::TaskMgrSetPriority, separator_before: true },
-								ContextMenuItem { label: "Go to Service(s)", action: ContextAction::TaskMgrGoToServices, separator_before: false },
-								ContextMenuItem { label: "Properties", action: ContextAction::TaskMgrProperties, separator_before: true },
+								ContextMenuItem::item("Open", ContextAction::ExplorerOpen),
+								ContextMenuItem::item("Cut", ContextAction::ExplorerCut).sep(),
+								ContextMenuItem::item("Copy", ContextAction::ExplorerCopy),
+								ContextMenuItem::item("Paste", ContextAction::ExplorerPaste).with_enabled(can_paste),
+								ContextMenuItem::item("Delete", ContextAction::ExplorerDelete).sep(),
+								ContextMenuItem::item("Rename", ContextAction::ExplorerRename),
+								ContextMenuItem::item("Properties", ContextAction::ExplorerProperties).sep(),
 							]
 						} else {
 							vec![
-								ContextMenuItem { label: "New Task (Run...)", action: ContextAction::TaskMgrNewTask, separator_before: false },
-								ContextMenuItem { label: "Refresh Now", action: ContextAction::TaskMgrRefresh, separator_before: false },
-								ContextMenuItem { label: "Always On Top", action: ContextAction::TaskMgrAlwaysOnTop, separator_before: false },
+								ContextMenuItem::item("Open", ContextAction::ExplorerOpen),
+								ContextMenuItem::item("Cut", ContextAction::ExplorerCut).sep(),
+								ContextMenuItem::item("Copy", ContextAction::ExplorerCopy),
+								ContextMenuItem::item("Paste", ContextAction::ExplorerPaste).with_enabled(can_paste),
+								ContextMenuItem::item("New Folder", ContextAction::ExplorerNewFolder).sep(),
+								ContextMenuItem::item("Delete", ContextAction::ExplorerDelete),
+								ContextMenuItem::item("Rename", ContextAction::ExplorerRename),
+								ContextMenuItem::item("Refresh", ContextAction::ExplorerRefresh).sep(),
+								ContextMenuItem::item("Properties", ContextAction::ExplorerProperties),
+							]
+						}
+					}
+					WasmAppKind::Notepad | WasmAppKind::WordPad => {
+						let (can_undo, has_text) = self
+							.windows
+							.last()
+							.map(|w| {
+								let undo = !w.undo_stack.is_empty()
+									|| (w.app == WasmAppKind::WordPad && !w.wordpad.undo_stack.is_empty());
+								let text = w.select_all || w.lines.iter().any(|l| !l.is_empty());
+								(undo, text)
+							})
+							.unwrap_or((false, false));
+						let has_clip = !self.clipboard.is_empty();
+						vec![
+							ContextMenuItem::item("&Undo\tCtrl+Z", ContextAction::EditUndo).with_enabled(can_undo),
+							ContextMenuItem::item("Cu&t\tCtrl+X", ContextAction::EditCut).sep().with_enabled(has_text),
+							ContextMenuItem::item("&Copy\tCtrl+C", ContextAction::EditCopy).with_enabled(has_text),
+							ContextMenuItem::item("&Paste\tCtrl+V", ContextAction::EditPaste).with_enabled(has_clip),
+							ContextMenuItem::item("&Delete\tDel", ContextAction::EditDelete).with_enabled(has_text),
+							ContextMenuItem::item("Select &All\tCtrl+A", ContextAction::EditSelectAll).sep().with_enabled(has_text),
+						]
+					}
+					WasmAppKind::TaskManager => {
+						if matches!(target, ContextMenuTarget::ExplorerItem { .. }) {
+							vec![
+								ContextMenuItem::item("End Process", ContextAction::TaskMgrEndProcess),
+								ContextMenuItem::item("End Process Tree", ContextAction::TaskMgrEndProcessTree),
+								ContextMenuItem::item("Set Priority", ContextAction::TaskMgrSetPriority).sep(),
+								ContextMenuItem::item("Go to Service(s)", ContextAction::TaskMgrGoToServices),
+								ContextMenuItem::item("Properties", ContextAction::TaskMgrProperties).sep(),
+							]
+						} else {
+							vec![
+								ContextMenuItem::item("New Task (Run...)", ContextAction::TaskMgrNewTask),
+								ContextMenuItem::item("Refresh Now", ContextAction::TaskMgrRefresh),
+								ContextMenuItem::item("Always On Top", ContextAction::TaskMgrAlwaysOnTop),
 							]
 						}
 					}
 					WasmAppKind::RegEdit => vec![
-						ContextMenuItem { label: "New Key", action: ContextAction::RegNewKey, separator_before: false },
-						ContextMenuItem { label: "New String Value", action: ContextAction::RegNewStringValue, separator_before: false },
-						ContextMenuItem { label: "New DWORD Value", action: ContextAction::RegNewDwordValue, separator_before: false },
-						ContextMenuItem { label: "Modify...", action: ContextAction::RegModifyValue, separator_before: true },
-						ContextMenuItem { label: "Rename", action: ContextAction::RegRename, separator_before: false },
-						ContextMenuItem { label: "Delete", action: ContextAction::RegDelete, separator_before: false },
-						ContextMenuItem { label: "Find... (Ctrl+F)", action: ContextAction::RegFind, separator_before: true },
+						ContextMenuItem::item("New Key", ContextAction::RegNewKey),
+						ContextMenuItem::item("New String Value", ContextAction::RegNewStringValue),
+						ContextMenuItem::item("New DWORD Value", ContextAction::RegNewDwordValue),
+						ContextMenuItem::item("Modify...", ContextAction::RegModifyValue).sep(),
+						ContextMenuItem::item("Rename", ContextAction::RegRename),
+						ContextMenuItem::item("Delete", ContextAction::RegDelete),
+						ContextMenuItem::item("Find...\tCtrl+F", ContextAction::RegFind).sep(),
 					],
 					WasmAppKind::CmdPrompt | WasmAppKind::PowerShell => vec![
-						ContextMenuItem { label: "Paste", action: ContextAction::CmdPaste, separator_before: false },
-						ContextMenuItem { label: "Clear Screen", action: ContextAction::CmdClear, separator_before: false },
-						ContextMenuItem { label: "Close", action: ContextAction::WindowClose, separator_before: true },
+						ContextMenuItem::item("&Paste", ContextAction::CmdPaste).with_enabled(!self.clipboard.is_empty()),
+						ContextMenuItem::item("Clear Screen", ContextAction::CmdClear),
+						ContextMenuItem::item("&Close\tAlt+F4", ContextAction::WindowClose).sep(),
 					],
 					_ => {
 						self.context_menu = None;
@@ -8816,21 +9475,9 @@ impl NativeWinWasm {
 					return true;
 				}
 				let items = vec![
-					ContextMenuItem {
-						label: "Open",
-						action: ContextAction::DesktopIconOpen(icon_idx),
-						separator_before: false,
-					},
-					ContextMenuItem {
-						label: "Rename",
-						action: ContextAction::DesktopIconRename(icon_idx),
-						separator_before: true,
-					},
-					ContextMenuItem {
-						label: prop_label,
-						action: ContextAction::DesktopProperties,
-						separator_before: true,
-					},
+					ContextMenuItem::item("Open", ContextAction::DesktopIconOpen(icon_idx)),
+					ContextMenuItem::item("Rename", ContextAction::DesktopIconRename(icon_idx)).sep(),
+					ContextMenuItem::item(prop_label, ContextAction::DesktopProperties).sep(),
 				];
 				self.open_context_menu(px, py, None, items);
 				return true;
@@ -8841,12 +9488,36 @@ impl NativeWinWasm {
 				self.dirty = true;
 				return true;
 			}
+			let view_sub = vec![
+				ContextMenuItem::item("&Large icons", ContextAction::DesktopViewSize(2))
+					.with_radio(self.desktop_icon_size == 2),
+				ContextMenuItem::item("&Medium icons", ContextAction::DesktopViewSize(1))
+					.with_radio(self.desktop_icon_size == 1),
+				ContextMenuItem::item("&Small icons", ContextAction::DesktopViewSize(0))
+					.with_radio(self.desktop_icon_size == 0),
+			];
+			let sort_sub = vec![
+				ContextMenuItem::item("&Name", ContextAction::DesktopSortBy(0))
+					.with_radio(self.desktop_sort_mode == 0),
+				ContextMenuItem::item("&Size", ContextAction::DesktopSortBy(1))
+					.with_radio(self.desktop_sort_mode == 1),
+				ContextMenuItem::item("&Item type", ContextAction::DesktopSortBy(2))
+					.with_radio(self.desktop_sort_mode == 2),
+				ContextMenuItem::item("&Date modified", ContextAction::DesktopSortBy(3))
+					.with_radio(self.desktop_sort_mode == 3),
+			];
+			let new_sub = vec![
+				ContextMenuItem::item("&Folder", ContextAction::DesktopNewFolder),
+				ContextMenuItem::item("&Text Document", ContextAction::DesktopNewTextDoc),
+				ContextMenuItem::item("&Shortcut", ContextAction::DesktopNewShortcut),
+			];
 			let items = vec![
-				ContextMenuItem { label: "View", action: ContextAction::DesktopView, separator_before: false },
-				ContextMenuItem { label: "Sort by", action: ContextAction::DesktopSort, separator_before: false },
-				ContextMenuItem { label: "Refresh", action: ContextAction::DesktopRefresh, separator_before: false },
-				ContextMenuItem { label: "New Folder", action: ContextAction::DesktopNewFolder, separator_before: true },
-				ContextMenuItem { label: prop_label, action: ContextAction::DesktopProperties, separator_before: true },
+				ContextMenuItem::item("View", ContextAction::DesktopView).with_submenu(view_sub),
+				ContextMenuItem::item("Sort by", ContextAction::DesktopSort).with_submenu(sort_sub),
+				ContextMenuItem::item("Refresh", ContextAction::DesktopRefresh),
+				ContextMenuItem::item("New", ContextAction::DesktopNewFolder).sep().with_submenu(new_sub),
+				ContextMenuItem::item("Display settings", ContextAction::DesktopDisplaySettings).sep(),
+				ContextMenuItem::item(prop_label, ContextAction::DesktopProperties),
 			];
 			self.open_context_menu(px, py, None, items);
 			return true;
@@ -8977,6 +9648,74 @@ impl NativeWinWasm {
 		}
 
 		if left_pressed {
+			if self.shutdown_dialog_open {
+				let dw = 320;
+				let dh = 156;
+				let dx = ((self.width as i32 - dw) / 2).max(8);
+				let dy = ((self.height as i32 - dh) / 2).max(8);
+				let ok_r = Rect::new(dx + dw - 164, dy + dh - 34, 72, 24);
+				let cancel_r = Rect::new(dx + dw - 84, dy + dh - 34, 72, 24);
+				let close_r = Rect::new(dx + dw - 24, dy + 4, 18, 18);
+				if rect_contains(ok_r, self.pointer_x, self.pointer_y) {
+					self.shutdown_dialog_open = false;
+					self.windows.clear();
+					self.active_win_id = None;
+					self.dirty = true;
+					return true;
+				}
+				if rect_contains(cancel_r, self.pointer_x, self.pointer_y)
+					|| rect_contains(close_r, self.pointer_x, self.pointer_y)
+				{
+					self.shutdown_dialog_open = false;
+					self.dirty = true;
+					return true;
+				}
+				return true;
+			}
+
+			if let Some(dlg) = self.find_replace_dialog.clone() {
+				let dw = 340;
+				let dh = if dlg.replace_mode { 148 } else { 114 };
+				let dx = ((self.width as i32 - dw) / 2).max(8);
+				let dy = ((self.height as i32 - dh) / 2).max(8);
+				let close_r = Rect::new(dx + dw - 24, dy + 4, 18, 18);
+				let find_btn = Rect::new(dx + dw - 86, dy + 34, 76, 22);
+				let repl_btn = Rect::new(dx + dw - 86, dy + 62, 76, 22);
+				let cancel_btn = Rect::new(dx + dw - 86, dy + dh - 30, 76, 22);
+				let find_field = Rect::new(dx + 76, dy + 34, dw - 170, 22);
+				let repl_field = Rect::new(dx + 76, dy + 62, dw - 170, 22);
+				if rect_contains(close_r, self.pointer_x, self.pointer_y)
+					|| rect_contains(cancel_btn, self.pointer_x, self.pointer_y)
+				{
+					self.find_replace_dialog = None;
+					self.dirty = true;
+					return true;
+				}
+				if rect_contains(find_btn, self.pointer_x, self.pointer_y) {
+					self.execute_find_next();
+					return true;
+				}
+				if dlg.replace_mode && rect_contains(repl_btn, self.pointer_x, self.pointer_y) {
+					self.execute_replace_current();
+					return true;
+				}
+				if rect_contains(find_field, self.pointer_x, self.pointer_y) {
+					if let Some(d) = self.find_replace_dialog.as_mut() {
+						d.active_field = 0;
+					}
+					self.dirty = true;
+					return true;
+				}
+				if dlg.replace_mode && rect_contains(repl_field, self.pointer_x, self.pointer_y) {
+					if let Some(d) = self.find_replace_dialog.as_mut() {
+						d.active_field = 1;
+					}
+					self.dirty = true;
+					return true;
+				}
+				return true;
+			}
+
 			if let Some(mb) = self.open_menubar {
 				if let Some(win) = self.windows.iter().find(|w| w.id == mb.win_id && !w.minimized).cloned() {
 					let bounds = self.effective_bounds(&win);
@@ -8986,10 +9725,16 @@ impl NativeWinWasm {
 						if rect_contains(drop_r, self.pointer_x, self.pointer_y) {
 							let items = window_menubar_items(&win, mb.menu_idx, self.edition);
 							let idx = ((self.pointer_y - drop_r.y - 4).max(0) / ContextMenuState::ITEM_H) as usize;
-							self.open_menubar = None;
-							self.dirty = true;
 							if let Some(item) = items.get(idx) {
+								if !item.enabled {
+									return true;
+								}
+								self.open_menubar = None;
+								self.dirty = true;
 								self.execute_context_action(item.action, Some(mb.win_id));
+							} else {
+								self.open_menubar = None;
+								self.dirty = true;
 							}
 							return true;
 						}
@@ -9038,11 +9783,29 @@ impl NativeWinWasm {
 				}
 			}
 
-			if let Some(cm) = self.context_menu.clone() {
+			if let Some(mut cm) = self.context_menu.clone() {
+				let tb_h = taskbar_height_for(self.edition);
+				let usable_h = (self.height as i32 - tb_h).max(1);
+				// Check open submenu hit first (works across all editions).
+				if let Some(sub_r) = cm.submenu_rect(self.width as i32, usable_h) {
+					if rect_contains(sub_r, self.pointer_x, self.pointer_y) {
+						if let Some(parent_idx) = cm.open_submenu {
+							let sub_idx = ((self.pointer_y - sub_r.y - 4).max(0) / ContextMenuState::ITEM_H) as usize;
+							if let Some(sub_item) = cm.items.get(parent_idx).and_then(|p| p.submenu.get(sub_idx)) {
+								if !sub_item.enabled {
+									return true;
+								}
+								self.context_menu = None;
+								self.dirty = true;
+								self.execute_context_action(sub_item.action, cm.target_win_id);
+								return true;
+							}
+						}
+					}
+				}
 				self.context_menu = None;
 				self.dirty = true;
 				if let Some(era) = modern_menu_era_for(self.edition) {
-					let usable_h = (self.height as i32 - taskbar_height_for(self.edition)).max(1);
 					let mut modern_cm = build_modern_context_menu(
 						&cm,
 						era,
@@ -9051,9 +9814,29 @@ impl NativeWinWasm {
 						(self.pointer_x, self.pointer_y),
 					);
 					match modern_cm.on_mouse_down(self.pointer_x, self.pointer_y) {
+						ModernMenuEvent::Invoked { command_id, .. } if command_id >= 1000 => {
+							let p_idx = ((command_id - 1000) / 32) as usize;
+							let c_idx = ((command_id - 1000) % 32) as usize;
+							if let Some(sub_item) = cm.items.get(p_idx).and_then(|p| p.submenu.get(c_idx)) {
+								if sub_item.enabled {
+									self.execute_context_action(sub_item.action, cm.target_win_id);
+								}
+							}
+							return true;
+						}
 						ModernMenuEvent::Invoked { command_id, .. } if command_id >= 100 => {
 							let idx = (command_id - 100) as usize;
 							if let Some(item) = cm.items.get(idx) {
+								if !item.enabled {
+									self.context_menu = Some(cm);
+									return true;
+								}
+								if !item.submenu.is_empty() {
+									cm.open_submenu = Some(idx);
+									cm.selected_item = Some(idx);
+									self.context_menu = Some(cm);
+									return true;
+								}
 								self.execute_context_action(item.action, cm.target_win_id);
 							}
 							return true;
@@ -9083,6 +9866,16 @@ impl NativeWinWasm {
 					if rect_contains(r, self.pointer_x, self.pointer_y) {
 						let idx = ((self.pointer_y - r.y - 4).max(0) / ContextMenuState::ITEM_H) as usize;
 						if let Some(item) = cm.items.get(idx) {
+							if !item.enabled {
+								self.context_menu = Some(cm);
+								return true;
+							}
+							if !item.submenu.is_empty() {
+								cm.open_submenu = Some(idx);
+								cm.selected_item = Some(idx);
+								self.context_menu = Some(cm);
+								return true;
+							}
 							self.execute_context_action(item.action, cm.target_win_id);
 						}
 						return true;
@@ -9892,6 +10685,7 @@ impl NativeWinWasm {
 				}
 				let title_rect = Rect::new(bounds.x, bounds.y, bounds.w, metrics.titlebar_height);
 				if rect_contains(title_rect, self.pointer_x, self.pointer_y) {
+					let sys_icon_rect = Rect::new(bounds.x + 4, bounds.y + 2, 20, (metrics.titlebar_height - 2).max(16));
 					let is_double = self
 						.last_titlebar_click
 						.map(|(prev_id, prev_ms, prev_x, prev_y)| {
@@ -9901,6 +10695,21 @@ impl NativeWinWasm {
 								&& (self.pointer_y - prev_y).abs() <= 6
 						})
 						.unwrap_or(false);
+					if rect_contains(sys_icon_rect, self.pointer_x, self.pointer_y) {
+						self.windows.push(win);
+						self.active_win_id = Some(id);
+						if is_double {
+							self.last_titlebar_click = None;
+							self.context_menu = None;
+							self.close_window_by_id(id);
+							self.active_win_id = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
+							self.dirty = true;
+						} else {
+							self.last_titlebar_click = Some((id, self.elapsed_ms, self.pointer_x, self.pointer_y));
+							self.open_system_menu(id, bounds.x + 4, bounds.y + metrics.titlebar_height);
+						}
+						return true;
+					}
 					if is_double {
 						self.last_titlebar_click = None;
 						self.dragging = None;
@@ -10221,11 +11030,10 @@ impl NativeWinWasm {
 								cr.x + r.x,
 								cr.y + r.y + r.h,
 								Some(win_id),
-								vec![ContextMenuItem {
-									label: "Folder Options...",
-									action: ContextAction::ExplorerFolderOptions,
-									separator_before: false,
-								}],
+								vec![ContextMenuItem::item(
+									"Folder Options...",
+									ContextAction::ExplorerFolderOptions,
+								)],
 							);
 						} else if lower == "c:" {
 							self.set_explorer_loc(pos, ExplorerLoc::DriveC, true);
@@ -10361,16 +11169,8 @@ impl NativeWinWasm {
 							cr.y + 20,
 							Some(win_id),
 							vec![
-								ContextMenuItem {
-									label: if !sci { "* Standard" } else { "  Standard" },
-									action: ContextAction::CalcStandard,
-									separator_before: false,
-								},
-								ContextMenuItem {
-									label: if sci { "* Scientific" } else { "  Scientific" },
-									action: ContextAction::CalcScientific,
-									separator_before: false,
-								},
+								ContextMenuItem::item("&Standard", ContextAction::CalcStandard).with_radio(!sci),
+								ContextMenuItem::item("&Scientific", ContextAction::CalcScientific).with_radio(sci),
 							],
 						);
 					}
@@ -10449,11 +11249,7 @@ impl NativeWinWasm {
 							cr.x + 4,
 							cr.y + layout.menu_or_tab_rect.bottom(),
 							Some(win_id),
-							vec![ContextMenuItem {
-								label: "New",
-								action: ContextAction::PaintNew,
-								separator_before: false,
-							}],
+							vec![ContextMenuItem::item("&New\tCtrl+N", ContextAction::PaintNew)],
 						);
 					} else if rx < 74 {
 						self.open_context_menu(
@@ -10461,16 +11257,8 @@ impl NativeWinWasm {
 							cr.y + layout.menu_or_tab_rect.bottom(),
 							Some(win_id),
 							vec![
-								ContextMenuItem {
-									label: "Undo (Ctrl+Z)",
-									action: ContextAction::PaintUndo,
-									separator_before: false,
-								},
-								ContextMenuItem {
-									label: "Clear Selection",
-									action: ContextAction::PaintClearSelection,
-									separator_before: true,
-								},
+								ContextMenuItem::item("&Undo\tCtrl+Z", ContextAction::PaintUndo),
+								ContextMenuItem::item("Clear Selection", ContextAction::PaintClearSelection).sep(),
 							],
 						);
 					} else if rx < 122 {
@@ -10479,26 +11267,10 @@ impl NativeWinWasm {
 							cr.y + layout.menu_or_tab_rect.bottom(),
 							Some(win_id),
 							vec![
-								ContextMenuItem {
-									label: "Flip Horizontal",
-									action: ContextAction::PaintFlipH,
-									separator_before: false,
-								},
-								ContextMenuItem {
-									label: "Flip Vertical",
-									action: ContextAction::PaintFlipV,
-									separator_before: false,
-								},
-								ContextMenuItem {
-									label: "Invert Colors",
-									action: ContextAction::PaintInvert,
-									separator_before: true,
-								},
-								ContextMenuItem {
-									label: "Clear Image",
-									action: ContextAction::PaintClear,
-									separator_before: false,
-								},
+								ContextMenuItem::item("Flip &Horizontal", ContextAction::PaintFlipH),
+								ContextMenuItem::item("Flip &Vertical", ContextAction::PaintFlipV),
+								ContextMenuItem::item("&Invert Colors", ContextAction::PaintInvert).sep(),
+								ContextMenuItem::item("&Clear Image", ContextAction::PaintClear),
 							],
 						);
 					} else if rx < 176 {
@@ -10507,16 +11279,8 @@ impl NativeWinWasm {
 							cr.y + layout.menu_or_tab_rect.bottom(),
 							Some(win_id),
 							vec![
-								ContextMenuItem {
-									label: "Swap Fg/Bg Colors",
-									action: ContextAction::PaintSwapColors,
-									separator_before: false,
-								},
-								ContextMenuItem {
-									label: "Reset Palette",
-									action: ContextAction::PaintResetPalette,
-									separator_before: false,
-								},
+								ContextMenuItem::item("Swap Fg/Bg Colors", ContextAction::PaintSwapColors),
+								ContextMenuItem::item("Reset Palette", ContextAction::PaintResetPalette),
 							],
 						);
 					}
@@ -11466,6 +12230,20 @@ impl NativeWinWasm {
 		}
 		if code == 0x38 {
 			self.alt_held = pressed;
+			if !pressed {
+				if let Some(st) = self.alt_tab_state.take() {
+					if let Some(&target_id) = st.window_ids.get(st.selected_idx) {
+						if let Some(pos) = self.windows.iter().position(|w| w.id == target_id) {
+							let mut win = self.windows.remove(pos);
+							win.minimized = false;
+							self.windows.push(win);
+							self.active_win_id = Some(target_id);
+						}
+					}
+					self.dirty = true;
+					return true;
+				}
+			}
 			return false;
 		}
 		if scancode == 0xE05B || scancode == 0xE05C || code == 0x5B || code == 0x5C {
@@ -11475,6 +12253,8 @@ impl NativeWinWasm {
 				self.close_start_menu();
 				self.set_start_open(next);
 				self.context_menu = None;
+				self.open_menubar = None;
+				self.alt_tab_state = None;
 				self.active_flyout = TrayFlyout::None;
 				self.dirty = true;
 				return true;
@@ -11550,24 +12330,195 @@ impl NativeWinWasm {
 			return true;
 		}
 
-		if self.alt_held && code == 0x3E {
+		if self.shutdown_dialog_open {
+			match code {
+				0x01 => {
+					self.shutdown_dialog_open = false;
+					self.dirty = true;
+					return true;
+				}
+				0x1C => {
+					self.shutdown_dialog_open = false;
+					self.windows.clear();
+					self.active_win_id = None;
+					self.dirty = true;
+					return true;
+				}
+				_ => return true,
+			}
+		}
+
+		if self.find_replace_dialog.is_some() {
+			match code {
+				0x01 => {
+					self.find_replace_dialog = None;
+					self.dirty = true;
+					return true;
+				}
+				0x0F => {
+					if let Some(d) = self.find_replace_dialog.as_mut() {
+						if d.replace_mode {
+							d.active_field = if d.active_field == 0 { 1 } else { 0 };
+						}
+					}
+					self.dirty = true;
+					return true;
+				}
+				0x1C => {
+					let is_replace = self
+						.find_replace_dialog
+						.as_ref()
+						.map(|d| d.replace_mode && d.active_field == 1)
+						.unwrap_or(false);
+					if is_replace {
+						self.execute_replace_current();
+					} else {
+						self.execute_find_next();
+					}
+					return true;
+				}
+				0x0E => {
+					if let Some(d) = self.find_replace_dialog.as_mut() {
+						if d.active_field == 1 && d.replace_mode {
+							d.replace_text.pop();
+						} else {
+							d.find_query.pop();
+						}
+					}
+					self.dirty = true;
+					return true;
+				}
+				_ => {
+					if !self.ctrl_held && !self.alt_held {
+						if let Some(ch) = scancode_to_ascii(code as u8, self.shift_held) {
+							if let Some(d) = self.find_replace_dialog.as_mut() {
+								if d.active_field == 1 && d.replace_mode {
+									d.replace_text.push(ch);
+								} else {
+									d.find_query.push(ch);
+								}
+							}
+							self.dirty = true;
+							return true;
+						}
+					}
+					return true;
+				}
+			}
+		}
+
+		if self.alt_held && code == 0x0F {
+			// Alt+Tab window switcher overlay.
+			if let Some(st) = self.alt_tab_state.as_mut() {
+				if !st.window_ids.is_empty() {
+					let len = st.window_ids.len();
+					st.selected_idx = if self.shift_held {
+						if st.selected_idx == 0 { len - 1 } else { st.selected_idx - 1 }
+					} else {
+						(st.selected_idx + 1) % len
+					};
+				}
+			} else {
+				let ids: Vec<u32> = self.windows.iter().rev().map(|w| w.id).collect();
+				if !ids.is_empty() {
+					let sel = if ids.len() > 1 {
+						if self.shift_held { ids.len() - 1 } else { 1 }
+					} else {
+						0
+					};
+					self.alt_tab_state = Some(AltTabState {
+						window_ids: ids,
+						selected_idx: sel,
+					});
+				}
+			}
+			self.context_menu = None;
+			self.open_menubar = None;
+			self.close_start_menu();
+			self.dirty = true;
+			return true;
+		}
+
+		if self.alt_held && code == 0x39 {
+			// Alt+Space: open active window System Menu.
 			if let Some(active_id) = self.active_win_id {
-				self.close_window_by_id(active_id);
-				self.active_win_id = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
-				self.dirty = true;
-				return true;
+				if let Some(win) = self.windows.iter().find(|w| w.id == active_id && !w.minimized).cloned() {
+					let bounds = self.effective_bounds(&win);
+					let metrics = self.window_chrome_metrics(bounds, win.maximized);
+					self.open_menubar = None;
+					self.open_system_menu(active_id, bounds.x + 4, bounds.y + metrics.titlebar_height);
+					return true;
+				}
 			}
 			return false;
 		}
 
-		if code == 0x01 {
+		if self.alt_held && code == 0x3E {
+			// Alt+F4: close active window, or open Shut Down dialog if no window is active.
+			if let Some(active_id) = self.active_win_id {
+				if self.windows.iter().any(|w| w.id == active_id && !w.minimized) {
+					self.close_window_by_id(active_id);
+					if self.open_menubar.map(|m| m.win_id == active_id).unwrap_or(false) {
+						self.open_menubar = None;
+					}
+					self.context_menu = None;
+					self.active_win_id = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
+					self.dirty = true;
+					return true;
+				}
+			}
+			self.shutdown_dialog_open = true;
+			self.context_menu = None;
+			self.open_menubar = None;
+			self.close_start_menu();
+			self.dirty = true;
+			return true;
+		}
+
+		if code == 0x44 && !self.ctrl_held && !self.alt_held && !self.win_held {
+			// F10: toggle/activate active window's menu bar.
 			if self.open_menubar.is_some() {
 				self.open_menubar = None;
 				self.dirty = true;
 				return true;
 			}
-			if self.context_menu.is_some() {
-				self.context_menu = None;
+			if let Some(active_id) = self.active_win_id {
+				if let Some(win) = self.windows.iter().find(|w| w.id == active_id && !w.minimized) {
+					if window_menubar_height(win.app, self.edition) > 0
+						&& !window_menubar_headers(win.app, self.edition).is_empty()
+					{
+						self.context_menu = None;
+						self.close_start_menu();
+						self.open_menubar = Some(MenuBarOpenState {
+							win_id: active_id,
+							menu_idx: 0,
+							selected_item: Some(0),
+						});
+						self.dirty = true;
+						return true;
+					}
+				}
+			}
+		}
+
+		if code == 0x01 {
+			if self.alt_tab_state.is_some() {
+				self.alt_tab_state = None;
+				self.dirty = true;
+				return true;
+			}
+			if self.open_menubar.is_some() {
+				self.open_menubar = None;
+				self.dirty = true;
+				return true;
+			}
+			if let Some(cm) = self.context_menu.as_mut() {
+				if cm.open_submenu.is_some() {
+					cm.open_submenu = None;
+					cm.sub_selected_item = None;
+				} else {
+					self.context_menu = None;
+				}
 				self.dirty = true;
 				return true;
 			}
@@ -11620,6 +12571,139 @@ impl NativeWinWasm {
 				}
 			}
 			return false;
+		}
+
+		if let Some(mut cm) = self.context_menu.clone() {
+			match code {
+				0x48 => {
+					// Up arrow in context menu or open submenu.
+					if let Some(sub_idx) = cm.open_submenu {
+						let len = cm.items.get(sub_idx).map(|i| i.submenu.len()).unwrap_or(0);
+						if len > 0 {
+							cm.sub_selected_item = Some(match cm.sub_selected_item {
+								None | Some(0) => len - 1,
+								Some(i) => i - 1,
+							});
+						}
+					} else if !cm.items.is_empty() {
+						let len = cm.items.len();
+						cm.selected_item = Some(match cm.selected_item {
+							None | Some(0) => len - 1,
+							Some(i) => i - 1,
+						});
+					}
+					self.context_menu = Some(cm);
+					self.dirty = true;
+					return true;
+				}
+				0x50 => {
+					// Down arrow in context menu or open submenu.
+					if let Some(sub_idx) = cm.open_submenu {
+						let len = cm.items.get(sub_idx).map(|i| i.submenu.len()).unwrap_or(0);
+						if len > 0 {
+							cm.sub_selected_item = Some(match cm.sub_selected_item {
+								None => 0,
+								Some(i) => (i + 1) % len,
+							});
+						}
+					} else if !cm.items.is_empty() {
+						let len = cm.items.len();
+						cm.selected_item = Some(match cm.selected_item {
+							None => 0,
+							Some(i) => (i + 1) % len,
+						});
+					}
+					self.context_menu = Some(cm);
+					self.dirty = true;
+					return true;
+				}
+				0x4D => {
+					// Right arrow: open submenu if selected item has one.
+					if let Some(sel) = cm.selected_item {
+						if let Some(it) = cm.items.get(sel) {
+							if it.enabled && !it.submenu.is_empty() {
+								cm.open_submenu = Some(sel);
+								cm.sub_selected_item = Some(0);
+								self.context_menu = Some(cm);
+								self.dirty = true;
+							}
+						}
+					}
+					return true;
+				}
+				0x4B => {
+					// Left arrow: close submenu.
+					if cm.open_submenu.is_some() {
+						cm.open_submenu = None;
+						cm.sub_selected_item = None;
+						self.context_menu = Some(cm);
+						self.dirty = true;
+					}
+					return true;
+				}
+				0x1C => {
+					// Enter: invoke highlighted item (in submenu or main menu).
+					if let Some(sub_idx) = cm.open_submenu {
+						let c_idx = cm.sub_selected_item.unwrap_or(0);
+						if let Some(sub_item) = cm.items.get(sub_idx).and_then(|p| p.submenu.get(c_idx)) {
+							if sub_item.enabled {
+								self.context_menu = None;
+								self.dirty = true;
+								self.execute_context_action(sub_item.action, cm.target_win_id);
+							}
+						}
+						return true;
+					}
+					let idx = cm.selected_item.unwrap_or(0);
+					if let Some(item) = cm.items.get(idx) {
+						if !item.enabled {
+							return true;
+						}
+						if !item.submenu.is_empty() {
+							cm.open_submenu = Some(idx);
+							cm.sub_selected_item = Some(0);
+							self.context_menu = Some(cm);
+							self.dirty = true;
+							return true;
+						}
+						self.context_menu = None;
+						self.dirty = true;
+						self.execute_context_action(item.action, cm.target_win_id);
+					}
+					return true;
+				}
+				_ => {
+					// Mnemonic key dispatch (e.g. 'n' for Mi&nimize, 'x' for Ma&ximize, 'r' for &Restore, 'c' for &Close).
+					if !self.ctrl_held && !self.alt_held {
+						if let Some(ch) = scancode_to_ascii(code as u8, false) {
+							let target_ch = ch.to_ascii_lowercase();
+							let list = if let Some(sub_idx) = cm.open_submenu {
+								cm.items.get(sub_idx).map(|p| p.submenu.as_slice()).unwrap_or(&[])
+							} else {
+								cm.items.as_slice()
+							};
+							if let Some((idx, item)) = list.iter().enumerate().find(|(_, it)| {
+								it.enabled && menu_mnemonic_char(it.label) == Some(target_ch)
+							}) {
+								if !item.submenu.is_empty() && cm.open_submenu.is_none() {
+									cm.open_submenu = Some(idx);
+									cm.selected_item = Some(idx);
+									cm.sub_selected_item = Some(0);
+									self.context_menu = Some(cm);
+									self.dirty = true;
+								} else {
+									let action = item.action;
+									let win_id = cm.target_win_id;
+									self.context_menu = None;
+									self.dirty = true;
+									self.execute_context_action(action, win_id);
+								}
+								return true;
+							}
+						}
+					}
+				}
+			}
 		}
 
 		if let Some(mb) = self.open_menubar {
@@ -11689,10 +12773,15 @@ impl NativeWinWasm {
 						0x1C => {
 							// Enter: execute highlighted (or first) menu item
 							let idx = mb.selected_item.unwrap_or(0);
-							self.open_menubar = None;
-							self.dirty = true;
 							if let Some(item) = items.get(idx) {
-								self.execute_context_action(item.action, Some(mb.win_id));
+								if item.enabled {
+									self.open_menubar = None;
+									self.dirty = true;
+									self.execute_context_action(item.action, Some(mb.win_id));
+								}
+							} else {
+								self.open_menubar = None;
+								self.dirty = true;
 							}
 							return true;
 						}
@@ -11814,15 +12903,20 @@ impl NativeWinWasm {
 			}
 		}
 
-		let is_regedit_focused = self
+		let active_app = self
 			.active_win_id
 			.and_then(|id| self.windows.iter().find(|w| w.id == id && !w.minimized))
-			.map(|w| w.app == WasmAppKind::RegEdit)
-			.unwrap_or(false);
-		if code == 0x3C && !is_regedit_focused {
-			if let Some(idx) = self.desktop_icons.iter().position(|ic| ic.selected) {
-				self.begin_desktop_icon_rename(idx);
+			.map(|w| (w.id, w.app));
+		if code == 0x3C {
+			if let Some((active_id, WasmAppKind::Explorer)) = active_app {
+				self.begin_explorer_item_rename(active_id);
 				return true;
+			}
+			if !matches!(active_app, Some((_, WasmAppKind::RegEdit))) {
+				if let Some(idx) = self.desktop_icons.iter().position(|ic| ic.selected) {
+					self.begin_desktop_icon_rename(idx);
+					return true;
+				}
 			}
 		}
 
@@ -12080,8 +13174,27 @@ impl NativeWinWasm {
 							return true;
 						}
 						0x1F => {
-							// Ctrl+S
-							self.dirty = true;
+							// Ctrl+S -> Save
+							let win_id = self.windows[pos].id;
+							self.execute_context_action(ContextAction::NotepadSave, Some(win_id));
+							return true;
+						}
+						0x31 => {
+							// Ctrl+N -> New Document
+							let win_id = self.windows[pos].id;
+							self.execute_context_action(ContextAction::NotepadNew, Some(win_id));
+							return true;
+						}
+						0x21 => {
+							// Ctrl+F -> Find
+							let win_id = self.windows[pos].id;
+							self.open_find_replace_dialog(win_id, false);
+							return true;
+						}
+						0x23 => {
+							// Ctrl+H -> Replace
+							let win_id = self.windows[pos].id;
+							self.open_find_replace_dialog(win_id, true);
 							return true;
 						}
 						0x30 if app == WasmAppKind::WordPad => {
@@ -12321,6 +13434,44 @@ impl NativeWinWasm {
 				false
 			}
 			WasmAppKind::Explorer => {
+				if self.ctrl_held {
+					let id = self.windows[pos].id;
+					match code {
+						0x2E => {
+							// Ctrl+C
+							self.execute_context_action(ContextAction::ExplorerCopy, Some(id));
+							return true;
+						}
+						0x2D => {
+							// Ctrl+X
+							self.execute_context_action(ContextAction::ExplorerCut, Some(id));
+							return true;
+						}
+						0x2F => {
+							// Ctrl+V
+							self.execute_context_action(ContextAction::ExplorerPaste, Some(id));
+							return true;
+						}
+						0x1E => {
+							// Ctrl+A
+							self.windows[pos].select_all = true;
+							self.dirty = true;
+							return true;
+						}
+						0x31 => {
+							// Ctrl+N: open new Explorer window
+							self.launch_app(WasmAppKind::Explorer);
+							return true;
+						}
+						0x21 => {
+							// Ctrl+F: open Search
+							self.search_open = true;
+							self.dirty = true;
+							return true;
+						}
+						_ => {}
+					}
+				}
 				if self.alt_held && code == 0x4B {
 					// Alt+Left: Back
 					if let Some(prev) = self.windows[pos].explorer_history.pop() {
@@ -14813,6 +15964,18 @@ impl NativeWinWasm {
 			);
 		}
 
+		if let Some(st) = self.alt_tab_state.clone() {
+			self.draw_alt_tab_overlay(&st);
+		}
+
+		if self.shutdown_dialog_open {
+			self.draw_shutdown_dialog();
+		}
+
+		if let Some(dlg) = self.find_replace_dialog.clone() {
+			self.draw_find_replace_dialog(&dlg);
+		}
+
 		// Render live modal comdlg32 File Open/Save or ChooseFont dialog above all windows.
 		let dlg_era = vibe_win::recomp::era_from_edition_id(self.edition_id());
 		if let Some(active) = self.active_file_dialog.as_ref() {
@@ -14857,6 +16020,228 @@ impl NativeWinWasm {
 
 		self.frame_count += 1;
 		self.dirty = false;
+	}
+
+	fn draw_alt_tab_overlay(&mut self, st: &AltTabState) {
+		if st.window_ids.is_empty() {
+			return;
+		}
+		let count = st.window_ids.len().min(8);
+		let slot_w = 56i32;
+		let pad = 16i32;
+		let box_w = (count as i32 * slot_w + pad * 2).max(200).min(self.width as i32 - 24);
+		let box_h = 104i32;
+		let bx = ((self.width as i32 - box_w) / 2).max(8);
+		let by = ((self.height as i32 - box_h) / 2).max(8);
+		let r = Rect::new(bx, by, box_w, box_h);
+
+		let is_classic = matches!(
+			self.edition,
+			WindowsEdition::Win31
+				| WindowsEdition::Win95
+				| WindowsEdition::Win98
+				| WindowsEdition::WinMe
+				| WindowsEdition::WinNt4
+				| WindowsEdition::Win2000
+		);
+		let is_dark = matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11);
+		let (bg, border, fg, hi_border) = if is_classic {
+			(
+				Rgba8::new(0xD4, 0xD0, 0xC8, 0xFF),
+				Rgba8::new(0x40, 0x40, 0x40, 0xFF),
+				Rgba8::new(0x10, 0x10, 0x10, 0xFF),
+				Rgba8::new(0x0A, 0x24, 0x6A, 0xFF),
+			)
+		} else if is_dark {
+			(
+				Rgba8::new(0x20, 0x24, 0x2C, 0xEC),
+				Rgba8::new(0x52, 0x5A, 0x68, 0xFF),
+				Rgba8::new(0xF4, 0xF6, 0xFA, 0xFF),
+				Rgba8::new(0x38, 0x98, 0xFF, 0xFF),
+			)
+		} else {
+			(
+				Rgba8::new(0xEE, 0xF3, 0xFA, 0xF2),
+				Rgba8::new(0x70, 0x86, 0xA4, 0xFF),
+				Rgba8::new(0x10, 0x18, 0x24, 0xFF),
+				Rgba8::new(0x28, 0x68, 0xC4, 0xFF),
+			)
+		};
+		draw_soft_menu_shadow(&mut self.framebuffer, r, is_classic, self.height as i32);
+		if is_classic {
+			draw_classic_bevel_rect(&mut self.framebuffer, r, bg, false);
+		} else {
+			blend_fill_rect(&mut self.framebuffer, r, bg);
+			draw_rect_outline(&mut self.framebuffer, r, border);
+		}
+		let start_x = bx + (box_w - (count as i32) * slot_w) / 2;
+		let mut selected_title = String::new();
+		for (i, &wid) in st.window_ids.iter().take(count).enumerate() {
+			let sr = Rect::new(start_x + (i as i32) * slot_w + 4, by + 16, slot_w - 8, 44);
+			if i == st.selected_idx {
+				draw_rect_outline(&mut self.framebuffer, sr, hi_border);
+				draw_rect_outline(
+					&mut self.framebuffer,
+					Rect::new(sr.x + 1, sr.y + 1, sr.w - 2, sr.h - 2),
+					hi_border,
+				);
+			}
+			if let Some(w) = self.windows.iter().find(|w| w.id == wid) {
+				if i == st.selected_idx {
+					selected_title = w.title.clone();
+				}
+				draw_app_icon_16(
+					&mut self.framebuffer,
+					sr.x + (sr.w - 16) / 2,
+					sr.y + (sr.h - 16) / 2,
+					w.app,
+					&self.real_icons,
+				);
+			}
+		}
+		let label_r = Rect::new(bx + 12, by + box_h - 32, box_w - 24, 22);
+		if is_classic {
+			draw_classic_bevel_rect(&mut self.framebuffer, label_r, bg, true);
+		} else {
+			draw_rect_outline(&mut self.framebuffer, label_r, border);
+		}
+		let title_shown = truncate_to_width(&selected_title, label_r.w - 12);
+		draw_text(&mut self.framebuffer, label_r.x + 6, label_r.y + 5, &title_shown, fg);
+	}
+
+	fn draw_shutdown_dialog(&mut self) {
+		let dw = 320i32;
+		let dh = 156i32;
+		let dx = ((self.width as i32 - dw) / 2).max(8);
+		let dy = ((self.height as i32 - dh) / 2).max(8);
+		let r = Rect::new(dx, dy, dw, dh);
+		let bg = Rgba8::new(0xEC, 0xEC, 0xEC, 0xFF);
+		let title_bg = Rgba8::new(0x0A, 0x24, 0x6A, 0xFF);
+		let fg = Rgba8::new(0x10, 0x10, 0x10, 0xFF);
+		draw_soft_menu_shadow(&mut self.framebuffer, r, false, self.height as i32);
+		draw_classic_bevel_rect(&mut self.framebuffer, r, bg, false);
+		self.framebuffer
+			.fill_rect(Rect::new(dx + 3, dy + 3, dw - 6, 22), title_bg);
+		draw_text_bold(
+			&mut self.framebuffer,
+			dx + 10,
+			dy + 8,
+			"Shut Down Windows",
+			Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF),
+		);
+		let close_r = Rect::new(dx + dw - 24, dy + 5, 18, 18);
+		draw_classic_bevel_rect(&mut self.framebuffer, close_r, Rgba8::new(0xD4, 0xD0, 0xC8, 0xFF), false);
+		draw_text(&mut self.framebuffer, close_r.x + 5, close_r.y + 3, "X", fg);
+		draw_text(
+			&mut self.framebuffer,
+			dx + 16,
+			dy + 42,
+			"What do you want the computer to do?",
+			fg,
+		);
+		let combo_r = Rect::new(dx + 16, dy + 64, dw - 32, 22);
+		self.framebuffer
+			.fill_rect(combo_r, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+		draw_rect_outline(&mut self.framebuffer, combo_r, Rgba8::new(0x70, 0x70, 0x70, 0xFF));
+		draw_text(&mut self.framebuffer, combo_r.x + 6, combo_r.y + 5, "Shut down", fg);
+		let ok_r = Rect::new(dx + dw - 164, dy + dh - 34, 72, 24);
+		let cancel_r = Rect::new(dx + dw - 84, dy + dh - 34, 72, 24);
+		draw_classic_bevel_rect(&mut self.framebuffer, ok_r, Rgba8::new(0xE0, 0xE0, 0xE0, 0xFF), false);
+		draw_text(&mut self.framebuffer, ok_r.x + 26, ok_r.y + 6, "OK", fg);
+		draw_classic_bevel_rect(&mut self.framebuffer, cancel_r, Rgba8::new(0xE0, 0xE0, 0xE0, 0xFF), false);
+		draw_text(&mut self.framebuffer, cancel_r.x + 16, cancel_r.y + 6, "Cancel", fg);
+	}
+
+	fn draw_find_replace_dialog(&mut self, dlg: &FindReplaceDialogState) {
+		let dw = 340i32;
+		let dh = if dlg.replace_mode { 148 } else { 114 };
+		let dx = ((self.width as i32 - dw) / 2).max(8);
+		let dy = ((self.height as i32 - dh) / 2).max(8);
+		let r = Rect::new(dx, dy, dw, dh);
+		let bg = Rgba8::new(0xF0, 0xF0, 0xF0, 0xFF);
+		let title_bg = Rgba8::new(0x0A, 0x24, 0x6A, 0xFF);
+		let fg = Rgba8::new(0x10, 0x10, 0x10, 0xFF);
+		draw_soft_menu_shadow(&mut self.framebuffer, r, false, self.height as i32);
+		draw_classic_bevel_rect(&mut self.framebuffer, r, bg, false);
+		self.framebuffer
+			.fill_rect(Rect::new(dx + 3, dy + 3, dw - 6, 22), title_bg);
+		draw_text_bold(
+			&mut self.framebuffer,
+			dx + 10,
+			dy + 8,
+			if dlg.replace_mode { "Replace" } else { "Find" },
+			Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF),
+		);
+		let close_r = Rect::new(dx + dw - 24, dy + 5, 18, 18);
+		draw_classic_bevel_rect(&mut self.framebuffer, close_r, Rgba8::new(0xD4, 0xD0, 0xC8, 0xFF), false);
+		draw_text(&mut self.framebuffer, close_r.x + 5, close_r.y + 3, "X", fg);
+
+		draw_text(&mut self.framebuffer, dx + 12, dy + 39, "Find what:", fg);
+		let find_field = Rect::new(dx + 76, dy + 34, dw - 170, 22);
+		self.framebuffer
+			.fill_rect(find_field, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+		draw_rect_outline(
+			&mut self.framebuffer,
+			find_field,
+			if dlg.active_field == 0 {
+				Rgba8::new(0x00, 0x66, 0xCC, 0xFF)
+			} else {
+				Rgba8::new(0x80, 0x80, 0x80, 0xFF)
+			},
+		);
+		draw_text_clipped(
+			&mut self.framebuffer,
+			find_field.x + 4,
+			find_field.y + 5,
+			find_field.x + find_field.w - 4,
+			&dlg.find_query,
+			fg,
+		);
+		let find_btn = Rect::new(dx + dw - 86, dy + 34, 76, 22);
+		draw_classic_bevel_rect(&mut self.framebuffer, find_btn, Rgba8::new(0xE0, 0xE0, 0xE0, 0xFF), false);
+		draw_text(&mut self.framebuffer, find_btn.x + 10, find_btn.y + 5, "Find Next", fg);
+
+		if dlg.replace_mode {
+			draw_text(&mut self.framebuffer, dx + 12, dy + 67, "Replace:", fg);
+			let repl_field = Rect::new(dx + 76, dy + 62, dw - 170, 22);
+			self.framebuffer
+				.fill_rect(repl_field, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+			draw_rect_outline(
+				&mut self.framebuffer,
+				repl_field,
+				if dlg.active_field == 1 {
+					Rgba8::new(0x00, 0x66, 0xCC, 0xFF)
+				} else {
+					Rgba8::new(0x80, 0x80, 0x80, 0xFF)
+				},
+			);
+			draw_text_clipped(
+				&mut self.framebuffer,
+				repl_field.x + 4,
+				repl_field.y + 5,
+				repl_field.x + repl_field.w - 4,
+				&dlg.replace_text,
+				fg,
+			);
+			let repl_btn = Rect::new(dx + dw - 86, dy + 62, 76, 22);
+			draw_classic_bevel_rect(&mut self.framebuffer, repl_btn, Rgba8::new(0xE0, 0xE0, 0xE0, 0xFF), false);
+			draw_text(&mut self.framebuffer, repl_btn.x + 14, repl_btn.y + 5, "Replace", fg);
+		}
+
+		let cancel_btn = Rect::new(dx + dw - 86, dy + dh - 30, 76, 22);
+		draw_classic_bevel_rect(&mut self.framebuffer, cancel_btn, Rgba8::new(0xE0, 0xE0, 0xE0, 0xFF), false);
+		draw_text(&mut self.framebuffer, cancel_btn.x + 18, cancel_btn.y + 5, "Cancel", fg);
+
+		if !dlg.status.is_empty() {
+			draw_text_clipped(
+				&mut self.framebuffer,
+				dx + 12,
+				dy + dh - 24,
+				dx + dw - 94,
+				&dlg.status,
+				Rgba8::new(0x40, 0x40, 0x40, 0xFF),
+			);
+		}
 	}
 
 	pub fn build_status_json(&mut self) -> usize {
@@ -15831,165 +17216,158 @@ fn window_menubar_items(
 	match win.app {
 		WasmAppKind::Notepad | WasmAppKind::WordPad => match menu_idx {
 			0 => vec![
-				ContextMenuItem { label: "New", action: ContextAction::NotepadNew, separator_before: false },
-				ContextMenuItem { label: "Open...", action: ContextAction::NotepadOpen, separator_before: false },
-				ContextMenuItem { label: "Save (Ctrl+S)", action: ContextAction::NotepadSave, separator_before: false },
-				ContextMenuItem { label: "Save As...", action: ContextAction::NotepadSaveAs, separator_before: false },
-				ContextMenuItem { label: "Exit", action: ContextAction::WindowClose, separator_before: true },
+				ContextMenuItem::item("&New\tCtrl+N", ContextAction::NotepadNew),
+				ContextMenuItem::item("&Open...\tCtrl+O", ContextAction::NotepadOpen),
+				ContextMenuItem::item("&Save\tCtrl+S", ContextAction::NotepadSave),
+				ContextMenuItem::item("Save &As...", ContextAction::NotepadSaveAs),
+				ContextMenuItem::item("E&xit", ContextAction::WindowClose).sep(),
 			],
-			1 => vec![
-				ContextMenuItem { label: "Undo (Ctrl+Z)", action: ContextAction::EditUndo, separator_before: false },
-				ContextMenuItem { label: "Cut (Ctrl+X)", action: ContextAction::EditCut, separator_before: true },
-				ContextMenuItem { label: "Copy (Ctrl+C)", action: ContextAction::EditCopy, separator_before: false },
-				ContextMenuItem { label: "Paste (Ctrl+V)", action: ContextAction::EditPaste, separator_before: false },
-				ContextMenuItem { label: "Delete", action: ContextAction::EditDelete, separator_before: false },
-				ContextMenuItem { label: "Select All (Ctrl+A)", action: ContextAction::EditSelectAll, separator_before: true },
-			],
+			1 => {
+				let can_undo = !win.undo_stack.is_empty()
+					|| (win.app == WasmAppKind::WordPad && !win.wordpad.undo_stack.is_empty());
+				vec![
+					ContextMenuItem::item("&Undo\tCtrl+Z", ContextAction::EditUndo).with_enabled(can_undo),
+					ContextMenuItem::item("Cu&t\tCtrl+X", ContextAction::EditCut).sep(),
+					ContextMenuItem::item("&Copy\tCtrl+C", ContextAction::EditCopy),
+					ContextMenuItem::item("&Paste\tCtrl+V", ContextAction::EditPaste),
+					ContextMenuItem::item("De&lete\tDel", ContextAction::EditDelete),
+					ContextMenuItem::item("&Find...\tCtrl+F", ContextAction::NotepadFind).sep(),
+					ContextMenuItem::item("&Replace...\tCtrl+H", ContextAction::NotepadReplace),
+					ContextMenuItem::item("Select &All\tCtrl+A", ContextAction::EditSelectAll).sep(),
+				]
+			}
 			2 => vec![
-				ContextMenuItem {
-					label: if win.notepad_word_wrap { "* Word Wrap" } else { "Word Wrap" },
-					action: ContextAction::NotepadWordWrap,
-					separator_before: false,
-				},
-				ContextMenuItem { label: "Font...", action: ContextAction::NotepadFont, separator_before: false },
+				ContextMenuItem::item("&Word Wrap", ContextAction::NotepadWordWrap)
+					.with_checked(win.notepad_word_wrap),
+				ContextMenuItem::item("&Font...", ContextAction::NotepadFont),
 			],
 			3 => vec![
-				ContextMenuItem {
-					label: if win.notepad_show_status_bar { "* Status Bar" } else { "Status Bar" },
-					action: ContextAction::NotepadStatusBar,
-					separator_before: false,
-				},
+				ContextMenuItem::item("&Status Bar", ContextAction::NotepadStatusBar)
+					.with_checked(win.notepad_show_status_bar),
 			],
 			_ => vec![
-				ContextMenuItem { label: "View Help", action: ContextAction::OpenHelpSupport, separator_before: false },
-				ContextMenuItem { label: "About Windows", action: ContextAction::NotepadAbout, separator_before: true },
+				ContextMenuItem::item("View &Help", ContextAction::OpenHelpSupport),
+				ContextMenuItem::item("&About Windows", ContextAction::NotepadAbout).sep(),
 			],
 		},
 		WasmAppKind::ProgramManager => match menu_idx {
 			0 => vec![
-				ContextMenuItem { label: "Run...", action: ContextAction::NoOp, separator_before: false },
-				ContextMenuItem { label: "Exit Windows...", action: ContextAction::WindowClose, separator_before: true },
+				ContextMenuItem::item("&Run...", ContextAction::StartRun),
+				ContextMenuItem::item("E&xit Windows...", ContextAction::WindowClose).sep(),
 			],
 			1 => vec![
-				ContextMenuItem { label: "Auto Arrange", action: ContextAction::NoOp, separator_before: false },
-				ContextMenuItem { label: "Minimize on Use", action: ContextAction::NoOp, separator_before: false },
+				ContextMenuItem::item("&Auto Arrange", ContextAction::NoOp),
+				ContextMenuItem::item("&Minimize on Use", ContextAction::NoOp),
 			],
 			2 => vec![
-				ContextMenuItem { label: "Cascade", action: ContextAction::NoOp, separator_before: false },
-				ContextMenuItem { label: "Tile", action: ContextAction::NoOp, separator_before: false },
-				ContextMenuItem { label: "Arrange Icons", action: ContextAction::NoOp, separator_before: false },
+				ContextMenuItem::item("&Cascade", ContextAction::TaskbarCascade),
+				ContextMenuItem::item("&Tile", ContextAction::TaskbarTileHorizontal),
+				ContextMenuItem::item("&Arrange Icons", ContextAction::DesktopRefresh),
 			],
 			_ => vec![
-				ContextMenuItem { label: "Contents", action: ContextAction::OpenHelpSupport, separator_before: false },
-				ContextMenuItem { label: "About Program Manager...", action: ContextAction::NotepadAbout, separator_before: true },
+				ContextMenuItem::item("&Contents", ContextAction::OpenHelpSupport),
+				ContextMenuItem::item("&About Program Manager...", ContextAction::NotepadAbout).sep(),
 			],
 		},
 		WasmAppKind::Explorer | WasmAppKind::ControlPanel => match menu_idx {
 			0 => vec![
-				ContextMenuItem { label: "New Folder", action: ContextAction::ExplorerNewFolder, separator_before: false },
-				ContextMenuItem { label: "Close", action: ContextAction::WindowClose, separator_before: true },
+				ContextMenuItem::item("&New Folder", ContextAction::ExplorerNewFolder),
+				ContextMenuItem::item("&Close", ContextAction::WindowClose).sep(),
 			],
 			1 => vec![
-				ContextMenuItem { label: "Cut", action: ContextAction::ExplorerCut, separator_before: false },
-				ContextMenuItem { label: "Copy", action: ContextAction::ExplorerCopy, separator_before: false },
-				ContextMenuItem { label: "Paste", action: ContextAction::ExplorerPaste, separator_before: false },
+				ContextMenuItem::item("Cu&t\tCtrl+X", ContextAction::ExplorerCut),
+				ContextMenuItem::item("&Copy\tCtrl+C", ContextAction::ExplorerCopy),
+				ContextMenuItem::item("&Paste\tCtrl+V", ContextAction::ExplorerPaste),
+				ContextMenuItem::item("Select &All\tCtrl+A", ContextAction::EditSelectAll).sep(),
 			],
 			2 => vec![
-				ContextMenuItem { label: "Refresh", action: ContextAction::ExplorerRefresh, separator_before: false },
+				ContextMenuItem::item("&Refresh\tF5", ContextAction::ExplorerRefresh),
 			],
 			3 => vec![
-				ContextMenuItem { label: "Folder Options...", action: ContextAction::ExplorerFolderOptions, separator_before: false },
+				ContextMenuItem::item("Folder &Options...", ContextAction::ExplorerFolderOptions),
 			],
 			_ => vec![
-				ContextMenuItem { label: "Help and Support", action: ContextAction::OpenHelpSupport, separator_before: false },
-				ContextMenuItem { label: "About Windows", action: ContextAction::NotepadAbout, separator_before: true },
+				ContextMenuItem::item("&Help and Support", ContextAction::OpenHelpSupport),
+				ContextMenuItem::item("&About Windows", ContextAction::NotepadAbout).sep(),
 			],
 		},
 		WasmAppKind::Calculator => match menu_idx {
 			0 => vec![
-				ContextMenuItem { label: "Copy", action: ContextAction::NoOp, separator_before: false },
-				ContextMenuItem { label: "Paste", action: ContextAction::NoOp, separator_before: false },
+				ContextMenuItem::item("&Copy\tCtrl+C", ContextAction::NoOp),
+				ContextMenuItem::item("&Paste\tCtrl+V", ContextAction::NoOp),
 			],
 			1 => {
 				let sci = win.calc.scientific;
 				vec![
-					ContextMenuItem {
-						label: if !sci { "* Standard" } else { "  Standard" },
-						action: ContextAction::CalcStandard,
-						separator_before: false,
-					},
-					ContextMenuItem {
-						label: if sci { "* Scientific" } else { "  Scientific" },
-						action: ContextAction::CalcScientific,
-						separator_before: false,
-					},
+					ContextMenuItem::item("&Standard", ContextAction::CalcStandard).with_radio(!sci),
+					ContextMenuItem::item("&Scientific", ContextAction::CalcScientific).with_radio(sci),
 				]
 			}
 			_ => vec![
-				ContextMenuItem { label: "Help Topics", action: ContextAction::OpenHelpSupport, separator_before: false },
-				ContextMenuItem { label: "About Calculator", action: ContextAction::NotepadAbout, separator_before: true },
+				ContextMenuItem::item("&Help Topics", ContextAction::OpenHelpSupport),
+				ContextMenuItem::item("&About Calculator", ContextAction::NotepadAbout).sep(),
 			],
 		},
 		WasmAppKind::Paint => match menu_idx {
 			0 => vec![
-				ContextMenuItem { label: "New", action: ContextAction::PaintNew, separator_before: false },
-				ContextMenuItem { label: "Open...", action: ContextAction::PaintOpen, separator_before: false },
-				ContextMenuItem { label: "Save As...", action: ContextAction::PaintSaveAs, separator_before: false },
-				ContextMenuItem { label: "Exit", action: ContextAction::WindowClose, separator_before: true },
+				ContextMenuItem::item("&New\tCtrl+N", ContextAction::PaintNew),
+				ContextMenuItem::item("&Open...\tCtrl+O", ContextAction::PaintOpen),
+				ContextMenuItem::item("Save &As...", ContextAction::PaintSaveAs),
+				ContextMenuItem::item("E&xit", ContextAction::WindowClose).sep(),
 			],
 			1 => vec![
-				ContextMenuItem { label: "Undo (Ctrl+Z)", action: ContextAction::PaintUndo, separator_before: false },
-				ContextMenuItem { label: "Clear Selection", action: ContextAction::PaintClearSelection, separator_before: true },
+				ContextMenuItem::item("&Undo\tCtrl+Z", ContextAction::PaintUndo),
+				ContextMenuItem::item("Clear &Selection", ContextAction::PaintClearSelection).sep(),
 			],
 			2 => vec![
-				ContextMenuItem { label: "Flip Horizontal", action: ContextAction::PaintFlipH, separator_before: false },
-				ContextMenuItem { label: "Flip Vertical", action: ContextAction::PaintFlipV, separator_before: false },
-				ContextMenuItem { label: "Invert Colors", action: ContextAction::PaintInvert, separator_before: true },
-				ContextMenuItem { label: "Clear Image", action: ContextAction::PaintClear, separator_before: false },
+				ContextMenuItem::item("Flip &Horizontal", ContextAction::PaintFlipH),
+				ContextMenuItem::item("Flip &Vertical", ContextAction::PaintFlipV),
+				ContextMenuItem::item("&Invert Colors", ContextAction::PaintInvert).sep(),
+				ContextMenuItem::item("&Clear Image", ContextAction::PaintClear),
 			],
 			_ => vec![
-				ContextMenuItem { label: "Swap Fg/Bg Colors", action: ContextAction::PaintSwapColors, separator_before: false },
-				ContextMenuItem { label: "Reset Palette", action: ContextAction::PaintResetPalette, separator_before: false },
+				ContextMenuItem::item("Swap Fg/Bg Colors", ContextAction::PaintSwapColors),
+				ContextMenuItem::item("Reset Palette", ContextAction::PaintResetPalette),
 			],
 		},
 		WasmAppKind::TaskManager => match menu_idx {
 			0 => vec![
-				ContextMenuItem { label: "New Task (Run...)", action: ContextAction::TaskMgrNewTask, separator_before: false },
-				ContextMenuItem { label: "Exit Task Manager", action: ContextAction::WindowClose, separator_before: true },
+				ContextMenuItem::item("&New Task (Run...)", ContextAction::TaskMgrNewTask),
+				ContextMenuItem::item("E&xit Task Manager", ContextAction::WindowClose).sep(),
 			],
 			1 => vec![
-				ContextMenuItem { label: "* Always On Top", action: ContextAction::NoOp, separator_before: false },
+				ContextMenuItem::item("&Always On Top", ContextAction::TaskMgrAlwaysOnTop).with_checked(true),
 			],
 			2 => vec![
-				ContextMenuItem { label: "Refresh Now", action: ContextAction::TaskMgrRefresh, separator_before: false },
+				ContextMenuItem::item("&Refresh Now\tF5", ContextAction::TaskMgrRefresh),
 			],
 			_ => vec![
-				ContextMenuItem { label: "Task Manager Help Topics", action: ContextAction::OpenHelpSupport, separator_before: false },
-				ContextMenuItem { label: "About Task Manager", action: ContextAction::NotepadAbout, separator_before: true },
+				ContextMenuItem::item("Task Manager &Help Topics", ContextAction::OpenHelpSupport),
+				ContextMenuItem::item("&About Task Manager", ContextAction::NotepadAbout).sep(),
 			],
 		},
 		WasmAppKind::RegEdit => match menu_idx {
 			0 => vec![
-				ContextMenuItem { label: "Exit", action: ContextAction::WindowClose, separator_before: false },
+				ContextMenuItem::item("E&xit", ContextAction::WindowClose),
 			],
 			1 => vec![
-				ContextMenuItem { label: "New Key", action: ContextAction::RegNewKey, separator_before: false },
-				ContextMenuItem { label: "New String Value", action: ContextAction::RegNewStringValue, separator_before: false },
-				ContextMenuItem { label: "New DWORD Value", action: ContextAction::RegNewDwordValue, separator_before: false },
-				ContextMenuItem { label: "Modify...", action: ContextAction::RegModifyValue, separator_before: true },
-				ContextMenuItem { label: "Rename (F2)", action: ContextAction::RegRename, separator_before: false },
-				ContextMenuItem { label: "Delete (Del)", action: ContextAction::RegDelete, separator_before: false },
-				ContextMenuItem { label: "Find... (Ctrl+F)", action: ContextAction::RegFind, separator_before: true },
+				ContextMenuItem::item("New &Key", ContextAction::RegNewKey),
+				ContextMenuItem::item("New &String Value", ContextAction::RegNewStringValue),
+				ContextMenuItem::item("New &DWORD Value", ContextAction::RegNewDwordValue),
+				ContextMenuItem::item("&Modify...", ContextAction::RegModifyValue).sep(),
+				ContextMenuItem::item("&Rename\tF2", ContextAction::RegRename),
+				ContextMenuItem::item("&Delete\tDel", ContextAction::RegDelete),
+				ContextMenuItem::item("&Find...\tCtrl+F", ContextAction::RegFind).sep(),
 			],
 			2 => vec![
-				ContextMenuItem { label: "Refresh", action: ContextAction::NoOp, separator_before: false },
+				ContextMenuItem::item("&Refresh\tF5", ContextAction::NoOp),
 			],
 			3 => vec![
-				ContextMenuItem { label: "Add to Favorites...", action: ContextAction::NoOp, separator_before: false },
+				ContextMenuItem::item("&Add to Favorites...", ContextAction::NoOp),
 			],
 			_ => vec![
-				ContextMenuItem { label: "Help Topics", action: ContextAction::OpenHelpSupport, separator_before: false },
-				ContextMenuItem { label: "About Registry Editor", action: ContextAction::NotepadAbout, separator_before: true },
+				ContextMenuItem::item("&Help Topics", ContextAction::OpenHelpSupport),
+				ContextMenuItem::item("&About Registry Editor", ContextAction::NotepadAbout).sep(),
 			],
 		},
 		_ => Vec::new(),
@@ -16059,13 +17437,107 @@ fn menubar_highlight_colors(edition: WindowsEdition) -> (Rgba8, Option<Rgba8>, R
 	}
 }
 
-fn draw_menubar_dropdown(
+fn parse_menu_label(raw: &str) -> (String, Option<usize>, Option<&str>) {
+	let (main_part, accel) = match raw.split_once('\t') {
+		Some((l, r)) => (l, Some(r)),
+		None => (raw, None),
+	};
+	let mut clean = String::with_capacity(main_part.len());
+	let mut mnemonic_byte_idx: Option<usize> = None;
+	let mut chars = main_part.chars().peekable();
+	while let Some(ch) = chars.next() {
+		if ch == '&' {
+			if chars.peek() == Some(&'&') {
+				chars.next();
+				clean.push('&');
+			} else if let Some(next_ch) = chars.next() {
+				if mnemonic_byte_idx.is_none() {
+					mnemonic_byte_idx = Some(clean.len());
+				}
+				clean.push(next_ch);
+			}
+		} else {
+			clean.push(ch);
+		}
+	}
+	(clean, mnemonic_byte_idx, accel)
+}
+
+fn menu_mnemonic_char(raw: &str) -> Option<char> {
+	let (clean, idx_opt, _) = parse_menu_label(raw);
+	let idx = idx_opt?;
+	clean[idx..].chars().next().map(|c| c.to_ascii_lowercase())
+}
+
+fn compute_menu_width(items: &[ContextMenuItem]) -> i32 {
+	let mut max_w = 168i32;
+	for item in items {
+		let (clean, _, accel) = parse_menu_label(item.label);
+		let label_w = measure_text(&clean);
+		let accel_w = accel.map(|a| measure_text(a) + 20).unwrap_or(0);
+		let arrow_w = if !item.submenu.is_empty() { 18 } else { 0 };
+		let row_w = 24 + label_w + accel_w + arrow_w + 18;
+		if row_w > max_w {
+			max_w = row_w;
+		}
+	}
+	max_w.min(320)
+}
+
+fn draw_menu_label_with_mnemonic(
+	surf: &mut Surface,
+	x: i32,
+	y: i32,
+	clean: &str,
+	mnemonic_idx: Option<usize>,
+	color: Rgba8,
+) {
+	draw_text(surf, x, y, clean, color);
+	if let Some(idx) = mnemonic_idx {
+		if idx < clean.len() {
+			let prefix = &clean[..idx];
+			let prefix_w = measure_text(prefix);
+			if let Some(ch) = clean[idx..].chars().next() {
+				let end = idx + ch.len_utf8();
+				let ch_w = measure_text(&clean[idx..end]).max(5);
+				surf.fill_rect(Rect::new(x + prefix_w, y + 11, ch_w, 1), color);
+			}
+		}
+	}
+}
+
+fn draw_menu_checkmark(surf: &mut Surface, x: i32, y: i32, color: Rgba8) {
+	let pts = [
+		(0, 3), (1, 4), (2, 5), (3, 4), (4, 3), (5, 2), (6, 1),
+		(0, 4), (1, 5), (2, 6), (3, 5), (4, 4), (5, 3), (6, 2),
+	];
+	for (dx, dy) in pts {
+		surf.set_pixel(x + dx, y + dy, color);
+	}
+}
+
+fn draw_menu_radio_bullet(surf: &mut Surface, x: i32, y: i32, color: Rgba8) {
+	surf.fill_rect(Rect::new(x + 1, y + 1, 5, 5), color);
+	surf.fill_rect(Rect::new(x + 2, y, 3, 7), color);
+	surf.fill_rect(Rect::new(x, y + 2, 7, 3), color);
+}
+
+fn draw_menu_submenu_arrow(surf: &mut Surface, x: i32, y: i32, color: Rgba8) {
+	for row in 0..7i32 {
+		let half = 3 - (row - 3).abs();
+		surf.fill_rect(Rect::new(x, y + row, half + 1, 1), color);
+	}
+}
+
+fn draw_menu_panel(
 	surf: &mut Surface,
 	r: Rect,
 	items: &[ContextMenuItem],
 	edition: WindowsEdition,
 	selected_item: Option<usize>,
+	open_submenu: Option<usize>,
 	pointer: (i32, i32),
+	use_menubar_highlight: bool,
 ) {
 	let is_classic = matches!(
 		edition,
@@ -16076,22 +17548,42 @@ fn draw_menubar_dropdown(
 			| WindowsEdition::WinNt4
 			| WindowsEdition::Win2000
 	);
-	let (bg, border, fg, sep_col) = if is_classic {
+	let is_dark = !use_menubar_highlight
+		&& matches!(edition, WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win10);
+	let (bg, border, fg, disabled_fg, sep_col) = if is_classic {
 		(
 			Rgba8::new(0xD4, 0xD0, 0xC8, 0xFF),
 			Rgba8::new(0x40, 0x40, 0x40, 0xFF),
 			Rgba8::new(0x10, 0x10, 0x10, 0xFF),
 			Rgba8::new(0x80, 0x80, 0x80, 0xFF),
+			Rgba8::new(0x80, 0x80, 0x80, 0xFF),
+		)
+	} else if is_dark {
+		(
+			Rgba8::new(0x26, 0x2A, 0x32, 0xFA),
+			Rgba8::new(0x52, 0x58, 0x64, 0xFF),
+			Rgba8::new(0xF4, 0xF6, 0xFA, 0xFF),
+			Rgba8::new(0x76, 0x7D, 0x8A, 0xFF),
+			Rgba8::new(0x46, 0x4C, 0x58, 0xFF),
 		)
 	} else {
 		(
-			Rgba8::new(0xF8, 0xF8, 0xF8, 0xFF),
-			Rgba8::new(0xA0, 0xA4, 0xAC, 0xFF),
+			Rgba8::new(0xFC, 0xFC, 0xFC, 0xFF),
+			Rgba8::new(0x9C, 0xA2, 0xAC, 0xFF),
 			Rgba8::new(0x14, 0x18, 0x20, 0xFF),
+			Rgba8::new(0x8C, 0x92, 0x9E, 0xFF),
 			Rgba8::new(0xDC, 0xE0, 0xE6, 0xFF),
 		)
 	};
-	let (hi_bg, hi_border, hi_fg) = menubar_highlight_colors(edition);
+	let (hi_bg, hi_border, hi_fg) = if use_menubar_highlight {
+		menubar_highlight_colors(edition)
+	} else if is_classic {
+		(Rgba8::new(0x0A, 0x24, 0x6A, 0xFF), None, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF))
+	} else if is_dark {
+		(Rgba8::new(0x00, 0x67, 0xC0, 0xFF), None, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF))
+	} else {
+		(Rgba8::new(0x31, 0x6A, 0xC5, 0xFF), None, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF))
+	};
 
 	draw_soft_menu_shadow(
 		surf,
@@ -16107,19 +17599,67 @@ fn draw_menubar_dropdown(
 	}
 	for (i, item) in items.iter().enumerate() {
 		let iy = r.y + 4 + (i as i32) * ContextMenuState::ITEM_H;
-		if item.separator_before {
+		if item.separator_before && i > 0 {
 			surf.fill_rect(Rect::new(r.x + 6, iy, r.w - 12, 1), sep_col);
+			if is_classic {
+				surf.fill_rect(Rect::new(r.x + 6, iy + 1, r.w - 12, 1), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+			}
 		}
 		let ir = Rect::new(r.x + 3, iy + 1, r.w - 6, ContextMenuState::ITEM_H - 2);
-		let hovered = selected_item == Some(i) || rect_contains(ir, pointer.0, pointer.1);
+		let hovered = item.enabled
+			&& (selected_item == Some(i)
+				|| open_submenu == Some(i)
+				|| rect_contains(ir, pointer.0, pointer.1));
 		if hovered {
 			surf.fill_rect(ir, hi_bg);
 			if let Some(bcol) = hi_border {
 				draw_rect_outline(surf, ir, bcol);
 			}
 		}
-		draw_text(surf, ir.x + 10, ir.y + 4, item.label, if hovered { hi_fg } else { fg });
+		let text_col = if !item.enabled {
+			disabled_fg
+		} else if hovered {
+			hi_fg
+		} else {
+			fg
+		};
+		if item.checked {
+			draw_menu_checkmark(surf, ir.x + 6, ir.y + 6, text_col);
+		} else if item.radio {
+			draw_menu_radio_bullet(surf, ir.x + 6, ir.y + 6, text_col);
+		}
+		let (clean, mnemonic_idx, accel) = parse_menu_label(item.label);
+		if !item.enabled && is_classic {
+			draw_menu_label_with_mnemonic(
+				surf,
+				ir.x + 21,
+				ir.y + 5,
+				&clean,
+				mnemonic_idx,
+				Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF),
+			);
+		}
+		draw_menu_label_with_mnemonic(surf, ir.x + 20, ir.y + 4, &clean, mnemonic_idx, text_col);
+		if let Some(shortcut) = accel {
+			let sw = measure_text(shortcut);
+			let sx = (ir.x + ir.w - 14 - sw).max(ir.x + 24);
+			draw_text(surf, sx, ir.y + 4, shortcut, text_col);
+		}
+		if !item.submenu.is_empty() {
+			draw_menu_submenu_arrow(surf, ir.x + ir.w - 11, ir.y + 6, text_col);
+		}
 	}
+}
+
+fn draw_menubar_dropdown(
+	surf: &mut Surface,
+	r: Rect,
+	items: &[ContextMenuItem],
+	edition: WindowsEdition,
+	selected_item: Option<usize>,
+	pointer: (i32, i32),
+) {
+	draw_menu_panel(surf, r, items, edition, selected_item, None, pointer, true);
 }
 
 /// Crisp 16x16 app icon for window titlebars across all Windows editions.
@@ -17394,10 +18934,41 @@ fn build_modern_context_menu(
 		if item.separator_before && !items.is_empty() {
 			items.push(ModernMenuItem::separator());
 		}
-		items.push(
-			ModernMenuItem::action(item.label, 100 + idx as u32)
-				.with_icon(modern_icon_for_menu_label(item.label)),
-		);
+		let (clean, _, accel) = parse_menu_label(item.label);
+		if !item.submenu.is_empty() {
+			let mut children = Vec::with_capacity(item.submenu.len());
+			for (c_idx, child) in item.submenu.iter().enumerate() {
+				if child.separator_before && !children.is_empty() {
+					children.push(ModernMenuItem::separator());
+				}
+				let (c_clean, _, c_accel) = parse_menu_label(child.label);
+				let mut mi = ModernMenuItem::action(c_clean, 1000 + (idx as u32) * 32 + (c_idx as u32))
+					.with_enabled(child.enabled)
+					.with_checked(child.checked)
+					.with_radio(child.radio);
+				if let Some(sc) = c_accel {
+					mi = mi.with_shortcut(sc);
+				}
+				children.push(mi);
+			}
+			let mut sub = ModernMenuItem::submenu(clean, children)
+				.with_icon(modern_icon_for_menu_label(item.label))
+				.with_enabled(item.enabled);
+			if let Some(sc) = accel {
+				sub = sub.with_shortcut(sc);
+			}
+			items.push(sub);
+		} else {
+			let mut mi = ModernMenuItem::action(clean, 100 + idx as u32)
+				.with_icon(modern_icon_for_menu_label(item.label))
+				.with_enabled(item.enabled)
+				.with_checked(item.checked)
+				.with_radio(item.radio);
+			if let Some(sc) = accel {
+				mi = mi.with_shortcut(sc);
+			}
+			items.push(mi);
+		}
 	}
 	let mut model = ContextMenuModel::new(ContextTarget::Custom, items);
 	if era.is_win11() {
@@ -17415,8 +18986,8 @@ fn draw_context_menu(
 	edition: WindowsEdition,
 	pointer: (i32, i32),
 ) {
+	let usable_h = (surf.height as i32 - taskbar_height_for(edition)).max(1);
 	if let Some(era) = modern_menu_era_for(edition) {
-		let usable_h = (surf.height as i32 - taskbar_height_for(edition)).max(1);
 		let modern_cm = build_modern_context_menu(
 			cm,
 			era,
@@ -17430,70 +19001,51 @@ fn draw_context_menu(
 			surf.width,
 			surf.height,
 		);
+		if let Some(sub_idx) = cm.open_submenu {
+			if let (Some(sub_r), Some(parent)) = (
+				cm.submenu_rect(surf.width as i32, usable_h),
+				cm.items.get(sub_idx),
+			) {
+				draw_menu_panel(
+					surf,
+					sub_r,
+					&parent.submenu,
+					edition,
+					cm.sub_selected_item,
+					None,
+					pointer,
+					false,
+				);
+			}
+		}
 		return;
 	}
-	let r = cm.rect();
-	let is_classic = matches!(
-		edition,
-		WindowsEdition::Win31
-			| WindowsEdition::Win95
-			| WindowsEdition::Win98
-			| WindowsEdition::WinMe
-			| WindowsEdition::WinNt4
-			| WindowsEdition::Win2000
-	);
-	let is_dark = matches!(edition, WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win10);
-	let (bg, border, fg, hi_bg, hi_fg, sep_col) = if is_classic {
-		(
-			Rgba8::new(0xD4, 0xD0, 0xC8, 0xFF),
-			Rgba8::new(0x40, 0x40, 0x40, 0xFF),
-			Rgba8::new(0x10, 0x10, 0x10, 0xFF),
-			Rgba8::new(0x0A, 0x24, 0x6A, 0xFF),
-			Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF),
-			Rgba8::new(0x80, 0x80, 0x80, 0xFF),
-		)
-	} else if is_dark {
-		(
-			Rgba8::new(0x26, 0x2A, 0x32, 0xFA),
-			Rgba8::new(0x52, 0x58, 0x64, 0xFF),
-			Rgba8::new(0xF4, 0xF6, 0xFA, 0xFF),
-			Rgba8::new(0x00, 0x67, 0xC0, 0xFF),
-			Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF),
-			Rgba8::new(0x46, 0x4C, 0x58, 0xFF),
-		)
-	} else {
-		(
-			Rgba8::new(0xFC, 0xFC, 0xFC, 0xFF),
-			Rgba8::new(0x9C, 0xA2, 0xAC, 0xFF),
-			Rgba8::new(0x14, 0x18, 0x20, 0xFF),
-			Rgba8::new(0x31, 0x6A, 0xC5, 0xFF),
-			Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF),
-			Rgba8::new(0xDC, 0xE0, 0xE6, 0xFF),
-		)
-	};
-	draw_soft_menu_shadow(
+	draw_menu_panel(
 		surf,
-		r,
-		edition_has_no_menu_shadow(edition),
-		menu_shadow_max_y(surf, edition),
+		cm.rect(),
+		&cm.items,
+		edition,
+		cm.selected_item,
+		cm.open_submenu,
+		pointer,
+		false,
 	);
-	if is_classic {
-		draw_classic_bevel_rect(surf, r, bg, false);
-	} else {
-		blend_fill_rect(surf, r, bg);
-		draw_rect_outline(surf, r, border);
-	}
-	for (i, item) in cm.items.iter().enumerate() {
-		let iy = r.y + 4 + (i as i32) * ContextMenuState::ITEM_H;
-		if item.separator_before {
-			surf.fill_rect(Rect::new(r.x + 6, iy, r.w - 12, 1), sep_col);
+	if let Some(sub_idx) = cm.open_submenu {
+		if let (Some(sub_r), Some(parent)) = (
+			cm.submenu_rect(surf.width as i32, usable_h),
+			cm.items.get(sub_idx),
+		) {
+			draw_menu_panel(
+				surf,
+				sub_r,
+				&parent.submenu,
+				edition,
+				cm.sub_selected_item,
+				None,
+				pointer,
+				false,
+			);
 		}
-		let ir = Rect::new(r.x + 3, iy + 1, r.w - 6, ContextMenuState::ITEM_H - 2);
-		let hovered = rect_contains(ir, pointer.0, pointer.1);
-		if hovered {
-			surf.fill_rect(ir, hi_bg);
-		}
-		draw_text(surf, ir.x + 10, ir.y + 4, item.label, if hovered { hi_fg } else { fg });
 	}
 }
 
@@ -25585,5 +27137,325 @@ mod tests {
 		);
 
 		unsafe { vibe_native_win_destroy(host_ptr) };
+	}
+
+	#[test]
+	fn system_menu_alt_space_titlebar_right_click_and_icon_click() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win7, 960, 640);
+		let np_id = host.launch_app(WasmAppKind::Notepad);
+
+		// 1. Alt+Space opens System Menu with accurate enabled states for normal resizable window.
+		host.handle_key(0x38, true); // Alt down
+		host.handle_key(0x39, true); // Space down
+		host.handle_key(0x39, false);
+		host.handle_key(0x38, false); // Alt up
+		let cm = host.context_menu.clone().expect("Alt+Space opens System Menu");
+		assert_eq!(cm.target_win_id, Some(np_id));
+		assert_eq!(cm.items[0].label, "&Restore");
+		assert!(!cm.items[0].enabled, "Restore must be disabled on normal window");
+		assert!(cm.items[1].enabled, "Move must be enabled");
+		assert!(cm.items[2].enabled, "Size must be enabled on resizable window");
+		assert!(cm.items[3].enabled, "Minimize must be enabled");
+		assert!(cm.items[4].enabled, "Maximize must be enabled");
+		assert_eq!(cm.items[5].label, "&Close\tAlt+F4");
+		assert!(cm.items[5].enabled);
+		host.render_internal();
+
+		// Execute Maximize via click on Ma&ximize (index 4).
+		let max_y = cm.y + 4 + 4 * ContextMenuState::ITEM_H + 10;
+		host.handle_mouse(cm.x + 20, max_y, 1);
+		host.handle_mouse(cm.x + 20, max_y, 0);
+		assert!(host.windows.iter().find(|w| w.id == np_id).unwrap().maximized);
+
+		// 2. Titlebar right-click on maximized window -> Restore enabled, Maximize & Size disabled.
+		let max_bounds = host.effective_bounds(host.windows.iter().find(|w| w.id == np_id).unwrap());
+		host.handle_mouse(max_bounds.x + 120, max_bounds.y + 10, 2);
+		host.handle_mouse(max_bounds.x + 120, max_bounds.y + 10, 0);
+		let cm = host.context_menu.clone().expect("titlebar right-click opens System Menu");
+		assert!(cm.items[0].enabled, "Restore must be enabled when maximized");
+		assert!(!cm.items[2].enabled, "Size must be disabled when maximized");
+		assert!(!cm.items[4].enabled, "Maximize must be disabled when maximized");
+
+		// Execute Restore via click on &Restore (index 0).
+		let rest_y = cm.y + 4 + 10;
+		host.handle_mouse(cm.x + 20, rest_y, 1);
+		host.handle_mouse(cm.x + 20, rest_y, 0);
+		assert!(!host.windows.iter().find(|w| w.id == np_id).unwrap().maximized);
+
+		// 3. Titlebar icon left-click opens System Menu, then Minimize via mnemonic 'n'.
+		let norm_bounds = host.effective_bounds(host.windows.iter().find(|w| w.id == np_id).unwrap());
+		host.handle_mouse(norm_bounds.x + 10, norm_bounds.y + 10, 1);
+		host.handle_mouse(norm_bounds.x + 10, norm_bounds.y + 10, 0);
+		assert!(host.context_menu.is_some(), "titlebar icon click opens System Menu");
+		host.handle_key(0x31, true); // 'n' mnemonic -> Mi&nimize
+		host.handle_key(0x31, false);
+		assert!(host.windows.iter().find(|w| w.id == np_id).unwrap().minimized);
+
+		// Restore window, open System Menu via Alt+Space, close via 'c' mnemonic.
+		host.windows.iter_mut().find(|w| w.id == np_id).unwrap().minimized = false;
+		host.active_win_id = Some(np_id);
+		host.handle_key(0x38, true);
+		host.handle_key(0x39, true);
+		host.handle_key(0x39, false);
+		host.handle_key(0x38, false);
+		host.handle_key(0x2E, true); // 'c' mnemonic -> &Close
+		host.handle_key(0x2E, false);
+		assert!(host.windows.is_empty(), "Close must close the active window");
+
+		// 4. Alt+F4 with no active window opens Shut Down dialog, Esc dismisses it.
+		host.handle_key(0x38, true);
+		host.handle_key(0x3E, true);
+		host.handle_key(0x3E, false);
+		host.handle_key(0x38, false);
+		assert!(host.shutdown_dialog_open, "Alt+F4 with no window opens Shut Down dialog");
+		host.render_internal();
+		host.handle_key(0x01, true); // Esc
+		assert!(!host.shutdown_dialog_open);
+	}
+
+	#[test]
+	fn taskbar_right_click_cascade_tile_minimize_all_and_lock_toggle() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win7, 960, 640);
+		let tb_h = taskbar_height_for(WindowsEdition::Win7);
+		let tb_y = 640 - tb_h;
+		let w1 = host.launch_app(WasmAppKind::Notepad);
+		let w2 = host.launch_app(WasmAppKind::Explorer);
+
+		let open_tb_menu = |h: &mut NativeWinWasm| {
+			h.handle_mouse(500, tb_y + 12, 2);
+			h.handle_mouse(500, tb_y + 12, 0);
+			h.context_menu.clone().expect("taskbar context menu")
+		};
+
+		// 1. Tile horizontally.
+		let cm = open_tb_menu(&mut host);
+		let th_idx = cm.items.iter().position(|i| i.action == ContextAction::TaskbarTileHorizontal).unwrap();
+		let cy = cm.y + 4 + (th_idx as i32) * ContextMenuState::ITEM_H + 10;
+		host.handle_mouse(cm.x + 20, cy, 1);
+		host.handle_mouse(cm.x + 20, cy, 0);
+		let b1 = host.windows.iter().find(|w| w.id == w1).unwrap().bounds;
+		let b2 = host.windows.iter().find(|w| w.id == w2).unwrap().bounds;
+		assert_eq!(b1.w, 960);
+		assert_eq!(b2.w, 960);
+		assert!(b2.y > b1.y, "horizontal tile stacks windows vertically");
+
+		// 2. Tile vertically.
+		let cm = open_tb_menu(&mut host);
+		let tv_idx = cm.items.iter().position(|i| i.action == ContextAction::TaskbarTileVertical).unwrap();
+		let cy = cm.y + 4 + (tv_idx as i32) * ContextMenuState::ITEM_H + 10;
+		host.handle_mouse(cm.x + 20, cy, 1);
+		host.handle_mouse(cm.x + 20, cy, 0);
+		let b1 = host.windows.iter().find(|w| w.id == w1).unwrap().bounds;
+		let b2 = host.windows.iter().find(|w| w.id == w2).unwrap().bounds;
+		assert_eq!(b1.y, 0);
+		assert_eq!(b2.y, 0);
+		assert!(b2.x > b1.x, "vertical tile places windows side-by-side");
+
+		// 3. Cascade.
+		let cm = open_tb_menu(&mut host);
+		let cas_idx = cm.items.iter().position(|i| i.action == ContextAction::TaskbarCascade).unwrap();
+		let cy = cm.y + 4 + (cas_idx as i32) * ContextMenuState::ITEM_H + 10;
+		host.handle_mouse(cm.x + 20, cy, 1);
+		host.handle_mouse(cm.x + 20, cy, 0);
+		let b1 = host.windows.iter().find(|w| w.id == w1).unwrap().bounds;
+		let b2 = host.windows.iter().find(|w| w.id == w2).unwrap().bounds;
+		assert!(b2.x > b1.x && b2.y > b1.y, "cascade offsets windows diagonally");
+
+		// 4. Minimize all windows.
+		let cm = open_tb_menu(&mut host);
+		let ma_idx = cm.items.iter().position(|i| i.action == ContextAction::TaskbarMinimizeAll).unwrap();
+		let cy = cm.y + 4 + (ma_idx as i32) * ContextMenuState::ITEM_H + 10;
+		host.handle_mouse(cm.x + 20, cy, 1);
+		host.handle_mouse(cm.x + 20, cy, 0);
+		assert!(host.windows.iter().all(|w| w.minimized));
+		assert!(host.active_win_id.is_none());
+
+		// 5. Lock the taskbar toggle (starts checked=true, toggles to false).
+		assert!(host.taskbar_locked);
+		let cm = open_tb_menu(&mut host);
+		let lock_idx = cm.items.iter().position(|i| i.action == ContextAction::TaskbarLockToggle).unwrap();
+		assert!(cm.items[lock_idx].checked);
+		let cy = cm.y + 4 + (lock_idx as i32) * ContextMenuState::ITEM_H + 10;
+		host.handle_mouse(cm.x + 20, cy, 1);
+		host.handle_mouse(cm.x + 20, cy, 0);
+		assert!(!host.taskbar_locked);
+		let cm2 = open_tb_menu(&mut host);
+		assert!(!cm2.items[lock_idx].checked);
+
+		// 6. System Tray right-click opens tray context menu and launches Volume Mixer flyout.
+		let tray = host.tray_metrics(tb_y, tb_h);
+		host.handle_mouse(tray.clock.x + 10, tray.clock.y + 10, 2);
+		host.handle_mouse(tray.clock.x + 10, tray.clock.y + 10, 0);
+		let tcm = host.context_menu.clone().expect("system tray context menu");
+		let vol_idx = tcm.items.iter().position(|i| i.action == ContextAction::TrayVolumeMixer).unwrap();
+		let cy = tcm.y + 4 + (vol_idx as i32) * ContextMenuState::ITEM_H + 10;
+		host.handle_mouse(tcm.x + 20, cy, 1);
+		host.handle_mouse(tcm.x + 20, cy, 0);
+		assert_eq!(host.active_flyout, TrayFlyout::Volume);
+	}
+
+	#[test]
+	fn start_button_desktop_submenus_explorer_and_notepad_context_menus() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win7, 960, 640);
+		let tb_h = taskbar_height_for(WindowsEdition::Win7);
+		let tb_y = 640 - tb_h;
+
+		// 1. Start Button right-click -> click Run... launches RunDialog.
+		let sr = host.start_button_rect(tb_y, tb_h);
+		host.handle_mouse(sr.x + 12, sr.y + 12, 2);
+		host.handle_mouse(sr.x + 12, sr.y + 12, 0);
+		let scm = host.context_menu.clone().expect("Start button context menu");
+		assert!(scm.items.iter().any(|i| i.action == ContextAction::StartOpen));
+		assert!(scm.items.iter().any(|i| i.action == ContextAction::StartExplore));
+		assert!(scm.items.iter().any(|i| i.action == ContextAction::StartShutDown));
+		let run_idx = scm.items.iter().position(|i| i.action == ContextAction::StartRun).unwrap();
+		let cy = scm.y + 4 + (run_idx as i32) * ContextMenuState::ITEM_H + 10;
+		host.handle_mouse(scm.x + 20, cy, 1);
+		host.handle_mouse(scm.x + 20, cy, 0);
+		assert!(host.windows.iter().any(|w| w.app == WasmAppKind::RunDialog));
+
+		// 2. Desktop right-click -> View / Sort by / New submenus work and render cleanly.
+		let before_icons = host.desktop_icons.len();
+		host.handle_mouse(920, 40, 2);
+		host.handle_mouse(920, 40, 0);
+		let dcm = host.context_menu.clone().expect("desktop context menu");
+		assert!(!dcm.items[0].submenu.is_empty(), "View must have submenu");
+		assert!(!dcm.items[1].submenu.is_empty(), "Sort by must have submenu");
+		let new_idx = dcm.items.iter().position(|i| i.label == "New").unwrap();
+		assert_eq!(dcm.items[new_idx].submenu.len(), 3);
+		// Hover "New" to open submenu, then click "Text Document" (index 1).
+		let new_y = dcm.y + 4 + (new_idx as i32) * ContextMenuState::ITEM_H + 10;
+		host.handle_mouse(dcm.x + 20, new_y, 0);
+		assert_eq!(host.context_menu.as_ref().unwrap().open_submenu, Some(new_idx));
+		host.render_internal();
+		let sub_r = host
+			.context_menu
+			.as_ref()
+			.unwrap()
+			.submenu_rect(960, 640 - tb_h)
+			.expect("submenu rect");
+		host.handle_mouse(sub_r.x + 20, sub_r.y + 4 + ContextMenuState::ITEM_H + 10, 1);
+		host.handle_mouse(sub_r.x + 20, sub_r.y + 4 + ContextMenuState::ITEM_H + 10, 0);
+		assert_eq!(host.desktop_icons.len(), before_icons + 1);
+
+		// 3. Edit / Notepad right-click -> real enabled states and clipboard mutations.
+		let np_id = host.launch_app(WasmAppKind::Notepad);
+		host.handle_key(0x23, true); // 'h'
+		host.handle_key(0x17, true); // 'i'
+		let np_cr = {
+			let w = host.windows.iter().find(|w| w.id == np_id).unwrap();
+			host.window_chrome_metrics(w.bounds, w.maximized).client_rect
+		};
+		host.handle_mouse(np_cr.x + 40, np_cr.y + 60, 2);
+		host.handle_mouse(np_cr.x + 40, np_cr.y + 60, 0);
+		let ecm = host.context_menu.clone().expect("Notepad context menu");
+		assert!(ecm.items[0].enabled, "Undo enabled after typing");
+		assert!(ecm.items[2].enabled, "Copy enabled with text");
+		assert!(!ecm.items[3].enabled, "Paste disabled when clipboard empty");
+		// Click Copy (index 2).
+		let copy_y = ecm.y + 4 + 2 * ContextMenuState::ITEM_H + 10;
+		host.handle_mouse(ecm.x + 20, copy_y, 1);
+		host.handle_mouse(ecm.x + 20, copy_y, 0);
+		assert_eq!(host.clipboard, "hi");
+		// Re-open Notepad menu -> Paste is now enabled, click Paste (index 3).
+		host.handle_mouse(np_cr.x + 40, np_cr.y + 60, 2);
+		host.handle_mouse(np_cr.x + 40, np_cr.y + 60, 0);
+		let ecm2 = host.context_menu.clone().unwrap();
+		assert!(ecm2.items[3].enabled, "Paste enabled after Copy");
+		let paste_y = ecm2.y + 4 + 3 * ContextMenuState::ITEM_H + 10;
+		host.handle_mouse(ecm2.x + 20, paste_y, 1);
+		host.handle_mouse(ecm2.x + 20, paste_y, 0);
+		assert_eq!(host.windows.iter().find(|w| w.id == np_id).unwrap().lines[0], "hihi");
+
+		// 4. Explorer right-click -> Rename triggers inline rename editor.
+		let exp_id = host.launch_app(WasmAppKind::Explorer);
+		let exp_cr = {
+			let w = host.windows.iter().find(|w| w.id == exp_id).unwrap();
+			host.window_chrome_metrics(w.bounds, w.maximized).client_rect
+		};
+		host.handle_mouse(exp_cr.x + 120, exp_cr.y + 80, 2);
+		host.handle_mouse(exp_cr.x + 120, exp_cr.y + 80, 0);
+		let xcm = host.context_menu.clone().expect("Explorer context menu");
+		let ren_idx = xcm.items.iter().position(|i| i.action == ContextAction::ExplorerRename).unwrap();
+		let ren_y = xcm.y + 4 + (ren_idx as i32) * ContextMenuState::ITEM_H + 10;
+		host.handle_mouse(xcm.x + 20, ren_y, 1);
+		host.handle_mouse(xcm.x + 20, ren_y, 0);
+		assert!(host.rename_editor.is_active(), "Explorer Rename triggers inline rename");
+	}
+
+	#[test]
+	fn keyboard_accelerators_ctrl_edit_alt_tab_f10_and_win_key() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win7, 960, 640);
+		let np_id = host.launch_app(WasmAppKind::Notepad);
+
+		// Type "ab" then Ctrl+A, Ctrl+C, Right, Ctrl+V -> "abab".
+		host.handle_key(0x1E, true); // 'a'
+		host.handle_key(0x30, true); // 'b'
+		host.handle_key(0x1D, true); // Ctrl down
+		host.handle_key(0x1E, true); // Ctrl+A
+		assert!(host.windows.iter().find(|w| w.id == np_id).unwrap().select_all);
+		host.handle_key(0x2E, true); // Ctrl+C
+		assert_eq!(host.clipboard, "ab");
+		host.handle_key(0x1D, false); // Ctrl up
+		host.handle_key(0x4D, true); // Right arrow clears select_all
+		host.handle_key(0x1D, true); // Ctrl down
+		host.handle_key(0x2F, true); // Ctrl+V
+		assert_eq!(host.windows.iter().find(|w| w.id == np_id).unwrap().lines[0], "abab");
+
+		// Ctrl+S saves to virtual_files.
+		host.handle_key(0x1F, true); // Ctrl+S
+		assert!(!host.virtual_files.is_empty());
+
+		// Ctrl+F opens Find dialog, Esc closes.
+		host.handle_key(0x21, true); // Ctrl+F
+		host.handle_key(0x1D, false);
+		assert!(host.find_replace_dialog.as_ref().map(|d| !d.replace_mode).unwrap_or(false));
+		host.render_internal();
+		host.handle_key(0x01, true); // Esc
+		assert!(host.find_replace_dialog.is_none());
+
+		// Ctrl+H opens Replace dialog, Esc closes.
+		host.handle_key(0x1D, true);
+		host.handle_key(0x23, true); // Ctrl+H
+		host.handle_key(0x1D, false);
+		assert!(host.find_replace_dialog.as_ref().map(|d| d.replace_mode).unwrap_or(false));
+		host.render_internal();
+		host.handle_key(0x01, true);
+		assert!(host.find_replace_dialog.is_none());
+
+		// F10 toggles active window's menu bar.
+		host.handle_key(0x44, true); // F10
+		host.handle_key(0x44, false);
+		assert_eq!(host.open_menubar.map(|m| m.win_id), Some(np_id));
+		host.handle_key(0x44, true); // F10 again closes it
+		host.handle_key(0x44, false);
+		assert!(host.open_menubar.is_none());
+
+		// Win key toggles Start Menu.
+		assert!(!host.start_open);
+		host.handle_key(0xE05B, true);
+		host.handle_key(0xE05B, false);
+		assert!(host.start_open);
+		host.handle_key(0xE05B, true);
+		host.handle_key(0xE05B, false);
+		assert!(!host.start_open);
+
+		// Alt+Tab switches focus between open windows and commits on Alt release.
+		let calc_id = host.launch_app(WasmAppKind::Calculator);
+		assert_eq!(host.active_win_id, Some(calc_id));
+		host.handle_key(0x38, true); // Alt down
+		host.handle_key(0x0F, true); // Tab down
+		host.handle_key(0x0F, false);
+		assert!(host.alt_tab_state.is_some(), "Alt+Tab opens switcher overlay");
+		host.render_internal();
+		host.handle_key(0x38, false); // Alt up commits focus
+		assert!(host.alt_tab_state.is_none());
+		assert_eq!(host.active_win_id, Some(np_id), "Alt+Tab switched focus back to Notepad");
+
+		// Verify mnemonic + accelerator label parsing.
+		let (clean, mn, accel) = parse_menu_label("Mi&nimize\tAlt+F9");
+		assert_eq!(clean, "Minimize");
+		assert_eq!(mn, Some(2));
+		assert_eq!(accel, Some("Alt+F9"));
 	}
 }

@@ -115,8 +115,8 @@ impl TextPlacement {
     }
 }
 
-/// Returns the rendered glyph height in pixels for `style`, matching both the
-/// host TrueType text bridge and the built-in 5x7 fallback font.
+/// Returns the rendered glyph height in pixels for `style` using the shared
+/// `text_render` typography metrics.
 pub fn text_height_px(style: TextStyle) -> i32 {
     if has_host_text_renderer() {
         (style.size_px.round() as i32).max(9)

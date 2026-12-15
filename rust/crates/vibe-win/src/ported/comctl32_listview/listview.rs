@@ -1254,30 +1254,77 @@ impl RgbaSurface {
         char_w: i32,
         color: u32,
     ) {
+        if text.is_empty() {
+            return;
+        }
         let Some(effective) = rect.intersect(&clip) else {
             return;
         };
-        let run_w = (text.chars().count() as i32) * char_w;
+        let x0 = effective.left.max(0).min(self.width as i32);
+        let y0 = effective.top.max(0).min(self.height as i32);
+        let x1 = effective.right.max(0).min(self.width as i32);
+        let y1 = effective.bottom.max(0).min(self.height as i32);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+
+        let size_px = (char_w.max(6) as f32 * 1.5).clamp(11.0, 14.0);
+        let style = crate::ported::text_render::TextStyle::regular(size_px);
+        let run_w = crate::ported::text_render::measure_text_px(text, style);
+        let text_h = if crate::ported::text_render::has_host_text_renderer() {
+            size_px.round() as i32
+        } else {
+            7
+        };
         let start_x = match align {
             TextAlign::Left => rect.left,
             TextAlign::Right => rect.right - run_w,
             TextAlign::Center => rect.left + (rect.width() - run_w) / 2,
         };
-        let glyph_top = rect.top + ((rect.height() - 7).max(0) / 2);
+        let glyph_top = rect.top + ((rect.height() - text_h).max(0) / 2);
 
-        for (ci, ch) in text.chars().enumerate() {
-            if ch == ' ' {
-                continue;
+        let cw = (x1 - x0) as usize;
+        let ch = (y1 - y0) as usize;
+        let mut scratch = vec![0u8; cw * ch * 4];
+        for row in 0..ch {
+            let sy = (y0 as usize) + row;
+            for col in 0..cw {
+                let sx = (x0 as usize) + col;
+                let px = self.pixels[sy * self.width + sx];
+                let idx = (row * cw + col) * 4;
+                scratch[idx] = ((px >> 16) & 0xFF) as u8;
+                scratch[idx + 1] = ((px >> 8) & 0xFF) as u8;
+                scratch[idx + 2] = (px & 0xFF) as u8;
+                scratch[idx + 3] = ((px >> 24) & 0xFF) as u8;
             }
-            let gx0 = start_x + (ci as i32) * char_w;
-            for dy in 0..7 {
-                for dx in 0..(char_w - 2).max(1) {
-                    let px = gx0 + dx;
-                    let py = glyph_top + dy;
-                    if effective.contains(px, py) {
-                        self.set_pixel(px, py, color);
-                    }
-                }
+        }
+
+        let rgba = [
+            ((color >> 16) & 0xFF) as u8,
+            ((color >> 8) & 0xFF) as u8,
+            (color & 0xFF) as u8,
+            ((color >> 24) & 0xFF) as u8,
+        ];
+        crate::ported::text_render::draw_text_rgba32(
+            &mut scratch,
+            cw,
+            start_x - x0,
+            glyph_top - y0,
+            text,
+            rgba,
+            style,
+            cw as i32,
+        );
+
+        for row in 0..ch {
+            let sy = (y0 as usize) + row;
+            for col in 0..cw {
+                let sx = (x0 as usize) + col;
+                let idx = (row * cw + col) * 4;
+                self.pixels[sy * self.width + sx] = ((scratch[idx + 3] as u32) << 24)
+                    | ((scratch[idx] as u32) << 16)
+                    | ((scratch[idx + 1] as u32) << 8)
+                    | (scratch[idx + 2] as u32);
             }
         }
     }
