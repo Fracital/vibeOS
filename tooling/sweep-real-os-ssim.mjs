@@ -228,6 +228,8 @@ const REPRESENTATIVE_APPS = [
 	{ id: 'freecell', cmd: 'freecell.exe', label: 'FreeCell' },
 	{ id: 'dxdiag', cmd: 'dxdiag.exe', label: 'DirectX Diagnostic Tool' },
 	{ id: 'sndvol32', cmd: 'sndvol32.exe', label: 'Volume Control' },
+	{ id: 'services', cmd: 'services.msc', label: 'Services' },
+	{ id: 'snippingtool', cmd: 'snippingtool.exe', label: 'Snipping Tool' },
 ];
 
 const APP_CAPTURE_DEFAULT_W = 1024;

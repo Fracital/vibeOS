@@ -16,7 +16,7 @@
 
 #![forbid(unsafe_code)]
 
-use crate::ported::text_render::{draw_text_rgba32, TextStyle};
+use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
 use crate::recomp::uxtheme::{
     draw_theme_background_rgba32, draw_theme_text_rgba32, ControlState, ThemeEra, ThemePart,
     ThemeRect,
@@ -44,10 +44,14 @@ pub const UWP_WM_CREATE: u32 = 0x0001;
 pub const UWP_WM_SIZE: u32 = 0x0005;
 pub const UWP_WM_CLOSE: u32 = 0x0010;
 pub const UWP_WM_KEYDOWN: u32 = 0x0100;
+pub const UWP_WM_CHAR: u32 = 0x0102;
 pub const UWP_WM_COMMAND: u32 = 0x0111;
 pub const UWP_WM_TIMER: u32 = 0x0113;
+pub const UWP_WM_MOUSEMOVE: u32 = 0x0200;
 pub const UWP_WM_LBUTTONDOWN: u32 = 0x0201;
 
+pub const UWP_VK_BACK: u32 = 0x08;
+pub const UWP_VK_RETURN: u32 = 0x0D;
 pub const UWP_VK_ESCAPE: u32 = 0x1B;
 pub const UWP_VK_SPACE: u32 = 0x20;
 pub const UWP_VK_LEFT: u32 = 0x25;
@@ -162,6 +166,8 @@ pub const ID_HIST_MONTH_LABEL: u32 = 3353;
 // ---------------------------------------------------------------------------
 
 pub const ID_LOC_ADD_NEXT: u32 = 3401;
+pub const ID_LOC_SEARCH_BOX: u32 = 3402;
+pub const ID_LOC_SEARCH_CLEAR: u32 = 3403;
 pub const ID_LOC_SELECT_BASE: u32 = 3410; // +0..7
 pub const ID_LOC_PIN_BASE: u32 = 3420; // +0..7
 pub const ID_LOC_REMOVE_BASE: u32 = 3430; // +0..7
@@ -770,6 +776,11 @@ pub struct UwpWeatherApp {
     pub tick_ms: u64,
 
     pub settings: WeatherSettings,
+    pub location_search: String,
+    pub location_search_focused: bool,
+    pub hovered_id: u32,
+    pub account_name: &'static str,
+    pub account_email: &'static str,
 }
 
 // ---------------------------------------------------------------------------
@@ -1101,7 +1112,28 @@ impl UwpWeatherApp {
                 auto_detect_location: true,
                 severe_alerts_enabled: true,
             },
+            location_search: String::new(),
+            location_search_focused: false,
+            hovered_id: 0,
+            account_name: "Darcy Reed",
+            account_email: "darcy.reed@vibeos.local",
         }
+    }
+
+    pub fn filtered_city_indices(&self) -> Vec<usize> {
+        let q = self.location_search.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return (0..self.cities.len()).collect();
+        }
+        self.cities
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                c.name.to_ascii_lowercase().contains(&q)
+                    || c.region.to_ascii_lowercase().contains(&q)
+            })
+            .map(|(i, _)| i)
+            .collect()
     }
 
     pub fn current_city(&self) -> &WeatherCity {
@@ -1266,11 +1298,17 @@ impl UwpWeatherApp {
             }
             WeatherPage::Locations => {
                 out.add_hit(ID_LOC_ADD_NEXT, cx, cy, 136, 34);
-                for i in 0..self.cities.len() {
-                    let ry = cy + 48 + (i as i32) * 64;
-                    out.add_hit(ID_LOC_SELECT_BASE + i as u32, cx, ry, cw - 156, 56);
-                    out.add_hit(ID_LOC_PIN_BASE + i as u32, cx + cw - 148, ry + 12, 66, 32);
-                    out.add_hit(ID_LOC_REMOVE_BASE + i as u32, cx + cw - 74, ry + 12, 66, 32);
+                let search_x = cx + 148;
+                let search_w = (cw - 148).max(120);
+                out.add_hit(ID_LOC_SEARCH_BOX, search_x, cy, search_w, 34);
+                if !self.location_search.is_empty() {
+                    out.add_hit(ID_LOC_SEARCH_CLEAR, search_x + search_w - 28, cy + 5, 24, 24);
+                }
+                for (row_idx, city_idx) in self.filtered_city_indices().into_iter().enumerate() {
+                    let ry = cy + 48 + (row_idx as i32) * 64;
+                    out.add_hit(ID_LOC_SELECT_BASE + city_idx as u32, cx, ry, cw - 156, 56);
+                    out.add_hit(ID_LOC_PIN_BASE + city_idx as u32, cx + cw - 148, ry + 12, 66, 32);
+                    out.add_hit(ID_LOC_REMOVE_BASE + city_idx as u32, cx + cw - 74, ry + 12, 66, 32);
                 }
             }
             WeatherPage::Settings => {
@@ -1493,6 +1531,14 @@ impl UwpWeatherApp {
             }
 
             ID_LOC_ADD_NEXT => self.add_next_city(),
+            ID_LOC_SEARCH_BOX => {
+                self.location_search_focused = true;
+                true
+            }
+            ID_LOC_SEARCH_CLEAR => {
+                self.location_search.clear();
+                true
+            }
 
             ID_SET_WIND_MPH => {
                 self.settings.wind_unit = WindUnit::Mph;
@@ -1587,6 +1633,24 @@ impl UwpWeatherApp {
     }
 
     pub fn dispatch_keydown(&mut self, vk: u32) -> bool {
+        if self.location_search_focused {
+            return match vk {
+                UWP_VK_BACK => self.location_search.pop().is_some(),
+                UWP_VK_ESCAPE => {
+                    if !self.location_search.is_empty() {
+                        self.location_search.clear();
+                    } else {
+                        self.location_search_focused = false;
+                    }
+                    true
+                }
+                UWP_VK_RETURN => {
+                    self.location_search_focused = false;
+                    true
+                }
+                _ => false,
+            };
+        }
         match vk {
             UWP_VK_1 => self.dispatch_command(ID_NAV_FORECAST),
             UWP_VK_2 => self.dispatch_command(ID_NAV_MAPS),
@@ -1658,6 +1722,29 @@ impl UwpWeatherApp {
                     1
                 }
             }
+            UWP_WM_CHAR => {
+                if self.location_search_focused && (0x20..=0x7E).contains(&wparam) {
+                    if let Some(ch) = char::from_u32(wparam) {
+                        if self.location_search.len() < 48 {
+                            self.location_search.push(ch);
+                            return 0;
+                        }
+                    }
+                }
+                1
+            }
+            UWP_WM_MOUSEMOVE => {
+                let mx = (lparam & 0xFFFF) as i16 as i32;
+                let my = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                let layout = self.compute_layout();
+                let hit = layout.hit_test(mx, my);
+                if self.hovered_id != hit {
+                    self.hovered_id = hit;
+                    0
+                } else {
+                    1
+                }
+            }
             UWP_WM_TIMER => {
                 if wparam == UWP_TIMER_ID_TICK {
                     let dt = if lparam > 0 { lparam as u32 } else { 500 };
@@ -1672,7 +1759,13 @@ impl UwpWeatherApp {
                 let my = ((lparam >> 16) & 0xFFFF) as i16 as i32;
                 let layout = self.compute_layout();
                 let hit = layout.hit_test(mx, my);
+                let had_focus = self.location_search_focused;
+                if hit != ID_LOC_SEARCH_BOX && hit != ID_LOC_SEARCH_CLEAR {
+                    self.location_search_focused = false;
+                }
                 if hit != 0 && self.dispatch_command(hit) {
+                    0
+                } else if had_focus {
                     0
                 } else {
                     1
@@ -1842,16 +1935,17 @@ impl UwpWeatherApp {
 
         // Sidebar navigation items
         let nav_items = [
-            (WeatherPage::Forecast, "Forecast", "F"),
-            (WeatherPage::Maps, "Maps & Radar", "M"),
-            (WeatherPage::Hourly, "Hourly", "H"),
-            (WeatherPage::Historical, "Historical", "Y"),
-            (WeatherPage::Locations, "Locations", "L"),
+            (ID_NAV_FORECAST, WeatherPage::Forecast, "Forecast", "F"),
+            (ID_NAV_MAPS, WeatherPage::Maps, "Maps & Radar", "M"),
+            (ID_NAV_HOURLY, WeatherPage::Hourly, "Hourly", "H"),
+            (ID_NAV_HISTORICAL, WeatherPage::Historical, "Historical", "Y"),
+            (ID_NAV_LOCATIONS, WeatherPage::Locations, "Locations", "L"),
         ];
         let nav_w = layout.sidebar.w;
-        for (i, &(pg, label, short_lbl)) in nav_items.iter().enumerate() {
+        for (i, &(nav_id, pg, label, short_lbl)) in nav_items.iter().enumerate() {
             let item_rect = UwpWeatherRect::new(6, 56 + (i as i32) * 44, nav_w - 12, 38);
             let selected = self.page == pg;
+            let hovered = self.hovered_id == nav_id;
             if selected {
                 let sel_bg = if dark { [0x2E, 0x36, 0x46, 0xFF] } else { [0xD5, 0xE3, 0xF5, 0xFF] };
                 fill_rect_rgba32(&mut buf, w, h, item_rect, sel_bg);
@@ -1862,6 +1956,9 @@ impl UwpWeatherApp {
                     UwpWeatherRect::new(item_rect.x + 2, item_rect.y + 9, 3, 20),
                     accent,
                 );
+            } else if hovered {
+                let hov_bg = if dark { [0x24, 0x2B, 0x38, 0xFF] } else { [0xE2, 0xEC, 0xF8, 0xFF] };
+                fill_rect_rgba32(&mut buf, w, h, item_rect, hov_bg);
             }
             let txt = if nav_w > 100 { label } else { short_lbl };
             draw_text_rgba32(
@@ -2595,10 +2692,51 @@ impl UwpWeatherApp {
 
         draw_pill_button(buf, w, h, UwpWeatherRect::new(cx, cy, 136, 34), "+ Add location", true, accent, accent_text, card_bg, card_border, text_primary);
 
-        for (i, city) in self.cities.iter().enumerate() {
-            let ry = cy + 48 + (i as i32) * 64;
+        // Live city search/filter input
+        let search_rect = UwpWeatherRect::new(cx + 148, cy, (cw - 148).max(120), 34);
+        draw_card_rgba32(
+            buf,
+            w,
+            h,
+            search_rect,
+            card_bg,
+            if self.location_search_focused { accent } else { card_border },
+        );
+        let search_txt = if self.location_search.is_empty() {
+            "Filter saved locations..."
+        } else {
+            self.location_search.as_str()
+        };
+        draw_text_rgba32(
+            buf,
+            w,
+            search_rect.x + 12,
+            search_rect.y + 10,
+            search_txt,
+            if self.location_search.is_empty() { text_secondary } else { text_primary },
+            TextStyle::regular(11.5),
+            search_rect.x + search_rect.w - 30,
+        );
+        if self.location_search_focused {
+            let caret_w = if self.location_search.is_empty() {
+                0
+            } else {
+                measure_text_px(&self.location_search, TextStyle::regular(11.5))
+            };
+            let caret_x = (search_rect.x + 12 + caret_w + 1).min(search_rect.x + search_rect.w - 32);
+            fill_rect_rgba32(buf, w, h, UwpWeatherRect::new(caret_x, search_rect.y + 8, 1, 18), accent);
+        }
+        if !self.location_search.is_empty() {
+            let clr = UwpWeatherRect::new(search_rect.x + search_rect.w - 28, cy + 5, 24, 24);
+            draw_card_rgba32(buf, w, h, clr, card_bg, card_border);
+            draw_text_rgba32(buf, w, clr.x + 8, clr.y + 6, "X", text_secondary, TextStyle::bold(10.0), clr.x + clr.w);
+        }
+
+        for (row_idx, city_idx) in self.filtered_city_indices().into_iter().enumerate() {
+            let city = &self.cities[city_idx];
+            let ry = cy + 48 + (row_idx as i32) * 64;
             let row_rect = UwpWeatherRect::new(cx, ry, cw - 156, 56);
-            let active = i == self.active_city;
+            let active = city_idx == self.active_city;
             draw_card_rgba32(buf, w, h, row_rect, card_bg, if active { accent } else { card_border });
             draw_text_rgba32(
                 buf, w, row_rect.x + 12, row_rect.y + 10,
@@ -2654,6 +2792,17 @@ impl UwpWeatherApp {
 
         draw_checkbox_row(buf, w, h, UwpWeatherRect::new(cx, cy + 292, 260, 28), "Always detect my location", self.settings.auto_detect_location, accent, card_bg, card_border, text_primary);
         draw_checkbox_row(buf, w, h, UwpWeatherRect::new(cx, cy + 328, 260, 28), "Show severe weather alerts", self.settings.severe_alerts_enabled, accent, card_bg, card_border, text_primary);
+
+        // Signed-in account profile card
+        let acct_y = cy + 370;
+        let cw = layout.content.w - 32;
+        if acct_y + 64 <= (h as i32) - 8 {
+            draw_card_rgba32(buf, w, h, UwpWeatherRect::new(cx, acct_y, cw, 62), card_bg, card_border);
+            let hdr = format!("Account: {}", self.account_name);
+            draw_text_rgba32(buf, w, cx + 14, acct_y + 10, &hdr, text_primary, TextStyle::bold(12.5), cx + cw - 14);
+            let sub = format!("{}  |  Profile: C:\\Users\\user", self.account_email);
+            draw_text_rgba32(buf, w, cx + 14, acct_y + 34, &sub, text_secondary, TextStyle::regular(11.0), cx + cw - 14);
+        }
     }
 }
 
@@ -3086,5 +3235,96 @@ mod tests {
                 assert!(rgba.chunks_exact(4).any(|px| px[3] == 0xFF && px[0] != px[2]));
             }
         }
+    }
+
+    #[test]
+    fn interactive_location_search_hover_units_darcy_identity_and_host_truetype_render() {
+        use std::cell::Cell;
+        use crate::ported::text_render::install_host_text_renderer;
+
+        thread_local! {
+            static DRAW_CALLS: Cell<usize> = const { Cell::new(0) };
+            static MEASURE_CALLS: Cell<usize> = const { Cell::new(0) };
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride: usize,
+            _x: i32,
+            _y: i32,
+            _text: &str,
+            _fg: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            DRAW_CALLS.with(|c| c.set(c.get() + 1));
+        }
+        fn mock_measure(text: &str, _style: TextStyle) -> i32 {
+            MEASURE_CALLS.with(|c| c.set(c.get() + 1));
+            (text.len() as i32) * 7
+        }
+
+        let mut app = UwpWeatherApp::new();
+        assert_eq!(app.account_name, "Darcy Reed");
+        assert_eq!(app.account_email, "darcy.reed@vibeos.local");
+        assert_eq!(app.wnd_proc(UWP_WM_SIZE, 0, (640 << 16) | 960), 0);
+
+        let fb_idle = app.render_rgba32_sized(960, 640);
+
+        // Hover Locations nav item via UWP_WM_MOUSEMOVE -> updates hovered_id and pixels
+        let layout = app.compute_layout();
+        let loc_nav = layout.hit_rect(ID_NAV_LOCATIONS).expect("locations nav");
+        let lp_nav = ((loc_nav.y + 10) << 16) | (loc_nav.x + 12);
+        assert_eq!(app.wnd_proc(UWP_WM_MOUSEMOVE, 0, lp_nav), 0);
+        assert_eq!(app.hovered_id, ID_NAV_LOCATIONS);
+        let fb_hover = app.render_rgba32_sized(960, 640);
+        assert_ne!(fb_idle, fb_hover);
+
+        // Click Locations nav item
+        assert_eq!(app.wnd_proc(UWP_WM_LBUTTONDOWN, 0, lp_nav), 0);
+        assert_eq!(app.page, WeatherPage::Locations);
+        let fb_loc = app.render_rgba32_sized(960, 640);
+        assert_ne!(fb_hover, fb_loc);
+
+        // Click location search box, type "New" via UWP_WM_CHAR, verify filtering + pixel diff
+        let loc_layout = app.compute_layout();
+        let search_r = loc_layout.hit_rect(ID_LOC_SEARCH_BOX).expect("search box");
+        let lp_search = ((search_r.y + 12) << 16) | (search_r.x + 20);
+        assert_eq!(app.wnd_proc(UWP_WM_LBUTTONDOWN, 0, lp_search), 0);
+        assert!(app.location_search_focused);
+        for ch in "New".chars() {
+            assert_eq!(app.wnd_proc(UWP_WM_CHAR, ch as u32, 0), 0);
+        }
+        assert_eq!(app.location_search, "New");
+        let filtered = app.filtered_city_indices();
+        assert_eq!(filtered.len(), 1);
+        let fb_filtered = app.render_rgba32_sized(960, 640);
+        assert_ne!(fb_loc, fb_filtered);
+
+        // Verify host TrueType text renderer draw & measure callbacks fire while focused with text
+        DRAW_CALLS.with(|c| c.set(0));
+        MEASURE_CALLS.with(|c| c.set(0));
+        let _guard = install_host_text_renderer(mock_draw, mock_measure);
+        let _ = app.render_rgba32_sized(960, 640);
+        assert!(DRAW_CALLS.with(|c| c.get()) > 0);
+        assert!(MEASURE_CALLS.with(|c| c.get()) > 0);
+        drop(_guard);
+
+        // Click clear button and verify filter resets
+        let clr_layout = app.compute_layout();
+        let clr_r = clr_layout.hit_rect(ID_LOC_SEARCH_CLEAR).expect("clear btn");
+        let lp_clr = ((clr_r.y + 10) << 16) | (clr_r.x + 10);
+        assert_eq!(app.wnd_proc(UWP_WM_LBUTTONDOWN, 0, lp_clr), 0);
+        assert!(app.location_search.is_empty());
+        assert_eq!(app.filtered_city_indices().len(), app.cities.len());
+
+        // Press Enter to unfocus, then 'C' to toggle Celsius with pixel diff on Forecast
+        assert_eq!(app.wnd_proc(UWP_WM_KEYDOWN, UWP_VK_RETURN, 0), 0);
+        assert!(!app.location_search_focused);
+        assert_eq!(app.wnd_proc(UWP_WM_KEYDOWN, UWP_VK_1, 0), 0);
+        let fb_f = app.render_rgba32_sized(960, 640);
+        assert_eq!(app.wnd_proc(UWP_WM_KEYDOWN, UWP_VK_C, 0), 0);
+        assert_eq!(app.settings.temp_unit, TempUnit::Celsius);
+        let fb_c = app.render_rgba32_sized(960, 640);
+        assert_ne!(fb_f, fb_c);
     }
 }

@@ -13,7 +13,7 @@
 //! - `RecompDialogSpec` / `RecompMenuItem` / `RecompAccel` / `RecompDialogTree` resource tables
 //! - Crisp Windows 11 WinUI 3 / Fluent RGBA32 rendering via `recomp::uxtheme`
 
-use crate::ported::text_render::{draw_text_rgba32, TextStyle};
+use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
 use crate::recomp::uxtheme::{
     draw_theme_background_rgba32, draw_theme_text_rgba32, ControlState, ThemeEra, ThemePart,
     ThemeRect,
@@ -53,6 +53,7 @@ pub const IDA_STORE_ACCEL: u32 = 300;
 
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_CHAR: u32 = 0x0102;
 pub const WM_TIMER: u32 = 0x0113;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
@@ -71,6 +72,7 @@ pub const VK_KEY_2: u32 = 0x32;
 pub const VK_KEY_3: u32 = 0x33;
 pub const VK_KEY_4: u32 = 0x34;
 pub const VK_KEY_5: u32 = 0x35;
+pub const VK_KEY_6: u32 = 0x36;
 pub const VK_KEY_F: u32 = 0x46;
 pub const VK_KEY_R: u32 = 0x52;
 
@@ -810,6 +812,7 @@ pub struct StoreState {
     pub queue: Vec<StoreDownloadItem>,
 
     pub search_query: String,
+    pub search_focused: bool,
     pub scroll_y: i32,
     pub launch_count: u32,
     pub last_launched_app: usize,
@@ -819,6 +822,8 @@ pub struct StoreState {
     pub video_autoplay: bool,
     pub signed_in: bool,
     pub account_name: &'static str,
+    pub account_email: &'static str,
+    pub user_profile_dir: &'static str,
     pub status_message: &'static str,
     pub hovered_id: u32,
 }
@@ -1110,6 +1115,7 @@ pub fn store_init() -> StoreState {
         selected_app: 0,
         queue: vec![initial_dl],
         search_query: String::new(),
+        search_focused: false,
         scroll_y: 0,
         launch_count: 0,
         last_launched_app: 0,
@@ -1117,7 +1123,9 @@ pub fn store_init() -> StoreState {
         offline_perms: true,
         video_autoplay: false,
         signed_in: true,
-        account_name: "Local User",
+        account_name: "Darcy Reed",
+        account_email: "darcy.reed@vibeos.local",
+        user_profile_dir: r"C:\Users\user",
         status_message: "Ready",
         hovered_id: 0,
     }
@@ -1906,6 +1914,11 @@ pub fn store_dispatch_command(st: &mut StoreState, cmd_id: u32) -> bool {
                 false
             }
         }
+        ID_HDR_SEARCH => {
+            st.search_focused = true;
+            st.status_message = "Search active";
+            true
+        }
         ID_HDR_SEARCH_CLEAR => {
             st.search_query.clear();
             st.scroll_y = 0;
@@ -2122,11 +2135,35 @@ impl StoreState {
                 let py = ((lparam >> 16) & 0xFFFF) as i16 as i32;
                 let lay = self.compute_layout(width, height);
                 let hit = store_hit_test(self, &lay, px, py);
+                let had_focus = self.search_focused;
+                if hit != ID_HDR_SEARCH && hit != ID_HDR_SEARCH_CLEAR {
+                    self.search_focused = false;
+                }
                 if hit != 0 {
                     i32::from(store_dispatch_command(self, hit)) as isize
+                } else if had_focus {
+                    1
                 } else {
                     0
                 }
+            }
+            WM_CHAR => {
+                if !self.search_focused {
+                    return 0;
+                }
+                let code = wparam as u32;
+                if (0x20..=0x7E).contains(&code) {
+                    if let Some(ch) = char::from_u32(code) {
+                        if self.search_query.len() < 64 {
+                            self.search_query.push(ch);
+                            self.scroll_y = 0;
+                            self.view_mode = StoreViewMode::Page;
+                            self.status_message = "Search updated";
+                            return 1;
+                        }
+                    }
+                }
+                0
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wparam >> 16) & 0xFFFF) as i16;
@@ -2147,6 +2184,36 @@ impl StoreState {
             }
             WM_KEYDOWN => {
                 let vk = wparam as u32;
+                if self.search_focused {
+                    return match vk {
+                        VK_BACK => {
+                            if self.search_query.pop().is_some() {
+                                self.scroll_y = 0;
+                                self.status_message = "Search updated";
+                                1
+                            } else {
+                                0
+                            }
+                        }
+                        VK_ESCAPE => {
+                            if !self.search_query.is_empty() {
+                                self.search_query.clear();
+                                self.scroll_y = 0;
+                                self.status_message = "Search cleared";
+                            } else {
+                                self.search_focused = false;
+                            }
+                            1
+                        }
+                        VK_RETURN => {
+                            self.search_focused = false;
+                            self.view_mode = StoreViewMode::Page;
+                            self.status_message = "Search submitted";
+                            1
+                        }
+                        _ => 0,
+                    };
+                }
                 match vk {
                     VK_ESCAPE | VK_BACK => {
                         i32::from(store_dispatch_command(self, ID_HDR_BACK)) as isize
@@ -2171,6 +2238,7 @@ impl StoreState {
                     VK_KEY_3 => i32::from(store_dispatch_command(self, ID_NAV_GAMING)) as isize,
                     VK_KEY_4 => i32::from(store_dispatch_command(self, ID_NAV_LIBRARY)) as isize,
                     VK_KEY_5 => i32::from(store_dispatch_command(self, ID_NAV_DOWNLOADS)) as isize,
+                    VK_KEY_6 => i32::from(store_dispatch_command(self, ID_NAV_SETTINGS)) as isize,
                     _ => 0,
                 }
             }
@@ -2564,7 +2632,13 @@ impl StoreState {
             StoreRect::new(lay.search_box.x + 1, lay.search_box.y + 1, lay.search_box.w - 2, lay.search_box.h - 2),
             pal.surface,
         );
-        stroke_rect_rgba(&mut buf, w, h, lay.search_box, pal.border);
+        stroke_rect_rgba(
+            &mut buf,
+            w,
+            h,
+            lay.search_box,
+            if self.search_focused { pal.accent } else { pal.border },
+        );
         let search_txt = if self.search_query.is_empty() {
             "Search apps, games, and more"
         } else {
@@ -2584,6 +2658,41 @@ impl StoreState {
             TextStyle::regular(11.5),
             lay.search_box.x + lay.search_box.w - 30,
         );
+        if self.search_focused {
+            let caret_offset = if self.search_query.is_empty() {
+                0
+            } else {
+                measure_text_px(&self.search_query, TextStyle::regular(11.5))
+            };
+            let caret_x = (lay.search_box.x + 12 + caret_offset + 1)
+                .min(lay.search_box.x + lay.search_box.w - 32);
+            fill_rect_rgba(
+                &mut buf,
+                w,
+                h,
+                StoreRect::new(caret_x, lay.search_box.y + 7, 1, lay.search_box.h - 14),
+                pal.accent,
+            );
+        }
+        if !self.search_query.is_empty() {
+            let clear_r = StoreRect::new(
+                lay.search_box.x + lay.search_box.w - 28,
+                lay.search_box.y + 5,
+                22,
+                22,
+            );
+            fill_rounded_rect_rgba(&mut buf, w, h, clear_r, pal.surface_alt, 4);
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                clear_r.x + 7,
+                clear_r.y + 5,
+                "X",
+                pal.text_muted,
+                TextStyle::bold(10.0),
+                clear_r.x + clear_r.w,
+            );
+        }
 
         draw_theme_background_rgba32(
             &mut buf,
@@ -3179,6 +3288,36 @@ impl StoreState {
                 tog.x + tog.w + 20,
             );
         }
+
+        // Account identity card
+        let acct_y = dp.y + 56 + (rows.len() as i32) * 54 + 14;
+        if acct_y + 74 <= dp.y + dp.h {
+            let acct_rect = StoreRect::new(dp.x + 24, acct_y, (dp.w - 48).max(160), 68);
+            fill_rounded_rect_rgba(buf, w, h, acct_rect, pal.surface_alt, 6);
+            stroke_rect_rgba(buf, w, h, acct_rect, pal.border);
+            let acct_hdr = format!("Account: {}", self.account_name);
+            draw_text_rgba32(
+                buf,
+                w,
+                acct_rect.x + 14,
+                acct_rect.y + 10,
+                &acct_hdr,
+                pal.text,
+                TextStyle::bold(12.0),
+                acct_rect.x + acct_rect.w - 14,
+            );
+            let acct_sub = format!("{}  |  Library: {}", self.account_email, self.user_profile_dir);
+            draw_text_rgba32(
+                buf,
+                w,
+                acct_rect.x + 14,
+                acct_rect.y + 34,
+                &acct_sub,
+                pal.text_muted,
+                TextStyle::regular(10.5),
+                acct_rect.x + acct_rect.w - 14,
+            );
+        }
     }
 }
 
@@ -3384,5 +3523,86 @@ mod tests {
         assert!(!st.auto_update);
         let fb_settings_after = st.render_rgba32(1024, 640);
         assert_ne!(fb_settings_before, fb_settings_after);
+    }
+
+    #[test]
+    fn interactive_search_typing_nav_clicks_darcy_identity_and_host_truetype_render() {
+        use std::cell::Cell;
+        use crate::ported::text_render::install_host_text_renderer;
+
+        thread_local! {
+            static DRAW_CALLS: Cell<usize> = const { Cell::new(0) };
+            static MEASURE_CALLS: Cell<usize> = const { Cell::new(0) };
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride: usize,
+            _x: i32,
+            _y: i32,
+            _text: &str,
+            _fg: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            DRAW_CALLS.with(|c| c.set(c.get() + 1));
+        }
+        fn mock_measure(text: &str, _style: TextStyle) -> i32 {
+            MEASURE_CALLS.with(|c| c.set(c.get() + 1));
+            (text.len() as i32) * 7
+        }
+
+        let mut st = store_init();
+        assert_eq!(st.account_name, "Darcy Reed");
+        assert_eq!(st.account_email, "darcy.reed@vibeos.local");
+        assert_eq!(st.user_profile_dir, r"C:\Users\user");
+
+        let lay = st.compute_layout(1024, 640);
+        let fb_idle = st.render_rgba32(1024, 640);
+
+        // Click search box to focus it
+        let lp_search = (((lay.search_box.y + 12) as isize) << 16) | ((lay.search_box.x + 20) as isize);
+        assert_eq!(st.wnd_proc(WM_LBUTTONDOWN, 0, lp_search, 1024, 640), 1);
+        assert!(st.search_focused);
+        let fb_focused = st.render_rgba32(1024, 640);
+        assert_ne!(fb_idle, fb_focused);
+
+        // Type "Term" via WM_CHAR and verify live filtering + pixel diff
+        for ch in "Term".chars() {
+            assert_eq!(st.wnd_proc(WM_CHAR, ch as usize, 0, 1024, 640), 1);
+        }
+        assert_eq!(st.search_query, "Term");
+        let visible = store_collect_visible_apps(&st);
+        assert!(!visible.is_empty());
+        assert!(visible.len() < st.apps.len());
+        let fb_typed = st.render_rgba32(1024, 640);
+        assert_ne!(fb_focused, fb_typed);
+
+        // Backspace via VK_BACK while focused
+        assert_eq!(st.wnd_proc(WM_KEYDOWN, VK_BACK as usize, 0, 1024, 640), 1);
+        assert_eq!(st.search_query, "Ter");
+
+        // Click clear 'X' button inside search box
+        let lp_clear = (((lay.search_box.y + 14) as isize) << 16)
+            | ((lay.search_box.x + lay.search_box.w - 16) as isize);
+        assert_eq!(st.wnd_proc(WM_LBUTTONDOWN, 0, lp_clear, 1024, 640), 1);
+        assert!(st.search_query.is_empty());
+
+        // Press Enter to unfocus search, then VK_KEY_6 to jump to Settings
+        assert_eq!(st.wnd_proc(WM_KEYDOWN, VK_RETURN as usize, 0, 1024, 640), 1);
+        assert!(!st.search_focused);
+        assert_eq!(st.wnd_proc(WM_KEYDOWN, VK_KEY_6 as usize, 0, 1024, 640), 1);
+        assert_eq!(st.nav_page, StoreNavPage::Settings);
+        let fb_settings = st.render_rgba32(1024, 640);
+        assert_ne!(fb_idle, fb_settings);
+
+        // Focus search again with a query so both draw and measure callbacks fire
+        assert_eq!(st.wnd_proc(WM_LBUTTONDOWN, 0, lp_search, 1024, 640), 1);
+        assert_eq!(st.wnd_proc(WM_CHAR, 'V' as usize, 0, 1024, 640), 1);
+        DRAW_CALLS.with(|c| c.set(0));
+        MEASURE_CALLS.with(|c| c.set(0));
+        let _guard = install_host_text_renderer(mock_draw, mock_measure);
+        let _ = st.render_rgba32(1024, 640);
+        assert!(DRAW_CALLS.with(|c| c.get()) > 0);
+        assert!(MEASURE_CALLS.with(|c| c.get()) > 0);
     }
 }

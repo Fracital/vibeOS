@@ -798,6 +798,123 @@ function runSection1Interactive() {
 			String(err),
 		);
 	}
+
+	// 1g. Screen Snip Overlay (Win+Shift+S / Escape) & PrintScreen (0xE0 0x37)
+	try {
+		const snipFailures = [];
+		const editionEvidence = [];
+		const W = 1280;
+		const H = 720;
+		// Probe the right-side desktop region so Win key Start menu toggle on winxp does not overlap
+		const probeX = 640;
+		const probeY = 120;
+		const probeW = 560;
+		const probeH = 440;
+
+		for (const ed of ['win11', 'win10', 'winxp']) {
+			const s = createWasmSession(ed, W, H);
+			const frameClean = s.renderCopy();
+			const cleanStats = rectStats(frameClean, probeX, probeY, probeW, probeH);
+
+			// Exercise PrintScreen (0xE0 0x37 make and break) on clean desktop and verify no crash or corruption
+			s.key(0xe0, true);
+			s.key(0x37, true);
+			s.tick(16);
+			s.key(0xe0, true);
+			s.key(0x37, false);
+			s.tick(16);
+			const frameAfterPrtSc = s.renderCopy();
+			const prtScDimsOk =
+				frameAfterPrtSc.width === W &&
+				frameAfterPrtSc.height === H &&
+				frameAfterPrtSc.rgba.length === W * H * 4;
+			const prtScDiff = diffRegion(frameClean, frameAfterPrtSc, 0, 0, W, H, 2);
+			const stAfterPrtSc = s.getStatus();
+
+			// Press Win+Shift+S (0x5B + 0x2A + 0x1F)
+			s.key(0x5b, true);
+			s.key(0x2a, true);
+			s.key(0x1f, true);
+			s.tick(16);
+			s.key(0x1f, false);
+			s.key(0x2a, false);
+			s.key(0x5b, false);
+			s.tick(16);
+			const frameAfterSnip = s.renderCopy();
+			const snipStats = rectStats(frameAfterSnip, probeX, probeY, probeW, probeH);
+			const snipRegionDiff = diffRegion(frameClean, frameAfterSnip, probeX, probeY, probeW, probeH, 4);
+			const lumaDarkenDelta = Number((cleanStats.lumaMean - snipStats.lumaMean).toFixed(2));
+			const stAfterSnip = s.getStatus();
+
+			// Dismiss with Escape (0x01)
+			s.tapKey(0x01);
+			s.tick(16);
+			const frameAfterEsc = s.renderCopy();
+			const escRestoreDiff = diffRegion(frameClean, frameAfterEsc, 0, 0, W, H, 2);
+
+			editionEvidence.push({
+				edition: ed,
+				cleanLuma: cleanStats.lumaMean,
+				snipLuma: snipStats.lumaMean,
+				lumaDarkenDelta,
+				snipChangedRatio: Number(snipRegionDiff.ratio.toFixed(4)),
+				escResidualPx: escRestoreDiff.changed,
+				windowsAfterSnip: stAfterSnip.windows.length,
+				prtScDimsOk,
+				prtScChangedPx: prtScDiff.changed,
+				windowsAfterPrtSc: stAfterPrtSc.windows.length,
+			});
+
+			if (ed === 'win11' || ed === 'win10') {
+				if (lumaDarkenDelta < 15 || snipRegionDiff.ratio < 0.8) {
+					snipFailures.push(
+						`${ed}: Win+Shift+S did not open dimmed Screen Snip overlay (lumaDarkenDelta=${lumaDarkenDelta}, changedRatio=${snipRegionDiff.ratio.toFixed(3)})`,
+					);
+				}
+				if (escRestoreDiff.changed > 0) {
+					snipFailures.push(
+						`${ed}: Escape did not cleanly dismiss Screen Snip overlay (${escRestoreDiff.changed} residual px)`,
+					);
+				}
+			} else {
+				// winxp: Win+Shift+S must stay historically inactive (zero scrim darken change)
+				if (Math.abs(lumaDarkenDelta) > 0.01 || snipRegionDiff.changed > 0) {
+					snipFailures.push(
+						`${ed}: Win+Shift+S unexpectedly altered desktop scrim (lumaDarkenDelta=${lumaDarkenDelta}, changedPx=${snipRegionDiff.changed})`,
+					);
+				}
+				if (stAfterSnip.windows.length > 0) {
+					snipFailures.push(`${ed}: Win+Shift+S unexpectedly opened ${stAfterSnip.windows.length} window(s)`);
+				}
+			}
+
+			if (!prtScDimsOk || prtScDiff.changed > 0) {
+				snipFailures.push(
+					`${ed}: PrintScreen (0xE0 0x37) corrupted framebuffer (dimsOk=${prtScDimsOk}, changedPx=${prtScDiff.changed})`,
+				);
+			}
+			s.destroy();
+		}
+
+		record(
+			SECTION,
+			'1g-screen-snip-and-print-screen',
+			'Screen Snip overlay (Win+Shift+S/Esc) & PrintScreen',
+			snipFailures.length === 0,
+			snipFailures.length === 0
+				? 'Win+Shift+S dimmed overlay opened & Esc restored on win11/win10, inactive on winxp; PrintScreen clean on all 3'
+				: snipFailures.join('; '),
+			{ editions: editionEvidence, failures: snipFailures },
+		);
+	} catch (err) {
+		record(
+			SECTION,
+			'1g-screen-snip-and-print-screen',
+			'Screen Snip overlay (Win+Shift+S/Esc) & PrintScreen',
+			false,
+			String(err),
+		);
+	}
 }
 
 // ---------------------------------------------------------------------------

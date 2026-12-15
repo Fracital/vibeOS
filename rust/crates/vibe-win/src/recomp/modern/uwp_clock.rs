@@ -12,7 +12,7 @@
 
 #![forbid(unsafe_code)]
 
-use crate::ported::text_render::{draw_text_rgba32, TextStyle};
+use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
 use crate::recomp::uxtheme::{
     draw_theme_background_rgba32, draw_theme_text_rgba32, ControlState, ThemeEra, ThemePart,
     ThemeRect,
@@ -32,15 +32,19 @@ pub const UWP_WM_CLOSE: u32 = 0x0010;
 pub const UWP_WM_KEYDOWN: u32 = 0x0100;
 pub const UWP_WM_COMMAND: u32 = 0x0111;
 pub const UWP_WM_TIMER: u32 = 0x0113;
+pub const UWP_WM_MOUSEMOVE: u32 = 0x0200;
 pub const UWP_WM_LBUTTONDOWN: u32 = 0x0201;
 
 pub const UWP_VK_SPACE: u32 = 0x20;
 pub const UWP_VK_ESCAPE: u32 = 0x1B;
+pub const UWP_VK_LEFT: u32 = 0x25;
+pub const UWP_VK_RIGHT: u32 = 0x27;
 pub const UWP_VK_1: u32 = 0x31;
 pub const UWP_VK_2: u32 = 0x32;
 pub const UWP_VK_3: u32 = 0x33;
 pub const UWP_VK_4: u32 = 0x34;
 pub const UWP_VK_5: u32 = 0x35;
+pub const UWP_VK_6: u32 = 0x36;
 pub const UWP_VK_L: u32 = 0x4C;
 pub const UWP_VK_R: u32 = 0x52;
 
@@ -709,6 +713,9 @@ pub struct Win11ClockUwpRecomp {
     pub stopwatch: StopwatchState,
     pub world: WorldClockState,
     pub settings: ClockSettings,
+    pub hovered_id: Option<u32>,
+    pub account_name: &'static str,
+    pub account_email: &'static str,
 }
 
 impl Default for Win11ClockUwpRecomp {
@@ -825,6 +832,9 @@ impl Win11ClockUwpRecomp {
                 show_seconds: false,
                 sound_enabled: true,
             },
+            hovered_id: None,
+            account_name: "Darcy Reed",
+            account_email: "darcy.reed@vibeos.local",
         }
     }
 
@@ -1499,6 +1509,17 @@ impl Win11ClockUwpRecomp {
                     1
                 }
             }
+            UWP_WM_MOUSEMOVE => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                let hit = self.hit_test(x, y);
+                if self.hovered_id != hit {
+                    self.hovered_id = hit;
+                    0
+                } else {
+                    1
+                }
+            }
             UWP_WM_LBUTTONDOWN => {
                 let x = (lparam & 0xFFFF) as i16 as i32;
                 let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
@@ -1515,6 +1536,17 @@ impl Win11ClockUwpRecomp {
                 UWP_VK_3 => i32::from(!self.dispatch_command(IDC_NAV_ALARM)),
                 UWP_VK_4 => i32::from(!self.dispatch_command(IDC_NAV_STOPWATCH)),
                 UWP_VK_5 => i32::from(!self.dispatch_command(IDC_NAV_WORLD_CLOCK)),
+                UWP_VK_6 => i32::from(!self.dispatch_command(IDC_NAV_SETTINGS)),
+                UWP_VK_LEFT => match self.page {
+                    ClockPage::Focus => i32::from(!self.dispatch_command(IDC_FOCUS_DUR_DEC)),
+                    ClockPage::WorldClock => i32::from(!self.dispatch_command(IDC_WC_COMPARE_DEC)),
+                    _ => 1,
+                },
+                UWP_VK_RIGHT => match self.page {
+                    ClockPage::Focus => i32::from(!self.dispatch_command(IDC_FOCUS_DUR_INC)),
+                    ClockPage::WorldClock => i32::from(!self.dispatch_command(IDC_WC_COMPARE_INC)),
+                    _ => 1,
+                },
                 UWP_VK_SPACE => match self.page {
                     ClockPage::Focus => i32::from(!self.dispatch_command(IDC_FOCUS_START_PAUSE)),
                     ClockPage::Stopwatch => i32::from(!self.dispatch_command(IDC_SW_START_PAUSE)),
@@ -1715,16 +1747,17 @@ impl Win11ClockUwpRecomp {
 
         // Sidebar navigation items.
         let nav_items = [
-            (ClockPage::Focus, "Focus sessions", "F"),
-            (ClockPage::Timer, "Timer", "T"),
-            (ClockPage::Alarm, "Alarm", "A"),
-            (ClockPage::Stopwatch, "Stopwatch", "S"),
-            (ClockPage::WorldClock, "World clock", "W"),
+            (IDC_NAV_FOCUS, ClockPage::Focus, "Focus sessions", "F"),
+            (IDC_NAV_TIMER, ClockPage::Timer, "Timer", "T"),
+            (IDC_NAV_ALARM, ClockPage::Alarm, "Alarm", "A"),
+            (IDC_NAV_STOPWATCH, ClockPage::Stopwatch, "Stopwatch", "S"),
+            (IDC_NAV_WORLD_CLOCK, ClockPage::WorldClock, "World clock", "W"),
         ];
         let nav_w = layout.sidebar.w;
-        for (i, &(pg, label, short_lbl)) in nav_items.iter().enumerate() {
+        for (i, &(nav_id, pg, label, short_lbl)) in nav_items.iter().enumerate() {
             let item_rect = UwpClockRect::new(6, 56 + (i as i32) * 44, nav_w - 12, 38);
             let selected = self.page == pg;
+            let hovered = self.hovered_id == Some(nav_id);
             if selected {
                 let sel_bg = if dark {
                     [0x32, 0x32, 0x38, 0xFF]
@@ -1739,6 +1772,13 @@ impl Win11ClockUwpRecomp {
                     UwpClockRect::new(item_rect.x + 2, item_rect.y + 9, 3, 20),
                     accent,
                 );
+            } else if hovered {
+                let hov_bg = if dark {
+                    [0x28, 0x28, 0x2E, 0xFF]
+                } else {
+                    [0xE6, 0xEC, 0xF5, 0xFF]
+                };
+                fill_rect_rgba32(&mut buf, w, h, item_rect, hov_bg);
             }
             let txt = if nav_w > 100 { label } else { short_lbl };
             draw_text_rgba32(
@@ -2206,6 +2246,16 @@ impl Win11ClockUwpRecomp {
                         cx + cw - 16,
                     );
                 }
+
+                // Signed-in account card for Focus sessions sync
+                let acct_y = cy + 276;
+                if acct_y + 70 <= (height as i32) - 8 {
+                    draw_card_rgba32(&mut buf, w, h, UwpClockRect::new(cx, acct_y, cw, 68), card_bg, card_border);
+                    let acct_hdr = format!("Account: {}", self.account_name);
+                    draw_text_rgba32(&mut buf, w, cx + 16, acct_y + 12, &acct_hdr, text_primary, TextStyle::bold(13.0), cx + cw - 16);
+                    let acct_sub = format!("{}  |  Profile: C:\\Users\\user", self.account_email);
+                    draw_text_rgba32(&mut buf, w, cx + 16, acct_y + 36, &acct_sub, text_secondary, TextStyle::regular(11.0), cx + cw - 16);
+                }
             }
         }
 
@@ -2260,14 +2310,17 @@ fn draw_action_button(
 ) {
     if primary {
         fill_rect_rgba32(buf, stride_px, height_px, rect, accent);
+        let style = TextStyle::bold(12.0);
+        let tw = measure_text_px(label, style);
+        let tx = rect.x + ((rect.w - tw) / 2).max(6);
         draw_text_rgba32(
             buf,
             stride_px,
-            rect.x + 10,
+            tx,
             rect.y + (rect.h - 12) / 2,
             label,
             accent_text,
-            TextStyle::bold(12.0),
+            style,
             rect.x + rect.w - 4,
         );
     } else {
@@ -2546,5 +2599,84 @@ mod tests {
         app.dispatch_command(IDC_SET_THEME_LIGHT);
         let light_frame = app.render_rgba32_sized(640, 480);
         assert_ne!(dark_frame, light_frame);
+    }
+
+    #[test]
+    fn interactive_hover_mouse_keyboard_toggles_darcy_identity_and_host_truetype_render() {
+        use std::cell::Cell;
+        use crate::ported::text_render::install_host_text_renderer;
+
+        thread_local! {
+            static DRAW_CALLS: Cell<usize> = const { Cell::new(0) };
+            static MEASURE_CALLS: Cell<usize> = const { Cell::new(0) };
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride: usize,
+            _x: i32,
+            _y: i32,
+            _text: &str,
+            _fg: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            DRAW_CALLS.with(|c| c.set(c.get() + 1));
+        }
+        fn mock_measure(text: &str, _style: TextStyle) -> i32 {
+            MEASURE_CALLS.with(|c| c.set(c.get() + 1));
+            (text.len() as i32) * 7
+        }
+
+        let mut app = Win11ClockUwpRecomp::new();
+        assert_eq!(app.account_name, "Darcy Reed");
+        assert_eq!(app.account_email, "darcy.reed@vibeos.local");
+        assert_eq!(app.wndproc(UWP_WM_SIZE, 0, (600 << 16) | 900), 0);
+
+        let fb_idle = app.render_rgba32_sized(900, 600);
+
+        // Hover Timer nav item via UWP_WM_MOUSEMOVE -> updates hovered_id and pixels
+        let layout = app.compute_layout();
+        let timer_hit = layout
+            .hits
+            .iter()
+            .find(|h| h.control_id == IDC_NAV_TIMER)
+            .expect("timer nav");
+        let lp_hover = (((timer_hit.rect.y + 10) as i64) << 16) | ((timer_hit.rect.x + 12) as i64);
+        assert_eq!(app.wndproc(UWP_WM_MOUSEMOVE, 0, lp_hover), 0);
+        assert_eq!(app.hovered_id, Some(IDC_NAV_TIMER));
+        let fb_hover = app.render_rgba32_sized(900, 600);
+        assert_ne!(fb_idle, fb_hover);
+
+        // Keyboard right arrow increments focus session duration
+        let dur_before = app.focus.duration_mins;
+        assert_eq!(app.wndproc(UWP_WM_KEYDOWN, UWP_VK_RIGHT as u64, 0), 0);
+        assert!(app.focus.duration_mins > dur_before);
+        let fb_dur = app.render_rgba32_sized(900, 600);
+        assert_ne!(fb_hover, fb_dur);
+
+        // Keyboard '6' jumps to Settings, then click 24-hour clock toggle
+        assert_eq!(app.wndproc(UWP_WM_KEYDOWN, UWP_VK_6 as u64, 0), 0);
+        assert_eq!(app.page, ClockPage::Settings);
+        let fb_set_before = app.render_rgba32_sized(900, 600);
+        let set_layout = app.compute_layout();
+        let tog_24h = set_layout
+            .hits
+            .iter()
+            .find(|h| h.control_id == IDC_SET_24H_TOGGLE)
+            .expect("24h toggle");
+        let lp_tog = (((tog_24h.rect.y + 12) as i64) << 16) | ((tog_24h.rect.x + 12) as i64);
+        assert!(!app.settings.use_24h);
+        assert_eq!(app.wndproc(UWP_WM_LBUTTONDOWN, 0, lp_tog), 0);
+        assert!(app.settings.use_24h);
+        let fb_set_after = app.render_rgba32_sized(900, 600);
+        assert_ne!(fb_set_before, fb_set_after);
+
+        // Verify host TrueType text renderer draw & measure callbacks fire
+        DRAW_CALLS.with(|c| c.set(0));
+        MEASURE_CALLS.with(|c| c.set(0));
+        let _guard = install_host_text_renderer(mock_draw, mock_measure);
+        let _ = app.render_rgba32_sized(900, 600);
+        assert!(DRAW_CALLS.with(|c| c.get()) > 0);
+        assert!(MEASURE_CALLS.with(|c| c.get()) > 0);
     }
 }

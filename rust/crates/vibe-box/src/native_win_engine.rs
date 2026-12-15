@@ -53,8 +53,9 @@ use crate::native_win_fx::{
     render_alt_tab_overlay,
 };
 use crate::tray_flyouts_render::{
-    FlyoutEra, FlyoutFontStyle, FlyoutRect, TrayOverflowState, TraySlotIcon, TraySlotParams,
-    TraySlotState, render_tray_icon_slot_rgba32, render_tray_overflow_flyout,
+    FlyoutEra, FlyoutFontStyle, FlyoutRect, TrayIconKind, TrayOverflowItem, TrayOverflowState,
+    TraySlotIcon, TraySlotParams, TraySlotState, compute_flyout_origin,
+    render_tray_icon_slot_rgba32, render_tray_overflow_flyout,
 };
 use vibe_win::ported::tray_flyouts::calendar::{
     CalendarClickAction, CalendarFlyoutState, TrayFlyoutEra,
@@ -143,7 +144,7 @@ use vibe_win::recomp::core_c_ports::edge_fluent_c::EdgeFluentApp;
 use vibe_win::ported::text_render::{
     FontSmoothingModeGuard, HostTextRendererGuard, TextStyle as PortedTextStyle,
     WindowsFontSmoothingMode, blend_cleartype_rgb_pixel, current_font_smoothing_mode,
-    install_font_smoothing_mode, install_host_text_renderer,
+    draw_text_rgba32, install_font_smoothing_mode, install_host_text_renderer, measure_text_px,
 };
 use vibe_win::ported::edition_app_variants::{
     Rect as VariantRect, Rgba as VariantRgba,
@@ -5634,8 +5635,137 @@ impl NativeWinEngine {
         DwmRect::new(x, y, fw, fh)
     }
 
+    fn supports_tray_overflow(&self) -> bool {
+        matches!(
+            self.edition,
+            WindowsEdition::WinVista
+                | WindowsEdition::Win7
+                | WindowsEdition::Win8
+                | WindowsEdition::Win81
+                | WindowsEdition::Win10
+                | WindowsEdition::Win11
+        )
+    }
+
+    fn tray_overflow_entries(&self) -> [(&'static str, TrayIconKind, NativeAppKind); 6] {
+        [
+            ("Windows Security", TrayIconKind::WindowsSecurity, NativeAppKind::Recomp(RecompAppId::FirewallCpl)),
+            ("Safely Remove Hardware", TrayIconKind::SafelyRemove, NativeAppKind::Explorer),
+            ("Network Connections", TrayIconKind::Network, NativeAppKind::Recomp(RecompAppId::NcpaCpl)),
+            ("Volume Mixer", TrayIconKind::AudioManager, NativeAppKind::Recomp(RecompAppId::SndVol32)),
+            ("Power Options", TrayIconKind::Power, NativeAppKind::Recomp(RecompAppId::PowerCfg)),
+            ("Task Manager", TrayIconKind::Custom([0x18, 0xA8, 0x48, 0xFF]), NativeAppKind::TaskManager),
+        ]
+    }
+
+    fn tray_overflow_era(&self) -> FlyoutEra {
+        match self.edition {
+            WindowsEdition::Win11 => FlyoutEra::Win11,
+            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => FlyoutEra::Win10,
+            WindowsEdition::Win7 | WindowsEdition::WinVista => FlyoutEra::Win7,
+            WindowsEdition::WinXp => FlyoutEra::WinXp,
+            _ => FlyoutEra::Classic,
+        }
+    }
+
+    fn tray_overflow_layout(&self) -> (DwmRect, [DwmRect; 6], Option<DwmRect>) {
+        let era = self.tray_overflow_era();
+        let cols = 3i32;
+        let rows = 2i32;
+        let (cell_w, cell_h, pad_x, pad_top, footer_h) = match era {
+            FlyoutEra::Win7 => (38, 36, 10, 10, 30),
+            FlyoutEra::Win10 => (40, 40, 4, 4, 4),
+            FlyoutEra::Win11 => (40, 40, 6, 6, 6),
+            FlyoutEra::Classic | FlyoutEra::WinXp => (34, 34, 6, 6, 6),
+        };
+        let flyout_w = cols * cell_w + pad_x * 2;
+        let flyout_h = rows * cell_h + pad_top + footer_h;
+        let work_h = (self.height as i32 - self.taskbar_height()).max(120);
+        let chev_r = self.taskbar_chevron_rect();
+        let chev_cx = if chev_r.w > 0 {
+            chev_r.x + chev_r.w / 2
+        } else {
+            self.width as i32 - 168
+        };
+        let (fx, fy) = compute_flyout_origin(
+            era,
+            flyout_w,
+            flyout_h,
+            chev_cx + flyout_w / 2,
+            work_h,
+            self.width as i32,
+            self.height as i32,
+        );
+        let fy = fy.min((work_h - flyout_h).max(0));
+        let panel = DwmRect::new(fx, fy, flyout_w, flyout_h);
+        let grid_x = fx + pad_x;
+        let grid_y = fy + pad_top;
+        let mut tiles = [DwmRect::new(0, 0, 0, 0); 6];
+        for (idx, slot) in tiles.iter_mut().enumerate() {
+            let c = (idx % 3) as i32;
+            let r = (idx / 3) as i32;
+            *slot = DwmRect::new(grid_x + c * cell_w, grid_y + r * cell_h, cell_w, cell_h);
+        }
+        let customize_link = if era == FlyoutEra::Win7 {
+            Some(DwmRect::new(fx + 14, fy + flyout_h - 23, flyout_w - 28, 18))
+        } else {
+            None
+        };
+        (panel, tiles, customize_link)
+    }
+
+    #[allow(dead_code)]
+    pub fn show_tray_notification(&mut self, msg: impl Into<String>, duration_ms: f32) {
+        self.snip_toast = Some((msg.into(), duration_ms.max(100.0)));
+    }
+
+    #[allow(dead_code)]
+    pub fn has_tray_notification(&self) -> bool {
+        self.snip_toast.is_some()
+    }
+
+    fn tray_notification_is_classic_balloon(&self) -> bool {
+        matches!(
+            self.edition,
+            WindowsEdition::Win31
+                | WindowsEdition::Win95
+                | WindowsEdition::Win98
+                | WindowsEdition::WinMe
+                | WindowsEdition::WinNt4
+                | WindowsEdition::Win2000
+                | WindowsEdition::WinXp
+        )
+    }
+
+    fn tray_notification_rects(&self) -> (DwmRect, DwmRect) {
+        let tb_h = self.taskbar_height();
+        let work_h = (self.height as i32 - tb_h).max(80);
+        if self.tray_notification_is_classic_balloon() {
+            let tw = 264.min((self.width as i32 - 16).max(160));
+            let th = 62;
+            let tail_h = 10;
+            let tx = (self.width as i32 - tw - 12).max(8);
+            let ty = (work_h - th - tail_h - 4).max(8);
+            let card = DwmRect::new(tx, ty, tw, th);
+            let dismiss = DwmRect::new(tx + tw - 20, ty + 6, 14, 14);
+            (card, dismiss)
+        } else {
+            let tw = 312.min((self.width as i32 - 16).max(180));
+            let th = 72;
+            let tx = (self.width as i32 - tw - 12).max(8);
+            let ty = (work_h - th - 12).max(8);
+            let card = DwmRect::new(tx, ty, tw, th);
+            let dismiss = DwmRect::new(tx + tw - 28, ty + 8, 20, 20);
+            (card, dismiss)
+        }
+    }
+
     #[allow(dead_code)]
     pub fn toggle_tray_overflow_flyout(&mut self) -> bool {
+        if !self.supports_tray_overflow() {
+            self.close_all_tray_flyouts();
+            return false;
+        }
         let next = !self.tray_overflow_open;
         self.close_all_tray_flyouts();
         self.tray_overflow_open = next;
@@ -8237,29 +8367,146 @@ impl NativeWinEngine {
         let Some((ref msg, _)) = self.snip_toast else {
             return;
         };
-        let tb_h = self.taskbar_height();
-        let tw = 244;
-        let th = 44;
-        let tx = (self.width as i32 - tw - 16).max(8);
-        let ty = (self.height as i32 - tb_h - th - 12).max(8);
-        let tr = DwmRect::new(tx, ty, tw, th);
-        fill_rounded_rect_aa(surf, tr, 6.0, 6.0, 6.0, 6.0, Rgba8::new(0x1F, 0x22, 0x28, 0xEC));
-        stroke_rounded_rect_aa(surf, tr, 6.0, 6.0, 6.0, 6.0, Rgba8::new(0x4E, 0x56, 0x64, 0xFF));
-        let accent = if self.edition == WindowsEdition::Win11 {
-            WIN11_ACCENT_BLUE
+        let (tr, dismiss_r) = self.tray_notification_rects();
+        let title = if msg.contains("Snip") || msg.contains("Screenshot") {
+            "Snipping Tool"
         } else {
-            WIN10_ACCENT_BLUE
+            "Windows Notification"
         };
-        surf.fill_rect(DwmRect::new(tx + 6, ty + 8, 4, th - 16), accent);
-        draw_text_ft(
+        let dismiss_hot = dismiss_r.contains(self.mouse_x, self.mouse_y);
+        let sw = surf.width as usize;
+
+        if self.tray_notification_is_classic_balloon() {
+            let bg = Rgba8::new(0xFF, 0xFF, 0xE1, 0xFF);
+            let border = Rgba8::new(0x00, 0x00, 0x00, 0xFF);
+            let fg = Rgba8::new(0x00, 0x00, 0x00, 0xFF);
+            // Soft drop shadow
+            surf.fill_rect(
+                DwmRect::new(tr.x + 2, tr.y + 2, tr.w, tr.h),
+                Rgba8::new(0x00, 0x00, 0x00, 0x40),
+            );
+            fill_rounded_rect_aa(surf, tr, 5.0, 5.0, 5.0, 5.0, bg);
+            stroke_rounded_rect_aa(surf, tr, 5.0, 5.0, 5.0, 5.0, border);
+            // Downward balloon pointer tail toward the tray area
+            let tail_x = (tr.right() - 28).max(tr.x + 16);
+            let tail_y = tr.bottom() - 1;
+            for row in 0..10i32 {
+                let span = (10 - row).max(1);
+                surf.fill_rect(DwmRect::new(tail_x + row, tail_y + row, span, 1), bg);
+                surf.fill_rect(DwmRect::new(tail_x + row, tail_y + row, 1, 1), border);
+                surf.fill_rect(DwmRect::new(tail_x + row + span - 1, tail_y + row, 1, 1), border);
+            }
+            // Blue info icon badge
+            let badge = DwmRect::new(tr.x + 10, tr.y + 10, 14, 14);
+            fill_rounded_rect_aa(surf, badge, 7.0, 7.0, 7.0, 7.0, Rgba8::new(0x1E, 0x62, 0xC8, 0xFF));
+            surf.fill_rect(DwmRect::new(badge.x + 6, badge.y + 3, 2, 2), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+            surf.fill_rect(DwmRect::new(badge.x + 6, badge.y + 6, 2, 5), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+            // Classic [x] close button
+            if dismiss_hot {
+                surf.fill_rect(dismiss_r, Rgba8::new(0xE8, 0xDF, 0xB8, 0xFF));
+            }
+            stroke_rounded_rect_aa(surf, dismiss_r, 0.0, 0.0, 0.0, 0.0, Rgba8::new(0x80, 0x80, 0x68, 0xFF));
+            for i in 0..6i32 {
+                surf.fill_rect(DwmRect::new(dismiss_r.x + 4 + i, dismiss_r.y + 4 + i, 1, 1), fg);
+                surf.fill_rect(DwmRect::new(dismiss_r.x + 9 - i, dismiss_r.y + 4 + i, 1, 1), fg);
+            }
+            // Crisp TrueType title + body via draw_text_rgba32
+            draw_text_rgba32(
+                &mut surf.pixels,
+                sw,
+                tr.x + 30,
+                tr.y + 9,
+                title,
+                [fg.r, fg.g, fg.b, fg.a],
+                PortedTextStyle::bold(11.5),
+                dismiss_r.x - 4,
+            );
+            draw_text_rgba32(
+                &mut surf.pixels,
+                sw,
+                tr.x + 10,
+                tr.y + 30,
+                msg,
+                [fg.r, fg.g, fg.b, fg.a],
+                PortedTextStyle::regular(11.0),
+                tr.right() - 10,
+            );
+            return;
+        }
+
+        let is_win11 = self.edition == WindowsEdition::Win11;
+        let radius = if is_win11 { 8.0 } else { 4.0 };
+        let (card_bg, card_border, title_col, body_col, x_col, accent) = if is_win11 {
+            (
+                Rgba8::new(0x24, 0x27, 0x2E, 0xF4),
+                Rgba8::new(0x4A, 0x52, 0x60, 0xFF),
+                Rgba8::new(0xFA, 0xFB, 0xFD, 0xFF),
+                Rgba8::new(0xD0, 0xD6, 0xE0, 0xFF),
+                Rgba8::new(0xE4, 0xE8, 0xF0, 0xFF),
+                WIN11_ACCENT_BLUE,
+            )
+        } else {
+            (
+                Rgba8::new(0x1F, 0x22, 0x28, 0xF2),
+                Rgba8::new(0x4E, 0x56, 0x64, 0xFF),
+                Rgba8::new(0xF5, 0xF7, 0xFA, 0xFF),
+                Rgba8::new(0xC8, 0xD0, 0xDC, 0xFF),
+                Rgba8::new(0xDC, 0xE2, 0xEC, 0xFF),
+                WIN10_ACCENT_BLUE,
+            )
+        };
+        // Subtle drop shadow
+        fill_rounded_rect_aa(
             surf,
-            tx + 18,
-            center_text_y(tr, FontStyle::UiRegular, 12.0),
-            FontStyle::UiRegular,
-            12.0,
+            DwmRect::new(tr.x + 2, tr.y + 3, tr.w, tr.h),
+            radius,
+            radius,
+            radius,
+            radius,
+            Rgba8::new(0x00, 0x00, 0x00, 0x55),
+        );
+        fill_rounded_rect_aa(surf, tr, radius, radius, radius, radius, card_bg);
+        stroke_rounded_rect_aa(surf, tr, radius, radius, radius, radius, card_border);
+        surf.fill_rect(DwmRect::new(tr.x + 8, tr.y + 12, 4, tr.h - 24), accent);
+
+        // Dismiss X button
+        if dismiss_hot {
+            fill_rounded_rect_aa(
+                surf,
+                dismiss_r,
+                4.0,
+                4.0,
+                4.0,
+                4.0,
+                Rgba8::new(0xFF, 0xFF, 0xFF, 0x28),
+            );
+        }
+        let cx = dismiss_r.x + dismiss_r.w / 2;
+        let cy = dismiss_r.y + dismiss_r.h / 2;
+        for d in -4..=4i32 {
+            surf.fill_rect(DwmRect::new(cx + d, cy + d, 1, 1), x_col);
+            surf.fill_rect(DwmRect::new(cx + d, cy - d, 1, 1), x_col);
+        }
+
+        draw_text_rgba32(
+            &mut surf.pixels,
+            sw,
+            tr.x + 20,
+            tr.y + 12,
+            title,
+            [title_col.r, title_col.g, title_col.b, title_col.a],
+            PortedTextStyle::bold(12.5),
+            dismiss_r.x - 6,
+        );
+        draw_text_rgba32(
+            &mut surf.pixels,
+            sw,
+            tr.x + 20,
+            tr.y + 36,
             msg,
-            Rgba8::new(0xF5, 0xF7, 0xFA, 0xFF),
-            tr.right() - 8,
+            [body_col.r, body_col.g, body_col.b, body_col.a],
+            PortedTextStyle::regular(11.5),
+            tr.right() - 12,
         );
     }
 
@@ -12285,6 +12532,17 @@ impl NativeWinEngine {
             }
         }
 
+        if self.snip_toast.is_some() {
+            let (card_r, dismiss_r) = self.tray_notification_rects();
+            if dismiss_r.contains(x, y) {
+                self.snip_toast = None;
+                return;
+            }
+            if card_r.contains(x, y) {
+                return;
+            }
+        }
+
         let th = self.taskbar_height();
         if th > 0 && y >= self.height as i32 - th {
             if let ShellHost::Modern { tray, .. } = &mut self.shell {
@@ -12419,9 +12677,23 @@ impl NativeWinEngine {
             }
             self.close_all_tray_flyouts();
         } else if self.tray_overflow_open {
-            let work_h = (self.height as i32 - th).max(120);
-            let flyout_zone = DwmRect::new((self.width as i32 - 380).max(0), (work_h - 240).max(0), 380, 240);
-            if flyout_zone.contains(x, y) {
+            let (panel, tile_rects, customize_link) = self.tray_overflow_layout();
+            let entries = self.tray_overflow_entries();
+            for (idx, r) in tile_rects.iter().enumerate() {
+                if r.contains(x, y) {
+                    self.close_all_tray_flyouts();
+                    self.open_app(entries[idx].2);
+                    return;
+                }
+            }
+            if let Some(link_r) = customize_link {
+                if link_r.contains(x, y) {
+                    self.close_all_tray_flyouts();
+                    self.open_app(NativeAppKind::TaskbarProperties);
+                    return;
+                }
+            }
+            if panel.contains(x, y) {
                 return;
             }
             self.close_all_tray_flyouts();
@@ -29311,10 +29583,22 @@ impl Engine for NativeWinEngine {
                 &net_state,
             );
         }
-        if self.tray_overflow_open {
+        if self.tray_overflow_open && self.supports_tray_overflow() {
+            let entries = self.tray_overflow_entries();
+            let (panel, tile_rects, customize_link) = self.tray_overflow_layout();
+            let hovered_index = tile_rects
+                .iter()
+                .position(|r| r.contains(self.mouse_x, self.mouse_y));
+            let customize_hovered = customize_link
+                .is_some_and(|r| r.contains(self.mouse_x, self.mouse_y));
             let state = TrayOverflowState {
+                items: entries
+                    .iter()
+                    .map(|(label, kind, _)| TrayOverflowItem::new(*label, *kind))
+                    .collect(),
+                hovered_index,
+                customize_hovered,
                 light_theme: is_light_flyout,
-                ..TrayOverflowState::default()
             };
             let fw = frame.width as usize;
             let fh = frame.height as usize;
@@ -29334,6 +29618,43 @@ impl Engine for NativeWinEngine {
                 &state,
                 Some(&mut draw_flyout_text),
             );
+            if let Some(hidx) = hovered_index {
+                let label = entries[hidx].0;
+                let style = PortedTextStyle::regular(11.5);
+                let text_w = measure_text_px(label, style).max(40);
+                let tip_w = (text_w + 16).min((self.width as i32 - 16).max(60));
+                let tip_h = 22;
+                let tile_r = tile_rects[hidx];
+                let tip_x = (tile_r.x + tile_r.w / 2 - tip_w / 2)
+                    .clamp(8, (self.width as i32 - tip_w - 8).max(8));
+                let tip_y = (panel.y - tip_h - 6).max(4);
+                let tip_r = DwmRect::new(tip_x, tip_y, tip_w, tip_h);
+                let (tip_bg, tip_border, tip_fg) = if is_light_flyout {
+                    (
+                        Rgba8::new(0xFC, 0xFC, 0xFE, 0xFA),
+                        Rgba8::new(0xC2, 0xC8, 0xD2, 0xFF),
+                        [0x18, 0x1C, 0x24, 0xFF],
+                    )
+                } else {
+                    (
+                        Rgba8::new(0x20, 0x23, 0x2A, 0xF5),
+                        Rgba8::new(0x52, 0x5A, 0x68, 0xFF),
+                        [0xF4, 0xF6, 0xFA, 0xFF],
+                    )
+                };
+                fill_rounded_rect_aa(&mut frame, tip_r, 4.0, 4.0, 4.0, 4.0, tip_bg);
+                stroke_rounded_rect_aa(&mut frame, tip_r, 4.0, 4.0, 4.0, 4.0, tip_border);
+                draw_text_rgba32(
+                    &mut frame.pixels,
+                    fw,
+                    tip_r.x + 8,
+                    tip_r.y + 4,
+                    label,
+                    tip_fg,
+                    style,
+                    tip_r.right() - 6,
+                );
+            }
         }
         if let Some((_, ref dlg)) = self.conhost_props_dialog {
             if dlg.open {
@@ -38189,5 +38510,107 @@ mod tests {
         assert_eq!(aw as i32, win_bounds.w.min(640 - win_bounds.x.max(0)));
         assert_eq!(ah as i32, win_bounds.h.min(420 - win_bounds.y.max(0)));
         assert_eq!(abuf.len(), (aw as usize) * (ah as usize) * 4);
+    }
+
+    #[test]
+    fn tray_overflow_flyout_and_era_notifications() {
+        // 1. Win11 & Win7: clicking ^ chevron opens overflow flyout above taskbar with pixel diff,
+        //    clicking a tile launches the associated app and closes flyout, and Escape dismisses it.
+        for ed in [WindowsEdition::Win11, WindowsEdition::Win7] {
+            let mut eng = NativeWinEngine::new(ed);
+            eng.captured_atlas = None;
+            eng.host_cursor_active = true;
+            eng.request_display_resize(800, 600);
+            let work_bottom = eng.height as i32 - eng.taskbar_height();
+
+            let mut base_frame = Vec::new();
+            eng.render(&mut base_frame);
+
+            let chev = eng.taskbar_chevron_rect();
+            assert!(chev.w > 0 && chev.h > 0, "{ed:?} must have a clickable tray chevron");
+            eng.mouse_abs(chev.x + chev.w / 2, chev.y + chev.h / 2, 1);
+            eng.mouse_abs(chev.x + chev.w / 2, chev.y + chev.h / 2, 0);
+            assert!(eng.is_tray_overflow_open(), "{ed:?} clicking chevron must open overflow flyout");
+
+            let (panel, tiles, _) = eng.tray_overflow_layout();
+            assert!(
+                panel.y >= 0 && panel.bottom() <= work_bottom && panel.x >= 0 && panel.right() <= eng.width as i32,
+                "{ed:?} overflow flyout {:?} must be clamped above taskbar (work_bottom={work_bottom})",
+                panel
+            );
+
+            // Hover over Task Manager tile (index 5) so hover highlight + tooltip render cleanly.
+            let tm_tile = tiles[5];
+            eng.mouse_abs(tm_tile.x + tm_tile.w / 2, tm_tile.y + tm_tile.h / 2, 0);
+            let mut open_frame = Vec::new();
+            eng.render(&mut open_frame);
+            assert_ne!(base_frame, open_frame, "{ed:?} overflow flyout must produce non-empty pixel diff");
+
+            // Click Task Manager tile -> launches Task Manager and closes flyout.
+            let wins_before = eng.open_window_count();
+            eng.mouse_abs(tm_tile.x + tm_tile.w / 2, tm_tile.y + tm_tile.h / 2, 1);
+            eng.mouse_abs(tm_tile.x + tm_tile.w / 2, tm_tile.y + tm_tile.h / 2, 0);
+            assert!(!eng.is_tray_overflow_open(), "{ed:?} clicking overflow tile must close flyout");
+            assert_eq!(eng.open_window_count(), wins_before + 1, "{ed:?} clicking tile must launch app");
+            assert!(
+                eng.windows.iter().any(|w| w.app == NativeAppKind::TaskManager),
+                "{ed:?} clicking Task Manager tile must open Task Manager"
+            );
+
+            // Re-open via chevron and verify Escape dismisses it cleanly.
+            eng.mouse_abs(chev.x + chev.w / 2, chev.y + chev.h / 2, 1);
+            eng.mouse_abs(chev.x + chev.w / 2, chev.y + chev.h / 2, 0);
+            assert!(eng.is_tray_overflow_open(), "{ed:?} second chevron click must reopen overflow flyout");
+            eng.key(0x01);
+            eng.key(0x01 | 0x80);
+            assert!(!eng.is_tray_overflow_open(), "{ed:?} Escape must dismiss overflow flyout");
+        }
+
+        // 2. WinXP: does NOT open modern overflow flyout; tray notification renders #FFFFE1 balloon.
+        let mut xp = NativeWinEngine::new(WindowsEdition::WinXp);
+        xp.captured_atlas = None;
+        xp.host_cursor_active = true;
+        xp.request_display_resize(800, 600);
+        assert_eq!(xp.taskbar_chevron_rect().w, 0, "WinXP must not expose modern overflow chevron rect");
+        assert!(!xp.toggle_tray_overflow_flyout(), "WinXP must not open modern overflow flyout");
+        assert!(!xp.is_tray_overflow_open());
+
+        xp.show_tray_notification("New hardware detected", 3500.0);
+        let mut xp_frame = Vec::new();
+        xp.render(&mut xp_frame);
+        let (xp_card, _) = xp.tray_notification_rects();
+        let xp_work_bottom = xp.height as i32 - xp.taskbar_height();
+        assert!(xp_card.bottom() <= xp_work_bottom, "WinXP balloon must stay above taskbar");
+        let sample_px = xp_frame[((xp_card.y + xp_card.h - 6) as usize) * 800 + ((xp_card.x + 12) as usize)].to_le_bytes();
+        assert_eq!(
+            (sample_px[0], sample_px[1], sample_px[2]),
+            (0xFF, 0xFF, 0xE1),
+            "WinXP tray notification must render classic #FFFFE1 yellow balloon"
+        );
+
+        // 3. Win11: active Fluent notification toast renders above taskbar and dismiss X closes it cleanly.
+        let mut w11 = NativeWinEngine::new(WindowsEdition::Win11);
+        w11.captured_atlas = None;
+        w11.host_cursor_active = true;
+        w11.request_display_resize(800, 600);
+        let mut w11_base = Vec::new();
+        w11.render(&mut w11_base);
+
+        w11.show_tray_notification("Snip saved to clipboard", 3500.0);
+        assert!(w11.has_tray_notification());
+        let (toast_card, dismiss_x) = w11.tray_notification_rects();
+        let w11_work_bottom = w11.height as i32 - w11.taskbar_height();
+        assert!(toast_card.bottom() <= w11_work_bottom, "Win11 toast must stay strictly above taskbar");
+
+        let mut w11_toast = Vec::new();
+        w11.render(&mut w11_toast);
+        assert_ne!(w11_base, w11_toast, "Win11 notification toast must produce visible pixel diff");
+
+        w11.mouse_abs(dismiss_x.x + dismiss_x.w / 2, dismiss_x.y + dismiss_x.h / 2, 1);
+        w11.mouse_abs(dismiss_x.x + dismiss_x.w / 2, dismiss_x.y + dismiss_x.h / 2, 0);
+        assert!(!w11.has_tray_notification(), "clicking dismiss X must close Win11 toast");
+        let mut w11_after = Vec::new();
+        w11.render(&mut w11_after);
+        assert_ne!(w11_toast, w11_after, "dismissing Win11 toast must clear toast pixels");
     }
 }

@@ -16,7 +16,7 @@ use crate::nt51_desktop_sysdm_cpls::{
     CALENDAR_DAY_HEADERS, CalendarDayCell, CplDialogResult, DateTimeCpl, DateTimeSettings,
     DateTimeTab, MONTH_NAMES, WINDOWS_TIMEZONES, WindowsTimeZone, days_in_month,
 };
-use crate::ported::text_render::{TextStyle, draw_text_rgba32};
+use crate::ported::text_render::{TextStyle, draw_text_rgba32, measure_text_px};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
 };
@@ -2230,6 +2230,217 @@ impl TimedateRecompHost {
         Some(tz_idx)
     }
 
+    /// Unified mouse click dispatcher for the active property sheet page.
+    pub fn handle_mouse_click(&mut self, px: i32, py: i32) -> bool {
+        match self.cpl.active_tab {
+            DateTimeTab::DateAndTime => {
+                if self.handle_calendar_click(px, py) {
+                    return true;
+                }
+                if let Some(r) = self.control_rect(&self.date_time_tree, DATETIME_MONTHNAME) {
+                    if r.contains(px, py) {
+                        let next_idx = (self.cpl.pending.month as usize) % MONTH_NAMES.len();
+                        let wp = ((CBN_SELCHANGE as usize) << 16) | (DATETIME_MONTHNAME as usize);
+                        return self.date_time_dlg_proc(WM_COMMAND, wp, next_idx as isize).handled;
+                    }
+                }
+                if let Some(r) = self.control_rect(&self.date_time_tree, DATETIME_YARROW) {
+                    if r.contains(px, py) {
+                        let delta = if py < r.y + r.h / 2 { 1 } else { -1 };
+                        let next_year = (self.cpl.pending.year + delta).clamp(1980, 2099);
+                        let max_day = days_in_month(next_year, self.cpl.pending.month);
+                        let day = self.cpl.pending.day.min(max_day);
+                        self.cpl.set_date(next_year, self.cpl.pending.month, day);
+                        self.mark_dirty();
+                        self.sync_date_time_tree();
+                        return true;
+                    }
+                }
+                if let Some(r) = self.control_rect(&self.date_time_tree, DATETIME_TARROW) {
+                    if r.contains(px, py) {
+                        let delta = if py < r.y + r.h / 2 { 1 } else { -1 };
+                        let payload = NotifyPayload::UpDown(NmUpDown {
+                            hdr: NmHdr {
+                                hwnd_from: 0,
+                                id_from: DATETIME_TARROW,
+                                code: UDN_DELTAPOS,
+                            },
+                            i_pos: 0,
+                            i_delta: delta,
+                        });
+                        return self.date_time_notify(payload).handled;
+                    }
+                }
+                for (cid, field) in [
+                    (DATETIME_HOUR, TimeFieldFocus::Hour),
+                    (DATETIME_MINUTE, TimeFieldFocus::Minute),
+                    (DATETIME_SECOND, TimeFieldFocus::Second),
+                    (DATETIME_AMPM, TimeFieldFocus::AmPm),
+                ] {
+                    if let Some(r) = self.control_rect(&self.date_time_tree, cid) {
+                        if r.contains(px, py) {
+                            self.focused_time_field = field;
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            DateTimeTab::TimeZone => {
+                if self.handle_world_map_click(px, py).is_some() {
+                    return true;
+                }
+                if let Some(r) = self.control_rect(&self.time_zone_tree, IDD_TIMEZONES) {
+                    if r.contains(px, py) {
+                        let next_idx = (self.cpl.pending.timezone_index + 1) % WINDOWS_TIMEZONES.len();
+                        let wp = ((CBN_SELCHANGE as usize) << 16) | (IDD_TIMEZONES as usize);
+                        return self.time_zone_dlg_proc(WM_COMMAND, wp, next_idx as isize).handled;
+                    }
+                }
+                if let Some(r) = self.control_rect(&self.time_zone_tree, IDD_AUTOMAGIC) {
+                    if r.contains(px, py) {
+                        let wp = ((BN_CLICKED as usize) << 16) | (IDD_AUTOMAGIC as usize);
+                        return self.time_zone_dlg_proc(WM_COMMAND, wp, 0).handled;
+                    }
+                }
+                false
+            }
+            DateTimeTab::InternetTime => {
+                if let Some(r) = self.control_rect(&self.internet_time_tree, DATETIME_AUTOSETFROMINTERNET) {
+                    if r.contains(px, py) {
+                        let wp = ((BN_CLICKED as usize) << 16) | (DATETIME_AUTOSETFROMINTERNET as usize);
+                        return self.internet_time_dlg_proc(WM_COMMAND, wp, 0).handled;
+                    }
+                }
+                if let Some(r) = self.control_rect(&self.internet_time_tree, DATETIME_INTERNET_SERVER_EDIT) {
+                    if r.contains(px, py) && !self.cpl.ntp_servers.is_empty() {
+                        let cur = self
+                            .cpl
+                            .ntp_servers
+                            .iter()
+                            .position(|s| s == &self.cpl.pending.ntp_server)
+                            .unwrap_or(0);
+                        let next_idx = (cur + 1) % self.cpl.ntp_servers.len();
+                        let wp = ((CBN_SELCHANGE as usize) << 16)
+                            | (DATETIME_INTERNET_SERVER_EDIT as usize);
+                        return self.internet_time_dlg_proc(WM_COMMAND, wp, next_idx as isize).handled;
+                    }
+                }
+                if let Some(r) = self.control_rect(&self.internet_time_tree, DATETIME_INTERNET_UPDATENOW) {
+                    if r.contains(px, py) {
+                        let wp = ((BN_CLICKED as usize) << 16) | (DATETIME_INTERNET_UPDATENOW as usize);
+                        return self.internet_time_dlg_proc(WM_COMMAND, wp, 0).handled;
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    /// Unified keyboard dispatcher (`VK_TAB`, arrows, `VK_SPACE`, `VK_RETURN`, `VK_ESCAPE`).
+    pub fn handle_keydown(&mut self, vk: u32) -> bool {
+        match vk {
+            0x09 | 0x75 => {
+                // VK_TAB / VK_F6: cycle active property sheet tab
+                let next = match self.cpl.active_tab {
+                    DateTimeTab::DateAndTime => DateTimeTab::TimeZone,
+                    DateTimeTab::TimeZone => {
+                        if self.edition.spec().has_internet_time_tab {
+                            DateTimeTab::InternetTime
+                        } else {
+                            DateTimeTab::DateAndTime
+                        }
+                    }
+                    DateTimeTab::InternetTime => DateTimeTab::DateAndTime,
+                };
+                self.select_tab(next)
+            }
+            0x25 | 0x26 | 0x27 | 0x28 => {
+                let delta: i32 = match vk {
+                    0x25 => -1, // VK_LEFT
+                    0x27 => 1,  // VK_RIGHT
+                    0x26 => -7, // VK_UP
+                    _ => 7,     // VK_DOWN
+                };
+                match self.cpl.active_tab {
+                    DateTimeTab::DateAndTime => {
+                        let max_d = days_in_month(self.cpl.pending.year, self.cpl.pending.month) as i32;
+                        let new_day = (self.cpl.pending.day as i32 + delta).clamp(1, max_d) as u8;
+                        self.cpl.set_date(self.cpl.pending.year, self.cpl.pending.month, new_day);
+                        self.mark_dirty();
+                        self.sync_date_time_tree();
+                        true
+                    }
+                    DateTimeTab::TimeZone => {
+                        let step: isize = if delta < 0 { -1 } else { 1 };
+                        let len = WINDOWS_TIMEZONES.len() as isize;
+                        let next_idx = ((self.cpl.pending.timezone_index as isize + step + len) % len) as usize;
+                        let wp = ((CBN_SELCHANGE as usize) << 16) | (IDD_TIMEZONES as usize);
+                        self.time_zone_dlg_proc(WM_COMMAND, wp, next_idx as isize).handled
+                    }
+                    DateTimeTab::InternetTime => {
+                        if self.cpl.ntp_servers.is_empty() {
+                            return false;
+                        }
+                        let cur = self
+                            .cpl
+                            .ntp_servers
+                            .iter()
+                            .position(|s| s == &self.cpl.pending.ntp_server)
+                            .unwrap_or(0) as isize;
+                        let step: isize = if delta < 0 { -1 } else { 1 };
+                        let len = self.cpl.ntp_servers.len() as isize;
+                        let next_idx = ((cur + step + len) % len) as usize;
+                        let wp = ((CBN_SELCHANGE as usize) << 16)
+                            | (DATETIME_INTERNET_SERVER_EDIT as usize);
+                        self.internet_time_dlg_proc(WM_COMMAND, wp, next_idx as isize).handled
+                    }
+                }
+            }
+            0x20 => {
+                // VK_SPACE: toggle checkbox on Time Zone or Internet Time tab
+                match self.cpl.active_tab {
+                    DateTimeTab::TimeZone => {
+                        let wp = ((BN_CLICKED as usize) << 16) | (IDD_AUTOMAGIC as usize);
+                        self.time_zone_dlg_proc(WM_COMMAND, wp, 0).handled
+                    }
+                    DateTimeTab::InternetTime => {
+                        let wp = ((BN_CLICKED as usize) << 16) | (DATETIME_AUTOSETFROMINTERNET as usize);
+                        self.internet_time_dlg_proc(WM_COMMAND, wp, 0).handled
+                    }
+                    DateTimeTab::DateAndTime => false,
+                }
+            }
+            0x0D => {
+                self.press_ok();
+                true
+            }
+            0x1B => {
+                self.press_cancel();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Handles character input on the Internet Time NTP server field.
+    pub fn handle_char(&mut self, ch: char) -> bool {
+        if self.cpl.active_tab != DateTimeTab::InternetTime {
+            return false;
+        }
+        let mut s = self.cpl.pending.ntp_server.clone();
+        if ch == '\u{08}' {
+            if s.pop().is_none() {
+                return false;
+            }
+        } else if ch.is_ascii_graphic() && s.len() < 64 {
+            s.push(ch);
+        } else {
+            return false;
+        }
+        self.set_ntp_server_text(&s)
+    }
+
     // ------------------------------------------------------------------------
     // RGBA32 Rendering (RecompDialogTree + Custom Controls)
     // ------------------------------------------------------------------------
@@ -2255,11 +2466,67 @@ impl TimedateRecompHost {
                 if let Some(map_rect) = self.control_rect(&self.time_zone_tree, IDD_TIMEMAP) {
                     self.render_world_map_control(&mut buf, w, h, map_rect);
                 }
+                if let Some(chk) = self.time_zone_tree.children.iter().find(|c| c.control_id == IDD_AUTOMAGIC) {
+                    if chk.visible {
+                        self.render_checkbox_control(&mut buf, w, h, chk.rect, chk.checked, chk.enabled, &chk.text);
+                    }
+                }
             }
-            DateTimeTab::InternetTime => {}
+            DateTimeTab::InternetTime => {
+                if let Some(chk) = self.internet_time_tree.children.iter().find(|c| c.control_id == DATETIME_AUTOSETFROMINTERNET) {
+                    if chk.visible {
+                        self.render_checkbox_control(&mut buf, w, h, chk.rect, chk.checked, chk.enabled, &chk.text);
+                    }
+                }
+            }
         }
 
         buf
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_checkbox_control(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        rect: PxRect,
+        checked: bool,
+        enabled: bool,
+        label: &str,
+    ) {
+        let bg = [0xEC, 0xE9, 0xD8, 0xFF];
+        fill_rect_rgba(buf, w, h, rect, bg);
+        let box_sz = 13;
+        let bx = rect.x + 1;
+        let by = rect.y + ((rect.h - box_sz) / 2).max(0);
+        let box_rect = PxRect { x: bx, y: by, w: box_sz, h: box_sz };
+        let fill = if enabled { [0xFF, 0xFF, 0xFF, 0xFF] } else { [0xE4, 0xE1, 0xD2, 0xFF] };
+        fill_rect_rgba(buf, w, h, box_rect, fill);
+        let border = [0x40, 0x40, 0x40, 0xFF];
+        fill_rect_rgba(buf, w, h, PxRect { x: bx, y: by, w: box_sz, h: 1 }, border);
+        fill_rect_rgba(buf, w, h, PxRect { x: bx, y: by + box_sz - 1, w: box_sz, h: 1 }, border);
+        fill_rect_rgba(buf, w, h, PxRect { x: bx, y: by, w: 1, h: box_sz }, border);
+        fill_rect_rgba(buf, w, h, PxRect { x: bx + box_sz - 1, y: by, w: 1, h: box_sz }, border);
+        if checked {
+            let ck = if enabled { [0x1C, 0x51, 0x80, 0xFF] } else { [0x80, 0x80, 0x80, 0xFF] };
+            draw_line_rgba(buf, w, h, bx + 3, by + 6, bx + 5, by + 9, ck);
+            draw_line_rgba(buf, w, h, bx + 5, by + 9, bx + 10, by + 3, ck);
+            draw_line_rgba(buf, w, h, bx + 3, by + 7, bx + 5, by + 10, ck);
+            draw_line_rgba(buf, w, h, bx + 5, by + 10, bx + 10, by + 4, ck);
+        }
+        let fg = if enabled { [0x00, 0x00, 0x00, 0xFF] } else { [0x80, 0x80, 0x80, 0xFF] };
+        let clean = label.replace('&', "");
+        draw_text_rgba32(
+            buf,
+            w,
+            bx + box_sz + 5,
+            rect.y + 1,
+            &clean,
+            fg,
+            TextStyle::regular(11.0),
+            rect.x + rect.w,
+        );
     }
 
     fn render_calendar_control(&self, buf: &mut [u8], w: usize, h: usize, rect: PxRect) {
@@ -2274,8 +2541,10 @@ impl TimedateRecompHost {
         fill_rect_rgba(buf, w, h, header_rect, [0x80, 0x80, 0x80, 0xFF]);
 
         let col_w = (rect.w / 7).max(1);
+        let hdr_style = TextStyle::regular(10.0);
         for (col, label) in CALENDAR_DAY_HEADERS.iter().enumerate() {
-            let tx = rect.x + (col as i32) * col_w + 4;
+            let tw = measure_text_px(label, hdr_style);
+            let tx = rect.x + (col as i32) * col_w + ((col_w - tw) / 2).max(2);
             draw_text_rgba32(
                 buf,
                 w,
@@ -2283,12 +2552,13 @@ impl TimedateRecompHost {
                 rect.y + 2,
                 label,
                 [0xFF, 0xFF, 0xFF, 0xFF],
-                TextStyle::regular(10.0),
+                hdr_style,
                 rect.x + rect.w,
             );
         }
 
         let row_h = ((rect.h - header_h) / 6).max(1);
+        let day_style = TextStyle::regular(10.0);
         for cell in self.cpl.calendar_grid() {
             let cell_rect = PxRect {
                 x: rect.x + (cell.col as i32) * col_w,
@@ -2307,14 +2577,16 @@ impl TimedateRecompHost {
                 [0xA0, 0xA0, 0xA0, 0xFF]
             };
             let day_str = format!("{}", cell.day);
+            let tw = measure_text_px(&day_str, day_style);
+            let tx = cell_rect.x + ((cell_rect.w - tw) / 2).max(1);
             draw_text_rgba32(
                 buf,
                 w,
-                cell_rect.x + 2,
+                tx,
                 cell_rect.y + 1,
                 &day_str,
                 fg,
-                TextStyle::regular(10.0),
+                day_style,
                 cell_rect.x + cell_rect.w,
             );
         }
@@ -3053,5 +3325,88 @@ mod tests {
             let first_px = &fb[0..4];
             assert!(fb.chunks_exact(4).any(|px| px != first_px));
         }
+    }
+
+    #[test]
+    fn interactive_mouse_keyboard_tabs_and_host_truetype_render() {
+        use std::cell::Cell;
+        use crate::ported::text_render::install_host_text_renderer;
+
+        thread_local! {
+            static DRAW_CALLS: Cell<usize> = const { Cell::new(0) };
+            static MEASURE_CALLS: Cell<usize> = const { Cell::new(0) };
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride: usize,
+            _x: i32,
+            _y: i32,
+            _text: &str,
+            _fg: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            DRAW_CALLS.with(|c| c.set(c.get() + 1));
+        }
+        fn mock_measure(text: &str, _style: TextStyle) -> i32 {
+            MEASURE_CALLS.with(|c| c.set(c.get() + 1));
+            (text.len() as i32) * 7
+        }
+
+        let mut host = TimedateRecompHost::new(TimedateEdition::WinXp);
+        let size = host.active_tree().client_size;
+        let w = size.w.max(360) as u32;
+        let h = size.h.max(260) as u32;
+
+        let fb_initial = host.render_active_page_rgba32(w, h);
+
+        // Keyboard right arrow advances calendar day and produces RGBA32 pixel diff
+        let day_before = host.cpl.pending.day;
+        assert!(host.handle_keydown(0x27));
+        assert_ne!(host.cpl.pending.day, day_before);
+        let fb_day_next = host.render_active_page_rgba32(w, h);
+        assert_ne!(fb_initial, fb_day_next);
+
+        // Mouse click on month combo cycles month
+        let month_before = host.cpl.pending.month;
+        let month_r = host
+            .control_rect(&host.date_time_tree, DATETIME_MONTHNAME)
+            .expect("month combo");
+        assert!(host.handle_mouse_click(month_r.x + 10, month_r.y + 6));
+        assert_ne!(host.cpl.pending.month, month_before);
+        let fb_month_next = host.render_active_page_rgba32(w, h);
+        assert_ne!(fb_day_next, fb_month_next);
+
+        // Verify host TrueType text renderer draw & measure callbacks fire on Date & Time page
+        DRAW_CALLS.with(|c| c.set(0));
+        MEASURE_CALLS.with(|c| c.set(0));
+        let _guard = install_host_text_renderer(mock_draw, mock_measure);
+        let _ = host.render_active_page_rgba32(w, h);
+        assert!(DRAW_CALLS.with(|c| c.get()) > 0);
+        assert!(MEASURE_CALLS.with(|c| c.get()) > 0);
+        drop(_guard);
+
+        // VK_TAB switches to Time Zone tab; click DST checkbox and verify pixel diff
+        assert!(host.handle_keydown(0x09));
+        assert_eq!(host.active_tab(), DateTimeTab::TimeZone);
+        let fb_tz_before = host.render_active_page_rgba32(w, h);
+        let dst_before = host.cpl.pending.auto_adjust_dst;
+        let dst_r = host
+            .control_rect(&host.time_zone_tree, IDD_AUTOMAGIC)
+            .expect("dst checkbox");
+        assert!(host.handle_mouse_click(dst_r.x + 6, dst_r.y + 4));
+        assert_ne!(host.cpl.pending.auto_adjust_dst, dst_before);
+        let fb_tz_after = host.render_active_page_rgba32(w, h);
+        assert_ne!(fb_tz_before, fb_tz_after);
+
+        // VK_TAB switches to Internet Time tab; edit NTP server via handle_char + click Update Now
+        assert!(host.handle_keydown(0x09));
+        assert_eq!(host.active_tab(), DateTimeTab::InternetTime);
+        assert!(host.handle_char('1'));
+        assert!(host.cpl.pending.ntp_server.ends_with('1'));
+        let upd_r = host
+            .control_rect(&host.internet_time_tree, DATETIME_INTERNET_UPDATENOW)
+            .expect("update now");
+        assert!(host.handle_mouse_click(upd_r.x + 10, upd_r.y + 6));
     }
 }
