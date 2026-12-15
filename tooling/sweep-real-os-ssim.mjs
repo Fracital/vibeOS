@@ -9,7 +9,7 @@
 // Zero external dependencies (Node built-ins only).
 //
 // Usage:
-//   node tooling/sweep-real-os-ssim.mjs [--out=/tmp/vibeos-real-os-ssim.json] [--editions=winxp,win7] [--json] [--keep-pngs]
+//   node tooling/sweep-real-os-ssim.mjs [--out=/tmp/vibeos-real-os-ssim.json] [--editions=winxp,win7] [--apps|--no-apps] [--apps-editions=win95,winxp,win7,win10,win11] [--json] [--keep-pngs]
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -30,6 +30,8 @@ function parseArgs(argv) {
 	const opts = {
 		outPath: DEFAULT_OUT_PATH,
 		editionsFilter: null,
+		appsEditionsFilter: null,
+		runApps: true,
 		jsonOnly: false,
 		keepPngs: false,
 		forceWidth: null,
@@ -46,6 +48,18 @@ function parseArgs(argv) {
 					.map((s) => s.trim())
 					.filter(Boolean)
 			);
+		} else if (arg.startsWith('--apps-editions=')) {
+			opts.appsEditionsFilter = new Set(
+				arg
+					.slice('--apps-editions='.length)
+					.split(',')
+					.map((s) => s.trim())
+					.filter(Boolean)
+			);
+		} else if (arg === '--apps') {
+			opts.runApps = true;
+		} else if (arg === '--no-apps') {
+			opts.runApps = false;
 		} else if (arg.startsWith('--size=')) {
 			const m = /^(\d+)x(\d+)$/i.exec(arg.slice('--size='.length));
 			if (m) {
@@ -194,6 +208,18 @@ const EDITIONS = [
 		checkTaskbarColor: ([r, g, b]) => r >= 185 && g >= 185 && b >= 185,
 	},
 ];
+
+const REPRESENTATIVE_APPS = [
+	{ id: 'explorer', cmd: 'explorer.exe', label: 'Explorer' },
+	{ id: 'notepad', cmd: 'notepad.exe', label: 'Notepad' },
+	{ id: 'calc', cmd: 'calc.exe', label: 'Calculator' },
+	{ id: 'mspaint', cmd: 'mspaint.exe', label: 'Paint' },
+	{ id: 'taskmgr', cmd: 'taskmgr.exe', label: 'Task Manager' },
+	{ id: 'control', cmd: 'control.exe', label: 'Control Panel' },
+];
+
+const APP_CAPTURE_DEFAULT_W = 1024;
+const APP_CAPTURE_DEFAULT_H = 768;
 
 // ---------------------------------------------------------------------------
 // Minimal Pure-JS PNG Decoder (8-bit RGB, RGBA, Grayscale, Gray+Alpha, Indexed)
@@ -412,48 +438,74 @@ function rectStats(img, x0, y0, rw, rh) {
 	};
 }
 
-function computeGlobalImageMetrics(img) {
-	const luma = toLumaPlane(img);
-	const n = luma.length;
+function computeRegionImageMetrics(img, x0, y0, rw, rh) {
+	const xStart = Math.max(0, Math.floor(x0));
+	const yStart = Math.max(0, Math.floor(y0));
+	const xEnd = Math.min(img.width, Math.floor(x0 + rw));
+	const yEnd = Math.min(img.height, Math.floor(y0 + rh));
+	const regW = xEnd - xStart;
+	const regH = yEnd - yStart;
+	if (regW < 3 || regH < 3) {
+		return {
+			meanLuma: 0,
+			lumaStddev: 0,
+			p02Luma: 0,
+			p98Luma: 0,
+			dynamicRange: 0,
+			sobelMean: 0,
+			laplacianVar: 0,
+		};
+	}
+
+	const luma = new Float32Array(regW * regH);
 	const hist = new Uint32Array(256);
 	let sum = 0;
 	let sumSq = 0;
-	for (let i = 0; i < n; i++) {
-		const v = luma[i];
-		sum += v;
-		sumSq += v * v;
-		hist[Math.max(0, Math.min(255, Math.round(v)))]++;
+	const n = regW * regH;
+
+	for (let y = 0; y < regH; y++) {
+		const imgRow = (yStart + y) * img.width + xStart;
+		const regRow = y * regW;
+		for (let x = 0; x < regW; x++) {
+			const p = (imgRow + x) * 4;
+			const v = 0.299 * img.rgba[p] + 0.587 * img.rgba[p + 1] + 0.114 * img.rgba[p + 2];
+			luma[regRow + x] = v;
+			sum += v;
+			sumSq += v * v;
+			hist[Math.max(0, Math.min(255, Math.round(v)))]++;
+		}
 	}
+
 	const meanLuma = sum / Math.max(1, n);
 	const lumaStddev = Math.sqrt(Math.max(0, sumSq / Math.max(1, n) - meanLuma * meanLuma));
 
-	// Compute 2nd and 98th percentile luma for dynamic range
 	let p02 = 0;
 	let p98 = 255;
 	let acc = 0;
 	const t02 = n * 0.02;
 	const t98 = n * 0.98;
+	let foundP02 = false;
 	for (let b = 0; b < 256; b++) {
 		acc += hist[b];
-		if (acc >= t02 && p02 === 0 && b > 0) p02 = b;
+		if (!foundP02 && acc >= t02) {
+			p02 = b;
+			foundP02 = true;
+		}
 		if (acc >= t98) {
 			p98 = b;
 			break;
 		}
 	}
 
-	// Sobel gradient magnitude and 4-neighbor Laplacian variance (edge sharpness)
-	const w = img.width;
-	const h = img.height;
 	let sobelSum = 0;
 	let lapSum = 0;
 	let lapSqSum = 0;
 	let edgeSamples = 0;
-	for (let y = 1; y < h - 1; y++) {
-		const rowPrev = (y - 1) * w;
-		const row = y * w;
-		const rowNext = (y + 1) * w;
-		for (let x = 1; x < w - 1; x++) {
+	for (let y = 1; y < regH - 1; y++) {
+		const rowPrev = (y - 1) * regW;
+		const row = y * regW;
+		const rowNext = (y + 1) * regW;
+		for (let x = 1; x < regW - 1; x++) {
 			const tl = luma[rowPrev + x - 1];
 			const tc = luma[rowPrev + x];
 			const tr = luma[rowPrev + x + 1];
@@ -487,6 +539,10 @@ function computeGlobalImageMetrics(img) {
 		sobelMean: Number(sobelMean.toFixed(2)),
 		laplacianVar: Number(laplacianVar.toFixed(2)),
 	};
+}
+
+function computeGlobalImageMetrics(img) {
+	return computeRegionImageMetrics(img, 0, 0, img.width, img.height);
 }
 
 // Wang et al. (2004) windowed SSIM over a rectangular region of two same-sized RGBA images.
@@ -975,6 +1031,281 @@ function captureEditionPng(preset, width, height, outPng) {
 }
 
 // ---------------------------------------------------------------------------
+// Open-App Launch, Capture & Visual Parity Verification
+// ---------------------------------------------------------------------------
+
+function buildClickSteps(x, y) {
+	return [
+		'--abs',
+		`${Math.round(x)},${Math.round(y)},1`,
+		'--frames',
+		'1',
+		'--abs',
+		`${Math.round(x)},${Math.round(y)},0`,
+		'--frames',
+		'1',
+	];
+}
+
+function getStartButtonCoords(edition, width, height) {
+	const tbH = edition.expectedTaskbarH;
+	const taskbarY = height - tbH;
+	if (edition.id === 'win11') {
+		const groupW = 408;
+		return {
+			x: Math.max(12, Math.floor((width - groupW) / 2)) + 20,
+			y: taskbarY + Math.floor(tbH / 2),
+		};
+	}
+	return {
+		x: 24,
+		y: taskbarY + Math.floor(tbH / 2),
+	};
+}
+
+function buildAppLaunchSteps(edition, width, height, cmd) {
+	const start = getStartButtonCoords(edition, width, height);
+	const tbH = edition.expectedTaskbarH;
+	const taskbarY = height - tbH;
+	const workH = Math.max(160, taskbarY);
+	const parkCursor = ['--abs', `${width - 10},${Math.max(10, taskbarY - 10)},0`, '--frames', '2'];
+
+	let openRunSteps;
+	if (edition.id === 'win7' || edition.id === 'win81' || edition.id === 'win10' || edition.id === 'win11') {
+		openRunSteps = [
+			...buildClickSteps(start.x, start.y),
+			'--type',
+			'run\\r',
+			'--frames',
+			'2',
+		];
+	} else if (edition.id === 'winxp') {
+		const menuH = Math.min(440, Math.max(120, workH - 8));
+		const menuY = Math.max(0, taskbarY - menuH);
+		openRunSteps = [
+			...buildClickSteps(start.x, start.y),
+			...buildClickSteps(194 + 40, menuY + 332 + 11),
+			'--frames',
+			'2',
+		];
+	} else {
+		// Classic Start Menu (win95, win98, win2k)
+		const hasWinUpdate = edition.id === 'win98' || edition.id === 'win2k';
+		const baseH = hasWinUpdate ? 277 : 238;
+		const menuH = Math.min(baseH, Math.max(120, workH - 8));
+		const menuY = Math.max(0, taskbarY - menuH);
+		const runRowY = menuY + 3 + (hasWinUpdate ? 32 + 7 : 0) + 5 * 32 + 16;
+		openRunSteps = [
+			...buildClickSteps(start.x, start.y),
+			...buildClickSteps(2 + 25 + 60, runRowY),
+			'--frames',
+			'2',
+		];
+	}
+
+	return [
+		...openRunSteps,
+		'--type',
+		`${cmd}\\r`,
+		'--frames',
+		'3',
+		...parkCursor,
+	];
+}
+
+function captureAppPng(edition, cmd, width, height, basePng, appPng) {
+	const launchSteps = buildAppLaunchSteps(edition, width, height, cmd);
+	const args = [
+		'run',
+		'--engine=native',
+		edition.preset,
+		'--resize',
+		`${width}x${height}`,
+		'--frames',
+		'2',
+		'--png',
+		basePng,
+		...launchSteps,
+		'--png',
+		appPng,
+	];
+	const t0 = Date.now();
+	const res = spawnSync(VIBEBOX_BIN, args, {
+		cwd: REPO_ROOT,
+		encoding: 'utf8',
+		timeout: 30000,
+	});
+	const captureMs = Date.now() - t0;
+	if (res.status !== 0 || !fs.existsSync(basePng) || !fs.existsSync(appPng)) {
+		throw new Error(
+			`vibebox app capture failed (${edition.preset} ${cmd} ${width}x${height}): status=${res.status} stderr=${(res.stderr || '').trim()}`
+		);
+	}
+	return {
+		baseImg: decodePng(basePng),
+		appImg: decodePng(appPng),
+		captureMs,
+	};
+}
+
+function checkAppCorruption(appImg, bbox) {
+	const insetX = bbox.w > 24 ? 4 : 0;
+	const insetY = bbox.h > 24 ? 4 : 0;
+	const x0 = bbox.x + insetX;
+	const y0 = bbox.y + insetY;
+	const x1 = bbox.x + bbox.w - insetX;
+	const y1 = bbox.y + bbox.h - insetY;
+	const totalPx = Math.max(1, (x1 - x0) * (y1 - y0));
+
+	let pureBlackPx = 0;
+	let magentaPx = 0;
+	for (let y = y0; y < y1; y++) {
+		const row = y * appImg.width;
+		for (let x = x0; x < x1; x++) {
+			const p = (row + x) * 4;
+			const r = appImg.rgba[p];
+			const g = appImg.rgba[p + 1];
+			const b = appImg.rgba[p + 2];
+			if (r <= 3 && g <= 3 && b <= 3) pureBlackPx++;
+			if (r >= 220 && g <= 35 && b >= 220) magentaPx++;
+		}
+	}
+
+	// Scan 32x32 tiles inside the window for solid-black or solid-magenta corrupt blocks
+	const tile = 32;
+	const stride = 16;
+	let corruptBlackTiles = 0;
+	let corruptMagentaTiles = 0;
+	if (x1 - x0 >= tile && y1 - y0 >= tile) {
+		for (let ty = y0; ty <= y1 - tile; ty += stride) {
+			for (let tx = x0; tx <= x1 - tile; tx += stride) {
+				let tb = 0;
+				let tm = 0;
+				for (let dy = 0; dy < tile; dy++) {
+					const row = (ty + dy) * appImg.width + tx;
+					for (let dx = 0; dx < tile; dx++) {
+						const p = (row + dx) * 4;
+						const r = appImg.rgba[p];
+						const g = appImg.rgba[p + 1];
+						const b = appImg.rgba[p + 2];
+						if (r <= 3 && g <= 3 && b <= 3) tb++;
+						if (r >= 220 && g <= 35 && b >= 220) tm++;
+					}
+				}
+				const area = tile * tile;
+				if (tb / area >= 0.92) corruptBlackTiles++;
+				if (tm / area >= 0.92) corruptMagentaTiles++;
+			}
+		}
+	}
+
+	const pureBlackRatio = Number((pureBlackPx / totalPx).toFixed(4));
+	const magentaRatio = Number((magentaPx / totalPx).toFixed(4));
+	const ok =
+		corruptMagentaTiles === 0 &&
+		magentaRatio < 0.01 &&
+		corruptBlackTiles === 0 &&
+		pureBlackRatio < 0.35;
+
+	return {
+		ok,
+		pureBlackPx,
+		pureBlackRatio,
+		magentaPx,
+		magentaRatio,
+		corruptBlackTiles,
+		corruptMagentaTiles,
+	};
+}
+
+function analyzeAppCapture(baseImg, appImg, edition) {
+	const w = appImg.width;
+	const h = appImg.height;
+	const tbH = edition.hasTaskbar ? edition.expectedTaskbarH : 0;
+	const workH = Math.max(1, h - tbH);
+
+	let changedPixels = 0;
+	const rowCounts = new Uint32Array(workH);
+	const colCounts = new Uint32Array(w);
+
+	for (let y = 0; y < workH; y++) {
+		const row = y * w;
+		for (let x = 0; x < w; x++) {
+			const p = (row + x) * 4;
+			const diff =
+				Math.abs(baseImg.rgba[p] - appImg.rgba[p]) +
+				Math.abs(baseImg.rgba[p + 1] - appImg.rgba[p + 1]) +
+				Math.abs(baseImg.rgba[p + 2] - appImg.rgba[p + 2]);
+			if (diff > 24) {
+				changedPixels++;
+				rowCounts[y]++;
+				colCounts[x]++;
+			}
+		}
+	}
+
+	// Filter out isolated cursor pixels by requiring >= 48 changed pixels per row/column
+	const minSpanPx = 48;
+	let minX = w;
+	let maxX = -1;
+	for (let x = 0; x < w; x++) {
+		if (colCounts[x] >= minSpanPx) {
+			if (x < minX) minX = x;
+			if (x > maxX) maxX = x;
+		}
+	}
+	let minY = workH;
+	let maxY = -1;
+	for (let y = 0; y < workH; y++) {
+		if (rowCounts[y] >= minSpanPx) {
+			if (y < minY) minY = y;
+			if (y > maxY) maxY = y;
+		}
+	}
+
+	const changedPct = Number(((changedPixels / (w * workH)) * 100).toFixed(2));
+	const bbox =
+		maxX >= minX && maxY >= minY
+			? { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 }
+			: { x: 0, y: 0, w: 0, h: 0 };
+
+	const desktopDiff = computeRegionSsim(baseImg, appImg, 0, 0, w, workH);
+	const diffFromDesktopOk =
+		changedPixels >= 5000 &&
+		changedPct >= 2.0 &&
+		bbox.w >= 140 &&
+		bbox.h >= 90 &&
+		desktopDiff.lumaSsim !== null &&
+		desktopDiff.lumaSsim < 0.985;
+
+	const windowMetrics = computeRegionImageMetrics(appImg, bbox.x, bbox.y, bbox.w, bbox.h);
+	const nonBlankOk = windowMetrics.dynamicRange > 20 && windowMetrics.sobelMean > 2.0;
+
+	const textEdge = regionEdgeEnergy(appImg, bbox.x, bbox.y, bbox.w, bbox.h);
+	const textContrastOk = textEdge.highContrastEdges >= 40 && textEdge.maxContrast >= 60;
+
+	const corruption = checkAppCorruption(appImg, bbox);
+	const ok = diffFromDesktopOk && nonBlankOk && textContrastOk && corruption.ok;
+
+	return {
+		ok,
+		changedPixels,
+		changedPct,
+		desktopDiffSsim: desktopDiff.lumaSsim,
+		bbox,
+		windowMetrics,
+		textEdge,
+		corruption,
+		assertions: {
+			diffFromDesktopOk,
+			nonBlankOk,
+			textContrastOk,
+			noCorruptRegionsOk: corruption.ok,
+		},
+	};
+}
+
+// ---------------------------------------------------------------------------
 // ASCII Table Formatting
 // ---------------------------------------------------------------------------
 
@@ -1120,6 +1451,58 @@ function main() {
 		});
 	}
 
+	const appResults = [];
+	let appFailures = 0;
+
+	if (opts.runApps) {
+		const appPool = selectedEditions.filter((e) => e.hasTaskbar);
+		const appEditions = opts.appsEditionsFilter
+			? appPool.filter(
+					(e) => opts.appsEditionsFilter.has(e.id) || opts.appsEditionsFilter.has(e.preset)
+			  )
+			: appPool;
+		const appW = opts.forceWidth ?? APP_CAPTURE_DEFAULT_W;
+		const appH = opts.forceHeight ?? APP_CAPTURE_DEFAULT_H;
+
+		for (const edition of appEditions) {
+			for (const app of REPRESENTATIVE_APPS) {
+				const basePng = path.join(tmpDir, `app-${edition.id}-${app.id}-base.png`);
+				const appPng = path.join(tmpDir, `app-${edition.id}-${app.id}.png`);
+				let cap;
+				try {
+					cap = captureAppPng(edition, app.cmd, appW, appH, basePng, appPng);
+				} catch (err) {
+					appFailures++;
+					appResults.push({
+						edition: edition.id,
+						preset: edition.preset,
+						app: app.id,
+						cmd: app.cmd,
+						label: app.label,
+						ok: false,
+						error: String(err.message || err),
+					});
+					continue;
+				}
+				const analysis = analyzeAppCapture(cap.baseImg, cap.appImg, edition);
+				if (!analysis.ok) appFailures++;
+				appResults.push({
+					edition: edition.id,
+					preset: edition.preset,
+					app: app.id,
+					cmd: app.cmd,
+					label: app.label,
+					ok: analysis.ok,
+					width: cap.appImg.width,
+					height: cap.appImg.height,
+					captureMs: cap.captureMs,
+					pngPath: opts.keepPngs ? appPng : null,
+					...analysis,
+				});
+			}
+		}
+	}
+
 	if (!opts.keepPngs) {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
@@ -1146,6 +1529,11 @@ function main() {
 		validReferencesMatched: validRefEditions.length,
 		meanValidRefSsim: meanFullSsim,
 		editions: results,
+		appsEnabled: opts.runApps,
+		totalAppChecks: appResults.length,
+		passedAppChecks: appResults.filter((r) => r.ok).length,
+		failedAppChecks: appFailures,
+		apps: appResults,
 	};
 
 	fs.writeFileSync(opts.outPath, JSON.stringify(report, null, 2) + '\n', 'utf8');
@@ -1217,9 +1605,50 @@ function main() {
 		if (results.some((r) => r.referenceComparison && !r.referenceComparison.validDesktopReference)) {
 			console.log('Note: * marks a dark/blank boot-screen reference PNG on disk (excluded from mean valid-ref SSIM).');
 		}
+
+		if (opts.runApps && appResults.length > 0) {
+			const appHeaders = [
+				'Edition',
+				'App',
+				'Diff%',
+				'DskSSIM',
+				'Window',
+				'DynRng',
+				'Sobel',
+				'Text',
+				'Clean',
+				'Status',
+			];
+			const appRows = appResults.map((r) => {
+				if (r.error) {
+					return [r.edition, r.cmd, '-', '-', '-', '-', '-', 'ERR', 'ERR', 'FAIL'];
+				}
+				return [
+					r.edition,
+					r.cmd,
+					`${r.changedPct.toFixed(1)}%`,
+					r.desktopDiffSsim !== null ? r.desktopDiffSsim.toFixed(3) : '-',
+					`${r.bbox.w}x${r.bbox.h}`,
+					String(r.windowMetrics.dynamicRange),
+					r.windowMetrics.sobelMean.toFixed(1),
+					r.assertions.textContrastOk ? 'PASS' : 'FAIL',
+					r.assertions.noCorruptRegionsOk ? 'PASS' : 'FAIL',
+					r.ok ? 'PASS' : 'FAIL',
+				];
+			});
+
+			console.log('');
+			console.log('vibeOS Open-App Visual Parity Sweep');
+			console.log(formatAsciiTable(appHeaders, appRows));
+			console.log(
+				`Apps Summary: ${report.passedAppChecks}/${report.totalAppChecks} app checks passed | ` +
+					`Editions: ${new Set(appResults.map((r) => r.edition)).size} | ` +
+					`Apps per edition: ${REPRESENTATIVE_APPS.length}`
+			);
+		}
 	}
 
-	process.exit(criticalFailures > 0 ? 1 : 0);
+	process.exit(criticalFailures > 0 || appFailures > 0 ? 1 : 0);
 }
 
 main();

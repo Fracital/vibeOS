@@ -548,9 +548,36 @@ impl RegEditState {
             cv.set_value("CurrentBuildNumber", RegValueData::Sz("2600".to_string()));
             cv.set_value("CSDVersion", RegValueData::Sz("Service Pack 3".to_string()));
             cv.set_value("SystemRoot", RegValueData::Sz("C:\\WINDOWS".to_string()));
-            cv.set_value("RegisteredOwner", RegValueData::Sz("Administrator".to_string()));
+            cv.set_value("RegisteredOwner", RegValueData::Sz("Darcy Reed".to_string()));
             cv.set_value("InstallDate", RegValueData::Dword(0x4800_0001));
             cv.set_value("DigitalProductId", RegValueData::Binary(vec![0xA4, 0x00, 0x00, 0x00, 0x03, 0x00]));
+
+            let winlogon = hklm
+                .ensure_subkey("SOFTWARE")
+                .ensure_subkey("Microsoft")
+                .ensure_subkey("Windows NT")
+                .ensure_subkey("CurrentVersion")
+                .ensure_subkey("Winlogon");
+            winlogon.set_value("DefaultUserName", RegValueData::Sz("user".to_string()));
+            winlogon.set_value("DisplayName", RegValueData::Sz("Darcy Reed".to_string()));
+
+            let acct_pic = hklm
+                .ensure_subkey("SOFTWARE")
+                .ensure_subkey("Microsoft")
+                .ensure_subkey("Windows")
+                .ensure_subkey("CurrentVersion")
+                .ensure_subkey("AccountPicture")
+                .ensure_subkey("Users")
+                .ensure_subkey("S-1-5-21-1001");
+            acct_pic.set_value("DisplayName", RegValueData::Sz("Darcy Reed".to_string()));
+            acct_pic.set_value(
+                "Image96",
+                RegValueData::Sz("C:\\ProgramData\\Microsoft\\User Account Pictures\\user.png".to_string()),
+            );
+            acct_pic.set_value(
+                "SourceAssetUrl",
+                RegValueData::Sz("/electron-apps/claude/avatar.png".to_string()),
+            );
 
             let run = hklm
                 .ensure_subkey("SOFTWARE")

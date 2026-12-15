@@ -951,4 +951,112 @@ mod tests {
         );
         assert!(vbuf.chunks_exact(4).any(|p| p != &vbuf[0..4]));
     }
+
+    #[test]
+    fn calc_button_centering_with_host_truetype_memory_mminus_precision_and_chained_history() {
+        fn mock_measure(text: &str, style: crate::ported::text_render::TextStyle) -> i32 {
+            let char_w = (style.size_px * 0.55).round().max(4.0) as i32;
+            (text.chars().count() as i32) * char_w
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride_px: usize,
+            _x: i32,
+            _y: i32,
+            _text: &str,
+            _rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _max_x: i32,
+        ) {
+        }
+
+        // 1. Verify button label centering under host TrueType renderer across all 3 views.
+        {
+            let _guard =
+                crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+            for view in [CalcView::Standard, CalcView::Scientific, CalcView::Programmer] {
+                let win = CalcWindow::with_view(view);
+                let layout = win.layout();
+                for ctrl in layout
+                    .controls
+                    .iter()
+                    .filter(|c| c.visible && c.kind == ControlKind::Button)
+                {
+                    let tp = ctrl
+                        .text_placement
+                        .expect("visible button must have centered text placement");
+                    assert!(
+                        tp.horizontal_center_error_px() <= 1,
+                        "view {:?} button {} ('{}') horizontal center error {} > 1",
+                        view,
+                        ctrl.id,
+                        ctrl.label,
+                        tp.horizontal_center_error_px()
+                    );
+                    assert!(
+                        tp.vertical_center_error_px() <= 1,
+                        "view {:?} button {} ('{}') vertical center error {} > 1",
+                        view,
+                        ctrl.id,
+                        ctrl.label,
+                        tp.vertical_center_error_px()
+                    );
+                }
+            }
+        }
+
+        // 2. Precision: 0.1 + 0.2 == 0.3, cos(90 deg) == 0, sin(30 deg) == 0.5, tan(90 deg) error
+        let mut std_win = CalcWindow::with_view(CalcView::Standard);
+        for ch in "0.1+0.2=".chars() {
+            std_win.key_char(ch);
+        }
+        assert_eq!(std_win.engine.display_trimmed(), "0.3");
+
+        let mut sci_win = CalcWindow::with_view(CalcView::Scientific);
+        sci_win.click(IDC_9);
+        sci_win.click(IDC_0);
+        sci_win.click(IDC_COS);
+        assert_eq!(sci_win.engine.display_trimmed(), "0.");
+        sci_win.click(IDC_CLEAR);
+        sci_win.click(IDC_3);
+        sci_win.click(IDC_0);
+        sci_win.click(IDC_SIN);
+        assert_eq!(sci_win.engine.display_trimmed(), "0.5");
+        sci_win.click(IDC_CLEAR);
+        sci_win.click(IDC_9);
+        sci_win.click(IDC_0);
+        sci_win.click(IDC_TAN);
+        assert!(sci_win.engine.b_error);
+
+        // 3. Memory keys: MS, M+, M- (including Ctrl+Q), MR, MC
+        let mut mem_win = CalcWindow::with_view(CalcView::Standard);
+        mem_win.click(IDC_2);
+        mem_win.click(IDC_5);
+        mem_win.click(IDC_STORE); // M = 25
+        mem_win.click(IDC_CLEAR);
+        mem_win.click(IDC_1);
+        mem_win.click(IDC_0);
+        mem_win.click(IDC_MPLUS); // M = 35
+        mem_win.click(IDC_CLEAR);
+        mem_win.click(IDC_7);
+        mem_win.click(IDC_MMINUS); // M = 28
+        mem_win.click(IDC_CLEAR);
+        mem_win.click(IDC_3);
+        mem_win.key_down(b'Q' as u16, true, false); // Ctrl+Q -> M- -> M = 25
+        mem_win.click(IDC_CLEAR);
+        mem_win.click(IDC_RECALL);
+        assert_eq!(mem_win.engine.display_trimmed(), "25.");
+        mem_win.click(IDC_MCLEAR);
+        assert_eq!(mem_win.engine.mem_text.trim(), "");
+
+        // 4. Chained operations live History recording: 1 + 2 + 3 = -> "3 + 3 =" / "6"
+        let mut hist_win = CalcWindow::with_view(CalcView::Standard);
+        for ch in "1+2+3=".chars() {
+            hist_win.key_char(ch);
+        }
+        assert_eq!(hist_win.engine.display_trimmed(), "6.");
+        assert_eq!(hist_win.history.entries().len(), 1);
+        assert_eq!(hist_win.history.entries()[0].expression, "3 + 3 =");
+        assert_eq!(hist_win.history.entries()[0].result_text, "6");
+    }
 }

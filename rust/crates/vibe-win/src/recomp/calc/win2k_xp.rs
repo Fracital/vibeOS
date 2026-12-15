@@ -6,8 +6,10 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ported::calc::ui::{fit_button_style, text_height_px};
+use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
 use crate::recomp::{
-    DialogBaseUnits, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
+    DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
 };
 use super::{AngleMode, BinaryOp, CalcEngine, CalcMode, Radix, WordWidth};
@@ -1081,17 +1083,224 @@ impl Win2kXpCalcRecomp {
         }
     }
 
+    /// Computes exact centered label placement for a visible push button in the
+    /// active Win2K/XP Calculator dialog using `measure_text_px` and `text_height_px`.
+    pub fn button_label_placement(&self, control_id: u32) -> Option<Win2kButtonLabelPlacement> {
+        let ctrl = self
+            .tree
+            .children
+            .iter()
+            .find(|c| c.visible && c.control_id == control_id && c.class_name == "BUTTON")?;
+        let bs_type = ctrl.style & 0x0000_000F;
+        if bs_type == 0x03 || bs_type == 0x04 || bs_type == 0x07 || bs_type == 0x09 {
+            return None;
+        }
+        let clean = ctrl.text.replace('&', "");
+        let base_style = TextStyle::regular(11.0);
+        let inner_w = (ctrl.rect.w - 4).max(1);
+        let style = fit_button_style(&clean, base_style, inner_w);
+        let tw = measure_text_px(&clean, style);
+        let th = text_height_px(style);
+        let tx = ctrl.rect.x + ((ctrl.rect.w - tw) / 2).max(2);
+        let ty = ctrl.rect.y + ((ctrl.rect.h - th) / 2).max(1);
+        Some(Win2kButtonLabelPlacement {
+            rect: ctrl.rect,
+            tx,
+            ty,
+            tw,
+            th,
+            style,
+        })
+    }
+
     /// Renders the active Calculator dialog at its exact `MapDialogRect` client dimensions.
     pub fn render_rgba32(&self) -> (u32, u32, Vec<u8>) {
         let w = self.tree.client_size.w.max(1) as u32;
         let h = self.tree.client_size.h.max(1) as u32;
-        let buf = self.tree.render_rgba32(w, h, [0xD4, 0xD0, 0xC8, 0xFF]);
+        let buf = self.render_rgba32_sized(w, h);
         (w, h, buf)
     }
 
-    /// Renders the active Calculator dialog into an explicit `(width, height)` RGBA32 buffer.
+    /// Renders the active Calculator dialog into an explicit `(width, height)` RGBA32 buffer
+    /// with `measure_text_px`-centered button labels and authentic NT 5.1 key colors.
     pub fn render_rgba32_sized(&self, width: u32, height: u32) -> Vec<u8> {
-        self.tree.render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF])
+        let w = width.max(1) as usize;
+        let h = height.max(1) as usize;
+        let bg = [0xD4, 0xD0, 0xC8, 0xFF];
+        let mut buf = vec![0u8; w * h * 4];
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&bg);
+        }
+
+        let fill_rect = |buf: &mut [u8], r: PxRect, rgba: [u8; 4]| {
+            let x0 = r.x.max(0) as usize;
+            let y0 = r.y.max(0) as usize;
+            let x1 = (r.x + r.w).clamp(0, w as i32) as usize;
+            let y1 = (r.y + r.h).clamp(0, h as i32) as usize;
+            for py in y0..y1 {
+                for px in x0..x1 {
+                    let idx = (py * w + px) * 4;
+                    buf[idx..idx + 4].copy_from_slice(&rgba);
+                }
+            }
+        };
+
+        let draw_bevel = |buf: &mut [u8], r: PxRect, raised: bool| {
+            let tl = if raised {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            } else {
+                [0x80, 0x80, 0x80, 0xFF]
+            };
+            let br = if raised {
+                [0x40, 0x40, 0x40, 0xFF]
+            } else {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            };
+            fill_rect(buf, PxRect { x: r.x, y: r.y, w: r.w, h: 1 }, tl);
+            fill_rect(buf, PxRect { x: r.x, y: r.y, w: 1, h: r.h }, tl);
+            fill_rect(buf, PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 }, br);
+            fill_rect(buf, PxRect { x: r.x + r.w - 1, y: r.y, w: 1, h: r.h }, br);
+        };
+
+        for c in &self.tree.children {
+            if !c.visible {
+                continue;
+            }
+            let r = c.rect;
+            match c.class_name {
+                "BUTTON" => {
+                    let bs_type = c.style & 0x0000_000F;
+                    if bs_type == 0x07 {
+                        // GroupBox
+                        draw_bevel(&mut buf, r, false);
+                    } else if bs_type == 0x03 || bs_type == 0x04 || bs_type == 0x09 {
+                        // Checkbox or RadioButton
+                        let box_sz = 10.min(r.h.max(6));
+                        let box_y = r.y + ((r.h - box_sz) / 2).max(0);
+                        let box_r = PxRect { x: r.x + 1, y: box_y, w: box_sz, h: box_sz };
+                        fill_rect(&mut buf, box_r, [0xFF, 0xFF, 0xFF, 0xFF]);
+                        draw_bevel(&mut buf, box_r, false);
+                        if c.checked {
+                            fill_rect(
+                                &mut buf,
+                                PxRect {
+                                    x: box_r.x + 3,
+                                    y: box_r.y + 3,
+                                    w: (box_r.w - 6).max(2),
+                                    h: (box_r.h - 6).max(2),
+                                },
+                                [0x00, 0x00, 0x00, 0xFF],
+                            );
+                        }
+                        let clean = c.text.replace('&', "");
+                        let style = TextStyle::regular(10.5);
+                        let th = text_height_px(style);
+                        let ty = r.y + ((r.h - th) / 2).max(0);
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            r.x + box_sz + 4,
+                            ty,
+                            &clean,
+                            if c.enabled { [0x00, 0x00, 0x00, 0xFF] } else { [0x80, 0x80, 0x80, 0xFF] },
+                            style,
+                            r.x + r.w - 1,
+                        );
+                    } else {
+                        fill_rect(&mut buf, r, [0xD4, 0xD0, 0xC8, 0xFF]);
+                        draw_bevel(&mut buf, r, true);
+                        let clean = c.text.replace('&', "");
+                        let base_style = TextStyle::regular(11.0);
+                        let inner_w = (r.w - 4).max(1);
+                        let style = fit_button_style(&clean, base_style, inner_w);
+                        let tw = measure_text_px(&clean, style);
+                        let th = text_height_px(style);
+                        let tx = r.x + ((r.w - tw) / 2).max(2);
+                        let ty = r.y + ((r.h - th) / 2).max(1);
+                        let text_col = if !c.enabled {
+                            [0x80, 0x80, 0x80, 0xFF]
+                        } else if matches!(c.control_id, IDC_0..=IDC_9 | IDC_A..=IDC_F | IDC_SIGN | IDC_PNT) {
+                            [0x00, 0x00, 0xFF, 0xFF]
+                        } else if matches!(
+                            c.control_id,
+                            IDC_DIV | IDC_MUL | IDC_ADD | IDC_SUB | IDC_EQU | IDC_MC | IDC_MR | IDC_MS | IDC_MPLUS | IDC_CLEAR | IDC_CE | IDC_BACKSPACE
+                        ) {
+                            [0xFF, 0x00, 0x00, 0xFF]
+                        } else {
+                            [0x80, 0x00, 0x80, 0xFF]
+                        };
+                        draw_text_rgba32(&mut buf, w, tx, ty, &clean, text_col, style, r.x + r.w - 2);
+                    }
+                }
+                "EDIT" => {
+                    fill_rect(&mut buf, r, [0xFF, 0xFF, 0xFF, 0xFF]);
+                    draw_bevel(&mut buf, r, false);
+                    if !c.text.is_empty() {
+                        let style = TextStyle::regular(11.0);
+                        let tw = measure_text_px(&c.text, style);
+                        let th = text_height_px(style);
+                        let tx = (r.x + r.w - tw - 4).max(r.x + 3);
+                        let ty = r.y + ((r.h - th) / 2).max(1);
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            tx,
+                            ty,
+                            &c.text,
+                            [0x00, 0x00, 0x00, 0xFF],
+                            style,
+                            r.x + r.w - 3,
+                        );
+                    }
+                }
+                "STATIC" => {
+                    if !c.text.is_empty() {
+                        let style = TextStyle::regular(10.5);
+                        let tw = measure_text_px(&c.text, style);
+                        let th = text_height_px(style);
+                        let tx = r.x + ((r.w - tw) / 2).max(1);
+                        let ty = r.y + ((r.h - th) / 2).max(0);
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            tx,
+                            ty,
+                            &c.text,
+                            [0x00, 0x00, 0x00, 0xFF],
+                            style,
+                            r.x + r.w - 1,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        buf
+    }
+}
+
+/// Exact centered text placement metrics for a Win2K/XP Calculator push button.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Win2kButtonLabelPlacement {
+    pub rect: PxRect,
+    pub tx: i32,
+    pub ty: i32,
+    pub tw: i32,
+    pub th: i32,
+    pub style: TextStyle,
+}
+
+impl Win2kButtonLabelPlacement {
+    pub const fn horizontal_center_error_px(self) -> i32 {
+        let text_center_2x = 2 * self.tx + self.tw;
+        let box_center_2x = 2 * self.rect.x + self.rect.w;
+        (text_center_2x - box_center_2x).abs() / 2
+    }
+
+    pub const fn vertical_center_error_px(self) -> i32 {
+        let text_center_2x = 2 * self.ty + self.th;
+        let box_center_2x = 2 * self.rect.y + self.rect.h;
+        (text_center_2x - box_center_2x).abs() / 2
     }
 }
 

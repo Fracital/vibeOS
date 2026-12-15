@@ -1799,8 +1799,66 @@ impl Win2kXpRegEditRecomp {
                         data: RegValueData::Sz("Microsoft Windows XP".to_string()),
                     },
                     RegValueEntry {
+                        name: "RegisteredOwner".to_string(),
+                        data: RegValueData::Sz("Darcy Reed".to_string()),
+                    },
+                    RegValueEntry {
                         name: "SystemRoot".to_string(),
                         data: RegValueData::Sz(r"C:\WINDOWS".to_string()),
+                    },
+                ],
+            ),
+            Self::default_key_node(
+                r"My Computer\HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+                false,
+                vec![
+                    RegValueEntry {
+                        name: "DefaultUserName".to_string(),
+                        data: RegValueData::Sz("user".to_string()),
+                    },
+                    RegValueEntry {
+                        name: "DisplayName".to_string(),
+                        data: RegValueData::Sz("Darcy Reed".to_string()),
+                    },
+                ],
+            ),
+            Self::default_key_node(
+                r"My Computer\HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows",
+                false,
+                vec![],
+            ),
+            Self::default_key_node(
+                r"My Computer\HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion",
+                false,
+                vec![],
+            ),
+            Self::default_key_node(
+                r"My Computer\HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture",
+                false,
+                vec![],
+            ),
+            Self::default_key_node(
+                r"My Computer\HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users",
+                false,
+                vec![],
+            ),
+            Self::default_key_node(
+                r"My Computer\HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\S-1-5-21-1001",
+                false,
+                vec![
+                    RegValueEntry {
+                        name: "DisplayName".to_string(),
+                        data: RegValueData::Sz("Darcy Reed".to_string()),
+                    },
+                    RegValueEntry {
+                        name: "Image96".to_string(),
+                        data: RegValueData::Sz(
+                            r"C:\ProgramData\Microsoft\User Account Pictures\user.png".to_string(),
+                        ),
+                    },
+                    RegValueEntry {
+                        name: "SourceAssetUrl".to_string(),
+                        data: RegValueData::Sz("/electron-apps/claude/avatar.png".to_string()),
                     },
                 ],
             ),
@@ -4766,6 +4824,65 @@ mod tests {
         let dlg_rgba = app.render_rgba32(640, 420);
         assert_eq!(dlg_rgba.len(), 640 * 420 * 4);
         assert_ne!(main_rgba, dlg_rgba);
+    }
+
+    #[test]
+    fn authentic_hives_darcy_reed_account_picture_and_click_selection_render() {
+        let mut app = Win2kXpRegEditRecomp::new();
+        app.resize_window(760, 480);
+
+        // Verify all 5 standard root hives are present and expandable.
+        for hive in [
+            r"My Computer\HKEY_CLASSES_ROOT",
+            r"My Computer\HKEY_CURRENT_USER",
+            r"My Computer\HKEY_LOCAL_MACHINE",
+            r"My Computer\HKEY_USERS",
+            r"My Computer\HKEY_CURRENT_CONFIG",
+        ] {
+            let idx = app
+                .keys
+                .iter()
+                .position(|k| k.path == hive)
+                .expect("root hive must exist");
+            assert!(app.key_has_children(idx), "{hive} must be expandable");
+        }
+
+        // Verify RegisteredOwner = Darcy Reed and AccountPicture values exist.
+        assert!(app.select_key_by_path(
+            r"My Computer\HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+        ));
+        let owner = app.keys[app.selected_key_index]
+            .values
+            .iter()
+            .find(|v| v.name == "RegisteredOwner")
+            .expect("RegisteredOwner value must exist");
+        assert_eq!(owner.data.display_data(), "Darcy Reed");
+
+        let frame_cv = app.render_rgba32(760, 480);
+
+        // Click a value row in the right-hand ListView pane and verify selection + frame update.
+        let val_x = (app.split_x + 40) as u32;
+        let val_y = (22 + 20 + 24) as u32; // menu bar (22) + header (20) + second row
+        assert!(app.dispatch_message(WM_LBUTTONDOWN, 1, (val_y << 16) | val_x));
+        assert_eq!(app.focus_pane, FocusPane::ValueList);
+        let frame_val_selected = app.render_rgba32(760, 480);
+        assert_ne!(frame_cv, frame_val_selected, "selecting value row must update rendered frame");
+
+        // Navigate to AccountPicture user key and confirm Darcy Reed + Image96.
+        assert!(app.select_key_by_path(
+            r"My Computer\HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\S-1-5-21-1001"
+        ));
+        let pic_key = &app.keys[app.selected_key_index];
+        assert!(pic_key
+            .values
+            .iter()
+            .any(|v| v.name == "DisplayName" && v.data.display_data() == "Darcy Reed"));
+        assert!(pic_key
+            .values
+            .iter()
+            .any(|v| v.name == "Image96" && v.data.display_data().contains("user.png")));
+        let frame_acct = app.render_rgba32(760, 480);
+        assert_ne!(frame_val_selected, frame_acct, "selecting AccountPicture key must update frame");
     }
 }
 

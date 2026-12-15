@@ -1384,6 +1384,56 @@ impl CmdWin10 {
                 self.last_ret_code = 0;
                 return;
             }
+            "WHOAMI" => {
+                let host = self
+                    .get_env("COMPUTERNAME")
+                    .unwrap_or_else(|| "VIBEOS-WIN10".to_string())
+                    .to_ascii_lowercase();
+                let user = self
+                    .get_env("USERNAME")
+                    .unwrap_or_else(|| "Darcy Reed".to_string())
+                    .to_ascii_lowercase();
+                out.stdout.push_str(&format!("{host}\\{user}\r\n"));
+                self.last_ret_code = 0;
+                return;
+            }
+            "HOSTNAME" => {
+                let host = self
+                    .get_env("COMPUTERNAME")
+                    .unwrap_or_else(|| "VIBEOS-WIN10".to_string());
+                out.stdout.push_str(&format!("{host}\r\n"));
+                self.last_ret_code = 0;
+                return;
+            }
+            "TASKLIST" => {
+                out.stdout.push_str(concat!(
+                    "Image Name                     PID Session Name        Session#    Mem Usage\r\n",
+                    "========================= ======== ================ =========== ============\r\n",
+                    "System Idle Process              0 Services                   0          8 K\r\n",
+                    "System                           4 Services                   0        148 K\r\n",
+                    "explorer.exe                  2104 Console                    1     64,200 K\r\n",
+                    "cmd.exe                       3180 Console                    1      4,512 K\r\n",
+                ));
+                self.last_ret_code = 0;
+                return;
+            }
+            "HELP" => {
+                out.stdout.push_str(concat!(
+                    "For more information on a specific command, type HELP command-name\r\n",
+                    "CD             Displays the name of or changes the current directory.\r\n",
+                    "CLS            Clears the screen.\r\n",
+                    "DIR            Displays a list of files and subdirectories in a directory.\r\n",
+                    "ECHO           Displays messages, or turns command echoing on or off.\r\n",
+                    "EXIT           Quits the CMD.EXE program (command interpreter).\r\n",
+                    "HELP           Provides Help information for Windows commands.\r\n",
+                    "HOSTNAME       Prints the name of the current host.\r\n",
+                    "TASKLIST       Displays all currently running tasks including services.\r\n",
+                    "VER            Displays the Windows version.\r\n",
+                    "WHOAMI         Displays user, group and privileges information.\r\n",
+                ));
+                self.last_ret_code = 0;
+                return;
+            }
             _ => {}
         }
 

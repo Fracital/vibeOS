@@ -770,7 +770,11 @@ impl PaintCanvas {
         color: Rgba,
         stroke_width: u32,
     ) {
-        let steps = 32;
+        let seg_len = |a: (i32, i32), b: (i32, i32)| -> i32 {
+            (b.0 - a.0).abs().max((b.1 - a.1).abs())
+        };
+        let poly_len = seg_len(p0, p1) + seg_len(p1, p2) + seg_len(p2, p3);
+        let steps = (poly_len / 4).clamp(32, 256);
         let mut prev = p0;
         for s in 1..=steps {
             let t = s as f64 / steps as f64;
@@ -1134,13 +1138,13 @@ impl PaintCanvas {
         v_align: TextAlignV,
         padding_x: i32,
     ) -> TextPlacement {
-        let placement = align_text_in_rect(
+        let placement = align_text_in_rect_styled(
             left,
             top,
             right,
             bottom,
             text,
-            style.scale,
+            style,
             h_align,
             v_align,
             padding_x,
@@ -1167,9 +1171,9 @@ impl PaintCanvas {
     ) -> (i32, i32) {
         let scale = style.scale.max(1) as i32;
         let metrics = TextMetrics::for_scale(style.scale);
-        let (measured_w, measured_h) = measure_text(text, style.scale);
+        let (measured_w, measured_h) = measure_text_styled(text, style);
 
-        if style.opaque_bg {
+        if style.opaque_bg && measured_w > 0 && measured_h > 0 {
             let bg_left = x;
             let bg_top = y;
             let bg_right = x + measured_w.saturating_sub(1);
@@ -1187,13 +1191,8 @@ impl PaintCanvas {
         }
 
         if crate::ported::text_render::has_host_text_renderer() {
-            let host_style = crate::ported::text_render::TextStyle::new(
-                (11.0 * (scale as f32)).clamp(8.0, 72.0),
-                style.bold,
-                style.italic,
-                false,
-            );
-            let line_h = ((host_style.size_px * 1.25).ceil() as i32).max(metrics.line_height);
+            let host_style = host_text_style_for(style);
+            let line_h = host_line_height_for(host_style);
             let mut max_line_w = 0i32;
             let mut total_h = 0i32;
             let mut cursor_y = y;
@@ -1251,7 +1250,7 @@ impl PaintCanvas {
                         }
                     }
                     if style.underline {
-                        let uy = cursor_y + (line_h - 2).max(1);
+                        let uy = cursor_y + host_ascent_for(host_style);
                         for ux in x..(x + lw) {
                             for sy in 0..scale {
                                 let py = uy + sy;
@@ -1268,7 +1267,7 @@ impl PaintCanvas {
                 cursor_y += line_h;
                 total_h += line_h;
             }
-            return (max_line_w.max(measured_w), total_h.max(measured_h));
+            return (max_line_w, total_h.max(measured_h));
         }
 
         let mut cursor_x = x;
@@ -1431,8 +1430,71 @@ pub struct TextPlacement {
     pub baseline_y: i32,
 }
 
+fn host_text_style_for(style: TextStyle) -> crate::ported::text_render::TextStyle {
+    let scale = style.scale.max(1) as f32;
+    crate::ported::text_render::TextStyle::new(
+        (11.0 * scale).clamp(8.0, 72.0),
+        style.bold,
+        style.italic,
+        false,
+    )
+}
+
+fn host_glyph_height_for(host_style: crate::ported::text_render::TextStyle) -> i32 {
+    (host_style.size_px.round() as i32).max(8)
+}
+
+fn host_line_height_for(host_style: crate::ported::text_render::TextStyle) -> i32 {
+    (host_style.size_px * 1.25).ceil() as i32
+}
+
+fn host_ascent_for(host_style: crate::ported::text_render::TextStyle) -> i32 {
+    ((host_style.size_px * 0.82).round() as i32).max(6)
+}
+
+/// Measure pixel `(width, height)` of single-line or multi-line text using the
+/// host TrueType renderer when installed, or the built-in 5x7 bitmap font otherwise.
+pub fn measure_text_styled(text: &str, style: TextStyle) -> (i32, i32) {
+    if crate::ported::text_render::has_host_text_renderer() {
+        let host_style = host_text_style_for(style);
+        let glyph_h = host_glyph_height_for(host_style);
+        let line_h = host_line_height_for(host_style);
+        if text.is_empty() {
+            return (0, glyph_h);
+        }
+        let mut max_w = 0i32;
+        let mut lines = 0i32;
+        for raw_line in text.split('\n') {
+            let line = raw_line.trim_end_matches('\r');
+            let lw = crate::ported::text_render::measure_text_px(line, host_style).max(0);
+            if lw > max_w {
+                max_w = lw;
+            }
+            lines += 1;
+        }
+        let height = if lines <= 1 {
+            glyph_h
+        } else {
+            (lines - 1) * line_h + glyph_h
+        };
+        return (max_w, height);
+    }
+    measure_text_5x7(text, style.scale)
+}
+
 /// Measure pixel `(width, height)` of single-line or multi-line text at integer scale.
+/// Uses the host TrueType renderer when installed, falling back to 5x7 bitmap metrics.
 pub fn measure_text(text: &str, scale: u32) -> (i32, i32) {
+    measure_text_styled(
+        text,
+        TextStyle {
+            scale: scale.max(1),
+            ..TextStyle::default()
+        },
+    )
+}
+
+fn measure_text_5x7(text: &str, scale: u32) -> (i32, i32) {
     let m = TextMetrics::for_scale(scale);
     if text.is_empty() {
         return (0, m.glyph_h);
@@ -1468,21 +1530,25 @@ pub fn measure_text(text: &str, scale: u32) -> (i32, i32) {
 }
 
 /// Compute exact horizontally and vertically aligned origin and baseline for `text`
-/// inside rectangle `(left, top, right, bottom)` (inclusive coordinates).
+/// with explicit `TextStyle` inside rectangle `(left, top, right, bottom)` (inclusive).
 #[allow(clippy::too_many_arguments)]
-pub fn align_text_in_rect(
+pub fn align_text_in_rect_styled(
     left: i32,
     top: i32,
     right: i32,
     bottom: i32,
     text: &str,
-    scale: u32,
+    style: TextStyle,
     h_align: TextAlignH,
     v_align: TextAlignV,
     padding_x: i32,
 ) -> TextPlacement {
-    let m = TextMetrics::for_scale(scale);
-    let (tw, th) = measure_text(text, scale);
+    let (tw, th) = measure_text_styled(text, style);
+    let ascent = if crate::ported::text_render::has_host_text_renderer() {
+        host_ascent_for(host_text_style_for(style))
+    } else {
+        TextMetrics::for_scale(style.scale).ascent
+    };
     let rect_w = (right - left + 1).max(0);
     let rect_h = (bottom - top + 1).max(0);
 
@@ -1501,8 +1567,38 @@ pub fn align_text_in_rect(
         y,
         width: tw,
         height: th,
-        baseline_y: y + m.ascent,
+        baseline_y: y + ascent,
     }
+}
+
+/// Compute exact horizontally and vertically aligned origin and baseline for `text`
+/// inside rectangle `(left, top, right, bottom)` (inclusive coordinates).
+#[allow(clippy::too_many_arguments)]
+pub fn align_text_in_rect(
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    text: &str,
+    scale: u32,
+    h_align: TextAlignH,
+    v_align: TextAlignV,
+    padding_x: i32,
+) -> TextPlacement {
+    align_text_in_rect_styled(
+        left,
+        top,
+        right,
+        bottom,
+        text,
+        TextStyle {
+            scale: scale.max(1),
+            ..TextStyle::default()
+        },
+        h_align,
+        v_align,
+        padding_x,
+    )
 }
 
 /// Built-in crisp 5x7 monochrome bitmap glyphs for ASCII `0x20..=0x7E`.

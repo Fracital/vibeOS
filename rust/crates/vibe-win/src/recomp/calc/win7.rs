@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ported::calc::ui::{fit_button_style, text_height_px};
 use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
@@ -1228,14 +1229,16 @@ impl Win7CalcRecomp {
                 } else {
                     [0x8C, 0x9A, 0xAA, 0xFF]
                 };
+                let radio_style = TextStyle::regular(10.5);
+                let radio_th = text_height_px(radio_style);
                 draw_text_rgba32(
                     &mut buf,
                     w,
                     r.x + 14,
-                    r.y + ((r.h - 11) / 2).max(0),
+                    r.y + ((r.h - radio_th) / 2).max(0),
                     &c.text,
                     text_col,
-                    TextStyle::regular(10.5),
+                    radio_style,
                     r.x + r.w - 1,
                 );
             } else {
@@ -1294,19 +1297,62 @@ impl Win7CalcRecomp {
                         [0xFF, 0xFF, 0xFF, 0xFF],
                     );
                 }
-                let style = if is_digit {
+                let base_style = if is_digit {
                     TextStyle::bold(11.0)
                 } else {
                     TextStyle::regular(10.5)
                 };
+                let inner_w = (r.w - 4).max(1);
+                let style = fit_button_style(&c.text, base_style, inner_w);
                 let tw = measure_text_px(&c.text, style);
+                let th = text_height_px(style);
                 let tx = r.x + ((r.w - tw) / 2).max(2);
-                let ty = r.y + ((r.h - 11) / 2).max(1);
+                let ty = r.y + ((r.h - th) / 2).max(1);
                 draw_text_rgba32(&mut buf, w, tx, ty, &c.text, text_col, style, r.x + r.w - 2);
             }
         }
 
         buf
+    }
+
+    /// Computes exact horizontally and vertically centered label placement for a
+    /// visible Win7 Calculator push button using `measure_text_px` and `text_height_px`.
+    pub fn button_label_placement(&self, control_id: u32) -> Option<Win7ButtonLabelPlacement> {
+        let y_off = self.history_pane_height();
+        let c = self
+            .tree
+            .children
+            .iter()
+            .find(|c| c.visible && c.control_id == control_id && c.class_name == "BUTTON")?;
+        if (c.style & 0x0000_000F) == 0x04 {
+            return None;
+        }
+        let r = PxRect {
+            x: c.rect.x,
+            y: c.rect.y + y_off,
+            w: c.rect.w,
+            h: c.rect.h,
+        };
+        let is_digit = matches!(c.control_id, IDC_0..=IDC_9 | IDC_DECIMAL);
+        let base_style = if is_digit {
+            TextStyle::bold(11.0)
+        } else {
+            TextStyle::regular(10.5)
+        };
+        let inner_w = (r.w - 4).max(1);
+        let style = fit_button_style(&c.text, base_style, inner_w);
+        let tw = measure_text_px(&c.text, style);
+        let th = text_height_px(style);
+        let tx = r.x + ((r.w - tw) / 2).max(2);
+        let ty = r.y + ((r.h - th) / 2).max(1);
+        Some(Win7ButtonLabelPlacement {
+            rect: r,
+            tx,
+            ty,
+            tw,
+            th,
+            style,
+        })
     }
 
     fn render_lcd_display(&self, buf: &mut [u8], w: usize, h: usize, y_off: i32) {
@@ -1504,6 +1550,31 @@ impl Win7CalcRecomp {
                 outer.x + outer.w - 4,
             );
         }
+    }
+}
+
+/// Exact centered text placement metrics for a Win7 Calculator push button.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Win7ButtonLabelPlacement {
+    pub rect: PxRect,
+    pub tx: i32,
+    pub ty: i32,
+    pub tw: i32,
+    pub th: i32,
+    pub style: TextStyle,
+}
+
+impl Win7ButtonLabelPlacement {
+    pub const fn horizontal_center_error_px(self) -> i32 {
+        let text_center_2x = 2 * self.tx + self.tw;
+        let box_center_2x = 2 * self.rect.x + self.rect.w;
+        (text_center_2x - box_center_2x).abs() / 2
+    }
+
+    pub const fn vertical_center_error_px(self) -> i32 {
+        let text_center_2x = 2 * self.ty + self.th;
+        let box_center_2x = 2 * self.rect.y + self.rect.h;
+        (text_center_2x - box_center_2x).abs() / 2
     }
 }
 
@@ -1968,5 +2039,101 @@ mod tests {
         let (w2, h2, buf2) = calc.render_rgba32();
         assert_eq!((w1, h1), (w2, h2));
         assert_ne!(buf1, buf2);
+    }
+
+    #[test]
+    fn win7_button_centering_all_modes_host_truetype_and_precision_parity() {
+        fn mock_measure(text: &str, style: TextStyle) -> i32 {
+            let char_w = (style.size_px * 0.55).round().max(4.0) as i32;
+            (text.chars().count() as i32) * char_w
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride_px: usize,
+            _x: i32,
+            _y: i32,
+            _text: &str,
+            _rgba: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+        }
+
+        // Verify every visible push button in all 4 Win7 Calculator modes is centered
+        // horizontally and vertically within 1px both without and with host TrueType.
+        for use_host in [false, true] {
+            let _guard = if use_host {
+                Some(crate::ported::text_render::install_host_text_renderer(
+                    mock_draw,
+                    mock_measure,
+                ))
+            } else {
+                None
+            };
+            for mode in [
+                Win7CalcMode::Standard,
+                Win7CalcMode::Scientific,
+                Win7CalcMode::Programmer,
+                Win7CalcMode::Statistics,
+            ] {
+                let calc = Win7CalcRecomp::with_mode(0x4700, mode);
+                let mut checked = 0usize;
+                for c in &calc.tree.children {
+                    if !c.visible || c.class_name != "BUTTON" {
+                        continue;
+                    }
+                    if (c.style & 0x0000_000F) == 0x04 {
+                        continue;
+                    }
+                    let placement = calc
+                        .button_label_placement(c.control_id)
+                        .expect("win7 push button must have centered placement");
+                    assert!(
+                        placement.horizontal_center_error_px() <= 1,
+                        "win7 {:?} host={} button {} ('{}') horiz err {}",
+                        mode,
+                        use_host,
+                        c.control_id,
+                        c.text,
+                        placement.horizontal_center_error_px()
+                    );
+                    assert!(
+                        placement.vertical_center_error_px() <= 1,
+                        "win7 {:?} host={} button {} ('{}') vert err {}",
+                        mode,
+                        use_host,
+                        c.control_id,
+                        c.text,
+                        placement.vertical_center_error_px()
+                    );
+                    checked += 1;
+                }
+                assert!(checked >= 12);
+                let (w, h, buf) = calc.render_rgba32();
+                assert_eq!(buf.len(), (w * h * 4) as usize);
+            }
+        }
+
+        // Verify Scientific precision + live History updates in Win7 Calculator.
+        let mut calc = Win7CalcRecomp::with_mode(0x4701, Win7CalcMode::Scientific);
+        calc.toggle_history();
+        assert!(calc.show_history);
+        for ch in "0.1+0.2=".chars() {
+            assert!(calc.handle_char(ch));
+        }
+        assert_eq!(calc.display_text(), "0.3");
+        assert_eq!(calc.history_entries().len(), 1);
+
+        calc.wm_command(IDC_CLEAR);
+        calc.wm_command(IDC_9);
+        calc.wm_command(IDC_0);
+        calc.wm_command(IDC_COS);
+        assert_eq!(calc.display_text(), "0");
+
+        calc.wm_command(IDC_CLEAR);
+        calc.wm_command(IDC_9);
+        calc.wm_command(IDC_0);
+        calc.wm_command(IDC_TAN);
+        assert!(calc.engine.error.is_some());
     }
 }

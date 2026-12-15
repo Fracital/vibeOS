@@ -383,20 +383,23 @@ impl CalcWindow {
                         IDC_XOR => Some("Xor"),
                         _ => None,
                     };
-                    if let Some(sym) = op_sym {
-                        let lhs = self.engine.display_trimmed().trim_end_matches('.').to_string();
-                        self.pending_expr_lhs = Some(lhs);
-                        self.pending_expr_op = Some(sym);
-                    } else if id == IDC_CLEAR {
-                        self.pending_expr_lhs = None;
-                        self.pending_expr_op = None;
-                    }
                     let pre_rhs = if id == IDC_EQU {
                         Some(self.engine.display_trimmed().trim_end_matches('.').to_string())
                     } else {
                         None
                     };
                     self.engine.process_command(id);
+                    if let Some(sym) = op_sym {
+                        if !self.engine.b_error {
+                            let lhs =
+                                self.engine.display_trimmed().trim_end_matches('.').to_string();
+                            self.pending_expr_lhs = Some(lhs);
+                            self.pending_expr_op = Some(sym);
+                        }
+                    } else if id == IDC_CLEAR {
+                        self.pending_expr_lhs = None;
+                        self.pending_expr_op = None;
+                    }
                     if id == IDC_EQU && !self.engine.b_error {
                         let res = self.engine.display_trimmed().trim_end_matches('.').to_string();
                         let rhs = pre_rhs.unwrap_or_else(|| res.clone());
@@ -543,6 +546,7 @@ impl CalcWindow {
                 '\x13' => Some(IDC_STAT),   // Ctrl+S
                 '\x0D' => Some(IDC_STORE),  // Ctrl+M
                 '\x10' => Some(IDC_MPLUS),  // Ctrl+P
+                '\x11' => Some(IDC_MMINUS), // Ctrl+Q
                 '\x0C' => Some(IDC_MCLEAR), // Ctrl+L
                 '\x12' => Some(IDC_RECALL), // Ctrl+R
                 '\x01' => Some(IDC_AVE),    // Ctrl+A
@@ -567,6 +571,7 @@ impl CalcWindow {
                         x if x == b'S' as u16 => Some(IDC_STAT),
                         x if x == b'M' as u16 => Some(IDC_STORE),
                         x if x == b'P' as u16 => Some(IDC_MPLUS),
+                        x if x == b'Q' as u16 => Some(IDC_MMINUS),
                         x if x == b'L' as u16 => Some(IDC_MCLEAR),
                         x if x == b'R' as u16 => Some(IDC_RECALL),
                         x if x == b'A' as u16 => Some(IDC_AVE),

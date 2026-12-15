@@ -711,6 +711,7 @@ impl CalcEngine {
         // Toggle Record/Display mode if appropriate.
         if self.gb_record {
             if is_in(w_param, IDC_AND, IDC_MPLUS)
+                || w_param == IDC_MMINUS
                 || is_in(w_param, IDC_AVE, IDC_CLOSEP)
                 || is_in(w_param, IDC_INV, IDC_HYP)
                 || is_in(w_param, IDM_HEX, IDM_BIN)
@@ -1100,6 +1101,21 @@ impl CalcEngine {
                     self.ghno_mem = CalcNum::Int(a.wrapping_add(b) & mask);
                 } else {
                     self.ghno_mem = CalcNum::Float(self.ghno_mem.as_f64() + self.ghno_num.as_f64());
+                }
+                self.update_mem_text();
+            }
+
+            IDC_MMINUS => {
+                if is_in(self.n_last_com, IDC_AND, IDC_PWR) {
+                    self.ghno_num = self.ghno_last_num;
+                }
+                if self.f_int_math() {
+                    let mask = self.n_hex_mode.mask();
+                    let a = self.ghno_mem.to_masked_u64(mask);
+                    let b = self.ghno_num.to_masked_u64(mask);
+                    self.ghno_mem = CalcNum::Int(a.wrapping_sub(b) & mask);
+                } else {
+                    self.ghno_mem = CalcNum::Float(self.ghno_mem.as_f64() - self.ghno_num.as_f64());
                 }
                 self.update_mem_text();
             }

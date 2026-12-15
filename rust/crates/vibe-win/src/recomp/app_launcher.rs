@@ -96,9 +96,12 @@ const WM_KEYDOWN: u32 = 0x0100;
 const WM_CHAR: u32 = 0x0102;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const VK_BACK: u32 = 0x08;
+const VK_TAB: u32 = 0x09;
 const VK_RETURN: u32 = 0x0D;
 const VK_ESCAPE: u32 = 0x1B;
 const VK_SPACE: u32 = 0x20;
+const VK_UP: u32 = 0x26;
+const VK_DOWN: u32 = 0x28;
 const VK_F2: u32 = 0x71;
 const VK_F3: u32 = 0x72;
 
@@ -305,6 +308,9 @@ pub struct ConsoleShellState<T> {
     pub shell: T,
     pub lines: Vec<String>,
     pub input: String,
+    pub history: Vec<String>,
+    pub history_index: Option<usize>,
+    pub history_draft: String,
     pub is_powershell: bool,
 }
 
@@ -314,11 +320,104 @@ impl<T> ConsoleShellState<T> {
             shell,
             lines: banner.iter().map(|s| (*s).to_string()).collect(),
             input: String::new(),
+            history: Vec::new(),
+            history_index: None,
+            history_draft: String::new(),
             is_powershell,
         }
     }
 
+    fn record_history(&mut self, cmd: &str) {
+        let trimmed = cmd.trim();
+        if !trimmed.is_empty() && self.history.last().map(String::as_str) != Some(trimmed) {
+            self.history.push(trimmed.to_string());
+        }
+        self.history_index = None;
+        self.history_draft.clear();
+    }
+
+    fn recall_history_up(&mut self) -> bool {
+        if self.history.is_empty() {
+            return false;
+        }
+        let next = match self.history_index {
+            None => {
+                self.history_draft = self.input.clone();
+                self.history.len() - 1
+            }
+            Some(0) => 0,
+            Some(i) => i - 1,
+        };
+        self.history_index = Some(next);
+        self.input = self.history[next].clone();
+        true
+    }
+
+    fn recall_history_down(&mut self) -> bool {
+        let Some(cur) = self.history_index else {
+            return false;
+        };
+        if cur + 1 < self.history.len() {
+            let next = cur + 1;
+            self.history_index = Some(next);
+            self.input = self.history[next].clone();
+        } else {
+            self.history_index = None;
+            self.input = std::mem::take(&mut self.history_draft);
+        }
+        true
+    }
+
+    fn complete_token(&mut self, file_candidates: &[String]) -> bool {
+        let (prefix, token) = match self.input.rfind(char::is_whitespace) {
+            Some(pos) => (&self.input[..=pos], &self.input[pos + 1..]),
+            None => ("", self.input.as_str()),
+        };
+        let tok_lower = token.to_ascii_lowercase();
+        if prefix.is_empty() {
+            let cmds: &[&str] = if self.is_powershell {
+                &[
+                    "cls", "clear", "dir", "echo", "exit", "Get-ChildItem", "Get-Content",
+                    "Get-Help", "Get-Location", "Get-Process", "help", "hostname", "pwd",
+                    "tasklist", "type", "ver", "whoami", "Write-Output",
+                ]
+            } else {
+                &[
+                    "cd", "cls", "copy", "del", "dir", "echo", "exit", "find", "help",
+                    "hostname", "ipconfig", "mkdir", "more", "move", "prompt", "ren", "rmdir",
+                    "set", "sort", "taskkill", "tasklist", "title", "type", "ver", "vol",
+                    "whoami",
+                ]
+            };
+            if let Some(m) = cmds
+                .iter()
+                .find(|c| c.to_ascii_lowercase().starts_with(&tok_lower))
+            {
+                self.input = (*m).to_string();
+                return true;
+            }
+        }
+        if let Some(name) = file_candidates
+            .iter()
+            .find(|f| f.to_ascii_lowercase().starts_with(&tok_lower))
+        {
+            self.input = format!("{prefix}{name}");
+            return true;
+        }
+        false
+    }
+
     fn push_output(&mut self, prompt: &str, cmd: &str, stdout: &str, stderr: &str) {
+        self.record_history(cmd);
+        let first_word = cmd.split_whitespace().next().unwrap_or("");
+        if first_word.eq_ignore_ascii_case("cls")
+            || (self.is_powershell
+                && (first_word.eq_ignore_ascii_case("clear")
+                    || first_word.eq_ignore_ascii_case("clear-host")))
+        {
+            self.lines.clear();
+            return;
+        }
         self.lines.push(format!("{prompt}{cmd}"));
         for line in stdout.lines() {
             self.lines.push(line.to_string());
@@ -1471,6 +1570,12 @@ impl RecompAppInstance {
                     let res = st.shell.exec_line(&cmd);
                     st.push_output(&prompt, &cmd, &res.stdout, &res.stderr);
                     true
+                } else if vk == VK_UP {
+                    st.recall_history_up()
+                } else if vk == VK_DOWN {
+                    st.recall_history_down()
+                } else if vk == VK_TAB {
+                    st.complete_token(&[])
                 } else if vk == VK_BACK {
                     st.input.pop().is_some()
                 } else if let Some(c) = ch {
@@ -1491,6 +1596,12 @@ impl RecompAppInstance {
                     let res = st.shell.exec_line(&cmd);
                     st.push_output(&prompt, &cmd, &res.stdout, &res.stderr);
                     true
+                } else if vk == VK_UP {
+                    st.recall_history_up()
+                } else if vk == VK_DOWN {
+                    st.recall_history_down()
+                } else if vk == VK_TAB {
+                    st.complete_token(&[])
                 } else if vk == VK_BACK {
                     st.input.pop().is_some()
                 } else if let Some(c) = ch {
@@ -1511,6 +1622,12 @@ impl RecompAppInstance {
                     let res = st.shell.execute_line(&cmd);
                     st.push_output(&prompt, &cmd, &res.stdout, &res.stderr);
                     true
+                } else if vk == VK_UP {
+                    st.recall_history_up()
+                } else if vk == VK_DOWN {
+                    st.recall_history_down()
+                } else if vk == VK_TAB {
+                    st.complete_token(&[])
                 } else if vk == VK_BACK {
                     st.input.pop().is_some()
                 } else if let Some(c) = ch {
@@ -1531,6 +1648,12 @@ impl RecompAppInstance {
                     let res = st.shell.execute_line(&cmd);
                     st.push_output(&prompt, &cmd, &res.stdout, &res.stderr);
                     true
+                } else if vk == VK_UP {
+                    st.recall_history_up()
+                } else if vk == VK_DOWN {
+                    st.recall_history_down()
+                } else if vk == VK_TAB {
+                    st.complete_token(&[])
                 } else if vk == VK_BACK {
                     st.input.pop().is_some()
                 } else if let Some(c) = ch {
@@ -1551,6 +1674,18 @@ impl RecompAppInstance {
                     let res = st.shell.execute_line(&cmd);
                     st.push_output(&prompt, &cmd, &res.stdout, &res.stderr);
                     true
+                } else if vk == VK_UP {
+                    st.recall_history_up()
+                } else if vk == VK_DOWN {
+                    st.recall_history_down()
+                } else if vk == VK_TAB {
+                    if let Some(completed) = st.shell.tab_complete(&st.input) {
+                        if completed != st.input {
+                            st.input = completed;
+                            return true;
+                        }
+                    }
+                    st.complete_token(&[])
                 } else if vk == VK_BACK {
                     st.input.pop().is_some()
                 } else if let Some(c) = ch {
@@ -3874,5 +4009,53 @@ mod tests {
         let cm = WinXpCharmap::new();
         let _cm_buf = cm.render_rgba32(480, 360);
         assert!(HOST_DRAW_CALLS.load(Ordering::SeqCst) > 0, "winxp_charmap must call host text renderer");
+    }
+
+    #[test]
+    fn cmd_and_powershell_live_history_tab_autocomplete_and_core_commands() {
+        for (app_id, era) in [
+            (RecompAppId::CmdPrompt, 6),  // WinXP
+            (RecompAppId::CmdPrompt, 10), // Win10
+            (RecompAppId::CmdPrompt, 11), // Win11
+            (RecompAppId::PowerShell, 8), // PowerShellWin11
+        ] {
+            let mut app = RecompAppInstance::open(app_id, era);
+            let mut f0 = vec![0u8; 480 * 240 * 4];
+            app.render_rgba32(&mut f0, 480, 240);
+
+            // Type "who" + Tab -> completes to "whoami", Enter executes it.
+            for c in "who".chars() {
+                assert!(app.handle_key(c.to_ascii_uppercase() as u32, Some(c)));
+            }
+            assert!(app.handle_key(VK_TAB, None));
+            assert!(app.handle_key(VK_RETURN, None));
+
+            let mut f1 = vec![0u8; 480 * 240 * 4];
+            app.render_rgba32(&mut f1, 480, 240);
+            assert_ne!(f0, f1, "{app_id:?} era {era}: executing whoami must update frame");
+
+            // Execute ver, hostname, dir, tasklist, help.
+            for cmd in ["ver", "hostname", "dir", "tasklist", "help"] {
+                for c in cmd.chars() {
+                    assert!(app.handle_key(c.to_ascii_uppercase() as u32, Some(c)));
+                }
+                assert!(app.handle_key(VK_RETURN, None));
+            }
+
+            // Up arrow recalls "help", then "tasklist"; Down arrow returns to "help".
+            assert!(app.handle_key(VK_UP, None));
+            assert!(app.handle_key(VK_UP, None));
+            assert!(app.handle_key(VK_DOWN, None));
+            assert!(app.handle_key(VK_DOWN, None));
+
+            // cls clears the viewport lines.
+            for c in "cls".chars() {
+                assert!(app.handle_key(c.to_ascii_uppercase() as u32, Some(c)));
+            }
+            assert!(app.handle_key(VK_RETURN, None));
+            let mut f_cls = vec![0u8; 480 * 240 * 4];
+            app.render_rgba32(&mut f_cls, 480, 240);
+            assert_ne!(f1, f_cls, "{app_id:?} era {era}: cls must update frame");
+        }
     }
 }

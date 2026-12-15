@@ -132,6 +132,19 @@ pub fn text_height_px(style: TextStyle) -> i32 {
     }
 }
 
+/// Steps down `base_style.size_px` when `text` would overflow `max_w` under the
+/// active text renderer so button labels remain centered and unclipped.
+pub fn fit_button_style(text: &str, base_style: TextStyle, max_w: i32) -> TextStyle {
+    if max_w <= 0 || text.is_empty() {
+        return base_style;
+    }
+    let mut style = base_style;
+    while style.size_px > 8.0 && measure_text_px(text, style) > max_w {
+        style.size_px = (style.size_px - 0.5).max(8.0);
+    }
+    style
+}
+
 /// Computes exact horizontally and vertically aligned pixel coordinates for
 /// `text` inside `inner_rect`, clamping so text stays within the content box.
 pub fn compute_text_placement(
@@ -339,6 +352,9 @@ impl CalcLayout {
 
             let style = if ctrl.id == IDC_DISPLAY {
                 disp_style
+            } else if ctrl.kind == ControlKind::Button {
+                let inner_w = rect.inset(2, 2).w;
+                fit_button_style(&label, btn_style, inner_w)
             } else {
                 btn_style
             };

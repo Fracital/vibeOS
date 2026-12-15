@@ -255,6 +255,13 @@ pub const COMMAND_TABLE: &[CommandEntry] = &[
     CommandEntry { name: "exit", kind: CommandKind::Keyword, target: "exit", module: "Microsoft.PowerShell.Core" },
     CommandEntry { name: "ver", kind: CommandKind::NativeShim, target: "ver", module: "Microsoft.PowerShell.Core" },
     CommandEntry { name: "vol", kind: CommandKind::NativeShim, target: "Get-Volume", module: "Storage" },
+    CommandEntry { name: "whoami", kind: CommandKind::NativeShim, target: "whoami", module: "Microsoft.PowerShell.Core" },
+    CommandEntry { name: "hostname", kind: CommandKind::NativeShim, target: "hostname", module: "Microsoft.PowerShell.Core" },
+    CommandEntry { name: "tasklist", kind: CommandKind::NativeShim, target: "tasklist", module: "Microsoft.PowerShell.Management" },
+    CommandEntry { name: "Get-Process", kind: CommandKind::Cmdlet, target: "Get-Process", module: "Microsoft.PowerShell.Management" },
+    CommandEntry { name: "ps", kind: CommandKind::Alias, target: "Get-Process", module: "Microsoft.PowerShell.Management" },
+    CommandEntry { name: "Get-Help", kind: CommandKind::Cmdlet, target: "Get-Help", module: "Microsoft.PowerShell.Core" },
+    CommandEntry { name: "help", kind: CommandKind::Alias, target: "Get-Help", module: "Microsoft.PowerShell.Core" },
 ];
 
 /// Looks up a command or alias case-insensitively in `COMMAND_TABLE`.
@@ -682,6 +689,9 @@ pub struct PowerShellWin11 {
     pub no_profile: bool,
     pub execution_policy: String,
     pub pid: u32,
+    pub cmd_history: Vec<String>,
+    pub history_cursor: Option<usize>,
+    pub history_draft: String,
 }
 
 impl Default for PowerShellWin11 {
@@ -724,7 +734,81 @@ impl PowerShellWin11 {
             no_profile: false,
             execution_policy: "Restricted".to_string(),
             pid: 4096,
+            cmd_history: Vec::new(),
+            history_cursor: None,
+            history_draft: String::new(),
         }
+    }
+
+    /// Records a non-empty command line into PowerShell interactive history.
+    pub fn record_history(&mut self, line: &str) {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            if self.cmd_history.last().map(String::as_str) != Some(trimmed) {
+                self.cmd_history.push(trimmed.to_string());
+            }
+        }
+        self.history_cursor = None;
+        self.history_draft.clear();
+    }
+
+    /// Recalls the previous command in history (Up arrow), saving the current draft on first step.
+    pub fn recall_history_up(&mut self, current_input: &str) -> Option<String> {
+        if self.cmd_history.is_empty() {
+            return None;
+        }
+        let next_idx = match self.history_cursor {
+            None => {
+                self.history_draft = current_input.to_string();
+                self.cmd_history.len() - 1
+            }
+            Some(0) => 0,
+            Some(i) => i - 1,
+        };
+        self.history_cursor = Some(next_idx);
+        self.cmd_history.get(next_idx).cloned()
+    }
+
+    /// Recalls the next command in history (Down arrow), restoring the saved draft at the end.
+    pub fn recall_history_down(&mut self) -> Option<String> {
+        let cur = self.history_cursor?;
+        if cur + 1 < self.cmd_history.len() {
+            let next_idx = cur + 1;
+            self.history_cursor = Some(next_idx);
+            self.cmd_history.get(next_idx).cloned()
+        } else {
+            self.history_cursor = None;
+            Some(std::mem::take(&mut self.history_draft))
+        }
+    }
+
+    /// Completes the trailing command or filename token in `input` (Tab autocomplete).
+    pub fn tab_complete(&self, input: &str) -> Option<String> {
+        let (prefix, token) = match input.rfind(char::is_whitespace) {
+            Some(pos) => (&input[..=pos], &input[pos + 1..]),
+            None => ("", input),
+        };
+        let tok_lower = token.to_ascii_lowercase();
+        if prefix.is_empty() {
+            // Complete command/cmdlet/alias name from COMMAND_TABLE.
+            let mut matches: Vec<&str> = COMMAND_TABLE
+                .iter()
+                .map(|e| e.name)
+                .filter(|name| name.to_ascii_lowercase().starts_with(&tok_lower))
+                .collect();
+            matches.sort_by_key(|s| s.to_ascii_lowercase());
+            if let Some(m) = matches.first() {
+                return Some((*m).to_string());
+            }
+        }
+        // Complete filename or subdirectory in current working directory.
+        let items = self.fs.list_dir(&self.cwd)?;
+        for (name, _is_dir, _) in items {
+            if name.to_ascii_lowercase().starts_with(&tok_lower) {
+                return Some(format!("{prefix}{name}"));
+            }
+        }
+        None
     }
 
     pub fn prompt(&self) -> String {
@@ -1237,6 +1321,49 @@ impl PowerShellWin11 {
             "clear-host" => ExecResult::default(),
             "ver" => ExecResult {
                 stdout: format!("Microsoft Windows [Version {PS_BUILD_VERSION}]\r\n"),
+                stderr: String::new(),
+                exit_code: 0,
+            },
+            "whoami" => {
+                let host = self
+                    .get_env("COMPUTERNAME")
+                    .unwrap_or_else(|| "WIN11-PC".to_string())
+                    .to_ascii_lowercase();
+                let user = self
+                    .get_env("USERNAME")
+                    .unwrap_or_else(|| "User".to_string())
+                    .to_ascii_lowercase();
+                ExecResult {
+                    stdout: format!("{host}\\{user}\r\n"),
+                    stderr: String::new(),
+                    exit_code: 0,
+                }
+            }
+            "hostname" => {
+                let host = self
+                    .get_env("COMPUTERNAME")
+                    .unwrap_or_else(|| "WIN11-PC".to_string());
+                ExecResult {
+                    stdout: format!("{host}\r\n"),
+                    stderr: String::new(),
+                    exit_code: 0,
+                }
+            }
+            "tasklist" | "get-process" => ExecResult {
+                stdout: concat!(
+                    "Image Name                     PID Session Name        Session#    Mem Usage\r\n",
+                    "========================= ======== ================ =========== ============\r\n",
+                    "System Idle Process              0 Services                   0          8 K\r\n",
+                    "System                           4 Services                   0        148 K\r\n",
+                    "explorer.exe                  2184 Console                    1     84,120 K\r\n",
+                    "powershell.exe                4096 Console                    1     62,480 K\r\n",
+                )
+                .to_string(),
+                stderr: String::new(),
+                exit_code: 0,
+            },
+            "get-help" => ExecResult {
+                stdout: format_help_text(),
                 stderr: String::new(),
                 exit_code: 0,
             },
@@ -3268,5 +3395,33 @@ mod tests {
         assert_eq!(gcm.exit_code, 0);
         assert!(gcm.stdout.contains("Get-ChildItem"));
         assert!(gcm.stdout.contains("Get-Content"));
+    }
+
+    #[test]
+    fn core_commands_history_recall_and_tab_autocomplete() {
+        let mut ps = PowerShellWin11::new();
+        ps.fs.write_file(r"C:\Users\User\readme.txt", "hello");
+
+        // Core commands: ver, whoami, hostname, dir, cls, tasklist, help.
+        assert!(ps.execute_line("ver").stdout.contains("Microsoft Windows"));
+        assert!(ps.execute_line("whoami").stdout.contains("win11-pc\\user"));
+        assert_eq!(ps.execute_line("hostname").stdout.trim(), "WIN11-PC");
+        assert!(ps.execute_line("dir").stdout.contains("readme.txt"));
+        assert_eq!(ps.execute_line("cls").exit_code, 0);
+        assert!(ps.execute_line("tasklist").stdout.contains("powershell.exe"));
+        assert!(ps.execute_line("help").stdout.contains("PowerShell"));
+
+        // Up/Down history recall with draft preservation.
+        ps.record_history("ver");
+        ps.record_history("whoami");
+        assert_eq!(ps.recall_history_up("host"), Some("whoami".to_string()));
+        assert_eq!(ps.recall_history_up("host"), Some("ver".to_string()));
+        assert_eq!(ps.recall_history_down(), Some("whoami".to_string()));
+        assert_eq!(ps.recall_history_down(), Some("host".to_string()));
+
+        // Tab autocomplete for commands and filenames.
+        assert_eq!(ps.tab_complete("who"), Some("whoami".to_string()));
+        assert_eq!(ps.tab_complete("taskl"), Some("tasklist".to_string()));
+        assert_eq!(ps.tab_complete("type read"), Some("type readme.txt".to_string()));
     }
 }

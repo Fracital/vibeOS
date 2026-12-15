@@ -1037,6 +1037,52 @@ impl Win7CmdRecomp {
                 }
                 return 0;
             }
+            "WHOAMI" => {
+                let host = self
+                    .get_env("COMPUTERNAME")
+                    .unwrap_or_else(|| "VIBEOS-WIN7".to_string())
+                    .to_ascii_lowercase();
+                let user = self
+                    .get_env("USERNAME")
+                    .unwrap_or_else(|| "Darcy Reed".to_string())
+                    .to_ascii_lowercase();
+                stdout.push_str(&format!("{host}\\{user}\r\n"));
+                return 0;
+            }
+            "HOSTNAME" => {
+                let host = self
+                    .get_env("COMPUTERNAME")
+                    .unwrap_or_else(|| "VIBEOS-WIN7".to_string());
+                stdout.push_str(&format!("{host}\r\n"));
+                return 0;
+            }
+            "TASKLIST" => {
+                stdout.push_str(concat!(
+                    "Image Name                     PID Session Name        Session#    Mem Usage\r\n",
+                    "========================= ======== ================ =========== ============\r\n",
+                    "System Idle Process              0 Services                   0         24 K\r\n",
+                    "System                           4 Services                   0        312 K\r\n",
+                    "explorer.exe                  1840 Console                    1     34,812 K\r\n",
+                    "cmd.exe                       2412 Console                    1      3,240 K\r\n",
+                ));
+                return 0;
+            }
+            "HELP" => {
+                stdout.push_str(concat!(
+                    "For more information on a specific command, type HELP command-name\r\n",
+                    "CD             Displays the name of or changes the current directory.\r\n",
+                    "CLS            Clears the screen.\r\n",
+                    "DIR            Displays a list of files and subdirectories in a directory.\r\n",
+                    "ECHO           Displays messages, or turns command echoing on or off.\r\n",
+                    "EXIT           Quits the CMD.EXE program (command interpreter).\r\n",
+                    "HELP           Provides Help information for Windows commands.\r\n",
+                    "HOSTNAME       Prints the name of the current host.\r\n",
+                    "TASKLIST       Displays all currently running tasks including services.\r\n",
+                    "VER            Displays the Windows version.\r\n",
+                    "WHOAMI         Displays user, group and privileges information.\r\n",
+                ));
+                return 0;
+            }
             _ => {}
         }
 

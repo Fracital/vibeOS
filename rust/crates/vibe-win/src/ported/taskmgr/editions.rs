@@ -569,6 +569,54 @@ impl EraTaskMgrState {
         };
     }
 
+    /// Advances live CPU, Memory, Disk, Network, and GPU telemetry histories by one tick
+    /// (capped at 60 samples) and nudges per-process CPU usage for live graph animation.
+    pub fn tick_telemetry(&mut self) {
+        let phase = self.cpu_history.len()
+            + self.cpu_history.last().copied().unwrap_or(0) as usize;
+        for (i, p) in self.processes.iter_mut().enumerate() {
+            if p.pid == 0 {
+                continue;
+            }
+            let wave = (((phase + i * 3) % 5) as i16) - 2;
+            p.cpu_pct = (p.cpu_pct as i16 + wave).clamp(0, 65) as u8;
+        }
+        let sum_cpu_pct = self
+            .processes
+            .iter()
+            .map(|p| p.cpu_pct as u32)
+            .sum::<u32>()
+            .clamp(2, 99) as u8;
+        let last_cpu = self.cpu_history.last().copied().unwrap_or(18);
+        let next_cpu = if sum_cpu_pct == last_cpu {
+            ((last_cpu as i16) + if phase % 2 == 0 { 3 } else { -2 }).clamp(3, 98) as u8
+        } else {
+            sum_cpu_pct
+        };
+        let last_mem = self.mem_history.last().copied().unwrap_or(44);
+        let mem_delta: i16 = if phase % 3 == 0 { 2 } else { -1 };
+        let next_mem = (last_mem as i16 + mem_delta).clamp(15, 95) as u8;
+        let last_disk = self.disk_history.last().copied().unwrap_or(4);
+        let next_disk = ((last_disk as i16) + ((phase % 5) as i16 - 2)).clamp(0, 95) as u8;
+        let last_net = self.net_history.last().copied().unwrap_or(3);
+        let next_net = ((last_net as i16) + ((phase % 3) as i16 - 1)).clamp(0, 95) as u8;
+        let last_gpu = self.gpu_history.last().copied().unwrap_or(10);
+        let next_gpu = ((last_gpu as i16) + ((phase % 5) as i16 - 2)).clamp(1, 95) as u8;
+
+        for (hist, val) in [
+            (&mut self.cpu_history, next_cpu),
+            (&mut self.mem_history, next_mem),
+            (&mut self.disk_history, next_disk),
+            (&mut self.net_history, next_net),
+            (&mut self.gpu_history, next_gpu),
+        ] {
+            if hist.len() >= 60 {
+                hist.remove(0);
+            }
+            hist.push(val);
+        }
+    }
+
     /// Returns the display label for a process in the current era/tab.
     fn process_display_name<'a>(&self, p: &'a EraProcessEntry) -> &'a str {
         if matches!(self.era, TaskMgrEra::Win31 | TaskMgrEra::Win9xMe)
@@ -3243,5 +3291,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn live_telemetry_ticks_update_cpu_memory_graphs_and_frames() {
+        let mut s = EraTaskMgrState::with_sample_data(TaskMgrEra::Win11WinUi3);
+        // Verify switching across Processes, Performance, Users, Details, Services.
+        for tab in [
+            EraTab::Processes,
+            EraTab::Performance,
+            EraTab::Users,
+            EraTab::Details,
+            EraTab::Services,
+        ] {
+            let layout = compute_era_taskmgr_layout(&s, 860, 560);
+            let hit = layout
+                .tabs
+                .iter()
+                .find(|t| t.tab == tab)
+                .expect("tab present in Win11 layout");
+            let act = s.handle_click(
+                hit.rect.x + hit.rect.w / 2,
+                hit.rect.y + hit.rect.h / 2,
+                860,
+                560,
+            );
+            assert_eq!(act, EraTaskMgrAction::SwitchTab(tab));
+            assert_eq!(s.active_tab, tab);
+        }
+
+        // Switch to Performance tab and verify live CPU & Memory ticks change graph frames.
+        s.active_tab = EraTab::Performance;
+        s.selected_perf = PerfResource::Cpu;
+        let cpu_before = render_era_taskmgr_rgba32(&s, 860, 560);
+        let len_before = s.cpu_history.len();
+        for _ in 0..5 {
+            s.tick_telemetry();
+        }
+        assert_eq!(s.cpu_history.len(), (len_before + 5).min(60));
+        let cpu_after = render_era_taskmgr_rgba32(&s, 860, 560);
+        assert_ne!(cpu_before, cpu_after, "CPU graph ticks must update rendered frame");
+
+        // Switch to Memory graph and verify ring buffer cap at 60 samples.
+        s.selected_perf = PerfResource::Memory;
+        let mem_before = render_era_taskmgr_rgba32(&s, 860, 560);
+        for _ in 0..70 {
+            s.tick_telemetry();
+        }
+        assert_eq!(s.cpu_history.len(), 60);
+        assert_eq!(s.mem_history.len(), 60);
+        let mem_after = render_era_taskmgr_rgba32(&s, 860, 560);
+        assert_ne!(mem_before, mem_after, "Memory graph ticks must update rendered frame");
     }
 }

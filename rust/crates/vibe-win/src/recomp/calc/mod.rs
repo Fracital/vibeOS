@@ -566,6 +566,10 @@ impl CalcEngine {
         self.entering_number = false;
     }
 
+    fn snap_trig_zero(v: f64) -> f64 {
+        if v.abs() < 1e-14 { 0.0 } else { v }
+    }
+
     pub fn trig_sin(&mut self) {
         let v = self.current_value();
         let inv = self.inv;
@@ -573,7 +577,7 @@ impl CalcEngine {
         self.inv = false;
         self.hyp = false;
         let res = match (inv, hyp) {
-            (false, false) => self.to_radians(v).sin(),
+            (false, false) => Self::snap_trig_zero(self.to_radians(v).sin()),
             (true, false) => {
                 if !(-1.0..=1.0).contains(&v) {
                     self.error = Some("Invalid input for function.");
@@ -595,7 +599,7 @@ impl CalcEngine {
         self.inv = false;
         self.hyp = false;
         let res = match (inv, hyp) {
-            (false, false) => self.to_radians(v).cos(),
+            (false, false) => Self::snap_trig_zero(self.to_radians(v).cos()),
             (true, false) => {
                 if !(-1.0..=1.0).contains(&v) {
                     self.error = Some("Invalid input for function.");
@@ -623,7 +627,14 @@ impl CalcEngine {
         self.inv = false;
         self.hyp = false;
         let res = match (inv, hyp) {
-            (false, false) => self.to_radians(v).tan(),
+            (false, false) => {
+                let rad = self.to_radians(v);
+                if rad.cos().abs() < 1e-15 {
+                    self.error = Some("Invalid input for function.");
+                    return;
+                }
+                Self::snap_trig_zero(rad.tan())
+            }
             (true, false) => self.from_radians(v.atan()),
             (false, true) => v.tanh(),
             (true, true) => {
@@ -1013,5 +1024,98 @@ mod tests {
         let (w, h, rgba) = calc.render_rgba32();
         assert!(w > 0 && h > 0);
         assert_eq!(rgba.len(), (w * h * 4) as usize);
+    }
+
+    #[test]
+    fn win2k_xp_button_centering_and_trig_precision_parity() {
+        fn mock_measure(text: &str, style: crate::ported::text_render::TextStyle) -> i32 {
+            let char_w = (style.size_px * 0.55).round().max(4.0) as i32;
+            (text.chars().count() as i32) * char_w
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride_px: usize,
+            _x: i32,
+            _y: i32,
+            _text: &str,
+            _rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _max_x: i32,
+        ) {
+        }
+
+        // Verify every push button label in Win2K/XP Standard and Scientific modes is centered
+        // both without and with a host TrueType renderer.
+        for use_host in [false, true] {
+            let _guard = if use_host {
+                Some(crate::ported::text_render::install_host_text_renderer(
+                    mock_draw,
+                    mock_measure,
+                ))
+            } else {
+                None
+            };
+            for mode in [CalcMode::Standard, CalcMode::Scientific] {
+                let calc = Win2kXpCalcRecomp::with_mode(0x7000, mode);
+                let mut checked = 0usize;
+                for c in &calc.tree.children {
+                    if !c.visible || c.class_name != "BUTTON" {
+                        continue;
+                    }
+                    let bs_type = c.style & 0x0000_000F;
+                    if bs_type == 0x03 || bs_type == 0x04 || bs_type == 0x07 || bs_type == 0x09 {
+                        continue;
+                    }
+                    let placement = calc
+                        .button_label_placement(c.control_id)
+                        .expect("push button must have centered placement");
+                    assert!(
+                        placement.horizontal_center_error_px() <= 1,
+                        "win2k {:?} host={} button {} ('{}') horiz err {}",
+                        mode,
+                        use_host,
+                        c.control_id,
+                        c.text,
+                        placement.horizontal_center_error_px()
+                    );
+                    assert!(
+                        placement.vertical_center_error_px() <= 1,
+                        "win2k {:?} host={} button {} ('{}') vert err {}",
+                        mode,
+                        use_host,
+                        c.control_id,
+                        c.text,
+                        placement.vertical_center_error_px()
+                    );
+                    checked += 1;
+                }
+                assert!(checked >= 25);
+                let (w, h, rgba) = calc.render_rgba32();
+                assert_eq!(rgba.len(), (w * h * 4) as usize);
+            }
+        }
+
+        // Verify exact trig zero snapping and tan(90 deg) domain error in shared CalcEngine.
+        let mut eng = CalcEngine::new();
+        eng.angle_mode = AngleMode::Degrees;
+        eng.set_value(90.0);
+        eng.trig_cos();
+        assert_eq!(eng.display_text(), "0");
+        eng.set_value(180.0);
+        eng.trig_sin();
+        assert_eq!(eng.display_text(), "0");
+        eng.set_value(90.0);
+        eng.trig_tan();
+        assert!(eng.error.is_some());
+        eng.clear_all();
+        eng.input_digit(0);
+        eng.input_decimal();
+        eng.input_digit(1);
+        eng.set_binary_op(BinaryOp::Add);
+        eng.input_digit(0);
+        eng.input_decimal();
+        eng.input_digit(2);
+        eng.equals();
+        assert_eq!(eng.display_text(), "0.3");
     }
 }

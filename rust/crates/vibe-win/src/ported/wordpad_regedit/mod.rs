@@ -263,7 +263,7 @@ mod tests {
         assert!(reg.execute_command(ID_MODIFY));
         match reg.active_modal.as_mut().expect("string modal") {
             ValueEditorModal::EditString { text, .. } => {
-                assert_eq!(text, "Administrator");
+                assert_eq!(text, "Darcy Reed");
                 *text = "vida".to_string();
             }
             other => panic!("unexpected modal: {other:?}"),

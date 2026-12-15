@@ -24,9 +24,11 @@ pub const PE_ENTRY_RVA: u32 = 0x5944;
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_NOTIFY: u32 = 0x004E;
+pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_TIMER: u32 = 0x0113;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const TCN_SELCHANGE: u32 = 0xFFFF_FDD9; // (TCN_FIRST - 1) = (-550 - 1) as u32
 
 // RT_DIALOG resource IDs
@@ -2099,6 +2101,46 @@ impl Win2kXpTaskMgrRecomp {
                 self.wm_command(cmd_id)
             }
             WM_NOTIFY => self.wm_notify(wparam, TCN_SELCHANGE, lparam as usize),
+            WM_TIMER => {
+                if self.update_speed != UpdateSpeed::Paused {
+                    self.perf.cpu_percent = ((self.perf.cpu_percent as u16 + 3) % 90 + 4) as u8;
+                    self.perf.commit_total_kb = self
+                        .perf
+                        .commit_total_kb
+                        .saturating_add(128)
+                        .min(self.perf.commit_limit_kb);
+                    self.wm_command(IDM_REFRESH)
+                } else {
+                    false
+                }
+            }
+            WM_LBUTTONDOWN => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                if let Some(tab_ctrl) = self
+                    .main_dialog
+                    .children
+                    .iter()
+                    .find(|c| c.control_id == IDC_TABS)
+                {
+                    let mut tx = tab_ctrl.rect.x + 2;
+                    let ty = tab_ctrl.rect.y + 2;
+                    if y >= ty && y < ty + 20 {
+                        for tab in TaskMgrTab::ALL {
+                            let tab_w = (tab.title().len() as i32 * 6 + 14).max(48);
+                            if x >= tx && x < tx + tab_w {
+                                return self.on_tcn_selchange(tab.index());
+                            }
+                            tx += tab_w + 2;
+                        }
+                    }
+                }
+                false
+            }
+            WM_KEYDOWN => match wparam {
+                0x74 => self.wm_command(IDM_REFRESH),
+                _ => false,
+            },
             WM_CLOSE => self.wm_command(IDM_EXIT),
             _ => false,
         }

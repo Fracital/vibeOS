@@ -462,6 +462,41 @@ impl ToolController {
         }
     }
 
+    /// Computes the exact text placement inside `text_box` for live preview and commit.
+    pub fn active_text_placement(&self, canvas: &PaintCanvas) -> Option<super::canvas::TextPlacement> {
+        let tb = self.text_box?;
+        let style = self.current_text_style(canvas);
+        if tb.width() >= 6 && tb.height() >= 7 {
+            let inner_left = tb.left + 1;
+            let inner_top = tb.top + 1;
+            let inner_right = (tb.right - 1).max(inner_left);
+            let inner_bottom = (tb.bottom - 1).max(inner_top);
+            Some(super::canvas::align_text_in_rect_styled(
+                inner_left,
+                inner_top,
+                inner_right,
+                inner_bottom,
+                &self.text_buffer,
+                style,
+                TextAlignH::Left,
+                TextAlignV::Top,
+                1,
+            ))
+        } else {
+            Some(super::canvas::align_text_in_rect_styled(
+                tb.left,
+                tb.top,
+                tb.right.max(tb.left),
+                tb.bottom.max(tb.top),
+                &self.text_buffer,
+                style,
+                TextAlignH::Left,
+                TextAlignV::Top,
+                0,
+            ))
+        }
+    }
+
     /// Re-render live text preview inside `text_box` without pushing undo.
     pub fn render_text_preview(&self, canvas: &mut PaintCanvas) {
         let Some(tb) = self.text_box else {
@@ -473,11 +508,15 @@ impl ToolController {
         }
         let style = self.current_text_style(canvas);
         if tb.width() >= 6 && tb.height() >= 7 {
+            let inner_left = tb.left + 1;
+            let inner_top = tb.top + 1;
+            let inner_right = (tb.right - 1).max(inner_left);
+            let inner_bottom = (tb.bottom - 1).max(inner_top);
             canvas.draw_text_in_rect(
-                tb.left,
-                tb.top,
-                tb.right,
-                tb.bottom,
+                inner_left,
+                inner_top,
+                inner_right,
+                inner_bottom,
                 &self.text_buffer,
                 style,
                 TextAlignH::Left,
@@ -533,11 +572,15 @@ impl ToolController {
         canvas.push_undo("Text");
         let style = self.current_text_style(canvas);
         if tb.width() >= 6 && tb.height() >= 7 {
+            let inner_left = tb.left + 1;
+            let inner_top = tb.top + 1;
+            let inner_right = (tb.right - 1).max(inner_left);
+            let inner_bottom = (tb.bottom - 1).max(inner_top);
             canvas.draw_text_in_rect(
-                tb.left,
-                tb.top,
-                tb.right,
-                tb.bottom,
+                inner_left,
+                inner_top,
+                inner_right,
+                inner_bottom,
                 &text,
                 style,
                 TextAlignH::Left,

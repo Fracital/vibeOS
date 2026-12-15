@@ -4,7 +4,7 @@
 //! all 3 `RT_ACCELERATOR` tables (res IDs 2, 4, 5), and all 214 `RT_STRING` entries are
 //! embedded verbatim from the authentic Windows XP PE `.rsrc` section.
 
-use crate::ported::text_render::{draw_text_rgba32, TextStyle};
+use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
@@ -3149,6 +3149,12 @@ pub struct WinXpMsPaintRecomp {
     clipboard: Option<CanvasSnapshot>,
     active_drag: Option<DragState>,
     active_text: Option<ActiveTextBox>,
+    curve_points: Vec<(i32, i32)>,
+    curve_base: Option<CanvasSnapshot>,
+    curve_button: PaintButton,
+    polygon_points: Vec<(i32, i32)>,
+    polygon_base: Option<CanvasSnapshot>,
+    polygon_button: PaintButton,
     spray_seed: u32,
     active_dialog: Option<RecompDialogTree>,
     next_dialog_hwnd: u32,
@@ -3212,6 +3218,12 @@ impl WinXpMsPaintRecomp {
             clipboard: None,
             active_drag: None,
             active_text: None,
+            curve_points: Vec::new(),
+            curve_base: None,
+            curve_button: PaintButton::Left,
+            polygon_points: Vec::new(),
+            polygon_base: None,
+            polygon_button: PaintButton::Left,
             spray_seed: 0x5EED_1234,
             active_dialog: None,
             next_dialog_hwnd: root_hwnd + 0x100,
@@ -3299,6 +3311,15 @@ impl WinXpMsPaintRecomp {
     pub fn set_tool(&mut self, tool: PaintTool) {
         if self.active_tool == PaintTool::Text && tool != PaintTool::Text {
             let _ = self.commit_text();
+        }
+        if self.active_tool == PaintTool::Polygon && tool != PaintTool::Polygon {
+            let _ = self.finish_polygon();
+        }
+        if self.active_tool == PaintTool::Curve && tool != PaintTool::Curve {
+            if let Some(base) = self.curve_base.take() {
+                self.pixels.copy_from_slice(&base.pixels);
+            }
+            self.curve_points.clear();
         }
         if self.active_tool != tool {
             if self.active_tool != PaintTool::PickColor {
@@ -3746,6 +3767,126 @@ impl WinXpMsPaintRecomp {
         }
     }
 
+    /// Draws a 4-point cubic Bezier curve onto the canvas using adaptive polyline segments.
+    pub fn draw_cubic_bezier(
+        &mut self,
+        p0: (i32, i32),
+        p1: (i32, i32),
+        p2: (i32, i32),
+        p3: (i32, i32),
+        color: [u8; 4],
+        width: u32,
+    ) {
+        let seg_len = |a: (i32, i32), b: (i32, i32)| -> i32 {
+            (b.0 - a.0).abs().max((b.1 - a.1).abs())
+        };
+        let poly_len = seg_len(p0, p1) + seg_len(p1, p2) + seg_len(p2, p3);
+        let steps = (poly_len / 4).clamp(32, 256);
+        let mut prev = p0;
+        for s in 1..=steps {
+            let t = s as f64 / steps as f64;
+            let u = 1.0 - t;
+            let x = u * u * u * p0.0 as f64
+                + 3.0 * u * u * t * p1.0 as f64
+                + 3.0 * u * t * t * p2.0 as f64
+                + t * t * t * p3.0 as f64;
+            let y = u * u * u * p0.1 as f64
+                + 3.0 * u * u * t * p1.1 as f64
+                + 3.0 * u * t * t * p2.1 as f64
+                + t * t * t * p3.1 as f64;
+            let cur = (x.round() as i32, y.round() as i32);
+            self.draw_line(prev.0, prev.1, cur.0, cur.1, color, width);
+            prev = cur;
+        }
+    }
+
+    /// Draws a closed polygon with scanline even-odd fill and Bresenham outline.
+    pub fn draw_polygon(
+        &mut self,
+        points: &[(i32, i32)],
+        outline: [u8; 4],
+        fill: [u8; 4],
+        mode: ShapeFillMode,
+        line_width: u32,
+    ) {
+        if points.len() < 2 {
+            if let Some(&(x, y)) = points.first() {
+                let c = if mode == ShapeFillMode::FillOnly { fill } else { outline };
+                self.set_pixel_i32(x, y, c);
+            }
+            return;
+        }
+        let filled = matches!(mode, ShapeFillMode::FillAndOutline | ShapeFillMode::FillOnly);
+        let bordered = matches!(mode, ShapeFillMode::Outline | ShapeFillMode::FillAndOutline);
+        let fill_col = if mode == ShapeFillMode::FillOnly { outline } else { fill };
+        if filled && points.len() >= 3 {
+            let min_y = points.iter().map(|p| p.1).min().unwrap_or(0).max(0);
+            let max_y = points
+                .iter()
+                .map(|p| p.1)
+                .max()
+                .unwrap_or(0)
+                .min((self.height as i32) - 1);
+            let mut nodes = Vec::new();
+            for y in min_y..=max_y {
+                nodes.clear();
+                let mut j = points.len() - 1;
+                for i in 0..points.len() {
+                    let (xi, yi) = points[i];
+                    let (xj, yj) = points[j];
+                    if (yi < y && yj >= y) || (yj < y && yi >= y) {
+                        let x = xi + ((y - yi) * (xj - xi)) / (yj - yi);
+                        nodes.push(x);
+                    }
+                    j = i;
+                }
+                nodes.sort_unstable();
+                let mut idx = 0;
+                while idx + 1 < nodes.len() {
+                    let x0 = nodes[idx].max(0);
+                    let x1 = nodes[idx + 1].min((self.width as i32) - 1);
+                    for x in x0..=x1 {
+                        self.set_pixel_i32(x, y, fill_col);
+                    }
+                    idx += 2;
+                }
+            }
+        }
+        if bordered {
+            let sw = line_width.max(1);
+            for i in 0..points.len() {
+                let (x0, y0) = points[i];
+                let (x1, y1) = points[(i + 1) % points.len()];
+                self.draw_line(x0, y0, x1, y1, outline, sw);
+            }
+        }
+    }
+
+    /// Closes and commits an active multi-vertex Polygon with an undo snapshot.
+    pub fn finish_polygon(&mut self) -> bool {
+        if self.polygon_points.is_empty() {
+            return false;
+        }
+        let pts = std::mem::take(&mut self.polygon_points);
+        let base = self.polygon_base.take();
+        if let Some(snap) = base {
+            self.pixels.copy_from_slice(&snap.pixels);
+            if pts.len() >= 2 {
+                self.push_undo_snapshot(snap);
+            }
+        }
+        if pts.len() >= 2 {
+            let (outline, fill) = match self.polygon_button {
+                PaintButton::Left => (self.fg_color, self.bg_color),
+                PaintButton::Right => (self.bg_color, self.fg_color),
+            };
+            self.draw_polygon(&pts, outline, fill, self.shape_fill_mode, self.line_width);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Renders multi-line text directly onto the canvas at `(x, y)` using `draw_text_rgba32`.
     pub fn draw_text_at(&mut self, x: i32, y: i32, text: &str, color: [u8; 4]) -> PxRect {
         let style = TextStyle {
@@ -3756,9 +3897,13 @@ impl WinXpMsPaintRecomp {
         };
         let line_h = (style.size_px.round() as i32).max(8) + 2;
         let lines: Vec<&str> = text.split('\n').collect();
-        let max_chars = lines.iter().map(|l| l.len()).max().unwrap_or(0) as i32;
-        let est_w = (max_chars * 7).max(8);
-        let est_h = (lines.len() as i32 * line_h).max(line_h);
+        let max_w = lines
+            .iter()
+            .map(|l| measure_text_px(l, style))
+            .max()
+            .unwrap_or(0);
+        let est_w = (max_w + 4).max(8);
+        let est_h = (lines.len() as i32 * line_h + 4).max(line_h);
         let bounds = PxRect {
             x,
             y,
@@ -3790,18 +3935,22 @@ impl WinXpMsPaintRecomp {
                 1,
             );
         }
+        let pad_x = if rect.w >= 6 { 2 } else { 0 };
+        let pad_y = if rect.h >= 8 { 2 } else { 0 };
+        let tx = rect.x + pad_x;
+        let ty = rect.y + pad_y;
         let line_h = (style.size_px.round() as i32).max(8) + 2;
-        let max_x = (rect.x + rect.w).min(self.width as i32);
+        let max_x = (rect.x + rect.w - pad_x).min(self.width as i32);
         let stride = self.width as usize;
         for (idx, line) in text.split('\n').enumerate() {
-            let ly = rect.y + (idx as i32) * line_h;
+            let ly = ty + (idx as i32) * line_h;
             if ly >= self.height as i32 || ly >= rect.y + rect.h {
                 break;
             }
             draw_text_rgba32(
                 &mut self.pixels,
                 stride,
-                rect.x,
+                tx,
                 ly,
                 line,
                 color,
@@ -3810,8 +3959,8 @@ impl WinXpMsPaintRecomp {
             );
             if underline && !line.is_empty() {
                 let uy = ly + line_h - 2;
-                let uw = ((line.len() as i32) * 6).min(max_x - rect.x).max(0);
-                for ux in rect.x..(rect.x + uw) {
+                let uw = measure_text_px(line, style).min((max_x - tx).max(0)).max(0);
+                for ux in tx..(tx + uw) {
                     self.set_pixel_i32(ux, uy, color);
                 }
             }
@@ -3996,12 +4145,50 @@ impl WinXpMsPaintRecomp {
                 self.apply_zoom_click(x, y, button);
                 true
             }
+            PaintTool::Curve => {
+                if self.curve_points.is_empty() {
+                    self.curve_base = Some(self.snapshot_current());
+                    self.curve_button = button;
+                    self.curve_points.push((x, y));
+                    self.curve_points.push((x, y));
+                } else if self.curve_points.len() == 2 {
+                    self.curve_points.push((x, y));
+                } else if self.curve_points.len() == 3 {
+                    self.curve_points.push((x, y));
+                }
+                self.render_curve_preview();
+                self.active_drag = Some(DragState {
+                    tool: PaintTool::Curve,
+                    button: self.curve_button,
+                    start: (x, y),
+                    current: (x, y),
+                    base_snapshot: None,
+                });
+                true
+            }
+            PaintTool::Polygon => {
+                if self.polygon_points.is_empty() {
+                    self.polygon_base = Some(self.snapshot_current());
+                    self.polygon_button = button;
+                    self.polygon_points.push((x, y));
+                    self.polygon_points.push((x, y));
+                } else {
+                    self.polygon_points.push((x, y));
+                }
+                self.render_polygon_preview();
+                self.active_drag = Some(DragState {
+                    tool: PaintTool::Polygon,
+                    button: self.polygon_button,
+                    start: (x, y),
+                    current: (x, y),
+                    base_snapshot: None,
+                });
+                true
+            }
             PaintTool::Line
-            | PaintTool::Curve
             | PaintTool::Rectangle
             | PaintTool::RoundedRectangle
-            | PaintTool::Ellipse
-            | PaintTool::Polygon => {
+            | PaintTool::Ellipse => {
                 let base = self.snapshot_current();
                 let tool = self.active_tool;
                 self.apply_shape_preview(tool, button, (x, y), (x, y));
@@ -4078,12 +4265,24 @@ impl WinXpMsPaintRecomp {
                 true
             }
             PaintTool::PickColor => self.pick_color(x, y, button).is_some(),
+            PaintTool::Curve => {
+                if let Some(last) = self.curve_points.last_mut() {
+                    *last = (x, y);
+                }
+                self.render_curve_preview();
+                true
+            }
+            PaintTool::Polygon => {
+                if let Some(last) = self.polygon_points.last_mut() {
+                    *last = (x, y);
+                }
+                self.render_polygon_preview();
+                true
+            }
             PaintTool::Line
-            | PaintTool::Curve
             | PaintTool::Rectangle
             | PaintTool::RoundedRectangle
-            | PaintTool::Ellipse
-            | PaintTool::Polygon => {
+            | PaintTool::Ellipse => {
                 if let Some(base) = self
                     .active_drag
                     .as_ref()
@@ -4146,12 +4345,48 @@ impl WinXpMsPaintRecomp {
                 self.active_tool = self.previous_tool;
                 true
             }
+            PaintTool::Curve => {
+                if let Some(last) = self.curve_points.last_mut() {
+                    *last = (x, y);
+                }
+                if self.curve_points.len() == 4 {
+                    let p0 = self.curve_points[0];
+                    let p3 = self.curve_points[1];
+                    let p1 = self.curve_points[2];
+                    let p2 = self.curve_points[3];
+                    self.curve_points.clear();
+                    if let Some(base) = self.curve_base.take() {
+                        self.pixels.copy_from_slice(&base.pixels);
+                        self.push_undo_snapshot(base);
+                    }
+                    let color = match self.curve_button {
+                        PaintButton::Left => self.fg_color,
+                        PaintButton::Right => self.bg_color,
+                    };
+                    self.draw_cubic_bezier(p0, p1, p2, p3, color, self.line_width);
+                } else {
+                    self.render_curve_preview();
+                }
+                true
+            }
+            PaintTool::Polygon => {
+                if let Some(last) = self.polygon_points.last_mut() {
+                    *last = (x, y);
+                }
+                if self.polygon_points.len() >= 3 {
+                    let first = self.polygon_points[0];
+                    if (first.0 - x).abs() <= 2 && (first.1 - y).abs() <= 2 {
+                        self.finish_polygon();
+                        return true;
+                    }
+                }
+                self.render_polygon_preview();
+                true
+            }
             PaintTool::Line
-            | PaintTool::Curve
             | PaintTool::Rectangle
             | PaintTool::RoundedRectangle
-            | PaintTool::Ellipse
-            | PaintTool::Polygon => {
+            | PaintTool::Ellipse => {
                 if let Some(base) = drag.base_snapshot {
                     self.pixels.copy_from_slice(&base.pixels);
                     self.push_undo_snapshot(base);
@@ -4196,6 +4431,54 @@ impl WinXpMsPaintRecomp {
         }
     }
 
+    fn render_curve_preview(&mut self) {
+        if let Some(ref base) = self.curve_base {
+            self.pixels.copy_from_slice(&base.pixels);
+        }
+        let color = match self.curve_button {
+            PaintButton::Left => self.fg_color,
+            PaintButton::Right => self.bg_color,
+        };
+        match self.curve_points.len() {
+            2 => {
+                let p0 = self.curve_points[0];
+                let p3 = self.curve_points[1];
+                self.draw_line(p0.0, p0.1, p3.0, p3.1, color, self.line_width);
+            }
+            3 => {
+                let p0 = self.curve_points[0];
+                let p3 = self.curve_points[1];
+                let p1 = self.curve_points[2];
+                self.draw_cubic_bezier(p0, p1, p1, p3, color, self.line_width);
+            }
+            4 => {
+                let p0 = self.curve_points[0];
+                let p3 = self.curve_points[1];
+                let p1 = self.curve_points[2];
+                let p2 = self.curve_points[3];
+                self.draw_cubic_bezier(p0, p1, p2, p3, color, self.line_width);
+            }
+            _ => {}
+        }
+    }
+
+    fn render_polygon_preview(&mut self) {
+        if let Some(ref base) = self.polygon_base {
+            self.pixels.copy_from_slice(&base.pixels);
+        }
+        if self.polygon_points.len() >= 2 {
+            let color = match self.polygon_button {
+                PaintButton::Left => self.fg_color,
+                PaintButton::Right => self.bg_color,
+            };
+            let sw = self.line_width.max(1);
+            let pts = self.polygon_points.clone();
+            for pair in pts.windows(2) {
+                self.draw_line(pair[0].0, pair[0].1, pair[1].0, pair[1].1, color, sw);
+            }
+        }
+    }
+
     /// Cancels an active drag preview (restoring the pre-drag canvas) or uncommitted text box.
     pub fn cancel_interaction(&mut self) -> bool {
         let mut cancelled = false;
@@ -4205,6 +4488,26 @@ impl WinXpMsPaintRecomp {
                 self.height = base.height;
                 self.pixels = base.pixels;
             }
+            cancelled = true;
+        }
+        if let Some(base) = self.curve_base.take() {
+            self.width = base.width;
+            self.height = base.height;
+            self.pixels = base.pixels;
+            cancelled = true;
+        }
+        if !self.curve_points.is_empty() {
+            self.curve_points.clear();
+            cancelled = true;
+        }
+        if let Some(base) = self.polygon_base.take() {
+            self.width = base.width;
+            self.height = base.height;
+            self.pixels = base.pixels;
+            cancelled = true;
+        }
+        if !self.polygon_points.is_empty() {
+            self.polygon_points.clear();
             cancelled = true;
         }
         if self.active_text.take().is_some() {
@@ -4980,13 +5283,24 @@ impl WinXpMsPaintRecomp {
                 italic: tb.italic,
                 mono: false,
             };
+            let pad_x = if tb.rect.w >= 6 { 2 * scale as i32 } else { 0 };
+            let pad_y = if tb.rect.h >= 8 { 2 * scale as i32 } else { 0 };
             let line_h = (style.size_px.round() as i32).max(8) + 2;
             for (idx, line) in tb.text.split('\n').enumerate() {
-                let ly = sy0 + (idx as i32) * line_h;
+                let ly = sy0 + pad_y + (idx as i32) * line_h;
                 if ly >= sy1 {
                     break;
                 }
-                draw_text_rgba32(&mut out, vw, sx0, ly, line, self.fg_color, style, sx1);
+                draw_text_rgba32(
+                    &mut out,
+                    vw,
+                    sx0 + pad_x,
+                    ly,
+                    line,
+                    self.fg_color,
+                    style,
+                    (sx1 - pad_x).max(sx0 + pad_x),
+                );
             }
             draw_dashed_rect(&mut out, tb.rect);
         }
@@ -5534,5 +5848,68 @@ mod tests {
         assert!(paint.wm_command(ID_EDIT_PASTE));
         assert_eq!(paint.get_pixel(0, 4), Some(c1));
         assert_eq!(paint.get_pixel(1, 4), Some(c2));
+    }
+
+    #[test]
+    fn curve_bezier_polygon_and_text_alignment_with_undo_redo() {
+        let mut paint = WinXpMsPaintRecomp::new(0x0002_0000, 64, 64);
+        let red = [0xFF, 0x00, 0x00, 0xFF];
+        let blue = [0x00, 0x00, 0xFF, 0xFF];
+        let white = [0xFF, 0xFF, 0xFF, 0xFF];
+        paint.fg_color = red;
+        paint.bg_color = blue;
+
+        // 1. 4-point cubic Bezier Curve tool with undo/redo
+        let base_pixels = paint.pixels.clone();
+        paint.set_tool(PaintTool::Curve);
+        assert!(paint.pointer_down(4, 32, PaintButton::Left));
+        assert!(paint.pointer_move(60, 32));
+        assert!(paint.pointer_up(60, 32));
+        // Bend 1 (upward)
+        assert!(paint.pointer_down(20, 4, PaintButton::Left));
+        assert!(paint.pointer_up(20, 4));
+        // Bend 2 (downward) commits curve + undo snapshot
+        assert!(paint.pointer_down(44, 60, PaintButton::Left));
+        assert!(paint.pointer_up(44, 60));
+        assert_eq!(paint.get_pixel(4, 32), Some(red));
+        assert_eq!(paint.get_pixel(60, 32), Some(red));
+        let curve_pixels = paint.pixels.clone();
+        assert_ne!(curve_pixels, base_pixels);
+        assert!(paint.undo());
+        assert_eq!(paint.pixels, base_pixels);
+        assert!(paint.redo());
+        assert_eq!(paint.pixels, curve_pixels);
+
+        // 2. Multi-vertex Polygon tool with FillAndOutline + undo/redo
+        let before_poly = paint.pixels.clone();
+        paint.shape_fill_mode = ShapeFillMode::FillAndOutline;
+        paint.set_tool(PaintTool::Polygon);
+        assert!(paint.pointer_down(32, 6, PaintButton::Left));
+        assert!(paint.pointer_move(10, 52));
+        assert!(paint.pointer_up(10, 52));
+        assert!(paint.pointer_down(54, 52, PaintButton::Left));
+        assert!(paint.pointer_up(54, 52));
+        assert!(paint.finish_polygon());
+        assert_eq!(paint.get_pixel(32, 36), Some(blue));
+        assert_eq!(paint.get_pixel(32, 6), Some(red));
+        let poly_pixels = paint.pixels.clone();
+        assert!(paint.undo());
+        assert_eq!(paint.pixels, before_poly);
+        assert!(paint.redo());
+        assert_eq!(paint.pixels, poly_pixels);
+
+        // 3. Text box alignment + draw_text_at measurement + undo/redo
+        let mut tpaint = WinXpMsPaintRecomp::new(0x0002_0001, 80, 40);
+        tpaint.fg_color = [0x00, 0x00, 0x00, 0xFF];
+        tpaint.draw_opaque = false;
+        let bounds = tpaint.draw_text_at(6, 6, "Paint", [0x00, 0x00, 0x00, 0xFF]);
+        assert!(bounds.w >= 30 && bounds.h >= 12);
+        // Inner 2px padding keeps border pixels at (6, 6) clean.
+        assert_eq!(tpaint.get_pixel(6, 6), Some(white));
+        assert!(tpaint.pixels.chunks_exact(4).any(|p| p == [0x00, 0x00, 0x00, 0xFF]));
+        assert!(tpaint.undo());
+        assert!(tpaint.pixels.chunks_exact(4).all(|p| p == white));
+        assert!(tpaint.redo());
+        assert!(tpaint.pixels.chunks_exact(4).any(|p| p == [0x00, 0x00, 0x00, 0xFF]));
     }
 }

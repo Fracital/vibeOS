@@ -176,6 +176,8 @@ pub const IDC_NUMTEXT: u16 = 408;
 pub const IDC_NTEXT: u16 = 409;
 pub const IDC_LOAD: u16 = 410;
 pub const IDC_FOCUS: u16 = 411;
+/// Memory subtract (`M-`, Ctrl+Q) extension command ID.
+pub const IDC_MMINUS: u16 = 412;
 
 pub const IDC_SIZERCONTROL: u16 = 1000;
 pub const IDC_STATIC: u16 = 0xFFFF;

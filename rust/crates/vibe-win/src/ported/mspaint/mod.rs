@@ -936,4 +936,261 @@ mod tests {
         let frame = win.render_frame();
         assert_eq!((frame.width, frame.height), (520, 380));
     }
+
+    #[test]
+    fn all_12_tools_geometry_and_undo_redo_parity() {
+        let red = Rgba::from_rgb(255, 0, 0);
+        let blue = Rgba::from_rgb(0, 0, 255);
+        let white = Rgba::WHITE;
+
+        let mut app = MsPaintApp::new(64, 64);
+        app.tools.fg_color = red;
+        app.tools.bg_color = blue;
+        app.tools.stroke_width = 1;
+
+        // Helper: verify undo restores exact pre-state and redo restores exact post-state.
+        let assert_undo_redo = |app: &mut MsPaintApp, before: &[Rgba], label: &str| {
+            let after = app.canvas.pixels.clone();
+            assert_ne!(after.as_slice(), before, "{label} should modify canvas");
+            assert!(app.canvas.do_undo(), "{label} should push onto undo stack");
+            assert_eq!(app.canvas.pixels.as_slice(), before, "{label} undo mismatch");
+            assert!(app.canvas.do_redo(), "{label} redo should succeed");
+            assert_eq!(app.canvas.pixels.as_slice(), after.as_slice(), "{label} redo mismatch");
+        };
+
+        // 1. Pencil
+        let before = app.canvas.pixels.clone();
+        app.tools.select_tool(ToolKind::Pencil);
+        app.tools.on_mouse_down(&mut app.canvas, 2, 2, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 10, 2, false);
+        app.tools.on_mouse_up(&mut app.canvas, 10, 2, false);
+        assert_eq!(app.canvas.get_pixel(6, 2), Some(red));
+        assert_undo_redo(&mut app, &before, "Pencil");
+
+        // 2. Brush
+        let before = app.canvas.pixels.clone();
+        app.tools.select_tool(ToolKind::Brush);
+        app.tools.brush_shape = BrushShape::Square;
+        app.tools.brush_width = 4;
+        app.tools.on_mouse_down(&mut app.canvas, 16, 6, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 24, 6, false);
+        app.tools.on_mouse_up(&mut app.canvas, 24, 6, false);
+        assert_eq!(app.canvas.get_pixel(20, 6), Some(red));
+        assert_undo_redo(&mut app, &before, "Brush");
+
+        // 3. Eraser (paints bg_color)
+        let before = app.canvas.pixels.clone();
+        app.tools.select_tool(ToolKind::Eraser);
+        app.tools.eraser_size = 4;
+        app.tools.on_mouse_down(&mut app.canvas, 20, 6, MouseButton::Left, false);
+        app.tools.on_mouse_up(&mut app.canvas, 20, 6, false);
+        assert_eq!(app.canvas.get_pixel(20, 6), Some(blue));
+        assert_undo_redo(&mut app, &before, "Eraser");
+
+        // 4. Airbrush
+        let before = app.canvas.pixels.clone();
+        app.tools.select_tool(ToolKind::Airbrush);
+        app.tools.airbrush_diameter = 8;
+        app.tools.on_mouse_down(&mut app.canvas, 50, 10, MouseButton::Left, false);
+        app.tools.on_mouse_up(&mut app.canvas, 50, 10, false);
+        assert_undo_redo(&mut app, &before, "Airbrush");
+
+        // 5. Line
+        app.canvas.clear_image(white);
+        let before = app.canvas.pixels.clone();
+        app.tools.select_tool(ToolKind::Line);
+        app.tools.on_mouse_down(&mut app.canvas, 4, 4, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 20, 20, false);
+        app.tools.on_mouse_up(&mut app.canvas, 20, 20, false);
+        assert_eq!(app.canvas.get_pixel(12, 12), Some(red));
+        assert_undo_redo(&mut app, &before, "Line");
+
+        // 6. Curve (4-point cubic Bezier)
+        app.canvas.clear_image(white);
+        let before = app.canvas.pixels.clone();
+        app.tools.select_tool(ToolKind::Curve);
+        app.tools.on_mouse_down(&mut app.canvas, 4, 30, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 56, 30, false);
+        app.tools.on_mouse_up(&mut app.canvas, 56, 30, false);
+        app.tools.on_mouse_down(&mut app.canvas, 20, 6, MouseButton::Left, false);
+        app.tools.on_mouse_up(&mut app.canvas, 20, 6, false);
+        app.tools.on_mouse_down(&mut app.canvas, 40, 54, MouseButton::Left, false);
+        app.tools.on_mouse_up(&mut app.canvas, 40, 54, false);
+        assert_eq!(app.canvas.get_pixel(4, 30), Some(red));
+        assert_eq!(app.canvas.get_pixel(56, 30), Some(red));
+        assert_undo_redo(&mut app, &before, "Curve");
+
+        // 7. Rectangle (BorderAndFill)
+        app.canvas.clear_image(white);
+        let before = app.canvas.pixels.clone();
+        app.tools.fill_mode = ShapeFillMode::BorderAndFill;
+        app.tools.select_tool(ToolKind::Rectangle);
+        app.tools.on_mouse_down(&mut app.canvas, 6, 6, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 26, 22, false);
+        app.tools.on_mouse_up(&mut app.canvas, 26, 22, false);
+        assert_eq!(app.canvas.get_pixel(6, 6), Some(red));
+        assert_eq!(app.canvas.get_pixel(16, 14), Some(blue));
+        assert_undo_redo(&mut app, &before, "Rectangle");
+
+        // 8. Polygon (filled triangle)
+        app.canvas.clear_image(white);
+        let before = app.canvas.pixels.clone();
+        app.tools.fill_mode = ShapeFillMode::BorderAndFill;
+        app.tools.select_tool(ToolKind::Polygon);
+        app.tools.on_mouse_down(&mut app.canvas, 32, 6, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 12, 50, false);
+        app.tools.on_mouse_up(&mut app.canvas, 12, 50, false);
+        app.tools.on_mouse_down(&mut app.canvas, 52, 50, MouseButton::Left, false);
+        app.tools.on_mouse_up(&mut app.canvas, 52, 50, false);
+        app.tools.double_click(&mut app.canvas, 52, 50, false);
+        assert_eq!(app.canvas.get_pixel(32, 36), Some(blue));
+        assert_undo_redo(&mut app, &before, "Polygon");
+
+        // 9. Ellipse (BorderAndFill)
+        app.canvas.clear_image(white);
+        let before = app.canvas.pixels.clone();
+        app.tools.select_tool(ToolKind::Ellipse);
+        app.tools.on_mouse_down(&mut app.canvas, 8, 8, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 48, 38, false);
+        app.tools.on_mouse_up(&mut app.canvas, 48, 38, false);
+        assert_eq!(app.canvas.get_pixel(28, 23), Some(blue));
+        assert_eq!(app.canvas.get_pixel(28, 8), Some(red));
+        assert_undo_redo(&mut app, &before, "Ellipse");
+
+        // 10. RoundedRectangle (BorderAndFill)
+        app.canvas.clear_image(white);
+        let before = app.canvas.pixels.clone();
+        app.tools.select_tool(ToolKind::RoundedRectangle);
+        app.tools.on_mouse_down(&mut app.canvas, 6, 6, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 54, 46, false);
+        app.tools.on_mouse_up(&mut app.canvas, 54, 46, false);
+        assert_eq!(app.canvas.get_pixel(6, 6), Some(white)); // rounded corner cut
+        assert_eq!(app.canvas.get_pixel(30, 6), Some(red)); // top edge border
+        assert_eq!(app.canvas.get_pixel(30, 26), Some(blue)); // interior fill
+        assert_undo_redo(&mut app, &before, "RoundedRectangle");
+
+        // 11. Fill (Flood Fill inside the rounded rect)
+        let before = app.canvas.pixels.clone();
+        app.tools.fg_color = Rgba::from_rgb(0, 200, 0);
+        app.tools.select_tool(ToolKind::Fill);
+        app.tools.on_mouse_down(&mut app.canvas, 30, 26, MouseButton::Left, false);
+        assert_eq!(app.canvas.get_pixel(30, 26), Some(Rgba::from_rgb(0, 200, 0)));
+        assert_undo_redo(&mut app, &before, "Fill");
+
+        // 12. Text
+        app.canvas.clear_image(white);
+        let before = app.canvas.pixels.clone();
+        app.tools.fg_color = Rgba::BLACK;
+        app.tools.select_tool(ToolKind::Text);
+        app.tools.on_mouse_down(&mut app.canvas, 4, 4, MouseButton::Left, false);
+        app.tools.on_mouse_move(&mut app.canvas, 58, 28, false);
+        app.tools.on_mouse_up(&mut app.canvas, 58, 28, false);
+        app.tools.on_text_char(&mut app.canvas, 'O');
+        app.tools.on_text_char(&mut app.canvas, 'K');
+        let placement = app.tools.active_text_placement(&app.canvas).expect("text placement");
+        assert!(placement.x >= 5 && placement.y >= 5, "text must inset inside box border");
+        assert!(app.tools.commit_text(&mut app.canvas));
+        assert_undo_redo(&mut app, &before, "Text");
+    }
+
+    #[test]
+    fn text_tool_alignment_and_host_truetype_zero_5x7_fallback() {
+        use canvas::{align_text_in_rect_styled, TextAlignH, TextAlignV, TextStyle};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static MOCK_DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static MOCK_MEASURE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            MOCK_MEASURE_CALLS.fetch_add(1, Ordering::Relaxed);
+            // Distinct width (9px per char) so we can distinguish from 5x7 (6px per char).
+            (text.chars().count() as i32) * 9
+        }
+
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            max_x: i32,
+        ) {
+            MOCK_DRAW_CALLS.fetch_add(1, Ordering::Relaxed);
+            let w = (text.chars().count() as i32) * 9;
+            let h = 11;
+            let total_rows = buf.len() / (stride_px.max(1) * 4);
+            for dy in 0..h {
+                let py = y + dy;
+                if py < 0 || py as usize >= total_rows {
+                    continue;
+                }
+                for dx in 0..w {
+                    let px = x + dx;
+                    if px < 0 || px >= max_x || px as usize >= stride_px {
+                        continue;
+                    }
+                    let idx = (py as usize * stride_px + px as usize) * 4;
+                    buf[idx..idx + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
+
+        MOCK_DRAW_CALLS.store(0, Ordering::Relaxed);
+        MOCK_MEASURE_CALLS.store(0, Ordering::Relaxed);
+        let _guard = crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+
+        let style = TextStyle {
+            fg_color: Rgba::from_rgb(10, 20, 30),
+            bg_color: Rgba::from_rgb(240, 230, 220),
+            scale: 1,
+            bold: false,
+            italic: false,
+            underline: false,
+            opaque_bg: true,
+        };
+
+        // Host TrueType measurement must be used instead of 5x7 (4 chars * 9px = 36px, height = 11px).
+        let placement = align_text_in_rect_styled(
+            0,
+            0,
+            99,
+            29,
+            "Test",
+            style,
+            TextAlignH::Center,
+            TextAlignV::Middle,
+            0,
+        );
+        assert_eq!(placement.width, 36);
+        assert_eq!(placement.height, 11);
+        assert_eq!(placement.x, (100 - 36) / 2);
+        assert_eq!(placement.y, (30 - 11) / 2);
+        assert_eq!(placement.baseline_y, placement.y + 9); // round(11.0 * 0.82) = 9
+
+        // Drawing inside rect must call the host TrueType callback and fill opaque_bg to exact TrueType width.
+        let mut canvas = PaintCanvas::new(100, 30, Rgba::WHITE);
+        let drawn = canvas.draw_text_in_rect(
+            0,
+            0,
+            99,
+            29,
+            "Test",
+            style,
+            TextAlignH::Center,
+            TextAlignV::Middle,
+            0,
+        );
+        assert_eq!(drawn, placement);
+        assert!(MOCK_DRAW_CALLS.load(Ordering::Relaxed) >= 1);
+        assert!(MOCK_MEASURE_CALLS.load(Ordering::Relaxed) >= 1);
+        assert_eq!(
+            canvas.get_pixel(placement.x + 35, placement.y + 5),
+            Some(Rgba::from_rgb(10, 20, 30))
+        );
+        // Outside the 36px TrueType box stays white.
+        assert_eq!(canvas.get_pixel(placement.x - 1, placement.y + 5), Some(Rgba::WHITE));
+        assert_eq!(canvas.get_pixel(placement.x + 36, placement.y + 5), Some(Rgba::WHITE));
+    }
 }

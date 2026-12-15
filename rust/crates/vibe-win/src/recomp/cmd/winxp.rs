@@ -996,6 +996,52 @@ impl WinXpCmdRecomp {
             stdout.push_str(stdin);
             return 0;
         }
+        if verb.eq_ignore_ascii_case("WHOAMI") {
+            let host = self
+                .get_env("COMPUTERNAME")
+                .unwrap_or_else(|| "VIBEOS-XP".to_string())
+                .to_ascii_lowercase();
+            let user = self
+                .get_env("USERNAME")
+                .unwrap_or_else(|| "Darcy Reed".to_string())
+                .to_ascii_lowercase();
+            stdout.push_str(&format!("{host}\\{user}\r\n"));
+            return 0;
+        }
+        if verb.eq_ignore_ascii_case("HOSTNAME") {
+            let host = self
+                .get_env("COMPUTERNAME")
+                .unwrap_or_else(|| "VIBEOS-XP".to_string());
+            stdout.push_str(&format!("{host}\r\n"));
+            return 0;
+        }
+        if verb.eq_ignore_ascii_case("TASKLIST") {
+            stdout.push_str(concat!(
+                "Image Name                   PID Session Name     Session#    Mem Usage\r\n",
+                "========================= ====== ================ ======== ============\r\n",
+                "System Idle Process            0 Console                 0         16 K\r\n",
+                "System                         4 Console                 0        236 K\r\n",
+                "explorer.exe                1420 Console                 0     18,432 K\r\n",
+                "cmd.exe                     1804 Console                 0      2,680 K\r\n",
+            ));
+            return 0;
+        }
+        if verb.eq_ignore_ascii_case("HELP") {
+            stdout.push_str(concat!(
+                "For more information on a specific command, type HELP command-name\r\n",
+                "CD             Displays the name of or changes the current directory.\r\n",
+                "CLS            Clears the screen.\r\n",
+                "DIR            Displays a list of files and subdirectories in a directory.\r\n",
+                "ECHO           Displays messages, or turns command echoing on or off.\r\n",
+                "EXIT           Quits the CMD.EXE program (command interpreter).\r\n",
+                "HELP           Provides Help information for Windows commands.\r\n",
+                "HOSTNAME       Prints the name of the current host.\r\n",
+                "TASKLIST       Displays all currently running tasks including services.\r\n",
+                "VER            Displays the Windows version.\r\n",
+                "WHOAMI         Displays user, group and privileges information.\r\n",
+            ));
+            return 0;
+        }
 
         // Authentic `MSG 9009 (0x2331)` error message.
         stderr.push_str(&format!(
