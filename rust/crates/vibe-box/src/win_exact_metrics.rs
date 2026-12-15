@@ -171,6 +171,86 @@ impl SystemNonClientMetrics {
             },
         }
     }
+
+    /// Returns the vertical scrollbar width (`SM_CXVSCROLL`) scaled to `dpi` (`96/120/144/192`).
+    #[allow(dead_code)]
+    pub const fn scroll_width_for_dpi(&self, dpi: u32) -> i32 {
+        scale_px_for_dpi(self.scroll_width, dpi)
+    }
+
+    /// Returns the horizontal scrollbar height (`SM_CYHSCROLL`) scaled to `dpi` (`96/120/144/192`).
+    #[allow(dead_code)]
+    pub const fn scroll_height_for_dpi(&self, dpi: u32) -> i32 {
+        scale_px_for_dpi(self.scroll_height, dpi)
+    }
+}
+
+/// Scales a 96 DPI logical pixel metric to `dpi` using Win32 `MulDiv(px, dpi, 96)` rounding.
+#[allow(dead_code)]
+#[inline]
+pub const fn scale_px_for_dpi(px_96: i32, dpi: u32) -> i32 {
+    let eff_dpi = if dpi == 0 { 96 } else { dpi } as i64;
+    if px_96 >= 0 {
+        ((px_96 as i64 * eff_dpi + 48) / 96) as i32
+    } else {
+        -((((-px_96) as i64 * eff_dpi + 48) / 96) as i32)
+    }
+}
+
+/// Converts Win32 Dialog Template Units `(dlu_x, dlu_y)` to pixels at `dpi` using standard
+/// 8pt MS Shell Dlg base units (`6 x 13` at 96 DPI: `50 x 14 DLU = 75 x 23 px`).
+#[allow(dead_code)]
+#[inline]
+pub const fn dlu_to_px(dlu_x: i32, dlu_y: i32, dpi: u32) -> (i32, i32) {
+    let eff_dpi = if dpi == 0 { 96 } else { dpi } as i64;
+    let px_x = ((dlu_x as i64 * 6 * eff_dpi + 192) / 384) as i32;
+    let px_y = ((dlu_y as i64 * 13 * eff_dpi + 384) / 768) as i32;
+    (px_x, px_y)
+}
+
+/// Standard Win32 common dialog pushbutton row metrics (OK / Cancel / Apply).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommonDialogButtonMetrics {
+    pub button_width: i32,
+    pub button_height: i32,
+    pub button_gap: i32,
+    pub right_margin: i32,
+    pub bottom_margin: i32,
+}
+
+impl CommonDialogButtonMetrics {
+    /// Returns DPI-scaled common dialog pushbutton metrics (`50x14 DLU = 75x23 px` at 96 DPI).
+    #[allow(dead_code)]
+    pub const fn for_dpi(dpi: u32) -> Self {
+        let (button_width, button_height) = dlu_to_px(50, 14, dpi);
+        Self {
+            button_width,
+            button_height,
+            button_gap: scale_px_for_dpi(8, dpi),
+            right_margin: scale_px_for_dpi(12, dpi),
+            bottom_margin: scale_px_for_dpi(12, dpi),
+        }
+    }
+
+    /// Computes right-aligned horizontal rectangles for `count` buttons (e.g. OK, Cancel, Apply)
+    /// inside a dialog client rectangle of `(dialog_w, dialog_h)`.
+    #[allow(dead_code)]
+    pub fn layout_row_right_aligned(&self, dialog_w: i32, dialog_h: i32, count: usize) -> Vec<Rect> {
+        let mut out = Vec::with_capacity(count);
+        if count == 0 {
+            return out;
+        }
+        let btn_y = (dialog_h - self.bottom_margin - self.button_height).max(0);
+        let total_w = (count as i32) * self.button_width
+            + ((count - 1) as i32) * self.button_gap;
+        let start_x = (dialog_w - self.right_margin - total_w).max(self.right_margin);
+        for i in 0..count {
+            let x = start_x + (i as i32) * (self.button_width + self.button_gap);
+            out.push(Rect::new(x, btn_y, self.button_width, self.button_height));
+        }
+        out
+    }
 }
 
 /// 5x5 Gaussian-weighted shadow kernel matching `comctl32.dll` v6 `DrawShadowText`.
@@ -2206,6 +2286,85 @@ mod tests {
                 glyph,
                 non_zero
             );
+        }
+    }
+
+    #[test]
+    fn scrollbar_era_metrics_and_dpi_scaling() {
+        let classic_editions = [
+            WindowsEdition::Win31,
+            WindowsEdition::Win95,
+            WindowsEdition::Win98,
+            WindowsEdition::WinMe,
+            WindowsEdition::WinNt4,
+            WindowsEdition::Win2000,
+        ];
+        for ed in classic_editions {
+            let m = SystemNonClientMetrics::for_edition(ed);
+            assert_eq!((m.scroll_width, m.scroll_height), (16, 16));
+            assert_eq!(m.scroll_width_for_dpi(96), 16);
+            assert_eq!(m.scroll_width_for_dpi(120), 20);
+            assert_eq!(m.scroll_width_for_dpi(144), 24);
+            assert_eq!(m.scroll_width_for_dpi(192), 32);
+        }
+
+        let modern_editions = [
+            WindowsEdition::WinXp,
+            WindowsEdition::WinVista,
+            WindowsEdition::Win7,
+            WindowsEdition::Win8,
+            WindowsEdition::Win81,
+            WindowsEdition::Win10,
+            WindowsEdition::Win11,
+        ];
+        for ed in modern_editions {
+            let m = SystemNonClientMetrics::for_edition(ed);
+            assert_eq!((m.scroll_width, m.scroll_height), (17, 17));
+            assert_eq!(m.scroll_width_for_dpi(96), 17);
+            assert_eq!(m.scroll_width_for_dpi(120), 21);
+            assert_eq!(m.scroll_width_for_dpi(144), 26);
+            assert_eq!(m.scroll_width_for_dpi(192), 34);
+        }
+    }
+
+    #[test]
+    fn dlu_to_pixel_scaling_at_96_120_144_192_dpi() {
+        // 50x14 DLU = standard Win32 pushbutton (75x23 px at 96 DPI).
+        assert_eq!(dlu_to_px(50, 14, 96), (75, 23));
+        assert_eq!(dlu_to_px(50, 14, 120), (94, 28));
+        assert_eq!(dlu_to_px(50, 14, 144), (113, 34));
+        assert_eq!(dlu_to_px(50, 14, 192), (150, 46));
+
+        // 227x85 DLU (IDD_RUN) scales monotonically across DPI tiers.
+        let (w96, h96) = dlu_to_px(227, 85, 96);
+        let (w120, h120) = dlu_to_px(227, 85, 120);
+        let (w144, h144) = dlu_to_px(227, 85, 144);
+        let (w192, h192) = dlu_to_px(227, 85, 192);
+        assert!(w96 < w120 && w120 < w144 && w144 < w192);
+        assert!(h96 < h120 && h120 < h144 && h144 < h192);
+    }
+
+    #[test]
+    fn common_dialog_button_alignment_across_dpis() {
+        for dpi in [96u32, 120, 144, 192] {
+            let bm = CommonDialogButtonMetrics::for_dpi(dpi);
+            let dlg_w = scale_px_for_dpi(400, dpi);
+            let dlg_h = scale_px_for_dpi(260, dpi);
+            let row = bm.layout_row_right_aligned(dlg_w, dlg_h, 3);
+            assert_eq!(row.len(), 3);
+
+            // OK, Cancel, Apply share exact Y coordinate and height with uniform spacing.
+            for b in &row {
+                assert_eq!(b.y, row[0].y);
+                assert_eq!(b.w, bm.button_width);
+                assert_eq!(b.h, bm.button_height);
+                assert!(b.x >= bm.right_margin);
+                assert!(b.right() <= dlg_w - bm.right_margin);
+                assert!(b.bottom() <= dlg_h - bm.bottom_margin);
+            }
+            assert_eq!(row[1].x - row[0].right(), bm.button_gap);
+            assert_eq!(row[2].x - row[1].right(), bm.button_gap);
+            assert_eq!(row[2].right(), dlg_w - bm.right_margin);
         }
     }
 }

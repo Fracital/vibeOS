@@ -163,6 +163,7 @@ pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_NOTIFY: u32 = 0x004E;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
 
 // Win32 Notification codes
 pub const NM_DBLCLK: i32 = -3;
@@ -2064,6 +2065,11 @@ impl MsConfigRecomp {
                 let height = ((lparam >> 16) & 0xFFFF) as i16 as i32;
                 self.wm_size(width, height)
             }
+            WM_LBUTTONDOWN => {
+                let x = (lparam as u32 & 0xFFFF) as i16 as i32;
+                let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_lbuttondown(x, y)
+            }
             WM_CLOSE => self.wm_close(),
             _ => WndProcResult::Unhandled,
         }
@@ -3052,6 +3058,12 @@ impl MsConfigRecomp {
             }
             let btn_type = c.style & 0x0F;
             if btn_type == BS_AUTOCHECKBOX || btn_type == BS_AUTORADIOBUTTON {
+                let bg = if self.active_dialog == MsConfigActiveDialog::MainSheet {
+                    XP_TAB_FACE_RGBA
+                } else {
+                    XP_DIALOG_BG_RGBA
+                };
+                fill_rect(buf, w, h, c.rect, bg);
                 let box_rect = PxRect {
                     x: c.rect.x + 2,
                     y: c.rect.y + 2,
@@ -3069,7 +3081,131 @@ impl MsConfigRecomp {
                     };
                     fill_rect(buf, w, h, inner, [0x1C, 0x51, 0x80, 0xFF]);
                 }
+                let clean = c.text.replace('&', "");
+                let fg = if c.enabled {
+                    [0x00, 0x00, 0x00, 0xFF]
+                } else {
+                    [0x80, 0x80, 0x80, 0xFF]
+                };
+                draw_text_rgba32(
+                    buf,
+                    w,
+                    c.rect.x + 17,
+                    c.rect.y + 2,
+                    &clean,
+                    fg,
+                    TextStyle::regular(11.0),
+                    c.rect.x + c.rect.w,
+                );
             }
+        }
+    }
+
+    /// Handles left mouse clicks on PropertySheet tabs, OK/Cancel/Apply, checkboxes, radios, and lists.
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32) -> WndProcResult {
+        if self.active_dialog == MsConfigActiveDialog::MainSheet {
+            if let Some(tab_ctrl) = self
+                .shell_tree
+                .children
+                .iter()
+                .find(|c| c.control_id == IDC_MSCONFIG_TAB && c.visible)
+            {
+                let tr = tab_ctrl.rect;
+                let tab_h = 22;
+                let mut tx = tr.x + 2;
+                for tab in MsConfigTab::ALL {
+                    let tw = (tab.title().len() as i32 * 7 + 16).max(52);
+                    let pill = PxRect {
+                        x: tx,
+                        y: tr.y,
+                        w: tw,
+                        h: tab_h,
+                    };
+                    if pill.contains(x, y) {
+                        self.select_tab(tab);
+                        return WndProcResult::Handled;
+                    }
+                    tx += tw + 2;
+                }
+            }
+
+            let shell_btn = self
+                .shell_tree
+                .children
+                .iter()
+                .rev()
+                .find(|c| {
+                    c.visible
+                        && c.enabled
+                        && c.control_id != IDC_MSCONFIG_TAB
+                        && c.rect.contains(x, y)
+                })
+                .map(|c| c.control_id);
+            if let Some(cid) = shell_btn {
+                return self.wm_command(cid as usize, 0);
+            }
+        }
+
+        let hit = self
+            .dialog_tree
+            .children
+            .iter()
+            .rev()
+            .find(|c| {
+                if !c.visible || !c.enabled {
+                    return false;
+                }
+                if c.class_name == "BUTTON" && (c.style & 0x0F) == BS_GROUPBOX {
+                    return false;
+                }
+                if c.class_name == "STATIC" {
+                    return false;
+                }
+                c.rect.contains(x, y)
+            })
+            .map(|c| (c.control_id, c.rect));
+
+        let Some((cid, rect)) = hit else {
+            return WndProcResult::Unhandled;
+        };
+
+        match cid {
+            IDC_LIST_BOOTINI => {
+                let row = ((y - (rect.y + 2)).max(0) / 16) as i32;
+                self.wm_notify(IDC_LIST_BOOTINI, LVN_ITEMCHANGED, row)
+            }
+            IDC_LIST_SERVICES => {
+                let row = ((y - (rect.y + 20)).max(0) / 16) as usize;
+                let visible_indices = self.visible_service_indices();
+                if let Some(&svc_idx) = visible_indices.get(row) {
+                    self.selected_service_row = row;
+                    if x <= rect.x + 24 {
+                        self.services[svc_idx].enabled = !self.services[svc_idx].enabled;
+                        self.dirty = true;
+                    }
+                    self.sync_controls();
+                    return WndProcResult::Handled;
+                }
+                WndProcResult::Handled
+            }
+            IDC_LIST_STARTUP => {
+                let row = ((y - (rect.y + 20)).max(0) / 16) as usize;
+                if row < self.startup_items.len() {
+                    self.selected_startup_row = row;
+                    if x <= rect.x + 24 {
+                        self.startup_items[row].enabled = !self.startup_items[row].enabled;
+                        self.dirty = true;
+                    }
+                    self.sync_controls();
+                    return WndProcResult::Handled;
+                }
+                WndProcResult::Handled
+            }
+            IDC_LIST_TOOLS => {
+                let row = ((y - (rect.y + 20)).max(0) / 16) as i32;
+                self.wm_notify(IDC_LIST_TOOLS, LVN_ITEMCHANGED, row)
+            }
+            _ => self.wm_command(cid as usize, 0),
         }
     }
 
@@ -3926,5 +4062,80 @@ mod tests {
         assert!(modal_frame.chunks_exact(4).any(|px| px != XP_DIALOG_BG_RGBA));
         assert_eq!(app.wm_command(IDOK as usize, 0), WndProcResult::Handled);
         assert_eq!(app.expanded_files.len(), 1);
+    }
+
+    #[test]
+    fn mouse_clicks_switch_tabs_toggle_startup_and_apply() {
+        let mut app = MsConfigRecomp::new();
+        app.wnd_proc(WM_SIZE, 0, make_lparam(560, 420));
+        let frame_gen = app.render_rgba32(560, 420);
+
+        // Click Diagnostic Startup radio button on General tab
+        let diag_rect = app
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_RB_DIAGNOSTIC)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            app.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((diag_rect.x + 6) as i16, (diag_rect.y + 6) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(app.startup_mode, StartupMode::Diagnostic);
+        assert!(app.dirty);
+        let frame_diag = app.render_rgba32(560, 420);
+        assert_ne!(frame_gen, frame_diag);
+
+        // Click Services tab header
+        let tab_rect = app
+            .shell_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_MSCONFIG_TAB)
+            .unwrap()
+            .rect;
+        let mut tx = tab_rect.x + 2;
+        for tab in MsConfigTab::ALL {
+            let tw = (tab.title().len() as i32 * 7 + 16).max(52);
+            if tab == MsConfigTab::Services {
+                assert_eq!(
+                    app.wnd_proc(
+                        WM_LBUTTONDOWN,
+                        1,
+                        make_lparam((tx + 8) as i16, (tab_rect.y + 10) as i16),
+                    ),
+                    WndProcResult::Handled
+                );
+                break;
+            }
+            tx += tw + 2;
+        }
+        assert_eq!(app.active_tab, MsConfigTab::Services);
+        let frame_svc = app.render_rgba32(560, 420);
+        assert_ne!(frame_diag, frame_svc);
+
+        // Click Apply button in shell_tree
+        let apply_rect = app
+            .shell_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_BTN_APPLY)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            app.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((apply_rect.x + 10) as i16, (apply_rect.y + 6) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert!(!app.dirty);
+        assert_eq!(app.apply_count, 1);
     }
 }

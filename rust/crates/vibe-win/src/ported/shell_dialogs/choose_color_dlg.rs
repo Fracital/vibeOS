@@ -5,7 +5,8 @@
 //! PORT-REF: comdlg32.dll:color.c:ChooseColorW
 
 use super::{
-    Canvas, DialogEra, DialogTheme, PushButtonVisualState, Rect, Rgba, IDCANCEL, IDOK,
+    dialog_button_size_for_dpi, scale_px_for_dpi, Canvas, DialogEra, DialogTheme,
+    PushButtonVisualState, Rect, Rgba, IDCANCEL, IDOK,
 };
 
 pub const CHOOSE_COLOR_DEFAULT_WIDTH: u32 = 452;
@@ -447,41 +448,57 @@ impl ChooseColorDialogState {
     }
 }
 
-/// Computes client-space geometry for the Win32 ChooseColor dialog.
+/// Computes client-space geometry for the Win32 ChooseColor dialog at 96 DPI.
 pub fn compute_choose_color_layout(width: u32, height: u32) -> ChooseColorLayout {
+    compute_choose_color_layout_at_dpi(width, height, 96)
+}
+
+/// Computes client-space geometry for the Win32 ChooseColor dialog scaled to `dpi` (`96/120/144/192`).
+pub fn compute_choose_color_layout_at_dpi(
+    width: u32,
+    height: u32,
+    dpi: u32,
+) -> ChooseColorLayout {
+    let s = |v: i32| scale_px_for_dpi(v, dpi);
     let w = width as i32;
     let h = height as i32;
 
+    let pad = s(12);
     let mut basic_swatches = [Rect::ZERO; 48];
-    let sw_w = 21;
-    let sw_h = 17;
-    let sw_gx = 25;
-    let sw_gy = 21;
+    let sw_w = s(21);
+    let sw_h = s(17);
+    let sw_gx = s(25);
+    let sw_gy = s(21);
+    let basic_y = s(28);
     for row in 0..6 {
         for col in 0..8 {
             basic_swatches[row * 8 + col] =
-                Rect::new(12 + (col as i32) * sw_gx, 28 + (row as i32) * sw_gy, sw_w, sw_h);
+                Rect::new(pad + (col as i32) * sw_gx, basic_y + (row as i32) * sw_gy, sw_w, sw_h);
         }
     }
 
     let mut custom_swatches = [Rect::ZERO; 16];
+    let custom_y = s(178);
     for row in 0..2 {
         for col in 0..8 {
             custom_swatches[row * 8 + col] =
-                Rect::new(12 + (col as i32) * sw_gx, 178 + (row as i32) * sw_gy, sw_w, sw_h);
+                Rect::new(pad + (col as i32) * sw_gx, custom_y + (row as i32) * sw_gy, sw_w, sw_h);
         }
     }
 
-    let right_x = 224;
-    let spectrum_w = (w - right_x - 36).clamp(120, 184);
-    let spectrum_rect = Rect::new(right_x, 12, spectrum_w, 168);
-    let lum_bar_rect = Rect::new(spectrum_rect.right() + 10, 12, 14, 168);
-    let preview_rect = Rect::new(right_x, 192, 62, 42);
+    let right_x = s(224);
+    let spectrum_w = (w - right_x - s(36)).clamp(s(120), s(184));
+    let spectrum_h = s(168);
+    let spectrum_rect = Rect::new(right_x, pad, spectrum_w, spectrum_h);
+    let lum_bar_rect = Rect::new(spectrum_rect.right() + s(10), pad, s(14), spectrum_h);
+    let preview_rect = Rect::new(right_x, s(192), s(62), s(42));
 
-    let btn_y = (h - 34).max(246);
-    let ok_btn_rect = Rect::new(12, btn_y, 75, 23);
-    let cancel_btn_rect = Rect::new(95, btn_y, 75, 23);
-    let add_custom_btn_rect = Rect::new(right_x, btn_y, (w - right_x - 12).max(120), 23);
+    let (btn_w, btn_h) = dialog_button_size_for_dpi(dpi);
+    let btn_gap = s(8);
+    let btn_y = (h - btn_h - s(11)).max(preview_rect.bottom() + s(12));
+    let ok_btn_rect = Rect::new(pad, btn_y, btn_w, btn_h);
+    let cancel_btn_rect = Rect::new(ok_btn_rect.right() + btn_gap, btn_y, btn_w, btn_h);
+    let add_custom_btn_rect = Rect::new(right_x, btn_y, (w - right_x - pad).max(s(120)), btn_h);
 
     ChooseColorLayout {
         client_rect: Rect::new(0, 0, w, h),
@@ -515,6 +532,7 @@ fn draw_swatch(
     rect: Rect,
     color: Rgba,
     selected: bool,
+    focused: bool,
     era: DialogEra,
     theme: &DialogTheme,
 ) {
@@ -527,6 +545,10 @@ fn draw_swatch(
     if selected {
         let outer = Rect::new(rect.x - 2, rect.y - 2, rect.w + 4, rect.h + 4);
         canvas.stroke_rect(outer, theme.text_primary);
+    }
+    if focused {
+        let focus_r = Rect::new(rect.x - 2, rect.y - 2, rect.w + 4, rect.h + 4);
+        canvas.draw_dotted_rect(focus_r, theme.text_primary);
     }
 }
 
@@ -548,6 +570,7 @@ pub fn render_choose_color_dialog_rgba32(
             rect,
             BASIC_COLORS_48[i],
             state.selected_basic_index == Some(i),
+            state.focused_control == ChooseColorControlId::BasicSwatch(i),
             state.era,
             &theme,
         );
@@ -561,6 +584,7 @@ pub fn render_choose_color_dialog_rgba32(
             rect,
             state.custom_colors[i],
             state.selected_basic_index.is_none() && state.selected_custom_index == i,
+            state.focused_control == ChooseColorControlId::CustomSwatch(i),
             state.era,
             &theme,
         );

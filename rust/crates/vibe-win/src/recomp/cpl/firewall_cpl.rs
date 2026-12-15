@@ -152,6 +152,7 @@ pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_NOTIFY: u32 = 0x004E;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
 
 // Win32 Control Notification codes
 pub const BN_CLICKED: u16 = 0;
@@ -2097,12 +2098,16 @@ impl FirewallCplRecomp {
 
     /// Opens any embedded `firewall.cpl` dialog in exact `DLGTEMPLATE` HWND order.
     pub fn open_dialog(&mut self, dlg: FirewallActiveDialog) {
+        let prev_size = self.dialog_tree.client_size;
         self.active_dialog = dlg;
         self.dialog_tree = RecompDialogTree::from_spec(
             dlg.spec(),
             base_hwnd_for(dlg),
             DialogBaseUnits::MS_SHELL_DLG_8,
         );
+        if prev_size.w > 0 && prev_size.h > 0 {
+            self.dialog_tree.client_size = prev_size;
+        }
         if dlg == FirewallActiveDialog::AddEditPort && self.editing_exception_index.is_some() {
             self.dialog_tree.title = "Edit a Port".to_string();
         }
@@ -2138,6 +2143,11 @@ impl FirewallCplRecomp {
                     };
                 }
                 WndProcResult::Handled
+            }
+            WM_LBUTTONDOWN => {
+                let x = (lparam as u32 & 0xFFFF) as i16 as i32;
+                let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_lbuttondown(x, y)
             }
             WM_CLOSE => {
                 self.cancel_and_close();
@@ -3113,6 +3123,76 @@ impl FirewallCplRecomp {
                 );
                 tab_x += tab_w + 2;
             }
+
+            // Draw OK / Cancel property sheet buttons on tab pages
+            if self.active_dialog != FirewallActiveDialog::PropertySheet {
+                let (ok_rect, cancel_rect) = self.sheet_button_rects(width as i32, height as i32);
+                for (br, lbl) in [(ok_rect, "OK"), (cancel_rect, "Cancel")] {
+                    fill_rect(&mut buf, w, h, br, [0xE4, 0xE1, 0xD5, 0xFF]);
+                    draw_border(&mut buf, w, h, br, [0x70, 0x70, 0x70, 0xFF]);
+                    let tx = br.x + ((br.w - (lbl.len() as i32 * 6)) / 2).max(4);
+                    let ty = br.y + ((br.h - 11) / 2).max(2);
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        tx,
+                        ty,
+                        lbl,
+                        [0x00, 0x00, 0x00, 0xFF],
+                        TextStyle::regular(11.0),
+                        br.x + br.w - 2,
+                    );
+                }
+            }
+        }
+
+        // Overlay checkboxes and radio buttons with live checked indicators
+        for c in &self.dialog_tree.children {
+            if !c.visible || c.class_name != "BUTTON" {
+                continue;
+            }
+            let kind = c.style & 0x000F;
+            if kind == BS_AUTOCHECKBOX || kind == BS_AUTORADIOBUTTON {
+                fill_rect(&mut buf, w, h, c.rect, XP_DIALOG_BG_RGBA);
+                let bx = PxRect {
+                    x: c.rect.x,
+                    y: c.rect.y + 1,
+                    w: 12,
+                    h: 12,
+                };
+                fill_rect(&mut buf, w, h, bx, [0xFF, 0xFF, 0xFF, 0xFF]);
+                draw_border(&mut buf, w, h, bx, [0x1C, 0x51, 0x80, 0xFF]);
+                if c.checked {
+                    fill_rect(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: bx.x + 3,
+                            y: bx.y + 3,
+                            w: 6,
+                            h: 6,
+                        },
+                        [0x21, 0xA1, 0x21, 0xFF],
+                    );
+                }
+                let clean = c.text.replace('&', "");
+                let fg = if c.enabled {
+                    [0x00, 0x00, 0x00, 0xFF]
+                } else {
+                    [0x80, 0x80, 0x80, 0xFF]
+                };
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    c.rect.x + 17,
+                    c.rect.y + 1,
+                    &clean,
+                    fg,
+                    TextStyle::regular(11.0),
+                    c.rect.x + c.rect.w,
+                );
+            }
         }
 
         // Overlay rich Win32 list rows, shield badges, and checkbox/radio states
@@ -3203,6 +3283,135 @@ impl FirewallCplRecomp {
         }
 
         buf
+    }
+
+    fn sheet_button_rects(&self, w: i32, h: i32) -> (PxRect, PxRect) {
+        let bw = 72;
+        let bh = 22;
+        let by = (h - 28).max(8);
+        let cancel_x = (w - bw - 10).max(8);
+        let ok_x = (cancel_x - bw - 8).max(8);
+        (
+            PxRect {
+                x: ok_x,
+                y: by,
+                w: bw,
+                h: bh,
+            },
+            PxRect {
+                x: cancel_x,
+                y: by,
+                w: bw,
+                h: bh,
+            },
+        )
+    }
+
+    /// Handles left mouse clicks on tab headers, OK/Cancel, checkboxes, radios, lists, and buttons.
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32) -> WndProcResult {
+        if self.is_top_level_page() {
+            let mut tab_x = 10;
+            let tab_y = 4;
+            for tab in FirewallTab::ALL {
+                let label = tab.label();
+                let tab_w = (label.len() as i32 * 7 + 16).max(60);
+                let tr = PxRect {
+                    x: tab_x,
+                    y: tab_y,
+                    w: tab_w,
+                    h: 18,
+                };
+                if tr.contains(x, y) {
+                    self.select_tab(tab);
+                    return WndProcResult::Handled;
+                }
+                tab_x += tab_w + 2;
+            }
+
+            if self.active_dialog != FirewallActiveDialog::PropertySheet {
+                let (ok_rect, cancel_rect) = self.sheet_button_rects(
+                    self.dialog_tree.client_size.w,
+                    self.dialog_tree.client_size.h,
+                );
+                if ok_rect.contains(x, y) {
+                    return self.handle_wm_command(IDOK, BN_CLICKED, 0);
+                }
+                if cancel_rect.contains(x, y) {
+                    return self.handle_wm_command(IDCANCEL, BN_CLICKED, 0);
+                }
+            }
+        }
+
+        let hit = self
+            .dialog_tree
+            .children
+            .iter()
+            .rev()
+            .find(|c| {
+                if !c.visible || !c.enabled {
+                    return false;
+                }
+                if c.class_name == "BUTTON" && (c.style & 0x000F) == BS_GROUPBOX {
+                    return false;
+                }
+                if c.class_name == "STATIC" {
+                    return false;
+                }
+                c.rect.contains(x, y)
+            })
+            .map(|c| (c.control_id, c.class_name, c.rect));
+
+        let Some((cid, _class_name, rect)) = hit else {
+            return WndProcResult::Unhandled;
+        };
+
+        let row = ((y - (rect.y + 2)).max(0) / 15) as usize;
+        match cid {
+            IDC_EXC_LIST => {
+                if row < self.pending.exceptions.len() {
+                    self.selected_exception_index = row;
+                    if x <= rect.x + 24 {
+                        self.pending.exceptions[row].enabled =
+                            !self.pending.exceptions[row].enabled;
+                        self.dirty = true;
+                    }
+                    self.sync_tree_from_state();
+                    return WndProcResult::Handled;
+                }
+                WndProcResult::Handled
+            }
+            IDC_ADV_NET_LIST => {
+                if row < self.pending.connections.len() {
+                    self.selected_connection_index = row;
+                    if x <= rect.x + 24 {
+                        self.pending.connections[row].firewall_enabled =
+                            !self.pending.connections[row].firewall_enabled;
+                        self.dirty = true;
+                    }
+                    self.sync_tree_from_state();
+                    return WndProcResult::Handled;
+                }
+                WndProcResult::Handled
+            }
+            IDC_ADDPROG_LIST => {
+                if row < self.installed_programs.len() {
+                    return self.wm_notify(IDC_ADDPROG_LIST, LVN_ITEMCHANGED, row as i32);
+                }
+                WndProcResult::Handled
+            }
+            IDC_ICMP_LIST => {
+                if row < self.draft_icmp_flags.len() {
+                    self.selected_icmp_index = row;
+                    if x <= rect.x + 24 {
+                        self.draft_icmp_flags[row] = !self.draft_icmp_flags[row];
+                    }
+                    self.sync_tree_from_state();
+                    return WndProcResult::Handled;
+                }
+                WndProcResult::Handled
+            }
+            _ => self.handle_wm_command(cid, BN_CLICKED, 0),
+        }
     }
 }
 
@@ -3771,5 +3980,65 @@ mod tests {
         let sheet = cpl.render_rgba32(420, 460);
         assert_eq!(sheet.len(), 420 * 460 * 4);
         assert!(sheet.chunks_exact(4).any(|px| px != XP_DIALOG_BG_RGBA));
+    }
+
+    #[test]
+    fn mouse_clicks_switch_tabs_toggle_firewall_and_ok() {
+        let mut cpl = FirewallCplRecomp::new();
+        cpl.wnd_proc(WM_SIZE, 0, make_lparam(420, 420));
+        let frame_on = cpl.render_rgba32(420, 420);
+
+        // Click "Off (not recommended)" radio button on General tab
+        let off_rect = find_child(&cpl.dialog_tree, IDC_GEN_RADIO_OFF)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            cpl.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((off_rect.x + 6) as u16, (off_rect.y + 4) as u16)
+            ),
+            WndProcResult::Handled
+        );
+        assert!(!cpl.pending.enabled);
+        let frame_off = cpl.render_rgba32(420, 420);
+        assert_ne!(frame_on, frame_off);
+
+        // Click Exceptions tab header
+        let tab1_x = 10 + (FirewallTab::General.label().len() as i32 * 7 + 16).max(60) + 10;
+        assert_eq!(
+            cpl.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(tab1_x as u16, 10)),
+            WndProcResult::Handled
+        );
+        assert_eq!(cpl.active_tab, FirewallTab::Exceptions);
+        let frame_exc = cpl.render_rgba32(420, 420);
+        assert_ne!(frame_off, frame_exc);
+
+        // Click checkbox on first exception row to toggle it
+        let list_rect = find_child(&cpl.dialog_tree, IDC_EXC_LIST).unwrap().rect;
+        let was_enabled = cpl.pending.exceptions[0].enabled;
+        assert_eq!(
+            cpl.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((list_rect.x + 8) as u16, (list_rect.y + 6) as u16)
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(cpl.pending.exceptions[0].enabled, !was_enabled);
+
+        // Click bottom OK button to commit and close
+        let (ok_rect, _) = cpl.sheet_button_rects(420, 420);
+        assert_eq!(
+            cpl.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((ok_rect.x + 10) as u16, (ok_rect.y + 6) as u16)
+            ),
+            WndProcResult::Handled
+        );
+        assert!(cpl.closed);
+        assert!(cpl.accepted);
+        assert!(!cpl.committed.enabled);
     }
 }

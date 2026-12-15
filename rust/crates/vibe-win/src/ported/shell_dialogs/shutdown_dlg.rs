@@ -5,8 +5,8 @@
 //! PORT-REF: shell32.dll:shutdown.cpp:ExitWindowsDialog
 
 use super::{
-    Canvas, DialogEra, DialogTheme, PushButtonVisualState, Rect, Rgba, WindowsEdition, IDCANCEL,
-    IDOK,
+    dialog_button_size_for_dpi, scale_px_for_dpi, Canvas, DialogEra, DialogTheme,
+    PushButtonVisualState, Rect, Rgba, WindowsEdition, IDCANCEL, IDOK,
 };
 
 pub const SHUTDOWN_DLG_DEFAULT_WIDTH: u32 = 380;
@@ -389,27 +389,46 @@ impl ShutDownDialogState {
     }
 }
 
-/// Computes client-space geometry for the Shut Down Windows dialog.
+/// Computes client-space geometry for the Shut Down Windows dialog at 96 DPI.
 pub fn compute_shutdown_dialog_layout(
     width: u32,
     height: u32,
     state: &ShutDownDialogState,
 ) -> ShutDownDialogLayout {
+    compute_shutdown_dialog_layout_at_dpi(width, height, state, 96)
+}
+
+/// Computes client-space geometry for the Shut Down Windows dialog scaled to `dpi` (`96/120/144/192`).
+pub fn compute_shutdown_dialog_layout_at_dpi(
+    width: u32,
+    height: u32,
+    state: &ShutDownDialogState,
+    dpi: u32,
+) -> ShutDownDialogLayout {
+    let s = |v: i32| scale_px_for_dpi(v, dpi);
     let w = width as i32;
     let h = height as i32;
-    let banner_h = 54;
-    let footer_h = 42;
-    let footer_y = (h - footer_h).max(banner_h + 60);
+    let banner_h = s(54);
+    let (btn_w, btn_h) = dialog_button_size_for_dpi(dpi);
+    let footer_h = s(42).max(btn_h + s(12));
+    let footer_y = (h - footer_h).max(banner_h + s(60));
 
-    let icon_rect = Rect::new(16, banner_h + 14, 32, 32);
-    let content_x = 60;
-    let content_w = (w - content_x - 16).max(120);
-    let prompt_rect = Rect::new(content_x, banner_h + 14, content_w, 16);
-    let combo_rect = Rect::new(content_x, banner_h + 34, content_w, 23);
-    let combo_arrow_rect = Rect::new(combo_rect.right() - 18, combo_rect.y + 1, 17, 21);
+    let icon_rect = Rect::new(s(16), banner_h + s(14), s(32), s(32));
+    let content_x = s(60);
+    let content_w = (w - content_x - s(16)).max(s(120));
+    let prompt_rect = Rect::new(content_x, banner_h + s(14), content_w, s(16));
+    let combo_h = btn_h;
+    let combo_rect = Rect::new(content_x, banner_h + s(34), content_w, combo_h);
+    let arrow_w = s(17);
+    let combo_arrow_rect = Rect::new(
+        combo_rect.right() - arrow_w - 1,
+        combo_rect.y + 1,
+        arrow_w,
+        (combo_h - 2).max(12),
+    );
 
     let dropdown_rect = if state.dropdown_open {
-        let dd_h = (state.available_actions.len() as i32) * 18 + 4;
+        let dd_h = (state.available_actions.len() as i32) * s(18) + 4;
         Some(Rect::new(combo_rect.x, combo_rect.bottom(), combo_rect.w, dd_h))
     } else {
         None
@@ -417,15 +436,13 @@ pub fn compute_shutdown_dialog_layout(
 
     let description_rect = Rect::new(
         content_x,
-        combo_rect.bottom() + 8,
+        combo_rect.bottom() + s(8),
         content_w,
-        (footer_y - combo_rect.bottom() - 14).max(18),
+        (footer_y - combo_rect.bottom() - s(14)).max(s(18)),
     );
 
-    let btn_w = 75;
-    let btn_h = 23;
-    let gap = 8;
-    let help_x = w - 14 - btn_w;
+    let gap = s(8);
+    let help_x = w - s(14) - btn_w;
     let cancel_x = help_x - gap - btn_w;
     let ok_x = cancel_x - gap - btn_w;
     let btn_y = footer_y + (footer_h - btn_h) / 2;
@@ -612,6 +629,16 @@ pub fn render_shutdown_dialog_rgba32(
         state.era,
         false,
     );
+
+    if combo_focused && !state.dropdown_open {
+        let focus_r = Rect::new(
+            layout.combo_rect.x + 3,
+            layout.combo_rect.y + 3,
+            (layout.combo_rect.w - layout.combo_arrow_rect.w - 6).max(8),
+            (layout.combo_rect.h - 6).max(6),
+        );
+        canvas.draw_dotted_rect(focus_r, theme.text_primary);
+    }
 
     // Dropdown arrow button on right side of combobox.
     let ar = layout.combo_arrow_rect;

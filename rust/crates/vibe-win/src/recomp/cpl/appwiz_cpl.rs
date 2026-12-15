@@ -154,6 +154,7 @@ pub const WM_NOTIFY: u32 = 0x004E;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_TIMER: u32 = 0x0113;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
 
 // Win32 Notification codes
 pub const BN_CLICKED: u16 = 0;
@@ -1989,6 +1990,11 @@ impl AppwizCplRecomp {
                 let height = ((lparam >> 16) & 0xFFFF) as i32;
                 self.wm_size(width, height)
             }
+            WM_LBUTTONDOWN => {
+                let x = (lparam as u32 & 0xFFFF) as i16 as i32;
+                let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_lbuttondown(x, y)
+            }
             WM_TIMER => self.wm_timer(wparam as u32),
             WM_CLOSE => self.wm_close(),
             _ => WndProcResult::Unhandled,
@@ -3089,7 +3095,118 @@ impl AppwizCplRecomp {
             _ => {}
         }
 
+        // Overlay checkboxes and radio buttons with live checked state
+        for c in &self.dialog_tree.children {
+            if !c.visible || c.class_name != "BUTTON" {
+                continue;
+            }
+            let kind = c.style & 0x000F;
+            if kind == BS_AUTOCHECKBOX || kind == BS_AUTORADIOBUTTON {
+                fill_rect(&mut buf, w, h, c.rect, XP_DIALOG_BG_RGBA);
+                let bx = PxRect {
+                    x: c.rect.x,
+                    y: c.rect.y + 1,
+                    w: 12,
+                    h: 12,
+                };
+                fill_rect(&mut buf, w, h, bx, [0xFF, 0xFF, 0xFF, 0xFF]);
+                draw_border(&mut buf, w, h, bx, [0x1C, 0x51, 0x80, 0xFF]);
+                if c.checked {
+                    fill_rect(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: bx.x + 3,
+                            y: bx.y + 3,
+                            w: 6,
+                            h: 6,
+                        },
+                        [0x21, 0xA1, 0x21, 0xFF],
+                    );
+                }
+                let clean = c.text.replace('&', "");
+                let fg = if c.enabled {
+                    [0x00, 0x00, 0x00, 0xFF]
+                } else {
+                    [0x80, 0x80, 0x80, 0xFF]
+                };
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    c.rect.x + 17,
+                    c.rect.y + 1,
+                    &clean,
+                    fg,
+                    TextStyle::regular(11.0),
+                    c.rect.x + c.rect.w,
+                );
+            }
+        }
+
         buf
+    }
+
+    /// Handles left mouse clicks on navigation rail buttons, program/component lists, checkboxes, and buttons.
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32) -> WndProcResult {
+        let hit = self
+            .dialog_tree
+            .children
+            .iter()
+            .rev()
+            .find(|c| {
+                if !c.visible || !c.enabled {
+                    return false;
+                }
+                if c.class_name == "BUTTON" && (c.style & 0x000F) == BS_GROUPBOX {
+                    return false;
+                }
+                if c.class_name == "STATIC" {
+                    return false;
+                }
+                let r = if c.class_name == "COMBOBOX" {
+                    PxRect {
+                        x: c.rect.x,
+                        y: c.rect.y,
+                        w: c.rect.w,
+                        h: 20,
+                    }
+                } else {
+                    c.rect
+                };
+                r.contains(x, y)
+            })
+            .map(|c| (c.control_id, c.class_name, c.rect));
+
+        let Some((cid, class_name, rect)) = hit else {
+            return WndProcResult::Unhandled;
+        };
+
+        match cid {
+            IDC_ARP_LISTVIEW => {
+                let header_h = 20;
+                let row = ((y - (rect.y + 1 + header_h)).max(0) / 20) as i32;
+                self.wm_notify(IDC_ARP_LISTVIEW, LVN_ITEMCHANGED, row)
+            }
+            IDC_WCOMP_LIST => {
+                let row = ((y - (rect.y + 4)).max(0) / 18) as usize;
+                if row < self.components.len() {
+                    self.selected_component_index = row;
+                    if x <= rect.x + 24 {
+                        self.components[row].pending_checked =
+                            !self.components[row].pending_checked;
+                    }
+                    self.sync_controls();
+                    return WndProcResult::Handled;
+                }
+                WndProcResult::Handled
+            }
+            IDC_CMB_SORT_BY if class_name == "COMBOBOX" => {
+                let wp = ((CBN_SELCHANGE as usize) << 16) | (cid as usize);
+                self.wm_command(wp, 0)
+            }
+            _ => self.wm_command(cid as usize, 0),
+        }
     }
 }
 
@@ -3682,5 +3799,71 @@ mod tests {
         // Refresh accelerator increments refresh_count
         assert_eq!(app.dispatch_accel(FVIRTKEY, VK_F5), WndProcResult::Handled);
         assert_eq!(app.refresh_count, 1);
+    }
+
+    #[test]
+    fn mouse_clicks_select_program_toggle_updates_and_switch_nav_view() {
+        let mut app = AppwizCplRecomp::new();
+        app.wnd_proc(WM_SIZE, 0, make_lparam(680, 440));
+        let frame0 = app.render_rgba32(680, 440);
+
+        // Click second program row in installed programs listview
+        let lv_rect = app
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_ARP_LISTVIEW)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            app.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((lv_rect.x + 20) as i16, (lv_rect.y + 21 + 25) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(app.selected_visible_index, 1);
+        let frame1 = app.render_rgba32(680, 440);
+        assert_ne!(frame0, frame1);
+
+        // Click "Show updates" checkbox
+        let cb_rect = app
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_CHK_SHOW_UPDATES)
+            .unwrap()
+            .rect;
+        let was_showing = app.show_updates;
+        assert_eq!(
+            app.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((cb_rect.x + 6) as i16, (cb_rect.y + 6) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(app.show_updates, !was_showing);
+
+        // Click "Add/Remove Windows Components" on left navigation rail
+        let nav_rect = app
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_NAV_WIN_COMPONENTS)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            app.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((nav_rect.x + 12) as i16, (nav_rect.y + 12) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(app.active_dialog, AppwizActiveDialog::WindowsComponents);
+        let frame_wcomp = app.render_rgba32(680, 440);
+        assert_ne!(frame1, frame_wcomp);
     }
 }

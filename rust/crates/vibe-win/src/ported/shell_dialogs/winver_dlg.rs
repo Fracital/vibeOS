@@ -381,37 +381,40 @@ pub fn render_winver_dialog_rgba32(
     let body_x = layout.body_rect.x;
     let body_w = layout.body_rect.w;
 
-    canvas.draw_text(body_x, y, spec.product_line, theme.text_primary);
+    canvas.draw_text_for_era(body_x, y, spec.product_line, theme.text_primary, era, false);
     y += 14;
 
-    canvas.draw_text_wrapped(
+    canvas.draw_text_wrapped_for_era(
         Rect::new(body_x, y, body_w, 26),
         spec.version_line,
         theme.text_primary,
-        11,
+        era,
+        13,
     );
     y += 18;
 
-    y = canvas.draw_text_wrapped(
+    y = canvas.draw_text_wrapped_for_era(
         Rect::new(body_x, y, body_w, 28),
         spec.copyright_line,
         theme.text_primary,
-        11,
+        era,
+        13,
     );
-    y += 10;
+    y += 8;
 
-    y = canvas.draw_text_wrapped(
+    y = canvas.draw_text_wrapped_for_era(
         Rect::new(body_x, y, body_w, 30),
         spec.eula_line,
         theme.text_primary,
-        11,
+        era,
+        13,
     );
     y += 6;
 
     // Registered user and organization (indented as in NT 5.1 `DLG_ABOUT`).
-    canvas.draw_text(body_x + 14, y, &state.registered_user, theme.text_primary);
+    canvas.draw_text_for_era(body_x + 14, y, &state.registered_user, theme.text_primary, era, false);
     y += 13;
-    canvas.draw_text(body_x + 14, y, &state.registered_org, theme.text_primary);
+    canvas.draw_text_for_era(body_x + 14, y, &state.registered_org, theme.text_primary, era, false);
 
     if let (Some(div_y), Some(mem_r), Some(mem_text)) = (
         layout.bottom_divider_y,
@@ -419,7 +422,7 @@ pub fn render_winver_dialog_rgba32(
         state.physical_memory_line(),
     ) {
         canvas.draw_hline(14, div_y, width as i32 - 28, theme.divider);
-        canvas.draw_text_clipped(mem_r, &mem_text, theme.text_primary);
+        canvas.draw_text_clipped_for_era(mem_r, &mem_text, theme.text_primary, era, false);
     }
 
     canvas.draw_push_button(layout.ok_btn_rect, "OK", era, true, true, true);

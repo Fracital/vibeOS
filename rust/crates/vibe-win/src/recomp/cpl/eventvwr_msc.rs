@@ -164,6 +164,8 @@ pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_NOTIFY: u32 = 0x004E;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 
 // Win32 Notification codes
 pub const BN_CLICKED: u16 = 0;
@@ -3351,6 +3353,16 @@ impl EventvwrMscRecomp {
                 self.sync_active_dialog_controls();
                 WndProcResult::Handled
             }
+            WM_LBUTTONDOWN => {
+                let x = (lparam as u32 & 0xFFFF) as i16 as i32;
+                let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32;
+                self.hit_test_click(x, y, false)
+            }
+            WM_LBUTTONDBLCLK => {
+                let x = (lparam as u32 & 0xFFFF) as i16 as i32;
+                let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32;
+                self.hit_test_click(x, y, true)
+            }
             WM_CLOSE => {
                 if self.active_dialog == EventvwrActiveDialog::MainConsole {
                     self.closed = true;
@@ -5185,5 +5197,29 @@ mod tests {
             WndProcResult::Handled
         );
         assert!(ev.status_message.contains("Bytes/Words"));
+    }
+
+    #[test]
+    fn wm_lbuttondown_switches_log_and_selects_event_with_frame_update() {
+        let mut ev = EventvwrMscRecomp::new();
+        ev.wnd_proc(WM_SIZE, 0, ((420isize) << 16) | 680isize);
+        let frame_app = ev.render_rgba32(680, 420);
+
+        let tree_rect = ev
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_EV_SCOPE_TREE)
+            .unwrap()
+            .rect;
+        // Click System log (index 2 in EventLogKind::ALL)
+        let click_x = tree_rect.x + 24;
+        let click_y = tree_rect.y + 24 + 2 * 18 + 6;
+        let lp = (((click_y as u16) as isize) << 16) | ((click_x as u16) as isize);
+        assert_eq!(ev.wnd_proc(WM_LBUTTONDOWN, 1, lp), WndProcResult::Handled);
+        assert_eq!(ev.active_log, EventLogKind::System);
+
+        let frame_sys = ev.render_rgba32(680, 420);
+        assert_ne!(frame_app, frame_sys);
     }
 }

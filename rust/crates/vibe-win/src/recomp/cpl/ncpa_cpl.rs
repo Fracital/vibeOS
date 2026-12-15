@@ -146,6 +146,7 @@ pub const WM_NOTIFY: u32 = 0x004E;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_TIMER: u32 = 0x0113;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
 
 // Win32 Notification codes
 pub const BN_CLICKED: u16 = 0;
@@ -1981,6 +1982,11 @@ impl NcpaCplRecomp {
                 let height = ((lparam >> 16) & 0xFFFF) as i16 as i32;
                 self.wm_size(width, height)
             }
+            WM_LBUTTONDOWN => {
+                let x = (lparam as u32 & 0xFFFF) as i16 as i32;
+                let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_lbuttondown(x, y)
+            }
             WM_TIMER => {
                 for adapter in &mut self.adapters {
                     if adapter.status == AdapterStatus::Connected {
@@ -2413,10 +2419,89 @@ impl NcpaCplRecomp {
                 "SysListView32" => {
                     self.render_listview_rows(&mut buf, w, h, child.control_id, r);
                 }
+                "BUTTON" => {
+                    let kind = child.style & 0x000F;
+                    if kind == BS_AUTOCHECKBOX || kind == BS_AUTORADIOBUTTON {
+                        fill_rect(&mut buf, w, h, r, XP_DIALOG_BG_RGBA);
+                        let bx = PxRect {
+                            x: r.x,
+                            y: r.y + 1,
+                            w: 12,
+                            h: 12,
+                        };
+                        fill_rect(&mut buf, w, h, bx, [0xFF, 0xFF, 0xFF, 0xFF]);
+                        draw_border(&mut buf, w, h, bx, [0x1C, 0x51, 0x80, 0xFF]);
+                        if child.checked {
+                            fill_rect(
+                                &mut buf,
+                                w,
+                                h,
+                                PxRect {
+                                    x: bx.x + 3,
+                                    y: bx.y + 3,
+                                    w: 6,
+                                    h: 6,
+                                },
+                                [0x21, 0xA1, 0x21, 0xFF],
+                            );
+                        }
+                        let clean = child.text.replace('&', "");
+                        let fg = if child.enabled {
+                            [0x00, 0x00, 0x00, 0xFF]
+                        } else {
+                            [0x80, 0x80, 0x80, 0xFF]
+                        };
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            r.x + 17,
+                            r.y + 1,
+                            &clean,
+                            fg,
+                            TextStyle::regular(11.0),
+                            r.x + r.w,
+                        );
+                    }
+                }
                 _ => {}
             }
         }
         buf
+    }
+
+    /// Handles left mouse clicks on listviews, checkboxes, radio buttons, and action buttons.
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32) -> WndProcResult {
+        let hit = self
+            .dialog_tree
+            .children
+            .iter()
+            .rev()
+            .find(|c| {
+                if !c.visible || !c.enabled {
+                    return false;
+                }
+                if c.class_name == "BUTTON" && (c.style & 0x000F) == BS_GROUPBOX {
+                    return false;
+                }
+                if c.class_name == "STATIC" {
+                    return false;
+                }
+                c.rect.contains(x, y)
+            })
+            .map(|c| (c.control_id, c.class_name, c.rect));
+
+        let Some((cid, class_name, rect)) = hit else {
+            return WndProcResult::Unhandled;
+        };
+
+        match class_name {
+            "SysListView32" => {
+                let header_h = 18;
+                let row = ((y - (rect.y + 1 + header_h)).max(0) / 18) as i32;
+                self.wm_notify(cid, LVN_ITEMCHANGED, row)
+            }
+            _ => self.wm_command(cid as usize, 0),
+        }
     }
 
     fn render_listview_rows(&self, buf: &mut [u8], w: usize, h: usize, control_id: u32, r: PxRect) {
@@ -2860,5 +2945,54 @@ mod tests {
         // Refresh accelerator increments refresh_count
         assert_eq!(ncpa.dispatch_accel(FVIRTKEY, VK_F5), WndProcResult::Handled);
         assert_eq!(ncpa.refresh_count, 1);
+    }
+
+    #[test]
+    fn mouse_clicks_select_adapter_open_tcpip_and_toggle_dhcp() {
+        let mut ncpa = NcpaCplRecomp::new();
+        ncpa.wnd_proc(WM_SIZE, 0, make_lparam(640, 400));
+        let frame0 = ncpa.render_rgba32(640, 400);
+
+        // Click second row in connections listview
+        let list_rect = ncpa
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_NCPA_LISTVIEW)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            ncpa.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((list_rect.x + 20) as i16, (list_rect.y + 19 + 22) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(ncpa.selected_adapter, 1);
+        let frame1 = ncpa.render_rgba32(640, 400);
+        assert_ne!(frame0, frame1);
+
+        // Open TCP/IP v4 properties and click "Use the following IP address" radio
+        ncpa.open_dialog(NcpaActiveDialog::TcpIpv4Properties);
+        let frame_dhcp = ncpa.render_rgba32(420, 380);
+        let static_radio = ncpa
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_IPADDR_FIXED)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            ncpa.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((static_radio.x + 8) as i16, (static_radio.y + 6) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert!(!ncpa.pending_tcpip.obtain_ip_auto);
+        let frame_static = ncpa.render_rgba32(420, 380);
+        assert_ne!(frame_dhcp, frame_static);
     }
 }

@@ -150,6 +150,7 @@ pub const WM_SETTINGCHANGE: u32 = 0x001A;
 pub const WM_NOTIFY: u32 = 0x004E;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
 
 // Win32 Control Notification codes
 pub const BN_CLICKED: u16 = 0;
@@ -2964,6 +2965,7 @@ impl IntlCplRecomp {
     }
 
     pub fn open_dialog(&mut self, dlg: IntlCplActiveDialog) {
+        let prev_size = self.dialog_tree.client_size;
         if dlg.is_modal() && self.modal_snapshot.is_none() {
             self.modal_snapshot = Some(self.pending.clone());
         }
@@ -2971,6 +2973,9 @@ impl IntlCplRecomp {
         let page_base = self.base_hwnd + 0x0100;
         self.dialog_tree =
             RecompDialogTree::from_spec(dlg.spec(), page_base, DialogBaseUnits::MS_SHELL_DLG_8);
+        if prev_size.w > 0 && prev_size.h > 0 {
+            self.dialog_tree.client_size = prev_size;
+        }
         self.sync_active_tree();
     }
 
@@ -3422,6 +3427,11 @@ impl IntlCplRecomp {
                 let height = ((lparam as usize >> 16) & 0xFFFF) as i32;
                 self.wm_size(width, height)
             }
+            WM_LBUTTONDOWN => {
+                let x = (lparam as u32 & 0xFFFF) as i16 as i32;
+                let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_lbuttondown(x, y)
+            }
             WM_SETTINGCHANGE => {
                 self.setting_change_broadcasts += 1;
                 self.sync_active_tree();
@@ -3822,13 +3832,161 @@ impl IntlCplRecomp {
                 "BUTTON" => {
                     let is_checkbox = (child.style & 0x000F) == BS_AUTOCHECKBOX;
                     if is_checkbox {
+                        fill_rect(&mut buf, w, h, r, XP_DIALOG_BG_RGBA);
                         self.render_checkbox(&mut buf, w, h, r, &child.text, child.checked);
                     }
                 }
                 _ => {}
             }
         }
+
+        // Overlay PropertySheet tab strip and OK/Cancel/Apply buttons on top-level tab pages
+        if !self.active_dialog.is_modal()
+            && self.active_dialog != IntlCplActiveDialog::PropertySheet
+        {
+            let tab_r = PxRect {
+                x: 8,
+                y: 4,
+                w: (width as i32 - 16).max(180),
+                h: 22,
+            };
+            self.render_tab_strip(&mut buf, w, h, tab_r);
+
+            let (ok_r, cancel_r, apply_r) = self.sheet_button_rects(width as i32, height as i32);
+            for (br, lbl, en) in [
+                (ok_r, "OK", true),
+                (cancel_r, "Cancel", true),
+                (apply_r, "Apply", self.dirty),
+            ] {
+                fill_rect(&mut buf, w, h, br, [0xE4, 0xE1, 0xD5, 0xFF]);
+                draw_border(&mut buf, w, h, br, [0x70, 0x70, 0x70, 0xFF]);
+                let tx = br.x + ((br.w - (lbl.len() as i32 * 6)) / 2).max(4);
+                let ty = br.y + ((br.h - 11) / 2).max(2);
+                let fg = if en {
+                    [0x00, 0x00, 0x00, 0xFF]
+                } else {
+                    [0x88, 0x84, 0x7C, 0xFF]
+                };
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    tx,
+                    ty,
+                    lbl,
+                    fg,
+                    TextStyle::regular(11.0),
+                    br.x + br.w - 2,
+                );
+            }
+        }
         buf
+    }
+
+    fn sheet_button_rects(&self, w: i32, h: i32) -> (PxRect, PxRect, PxRect) {
+        let bw = 70;
+        let bh = 22;
+        let by = (h - 28).max(8);
+        let apply_x = (w - bw - 8).max(8);
+        let cancel_x = (apply_x - bw - 6).max(8);
+        let ok_x = (cancel_x - bw - 6).max(8);
+        (
+            PxRect { x: ok_x, y: by, w: bw, h: bh },
+            PxRect { x: cancel_x, y: by, w: bw, h: bh },
+            PxRect { x: apply_x, y: by, w: bw, h: bh },
+        )
+    }
+
+    /// Handles left mouse clicks on PropertySheet tabs, OK/Cancel/Apply, comboboxes, lists, and buttons.
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32) -> WndProcResult {
+        if !self.active_dialog.is_modal() {
+            let tab_w = ((self.dialog_tree.client_size.w - 16).max(180) / 3).max(60);
+            for (idx, tab) in IntlTab::ALL.iter().enumerate() {
+                let tr = PxRect {
+                    x: 8 + (idx as i32) * tab_w,
+                    y: 4,
+                    w: tab_w - 2,
+                    h: 20,
+                };
+                if tr.contains(x, y) {
+                    self.select_tab(*tab);
+                    return WndProcResult::Handled;
+                }
+            }
+
+            if self.active_dialog != IntlCplActiveDialog::PropertySheet {
+                let (ok_r, cancel_r, apply_r) = self.sheet_button_rects(
+                    self.dialog_tree.client_size.w,
+                    self.dialog_tree.client_size.h,
+                );
+                if ok_r.contains(x, y) {
+                    return self.wm_command(IDOK, 0, 0);
+                }
+                if cancel_r.contains(x, y) {
+                    return self.wm_command(IDCANCEL, 0, 0);
+                }
+                if apply_r.contains(x, y) && self.dirty {
+                    return self.wm_command(IDC_APPLY, 0, 0);
+                }
+            }
+        }
+
+        let hit = self
+            .dialog_tree
+            .children
+            .iter()
+            .rev()
+            .find(|c| {
+                if !c.visible || !c.enabled {
+                    return false;
+                }
+                if c.class_name == "BUTTON" && (c.style & 0x000F) == BS_GROUPBOX {
+                    return false;
+                }
+                if c.class_name == "STATIC" {
+                    return false;
+                }
+                let r = if c.class_name == "COMBOBOX" {
+                    PxRect {
+                        x: c.rect.x,
+                        y: c.rect.y,
+                        w: c.rect.w,
+                        h: 20.min(c.rect.h.max(16)),
+                    }
+                } else {
+                    c.rect
+                };
+                r.contains(x, y)
+            })
+            .map(|c| (c.control_id, c.class_name, c.rect));
+
+        let Some((cid, class_name, rect)) = hit else {
+            return WndProcResult::Unhandled;
+        };
+
+        match class_name {
+            "COMBOBOX" => {
+                let next_idx = match cid {
+                    IDC_LANGUAGELIST => {
+                        (self.pending.locale_index + 1) % LOCALE_PROFILES.len().max(1)
+                    }
+                    IDC_LOCATION_COMBO => {
+                        (self.pending.location_index + 1) % GEO_LOCATIONS.len().max(1)
+                    }
+                    IDC_NONUNICODE_COMBO => {
+                        (self.pending.non_unicode_locale_index + 1) % LOCALE_PROFILES.len().max(1)
+                    }
+                    IDC_NUMBERSMEASSYS => (self.pending.measurement as usize + 1) % 2,
+                    IDC_NUMBERSNDIGDEC => (self.pending.decimal_digits as usize + 1) % 10,
+                    _ => 0,
+                };
+                self.wm_command(cid, CBN_SELCHANGE, next_idx as isize)
+            }
+            "SysListView32" => {
+                let row = ((y - (rect.y + 18)).max(0) / 16) as i32;
+                self.wm_notify(cid, LVN_ITEMCHANGED, row)
+            }
+            _ => self.wm_command(cid, 0, 0),
+        }
     }
 
     fn render_tab_strip(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect) {
@@ -4490,5 +4648,73 @@ mod tests {
         assert!(sheet_frame
             .chunks_exact(4)
             .any(|px| px != XP_DIALOG_BG_RGBA));
+    }
+
+    #[test]
+    fn mouse_clicks_switch_tabs_cycle_locale_toggle_asian_and_apply() {
+        let mut cpl = IntlCplRecomp::new();
+        cpl.wnd_proc(WM_SIZE, 0, make_lparam(420, 400));
+        let frame_reg = cpl.render_rgba32(420, 400);
+
+        // Click locale combobox to cycle locale profile
+        let combo_rect = cpl
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_LANGUAGELIST)
+            .unwrap()
+            .rect;
+        let orig_locale = cpl.pending.locale_index;
+        assert_eq!(
+            cpl.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((combo_rect.x + 12) as i16, (combo_rect.y + 8) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert_ne!(cpl.pending.locale_index, orig_locale);
+        assert!(cpl.dirty);
+
+        // Click Languages tab (index 1)
+        let tab_w = ((420 - 16) / 3).max(60);
+        assert_eq!(
+            cpl.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam((8 + tab_w + 10) as i16, 10)),
+            WndProcResult::Handled
+        );
+        assert_eq!(cpl.active_tab, IntlTab::Languages);
+        let frame_lang = cpl.render_rgba32(420, 400);
+        assert_ne!(frame_reg, frame_lang);
+
+        // Click "Install files for East Asian languages" checkbox
+        let cb_rect = cpl
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_INST_FILES_FOR_ASIAN)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            cpl.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((cb_rect.x + 6) as i16, (cb_rect.y + 6) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert!(cpl.pending.install_east_asian);
+
+        // Click Apply button
+        let (_, _, apply_r) = cpl.sheet_button_rects(420, 400);
+        assert_eq!(
+            cpl.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((apply_r.x + 10) as i16, (apply_r.y + 6) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert!(!cpl.dirty);
+        assert!(cpl.committed.install_east_asian);
     }
 }

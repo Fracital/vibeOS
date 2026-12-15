@@ -9,7 +9,10 @@
 //! PORT-REF: shell32.dll:rundlg.cpp:FillListWithMRUList
 //! PORT-REF: shell32.dll:rundlg.cpp:AddPathToMRUList
 
-use super::{Canvas, DialogEra, DialogTheme, Rect, Rgba};
+use super::{
+    dialog_button_size_for_dpi, measure_text_for_era, scale_px_for_dpi, Canvas, DialogEra,
+    DialogTheme, Rect, Rgba,
+};
 
 // PORT-REF: shell32.dll:shell32.rc:IDD_RUN
 pub const IDD_RUN: u16 = 1003;
@@ -588,53 +591,65 @@ impl RunDialogState {
     }
 }
 
-/// Compute client-space geometry for `IDD_RUN` controls.
+/// Compute client-space geometry for `IDD_RUN` controls at 96 DPI.
 // PORT-REF: shell32.dll:shell32.rc:IDD_RUN
 pub fn compute_run_dialog_layout(
     width: u32,
     height: u32,
     state: &RunDialogState,
 ) -> RunDialogLayout {
+    compute_run_dialog_layout_at_dpi(width, height, state, 96)
+}
+
+/// Compute client-space geometry for `IDD_RUN` controls scaled to `dpi` (`96/120/144/192`).
+pub fn compute_run_dialog_layout_at_dpi(
+    width: u32,
+    height: u32,
+    state: &RunDialogState,
+    dpi: u32,
+) -> RunDialogLayout {
+    let s = |v: i32| scale_px_for_dpi(v, dpi);
     let w = width as i32;
     let h = height as i32;
     let client_rect = Rect::new(0, 0, w, h);
 
-    let icon_rect = Rect::new(11, 14, 32, 32);
-    let prompt_x = icon_rect.right() + 12;
-    let prompt_rect = Rect::new(prompt_x, 14, (w - prompt_x - 12).max(40), 38);
+    let icon_rect = Rect::new(s(11), s(14), s(32), s(32));
+    let prompt_x = icon_rect.right() + s(12);
+    let prompt_rect = Rect::new(prompt_x, s(14), (w - prompt_x - s(12)).max(s(40)), s(38));
 
-    let combo_y = 66;
+    let combo_y = s(66);
     let combo_h = match state.era {
-        DialogEra::Win10 | DialogEra::Win11 => 24,
-        _ => 21,
+        DialogEra::Win10 | DialogEra::Win11 => s(24),
+        _ => s(21),
     };
-    let open_label_rect = Rect::new(11, combo_y + (combo_h - 7) / 2, 36, 12);
-    let combo_x = 55;
-    let combo_w = (w - combo_x - 12).max(80);
+    let open_label_rect = Rect::new(s(11), combo_y + (combo_h - s(11)) / 2, s(40), s(14));
+    let combo_x = s(55);
+    let combo_w = (w - combo_x - s(12)).max(s(80));
     let combo_rect = Rect::new(combo_x, combo_y, combo_w, combo_h);
-    let arrow_w = 18;
+    let arrow_w = s(18);
     let combo_arrow_rect = Rect::new(combo_rect.right() - arrow_w, combo_rect.y, arrow_w, combo_h);
     let combo_edit_rect = Rect::new(
         combo_rect.x + 2,
         combo_rect.y + 2,
         (combo_w - arrow_w - 4).max(16),
-        combo_h - 4,
+        (combo_h - 4).max(8),
     );
 
+    let (base_btn_w, base_btn_h) = dialog_button_size_for_dpi(dpi);
     let (btn_w, btn_h, btn_gap) = match state.era {
-        DialogEra::Win10 | DialogEra::Win11 => (78, 25, 8),
-        _ => (75, 23, 6),
+        DialogEra::Win10 | DialogEra::Win11 => (s(78), s(25), s(8)),
+        _ => (base_btn_w, base_btn_h, s(6)),
     };
-    let footer_h = btn_h + 22;
+    let footer_h = btn_h + s(22);
     let footer_rect = Rect::new(0, h - footer_h, w, footer_h);
-    let btn_y = h - btn_h - 12;
-    let browse_btn_rect = Rect::new(w - 12 - btn_w, btn_y, btn_w, btn_h);
+    let btn_y = h - btn_h - s(12);
+    let browse_btn_rect = Rect::new(w - s(12) - btn_w, btn_y, btn_w, btn_h);
     let cancel_btn_rect = Rect::new(browse_btn_rect.x - btn_gap - btn_w, btn_y, btn_w, btn_h);
     let ok_btn_rect = Rect::new(cancel_btn_rect.x - btn_gap - btn_w, btn_y, btn_w, btn_h);
 
     let (dropdown_rect, dropdown_item_rects) = if state.dropdown_open && !state.mru_list.is_empty()
     {
-        let row_h = 15;
+        let row_h = s(15);
         let max_visible = ((h - combo_rect.bottom() - 4) / row_h).clamp(1, 8) as usize;
         let visible = state.mru_list.len().min(max_visible);
         let drop_h = (visible as i32) * row_h + 2;
@@ -660,9 +675,14 @@ pub fn compute_run_dialog_layout(
         browse_open_btn_rect,
         browse_cancel_btn_rect,
     ) = if let Some(picker) = &state.browse_picker {
-        let ov = Rect::new(16, 10, (w - 32).max(160), (h - 20).max(100));
-        let list_r = Rect::new(ov.x + 8, ov.y + 22, ov.w - 16, (ov.h - 56).max(32));
-        let row_h = 14;
+        let ov = Rect::new(s(16), s(10), (w - s(32)).max(s(160)), (h - s(20)).max(s(100)));
+        let list_r = Rect::new(
+            ov.x + s(8),
+            ov.y + s(22),
+            ov.w - s(16),
+            (ov.h - s(56)).max(s(32)),
+        );
+        let row_h = s(14);
         let max_rows = (list_r.h / row_h).max(1) as usize;
         let visible = picker.entries.len().min(max_rows);
         let mut rects = Vec::with_capacity(visible);
@@ -674,9 +694,11 @@ pub fn compute_run_dialog_layout(
                 row_h,
             ));
         }
-        let b_y = ov.bottom() - 28;
-        let cancel_b = Rect::new(ov.right() - 8 - 68, b_y, 68, 21);
-        let open_b = Rect::new(cancel_b.x - 6 - 68, b_y, 68, 21);
+        let b_w = s(68);
+        let b_h = s(21);
+        let b_y = ov.bottom() - s(28);
+        let cancel_b = Rect::new(ov.right() - s(8) - b_w, b_y, b_w, b_h);
+        let open_b = Rect::new(cancel_b.x - s(6) - b_w, b_y, b_w, b_h);
         (Some(ov), Some(list_r), rects, Some(open_b), Some(cancel_b))
     } else {
         (None, None, Vec::new(), None, None)
@@ -718,12 +740,20 @@ pub fn render_run_dialog_rgba32(state: &RunDialogState, width: u32, height: u32)
 
     draw_run_icon_32x32(&mut canvas, layout.icon_rect.x, layout.icon_rect.y, state.era);
 
-    canvas.draw_text_wrapped(layout.prompt_rect, &state.prompt, theme.text_primary, 11);
-    canvas.draw_text(
+    canvas.draw_text_wrapped_for_era(
+        layout.prompt_rect,
+        &state.prompt,
+        theme.text_primary,
+        state.era,
+        13,
+    );
+    canvas.draw_text_for_era(
         layout.open_label_rect.x,
         layout.open_label_rect.y,
         RUN_DLG_OPEN_LABEL,
         theme.text_primary,
+        state.era,
+        false,
     );
 
     draw_combobox(&mut canvas, state, &layout, &theme);
@@ -823,10 +853,11 @@ fn draw_combobox(
         (layout.combo_edit_rect.w - 6).max(8),
         layout.combo_edit_rect.h,
     );
-    canvas.draw_text_clipped(text_rect, &state.input, theme.text_primary);
+    canvas.draw_text_clipped_for_era(text_rect, &state.input, theme.text_primary, state.era, false);
 
     if focused && !state.dropdown_open && state.browse_picker.is_none() {
-        let caret_x = text_rect.x + (state.cursor_pos as i32) * 6;
+        let prefix: String = state.input.chars().take(state.cursor_pos).collect();
+        let caret_x = text_rect.x + measure_text_for_era(&prefix, state.era, false);
         if caret_x < text_rect.right() {
             canvas.draw_vline(caret_x, text_rect.y + 2, text_rect.h - 4, theme.text_primary);
         }
@@ -888,7 +919,7 @@ fn draw_mru_dropdown(
             theme.text_primary
         };
         let text_r = Rect::new(r.x + 4, r.y, (r.w - 8).max(8), r.h);
-        canvas.draw_text_clipped(text_r, entry, fg);
+        canvas.draw_text_clipped_for_era(text_r, entry, fg, state.era, false);
     }
 }
 
@@ -908,10 +939,12 @@ fn draw_browse_overlay(
     canvas.stroke_rect(ov, theme.bevel_dark);
     let title_bar = Rect::new(ov.x + 1, ov.y + 1, ov.w - 2, 16);
     canvas.fill_rect(title_bar, theme.highlight_bg);
-    canvas.draw_text_clipped(
+    canvas.draw_text_clipped_for_era(
         Rect::new(title_bar.x + 4, title_bar.y, title_bar.w - 8, title_bar.h),
         &format!("Browse - {}", picker.directory),
         theme.highlight_text,
+        era,
+        true,
     );
 
     canvas.fill_rect(list_r, theme.edit_bg);
@@ -929,10 +962,12 @@ fn draw_browse_overlay(
         } else {
             theme.text_primary
         };
-        canvas.draw_text_clipped(
+        canvas.draw_text_clipped_for_era(
             Rect::new(r.x + 4, r.y, (r.w - 8).max(8), r.h),
             &entry.display_name,
             fg,
+            era,
+            false,
         );
     }
 

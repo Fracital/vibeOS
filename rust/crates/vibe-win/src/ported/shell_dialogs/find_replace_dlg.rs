@@ -6,7 +6,8 @@
 //! PORT-REF: comdlg32.dll:find.c:ReplaceTextW
 
 use super::{
-    Canvas, DialogEra, DialogTheme, PushButtonVisualState, Rect, Rgba, IDCANCEL, IDOK,
+    dlu_to_px_y, scale_px_for_dpi, Canvas, DialogEra, DialogTheme, PushButtonVisualState, Rect,
+    Rgba, DIALOG_BUTTON_HEIGHT_DLU, IDCANCEL, IDOK,
 };
 
 pub const FIND_DLG_DEFAULT_WIDTH: u32 = 368;
@@ -617,52 +618,81 @@ impl ReplaceDialogState {
     }
 }
 
-/// Computes client-space geometry for the Win32 Find dialog.
+/// Computes client-space geometry for the Win32 Find dialog at 96 DPI.
 pub fn compute_find_dialog_layout(width: u32, height: u32) -> FindDialogLayout {
+    compute_find_dialog_layout_at_dpi(width, height, 96)
+}
+
+/// Computes client-space geometry for the Win32 Find dialog scaled to `dpi` (`96/120/144/192`).
+pub fn compute_find_dialog_layout_at_dpi(width: u32, height: u32, dpi: u32) -> FindDialogLayout {
+    let s = |v: i32| scale_px_for_dpi(v, dpi);
     let w = width as i32;
     let h = height as i32;
-    let btn_w = 82;
-    let btn_h = 23;
-    let btn_x = (w - btn_w - 12).max(160);
-    let edit_x = 76;
-    let edit_w = (btn_x - edit_x - 10).max(80);
+    let pad = s(12);
+    let btn_w = s(82);
+    let btn_h = dlu_to_px_y(DIALOG_BUTTON_HEIGHT_DLU, dpi);
+    let btn_gap = s(7);
+    let btn_x = (w - btn_w - pad).max(s(160));
+    let edit_x = s(76);
+    let edit_w = (btn_x - edit_x - s(10)).max(s(80));
+    let edit_h = s(22);
+
+    let dir_group_x = s(164);
+    let dir_group_w = (btn_x - dir_group_x - s(8)).max(s(98));
+    let dir_group_rect = Rect::new(dir_group_x, s(46), dir_group_w, s(54));
+    let dir_up_w = s(38);
+    let dir_down_w = (dir_group_rect.right() - (dir_group_x + s(6) + dir_up_w + s(2)) - s(4)).max(s(44));
 
     FindDialogLayout {
         client_rect: Rect::new(0, 0, w, h),
-        find_label_rect: Rect::new(12, 16, 60, 16),
-        find_edit_rect: Rect::new(edit_x, 12, edit_w, 22),
-        whole_word_rect: Rect::new(12, 54, 148, 18),
-        match_case_rect: Rect::new(12, 78, 118, 18),
-        direction_group_rect: Rect::new(164, 46, (btn_x - 174).max(96), 54),
-        dir_up_rect: Rect::new(172, 68, 42, 18),
-        dir_down_rect: Rect::new(218, 68, 52, 18),
-        find_next_btn_rect: Rect::new(btn_x, 12, btn_w, btn_h),
-        cancel_btn_rect: Rect::new(btn_x, 42, btn_w, btn_h),
+        find_label_rect: Rect::new(pad, s(16), s(60), s(16)),
+        find_edit_rect: Rect::new(edit_x, pad, edit_w, edit_h),
+        whole_word_rect: Rect::new(pad, s(54), s(148), s(18)),
+        match_case_rect: Rect::new(pad, s(78), s(118), s(18)),
+        direction_group_rect: dir_group_rect,
+        dir_up_rect: Rect::new(dir_group_x + s(6), s(68), dir_up_w, s(18)),
+        dir_down_rect: Rect::new(dir_group_x + s(6) + dir_up_w + s(2), s(68), dir_down_w, s(18)),
+        find_next_btn_rect: Rect::new(btn_x, pad, btn_w, btn_h),
+        cancel_btn_rect: Rect::new(btn_x, pad + btn_h + btn_gap, btn_w, btn_h),
     }
 }
 
-/// Computes client-space geometry for the Win32 Replace dialog.
+/// Computes client-space geometry for the Win32 Replace dialog at 96 DPI.
 pub fn compute_replace_dialog_layout(width: u32, height: u32) -> ReplaceDialogLayout {
+    compute_replace_dialog_layout_at_dpi(width, height, 96)
+}
+
+/// Computes client-space geometry for the Win32 Replace dialog scaled to `dpi` (`96/120/144/192`).
+pub fn compute_replace_dialog_layout_at_dpi(
+    width: u32,
+    height: u32,
+    dpi: u32,
+) -> ReplaceDialogLayout {
+    let s = |v: i32| scale_px_for_dpi(v, dpi);
     let w = width as i32;
     let h = height as i32;
-    let btn_w = 82;
-    let btn_h = 23;
-    let btn_x = (w - btn_w - 12).max(160);
-    let edit_x = 88;
-    let edit_w = (btn_x - edit_x - 10).max(80);
+    let pad = s(12);
+    let btn_w = s(82);
+    let btn_h = dlu_to_px_y(DIALOG_BUTTON_HEIGHT_DLU, dpi);
+    let btn_step = btn_h + s(6);
+    let btn_x = (w - btn_w - pad).max(s(176));
+    let label_w = s(78);
+    let edit_x = pad + label_w + s(4);
+    let edit_w = (btn_x - edit_x - s(10)).max(s(80));
+    let edit_h = s(22);
 
     ReplaceDialogLayout {
         client_rect: Rect::new(0, 0, w, h),
-        find_label_rect: Rect::new(12, 16, 72, 16),
-        find_edit_rect: Rect::new(edit_x, 12, edit_w, 22),
-        replace_label_rect: Rect::new(12, 46, 72, 16),
-        replace_edit_rect: Rect::new(edit_x, 42, edit_w, 22),
-        whole_word_rect: Rect::new(12, 82, 152, 18),
-        match_case_rect: Rect::new(12, 106, 120, 18),
-        find_next_btn_rect: Rect::new(btn_x, 12, btn_w, btn_h),
-        replace_btn_rect: Rect::new(btn_x, 41, btn_w, btn_h),
-        replace_all_btn_rect: Rect::new(btn_x, 70, btn_w, btn_h),
-        cancel_btn_rect: Rect::new(btn_x, 99, btn_w, btn_h),
+        find_label_rect: Rect::new(pad, s(16), label_w, s(16)),
+        find_edit_rect: Rect::new(edit_x, pad, edit_w, edit_h),
+        replace_label_rect: Rect::new(pad, s(46), label_w, s(16)),
+        replace_edit_rect: Rect::new(edit_x, s(42), edit_w, edit_h),
+        whole_word_rect: Rect::new(pad, s(82), s(152), s(18)),
+        match_case_rect: Rect::new(pad, s(106), s(120), s(18)),
+        find_next_btn_rect: Rect::new(btn_x, pad, btn_w, btn_h),
+        replace_btn_rect: Rect::new(btn_x, pad + btn_step, btn_w, btn_h),
+        replace_all_btn_rect: Rect::new(btn_x, pad + btn_step * 2, btn_w, btn_h),
+        cancel_btn_rect: Rect::new(btn_x, pad + btn_step * 3, btn_w, btn_h),
     }
 }
 

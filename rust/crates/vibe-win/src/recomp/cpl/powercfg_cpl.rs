@@ -177,6 +177,7 @@ pub const WM_NOTIFY: u32 = 0x004E;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_HSCROLL: u32 = 0x0114;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
 
 // Win32 Notification codes
 pub const BN_CLICKED: u16 = 0;
@@ -2791,12 +2792,16 @@ impl PowerCfgCplRecomp {
 
     /// Rebuilds `self.dialog_tree` from the exact `RecompDialogSpec` in authentic HWND order.
     pub fn open_dialog(&mut self, dialog: PowerCfgActiveDialog) {
+        let prev_size = self.dialog_tree.client_size;
         self.active_dialog = dialog;
         self.dialog_tree = RecompDialogTree::from_spec(
             dialog.spec(),
             self.base_hwnd,
             DialogBaseUnits::MS_SHELL_DLG_8,
         );
+        if prev_size.w > 0 && prev_size.h > 0 {
+            self.dialog_tree.client_size = prev_size;
+        }
         self.sync_dialog_controls();
     }
 
@@ -3129,6 +3134,11 @@ impl PowerCfgCplRecomp {
                     h: height.max(1),
                 };
                 WndProcResult::Handled
+            }
+            WM_LBUTTONDOWN => {
+                let x = (lparam as u32 & 0xFFFF) as i16 as i32;
+                let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_lbuttondown(x, y)
             }
             WM_CLOSE => {
                 self.cancel_changes();
@@ -3669,6 +3679,7 @@ impl PowerCfgCplRecomp {
                     }
                 }
                 "BUTTON" if (child.style & 0x0F) == BS_AUTOCHECKBOX => {
+                    fill_rect(&mut buf, w, h, r, XP_DIALOG_BG_RGBA);
                     let box_rect = PxRect {
                         x: r.x,
                         y: r.y + 2,
@@ -3686,6 +3697,22 @@ impl PowerCfgCplRecomp {
                         };
                         fill_rect(&mut buf, w, h, inner, [0x21, 0xA1, 0x21, 0xFF]);
                     }
+                    let clean = child.text.replace('&', "");
+                    let fg = if child.enabled {
+                        [0x00, 0x00, 0x00, 0xFF]
+                    } else {
+                        [0x80, 0x80, 0x80, 0xFF]
+                    };
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        r.x + 17,
+                        r.y + 2,
+                        &clean,
+                        fg,
+                        TextStyle::regular(11.0),
+                        r.x + r.w,
+                    );
                 }
                 _ => {}
             }
@@ -3722,7 +3749,197 @@ impl PowerCfgCplRecomp {
             );
         }
 
+        // Overlay PropertySheet tab strip and OK/Cancel/Apply buttons on top-level tab pages
+        if self.is_top_level_page() && self.active_dialog != PowerCfgActiveDialog::PropertySheet {
+            let mut tab_x = 8;
+            let tab_y = 4;
+            for tab in PowerTab::ALL {
+                let tab_w = (tab.label().len() as i32 * 6 + 14).max(44);
+                let active = tab == self.active_tab;
+                let tr = PxRect {
+                    x: tab_x,
+                    y: if active { tab_y } else { tab_y + 2 },
+                    w: tab_w,
+                    h: if active { 20 } else { 18 },
+                };
+                let bg = if active {
+                    [0xFF, 0xFF, 0xFF, 0xFF]
+                } else {
+                    [0xE0, 0xDC, 0xCF, 0xFF]
+                };
+                fill_rect(&mut buf, w, h, tr, bg);
+                draw_border(&mut buf, w, h, tr, [0x91, 0x9B, 0x9C, 0xFF]);
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    tr.x + 5,
+                    tr.y + 4,
+                    tab.label(),
+                    [0x00, 0x00, 0x00, 0xFF],
+                    TextStyle::regular(11.0),
+                    tr.x + tr.w - 2,
+                );
+                tab_x += tab_w + 2;
+            }
+
+            let (ok_r, cancel_r, apply_r) = self.sheet_button_rects(width as i32, height as i32);
+            for (br, lbl, en) in [
+                (ok_r, "OK", true),
+                (cancel_r, "Cancel", true),
+                (apply_r, "Apply", self.dirty),
+            ] {
+                fill_rect(&mut buf, w, h, br, [0xE4, 0xE1, 0xD5, 0xFF]);
+                draw_border(&mut buf, w, h, br, [0x70, 0x70, 0x70, 0xFF]);
+                let tx = br.x + ((br.w - (lbl.len() as i32 * 6)) / 2).max(4);
+                let ty = br.y + ((br.h - 11) / 2).max(2);
+                let fg = if en {
+                    [0x00, 0x00, 0x00, 0xFF]
+                } else {
+                    [0x88, 0x84, 0x7C, 0xFF]
+                };
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    tx,
+                    ty,
+                    lbl,
+                    fg,
+                    TextStyle::regular(11.0),
+                    br.x + br.w - 2,
+                );
+            }
+        }
+
         buf
+    }
+
+    fn is_top_level_page(&self) -> bool {
+        !matches!(
+            self.active_dialog,
+            PowerCfgActiveDialog::SaveScheme | PowerCfgActiveDialog::AlarmAction
+        )
+    }
+
+    fn sheet_button_rects(&self, w: i32, h: i32) -> (PxRect, PxRect, PxRect) {
+        let bw = 70;
+        let bh = 22;
+        let by = (h - 28).max(8);
+        let apply_x = (w - bw - 8).max(8);
+        let cancel_x = (apply_x - bw - 6).max(8);
+        let ok_x = (cancel_x - bw - 6).max(8);
+        (
+            PxRect { x: ok_x, y: by, w: bw, h: bh },
+            PxRect { x: cancel_x, y: by, w: bw, h: bh },
+            PxRect { x: apply_x, y: by, w: bw, h: bh },
+        )
+    }
+
+    /// Handles left mouse clicks on PropertySheet tabs, OK/Cancel/Apply, sliders, comboboxes, and buttons.
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32) -> WndProcResult {
+        if self.is_top_level_page() {
+            let mut tab_x = 8;
+            let tab_y = 4;
+            for tab in PowerTab::ALL {
+                let tab_w = (tab.label().len() as i32 * 6 + 14).max(44);
+                let tr = PxRect {
+                    x: tab_x,
+                    y: tab_y,
+                    w: tab_w,
+                    h: 20,
+                };
+                if tr.contains(x, y) {
+                    self.select_tab(tab);
+                    return WndProcResult::Handled;
+                }
+                tab_x += tab_w + 2;
+            }
+
+            if self.active_dialog != PowerCfgActiveDialog::PropertySheet {
+                let (ok_r, cancel_r, apply_r) = self.sheet_button_rects(
+                    self.dialog_tree.client_size.w,
+                    self.dialog_tree.client_size.h,
+                );
+                if ok_r.contains(x, y) {
+                    return self.wm_command(IDOK, 0, 0);
+                }
+                if cancel_r.contains(x, y) {
+                    return self.wm_command(IDCANCEL, 0, 0);
+                }
+                if apply_r.contains(x, y) && self.dirty {
+                    return self.wm_command(IDC_APPLY, 0, 0);
+                }
+            }
+        }
+
+        let hit = self
+            .dialog_tree
+            .children
+            .iter()
+            .rev()
+            .find(|c| {
+                if !c.visible || !c.enabled {
+                    return false;
+                }
+                if c.class_name == "BUTTON" && (c.style & 0x0F) == BS_GROUPBOX {
+                    return false;
+                }
+                if c.class_name == "STATIC" {
+                    return false;
+                }
+                let r = if c.class_name == "COMBOBOX" {
+                    PxRect {
+                        x: c.rect.x,
+                        y: c.rect.y,
+                        w: c.rect.w,
+                        h: 21,
+                    }
+                } else {
+                    c.rect
+                };
+                r.contains(x, y)
+            })
+            .map(|c| (c.control_id, c.class_name, c.rect));
+
+        let Some((cid, class_name, rect)) = hit else {
+            return WndProcResult::Unhandled;
+        };
+
+        match class_name {
+            "MSCTLS_TRACKBAR32" => {
+                let usable = (rect.w - 18).max(1);
+                let rel = (x - (rect.x + 9)).clamp(0, usable);
+                let pct = ((rel * 100 + usable / 2) / usable).clamp(0, 100) as u32;
+                self.wm_hscroll(cid, TB_THUMBPOSITION, pct)
+            }
+            "COMBOBOX" => {
+                let next_idx = if cid == IDC_ENERGYLIST {
+                    (self.pending.active_scheme_index + 1) % self.schemes.len().max(1)
+                } else if matches!(cid, IDC_LIDCLOSE | IDC_POWERBUTTON | IDC_SLEEPBUTTON) {
+                    let cur = match cid {
+                        IDC_LIDCLOSE => self.pending.lid_close_action as usize,
+                        IDC_POWERBUTTON => self.pending.power_button_action as usize,
+                        _ => self.pending.sleep_button_action as usize,
+                    };
+                    (cur + 1) % PowerAction::ALL.len()
+                } else {
+                    // Timeout dropdowns: cycle to next timeout entry
+                    let cur_idx = match cid {
+                        IDC_MONITORACLIST => self.current_scheme().monitor_ac_idx,
+                        IDC_MONITORDCLIST => self.current_scheme().monitor_dc_idx,
+                        IDC_DISKACLIST => self.current_scheme().disk_ac_idx,
+                        IDC_DISKDCLIST => self.current_scheme().disk_dc_idx,
+                        IDC_STANDBYACLIST => self.current_scheme().standby_ac_idx,
+                        IDC_STANDBYDCLIST => self.current_scheme().standby_dc_idx,
+                        IDC_HYBERNACLIST => self.current_scheme().hibernate_ac_idx,
+                        IDC_HYBERNDCLIST => self.current_scheme().hibernate_dc_idx,
+                        _ => 0,
+                    };
+                    (cur_idx + 1) % POWER_TIMEOUT_STRINGS.len().max(1)
+                };
+                self.wm_command(cid, CBN_SELCHANGE, next_idx as isize)
+            }
+            _ => self.wm_command(cid, 0, 0),
+        }
     }
 }
 
@@ -4188,5 +4405,79 @@ mod tests {
         let sheet_frame = cpl.render_rgba32(420, 440);
         assert_eq!(sheet_frame.len(), 420 * 440 * 4);
         assert!(sheet_frame.chunks_exact(4).any(|px| px != XP_DIALOG_BG_RGBA));
+    }
+
+    #[test]
+    fn mouse_clicks_switch_tabs_toggle_hibernate_slider_and_apply() {
+        let mut cpl = PowerCfgCplRecomp::new();
+        cpl.wnd_proc(WM_SIZE, 0, make_lparam(440, 420));
+        let frame_schemes = cpl.render_rgba32(440, 420);
+
+        // Click scheme combobox to cycle power scheme
+        let combo_rect = cpl
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_ENERGYLIST)
+            .unwrap()
+            .rect;
+        let orig_scheme = cpl.pending.active_scheme_index;
+        assert_eq!(
+            cpl.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((combo_rect.x + 12) as i16, (combo_rect.y + 8) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert_ne!(cpl.pending.active_scheme_index, orig_scheme);
+        assert!(cpl.dirty);
+
+        // Click Alarms tab (index 1)
+        let tab1_x = 8 + (PowerTab::PowerSchemes.label().len() as i32 * 6 + 14).max(44) + 10;
+        assert_eq!(
+            cpl.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(tab1_x as i16, 10)),
+            WndProcResult::Handled
+        );
+        assert_eq!(cpl.active_tab, PowerTab::Alarms);
+        let frame_alarms = cpl.render_rgba32(440, 420);
+        assert_ne!(frame_schemes, frame_alarms);
+
+        // Click low battery alarm slider near middle
+        let slider_rect = cpl
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_SLIDER1)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            cpl.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam(
+                    (slider_rect.x + slider_rect.w / 2) as i16,
+                    (slider_rect.y + 6) as i16,
+                ),
+            ),
+            WndProcResult::Handled
+        );
+        assert!(cpl.pending.low_alarm.level_percent >= 40);
+
+        // Click Apply button
+        let (_, _, apply_r) = cpl.sheet_button_rects(440, 420);
+        assert_eq!(
+            cpl.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((apply_r.x + 10) as i16, (apply_r.y + 6) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert!(!cpl.dirty);
+        assert_eq!(
+            cpl.committed.active_scheme_index,
+            cpl.pending.active_scheme_index
+        );
     }
 }

@@ -22,29 +22,31 @@ pub mod shutdown_dlg;
 pub mod winver_dlg;
 
 pub use choose_color_dlg::{
-    compute_choose_color_layout, hsl_to_rgb, render_choose_color_dialog_rgba32, rgb_to_hsl,
-    ChooseColorControlId, ChooseColorDialogState, ChooseColorEvent, ChooseColorKey,
-    ChooseColorLayout, ChooseColorOutcome, BASIC_COLORS_48, CHOOSE_COLOR_DEFAULT_HEIGHT,
-    CHOOSE_COLOR_DEFAULT_WIDTH,
+    compute_choose_color_layout, compute_choose_color_layout_at_dpi, hsl_to_rgb,
+    render_choose_color_dialog_rgba32, rgb_to_hsl, ChooseColorControlId, ChooseColorDialogState,
+    ChooseColorEvent, ChooseColorKey, ChooseColorLayout, ChooseColorOutcome, BASIC_COLORS_48,
+    CHOOSE_COLOR_DEFAULT_HEIGHT, CHOOSE_COLOR_DEFAULT_WIDTH,
 };
 pub use find_replace_dlg::{
-    compute_find_dialog_layout, compute_replace_dialog_layout, render_find_dialog_rgba32,
-    render_replace_dialog_rgba32, FindDialogLayout, FindDialogState, FindReplaceControlId,
-    FindReplaceEvent, FindReplaceKey, FindReplaceOutcome, ReplaceDialogLayout, ReplaceDialogState,
-    FIND_DLG_DEFAULT_HEIGHT, FIND_DLG_DEFAULT_WIDTH, REPLACE_DLG_DEFAULT_HEIGHT,
-    REPLACE_DLG_DEFAULT_WIDTH,
+    compute_find_dialog_layout, compute_find_dialog_layout_at_dpi, compute_replace_dialog_layout,
+    compute_replace_dialog_layout_at_dpi, render_find_dialog_rgba32, render_replace_dialog_rgba32,
+    FindDialogLayout, FindDialogState, FindReplaceControlId, FindReplaceEvent, FindReplaceKey,
+    FindReplaceOutcome, ReplaceDialogLayout, ReplaceDialogState, FIND_DLG_DEFAULT_HEIGHT,
+    FIND_DLG_DEFAULT_WIDTH, REPLACE_DLG_DEFAULT_HEIGHT, REPLACE_DLG_DEFAULT_WIDTH,
 };
 pub use run_dlg::{
-    compute_run_dialog_layout, render_run_dialog_rgba32, BrowseFileEntry, BrowseFilePicker,
-    RunControlId, RunDialogAction, RunDialogEvent, RunDialogLayout, RunDialogOutcome,
-    RunDialogState, RunKey, DEFAULT_RUN_MRU, IDCANCEL, IDD_BROWSE, IDD_COMMAND, IDD_ICON,
-    IDD_PROMPT, IDD_RUN, IDOK, MAX_RUN_MRU, RUN_DLG_BROWSE, RUN_DLG_CANCEL, RUN_DLG_DEFAULT_HEIGHT,
-    RUN_DLG_DEFAULT_WIDTH, RUN_DLG_OK, RUN_DLG_OPEN_LABEL, RUN_DLG_PROMPT, RUN_DLG_TITLE,
+    compute_run_dialog_layout, compute_run_dialog_layout_at_dpi, render_run_dialog_rgba32,
+    BrowseFileEntry, BrowseFilePicker, RunControlId, RunDialogAction, RunDialogEvent,
+    RunDialogLayout, RunDialogOutcome, RunDialogState, RunKey, DEFAULT_RUN_MRU, IDCANCEL,
+    IDD_BROWSE, IDD_COMMAND, IDD_ICON, IDD_PROMPT, IDD_RUN, IDOK, MAX_RUN_MRU, RUN_DLG_BROWSE,
+    RUN_DLG_CANCEL, RUN_DLG_DEFAULT_HEIGHT, RUN_DLG_DEFAULT_WIDTH, RUN_DLG_OK, RUN_DLG_OPEN_LABEL,
+    RUN_DLG_PROMPT, RUN_DLG_TITLE,
 };
 pub use shutdown_dlg::{
-    compute_shutdown_dialog_layout, render_shutdown_dialog_rgba32, ShutDownAction,
-    ShutDownControlId, ShutDownDialogLayout, ShutDownDialogOutcome, ShutDownDialogState,
-    ShutDownEvent, ShutDownKey, SHUTDOWN_DLG_DEFAULT_HEIGHT, SHUTDOWN_DLG_DEFAULT_WIDTH,
+    compute_shutdown_dialog_layout, compute_shutdown_dialog_layout_at_dpi,
+    render_shutdown_dialog_rgba32, ShutDownAction, ShutDownControlId, ShutDownDialogLayout,
+    ShutDownDialogOutcome, ShutDownDialogState, ShutDownEvent, ShutDownKey,
+    SHUTDOWN_DLG_DEFAULT_HEIGHT, SHUTDOWN_DLG_DEFAULT_WIDTH,
 };
 pub use winver_dlg::{
     compute_winver_dialog_layout, format_number_with_commas, format_physical_memory_kb,
@@ -96,6 +98,47 @@ pub const IDYES: u16 = 6;
 pub const IDNO: u16 = 7;
 pub const IDTRYAGAIN: u16 = 10;
 pub const IDCONTINUE: u16 = 11;
+
+// Win32 MapDialogRect base units for 8pt MS Shell Dlg / Tahoma at 96 DPI.
+// 50 DLU width = 75 px, 14 DLU button height = 23 px at 96 DPI.
+pub const DIALOG_BASE_UNIT_X_96: i32 = 6;
+pub const DIALOG_BASE_UNIT_Y_96: i32 = 13;
+pub const DIALOG_BUTTON_WIDTH_DLU: i32 = 50;
+pub const DIALOG_BUTTON_HEIGHT_DLU: i32 = 14;
+
+/// Scales a 96 DPI logical pixel dimension to `dpi` (`96/120/144/192`) using Win32 `MulDiv`.
+#[inline]
+pub const fn scale_px_for_dpi(px_96: i32, dpi: u32) -> i32 {
+    let eff_dpi = if dpi == 0 { 96 } else { dpi } as i64;
+    if px_96 >= 0 {
+        ((px_96 as i64 * eff_dpi + 48) / 96) as i32
+    } else {
+        -((((-px_96) as i64 * eff_dpi + 48) / 96) as i32)
+    }
+}
+
+/// Converts horizontal Dialog Template Units (DLU) to pixels at `dpi` (`MulDiv(dlu * 6, dpi, 4 * 96)`).
+#[inline]
+pub const fn dlu_to_px_x(dlu_x: i32, dpi: u32) -> i32 {
+    let eff_dpi = if dpi == 0 { 96 } else { dpi } as i64;
+    ((dlu_x as i64 * DIALOG_BASE_UNIT_X_96 as i64 * eff_dpi + 192) / 384) as i32
+}
+
+/// Converts vertical Dialog Template Units (DLU) to pixels at `dpi` (`MulDiv(dlu * 13, dpi, 8 * 96)`).
+#[inline]
+pub const fn dlu_to_px_y(dlu_y: i32, dpi: u32) -> i32 {
+    let eff_dpi = if dpi == 0 { 96 } else { dpi } as i64;
+    ((dlu_y as i64 * DIALOG_BASE_UNIT_Y_96 as i64 * eff_dpi + 384) / 768) as i32
+}
+
+/// Returns standard Win32 pushbutton `(width, height)` in pixels for `dpi` (50x14 DLU = 75x23 at 96 DPI).
+#[inline]
+pub const fn dialog_button_size_for_dpi(dpi: u32) -> (i32, i32) {
+    (
+        dlu_to_px_x(DIALOG_BUTTON_WIDTH_DLU, dpi),
+        dlu_to_px_y(DIALOG_BUTTON_HEIGHT_DLU, dpi),
+    )
+}
 
 /// Axis-aligned integer rectangle in client coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -1036,8 +1079,14 @@ impl Canvas {
         } else {
             0
         };
-        let tx = r.x + (r.w - text_w) / 2 + press_offset;
-        let ty = r.y + (r.h - 8) / 2 + press_offset;
+        let tx = (r.x + (r.w - text_w) / 2).max(r.x + 3) + press_offset;
+        let text_h = if has_host_text_renderer() {
+            style.size_px.round() as i32
+        } else {
+            7
+        };
+        let ty = r.y + (r.h - text_h).max(0) / 2 + press_offset;
+        let clip_x = (r.right() - 2).max(r.x).min(self.width as i32);
         if !enabled && era == DialogEra::Classic {
             draw_text_rgba32(
                 &mut self.pixels,
@@ -1052,7 +1101,7 @@ impl Canvas {
                     theme.bevel_light.a,
                 ],
                 style,
-                r.right().min(self.width as i32),
+                clip_x,
             );
             draw_text_rgba32(
                 &mut self.pixels,
@@ -1067,7 +1116,7 @@ impl Canvas {
                     theme.text_disabled.a,
                 ],
                 style,
-                r.right().min(self.width as i32),
+                clip_x,
             );
         } else {
             let fg = if !enabled {
@@ -1085,7 +1134,7 @@ impl Canvas {
                 label,
                 [fg.r, fg.g, fg.b, fg.a],
                 style,
-                r.right().min(self.width as i32),
+                clip_x,
             );
         }
     }
@@ -2072,11 +2121,26 @@ pub fn compute_message_box_layout(
     height: u32,
     state: &MessageBoxState,
 ) -> MessageBoxLayout {
+    compute_message_box_layout_at_dpi(width, height, state, 96)
+}
+
+/// Computes `MessageBoxW` client-space layout scaled to `dpi` (`96/120/144/192`).
+pub fn compute_message_box_layout_at_dpi(
+    width: u32,
+    height: u32,
+    state: &MessageBoxState,
+    dpi: u32,
+) -> MessageBoxLayout {
     let w = width as i32;
     let h = height as i32;
     let client_rect = Rect::new(0, 0, w, h);
 
-    let footer_h = 42i32.min(h / 2);
+    let (btn_w, btn_h) = dialog_button_size_for_dpi(dpi);
+    let btn_gap = scale_px_for_dpi(8, dpi).max(4);
+    let pad_x = scale_px_for_dpi(18, dpi);
+    let pad_top = scale_px_for_dpi(18, dpi);
+    let icon_sz = scale_px_for_dpi(32, dpi);
+    let footer_h = scale_px_for_dpi(42, dpi).max(btn_h + 12).min(h / 2);
     let footer_y = (h - footer_h).max(0);
     let body_rect = Rect::new(0, 0, w, footer_y);
     let footer_rect = Rect::new(0, footer_y, w, h - footer_y);
@@ -2086,30 +2150,39 @@ pub fn compute_message_box_layout(
     };
 
     let icon_rect = if state.icon != MessageBoxIcon::None {
-        Some(Rect::new(18, 18, 32, 32))
+        Some(Rect::new(pad_x, pad_top, icon_sz, icon_sz))
     } else {
         None
     };
 
-    let text_x = if icon_rect.is_some() { 64 } else { 18 };
-    let text_y = if icon_rect.is_some() { 22 } else { 18 };
+    let text_x = if icon_rect.is_some() {
+        pad_x + icon_sz + scale_px_for_dpi(14, dpi)
+    } else {
+        pad_x
+    };
+    let text_y = if icon_rect.is_some() {
+        scale_px_for_dpi(22, dpi)
+    } else {
+        pad_top
+    };
     let text_rect = Rect::new(
         text_x,
         text_y,
-        (w - text_x - 18).max(40),
-        (footer_y - text_y - 10).max(16),
+        (w - text_x - pad_x).max(40),
+        (footer_y - text_y - scale_px_for_dpi(10, dpi)).max(16),
     );
 
     let defs = state.buttons.button_defs();
-    let btn_w = 75i32;
-    let btn_h = 23i32;
-    let btn_gap = 8i32;
     let total_btn_w =
         (defs.len() as i32) * btn_w + (defs.len().saturating_sub(1) as i32) * btn_gap;
+    let margin_x = scale_px_for_dpi(12, dpi);
+    let right_margin = scale_px_for_dpi(14, dpi);
     let start_x = match state.era {
         // Classic & XP center buttons in MessageBoxW; Vista/Win7/Win10/Win11 right-align them.
-        DialogEra::Classic | DialogEra::Xp => ((w - total_btn_w) / 2).max(12),
-        DialogEra::Win7 | DialogEra::Win10 | DialogEra::Win11 => (w - 14 - total_btn_w).max(12),
+        DialogEra::Classic | DialogEra::Xp => ((w - total_btn_w) / 2).max(margin_x),
+        DialogEra::Win7 | DialogEra::Win10 | DialogEra::Win11 => {
+            (w - right_margin - total_btn_w).max(margin_x)
+        }
     };
     let btn_y = footer_y + (footer_h - btn_h) / 2;
 
@@ -3613,5 +3686,144 @@ mod tests {
                 assert_ne!(frames[i], frames[j]);
             }
         }
+    }
+
+    #[test]
+    fn dlu_to_pixel_and_dpi_scaling_across_96_120_144_192() {
+        // 50x14 DLU standard Win32 pushbutton = 75x23 px at 96 DPI.
+        assert_eq!(dialog_button_size_for_dpi(96), (75, 23));
+        assert_eq!(dialog_button_size_for_dpi(120), (94, 28));
+        assert_eq!(dialog_button_size_for_dpi(144), (113, 34));
+        assert_eq!(dialog_button_size_for_dpi(192), (150, 46));
+
+        // Verify all common dialogs scale cleanly at 96/120/144/192 DPI without overlap.
+        for dpi in [96u32, 120, 144, 192] {
+            let sw = |w96: u32| scale_px_for_dpi(w96 as i32, dpi) as u32;
+
+            // Find dialog: Up/Down radios stay strictly inside Direction group box, buttons aligned.
+            let fl = compute_find_dialog_layout_at_dpi(
+                sw(FIND_DLG_DEFAULT_WIDTH),
+                sw(FIND_DLG_DEFAULT_HEIGHT),
+                dpi,
+            );
+            assert!(fl.dir_up_rect.x > fl.direction_group_rect.x);
+            assert!(fl.dir_down_rect.right() < fl.direction_group_rect.right());
+            assert!(!fl.dir_up_rect.intersects(fl.dir_down_rect));
+            assert!(!fl.find_label_rect.intersects(fl.find_edit_rect));
+            assert!(!fl.find_edit_rect.intersects(fl.find_next_btn_rect));
+            assert_eq!(fl.find_next_btn_rect.x, fl.cancel_btn_rect.x);
+            assert_eq!(fl.find_next_btn_rect.h, dlu_to_px_y(14, dpi));
+            assert!(!fl.find_next_btn_rect.intersects(fl.cancel_btn_rect));
+
+            // Replace dialog: "Replace with:" label does not clip or intersect edit box.
+            let rl = compute_replace_dialog_layout_at_dpi(
+                sw(REPLACE_DLG_DEFAULT_WIDTH),
+                sw(REPLACE_DLG_DEFAULT_HEIGHT),
+                dpi,
+            );
+            assert!(!rl.find_label_rect.intersects(rl.find_edit_rect));
+            assert!(!rl.replace_label_rect.intersects(rl.replace_edit_rect));
+            assert!(!rl.find_edit_rect.intersects(rl.find_next_btn_rect));
+            assert_eq!(rl.find_next_btn_rect.x, rl.replace_btn_rect.x);
+            assert_eq!(rl.replace_btn_rect.x, rl.replace_all_btn_rect.x);
+            assert_eq!(rl.replace_all_btn_rect.x, rl.cancel_btn_rect.x);
+            assert!(!rl.find_next_btn_rect.intersects(rl.replace_btn_rect));
+            assert!(!rl.replace_btn_rect.intersects(rl.replace_all_btn_rect));
+            assert!(!rl.replace_all_btn_rect.intersects(rl.cancel_btn_rect));
+
+            // ChooseColor dialog: OK / Cancel / Add Custom share baseline & height with no overlap.
+            let cl = compute_choose_color_layout_at_dpi(
+                sw(CHOOSE_COLOR_DEFAULT_WIDTH),
+                sw(CHOOSE_COLOR_DEFAULT_HEIGHT),
+                dpi,
+            );
+            assert_eq!(cl.ok_btn_rect.y, cl.cancel_btn_rect.y);
+            assert_eq!(cl.cancel_btn_rect.y, cl.add_custom_btn_rect.y);
+            assert_eq!(cl.ok_btn_rect.h, dlu_to_px_y(14, dpi));
+            assert!(!cl.ok_btn_rect.intersects(cl.cancel_btn_rect));
+            assert!(!cl.cancel_btn_rect.intersects(cl.add_custom_btn_rect));
+            assert!(!cl.spectrum_rect.intersects(cl.lum_bar_rect));
+            assert!(!cl.preview_rect.intersects(cl.add_custom_btn_rect));
+
+            // Run dialog: OK / Cancel / Browse aligned with zero overlap.
+            let run_st = RunDialogState::new(DialogEra::Win7);
+            let run_l = compute_run_dialog_layout_at_dpi(
+                sw(RUN_DLG_DEFAULT_WIDTH),
+                sw(RUN_DLG_DEFAULT_HEIGHT),
+                &run_st,
+                dpi,
+            );
+            assert_eq!(run_l.ok_btn_rect.y, run_l.cancel_btn_rect.y);
+            assert_eq!(run_l.cancel_btn_rect.y, run_l.browse_btn_rect.y);
+            assert!(!run_l.ok_btn_rect.intersects(run_l.cancel_btn_rect));
+            assert!(!run_l.cancel_btn_rect.intersects(run_l.browse_btn_rect));
+            assert!(!run_l.open_label_rect.intersects(run_l.combo_rect));
+
+            // ShutDown dialog: OK / Cancel / Help aligned with zero overlap.
+            let sd_st = ShutDownDialogState::new(WindowsEdition::Win7);
+            let sd_l = compute_shutdown_dialog_layout_at_dpi(
+                sw(SHUTDOWN_DLG_DEFAULT_WIDTH),
+                sw(SHUTDOWN_DLG_DEFAULT_HEIGHT),
+                &sd_st,
+                dpi,
+            );
+            assert_eq!(sd_l.ok_btn_rect.y, sd_l.cancel_btn_rect.y);
+            assert_eq!(sd_l.cancel_btn_rect.y, sd_l.help_btn_rect.y);
+            assert_eq!(sd_l.ok_btn_rect.h, dlu_to_px_y(14, dpi));
+            assert!(!sd_l.ok_btn_rect.intersects(sd_l.cancel_btn_rect));
+            assert!(!sd_l.cancel_btn_rect.intersects(sd_l.help_btn_rect));
+
+            // MessageBoxW: Yes / No / Cancel aligned with zero overlap.
+            let mb_st = MessageBoxState::new(
+                DialogEra::Win7,
+                "Save changes to Untitled?",
+                "Notepad",
+                MB_YESNOCANCEL | MB_ICONWARNING,
+            );
+            let mb_l = compute_message_box_layout_at_dpi(sw(360), sw(150), &mb_st, dpi);
+            assert_eq!(mb_l.buttons.len(), 3);
+            assert_eq!(mb_l.buttons[0].rect.y, mb_l.buttons[1].rect.y);
+            assert_eq!(mb_l.buttons[1].rect.y, mb_l.buttons[2].rect.y);
+            assert_eq!(mb_l.buttons[0].rect.h, dlu_to_px_y(14, dpi));
+            assert!(!mb_l.buttons[0].rect.intersects(mb_l.buttons[1].rect));
+            assert!(!mb_l.buttons[1].rect.intersects(mb_l.buttons[2].rect));
+        }
+    }
+
+    #[test]
+    fn dotted_focus_rectangles_render_on_focused_controls() {
+        // ChooseColor focused swatch differs from unfocused swatch.
+        let mut cc_unfocused = ChooseColorDialogState::new(DialogEra::Classic, BASIC_COLORS_48[0]);
+        cc_unfocused.focused_control = ChooseColorControlId::OkButton;
+        let mut cc_focused = cc_unfocused.clone();
+        cc_focused.focused_control = ChooseColorControlId::BasicSwatch(3);
+        let buf_a = render_choose_color_dialog_rgba32(
+            &cc_unfocused,
+            CHOOSE_COLOR_DEFAULT_WIDTH,
+            CHOOSE_COLOR_DEFAULT_HEIGHT,
+        );
+        let buf_b = render_choose_color_dialog_rgba32(
+            &cc_focused,
+            CHOOSE_COLOR_DEFAULT_WIDTH,
+            CHOOSE_COLOR_DEFAULT_HEIGHT,
+        );
+        assert_ne!(buf_a, buf_b, "Focused ChooseColor swatch must draw dotted focus rect");
+
+        // ShutDown Classic combobox draws dotted focus rect when focused.
+        let mut sd_combo = ShutDownDialogState::new(WindowsEdition::Win2000);
+        sd_combo.focused_control = ShutDownControlId::ActionCombo;
+        let mut sd_ok = sd_combo.clone();
+        sd_ok.focused_control = ShutDownControlId::OkButton;
+        let s_a = render_shutdown_dialog_rgba32(
+            &sd_combo,
+            SHUTDOWN_DLG_DEFAULT_WIDTH,
+            SHUTDOWN_DLG_DEFAULT_HEIGHT,
+        );
+        let s_b = render_shutdown_dialog_rgba32(
+            &sd_ok,
+            SHUTDOWN_DLG_DEFAULT_WIDTH,
+            SHUTDOWN_DLG_DEFAULT_HEIGHT,
+        );
+        assert_ne!(s_a, s_b, "Focused ShutDown ActionCombo must draw dotted focus rect");
     }
 }

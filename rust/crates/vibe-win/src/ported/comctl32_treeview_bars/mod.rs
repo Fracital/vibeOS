@@ -295,6 +295,23 @@ impl ScrollbarEra {
             },
         }
     }
+
+    /// Returns DPI-scaled scrollbar metrics for this era (`dpi` in e.g. 96, 120, 144, 192).
+    pub const fn metrics_for_dpi(self, dpi: u32) -> ScrollbarMetrics {
+        self.metrics().scaled_for_dpi(dpi)
+    }
+}
+
+/// Scales a 96 DPI pixel metric to `dpi` using Win32 `MulDiv(px, dpi, 96)` rounding.
+#[inline]
+pub const fn scale_scrollbar_px_for_dpi(px_96: i32, dpi: u32) -> i32 {
+    let eff_dpi = if dpi == 0 { 96 } else { dpi } as i64;
+    let scaled = (px_96 as i64 * eff_dpi + 48) / 96;
+    if px_96 > 0 && scaled < 1 {
+        1
+    } else {
+        scaled as i32
+    }
 }
 
 /// Exact 96 DPI scrollbar metrics for a [`ScrollbarEra`].
@@ -305,6 +322,22 @@ pub struct ScrollbarMetrics {
     pub min_thumb_length: i32,
     pub collapsed_pill_thickness: i32,
     pub expanded_pill_thickness: i32,
+}
+
+impl ScrollbarMetrics {
+    /// Scales all scrollbar metrics from 96 DPI to `dpi` (`96/120/144/192`).
+    pub const fn scaled_for_dpi(self, dpi: u32) -> Self {
+        if dpi == 0 || dpi == 96 {
+            return self;
+        }
+        Self {
+            bar_thickness: scale_scrollbar_px_for_dpi(self.bar_thickness, dpi),
+            arrow_length: scale_scrollbar_px_for_dpi(self.arrow_length, dpi),
+            min_thumb_length: scale_scrollbar_px_for_dpi(self.min_thumb_length, dpi),
+            collapsed_pill_thickness: scale_scrollbar_px_for_dpi(self.collapsed_pill_thickness, dpi),
+            expanded_pill_thickness: scale_scrollbar_px_for_dpi(self.expanded_pill_thickness, dpi),
+        }
+    }
 }
 
 /// Scrollbar orientation (`SB_VERT` / `SB_HORZ`).
@@ -776,9 +809,14 @@ impl ScrollbarState {
         self.pos.clamp(self.min, max_pos)
     }
 
-    /// Computes exact arrow, track, and thumb rectangles for the current era and state.
+    /// Computes exact arrow, track, and thumb rectangles for the current era and state at 96 DPI.
     pub fn compute_layout(&self) -> ScrollbarLayout {
-        let metrics = self.era.metrics();
+        self.compute_layout_for_dpi(96)
+    }
+
+    /// Computes exact arrow, track, and thumb rectangles scaled to `dpi` (`96/120/144/192`).
+    pub fn compute_layout_for_dpi(&self, dpi: u32) -> ScrollbarLayout {
+        let metrics = self.era.metrics_for_dpi(dpi);
         let bar = self.rect;
         let (length, cross) = match self.orientation {
             ScrollbarOrientation::Vertical => (bar.height().max(0), bar.width().max(0)),
@@ -794,8 +832,8 @@ impl ScrollbarState {
         let arrow_len = if show_arrows {
             metrics.arrow_length.min(length / 2)
         } else if self.era == ScrollbarEra::Win11Pill {
-            // Reserve 2px end padding when collapsed so the thin pill floats cleanly.
-            2.min(length / 2)
+            // Reserve 2px (scaled) end padding when collapsed so the thin pill floats cleanly.
+            scale_scrollbar_px_for_dpi(2, dpi).min(length / 2)
         } else {
             0
         };
@@ -2235,5 +2273,116 @@ mod scrollbar_tests {
             }
         }
         assert!(dark_pixels > 15, "Expected rendered text pixels via text_render");
+    }
+
+    #[test]
+    fn scrollbar_era_widths_and_dpi_scaling_96_120_144_192() {
+        assert_eq!(ScrollbarEra::Classic.metrics().bar_thickness, 16);
+        assert_eq!(ScrollbarEra::Classic.metrics().arrow_length, 16);
+        assert_eq!(ScrollbarEra::XpLuna.metrics().bar_thickness, 17);
+        assert_eq!(ScrollbarEra::Win7Aero.metrics().bar_thickness, 17);
+        assert_eq!(ScrollbarEra::Win10Flat.metrics().bar_thickness, 17);
+        assert_eq!(ScrollbarEra::Win11Pill.metrics().bar_thickness, 12);
+
+        // Classic 16px at 96 -> 20px at 120 -> 24px at 144 -> 32px at 192.
+        let classic_expected = [(96, 16), (120, 20), (144, 24), (192, 32)];
+        for (dpi, expected) in classic_expected {
+            let m = ScrollbarEra::Classic.metrics_for_dpi(dpi);
+            assert_eq!(m.bar_thickness, expected);
+            assert_eq!(m.arrow_length, expected);
+            let st = ScrollbarState::new(
+                ScrollbarOrientation::Vertical,
+                ScrollbarEra::Classic,
+                Rect::new(0, 0, expected, 240),
+                0,
+                200,
+                40,
+                0,
+            );
+            let layout = st.compute_layout_for_dpi(dpi);
+            assert_eq!(layout.arrow_start.width(), expected);
+            assert_eq!(layout.arrow_start.height(), expected);
+            assert_eq!(layout.arrow_end.width(), expected);
+            assert_eq!(layout.arrow_end.height(), expected);
+        }
+
+        // XP/Win7/Win10 17px at 96 -> 21px at 120 -> 26px at 144 -> 34px at 192.
+        let modern_expected = [(96, 17), (120, 21), (144, 26), (192, 34)];
+        for era in [
+            ScrollbarEra::XpLuna,
+            ScrollbarEra::Win7Aero,
+            ScrollbarEra::Win10Flat,
+        ] {
+            for (dpi, expected) in modern_expected {
+                let m = era.metrics_for_dpi(dpi);
+                assert_eq!(m.bar_thickness, expected);
+                assert_eq!(m.arrow_length, expected);
+                assert_eq!(m.min_thumb_length, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn long_document_enforces_minimum_thumb_size_without_collapse() {
+        let eras = [
+            ScrollbarEra::Classic,
+            ScrollbarEra::XpLuna,
+            ScrollbarEra::Win7Aero,
+            ScrollbarEra::Win10Flat,
+            ScrollbarEra::Win11Pill,
+        ];
+        for era in eras {
+            for dpi in [96u32, 120, 144, 192] {
+                let m = era.metrics_for_dpi(dpi);
+                let mut st = ScrollbarState::new(
+                    ScrollbarOrientation::Vertical,
+                    era,
+                    Rect::new(0, 0, m.bar_thickness, 400),
+                    0,
+                    1_000_000,
+                    10,
+                    500_000,
+                );
+                let layout = st.compute_layout_for_dpi(dpi);
+                assert_eq!(
+                    layout.thumb_rect.height(),
+                    m.min_thumb_length,
+                    "Thumb collapsed on long document for {:?} at {} DPI",
+                    era,
+                    dpi
+                );
+                assert!(layout.thumb_rect.top >= layout.track_rect.top);
+                assert!(layout.thumb_rect.bottom <= layout.track_rect.bottom);
+
+                // Verify top and bottom endpoints reach track edges cleanly.
+                st.pos = 0;
+                let top_layout = st.compute_layout_for_dpi(dpi);
+                assert_eq!(top_layout.thumb_rect.top, top_layout.track_rect.top);
+
+                st.pos = 1_000_000;
+                let bot_layout = st.compute_layout_for_dpi(dpi);
+                assert_eq!(bot_layout.thumb_rect.bottom, bot_layout.track_rect.bottom);
+            }
+        }
+    }
+
+    #[test]
+    fn classic_pressed_arrow_renders_flat_sunken_bevel() {
+        let mut state = ScrollbarState::new(
+            ScrollbarOrientation::Vertical,
+            ScrollbarEra::Classic,
+            Rect::new(0, 0, 16, 120),
+            0,
+            100,
+            25,
+            10,
+        );
+        state.pressed_part = ScrollbarHitPart::LineUpOrLeft;
+        let mut buf = vec![0u8; 16 * 120 * 4];
+        render_scrollbar_rgba32(&state, &mut buf, 16, 120);
+
+        // Pressed classic arrow uses flat 1px dark shadow (#808080) border instead of raised bevel.
+        assert_eq!(pixel_at(&buf, 16, 0, 0), [0x80, 0x80, 0x80, 0xFF]);
+        assert_eq!(pixel_at(&buf, 16, 15, 15), [0x80, 0x80, 0x80, 0xFF]);
     }
 }

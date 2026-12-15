@@ -131,6 +131,7 @@ pub const WM_NOTIFY: u32 = 0x004E;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_HSCROLL: u32 = 0x0114;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 
 // Win32 Control Notification codes
@@ -2047,6 +2048,11 @@ impl MainCplRecomp {
                 let h = ((lparam as usize >> 16) & 0xFFFF) as i16 as i32;
                 self.wm_size(w, h)
             }
+            WM_LBUTTONDOWN => {
+                let x = (lparam as u32 & 0xFFFF) as i16 as i32;
+                let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_lbuttondown(x, y)
+            }
             WM_LBUTTONDBLCLK => {
                 let control_id = wparam as u32;
                 if self.active_dialog == MainCplActiveDialog::Buttons
@@ -2447,35 +2453,461 @@ impl MainCplRecomp {
         WndProcResult::Handled
     }
 
+    fn is_modal_dialog(&self) -> bool {
+        matches!(
+            self.active_dialog,
+            MainCplActiveDialog::SaveScheme | MainCplActiveDialog::ClickLockSettings
+        )
+    }
+
+    fn page_origin(&self) -> (i32, i32) {
+        if self.is_modal_dialog() || self.active_dialog == MainCplActiveDialog::PropertySheet {
+            return (0, 0);
+        }
+        if let Some(tab) = self
+            .sheet_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_PROPSHEET_TAB)
+        {
+            (tab.rect.x + 4, tab.rect.y + 22)
+        } else {
+            (10, 28)
+        }
+    }
+
+    /// Handles left mouse clicks on PropertySheet tabs, OK/Cancel/Apply, and active page controls.
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32) -> WndProcResult {
+        if !self.is_modal_dialog() {
+            // 1. PropertySheet tab strip hit-test
+            if let Some(tab_ctrl) = self
+                .sheet_tree
+                .children
+                .iter()
+                .find(|c| c.control_id == IDC_PROPSHEET_TAB && c.visible)
+            {
+                let r = tab_ctrl.rect;
+                let tab_w = (r.w / 5).max(40);
+                for (idx, tab) in MouseTab::ALL.iter().enumerate() {
+                    let tr = PxRect {
+                        x: r.x + (idx as i32) * tab_w,
+                        y: r.y,
+                        w: tab_w - 2,
+                        h: 20,
+                    };
+                    if tr.contains(x, y) {
+                        self.select_tab(*tab);
+                        return WndProcResult::Handled;
+                    }
+                }
+            }
+
+            // 2. PropertySheet bottom OK / Cancel / Apply buttons
+            let sheet_hit = self
+                .sheet_tree
+                .children
+                .iter()
+                .rev()
+                .find(|c| {
+                    c.visible
+                        && c.enabled
+                        && c.control_id != IDC_PROPSHEET_TAB
+                        && c.rect.contains(x, y)
+                })
+                .map(|c| c.control_id);
+            if let Some(cid) = sheet_hit {
+                return self.wm_command(cid as usize, 0);
+            }
+        }
+
+        // 3. Active tab page or modal dialog controls
+        let (ox, oy) = self.page_origin();
+        let px = x - ox;
+        let py = y - oy;
+
+        let hit = self
+            .dialog_tree
+            .children
+            .iter()
+            .rev()
+            .find(|c| {
+                if !c.visible || !c.enabled {
+                    return false;
+                }
+                if c.class_name == "BUTTON" && (c.style & 0x000F) == BS_GROUPBOX {
+                    return false;
+                }
+                if c.class_name == "STATIC" && c.control_id != IDC_IMAGE_DOUBLE_CLICK_SPEED {
+                    return false;
+                }
+                let rect = if c.class_name == "COMBOBOX" {
+                    PxRect {
+                        x: c.rect.x,
+                        y: c.rect.y,
+                        w: c.rect.w,
+                        h: 20,
+                    }
+                } else {
+                    c.rect
+                };
+                rect.contains(px, py)
+            })
+            .map(|c| (c.control_id, c.class_name, c.rect));
+
+        let Some((cid, class_name, rect)) = hit else {
+            return WndProcResult::Unhandled;
+        };
+
+        match class_name {
+            "MSCTLS_TRACKBAR32" => {
+                let (min_v, max_v) = match cid {
+                    IDC_SLIDER_DOUBLE_CLICK_SPEED => (0u32, 10u32),
+                    IDC_SLIDER_MOUSE_SPEED => (1u32, 20u32),
+                    IDC_SLIDER_POINTER_TRAIL => (2u32, 7u32),
+                    IDC_SLIDER_CLICK_LOCK => (200u32, 2200u32),
+                    _ => (0u32, 10u32),
+                };
+                let usable = (rect.w - 14).max(1);
+                let rel = (px - (rect.x + 7)).clamp(0, usable) as u32;
+                let pos = min_v + (rel * (max_v - min_v) + (usable as u32) / 2) / (usable as u32);
+                self.wm_hscroll(cid, TB_THUMBPOSITION, pos as u16)
+            }
+            "COMBOBOX" if cid == IDC_COMBO_CURSOR_SCHEME => {
+                let next = if self.schemes.is_empty() {
+                    0
+                } else {
+                    (self.pending.selected_scheme_index + 1) % self.schemes.len()
+                };
+                let wp = ((CBN_SELCHANGE as usize) << 16) | (cid as usize);
+                self.wm_command(wp, next as isize)
+            }
+            "LISTBOX" if cid == IDC_LISTBOX_CURSOR => {
+                let row = ((py - (rect.y + 2)).max(0) / 16) as usize;
+                let clamped = row.min(CURSOR_ROLE_COUNT.saturating_sub(1));
+                let wp = ((LBN_SELCHANGE as usize) << 16) | (cid as usize);
+                self.wm_command(wp, clamped as isize)
+            }
+            "SysListView32" if cid == IDC_HW_DEVICES_LIST => {
+                let header_h = 18;
+                let row = ((py - (rect.y + 1 + header_h)).max(0) / 16) as usize;
+                if row < self.devices.len() {
+                    self.wm_notify(IDC_HW_DEVICES_LIST, LVN_ITEMCHANGED, row as i32)
+                } else {
+                    WndProcResult::Handled
+                }
+            }
+            _ => {
+                let wp = ((BN_CLICKED as usize) << 16) | (cid as usize);
+                self.wm_command(wp, 0)
+            }
+        }
+    }
+
     /// Renders the active `main.cpl` dialog and its live Win32 controls to an RGBA32 framebuffer.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
-        let mut buf = self
-            .dialog_tree
-            .render_rgba32(width, height, XP_DIALOG_BG_RGBA);
         let w = width as usize;
         let h = height as usize;
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; w * h * 4];
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&XP_DIALOG_BG_RGBA);
+        }
+
+        // Draw PropertySheet host frame (tabs + white face + OK/Cancel/Apply) on tab pages
+        if !self.is_modal_dialog() {
+            for c in &self.sheet_tree.children {
+                if !c.visible {
+                    continue;
+                }
+                if c.control_id == IDC_PROPSHEET_TAB {
+                    let body = PxRect {
+                        x: c.rect.x,
+                        y: c.rect.y + 20,
+                        w: c.rect.w,
+                        h: (c.rect.h - 20).max(1),
+                    };
+                    fill_rect(&mut buf, w, h, body, [0xFF, 0xFF, 0xFF, 0xFF]);
+                    draw_border(&mut buf, w, h, body, [0x91, 0x9B, 0x9C, 0xFF]);
+                    self.render_tab_strip(&mut buf, w, h, c.rect);
+                } else if c.class_name == "BUTTON" {
+                    self.render_push_button(&mut buf, w, h, c.rect, &c.text, c.enabled);
+                }
+            }
+        }
+
+        if self.active_dialog == MainCplActiveDialog::PropertySheet {
+            return buf;
+        }
+
+        let (ox, oy) = self.page_origin();
+        let page_bg = if self.is_modal_dialog() {
+            XP_DIALOG_BG_RGBA
+        } else {
+            [0xFF, 0xFF, 0xFF, 0xFF]
+        };
 
         for c in &self.dialog_tree.children {
             if !c.visible {
                 continue;
             }
+            let r = PxRect {
+                x: c.rect.x + ox,
+                y: c.rect.y + oy,
+                w: c.rect.w,
+                h: c.rect.h,
+            };
             match c.class_name {
-                "MSCTLS_TRACKBAR32" => self.render_trackbar(&mut buf, w, h, c.control_id, c.rect),
-                "COMBOBOX" => self.render_combobox(&mut buf, w, h, c.rect, &c.text),
+                "BUTTON" => {
+                    let kind = c.style & 0x000F;
+                    if kind == BS_GROUPBOX {
+                        self.render_groupbox(&mut buf, w, h, r, &c.text, page_bg);
+                    } else if kind == BS_CHECKBOX {
+                        self.render_checkbox(&mut buf, w, h, r, &c.text, c.checked, c.enabled);
+                    } else if kind == BS_RADIOBUTTON {
+                        self.render_radio(&mut buf, w, h, r, &c.text, c.checked, c.enabled);
+                    } else {
+                        self.render_push_button(&mut buf, w, h, r, &c.text, c.enabled);
+                    }
+                }
+                "STATIC" => {
+                    if c.control_id == IDC_IMAGE_DOUBLE_CLICK_SPEED {
+                        let bg = if self.test_folder_open {
+                            [0xFD, 0xE7, 0x8F, 0xFF]
+                        } else {
+                            [0xEC, 0xE9, 0xD8, 0xFF]
+                        };
+                        fill_rect(&mut buf, w, h, r, bg);
+                        draw_border(&mut buf, w, h, r, [0x7F, 0x9D, 0xB9, 0xFF]);
+                        let lbl = if self.test_folder_open { "Open" } else { "Closed" };
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            r.x + 4,
+                            r.y + (r.h / 2 - 5).max(2),
+                            lbl,
+                            [0x00, 0x00, 0x00, 0xFF],
+                            TextStyle::regular(11.0),
+                            r.x + r.w - 2,
+                        );
+                    } else if !c.text.is_empty() {
+                        let clean = c.text.replace('&', "");
+                        let col = if c.enabled {
+                            [0x00, 0x00, 0x00, 0xFF]
+                        } else {
+                            [0x80, 0x80, 0x80, 0xFF]
+                        };
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            r.x,
+                            r.y + 1,
+                            &clean,
+                            col,
+                            TextStyle::regular(11.0),
+                            r.x + r.w,
+                        );
+                    }
+                }
+                "EDIT" => {
+                    fill_rect(&mut buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
+                    draw_border(&mut buf, w, h, r, [0x7F, 0x9D, 0xB9, 0xFF]);
+                    if !c.text.is_empty() {
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            r.x + 4,
+                            r.y + 3,
+                            &c.text,
+                            [0x00, 0x00, 0x00, 0xFF],
+                            TextStyle::regular(11.0),
+                            r.x + r.w - 4,
+                        );
+                    }
+                }
+                "MSCTLS_TRACKBAR32" => self.render_trackbar(&mut buf, w, h, c.control_id, r),
+                "COMBOBOX" => self.render_combobox(&mut buf, w, h, r, &c.text),
                 "LISTBOX" if c.control_id == IDC_LISTBOX_CURSOR => {
-                    self.render_cursor_listbox(&mut buf, w, h, c.rect);
+                    self.render_cursor_listbox(&mut buf, w, h, r);
                 }
                 "SysListView32" if c.control_id == IDC_HW_DEVICES_LIST => {
-                    self.render_hardware_listview(&mut buf, w, h, c.rect);
+                    self.render_hardware_listview(&mut buf, w, h, r);
                 }
                 "SysTabControl32" if c.control_id == IDC_PROPSHEET_TAB => {
-                    self.render_tab_strip(&mut buf, w, h, c.rect);
+                    self.render_tab_strip(&mut buf, w, h, r);
                 }
                 _ => {}
             }
         }
 
         buf
+    }
+
+    fn render_push_button(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        r: PxRect,
+        text: &str,
+        enabled: bool,
+    ) {
+        fill_rect(buf, w, h, r, [0xE4, 0xE1, 0xD5, 0xFF]);
+        draw_border(buf, w, h, r, [0x70, 0x70, 0x70, 0xFF]);
+        let clean = text.replace('&', "");
+        let tx = r.x + ((r.w - (clean.len() as i32 * 6)) / 2).max(3);
+        let ty = r.y + ((r.h - 11) / 2).max(1);
+        let fg = if enabled {
+            [0x00, 0x00, 0x00, 0xFF]
+        } else {
+            [0x88, 0x84, 0x7C, 0xFF]
+        };
+        draw_text_rgba32(buf, w, tx, ty, &clean, fg, TextStyle::regular(11.0), r.x + r.w - 2);
+    }
+
+    fn render_groupbox(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        r: PxRect,
+        text: &str,
+        bg: [u8; 4],
+    ) {
+        let frame = PxRect {
+            x: r.x,
+            y: r.y + 6,
+            w: r.w,
+            h: (r.h - 6).max(2),
+        };
+        draw_border(buf, w, h, frame, [0xD0, 0xCE, 0xBF, 0xFF]);
+        let clean = text.replace('&', "");
+        if !clean.is_empty() {
+            let lbl_w = (clean.len() as i32 * 6 + 8).min(r.w - 12).max(12);
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: r.x + 8,
+                    y: r.y,
+                    w: lbl_w,
+                    h: 12,
+                },
+                bg,
+            );
+            draw_text_rgba32(
+                buf,
+                w,
+                r.x + 11,
+                r.y,
+                &clean,
+                [0x00, 0x46, 0xD5, 0xFF],
+                TextStyle::regular(11.0),
+                r.x + r.w - 4,
+            );
+        }
+    }
+
+    fn render_checkbox(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        r: PxRect,
+        text: &str,
+        checked: bool,
+        enabled: bool,
+    ) {
+        let bx = PxRect {
+            x: r.x,
+            y: r.y + 1,
+            w: 13,
+            h: 13,
+        };
+        fill_rect(buf, w, h, bx, [0xFF, 0xFF, 0xFF, 0xFF]);
+        draw_border(buf, w, h, bx, [0x1C, 0x51, 0x80, 0xFF]);
+        if checked {
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: bx.x + 3,
+                    y: bx.y + 3,
+                    w: 7,
+                    h: 7,
+                },
+                [0x21, 0xA1, 0x21, 0xFF],
+            );
+        }
+        let clean = text.replace('&', "");
+        let fg = if enabled {
+            [0x00, 0x00, 0x00, 0xFF]
+        } else {
+            [0x80, 0x80, 0x80, 0xFF]
+        };
+        draw_text_rgba32(
+            buf,
+            w,
+            r.x + 18,
+            r.y + 1,
+            &clean,
+            fg,
+            TextStyle::regular(11.0),
+            r.x + r.w,
+        );
+    }
+
+    fn render_radio(
+        &self,
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        r: PxRect,
+        text: &str,
+        checked: bool,
+        enabled: bool,
+    ) {
+        let bx = PxRect {
+            x: r.x,
+            y: r.y + 1,
+            w: 12,
+            h: 12,
+        };
+        fill_rect(buf, w, h, bx, [0xFF, 0xFF, 0xFF, 0xFF]);
+        draw_border(buf, w, h, bx, [0x1C, 0x51, 0x80, 0xFF]);
+        if checked {
+            fill_rect(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: bx.x + 3,
+                    y: bx.y + 3,
+                    w: 6,
+                    h: 6,
+                },
+                [0x21, 0xA1, 0x21, 0xFF],
+            );
+        }
+        let clean = text.replace('&', "");
+        let fg = if enabled {
+            [0x00, 0x00, 0x00, 0xFF]
+        } else {
+            [0x80, 0x80, 0x80, 0xFF]
+        };
+        draw_text_rgba32(
+            buf,
+            w,
+            r.x + 17,
+            r.y + 1,
+            &clean,
+            fg,
+            TextStyle::regular(11.0),
+            r.x + r.w,
+        );
     }
 
     fn render_trackbar(&self, buf: &mut [u8], w: usize, h: usize, control_id: u32, r: PxRect) {
@@ -3168,5 +3600,114 @@ mod tests {
         let sheet_frame = cpl.render_rgba32(420, 460);
         assert_eq!(sheet_frame.len(), 420 * 460 * 4);
         assert!(sheet_frame.chunks_exact(4).any(|px| px != XP_DIALOG_BG_RGBA));
+    }
+
+    #[test]
+    fn mouse_clicks_switch_tabs_toggle_controls_and_apply() {
+        let mut cpl = MainCplRecomp::new();
+        cpl.wnd_proc(WM_SIZE, 0, make_lparam(420, 460));
+        let frame_buttons = cpl.render_rgba32(420, 460);
+
+        // Click swap mouse buttons checkbox on Buttons tab
+        let (ox, oy) = cpl.page_origin();
+        let swap_rect = cpl
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_SWAP_MOUSE_BUTTONS)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            cpl.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((ox + swap_rect.x + 6) as i16, (oy + swap_rect.y + 4) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert!(cpl.pending.swap_buttons);
+        assert!(cpl.dirty);
+        let frame_toggled = cpl.render_rgba32(420, 460);
+        assert_ne!(frame_buttons, frame_toggled);
+
+        // Click double-click speed slider near the right end
+        let slider_rect = cpl
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_SLIDER_DOUBLE_CLICK_SPEED)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            cpl.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam(
+                    (ox + slider_rect.x + slider_rect.w - 4) as i16,
+                    (oy + slider_rect.y + 6) as i16,
+                ),
+            ),
+            WndProcResult::Handled
+        );
+        assert!(cpl.pending.double_click_speed >= 8);
+
+        // Click Pointers tab (index 1) on the PropertySheet tab strip
+        let tab_rect = cpl
+            .sheet_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_PROPSHEET_TAB)
+            .unwrap()
+            .rect;
+        let tab_w = (tab_rect.w / 5).max(40);
+        assert_eq!(
+            cpl.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((tab_rect.x + tab_w + 10) as i16, (tab_rect.y + 10) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(cpl.active_tab, MouseTab::Pointers);
+        let frame_pointers = cpl.render_rgba32(420, 460);
+        assert_ne!(frame_toggled, frame_pointers);
+
+        // Click Apply button in PropertySheet host
+        let apply_rect = cpl
+            .sheet_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_APPLY)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            cpl.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((apply_rect.x + 10) as i16, (apply_rect.y + 6) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert!(!cpl.dirty);
+        assert!(cpl.committed.swap_buttons);
+
+        // Click OK button to accept and close
+        let ok_rect = cpl
+            .sheet_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDOK)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            cpl.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((ok_rect.x + 10) as i16, (ok_rect.y + 6) as i16),
+            ),
+            WndProcResult::Handled
+        );
+        assert!(cpl.closed);
+        assert!(cpl.accepted);
     }
 }
