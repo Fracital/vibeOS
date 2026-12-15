@@ -22,7 +22,11 @@ pub use snap::{
     SharedEdgeDivider, SnapAssistCandidate, SnapAssistState, SnapEngine, SnapKeyCommand,
     SnapKeyOutcome, SnapPreviewOverlay,
 };
-pub use snap_layouts::{layout_slot_rects, SnapLayoutGrid, SnapLayoutSlot, SnapLayoutsFlyout};
+pub use snap_layouts::{
+    layout_slot_rects, layout_slot_rects_for_edition, render_snap_layouts_flyout_rgba32,
+    SnapLayoutGrid, SnapLayoutSlot, SnapLayoutsFlyout, SNAP_LAYOUTS_CARD_RADIUS_PX,
+    SNAP_LAYOUTS_SLOT_RADIUS_PX, WIN11_SNAP_ACCENT_DARK, WIN11_SNAP_ACCENT_LIGHT,
+};
 pub use types::{
     AltTabStyle, ManagedWindow, Point, Rect, SnapLayoutKind, SnapPreviewStyle, SnapZone,
     WinEdition, WindowId, WindowState,
@@ -785,5 +789,190 @@ mod tests {
                 assert!(r.width > 0 && r.height > 0);
             }
         }
+    }
+
+    #[test]
+    fn test_win11_snap_layouts_strict_edition_gating_all_editions() {
+        let max_btn = Rect::new(1100, 10, 46, 30);
+        for edition in WinEdition::ALL {
+            let mut flyout = SnapLayoutsFlyout::new();
+            let slots = layout_slot_rects_for_edition(edition, SnapLayoutKind::TwoEqual, WORK_AREA);
+            let opened = flyout.open_for_edition(WindowId(1), max_btn, WORK_AREA, edition);
+
+            if edition == WinEdition::Win11 {
+                assert!(edition.supports_snap_layouts());
+                assert_eq!(slots.as_ref().map(Vec::len), Some(2));
+                assert!(opened.is_some());
+                assert!(flyout.open);
+                assert_eq!(flyout.grids.len(), 6);
+            } else {
+                assert!(!edition.supports_snap_layouts());
+                assert!(slots.is_none());
+                assert!(opened.is_none());
+                assert!(!flyout.open);
+                assert!(!flyout.on_maximize_hover(WindowId(1), max_btn, WORK_AREA, 1000, edition));
+                assert!(!flyout.open);
+            }
+        }
+    }
+
+    #[test]
+    fn test_win11_snap_layouts_every_zone_hit_test_target_rect_and_taskbar_clamping() {
+        let work_areas = [
+            Rect::new(0, 0, 1920, 1040),   // bottom taskbar (40 px)
+            Rect::new(0, 48, 1920, 1032),  // top taskbar (48 px)
+            Rect::new(64, 0, 1856, 1080),  // left taskbar (64 px)
+            Rect::new(0, 0, 1856, 1080),   // right taskbar (64 px)
+            Rect::new(0, 0, 1365, 727),    // odd dimensions
+        ];
+
+        for wa in work_areas {
+            // Anchor near bottom-right corner of work area to exercise clamping.
+            let max_btn = Rect::new(wa.right() - 20, wa.bottom() - 20, 46, 30);
+            let mut flyout = SnapLayoutsFlyout::new();
+            let popup = flyout
+                .open_for_edition(WindowId(7), max_btn, wa, WinEdition::Win11)
+                .expect("Win11 must open Snap Layouts flyout");
+
+            // Popup card itself must stay strictly inside work_area (never overlapping taskbar).
+            assert!(popup.x >= wa.x);
+            assert!(popup.y >= wa.y);
+            assert!(popup.right() <= wa.right());
+            assert!(popup.bottom() <= wa.bottom());
+
+            // Outside popup returns None.
+            assert_eq!(flyout.hit_test(Point::new(popup.x - 1, popup.y - 1)), None);
+
+            for &kind in &SnapLayoutKind::ALL {
+                let expected = layout_slot_rects(kind, wa);
+                assert_eq!(expected.len(), kind.slot_count());
+
+                let mut area_sum: i64 = 0;
+                for (i, &rect) in expected.iter().enumerate() {
+                    assert!(rect.x >= wa.x && rect.y >= wa.y);
+                    assert!(rect.right() <= wa.right() && rect.bottom() <= wa.bottom());
+                    assert!(rect.width > 0 && rect.height > 0);
+                    area_sum += (rect.width as i64) * (rect.height as i64);
+
+                    // Pairwise non-overlap check.
+                    for (j, &other) in expected.iter().enumerate() {
+                        if i != j {
+                            assert!(!rect.intersects(other), "slots {i} and {j} overlapped in {kind:?}");
+                        }
+                    }
+
+                    // Hit-testing each preview slot center must match (kind, i) and exact target rect.
+                    let slot = flyout
+                        .grids
+                        .iter()
+                        .find(|g| g.kind == kind)
+                        .and_then(|g| g.slots.get(i))
+                        .copied()
+                        .expect("slot present");
+                    let center = Point::new(
+                        slot.preview_rect.x + slot.preview_rect.width / 2,
+                        slot.preview_rect.y + slot.preview_rect.height / 2,
+                    );
+                    let hit = flyout.hit_test(center).expect("center must hit slot");
+                    assert_eq!(hit.layout, kind);
+                    assert_eq!(hit.slot_index, i);
+                    assert_eq!(hit.work_area_rect, rect);
+                    assert_eq!(flyout.target_rect_for_slot(kind, i), Some(rect));
+                    assert_eq!(flyout.on_pointer_move(center), Some((kind, i)));
+                }
+                assert_eq!(area_sum, (wa.width as i64) * (wa.height as i64));
+            }
+        }
+    }
+
+    #[test]
+    fn test_win11_snap_layouts_rgba32_mica_card_and_hover_frame_diff() {
+        let width = 640u32;
+        let height = 360u32;
+        let wa = Rect::new(0, 0, width as i32, height as i32 - 40);
+        let max_btn = Rect::new(500, 10, 46, 30);
+
+        let mut flyout = SnapLayoutsFlyout::new();
+        let popup = flyout
+            .open_for_edition(WindowId(1), max_btn, wa, WinEdition::Win11)
+            .expect("Win11 opens flyout");
+
+        let bg = [0x18u8, 0x24, 0x38, 0xFF];
+        let make_fb = || {
+            let mut buf = vec![0u8; (width * height * 4) as usize];
+            for px in buf.chunks_exact_mut(4) {
+                px.copy_from_slice(&bg);
+            }
+            buf
+        };
+        let px_at = |buf: &[u8], x: i32, y: i32| -> [u8; 4] {
+            let idx = ((y as usize) * (width as usize) + (x as usize)) * 4;
+            [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]
+        };
+
+        // Win10 and earlier must NEVER render pixels even if passed an open flyout.
+        for edition in WinEdition::ALL {
+            if edition == WinEdition::Win11 {
+                continue;
+            }
+            let mut fb = make_fb();
+            let orig = fb.clone();
+            assert_eq!(flyout.render_rgba32(&mut fb, width, height, edition, false), None);
+            assert_eq!(fb, orig);
+        }
+
+        // Light mode: base frame (no hover) vs hovered zone frame.
+        let mut fb_base = make_fb();
+        assert_eq!(
+            flyout.render_rgba32(&mut fb_base, width, height, WinEdition::Win11, false),
+            Some(popup)
+        );
+        // 8 px rounded corner: exact bounding-box corner pixel remains untouched background.
+        assert_eq!(px_at(&fb_base, popup.x, popup.y), bg);
+        // Top-edge 1 px border pixel differs from card interior.
+        let border_px = px_at(&fb_base, popup.x + popup.width / 2, popup.y);
+        let interior_px = px_at(&fb_base, popup.x + 6, popup.y + 6);
+        assert_ne!(border_px, bg);
+        assert_ne!(interior_px, bg);
+        assert_ne!(border_px, interior_px);
+
+        // Hover slot 0 of FourQuadrants and check exact #0067C0 accent fill & frame diff.
+        let quad_slot = flyout
+            .grids
+            .iter()
+            .find(|g| g.kind == SnapLayoutKind::FourQuadrants)
+            .unwrap()
+            .slots[0];
+        let quad_center = Point::new(
+            quad_slot.preview_rect.x + quad_slot.preview_rect.width / 2,
+            quad_slot.preview_rect.y + quad_slot.preview_rect.height / 2,
+        );
+        assert_eq!(
+            flyout.on_pointer_move(quad_center),
+            Some((SnapLayoutKind::FourQuadrants, 0))
+        );
+
+        let mut fb_hover_light = make_fb();
+        assert_eq!(
+            flyout.render_rgba32(&mut fb_hover_light, width, height, WinEdition::Win11, false),
+            Some(popup)
+        );
+        assert_ne!(fb_hover_light, fb_base);
+        assert_eq!(
+            px_at(&fb_hover_light, quad_center.x, quad_center.y),
+            WIN11_SNAP_ACCENT_LIGHT
+        );
+
+        // Dark mode: hovered zone uses #60CDFF accent fill.
+        let mut fb_hover_dark = make_fb();
+        assert_eq!(
+            flyout.render_rgba32(&mut fb_hover_dark, width, height, WinEdition::Win11, true),
+            Some(popup)
+        );
+        assert_eq!(
+            px_at(&fb_hover_dark, quad_center.x, quad_center.y),
+            WIN11_SNAP_ACCENT_DARK
+        );
+        assert_ne!(fb_hover_dark, fb_hover_light);
     }
 }

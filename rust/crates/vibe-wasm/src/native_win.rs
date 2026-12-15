@@ -3090,7 +3090,34 @@ enum ContextAction {
 	NotepadStatusBar,
 	NotepadAbout,
 	OpenHelpSupport,
+	JumpListLaunchApp(WasmAppKind),
+	JumpListTogglePin(WasmAppKind),
 	NoOp,
+}
+
+fn edition_uses_jump_lists(edition: WindowsEdition) -> bool {
+	matches!(
+		edition,
+		WindowsEdition::WinVista
+			| WindowsEdition::Win7
+			| WindowsEdition::Win8
+			| WindowsEdition::Win81
+			| WindowsEdition::Win10
+			| WindowsEdition::Win11
+	)
+}
+
+fn jump_list_app_label(app: WasmAppKind, edition: WindowsEdition) -> &'static str {
+	match app {
+		WasmAppKind::Notepad => "Notepad",
+		WasmAppKind::WordPad => "WordPad",
+		WasmAppKind::Paint => "Paint",
+		WasmAppKind::InternetExplorer => match edition {
+			WindowsEdition::Win10 | WindowsEdition::Win11 => "Microsoft Edge",
+			_ => "Internet Explorer",
+		},
+		_ => app.title(edition),
+	}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3889,6 +3916,7 @@ pub struct NativeWinWasm {
 	desktop_icon_size: u8,
 	desktop_sort_mode: u8,
 	taskbar_locked: bool,
+	pinned_taskbar_apps: Vec<WasmAppKind>,
 	alt_tab_state: Option<AltTabState>,
 	shutdown_dialog_open: bool,
 	find_replace_dialog: Option<FindReplaceDialogState>,
@@ -4055,6 +4083,7 @@ impl NativeWinWasm {
 			desktop_icon_size: 1,
 			desktop_sort_mode: 0,
 			taskbar_locked: true,
+			pinned_taskbar_apps: PINNED_APPS.to_vec(),
 			alt_tab_state: None,
 			shutdown_dialog_open: false,
 			find_replace_dialog: None,
@@ -5191,7 +5220,7 @@ impl NativeWinWasm {
 
 	fn win7_taskbar_entries(&self) -> Vec<Win7TaskbarEntry> {
 		let mut entries = Vec::new();
-		for app in PINNED_APPS {
+		for &app in &self.pinned_taskbar_apps {
 			let mut matching_ids = self.windows.iter().filter(|w| w.app == app);
 			let first = matching_ids.next();
 			let count = self.windows.iter().filter(|w| w.app == app).count().min(255) as u8;
@@ -5208,7 +5237,7 @@ impl NativeWinWasm {
 			});
 		}
 		for win in &self.windows {
-			if PINNED_APPS.contains(&win.app) {
+			if self.pinned_taskbar_apps.contains(&win.app) {
 				continue;
 			}
 			if entries.iter().any(|e| e.app == win.app) {
@@ -6630,6 +6659,72 @@ impl NativeWinWasm {
 		self.open_context_menu(x, y, Some(win_id), items);
 	}
 
+	fn open_jump_list(&mut self, app: WasmAppKind, running_win_id: Option<u32>, anchor_rect: Rect) {
+		let mut items = Vec::new();
+		items.push(ContextMenuItem::item("Tasks", ContextAction::NoOp).with_enabled(false));
+		match app {
+			WasmAppKind::Explorer => {
+				items.push(ContextMenuItem::item(
+					"New window",
+					ContextAction::JumpListLaunchApp(WasmAppKind::Explorer),
+				));
+				items.push(ContextMenuItem::item(
+					"Documents",
+					ContextAction::JumpListLaunchApp(WasmAppKind::Explorer),
+				));
+			}
+			WasmAppKind::InternetExplorer => {
+				items.push(ContextMenuItem::item(
+					"Open New Tab",
+					ContextAction::JumpListLaunchApp(app),
+				));
+				items.push(ContextMenuItem::item(
+					"New window",
+					ContextAction::JumpListLaunchApp(app),
+				));
+			}
+			WasmAppKind::Notepad | WasmAppKind::WordPad => {
+				items.push(ContextMenuItem::item(
+					"New document",
+					ContextAction::JumpListLaunchApp(app),
+				));
+				items.push(ContextMenuItem::item(
+					"New window",
+					ContextAction::JumpListLaunchApp(app),
+				));
+			}
+			_ => {
+				items.push(ContextMenuItem::item(
+					"New window",
+					ContextAction::JumpListLaunchApp(app),
+				));
+			}
+		}
+		items.push(
+			ContextMenuItem::item(
+				jump_list_app_label(app, self.edition),
+				ContextAction::JumpListLaunchApp(app),
+			)
+			.sep(),
+		);
+		let is_pinned = self.pinned_taskbar_apps.contains(&app);
+		let pin_label = if is_pinned {
+			"Unpin from taskbar"
+		} else {
+			"Pin to taskbar"
+		};
+		items.push(ContextMenuItem::item(pin_label, ContextAction::JumpListTogglePin(app)));
+		if running_win_id.is_some() {
+			items.push(ContextMenuItem::item("Close window", ContextAction::WindowClose));
+		}
+
+		let tb_h = taskbar_height_for(self.edition);
+		let tb_y = (self.height as i32 - tb_h).max(0);
+		let est_w = compute_menu_width(&items);
+		let anchor_x = (anchor_rect.x + anchor_rect.w / 2 - est_w / 2).max(0);
+		self.open_context_menu(anchor_x, tb_y, running_win_id, items);
+	}
+
 	fn cascade_windows(&mut self) {
 		let tb_h = taskbar_height_for(self.edition);
 		let usable_w = (self.width as i32).max(200);
@@ -7977,6 +8072,16 @@ impl NativeWinWasm {
 			}
 			ContextAction::OpenHelpSupport => {
 				self.launch_app(WasmAppKind::HelpAndSupport);
+			}
+			ContextAction::JumpListLaunchApp(app) => {
+				self.launch_app(app);
+			}
+			ContextAction::JumpListTogglePin(app) => {
+				if let Some(pos) = self.pinned_taskbar_apps.iter().position(|&a| a == app) {
+					self.pinned_taskbar_apps.remove(pos);
+				} else {
+					self.pinned_taskbar_apps.push(app);
+				}
 			}
 			ContextAction::NoOp => {}
 		}
@@ -10131,6 +10236,98 @@ impl NativeWinWasm {
 					WindowsEdition::Win10 | WindowsEdition::Win11 => "Taskbar settings",
 					_ => "Properties",
 				};
+				if !start_hit && !tray_hit {
+					if edition_uses_jump_lists(self.edition) {
+						if self.edition == WindowsEdition::Win11 {
+							let (cfg, entries) = self.build_win11_taskbar_config();
+							let layout = compute_win11_taskbar_layout(&cfg);
+							if let Win11TaskbarHit::AppSlot(idx) = hit_test_win11_taskbar(&layout, px, py) {
+								if let (Some(entry), Some(slot)) = (entries.get(idx), layout.app_slots.get(idx)) {
+									let sr = slot.slot_rect;
+									self.open_jump_list(entry.app, entry.win_id, Rect::new(sr.x, sr.y, sr.w, sr.h));
+									return true;
+								}
+							}
+						} else if self.edition == WindowsEdition::Win10 {
+							let (_, _, _, mut sx) = self.win10_taskbar_rects(tb_y, tb_h);
+							let entries = self.win7_taskbar_entries();
+							for entry in entries {
+								if sx + 48 > tray.well.x {
+									break;
+								}
+								let slot = Rect::new(sx, tb_y, 48, tb_h);
+								if rect_contains(slot, px, py) {
+									self.open_jump_list(entry.app, entry.win_id, slot);
+									return true;
+								}
+								sx += 48;
+							}
+						} else if self.is_win7_or_vista() {
+							let entries = self.win7_taskbar_entries();
+							let tm = compute_win7_taskbar_metrics(
+								Rect::new(0, tb_y, self.width as i32, tb_h),
+								entries.len(),
+							);
+							for (rect, entry) in tm.button_rects.iter().zip(entries.iter()) {
+								if rect_contains(*rect, px, py) {
+									self.open_jump_list(entry.app, entry.win_id, *rect);
+									return true;
+								}
+							}
+						} else {
+							let start_rect = self.start_button_rect(tb_y, tb_h);
+							let pin_pitch = taskbar_pinned_pitch_px(self.edition);
+							let mut bx = start_rect.x + start_rect.w + 8;
+							for &app in &self.pinned_taskbar_apps {
+								let pr = Rect::new(bx, tb_y + 2, pin_pitch - 2, (tb_h - 4).max(20));
+								if rect_contains(pr, px, py) {
+									let running_id = self
+										.windows
+										.iter()
+										.rev()
+										.find(|w| w.app == app)
+										.map(|w| w.id);
+									self.open_jump_list(app, running_id, pr);
+									return true;
+								}
+								bx += pin_pitch;
+							}
+							bx += 4;
+							for i in 0..self.windows.len() {
+								if bx + 144 > tray.well.x - 4 {
+									break;
+								}
+								let r = Rect::new(bx, tb_y + 3, 144, (tb_h - 6).max(16));
+								if rect_contains(r, px, py) {
+									let win_id = self.windows[i].id;
+									let app = self.windows[i].app;
+									self.open_jump_list(app, Some(win_id), r);
+									return true;
+								}
+								bx += 150;
+							}
+						}
+					} else {
+						let start_rect = self.start_button_rect(tb_y, tb_h);
+						let mut bx = start_rect.x + start_rect.w + 8;
+						if matches!(self.edition, WindowsEdition::WinXp | WindowsEdition::Win2000) {
+							let ql_pitch = taskbar_pinned_pitch_px(self.edition);
+							bx += 4 + (self.pinned_taskbar_apps.len() as i32) * ql_pitch + 6;
+						}
+						for i in 0..self.windows.len() {
+							if bx + 144 > tray.well.x - 4 {
+								break;
+							}
+							let r = Rect::new(bx, tb_y + 3, 144, (tb_h - 6).max(16));
+							if rect_contains(r, px, py) {
+								let win_id = self.windows[i].id;
+								self.open_system_menu(win_id, r.x, tb_y);
+								return true;
+							}
+							bx += 150;
+						}
+					}
+				}
 				let items = if start_hit {
 					if self.open_power_user_menu() {
 						return true;
@@ -11172,7 +11369,8 @@ impl NativeWinWasm {
 				if matches!(self.edition, WindowsEdition::WinXp | WindowsEdition::Win2000) {
 					let ql_pitch = taskbar_pinned_pitch_px(self.edition);
 					bx += 4;
-					for app in PINNED_APPS {
+					let pinned_snapshot = self.pinned_taskbar_apps.clone();
+					for app in pinned_snapshot {
 						let pr = Rect::new(bx, tb_y + 3, ql_pitch - 2, (tb_h - 6).max(18));
 						if rect_contains(pr, self.pointer_x, self.pointer_y) {
 							self.launch_app(app);
@@ -11192,7 +11390,8 @@ impl NativeWinWasm {
 						| WindowsEdition::Win11
 				) {
 					let pin_pitch = taskbar_pinned_pitch_px(self.edition);
-					for app in PINNED_APPS {
+					let pinned_snapshot = self.pinned_taskbar_apps.clone();
+					for app in pinned_snapshot {
 						let pr = Rect::new(bx, tb_y + 2, pin_pitch - 2, (tb_h - 4).max(20));
 						if rect_contains(pr, self.pointer_x, self.pointer_y) {
 							self.launch_app(app);
@@ -15316,7 +15515,7 @@ impl NativeWinWasm {
 			let tray = self.tray_metrics(tb_y, tb_h);
 			let start_rect = self.start_button_rect(tb_y, tb_h);
 			let pin_pitch = taskbar_pinned_pitch_px(self.edition);
-			let mut bx = start_rect.x + start_rect.w + 8 + (PINNED_APPS.len() as i32) * pin_pitch + 4;
+			let mut bx = start_rect.x + start_rect.w + 8 + (self.pinned_taskbar_apps.len() as i32) * pin_pitch + 4;
 			let mut out = Vec::new();
 			for win in &self.windows {
 				if win.desktop_idx != self.active_desktop {
@@ -15711,7 +15910,7 @@ impl NativeWinWasm {
 					if matches!(self.edition, WindowsEdition::WinXp | WindowsEdition::Win2000) {
 						let ql_pitch = taskbar_pinned_pitch_px(self.edition);
 						bx += 4;
-						for (i, app) in PINNED_APPS.iter().enumerate() {
+						for (i, app) in self.pinned_taskbar_apps.iter().enumerate() {
 							let pr = Rect::new(bx, tb_y + 3, ql_pitch - 2, (tb_h - 6).max(18));
 							if rect_contains(pr, x, y) {
 								return Some((50 + i as u32, app.title(self.edition).to_string(), pr));
@@ -15724,7 +15923,7 @@ impl NativeWinWasm {
 						WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win11
 					) {
 						let pin_pitch = taskbar_pinned_pitch_px(self.edition);
-						bx += (PINNED_APPS.len() as i32) * pin_pitch + 4;
+						bx += (self.pinned_taskbar_apps.len() as i32) * pin_pitch + 4;
 					}
 					for win in &self.windows {
 						if bx + 144 > tray.well.x - 4 {
@@ -16605,7 +16804,7 @@ impl NativeWinWasm {
 					Rgba8::new(0x88, 0xB8, 0xF8, 0x90),
 				);
 				bx += 4;
-				for app in PINNED_APPS {
+				for &app in &self.pinned_taskbar_apps {
 					let pr = Rect::new(bx, tb_y + 3, ql_pitch - 2, (tb_h - 6).max(18));
 					if rect_contains(pr, self.pointer_x, self.pointer_y) {
 						blend_fill_rect(&mut self.framebuffer, pr, Rgba8::new(0xFF, 0xFF, 0xFF, 0x36));
@@ -16914,7 +17113,7 @@ impl NativeWinWasm {
 						Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF),
 					);
 					bx += 4;
-					for app in PINNED_APPS {
+					for &app in &self.pinned_taskbar_apps {
 						let pr = Rect::new(bx, tb_y + 3, ql_pitch - 1, (tb_h - 6).max(18));
 						if rect_contains(pr, self.pointer_x, self.pointer_y) {
 							draw_classic_bevel_rect(
@@ -16944,7 +17143,7 @@ impl NativeWinWasm {
 					WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win11
 				) {
 					let pin_pitch = taskbar_pinned_pitch_px(self.edition);
-					for app in PINNED_APPS {
+					for &app in &self.pinned_taskbar_apps {
 						let pr = Rect::new(bx, tb_y + 2, pin_pitch - 2, (tb_h - 4).max(20));
 						draw_pinned_taskbar_icon(&mut self.framebuffer, pr, app, &self.real_icons);
 						bx += pin_pitch;
@@ -31383,6 +31582,233 @@ mod tests {
 			assert!(
 				host.hover_tooltip_at(bx + 20, tb_y + tb_h / 2).is_some(),
 				"{ed:?}: Classic/XP taskbar button must still provide standard tooltip"
+			);
+		}
+	}
+
+	#[test]
+	fn taskbar_jump_lists_and_classic_system_menu_parity() {
+		let menu_item_click_pt = |host: &NativeWinWasm, label: &str| -> (i32, i32) {
+			let cm = host.context_menu.as_ref().expect("context menu must be open");
+			let idx = cm
+				.items
+				.iter()
+				.position(|it| it.label == label)
+				.unwrap_or_else(|| panic!("menu item {label:?} not found"));
+			let tb_h = taskbar_height_for(host.edition);
+			let usable_h = (host.height as i32 - tb_h).max(1);
+			if let Some(era) = modern_menu_era_for(host.edition) {
+				let modern = build_modern_context_menu(cm, era, host.width as i32, usable_h, (cm.x, cm.y));
+				let lvl = modern.levels.first().expect("modern menu root level");
+				let row = lvl
+					.layout
+					.rows
+					.iter()
+					.filter(|r| !r.is_separator)
+					.nth(idx)
+					.expect("modern row for item");
+				(lvl.rect.x + row.rect.x + row.rect.w / 2, lvl.rect.y + row.rect.y + row.rect.h / 2)
+			} else {
+				let r = cm.rect();
+				let y = r.y + 4 + (idx as i32) * ContextMenuState::ITEM_H + ContextMenuState::ITEM_H / 2;
+				(r.x + r.w / 2, y)
+			}
+		};
+
+		let find_explorer_btn = |host: &NativeWinWasm| -> Rect {
+			let tb_h = taskbar_height_for(host.edition);
+			let tb_y = host.height as i32 - tb_h;
+			if host.edition == WindowsEdition::Win11 {
+				let (cfg, entries) = host.build_win11_taskbar_config();
+				let layout = compute_win11_taskbar_layout(&cfg);
+				let idx = entries
+					.iter()
+					.position(|e| e.app == WasmAppKind::Explorer)
+					.expect("Win11 Explorer slot");
+				let sr = layout.app_slots[idx].slot_rect;
+				Rect::new(sr.x, sr.y, sr.w, sr.h)
+			} else if host.edition == WindowsEdition::Win10 {
+				let (_, _, _, mut sx) = host.win10_taskbar_rects(tb_y, tb_h);
+				for entry in host.win7_taskbar_entries() {
+					let slot = Rect::new(sx, tb_y, 48, tb_h);
+					if entry.app == WasmAppKind::Explorer {
+						return slot;
+					}
+					sx += 48;
+				}
+				panic!("Win10 Explorer slot not found");
+			} else if host.is_win7_or_vista() {
+				let entries = host.win7_taskbar_entries();
+				let tm = compute_win7_taskbar_metrics(Rect::new(0, tb_y, host.width as i32, tb_h), entries.len());
+				let idx = entries
+					.iter()
+					.position(|e| e.app == WasmAppKind::Explorer)
+					.expect("Win7 Explorer slot");
+				tm.button_rects[idx]
+			} else {
+				let start_rect = host.start_button_rect(tb_y, tb_h);
+				let pin_pitch = taskbar_pinned_pitch_px(host.edition);
+				let idx = host
+					.pinned_taskbar_apps
+					.iter()
+					.position(|&a| a == WasmAppKind::Explorer)
+					.expect("Win8.1 Explorer pinned slot");
+				Rect::new(
+					start_rect.x + start_rect.w + 8 + (idx as i32) * pin_pitch,
+					tb_y + 2,
+					pin_pitch - 2,
+					(tb_h - 4).max(20),
+				)
+			}
+		};
+
+		// 1. Win7 / Win8.1 / Win10 / Win11: right-click taskbar icon opens Jump List.
+		for ed in [
+			WindowsEdition::Win7,
+			WindowsEdition::Win81,
+			WindowsEdition::Win10,
+			WindowsEdition::Win11,
+		] {
+			let mut host = NativeWinWasm::new(ed, 1024, 768);
+			host.launch_app(WasmAppKind::Explorer);
+			let tb_h = taskbar_height_for(ed);
+			let tb_top = host.height as i32 - tb_h;
+			let btn = find_explorer_btn(&host);
+
+			// Right-click Explorer taskbar button -> opens Jump List.
+			host.handle_mouse(btn.x + btn.w / 2, btn.y + btn.h / 2, 2);
+			host.handle_mouse(btn.x + btn.w / 2, btn.y + btn.h / 2, 0);
+
+			let cm = host
+				.context_menu
+				.as_ref()
+				.unwrap_or_else(|| panic!("{ed:?}: right-clicking Explorer taskbar button must open Jump List"));
+			let labels: Vec<&str> = cm.items.iter().map(|it| it.label).collect();
+			assert!(labels.contains(&"Tasks"), "{ed:?}: Jump List must have Tasks header, got {labels:?}");
+			assert!(labels.contains(&"New window"), "{ed:?}: Jump List must have New window, got {labels:?}");
+			assert!(labels.contains(&"Documents"), "{ed:?}: Explorer Jump List must have Documents, got {labels:?}");
+			assert!(
+				labels.contains(&"Unpin from taskbar"),
+				"{ed:?}: pinned app Jump List must offer Unpin from taskbar, got {labels:?}"
+			);
+			assert!(
+				labels.contains(&"Close window"),
+				"{ed:?}: running app Jump List must offer Close window, got {labels:?}"
+			);
+			let mr = cm.rect();
+			assert!(
+				mr.x >= 0 && mr.y >= 0 && mr.x + mr.w <= host.width as i32 && mr.y + mr.h <= tb_top,
+				"{ed:?}: Jump List must be clamped strictly above taskbar (tb_top={tb_top}) and inside viewport: {mr:?}"
+			);
+
+			// Pressing Escape dismisses Jump List.
+			host.handle_key(0x01, true);
+			host.handle_key(0x01, false);
+			assert!(host.context_menu.is_none(), "{ed:?}: Escape must dismiss Jump List");
+
+			// Re-open and click outside to dismiss.
+			host.handle_mouse(btn.x + btn.w / 2, btn.y + btn.h / 2, 2);
+			host.handle_mouse(btn.x + btn.w / 2, btn.y + btn.h / 2, 0);
+			assert!(host.context_menu.is_some());
+			host.handle_mouse(4, 4, 1);
+			host.handle_mouse(4, 4, 0);
+			assert!(host.context_menu.is_none(), "{ed:?}: clicking outside must dismiss Jump List");
+
+			// Re-open and click "New window" -> launches a second Explorer window.
+			host.handle_mouse(btn.x + btn.w / 2, btn.y + btn.h / 2, 2);
+			host.handle_mouse(btn.x + btn.w / 2, btn.y + btn.h / 2, 0);
+			let (nx, ny) = menu_item_click_pt(&host, "New window");
+			host.handle_mouse(nx, ny, 1);
+			host.handle_mouse(nx, ny, 0);
+			assert!(host.context_menu.is_none(), "{ed:?}: clicking New window must close Jump List");
+			let exp_count = host.windows.iter().filter(|w| w.app == WasmAppKind::Explorer).count();
+			assert_eq!(exp_count, 2, "{ed:?}: clicking New window must launch a second Explorer window");
+
+			// Re-open and click "Close window" -> closes one Explorer window.
+			host.handle_mouse(btn.x + btn.w / 2, btn.y + btn.h / 2, 2);
+			host.handle_mouse(btn.x + btn.w / 2, btn.y + btn.h / 2, 0);
+			let (cx, cy) = menu_item_click_pt(&host, "Close window");
+			host.handle_mouse(cx, cy, 1);
+			host.handle_mouse(cx, cy, 0);
+			let exp_count_after = host.windows.iter().filter(|w| w.app == WasmAppKind::Explorer).count();
+			assert_eq!(exp_count_after, 1, "{ed:?}: clicking Close window must close a running window");
+
+			// Re-open and click "Unpin from taskbar" -> removes Explorer from pinned_taskbar_apps.
+			host.handle_mouse(btn.x + btn.w / 2, btn.y + btn.h / 2, 2);
+			host.handle_mouse(btn.x + btn.w / 2, btn.y + btn.h / 2, 0);
+			let (ux, uy) = menu_item_click_pt(&host, "Unpin from taskbar");
+			host.handle_mouse(ux, uy, 1);
+			host.handle_mouse(ux, uy, 0);
+			assert!(
+				!host.pinned_taskbar_apps.contains(&WasmAppKind::Explorer),
+				"{ed:?}: Unpin from taskbar must remove Explorer from pinned_taskbar_apps"
+			);
+
+			// Narrow viewport clamping check (480x320).
+			let mut narrow = NativeWinWasm::new(ed, 480, 320);
+			narrow.launch_app(WasmAppKind::Explorer);
+			let n_btn = find_explorer_btn(&narrow);
+			narrow.handle_mouse(n_btn.x + n_btn.w / 2, n_btn.y + n_btn.h / 2, 2);
+			narrow.handle_mouse(n_btn.x + n_btn.w / 2, n_btn.y + n_btn.h / 2, 0);
+			let nmr = narrow
+				.context_menu
+				.as_ref()
+				.expect("narrow Jump List open")
+				.rect();
+			let n_tb_top = narrow.height as i32 - taskbar_height_for(ed);
+			assert!(
+				nmr.x >= 0 && nmr.y >= 0 && nmr.x + nmr.w <= narrow.width as i32 && nmr.y + nmr.h <= n_tb_top,
+				"{ed:?}: narrow Jump List must stay inside 480x{n_tb_top}: {nmr:?}"
+			);
+		}
+
+		// 2. Classic / XP: right-clicking a running taskbar button opens classic System Menu.
+		for ed in [
+			WindowsEdition::Win95,
+			WindowsEdition::Win98,
+			WindowsEdition::WinMe,
+			WindowsEdition::Win2000,
+			WindowsEdition::WinXp,
+		] {
+			let mut host = NativeWinWasm::new(ed, 1024, 768);
+			let win_id = host.launch_app(WasmAppKind::Notepad);
+			let tb_h = taskbar_height_for(ed);
+			let tb_y = host.height as i32 - tb_h;
+			let start_r = host.start_button_rect(tb_y, tb_h);
+			let mut bx = start_r.x + start_r.w + 8;
+			if matches!(ed, WindowsEdition::WinXp | WindowsEdition::Win2000) {
+				bx += 4 + (host.pinned_taskbar_apps.len() as i32) * taskbar_pinned_pitch_px(ed) + 6;
+			}
+			host.handle_mouse(bx + 20, tb_y + tb_h / 2, 2);
+			host.handle_mouse(bx + 20, tb_y + tb_h / 2, 0);
+
+			let cm = host
+				.context_menu
+				.as_ref()
+				.unwrap_or_else(|| panic!("{ed:?}: right-clicking taskbar button must open System Menu"));
+			let labels: Vec<&str> = cm.items.iter().map(|it| it.label).collect();
+			for expected in ["&Restore", "&Move", "&Size", "Mi&nimize", "Ma&ximize", "&Close\tAlt+F4"] {
+				assert!(
+					labels.contains(&expected),
+					"{ed:?}: classic System Menu missing {expected:?}, got {labels:?}"
+				);
+			}
+			assert!(
+				!labels.contains(&"Tasks"),
+				"{ed:?}: Classic/XP must not show Jump List Tasks header"
+			);
+			let mr = cm.rect();
+			assert!(
+				mr.x >= 0 && mr.y >= 0 && mr.x + mr.w <= host.width as i32 && mr.y + mr.h <= tb_y,
+				"{ed:?}: classic System Menu must stay strictly above taskbar (tb_y={tb_y}): {mr:?}"
+			);
+
+			let (cx, cy) = menu_item_click_pt(&host, "&Close\tAlt+F4");
+			host.handle_mouse(cx, cy, 1);
+			host.handle_mouse(cx, cy, 0);
+			assert!(
+				host.windows.iter().all(|w| w.id != win_id),
+				"{ed:?}: clicking Close in classic System Menu must close Notepad"
 			);
 		}
 	}

@@ -43,7 +43,7 @@ pub use properties_sheet::{
     CompatibilityOsMode, CompatibilityTabState, DetailPropertyRow, DetailsTabState,
     DriveHardwareTabState, DriveKind, DriveQuotaTabState, DriveToolsTabState, FileAttributes,
     GeneralTabState, HardwareDeviceEntry, NtfsPermission, PermissionToggle, PreviousVersionEntry,
-    PreviousVersionsTabState, PropertiesSheet, PropertiesTabId, ReducedColorMode,
+    PreviousVersionsTabState, PropRect, PropertiesSheet, PropertiesTabId, ReducedColorMode,
     SecurityPrincipalAcl, SecurityTabState, ShellObjectKind,
 };
 pub use run_dialog::{
@@ -563,5 +563,181 @@ mod tests {
         let wrapped = ShellDialog::AboutWindows(AboutWindowsDialog::new(WindowsEdition::Win11));
         assert_eq!(wrapped.title(), "About Windows");
         assert_eq!(wrapped.lifecycle(), DialogLifecycle::Open);
+    }
+
+    fn count_diff_pixels(a: &[u8], b: &[u8]) -> usize {
+        assert_eq!(a.len(), b.len());
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(pa, pb)| pa != pb)
+            .count()
+    }
+
+    #[test]
+    fn properties_sheet_rgba32_interactive_tabs_checkboxes_and_buttons() {
+        let w = PropertiesSheet::DEFAULT_WIDTH;
+        let h = PropertiesSheet::DEFAULT_HEIGHT;
+        let mut sheet = PropertiesSheet::for_file(
+            WindowsEdition::Win10,
+            "report.txt",
+            "C:\\Users\\User\\Documents",
+            "Text Document (.txt)",
+            "Notepad",
+            48_128,
+            false,
+        );
+
+        let frame_general = sheet.render_rgba32(w, h);
+        assert_eq!(frame_general.len(), (w * h * 4) as usize);
+
+        // Toggle Read-only checkbox via mouse hit-test and verify pixel diff + Apply enabled
+        let ro_r = sheet.read_only_checkbox_rect(w, h).unwrap();
+        assert!(sheet.on_mouse_down(ro_r.x + 4, ro_r.y + 4, w, h));
+        assert!(sheet.general.attributes.read_only);
+        assert!(sheet.dirty);
+        let frame_ro = sheet.render_rgba32(w, h);
+        assert!(count_diff_pixels(&frame_general, &frame_ro) > 0);
+
+        // Toggle Hidden checkbox via mouse hit-test and verify pixel diff
+        let hid_r = sheet.hidden_checkbox_rect(w, h).unwrap();
+        assert!(sheet.on_mouse_down(hid_r.x + 4, hid_r.y + 4, w, h));
+        assert!(sheet.general.attributes.hidden);
+        let frame_hid = sheet.render_rgba32(w, h);
+        assert!(count_diff_pixels(&frame_ro, &frame_hid) > 0);
+
+        // Click Apply button -> commits changes and clears dirty flag
+        let apply_r = sheet.button_rect(DialogButtonId::Apply, w, h).unwrap();
+        assert!(sheet.on_mouse_down(apply_r.x + 10, apply_r.y + 10, w, h));
+        assert!(!sheet.dirty);
+        assert_eq!(sheet.lifecycle, DialogLifecycle::Open);
+        // Clicking disabled Apply returns false
+        assert!(!sheet.on_mouse_down(apply_r.x + 10, apply_r.y + 10, w, h));
+
+        // Switch tabs via mouse clicks: Security -> Details -> Previous Versions
+        let sec_tab = sheet.tab_rect(PropertiesTabId::Security, w, h).unwrap();
+        assert!(sheet.on_mouse_down(sec_tab.x + 6, sec_tab.y + 6, w, h));
+        assert_eq!(sheet.active_tab, PropertiesTabId::Security);
+        let frame_sec = sheet.render_rgba32(w, h);
+        assert!(count_diff_pixels(&frame_hid, &frame_sec) > 500);
+
+        let det_tab = sheet.tab_rect(PropertiesTabId::Details, w, h).unwrap();
+        assert!(sheet.on_mouse_down(det_tab.x + 6, det_tab.y + 6, w, h));
+        assert_eq!(sheet.active_tab, PropertiesTabId::Details);
+        let frame_det = sheet.render_rgba32(w, h);
+        assert!(count_diff_pixels(&frame_sec, &frame_det) > 500);
+
+        let pv_tab = sheet.tab_rect(PropertiesTabId::PreviousVersions, w, h).unwrap();
+        assert!(sheet.on_mouse_down(pv_tab.x + 6, pv_tab.y + 6, w, h));
+        assert_eq!(sheet.active_tab, PropertiesTabId::PreviousVersions);
+        let frame_pv = sheet.render_rgba32(w, h);
+        assert!(count_diff_pixels(&frame_det, &frame_pv) > 500);
+
+        // Click OK -> accepts dialog
+        let ok_r = sheet.button_rect(DialogButtonId::Ok, w, h).unwrap();
+        assert!(sheet.on_mouse_down(ok_r.x + 10, ok_r.y + 10, w, h));
+        assert_eq!(sheet.lifecycle, DialogLifecycle::Accepted);
+    }
+
+    #[test]
+    fn properties_sheet_drive_pie_bar_tools_and_hardware_tabs() {
+        let w = PropertiesSheet::DEFAULT_WIDTH;
+        let h = PropertiesSheet::DEFAULT_HEIGHT;
+        let mut drive_25 = PropertiesSheet::for_drive(
+            WindowsEdition::Win7,
+            "Local Disk",
+            'C',
+            DriveKind::FixedLocal,
+            "NTFS",
+            25 * 1024 * 1024 * 1024,
+            75 * 1024 * 1024 * 1024,
+        );
+        let drive_85 = PropertiesSheet::for_drive(
+            WindowsEdition::Win7,
+            "Local Disk",
+            'C',
+            DriveKind::FixedLocal,
+            "NTFS",
+            85 * 1024 * 1024 * 1024,
+            15 * 1024 * 1024 * 1024,
+        );
+
+        let frame_25 = drive_25.render_rgba32(w, h);
+        let frame_85 = drive_85.render_rgba32(w, h);
+        assert!(count_diff_pixels(&frame_25, &frame_85) > 1000);
+
+        // Verify both used (blue) and free (magenta on Win7) pie/bar pixels exist
+        let has_used_blue = frame_25
+            .chunks_exact(4)
+            .any(|px| px == [0x26, 0x62, 0xD6, 0xFF]);
+        let has_free_magenta = frame_25
+            .chunks_exact(4)
+            .any(|px| px == [0xD6, 0x26, 0xC8, 0xFF]);
+        assert!(has_used_blue);
+        assert!(has_free_magenta);
+
+        // Switch to Tools and Hardware tabs via mouse clicks
+        let tools_tab = drive_25.tab_rect(PropertiesTabId::Tools, w, h).unwrap();
+        assert!(drive_25.on_mouse_down(tools_tab.x + 6, tools_tab.y + 6, w, h));
+        assert_eq!(drive_25.active_tab, PropertiesTabId::Tools);
+        let frame_tools = drive_25.render_rgba32(w, h);
+        assert!(count_diff_pixels(&frame_25, &frame_tools) > 1000);
+
+        let hw_tab = drive_25.tab_rect(PropertiesTabId::Hardware, w, h).unwrap();
+        assert!(drive_25.on_mouse_down(hw_tab.x + 6, hw_tab.y + 6, w, h));
+        assert_eq!(drive_25.active_tab, PropertiesTabId::Hardware);
+        let frame_hw = drive_25.render_rgba32(w, h);
+        assert!(count_diff_pixels(&frame_tools, &frame_hw) > 1000);
+    }
+
+    #[test]
+    fn properties_sheet_uses_host_truetype_text_renderer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _max_x: i32,
+        ) {
+            if !text.is_empty() {
+                DRAW_CALLS.fetch_add(1, Ordering::Relaxed);
+                if x >= 0 && y >= 0 {
+                    let idx = (y as usize * stride_px + x as usize) * 4;
+                    if idx + 4 <= buf.len() {
+                        buf[idx..idx + 4].copy_from_slice(&rgba);
+                    }
+                }
+            }
+        }
+
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+
+        DRAW_CALLS.store(0, Ordering::Relaxed);
+        let _guard =
+            crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+        let sheet = PropertiesSheet::for_file(
+            WindowsEdition::Win11,
+            "notes.txt",
+            "C:\\Users\\User",
+            "Text Document",
+            "Notepad",
+            4096,
+            false,
+        );
+        let _rgba = sheet.render_rgba32(
+            PropertiesSheet::DEFAULT_WIDTH,
+            PropertiesSheet::DEFAULT_HEIGHT,
+        );
+        assert!(
+            DRAW_CALLS.load(Ordering::Relaxed) >= 10,
+            "expected host TrueType draw_text_rgba32 calls for PropertiesSheet"
+        );
     }
 }

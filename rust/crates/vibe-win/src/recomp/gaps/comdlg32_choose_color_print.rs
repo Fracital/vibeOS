@@ -2473,6 +2473,47 @@ impl PrintDialog {
         self.wm_command(control_id, EN_CHANGE)
     }
 
+    /// Returns `(up_rect, down_rect)` for the Copies up/down buddy spinner on `EDT3`.
+    pub fn copies_spinner_rects(&self) -> Option<(PxRect, PxRect)> {
+        let r = self.control_rect(EDT3)?;
+        let spin_w = 13.min(r.w / 2).max(8);
+        let sx = r.x + r.w - spin_w - 1;
+        let half_h = ((r.h - 2) / 2).max(4);
+        let up = PxRect {
+            x: sx,
+            y: r.y + 1,
+            w: spin_w,
+            h: half_h,
+        };
+        let down = PxRect {
+            x: sx,
+            y: r.y + 1 + half_h,
+            w: spin_w,
+            h: (r.h - 2 - half_h).max(4),
+        };
+        Some((up, down))
+    }
+
+    /// Increments the Copies count (clamped to `1..=9999`) and updates `EDT3`.
+    pub fn increment_copies(&mut self) -> u16 {
+        let next = self.params.copies.saturating_add(1).clamp(1, 9999);
+        self.params.copies = next;
+        self.updating_edits = true;
+        self.tree.set_dlg_item_text(EDT3, next.to_string());
+        self.updating_edits = false;
+        next
+    }
+
+    /// Decrements the Copies count (clamped to `1..=9999`) and updates `EDT3`.
+    pub fn decrement_copies(&mut self) -> u16 {
+        let next = self.params.copies.saturating_sub(1).clamp(1, 9999);
+        self.params.copies = next;
+        self.updating_edits = true;
+        self.tree.set_dlg_item_text(EDT3, next.to_string());
+        self.updating_edits = false;
+        next
+    }
+
     /// Win32 `WM_COMMAND` handler for `PrintDlgW`.
     pub fn wm_command(&mut self, control_id: u32, notify_code: u16) -> bool {
         match control_id {
@@ -2675,6 +2716,18 @@ impl PrintDialog {
             }
         }
 
+        // Hit-test Copies spinner arrows on EDT3 before general control dispatch
+        if let Some((up_r, down_r)) = self.copies_spinner_rects() {
+            if up_r.contains(px, py) {
+                self.increment_copies();
+                return true;
+            }
+            if down_r.contains(px, py) {
+                self.decrement_copies();
+                return true;
+            }
+        }
+
         // Hit-test interactive controls (skip static labels and groupboxes)
         for c in self.tree.children.iter().rev() {
             if !c.visible || !c.enabled || !c.rect.contains(px, py) {
@@ -2815,6 +2868,24 @@ impl PrintDialog {
                     };
                     fill_rect(&mut buf, w, h, r, fill);
                     draw_bevel_3d(&mut buf, w, h, r, false);
+                    let mut text_max_x = r.x + r.w - 4;
+                    if c.control_id == EDT3 {
+                        if let Some((up_r, down_r)) = self.copies_spinner_rects() {
+                            fill_rect(&mut buf, w, h, up_r, bg);
+                            draw_bevel_3d(&mut buf, w, h, up_r, true);
+                            draw_up_arrow(&mut buf, w, h, up_r.x + up_r.w / 2, up_r.y + up_r.h / 2);
+                            fill_rect(&mut buf, w, h, down_r, bg);
+                            draw_bevel_3d(&mut buf, w, h, down_r, true);
+                            draw_down_arrow(
+                                &mut buf,
+                                w,
+                                h,
+                                down_r.x + down_r.w / 2,
+                                down_r.y + down_r.h / 2,
+                            );
+                            text_max_x = up_r.x - 2;
+                        }
+                    }
                     draw_text_rgba32(
                         &mut buf,
                         w,
@@ -2823,7 +2894,7 @@ impl PrintDialog {
                         &c.text,
                         text_col,
                         TextStyle::regular(11.0),
-                        r.x + r.w - 4,
+                        text_max_x,
                     );
                 }
                 "STATIC" => {
@@ -2893,6 +2964,869 @@ impl PrintDialog {
 }
 
 // ============================================================================
+// PageSetupDlgW Constants, PAGESETUPDLGORD (ID 1546), and Interactive Dialog
+// ============================================================================
+
+pub const PAGESETUPDLGORD: u32 = 1546;
+pub const PAGESETUPDLGW_SIZE_32: u32 = 84;
+pub const PAGESETUPDLGW_SIZE_64: u32 = 128;
+
+// PageSetupDlgW flags (commdlg.h)
+pub const PSD_DEFAULTMINMARGINS: u32 = 0x0000_0000;
+pub const PSD_INWININIINTLMEASURE: u32 = 0x0000_0000;
+pub const PSD_MINMARGINS: u32 = 0x0000_0001;
+pub const PSD_MARGINS: u32 = 0x0000_0002;
+pub const PSD_INTHOUSANDTHSOFINCHES: u32 = 0x0000_0004;
+pub const PSD_INHUNDREDTHSOFMILLIMETERS: u32 = 0x0000_0008;
+pub const PSD_DISABLEMARGINS: u32 = 0x0000_0010;
+pub const PSD_DISABLEPRINTER: u32 = 0x0000_0020;
+pub const PSD_DISABLEORIENTATION: u32 = 0x0000_0100;
+pub const PSD_RETURNDEFAULT: u32 = 0x0000_0400;
+pub const PSD_DISABLEPAPER: u32 = 0x0000_0200;
+pub const PSD_SHOWHELP: u32 = 0x0000_0800;
+
+// Additional PageSetupDlg control IDs (dlgs.h)
+pub const PSH3: u32 = 1026;
+pub const GRP3: u32 = 1074;
+pub const STC1: u32 = 1084;
+pub const STC4: u32 = 1087;
+pub const CMB2: u32 = 1137;
+pub const CMB3: u32 = 1138;
+pub const EDT4: u32 = 1155;
+pub const EDT5: u32 = 1156;
+pub const EDT6: u32 = 1157;
+pub const EDT7: u32 = 1158;
+
+pub const DMPAPER_EXECUTIVE: i16 = 7;
+pub const DMPAPER_A5: i16 = 11;
+
+/// Standard paper size entries offered by `PageSetupDlgW`.
+pub const PAGE_SETUP_PAPER_SIZES: &[(i16, &str, i32, i32)] = &[
+    (DMPAPER_LETTER, "Letter", 8500, 11000),
+    (DMPAPER_LEGAL, "Legal", 8500, 14000),
+    (DMPAPER_A4, "A4", 8268, 11693),
+    (DMPAPER_A5, "A5", 5827, 8268),
+    (DMPAPER_EXECUTIVE, "Executive", 7250, 10500),
+];
+
+/// Controls for `comdlg32.dll` `PAGESETUPDLGORD` (resource ID 1546).
+pub const PAGE_SETUP_CONTROLS: &[RecompControlSpec] = &[
+    // Live page preview area at top
+    RecompControlSpec {
+        id: STC1,
+        class_name: "STATIC",
+        text: "",
+        style: WS_CHILD | WS_VISIBLE | SS_SIMPLE,
+        ex_style: 0,
+        x: 68,
+        y: 8,
+        cx: 104,
+        cy: 76,
+    },
+    // Paper groupbox
+    RecompControlSpec {
+        id: GRP1,
+        class_name: "BUTTON",
+        text: "Paper",
+        style: WS_CHILD | WS_VISIBLE | WS_GROUP | BS_GROUPBOX,
+        ex_style: 0,
+        x: 8,
+        y: 88,
+        cx: 224,
+        cy: 52,
+    },
+    RecompControlSpec {
+        id: STC2,
+        class_name: "STATIC",
+        text: "Si&ze:",
+        style: WS_CHILD | WS_VISIBLE | SS_LEFT,
+        ex_style: 0,
+        x: 16,
+        y: 104,
+        cx: 36,
+        cy: 8,
+    },
+    RecompControlSpec {
+        id: CMB2,
+        class_name: "COMBOBOX",
+        text: "Letter",
+        style: WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | CBS_DROPDOWNLIST,
+        ex_style: 0,
+        x: 56,
+        y: 102,
+        cx: 168,
+        cy: 14,
+    },
+    RecompControlSpec {
+        id: STC3,
+        class_name: "STATIC",
+        text: "&Source:",
+        style: WS_CHILD | WS_VISIBLE | SS_LEFT,
+        ex_style: 0,
+        x: 16,
+        y: 122,
+        cx: 36,
+        cy: 8,
+    },
+    RecompControlSpec {
+        id: CMB3,
+        class_name: "COMBOBOX",
+        text: "Automatically Select",
+        style: WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | CBS_DROPDOWNLIST,
+        ex_style: 0,
+        x: 56,
+        y: 120,
+        cx: 168,
+        cy: 14,
+    },
+    // Orientation groupbox
+    RecompControlSpec {
+        id: GRP2,
+        class_name: "BUTTON",
+        text: "Orientation",
+        style: WS_CHILD | WS_VISIBLE | WS_GROUP | BS_GROUPBOX,
+        ex_style: 0,
+        x: 8,
+        y: 146,
+        cx: 68,
+        cy: 52,
+    },
+    RecompControlSpec {
+        id: RAD1,
+        class_name: "BUTTON",
+        text: "P&ortrait",
+        style: WS_CHILD | WS_VISIBLE | WS_GROUP | WS_TABSTOP | BS_AUTORADIOBUTTON,
+        ex_style: 0,
+        x: 16,
+        y: 160,
+        cx: 54,
+        cy: 12,
+    },
+    RecompControlSpec {
+        id: RAD2,
+        class_name: "BUTTON",
+        text: "L&andscape",
+        style: WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
+        ex_style: 0,
+        x: 16,
+        y: 178,
+        cx: 56,
+        cy: 12,
+    },
+    // Margins groupbox
+    RecompControlSpec {
+        id: GRP3,
+        class_name: "BUTTON",
+        text: "Margins (inches)",
+        style: WS_CHILD | WS_VISIBLE | WS_GROUP | BS_GROUPBOX,
+        ex_style: 0,
+        x: 84,
+        y: 146,
+        cx: 148,
+        cy: 52,
+    },
+    RecompControlSpec {
+        id: STC4,
+        class_name: "STATIC",
+        text: "&Left:",
+        style: WS_CHILD | WS_VISIBLE | SS_LEFT,
+        ex_style: 0,
+        x: 92,
+        y: 162,
+        cx: 26,
+        cy: 8,
+    },
+    RecompControlSpec {
+        id: EDT4,
+        class_name: "EDIT",
+        text: "1.00",
+        style: WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_LEFT,
+        ex_style: WS_EX_CLIENTEDGE,
+        x: 120,
+        y: 160,
+        cx: 32,
+        cy: 12,
+    },
+    RecompControlSpec {
+        id: STC5,
+        class_name: "STATIC",
+        text: "&Right:",
+        style: WS_CHILD | WS_VISIBLE | SS_LEFT,
+        ex_style: 0,
+        x: 160,
+        y: 162,
+        cx: 28,
+        cy: 8,
+    },
+    RecompControlSpec {
+        id: EDT6,
+        class_name: "EDIT",
+        text: "1.00",
+        style: WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_LEFT,
+        ex_style: WS_EX_CLIENTEDGE,
+        x: 190,
+        y: 160,
+        cx: 34,
+        cy: 12,
+    },
+    RecompControlSpec {
+        id: STC6,
+        class_name: "STATIC",
+        text: "&Top:",
+        style: WS_CHILD | WS_VISIBLE | SS_LEFT,
+        ex_style: 0,
+        x: 92,
+        y: 180,
+        cx: 26,
+        cy: 8,
+    },
+    RecompControlSpec {
+        id: EDT5,
+        class_name: "EDIT",
+        text: "1.00",
+        style: WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_LEFT,
+        ex_style: WS_EX_CLIENTEDGE,
+        x: 120,
+        y: 178,
+        cx: 32,
+        cy: 12,
+    },
+    RecompControlSpec {
+        id: STC7,
+        class_name: "STATIC",
+        text: "&Bottom:",
+        style: WS_CHILD | WS_VISIBLE | SS_LEFT,
+        ex_style: 0,
+        x: 160,
+        y: 180,
+        cx: 28,
+        cy: 8,
+    },
+    RecompControlSpec {
+        id: EDT7,
+        class_name: "EDIT",
+        text: "1.00",
+        style: WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_LEFT,
+        ex_style: WS_EX_CLIENTEDGE,
+        x: 190,
+        y: 178,
+        cx: 34,
+        cy: 12,
+    },
+    // Footer buttons
+    RecompControlSpec {
+        id: IDOK,
+        class_name: "BUTTON",
+        text: "OK",
+        style: WS_CHILD | WS_VISIBLE | WS_GROUP | WS_TABSTOP | BS_DEFPUSHBUTTON,
+        ex_style: 0,
+        x: 72,
+        y: 206,
+        cx: 50,
+        cy: 14,
+    },
+    RecompControlSpec {
+        id: IDCANCEL,
+        class_name: "BUTTON",
+        text: "Cancel",
+        style: WS_CHILD | WS_VISIBLE | WS_GROUP | WS_TABSTOP | BS_PUSHBUTTON,
+        ex_style: 0,
+        x: 126,
+        y: 206,
+        cx: 50,
+        cy: 14,
+    },
+    RecompControlSpec {
+        id: PSH3,
+        class_name: "BUTTON",
+        text: "&Printer...",
+        style: WS_CHILD | WS_VISIBLE | WS_GROUP | WS_TABSTOP | BS_PUSHBUTTON,
+        ex_style: 0,
+        x: 180,
+        y: 206,
+        cx: 52,
+        cy: 14,
+    },
+];
+
+/// Authentic `comdlg32.dll` `PAGESETUPDLGORD` dialog template (ID 1546).
+pub const PAGE_SETUP_DLG_SPEC: RecompDialogSpec = RecompDialogSpec {
+    res_id: PAGESETUPDLGORD,
+    title: "Page Setup",
+    font_name: "MS Shell Dlg",
+    font_size: 8,
+    style: WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_3DLOOK | DS_SETFONT | DS_CONTEXTHELP,
+    ex_style: 0,
+    x: 32,
+    y: 32,
+    cx: 240,
+    cy: 228,
+    controls: PAGE_SETUP_CONTROLS,
+};
+
+/// Page margins in thousandths of inches (e.g. `1000` = 1.00 inch).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageSetupMargins {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Default for PageSetupMargins {
+    fn default() -> Self {
+        Self {
+            left: 1000,
+            top: 1000,
+            right: 1000,
+            bottom: 1000,
+        }
+    }
+}
+
+/// Win32 `PAGESETUPDLGW` parameter structure passed to and returned by `PageSetupDlgW`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageSetupDlgW {
+    pub struct_size: u32,
+    pub hwnd_owner: u32,
+    pub dev_mode: Option<DevModeW>,
+    pub dev_names: Option<DevNames>,
+    pub flags: u32,
+    pub paper_size: (i32, i32),
+    pub min_margin: PageSetupMargins,
+    pub margin: PageSetupMargins,
+}
+
+impl Default for PageSetupDlgW {
+    fn default() -> Self {
+        Self {
+            struct_size: PAGESETUPDLGW_SIZE_32,
+            hwnd_owner: 0,
+            dev_mode: None,
+            dev_names: None,
+            flags: PSD_MARGINS | PSD_INTHOUSANDTHSOFINCHES,
+            paper_size: (8500, 11000),
+            min_margin: PageSetupMargins {
+                left: 250,
+                top: 250,
+                right: 250,
+                bottom: 250,
+            },
+            margin: PageSetupMargins::default(),
+        }
+    }
+}
+
+impl PageSetupDlgW {
+    pub fn validate_struct(&self) -> Result<(), u32> {
+        if self.struct_size != PAGESETUPDLGW_SIZE_32 && self.struct_size != PAGESETUPDLGW_SIZE_64 {
+            return Err(CDERR_STRUCTSIZE);
+        }
+        Ok(())
+    }
+}
+
+/// Interactive state machine for `comdlg32.dll` `PageSetupDlgW` (`PAGESETUPDLGORD`, ID 1546).
+#[derive(Clone, Debug)]
+pub struct PageSetupDialog {
+    pub tree: RecompDialogTree,
+    pub params: PageSetupDlgW,
+    pub catalog: PrinterCatalog,
+    pub active_devmode: DevModeW,
+    pub selected_paper_idx: usize,
+    pub orientation: i16,
+    pub margin: PageSetupMargins,
+    pub paper_dropdown_open: bool,
+    pub printer_dialog_requested: bool,
+    pub outcome: DialogOutcome,
+    pub last_error: u32,
+}
+
+impl PageSetupDialog {
+    /// Instantiates a `PageSetupDlgW` dialog against the given `PrinterCatalog`.
+    pub fn new(params: PageSetupDlgW, catalog: PrinterCatalog) -> Result<Self, u32> {
+        params.validate_struct()?;
+        let def_dm = params.dev_mode.clone().unwrap_or_else(|| {
+            catalog
+                .default_printer_index()
+                .map(|i| catalog.printers[i].default_devmode.clone())
+                .unwrap_or_default()
+        });
+        let selected_paper_idx = PAGE_SETUP_PAPER_SIZES
+            .iter()
+            .position(|&(code, _, _, _)| code == def_dm.paper_size)
+            .unwrap_or(0);
+        let orientation = if def_dm.orientation == DMORIENT_LANDSCAPE {
+            DMORIENT_LANDSCAPE
+        } else {
+            DMORIENT_PORTRAIT
+        };
+        let margin = params.margin;
+        let tree = RecompDialogTree::from_spec(
+            &PAGE_SETUP_DLG_SPEC,
+            0x4000,
+            DialogBaseUnits::MS_SHELL_DLG_8,
+        );
+        let mut dlg = Self {
+            tree,
+            params,
+            catalog,
+            active_devmode: def_dm,
+            selected_paper_idx,
+            orientation,
+            margin,
+            paper_dropdown_open: false,
+            printer_dialog_requested: false,
+            outcome: DialogOutcome::Pending,
+            last_error: CDERR_NONE,
+        };
+        dlg.wm_initdialog();
+        Ok(dlg)
+    }
+
+    /// Runs `WM_INITDIALOG` setup for `PageSetupDlgW`.
+    pub fn wm_initdialog(&mut self) {
+        let flags = self.params.flags;
+        let orient_enabled = (flags & PSD_DISABLEORIENTATION) == 0;
+        let paper_enabled = (flags & PSD_DISABLEPAPER) == 0;
+        let margins_enabled = (flags & PSD_DISABLEMARGINS) == 0;
+        let printer_enabled = (flags & PSD_DISABLEPRINTER) == 0;
+
+        self.set_control_enabled(RAD1, orient_enabled);
+        self.set_control_enabled(RAD2, orient_enabled);
+        self.set_control_enabled(CMB2, paper_enabled);
+        self.set_control_enabled(CMB3, paper_enabled);
+        for cid in [EDT4, EDT5, EDT6, EDT7] {
+            self.set_control_enabled(cid, margins_enabled);
+        }
+        self.set_control_enabled(PSH3, printer_enabled);
+
+        self.sync_controls();
+    }
+
+    fn set_control_enabled(&mut self, control_id: u32, enabled: bool) {
+        if let Some(c) = self.tree.children.iter_mut().find(|c| c.control_id == control_id) {
+            c.enabled = enabled;
+        }
+    }
+
+    fn set_control_checked(&mut self, control_id: u32, checked: bool) {
+        if let Some(c) = self.tree.children.iter_mut().find(|c| c.control_id == control_id) {
+            c.checked = checked;
+        }
+    }
+
+    fn control_enabled(&self, control_id: u32) -> bool {
+        self.tree
+            .children
+            .iter()
+            .find(|c| c.control_id == control_id)
+            .is_some_and(|c| c.enabled)
+    }
+
+    /// Returns the pixel rectangle of a control by ID.
+    pub fn control_rect(&self, control_id: u32) -> Option<PxRect> {
+        self.tree
+            .children
+            .iter()
+            .find(|c| c.control_id == control_id)
+            .map(|c| c.rect)
+    }
+
+    fn sync_controls(&mut self) {
+        self.set_control_checked(RAD1, self.orientation == DMORIENT_PORTRAIT);
+        self.set_control_checked(RAD2, self.orientation == DMORIENT_LANDSCAPE);
+        let (_, paper_name, _, _) = PAGE_SETUP_PAPER_SIZES[self.selected_paper_idx];
+        self.tree.set_dlg_item_text(CMB2, paper_name);
+        self.tree
+            .set_dlg_item_text(EDT4, format!("{:.2}", self.margin.left as f64 / 1000.0));
+        self.tree
+            .set_dlg_item_text(EDT5, format!("{:.2}", self.margin.top as f64 / 1000.0));
+        self.tree
+            .set_dlg_item_text(EDT6, format!("{:.2}", self.margin.right as f64 / 1000.0));
+        self.tree
+            .set_dlg_item_text(EDT7, format!("{:.2}", self.margin.bottom as f64 / 1000.0));
+    }
+
+    /// Sets Portrait (`DMORIENT_PORTRAIT`) or Landscape (`DMORIENT_LANDSCAPE`) orientation.
+    pub fn set_orientation(&mut self, orientation: i16) -> bool {
+        if !self.control_enabled(RAD1) && !self.control_enabled(RAD2) {
+            return false;
+        }
+        self.orientation = if orientation == DMORIENT_LANDSCAPE {
+            DMORIENT_LANDSCAPE
+        } else {
+            DMORIENT_PORTRAIT
+        };
+        self.active_devmode.orientation = self.orientation;
+        self.sync_controls();
+        true
+    }
+
+    /// Selects a paper size from `PAGE_SETUP_PAPER_SIZES`.
+    pub fn select_paper_size(&mut self, index: usize) -> bool {
+        if index >= PAGE_SETUP_PAPER_SIZES.len() || !self.control_enabled(CMB2) {
+            return false;
+        }
+        self.selected_paper_idx = index;
+        let (code, _, _, _) = PAGE_SETUP_PAPER_SIZES[index];
+        self.active_devmode.set_paper_size(code);
+        self.paper_dropdown_open = false;
+        self.sync_controls();
+        true
+    }
+
+    /// Updates a margin edit control (`EDT4`..`EDT7`) from a decimal inch string.
+    pub fn set_margin_edit(&mut self, control_id: u32, text: &str) -> bool {
+        if !self.control_enabled(control_id) {
+            return false;
+        }
+        self.tree.set_dlg_item_text(control_id, text);
+        if let Ok(inches) = text.trim().parse::<f64>() {
+            let milli = (inches * 1000.0).round().clamp(0.0, 5000.0) as i32;
+            match control_id {
+                EDT4 => self.margin.left = milli.max(self.params.min_margin.left),
+                EDT5 => self.margin.top = milli.max(self.params.min_margin.top),
+                EDT6 => self.margin.right = milli.max(self.params.min_margin.right),
+                EDT7 => self.margin.bottom = milli.max(self.params.min_margin.bottom),
+                _ => return false,
+            }
+            return true;
+        }
+        false
+    }
+
+    fn commit_ok(&mut self) -> bool {
+        let (code, _, pw, ph) = PAGE_SETUP_PAPER_SIZES[self.selected_paper_idx];
+        let mut dm = self.active_devmode.clone();
+        dm.orientation = self.orientation;
+        dm.set_paper_size(code);
+        dm.fields |= DM_ORIENTATION | DM_PAPERSIZE;
+        self.params.dev_mode = Some(dm);
+        self.params.margin = self.margin;
+        self.params.paper_size = if self.orientation == DMORIENT_LANDSCAPE {
+            (ph, pw)
+        } else {
+            (pw, ph)
+        };
+        if self.params.dev_names.is_none() {
+            if let Some(def_idx) = self.catalog.default_printer_index() {
+                let p = &self.catalog.printers[def_idx];
+                self.params.dev_names = Some(DevNames {
+                    driver: p.driver.clone(),
+                    device: p.name.clone(),
+                    output: p.port.clone(),
+                    default_flags: if p.is_default { DN_DEFAULTPRN } else { 0 },
+                });
+            }
+        }
+        self.outcome = DialogOutcome::Ok;
+        true
+    }
+
+    /// Win32 `WM_COMMAND` handler for `PageSetupDlgW`.
+    pub fn wm_command(&mut self, control_id: u32, notify_code: u16) -> bool {
+        match control_id {
+            RAD1 if notify_code == BN_CLICKED => self.set_orientation(DMORIENT_PORTRAIT),
+            RAD2 if notify_code == BN_CLICKED => self.set_orientation(DMORIENT_LANDSCAPE),
+            PSH3 if notify_code == BN_CLICKED => {
+                if !self.control_enabled(PSH3) {
+                    return false;
+                }
+                self.printer_dialog_requested = true;
+                true
+            }
+            IDOK if notify_code == BN_CLICKED => self.commit_ok(),
+            IDCANCEL if notify_code == BN_CLICKED => {
+                self.outcome = DialogOutcome::Cancel;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Handles a mouse click at client coordinates `(px, py)`.
+    pub fn on_mouse_down(&mut self, px: i32, py: i32) -> bool {
+        if self.paper_dropdown_open {
+            if let Some(r) = self.control_rect(CMB2) {
+                let item_h = 16;
+                for i in 0..PAGE_SETUP_PAPER_SIZES.len() {
+                    let ir = PxRect {
+                        x: r.x,
+                        y: r.y + r.h + (i as i32) * item_h,
+                        w: r.w,
+                        h: item_h,
+                    };
+                    if ir.contains(px, py) {
+                        return self.select_paper_size(i);
+                    }
+                }
+            }
+            self.paper_dropdown_open = false;
+        }
+
+        if let Some(r) = self.control_rect(CMB2) {
+            if r.contains(px, py) && self.control_enabled(CMB2) {
+                self.paper_dropdown_open = !self.paper_dropdown_open;
+                return true;
+            }
+        }
+
+        for c in self.tree.children.iter().rev() {
+            if !c.visible || !c.enabled || !c.rect.contains(px, py) {
+                continue;
+            }
+            let is_groupbox = c.class_name == "BUTTON" && (c.style & 0xF) == BS_GROUPBOX;
+            if c.class_name == "STATIC" || is_groupbox {
+                continue;
+            }
+            let cid = c.control_id;
+            return self.wm_command(cid, BN_CLICKED);
+        }
+        false
+    }
+
+    /// Renders `PageSetupDlgW` to an RGBA32 pixel buffer using host TrueType text
+    /// (`draw_text_rgba32`) with a live Portrait/Landscape page preview.
+    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let w = width as usize;
+        let h = height as usize;
+        let bg = [0xD4, 0xD0, 0xC8, 0xFF];
+        let mut buf = vec![0u8; w * h * 4];
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&bg);
+        }
+
+        for c in &self.tree.children {
+            if !c.visible {
+                continue;
+            }
+            let r = c.rect;
+            let text_col = if c.enabled {
+                [0x00, 0x00, 0x00, 0xFF]
+            } else {
+                [0x80, 0x80, 0x80, 0xFF]
+            };
+            match c.class_name {
+                "BUTTON" => {
+                    let btype = c.style & 0x0F;
+                    if btype == BS_GROUPBOX {
+                        draw_groupbox(&mut buf, w, h, r, &c.text, bg, text_col);
+                    } else if btype == BS_AUTORADIOBUTTON {
+                        let cy = r.y + r.h / 2;
+                        draw_radio_button(&mut buf, w, h, r.x + 6, cy, c.checked, c.enabled);
+                        let clean = c.text.replace('&', "");
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            r.x + 17,
+                            r.y + ((r.h - 11) / 2).max(0),
+                            &clean,
+                            text_col,
+                            TextStyle::regular(11.0),
+                            r.x + r.w,
+                        );
+                    } else {
+                        fill_rect(&mut buf, w, h, r, bg);
+                        draw_bevel_3d(&mut buf, w, h, r, true);
+                        let clean = c.text.replace('&', "");
+                        let tx = r.x + ((r.w - (clean.len() as i32 * 6)) / 2).max(2);
+                        let ty = r.y + ((r.h - 11) / 2).max(1);
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            tx,
+                            ty,
+                            &clean,
+                            text_col,
+                            TextStyle::regular(11.0),
+                            r.x + r.w - 2,
+                        );
+                    }
+                }
+                "COMBOBOX" => {
+                    let fill = if c.enabled {
+                        [0xFF, 0xFF, 0xFF, 0xFF]
+                    } else {
+                        bg
+                    };
+                    fill_rect(&mut buf, w, h, r, fill);
+                    draw_bevel_3d(&mut buf, w, h, r, false);
+                    let arrow_w = 16;
+                    let arrow_r = PxRect {
+                        x: r.x + r.w - arrow_w - 1,
+                        y: r.y + 1,
+                        w: arrow_w,
+                        h: (r.h - 2).max(2),
+                    };
+                    fill_rect(&mut buf, w, h, arrow_r, bg);
+                    draw_bevel_3d(&mut buf, w, h, arrow_r, true);
+                    draw_down_arrow(
+                        &mut buf,
+                        w,
+                        h,
+                        arrow_r.x + arrow_r.w / 2,
+                        arrow_r.y + arrow_r.h / 2,
+                    );
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        r.x + 4,
+                        r.y + ((r.h - 11) / 2).max(1),
+                        &c.text,
+                        text_col,
+                        TextStyle::regular(11.0),
+                        arrow_r.x - 2,
+                    );
+                }
+                "EDIT" => {
+                    let fill = if c.enabled {
+                        [0xFF, 0xFF, 0xFF, 0xFF]
+                    } else {
+                        bg
+                    };
+                    fill_rect(&mut buf, w, h, r, fill);
+                    draw_bevel_3d(&mut buf, w, h, r, false);
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        r.x + 4,
+                        r.y + 3,
+                        &c.text,
+                        text_col,
+                        TextStyle::regular(11.0),
+                        r.x + r.w - 4,
+                    );
+                }
+                "STATIC" => {
+                    if c.control_id == STC1 {
+                        draw_page_setup_preview(&mut buf, w, h, r, self.orientation, self.margin);
+                    } else if !c.text.is_empty() {
+                        let clean = c.text.replace('&', "");
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            r.x,
+                            r.y + 1,
+                            &clean,
+                            text_col,
+                            TextStyle::regular(11.0),
+                            r.x + r.w,
+                        );
+                    }
+                }
+                _ => {
+                    draw_bevel_3d(&mut buf, w, h, r, false);
+                }
+            }
+        }
+
+        if self.paper_dropdown_open {
+            if let Some(r) = self.control_rect(CMB2) {
+                let item_h = 16;
+                let list_r = PxRect {
+                    x: r.x,
+                    y: r.y + r.h,
+                    w: r.w,
+                    h: (PAGE_SETUP_PAPER_SIZES.len() as i32) * item_h + 2,
+                };
+                fill_rect(&mut buf, w, h, list_r, [0xFF, 0xFF, 0xFF, 0xFF]);
+                draw_border_1px(&mut buf, w, h, list_r, [0x00, 0x00, 0x00, 0xFF]);
+                for (i, &(_, name, _, _)) in PAGE_SETUP_PAPER_SIZES.iter().enumerate() {
+                    let ir = PxRect {
+                        x: list_r.x + 1,
+                        y: list_r.y + 1 + (i as i32) * item_h,
+                        w: (list_r.w - 2).max(1),
+                        h: item_h,
+                    };
+                    let (item_bg, item_fg) = if i == self.selected_paper_idx {
+                        ([0x0A, 0x24, 0x6A, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF])
+                    } else {
+                        ([0xFF, 0xFF, 0xFF, 0xFF], [0x00, 0x00, 0x00, 0xFF])
+                    };
+                    fill_rect(&mut buf, w, h, ir, item_bg);
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        ir.x + 3,
+                        ir.y + 2,
+                        name,
+                        item_fg,
+                        TextStyle::regular(11.0),
+                        ir.x + ir.w - 2,
+                    );
+                }
+            }
+        }
+
+        buf
+    }
+}
+
+fn draw_page_setup_preview(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: PxRect,
+    orientation: i16,
+    margin: PageSetupMargins,
+) {
+    let (pw, ph) = if orientation == DMORIENT_LANDSCAPE {
+        ((r.w - 16).min(112).max(40), (r.h - 24).min(78).max(32))
+    } else {
+        ((r.w - 36).min(78).max(32), (r.h - 10).min(104).max(40))
+    };
+    let px = r.x + (r.w - pw) / 2;
+    let py = r.y + (r.h - ph) / 2;
+    let paper = PxRect {
+        x: px,
+        y: py,
+        w: pw,
+        h: ph,
+    };
+    let shadow = PxRect {
+        x: px + 3,
+        y: py + 3,
+        w: pw,
+        h: ph,
+    };
+    fill_rect(buf, w, h, shadow, [0x80, 0x80, 0x80, 0xFF]);
+    fill_rect(buf, w, h, paper, [0xFF, 0xFF, 0xFF, 0xFF]);
+    draw_border_1px(buf, w, h, paper, [0x00, 0x00, 0x00, 0xFF]);
+
+    let ml = ((margin.left as i64 * pw as i64) / 8500).clamp(3, (pw / 3) as i64) as i32;
+    let mr = ((margin.right as i64 * pw as i64) / 8500).clamp(3, (pw / 3) as i64) as i32;
+    let mt = ((margin.top as i64 * ph as i64) / 11000).clamp(3, (ph / 3) as i64) as i32;
+    let mb = ((margin.bottom as i64 * ph as i64) / 11000).clamp(3, (ph / 3) as i64) as i32;
+    let inner = PxRect {
+        x: paper.x + ml,
+        y: paper.y + mt,
+        w: (paper.w - ml - mr).max(8),
+        h: (paper.h - mt - mb).max(8),
+    };
+    draw_dotted_rect(buf, w, h, inner, [0x80, 0x80, 0x80, 0xFF]);
+
+    // Simulated miniature printed text lines inside margin box
+    let mut ly = inner.y + 4;
+    while ly + 2 < inner.y + inner.h - 3 {
+        let lw = (inner.w - 6).max(4);
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: inner.x + 3,
+                y: ly,
+                w: lw,
+                h: 2,
+            },
+            [0xA0, 0xA0, 0xA0, 0xFF],
+        );
+        ly += 5;
+    }
+}
+
+// ============================================================================
 // Shared comdlg32.dll Session Context
 // ============================================================================
 
@@ -2929,6 +3863,17 @@ impl ComDlg32Context {
     pub fn open_print_dlg(&mut self, params: PrintDlgW) -> Option<PrintDialog> {
         self.last_error = CDERR_NONE;
         match PrintDialog::new(params, self.printers.clone()) {
+            Ok(dlg) => Some(dlg),
+            Err(err) => {
+                self.last_error = err;
+                None
+            }
+        }
+    }
+
+    pub fn open_page_setup_dlg(&mut self, params: PageSetupDlgW) -> Option<PageSetupDialog> {
+        self.last_error = CDERR_NONE;
+        match PageSetupDialog::new(params, self.printers.clone()) {
             Ok(dlg) => Some(dlg),
             Err(err) => {
                 self.last_error = err;
@@ -3141,6 +4086,16 @@ fn draw_radio_button(
                     put_pixel(buf, w, h, cx + dx, cy + dy, dot);
                 }
             }
+        }
+    }
+}
+
+fn draw_up_arrow(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32) {
+    let black = [0x00, 0x00, 0x00, 0xFF];
+    for row in 0..3i32 {
+        let half = row;
+        for dx in -half..=half {
+            put_pixel(buf, w, h, cx + dx, cy - 1 + row, black);
         }
     }
 }
@@ -3579,5 +4534,173 @@ mod tests {
         // Cancel
         assert!(dlg.wm_command(IDCANCEL, BN_CLICKED));
         assert_eq!(dlg.outcome, DialogOutcome::Cancel);
+    }
+
+    fn count_diff_pixels(a: &[u8], b: &[u8]) -> usize {
+        assert_eq!(a.len(), b.len());
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(pa, pb)| pa != pb)
+            .count()
+    }
+
+    #[test]
+    fn print_dlg_rgba32_radios_copies_spinner_and_host_truetype() {
+        let catalog = PrinterCatalog::with_default_printers();
+        let pd = PrintDlgW {
+            flags: PD_ALLPAGES | PD_USEDEVMODECOPIESANDCOLLATE,
+            min_page: 1,
+            max_page: 20,
+            from_page: 1,
+            to_page: 5,
+            copies: 1,
+            ..PrintDlgW::default()
+        };
+        let mut dlg = PrintDialog::new(pd, catalog).unwrap();
+        let w = dlg.tree.client_size.w as u32;
+        let h = dlg.tree.client_size.h as u32;
+
+        let frame_all = dlg.render_rgba32(w, h);
+
+        // Click Pages radio (RAD3) via mouse and verify RGBA32 frame diff
+        let rad3 = dlg.control_rect(RAD3).unwrap();
+        assert!(dlg.on_mouse_down(rad3.x + 6, rad3.y + 6));
+        assert_eq!(dlg.range_mode, PrintRangeMode::Pages);
+        let frame_pages = dlg.render_rgba32(w, h);
+        assert!(count_diff_pixels(&frame_all, &frame_pages) > 0);
+
+        // Click Selection radio (RAD2) via mouse and verify RGBA32 frame diff
+        let rad2 = dlg.control_rect(RAD2).unwrap();
+        assert!(dlg.on_mouse_down(rad2.x + 6, rad2.y + 6));
+        assert_eq!(dlg.range_mode, PrintRangeMode::Selection);
+        let frame_sel = dlg.render_rgba32(w, h);
+        assert!(count_diff_pixels(&frame_pages, &frame_sel) > 0);
+
+        // Click Copies spinner up arrow twice and down arrow once
+        let (up_r, down_r) = dlg.copies_spinner_rects().unwrap();
+        assert!(dlg.on_mouse_down(up_r.x + 2, up_r.y + 2));
+        assert_eq!(dlg.params.copies, 2);
+        assert_eq!(dlg.tree.get_dlg_item_text(EDT3), Some("2"));
+        let frame_copies2 = dlg.render_rgba32(w, h);
+        assert!(count_diff_pixels(&frame_sel, &frame_copies2) > 0);
+
+        assert!(dlg.on_mouse_down(up_r.x + 2, up_r.y + 2));
+        assert_eq!(dlg.params.copies, 3);
+        assert!(dlg.on_mouse_down(down_r.x + 2, down_r.y + 2));
+        assert_eq!(dlg.params.copies, 2);
+
+        // Verify host TrueType text renderer is invoked for PrintDialog
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static PRINT_DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            if !text.is_empty() {
+                PRINT_DRAW_CALLS.fetch_add(1, Ordering::Relaxed);
+                if x >= 0 && y >= 0 {
+                    let idx = (y as usize * stride_px + x as usize) * 4;
+                    if idx + 4 <= buf.len() {
+                        buf[idx..idx + 4].copy_from_slice(&rgba);
+                    }
+                }
+            }
+        }
+        fn mock_measure(text: &str, _style: TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+        PRINT_DRAW_CALLS.store(0, Ordering::Relaxed);
+        let _guard =
+            crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+        let _host_frame = dlg.render_rgba32(w, h);
+        assert!(
+            PRINT_DRAW_CALLS.load(Ordering::Relaxed) >= 15,
+            "expected host TrueType draw_text_rgba32 calls for PrintDialog"
+        );
+    }
+
+    #[test]
+    fn page_setup_dlg_orientation_radios_preview_commit_and_host_truetype() {
+        let mut ctx = ComDlg32Context::with_default_printers();
+        let mut dlg = ctx.open_page_setup_dlg(PageSetupDlgW::default()).unwrap();
+        let w = dlg.tree.client_size.w as u32;
+        let h = dlg.tree.client_size.h as u32;
+
+        assert_eq!(dlg.orientation, DMORIENT_PORTRAIT);
+        let frame_portrait = dlg.render_rgba32(w, h);
+        assert_eq!(frame_portrait.len(), (w * h * 4) as usize);
+
+        // Click Landscape radio (RAD2) via mouse and verify live preview RGBA32 diff
+        let rad2 = dlg.control_rect(RAD2).unwrap();
+        assert!(dlg.on_mouse_down(rad2.x + 6, rad2.y + 6));
+        assert_eq!(dlg.orientation, DMORIENT_LANDSCAPE);
+        let frame_landscape = dlg.render_rgba32(w, h);
+        assert!(count_diff_pixels(&frame_portrait, &frame_landscape) > 200);
+
+        // Select A4 paper size and edit left margin
+        assert!(dlg.select_paper_size(2));
+        assert_eq!(dlg.tree.get_dlg_item_text(CMB2), Some("A4"));
+        assert!(dlg.set_margin_edit(EDT4, "1.50"));
+        assert_eq!(dlg.margin.left, 1500);
+
+        // Commit via OK button click
+        let ok_r = dlg.control_rect(IDOK).unwrap();
+        assert!(dlg.on_mouse_down(ok_r.x + 8, ok_r.y + 4));
+        assert_eq!(dlg.outcome, DialogOutcome::Ok);
+        let dm = dlg.params.dev_mode.as_ref().unwrap();
+        assert_eq!(dm.orientation, DMORIENT_LANDSCAPE);
+        assert_eq!(dm.paper_size, DMPAPER_A4);
+        assert_eq!(dlg.params.margin.left, 1500);
+        // Landscape swaps width > height
+        assert!(dlg.params.paper_size.0 > dlg.params.paper_size.1);
+
+        // Separate Cancel flow leaves committed params untouched
+        let mut dlg_cancel = ctx.open_page_setup_dlg(PageSetupDlgW::default()).unwrap();
+        assert!(dlg_cancel.set_orientation(DMORIENT_LANDSCAPE));
+        let cancel_r = dlg_cancel.control_rect(IDCANCEL).unwrap();
+        assert!(dlg_cancel.on_mouse_down(cancel_r.x + 8, cancel_r.y + 4));
+        assert_eq!(dlg_cancel.outcome, DialogOutcome::Cancel);
+        assert!(dlg_cancel.params.dev_mode.is_none());
+
+        // Verify host TrueType text renderer is invoked for PageSetupDialog
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static PSD_DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            if !text.is_empty() {
+                PSD_DRAW_CALLS.fetch_add(1, Ordering::Relaxed);
+                if x >= 0 && y >= 0 {
+                    let idx = (y as usize * stride_px + x as usize) * 4;
+                    if idx + 4 <= buf.len() {
+                        buf[idx..idx + 4].copy_from_slice(&rgba);
+                    }
+                }
+            }
+        }
+        fn mock_measure(text: &str, _style: TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+        PSD_DRAW_CALLS.store(0, Ordering::Relaxed);
+        let _guard =
+            crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+        let _host_frame = dlg.render_rgba32(w, h);
+        assert!(
+            PSD_DRAW_CALLS.load(Ordering::Relaxed) >= 12,
+            "expected host TrueType draw_text_rgba32 calls for PageSetupDialog"
+        );
     }
 }

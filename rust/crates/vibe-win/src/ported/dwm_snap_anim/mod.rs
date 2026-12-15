@@ -9,6 +9,7 @@
 pub mod anim;
 pub mod dwm_core;
 pub mod snap;
+pub mod snap_layouts;
 
 pub use anim::{
     dwm_ease_out, dwm_win11_decelerate, render_draw_animated_rects_rgba32, DwmAnimEra, Rect,
@@ -35,6 +36,12 @@ pub use snap::{
     snap_preview_rect, snap_target_rect, tear_off_restore_rect, Rgba, SnapArrowKey, SnapCapability,
     SnapPreviewOverlay, SnapPreviewStyle, SnapState, SnapZone, WinArrowOutcome, WindowSnapState,
     WindowsEdition, CORNER_SNAP_THRESHOLD, EDGE_SNAP_THRESHOLD, MIN_VISIBLE_TITLEBAR_X,
+};
+pub use snap_layouts::{
+    render_snap_layouts_flyout_rgba32, snap_layout_target_rects, DwmSnapLayoutsFlyout,
+    SnapLayoutTemplate, SnapLayoutTemplateGrid, SnapLayoutZoneRect, SNAP_LAYOUTS_CARD_RADIUS_PX,
+    SNAP_LAYOUTS_HOVER_DELAY_MS, SNAP_LAYOUTS_SLOT_RADIUS_PX, WIN11_SNAP_ACCENT_DARK,
+    WIN11_SNAP_ACCENT_LIGHT,
 };
 
 #[cfg(test)]
@@ -840,5 +847,241 @@ mod tests {
             assert!(done);
             assert_eq!(final_rect, WORK_AREA);
         }
+    }
+
+    #[test]
+    fn dwm_snap_layouts_strictly_gated_to_win11_only() {
+        let max_btn = Rect::new(1100, 8, 46, 30);
+        for edition in WindowsEdition::ALL {
+            let targets = snap_layout_target_rects(edition, SnapLayoutTemplate::Split5050, WORK_AREA);
+            let opened = DwmSnapLayoutsFlyout::try_open(edition, max_btn, WORK_AREA);
+            let mut hover_flyout = DwmSnapLayoutsFlyout::new();
+            let hover_opened = hover_flyout.on_maximize_hover(edition, max_btn, WORK_AREA, 1000);
+
+            if edition == WindowsEdition::Win11 {
+                assert!(edition.supports_snap_layouts());
+                assert_eq!(targets.as_ref().map(Vec::len), Some(2));
+                assert!(opened.is_some());
+                assert!(hover_opened);
+                assert!(hover_flyout.open);
+                assert_eq!(hover_flyout.grids.len(), 6);
+            } else {
+                assert!(!edition.supports_snap_layouts());
+                assert!(targets.is_none());
+                assert!(opened.is_none());
+                assert!(!hover_opened);
+                assert!(!hover_flyout.open);
+            }
+        }
+    }
+
+    #[test]
+    fn dwm_snap_layouts_all_templates_hit_test_target_rects_and_work_area_clamping() {
+        let work_areas = [
+            Rect::new(0, 0, 1920, 1040),   // bottom taskbar (40 px)
+            Rect::new(0, 48, 1920, 1032),  // top taskbar (48 px)
+            Rect::new(64, 0, 1856, 1080),  // left taskbar (64 px)
+            Rect::new(0, 0, 1856, 1080),   // right taskbar (64 px)
+            Rect::new(0, 0, 1365, 727),    // odd dimensions
+        ];
+
+        for wa in work_areas {
+            // Anchor near top-left edge so popup must clamp horizontally inside work_area.
+            let max_btn = Rect::new(wa.x + 10, wa.bottom() - 12, 46, 30);
+            let mut flyout = DwmSnapLayoutsFlyout::try_open(WindowsEdition::Win11, max_btn, wa)
+                .expect("Win11 opens flyout");
+
+            // Popup stays strictly within work_area (never overlaps taskbar).
+            assert!(flyout.popup_rect.x >= wa.x);
+            assert!(flyout.popup_rect.y >= wa.y);
+            assert!(flyout.popup_rect.right() <= wa.right());
+            assert!(flyout.popup_rect.bottom() <= wa.bottom());
+
+            // Point outside popup misses.
+            assert_eq!(flyout.hit_test(flyout.popup_rect.x - 1, flyout.popup_rect.y - 1), None);
+
+            for &template in &SnapLayoutTemplate::ALL {
+                let expected = snap_layout_target_rects(WindowsEdition::Win11, template, wa)
+                    .expect("Win11 returns target rects");
+                assert_eq!(expected.len(), template.zone_count());
+
+                let mut area_sum: i64 = 0;
+                for (i, &target) in expected.iter().enumerate() {
+                    assert!(target.x >= wa.x && target.y >= wa.y);
+                    assert!(target.right() <= wa.right() && target.bottom() <= wa.bottom());
+                    assert!(target.w > 0 && target.h > 0);
+                    area_sum += (target.w as i64) * (target.h as i64);
+
+                    for (j, &other) in expected.iter().enumerate() {
+                        if i != j {
+                            let overlaps = target.x < other.right()
+                                && target.right() > other.x
+                                && target.y < other.bottom()
+                                && target.bottom() > other.y;
+                            assert!(!overlaps, "zones {i} and {j} overlap in {template:?}");
+                        }
+                    }
+
+                    let zone = flyout
+                        .grids
+                        .iter()
+                        .find(|g| g.template == template)
+                        .and_then(|g| g.zones.get(i))
+                        .copied()
+                        .expect("zone exists");
+                    let cx = zone.preview_rect.x + zone.preview_rect.w / 2;
+                    let cy = zone.preview_rect.y + zone.preview_rect.h / 2;
+                    let hit = flyout.hit_test(cx, cy).expect("preview center must hit zone");
+                    assert_eq!(hit.template, template);
+                    assert_eq!(hit.zone_index, i);
+                    assert_eq!(hit.target_rect, target);
+                    assert_eq!(flyout.on_pointer_move(cx, cy), Some((template, i)));
+                }
+                assert_eq!(area_sum, (wa.w as i64) * (wa.h as i64));
+            }
+
+            // Verify exact canonical template ratios on 1920x1040.
+            if wa == WORK_AREA {
+                let r50 = snap_layout_target_rects(WindowsEdition::Win11, SnapLayoutTemplate::Split5050, wa).unwrap();
+                assert_eq!(r50, vec![Rect::new(0, 0, 960, 1040), Rect::new(960, 0, 960, 1040)]);
+
+                let r66 = snap_layout_target_rects(WindowsEdition::Win11, SnapLayoutTemplate::Split6633, wa).unwrap();
+                assert_eq!(r66, vec![Rect::new(0, 0, 1280, 1040), Rect::new(1280, 0, 640, 1040)]);
+
+                let r3 = snap_layout_target_rects(WindowsEdition::Win11, SnapLayoutTemplate::ThreeColumns, wa).unwrap();
+                assert_eq!(
+                    r3,
+                    vec![
+                        Rect::new(0, 0, 640, 1040),
+                        Rect::new(640, 0, 640, 1040),
+                        Rect::new(1280, 0, 640, 1040),
+                    ]
+                );
+
+                let r12 = snap_layout_target_rects(WindowsEdition::Win11, SnapLayoutTemplate::OnePlusTwoRight, wa).unwrap();
+                assert_eq!(
+                    r12,
+                    vec![
+                        Rect::new(0, 0, 960, 1040),
+                        Rect::new(960, 0, 960, 520),
+                        Rect::new(960, 520, 960, 520),
+                    ]
+                );
+
+                let rquad = snap_layout_target_rects(WindowsEdition::Win11, SnapLayoutTemplate::Quad2x2, wa).unwrap();
+                assert_eq!(
+                    rquad,
+                    vec![
+                        Rect::new(0, 0, 960, 520),
+                        Rect::new(960, 0, 960, 520),
+                        Rect::new(0, 520, 960, 520),
+                        Rect::new(960, 520, 960, 520),
+                    ]
+                );
+            }
+
+            // Committing the currently hovered zone returns its target rect and closes the flyout.
+            let committed = flyout.commit_hovered();
+            assert!(committed.is_some());
+            assert!(!flyout.open);
+        }
+    }
+
+    #[test]
+    fn dwm_snap_layouts_rgba32_mica_card_and_hover_frame_diff() {
+        let width = 640u32;
+        let height = 360u32;
+        let wa = Rect::new(0, 0, width as i32, height as i32 - 40);
+        let max_btn = Rect::new(500, 10, 46, 30);
+
+        let mut flyout = DwmSnapLayoutsFlyout::try_open(WindowsEdition::Win11, max_btn, wa)
+            .expect("Win11 opens flyout");
+        let popup = flyout.popup_rect;
+
+        let bg = [0x14u8, 0x20, 0x30, 0xFF];
+        let make_fb = || {
+            let mut buf = vec![0u8; (width * height * 4) as usize];
+            for px in buf.chunks_exact_mut(4) {
+                px.copy_from_slice(&bg);
+            }
+            buf
+        };
+        let px_at = |buf: &[u8], x: i32, y: i32| -> [u8; 4] {
+            let idx = ((y as usize) * (width as usize) + (x as usize)) * 4;
+            [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]
+        };
+
+        // Every non-Win11 edition returns None and leaves framebuffer bit-for-bit unchanged.
+        for edition in WindowsEdition::ALL {
+            if edition == WindowsEdition::Win11 {
+                continue;
+            }
+            let mut fb = make_fb();
+            let orig = fb.clone();
+            assert_eq!(flyout.render_rgba32(&mut fb, width, height, edition, false), None);
+            assert_eq!(fb, orig);
+        }
+
+        // Unhovered Light Mica card.
+        let mut fb_base = make_fb();
+        assert_eq!(
+            flyout.render_rgba32(&mut fb_base, width, height, WindowsEdition::Win11, false),
+            Some(popup)
+        );
+        // 8 px rounded corner: outer corner pixel stays untouched background.
+        assert_eq!(px_at(&fb_base, popup.x, popup.y), bg);
+        // 1 px subtle border pixel differs from card interior fill.
+        let border_px = px_at(&fb_base, popup.x + popup.w / 2, popup.y);
+        let interior_px = px_at(&fb_base, popup.x + 6, popup.y + 6);
+        assert_ne!(border_px, bg);
+        assert_ne!(interior_px, bg);
+        assert_ne!(border_px, interior_px);
+
+        // Hover zone 1 of OnePlusTwoRight (top-right 25%) and verify #0067C0 Light accent fill & frame diff.
+        let target_zone = flyout
+            .grids
+            .iter()
+            .find(|g| g.template == SnapLayoutTemplate::OnePlusTwoRight)
+            .unwrap()
+            .zones[1];
+        let zx = target_zone.preview_rect.x + target_zone.preview_rect.w / 2;
+        let zy = target_zone.preview_rect.y + target_zone.preview_rect.h / 2;
+        assert_eq!(
+            flyout.on_pointer_move(zx, zy),
+            Some((SnapLayoutTemplate::OnePlusTwoRight, 1))
+        );
+
+        let mut fb_hover_light = make_fb();
+        assert_eq!(
+            flyout.render_rgba32(&mut fb_hover_light, width, height, WindowsEdition::Win11, false),
+            Some(popup)
+        );
+        assert_ne!(fb_hover_light, fb_base);
+        assert_eq!(
+            px_at(&fb_hover_light, zx, zy),
+            [
+                WIN11_SNAP_ACCENT_LIGHT.r,
+                WIN11_SNAP_ACCENT_LIGHT.g,
+                WIN11_SNAP_ACCENT_LIGHT.b,
+                WIN11_SNAP_ACCENT_LIGHT.a,
+            ]
+        );
+
+        // Dark mode hover uses #60CDFF accent fill and differs from Light mode.
+        let mut fb_hover_dark = make_fb();
+        assert_eq!(
+            flyout.render_rgba32(&mut fb_hover_dark, width, height, WindowsEdition::Win11, true),
+            Some(popup)
+        );
+        assert_eq!(
+            px_at(&fb_hover_dark, zx, zy),
+            [
+                WIN11_SNAP_ACCENT_DARK.r,
+                WIN11_SNAP_ACCENT_DARK.g,
+                WIN11_SNAP_ACCENT_DARK.b,
+                WIN11_SNAP_ACCENT_DARK.a,
+            ]
+        );
+        assert_ne!(fb_hover_dark, fb_hover_light);
     }
 }

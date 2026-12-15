@@ -955,11 +955,47 @@ enum PinnedIconKind {
     Explorer,
     Browser,
     Cmd,
-    // Reserved for user-pinned PowerShell taskbar items (sprite wired in sprite_for_pinned).
-    #[allow(dead_code)]
+    // User-pinned PowerShell taskbar items (sprite wired in sprite_for_pinned).
     PowerShell,
     Notepad,
     TaskMgr,
+}
+
+fn edition_uses_jump_lists(edition: WindowsEdition) -> bool {
+    matches!(
+        edition,
+        WindowsEdition::WinVista
+            | WindowsEdition::Win7
+            | WindowsEdition::Win8
+            | WindowsEdition::Win81
+            | WindowsEdition::Win10
+            | WindowsEdition::Win11
+    )
+}
+
+fn pinned_icon_kind_for_app(app: NativeAppKind) -> PinnedIconKind {
+    match app {
+        NativeAppKind::Explorer => PinnedIconKind::Explorer,
+        NativeAppKind::InternetExplorer => PinnedIconKind::Browser,
+        NativeAppKind::CmdPrompt => PinnedIconKind::Cmd,
+        NativeAppKind::PowerShell => PinnedIconKind::PowerShell,
+        NativeAppKind::Notepad | NativeAppKind::WordPad => PinnedIconKind::Notepad,
+        NativeAppKind::TaskManager => PinnedIconKind::TaskMgr,
+        _ => PinnedIconKind::Explorer,
+    }
+}
+
+fn jump_list_app_label(app: NativeAppKind, edition: WindowsEdition) -> &'static str {
+    match app {
+        NativeAppKind::Notepad => "Notepad",
+        NativeAppKind::WordPad => "WordPad",
+        NativeAppKind::Paint => "Paint",
+        NativeAppKind::InternetExplorer => match edition {
+            WindowsEdition::Win10 | WindowsEdition::Win11 => "Microsoft Edge",
+            _ => "Internet Explorer",
+        },
+        _ => app.title(edition),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3018,6 +3054,7 @@ enum PopupMenuAction {
     TileWindowsVertical,
     MinimizeAllWindows,
     ToggleLockTaskbar,
+    TogglePinTaskbar(NativeAppKind),
     OpenSearch,
     OpenClockFlyout,
     OpenVolumeFlyout,
@@ -9808,6 +9845,16 @@ impl NativeWinEngine {
             PopupMenuAction::OpenApp(app) => {
                 self.open_app(app);
             }
+            PopupMenuAction::TogglePinTaskbar(app) => {
+                if let Some(pos) = self.pinned_items.iter().position(|it| it.app == app) {
+                    self.pinned_items.remove(pos);
+                } else {
+                    self.pinned_items.push(PinnedTaskItem {
+                        app,
+                        icon_kind: pinned_icon_kind_for_app(app),
+                    });
+                }
+            }
             PopupMenuAction::OpenAllProgramsMenu(mx, my) => {
                 let dark = matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81);
                 let rounded = matches!(self.edition, WindowsEdition::Win11);
@@ -10581,6 +10628,75 @@ impl NativeWinEngine {
         });
     }
 
+    fn open_jump_list(&mut self, app: NativeAppKind, running_win_id: Option<u32>, anchor_rect: DwmRect) {
+        let mut items = Vec::new();
+        items.push(PopupMenuItem::disabled("Tasks", ""));
+        match app {
+            NativeAppKind::Explorer => {
+                items.push(PopupMenuItem::item("New window", "", PopupMenuAction::OpenApp(NativeAppKind::Explorer)));
+                items.push(PopupMenuItem::item(
+                    "Documents",
+                    "",
+                    PopupMenuAction::OpenExplorerAt(ExplorerLocation::Documents),
+                ));
+            }
+            NativeAppKind::InternetExplorer => {
+                items.push(PopupMenuItem::item("Open New Tab", "", PopupMenuAction::OpenApp(app)));
+                items.push(PopupMenuItem::item("New window", "", PopupMenuAction::OpenApp(app)));
+            }
+            NativeAppKind::Notepad | NativeAppKind::WordPad => {
+                items.push(PopupMenuItem::item("New document", "", PopupMenuAction::OpenApp(app)));
+                items.push(PopupMenuItem::item("New window", "", PopupMenuAction::OpenApp(app)));
+            }
+            _ => {
+                items.push(PopupMenuItem::item("New window", "", PopupMenuAction::OpenApp(app)));
+            }
+        }
+        items.push(PopupMenuItem::sep());
+        items.push(PopupMenuItem::item(
+            jump_list_app_label(app, self.edition),
+            "",
+            PopupMenuAction::OpenApp(app),
+        ));
+        let is_pinned = self.pinned_items.iter().any(|it| it.app == app);
+        let pin_label = if is_pinned {
+            "Unpin from taskbar"
+        } else {
+            "Pin to taskbar"
+        };
+        items.push(PopupMenuItem::item(
+            pin_label,
+            "",
+            PopupMenuAction::TogglePinTaskbar(app),
+        ));
+        if let Some(win_id) = running_win_id {
+            items.push(PopupMenuItem::item(
+                "Close window",
+                "",
+                PopupMenuAction::CloseWindow(win_id),
+            ));
+        }
+
+        let w = 224;
+        let dark = false;
+        let rounded = matches!(
+            self.edition,
+            WindowsEdition::Win11 | WindowsEdition::Win7 | WindowsEdition::WinVista
+        );
+        let tb_top = (self.height as i32 - self.taskbar_height()).max(0);
+        let anchor_x = (anchor_rect.x + anchor_rect.w / 2 - w / 2).max(0);
+        self.open_popup_clamped(PopupMenu {
+            x: anchor_x,
+            y: tb_top,
+            w,
+            items,
+            dark,
+            rounded,
+            source_win: running_win_id,
+            source_menu_idx: None,
+        });
+    }
+
     fn open_help_and_support(&mut self, mode: HelpOpenMode) -> u32 {
         let win_id = self.open_app(NativeAppKind::HelpAndSupport);
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
@@ -10971,6 +11087,53 @@ impl NativeWinEngine {
                     source_menu_idx: None,
                 });
                 return;
+            }
+            if edition_uses_jump_lists(self.edition) {
+                if matches!(self.edition, WindowsEdition::Win7 | WindowsEdition::WinVista) {
+                    if !self.tiny7_basic_theme {
+                        for (app, rect) in self.win7_taskbar_click_targets() {
+                            if rect.contains(x, y) {
+                                let running_id = self
+                                    .windows
+                                    .iter()
+                                    .rev()
+                                    .find(|w| w.app == app)
+                                    .map(|w| w.id);
+                                self.open_jump_list(app, running_id, rect);
+                                return;
+                            }
+                        }
+                    } else {
+                        for (win_id, rect) in self.taskbar_window_rects() {
+                            if rect.contains(x, y) {
+                                if let Some(app) = self.windows.iter().find(|w| w.id == win_id).map(|w| w.app) {
+                                    self.open_jump_list(app, Some(win_id), rect);
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for (item, rect) in self.pinned_taskbar_rects() {
+                        if rect.contains(x, y) {
+                            let running_id = self
+                                .windows
+                                .iter()
+                                .rev()
+                                .find(|w| w.app == item.app)
+                                .map(|w| w.id);
+                            self.open_jump_list(item.app, running_id, rect);
+                            return;
+                        }
+                    }
+                }
+            } else {
+                for (win_id, rect) in self.taskbar_window_rects() {
+                    if rect.contains(x, y) {
+                        self.open_system_menu(win_id, rect.x, self.height as i32 - th);
+                        return;
+                    }
+                }
             }
             let has_visible = self.windows.iter().any(|w| !w.minimized);
             let items = vec![
@@ -36787,6 +36950,203 @@ mod tests {
                     assert!(item.thumb_draw_rect.is_empty(), "{ed:?}: tooltip must have no thumbnail");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn taskbar_jump_lists_and_classic_system_menu_parity() {
+        // 1. Win7 / Win8.1 / Win10 / Win11: right-click taskbar icon opens Jump List.
+        for ed in [
+            WindowsEdition::Win7,
+            WindowsEdition::Win81,
+            WindowsEdition::Win10,
+            WindowsEdition::Win11,
+        ] {
+            let mut eng = NativeWinEngine::new(ed);
+            eng.captured_atlas = None;
+            eng.request_display_resize(1024, 768);
+            let exp_id = eng.open_app(NativeAppKind::Explorer);
+            let tb_h = eng.taskbar_height();
+            let tb_top = eng.height as i32 - tb_h;
+
+            let find_explorer_btn = |e: &NativeWinEngine| -> DwmRect {
+                if matches!(ed, WindowsEdition::Win7 | WindowsEdition::WinVista) {
+                    e.win7_taskbar_click_targets()
+                        .into_iter()
+                        .find(|(app, _)| *app == NativeAppKind::Explorer)
+                        .map(|(_, r)| r)
+                        .expect("Win7 Explorer taskbar button")
+                } else {
+                    e.pinned_taskbar_rects()
+                        .into_iter()
+                        .find(|(it, _)| it.app == NativeAppKind::Explorer)
+                        .map(|(_, r)| r)
+                        .expect("Modern Explorer pinned taskbar button")
+                }
+            };
+
+            let btn = find_explorer_btn(&eng);
+            // Right-click the Explorer taskbar button -> opens Jump List.
+            eng.mouse_abs(btn.x + btn.w / 2, btn.y + btn.h / 2, 2);
+            eng.mouse_abs(btn.x + btn.w / 2, btn.y + btn.h / 2, 0);
+
+            let menu = eng
+                .popup_menu
+                .as_ref()
+                .unwrap_or_else(|| panic!("{ed:?}: right-clicking Explorer taskbar icon must open Jump List"));
+            let labels: Vec<&str> = menu.items.iter().map(|it| it.label.as_str()).collect();
+            assert!(labels.contains(&"Tasks"), "{ed:?}: Jump List must have Tasks header, got {labels:?}");
+            assert!(labels.contains(&"New window"), "{ed:?}: Jump List must have New window, got {labels:?}");
+            assert!(labels.contains(&"Documents"), "{ed:?}: Explorer Jump List must have Documents, got {labels:?}");
+            assert!(
+                labels.contains(&"Unpin from taskbar"),
+                "{ed:?}: pinned app Jump List must offer Unpin from taskbar, got {labels:?}"
+            );
+            assert!(
+                labels.contains(&"Close window"),
+                "{ed:?}: running app Jump List must offer Close window, got {labels:?}"
+            );
+            let mr = menu.rect();
+            assert!(
+                mr.x >= 0 && mr.y >= 0 && mr.right() <= eng.width as i32 && mr.bottom() <= tb_top,
+                "{ed:?}: Jump List must be clamped strictly above taskbar (tb_top={tb_top}) and inside viewport: {mr:?}"
+            );
+
+            // Pressing Escape dismisses Jump List.
+            eng.key(0x01);
+            eng.key(0x01 | 0x80);
+            assert!(eng.popup_menu.is_none(), "{ed:?}: Escape must dismiss Jump List");
+
+            // Re-open and click outside to dismiss.
+            eng.mouse_abs(btn.x + btn.w / 2, btn.y + btn.h / 2, 2);
+            eng.mouse_abs(btn.x + btn.w / 2, btn.y + btn.h / 2, 0);
+            assert!(eng.popup_menu.is_some());
+            eng.mouse_abs(4, 4, 1);
+            eng.mouse_abs(4, 4, 0);
+            assert!(eng.popup_menu.is_none(), "{ed:?}: clicking outside must dismiss Jump List");
+
+            // Re-open and click "New window" -> launches a second Explorer window.
+            eng.mouse_abs(btn.x + btn.w / 2, btn.y + btn.h / 2, 2);
+            eng.mouse_abs(btn.x + btn.w / 2, btn.y + btn.h / 2, 0);
+            let new_win_rect = {
+                let m = eng.popup_menu.as_ref().expect("Jump List open");
+                let idx = m.items.iter().position(|it| it.label == "New window").expect("New window item");
+                m.item_rect(idx)
+            };
+            eng.mouse_abs(new_win_rect.x + new_win_rect.w / 2, new_win_rect.y + new_win_rect.h / 2, 1);
+            eng.mouse_abs(new_win_rect.x + new_win_rect.w / 2, new_win_rect.y + new_win_rect.h / 2, 0);
+            assert!(eng.popup_menu.is_none(), "{ed:?}: clicking New window must close Jump List");
+            let exp_count = eng.windows.iter().filter(|w| w.app == NativeAppKind::Explorer).count();
+            assert_eq!(exp_count, 2, "{ed:?}: clicking New window must open a second Explorer instance");
+
+            // Re-open and click "Close window" -> closes one Explorer window.
+            eng.mouse_abs(btn.x + btn.w / 2, btn.y + btn.h / 2, 2);
+            eng.mouse_abs(btn.x + btn.w / 2, btn.y + btn.h / 2, 0);
+            let close_rect = {
+                let m = eng.popup_menu.as_ref().expect("Jump List open");
+                let idx = m.items.iter().position(|it| it.label == "Close window").expect("Close window item");
+                m.item_rect(idx)
+            };
+            eng.mouse_abs(close_rect.x + close_rect.w / 2, close_rect.y + close_rect.h / 2, 1);
+            eng.mouse_abs(close_rect.x + close_rect.w / 2, close_rect.y + close_rect.h / 2, 0);
+            let exp_count_after = eng.windows.iter().filter(|w| w.app == NativeAppKind::Explorer).count();
+            assert_eq!(exp_count_after, 1, "{ed:?}: clicking Close window must close the running window");
+            assert!(
+                eng.windows.iter().any(|w| w.id == exp_id),
+                "{ed:?}: original Explorer window remains open after closing newest instance"
+            );
+
+            // Re-open and click "Unpin from taskbar" -> removes Explorer from pinned_items.
+            eng.mouse_abs(btn.x + btn.w / 2, btn.y + btn.h / 2, 2);
+            eng.mouse_abs(btn.x + btn.w / 2, btn.y + btn.h / 2, 0);
+            let unpin_rect = {
+                let m = eng.popup_menu.as_ref().expect("Jump List open");
+                let idx = m
+                    .items
+                    .iter()
+                    .position(|it| it.label == "Unpin from taskbar")
+                    .expect("Unpin item");
+                m.item_rect(idx)
+            };
+            eng.mouse_abs(unpin_rect.x + unpin_rect.w / 2, unpin_rect.y + unpin_rect.h / 2, 1);
+            eng.mouse_abs(unpin_rect.x + unpin_rect.w / 2, unpin_rect.y + unpin_rect.h / 2, 0);
+            assert!(
+                eng.pinned_items.iter().all(|it| it.app != NativeAppKind::Explorer),
+                "{ed:?}: Unpin from taskbar must remove Explorer from pinned_items"
+            );
+
+            // Narrow viewport clamping check (480x320).
+            let mut narrow = NativeWinEngine::new(ed);
+            narrow.captured_atlas = None;
+            narrow.request_display_resize(480, 320);
+            narrow.open_app(NativeAppKind::Explorer);
+            let n_btn = find_explorer_btn(&narrow);
+            narrow.mouse_abs(n_btn.x + n_btn.w / 2, n_btn.y + n_btn.h / 2, 2);
+            narrow.mouse_abs(n_btn.x + n_btn.w / 2, n_btn.y + n_btn.h / 2, 0);
+            let nmr = narrow
+                .popup_menu
+                .as_ref()
+                .expect("narrow Jump List open")
+                .rect();
+            let n_tb_top = narrow.height as i32 - narrow.taskbar_height();
+            assert!(
+                nmr.x >= 0 && nmr.y >= 0 && nmr.right() <= narrow.width as i32 && nmr.bottom() <= n_tb_top,
+                "{ed:?}: narrow Jump List must stay inside 480x{n_tb_top}: {nmr:?}"
+            );
+        }
+
+        // 2. Classic / XP: right-clicking a running taskbar button opens classic System Menu.
+        for ed in [
+            WindowsEdition::Win95,
+            WindowsEdition::Win98,
+            WindowsEdition::WinMe,
+            WindowsEdition::Win2000,
+            WindowsEdition::WinXp,
+        ] {
+            let mut eng = NativeWinEngine::new(ed);
+            eng.captured_atlas = None;
+            eng.request_display_resize(1024, 768);
+            let win_id = eng.open_app(NativeAppKind::Notepad);
+            let tb_top = eng.height as i32 - eng.taskbar_height();
+            let (_, btn) = eng
+                .taskbar_window_rects()
+                .into_iter()
+                .find(|(id, _)| *id == win_id)
+                .unwrap_or_else(|| panic!("{ed:?}: Notepad taskbar button must exist"));
+
+            eng.mouse_abs(btn.x + btn.w / 2, btn.y + btn.h / 2, 2);
+            eng.mouse_abs(btn.x + btn.w / 2, btn.y + btn.h / 2, 0);
+
+            let menu = eng
+                .popup_menu
+                .as_ref()
+                .unwrap_or_else(|| panic!("{ed:?}: right-clicking taskbar button must open System Menu"));
+            let labels: Vec<&str> = menu.items.iter().map(|it| it.label.as_str()).collect();
+            for expected in ["&Restore", "&Move", "&Size", "Mi&nimize", "Ma&ximize", "&Close"] {
+                assert!(
+                    labels.contains(&expected),
+                    "{ed:?}: classic System Menu missing {expected:?}, got {labels:?}"
+                );
+            }
+            assert!(
+                !labels.contains(&"Tasks"),
+                "{ed:?}: Classic/XP must not show Jump List Tasks header"
+            );
+            let mr = menu.rect();
+            assert!(
+                mr.x >= 0 && mr.y >= 0 && mr.right() <= eng.width as i32 && mr.bottom() <= tb_top,
+                "{ed:?}: classic System Menu must stay strictly above taskbar (tb_top={tb_top}): {mr:?}"
+            );
+
+            // Clicking Close in the System Menu closes the window.
+            let close_idx = menu.items.iter().position(|it| it.label == "&Close").expect("Close item");
+            let cr = menu.item_rect(close_idx);
+            eng.mouse_abs(cr.x + cr.w / 2, cr.y + cr.h / 2, 1);
+            eng.mouse_abs(cr.x + cr.w / 2, cr.y + cr.h / 2, 0);
+            assert!(
+                eng.windows.iter().all(|w| w.id != win_id),
+                "{ed:?}: clicking Close in classic System Menu must close Notepad"
+            );
         }
     }
 }
