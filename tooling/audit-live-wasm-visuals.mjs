@@ -9,7 +9,8 @@
 //           modern editions (winxp, win7, win81, win10, win11) and classic editions
 //           (win31, win95, win98, win2k) at 1024x640 with real TrueType font atlases,
 //           real JPG wallpapers, open apps (File Explorer, Taskbar Settings, Calculator,
-//           Notepad), and Win11 taskbar grouping check.
+//           Notepad, MSPaint, Task Manager, Command Prompt, Browser / Edge), and Win11
+//           taskbar grouping check.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -1757,7 +1758,8 @@ function checkStartMenuContent(desktopImg, startImg, status) {
 	};
 }
 
-function analyzeWindowClientArea(desktopImg, appImg, win) {
+function analyzeWindowClientArea(desktopImg, appImg, win, options = {}) {
+	const isDarkTerminal = Boolean(options.isDarkTerminal);
 	if (!win || win.minimized) {
 		return {
 			pass: false,
@@ -1793,6 +1795,7 @@ function analyzeWindowClientArea(desktopImg, appImg, win) {
 	let alphaBad = 0;
 	let magentaCount = 0;
 	let blackCount = 0;
+	let brightTextCount = 0;
 	let extremeJumpCount = 0;
 	const colorBuckets = new Set();
 
@@ -1808,6 +1811,7 @@ function analyzeWindowClientArea(desktopImg, appImg, win) {
 			if (r <= 4 && g <= 4 && b <= 4) blackCount++;
 
 			const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+			if (luma >= 80) brightTextCount++;
 			lumaSum += luma;
 			lumaSqSum += luma * luma;
 			colorBuckets.add(((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
@@ -1830,18 +1834,27 @@ function analyzeWindowClientArea(desktopImg, appImg, win) {
 	const blackPct = (blackCount * 100) / Math.max(1, total);
 	const noisePct = (extremeJumpCount * 100) / Math.max(1, total);
 
-	const pass =
-		diffPct >= 50.0 &&
-		lumaStd >= 8.0 &&
-		colorBuckets.size >= 6 &&
-		alphaBad === 0 &&
-		magentaPct < 1.0 &&
-		blackPct < 85.0 &&
-		noisePct < 35.0;
+	const pass = isDarkTerminal
+		? diffPct >= 50.0 &&
+			lumaStd >= 4.0 &&
+			colorBuckets.size >= 2 &&
+			alphaBad === 0 &&
+			magentaPct < 1.0 &&
+			blackPct < 99.5 &&
+			brightTextCount >= 40 &&
+			noisePct < 35.0
+		: diffPct >= 50.0 &&
+			lumaStd >= 8.0 &&
+			colorBuckets.size >= 6 &&
+			alphaBad === 0 &&
+			magentaPct < 1.0 &&
+			blackPct < 85.0 &&
+			noisePct < 35.0;
 
+	const extra = isDarkTerminal ? ` bright=${brightTextCount} black=${blackPct.toFixed(1)}%` : '';
 	return {
 		pass,
-		detail: `rect=${ww}x${wh} diff=${diffPct.toFixed(1)}% std=${lumaStd.toFixed(1)} buckets=${colorBuckets.size} badA=${alphaBad} mag=${magentaPct.toFixed(2)}% noise=${noisePct.toFixed(1)}%`,
+		detail: `rect=${ww}x${wh} diff=${diffPct.toFixed(1)}% std=${lumaStd.toFixed(1)} buckets=${colorBuckets.size} badA=${alphaBad} mag=${magentaPct.toFixed(2)}% noise=${noisePct.toFixed(1)}%${extra}`,
 	};
 }
 
@@ -1952,6 +1965,14 @@ function buildAppsCollage(rows) {
 	);
 }
 
+function buildApps2Collage(rows) {
+	return buildCollageGrid(
+		rows,
+		['MSPAINT', 'TASK MANAGER', 'COMMAND PROMPT', 'BROWSER / EDGE'],
+		(row) => [row.mspaintImg, row.taskmgrImg, row.cmdImg, row.browserImg]
+	);
+}
+
 function buildClassicCollage(rows) {
 	return buildCollageGrid(
 		rows,
@@ -2006,6 +2027,7 @@ function runGate3LiveWasm(tsConsts) {
 	const editionResults = [];
 	const collageRows = [];
 	const appsCollageRows = [];
+	const apps2CollageRows = [];
 	const generatedFiles = [];
 
 	for (const ed of EDITIONS) {
@@ -2299,6 +2321,73 @@ function runGate3LiveWasm(tsConsts) {
 				notepadRun.session.destroy();
 			}
 
+			// Assertion 3g: Additional flagship apps (MSPaint, Task Manager, Command Prompt, Browser / Edge)
+			// on clean populated sessions for apps2-collage.png with client-area health verification.
+			const auditCleanApp = (cmd, fileSuffix, matchFn, analysisOpts = {}) => {
+				let opened = false;
+				let title = '';
+				let img = desktopImg;
+				let clientCheck = { pass: false, detail: 'not opened' };
+				const appRun = createPopulatedSession(ed, wpImg, decodedIcons, decodedParts);
+				try {
+					const appSession = appRun.session;
+					appSession.launch(cmd);
+					appSession.settle(16, 16);
+					const appStatus = appSession.getStatus();
+					const appWins = Array.isArray(appStatus.windows) ? appStatus.windows : [];
+					img = appSession.renderCopy();
+					const outPath = path.join(OUT_DIR, `${ed.slug}-${fileSuffix}.png`);
+					writePng(outPath, img);
+					generatedFiles.push(outPath);
+
+					if (appWins.length > 0) {
+						const appWin = appWins[appWins.length - 1];
+						const winTitle = String(appWin.title ?? '');
+						const winApp = String(appWin.app ?? '');
+						title = `${winTitle} (${winApp})`;
+						opened = matchFn(winTitle.toLowerCase(), winApp.toLowerCase());
+						clientCheck = analyzeWindowClientArea(desktopImg, img, appWin, analysisOpts);
+					}
+				} finally {
+					appRun.session.destroy();
+				}
+				return {
+					img,
+					check: {
+						pass: opened && clientCheck.pass,
+						detail: `opened=${opened} ${clientCheck.detail}${title ? ` win="${title}"` : ''}`,
+					},
+				};
+			};
+
+			const mspaintRes = auditCleanApp(
+				'mspaint.exe',
+				'mspaint',
+				(t, a) => a === 'paint' || a.includes('mspaint') || t.includes('paint')
+			);
+			const taskmgrRes = auditCleanApp(
+				'taskmgr.exe',
+				'taskmgr',
+				(t, a) => a === 'taskmgr' || t.includes('task manager')
+			);
+			const cmdRes = auditCleanApp(
+				'cmd.exe',
+				'cmd',
+				(t, a) => a === 'cmd' || t.includes('command prompt') || t.includes('cmd'),
+				{ isDarkTerminal: true }
+			);
+			const browserRes = auditCleanApp(
+				'iexplore.exe',
+				'browser',
+				(t, a) =>
+					a === 'iexplore' ||
+					a.includes('edge') ||
+					a.includes('browser') ||
+					t.includes('internet explorer') ||
+					t.includes('edge') ||
+					t.includes('browser')
+			);
+
 			// Assertion 3f (Win11): Launching 2 Notepad windows groups cleanly without duplicating taskbar slots
 			let taskbarGroupingCheck = null;
 			if (ed.slug === 'win11') {
@@ -2356,6 +2445,10 @@ function runGate3LiveWasm(tsConsts) {
 				propsCheck.pass &&
 				taskbarSettingsCheck.pass &&
 				explorerCheck.pass &&
+				mspaintRes.check.pass &&
+				taskmgrRes.check.pass &&
+				cmdRes.check.pass &&
+				browserRes.check.pass &&
 				(taskbarGroupingCheck ? taskbarGroupingCheck.pass : true);
 			editionResults.push({
 				slug: ed.slug,
@@ -2369,6 +2462,10 @@ function runGate3LiveWasm(tsConsts) {
 				propsCheck,
 				taskbarSettingsCheck,
 				explorerCheck,
+				mspaintCheck: mspaintRes.check,
+				taskmgrCheck: taskmgrRes.check,
+				cmdCheck: cmdRes.check,
+				browserCheck: browserRes.check,
 				taskbarGroupingCheck,
 				pass: editionPass,
 			});
@@ -2386,6 +2483,14 @@ function runGate3LiveWasm(tsConsts) {
 				tbSettingsImg,
 				calcImg,
 				notepadImg,
+			});
+
+			apps2CollageRows.push({
+				label: ed.label,
+				mspaintImg: mspaintRes.img,
+				taskmgrImg: taskmgrRes.img,
+				cmdImg: cmdRes.img,
+				browserImg: browserRes.img,
 			});
 		} finally {
 			session.destroy();
@@ -2540,6 +2645,11 @@ function runGate3LiveWasm(tsConsts) {
 	writePng(appsCollagePath, appsCollageImg);
 	generatedFiles.push(appsCollagePath);
 
+	const apps2CollageImg = buildApps2Collage(apps2CollageRows);
+	const apps2CollagePath = path.join(OUT_DIR, 'apps2-collage.png');
+	writePng(apps2CollagePath, apps2CollageImg);
+	generatedFiles.push(apps2CollagePath);
+
 	const classicCollageImg = buildClassicCollage(classicCollageRows);
 	const classicCollagePath = path.join(OUT_DIR, 'classic-collage.png');
 	writePng(classicCollagePath, classicCollageImg);
@@ -2552,6 +2662,7 @@ function runGate3LiveWasm(tsConsts) {
 		generatedFiles,
 		collagePath,
 		appsCollagePath,
+		apps2CollagePath,
 		classicCollagePath,
 	};
 }
@@ -2614,6 +2725,10 @@ function main() {
 		console.log(`           rclickProp:      ${r.propsCheck.detail}`);
 		console.log(`           taskbarSettings: ${r.taskbarSettingsCheck.detail}`);
 		console.log(`           explorer:        ${r.explorerCheck.detail}`);
+		console.log(`           mspaint:         ${r.mspaintCheck.pass ? 'PASS' : 'FAIL'} (${r.mspaintCheck.detail})`);
+		console.log(`           taskmgr:         ${r.taskmgrCheck.pass ? 'PASS' : 'FAIL'} (${r.taskmgrCheck.detail})`);
+		console.log(`           cmd:             ${r.cmdCheck.pass ? 'PASS' : 'FAIL'} (${r.cmdCheck.detail})`);
+		console.log(`           browser:         ${r.browserCheck.pass ? 'PASS' : 'FAIL'} (${r.browserCheck.detail})`);
 		if (r.taskbarGroupingCheck) {
 			console.log(`           taskbarGrouping: ${r.taskbarGroupingCheck.pass ? 'PASS' : 'FAIL'} (${r.taskbarGroupingCheck.detail})`);
 		}
@@ -2637,6 +2752,7 @@ function main() {
 	console.log(`Generated ${gate3.generatedFiles.length} PNGs in ${OUT_DIR}`);
 	console.log(`Collage:         ${gate3.collagePath}`);
 	console.log(`Apps Collage:    ${gate3.appsCollagePath}`);
+	console.log(`Apps2 Collage:   ${gate3.apps2CollagePath}`);
 	console.log(`Classic Collage: ${gate3.classicCollagePath}`);
 	console.log('');
 

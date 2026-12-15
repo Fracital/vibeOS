@@ -3512,6 +3512,32 @@ impl Surface {
         }
     }
 
+    /// Draws an anti-aliased circle outline centered at `(cx, cy)`.
+    fn draw_aa_ring(&mut self, cx: f32, cy: f32, radius: f32, half_width: f32, color: Rgba) {
+        if color.a == 0 || radius <= 0.0 {
+            return;
+        }
+        let outer = (radius + half_width).ceil() as i32 + 1;
+        let min_x = (cx.floor() as i32 - outer).max(0);
+        let max_x = (cx.ceil() as i32 + outer).min(self.w - 1);
+        let min_y = (cy.floor() as i32 - outer).max(0);
+        let max_y = (cy.ceil() as i32 + outer).min(self.h - 1);
+        for py in min_y..=max_y {
+            let dy = (py as f32 + 0.5) - cy;
+            for px in min_x..=max_x {
+                let dx = (px as f32 + 0.5) - cx;
+                let dist = ((dx * dx + dy * dy).sqrt() - radius).abs();
+                let cov = (half_width + 0.55 - dist).clamp(0.0, 1.0);
+                if cov > 0.01 {
+                    let a = ((cov * color.a as f32).round() as u32).min(255) as u8;
+                    if a > 0 {
+                        self.put_px(px, py, Rgba::new(color.r, color.g, color.b, a));
+                    }
+                }
+            }
+        }
+    }
+
     fn draw_arrow_left(&mut self, cx: i32, cy: i32, color: Rgba) {
         let fx = cx as f32 + 0.5;
         let fy = cy as f32 + 0.5;
@@ -3683,6 +3709,39 @@ impl Surface {
         true
     }
 
+    fn is_special_folder_kind(kind: ExplorerIconKind) -> bool {
+        matches!(
+            kind,
+            ExplorerIconKind::Desktop
+                | ExplorerIconKind::Documents
+                | ExplorerIconKind::Downloads
+                | ExplorerIconKind::Music
+                | ExplorerIconKind::Pictures
+                | ExplorerIconKind::Videos
+        )
+    }
+
+    /// Resolves a host-provided icon sprite while preventing a generic yellow
+    /// folder fallback from masking distinct `This PC` special folder icons.
+    fn resolve_provider_sprite<'a>(
+        kind: ExplorerIconKind,
+        provider: Option<ExplorerIconProvider<'a>>,
+    ) -> Option<(&'a [u8], u32, u32)> {
+        let cb = provider?;
+        let sprite = cb(kind)?;
+        if Self::is_special_folder_kind(kind) {
+            if let Some((f_rgba, f_w, f_h)) = cb(ExplorerIconKind::Folder) {
+                if sprite.1 == f_w
+                    && sprite.2 == f_h
+                    && (std::ptr::eq(sprite.0.as_ptr(), f_rgba.as_ptr()) || sprite.0 == f_rgba)
+                {
+                    return None;
+                }
+            }
+        }
+        Some(sprite)
+    }
+
     /// Draws a 16x16 shell icon: blits a real sprite from `provider` if available,
     /// otherwise draws a crisp, shaded 16x16 built-in shell icon.
     fn draw_icon(
@@ -3693,11 +3752,9 @@ impl Surface {
         style: FolderIconStyle,
         provider: Option<ExplorerIconProvider<'_>>,
     ) {
-        if let Some(cb) = provider {
-            if let Some((rgba, sw, sh)) = cb(kind) {
-                if self.blit_icon_sprite(ox, oy, 16, rgba, sw, sh) {
-                    return;
-                }
+        if let Some((rgba, sw, sh)) = Self::resolve_provider_sprite(kind, provider) {
+            if self.blit_icon_sprite(ox, oy, 16, rgba, sw, sh) {
+                return;
             }
         }
         match kind {
@@ -3721,8 +3778,37 @@ impl Surface {
         }
     }
 
-    fn draw_folder_icon(&mut self, ox: i32, oy: i32, style: FolderIconStyle) {
-        let (border, back_c, top_c, bot_c, shade_c) = match style {
+    fn draw_colored_folder_base_16(
+        &mut self,
+        ox: i32,
+        oy: i32,
+        border: Rgba,
+        back_c: Rgba,
+        top_c: Rgba,
+        bot_c: Rgba,
+        shade_c: Rgba,
+    ) {
+        // Back folder plate with beveled top-left tab.
+        self.fill_rect(Rect::new(ox + 1, oy + 2, 6, 3), back_c);
+        self.fill_rect(Rect::new(ox + 1, oy + 4, 13, 3), back_c);
+        self.draw_hline(ox + 2, ox + 5, oy + 1, border);
+        self.put_px(ox + 1, oy + 2, border);
+        self.put_px(ox + 6, oy + 2, border);
+        self.draw_hline(ox + 7, ox + 13, oy + 3, border);
+        self.draw_vline(ox + 1, oy + 2, oy + 13, border);
+        self.draw_vline(ox + 14, oy + 4, oy + 13, border);
+        // Subtle light paper edge peeking inside the folder.
+        self.draw_hline(ox + 2, ox + 13, oy + 4, Rgba::from_hex_alpha(0xFFFFFF, 210));
+        // Front flap with vertical gradient, top specular highlight, and bottom shadow.
+        let flap = Rect::new(ox + 2, oy + 5, 12, 8);
+        self.fill_vgrad(flap, top_c, bot_c);
+        self.draw_hline(ox + 2, ox + 13, oy + 5, Rgba::from_hex_alpha(0xFFFFFF, 165));
+        self.draw_hline(ox + 2, ox + 13, oy + 12, shade_c);
+        self.draw_hline(ox + 2, ox + 13, oy + 13, border);
+    }
+
+    fn folder_palette(style: FolderIconStyle) -> (Rgba, Rgba, Rgba, Rgba, Rgba) {
+        match style {
             FolderIconStyle::Classic => (
                 Rgba::from_hex(0x7C6318),
                 Rgba::from_hex(0xE8C44C),
@@ -3738,140 +3824,151 @@ impl Surface {
                 Rgba::from_hex(0xBF8312),
             ),
             FolderIconStyle::Aero => (
-                Rgba::from_hex(0xAD8020),
-                Rgba::from_hex(0xF0C652),
-                Rgba::from_hex(0xFFF4AD),
-                Rgba::from_hex(0xE3AC2E),
-                Rgba::from_hex(0xBE871A),
+                Rgba::from_hex(0xAE831E),
+                Rgba::from_hex(0xE5B73B),
+                Rgba::from_hex(0xF8D775),
+                Rgba::from_hex(0xE5B73B),
+                Rgba::from_hex(0xC29122),
             ),
             FolderIconStyle::Fluent => (
-                Rgba::from_hex(0xB68314),
-                Rgba::from_hex(0xDC9E18),
-                Rgba::from_hex(0xFFE27D),
-                Rgba::from_hex(0xF2B926),
-                Rgba::from_hex(0xC98F14),
+                Rgba::from_hex(0xAD811B),
+                Rgba::from_hex(0xDDA92E),
+                Rgba::from_hex(0xF8D775),
+                Rgba::from_hex(0xE5B73B),
+                Rgba::from_hex(0xC69420),
             ),
-        };
-        // Back folder plate with beveled top-left tab.
-        self.fill_rect(Rect::new(ox + 1, oy + 2, 6, 3), back_c);
-        self.fill_rect(Rect::new(ox + 1, oy + 4, 13, 3), back_c);
-        self.draw_hline(ox + 2, ox + 5, oy + 1, border);
-        self.put_px(ox + 1, oy + 2, border);
-        self.put_px(ox + 6, oy + 2, border);
-        self.draw_hline(ox + 7, ox + 13, oy + 3, border);
-        self.draw_vline(ox + 1, oy + 2, oy + 13, border);
-        self.draw_vline(ox + 14, oy + 4, oy + 13, border);
-        // White paper sheet peeking inside the folder.
-        self.draw_hline(ox + 2, ox + 13, oy + 4, Rgba::from_hex(0xFFFDF5));
-        // Angled front flap with vertical gradient, top bevel highlight, and bottom shadow.
-        let flap = Rect::new(ox + 2, oy + 5, 12, 8);
-        self.fill_vgrad(flap, top_c, bot_c);
-        self.draw_hline(ox + 2, ox + 13, oy + 5, Rgba::from_hex_alpha(0xFFFFFF, 190));
-        self.draw_hline(ox + 2, ox + 13, oy + 12, shade_c);
-        self.draw_hline(ox + 2, ox + 13, oy + 13, border);
+        }
+    }
+
+    fn draw_folder_icon(&mut self, ox: i32, oy: i32, style: FolderIconStyle) {
+        let (border, back_c, top_c, bot_c, shade_c) = Self::folder_palette(style);
+        self.draw_colored_folder_base_16(ox, oy, border, back_c, top_c, bot_c, shade_c);
     }
 
     fn draw_desktop_icon(&mut self, ox: i32, oy: i32) {
-        // Bezel frame
+        // Blue monitor/screen folder icon.
         let frame = Rect::new(ox + 1, oy + 2, 14, 10);
-        self.fill_rect(frame, Rgba::from_hex(0x3B4E66));
-        self.stroke_rect(frame, Rgba::from_hex(0x1E2D3D));
-        // Wallpaper screen gradient + taskbar bar
+        self.fill_rect(frame, Rgba::from_hex(0x1E4E8C));
+        self.stroke_rect(frame, Rgba::from_hex(0x133563));
+        // Vivid blue wallpaper screen gradient + taskbar bar.
         let screen = Rect::new(ox + 2, oy + 3, 12, 8);
-        self.fill_vgrad(screen, Rgba::from_hex(0x4CB5F5), Rgba::from_hex(0x1E6BB8));
-        self.fill_rect(Rect::new(ox + 2, oy + 9, 12, 2), Rgba::from_hex(0x1B3B6B));
-        self.fill_rect(Rect::new(ox + 3, oy + 4, 2, 2), Rgba::from_hex(0xFFE07A));
-        // Stand
-        self.fill_rect(Rect::new(ox + 6, oy + 12, 4, 2), Rgba::from_hex(0x6E7E90));
-        self.draw_hline(ox + 4, ox + 11, oy + 14, Rgba::from_hex(0x3B4E66));
+        self.fill_vgrad(screen, Rgba::from_hex(0x4CC2FF), Rgba::from_hex(0x0078D4));
+        self.fill_rect(Rect::new(ox + 2, oy + 9, 12, 2), Rgba::from_hex(0x0F3568));
+        self.fill_rect(Rect::new(ox + 3, oy + 4, 3, 2), Rgba::from_hex(0xE0F4FF));
+        // Sleek blue-steel stand.
+        self.fill_rect(Rect::new(ox + 6, oy + 12, 4, 2), Rgba::from_hex(0x4E83BC));
+        self.draw_hline(ox + 4, ox + 11, oy + 14, Rgba::from_hex(0x1E4E8C));
     }
 
     fn draw_documents_icon(&mut self, ox: i32, oy: i32) {
-        // Back sheet
-        self.fill_rect(Rect::new(ox + 4, oy + 1, 10, 12), Rgba::from_hex(0xE8EEF5));
-        self.stroke_rect(Rect::new(ox + 4, oy + 1, 10, 12), Rgba::from_hex(0x6E8299));
-        // Front page with blue header strip
-        let page = Rect::new(ox + 2, oy + 3, 10, 12);
+        // Crisp white/blue document sheet folder icon.
+        self.fill_rect(Rect::new(ox + 1, oy + 2, 6, 3), Rgba::from_hex(0x9BC6F0));
+        self.fill_rect(Rect::new(ox + 1, oy + 4, 13, 10), Rgba::from_hex(0xD2E6FA));
+        self.stroke_rect(Rect::new(ox + 1, oy + 4, 13, 10), Rgba::from_hex(0x497BB2));
+        // Front white document sheet with crisp blue header strip and text lines.
+        let page = Rect::new(ox + 3, oy + 2, 10, 12);
         self.fill_rect(page, Rgba::from_hex(0xFFFFFF));
-        self.stroke_rect(page, Rgba::from_hex(0x4E6888));
-        self.fill_rect(Rect::new(ox + 3, oy + 4, 8, 2), Rgba::from_hex(0x2B7DE9));
-        self.draw_hline(ox + 4, ox + 9, oy + 8, Rgba::from_hex(0x889DB3));
-        self.draw_hline(ox + 4, ox + 9, oy + 10, Rgba::from_hex(0x889DB3));
-        self.draw_hline(ox + 4, ox + 8, oy + 12, Rgba::from_hex(0x889DB3));
+        self.stroke_rect(page, Rgba::from_hex(0x3B6EA5));
+        self.fill_rect(Rect::new(ox + 4, oy + 3, 8, 2), Rgba::from_hex(0x0078D4));
+        self.draw_hline(ox + 5, ox + 10, oy + 7, Rgba::from_hex(0x7FA4C9));
+        self.draw_hline(ox + 5, ox + 10, oy + 9, Rgba::from_hex(0x7FA4C9));
+        self.draw_hline(ox + 5, ox + 9, oy + 11, Rgba::from_hex(0x7FA4C9));
     }
 
     fn draw_downloads_icon(&mut self, ox: i32, oy: i32) {
-        // Blue downward arrow shaft
-        let shaft = Rect::new(ox + 6, oy + 2, 4, 6);
-        self.fill_vgrad(shaft, Rgba::from_hex(0x3AA0F8), Rgba::from_hex(0x0067C0));
-        self.draw_vline(ox + 5, oy + 2, oy + 7, Rgba::from_hex(0x004B8D));
-        self.draw_vline(ox + 10, oy + 2, oy + 7, Rgba::from_hex(0x004B8D));
-        self.draw_hline(ox + 6, ox + 9, oy + 1, Rgba::from_hex(0x004B8D));
-        // Arrowhead
-        for row in 0..5 {
-            let half = 4 - row;
-            self.draw_hline(ox + 7 - half, ox + 8 + half, oy + 7 + row, Rgba::from_hex(0x0078D4));
+        // Soft blue folder backing + bold azure downward arrow.
+        self.draw_colored_folder_base_16(
+            ox,
+            oy,
+            Rgba::from_hex(0x1F6AB8),
+            Rgba::from_hex(0x7EC0FA),
+            Rgba::from_hex(0xD8EEFF),
+            Rgba::from_hex(0x9FD2FC),
+            Rgba::from_hex(0x72B4EE),
+        );
+        // Blue downward arrow shaft.
+        let shaft = Rect::new(ox + 6, oy + 3, 4, 5);
+        self.fill_vgrad(shaft, Rgba::from_hex(0x28A8FF), Rgba::from_hex(0x0067C0));
+        self.draw_vline(ox + 5, oy + 3, oy + 7, Rgba::from_hex(0x004B8D));
+        self.draw_vline(ox + 10, oy + 3, oy + 7, Rgba::from_hex(0x004B8D));
+        // Arrowhead.
+        for row in 0..4 {
+            let half = 3 - row;
+            self.draw_hline(ox + 7 - half, ox + 8 + half, oy + 8 + row, Rgba::from_hex(0x0067C0));
         }
-        // Bottom tray bar
-        self.fill_rect(Rect::new(ox + 2, oy + 13, 12, 2), Rgba::from_hex(0x4B5E73));
-        self.draw_vline(ox + 2, oy + 11, oy + 14, Rgba::from_hex(0x4B5E73));
-        self.draw_vline(ox + 13, oy + 11, oy + 14, Rgba::from_hex(0x4B5E73));
+        // Tray underline.
+        self.draw_hline(ox + 4, ox + 11, oy + 12, Rgba::from_hex(0x004B8D));
     }
 
     fn draw_music_icon(&mut self, ox: i32, oy: i32) {
-        let note_c = Rgba::from_hex(0x2B6CE0);
-        let note_hi = Rgba::from_hex(0x5E9BFF);
-        // Top diagonal beam
-        for dx in 0..7 {
-            let y = oy + 3 - (dx / 4);
-            self.put_px(ox + 6 + dx, y, note_c);
-            self.put_px(ox + 6 + dx, y + 1, note_hi);
+        // Authentic Windows 10/11 pink/magenta musical note folder icon.
+        self.draw_colored_folder_base_16(
+            ox,
+            oy,
+            Rgba::from_hex(0x9D174D),
+            Rgba::from_hex(0xEC4899),
+            Rgba::from_hex(0xF472B6),
+            Rgba::from_hex(0xDB2777),
+            Rgba::from_hex(0xBE185D),
+        );
+        let white = Rgba::from_hex(0xFFFFFF);
+        // Beamed double eighth note in crisp white.
+        for dx in 0..6 {
+            let y = oy + 6 - (dx / 4);
+            self.put_px(ox + 6 + dx, y, white);
+            self.put_px(ox + 6 + dx, y + 1, white);
         }
-        // Vertical stems
-        self.draw_vline(ox + 6, oy + 3, oy + 12, note_c);
-        self.draw_vline(ox + 12, oy + 2, oy + 10, note_c);
-        // Two noteheads
-        self.fill_rect(Rect::new(ox + 3, oy + 11, 4, 3), note_c);
-        self.fill_rect(Rect::new(ox + 9, oy + 9, 4, 3), note_c);
-        self.put_px(ox + 4, oy + 11, note_hi);
-        self.put_px(ox + 10, oy + 9, note_hi);
+        self.draw_vline(ox + 6, oy + 6, oy + 11, white);
+        self.draw_vline(ox + 11, oy + 5, oy + 10, white);
+        self.fill_rect(Rect::new(ox + 4, oy + 10, 3, 2), white);
+        self.fill_rect(Rect::new(ox + 9, oy + 9, 3, 2), white);
     }
 
     fn draw_pictures_icon(&mut self, ox: i32, oy: i32) {
+        // Authentic Windows 10/11 blue/teal mountain/sun photo folder icon.
         let frame = Rect::new(ox + 1, oy + 2, 14, 12);
-        self.fill_rect(frame, Rgba::from_hex(0xFFFFFF));
-        self.stroke_rect(frame, Rgba::from_hex(0x5E7185));
-        // Sky
+        self.fill_rect(frame, Rgba::from_hex(0xE6F9FC));
+        self.stroke_rect(frame, Rgba::from_hex(0x0E6B7D));
+        // Cyan/teal sky.
         self.fill_vgrad(
             Rect::new(ox + 2, oy + 3, 12, 6),
-            Rgba::from_hex(0x6CC2FF),
-            Rgba::from_hex(0xBCE4FF),
+            Rgba::from_hex(0x38D4EA),
+            Rgba::from_hex(0xA6EEF8),
         );
-        // Sun
-        self.fill_rect(Rect::new(ox + 10, oy + 4, 2, 2), Rgba::from_hex(0xFFD84A));
-        // Green hills
+        // Warm sun.
+        self.fill_rect(Rect::new(ox + 10, oy + 4, 2, 2), Rgba::from_hex(0xFFD43B));
+        // Layered teal mountains.
         for row in 0..4 {
             let y = oy + 9 + row;
-            self.draw_hline(ox + 2, ox + 13, y, Rgba::from_hex(0x47A447));
+            self.draw_hline(ox + 2, ox + 13, y, Rgba::from_hex(0x0D9488));
+        }
+        for step in 0..4 {
+            self.draw_hline(ox + 3 + step, ox + 8 - step, oy + 9 - step, Rgba::from_hex(0x0F766E));
         }
         for step in 0..3 {
-            self.draw_hline(ox + 3 + step, ox + 7 - step, oy + 8 - step, Rgba::from_hex(0x3B8C3B));
+            self.draw_hline(ox + 8 + step, ox + 12 - step, oy + 9 - step, Rgba::from_hex(0x14B8A6));
         }
     }
 
     fn draw_videos_icon(&mut self, ox: i32, oy: i32) {
-        let frame = Rect::new(ox + 1, oy + 2, 14, 12);
-        self.fill_rect(frame, Rgba::from_hex(0x2F3B4C));
-        self.stroke_rect(frame, Rgba::from_hex(0x18202B));
-        // Sprocket holes on left and right strips
-        for sy in [oy + 3, oy + 6, oy + 9, oy + 12] {
-            self.put_px(ox + 2, sy, Rgba::from_hex(0xE8EEF5));
-            self.put_px(ox + 13, sy, Rgba::from_hex(0xE8EEF5));
+        // Authentic Windows 10/11 purple/indigo filmstrip folder icon.
+        self.draw_colored_folder_base_16(
+            ox,
+            oy,
+            Rgba::from_hex(0x4C1D95),
+            Rgba::from_hex(0x7C3AED),
+            Rgba::from_hex(0x8B5CF6),
+            Rgba::from_hex(0x5B21B6),
+            Rgba::from_hex(0x4C1D95),
+        );
+        // Left/right sprocket holes.
+        for sy in [oy + 6, oy + 9, oy + 11] {
+            self.put_px(ox + 3, sy, Rgba::from_hex(0xEDE9FE));
+            self.put_px(ox + 12, sy, Rgba::from_hex(0xEDE9FE));
         }
-        // Center screen + play triangle
-        self.fill_rect(Rect::new(ox + 4, oy + 3, 8, 10), Rgba::from_hex(0x4A7EC7));
+        // Center crisp white play triangle.
         for d in 0..4 {
-            self.draw_vline(ox + 6 + d, oy + 5 + d / 2, oy + 10 - d / 2, Rgba::from_hex(0xFFFFFF));
+            self.draw_vline(ox + 6 + d, oy + 6 + d / 2, oy + 11 - d / 2, Rgba::from_hex(0xFFFFFF));
         }
     }
 
@@ -4043,8 +4140,268 @@ impl Surface {
         self.draw_hline(ox + 4, ox + 8, oy + 12, Rgba::from_hex(0xA8B6C8));
     }
 
+    /// Draws a crisp 32x32 rounded folder silhouette with top-left tab, paper peek,
+    /// gradient front flap, top highlight, and bottom shadow.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_colored_folder_base_32(
+        &mut self,
+        ox: i32,
+        oy: i32,
+        border: Rgba,
+        back_c: Rgba,
+        top_c: Rgba,
+        bot_c: Rgba,
+        shade_c: Rgba,
+    ) {
+        // Subtle drop shadow under folder.
+        self.fill_rounded_rect(
+            Rect::new(ox + 3, oy + 26, 26, 3),
+            1,
+            Rgba::from_hex_alpha(0x000000, 28),
+        );
+        // Back tab and upper plate.
+        let tab = Rect::new(ox + 2, oy + 4, 12, 6);
+        self.fill_rounded_rect(tab, 2, back_c);
+        let back = Rect::new(ox + 2, oy + 7, 28, 20);
+        self.fill_rounded_rect(back, 2, back_c);
+        self.stroke_rounded_rect(back, 2, border);
+        self.draw_hline(ox + 4, ox + 12, oy + 4, border);
+        self.put_px(ox + 3, oy + 5, border);
+        self.draw_vline(ox + 2, oy + 6, oy + 25, border);
+        self.draw_aa_line(
+            (ox + 13) as f32,
+            (oy + 4) as f32 + 0.5,
+            (ox + 16) as f32,
+            (oy + 7) as f32 + 0.5,
+            0.55,
+            border,
+        );
+        // Subtle white paper edge peeking out of folder.
+        self.draw_hline(ox + 4, ox + 27, oy + 9, Rgba::from_hex_alpha(0xFFFFFF, 215));
+        // Gradient front flap.
+        let flap = Rect::new(ox + 2, oy + 10, 28, 17);
+        self.fill_rounded_vgrad(flap, 2, top_c, bot_c);
+        self.stroke_rounded_rect(flap, 2, border);
+        self.draw_hline(ox + 4, ox + 27, oy + 11, Rgba::from_hex_alpha(0xFFFFFF, 165));
+        self.draw_hline(ox + 4, ox + 27, oy + 25, shade_c);
+    }
+
+    fn draw_folder_icon_32(&mut self, ox: i32, oy: i32, style: FolderIconStyle) {
+        let (border, back_c, top_c, bot_c, shade_c) = Self::folder_palette(style);
+        self.draw_colored_folder_base_32(ox, oy, border, back_c, top_c, bot_c, shade_c);
+    }
+
+    fn draw_desktop_icon_32(&mut self, ox: i32, oy: i32) {
+        // Blue monitor/screen folder icon at 32x32.
+        self.fill_rounded_rect(
+            Rect::new(ox + 6, oy + 27, 20, 3),
+            1,
+            Rgba::from_hex_alpha(0x000000, 28),
+        );
+        let bezel = Rect::new(ox + 2, oy + 4, 28, 19);
+        self.fill_rounded_vgrad(bezel, 2, Rgba::from_hex(0x2864A8), Rgba::from_hex(0x163E70));
+        self.stroke_rounded_rect(bezel, 2, Rgba::from_hex(0x102F57));
+        // Vivid Windows 10/11 blue desktop wallpaper.
+        let screen = Rect::new(ox + 4, oy + 6, 24, 15);
+        self.fill_vgrad(screen, Rgba::from_hex(0x52C8FF), Rgba::from_hex(0x0078D4));
+        // Stylized Fluent ribbon/bloom curve + mini desktop icon blocks.
+        self.fill_rounded_rect(
+            Rect::new(ox + 15, oy + 8, 11, 8),
+            3,
+            Rgba::from_hex_alpha(0xA6E3FF, 125),
+        );
+        self.fill_rect(Rect::new(ox + 6, oy + 8, 3, 3), Rgba::from_hex(0xF8D775));
+        self.fill_rect(Rect::new(ox + 6, oy + 12, 3, 3), Rgba::from_hex(0xE0F4FF));
+        // Bottom taskbar strip.
+        self.fill_rect(Rect::new(ox + 4, oy + 18, 24, 3), Rgba::from_hex(0x0D305E));
+        self.fill_rect(Rect::new(ox + 13, oy + 19, 6, 1), Rgba::from_hex(0x7CCBFF));
+        // Stand neck and base.
+        self.fill_rect(Rect::new(ox + 13, oy + 23, 6, 4), Rgba::from_hex(0x4E83BC));
+        self.stroke_rect(Rect::new(ox + 13, oy + 23, 6, 4), Rgba::from_hex(0x1E4E8C));
+        self.fill_rounded_rect(Rect::new(ox + 8, oy + 26, 16, 3), 1, Rgba::from_hex(0x3B70AD));
+        self.stroke_rounded_rect(Rect::new(ox + 8, oy + 26, 16, 3), 1, Rgba::from_hex(0x1E4E8C));
+    }
+
+    fn draw_documents_icon_32(&mut self, ox: i32, oy: i32) {
+        // Crisp white/blue document sheet folder icon at 32x32.
+        self.draw_colored_folder_base_32(
+            ox,
+            oy,
+            Rgba::from_hex(0x4679B0),
+            Rgba::from_hex(0x9BC6F0),
+            Rgba::from_hex(0xDCEBFF),
+            Rgba::from_hex(0xB8D6F7),
+            Rgba::from_hex(0x8FB9E6),
+        );
+        // Prominent white document sheet rising cleanly over the folder.
+        let page = Rect::new(ox + 7, oy + 4, 18, 22);
+        self.fill_rounded_rect(page, 2, Rgba::from_hex(0xFFFFFF));
+        self.stroke_rounded_rect(page, 2, Rgba::from_hex(0x3B6EA5));
+        // Crisp royal-blue header bar.
+        self.fill_rect(Rect::new(ox + 9, oy + 7, 14, 3), Rgba::from_hex(0x0078D4));
+        // Clean horizontal document text lines.
+        for (ry, len) in [(13, 14), (16, 14), (19, 12), (22, 9)] {
+            self.fill_rect(Rect::new(ox + 9, oy + ry, len, 2), Rgba::from_hex(0x90B0D0));
+        }
+    }
+
+    fn draw_downloads_icon_32(&mut self, ox: i32, oy: i32) {
+        // Authentic Windows 10/11 blue downward arrow folder icon at 32x32.
+        self.draw_colored_folder_base_32(
+            ox,
+            oy,
+            Rgba::from_hex(0x1D65B5),
+            Rgba::from_hex(0x7EC0FA),
+            Rgba::from_hex(0xD8EEFF),
+            Rgba::from_hex(0x99CEFC),
+            Rgba::from_hex(0x6EB0EC),
+        );
+        // Bold azure downward arrow shaft.
+        let shaft = Rect::new(ox + 13, oy + 7, 6, 10);
+        self.fill_vgrad(shaft, Rgba::from_hex(0x28A8FF), Rgba::from_hex(0x0067C0));
+        self.stroke_rect(shaft, Rgba::from_hex(0x004B8D));
+        // Crisp downward arrowhead triangle.
+        for row in 0..7 {
+            let half = 7 - row;
+            let t = ((row * 255) / 6) as u8;
+            let fill = Rgba::from_hex(0x1890F0).lerp(Rgba::from_hex(0x0058A8), t);
+            self.draw_hline(ox + 15 - half, ox + 16 + half, oy + 16 + row, fill);
+            self.put_px(ox + 15 - half, oy + 16 + row, Rgba::from_hex(0x004B8D));
+            self.put_px(ox + 16 + half, oy + 16 + row, Rgba::from_hex(0x004B8D));
+        }
+        // Tray bar below arrow tip.
+        self.fill_rect(Rect::new(ox + 9, oy + 23, 14, 2), Rgba::from_hex(0x004E98));
+    }
+
+    fn draw_music_icon_32(&mut self, ox: i32, oy: i32) {
+        // Authentic Windows 10/11 pink/magenta musical note folder icon at 32x32.
+        self.draw_colored_folder_base_32(
+            ox,
+            oy,
+            Rgba::from_hex(0x9D174D),
+            Rgba::from_hex(0xEC4899),
+            Rgba::from_hex(0xF472B6),
+            Rgba::from_hex(0xDB2777),
+            Rgba::from_hex(0xBE185D),
+        );
+        let white = Rgba::from_hex(0xFFFFFF);
+        // Angled top beam of double eighth note.
+        self.draw_aa_line(
+            (ox + 13) as f32,
+            (oy + 14) as f32 + 0.5,
+            (ox + 22) as f32,
+            (oy + 12) as f32 + 0.5,
+            1.2,
+            white,
+        );
+        // Vertical stems.
+        self.fill_rect(Rect::new(ox + 12, oy + 14, 2, 9), white);
+        self.fill_rect(Rect::new(ox + 21, oy + 12, 2, 9), white);
+        // Rounded oval noteheads.
+        self.fill_rounded_rect(Rect::new(ox + 8, oy + 20, 6, 4), 2, white);
+        self.fill_rounded_rect(Rect::new(ox + 17, oy + 18, 6, 4), 2, white);
+    }
+
+    fn draw_pictures_icon_32(&mut self, ox: i32, oy: i32) {
+        // Authentic Windows 10/11 blue/teal mountain/sun photo folder icon at 32x32.
+        self.draw_colored_folder_base_32(
+            ox,
+            oy,
+            Rgba::from_hex(0x0E6B7D),
+            Rgba::from_hex(0x14B8A6),
+            Rgba::from_hex(0x38D4EA),
+            Rgba::from_hex(0x0D9488),
+            Rgba::from_hex(0x0F766E),
+        );
+        // Photo card inner sky.
+        let inner = Rect::new(ox + 4, oy + 11, 24, 14);
+        self.fill_vgrad(inner, Rgba::from_hex(0x52DDF2), Rgba::from_hex(0xC2F4FC));
+        // Golden sun.
+        self.fill_rounded_rect(Rect::new(ox + 21, oy + 13, 4, 4), 2, Rgba::from_hex(0xFFD43B));
+        // Left dark-teal mountain peak.
+        for row in 0..9 {
+            let half = row;
+            let y = oy + 16 + row;
+            let x0 = (ox + 11 - half).max(ox + 4);
+            let x1 = (ox + 11 + half).min(ox + 27);
+            self.draw_hline(x0, x1, y, Rgba::from_hex(0x0F766E));
+        }
+        // Right brighter-teal mountain peak.
+        for row in 0..7 {
+            let half = row;
+            let y = oy + 18 + row;
+            let x0 = (ox + 20 - half).max(ox + 4);
+            let x1 = (ox + 20 + half).min(ox + 27);
+            self.draw_hline(x0, x1, y, Rgba::from_hex(0x14B8A6));
+        }
+    }
+
+    fn draw_videos_icon_32(&mut self, ox: i32, oy: i32) {
+        // Authentic Windows 10/11 purple/indigo filmstrip folder icon at 32x32.
+        self.draw_colored_folder_base_32(
+            ox,
+            oy,
+            Rgba::from_hex(0x4C1D95),
+            Rgba::from_hex(0x7C3AED),
+            Rgba::from_hex(0x8B5CF6),
+            Rgba::from_hex(0x5B21B6),
+            Rgba::from_hex(0x4C1D95),
+        );
+        // Deep indigo filmstrip rails on left and right.
+        self.fill_rect(Rect::new(ox + 4, oy + 11, 4, 14), Rgba::from_hex(0x3B0764));
+        self.fill_rect(Rect::new(ox + 24, oy + 11, 4, 14), Rgba::from_hex(0x3B0764));
+        // Crisp lavender-white sprocket holes.
+        for sy in [oy + 12, oy + 16, oy + 20, oy + 23] {
+            self.fill_rect(Rect::new(ox + 5, sy, 2, 2), Rgba::from_hex(0xEDE9FE));
+            self.fill_rect(Rect::new(ox + 25, sy, 2, 2), Rgba::from_hex(0xEDE9FE));
+        }
+        // Crisp white play triangle centered in the film frame.
+        for d in 0..8 {
+            let x = ox + 13 + d;
+            let y0 = oy + 14 + d / 2;
+            let y1 = oy + 22 - d / 2;
+            if y0 <= y1 {
+                self.draw_vline(x, y0, y1, Rgba::from_hex(0xFFFFFF));
+            }
+        }
+    }
+
+    fn draw_icon_32_native(&mut self, ox: i32, oy: i32, kind: ExplorerIconKind, style: FolderIconStyle) -> bool {
+        match kind {
+            ExplorerIconKind::Folder => {
+                self.draw_folder_icon_32(ox, oy, style);
+                true
+            }
+            ExplorerIconKind::Desktop => {
+                self.draw_desktop_icon_32(ox, oy);
+                true
+            }
+            ExplorerIconKind::Documents => {
+                self.draw_documents_icon_32(ox, oy);
+                true
+            }
+            ExplorerIconKind::Downloads => {
+                self.draw_downloads_icon_32(ox, oy);
+                true
+            }
+            ExplorerIconKind::Music => {
+                self.draw_music_icon_32(ox, oy);
+                true
+            }
+            ExplorerIconKind::Pictures => {
+                self.draw_pictures_icon_32(ox, oy);
+                true
+            }
+            ExplorerIconKind::Videos => {
+                self.draw_videos_icon_32(ox, oy);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Draws a shell icon at `size x size` pixels (32x32, 36x36, etc.). Uses
-    /// `provider` when available, otherwise renders a crisp scaled built-in icon.
+    /// `provider` when available, otherwise renders a crisp native 32x32 or scaled built-in icon.
     fn draw_icon_sized(
         &mut self,
         ox: i32,
@@ -4058,12 +4415,18 @@ impl Surface {
             self.draw_icon(ox, oy, kind, style, provider);
             return;
         }
-        if let Some(cb) = provider {
-            if let Some((rgba, sw, sh)) = cb(kind) {
-                if self.blit_icon_sprite(ox, oy, size, rgba, sw, sh) {
-                    return;
-                }
+        if let Some((rgba, sw, sh)) = Self::resolve_provider_sprite(kind, provider) {
+            if self.blit_icon_sprite(ox, oy, size, rgba, sw, sh) {
+                return;
             }
+        }
+        if size == 32 && self.draw_icon_32_native(ox, oy, kind, style) {
+            return;
+        }
+        let mut tmp32 = Surface::new(32, 32);
+        if tmp32.draw_icon_32_native(0, 0, kind, style) {
+            self.blit_icon_sprite(ox, oy, size, &tmp32.pixels, 32, 32);
+            return;
         }
         let mut tmp = Surface::new(16, 16);
         tmp.draw_icon(0, 0, kind, style, None);
@@ -4153,74 +4516,58 @@ impl Surface {
         }
     }
 
-    /// Draws a crisp 16x16 pixel-snapped vector icon for Explorer command bar / ribbon buttons.
+    /// Draws a crisp 14-16px anti-aliased vector icon for Explorer command bar / ribbon buttons.
     fn draw_cmd_icon(&mut self, ox: i32, oy: i32, cmd: &str, fg: Rgba, accent: Rgba) {
         let key = cmd.trim();
         if key.eq_ignore_ascii_case("+ new") || key.eq_ignore_ascii_case("new") {
-            // Circle outline with crisp '+' inside.
-            let cx = ox + 7;
-            let cy = oy + 7;
-            for dy in -6..=6 {
-                for dx in -6..=6 {
-                    let d2 = dx * dx + dy * dy;
-                    if (25..=38).contains(&d2) {
-                        self.put_px(cx + dx, cy + dy, accent);
-                    }
-                }
-            }
-            self.draw_hline(cx - 3, cx + 3, cy, accent);
-            self.draw_vline(cx, cy - 3, cy + 3, accent);
+            // Anti-aliased circle outline with crisp '+' inside.
+            let cx = (ox + 7) as f32 + 0.5;
+            let cy = (oy + 7) as f32 + 0.5;
+            self.draw_aa_ring(cx, cy, 5.6, 0.55, accent);
+            self.draw_aa_line(cx - 2.8, cy, cx + 2.8, cy, 0.55, accent);
+            self.draw_aa_line(cx, cy - 2.8, cx, cy + 2.8, 0.55, accent);
         } else if key.eq_ignore_ascii_case("new folder") {
-            // Mini folder with green/blue '+' badge at top-right.
+            // Warm yellow mini folder with crisp white-haloed '+' badge at top-right.
             self.draw_folder_icon(ox, oy, FolderIconStyle::Fluent);
-            self.fill_rect(Rect::new(ox + 9, oy + 1, 6, 6), Rgba::from_hex(0xFFFFFF));
+            self.fill_rounded_rect(Rect::new(ox + 9, oy + 1, 7, 7), 2, Rgba::from_hex(0xFFFFFF));
             self.draw_hline(ox + 10, ox + 14, oy + 4, accent);
             self.draw_vline(ox + 12, oy + 2, oy + 6, accent);
         } else if key.eq_ignore_ascii_case("cut") {
-            // Crisp scissors: two finger loops + crossing diagonal blades.
-            for (lx, ly) in [(ox + 4, oy + 12), (ox + 11, oy + 12)] {
-                for dy in -2..=2 {
-                    for dx in -2..=2 {
-                        let d2 = dx * dx + dy * dy;
-                        if (3..=5).contains(&d2) {
-                            self.put_px(lx + dx, ly + dy, fg);
-                        }
-                    }
-                }
-            }
+            // Crisp scissors: two anti-aliased finger loops + crossing diagonal blades.
+            self.draw_aa_ring((ox + 4) as f32 + 0.5, (oy + 12) as f32 + 0.2, 2.0, 0.5, fg);
+            self.draw_aa_ring((ox + 11) as f32 + 0.5, (oy + 12) as f32 + 0.2, 2.0, 0.5, fg);
             self.draw_aa_line(
-                (ox + 5) as f32,
-                (oy + 10) as f32,
-                (ox + 11) as f32,
-                (oy + 2) as f32,
-                0.65,
+                (ox + 5) as f32 + 0.4,
+                (oy + 10) as f32 + 0.2,
+                (ox + 11) as f32 + 0.5,
+                (oy + 2) as f32 + 0.4,
+                0.55,
                 fg,
             );
             self.draw_aa_line(
-                (ox + 10) as f32,
-                (oy + 10) as f32,
-                (ox + 4) as f32,
-                (oy + 2) as f32,
-                0.65,
+                (ox + 10) as f32 + 0.6,
+                (oy + 10) as f32 + 0.2,
+                (ox + 4) as f32 + 0.5,
+                (oy + 2) as f32 + 0.4,
+                0.55,
                 fg,
             );
-            self.put_px(ox + 7, oy + 6, accent);
-            self.put_px(ox + 8, oy + 6, accent);
+            self.fill_rect(Rect::new(ox + 7, oy + 6, 2, 2), accent);
         } else if key.eq_ignore_ascii_case("copy") {
-            // Two overlapping document sheets.
+            // Two overlapping rounded document sheets.
             let back = Rect::new(ox + 5, oy + 1, 9, 11);
-            self.fill_rect(back, Rgba::from_hex(0xFFFFFF));
-            self.stroke_rect(back, fg);
+            self.fill_rounded_rect(back, 1, Rgba::from_hex(0xFFFFFF));
+            self.stroke_rounded_rect(back, 1, fg);
             let front = Rect::new(ox + 2, oy + 4, 9, 11);
-            self.fill_rect(front, Rgba::from_hex(0xFFFFFF));
-            self.stroke_rect(front, fg);
+            self.fill_rounded_rect(front, 1, Rgba::from_hex(0xFFFFFF));
+            self.stroke_rounded_rect(front, 1, fg);
             self.draw_hline(ox + 4, ox + 8, oy + 7, accent);
             self.draw_hline(ox + 4, ox + 8, oy + 10, accent);
         } else if key.eq_ignore_ascii_case("paste") {
-            // Clipboard with top clip + white document sheet.
+            // Clipboard with metallic top clip + white document sheet.
             let board = Rect::new(ox + 2, oy + 3, 11, 12);
-            self.fill_rect(board, Rgba::from_hex(0xD8B88C));
-            self.stroke_rect(board, fg);
+            self.fill_rounded_rect(board, 1, Rgba::from_hex(0xDFC197));
+            self.stroke_rounded_rect(board, 1, fg);
             let clip = Rect::new(ox + 5, oy + 1, 5, 3);
             self.fill_rect(clip, Rgba::from_hex(0xA4B2C2));
             self.stroke_rect(clip, fg);
@@ -4229,79 +4576,140 @@ impl Surface {
             self.draw_hline(ox + 5, ox + 9, oy + 8, accent);
             self.draw_hline(ox + 5, ox + 9, oy + 10, accent);
         } else if key.eq_ignore_ascii_case("rename") {
-            // Box with crisp 'I' text caret.
+            // Rounded input box with crisp I-beam text caret.
             let box_r = Rect::new(ox + 1, oy + 5, 14, 6);
-            self.fill_rect(box_r, Rgba::from_hex(0xFFFFFF));
-            self.stroke_rect(box_r, fg);
-            self.draw_hline(ox + 3, ox + 6, oy + 8, fg);
-            // I-beam caret
+            self.fill_rounded_rect(box_r, 1, Rgba::from_hex(0xFFFFFF));
+            self.stroke_rounded_rect(box_r, 1, fg);
+            self.draw_hline(ox + 3, ox + 7, oy + 8, fg);
+            // I-beam caret.
             self.draw_vline(ox + 10, oy + 2, oy + 13, accent);
             self.draw_hline(ox + 8, ox + 12, oy + 2, accent);
             self.draw_hline(ox + 8, ox + 12, oy + 13, accent);
         } else if key.eq_ignore_ascii_case("delete")
             || key.eq_ignore_ascii_case("empty recycle bin")
         {
-            // Crisp trash can with lid, handle, and vertical ribs.
+            // Crisp trash can with raised handle, overhang lid, and vertical ribs.
             self.draw_hline(ox + 6, ox + 9, oy + 2, fg);
+            self.put_px(ox + 6, oy + 3, fg);
+            self.put_px(ox + 9, oy + 3, fg);
             self.draw_hline(ox + 3, ox + 12, oy + 4, fg);
-            self.draw_vline(ox + 4, oy + 5, oy + 13, fg);
-            self.draw_vline(ox + 11, oy + 5, oy + 13, fg);
-            self.draw_hline(ox + 4, ox + 11, oy + 13, fg);
+            self.draw_aa_line(
+                (ox + 4) as f32 + 0.3,
+                (oy + 5) as f32,
+                (ox + 4) as f32 + 0.7,
+                (oy + 13) as f32,
+                0.5,
+                fg,
+            );
+            self.draw_aa_line(
+                (ox + 11) as f32 + 0.7,
+                (oy + 5) as f32,
+                (ox + 11) as f32 + 0.3,
+                (oy + 13) as f32,
+                0.5,
+                fg,
+            );
+            self.draw_hline(ox + 5, ox + 11, oy + 13, fg);
             self.draw_vline(ox + 6, oy + 6, oy + 11, fg);
             self.draw_vline(ox + 9, oy + 6, oy + 11, fg);
         } else if key.eq_ignore_ascii_case("restore")
             || key.eq_ignore_ascii_case("restore all")
         {
             // Curved undo/restore arrow pointing back up-left.
-            self.draw_hline(ox + 4, ox + 11, oy + 5, accent);
-            self.draw_vline(ox + 11, oy + 5, oy + 11, accent);
-            self.draw_hline(ox + 6, ox + 11, oy + 11, accent);
-            self.put_px(ox + 5, oy + 4, accent);
-            self.put_px(ox + 6, oy + 3, accent);
-            self.put_px(ox + 5, oy + 6, accent);
-            self.put_px(ox + 6, oy + 7, accent);
+            self.draw_aa_line(
+                (ox + 4) as f32 + 0.5,
+                (oy + 5) as f32 + 0.5,
+                (ox + 11) as f32 + 0.5,
+                (oy + 5) as f32 + 0.5,
+                0.55,
+                accent,
+            );
+            self.draw_aa_line(
+                (ox + 11) as f32 + 0.5,
+                (oy + 5) as f32 + 0.5,
+                (ox + 11) as f32 + 0.5,
+                (oy + 11) as f32 + 0.5,
+                0.55,
+                accent,
+            );
+            self.draw_aa_line(
+                (ox + 6) as f32 + 0.5,
+                (oy + 11) as f32 + 0.5,
+                (ox + 11) as f32 + 0.5,
+                (oy + 11) as f32 + 0.5,
+                0.55,
+                accent,
+            );
+            self.draw_aa_line(
+                (ox + 4) as f32 + 0.5,
+                (oy + 5) as f32 + 0.5,
+                (ox + 6) as f32 + 0.5,
+                (oy + 3) as f32 + 0.5,
+                0.55,
+                accent,
+            );
+            self.draw_aa_line(
+                (ox + 4) as f32 + 0.5,
+                (oy + 5) as f32 + 0.5,
+                (ox + 6) as f32 + 0.5,
+                (oy + 7) as f32 + 0.5,
+                0.55,
+                accent,
+            );
         } else if key.eq_ignore_ascii_case("properties") {
             // Document sheet with blue header bar and property lines.
             let page = Rect::new(ox + 2, oy + 2, 12, 12);
-            self.fill_rect(page, Rgba::from_hex(0xFFFFFF));
-            self.stroke_rect(page, fg);
+            self.fill_rounded_rect(page, 1, Rgba::from_hex(0xFFFFFF));
+            self.stroke_rounded_rect(page, 1, fg);
             self.fill_rect(Rect::new(ox + 3, oy + 3, 10, 3), accent);
             self.draw_hline(ox + 4, ox + 11, oy + 8, fg);
             self.draw_hline(ox + 4, ox + 9, oy + 11, fg);
         } else if key.eq_ignore_ascii_case("sort") {
-            // Up arrow on left, down arrow on right.
-            self.draw_vline(ox + 5, oy + 3, oy + 12, fg);
-            self.put_px(ox + 4, oy + 4, fg);
-            self.put_px(ox + 6, oy + 4, fg);
-            self.put_px(ox + 3, oy + 5, fg);
-            self.put_px(ox + 7, oy + 5, fg);
-            self.draw_vline(ox + 11, oy + 3, oy + 12, accent);
-            self.put_px(ox + 10, oy + 11, accent);
-            self.put_px(ox + 12, oy + 11, accent);
-            self.put_px(ox + 9, oy + 10, accent);
-            self.put_px(ox + 13, oy + 10, accent);
+            // Anti-aliased up arrow on left, down arrow on right.
+            let lx = (ox + 5) as f32 + 0.5;
+            let rx = (ox + 11) as f32 + 0.5;
+            self.draw_aa_line(lx, (oy + 3) as f32 + 0.5, lx, (oy + 12) as f32 + 0.5, 0.55, fg);
+            self.draw_aa_line(lx, (oy + 3) as f32 + 0.5, lx - 2.4, (oy + 5) as f32 + 0.9, 0.55, fg);
+            self.draw_aa_line(lx, (oy + 3) as f32 + 0.5, lx + 2.4, (oy + 5) as f32 + 0.9, 0.55, fg);
+            self.draw_aa_line(rx, (oy + 3) as f32 + 0.5, rx, (oy + 12) as f32 + 0.5, 0.55, accent);
+            self.draw_aa_line(rx, (oy + 12) as f32 + 0.5, rx - 2.4, (oy + 10) as f32 + 0.1, 0.55, accent);
+            self.draw_aa_line(rx, (oy + 12) as f32 + 0.5, rx + 2.4, (oy + 10) as f32 + 0.1, 0.55, accent);
         } else if key.eq_ignore_ascii_case("view") || key.eq_ignore_ascii_case("views") {
-            // 2x2 grid/details icon.
-            self.stroke_rect(Rect::new(ox + 2, oy + 2, 5, 5), fg);
-            self.stroke_rect(Rect::new(ox + 9, oy + 2, 5, 5), accent);
-            self.stroke_rect(Rect::new(ox + 2, oy + 9, 5, 5), fg);
-            self.stroke_rect(Rect::new(ox + 9, oy + 9, 5, 5), fg);
+            // Crisp 2x2 grid/details icon with accent highlight.
+            self.stroke_rounded_rect(Rect::new(ox + 2, oy + 2, 5, 5), 1, fg);
+            self.stroke_rounded_rect(Rect::new(ox + 9, oy + 2, 5, 5), 1, accent);
+            self.stroke_rounded_rect(Rect::new(ox + 2, oy + 9, 5, 5), 1, fg);
+            self.stroke_rounded_rect(Rect::new(ox + 9, oy + 9, 5, 5), 1, fg);
         } else if key.eq_ignore_ascii_case("share") || key.eq_ignore_ascii_case("share with") {
-            // Box with curved outgoing arrow.
-            self.draw_hline(ox + 2, ox + 8, oy + 4, fg);
+            // Rounded open tray with anti-aliased outgoing arrow.
+            self.draw_hline(ox + 2, ox + 7, oy + 4, fg);
             self.draw_vline(ox + 2, oy + 4, oy + 13, fg);
             self.draw_hline(ox + 2, ox + 12, oy + 13, fg);
             self.draw_vline(ox + 12, oy + 9, oy + 13, fg);
             self.draw_aa_line(
-                (ox + 7) as f32,
-                (oy + 9) as f32,
-                (ox + 13) as f32,
-                (oy + 3) as f32,
-                0.65,
+                (ox + 7) as f32 + 0.2,
+                (oy + 9) as f32 + 0.2,
+                (ox + 13) as f32 + 0.3,
+                (oy + 3) as f32 + 0.3,
+                0.6,
                 accent,
             );
-            self.draw_hline(ox + 10, ox + 13, oy + 3, accent);
-            self.draw_vline(ox + 13, oy + 3, oy + 6, accent);
+            self.draw_aa_line(
+                (ox + 9) as f32 + 0.5,
+                (oy + 3) as f32 + 0.3,
+                (ox + 13) as f32 + 0.3,
+                (oy + 3) as f32 + 0.3,
+                0.55,
+                accent,
+            );
+            self.draw_aa_line(
+                (ox + 13) as f32 + 0.3,
+                (oy + 3) as f32 + 0.3,
+                (ox + 13) as f32 + 0.3,
+                (oy + 7) as f32 + 0.1,
+                0.55,
+                accent,
+            );
         } else if key.eq_ignore_ascii_case("organize") {
             // List/layout menu icon.
             self.stroke_rect(Rect::new(ox + 2, oy + 2, 12, 12), fg);
@@ -4836,8 +5244,11 @@ fn draw_this_pc_grouped_tiles_view(
     let name_style = TextStyle::regular(11.0);
     let sub_style = TextStyle::regular(10.0);
 
-    // Group 1: Folders (6) on Win 8.1/10 (authentic Windows 10 This PC layout).
-    let show_folders_group = vm.era == ExplorerEra::Win81_10Ribbon && !folders.is_empty();
+    // Group 1: Folders (6) on Win 8.1/10/11 (authentic Windows This PC special folder grid).
+    let show_folders_group = matches!(
+        vm.era,
+        ExplorerEra::Win81_10Ribbon | ExplorerEra::Win11WinUi3
+    ) && !folders.is_empty();
     if show_folders_group {
         let collapsed = cfg.is_group_collapsed("Folders");
         let hdr_title = format!("Folders ({})", folders.len());
@@ -6869,18 +7280,22 @@ fn render_win81_10_ribbon(
             s.draw_vline(tr.right() - 1, 0, tr.bottom() - 1, Rgba::from_hex(0xDADADA));
             s.draw_text(tr.x + 12, 6, lbl, Rgba::from_hex(0x1A1A1A), style, tr.right() - 4);
         } else {
+            if is_hovered(vm.hover_pos, tr) {
+                s.fill_rect(tr, Rgba::from_hex(0xEBF4FC));
+            }
             s.draw_text(tr.x + 12, 6, lbl, Rgba::from_hex(0x333333), style, tr.right() - 4);
         }
         zones.command_btns.push((lbl.to_string(), tr));
         tx += tw;
     }
 
-    // Compact Ribbon action strip with crisp 16x16 icons.
+    // Compact Ribbon action strip with crisp 16x16 anti-aliased glyphs and rounded hover pills.
     let rib_r = Rect::new(0, tab_r.bottom(), w, ribbon_h);
     s.fill_rect(rib_r, Rgba::from_hex(0xF5F6F7));
     s.draw_hline(0, w - 1, rib_r.bottom() - 1, Rgba::from_hex(0xDADADA));
     let mut cx = 8;
-    let ribbon_cmds: &[&str] = if is_recycle_bin_path(vm.current_path) {
+    let in_recycle_bin = is_recycle_bin_path(vm.current_path);
+    let ribbon_cmds: &[&str] = if in_recycle_bin {
         &["Restore", "Empty Recycle Bin", "Delete", "Properties", "Sort", "View"]
     } else {
         &[
@@ -6896,14 +7311,18 @@ fn render_win81_10_ribbon(
         ]
     };
     for (idx, &cmd) in ribbon_cmds.iter().enumerate() {
-        let cw = measure_text_px(cmd, style) + 30;
+        let label_w = measure_text_px(cmd, style);
+        let cw = 6 + 16 + 5 + label_w + 7;
         if cx + cw > w - 8 {
             break;
         }
-        let br = Rect::new(cx, rib_r.y + 5, cw, ribbon_h - 10);
+        let br = Rect::new(cx, rib_r.y + 4, cw, ribbon_h - 8);
         if is_hovered(vm.hover_pos, br) {
-            s.fill_rect(br, Rgba::from_hex(0xE5F3FF));
-            s.stroke_rect(br, Rgba::from_hex(0x99D1FF));
+            s.fill_rounded_rect(br, 3, Rgba::from_hex(0xE5F3FF));
+            s.stroke_rounded_rect(br, 3, Rgba::from_hex(0x99D1FF));
+        } else if cmd == "Paste" && cfg.has_clipboard {
+            s.fill_rounded_rect(br, 3, Rgba::from_hex(0xEDF5FC));
+            s.stroke_rounded_rect(br, 3, Rgba::from_hex(0xB8D8F8));
         }
         let accent = if cmd == "Paste" && cfg.has_clipboard {
             Rgba::from_hex(0x0066B8)
@@ -6911,18 +7330,24 @@ fn render_win81_10_ribbon(
             Rgba::from_hex(0x0078D4)
         };
         s.draw_cmd_icon(
-            br.x + 5,
+            br.x + 6,
             br.y + (br.h - 16).max(0) / 2,
             cmd,
             Rgba::from_hex(0x1A1A1A),
             accent,
         );
-        s.draw_text(br.x + 24, br.y + 7, cmd, Rgba::from_hex(0x1A1A1A), style, br.right() - 4);
+        let text_y = br.y + (br.h - 11).max(0) / 2;
+        s.draw_text(br.x + 27, text_y, cmd, Rgba::from_hex(0x1A1A1A), style, br.right() - 4);
         zones.command_btns.push((cmd.to_string(), br));
-        cx += cw + 4;
-        if idx == 0 || idx == 6 {
-            s.draw_vline(cx, rib_r.y + 7, rib_r.bottom() - 7, Rgba::from_hex(0xDADADA));
-            cx += 6;
+        cx += cw + 3;
+        let needs_sep = if in_recycle_bin {
+            idx == 2 || idx == 3
+        } else {
+            idx == 0 || idx == 3 || idx == 6
+        };
+        if needs_sep && cx + 10 < w - 8 {
+            s.draw_vline(cx + 2, rib_r.y + 7, rib_r.bottom() - 7, Rgba::from_hex(0xD4D4D4));
+            cx += 7;
         }
     }
 
@@ -7272,53 +7697,68 @@ fn render_win11_winui3(
     s.draw_magnifying_glass(search_r.right() - 14, search_r.y + 13, Rgba::from_hex(0x555555));
     zones.search_box = Some(search_r);
 
-    // 48px Fluent Command Bar with crisp 16x16 icons.
+    // 48px Fluent Command Bar with crisp 16x16 anti-aliased glyphs and rounded hover pills.
     let cmd_r = Rect::new(0, nav_r.bottom(), w, cmd_h);
     s.fill_rect(cmd_r, Rgba::from_hex(0xF5F7FA));
     s.draw_hline(0, w - 1, cmd_r.bottom() - 1, Rgba::from_hex(0xE5E5E5));
     let mut cx = 10;
-    let win11_cmds: &[&str] = if is_recycle_bin_path(vm.current_path) {
+    let in_recycle_bin = is_recycle_bin_path(vm.current_path);
+    let win11_cmds: &[&str] = if in_recycle_bin {
         &["Restore", "Empty Recycle Bin", "Delete", "Sort", "View"]
     } else {
-        &["+ New", "Cut", "Copy", "Paste", "Rename", "Delete", "Sort", "View", "Share"]
+        &["+ New", "Cut", "Copy", "Paste", "Rename", "Share", "Delete", "Sort", "View"]
     };
     for (idx, &cmd) in win11_cmds.iter().enumerate() {
-        let cw = measure_text_px(cmd, style) + 32;
+        let lbl_style = if idx == 0 && !in_recycle_bin {
+            bold_style
+        } else {
+            style
+        };
+        let label_w = measure_text_px(cmd, lbl_style);
+        let cw = 7 + 16 + 6 + label_w + 8;
         if cx + cw > w - 8 {
             break;
         }
         let br = Rect::new(cx, cmd_r.y + 8, cw, cmd_h - 16);
         if is_hovered(vm.hover_pos, br) {
             s.fill_rounded_rect(br, 5, Rgba::from_hex(0xE9EEF4));
+            s.stroke_rounded_rect(br, 5, Rgba::from_hex(0xD4DCE6));
         } else if cmd == "Paste" && cfg.has_clipboard {
             s.fill_rounded_rect(br, 5, Rgba::from_hex(0xEDF4FC));
+            s.stroke_rounded_rect(br, 5, Rgba::from_hex(0xC5DDF5));
         }
-        let fg = if idx == 0 {
+        let fg = if idx == 0 && !in_recycle_bin {
             Rgba::from_hex(0x0067C0)
         } else {
             Rgba::from_hex(0x1A1A1A)
         };
         let accent = Rgba::from_hex(0x0067C0);
         s.draw_cmd_icon(
-            br.x + 6,
+            br.x + 7,
             br.y + (br.h - 16).max(0) / 2,
             cmd,
             fg,
             accent,
         );
+        let text_y = br.y + (br.h - 11).max(0) / 2;
         s.draw_text(
-            br.x + 26,
-            br.y + 10,
+            br.x + 29,
+            text_y,
             cmd,
             fg,
-            if idx == 0 { bold_style } else { style },
+            lbl_style,
             br.right() - 4,
         );
         zones.command_btns.push((cmd.to_string(), br));
-        cx += cw + 4;
-        if idx == 0 || idx == 5 {
-            s.draw_vline(cx, cmd_r.y + 12, cmd_r.bottom() - 12, Rgba::from_hex(0xDCDCDC));
-            cx += 6;
+        cx += cw + 3;
+        let needs_sep = if in_recycle_bin {
+            idx == 2
+        } else {
+            idx == 0 || idx == 6
+        };
+        if needs_sep && cx + 10 < w - 8 {
+            s.draw_vline(cx + 2, cmd_r.y + 11, cmd_r.bottom() - 11, Rgba::from_hex(0xDCDCDC));
+            cx += 7;
         }
     }
 
@@ -9371,5 +9811,158 @@ mod tests {
         );
         let items_after_invalid = nav.resolved_items(&explorer_entries_for_path("Documents", 11));
         assert!(items_after_invalid.iter().any(|i| i.name == "plan.txt"));
+    }
+
+    #[test]
+    fn this_pc_special_folders_render_distinct_color_signatures_and_crisp_toolbars() {
+        let w = 980u32;
+        let h = 580u32;
+        let items = explorer_entries_for_path("This PC", 11);
+        let nav = ExplorerNavState::new("This PC");
+
+        // Generic yellow folder sprite that a host icon_provider might return for all folders.
+        let mut generic_yellow = vec![0u8; 32 * 32 * 4];
+        for px in generic_yellow.chunks_exact_mut(4) {
+            px[0] = 0xF8;
+            px[1] = 0xD7;
+            px[2] = 0x75;
+            px[3] = 0xFF;
+        }
+        let host_provider = |kind: ExplorerIconKind| -> Option<(&[u8], u32, u32)> {
+            match kind {
+                ExplorerIconKind::Folder
+                | ExplorerIconKind::Desktop
+                | ExplorerIconKind::Documents
+                | ExplorerIconKind::Downloads
+                | ExplorerIconKind::Music
+                | ExplorerIconKind::Pictures
+                | ExplorerIconKind::Videos => Some((generic_yellow.as_slice(), 32, 32)),
+                _ => None,
+            }
+        };
+
+        let sample_icon_rgb = |rgba: &[u8], tile_r: Rect| -> Vec<[u8; 3]> {
+            let icon_x = tile_r.x + 6;
+            let icon_y = tile_r.y + (tile_r.h - 32).max(0) / 2;
+            let mut out = Vec::with_capacity(32 * 32);
+            for dy in 0..32 {
+                let y = (icon_y + dy).clamp(0, h as i32 - 1) as usize;
+                for dx in 0..32 {
+                    let x = (icon_x + dx).clamp(0, w as i32 - 1) as usize;
+                    let idx = (y * w as usize + x) * 4;
+                    out.push([rgba[idx], rgba[idx + 1], rgba[idx + 2]]);
+                }
+            }
+            out
+        };
+
+        for (era, edition_id) in [
+            (ExplorerEra::Win81_10Ribbon, 10u32),
+            (ExplorerEra::Win11WinUi3, 11u32),
+        ] {
+            let vm = ExplorerViewModel {
+                era,
+                current_path: "This PC",
+                address_text: "This PC",
+                search_text: "",
+                nav_items: &[],
+                items: &items,
+                status_text: "7 items",
+                can_back: false,
+                can_forward: false,
+                active_tab_title: "This PC",
+                hover_pos: None,
+                scroll_y: 0,
+            };
+
+            // Verify both without provider and with a host provider returning generic yellow folders.
+            for provider in [None, Some(&host_provider as ExplorerIconProvider<'_>)] {
+                let (rgba, zones) = render_explorer_window_with_icons_rgba32(
+                    &vm, &nav, edition_id, w, h, 0, true, provider,
+                );
+                let find_tile = |suffix: &str| -> Rect {
+                    zones
+                        .this_pc_tile_rects
+                        .iter()
+                        .find(|(_, p, _)| p.to_ascii_lowercase().ends_with(suffix))
+                        .map(|(_, _, r)| *r)
+                        .unwrap_or_else(|| panic!("missing This PC tile for {suffix} in {era:?}"))
+                };
+
+                let downloads_px = sample_icon_rgb(&rgba, find_tile("\\downloads"));
+                let music_px = sample_icon_rgb(&rgba, find_tile("\\music"));
+                let pictures_px = sample_icon_rgb(&rgba, find_tile("\\pictures"));
+                let videos_px = sample_icon_rgb(&rgba, find_tile("\\videos"));
+
+                // Downloads: strong blue signature (B > R + 60, B >= 160).
+                let downloads_blue = downloads_px
+                    .iter()
+                    .filter(|&&[r, _g, b]| b >= 160 && b > r.saturating_add(60))
+                    .count();
+                // Music: strong pink/magenta signature (R >= 190, B >= 100, R > G + 60).
+                let music_pink = music_px
+                    .iter()
+                    .filter(|&&[r, g, b]| r >= 190 && b >= 100 && r > g.saturating_add(60))
+                    .count();
+                // Pictures: strong teal/cyan signature (G >= 120, B >= 120, R <= 90).
+                let pictures_teal = pictures_px
+                    .iter()
+                    .filter(|&&[r, g, b]| g >= 120 && b >= 120 && r <= 90)
+                    .count();
+                // Videos: strong purple/indigo signature (B >= 150, R >= 80, R < B, G <= 105).
+                let videos_purple = videos_px
+                    .iter()
+                    .filter(|&&[r, g, b]| b >= 150 && r >= 80 && r < b && g <= 105)
+                    .count();
+
+                assert!(
+                    downloads_blue >= 80,
+                    "{era:?}: Downloads icon should have prominent blue pixels, got {downloads_blue}"
+                );
+                assert!(
+                    music_pink >= 120,
+                    "{era:?}: Music icon should have prominent pink/magenta pixels, got {music_pink}"
+                );
+                assert!(
+                    pictures_teal >= 120,
+                    "{era:?}: Pictures icon should have prominent teal/cyan pixels, got {pictures_teal}"
+                );
+                assert!(
+                    videos_purple >= 120,
+                    "{era:?}: Videos icon should have prominent purple/indigo pixels, got {videos_purple}"
+                );
+
+                // Ensure none of the four special folders rendered as identical pixel buffers.
+                assert_ne!(downloads_px, music_px);
+                assert_ne!(downloads_px, pictures_px);
+                assert_ne!(downloads_px, videos_px);
+                assert_ne!(music_px, pictures_px);
+                assert_ne!(music_px, videos_px);
+                assert_ne!(pictures_px, videos_px);
+            }
+
+            // Verify command bar / ribbon buttons are strictly non-overlapping and ordered.
+            let (_, zones) =
+                render_explorer_window_interactive_rgba32(&vm, &nav, edition_id, w, h, 0, true);
+            if era == ExplorerEra::Win11WinUi3 {
+                let expected = [
+                    "+ New", "Cut", "Copy", "Paste", "Rename", "Share", "Delete", "Sort", "View",
+                ];
+                let mut prev_right = 0;
+                for label in expected {
+                    let (_, r) = zones
+                        .command_btns
+                        .iter()
+                        .find(|(l, _)| l == label)
+                        .unwrap_or_else(|| panic!("missing Win11 Command Bar button '{label}'"));
+                    assert!(
+                        r.x >= prev_right,
+                        "Win11 button '{label}' overlaps previous button: x={} < prev_right={prev_right}",
+                        r.x
+                    );
+                    prev_right = r.right();
+                }
+            }
+        }
     }
 }

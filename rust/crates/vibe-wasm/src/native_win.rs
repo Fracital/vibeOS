@@ -328,9 +328,9 @@ fn vab_bundle_id_for(exe_name: &str, edition_id: u32) -> Option<String> {
 fn user_profile_dir(edition: WindowsEdition) -> &'static str {
 	match edition {
 		WindowsEdition::WinNt4 | WindowsEdition::Win2000 | WindowsEdition::WinXp => {
-			"C:\\Documents and Settings\\Darcy Reed"
+			"C:\\Documents and Settings\\user"
 		}
-		_ => "C:\\Users\\Darcy Reed",
+		_ => "C:\\Users\\user",
 	}
 }
 
@@ -23090,15 +23090,16 @@ fn try_blit_app_icon(
 
 fn shell_app_icon_to_wasm_app(icon: ShellAppIcon) -> Option<WasmAppKind> {
 	match icon {
-		ShellAppIcon::FileExplorer | ShellAppIcon::Photos => Some(WasmAppKind::Explorer),
+		ShellAppIcon::FileExplorer => Some(WasmAppKind::Explorer),
 		ShellAppIcon::CommandPrompt | ShellAppIcon::Terminal => Some(WasmAppKind::CmdPrompt),
 		ShellAppIcon::PowerShell => Some(WasmAppKind::PowerShell),
 		ShellAppIcon::Notepad | ShellAppIcon::Document => Some(WasmAppKind::Notepad),
 		ShellAppIcon::Calculator => Some(WasmAppKind::Calculator),
 		ShellAppIcon::Paint | ShellAppIcon::SnippingTool => Some(WasmAppKind::Paint),
 		ShellAppIcon::TaskManager => Some(WasmAppKind::TaskManager),
-		ShellAppIcon::Settings => Some(WasmAppKind::ControlPanel),
 		ShellAppIcon::Edge => Some(WasmAppKind::InternetExplorer),
+		// Mail, Photos, Store, Calendar, and Settings render dedicated Fluent vector icons
+		// unless a host PNG explicitly overrides them.
 		_ => None,
 	}
 }
@@ -23168,9 +23169,43 @@ fn draw_win11_task_view_icon(surf: &mut Surface, r: Rect, is_dark: bool) {
 	surf.fill_rect(Rect::new(front.x + front.w - 1, front.y + 1, 1, front.h - 2), front_border);
 }
 
+fn blend_icon_px(surf: &mut Surface, x: i32, y: i32, col: Rgba8) {
+	if col.a == 0 || x < 0 || y < 0 || x >= surf.width as i32 || y >= surf.height as i32 {
+		return;
+	}
+	if col.a == 255 {
+		surf.set_pixel(x, y, col);
+		return;
+	}
+	let dst = surf.get_pixel(x, y);
+	let a = col.a as u32;
+	let ia = 255 - a;
+	let r = ((col.r as u32 * a + dst.r as u32 * ia + 127) / 255) as u8;
+	let g = ((col.g as u32 * a + dst.g as u32 * ia + 127) / 255) as u8;
+	let b = ((col.b as u32 * a + dst.b as u32 * ia + 127) / 255) as u8;
+	surf.set_pixel(x, y, Rgba8::new(r, g, b, 255));
+}
+
+fn rounded_box_sdf(u: f32, v: f32, u0: f32, v0: f32, u1: f32, v1: f32, r: f32) -> f32 {
+	let cu = (u0 + u1) * 0.5;
+	let cv = (v0 + v1) * 0.5;
+	let hu = (u1 - u0) * 0.5 - r;
+	let hv = (v1 - v0) * 0.5 - r;
+	let dx = (u - cu).abs() - hu.max(0.0);
+	let dy = (v - cv).abs() - hv.max(0.0);
+	let out_d = (dx.max(0.0) * dx.max(0.0) + dy.max(0.0) * dy.max(0.0)).sqrt();
+	let in_d = dx.max(dy).min(0.0);
+	out_d + in_d - r
+}
+
 fn draw_shell_app_vector_icon(surf: &mut Surface, icon: ShellAppIcon, dst: Rect) {
 	let cx = dst.x + (dst.w - 20) / 2;
 	let cy = dst.y + (dst.h - 18) / 2;
+	let sz = dst.w.min(dst.h).max(16);
+	let ox = dst.x + (dst.w - sz) / 2;
+	let oy = dst.y + (dst.h - sz) / 2;
+	let inv_sz = 1.0 / (sz as f32);
+	let aa = (1.15 * inv_sz).max(0.02);
 	match icon {
 		ShellAppIcon::FileExplorer => {
 			surf.fill_rect(Rect::new(cx, cy + 4, 20, 13), Rgba8::new(0xEC, 0xBC, 0x38, 0xFF));
@@ -23219,69 +23254,248 @@ fn draw_shell_app_vector_icon(surf: &mut Surface, icon: ShellAppIcon, dst: Rect)
 			draw_rect_outline(surf, Rect::new(cx, cy + 1, 20, 15), Rgba8::new(0x60, 0x90, 0x70, 0xFF));
 		}
 		ShellAppIcon::Settings => {
-			let gx = dst.x + dst.w / 2;
-			let gy = dst.y + dst.h / 2;
-			let gear = Rgba8::new(0x68, 0x76, 0x8A, 0xFF);
-			let inner = Rgba8::new(0xE8, 0xEE, 0xF4, 0xFF);
-			for dy in -7..=7i32 {
-				for dx in -7..=7i32 {
-					let d2 = dx * dx + dy * dy;
-					if (10..=44).contains(&d2) {
-						surf.set_pixel(gx + dx, gy + dy, gear);
-					} else if d2 < 10 {
-						surf.set_pixel(gx + dx, gy + dy, inner);
+			// Crisp Fluent steel-blue 8-tooth gear with metallic rim and concentric inner ring.
+			let c_hi = Rgba8::new(0x88, 0xA2, 0xBE, 0xFF);
+			let c_lo = Rgba8::new(0x46, 0x5E, 0x78, 0xFF);
+			let c_rim = Rgba8::new(0xB4, 0xCA, 0xE0, 0xFF);
+			let c_ring = Rgba8::new(0x2E, 0x42, 0x58, 0xFF);
+			let c_inner_hi = Rgba8::new(0xDC, 0xEA, 0xF6, 0xFF);
+			for py in 0..sz {
+				let v = (py as f32 + 0.5) * inv_sz;
+				let dv = v - 0.5;
+				for px in 0..sz {
+					let u = (px as f32 + 0.5) * inv_sz;
+					let du = u - 0.5;
+					let r = (du * du + dv * dv).sqrt();
+					let theta = dv.atan2(du);
+					let tooth = (((theta * 8.0).cos() + 0.22) * 2.4).clamp(0.0, 1.0);
+					let outer_r = 0.34 + 0.105 * tooth;
+					let outer_cov = ((outer_r - r) / aa + 0.5).clamp(0.0, 1.0);
+					let hole_cov = ((r - 0.145) / aa + 0.5).clamp(0.0, 1.0);
+					let cov = outer_cov.min(hole_cov);
+					if cov <= 0.0 {
+						continue;
 					}
+					let t = ((u + v) * 0.5).clamp(0.0, 1.0);
+					let mut col = c_hi.lerp(c_lo, t);
+					if r >= outer_r - 0.045 {
+						col = col.lerp(c_rim, 0.45);
+					} else if r <= 0.215 {
+						col = if r <= 0.175 {
+							c_inner_hi
+						} else {
+							c_ring.lerp(c_hi, 0.35)
+						};
+					}
+					col.a = (cov * 255.0).round() as u8;
+					blend_icon_px(surf, ox + px, oy + py, col);
 				}
-			}
-			for (ox, oy) in [(-8, -1), (6, -1), (-1, -8), (-1, 6)] {
-				surf.fill_rect(Rect::new(gx + ox, gy + oy, 3, 3), gear);
 			}
 		}
 		ShellAppIcon::Edge => {
-			let gx = dst.x + dst.w / 2;
-			let gy = dst.y + dst.h / 2;
-			for dy in -8..=8i32 {
-				for dx in -8..=8i32 {
-					let d2 = dx * dx + dy * dy;
-					if d2 <= 64 {
-						let col = if dy < 0 {
-							Rgba8::new(0x1E, 0x9E, 0xE8, 0xFF)
-						} else if dx < 0 {
-							Rgba8::new(0x12, 0x6C, 0xC8, 0xFF)
+			// Authentic Chromium Edge blue-green Fluent swirl icon.
+			let c_deep = Rgba8::new(0x0A, 0x4E, 0xA8, 0xFF);
+			let c_mid_blue = Rgba8::new(0x14, 0x82, 0xDC, 0xFF);
+			let c_cyan = Rgba8::new(0x1E, 0xC2, 0xE8, 0xFF);
+			let c_mint = Rgba8::new(0x4C, 0xDC, 0x8E, 0xFF);
+			let c_emerald = Rgba8::new(0x28, 0xC8, 0x7A, 0xFF);
+			for py in 0..sz {
+				let v = (py as f32 + 0.5) * inv_sz;
+				let dv = v - 0.5;
+				for px in 0..sz {
+					let u = (px as f32 + 0.5) * inv_sz;
+					let du = u - 0.5;
+					let r = (du * du + dv * dv).sqrt();
+					let outer_cov = ((0.44 - r) / aa + 0.5).clamp(0.0, 1.0);
+					if outer_cov <= 0.0 {
+						continue;
+					}
+					// Inner swirl cutout centered slightly below-left of center.
+					let eu = u - 0.48;
+					let ev = v - 0.54;
+					let er = (eu * eu + ev * ev).sqrt();
+					// Cutout opening on the lower-right wave notch.
+					let in_notch = du > 0.04 && dv > 0.06 && dv < 0.24 && r > 0.12;
+					let eye_cov = if in_notch {
+						0.0
+					} else {
+						((er - 0.145) / aa + 0.5).clamp(0.0, 1.0)
+					};
+					let cov = outer_cov.min(eye_cov);
+					if cov <= 0.0 {
+						continue;
+					}
+					let mut col = if dv < 0.04 && (du > -0.18 || dv < -0.14) {
+						// Upper cyan-to-mint-green crest wave.
+						let t = ((u - 0.18) / 0.72).clamp(0.0, 1.0);
+						if t < 0.5 {
+							c_cyan.lerp(c_emerald, t * 2.0)
 						} else {
-							Rgba8::new(0x2E, 0xC8, 0x98, 0xFF)
-						};
-						surf.set_pixel(gx + dx, gy + dy, col);
+							c_emerald.lerp(c_mint, (t - 0.5) * 2.0)
+						}
+					} else if du < 0.02 && dv >= -0.05 {
+						// Lower-left deep ocean blue curl.
+						let t = ((v - 0.35) / 0.55).clamp(0.0, 1.0);
+						c_mid_blue.lerp(c_deep, t)
+					} else {
+						// Lower-right cerulean sweep.
+						let t = ((u - 0.45) / 0.45).clamp(0.0, 1.0);
+						c_deep.lerp(c_mid_blue, t)
+					};
+					// Crisp highlight along the inner upper wave arch.
+					if (er - 0.175).abs() < 0.035 && dv < 0.06 {
+						col = col.lerp(Rgba8::new(0xA4, 0xF4, 0xFF, 0xFF), 0.35);
 					}
-				}
-			}
-			for dy in -2..=2i32 {
-				for dx in -2..=2i32 {
-					if dx * dx + dy * dy <= 5 {
-						surf.set_pixel(gx + dx, gy + dy, Rgba8::new(0xF0, 0xF8, 0xFF, 0xFF));
-					}
+					col.a = (cov * 255.0).round() as u8;
+					blend_icon_px(surf, ox + px, oy + py, col);
 				}
 			}
 		}
 		ShellAppIcon::Mail => {
-			surf.fill_rect(Rect::new(cx, cy + 3, 20, 13), Rgba8::new(0x18, 0x84, 0xDC, 0xFF));
-			draw_rect_outline(surf, Rect::new(cx, cy + 3, 20, 13), Rgba8::new(0xD8, 0xEE, 0xFF, 0xFF));
-			draw_line(surf, cx + 1, cy + 4, cx + 10, cy + 10, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
-			draw_line(surf, cx + 18, cy + 4, cx + 10, cy + 10, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+			// Authentic blue/cyan Fluent Mail envelope with bright V-flap and highlight crease.
+			let c_body_lo = Rgba8::new(0x00, 0x5E, 0xB8, 0xFF);
+			let c_body_hi = Rgba8::new(0x18, 0x9C, 0xF0, 0xFF);
+			let c_flap_hi = Rgba8::new(0x58, 0xD8, 0xFF, 0xFF);
+			let c_flap_lo = Rgba8::new(0x1E, 0xB0, 0xF8, 0xFF);
+			let c_crease = Rgba8::new(0xE8, 0xF8, 0xFF, 0xFF);
+			let c_border = Rgba8::new(0xA4, 0xDC, 0xFF, 0xFF);
+			for py in 0..sz {
+				let v = (py as f32 + 0.5) * inv_sz;
+				for px in 0..sz {
+					let u = (px as f32 + 0.5) * inv_sz;
+					let d = rounded_box_sdf(u, v, 0.07, 0.18, 0.93, 0.84, 0.08);
+					let cov = ((-d) / aa + 0.5).clamp(0.0, 1.0);
+					if cov <= 0.0 {
+						continue;
+					}
+					let du = (u - 0.5).abs();
+					let flap_v = 0.56 - du * 0.82;
+					let fold_dist = (v - flap_v).abs();
+					let mut col = if v <= flap_v {
+						let t = ((v - 0.18) / 0.38).clamp(0.0, 1.0);
+						c_flap_hi.lerp(c_flap_lo, t)
+					} else if v > 0.84 - du * 0.48 {
+						c_body_lo
+					} else {
+						let t = ((u + (1.0 - v)) * 0.5).clamp(0.0, 1.0);
+						c_body_lo.lerp(c_body_hi, t)
+					};
+					if fold_dist < 0.042 && v >= 0.20 {
+						let f = (1.0 - fold_dist / 0.042).clamp(0.0, 1.0);
+						col = col.lerp(c_crease, f * 0.88);
+					}
+					if d > -0.036 {
+						col = col.lerp(c_border, 0.55);
+					}
+					col.a = (cov * 255.0).round() as u8;
+					blend_icon_px(surf, ox + px, oy + py, col);
+				}
+			}
 		}
 		ShellAppIcon::Store => {
-			surf.fill_rect(Rect::new(cx + 2, cy + 5, 16, 12), Rgba8::new(0x00, 0x78, 0xD7, 0xFF));
-			draw_rect_outline(surf, Rect::new(cx + 6, cy + 1, 8, 5), Rgba8::new(0xD8, 0xEC, 0xFF, 0xFF));
-			surf.fill_rect(Rect::new(cx + 6, cy + 8, 3, 3), Rgba8::new(0xF2, 0x50, 0x22, 0xFF));
-			surf.fill_rect(Rect::new(cx + 10, cy + 8, 3, 3), Rgba8::new(0x7F, 0xBA, 0x00, 0xFF));
-			surf.fill_rect(Rect::new(cx + 6, cy + 12, 3, 3), Rgba8::new(0x00, 0xA4, 0xEF, 0xFF));
-			surf.fill_rect(Rect::new(cx + 10, cy + 12, 3, 3), Rgba8::new(0xFF, 0xB9, 0x00, 0xFF));
+			// Authentic Microsoft Store shopping bag with arched handle and 4-color Windows emblem.
+			let c_bag_hi = Rgba8::new(0xF8, 0xFB, 0xFF, 0xFF);
+			let c_bag_lo = Rgba8::new(0xD8, 0xE4, 0xF2, 0xFF);
+			let c_border = Rgba8::new(0x74, 0x8E, 0xAA, 0xFF);
+			let c_rim = Rgba8::new(0x00, 0x78, 0xD7, 0xFF);
+			let c_handle = Rgba8::new(0xD8, 0xE8, 0xF8, 0xFF);
+			let c_handle_edge = Rgba8::new(0x4E, 0x6E, 0x90, 0xFF);
+			for py in 0..sz {
+				let v = (py as f32 + 0.5) * inv_sz;
+				for px in 0..sz {
+					let u = (px as f32 + 0.5) * inv_sz;
+					let d_bag = rounded_box_sdf(u, v, 0.12, 0.26, 0.88, 0.90, 0.08);
+					let bag_cov = ((-d_bag) / aa + 0.5).clamp(0.0, 1.0);
+					if bag_cov > 0.0 {
+						let t = ((v - 0.26) / 0.64).clamp(0.0, 1.0);
+						let mut col = c_bag_hi.lerp(c_bag_lo, t);
+						if v < 0.33 {
+							col = c_rim;
+						} else if d_bag > -0.038 {
+							col = col.lerp(c_border, 0.72);
+						}
+						// 4-color Windows emblem centered on the shopping bag front.
+						let in_logo = u >= 0.30 && u <= 0.70 && v >= 0.42 && v <= 0.80;
+						if in_logo {
+							let gx = (u - 0.50).abs();
+							let gy = (v - 0.61).abs();
+							if gx >= 0.022 && gy >= 0.022 {
+								col = match (u < 0.50, v < 0.61) {
+									(true, true) => Rgba8::new(0xF2, 0x50, 0x22, 0xFF),
+									(false, true) => Rgba8::new(0x7F, 0xBA, 0x00, 0xFF),
+									(true, false) => Rgba8::new(0x00, 0xA4, 0xEF, 0xFF),
+									(false, false) => Rgba8::new(0xFF, 0xB9, 0x00, 0xFF),
+								};
+							}
+						}
+						col.a = (bag_cov * 255.0).round() as u8;
+						blend_icon_px(surf, ox + px, oy + py, col);
+					} else if v <= 0.28 {
+						// Arched shopping bag handle above the top rim.
+						let hu = (u - 0.50) / 0.16;
+						let hv = (v - 0.27) / 0.16;
+						let hr = (hu * hu + hv * hv).sqrt();
+						let ring_d = (hr - 1.0).abs() * 0.16;
+						let h_cov = ((0.038 - ring_d) / aa + 0.5).clamp(0.0, 1.0);
+						if h_cov > 0.0 {
+							let mut col = if ring_d > 0.022 { c_handle_edge } else { c_handle };
+							col.a = (h_cov * 255.0).round() as u8;
+							blend_icon_px(surf, ox + px, oy + py, col);
+						}
+					}
+				}
+			}
 		}
 		ShellAppIcon::Photos => {
-			surf.fill_rect(Rect::new(cx + 1, cy + 2, 18, 14), Rgba8::new(0x36, 0x9C, 0xE8, 0xFF));
-			surf.fill_rect(Rect::new(cx + 13, cy + 4, 3, 3), Rgba8::new(0xFF, 0xE0, 0x58, 0xFF));
-			surf.fill_rect(Rect::new(cx + 2, cy + 11, 16, 4), Rgba8::new(0x28, 0x8C, 0x52, 0xFF));
-			draw_rect_outline(surf, Rect::new(cx + 1, cy + 2, 18, 14), Rgba8::new(0xFF, 0xFF, 0xFF, 0xD0));
+			// Authentic sunset/mountain Fluent Photos icon with glowing sun and layered peaks.
+			let c_sky_top = Rgba8::new(0xFF, 0x7A, 0x48, 0xFF);
+			let c_sky_mid = Rgba8::new(0xFF, 0xB4, 0x44, 0xFF);
+			let c_sky_bot = Rgba8::new(0xFF, 0xE2, 0x7A, 0xFF);
+			let c_sun = Rgba8::new(0xFF, 0xF6, 0x90, 0xFF);
+			let c_mtn_back = Rgba8::new(0x28, 0x72, 0x9C, 0xFF);
+			let c_mtn_front_hi = Rgba8::new(0x1A, 0x52, 0x7A, 0xFF);
+			let c_mtn_front_lo = Rgba8::new(0x1E, 0x8A, 0x62, 0xFF);
+			let c_frame = Rgba8::new(0xF6, 0xFA, 0xFF, 0xFF);
+			for py in 0..sz {
+				let v = (py as f32 + 0.5) * inv_sz;
+				for px in 0..sz {
+					let u = (px as f32 + 0.5) * inv_sz;
+					let d = rounded_box_sdf(u, v, 0.08, 0.12, 0.92, 0.88, 0.09);
+					let cov = ((-d) / aa + 0.5).clamp(0.0, 1.0);
+					if cov <= 0.0 {
+						continue;
+					}
+					let mut col = if d > -0.048 {
+						c_frame
+					} else {
+						let ty = ((v - 0.16) / 0.54).clamp(0.0, 1.0);
+						let mut px_col = if ty < 0.5 {
+							c_sky_top.lerp(c_sky_mid, ty * 2.0)
+						} else {
+							c_sky_mid.lerp(c_sky_bot, (ty - 0.5) * 2.0)
+						};
+						let sdu = u - 0.68;
+						let sdv = v - 0.34;
+						let sr = (sdu * sdu + sdv * sdv).sqrt();
+						if sr < 0.12 {
+							let s = ((0.12 - sr) / 0.04).clamp(0.0, 1.0);
+							px_col = px_col.lerp(c_sun, s);
+						}
+						let back_y = 0.48 + (u - 0.67).abs() * 0.95;
+						let front_y = 0.42 + (u - 0.36).abs() * 1.05;
+						if v >= back_y {
+							px_col = c_mtn_back;
+						}
+						if v >= front_y {
+							let mt = ((v - front_y) / 0.40).clamp(0.0, 1.0);
+							px_col = c_mtn_front_hi.lerp(c_mtn_front_lo, mt);
+						}
+						px_col
+					};
+					col.a = (cov * 255.0).round() as u8;
+					blend_icon_px(surf, ox + px, oy + py, col);
+				}
+			}
 		}
 		ShellAppIcon::Weather => {
 			surf.fill_rect(Rect::new(cx + 9, cy + 2, 6, 6), Rgba8::new(0xFF, 0xC8, 0x24, 0xFF));
@@ -23289,11 +23503,51 @@ fn draw_shell_app_vector_icon(surf: &mut Surface, icon: ShellAppIcon, dst: Rect)
 			surf.fill_rect(Rect::new(cx + 5, cy + 5, 8, 5), Rgba8::new(0xF4, 0xFA, 0xFF, 0xFF));
 		}
 		ShellAppIcon::Calendar => {
-			surf.fill_rect(Rect::new(cx + 2, cy + 2, 16, 14), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
-			surf.fill_rect(Rect::new(cx + 2, cy + 2, 16, 4), Rgba8::new(0x00, 0x78, 0xD7, 0xFF));
-			for r_i in 0..2 {
-				for c_i in 0..3 {
-					surf.fill_rect(Rect::new(cx + 4 + c_i * 4, cy + 8 + r_i * 3, 2, 2), Rgba8::new(0x52, 0x64, 0x78, 0xFF));
+			// Authentic blue Calendar page with header bar, top binding tabs, and highlighted day grid.
+			let c_hdr_hi = Rgba8::new(0x10, 0x8C, 0xF4, 0xFF);
+			let c_hdr_lo = Rgba8::new(0x00, 0x64, 0xBC, 0xFF);
+			let c_page_hi = Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF);
+			let c_page_lo = Rgba8::new(0xEA, 0xF2, 0xFA, 0xFF);
+			let c_border = Rgba8::new(0x7C, 0x98, 0xB4, 0xFF);
+			let c_tab = Rgba8::new(0x00, 0x4E, 0x98, 0xFF);
+			let c_cell = Rgba8::new(0x5A, 0x72, 0x8C, 0xFF);
+			let c_today = Rgba8::new(0x00, 0x78, 0xD7, 0xFF);
+			for py in 0..sz {
+				let v = (py as f32 + 0.5) * inv_sz;
+				for px in 0..sz {
+					let u = (px as f32 + 0.5) * inv_sz;
+					let in_tab = ((u >= 0.25 && u <= 0.34) || (u >= 0.66 && u <= 0.75)) && v >= 0.06 && v <= 0.21;
+					if in_tab {
+						blend_icon_px(surf, ox + px, oy + py, c_tab);
+						continue;
+					}
+					let d = rounded_box_sdf(u, v, 0.10, 0.14, 0.90, 0.90, 0.09);
+					let cov = ((-d) / aa + 0.5).clamp(0.0, 1.0);
+					if cov <= 0.0 {
+						continue;
+					}
+					let mut col = if v < 0.35 {
+						let t = ((v - 0.14) / 0.21).clamp(0.0, 1.0);
+						c_hdr_hi.lerp(c_hdr_lo, t)
+					} else {
+						let t = ((v - 0.35) / 0.55).clamp(0.0, 1.0);
+						let mut p = c_page_hi.lerp(c_page_lo, t);
+						if d > -0.036 {
+							p = p.lerp(c_border, 0.72);
+						}
+						if u >= 0.19 && u <= 0.81 && v >= 0.43 && v <= 0.81 {
+							let gx = ((u - 0.19) / 0.155).floor() as i32;
+							let gy = ((v - 0.43) / 0.128).floor() as i32;
+							let fx = (u - 0.19) - (gx as f32) * 0.155;
+							let fy = (v - 0.43) - (gy as f32) * 0.128;
+							if (0..4).contains(&gx) && (0..3).contains(&gy) && fx >= 0.025 && fx <= 0.12 && fy >= 0.02 && fy <= 0.10 {
+								p = if gx == 2 && gy == 1 { c_today } else { c_cell };
+							}
+						}
+						p
+					};
+					col.a = (cov * 255.0).round() as u8;
+					blend_icon_px(surf, ox + px, oy + py, col);
 				}
 			}
 		}
@@ -23317,6 +23571,21 @@ fn draw_shell_app_vector_icon(surf: &mut Surface, icon: ShellAppIcon, dst: Rect)
 			surf.fill_rect(Rect::new(cx + 8, cy + 4, 6, 2), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
 			surf.fill_rect(Rect::new(cx + 6, cy + 11, 4, 3), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
 		}
+	}
+}
+
+fn win81_tile_label_style(label: &str, avail_w: i32) -> PortedTextStyle {
+	let regular = PortedTextStyle::regular(11.5);
+	if label.chars().count() <= 12 && ported_text_render::measure_text_px(label, regular) <= avail_w {
+		return regular;
+	}
+	// 10.5px selects ACTIVE_FONT_ATLAS_SMALL when a TrueType atlas is loaded and fits
+	// long medium-tile labels such as "Command Prompt" and "Internet Explorer" cleanly.
+	let compact = PortedTextStyle::regular(10.5);
+	if ported_text_render::measure_text_px(label, compact) <= avail_w {
+		compact
+	} else {
+		PortedTextStyle::regular(9.5)
 	}
 }
 
@@ -23524,8 +23793,20 @@ fn draw_win81_start_screen_crisp(
 						Rgba8::new(0xFF, 0xFF, 0xFF, 0xB0),
 					);
 				}
-				let label = truncate_to_width(&tile.label, (tr.w - 18).max(24));
-				draw_text(surf, tr.x + 10, tr.y + tr.h - 22, &label, white);
+				let label_x = tr.x + 8;
+				let label_max_x = tr.x + tr.w - 6;
+				let avail_w = (label_max_x - label_x).max(24);
+				let label_style = win81_tile_label_style(&tile.label, avail_w);
+				ported_text_render::draw_text_rgba32(
+					&mut surf.pixels,
+					sw,
+					label_x,
+					tr.y + tr.h - 21,
+					&tile.label,
+					[white.r, white.g, white.b, white.a],
+					label_style,
+					label_max_x,
+				);
 			}
 		}
 		vibe_win::win81_metro_exact::Win81StartViewMode::AllApps => {
@@ -38066,5 +38347,114 @@ mod tests {
 			matching >= 400,
 			"This PC Local Disk (C:) must render uploaded ICON_ID_HARD_DISK pixels (matched={matching})"
 		);
+	}
+
+	#[test]
+	fn win81_start_tile_labels_and_modern_start_icons_render_cleanly() {
+		// 1. Win8.1 Start Screen: verify medium tile labels including "Command Prompt" and
+		// "Internet Explorer" fit cleanly within their tile horizontal budget without clipping.
+		let mut w81 = NativeWinWasm::new(WindowsEdition::Win81, 1024, 768);
+		w81.start_open = true;
+		w81.render_internal();
+		let tiles = w81.win81_start.layout_start_tiles();
+		let required_labels = [
+			"Command Prompt",
+			"Internet Explorer",
+			"File Explorer",
+			"Task Manager",
+			"Control Panel",
+			"PC Settings",
+		];
+		for name in required_labels {
+			let tile = tiles
+				.iter()
+				.find(|t| t.label == name)
+				.unwrap_or_else(|| panic!("Win8.1 Start must include tile '{name}'"));
+			let avail_w = (tile.rect.w - 14).max(24);
+			let style = win81_tile_label_style(&tile.label, avail_w);
+			let measured = ported_text_render::measure_text_px(&tile.label, style);
+			assert!(
+				measured <= avail_w,
+				"Win8.1 Start tile '{name}' measured {measured}px exceeds available {avail_w}px (tile w={})",
+				tile.rect.w
+			);
+		}
+		let cmd_tile = tiles
+			.iter()
+			.find(|t| t.label == "Command Prompt")
+			.expect("Command Prompt tile");
+		let mut tail_white_px = 0usize;
+		let tail_x0 = cmd_tile.rect.x + 76;
+		let tail_x1 = cmd_tile.rect.x + cmd_tile.rect.w - 6;
+		for y in (cmd_tile.rect.y + cmd_tile.rect.h - 24)..(cmd_tile.rect.y + cmd_tile.rect.h - 4) {
+			for x in tail_x0..tail_x1 {
+				let p = w81.framebuffer.get_pixel(x, y);
+				if p.r >= 200 && p.g >= 200 && p.b >= 200 {
+					tail_white_px += 1;
+				}
+			}
+		}
+		assert!(
+			tail_white_px >= 6,
+			"Win8.1 Start 'Command Prompt' tile must render trailing characters inside tile rect (tail_white_px={tail_white_px})"
+		);
+
+		// 2. Win10 & Win11 Start Menu vector icons: verify Mail, Photos, Store, Calendar,
+		// Settings, and Edge render colorful multi-tone icons (never bland monochrome squares).
+		let icons = [
+			("Mail", ShellAppIcon::Mail),
+			("Photos", ShellAppIcon::Photos),
+			("Store", ShellAppIcon::Store),
+			("Calendar", ShellAppIcon::Calendar),
+			("Settings", ShellAppIcon::Settings),
+			("Edge", ShellAppIcon::Edge),
+		];
+		for (name, icon) in icons {
+			let mut surf = Surface::new(32, 32, Rgba8::new(0x1F, 0x1F, 0x1F, 0xFF));
+			draw_shell_app_vector_icon(&mut surf, icon, Rect::new(0, 0, 32, 32));
+			let mut unique_colors = std::collections::HashSet::new();
+			let mut saturated_px = 0usize;
+			for y in 0..32 {
+				for x in 0..32 {
+					let p = surf.get_pixel(x, y);
+					if p.r == 0x1F && p.g == 0x1F && p.b == 0x1F {
+						continue;
+					}
+					unique_colors.insert((p.r >> 4, p.g >> 4, p.b >> 4));
+					let max_c = p.r.max(p.g).max(p.b);
+					let min_c = p.r.min(p.g).min(p.b);
+					if max_c - min_c >= 36 {
+						saturated_px += 1;
+					}
+				}
+			}
+			assert!(
+				unique_colors.len() >= 6 && saturated_px >= 120,
+				"Start icon '{name}' must be colorful and non-monochrome (unique_buckets={}, saturated_px={saturated_px})",
+				unique_colors.len()
+			);
+		}
+
+		// 3. Verify live Win10 and Win11 Start Menu renders populate the icon regions with color.
+		for edition in [WindowsEdition::Win10, WindowsEdition::Win11] {
+			let mut host = NativeWinWasm::new(edition, 1024, 768);
+			host.start_open = true;
+			host.render_internal();
+			let mut colorful_px = 0usize;
+			for y in 120..(host.height as i32 - 48) {
+				for x in 0..(host.width as i32) {
+					let p = host.framebuffer.get_pixel(x, y);
+					let max_c = p.r.max(p.g).max(p.b);
+					let min_c = p.r.min(p.g).min(p.b);
+					if max_c - min_c >= 48 {
+						colorful_px += 1;
+					}
+				}
+			}
+			assert!(
+				colorful_px >= 500,
+				"{edition:?} Start Menu must render colorful icons (colorful_px={colorful_px})"
+			);
+		}
 	}
 }

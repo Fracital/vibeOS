@@ -442,7 +442,7 @@ impl WinXpCmdRecomp {
         let mut sh = Self {
             env: BTreeMap::new(),
             vfs: BTreeMap::new(),
-            cwd: "C:\\Documents and Settings\\Administrator".to_string(),
+            cwd: "C:\\Documents and Settings\\user".to_string(),
             volume_label: String::new(),
             volume_serial: "A4B2-5126".to_string(),
             free_bytes: 10_737_418_240,
@@ -494,7 +494,7 @@ impl WinXpCmdRecomp {
         sh.mkdir_p("C:\\WINDOWS");
         sh.mkdir_p("C:\\WINDOWS\\system32");
         sh.mkdir_p("C:\\Documents and Settings");
-        sh.mkdir_p("C:\\Documents and Settings\\Administrator");
+        sh.mkdir_p("C:\\Documents and Settings\\user");
         sh.write_file(
             "C:\\WINDOWS\\system32\\cmd.exe",
             b"MZ\x90\x00".to_vec(),

@@ -10354,33 +10354,33 @@ impl NativeWinEngine {
                 out.push((DwmRect::new(menu.x, menu.bottom() - 40, 48, 36), PopupMenuAction::OpenApp(NativeAppKind::TurnOffComputer)));
                 // Group 1: Life at a glance
                 let tx = menu.x + 276;
-                out.push((DwmRect::new(tx, menu.y + 40, 228, 96), PopupMenuAction::OpenExplorerAt(ExplorerLocation::Computer)));
-                out.push((DwmRect::new(tx + 234, menu.y + 40, 110, 96), PopupMenuAction::OpenApp(NativeAppKind::Notepad)));
-                out.push((DwmRect::new(tx, menu.y + 142, 110, 96), PopupMenuAction::OpenApp(NativeAppKind::Calculator)));
-                out.push((DwmRect::new(tx + 116, menu.y + 142, 112, 96), PopupMenuAction::OpenApp(NativeAppKind::Paint)));
-                out.push((DwmRect::new(tx + 234, menu.y + 142, 110, 96), PopupMenuAction::OpenApp(NativeAppKind::WordPad)));
+                out.push((DwmRect::new(tx, menu.y + 40, 228, 96), PopupMenuAction::OpenApp(NativeAppKind::Recomp(RecompAppId::OutlookExpress))));
+                out.push((DwmRect::new(tx + 234, menu.y + 40, 110, 96), PopupMenuAction::OpenApp(NativeAppKind::DisplaySettings)));
+                out.push((DwmRect::new(tx, menu.y + 142, 110, 96), PopupMenuAction::OpenApp(NativeAppKind::InternetExplorer)));
+                out.push((DwmRect::new(tx + 116, menu.y + 142, 112, 96), PopupMenuAction::OpenExplorerAt(ExplorerLocation::Pictures)));
+                out.push((DwmRect::new(tx + 234, menu.y + 142, 110, 96), PopupMenuAction::OpenApp(NativeAppKind::InternetExplorer)));
                 // Group 2: Explore
                 let ey = menu.y + 274;
-                out.push((DwmRect::new(tx, ey, 110, 92), PopupMenuAction::OpenApp(NativeAppKind::CmdPrompt)));
-                out.push((DwmRect::new(tx + 116, ey, 112, 92), PopupMenuAction::OpenApp(NativeAppKind::PowerShell)));
-                out.push((DwmRect::new(tx + 234, ey, 110, 92), PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel)));
-                out.push((DwmRect::new(tx, ey + 98, 228, 78), PopupMenuAction::OpenApp(NativeAppKind::TaskManager)));
-                out.push((DwmRect::new(tx + 234, ey + 98, 110, 78), PopupMenuAction::OpenApp(NativeAppKind::Regedit)));
+                out.push((DwmRect::new(tx, ey, 110, 92), PopupMenuAction::OpenApp(NativeAppKind::DisplaySettings)));
+                out.push((DwmRect::new(tx + 116, ey, 112, 92), PopupMenuAction::OpenExplorerAt(ExplorerLocation::Computer)));
+                out.push((DwmRect::new(tx + 234, ey, 110, 92), PopupMenuAction::OpenApp(NativeAppKind::CmdPrompt)));
+                out.push((DwmRect::new(tx, ey + 98, 228, 78), PopupMenuAction::OpenApp(NativeAppKind::PowerShell)));
+                out.push((DwmRect::new(tx + 234, ey + 98, 110, 78), PopupMenuAction::OpenApp(NativeAppKind::TaskManager)));
             }
             WindowsEdition::Win11 => {
                 // Extra Pinned slots beyond self.start_items to fill the 6x3 (18-slot) Win 11 Pinned grid.
                 let extra_pinned: &[PopupMenuAction] = &[
+                    PopupMenuAction::OpenApp(NativeAppKind::InternetExplorer),
+                    PopupMenuAction::OpenApp(NativeAppKind::Recomp(RecompAppId::OutlookExpress)),
+                    PopupMenuAction::OpenApp(NativeAppKind::DisplaySettings),
+                    PopupMenuAction::OpenApp(NativeAppKind::InternetExplorer),
+                    PopupMenuAction::OpenExplorerAt(ExplorerLocation::Pictures),
+                    PopupMenuAction::OpenApp(NativeAppKind::DisplaySettings),
                     PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel),
                     PopupMenuAction::OpenExplorerAt(ExplorerLocation::RecycleBin),
                     PopupMenuAction::OpenApp(NativeAppKind::PowerShell),
                     PopupMenuAction::OpenApp(NativeAppKind::WordPad),
                     PopupMenuAction::OpenApp(NativeAppKind::Regedit),
-                    PopupMenuAction::OpenApp(NativeAppKind::DisplaySettings),
-                    PopupMenuAction::OpenApp(NativeAppKind::HelpAndSupport),
-                    PopupMenuAction::OpenApp(NativeAppKind::CharMap),
-                    PopupMenuAction::OpenApp(NativeAppKind::MsInfo32),
-                    PopupMenuAction::OpenApp(NativeAppKind::DxDiag),
-                    PopupMenuAction::OpenApp(NativeAppKind::EventVwr),
                     PopupMenuAction::OpenApp(NativeAppKind::PerfMon),
                 ];
                 let base_idx = self.start_items.len();
@@ -27761,18 +27761,34 @@ impl NativeWinEngine {
                             })
                             .unwrap_or(false);
                         if !drew {
-                            // Crisp white glyph badge fallback for Store/Mail/Weather/Calendar/Photos tiles.
-                            let badge = DwmRect::new(ix + 6, iy + 6, (icon_sz - 12).max(16), (icon_sz - 12).max(16));
-                            fill_rounded_rect_aa(surf, badge, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 42));
-                            stroke_rounded_rect_aa(surf, badge, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 210));
+                            let modern_icon = match tile.app_id.as_str() {
+                                "mail" => Some(ModernStartIcon::Mail),
+                                "photos" => Some(ModernStartIcon::Photos),
+                                "store" => Some(ModernStartIcon::Store),
+                                "calendar" => Some(ModernStartIcon::Calendar),
+                                "pcsettings" | "settings" => Some(ModernStartIcon::Settings),
+                                "edge" | "iexplore" => Some(ModernStartIcon::Edge),
+                                _ => None,
+                            };
+                            if let Some(micon) = modern_icon {
+                                draw_modern_start_icon(surf, micon, DwmRect::new(ix, iy, icon_sz, icon_sz));
+                            } else {
+                                let badge = DwmRect::new(ix + 6, iy + 6, (icon_sz - 12).max(16), (icon_sz - 12).max(16));
+                                fill_rounded_rect_aa(surf, badge, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 42));
+                                stroke_rounded_rect_aa(surf, badge, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 210));
+                            }
                         }
                     }
                     if hovered {
                         stroke_rect(surf, tr, Rgba8::new(255, 255, 255, 232));
                         stroke_rect(surf, DwmRect::new(tr.x + 1, tr.y + 1, (tr.w - 2).max(0), (tr.h - 2).max(0)), Rgba8::new(255, 255, 255, 176));
                     }
-                    let label_fit = truncate_text_ellipsis(FontStyle::UiRegular, 12.0, &tile.label, (tr.w - 18).max(24) as f32);
-                    draw_text_ft(surf, tr.x + 10, tr.y + tr.h - 22, FontStyle::UiRegular, 12.0, &label_fit, white, tr.right() - 6);
+                    let label_x = tr.x + 8;
+                    let label_max_x = tr.right() - 6;
+                    let avail_w = (label_max_x - label_x).max(24) as f32;
+                    let font_px = win81_tile_label_font_px(&tile.label, avail_w);
+                    let label_fit = truncate_text_ellipsis(FontStyle::UiRegular, font_px, &tile.label, avail_w);
+                    draw_text_ft(surf, label_x, tr.y + tr.h - 21, FontStyle::UiRegular, font_px, &label_fit, white, label_max_x);
                 }
             }
             vibe_win::win81_metro_exact::Win81StartViewMode::AllApps => {
@@ -27952,22 +27968,22 @@ impl NativeWinEngine {
                     draw_text_ft(surf, tx, r.y + 42, FontStyle::UiRegular, 12.0, &label_fit, Rgba8::new(26, 26, 26, 255), r.right() - 2);
                 }
 
-                let extra_pinned: [(&str, Option<&RgbaSprite>); 12] = [
-                    ("Control Panel", self.assets.icon_control_panel.as_ref()),
-                    ("Recycle Bin", self.assets.icon_recycle_bin.as_ref()),
-                    ("PowerShell", self.sprite_for_app(NativeAppKind::PowerShell)),
-                    ("WordPad", self.sprite_for_app(NativeAppKind::WordPad)),
-                    ("Regedit", self.sprite_for_app(NativeAppKind::Regedit)),
-                    ("Settings", self.sprite_for_app(NativeAppKind::DisplaySettings)),
-                    ("Get Help", self.sprite_for_app(NativeAppKind::HelpAndSupport)),
-                    ("Char Map", self.sprite_for_app(NativeAppKind::CharMap)),
-                    ("Sys Info", self.sprite_for_app(NativeAppKind::MsInfo32)),
-                    ("DxDiag", self.sprite_for_app(NativeAppKind::DxDiag)),
-                    ("Event Log", self.sprite_for_app(NativeAppKind::EventVwr)),
-                    ("PerfMon", self.sprite_for_app(NativeAppKind::PerfMon)),
+                let extra_pinned: [(&str, Option<&RgbaSprite>, Option<ModernStartIcon>); 12] = [
+                    ("Edge", self.assets.icon_browser.as_ref(), Some(ModernStartIcon::Edge)),
+                    ("Mail", None, Some(ModernStartIcon::Mail)),
+                    ("Calendar", None, Some(ModernStartIcon::Calendar)),
+                    ("Store", None, Some(ModernStartIcon::Store)),
+                    ("Photos", None, Some(ModernStartIcon::Photos)),
+                    ("Settings", None, Some(ModernStartIcon::Settings)),
+                    ("Control Panel", self.assets.icon_control_panel.as_ref(), None),
+                    ("Recycle Bin", self.assets.icon_recycle_bin.as_ref(), None),
+                    ("PowerShell", self.sprite_for_app(NativeAppKind::PowerShell), None),
+                    ("WordPad", self.sprite_for_app(NativeAppKind::WordPad), None),
+                    ("Regedit", self.sprite_for_app(NativeAppKind::Regedit), None),
+                    ("PerfMon", self.sprite_for_app(NativeAppKind::PerfMon), None),
                 ];
                 let base_idx = self.start_items.len();
-                for (i, (label, sp)) in extra_pinned.iter().enumerate() {
+                for (i, (label, sp, vec_icon)) in extra_pinned.iter().enumerate() {
                     let slot = base_idx + i;
                     if slot >= 18 {
                         break;
@@ -27977,8 +27993,11 @@ impl NativeWinEngine {
                         fill_rounded_rect_aa(surf, r, 5.0, 5.0, 5.0, 5.0, Rgba8::new(255, 255, 255, 210));
                         stroke_rounded_rect_aa(surf, r, 5.0, 5.0, 5.0, 5.0, Rgba8::new(0, 0, 0, 14));
                     }
+                    let icon_rect = DwmRect::new(r.x + (r.w - 28) / 2, r.y + 8, 28, 28);
                     if let Some(sp) = sp {
-                        blit_sprite_scaled(surf, sp, r.x + (r.w - 28) / 2, r.y + 8, 28, 28);
+                        blit_sprite_scaled(surf, sp, icon_rect.x, icon_rect.y, 28, 28);
+                    } else if let Some(vi) = vec_icon {
+                        draw_modern_start_icon(surf, *vi, icon_rect);
                     }
                     let label_fit = truncate_text_ellipsis(FontStyle::UiRegular, 12.0, label, (r.w - 4).max(16) as f32);
                     let (lw, _, _) = measure_text_ft(FontStyle::UiRegular, 12.0, &label_fit);
@@ -28184,23 +28203,23 @@ impl NativeWinEngine {
                 let accent = Rgba8::new(0, 120, 215, 255);
                 let accent_dark = Rgba8::new(0, 99, 177, 255);
                 draw_text_ft(surf, tx, menu.y + 16, FontStyle::UiRegular, 12.5, "Life at a glance", Rgba8::new(232, 236, 244, 255), menu.right() - 12);
-                let glance_tiles: [(DwmRect, Rgba8, &str, Option<&RgbaSprite>); 5] = [
-                    (DwmRect::new(tx, menu.y + 40, 228, 96), accent, "File Explorer", self.assets.icon_explorer.as_ref()),
-                    (DwmRect::new(tx + 234, menu.y + 40, 110, 96), accent, "Notepad", self.assets.icon_notepad.as_ref()),
-                    (DwmRect::new(tx, menu.y + 142, 110, 96), accent, "Calculator", self.assets.icon_calc.as_ref()),
-                    (DwmRect::new(tx + 116, menu.y + 142, 112, 96), accent, "Paint", self.assets.icon_mspaint.as_ref()),
-                    (DwmRect::new(tx + 234, menu.y + 142, 110, 96), accent_dark, "WordPad", self.sprite_for_app(NativeAppKind::WordPad)),
+                let glance_tiles: [(DwmRect, Rgba8, &str, Option<&RgbaSprite>, Option<ModernStartIcon>); 5] = [
+                    (DwmRect::new(tx, menu.y + 40, 228, 96), accent, "Mail", None, Some(ModernStartIcon::Mail)),
+                    (DwmRect::new(tx + 234, menu.y + 40, 110, 96), accent_dark, "Calendar", None, Some(ModernStartIcon::Calendar)),
+                    (DwmRect::new(tx, menu.y + 142, 110, 96), accent, "Microsoft Edge", self.assets.icon_browser.as_ref(), Some(ModernStartIcon::Edge)),
+                    (DwmRect::new(tx + 116, menu.y + 142, 112, 96), accent_dark, "Photos", None, Some(ModernStartIcon::Photos)),
+                    (DwmRect::new(tx + 234, menu.y + 142, 110, 96), accent, "Microsoft Store", None, Some(ModernStartIcon::Store)),
                 ];
                 let ey = menu.y + 274;
                 draw_text_ft(surf, tx, menu.y + 250, FontStyle::UiRegular, 12.5, "Explore", Rgba8::new(232, 236, 244, 255), menu.right() - 12);
-                let explore_tiles: [(DwmRect, Rgba8, &str, Option<&RgbaSprite>); 5] = [
-                    (DwmRect::new(tx, ey, 110, 92), accent, "Command Prompt", self.sprite_for_app(NativeAppKind::CmdPrompt)),
-                    (DwmRect::new(tx + 116, ey, 112, 92), accent_dark, "PowerShell", self.sprite_for_app(NativeAppKind::PowerShell)),
-                    (DwmRect::new(tx + 234, ey, 110, 92), accent, "Control Panel", self.assets.icon_control_panel.as_ref()),
-                    (DwmRect::new(tx, ey + 98, 228, 78), accent, "Task Manager", self.sprite_for_app(NativeAppKind::TaskManager)),
-                    (DwmRect::new(tx + 234, ey + 98, 110, 78), accent_dark, "Registry Editor", self.sprite_for_app(NativeAppKind::Regedit)),
+                let explore_tiles: [(DwmRect, Rgba8, &str, Option<&RgbaSprite>, Option<ModernStartIcon>); 5] = [
+                    (DwmRect::new(tx, ey, 110, 92), Rgba8::new(76, 74, 72, 255), "Settings", None, Some(ModernStartIcon::Settings)),
+                    (DwmRect::new(tx + 116, ey, 112, 92), accent_dark, "File Explorer", self.assets.icon_explorer.as_ref(), None),
+                    (DwmRect::new(tx + 234, ey, 110, 92), Rgba8::new(43, 43, 43, 255), "Command Prompt", self.sprite_for_app(NativeAppKind::CmdPrompt), None),
+                    (DwmRect::new(tx, ey + 98, 228, 78), Rgba8::new(1, 36, 86, 255), "PowerShell", self.sprite_for_app(NativeAppKind::PowerShell), None),
+                    (DwmRect::new(tx + 234, ey + 98, 110, 78), Rgba8::new(16, 124, 16, 255), "Task Manager", self.sprite_for_app(NativeAppKind::TaskManager), None),
                 ];
-                for (tr, bg, label, sp) in glance_tiles.into_iter().chain(explore_tiles.into_iter()) {
+                for (tr, bg, label, sp, vec_icon) in glance_tiles.into_iter().chain(explore_tiles.into_iter()) {
                     surf.fill_rect(tr, bg);
                     let hov = tr.contains(self.mouse_x, self.mouse_y);
                     stroke_rect(
@@ -28208,9 +28227,12 @@ impl NativeWinEngine {
                         tr,
                         if hov { Rgba8::new(255, 255, 255, 235) } else { Rgba8::new(255, 255, 255, 36) },
                     );
+                    let isz = if tr.h >= 90 { 36 } else { 28 };
+                    let ir = DwmRect::new(tr.x + (tr.w - isz) / 2, tr.y + (tr.h - isz - 16) / 2, isz, isz);
                     if let Some(sp) = sp {
-                        let isz = if tr.h >= 90 { 32 } else { 26 };
-                        blit_sprite_scaled(surf, sp, tr.x + (tr.w - isz) / 2, tr.y + (tr.h - isz - 16) / 2, isz as u32, isz as u32);
+                        blit_sprite_scaled(surf, sp, ir.x, ir.y, isz as u32, isz as u32);
+                    } else if let Some(vi) = vec_icon {
+                        draw_modern_start_icon(surf, vi, ir);
                     }
                     draw_text_ft(surf, tr.x + 8, tr.bottom() - 20, FontStyle::UiRegular, 11.0, label, Rgba8::new(255, 255, 255, 255), tr.right() - 6);
                 }
@@ -34897,6 +34919,344 @@ fn draw_caption_glyph(surf: &mut Surface, r: DwmRect, kind: u8, col: Rgba8) {
 }
 
 /// Crisp anti-aliased Windows 10 perspective 4-pane Start button logo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModernStartIcon {
+    Mail,
+    Photos,
+    Store,
+    Calendar,
+    Settings,
+    Edge,
+}
+
+fn win81_tile_label_font_px(label: &str, avail_w: f32) -> f32 {
+    if label.chars().count() <= 12 && measure_text_ft(FontStyle::UiRegular, 12.0, label).0 <= avail_w {
+        return 12.0;
+    }
+    if measure_text_ft(FontStyle::UiRegular, 11.0, label).0 <= avail_w {
+        11.0
+    } else {
+        10.0
+    }
+}
+
+fn blend_modern_icon_px(surf: &mut Surface, x: i32, y: i32, col: Rgba8) {
+    if col.a == 0 || x < 0 || y < 0 || x >= surf.width as i32 || y >= surf.height as i32 {
+        return;
+    }
+    if col.a == 255 {
+        surf.set_pixel(x, y, col);
+        return;
+    }
+    let dst = surf.get_pixel(x, y);
+    let a = col.a as u32;
+    let ia = 255 - a;
+    let r = ((col.r as u32 * a + dst.r as u32 * ia + 127) / 255) as u8;
+    let g = ((col.g as u32 * a + dst.g as u32 * ia + 127) / 255) as u8;
+    let b = ((col.b as u32 * a + dst.b as u32 * ia + 127) / 255) as u8;
+    surf.set_pixel(x, y, Rgba8::new(r, g, b, 255));
+}
+
+fn modern_icon_rounded_box_sdf(u: f32, v: f32, u0: f32, v0: f32, u1: f32, v1: f32, r: f32) -> f32 {
+    let cu = (u0 + u1) * 0.5;
+    let cv = (v0 + v1) * 0.5;
+    let hu = (u1 - u0) * 0.5 - r;
+    let hv = (v1 - v0) * 0.5 - r;
+    let dx = (u - cu).abs() - hu.max(0.0);
+    let dy = (v - cv).abs() - hv.max(0.0);
+    let out_d = (dx.max(0.0) * dx.max(0.0) + dy.max(0.0) * dy.max(0.0)).sqrt();
+    let in_d = dx.max(dy).min(0.0);
+    out_d + in_d - r
+}
+
+fn draw_modern_start_icon(surf: &mut Surface, icon: ModernStartIcon, dst: DwmRect) {
+    let sz = dst.w.min(dst.h).max(16);
+    let ox = dst.x + (dst.w - sz) / 2;
+    let oy = dst.y + (dst.h - sz) / 2;
+    let inv_sz = 1.0 / (sz as f32);
+    let aa = (1.15 * inv_sz).max(0.02);
+    match icon {
+        ModernStartIcon::Mail => {
+            let c_body_lo = Rgba8::new(0x00, 0x5E, 0xB8, 0xFF);
+            let c_body_hi = Rgba8::new(0x18, 0x9C, 0xF0, 0xFF);
+            let c_flap_hi = Rgba8::new(0x58, 0xD8, 0xFF, 0xFF);
+            let c_flap_lo = Rgba8::new(0x1E, 0xB0, 0xF8, 0xFF);
+            let c_crease = Rgba8::new(0xE8, 0xF8, 0xFF, 0xFF);
+            let c_border = Rgba8::new(0xA4, 0xDC, 0xFF, 0xFF);
+            for py in 0..sz {
+                let v = (py as f32 + 0.5) * inv_sz;
+                for px in 0..sz {
+                    let u = (px as f32 + 0.5) * inv_sz;
+                    let d = modern_icon_rounded_box_sdf(u, v, 0.07, 0.18, 0.93, 0.84, 0.08);
+                    let cov = ((-d) / aa + 0.5).clamp(0.0, 1.0);
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let du = (u - 0.5).abs();
+                    let flap_v = 0.56 - du * 0.82;
+                    let fold_dist = (v - flap_v).abs();
+                    let mut col = if v <= flap_v {
+                        let t = ((v - 0.18) / 0.38).clamp(0.0, 1.0);
+                        c_flap_hi.lerp(c_flap_lo, t)
+                    } else if v > 0.84 - du * 0.48 {
+                        c_body_lo
+                    } else {
+                        let t = ((u + (1.0 - v)) * 0.5).clamp(0.0, 1.0);
+                        c_body_lo.lerp(c_body_hi, t)
+                    };
+                    if fold_dist < 0.042 && v >= 0.20 {
+                        let f = (1.0 - fold_dist / 0.042).clamp(0.0, 1.0);
+                        col = col.lerp(c_crease, f * 0.88);
+                    }
+                    if d > -0.036 {
+                        col = col.lerp(c_border, 0.55);
+                    }
+                    col.a = (cov * 255.0).round() as u8;
+                    blend_modern_icon_px(surf, ox + px, oy + py, col);
+                }
+            }
+        }
+        ModernStartIcon::Photos => {
+            let c_sky_top = Rgba8::new(0xFF, 0x7A, 0x48, 0xFF);
+            let c_sky_mid = Rgba8::new(0xFF, 0xB4, 0x44, 0xFF);
+            let c_sky_bot = Rgba8::new(0xFF, 0xE2, 0x7A, 0xFF);
+            let c_sun = Rgba8::new(0xFF, 0xF6, 0x90, 0xFF);
+            let c_mtn_back = Rgba8::new(0x28, 0x72, 0x9C, 0xFF);
+            let c_mtn_front_hi = Rgba8::new(0x1A, 0x52, 0x7A, 0xFF);
+            let c_mtn_front_lo = Rgba8::new(0x1E, 0x8A, 0x62, 0xFF);
+            let c_frame = Rgba8::new(0xF6, 0xFA, 0xFF, 0xFF);
+            for py in 0..sz {
+                let v = (py as f32 + 0.5) * inv_sz;
+                for px in 0..sz {
+                    let u = (px as f32 + 0.5) * inv_sz;
+                    let d = modern_icon_rounded_box_sdf(u, v, 0.08, 0.12, 0.92, 0.88, 0.09);
+                    let cov = ((-d) / aa + 0.5).clamp(0.0, 1.0);
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let mut col = if d > -0.048 {
+                        c_frame
+                    } else {
+                        let ty = ((v - 0.16) / 0.54).clamp(0.0, 1.0);
+                        let mut px_col = if ty < 0.5 {
+                            c_sky_top.lerp(c_sky_mid, ty * 2.0)
+                        } else {
+                            c_sky_mid.lerp(c_sky_bot, (ty - 0.5) * 2.0)
+                        };
+                        let sdu = u - 0.68;
+                        let sdv = v - 0.34;
+                        let sr = (sdu * sdu + sdv * sdv).sqrt();
+                        if sr < 0.12 {
+                            let s = ((0.12 - sr) / 0.04).clamp(0.0, 1.0);
+                            px_col = px_col.lerp(c_sun, s);
+                        }
+                        let back_y = 0.48 + (u - 0.67).abs() * 0.95;
+                        let front_y = 0.42 + (u - 0.36).abs() * 1.05;
+                        if v >= back_y {
+                            px_col = c_mtn_back;
+                        }
+                        if v >= front_y {
+                            let mt = ((v - front_y) / 0.40).clamp(0.0, 1.0);
+                            px_col = c_mtn_front_hi.lerp(c_mtn_front_lo, mt);
+                        }
+                        px_col
+                    };
+                    col.a = (cov * 255.0).round() as u8;
+                    blend_modern_icon_px(surf, ox + px, oy + py, col);
+                }
+            }
+        }
+        ModernStartIcon::Store => {
+            let c_bag_hi = Rgba8::new(0xF8, 0xFB, 0xFF, 0xFF);
+            let c_bag_lo = Rgba8::new(0xD8, 0xE4, 0xF2, 0xFF);
+            let c_border = Rgba8::new(0x74, 0x8E, 0xAA, 0xFF);
+            let c_rim = Rgba8::new(0x00, 0x78, 0xD7, 0xFF);
+            let c_handle = Rgba8::new(0xD8, 0xE8, 0xF8, 0xFF);
+            let c_handle_edge = Rgba8::new(0x4E, 0x6E, 0x90, 0xFF);
+            for py in 0..sz {
+                let v = (py as f32 + 0.5) * inv_sz;
+                for px in 0..sz {
+                    let u = (px as f32 + 0.5) * inv_sz;
+                    let d_bag = modern_icon_rounded_box_sdf(u, v, 0.12, 0.26, 0.88, 0.90, 0.08);
+                    let bag_cov = ((-d_bag) / aa + 0.5).clamp(0.0, 1.0);
+                    if bag_cov > 0.0 {
+                        let t = ((v - 0.26) / 0.64).clamp(0.0, 1.0);
+                        let mut col = c_bag_hi.lerp(c_bag_lo, t);
+                        if v < 0.33 {
+                            col = c_rim;
+                        } else if d_bag > -0.038 {
+                            col = col.lerp(c_border, 0.72);
+                        }
+                        if u >= 0.30 && u <= 0.70 && v >= 0.42 && v <= 0.80 {
+                            let gx = (u - 0.50).abs();
+                            let gy = (v - 0.61).abs();
+                            if gx >= 0.022 && gy >= 0.022 {
+                                col = match (u < 0.50, v < 0.61) {
+                                    (true, true) => Rgba8::new(0xF2, 0x50, 0x22, 0xFF),
+                                    (false, true) => Rgba8::new(0x7F, 0xBA, 0x00, 0xFF),
+                                    (true, false) => Rgba8::new(0x00, 0xA4, 0xEF, 0xFF),
+                                    (false, false) => Rgba8::new(0xFF, 0xB9, 0x00, 0xFF),
+                                };
+                            }
+                        }
+                        col.a = (bag_cov * 255.0).round() as u8;
+                        blend_modern_icon_px(surf, ox + px, oy + py, col);
+                    } else if v <= 0.28 {
+                        let hu = (u - 0.50) / 0.16;
+                        let hv = (v - 0.27) / 0.16;
+                        let hr = (hu * hu + hv * hv).sqrt();
+                        let ring_d = (hr - 1.0).abs() * 0.16;
+                        let h_cov = ((0.038 - ring_d) / aa + 0.5).clamp(0.0, 1.0);
+                        if h_cov > 0.0 {
+                            let mut col = if ring_d > 0.022 { c_handle_edge } else { c_handle };
+                            col.a = (h_cov * 255.0).round() as u8;
+                            blend_modern_icon_px(surf, ox + px, oy + py, col);
+                        }
+                    }
+                }
+            }
+        }
+        ModernStartIcon::Calendar => {
+            let c_hdr_hi = Rgba8::new(0x10, 0x8C, 0xF4, 0xFF);
+            let c_hdr_lo = Rgba8::new(0x00, 0x64, 0xBC, 0xFF);
+            let c_page_hi = Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF);
+            let c_page_lo = Rgba8::new(0xEA, 0xF2, 0xFA, 0xFF);
+            let c_border = Rgba8::new(0x7C, 0x98, 0xB4, 0xFF);
+            let c_tab = Rgba8::new(0x00, 0x4E, 0x98, 0xFF);
+            let c_cell = Rgba8::new(0x5A, 0x72, 0x8C, 0xFF);
+            let c_today = Rgba8::new(0x00, 0x78, 0xD7, 0xFF);
+            for py in 0..sz {
+                let v = (py as f32 + 0.5) * inv_sz;
+                for px in 0..sz {
+                    let u = (px as f32 + 0.5) * inv_sz;
+                    let in_tab = ((u >= 0.25 && u <= 0.34) || (u >= 0.66 && u <= 0.75)) && v >= 0.06 && v <= 0.21;
+                    if in_tab {
+                        blend_modern_icon_px(surf, ox + px, oy + py, c_tab);
+                        continue;
+                    }
+                    let d = modern_icon_rounded_box_sdf(u, v, 0.10, 0.14, 0.90, 0.90, 0.09);
+                    let cov = ((-d) / aa + 0.5).clamp(0.0, 1.0);
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let mut col = if v < 0.35 {
+                        let t = ((v - 0.14) / 0.21).clamp(0.0, 1.0);
+                        c_hdr_hi.lerp(c_hdr_lo, t)
+                    } else {
+                        let t = ((v - 0.35) / 0.55).clamp(0.0, 1.0);
+                        let mut p = c_page_hi.lerp(c_page_lo, t);
+                        if d > -0.036 {
+                            p = p.lerp(c_border, 0.72);
+                        }
+                        if u >= 0.19 && u <= 0.81 && v >= 0.43 && v <= 0.81 {
+                            let gx = ((u - 0.19) / 0.155).floor() as i32;
+                            let gy = ((v - 0.43) / 0.128).floor() as i32;
+                            let fx = (u - 0.19) - (gx as f32) * 0.155;
+                            let fy = (v - 0.43) - (gy as f32) * 0.128;
+                            if (0..4).contains(&gx) && (0..3).contains(&gy) && fx >= 0.025 && fx <= 0.12 && fy >= 0.02 && fy <= 0.10 {
+                                p = if gx == 2 && gy == 1 { c_today } else { c_cell };
+                            }
+                        }
+                        p
+                    };
+                    col.a = (cov * 255.0).round() as u8;
+                    blend_modern_icon_px(surf, ox + px, oy + py, col);
+                }
+            }
+        }
+        ModernStartIcon::Settings => {
+            let c_hi = Rgba8::new(0x88, 0xA2, 0xBE, 0xFF);
+            let c_lo = Rgba8::new(0x46, 0x5E, 0x78, 0xFF);
+            let c_rim = Rgba8::new(0xB4, 0xCA, 0xE0, 0xFF);
+            let c_ring = Rgba8::new(0x2E, 0x42, 0x58, 0xFF);
+            let c_inner_hi = Rgba8::new(0xDC, 0xEA, 0xF6, 0xFF);
+            for py in 0..sz {
+                let v = (py as f32 + 0.5) * inv_sz;
+                let dv = v - 0.5;
+                for px in 0..sz {
+                    let u = (px as f32 + 0.5) * inv_sz;
+                    let du = u - 0.5;
+                    let r = (du * du + dv * dv).sqrt();
+                    let theta = dv.atan2(du);
+                    let tooth = (((theta * 8.0).cos() + 0.22) * 2.4).clamp(0.0, 1.0);
+                    let outer_r = 0.34 + 0.105 * tooth;
+                    let outer_cov = ((outer_r - r) / aa + 0.5).clamp(0.0, 1.0);
+                    let hole_cov = ((r - 0.145) / aa + 0.5).clamp(0.0, 1.0);
+                    let cov = outer_cov.min(hole_cov);
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let t = ((u + v) * 0.5).clamp(0.0, 1.0);
+                    let mut col = c_hi.lerp(c_lo, t);
+                    if r >= outer_r - 0.045 {
+                        col = col.lerp(c_rim, 0.45);
+                    } else if r <= 0.215 {
+                        col = if r <= 0.175 {
+                            c_inner_hi
+                        } else {
+                            c_ring.lerp(c_hi, 0.35)
+                        };
+                    }
+                    col.a = (cov * 255.0).round() as u8;
+                    blend_modern_icon_px(surf, ox + px, oy + py, col);
+                }
+            }
+        }
+        ModernStartIcon::Edge => {
+            let c_deep = Rgba8::new(0x0A, 0x4E, 0xA8, 0xFF);
+            let c_mid_blue = Rgba8::new(0x14, 0x82, 0xDC, 0xFF);
+            let c_cyan = Rgba8::new(0x1E, 0xC2, 0xE8, 0xFF);
+            let c_mint = Rgba8::new(0x4C, 0xDC, 0x8E, 0xFF);
+            let c_emerald = Rgba8::new(0x28, 0xC8, 0x7A, 0xFF);
+            for py in 0..sz {
+                let v = (py as f32 + 0.5) * inv_sz;
+                let dv = v - 0.5;
+                for px in 0..sz {
+                    let u = (px as f32 + 0.5) * inv_sz;
+                    let du = u - 0.5;
+                    let r = (du * du + dv * dv).sqrt();
+                    let outer_cov = ((0.44 - r) / aa + 0.5).clamp(0.0, 1.0);
+                    if outer_cov <= 0.0 {
+                        continue;
+                    }
+                    let eu = u - 0.48;
+                    let ev = v - 0.54;
+                    let er = (eu * eu + ev * ev).sqrt();
+                    let in_notch = du > 0.04 && dv > 0.06 && dv < 0.24 && r > 0.12;
+                    let eye_cov = if in_notch {
+                        0.0
+                    } else {
+                        ((er - 0.145) / aa + 0.5).clamp(0.0, 1.0)
+                    };
+                    let cov = outer_cov.min(eye_cov);
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let mut col = if dv < 0.04 && (du > -0.18 || dv < -0.14) {
+                        let t = ((u - 0.18) / 0.72).clamp(0.0, 1.0);
+                        if t < 0.5 {
+                            c_cyan.lerp(c_emerald, t * 2.0)
+                        } else {
+                            c_emerald.lerp(c_mint, (t - 0.5) * 2.0)
+                        }
+                    } else if du < 0.02 && dv >= -0.05 {
+                        let t = ((v - 0.35) / 0.55).clamp(0.0, 1.0);
+                        c_mid_blue.lerp(c_deep, t)
+                    } else {
+                        let t = ((u - 0.45) / 0.45).clamp(0.0, 1.0);
+                        c_deep.lerp(c_mid_blue, t)
+                    };
+                    if (er - 0.175).abs() < 0.035 && dv < 0.06 {
+                        col = col.lerp(Rgba8::new(0xA4, 0xF4, 0xFF, 0xFF), 0.35);
+                    }
+                    col.a = (cov * 255.0).round() as u8;
+                    blend_modern_icon_px(surf, ox + px, oy + py, col);
+                }
+            }
+        }
+    }
+}
+
 fn draw_win10_flag_aa(surf: &mut Surface, x: i32, y: i32, size: i32, col: Rgba8) {
     let sf = size as f32;
     for py in 0..size {
@@ -42019,5 +42379,103 @@ mod tests {
             matching >= 400,
             "This PC Local Disk (C:) must render uploaded ICON_ID_HARD_DISK pixels (matched={matching})"
         );
+    }
+
+    #[test]
+    fn win81_start_tile_labels_and_modern_start_icons_render_cleanly() {
+        // 1. Win8.1 Start Screen: verify medium tile labels including "Command Prompt" and
+        // "Internet Explorer" fit cleanly within their tile horizontal budget without clipping.
+        let mut w81 = NativeWinEngine::new(WindowsEdition::Win81);
+        w81.request_display_resize(1024, 768);
+        w81.set_start_menu_open(true);
+        let mut fb: Vec<u32> = Vec::new();
+        let _ = w81.render(&mut fb);
+
+        let tiles = w81.win81_start_screen.layout_start_tiles();
+        let required_labels = [
+            "Command Prompt",
+            "Internet Explorer",
+            "File Explorer",
+            "Task Manager",
+            "Control Panel",
+            "PC Settings",
+        ];
+        for name in required_labels {
+            let tile = tiles
+                .iter()
+                .find(|t| t.label == name)
+                .unwrap_or_else(|| panic!("Win8.1 Start must include tile '{name}'"));
+            let avail_w = (tile.rect.w - 14).max(24) as f32;
+            let font_px = win81_tile_label_font_px(&tile.label, avail_w);
+            let fit = truncate_text_ellipsis(FontStyle::UiRegular, font_px, &tile.label, avail_w);
+            assert_eq!(
+                fit, tile.label,
+                "Win8.1 Start tile '{name}' must not truncate or ellipsize (got '{fit}' at {font_px}px in {avail_w}px)"
+            );
+        }
+
+        // 2. Modern Start Menu vector icons (Mail, Photos, Store, Calendar, Settings, Edge):
+        // verify colorful multi-tone rendering (zero bland monochrome squares).
+        let icons = [
+            ("Mail", ModernStartIcon::Mail),
+            ("Photos", ModernStartIcon::Photos),
+            ("Store", ModernStartIcon::Store),
+            ("Calendar", ModernStartIcon::Calendar),
+            ("Settings", ModernStartIcon::Settings),
+            ("Edge", ModernStartIcon::Edge),
+        ];
+        for (name, icon) in icons {
+            let mut surf = Surface::new(32, 32, Rgba8::new(0x1F, 0x1F, 0x1F, 0xFF));
+            draw_modern_start_icon(&mut surf, icon, DwmRect::new(0, 0, 32, 32));
+            let mut unique_colors = std::collections::HashSet::new();
+            let mut saturated_px = 0usize;
+            for y in 0..32 {
+                for x in 0..32 {
+                    let p = surf.get_pixel(x, y);
+                    if p.r == 0x1F && p.g == 0x1F && p.b == 0x1F {
+                        continue;
+                    }
+                    unique_colors.insert((p.r >> 4, p.g >> 4, p.b >> 4));
+                    let max_c = p.r.max(p.g).max(p.b);
+                    let min_c = p.r.min(p.g).min(p.b);
+                    if max_c - min_c >= 36 {
+                        saturated_px += 1;
+                    }
+                }
+            }
+            assert!(
+                unique_colors.len() >= 6 && saturated_px >= 120,
+                "Modern Start icon '{name}' must be colorful and non-monochrome (unique_buckets={}, saturated_px={saturated_px})",
+                unique_colors.len()
+            );
+        }
+
+        // 3. Verify live Win10 and Win11 Start Menus render colorful icon regions.
+        for edition in [WindowsEdition::Win10, WindowsEdition::Win11] {
+            let mut eng = NativeWinEngine::new(edition);
+            eng.request_display_resize(1024, 768);
+            eng.set_start_menu_open(true);
+            let mut mfb: Vec<u32> = Vec::new();
+            let _ = eng.render(&mut mfb);
+            let mr = eng.start_menu_rect();
+            let mut colorful_px = 0usize;
+            for y in mr.y.max(0)..mr.bottom().min(eng.height as i32) {
+                for x in mr.x.max(0)..mr.right().min(eng.width as i32) {
+                    let px = mfb[(y as usize) * (eng.width as usize) + (x as usize)];
+                    let r = ((px >> 16) & 0xFF) as u8;
+                    let g = ((px >> 8) & 0xFF) as u8;
+                    let b = (px & 0xFF) as u8;
+                    let max_c = r.max(g).max(b);
+                    let min_c = r.min(g).min(b);
+                    if max_c - min_c >= 48 {
+                        colorful_px += 1;
+                    }
+                }
+            }
+            assert!(
+                colorful_px >= 500,
+                "{edition:?} Start Menu must render colorful icons (colorful_px={colorful_px})"
+            );
+        }
     }
 }

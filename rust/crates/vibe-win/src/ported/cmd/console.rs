@@ -1391,9 +1391,9 @@ mod tests {
 
         // Reset and test path completion with spaces and cycling.
         con.on_key(ConsoleKey::Escape, w, h);
-        let _ = con.shell.fs.create_dir_all("C:\\Documents and Settings\\Administrator\\Alpha Dir");
+        let _ = con.shell.fs.create_dir_all("C:\\Documents and Settings\\user\\Alpha Dir");
         let _ = con.shell.fs.write_file(
-            "C:\\Documents and Settings\\Administrator\\alpha.txt",
+            "C:\\Documents and Settings\\user\\alpha.txt",
             b"hi",
         );
 

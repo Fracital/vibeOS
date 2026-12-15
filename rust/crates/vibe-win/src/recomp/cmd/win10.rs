@@ -442,10 +442,10 @@ impl Default for VirtualFs {
         for dir in [
             "C:\\",
             "C:\\Users",
-            "C:\\Users\\User",
-            "C:\\Users\\User\\AppData",
-            "C:\\Users\\User\\AppData\\Local",
-            "C:\\Users\\User\\AppData\\Local\\Temp",
+            "C:\\Users\\user",
+            "C:\\Users\\user\\AppData",
+            "C:\\Users\\user\\AppData\\Local",
+            "C:\\Users\\user\\AppData\\Local\\Temp",
             "C:\\Windows",
             "C:\\Windows\\System32",
         ] {
@@ -809,7 +809,7 @@ impl Default for CmdWin10 {
 impl CmdWin10 {
     pub fn new() -> Self {
         let mut cmd = Self {
-            cwd: "C:\\Users\\User".to_string(),
+            cwd: "C:\\Users\\user".to_string(),
             echo_on: true,
             enable_extensions: true,
             delayed_expansion: false,
@@ -835,7 +835,7 @@ impl CmdWin10 {
             ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
             ("COMPUTERNAME", "DESKTOP-WIN10"),
             ("HOMEDRIVE", "C:"),
-            ("HOMEPATH", "\\Users\\User"),
+            ("HOMEPATH", "\\Users\\user"),
             ("OS", "Windows_NT"),
             ("PATH", "C:\\Windows\\System32;C:\\Windows"),
             (
@@ -845,10 +845,10 @@ impl CmdWin10 {
             ("PROMPT", "$P$G"),
             ("SYSTEMDRIVE", "C:"),
             ("SYSTEMROOT", "C:\\Windows"),
-            ("TEMP", "C:\\Users\\User\\AppData\\Local\\Temp"),
-            ("TMP", "C:\\Users\\User\\AppData\\Local\\Temp"),
+            ("TEMP", "C:\\Users\\user\\AppData\\Local\\Temp"),
+            ("TMP", "C:\\Users\\user\\AppData\\Local\\Temp"),
             ("USERNAME", "User"),
-            ("USERPROFILE", "C:\\Users\\User"),
+            ("USERPROFILE", "C:\\Users\\user"),
             ("WINDIR", "C:\\Windows"),
         ] {
             cmd.set_env(k, v);
@@ -882,7 +882,7 @@ impl CmdWin10 {
         format!("{}\r\n{}\r\n", VERSION_BANNER, COPYRIGHT_BANNER)
     }
 
-    /// Renders the current prompt string (default `$P$G` -> `C:\Users\User>`).
+    /// Renders the current prompt string (default `$P$G` -> `C:\Users\user>`).
     pub fn render_prompt(&self) -> String {
         let fmt = self.get_env("PROMPT").unwrap_or_else(|| "$P$G".to_string());
         let mut out = String::new();
@@ -3725,7 +3725,7 @@ mod tests {
         assert_eq!(cmd.execute_line("echo").stdout, "ECHO is off.\r\n");
         assert_eq!(cmd.execute_line("echo.").stdout, "\r\n");
         assert_eq!(cmd.execute_line("echo Hello World").stdout, "Hello World\r\n");
-        assert_eq!(cmd.render_prompt(), "C:\\Users\\User>");
+        assert_eq!(cmd.render_prompt(), "C:\\Users\\user>");
     }
 
     #[test]
@@ -3760,12 +3760,12 @@ mod tests {
         let mut cmd = CmdWin10::new();
         assert_eq!(cmd.execute_line("md work").exit_code, 0);
         assert_eq!(cmd.execute_line("cd work").exit_code, 0);
-        assert_eq!(cmd.execute_line("cd").stdout, "C:\\Users\\User\\work\r\n");
+        assert_eq!(cmd.execute_line("cd").stdout, "C:\\Users\\user\\work\r\n");
 
         cmd.fs
-            .insert_file("C:\\Users\\User\\work\\alpha.txt", "line1\r\nline2\r\n");
+            .insert_file("C:\\Users\\user\\work\\alpha.txt", "line1\r\nline2\r\n");
         cmd.fs
-            .insert_file("C:\\Users\\User\\work\\beta.log", "logdata\r\n");
+            .insert_file("C:\\Users\\user\\work\\beta.log", "logdata\r\n");
 
         let dir_b = cmd.execute_line("dir /b *.txt");
         assert_eq!(dir_b.exit_code, 0);
@@ -3773,7 +3773,7 @@ mod tests {
 
         let dir_full = cmd.execute_line("dir");
         assert_eq!(dir_full.exit_code, 0);
-        assert!(dir_full.stdout.contains("Directory of C:\\Users\\User\\work"));
+        assert!(dir_full.stdout.contains("Directory of C:\\Users\\user\\work"));
         assert!(dir_full.stdout.contains("2 File(s)"));
 
         let typed = cmd.execute_line("type alpha.txt");
@@ -3786,11 +3786,11 @@ mod tests {
         assert_eq!(cmd.execute_line("pushd C:\\Windows").exit_code, 0);
         assert_eq!(cmd.cwd, "C:\\Windows");
         assert_eq!(cmd.execute_line("popd").exit_code, 0);
-        assert_eq!(cmd.cwd, "C:\\Users\\User\\work");
+        assert_eq!(cmd.cwd, "C:\\Users\\user\\work");
 
         assert_eq!(cmd.execute_line("cd ..").exit_code, 0);
         assert_eq!(cmd.execute_line("rd /s /q work").exit_code, 0);
-        assert!(!cmd.fs.exists("C:\\Users\\User\\work"));
+        assert!(!cmd.fs.exists("C:\\Users\\user\\work"));
     }
 
     #[test]

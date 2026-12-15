@@ -40,7 +40,7 @@ ECHO expr=!EXPR!
 ENDLOCAL
 ECHO after=%SUM%
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\User\\sum.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\user\\sum.bat", &[]);
         assert_eq!(res.exit_code, 0, "stderr: {}", res.stderr);
         let lines: Vec<&str> = res.stdout.lines().collect();
         assert_eq!(
@@ -81,7 +81,7 @@ ECHO after=%SUM%
         rt.host
             .fs
             .write_file(
-                "C:\\Users\\User\\data.txt",
+                "C:\\Users\\user\\data.txt",
                 b"# header comment\nalpha,10,first item\nbeta,20,second item\n",
             )
             .unwrap();
@@ -94,7 +94,7 @@ FOR /F "eol=# tokens=1,2* delims=," %%a IN (data.txt) DO (
 FOR /F "tokens=2 delims=:" %%x IN ("foo:bar:baz") DO ECHO STR=%%x
 FOR /F "usebackq tokens=1" %%p IN (`ECHO hello world`) DO ECHO CMD=%%p
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\User\\parse.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\user\\parse.bat", &[]);
         assert_eq!(res.exit_code, 0, "stderr: {}", res.stderr);
         let lines: Vec<&str> = res.stdout.lines().collect();
         assert_eq!(
@@ -113,7 +113,7 @@ FOR /F "usebackq tokens=1" %%p IN (`ECHO hello world`) DO ECHO CMD=%%p
         let mut rt = CmdRuntime::new();
         rt.host
             .fs
-            .write_file("C:\\Users\\User\\flag.txt", b"ok")
+            .write_file("C:\\Users\\user\\flag.txt", b"ok")
             .unwrap();
 
         let script = r#"
@@ -133,7 +133,7 @@ IF %NUM% GTR 10 (
 )
 IF %NUM% NEQ 99 ECHO not-99
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\User\\cond.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\user\\cond.bat", &[]);
         assert_eq!(res.exit_code, 0, "stderr: {}", res.stderr);
         let lines: Vec<&str> = res.stdout.lines().collect();
         assert_eq!(
@@ -165,13 +165,13 @@ SHIFT
 ECHO a1=%1 a2=%2
 EXIT /B 42
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\User\\main.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\user\\main.bat", &[]);
         assert_eq!(res.exit_code, 42, "stderr: {}", res.stderr);
         let lines: Vec<&str> = res.stdout.lines().collect();
         assert_eq!(
             lines,
             vec![
-                "script=C:\\Users\\User\\main.bat",
+                "script=C:\\Users\\user\\main.bat",
                 "name=app.exe",
                 "a1=first a2=second",
                 "rc=42",
@@ -193,7 +193,7 @@ TYPE nonexistent.txt 2>NUL || ECHO recovered
 TYPE nonexistent.txt 2>&1 > combined.txt
 TYPE combined.txt
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\User\\io.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\user\\io.bat", &[]);
         assert_eq!(res.exit_code, 0, "stderr: {}", res.stderr);
         assert!(res.stderr.is_empty(), "expected empty stderr, got: {}", res.stderr);
         assert!(res.stdout.contains("line two\n"));
@@ -227,14 +227,14 @@ DEL work\a_ren.txt
 RD /S /Q work
 IF NOT EXIST work ECHO cleaned
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\User\\fs.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\user\\fs.bat", &[]);
         assert_eq!(res.exit_code, 0, "stderr: {}", res.stderr);
-        assert!(res.stdout.contains("C:\\Users\\User\\backup\\a.txt"));
-        assert!(res.stdout.contains("C:\\Users\\User\\backup\\sub\\b.txt"));
+        assert!(res.stdout.contains("C:\\Users\\user\\backup\\a.txt"));
+        assert!(res.stdout.contains("C:\\Users\\user\\backup\\sub\\b.txt"));
         assert!(res.stdout.contains("1:hello beta"));
         assert!(res.stdout.contains("C:\\Windows\\System32\\cmd.exe"));
-        assert!(res.stdout.contains("C:\\Users\\User\\work\n"));
-        assert!(res.stdout.contains("C:\\Users\\User\n"));
+        assert!(res.stdout.contains("C:\\Users\\user\\work\n"));
+        assert!(res.stdout.contains("C:\\Users\\user\n"));
         assert!(res.stdout.contains("cleaned\n"));
     }
 
@@ -256,7 +256,7 @@ HOSTNAME
 IPCONFIG
 NETSTAT -ano
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\User\\sys.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\user\\sys.bat", &[]);
         assert_eq!(res.exit_code, 0, "stderr: {}", res.stderr);
         assert!(res.stdout.contains("Version    REG_SZ    1.0"));
         assert!(res.stdout.contains("STATE              : 4  RUNNING"));
@@ -300,7 +300,7 @@ NETSTAT -ano
         let mut rt = CmdRuntime::new();
         let res = rt.run_batch(
             "rundll32.exe shell32.dll,Control_RunDLL desk.cpl\nmsiexec.exe /x {1234-5678} /q\n",
-            "C:\\Users\\User\\deploy.bat",
+            "C:\\Users\\user\\deploy.bat",
             &[],
         );
         assert_eq!(res.exit_code, 0);
@@ -325,7 +325,7 @@ ECHO slice2=%STR:~-4%
 ECHO slice3=%STR:~0,-5%
 ECHO star=%STR:*_=after_%
 "#;
-        let res = rt.run_batch(script, "C:\\Users\\User\\str.bat", &[]);
+        let res = rt.run_batch(script, "C:\\Users\\user\\str.bat", &[]);
         assert_eq!(res.exit_code, 0, "stderr: {}", res.stderr);
         let lines: Vec<&str> = res.stdout.lines().collect();
         assert_eq!(
@@ -407,9 +407,9 @@ ECHO star=%STR:*_=after_%
 
         // PROMPT, PAUSE, CHOICE, TIMEOUT
         let _ = rt.run_command("PROMPT [$N]$S$P$G");
-        assert_eq!(rt.format_prompt(), "[C] C:\\Users\\User>");
+        assert_eq!(rt.format_prompt(), "[C] C:\\Users\\user>");
         let _ = rt.run_command("PROMPT");
-        assert_eq!(rt.format_prompt(), "C:\\Users\\User>");
+        assert_eq!(rt.format_prompt(), "C:\\Users\\user>");
 
         let r = rt.run_command("PAUSE");
         assert_eq!(r.exit_code, 0);
@@ -539,13 +539,13 @@ ECHO star=%STR:*_=after_%
         let mut rt = CmdRuntime::new();
         rt.host
             .fs
-            .write_file("C:\\Users\\User\\big.bin", &vec![b'x'; 12_345])
+            .write_file("C:\\Users\\user\\big.bin", &vec![b'x'; 12_345])
             .unwrap();
         rt.host
             .fs
-            .write_file("C:\\Users\\User\\alpha.txt", b"hello")
+            .write_file("C:\\Users\\user\\alpha.txt", b"hello")
             .unwrap();
-        rt.host.fs.mkdir_all("C:\\Users\\User\\SubDir");
+        rt.host.fs.mkdir_all("C:\\Users\\user\\SubDir");
 
         // Clear label -> authentic "has no label." header
         let lbl = rt.run_command("LABEL /NONE");
@@ -555,7 +555,7 @@ ECHO star=%STR:*_=after_%
         assert_eq!(dir.exit_code, 0);
         assert!(dir.stdout.contains("Volume in drive C has no label."));
         assert!(dir.stdout.contains("Volume Serial Number is"));
-        assert!(dir.stdout.contains("Directory of C:\\Users\\User"));
+        assert!(dir.stdout.contains("Directory of C:\\Users\\user"));
         assert!(dir.stdout.contains("<DIR>"));
         assert!(dir.stdout.contains("12,345"));
         assert!(dir.stdout.contains("File(s)"));
@@ -580,18 +580,18 @@ ECHO star=%STR:*_=after_%
     #[test]
     fn test_tree_attrib_fc_chkdsk_sort_more_clip_doskey_help_and_pipes() {
         let mut rt = CmdRuntime::new();
-        rt.host.fs.mkdir_all("C:\\Users\\User\\proj\\src");
+        rt.host.fs.mkdir_all("C:\\Users\\user\\proj\\src");
         rt.host
             .fs
-            .write_file("C:\\Users\\User\\proj\\src\\main.rs", b"fn main() {}\n")
+            .write_file("C:\\Users\\user\\proj\\src\\main.rs", b"fn main() {}\n")
             .unwrap();
         rt.host
             .fs
-            .write_file("C:\\Users\\User\\f1.txt", b"zeta\nalpha\nmid\n")
+            .write_file("C:\\Users\\user\\f1.txt", b"zeta\nalpha\nmid\n")
             .unwrap();
         rt.host
             .fs
-            .write_file("C:\\Users\\User\\f2.txt", b"zeta\nalpha\nmid\n")
+            .write_file("C:\\Users\\user\\f2.txt", b"zeta\nalpha\nmid\n")
             .unwrap();
 
         // TREE /F /A
@@ -652,7 +652,7 @@ ECHO star=%STR:*_=after_%
 
     #[test]
     fn test_networking_ethernet_only_and_system_admin_utilities() {
-        let mut rt = CmdRuntime::for_user("Darcy Reed", "C:\\Documents and Settings\\Darcy Reed");
+        let mut rt = CmdRuntime::for_user("Darcy Reed", "C:\\Documents and Settings\\user");
 
         // WHOAMI /ALL -> Darcy Reed
         let who = rt.run_command("WHOAMI /ALL");

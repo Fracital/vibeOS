@@ -2200,6 +2200,7 @@ fn render_win11_chrome(
 
     if let Some(rail) = layout.nav_rail_rect {
         fill_rect(buf, w, h, rail, [0xF3, 0xF3, 0xF3, 0xFF]);
+        let show_labels = state.nav_expanded && rail.w >= 100;
         for tab_hit in &layout.tabs {
             let active = tab_hit.tab == state.active_tab;
             if active {
@@ -2215,18 +2216,19 @@ fn render_win11_chrome(
                     [0x00, 0x67, 0xC0, 0xFF],
                 );
             }
-            let glyph_style = TextStyle::bold(11.0);
-            draw_text_rgba32(
-                buf,
-                w,
-                tab_hit.rect.x + 10,
-                center_text_y(tab_hit.rect, glyph_style),
-                tab_hit.tab.nav_glyph(),
-                [0x1A, 0x1A, 0x1A, 0xFF],
-                glyph_style,
-                tab_hit.rect.right() - 4,
-            );
-            if state.nav_expanded {
+            let icon_rgba = if active {
+                [0x00, 0x67, 0xC0, 0xFF]
+            } else {
+                [0x1A, 0x1A, 0x1A, 0xFF]
+            };
+            let icon_x = if show_labels {
+                tab_hit.rect.x + 11
+            } else {
+                tab_hit.rect.x + (tab_hit.rect.w - 14) / 2
+            };
+            let icon_y = tab_hit.rect.y + (tab_hit.rect.h - 14) / 2;
+            draw_win11_nav_icon(buf, w, h, icon_x, icon_y, tab_hit.tab, icon_rgba);
+            if show_labels {
                 let lbl_style = TextStyle::new(11.0, active, false, false);
                 draw_text_rgba32(
                     buf,
@@ -2911,6 +2913,198 @@ fn stroke_rect(buf: &mut [u8], w: usize, h: usize, r: EraRect, rgba: [u8; 4]) {
     fill_rect(buf, w, h, EraRect::new(r.right() - 1, r.y, 1, r.h), rgba);
 }
 
+fn put_px(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rgba: [u8; 4]) {
+    if x < 0 || y < 0 || (x as usize) >= w || (y as usize) >= h {
+        return;
+    }
+    let idx = (y as usize * w + x as usize) * 4;
+    if idx + 3 < buf.len() {
+        buf[idx..idx + 4].copy_from_slice(&rgba);
+    }
+}
+
+fn draw_line_px(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    mut x0: i32,
+    mut y0: i32,
+    x1: i32,
+    y1: i32,
+    rgba: [u8; 4],
+) {
+    let dx = (x1 - x0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let dy = -(y1 - y0).abs();
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut err = dx + dy;
+    loop {
+        put_px(buf, w, h, x0, y0, rgba);
+        if x0 == x1 && y0 == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x0 += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
+
+fn draw_circle_outline(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    cy: i32,
+    r: i32,
+    rgba: [u8; 4],
+) {
+    let mut x = r;
+    let mut y = 0;
+    let mut err = 1 - x;
+    while x >= y {
+        for (px, py) in [
+            (cx + x, cy + y),
+            (cx + y, cy + x),
+            (cx - y, cy + x),
+            (cx - x, cy + y),
+            (cx - x, cy - y),
+            (cx - y, cy - x),
+            (cx + y, cy - x),
+            (cx + x, cy - y),
+        ] {
+            put_px(buf, w, h, px, py, rgba);
+        }
+        y += 1;
+        if err < 0 {
+            err += 2 * y + 1;
+        } else {
+            x -= 1;
+            err += 2 * (y - x) + 1;
+        }
+    }
+}
+
+/// Renders a crisp 14x14 Fluent vector line icon for a Win11 Task Manager navigation rail item.
+fn draw_win11_nav_icon(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    tab: EraTab,
+    rgba: [u8; 4],
+) {
+    match tab {
+        EraTab::Processes => {
+            // 2x2 grid of Fluent tiles.
+            stroke_rect(buf, w, h, EraRect::new(x + 1, y + 1, 5, 5), rgba);
+            stroke_rect(buf, w, h, EraRect::new(x + 8, y + 1, 5, 5), rgba);
+            stroke_rect(buf, w, h, EraRect::new(x + 1, y + 8, 5, 5), rgba);
+            stroke_rect(buf, w, h, EraRect::new(x + 8, y + 8, 5, 5), rgba);
+        }
+        EraTab::Performance => {
+            // ECG pulse waveform.
+            draw_line_px(buf, w, h, x, y + 8, x + 3, y + 8, rgba);
+            draw_line_px(buf, w, h, x + 3, y + 8, x + 5, y + 2, rgba);
+            draw_line_px(buf, w, h, x + 5, y + 2, x + 8, y + 12, rgba);
+            draw_line_px(buf, w, h, x + 8, y + 12, x + 10, y + 6, rgba);
+            draw_line_px(buf, w, h, x + 10, y + 6, x + 11, y + 8, rgba);
+            draw_line_px(buf, w, h, x + 11, y + 8, x + 13, y + 8, rgba);
+        }
+        EraTab::AppHistory => {
+            // Clock circle with hands.
+            draw_circle_outline(buf, w, h, x + 7, y + 7, 6, rgba);
+            draw_line_px(buf, w, h, x + 7, y + 7, x + 7, y + 3, rgba);
+            draw_line_px(buf, w, h, x + 7, y + 7, x + 10, y + 9, rgba);
+        }
+        EraTab::Startup => {
+            // Speedometer arc with needle.
+            let cx = x + 7;
+            let cy = y + 8;
+            let mut px = 6;
+            let mut py = 0;
+            let mut err = 1 - px;
+            while px >= py {
+                for (dx, dy) in [
+                    (px, py),
+                    (py, px),
+                    (-py, px),
+                    (-px, py),
+                    (-px, -py),
+                    (-py, -px),
+                    (py, -px),
+                    (px, -py),
+                ] {
+                    if dy <= 2 {
+                        put_px(buf, w, h, cx + dx, cy + dy, rgba);
+                    }
+                }
+                py += 1;
+                if err < 0 {
+                    err += 2 * py + 1;
+                } else {
+                    px -= 1;
+                    err += 2 * (py - px) + 1;
+                }
+            }
+            draw_line_px(buf, w, h, cx, cy, x + 10, y + 4, rgba);
+            fill_rect(buf, w, h, EraRect::new(x + 6, y + 8, 3, 2), rgba);
+        }
+        EraTab::Users => {
+            // Person silhouette (head circle + shoulder arch).
+            draw_circle_outline(buf, w, h, x + 7, y + 4, 3, rgba);
+            draw_line_px(buf, w, h, x + 2, y + 13, x + 3, y + 10, rgba);
+            draw_line_px(buf, w, h, x + 3, y + 10, x + 5, y + 9, rgba);
+            draw_line_px(buf, w, h, x + 5, y + 9, x + 9, y + 9, rgba);
+            draw_line_px(buf, w, h, x + 9, y + 9, x + 11, y + 10, rgba);
+            draw_line_px(buf, w, h, x + 11, y + 10, x + 12, y + 13, rgba);
+        }
+        EraTab::Details => {
+            // 3-row bulleted list lines.
+            for row_y in [y + 3, y + 7, y + 11] {
+                fill_rect(buf, w, h, EraRect::new(x + 1, row_y, 2, 1), rgba);
+                fill_rect(buf, w, h, EraRect::new(x + 5, row_y, 8, 1), rgba);
+            }
+        }
+        EraTab::Services => {
+            // Gear/cog: outer ring, inner hub, and 8 perimeter teeth.
+            draw_circle_outline(buf, w, h, x + 7, y + 7, 4, rgba);
+            draw_circle_outline(buf, w, h, x + 7, y + 7, 2, rgba);
+            fill_rect(buf, w, h, EraRect::new(x + 6, y + 1, 2, 2), rgba);
+            fill_rect(buf, w, h, EraRect::new(x + 6, y + 11, 2, 2), rgba);
+            fill_rect(buf, w, h, EraRect::new(x + 1, y + 6, 2, 2), rgba);
+            fill_rect(buf, w, h, EraRect::new(x + 11, y + 6, 2, 2), rgba);
+            for (tx, ty) in [
+                (x + 3, y + 3),
+                (x + 4, y + 3),
+                (x + 11, y + 3),
+                (x + 10, y + 3),
+                (x + 3, y + 11),
+                (x + 4, y + 11),
+                (x + 11, y + 11),
+                (x + 10, y + 11),
+            ] {
+                put_px(buf, w, h, tx, ty, rgba);
+            }
+        }
+        EraTab::Applications => {
+            stroke_rect(buf, w, h, EraRect::new(x + 1, y + 2, 12, 10), rgba);
+            fill_rect(buf, w, h, EraRect::new(x + 1, y + 4, 12, 1), rgba);
+        }
+        EraTab::Networking => {
+            fill_rect(buf, w, h, EraRect::new(x + 2, y + 9, 2, 4), rgba);
+            fill_rect(buf, w, h, EraRect::new(x + 6, y + 6, 2, 7), rgba);
+            fill_rect(buf, w, h, EraRect::new(x + 10, y + 3, 2, 10), rgba);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3342,5 +3536,40 @@ mod tests {
         assert_eq!(s.mem_history.len(), 60);
         let mem_after = render_era_taskmgr_rgba32(&s, 860, 560);
         assert_ne!(mem_before, mem_after, "Memory graph ticks must update rendered frame");
+    }
+
+    #[test]
+    fn win11_nav_rail_renders_14x14_vector_fluent_icons() {
+        let s = EraTaskMgrState::with_sample_data(TaskMgrEra::Win11WinUi3);
+        let w = 860usize;
+        let h = 560usize;
+        let layout = compute_era_taskmgr_layout(&s, w as i32, h as i32);
+        let buf = render_era_taskmgr_rgba32(&s, w as u32, h as u32);
+        assert_eq!(layout.tabs.len(), 7);
+        for hit in &layout.tabs {
+            let active = hit.tab == s.active_tab;
+            let expected_rgba = if active {
+                [0x00, 0x67, 0xC0, 0xFF]
+            } else {
+                [0x1A, 0x1A, 0x1A, 0xFF]
+            };
+            let icon_x = hit.rect.x + 11;
+            let icon_y = hit.rect.y + (hit.rect.h - 14) / 2;
+            let mut matched = 0usize;
+            for py in icon_y..(icon_y + 14) {
+                for px in icon_x..(icon_x + 14) {
+                    let idx = (py as usize * w + px as usize) * 4;
+                    if buf[idx..idx + 4] == expected_rgba {
+                        matched += 1;
+                    }
+                }
+            }
+            assert!(
+                matched >= 16,
+                "expected crisp 14x14 vector icon for {:?}, got only {} pixels",
+                hit.tab,
+                matched
+            );
+        }
     }
 }

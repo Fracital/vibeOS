@@ -60,10 +60,10 @@ impl VirtualFs {
             "C:\\Windows",
             "C:\\Windows\\System32",
             "C:\\Users",
-            "C:\\Users\\User",
-            "C:\\Users\\User\\AppData",
-            "C:\\Users\\User\\AppData\\Local",
-            "C:\\Users\\User\\AppData\\Local\\Temp",
+            "C:\\Users\\user",
+            "C:\\Users\\user\\AppData",
+            "C:\\Users\\user\\AppData\\Local",
+            "C:\\Users\\user\\AppData\\Local\\Temp",
             "C:\\Program Files",
         ] {
             fs.mkdir_all(dir);
@@ -519,14 +519,14 @@ impl EnvStore {
             ("USERNAME", "User"),
             ("USERDOMAIN", "VIBEOS"),
             ("COMPUTERNAME", "VIBEOS"),
-            ("USERPROFILE", "C:\\Users\\User"),
+            ("USERPROFILE", "C:\\Users\\user"),
             ("HOMEDRIVE", "C:"),
-            ("HOMEPATH", "\\Users\\User"),
+            ("HOMEPATH", "\\Users\\user"),
             ("SYSTEMDRIVE", "C:"),
             ("SYSTEMROOT", "C:\\Windows"),
             ("WINDIR", "C:\\Windows"),
-            ("TEMP", "C:\\Users\\User\\AppData\\Local\\Temp"),
-            ("TMP", "C:\\Users\\User\\AppData\\Local\\Temp"),
+            ("TEMP", "C:\\Users\\user\\AppData\\Local\\Temp"),
+            ("TMP", "C:\\Users\\user\\AppData\\Local\\Temp"),
             ("PATH", "C:\\Windows\\System32;C:\\Windows"),
             ("PATHEXT", ".COM;.EXE;.BAT;.CMD"),
             ("PROMPT", "$P$G"),
@@ -1260,10 +1260,10 @@ impl Default for CmdRuntime {
 impl CmdRuntime {
     pub fn new() -> Self {
         let mut drive_cwds = BTreeMap::new();
-        drive_cwds.insert('C', "C:\\Users\\User".to_string());
+        drive_cwds.insert('C', "C:\\Users\\user".to_string());
         Self {
             host: VirtualHost::new(),
-            cwd: "C:\\Users\\User".to_string(),
+            cwd: "C:\\Users\\user".to_string(),
             drive_cwds,
             dir_stack: Vec::new(),
             echo_on: true,

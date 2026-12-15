@@ -430,10 +430,10 @@ impl Default for Win7CmdRecomp {
 }
 
 impl Win7CmdRecomp {
-    /// Creates a fresh Windows 7 RTM `cmd.exe` instance rooted at `C:\Users\User`.
+    /// Creates a fresh Windows 7 RTM `cmd.exe` instance rooted at `C:\Users\user`.
     pub fn new() -> Self {
         let mut cmd = Self {
-            cwd: "C:\\Users\\User".to_string(),
+            cwd: "C:\\Users\\user".to_string(),
             volume_label: "Windows7".to_string(),
             volume_serial: "7600-1638".to_string(),
             echo_on: true,
@@ -471,12 +471,12 @@ impl Win7CmdRecomp {
         cmd.set_env("SYSTEMROOT", "C:\\Windows");
         cmd.set_env("WINDIR", "C:\\Windows");
         cmd.set_env("HOMEDRIVE", "C:");
-        cmd.set_env("HOMEPATH", "\\Users\\User");
-        cmd.set_env("USERPROFILE", "C:\\Users\\User");
+        cmd.set_env("HOMEPATH", "\\Users\\user");
+        cmd.set_env("USERPROFILE", "C:\\Users\\user");
         cmd.set_env("USERNAME", "User");
         cmd.set_env("COMPUTERNAME", "WIN7-PC");
-        cmd.set_env("TEMP", "C:\\Users\\User\\AppData\\Local\\Temp");
-        cmd.set_env("TMP", "C:\\Users\\User\\AppData\\Local\\Temp");
+        cmd.set_env("TEMP", "C:\\Users\\user\\AppData\\Local\\Temp");
+        cmd.set_env("TMP", "C:\\Users\\user\\AppData\\Local\\Temp");
 
         // Seed default Windows 7 file associations.
         cmd.assocs.insert(".txt".to_string(), "txtfile".to_string());
@@ -493,10 +493,10 @@ impl Win7CmdRecomp {
         for dir in [
             "C:\\",
             "C:\\Users",
-            "C:\\Users\\User",
-            "C:\\Users\\User\\AppData",
-            "C:\\Users\\User\\AppData\\Local",
-            "C:\\Users\\User\\AppData\\Local\\Temp",
+            "C:\\Users\\user",
+            "C:\\Users\\user\\AppData",
+            "C:\\Users\\user\\AppData\\Local",
+            "C:\\Users\\user\\AppData\\Local\\Temp",
             "C:\\Windows",
             "C:\\Windows\\System32",
         ] {
@@ -3543,7 +3543,7 @@ mod tests {
         let mut cmd = Win7CmdRecomp::new();
         assert_eq!(cmd.exec_line("md work\\sub").exit_code, 0);
         assert_eq!(cmd.exec_line("cd work").exit_code, 0);
-        assert_eq!(cmd.exec_line("cd").stdout, "C:\\Users\\User\\work\r\n");
+        assert_eq!(cmd.exec_line("cd").stdout, "C:\\Users\\user\\work\r\n");
 
         assert_eq!(cmd.exec_line("echo alpha>a.txt").exit_code, 0);
         assert_eq!(cmd.exec_line("echo beta>b.txt").exit_code, 0);
@@ -3651,11 +3651,11 @@ mod tests {
         assert!(!cmd.echo_on);
 
         let mut cmd2 = Win7CmdRecomp::new();
-        assert_eq!(cmd2.render_prompt(), "C:\\Users\\User>");
+        assert_eq!(cmd2.render_prompt(), "C:\\Users\\user>");
         cmd2.exec_line("pushd C:\\Windows");
         assert_eq!(cmd2.cwd, "C:\\Windows");
         cmd2.exec_line("popd");
-        assert_eq!(cmd2.cwd, "C:\\Users\\User");
+        assert_eq!(cmd2.cwd, "C:\\Users\\user");
 
         let ex_b = cmd2.exec_line("exit /b 42");
         assert_eq!(ex_b.exit_code, 42);

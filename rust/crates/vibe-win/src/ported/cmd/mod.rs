@@ -95,7 +95,7 @@ impl MemoryFs {
             .insert('C', (String::new(), "1234-5678".to_string(), 10_737_418_240));
         let _ = fs.create_dir_all("C:\\");
         let _ = fs.create_dir_all("C:\\WINDOWS\\system32");
-        let _ = fs.create_dir_all("C:\\Documents and Settings\\Administrator");
+        let _ = fs.create_dir_all("C:\\Documents and Settings\\user");
         fs
     }
 
@@ -436,7 +436,7 @@ impl<F: CmdFs> CmdShell<F> {
         let mut shell = Self {
             fs,
             env: BTreeMap::new(),
-            cwd: "C:\\Documents and Settings\\Administrator".to_string(),
+            cwd: "C:\\Documents and Settings\\user".to_string(),
             drive_dirs: BTreeMap::new(),
             dir_stack: Vec::new(),
             local_stack: Vec::new(),
@@ -1010,7 +1010,7 @@ mod tests {
         // Dynamic variables
         assert_eq!(
             sh.execute_line("echo %CD%").stdout,
-            "C:\\Documents and Settings\\Administrator\r\n"
+            "C:\\Documents and Settings\\user\r\n"
         );
         assert_eq!(sh.execute_line("echo %ERRORLEVEL%").stdout, "0\r\n");
         assert_eq!(sh.execute_line("echo %CMDEXTVERSION%").stdout, "2\r\n");
@@ -1110,7 +1110,7 @@ mod tests {
         assert_eq!(sh.execute_line("type three.txt").stdout, "hi\r\n");
         assert_eq!(sh.execute_line("del one.txt").exit_code, 0);
         assert_eq!(sh.execute_line("popd").exit_code, 0);
-        assert_eq!(sh.cwd(), "C:\\Documents and Settings\\Administrator");
+        assert_eq!(sh.cwd(), "C:\\Documents and Settings\\user");
         assert_eq!(sh.execute_line("rd /s /q C:\\alpha").exit_code, 0);
         assert!(!sh.fs.exists("C:\\alpha"));
     }
