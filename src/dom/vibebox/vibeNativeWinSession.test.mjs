@@ -496,7 +496,7 @@ test('VibeNativeWinSession.hydrateGuestPersistence ignores stale wallpaper prese
 	assert.deepEqual(uploadCalls, [{ ed: 8, preset: 6 }]);
 });
 
-test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents autoscroll/auxclick, and forwards Win+S/R/E/Tab/D/L/M/X/I/Arrows, Ctrl+Shift+Escape, Alt+Space/Tab/F4, F2, F5, Ctrl+H, and paste', async () => {
+test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents autoscroll/auxclick, and forwards Win+S/R/E/Tab/D/L/M/X/I/Z/V/./Arrows, Ctrl+Shift+Escape, Alt+Space/Tab/F4, F2, F5, Ctrl+H, and paste', async () => {
 	const prevImageData = globalThis.ImageData;
 	const prevHtmlElement = globalThis.HTMLElement;
 	const prevWinAdd = globalThis.window.addEventListener;
@@ -655,7 +655,7 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 			return { prevented, stopped };
 		};
 
-		// 2. Win+S/R/E/Tab/D/L/M/X/I/Z/Arrows forward clean LWin (0xE05B) + key make/break + LWin break and preventDefault.
+		// 2. Win+S/R/E/Tab/D/L/M/X/I/Z/V/./Arrows forward clean LWin (0xE05B) + key make/break + LWin break and preventDefault.
 		for (const [code, key, sc] of [
 			['KeyS', 's', 0x1f],
 			['KeyR', 'r', 0x13],
@@ -667,6 +667,8 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 			['KeyX', 'x', 0x2d],
 			['KeyI', 'i', 0x17],
 			['KeyZ', 'z', 0x2c],
+			['KeyV', 'v', 0x2f],
+			['Period', '.', 0x34],
 			['ArrowLeft', 'ArrowLeft', 0xe04b],
 			['ArrowRight', 'ArrowRight', 0xe04d],
 			['ArrowUp', 'ArrowUp', 0xe048],
@@ -691,6 +693,7 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 			const u = fireKey(onKeyUp, { code, key, metaKey: true });
 			assert.equal(u.prevented, true);
 			assert.equal(u.stopped, true);
+			assert.deepEqual(keyCalls, []);
 		}
 
 		// 2b. Win+Shift+S (Screen Snip) forwards LWin+LShift+S make/break with preventDefault, stopPropagation, and repeat/keyup suppression.

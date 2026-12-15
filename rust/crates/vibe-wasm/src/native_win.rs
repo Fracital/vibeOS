@@ -3865,6 +3865,40 @@ enum SnipMode {
 	Window,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClipboardEntry {
+	text: String,
+	pinned: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EmojiPickerTab {
+	Emoji,
+	Kaomoji,
+	Symbols,
+}
+
+struct ClipboardCardHit {
+	index: usize,
+	card_rect: Rect,
+	pin_rect: Rect,
+	delete_rect: Rect,
+}
+
+struct ClipboardFlyoutLayout {
+	panel: Rect,
+	clear_all_rect: Rect,
+	close_rect: Rect,
+	cards: Vec<ClipboardCardHit>,
+}
+
+struct EmojiPickerLayout {
+	panel: Rect,
+	close_rect: Rect,
+	tab_rects: [(EmojiPickerTab, &'static str, Rect); 3],
+	item_rects: Vec<(&'static str, Rect)>,
+}
+
 #[derive(Clone, Debug)]
 struct ScreenSnipOverlay {
 	mode: SnipMode,
@@ -4046,6 +4080,10 @@ pub struct NativeWinWasm {
 	last_screenshot_rgba: Option<(u32, u32, Vec<u8>)>,
 	snip_toast: Option<(String, f64)>,
 	clipboard: String,
+	clipboard_history: Vec<ClipboardEntry>,
+	clipboard_flyout_open: bool,
+	emoji_picker_open: bool,
+	emoji_picker_tab: EmojiPickerTab,
 	explorer_clipboard: Option<(String, bool)>,
 	dirty: bool,
 	frame_count: u64,
@@ -4226,6 +4264,23 @@ impl NativeWinWasm {
 			last_screenshot_rgba: None,
 			snip_toast: None,
 			clipboard: String::new(),
+			clipboard_history: vec![
+				ClipboardEntry {
+					text: "https://vibeos.dev/docs".to_string(),
+					pinned: false,
+				},
+				ClipboardEntry {
+					text: "Meeting notes: review Q4 roadmap at 2:00 PM".to_string(),
+					pinned: false,
+				},
+				ClipboardEntry {
+					text: "C:\\Users\\Administrator\\Documents".to_string(),
+					pinned: false,
+				},
+			],
+			clipboard_flyout_open: false,
+			emoji_picker_open: false,
+			emoji_picker_tab: EmojiPickerTab::Emoji,
 			explorer_clipboard: None,
 			dirty: true,
 			frame_count: 0,
@@ -8584,7 +8639,7 @@ impl NativeWinWasm {
 				self.dirty = true;
 			}
 			RenameOutcome::ClipboardWrite(text) => {
-				self.clipboard = text;
+				self.set_clipboard_and_record(text);
 				self.dirty = true;
 			}
 			RenameOutcome::Cancelled => {
@@ -9781,6 +9836,8 @@ impl NativeWinWasm {
 			|| self.alt_tab_state.is_some()
 			|| self.shutdown_dialog_open
 			|| self.find_replace_dialog.is_some()
+			|| self.clipboard_flyout_open
+			|| self.emoji_picker_open
 			|| self.snip_overlay.is_some()
 			|| self.locked
 	}
@@ -10121,6 +10178,34 @@ impl NativeWinWasm {
 
 		if self.snip_overlay.is_some() {
 			return self.handle_snip_overlay_mouse(self.pointer_x, self.pointer_y, next_buttons, prev_buttons);
+		}
+
+		if self.clipboard_flyout_open {
+			let left_pressed = (next_buttons & 1) != 0 && (prev_buttons & 1) == 0;
+			if left_pressed {
+				self.handle_clipboard_flyout_click(self.pointer_x, self.pointer_y);
+				self.dirty = true;
+				return true;
+			}
+			if self.pointer_x != prev_x || self.pointer_y != prev_y {
+				self.dirty = true;
+				return true;
+			}
+			return self.dirty;
+		}
+
+		if self.emoji_picker_open {
+			let left_pressed = (next_buttons & 1) != 0 && (prev_buttons & 1) == 0;
+			if left_pressed {
+				self.handle_emoji_picker_click(self.pointer_x, self.pointer_y);
+				self.dirty = true;
+				return true;
+			}
+			if self.pointer_x != prev_x || self.pointer_y != prev_y {
+				self.dirty = true;
+				return true;
+			}
+			return self.dirty;
 		}
 
 		self.update_tooltip_hover();
@@ -10809,7 +10894,7 @@ impl NativeWinWasm {
 						.last()
 						.and_then(|w| cmd_selected_text(w, cr));
 					if let Some(sel_text) = selected_opt {
-						self.clipboard = sel_text;
+						self.set_clipboard_and_record(sel_text);
 						if let Some(w) = self.windows.last_mut() {
 							w.cmd_sel = None;
 						}
@@ -13332,11 +13417,16 @@ impl NativeWinWasm {
 	}
 
 	fn notepad_copy(&mut self, pos: usize) {
-		let w = &self.windows[pos];
-		if w.select_all {
-			self.clipboard = w.lines.join("\n");
-		} else if let Some(line) = w.lines.get(w.cursor_row) {
-			self.clipboard = line.clone();
+		let copied = {
+			let w = &self.windows[pos];
+			if w.select_all {
+				Some(w.lines.join("\n"))
+			} else {
+				w.lines.get(w.cursor_row).cloned()
+			}
+		};
+		if let Some(txt) = copied {
+			self.set_clipboard_and_record(txt);
 		}
 	}
 
@@ -13958,6 +14048,18 @@ impl NativeWinWasm {
 			return false;
 		}
 
+		if self.clipboard_flyout_open && code == 0x01 {
+			self.clipboard_flyout_open = false;
+			self.dirty = true;
+			return true;
+		}
+
+		if self.emoji_picker_open && code == 0x01 {
+			self.emoji_picker_open = false;
+			self.dirty = true;
+			return true;
+		}
+
 		// PrintScreen (0xE037 or 0xE0 prefix + 0x37), Alt+PrintScreen (also SysRq 0x54), Win+PrintScreen.
 		if (extended && code == 0x37) || (self.alt_held && code == 0x54) {
 			if self.win_held {
@@ -14157,6 +14259,22 @@ impl NativeWinWasm {
 			if self.open_power_user_menu() {
 				return true;
 			}
+		}
+
+		if self.win_held && code == 0x2F {
+			if self.toggle_clipboard_flyout() {
+				self.dirty = true;
+				return true;
+			}
+			return false;
+		}
+
+		if self.win_held && code == 0x34 {
+			if self.toggle_emoji_picker() {
+				self.dirty = true;
+				return true;
+			}
+			return false;
 		}
 
 		if self.win_held && code == 0x2C {
@@ -14837,7 +14955,7 @@ impl NativeWinWasm {
 					let bounds = self.effective_bounds(&self.windows[pos]);
 					let metrics = self.window_chrome_metrics(bounds, self.windows[pos].maximized);
 					if let Some(sel_text) = cmd_selected_text(&self.windows[pos], metrics.client_rect) {
-						self.clipboard = sel_text;
+						self.set_clipboard_and_record(sel_text);
 						self.windows[pos].cmd_sel = None;
 						self.dirty = true;
 						return true;
@@ -14980,7 +15098,7 @@ impl NativeWinWasm {
 						let bounds = self.effective_bounds(&self.windows[pos]);
 						let metrics = self.window_chrome_metrics(bounds, self.windows[pos].maximized);
 						if let Some(sel_text) = cmd_selected_text(&self.windows[pos], metrics.client_rect) {
-							self.clipboard = sel_text;
+							self.set_clipboard_and_record(sel_text);
 							self.windows[pos].cmd_sel = None;
 							self.dirty = true;
 							return true;
@@ -18490,6 +18608,13 @@ impl NativeWinWasm {
 		// Live taskbar hover thumbnail preview popup for Vista/7/8/8.1/10/11.
 		self.draw_taskbar_hover_preview();
 
+		if self.clipboard_flyout_open {
+			self.draw_clipboard_flyout();
+		}
+		if self.emoji_picker_open {
+			self.draw_emoji_picker();
+		}
+
 		if self.snip_overlay.is_some() {
 			self.draw_snip_overlay();
 		} else {
@@ -18592,6 +18717,653 @@ impl NativeWinWasm {
 			frozen_h: fh,
 			frozen_rgba,
 		});
+		self.clipboard_flyout_open = false;
+		self.emoji_picker_open = false;
+	}
+
+	fn set_clipboard_and_record(&mut self, text: String) {
+		self.clipboard = text.clone();
+		self.record_clipboard_history(&text);
+	}
+
+	fn record_clipboard_history(&mut self, text: &str) {
+		if text.is_empty() {
+			return;
+		}
+		let mut pinned = false;
+		if let Some(pos) = self.clipboard_history.iter().position(|e| e.text == text) {
+			pinned = self.clipboard_history[pos].pinned;
+			self.clipboard_history.remove(pos);
+		}
+		self.clipboard_history.insert(
+			0,
+			ClipboardEntry {
+				text: text.to_string(),
+				pinned,
+			},
+		);
+		if self.clipboard_history.len() > 25 {
+			if let Some(idx) = self.clipboard_history.iter().rposition(|e| !e.pinned) {
+				self.clipboard_history.remove(idx);
+			} else {
+				self.clipboard_history.truncate(25);
+			}
+		}
+	}
+
+	fn clear_unpinned_clipboard_history(&mut self) {
+		self.clipboard_history.retain(|e| e.pinned);
+	}
+
+	fn toggle_clipboard_flyout(&mut self) -> bool {
+		if !matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+			return false;
+		}
+		if self.clipboard_flyout_open {
+			self.clipboard_flyout_open = false;
+			return true;
+		}
+		self.alt_tab_state = None;
+		self.open_menubar = None;
+		self.context_menu = None;
+		self.active_flyout = TrayFlyout::None;
+		self.network_flyout.open = false;
+		self.profile_menu.close_menu();
+		self.task_view_open = false;
+		self.close_search_flyout();
+		self.close_start_menu();
+		self.close_snap_layouts();
+		self.emoji_picker_open = false;
+		self.clipboard_flyout_open = true;
+		true
+	}
+
+	fn toggle_emoji_picker(&mut self) -> bool {
+		if !matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+			return false;
+		}
+		if self.emoji_picker_open {
+			self.emoji_picker_open = false;
+			return true;
+		}
+		self.alt_tab_state = None;
+		self.open_menubar = None;
+		self.context_menu = None;
+		self.active_flyout = TrayFlyout::None;
+		self.network_flyout.open = false;
+		self.profile_menu.close_menu();
+		self.task_view_open = false;
+		self.close_search_flyout();
+		self.close_start_menu();
+		self.close_snap_layouts();
+		self.clipboard_flyout_open = false;
+		self.emoji_picker_open = true;
+		true
+	}
+
+	fn paste_text_into_focused_app(&mut self, text: &str) {
+		if text.is_empty() {
+			return;
+		}
+		self.set_clipboard_and_record(text.to_string());
+		let Some(active_id) = self.active_win_id else {
+			return;
+		};
+		let Some(pos) = self
+			.windows
+			.iter()
+			.position(|w| w.id == active_id && !w.minimized)
+		else {
+			return;
+		};
+		match self.windows[pos].app {
+			WasmAppKind::Notepad | WasmAppKind::WordPad => {
+				self.notepad_paste(pos);
+			}
+			WasmAppKind::CmdPrompt | WasmAppKind::PowerShell => {
+				let clip = text.replace(['\r', '\n'], " ");
+				let idx = self.windows[pos]
+					.cmd_cursor
+					.min(self.windows[pos].input_buf.len());
+				self.windows[pos].input_buf.insert_str(idx, &clip);
+				self.windows[pos].cmd_cursor = idx + clip.len();
+				self.windows[pos].cmd_auto_scroll = true;
+				self.dirty = true;
+			}
+			WasmAppKind::RunDialog | WasmAppKind::InternetExplorer => {
+				let clip = text.replace(['\r', '\n'], "");
+				self.windows[pos].input_buf.push_str(&clip);
+				self.dirty = true;
+			}
+			_ => {}
+		}
+	}
+
+	fn clipboard_flyout_layout(&self) -> ClipboardFlyoutLayout {
+		let sw = self.width as i32;
+		let sh = self.height as i32;
+		let tb_h = taskbar_height_for(self.edition);
+		let work_h = (sh - tb_h).max(160);
+		let pw = 340.min(sw - 16).max(200);
+		let ph = 376.min(work_h - 16).max(150);
+		let px = (sw - pw - 16).clamp(8, (sw - pw - 8).max(8));
+		let py = (work_h - ph - 12).clamp(8, (work_h - ph - 8).max(8));
+		let panel = Rect::new(px, py, pw, ph);
+		let close_rect = Rect::new(panel.x + panel.w - 34, panel.y + 8, 24, 24);
+		let clear_all_rect = Rect::new(close_rect.x - 74, panel.y + 8, 66, 24);
+
+		let mut cards = Vec::new();
+		let card_x = panel.x + 12;
+		let card_w = (panel.w - 24).max(120);
+		let card_h = 54;
+		let gap = 8;
+		let mut cy = panel.y + 48;
+		for (idx, _) in self.clipboard_history.iter().enumerate() {
+			if cy + card_h > panel.y + panel.h - 8 {
+				break;
+			}
+			let card_rect = Rect::new(card_x, cy, card_w, card_h);
+			let delete_rect = Rect::new(card_rect.x + card_rect.w - 28, card_rect.y + 8, 22, 22);
+			let pin_rect = Rect::new(delete_rect.x - 50, card_rect.y + 8, 46, 22);
+			cards.push(ClipboardCardHit {
+				index: idx,
+				card_rect,
+				pin_rect,
+				delete_rect,
+			});
+			cy += card_h + gap;
+		}
+		ClipboardFlyoutLayout {
+			panel,
+			clear_all_rect,
+			close_rect,
+			cards,
+		}
+	}
+
+	fn handle_clipboard_flyout_click(&mut self, mx: i32, my: i32) {
+		let layout = self.clipboard_flyout_layout();
+		if !layout.panel.contains(mx, my) || layout.close_rect.contains(mx, my) {
+			self.clipboard_flyout_open = false;
+			return;
+		}
+		if layout.clear_all_rect.contains(mx, my) {
+			self.clear_unpinned_clipboard_history();
+			return;
+		}
+		for hit in &layout.cards {
+			if hit.delete_rect.contains(mx, my) {
+				if hit.index < self.clipboard_history.len() {
+					self.clipboard_history.remove(hit.index);
+				}
+				return;
+			}
+			if hit.pin_rect.contains(mx, my) {
+				if let Some(entry) = self.clipboard_history.get_mut(hit.index) {
+					entry.pinned = !entry.pinned;
+				}
+				return;
+			}
+			if hit.card_rect.contains(mx, my) {
+				if let Some(text) = self.clipboard_history.get(hit.index).map(|e| e.text.clone()) {
+					self.clipboard_flyout_open = false;
+					self.paste_text_into_focused_app(&text);
+				}
+				return;
+			}
+		}
+	}
+
+	fn draw_clipboard_flyout(&mut self) {
+		if !self.clipboard_flyout_open
+			|| !matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11)
+		{
+			return;
+		}
+		let sw = self.framebuffer.width as usize;
+		let is_win11 = self.edition == WindowsEdition::Win11;
+		let layout = self.clipboard_flyout_layout();
+		let panel = layout.panel;
+		let radius = if is_win11 { 8 } else { 4 };
+
+		let (bg, border, card_bg, card_hover, btn_bg, btn_hover, fg, fg_muted, accent) = if is_win11
+		{
+			(
+				Rgba8::new(0xF3, 0xF3, 0xF3, 0xF8),
+				Rgba8::new(0xD0, 0xD0, 0xD0, 0xFF),
+				Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF),
+				Rgba8::new(0xE8, 0xF0, 0xFA, 0xFF),
+				Rgba8::new(0xE5, 0xE5, 0xE5, 0xFF),
+				Rgba8::new(0xD6, 0xE4, 0xF5, 0xFF),
+				[0x18u8, 0x18, 0x18, 0xFF],
+				[0x5Eu8, 0x5E, 0x5E, 0xFF],
+				Rgba8::new(0x00, 0x67, 0xC0, 0xFF),
+			)
+		} else {
+			(
+				Rgba8::new(0x20, 0x20, 0x20, 0xF8),
+				Rgba8::new(0x45, 0x45, 0x45, 0xFF),
+				Rgba8::new(0x2C, 0x2C, 0x2C, 0xFF),
+				Rgba8::new(0x3A, 0x3A, 0x3A, 0xFF),
+				Rgba8::new(0x34, 0x34, 0x34, 0xFF),
+				Rgba8::new(0x46, 0x46, 0x46, 0xFF),
+				[0xF5u8, 0xF5, 0xF5, 0xFF],
+				[0xB0u8, 0xB0, 0xB0, 0xFF],
+				Rgba8::new(0x00, 0x78, 0xD7, 0xFF),
+			)
+		};
+
+		blend_rounded_rect(
+			&mut self.framebuffer,
+			Rect::new(panel.x + 2, panel.y + 4, panel.w, panel.h),
+			radius,
+			Rgba8::new(0, 0, 0, 52),
+			Rgba8::new(0, 0, 0, 0),
+		);
+		blend_rounded_rect(&mut self.framebuffer, panel, radius, bg, border);
+
+		ported_text_render::draw_text_rgba32(
+			&mut self.framebuffer.pixels,
+			sw,
+			panel.x + 14,
+			panel.y + 12,
+			"Clipboard",
+			fg,
+			PortedTextStyle::bold(13.0),
+			layout.clear_all_rect.x - 6,
+		);
+
+		let clear_hot = layout.clear_all_rect.contains(self.pointer_x, self.pointer_y);
+		blend_rounded_rect(
+			&mut self.framebuffer,
+			layout.clear_all_rect,
+			4,
+			if clear_hot { btn_hover } else { btn_bg },
+			border,
+		);
+		ported_text_render::draw_text_rgba32(
+			&mut self.framebuffer.pixels,
+			sw,
+			layout.clear_all_rect.x + 8,
+			layout.clear_all_rect.y + 5,
+			"Clear all",
+			fg,
+			PortedTextStyle::regular(11.0),
+			layout.clear_all_rect.x + layout.clear_all_rect.w - 4,
+		);
+
+		let close_hot = layout.close_rect.contains(self.pointer_x, self.pointer_y);
+		blend_rounded_rect(
+			&mut self.framebuffer,
+			layout.close_rect,
+			4,
+			if close_hot {
+				Rgba8::new(0xC4, 0x2B, 0x1C, 0xFF)
+			} else {
+				btn_bg
+			},
+			border,
+		);
+		ported_text_render::draw_text_rgba32(
+			&mut self.framebuffer.pixels,
+			sw,
+			layout.close_rect.x + 8,
+			layout.close_rect.y + 5,
+			"X",
+			if close_hot { [0xFF, 0xFF, 0xFF, 0xFF] } else { fg },
+			PortedTextStyle::bold(11.0),
+			layout.close_rect.x + layout.close_rect.w - 2,
+		);
+
+		if self.clipboard_history.is_empty() {
+			ported_text_render::draw_text_rgba32(
+				&mut self.framebuffer.pixels,
+				sw,
+				panel.x + 16,
+				panel.y + 68,
+				"Your clipboard is empty",
+				fg_muted,
+				PortedTextStyle::regular(12.0),
+				panel.x + panel.w - 16,
+			);
+			return;
+		}
+
+		for hit in &layout.cards {
+			let Some(entry) = self.clipboard_history.get(hit.index) else {
+				continue;
+			};
+			let card_hot = hit.card_rect.contains(self.pointer_x, self.pointer_y);
+			let c_bg = if card_hot { card_hover } else { card_bg };
+			blend_rounded_rect(
+				&mut self.framebuffer,
+				hit.card_rect,
+				6,
+				c_bg,
+				if entry.pinned { accent } else { border },
+			);
+
+			let pin_hot = hit.pin_rect.contains(self.pointer_x, self.pointer_y);
+			let pin_bg = if entry.pinned {
+				accent
+			} else if pin_hot {
+				btn_hover
+			} else {
+				btn_bg
+			};
+			let pin_fg = if entry.pinned {
+				[0xFFu8, 0xFF, 0xFF, 0xFF]
+			} else {
+				fg_muted
+			};
+			blend_rounded_rect(&mut self.framebuffer, hit.pin_rect, 4, pin_bg, border);
+			ported_text_render::draw_text_rgba32(
+				&mut self.framebuffer.pixels,
+				sw,
+				hit.pin_rect.x + 6,
+				hit.pin_rect.y + 4,
+				if entry.pinned { "Pinned" } else { "Pin" },
+				pin_fg,
+				PortedTextStyle::regular(10.0),
+				hit.pin_rect.x + hit.pin_rect.w - 2,
+			);
+
+			let del_hot = hit.delete_rect.contains(self.pointer_x, self.pointer_y);
+			blend_rounded_rect(
+				&mut self.framebuffer,
+				hit.delete_rect,
+				4,
+				if del_hot {
+					Rgba8::new(0xC4, 0x2B, 0x1C, 0xFF)
+				} else {
+					btn_bg
+				},
+				border,
+			);
+			ported_text_render::draw_text_rgba32(
+				&mut self.framebuffer.pixels,
+				sw,
+				hit.delete_rect.x + 7,
+				hit.delete_rect.y + 4,
+				"x",
+				if del_hot { [0xFF, 0xFF, 0xFF, 0xFF] } else { fg_muted },
+				PortedTextStyle::bold(10.5),
+				hit.delete_rect.x + hit.delete_rect.w - 2,
+			);
+
+			let preview = entry.text.replace(['\r', '\n'], " ");
+			ported_text_render::draw_text_rgba32(
+				&mut self.framebuffer.pixels,
+				sw,
+				hit.card_rect.x + 10,
+				hit.card_rect.y + 10,
+				&preview,
+				fg,
+				PortedTextStyle::regular(11.5),
+				hit.pin_rect.x - 6,
+			);
+			ported_text_render::draw_text_rgba32(
+				&mut self.framebuffer.pixels,
+				sw,
+				hit.card_rect.x + 10,
+				hit.card_rect.y + 32,
+				if entry.pinned {
+					"Pinned item - click to paste"
+				} else {
+					"Click to paste"
+				},
+				fg_muted,
+				PortedTextStyle::regular(9.5),
+				hit.card_rect.x + hit.card_rect.w - 10,
+			);
+		}
+	}
+
+	fn emoji_picker_items(tab: EmojiPickerTab) -> (&'static [&'static str], usize) {
+		const EMOJI_ITEMS: &[&str] = &[
+			":)", ":D", "<3", ";)",
+			":P", ":O", "XD", ":3",
+			"\u{263A}", "\u{2665}", "\u{2605}", "\u{266A}",
+			"\u{2600}", "\u{2601}", "\u{2713}", "\u{26A1}",
+		];
+		const KAOMOJI_ITEMS: &[&str] = &[
+			"(^_^)", "(o_o)", "(>_<)",
+			"(*_*)", "(T_T)", "(-_-)",
+			"(^o^)", "(=^.^=)", "\\(^o^)/",
+			"(;_;)", "(u_u)", "(^_~)",
+		];
+		const SYMBOL_ITEMS: &[&str] = &[
+			"\u{00A9}", "\u{00AE}", "\u{2122}", "\u{20AC}",
+			"\u{00A3}", "\u{00A5}", "\u{00B0}", "\u{00B1}",
+			"\u{00D7}", "\u{00F7}", "\u{221E}", "\u{2248}",
+			"\u{2260}", "\u{2264}", "\u{2265}", "\u{2192}",
+		];
+		match tab {
+			EmojiPickerTab::Emoji => (EMOJI_ITEMS, 4),
+			EmojiPickerTab::Kaomoji => (KAOMOJI_ITEMS, 3),
+			EmojiPickerTab::Symbols => (SYMBOL_ITEMS, 4),
+		}
+	}
+
+	fn emoji_picker_layout(&self) -> EmojiPickerLayout {
+		let sw = self.width as i32;
+		let sh = self.height as i32;
+		let tb_h = taskbar_height_for(self.edition);
+		let work_h = (sh - tb_h).max(160);
+		let pw = 340.min(sw - 16).max(200);
+		let ph = 320.min(work_h - 16).max(160);
+		let px = (sw - pw - 16).clamp(8, (sw - pw - 8).max(8));
+		let py = (work_h - ph - 12).clamp(8, (work_h - ph - 8).max(8));
+		let panel = Rect::new(px, py, pw, ph);
+		let close_rect = Rect::new(panel.x + panel.w - 34, panel.y + 6, 24, 24);
+
+		let tab_gap = 6;
+		let tab_w = (panel.w - 24 - tab_gap * 2) / 3;
+		let tab_y = panel.y + 38;
+		let tab_rects = [
+			(
+				EmojiPickerTab::Emoji,
+				"Emoji",
+				Rect::new(panel.x + 12, tab_y, tab_w, 28),
+			),
+			(
+				EmojiPickerTab::Kaomoji,
+				"Kaomoji",
+				Rect::new(panel.x + 12 + tab_w + tab_gap, tab_y, tab_w, 28),
+			),
+			(
+				EmojiPickerTab::Symbols,
+				"Symbols",
+				Rect::new(panel.x + 12 + (tab_w + tab_gap) * 2, tab_y, tab_w, 28),
+			),
+		];
+
+		let (items, cols) = Self::emoji_picker_items(self.emoji_picker_tab);
+		let cols_i = cols as i32;
+		let rows_i = ((items.len() + cols - 1) / cols).max(1) as i32;
+		let grid_x = panel.x + 12;
+		let grid_y = tab_y + 38;
+		let grid_w = panel.w - 24;
+		let grid_h = (panel.y + panel.h - 12 - grid_y).max(60);
+		let cell_gap = 6;
+		let cell_w = ((grid_w - cell_gap * (cols_i - 1)) / cols_i).max(24);
+		let cell_h = ((grid_h - cell_gap * (rows_i - 1)) / rows_i).clamp(24, 52);
+
+		let mut item_rects = Vec::with_capacity(items.len());
+		for (idx, item) in items.iter().enumerate() {
+			let r = (idx / cols) as i32;
+			let c = (idx % cols) as i32;
+			let rect = Rect::new(
+				grid_x + c * (cell_w + cell_gap),
+				grid_y + r * (cell_h + cell_gap),
+				cell_w,
+				cell_h,
+			);
+			item_rects.push((*item, rect));
+		}
+
+		EmojiPickerLayout {
+			panel,
+			close_rect,
+			tab_rects,
+			item_rects,
+		}
+	}
+
+	fn handle_emoji_picker_click(&mut self, mx: i32, my: i32) {
+		let layout = self.emoji_picker_layout();
+		if !layout.panel.contains(mx, my) || layout.close_rect.contains(mx, my) {
+			self.emoji_picker_open = false;
+			return;
+		}
+		for (tab, _, tr) in layout.tab_rects {
+			if tr.contains(mx, my) {
+				self.emoji_picker_tab = tab;
+				return;
+			}
+		}
+		for (item, ir) in layout.item_rects {
+			if ir.contains(mx, my) {
+				self.emoji_picker_open = false;
+				self.paste_text_into_focused_app(item);
+				return;
+			}
+		}
+	}
+
+	fn draw_emoji_picker(&mut self) {
+		if !self.emoji_picker_open
+			|| !matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11)
+		{
+			return;
+		}
+		let sw = self.framebuffer.width as usize;
+		let is_win11 = self.edition == WindowsEdition::Win11;
+		let layout = self.emoji_picker_layout();
+		let panel = layout.panel;
+		let radius = if is_win11 { 8 } else { 4 };
+
+		let (bg, border, cell_bg, cell_hover, btn_bg, fg, accent) = if is_win11 {
+			(
+				Rgba8::new(0xF3, 0xF3, 0xF3, 0xF8),
+				Rgba8::new(0xD0, 0xD0, 0xD0, 0xFF),
+				Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF),
+				Rgba8::new(0xE8, 0xF0, 0xFA, 0xFF),
+				Rgba8::new(0xE5, 0xE5, 0xE5, 0xFF),
+				[0x18u8, 0x18, 0x18, 0xFF],
+				Rgba8::new(0x00, 0x67, 0xC0, 0xFF),
+			)
+		} else {
+			(
+				Rgba8::new(0x20, 0x20, 0x20, 0xF8),
+				Rgba8::new(0x45, 0x45, 0x45, 0xFF),
+				Rgba8::new(0x2C, 0x2C, 0x2C, 0xFF),
+				Rgba8::new(0x3A, 0x3A, 0x3A, 0xFF),
+				Rgba8::new(0x34, 0x34, 0x34, 0xFF),
+				[0xF5u8, 0xF5, 0xF5, 0xFF],
+				Rgba8::new(0x00, 0x78, 0xD7, 0xFF),
+			)
+		};
+
+		blend_rounded_rect(
+			&mut self.framebuffer,
+			Rect::new(panel.x + 2, panel.y + 4, panel.w, panel.h),
+			radius,
+			Rgba8::new(0, 0, 0, 52),
+			Rgba8::new(0, 0, 0, 0),
+		);
+		blend_rounded_rect(&mut self.framebuffer, panel, radius, bg, border);
+
+		ported_text_render::draw_text_rgba32(
+			&mut self.framebuffer.pixels,
+			sw,
+			panel.x + 14,
+			panel.y + 10,
+			"Emoji & Symbols",
+			fg,
+			PortedTextStyle::bold(12.5),
+			layout.close_rect.x - 6,
+		);
+
+		let close_hot = layout.close_rect.contains(self.pointer_x, self.pointer_y);
+		blend_rounded_rect(
+			&mut self.framebuffer,
+			layout.close_rect,
+			4,
+			if close_hot {
+				Rgba8::new(0xC4, 0x2B, 0x1C, 0xFF)
+			} else {
+				btn_bg
+			},
+			border,
+		);
+		ported_text_render::draw_text_rgba32(
+			&mut self.framebuffer.pixels,
+			sw,
+			layout.close_rect.x + 8,
+			layout.close_rect.y + 5,
+			"X",
+			if close_hot { [0xFF, 0xFF, 0xFF, 0xFF] } else { fg },
+			PortedTextStyle::bold(11.0),
+			layout.close_rect.x + layout.close_rect.w - 2,
+		);
+
+		for (tab, label, tr) in layout.tab_rects {
+			let active = self.emoji_picker_tab == tab;
+			let hot = tr.contains(self.pointer_x, self.pointer_y);
+			let t_bg = if active {
+				accent
+			} else if hot {
+				cell_hover
+			} else {
+				btn_bg
+			};
+			let t_fg = if active { [0xFFu8, 0xFF, 0xFF, 0xFF] } else { fg };
+			blend_rounded_rect(&mut self.framebuffer, tr, 5, t_bg, border);
+			let tw = ported_text_render::measure_text_px(label, PortedTextStyle::bold(11.0));
+			ported_text_render::draw_text_rgba32(
+				&mut self.framebuffer.pixels,
+				sw,
+				tr.x + ((tr.w - tw) / 2).max(4),
+				tr.y + 7,
+				label,
+				t_fg,
+				if active {
+					PortedTextStyle::bold(11.0)
+				} else {
+					PortedTextStyle::regular(11.0)
+				},
+				tr.x + tr.w - 4,
+			);
+		}
+
+		let font_px = if self.emoji_picker_tab == EmojiPickerTab::Kaomoji {
+			12.0
+		} else {
+			15.0
+		};
+		let style = PortedTextStyle::regular(font_px);
+		for (item, ir) in layout.item_rects {
+			let hot = ir.contains(self.pointer_x, self.pointer_y);
+			blend_rounded_rect(
+				&mut self.framebuffer,
+				ir,
+				5,
+				if hot { cell_hover } else { cell_bg },
+				border,
+			);
+			let iw = ported_text_render::measure_text_px(item, style);
+			ported_text_render::draw_text_rgba32(
+				&mut self.framebuffer.pixels,
+				sw,
+				ir.x + ((ir.w - iw) / 2).max(3),
+				ir.y + ((ir.h - font_px as i32) / 2).max(4),
+				item,
+				fg,
+				style,
+				ir.x + ir.w - 2,
+			);
+		}
 	}
 
 	fn finish_snip_capture(&mut self, captured: (u32, u32, Vec<u8>)) {
@@ -33656,5 +34428,120 @@ mod tests {
 		assert!(w11.snip_toast.is_none(), "clicking dismiss X must close Win11 toast");
 		w11.render_internal();
 		assert_ne!(w11_toast, w11.framebuffer.pixels, "dismissing Win11 toast must clear toast pixels");
+	}
+
+	#[test]
+	fn win10_11_clipboard_history_and_emoji_picker_flyouts() {
+		// 1. Win11 & Win10: Win+V opens Clipboard History, Clear all keeps pinned items, Escape dismisses.
+		for edition in [WindowsEdition::Win11, WindowsEdition::Win10] {
+			let mut host = NativeWinWasm::new(edition, 1024, 768);
+			host.render_internal();
+			let base = host.framebuffer.pixels.clone();
+			assert!(!host.clipboard_flyout_open);
+			assert!(host.clipboard_history.len() >= 2, "{edition:?}: seeded clipboard history expected");
+
+			// Press Win+V
+			assert!(host.handle_key(0xE05B, true));
+			assert!(host.handle_key(0x2F, true));
+			host.handle_key(0x2F, false);
+			host.handle_key(0xE05B, false);
+			assert!(host.clipboard_flyout_open, "{edition:?}: Win+V must open Clipboard History flyout");
+
+			let layout = host.clipboard_flyout_layout();
+			let work_bottom = 768 - taskbar_height_for(edition);
+			assert!(
+				layout.panel.y + layout.panel.h <= work_bottom,
+				"{edition:?}: Clipboard flyout must stay above taskbar"
+			);
+
+			host.render_internal();
+			let opened = host.framebuffer.pixels.clone();
+			assert_ne!(base, opened, "{edition:?}: Clipboard History flyout must change rendered pixels");
+
+			// Pin first entry, then click Clear all
+			let pinned_text = host.clipboard_history[0].text.clone();
+			let pin_r = layout.cards[0].pin_rect;
+			assert!(host.handle_mouse(pin_r.x + pin_r.w / 2, pin_r.y + pin_r.h / 2, 1));
+			host.handle_mouse(pin_r.x + pin_r.w / 2, pin_r.y + pin_r.h / 2, 0);
+			assert!(host.clipboard_history[0].pinned, "{edition:?}: clicking Pin must pin entry");
+
+			let clear_r = layout.clear_all_rect;
+			assert!(host.handle_mouse(clear_r.x + clear_r.w / 2, clear_r.y + clear_r.h / 2, 1));
+			host.handle_mouse(clear_r.x + clear_r.w / 2, clear_r.y + clear_r.h / 2, 0);
+			assert_eq!(host.clipboard_history.len(), 1, "{edition:?}: Clear all must remove unpinned entries only");
+			assert_eq!(host.clipboard_history[0].text, pinned_text);
+			assert!(host.clipboard_history[0].pinned);
+
+			// Escape dismisses cleanly
+			assert!(host.handle_key(0x01, true));
+			host.handle_key(0x01, false);
+			assert!(!host.clipboard_flyout_open, "{edition:?}: Escape must dismiss Clipboard History flyout");
+			host.render_internal();
+			assert_eq!(base, host.framebuffer.pixels, "{edition:?}: closing Clipboard History must restore pixels");
+		}
+
+		// 2. Win11: Win+. opens Emoji & Symbols Picker, switching tabs changes pixels, Escape dismisses.
+		let mut w11 = NativeWinWasm::new(WindowsEdition::Win11, 1024, 768);
+		w11.render_internal();
+		let w11_base = w11.framebuffer.pixels.clone();
+
+		assert!(w11.handle_key(0xE05B, true));
+		assert!(w11.handle_key(0x34, true));
+		w11.handle_key(0x34, false);
+		w11.handle_key(0xE05B, false);
+		assert!(w11.emoji_picker_open, "Win11: Win+. must open Emoji & Symbols Picker");
+		assert_eq!(w11.emoji_picker_tab, EmojiPickerTab::Emoji);
+
+		let ep_layout = w11.emoji_picker_layout();
+		let w11_work_bottom = 768 - taskbar_height_for(WindowsEdition::Win11);
+		assert!(
+			ep_layout.panel.y + ep_layout.panel.h <= w11_work_bottom,
+			"Win11: Emoji Picker must stay above taskbar"
+		);
+
+		w11.render_internal();
+		let tab0_frame = w11.framebuffer.pixels.clone();
+		assert_ne!(w11_base, tab0_frame, "Win11: Emoji Picker must produce visible pixel diff");
+
+		// Switch to Kaomoji tab
+		let kaomoji_tab = ep_layout.tab_rects[1].2;
+		assert!(w11.handle_mouse(kaomoji_tab.x + kaomoji_tab.w / 2, kaomoji_tab.y + kaomoji_tab.h / 2, 1));
+		w11.handle_mouse(kaomoji_tab.x + kaomoji_tab.w / 2, kaomoji_tab.y + kaomoji_tab.h / 2, 0);
+		assert_eq!(w11.emoji_picker_tab, EmojiPickerTab::Kaomoji);
+		w11.render_internal();
+		let tab1_frame = w11.framebuffer.pixels.clone();
+		assert_ne!(tab0_frame, tab1_frame, "Win11: switching to Kaomoji tab must change pixels");
+
+		// Switch to Symbols tab
+		let sym_tab = ep_layout.tab_rects[2].2;
+		assert!(w11.handle_mouse(sym_tab.x + sym_tab.w / 2, sym_tab.y + sym_tab.h / 2, 1));
+		w11.handle_mouse(sym_tab.x + sym_tab.w / 2, sym_tab.y + sym_tab.h / 2, 0);
+		assert_eq!(w11.emoji_picker_tab, EmojiPickerTab::Symbols);
+		w11.render_internal();
+		let tab2_frame = w11.framebuffer.pixels.clone();
+		assert_ne!(tab1_frame, tab2_frame, "Win11: switching to Symbols tab must change pixels");
+
+		// Escape dismisses cleanly
+		assert!(w11.handle_key(0x01, true));
+		w11.handle_key(0x01, false);
+		assert!(!w11.emoji_picker_open, "Win11: Escape must dismiss Emoji Picker");
+		w11.render_internal();
+		assert_eq!(w11_base, w11.framebuffer.pixels, "Win11: closing Emoji Picker must restore pixels");
+
+		// 3. WinXP and Win7: Win+V and Win+. MUST NOT open the modern flyouts.
+		for legacy_ed in [WindowsEdition::WinXp, WindowsEdition::Win7] {
+			let mut leg = NativeWinWasm::new(legacy_ed, 800, 600);
+			leg.handle_key(0xE05B, true);
+			leg.handle_key(0x2F, true);
+			leg.handle_key(0x2F, false);
+			leg.handle_key(0xE05B, false);
+			assert!(!leg.clipboard_flyout_open, "{legacy_ed:?}: Win+V must NOT open modern Clipboard flyout");
+
+			leg.handle_key(0xE05B, true);
+			leg.handle_key(0x34, true);
+			leg.handle_key(0x34, false);
+			leg.handle_key(0xE05B, false);
+			assert!(!leg.emoji_picker_open, "{legacy_ed:?}: Win+. must NOT open modern Emoji Picker");
+		}
 	}
 }

@@ -295,7 +295,7 @@ test('Alt+Space, Alt+Tab, F2, and F5 emit clean PS/2 Set-1 scancodes with preven
 	assert.equal(tracker.hasHeldKeys(), false);
 });
 
-test('winMetaShortcutScancode forwards Win+Tab, Win+D, Win+L, Win+M, Win+X, Win+I, Win+Z, and Win+Arrow PS/2 Set-1 sequences', () => {
+test('winMetaShortcutScancode forwards Win+Tab, Win+D, Win+L, Win+M, Win+X, Win+I, Win+Z, Win+V, Win+., and Win+Arrow PS/2 Set-1 sequences', () => {
 	const expected = [
 		['Tab', 'Tab', [0xe0, 0x5b, 0x0f, 0x8f, 0xe0, 0xdb]],
 		['KeyD', 'd', [0xe0, 0x5b, 0x20, 0xa0, 0xe0, 0xdb]],
@@ -304,6 +304,8 @@ test('winMetaShortcutScancode forwards Win+Tab, Win+D, Win+L, Win+M, Win+X, Win+
 		['KeyX', 'x', [0xe0, 0x5b, 0x2d, 0xad, 0xe0, 0xdb]],
 		['KeyI', 'i', [0xe0, 0x5b, 0x17, 0x97, 0xe0, 0xdb]],
 		['KeyZ', 'z', [0xe0, 0x5b, 0x2c, 0xac, 0xe0, 0xdb]],
+		['KeyV', 'v', [0xe0, 0x5b, 0x2f, 0xaf, 0xe0, 0xdb]],
+		['Period', '.', [0xe0, 0x5b, 0x34, 0xb4, 0xe0, 0xdb]],
 		['ArrowLeft', 'ArrowLeft', [0xe0, 0x5b, 0xe0, 0x4b, 0xe0, 0xcb, 0xe0, 0xdb]],
 		['ArrowRight', 'ArrowRight', [0xe0, 0x5b, 0xe0, 0x4d, 0xe0, 0xcd, 0xe0, 0xdb]],
 		['ArrowUp', 'ArrowUp', [0xe0, 0x5b, 0xe0, 0x48, 0xe0, 0xc8, 0xe0, 0xdb]],
@@ -314,10 +316,11 @@ test('winMetaShortcutScancode forwards Win+Tab, Win+D, Win+L, Win+M, Win+X, Win+
 		const { ev } = makeKeyEvent({ code, key, metaKey: true });
 		assert.deepEqual(winMetaShortcutScancode(ev), bytes, `Win+${code} scancodes`);
 
-		// Must not match without Meta or when Ctrl/Alt are also held.
+		// Must not match without Meta or when Ctrl/Alt/Shift are also held.
 		assert.equal(winMetaShortcutScancode(makeKeyEvent({ code, key, metaKey: false }).ev), null);
 		assert.equal(winMetaShortcutScancode(makeKeyEvent({ code, key, metaKey: true, ctrlKey: true }).ev), null);
 		assert.equal(winMetaShortcutScancode(makeKeyEvent({ code, key, metaKey: true, altKey: true }).ev), null);
+		assert.equal(winMetaShortcutScancode(makeKeyEvent({ code, key, metaKey: true, shiftKey: true }).ev), null);
 	}
 
 	assert.equal(winMetaShortcutScancode(makeKeyEvent({ code: 'KeyQ', key: 'q', metaKey: true }).ev), null);

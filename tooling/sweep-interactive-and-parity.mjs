@@ -915,6 +915,103 @@ function runSection1Interactive() {
 			String(err),
 		);
 	}
+
+	// 1h. Tray Overflow Flyout (^ chevron click + Escape dismiss) across win11, win7, and winxp
+	try {
+		const trayFailures = [];
+		const editionEvidence = [];
+		const W = 1280;
+		const H = 720;
+		// Exact tray chevron centers for pinned wall-clock time at 1280x720 (from native_win.rs tray_metrics):
+		// win11 (tb_h=48, right_pad=16, icon_w=20, chev_w=18), win7 (tb_h=40, right_pad=24, icon_w=20, chev_w=18),
+		// winxp (tb_h=30, right_pad=16, icon_w=18, chev_w=15).
+		const editions = [
+			{ id: 'win11', tbH: 48, rightPad: 16, iconW: 20, chevW: 18, expectFlyout: true },
+			{ id: 'win7', tbH: 40, rightPad: 24, iconW: 20, chevW: 18, expectFlyout: true },
+			{ id: 'winxp', tbH: 30, rightPad: 16, iconW: 18, chevW: 15, expectFlyout: false },
+		];
+
+		for (const cfg of editions) {
+			const s = createWasmSession(cfg.id, W, H);
+			const frameClean = s.renderCopy();
+			const tbY = H - cfg.tbH;
+			// Fallback glyph_8x12 width for "12:00 AM" is 50px -> clock_w = max(50 + 12, 52) = 62px.
+			const clockW = 62;
+			const clockX = W - cfg.rightPad - clockW;
+			const volX = clockX - cfg.iconW - 2;
+			const netX = volX - cfg.iconW - 2;
+			const chevX = netX - cfg.chevW - 2;
+			const clickX = chevX + Math.floor(cfg.chevW / 2);
+			const clickY = tbY + Math.floor(cfg.tbH / 2);
+
+			// Click the tray ^ chevron
+			s.mouse(clickX, clickY, 1);
+			s.tick(16);
+			s.mouse(clickX, clickY, 0);
+			s.tick(16);
+			const frameAfterClick = s.renderCopy();
+
+			// Measure pixel diff strictly above the taskbar in the right-hand flyout zone
+			const probeX = Math.max(0, W - 360);
+			const probeY = Math.max(0, tbY - 260);
+			const probeW = W - probeX;
+			const probeH = tbY - probeY;
+			const flyoutDiff = diffRegion(frameClean, frameAfterClick, probeX, probeY, probeW, probeH, 6);
+
+			// Dismiss with Escape (0x01)
+			s.tapKey(0x01);
+			s.tick(16);
+			const frameAfterEsc = s.renderCopy();
+			const escResidual = diffRegion(frameClean, frameAfterEsc, probeX, probeY, probeW, probeH, 6);
+
+			editionEvidence.push({
+				edition: cfg.id,
+				clickPoint: { x: clickX, y: clickY },
+				probeRect: { x: probeX, y: probeY, w: probeW, h: probeH },
+				flyoutDiffPx: flyoutDiff.changed,
+				escResidualPx: escResidual.changed,
+			});
+
+			if (cfg.expectFlyout) {
+				if (flyoutDiff.changed < 200) {
+					trayFailures.push(
+						`${cfg.id}: clicking tray ^ chevron at (${clickX},${clickY}) did not open overflow flyout above taskbar (diffPx=${flyoutDiff.changed})`,
+					);
+				}
+				if (escResidual.changed > 0) {
+					trayFailures.push(
+						`${cfg.id}: Escape did not cleanly dismiss tray overflow flyout (${escResidual.changed} residual px above taskbar)`,
+					);
+				}
+			} else {
+				if (flyoutDiff.changed > 0) {
+					trayFailures.push(
+						`${cfg.id}: clicking tray chevron area unexpectedly opened modern overflow flyout (${flyoutDiff.changed} changed px above taskbar)`,
+					);
+				}
+			}
+			s.destroy();
+		}
+
+		record(
+			SECTION,
+			'1h-tray-overflow-flyout-and-notifications',
+			'Tray overflow flyout (^ chevron open/Esc dismiss, winxp clean)',
+			trayFailures.length === 0,
+			trayFailures.length === 0
+				? 'Tray ^ chevron opened overflow flyout above taskbar and Esc dismissed cleanly on win11/win7; winxp stayed historically free of modern overflow flyout'
+				: trayFailures.join('; '),
+			{ editions: editionEvidence, failures: trayFailures },
+		);
+	} catch (err) {
+		record(
+			SECTION,
+			'1h-tray-overflow-flyout-and-notifications',
+			'Tray overflow flyout (^ chevron open/Esc dismiss, winxp clean)',
+			false,
+			String(err),
+		);
+	}
 }
 
 // ---------------------------------------------------------------------------
