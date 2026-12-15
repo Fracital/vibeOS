@@ -94,7 +94,7 @@ impl WindowAnimMode {
     /// Maps a `WindowsEdition` to its exact per-edition window animation mode.
     pub const fn from_edition(edition: WindowsEdition) -> Self {
         match edition {
-            WindowsEdition::Win31 => Self::None,
+            WindowsEdition::Win1 | WindowsEdition::Win2 | WindowsEdition::Win31 => Self::None,
             WindowsEdition::Win95
             | WindowsEdition::Win98
             | WindowsEdition::WinMe
@@ -215,7 +215,9 @@ impl DwmAnimEra {
     /// Maps a `WindowsEdition` to its corresponding DWM animation era.
     pub const fn from_edition(edition: WindowsEdition) -> Self {
         match edition {
-            WindowsEdition::Win31 => Self::Win31Instant,
+            WindowsEdition::Win1 | WindowsEdition::Win2 | WindowsEdition::Win31 => {
+                Self::Win31Instant
+            }
             WindowsEdition::Win95
             | WindowsEdition::Win98
             | WindowsEdition::WinMe

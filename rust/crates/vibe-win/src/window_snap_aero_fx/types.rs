@@ -1,32 +1,66 @@
 //! Shared geometry, edition, and window state types for Windows edge snapping
 //! and desktop shell visual effects.
 
-/// Supported Windows editions from Windows 95 through Windows 11.
+/// Supported Windows editions from Windows 1.0 through Windows 11.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WinEdition {
+    Win1,
+    Win2,
+    Win31,
     Win95,
     Win98,
+    WinMe,
     Win2000,
     WinXp,
     WinVista,
     Win7,
     Win8,
+    Win81,
     Win10,
     Win11,
 }
 
 impl WinEdition {
-    /// Aero Snap (left/right half and top maximize) arrived in Windows 7.
+    /// All supported Windows editions in chronological release order.
+    pub const ALL: [WinEdition; 14] = [
+        Self::Win1,
+        Self::Win2,
+        Self::Win31,
+        Self::Win95,
+        Self::Win98,
+        Self::WinMe,
+        Self::Win2000,
+        Self::WinXp,
+        Self::WinVista,
+        Self::Win7,
+        Self::Win8,
+        Self::Win81,
+        Self::Win10,
+        Self::Win11,
+    ];
+
+    /// Aero Snap (left/right half and top maximize) is enabled on Vista through Win 11.
+    /// Windows 1.0 through XP have zero Aero Snap.
     pub const fn supports_aero_snap(self) -> bool {
         matches!(
             self,
-            Self::Win7 | Self::Win8 | Self::Win10 | Self::Win11
+            Self::WinVista | Self::Win7 | Self::Win8 | Self::Win81 | Self::Win10 | Self::Win11
         )
     }
 
-    /// 2x2 corner quadrant snapping arrived in Windows 10.
+    /// 2x2 corner quadrant snapping (top-left, top-right, bottom-left, bottom-right)
+    /// is enabled on Windows 8.1, 10, and 11 (including Win8 mapped from 8.1).
     pub const fn supports_corner_snap(self) -> bool {
-        matches!(self, Self::Win10 | Self::Win11)
+        matches!(self, Self::Win8 | Self::Win81 | Self::Win10 | Self::Win11)
+    }
+
+    /// Modern DWM zoom/fade window animations are enabled on Vista through Win 11 only.
+    /// Windows 1.0 through XP have zero DWM zoom/fade animations.
+    pub const fn supports_dwm_animations(self) -> bool {
+        matches!(
+            self,
+            Self::WinVista | Self::Win7 | Self::Win8 | Self::Win81 | Self::Win10 | Self::Win11
+        )
     }
 
     /// Snap Assist thumbnail picker and shared-edge divider arrived in Windows 10.
@@ -43,7 +77,7 @@ impl WinEdition {
     pub const fn supports_aero_shake(self) -> bool {
         matches!(
             self,
-            Self::Win7 | Self::Win8 | Self::Win10 | Self::Win11
+            Self::Win7 | Self::Win8 | Self::Win81 | Self::Win10 | Self::Win11
         )
     }
 
@@ -51,7 +85,7 @@ impl WinEdition {
     pub const fn supports_aero_peek(self) -> bool {
         matches!(
             self,
-            Self::Win7 | Self::Win8 | Self::Win10 | Self::Win11
+            Self::Win7 | Self::Win8 | Self::Win81 | Self::Win10 | Self::Win11
         )
     }
 
@@ -64,7 +98,7 @@ impl WinEdition {
     pub const fn default_preview_style(self) -> SnapPreviewStyle {
         match self {
             Self::Win11 => SnapPreviewStyle::RoundedAcrylic11,
-            Self::Win10 | Self::Win8 => SnapPreviewStyle::Frosted10,
+            Self::Win10 | Self::Win81 | Self::Win8 => SnapPreviewStyle::Frosted10,
             _ => SnapPreviewStyle::AeroGlass7,
         }
     }
@@ -72,19 +106,35 @@ impl WinEdition {
     /// Default Alt+Tab task switcher visual style for the edition.
     pub const fn default_alt_tab_style(self) -> AltTabStyle {
         match self {
-            Self::Win95 | Self::Win98 | Self::Win2000 | Self::WinXp => AltTabStyle::Classic95Xp,
+            Self::Win1
+            | Self::Win2
+            | Self::Win31
+            | Self::Win95
+            | Self::Win98
+            | Self::WinMe
+            | Self::Win2000
+            | Self::WinXp => AltTabStyle::Classic95Xp,
             Self::WinVista | Self::Win7 => AltTabStyle::AeroGlass7,
-            Self::Win8 | Self::Win10 | Self::Win11 => AltTabStyle::AcrylicMica10_11,
+            Self::Win8 | Self::Win81 | Self::Win10 | Self::Win11 => AltTabStyle::AcrylicMica10_11,
         }
     }
 
-    /// Default window open/close/minimize/maximize animation duration in milliseconds.
+    /// Default DWM window open/close/minimize/maximize animation duration in milliseconds.
+    /// Returns 0 for Windows 1.0 through XP (no DWM zoom/fade animations).
     pub const fn default_animation_duration_ms(self) -> u32 {
         match self {
-            Self::Win95 | Self::Win98 | Self::Win2000 | Self::WinXp => 150,
-            Self::WinVista | Self::Win7 => 220,
-            Self::Win8 | Self::Win10 => 180,
-            Self::Win11 => 200,
+            Self::Win1
+            | Self::Win2
+            | Self::Win31
+            | Self::Win95
+            | Self::Win98
+            | Self::WinMe
+            | Self::Win2000
+            | Self::WinXp => 0,
+            Self::WinVista | Self::Win7 => 200,
+            Self::Win8 | Self::Win81 => 160,
+            Self::Win10 => 150,
+            Self::Win11 => 160,
         }
     }
 }

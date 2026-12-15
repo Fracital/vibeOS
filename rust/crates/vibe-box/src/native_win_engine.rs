@@ -7123,7 +7123,8 @@ impl NativeWinEngine {
                     (468, 456)
                 }
             }
-            NativeAppKind::ProgramManager => (740, 520),
+            // Authentic Win 3.1 PROGMAN.INI default [Settings] Window=68 48 580 384 1 (512x336).
+            NativeAppKind::ProgramManager => (512, 336),
             NativeAppKind::Paint => (596, 444),
             NativeAppKind::Calculator => {
                 if matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
@@ -7191,8 +7192,8 @@ impl NativeWinEngine {
         let w = dw.min(self.width as i32 - 8).max(240);
         let h = dh.min(work_h - 8).max(156);
         let (base_x, base_y) = match app {
-            NativeAppKind::ProgramManager
-            | NativeAppKind::AboutWindows
+            NativeAppKind::ProgramManager => (68, 48),
+            NativeAppKind::AboutWindows
             | NativeAppKind::DisplaySettings
             | NativeAppKind::FolderOptions
             | NativeAppKind::TaskbarProperties
@@ -7210,12 +7211,24 @@ impl NativeWinEngine {
             NativeAppKind::RunDialog => (24, (work_h - h - 24).max(24)),
             _ => (120, 38),
         };
-        let x = if matches!(app, NativeAppKind::MsDosExecutive | NativeAppKind::RunDialog | NativeAppKind::AboutWindows) {
+        let x = if matches!(
+            app,
+            NativeAppKind::ProgramManager
+                | NativeAppKind::MsDosExecutive
+                | NativeAppKind::RunDialog
+                | NativeAppKind::AboutWindows
+        ) {
             base_x.min((self.width as i32 - w - 4).max(4))
         } else {
             (base_x + offset).min((self.width as i32 - w - 8).max(8))
         };
-        let y = if matches!(app, NativeAppKind::MsDosExecutive | NativeAppKind::RunDialog | NativeAppKind::AboutWindows) {
+        let y = if matches!(
+            app,
+            NativeAppKind::ProgramManager
+                | NativeAppKind::MsDosExecutive
+                | NativeAppKind::RunDialog
+                | NativeAppKind::AboutWindows
+        ) {
             base_y.min((work_h - h - 4).max(4))
         } else {
             (base_y + offset).min((work_h - h - 8).max(8))
@@ -14434,11 +14447,21 @@ impl NativeWinEngine {
         let (cell_w, _cell_h) = self.desktop_icon_mgr.icon_size.cell_size();
         let font_style = edition_ui_regular(self.edition);
         let font_px = dm.font_size_px;
-        let wrap_w = (cell_w - 4) as f32;
+        let wrap_w = if self.edition == WindowsEdition::Win2000 {
+            // Match Win2K LVS_ICON label budget so "My Documents" stays single-line
+            // while "My Network Places" and "Internet Explorer" wrap to two lines.
+            (cell_w + 2) as f32
+        } else {
+            (cell_w - 4) as f32
+        };
 
         for icon in &self.desktop_icon_mgr.icons {
             let cell = self.desktop_icon_mgr.icon_cell_rect(icon);
-            let glyph_r = self.desktop_icon_mgr.icon_glyph_rect(cell);
+            let mut glyph_r = self.desktop_icon_mgr.icon_glyph_rect(cell);
+            if self.edition == WindowsEdition::Win2000 {
+                // Real Win2K places the 32x32 glyph at cell.y + 2 (rows 2, 77, 152, 227, 302).
+                glyph_r.y = (cell.y + 2).max(0);
+            }
             let label_r = self.desktop_icon_mgr.icon_label_rect(cell);
             let hovered = self.desktop_icon_mgr.hovered_id == Some(icon.id);
             let focused = self.desktop_icon_mgr.focused_id == Some(icon.id);
@@ -14513,7 +14536,11 @@ impl NativeWinEngine {
             let lines = wrap_desktop_icon_label(&icon.label, font_style, font_px, wrap_w);
 
             let line_h = 13;
-            let max_text_x = (cell.right() - 1).min(surf.width as i32 - 2);
+            let max_text_x = if self.edition == WindowsEdition::Win2000 {
+                (cell.right() + 2).min(surf.width as i32 - 2)
+            } else {
+                (cell.right() - 1).min(surf.width as i32 - 2)
+            };
             for (line_idx, line) in lines.iter().enumerate() {
                 let (w_line, _, _) = measure_text_ft(font_style, font_px, line);
                 let tx = (cell.x + ((cell.w as f32 - w_line) * 0.5).round() as i32).max(2);
@@ -22893,7 +22920,7 @@ impl NativeWinEngine {
         surf.fill_rect(ws, Rgba8::new(255, 255, 255, 255));
 
         // 3. Open MDI Child Group Window (Main / Accessories / Games / StartUp)
-        let mdi = DwmRect::new(client.x + 10, client.y + 30, (client.w - 20).max(200), (client.h - 102).max(120));
+        let mdi = DwmRect::new(client.x + 2, client.y + 22, (client.w - 86).max(200), (client.h - 92).max(120));
         surf.fill_rect(mdi, Rgba8::new(255, 255, 255, 255));
         stroke_rect(surf, mdi, Rgba8::new(0, 0, 0, 255));
         stroke_rect(surf, DwmRect::new(mdi.x + 1, mdi.y + 1, mdi.w - 2, mdi.h - 2), Rgba8::new(192, 192, 192, 255));
@@ -22966,8 +22993,8 @@ impl NativeWinEngine {
 
         // 4. Minimized Program Group icons along bottom of Program Manager
         let groups_y = client.bottom() - 62;
-        for (g_idx, label) in ["Accessories", "Games", "StartUp"].iter().enumerate() {
-            let gx = client.x + 18 + (g_idx as i32) * 96;
+        for (g_idx, label) in ["Accessories", "Games", "StartUp", "Applications"].iter().enumerate() {
+            let gx = client.x + 8 + (g_idx as i32) * 84;
             if let Some(sp) = self.assets.icon_progman_group.as_ref() {
                 blit_sprite_scaled(surf, sp, gx + 24, groups_y, 32, 32);
             }
@@ -33159,5 +33186,38 @@ mod tests {
             assert_eq!(eng.desktop_icon_mgr.icons[0].y, 0);
             assert_eq!(eng.desktop_icon_mgr.icons[1].y - eng.desktop_icon_mgr.icons[0].y, 75);
         }
+
+        // Win2K label wrap budget keeps "My Documents" single-line and wraps 2-line system labels.
+        let w2k_font = edition_ui_regular(WindowsEdition::Win2000);
+        let w2k_px = DesktopIconMetrics::for_edition(WindowsEdition::Win2000).font_size_px;
+        let w2k_wrap = (DesktopIconSize::Medium.cell_width() + 2) as f32;
+        assert_eq!(
+            wrap_desktop_icon_label("My Documents", w2k_font, w2k_px, w2k_wrap).len(),
+            1,
+            "Win2K My Documents label must stay on one line"
+        );
+        assert_eq!(
+            wrap_desktop_icon_label("My Network Places", w2k_font, w2k_px, w2k_wrap).len(),
+            2,
+            "Win2K My Network Places label must wrap to two lines"
+        );
+    }
+
+    #[test]
+    fn win31_progman_default_bounds_and_desktop_backdrop_match_baseline() {
+        let mut w31 = NativeWinEngine::from_preset("win31", "");
+        assert_eq!(w31.open_window_count(), 1);
+        let b = w31.windows[0].bounds;
+        assert_eq!(
+            (b.x, b.y, b.w, b.h),
+            (68, 48, 512, 336),
+            "Win3.1 Program Manager must open at PROGMAN.INI default (68, 48, 512, 336)"
+        );
+        let mut px = Vec::new();
+        let (w, h) = w31.render(&mut px);
+        assert_eq!((w, h), (1024, 768));
+        // Desktop backdrop outside Program Manager is classic Win 3.1 #C0C0C0.
+        let bg = px[(16 * w + (w - 16)) as usize].to_le_bytes();
+        assert_eq!((bg[0], bg[1], bg[2]), (192, 192, 192));
     }
 }

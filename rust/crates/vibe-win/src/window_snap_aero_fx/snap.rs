@@ -32,7 +32,7 @@ impl SnapPreviewOverlay {
         };
         let duration_ms = match style {
             SnapPreviewStyle::AeroGlass7 => 180,
-            SnapPreviewStyle::Frosted10 => 140,
+            SnapPreviewStyle::Frosted10 => 150,
             SnapPreviewStyle::RoundedAcrylic11 => 160,
         };
         Self {
@@ -48,7 +48,7 @@ impl SnapPreviewOverlay {
         }
     }
 
-    /// Advance the expanding preview animation by `dt_ms` using cubic ease-out.
+    /// Advance the expanding preview animation by `dt_ms` using DWM cubic-bezier ease-out.
     pub fn advance(&mut self, dt_ms: u32) {
         self.elapsed_ms = self.elapsed_ms.saturating_add(dt_ms).min(self.duration_ms);
         let t = if self.duration_ms == 0 {
@@ -57,7 +57,11 @@ impl SnapPreviewOverlay {
             self.elapsed_ms as f32 / self.duration_ms as f32
         };
         let eased = cubic_ease_out(t);
-        self.current_rect = self.origin_rect.lerp(self.target_rect, eased);
+        self.current_rect = if self.elapsed_ms >= self.duration_ms {
+            self.target_rect
+        } else {
+            self.origin_rect.lerp(self.target_rect, eased)
+        };
         self.opacity = match self.style {
             SnapPreviewStyle::AeroGlass7 => 0.42 * eased,
             SnapPreviewStyle::Frosted10 => 0.35 * eased,
@@ -208,7 +212,10 @@ impl SnapEngine {
 
     /// Detect which edge or corner snap zone corresponds to `cursor` on the current edition.
     pub fn detect_zone_at_cursor(&self, cursor: Point) -> Option<SnapZone> {
-        if !self.edition.supports_aero_snap() {
+        if !self.edition.supports_aero_snap()
+            || self.work_area.width <= 0
+            || self.work_area.height <= 0
+        {
             return None;
         }
 
@@ -216,6 +223,7 @@ impl SnapEngine {
         let near_left = cursor.x <= wa.x + self.edge_threshold;
         let near_right = cursor.x >= wa.right() - 1 - self.edge_threshold;
         let near_top = cursor.y <= wa.y + self.edge_threshold;
+        let near_bottom = cursor.y >= wa.bottom() - 1 - self.edge_threshold;
 
         if self.edition.supports_corner_snap() {
             let in_left_corner = cursor.x <= wa.x + self.corner_threshold;
@@ -229,10 +237,10 @@ impl SnapEngine {
             if (near_right && in_top_corner) || (near_top && in_right_corner) {
                 return Some(SnapZone::TopRightQuarter);
             }
-            if near_left && in_bottom_corner {
+            if (near_left && in_bottom_corner) || (near_bottom && in_left_corner) {
                 return Some(SnapZone::BottomLeftQuarter);
             }
-            if near_right && in_bottom_corner {
+            if (near_right && in_bottom_corner) || (near_bottom && in_right_corner) {
                 return Some(SnapZone::BottomRightQuarter);
             }
         }
@@ -354,9 +362,11 @@ impl SnapEngine {
                 let new_grab_x = (restore.width as f32 * ratio_x).round() as i32;
                 let new_grab_y = session.grab_offset_y.clamp(4, 28);
 
+                let max_y = (self.work_area.bottom() - 28).max(self.work_area.y);
+                let restored_y = (cursor.y - new_grab_y).clamp(self.work_area.y, max_y);
                 win.bounds = Rect::new(
                     cursor.x - new_grab_x,
-                    cursor.y - new_grab_y,
+                    restored_y,
                     restore.width,
                     restore.height,
                 );

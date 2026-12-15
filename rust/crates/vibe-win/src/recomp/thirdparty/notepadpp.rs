@@ -10787,10 +10787,108 @@ impl NotepadPpRecomp {
         ]
     }
 
-    /// Interactive Win32 left-click dispatcher for tabs (switch / close), folding margin,
-    /// bookmark/line-number gutter, editor caret placement, Find Results rows, and status bar
-    /// EOL/Encoding panes.
+    fn menu_bar_rects(&self) -> Vec<(&'static str, PxRect)> {
+        let r = self.toolbar_hwnd.rect;
+        let labels = [
+            "File", "Edit", "Search", "View", "Encoding", "Language", "Settings", "Macro", "Run",
+            "?",
+        ];
+        let mut out = Vec::with_capacity(labels.len());
+        let mut mx = r.x + 6;
+        for label in labels {
+            let tw = measure_text_px(label, TextStyle::regular(11.0)).max((label.len() as i32) * 7);
+            let w = tw + 10;
+            out.push((label, PxRect { x: mx, y: r.y + 3, w, h: r.h - 6 }));
+            mx += w + 2;
+        }
+        out
+    }
+
+    /// Interactive Win32 left-click dispatcher for modal dialogs, top menu/toolbar strip,
+    /// tabs (switch / close), folding margin, bookmark/line-number gutter, editor caret
+    /// placement, Find Results rows, and status bar EOL/Encoding panes.
     pub fn handle_mouse_click(&mut self, x: i32, y: i32) -> bool {
+        // 0. Active modal dialog overlay intercepts clicks first.
+        if let Some(dlg) = &self.active_dialog {
+            let cw = self.client_width as i32;
+            let ch = self.client_height as i32;
+            let dw = dlg.client_size.w.max(120).min(cw);
+            let dh = dlg.client_size.h.max(60).min(ch);
+            let ox = ((cw - dw) / 2).max(0);
+            let oy = ((ch - dh) / 2).max(0);
+            let dlg_rect = PxRect { x: ox, y: oy, w: dw, h: dh };
+            if point_in_rect(x, y, dlg_rect) {
+                if let Some(cid) = dlg.hit_test_control(x - ox, y - oy) {
+                    if cid == 2 {
+                        self.close_dialog();
+                        return true;
+                    }
+                    if cid == 1 {
+                        if let Some(active) = &self.active_dialog {
+                            let res_id = active.dialog_res_id;
+                            if res_id == IDD_FIND_REPLACE {
+                                self.find_next_in_active();
+                            }
+                        }
+                        self.close_dialog();
+                        return true;
+                    }
+                    if let Some(active) = &mut self.active_dialog {
+                        if let Some(ctrl) = active.children.iter_mut().find(|c| c.control_id == cid) {
+                            if ctrl.class_name == "BUTTON" {
+                                ctrl.checked = !ctrl.checked;
+                            }
+                        }
+                    }
+                    let _ = self.wm_command(cid);
+                }
+                return true;
+            }
+            return true;
+        }
+
+        // 0b. Menu / Toolbar strip clicks.
+        if self.toolbar_hwnd.visible && point_in_rect(x, y, self.toolbar_hwnd.rect) {
+            for (label, rect) in self.menu_bar_rects() {
+                if point_in_rect(x, y, rect) {
+                    return match label {
+                        "File" => self.wm_command(IDM_FILE_NEW),
+                        "Edit" => self.wm_command(IDM_EDIT_SELECTALL),
+                        "Search" => self.wm_command(IDM_SEARCH_FIND),
+                        "View" => self.wm_command(IDM_VIEW_WRAP),
+                        "Encoding" => {
+                            let next = self.active_doc().encoding.next_cycle();
+                            self.active_doc_mut().encoding = next;
+                            self.sync_chrome();
+                            true
+                        }
+                        "Language" => {
+                            let next_lang = match self.active_doc().language_id {
+                                IDM_LANG_TEXT => IDM_LANG_C,
+                                IDM_LANG_C => IDM_LANG_CPP,
+                                IDM_LANG_CPP => IDM_LANG_PYTHON,
+                                IDM_LANG_PYTHON => IDM_LANG_HTML,
+                                _ => IDM_LANG_TEXT,
+                            };
+                            self.wm_command(next_lang)
+                        }
+                        "Settings" => self.wm_command(IDM_SETTING_PREFERENCE),
+                        "Macro" => {
+                            if self.recording_macro {
+                                self.wm_command(IDM_MACRO_STOPRECORDINGMACRO)
+                            } else {
+                                self.wm_command(IDM_MACRO_STARTRECORDINGMACRO)
+                            }
+                        }
+                        "Run" => self.wm_command(IDM_EXECUTE),
+                        "?" => self.wm_command(IDM_ABOUT),
+                        _ => false,
+                    };
+                }
+            }
+            return true;
+        }
+
         // 1. Tab bar clicks (switch tab or close tab via [x]).
         if self.tabbar_hwnd.visible && point_in_rect(x, y, self.tabbar_hwnd.rect) {
             let r = self.tabbar_hwnd.rect;
@@ -10839,7 +10937,29 @@ impl NotepadPpRecomp {
                 } else if x < fold_end {
                     return self.toggle_fold_at_line(line_num);
                 } else {
-                    self.goto_line(line_num);
+                    let base = line_start_offset(&self.active_doc().text, line_num);
+                    let line_slice = {
+                        let text = &self.active_doc().text;
+                        let rest = &text[base..];
+                        let end = rest.find('\n').unwrap_or(rest.len());
+                        rest[..end].to_string()
+                    };
+                    let click_dx = (x - (fold_end + 4)).max(0);
+                    let font_px = (11.0 + self.zoom_level as f32).clamp(8.0, 20.0);
+                    let style = TextStyle::mono(font_px);
+                    let mut best_byte = 0usize;
+                    let mut prev_w = 0i32;
+                    for (byte_idx, ch) in line_slice.char_indices() {
+                        let next_byte = byte_idx + ch.len_utf8();
+                        let cur_w = measure_text_px(&line_slice[..next_byte], style);
+                        if click_dx < (prev_w + cur_w) / 2 {
+                            break;
+                        }
+                        best_byte = next_byte;
+                        prev_w = cur_w;
+                    }
+                    let pos = base + best_byte;
+                    self.set_selection(pos, pos);
                     return true;
                 }
             }
@@ -10942,16 +11062,18 @@ impl NotepadPpRecomp {
                 PxRect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 },
                 [0xA0, 0xA0, 0xA0, 0xFF],
             );
-            draw_text_rgba32(
-                &mut buf,
-                w,
-                r.x + 8,
-                r.y + 8,
-                "File  Edit  Search  View  Encoding  Language  Settings  Macro  Run  ?",
-                [0x10, 0x10, 0x10, 0xFF],
-                TextStyle::regular(11.0),
-                r.x + r.w - 4,
-            );
+            for (label, mrect) in self.menu_bar_rects() {
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    mrect.x + 4,
+                    r.y + 8,
+                    label,
+                    [0x10, 0x10, 0x10, 0xFF],
+                    TextStyle::regular(11.0),
+                    (mrect.x + mrect.w).min(r.x + r.w - 4),
+                );
+            }
         }
 
         // Document multi-tab bar with modified state icons and [x] close buttons.
@@ -11484,6 +11606,582 @@ impl NotepadPpRecomp {
 
         buf
     }
+
+    /// Serializes full Notepad++ HWND, document tabs, caret/selection/scroll/fold/bookmark/undo
+    /// state, search/find-in-files results, view flags, and active modal dialog into a compact
+    /// binary snapshot with `"NPPH"` magic and trailing IEEE CRC-32.
+    pub fn save_heap_snapshot(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4096);
+        out.extend_from_slice(b"NPPH");
+        npp_write_u16(&mut out, 1);
+        npp_write_u16(&mut out, 0);
+
+        npp_write_u32(&mut out, self.main_hwnd);
+        npp_write_str(&mut out, &self.title);
+        npp_write_u32(&mut out, self.client_width);
+        npp_write_u32(&mut out, self.client_height);
+        npp_write_hwnd(&mut out, &self.toolbar_hwnd);
+        npp_write_hwnd(&mut out, &self.tabbar_hwnd);
+        npp_write_hwnd(&mut out, &self.scintilla_hwnd);
+        npp_write_hwnd(&mut out, &self.statusbar_hwnd);
+
+        npp_write_u32(&mut out, self.documents.len() as u32);
+        for doc in &self.documents {
+            npp_write_str(&mut out, &doc.name);
+            npp_write_opt_str(&mut out, doc.path.as_deref());
+            npp_write_str(&mut out, &doc.text);
+            npp_write_u32(&mut out, doc.sel_start as u32);
+            npp_write_u32(&mut out, doc.sel_end as u32);
+            out.push(u8::from(doc.modified));
+            out.push(u8::from(doc.read_only));
+            out.push(match doc.eol {
+                EolFormat::WindowsCrLf => 0,
+                EolFormat::UnixLf => 1,
+                EolFormat::OldMacCr => 2,
+            });
+            out.push(match doc.encoding {
+                NppEncoding::Ansi => 0,
+                NppEncoding::Utf8WithoutBom => 1,
+                NppEncoding::Utf8 => 2,
+                NppEncoding::Ucs2Be => 3,
+                NppEncoding::Ucs2Le => 4,
+            });
+            npp_write_u32(&mut out, doc.language_id);
+            npp_write_usize_vec(&mut out, &doc.bookmarks);
+            npp_write_usize_vec(&mut out, &doc.folded_lines);
+            npp_write_u32(&mut out, doc.scroll_line as u32);
+            out.push(u8::from(doc.overwrite_mode));
+            npp_write_str_vec(&mut out, &doc.undo_stack);
+            npp_write_str_vec(&mut out, &doc.redo_stack);
+            npp_write_opt_str(&mut out, doc.last_saved_text.as_deref());
+        }
+
+        npp_write_u32(&mut out, self.active_tab as u32);
+        npp_write_u32(&mut out, self.next_untitled_num as u32);
+        npp_write_str(&mut out, &self.clipboard);
+        npp_write_str_vec(&mut out, &self.clipboard_history);
+
+        npp_write_str(&mut out, &self.search_query);
+        npp_write_str(&mut out, &self.replace_text);
+        out.push(u8::from(self.search_match_case));
+        out.push(u8::from(self.search_whole_word));
+        out.push(u8::from(self.search_wrap_around));
+        out.push(u8::from(self.search_direction_up));
+        out.push(match self.search_mode {
+            FindMode::Normal => 0,
+            FindMode::Extended => 1,
+            FindMode::Regex => 2,
+        });
+        out.push(match self.find_dialog_tab {
+            FindDialogTab::Find => 0,
+            FindDialogTab::Replace => 1,
+            FindDialogTab::FindInFiles => 2,
+            FindDialogTab::Mark => 3,
+        });
+        npp_write_str(&mut out, &self.find_in_files_filter);
+        npp_write_str(&mut out, &self.find_in_files_dir);
+        npp_write_u32(&mut out, self.find_in_files_results.len() as u32);
+        for m in &self.find_in_files_results {
+            npp_write_u32(&mut out, m.doc_index as u32);
+            npp_write_str(&mut out, &m.file_name);
+            npp_write_str(&mut out, &m.file_path);
+            npp_write_u32(&mut out, m.line_number as u32);
+            npp_write_u32(&mut out, m.col_start as u32);
+            npp_write_u32(&mut out, m.col_end as u32);
+            npp_write_str(&mut out, &m.line_text);
+        }
+        out.push(u8::from(self.show_find_results_panel));
+        match self.selected_find_result {
+            Some(idx) => {
+                out.push(1);
+                npp_write_u32(&mut out, idx as u32);
+            }
+            None => out.push(0),
+        }
+        npp_write_usize_vec(&mut out, &self.marked_lines);
+        npp_write_u32(&mut out, self.last_find_count as u32);
+
+        out.push(u8::from(self.word_wrap));
+        out.push(u8::from(self.show_whitespace));
+        out.push(u8::from(self.show_eol));
+        out.push(u8::from(self.show_indent_guide));
+        out.push(u8::from(self.show_line_numbers));
+        out.push(u8::from(self.show_folding_margin));
+        npp_write_i32(&mut out, self.zoom_level);
+        out.push(u8::from(self.full_screen));
+        out.push(u8::from(self.post_it_mode));
+        out.push(u8::from(self.always_on_top));
+        out.push(u8::from(self.recording_macro));
+        npp_write_u32(&mut out, self.recorded_macro.len() as u32);
+        for &cmd in &self.recorded_macro {
+            npp_write_u32(&mut out, cmd);
+        }
+        npp_write_str(&mut out, &self.last_run_command);
+        match &self.active_dialog {
+            Some(dlg) => {
+                out.push(1);
+                npp_write_dialog_tree(&mut out, dlg);
+            }
+            None => out.push(0),
+        }
+        npp_write_u32(&mut out, self.next_dialog_hwnd);
+        out.push(u8::from(self.exit_requested));
+        npp_write_u32(&mut out, self.selected_windows_row as u32);
+
+        let crc = npp_crc32_ieee(&out);
+        npp_write_u32(&mut out, crc);
+        out
+    }
+
+    /// Restores a complete `NotepadPpRecomp` instance from a `"NPPH"` binary snapshot after
+    /// verifying its trailing IEEE CRC-32.
+    pub fn restore_heap_snapshot(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() < 12 {
+            return Err("snapshot too short");
+        }
+        if &bytes[0..4] != b"NPPH" {
+            return Err("invalid snapshot magic");
+        }
+        let body_len = bytes.len() - 4;
+        let expected_crc = u32::from_le_bytes([
+            bytes[body_len],
+            bytes[body_len + 1],
+            bytes[body_len + 2],
+            bytes[body_len + 3],
+        ]);
+        if npp_crc32_ieee(&bytes[..body_len]) != expected_crc {
+            return Err("snapshot CRC-32 mismatch");
+        }
+        let mut rd = NppSnapReader::new(&bytes[4..body_len]);
+        let version = rd.read_u16()?;
+        let _flags = rd.read_u16()?;
+        if version != 1 {
+            return Err("unsupported snapshot version");
+        }
+
+        let main_hwnd = rd.read_u32()?;
+        let title = rd.read_str()?;
+        let client_width = rd.read_u32()?;
+        let client_height = rd.read_u32()?;
+        let toolbar_hwnd = npp_read_hwnd(&mut rd)?;
+        let tabbar_hwnd = npp_read_hwnd(&mut rd)?;
+        let scintilla_hwnd = npp_read_hwnd(&mut rd)?;
+        let statusbar_hwnd = npp_read_hwnd(&mut rd)?;
+
+        let doc_count = rd.read_u32()? as usize;
+        if doc_count == 0 {
+            return Err("snapshot has no documents");
+        }
+        let mut documents = Vec::with_capacity(doc_count);
+        for _ in 0..doc_count {
+            let name = rd.read_str()?;
+            let path = npp_read_opt_str(&mut rd)?;
+            let text = rd.read_str()?;
+            let sel_start = rd.read_u32()? as usize;
+            let sel_end = rd.read_u32()? as usize;
+            let modified = rd.read_bool()?;
+            let read_only = rd.read_bool()?;
+            let eol = match rd.read_u8()? {
+                0 => EolFormat::WindowsCrLf,
+                1 => EolFormat::UnixLf,
+                _ => EolFormat::OldMacCr,
+            };
+            let encoding = match rd.read_u8()? {
+                0 => NppEncoding::Ansi,
+                1 => NppEncoding::Utf8WithoutBom,
+                2 => NppEncoding::Utf8,
+                3 => NppEncoding::Ucs2Be,
+                _ => NppEncoding::Ucs2Le,
+            };
+            let language_id = rd.read_u32()?;
+            let bookmarks = npp_read_usize_vec(&mut rd)?;
+            let folded_lines = npp_read_usize_vec(&mut rd)?;
+            let scroll_line = rd.read_u32()? as usize;
+            let overwrite_mode = rd.read_bool()?;
+            let undo_stack = npp_read_str_vec(&mut rd)?;
+            let redo_stack = npp_read_str_vec(&mut rd)?;
+            let last_saved_text = npp_read_opt_str(&mut rd)?;
+            documents.push(NppDocument {
+                name,
+                path,
+                text,
+                sel_start,
+                sel_end,
+                modified,
+                read_only,
+                eol,
+                encoding,
+                language_id,
+                bookmarks,
+                folded_lines,
+                scroll_line,
+                overwrite_mode,
+                undo_stack,
+                redo_stack,
+                last_saved_text,
+            });
+        }
+
+        let active_tab = (rd.read_u32()? as usize).min(documents.len() - 1);
+        let next_untitled_num = rd.read_u32()? as usize;
+        let clipboard = rd.read_str()?;
+        let clipboard_history = npp_read_str_vec(&mut rd)?;
+
+        let search_query = rd.read_str()?;
+        let replace_text = rd.read_str()?;
+        let search_match_case = rd.read_bool()?;
+        let search_whole_word = rd.read_bool()?;
+        let search_wrap_around = rd.read_bool()?;
+        let search_direction_up = rd.read_bool()?;
+        let search_mode = match rd.read_u8()? {
+            0 => FindMode::Normal,
+            1 => FindMode::Extended,
+            _ => FindMode::Regex,
+        };
+        let find_dialog_tab = match rd.read_u8()? {
+            0 => FindDialogTab::Find,
+            1 => FindDialogTab::Replace,
+            2 => FindDialogTab::FindInFiles,
+            _ => FindDialogTab::Mark,
+        };
+        let find_in_files_filter = rd.read_str()?;
+        let find_in_files_dir = rd.read_str()?;
+        let match_count = rd.read_u32()? as usize;
+        let mut find_in_files_results = Vec::with_capacity(match_count);
+        for _ in 0..match_count {
+            find_in_files_results.push(FindInFilesMatch {
+                doc_index: rd.read_u32()? as usize,
+                file_name: rd.read_str()?,
+                file_path: rd.read_str()?,
+                line_number: rd.read_u32()? as usize,
+                col_start: rd.read_u32()? as usize,
+                col_end: rd.read_u32()? as usize,
+                line_text: rd.read_str()?,
+            });
+        }
+        let show_find_results_panel = rd.read_bool()?;
+        let selected_find_result = if rd.read_bool()? {
+            Some(rd.read_u32()? as usize)
+        } else {
+            None
+        };
+        let marked_lines = npp_read_usize_vec(&mut rd)?;
+        let last_find_count = rd.read_u32()? as usize;
+
+        let word_wrap = rd.read_bool()?;
+        let show_whitespace = rd.read_bool()?;
+        let show_eol = rd.read_bool()?;
+        let show_indent_guide = rd.read_bool()?;
+        let show_line_numbers = rd.read_bool()?;
+        let show_folding_margin = rd.read_bool()?;
+        let zoom_level = rd.read_i32()?;
+        let full_screen = rd.read_bool()?;
+        let post_it_mode = rd.read_bool()?;
+        let always_on_top = rd.read_bool()?;
+        let recording_macro = rd.read_bool()?;
+        let macro_len = rd.read_u32()? as usize;
+        let mut recorded_macro = Vec::with_capacity(macro_len);
+        for _ in 0..macro_len {
+            recorded_macro.push(rd.read_u32()?);
+        }
+        let last_run_command = rd.read_str()?;
+        let active_dialog = if rd.read_bool()? {
+            Some(npp_read_dialog_tree(&mut rd)?)
+        } else {
+            None
+        };
+        let next_dialog_hwnd = rd.read_u32()?;
+        let exit_requested = rd.read_bool()?;
+        let selected_windows_row = rd.read_u32()? as usize;
+
+        Ok(Self {
+            main_hwnd,
+            title,
+            client_width,
+            client_height,
+            toolbar_hwnd,
+            tabbar_hwnd,
+            scintilla_hwnd,
+            statusbar_hwnd,
+            documents,
+            active_tab,
+            next_untitled_num,
+            clipboard,
+            clipboard_history,
+            search_query,
+            replace_text,
+            search_match_case,
+            search_whole_word,
+            search_wrap_around,
+            search_direction_up,
+            search_mode,
+            find_dialog_tab,
+            find_in_files_filter,
+            find_in_files_dir,
+            find_in_files_results,
+            show_find_results_panel,
+            selected_find_result,
+            marked_lines,
+            last_find_count,
+            word_wrap,
+            show_whitespace,
+            show_eol,
+            show_indent_guide,
+            show_line_numbers,
+            show_folding_margin,
+            zoom_level,
+            full_screen,
+            post_it_mode,
+            always_on_top,
+            recording_macro,
+            recorded_macro,
+            last_run_command,
+            active_dialog,
+            next_dialog_hwnd,
+            exit_requested,
+            selected_windows_row,
+        })
+    }
+}
+
+fn npp_crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
+        }
+    }
+    !crc
+}
+
+fn npp_write_u16(out: &mut Vec<u8>, v: u16) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn npp_write_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn npp_write_i32(out: &mut Vec<u8>, v: i32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn npp_write_str(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    npp_write_u32(out, b.len() as u32);
+    out.extend_from_slice(b);
+}
+
+fn npp_write_opt_str(out: &mut Vec<u8>, s: Option<&str>) {
+    match s {
+        Some(v) => {
+            out.push(1);
+            npp_write_str(out, v);
+        }
+        None => out.push(0),
+    }
+}
+
+fn npp_write_usize_vec(out: &mut Vec<u8>, v: &[usize]) {
+    npp_write_u32(out, v.len() as u32);
+    for &x in v {
+        npp_write_u32(out, x as u32);
+    }
+}
+
+fn npp_write_str_vec(out: &mut Vec<u8>, v: &[String]) {
+    npp_write_u32(out, v.len() as u32);
+    for s in v {
+        npp_write_str(out, s);
+    }
+}
+
+fn npp_write_hwnd(out: &mut Vec<u8>, c: &RecompHwnd) {
+    npp_write_u32(out, c.hwnd);
+    npp_write_u32(out, c.control_id);
+    npp_write_str(out, c.class_name);
+    npp_write_str(out, &c.text);
+    npp_write_u32(out, c.style);
+    npp_write_u32(out, c.ex_style);
+    npp_write_i32(out, c.rect.x);
+    npp_write_i32(out, c.rect.y);
+    npp_write_i32(out, c.rect.w);
+    npp_write_i32(out, c.rect.h);
+    out.push(u8::from(c.visible));
+    out.push(u8::from(c.enabled));
+    out.push(u8::from(c.checked));
+}
+
+fn npp_write_dialog_tree(out: &mut Vec<u8>, tree: &RecompDialogTree) {
+    npp_write_u32(out, tree.dialog_res_id);
+    npp_write_u32(out, tree.root_hwnd);
+    npp_write_str(out, &tree.title);
+    npp_write_i32(out, tree.client_size.x);
+    npp_write_i32(out, tree.client_size.y);
+    npp_write_i32(out, tree.client_size.w);
+    npp_write_i32(out, tree.client_size.h);
+    npp_write_i32(out, tree.base_units.x);
+    npp_write_i32(out, tree.base_units.y);
+    npp_write_u32(out, tree.children.len() as u32);
+    for c in &tree.children {
+        npp_write_hwnd(out, c);
+    }
+}
+
+struct NppSnapReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> NppSnapReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    fn take(&mut self, n: usize) -> Result<&'a [u8], &'static str> {
+        if self.pos.saturating_add(n) > self.data.len() {
+            return Err("unexpected EOF in snapshot");
+        }
+        let s = &self.data[self.pos..self.pos + n];
+        self.pos += n;
+        Ok(s)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, &'static str> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn read_bool(&mut self) -> Result<bool, &'static str> {
+        Ok(self.read_u8()? != 0)
+    }
+
+    fn read_u16(&mut self) -> Result<u16, &'static str> {
+        let b = self.take(2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn read_u32(&mut self) -> Result<u32, &'static str> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn read_i32(&mut self) -> Result<i32, &'static str> {
+        let b = self.take(4)?;
+        Ok(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn read_str(&mut self) -> Result<String, &'static str> {
+        let n = self.read_u32()? as usize;
+        let b = self.take(n)?;
+        String::from_utf8(b.to_vec()).map_err(|_| "invalid UTF-8 in snapshot")
+    }
+}
+
+fn npp_canonical_class(name: &str) -> &'static str {
+    match name {
+        "ToolbarWindow32" => "ToolbarWindow32",
+        "SysTabControl32" => "SysTabControl32",
+        "Scintilla" => "Scintilla",
+        "msctls_statusbar32" => "msctls_statusbar32",
+        "BUTTON" => "BUTTON",
+        "EDIT" => "EDIT",
+        "STATIC" => "STATIC",
+        "COMBOBOX" => "COMBOBOX",
+        "LISTBOX" => "LISTBOX",
+        "SysListView32" => "SysListView32",
+        "SysTreeView32" => "SysTreeView32",
+        "msctls_trackbar32" => "msctls_trackbar32",
+        "msctls_updown32" => "msctls_updown32",
+        "SCROLLBAR" => "SCROLLBAR",
+        _ => "STATIC",
+    }
+}
+
+fn npp_read_opt_str(rd: &mut NppSnapReader<'_>) -> Result<Option<String>, &'static str> {
+    if rd.read_bool()? {
+        Ok(Some(rd.read_str()?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn npp_read_usize_vec(rd: &mut NppSnapReader<'_>) -> Result<Vec<usize>, &'static str> {
+    let n = rd.read_u32()? as usize;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push(rd.read_u32()? as usize);
+    }
+    Ok(out)
+}
+
+fn npp_read_str_vec(rd: &mut NppSnapReader<'_>) -> Result<Vec<String>, &'static str> {
+    let n = rd.read_u32()? as usize;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push(rd.read_str()?);
+    }
+    Ok(out)
+}
+
+fn npp_read_hwnd(rd: &mut NppSnapReader<'_>) -> Result<RecompHwnd, &'static str> {
+    let hwnd = rd.read_u32()?;
+    let control_id = rd.read_u32()?;
+    let class_str = rd.read_str()?;
+    let text = rd.read_str()?;
+    let style = rd.read_u32()?;
+    let ex_style = rd.read_u32()?;
+    let rect = PxRect {
+        x: rd.read_i32()?,
+        y: rd.read_i32()?,
+        w: rd.read_i32()?,
+        h: rd.read_i32()?,
+    };
+    let visible = rd.read_bool()?;
+    let enabled = rd.read_bool()?;
+    let checked = rd.read_bool()?;
+    Ok(RecompHwnd {
+        hwnd,
+        control_id,
+        class_name: npp_canonical_class(&class_str),
+        text,
+        style,
+        ex_style,
+        rect,
+        visible,
+        enabled,
+        checked,
+    })
+}
+
+fn npp_read_dialog_tree(rd: &mut NppSnapReader<'_>) -> Result<RecompDialogTree, &'static str> {
+    let dialog_res_id = rd.read_u32()?;
+    let root_hwnd = rd.read_u32()?;
+    let title = rd.read_str()?;
+    let client_size = PxRect {
+        x: rd.read_i32()?,
+        y: rd.read_i32()?,
+        w: rd.read_i32()?,
+        h: rd.read_i32()?,
+    };
+    let base_units = DialogBaseUnits {
+        x: rd.read_i32()?,
+        y: rd.read_i32()?,
+    };
+    let count = rd.read_u32()? as usize;
+    let mut children = Vec::with_capacity(count);
+    for _ in 0..count {
+        children.push(npp_read_hwnd(rd)?);
+    }
+    Ok(RecompDialogTree {
+        dialog_res_id,
+        root_hwnd,
+        title,
+        client_size,
+        base_units,
+        children,
+    })
 }
 
 fn point_in_rect(x: i32, y: i32, r: PxRect) -> bool {
@@ -12556,5 +13254,78 @@ mod tests {
         npp.set_selection(brace_pos, brace_pos);
         assert!(npp.wm_command(IDM_SEARCH_GOTOMATCHINGBRACE));
         assert_eq!(npp.active_doc().caret_line_col().0, 3);
+    }
+
+    #[test]
+    fn interactive_menu_bar_dialog_caret_and_snapshot_roundtrip() {
+        let mut npp = NotepadPpRecomp::new(800, 600);
+        npp.open_document(
+            "demo.c",
+            Some("C:\\src\\demo.c".to_string()),
+            "int main() {\n    return 42;\n}\n",
+        );
+        let frame_before = npp.render_rgba32(800, 600);
+
+        // Click "Search" in the menu bar to open the Find dialog.
+        let search_rect = npp
+            .menu_bar_rects()
+            .into_iter()
+            .find(|(lbl, _)| *lbl == "Search")
+            .unwrap()
+            .1;
+        assert!(npp.handle_mouse_click(search_rect.x + 6, search_rect.y + 6));
+        assert!(npp.active_dialog().is_some());
+        let frame_with_dlg = npp.render_rgba32(800, 600);
+        assert_ne!(frame_before, frame_with_dlg);
+
+        // Snapshot with active dialog, multi-tab state, selection, bookmark, and fold.
+        npp.active_doc_mut().bookmarks.push(2);
+        npp.active_doc_mut().scroll_line = 1;
+        let snap1 = npp.save_heap_snapshot();
+        let mut restored =
+            NotepadPpRecomp::restore_heap_snapshot(&snap1).expect("valid NPPH snapshot");
+        let snap2 = restored.save_heap_snapshot();
+        assert_eq!(snap1, snap2, "re-serialized NPPH snapshot must be byte-exact");
+        assert_eq!(restored.documents.len(), npp.documents.len());
+        assert_eq!(restored.active_tab, npp.active_tab);
+        assert_eq!(restored.active_doc().bookmarks, vec![2]);
+        assert_eq!(restored.active_doc().scroll_line, 1);
+        assert!(restored.active_dialog().is_some());
+
+        // Click Cancel (ID 2) on the restored modal dialog to close it.
+        let dlg = restored.active_dialog().unwrap();
+        let dw = dlg.client_size.w.max(120).min(800);
+        let dh = dlg.client_size.h.max(60).min(600);
+        let ox = ((800 - dw) / 2).max(0);
+        let oy = ((600 - dh) / 2).max(0);
+        let cancel_rect = dlg
+            .children
+            .iter()
+            .find(|c| c.control_id == 2 && c.visible)
+            .unwrap()
+            .rect;
+        assert!(restored.handle_mouse_click(
+            ox + cancel_rect.x + cancel_rect.w / 2,
+            oy + cancel_rect.y + cancel_rect.h / 2
+        ));
+        assert!(restored.active_dialog().is_none());
+
+        // Click inside editor text on line 1 past column 1 to verify caret column placement.
+        restored.active_doc_mut().scroll_line = 0;
+        let (ln_w, bm_w, fold_w) = restored.editor_margin_widths();
+        let text_x = restored.scintilla_hwnd.rect.x + ln_w + bm_w + fold_w + 40;
+        let line1_y = restored.scintilla_hwnd.rect.y + 8;
+        assert!(restored.handle_mouse_click(text_x, line1_y));
+        let (ln, col) = restored.active_doc().caret_line_col();
+        assert_eq!(ln, 1);
+        assert!(col > 1, "expected caret col > 1, got {col}");
+
+        // Corrupt a byte in the snapshot and verify CRC-32 rejection.
+        let mut corrupt = snap1.clone();
+        corrupt[16] ^= 0x55;
+        assert_eq!(
+            NotepadPpRecomp::restore_heap_snapshot(&corrupt).unwrap_err(),
+            "snapshot CRC-32 mismatch"
+        );
     }
 }

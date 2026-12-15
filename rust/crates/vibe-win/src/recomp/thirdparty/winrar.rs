@@ -2608,6 +2608,247 @@ impl WinRarRecomp {
         self.sync_status_bar();
     }
 
+    /// Returns the clickable WinRAR main toolbar button rects in rendered client coordinates.
+    pub fn toolbar_button_rects(&self) -> Vec<(&'static str, u32, PxRect)> {
+        let Some(tb) = self
+            .main_children
+            .iter()
+            .find(|c| c.control_id == IDC_MAIN_TOOLBAR && c.visible)
+        else {
+            return Vec::new();
+        };
+        let r = PxRect { x: tb.rect.x, y: tb.rect.y + 18, w: tb.rect.w, h: tb.rect.h };
+        let defs: [(&str, u32); 9] = [
+            ("Add", IDM_ADD_FILES),
+            ("Extract To", IDM_EXTRACT_TO),
+            ("Test", IDM_TEST_ARCHIVE),
+            ("View", IDM_VIEW_FILE),
+            ("Delete", IDM_DELETE_FILES),
+            ("Find", IDM_FIND_FILES),
+            ("Wizard", IDM_WIZARD),
+            ("Info", IDM_SHOW_INFO),
+            ("Repair", IDM_REPAIR_ARCHIVE),
+        ];
+        let mut out = Vec::with_capacity(defs.len());
+        let mut bx = r.x + 6;
+        for (label, cmd) in defs {
+            let bw = ((label.len() as i32) * 7 + 14).max(44);
+            if bx + bw > r.x + r.w - 4 {
+                break;
+            }
+            out.push((label, cmd, PxRect { x: bx, y: r.y + 5, w: bw, h: r.h - 10 }));
+            bx += bw + 4;
+        }
+        out
+    }
+
+    /// Handles a left mouse click at client coordinates `(x, y)` across active modal dialogs,
+    /// menu bar items, toolbar buttons, and the file ListView rows.
+    pub fn handle_mouse_click(&mut self, x: i32, y: i32) -> bool {
+        // 1. Active modal dialog intercepts all clicks.
+        if let Some(cid) = self
+            .active_dialog
+            .as_ref()
+            .and_then(|dlg| dlg.hit_test_control(x, y))
+        {
+            if !self.wm_command(cid, 0) && (cid == 1 || cid == 2) {
+                self.close_dialog();
+            }
+            return true;
+        }
+        if self.active_dialog.is_some() {
+            return true;
+        }
+
+        // 2. Top menu bar strip (y in 0..18).
+        if y >= 0 && y < 18 {
+            let mut mx = 6;
+            for item in MAIN_MENU {
+                let clean = item.text.replace('&', "");
+                let mw = (clean.len() as i32) * 7 + 12;
+                if x >= mx && x < mx + mw {
+                    let cmd = match clean.as_str() {
+                        "File" => IDM_OPEN_ARCHIVE,
+                        "Commands" => IDM_ADD_FILES,
+                        "Tools" => IDM_WIZARD,
+                        "Favorites" => IDM_ORGANIZE_FAVORITES,
+                        "Options" => IDM_SETTINGS,
+                        "Help" => IDM_ABOUT,
+                        _ => return true,
+                    };
+                    return self.wm_command(cmd, 0);
+                }
+                mx += mw;
+            }
+            return true;
+        }
+
+        // 3. Toolbar buttons.
+        for (_label, cmd, rect) in self.toolbar_button_rects() {
+            if x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h {
+                return self.wm_command(cmd, 0);
+            }
+        }
+
+        // 4. Main ListView row click selects and focuses the clicked ArchiveEntry.
+        if let Some(lv) = self
+            .main_children
+            .iter()
+            .find(|c| c.control_id == IDC_MAIN_LISTVIEW && c.visible)
+            .map(|c| PxRect { x: c.rect.x, y: c.rect.y + 18, w: c.rect.w, h: c.rect.h })
+        {
+            if x >= lv.x && x < lv.x + lv.w && y >= lv.y && y < lv.y + lv.h {
+                let first_row_y = if self.view_mode == ViewMode::Details {
+                    lv.y + 20
+                } else {
+                    lv.y + 2
+                };
+                if y >= first_row_y {
+                    let row = ((y - first_row_y) / 16) as usize;
+                    if row < self.entries.len() {
+                        for (idx, e) in self.entries.iter_mut().enumerate() {
+                            e.selected = idx == row;
+                        }
+                        self.focused_index = Some(row);
+                        self.sync_status_bar();
+                        return true;
+                    }
+                }
+            }
+        }
+
+        false
+    }
+
+    /// Handles a left mouse double-click at `(x, y)` (activates the clicked ListView row).
+    pub fn handle_mouse_double_click(&mut self, x: i32, y: i32) -> bool {
+        if self.active_dialog.is_some() {
+            return self.handle_mouse_click(x, y);
+        }
+        if let Some(lv) = self
+            .main_children
+            .iter()
+            .find(|c| c.control_id == IDC_MAIN_LISTVIEW && c.visible)
+            .map(|c| PxRect { x: c.rect.x, y: c.rect.y + 18, w: c.rect.w, h: c.rect.h })
+        {
+            if x >= lv.x && x < lv.x + lv.w && y >= lv.y && y < lv.y + lv.h {
+                let first_row_y = if self.view_mode == ViewMode::Details {
+                    lv.y + 20
+                } else {
+                    lv.y + 2
+                };
+                if y >= first_row_y {
+                    let row = ((y - first_row_y) / 16) as usize;
+                    if row < self.entries.len() {
+                        return self.wm_notify(IDC_MAIN_LISTVIEW, NM_DBLCLK, row as i32);
+                    }
+                }
+            }
+        }
+        self.handle_mouse_click(x, y)
+    }
+
+    /// Handles Win32 `WM_KEYDOWN` keyboard navigation, Escape dialog dismissal, and accelerators.
+    pub fn handle_key_down(&mut self, vk: u16, ctrl: bool, shift: bool, alt: bool) -> bool {
+        if vk == 0x1B && self.active_dialog.is_some() {
+            self.close_dialog();
+            return true;
+        }
+        let mut virt: u16 = 0x01; // FVIRTKEY
+        if shift {
+            virt |= 0x04;
+        }
+        if ctrl {
+            virt |= 0x08;
+        }
+        if alt {
+            virt |= 0x10;
+        }
+        if let Some(cmd) = self.translate_accel("FILEACC", virt, vk) {
+            if self.wm_accel(cmd) {
+                return true;
+            }
+        }
+        match vk {
+            0x26 => {
+                // VK_UP
+                if !self.entries.is_empty() {
+                    let next = self.focused_index.unwrap_or(0).saturating_sub(1);
+                    for (i, e) in self.entries.iter_mut().enumerate() {
+                        e.selected = i == next;
+                    }
+                    self.focused_index = Some(next);
+                    self.sync_status_bar();
+                    return true;
+                }
+                false
+            }
+            0x28 => {
+                // VK_DOWN
+                if !self.entries.is_empty() {
+                    let next = (self.focused_index.unwrap_or(0) + 1).min(self.entries.len() - 1);
+                    for (i, e) in self.entries.iter_mut().enumerate() {
+                        e.selected = i == next;
+                    }
+                    self.focused_index = Some(next);
+                    self.sync_status_bar();
+                    return true;
+                }
+                false
+            }
+            0x20 => {
+                // VK_SPACE toggles selection on focused entry
+                if let Some(idx) = self.focused_index {
+                    return self.wm_notify(IDC_MAIN_LISTVIEW, LVN_ITEMCHANGED, idx as i32);
+                }
+                false
+            }
+            0x0D => {
+                // VK_RETURN activates focused entry
+                if let Some(idx) = self.focused_index {
+                    return self.wm_notify(IDC_MAIN_LISTVIEW, NM_DBLCLK, idx as i32);
+                }
+                false
+            }
+            0x2E => self.wm_command(IDM_DELETE_FILES, 0), // VK_DELETE
+            _ => false,
+        }
+    }
+
+    /// Top-level Win32 message dispatcher (`WM_LBUTTONDOWN`, `WM_LBUTTONDBLCLK`, `WM_KEYDOWN`,
+    /// `WM_COMMAND`, `WM_SIZE`, `WM_CLOSE`).
+    pub fn dispatch_message(&mut self, msg: u32, wparam: u32, lparam: u32) -> bool {
+        match msg {
+            0x0005 => {
+                let w = (lparam & 0xFFFF) as i32;
+                let h = ((lparam >> 16) & 0xFFFF) as i32;
+                self.wm_size(w, h);
+                true
+            }
+            0x0010 | 0x0002 => {
+                self.closed = true;
+                true
+            }
+            0x0100 => self.handle_key_down((wparam & 0xFFFF) as u16, false, false, false),
+            0x0111 => {
+                let cmd = wparam & 0xFFFF;
+                let notify = ((wparam >> 16) & 0xFFFF) as u16;
+                self.wm_command(cmd, notify)
+            }
+            0x0201 => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.handle_mouse_click(x, y)
+            }
+            0x0203 => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.handle_mouse_double_click(x, y)
+            }
+            _ => false,
+        }
+    }
+
     /// Renders either the active `RecompDialogTree` or the main WinRAR 3.90 window chrome to RGBA32.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
         if let Some(dialog) = &self.active_dialog {
@@ -2653,16 +2894,23 @@ impl WinRarRecomp {
             match child.control_id {
                 IDC_MAIN_TOOLBAR => {
                     fill_rect(&mut buf, w, h, r, [0xE4, 0xE0, 0xD6, 0xFF]);
-                    draw_text_rgba32(
-                        &mut buf,
-                        w,
-                        r.x + 8,
-                        r.y + 14,
-                        &child.text,
-                        [0x1A, 0x1A, 0x1A, 0xFF],
-                        TextStyle::regular(11.0),
-                        r.x + r.w - 4,
-                    );
+                    for (label, _cmd, br) in self.toolbar_button_rects() {
+                        fill_rect(&mut buf, w, h, br, [0xEC, 0xE9, 0xD8, 0xFF]);
+                        fill_rect(&mut buf, w, h, PxRect { x: br.x, y: br.y, w: br.w, h: 1 }, [0xFF, 0xFF, 0xFF, 0xFF]);
+                        fill_rect(&mut buf, w, h, PxRect { x: br.x, y: br.y + br.h - 1, w: br.w, h: 1 }, [0x80, 0x80, 0x80, 0xFF]);
+                        fill_rect(&mut buf, w, h, PxRect { x: br.x, y: br.y, w: 1, h: br.h }, [0xFF, 0xFF, 0xFF, 0xFF]);
+                        fill_rect(&mut buf, w, h, PxRect { x: br.x + br.w - 1, y: br.y, w: 1, h: br.h }, [0x80, 0x80, 0x80, 0xFF]);
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            br.x + 6,
+                            br.y + 9,
+                            label,
+                            [0x1A, 0x1A, 0x1A, 0xFF],
+                            TextStyle::regular(10.5),
+                            br.x + br.w - 3,
+                        );
+                    }
                 }
                 IDC_MAIN_ADDRESS_COMBO => {
                     fill_rect(&mut buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
@@ -2769,6 +3017,448 @@ impl WinRarRecomp {
         }
         buf
     }
+
+    /// Serializes the full WinRAR archive manager state (main window HWNDs, active modal dialog,
+    /// archive entries, selection/focus, path, clipboard, settings, favorites, log, and pending
+    /// actions) into a `"RARH"` binary snapshot with trailing IEEE CRC-32.
+    pub fn save_heap_snapshot(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4096);
+        out.extend_from_slice(b"RARH");
+        rar_write_u16(&mut out, 1);
+        rar_write_u16(&mut out, 0);
+
+        rar_write_u32(&mut out, self.root_hwnd);
+        rar_write_i32(&mut out, self.client_width);
+        rar_write_i32(&mut out, self.client_height);
+        rar_write_u32(&mut out, self.main_children.len() as u32);
+        for c in &self.main_children {
+            rar_write_hwnd(&mut out, c);
+        }
+        rar_write_str(&mut out, &self.current_path);
+        rar_write_opt_str(&mut out, self.active_archive.as_deref());
+        rar_write_u32(&mut out, self.entries.len() as u32);
+        for e in &self.entries {
+            rar_write_str(&mut out, &e.name);
+            rar_write_u64(&mut out, e.size);
+            rar_write_u64(&mut out, e.packed_size);
+            out.push(u8::from(e.is_dir));
+            out.push(u8::from(e.selected));
+            rar_write_u32(&mut out, e.crc32);
+        }
+        rar_write_str_vec(&mut out, &self.clipboard_files);
+        rar_write_str(&mut out, &self.default_password);
+        rar_write_str(&mut out, &self.archive_comment);
+        out.push(u8::from(self.archive_locked));
+        out.push(u8::from(self.recovery_record));
+        out.push(match self.archive_format {
+            ArchiveFormat::Rar => 0,
+            ArchiveFormat::Zip => 1,
+        });
+        out.push(match self.compression_method {
+            CompressionMethod::Store => 0,
+            CompressionMethod::Fastest => 1,
+            CompressionMethod::Fast => 2,
+            CompressionMethod::Normal => 3,
+            CompressionMethod::Good => 4,
+            CompressionMethod::Best => 5,
+        });
+        out.push(match self.view_mode {
+            ViewMode::List => 0,
+            ViewMode::Details => 1,
+        });
+        out.push(u8::from(self.flat_view));
+        out.push(u8::from(self.show_disk_tree));
+        out.push(u8::from(self.show_archive_tree));
+        match self.focused_index {
+            Some(idx) => {
+                out.push(1);
+                rar_write_u32(&mut out, idx as u32);
+            }
+            None => out.push(0),
+        }
+        rar_write_str_vec(&mut out, &self.favorites);
+        rar_write_str_vec(&mut out, &self.log_lines);
+        out.push(u8::from(self.benchmark_running));
+        out.push(u8::from(self.benchmark_multithread));
+        rar_write_u32(&mut out, self.benchmark_speed_kbs);
+        rar_write_opt_str(&mut out, self.active_dialog_name);
+        match &self.active_dialog {
+            Some(dlg) => {
+                out.push(1);
+                rar_write_dialog_tree(&mut out, dlg);
+            }
+            None => out.push(0),
+        }
+        out.push(u8::from(self.closed));
+        rar_write_u32(&mut out, self.next_dialog_hwnd);
+
+        let crc = rar_crc32_ieee(&out);
+        rar_write_u32(&mut out, crc);
+        out
+    }
+
+    /// Restores a complete `WinRarRecomp` instance from a `"RARH"` binary snapshot after
+    /// verifying its trailing IEEE CRC-32.
+    pub fn restore_heap_snapshot(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() < 12 {
+            return Err("snapshot too short");
+        }
+        if &bytes[0..4] != b"RARH" {
+            return Err("invalid snapshot magic");
+        }
+        let body_len = bytes.len() - 4;
+        let expected_crc = u32::from_le_bytes([
+            bytes[body_len],
+            bytes[body_len + 1],
+            bytes[body_len + 2],
+            bytes[body_len + 3],
+        ]);
+        if rar_crc32_ieee(&bytes[..body_len]) != expected_crc {
+            return Err("snapshot CRC-32 mismatch");
+        }
+        let mut rd = RarSnapReader::new(&bytes[4..body_len]);
+        let version = rd.read_u16()?;
+        let _flags = rd.read_u16()?;
+        if version != 1 {
+            return Err("unsupported snapshot version");
+        }
+
+        let root_hwnd = rd.read_u32()?;
+        let client_width = rd.read_i32()?;
+        let client_height = rd.read_i32()?;
+        let child_count = rd.read_u32()? as usize;
+        let mut main_children = Vec::with_capacity(child_count);
+        for _ in 0..child_count {
+            main_children.push(rar_read_hwnd(&mut rd)?);
+        }
+        let current_path = rd.read_str()?;
+        let active_archive = rar_read_opt_str(&mut rd)?;
+        let entry_count = rd.read_u32()? as usize;
+        let mut entries = Vec::with_capacity(entry_count);
+        for _ in 0..entry_count {
+            entries.push(ArchiveEntry {
+                name: rd.read_str()?,
+                size: rd.read_u64()?,
+                packed_size: rd.read_u64()?,
+                is_dir: rd.read_bool()?,
+                selected: rd.read_bool()?,
+                crc32: rd.read_u32()?,
+            });
+        }
+        let clipboard_files = rar_read_str_vec(&mut rd)?;
+        let default_password = rd.read_str()?;
+        let archive_comment = rd.read_str()?;
+        let archive_locked = rd.read_bool()?;
+        let recovery_record = rd.read_bool()?;
+        let archive_format = match rd.read_u8()? {
+            0 => ArchiveFormat::Rar,
+            _ => ArchiveFormat::Zip,
+        };
+        let compression_method = match rd.read_u8()? {
+            0 => CompressionMethod::Store,
+            1 => CompressionMethod::Fastest,
+            2 => CompressionMethod::Fast,
+            3 => CompressionMethod::Normal,
+            4 => CompressionMethod::Good,
+            _ => CompressionMethod::Best,
+        };
+        let view_mode = match rd.read_u8()? {
+            0 => ViewMode::List,
+            _ => ViewMode::Details,
+        };
+        let flat_view = rd.read_bool()?;
+        let show_disk_tree = rd.read_bool()?;
+        let show_archive_tree = rd.read_bool()?;
+        let focused_index = if rd.read_bool()? {
+            Some(rd.read_u32()? as usize)
+        } else {
+            None
+        };
+        let favorites = rar_read_str_vec(&mut rd)?;
+        let log_lines = rar_read_str_vec(&mut rd)?;
+        let benchmark_running = rd.read_bool()?;
+        let benchmark_multithread = rd.read_bool()?;
+        let benchmark_speed_kbs = rd.read_u32()?;
+        let active_dialog_name = rar_read_opt_str(&mut rd)?.and_then(|s| {
+            NAMED_DIALOGS
+                .iter()
+                .find(|(res_name, _)| *res_name == s.as_str())
+                .map(|(res_name, _)| *res_name)
+        });
+        let active_dialog = if rd.read_bool()? {
+            Some(rar_read_dialog_tree(&mut rd)?)
+        } else {
+            None
+        };
+        let closed = rd.read_bool()?;
+        let next_dialog_hwnd = rd.read_u32()?;
+
+        Ok(Self {
+            root_hwnd,
+            client_width,
+            client_height,
+            main_children,
+            current_path,
+            active_archive,
+            entries,
+            clipboard_files,
+            default_password,
+            archive_comment,
+            archive_locked,
+            recovery_record,
+            archive_format,
+            compression_method,
+            view_mode,
+            flat_view,
+            show_disk_tree,
+            show_archive_tree,
+            focused_index,
+            favorites,
+            log_lines,
+            benchmark_running,
+            benchmark_multithread,
+            benchmark_speed_kbs,
+            active_dialog_name,
+            active_dialog,
+            pending_actions: Vec::new(),
+            closed,
+            next_dialog_hwnd,
+        })
+    }
+}
+
+fn rar_crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
+        }
+    }
+    !crc
+}
+
+fn rar_write_u16(out: &mut Vec<u8>, v: u16) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn rar_write_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn rar_write_i32(out: &mut Vec<u8>, v: i32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn rar_write_u64(out: &mut Vec<u8>, v: u64) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn rar_write_str(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    rar_write_u32(out, b.len() as u32);
+    out.extend_from_slice(b);
+}
+
+fn rar_write_opt_str(out: &mut Vec<u8>, s: Option<&str>) {
+    match s {
+        Some(v) => {
+            out.push(1);
+            rar_write_str(out, v);
+        }
+        None => out.push(0),
+    }
+}
+
+fn rar_write_str_vec(out: &mut Vec<u8>, v: &[String]) {
+    rar_write_u32(out, v.len() as u32);
+    for s in v {
+        rar_write_str(out, s);
+    }
+}
+
+fn rar_write_hwnd(out: &mut Vec<u8>, c: &RecompHwnd) {
+    rar_write_u32(out, c.hwnd);
+    rar_write_u32(out, c.control_id);
+    rar_write_str(out, c.class_name);
+    rar_write_str(out, &c.text);
+    rar_write_u32(out, c.style);
+    rar_write_u32(out, c.ex_style);
+    rar_write_i32(out, c.rect.x);
+    rar_write_i32(out, c.rect.y);
+    rar_write_i32(out, c.rect.w);
+    rar_write_i32(out, c.rect.h);
+    out.push(u8::from(c.visible));
+    out.push(u8::from(c.enabled));
+    out.push(u8::from(c.checked));
+}
+
+fn rar_write_dialog_tree(out: &mut Vec<u8>, tree: &RecompDialogTree) {
+    rar_write_u32(out, tree.dialog_res_id);
+    rar_write_u32(out, tree.root_hwnd);
+    rar_write_str(out, &tree.title);
+    rar_write_i32(out, tree.client_size.x);
+    rar_write_i32(out, tree.client_size.y);
+    rar_write_i32(out, tree.client_size.w);
+    rar_write_i32(out, tree.client_size.h);
+    rar_write_i32(out, tree.base_units.x);
+    rar_write_i32(out, tree.base_units.y);
+    rar_write_u32(out, tree.children.len() as u32);
+    for c in &tree.children {
+        rar_write_hwnd(out, c);
+    }
+}
+
+struct RarSnapReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> RarSnapReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    fn take(&mut self, n: usize) -> Result<&'a [u8], &'static str> {
+        if self.pos.saturating_add(n) > self.data.len() {
+            return Err("unexpected EOF in snapshot");
+        }
+        let s = &self.data[self.pos..self.pos + n];
+        self.pos += n;
+        Ok(s)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, &'static str> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn read_bool(&mut self) -> Result<bool, &'static str> {
+        Ok(self.read_u8()? != 0)
+    }
+
+    fn read_u16(&mut self) -> Result<u16, &'static str> {
+        let b = self.take(2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn read_u32(&mut self) -> Result<u32, &'static str> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn read_i32(&mut self) -> Result<i32, &'static str> {
+        let b = self.take(4)?;
+        Ok(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn read_u64(&mut self) -> Result<u64, &'static str> {
+        let b = self.take(8)?;
+        Ok(u64::from_le_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]))
+    }
+
+    fn read_str(&mut self) -> Result<String, &'static str> {
+        let n = self.read_u32()? as usize;
+        let b = self.take(n)?;
+        String::from_utf8(b.to_vec()).map_err(|_| "invalid UTF-8 in snapshot")
+    }
+}
+
+fn rar_canonical_class(name: &str) -> &'static str {
+    match name {
+        "ToolbarWindow32" => "ToolbarWindow32",
+        "ComboBoxEx32" => "ComboBoxEx32",
+        "SysTreeView32" => "SysTreeView32",
+        "SysListView32" => "SysListView32",
+        "msctls_statusbar32" => "msctls_statusbar32",
+        "BUTTON" => "BUTTON",
+        "EDIT" => "EDIT",
+        "STATIC" => "STATIC",
+        "COMBOBOX" => "COMBOBOX",
+        "LISTBOX" => "LISTBOX",
+        "SysTabControl32" => "SysTabControl32",
+        "msctls_progress32" => "msctls_progress32",
+        "SCROLLBAR" => "SCROLLBAR",
+        _ => "STATIC",
+    }
+}
+
+fn rar_read_opt_str(rd: &mut RarSnapReader<'_>) -> Result<Option<String>, &'static str> {
+    if rd.read_bool()? {
+        Ok(Some(rd.read_str()?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn rar_read_str_vec(rd: &mut RarSnapReader<'_>) -> Result<Vec<String>, &'static str> {
+    let n = rd.read_u32()? as usize;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push(rd.read_str()?);
+    }
+    Ok(out)
+}
+
+fn rar_read_hwnd(rd: &mut RarSnapReader<'_>) -> Result<RecompHwnd, &'static str> {
+    let hwnd = rd.read_u32()?;
+    let control_id = rd.read_u32()?;
+    let class_str = rd.read_str()?;
+    let text = rd.read_str()?;
+    let style = rd.read_u32()?;
+    let ex_style = rd.read_u32()?;
+    let rect = PxRect {
+        x: rd.read_i32()?,
+        y: rd.read_i32()?,
+        w: rd.read_i32()?,
+        h: rd.read_i32()?,
+    };
+    let visible = rd.read_bool()?;
+    let enabled = rd.read_bool()?;
+    let checked = rd.read_bool()?;
+    Ok(RecompHwnd {
+        hwnd,
+        control_id,
+        class_name: rar_canonical_class(&class_str),
+        text,
+        style,
+        ex_style,
+        rect,
+        visible,
+        enabled,
+        checked,
+    })
+}
+
+fn rar_read_dialog_tree(rd: &mut RarSnapReader<'_>) -> Result<RecompDialogTree, &'static str> {
+    let dialog_res_id = rd.read_u32()?;
+    let root_hwnd = rd.read_u32()?;
+    let title = rd.read_str()?;
+    let client_size = PxRect {
+        x: rd.read_i32()?,
+        y: rd.read_i32()?,
+        w: rd.read_i32()?,
+        h: rd.read_i32()?,
+    };
+    let base_units = DialogBaseUnits {
+        x: rd.read_i32()?,
+        y: rd.read_i32()?,
+    };
+    let count = rd.read_u32()? as usize;
+    let mut children = Vec::with_capacity(count);
+    for _ in 0..count {
+        children.push(rar_read_hwnd(rd)?);
+    }
+    Ok(RecompDialogTree {
+        dialog_res_id,
+        root_hwnd,
+        title,
+        client_size,
+        base_units,
+        children,
+    })
 }
 
 fn fill_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
@@ -2999,5 +3689,65 @@ mod tests {
         let main_px = app.render_rgba32(640, 440);
         assert_eq!(main_px.len(), 640 * 440 * 4);
         assert!(main_px.chunks_exact(4).any(|p| p == [0x31, 0x6A, 0xC5, 0xFF]));
+    }
+
+    #[test]
+    fn interactive_toolbar_listview_keys_and_snapshot_roundtrip() {
+        let mut app = WinRarRecomp::new();
+        app.wm_size(640, 440);
+        let frame_initial = app.render_rgba32(640, 440);
+
+        // Click row 2 in ListView to select and focus it.
+        let lv = app
+            .main_children
+            .iter()
+            .find(|c| c.control_id == IDC_MAIN_LISTVIEW)
+            .unwrap()
+            .rect;
+        let row2_y = lv.y + 18 + 20 + 2 * 16 + 4;
+        assert!(app.handle_mouse_click(lv.x + 24, row2_y));
+        assert_eq!(app.focused_index, Some(2));
+        assert!(app.entries[2].selected);
+        let frame_selected = app.render_rgba32(640, 440);
+        assert_ne!(frame_initial, frame_selected);
+
+        // Keyboard Down moves focus to row 3; Up moves back to row 2.
+        assert!(app.handle_key_down(0x28, false, false, false));
+        assert_eq!(app.focused_index, Some(3));
+        assert!(app.handle_key_down(0x26, false, false, false));
+        assert_eq!(app.focused_index, Some(2));
+
+        // Click "Add" toolbar button to open GETARC modal dialog.
+        let add_btn = app
+            .toolbar_button_rects()
+            .into_iter()
+            .find(|(lbl, _, _)| *lbl == "Add")
+            .unwrap()
+            .2;
+        assert!(app.handle_mouse_click(add_btn.x + 6, add_btn.y + 6));
+        assert_eq!(app.active_dialog_name, Some("GETARC"));
+        assert!(app.active_dialog.is_some());
+
+        // Snapshot roundtrip with active modal dialog and selected entries.
+        let snap1 = app.save_heap_snapshot();
+        let mut restored =
+            WinRarRecomp::restore_heap_snapshot(&snap1).expect("valid RARH snapshot");
+        let snap2 = restored.save_heap_snapshot();
+        assert_eq!(snap1, snap2, "re-serialized RARH snapshot must be byte-exact");
+        assert_eq!(restored.focused_index, Some(2));
+        assert_eq!(restored.active_dialog_name, Some("GETARC"));
+        assert!(restored.active_dialog.is_some());
+
+        // Escape dismisses restored dialog cleanly.
+        assert!(restored.handle_key_down(0x1B, false, false, false));
+        assert!(restored.active_dialog.is_none());
+
+        // Corrupt a byte and verify CRC-32 rejection.
+        let mut corrupt = snap1.clone();
+        corrupt[16] ^= 0x33;
+        assert_eq!(
+            WinRarRecomp::restore_heap_snapshot(&corrupt).unwrap_err(),
+            "snapshot CRC-32 mismatch"
+        );
     }
 }

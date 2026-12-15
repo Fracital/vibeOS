@@ -4,11 +4,10 @@
 
 use super::types::{ManagedWindow, Rect, WinEdition, WindowId};
 
-/// Cubic ease-out curve: fast initial velocity, smooth deceleration to 1.0.
+/// Authentic Windows DWM cubic-bezier(0.1, 0.9, 0.2, 1.0) ease-out curve:
+/// fast initial velocity, smooth deceleration to 1.0 with zero overshoot.
 pub fn cubic_ease_out(t: f32) -> f32 {
-    let c = t.clamp(0.0, 1.0);
-    let inv = 1.0 - c;
-    1.0 - inv * inv * inv
+    crate::ported::dwm_snap_anim::dwm_ease_out(t)
 }
 
 /// Kind of window transition being animated.
@@ -50,13 +49,25 @@ impl WindowAnimation {
         cubic_ease_out(self.progress())
     }
 
-    /// Current interpolated bounds.
+    /// Current interpolated bounds, clamping cleanly to exact endpoints.
     pub fn current_rect(&self) -> Rect {
+        if self.is_finished() {
+            return self.end_rect;
+        }
+        if self.elapsed_ms == 0 {
+            return self.start_rect;
+        }
         self.start_rect.lerp(self.end_rect, self.eased_progress())
     }
 
-    /// Current interpolated opacity.
+    /// Current interpolated opacity, clamping cleanly to exact endpoints.
     pub fn current_opacity(&self) -> f32 {
+        if self.is_finished() {
+            return self.end_opacity.clamp(0.0, 1.0);
+        }
+        if self.elapsed_ms == 0 {
+            return self.start_opacity.clamp(0.0, 1.0);
+        }
         let e = self.eased_progress();
         (self.start_opacity + (self.end_opacity - self.start_opacity) * e).clamp(0.0, 1.0)
     }
@@ -94,9 +105,12 @@ impl WindowAnimator {
         }
     }
 
-    /// Returns true when animations should interpolate rather than snap instantly.
+    /// Returns true when modern DWM animations should interpolate rather than snap instantly.
+    /// Windows 1.0 through XP always return `false` (zero DWM zoom/fade animations).
     pub fn animations_enabled(&self) -> bool {
-        self.client_area_animation_enabled && !self.reduced_motion
+        self.edition.supports_dwm_animations()
+            && self.client_area_animation_enabled
+            && !self.reduced_motion
     }
 
     /// Update the `SPI_SETCLIENTAREAANIMATION` setting.

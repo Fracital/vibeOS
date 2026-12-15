@@ -618,13 +618,15 @@ mod tests {
         assert!(started);
         assert_eq!(wins[0].opacity, 0.0);
 
-        // Advance halfway (100ms of 200ms): cubic ease-out at t=0.5 is 1 - 0.125 = 0.875
-        let done_mid = anim.tick(100, &mut wins);
+        // Advance halfway (80ms of 160ms): authentic DWM cubic-bezier(0.1, 0.9, 0.2, 1.0).
+        let done_mid = anim.tick(80, &mut wins);
         assert!(done_mid.is_empty());
-        assert!((wins[0].opacity - 0.875).abs() < 0.01);
+        let expected_mid = cubic_ease_out(0.5);
+        assert!((wins[0].opacity - expected_mid).abs() < 0.01);
+        assert!(wins[0].opacity > 0.85 && wins[0].opacity < 1.0);
 
-        // Finish remaining 100ms
-        let done_end = anim.tick(100, &mut wins);
+        // Finish remaining 80ms: clamps cleanly to exact final rect and opacity.
+        let done_end = anim.tick(80, &mut wins);
         assert_eq!(
             done_end,
             vec![AnimationCompleted {
@@ -674,5 +676,114 @@ mod tests {
         assert_eq!(fx.alt_tab.style(), AltTabStyle::AeroGlass7);
         assert!(fx.edition.supports_aero_peek());
         assert!(!fx.edition.supports_virtual_desktops());
+    }
+
+    #[test]
+    fn test_all_editions_snap_and_dwm_animation_gating() {
+        // Win 1.0 through XP: zero Aero Snap and zero DWM zoom/fade animations.
+        for ed in [
+            WinEdition::Win1,
+            WinEdition::Win2,
+            WinEdition::Win31,
+            WinEdition::Win95,
+            WinEdition::Win98,
+            WinEdition::WinMe,
+            WinEdition::Win2000,
+            WinEdition::WinXp,
+        ] {
+            assert!(!ed.supports_aero_snap(), "{:?} must not support Aero Snap", ed);
+            assert!(!ed.supports_corner_snap(), "{:?} must not support corner snap", ed);
+            assert!(!ed.supports_dwm_animations(), "{:?} must not use DWM animations", ed);
+            assert_eq!(ed.default_animation_duration_ms(), 0);
+
+            let snap = SnapEngine::new(ed, WORK_AREA);
+            for pt in [
+                Point::new(0, 500),
+                Point::new(1919, 500),
+                Point::new(960, 0),
+                Point::new(0, 0),
+                Point::new(1919, 0),
+                Point::new(0, 1039),
+                Point::new(1919, 1039),
+            ] {
+                assert_eq!(snap.detect_zone_at_cursor(pt), None);
+            }
+
+            let mut anim = WindowAnimator::new(ed);
+            assert!(!anim.animations_enabled());
+            let mut win = make_win(1, "Classic", 100, 100, 500, 400);
+            assert!(!anim.start_open(&mut win, Rect::new(100, 100, 500, 400)));
+            assert_eq!(win.bounds, Rect::new(100, 100, 500, 400));
+            assert_eq!(win.opacity, 1.0);
+            assert!(anim.active().is_empty());
+        }
+
+        // Vista and Win 7: edge half-snap + top maximize ONLY, Aero glass preview, 200ms DWM anim.
+        for ed in [WinEdition::WinVista, WinEdition::Win7] {
+            assert!(ed.supports_aero_snap());
+            assert!(!ed.supports_corner_snap());
+            assert!(ed.supports_dwm_animations());
+            assert_eq!(ed.default_preview_style(), SnapPreviewStyle::AeroGlass7);
+            assert_eq!(ed.default_animation_duration_ms(), 200);
+
+            let snap = SnapEngine::new(ed, WORK_AREA);
+            assert_eq!(snap.detect_zone_at_cursor(Point::new(2, 500)), Some(SnapZone::LeftHalf));
+            assert_eq!(snap.detect_zone_at_cursor(Point::new(1918, 500)), Some(SnapZone::RightHalf));
+            assert_eq!(snap.detect_zone_at_cursor(Point::new(960, 2)), Some(SnapZone::TopMaximize));
+            // Corners fall back to left/right half, never quarter zones.
+            assert_eq!(snap.detect_zone_at_cursor(Point::new(2, 10)), Some(SnapZone::LeftHalf));
+            assert_eq!(snap.detect_zone_at_cursor(Point::new(1918, 1030)), Some(SnapZone::RightHalf));
+        }
+
+        // Win 8.1, Win 10, Win 11: all 7 snap zones (edges + 4 corners), Fluent/Acrylic preview, 150-160ms DWM anim.
+        for ed in [WinEdition::Win81, WinEdition::Win10, WinEdition::Win11] {
+            assert!(ed.supports_aero_snap());
+            assert!(ed.supports_corner_snap());
+            assert!(ed.supports_dwm_animations());
+            assert!((150..=200).contains(&ed.default_animation_duration_ms()));
+            if ed == WinEdition::Win11 {
+                assert_eq!(ed.default_preview_style(), SnapPreviewStyle::RoundedAcrylic11);
+            } else {
+                assert_eq!(ed.default_preview_style(), SnapPreviewStyle::Frosted10);
+            }
+
+            let snap = SnapEngine::new(ed, WORK_AREA);
+            assert_eq!(snap.detect_zone_at_cursor(Point::new(2, 500)), Some(SnapZone::LeftHalf));
+            assert_eq!(snap.detect_zone_at_cursor(Point::new(1918, 500)), Some(SnapZone::RightHalf));
+            assert_eq!(snap.detect_zone_at_cursor(Point::new(960, 2)), Some(SnapZone::TopMaximize));
+            assert_eq!(snap.detect_zone_at_cursor(Point::new(4, 4)), Some(SnapZone::TopLeftQuarter));
+            assert_eq!(snap.detect_zone_at_cursor(Point::new(1915, 4)), Some(SnapZone::TopRightQuarter));
+            assert_eq!(snap.detect_zone_at_cursor(Point::new(20, 1036)), Some(SnapZone::BottomLeftQuarter));
+            assert_eq!(snap.detect_zone_at_cursor(Point::new(1900, 1036)), Some(SnapZone::BottomRightQuarter));
+        }
+    }
+
+    #[test]
+    fn test_all_seven_snap_zones_work_area_clamping_across_taskbar_positions() {
+        let work_areas = [
+            Rect::new(0, 0, 1920, 1040),   // bottom taskbar
+            Rect::new(0, 40, 1920, 1040),  // top taskbar
+            Rect::new(60, 0, 1860, 1080),  // left taskbar
+            Rect::new(0, 0, 1860, 1080),   // right taskbar
+        ];
+        let zones = [
+            SnapZone::LeftHalf,
+            SnapZone::RightHalf,
+            SnapZone::TopMaximize,
+            SnapZone::TopLeftQuarter,
+            SnapZone::TopRightQuarter,
+            SnapZone::BottomLeftQuarter,
+            SnapZone::BottomRightQuarter,
+        ];
+
+        for wa in work_areas {
+            let engine = SnapEngine::new(WinEdition::Win10, wa);
+            for zone in zones {
+                let r = engine.zone_rect(zone, Rect::default());
+                assert!(r.x >= wa.x && r.y >= wa.y);
+                assert!(r.right() <= wa.right() && r.bottom() <= wa.bottom());
+                assert!(r.width > 0 && r.height > 0);
+            }
+        }
     }
 }

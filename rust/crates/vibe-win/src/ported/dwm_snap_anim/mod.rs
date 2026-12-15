@@ -31,8 +31,8 @@ pub use dwm_core::{
     S_OK,
 };
 pub use snap::{
-    clamp_window_to_work_area, detect_snap_zone, handle_win_arrow_key, snap_preview_rect,
-    snap_target_rect, tear_off_restore_rect, Rgba, SnapArrowKey, SnapCapability,
+    clamp_window_to_work_area, detect_snap_zone, handle_win_arrow_key, snap_preview_for_edition,
+    snap_preview_rect, snap_target_rect, tear_off_restore_rect, Rgba, SnapArrowKey, SnapCapability,
     SnapPreviewOverlay, SnapPreviewStyle, SnapState, SnapZone, WinArrowOutcome, WindowSnapState,
     WindowsEdition, CORNER_SNAP_THRESHOLD, EDGE_SNAP_THRESHOLD, MIN_VISIBLE_TITLEBAR_X,
 };
@@ -293,8 +293,10 @@ mod tests {
 
     #[test]
     fn detect_snap_zone_respects_editions_and_corner_hitboxes() {
-        // Win 3.1 through XP: ZERO Aero Snap on edges or corners.
+        // Win 1.0 through XP: ZERO Aero Snap on edges or corners.
         for edition in [
+            WindowsEdition::Win1,
+            WindowsEdition::Win2,
             WindowsEdition::Win31,
             WindowsEdition::Win95,
             WindowsEdition::Win98,
@@ -313,12 +315,11 @@ mod tests {
             assert_eq!(detect_snap_zone(1919, 1039, WORK_AREA, edition), None);
         }
 
-        // Vista, Win7, Win8, Win8.1: Left, Right, Top edges ONLY (NEVER 4-corner quarter snap).
+        // Vista, Win7, Win8: Left, Right, Top edges ONLY (NEVER 4-corner quarter snap).
         for edition in [
             WindowsEdition::WinVista,
             WindowsEdition::Win7,
             WindowsEdition::Win8,
-            WindowsEdition::Win81,
         ] {
             assert_eq!(edition.snap_mode(), SnapCapability::EdgeHalfAndMaximize);
             assert!(edition.supports_aero_snap());
@@ -341,8 +342,12 @@ mod tests {
             assert_eq!(detect_snap_zone(1919, 1039, WORK_AREA, edition), Some(SnapZone::RightHalf));
         }
 
-        // Win10 and Win11: full 24x24 4-corner quadrant hitboxes + Left/Right/Top edges.
-        for edition in [WindowsEdition::Win10, WindowsEdition::Win11] {
+        // Win8.1, Win10, and Win11: full 24x24 4-corner quadrant hitboxes + Left/Right/Top edges.
+        for edition in [
+            WindowsEdition::Win81,
+            WindowsEdition::Win10,
+            WindowsEdition::Win11,
+        ] {
             assert!(edition.supports_aero_snap());
             assert!(edition.supports_quadrant_snap());
             assert_eq!(detect_snap_zone(0, 0, WORK_AREA, edition), Some(SnapZone::TopLeftQuarter));
@@ -363,23 +368,29 @@ mod tests {
 
     #[test]
     fn snap_preview_overlay_matches_era_visuals() {
-        let w7 = snap_preview_rect(SnapZone::LeftHalf, WORK_AREA, WindowsEdition::Win7);
-        assert_eq!(w7.style, SnapPreviewStyle::AeroGlass);
-        assert_eq!(w7.target_rect, Rect::new(0, 0, 960, 1040));
-        assert_eq!(w7.visual_rect, w7.target_rect);
-        assert!(w7.inner_highlight.is_some());
+        for ed in [WindowsEdition::WinVista, WindowsEdition::Win7] {
+            let glass = snap_preview_rect(SnapZone::LeftHalf, WORK_AREA, ed);
+            assert_eq!(glass.style, SnapPreviewStyle::AeroGlass);
+            assert_eq!(glass.target_rect, Rect::new(0, 0, 960, 1040));
+            assert_eq!(glass.visual_rect, glass.target_rect);
+            assert!(glass.inner_highlight.is_some());
+            assert!(snap_preview_for_edition(SnapZone::TopLeftQuarter, WORK_AREA, ed).is_none());
+        }
 
-        let w81 = snap_preview_rect(SnapZone::LeftHalf, WORK_AREA, WindowsEdition::Win81);
-        assert_eq!(w81.style, SnapPreviewStyle::MetroFlatOutline);
-        assert_eq!(w81.corner_radius, 0);
-        assert_eq!(w81.inset_px, 0);
-        assert_eq!(w81.blur_radius, 0);
+        let w8 = snap_preview_rect(SnapZone::LeftHalf, WORK_AREA, WindowsEdition::Win8);
+        assert_eq!(w8.style, SnapPreviewStyle::MetroFlatOutline);
+        assert_eq!(w8.corner_radius, 0);
+        assert_eq!(w8.inset_px, 0);
+        assert_eq!(w8.blur_radius, 0);
 
-        let w10 = snap_preview_rect(SnapZone::RightHalf, WORK_AREA, WindowsEdition::Win10);
-        assert_eq!(w10.style, SnapPreviewStyle::FluentFrosted);
-        assert_eq!(w10.border_width, 1);
-        assert_eq!(w10.corner_radius, 0);
-        assert_eq!(w10.inset_px, 0);
+        for ed in [WindowsEdition::Win81, WindowsEdition::Win10] {
+            let fluent = snap_preview_rect(SnapZone::RightHalf, WORK_AREA, ed);
+            assert_eq!(fluent.style, SnapPreviewStyle::FluentFrosted);
+            assert_eq!(fluent.border_width, 1);
+            assert_eq!(fluent.corner_radius, 0);
+            assert_eq!(fluent.inset_px, 0);
+            assert!(snap_preview_for_edition(SnapZone::BottomRightQuarter, WORK_AREA, ed).is_some());
+        }
 
         let w11 = snap_preview_rect(SnapZone::TopRightQuarter, WORK_AREA, WindowsEdition::Win11);
         assert_eq!(w11.style, SnapPreviewStyle::MicaCard);
@@ -387,44 +398,60 @@ mod tests {
         assert_eq!(w11.visual_rect, Rect::new(966, 6, 948, 508));
         assert_eq!(w11.corner_radius, 8);
         assert_eq!(w11.inset_px, 6);
+
+        // Pre-Vista editions never produce a snap preview overlay.
+        for ed in [
+            WindowsEdition::Win1,
+            WindowsEdition::Win2,
+            WindowsEdition::Win31,
+            WindowsEdition::Win95,
+            WindowsEdition::Win98,
+            WindowsEdition::WinMe,
+            WindowsEdition::WinNt4,
+            WindowsEdition::Win2000,
+            WindowsEdition::WinXp,
+        ] {
+            assert!(snap_preview_for_edition(SnapZone::LeftHalf, WORK_AREA, ed).is_none());
+        }
     }
 
     #[test]
-    fn win31_has_zero_ms_instant_animation_and_no_snap() {
-        let ed = WindowsEdition::Win31;
-        assert_eq!(ed.anim_mode(), WindowAnimMode::None);
-        assert_eq!(ed.anim_mode().duration_ms(), 0);
-        assert!(ed.anim_mode().is_instant());
-        assert!(!ed.anim_mode().uses_dwm_compositor());
-        assert!(!ed.anim_mode().is_wireframe());
-        assert_eq!(ed.snap_mode(), SnapCapability::None);
-        assert!(!ed.supports_aero_snap());
-        assert!(!ed.supports_quadrant_snap());
-        assert!(!ed.supports_snap_layouts());
+    fn win1_win2_win31_have_zero_ms_instant_animation_and_no_snap() {
+        for ed in [WindowsEdition::Win1, WindowsEdition::Win2, WindowsEdition::Win31] {
+            assert_eq!(ed.anim_mode(), WindowAnimMode::None);
+            assert_eq!(ed.anim_mode().duration_ms(), 0);
+            assert!(ed.anim_mode().is_instant());
+            assert!(!ed.anim_mode().uses_dwm_compositor());
+            assert!(!ed.anim_mode().is_wireframe());
+            assert_eq!(ed.snap_mode(), SnapCapability::None);
+            assert!(!ed.supports_aero_snap());
+            assert!(!ed.supports_quadrant_snap());
+            assert!(!ed.supports_snap_layouts());
 
-        for kind in [
-            TransitionKind::Minimize,
-            TransitionKind::Maximize,
-            TransitionKind::Restore,
-            TransitionKind::Unminimize,
-        ] {
-            let tr = WindowTransition::for_edition(kind, FLOATING, WORK_AREA, ed);
-            assert_eq!(tr.duration_ms, 0.0);
-            assert!(tr.is_complete());
-            assert_eq!(tr.sample().0, WORK_AREA);
-        }
+            for kind in [
+                TransitionKind::Minimize,
+                TransitionKind::Maximize,
+                TransitionKind::Restore,
+                TransitionKind::Unminimize,
+            ] {
+                let tr = WindowTransition::for_edition(kind, FLOATING, WORK_AREA, ed);
+                assert_eq!(tr.duration_ms, 0.0);
+                assert!(tr.is_complete());
+                assert_eq!(tr.sample().0, WORK_AREA);
+            }
 
-        let mut snap = WindowSnapState::new();
-        for arrow in [
-            SnapArrowKey::Left,
-            SnapArrowKey::Right,
-            SnapArrowKey::Up,
-            SnapArrowKey::Down,
-        ] {
-            assert_eq!(
-                handle_win_arrow_key(&mut snap, arrow, FLOATING, WORK_AREA, ed),
-                WinArrowOutcome::NoOp
-            );
+            let mut snap = WindowSnapState::new();
+            for arrow in [
+                SnapArrowKey::Left,
+                SnapArrowKey::Right,
+                SnapArrowKey::Up,
+                SnapArrowKey::Down,
+            ] {
+                assert_eq!(
+                    handle_win_arrow_key(&mut snap, arrow, FLOATING, WORK_AREA, ed),
+                    WinArrowOutcome::NoOp
+                );
+            }
         }
     }
 
@@ -496,12 +523,11 @@ mod tests {
     }
 
     #[test]
-    fn win7_and_win81_edge_snap_only_never_quarter_snap() {
+    fn vista_win7_win8_edge_snap_only_and_win81_quarter_snap() {
         for ed in [
             WindowsEdition::WinVista,
             WindowsEdition::Win7,
             WindowsEdition::Win8,
-            WindowsEdition::Win81,
         ] {
             assert_eq!(ed.snap_mode(), SnapCapability::EdgeHalfAndMaximize);
             assert!(!ed.supports_quadrant_snap());
@@ -553,6 +579,25 @@ mod tests {
                 }
             );
         }
+
+        // Win 8.1 supports 4-corner quarter snap via Win+Arrow.
+        let mut w81 = WindowSnapState::new();
+        let _ = handle_win_arrow_key(&mut w81, SnapArrowKey::Left, FLOATING, WORK_AREA, WindowsEdition::Win81);
+        let w81_up = handle_win_arrow_key(
+            &mut w81,
+            SnapArrowKey::Up,
+            Rect::new(0, 0, 960, 1040),
+            WORK_AREA,
+            WindowsEdition::Win81,
+        );
+        assert_eq!(
+            w81_up,
+            WinArrowOutcome::Transition {
+                new_state: SnapState::TopLeftQuarter,
+                target_rect: Rect::new(0, 0, 960, 520),
+                kind: TransitionKind::Snap,
+            }
+        );
 
         // Verify Win 8 / 8.1 Metro animation mode has 160 ms flat zoom and 0 px corners.
         for ed in [WindowsEdition::Win8, WindowsEdition::Win81] {
@@ -702,5 +747,98 @@ mod tests {
             TITLEBAR_H,
         );
         assert_eq!(far_right.x, WORK_AREA.right() - MIN_VISIBLE_TITLEBAR_X);
+    }
+
+    #[test]
+    fn all_seven_snap_zones_respect_taskbar_work_areas_and_tear_off_restores_dimensions() {
+        let work_areas = [
+            Rect::new(0, 0, 1920, 1040),   // bottom taskbar (40 px)
+            Rect::new(0, 40, 1920, 1040),  // top taskbar (40 px)
+            Rect::new(64, 0, 1856, 1080),  // left taskbar (64 px)
+            Rect::new(0, 0, 1856, 1080),   // right taskbar (64 px)
+            Rect::new(0, 0, 1365, 727),    // odd dimensions
+        ];
+        let all_zones = [
+            SnapZone::LeftHalf,
+            SnapZone::RightHalf,
+            SnapZone::Maximized,
+            SnapZone::TopLeftQuarter,
+            SnapZone::TopRightQuarter,
+            SnapZone::BottomLeftQuarter,
+            SnapZone::BottomRightQuarter,
+        ];
+
+        for wa in work_areas {
+            for zone in all_zones {
+                let r = snap_target_rect(zone, wa);
+                assert!(r.x >= wa.x, "zone {:?} leaked left of work_area {:?}", zone, wa);
+                assert!(r.y >= wa.y, "zone {:?} leaked above work_area {:?}", zone, wa);
+                assert!(r.right() <= wa.right(), "zone {:?} leaked right of work_area {:?}", zone, wa);
+                assert!(r.bottom() <= wa.bottom(), "zone {:?} leaked below work_area {:?}", zone, wa);
+                assert!(r.w > 0 && r.h > 0);
+            }
+            // Four quarters tile work_area exactly with zero gap and zero overlap.
+            let tl = snap_target_rect(SnapZone::TopLeftQuarter, wa);
+            let tr = snap_target_rect(SnapZone::TopRightQuarter, wa);
+            let bl = snap_target_rect(SnapZone::BottomLeftQuarter, wa);
+            let br = snap_target_rect(SnapZone::BottomRightQuarter, wa);
+            assert_eq!(tl.w + tr.w, wa.w);
+            assert_eq!(bl.w + br.w, wa.w);
+            assert_eq!(tl.h + bl.h, wa.h);
+            assert_eq!(tr.h + br.h, wa.h);
+            assert_eq!(tr.x, tl.right());
+            assert_eq!(bl.y, tl.bottom());
+            assert_eq!(br.x, bl.right());
+            assert_eq!(br.y, tr.bottom());
+
+            // Tear-off from a quarter-snapped window restores exact pre-snap width and height.
+            let mut st = WindowSnapState::new();
+            let snapped = st.apply_snap(SnapZone::TopLeftQuarter, FLOATING, wa);
+            let torn = st.tear_off(snapped.x + 120, snapped.y + 12, snapped, TITLEBAR_H, wa);
+            assert_eq!(st.state, SnapState::Restored);
+            assert_eq!(torn.w, FLOATING.w);
+            assert_eq!(torn.h, FLOATING.h);
+            assert!(torn.y >= wa.y && torn.y <= wa.bottom() - TITLEBAR_H);
+        }
+    }
+
+    #[test]
+    fn all_15_editions_animation_gating_and_final_rect_clamping() {
+        for ed in WindowsEdition::ALL {
+            let mode = ed.anim_mode();
+            let uses_dwm = mode.uses_dwm_compositor();
+            match ed {
+                WindowsEdition::Win1
+                | WindowsEdition::Win2
+                | WindowsEdition::Win31
+                | WindowsEdition::Win95
+                | WindowsEdition::Win98
+                | WindowsEdition::WinMe
+                | WindowsEdition::WinNt4
+                | WindowsEdition::Win2000
+                | WindowsEdition::WinXp => {
+                    assert!(!uses_dwm, "{:?} must NOT use DWM zoom/fade animations", ed);
+                    assert!(!ed.supports_aero_snap(), "{:?} must NOT support Aero Snap", ed);
+                }
+                WindowsEdition::WinVista | WindowsEdition::Win7 | WindowsEdition::Win8 => {
+                    assert!(uses_dwm);
+                    assert!((150..=200).contains(&mode.duration_ms()));
+                    assert!(ed.supports_aero_snap());
+                    assert!(!ed.supports_quadrant_snap());
+                }
+                WindowsEdition::Win81 | WindowsEdition::Win10 | WindowsEdition::Win11 => {
+                    assert!(uses_dwm);
+                    assert!((150..=200).contains(&mode.duration_ms()));
+                    assert!(ed.supports_aero_snap());
+                    assert!(ed.supports_quadrant_snap());
+                }
+            }
+
+            // Every edition's transition clamps cleanly to exact final target rect.
+            let mut tr = WindowTransition::for_edition(TransitionKind::Maximize, FLOATING, WORK_AREA, ed);
+            let (final_rect, _, done) = tr.step(500.0);
+            assert!(done);
+            assert_eq!(final_rect, WORK_AREA);
+        }
     }
 }

@@ -5753,6 +5753,34 @@ impl DevCppRecomp {
 
     /// Dispatches a left mouse click at client coordinates `(x, y)` to the active IDE chrome.
     pub fn handle_mouse_click(&mut self, x: i32, y: i32) -> bool {
+        // 0. Active modal dialog intercepts clicks first.
+        if let Some(cid) = self
+            .active_dialog
+            .as_ref()
+            .and_then(|dlg| dlg.hit_test_control(x, y))
+        {
+            if cid == 2 {
+                self.close_dialog();
+                return true;
+            }
+            if cid == 1 {
+                self.close_dialog();
+                return true;
+            }
+            if let Some(dlg) = &mut self.active_dialog {
+                if let Some(ctrl) = dlg.children.iter_mut().find(|c| c.control_id == cid) {
+                    if ctrl.class_name == "BUTTON" {
+                        ctrl.checked = !ctrl.checked;
+                    }
+                }
+            }
+            let _ = self.wm_command(cid);
+            return true;
+        }
+        if self.active_dialog.is_some() {
+            return true;
+        }
+
         // 1. Toolbar buttons (Main + Compile/Run/Debug).
         if self.control_bar_hwnd.visible && point_in_rect(x, y, self.control_bar_hwnd.rect) {
             for btn in self.toolbar_buttons() {
@@ -5936,6 +5964,10 @@ impl DevCppRecomp {
 
     /// Dispatches a Win32 `WM_KEYDOWN` virtual key event (accelerators + editor navigation).
     pub fn handle_key_down(&mut self, vk: u16, ctrl: bool, shift: bool, alt: bool) -> bool {
+        if vk == 0x1B && self.active_dialog.is_some() {
+            self.close_dialog();
+            return true;
+        }
         let mut virt: u16 = 0x01; // FVIRTKEY
         if shift {
             virt |= 0x04;
@@ -6709,6 +6741,576 @@ impl DevCppRecomp {
 
         buf
     }
+
+    /// Serializes the full Dev-C++ IDE state (project, source buffers with caret/selection/
+    /// breakpoints/undo/redo, watches, diagnostics, logs, find results, all 8 main window child
+    /// HWNDs, and active modal dialog) into a `"DVCH"` binary snapshot with trailing IEEE CRC-32.
+    pub fn save_heap_snapshot(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4096);
+        out.extend_from_slice(b"DVCH");
+        dev_write_u16(&mut out, 1);
+        dev_write_u16(&mut out, 0);
+
+        dev_write_u32(&mut out, self.root_hwnd);
+        dev_write_str(&mut out, &self.title);
+        dev_write_rect(&mut out, self.client_size);
+        dev_write_opt_str(&mut out, self.project_name.as_deref());
+        out.push(match self.project_kind {
+            ProjectKind::C => 0,
+            ProjectKind::Cpp => 1,
+        });
+
+        dev_write_u32(&mut out, self.buffers.len() as u32);
+        for b in &self.buffers {
+            dev_write_str(&mut out, &b.filename);
+            dev_write_str(&mut out, &b.text);
+            out.push(u8::from(b.modified));
+            dev_write_str_vec(&mut out, &b.undo_stack);
+            dev_write_str_vec(&mut out, &b.redo_stack);
+            dev_write_usize_vec(&mut out, &b.breakpoints);
+            dev_write_u32(&mut out, b.caret_line as u32);
+            dev_write_u32(&mut out, b.caret_col as u32);
+            dev_write_u32(&mut out, b.sel_start as u32);
+            dev_write_u32(&mut out, b.sel_end as u32);
+        }
+
+        dev_write_u32(&mut out, self.active_buffer as u32);
+        dev_write_u32(&mut out, self.untitled_counter);
+        dev_write_str(&mut out, &self.clipboard);
+        dev_write_str(&mut out, &self.search_query);
+        dev_write_str(&mut out, &self.replace_text);
+        out.push(u8::from(self.match_case));
+        out.push(u8::from(self.whole_word));
+        dev_write_str(&mut out, &self.run_params);
+        dev_write_str(&mut out, &self.host_application);
+
+        dev_write_u32(&mut out, self.watch_vars.len() as u32);
+        for (k, v) in &self.watch_vars {
+            dev_write_str(&mut out, k);
+            dev_write_str(&mut out, v);
+        }
+        dev_write_u32(&mut out, self.diagnostics.len() as u32);
+        for d in &self.diagnostics {
+            dev_write_str(&mut out, &d.file);
+            dev_write_u32(&mut out, d.line as u32);
+            dev_write_str(&mut out, &d.message);
+        }
+        dev_write_str_vec(&mut out, &self.compile_log);
+        out.push(u8::from(self.compiled));
+        out.push(u8::from(self.debugging));
+        dev_write_u32(&mut out, self.debug_line as u32);
+        out.push(u8::from(self.full_screen));
+        out.push(u8::from(self.show_project_manager));
+        out.push(u8::from(self.show_compiler_output));
+        out.push(u8::from(self.show_status_bar));
+        out.push(u8::from(self.show_toolbars));
+        out.push(self.left_tab as u8);
+        out.push(self.message_tab as u8);
+        dev_write_u32(&mut out, self.tip_index as u32);
+        out.push(u8::from(self.exit_requested));
+        dev_write_str(&mut out, &self.last_status);
+
+        out.push(u8::from(self.project_tree_expanded));
+        out.push(u8::from(self.sources_folder_expanded));
+        out.push(u8::from(self.headers_folder_expanded));
+        out.push(u8::from(self.resources_folder_expanded));
+        dev_write_u32(&mut out, self.editor_scroll_line as u32);
+        dev_write_u32(&mut out, self.output_scroll_line as u32);
+        dev_write_opt_usize(&mut out, self.selected_diagnostic);
+        dev_write_opt_usize(&mut out, self.selected_find_result);
+        out.push(u8::from(self.overwrite_mode));
+        dev_write_u32(&mut out, self.find_results.len() as u32);
+        for f in &self.find_results {
+            dev_write_str(&mut out, &f.file);
+            dev_write_u32(&mut out, f.line as u32);
+            dev_write_str(&mut out, &f.preview);
+        }
+        dev_write_str_vec(&mut out, &self.debug_log);
+        dev_write_str_vec(&mut out, &self.resource_log);
+        dev_write_str_vec(&mut out, &self.last_run_output);
+        dev_write_u32(&mut out, self.compiler_warnings as u32);
+        dev_write_u32(&mut out, self.unit_counter);
+
+        dev_write_hwnd(&mut out, &self.control_bar_hwnd);
+        dev_write_hwnd(&mut out, &self.left_tabs_hwnd);
+        dev_write_hwnd(&mut out, &self.project_tree_hwnd);
+        dev_write_hwnd(&mut out, &self.editor_tabs_hwnd);
+        dev_write_hwnd(&mut out, &self.editor_hwnd);
+        dev_write_hwnd(&mut out, &self.message_tabs_hwnd);
+        dev_write_hwnd(&mut out, &self.compiler_list_hwnd);
+        dev_write_hwnd(&mut out, &self.status_bar_hwnd);
+
+        match &self.active_dialog {
+            Some(dlg) => {
+                out.push(1);
+                dev_write_dialog_tree(&mut out, dlg);
+            }
+            None => out.push(0),
+        }
+
+        let crc = dev_crc32_ieee(&out);
+        dev_write_u32(&mut out, crc);
+        out
+    }
+
+    /// Restores a complete `DevCppRecomp` IDE instance from a `"DVCH"` binary snapshot after
+    /// verifying its trailing IEEE CRC-32.
+    pub fn restore_heap_snapshot(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() < 12 {
+            return Err("snapshot too short");
+        }
+        if &bytes[0..4] != b"DVCH" {
+            return Err("invalid snapshot magic");
+        }
+        let body_len = bytes.len() - 4;
+        let expected_crc = u32::from_le_bytes([
+            bytes[body_len],
+            bytes[body_len + 1],
+            bytes[body_len + 2],
+            bytes[body_len + 3],
+        ]);
+        if dev_crc32_ieee(&bytes[..body_len]) != expected_crc {
+            return Err("snapshot CRC-32 mismatch");
+        }
+        let mut rd = DevSnapReader::new(&bytes[4..body_len]);
+        let version = rd.read_u16()?;
+        let _flags = rd.read_u16()?;
+        if version != 1 {
+            return Err("unsupported snapshot version");
+        }
+
+        let root_hwnd = rd.read_u32()?;
+        let title = rd.read_str()?;
+        let client_size = dev_read_rect(&mut rd)?;
+        let project_name = dev_read_opt_str(&mut rd)?;
+        let project_kind = match rd.read_u8()? {
+            0 => ProjectKind::C,
+            _ => ProjectKind::Cpp,
+        };
+
+        let buf_count = rd.read_u32()? as usize;
+        let mut buffers = Vec::with_capacity(buf_count);
+        for _ in 0..buf_count {
+            buffers.push(SourceBuffer {
+                filename: rd.read_str()?,
+                text: rd.read_str()?,
+                modified: rd.read_bool()?,
+                undo_stack: dev_read_str_vec(&mut rd)?,
+                redo_stack: dev_read_str_vec(&mut rd)?,
+                breakpoints: dev_read_usize_vec(&mut rd)?,
+                caret_line: rd.read_u32()? as usize,
+                caret_col: rd.read_u32()? as usize,
+                sel_start: rd.read_u32()? as usize,
+                sel_end: rd.read_u32()? as usize,
+            });
+        }
+
+        let active_buffer = if buffers.is_empty() {
+            0
+        } else {
+            (rd.read_u32()? as usize).min(buffers.len() - 1)
+        };
+        let untitled_counter = rd.read_u32()?;
+        let clipboard = rd.read_str()?;
+        let search_query = rd.read_str()?;
+        let replace_text = rd.read_str()?;
+        let match_case = rd.read_bool()?;
+        let whole_word = rd.read_bool()?;
+        let run_params = rd.read_str()?;
+        let host_application = rd.read_str()?;
+
+        let watch_count = rd.read_u32()? as usize;
+        let mut watch_vars = Vec::with_capacity(watch_count);
+        for _ in 0..watch_count {
+            watch_vars.push((rd.read_str()?, rd.read_str()?));
+        }
+        let diag_count = rd.read_u32()? as usize;
+        let mut diagnostics = Vec::with_capacity(diag_count);
+        for _ in 0..diag_count {
+            diagnostics.push(CompilerDiagnostic {
+                file: rd.read_str()?,
+                line: rd.read_u32()? as usize,
+                message: rd.read_str()?,
+            });
+        }
+        let compile_log = dev_read_str_vec(&mut rd)?;
+        let compiled = rd.read_bool()?;
+        let debugging = rd.read_bool()?;
+        let debug_line = rd.read_u32()? as usize;
+        let full_screen = rd.read_bool()?;
+        let show_project_manager = rd.read_bool()?;
+        let show_compiler_output = rd.read_bool()?;
+        let show_status_bar = rd.read_bool()?;
+        let show_toolbars = rd.read_bool()?;
+        let left_tab = match rd.read_u8()? {
+            0 => LeftBrowserTab::Project,
+            1 => LeftBrowserTab::Classes,
+            _ => LeftBrowserTab::Debug,
+        };
+        let message_tab = match rd.read_u8()? {
+            0 => MessageTab::Compiler,
+            1 => MessageTab::Resources,
+            2 => MessageTab::CompileLog,
+            3 => MessageTab::Debug,
+            _ => MessageTab::FindResults,
+        };
+        let tip_index = rd.read_u32()? as usize;
+        let exit_requested = rd.read_bool()?;
+        let last_status = rd.read_str()?;
+
+        let project_tree_expanded = rd.read_bool()?;
+        let sources_folder_expanded = rd.read_bool()?;
+        let headers_folder_expanded = rd.read_bool()?;
+        let resources_folder_expanded = rd.read_bool()?;
+        let editor_scroll_line = rd.read_u32()? as usize;
+        let output_scroll_line = rd.read_u32()? as usize;
+        let selected_diagnostic = dev_read_opt_usize(&mut rd)?;
+        let selected_find_result = dev_read_opt_usize(&mut rd)?;
+        let overwrite_mode = rd.read_bool()?;
+        let find_count = rd.read_u32()? as usize;
+        let mut find_results = Vec::with_capacity(find_count);
+        for _ in 0..find_count {
+            find_results.push(FindResultEntry {
+                file: rd.read_str()?,
+                line: rd.read_u32()? as usize,
+                preview: rd.read_str()?,
+            });
+        }
+        let debug_log = dev_read_str_vec(&mut rd)?;
+        let resource_log = dev_read_str_vec(&mut rd)?;
+        let last_run_output = dev_read_str_vec(&mut rd)?;
+        let compiler_warnings = rd.read_u32()? as usize;
+        let unit_counter = rd.read_u32()?;
+
+        let control_bar_hwnd = dev_read_hwnd(&mut rd)?;
+        let left_tabs_hwnd = dev_read_hwnd(&mut rd)?;
+        let project_tree_hwnd = dev_read_hwnd(&mut rd)?;
+        let editor_tabs_hwnd = dev_read_hwnd(&mut rd)?;
+        let editor_hwnd = dev_read_hwnd(&mut rd)?;
+        let message_tabs_hwnd = dev_read_hwnd(&mut rd)?;
+        let compiler_list_hwnd = dev_read_hwnd(&mut rd)?;
+        let status_bar_hwnd = dev_read_hwnd(&mut rd)?;
+
+        let active_dialog = if rd.read_bool()? {
+            Some(dev_read_dialog_tree(&mut rd)?)
+        } else {
+            None
+        };
+
+        Ok(Self {
+            root_hwnd,
+            title,
+            client_size,
+            project_name,
+            project_kind,
+            buffers,
+            active_buffer,
+            untitled_counter,
+            clipboard,
+            search_query,
+            replace_text,
+            match_case,
+            whole_word,
+            run_params,
+            host_application,
+            watch_vars,
+            diagnostics,
+            compile_log,
+            compiled,
+            debugging,
+            debug_line,
+            full_screen,
+            show_project_manager,
+            show_compiler_output,
+            show_status_bar,
+            show_toolbars,
+            left_tab,
+            message_tab,
+            tip_index,
+            exit_requested,
+            last_status,
+            project_tree_expanded,
+            sources_folder_expanded,
+            headers_folder_expanded,
+            resources_folder_expanded,
+            editor_scroll_line,
+            output_scroll_line,
+            selected_diagnostic,
+            selected_find_result,
+            overwrite_mode,
+            find_results,
+            debug_log,
+            resource_log,
+            last_run_output,
+            compiler_warnings,
+            unit_counter,
+            control_bar_hwnd,
+            left_tabs_hwnd,
+            project_tree_hwnd,
+            editor_tabs_hwnd,
+            editor_hwnd,
+            message_tabs_hwnd,
+            compiler_list_hwnd,
+            status_bar_hwnd,
+            active_dialog,
+        })
+    }
+}
+
+fn dev_crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
+        }
+    }
+    !crc
+}
+
+fn dev_write_u16(out: &mut Vec<u8>, v: u16) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn dev_write_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn dev_write_i32(out: &mut Vec<u8>, v: i32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn dev_write_rect(out: &mut Vec<u8>, r: PxRect) {
+    dev_write_i32(out, r.x);
+    dev_write_i32(out, r.y);
+    dev_write_i32(out, r.w);
+    dev_write_i32(out, r.h);
+}
+
+fn dev_write_str(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    dev_write_u32(out, b.len() as u32);
+    out.extend_from_slice(b);
+}
+
+fn dev_write_opt_str(out: &mut Vec<u8>, s: Option<&str>) {
+    match s {
+        Some(v) => {
+            out.push(1);
+            dev_write_str(out, v);
+        }
+        None => out.push(0),
+    }
+}
+
+fn dev_write_opt_usize(out: &mut Vec<u8>, v: Option<usize>) {
+    match v {
+        Some(x) => {
+            out.push(1);
+            dev_write_u32(out, x as u32);
+        }
+        None => out.push(0),
+    }
+}
+
+fn dev_write_usize_vec(out: &mut Vec<u8>, v: &[usize]) {
+    dev_write_u32(out, v.len() as u32);
+    for &x in v {
+        dev_write_u32(out, x as u32);
+    }
+}
+
+fn dev_write_str_vec(out: &mut Vec<u8>, v: &[String]) {
+    dev_write_u32(out, v.len() as u32);
+    for s in v {
+        dev_write_str(out, s);
+    }
+}
+
+fn dev_write_hwnd(out: &mut Vec<u8>, c: &RecompHwnd) {
+    dev_write_u32(out, c.hwnd);
+    dev_write_u32(out, c.control_id);
+    dev_write_str(out, c.class_name);
+    dev_write_str(out, &c.text);
+    dev_write_u32(out, c.style);
+    dev_write_u32(out, c.ex_style);
+    dev_write_rect(out, c.rect);
+    out.push(u8::from(c.visible));
+    out.push(u8::from(c.enabled));
+    out.push(u8::from(c.checked));
+}
+
+fn dev_write_dialog_tree(out: &mut Vec<u8>, tree: &RecompDialogTree) {
+    dev_write_u32(out, tree.dialog_res_id);
+    dev_write_u32(out, tree.root_hwnd);
+    dev_write_str(out, &tree.title);
+    dev_write_rect(out, tree.client_size);
+    dev_write_i32(out, tree.base_units.x);
+    dev_write_i32(out, tree.base_units.y);
+    dev_write_u32(out, tree.children.len() as u32);
+    for c in &tree.children {
+        dev_write_hwnd(out, c);
+    }
+}
+
+struct DevSnapReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> DevSnapReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    fn take(&mut self, n: usize) -> Result<&'a [u8], &'static str> {
+        if self.pos.saturating_add(n) > self.data.len() {
+            return Err("unexpected EOF in snapshot");
+        }
+        let s = &self.data[self.pos..self.pos + n];
+        self.pos += n;
+        Ok(s)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, &'static str> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn read_bool(&mut self) -> Result<bool, &'static str> {
+        Ok(self.read_u8()? != 0)
+    }
+
+    fn read_u16(&mut self) -> Result<u16, &'static str> {
+        let b = self.take(2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn read_u32(&mut self) -> Result<u32, &'static str> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn read_i32(&mut self) -> Result<i32, &'static str> {
+        let b = self.take(4)?;
+        Ok(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn read_str(&mut self) -> Result<String, &'static str> {
+        let n = self.read_u32()? as usize;
+        let b = self.take(n)?;
+        String::from_utf8(b.to_vec()).map_err(|_| "invalid UTF-8 in snapshot")
+    }
+}
+
+fn dev_canonical_class(name: &str) -> &'static str {
+    match name {
+        "ToolbarWindow32" => "ToolbarWindow32",
+        "SysTabControl32" => "SysTabControl32",
+        "SysTreeView32" => "SysTreeView32",
+        "SysListView32" => "SysListView32",
+        "msctls_statusbar32" => "msctls_statusbar32",
+        "SynEdit" => "SynEdit",
+        "BUTTON" => "BUTTON",
+        "EDIT" => "EDIT",
+        "STATIC" => "STATIC",
+        "COMBOBOX" => "COMBOBOX",
+        "LISTBOX" => "LISTBOX",
+        "SCROLLBAR" => "SCROLLBAR",
+        _ => "STATIC",
+    }
+}
+
+fn dev_read_rect(rd: &mut DevSnapReader<'_>) -> Result<PxRect, &'static str> {
+    Ok(PxRect {
+        x: rd.read_i32()?,
+        y: rd.read_i32()?,
+        w: rd.read_i32()?,
+        h: rd.read_i32()?,
+    })
+}
+
+fn dev_read_opt_str(rd: &mut DevSnapReader<'_>) -> Result<Option<String>, &'static str> {
+    if rd.read_bool()? {
+        Ok(Some(rd.read_str()?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn dev_read_opt_usize(rd: &mut DevSnapReader<'_>) -> Result<Option<usize>, &'static str> {
+    if rd.read_bool()? {
+        Ok(Some(rd.read_u32()? as usize))
+    } else {
+        Ok(None)
+    }
+}
+
+fn dev_read_usize_vec(rd: &mut DevSnapReader<'_>) -> Result<Vec<usize>, &'static str> {
+    let n = rd.read_u32()? as usize;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push(rd.read_u32()? as usize);
+    }
+    Ok(out)
+}
+
+fn dev_read_str_vec(rd: &mut DevSnapReader<'_>) -> Result<Vec<String>, &'static str> {
+    let n = rd.read_u32()? as usize;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push(rd.read_str()?);
+    }
+    Ok(out)
+}
+
+fn dev_read_hwnd(rd: &mut DevSnapReader<'_>) -> Result<RecompHwnd, &'static str> {
+    let hwnd = rd.read_u32()?;
+    let control_id = rd.read_u32()?;
+    let class_str = rd.read_str()?;
+    let text = rd.read_str()?;
+    let style = rd.read_u32()?;
+    let ex_style = rd.read_u32()?;
+    let rect = dev_read_rect(rd)?;
+    let visible = rd.read_bool()?;
+    let enabled = rd.read_bool()?;
+    let checked = rd.read_bool()?;
+    Ok(RecompHwnd {
+        hwnd,
+        control_id,
+        class_name: dev_canonical_class(&class_str),
+        text,
+        style,
+        ex_style,
+        rect,
+        visible,
+        enabled,
+        checked,
+    })
+}
+
+fn dev_read_dialog_tree(rd: &mut DevSnapReader<'_>) -> Result<RecompDialogTree, &'static str> {
+    let dialog_res_id = rd.read_u32()?;
+    let root_hwnd = rd.read_u32()?;
+    let title = rd.read_str()?;
+    let client_size = dev_read_rect(rd)?;
+    let base_units = DialogBaseUnits {
+        x: rd.read_i32()?,
+        y: rd.read_i32()?,
+    };
+    let count = rd.read_u32()? as usize;
+    let mut children = Vec::with_capacity(count);
+    for _ in 0..count {
+        children.push(dev_read_hwnd(rd)?);
+    }
+    Ok(RecompDialogTree {
+        dialog_res_id,
+        root_hwnd,
+        title,
+        client_size,
+        base_units,
+        children,
+    })
 }
 
 /// Tokenizes a single line of C/C++ source into syntax-highlight spans.
@@ -7382,5 +7984,58 @@ mod tests {
         let has_keyword_blue = fb.chunks_exact(4).any(|px| px[2] > 0x90 && px[0] < 0x30);
         assert!(has_red_bp, "expected breakpoint crimson pixel in gutter");
         assert!(has_keyword_blue, "expected C/C++ syntax highlight pixels in editor");
+    }
+
+    #[test]
+    fn modal_dialog_interaction_and_heap_snapshot_roundtrip() {
+        let mut ide = DevCppRecomp::default();
+        ide.wm_size(800, 600);
+        ide.open_source_file("main.cpp", "int main() {\n    return 0;\n}\n");
+        ide.current_buffer_mut().unwrap().breakpoints.push(2);
+        ide.editor_scroll_line = 1;
+        let frame_ide = ide.render_rgba32(800, 600);
+
+        // Open About dialog and verify render changes.
+        assert!(ide.wm_command(IDM_HELP_ABOUT));
+        assert!(ide.active_dialog().is_some());
+        let frame_dlg = ide.render_rgba32(800, 600);
+        assert_ne!(frame_ide, frame_dlg);
+
+        // Save and restore DVCH snapshot with active modal dialog, buffers, and HWNDs.
+        let snap1 = ide.save_heap_snapshot();
+        let mut restored =
+            DevCppRecomp::restore_heap_snapshot(&snap1).expect("valid DVCH snapshot");
+        let snap2 = restored.save_heap_snapshot();
+        assert_eq!(snap1, snap2, "re-serialized DVCH snapshot must be byte-exact");
+        assert_eq!(restored.buffers.len(), ide.buffers.len());
+        assert_eq!(restored.current_buffer().unwrap().breakpoints, vec![2]);
+        assert_eq!(restored.editor_scroll_line, 1);
+        assert!(restored.active_dialog().is_some());
+
+        // Escape closes the restored modal dialog.
+        assert!(restored.handle_key_down(0x1B, false, false, false));
+        assert!(restored.active_dialog().is_none());
+
+        // Re-open Find dialog and close via clicking Cancel/OK button.
+        assert!(restored.wm_command(IDM_SEARCH_FIND));
+        assert!(restored.active_dialog().is_some());
+        let btn_rect = restored
+            .active_dialog()
+            .unwrap()
+            .children
+            .iter()
+            .find(|c| (c.control_id == 2 || c.control_id == 1) && c.visible)
+            .unwrap()
+            .rect;
+        assert!(restored.handle_mouse_click(btn_rect.x + btn_rect.w / 2, btn_rect.y + btn_rect.h / 2));
+        assert!(restored.active_dialog().is_none());
+
+        // Corrupt a byte and verify CRC-32 rejection.
+        let mut corrupt = snap1.clone();
+        corrupt[16] ^= 0xAA;
+        assert_eq!(
+            DevCppRecomp::restore_heap_snapshot(&corrupt).unwrap_err(),
+            "snapshot CRC-32 mismatch"
+        );
     }
 }

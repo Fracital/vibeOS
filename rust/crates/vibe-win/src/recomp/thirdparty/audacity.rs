@@ -60,6 +60,8 @@ pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_HSCROLL: u32 = 0x0114;
 pub const WM_VSCROLL: u32 = 0x0115;
+pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
 
 pub const TCN_SELCHANGE: u32 = 0xFFFF_FDD9; // TCN_FIRST (-550) - 1
 pub const NM_RELEASEDCAPTURE: u32 = 0xFFFF_FFF0; // NM_FIRST (0) - 16
@@ -3101,8 +3103,149 @@ impl AudacityRecomp {
                 false
             }
             WM_VSCROLL => true,
+            WM_LBUTTONDOWN => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.handle_mouse_click(x, y)
+            }
+            WM_KEYDOWN => {
+                let vk = (wparam & 0xFFFF) as u16;
+                if vk == 0x1B && self.active_dialog.is_some() {
+                    self.close_dialog();
+                    return true;
+                }
+                self.translate_accelerator(0x01, vk).is_some()
+            }
             _ => false,
         }
+    }
+
+    /// Handles a left mouse click at client coordinates `(x, y)` across active modal
+    /// dialogs, the top menu bar, transport/tool controls, timeline ruler, and track lanes
+    /// (Mute/Solo toggles, track selection, and waveform playhead seek).
+    pub fn handle_mouse_click(&mut self, x: i32, y: i32) -> bool {
+        // 1. Active modal dialog intercepts all clicks.
+        if let Some(cid) = self
+            .active_dialog
+            .as_ref()
+            .and_then(|dlg| dlg.hit_test_control(x, y))
+        {
+            return self.dialog_command(cid);
+        }
+        if self.active_dialog.is_some() {
+            return true;
+        }
+
+        // 2. Top menu bar strip (y in 0..18).
+        if y >= 0 && y < 18 {
+            let items: [(&str, u16); 6] = [
+                ("File", IDM_FILE_PREFERENCES),
+                ("Edit", IDM_EDIT_SELECT_ALL),
+                ("View", IDM_VIEW_ZOOM_IN),
+                ("Project", IDM_PROJECT_NEW_AUDIO_TRACK),
+                ("Effect", IDM_EFFECT_AMPLIFY),
+                ("Help", IDM_HELP_ABOUT),
+            ];
+            let mut mx = 6;
+            for (label, cmd) in items {
+                let w = (label.len() as i32) * 7 + 16;
+                if x >= mx && x < mx + w {
+                    return self.wm_command(cmd);
+                }
+                mx += w;
+            }
+            return true;
+        }
+
+        // 3. Timeline ruler click seeks playhead proportionally.
+        if let Some(ruler_rect) = self
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_TIME_RULER && c.visible)
+            .map(|c| c.rect)
+        {
+            if x >= ruler_rect.x
+                && x < ruler_rect.x + ruler_rect.w
+                && y >= ruler_rect.y
+                && y < ruler_rect.y + ruler_rect.h
+            {
+                let wx0 = ruler_rect.x + 92;
+                let ww = (ruler_rect.x + ruler_rect.w - wx0).max(1);
+                let max_len = self.max_track_samples();
+                if max_len > 0 && x >= wx0 {
+                    let frac = ((x - wx0) as f32 / ww as f32).clamp(0.0, 1.0);
+                    self.playhead_sample = ((frac * max_len as f32) as usize).min(max_len);
+                    self.vu_meter = self.compute_vu_meter();
+                    self.sync_main_window();
+                    return true;
+                }
+            }
+        }
+
+        // 4. Track panel clicks: Mute/Solo buttons, track selection, and waveform playhead seek.
+        if let Some(r) = self
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_TRACK_PANEL && c.visible)
+            .map(|c| c.rect)
+        {
+            let x0 = (r.x + 2).max(0);
+            let y0 = (r.y + 2).max(0);
+            let x1 = (r.x + r.w - 2).max(x0);
+            let y1 = (r.y + r.h - 2).max(y0);
+            if x >= x0 && x < x1 && y >= y0 && y < y1 {
+                let lane_h = 84;
+                let header_w = 88.min((x1 - x0) / 3);
+                let wx0 = x0 + header_w + 4;
+                let ww = (x1 - wx0 - 2).max(1);
+                for idx in 0..self.tracks.len() {
+                    let ly = y0 + 4 + (idx as i32) * (lane_h + 6);
+                    let lh = lane_h.min(y1 - ly);
+                    if y >= ly && y < ly + lh {
+                        self.active_track_idx = idx;
+                        for (i, t) in self.tracks.iter_mut().enumerate() {
+                            t.selected = i == idx;
+                        }
+                        // Mute button rect: (x0 + 5, ly + 34, 34, 14)
+                        if x >= x0 + 5 && x < x0 + 39 && y >= ly + 34 && y < ly + 48 {
+                            self.tracks[idx].muted = !self.tracks[idx].muted;
+                            self.vu_meter = self.compute_vu_meter();
+                            self.sync_main_window();
+                            return true;
+                        }
+                        // Solo button rect: (x0 + 43, ly + 34, 34, 14)
+                        if x >= x0 + 43 && x < x0 + 77 && y >= ly + 34 && y < ly + 48 {
+                            self.tracks[idx].solo = !self.tracks[idx].solo;
+                            self.vu_meter = self.compute_vu_meter();
+                            self.sync_main_window();
+                            return true;
+                        }
+                        // Waveform lane click seeks playhead and anchors selection.
+                        if x >= wx0 && x < wx0 + ww {
+                            let len = self.tracks[idx].samples.len();
+                            if len > 0 {
+                                let frac = ((x - wx0) as f32 / ww as f32).clamp(0.0, 1.0);
+                                let sample = ((frac * len as f32) as usize).min(len);
+                                self.playhead_sample = sample;
+                                self.sel_start = sample;
+                                self.sel_end = sample;
+                            }
+                        }
+                        self.vu_meter = self.compute_vu_meter();
+                        self.sync_main_window();
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // 5. Fallback to main window child HWND hit-testing (transport + 6-tool buttons).
+        if let Some(cid) = self.main_window.hit_test_control(x, y) {
+            return self.wm_command(cid as u16);
+        }
+        false
     }
 
     /// Handles `WM_SIZE` layout of toolbar, ruler, track panel, scrollbars, and status bar.
@@ -4839,8 +4982,12 @@ impl AudacityRecomp {
                 );
                 let mute_col = if track.muted { [0xC8, 0x38, 0x38, 0xFF] } else { [0xB4, 0xB0, 0xA8, 0xFF] };
                 let solo_col = if track.solo { [0x38, 0xA8, 0x48, 0xFF] } else { [0xB4, 0xB0, 0xA8, 0xFF] };
+                let mute_fg = if track.muted { [0xFF, 0xFF, 0xFF, 0xFF] } else { [0x10, 0x10, 0x10, 0xFF] };
+                let solo_fg = if track.solo { [0xFF, 0xFF, 0xFF, 0xFF] } else { [0x10, 0x10, 0x10, 0xFF] };
                 fill_rect_rgba(&mut buf, w, h, x0 + 5, ly + 34, 34, 14, mute_col);
+                draw_text_rgba32(&mut buf, w, x0 + 9, ly + 36, "Mute", mute_fg, TextStyle::regular(9.0), x0 + 38);
                 fill_rect_rgba(&mut buf, w, h, x0 + 43, ly + 34, 34, 14, solo_col);
+                draw_text_rgba32(&mut buf, w, x0 + 48, ly + 36, "Solo", solo_fg, TextStyle::regular(9.0), x0 + 76);
 
                 // Waveform lane area
                 let wx0 = x0 + header_w + 4;
@@ -5730,5 +5877,48 @@ mod tests {
         assert!(rgba.chunks_exact(4).any(|px| px == [0x28, 0xC8, 0x48, 0xFF]));
         // Green playing playhead line
         assert!(rgba.chunks_exact(4).any(|px| px == [0x00, 0xA8, 0x20, 0xFF]));
+    }
+
+    #[test]
+    fn interactive_track_mute_solo_waveform_seek_and_menu_clicks() {
+        let mut app = AudacityRecomp::new();
+        assert!(app.wm_size(640, 480));
+        let frame_before = app.render_rgba32(640, 480);
+
+        let panel_rect = app
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_TRACK_PANEL)
+            .unwrap()
+            .rect;
+        let x0 = panel_rect.x + 2;
+        let y0 = panel_rect.y + 2;
+        let ly = y0 + 4;
+
+        // Click Mute button on track 0.
+        assert!(!app.tracks[0].muted);
+        assert!(app.handle_mouse_click(x0 + 16, ly + 40));
+        assert!(app.tracks[0].muted);
+
+        // Click Solo button on track 0 via WM_LBUTTONDOWN.
+        let lp = (((ly + 40) as u32) << 16) | ((x0 + 55) as u32 & 0xFFFF);
+        assert!(app.dispatch_message(WM_LBUTTONDOWN, 1, lp));
+        assert!(app.tracks[0].solo);
+
+        // Click waveform lane to seek playhead.
+        let header_w = 88.min((panel_rect.w - 4) / 3);
+        let wave_x = x0 + header_w + 120;
+        assert!(app.handle_mouse_click(wave_x, ly + 20));
+        assert!(app.playhead_sample > 0);
+
+        let frame_after = app.render_rgba32(640, 480);
+        assert_ne!(frame_before, frame_after);
+
+        // Click "Help" on the top menu bar to open About modal dialog, then Escape to close.
+        assert!(app.handle_mouse_click(250, 8));
+        assert!(app.active_dialog.is_some());
+        assert!(app.dispatch_message(WM_KEYDOWN, 0x1B, 0));
+        assert!(app.active_dialog.is_none());
     }
 }

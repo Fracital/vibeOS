@@ -7,7 +7,7 @@
 
 use super::anim::{DwmAnimEra, Rect, TransitionKind, WindowAnimMode, WindowTransition};
 
-/// Corner quadrant hitbox width and height in logical pixels on Windows 10 and 11.
+/// Corner quadrant hitbox width and height in logical pixels on Windows 8.1, 10, and 11.
 pub const CORNER_SNAP_THRESHOLD: i32 = 24;
 
 /// Edge trigger distance in logical pixels on Aero Snap editions (left `x <= 1`, right `x >= w - 2`, top `y <= 1`).
@@ -19,12 +19,12 @@ pub const MIN_VISIBLE_TITLEBAR_X: i32 = 48;
 /// Per-edition Aero Snap capability matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapCapability {
-    /// Windows 3.1 through XP: no Aero Snap.
+    /// Windows 1.0 through XP: no Aero Snap.
     None,
-    /// Windows Vista, 7, 8, and 8.1: Left half, Right half, and Top maximize only
+    /// Windows Vista, 7, and 8: Left half, Right half, and Top maximize only
     /// (no 4-corner quarter snap).
     EdgeHalfAndMaximize,
-    /// Windows 10: Left/Right half, Top maximize, and 4-corner quarter snap.
+    /// Windows 8.1 and 10: Left/Right half, Top maximize, and 4-corner quarter snap.
     EdgeAndQuarterCorners,
     /// Windows 11: Left/Right half, Top maximize, 4-corner quarter snap,
     /// 8 px rounded Acrylic preview, and Snap Layouts.
@@ -35,18 +35,19 @@ impl SnapCapability {
     /// Maps a `WindowsEdition` to its exact Aero Snap capability level.
     pub const fn from_edition(edition: WindowsEdition) -> Self {
         match edition {
-            WindowsEdition::Win31
+            WindowsEdition::Win1
+            | WindowsEdition::Win2
+            | WindowsEdition::Win31
             | WindowsEdition::Win95
             | WindowsEdition::Win98
             | WindowsEdition::WinMe
             | WindowsEdition::WinNt4
             | WindowsEdition::Win2000
             | WindowsEdition::WinXp => Self::None,
-            WindowsEdition::WinVista
-            | WindowsEdition::Win7
-            | WindowsEdition::Win8
-            | WindowsEdition::Win81 => Self::EdgeHalfAndMaximize,
-            WindowsEdition::Win10 => Self::EdgeAndQuarterCorners,
+            WindowsEdition::WinVista | WindowsEdition::Win7 | WindowsEdition::Win8 => {
+                Self::EdgeHalfAndMaximize
+            }
+            WindowsEdition::Win81 | WindowsEdition::Win10 => Self::EdgeAndQuarterCorners,
             WindowsEdition::Win11 => Self::EdgeQuarterAndSnapLayouts,
         }
     }
@@ -56,7 +57,7 @@ impl SnapCapability {
         !matches!(self, Self::None)
     }
 
-    /// Returns `true` when 4-corner quarter snapping is active (Windows 10 and 11 only).
+    /// Returns `true` when 4-corner quarter snapping is active (Windows 8.1, 10, and 11).
     pub const fn supports_quarter_snap(self) -> bool {
         matches!(
             self,
@@ -73,6 +74,8 @@ impl SnapCapability {
 /// Target Windows edition controlling animation mode, Aero Snap capability, corner quadrants, and overlay visuals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowsEdition {
+    Win1,
+    Win2,
     Win31,
     Win95,
     Win98,
@@ -90,7 +93,9 @@ pub enum WindowsEdition {
 
 impl WindowsEdition {
     /// All supported Windows editions in chronological release order.
-    pub const ALL: [WindowsEdition; 13] = [
+    pub const ALL: [WindowsEdition; 15] = [
+        Self::Win1,
+        Self::Win2,
         Self::Win31,
         Self::Win95,
         Self::Win98,
@@ -118,14 +123,14 @@ impl WindowsEdition {
 
     /// Returns `true` when edge Aero Snap (Left/Right half and Top maximize) is enabled.
     ///
-    /// Windows 3.1 through XP always return `false`.
+    /// Windows 1.0 through XP always return `false`.
     pub const fn supports_aero_snap(self) -> bool {
         self.snap_mode().supports_edge_snap()
     }
 
     /// Corner quadrant snapping (`24x24` corner hitboxes and `Win+Left/Right` + `Win+Up/Down` quarters).
     ///
-    /// Enabled on Windows 10 and Windows 11 only.
+    /// Enabled on Windows 8.1, Windows 10, and Windows 11.
     pub const fn supports_quadrant_snap(self) -> bool {
         self.snap_mode().supports_quarter_snap()
     }
@@ -209,6 +214,16 @@ pub enum SnapZone {
 }
 
 impl SnapZone {
+    pub const fn is_quarter(self) -> bool {
+        matches!(
+            self,
+            Self::TopLeftQuarter
+                | Self::TopRightQuarter
+                | Self::BottomLeftQuarter
+                | Self::BottomRightQuarter
+        )
+    }
+
     pub const fn to_snap_state(self) -> SnapState {
         match self {
             Self::Maximized => SnapState::Maximized,
@@ -441,9 +456,9 @@ impl WindowSnapState {
 
 /// Detects the active Aero Snap edge or corner zone for a cursor inside `work_area`.
 ///
-/// - `Win31` through `WinXp`: always returns `None`.
-/// - `WinVista` / `Win7` / `Win8` / `Win81`: Left (`x <= left + 1`), Right (`x >= right - 2`), Top (`y <= top + 1`) only.
-/// - `Win10` / `Win11`: adds `24x24` corner quadrant hitboxes taking priority over edges.
+/// - `Win1` through `WinXp`: always returns `None`.
+/// - `WinVista` / `Win7` / `Win8`: Left (`x <= left + 1`), Right (`x >= right - 2`), Top (`y <= top + 1`) only.
+/// - `Win81` / `Win10` / `Win11`: adds `24x24` corner quadrant hitboxes taking priority over edges.
 pub fn detect_snap_zone(
     cursor_x: i32,
     cursor_y: i32,
@@ -494,6 +509,9 @@ pub fn detect_snap_zone(
 
 /// Computes the exact target window rectangle for `zone` inside `work_area`.
 pub fn snap_target_rect(zone: SnapZone, work_area: Rect) -> Rect {
+    if work_area.is_empty() {
+        return Rect::new(work_area.x, work_area.y, 0, 0);
+    }
     let half_w = work_area.w / 2;
     let right_w = work_area.w - half_w;
     let half_h = work_area.h / 2;
@@ -517,8 +535,8 @@ pub fn snap_target_rect(zone: SnapZone, work_area: Rect) -> Rect {
 /// Returns the target rect and era-accurate translucent preview overlay for `zone`.
 ///
 /// - `WinVista` / `Win7`: Aero translucent blue-white glass frame with inner highlight.
-/// - `Win8` / `Win81`: Metro sharp flat outline snap preview (0 px corners, no blur).
-/// - `Win10`: Fluent translucent frosted card with a 1 px white border.
+/// - `Win8`: Metro sharp flat outline snap preview (0 px corners, no blur).
+/// - `Win81` / `Win10`: Fluent translucent frosted card with a 1 px white border.
 /// - `Win11`: Mica 8 px rounded translucent Acrylic card inset 6 px from the target rect.
 pub fn snap_preview_rect(
     zone: SnapZone,
@@ -540,7 +558,7 @@ pub fn snap_preview_rect(
             inset_px: 6,
             blur_radius: 24,
         },
-        WindowsEdition::Win10 => SnapPreviewOverlay {
+        WindowsEdition::Win81 | WindowsEdition::Win10 => SnapPreviewOverlay {
             target_rect,
             visual_rect: target_rect,
             style: SnapPreviewStyle::FluentFrosted,
@@ -552,7 +570,7 @@ pub fn snap_preview_rect(
             inset_px: 0,
             blur_radius: 16,
         },
-        WindowsEdition::Win8 | WindowsEdition::Win81 => SnapPreviewOverlay {
+        WindowsEdition::Win8 => SnapPreviewOverlay {
             target_rect,
             visual_rect: target_rect,
             style: SnapPreviewStyle::MetroFlatOutline,
@@ -577,6 +595,22 @@ pub fn snap_preview_rect(
             blur_radius: 12,
         },
     }
+}
+
+/// Edition-gated snap preview overlay. Returns `None` when `edition` does not support
+/// Aero Snap, when `zone` is a quarter zone on an edge-only edition, or when `work_area` is empty.
+pub fn snap_preview_for_edition(
+    zone: SnapZone,
+    work_area: Rect,
+    edition: WindowsEdition,
+) -> Option<SnapPreviewOverlay> {
+    if !edition.supports_aero_snap() || work_area.is_empty() {
+        return None;
+    }
+    if zone.is_quarter() && !edition.supports_quadrant_snap() {
+        return None;
+    }
+    Some(snap_preview_rect(zone, work_area, edition))
 }
 
 /// Computes the restored window rectangle when tearing off a maximized or snapped window.

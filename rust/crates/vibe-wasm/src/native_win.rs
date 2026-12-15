@@ -4343,7 +4343,8 @@ impl NativeWinWasm {
 			WasmAppKind::HelpAndSupport => (116 + offset, 48 + offset, 760, 520),
 			WasmAppKind::InternetExplorer => (88 + offset, 44 + offset, 780, 520),
 			WasmAppKind::MsDosExecutive => (64, 40, 560, 360),
-			WasmAppKind::ProgramManager => (56, 32, 620, 420),
+			// Authentic Win 3.1 PROGMAN.INI default [Settings] Window=68 48 580 384 1 (512x336).
+			WasmAppKind::ProgramManager => (68, 48, 512, 336),
 			WasmAppKind::RecompApplet(kind) => {
 				let (cw, ch) = kind.default_size();
 				(120 + offset, 52 + offset, cw, ch)
@@ -19472,7 +19473,7 @@ fn draw_desktop_icon(
 	}
 	let (_, _, icon_px) = desktop_icon_grid_metrics(edition);
 	let ix = icon.rect.x + (icon.rect.w - icon_px) / 2;
-	let iy = icon.rect.y + 4;
+	let iy = icon.rect.y + if edition == WindowsEdition::Win2000 { 2 } else { 4 };
 	let icon_dst = Rect::new(ix, iy, icon_px, icon_px);
 	let primary_id = if let Some(hid) = icon.host_app_id.and_then(host_app_icon_id) {
 		hid
@@ -19512,7 +19513,12 @@ fn draw_desktop_icon(
 		draw_rect_outline(surf, Rect::new(ix, iy, icon_px, badge_h), Rgba8::new(0x10, 0x18, 0x24, 0xA0));
 	}
 
-	let (line1, line2) = wrap_icon_label(&icon.label, icon.rect.w - 4);
+	let wrap_w = if edition == WindowsEdition::Win2000 {
+		icon.rect.w + 2
+	} else {
+		icon.rect.w - 4
+	};
+	let (line1, line2) = wrap_icon_label(&icon.label, wrap_w);
 	let lines: [&str; 2] = [&line1, line2.as_deref().unwrap_or("")];
 	let line_count = if line2.is_some() { 2 } else { 1 };
 	let base_y = icon.rect.y + icon_px + 6;
@@ -20962,7 +20968,7 @@ fn render_window_client(
 		WasmAppKind::ProgramManager => {
 			let white = Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF);
 			let black = Rgba8::new(0x00, 0x00, 0x00, 0xFF);
-			let workspace_bg = Rgba8::new(0xC0, 0xC0, 0xC0, 0xFF);
+			let workspace_bg = white;
 			let navy = Rgba8::new(0x00, 0x00, 0x80, 0xFF);
 
 			// Top 20px Win 3.1 menubar: File  Options  Window  Help
@@ -26191,6 +26197,11 @@ mod tests {
 			assert_eq!(host.windows[0].progman_active_group, 0);
 
 			let bounds = host.windows[0].bounds;
+			assert_eq!(
+				(bounds.x, bounds.y, bounds.w, bounds.h),
+				(68, 48, 512, 336),
+				"Win 3.1 Program Manager must open at PROGMAN.INI default (68, 48, 512, 336)"
+			);
 			let m = host.window_chrome_metrics(bounds, false);
 			assert_eq!(m.close_btn, Rect::new(bounds.x + 5, bounds.y + 5, 19, 19));
 			assert_eq!(m.max_btn, Rect::new(bounds.x + bounds.w - 5 - 19, bounds.y + 5, 19, 19));
@@ -27568,5 +27579,9 @@ mod tests {
 			assert_eq!(host.desktop_icons[0].rect.x, 14);
 			assert_eq!(host.desktop_icons[1].rect.y - host.desktop_icons[0].rect.y, 75);
 		}
+		// Win2K wrap budget keeps "My Documents" single-line.
+		let (l1, l2) = wrap_icon_label("My Documents", 76);
+		assert_eq!(l1, "My Documents");
+		assert!(l2.is_none());
 	}
 }
