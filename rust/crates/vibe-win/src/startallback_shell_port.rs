@@ -716,13 +716,16 @@ impl AeroGlassFrameSpec {
     };
 }
 
-/// Left-pane MFU (Most Frequently Used) or pinned program entry.
+/// Left-pane MFU (Most Frequently Used), All Programs, or CPL entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MfuItem {
     pub id: String,
     pub label: String,
     pub icon_id: String,
     pub pinned: bool,
+    pub pinned_to_taskbar: bool,
+    pub is_cpl: bool,
+    pub launch_target: String,
     pub has_jump_list: bool,
     pub hover_anim: BufferedAnimation<HoverState>,
 }
@@ -734,14 +737,153 @@ impl MfuItem {
             label: String::from(label),
             icon_id: String::from(icon_id),
             pinned,
+            pinned_to_taskbar: pinned,
+            is_cpl: false,
+            launch_target: String::from(id),
             has_jump_list,
             hover_anim: BufferedAnimation::new(HoverState::Idle),
         }
     }
 
+    /// Creates a Control Panel (`.cpl`) searchable entry.
+    pub fn cpl(id: &str, label: &str, icon_id: &str, launch_target: &str) -> Self {
+        Self {
+            id: String::from(id),
+            label: String::from(label),
+            icon_id: String::from(icon_id),
+            pinned: false,
+            pinned_to_taskbar: false,
+            is_cpl: true,
+            launch_target: String::from(launch_target),
+            has_jump_list: false,
+            hover_anim: BufferedAnimation::new(HoverState::Idle),
+        }
+    }
+
+    pub fn with_launch_target(mut self, target: &str) -> Self {
+        self.launch_target = String::from(target);
+        self
+    }
+
     pub fn hover_pill(&self) -> AeroGlassPillVisual {
         AeroGlassPillVisual::mfu_sky_blue(hover_intensity(&self.hover_anim))
     }
+}
+
+/// Cascading submenu folder inside All Programs (e.g. `Accessories`, `Games`,
+/// `System Tools`, `Administrative Tools`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllProgramsSubmenu {
+    pub name: String,
+    pub submenus: Vec<AllProgramsSubmenu>,
+    pub items: Vec<MfuItem>,
+}
+
+impl AllProgramsSubmenu {
+    pub fn new(name: &str, submenus: Vec<AllProgramsSubmenu>, items: Vec<MfuItem>) -> Self {
+        Self {
+            name: String::from(name),
+            submenus,
+            items,
+        }
+    }
+
+    fn collect_items<'a>(&'a self, out: &mut Vec<&'a MfuItem>) {
+        for item in &self.items {
+            out.push(item);
+        }
+        for sub in &self.submenus {
+            sub.collect_items(out);
+        }
+    }
+}
+
+fn default_win7_all_programs_submenus() -> Vec<AllProgramsSubmenu> {
+    let make_system_tools = || {
+        AllProgramsSubmenu::new(
+            "System Tools",
+            Vec::new(),
+            vec![
+                MfuItem::new("cleanmgr", "Disk Cleanup", "app-cleanmgr", false, false)
+                    .with_launch_target("cleanmgr.exe"),
+                MfuItem::new("dfrgui", "Disk Defragmenter", "app-defrag", false, false)
+                    .with_launch_target("dfrgui.exe"),
+                MfuItem::new("msinfo32", "System Information", "app-msinfo", false, false)
+                    .with_launch_target("msinfo32.exe"),
+                MfuItem::new("rstrui", "System Restore", "app-rstrui", false, false)
+                    .with_launch_target("rstrui.exe"),
+                MfuItem::new("charmap", "Character Map", "app-charmap", false, false)
+                    .with_launch_target("charmap.exe"),
+            ],
+        )
+    };
+
+    vec![
+        AllProgramsSubmenu::new(
+            "Accessories",
+            vec![make_system_tools()],
+            vec![
+                MfuItem::new("notepad", "Notepad", "app-notepad", false, true)
+                    .with_launch_target("notepad.exe"),
+                MfuItem::new("calc", "Calculator", "app-calc", false, false)
+                    .with_launch_target("calc.exe"),
+                MfuItem::new("paint", "Paint", "app-paint", false, true)
+                    .with_launch_target("mspaint.exe"),
+                MfuItem::new("wordpad", "WordPad", "app-wordpad", false, false)
+                    .with_launch_target("wordpad.exe"),
+                MfuItem::new("cmd", "Command Prompt", "app-cmd", false, false)
+                    .with_launch_target("cmd.exe"),
+                MfuItem::new("snip", "Snipping Tool", "app-snipping", false, false)
+                    .with_launch_target("SnippingTool.exe"),
+            ],
+        ),
+        AllProgramsSubmenu::new(
+            "Games",
+            Vec::new(),
+            vec![
+                MfuItem::new("sol", "Solitaire", "app-solitaire", false, false)
+                    .with_launch_target("sol.exe"),
+                MfuItem::new("winmine", "Minesweeper", "app-minesweeper", false, false)
+                    .with_launch_target("winmine.exe"),
+                MfuItem::new("freecell", "FreeCell", "app-freecell", false, false)
+                    .with_launch_target("freecell.exe"),
+                MfuItem::new("spider", "Spider Solitaire", "app-spider", false, false)
+                    .with_launch_target("spider.exe"),
+                MfuItem::new("hearts", "Hearts", "app-hearts", false, false)
+                    .with_launch_target("mshearts.exe"),
+            ],
+        ),
+        make_system_tools(),
+        AllProgramsSubmenu::new(
+            "Administrative Tools",
+            Vec::new(),
+            vec![
+                MfuItem::new("compmgmt", "Computer Management", "app-compmgmt", false, false)
+                    .with_launch_target("compmgmt.msc"),
+                MfuItem::new("eventvwr", "Event Viewer", "app-eventvwr", false, false)
+                    .with_launch_target("eventvwr.msc"),
+                MfuItem::new("services", "Services", "app-services", false, false)
+                    .with_launch_target("services.msc"),
+                MfuItem::new("secpol", "Local Security Policy", "app-secpol", false, false)
+                    .with_launch_target("secpol.msc"),
+                MfuItem::new("perfmon", "Performance Monitor", "app-perfmon", false, false)
+                    .with_launch_target("perfmon.msc"),
+            ],
+        ),
+    ]
+}
+
+fn default_win7_cpl_items() -> Vec<MfuItem> {
+    vec![
+        MfuItem::cpl("desk.cpl", "Display", "cpl-display", "desk.cpl"),
+        MfuItem::cpl("ncpa.cpl", "Network Connections", "cpl-network", "ncpa.cpl"),
+        MfuItem::cpl("sysdm.cpl", "System Properties", "cpl-system", "sysdm.cpl"),
+        MfuItem::cpl("appwiz.cpl", "Programs and Features", "cpl-programs", "appwiz.cpl"),
+        MfuItem::cpl("mmsys.cpl", "Sound", "cpl-sound", "mmsys.cpl"),
+        MfuItem::cpl("powercfg.cpl", "Power Options", "cpl-power", "powercfg.cpl"),
+        MfuItem::cpl("timedate.cpl", "Date and Time", "cpl-datetime", "timedate.cpl"),
+        MfuItem::cpl("nusrmgr.cpl", "User Accounts", "cpl-users", "nusrmgr.cpl"),
+    ]
 }
 
 /// Left pane display mode (`MfuList`, `AllPrograms`, or live `SearchResults`).
@@ -1013,12 +1155,18 @@ pub struct Win7StartMenuEngine {
     open_anim: BufferedAnimation<MenuOpenState>,
     left_mode: LeftPaneMode,
     search_query: String,
+    selected_search_index: Option<usize>,
+    last_launched_id: Option<String>,
     mfu_items: Vec<MfuItem>,
     all_programs_items: Vec<MfuItem>,
+    all_programs_submenus: Vec<AllProgramsSubmenu>,
+    open_submenu_path: Vec<String>,
+    cpl_items: Vec<MfuItem>,
     all_programs_hover: BufferedAnimation<HoverState>,
     places: [PlaceItem; 10],
     hovered_place: Option<PlaceId>,
     user_picture_anim: BufferedAnimation<UserPictureTarget>,
+    profile_menu: crate::ported::start_menu_exact::profile_menu::ProfileMenuState,
     shutdown: ShutdownSplitButton,
 }
 
@@ -1044,12 +1192,20 @@ impl Win7StartMenuEngine {
             open_anim: BufferedAnimation::new(MenuOpenState::Closed),
             left_mode: LeftPaneMode::MfuList,
             search_query: String::new(),
+            selected_search_index: None,
+            last_launched_id: None,
             mfu_items,
             all_programs_items,
+            all_programs_submenus: default_win7_all_programs_submenus(),
+            open_submenu_path: Vec::new(),
+            cpl_items: default_win7_cpl_items(),
             all_programs_hover: BufferedAnimation::new(HoverState::Idle),
             places,
             hovered_place: None,
             user_picture_anim: BufferedAnimation::new(UserPictureTarget::DarcyReedAvatar),
+            profile_menu: crate::ported::start_menu_exact::profile_menu::ProfileMenuState::new(
+                crate::ported::start_menu_exact::profile_menu::ProfileMenuEra::Win7Aero,
+            ),
             shutdown: ShutdownSplitButton::new(),
         }
     }
@@ -1057,21 +1213,38 @@ impl Win7StartMenuEngine {
     /// Create a default Remastered 7 Start Menu populated with representative inbox apps.
     pub fn with_default_items() -> Self {
         let mfu = vec![
-            MfuItem::new("ie", "Internet Explorer", "app-ie", true, true),
-            MfuItem::new("explorer", "Windows Explorer", "app-explorer", true, true),
-            MfuItem::new("notepad", "Notepad", "app-notepad", false, true),
-            MfuItem::new("calc", "Calculator", "app-calc", false, false),
-            MfuItem::new("paint", "Paint", "app-paint", false, true),
-            MfuItem::new("cmd", "Command Prompt", "app-cmd", false, false),
-            MfuItem::new("snip", "Snipping Tool", "app-snipping", false, false),
+            MfuItem::new("ie", "Internet Explorer", "app-ie", true, true)
+                .with_launch_target("iexplore.exe"),
+            MfuItem::new("explorer", "Windows Explorer", "app-explorer", true, true)
+                .with_launch_target("explorer.exe"),
+            MfuItem::new("notepad", "Notepad", "app-notepad", false, true)
+                .with_launch_target("notepad.exe"),
+            MfuItem::new("calc", "Calculator", "app-calc", false, false)
+                .with_launch_target("calc.exe"),
+            MfuItem::new("paint", "Paint", "app-paint", false, true)
+                .with_launch_target("mspaint.exe"),
+            MfuItem::new("cmd", "Command Prompt", "app-cmd", false, false)
+                .with_launch_target("cmd.exe"),
+            MfuItem::new("snip", "Snipping Tool", "app-snipping", false, false)
+                .with_launch_target("SnippingTool.exe"),
         ];
         let all_programs = vec![
             MfuItem::new("accessories", "Accessories", "folder-group", false, false),
             MfuItem::new("games", "Games", "folder-games", false, false),
+            MfuItem::new("system_tools", "System Tools", "folder-group", false, false),
+            MfuItem::new(
+                "administrative_tools",
+                "Administrative Tools",
+                "folder-group",
+                false,
+                false,
+            ),
             MfuItem::new("maintenance", "Maintenance", "folder-group", false, false),
             MfuItem::new("startup", "Startup", "folder-group", false, false),
-            MfuItem::new("wmp", "Windows Media Player", "app-wmp", false, false),
-            MfuItem::new("wordpad", "WordPad", "app-wordpad", false, false),
+            MfuItem::new("wmp", "Windows Media Player", "app-wmp", false, false)
+                .with_launch_target("wmplayer.exe"),
+            MfuItem::new("wordpad", "WordPad", "app-wordpad", false, false)
+                .with_launch_target("wordpad.exe"),
         ];
         Self::new(mfu, all_programs)
     }
@@ -1139,12 +1312,16 @@ impl Win7StartMenuEngine {
         self.open_anim
             .transition_to(MenuOpenState::Closed, START_MENU_CLOSE_FADE_MS);
         self.shutdown.flyout_open = false;
+        self.profile_menu.close_menu();
+        self.open_submenu_path.clear();
         self.leave_all_items();
     }
 
     /// Toggle between the default MFU list and the `All Programs` view.
     pub fn toggle_all_programs(&mut self) {
         self.search_query.clear();
+        self.selected_search_index = None;
+        self.open_submenu_path.clear();
         self.left_mode = match self.left_mode {
             LeftPaneMode::AllPrograms => LeftPaneMode::MfuList,
             LeftPaneMode::MfuList | LeftPaneMode::SearchResults => LeftPaneMode::AllPrograms,
@@ -1152,35 +1329,316 @@ impl Win7StartMenuEngine {
     }
 
     /// Update the live Search box query; non-empty queries switch the left pane
-    /// to `LeftPaneMode::SearchResults`.
+    /// to `LeftPaneMode::SearchResults` and highlight the top ranked match.
     pub fn set_search_query(&mut self, query: &str) {
         self.search_query.clear();
         self.search_query.push_str(query);
+        self.open_submenu_path.clear();
         if self.search_query.trim().is_empty() {
+            self.selected_search_index = None;
             if matches!(self.left_mode, LeftPaneMode::SearchResults) {
                 self.left_mode = LeftPaneMode::MfuList;
             }
         } else {
             self.left_mode = LeftPaneMode::SearchResults;
+            let count = self.visible_left_items().len();
+            self.selected_search_index = if count > 0 { Some(0) } else { None };
         }
     }
 
     /// Return the currently visible left-pane items for the active mode or search query.
+    ///
+    /// In `SearchResults` mode, matches across MFU apps, All Programs, cascading
+    /// submenu apps, and Control Panel applets (`.cpl`) are deduplicated by `id`
+    /// and ranked with prefix matches strictly ahead of substring matches.
     pub fn visible_left_items(&self) -> Vec<&MfuItem> {
         match self.left_mode {
-            LeftPaneMode::MfuList => self.mfu_items.iter().collect(),
+            LeftPaneMode::MfuList => {
+                let mut pinned = Vec::new();
+                let mut unpinned = Vec::new();
+                for item in &self.mfu_items {
+                    if item.pinned {
+                        pinned.push(item);
+                    } else {
+                        unpinned.push(item);
+                    }
+                }
+                pinned.extend(unpinned);
+                pinned
+            }
             LeftPaneMode::AllPrograms => self.all_programs_items.iter().collect(),
             LeftPaneMode::SearchResults => {
                 let needle = self.search_query.trim().to_ascii_lowercase();
-                let mut out = Vec::new();
-                for item in self.mfu_items.iter().chain(self.all_programs_items.iter()) {
-                    if item.label.to_ascii_lowercase().contains(&needle) {
-                        out.push(item);
+                if needle.is_empty() {
+                    return Vec::new();
+                }
+
+                let mut candidates: Vec<&MfuItem> = Vec::new();
+                let mut seen_ids: Vec<&str> = Vec::new();
+
+                for item in self
+                    .mfu_items
+                    .iter()
+                    .chain(self.all_programs_items.iter())
+                    .chain(self.cpl_items.iter())
+                {
+                    if !seen_ids.iter().any(|id| id.eq_ignore_ascii_case(&item.id)) {
+                        seen_ids.push(item.id.as_str());
+                        candidates.push(item);
                     }
                 }
-                out
+
+                let mut submenu_items = Vec::new();
+                for sub in &self.all_programs_submenus {
+                    sub.collect_items(&mut submenu_items);
+                }
+                for item in submenu_items {
+                    if !seen_ids.iter().any(|id| id.eq_ignore_ascii_case(&item.id)) {
+                        seen_ids.push(item.id.as_str());
+                        candidates.push(item);
+                    }
+                }
+
+                let mut ranked: Vec<(
+                    crate::ported::start_menu_exact::search::SearchMatchRank,
+                    &MfuItem,
+                )> = Vec::new();
+                for item in candidates {
+                    if let Some(rank) = crate::ported::start_menu_exact::search::rank_item_fields(
+                        &item.id,
+                        &item.label,
+                        &item.launch_target,
+                        &needle,
+                    ) {
+                        ranked.push((rank, item));
+                    }
+                }
+
+                ranked.sort_by(|(ra, ia), (rb, ib)| {
+                    ra.cmp(rb).then_with(|| {
+                        ia.label
+                            .to_ascii_lowercase()
+                            .cmp(&ib.label.to_ascii_lowercase())
+                    })
+                });
+                ranked.into_iter().map(|(_, item)| item).collect()
             }
         }
+    }
+
+    /// Returns the highlighted search result index (0 when live results exist).
+    pub const fn selected_search_index(&self) -> Option<usize> {
+        self.selected_search_index
+    }
+
+    /// Returns the currently highlighted search result item, if any.
+    pub fn selected_search_item(&self) -> Option<&MfuItem> {
+        if !matches!(self.left_mode, LeftPaneMode::SearchResults) {
+            return None;
+        }
+        let idx = self.selected_search_index?;
+        self.visible_left_items().get(idx).copied()
+    }
+
+    /// Moves live search highlight down by one row (Down arrow), wrapping cleanly.
+    pub fn select_next_search_result(&mut self) -> Option<usize> {
+        if !matches!(self.left_mode, LeftPaneMode::SearchResults) {
+            return None;
+        }
+        let len = self.visible_left_items().len();
+        if len == 0 {
+            self.selected_search_index = None;
+            return None;
+        }
+        let next = match self.selected_search_index {
+            Some(i) => (i + 1) % len,
+            None => 0,
+        };
+        self.selected_search_index = Some(next);
+        self.selected_search_index
+    }
+
+    /// Moves live search highlight up by one row (Up arrow), wrapping cleanly.
+    pub fn select_prev_search_result(&mut self) -> Option<usize> {
+        if !matches!(self.left_mode, LeftPaneMode::SearchResults) {
+            return None;
+        }
+        let len = self.visible_left_items().len();
+        if len == 0 {
+            self.selected_search_index = None;
+            return None;
+        }
+        let prev = match self.selected_search_index {
+            Some(0) | None => len - 1,
+            Some(i) => i - 1,
+        };
+        self.selected_search_index = Some(prev);
+        self.selected_search_index
+    }
+
+    /// Launches the highlighted live search result (Enter key) and closes the menu.
+    pub fn launch_selected_search_result(&mut self) -> Option<String> {
+        let target = self
+            .selected_search_item()
+            .map(|item| item.launch_target.clone())?;
+        let id = self.selected_search_item().map(|item| item.id.clone());
+        self.last_launched_id = id;
+        self.close();
+        Some(target)
+    }
+
+    /// Returns the ID of the most recently launched Start Menu item.
+    pub fn last_launched_id(&self) -> Option<&str> {
+        self.last_launched_id.as_deref()
+    }
+
+    /// Toggles Pin/Unpin to Start for `item_id` in the MFU list.
+    pub fn toggle_pin_to_start(&mut self, item_id: &str) -> Option<bool> {
+        let item = self
+            .mfu_items
+            .iter_mut()
+            .find(|i| i.id.eq_ignore_ascii_case(item_id))?;
+        item.pinned = !item.pinned;
+        Some(item.pinned)
+    }
+
+    /// Toggles Pin/Unpin to Taskbar for `item_id` in the MFU list.
+    pub fn toggle_pin_to_taskbar(&mut self, item_id: &str) -> Option<bool> {
+        let item = self
+            .mfu_items
+            .iter_mut()
+            .find(|i| i.id.eq_ignore_ascii_case(item_id))?;
+        item.pinned_to_taskbar = !item.pinned_to_taskbar;
+        Some(item.pinned_to_taskbar)
+    }
+
+    /// Toggles Pin/Unpin to Taskbar for `item_id` and synchronizes `taskbar`.
+    pub fn toggle_pin_to_taskbar_with_bar(
+        &mut self,
+        item_id: &str,
+        taskbar: &mut TaskbarCompositionEngine,
+    ) -> Option<bool> {
+        let (pinned, id, label) = {
+            let item = self
+                .mfu_items
+                .iter_mut()
+                .find(|i| i.id.eq_ignore_ascii_case(item_id))?;
+            item.pinned_to_taskbar = !item.pinned_to_taskbar;
+            (item.pinned_to_taskbar, item.id.clone(), item.label.clone())
+        };
+        if pinned {
+            taskbar.pin_app(&id, &label, Rgba8::new(0x4A, 0x90, 0xE2, 0xFF));
+        } else {
+            taskbar.unpin_app(&id);
+        }
+        Some(pinned)
+    }
+
+    /// Returns the currently open All Programs cascading submenu path.
+    pub fn open_submenu_path(&self) -> &[String] {
+        &self.open_submenu_path
+    }
+
+    fn resolve_submenu(&self, path: &[String]) -> Option<&AllProgramsSubmenu> {
+        let first = path.first()?;
+        let mut current = self
+            .all_programs_submenus
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(first))?;
+        for seg in path.iter().skip(1) {
+            current = current
+                .submenus
+                .iter()
+                .find(|s| s.name.eq_ignore_ascii_case(seg))?;
+        }
+        Some(current)
+    }
+
+    /// Opens a cascading All Programs submenu (`Accessories`, `Games`,
+    /// `System Tools`, `Administrative Tools`, or nested `Accessories` -> `System Tools`).
+    pub fn open_submenu(&mut self, folder_name: &str) -> bool {
+        self.left_mode = LeftPaneMode::AllPrograms;
+        if self.open_submenu_path.is_empty() {
+            if let Some(root) = self
+                .all_programs_submenus
+                .iter()
+                .find(|s| s.name.eq_ignore_ascii_case(folder_name))
+            {
+                self.open_submenu_path.push(root.name.clone());
+                return true;
+            }
+            return false;
+        }
+
+        if let Some(active) = self.resolve_submenu(&self.open_submenu_path) {
+            if let Some(child) = active
+                .submenus
+                .iter()
+                .find(|s| s.name.eq_ignore_ascii_case(folder_name))
+            {
+                let name = child.name.clone();
+                self.open_submenu_path.push(name);
+                return true;
+            }
+        }
+
+        if let Some(root) = self
+            .all_programs_submenus
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(folder_name))
+        {
+            self.open_submenu_path.clear();
+            self.open_submenu_path.push(root.name.clone());
+            return true;
+        }
+
+        false
+    }
+
+    /// Closes the innermost open cascading submenu.
+    pub fn close_top_submenu(&mut self) -> Option<String> {
+        self.open_submenu_path.pop()
+    }
+
+    /// Closes all open cascading submenus.
+    pub fn close_all_submenus(&mut self) {
+        self.open_submenu_path.clear();
+    }
+
+    /// Returns the items inside the currently active cascading submenu.
+    pub fn active_submenu_items(&self) -> Vec<&MfuItem> {
+        self.resolve_submenu(&self.open_submenu_path)
+            .map(|sub| sub.items.iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// Returns the Darcy Reed user profile flyout state.
+    pub const fn profile_menu(
+        &self,
+    ) -> &crate::ported::start_menu_exact::profile_menu::ProfileMenuState {
+        &self.profile_menu
+    }
+
+    /// Toggles the Darcy Reed user profile flyout open or closed.
+    pub fn toggle_profile_menu(&mut self) {
+        self.profile_menu.toggle();
+    }
+
+    /// Triggers a Darcy Reed profile flyout action (`Change account settings`, `Lock`, `Sign out`).
+    pub fn activate_profile_action(
+        &mut self,
+        action: crate::ported::start_menu_exact::profile_menu::ProfileMenuAction,
+    ) -> crate::ported::start_menu_exact::profile_menu::ProfileMenuAction {
+        let triggered = self.profile_menu.activate_action(action);
+        self.close();
+        triggered
+    }
+
+    /// Returns the most recently activated Darcy Reed profile flyout action.
+    pub const fn last_profile_action(
+        &self,
+    ) -> Option<crate::ported::start_menu_exact::profile_menu::ProfileMenuAction> {
+        self.profile_menu.last_action
     }
 
     /// Hover a specific left-pane MFU item by index (90 ms fade-in, others 140 ms fade-out).
@@ -1692,6 +2150,48 @@ impl TaskbarCompositionEngine {
 
     pub fn items(&self) -> &[TaskBandItem] {
         &self.items
+    }
+
+    /// Pins an application to the Taskbar (marks an existing item pinned or appends a new slot).
+    pub fn pin_app(&mut self, app_id: &str, label: &str, dominant_color: Rgba8) -> bool {
+        if let Some(existing) = self
+            .items
+            .iter_mut()
+            .find(|i| i.app_id.eq_ignore_ascii_case(app_id))
+        {
+            let changed = !existing.pinned;
+            existing.pinned = true;
+            return changed;
+        }
+        self.items
+            .push(TaskBandItem::pinned_unboxed(app_id, label, dominant_color));
+        true
+    }
+
+    /// Unpins an application from the Taskbar (removes it if not currently running).
+    pub fn unpin_app(&mut self, app_id: &str) -> bool {
+        let Some(pos) = self
+            .items
+            .iter()
+            .position(|i| i.app_id.eq_ignore_ascii_case(app_id))
+        else {
+            return false;
+        };
+        if !self.items[pos].pinned {
+            return false;
+        }
+        self.items[pos].pinned = false;
+        if self.items[pos].window_count == 0 {
+            self.items.remove(pos);
+        }
+        true
+    }
+
+    /// Returns true if `app_id` is currently pinned to the Taskbar.
+    pub fn is_pinned(&self, app_id: &str) -> bool {
+        self.items
+            .iter()
+            .any(|i| i.app_id.eq_ignore_ascii_case(app_id) && i.pinned)
     }
 
     /// Update pointer hover state and horizontal hot-tracking position for item `index`.
@@ -2219,5 +2719,111 @@ mod tests {
             AeroGlassFrameSpec::ACTIVE.primary_reflection_alpha
                 > AeroGlassFrameSpec::INACTIVE.primary_reflection_alpha
         );
+    }
+
+    #[test]
+    fn win7_live_search_ranks_prefix_ahead_of_substring_with_up_down_and_enter_launch() {
+        let mut menu = Win7StartMenuEngine::with_default_items();
+        menu.open();
+
+        // "sys" prefix-matches System Tools / System Information / System Properties (sysdm.cpl) /
+        // System Restore ahead of substring match Sound (mmsys.cpl).
+        menu.set_search_query("sys");
+        assert_eq!(menu.left_mode(), LeftPaneMode::SearchResults);
+        assert_eq!(menu.selected_search_index(), Some(0));
+
+        let results = menu.visible_left_items();
+        assert!(results.len() >= 4);
+        assert!(results.iter().any(|i| i.is_cpl && i.id == "sysdm.cpl"));
+        assert!(results.iter().any(|i| i.is_cpl && i.id == "mmsys.cpl"));
+
+        // Prefix matches appear strictly before substring-only matches like mmsys.cpl.
+        let sysdm_pos = results.iter().position(|i| i.id == "sysdm.cpl").unwrap();
+        let mmsys_pos = results.iter().position(|i| i.id == "mmsys.cpl").unwrap();
+        assert!(sysdm_pos < mmsys_pos);
+
+        // Down/Up keyboard selection cycles through ranked results.
+        let second_target = results[1].launch_target.clone();
+        assert_eq!(menu.select_next_search_result(), Some(1));
+        assert_eq!(
+            menu.selected_search_item().map(|i| i.launch_target.as_str()),
+            Some(second_target.as_str())
+        );
+        assert_eq!(menu.select_prev_search_result(), Some(0));
+        assert_eq!(menu.select_next_search_result(), Some(1));
+
+        // Enter launches the selected item and closes the menu.
+        let launched = menu
+            .launch_selected_search_result()
+            .expect("Enter launches selected search item");
+        assert_eq!(launched, second_target);
+        assert!(!menu.is_open());
+        assert!(menu.last_launched_id().is_some());
+    }
+
+    #[test]
+    fn win7_pin_unpin_start_and_taskbar_and_all_programs_submenus_and_profile_actions() {
+        use crate::ported::start_menu_exact::profile_menu::ProfileMenuAction;
+
+        let mut menu = Win7StartMenuEngine::with_default_items();
+        let mut taskbar = TaskbarCompositionEngine::new(AccentPolicy::blur_behind(Rgba8::new(
+            26, 54, 92, 140,
+        )));
+
+        // Pin Notepad to Start and Taskbar, then unpin both.
+        assert_eq!(menu.toggle_pin_to_start("notepad"), Some(true));
+        let pinned_first = menu.visible_left_items();
+        assert!(pinned_first.iter().take(3).any(|i| i.id == "notepad"));
+        assert_eq!(menu.toggle_pin_to_start("notepad"), Some(false));
+
+        assert_eq!(
+            menu.toggle_pin_to_taskbar_with_bar("notepad", &mut taskbar),
+            Some(true)
+        );
+        assert!(taskbar.is_pinned("notepad"));
+        assert_eq!(
+            menu.toggle_pin_to_taskbar_with_bar("notepad", &mut taskbar),
+            Some(false)
+        );
+        assert!(!taskbar.is_pinned("notepad"));
+
+        // All Programs cascading submenu navigation across canonical folders.
+        assert!(menu.open_submenu("Accessories"));
+        assert_eq!(menu.open_submenu_path(), &["Accessories"]);
+        assert!(menu.active_submenu_items().iter().any(|i| i.id == "notepad"));
+
+        assert!(menu.open_submenu("System Tools"));
+        assert_eq!(menu.open_submenu_path(), &["Accessories", "System Tools"]);
+        assert!(menu
+            .active_submenu_items()
+            .iter()
+            .any(|i| i.id == "cleanmgr"));
+
+        assert_eq!(menu.close_top_submenu().as_deref(), Some("System Tools"));
+        assert!(menu.open_submenu("Games"));
+        assert!(menu.active_submenu_items().iter().any(|i| i.id == "sol"));
+        assert!(menu.open_submenu("Administrative Tools"));
+        assert!(menu
+            .active_submenu_items()
+            .iter()
+            .any(|i| i.id == "eventvwr"));
+        menu.close_all_submenus();
+        assert!(menu.open_submenu_path().is_empty());
+
+        // Darcy Reed profile header & flyout actions.
+        assert_eq!(menu.profile_menu().user_name, "Darcy Reed");
+        for action in [
+            ProfileMenuAction::ChangeAccountSettings,
+            ProfileMenuAction::Lock,
+            ProfileMenuAction::SignOut,
+        ] {
+            menu.open();
+            menu.toggle_profile_menu();
+            assert!(menu.profile_menu().open);
+            assert_eq!(menu.activate_profile_action(action), action);
+            assert_eq!(menu.last_profile_action(), Some(action));
+            assert!(!menu.profile_menu().open);
+            assert!(!menu.is_open());
+        }
     }
 }

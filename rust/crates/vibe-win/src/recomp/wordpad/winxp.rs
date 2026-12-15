@@ -6303,5 +6303,84 @@ mod tests {
         assert!(wp.key_down(0x1B, false, false, false));
         assert!(!wp.color_popup_open);
     }
+
+    #[test]
+    fn wordpad_formatting_font_alignment_ruler_and_rgba32_frame_diffs() {
+        let mut wp = WinXpWordPadRecomp::new(0x5000, 640, 360);
+        assert!(wp.ruler_visible);
+        let base_frame = wp.render_rgba32(640, 360);
+
+        // Verify ruler tick pixels are rendered inside the ruler bar track.
+        let ruler_y = wp.rulerbar_hwnd.rect.y as usize;
+        let ruler_slice = &base_frame[ruler_y * 640 * 4..(ruler_y + 22) * 640 * 4];
+        let ruler_unique: std::collections::BTreeSet<[u8; 4]> = ruler_slice
+            .chunks_exact(4)
+            .map(|c| [c[0], c[1], c[2], c[3]])
+            .collect();
+        assert!(ruler_unique.len() >= 3, "ruler must render track, border, and inch ticks");
+
+        // Click inside editor and type text.
+        assert!(wp.mouse_down(wp.richedit_hwnd.rect.x + 16, wp.richedit_hwnd.rect.y + 12));
+        for ch in "Rich Text".chars() {
+            assert!(wp.char_input(ch));
+        }
+        assert_eq!(wp.text(), "Rich Text");
+        let plain_frame = wp.render_rgba32(640, 360);
+        assert_ne!(base_frame, plain_frame, "typing must update WordPad RGBA32 frame");
+
+        // Select all and toggle Bold, Italic, Underline via format bar clicks.
+        assert!(wp.key_down(0x41, true, false, false)); // Ctrl+A
+        let bold_r = wp.formatbar_button_rect(FormatBarButton::Bold);
+        assert!(wp.mouse_down(bold_r.x + 4, bold_r.y + 4));
+        assert!(wp.char_format.bold);
+        let bold_frame = wp.render_rgba32(640, 360);
+        assert_ne!(plain_frame, bold_frame, "Bold toggle must update RGBA32 frame");
+
+        let italic_r = wp.formatbar_button_rect(FormatBarButton::Italic);
+        assert!(wp.mouse_down(italic_r.x + 4, italic_r.y + 4));
+        assert!(wp.char_format.italic);
+
+        let ul_r = wp.formatbar_button_rect(FormatBarButton::Underline);
+        assert!(wp.mouse_down(ul_r.x + 4, ul_r.y + 4));
+        assert!(wp.char_format.underline);
+        let biu_frame = wp.render_rgba32(640, 360);
+        assert_ne!(bold_frame, biu_frame, "Italic + Underline must update RGBA32 frame");
+
+        // Open Font Family dropdown and select Courier New, then Size dropdown and select 18 pt.
+        let font_r = wp.formatbar_button_rect(FormatBarButton::FontCombo);
+        assert!(wp.mouse_down(font_r.x + 8, font_r.y + 8));
+        assert!(wp.font_popup_open);
+        let font_pop = wp.font_popup_rect();
+        assert!(wp.mouse_down(font_pop.x + 8, font_pop.y + 2 + 16 * 2 + 4));
+        assert!(!wp.font_popup_open);
+        let font_frame = wp.render_rgba32(640, 360);
+        assert_ne!(biu_frame, font_frame, "font family change must update RGBA32 frame");
+
+        let size_r = wp.formatbar_button_rect(FormatBarButton::SizeCombo);
+        assert!(wp.mouse_down(size_r.x + 8, size_r.y + 8));
+        assert!(wp.size_popup_open);
+        let size_pop = wp.size_popup_rect();
+        assert!(wp.mouse_down(size_pop.x + 8, size_pop.y + 2 + 15 * 6 + 4));
+        assert!(!wp.size_popup_open);
+        let size_frame = wp.render_rgba32(640, 360);
+        assert_ne!(font_frame, size_frame, "font size change must update RGBA32 frame");
+
+        // Alignment Left -> Center -> Right via format bar clicks.
+        let center_r = wp.formatbar_button_rect(FormatBarButton::AlignCenter);
+        assert!(wp.mouse_down(center_r.x + 4, center_r.y + 4));
+        assert_eq!(wp.para_format.alignment, ParaAlignment::Center);
+        let center_frame = wp.render_rgba32(640, 360);
+        assert_ne!(size_frame, center_frame, "Center alignment must update RGBA32 frame");
+
+        let right_r = wp.formatbar_button_rect(FormatBarButton::AlignRight);
+        assert!(wp.mouse_down(right_r.x + 4, right_r.y + 4));
+        assert_eq!(wp.para_format.alignment, ParaAlignment::Right);
+        let right_frame = wp.render_rgba32(640, 360);
+        assert_ne!(center_frame, right_frame, "Right alignment must update RGBA32 frame");
+
+        let left_r = wp.formatbar_button_rect(FormatBarButton::AlignLeft);
+        assert!(wp.mouse_down(left_r.x + 4, left_r.y + 4));
+        assert_eq!(wp.para_format.alignment, ParaAlignment::Left);
+    }
 }
 

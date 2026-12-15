@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ported::start_menu_exact::profile_menu::DEFAULT_PROFILE_USER_NAME;
 use crate::ported::start_menu_exact::{Rect, Rgba};
 use crate::ported::text_render::{draw_text_rgba32, TextStyle};
 
@@ -907,7 +908,7 @@ fn render_xp_luna_start(
         w,
         av.right() + 10,
         card.y + 26,
-        "Administrator",
+        DEFAULT_PROFILE_USER_NAME,
         rgba_arr(scale_alpha(Rgba::WHITE, alpha)),
         TextStyle::bold(13.0),
         card.right() - 10,
@@ -985,12 +986,22 @@ fn render_win7_aero_start(
     fill_rect(buf, w, h, left_pane, scale_alpha(spec.body_bg, alpha));
     stroke_rect(buf, w, h, left_pane, scale_alpha(Rgba::from_hex(0x6D86A3), alpha));
 
-    // Right pane user tile frame with crossfade intensity.
+    // Right pane user tile frame with crossfade intensity and Darcy Reed header label.
     let tile_x = card.x + spec.apps_col_width + (spec.tiles_col_width - spec.avatar_size) / 2;
     let tile_rect = Rect::new(tile_x, card.y + 12, spec.avatar_size, spec.avatar_size);
     let tile_alpha = alpha * (0.45 + 0.55 * user_tile_blend.clamp(0.0, 1.0));
     fill_rect(buf, w, h, tile_rect, scale_alpha(Rgba::from_hex(0xDCE8F6), tile_alpha));
     stroke_rect(buf, w, h, tile_rect, scale_alpha(spec.inner_specular, alpha));
+    draw_text_rgba32(
+        buf,
+        w,
+        card.x + spec.apps_col_width + 12,
+        tile_rect.bottom() + 8,
+        DEFAULT_PROFILE_USER_NAME,
+        rgba_arr(scale_alpha(Rgba::WHITE, alpha)),
+        TextStyle::regular(11.0),
+        card.right() - 8,
+    );
 
     // Recessed Search programs and files box.
     let search = Rect::new(card.x + 8, card.bottom() - 36, spec.apps_col_width - 8, 24);
@@ -1053,7 +1064,17 @@ fn render_win81_metro_start(
         "Start",
         rgba_arr(scale_alpha(Rgba::WHITE, alpha)),
         TextStyle::regular(20.0),
-        card.right() - 20,
+        card.right() - 140,
+    );
+    draw_text_rgba32(
+        buf,
+        w,
+        card.right() - 130,
+        card.y + 26,
+        DEFAULT_PROFILE_USER_NAME,
+        rgba_arr(scale_alpha(Rgba::WHITE, alpha)),
+        TextStyle::regular(12.0),
+        card.right() - 16,
     );
     let tile_colors = [
         Rgba::from_hex(0x008299),
@@ -1199,7 +1220,7 @@ fn render_win11_mica_start(
         w,
         footer.x + 48,
         footer.y + 22,
-        "vida",
+        DEFAULT_PROFILE_USER_NAME,
         rgba_arr(scale_alpha(Rgba::from_hex(0x1A1A1A), alpha)),
         TextStyle::regular(11.0),
         footer.x + 200,

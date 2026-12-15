@@ -1543,29 +1543,177 @@ impl Win10NotepadRecomp {
             .map(|a| a.cmd)
     }
 
+    /// Inserts a printable character at the current selection/caret.
+    pub fn handle_char(&mut self, ch: char) -> bool {
+        if ch.is_control() && ch != '\t' && ch != '\n' {
+            return false;
+        }
+        self.push_undo();
+        let mut s = [0u8; 4];
+        let ins = ch.encode_utf8(&mut s);
+        let start = self.sel_start.min(self.edit_hwnd.text.len());
+        let end = self.sel_end.min(self.edit_hwnd.text.len()).max(start);
+        self.edit_hwnd.text.replace_range(start..end, ins);
+        let pos = start + ins.len();
+        self.sel_start = pos;
+        self.sel_end = pos;
+        self.modified = true;
+        self.update_status_bar();
+        true
+    }
+
+    /// Handles Win32 virtual key presses (`VK_*`) with Ctrl/Shift modifiers.
+    pub fn handle_key_down(&mut self, vk: u16, ctrl: bool, _shift: bool) -> bool {
+        const VK_BACK: u16 = 0x08;
+        const VK_RETURN: u16 = 0x0D;
+        const VK_ESCAPE: u16 = 0x1B;
+        const VK_LEFT: u16 = 0x25;
+        const VK_RIGHT: u16 = 0x27;
+        const VK_DELETE: u16 = 0x2E;
+        const VK_F3: u16 = 0x72;
+        const VK_F5: u16 = 0x74;
+
+        if vk == VK_ESCAPE {
+            if self.active_dialog.is_some() {
+                self.close_dialog();
+                return true;
+            }
+            return false;
+        }
+        if ctrl {
+            return match vk {
+                0x41 => self.wm_command(IDM_SELECTALL),
+                0x43 => self.wm_command(IDM_COPY),
+                0x56 => self.wm_command(IDM_PASTE),
+                0x58 => self.wm_command(IDM_CUT),
+                0x5A => self.wm_command(IDM_UNDO),
+                0x46 => self.wm_command(IDM_FIND),
+                0x48 => self.wm_command(IDM_REPLACE),
+                0x47 => self.wm_command(IDM_GOTO),
+                0x4E => self.wm_command(IDM_NEW),
+                0x4F => self.wm_command(IDM_OPEN),
+                0x53 => self.wm_command(IDM_SAVE),
+                0x50 => self.wm_command(IDM_PRINT),
+                0xBB | 0x6B => self.wm_command(IDM_ZOOMIN),
+                0xBD | 0x6D => self.wm_command(IDM_ZOOMOUT),
+                0x30 | 0x60 => self.wm_command(IDM_ZOOMDEFAULT),
+                _ => false,
+            };
+        }
+        match vk {
+            VK_F5 => self.wm_command(IDM_TIMEDATE),
+            VK_F3 => self.wm_command(IDM_FINDNEXT),
+            VK_RETURN => {
+                self.push_undo();
+                let eol = match self.line_ending {
+                    LineEndingMode::Crlf => "\r\n",
+                    LineEndingMode::Lf => "\n",
+                    LineEndingMode::Cr => "\r",
+                };
+                let start = self.sel_start.min(self.edit_hwnd.text.len());
+                let end = self.sel_end.min(self.edit_hwnd.text.len()).max(start);
+                self.edit_hwnd.text.replace_range(start..end, eol);
+                let pos = start + eol.len();
+                self.sel_start = pos;
+                self.sel_end = pos;
+                self.modified = true;
+                self.update_status_bar();
+                true
+            }
+            VK_BACK => {
+                if self.sel_start < self.sel_end {
+                    self.wm_command(IDM_DELETE)
+                } else if self.sel_start > 0 {
+                    self.push_undo();
+                    let cur = self.sel_start.min(self.edit_hwnd.text.len());
+                    let prev = self.edit_hwnd.text[..cur]
+                        .char_indices()
+                        .next_back()
+                        .map(|(i, _)| i)
+                        .unwrap_or(0);
+                    self.edit_hwnd.text.replace_range(prev..cur, "");
+                    self.sel_start = prev;
+                    self.sel_end = prev;
+                    self.modified = true;
+                    self.update_status_bar();
+                    true
+                } else {
+                    false
+                }
+            }
+            VK_DELETE => {
+                if self.sel_start < self.sel_end {
+                    self.wm_command(IDM_DELETE)
+                } else if self.sel_end < self.edit_hwnd.text.len() {
+                    self.push_undo();
+                    let cur = self.sel_end;
+                    let next = self.edit_hwnd.text[cur..]
+                        .chars()
+                        .next()
+                        .map(|c| cur + c.len_utf8())
+                        .unwrap_or(cur);
+                    self.edit_hwnd.text.replace_range(cur..next, "");
+                    self.modified = true;
+                    self.update_status_bar();
+                    true
+                } else {
+                    false
+                }
+            }
+            VK_LEFT => {
+                let prev = self.edit_hwnd.text[..self.sel_start.min(self.edit_hwnd.text.len())]
+                    .char_indices()
+                    .next_back()
+                    .map(|(i, _)| i)
+                    .unwrap_or(0);
+                self.set_selection(prev, prev);
+                true
+            }
+            VK_RIGHT => {
+                let cur = self.sel_end.min(self.edit_hwnd.text.len());
+                let next = self.edit_hwnd.text[cur..]
+                    .chars()
+                    .next()
+                    .map(|c| cur + c.len_utf8())
+                    .unwrap_or(cur);
+                self.set_selection(next, next);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Renders either the active modal dialog or the main Notepad client area to RGBA32.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
         if let Some(dlg) = &self.active_dialog {
             return dlg.render_rgba32(width, height, [0xF0, 0xF0, 0xF0, 0xFF]);
         }
-        let mut children = vec![self.edit_hwnd.clone()];
-        if self.statusbar_hwnd.visible {
-            children.push(self.statusbar_hwnd.clone());
-        }
-        let tree = RecompDialogTree {
-            dialog_res_id: 0,
-            root_hwnd: self.root_hwnd,
-            title: self.title.clone(),
-            client_size: PxRect {
-                x: 0,
-                y: 0,
-                w: width as i32,
-                h: height as i32,
+        let enc_label = self.encoding.label();
+        let right_parts = [
+            self.status_parts[3].as_str(),
+            self.status_parts[1].as_str(),
+            enc_label,
+        ];
+        super::render_classic_notepad_rgba32(
+            width,
+            height,
+            &super::ClassicNotepadVisuals {
+                menu_bg: [0xFF, 0xFF, 0xFF, 0xFF],
+                menu_border: [0xE5, 0xE5, 0xE5, 0xFF],
+                status_bg: [0xF0, 0xF0, 0xF0, 0xFF],
+                status_border: [0xD7, 0xD7, 0xD7, 0xFF],
+                sel_bg: [0x00, 0x78, 0xD7, 0xFF],
+                sel_fg: [0xFF, 0xFF, 0xFF, 0xFF],
+                text: &self.edit_hwnd.text,
+                sel_start: self.sel_start,
+                sel_end: self.sel_end,
+                word_wrap: self.word_wrap,
+                zoom_percent: self.zoom_percent,
+                status_visible: self.statusbar_hwnd.visible,
+                status_left: &self.status_parts[2],
+                status_right_parts: &right_parts,
             },
-            base_units: DialogBaseUnits::SEGOE_UI_9,
-            children,
-        };
-        tree.render_rgba32(width, height, [0xFF, 0xFF, 0xFF, 0xFF])
+        )
     }
 }
 
@@ -1795,5 +1943,49 @@ mod tests {
         assert!(np.wm_command(IDM_GOTO));
         let dlg_buf = np.render_rgba32(320, 200);
         assert_eq!(dlg_buf.len(), 320 * 200 * 4);
+    }
+
+    #[test]
+    fn win10_shortcuts_f5_wordwrap_utf8_crlf_statusbar_and_frame_diffs() {
+        let mut np = Win10NotepadRecomp::default();
+        assert!(np.status_bar_visible);
+        assert_eq!(np.status_parts[1], "Windows (CRLF)");
+        assert_eq!(np.encoding.label(), "UTF-8");
+        assert!(np.status_parts[2].contains("Ln 1, Col 1"));
+        let empty_frame = np.render_rgba32(560, 280);
+
+        for ch in "Win10".chars() {
+            assert!(np.handle_char(ch));
+        }
+        assert_eq!(np.text(), "Win10");
+        assert!(np.status_parts[2].contains("Ln 1, Col 6"));
+        let typed_frame = np.render_rgba32(560, 280);
+        assert_ne!(empty_frame, typed_frame, "typing must update Win10 RGBA32 frame");
+
+        // Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Z
+        assert!(np.handle_key_down(0x41, true, false));
+        assert!(np.handle_key_down(0x43, true, false));
+        assert_eq!(np.clipboard, "Win10");
+        assert!(np.handle_key_down(0x58, true, false));
+        assert_eq!(np.text(), "");
+        assert!(np.handle_key_down(0x56, true, false));
+        assert_eq!(np.text(), "Win10");
+        assert!(np.handle_key_down(0x5A, true, false));
+        assert_eq!(np.text(), "");
+        assert!(np.handle_key_down(0x56, true, false));
+
+        // F5 Time/Date insert
+        assert!(np.handle_key_down(0x74, false, false));
+        assert!(np.text().len() > 5);
+        let f5_frame = np.render_rgba32(560, 280);
+        assert_ne!(typed_frame, f5_frame, "F5 Time/Date must update Win10 RGBA32 frame");
+
+        // Word Wrap toggle changes layout and rendered frame on a long line
+        np.set_text("abcdefghij ".repeat(16));
+        let unwrapped = np.render_rgba32(560, 280);
+        assert!(np.wm_command(IDM_WORDWRAP));
+        assert!(np.word_wrap);
+        let wrapped = np.render_rgba32(560, 280);
+        assert_ne!(unwrapped, wrapped, "Word Wrap toggle must change Win10 RGBA32 frame");
     }
 }

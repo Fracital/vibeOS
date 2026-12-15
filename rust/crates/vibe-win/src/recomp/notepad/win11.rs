@@ -3020,6 +3020,25 @@ impl Win11NotepadRecomp {
         Some(target)
     }
 
+    /// Handles a middle mouse click at `(x, y)` in a `(width, height)` client viewport.
+    /// Middle-clicking any tab closes that tab, matching Windows 11 Notepad tab behavior.
+    pub fn middle_click_at(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> Option<NotepadHitTarget> {
+        let target = self.hit_test(x, y, width, height)?;
+        match target {
+            NotepadHitTarget::Tab(idx) | NotepadHitTarget::TabClose(idx) => {
+                self.close_tab(idx);
+                Some(target)
+            }
+            _ => None,
+        }
+    }
+
     /// Translates a Win32 accelerator key using `ACCEL_MAINACC` and `ACCEL_GLOBALACC`.
     pub fn translate_accelerator(&self, virt: u16, key: u16) -> Option<u16> {
         let mask = virt & 0x7F;
@@ -3125,18 +3144,28 @@ impl Win11NotepadRecomp {
             } else {
                 tab.filename.as_str()
             };
-            let label = if tab_modified {
-                format!("* {tab_name}")
+            let title_x = if tab_modified {
+                // Draw Win11 circular unsaved dirty dot indicator inside the tab.
+                draw_filled_circle(
+                    &mut buf,
+                    w,
+                    h,
+                    item.tab_rect.x + 11,
+                    item.tab_rect.y + item.tab_rect.h / 2,
+                    3,
+                    ACCENT_BLUE,
+                );
+                item.tab_rect.x + 19
             } else {
-                tab_name.to_string()
+                item.tab_rect.x + 10
             };
             let title_color = if is_active { TEXT_PRIMARY } else { TEXT_SECONDARY };
             draw_text_rgba32(
                 &mut buf,
                 w,
-                item.tab_rect.x + 10,
+                title_x,
                 item.tab_rect.y + 7,
-                &label,
+                tab_name,
                 title_color,
                 TextStyle::new(11.0, is_active, false, false),
                 item.close_rect.x - 4,
@@ -3778,6 +3807,33 @@ fn draw_rect_border(buf: &mut [u8], w: usize, h: usize, r: PxRect, rgba: [u8; 4]
     );
 }
 
+fn draw_filled_circle(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    cy: i32,
+    radius: i32,
+    rgba: [u8; 4],
+) {
+    let r2 = radius * radius;
+    for dy in -radius..=radius {
+        let py = cy + dy;
+        if py < 0 || py >= h as i32 {
+            continue;
+        }
+        for dx in -radius..=radius {
+            if dx * dx + dy * dy <= r2 {
+                let px = cx + dx;
+                if px >= 0 && px < w as i32 {
+                    let idx = (py as usize * w + px as usize) * 4;
+                    buf[idx..idx + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
+    }
+}
+
 fn wrap_logical_line(
     text: &str,
     logical_line: usize,
@@ -4337,5 +4393,105 @@ mod tests {
             .map(|c| [c[0], c[1], c[2], c[3]])
             .collect();
         assert!(unique_pixels.len() > 8);
+    }
+
+    #[test]
+    fn win11_multitab_middle_click_dirty_dot_f5_shortcuts_wordwrap_and_frame_diffs() {
+        let mut np = Win11NotepadRecomp::default();
+        assert_eq!(np.tab_count(), 1);
+        assert_eq!(np.status_parts[1].trim(), "Ln 1, Col 1");
+        assert_eq!(np.status_parts[3].trim(), "Windows (CRLF)");
+        assert_eq!(np.status_parts[4].trim(), "UTF-8");
+
+        let clean_frame = np.render_rgba32(640, 360);
+
+        // Type text and verify unsaved dirty dot indicator renders in tab 0.
+        assert!(np.handle_char('H'));
+        assert!(np.handle_char('i'));
+        assert!(np.modified);
+        let dirty_frame = np.render_rgba32(640, 360);
+        assert_ne!(clean_frame, dirty_frame, "typing + dirty dot must update RGBA32 frame");
+
+        // Verify the Win11 accent blue dirty dot pixel is drawn in the tab bar strip.
+        let tab_layout = compute_tab_bar_layout(np.tab_count(), 640);
+        let dot_x = (tab_layout.tabs[0].tab_rect.x + 11) as usize;
+        let dot_y = (tab_layout.tabs[0].tab_rect.y + tab_layout.tabs[0].tab_rect.h / 2) as usize;
+        let dot_idx = (dot_y * 640 + dot_x) * 4;
+        assert_eq!(
+            &dirty_frame[dot_idx..dot_idx + 4],
+            &[0x00, 0x67, 0xC0, 0xFF],
+            "dirty tab must display Win11 accent-blue unsaved dot indicator"
+        );
+
+        // Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Z roundtrip.
+        assert!(np.handle_key_down(0x41, true, false)); // Ctrl+A
+        assert!(np.handle_key_down(0x43, true, false)); // Ctrl+C
+        assert_eq!(np.clipboard, "Hi");
+        assert!(np.handle_key_down(0x58, true, false)); // Ctrl+X
+        assert_eq!(np.text(), "");
+        assert!(np.handle_key_down(0x56, true, false)); // Ctrl+V
+        assert_eq!(np.text(), "Hi");
+        assert!(np.handle_key_down(0x5A, true, false)); // Ctrl+Z
+        assert_eq!(np.text(), "");
+        assert!(np.handle_key_down(0x56, true, false)); // Ctrl+V back
+        assert_eq!(np.text(), "Hi");
+
+        // F5 inserts Time/Date and updates status bar Ln/Col.
+        assert!(np.handle_key_down(0x74, false, false)); // F5
+        assert!(np.text().starts_with("Hi"));
+        assert!(np.text().len() > 2, "F5 must insert time/date stamp");
+        let after_f5_frame = np.render_rgba32(640, 360);
+        assert_ne!(dirty_frame, after_f5_frame, "F5 timestamp must update RGBA32 frame");
+
+        // Word Wrap toggle changes layout and rendered frame on a long line.
+        np.open_document("wrap.txt", "0123456789 ".repeat(14));
+        let unwrapped_frame = np.render_rgba32(480, 240);
+        assert!(np.wm_command(IDM_WORDWRAP));
+        assert!(np.word_wrap);
+        let wrapped_frame = np.render_rgba32(480, 240);
+        assert_ne!(unwrapped_frame, wrapped_frame, "Word Wrap toggle must change rendered frame");
+
+        // Multi-tab '+' click, 'x' close click, and middle-click close.
+        let layout1 = compute_tab_bar_layout(np.tab_count(), 640);
+        let add_click = np.click_at(
+            layout1.add_rect.x + 6,
+            layout1.add_rect.y + 6,
+            640,
+            360,
+        );
+        assert_eq!(add_click, Some(NotepadHitTarget::NewTabButton));
+        assert_eq!(np.tab_count(), 2);
+
+        let layout2 = compute_tab_bar_layout(np.tab_count(), 640);
+        let add_click2 = np.click_at(
+            layout2.add_rect.x + 6,
+            layout2.add_rect.y + 6,
+            640,
+            360,
+        );
+        assert_eq!(add_click2, Some(NotepadHitTarget::NewTabButton));
+        assert_eq!(np.tab_count(), 3);
+
+        // Middle-click tab 1 closes it.
+        let layout3 = compute_tab_bar_layout(np.tab_count(), 640);
+        let mid = np.middle_click_at(
+            layout3.tabs[1].tab_rect.x + 20,
+            layout3.tabs[1].tab_rect.y + 10,
+            640,
+            360,
+        );
+        assert_eq!(mid, Some(NotepadHitTarget::Tab(1)));
+        assert_eq!(np.tab_count(), 2);
+
+        // Click 'x' close button on tab 1 closes it back to 1 tab.
+        let layout4 = compute_tab_bar_layout(np.tab_count(), 640);
+        let close_click = np.click_at(
+            layout4.tabs[1].close_rect.x + 4,
+            layout4.tabs[1].close_rect.y + 4,
+            640,
+            360,
+        );
+        assert_eq!(close_click, Some(NotepadHitTarget::TabClose(1)));
+        assert_eq!(np.tab_count(), 1);
     }
 }

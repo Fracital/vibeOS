@@ -1803,29 +1803,163 @@ impl Win7NotepadRecomp {
             .map(|a| a.cmd)
     }
 
+    /// Inserts a printable character at the current selection/caret.
+    pub fn handle_char(&mut self, ch: char) -> bool {
+        if ch.is_control() && ch != '\t' && ch != '\n' {
+            return false;
+        }
+        self.push_undo();
+        let mut s = [0u8; 4];
+        let ins = ch.encode_utf8(&mut s);
+        let start = self.sel_start.min(self.edit_hwnd.text.len());
+        let end = self.sel_end.min(self.edit_hwnd.text.len()).max(start);
+        self.edit_hwnd.text.replace_range(start..end, ins);
+        let pos = start + ins.len();
+        self.sel_start = pos;
+        self.sel_end = pos;
+        self.modified = true;
+        self.update_status_bar();
+        true
+    }
+
+    /// Handles Win32 virtual key presses (`VK_*`) with Ctrl/Shift modifiers.
+    pub fn handle_key_down(&mut self, vk: u16, ctrl: bool, _shift: bool) -> bool {
+        const VK_BACK: u16 = 0x08;
+        const VK_RETURN: u16 = 0x0D;
+        const VK_ESCAPE: u16 = 0x1B;
+        const VK_LEFT: u16 = 0x25;
+        const VK_RIGHT: u16 = 0x27;
+        const VK_DELETE: u16 = 0x2E;
+        const VK_F3: u16 = 0x72;
+        const VK_F5: u16 = 0x74;
+
+        if vk == VK_ESCAPE {
+            if self.active_dialog.is_some() {
+                self.close_dialog();
+                return true;
+            }
+            return false;
+        }
+        if ctrl {
+            return match vk {
+                0x41 => self.wm_command(IDM_SELECTALL),
+                0x43 => self.wm_command(IDM_COPY),
+                0x56 => self.wm_command(IDM_PASTE),
+                0x58 => self.wm_command(IDM_CUT),
+                0x5A => self.wm_command(IDM_UNDO),
+                0x46 => self.wm_command(IDM_FIND),
+                0x48 => self.wm_command(IDM_REPLACE),
+                0x47 => self.wm_command(IDM_GOTO),
+                0x4E => self.wm_command(IDM_NEW),
+                0x4F => self.wm_command(IDM_OPEN),
+                0x53 => self.wm_command(IDM_SAVE),
+                0x50 => self.wm_command(IDM_PRINT),
+                _ => false,
+            };
+        }
+        match vk {
+            VK_F5 => self.wm_command(IDM_TIMEDATE),
+            VK_F3 => self.wm_command(IDM_FINDNEXT),
+            VK_RETURN => {
+                self.push_undo();
+                let start = self.sel_start.min(self.edit_hwnd.text.len());
+                let end = self.sel_end.min(self.edit_hwnd.text.len()).max(start);
+                self.edit_hwnd.text.replace_range(start..end, "\r\n");
+                let pos = start + 2;
+                self.sel_start = pos;
+                self.sel_end = pos;
+                self.modified = true;
+                self.update_status_bar();
+                true
+            }
+            VK_BACK => {
+                if self.sel_start < self.sel_end {
+                    self.wm_command(IDM_DELETE)
+                } else if self.sel_start > 0 {
+                    self.push_undo();
+                    let cur = self.sel_start.min(self.edit_hwnd.text.len());
+                    let prev = self.edit_hwnd.text[..cur]
+                        .char_indices()
+                        .next_back()
+                        .map(|(i, _)| i)
+                        .unwrap_or(0);
+                    self.edit_hwnd.text.replace_range(prev..cur, "");
+                    self.sel_start = prev;
+                    self.sel_end = prev;
+                    self.modified = true;
+                    self.update_status_bar();
+                    true
+                } else {
+                    false
+                }
+            }
+            VK_DELETE => {
+                if self.sel_start < self.sel_end {
+                    self.wm_command(IDM_DELETE)
+                } else if self.sel_end < self.edit_hwnd.text.len() {
+                    self.push_undo();
+                    let cur = self.sel_end;
+                    let next = self.edit_hwnd.text[cur..]
+                        .chars()
+                        .next()
+                        .map(|c| cur + c.len_utf8())
+                        .unwrap_or(cur);
+                    self.edit_hwnd.text.replace_range(cur..next, "");
+                    self.modified = true;
+                    self.update_status_bar();
+                    true
+                } else {
+                    false
+                }
+            }
+            VK_LEFT => {
+                let prev = self.edit_hwnd.text[..self.sel_start.min(self.edit_hwnd.text.len())]
+                    .char_indices()
+                    .next_back()
+                    .map(|(i, _)| i)
+                    .unwrap_or(0);
+                self.set_selection(prev, prev);
+                true
+            }
+            VK_RIGHT => {
+                let cur = self.sel_end.min(self.edit_hwnd.text.len());
+                let next = self.edit_hwnd.text[cur..]
+                    .chars()
+                    .next()
+                    .map(|c| cur + c.len_utf8())
+                    .unwrap_or(cur);
+                self.set_selection(next, next);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Renders either the active modal dialog or the main Notepad client area to RGBA32.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
         if let Some(dlg) = &self.active_dialog {
             return dlg.render_rgba32(width, height, [0xF0, 0xF0, 0xF0, 0xFF]);
         }
-        let mut children = vec![self.edit_hwnd.clone()];
-        if self.statusbar_hwnd.visible {
-            children.push(self.statusbar_hwnd.clone());
-        }
-        let tree = RecompDialogTree {
-            dialog_res_id: 0,
-            root_hwnd: self.root_hwnd,
-            title: self.title.clone(),
-            client_size: PxRect {
-                x: 0,
-                y: 0,
-                w: width as i32,
-                h: height as i32,
+        super::render_classic_notepad_rgba32(
+            width,
+            height,
+            &super::ClassicNotepadVisuals {
+                menu_bg: [0xF0, 0xF4, 0xFA, 0xFF],
+                menu_border: [0xD6, 0xDE, 0xEB, 0xFF],
+                status_bg: [0xF0, 0xF0, 0xF0, 0xFF],
+                status_border: [0xD7, 0xD7, 0xD7, 0xFF],
+                sel_bg: [0x33, 0x99, 0xFF, 0xFF],
+                sel_fg: [0xFF, 0xFF, 0xFF, 0xFF],
+                text: &self.edit_hwnd.text,
+                sel_start: self.sel_start,
+                sel_end: self.sel_end,
+                word_wrap: self.word_wrap,
+                zoom_percent: 100,
+                status_visible: self.statusbar_hwnd.visible,
+                status_left: &self.statusbar_hwnd.text,
+                status_right_parts: &[],
             },
-            base_units: DialogBaseUnits::SEGOE_UI_9,
-            children,
-        };
-        tree.render_rgba32(width, height, [0xFF, 0xFF, 0xFF, 0xFF])
+        )
     }
 }
 
@@ -2001,5 +2135,47 @@ mod tests {
 
         let fb = np.render_rgba32(160, 96);
         assert_eq!(fb.len(), 160 * 96 * 4);
+    }
+
+    #[test]
+    fn win7_shortcuts_f5_wordwrap_statusbar_and_frame_diffs() {
+        let mut np = Win7NotepadRecomp::default();
+        assert!(np.wm_command(IDM_STATUSBAR));
+        assert!(np.statusbar_hwnd.visible);
+        let empty_frame = np.render_rgba32(480, 260);
+
+        for ch in "Win7".chars() {
+            assert!(np.handle_char(ch));
+        }
+        assert_eq!(np.text(), "Win7");
+        assert!(np.statusbar_hwnd.text.contains("Ln 1, Col 5"));
+        let typed_frame = np.render_rgba32(480, 260);
+        assert_ne!(empty_frame, typed_frame, "typing must update Win7 RGBA32 frame");
+
+        // Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Z
+        assert!(np.handle_key_down(0x41, true, false));
+        assert!(np.handle_key_down(0x43, true, false));
+        assert_eq!(np.clipboard, "Win7");
+        assert!(np.handle_key_down(0x58, true, false));
+        assert_eq!(np.text(), "");
+        assert!(np.handle_key_down(0x56, true, false));
+        assert_eq!(np.text(), "Win7");
+        assert!(np.handle_key_down(0x5A, true, false));
+        assert_eq!(np.text(), "");
+        assert!(np.handle_key_down(0x56, true, false));
+
+        // F5 Time/Date insert
+        assert!(np.handle_key_down(0x74, false, false));
+        assert!(np.text().len() > 4);
+        let f5_frame = np.render_rgba32(480, 260);
+        assert_ne!(typed_frame, f5_frame, "F5 Time/Date must update Win7 RGBA32 frame");
+
+        // Word Wrap toggle changes layout and frame on a long line
+        np.set_text("0123456789 ".repeat(14));
+        let unwrapped = np.render_rgba32(480, 260);
+        assert!(np.wm_command(IDM_WORDWRAP));
+        assert!(np.word_wrap);
+        let wrapped = np.render_rgba32(480, 260);
+        assert_ne!(unwrapped, wrapped, "Word Wrap toggle must change Win7 RGBA32 frame");
     }
 }

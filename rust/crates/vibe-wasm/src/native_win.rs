@@ -14206,7 +14206,8 @@ impl NativeWinWasm {
 			|| self.search_open
 			|| self.active_flyout != TrayFlyout::None
 			|| self.open_menubar.is_some()
-			|| (self.buttons & 1) != 0
+			|| self.alt_tab_state.is_some()
+			|| self.buttons != 0
 		{
 			return None;
 		}
@@ -16063,16 +16064,10 @@ impl NativeWinWasm {
 		if st.window_ids.is_empty() {
 			return;
 		}
-		let count = st.window_ids.len().min(8);
-		let slot_w = 56i32;
-		let pad = 16i32;
-		let box_w = (count as i32 * slot_w + pad * 2).max(200).min(self.width as i32 - 24);
-		let box_h = 104i32;
-		let bx = ((self.width as i32 - box_w) / 2).max(8);
-		let by = ((self.height as i32 - box_h) / 2).max(8);
-		let r = Rect::new(bx, by, box_w, box_h);
-
-		let is_classic = matches!(
+		let sel = st.selected_idx.min(st.window_ids.len() - 1);
+		let sw = self.width as i32;
+		let sh = self.height as i32;
+		let is_classic_or_xp = matches!(
 			self.edition,
 			WindowsEdition::Win31
 				| WindowsEdition::Win95
@@ -16080,70 +16075,274 @@ impl NativeWinWasm {
 				| WindowsEdition::WinMe
 				| WindowsEdition::WinNt4
 				| WindowsEdition::Win2000
+				| WindowsEdition::WinXp
 		);
-		let is_dark = matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11);
-		let (bg, border, fg, hi_border) = if is_classic {
-			(
-				Rgba8::new(0xD4, 0xD0, 0xC8, 0xFF),
-				Rgba8::new(0x40, 0x40, 0x40, 0xFF),
-				Rgba8::new(0x10, 0x10, 0x10, 0xFF),
-				Rgba8::new(0x0A, 0x24, 0x6A, 0xFF),
-			)
-		} else if is_dark {
-			(
-				Rgba8::new(0x20, 0x24, 0x2C, 0xEC),
-				Rgba8::new(0x52, 0x5A, 0x68, 0xFF),
-				Rgba8::new(0xF4, 0xF6, 0xFA, 0xFF),
-				Rgba8::new(0x38, 0x98, 0xFF, 0xFF),
-			)
-		} else {
-			(
-				Rgba8::new(0xEE, 0xF3, 0xFA, 0xF2),
-				Rgba8::new(0x70, 0x86, 0xA4, 0xFF),
-				Rgba8::new(0x10, 0x18, 0x24, 0xFF),
-				Rgba8::new(0x28, 0x68, 0xC4, 0xFF),
-			)
-		};
-		draw_soft_menu_shadow(&mut self.framebuffer, r, is_classic, self.height as i32);
-		if is_classic {
-			draw_classic_bevel_rect(&mut self.framebuffer, r, bg, false);
-		} else {
-			blend_fill_rect(&mut self.framebuffer, r, bg);
-			draw_rect_outline(&mut self.framebuffer, r, border);
-		}
-		let start_x = bx + (box_w - (count as i32) * slot_w) / 2;
-		let mut selected_title = String::new();
-		for (i, &wid) in st.window_ids.iter().take(count).enumerate() {
-			let sr = Rect::new(start_x + (i as i32) * slot_w + 4, by + 16, slot_w - 8, 44);
-			if i == st.selected_idx {
-				draw_rect_outline(&mut self.framebuffer, sr, hi_border);
-				draw_rect_outline(
-					&mut self.framebuffer,
-					Rect::new(sr.x + 1, sr.y + 1, sr.w - 2, sr.h - 2),
-					hi_border,
-				);
-			}
-			if let Some(w) = self.windows.iter().find(|w| w.id == wid) {
-				if i == st.selected_idx {
-					selected_title = w.title.clone();
+		if is_classic_or_xp {
+			let cols = st.window_ids.len().min(7) as i32;
+			let rows = ((st.window_ids.len() as i32) + cols - 1) / cols;
+			let cell = 44i32;
+			let pad = 14i32;
+			let box_w = (pad * 2 + cols * cell).max(200).min((sw - 16).max(64));
+			let box_h = (pad * 2 + rows * cell + 34).min((sh - 16).max(80));
+			let bx = ((sw - box_w) / 2).max(4);
+			let by = ((sh - box_h) / 2).max(4);
+			let r = Rect::new(bx, by, box_w, box_h);
+
+			let is_xp = self.edition == WindowsEdition::WinXp;
+			let face = if is_xp {
+				Rgba8::new(0xEC, 0xE9, 0xD8, 0xFF)
+			} else {
+				Rgba8::new(0xD4, 0xD0, 0xC8, 0xFF)
+			};
+			let hi_border = if is_xp {
+				Rgba8::new(0x31, 0x6A, 0xC5, 0xFF)
+			} else {
+				Rgba8::new(0x00, 0x00, 0x80, 0xFF)
+			};
+			let fg = Rgba8::new(0x00, 0x00, 0x00, 0xFF);
+
+			draw_soft_menu_shadow(&mut self.framebuffer, r, true, sh);
+			draw_classic_bevel_rect(&mut self.framebuffer, r, face, false);
+
+			let grid_w = cols * cell;
+			let start_x = bx + (box_w - grid_w) / 2;
+			let start_y = by + pad;
+			let mut selected_title = String::new();
+			for (i, &wid) in st.window_ids.iter().enumerate() {
+				let c = (i as i32) % cols;
+				let row = (i as i32) / cols;
+				let tile = Rect::new(start_x + c * cell + 2, start_y + row * cell + 2, cell - 4, cell - 4);
+				if tile.bottom() > by + box_h - 34 {
+					break;
 				}
+				if i == sel {
+					draw_rect_outline(&mut self.framebuffer, tile, hi_border);
+					draw_rect_outline(
+						&mut self.framebuffer,
+						Rect::new(tile.x + 1, tile.y + 1, tile.w - 2, tile.h - 2),
+						hi_border,
+					);
+				}
+				if let Some(w) = self.windows.iter().find(|w| w.id == wid) {
+					if i == sel {
+						selected_title = w.title.clone();
+					}
+					draw_app_icon_32(
+						&mut self.framebuffer,
+						tile.x + (tile.w - 32) / 2,
+						tile.y + (tile.h - 32) / 2,
+						w.app,
+						&self.real_icons,
+					);
+				}
+			}
+			let label_r = Rect::new(bx + 10, by + box_h - 32, (box_w - 20).max(20), 22);
+			draw_classic_bevel_rect(&mut self.framebuffer, label_r, face, true);
+			let title_shown = truncate_to_width(&selected_title, (label_r.w - 12).max(0));
+			draw_text(&mut self.framebuffer, label_r.x + 6, label_r.y + 5, &title_shown, fg);
+			return;
+		}
+
+		let is_aero = matches!(self.edition, WindowsEdition::WinVista | WindowsEdition::Win7);
+		let is_win11 = self.edition == WindowsEdition::Win11;
+		let visible = st.window_ids.len().min(6);
+		let card_w = if is_aero { 148 } else { 156 };
+		let card_h = if is_aero { 104 } else { 112 };
+		let gap = if is_aero { 12 } else { 14 };
+		let pad = if is_aero { 18 } else { 20 };
+		let header_h = if is_aero { 28 } else { 0 };
+		let box_w = (pad * 2 + visible as i32 * card_w + (visible as i32 - 1).max(0) * gap)
+			.max(200)
+			.min((sw - 16).max(160));
+		let box_h = (pad * 2 + header_h + card_h).min((sh - 16).max(120));
+		let bx = ((sw - box_w) / 2).max(4);
+		let by = ((sh - box_h) / 2).max(4);
+		let container = Rect::new(bx, by, box_w, box_h);
+
+		if is_aero {
+			let radii = SdfCornerRadii::uniform(7.0);
+			let sdf_r = SdfRect::new(container.x, container.y, container.w, container.h);
+			draw_soft_menu_shadow(&mut self.framebuffer, container, false, sh);
+			rounded_corners_sdf::fill_rounded_rect_sdf_rgba32(
+				&mut self.framebuffer.pixels,
+				self.framebuffer.width,
+				self.framebuffer.height,
+				sdf_r,
+				radii,
+				SdfRgba::new(0xC8, 0xDC, 0xF0, 0xDC),
+			);
+			blend_fill_rect(
+				&mut self.framebuffer,
+				Rect::new(container.x + 2, container.y + 2, (container.w - 4).max(0), (container.h / 3).max(1)),
+				Rgba8::new(0xFF, 0xFF, 0xFF, 0x38),
+			);
+			rounded_corners_sdf::stroke_rounded_rect_sdf_rgba32(
+				&mut self.framebuffer.pixels,
+				self.framebuffer.width,
+				self.framebuffer.height,
+				sdf_r,
+				radii,
+				1.0,
+				SdfRgba::new(0x1E, 0x3E, 0x62, 0xD8),
+			);
+			let inner_r = SdfRect::new(container.x + 1, container.y + 1, (container.w - 2).max(0), (container.h - 2).max(0));
+			rounded_corners_sdf::stroke_rounded_rect_sdf_rgba32(
+				&mut self.framebuffer.pixels,
+				self.framebuffer.width,
+				self.framebuffer.height,
+				inner_r,
+				SdfCornerRadii::uniform(6.0),
+				1.0,
+				SdfRgba::new(0xFF, 0xFF, 0xFF, 0xB8),
+			);
+			let selected_title = self
+				.windows
+				.iter()
+				.find(|w| w.id == st.window_ids[sel])
+				.map(|w| w.title.clone())
+				.unwrap_or_default();
+			let top_title = truncate_to_width(&selected_title, (container.w - 36).max(0));
+			draw_text(
+				&mut self.framebuffer,
+				container.x + 19,
+				container.y + 13,
+				&top_title,
+				Rgba8::new(0xFF, 0xFF, 0xFF, 0x90),
+			);
+			draw_text(
+				&mut self.framebuffer,
+				container.x + 18,
+				container.y + 12,
+				&top_title,
+				Rgba8::new(0x12, 0x20, 0x30, 0xFF),
+			);
+		} else if is_win11 {
+			let radii = SdfCornerRadii::uniform(10.0);
+			let sdf_r = SdfRect::new(container.x, container.y, container.w, container.h);
+			draw_soft_menu_shadow(&mut self.framebuffer, container, false, sh);
+			rounded_corners_sdf::fill_rounded_rect_sdf_rgba32(
+				&mut self.framebuffer.pixels,
+				self.framebuffer.width,
+				self.framebuffer.height,
+				sdf_r,
+				radii,
+				SdfRgba::new(0x20, 0x20, 0x24, 0xE8),
+			);
+			rounded_corners_sdf::stroke_rounded_rect_sdf_rgba32(
+				&mut self.framebuffer.pixels,
+				self.framebuffer.width,
+				self.framebuffer.height,
+				sdf_r,
+				radii,
+				1.0,
+				SdfRgba::new(0x45, 0x45, 0x45, 0xFF),
+			);
+		} else {
+			draw_soft_menu_shadow(&mut self.framebuffer, container, false, sh);
+			blend_fill_rect(&mut self.framebuffer, container, Rgba8::new(0x1E, 0x22, 0x2A, 0xE8));
+			draw_rect_outline(&mut self.framebuffer, container, Rgba8::new(0x45, 0x45, 0x45, 0xFF));
+		}
+
+		let row_y = container.y + pad + header_h;
+		let accent = if is_win11 {
+			Rgba8::new(0x60, 0xCD, 0xFF, 0xFF)
+		} else if is_aero {
+			Rgba8::new(0x3B, 0x93, 0xE8, 0xFF)
+		} else {
+			Rgba8::new(0x00, 0x78, 0xD7, 0xFF)
+		};
+
+		for (i, &wid) in st.window_ids.iter().take(visible).enumerate() {
+			let cx = container.x + pad + (i as i32) * (card_w + gap);
+			if cx + card_w > container.right() - 4 {
+				break;
+			}
+			let card = Rect::new(cx, row_y, card_w, card_h);
+			if i == sel {
+				let outer = Rect::new(card.x - 2, card.y - 2, card.w + 4, card.h + 4);
+				if is_aero {
+					blend_fill_rect(&mut self.framebuffer, outer, Rgba8::new(0x8E, 0xCA, 0xFF, 0x88));
+					draw_rect_outline(&mut self.framebuffer, outer, Rgba8::new(0xFF, 0xFF, 0xFF, 0xE8));
+					draw_rect_outline(
+						&mut self.framebuffer,
+						Rect::new(outer.x + 1, outer.y + 1, outer.w - 2, outer.h - 2),
+						accent,
+					);
+				} else {
+					draw_rect_outline(&mut self.framebuffer, outer, accent);
+					draw_rect_outline(
+						&mut self.framebuffer,
+						Rect::new(outer.x + 1, outer.y + 1, outer.w - 2, outer.h - 2),
+						accent,
+					);
+				}
+			}
+
+			let card_bg = if is_aero {
+				Rgba8::new(0xF6, 0xFA, 0xFF, 0xF4)
+			} else {
+				Rgba8::new(0x2B, 0x2F, 0x38, 0xF2)
+			};
+			let card_border = if is_aero {
+				Rgba8::new(0x68, 0x84, 0xA4, 0xD8)
+			} else {
+				Rgba8::new(0x45, 0x4A, 0x54, 0xFF)
+			};
+			blend_fill_rect(&mut self.framebuffer, card, card_bg);
+			draw_rect_outline(&mut self.framebuffer, card, card_border);
+
+			if let Some(w) = self.windows.iter().find(|w| w.id == wid) {
+				let title_fg = if is_aero {
+					Rgba8::new(0x14, 0x20, 0x30, 0xFF)
+				} else {
+					Rgba8::new(0xF4, 0xF6, 0xFA, 0xFF)
+				};
 				draw_app_icon_16(
 					&mut self.framebuffer,
-					sr.x + (sr.w - 16) / 2,
-					sr.y + (sr.h - 16) / 2,
+					card.x + 6,
+					card.y + 5,
 					w.app,
 					&self.real_icons,
 				);
+				let lbl = truncate_to_width(&w.title, (card.w - 30).max(0));
+				draw_text(&mut self.framebuffer, card.x + 26, card.y + 7, &lbl, title_fg);
+
+				// Mini window preview body inside card.
+				let prev = Rect::new(card.x + 6, card.y + 24, (card.w - 12).max(8), (card.h - 30).max(8));
+				let (prev_bg, prev_bar, prev_line) = match w.app {
+					WasmAppKind::CmdPrompt => (
+						Rgba8::new(0x0C, 0x0C, 0x0C, 0xFF),
+						Rgba8::new(0x20, 0x24, 0x2C, 0xFF),
+						Rgba8::new(0xCC, 0xCC, 0xCC, 0xFF),
+					),
+					WasmAppKind::PowerShell => (
+						Rgba8::new(0x01, 0x24, 0x56, 0xFF),
+						Rgba8::new(0x1A, 0x4C, 0x8A, 0xFF),
+						Rgba8::new(0xDC, 0xEC, 0xFF, 0xFF),
+					),
+					WasmAppKind::TaskManager => (
+						Rgba8::new(0x10, 0x1E, 0x16, 0xFF),
+						Rgba8::new(0x24, 0x42, 0x30, 0xFF),
+						Rgba8::new(0x20, 0xD8, 0x60, 0xFF),
+					),
+					_ => (
+						Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF),
+						Rgba8::new(0xDC, 0xE6, 0xF4, 0xFF),
+						Rgba8::new(0x98, 0xA8, 0xBC, 0xFF),
+					),
+				};
+				self.framebuffer.fill_rect(prev, prev_bg);
+				self.framebuffer.fill_rect(Rect::new(prev.x, prev.y, prev.w, 10.min(prev.h)), prev_bar);
+				if prev.h > 26 {
+					self.framebuffer.fill_rect(Rect::new(prev.x + 6, prev.y + 16, (prev.w - 18).max(4), 2), prev_line);
+					self.framebuffer.fill_rect(Rect::new(prev.x + 6, prev.y + 22, (prev.w - 28).max(4), 2), prev_line);
+				}
+				if prev.h > 34 {
+					self.framebuffer.fill_rect(Rect::new(prev.x + 6, prev.y + 28, (prev.w - 22).max(4), 2), prev_line);
+				}
+				draw_rect_outline(&mut self.framebuffer, prev, card_border);
 			}
 		}
-		let label_r = Rect::new(bx + 12, by + box_h - 32, box_w - 24, 22);
-		if is_classic {
-			draw_classic_bevel_rect(&mut self.framebuffer, label_r, bg, true);
-		} else {
-			draw_rect_outline(&mut self.framebuffer, label_r, border);
-		}
-		let title_shown = truncate_to_width(&selected_title, label_r.w - 12);
-		draw_text(&mut self.framebuffer, label_r.x + 6, label_r.y + 5, &title_shown, fg);
 	}
 
 	fn draw_shutdown_dialog(&mut self) {
@@ -17705,6 +17904,29 @@ fn draw_menubar_dropdown(
 	pointer: (i32, i32),
 ) {
 	draw_menu_panel(surf, r, items, edition, selected_item, None, pointer, true);
+}
+
+/// Crisp 32x32 app icon for Classic/XP Alt+Tab switcher grid.
+fn draw_app_icon_32(
+	surf: &mut Surface,
+	x: i32,
+	y: i32,
+	app: WasmAppKind,
+	real_icons: &HashMap<u32, (u32, u32, Vec<u8>)>,
+) {
+	if try_blit_app_icon(surf, real_icons, app, Rect::new(x, y, 32, 32)) {
+		return;
+	}
+	let mut tmp = Surface::new(16, 16, Rgba8::new(0, 0, 0, 0));
+	draw_app_icon_16(&mut tmp, 0, 0, app, real_icons);
+	for sy in 0..16i32 {
+		for sx in 0..16i32 {
+			let c = tmp.get_pixel(sx, sy);
+			if c.a > 0 {
+				surf.fill_rect(Rect::new(x + sx * 2, y + sy * 2, 2, 2), c);
+			}
+		}
+	}
 }
 
 /// Crisp 16x16 app icon for window titlebars across all Windows editions.
@@ -21962,25 +22184,36 @@ fn scancode_to_ascii(code: u8, shift: bool) -> Option<char> {
 	Some(if shift { pair.1 } else { pair.0 })
 }
 
+fn compute_tooltip_rect(sw: i32, sh: i32, anchor: Rect, text: &str) -> Rect {
+	let pad_x = 6;
+	let pad_y = 4;
+	let tw = measure_text(text);
+	let margin_x = if sw >= 16 { 4 } else { 0 };
+	let margin_y = if sh >= 16 { 4 } else { 0 };
+	let max_w = (sw - margin_x * 2).max(1);
+	let max_h = (sh - margin_y * 2).max(1);
+	let box_w = (tw + pad_x * 2).max(28).min(max_w);
+	let box_h = (12 + pad_y * 2).min(max_h);
+	let max_bx = (sw - box_w - margin_x).max(margin_x);
+	let bx = (anchor.x + (anchor.w - box_w) / 2).clamp(margin_x, max_bx);
+	let max_by = (sh - box_h - margin_y).max(margin_y);
+	let above_y = anchor.y - box_h - 6;
+	let by = if above_y >= margin_y && above_y + box_h <= sh - margin_y {
+		above_y
+	} else {
+		(anchor.y + anchor.h + 6).clamp(margin_y, max_by)
+	};
+	Rect::new(bx, by, box_w, box_h)
+}
+
 fn draw_tooltip(surf: &mut Surface, anchor: Rect, text: &str, edition: WindowsEdition) {
 	if text.is_empty() {
 		return;
 	}
 	let pad_x = 6;
 	let pad_y = 4;
-	let tw = measure_text(text);
-	let box_w = (tw + pad_x * 2).max(28);
-	let box_h = 12 + pad_y * 2;
-	let sw = surf.width as i32;
-	let sh = surf.height as i32;
-	let bx = (anchor.x + (anchor.w - box_w) / 2).clamp(4, (sw - box_w - 4).max(4));
-	let above_y = anchor.y - box_h - 6;
-	let by = if above_y >= 4 {
-		above_y
-	} else {
-		(anchor.y + anchor.h + 6).min((sh - box_h - 4).max(4))
-	};
-	let r = Rect::new(bx, by, box_w, box_h);
+	let r = compute_tooltip_rect(surf.width as i32, surf.height as i32, anchor, text);
+	let shown = truncate_to_width(text, (r.w - pad_x * 2).max(0));
 
 	match edition {
 		WindowsEdition::WinVista | WindowsEdition::Win7 => {
@@ -21991,25 +22224,15 @@ fn draw_tooltip(surf: &mut Surface, anchor: Rect, text: &str, edition: WindowsEd
 				surf.fill_rect(Rect::new(r.x, r.y + row, r.w, 1), top.lerp(bot, t));
 			}
 			draw_rect_outline(surf, r, Rgba8::new(0x76, 0x76, 0x76, 0xFF));
-			draw_text(surf, r.x + pad_x, r.y + pad_y, text, Rgba8::new(0x4C, 0x4C, 0x4C, 0xFF));
+			draw_text(surf, r.x + pad_x, r.y + pad_y, &shown, Rgba8::new(0x4C, 0x4C, 0x4C, 0xFF));
 		}
 		WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win10 => {
 			surf.fill_rect(r, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
 			draw_rect_outline(surf, r, Rgba8::new(0xCC, 0xCC, 0xCC, 0xFF));
-			draw_text(surf, r.x + pad_x, r.y + pad_y, text, Rgba8::new(0x18, 0x18, 0x18, 0xFF));
+			draw_text(surf, r.x + pad_x, r.y + pad_y, &shown, Rgba8::new(0x18, 0x18, 0x18, 0xFF));
 		}
 		WindowsEdition::Win11 => {
 			let radii = SdfCornerRadii::uniform(4.0);
-			// Subtle soft drop shadow beneath Win 11 rounded tooltip (no dark double border).
-			let shadow_r = SdfRect::new(r.x + 1, r.y + 2, r.w, r.h);
-			rounded_corners_sdf::fill_rounded_rect_sdf_rgba32(
-				&mut surf.pixels,
-				surf.width,
-				surf.height,
-				shadow_r,
-				radii,
-				SdfRgba::new(0x00, 0x00, 0x00, 0x1C),
-			);
 			let sdf_r = SdfRect::new(r.x, r.y, r.w, r.h);
 			rounded_corners_sdf::fill_rounded_rect_sdf_rgba32(
 				&mut surf.pixels,
@@ -22026,14 +22249,14 @@ fn draw_tooltip(surf: &mut Surface, anchor: Rect, text: &str, edition: WindowsEd
 				sdf_r,
 				radii,
 				1.0,
-				SdfRgba::new(0xE5, 0xE5, 0xE5, 0xFF),
+				SdfRgba::new(0xCC, 0xCC, 0xCC, 0xFF),
 			);
-			draw_text(surf, r.x + pad_x, r.y + pad_y, text, Rgba8::new(0x1A, 0x1A, 0x1A, 0xFF));
+			draw_text(surf, r.x + pad_x, r.y + pad_y, &shown, Rgba8::new(0x1A, 0x1A, 0x1A, 0xFF));
 		}
 		_ => {
 			surf.fill_rect(r, Rgba8::new(0xFF, 0xFF, 0xE1, 0xFF));
 			draw_rect_outline(surf, r, Rgba8::new(0x00, 0x00, 0x00, 0xFF));
-			draw_text(surf, r.x + pad_x, r.y + pad_y, text, Rgba8::new(0x00, 0x00, 0x00, 0xFF));
+			draw_text(surf, r.x + pad_x, r.y + pad_y, &shown, Rgba8::new(0x00, 0x00, 0x00, 0xFF));
 		}
 	}
 }
@@ -27587,5 +27810,154 @@ mod tests {
 		let (l1, l2) = wrap_icon_label("My Documents", 76);
 		assert_eq!(l1, "My Documents");
 		assert!(l2.is_none());
+	}
+
+	#[test]
+	fn tooltip_single_1px_border_click_hide_and_viewport_clamp() {
+		// 1. Click immediately hides an active tooltip.
+		let mut host = NativeWinWasm::new(WindowsEdition::Win7, 1024, 768);
+		let tb_h = taskbar_height_for(WindowsEdition::Win7);
+		let tb_y = 768 - tb_h;
+		host.handle_mouse(24, tb_y + 16, 0);
+		host.tick(f64::from(TOOLTIP_INITIAL_DELAY_MS) + 10.0);
+		assert!(host.is_tooltip_visible());
+		host.handle_mouse(24, tb_y + 16, 1);
+		assert!(!host.is_tooltip_visible(), "clicking must immediately hide tooltip");
+
+		// 2. Single 1px border verification across Classic, XP, Win7 Aero, Win10, Win11.
+		let cases: &[(WindowsEdition, Rgba8, Rgba8, Rgba8)] = &[
+			(WindowsEdition::Win95, Rgba8::new(0x00, 0x00, 0x00, 0xFF), Rgba8::new(0xFF, 0xFF, 0xE1, 0xFF), Rgba8::new(0xFF, 0xFF, 0xE1, 0xFF)),
+			(WindowsEdition::WinXp, Rgba8::new(0x00, 0x00, 0x00, 0xFF), Rgba8::new(0xFF, 0xFF, 0xE1, 0xFF), Rgba8::new(0xFF, 0xFF, 0xE1, 0xFF)),
+			(WindowsEdition::Win7, Rgba8::new(0x76, 0x76, 0x76, 0xFF), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF), Rgba8::new(0xE4, 0xE5, 0xF0, 0xFF)),
+			(WindowsEdition::Win10, Rgba8::new(0xCC, 0xCC, 0xCC, 0xFF), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF)),
+			(WindowsEdition::Win11, Rgba8::new(0xCC, 0xCC, 0xCC, 0xFF), Rgba8::new(0xF9, 0xF9, 0xF9, 0xFF), Rgba8::new(0xF9, 0xF9, 0xF9, 0xFF)),
+		];
+		for &(ed, exp_border, exp_top_fill, exp_bot_fill) in cases {
+			let bg = Rgba8::new(0x20, 0x60, 0xA0, 0xFF);
+			let mut surf = Surface::new(260, 100, bg);
+			let anchor = Rect::new(80, 60, 40, 24);
+			let r = compute_tooltip_rect(260, 100, anchor, "Start");
+			draw_tooltip(&mut surf, anchor, "Start", ed);
+
+			let mid_x = r.x + r.w / 2;
+			let mid_y = r.y + r.h / 2;
+			assert_eq!(surf.get_pixel(mid_x, r.y - 1), bg, "{ed:?}: no outer border above top edge");
+			assert_eq!(surf.get_pixel(mid_x, r.y), exp_border, "{ed:?}: top 1px border mismatch");
+			let inner_top = surf.get_pixel(mid_x, r.y + 1);
+			assert_ne!(inner_top, exp_border, "{ed:?}: must not have double top border");
+			assert!(
+				(inner_top.r as i32 - exp_top_fill.r as i32).abs() <= 4
+					&& (inner_top.g as i32 - exp_top_fill.g as i32).abs() <= 4
+					&& (inner_top.b as i32 - exp_top_fill.b as i32).abs() <= 4,
+				"{ed:?}: inner top pixel {:?} should match fill {:?}",
+				inner_top,
+				exp_top_fill
+			);
+
+			assert_eq!(surf.get_pixel(mid_x, r.bottom()), bg, "{ed:?}: no outer border below bottom edge");
+			assert_eq!(surf.get_pixel(mid_x, r.bottom() - 1), exp_border, "{ed:?}: bottom 1px border mismatch");
+			let inner_bot = surf.get_pixel(mid_x, r.bottom() - 2);
+			assert_ne!(inner_bot, exp_border, "{ed:?}: must not have double bottom border");
+			assert!(
+				(inner_bot.r as i32 - exp_bot_fill.r as i32).abs() <= 6
+					&& (inner_bot.g as i32 - exp_bot_fill.g as i32).abs() <= 6
+					&& (inner_bot.b as i32 - exp_bot_fill.b as i32).abs() <= 6,
+				"{ed:?}: inner bottom pixel {:?} should match fill {:?}",
+				inner_bot,
+				exp_bot_fill
+			);
+
+			assert_eq!(surf.get_pixel(r.x - 1, mid_y), bg, "{ed:?}: no outer border left of left edge");
+			assert_eq!(surf.get_pixel(r.x, mid_y), exp_border, "{ed:?}: left 1px border mismatch");
+			assert_ne!(surf.get_pixel(r.x + 1, mid_y), exp_border, "{ed:?}: must not have double left border");
+
+			assert_eq!(surf.get_pixel(r.right(), mid_y), bg, "{ed:?}: no outer border right of right edge");
+			assert_eq!(surf.get_pixel(r.right() - 1, mid_y), exp_border, "{ed:?}: right 1px border mismatch");
+			assert_ne!(surf.get_pixel(r.right() - 2, mid_y), exp_border, "{ed:?}: must not have double right border");
+		}
+
+		// 3. Strict viewport clamping on narrow viewports and bottom/right edges.
+		let long_tip = "A very long tooltip label that exceeds narrow viewport bounds";
+		for anchor in [
+			Rect::new(150, 90, 20, 20),
+			Rect::new(0, 0, 20, 20),
+			Rect::new(140, 2, 20, 12),
+			Rect::new(158, 98, 10, 10),
+		] {
+			let r = compute_tooltip_rect(160, 100, anchor, long_tip);
+			assert!(r.x >= 0 && r.y >= 0, "tooltip must not clip top/left: {:?}", r);
+			assert!(
+				r.right() <= 160 && r.bottom() <= 100,
+				"tooltip must clamp strictly inside 160x100 viewport: {:?}",
+				r
+			);
+		}
+	}
+
+	#[test]
+	fn alt_tab_switcher_renders_classic_xp_aero_and_fluent() {
+		for ed in [
+			WindowsEdition::Win95,
+			WindowsEdition::WinXp,
+			WindowsEdition::Win7,
+			WindowsEdition::Win10,
+			WindowsEdition::Win11,
+		] {
+			let mut host = NativeWinWasm::new(ed, 1024, 768);
+			host.open_app_window(WasmAppKind::Notepad);
+			host.open_app_window(WasmAppKind::Calculator);
+			host.render_internal();
+			let before = host.framebuffer.pixels.clone();
+
+			host.handle_key(0x38, true); // Alt down
+			host.handle_key(0x0F, true); // Tab down
+			assert!(host.alt_tab_state.is_some(), "{ed:?}: Alt+Tab must open switcher");
+			host.render_internal();
+			assert_ne!(before, host.framebuffer.pixels, "{ed:?}: Alt+Tab overlay must render");
+
+			// Verify Classic (#D4D0C8) and XP (#ECE9D8) dialog face + 2px selection border.
+			if matches!(ed, WindowsEdition::Win95 | WindowsEdition::WinXp) {
+				let exp_face = if ed == WindowsEdition::WinXp {
+					Rgba8::new(0xEC, 0xE9, 0xD8, 0xFF)
+				} else {
+					Rgba8::new(0xD4, 0xD0, 0xC8, 0xFF)
+				};
+				let exp_sel = if ed == WindowsEdition::WinXp {
+					Rgba8::new(0x31, 0x6A, 0xC5, 0xFF)
+				} else {
+					Rgba8::new(0x00, 0x00, 0x80, 0xFF)
+				};
+				let mut saw_face = 0usize;
+				let mut saw_sel = 0usize;
+				for y in 300..470 {
+					for x in 380..644 {
+						let p = host.framebuffer.get_pixel(x, y);
+						if p == exp_face {
+							saw_face += 1;
+						}
+						if p == exp_sel {
+							saw_sel += 1;
+						}
+					}
+				}
+				assert!(saw_face > 500, "{ed:?}: expected dialog face {:?}, saw {saw_face}", exp_face);
+				assert!(saw_sel > 100, "{ed:?}: expected 2px selection box {:?}, saw {saw_sel}", exp_sel);
+			} else {
+				// Win7 Aero / Win10-11 Fluent: verify centered preview cards overlay paints broadly.
+				let mut changed = 0usize;
+				for y in 310..460 {
+					for x in 320..704 {
+						let idx = (y as usize * 1024 + x as usize) * 4;
+						if before[idx..idx + 4] != host.framebuffer.pixels[idx..idx + 4] {
+							changed += 1;
+						}
+					}
+				}
+				assert!(changed > 5000, "{ed:?}: expected Aero/Fluent preview card overlay, changed={changed}");
+			}
+
+			host.handle_key(0x38, false); // Alt up dismisses switcher
+			assert!(host.alt_tab_state.is_none());
+		}
 	}
 }

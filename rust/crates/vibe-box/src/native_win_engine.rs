@@ -7663,7 +7663,11 @@ impl NativeWinEngine {
         self.has_ticked = true;
         let prev_hover = self.hover_elapsed_ms;
         let autopop_ms = self.tooltip_delay_ms + 5000.0;
-        self.hover_elapsed_ms = (self.hover_elapsed_ms + dt_ms.max(0.0)).min(autopop_ms + 1000.0);
+        if self.prev_buttons != 0 {
+            self.hover_elapsed_ms = 0.0;
+        } else {
+            self.hover_elapsed_ms = (self.hover_elapsed_ms + dt_ms.max(0.0)).min(autopop_ms + 1000.0);
+        }
         let mut active = self.hover_transitions.tick(dt_ms);
         if self.aero_snap_state.visible && self.aero_snap_state.progress < 1.0 {
             self.aero_snap_state.tick_preview(dt_ms);
@@ -24296,6 +24300,69 @@ impl NativeWinEngine {
         }
     }
 
+    fn compute_hover_tooltip_rect(&self, mx: i32, my: i32, text: &str) -> DwmRect {
+        let font = edition_ui_regular(self.edition);
+        let px = edition_ui_px(self.edition);
+        let (tw, _, _) = measure_text_ft(font, px, text);
+        let vp_w = self.width as i32;
+        let vp_h = self.height as i32;
+        let margin_x = if vp_w >= 8 { 2 } else { 0 };
+        let margin_y = if vp_h >= 8 { 2 } else { 0 };
+        let max_w = (vp_w - margin_x * 2).max(1);
+        let max_h = (vp_h - margin_y * 2).max(1);
+        let tip_w = (tw.round() as i32 + 12).max(40).min(max_w);
+        let tip_h = 20.min(max_h);
+        let max_tx = (vp_w - tip_w - margin_x).max(margin_x);
+        let tx = (mx + 10).clamp(margin_x, max_tx);
+        let raw_ty = if my >= vp_h - self.taskbar_height().max(28) - 8 {
+            vp_h - self.taskbar_height() - tip_h - 4
+        } else {
+            my + 20
+        };
+        let max_ty = (vp_h - tip_h - margin_y).max(margin_y);
+        let ty = raw_ty.clamp(margin_y, max_ty);
+        DwmRect::new(tx, ty, tip_w, tip_h)
+    }
+
+    fn draw_hover_tooltip_box(&self, surf: &mut Surface, r: DwmRect, text: &str) {
+        let font = edition_ui_regular(self.edition);
+        let px = edition_ui_px(self.edition);
+        match self.edition {
+            WindowsEdition::Win7 | WindowsEdition::WinVista => {
+                let stops = [
+                    (0.0, Rgba8::new(255, 255, 255, 255)),
+                    (1.0, Rgba8::new(228, 229, 240, 255)),
+                ];
+                fill_rounded_multistop_vgrad_aa(surf, r, 2.0, 2.0, 2.0, 2.0, &stops);
+                stroke_rounded_rect_aa(surf, r, 2.0, 2.0, 2.0, 2.0, Rgba8::new(0x76, 0x76, 0x76, 255));
+                draw_text_ft(surf, r.x + 6, center_text_y(r, font, px), font, px, text, Rgba8::new(40, 40, 40, 255), r.right() - 4);
+            }
+            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win11 => {
+                let is_win11 = self.edition == WindowsEdition::Win11;
+                let rad = if is_win11 { 4.0 } else { 0.0 };
+                let fill = if is_win11 {
+                    Rgba8::new(0xF9, 0xF9, 0xF9, 255)
+                } else {
+                    Rgba8::new(0xFF, 0xFF, 0xFF, 255)
+                };
+                let border = Rgba8::new(0xCC, 0xCC, 0xCC, 255);
+                fill_rounded_rect_aa(surf, r, rad, rad, rad, rad, fill);
+                if rad > 0.0 {
+                    stroke_rounded_rect_aa(surf, r, rad, rad, rad, rad, border);
+                } else {
+                    stroke_rect(surf, r, border);
+                }
+                draw_text_ft(surf, r.x + 6, center_text_y(r, font, px), font, px, text, Rgba8::new(24, 24, 24, 255), r.right() - 4);
+            }
+            _ => {
+                // Authentic Classic / Win2k / XP pale yellow #FFFFE1 tooltip with single crisp 1px #000000 border.
+                surf.fill_rect(r, Rgba8::new(255, 255, 225, 255));
+                stroke_rect(surf, r, Rgba8::new(0, 0, 0, 255));
+                draw_text_ft(surf, r.x + 6, center_text_y(r, font, px), font, px, text, Rgba8::new(0, 0, 0, 255), r.right() - 4);
+            }
+        }
+    }
+
     fn draw_hover_tooltip(&self, surf: &mut Surface) {
         // Enforce Win32 TTDT_INITIAL (650ms) and TTDT_AUTOPOP (5000ms) in live ticked sessions while
         // still allowing immediate single-frame programmatic hover tests when tick() has not run.
@@ -24305,7 +24372,8 @@ impl NativeWinEngine {
         {
             return;
         }
-        if self.is_start_menu_open()
+        if self.prev_buttons != 0
+            || self.is_start_menu_open()
             || self.search_open
             || self.popup_menu.is_some()
             || self.drag_win.is_some()
@@ -24353,45 +24421,8 @@ impl NativeWinEngine {
         let Some(text) = tip else {
             return;
         };
-        let font = edition_ui_regular(self.edition);
-        let px = edition_ui_px(self.edition);
-        let (tw, _, _) = measure_text_ft(font, px, &text);
-        let tip_w = (tw.round() as i32 + 12).max(40);
-        let tip_h = 20;
-        let tx = (mx + 10).min((self.width as i32 - tip_w - 4).max(2)).max(2);
-        let ty = if my >= self.height as i32 - self.taskbar_height().max(28) - 8 {
-            (self.height as i32 - self.taskbar_height() - tip_h - 4).max(2)
-        } else {
-            (my + 20).min((self.height as i32 - tip_h - 4).max(2))
-        };
-        let r = DwmRect::new(tx, ty, tip_w, tip_h);
-        match self.edition {
-            WindowsEdition::Win7 | WindowsEdition::WinVista => {
-                let stops = [
-                    (0.0, Rgba8::new(255, 255, 255, 255)),
-                    (1.0, Rgba8::new(228, 229, 240, 255)),
-                ];
-                fill_rounded_multistop_vgrad_aa(surf, r, 2.0, 2.0, 2.0, 2.0, &stops);
-                stroke_rounded_rect_aa(surf, r, 2.0, 2.0, 2.0, 2.0, Rgba8::new(118, 118, 118, 255));
-                draw_text_ft(surf, r.x + 6, center_text_y(r, font, px), font, px, &text, Rgba8::new(40, 40, 40, 255), r.right() - 4);
-            }
-            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win11 => {
-                let rad = if self.edition == WindowsEdition::Win11 { 4.0 } else { 0.0 };
-                fill_rounded_rect_aa(surf, r, rad, rad, rad, rad, Rgba8::new(255, 255, 255, 255));
-                if rad > 0.0 {
-                    stroke_rounded_rect_aa(surf, r, rad, rad, rad, rad, Rgba8::new(186, 186, 186, 255));
-                } else {
-                    stroke_rect(surf, r, Rgba8::new(186, 186, 186, 255));
-                }
-                draw_text_ft(surf, r.x + 6, center_text_y(r, font, px), font, px, &text, Rgba8::new(24, 24, 24, 255), r.right() - 4);
-            }
-            _ => {
-                // Authentic Classic / Win2k / XP pale yellow #FFFFE1 tooltip with single crisp 1px #000000 border
-                surf.fill_rect(r, Rgba8::new(255, 255, 225, 255));
-                stroke_rect(surf, r, Rgba8::new(0, 0, 0, 255));
-                draw_text_ft(surf, r.x + 6, center_text_y(r, font, px), font, px, &text, Rgba8::new(0, 0, 0, 255), r.right() - 4);
-            }
-        }
+        let r = self.compute_hover_tooltip_rect(mx, my, &text);
+        self.draw_hover_tooltip_box(surf, r, &text);
     }
 
     fn draw_cursor(&self, surf: &mut Surface) {
@@ -26209,7 +26240,9 @@ impl Engine for NativeWinEngine {
                 WindowsEdition::Win11 => WIN11_ACCENT_BLUE,
                 WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => WIN10_ACCENT_BLUE,
                 WindowsEdition::Win7 | WindowsEdition::WinVista => WIN7_AERO_BLUE,
-                _ => Rgba8::new(0, 84, 227, 255),
+                WindowsEdition::WinXp => Rgba8::new(0x31, 0x6A, 0xC5, 255),
+                WindowsEdition::Win2000 | WindowsEdition::WinMe => Rgba8::new(0x0A, 0x24, 0x6A, 255),
+                _ => Rgba8::new(0x00, 0x00, 0x80, 255),
             };
             let items: Vec<AltTabItem> = self
                 .windows
@@ -33221,5 +33254,163 @@ mod tests {
         // Desktop backdrop outside Program Manager is classic Win 3.1 #C0C0C0.
         let bg = px[(16 * w + (w - 16)) as usize].to_le_bytes();
         assert_eq!((bg[0], bg[1], bg[2]), (192, 192, 192));
+    }
+
+    #[test]
+    fn tooltip_single_1px_border_delay_hide_and_viewport_clamp() {
+        // 1. Verify >= 500ms initial hover delay and immediate hide on click and mousemove off target.
+        let mut eng = NativeWinEngine::from_preset("win95", "");
+        assert!(eng.tooltip_delay_ms >= 500.0);
+        let sr = eng.start_button_rect();
+        let sx = sr.x + sr.w / 2;
+        let sy = sr.y + sr.h / 2;
+        eng.mouse_abs(sx, sy, 0);
+        eng.tick(100.0);
+        let mut base = Vec::new();
+        eng.render(&mut base);
+
+        eng.tick(399.0); // 499ms total: still below >= 500ms threshold
+        let mut before_delay = Vec::new();
+        eng.render(&mut before_delay);
+        assert_eq!(base, before_delay, "tooltip must remain hidden before initial delay");
+
+        eng.tick(200.0); // 699ms total: past 650ms TTDT_INITIAL
+        let mut shown = Vec::new();
+        eng.render(&mut shown);
+        assert_ne!(base, shown, "tooltip must render after initial hover delay");
+
+        // Immediate hide when pressing mouse button (click).
+        eng.mouse_abs(sx, sy, 1);
+        let mut on_click = Vec::new();
+        eng.render(&mut on_click);
+        assert_ne!(shown, on_click, "tooltip must hide immediately on click");
+
+        // Dismiss the Start menu opened by the click above, then re-hover Start to show tooltip.
+        eng.mouse_abs(500, 300, 0);
+        eng.mouse_abs(500, 300, 1);
+        eng.mouse_abs(500, 300, 0);
+        eng.mouse_abs(sx, sy, 0);
+        eng.tick(700.0);
+        let mut shown_again = Vec::new();
+        eng.render(&mut shown_again);
+        assert_ne!(base, shown_again);
+
+        eng.mouse_abs(500, 300, 0);
+        let mut moved_off = Vec::new();
+        eng.render(&mut moved_off);
+        let tip_r = eng.compute_hover_tooltip_rect(sx, sy, "Click here to begin");
+        let tip_idx = ((tip_r.y + 1) as usize) * (eng.width as usize) + (tip_r.x + 1) as usize;
+        assert_ne!(shown_again[tip_idx], moved_off[tip_idx], "tooltip must hide immediately on mousemove off target");
+
+        // 2. Pixel-level single 1px border verification across Classic, XP, Win7 Aero, Win10, Win11.
+        let cases: &[(&str, Rgba8, Rgba8, Rgba8)] = &[
+            ("win95", Rgba8::new(0x00, 0x00, 0x00, 255), Rgba8::new(0xFF, 0xFF, 0xE1, 255), Rgba8::new(0xFF, 0xFF, 0xE1, 255)),
+            ("winxp", Rgba8::new(0x00, 0x00, 0x00, 255), Rgba8::new(0xFF, 0xFF, 0xE1, 255), Rgba8::new(0xFF, 0xFF, 0xE1, 255)),
+            ("win7", Rgba8::new(0x76, 0x76, 0x76, 255), Rgba8::new(0xFF, 0xFF, 0xFF, 255), Rgba8::new(0xE4, 0xE5, 0xF0, 255)),
+            ("win10", Rgba8::new(0xCC, 0xCC, 0xCC, 255), Rgba8::new(0xFF, 0xFF, 0xFF, 255), Rgba8::new(0xFF, 0xFF, 0xFF, 255)),
+            ("win11", Rgba8::new(0xCC, 0xCC, 0xCC, 255), Rgba8::new(0xF9, 0xF9, 0xF9, 255), Rgba8::new(0xF9, 0xF9, 0xF9, 255)),
+        ];
+        for &(preset, exp_border, exp_top_fill, exp_bot_fill) in cases {
+            let e = NativeWinEngine::from_preset(preset, "");
+            let bg = Rgba8::new(0x20, 0x60, 0xA0, 255);
+            let mut surf = Surface::new(240, 80, bg);
+            let r = DwmRect::new(20, 20, 120, 20);
+            e.draw_hover_tooltip_box(&mut surf, r, "Hi");
+
+            // Check top & bottom straight edges at midpoint (away from rounded corners).
+            let mid_x = r.x + r.w / 2;
+            let mid_y = r.y + r.h / 2;
+            assert_eq!(surf.get_pixel(mid_x, r.y - 1), bg, "{preset}: no outer double border above top edge");
+            assert_eq!(surf.get_pixel(mid_x, r.y), exp_border, "{preset}: top 1px border mismatch");
+            let inner_top = surf.get_pixel(mid_x, r.y + 1);
+            assert_ne!(inner_top, exp_border, "{preset}: inner top pixel must not be a second border");
+            assert!(
+                (inner_top.r as i32 - exp_top_fill.r as i32).abs() <= 4
+                    && (inner_top.g as i32 - exp_top_fill.g as i32).abs() <= 4
+                    && (inner_top.b as i32 - exp_top_fill.b as i32).abs() <= 4,
+                "{preset}: inner top pixel {:?} should match fill {:?}",
+                inner_top,
+                exp_top_fill
+            );
+
+            assert_eq!(surf.get_pixel(mid_x, r.bottom()), bg, "{preset}: no outer double border below bottom edge");
+            assert_eq!(surf.get_pixel(mid_x, r.bottom() - 1), exp_border, "{preset}: bottom 1px border mismatch");
+            let inner_bot = surf.get_pixel(mid_x, r.bottom() - 2);
+            assert_ne!(inner_bot, exp_border, "{preset}: inner bottom pixel must not be a second border");
+            assert!(
+                (inner_bot.r as i32 - exp_bot_fill.r as i32).abs() <= 6
+                    && (inner_bot.g as i32 - exp_bot_fill.g as i32).abs() <= 6
+                    && (inner_bot.b as i32 - exp_bot_fill.b as i32).abs() <= 6,
+                "{preset}: inner bottom pixel {:?} should match fill {:?}",
+                inner_bot,
+                exp_bot_fill
+            );
+
+            // Check left & right straight edges at vertical midpoint.
+            assert_eq!(surf.get_pixel(r.x - 1, mid_y), bg, "{preset}: no outer double border left of left edge");
+            assert_eq!(surf.get_pixel(r.x, mid_y), exp_border, "{preset}: left 1px border mismatch");
+            assert_ne!(surf.get_pixel(r.x + 1, mid_y), exp_border, "{preset}: no inner double border on left edge");
+
+            assert_eq!(surf.get_pixel(r.right(), mid_y), bg, "{preset}: no outer double border right of right edge");
+            assert_eq!(surf.get_pixel(r.right() - 1, mid_y), exp_border, "{preset}: right 1px border mismatch");
+            assert_ne!(surf.get_pixel(r.right() - 2, mid_y), exp_border, "{preset}: no inner double border on right edge");
+        }
+
+        // 3. Strict viewport clamping on right/bottom edges and narrow viewports.
+        let mut narrow = NativeWinEngine::from_preset("win10", "");
+        narrow.width = 160;
+        narrow.height = 100;
+        let long_tip = "A very long tooltip label that would exceed a 160px viewport width";
+        for &(mx, my) in &[(155, 95), (159, 50), (0, 0), (150, 99)] {
+            let r = narrow.compute_hover_tooltip_rect(mx, my, long_tip);
+            assert!(r.x >= 0 && r.y >= 0, "tooltip must not clip top/left: {:?}", r);
+            assert!(
+                r.right() <= narrow.width as i32 && r.bottom() <= narrow.height as i32,
+                "tooltip must clamp strictly inside viewport ({}, {}): {:?}",
+                narrow.width,
+                narrow.height,
+                r
+            );
+        }
+    }
+
+    #[test]
+    fn alt_tab_switcher_renders_across_classic_xp_aero_and_fluent() {
+        for preset in ["win95", "winxp", "win7", "win10", "win11"] {
+            let mut eng = NativeWinEngine::from_preset(preset, "");
+            let _w1 = eng.open_app(NativeAppKind::Notepad);
+            let _w2 = eng.open_app(NativeAppKind::Calculator);
+            let mut before = Vec::new();
+            let (w, h) = eng.render(&mut before);
+
+            eng.key(0x38); // Alt down
+            eng.key(0x0F); // Tab down
+            assert!(eng.is_alt_tab_active(), "{preset}: Alt+Tab must activate switcher");
+
+            let mut during = Vec::new();
+            eng.render(&mut during);
+            assert_ne!(before, during, "{preset}: Alt+Tab overlay must visibly render");
+
+            // Center region of viewport must be painted by the centered switcher dialog/card.
+            let cx = (w / 2) as usize;
+            let cy = (h / 2) as usize;
+            let mut changed_center = 0usize;
+            for dy in -40i32..=40 {
+                for dx in -80i32..=80 {
+                    let idx = ((cy as i32 + dy) as usize) * (w as usize) + (cx as i32 + dx) as usize;
+                    if before[idx] != during[idx] {
+                        changed_center += 1;
+                    }
+                }
+            }
+            assert!(
+                changed_center > 500,
+                "{preset}: centered Alt+Tab switcher must paint substantial pixels (got {changed_center})"
+            );
+
+            // Release Alt: dismisses switcher cleanly.
+            eng.key(0xB8);
+            assert!(!eng.is_alt_tab_active(), "{preset}: releasing Alt must dismiss switcher");
+        }
     }
 }

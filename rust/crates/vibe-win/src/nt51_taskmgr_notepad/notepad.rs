@@ -622,6 +622,46 @@ impl NotepadState {
     }
 }
 
+use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
+
+#[inline]
+fn argb_to_rgba(color: u32) -> [u8; 4] {
+    [
+        ((color >> 16) & 0xFF) as u8,
+        ((color >> 8) & 0xFF) as u8,
+        (color & 0xFF) as u8,
+        ((color >> 24) & 0xFF) as u8,
+    ]
+}
+
+fn draw_button_aa(
+    canvas: &mut RgbaCanvas,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    label: &str,
+    text_color: u32,
+) {
+    canvas.fill_rect(x, y, w, h, COLOR_3DFACE);
+    canvas.draw_bevel_raised(x, y, w, h);
+    let style = TextStyle::regular(11.0);
+    let tw = measure_text_px(label, style);
+    let tx = x + ((w - tw) / 2).max(2);
+    let ty = y + ((h - 11) / 2).max(1);
+    let stride = canvas.width as usize;
+    draw_text_rgba32(
+        &mut canvas.pixels,
+        stride,
+        tx,
+        ty,
+        label,
+        argb_to_rgba(text_color),
+        style,
+        x + w - 2,
+    );
+}
+
 /// Render NT 5.1 Notepad to an RGBA32 pixel buffer (`width * height * 4` bytes).
 pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> Vec<u8> {
     let mut canvas = RgbaCanvas::new(width, height, COLOR_3DFACE);
@@ -630,6 +670,9 @@ pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> V
     if w < 100 || h < 80 {
         return canvas.pixels;
     }
+    let stride = width as usize;
+    let ui_style = TextStyle::regular(11.0);
+    let mono_style = TextStyle::mono(12.0);
 
     // Menu bar (`File  Edit  Format  View  Help`).
     let menu_h = 19;
@@ -638,8 +681,18 @@ pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> V
     let mut mx = 6;
     for menu in NotepadMenu::ALL {
         let title = menu.title();
-        canvas.draw_text(mx, 6, title, COLOR_WINDOWTEXT);
-        mx += (title.len() as i32) * 6 + 12;
+        let tw = measure_text_px(title, ui_style).max((title.len() as i32) * 6);
+        draw_text_rgba32(
+            &mut canvas.pixels,
+            stride,
+            mx,
+            4,
+            title,
+            argb_to_rgba(COLOR_WINDOWTEXT),
+            ui_style,
+            w - 4,
+        );
+        mx += tw + 12;
     }
 
     let status_h = if state.status_bar_visible() { 20 } else { 0 };
@@ -659,8 +712,9 @@ pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> V
     let text_h = (edit_h - hsb_h - 6).max(12);
 
     canvas.fill_rect(edit_x + edit_w - sb_w - 2, edit_y + 2, sb_w, edit_h - 4, COLOR_3DFACE);
-    canvas.draw_button(edit_x + edit_w - sb_w - 2, edit_y + 2, sb_w, 14, "^", COLOR_WINDOWTEXT);
-    canvas.draw_button(
+    draw_button_aa(&mut canvas, edit_x + edit_w - sb_w - 2, edit_y + 2, sb_w, 14, "^", COLOR_WINDOWTEXT);
+    draw_button_aa(
+        &mut canvas,
         edit_x + edit_w - sb_w - 2,
         edit_y + edit_h - hsb_h - 16,
         sb_w,
@@ -670,8 +724,9 @@ pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> V
     );
     if hsb_h > 0 {
         canvas.fill_rect(edit_x + 2, edit_y + edit_h - hsb_h - 2, edit_w - sb_w - 4, hsb_h, COLOR_3DFACE);
-        canvas.draw_button(edit_x + 2, edit_y + edit_h - hsb_h - 2, 14, hsb_h, "<", COLOR_WINDOWTEXT);
-        canvas.draw_button(
+        draw_button_aa(&mut canvas, edit_x + 2, edit_y + edit_h - hsb_h - 2, 14, hsb_h, "<", COLOR_WINDOWTEXT);
+        draw_button_aa(
+            &mut canvas,
             edit_x + edit_w - sb_w - 16,
             edit_y + edit_h - hsb_h - 2,
             14,
@@ -681,10 +736,11 @@ pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> V
         );
     }
 
-    // Render text lines, selection highlight, and caret.
+    // Render text lines, selection highlight, and caret via draw_text_rgba32.
     let sel = state.selection_range();
-    let max_cols = (text_w / 6).max(1) as usize;
-    let line_h = 11;
+    let char_w = measure_text_px("M", mono_style).max(6);
+    let max_cols = (text_w / char_w).max(1) as usize;
+    let line_h = 14;
     let mut row = 0i32;
     let mut col = 0usize;
     let mut caret_pos = (edit_x + 5, edit_y + 5);
@@ -692,7 +748,7 @@ pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> V
 
     for ch in state.text.chars() {
         if char_idx == state.cursor {
-            caret_pos = (edit_x + 5 + (col as i32) * 6, edit_y + 5 + row * line_h);
+            caret_pos = (edit_x + 5 + (col as i32) * char_w, edit_y + 5 + row * line_h);
         }
         if ch == '\r' {
             char_idx += 1;
@@ -708,29 +764,38 @@ pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> V
             row += 1;
             col = 0;
         }
-        let px = edit_x + 5 + (col as i32) * 6;
+        let px = edit_x + 5 + (col as i32) * char_w;
         let py = edit_y + 5 + row * line_h;
-        if py + 8 < edit_y + 4 + text_h && px + 6 < edit_x + 4 + text_w {
+        if py + line_h < edit_y + 4 + text_h && px + char_w < edit_x + 4 + text_w {
             let in_sel = sel.map(|(s, e)| char_idx >= s && char_idx < e).unwrap_or(false);
             let fg = if in_sel {
-                canvas.fill_rect(px, py - 1, 6, 10, COLOR_HIGHLIGHT);
+                canvas.fill_rect(px, py - 1, char_w, line_h - 1, COLOR_HIGHLIGHT);
                 COLOR_HIGHLIGHTTEXT
             } else {
                 COLOR_WINDOWTEXT
             };
             let mut buf = [0u8; 4];
             let s = ch.encode_utf8(&mut buf);
-            canvas.draw_text(px, py, s, fg);
+            draw_text_rgba32(
+                &mut canvas.pixels,
+                stride,
+                px,
+                py,
+                s,
+                argb_to_rgba(fg),
+                mono_style,
+                edit_x + 4 + text_w,
+            );
         }
         col += 1;
         char_idx += 1;
     }
     if state.cursor >= char_idx {
-        caret_pos = (edit_x + 5 + (col as i32) * 6, edit_y + 5 + row * line_h);
+        caret_pos = (edit_x + 5 + (col as i32) * char_w, edit_y + 5 + row * line_h);
     }
     // Draw visible 1px I-beam caret.
-    if caret_pos.1 + 9 < edit_y + edit_h - hsb_h {
-        canvas.draw_vline(caret_pos.0, caret_pos.1 - 1, 10, COLOR_WINDOWTEXT);
+    if caret_pos.1 + 11 < edit_y + edit_h - hsb_h {
+        canvas.draw_vline(caret_pos.0, caret_pos.1 - 1, 12, COLOR_WINDOWTEXT);
     }
 
     // Optional sunken Status Bar (`Ln X, Col Y`).
@@ -743,7 +808,16 @@ pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> V
         canvas.draw_bevel_sunken_thin(2, sy + 2, left_w, status_h - 4);
         canvas.draw_bevel_sunken_thin(4 + left_w, sy + 2, right_w, status_h - 4);
         let st = state.status_bar_text();
-        canvas.draw_text_clipped(8 + left_w, sy + 6, right_w - 8, &st, COLOR_WINDOWTEXT);
+        draw_text_rgba32(
+            &mut canvas.pixels,
+            stride,
+            8 + left_w,
+            sy + 4,
+            &st,
+            argb_to_rgba(COLOR_WINDOWTEXT),
+            ui_style,
+            4 + left_w + right_w - 4,
+        );
     }
 
     // Modal dirty-save prompt overlay if active.
@@ -755,11 +829,29 @@ pub fn render_notepad_rgba32(state: &NotepadState, width: u32, height: u32) -> V
         canvas.fill_rect(dx, dy, dw, dh, COLOR_3DFACE);
         canvas.draw_bevel_raised(dx, dy, dw, dh);
         canvas.fill_rect(dx + 3, dy + 3, dw - 6, 16, COLOR_ACTIVECAPTION);
-        canvas.draw_text(dx + 7, dy + 7, "Notepad", COLOR_HIGHLIGHTTEXT);
-        canvas.draw_text_clipped(dx + 10, dy + 28, dw - 20, "Save changes before closing?", COLOR_WINDOWTEXT);
-        canvas.draw_button(dx + 18, dy + 54, 56, 20, "Yes", COLOR_WINDOWTEXT);
-        canvas.draw_button(dx + 86, dy + 54, 56, 20, "No", COLOR_WINDOWTEXT);
-        canvas.draw_button(dx + 154, dy + 54, 56, 20, "Cancel", COLOR_WINDOWTEXT);
+        draw_text_rgba32(
+            &mut canvas.pixels,
+            stride,
+            dx + 7,
+            dy + 5,
+            "Notepad",
+            argb_to_rgba(COLOR_HIGHLIGHTTEXT),
+            TextStyle::bold(11.0),
+            dx + dw - 6,
+        );
+        draw_text_rgba32(
+            &mut canvas.pixels,
+            stride,
+            dx + 10,
+            dy + 26,
+            "Save changes before closing?",
+            argb_to_rgba(COLOR_WINDOWTEXT),
+            ui_style,
+            dx + dw - 10,
+        );
+        draw_button_aa(&mut canvas, dx + 18, dy + 54, 56, 20, "Yes", COLOR_WINDOWTEXT);
+        draw_button_aa(&mut canvas, dx + 86, dy + 54, 56, 20, "No", COLOR_WINDOWTEXT);
+        draw_button_aa(&mut canvas, dx + 154, dy + 54, 56, 20, "Cancel", COLOR_WINDOWTEXT);
     }
 
     canvas.pixels

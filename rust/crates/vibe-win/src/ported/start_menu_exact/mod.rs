@@ -15,6 +15,7 @@ pub mod animations;
 pub mod banner;
 pub mod metrics;
 pub mod profile_menu;
+pub mod search;
 
 pub use animations::{
     ease_cubic_out, ease_fluent_decelerate, ease_win11_spring_out,
@@ -47,6 +48,13 @@ pub use metrics::{
     XP_LUNA_FOOTER_HEIGHT, XP_LUNA_HEADER_HEIGHT, XP_LUNA_MENU_WIDTH, XP_LUNA_START_BTN_FONT_PX,
     XP_LUNA_START_BTN_HEIGHT, XP_LUNA_START_BTN_SHADOW, XP_LUNA_START_BTN_WIDTH,
     XP_LUNA_START_FLAG_SIZE, XP_LUNA_TASKBAR_HEIGHT,
+};
+
+pub use search::{
+    default_all_programs_tree, default_start_catalog, rank_catalog_match, rank_item_fields,
+    AllProgramsFolder, AllProgramsNavigator, SearchMatchRank, StartCatalogEntry, StartCatalogKind,
+    StartMenuLaunchEvent, StartMenuSearchController, StartMenuSearchResult, StartSearchEra,
+    SubmenuItem,
 };
 
 /// Integer axis-aligned screen rectangle in logical pixels.
@@ -396,5 +404,101 @@ mod tests {
             win11.menu_rect.bottom(),
             720 - WIN11_MENU_BOTTOM_GAP
         );
+    }
+
+    #[test]
+    fn host_truetype_renderer_routes_all_start_menu_text_and_darcy_reed_headers() {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static CAPTURED_TEXTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            color: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _max_x: i32,
+        ) {
+            CAPTURED_TEXTS.with(|c| c.borrow_mut().push(String::from(text)));
+            if x >= 0 && y >= 0 && stride_px > 0 {
+                let idx = (y as usize * stride_px + x as usize) * 4;
+                if idx + 4 <= buf.len() {
+                    buf[idx..idx + 4].copy_from_slice(&color);
+                }
+            }
+        }
+
+        fn mock_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+
+        CAPTURED_TEXTS.with(|c| c.borrow_mut().clear());
+        let _guard = crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+
+        // 1. Classic vertical banner routes through draw_text_rgba32 when host TTF is active.
+        let banner = render_vertical_banner_to_vec(240, ClassicEdition::Win98);
+        assert_eq!(banner.len(), (SIDEBAR_WIDTH * 240 * 4) as usize);
+        CAPTURED_TEXTS.with(|c| {
+            let texts = c.borrow();
+            assert!(
+                texts.iter().any(|t| t.contains("Windows")),
+                "expected Classic banner text to route through host draw_text_rgba32"
+            );
+        });
+
+        // 2. Animated Start Menus across eras route through draw_text_rgba32 and render Darcy Reed.
+        let mut fb = vec![0u8; 800 * 700 * 4];
+        for era in [
+            StartMenuEra::WinXpLuna,
+            StartMenuEra::Win7Aero,
+            StartMenuEra::Win81Metro,
+            StartMenuEra::Win10Fluent,
+            StartMenuEra::Win11Mica,
+        ] {
+            CAPTURED_TEXTS.with(|c| c.borrow_mut().clear());
+            let mut anim = StartMenuAnimState::new(era);
+            anim.open();
+            anim.tick(600.0);
+            let rendered = render_animated_start_menu_rgba32(&anim, 800, 700);
+            assert_eq!(rendered.len(), 800 * 700 * 4);
+            CAPTURED_TEXTS.with(|c| {
+                let texts = c.borrow();
+                assert!(!texts.is_empty(), "{era:?}: expected host text draws");
+                assert!(
+                    !texts.iter().any(|t| t == "Administrator" || t == "vida"),
+                    "{era:?}: stale username found in rendered text: {texts:?}"
+                );
+                if era != StartMenuEra::Win10Fluent {
+                    assert!(
+                        texts.iter().any(|t| t == "Darcy Reed"),
+                        "{era:?}: expected Darcy Reed header text, got {texts:?}"
+                    );
+                }
+            });
+        }
+
+        // 3. Profile flyout routes through draw_text_rgba32 with Darcy Reed and actions.
+        CAPTURED_TEXTS.with(|c| c.borrow_mut().clear());
+        let mut prof = profile_menu::ProfileMenuState::new(profile_menu::ProfileMenuEra::Win11Mica);
+        prof.open_menu();
+        let prof_layout = profile_menu::compute_profile_menu_layout(
+            profile_menu::ProfileMenuEra::Win11Mica,
+            Rect::new(24, 620, 180, 40),
+            800,
+            700,
+        );
+        profile_menu::render_profile_menu_rgba32(&mut fb, 800, 700, &prof_layout, &prof);
+        CAPTURED_TEXTS.with(|c| {
+            let texts = c.borrow();
+            assert!(texts.iter().any(|t| t == "Darcy Reed"));
+            assert!(texts.iter().any(|t| t == "Change account settings"));
+            assert!(texts.iter().any(|t| t == "Lock"));
+            assert!(texts.iter().any(|t| t == "Sign out"));
+        });
     }
 }

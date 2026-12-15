@@ -109,6 +109,8 @@ pub struct ProfileMenuState {
     pub avatar_hovered: bool,
     /// Whether the profile menu flyout is currently open.
     pub open: bool,
+    /// Most recently activated profile action, if any.
+    pub last_action: Option<ProfileMenuAction>,
 }
 
 impl Default for ProfileMenuState {
@@ -129,6 +131,7 @@ impl ProfileMenuState {
             hovered_index: None,
             avatar_hovered: false,
             open: false,
+            last_action: None,
         }
     }
 
@@ -171,6 +174,43 @@ impl ProfileMenuState {
                 self.avatar_hovered = false;
             }
         }
+    }
+
+    /// Activates a profile flyout action, records it, and closes the flyout.
+    pub fn activate_action(&mut self, action: ProfileMenuAction) -> ProfileMenuAction {
+        self.last_action = Some(action);
+        self.close_menu();
+        action
+    }
+
+    /// Processes a hit-test result from a pointer click on the profile flyout.
+    ///
+    /// Clicking an action row activates that action and closes the flyout.
+    /// Clicking outside (`None`) dismisses the flyout without triggering an action.
+    pub fn activate_hit(&mut self, hit: Option<ProfileMenuHit>) -> Option<ProfileMenuAction> {
+        match hit {
+            Some(ProfileMenuHit::Row { action, .. }) => Some(self.activate_action(action)),
+            Some(ProfileMenuHit::Avatar) => Some(self.activate_action(ProfileMenuAction::ChangeAccountSettings)),
+            Some(ProfileMenuHit::Surface) => None,
+            None => {
+                self.close_menu();
+                None
+            }
+        }
+    }
+
+    /// Hit-tests `(x, y)` against `layout` and dispatches the resulting click action.
+    pub fn click_at(
+        &mut self,
+        layout: &ProfileMenuLayout,
+        x: i32,
+        y: i32,
+    ) -> Option<ProfileMenuAction> {
+        if !self.open {
+            return None;
+        }
+        let hit = hit_test(layout, x, y);
+        self.activate_hit(hit)
     }
 
     /// Computes two-letter uppercase monogram initials from `user_name` (e.g. `"DR"`).
@@ -1662,5 +1702,46 @@ mod tests {
         );
         let lit = count_non_bg_pixels(&fb, Rgba::new(0, 0, 0, 0));
         assert_eq!(lit, 100); // Four 5x5 panes = 100 pixels.
+    }
+
+    #[test]
+    fn profile_flyout_actions_activate_change_account_lock_and_sign_out() {
+        for era in [
+            ProfileMenuEra::Win7Aero,
+            ProfileMenuEra::Win10Fluent,
+            ProfileMenuEra::Win11Mica,
+        ] {
+            let mut state = ProfileMenuState::new(era);
+            assert_eq!(state.user_name, "Darcy Reed");
+            assert_eq!(state.email, "darcy@vibeos.local");
+            assert_eq!(state.initials(), ['D', 'R']);
+
+            let layout = compute_profile_menu_layout(era, Rect::new(24, 620, 180, 40), 1280, 720);
+
+            for expected in [
+                ProfileMenuAction::ChangeAccountSettings,
+                ProfileMenuAction::Lock,
+                ProfileMenuAction::SignOut,
+            ] {
+                let row = layout
+                    .rows
+                    .iter()
+                    .find(|r| r.action == expected)
+                    .expect("expected profile flyout action row");
+                state.open_menu();
+                assert!(state.open);
+                let cx = row.rect.x + row.rect.w / 2;
+                let cy = row.rect.y + row.rect.h / 2;
+                let triggered = state.click_at(&layout, cx, cy);
+                assert_eq!(triggered, Some(expected), "{era:?} action {expected:?}");
+                assert_eq!(state.last_action, Some(expected));
+                assert!(!state.open, "{era:?} clicking action closes flyout");
+            }
+
+            // Clicking outside dismisses the flyout without overwriting last_action.
+            state.open_menu();
+            assert_eq!(state.click_at(&layout, 0, 0), None);
+            assert!(!state.open);
+        }
     }
 }
