@@ -786,21 +786,26 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 		assert.equal(cseUp.stopped, true);
 		assert.deepEqual(keyCalls, []);
 
-		// 3. Alt+Space forwards AltLeft (0x38) + Space (0x39) and releases cleanly.
+		// 3. Alt+Space forwards atomic AltLeft (0x38) + Space (0x39) make/break and suppresses repeats/keyup.
 		keyCalls.length = 0;
 		const altSpaceDown = fireKey(onKeyDown, { code: 'Space', key: ' ', altKey: true });
 		assert.equal(altSpaceDown.prevented, true);
+		assert.equal(altSpaceDown.stopped, true);
 		assert.deepEqual(keyCalls, [
 			{ scancode: 0x38, pressed: 1 },
 			{ scancode: 0x39, pressed: 1 },
-		]);
-		keyCalls.length = 0;
-		const altSpaceUp = fireKey(onKeyUp, { code: 'Space', key: ' ', altKey: false });
-		assert.equal(altSpaceUp.prevented, true);
-		assert.deepEqual(keyCalls, [
 			{ scancode: 0x39, pressed: 0 },
 			{ scancode: 0x38, pressed: 0 },
 		]);
+		keyCalls.length = 0;
+		const altSpaceRepeat = fireKey(onKeyDown, { code: 'Space', key: ' ', altKey: true, repeat: true });
+		assert.equal(altSpaceRepeat.prevented, true);
+		assert.equal(altSpaceRepeat.stopped, true);
+		assert.deepEqual(keyCalls, []);
+		const altSpaceUp = fireKey(onKeyUp, { code: 'Space', key: ' ', altKey: true });
+		assert.equal(altSpaceUp.prevented, true);
+		assert.equal(altSpaceUp.stopped, true);
+		assert.deepEqual(keyCalls, []);
 
 		// 4. F2 (0x3C), F5 (0x3F), Alt+F4 (0x38+0x3E), Alt+Tab (0x38+0x0F), Ctrl+H (0x1D+0x23).
 		for (const [code, sc, mods] of [
@@ -1357,6 +1362,213 @@ test('VibeRustSession forwards Win+I and Ctrl+Shift+Escape with preventDefault, 
 		assert.equal(cseUp.prevented, true);
 		assert.equal(cseUp.stopped, true);
 		assert.deepEqual(sentMessages, []);
+
+		// Win+1..Win+9 forward [0xE0, 0x5B, sc, sc|0x80, 0xE0, 0xDB] once and suppress repeats/keyup.
+		for (let i = 1; i <= 9; i++) {
+			const sc = 0x01 + i;
+			const code = `Digit${i}`;
+			sentMessages.length = 0;
+			const dDown = fireKey(onKeyDown, { code, key: String(i), metaKey: true });
+			assert.equal(dDown.prevented, true);
+			assert.equal(dDown.stopped, true);
+			assert.deepEqual(sentMessages, [{ type: 'keys', bytes: [0xe0, 0x5b, sc, sc | 0x80, 0xe0, 0xdb] }]);
+
+			sentMessages.length = 0;
+			const dRepeat = fireKey(onKeyDown, { code, key: String(i), metaKey: true, repeat: true });
+			assert.equal(dRepeat.prevented, true);
+			assert.equal(dRepeat.stopped, true);
+			assert.deepEqual(sentMessages, []);
+
+			const dUp = fireKey(onKeyUp, { code, key: String(i), metaKey: true });
+			assert.equal(dUp.prevented, true);
+			assert.equal(dUp.stopped, true);
+			assert.deepEqual(sentMessages, []);
+		}
+
+		// Alt+Space forwards [0x38, 0x39, 0xB9, 0xB8] once and suppresses repeats/keyup.
+		sentMessages.length = 0;
+		const asDown = fireKey(onKeyDown, { code: 'Space', key: ' ', altKey: true });
+		assert.equal(asDown.prevented, true);
+		assert.equal(asDown.stopped, true);
+		assert.deepEqual(sentMessages, [{ type: 'keys', bytes: [0x38, 0x39, 0xb9, 0xb8] }]);
+
+		sentMessages.length = 0;
+		const asRepeat = fireKey(onKeyDown, { code: 'Space', key: ' ', altKey: true, repeat: true });
+		assert.equal(asRepeat.prevented, true);
+		assert.equal(asRepeat.stopped, true);
+		assert.deepEqual(sentMessages, []);
+
+		const asUp = fireKey(onKeyUp, { code: 'Space', key: ' ', altKey: true });
+		assert.equal(asUp.prevented, true);
+		assert.equal(asUp.stopped, true);
+		assert.deepEqual(sentMessages, []);
+
+		session.detachDisplay();
+	} finally {
+		globalThis.HTMLElement = prevHtmlElement;
+		globalThis.window.addEventListener = prevWinAdd;
+		globalThis.window.removeEventListener = prevWinRemove;
+		globalThis.document.createElement = prevDocCreate;
+		globalThis.document.addEventListener = prevDocAdd;
+		globalThis.document.removeEventListener = prevDocRemove;
+		globalThis.ResizeObserver = prevResizeObserver;
+	}
+});
+
+test('VibeNativeWinSession forwards Win+1..9 and Alt+Space with preventDefault, stopPropagation, and repeat/keyup suppression', () => {
+	const prevHtmlElement = globalThis.HTMLElement;
+	const prevWinAdd = globalThis.window.addEventListener;
+	const prevWinRemove = globalThis.window.removeEventListener;
+	const prevDocCreate = globalThis.document.createElement;
+	const prevDocAdd = globalThis.document.addEventListener;
+	const prevDocRemove = globalThis.document.removeEventListener;
+	const prevResizeObserver = globalThis.ResizeObserver;
+
+	const winListeners = new Map();
+	globalThis.HTMLElement = class FakeHTMLElement {};
+	globalThis.window.addEventListener = (type, fn) => winListeners.set(type, fn);
+	globalThis.window.removeEventListener = (type) => winListeners.delete(type);
+	globalThis.document.addEventListener = () => {};
+	globalThis.document.removeEventListener = () => {};
+	globalThis.document.createElement = () => ({
+		className: '',
+		style: { setProperty: () => {}, removeProperty: () => {} },
+		appendChild: () => {},
+		remove: () => {},
+	});
+	globalThis.ResizeObserver = class FakeResizeObserver {
+		observe() {}
+		disconnect() {}
+	};
+
+	try {
+		const session = new VibeNativeWinSession({
+			id: 'test-native-shortcuts',
+			name: 'Windows 11',
+			presetKey: 'vibedos-tiny11',
+			osFamily: 'win11',
+			memoryMb: 512,
+			cpuCount: 2,
+			audioEnabled: false,
+		});
+
+		const deliveredKeys = [];
+		session.wasm = {
+			memory: new WebAssembly.Memory({ initial: 2 }),
+			vibe_alloc: () => 64,
+			vibe_free: () => {},
+			vibe_native_win_key: (_h, sc, pressed) => {
+				deliveredKeys.push([sc, pressed]);
+				return 0;
+			},
+			vibe_native_win_status_json: () => 0,
+			vibe_native_win_status_ptr: () => 0,
+		};
+		session.handle = 1;
+		session.running = true;
+		session.focused = true;
+
+		const canvas = {
+			className: 'vibebox-canvas',
+			hidden: false,
+			width: 800,
+			height: 600,
+			offsetLeft: 0,
+			offsetTop: 0,
+			offsetWidth: 800,
+			offsetHeight: 600,
+			style: { display: '', setProperty: () => {}, removeProperty: () => {} },
+			getContext: () => ({ putImageData: () => {} }),
+			getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+			closest: () => null,
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		};
+		const container = {
+			tabIndex: 0,
+			focus: () => {},
+			querySelector: (sel) => (sel === 'canvas.vibebox-canvas' ? canvas : null),
+			appendChild: () => {},
+			contains: () => true,
+		};
+
+		session.attachDisplay(container);
+
+		const onKeyDown = winListeners.get('keydown');
+		const onKeyUp = winListeners.get('keyup');
+		assert.equal(typeof onKeyDown, 'function');
+		assert.equal(typeof onKeyUp, 'function');
+
+		const fireKey = (listener, overrides) => {
+			let prevented = false;
+			let stopped = false;
+			listener({
+				code: '',
+				key: '',
+				ctrlKey: false,
+				shiftKey: false,
+				altKey: false,
+				metaKey: false,
+				repeat: false,
+				target: null,
+				preventDefault: () => {
+					prevented = true;
+				},
+				stopPropagation: () => {
+					stopped = true;
+				},
+				...overrides,
+			});
+			return { prevented, stopped };
+		};
+
+		for (let i = 1; i <= 9; i++) {
+			const sc = 0x01 + i;
+			const code = `Digit${i}`;
+			deliveredKeys.length = 0;
+			const dDown = fireKey(onKeyDown, { code, key: String(i), metaKey: true });
+			assert.equal(dDown.prevented, true);
+			assert.equal(dDown.stopped, true);
+			assert.deepEqual(deliveredKeys, [
+				[0xe05b, 1],
+				[sc, 1],
+				[sc, 0],
+				[0xe05b, 0],
+			]);
+
+			deliveredKeys.length = 0;
+			const dRepeat = fireKey(onKeyDown, { code, key: String(i), metaKey: true, repeat: true });
+			assert.equal(dRepeat.prevented, true);
+			assert.equal(dRepeat.stopped, true);
+			assert.deepEqual(deliveredKeys, []);
+
+			const dUp = fireKey(onKeyUp, { code, key: String(i), metaKey: true });
+			assert.equal(dUp.prevented, true);
+			assert.equal(dUp.stopped, true);
+			assert.deepEqual(deliveredKeys, []);
+		}
+
+		deliveredKeys.length = 0;
+		const asDown = fireKey(onKeyDown, { code: 'Space', key: ' ', altKey: true });
+		assert.equal(asDown.prevented, true);
+		assert.equal(asDown.stopped, true);
+		assert.deepEqual(deliveredKeys, [
+			[0x38, 1],
+			[0x39, 1],
+			[0x39, 0],
+			[0x38, 0],
+		]);
+
+		deliveredKeys.length = 0;
+		const asRepeat = fireKey(onKeyDown, { code: 'Space', key: ' ', altKey: true, repeat: true });
+		assert.equal(asRepeat.prevented, true);
+		assert.equal(asRepeat.stopped, true);
+		assert.deepEqual(deliveredKeys, []);
+
+		const asUp = fireKey(onKeyUp, { code: 'Space', key: ' ', altKey: true });
+		assert.equal(asUp.prevented, true);
+		assert.equal(asUp.stopped, true);
+		assert.deepEqual(deliveredKeys, []);
 
 		session.detachDisplay();
 	} finally {

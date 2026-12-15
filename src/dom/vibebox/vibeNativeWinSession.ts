@@ -10,6 +10,7 @@ import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
 import {
 	VIBE_CORE_WASM_URL,
+	altSpaceShortcutScancode,
 	ctrlShiftEscShortcutScancode,
 	printScreenShortcutScancode,
 	winMetaShortcutScancode,
@@ -3129,6 +3130,15 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 				}
 				return;
 			}
+			const altSpaceCodes = altSpaceShortcutScancode(ev);
+			if (altSpaceCodes !== null) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				if (!ev.repeat) {
+					deliverScancodes(altSpaceCodes);
+				}
+				return;
+			}
 			// Keep Alt+Tab (and Alt+Shift+Tab) inside the native desktop so the browser does not steal focus.
 			if (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.code === 'Tab') {
 				ev.preventDefault();
@@ -3149,7 +3159,8 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 				active &&
 				(winMetaShortcutScancode(ev) !== null ||
 					ctrlShiftEscShortcutScancode(ev) !== null ||
-					printScreenShortcutScancode(ev) !== null)
+					printScreenShortcutScancode(ev) !== null ||
+					altSpaceShortcutScancode(ev) !== null)
 			) {
 				ev.preventDefault();
 				ev.stopPropagation();

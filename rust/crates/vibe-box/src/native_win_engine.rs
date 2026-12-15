@@ -4871,6 +4871,7 @@ pub struct NativeWinEngine {
     focused_win: Option<u32>,
     popup_menu: Option<PopupMenu>,
     popup_submenu: Option<(usize, PopupMenu)>,
+    popup_selected_idx: Option<usize>,
     hover_transitions: HoverTransitionMap,
     active_scrollbar_drag: Option<ScrollbarDrag>,
     mouse_x: i32,
@@ -5297,6 +5298,7 @@ impl NativeWinEngine {
             focused_win: None,
             popup_menu: None,
             popup_submenu: None,
+            popup_selected_idx: None,
             hover_transitions: HoverTransitionMap::new(),
             active_scrollbar_drag: None,
             mouse_x: (width as i32) / 2,
@@ -10425,6 +10427,94 @@ impl NativeWinEngine {
         menu.y = placed.y;
         self.popup_menu = Some(menu);
         self.popup_submenu = None;
+        self.popup_selected_idx = None;
+    }
+
+    fn move_popup_selection(&mut self, forward: bool) {
+        let Some(menu) = self.popup_menu.as_ref() else {
+            return;
+        };
+        let len = menu.items.len();
+        if len == 0 {
+            self.popup_selected_idx = None;
+            return;
+        }
+        let is_selectable = |idx: usize| -> bool {
+            menu.items
+                .get(idx)
+                .is_some_and(|it| !it.separator && it.enabled)
+        };
+        let next = match self.popup_selected_idx {
+            None => {
+                if forward {
+                    (0..len).find(|&i| is_selectable(i))
+                } else {
+                    (0..len).rev().find(|&i| is_selectable(i))
+                }
+            }
+            Some(cur) => {
+                let mut found = None;
+                for step in 1..=len {
+                    let cand = if forward {
+                        (cur + step) % len
+                    } else {
+                        (cur + len - (step % len)) % len
+                    };
+                    if is_selectable(cand) {
+                        found = Some(cand);
+                        break;
+                    }
+                }
+                found
+            }
+        };
+        self.popup_selected_idx = next;
+    }
+
+    fn activate_superbar_slot(&mut self, slot_idx: usize) -> bool {
+        if !matches!(
+            self.edition,
+            WindowsEdition::Win7
+                | WindowsEdition::Win8
+                | WindowsEdition::Win81
+                | WindowsEdition::Win10
+                | WindowsEdition::Win11
+        ) {
+            return false;
+        }
+        let entries = self.win7_taskbar_entries();
+        let Some((app, _)) = entries.get(slot_idx).copied() else {
+            return false;
+        };
+        self.close_search_flyout();
+        self.close_task_view();
+        self.set_start_menu_open(false);
+        self.close_all_tray_flyouts();
+        self.popup_menu = None;
+        self.popup_submenu = None;
+        self.popup_selected_idx = None;
+        if let Some(fid) = self.focused_win {
+            if self
+                .windows
+                .iter()
+                .any(|w| w.id == fid && w.app == app && !w.minimized)
+            {
+                self.toggle_or_focus_window(fid);
+                return true;
+            }
+        }
+        if let Some(existing_id) = self
+            .windows
+            .iter()
+            .rev()
+            .find(|w| w.app == app)
+            .map(|w| w.id)
+        {
+            self.toggle_or_focus_window(existing_id);
+        } else {
+            self.open_app(app);
+        }
+        true
     }
 
     fn open_popup_submenu_for(&mut self, parent_idx: usize) {
@@ -11368,6 +11458,7 @@ impl NativeWinEngine {
     fn execute_popup_action(&mut self, action: PopupMenuAction) {
         self.popup_menu = None;
         self.popup_submenu = None;
+        self.popup_selected_idx = None;
         match action {
             PopupMenuAction::NoOp | PopupMenuAction::DesktopRefresh => {}
             PopupMenuAction::DesktopCommand(cmd) => {
@@ -26162,17 +26253,27 @@ impl NativeWinEngine {
             .items
             .iter()
             .any(|it| matches!(it.action, PopupMenuAction::DesktopCommand(_)));
-        if !is_live_desktop_menu && self.popup_submenu.is_none() && self.replay_captured_context_menu(surf) {
+        if !is_live_desktop_menu
+            && menu.source_win.is_none()
+            && self.popup_submenu.is_none()
+            && self.replay_captured_context_menu(surf)
+        {
             return;
         }
         let active_sub_idx = self.popup_submenu.as_ref().map(|(idx, _)| *idx);
-        self.draw_single_popup_menu(surf, menu, active_sub_idx);
+        self.draw_single_popup_menu(surf, menu, active_sub_idx, self.popup_selected_idx);
         if let Some((_, ref sub)) = self.popup_submenu {
-            self.draw_single_popup_menu(surf, sub, None);
+            self.draw_single_popup_menu(surf, sub, None, None);
         }
     }
 
-    fn draw_single_popup_menu(&self, surf: &mut Surface, menu: &PopupMenu, active_sub_idx: Option<usize>) {
+    fn draw_single_popup_menu(
+        &self,
+        surf: &mut Surface,
+        menu: &PopupMenu,
+        active_sub_idx: Option<usize>,
+        selected_idx: Option<usize>,
+    ) {
         if matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
             let era = match (self.edition, menu.dark) {
                 (WindowsEdition::Win11, true) => ModernMenuEra::Win11Dark,
@@ -26222,6 +26323,11 @@ impl NativeWinEngine {
             let mut ctx = ModernCtxState::new(era, model);
             ctx.open_at(menu.x, menu.y, surf.width as i32, surf.height as i32);
             let _ = ctx.on_mouse_move(self.mouse_x, self.mouse_y);
+            if let Some(sel) = selected_idx {
+                if let Some(level) = ctx.levels.first_mut() {
+                    level.hovered_item = Some(sel);
+                }
+            }
             render_context_menu_rgba32(&ctx, &mut surf.pixels, surf.width, surf.height);
             return;
         }
@@ -26255,7 +26361,10 @@ impl NativeWinEngine {
                 fill_rect_alpha(surf, DwmRect::new(ir.x + 6, sy, ir.w - 12, 1), sep_c);
                 continue;
             }
-            let hover = it.enabled && (ir.contains(self.mouse_x, self.mouse_y) || active_sub_idx == Some(idx));
+            let hover = it.enabled
+                && (ir.contains(self.mouse_x, self.mouse_y)
+                    || active_sub_idx == Some(idx)
+                    || selected_idx == Some(idx));
             if hover {
                 if menu.dark {
                     fill_rounded_rect_aa(surf, ir, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 28));
@@ -28670,8 +28779,34 @@ impl Engine for NativeWinEngine {
             }
             return;
         }
-        // Mnemonic hotkey activation when a popup menu is open (without Ctrl/Alt).
+        // Keyboard navigation (Down/Up/Enter) and mnemonic activation when a popup menu is open.
         if !self.ctrl_down && !self.alt_down && !self.win_down && self.popup_menu.is_some() && code != 0x01 {
+            match code {
+                0x50 => {
+                    self.move_popup_selection(true);
+                    return;
+                }
+                0x48 => {
+                    self.move_popup_selection(false);
+                    return;
+                }
+                0x1C => {
+                    let action = self.popup_menu.as_ref().and_then(|menu| {
+                        let idx = self.popup_selected_idx?;
+                        let it = menu.items.get(idx)?;
+                        if !it.separator && it.enabled {
+                            Some(it.action.clone())
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(action) = action {
+                        self.execute_popup_action(action);
+                    }
+                    return;
+                }
+                _ => {}
+            }
             if let Some(ch) = scancode_to_char(code, false) {
                 let target = ch.to_ascii_lowercase();
                 if let Some(action) = self.popup_menu.as_ref().and_then(|menu| {
@@ -28837,9 +28972,16 @@ impl Engine for NativeWinEngine {
             // Alt+Space opens authentic Win32 System Menu for any focused window.
             if code == 0x39 {
                 if let Some(fid) = self.focused_win {
-                    if let Some(b) = self.windows.iter().find(|w| w.id == fid).map(|w| w.bounds) {
-                        let (_, _, _, _, tb_h) = self.window_layout(b);
-                        self.open_system_menu(fid, b.x + 4, b.y + tb_h);
+                    if let Some(b) = self
+                        .windows
+                        .iter()
+                        .find(|w| w.id == fid && !w.minimized)
+                        .map(|w| w.bounds)
+                    {
+                        let (_, _, _, client, _) = self.window_layout(b);
+                        self.set_start_menu_open(false);
+                        self.close_all_tray_flyouts();
+                        self.open_system_menu(fid, client.x, client.y);
                         return;
                     }
                 }
@@ -29225,6 +29367,12 @@ impl Engine for NativeWinEngine {
             self.handle_win_arrow_snap(code);
             return;
         }
+        // Win+1..Win+9 Superbar taskbar slot launch/focus/minimize-toggle (Win7/8/8.1/10/11 only)
+        if self.win_down && (0x02..=0x0A).contains(&code) {
+            let slot_idx = (code - 0x02) as usize;
+            let _ = self.activate_superbar_slot(slot_idx);
+            return;
+        }
         if code == 0x01 {
             if self.alt_tab_active {
                 self.alt_tab_active = false;
@@ -29243,6 +29391,7 @@ impl Engine for NativeWinEngine {
             } else if self.popup_menu.is_some() {
                 self.popup_menu = None;
                 self.popup_submenu = None;
+                self.popup_selected_idx = None;
             } else if self.task_view_open {
                 self.close_task_view();
             } else if self.search_open {
@@ -39836,5 +39985,133 @@ mod tests {
             assert!(w.pre_max_bounds.is_none(), "WinXP must NOT maximize on top-edge drag");
             assert_eq!((w.bounds.w, w.bounds.h), (xb.w, xb.h));
         }
+    }
+
+    #[test]
+    fn alt_space_system_menu_and_win_number_superbar_slots() {
+        let send_key = |eng: &mut NativeWinEngine, sc: u8| {
+            eng.key(sc);
+            eng.key(sc | 0x80);
+        };
+        let send_alt_key = |eng: &mut NativeWinEngine, sc: u8| {
+            eng.key(0x38);
+            eng.key(sc);
+            eng.key(sc | 0x80);
+            eng.key(0x38 | 0x80);
+        };
+        let send_win_key = |eng: &mut NativeWinEngine, sc: u8| {
+            eng.key(0xE0);
+            eng.key(0x5B);
+            eng.key(sc);
+            eng.key(sc | 0x80);
+            eng.key(0xE0);
+            eng.key(0x5B | 0x80);
+        };
+
+        // 1. Alt+Space System Menu: open (pixel diff), clamping, enabled states, Escape, Maximize, Restore state, Close.
+        for ed in [WindowsEdition::Win11, WindowsEdition::Win7] {
+            let mut eng = NativeWinEngine::new(ed);
+            eng.captured_atlas = None;
+            eng.request_display_resize(1024, 768);
+            let wid = eng.open_app(NativeAppKind::Notepad);
+            let mut before_fb = Vec::new();
+            eng.render(&mut before_fb);
+
+            send_alt_key(&mut eng, 0x39);
+            assert!(eng.has_popup_menu(), "{ed:?}: Alt+Space must open System Menu");
+            let menu_rect = eng.popup_menu_rect().unwrap();
+            let work_h = eng.height as i32 - eng.taskbar_height();
+            assert!(
+                menu_rect.x >= 0
+                    && menu_rect.y >= 0
+                    && menu_rect.x + menu_rect.w <= eng.width as i32
+                    && menu_rect.y + menu_rect.h <= work_h,
+                "{ed:?}: System Menu rect {menu_rect:?} must stay strictly inside work area above taskbar (h={work_h})"
+            );
+            {
+                let items = &eng.popup_menu.as_ref().unwrap().items;
+                assert!(!items[0].enabled, "{ed:?}: Restore must be disabled when not maximized");
+                assert!(items[1].enabled, "{ed:?}: Move must be enabled");
+                assert!(items[2].enabled, "{ed:?}: Size must be enabled for resizable window");
+                assert!(items[3].enabled, "{ed:?}: Minimize must be enabled");
+                assert!(items[4].enabled, "{ed:?}: Maximize must be enabled");
+                assert!(items[5].separator, "{ed:?}: Separator must precede Close");
+                assert!(items[6].enabled, "{ed:?}: Close must be enabled");
+            }
+            let mut menu_fb = Vec::new();
+            eng.render(&mut menu_fb);
+            let diff_px = before_fb
+                .iter()
+                .zip(menu_fb.iter())
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(diff_px > 500, "{ed:?}: Alt+Space System Menu must produce visible pixel diff (got {diff_px})");
+
+            // Escape dismisses the System Menu.
+            send_key(&mut eng, 0x01);
+            assert!(!eng.has_popup_menu(), "{ed:?}: Escape must dismiss System Menu");
+
+            // Re-open with Alt+Space, navigate Down across enabled items (Move -> Size -> Minimize -> Maximize), press Enter.
+            send_alt_key(&mut eng, 0x39);
+            for _ in 0..4 {
+                send_key(&mut eng, 0x50); // Down
+            }
+            assert_eq!(eng.popup_selected_idx, Some(4), "{ed:?}: 4x Down must highlight Maximize (skipping disabled Restore)");
+            send_key(&mut eng, 0x1C); // Enter
+            assert!(!eng.has_popup_menu());
+            {
+                let w = eng.windows.iter().find(|w| w.id == wid).unwrap();
+                assert!(w.pre_max_bounds.is_some(), "{ed:?}: Enter on Maximize must maximize the window");
+            }
+
+            // Re-open on maximized window: Restore enabled, Maximize & Size disabled; Up highlights Close, Enter closes.
+            send_alt_key(&mut eng, 0x39);
+            {
+                let items = &eng.popup_menu.as_ref().unwrap().items;
+                assert!(items[0].enabled, "{ed:?}: Restore must be enabled when maximized");
+                assert!(!items[2].enabled, "{ed:?}: Size must be disabled when maximized");
+                assert!(!items[4].enabled, "{ed:?}: Maximize must be disabled when maximized");
+            }
+            send_key(&mut eng, 0x48); // Up -> wraps to last enabled item (Close)
+            assert_eq!(eng.popup_selected_idx, Some(6));
+            send_key(&mut eng, 0x1C); // Enter -> closes window
+            assert!(
+                !eng.windows.iter().any(|w| w.id == wid),
+                "{ed:?}: Enter on Close must close the window"
+            );
+        }
+
+        // 2. Win11 & Win7: Win+1 launches 1st pinned app, minimizes when focused, restores and focuses when minimized.
+        for ed in [WindowsEdition::Win11, WindowsEdition::Win7] {
+            let mut eng = NativeWinEngine::new(ed);
+            eng.captured_atlas = None;
+            eng.request_display_resize(1024, 768);
+            assert!(eng.windows.is_empty());
+            let first_pinned = eng.pinned_items[0].app;
+
+            send_win_key(&mut eng, 0x02); // Win+1
+            assert_eq!(eng.windows.len(), 1, "{ed:?}: Win+1 must launch 1st pinned taskbar app");
+            let wid = eng.windows[0].id;
+            assert_eq!(eng.windows[0].app, first_pinned);
+            assert_eq!(eng.focused_win, Some(wid));
+            assert!(!eng.windows[0].minimized);
+
+            send_win_key(&mut eng, 0x02); // Win+1 again -> minimize
+            assert!(eng.windows[0].minimized, "{ed:?}: Win+1 on focused window must minimize it");
+            assert_ne!(eng.focused_win, Some(wid));
+
+            send_win_key(&mut eng, 0x02); // Win+1 again -> restore and focus
+            let w = eng.windows.iter().find(|w| w.id == wid).unwrap();
+            assert!(!w.minimized, "{ed:?}: Win+1 on minimized window must restore it");
+            assert_eq!(eng.focused_win, Some(wid), "{ed:?}: Win+1 must focus restored window");
+        }
+
+        // 3. WinXP: Win+1 must NOT launch a taskbar app.
+        let mut xp = NativeWinEngine::new(WindowsEdition::WinXp);
+        xp.captured_atlas = None;
+        xp.request_display_resize(1024, 768);
+        assert!(xp.windows.is_empty());
+        send_win_key(&mut xp, 0x02);
+        assert!(xp.windows.is_empty(), "WinXP must ignore Win+1 Superbar shortcut");
     }
 }

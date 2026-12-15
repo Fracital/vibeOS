@@ -1133,6 +1133,176 @@ function runSection1Interactive() {
 			String(err),
 		);
 	}
+
+	// 1j. Titlebar double-click maximize/restore & top-edge Aero Snap gating (Win11 vs WinXP)
+	try {
+		const snapIssues = [];
+		const snapEvidence = {};
+		const snapEditions = [
+			{ id: 'win11', taskbarH: 48, expectAeroSnap: true },
+			{ id: 'winxp', taskbarH: 30, expectAeroSnap: false },
+		];
+
+		for (const cfg of snapEditions) {
+			const W = 1280;
+			const H = 720;
+			const expectedWorkH = H - cfg.taskbarH;
+			const s = createWasmSession(cfg.id, W, H);
+			s.launch('notepad.exe');
+			s.tick(16);
+
+			const st0 = s.getStatus();
+			const w0 = st0.windows.find((w) => w.app === 'notepad');
+			if (!w0) {
+				snapIssues.push(`${cfg.id}: notepad.exe did not open`);
+				s.destroy();
+				continue;
+			}
+			const initBounds = { x: w0.x, y: w0.y, width: w0.width, height: w0.height, maximized: Boolean(w0.maximized) };
+			if (w0.maximized) {
+				snapIssues.push(`${cfg.id}: notepad.exe opened unexpectedly maximized`);
+			}
+			const frameInit = s.renderCopy();
+
+			// Step 1: Double-click titlebar -> maximizes to full work area.
+			const tbX = w0.x + Math.floor(w0.width / 2);
+			const tbY = w0.y + 12;
+			s.mouse(tbX, tbY, 1);
+			s.tick(16);
+			s.mouse(tbX, tbY, 0);
+			s.tick(40);
+			s.mouse(tbX, tbY, 1);
+			s.tick(16);
+			s.mouse(tbX, tbY, 0);
+			for (let i = 0; i < 20; i++) s.tick(16);
+
+			const stMax = s.getStatus();
+			const frameMax = s.renderCopy();
+			const wMax = stMax.windows.find((w) => w.id === w0.id);
+			const maxBounds = wMax
+				? { x: wMax.x, y: wMax.y, width: wMax.width, height: wMax.height, maximized: Boolean(wMax.maximized) }
+				: null;
+			// Verify both status.maximized and rendered pixels spanning the full work area (top-left, right edge, bottom work edge).
+			const maxTopLeftDiff = diffRegion(frameInit, frameMax, 0, 0, 100, 100, 6).changed;
+			const maxRightEdgeDiff = diffRegion(frameInit, frameMax, W - 100, 0, 100, expectedWorkH, 6).changed;
+			const maxBottomWorkDiff = diffRegion(frameInit, frameMax, 0, expectedWorkH - 40, W, 40, 6).changed;
+			if (!wMax || !wMax.maximized || maxTopLeftDiff < 500 || maxRightEdgeDiff < 500 || maxBottomWorkDiff < 500) {
+				snapIssues.push(
+					`${cfg.id}: titlebar double-click did not maximize to ${W}x${expectedWorkH} (bounds=${JSON.stringify(maxBounds)}, diffTL=${maxTopLeftDiff}, diffR=${maxRightEdgeDiff}, diffB=${maxBottomWorkDiff})`,
+				);
+			}
+
+			// Step 2: Double-click titlebar again -> restores original bounds.
+			const maxTbX = Math.floor(W / 2);
+			const maxTbY = 12;
+			s.mouse(maxTbX, maxTbY, 1);
+			s.tick(16);
+			s.mouse(maxTbX, maxTbY, 0);
+			s.tick(40);
+			s.mouse(maxTbX, maxTbY, 1);
+			s.tick(16);
+			s.mouse(maxTbX, maxTbY, 0);
+			for (let i = 0; i < 20; i++) s.tick(16);
+
+			const stRestored = s.getStatus();
+			const frameRestored = s.renderCopy();
+			const wRestored = stRestored.windows.find((w) => w.id === w0.id);
+			const restoredBounds = wRestored
+				? {
+						x: wRestored.x,
+						y: wRestored.y,
+						width: wRestored.width,
+						height: wRestored.height,
+						maximized: Boolean(wRestored.maximized),
+					}
+				: null;
+			const restoredRightEdgeDiff = diffRegion(frameInit, frameRestored, W - 100, 0, 100, expectedWorkH, 6).changed;
+			if (
+				!wRestored ||
+				wRestored.maximized ||
+				wRestored.width !== initBounds.width ||
+				wRestored.height !== initBounds.height ||
+				restoredRightEdgeDiff > 0
+			) {
+				snapIssues.push(
+					`${cfg.id}: second titlebar double-click did not restore to ${initBounds.width}x${initBounds.height} (got ${JSON.stringify(restoredBounds)}, rightEdgeResidual=${restoredRightEdgeDiff})`,
+				);
+			}
+
+			// Step 3: Drag titlebar to top edge (y <= 1) -> Aero-Snaps on win11, stays un-maximized on winxp.
+			s.tick(500);
+			const dragStartX = (wRestored?.x ?? initBounds.x) + Math.floor((wRestored?.width ?? initBounds.width) / 2);
+			const dragStartY = (wRestored?.y ?? initBounds.y) + 12;
+			s.mouse(dragStartX, dragStartY, 1);
+			s.tick(16);
+			s.mouse(dragStartX, 40, 1);
+			s.tick(16);
+			s.mouse(Math.floor(W / 2), 0, 1);
+			s.tick(16);
+			s.mouse(Math.floor(W / 2), 0, 0);
+			s.tick(16);
+
+			const stSnap = s.getStatus();
+			const frameSnap = s.renderCopy();
+			const wSnap = stSnap.windows.find((w) => w.id === w0.id);
+			const snapBounds = wSnap
+				? { x: wSnap.x, y: wSnap.y, width: wSnap.width, height: wSnap.height, maximized: Boolean(wSnap.maximized) }
+				: null;
+			const snapRightEdgeDiff = diffRegion(frameRestored, frameSnap, W - 100, 0, 100, expectedWorkH, 6).changed;
+			const snapBottomWorkDiff = diffRegion(frameRestored, frameSnap, 0, expectedWorkH - 40, W, 40, 6).changed;
+
+			if (cfg.expectAeroSnap) {
+				if (!wSnap || !wSnap.maximized || snapRightEdgeDiff < 500 || snapBottomWorkDiff < 500) {
+					snapIssues.push(
+						`${cfg.id}: dragging titlebar to top edge (y<=1) did not Aero-Snap to maximized ${W}x${expectedWorkH} (got ${JSON.stringify(snapBounds)}, diffR=${snapRightEdgeDiff}, diffB=${snapBottomWorkDiff})`,
+					);
+				}
+			} else {
+				if (
+					!wSnap ||
+					wSnap.maximized ||
+					wSnap.width !== initBounds.width ||
+					wSnap.height !== initBounds.height ||
+					snapRightEdgeDiff > 0
+				) {
+					snapIssues.push(
+						`${cfg.id}: dragging titlebar to top edge unexpectedly maximized historical edition (got ${JSON.stringify(snapBounds)}, diffR=${snapRightEdgeDiff})`,
+					);
+				}
+			}
+
+			snapEvidence[cfg.id] = {
+				expectedWorkH,
+				initBounds,
+				maxBounds,
+				maxPixelDiffs: { topLeft: maxTopLeftDiff, rightEdge: maxRightEdgeDiff, bottomWork: maxBottomWorkDiff },
+				restoredBounds,
+				restoredRightEdgeDiff,
+				snapBounds,
+				snapPixelDiffs: { rightEdge: snapRightEdgeDiff, bottomWork: snapBottomWorkDiff },
+			};
+			s.destroy();
+		}
+
+		record(
+			SECTION,
+			'1j-window-resize-dblclick-and-aero-snap',
+			'Titlebar double-click maximize/restore & top-edge Aero Snap gating',
+			snapIssues.length === 0,
+			snapIssues.length === 0
+				? 'Titlebar double-click maximized and restored notepad.exe on win11/winxp; top-edge drag (y<=1) Aero-Snapped on win11 and stayed un-maximized on winxp'
+				: snapIssues.join('; '),
+			snapEvidence,
+		);
+	} catch (err) {
+		record(
+			SECTION,
+			'1j-window-resize-dblclick-and-aero-snap',
+			'Titlebar double-click maximize/restore & top-edge Aero Snap gating',
+			false,
+			String(err),
+		);
+	}
 }
 
 // ---------------------------------------------------------------------------

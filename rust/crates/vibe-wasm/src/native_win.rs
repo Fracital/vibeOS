@@ -5579,6 +5579,59 @@ impl NativeWinWasm {
 		entries
 	}
 
+	fn activate_superbar_slot(&mut self, slot_idx: usize) -> bool {
+		if !matches!(
+			self.edition,
+			WindowsEdition::Win7
+				| WindowsEdition::Win8
+				| WindowsEdition::Win81
+				| WindowsEdition::Win10
+				| WindowsEdition::Win11
+		) {
+			return false;
+		}
+		let entries = self.win7_taskbar_entries();
+		let Some(entry) = entries.get(slot_idx).copied() else {
+			return false;
+		};
+		self.close_start_menu();
+		self.close_search_flyout();
+		self.task_view_open = false;
+		self.active_flyout = TrayFlyout::None;
+		self.network_flyout.open = false;
+		self.context_menu = None;
+		self.open_menubar = None;
+
+		if let Some(aid) = self.active_win_id {
+			if let Some(pos) = self
+				.windows
+				.iter()
+				.position(|w| w.id == aid && w.app == entry.app && !w.minimized)
+			{
+				self.windows[pos].minimized = true;
+				self.active_win_id = self
+					.windows
+					.iter()
+					.rev()
+					.find(|w| !w.minimized && w.id != aid)
+					.map(|w| w.id);
+				self.dirty = true;
+				return true;
+			}
+		}
+		if let Some(pos) = self.windows.iter().rposition(|w| w.app == entry.app) {
+			let mut w = self.windows.remove(pos);
+			w.minimized = false;
+			let id = w.id;
+			self.windows.push(w);
+			self.active_win_id = Some(id);
+		} else {
+			self.launch_app(entry.app);
+		}
+		self.dirty = true;
+		true
+	}
+
 	fn pointer_in_interactive_chrome(&self, x: i32, y: i32) -> bool {
 		if self.context_menu.is_some()
 			|| self.start_open
@@ -14435,6 +14488,11 @@ impl NativeWinWasm {
 			return true;
 		}
 
+		if self.win_held && (0x02..=0x0A).contains(&code) {
+			let slot_idx = (code - 0x02) as usize;
+			return self.activate_superbar_slot(slot_idx);
+		}
+
 		if self.shutdown_dialog_open {
 			match code {
 				0x01 => {
@@ -14545,13 +14603,13 @@ impl NativeWinWasm {
 		}
 
 		if self.alt_held && code == 0x39 {
-			// Alt+Space: open active window System Menu.
+			// Alt+Space: open active window System Menu at top-left client corner.
 			if let Some(active_id) = self.active_win_id {
 				if let Some(win) = self.windows.iter().find(|w| w.id == active_id && !w.minimized).cloned() {
 					let bounds = self.effective_bounds(&win);
 					let metrics = self.window_chrome_metrics(bounds, win.maximized);
 					self.open_menubar = None;
-					self.open_system_menu(active_id, bounds.x + 4, bounds.y + metrics.titlebar_height);
+					self.open_system_menu(active_id, metrics.client_rect.x, metrics.client_rect.y);
 					return true;
 				}
 			}
@@ -14697,42 +14755,54 @@ impl NativeWinWasm {
 		if let Some(mut cm) = self.context_menu.clone() {
 			match code {
 				0x48 => {
-					// Up arrow in context menu or open submenu.
+					// Up arrow in context menu or open submenu (skip disabled items).
 					if let Some(sub_idx) = cm.open_submenu {
-						let len = cm.items.get(sub_idx).map(|i| i.submenu.len()).unwrap_or(0);
-						if len > 0 {
-							cm.sub_selected_item = Some(match cm.sub_selected_item {
-								None | Some(0) => len - 1,
-								Some(i) => i - 1,
-							});
+						if let Some(sub_items) = cm.items.get(sub_idx).map(|i| &i.submenu) {
+							let len = sub_items.len();
+							if len > 0 {
+								cm.sub_selected_item = match cm.sub_selected_item {
+									None => (0..len).rev().find(|&i| sub_items[i].enabled),
+									Some(cur) => (1..=len)
+										.map(|step| (cur + len - (step % len)) % len)
+										.find(|&i| sub_items[i].enabled),
+								};
+							}
 						}
 					} else if !cm.items.is_empty() {
 						let len = cm.items.len();
-						cm.selected_item = Some(match cm.selected_item {
-							None | Some(0) => len - 1,
-							Some(i) => i - 1,
-						});
+						cm.selected_item = match cm.selected_item {
+							None => (0..len).rev().find(|&i| cm.items[i].enabled),
+							Some(cur) => (1..=len)
+								.map(|step| (cur + len - (step % len)) % len)
+								.find(|&i| cm.items[i].enabled),
+						};
 					}
 					self.context_menu = Some(cm);
 					self.dirty = true;
 					return true;
 				}
 				0x50 => {
-					// Down arrow in context menu or open submenu.
+					// Down arrow in context menu or open submenu (skip disabled items).
 					if let Some(sub_idx) = cm.open_submenu {
-						let len = cm.items.get(sub_idx).map(|i| i.submenu.len()).unwrap_or(0);
-						if len > 0 {
-							cm.sub_selected_item = Some(match cm.sub_selected_item {
-								None => 0,
-								Some(i) => (i + 1) % len,
-							});
+						if let Some(sub_items) = cm.items.get(sub_idx).map(|i| &i.submenu) {
+							let len = sub_items.len();
+							if len > 0 {
+								cm.sub_selected_item = match cm.sub_selected_item {
+									None => (0..len).find(|&i| sub_items[i].enabled),
+									Some(cur) => (1..=len)
+										.map(|step| (cur + step) % len)
+										.find(|&i| sub_items[i].enabled),
+								};
+							}
 						}
 					} else if !cm.items.is_empty() {
 						let len = cm.items.len();
-						cm.selected_item = Some(match cm.selected_item {
-							None => 0,
-							Some(i) => (i + 1) % len,
-						});
+						cm.selected_item = match cm.selected_item {
+							None => (0..len).find(|&i| cm.items[i].enabled),
+							Some(cur) => (1..=len)
+								.map(|step| (cur + step) % len)
+								.find(|&i| cm.items[i].enabled),
+						};
 					}
 					self.context_menu = Some(cm);
 					self.dirty = true;
@@ -23920,9 +23990,13 @@ fn build_modern_context_menu(
 	pointer: (i32, i32),
 ) -> ModernContextMenuState {
 	let mut items = Vec::with_capacity(cm.items.len() + 4);
+	let mut mapped_selected = None;
 	for (idx, item) in cm.items.iter().enumerate() {
 		if item.separator_before && !items.is_empty() {
 			items.push(ModernMenuItem::separator());
+		}
+		if cm.selected_item == Some(idx) {
+			mapped_selected = Some(items.len());
 		}
 		let (clean, _, accel) = parse_menu_label(item.label);
 		if !item.submenu.is_empty() {
@@ -23967,6 +24041,11 @@ fn build_modern_context_menu(
 	let mut state = ModernContextMenuState::new(era, model);
 	state.open_at(cm.x, cm.y, screen_w, screen_h);
 	let _ = state.on_mouse_move(pointer.0, pointer.1);
+	if let Some(sel) = mapped_selected {
+		if let Some(level) = state.levels.first_mut() {
+			level.hovered_item = Some(sel);
+		}
+	}
 	state
 }
 
@@ -34862,5 +34941,127 @@ mod tests {
 			assert!(!w.maximized, "WinXP must NOT maximize on top-edge drag");
 			assert_eq!((w.bounds.w, w.bounds.h), (xb.w, xb.h));
 		}
+	}
+
+	#[test]
+	fn alt_space_system_menu_and_win_number_superbar_slots() {
+		let send_key = |host: &mut NativeWinWasm, sc: u32| {
+			host.handle_key(sc, true);
+			host.handle_key(sc, false);
+		};
+		let send_alt_key = |host: &mut NativeWinWasm, sc: u32| {
+			host.handle_key(0x38, true);
+			host.handle_key(sc, true);
+			host.handle_key(sc, false);
+			host.handle_key(0x38, false);
+		};
+		let send_win_key = |host: &mut NativeWinWasm, sc: u32| {
+			host.handle_key(0xE05B, true);
+			host.handle_key(sc, true);
+			host.handle_key(sc, false);
+			host.handle_key(0xE05B, false);
+		};
+
+		// 1. Alt+Space System Menu: open (pixel diff), clamping, enabled states, Escape, Maximize, Restore state, Close.
+		for ed in [WindowsEdition::Win11, WindowsEdition::Win7] {
+			let mut host = NativeWinWasm::new(ed, 1024, 768);
+			let wid = host.launch_app(WasmAppKind::Notepad);
+			host.render_internal();
+			let before_fb = host.framebuffer.pixels.clone();
+
+			send_alt_key(&mut host, 0x39);
+			assert!(host.context_menu.is_some(), "{ed:?}: Alt+Space must open System Menu");
+			let cm = host.context_menu.as_ref().unwrap();
+			let mr = cm.rect();
+			let work_h = host.desktop_work_area_bottom();
+			assert!(
+				mr.x >= 0
+					&& mr.y >= 0
+					&& mr.x + mr.w <= host.width as i32
+					&& mr.y + mr.h <= work_h,
+				"{ed:?}: System Menu rect {mr:?} must stay strictly inside work area above taskbar (h={work_h})"
+			);
+			assert!(!cm.items[0].enabled, "{ed:?}: Restore must be disabled when not maximized");
+			assert!(cm.items[1].enabled, "{ed:?}: Move must be enabled");
+			assert!(cm.items[2].enabled, "{ed:?}: Size must be enabled for resizable window");
+			assert!(cm.items[3].enabled, "{ed:?}: Minimize must be enabled");
+			assert!(cm.items[4].enabled, "{ed:?}: Maximize must be enabled");
+			assert!(cm.items[5].separator_before, "{ed:?}: Separator must precede Close");
+			assert!(cm.items[5].enabled, "{ed:?}: Close must be enabled");
+
+			host.render_internal();
+			let diff_px = before_fb
+				.chunks_exact(4)
+				.zip(host.framebuffer.pixels.chunks_exact(4))
+				.filter(|(a, b)| a != b)
+				.count();
+			assert!(diff_px > 500, "{ed:?}: Alt+Space System Menu must produce visible pixel diff (got {diff_px})");
+
+			// Escape dismisses the System Menu.
+			send_key(&mut host, 0x01);
+			assert!(host.context_menu.is_none(), "{ed:?}: Escape must dismiss System Menu");
+
+			// Re-open with Alt+Space, navigate Down across enabled items (Move -> Size -> Minimize -> Maximize), press Enter.
+			send_alt_key(&mut host, 0x39);
+			for _ in 0..4 {
+				send_key(&mut host, 0x50); // Down
+			}
+			assert_eq!(
+				host.context_menu.as_ref().and_then(|c| c.selected_item),
+				Some(4),
+				"{ed:?}: 4x Down must highlight Maximize (skipping disabled Restore)"
+			);
+			send_key(&mut host, 0x1C); // Enter
+			assert!(host.context_menu.is_none());
+			{
+				let w = host.windows.iter().find(|w| w.id == wid).unwrap();
+				assert!(w.maximized, "{ed:?}: Enter on Maximize must maximize the window");
+			}
+
+			// Re-open on maximized window: Restore enabled, Maximize & Size disabled; Up highlights Close, Enter closes.
+			send_alt_key(&mut host, 0x39);
+			{
+				let cm = host.context_menu.as_ref().unwrap();
+				assert!(cm.items[0].enabled, "{ed:?}: Restore must be enabled when maximized");
+				assert!(!cm.items[2].enabled, "{ed:?}: Size must be disabled when maximized");
+				assert!(!cm.items[4].enabled, "{ed:?}: Maximize must be disabled when maximized");
+			}
+			send_key(&mut host, 0x48); // Up -> wraps to last enabled item (Close)
+			assert_eq!(host.context_menu.as_ref().and_then(|c| c.selected_item), Some(5));
+			send_key(&mut host, 0x1C); // Enter -> closes window
+			assert!(
+				!host.windows.iter().any(|w| w.id == wid),
+				"{ed:?}: Enter on Close must close the window"
+			);
+		}
+
+		// 2. Win11 & Win7: Win+1 launches 1st pinned app, minimizes when focused, restores and focuses when minimized.
+		for ed in [WindowsEdition::Win11, WindowsEdition::Win7] {
+			let mut host = NativeWinWasm::new(ed, 1024, 768);
+			assert!(host.windows.is_empty());
+			let first_pinned = host.pinned_taskbar_apps[0];
+
+			send_win_key(&mut host, 0x02); // Win+1
+			assert_eq!(host.windows.len(), 1, "{ed:?}: Win+1 must launch 1st pinned taskbar app");
+			let wid = host.windows[0].id;
+			assert_eq!(host.windows[0].app, first_pinned);
+			assert_eq!(host.active_win_id, Some(wid));
+			assert!(!host.windows[0].minimized);
+
+			send_win_key(&mut host, 0x02); // Win+1 again -> minimize
+			assert!(host.windows[0].minimized, "{ed:?}: Win+1 on focused window must minimize it");
+			assert_ne!(host.active_win_id, Some(wid));
+
+			send_win_key(&mut host, 0x02); // Win+1 again -> restore and focus
+			let w = host.windows.iter().find(|w| w.id == wid).unwrap();
+			assert!(!w.minimized, "{ed:?}: Win+1 on minimized window must restore it");
+			assert_eq!(host.active_win_id, Some(wid), "{ed:?}: Win+1 must focus restored window");
+		}
+
+		// 3. WinXP: Win+1 must NOT launch a taskbar app.
+		let mut xp = NativeWinWasm::new(WindowsEdition::WinXp, 1024, 768);
+		assert!(xp.windows.is_empty());
+		send_win_key(&mut xp, 0x02);
+		assert!(xp.windows.is_empty(), "WinXP must ignore Win+1 Superbar shortcut");
 	}
 }

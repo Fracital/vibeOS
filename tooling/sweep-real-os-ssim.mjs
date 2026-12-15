@@ -234,6 +234,8 @@ const REPRESENTATIVE_APPS = [
 	{ id: 'spider', cmd: 'spider.exe', label: 'Spider Solitaire' },
 	{ id: 'mplay32', cmd: 'mplay32.exe', label: 'Media Player' },
 	{ id: 'msconfig', cmd: 'msconfig.exe', label: 'System Configuration' },
+	{ id: 'eventvwr', cmd: 'eventvwr.msc', label: 'Event Viewer' },
+	{ id: 'perfmon', cmd: 'perfmon.exe', label: 'Performance Monitor' },
 ];
 
 const APP_CAPTURE_DEFAULT_W = 1024;

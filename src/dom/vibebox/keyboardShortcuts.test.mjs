@@ -40,9 +40,12 @@ globalThis.window ??= globalThis;
 globalThis.document ??= { createElement: () => ({}), addEventListener: () => {}, removeEventListener: () => {} };
 
 import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts.ts';
-const { winMetaShortcutScancode, ctrlShiftEscShortcutScancode, printScreenShortcutScancode } = await import(
-	'./vibeRustEngine.ts'
-);
+const {
+	winMetaShortcutScancode,
+	altSpaceShortcutScancode,
+	ctrlShiftEscShortcutScancode,
+	printScreenShortcutScancode,
+} = await import('./vibeRustEngine.ts');
 
 function makeKeyEvent(overrides) {
 	let prevented = false;
@@ -306,6 +309,15 @@ test('winMetaShortcutScancode forwards Win+Tab, Win+D, Win+L, Win+M, Win+X, Win+
 		['KeyZ', 'z', [0xe0, 0x5b, 0x2c, 0xac, 0xe0, 0xdb]],
 		['KeyV', 'v', [0xe0, 0x5b, 0x2f, 0xaf, 0xe0, 0xdb]],
 		['Period', '.', [0xe0, 0x5b, 0x34, 0xb4, 0xe0, 0xdb]],
+		['Digit1', '1', [0xe0, 0x5b, 0x02, 0x82, 0xe0, 0xdb]],
+		['Digit2', '2', [0xe0, 0x5b, 0x03, 0x83, 0xe0, 0xdb]],
+		['Digit3', '3', [0xe0, 0x5b, 0x04, 0x84, 0xe0, 0xdb]],
+		['Digit4', '4', [0xe0, 0x5b, 0x05, 0x85, 0xe0, 0xdb]],
+		['Digit5', '5', [0xe0, 0x5b, 0x06, 0x86, 0xe0, 0xdb]],
+		['Digit6', '6', [0xe0, 0x5b, 0x07, 0x87, 0xe0, 0xdb]],
+		['Digit7', '7', [0xe0, 0x5b, 0x08, 0x88, 0xe0, 0xdb]],
+		['Digit8', '8', [0xe0, 0x5b, 0x09, 0x89, 0xe0, 0xdb]],
+		['Digit9', '9', [0xe0, 0x5b, 0x0a, 0x8a, 0xe0, 0xdb]],
 		['ArrowLeft', 'ArrowLeft', [0xe0, 0x5b, 0xe0, 0x4b, 0xe0, 0xcb, 0xe0, 0xdb]],
 		['ArrowRight', 'ArrowRight', [0xe0, 0x5b, 0xe0, 0x4d, 0xe0, 0xcd, 0xe0, 0xdb]],
 		['ArrowUp', 'ArrowUp', [0xe0, 0x5b, 0xe0, 0x48, 0xe0, 0xc8, 0xe0, 0xdb]],
@@ -390,4 +402,15 @@ test('ctrlShiftEscShortcutScancode forwards Ctrl+Shift+Escape PS/2 Set-1 sequenc
 		null
 	);
 	assert.equal(ctrlShiftEscShortcutScancode(makeKeyEvent({ code: 'KeyE', key: 'E', ctrlKey: true, shiftKey: true }).ev), null);
+});
+
+test('altSpaceShortcutScancode forwards Alt+Space PS/2 Set-1 sequence only for exact modifier combination', () => {
+	const match = makeKeyEvent({ code: 'Space', key: ' ', altKey: true });
+	assert.deepEqual(altSpaceShortcutScancode(match.ev), [0x38, 0x39, 0xb9, 0xb8]);
+
+	assert.equal(altSpaceShortcutScancode(makeKeyEvent({ code: 'Space', key: ' ' }).ev), null);
+	assert.equal(altSpaceShortcutScancode(makeKeyEvent({ code: 'Space', key: ' ', altKey: true, ctrlKey: true }).ev), null);
+	assert.equal(altSpaceShortcutScancode(makeKeyEvent({ code: 'Space', key: ' ', altKey: true, metaKey: true }).ev), null);
+	assert.equal(altSpaceShortcutScancode(makeKeyEvent({ code: 'Space', key: ' ', altKey: true, shiftKey: true }).ev), null);
+	assert.equal(altSpaceShortcutScancode(makeKeyEvent({ code: 'KeyA', key: 'a', altKey: true }).ev), null);
 });

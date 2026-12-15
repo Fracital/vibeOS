@@ -3,9 +3,17 @@
 //! Provides a 5-hive registry tree (`HKCR`, `HKCU`, `HKLM`, `HKU`, `HKCC`),
 //! key and value CRUD for all standard value types (`REG_SZ`, `REG_DWORD`,
 //! `REG_QWORD`, `REG_BINARY`, `REG_EXPAND_SZ`, `REG_MULTI_SZ`), recursive
-//! search, `.reg` version 5.00 export and import, and Favorites management.
+//! search, `.reg` version 5.00 export and import, Favorites management,
+//! interactive mouse/keyboard input, and RGBA32 rendering through
+//! `crate::ported::text_render`.
 
+use crate::ported::text_render::{TextStyle, draw_text_rgba32, measure_text_px};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Default profile identity displayed in Registry Editor.
+pub const REGEDIT_OWNER_NAME: &str = "Darcy Reed";
+pub const REGEDIT_OWNER_EMAIL: &str = "darcy.reed@vibeos.local";
+pub const REGEDIT_USER_PROFILE: &str = r"C:\Users\user";
 
 /// The five standard Windows registry root hives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -163,6 +171,16 @@ pub struct RegeditApp {
     pub selected_path: String,
     favorites: BTreeMap<String, String>,
     pub status_bar_visible: bool,
+    pub owner_name: String,
+    pub owner_email: String,
+    pub user_profile: String,
+    pub expanded_paths: BTreeSet<String>,
+    pub selected_value_index: usize,
+    pub search_query: String,
+    pub last_find_hits: Vec<RegFindMatch>,
+    pub last_find_index: usize,
+    pub status_message: String,
+    new_value_counter: u32,
 }
 
 impl Default for RegeditApp {
@@ -177,12 +195,28 @@ impl RegeditApp {
         for hive in RegistryHive::ALL {
             hives.insert(hive, RegKeyNode::default());
         }
+        let mut expanded_paths = BTreeSet::new();
+        expanded_paths.insert("HKEY_LOCAL_MACHINE".to_string());
+        expanded_paths.insert("HKEY_LOCAL_MACHINE\\SOFTWARE".to_string());
+        expanded_paths.insert("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft".to_string());
+        expanded_paths.insert("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT".to_string());
+
         let mut app = Self {
             hives,
             selected_path: "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"
                 .to_string(),
             favorites: BTreeMap::new(),
             status_bar_visible: true,
+            owner_name: REGEDIT_OWNER_NAME.to_string(),
+            owner_email: REGEDIT_OWNER_EMAIL.to_string(),
+            user_profile: REGEDIT_USER_PROFILE.to_string(),
+            expanded_paths,
+            selected_value_index: 0,
+            search_query: String::new(),
+            last_find_hits: Vec::new(),
+            last_find_index: 0,
+            status_message: "Ready".to_string(),
+            new_value_counter: 1,
         };
         app.populate_default_keys();
         app
@@ -208,6 +242,16 @@ impl RegeditApp {
             "HKEY_CURRENT_USER\\Environment",
             "TEMP",
             RegValue::ExpandSz("%USERPROFILE%\\AppData\\Local\\Temp".to_string()),
+        );
+        let _ = self.set_value(
+            "HKEY_CURRENT_USER\\Volatile Environment",
+            "USERPROFILE",
+            RegValue::Sz(REGEDIT_USER_PROFILE.to_string()),
+        );
+        let _ = self.set_value(
+            "HKEY_CURRENT_USER\\Volatile Environment",
+            "EMAIL",
+            RegValue::Sz(REGEDIT_OWNER_EMAIL.to_string()),
         );
         let _ = self.set_value(
             "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
@@ -588,6 +632,570 @@ impl RegeditApp {
         }
         Ok(applied)
     }
+
+    /// Returns visible tree rows as `(full_path, label, depth, has_children, is_expanded)`.
+    pub fn visible_tree_rows(&self) -> Vec<(String, String, usize, bool, bool)> {
+        let mut rows = Vec::new();
+        for hive in RegistryHive::ALL {
+            if let Some(root) = self.hives.get(&hive) {
+                let path = hive.full_name().to_string();
+                let has_children = !root.subkeys.is_empty();
+                let is_expanded = self.expanded_paths.contains(&path);
+                rows.push((path.clone(), path.clone(), 0, has_children, is_expanded));
+                if is_expanded {
+                    self.collect_visible_subkeys(&path, root, 1, &mut rows);
+                }
+            }
+        }
+        rows
+    }
+
+    fn collect_visible_subkeys(
+        &self,
+        parent_path: &str,
+        node: &RegKeyNode,
+        depth: usize,
+        out: &mut Vec<(String, String, usize, bool, bool)>,
+    ) {
+        for (name, child) in &node.subkeys {
+            let full_path = format!("{}\\{}", parent_path, name);
+            let has_children = !child.subkeys.is_empty();
+            let is_expanded = self.expanded_paths.contains(&full_path);
+            out.push((
+                full_path.clone(),
+                name.clone(),
+                depth,
+                has_children,
+                is_expanded,
+            ));
+            if is_expanded {
+                self.collect_visible_subkeys(&full_path, child, depth + 1, out);
+            }
+        }
+    }
+
+    fn expand_ancestors(&mut self, full_path: &str) {
+        let parts: Vec<&str> = full_path.split('\\').collect();
+        let mut cur = String::new();
+        for (idx, part) in parts.iter().enumerate() {
+            if idx == 0 {
+                cur.push_str(part);
+            } else {
+                cur.push('\\');
+                cur.push_str(part);
+            }
+            if idx + 1 < parts.len() {
+                self.expanded_paths.insert(cur.clone());
+            }
+        }
+    }
+
+    fn selected_values_list(&self) -> Vec<(String, String, String)> {
+        let mut items = Vec::new();
+        if let Ok(node) = self.get_key(&self.selected_path) {
+            if !node.values.contains_key("") {
+                items.push((
+                    "(Default)".to_string(),
+                    "REG_SZ".to_string(),
+                    "(value not set)".to_string(),
+                ));
+            }
+            for (name, val) in &node.values {
+                let disp_name = if name.is_empty() {
+                    "(Default)".to_string()
+                } else {
+                    name.clone()
+                };
+                items.push((
+                    disp_name,
+                    val.type_name().to_string(),
+                    val.display_data(),
+                ));
+            }
+        }
+        items
+    }
+
+    /// Runs `find` with the current `search_query` and jumps to the first match if found.
+    pub fn run_search(&mut self) -> bool {
+        if self.search_query.is_empty() {
+            self.status_message = "Enter a search query first.".to_string();
+            return false;
+        }
+        let hits = self.find(&self.search_query, RegFindOptions::default());
+        self.last_find_hits = hits;
+        self.last_find_index = 0;
+        if let Some(first) = self.last_find_hits.first().cloned() {
+            self.expand_ancestors(&first.full_path);
+            self.selected_path = first.full_path;
+            self.selected_value_index = 0;
+            self.status_message = format!(
+                "Found {} match(es) for '{}'.",
+                self.last_find_hits.len(),
+                self.search_query
+            );
+            true
+        } else {
+            self.status_message = format!("No matches for '{}'.", self.search_query);
+            true
+        }
+    }
+
+    /// Handles a mouse click at `(x, y)` inside a `width x height` viewport.
+    pub fn handle_mouse_click(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        let w = width.max(620) as i32;
+        let h = height.max(400) as i32;
+
+        // Toolbar / search row at y = 40..66
+        if (40..66).contains(&y) {
+            let status_btn_x = w - 82;
+            let dword_btn_x = status_btn_x - 86;
+            let find_btn_x = dword_btn_x - 62;
+            if (find_btn_x..find_btn_x + 56).contains(&x) {
+                return self.run_search();
+            }
+            if (dword_btn_x..dword_btn_x + 80).contains(&x) {
+                let val_name = format!("New Value #{}", self.new_value_counter);
+                self.new_value_counter += 1;
+                let path = self.selected_path.clone();
+                if self.set_value(&path, &val_name, RegValue::Dword(0)).is_ok() {
+                    self.status_message = format!("Created REG_DWORD '{}'.", val_name);
+                    return true;
+                }
+            }
+            if (status_btn_x..status_btn_x + 70).contains(&x) {
+                self.status_bar_visible = !self.status_bar_visible;
+                self.status_message = if self.status_bar_visible {
+                    "Status bar shown".to_string()
+                } else {
+                    "Status bar hidden".to_string()
+                };
+                return true;
+            }
+        }
+
+        let pane_y = 74;
+        let bottom_reserved = if self.status_bar_visible { 22 } else { 4 };
+        let pane_h = (h - pane_y - bottom_reserved).max(160);
+        let split_x = (w * 42) / 100;
+
+        // Left tree pane
+        if (8..split_x - 2).contains(&x) && (pane_y..pane_y + pane_h).contains(&y) {
+            let row_h = 22;
+            let row_idx = ((y - (pane_y + 4)) / row_h) as usize;
+            let rows = self.visible_tree_rows();
+            if let Some((path, _label, depth, has_children, is_expanded)) = rows.get(row_idx) {
+                let indent_x = 12 + (*depth as i32) * 14;
+                if *has_children && (indent_x..indent_x + 18).contains(&x) {
+                    if *is_expanded {
+                        self.expanded_paths.remove(path);
+                        self.status_message = format!("Collapsed {}", path);
+                    } else {
+                        self.expanded_paths.insert(path.clone());
+                        self.status_message = format!("Expanded {}", path);
+                    }
+                    return true;
+                }
+                self.selected_path = path.clone();
+                self.selected_value_index = 0;
+                self.status_message = format!("Selected {}", path);
+                return true;
+            }
+        }
+
+        // Right values pane
+        if (split_x + 4..w - 8).contains(&x) && (pane_y + 24..pane_y + pane_h).contains(&y) {
+            let row_h = 22;
+            let idx = ((y - (pane_y + 24)) / row_h) as usize;
+            let values = self.selected_values_list();
+            if idx < values.len() {
+                self.selected_value_index = idx;
+                self.status_message = format!("Value: {} ({})", values[idx].0, values[idx].1);
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// Handles a Win32 virtual key press (`VK_*`).
+    pub fn handle_keydown(&mut self, vk: u32) -> bool {
+        let rows = self.visible_tree_rows();
+        let cur_pos = rows
+            .iter()
+            .position(|(p, _, _, _, _)| p == &self.selected_path);
+        match vk {
+            // VK_UP
+            0x26 => {
+                if let Some(pos) = cur_pos {
+                    if pos > 0 {
+                        self.selected_path = rows[pos - 1].0.clone();
+                        self.selected_value_index = 0;
+                        self.status_message = format!("Selected {}", self.selected_path);
+                        return true;
+                    }
+                }
+                false
+            }
+            // VK_DOWN
+            0x28 => {
+                if let Some(pos) = cur_pos {
+                    if pos + 1 < rows.len() {
+                        self.selected_path = rows[pos + 1].0.clone();
+                        self.selected_value_index = 0;
+                        self.status_message = format!("Selected {}", self.selected_path);
+                        return true;
+                    }
+                }
+                false
+            }
+            // VK_RIGHT: expand current node
+            0x27 => {
+                if let Some(pos) = cur_pos {
+                    let (ref path, _, _, has_children, is_expanded) = rows[pos];
+                    if has_children && !is_expanded {
+                        self.expanded_paths.insert(path.clone());
+                        self.status_message = format!("Expanded {}", path);
+                        return true;
+                    }
+                }
+                false
+            }
+            // VK_LEFT: collapse current node or move to parent
+            0x25 => {
+                if let Some(pos) = cur_pos {
+                    let (ref path, _, _, _, is_expanded) = rows[pos];
+                    if is_expanded {
+                        self.expanded_paths.remove(path);
+                        self.status_message = format!("Collapsed {}", path);
+                        return true;
+                    }
+                }
+                if let Some(slash) = self.selected_path.rfind('\\') {
+                    self.selected_path.truncate(slash);
+                    self.selected_value_index = 0;
+                    self.status_message = format!("Selected {}", self.selected_path);
+                    return true;
+                }
+                false
+            }
+            // VK_TAB: cycle selected value row
+            0x09 => {
+                let values = self.selected_values_list();
+                if values.is_empty() {
+                    return false;
+                }
+                self.selected_value_index = (self.selected_value_index + 1) % values.len();
+                self.status_message = format!(
+                    "Value: {} ({})",
+                    values[self.selected_value_index].0, values[self.selected_value_index].1
+                );
+                true
+            }
+            // VK_BACK: delete char from search query
+            0x08 => {
+                if self.search_query.pop().is_some() {
+                    self.status_message = format!("Search: {}", self.search_query);
+                    true
+                } else {
+                    false
+                }
+            }
+            // VK_RETURN: run search if query non-empty, else toggle expand
+            0x0D => {
+                if !self.search_query.is_empty() {
+                    self.run_search()
+                } else if let Some(pos) = cur_pos {
+                    let (ref path, _, _, has_children, is_expanded) = rows[pos];
+                    if has_children {
+                        if is_expanded {
+                            self.expanded_paths.remove(path);
+                        } else {
+                            self.expanded_paths.insert(path.clone());
+                        }
+                        return true;
+                    }
+                    false
+                } else {
+                    false
+                }
+            }
+            // VK_F3: jump to next search hit
+            0x72 => {
+                if self.last_find_hits.is_empty() {
+                    return false;
+                }
+                self.last_find_index = (self.last_find_index + 1) % self.last_find_hits.len();
+                let hit = self.last_find_hits[self.last_find_index].clone();
+                self.expand_ancestors(&hit.full_path);
+                self.selected_path = hit.full_path;
+                self.selected_value_index = 0;
+                self.status_message = format!(
+                    "Match {}/{}",
+                    self.last_find_index + 1,
+                    self.last_find_hits.len()
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Handles a printable Unicode character input (`WM_CHAR`) for the search bar.
+    pub fn handle_char(&mut self, ch: char) -> bool {
+        if ch.is_control() {
+            return false;
+        }
+        self.search_query.push(ch);
+        self.status_message = format!("Search: {}", self.search_query);
+        true
+    }
+
+    /// Renders Registry Editor (`regedit.exe`) to RGBA32 using host TrueType text rendering.
+    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let w = width.max(620) as usize;
+        let h = height.max(400) as usize;
+        let mut buf = vec![0u8; w * h * 4];
+        let wi = w as i32;
+        let hi = h as i32;
+
+        let bg = [0xF0, 0xF0, 0xF0, 0xFF];
+        let surface = [0xFF, 0xFF, 0xFF, 0xFF];
+        let border = [0xB4, 0xB4, 0xB4, 0xFF];
+        let accent = [0x00, 0x67, 0xC0, 0xFF];
+        let select_bg = [0xD6, 0xEA, 0xFA, 0xFF];
+        let fg = [0x1A, 0x1A, 0x1A, 0xFF];
+        let muted = [0x58, 0x58, 0x58, 0xFF];
+
+        fill_rect(&mut buf, w, 0, 0, wi, hi, bg);
+
+        // Header banner
+        fill_rect(&mut buf, w, 0, 0, wi, 36, surface);
+        fill_rect(&mut buf, w, 0, 35, wi, 1, border);
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            14,
+            9,
+            "Registry Editor",
+            fg,
+            TextStyle::bold(13.0),
+            180,
+        );
+        let identity = format!(
+            "{} | {} | {}",
+            self.owner_name, self.owner_email, self.user_profile
+        );
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            175,
+            11,
+            &identity,
+            muted,
+            TextStyle::regular(10.0),
+            wi - 12,
+        );
+
+        // Address + Search + action buttons bar (y = 40..66)
+        let status_btn_x = wi - 82;
+        let dword_btn_x = status_btn_x - 86;
+        let find_btn_x = dword_btn_x - 62;
+        let search_w = 110;
+        let search_x = find_btn_x - search_w - 6;
+        let addr_w = (search_x - 16).max(120);
+
+        fill_rect(&mut buf, w, 8, 40, addr_w, 26, surface);
+        stroke_rect(&mut buf, w, 8, 40, addr_w, 26, border);
+        let addr_text = format!("Computer\\{}", self.selected_path);
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            14,
+            46,
+            &addr_text,
+            fg,
+            TextStyle::regular(10.0),
+            8 + addr_w - 4,
+        );
+
+        fill_rect(&mut buf, w, search_x, 40, search_w, 26, surface);
+        stroke_rect(&mut buf, w, search_x, 40, search_w, 26, border);
+        let search_disp = if self.search_query.is_empty() {
+            "Find..."
+        } else {
+            &self.search_query
+        };
+        let search_fg = if self.search_query.is_empty() {
+            muted
+        } else {
+            fg
+        };
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            search_x + 6,
+            46,
+            search_disp,
+            search_fg,
+            TextStyle::regular(10.0),
+            search_x + search_w - 4,
+        );
+
+        draw_button(&mut buf, w, find_btn_x, 40, 56, 26, "Find", fg);
+        draw_button(&mut buf, w, dword_btn_x, 40, 80, 26, "New DWORD", fg);
+        draw_button(&mut buf, w, status_btn_x, 40, 70, 26, "Status", fg);
+
+        // Split pane geometry
+        let pane_y = 74;
+        let bottom_reserved = if self.status_bar_visible { 22 } else { 4 };
+        let pane_h = (hi - pane_y - bottom_reserved).max(160);
+        let split_x = (wi * 42) / 100;
+
+        // Left tree pane
+        fill_rect(&mut buf, w, 8, pane_y, split_x - 10, pane_h, surface);
+        stroke_rect(&mut buf, w, 8, pane_y, split_x - 10, pane_h, border);
+        let rows = self.visible_tree_rows();
+        let row_h = 22;
+        for (idx, (path, label, depth, has_children, is_expanded)) in rows.iter().enumerate() {
+            let ry = pane_y + 4 + (idx as i32) * row_h;
+            if ry + row_h > pane_y + pane_h - 2 {
+                break;
+            }
+            let selected = path == &self.selected_path;
+            if selected {
+                fill_rect(&mut buf, w, 9, ry, split_x - 12, row_h, select_bg);
+            }
+            let indent_x = 12 + (*depth as i32) * 14;
+            if *has_children {
+                let glyph = if *is_expanded { "[-]" } else { "[+]" };
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    indent_x,
+                    ry + 4,
+                    glyph,
+                    accent,
+                    TextStyle::bold(9.5),
+                    indent_x + 22,
+                );
+            }
+            let text_style = if selected {
+                TextStyle::bold(10.5)
+            } else {
+                TextStyle::regular(10.5)
+            };
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                indent_x + 22,
+                ry + 4,
+                label,
+                fg,
+                text_style,
+                split_x - 6,
+            );
+        }
+
+        // Right values pane
+        let right_x = split_x + 4;
+        let right_w = (wi - right_x - 8).max(160);
+        fill_rect(&mut buf, w, right_x, pane_y, right_w, pane_h, surface);
+        stroke_rect(&mut buf, w, right_x, pane_y, right_w, pane_h, border);
+
+        // Column headers
+        fill_rect(&mut buf, w, right_x + 1, pane_y + 1, right_w - 2, 22, [0xF3, 0xF3, 0xF3, 0xFF]);
+        fill_rect(&mut buf, w, right_x + 1, pane_y + 22, right_w - 2, 1, border);
+        let col_name = right_x + 8;
+        let col_type = right_x + (right_w * 36) / 100;
+        let col_data = right_x + (right_w * 60) / 100;
+        draw_text_rgba32(&mut buf, w, col_name, pane_y + 5, "Name", fg, TextStyle::bold(10.0), col_type - 4);
+        draw_text_rgba32(&mut buf, w, col_type, pane_y + 5, "Type", fg, TextStyle::bold(10.0), col_data - 4);
+        draw_text_rgba32(&mut buf, w, col_data, pane_y + 5, "Data", fg, TextStyle::bold(10.0), right_x + right_w - 6);
+
+        let values = self.selected_values_list();
+        for (idx, (vname, vtype, vdata)) in values.iter().enumerate() {
+            let ry = pane_y + 24 + (idx as i32) * row_h;
+            if ry + row_h > pane_y + pane_h - 2 {
+                break;
+            }
+            if idx == self.selected_value_index {
+                fill_rect(&mut buf, w, right_x + 1, ry, right_w - 2, row_h, select_bg);
+            }
+            draw_text_rgba32(&mut buf, w, col_name, ry + 4, vname, fg, TextStyle::regular(10.0), col_type - 4);
+            draw_text_rgba32(&mut buf, w, col_type, ry + 4, vtype, muted, TextStyle::regular(10.0), col_data - 4);
+            draw_text_rgba32(&mut buf, w, col_data, ry + 4, vdata, fg, TextStyle::regular(10.0), right_x + right_w - 6);
+        }
+
+        // Optional status bar
+        if self.status_bar_visible {
+            fill_rect(&mut buf, w, 0, hi - 20, wi, 20, [0xE4, 0xE4, 0xE4, 0xFF]);
+            let status_line = format!("Computer\\{} | {}", self.selected_path, self.status_message);
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                10,
+                hi - 16,
+                &status_line,
+                muted,
+                TextStyle::regular(10.0),
+                wi - 10,
+            );
+        }
+
+        buf
+    }
+}
+
+fn fill_rect(buf: &mut [u8], stride_px: usize, x: i32, y: i32, w: i32, h: i32, rgba: [u8; 4]) {
+    if w <= 0 || h <= 0 || stride_px == 0 {
+        return;
+    }
+    let height_px = buf.len() / (stride_px * 4);
+    let x0 = x.max(0) as usize;
+    let y0 = y.max(0) as usize;
+    let x1 = (x + w).min(stride_px as i32).max(0) as usize;
+    let y1 = (y + h).min(height_px as i32).max(0) as usize;
+    for py in y0..y1 {
+        let row = py * stride_px * 4;
+        for px in x0..x1 {
+            let off = row + px * 4;
+            buf[off..off + 4].copy_from_slice(&rgba);
+        }
+    }
+}
+
+fn stroke_rect(buf: &mut [u8], stride_px: usize, x: i32, y: i32, w: i32, h: i32, rgba: [u8; 4]) {
+    fill_rect(buf, stride_px, x, y, w, 1, rgba);
+    fill_rect(buf, stride_px, x, y + h - 1, w, 1, rgba);
+    fill_rect(buf, stride_px, x, y, 1, h, rgba);
+    fill_rect(buf, stride_px, x + w - 1, y, 1, h, rgba);
+}
+
+fn draw_button(
+    buf: &mut [u8],
+    stride_px: usize,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    label: &str,
+    fg: [u8; 4],
+) {
+    fill_rect(buf, stride_px, x, y, w, h, [0xE1, 0xE1, 0xE1, 0xFF]);
+    stroke_rect(buf, stride_px, x, y, w, h, [0xAD, 0xAD, 0xAD, 0xFF]);
+    let tw = measure_text_px(label, TextStyle::regular(10.0));
+    let tx = x + ((w - tw) / 2).max(3);
+    draw_text_rgba32(
+        buf,
+        stride_px,
+        tx,
+        y + 6,
+        label,
+        fg,
+        TextStyle::regular(10.0),
+        x + w - 3,
+    );
 }
 
 fn escape_reg_string(s: &str) -> String {
@@ -781,4 +1389,87 @@ fn parse_reg_v5_value(raw: &str) -> Result<RegValue, RegeditError> {
         "Unsupported value encoding: {}",
         raw
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regedit_interactive_mouse_keyboard_identity_and_host_text_renderer() {
+        use crate::ported::text_render::install_host_text_renderer;
+        use std::cell::Cell;
+
+        thread_local! {
+            static DRAW_CALLS: Cell<usize> = const { Cell::new(0) };
+            static MEASURE_CALLS: Cell<usize> = const { Cell::new(0) };
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride: usize,
+            _x: i32,
+            _y: i32,
+            _text: &str,
+            _fg: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            DRAW_CALLS.with(|c| c.set(c.get() + 1));
+        }
+        fn mock_measure(text: &str, _style: TextStyle) -> i32 {
+            MEASURE_CALLS.with(|c| c.set(c.get() + 1));
+            (text.len() as i32) * 7
+        }
+
+        let mut app = RegeditApp::new();
+        assert_eq!(app.owner_name, "Darcy Reed");
+        assert_eq!(app.owner_email, "darcy.reed@vibeos.local");
+        assert_eq!(app.user_profile, r"C:\Users\user");
+
+        let w = 680u32;
+        let h = 420u32;
+        let fb_initial = app.render_rgba32(w, h);
+
+        // Expand HKEY_CURRENT_USER (row 1) by clicking its [+] glyph at x = 16
+        assert!(app.handle_mouse_click(16, 74 + 4 + 22 + 8, w, h));
+        assert!(app.expanded_paths.contains("HKEY_CURRENT_USER"));
+        let fb_expanded = app.render_rgba32(w, h);
+        assert_ne!(fb_initial, fb_expanded);
+
+        // Click New DWORD button to add a value under selected_path
+        let status_btn_x = (w as i32) - 82;
+        let dword_btn_x = status_btn_x - 86;
+        assert!(app.handle_mouse_click(dword_btn_x + 12, 50, w, h));
+        let path = app.selected_path.clone();
+        assert!(app.get_value(&path, "New Value #1").is_ok());
+        let fb_dword = app.render_rgba32(w, h);
+        assert_ne!(fb_expanded, fb_dword);
+
+        // Type search query via handle_char and press Enter to jump to match
+        for ch in "Wallpaper".chars() {
+            assert!(app.handle_char(ch));
+        }
+        assert!(app.handle_keydown(0x0D));
+        assert!(app.selected_path.contains("Desktop"));
+        let fb_found = app.render_rgba32(w, h);
+        assert_ne!(fb_dword, fb_found);
+
+        // Toggle Status bar off via mouse button
+        assert!(app.status_bar_visible);
+        assert!(app.handle_mouse_click(status_btn_x + 12, 50, w, h));
+        assert!(!app.status_bar_visible);
+        let fb_no_status = app.render_rgba32(w, h);
+        assert_ne!(fb_found, fb_no_status);
+
+        // Keyboard Tab cycles value row selection
+        assert!(app.handle_keydown(0x09));
+
+        // Verify host TrueType text renderer callbacks fire
+        DRAW_CALLS.with(|c| c.set(0));
+        MEASURE_CALLS.with(|c| c.set(0));
+        let _guard = install_host_text_renderer(mock_draw, mock_measure);
+        let _ = app.render_rgba32(w, h);
+        assert!(DRAW_CALLS.with(|c| c.get()) > 0);
+        assert!(MEASURE_CALLS.with(|c| c.get()) > 0);
+    }
 }

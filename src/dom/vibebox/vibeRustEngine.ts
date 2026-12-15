@@ -56,7 +56,7 @@ export const VIBE_CORE_MT_WASM_URL = '/vibedos-wasm/vibe-core-mt.wasm';
 // does not hijack Win+S (Search), Win+Shift+S (Screen Snip), Win+R (Run), Win+E (Explorer),
 // Win+Tab (Task View), Win+D (Show Desktop), Win+L (Lock), Win+M (Minimize All),
 // Win+X (Quick Link), Win+I (Settings), Win+Z (Snap Layouts), Win+V (Clipboard History),
-// Win+. (Emoji Picker), or Win+Arrow (Aero Snap).
+// Win+. (Emoji Picker), Win+1..9 (Taskbar slots), or Win+Arrow (Aero Snap).
 export function winMetaShortcutScancode(
 	ev: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey'> & { shiftKey?: boolean }
 ): number[] | null {
@@ -92,6 +92,24 @@ export function winMetaShortcutScancode(
 			return [0xe0, 0x5b, 0x2f, 0xaf, 0xe0, 0xdb];
 		case 'Period':
 			return [0xe0, 0x5b, 0x34, 0xb4, 0xe0, 0xdb];
+		case 'Digit1':
+			return [0xe0, 0x5b, 0x02, 0x82, 0xe0, 0xdb];
+		case 'Digit2':
+			return [0xe0, 0x5b, 0x03, 0x83, 0xe0, 0xdb];
+		case 'Digit3':
+			return [0xe0, 0x5b, 0x04, 0x84, 0xe0, 0xdb];
+		case 'Digit4':
+			return [0xe0, 0x5b, 0x05, 0x85, 0xe0, 0xdb];
+		case 'Digit5':
+			return [0xe0, 0x5b, 0x06, 0x86, 0xe0, 0xdb];
+		case 'Digit6':
+			return [0xe0, 0x5b, 0x07, 0x87, 0xe0, 0xdb];
+		case 'Digit7':
+			return [0xe0, 0x5b, 0x08, 0x88, 0xe0, 0xdb];
+		case 'Digit8':
+			return [0xe0, 0x5b, 0x09, 0x89, 0xe0, 0xdb];
+		case 'Digit9':
+			return [0xe0, 0x5b, 0x0a, 0x8a, 0xe0, 0xdb];
 		case 'ArrowLeft':
 			return [0xe0, 0x5b, 0xe0, 0x4b, 0xe0, 0xcb, 0xe0, 0xdb];
 		case 'ArrowRight':
@@ -103,6 +121,17 @@ export function winMetaShortcutScancode(
 		default:
 			return null;
 	}
+}
+
+// PS/2 Set-1 scancode sequence for Alt+Space (active window System Menu):
+// LAlt make (0x38) + Space make (0x39) + Space break (0xB9) + LAlt break (0xB8).
+export function altSpaceShortcutScancode(
+	ev: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey'> & { shiftKey?: boolean }
+): number[] | null {
+	if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.code === 'Space') {
+		return [0x38, 0x39, 0xb9, 0xb8];
+	}
+	return null;
 }
 
 // PS/2 Set-1 scancode sequence for Ctrl+Shift+Escape (Task Manager):
@@ -974,6 +1003,15 @@ export class VibeRustSession implements VmSession {
 				}
 				return;
 			}
+			const altSpaceCodes = altSpaceShortcutScancode(ev);
+			if (altSpaceCodes !== null) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				if (!ev.repeat) {
+					this.sendBytes(altSpaceCodes);
+				}
+				return;
+			}
 			const res = this.keyTracker.handleKeyDown(ev, { hostKey });
 			if (res.handled) {
 				ev.preventDefault();
@@ -987,7 +1025,8 @@ export class VibeRustSession implements VmSession {
 				active &&
 				(winMetaShortcutScancode(ev) !== null ||
 					ctrlShiftEscShortcutScancode(ev) !== null ||
-					printScreenShortcutScancode(ev) !== null)
+					printScreenShortcutScancode(ev) !== null ||
+					altSpaceShortcutScancode(ev) !== null)
 			) {
 				ev.preventDefault();
 				ev.stopPropagation();
