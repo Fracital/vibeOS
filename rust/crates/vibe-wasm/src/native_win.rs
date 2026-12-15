@@ -738,6 +738,7 @@ pub struct TaskbarSettingsSnapshot {
 	pub show_search: TaskbarSearchMode,
 	pub show_task_view: bool,
 	pub locked: bool,
+	pub auto_hide: bool,
 	pub small_taskbar: bool,
 	pub show_seconds: bool,
 }
@@ -750,6 +751,7 @@ struct TaskbarSettingsLayout {
 	search_rect: Rect,
 	task_view_rect: Rect,
 	lock_rect: Rect,
+	auto_hide_rect: Rect,
 	small_rect: Rect,
 	seconds_rect: Rect,
 	ok_rect: Option<Rect>,
@@ -761,29 +763,31 @@ fn compute_taskbar_settings_layout(cr_w: i32, cr_h: i32, edition: WindowsEdition
 	let modern = matches!(edition, WindowsEdition::Win10 | WindowsEdition::Win11);
 	let is_win11 = edition == WindowsEdition::Win11;
 	if modern {
-		let mut y = 66;
-		let step = 48;
+		let mut y = 78;
+		let step = 46;
 		let ctrl_x = (cr_w - 196).max(180);
 		let ctrl_w = (cr_w - ctrl_x - 24).max(130);
 		let tog_x = (cr_w - 78).max(200);
-		let combine_rect = Rect::new(ctrl_x, y + 7, ctrl_w, 28);
+		let combine_rect = Rect::new(ctrl_x, y + 6, ctrl_w, 28);
 		y += step;
 		let align_rect = if is_win11 {
-			let r = Rect::new(ctrl_x, y + 7, ctrl_w, 28);
+			let r = Rect::new(ctrl_x, y + 6, ctrl_w, 28);
 			y += step;
 			Some(r)
 		} else {
 			None
 		};
-		let search_rect = Rect::new(ctrl_x, y + 7, ctrl_w, 28);
+		let search_rect = Rect::new(ctrl_x, y + 6, ctrl_w, 28);
 		y += step;
-		let task_view_rect = Rect::new(tog_x, y + 10, 46, 22);
+		let task_view_rect = Rect::new(tog_x, y + 9, 46, 22);
 		y += step;
-		let lock_rect = Rect::new(tog_x, y + 10, 46, 22);
+		let lock_rect = Rect::new(tog_x, y + 9, 46, 22);
 		y += step;
-		let small_rect = Rect::new(tog_x, y + 10, 46, 22);
+		let auto_hide_rect = Rect::new(tog_x, y + 9, 46, 22);
 		y += step;
-		let seconds_rect = Rect::new(tog_x, y + 10, 46, 22);
+		let small_rect = Rect::new(tog_x, y + 9, 46, 22);
+		y += step;
+		let seconds_rect = Rect::new(tog_x, y + 9, 46, 22);
 		TaskbarSettingsLayout {
 			modern: true,
 			combine_rect,
@@ -791,6 +795,7 @@ fn compute_taskbar_settings_layout(cr_w: i32, cr_h: i32, edition: WindowsEdition
 			search_rect,
 			task_view_rect,
 			lock_rect,
+			auto_hide_rect,
 			small_rect,
 			seconds_rect,
 			ok_rect: None,
@@ -800,14 +805,15 @@ fn compute_taskbar_settings_layout(cr_w: i32, cr_h: i32, edition: WindowsEdition
 	} else {
 		let cb_w = (cr_w - 68).max(180);
 		let lock_rect = Rect::new(34, 70, cb_w, 24);
-		let small_rect = Rect::new(34, 100, cb_w, 24);
-		let task_view_rect = Rect::new(34, 130, cb_w, 24);
-		let seconds_rect = Rect::new(34, 160, cb_w, 24);
+		let auto_hide_rect = Rect::new(34, 98, cb_w, 24);
+		let small_rect = Rect::new(34, 126, cb_w, 24);
+		let task_view_rect = Rect::new(34, 154, cb_w, 24);
+		let seconds_rect = Rect::new(34, 182, cb_w, 24);
 		let combo_x = 178;
 		let combo_w = (cr_w - combo_x - 32).max(140);
-		let combine_rect = Rect::new(combo_x, 194, combo_w, 24);
-		let search_rect = Rect::new(combo_x, 228, combo_w, 24);
-		let btn_y = (cr_h - 34).max(270);
+		let combine_rect = Rect::new(combo_x, 214, combo_w, 24);
+		let search_rect = Rect::new(combo_x, 246, combo_w, 24);
+		let btn_y = (cr_h - 34).max(286);
 		TaskbarSettingsLayout {
 			modern: false,
 			combine_rect,
@@ -815,6 +821,7 @@ fn compute_taskbar_settings_layout(cr_w: i32, cr_h: i32, edition: WindowsEdition
 			search_rect,
 			task_view_rect,
 			lock_rect,
+			auto_hide_rect,
 			small_rect,
 			seconds_rect,
 			ok_rect: Some(Rect::new(cr_w - 246, btn_y, 74, 24)),
@@ -1871,25 +1878,25 @@ fn render_explorer_for_window(
 		scroll_y: 0,
 	};
 	let provider = |kind: ExplorerIconKind| -> Option<(&[u8], u32, u32)> {
-		let id = match kind {
-			ExplorerIconKind::ThisPc => ICON_ID_COMPUTER,
-			ExplorerIconKind::HardDrive => ICON_ID_HARD_DISK,
-			ExplorerIconKind::Network | ExplorerIconKind::NetworkPc => ICON_ID_NETWORK,
-			ExplorerIconKind::RecycleBin => ICON_ID_RECYCLE_BIN,
-			ExplorerIconKind::QuickAccess => ICON_ID_FAVORITES,
+		let lookup = |id: u32| real_icons.get(&id).map(|(w, h, px)| (px.as_slice(), *w, *h));
+		match kind {
+			ExplorerIconKind::ThisPc => lookup(ICON_ID_COMPUTER),
+			ExplorerIconKind::HardDrive => lookup(ICON_ID_HARD_DISK),
+			ExplorerIconKind::Network | ExplorerIconKind::NetworkPc => lookup(ICON_ID_NETWORK),
+			ExplorerIconKind::RecycleBin => lookup(ICON_ID_RECYCLE_BIN),
+			ExplorerIconKind::QuickAccess => lookup(ICON_ID_FAVORITES).or_else(|| lookup(ICON_ID_FOLDER)),
 			ExplorerIconKind::Documents
 			| ExplorerIconKind::Downloads
 			| ExplorerIconKind::Music
 			| ExplorerIconKind::Pictures
 			| ExplorerIconKind::Videos
 			| ExplorerIconKind::Desktop
-			| ExplorerIconKind::Folder => ICON_ID_FOLDER,
-			ExplorerIconKind::Executable => ICON_ID_CMD,
-			ExplorerIconKind::TextFile => ICON_ID_NOTEPAD,
-			ExplorerIconKind::ImageFile => ICON_ID_MSPAINT,
-			ExplorerIconKind::ArchiveFile => ICON_ID_EXPLORER,
-		};
-		real_icons.get(&id).map(|(w, h, px)| (px.as_slice(), *w, *h))
+			| ExplorerIconKind::Folder => lookup(ICON_ID_FOLDER).or_else(|| lookup(ICON_ID_LIBRARIES)),
+			ExplorerIconKind::Executable => lookup(ICON_ID_CMD),
+			ExplorerIconKind::TextFile => lookup(ICON_ID_NOTEPAD),
+			ExplorerIconKind::ImageFile => lookup(ICON_ID_MSPAINT),
+			ExplorerIconKind::ArchiveFile => lookup(ICON_ID_EXPLORER),
+		}
 	};
 	let icon_provider: Option<ExplorerIconProvider<'_>> =
 		if real_icons.is_empty() { None } else { Some(&provider) };
@@ -4347,6 +4354,8 @@ pub struct NativeWinWasm {
 	desktop_icon_size: u8,
 	desktop_sort_mode: u8,
 	taskbar_locked: bool,
+	pub taskbar_auto_hide: bool,
+	taskbar_auto_hide_revealed: bool,
 	taskbar_combine_mode: TaskbarCombineMode,
 	taskbar_align_left: bool,
 	show_search: TaskbarSearchMode,
@@ -4535,6 +4544,8 @@ impl NativeWinWasm {
 			desktop_icon_size: 1,
 			desktop_sort_mode: 0,
 			taskbar_locked: true,
+			taskbar_auto_hide: false,
+			taskbar_auto_hide_revealed: false,
 			taskbar_combine_mode: TaskbarCombineMode::default_for_edition(edition),
 			taskbar_align_left: false,
 			show_search: TaskbarSearchMode::default_for_edition(edition),
@@ -4894,9 +4905,9 @@ impl NativeWinWasm {
 			}
 			WasmAppKind::TaskbarSettings => {
 				if matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
-					(120 + offset, 52 + offset, 488, 444)
+					(120 + offset, 44 + offset, 488, 492)
 				} else {
-					(140 + offset, 64 + offset, 424, 344)
+					(140 + offset, 56 + offset, 424, 372)
 				}
 			}
 			WasmAppKind::FolderOptions => (170 + offset, 96 + offset, 420, 260),
@@ -5531,8 +5542,53 @@ impl NativeWinWasm {
 		self.calendar_flyout.second = (total_secs % 60) as u8;
 	}
 
-	fn taskbar_height(&self) -> i32 {
+	fn full_taskbar_height(&self) -> i32 {
 		taskbar_height_for_mode(self.edition, self.small_taskbar)
+	}
+
+	pub fn is_taskbar_retracted(&self) -> bool {
+		let full_h = self.full_taskbar_height();
+		if !self.taskbar_auto_hide || full_h <= 0 {
+			return false;
+		}
+		if self.start_open || self.taskbar_auto_hide_revealed {
+			return false;
+		}
+		self.pointer_y < self.height as i32 - 4
+	}
+
+	fn update_taskbar_auto_hide_reveal(&mut self) {
+		let full_h = self.full_taskbar_height();
+		if !self.taskbar_auto_hide || full_h <= 0 {
+			if self.taskbar_auto_hide_revealed {
+				self.taskbar_auto_hide_revealed = false;
+				self.dirty = true;
+			}
+			return;
+		}
+		let h = self.height as i32;
+		let prev = self.taskbar_auto_hide_revealed;
+		if self.start_open {
+			self.taskbar_auto_hide_revealed = true;
+		} else if self.taskbar_auto_hide_revealed {
+			if self.pointer_y < h - full_h {
+				self.taskbar_auto_hide_revealed = false;
+			}
+		} else if self.pointer_y >= h - 4 {
+			self.taskbar_auto_hide_revealed = true;
+		}
+		if self.taskbar_auto_hide_revealed != prev {
+			self.dirty = true;
+		}
+	}
+
+	fn taskbar_height(&self) -> i32 {
+		let full_h = self.full_taskbar_height();
+		if full_h > 0 && self.is_taskbar_retracted() {
+			2
+		} else {
+			full_h
+		}
 	}
 
 	pub fn should_combine_taskbar(&self) -> bool {
@@ -5556,6 +5612,7 @@ impl NativeWinWasm {
 			show_search: self.show_search,
 			show_task_view: self.show_task_view,
 			locked: self.taskbar_locked,
+			auto_hide: self.taskbar_auto_hide,
 			small_taskbar: self.small_taskbar,
 			show_seconds: self.show_seconds_in_clock,
 		}
@@ -9814,6 +9871,9 @@ impl NativeWinWasm {
 		}
 		self.real_icons.insert(icon_id, (w, h, rgba[..expected].to_vec()));
 		self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
+		for win in &mut self.windows {
+			win.cached_frame_rev = win.cached_frame_rev.wrapping_add(1);
+		}
 		self.dirty = true;
 		true
 	}
@@ -10935,6 +10995,7 @@ impl NativeWinWasm {
 		self.pointer_x = x.clamp(0, self.width as i32 - 1);
 		self.pointer_y = y.clamp(0, self.height as i32 - 1);
 		self.buttons = next_buttons;
+		self.update_taskbar_auto_hide_reveal();
 
 		if self.locked {
 			let unlock_r = self.lock_screen_unlock_rect();
@@ -14024,26 +14085,9 @@ impl NativeWinWasm {
 				if rect_contains(layout.combine_rect, rx, ry) {
 					self.taskbar_combine_mode = self.taskbar_combine_mode.next();
 					self.dirty = true;
-				} else if let Some(ar) = layout.align_rect {
-					if rect_contains(ar, rx, ry) {
-						self.taskbar_align_left = !self.taskbar_align_left;
-						self.dirty = true;
-					} else if rect_contains(layout.search_rect, rx, ry) {
-						self.show_search = self.show_search.next();
-						self.dirty = true;
-					} else if rect_contains(layout.task_view_rect, rx, ry) {
-						self.show_task_view = !self.show_task_view;
-						self.dirty = true;
-					} else if rect_contains(layout.lock_rect, rx, ry) {
-						self.taskbar_locked = !self.taskbar_locked;
-						self.dirty = true;
-					} else if rect_contains(layout.small_rect, rx, ry) {
-						self.small_taskbar = !self.small_taskbar;
-						self.dirty = true;
-					} else if rect_contains(layout.seconds_rect, rx, ry) {
-						self.show_seconds_in_clock = !self.show_seconds_in_clock;
-						self.dirty = true;
-					}
+				} else if layout.align_rect.is_some_and(|ar| rect_contains(ar, rx, ry)) {
+					self.taskbar_align_left = !self.taskbar_align_left;
+					self.dirty = true;
 				} else if rect_contains(layout.search_rect, rx, ry) {
 					self.show_search = self.show_search.next();
 					self.dirty = true;
@@ -14053,28 +14097,25 @@ impl NativeWinWasm {
 				} else if rect_contains(layout.lock_rect, rx, ry) {
 					self.taskbar_locked = !self.taskbar_locked;
 					self.dirty = true;
+				} else if rect_contains(layout.auto_hide_rect, rx, ry) {
+					self.taskbar_auto_hide = !self.taskbar_auto_hide;
+					self.taskbar_auto_hide_revealed = false;
+					self.update_taskbar_auto_hide_reveal();
+					self.dirty = true;
 				} else if rect_contains(layout.small_rect, rx, ry) {
 					self.small_taskbar = !self.small_taskbar;
 					self.dirty = true;
 				} else if rect_contains(layout.seconds_rect, rx, ry) {
 					self.show_seconds_in_clock = !self.show_seconds_in_clock;
 					self.dirty = true;
-				} else if let Some(ok_r) = layout.ok_rect {
-					if rect_contains(ok_r, rx, ry) {
-						self.windows.remove(pos);
-						self.active_win_id = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
-						self.dirty = true;
-					} else if let Some(cancel_r) = layout.cancel_rect {
-						if rect_contains(cancel_r, rx, ry) {
-							self.windows.remove(pos);
-							self.active_win_id = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
-							self.dirty = true;
-						} else if let Some(apply_r) = layout.apply_rect {
-							if rect_contains(apply_r, rx, ry) {
-								self.dirty = true;
-							}
-						}
-					}
+				} else if layout.ok_rect.is_some_and(|r| rect_contains(r, rx, ry))
+					|| layout.cancel_rect.is_some_and(|r| rect_contains(r, rx, ry))
+				{
+					self.windows.remove(pos);
+					self.active_win_id = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
+					self.dirty = true;
+				} else if layout.apply_rect.is_some_and(|r| rect_contains(r, rx, ry)) {
+					self.dirty = true;
 				}
 			}
 			WasmAppKind::FolderOptions => {
@@ -18491,7 +18532,24 @@ impl NativeWinWasm {
 		}
 
 		let tb_h = self.taskbar_height();
-		if tb_h > 0 {
+		if tb_h > 0 && self.is_taskbar_retracted() {
+			let strip_y = self.height as i32 - 2;
+			let (top_c, bot_c) = match self.edition {
+				WindowsEdition::Win11 => (Rgba8::new(0xE5, 0xE5, 0xE5, 0xDC), Rgba8::new(0xF3, 0xF3, 0xF3, 0xF0)),
+				WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
+					(Rgba8::new(0x40, 0x40, 0x40, 0xDC), Rgba8::new(0x20, 0x20, 0x20, 0xE6))
+				}
+				WindowsEdition::WinVista | WindowsEdition::Win7 => {
+					(Rgba8::new(0x90, 0xB8, 0xDC, 0xDC), Rgba8::new(0x28, 0x48, 0x6C, 0xD2))
+				}
+				WindowsEdition::WinXp => (Rgba8::new(0x60, 0x9A, 0xF8, 0xF0), Rgba8::new(0x24, 0x5E, 0xDC, 0xF0)),
+				_ => (Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF), Rgba8::new(0xD4, 0xD0, 0xC8, 0xFF)),
+			};
+			self.framebuffer
+				.fill_rect(Rect::new(0, strip_y, self.width as i32, 1), top_c);
+			self.framebuffer
+				.fill_rect(Rect::new(0, strip_y + 1, self.width as i32, 1), bot_c);
+		} else if tb_h > 0 {
 			let tb_y = self.height as i32 - tb_h;
 			let time_str = self.current_time_string();
 			let date_str = self.current_date_string();
@@ -27606,7 +27664,7 @@ fn render_window_client(
 					cr.y + 32,
 					"Taskbar settings",
 					fg,
-					PortedTextStyle::bold(17.0),
+					PortedTextStyle::bold(22.0),
 					cr.x + cr.w - 16,
 				);
 
@@ -27615,7 +27673,7 @@ fn render_window_client(
 				                         title: &str,
 				                         value: &str,
 				                         ctrl_r: Rect| {
-					let card = Rect::new(cr.x + 16, cr.y + row_y, (cr.w - 32).max(200), 42);
+					let card = Rect::new(cr.x + 16, cr.y + row_y, (cr.w - 32).max(200), 40);
 					blend_rounded_rect(surf, card, 4, card_bg, card_border);
 					let cr_abs = off(ctrl_r);
 					blend_rounded_rect(
@@ -27629,7 +27687,7 @@ fn render_window_client(
 						&mut surf.pixels,
 						sw,
 						card.x + 14,
-						card.y + 13,
+						card.y + 12,
 						title,
 						fg,
 						PortedTextStyle::regular(12.0),
@@ -27658,14 +27716,14 @@ fn render_window_client(
 				};
 
 				let draw_toggle_row = |surf: &mut Surface, row_y: i32, title: &str, on: bool, ctrl_r: Rect| {
-					let card = Rect::new(cr.x + 16, cr.y + row_y, (cr.w - 32).max(200), 42);
+					let card = Rect::new(cr.x + 16, cr.y + row_y, (cr.w - 32).max(200), 40);
 					blend_rounded_rect(surf, card, 4, card_bg, card_border);
 					let tr = off(ctrl_r);
 					ported_text_render::draw_text_rgba32(
 						&mut surf.pixels,
 						sw,
 						card.x + 14,
-						card.y + 13,
+						card.y + 12,
 						title,
 						fg,
 						PortedTextStyle::regular(12.0),
@@ -27708,7 +27766,8 @@ fn render_window_client(
 					}
 				};
 
-				let mut y = 66;
+				let mut y = 78;
+				let step = 46;
 				draw_dropdown_row(
 					surf,
 					y,
@@ -27716,7 +27775,7 @@ fn render_window_client(
 					taskbar_settings.combine_mode.label(),
 					layout.combine_rect,
 				);
-				y += 48;
+				y += step;
 				if let Some(ar) = layout.align_rect {
 					draw_dropdown_row(
 						surf,
@@ -27725,7 +27784,7 @@ fn render_window_client(
 						if taskbar_settings.align_left { "Left" } else { "Center" },
 						ar,
 					);
-					y += 48;
+					y += step;
 				}
 				draw_dropdown_row(
 					surf,
@@ -27734,7 +27793,7 @@ fn render_window_client(
 					taskbar_settings.show_search.label(),
 					layout.search_rect,
 				);
-				y += 48;
+				y += step;
 				draw_toggle_row(
 					surf,
 					y,
@@ -27742,7 +27801,7 @@ fn render_window_client(
 					taskbar_settings.show_task_view,
 					layout.task_view_rect,
 				);
-				y += 48;
+				y += step;
 				draw_toggle_row(
 					surf,
 					y,
@@ -27750,7 +27809,15 @@ fn render_window_client(
 					taskbar_settings.locked,
 					layout.lock_rect,
 				);
-				y += 48;
+				y += step;
+				draw_toggle_row(
+					surf,
+					y,
+					"Automatically hide the taskbar",
+					taskbar_settings.auto_hide,
+					layout.auto_hide_rect,
+				);
+				y += step;
 				draw_toggle_row(
 					surf,
 					y,
@@ -27758,7 +27825,7 @@ fn render_window_client(
 					taskbar_settings.small_taskbar,
 					layout.small_rect,
 				);
-				y += 48;
+				y += step;
 				draw_toggle_row(
 					surf,
 					y,
@@ -27833,6 +27900,7 @@ fn render_window_client(
 				};
 
 				draw_cb(surf, layout.lock_rect, taskbar_settings.locked, "Lock the taskbar");
+				draw_cb(surf, layout.auto_hide_rect, taskbar_settings.auto_hide, "Automatically hide the taskbar");
 				draw_cb(surf, layout.small_rect, taskbar_settings.small_taskbar, "Use small taskbar buttons");
 				draw_cb(surf, layout.task_view_rect, taskbar_settings.show_task_view, "Show Task View button");
 				draw_cb(surf, layout.seconds_rect, taskbar_settings.show_seconds, "Show seconds in system clock");
@@ -37887,5 +37955,116 @@ mod tests {
 			assert_eq!(layout5.items.len(), 4, "{ed:?}: thumbnail strip must cap at 4 cards");
 			assert!(layout5.outer_rect.x >= 0 && layout5.outer_rect.right() <= host.width as i32);
 		}
+	}
+
+	#[test]
+	fn taskbar_auto_hide_toggle_and_edge_reveal() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win11, 1024, 768);
+		host.launch_app(WasmAppKind::TaskbarSettings);
+		host.render_internal();
+
+		let settings_win = host
+			.windows
+			.iter()
+			.find(|w| w.app == WasmAppKind::TaskbarSettings)
+			.cloned()
+			.expect("TaskbarSettings window must be open");
+		let cr = host
+			.window_chrome_metrics(settings_win.bounds, settings_win.maximized)
+			.client_rect;
+		let layout = compute_taskbar_settings_layout(cr.w, cr.h, WindowsEdition::Win11);
+
+		assert!(!host.taskbar_auto_hide);
+		assert!(!host.is_taskbar_retracted());
+		assert_eq!(host.taskbar_height(), 48);
+
+		let cx = cr.x + layout.auto_hide_rect.x + layout.auto_hide_rect.w / 2;
+		let cy = cr.y + layout.auto_hide_rect.y + layout.auto_hide_rect.h / 2;
+		host.handle_mouse(cx, cy, 1);
+		host.handle_mouse(cx, cy, 0);
+		assert!(
+			host.taskbar_auto_hide,
+			"Clicking auto-hide toggle in TaskbarSettings must enable taskbar_auto_hide"
+		);
+
+		host.handle_mouse(100, 100, 0);
+		assert!(
+			host.is_taskbar_retracted(),
+			"Taskbar must retract when pointer is at (100, 100)"
+		);
+		assert_eq!(host.taskbar_height(), 2);
+		host.render_internal();
+		let retracted_fb = host.framebuffer.pixels.clone();
+
+		host.handle_mouse(100, host.height as i32 - 1, 0);
+		assert!(
+			!host.is_taskbar_retracted(),
+			"Taskbar must reveal when pointer touches bottom edge (100, height - 1)"
+		);
+		assert_eq!(host.taskbar_height(), 48);
+		host.render_internal();
+		let revealed_fb = host.framebuffer.pixels.clone();
+
+		let mut diff = 0usize;
+		for y in (768 - 48)..(768 - 2) {
+			for x in 0..1024 {
+				let i = (y * 1024 + x) * 4;
+				if retracted_fb[i..i + 3] != revealed_fb[i..i + 3] {
+					diff += 1;
+				}
+			}
+		}
+		assert!(
+			diff > 5000,
+			"Revealing auto-hidden taskbar must visibly draw the taskbar band (diff={diff})"
+		);
+
+		host.handle_mouse(100, 100, 0);
+		assert!(
+			host.is_taskbar_retracted(),
+			"Moving pointer back to (100, 100) must retract taskbar again"
+		);
+		assert_eq!(host.taskbar_height(), 2);
+	}
+
+	#[test]
+	fn explorer_this_pc_blits_uploaded_hard_disk_icon() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win11, 1024, 768);
+		let exp_id = host.launch_app(WasmAppKind::Explorer);
+		host.render_internal();
+
+		let mut disk_rgba = vec![0u8; 32 * 32 * 4];
+		for px in disk_rgba.chunks_exact_mut(4) {
+			px[0] = 0xE8;
+			px[1] = 0x18;
+			px[2] = 0xD8;
+			px[3] = 0xFF;
+		}
+		assert!(host.set_icon_rgba(ICON_ID_HARD_DISK, 32, 32, disk_rgba));
+		host.render_internal();
+
+		let win = host
+			.windows
+			.iter()
+			.find(|w| w.id == exp_id)
+			.cloned()
+			.expect("Explorer window must exist");
+		let cr = host.window_chrome_metrics(win.bounds, win.maximized).client_rect;
+		let mut matching = 0usize;
+		for y in cr.y.max(0)..cr.bottom().min(host.height as i32) {
+			for x in cr.x.max(0)..cr.right().min(host.width as i32) {
+				let i = ((y as usize) * (host.width as usize) + (x as usize)) * 4;
+				let r = host.framebuffer.pixels[i];
+				let g = host.framebuffer.pixels[i + 1];
+				let b = host.framebuffer.pixels[i + 2];
+				if r >= 0xD8 && g <= 0x28 && b >= 0xC8 {
+					matching += 1;
+				}
+			}
+		}
+		assert!(
+			matching >= 400,
+			"This PC Local Disk (C:) must render uploaded ICON_ID_HARD_DISK pixels (matched={matching})"
+		);
 	}
 }

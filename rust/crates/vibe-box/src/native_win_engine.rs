@@ -853,6 +853,10 @@ pub struct TaskbarSlotEntry {
     pub rect: DwmRect,
 }
 
+pub const ICON_ID_COMPUTER: u32 = 0;
+pub const ICON_ID_FOLDER: u32 = 5;
+pub const ICON_ID_HARD_DISK: u32 = 17;
+
 #[derive(Clone, Copy, Debug)]
 struct TaskbarSettingsLayout {
     modern: bool,
@@ -861,6 +865,7 @@ struct TaskbarSettingsLayout {
     search_rect: DwmRect,
     task_view_rect: DwmRect,
     lock_rect: DwmRect,
+    auto_hide_rect: DwmRect,
     small_rect: DwmRect,
     seconds_rect: DwmRect,
     ok_rect: Option<DwmRect>,
@@ -872,29 +877,31 @@ fn compute_taskbar_settings_layout(cr_w: i32, cr_h: i32, edition: WindowsEdition
     let modern = matches!(edition, WindowsEdition::Win10 | WindowsEdition::Win11);
     let is_win11 = edition == WindowsEdition::Win11;
     if modern {
-        let mut y = 66;
-        let step = 48;
+        let mut y = 78;
+        let step = 46;
         let ctrl_x = (cr_w - 196).max(180);
         let ctrl_w = (cr_w - ctrl_x - 24).max(130);
         let tog_x = (cr_w - 78).max(200);
-        let combine_rect = DwmRect::new(ctrl_x, y + 7, ctrl_w, 28);
+        let combine_rect = DwmRect::new(ctrl_x, y + 6, ctrl_w, 28);
         y += step;
         let align_rect = if is_win11 {
-            let r = DwmRect::new(ctrl_x, y + 7, ctrl_w, 28);
+            let r = DwmRect::new(ctrl_x, y + 6, ctrl_w, 28);
             y += step;
             Some(r)
         } else {
             None
         };
-        let search_rect = DwmRect::new(ctrl_x, y + 7, ctrl_w, 28);
+        let search_rect = DwmRect::new(ctrl_x, y + 6, ctrl_w, 28);
         y += step;
-        let task_view_rect = DwmRect::new(tog_x, y + 10, 46, 22);
+        let task_view_rect = DwmRect::new(tog_x, y + 9, 46, 22);
         y += step;
-        let lock_rect = DwmRect::new(tog_x, y + 10, 46, 22);
+        let lock_rect = DwmRect::new(tog_x, y + 9, 46, 22);
         y += step;
-        let small_rect = DwmRect::new(tog_x, y + 10, 46, 22);
+        let auto_hide_rect = DwmRect::new(tog_x, y + 9, 46, 22);
         y += step;
-        let seconds_rect = DwmRect::new(tog_x, y + 10, 46, 22);
+        let small_rect = DwmRect::new(tog_x, y + 9, 46, 22);
+        y += step;
+        let seconds_rect = DwmRect::new(tog_x, y + 9, 46, 22);
         TaskbarSettingsLayout {
             modern: true,
             combine_rect,
@@ -902,6 +909,7 @@ fn compute_taskbar_settings_layout(cr_w: i32, cr_h: i32, edition: WindowsEdition
             search_rect,
             task_view_rect,
             lock_rect,
+            auto_hide_rect,
             small_rect,
             seconds_rect,
             ok_rect: None,
@@ -911,14 +919,15 @@ fn compute_taskbar_settings_layout(cr_w: i32, cr_h: i32, edition: WindowsEdition
     } else {
         let cb_w = (cr_w - 68).max(180);
         let lock_rect = DwmRect::new(34, 70, cb_w, 24);
-        let small_rect = DwmRect::new(34, 100, cb_w, 24);
-        let task_view_rect = DwmRect::new(34, 130, cb_w, 24);
-        let seconds_rect = DwmRect::new(34, 160, cb_w, 24);
+        let auto_hide_rect = DwmRect::new(34, 98, cb_w, 24);
+        let small_rect = DwmRect::new(34, 126, cb_w, 24);
+        let task_view_rect = DwmRect::new(34, 154, cb_w, 24);
+        let seconds_rect = DwmRect::new(34, 182, cb_w, 24);
         let combo_x = 178;
         let combo_w = (cr_w - combo_x - 32).max(140);
-        let combine_rect = DwmRect::new(combo_x, 194, combo_w, 24);
-        let search_rect = DwmRect::new(combo_x, 228, combo_w, 24);
-        let btn_y = (cr_h - 34).max(270);
+        let combine_rect = DwmRect::new(combo_x, 214, combo_w, 24);
+        let search_rect = DwmRect::new(combo_x, 246, combo_w, 24);
+        let btn_y = (cr_h - 34).max(286);
         TaskbarSettingsLayout {
             modern: false,
             combine_rect,
@@ -926,6 +935,7 @@ fn compute_taskbar_settings_layout(cr_w: i32, cr_h: i32, edition: WindowsEdition
             search_rect,
             task_view_rect,
             lock_rect,
+            auto_hide_rect,
             small_rect,
             seconds_rect,
             ok_rect: Some(DwmRect::new(cr_w - 246, btn_y, 74, 24)),
@@ -5080,6 +5090,9 @@ pub struct NativeWinEngine {
     snip_toast: Option<(String, f32)>,
     folder_options: FolderOptionsSettings,
     taskbar_settings: TaskbarSettings,
+    pub taskbar_auto_hide: bool,
+    taskbar_auto_hide_revealed: bool,
+    uploaded_icons: HashMap<u32, RgbaSprite>,
     pub taskbar_combine_mode: TaskbarCombineMode,
     pub taskbar_align_left: bool,
     pub show_search: TaskbarSearchMode,
@@ -5526,6 +5539,9 @@ impl NativeWinEngine {
             snip_toast: None,
             folder_options: FolderOptionsSettings::default(),
             taskbar_settings: TaskbarSettings::default(),
+            taskbar_auto_hide: false,
+            taskbar_auto_hide_revealed: false,
+            uploaded_icons: HashMap::new(),
             taskbar_combine_mode: TaskbarCombineMode::default_for_edition(edition),
             taskbar_align_left: false,
             show_search: TaskbarSearchMode::default_for_edition(edition),
@@ -9492,7 +9508,29 @@ impl NativeWinEngine {
         }
     }
 
-    fn taskbar_height(&self) -> i32 {
+    #[allow(dead_code)]
+    pub fn set_icon_rgba(&mut self, icon_id: u32, w: u32, h: u32, rgba: Vec<u8>) -> bool {
+        let Some(expected) = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|px| px.checked_mul(4))
+        else {
+            return false;
+        };
+        if w == 0 || h == 0 || rgba.len() < expected {
+            return false;
+        }
+        self.uploaded_icons.insert(
+            icon_id,
+            RgbaSprite {
+                width: w,
+                height: h,
+                pixels: rgba[..expected].to_vec(),
+            },
+        );
+        true
+    }
+
+    fn full_taskbar_height(&self) -> i32 {
         if self.small_taskbar {
             return match self.edition {
                 WindowsEdition::Win31 => 0,
@@ -9514,6 +9552,44 @@ impl NativeWinEngine {
             WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win7 | WindowsEdition::WinVista => 40,
             WindowsEdition::WinXp => 30,
             _ => 28,
+        }
+    }
+
+    pub fn is_taskbar_retracted(&self) -> bool {
+        let full_h = self.full_taskbar_height();
+        if !self.taskbar_auto_hide || full_h <= 0 {
+            return false;
+        }
+        if self.is_start_menu_open() || self.taskbar_auto_hide_revealed {
+            return false;
+        }
+        self.mouse_y < self.height as i32 - 4
+    }
+
+    fn update_taskbar_auto_hide_reveal(&mut self) {
+        let full_h = self.full_taskbar_height();
+        if !self.taskbar_auto_hide || full_h <= 0 {
+            self.taskbar_auto_hide_revealed = false;
+            return;
+        }
+        let h = self.height as i32;
+        if self.is_start_menu_open() {
+            self.taskbar_auto_hide_revealed = true;
+        } else if self.taskbar_auto_hide_revealed {
+            if self.mouse_y < h - full_h {
+                self.taskbar_auto_hide_revealed = false;
+            }
+        } else if self.mouse_y >= h - 4 {
+            self.taskbar_auto_hide_revealed = true;
+        }
+    }
+
+    fn taskbar_height(&self) -> i32 {
+        let full_h = self.full_taskbar_height();
+        if full_h > 0 && self.is_taskbar_retracted() {
+            2
+        } else {
+            full_h
         }
     }
 
@@ -10443,9 +10519,9 @@ impl NativeWinEngine {
             NativeAppKind::TaskbarProperties => (408, 434),
             NativeAppKind::TaskbarSettings => {
                 if matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
-                    (488, 444)
+                    (488, 492)
                 } else {
-                    (424, 344)
+                    (424, 372)
                 }
             }
             NativeAppKind::FileProperties => (376, 448),
@@ -15708,6 +15784,10 @@ impl NativeWinEngine {
             self.show_task_view = !self.show_task_view;
         } else if layout.lock_rect.contains(lx, ly) {
             self.taskbar_settings.lock_taskbar = !self.taskbar_settings.lock_taskbar;
+        } else if layout.auto_hide_rect.contains(lx, ly) {
+            self.taskbar_auto_hide = !self.taskbar_auto_hide;
+            self.taskbar_auto_hide_revealed = false;
+            self.update_taskbar_auto_hide_reveal();
         } else if layout.small_rect.contains(lx, ly) {
             self.small_taskbar = !self.small_taskbar;
         } else if layout.seconds_rect.contains(lx, ly) {
@@ -19246,33 +19326,43 @@ impl NativeWinEngine {
                     None
                 };
                 let assets_ref = &self.assets;
+                let uploaded_ref = &self.uploaded_icons;
                 let icon_provider_fn = move |kind: ExplorerIconKind| -> Option<(&[u8], u32, u32)> {
                     let sp = match kind {
-                        ExplorerIconKind::Folder => assets_ref.icon_folder.as_ref(),
-                        ExplorerIconKind::Desktop => {
-                            assets_ref.icon_desktop_folder.as_ref().or(assets_ref.icon_folder.as_ref())
-                        }
-                        ExplorerIconKind::Documents => assets_ref
-                            .icon_documents
-                            .as_ref()
+                        ExplorerIconKind::Folder => uploaded_ref
+                            .get(&ICON_ID_FOLDER)
+                            .or(assets_ref.icon_folder.as_ref()),
+                        ExplorerIconKind::Desktop => uploaded_ref
+                            .get(&ICON_ID_FOLDER)
+                            .or(assets_ref.icon_desktop_folder.as_ref())
+                            .or(assets_ref.icon_folder.as_ref()),
+                        ExplorerIconKind::Documents => uploaded_ref
+                            .get(&ICON_ID_FOLDER)
+                            .or(assets_ref.icon_documents.as_ref())
                             .or(assets_ref.icon_user_folder.as_ref())
                             .or(assets_ref.icon_folder.as_ref()),
-                        ExplorerIconKind::Downloads => {
-                            assets_ref.icon_downloads.as_ref().or(assets_ref.icon_folder.as_ref())
-                        }
-                        ExplorerIconKind::Music => {
-                            assets_ref.icon_music.as_ref().or(assets_ref.icon_folder.as_ref())
-                        }
-                        ExplorerIconKind::Pictures => {
-                            assets_ref.icon_pictures.as_ref().or(assets_ref.icon_folder.as_ref())
-                        }
-                        ExplorerIconKind::Videos => {
-                            assets_ref.icon_videos.as_ref().or(assets_ref.icon_folder.as_ref())
-                        }
-                        ExplorerIconKind::ThisPc => assets_ref.icon_computer.as_ref(),
-                        ExplorerIconKind::HardDrive => assets_ref
-                            .icon_system_drive
-                            .as_ref()
+                        ExplorerIconKind::Downloads => uploaded_ref
+                            .get(&ICON_ID_FOLDER)
+                            .or(assets_ref.icon_downloads.as_ref())
+                            .or(assets_ref.icon_folder.as_ref()),
+                        ExplorerIconKind::Music => uploaded_ref
+                            .get(&ICON_ID_FOLDER)
+                            .or(assets_ref.icon_music.as_ref())
+                            .or(assets_ref.icon_folder.as_ref()),
+                        ExplorerIconKind::Pictures => uploaded_ref
+                            .get(&ICON_ID_FOLDER)
+                            .or(assets_ref.icon_pictures.as_ref())
+                            .or(assets_ref.icon_folder.as_ref()),
+                        ExplorerIconKind::Videos => uploaded_ref
+                            .get(&ICON_ID_FOLDER)
+                            .or(assets_ref.icon_videos.as_ref())
+                            .or(assets_ref.icon_folder.as_ref()),
+                        ExplorerIconKind::ThisPc => uploaded_ref
+                            .get(&ICON_ID_COMPUTER)
+                            .or(assets_ref.icon_computer.as_ref()),
+                        ExplorerIconKind::HardDrive => uploaded_ref
+                            .get(&ICON_ID_HARD_DISK)
+                            .or(assets_ref.icon_system_drive.as_ref())
                             .or(assets_ref.icon_hard_disk.as_ref()),
                         ExplorerIconKind::Network | ExplorerIconKind::NetworkPc => {
                             assets_ref.icon_network.as_ref()
@@ -19280,10 +19370,14 @@ impl NativeWinEngine {
                         ExplorerIconKind::Executable => assets_ref.icon_cmd.as_ref(),
                         ExplorerIconKind::TextFile => assets_ref.icon_notepad.as_ref(),
                         ExplorerIconKind::ImageFile => assets_ref.icon_mspaint.as_ref(),
-                        ExplorerIconKind::ArchiveFile => assets_ref.icon_folder.as_ref(),
-                        ExplorerIconKind::QuickAccess => {
-                            assets_ref.icon_favorites.as_ref().or(assets_ref.icon_folder.as_ref())
-                        }
+                        ExplorerIconKind::ArchiveFile => uploaded_ref
+                            .get(&ICON_ID_FOLDER)
+                            .or(assets_ref.icon_folder.as_ref()),
+                        ExplorerIconKind::QuickAccess => assets_ref
+                            .icon_favorites
+                            .as_ref()
+                            .or_else(|| uploaded_ref.get(&ICON_ID_FOLDER))
+                            .or(assets_ref.icon_folder.as_ref()),
                         ExplorerIconKind::RecycleBin => assets_ref.icon_recycle_bin.as_ref(),
                     };
                     sp.map(|s| (s.pixels.as_slice(), s.width, s.height))
@@ -19714,12 +19808,12 @@ impl NativeWinEngine {
                 cr.y + 32,
                 "Taskbar settings",
                 fg,
-                PortedTextStyle::bold(17.0),
+                PortedTextStyle::bold(22.0),
                 cr.right() - 16,
             );
 
             let draw_dropdown_row = |surf: &mut Surface, row_y: i32, title: &str, value: &str, ctrl_r: DwmRect| {
-                let card = DwmRect::new(cr.x + 16, cr.y + row_y, (cr.w - 32).max(200), 42);
+                let card = DwmRect::new(cr.x + 16, cr.y + row_y, (cr.w - 32).max(200), 40);
                 fill_rounded_rect_aa(surf, card, 4.0, 4.0, 4.0, 4.0, card_bg);
                 stroke_rounded_rect_aa(surf, card, 4.0, 4.0, 4.0, 4.0, card_border);
                 let cr_abs = off(ctrl_r);
@@ -19729,7 +19823,7 @@ impl NativeWinEngine {
                     &mut surf.pixels,
                     sw,
                     card.x + 14,
-                    card.y + 13,
+                    card.y + 12,
                     title,
                     fg,
                     PortedTextStyle::regular(12.0),
@@ -19758,7 +19852,7 @@ impl NativeWinEngine {
             };
 
             let draw_toggle_row = |surf: &mut Surface, row_y: i32, title: &str, on: bool, ctrl_r: DwmRect| {
-                let card = DwmRect::new(cr.x + 16, cr.y + row_y, (cr.w - 32).max(200), 42);
+                let card = DwmRect::new(cr.x + 16, cr.y + row_y, (cr.w - 32).max(200), 40);
                 fill_rounded_rect_aa(surf, card, 4.0, 4.0, 4.0, 4.0, card_bg);
                 stroke_rounded_rect_aa(surf, card, 4.0, 4.0, 4.0, 4.0, card_border);
                 let tr = off(ctrl_r);
@@ -19766,7 +19860,7 @@ impl NativeWinEngine {
                     &mut surf.pixels,
                     sw,
                     card.x + 14,
-                    card.y + 13,
+                    card.y + 12,
                     title,
                     fg,
                     PortedTextStyle::regular(12.0),
@@ -19802,9 +19896,10 @@ impl NativeWinEngine {
                 }
             };
 
-            let mut y = 66;
+            let mut y = 78;
+            let step = 46;
             draw_dropdown_row(surf, y, "Combine taskbar buttons", self.taskbar_combine_mode.label(), layout.combine_rect);
-            y += 48;
+            y += step;
             if let Some(ar) = layout.align_rect {
                 draw_dropdown_row(
                     surf,
@@ -19813,16 +19908,18 @@ impl NativeWinEngine {
                     if self.taskbar_align_left { "Left" } else { "Center" },
                     ar,
                 );
-                y += 48;
+                y += step;
             }
             draw_dropdown_row(surf, y, "Show Search", self.show_search.label(), layout.search_rect);
-            y += 48;
+            y += step;
             draw_toggle_row(surf, y, "Show Task View button", self.show_task_view, layout.task_view_rect);
-            y += 48;
+            y += step;
             draw_toggle_row(surf, y, "Lock the taskbar", self.taskbar_settings.lock_taskbar, layout.lock_rect);
-            y += 48;
+            y += step;
+            draw_toggle_row(surf, y, "Automatically hide the taskbar", self.taskbar_auto_hide, layout.auto_hide_rect);
+            y += step;
             draw_toggle_row(surf, y, "Use small taskbar buttons", self.small_taskbar, layout.small_rect);
-            y += 48;
+            y += step;
             draw_toggle_row(surf, y, "Show seconds in system clock", self.show_seconds_in_clock, layout.seconds_rect);
         } else {
             let face = match self.edition {
@@ -19889,6 +19986,7 @@ impl NativeWinEngine {
                 );
             };
             draw_cb(surf, layout.lock_rect, self.taskbar_settings.lock_taskbar, "Lock the taskbar");
+            draw_cb(surf, layout.auto_hide_rect, self.taskbar_auto_hide, "Automatically hide the taskbar");
             draw_cb(surf, layout.small_rect, self.small_taskbar, "Use small taskbar buttons");
             draw_cb(surf, layout.task_view_rect, self.show_task_view, "Show Task View button");
             draw_cb(surf, layout.seconds_rect, self.show_seconds_in_clock, "Show seconds in system clock");
@@ -23241,6 +23339,23 @@ impl NativeWinEngine {
         if th <= 0 {
             return;
         }
+        if self.is_taskbar_retracted() {
+            let strip_y = self.height as i32 - 2;
+            let (top_c, bot_c) = match self.edition {
+                WindowsEdition::Win11 => (Rgba8::new(0xE5, 0xE5, 0xE5, 220), Rgba8::new(0xF3, 0xF3, 0xF3, 240)),
+                WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
+                    (Rgba8::new(0x40, 0x40, 0x40, 220), Rgba8::new(0x20, 0x20, 0x20, 230))
+                }
+                WindowsEdition::WinVista | WindowsEdition::Win7 => {
+                    (Rgba8::new(0x90, 0xB8, 0xDC, 220), Rgba8::new(0x28, 0x48, 0x6C, 210))
+                }
+                WindowsEdition::WinXp => (Rgba8::new(0x60, 0x9A, 0xF8, 240), Rgba8::new(0x24, 0x5E, 0xDC, 240)),
+                _ => (Rgba8::new(0xFF, 0xFF, 0xFF, 255), Rgba8::new(0xD4, 0xD0, 0xC8, 255)),
+            };
+            fill_rect_alpha(surf, DwmRect::new(0, strip_y, self.width as i32, 1), top_c);
+            fill_rect_alpha(surf, DwmRect::new(0, strip_y + 1, self.width as i32, 1), bot_c);
+            return;
+        }
         let ty = self.height as i32 - th;
         let bar = DwmRect::new(0, ty, self.width as i32, th);
         let start = self.start_button_rect();
@@ -25200,6 +25315,30 @@ impl NativeWinEngine {
     }
 
     fn sprite_for_entry_icon_sized(&self, icon: ExplorerEntryIcon, target_px: u32) -> Option<&RgbaSprite> {
+        match icon {
+            ExplorerEntryIcon::SystemDrive | ExplorerEntryIcon::HardDisk => {
+                if let Some(sp) = self.uploaded_icons.get(&ICON_ID_HARD_DISK) {
+                    return Some(sp);
+                }
+            }
+            ExplorerEntryIcon::Computer => {
+                if let Some(sp) = self.uploaded_icons.get(&ICON_ID_COMPUTER) {
+                    return Some(sp);
+                }
+            }
+            ExplorerEntryIcon::Folder
+            | ExplorerEntryIcon::DesktopFolder
+            | ExplorerEntryIcon::Documents
+            | ExplorerEntryIcon::Downloads
+            | ExplorerEntryIcon::Music
+            | ExplorerEntryIcon::Pictures
+            | ExplorerEntryIcon::Videos => {
+                if let Some(sp) = self.uploaded_icons.get(&ICON_ID_FOLDER) {
+                    return Some(sp);
+                }
+            }
+            _ => {}
+        }
         let thumb_stem = match icon {
             ExplorerEntryIcon::Computer => Some("computer"),
             ExplorerEntryIcon::Folder => Some("folder"),
@@ -31126,6 +31265,7 @@ impl Engine for NativeWinEngine {
         }
         self.mouse_x = nx;
         self.mouse_y = ny;
+        self.update_taskbar_auto_hide_reveal();
 
         if self.locked {
             let left_now = (buttons & 1) != 0;
@@ -41768,5 +41908,116 @@ mod tests {
             assert_eq!(layout5.items.len(), 4, "{ed:?}: thumbnail strip must cap at 4 cards");
             assert!(layout5.outer_rect.x >= 0 && layout5.outer_rect.right() <= engine.width as i32);
         }
+    }
+
+    #[test]
+    fn taskbar_auto_hide_toggle_and_edge_reveal() {
+        let mut engine = NativeWinEngine::new(WindowsEdition::Win11);
+        engine.request_display_resize(1024, 768);
+        engine.open_app(NativeAppKind::TaskbarSettings);
+        let mut fb: Vec<u32> = Vec::new();
+        let _ = engine.render(&mut fb);
+
+        let settings_idx = engine
+            .windows
+            .iter()
+            .position(|w| w.app == NativeAppKind::TaskbarSettings)
+            .expect("TaskbarSettings window must be open");
+        let (_, _, _, client, _) = engine.window_layout(engine.windows[settings_idx].bounds);
+        let layout = compute_taskbar_settings_layout(client.w, client.h, WindowsEdition::Win11);
+
+        assert!(!engine.taskbar_auto_hide);
+        assert!(!engine.is_taskbar_retracted());
+        assert_eq!(engine.taskbar_height(), 48);
+
+        let cx = client.x + layout.auto_hide_rect.x + layout.auto_hide_rect.w / 2;
+        let cy = client.y + layout.auto_hide_rect.y + layout.auto_hide_rect.h / 2;
+        engine.mouse_abs(cx, cy, 1);
+        engine.mouse_abs(cx, cy, 0);
+        assert!(
+            engine.taskbar_auto_hide,
+            "Clicking auto-hide toggle in TaskbarSettings must enable taskbar_auto_hide"
+        );
+
+        engine.mouse_abs(100, 100, 0);
+        assert!(
+            engine.is_taskbar_retracted(),
+            "Taskbar must retract when pointer is at (100, 100)"
+        );
+        assert_eq!(engine.taskbar_height(), 2);
+        let _ = engine.render(&mut fb);
+        let retracted_fb = fb.clone();
+
+        engine.mouse_abs(100, engine.height as i32 - 1, 0);
+        assert!(
+            !engine.is_taskbar_retracted(),
+            "Taskbar must reveal when pointer touches bottom edge (100, height - 1)"
+        );
+        assert_eq!(engine.taskbar_height(), 48);
+        let _ = engine.render(&mut fb);
+        let revealed_fb = fb.clone();
+
+        let mut diff = 0usize;
+        for y in (768 - 48)..(768 - 2) {
+            for x in 0..1024 {
+                let i = y * 1024 + x;
+                if retracted_fb[i] != revealed_fb[i] {
+                    diff += 1;
+                }
+            }
+        }
+        assert!(
+            diff > 5000,
+            "Revealing auto-hidden taskbar must visibly draw the taskbar band (diff={diff})"
+        );
+
+        engine.mouse_abs(100, 100, 0);
+        assert!(
+            engine.is_taskbar_retracted(),
+            "Moving pointer back to (100, 100) must retract taskbar again"
+        );
+        assert_eq!(engine.taskbar_height(), 2);
+    }
+
+    #[test]
+    fn explorer_this_pc_blits_uploaded_hard_disk_icon() {
+        let mut engine = NativeWinEngine::new(WindowsEdition::Win11);
+        engine.request_display_resize(1024, 768);
+        let exp_id = engine.open_app(NativeAppKind::Explorer);
+        let mut fb: Vec<u32> = Vec::new();
+        let _ = engine.render(&mut fb);
+
+        let mut disk_rgba = vec![0u8; 32 * 32 * 4];
+        for px in disk_rgba.chunks_exact_mut(4) {
+            px[0] = 0xE8;
+            px[1] = 0x18;
+            px[2] = 0xD8;
+            px[3] = 0xFF;
+        }
+        assert!(engine.set_icon_rgba(ICON_ID_HARD_DISK, 32, 32, disk_rgba));
+        let _ = engine.render(&mut fb);
+
+        let win_idx = engine
+            .windows
+            .iter()
+            .position(|w| w.id == exp_id)
+            .expect("Explorer window must exist");
+        let (_, _, _, cr, _) = engine.window_layout(engine.windows[win_idx].bounds);
+        let mut matching = 0usize;
+        for y in cr.y.max(0)..cr.bottom().min(engine.height as i32) {
+            for x in cr.x.max(0)..cr.right().min(engine.width as i32) {
+                let px = fb[(y as usize) * (engine.width as usize) + (x as usize)];
+                let r = ((px >> 16) & 0xFF) as u8;
+                let g = ((px >> 8) & 0xFF) as u8;
+                let b = (px & 0xFF) as u8;
+                if r >= 0xD8 && g <= 0x28 && b >= 0xC8 {
+                    matching += 1;
+                }
+            }
+        }
+        assert!(
+            matching >= 400,
+            "This PC Local Disk (C:) must render uploaded ICON_ID_HARD_DISK pixels (matched={matching})"
+        );
     }
 }

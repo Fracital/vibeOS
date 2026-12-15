@@ -10,7 +10,9 @@
 
 #![forbid(unsafe_code)]
 
-use crate::ported::text_render::{draw_text_rgba32, TextStyle};
+use crate::ported::text_render::{
+    draw_text_rgba32, has_host_text_renderer, measure_text_px, TextStyle,
+};
 use crate::recomp::calc::{AngleMode, BinaryOp, CalcEngine, Radix, WordWidth};
 use crate::recomp::uxtheme::{
     draw_theme_background_rgba32, draw_theme_text_rgba32, ControlState, ThemeEra, ThemePart,
@@ -3183,8 +3185,15 @@ impl Win10UwpCalcRecomp {
                 pal.control_text
             };
             let glyph = if is_set { "1" } else { "0" };
-            let tx = r.x + ((r.w - 6) / 2).max(1);
-            let ty = r.y + ((r.h - 11) / 2).max(1);
+            let bit_style = if is_set {
+                TextStyle::bold(10.0)
+            } else {
+                TextStyle::regular(10.0)
+            };
+            let gw = measure_text_px(glyph, bit_style);
+            let gh = text_line_h(bit_style);
+            let tx = r.x + ((r.w - gw) / 2).max(1);
+            let ty = r.y + ((r.h - gh) / 2).max(0);
             draw_text_rgba32(
                 buf,
                 w,
@@ -3192,11 +3201,7 @@ impl Win10UwpCalcRecomp {
                 ty,
                 glyph,
                 fg,
-                if is_set {
-                    TextStyle::bold(10.0)
-                } else {
-                    TextStyle::regular(10.0)
-                },
+                bit_style,
                 r.x + r.w - 1,
             );
 
@@ -3294,20 +3299,45 @@ impl Win10UwpCalcRecomp {
                         );
                         draw_hamburger_icon(buf, w, h, r, pal.control_text);
                     } else if c.control_id == IDC_EQU {
-                        // Authentic Fluent / WinUI 3 accent-colored '=' button.
-                        fill_rect(buf, w, h, r, pal.accent);
-                        let tx = r.x + ((r.w - 8) / 2).max(2);
-                        let ty = r.y + ((r.h - 14) / 2).max(1);
-                        draw_text_rgba32(
+                        // Authentic Fluent / WinUI 3 #0067C0 accent '=' button.
+                        let (fill, border) = match state {
+                            ControlState::Hot => ([0x19, 0x75, 0xC5, 0xFF], [0x00, 0x5A, 0x9E, 0xFF]),
+                            ControlState::Pressed => ([0x00, 0x5A, 0x9E, 0xFF], [0x00, 0x4B, 0x87, 0xFF]),
+                            _ => ([0x00, 0x67, 0xC0, 0xFF], [0x00, 0x5A, 0x9E, 0xFF]),
+                        };
+                        fill_rect(buf, w, h, r, fill);
+                        draw_border(buf, w, h, r, border);
+                        let eq_sz = if r.h >= 28 { 15.0 } else { 13.0 };
+                        draw_centered_button_text(
                             buf,
                             w,
-                            tx,
-                            ty,
+                            r,
                             &c.text,
-                            pal.accent_text,
-                            TextStyle::bold(13.0),
-                            r.x + r.w - 2,
+                            [0xFF, 0xFF, 0xFF, 0xFF],
+                            TextStyle::bold(eq_sz),
                         );
+                    } else if !is_overlay
+                        && matches!(
+                            c.control_id,
+                            IDC_MC | IDC_MR | IDC_MPLUS | IDC_MMINUS | IDC_MS | IDC_MEM_FLYOUT
+                        )
+                    {
+                        // Fluent memory bar strip (MC, MR, M+, M-, MS, M^).
+                        let (fill, border) = match state {
+                            ControlState::Hot => ([0xE8, 0xE8, 0xE8, 0xFF], Some(pal.border)),
+                            ControlState::Pressed => ([0xDA, 0xDA, 0xDA, 0xFF], Some(pal.border)),
+                            _ => (pal.window_bg, None),
+                        };
+                        fill_rect(buf, w, h, r, fill);
+                        if let Some(bc) = border {
+                            draw_border(buf, w, h, r, bc);
+                        }
+                        let fg = if c.enabled {
+                            pal.control_text
+                        } else {
+                            pal.disabled_text
+                        };
+                        draw_centered_button_text(buf, w, r, &c.text, fg, TextStyle::regular(11.0));
                     } else if is_overlay
                         && matches!(c.control_id, IDC_SIDE_TAB_HISTORY | IDC_SIDE_TAB_MEMORY)
                     {
@@ -3319,25 +3349,61 @@ impl Win10UwpCalcRecomp {
                             ThemePart::TabItem,
                             state,
                             tr,
-                            Some(&c.text),
+                            None,
                             0,
                         );
+                        let tab_style = if c.checked {
+                            TextStyle::bold(11.5)
+                        } else {
+                            TextStyle::regular(11.5)
+                        };
+                        draw_centered_button_text(buf, w, r, &c.text, pal.control_text, tab_style);
                         if c.checked {
                             let bar = PxRect { x: r.x + 4, y: r.y + r.h - 3, w: (r.w - 8).max(1), h: 2 };
                             fill_rect(buf, w, h, bar, pal.accent);
                         }
                     } else {
-                        draw_theme_background_rgba32(
-                            buf,
-                            w,
-                            h,
-                            self.theme_era,
-                            ThemePart::Button,
-                            state,
-                            tr,
-                            Some(&c.text),
-                            0,
+                        let is_digit_key = matches!(
+                            c.control_id,
+                            IDC_0..=IDC_9 | IDC_DECIMAL | IDC_SIGN
                         );
+                        if self.theme_era == ThemeEra::Win10Fluent
+                            && !is_overlay
+                            && state == ControlState::Normal
+                        {
+                            let fill = if is_digit_key {
+                                [0xFF, 0xFF, 0xFF, 0xFF]
+                            } else {
+                                [0xF6, 0xF6, 0xF6, 0xFF]
+                            };
+                            fill_rect(buf, w, h, r, fill);
+                            draw_border(buf, w, h, r, [0xD8, 0xD8, 0xD8, 0xFF]);
+                        } else {
+                            draw_theme_background_rgba32(
+                                buf,
+                                w,
+                                h,
+                                self.theme_era,
+                                ThemePart::Button,
+                                state,
+                                tr,
+                                None,
+                                0,
+                            );
+                        }
+                        let fg = if !c.enabled {
+                            pal.disabled_text
+                        } else if state == ControlState::Checked {
+                            [0xFF, 0xFF, 0xFF, 0xFF]
+                        } else {
+                            pal.control_text
+                        };
+                        let btn_style = if is_digit_key {
+                            TextStyle::bold(if r.h >= 30 { 14.0 } else { 12.0 })
+                        } else {
+                            TextStyle::regular(if r.h >= 30 { 12.5 } else { 11.0 })
+                        };
+                        draw_centered_button_text(buf, w, r, &c.text, fg, btn_style);
                         if c.checked {
                             let pill = PxRect { x: r.x + 2, y: r.y + 4, w: 3, h: (r.h - 8).max(2) };
                             fill_rect(buf, w, h, pill, pal.accent);
@@ -3359,17 +3425,18 @@ impl Win10UwpCalcRecomp {
                 }
                 "EDIT" => {
                     if c.control_id == IDC_RESULT_DISPLAY {
-                        // Authentic flat Fluent / WinUI 3 main readout with right-aligned bold numerals.
+                        // Authentic flat Fluent / WinUI 3 main readout with crisp right-aligned bold TrueType numerals.
                         let surface = if self.theme_era == ThemeEra::Win11WinUi3 {
                             [0xF3, 0xF3, 0xF3, 0xFF]
                         } else {
                             pal.window_bg
                         };
                         fill_rect(buf, w, h, r, surface);
-                        let font_sz = if r.h >= 34 { 20.0 } else { 16.0 };
-                        let est_w = (c.text.len() as i32) * (font_sz as i32 * 6 / 10);
-                        let tx = (r.x + r.w - est_w - 6).max(r.x + 4);
-                        let ty = r.y + ((r.h - font_sz as i32) / 2).max(1);
+                        let style = fit_readout_style(&c.text, r);
+                        let tw = measure_text_px(&c.text, style);
+                        let th = text_line_h(style);
+                        let tx = (r.x + r.w - tw - 6).max(r.x + 4);
+                        let ty = r.y + ((r.h - th) / 2).max(0);
                         draw_text_rgba32(
                             buf,
                             w,
@@ -3377,8 +3444,8 @@ impl Win10UwpCalcRecomp {
                             ty,
                             &c.text,
                             pal.control_text,
-                            TextStyle::bold(font_sz),
-                            r.x + r.w - 4,
+                            style,
+                            r.x + r.w - 2,
                         );
                     } else if matches!(c.control_id, IDC_CONV_INPUT | IDC_CONV_OUTPUT) {
                         fill_rect(buf, w, h, r, [0xFA, 0xFA, 0xFA, 0xFF]);
@@ -3451,24 +3518,31 @@ impl Win10UwpCalcRecomp {
                 }
                 "STATIC" => {
                     if !c.text.is_empty() {
-                        let (style, fg, tx) = if c.control_id == IDC_MODE_TITLE {
-                            (TextStyle::bold(13.0), pal.control_text, r.x)
+                        let (style, fg, tx, ty) = if c.control_id == IDC_MODE_TITLE {
+                            let s = TextStyle::bold(14.0);
+                            let lh = text_line_h(s);
+                            (s, pal.control_text, r.x + 2, r.y + ((r.h - lh) / 2).max(0))
                         } else if c.control_id == IDC_EXPR_DISPLAY {
-                            let est_w = (c.text.len() as i32) * 6;
-                            let rx = (r.x + r.w - est_w - 6).max(r.x);
-                            (TextStyle::regular(10.0), [0x60, 0x60, 0x60, 0xFF], rx)
+                            let s = TextStyle::regular(11.0);
+                            let tw = measure_text_px(&c.text, s);
+                            let lh = text_line_h(s);
+                            let rx = (r.x + r.w - tw - 6).max(r.x + 4);
+                            let ry = r.y + ((r.h - lh) / 2).max(0);
+                            (s, [0x60, 0x60, 0x60, 0xFF], rx, ry)
                         } else {
-                            (self.theme_era.default_text_style(), pal.control_text, r.x)
+                            let s = self.theme_era.default_text_style();
+                            let lh = text_line_h(s);
+                            (s, pal.control_text, r.x, r.y + ((r.h - lh) / 2).max(0))
                         };
                         draw_text_rgba32(
                             buf,
                             w,
                             tx,
-                            r.y + 1,
+                            ty,
                             &c.text,
                             fg,
                             style,
-                            r.x + r.w,
+                            r.x + r.w - 2,
                         );
                     }
                 }
@@ -3585,6 +3659,74 @@ fn fill_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
             buf[i..i + 4].copy_from_slice(&col);
         }
     }
+}
+
+#[inline]
+fn text_line_h(style: TextStyle) -> i32 {
+    if has_host_text_renderer() {
+        (style.size_px.round() as i32).max(9)
+    } else {
+        let s = if style.size_px <= 14.0 {
+            1
+        } else if style.size_px <= 22.0 {
+            2
+        } else {
+            ((style.size_px / 9.0).round() as i32).max(1)
+        };
+        7 * s
+    }
+}
+
+fn fit_readout_style(text: &str, rect: PxRect) -> TextStyle {
+    let max_w = (rect.w - 12).max(16);
+    let max_sz = if rect.h >= 36 {
+        42.0
+    } else if rect.h >= 30 {
+        36.0
+    } else {
+        28.0
+    };
+    const SIZES: [f32; 8] = [42.0, 36.0, 32.0, 28.0, 24.0, 20.0, 16.0, 14.0];
+    for &sz in &SIZES {
+        if sz > max_sz {
+            continue;
+        }
+        let style = TextStyle::bold(sz);
+        if measure_text_px(text, style) <= max_w {
+            return style;
+        }
+    }
+    TextStyle::bold(14.0)
+}
+
+fn fit_button_style(text: &str, base: TextStyle, max_w: i32) -> TextStyle {
+    if max_w <= 0 || text.is_empty() {
+        return base;
+    }
+    let mut style = base;
+    while style.size_px > 9.0 && measure_text_px(text, style) > max_w {
+        style.size_px = (style.size_px - 0.5).max(9.0);
+    }
+    style
+}
+
+fn draw_centered_button_text(
+    buf: &mut [u8],
+    stride_px: usize,
+    r: PxRect,
+    text: &str,
+    fg: [u8; 4],
+    base_style: TextStyle,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let style = fit_button_style(text, base_style, (r.w - 6).max(8));
+    let tw = measure_text_px(text, style);
+    let th = text_line_h(style);
+    let tx = r.x + ((r.w - tw) / 2).max(2);
+    let ty = r.y + ((r.h - th) / 2).max(0);
+    draw_text_rgba32(buf, stride_px, tx, ty, text, fg, style, r.x + r.w - 2);
 }
 
 fn draw_border(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
@@ -4223,5 +4365,253 @@ mod tests {
             assert!(calc.handle_char(ch));
         }
         assert_eq!(calc.display_text(), "2500");
+    }
+
+    #[test]
+    fn uwp_calc_host_truetype_readout_and_fluent_chrome() {
+        use crate::ported::text_render::install_host_text_renderer;
+        use std::cell::RefCell;
+
+        #[derive(Clone)]
+        struct DrawCall {
+            x: i32,
+            y: i32,
+            text: String,
+            style: TextStyle,
+            max_x: i32,
+        }
+
+        thread_local! {
+            static CALLS: RefCell<Vec<DrawCall>> = const { RefCell::new(Vec::new()) };
+        }
+
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            style: TextStyle,
+            max_x: i32,
+        ) {
+            CALLS.with(|c| {
+                c.borrow_mut().push(DrawCall {
+                    x,
+                    y,
+                    text: text.to_string(),
+                    style,
+                    max_x,
+                });
+            });
+            // Paint a small smooth marker inside the glyph box so RGBA32 pixels reflect host draws.
+            let h = (buf.len() / (stride_px.max(1) * 4)) as i32;
+            let glyph_h = (style.size_px.round() as i32).clamp(6, 48);
+            let glyph_w = ((text.chars().count() as f32) * style.size_px * 0.55).round() as i32;
+            let x0 = x.max(0);
+            let x1 = (x + glyph_w.max(2)).min(max_x).min(stride_px as i32);
+            let y0 = y.max(0);
+            let y1 = (y + glyph_h).min(h);
+            for py in y0..y1 {
+                let row = (py as usize) * stride_px * 4;
+                for px in x0..x1 {
+                    let idx = row + (px as usize) * 4;
+                    if idx + 3 < buf.len() {
+                        buf[idx..idx + 4].copy_from_slice(&rgba);
+                    }
+                }
+            }
+        }
+
+        fn mock_measure(text: &str, style: TextStyle) -> i32 {
+            ((text.chars().count() as f32) * style.size_px * 0.55).round() as i32
+        }
+
+        for era in [ThemeEra::Win10Fluent, ThemeEra::Win11WinUi3] {
+            let mut calc = Win10UwpCalcRecomp::with_mode_and_theme(UwpCalcMode::Standard, era);
+            for ch in "12+34".chars() {
+                assert!(calc.handle_char(ch));
+            }
+            let disp_rect = calc
+                .tree
+                .children
+                .iter()
+                .find(|c| c.control_id == IDC_RESULT_DISPLAY)
+                .unwrap()
+                .rect;
+            let eq_rect = calc
+                .tree
+                .children
+                .iter()
+                .find(|c| c.control_id == IDC_EQU)
+                .unwrap()
+                .rect;
+
+            CALLS.with(|c| c.borrow_mut().clear());
+            let (w, _h, buf) = {
+                let _guard = install_host_text_renderer(mock_draw, mock_measure);
+                calc.render_rgba32()
+            };
+
+            let recorded = CALLS.with(|c| c.borrow().clone());
+            assert!(!recorded.is_empty(), "host TrueType renderer must be invoked");
+
+            // Main readout "34" must be drawn with tall (>= 28px) bold TrueType glyphs,
+            // right-aligned cleanly inside IDC_RESULT_DISPLAY without clipping.
+            let readout = recorded
+                .iter()
+                .find(|c| c.text == "34" && c.y >= disp_rect.y && c.y < disp_rect.y + disp_rect.h)
+                .expect("main readout digits must be rendered via host draw_text_rgba32");
+            assert!(
+                readout.style.bold && readout.style.size_px >= 28.0,
+                "main readout must use tall bold TrueType (>= 28px), got {:?}",
+                readout.style
+            );
+            let readout_w = mock_measure(&readout.text, readout.style);
+            assert!(
+                readout.x >= disp_rect.x && readout.x + readout_w <= readout.max_x,
+                "main readout must stay inside display bounds with zero clipping"
+            );
+
+            let expr_text = calc
+                .tree
+                .get_dlg_item_text(IDC_EXPR_DISPLAY)
+                .unwrap_or("")
+                .to_string();
+            assert!(
+                expr_text.contains("12") && expr_text.contains('+'),
+                "expression history line should show pending expression, got {:?}",
+                expr_text
+            );
+            assert!(
+                recorded.iter().any(|c| c.text == expr_text),
+                "missing host TrueType draw_text_rgba32 call for expression history {:?} in {:?}",
+                expr_text,
+                era
+            );
+
+            // Header, memory bar, and all standard keypad labels must flow through draw_text_rgba32.
+            let expected_labels = [
+                "Standard",
+                "MC",
+                "MR",
+                "M+",
+                "M-",
+                "MS",
+                "M^",
+                "%",
+                "CE",
+                "C",
+                "<-",
+                "1/x",
+                "x^2",
+                "sqrt",
+                "/",
+                "*",
+                "-",
+                "+",
+                "=",
+                "+/-",
+                ".",
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5",
+                "6",
+                "7",
+                "8",
+                "9",
+            ];
+            for lbl in expected_labels {
+                assert!(
+                    recorded.iter().any(|c| c.text == lbl),
+                    "missing host TrueType draw_text_rgba32 call for label {:?} in {:?}",
+                    lbl,
+                    era
+                );
+            }
+
+            // '=' button must have the #0067C0 Fluent accent background.
+            let sample_x = (eq_rect.x + 2) as usize;
+            let sample_y = (eq_rect.y + 2) as usize;
+            let idx = (sample_y * (w as usize) + sample_x) * 4;
+            assert_eq!(
+                &buf[idx..idx + 4],
+                &[0x00, 0x67, 0xC0, 0xFF],
+                "'=' button must use #0067C0 Fluent accent fill in {:?}",
+                era
+            );
+
+            // Long digit sequence must step down dynamically from 42px so it never clips.
+            calc.command(IDC_CLEAR);
+            for ch in "123456789012345".chars() {
+                assert!(calc.handle_char(ch));
+            }
+            CALLS.with(|c| c.borrow_mut().clear());
+            {
+                let _guard = install_host_text_renderer(mock_draw, mock_measure);
+                let _ = calc.render_rgba32();
+            }
+            let long_calls = CALLS.with(|c| c.borrow().clone());
+            let long_readout = long_calls
+                .iter()
+                .find(|c| {
+                    c.text == "123456789012345"
+                        && c.y >= disp_rect.y
+                        && c.y < disp_rect.y + disp_rect.h
+                })
+                .expect("long readout must be rendered via host draw_text_rgba32");
+            assert!(
+                long_readout.style.size_px < 42.0,
+                "long readout should dynamically shrink below 42px, got {}",
+                long_readout.style.size_px
+            );
+            let long_w = mock_measure(&long_readout.text, long_readout.style);
+            assert!(
+                long_readout.x >= disp_rect.x && long_readout.x + long_w <= long_readout.max_x,
+                "long readout must not clip horizontally"
+            );
+        }
+    }
+
+    #[test]
+    fn uwp_calc_typing_12_plus_34_updates_readout_and_rgba32_pixels() {
+        let mut calc = Win10UwpCalcRecomp::with_mode_and_theme(
+            UwpCalcMode::Standard,
+            ThemeEra::Win11WinUi3,
+        );
+        let disp_rect = calc
+            .tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_RESULT_DISPLAY)
+            .unwrap()
+            .rect;
+
+        let (w, _h, before) = calc.render_rgba32();
+        for ch in "12+34=".chars() {
+            assert!(calc.handle_char(ch));
+        }
+        assert_eq!(calc.display_text(), "46");
+        let (w2, _h2, after) = calc.render_rgba32();
+        assert_eq!(w, w2);
+        assert_eq!(before.len(), after.len());
+
+        // Count changed pixels inside IDC_RESULT_DISPLAY.
+        let mut changed_in_display = 0usize;
+        for y in disp_rect.y..(disp_rect.y + disp_rect.h) {
+            for x in disp_rect.x..(disp_rect.x + disp_rect.w) {
+                let idx = ((y as usize) * (w as usize) + (x as usize)) * 4;
+                if before[idx..idx + 4] != after[idx..idx + 4] {
+                    changed_in_display += 1;
+                }
+            }
+        }
+        assert!(
+            changed_in_display > 40,
+            "typing 12+34= must produce measurable RGBA32 pixel diffs in readout, got {changed_in_display}"
+        );
     }
 }

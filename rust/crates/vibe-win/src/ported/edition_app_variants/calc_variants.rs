@@ -1382,7 +1382,7 @@ pub fn render_calc_variant_rgba32(
     }
 
     let max_disp_w = (disp.rect.w - 12).max(20);
-    let mut res_px = (disp.result_font_px as f32).clamp(13.0, 38.0);
+    let mut res_px = (disp.result_font_px as f32).clamp(13.0, 42.0);
     let mut res_style = TextStyle::bold(res_px);
     while res_px > 13.0 && measure_text_px(display_text, res_style) > max_disp_w {
         res_px = (res_px - 2.0).max(13.0);

@@ -6,9 +6,10 @@
 //   Gate 1: TS vs Rust MSSTYLES_PART_* ABI parity
 //   Gate 2: Real Icon & Wallpaper Asset Quality Audit (public/icons/windows-real/...)
 //   Gate 3: Full Browser-Pipeline vibe-core.wasm rendering & interaction audit across
-//           winxp, win7, win81, win10, win11 at 1024x640 with real JPG wallpapers,
-//           open apps (File Explorer, Taskbar Settings, Calculator, Notepad),
-//           and Win11 taskbar grouping check.
+//           modern editions (winxp, win7, win81, win10, win11) and classic editions
+//           (win31, win95, win98, win2k) at 1024x640 with real TrueType font atlases,
+//           real JPG wallpapers, open apps (File Explorer, Taskbar Settings, Calculator,
+//           Notepad), and Win11 taskbar grouping check.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -24,6 +25,7 @@ const TS_SESSION_PATH = path.join(REPO_ROOT, 'src', 'dom', 'vibebox', 'vibeNativ
 const RUST_NATIVE_WIN_PATH = path.join(REPO_ROOT, 'rust', 'crates', 'vibe-wasm', 'src', 'native_win.rs');
 const WASM_PATH = path.join(REPO_ROOT, 'public', 'vibedos-wasm', 'vibe-core.wasm');
 const PUBLIC_DIR = path.join(REPO_ROOT, 'public');
+const FONTS_ROOT = path.join(PUBLIC_DIR, 'fonts', 'win');
 const ICONS_ROOT = path.join(PUBLIC_DIR, 'icons', 'windows-real');
 const WALLPAPERS_ROOT = path.join(ICONS_ROOT, 'wallpapers');
 const MSSTYLES_MANIFEST_PATH = path.join(ICONS_ROOT, 'msstyles', 'manifest.json');
@@ -97,6 +99,45 @@ const EDITIONS = [
 		startClick: { x: 402, y: HEIGHT - 24 },
 		icon0Click: { x: 36, y: 40 },
 		emptyTaskbarClick: { x: 180, y: HEIGHT - 24 },
+	},
+];
+
+const CLASSIC_EDITIONS = [
+	{
+		slug: 'win31',
+		label: 'Win3.1',
+		editionId: 0,
+		taskbarHeight: 0,
+		isProgman: true,
+		progmanMenuClick: { x: 84, y: 80 },
+		explorerCmd: 'winfile.exe',
+	},
+	{
+		slug: 'win95',
+		label: 'Win95',
+		editionId: 1,
+		taskbarHeight: 28,
+		isProgman: false,
+		startClick: { x: 28, y: HEIGHT - 14 },
+		explorerCmd: 'explorer.exe',
+	},
+	{
+		slug: 'win98',
+		label: 'Win98',
+		editionId: 2,
+		taskbarHeight: 28,
+		isProgman: false,
+		startClick: { x: 28, y: HEIGHT - 14 },
+		explorerCmd: 'explorer.exe',
+	},
+	{
+		slug: 'win2k',
+		label: 'Win2k',
+		editionId: 5,
+		taskbarHeight: 28,
+		isProgman: false,
+		startClick: { x: 28, y: HEIGHT - 14 },
+		explorerCmd: 'explorer.exe',
 	},
 ];
 
@@ -551,8 +592,14 @@ const FONT_5X7 = {
 	')': [8, 4, 2, 2, 2, 4, 8],
 	'0': [14, 17, 19, 21, 25, 17, 14],
 	'1': [4, 12, 4, 4, 4, 4, 14],
+	'2': [14, 17, 1, 2, 4, 8, 31],
+	'3': [30, 1, 1, 14, 1, 1, 30],
+	'4': [2, 6, 10, 18, 31, 2, 2],
+	'5': [31, 16, 30, 1, 1, 17, 14],
+	'6': [14, 16, 30, 17, 17, 17, 14],
 	'7': [31, 1, 2, 4, 8, 8, 8],
 	'8': [14, 17, 17, 14, 17, 17, 14],
+	'9': [14, 17, 17, 15, 1, 1, 14],
 	A: [14, 17, 17, 31, 17, 17, 17],
 	B: [30, 17, 17, 30, 17, 17, 30],
 	C: [14, 17, 16, 16, 16, 17, 14],
@@ -864,13 +911,13 @@ function iconSpecsForEdition(editionId, slug) {
 		{
 			iconId: 2,
 			name: 'cmd',
-			urls: uniq([p(slug, 'cmd.png'), p(slug, 'cmd-32.png'), p('win7', 'cmd.png'), p('winxp', 'cmd.png')]),
+			urls: uniq([p(slug, 'cmd.png'), p(slug, 'cmd-32.png'), p(slug, 'command-prompt-32.png'), p(slug, 'ms-dos.png'), p('win7', 'cmd.png'), p('winxp', 'cmd.png')]),
 		},
 		{ iconId: 3, name: 'notepad', urls: standard('notepad') },
 		{
 			iconId: 4,
 			name: 'explorer',
-			urls: uniq([p(slug, 'explorer.png'), p(slug, 'explorer-32.png'), p('win7', 'explorer.png'), p('winxp', 'folder.png')]),
+			urls: uniq([p(slug, 'explorer.png'), p(slug, 'explorer-32.png'), p(slug, 'file-manager.png'), p('win7', 'explorer.png'), p('winxp', 'folder.png')]),
 		},
 		{ iconId: 5, name: 'folder', urls: standard('folder') },
 		{ iconId: 6, name: 'control-panel', urls: standard('control-panel') },
@@ -879,7 +926,7 @@ function iconSpecsForEdition(editionId, slug) {
 		{
 			iconId: 9,
 			name: 'mspaint',
-			urls: uniq([p(slug, 'mspaint.png'), p(slug, 'paint-32.png'), p('win7', 'mspaint.png'), p('winxp', 'mspaint.png')]),
+			urls: uniq([p(slug, 'mspaint.png'), p(slug, 'paint-32.png'), p(slug, 'paintbrush.png'), p('win7', 'mspaint.png'), p('winxp', 'mspaint.png')]),
 		},
 		{
 			iconId: 10,
@@ -1076,6 +1123,270 @@ function msstylesPartSpecsForEdition(editionId, slug, manifest, tsConsts) {
 }
 
 // ---------------------------------------------------------------------------
+// Real TrueType Font Atlas Rasterizer (mirrors vibeNativeWinSession.ts)
+// ---------------------------------------------------------------------------
+
+const FONT_ATLAS_CHAR_COUNT = 95; // ASCII 0x20..=0x7E
+const FONT_ATLAS_VARIANT_REGULAR = 0;
+const FONT_ATLAS_VARIANT_BOLD = 1;
+const FONT_ATLAS_VARIANT_SMALL = 2;
+const FONT_ATLAS_VARIANT_LARGE = 3;
+
+const FALLBACK_SANS_TTF = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
+const FALLBACK_SANS_BOLD_TTF = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
+const FALLBACK_MONO_TTF = '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf';
+
+function resolveFontFile(preferredName, fallbackPath) {
+	const candidate = path.join(FONTS_ROOT, preferredName);
+	if (fs.existsSync(candidate)) return candidate;
+	return fallbackPath;
+}
+
+function fontSmoothingModeForEdition(editionId) {
+	if (editionId <= 5 || (editionId >= 13 && editionId <= 15)) return 'aliased-1bit';
+	if (editionId <= 7) return 'cleartype-gdi-rgb';
+	return 'directwrite-cleartype';
+}
+
+function eraFontSpecForEdition(editionId) {
+	if (editionId <= 4 || (editionId >= 13 && editionId <= 15)) {
+		const regularPath = resolveFontFile('micross.ttf', FALLBACK_SANS_TTF);
+		return {
+			key: 'micross-11',
+			regularPath,
+			boldPath: regularPath,
+			sizePx: 11,
+		};
+	}
+	if (editionId <= 6) {
+		return {
+			key: 'tahoma-11',
+			regularPath: resolveFontFile('tahoma.ttf', FALLBACK_SANS_TTF),
+			boldPath: resolveFontFile('tahomabd.ttf', FALLBACK_SANS_BOLD_TTF),
+			sizePx: 11,
+		};
+	}
+	return {
+		key: 'segoeui-12',
+		regularPath: resolveFontFile('segoeui.ttf', FALLBACK_SANS_TTF),
+		boldPath: resolveFontFile('segoeuib.ttf', FALLBACK_SANS_BOLD_TTF),
+		sizePx: 12,
+	};
+}
+
+function eraMonoFontSpecForEdition(editionId) {
+	if (editionId <= 6 || (editionId >= 13 && editionId <= 15)) {
+		return {
+			key: 'lucon-14',
+			fontPath: resolveFontFile('lucon.ttf', FALLBACK_MONO_TTF),
+			sizePx: 14,
+		};
+	}
+	return {
+		key: 'consola-14',
+		fontPath: resolveFontFile('consola.ttf', FALLBACK_MONO_TTF),
+		sizePx: 14,
+	};
+}
+
+function fontAtlasVariantSpec(spec, variant) {
+	switch (variant) {
+		case FONT_ATLAS_VARIANT_BOLD:
+			return {
+				variant,
+				fontPath: spec.boldPath,
+				sizePx: spec.sizePx,
+				cellW: 16,
+				cellH: 16,
+				baselineY: 12,
+			};
+		case FONT_ATLAS_VARIANT_SMALL:
+			return {
+				variant,
+				fontPath: spec.regularPath,
+				sizePx: Math.max(9, spec.sizePx - 2),
+				cellW: 14,
+				cellH: 14,
+				baselineY: 11,
+			};
+		case FONT_ATLAS_VARIANT_LARGE:
+			return {
+				variant,
+				fontPath: spec.boldPath,
+				sizePx: 22,
+				cellW: 24,
+				cellH: 28,
+				baselineY: 22,
+			};
+		case FONT_ATLAS_VARIANT_REGULAR:
+		default:
+			return {
+				variant: FONT_ATLAS_VARIANT_REGULAR,
+				fontPath: spec.regularPath,
+				sizePx: spec.sizePx,
+				cellW: 16,
+				cellH: 16,
+				baselineY: 12,
+			};
+	}
+}
+
+function thresholdAliased1BitAlphaToRgba(alphaBytes, threshold = 118) {
+	const out = new Uint8Array(alphaBytes.length * 4);
+	for (let i = 0; i < alphaBytes.length; i++) {
+		const on = alphaBytes[i] >= threshold ? 255 : 0;
+		const d = i * 4;
+		out[d] = on;
+		out[d + 1] = on;
+		out[d + 2] = on;
+		out[d + 3] = on;
+	}
+	return out;
+}
+
+function filterClearType3xAlphaToRgba(alpha3xBytes, widthPx, heightPx, cellW) {
+	const out = new Uint8Array(widthPx * heightPx * 4);
+	if (widthPx <= 0 || heightPx <= 0) return out;
+	const width3x = widthPx * 3;
+	const safeCellW = cellW > 0 ? cellW : widthPx;
+
+	for (let y = 0; y < heightPx; y++) {
+		const srcRowBase = y * width3x;
+		const dstRowBase = y * widthPx * 4;
+		for (let x = 0; x < widthPx; x++) {
+			const cellStart = Math.floor(x / safeCellW) * safeCellW * 3;
+			const cellEnd = Math.min(width3x, cellStart + safeCellW * 3);
+			const baseSub = x * 3;
+			let covR = 0;
+			let covG = 0;
+			let covB = 0;
+			for (let ch = 0; ch < 3; ch++) {
+				const idx = baseSub + ch;
+				const sM2 = idx - 2 >= cellStart && idx - 2 < cellEnd ? alpha3xBytes[srcRowBase + idx - 2] : 0;
+				const sM1 = idx - 1 >= cellStart && idx - 1 < cellEnd ? alpha3xBytes[srcRowBase + idx - 1] : 0;
+				const s0 = idx >= cellStart && idx < cellEnd ? alpha3xBytes[srcRowBase + idx] : 0;
+				const sP1 = idx + 1 >= cellStart && idx + 1 < cellEnd ? alpha3xBytes[srcRowBase + idx + 1] : 0;
+				const sP2 = idx + 2 >= cellStart && idx + 2 < cellEnd ? alpha3xBytes[srcRowBase + idx + 2] : 0;
+				const filtered = Math.min(
+					255,
+					Math.floor((28 * sM2 + 56 * sM1 + 85 * s0 + 56 * sP1 + 28 * sP2 + 126) / 253)
+				);
+				if (ch === 0) covR = filtered;
+				else if (ch === 1) covG = filtered;
+				else covB = filtered;
+			}
+			const dstIdx = dstRowBase + x * 4;
+			out[dstIdx] = covR;
+			out[dstIdx + 1] = covG;
+			out[dstIdx + 2] = covB;
+			out[dstIdx + 3] = Math.max(covR, covG, covB);
+		}
+	}
+	return out;
+}
+
+const cachedTrueTypeAtlases = new Map();
+
+function rasterizeTrueTypeAtlas(fontPath, sizePx, cellW, cellH, baselineY, isAliased) {
+	const cacheKey = `${fontPath}|${sizePx}|${cellW}x${cellH}|b${baselineY}|a${isAliased ? 1 : 0}`;
+	const hit = cachedTrueTypeAtlases.get(cacheKey);
+	if (hit) return hit;
+
+	const atlasW = FONT_ATLAS_CHAR_COUNT * cellW;
+	const atlasH = cellH;
+	const alphaW = isAliased ? atlasW : atlasW * 3;
+	const expectedBytes = FONT_ATLAS_CHAR_COUNT + alphaW * atlasH;
+
+	const pyScript = [
+		'import math, sys',
+		'from PIL import Image, ImageDraw, ImageFont',
+		'font_path = sys.argv[1]',
+		'size_px = int(sys.argv[2])',
+		'cell_w = int(sys.argv[3])',
+		'cell_h = int(sys.argv[4])',
+		'baseline_y = int(sys.argv[5])',
+		'is_aliased = int(sys.argv[6]) != 0',
+		'count = 95',
+		'font1x = ImageFont.truetype(font_path, size_px)',
+		'widths = bytearray(count)',
+		'if is_aliased:',
+		'    atlas = Image.new("L", (count * cell_w, cell_h), 0)',
+		'    for i in range(count):',
+		'        ch = chr(32 + i)',
+		'        widths[i] = max(3, min(cell_w - 1, math.ceil(font1x.getlength(ch))))',
+		'        if i == 0: continue',
+		'        cell = Image.new("L", (cell_w, cell_h), 0)',
+		'        ImageDraw.Draw(cell).text((0, baseline_y), ch, fill=255, font=font1x, anchor="ls")',
+		'        atlas.paste(cell, (i * cell_w, 0))',
+		'else:',
+		'    font3x = ImageFont.truetype(font_path, size_px * 3)',
+		'    atlas = Image.new("L", (count * cell_w * 3, cell_h), 0)',
+		'    for i in range(count):',
+		'        ch = chr(32 + i)',
+		'        widths[i] = max(3, min(cell_w - 1, math.ceil(font1x.getlength(ch))))',
+		'        if i == 0: continue',
+		'        cell = Image.new("L", (cell_w * 3, cell_h * 3), 0)',
+		'        ImageDraw.Draw(cell).text((0, baseline_y * 3), ch, fill=255, font=font3x, anchor="ls")',
+		'        cell_1y = cell.resize((cell_w * 3, cell_h), Image.Resampling.BILINEAR)',
+		'        atlas.paste(cell_1y, (i * cell_w * 3, 0))',
+		'sys.stdout.buffer.write(bytes(widths) + atlas.tobytes())',
+	].join('\n');
+
+	const raw = execFileSync(
+		'python3',
+		[
+			'-c',
+			pyScript,
+			fontPath,
+			String(sizePx),
+			String(cellW),
+			String(cellH),
+			String(baselineY),
+			isAliased ? '1' : '0',
+		],
+		{
+			maxBuffer: expectedBytes + 1024 * 1024,
+			stdio: ['ignore', 'pipe', 'pipe'],
+		}
+	);
+
+	if (raw.length !== expectedBytes) {
+		throw new Error(`Rasterized font atlas ${fontPath} size ${raw.length} != expected ${expectedBytes}`);
+	}
+
+	const widths = new Uint8Array(FONT_ATLAS_CHAR_COUNT);
+	widths.set(raw.subarray(0, FONT_ATLAS_CHAR_COUNT));
+	const alphaBytes = new Uint8Array(raw.buffer, raw.byteOffset + FONT_ATLAS_CHAR_COUNT, alphaW * atlasH);
+	const rgba = isAliased
+		? thresholdAliased1BitAlphaToRgba(alphaBytes, 118)
+		: filterClearType3xAlphaToRgba(alphaBytes, atlasW, atlasH, cellW);
+
+	const result = { atlasW, atlasH, cellW, rgba, widths };
+	cachedTrueTypeAtlases.set(cacheKey, result);
+	return result;
+}
+
+function getFontAtlasesForEdition(editionId) {
+	const spec = eraFontSpecForEdition(editionId);
+	const monoSpec = eraMonoFontSpecForEdition(editionId);
+	const isAliased = fontSmoothingModeForEdition(editionId) === 'aliased-1bit';
+
+	const variants = [
+		FONT_ATLAS_VARIANT_REGULAR,
+		FONT_ATLAS_VARIANT_BOLD,
+		FONT_ATLAS_VARIANT_SMALL,
+		FONT_ATLAS_VARIANT_LARGE,
+	].map((variant) => {
+		const v = fontAtlasVariantSpec(spec, variant);
+		const atlas = rasterizeTrueTypeAtlas(v.fontPath, v.sizePx, v.cellW, v.cellH, v.baselineY, isAliased);
+		return { variant, atlas };
+	});
+
+	const mono = rasterizeTrueTypeAtlas(monoSpec.fontPath, monoSpec.sizePx, 8, 16, 13, isAliased);
+	return { variants, mono };
+}
+
+// ---------------------------------------------------------------------------
 // WASM Session Driver (exact live browser pipeline)
 // ---------------------------------------------------------------------------
 
@@ -1167,6 +1478,75 @@ function createLiveWasmSession(editionId, width, height) {
 		}
 	}
 
+	function uploadFontAtlasRgba(atlas) {
+		if (typeof ex.vibe_native_win_set_font_atlas_rgba !== 'function') return false;
+		if (!atlas || atlas.rgba.byteLength === 0 || atlas.widths.byteLength !== FONT_ATLAS_CHAR_COUNT) return false;
+		const rgbaLen = atlas.rgba.byteLength;
+		const widthsLen = atlas.widths.byteLength;
+		const rgbaPtr = ex.vibe_alloc(rgbaLen);
+		if (!rgbaPtr) return false;
+		const widthsPtr = ex.vibe_alloc(widthsLen);
+		if (!widthsPtr) {
+			ex.vibe_free(rgbaPtr, rgbaLen);
+			return false;
+		}
+		try {
+			new Uint8Array(ex.memory.buffer, rgbaPtr, rgbaLen).set(atlas.rgba);
+			new Uint8Array(ex.memory.buffer, widthsPtr, widthsLen).set(atlas.widths);
+			return ex.vibe_native_win_set_font_atlas_rgba(handle, rgbaPtr, atlas.atlasW, atlas.atlasH, widthsPtr) === 0;
+		} finally {
+			ex.vibe_free(widthsPtr, widthsLen);
+			ex.vibe_free(rgbaPtr, rgbaLen);
+		}
+	}
+
+	function uploadFontAtlasVariantRgba(variant, atlas) {
+		if (typeof ex.vibe_native_win_set_font_atlas_variant_rgba !== 'function') return false;
+		if (!atlas || atlas.rgba.byteLength === 0 || atlas.widths.byteLength !== FONT_ATLAS_CHAR_COUNT) return false;
+		const rgbaLen = atlas.rgba.byteLength;
+		const widthsLen = atlas.widths.byteLength;
+		const rgbaPtr = ex.vibe_alloc(rgbaLen);
+		if (!rgbaPtr) return false;
+		const widthsPtr = ex.vibe_alloc(widthsLen);
+		if (!widthsPtr) {
+			ex.vibe_free(rgbaPtr, rgbaLen);
+			return false;
+		}
+		try {
+			new Uint8Array(ex.memory.buffer, rgbaPtr, rgbaLen).set(atlas.rgba);
+			new Uint8Array(ex.memory.buffer, widthsPtr, widthsLen).set(atlas.widths);
+			return (
+				ex.vibe_native_win_set_font_atlas_variant_rgba(
+					handle,
+					variant,
+					rgbaPtr,
+					atlas.atlasW,
+					atlas.atlasH,
+					widthsPtr
+				) === 0
+			);
+		} finally {
+			ex.vibe_free(widthsPtr, widthsLen);
+			ex.vibe_free(rgbaPtr, rgbaLen);
+		}
+	}
+
+	function uploadMonoFontAtlasRgba(atlas) {
+		if (typeof ex.vibe_native_win_set_mono_font_atlas_rgba !== 'function') return false;
+		if (!atlas || atlas.rgba.byteLength === 0 || atlas.cellW <= 0) return false;
+		const rgbaLen = atlas.rgba.byteLength;
+		const rgbaPtr = ex.vibe_alloc(rgbaLen);
+		if (!rgbaPtr) return false;
+		try {
+			new Uint8Array(ex.memory.buffer, rgbaPtr, rgbaLen).set(atlas.rgba);
+			return (
+				ex.vibe_native_win_set_mono_font_atlas_rgba(handle, rgbaPtr, atlas.atlasW, atlas.atlasH, atlas.cellW) === 0
+			);
+		} finally {
+			ex.vibe_free(rgbaPtr, rgbaLen);
+		}
+	}
+
 	function renderCopy() {
 		const ptr = ex.vibe_native_win_render(handle);
 		const w = ex.vibe_native_win_width(handle);
@@ -1220,6 +1600,9 @@ function createLiveWasmSession(editionId, width, height) {
 		launch,
 		uploadIconRgba,
 		uploadMsstylesPartRgba,
+		uploadFontAtlasRgba,
+		uploadFontAtlasVariantRgba,
+		uploadMonoFontAtlasRgba,
 		renderCopy,
 		getStatus,
 		mouse,
@@ -1462,6 +1845,60 @@ function analyzeWindowClientArea(desktopImg, appImg, win) {
 	};
 }
 
+function analyzeFullFrameHealth(img) {
+	const total = img.width * img.height;
+	let lumaSum = 0;
+	let lumaSqSum = 0;
+	let alphaBad = 0;
+	let magentaCount = 0;
+	let extremeJumpCount = 0;
+	const colorBuckets = new Set();
+
+	for (let y = 0; y < img.height; y++) {
+		for (let x = 0; x < img.width; x++) {
+			const i = (y * img.width + x) * 4;
+			const r = img.rgba[i];
+			const g = img.rgba[i + 1];
+			const b = img.rgba[i + 2];
+			const a = img.rgba[i + 3];
+			if (a < 250) alphaBad++;
+			if (r >= 240 && g <= 15 && b >= 240) magentaCount++;
+
+			const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+			lumaSum += luma;
+			lumaSqSum += luma * luma;
+			colorBuckets.add(((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
+
+			if (x + 1 < img.width) {
+				const j = i + 4;
+				const dr = Math.abs(r - img.rgba[j]);
+				const dg = Math.abs(g - img.rgba[j + 1]);
+				const db = Math.abs(b - img.rgba[j + 2]);
+				if (dr > 90 && dg > 90 && db > 90) {
+					extremeJumpCount++;
+				}
+			}
+		}
+	}
+
+	const meanLuma = lumaSum / Math.max(1, total);
+	const lumaStd = Math.sqrt(Math.max(0, lumaSqSum / Math.max(1, total) - meanLuma * meanLuma));
+	const magentaPct = (magentaCount * 100) / Math.max(1, total);
+	const noisePct = (extremeJumpCount * 100) / Math.max(1, total);
+
+	const pass =
+		lumaStd >= 8.0 &&
+		colorBuckets.size >= 4 &&
+		alphaBad === 0 &&
+		magentaPct < 1.0 &&
+		noisePct < 35.0;
+
+	return {
+		pass,
+		detail: `std=${lumaStd.toFixed(1)} buckets=${colorBuckets.size} badA=${alphaBad} mag=${magentaPct.toFixed(2)}% noise=${noisePct.toFixed(1)}%`,
+	};
+}
+
 // ---------------------------------------------------------------------------
 // Collage Builders
 // ---------------------------------------------------------------------------
@@ -1515,9 +1952,31 @@ function buildAppsCollage(rows) {
 	);
 }
 
+function buildClassicCollage(rows) {
+	return buildCollageGrid(
+		rows,
+		['DESKTOP', 'START / PROGMAN', 'EXPLORER / WINFILE'],
+		(row) => [row.desktopImg, row.startImg, row.explorerImg]
+	);
+}
+
 function createPopulatedSession(ed, wpImg, decodedIcons, decodedParts) {
 	const session = createLiveWasmSession(ed.editionId, WIDTH, HEIGHT);
-	const wallpaperUploaded = session.uploadWallpaperRgba(wpImg);
+	const fontAtlases = getFontAtlasesForEdition(ed.editionId);
+	let fontAtlasesUploaded = 0;
+	for (const item of fontAtlases.variants) {
+		let ok = false;
+		if (item.variant === FONT_ATLAS_VARIANT_REGULAR) {
+			ok = session.uploadFontAtlasRgba(item.atlas) || ok;
+		}
+		ok = session.uploadFontAtlasVariantRgba(item.variant, item.atlas) || ok;
+		if (ok) fontAtlasesUploaded++;
+	}
+	if (fontAtlases.mono && session.uploadMonoFontAtlasRgba(fontAtlases.mono)) {
+		fontAtlasesUploaded++;
+	}
+
+	const wallpaperUploaded = wpImg ? session.uploadWallpaperRgba(wpImg) : false;
 	let iconsUploaded = 0;
 	for (const item of decodedIcons) {
 		if (session.uploadIconRgba(item.iconId, item.img)) {
@@ -1531,7 +1990,7 @@ function createPopulatedSession(ed, wpImg, decodedIcons, decodedParts) {
 		}
 	}
 	session.settle(8, 16);
-	return { session, wallpaperUploaded, iconsUploaded, partsUploaded };
+	return { session, fontAtlasesUploaded, wallpaperUploaded, iconsUploaded, partsUploaded };
 }
 
 // ---------------------------------------------------------------------------
@@ -1579,7 +2038,7 @@ function runGate3LiveWasm(tsConsts) {
 			}
 		}
 
-		const { session, wallpaperUploaded, iconsUploaded, partsUploaded } = createPopulatedSession(
+		const { session, fontAtlasesUploaded, wallpaperUploaded, iconsUploaded, partsUploaded } = createPopulatedSession(
 			ed,
 			wpImg,
 			decodedIcons,
@@ -1890,6 +2349,7 @@ function runGate3LiveWasm(tsConsts) {
 			}
 
 			const editionPass =
+				fontAtlasesUploaded > 0 &&
 				wallpaperUploaded &&
 				startBtnCheck.pass &&
 				startClickCheck.pass &&
@@ -1900,6 +2360,7 @@ function runGate3LiveWasm(tsConsts) {
 			editionResults.push({
 				slug: ed.slug,
 				label: ed.label,
+				fontAtlasesUploaded,
 				wallpaperUploaded,
 				iconsUploaded,
 				partsUploaded,
@@ -1931,6 +2392,144 @@ function runGate3LiveWasm(tsConsts) {
 		}
 	}
 
+	// Classic Editions Visual Audit (win31, win95, win98, win2k)
+	const classicResults = [];
+	const classicCollageRows = [];
+
+	for (const ed of CLASSIC_EDITIONS) {
+		const iconSpecs = iconSpecsForEdition(ed.editionId, ed.slug);
+		const decodedIcons = [];
+		for (const spec of iconSpecs) {
+			for (const url of spec.urls) {
+				const decoded = loadPublicPng(url, spec.maxW ?? 48, spec.maxH ?? 48);
+				if (decoded) {
+					decodedIcons.push({ iconId: spec.iconId, img: decoded });
+					break;
+				}
+			}
+		}
+
+		const { session, fontAtlasesUploaded, iconsUploaded } = createPopulatedSession(
+			ed,
+			null,
+			decodedIcons,
+			[]
+		);
+		try {
+			const desktopStatus = session.getStatus();
+			const desktopImg = session.renderCopy();
+			const desktopPath = path.join(OUT_DIR, `${ed.slug}-desktop.png`);
+			writePng(desktopPath, desktopImg);
+			generatedFiles.push(desktopPath);
+
+			const desktopHealth = analyzeFullFrameHealth(desktopImg);
+
+			// Column 2: Start menu (win95/win98/win2k) or Program Manager menu (win31)
+			let startImg = desktopImg;
+			let startProgmanCheck = { pass: false, detail: 'not tested' };
+			if (ed.isProgman) {
+				const initWins = Array.isArray(desktopStatus.windows) ? desktopStatus.windows : [];
+				const progmanWin = initWins.find(
+					(w) =>
+						String(w.app ?? '').toLowerCase() === 'progman' ||
+						String(w.title ?? '').toLowerCase().includes('program manager')
+				);
+				session.click(ed.progmanMenuClick.x, ed.progmanMenuClick.y, 1);
+				const menuStatus = session.getStatus();
+				startImg = session.renderCopy();
+				const popups = Array.isArray(menuStatus.popupRects) ? menuStatus.popupRects : [];
+				const diffPct = diffFramesPct(desktopImg, startImg);
+				const menuHealth = analyzeFullFrameHealth(startImg);
+				const pass = Boolean(progmanWin) && popups.length > 0 && diffPct >= 0.5 && menuHealth.pass;
+				startProgmanCheck = {
+					pass,
+					detail: `progman=${Boolean(progmanWin)} popups=${popups.length} diff=${diffPct.toFixed(1)}% ${menuHealth.detail}`,
+				};
+			} else {
+				session.click(ed.startClick.x, ed.startClick.y, 1);
+				const startStatus = session.getStatus();
+				startImg = session.renderCopy();
+				const startMenuCheck = checkStartMenuContent(desktopImg, startImg, startStatus);
+				const startHealth = analyzeFullFrameHealth(startImg);
+				startProgmanCheck = {
+					pass: startMenuCheck.pass && startHealth.pass,
+					detail: `${startMenuCheck.detail} ${startHealth.detail}`,
+				};
+			}
+			const startPath = path.join(OUT_DIR, `${ed.slug}-start.png`);
+			writePng(startPath, startImg);
+			generatedFiles.push(startPath);
+
+			// Column 3: Explorer / WinFile on a clean populated session
+			let explorerOpened = false;
+			let explorerTitle = '';
+			let explorerImg = desktopImg;
+			let explorerClientCheck = { pass: false, detail: 'not opened' };
+			let explorerHealth = { pass: false, detail: 'not rendered' };
+			const expRun = createPopulatedSession(ed, null, decodedIcons, []);
+			try {
+				const expSession = expRun.session;
+				expSession.launch(ed.explorerCmd);
+				expSession.settle(16, 16);
+				const expStatus = expSession.getStatus();
+				const expWins = Array.isArray(expStatus.windows) ? expStatus.windows : [];
+				explorerImg = expSession.renderCopy();
+				const expPath = path.join(OUT_DIR, `${ed.slug}-explorer.png`);
+				writePng(expPath, explorerImg);
+				generatedFiles.push(expPath);
+				explorerHealth = analyzeFullFrameHealth(explorerImg);
+
+				if (expWins.length > 0) {
+					const expWin = expWins[expWins.length - 1];
+					const winTitle = String(expWin.title ?? '');
+					const winApp = String(expWin.app ?? '');
+					explorerTitle = `${winTitle} (${winApp})`;
+					const lower = `${winTitle} ${winApp}`.toLowerCase();
+					explorerOpened =
+						lower.includes('explorer') ||
+						lower.includes('computer') ||
+						lower.includes('file manager') ||
+						lower.includes('file');
+					explorerClientCheck = analyzeWindowClientArea(desktopImg, explorerImg, expWin);
+				}
+			} finally {
+				expRun.session.destroy();
+			}
+
+			const explorerCheck = {
+				pass: explorerOpened && explorerClientCheck.pass && explorerHealth.pass,
+				detail: `opened=${explorerOpened} ${explorerClientCheck.detail}${explorerTitle ? ` win="${explorerTitle}"` : ''}`,
+			};
+
+			const classicPass =
+				fontAtlasesUploaded > 0 &&
+				iconsUploaded > 0 &&
+				desktopHealth.pass &&
+				startProgmanCheck.pass &&
+				explorerCheck.pass;
+
+			classicResults.push({
+				slug: ed.slug,
+				label: ed.label,
+				fontAtlasesUploaded,
+				iconsUploaded,
+				desktopHealth,
+				startProgmanCheck,
+				explorerCheck,
+				pass: classicPass,
+			});
+
+			classicCollageRows.push({
+				label: ed.label,
+				desktopImg,
+				startImg,
+				explorerImg,
+			});
+		} finally {
+			session.destroy();
+		}
+	}
+
 	const collageImg = buildCollage(collageRows);
 	const collagePath = path.join(OUT_DIR, 'collage.png');
 	writePng(collagePath, collageImg);
@@ -1941,12 +2540,19 @@ function runGate3LiveWasm(tsConsts) {
 	writePng(appsCollagePath, appsCollageImg);
 	generatedFiles.push(appsCollagePath);
 
+	const classicCollageImg = buildClassicCollage(classicCollageRows);
+	const classicCollagePath = path.join(OUT_DIR, 'classic-collage.png');
+	writePng(classicCollagePath, classicCollageImg);
+	generatedFiles.push(classicCollagePath);
+
 	return {
-		pass: editionResults.every((r) => r.pass),
+		pass: editionResults.every((r) => r.pass) && classicResults.every((r) => r.pass),
 		editionResults,
+		classicResults,
 		generatedFiles,
 		collagePath,
 		appsCollagePath,
+		classicCollagePath,
 	};
 }
 
@@ -1996,12 +2602,12 @@ function main() {
 	const gate3 = runGate3LiveWasm(gate1.tsConsts);
 	console.log(`[Gate 3] Live Browser-Pipeline vibe-core.wasm Audit: ${gate3.pass ? 'PASS' : 'FAIL'}`);
 	console.log(
-		`  ${padRight('EDITION', 9)} ${padRight('ASSETS', 17)} ${padRight('START BTN', 11)} ${padRight('START CLICK', 13)} ${padRight('RCLICK->PROPS', 15)} ${padRight('TB SETTINGS', 13)} ${padRight('EXPLORER', 10)} OVERALL`
+		`  ${padRight('EDITION', 9)} ${padRight('ASSETS', 21)} ${padRight('START BTN', 11)} ${padRight('START CLICK', 13)} ${padRight('RCLICK->PROPS', 15)} ${padRight('TB SETTINGS', 13)} ${padRight('EXPLORER', 10)} OVERALL`
 	);
 	for (const r of gate3.editionResults) {
-		const assets = `w=${r.wallpaperUploaded ? 1 : 0} i=${r.iconsUploaded} m=${r.partsUploaded}`;
+		const assets = `f=${r.fontAtlasesUploaded} w=${r.wallpaperUploaded ? 1 : 0} i=${r.iconsUploaded} m=${r.partsUploaded}`;
 		console.log(
-			`  ${padRight(r.label, 9)} ${padRight(assets, 17)} ${padRight(r.startBtnCheck.pass ? 'PASS' : 'FAIL', 11)} ${padRight(r.startClickCheck.pass ? 'PASS' : 'FAIL', 13)} ${padRight(r.propsCheck.pass ? 'PASS' : 'FAIL', 15)} ${padRight(r.taskbarSettingsCheck.pass ? 'PASS' : 'FAIL', 13)} ${padRight(r.explorerCheck.pass ? 'PASS' : 'FAIL', 10)} ${r.pass ? 'PASS' : 'FAIL'}`
+			`  ${padRight(r.label, 9)} ${padRight(assets, 21)} ${padRight(r.startBtnCheck.pass ? 'PASS' : 'FAIL', 11)} ${padRight(r.startClickCheck.pass ? 'PASS' : 'FAIL', 13)} ${padRight(r.propsCheck.pass ? 'PASS' : 'FAIL', 15)} ${padRight(r.taskbarSettingsCheck.pass ? 'PASS' : 'FAIL', 13)} ${padRight(r.explorerCheck.pass ? 'PASS' : 'FAIL', 10)} ${r.pass ? 'PASS' : 'FAIL'}`
 		);
 		console.log(`           startBtn:        ${r.startBtnCheck.detail}`);
 		console.log(`           startClick:      ${r.startClickCheck.detail}`);
@@ -2013,10 +2619,25 @@ function main() {
 		}
 	}
 	console.log('');
+	console.log('  Classic Editions (win31, win95, win98, win2k):');
+	console.log(
+		`  ${padRight('EDITION', 9)} ${padRight('ASSETS', 14)} ${padRight('DESKTOP', 10)} ${padRight('START/PROGMAN', 15)} ${padRight('EXPLORER/WF', 13)} OVERALL`
+	);
+	for (const r of gate3.classicResults) {
+		const assets = `f=${r.fontAtlasesUploaded} i=${r.iconsUploaded}`;
+		console.log(
+			`  ${padRight(r.label, 9)} ${padRight(assets, 14)} ${padRight(r.desktopHealth.pass ? 'PASS' : 'FAIL', 10)} ${padRight(r.startProgmanCheck.pass ? 'PASS' : 'FAIL', 15)} ${padRight(r.explorerCheck.pass ? 'PASS' : 'FAIL', 13)} ${r.pass ? 'PASS' : 'FAIL'}`
+		);
+		console.log(`           desktop:         ${r.desktopHealth.detail}`);
+		console.log(`           start/progman:   ${r.startProgmanCheck.detail}`);
+		console.log(`           explorer/wf:     ${r.explorerCheck.detail}`);
+	}
+	console.log('');
 
 	console.log(`Generated ${gate3.generatedFiles.length} PNGs in ${OUT_DIR}`);
-	console.log(`Collage:      ${gate3.collagePath}`);
-	console.log(`Apps Collage: ${gate3.appsCollagePath}`);
+	console.log(`Collage:         ${gate3.collagePath}`);
+	console.log(`Apps Collage:    ${gate3.appsCollagePath}`);
+	console.log(`Classic Collage: ${gate3.classicCollagePath}`);
 	console.log('');
 
 	const overallPass = gate1.pass && gate2.pass && gate3.pass;

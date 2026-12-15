@@ -810,9 +810,12 @@ impl RecompAppInstance {
                 ThemeEra::Win7Aero | ThemeEra::Win81Metro => {
                     RecompAppInner::CalcWin7(Box::new(Win7CalcRecomp::new(base_hwnd)))
                 }
-                ThemeEra::Win10Fluent | ThemeEra::Win11WinUi3 => {
-                    RecompAppInner::CalcWin10Uwp(Box::new(Win10UwpCalcRecomp::new()))
-                }
+                ThemeEra::Win10Fluent | ThemeEra::Win11WinUi3 => RecompAppInner::CalcWin10Uwp(
+                    Box::new(Win10UwpCalcRecomp::with_mode_and_theme(
+                        crate::recomp::modern::calc_win10_uwp::UwpCalcMode::Standard,
+                        era,
+                    )),
+                ),
             },
             RecompAppId::Notepad => match era {
                 ThemeEra::Win31 | ThemeEra::Classic9x2k | ThemeEra::WinXpLuna => {
