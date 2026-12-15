@@ -17,7 +17,21 @@ use crate::ported::rounded_corners_sdf::{
     draw_elevation_shadow_rgba32, fill_rounded_rect_sdf_rgba32, stroke_rounded_rect_sdf_rgba32,
     CornerRadii, ElevationPreset, Rect as SdfRect, Rgba as SdfRgba,
 };
-use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
+use crate::ported::text_render::{
+    draw_text_rgba32, install_font_smoothing_mode, measure_text_px, TextStyle,
+    WindowsFontSmoothingMode,
+};
+
+/// Returns the authentic Windows font smoothing pipeline for `era`.
+pub const fn era_font_smoothing_mode(era: NetworkEra) -> WindowsFontSmoothingMode {
+    match era {
+        NetworkEra::Classic2kXp => WindowsFontSmoothingMode::Aliased1Bit,
+        NetworkEra::Win7Aero => WindowsFontSmoothingMode::ClearTypeGdiRgb,
+        NetworkEra::Win10Fluent | NetworkEra::Win11Mica => {
+            WindowsFontSmoothingMode::DirectWriteClearType
+        }
+    }
+}
 
 /// Windows 11 Mica Quick Settings card outer corner radius in logical pixels.
 pub const WIN11_CARD_CORNER_RADIUS: f32 = 8.0;
@@ -131,6 +145,7 @@ pub enum QuickToggleId {
     AirplaneMode,
     BatterySaver,
     NightLight,
+    FocusAssist,
     Accessibility,
     MobileHotspot,
 }
@@ -144,6 +159,7 @@ impl QuickToggleId {
             Self::AirplaneMode => "Airplane mode",
             Self::BatterySaver => "Battery saver",
             Self::NightLight => "Night light",
+            Self::FocusAssist => "Focus assist",
             Self::Accessibility => "Accessibility",
             Self::MobileHotspot => "Mobile hotspot",
         }
@@ -181,6 +197,7 @@ pub struct NetworkFlyoutState {
     pub bluetooth_enabled: bool,
     pub airplane_mode: bool,
     pub night_light: bool,
+    pub focus_assist: bool,
     pub battery_saver: bool,
     pub accessibility_enabled: bool,
     pub mobile_hotspot: bool,
@@ -213,6 +230,7 @@ impl NetworkFlyoutState {
             bluetooth_enabled: true,
             airplane_mode: false,
             night_light: false,
+            focus_assist: false,
             battery_saver: false,
             accessibility_enabled: false,
             mobile_hotspot: false,
@@ -243,6 +261,7 @@ impl NetworkFlyoutState {
             QuickToggleId::AirplaneMode => self.airplane_mode,
             QuickToggleId::BatterySaver => self.battery_saver,
             QuickToggleId::NightLight => self.night_light,
+            QuickToggleId::FocusAssist => self.focus_assist,
             QuickToggleId::Accessibility => self.accessibility_enabled,
             QuickToggleId::MobileHotspot => self.mobile_hotspot,
         }
@@ -303,6 +322,10 @@ impl NetworkFlyoutState {
             QuickToggleId::NightLight => {
                 self.night_light = !self.night_light;
                 self.night_light
+            }
+            QuickToggleId::FocusAssist => {
+                self.focus_assist = !self.focus_assist;
+                self.focus_assist
             }
             QuickToggleId::Accessibility => {
                 self.accessibility_enabled = !self.accessibility_enabled;
@@ -705,6 +728,7 @@ pub fn handle_click(
         return None;
     }
 
+    let _smoothing_guard = install_font_smoothing_mode(era_font_smoothing_mode(state.era));
     let layout = compute_network_flyout_layout(state.era, flyout_rect, state.networks.len());
 
     if let Some(title_x) = layout.title_close_rect {
@@ -798,6 +822,7 @@ pub fn render_network_flyout_rgba32(
         return;
     }
 
+    let _smoothing_guard = install_font_smoothing_mode(era_font_smoothing_mode(state.era));
     let layout = compute_network_flyout_layout(state.era, flyout_rect, state.networks.len());
     match state.era {
         NetworkEra::Classic2kXp => render_classic_2k_xp(buf, width, height, &layout, state),
@@ -2533,6 +2558,11 @@ fn draw_toggle_glyph(
             // Geometric SDF crescent moon (no background-color cutout artifact on active tiles).
             draw_crescent_moon_icon(buf, width, height, x, y, color);
         }
+        QuickToggleId::FocusAssist => {
+            // Crescent + quiet bell indicator for Focus Assist.
+            draw_crescent_moon_icon(buf, width, height, x - 1, y, color);
+            draw_aa_disc(buf, width, height, (x + 14) as f32, (y + 3) as f32, 1.8, color);
+        }
         QuickToggleId::Accessibility => {
             // Head + outstretched arms + legs.
             draw_aa_disc(buf, width, height, (x + 9) as f32, (y + 2) as f32, 2.0, color);
@@ -3731,5 +3761,45 @@ mod tests {
             count_diff_pixels(&buf_eth_on, &buf_eth_off) > 80,
             "expected Win 11 Ethernet status pill to update when Ethernet disconnects"
         );
+    }
+
+    #[test]
+    fn focus_assist_toggle_and_pairwise_era_rgba32_diffs_with_font_smoothing_raii() {
+        use crate::ported::text_render::current_font_smoothing_mode;
+
+        let mut st = NetworkFlyoutState::new(NetworkEra::Win11Mica);
+        assert!(!st.focus_assist);
+        assert!(st.toggle(QuickToggleId::FocusAssist));
+        assert!(st.is_toggle_active(QuickToggleId::FocusAssist));
+        assert!(!st.toggle(QuickToggleId::FocusAssist));
+        assert!(!st.is_toggle_active(QuickToggleId::FocusAssist));
+
+        let rect = SdfRect::new(16, 16, 320, 320);
+        let (cw, ch) = (352u32, 352u32);
+        let before_mode = current_font_smoothing_mode();
+        let mut frames = Vec::new();
+        for era in NetworkEra::ALL {
+            let state = NetworkFlyoutState::new(era);
+            let mut buf = vec![0u8; (cw * ch * 4) as usize];
+            render_network_flyout_rgba32(&mut buf, cw, ch, rect, &state);
+            assert_eq!(
+                current_font_smoothing_mode(),
+                before_mode,
+                "font smoothing mode must be restored after rendering {era:?}"
+            );
+            frames.push((era, buf));
+        }
+
+        for i in 0..frames.len() {
+            for j in (i + 1)..frames.len() {
+                let diff = count_diff_pixels(&frames[i].1, &frames[j].1);
+                assert!(
+                    diff > 1000,
+                    "expected distinct RGBA32 frames between {:?} and {:?}, diff={diff}",
+                    frames[i].0,
+                    frames[j].0
+                );
+            }
+        }
     }
 }

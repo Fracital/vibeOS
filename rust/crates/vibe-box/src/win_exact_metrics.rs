@@ -404,6 +404,7 @@ impl DrawShadowTextParams {
 
     /// Blits a soft `DrawShadowText` shadow pass followed by the crisp foreground glyph mask
     /// onto `surf`.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn blit_glyph_with_shadow(
         &self,

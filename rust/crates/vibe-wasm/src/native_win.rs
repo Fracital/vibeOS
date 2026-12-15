@@ -340,6 +340,7 @@ enum WallpaperPreset {
 }
 
 impl WallpaperPreset {
+	#[cfg(test)]
 	const ALL: [WallpaperPreset; 7] = [
 		WallpaperPreset::EditionDefault,
 		WallpaperPreset::NoneSolid,
@@ -362,6 +363,7 @@ impl WallpaperPreset {
 		}
 	}
 
+	#[cfg(test)]
 	fn label(self) -> &'static str {
 		match self {
 			Self::EditionDefault => "Default Windows",
@@ -3560,6 +3562,7 @@ struct FontAtlasGuard {
 }
 
 impl FontAtlasGuard {
+	#[cfg(test)]
 	fn push(atlas: Option<Rc<UploadedFontAtlas>>, mono_atlas: Option<Rc<UploadedFontAtlas>>) -> Self {
 		Self::push_all(atlas, None, None, None, mono_atlas)
 	}
@@ -19126,6 +19129,7 @@ fn taskbar_pinned_pitch_px(edition: WindowsEdition) -> i32 {
 
 /// Fast in-place 2-pass separable box blur approximating a Gaussian backdrop blur
 /// for Win 7 Aero glass (radius 4) and Win 10/11 Acrylic/Mica Start Menus (radius 6).
+#[cfg(test)]
 fn blur_rect_2pass(surf: &mut Surface, rect: Rect, radius: usize) {
 	let mut scratch = Vec::new();
 	blur_rect_2pass_with_scratch(surf, rect, radius, &mut scratch);

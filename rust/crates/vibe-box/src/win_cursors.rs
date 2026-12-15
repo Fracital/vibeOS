@@ -131,6 +131,7 @@ pub enum CursorScheme {
 }
 
 impl CursorScheme {
+	#[allow(dead_code)]
 	pub const ALL: [CursorScheme; 11] = [
 		CursorScheme::Normal,
 		CursorScheme::Large,
@@ -145,6 +146,7 @@ impl CursorScheme {
 		CursorScheme::StandardExtraLarge,
 	];
 
+	#[allow(dead_code)]
 	pub const fn id(self) -> &'static str {
 		match self {
 			Self::Normal => "normal",
@@ -161,6 +163,7 @@ impl CursorScheme {
 		}
 	}
 
+	#[allow(dead_code)]
 	pub const fn label(self) -> &'static str {
 		match self {
 			Self::Normal => "Windows Aero (system scheme)",
@@ -592,9 +595,10 @@ pub fn resolve_cursor_meta<'a>(
 	})
 }
 
-/// Loads and decodes a cursor from `public/vibedos-boot/cursors-<era>/` using the default scheme.
+/// Loads and decodes a cursor from `public/vibedos-boot/cursors-<era>/` using the active scheme
+/// (defaults to `CursorScheme::Normal`).
 pub fn load_cursor_rgba(era: &str, win_name: &str) -> Option<DecodedCursor> {
-	load_cursor_rgba_for_scheme(era, win_name, CursorScheme::Normal)
+	load_cursor_rgba_for_scheme(era, win_name, active_cursor_scheme())
 }
 
 /// Loads and decodes a cursor from `public/vibedos-boot/cursors-<era>/` for a Mouse Properties scheme.
@@ -615,6 +619,7 @@ pub fn load_cursor_rgba_for_scheme(
 }
 
 /// Lists all available cursor variant entries in `files.json` for a given era.
+#[allow(dead_code)]
 pub fn list_cursor_variants(era: &str) -> Vec<(String, CursorMeta)> {
 	let Some(dir) = find_cursor_set_dir(era) else {
 		return Vec::new();
@@ -939,16 +944,30 @@ pub struct WinCursorCache {
 }
 
 impl WinCursorCache {
+	fn from_env() -> Self {
+		let active_scheme = std::env::var("VIBEBOX_CURSOR_SCHEME")
+			.ok()
+			.map(|raw| CursorScheme::parse(&raw))
+			.unwrap_or_default();
+		Self {
+			sets: HashMap::new(),
+			cursors: HashMap::new(),
+			active_scheme,
+		}
+	}
+
 	pub fn active_scheme(&self) -> CursorScheme {
 		self.active_scheme
 	}
 
+	#[allow(dead_code)]
 	pub fn set_active_scheme(&mut self, scheme: CursorScheme) {
 		self.active_scheme = scheme;
 	}
 
+	#[allow(dead_code)]
 	pub fn get_or_load(&mut self, era: &str, raw_name: &str, scale: u32) -> Option<gdk::Cursor> {
-		self.get_or_load_with_scheme(era, raw_name, self.active_scheme, scale)
+		self.get_or_load_with_scheme(era, raw_name, self.active_scheme(), scale)
 	}
 
 	pub fn get_or_load_with_scheme(
@@ -1005,10 +1024,11 @@ impl WinCursorCache {
 }
 
 thread_local! {
-	static CACHE: RefCell<WinCursorCache> = RefCell::new(WinCursorCache::default());
+	static CACHE: RefCell<WinCursorCache> = RefCell::new(WinCursorCache::from_env());
 }
 
 /// Sets the active Windows Mouse Properties -> Pointers scheme for GTK4 cursors.
+#[allow(dead_code)]
 pub fn set_active_cursor_scheme(scheme: CursorScheme) {
 	CACHE.with(|c| c.borrow_mut().set_active_scheme(scheme));
 }
@@ -1021,7 +1041,7 @@ pub fn active_cursor_scheme() -> CursorScheme {
 /// Returns a cached GTK4 `gdk::Cursor` for the given Windows cursor era, CSS/Windows cursor name,
 /// and integer scale (>= 1) using the active Mouse Properties scheme.
 pub fn cursor_for(era: &str, raw_name: &str, scale: u32) -> Option<gdk::Cursor> {
-	CACHE.with(|c| c.borrow_mut().get_or_load(era, raw_name, scale))
+	cursor_for_scheme(era, raw_name, active_cursor_scheme(), scale)
 }
 
 /// Returns a cached GTK4 `gdk::Cursor` for an explicit Mouse Properties cursor scheme.

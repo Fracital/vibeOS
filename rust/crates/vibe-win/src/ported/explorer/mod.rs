@@ -17,7 +17,7 @@ pub use sfthost::SFTBarHost;
 pub use window_chrome::{
     apply_explorer_hit, explorer_entries_for_path, explorer_hit_zones, explorer_icon_kind_for_item,
     explorer_icon_kind_for_nav, explorer_sibling_folders, explorer_tree_children, hit_col_divider,
-    hit_test_explorer, normalize_explorer_path, parent_explorer_path,
+    hit_test_explorer, is_explorer_items_sorted, normalize_explorer_path, parent_explorer_path,
     render_explorer_window_interactive_rgba32, render_explorer_window_rgba32,
     render_explorer_window_sorted_rgba32, render_explorer_window_with_icons_rgba32,
     sort_explorer_items, ExplorerEra, ExplorerHitZone, ExplorerHitZones, ExplorerIconKind,

@@ -2507,16 +2507,38 @@ fn render_win11_mica(canvas: &mut Canvas, state: &CalendarFlyoutState, layout: &
         divider_col,
     );
 
-    // Header date ("Monday, December 14")
+    // Header date ("Monday, December 14") + compact live digital clock beside collapse button
     let short_date = format_short_date(state.year, state.month, state.day);
+    let h12 = match state.hour % 12 {
+        0 => 12,
+        n => n,
+    };
+    let ampm = if state.hour < 12 { "AM" } else { "PM" };
+    let compact_time = format!("{h12}:{:02} {ampm}", state.minute);
+    let time_style = TextStyle::regular(11.5);
+    let time_w = measure_text_px(&compact_time, time_style);
+    let time_right = layout
+        .collapse_btn
+        .map_or(layout.header_bar.right() - 16, |btn| btn.x - 10);
+    let time_x = (time_right - time_w).max(layout.header_bar.x + 16);
     canvas.text(
         layout.header_bar.x + 16,
         layout.header_bar.y + 17,
         &short_date,
         fg,
         TextStyle::regular(13.0),
-        layout.header_bar.right() - 48,
+        (time_x - 8).max(layout.header_bar.x + 16),
     );
+    if time_x > layout.header_bar.x + 120 {
+        canvas.text(
+            time_x,
+            layout.header_bar.y + 18,
+            &compact_time,
+            fg_muted,
+            time_style,
+            time_right,
+        );
+    }
 
     // Collapsible header chevron button (4px WinUI 3 corner)
     if let Some(btn) = layout.collapse_btn {
@@ -3266,5 +3288,67 @@ mod tests {
         let dark_buf = render_calendar_flyout_rgba32(&dark, w, h);
         assert_ne!(light_buf, dark_buf);
         assert!(pixel_at(&dark_buf, w, 0, 0)[3] < 40);
+    }
+
+    #[test]
+    fn distinct_rgba32_frames_across_all_eras_and_month_nav_visual_diff() {
+        let eras = [
+            TrayFlyoutEra::Classic2kXp,
+            TrayFlyoutEra::Win7Aero,
+            TrayFlyoutEra::Win10Fluent,
+            TrayFlyoutEra::Win11Mica,
+        ];
+        let (w, h) = (360u32, 420u32);
+        let mut frames = Vec::new();
+        for era in eras {
+            let mut state = CalendarFlyoutState::new(era, 2026, 12, 14, 13, 47, 2);
+            let before = render_calendar_flyout_rgba32(&state, w, h);
+            let layout = compute_layout(&state, w, h);
+            assert_eq!(
+                handle_click(
+                    &mut state,
+                    layout.next_btn.x + layout.next_btn.w / 2,
+                    layout.next_btn.y + layout.next_btn.h / 2,
+                    w,
+                    h,
+                ),
+                CalendarClickAction::NextMonth
+            );
+            assert_eq!((state.view_year, state.view_month), (2027, 1));
+            let after_next = render_calendar_flyout_rgba32(&state, w, h);
+            assert_ne!(
+                before, after_next,
+                "clicking next month must visibly update calendar frame for {era:?}"
+            );
+            assert_eq!(
+                handle_click(
+                    &mut state,
+                    layout.prev_btn.x + layout.prev_btn.w / 2,
+                    layout.prev_btn.y + layout.prev_btn.h / 2,
+                    w,
+                    h,
+                ),
+                CalendarClickAction::PrevMonth
+            );
+            assert_eq!((state.view_year, state.view_month), (2026, 12));
+            frames.push((era, before));
+        }
+
+        for i in 0..frames.len() {
+            for j in (i + 1)..frames.len() {
+                let diff_px = frames[i]
+                    .1
+                    .chunks_exact(4)
+                    .zip(frames[j].1.chunks_exact(4))
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert!(
+                    diff_px > 1000,
+                    "expected distinct RGBA32 frames between {:?} and {:?}, diff_px={diff_px}",
+                    frames[i].0,
+                    frames[j].0
+                );
+            }
+        }
     }
 }

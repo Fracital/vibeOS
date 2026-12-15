@@ -948,6 +948,8 @@ enum PinnedIconKind {
     Explorer,
     Browser,
     Cmd,
+    // Reserved for user-pinned PowerShell taskbar items (sprite wired in sprite_for_pinned).
+    #[allow(dead_code)]
     PowerShell,
     Notepad,
     TaskMgr,

@@ -4093,23 +4093,43 @@ impl Win10ExplorerRecomp {
 
     fn sort_items(&mut self) {
         let asc = self.sort_ascending;
+        let cmp_ascii_ci = |a: &str, b: &str| {
+            for (&ba, &bb) in a.as_bytes().iter().zip(b.as_bytes().iter()) {
+                let ord = ba.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+        };
         match self.sort_field {
             SortField::Name => self.items.sort_by(|a, b| {
-                let ord = a.name.to_lowercase().cmp(&b.name.to_lowercase());
-                if asc { ord } else { ord.reverse() }
+                b.is_folder.cmp(&a.is_folder).then_with(|| {
+                    let ord = cmp_ascii_ci(&a.name, &b.name);
+                    if asc { ord } else { ord.reverse() }
+                })
             }),
             SortField::Size => self.items.sort_by(|a, b| {
-                let ord = a.size_bytes.cmp(&b.size_bytes);
-                if asc { ord } else { ord.reverse() }
+                b.is_folder.cmp(&a.is_folder).then_with(|| {
+                    let ord = a.size_bytes.cmp(&b.size_bytes);
+                    let directed = if asc { ord } else { ord.reverse() };
+                    directed.then_with(|| cmp_ascii_ci(&a.name, &b.name))
+                })
             }),
             SortField::Type => self.items.sort_by(|a, b| {
-                let ord = a.item_type.cmp(&b.item_type);
-                if asc { ord } else { ord.reverse() }
+                b.is_folder.cmp(&a.is_folder).then_with(|| {
+                    let ord = cmp_ascii_ci(&a.item_type, &b.item_type);
+                    let directed = if asc { ord } else { ord.reverse() };
+                    directed.then_with(|| cmp_ascii_ci(&a.name, &b.name))
+                })
             }),
             SortField::DateModified => {
-                if !asc {
-                    self.items.reverse();
-                }
+                self.items.sort_by(|a, b| {
+                    b.is_folder.cmp(&a.is_folder).then_with(|| {
+                        let ord = cmp_ascii_ci(&a.name, &b.name);
+                        if asc { ord } else { ord.reverse() }
+                    })
+                });
             }
         }
     }

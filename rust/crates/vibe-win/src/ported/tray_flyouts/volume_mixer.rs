@@ -27,7 +27,21 @@ use crate::ported::rounded_corners_sdf::{
     draw_elevation_shadow_rgba32, fill_rounded_rect_sdf_rgba32, stroke_rounded_rect_sdf_rgba32,
     CornerRadii, ElevationPreset, Rect, Rgba,
 };
-use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
+use crate::ported::text_render::{
+    draw_text_rgba32, install_font_smoothing_mode, measure_text_px, TextStyle,
+    WindowsFontSmoothingMode,
+};
+
+/// Returns the authentic Windows font smoothing pipeline for `era`.
+pub const fn era_font_smoothing_mode(era: VolumeEra) -> WindowsFontSmoothingMode {
+    match era {
+        VolumeEra::Classic2kXp => WindowsFontSmoothingMode::Aliased1Bit,
+        VolumeEra::Win7Aero => WindowsFontSmoothingMode::ClearTypeGdiRgb,
+        VolumeEra::Win10Fluent | VolumeEra::Win11Mica => {
+            WindowsFontSmoothingMode::DirectWriteClearType
+        }
+    }
+}
 
 /// Windows shell visual era for the tray volume flyout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -659,6 +673,7 @@ pub fn render_volume_flyout_rgba32(
         return;
     }
 
+    let _smoothing_guard = install_font_smoothing_mode(era_font_smoothing_mode(state.era));
     let layout = state.compute_layout(width, height);
     match state.era {
         VolumeEra::Classic2kXp => render_classic(state, &layout, pixels, width, height),
@@ -3074,5 +3089,48 @@ mod tests {
         render_volume_flyout_rgba32(&state, &mut empty, 100, 100);
         assert_eq!(state.handle_click(10, 10, 0, 0), FlyoutAction::None);
         assert_eq!(state.handle_drag(10, 10, 0, 0), FlyoutAction::None);
+    }
+
+    #[test]
+    fn distinct_rgba32_frames_across_all_eras_and_font_smoothing_raii() {
+        use crate::ported::text_render::current_font_smoothing_mode;
+
+        let eras = [
+            VolumeEra::Classic2kXp,
+            VolumeEra::Win7Aero,
+            VolumeEra::Win10Fluent,
+            VolumeEra::Win11Mica,
+        ];
+        let (w, h) = (360u32, 260u32);
+        let before_mode = current_font_smoothing_mode();
+        let mut frames = Vec::new();
+        for era in eras {
+            let state = VolumeFlyoutState::new(era);
+            let mut buf = vec![0u8; (w * h * 4) as usize];
+            render_volume_flyout_rgba32(&state, &mut buf, w, h);
+            assert_eq!(
+                current_font_smoothing_mode(),
+                before_mode,
+                "font smoothing mode must be restored after rendering {era:?}"
+            );
+            frames.push((era, buf));
+        }
+
+        for i in 0..frames.len() {
+            for j in (i + 1)..frames.len() {
+                let diff_px = frames[i]
+                    .1
+                    .chunks_exact(4)
+                    .zip(frames[j].1.chunks_exact(4))
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert!(
+                    diff_px > 500,
+                    "expected distinct RGBA32 frames between {:?} and {:?}, diff_px={diff_px}",
+                    frames[i].0,
+                    frames[j].0
+                );
+            }
+        }
     }
 }
