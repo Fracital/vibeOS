@@ -73,8 +73,21 @@ pub const WM_SIZE: u32 = 0x0005;
 pub const WM_SETFOCUS: u32 = 0x0007;
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_NOTIFY: u32 = 0x004E;
+pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_CHAR: u32 = 0x0102;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
+
+pub const DEFAULT_ACCOUNT_IDENTITY: &str = "Darcy Reed <darcy.reed@vibeos.local>";
+
+const VK_BACK: u32 = 0x08;
+const VK_TAB: u32 = 0x09;
+const VK_RETURN: u32 = 0x0D;
+const VK_ESCAPE: u32 = 0x1B;
+const VK_UP: u32 = 0x26;
+const VK_DOWN: u32 = 0x28;
+const VK_DELETE: u32 = 0x2E;
 
 pub const NM_CLICK: u32 = 0xFFFF_FFFE;
 pub const NM_DBLCLK: u32 = 0xFFFF_FFFD;
@@ -5867,6 +5880,7 @@ pub struct OutlookExpressRecomp {
     pub last_find_matches: Vec<u32>,
     pub events: Vec<OutlookExpressEvent>,
     pub closed: bool,
+    pub compose_focus_field: u32,
     next_folder_id: u32,
     next_message_id: u32,
 }
@@ -5921,7 +5935,7 @@ impl OutlookExpressRecomp {
                 id: 1,
                 folder_id: FOLDER_INBOX,
                 from: "Microsoft Outlook Express Team <oe6@microsoft.com>".to_string(),
-                to: "User <user@localhost>".to_string(),
+                to: DEFAULT_ACCOUNT_IDENTITY.to_string(),
                 cc: String::new(),
                 subject: "Welcome to Outlook Express 6".to_string(),
                 body: "Welcome to Microsoft Outlook Express 6.\r\n\r\nOutlook Express gives you fast, reliable access to your e-mail and newsgroups directly from Windows.".to_string(),
@@ -5938,7 +5952,7 @@ impl OutlookExpressRecomp {
                 id: 2,
                 folder_id: FOLDER_INBOX,
                 from: "Administrator <admin@corp.local>".to_string(),
-                to: "User <user@localhost>".to_string(),
+                to: DEFAULT_ACCOUNT_IDENTITY.to_string(),
                 cc: "Team <team@corp.local>".to_string(),
                 subject: "Weekly Build Schedule".to_string(),
                 body: "Hi everyone,\r\n\r\nPlease check in your final changes before 5:00 PM Friday so the release build can start on time.".to_string(),
@@ -5955,7 +5969,7 @@ impl OutlookExpressRecomp {
                 id: 3,
                 folder_id: FOLDER_INBOX,
                 from: "Release Notes <releases@windows.local>".to_string(),
-                to: "User <user@localhost>".to_string(),
+                to: DEFAULT_ACCOUNT_IDENTITY.to_string(),
                 cc: String::new(),
                 subject: "Windows 2000 Service Pack Notes".to_string(),
                 body: "This update includes stability improvements for Mail, News, and the Windows Address Book.".to_string(),
@@ -5971,7 +5985,7 @@ impl OutlookExpressRecomp {
             MailMessage {
                 id: 4,
                 folder_id: FOLDER_SENT,
-                from: "User <user@localhost>".to_string(),
+                from: DEFAULT_ACCOUNT_IDENTITY.to_string(),
                 to: "Administrator <admin@corp.local>".to_string(),
                 cc: String::new(),
                 subject: "Re: Lab Machine Setup".to_string(),
@@ -5988,7 +6002,7 @@ impl OutlookExpressRecomp {
             MailMessage {
                 id: 5,
                 folder_id: FOLDER_DRAFTS,
-                from: "User <user@localhost>".to_string(),
+                from: DEFAULT_ACCOUNT_IDENTITY.to_string(),
                 to: "support@corp.local".to_string(),
                 cc: String::new(),
                 subject: "Draft: Mail Server Configuration".to_string(),
@@ -6005,6 +6019,7 @@ impl OutlookExpressRecomp {
         ];
 
         let contacts = vec![
+            "Darcy Reed (darcy.reed@vibeos.local)".to_string(),
             "Administrator (admin@corp.local)".to_string(),
             "Microsoft Outlook Express Team".to_string(),
             "Support Desk (support@corp.local)".to_string(),
@@ -6029,6 +6044,7 @@ impl OutlookExpressRecomp {
             last_find_matches: Vec::new(),
             events: Vec::new(),
             closed: false,
+            compose_focus_field: IDC_COMPOSE_BODY,
             next_folder_id: 6,
             next_message_id: 6,
         };
@@ -6269,7 +6285,7 @@ impl OutlookExpressRecomp {
         self.messages.push(MailMessage {
             id,
             folder_id,
-            from: "User <user@localhost>".to_string(),
+            from: DEFAULT_ACCOUNT_IDENTITY.to_string(),
             to: self.compose.to.clone(),
             cc: self.compose.cc.clone(),
             subject,
@@ -7162,6 +7178,200 @@ impl OutlookExpressRecomp {
         true
     }
 
+    pub fn toolbar_buttons(&self) -> Vec<(PxRect, &'static str, u16)> {
+        let Some(tb) = self
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_TOOLBAR && c.visible)
+        else {
+            return Vec::new();
+        };
+        let specs: [(&'static str, i32, u16); 6] = [
+            ("Create Mail", 80, IDM_MSG_NEW),
+            ("Reply", 52, IDM_MSG_REPLY),
+            ("Reply All", 68, IDM_MSG_REPLY_ALL),
+            ("Forward", 62, IDM_MSG_FORWARD),
+            ("Delete", 56, IDM_EDIT_DELETE),
+            ("Send/Recv", 76, IDM_TOOLS_SEND_RECV_ALL),
+        ];
+        let mut x = tb.rect.x + 6;
+        let y = tb.rect.y + 4;
+        let h = (tb.rect.h - 8).max(20);
+        let mut out = Vec::with_capacity(specs.len());
+        for (label, bw, cmd) in specs {
+            if x + bw > tb.rect.x + tb.rect.w - 4 {
+                break;
+            }
+            out.push((PxRect { x, y, w: bw, h }, label, cmd));
+            x += bw + 6;
+        }
+        out
+    }
+
+    fn handle_lbutton_down(&mut self, px: i32, py: i32) -> bool {
+        if let Some(dlg) = &self.active_dialog {
+            let hit_ctrl = dlg
+                .children
+                .iter()
+                .rev()
+                .find(|c| c.visible && c.enabled && point_in_rect(px, py, c.rect))
+                .map(|c| c.control_id);
+            if let Some(ctrl_id) = hit_ctrl {
+                if dlg.dialog_res_id == IDD_COMPOSE
+                    && matches!(
+                        ctrl_id,
+                        IDC_COMPOSE_TO_EDIT
+                            | IDC_COMPOSE_CC_EDIT
+                            | IDC_COMPOSE_BCC_EDIT
+                            | IDC_COMPOSE_SUBJECT_EDIT
+                            | IDC_COMPOSE_BODY
+                    )
+                {
+                    self.compose_focus_field = ctrl_id;
+                    return true;
+                }
+                return self.dialog_command(ctrl_id);
+            }
+            return false;
+        }
+
+        // Toolbar buttons
+        for (rect, _label, cmd) in self.toolbar_buttons() {
+            if point_in_rect(px, py, rect) {
+                return self.wm_command(cmd);
+            }
+        }
+
+        // Folder tree rows
+        if let Some(tree_rect) = self
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_FOLDER_TREE && c.visible)
+            .map(|c| c.rect)
+        {
+            if point_in_rect(px, py, tree_rect) {
+                let first_row_y = tree_rect.y + 4 + 16;
+                if py >= first_row_y {
+                    let row_idx = ((py - first_row_y) / 16) as usize;
+                    if let Some(folder) = self.folders.get(row_idx) {
+                        let id = folder.id;
+                        return self.select_folder(id);
+                    }
+                }
+            }
+        }
+
+        // Message list column headers and rows
+        if let Some(list_rect) = self
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_MESSAGE_LIST && c.visible)
+            .map(|c| c.rect)
+        {
+            if point_in_rect(px, py, list_rect) {
+                let hdr_bottom = list_rect.y + 1 + 18;
+                if py < hdr_bottom {
+                    let col_idx = if px < list_rect.x + 148 { 3 } else { 4 };
+                    return self.wm_notify(IDC_MESSAGE_LIST, LVN_COLUMNCLICK, col_idx);
+                }
+                let first_row_y = hdr_bottom + 2;
+                if py >= first_row_y {
+                    let row_idx = ((py - first_row_y) / 16) as usize;
+                    let msg_id = self
+                        .messages_in_folder(self.active_folder_id)
+                        .get(row_idx)
+                        .map(|m| m.id);
+                    if let Some(id) = msg_id {
+                        return self.select_message(id);
+                    }
+                }
+            }
+        }
+
+        false
+    }
+
+    fn handle_key_down(&mut self, vk: u32) -> bool {
+        if vk == VK_ESCAPE {
+            if self.active_dialog.is_some() {
+                self.close_dialog();
+                return true;
+            }
+            return false;
+        }
+        if let Some(dlg) = &mut self.active_dialog {
+            if dlg.dialog_res_id == IDD_COMPOSE {
+                match vk {
+                    VK_TAB => {
+                        self.compose_focus_field = match self.compose_focus_field {
+                            IDC_COMPOSE_TO_EDIT => IDC_COMPOSE_SUBJECT_EDIT,
+                            IDC_COMPOSE_SUBJECT_EDIT => IDC_COMPOSE_BODY,
+                            _ => IDC_COMPOSE_TO_EDIT,
+                        };
+                        return true;
+                    }
+                    VK_BACK => {
+                        let mut text = dlg
+                            .get_dlg_item_text(self.compose_focus_field)
+                            .unwrap_or("")
+                            .to_string();
+                        if text.pop().is_some() {
+                            dlg.set_dlg_item_text(self.compose_focus_field, text);
+                            self.sync_compose_from_dialog();
+                            return true;
+                        }
+                        return false;
+                    }
+                    VK_RETURN => {
+                        if self.compose_focus_field == IDC_COMPOSE_BODY {
+                            let mut text = dlg
+                                .get_dlg_item_text(IDC_COMPOSE_BODY)
+                                .unwrap_or("")
+                                .to_string();
+                            text.push_str("\r\n");
+                            dlg.set_dlg_item_text(IDC_COMPOSE_BODY, text);
+                            self.sync_compose_from_dialog();
+                            return true;
+                        }
+                        return false;
+                    }
+                    _ => return false,
+                }
+            }
+            return false;
+        }
+        match vk {
+            VK_UP => self.wm_command(IDM_VIEW_PREV_MSG),
+            VK_DOWN => self.wm_command(IDM_VIEW_NEXT_MSG),
+            VK_DELETE => self.wm_command(IDM_EDIT_DELETE),
+            0x4E => self.wm_command(IDM_MSG_NEW),
+            0x52 => self.wm_command(IDM_MSG_REPLY),
+            _ => false,
+        }
+    }
+
+    fn handle_char(&mut self, ch: char) -> bool {
+        if ch.is_control() {
+            return false;
+        }
+        if let Some(dlg) = &mut self.active_dialog {
+            if dlg.dialog_res_id == IDD_COMPOSE {
+                let mut text = dlg
+                    .get_dlg_item_text(self.compose_focus_field)
+                    .unwrap_or("")
+                    .to_string();
+                text.push(ch);
+                dlg.set_dlg_item_text(self.compose_focus_field, text);
+                self.sync_compose_from_dialog();
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn dispatch_message(&mut self, msg: u32, wparam: u32, lparam: u32) -> bool {
         match msg {
             WM_COMMAND => {
@@ -7176,6 +7386,19 @@ impl OutlookExpressRecomp {
                 let w = lparam & 0xFFFF;
                 let h = (lparam >> 16) & 0xFFFF;
                 self.wm_size(w, h)
+            }
+            WM_LBUTTONDOWN => {
+                let px = (lparam & 0xFFFF) as i16 as i32;
+                let py = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.handle_lbutton_down(px, py)
+            }
+            WM_KEYDOWN => self.handle_key_down(wparam & 0xFFFF),
+            WM_CHAR => {
+                if let Some(ch) = char::from_u32(wparam) {
+                    self.handle_char(ch)
+                } else {
+                    false
+                }
             }
             WM_CLOSE => {
                 if self.active_dialog.is_some() {
@@ -7217,6 +7440,30 @@ impl OutlookExpressRecomp {
         let mut buf = self
             .main_window
             .render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]);
+
+        // Classic OE6 toolbar buttons
+        if let Some(tb) = self
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_TOOLBAR && c.visible)
+        {
+            fill_rect(&mut buf, w, h, tb.rect, [0xD4, 0xD0, 0xC8, 0xFF]);
+            for (rect, label, _cmd) in self.toolbar_buttons() {
+                fill_rect(&mut buf, w, h, rect, [0xE4, 0xE0, 0xD8, 0xFF]);
+                draw_rect_border(&mut buf, w, h, rect, [0x80, 0x80, 0x80, 0xFF]);
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    rect.x + 6,
+                    rect.y + ((rect.h - 11) / 2).max(2),
+                    label,
+                    [0x00, 0x00, 0x00, 0xFF],
+                    TextStyle::regular(11.0),
+                    rect.x + rect.w - 3,
+                );
+            }
+        }
 
         // Folder bar banner (classic OE6 dark gray bar with white bold folder name)
         if let Some(bar) = self
@@ -7408,8 +7655,72 @@ impl OutlookExpressRecomp {
             );
         }
 
+        // Preview pane body text
+        if let Some(pb) = self
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_PREVIEW_BODY && c.visible)
+        {
+            fill_rect(&mut buf, w, h, pb.rect, [0xFF, 0xFF, 0xFF, 0xFF]);
+            draw_rect_border(&mut buf, w, h, pb.rect, [0x80, 0x80, 0x80, 0xFF]);
+            let mut y = pb.rect.y + 6;
+            for line in pb.text.replace("\r\n", "\n").lines() {
+                if y + 14 > pb.rect.y + pb.rect.h - 4 {
+                    break;
+                }
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    pb.rect.x + 8,
+                    y,
+                    line,
+                    [0x00, 0x00, 0x00, 0xFF],
+                    TextStyle::regular(11.0),
+                    pb.rect.x + pb.rect.w - 6,
+                );
+                y += 15;
+            }
+        }
+
         buf
     }
+}
+
+fn point_in_rect(px: i32, py: i32, r: PxRect) -> bool {
+    px >= r.x && py >= r.y && px < r.x + r.w && py < r.y + r.h
+}
+
+fn draw_rect_border(buf: &mut [u8], w: usize, h: usize, r: PxRect, color: [u8; 4]) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    fill_rect(buf, w, h, PxRect { x: r.x, y: r.y, w: r.w, h: 1 }, color);
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: r.x,
+            y: r.y + r.h - 1,
+            w: r.w,
+            h: 1,
+        },
+        color,
+    );
+    fill_rect(buf, w, h, PxRect { x: r.x, y: r.y, w: 1, h: r.h }, color);
+    fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: r.x + r.w - 1,
+            y: r.y,
+            w: 1,
+            h: r.h,
+        },
+        color,
+    );
 }
 
 fn fill_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, color: [u8; 4]) {
@@ -7798,5 +8109,143 @@ mod tests {
         assert!(cmp_rgba
             .chunks_exact(4)
             .any(|px| px != [0xD4, 0xD0, 0xC8, 0xFF]));
+    }
+
+    #[test]
+    fn interactive_mouse_keyboard_identity_and_host_truetype_render() {
+        use std::cell::Cell;
+        use crate::ported::text_render::install_host_text_renderer;
+
+        thread_local! {
+            static DRAW_CALLS: Cell<usize> = const { Cell::new(0) };
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride: usize,
+            _x: i32,
+            _y: i32,
+            _text: &str,
+            _fg: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            DRAW_CALLS.with(|c| c.set(c.get() + 1));
+        }
+        fn mock_measure(text: &str, _style: TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+
+        let mut app = OutlookExpressRecomp::new();
+        assert!(app.wm_size(800, 600));
+
+        // Authentic Darcy Reed identity across inbox, sent, drafts, and newly sent mail
+        assert_eq!(DEFAULT_ACCOUNT_IDENTITY, "Darcy Reed <darcy.reed@vibeos.local>");
+        assert!(app.messages.iter().any(|m| m.to == DEFAULT_ACCOUNT_IDENTITY));
+        assert!(app.messages.iter().any(|m| m.from == DEFAULT_ACCOUNT_IDENTITY));
+        assert!(app.contacts.iter().any(|c| c.contains("Darcy Reed")));
+
+        let frame_inbox = app.render_rgba32(800, 600);
+
+        // Click folder rows: Sent Items (row 2), Deleted Items (row 3), Drafts (row 4), Inbox (row 0)
+        let tree_rect = app
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_FOLDER_TREE)
+            .unwrap()
+            .rect;
+        let click_folder = |app: &mut OutlookExpressRecomp, row: i32| {
+            let x = (tree_rect.x + 24) as u32;
+            let y = (tree_rect.y + 20 + row * 16 + 4) as u32;
+            app.dispatch_message(WM_LBUTTONDOWN, 1, (y << 16) | (x & 0xFFFF))
+        };
+
+        assert!(click_folder(&mut app, 2));
+        assert_eq!(app.active_folder_id, FOLDER_SENT);
+        let frame_sent = app.render_rgba32(800, 600);
+        assert_ne!(frame_inbox, frame_sent);
+
+        assert!(click_folder(&mut app, 4));
+        assert_eq!(app.active_folder_id, FOLDER_DRAFTS);
+
+        assert!(click_folder(&mut app, 3));
+        assert_eq!(app.active_folder_id, FOLDER_DELETED);
+
+        assert!(click_folder(&mut app, 0));
+        assert_eq!(app.active_folder_id, FOLDER_INBOX);
+
+        // Click second message row in message list and verify preview pane updates + pixel diff
+        let list_rect = app
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_MESSAGE_LIST)
+            .unwrap()
+            .rect;
+        let first_sel = app.selected_message_id;
+        let row1_x = (list_rect.x + 40) as u32;
+        let row1_y = (list_rect.y + 1 + 18 + 2 + 16 + 4) as u32;
+        assert!(app.dispatch_message(WM_LBUTTONDOWN, 1, (row1_y << 16) | (row1_x & 0xFFFF)));
+        assert_ne!(app.selected_message_id, first_sel);
+        let frame_msg1 = app.render_rgba32(800, 600);
+        assert_ne!(frame_inbox, frame_msg1);
+
+        // Keyboard Down/Up navigation
+        let before_key = app.selected_message_id;
+        assert!(app.dispatch_message(WM_KEYDOWN, VK_DOWN, 0));
+        assert_ne!(app.selected_message_id, before_key);
+        assert!(app.dispatch_message(WM_KEYDOWN, VK_UP, 0));
+        assert_eq!(app.selected_message_id, before_key);
+
+        // Click Reply toolbar button -> opens Compose dialog prefilled
+        let reply_btn = app
+            .toolbar_buttons()
+            .into_iter()
+            .find(|(_, label, _)| *label == "Reply")
+            .unwrap()
+            .0;
+        let rx = (reply_btn.x + 8) as u32;
+        let ry = (reply_btn.y + 8) as u32;
+        assert!(app.dispatch_message(WM_LBUTTONDOWN, 1, (ry << 16) | (rx & 0xFFFF)));
+        assert_eq!(
+            app.active_dialog.as_ref().map(|d| d.dialog_res_id),
+            Some(IDD_COMPOSE)
+        );
+        // Type into Compose body via WM_CHAR
+        assert!(app.dispatch_message(WM_CHAR, b'H' as u32, 0));
+        assert!(app.dispatch_message(WM_CHAR, b'i' as u32, 0));
+        assert!(app.compose.body.ends_with("Hi"));
+        // Escape closes dialog
+        assert!(app.dispatch_message(WM_KEYDOWN, VK_ESCAPE, 0));
+        assert!(app.active_dialog.is_none());
+
+        // Click Create Mail toolbar button and send -> uses Darcy Reed identity
+        let new_btn = app
+            .toolbar_buttons()
+            .into_iter()
+            .find(|(_, label, _)| *label == "Create Mail")
+            .unwrap()
+            .0;
+        let nx = (new_btn.x + 8) as u32;
+        let ny = (new_btn.y + 8) as u32;
+        assert!(app.dispatch_message(WM_LBUTTONDOWN, 1, (ny << 16) | (nx & 0xFFFF)));
+        assert_eq!(
+            app.active_dialog.as_ref().map(|d| d.dialog_res_id),
+            Some(IDD_COMPOSE)
+        );
+        assert!(app.wm_command(IDM_COMPOSE_SEND));
+        assert!(app
+            .messages_in_folder(FOLDER_SENT)
+            .iter()
+            .any(|m| m.from == DEFAULT_ACCOUNT_IDENTITY));
+
+        // Verify host TrueType text renderer is invoked during render_rgba32
+        DRAW_CALLS.with(|c| c.set(0));
+        let _guard = install_host_text_renderer(mock_draw, mock_measure);
+        let _ = app.render_rgba32(800, 600);
+        assert!(
+            DRAW_CALLS.with(|c| c.get()) > 0,
+            "OutlookExpressRecomp::render_rgba32 must invoke host TrueType text renderer"
+        );
     }
 }

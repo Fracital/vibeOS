@@ -18,7 +18,8 @@ pub use sndrec_tools::{
     CF_BITMAP, CF_DIB, CF_HDROP, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT, CLP_MAGIC_WIN31,
     CLP_MAGIC_WINNT, Card, CardfileEngine, CharEntry, CharmapCharset, CharmapEngine,
     ClipFormatEntry, ClipbrdEngine, ClpFileVersion, CrdFormat, MediaToolError,
-    SoundRecorderEngine, WaveFormat,
+    SoundRecorderEngine, SoundRecorderLayout, SoundRecorderRect, SoundRecorderTransport,
+    SoundRecorderWindow, WaveFormat,
 };
 
 #[cfg(test)]

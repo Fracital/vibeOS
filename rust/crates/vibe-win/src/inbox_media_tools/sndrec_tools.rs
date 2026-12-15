@@ -1,4 +1,5 @@
 use std::fmt;
+use crate::ported::text_render::{draw_text_rgba32, measure_text_px, TextStyle};
 
 /// Unified error type for Sound Recorder, Clipbook Viewer, Character Map, and Cardfile codecs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1465,5 +1466,651 @@ fn extract_phone_number(text: &str) -> Option<String> {
         Some(best.trim().to_string())
     } else {
         None
+    }
+}
+
+// ============================================================================
+// 5. Interactive Sound Recorder UI (`sndrec32.exe`) with Live Waveform & Scrub
+// ============================================================================
+
+pub const SNDREC_WM_KEYDOWN: u32 = 0x0100;
+pub const SNDREC_WM_TIMER: u32 = 0x0113;
+pub const SNDREC_WM_MOUSEMOVE: u32 = 0x0200;
+pub const SNDREC_WM_LBUTTONDOWN: u32 = 0x0201;
+pub const SNDREC_WM_LBUTTONUP: u32 = 0x0202;
+
+pub const SNDREC_VK_SPACE: u32 = 0x20;
+pub const SNDREC_VK_END: u32 = 0x23;
+pub const SNDREC_VK_HOME: u32 = 0x24;
+pub const SNDREC_VK_LEFT: u32 = 0x25;
+pub const SNDREC_VK_RIGHT: u32 = 0x27;
+pub const SNDREC_VK_R: u32 = 0x52;
+
+/// Transport state machine for `SoundRecorderWindow`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundRecorderTransport {
+    Stopped,
+    Recording,
+    Playing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SoundRecorderRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl SoundRecorderRect {
+    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub const fn contains(self, px: i32, py: i32) -> bool {
+        px >= self.x && py >= self.y && px < self.x + self.w && py < self.y + self.h
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SoundRecorderLayout {
+    pub pos_box: SoundRecorderRect,
+    pub wave_box: SoundRecorderRect,
+    pub len_box: SoundRecorderRect,
+    pub scrub_track: SoundRecorderRect,
+    pub btn_seek_start: SoundRecorderRect,
+    pub btn_seek_end: SoundRecorderRect,
+    pub btn_play: SoundRecorderRect,
+    pub btn_stop: SoundRecorderRect,
+    pub btn_record: SoundRecorderRect,
+}
+
+/// Interactive Windows Sound Recorder (`sndrec32.exe`) window controller and RGBA32 renderer.
+#[derive(Debug, Clone)]
+pub struct SoundRecorderWindow {
+    pub engine: SoundRecorderEngine,
+    pub transport: SoundRecorderTransport,
+    pub document_name: String,
+    pub width: u32,
+    pub height: u32,
+    pub dragging_scrub: bool,
+    record_phase: u64,
+}
+
+impl Default for SoundRecorderWindow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SoundRecorderWindow {
+    pub fn new() -> Self {
+        let engine = SoundRecorderEngine::new(WaveFormat::pcm_22khz_8bit_mono())
+            .expect("valid default 22kHz mono format");
+        Self {
+            engine,
+            transport: SoundRecorderTransport::Stopped,
+            document_name: "Sound".to_string(),
+            width: 360,
+            height: 180,
+            dragging_scrub: false,
+            record_phase: 0,
+        }
+    }
+
+    pub fn compute_layout(width: u32, height: u32) -> SoundRecorderLayout {
+        let w = (width as i32).max(260);
+        let h = (height as i32).max(140);
+        let top = 26;
+        let side_w = 86;
+        let box_h = 54;
+        let wave_x = 10 + side_w + 8;
+        let wave_w = (w - 20 - side_w * 2 - 16).max(60);
+
+        let pos_box = SoundRecorderRect::new(10, top, side_w, box_h);
+        let wave_box = SoundRecorderRect::new(wave_x, top, wave_w, box_h);
+        let len_box = SoundRecorderRect::new(w - 10 - side_w, top, side_w, box_h);
+
+        let scrub_y = top + box_h + 12;
+        let scrub_track = SoundRecorderRect::new(12, scrub_y, (w - 24).max(80), 22);
+
+        let btn_y = (h - 38).max(scrub_y + 28);
+        let gap = 6;
+        let btn_w = ((w - 24 - gap * 4) / 5).max(36);
+        let btn_h = 26;
+        let bx = |i: i32| 12 + i * (btn_w + gap);
+
+        SoundRecorderLayout {
+            pos_box,
+            wave_box,
+            len_box,
+            scrub_track,
+            btn_seek_start: SoundRecorderRect::new(bx(0), btn_y, btn_w, btn_h),
+            btn_seek_end: SoundRecorderRect::new(bx(1), btn_y, btn_w, btn_h),
+            btn_play: SoundRecorderRect::new(bx(2), btn_y, btn_w, btn_h),
+            btn_stop: SoundRecorderRect::new(bx(3), btn_y, btn_w, btn_h),
+            btn_record: SoundRecorderRect::new(bx(4), btn_y, btn_w, btn_h),
+        }
+    }
+
+    pub fn start_recording(&mut self) {
+        self.transport = SoundRecorderTransport::Recording;
+        self.engine.stop();
+        // Seed an immediate initial burst so the waveform and duration update right away
+        self.tick_ms(100);
+    }
+
+    pub fn start_playback(&mut self) -> bool {
+        if self.engine.frame_count() == 0 {
+            return false;
+        }
+        if self.engine.cursor_frame() >= self.engine.frame_count() {
+            self.engine.seek(0);
+        }
+        self.engine.play();
+        self.transport = if self.engine.is_playing() {
+            SoundRecorderTransport::Playing
+        } else {
+            SoundRecorderTransport::Stopped
+        };
+        self.transport == SoundRecorderTransport::Playing
+    }
+
+    pub fn stop(&mut self) {
+        self.engine.stop();
+        self.transport = SoundRecorderTransport::Stopped;
+        self.dragging_scrub = false;
+    }
+
+    pub fn seek_start(&mut self) {
+        self.stop();
+        self.engine.seek(0);
+    }
+
+    pub fn seek_end(&mut self) {
+        self.stop();
+        self.engine.seek(self.engine.frame_count());
+    }
+
+    /// Advances recording or playback by `elapsed_ms` milliseconds.
+    pub fn tick_ms(&mut self, elapsed_ms: u32) {
+        let frames = ((self.engine.format().sample_rate as u64 * elapsed_ms as u64) / 1000)
+            .max(1) as usize;
+        match self.transport {
+            SoundRecorderTransport::Recording => {
+                let ch = self.engine.channels();
+                let mut pcm = Vec::with_capacity(frames * ch);
+                for _ in 0..frames {
+                    let phase = self.record_phase as f32 * 0.09;
+                    let env = 0.55 + 0.45 * (self.record_phase as f32 * 0.008).sin().abs();
+                    let sample = ((phase.sin() * 0.7 + (phase * 2.3).sin() * 0.3)
+                        * env
+                        * 20_000.0) as i16;
+                    for _ in 0..ch {
+                        pcm.push(sample);
+                    }
+                    self.record_phase = self.record_phase.wrapping_add(1);
+                }
+                self.engine.record_samples(&pcm);
+            }
+            SoundRecorderTransport::Playing => {
+                let _ = self.engine.advance_playback(frames);
+                if !self.engine.is_playing() {
+                    self.transport = SoundRecorderTransport::Stopped;
+                }
+            }
+            SoundRecorderTransport::Stopped => {}
+        }
+    }
+
+    fn scrub_to_x(&mut self, px: i32, track: SoundRecorderRect) -> bool {
+        let total = self.engine.frame_count();
+        if total == 0 || track.w <= 1 {
+            return false;
+        }
+        let rel = (px - track.x).clamp(0, track.w - 1) as usize;
+        let target = (rel * total) / (track.w - 1) as usize;
+        self.engine.seek(target);
+        true
+    }
+
+    pub fn dispatch_message(&mut self, msg: u32, wparam: u32, lparam: u32) -> bool {
+        let lay = Self::compute_layout(self.width, self.height);
+        match msg {
+            SNDREC_WM_LBUTTONDOWN => {
+                let px = (lparam & 0xFFFF) as i16 as i32;
+                let py = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                if lay.btn_seek_start.contains(px, py) {
+                    self.seek_start();
+                    return true;
+                }
+                if lay.btn_seek_end.contains(px, py) {
+                    self.seek_end();
+                    return true;
+                }
+                if lay.btn_play.contains(px, py) {
+                    return self.start_playback();
+                }
+                if lay.btn_stop.contains(px, py) {
+                    self.stop();
+                    return true;
+                }
+                if lay.btn_record.contains(px, py) {
+                    self.start_recording();
+                    return true;
+                }
+                if lay.scrub_track.contains(px, py) || lay.wave_box.contains(px, py) {
+                    self.dragging_scrub = true;
+                    let target_rect = if lay.wave_box.contains(px, py) {
+                        lay.wave_box
+                    } else {
+                        lay.scrub_track
+                    };
+                    return self.scrub_to_x(px, target_rect);
+                }
+                false
+            }
+            SNDREC_WM_MOUSEMOVE => {
+                if !self.dragging_scrub {
+                    return false;
+                }
+                let px = (lparam & 0xFFFF) as i16 as i32;
+                self.scrub_to_x(px, lay.scrub_track)
+            }
+            SNDREC_WM_LBUTTONUP => {
+                let was_dragging = self.dragging_scrub;
+                self.dragging_scrub = false;
+                was_dragging
+            }
+            SNDREC_WM_KEYDOWN => {
+                let vk = wparam & 0xFFFF;
+                match vk {
+                    SNDREC_VK_SPACE => {
+                        if self.transport == SoundRecorderTransport::Stopped {
+                            self.start_playback()
+                        } else {
+                            self.stop();
+                            true
+                        }
+                    }
+                    SNDREC_VK_R => {
+                        self.start_recording();
+                        true
+                    }
+                    SNDREC_VK_HOME => {
+                        self.seek_start();
+                        true
+                    }
+                    SNDREC_VK_END => {
+                        self.seek_end();
+                        true
+                    }
+                    SNDREC_VK_LEFT => {
+                        let step = (self.engine.format().sample_rate as usize / 10).max(1);
+                        self.engine.seek(self.engine.cursor_frame().saturating_sub(step));
+                        true
+                    }
+                    SNDREC_VK_RIGHT => {
+                        let step = (self.engine.format().sample_rate as usize / 10).max(1);
+                        self.engine.seek(self.engine.cursor_frame().saturating_add(step));
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            SNDREC_WM_TIMER => {
+                let ms = wparam.max(50);
+                self.tick_ms(ms);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        if w == 0 || h == 0 {
+            return buf;
+        }
+
+        let face = [0xD4, 0xD0, 0xC8, 0xFF];
+        let dark = [0x80, 0x80, 0x80, 0xFF];
+        let light = [0xFF, 0xFF, 0xFF, 0xFF];
+        let black = [0x00, 0x00, 0x00, 0xFF];
+        let green = [0x00, 0xFF, 0x00, 0xFF];
+        let red = [0xD8, 0x20, 0x20, 0xFF];
+
+        sndrec_fill_rect(&mut buf, w, h, SoundRecorderRect::new(0, 0, width as i32, height as i32), face);
+
+        // Classic Win32 menu bar
+        sndrec_fill_rect(&mut buf, w, h, SoundRecorderRect::new(0, 0, width as i32, 20), face);
+        sndrec_fill_rect(&mut buf, w, h, SoundRecorderRect::new(0, 19, width as i32, 1), dark);
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            8,
+            4,
+            "File   Edit   Effects   Help",
+            black,
+            TextStyle::regular(11.0),
+            width as i32 - 8,
+        );
+
+        let lay = Self::compute_layout(width, height);
+
+        // Position box
+        sndrec_sunken_box(&mut buf, w, h, lay.pos_box, face, dark, light);
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            lay.pos_box.x + 8,
+            lay.pos_box.y + 8,
+            "Position:",
+            black,
+            TextStyle::regular(11.0),
+            lay.pos_box.x + lay.pos_box.w - 4,
+        );
+        let pos_str = format!("{:.2} sec.", self.engine.position_ms() as f64 / 1000.0);
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            lay.pos_box.x + 8,
+            lay.pos_box.y + 26,
+            &pos_str,
+            black,
+            TextStyle::bold(11.0),
+            lay.pos_box.x + lay.pos_box.w - 4,
+        );
+
+        // Length box
+        sndrec_sunken_box(&mut buf, w, h, lay.len_box, face, dark, light);
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            lay.len_box.x + 8,
+            lay.len_box.y + 8,
+            "Length:",
+            black,
+            TextStyle::regular(11.0),
+            lay.len_box.x + lay.len_box.w - 4,
+        );
+        let len_str = format!("{:.2} sec.", self.engine.duration_ms() as f64 / 1000.0);
+        draw_text_rgba32(
+            &mut buf,
+            w,
+            lay.len_box.x + 8,
+            lay.len_box.y + 26,
+            &len_str,
+            black,
+            TextStyle::bold(11.0),
+            lay.len_box.x + lay.len_box.w - 4,
+        );
+
+        // Green oscilloscope waveform display
+        sndrec_sunken_box(&mut buf, w, h, lay.wave_box, black, dark, light);
+        let mid_y = lay.wave_box.y + lay.wave_box.h / 2;
+        sndrec_fill_rect(
+            &mut buf,
+            w,
+            h,
+            SoundRecorderRect::new(lay.wave_box.x + 2, mid_y, (lay.wave_box.w - 4).max(0), 1),
+            [0x00, 0x55, 0x00, 0xFF],
+        );
+        let total_frames = self.engine.frame_count();
+        let ch = self.engine.channels();
+        let samples = self.engine.samples();
+        let inner_w = (lay.wave_box.w - 4).max(1);
+        let half_amp = ((lay.wave_box.h - 8) / 2).max(4);
+        if total_frames > 0 {
+            for dx in 0..inner_w {
+                let frame_idx = (dx as usize * total_frames) / inner_w as usize;
+                let s = samples.get(frame_idx * ch).copied().unwrap_or(0) as i32;
+                let offset = (s * half_amp) / i16::MAX as i32;
+                let y_top = (mid_y - offset.abs()).max(lay.wave_box.y + 2);
+                let bar_h = (offset.abs() * 2).max(1);
+                sndrec_fill_rect(
+                    &mut buf,
+                    w,
+                    h,
+                    SoundRecorderRect::new(lay.wave_box.x + 2 + dx, y_top, 1, bar_h),
+                    green,
+                );
+            }
+            // Live playhead cursor inside oscilloscope
+            let cursor_dx = ((self.engine.cursor_frame() as i64 * (inner_w - 1) as i64)
+                / total_frames.max(1) as i64) as i32;
+            sndrec_fill_rect(
+                &mut buf,
+                w,
+                h,
+                SoundRecorderRect::new(
+                    lay.wave_box.x + 2 + cursor_dx.clamp(0, inner_w - 1),
+                    lay.wave_box.y + 2,
+                    2,
+                    (lay.wave_box.h - 4).max(1),
+                ),
+                [0xFF, 0xFF, 0x00, 0xFF],
+            );
+        }
+
+        // Interactive scrub trackbar
+        let groove = SoundRecorderRect::new(
+            lay.scrub_track.x + 4,
+            lay.scrub_track.y + lay.scrub_track.h / 2 - 2,
+            (lay.scrub_track.w - 8).max(10),
+            4,
+        );
+        sndrec_sunken_box(&mut buf, w, h, groove, [0xB8, 0xB4, 0xAC, 0xFF], dark, light);
+        let thumb_w = 12;
+        let thumb_range = (groove.w - thumb_w).max(0);
+        let thumb_off = if total_frames > 0 {
+            ((self.engine.cursor_frame() as i64 * thumb_range as i64) / total_frames as i64) as i32
+        } else {
+            0
+        };
+        let thumb = SoundRecorderRect::new(
+            groove.x + thumb_off.clamp(0, thumb_range),
+            lay.scrub_track.y + 2,
+            thumb_w,
+            (lay.scrub_track.h - 4).max(12),
+        );
+        sndrec_raised_box(&mut buf, w, h, thumb, face, light, dark);
+
+        // Five transport buttons
+        let buttons = [
+            (lay.btn_seek_start, "|<", false, false),
+            (lay.btn_seek_end, ">|", false, false),
+            (
+                lay.btn_play,
+                "Play",
+                self.transport == SoundRecorderTransport::Playing,
+                false,
+            ),
+            (
+                lay.btn_stop,
+                "Stop",
+                self.transport == SoundRecorderTransport::Stopped,
+                false,
+            ),
+            (
+                lay.btn_record,
+                "Rec",
+                self.transport == SoundRecorderTransport::Recording,
+                true,
+            ),
+        ];
+        for (rect, label, active, is_rec) in buttons {
+            let bg = if active {
+                [0xE6, 0xE2, 0xDA, 0xFF]
+            } else {
+                face
+            };
+            if active {
+                sndrec_sunken_box(&mut buf, w, h, rect, bg, dark, light);
+            } else {
+                sndrec_raised_box(&mut buf, w, h, rect, bg, light, dark);
+            }
+            let style = TextStyle::regular(11.0);
+            let tw = measure_text_px(label, style);
+            let tx = rect.x + ((rect.w - tw) / 2).max(4);
+            let ty = rect.y + ((rect.h - 11) / 2).max(2);
+            let fg = if is_rec { red } else { black };
+            draw_text_rgba32(&mut buf, w, tx, ty, label, fg, style, rect.x + rect.w - 3);
+        }
+
+        buf
+    }
+}
+
+fn sndrec_fill_rect(buf: &mut [u8], w: usize, h: usize, r: SoundRecorderRect, color: [u8; 4]) {
+    let x0 = r.x.max(0) as usize;
+    let y0 = r.y.max(0) as usize;
+    let x1 = (r.x + r.w).max(0).min(w as i32) as usize;
+    let y1 = (r.y + r.h).max(0).min(h as i32) as usize;
+    for y in y0..y1 {
+        let row = y * w * 4;
+        for x in x0..x1 {
+            let idx = row + x * 4;
+            buf[idx..idx + 4].copy_from_slice(&color);
+        }
+    }
+}
+
+fn sndrec_sunken_box(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: SoundRecorderRect,
+    fill: [u8; 4],
+    dark: [u8; 4],
+    light: [u8; 4],
+) {
+    sndrec_fill_rect(buf, w, h, r, fill);
+    sndrec_fill_rect(buf, w, h, SoundRecorderRect::new(r.x, r.y, r.w, 1), dark);
+    sndrec_fill_rect(buf, w, h, SoundRecorderRect::new(r.x, r.y, 1, r.h), dark);
+    sndrec_fill_rect(
+        buf,
+        w,
+        h,
+        SoundRecorderRect::new(r.x, r.y + r.h - 1, r.w, 1),
+        light,
+    );
+    sndrec_fill_rect(
+        buf,
+        w,
+        h,
+        SoundRecorderRect::new(r.x + r.w - 1, r.y, 1, r.h),
+        light,
+    );
+}
+
+fn sndrec_raised_box(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    r: SoundRecorderRect,
+    fill: [u8; 4],
+    light: [u8; 4],
+    dark: [u8; 4],
+) {
+    sndrec_sunken_box(buf, w, h, r, fill, light, dark);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sound_recorder_window_record_stop_play_scrub_and_host_truetype_render() {
+        use std::cell::Cell;
+        use crate::ported::text_render::install_host_text_renderer;
+
+        thread_local! {
+            static DRAW_CALLS: Cell<usize> = const { Cell::new(0) };
+            static MEASURE_CALLS: Cell<usize> = const { Cell::new(0) };
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride: usize,
+            _x: i32,
+            _y: i32,
+            _text: &str,
+            _fg: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            DRAW_CALLS.with(|c| c.set(c.get() + 1));
+        }
+        fn mock_measure(text: &str, _style: TextStyle) -> i32 {
+            MEASURE_CALLS.with(|c| c.set(c.get() + 1));
+            (text.len() as i32) * 7
+        }
+
+        let mut win = SoundRecorderWindow::new();
+        let lay = SoundRecorderWindow::compute_layout(win.width, win.height);
+        let click_center = |w: &mut SoundRecorderWindow, r: SoundRecorderRect| -> bool {
+            let x = (r.x + r.w / 2) as u32;
+            let y = (r.y + r.h / 2) as u32;
+            w.dispatch_message(SNDREC_WM_LBUTTONDOWN, 1, (y << 16) | (x & 0xFFFF))
+        };
+
+        let frame_idle = win.render_rgba32(win.width, win.height);
+
+        // Click Record -> transitions to Recording and captures live PCM waveform
+        assert!(click_center(&mut win, lay.btn_record));
+        assert_eq!(win.transport, SoundRecorderTransport::Recording);
+        assert!(win.dispatch_message(SNDREC_WM_TIMER, 400, 0));
+        assert!(win.engine.duration_ms() >= 400);
+        let frame_recorded = win.render_rgba32(win.width, win.height);
+        assert_ne!(frame_idle, frame_recorded);
+
+        // Click Stop -> transitions to Stopped
+        assert!(click_center(&mut win, lay.btn_stop));
+        assert_eq!(win.transport, SoundRecorderTransport::Stopped);
+
+        // Scrub to ~25% via mouse click + drag on scrub trackbar
+        let scrub_x = (lay.scrub_track.x + lay.scrub_track.w / 4) as u32;
+        let scrub_y = (lay.scrub_track.y + lay.scrub_track.h / 2) as u32;
+        assert!(win.dispatch_message(
+            SNDREC_WM_LBUTTONDOWN,
+            1,
+            (scrub_y << 16) | (scrub_x & 0xFFFF)
+        ));
+        let pos_quarter = win.engine.cursor_frame();
+        assert!(pos_quarter > 0 && pos_quarter < win.engine.frame_count());
+        let drag_x = (lay.scrub_track.x + (lay.scrub_track.w * 3) / 4) as u32;
+        assert!(win.dispatch_message(
+            SNDREC_WM_MOUSEMOVE,
+            1,
+            (scrub_y << 16) | (drag_x & 0xFFFF)
+        ));
+        assert!(win.engine.cursor_frame() > pos_quarter);
+        assert!(win.dispatch_message(SNDREC_WM_LBUTTONUP, 0, (scrub_y << 16) | (drag_x & 0xFFFF)));
+        let frame_scrubbed = win.render_rgba32(win.width, win.height);
+        assert_ne!(frame_recorded, frame_scrubbed);
+
+        // Seek Start via keyboard Home, then Play via Space and advance playback via timer
+        assert!(win.dispatch_message(SNDREC_WM_KEYDOWN, SNDREC_VK_HOME, 0));
+        assert_eq!(win.engine.cursor_frame(), 0);
+        assert!(win.dispatch_message(SNDREC_WM_KEYDOWN, SNDREC_VK_SPACE, 0));
+        assert_eq!(win.transport, SoundRecorderTransport::Playing);
+        assert!(win.dispatch_message(SNDREC_WM_TIMER, 150, 0));
+        assert!(win.engine.cursor_frame() > 0);
+        let frame_playing = win.render_rgba32(win.width, win.height);
+        assert_ne!(frame_scrubbed, frame_playing);
+
+        // Stop via Space
+        assert!(win.dispatch_message(SNDREC_WM_KEYDOWN, SNDREC_VK_SPACE, 0));
+        assert_eq!(win.transport, SoundRecorderTransport::Stopped);
+
+        // Verify host TrueType text renderer is invoked
+        DRAW_CALLS.with(|c| c.set(0));
+        MEASURE_CALLS.with(|c| c.set(0));
+        let _guard = install_host_text_renderer(mock_draw, mock_measure);
+        let _ = win.render_rgba32(win.width, win.height);
+        assert!(DRAW_CALLS.with(|c| c.get()) > 0);
+        assert!(MEASURE_CALLS.with(|c| c.get()) > 0);
     }
 }

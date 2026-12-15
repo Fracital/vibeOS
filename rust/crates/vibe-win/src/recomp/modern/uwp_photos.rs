@@ -3207,4 +3207,63 @@ mod tests {
         let slide_frame = st.render_rgba32(320, 240);
         assert_eq!(slide_frame.len(), 320 * 240 * 4);
     }
+
+    #[test]
+    fn interactive_nav_zoom_rotate_pixel_diffs_and_host_truetype_render() {
+        use std::cell::Cell;
+        use crate::ported::text_render::install_host_text_renderer;
+
+        thread_local! {
+            static DRAW_CALLS: Cell<usize> = const { Cell::new(0) };
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride: usize,
+            _x: i32,
+            _y: i32,
+            _text: &str,
+            _fg: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            DRAW_CALLS.with(|c| c.set(c.get() + 1));
+        }
+        fn mock_measure(text: &str, _style: TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+
+        let mut st = photos_init();
+        assert!(photos_dispatch_command(&mut st, ID_GALLERY_ITEM_BASE));
+        assert_eq!(st.view_mode, PhotosViewMode::Single);
+        let frame0 = st.render_rgba32(960, 600);
+
+        // Next / Prev image navigation via keyboard
+        assert_eq!(st.wnd_proc(WM_KEYDOWN, VK_RIGHT as usize, 0, 960, 600), 1);
+        assert_eq!(st.selected_index, 1);
+        let frame_next = st.render_rgba32(960, 600);
+        assert_ne!(frame0, frame_next);
+
+        assert_eq!(st.wnd_proc(WM_KEYDOWN, VK_LEFT as usize, 0, 960, 600), 1);
+        assert_eq!(st.selected_index, 0);
+
+        // Zoom In / Out via keyboard with pixel diff
+        assert_eq!(st.wnd_proc(WM_KEYDOWN, VK_OEM_PLUS as usize, 0, 960, 600), 1);
+        assert_eq!(st.zoom_pct, 125);
+        let frame_zoom = st.render_rgba32(960, 600);
+        assert_ne!(frame0, frame_zoom);
+        assert_eq!(st.wnd_proc(WM_KEYDOWN, VK_OEM_MINUS as usize, 0, 960, 600), 1);
+        assert_eq!(st.zoom_pct, 100);
+
+        // Rotate 90 degrees via keyboard with pixel diff
+        assert_eq!(st.wnd_proc(WM_KEYDOWN, VK_KEY_R as usize, 0, 960, 600), 1);
+        assert_eq!(st.items[0].rotation_deg, 90);
+        let frame_rot = st.render_rgba32(960, 600);
+        assert_ne!(frame0, frame_rot);
+
+        // Host TrueType text renderer invocation
+        DRAW_CALLS.with(|c| c.set(0));
+        let _guard = install_host_text_renderer(mock_draw, mock_measure);
+        let _ = st.render_rgba32(960, 600);
+        assert!(DRAW_CALLS.with(|c| c.get()) > 0);
+    }
 }

@@ -693,6 +693,111 @@ function runSection1Interactive() {
 	} catch (err) {
 		record(SECTION, '1e-full-catalog-launch', 'Full catalog launch', false, String(err));
 	}
+
+	// 1f. Desktop Marquee Drag & Launch Selection Clear
+	try {
+		const marqueeFailures = [];
+		const editionEvidence = [];
+		for (const ed of ['win11', 'win10', 'win7']) {
+			const s = createWasmSession(ed, 1280, 720);
+			const frameClean = s.renderCopy();
+
+			// Drag marquee rectangle on empty desktop area (far from left icon column)
+			s.mouse(360, 120, 1);
+			s.tick(16);
+			s.mouse(460, 190, 1);
+			s.tick(16);
+			s.mouse(560, 260, 1);
+			s.tick(16);
+			const frameDragging = s.renderCopy();
+			const marqueeDiff = diffRegion(frameClean, frameDragging, 355, 115, 210, 150, 4);
+
+			// Release marquee drag: must not launch any window or host app, and marquee overlay must clear
+			s.mouse(560, 260, 0);
+			s.tick(16);
+			const frameReleased = s.renderCopy();
+			const stAfterDrag = s.getStatus();
+			const hostLaunchAfterDrag = s.takeHostLaunch();
+			const releaseResidual = diffRegion(frameClean, frameReleased, 355, 115, 210, 150, 4);
+
+			// Select desktop icon 0 via single click, move pointer off the icon so hover does not mask selection,
+			// verify selection highlight renders, then launch an app and verify launching clears desktop selection.
+			s.mouse(40, 44, 1);
+			s.tick(16);
+			s.mouse(40, 44, 0);
+			s.tick(16);
+			s.mouse(300, 300, 0);
+			s.tick(16);
+			const frameSelected = s.renderCopy();
+			const iconSelectedDiff = diffRegion(frameClean, frameSelected, 4, 4, 96, 92, 4);
+
+			const rc = s.launch('notepad.exe');
+			s.tick(16);
+			const stAfterLaunch = s.getStatus();
+			const notepadWin = stAfterLaunch.windows.find((w) => w.app === 'notepad');
+			const frameAfterLaunch = s.renderCopy();
+
+			// Check icon 0 region is unobstructed and restored to unselected desktop pixels
+			const iconObstructed = notepadWin ? notepadWin.x < 100 && notepadWin.y < 96 : true;
+			const iconAfterLaunchDiff = iconObstructed
+				? { changed: -1, total: 0, ratio: 0 }
+				: diffRegion(frameClean, frameAfterLaunch, 4, 4, 96, 92, 4);
+
+			editionEvidence.push({
+				edition: ed,
+				marqueeDrawPx: marqueeDiff.changed,
+				releaseResidualPx: releaseResidual.changed,
+				windowsAfterDrag: stAfterDrag.windows.length,
+				hostLaunchAfterDrag,
+				iconSelectedPx: iconSelectedDiff.changed,
+				launchRc: rc,
+				iconObstructed,
+				iconAfterLaunchPx: iconAfterLaunchDiff.changed,
+			});
+
+			if (marqueeDiff.changed <= 100) {
+				marqueeFailures.push(`${ed}: marquee drag drew too few pixels (${marqueeDiff.changed})`);
+			}
+			if (stAfterDrag.windows.length > 0 || hostLaunchAfterDrag) {
+				marqueeFailures.push(
+					`${ed}: empty-desktop marquee drag launched app (windows=${stAfterDrag.windows.length}, host=${hostLaunchAfterDrag})`,
+				);
+			}
+			if (releaseResidual.changed > 0) {
+				marqueeFailures.push(`${ed}: marquee overlay did not clear on mouse-up (${releaseResidual.changed} residual px)`);
+			}
+			if (iconSelectedDiff.changed <= 20) {
+				marqueeFailures.push(`${ed}: clicking desktop icon 0 did not highlight selection (${iconSelectedDiff.changed} px)`);
+			}
+			if (rc < 0 || !notepadWin) {
+				marqueeFailures.push(`${ed}: notepad.exe failed to launch (rc=${rc})`);
+			} else if (!iconObstructed && iconAfterLaunchDiff.changed > 0) {
+				marqueeFailures.push(
+					`${ed}: launching app did not clear desktop icon selection (${iconAfterLaunchDiff.changed} px still highlighted)`,
+				);
+			}
+			s.destroy();
+		}
+
+		record(
+			SECTION,
+			'1f-desktop-marquee-and-launch-clear',
+			'Desktop marquee drag draws selection, no launch, app launch clears',
+			marqueeFailures.length === 0,
+			marqueeFailures.length === 0
+				? 'Marquee drag drew selection and cleared cleanly on win11/win10/win7 with 0 stray launches; app launch cleared icon selection'
+				: marqueeFailures.join('; '),
+			{ editions: editionEvidence, failures: marqueeFailures },
+		);
+	} catch (err) {
+		record(
+			SECTION,
+			'1f-desktop-marquee-and-launch-clear',
+			'Desktop marquee drag draws selection, no launch, app launch clears',
+			false,
+			String(err),
+		);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1419,6 +1524,165 @@ function runSection5DataAndCatalog() {
 		);
 	} catch (err) {
 		record(SECTION, '5b-full-catalog-exposure', 'Full Windows .exe catalog exposure', false, String(err));
+	}
+
+	// 5c. Win11 Snap Layouts gating (Win+Z / Maximize hover) & Taskbar Jump Lists / Classic System Menu
+	try {
+		const issues = [];
+		const evidence = { snapLayouts: {}, taskbarMenus: {} };
+
+		// Part 1: Snap Layouts must open on Win11 via Win+Z and Maximize hover, and NEVER on Win10/WinXP.
+		for (const ed of ['win11', 'win10', 'winxp']) {
+			const s = createWasmSession(ed, 1280, 720);
+			s.launch('notepad.exe');
+			s.tick(16);
+			const frameBefore = s.renderCopy();
+			const st0 = s.getStatus();
+			const win = st0.windows.find((w) => w.app === 'notepad');
+			if (!win) {
+				issues.push(`${ed}: notepad.exe did not open for Snap Layouts test`);
+				s.destroy();
+				continue;
+			}
+
+			// Trigger Win+Z (Left Win = 0xE05B, Z = 0x2C). On Win11, Win+Z closes any Start menu
+			// opened on Win keydown and opens the Snap Layouts flyout (startOpen=false, popupRects=1).
+			// On Win10/WinXP, Win+Z is unhandled so no non-Start Snap Layouts popup may appear.
+			s.key(0xe05b, true);
+			s.key(0x2c, true);
+			s.key(0x2c, false);
+			s.tick(16);
+			const stWinZ = s.getStatus();
+			const frameWinZ = s.renderCopy();
+			const rawPopupCount = Array.isArray(stWinZ.popupRects) ? stWinZ.popupRects.length : 0;
+			const winZPopupCount = Math.max(0, rawPopupCount - (stWinZ.startOpen ? 1 : 0));
+			const winZPixelDiff = diffRegion(frameBefore, frameWinZ, 0, 0, 1280, 672, 6).changed;
+			s.key(0xe05b, false);
+			s.tick(16);
+
+			// Dismiss with Escape (closes Snap Layouts on Win11 or Start menu on non-Win11)
+			s.tapKey(0x01);
+			s.tick(16);
+			const stAfterEsc = s.getStatus();
+			const escPopupCount = Array.isArray(stAfterEsc.popupRects) ? stAfterEsc.popupRects.length : 0;
+
+			// Hover over Maximize caption button
+			const maxBtnX = ed === 'winxp' ? win.x + win.width - 36 : win.x + win.width - 69;
+			const maxBtnY = ed === 'winxp' ? win.y + 14 : win.y + 16;
+			s.mouse(maxBtnX, maxBtnY, 0);
+			s.tick(16);
+			const stHover = s.getStatus();
+			const hoverPopupCount = Array.isArray(stHover.popupRects) ? stHover.popupRects.length : 0;
+
+			evidence.snapLayouts[ed] = {
+				startOpenAfterWinZ: Boolean(stWinZ.startOpen),
+				rawPopupCount,
+				winZPopupCount,
+				winZPixelDiff,
+				escPopupCount,
+				hoverPopupCount,
+				maxBtnProbe: { x: maxBtnX, y: maxBtnY },
+			};
+
+			if (ed === 'win11') {
+				if (stWinZ.startOpen || winZPopupCount === 0 || winZPixelDiff <= 50) {
+					issues.push(
+						`win11: Win+Z did not open Snap Layouts flyout (startOpen=${stWinZ.startOpen}, popups=${winZPopupCount}, diffPx=${winZPixelDiff})`,
+					);
+				}
+				if (escPopupCount !== 0) {
+					issues.push(`win11: Escape did not close Snap Layouts flyout (popups=${escPopupCount})`);
+				}
+				if (hoverPopupCount === 0) {
+					issues.push(`win11: hovering Maximize button at (${maxBtnX},${maxBtnY}) did not open Snap Layouts flyout`);
+				}
+			} else {
+				if (winZPopupCount > 0) {
+					issues.push(`${ed}: Win+Z opened unexpected popup (Snap Layouts must be Win11-only; popups=${winZPopupCount})`);
+				}
+				if (hoverPopupCount > 0) {
+					issues.push(`${ed}: Maximize hover opened unexpected popup (Snap Layouts must be Win11-only; popups=${hoverPopupCount})`);
+				}
+			}
+			s.destroy();
+		}
+
+		// Part 2: Taskbar Jump Lists (Win11/Win10) and Classic System Menu (WinXP)
+		const menuTargets = [
+			{ ed: 'win11', kind: 'jump-list', probeX: 640, probeY: 696 },
+			{ ed: 'win10', kind: 'jump-list', probeX: 390, probeY: 700 },
+			{ ed: 'winxp', kind: 'system-menu', probeX: 250, probeY: 705 },
+		];
+		for (const t of menuTargets) {
+			const s = createWasmSession(t.ed, 1280, 720);
+			s.launch('notepad.exe');
+			s.tick(16);
+			const frameBeforeMenu = s.renderCopy();
+
+			// Right-click taskbar button (or Alt+Space fallback check verified separately)
+			s.mouse(t.probeX, t.probeY, 2);
+			s.tick(16);
+			s.mouse(t.probeX, t.probeY, 0);
+			s.tick(16);
+			const stMenu = s.getStatus();
+			const frameMenu = s.renderCopy();
+			const popupRects = Array.isArray(stMenu.popupRects) ? stMenu.popupRects : [];
+			const menuDiffPx = diffRegion(frameBeforeMenu, frameMenu, 0, 0, 1280, 720, 6).changed;
+
+			// Dismiss with Escape
+			s.tapKey(0x01);
+			s.tick(16);
+			const stClosed = s.getStatus();
+
+			evidence.taskbarMenus[t.ed] = {
+				kind: t.kind,
+				probe: { x: t.probeX, y: t.probeY },
+				contextMenuOpen: Boolean(stMenu.contextMenuOpen),
+				popupCount: popupRects.length,
+				menuDiffPx,
+				closedAfterEsc: !stClosed.contextMenuOpen,
+			};
+
+			if (!stMenu.contextMenuOpen || popupRects.length === 0 || menuDiffPx <= 50) {
+				issues.push(
+					`${t.ed}: taskbar right-click (${t.kind}) did not open menu (open=${stMenu.contextMenuOpen}, popups=${popupRects.length}, diffPx=${menuDiffPx})`,
+				);
+			}
+			if (stClosed.contextMenuOpen) {
+				issues.push(`${t.ed}: Escape did not dismiss taskbar ${t.kind}`);
+			}
+			s.destroy();
+		}
+
+		// Verify source-level gating in native_win.rs (edition_uses_jump_lists + supports_snap_layouts)
+		const nativeWinSrc = fs.readFileSync(path.join(REPO_ROOT, 'rust', 'crates', 'vibe-wasm', 'src', 'native_win.rs'), 'utf8');
+		const hasJumpListGate = /fn edition_uses_jump_lists\(edition:\s*WindowsEdition\)\s*->\s*bool/.test(nativeWinSrc);
+		const hasSnapLayoutsGate = /supports_snap_layouts\(\)/.test(nativeWinSrc);
+		const hasOpenSystemMenu = /fn open_system_menu\(/.test(nativeWinSrc);
+		if (!hasJumpListGate || !hasSnapLayoutsGate || !hasOpenSystemMenu) {
+			issues.push(
+				`native_win.rs gating check failed (jumpListGate=${hasJumpListGate}, snapLayoutsGate=${hasSnapLayoutsGate}, openSystemMenu=${hasOpenSystemMenu})`,
+			);
+		}
+
+		record(
+			SECTION,
+			'5c-win11-snap-layouts-and-jump-lists',
+			'Win11-only Snap Layouts (Win+Z/hover) & Jump Lists / System Menu',
+			issues.length === 0,
+			issues.length === 0
+				? 'Snap Layouts opened on win11 (Win+Z & Maximize hover) and stayed gated off on win10/winxp; Jump Lists (win11/win10) and Classic System Menu (winxp) opened and dismissed cleanly'
+				: issues.join('; '),
+			evidence,
+		);
+	} catch (err) {
+		record(
+			SECTION,
+			'5c-win11-snap-layouts-and-jump-lists',
+			'Win11-only Snap Layouts (Win+Z/hover) & Jump Lists / System Menu',
+			false,
+			String(err),
+		);
 	}
 }
 

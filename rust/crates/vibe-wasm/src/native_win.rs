@@ -3859,6 +3859,67 @@ fn app_is_resizable(app: WasmAppKind) -> bool {
 	)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SnipMode {
+	Rectangular,
+	Window,
+}
+
+#[derive(Clone, Debug)]
+struct ScreenSnipOverlay {
+	mode: SnipMode,
+	dragging: bool,
+	start_x: i32,
+	start_y: i32,
+	curr_x: i32,
+	curr_y: i32,
+	frozen_w: u32,
+	frozen_h: u32,
+	frozen_rgba: Vec<u8>,
+}
+
+impl ScreenSnipOverlay {
+	fn selection_rect(&self) -> Option<Rect> {
+		if !self.dragging {
+			return None;
+		}
+		let x0 = self.start_x.min(self.curr_x);
+		let y0 = self.start_y.min(self.curr_y);
+		let x1 = self.start_x.max(self.curr_x);
+		let y1 = self.start_y.max(self.curr_y);
+		let w = x1 - x0;
+		let h = y1 - y0;
+		if w > 0 && h > 0 {
+			Some(Rect::new(x0, y0, w, h))
+		} else {
+			None
+		}
+	}
+}
+
+fn crop_rgba32(src: &[u8], src_w: u32, src_h: u32, r: Rect) -> Option<(u32, u32, Vec<u8>)> {
+	if src_w == 0 || src_h == 0 || src.len() < (src_w as usize) * (src_h as usize) * 4 {
+		return None;
+	}
+	let x0 = r.x.clamp(0, src_w as i32) as u32;
+	let y0 = r.y.clamp(0, src_h as i32) as u32;
+	let x1 = (r.x + r.w).clamp(0, src_w as i32) as u32;
+	let y1 = (r.y + r.h).clamp(0, src_h as i32) as u32;
+	if x1 <= x0 || y1 <= y0 {
+		return None;
+	}
+	let cw = x1 - x0;
+	let ch = y1 - y0;
+	let mut out = Vec::with_capacity((cw as usize) * (ch as usize) * 4);
+	let stride = (src_w as usize) * 4;
+	let row_bytes = (cw as usize) * 4;
+	for row in y0..y1 {
+		let start = (row as usize) * stride + (x0 as usize) * 4;
+		out.extend_from_slice(&src[start..start + row_bytes]);
+	}
+	Some((cw, ch, out))
+}
+
 pub struct NativeWinWasm {
 	edition: WindowsEdition,
 	sub_edition: ClassicSubEdition,
@@ -3980,6 +4041,10 @@ pub struct NativeWinWasm {
 	ctrl_held: bool,
 	alt_held: bool,
 	win_held: bool,
+	e0_prefix: bool,
+	snip_overlay: Option<ScreenSnipOverlay>,
+	last_screenshot_rgba: Option<(u32, u32, Vec<u8>)>,
+	snip_toast: Option<(String, f64)>,
 	clipboard: String,
 	explorer_clipboard: Option<(String, bool)>,
 	dirty: bool,
@@ -4156,6 +4221,10 @@ impl NativeWinWasm {
 			ctrl_held: false,
 			alt_held: false,
 			win_held: false,
+			e0_prefix: false,
+			snip_overlay: None,
+			last_screenshot_rgba: None,
+			snip_toast: None,
 			clipboard: String::new(),
 			explorer_clipboard: None,
 			dirty: true,
@@ -9630,6 +9699,7 @@ impl NativeWinWasm {
 			|| self.alt_tab_state.is_some()
 			|| self.shutdown_dialog_open
 			|| self.find_replace_dialog.is_some()
+			|| self.snip_overlay.is_some()
 			|| self.locked
 	}
 
@@ -9965,6 +10035,10 @@ impl NativeWinWasm {
 				return true;
 			}
 			return self.dirty;
+		}
+
+		if self.snip_overlay.is_some() {
+			return self.handle_snip_overlay_mouse(self.pointer_x, self.pointer_y, next_buttons, prev_buttons);
 		}
 
 		self.update_tooltip_hover();
@@ -13702,6 +13776,11 @@ impl NativeWinWasm {
 	}
 
 	pub fn handle_key(&mut self, scancode: u32, pressed: bool) -> bool {
+		if scancode == 0xE0 {
+			self.e0_prefix = pressed;
+			return false;
+		}
+		let extended = std::mem::take(&mut self.e0_prefix) || (scancode & 0xFF00) == 0xE000;
 		let code = scancode & 0xFF;
 		if code == 0x2A || code == 0x36 {
 			self.shift_held = pressed;
@@ -13770,6 +13849,37 @@ impl NativeWinWasm {
 				return true;
 			}
 			return false;
+		}
+
+		if self.snip_overlay.is_some() {
+			if code == 0x01 {
+				self.snip_overlay = None;
+				self.dirty = true;
+				return true;
+			}
+			return false;
+		}
+
+		// PrintScreen (0xE037 or 0xE0 prefix + 0x37), Alt+PrintScreen (also SysRq 0x54), Win+PrintScreen.
+		if (extended && code == 0x37) || (self.alt_held && code == 0x54) {
+			if self.win_held {
+				self.close_start_menu();
+			}
+			let active_win_only = self.alt_held && !self.win_held;
+			self.capture_print_screen(active_win_only);
+			if self.win_held
+				&& matches!(
+					self.edition,
+					WindowsEdition::Win8
+						| WindowsEdition::Win81
+						| WindowsEdition::Win10
+						| WindowsEdition::Win11
+				)
+			{
+				self.snip_toast = Some(("Screenshot saved".to_string(), 2500.0));
+			}
+			self.dirty = true;
+			return true;
 		}
 
 		if self.ctrl_held && self.shift_held && !self.alt_held && code == 0x01 {
@@ -13882,6 +13992,31 @@ impl NativeWinWasm {
 			self.launch_app(WasmAppKind::RunDialog);
 			self.dirty = true;
 			return true;
+		}
+
+		if self.win_held && self.shift_held && code == 0x1F {
+			match self.edition {
+				WindowsEdition::Win10 | WindowsEdition::Win11 => {
+					self.open_screen_snip_overlay();
+					self.dirty = true;
+					return true;
+				}
+				WindowsEdition::WinVista
+				| WindowsEdition::Win7
+				| WindowsEdition::Win8
+				| WindowsEdition::Win81 => {
+					self.close_start_menu();
+					self.close_search_flyout();
+					self.task_view_open = false;
+					self.context_menu = None;
+					self.launch_snipping_tool();
+					self.dirty = true;
+					return true;
+				}
+				_ => {
+					return false;
+				}
+			}
 		}
 
 		if self.win_held && code == 0x1F {
@@ -15745,6 +15880,13 @@ impl NativeWinWasm {
 				let prev_vis = self.rename_editor.session().map(|s| s.caret_visible);
 				self.rename_editor.tick(dt_ms as u32);
 				if self.rename_editor.session().map(|s| s.caret_visible) != prev_vis {
+					self.dirty = true;
+				}
+			}
+			if let Some((_, ref mut rem_ms)) = self.snip_toast {
+				*rem_ms -= dt_ms;
+				if *rem_ms <= 0.0 {
+					self.snip_toast = None;
 					self.dirty = true;
 				}
 			}
@@ -18246,25 +18388,374 @@ impl NativeWinWasm {
 		// Live taskbar hover thumbnail preview popup for Vista/7/8/8.1/10/11.
 		self.draw_taskbar_hover_preview();
 
-		// Tooltip overlay: ONLY rendered after 650ms TTDT_INITIAL hover delay and before autopop,
-		// and suppressed while a live taskbar thumbnail preview popup is active.
-		if !self
-			.active_preview_layout
-			.as_ref()
-			.is_some_and(|l| l.visible && l.style.has_thumbnails())
-			&& self.tooltip_hover_target.is_some()
-			&& self.tooltip_hover_ms >= TOOLTIP_INITIAL_DELAY_MS
-			&& self.tooltip_hover_ms < TOOLTIP_INITIAL_DELAY_MS + TOOLTIP_AUTOPOP_MS
-		{
-			if let Some((id, label, anchor)) = self.hover_tooltip_at(self.pointer_x, self.pointer_y) {
-				if Some(id) == self.tooltip_hover_target {
-					draw_tooltip(&mut self.framebuffer, anchor, &label, self.edition);
+		if self.snip_overlay.is_some() {
+			self.draw_snip_overlay();
+		} else {
+			self.draw_snip_toast();
+			// Tooltip overlay: ONLY rendered after 650ms TTDT_INITIAL hover delay and before autopop,
+			// and suppressed while a live taskbar thumbnail preview popup is active.
+			if !self
+				.active_preview_layout
+				.as_ref()
+				.is_some_and(|l| l.visible && l.style.has_thumbnails())
+				&& self.tooltip_hover_target.is_some()
+				&& self.tooltip_hover_ms >= TOOLTIP_INITIAL_DELAY_MS
+				&& self.tooltip_hover_ms < TOOLTIP_INITIAL_DELAY_MS + TOOLTIP_AUTOPOP_MS
+			{
+				if let Some((id, label, anchor)) = self.hover_tooltip_at(self.pointer_x, self.pointer_y) {
+					if Some(id) == self.tooltip_hover_target {
+						draw_tooltip(&mut self.framebuffer, anchor, &label, self.edition);
+					}
 				}
 			}
 		}
 
 		self.frame_count += 1;
 		self.dirty = false;
+	}
+
+	#[allow(dead_code)]
+	pub fn last_screenshot_rgba(&self) -> Option<(u32, u32, &[u8])> {
+		self.last_screenshot_rgba
+			.as_ref()
+			.map(|(w, h, buf)| (*w, *h, buf.as_slice()))
+	}
+
+	fn snip_toolbar_layout(&self) -> (Rect, Rect, Rect, Rect, Rect) {
+		let bar_w = 320;
+		let bar_h = 38;
+		let bar_x = ((self.width as i32) - bar_w).max(0) / 2;
+		let bar_y = 14;
+		let bar_r = Rect::new(bar_x, bar_y, bar_w, bar_h);
+		let btn_y = bar_y + 5;
+		let btn_h = bar_h - 10;
+		let rect_btn = Rect::new(bar_x + 8, btn_y, 94, btn_h);
+		let win_btn = Rect::new(rect_btn.x + rect_btn.w + 6, btn_y, 72, btn_h);
+		let full_btn = Rect::new(win_btn.x + win_btn.w + 6, btn_y, 84, btn_h);
+		let close_btn = Rect::new(full_btn.x + full_btn.w + 6, btn_y, 36, btn_h);
+		(bar_r, rect_btn, win_btn, full_btn, close_btn)
+	}
+
+	fn capture_current_desktop_rgba(&mut self) -> (u32, u32, Vec<u8>) {
+		let saved_overlay = self.snip_overlay.take();
+		let saved_toast = self.snip_toast.take();
+		self.render_internal();
+		let captured = (
+			self.framebuffer.width,
+			self.framebuffer.height,
+			self.framebuffer.pixels.clone(),
+		);
+		self.snip_overlay = saved_overlay;
+		self.snip_toast = saved_toast;
+		captured
+	}
+
+	fn launch_snipping_tool(&mut self) {
+		let ed_id = self.edition_id();
+		let _ = self.session.launch("SnippingTool.exe");
+		let wid = self.open_app_window_internal(WasmAppKind::ControlPanel, false);
+		if let Some(win) = self.windows.iter_mut().find(|w| w.id == wid) {
+			win.title = "Snipping Tool".to_string();
+			win.exe = "SnippingTool.exe".to_string();
+			win.resizable = true;
+			win.pure_recomp_window = true;
+			win.vab_bundle_id = vab_bundle_id_for("SnippingTool.exe", ed_id);
+			win.recomp_app = Some(Rc::new(RefCell::new(
+				RecompAppInstance::open(RecompAppId::SnippingTool, ed_id),
+			)));
+		}
+		self.emit_exe_open_event(wid);
+	}
+
+	fn open_screen_snip_overlay(&mut self) {
+		self.alt_tab_state = None;
+		self.open_menubar = None;
+		self.context_menu = None;
+		self.active_flyout = TrayFlyout::None;
+		self.network_flyout.open = false;
+		self.profile_menu.close_menu();
+		self.task_view_open = false;
+		self.close_search_flyout();
+		self.close_start_menu();
+		self.close_snap_layouts();
+		let (fw, fh, frozen_rgba) = self.capture_current_desktop_rgba();
+		self.snip_overlay = Some(ScreenSnipOverlay {
+			mode: SnipMode::Rectangular,
+			dragging: false,
+			start_x: 0,
+			start_y: 0,
+			curr_x: 0,
+			curr_y: 0,
+			frozen_w: fw,
+			frozen_h: fh,
+			frozen_rgba,
+		});
+	}
+
+	fn finish_snip_capture(&mut self, captured: (u32, u32, Vec<u8>)) {
+		self.last_screenshot_rgba = Some(captured);
+		self.snip_overlay = None;
+		self.snip_toast = Some(("Snip saved to clipboard".to_string(), 3500.0));
+		self.launch_snipping_tool();
+		self.dirty = true;
+	}
+
+	fn capture_print_screen(&mut self, active_window_only: bool) {
+		let (fw, fh, rgba) = self.capture_current_desktop_rgba();
+		if active_window_only {
+			let target_bounds = self
+				.active_win_id
+				.and_then(|aid| self.windows.iter().find(|w| w.id == aid && !w.minimized))
+				.or_else(|| self.windows.iter().rev().find(|w| !w.minimized))
+				.map(|w| self.effective_bounds(w));
+			if let Some(bounds) = target_bounds {
+				if let Some(cropped) = crop_rgba32(&rgba, fw, fh, bounds) {
+					self.last_screenshot_rgba = Some(cropped);
+					return;
+				}
+			}
+		}
+		self.last_screenshot_rgba = Some((fw, fh, rgba));
+	}
+
+	fn handle_snip_overlay_mouse(&mut self, mx: i32, my: i32, buttons: u8, prev_buttons: u8) -> bool {
+		let left_now = (buttons & 1) != 0;
+		let left_prev = (prev_buttons & 1) != 0;
+		let (bar_r, rect_btn, win_btn, full_btn, close_btn) = self.snip_toolbar_layout();
+
+		if left_now && !left_prev {
+			if rect_contains(close_btn, mx, my) {
+				self.snip_overlay = None;
+				self.dirty = true;
+				return true;
+			}
+			if rect_contains(full_btn, mx, my) {
+				if let Some(ov) = self.snip_overlay.take() {
+					self.finish_snip_capture((ov.frozen_w, ov.frozen_h, ov.frozen_rgba));
+				}
+				return true;
+			}
+			if rect_contains(rect_btn, mx, my) {
+				if let Some(ov) = self.snip_overlay.as_mut() {
+					ov.mode = SnipMode::Rectangular;
+					ov.dragging = false;
+				}
+				self.dirty = true;
+				return true;
+			}
+			if rect_contains(win_btn, mx, my) {
+				if let Some(ov) = self.snip_overlay.as_mut() {
+					ov.mode = SnipMode::Window;
+					ov.dragging = false;
+				}
+				self.dirty = true;
+				return true;
+			}
+			if rect_contains(bar_r, mx, my) {
+				return false;
+			}
+			let mode = self.snip_overlay.as_ref().map(|o| o.mode);
+			match mode {
+				Some(SnipMode::Window) => {
+					let target_bounds = self
+						.windows
+						.iter()
+						.rev()
+						.find(|w| !w.minimized && rect_contains(self.effective_bounds(w), mx, my))
+						.map(|w| self.effective_bounds(w));
+					if let Some(ov) = self.snip_overlay.take() {
+						let captured = target_bounds
+							.and_then(|b| crop_rgba32(&ov.frozen_rgba, ov.frozen_w, ov.frozen_h, b))
+							.unwrap_or((ov.frozen_w, ov.frozen_h, ov.frozen_rgba));
+						self.finish_snip_capture(captured);
+					}
+					return true;
+				}
+				Some(SnipMode::Rectangular) => {
+					if let Some(ov) = self.snip_overlay.as_mut() {
+						ov.dragging = true;
+						ov.start_x = mx;
+						ov.start_y = my;
+						ov.curr_x = mx;
+						ov.curr_y = my;
+					}
+					self.dirty = true;
+					return true;
+				}
+				None => return false,
+			}
+		}
+
+		if left_now {
+			if let Some(ov) = self.snip_overlay.as_mut() {
+				if ov.dragging {
+					ov.curr_x = mx;
+					ov.curr_y = my;
+					self.dirty = true;
+					return true;
+				}
+			}
+			return false;
+		}
+
+		if !left_now && left_prev {
+			let mut completed: Option<(u32, u32, Vec<u8>)> = None;
+			if let Some(ov) = self.snip_overlay.as_mut() {
+				if ov.dragging {
+					ov.curr_x = mx;
+					ov.curr_y = my;
+					if let Some(sel) = ov.selection_rect() {
+						completed = crop_rgba32(&ov.frozen_rgba, ov.frozen_w, ov.frozen_h, sel);
+					}
+					ov.dragging = false;
+				}
+			}
+			if let Some(captured) = completed {
+				self.finish_snip_capture(captured);
+				return true;
+			}
+			self.dirty = true;
+			return true;
+		}
+
+		self.dirty = true;
+		true
+	}
+
+	fn draw_snip_overlay(&mut self) {
+		let Some(ov) = self.snip_overlay.clone() else {
+			return;
+		};
+		if ov.frozen_w == self.framebuffer.width
+			&& ov.frozen_h == self.framebuffer.height
+			&& ov.frozen_rgba.len() == self.framebuffer.pixels.len()
+		{
+			self.framebuffer.pixels.copy_from_slice(&ov.frozen_rgba);
+		}
+		let sw = self.framebuffer.width as i32;
+		let sh = self.framebuffer.height as i32;
+		let (bar_r, rect_btn, win_btn, full_btn, close_btn) = self.snip_toolbar_layout();
+
+		let cutout = match ov.mode {
+			SnipMode::Rectangular => ov.selection_rect(),
+			SnipMode::Window => {
+				if rect_contains(bar_r, self.pointer_x, self.pointer_y) {
+					None
+				} else {
+					self.windows
+						.iter()
+						.rev()
+						.find(|w| !w.minimized && rect_contains(self.effective_bounds(w), self.pointer_x, self.pointer_y))
+						.map(|w| self.effective_bounds(w))
+				}
+			}
+		};
+
+		// ~45% dark scrim (115 / 255 = 45.1%) outside the active selection cutout.
+		let scrim = Rgba8::new(0x00, 0x00, 0x00, 115);
+		if let Some(sel) = cutout {
+			let x0 = sel.x.clamp(0, sw);
+			let y0 = sel.y.clamp(0, sh);
+			let x1 = (sel.x + sel.w).clamp(0, sw);
+			let y1 = (sel.y + sel.h).clamp(0, sh);
+			if y0 > 0 {
+				blend_fill_rect(&mut self.framebuffer, Rect::new(0, 0, sw, y0), scrim);
+			}
+			if y1 < sh {
+				blend_fill_rect(&mut self.framebuffer, Rect::new(0, y1, sw, sh - y1), scrim);
+			}
+			if x0 > 0 && y1 > y0 {
+				blend_fill_rect(&mut self.framebuffer, Rect::new(0, y0, x0, y1 - y0), scrim);
+			}
+			if x1 < sw && y1 > y0 {
+				blend_fill_rect(&mut self.framebuffer, Rect::new(x1, y0, sw - x1, y1 - y0), scrim);
+			}
+			if x1 > x0 && y1 > y0 {
+				draw_rect_outline(
+					&mut self.framebuffer,
+					Rect::new(x0, y0, x1 - x0, y1 - y0),
+					Rgba8::new(255, 255, 255, 255),
+				);
+			}
+		} else {
+			blend_fill_rect(&mut self.framebuffer, Rect::new(0, 0, sw, sh), scrim);
+		}
+
+		// Top-center rounded pill toolbar.
+		blend_rounded_rect(
+			&mut self.framebuffer,
+			bar_r,
+			10,
+			Rgba8::new(0x20, 0x20, 0x20, 0xEC),
+			Rgba8::new(0x5A, 0x5A, 0x5A, 0xFF),
+		);
+
+		let accent = if self.edition == WindowsEdition::Win11 {
+			Rgba8::new(0x00, 0x67, 0xC0, 0xFF)
+		} else {
+			Rgba8::new(0x00, 0x78, 0xD7, 0xFF)
+		};
+		let buttons = [
+			(rect_btn, "Rectangular", ov.mode == SnipMode::Rectangular, false),
+			(win_btn, "Window", ov.mode == SnipMode::Window, false),
+			(full_btn, "Fullscreen", false, false),
+			(close_btn, "X", false, true),
+		];
+		for (br, label, active, is_close) in buttons {
+			let hovered = rect_contains(br, self.pointer_x, self.pointer_y);
+			let bg = if active {
+				accent
+			} else if hovered {
+				if is_close {
+					Rgba8::new(0xC4, 0x2B, 0x1C, 0xFF)
+				} else {
+					Rgba8::new(0x38, 0x38, 0x38, 0xFF)
+				}
+			} else {
+				Rgba8::new(0x2B, 0x2B, 0x2B, 0xD8)
+			};
+			blend_rounded_rect(&mut self.framebuffer, br, 6, bg, bg);
+			let lw = measure_text(label);
+			let tx = br.x + ((br.w - lw) / 2).max(4);
+			let ty = br.y + ((br.h - 12) / 2).max(4);
+			if is_close || active {
+				draw_text_bold(&mut self.framebuffer, tx, ty, label, Rgba8::new(0xF8, 0xF8, 0xF8, 0xFF));
+			} else {
+				draw_text(&mut self.framebuffer, tx, ty, label, Rgba8::new(0xF8, 0xF8, 0xF8, 0xFF));
+			}
+		}
+	}
+
+	fn draw_snip_toast(&mut self) {
+		let Some((msg, _)) = self.snip_toast.as_ref().map(|(m, t)| (m.clone(), *t)) else {
+			return;
+		};
+		let tb_h = taskbar_height_for(self.edition);
+		let tw = 244;
+		let th = 44;
+		let tx = (self.width as i32 - tw - 16).max(8);
+		let ty = (self.height as i32 - tb_h - th - 12).max(8);
+		let tr = Rect::new(tx, ty, tw, th);
+		blend_rounded_rect(
+			&mut self.framebuffer,
+			tr,
+			6,
+			Rgba8::new(0x1F, 0x22, 0x28, 0xEC),
+			Rgba8::new(0x4E, 0x56, 0x64, 0xFF),
+		);
+		let accent = if self.edition == WindowsEdition::Win11 {
+			Rgba8::new(0x00, 0x67, 0xC0, 0xFF)
+		} else {
+			Rgba8::new(0x00, 0x78, 0xD7, 0xFF)
+		};
+		self.framebuffer.fill_rect(Rect::new(tx + 6, ty + 8, 4, th - 16), accent);
+		draw_text(
+			&mut self.framebuffer,
+			tx + 18,
+			ty + ((th - 12) / 2).max(6),
+			&msg,
+			Rgba8::new(0xF5, 0xF7, 0xFA, 0xFF),
+		);
 	}
 
 	fn draw_alt_tab_overlay(&mut self, st: &AltTabState) {
@@ -32577,5 +33068,128 @@ mod tests {
 			host.desktop_icons.iter().all(|ic| !ic.selected),
 			"launching app via double-click must clear desktop icon selection"
 		);
+	}
+
+	#[test]
+	fn screen_snip_and_print_screen_capture() {
+		// 1. Win11: Win+Shift+S opens dimmed Screen Snip overlay; Escape cancels without capturing;
+		//    dragging a crop rectangle captures exact cropped RGBA32 into last_screenshot_rgba,
+		//    closes overlay, and launches Snipping Tool.
+		let mut host = NativeWinWasm::new(WindowsEdition::Win11, 640, 420);
+		host.render_internal();
+		let base_pixels = host.framebuffer.pixels.clone();
+		assert!(host.snip_overlay.is_none());
+		assert!(host.last_screenshot_rgba().is_none());
+
+		// Trigger Win+Shift+S.
+		host.handle_key(0xE05B, true);
+		host.handle_key(0x2A, true);
+		host.handle_key(0x1F, true);
+		host.handle_key(0x1F, false);
+		host.handle_key(0x2A, false);
+		host.handle_key(0xE05B, false);
+		assert!(host.snip_overlay.is_some(), "Win11 Win+Shift+S must open Screen Snip overlay");
+
+		host.render_internal();
+		let sample_off = (240 * 640 + 320) * 4;
+		let base_luma = base_pixels[sample_off] as u32
+			+ base_pixels[sample_off + 1] as u32
+			+ base_pixels[sample_off + 2] as u32;
+		let dim_luma = host.framebuffer.pixels[sample_off] as u32
+			+ host.framebuffer.pixels[sample_off + 1] as u32
+			+ host.framebuffer.pixels[sample_off + 2] as u32;
+		assert!(
+			dim_luma < base_luma,
+			"Screen Snip overlay must dim desktop pixels (base={base_luma}, dim={dim_luma})"
+		);
+
+		// Escape cancels cleanly without capturing.
+		host.handle_key(0x01, true);
+		host.handle_key(0x01, false);
+		assert!(host.snip_overlay.is_none(), "Escape must dismiss Screen Snip overlay");
+		assert!(host.last_screenshot_rgba().is_none(), "Escape must not capture screenshot");
+
+		// Re-open Win+Shift+S and drag a 120x80 rectangle from (100, 120) to (220, 200).
+		host.handle_key(0xE05B, true);
+		host.handle_key(0x2A, true);
+		host.handle_key(0x1F, true);
+		host.handle_key(0x1F, false);
+		host.handle_key(0x2A, false);
+		host.handle_key(0xE05B, false);
+		assert!(host.snip_overlay.is_some());
+
+		host.handle_mouse(100, 120, 1);
+		host.handle_mouse(220, 200, 1);
+		host.render_internal();
+		// Pixel inside dragged rect (160, 160) must be undimmed (matches base_pixels).
+		let inside_off = (160 * 640 + 160) * 4;
+		assert_eq!(
+			&host.framebuffer.pixels[inside_off..inside_off + 4],
+			&base_pixels[inside_off..inside_off + 4],
+			"pixels inside dragged snip rect must remain undimmed"
+		);
+
+		// Release to capture.
+		host.handle_mouse(220, 200, 0);
+		assert!(host.snip_overlay.is_none(), "releasing drag must close Screen Snip overlay");
+		let (cw, ch, buf) = host
+			.last_screenshot_rgba()
+			.expect("releasing drag must populate last_screenshot_rgba");
+		assert_eq!((cw, ch), (120, 80));
+		assert_eq!(buf.len(), (120 * 80 * 4) as usize);
+		assert!(buf.iter().any(|&b| b != 0), "captured RGBA32 must be non-empty");
+		assert!(
+			host.windows.iter().any(|w| w.title == "Snipping Tool"),
+			"completing snip must launch Snipping Tool"
+		);
+
+		// 2. Win7: Win+Shift+S launches Snipping Tool directly without modern scrim overlay.
+		let mut win7 = NativeWinWasm::new(WindowsEdition::Win7, 640, 420);
+		win7.handle_key(0xE05B, true);
+		win7.handle_key(0x2A, true);
+		win7.handle_key(0x1F, true);
+		win7.handle_key(0x1F, false);
+		win7.handle_key(0x2A, false);
+		win7.handle_key(0xE05B, false);
+		assert!(win7.snip_overlay.is_none(), "Win7 must not open Win10/11 scrim overlay");
+		assert!(
+			win7.windows.iter().any(|w| w.title == "Snipping Tool"),
+			"Win7 Win+Shift+S must launch Snipping Tool directly"
+		);
+
+		// 3. WinXP: Win+Shift+S must NOT open modern overlay or Snipping Tool.
+		let mut xp = NativeWinWasm::new(WindowsEdition::WinXp, 640, 420);
+		xp.handle_key(0xE05B, true);
+		xp.handle_key(0x2A, true);
+		xp.handle_key(0x1F, true);
+		xp.handle_key(0x1F, false);
+		xp.handle_key(0x2A, false);
+		xp.handle_key(0xE05B, false);
+		assert!(xp.snip_overlay.is_none(), "WinXP must not open modern Screen Snip overlay");
+		assert!(xp.windows.is_empty(), "WinXP Win+Shift+S must stay historically accurate");
+
+		// 4. PrintScreen (0xE037) captures desktop framebuffer, and Alt+PrintScreen captures active window.
+		let mut ps = NativeWinWasm::new(WindowsEdition::Win10, 640, 420);
+		ps.handle_key(0xE037, true);
+		ps.handle_key(0xE037, false);
+		let (pw, ph, pbuf) = ps
+			.last_screenshot_rgba()
+			.expect("PrintScreen must capture desktop framebuffer");
+		assert_eq!((pw, ph), (640, 420));
+		assert_eq!(pbuf.len(), (640 * 420 * 4) as usize);
+
+		// Open a window and trigger Alt+PrintScreen -> captures active window dimensions.
+		ps.launch_app(WasmAppKind::Notepad);
+		let win_bounds = ps.effective_bounds(ps.windows.last().unwrap());
+		ps.handle_key(0x38, true);
+		ps.handle_key(0xE037, true);
+		ps.handle_key(0xE037, false);
+		ps.handle_key(0x38, false);
+		let (aw, ah, abuf) = ps
+			.last_screenshot_rgba()
+			.expect("Alt+PrintScreen must capture active window");
+		assert_eq!(aw as i32, win_bounds.w.min(640 - win_bounds.x.max(0)));
+		assert_eq!(ah as i32, win_bounds.h.min(420 - win_bounds.y.max(0)));
+		assert_eq!(abuf.len(), (aw as usize) * (ah as usize) * 4);
 	}
 }

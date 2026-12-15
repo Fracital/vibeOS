@@ -225,6 +225,9 @@ const REPRESENTATIVE_APPS = [
 	{ id: 'sol', cmd: 'sol.exe', label: 'Solitaire' },
 	{ id: 'osk', cmd: 'osk.exe', label: 'On-Screen Keyboard' },
 	{ id: 'winver', cmd: 'winver.exe', label: 'About Windows' },
+	{ id: 'freecell', cmd: 'freecell.exe', label: 'FreeCell' },
+	{ id: 'dxdiag', cmd: 'dxdiag.exe', label: 'DirectX Diagnostic Tool' },
+	{ id: 'sndvol32', cmd: 'sndvol32.exe', label: 'Volume Control' },
 ];
 
 const APP_CAPTURE_DEFAULT_W = 1024;

@@ -81,6 +81,7 @@ pub const WM_NOTIFY: u32 = 0x004E;
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_MOUSEWHEEL: u32 = 0x020A;
 
 pub const CBN_SELCHANGE: u32 = 0x0001;
@@ -2604,7 +2605,20 @@ impl PhotoViewerRecomp {
             }
             WM_KEYDOWN => {
                 let vk = (wparam & 0xFFFF) as u16;
-                self.translate_accelerator(FVIRTKEY, vk).is_some()
+                if self.translate_accelerator(FVIRTKEY, vk).is_some() {
+                    return true;
+                }
+                match vk {
+                    0xBB | 0x6B => self.zoom_in(),        // VK_OEM_PLUS / VK_ADD
+                    0xBD | 0x6D => self.zoom_out(),       // VK_OEM_MINUS / VK_SUBTRACT
+                    0x52 => self.rotate_clockwise(),      // 'R'
+                    _ => false,
+                }
+            }
+            WM_LBUTTONDOWN => {
+                let px = (lparam & 0xFFFF) as i16 as i32;
+                let py = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.handle_lbutton_down(px, py)
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wparam >> 16) as u16) as i16;
@@ -2629,6 +2643,76 @@ impl PhotoViewerRecomp {
             }
             _ => false,
         }
+    }
+
+    fn handle_lbutton_down(&mut self, px: i32, py: i32) -> bool {
+        if let Some(dlg) = &self.active_dialog {
+            let win_w = self.main_window.client_size.w.max(320);
+            let win_h = self.main_window.client_size.h.max(240);
+            let dlg_w = dlg.client_size.w.max(96).min(win_w);
+            let dlg_h = dlg.client_size.h.max(96).min(win_h);
+            let title_h = 24;
+            let total_h = (dlg_h + title_h).min(win_h);
+            let ox = (win_w - dlg_w) / 2;
+            let oy = (win_h - total_h) / 2 + title_h;
+            let lx = px - ox;
+            let ly = py - oy;
+            let hit = dlg
+                .children
+                .iter()
+                .rev()
+                .find(|c| {
+                    c.visible
+                        && c.enabled
+                        && lx >= c.rect.x
+                        && ly >= c.rect.y
+                        && lx < c.rect.x + c.rect.w
+                        && ly < c.rect.y + c.rect.h
+                })
+                .map(|c| c.control_id);
+            if let Some(ctrl_id) = hit {
+                return self.dialog_command(ctrl_id);
+            }
+            return false;
+        }
+
+        let hit = self
+            .main_window
+            .children
+            .iter()
+            .rev()
+            .find(|c| {
+                c.visible
+                    && c.enabled
+                    && matches!(
+                        c.control_id,
+                        IDC_CMD_FILE
+                            | IDC_CMD_PRINT
+                            | IDC_CMD_EMAIL
+                            | IDC_CMD_BURN
+                            | IDC_CMD_OPEN
+                            | IDC_BTN_ZOOM
+                            | IDC_BTN_ACTUAL_SIZE
+                            | IDC_BTN_PREV
+                            | IDC_BTN_SLIDESHOW
+                            | IDC_BTN_NEXT
+                            | IDC_BTN_ROTATE_CCW
+                            | IDC_BTN_ROTATE_CW
+                            | IDC_BTN_DELETE
+                            | IDC_BTN_TIFF_PREV
+                            | IDC_BTN_TIFF_NEXT
+                    )
+                    && px >= c.rect.x
+                    && py >= c.rect.y
+                    && px < c.rect.x + c.rect.w
+                    && py < c.rect.y + c.rect.h
+            })
+            .map(|c| c.control_id);
+        if let Some(ctrl_id) = hit {
+            return self.main_control_or_command(ctrl_id);
+        }
+        self.active_dropdown_menu = None;
+        false
     }
 
     fn main_control_or_command(&mut self, id: u32) -> bool {
@@ -3541,16 +3625,25 @@ impl PhotoViewerRecomp {
 
         let (ew, eh) = photo.effective_dimensions();
         let zoom = self.effective_zoom_percent();
-        let scaled_w = (((ew as u64 * zoom as u64) / 100) as i32)
-            .clamp(48, (canvas.w - 24).max(48));
-        let scaled_h = (((eh as u64 * zoom as u64) / 100) as i32)
-            .clamp(48, (canvas.h - 24).max(48));
+        let avail_w = (canvas.w - 32).max(64);
+        let avail_h = (canvas.h - 32).max(64);
+        let mut fit_w = avail_w;
+        let mut fit_h = ((avail_w as i64 * eh as i64) / ew.max(1) as i64) as i32;
+        if fit_h > avail_h {
+            fit_h = avail_h;
+            fit_w = ((avail_h as i64 * ew as i64) / eh.max(1) as i64) as i32;
+        }
+        // Scale around fit-to-window size so Zoom In/Out visibly changes the preview
+        let desired_w = (((fit_w as i64) * (zoom as i64)) / 100).max(48) as i32;
+        let desired_h = (((fit_h as i64) * (zoom as i64)) / 100).max(48) as i32;
+        let draw_w = desired_w.min(canvas.w.max(48));
+        let draw_h = desired_h.min(canvas.h.max(48));
 
         let img_rect = PxRect {
-            x: canvas.x + (canvas.w - scaled_w) / 2 + self.pan_x,
-            y: canvas.y + (canvas.h - scaled_h) / 2 + self.pan_y,
-            w: scaled_w,
-            h: scaled_h,
+            x: canvas.x + (canvas.w - draw_w) / 2 + self.pan_x,
+            y: canvas.y + (canvas.h - draw_h) / 2 + self.pan_y,
+            w: draw_w,
+            h: draw_h,
         };
 
         // Subtle drop shadow
@@ -3567,34 +3660,42 @@ impl PhotoViewerRecomp {
             [0xB8, 0xC4, 0xD4, 0xFF],
         );
 
-        // Render four-band procedural preview rotated by rotation_deg
-        let half_w = (img_rect.w / 2).max(1);
-        let half_h = (img_rect.h / 2).max(1);
-        let rot_shift = ((photo.rotation_deg / 90) as usize) % 4;
-        let quads = [
-            PxRect { x: img_rect.x, y: img_rect.y, w: half_w, h: half_h },
-            PxRect {
-                x: img_rect.x + half_w,
-                y: img_rect.y,
-                w: img_rect.w - half_w,
-                h: half_h,
-            },
-            PxRect {
-                x: img_rect.x + half_w,
-                y: img_rect.y + half_h,
-                w: img_rect.w - half_w,
-                h: img_rect.h - half_h,
-            },
-            PxRect {
-                x: img_rect.x,
-                y: img_rect.y + half_h,
-                w: half_w,
-                h: img_rect.h - half_h,
-            },
-        ];
-        for (i, q) in quads.iter().enumerate() {
-            let color = photo.palette[(i + rot_shift) % 4];
-            fill_rect(buf, w, h, *q, color);
+        // Render recognizable non-invented preview for each authentic Windows 7 Sample Picture,
+        // transformed by rotation_deg and zoom magnification.
+        let x0 = img_rect.x.max(canvas.x).max(0);
+        let y0 = img_rect.y.max(canvas.y).max(0);
+        let x1 = (img_rect.x + img_rect.w)
+            .min(canvas.x + canvas.w)
+            .min(w as i32);
+        let y1 = (img_rect.y + img_rect.h)
+            .min(canvas.y + canvas.h)
+            .min(h as i32);
+        let p0 = photo.palette[0];
+        let p1 = photo.palette[1];
+        let p2 = photo.palette[2];
+        let p3 = photo.palette[3];
+        let name = photo.filename.as_str();
+        let zoom_scale = zoom.max(10) as i32;
+
+        for py in y0..y1 {
+            let ny_raw = ((py - img_rect.y) * 255) / img_rect.h.max(1);
+            let ny = 128 + ((ny_raw - 128) * 100) / zoom_scale;
+            let row = (py as usize) * w * 4;
+            for px in x0..x1 {
+                let nx_raw = ((px - img_rect.x) * 255) / img_rect.w.max(1);
+                let nx = 128 + ((nx_raw - 128) * 100) / zoom_scale;
+                let (u, v) = match photo.rotation_deg {
+                    90 => (ny, 255 - nx),
+                    180 => (255 - nx, 255 - ny),
+                    270 => (255 - ny, nx),
+                    _ => (nx, ny),
+                };
+                let uc = u.clamp(0, 255);
+                let vc = v.clamp(0, 255);
+                let rgba = sample_photo_pixel(name, uc, vc, p0, p1, p2, p3);
+                let idx = row + (px as usize) * 4;
+                buf[idx..idx + 4].copy_from_slice(&rgba);
+            }
         }
         draw_rect_outline(buf, w, h, img_rect, [0x68, 0x7A, 0x90, 0xFF]);
 
@@ -3609,6 +3710,81 @@ impl PhotoViewerRecomp {
             TextStyle::regular(11.0),
             img_rect.x + img_rect.w - 8,
         );
+    }
+}
+
+fn lerp_rgba(a: [u8; 4], b: [u8; 4], t: i32) -> [u8; 4] {
+    let tc = t.clamp(0, 255);
+    let inv = 255 - tc;
+    [
+        ((a[0] as i32 * inv + b[0] as i32 * tc) / 255) as u8,
+        ((a[1] as i32 * inv + b[1] as i32 * tc) / 255) as u8,
+        ((a[2] as i32 * inv + b[2] as i32 * tc) / 255) as u8,
+        0xFF,
+    ]
+}
+
+fn sample_photo_pixel(
+    filename: &str,
+    u: i32,
+    v: i32,
+    p0: [u8; 4],
+    p1: [u8; 4],
+    p2: [u8; 4],
+    p3: [u8; 4],
+) -> [u8; 4] {
+    if filename.contains("Desert") {
+        let ridge = 132 + ((u - 90).abs() / 5) - ((u - 190).abs() / 8);
+        if v < ridge {
+            lerp_rgba(p0, p1, v * 2)
+        } else {
+            let shadow = ((u * 3 + v * 2) % 32) * 3;
+            lerp_rgba(p2, p3, ((v - ridge) * 2 + shadow).clamp(0, 255))
+        }
+    } else if filename.contains("Lighthouse") {
+        let horizon = 165;
+        if v < horizon {
+            let in_tower = u >= 114 && u <= 142 && v >= 58 && v < horizon;
+            if in_tower {
+                if ((v - 58) / 18) % 2 == 0 {
+                    p1
+                } else {
+                    p2
+                }
+            } else {
+                lerp_rgba(p0, p1, (v * 255) / horizon)
+            }
+        } else {
+            lerp_rgba(p3, p0, ((v - horizon) * 3).clamp(0, 255))
+        }
+    } else if filename.contains("Jellyfish") {
+        let dx = u - 128;
+        let dy = v - 96;
+        let dist2 = dx * dx + dy * dy;
+        if dist2 < 2400 && v < 122 {
+            lerp_rgba(p2, p1, (dist2 * 255) / 2400)
+        } else if v >= 118 && (u - 128).abs() < 34 && ((u + v / 6) % 9) < 3 {
+            p2
+        } else {
+            lerp_rgba(p0, p3, v)
+        }
+    } else if filename.contains("Scan_MultiPage") {
+        if (24..=232).contains(&u) && (28..=228).contains(&v) && (v % 16) < 3 {
+            p2
+        } else {
+            lerp_rgba(p0, p1, v / 2)
+        }
+    } else {
+        // Floral / Wildlife composition: radial subject over smooth natural backdrop
+        let dx = u - 128;
+        let dy = v - 124;
+        let dist2 = dx * dx + dy * dy;
+        if dist2 < 3600 {
+            let petal = ((dx.abs() + dy.abs()) * 2).clamp(0, 255);
+            lerp_rgba(p1, p0, petal)
+        } else {
+            lerp_rgba(p2, p3, v)
+        }
     }
 }
 
@@ -4128,5 +4304,88 @@ mod tests {
         assert!(prop_rgba
             .chunks_exact(4)
             .any(|px| px == [0x4A, 0x7D, 0xB8, 0xFF]));
+    }
+
+    #[test]
+    fn interactive_nav_zoom_rotate_pixel_diffs_and_host_truetype_render() {
+        use std::cell::Cell;
+        use crate::ported::text_render::install_host_text_renderer;
+
+        thread_local! {
+            static DRAW_CALLS: Cell<usize> = const { Cell::new(0) };
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride: usize,
+            _x: i32,
+            _y: i32,
+            _text: &str,
+            _fg: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            DRAW_CALLS.with(|c| c.set(c.get() + 1));
+        }
+        fn mock_measure(text: &str, _style: TextStyle) -> i32 {
+            (text.len() as i32) * 7
+        }
+
+        let mut viewer = PhotoViewerRecomp::new();
+        assert!(viewer.wm_size(800, 600));
+        let frame0 = viewer.render_rgba32(800, 600);
+
+        let click_btn = |v: &mut PhotoViewerRecomp, ctrl_id: u32| -> bool {
+            let rect = v
+                .main_window
+                .children
+                .iter()
+                .find(|c| c.control_id == ctrl_id)
+                .unwrap()
+                .rect;
+            let cx = (rect.x + rect.w / 2) as u32;
+            let cy = (rect.y + rect.h / 2) as u32;
+            v.dispatch_message(WM_LBUTTONDOWN, 1, (cy << 16) | (cx & 0xFFFF))
+        };
+
+        // Next / Previous image navigation via mouse click
+        assert!(click_btn(&mut viewer, IDC_BTN_NEXT));
+        assert_eq!(viewer.current_index, 1);
+        assert_eq!(viewer.current_photo().unwrap().filename, "Desert.jpg");
+        let frame_desert = viewer.render_rgba32(800, 600);
+        assert_ne!(frame0, frame_desert);
+
+        assert!(click_btn(&mut viewer, IDC_BTN_PREV));
+        assert_eq!(viewer.current_index, 0);
+        assert_eq!(viewer.current_photo().unwrap().filename, "Chrysanthemum.jpg");
+
+        // Zoom In / Out via keyboard and mouse wheel
+        let zoom_before = viewer.effective_zoom_percent();
+        assert!(viewer.dispatch_message(WM_KEYDOWN, 0xBB, 0));
+        let zoom_in_val = viewer.effective_zoom_percent();
+        assert!(zoom_in_val > zoom_before);
+        let frame_zoomed_in = viewer.render_rgba32(800, 600);
+        assert_ne!(frame0, frame_zoomed_in);
+
+        assert!(viewer.dispatch_message(WM_KEYDOWN, 0xBD, 0));
+        assert!(viewer.effective_zoom_percent() < zoom_in_val);
+
+        // Rotate 90 degrees CW via mouse click -> distinct pixel diff
+        assert!(click_btn(&mut viewer, IDC_BTN_ROTATE_CW));
+        assert_eq!(viewer.current_photo().unwrap().rotation_deg, 90);
+        let frame_rot90 = viewer.render_rgba32(800, 600);
+        assert_ne!(frame0, frame_rot90);
+
+        // Rotate 90 degrees CCW back to 0
+        assert!(click_btn(&mut viewer, IDC_BTN_ROTATE_CCW));
+        assert_eq!(viewer.current_photo().unwrap().rotation_deg, 0);
+
+        // Verify host TrueType text renderer is invoked
+        DRAW_CALLS.with(|c| c.set(0));
+        let _guard = install_host_text_renderer(mock_draw, mock_measure);
+        let _ = viewer.render_rgba32(800, 600);
+        assert!(
+            DRAW_CALLS.with(|c| c.get()) > 0,
+            "PhotoViewerRecomp::render_rgba32 must invoke host TrueType text renderer"
+        );
     }
 }

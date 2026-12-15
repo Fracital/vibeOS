@@ -2805,4 +2805,98 @@ mod tests {
         let light_frame = app.render_rgba32_sized(640, 480);
         assert_ne!(dark_frame, light_frame);
     }
+
+    #[test]
+    fn interactive_new_delete_typing_color_swatches_and_host_truetype_render() {
+        use std::cell::Cell;
+        use crate::ported::text_render::install_host_text_renderer;
+
+        thread_local! {
+            static DRAW_CALLS: Cell<usize> = const { Cell::new(0) };
+            static MEASURE_CALLS: Cell<usize> = const { Cell::new(0) };
+        }
+        fn mock_draw(
+            _buf: &mut [u8],
+            _stride: usize,
+            _x: i32,
+            _y: i32,
+            _text: &str,
+            _fg: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            DRAW_CALLS.with(|c| c.set(c.get() + 1));
+        }
+        fn mock_measure(text: &str, _style: TextStyle) -> i32 {
+            MEASURE_CALLS.with(|c| c.set(c.get() + 1));
+            (text.len() as i32) * 7
+        }
+
+        let mut app = Win11StickyNotesUwpRecomp::new();
+        assert_eq!(app.wndproc(UWP_WM_SIZE, 0, (600 << 16) | 880), 0);
+        let initial_count = app.notes.len();
+
+        let click_control = |app: &mut Win11StickyNotesUwpRecomp, ctrl_id: u32| -> bool {
+            let layout = app.compute_layout();
+            let Some(hit) = layout.hits.iter().find(|h| h.control_id == ctrl_id) else {
+                return false;
+            };
+            let cx = hit.rect.x + (hit.rect.w / 2).max(1);
+            let cy = hit.rect.y + (hit.rect.h / 2).max(1);
+            app.wndproc(
+                UWP_WM_LBUTTONDOWN,
+                0,
+                ((cy as i64) << 16) | ((cx as i64) & 0xFFFF),
+            ) == 0
+        };
+
+        // Click '+' new note button
+        assert!(click_control(&mut app, IDC_NOTE_NEW));
+        assert_eq!(app.notes.len(), initial_count + 1);
+        let before_typing = app.render_rgba32_sized(880, 600);
+
+        // Live text typing via WM_CHAR + WM_KEYDOWN
+        for ch in "Buy milk".chars() {
+            assert_eq!(app.wndproc(UWP_WM_CHAR, ch as u64, 0), 0);
+        }
+        assert_eq!(app.active_note().unwrap().lines[0].text, "Buy milk");
+        let after_typing = app.render_rgba32_sized(880, 600);
+        assert_ne!(before_typing, after_typing);
+
+        // Switch through Yellow, Green, Pink, Blue, Purple swatches via mouse click
+        let target_colors = [
+            NoteColor::Yellow,
+            NoteColor::Green,
+            NoteColor::Pink,
+            NoteColor::Blue,
+            NoteColor::Purple,
+        ];
+        let mut swatch_frames = Vec::new();
+        for col in target_colors {
+            assert!(click_control(&mut app, IDC_NOTE_MENU));
+            assert!(app.menu_open);
+            assert!(click_control(&mut app, IDC_COLOR_PICK_BASE + col as u32));
+            assert!(!app.menu_open);
+            assert_eq!(app.active_note().unwrap().color, col);
+            let frame = app.render_rgba32_sized(880, 600);
+            assert!(!swatch_frames.contains(&frame));
+            swatch_frames.push(frame);
+        }
+
+        // Click card 'x' delete button and confirm deletion
+        let count_before_del = app.notes.len();
+        assert!(click_control(&mut app, IDC_NOTE_CARD_DELETE_BASE));
+        assert!(app.delete_confirm_open);
+        assert!(click_control(&mut app, IDC_DEL_CONFIRM_YES));
+        assert!(!app.delete_confirm_open);
+        assert_eq!(app.notes.len(), count_before_del - 1);
+
+        // Verify host TrueType text renderer is invoked during render_rgba32_sized
+        DRAW_CALLS.with(|c| c.set(0));
+        MEASURE_CALLS.with(|c| c.set(0));
+        let _guard = install_host_text_renderer(mock_draw, mock_measure);
+        let _ = app.render_rgba32_sized(880, 600);
+        assert!(DRAW_CALLS.with(|c| c.get()) > 0);
+        assert!(MEASURE_CALLS.with(|c| c.get()) > 0);
+    }
 }
