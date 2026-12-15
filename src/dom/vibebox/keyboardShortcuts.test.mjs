@@ -40,7 +40,7 @@ globalThis.window ??= globalThis;
 globalThis.document ??= { createElement: () => ({}), addEventListener: () => {}, removeEventListener: () => {} };
 
 import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts.ts';
-const { winMetaShortcutScancode } = await import('./vibeRustEngine.ts');
+const { winMetaShortcutScancode, ctrlShiftEscShortcutScancode } = await import('./vibeRustEngine.ts');
 
 function makeKeyEvent(overrides) {
 	let prevented = false;
@@ -293,13 +293,14 @@ test('Alt+Space, Alt+Tab, F2, and F5 emit clean PS/2 Set-1 scancodes with preven
 	assert.equal(tracker.hasHeldKeys(), false);
 });
 
-test('winMetaShortcutScancode forwards Win+Tab, Win+D, Win+L, Win+M, Win+X, and Win+Arrow PS/2 Set-1 sequences', () => {
+test('winMetaShortcutScancode forwards Win+Tab, Win+D, Win+L, Win+M, Win+X, Win+I, and Win+Arrow PS/2 Set-1 sequences', () => {
 	const expected = [
 		['Tab', 'Tab', [0xe0, 0x5b, 0x0f, 0x8f, 0xe0, 0xdb]],
 		['KeyD', 'd', [0xe0, 0x5b, 0x20, 0xa0, 0xe0, 0xdb]],
 		['KeyL', 'l', [0xe0, 0x5b, 0x26, 0xa6, 0xe0, 0xdb]],
 		['KeyM', 'm', [0xe0, 0x5b, 0x32, 0xb2, 0xe0, 0xdb]],
 		['KeyX', 'x', [0xe0, 0x5b, 0x2d, 0xad, 0xe0, 0xdb]],
+		['KeyI', 'i', [0xe0, 0x5b, 0x17, 0x97, 0xe0, 0xdb]],
 		['ArrowLeft', 'ArrowLeft', [0xe0, 0x5b, 0xe0, 0x4b, 0xe0, 0xcb, 0xe0, 0xdb]],
 		['ArrowRight', 'ArrowRight', [0xe0, 0x5b, 0xe0, 0x4d, 0xe0, 0xcd, 0xe0, 0xdb]],
 		['ArrowUp', 'ArrowUp', [0xe0, 0x5b, 0xe0, 0x48, 0xe0, 0xc8, 0xe0, 0xdb]],
@@ -317,4 +318,21 @@ test('winMetaShortcutScancode forwards Win+Tab, Win+D, Win+L, Win+M, Win+X, and 
 	}
 
 	assert.equal(winMetaShortcutScancode(makeKeyEvent({ code: 'KeyQ', key: 'q', metaKey: true }).ev), null);
+});
+
+test('ctrlShiftEscShortcutScancode forwards Ctrl+Shift+Escape PS/2 Set-1 sequence only for exact modifier combination', () => {
+	const match = makeKeyEvent({ code: 'Escape', key: 'Escape', ctrlKey: true, shiftKey: true });
+	assert.deepEqual(ctrlShiftEscShortcutScancode(match.ev), [0x1d, 0x2a, 0x01, 0x81, 0xaa, 0x9d]);
+
+	assert.equal(ctrlShiftEscShortcutScancode(makeKeyEvent({ code: 'Escape', key: 'Escape', ctrlKey: true }).ev), null);
+	assert.equal(ctrlShiftEscShortcutScancode(makeKeyEvent({ code: 'Escape', key: 'Escape', shiftKey: true }).ev), null);
+	assert.equal(
+		ctrlShiftEscShortcutScancode(makeKeyEvent({ code: 'Escape', key: 'Escape', ctrlKey: true, shiftKey: true, altKey: true }).ev),
+		null
+	);
+	assert.equal(
+		ctrlShiftEscShortcutScancode(makeKeyEvent({ code: 'Escape', key: 'Escape', ctrlKey: true, shiftKey: true, metaKey: true }).ev),
+		null
+	);
+	assert.equal(ctrlShiftEscShortcutScancode(makeKeyEvent({ code: 'KeyE', key: 'E', ctrlKey: true, shiftKey: true }).ev), null);
 });

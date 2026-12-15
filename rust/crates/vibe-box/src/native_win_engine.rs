@@ -211,6 +211,7 @@ use vibe_win::ported::modern_context_menu::{
 use vibe_win::ported::shell_dialogs::{
     DialogEra as PortedShellDialogEra, RunDialogEvent as PortedRunDialogEvent,
     RunDialogOutcome as PortedRunDialogOutcome, RunDialogState as PortedRunDialogState,
+    RunKey as PortedRunKey,
     WindowsEdition as PortedWinverEdition, WinverDialogEvent as PortedWinverDialogEvent,
     WinverDialogOutcome as PortedWinverDialogOutcome, WinverDialogState as PortedWinverDialogState,
     render_run_dialog_rgba32, render_winver_dialog_rgba32,
@@ -4775,6 +4776,7 @@ pub struct NativeWinEngine {
     search_tab: SearchFilterTab,
     search_selected_idx: usize,
     search_recent: Vec<String>,
+    run_mru: Vec<String>,
     task_view_open: bool,
     virtual_desktops: Vec<String>,
     active_desktop: usize,
@@ -5195,6 +5197,7 @@ impl NativeWinEngine {
                 "Command Prompt".to_string(),
                 "readme.txt".to_string(),
             ],
+            run_mru: PortedRunDialogState::new(to_ported_shell_dialog_era(edition)).mru_list,
             task_view_open: false,
             virtual_desktops: vec!["Desktop 1".to_string()],
             active_desktop: 0,
@@ -8504,8 +8507,13 @@ impl NativeWinEngine {
             .then(|| Box::new(PortedDisplayState::new(to_ported_display_edition(self.edition))));
         let help_support = (app == NativeAppKind::HelpAndSupport)
             .then(|| Box::new(PortedHelpSupportState::new(to_ported_help_edition(self.edition))));
-        let run_dlg = (app == NativeAppKind::RunDialog)
-            .then(|| Box::new(PortedRunDialogState::new(to_ported_shell_dialog_era(self.edition))));
+        let run_dlg = (app == NativeAppKind::RunDialog).then(|| {
+            let mut dlg = PortedRunDialogState::new(to_ported_shell_dialog_era(self.edition));
+            if !self.run_mru.is_empty() {
+                dlg.mru_list = self.run_mru.clone();
+            }
+            Box::new(dlg)
+        });
         let winver_dlg = (app == NativeAppKind::AboutWindows)
             .then(|| Box::new(PortedWinverDialogState::new(to_ported_winver_edition(self.edition))));
         let folder_opts_dlg = (app == NativeAppKind::FolderOptions).then(|| {
@@ -15030,6 +15038,19 @@ impl NativeWinEngine {
         }
     }
 
+    fn record_run_mru(&mut self, command: &str) {
+        let trimmed = command.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.run_mru
+            .retain(|existing| !existing.eq_ignore_ascii_case(trimmed));
+        self.run_mru.insert(0, trimmed.to_string());
+        if self.run_mru.len() > 26 {
+            self.run_mru.truncate(26);
+        }
+    }
+
     fn execute_run_dialog(&mut self, win_id: u32) {
         let raw = self
             .windows
@@ -15040,6 +15061,7 @@ impl NativeWinEngine {
         if raw.is_empty() {
             return;
         }
+        self.record_run_mru(&raw);
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
             if let Some(dlg) = w.run_dlg.as_mut() {
                 dlg.add_path_to_mru(&raw);
@@ -26742,9 +26764,26 @@ impl Engine for NativeWinEngine {
         if self.win_down {
             self.win_used_combo = true;
         }
-        // Ctrl+Shift+Esc opens Task Manager directly.
+        // Ctrl+Shift+Esc launches or focuses Task Manager directly, bypassing Start/Search/overlay dismiss.
         if self.ctrl_down && self.shift_down && !self.alt_down && code == 0x01 {
-            self.open_app(NativeAppKind::TaskManager);
+            self.alt_tab_active = false;
+            self.close_search_flyout();
+            self.close_task_view();
+            self.set_start_menu_open(false);
+            self.close_all_tray_flyouts();
+            self.popup_menu = None;
+            self.popup_submenu = None;
+            if let Some(existing_id) = self
+                .windows
+                .iter()
+                .rev()
+                .find(|w| w.app == NativeAppKind::TaskManager)
+                .map(|w| w.id)
+            {
+                self.focus_window(existing_id);
+            } else {
+                self.open_app(NativeAppKind::TaskManager);
+            }
             return;
         }
         // Mnemonic hotkey activation when a popup menu is open (without Ctrl/Alt).
@@ -27187,8 +27226,28 @@ impl Engine for NativeWinEngine {
                 return;
             }
         }
+        // Win+E opens File Explorer
+        if code == 0x12 && self.win_down {
+            self.close_search_flyout();
+            self.close_task_view();
+            self.open_explorer_at(ExplorerLocation::Computer);
+            return;
+        }
+        // Win+I opens Settings on Win10/11, or Control Panel on Win95-8.1
+        if code == 0x17 && self.win_down {
+            self.close_search_flyout();
+            self.close_task_view();
+            if matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+                self.open_app(NativeAppKind::Recomp(RecompAppId::Settings));
+            } else {
+                self.open_explorer_at(ExplorerLocation::ControlPanel);
+            }
+            return;
+        }
         // Win+R opens authentic Run dialog
         if code == 0x13 && self.win_down {
+            self.close_search_flyout();
+            self.close_task_view();
             self.open_app(NativeAppKind::RunDialog);
             return;
         }
@@ -27358,6 +27417,38 @@ impl Engine for NativeWinEngine {
                     }
                     (_, 0x4E) => {
                         self.handle_char_input('+');
+                        return;
+                    }
+                    // Run dialog MRU Up/Down recall and cursor editing
+                    (Some(NativeAppKind::RunDialog), 0x48 | 0x50 | 0x4B | 0x4D | 0x47 | 0x4F | 0x53) => {
+                        let rk = match code {
+                            0x48 => PortedRunKey::Up,
+                            0x50 => {
+                                if self.alt_down {
+                                    PortedRunKey::AltDown
+                                } else {
+                                    PortedRunKey::Down
+                                }
+                            }
+                            0x4B => PortedRunKey::Left,
+                            0x4D => PortedRunKey::Right,
+                            0x47 => PortedRunKey::Home,
+                            0x4F => PortedRunKey::End,
+                            _ => PortedRunKey::Delete,
+                        };
+                        let bounds = self.windows.iter().find(|w| w.id == fid).map(|w| w.bounds);
+                        if let Some(b) = bounds {
+                            let (_, _, _, client, _) = self.window_layout(b);
+                            let cw = client.w.max(1) as u32;
+                            let ch = client.h.max(1) as u32;
+                            if let Some(w) = self.windows.iter_mut().find(|w| w.id == fid) {
+                                if let Some(dlg) = w.run_dlg.as_mut() {
+                                    let _ = dlg.handle_event(PortedRunDialogEvent::KeyDown(rk), cw, ch);
+                                    w.run_input = dlg.input.clone();
+                                    w.run_error = None;
+                                }
+                            }
+                        }
                         return;
                     }
                     // Notepad navigation, Delete, F5 Time/Date
@@ -36337,5 +36428,152 @@ mod tests {
             send_win_key(&mut e, 0x2D); // Win+X
             assert!(!e.has_popup_menu(), "{ed:?}: Win+X must not open Power User menu");
         }
+    }
+
+    #[test]
+    fn ctrl_shift_esc_win_i_win_e_and_run_mru_recall() {
+        let send_win_key = |eng: &mut NativeWinEngine, sc: u8| {
+            eng.key(0x5B);
+            eng.key(sc);
+            eng.key(sc | 0x80);
+            eng.key(0x5B | 0x80);
+        };
+        let send_ctrl_shift_esc = |eng: &mut NativeWinEngine| {
+            eng.key(0x1D);
+            eng.key(0x2A);
+            eng.key(0x01);
+            eng.key(0x01 | 0x80);
+            eng.key(0x2A | 0x80);
+            eng.key(0x1D | 0x80);
+        };
+        let send_key = |eng: &mut NativeWinEngine, sc: u8| {
+            eng.key(sc);
+            eng.key(sc | 0x80);
+        };
+
+        // 1. Ctrl+Shift+Esc launches Task Manager bypassing Start/Search overlay dismiss,
+        // and focuses/restores existing Task Manager instead of duplicating.
+        let mut eng = NativeWinEngine::new(WindowsEdition::Win11);
+        eng.set_start_menu_open(true);
+        eng.open_search_flyout();
+        assert!(eng.search_open);
+        send_ctrl_shift_esc(&mut eng);
+        let tm_ids: Vec<u32> = eng
+            .windows
+            .iter()
+            .filter(|w| w.app == NativeAppKind::TaskManager)
+            .map(|w| w.id)
+            .collect();
+        assert_eq!(tm_ids.len(), 1, "Ctrl+Shift+Esc must open Task Manager");
+        assert_eq!(eng.focused_win, Some(tm_ids[0]));
+        assert!(!eng.is_start_menu_open());
+        assert!(!eng.search_open);
+
+        // Minimize Task Manager and open Notepad, then press Ctrl+Shift+Esc again.
+        if let Some(w) = eng.windows.iter_mut().find(|w| w.id == tm_ids[0]) {
+            w.minimized = true;
+        }
+        let _np_id = eng.open_app(NativeAppKind::Notepad);
+        eng.set_start_menu_open(true);
+        send_ctrl_shift_esc(&mut eng);
+        assert_eq!(
+            eng.windows.iter().filter(|w| w.app == NativeAppKind::TaskManager).count(),
+            1,
+            "Ctrl+Shift+Esc must focus existing Task Manager instead of duplicating"
+        );
+        assert_eq!(eng.focused_win, Some(tm_ids[0]));
+        assert!(!eng.windows.iter().find(|w| w.id == tm_ids[0]).unwrap().minimized);
+
+        // 2. Win+I opens Settings on Win10/11 and Control Panel on Win95-8.1.
+        for ed in [WindowsEdition::Win10, WindowsEdition::Win11] {
+            let mut e = NativeWinEngine::new(ed);
+            send_win_key(&mut e, 0x17); // Win+I
+            let top = e.windows.last().expect("Win+I must open Settings");
+            assert_eq!(top.app, NativeAppKind::Recomp(RecompAppId::Settings), "{ed:?}: Win+I must open Settings");
+            assert_eq!(top.title, "Settings");
+        }
+        for ed in [WindowsEdition::Win95, WindowsEdition::WinXp, WindowsEdition::Win7, WindowsEdition::Win81] {
+            let mut e = NativeWinEngine::new(ed);
+            send_win_key(&mut e, 0x17); // Win+I
+            let top = e.windows.last().expect("Win+I must open Control Panel");
+            assert_eq!(top.app, NativeAppKind::Explorer, "{ed:?}: Win+I must open Control Panel");
+            assert_eq!(top.explorer.location, ExplorerLocation::ControlPanel);
+        }
+
+        // 3. Win+E opens File Explorer.
+        let mut e_exp = NativeWinEngine::new(WindowsEdition::Win11);
+        send_win_key(&mut e_exp, 0x12); // Win+E
+        let top_exp = e_exp.windows.last().expect("Win+E must open File Explorer");
+        assert_eq!(top_exp.app, NativeAppKind::Explorer);
+        assert_eq!(top_exp.explorer.location, ExplorerLocation::Computer);
+
+        // 4. Win+R MRU Up/Down recall, deduplication, Enter launch, and Escape close.
+        let mut run_eng = NativeWinEngine::new(WindowsEdition::Win10);
+        send_win_key(&mut run_eng, 0x13); // Win+R
+        assert!(run_eng.windows.iter().any(|w| w.app == NativeAppKind::RunDialog));
+        // Type "notepad" + Enter
+        for ch in "notepad".chars() {
+            run_eng.handle_char_input(ch);
+        }
+        send_key(&mut run_eng, 0x1C); // Enter
+        assert!(!run_eng.windows.iter().any(|w| w.app == NativeAppKind::RunDialog));
+        assert!(run_eng.windows.iter().any(|w| w.app == NativeAppKind::Notepad));
+        assert_eq!(run_eng.run_mru[0], "notepad");
+
+        // Reopen Run, type "calc" + Enter
+        send_win_key(&mut run_eng, 0x13);
+        for ch in "calc".chars() {
+            run_eng.handle_char_input(ch);
+        }
+        send_key(&mut run_eng, 0x1C);
+        assert!(run_eng.windows.iter().any(|w| w.app == NativeAppKind::Calculator));
+        assert_eq!(run_eng.run_mru[0], "calc");
+        assert_eq!(run_eng.run_mru[1], "notepad");
+
+        // Execute "notepad" again to verify deduplication at front of MRU
+        send_win_key(&mut run_eng, 0x13);
+        for ch in "notepad".chars() {
+            run_eng.handle_char_input(ch);
+        }
+        send_key(&mut run_eng, 0x1C);
+        assert_eq!(run_eng.run_mru[0], "notepad");
+        assert_eq!(run_eng.run_mru[1], "calc");
+        assert_eq!(
+            run_eng.run_mru.iter().filter(|m| m.eq_ignore_ascii_case("notepad")).count(),
+            1,
+            "MRU must deduplicate repeated commands"
+        );
+
+        // Reopen Run and use Down/Up arrows to recall MRU entries, then Enter to launch
+        let calc_count_before = run_eng.windows.iter().filter(|w| w.app == NativeAppKind::Calculator).count();
+        send_win_key(&mut run_eng, 0x13);
+        send_key(&mut run_eng, 0x50); // Down -> mru[0] ("notepad")
+        assert_eq!(
+            run_eng.windows.iter().find(|w| w.app == NativeAppKind::RunDialog).unwrap().run_input,
+            "notepad"
+        );
+        send_key(&mut run_eng, 0x50); // Down -> mru[1] ("calc")
+        assert_eq!(
+            run_eng.windows.iter().find(|w| w.app == NativeAppKind::RunDialog).unwrap().run_input,
+            "calc"
+        );
+        send_key(&mut run_eng, 0x48); // Up -> mru[0] ("notepad")
+        assert_eq!(
+            run_eng.windows.iter().find(|w| w.app == NativeAppKind::RunDialog).unwrap().run_input,
+            "notepad"
+        );
+        send_key(&mut run_eng, 0x50); // Down -> mru[1] ("calc")
+        send_key(&mut run_eng, 0x1C); // Enter -> launches Calculator
+        assert!(!run_eng.windows.iter().any(|w| w.app == NativeAppKind::RunDialog));
+        assert_eq!(
+            run_eng.windows.iter().filter(|w| w.app == NativeAppKind::Calculator).count(),
+            calc_count_before + 1
+        );
+
+        // Reopen Run and Escape closes it cleanly
+        send_win_key(&mut run_eng, 0x13);
+        assert!(run_eng.windows.iter().any(|w| w.app == NativeAppKind::RunDialog));
+        send_key(&mut run_eng, 0x01); // Escape
+        assert!(!run_eng.windows.iter().any(|w| w.app == NativeAppKind::RunDialog));
     }
 }

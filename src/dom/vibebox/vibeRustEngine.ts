@@ -55,7 +55,7 @@ export const VIBE_CORE_MT_WASM_URL = '/vibedos-wasm/vibe-core-mt.wasm';
 // (LWin 0xE0 0x5B + key make + key break + LWin break 0xE0 0xDB) so the host OS/browser
 // does not hijack Win+S (Search), Win+R (Run), Win+E (Explorer), Win+Tab (Task View),
 // Win+D (Show Desktop), Win+L (Lock), Win+M (Minimize All), Win+X (Quick Link),
-// or Win+Arrow (Aero Snap).
+// Win+I (Settings), or Win+Arrow (Aero Snap).
 export function winMetaShortcutScancode(
 	ev: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey'>
 ): number[] | null {
@@ -77,6 +77,8 @@ export function winMetaShortcutScancode(
 			return [0xe0, 0x5b, 0x32, 0xb2, 0xe0, 0xdb];
 		case 'KeyX':
 			return [0xe0, 0x5b, 0x2d, 0xad, 0xe0, 0xdb];
+		case 'KeyI':
+			return [0xe0, 0x5b, 0x17, 0x97, 0xe0, 0xdb];
 		case 'ArrowLeft':
 			return [0xe0, 0x5b, 0xe0, 0x4b, 0xe0, 0xcb, 0xe0, 0xdb];
 		case 'ArrowRight':
@@ -88,6 +90,17 @@ export function winMetaShortcutScancode(
 		default:
 			return null;
 	}
+}
+
+// PS/2 Set-1 scancode sequence for Ctrl+Shift+Escape (Task Manager):
+// LCtrl make (0x1D) + LShift make (0x2A) + Esc make (0x01) + Esc break (0x81) + LShift break (0xAA) + LCtrl break (0x9D).
+export function ctrlShiftEscShortcutScancode(
+	ev: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>
+): number[] | null {
+	if (ev.ctrlKey && ev.shiftKey && !ev.altKey && !ev.metaKey && ev.code === 'Escape') {
+		return [0x1d, 0x2a, 0x01, 0x81, 0xaa, 0x9d];
+	}
+	return null;
 }
 
 export interface NativeSnapshotController {
@@ -912,6 +925,15 @@ export class VibeRustSession implements VmSession {
 				}
 				return;
 			}
+			const taskMgrCodes = ctrlShiftEscShortcutScancode(ev);
+			if (taskMgrCodes !== null) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				if (!ev.repeat) {
+					this.sendBytes(taskMgrCodes);
+				}
+				return;
+			}
 			const res = this.keyTracker.handleKeyDown(ev, { hostKey });
 			if (res.handled) {
 				ev.preventDefault();
@@ -921,7 +943,7 @@ export class VibeRustSession implements VmSession {
 		};
 		const keyup = (ev: KeyboardEvent): void => {
 			const active = isKeyTargetActive(ev);
-			if (active && winMetaShortcutScancode(ev) !== null) {
+			if (active && (winMetaShortcutScancode(ev) !== null || ctrlShiftEscShortcutScancode(ev) !== null)) {
 				ev.preventDefault();
 				ev.stopPropagation();
 				return;

@@ -15,6 +15,7 @@ use crate::nt51_admin_tools_deep_parity::devmgr::{
     DeviceUsage, DeviceViewMode, DriverFileEntry, ResourceEntry, ResourceKind, DEVMGR_TITLE,
     NO_CONFLICTS_TEXT,
 };
+use crate::ported::text_render::{draw_text_rgba32, TextStyle};
 use crate::recomp::{
     DialogBaseUnits, PxRect, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
     RecompMenuItem,
@@ -175,6 +176,8 @@ pub const WM_CONTEXTMENU: u32 = 0x007B;
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 
 // Common control notification codes
 pub const NM_DBLCLK: u32 = 0xFFFF_FFFD; // -3
@@ -366,6 +369,12 @@ pub const FCONTROL: u16 = 0x08;
 pub const FALT: u16 = 0x10;
 
 pub const VK_RETURN: u16 = 0x0D;
+pub const VK_END: u16 = 0x23;
+pub const VK_HOME: u16 = 0x24;
+pub const VK_LEFT: u16 = 0x25;
+pub const VK_UP: u16 = 0x26;
+pub const VK_RIGHT: u16 = 0x27;
+pub const VK_DOWN: u16 = 0x28;
 pub const VK_DELETE: u16 = 0x2E;
 pub const VK_F1: u16 = 0x70;
 pub const VK_F4: u16 = 0x73;
@@ -3009,9 +3018,28 @@ impl DevMgmtConsole {
                 }
                 WndProcResult::Unhandled
             }
+            WM_LBUTTONDOWN => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_lbuttondown(x, y)
+            }
+            WM_LBUTTONDBLCLK => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.wm_lbuttondblclk(x, y)
+            }
+            WM_KEYDOWN => self.wm_keydown((wparam & 0xFFFF) as u16),
             WM_COMMAND => {
                 let cmd_id = wparam & 0xFFFF;
                 match cmd_id {
+                    IDM_HELP_TOPICS => {
+                        self.status_text =
+                            "Device Manager Help - Use Action menu or toolbar to manage devices."
+                                .to_string();
+                        self.console_tree
+                            .set_dlg_item_text(IDC_MMC_STATUSBAR, self.status_text.clone());
+                        WndProcResult::Handled
+                    }
                     IDM_VIEW_DEVICESBYTYPE => {
                         self.manager.view_mode = DeviceViewMode::DevicesByType;
                         self.rebuild_tree();
@@ -3175,10 +3203,404 @@ impl DevMgmtConsole {
         }
     }
 
-    /// Renders the live MMC console window via `RecompDialogTree::render_rgba32`.
+    /// Computes the pixel rectangles for each toolbar button on `IDC_MMC_TOOLBAR`.
+    pub fn toolbar_button_rects(&self) -> Vec<(ToolbarButtonState, PxRect)> {
+        let Some(tb) = self
+            .console_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_MMC_TOOLBAR)
+        else {
+            return Vec::new();
+        };
+        let states = self.toolbar_button_states();
+        let mut out = Vec::with_capacity(states.len());
+        let mut cursor_x = tb.rect.x + 3;
+        let btn_y = tb.rect.y + 2;
+        let btn_h = (tb.rect.h - 4).max(16);
+        let max_x = tb.rect.x + tb.rect.w - 2;
+        for st in states {
+            let btn_w = ((st.label.len() as i32) * 6 + 12).clamp(38, 72);
+            if cursor_x + btn_w > max_x {
+                break;
+            }
+            out.push((
+                st,
+                PxRect {
+                    x: cursor_x,
+                    y: btn_y,
+                    w: btn_w,
+                    h: btn_h,
+                },
+            ));
+            cursor_x += btn_w + 3;
+        }
+        out
+    }
+
+    /// Computes `(item_id, row_rect, toggle_box_rect)` for every visible row in `IDC_MMC_TREEVIEW`.
+    pub fn tree_row_rects(&self) -> Vec<(u32, PxRect, PxRect)> {
+        let Some(tv) = self
+            .console_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_MMC_TREEVIEW)
+        else {
+            return Vec::new();
+        };
+        let row_h = 18;
+        let mut out = Vec::with_capacity(self.tree_items.len());
+        for (idx, item) in self.tree_items.iter().enumerate() {
+            let ry = tv.rect.y + 3 + (idx as i32) * row_h;
+            if ry + row_h > tv.rect.y + tv.rect.h - 2 {
+                break;
+            }
+            let indent = (item.depth as i32) * 16;
+            let row_rect = PxRect {
+                x: tv.rect.x + 2,
+                y: ry,
+                w: (tv.rect.w - 4).max(1),
+                h: row_h,
+            };
+            let toggle_rect = PxRect {
+                x: tv.rect.x + 6 + indent,
+                y: ry + 4,
+                w: 9,
+                h: 9,
+            };
+            out.push((item.item_id, row_rect, toggle_rect));
+        }
+        out
+    }
+
+    /// Handles left mouse click on toolbar buttons, tree +/- toggle boxes, and tree rows.
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32) -> WndProcResult {
+        for (btn, rect) in self.toolbar_button_rects() {
+            if rect.contains(x, y) {
+                if btn.enabled {
+                    return self.wnd_proc(WM_COMMAND, btn.cmd_id, 0);
+                }
+                return WndProcResult::Handled;
+            }
+        }
+
+        for (item_id, row_rect, toggle_rect) in self.tree_row_rects() {
+            if row_rect.contains(x, y) {
+                let item = self
+                    .tree_items
+                    .iter()
+                    .find(|i| i.item_id == item_id)
+                    .cloned();
+                if let Some(item) = item {
+                    self.selected_item_id = Some(item_id);
+                    let expanded_hit = PxRect {
+                        x: toggle_rect.x - 2,
+                        y: toggle_rect.y - 2,
+                        w: toggle_rect.w + 4,
+                        h: toggle_rect.h + 4,
+                    };
+                    if item.has_children && expanded_hit.contains(x, y) {
+                        if self.collapsed_keys.contains(&item.key) {
+                            self.collapsed_keys.remove(&item.key);
+                        } else {
+                            self.collapsed_keys.insert(item.key);
+                        }
+                        self.rebuild_tree();
+                    } else {
+                        self.sync_console_controls();
+                    }
+                    return WndProcResult::Handled;
+                }
+            }
+        }
+
+        WndProcResult::Unhandled
+    }
+
+    /// Handles double-click on a tree row (toggles group expand/collapse or opens device Properties).
+    pub fn wm_lbuttondblclk(&mut self, x: i32, y: i32) -> WndProcResult {
+        for (item_id, row_rect, _) in self.tree_row_rects() {
+            if row_rect.contains(x, y) {
+                let lparam = ((NM_DBLCLK & 0xFFFF) << 16) | (item_id & 0xFFFF);
+                return self.wnd_proc(WM_NOTIFY, IDC_MMC_TREEVIEW, lparam);
+            }
+        }
+        self.wm_lbuttondown(x, y)
+    }
+
+    /// Handles keyboard navigation and actions in `SysTreeView32`.
+    pub fn wm_keydown(&mut self, vk: u16) -> WndProcResult {
+        let cur_idx = self
+            .selected_item_id
+            .and_then(|id| self.tree_items.iter().position(|i| i.item_id == id));
+
+        match vk {
+            VK_UP => {
+                if let Some(idx) = cur_idx {
+                    if idx > 0 {
+                        self.selected_item_id = Some(self.tree_items[idx - 1].item_id);
+                        self.sync_console_controls();
+                    }
+                }
+                WndProcResult::Handled
+            }
+            VK_DOWN => {
+                if let Some(idx) = cur_idx {
+                    if idx + 1 < self.tree_items.len() {
+                        self.selected_item_id = Some(self.tree_items[idx + 1].item_id);
+                        self.sync_console_controls();
+                    }
+                }
+                WndProcResult::Handled
+            }
+            VK_HOME => {
+                if let Some(first) = self.tree_items.first() {
+                    self.selected_item_id = Some(first.item_id);
+                    self.sync_console_controls();
+                }
+                WndProcResult::Handled
+            }
+            VK_END => {
+                if let Some(last) = self.tree_items.last() {
+                    self.selected_item_id = Some(last.item_id);
+                    self.sync_console_controls();
+                }
+                WndProcResult::Handled
+            }
+            VK_LEFT => {
+                if let Some(item) = self.selected_item().cloned() {
+                    if item.has_children && item.expanded {
+                        self.collapsed_keys.insert(item.key);
+                        self.rebuild_tree();
+                    } else if let Some(pid) = item.parent_id {
+                        self.selected_item_id = Some(pid);
+                        self.sync_console_controls();
+                    }
+                }
+                WndProcResult::Handled
+            }
+            VK_RIGHT => {
+                if let Some(idx) = cur_idx {
+                    let item = self.tree_items[idx].clone();
+                    if item.has_children {
+                        if !item.expanded {
+                            self.collapsed_keys.remove(&item.key);
+                            self.rebuild_tree();
+                        } else if idx + 1 < self.tree_items.len() {
+                            self.selected_item_id = Some(self.tree_items[idx + 1].item_id);
+                            self.sync_console_controls();
+                        }
+                    }
+                }
+                WndProcResult::Handled
+            }
+            VK_RETURN => {
+                if let Some(item) = self.selected_item().cloned() {
+                    if item.has_children {
+                        if self.collapsed_keys.contains(&item.key) {
+                            self.collapsed_keys.remove(&item.key);
+                        } else {
+                            self.collapsed_keys.insert(item.key);
+                        }
+                        self.rebuild_tree();
+                        return WndProcResult::Handled;
+                    }
+                    if let TreeNodeKind::Device { name, .. } = item.kind {
+                        return self.open_device_properties(&name);
+                    }
+                }
+                WndProcResult::Handled
+            }
+            VK_F5 => self.wnd_proc(WM_COMMAND, IDM_REFRESH, 0),
+            VK_DELETE => self.wnd_proc(WM_COMMAND, IDM_REMOVE, 0),
+            VK_F1 => self.wnd_proc(WM_COMMAND, IDM_HELP_TOPICS, 0),
+            _ => WndProcResult::Unhandled,
+        }
+    }
+
+    /// Renders the live MMC console window with toolbar buttons, `SysTreeView32` hierarchy,
+    /// and status bar via `draw_text_rgba32`.
     pub fn render_console_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
-        self.console_tree
-            .render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF])
+        let mut buf = self
+            .console_tree
+            .render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]);
+        let w = width as usize;
+        let h = height as usize;
+
+        // 1. Rebar / Toolbar strip and live action buttons
+        if let Some(tb) = self
+            .console_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_MMC_TOOLBAR)
+        {
+            devmgmt_fill_rect(&mut buf, w, h, tb.rect, [0xEC, 0xE9, 0xD8, 0xFF]);
+            devmgmt_stroke_rect(&mut buf, w, h, tb.rect, [0xAC, 0xA8, 0x99, 0xFF]);
+            for (btn, rect) in self.toolbar_button_rects() {
+                let bg = if btn.enabled {
+                    [0xF4, 0xF2, 0xE8, 0xFF]
+                } else {
+                    [0xE4, 0xE0, 0xD4, 0xFF]
+                };
+                let border = if btn.enabled {
+                    [0x7F, 0x9D, 0xB9, 0xFF]
+                } else {
+                    [0xB8, 0xB4, 0xA8, 0xFF]
+                };
+                let fg = if btn.enabled {
+                    [0x00, 0x00, 0x00, 0xFF]
+                } else {
+                    [0x80, 0x80, 0x80, 0xFF]
+                };
+                devmgmt_fill_rect(&mut buf, w, h, rect, bg);
+                devmgmt_stroke_rect(&mut buf, w, h, rect, border);
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    rect.x + 5,
+                    rect.y + 4,
+                    btn.label,
+                    fg,
+                    TextStyle::regular(10.0),
+                    rect.x + rect.w - 3,
+                );
+            }
+        }
+
+        // 2. SysTreeView32 hierarchy
+        if let Some(tv) = self
+            .console_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_MMC_TREEVIEW)
+        {
+            devmgmt_fill_rect(&mut buf, w, h, tv.rect, [0xFF, 0xFF, 0xFF, 0xFF]);
+            devmgmt_stroke_rect(&mut buf, w, h, tv.rect, [0x7F, 0x9D, 0xB9, 0xFF]);
+
+            for (item_id, row_rect, toggle_rect) in self.tree_row_rects() {
+                let Some(item) = self.tree_items.iter().find(|i| i.item_id == item_id) else {
+                    continue;
+                };
+                let selected = self.selected_item_id == Some(item_id);
+                if selected {
+                    devmgmt_fill_rect(&mut buf, w, h, row_rect, [0x0A, 0x24, 0x6A, 0xFF]);
+                }
+
+                // Expand/collapse [+] or [-] box
+                if item.has_children {
+                    devmgmt_fill_rect(&mut buf, w, h, toggle_rect, [0xFF, 0xFF, 0xFF, 0xFF]);
+                    devmgmt_stroke_rect(&mut buf, w, h, toggle_rect, [0x80, 0x80, 0x80, 0xFF]);
+                    // Horizontal minus bar
+                    devmgmt_fill_rect(
+                        &mut buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: toggle_rect.x + 2,
+                            y: toggle_rect.y + 4,
+                            w: 5,
+                            h: 1,
+                        },
+                        [0x00, 0x00, 0x00, 0xFF],
+                    );
+                    if !item.expanded {
+                        // Vertical plus bar
+                        devmgmt_fill_rect(
+                            &mut buf,
+                            w,
+                            h,
+                            PxRect {
+                                x: toggle_rect.x + 4,
+                                y: toggle_rect.y + 2,
+                                w: 1,
+                                h: 5,
+                            },
+                            [0x00, 0x00, 0x00, 0xFF],
+                        );
+                    }
+                }
+
+                // Node icon / status badge
+                let icon_rect = PxRect {
+                    x: toggle_rect.x + 13,
+                    y: row_rect.y + 4,
+                    w: 10,
+                    h: 10,
+                };
+                let (icon_color, suffix) = match &item.kind {
+                    TreeNodeKind::ComputerRoot => ([0x2B, 0x66, 0xA8, 0xFF], String::new()),
+                    TreeNodeKind::DeviceClassGroup(_)
+                    | TreeNodeKind::NonPnpGroup
+                    | TreeNodeKind::BusNode(_) => ([0xD4, 0xA0, 0x24, 0xFF], String::new()),
+                    TreeNodeKind::ResourceTypeGroup(_)
+                    | TreeNodeKind::ResourceAllocation { .. } => {
+                        ([0x4C, 0x7A, 0xB8, 0xFF], String::new())
+                    }
+                    TreeNodeKind::Device {
+                        disabled,
+                        problem_code,
+                        hidden,
+                        ..
+                    } => {
+                        if *disabled {
+                            ([0xCC, 0x22, 0x22, 0xFF], " [Disabled]".to_string())
+                        } else if let Some(code) = problem_code {
+                            ([0xE0, 0xA8, 0x00, 0xFF], format!(" [Code {}]", code))
+                        } else if *hidden {
+                            ([0x9A, 0xA0, 0xA8, 0xFF], " [Hidden]".to_string())
+                        } else {
+                            ([0x2E, 0x8B, 0x57, 0xFF], String::new())
+                        }
+                    }
+                };
+                devmgmt_fill_rect(&mut buf, w, h, icon_rect, icon_color);
+                devmgmt_stroke_rect(&mut buf, w, h, icon_rect, [0x40, 0x40, 0x40, 0xFF]);
+
+                let fg = if selected {
+                    [0xFF, 0xFF, 0xFF, 0xFF]
+                } else {
+                    [0x00, 0x00, 0x00, 0xFF]
+                };
+                let display = if suffix.is_empty() {
+                    item.label.clone()
+                } else {
+                    format!("{}{}", item.label, suffix)
+                };
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    icon_rect.x + 14,
+                    row_rect.y + 3,
+                    &display,
+                    fg,
+                    TextStyle::regular(11.0),
+                    row_rect.x + row_rect.w - 4,
+                );
+            }
+        }
+
+        // 3. Status bar
+        if let Some(sb) = self
+            .console_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_MMC_STATUSBAR)
+        {
+            devmgmt_fill_rect(&mut buf, w, h, sb.rect, [0xEC, 0xE9, 0xD8, 0xFF]);
+            devmgmt_stroke_rect(&mut buf, w, h, sb.rect, [0xAC, 0xA8, 0x99, 0xFF]);
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                sb.rect.x + 6,
+                sb.rect.y + 5,
+                &self.status_text,
+                [0x1A, 0x1A, 0x1A, 0xFF],
+                TextStyle::regular(10.0),
+                sb.rect.x + sb.rect.w - 6,
+            );
+        }
+
+        buf
     }
 
     /// Renders the currently active PropertySheet page via `RecompDialogTree::render_rgba32`.
@@ -3259,6 +3681,51 @@ fn view_mode_label(mode: DeviceViewMode) -> &'static str {
         DeviceViewMode::ResourcesByType => "Resources by type",
         DeviceViewMode::ResourcesByConnection => "Resources by connection",
     }
+}
+
+fn devmgmt_fill_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, color: [u8; 4]) {
+    let x0 = r.x.max(0) as usize;
+    let y0 = r.y.max(0) as usize;
+    let x1 = (r.x + r.w).max(0).min(w as i32) as usize;
+    let y1 = (r.y + r.h).max(0).min(h as i32) as usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let idx = (y * w + x) * 4;
+            buf[idx..idx + 4].copy_from_slice(&color);
+        }
+    }
+}
+
+fn devmgmt_stroke_rect(buf: &mut [u8], w: usize, h: usize, r: PxRect, color: [u8; 4]) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    devmgmt_fill_rect(buf, w, h, PxRect { x: r.x, y: r.y, w: r.w, h: 1 }, color);
+    devmgmt_fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: r.x,
+            y: r.y + r.h - 1,
+            w: r.w,
+            h: 1,
+        },
+        color,
+    );
+    devmgmt_fill_rect(buf, w, h, PxRect { x: r.x, y: r.y, w: 1, h: r.h }, color);
+    devmgmt_fill_rect(
+        buf,
+        w,
+        h,
+        PxRect {
+            x: r.x + r.w - 1,
+            y: r.y,
+            w: 1,
+            h: r.h,
+        },
+        color,
+    );
 }
 
 fn set_control_enabled(tree: &mut RecompDialogTree, control_id: u32, enabled: bool) {
@@ -3752,5 +4219,134 @@ mod tests {
         // Alt+F4 closes the MMC console cleanly
         assert!(console.translate_accelerator(VK_F4, false, true, false));
         assert!(console.closed);
+    }
+
+    #[test]
+    fn interactive_tree_clicks_toolbar_actions_keyboard_and_rgba32_diffs() {
+        let mut console = DevMgmtConsole::new("VIBEBOX", WindowsEdition::WinXp, 0x7000);
+        let width = 560u32;
+        let height = 420u32;
+        assert_eq!(
+            console.wnd_proc(WM_SIZE, 0, (height << 16) | width),
+            WndProcResult::Handled
+        );
+
+        let frame_initial = console.render_console_rgba32(width, height);
+        assert_eq!(frame_initial.len(), (width * height * 4) as usize);
+
+        // 1. Click a class group's [-] toggle box to collapse it and verify RGBA32 frame diff
+        let rows = console.tree_row_rects();
+        let (group_id, _, toggle_rect) = rows
+            .iter()
+            .find(|(id, _, _)| {
+                console
+                    .tree_items
+                    .iter()
+                    .any(|it| {
+                        it.item_id == *id && matches!(it.kind, TreeNodeKind::DeviceClassGroup(_))
+                    })
+            })
+            .copied()
+            .expect("expected visible class group row");
+        let count_before_collapse = console.tree_items.len();
+        let tx = (toggle_rect.x + 4) as u32;
+        let ty = (toggle_rect.y + 4) as u32;
+        assert_eq!(
+            console.wnd_proc(WM_LBUTTONDOWN, 1, (ty << 16) | tx),
+            WndProcResult::Handled
+        );
+        assert_eq!(console.selected_item_id, Some(group_id));
+        assert!(console.tree_items.len() < count_before_collapse);
+        let frame_collapsed = console.render_console_rgba32(width, height);
+        assert_ne!(frame_collapsed, frame_initial);
+
+        // Expand back via keyboard VK_RIGHT
+        assert_eq!(
+            console.wnd_proc(WM_KEYDOWN, VK_RIGHT as u32, 0),
+            WndProcResult::Handled
+        );
+        assert_eq!(console.tree_items.len(), count_before_collapse);
+        let frame_expanded = console.render_console_rgba32(width, height);
+        assert_ne!(frame_expanded, frame_collapsed);
+
+        // 2. Click a device row and verify selection, status bar, toolbar enablement, and RGBA32 diff
+        let (dev_id, dev_row, _) = console
+            .tree_row_rects()
+            .into_iter()
+            .find(|(id, _, _)| {
+                console
+                    .tree_items
+                    .iter()
+                    .any(|it| it.item_id == *id && matches!(it.kind, TreeNodeKind::Device { .. }))
+            })
+            .expect("expected visible device row");
+        let dx = (dev_row.x + 48) as u32;
+        let dy = (dev_row.y + 8) as u32;
+        assert_eq!(
+            console.wnd_proc(WM_LBUTTONDOWN, 1, (dy << 16) | dx),
+            WndProcResult::Handled
+        );
+        assert_eq!(console.selected_item_id, Some(dev_id));
+        let dev_name = console.selected_device_name().unwrap().to_string();
+        assert!(console.status_text.contains(&dev_name));
+        let frame_dev_selected = console.render_console_rgba32(width, height);
+        assert_ne!(frame_dev_selected, frame_expanded);
+
+        // 3. Click Disable toolbar button -> transitions live device status + RGBA32 diff
+        let disable_rect = console
+            .toolbar_button_rects()
+            .into_iter()
+            .find(|(b, _)| b.cmd_id == IDM_DISABLE)
+            .expect("expected Disable toolbar button")
+            .1;
+        let bx = (disable_rect.x + disable_rect.w / 2) as u32;
+        let by = (disable_rect.y + disable_rect.h / 2) as u32;
+        assert_eq!(
+            console.wnd_proc(WM_LBUTTONDOWN, 1, (by << 16) | bx),
+            WndProcResult::DeviceToggled {
+                name: dev_name.clone(),
+                usage: DeviceUsage::Disable,
+            }
+        );
+        assert!(console.status_text.contains("(Disabled)"));
+        let frame_disabled = console.render_console_rgba32(width, height);
+        assert_ne!(frame_disabled, frame_dev_selected);
+
+        // 4. Click Enable toolbar button -> transitions back to Enabled + RGBA32 diff
+        let enable_rect = console
+            .toolbar_button_rects()
+            .into_iter()
+            .find(|(b, _)| b.cmd_id == IDM_ENABLE)
+            .expect("expected Enable toolbar button")
+            .1;
+        let ex = (enable_rect.x + enable_rect.w / 2) as u32;
+        let ey = (enable_rect.y + enable_rect.h / 2) as u32;
+        assert_eq!(
+            console.wnd_proc(WM_LBUTTONDOWN, 1, (ey << 16) | ex),
+            WndProcResult::DeviceToggled {
+                name: dev_name.clone(),
+                usage: DeviceUsage::Enable,
+            }
+        );
+        assert!(console.status_text.contains("Working properly"));
+        let frame_reenabled = console.render_console_rgba32(width, height);
+        assert_ne!(frame_reenabled, frame_disabled);
+
+        // 5. Keyboard VK_DOWN navigates to next item and updates RGBA32 frame
+        let prev_sel = console.selected_item_id;
+        assert_eq!(
+            console.wnd_proc(WM_KEYDOWN, VK_DOWN as u32, 0),
+            WndProcResult::Handled
+        );
+        assert_ne!(console.selected_item_id, prev_sel);
+        let frame_after_down = console.render_console_rgba32(width, height);
+        assert_ne!(frame_after_down, frame_reenabled);
+
+        // 6. Double-click the device row opens Device Properties
+        assert_eq!(
+            console.wnd_proc(WM_LBUTTONDBLCLK, 1, (dy << 16) | dx),
+            WndProcResult::OpenedProperties(dev_name)
+        );
+        assert!(console.open_properties.is_some());
     }
 }

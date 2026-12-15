@@ -3867,6 +3867,7 @@ pub struct NativeWinWasm {
 	search_tab: SearchFilterTab,
 	search_selected_idx: usize,
 	search_recent: Vec<String>,
+	run_mru: Vec<String>,
 	start_all_programs: bool,
 	start_category: Option<StartCategory>,
 	start_selected_idx: Option<usize>,
@@ -4029,6 +4030,7 @@ impl NativeWinWasm {
 				"Command Prompt".to_string(),
 				"readme.txt".to_string(),
 			],
+			run_mru: RunDialogState::new(dialog_era_for(edition)).mru_list,
 			start_all_programs: false,
 			start_category: None,
 			start_selected_idx: None,
@@ -4098,6 +4100,19 @@ impl NativeWinWasm {
 
 	pub fn effective_edition_name(&self) -> &'static str {
 		effective_edition_name(self.edition, self.sub_edition)
+	}
+
+	fn record_run_mru(&mut self, command: &str) {
+		let trimmed = command.trim();
+		if trimmed.is_empty() {
+			return;
+		}
+		self.run_mru
+			.retain(|existing| !existing.eq_ignore_ascii_case(trimmed));
+		self.run_mru.insert(0, trimmed.to_string());
+		if self.run_mru.len() > 26 {
+			self.run_mru.truncate(26);
+		}
 	}
 
 	fn launch_app(&mut self, app: WasmAppKind) -> u32 {
@@ -4436,7 +4451,11 @@ impl NativeWinWasm {
 			None
 		};
 		let run_dlg = if app == WasmAppKind::RunDialog {
-			Some(RunDialogState::new(dialog_era_for(self.edition)))
+			let mut dlg = RunDialogState::new(dialog_era_for(self.edition));
+			if !self.run_mru.is_empty() {
+				dlg.mru_list = self.run_mru.clone();
+			}
+			Some(dlg)
 		} else {
 			None
 		};
@@ -12294,6 +12313,7 @@ impl NativeWinWasm {
 						self.windows.remove(pos);
 						self.active_win_id = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
 						if !cmd.trim().is_empty() {
+							self.record_run_mru(&cmd);
 							self.launch(cmd.trim());
 						}
 					}
@@ -13152,6 +13172,33 @@ impl NativeWinWasm {
 			return false;
 		}
 
+		if self.ctrl_held && self.shift_held && !self.alt_held && code == 0x01 {
+			self.alt_tab_state = None;
+			self.open_menubar = None;
+			self.context_menu = None;
+			self.active_flyout = TrayFlyout::None;
+			self.network_flyout.open = false;
+			self.profile_menu.close_menu();
+			self.task_view_open = false;
+			self.close_search_flyout();
+			self.close_start_menu();
+			if let Some(pos) = self
+				.windows
+				.iter()
+				.rposition(|w| w.app == WasmAppKind::TaskManager)
+			{
+				let mut win = self.windows.remove(pos);
+				win.minimized = false;
+				let id = win.id;
+				self.windows.push(win);
+				self.active_win_id = Some(id);
+			} else {
+				self.launch_app(WasmAppKind::TaskManager);
+			}
+			self.dirty = true;
+			return true;
+		}
+
 		if self.active_file_dialog.is_some() || self.active_font_dialog.is_some() {
 			return self.handle_modal_dialog_key(code);
 		}
@@ -13203,10 +13250,37 @@ impl NativeWinWasm {
 			return true;
 		}
 
+		if self.win_held && code == 0x12 {
+			self.close_start_menu();
+			self.close_search_flyout();
+			self.task_view_open = false;
+			self.context_menu = None;
+			self.launch_app(WasmAppKind::Explorer);
+			self.dirty = true;
+			return true;
+		}
+
+		if self.win_held && code == 0x17 {
+			self.close_start_menu();
+			self.close_search_flyout();
+			self.task_view_open = false;
+			self.context_menu = None;
+			if matches!(self.edition, WindowsEdition::Win10 | WindowsEdition::Win11) {
+				self.launch("settings");
+			} else {
+				self.launch_app(WasmAppKind::ControlPanel);
+			}
+			self.dirty = true;
+			return true;
+		}
+
 		if self.win_held && code == 0x13 {
 			self.close_start_menu();
+			self.close_search_flyout();
+			self.task_view_open = false;
 			self.context_menu = None;
 			self.launch_app(WasmAppKind::RunDialog);
+			self.dirty = true;
 			return true;
 		}
 
@@ -14549,6 +14623,7 @@ impl NativeWinWasm {
 							self.windows.remove(pos);
 							self.active_win_id = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
 							if !cmd.trim().is_empty() {
+								self.record_run_mru(&cmd);
 								self.launch(cmd.trim());
 							}
 						}
@@ -30532,5 +30607,151 @@ mod tests {
 			send_win_key(&mut h, 0x2D); // Win+X
 			assert!(h.context_menu.is_none(), "{ed:?}: Win+X must not open Power User menu");
 		}
+	}
+
+	#[test]
+	fn ctrl_shift_esc_win_i_win_e_and_run_mru_recall() {
+		let send_win_key = |host: &mut NativeWinWasm, sc: u32| {
+			host.handle_key(0xE05B, true);
+			host.handle_key(sc, true);
+			host.handle_key(sc, false);
+			host.handle_key(0xE05B, false);
+		};
+		let send_ctrl_shift_esc = |host: &mut NativeWinWasm| {
+			host.handle_key(0x1D, true);
+			host.handle_key(0x2A, true);
+			host.handle_key(0x01, true);
+			host.handle_key(0x01, false);
+			host.handle_key(0x2A, false);
+			host.handle_key(0x1D, false);
+		};
+		let send_key = |host: &mut NativeWinWasm, sc: u32| {
+			host.handle_key(sc, true);
+			host.handle_key(sc, false);
+		};
+
+		// 1. Ctrl+Shift+Esc launches Task Manager bypassing Start/Search overlay dismiss,
+		// and focuses/restores existing Task Manager instead of duplicating.
+		let mut host = NativeWinWasm::new(WindowsEdition::Win11, 1024, 768);
+		host.set_start_open(true);
+		host.open_search_flyout();
+		assert!(host.search_open);
+		send_ctrl_shift_esc(&mut host);
+		let tm_ids: Vec<u32> = host
+			.windows
+			.iter()
+			.filter(|w| w.app == WasmAppKind::TaskManager)
+			.map(|w| w.id)
+			.collect();
+		assert_eq!(tm_ids.len(), 1, "Ctrl+Shift+Esc must open Task Manager");
+		assert_eq!(host.active_win_id, Some(tm_ids[0]));
+		assert!(!host.start_open);
+		assert!(!host.search_open);
+
+		// Minimize Task Manager and open Notepad, then press Ctrl+Shift+Esc again.
+		if let Some(w) = host.windows.iter_mut().find(|w| w.id == tm_ids[0]) {
+			w.minimized = true;
+		}
+		let _np_id = host.launch_app(WasmAppKind::Notepad);
+		host.set_start_open(true);
+		send_ctrl_shift_esc(&mut host);
+		assert_eq!(
+			host.windows.iter().filter(|w| w.app == WasmAppKind::TaskManager).count(),
+			1,
+			"Ctrl+Shift+Esc must focus existing Task Manager instead of duplicating"
+		);
+		assert_eq!(host.active_win_id, Some(tm_ids[0]));
+		assert!(!host.windows.iter().find(|w| w.id == tm_ids[0]).unwrap().minimized);
+
+		// 2. Win+I opens Settings on Win10/11 and Control Panel on Win95-8.1.
+		for ed in [WindowsEdition::Win10, WindowsEdition::Win11] {
+			let mut h = NativeWinWasm::new(ed, 1024, 768);
+			send_win_key(&mut h, 0x17); // Win+I
+			let top = h.windows.last().expect("Win+I must open Settings");
+			assert_eq!(top.title, "Settings", "{ed:?}: Win+I must open Settings");
+			assert_eq!(top.exe, "SystemSettings.exe");
+		}
+		for ed in [WindowsEdition::Win95, WindowsEdition::WinXp, WindowsEdition::Win7, WindowsEdition::Win81] {
+			let mut h = NativeWinWasm::new(ed, 1024, 768);
+			send_win_key(&mut h, 0x17); // Win+I
+			let top = h.windows.last().expect("Win+I must open Control Panel");
+			assert_eq!(top.app, WasmAppKind::ControlPanel, "{ed:?}: Win+I must open Control Panel");
+			assert_eq!(top.title, "Control Panel");
+		}
+
+		// 3. Win+E opens File Explorer.
+		let mut h_exp = NativeWinWasm::new(WindowsEdition::Win11, 1024, 768);
+		send_win_key(&mut h_exp, 0x12); // Win+E
+		let top_exp = h_exp.windows.last().expect("Win+E must open File Explorer");
+		assert_eq!(top_exp.app, WasmAppKind::Explorer);
+
+		// 4. Win+R MRU Up/Down recall, deduplication, Enter launch, and Escape close.
+		let mut run_host = NativeWinWasm::new(WindowsEdition::Win10, 1024, 768);
+		send_win_key(&mut run_host, 0x13); // Win+R
+		assert!(run_host.windows.iter().any(|w| w.app == WasmAppKind::RunDialog));
+		// Type "notepad" (n=0x31, o=0x18, t=0x14, e=0x12, p=0x19, a=0x1E, d=0x20) + Enter
+		for sc in [0x31u32, 0x18, 0x14, 0x12, 0x19, 0x1E, 0x20] {
+			send_key(&mut run_host, sc);
+		}
+		send_key(&mut run_host, 0x1C); // Enter
+		assert!(!run_host.windows.iter().any(|w| w.app == WasmAppKind::RunDialog));
+		assert!(run_host.windows.iter().any(|w| w.app == WasmAppKind::Notepad));
+		assert_eq!(run_host.run_mru[0], "notepad");
+
+		// Reopen Run, type "calc" (c=0x2E, a=0x1E, l=0x26, c=0x2E) + Enter
+		send_win_key(&mut run_host, 0x13);
+		for sc in [0x2Eu32, 0x1E, 0x26, 0x2E] {
+			send_key(&mut run_host, sc);
+		}
+		send_key(&mut run_host, 0x1C);
+		assert!(run_host.windows.iter().any(|w| w.app == WasmAppKind::Calculator));
+		assert_eq!(run_host.run_mru[0], "calc");
+		assert_eq!(run_host.run_mru[1], "notepad");
+
+		// Execute "notepad" again to verify deduplication at front of MRU
+		send_win_key(&mut run_host, 0x13);
+		for sc in [0x31u32, 0x18, 0x14, 0x12, 0x19, 0x1E, 0x20] {
+			send_key(&mut run_host, sc);
+		}
+		send_key(&mut run_host, 0x1C);
+		assert_eq!(run_host.run_mru[0], "notepad");
+		assert_eq!(run_host.run_mru[1], "calc");
+		assert_eq!(
+			run_host.run_mru.iter().filter(|m| m.eq_ignore_ascii_case("notepad")).count(),
+			1,
+			"MRU must deduplicate repeated commands"
+		);
+
+		// Reopen Run and use Down/Up arrows to recall MRU entries, then Enter to launch
+		let calc_count_before = run_host.windows.iter().filter(|w| w.app == WasmAppKind::Calculator).count();
+		send_win_key(&mut run_host, 0x13);
+		send_key(&mut run_host, 0x50); // Down -> mru[0] ("notepad")
+		assert_eq!(
+			run_host.windows.iter().find(|w| w.app == WasmAppKind::RunDialog).unwrap().input_buf,
+			"notepad"
+		);
+		send_key(&mut run_host, 0x50); // Down -> mru[1] ("calc")
+		assert_eq!(
+			run_host.windows.iter().find(|w| w.app == WasmAppKind::RunDialog).unwrap().input_buf,
+			"calc"
+		);
+		send_key(&mut run_host, 0x48); // Up -> mru[0] ("notepad")
+		assert_eq!(
+			run_host.windows.iter().find(|w| w.app == WasmAppKind::RunDialog).unwrap().input_buf,
+			"notepad"
+		);
+		send_key(&mut run_host, 0x50); // Down -> mru[1] ("calc")
+		send_key(&mut run_host, 0x1C); // Enter -> launches Calculator
+		assert!(!run_host.windows.iter().any(|w| w.app == WasmAppKind::RunDialog));
+		assert_eq!(
+			run_host.windows.iter().filter(|w| w.app == WasmAppKind::Calculator).count(),
+			calc_count_before + 1
+		);
+
+		// Reopen Run and Escape closes it cleanly
+		send_win_key(&mut run_host, 0x13);
+		assert!(run_host.windows.iter().any(|w| w.app == WasmAppKind::RunDialog));
+		send_key(&mut run_host, 0x01); // Escape
+		assert!(!run_host.windows.iter().any(|w| w.app == WasmAppKind::RunDialog));
 	}
 }

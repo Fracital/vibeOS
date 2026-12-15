@@ -2825,12 +2825,25 @@ impl DiskMgmtMscRecomp {
                             self.selected_region_idx -= 1;
                             self.update_selection_status();
                             self.sync_active_dialog_controls();
+                        } else if self.selected_disk_idx > 0 {
+                            self.selected_disk_idx -= 1;
+                            self.selected_region_idx = self.disks[self.selected_disk_idx]
+                                .regions
+                                .len()
+                                .saturating_sub(1);
+                            self.update_selection_status();
+                            self.sync_active_dialog_controls();
                         }
                         WndProcResult::Handled
                     }
                     VK_RIGHT | VK_DOWN => {
                         if self.selected_region_idx + 1 < region_count {
                             self.selected_region_idx += 1;
+                            self.update_selection_status();
+                            self.sync_active_dialog_controls();
+                        } else if self.selected_disk_idx + 1 < self.disks.len() {
+                            self.selected_disk_idx += 1;
+                            self.selected_region_idx = 0;
                             self.update_selection_status();
                             self.sync_active_dialog_controls();
                         }
@@ -5650,5 +5663,77 @@ mod tests {
         );
         let disk_list_frame = dm.render_rgba32(760, 480);
         assert_eq!(disk_list_frame.len(), 760 * 480 * 4);
+    }
+
+    #[test]
+    fn interactive_volume_rows_partition_blocks_and_up_down_rgba32_diffs() {
+        let mut dm = DiskMgmtMscRecomp::new();
+        let w = 760u32;
+        let h = 480u32;
+        dm.wnd_proc(WM_SIZE, 0, make_lparam(w as i32, h as i32));
+
+        let frame_c = dm.render_rgba32(w, h);
+        assert_eq!(dm.current_region().drive_letter, Some('C'));
+
+        // 1. Click the second volume row (D:) in the top Volume List
+        let vol_rows = dm.volume_list_row_rects();
+        assert!(vol_rows.len() >= 2);
+        let (_, _, row_d) = vol_rows[1];
+        assert_eq!(
+            dm.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam(row_d.x + 24, row_d.y + row_d.h / 2),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(dm.selected_region_idx, 1);
+        assert_eq!(dm.current_region().drive_letter, Some('D'));
+        let status_d = dm
+            .dialog_tree
+            .get_dlg_item_text(IDC_DM_STATUSBAR)
+            .unwrap_or_default();
+        assert!(status_d.contains("D:"));
+        let frame_d = dm.render_rgba32(w, h);
+        assert_ne!(frame_d, frame_c);
+
+        // 2. Click the Unallocated graphical partition block in Disk 0
+        let bars = dm.partition_bar_rects();
+        assert!(bars.len() >= 3);
+        let (_, _, unalloc_bar) = bars[2];
+        assert_eq!(
+            dm.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam(unalloc_bar.x + unalloc_bar.w / 2, unalloc_bar.y + unalloc_bar.h / 2),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(dm.selected_region_idx, 2);
+        assert!(!dm.current_region().is_volume());
+        let status_unalloc = dm
+            .dialog_tree
+            .get_dlg_item_text(IDC_DM_STATUSBAR)
+            .unwrap_or_default();
+        assert!(status_unalloc.contains("Unallocated"));
+        let frame_unalloc = dm.render_rgba32(w, h);
+        assert_ne!(frame_unalloc, frame_d);
+
+        // 3. Keyboard VK_UP navigates back to D:, then VK_UP to C:, then VK_DOWN to D:
+        assert_eq!(dm.wnd_proc(WM_KEYDOWN, VK_UP as usize, 0), WndProcResult::Handled);
+        assert_eq!(dm.selected_region_idx, 1);
+        let frame_up_d = dm.render_rgba32(w, h);
+        assert_ne!(frame_up_d, frame_unalloc);
+
+        assert_eq!(dm.wnd_proc(WM_KEYDOWN, VK_UP as usize, 0), WndProcResult::Handled);
+        assert_eq!(dm.selected_region_idx, 0);
+        assert_eq!(dm.current_region().drive_letter, Some('C'));
+        let frame_up_c = dm.render_rgba32(w, h);
+        assert_ne!(frame_up_c, frame_up_d);
+
+        assert_eq!(dm.wnd_proc(WM_KEYDOWN, VK_DOWN as usize, 0), WndProcResult::Handled);
+        assert_eq!(dm.selected_region_idx, 1);
+        let frame_down_d = dm.render_rgba32(w, h);
+        assert_ne!(frame_down_d, frame_up_c);
     }
 }

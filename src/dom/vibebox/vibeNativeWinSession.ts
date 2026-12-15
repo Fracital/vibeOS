@@ -8,7 +8,12 @@ import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
 import { domCodeToPs2Scancodes } from './vibeDosProtocol';
 import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
-import { VIBE_CORE_WASM_URL, winMetaShortcutScancode, type NativeSnapshotController } from './vibeRustEngine';
+import {
+	VIBE_CORE_WASM_URL,
+	ctrlShiftEscShortcutScancode,
+	winMetaShortcutScancode,
+	type NativeSnapshotController,
+} from './vibeRustEngine';
 import { RustCursor } from './vibeRustCursor';
 import {
 	ElectronWindowsHost,
@@ -3105,6 +3110,15 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 				}
 				return;
 			}
+			const taskMgrCodes = ctrlShiftEscShortcutScancode(ev);
+			if (taskMgrCodes !== null) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				if (!ev.repeat) {
+					deliverScancodes(taskMgrCodes);
+				}
+				return;
+			}
 			// Keep Alt+Tab (and Alt+Shift+Tab) inside the native desktop so the browser does not steal focus.
 			if (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.code === 'Tab') {
 				ev.preventDefault();
@@ -3121,7 +3135,7 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		};
 		const keyup = (ev: KeyboardEvent): void => {
 			const active = isKeyTargetActive(ev);
-			if (active && winMetaShortcutScancode(ev) !== null) {
+			if (active && (winMetaShortcutScancode(ev) !== null || ctrlShiftEscShortcutScancode(ev) !== null)) {
 				ev.preventDefault();
 				ev.stopPropagation();
 				return;

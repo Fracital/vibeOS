@@ -6067,4 +6067,134 @@ mod tests {
             Some(r"C:\WINDOWS\system32\cmd.exe")
         );
     }
+
+    #[test]
+    fn interactive_row_click_toolbar_and_action_links_rgba32_diffs() {
+        let mut msc = ServicesMscRecomp::new();
+        let w = 720u32;
+        let h = 460u32;
+        assert_eq!(
+            msc.wnd_proc(WM_SIZE, 0, make_lparam(w as u16, h as u16)),
+            WndProcResult::Handled
+        );
+
+        let frame_initial = msc.render_rgba32(w, h);
+        let initial_name = msc.current_service().service_name.clone();
+
+        // Find a running service that supports Stop + Pause + Restart and has no active dependents
+        let target_idx = msc
+            .services
+            .iter()
+            .position(|s| {
+                s.service_name != initial_name
+                    && s.status == ServiceStatus::Running
+                    && s.can_pause
+                    && s.can_stop
+                    && msc.active_downstream_dependents(&s.service_name).is_empty()
+            })
+            .expect("expected pausable/stoppable running service without active dependents");
+
+        // 1. Click that service row in IDC_SVC_LISTVIEW
+        let list_rect = msc
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_SVC_LISTVIEW)
+            .unwrap()
+            .rect;
+        let row_y = list_rect.y + 22 + (target_idx as i32) * 16 + 8;
+        assert_eq!(
+            msc.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((list_rect.x + 40) as u16, row_y as u16),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(msc.selected_index, target_idx);
+        let target_display = msc.current_service().display_name.clone();
+        assert_eq!(
+            msc.dialog_tree.get_dlg_item_text(IDC_SVC_DESC_TITLE),
+            Some(target_display.as_str())
+        );
+        assert!(msc
+            .dialog_tree
+            .get_dlg_item_text(IDC_SVC_DESC_BODY)
+            .unwrap()
+            .contains(&msc.current_service().description));
+        let frame_selected = msc.render_rgba32(w, h);
+        assert_ne!(frame_selected, frame_initial);
+
+        let click_ctrl = |app: &mut ServicesMscRecomp, ctrl_id: u32| {
+            let r = app
+                .dialog_tree
+                .children
+                .iter()
+                .find(|c| c.control_id == ctrl_id)
+                .unwrap()
+                .rect;
+            app.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam((r.x + r.w / 2) as u16, (r.y + r.h / 2) as u16),
+            )
+        };
+
+        // 2. Click Pause toolbar button -> Running -> Paused + RGBA32 diff
+        assert_eq!(click_ctrl(&mut msc, IDC_SVC_BTN_PAUSE), WndProcResult::Handled);
+        assert_eq!(msc.current_service().status, ServiceStatus::Paused);
+        let frame_paused = msc.render_rgba32(w, h);
+        assert_ne!(frame_paused, frame_selected);
+
+        // 3. Click Resume via description action link (middle third of IDC_SVC_DESC_LINKS)
+        let links_rect = msc
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_SVC_DESC_LINKS)
+            .unwrap()
+            .rect;
+        assert_eq!(
+            msc.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam(
+                    (links_rect.x + links_rect.w / 2) as u16,
+                    (links_rect.y + links_rect.h / 2) as u16,
+                ),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(msc.current_service().status, ServiceStatus::Running);
+        let frame_resumed = msc.render_rgba32(w, h);
+        assert_ne!(frame_resumed, frame_paused);
+
+        // 4. Click Stop toolbar button -> Running -> Stopped + RGBA32 diff
+        assert_eq!(click_ctrl(&mut msc, IDC_SVC_BTN_STOP), WndProcResult::Handled);
+        assert_eq!(msc.current_service().status, ServiceStatus::Stopped);
+        let frame_stopped = msc.render_rgba32(w, h);
+        assert_ne!(frame_stopped, frame_resumed);
+
+        // 5. Click Start via description action link -> Stopped -> Running + RGBA32 diff
+        assert_eq!(
+            msc.wnd_proc(
+                WM_LBUTTONDOWN,
+                1,
+                make_lparam(
+                    (links_rect.x + 12) as u16,
+                    (links_rect.y + links_rect.h / 2) as u16,
+                ),
+            ),
+            WndProcResult::Handled
+        );
+        assert_eq!(msc.current_service().status, ServiceStatus::Running);
+        let frame_restarted_up = msc.render_rgba32(w, h);
+        assert_ne!(frame_restarted_up, frame_stopped);
+
+        // 6. Click Restart toolbar button -> increments restart_count and stays Running
+        let restarts_before = msc.restart_count;
+        assert_eq!(click_ctrl(&mut msc, IDC_SVC_BTN_RESTART), WndProcResult::Handled);
+        assert_eq!(msc.current_service().status, ServiceStatus::Running);
+        assert_eq!(msc.restart_count, restarts_before + 1);
+    }
 }

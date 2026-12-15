@@ -496,7 +496,7 @@ test('VibeNativeWinSession.hydrateGuestPersistence ignores stale wallpaper prese
 	assert.deepEqual(uploadCalls, [{ ed: 8, preset: 6 }]);
 });
 
-test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents autoscroll/auxclick, and forwards Win+S/R/E/Tab/D/Arrows, Alt+Space/Tab/F4, F2, F5, Ctrl+H, and paste', async () => {
+test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents autoscroll/auxclick, and forwards Win+S/R/E/Tab/D/L/M/X/I/Arrows, Ctrl+Shift+Escape, Alt+Space/Tab/F4, F2, F5, Ctrl+H, and paste', async () => {
 	const prevImageData = globalThis.ImageData;
 	const prevHtmlElement = globalThis.HTMLElement;
 	const prevWinAdd = globalThis.window.addEventListener;
@@ -655,7 +655,7 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 			return { prevented, stopped };
 		};
 
-		// 2. Win+S/R/E/Tab/D/L/M/X/Arrows forward clean LWin (0xE05B) + key make/break + LWin break and preventDefault.
+		// 2. Win+S/R/E/Tab/D/L/M/X/I/Arrows forward clean LWin (0xE05B) + key make/break + LWin break and preventDefault.
 		for (const [code, key, sc] of [
 			['KeyS', 's', 0x1f],
 			['KeyR', 'r', 0x13],
@@ -665,6 +665,7 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 			['KeyL', 'l', 0x26],
 			['KeyM', 'm', 0x32],
 			['KeyX', 'x', 0x2d],
+			['KeyI', 'i', 0x17],
 			['ArrowLeft', 'ArrowLeft', 0xe04b],
 			['ArrowRight', 'ArrowRight', 0xe04d],
 			['ArrowUp', 'ArrowUp', 0xe048],
@@ -690,6 +691,29 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 			assert.equal(u.prevented, true);
 			assert.equal(u.stopped, true);
 		}
+
+		// 2b. Ctrl+Shift+Escape forwards LCtrl+LShift+Esc make/break with preventDefault, stopPropagation, and repeat suppression.
+		keyCalls.length = 0;
+		const cseDown = fireKey(onKeyDown, { code: 'Escape', key: 'Escape', ctrlKey: true, shiftKey: true });
+		assert.equal(cseDown.prevented, true);
+		assert.equal(cseDown.stopped, true);
+		assert.deepEqual(keyCalls, [
+			{ scancode: 0x1d, pressed: 1 },
+			{ scancode: 0x2a, pressed: 1 },
+			{ scancode: 0x01, pressed: 1 },
+			{ scancode: 0x01, pressed: 0 },
+			{ scancode: 0x2a, pressed: 0 },
+			{ scancode: 0x1d, pressed: 0 },
+		]);
+		keyCalls.length = 0;
+		const cseRepeat = fireKey(onKeyDown, { code: 'Escape', key: 'Escape', ctrlKey: true, shiftKey: true, repeat: true });
+		assert.equal(cseRepeat.prevented, true);
+		assert.equal(cseRepeat.stopped, true);
+		assert.deepEqual(keyCalls, []);
+		const cseUp = fireKey(onKeyUp, { code: 'Escape', key: 'Escape', ctrlKey: true, shiftKey: true });
+		assert.equal(cseUp.prevented, true);
+		assert.equal(cseUp.stopped, true);
+		assert.deepEqual(keyCalls, []);
 
 		// 3. Alt+Space forwards AltLeft (0x38) + Space (0x39) and releases cleanly.
 		keyCalls.length = 0;
@@ -1069,4 +1093,154 @@ test('VibeNativeWinSession exportNativeSnapshotBlob and importNativeSnapshotBuff
 	assert.equal(session.exportNativeSnapshotBlob(), null);
 	saveLen = 0;
 	assert.equal(session.exportNativeSnapshotBlob(), null);
+});
+
+test('VibeRustSession forwards Win+I and Ctrl+Shift+Escape with preventDefault, stopPropagation, and repeat suppression', () => {
+	const prevHtmlElement = globalThis.HTMLElement;
+	const prevWinAdd = globalThis.window.addEventListener;
+	const prevWinRemove = globalThis.window.removeEventListener;
+	const prevDocCreate = globalThis.document.createElement;
+	const prevDocAdd = globalThis.document.addEventListener;
+	const prevDocRemove = globalThis.document.removeEventListener;
+	const prevResizeObserver = globalThis.ResizeObserver;
+
+	const winListeners = new Map();
+	globalThis.HTMLElement = class FakeHTMLElement {};
+	globalThis.window.addEventListener = (type, fn) => winListeners.set(type, fn);
+	globalThis.window.removeEventListener = (type) => winListeners.delete(type);
+	globalThis.document.addEventListener = () => {};
+	globalThis.document.removeEventListener = () => {};
+	globalThis.document.createElement = () => ({
+		className: '',
+		style: { setProperty: () => {}, removeProperty: () => {} },
+		appendChild: () => {},
+		remove: () => {},
+	});
+	globalThis.ResizeObserver = class FakeResizeObserver {
+		observe() {}
+		disconnect() {}
+	};
+
+	try {
+		const session = new VibeRustSession({
+			id: 'test-rust-shortcuts',
+			name: 'Windows 10',
+			presetKey: 'vibedos-tiny10',
+			osFamily: 'win10',
+			memoryMb: 512,
+			cpuCount: 2,
+			audioEnabled: false,
+			storage: {},
+		});
+
+		const sentMessages = [];
+		session.worker = {
+			postMessage: (msg) => {
+				sentMessages.push(msg);
+			},
+			terminate: () => {},
+		};
+		session.running = true;
+		session.focused = true;
+
+		const canvas = {
+			className: 'vibebox-canvas',
+			hidden: false,
+			width: 800,
+			height: 600,
+			offsetLeft: 0,
+			offsetTop: 0,
+			offsetWidth: 800,
+			offsetHeight: 600,
+			style: { display: '', setProperty: () => {}, removeProperty: () => {} },
+			getContext: () => ({ putImageData: () => {} }),
+			getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+			closest: () => null,
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		};
+		const container = {
+			tabIndex: 0,
+			focus: () => {},
+			querySelector: (sel) => (sel === 'canvas.vibebox-canvas' ? canvas : null),
+			appendChild: () => {},
+			contains: () => true,
+		};
+
+		session.attachDisplay(container);
+
+		const onKeyDown = winListeners.get('keydown');
+		const onKeyUp = winListeners.get('keyup');
+		assert.equal(typeof onKeyDown, 'function');
+		assert.equal(typeof onKeyUp, 'function');
+
+		const fireKey = (listener, overrides) => {
+			let prevented = false;
+			let stopped = false;
+			listener({
+				code: '',
+				key: '',
+				ctrlKey: false,
+				shiftKey: false,
+				altKey: false,
+				metaKey: false,
+				repeat: false,
+				target: null,
+				preventDefault: () => {
+					prevented = true;
+				},
+				stopPropagation: () => {
+					stopped = true;
+				},
+				...overrides,
+			});
+			return { prevented, stopped };
+		};
+
+		// Win+I forwards [0xE0, 0x5B, 0x17, 0x97, 0xE0, 0xDB] once and suppresses repeats/keyup.
+		sentMessages.length = 0;
+		const winIDown = fireKey(onKeyDown, { code: 'KeyI', key: 'i', metaKey: true });
+		assert.equal(winIDown.prevented, true);
+		assert.equal(winIDown.stopped, true);
+		assert.deepEqual(sentMessages, [{ type: 'keys', bytes: [0xe0, 0x5b, 0x17, 0x97, 0xe0, 0xdb] }]);
+
+		sentMessages.length = 0;
+		const winIRepeat = fireKey(onKeyDown, { code: 'KeyI', key: 'i', metaKey: true, repeat: true });
+		assert.equal(winIRepeat.prevented, true);
+		assert.equal(winIRepeat.stopped, true);
+		assert.deepEqual(sentMessages, []);
+
+		const winIUp = fireKey(onKeyUp, { code: 'KeyI', key: 'i', metaKey: true });
+		assert.equal(winIUp.prevented, true);
+		assert.equal(winIUp.stopped, true);
+		assert.deepEqual(sentMessages, []);
+
+		// Ctrl+Shift+Escape forwards [0x1D, 0x2A, 0x01, 0x81, 0xAA, 0x9D] once and suppresses repeats/keyup.
+		sentMessages.length = 0;
+		const cseDown = fireKey(onKeyDown, { code: 'Escape', key: 'Escape', ctrlKey: true, shiftKey: true });
+		assert.equal(cseDown.prevented, true);
+		assert.equal(cseDown.stopped, true);
+		assert.deepEqual(sentMessages, [{ type: 'keys', bytes: [0x1d, 0x2a, 0x01, 0x81, 0xaa, 0x9d] }]);
+
+		sentMessages.length = 0;
+		const cseRepeat = fireKey(onKeyDown, { code: 'Escape', key: 'Escape', ctrlKey: true, shiftKey: true, repeat: true });
+		assert.equal(cseRepeat.prevented, true);
+		assert.equal(cseRepeat.stopped, true);
+		assert.deepEqual(sentMessages, []);
+
+		const cseUp = fireKey(onKeyUp, { code: 'Escape', key: 'Escape', ctrlKey: true, shiftKey: true });
+		assert.equal(cseUp.prevented, true);
+		assert.equal(cseUp.stopped, true);
+		assert.deepEqual(sentMessages, []);
+
+		session.detachDisplay();
+	} finally {
+		globalThis.HTMLElement = prevHtmlElement;
+		globalThis.window.addEventListener = prevWinAdd;
+		globalThis.window.removeEventListener = prevWinRemove;
+		globalThis.document.createElement = prevDocCreate;
+		globalThis.document.addEventListener = prevDocAdd;
+		globalThis.document.removeEventListener = prevDocRemove;
+		globalThis.ResizeObserver = prevResizeObserver;
+	}
 });
